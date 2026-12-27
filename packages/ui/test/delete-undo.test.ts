@@ -308,3 +308,87 @@ test('delete: holding the clock with nothing waiting does not pause a later dele
   await settle();
   assert.deepEqual(deletes(), ['DELETE /api/sessions/b']);
 });
+
+/** What the kernel answers when the members left something. */
+const hasWork = (seen: string, changed = false) => Response.json({
+  error: '成员的工作树里有别处没有的成果，没有删', code: 'SESSION_HAS_WORK', seen, changed,
+  members: [{ thread: 'thr_1', name: '小林', title: '写登录页', path: '/w/thr_1', goes: ['有改过但没提交，或者没有记录过的文件：a.txt'], stays: [] }],
+}, { status: 409 });
+
+test('delete: the members left something → nothing is lost, the row is back, the user is asked; no is final', async () => {
+  serve((method) => (method === 'DELETE' ? hasWork('s1') : undefined as unknown as Response));
+  await state().deleteSession('b');
+  mock.timers.tick(UNDO_DELETE_MS);
+  await settle();
+  assert.deepEqual(ids(), ['a', 'b', 'c']);
+  assert.deepEqual(state().deleteQuestions.map((q: any) => [q.id, q.title, q.left.members[0].name]), [['b', '对话 b', '小林']]);
+  assert.equal(state().errorBanner, null, 'a question, not a failure');
+  assert.equal(storage.getItem(PENDING_DELETES_KEY), null);
+  state().answerDelete('b', false);
+  mock.timers.tick(UNDO_DELETE_MS * 3);
+  await settle();
+  assert.deepEqual([state().deleteQuestions, ids(), deletes()], [[], ['a', 'b', 'c'], ['DELETE /api/sessions/b']]);
+});
+
+test('delete: a yes takes back exactly what was shown; what changed since is asked again, and 撤销 still works', async () => {
+  const asked: string[] = [];
+  let now = 's1';
+  serve((method, path) => {
+    if (method !== 'DELETE') return undefined as unknown as Response;
+    const discard = new URL(path, 'http://x').searchParams.get('discard');
+    asked.push(String(discard));
+    return discard === now ? Response.json({ ok: true, stays: ['分支 agentoffice/thr_1 上还没有合入的提交 1 个'] }) : hasWork(now, discard !== null);
+  });
+  const pass = async () => { mock.timers.tick(UNDO_DELETE_MS); await settle(); };
+  await state().deleteSession('b');
+  await pass();
+  now = 's2'; // the member's folder was written to while the user was reading
+  state().answerDelete('b', true);
+  await settle();
+  assert.deepEqual(ids(), ['a', 'c']);
+  assert.deepEqual(asked, ['null'], 'the yes too waits for its window');
+  await pass();
+  assert.deepEqual(asked, ['null', 's1']);
+  assert.deepEqual(state().deleteQuestions.map((q: any) => [q.left.seen, q.left.changed]), [['s2', true]]);
+  assert.deepEqual(ids(), ['a', 'b', 'c']);
+
+  state().answerDelete('b', true);
+  await settle();
+  state().undoDelete('b');
+  await pass();
+  assert.deepEqual(asked, ['null', 's1'], 'undone: nothing sent');
+  // A new click is a new question: the old yes is not kept.
+  await state().deleteSession('b');
+  await pass();
+  assert.deepEqual(asked, ['null', 's1', 'null']);
+  state().answerDelete('b', true);
+  await pass();
+  assert.deepEqual(asked, ['null', 's1', 'null', 's2']);
+  assert.deepEqual(ids(), ['a', 'c']);
+  assert.deepEqual(state().deletedLeft, [{ id: 'b', title: '对话 b', stays: ['分支 agentoffice/thr_1 上还没有合入的提交 1 个'] }]);
+  state().dismissDeletedLeft('b');
+  assert.deepEqual(state().deletedLeft, []);
+});
+
+test('delete: the open conversation is back on screen when it is asked about; a member at work is said in words', async () => {
+  serve((method, path) => {
+    if (method === 'DELETE') return hasWork('s1');
+    const at = /^\/api\/sessions\/([^/?]+)\?timeline=1$/.exec(path);
+    return at ? Response.json({ session: detail(existing.get(at[1])!) }) : undefined as unknown as Response;
+  });
+  await state().deleteSession('c');
+  await settle();
+  assert.equal(state().activeSession.id, 'a');
+  mock.timers.tick(UNDO_DELETE_MS);
+  await settle();
+  assert.equal(state().activeSession.id, 'c');
+
+  serve((method) => (method === 'DELETE'
+    ? Response.json({ error: '还有成员在干活，这段对话没有删', code: 'SESSION_AT_WORK' }, { status: 409 }) : undefined as unknown as Response));
+  await state().deleteSession('b');
+  mock.timers.tick(UNDO_DELETE_MS);
+  await settle();
+  assert.deepEqual(ids(), ['a', 'b', 'c']);
+  assert.equal(state().errorBanner, '删除对话失败：还有成员在干活');
+  assert.match(state().errorDetail.hint, /对话没有删除，已放回列表。最好等成员做完再删。.*「全部停止」，但成员手上还没交付的改动会一起丢掉/);
+});

@@ -6,7 +6,10 @@ Checks, in this order (P3 of the small-world UI line):
   2. Without undo, exactly one DELETE goes out after the window and the kernel no longer has it.
   3. Reloading the page inside the undo window deletes nothing; the next start says so and offers 删除 / 保留.
   4. The members list shows an empty state instead of a blank area when a filter matches nobody.
-  5. Kernel gone (断网, the process is killed) when the window ends: the row comes back and the error bar says, in Chinese, which action
+  5. The members of a conversation left work that is nowhere else: nothing is deleted, a dialog names who left what, the
+     focus is on 「先不删」 and Enter keeps it; when a file changes after the list was read, the yes is asked for again;
+     then it goes, the branch stays, and the page says which.
+  6. Kernel gone (断网, the process is killed) when the window ends: the row comes back and the error bar says, in Chinese, which action
      failed and why; the original text is behind 「详情」; the bar can be closed.
 """
 import json, os, shutil, socket, subprocess, sys, tempfile
@@ -121,7 +124,87 @@ with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_
         page.keyboard.press('Escape')
         print('PASS empty roster has a message', flush=True)
 
-        # 5. Kernel gone while the delete waits.
+        # 5. Work of the members. The repository and the work trees as the kernel makes them.
+        deletes.clear()
+        repo = Path(tmp) / 'member-project'
+
+        def git(*args, cwd=repo):
+            run = subprocess.Popen([shutil.which('git'), '-c', 'user.name=t', '-c', 'user.email=t@example.invalid',
+                                    '-c', 'commit.gpgsign=false', *args], cwd=cwd, stdout=subprocess.PIPE, text=True,
+                                   encoding='utf-8')
+            said = run.communicate(timeout=30)[0]
+            assert run.returncode == 0, args
+            return said
+
+        repo.mkdir()
+        git('init', '-q', '-b', 'main')
+        (repo / 'a.txt').write_text('a\n', encoding='utf-8')
+        git('add', '-A'); git('commit', '-qm', 'first')
+        session = create('有成果的对话')
+        trees = Path(tmp) / '.agenthub' / 'worktrees' / session
+        for thread in ('thr_draft', 'thr_done'):
+            git('worktree', 'add', '-q', '-b', 'agentoffice/' + thread, str(trees / thread), 'HEAD')
+        (trees / 'thr_draft' / 'a.txt').write_text('hours of work\n', encoding='utf-8')
+        (trees / 'thr_done' / 'done.txt').write_text('done\n', encoding='utf-8')
+        git('add', '-A', cwd=trees / 'thr_done'); git('commit', '-qm', 'done', cwd=trees / 'thr_done')
+        dialog = page.get_by_test_id('delete-conversation-dialog')
+        wait = (UNDO_SECONDS + 12) * 1000
+
+        def ask():
+            row('有成果的对话').click()
+            page.mouse.move(5, 5)
+            expect(dialog).to_be_visible(timeout=wait)
+            expect(dialog.get_by_test_id('delete-keep')).to_be_focused()
+
+        ask()
+        expect(row('有成果的对话')).to_have_count(1)
+        expect(dialog).to_contain_text('「有成果的对话」里有没保存的成果，还要删吗？')
+        expect(dialog.get_by_test_id('delete-member')).to_have_count(2)
+        expect(dialog).to_contain_text('a.txt')
+        expect(dialog).to_contain_text('分支 agentoffice/thr_done 上还没有合入的提交 1 个')
+        cdp = page.context.new_cdp_session(page)
+        for scheme in ('light', 'dark'):
+            page.emulate_media(color_scheme=scheme)
+            page.evaluate("dark => document.documentElement.classList.toggle('dark', dark)", scheme == 'dark')
+            page.wait_for_timeout(400)
+            page.screenshot(path=str(out / f'delete-question-{scheme}.png'))
+            cdp.send('Emulation.setEmulatedVisionDeficiency', {'type': 'achromatopsia'})
+            page.screenshot(path=str(out / f'delete-question-{scheme}-gray.png'))
+            cdp.send('Emulation.setEmulatedVisionDeficiency', {'type': 'none'})
+        page.emulate_media(color_scheme='light')
+        page.evaluate("document.documentElement.classList.remove('dark')")
+        page.keyboard.press('Enter')
+        expect(dialog).to_have_count(0)
+        page.wait_for_timeout((UNDO_SECONDS + 1) * 1000)
+        assert len(deletes) == 1 and '有成果的对话' in kernel_titles(), deletes
+        assert (trees / 'thr_draft' / 'a.txt').read_text(encoding='utf-8') == 'hours of work\n'
+
+        ask()
+        (trees / 'thr_draft' / 'a.txt').write_text('hours of work, and more\n', encoding='utf-8')
+        dialog.get_by_test_id('delete-confirm').click()
+        expect(toast.get_by_test_id('undo-delete-truth')).to_contain_text('删掉以后找不回来')
+        page.mouse.move(5, 5)
+        expect(dialog.get_by_test_id('delete-changed')).to_contain_text('内容又变了', timeout=wait)
+        expect(dialog.get_by_test_id('delete-keep')).to_be_focused()
+        page.screenshot(path=str(out / 'delete-question-changed.png'))
+        assert (trees / 'thr_draft' / 'a.txt').exists() and '有成果的对话' in kernel_titles()
+        dialog.get_by_test_id('delete-confirm').click()
+        page.mouse.move(5, 5)
+        left = page.get_by_test_id('deleted-left')
+        expect(left).to_contain_text('agentoffice/thr_done', timeout=wait)
+        page.screenshot(path=str(out / 'deleted-left.png'))
+        assert '有成果的对话' not in kernel_titles()
+        for _ in range(100):
+            if not trees.exists():
+                break
+            page.wait_for_timeout(100)
+        assert not trees.exists()
+        assert git('show', 'agentoffice/thr_done:done.txt') == 'done\n'
+        left.get_by_role('button', name='知道了').click()
+        expect(left).to_have_count(0)
+        print('PASS work of the members: named first, asked again when it changed, the branch stays', flush=True)
+
+        # 6. Kernel gone while the delete waits.
         row('断网时删的对话').click()
         expect(toast).to_contain_text('已删除「断网时删的对话」')
         page.mouse.move(5, 5)

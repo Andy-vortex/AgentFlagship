@@ -2,6 +2,8 @@
 // Kernel text is data. It is only ever rendered as plain text (React text nodes), never as HTML.
 // Keep this file free of runtime imports so the unit tests can load it directly.
 
+import type { SessionHasWork } from '@agent-office/shared';
+
 export type KernelErrorKind = 'http' | 'network' | 'timeout' | 'aborted' | 'not-connected';
 
 export interface KernelErrorInit {
@@ -15,6 +17,7 @@ export interface KernelErrorInit {
   memberRun?: string;
   path?: string;
   reasonCode?: string;
+  hasWork?: SessionHasWork;
 }
 
 /** A failed kernel request. `message` is already a short Chinese reason. */
@@ -29,6 +32,8 @@ export class KernelError extends Error {
   /** The refused field (`INVALID_SCHEDULE`) and why a sentence was refused (`SCHEDULE_CONTENT_REFUSED`). */
   path?: string;
   reasonCode?: string;
+  /** With `SESSION_HAS_WORK`: what the members left. */
+  hasWork?: SessionHasWork;
 
   constructor(init: KernelErrorInit) {
     super(explain(init).reason);
@@ -41,6 +46,7 @@ export class KernelError extends Error {
     this.memberRun = init.memberRun;
     this.path = init.path;
     this.reasonCode = init.reasonCode;
+    this.hasWork = init.hasWork;
   }
 }
 
@@ -70,6 +76,8 @@ export const UNREAD_VERSION = 'KERNEL_VERSION_UNREAD';
 /** Kernel error code → copy. The one place to add a new code. */
 export const ERROR_COPY: Readonly<Record<string, ErrorCopy>> = {
   SESSION_NOT_FOUND: { reason: '这段对话已经不存在（可能在别处删掉了）', hint: '换一段对话继续，或刷新页面更新对话列表。' },
+  SESSION_AT_WORK: { reason: '还有成员在干活', hint: '最好等成员做完再删。不想等可以打开这段对话点「全部停止」，但成员手上还没交付的改动会一起丢掉。' },
+  SESSION_HAS_WORK: { reason: '成员的工作树里有别处没有的成果', hint: '再删一次，看清楚会丢什么再决定。' },
   MESSAGE_NOT_FOUND: { reason: '找不到这条消息', hint: '回到最新消息后再试。' },
   MEMORY_NOT_FOUND: { reason: '这条记忆已经不存在', hint: REFRESH },
   SKILL_NOT_FOUND: { reason: '这个技能已经不存在', hint: REFRESH },
@@ -264,8 +272,10 @@ export function kernelHttpError(status: number, body: unknown, text: string): Ke
   const code = typeof fields.code === 'string' ? fields.code : undefined;
   const details = typeof fields.details === 'string' ? fields.details : undefined;
   const serverMessage = error ?? (body === undefined && text ? text.trim() : undefined);
+  const hasWork = code === 'SESSION_HAS_WORK' && typeof fields.seen === 'string' && Array.isArray(fields.members)
+    ? (body as SessionHasWork) : undefined;
   return new KernelError({
-    kind: 'http', status, code, serverMessage, memberRun: typeof fields.memberRun === 'string' ? fields.memberRun : undefined,
+    kind: 'http', status, code, hasWork, serverMessage, memberRun: typeof fields.memberRun === 'string' ? fields.memberRun : undefined,
     path: typeof fields.path === 'string' ? fields.path : undefined, reasonCode: typeof fields.reasonCode === 'string' ? fields.reasonCode : undefined,
     raw: rawLine([`HTTP ${status}`, code, serverMessage, details]),
   });

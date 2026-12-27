@@ -1,4 +1,4 @@
-import type { SessionSummary } from '@agent-office/shared';
+import type { SessionHasWork, SessionSummary } from '@agent-office/shared';
 import type { StateCreator } from 'zustand';
 import { apiClient } from '../api/client';
 import { describeFailure, KernelError, type UiError } from '../api/errors';
@@ -16,6 +16,9 @@ import type { OfficeStoreState } from './useOfficeStore';
  *   sends nothing. The id is kept in localStorage and the next start asks whether to finish the deletion.
  * - Never let the user believe it is gone when it is not: if the request fails, the row comes back and the
  *   error says so. If the outcome is unknown (no response), the kernel is asked once more before deciding.
+ * - Never delete work of the members without a word: the kernel refuses and tells what they left (SESSION_HAS_WORK).
+ *   The row comes back and a dialog asks (DeleteConversationDialog.tsx). A yes deletes again, undoable as before, with
+ *   the digest of what was shown; if that changed meanwhile, the kernel refuses again and the dialog shows the new list.
  */
 export const UNDO_DELETE_MS = 5000;
 /** After the user leaves the toast, at least this long remains to reach 「撤销」 again. */
@@ -37,6 +40,22 @@ export interface PendingDelete {
   wasActive: boolean;
   /** The conversation the screen moved to when the deleted one was open. */
   fallbackId?: string;
+  /** The user agreed to losing what the members left: digest of the list that was shown. */
+  discard?: string;
+}
+
+/** Not deleted: the members left something, and the user has not said what is to happen with it. */
+export interface DeleteQuestion {
+  id: string;
+  title: string;
+  left: SessionHasWork;
+}
+
+/** Deleted; this of the members is still there. */
+export interface DeletedLeft {
+  id: string;
+  title: string;
+  stays: string[];
 }
 
 export interface InterruptedDelete {
@@ -48,8 +67,14 @@ export interface DeleteUndoSlice {
   pendingDeletes: PendingDelete[];
   /** Deletes that were waiting when the window closed last time; the conversations still exist. */
   interruptedDeletes: InterruptedDelete[];
-  /** Hide the conversation now and delete it after UNDO_DELETE_MS unless undone. */
-  deleteSession: (sessionId: string) => Promise<void>;
+  /** Oldest first; one is asked at a time. */
+  deleteQuestions: DeleteQuestion[];
+  deletedLeft: DeletedLeft[];
+  /** Hide the conversation now and delete it after UNDO_DELETE_MS unless undone. `discard`: see PendingDelete. */
+  deleteSession: (sessionId: string, discard?: string) => Promise<void>;
+  /** The answer to a question: delete what was shown with it, or keep the conversation. */
+  answerDelete: (sessionId: string, agreed: boolean) => void;
+  dismissDeletedLeft: (sessionId: string) => void;
   undoDelete: (sessionId: string) => void;
   /** Send the request now (end of the undo window). */
   commitDelete: (sessionId: string) => Promise<void>;
@@ -139,6 +164,11 @@ export const createDeleteUndoSlice: StateCreator<OfficeStoreState, [], [], Delet
     });
   };
 
+  /** Back to the conversation only if the screen is still where the delete sent it. */
+  const backTo = (entry: PendingDelete) => {
+    if (entry.wasActive && entry.fallbackId && get().activeSession?.id === entry.fallbackId) void get().switchSession(entry.session.id);
+  };
+
   const fail = (error: UiError) => set({ errorBanner: error.headline, errorDetail: error });
 
   /** After a confirmed delete, leave the deleted conversation if it is still on screen. */
@@ -163,8 +193,19 @@ export const createDeleteUndoSlice: StateCreator<OfficeStoreState, [], [], Delet
   return {
     pendingDeletes: [],
     interruptedDeletes: [],
+    deleteQuestions: [],
+    deletedLeft: [],
 
-    deleteSession: async (id) => {
+    answerDelete: (id, agreed) => {
+      const question = get().deleteQuestions.find((q) => q.id === id);
+      if (!question) return;
+      set((s) => ({ deleteQuestions: s.deleteQuestions.filter((q) => q.id !== id) }));
+      if (agreed) void get().deleteSession(id, question.left.seen);
+    },
+
+    dismissDeletedLeft: (id) => set((s) => ({ deletedLeft: s.deletedLeft.filter((d) => d.id !== id) })),
+
+    deleteSession: async (id, discard) => {
       const state = get();
       if (state.pendingDeletes.some((p) => p.session.id === id)) return;
       const index = state.sessions.findIndex((s) => s.id === id);
@@ -172,12 +213,14 @@ export const createDeleteUndoSlice: StateCreator<OfficeStoreState, [], [], Delet
       if (!session) return;
       const wasActive = state.activeSession?.id === id;
       const remaining = state.sessions.filter((s) => s.id !== id);
-      const entry: PendingDelete = { session, index: Math.max(index, 0), deadline: Date.now() + UNDO_DELETE_MS, wasActive };
+      const entry: PendingDelete = { session, index: Math.max(index, 0), deadline: Date.now() + UNDO_DELETE_MS, wasActive, discard };
       if (held) entry.pausedLeft = UNDO_DELETE_MS;
       set((s) => ({
         sessions: remaining,
         pendingDeletes: [...s.pendingDeletes, entry],
         interruptedDeletes: s.interruptedDeletes.filter((i) => i.id !== id),
+        // Asked again from the start: an older question about it is answered by this.
+        deleteQuestions: s.deleteQuestions.filter((q) => q.id !== id),
       }));
       remember({ id, title: titleOf(session) });
       if (!held) schedule(id, UNDO_DELETE_MS);
@@ -196,8 +239,7 @@ export const createDeleteUndoSlice: StateCreator<OfficeStoreState, [], [], Delet
       drop(id);
       forget(id);
       restore(entry);
-      // Back to the conversation only if the screen is still where the delete sent it.
-      if (entry.wasActive && entry.fallbackId && get().activeSession?.id === entry.fallbackId) void get().switchSession(id);
+      backTo(entry);
     },
 
     commitDelete: async (id) => {
@@ -207,9 +249,10 @@ export const createDeleteUndoSlice: StateCreator<OfficeStoreState, [], [], Delet
       patch(id, { committing: true });
       let gone: boolean | null;
       let failure: unknown;
+      let stays: string[] = [];
       try {
         const signal = typeof AbortSignal.timeout === 'function' ? AbortSignal.timeout(DELETE_REQUEST_TIMEOUT_MS) : undefined;
-        await apiClient.deleteSession(id, signal);
+        stays = (await apiClient.deleteSession(id, signal, entry.discard)).stays ?? [];
         gone = true;
       } catch (err) {
         failure = err;
@@ -222,12 +265,19 @@ export const createDeleteUndoSlice: StateCreator<OfficeStoreState, [], [], Delet
       drop(id);
       forget(id);
       if (gone) {
+        if (stays.length) set((s) => ({ deletedLeft: [...s.deletedLeft, { id, title: titleOf(current.session), stays }] }));
         forgetDraft(id);
         refreshBoardSoon();
         await leaveIfOpen(id);
         return;
       }
       restore(current);
+      if (failure instanceof KernelError && failure.hasWork) {
+        const left = failure.hasWork;
+        set((s) => ({ deleteQuestions: [...s.deleteQuestions, { id, title: titleOf(current.session), left }] }));
+        backTo(current);
+        return;
+      }
       const error = describeFailure('deleteSession', failure);
       fail({
         ...error,

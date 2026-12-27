@@ -5,6 +5,7 @@ import type {
   AgentInfo, PluginCatalog, PluginChange,
   ComposerDraft, Workbench, WorkbenchAction, TeamCatalog, TeamPreview,
   ApiErrorResponse,
+  DeleteSessionResponse,
   DeliveryReceipt,
   ProjectInsights,
   BootstrapPayload,
@@ -323,9 +324,13 @@ export const apiClient = {
     return 'session' in res ? res.session : res;
   },
 
-  /** 删除指定历史会话（内核立即删除，不能撤销；撤销由界面在发出请求前完成） */
-  deleteSession(sessionId: string, signal?: AbortSignal): Promise<{ ok: boolean }> {
-    return requestJson(`/api/sessions/${encodeURIComponent(sessionId)}`, {
+  /**
+   * 删除指定历史会话（内核立即删除，不能撤销；撤销由界面在发出请求前完成）。
+   * 成员留有别处没有的成果时内核先不删，回 SESSION_HAS_WORK 和清单；`discard` 是用户看过并同意的那份清单的摘要。
+   */
+  deleteSession(sessionId: string, signal?: AbortSignal, discard?: string): Promise<DeleteSessionResponse> {
+    const agreed = discard ? `?discard=${encodeURIComponent(discard)}` : '';
+    return requestJson(`/api/sessions/${encodeURIComponent(sessionId)}${agreed}`, {
       method: 'DELETE',
       signal,
     });

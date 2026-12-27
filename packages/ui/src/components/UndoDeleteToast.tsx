@@ -1,14 +1,21 @@
 import React, { useEffect, useRef } from 'react';
-import { Trash2, Undo2 } from 'lucide-react';
+import { GitBranch, Trash2, Undo2 } from 'lucide-react';
 import { useOfficeStore } from '../store/useOfficeStore';
 import { UNDO_DELETE_MS } from '../store/deleteUndo';
 
 const SECONDS = Math.round(UNDO_DELETE_MS / 1000);
 
+/** Until the window ends nothing is deleted at all, so 「撤销」 brings everything back; afterwards nothing does. */
+const UNDO_TEXT = {
+  plain: `${SECONDS} 秒后才真的删，现在撤销什么都不会少；删掉以后不能撤销。成员有没保存的成果时会先问你。`,
+  discard: `${SECONDS} 秒后连同成员没保存的成果一起删，现在撤销什么都不会少；删掉以后找不回来。`,
+};
+
 /**
  * 「已删除 · 撤销」: one row per conversation waiting to be deleted (store/deleteUndo.ts).
  * The clock stops while the pointer or keyboard focus is on the toast.
- * Also tells the user about deletes the last window closed before sending.
+ * Also tells the user about deletes the last window closed before sending, and where work of the members of a deleted
+ * conversation still is.
  */
 export const UndoDeleteToast: React.FC = () => {
   const pending = useOfficeStore((s) => s.pendingDeletes);
@@ -17,6 +24,8 @@ export const UndoDeleteToast: React.FC = () => {
   const holdDeletes = useOfficeStore((s) => s.holdDeletes);
   const finish = useOfficeStore((s) => s.finishInterruptedDeletes);
   const keep = useOfficeStore((s) => s.keepInterruptedDeletes);
+  const deletedLeft = useOfficeStore((s) => s.deletedLeft);
+  const dismissLeft = useOfficeStore((s) => s.dismissDeletedLeft);
   const rootRef = useRef<HTMLDivElement | null>(null);
   const newest = pending.at(-1)?.session.id;
   // Focus we place ourselves must not stop the clock, or a plain click on the trash icon would never delete.
@@ -42,7 +51,7 @@ export const UndoDeleteToast: React.FC = () => {
   }, [pending.length, holdDeletes]);
 
   // The pointer on the toast, or focus the user moved there (Tab), stops the clock. The toast itself is not a control.
-  const visible = pending.length > 0 || interrupted.length > 0;
+  const visible = pending.length > 0 || interrupted.length > 0 || deletedLeft.length > 0;
   useEffect(() => {
     const el = rootRef.current;
     if (!el) return;
@@ -90,8 +99,13 @@ export const UndoDeleteToast: React.FC = () => {
             className="rounded-xl bg-ao-surface border border-ao-hairline shadow-ao-drawer px-3 py-2 flex items-center gap-2 text-ao-body text-ao-primary"
           >
             <Trash2 className="w-3.5 h-3.5 shrink-0 text-ao-muted" aria-hidden="true" />
-            <span className="min-w-0 flex-1 truncate" title={p.session.title || '未命名对话'}>
-              已删除「{p.session.title || '未命名对话'}」
+            <span className="min-w-0 flex-1">
+              <span className="block truncate" title={p.session.title || '未命名对话'}>已删除「{p.session.title || '未命名对话'}」</span>
+              {!p.committing && (
+                <span data-testid="undo-delete-truth" className="block text-ao-caption text-ao-muted">
+                  {p.discard ? UNDO_TEXT.discard : UNDO_TEXT.plain}
+                </span>
+              )}
             </span>
             {p.committing ? (
               <span className="shrink-0 text-ao-caption text-ao-muted">正在删除…</span>
@@ -112,6 +126,32 @@ export const UndoDeleteToast: React.FC = () => {
           </div>
         ))}
       </div>
+      {deletedLeft.map((d) => (
+        <div
+          key={d.id}
+          role="status"
+          data-testid="deleted-left"
+          className="rounded-xl bg-ao-surface border border-ao-hairline shadow-ao-drawer px-3 py-2 text-ao-body text-ao-primary"
+        >
+          <p className="flex items-start gap-1.5">
+            <GitBranch className="mt-0.5 w-3.5 h-3.5 shrink-0 text-ao-muted" aria-hidden="true" />
+            <span className="min-w-0 break-words">「{d.title}」已经删掉，成员的这些成果还在：</span>
+          </p>
+          <ul className="mt-1 pl-9 max-h-32 overflow-y-auto list-disc text-ao-caption text-ao-secondary select-text">
+            {d.stays.map((line) => <li key={line} className="break-all">{line}</li>)}
+          </ul>
+          <div className="mt-2 flex justify-end">
+            <button
+              type="button"
+              data-testid="deleted-left-ok"
+              onClick={() => dismissLeft(d.id)}
+              className="h-7 px-2.5 rounded-md bg-ao-active hover:bg-ao-hover text-ao-primary font-medium cursor-pointer"
+            >
+              知道了
+            </button>
+          </div>
+        </div>
+      ))}
       {interrupted.length > 0 && (
         <div
           role="alert"
