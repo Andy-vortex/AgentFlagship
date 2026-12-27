@@ -23,7 +23,7 @@
 | `logic/layoutShown.ts`、`logic/putAwayTries.ts`、`logic/legacyPlacements.ts` | 内核里的摆放加上还没搬完的旧摆放、没存上时怎么说；被扩建或设施压住的家具收回仓库；把旧版存在 3D 设置里的摆放逐件搬进内核。 |
 | `logic/storageFilter.ts`、`logic/decorChoices.ts` | 布置面板的仓库搜索、分类和分组；装修页每个位置能选什么。 |
 | `logic/wardrobe.ts` | 换装：每个位置已拥有、正穿着、可试穿的东西；查找和筛选、整套、方向键在格子里怎么走、读屏说什么。 |
-| `logic/aids.ts` | 辅具（轮椅、手杖、盲杖、肘拐、助听器）：名字，以及「用辅具的人怎么动」的判断：`isWheeled`、`isHandAid`、`canHop`、`wheeledSpot`。 |
+| `logic/aids.ts` | 辅具（轮椅、手杖、盲杖、肘拐、助听器）：名字，以及「用辅具的人怎么动」的判断：`isWheeled`、`isHandAid`、`wheeledSpot`；能不能做某个动作只看表 `MOVES`（用 `howTo` 问，`canHop` 也出自它），新动作没有自己的一行就编译不过。 |
 | `logic/idle.ts`、`logic/routine.ts`、`logic/habits.ts` | 歇着的人做什么：短走动的 30 秒时段表；一天的作息（午休、夜里打盹、下班前收拾、久坐伸懒腰）和用设施；八种小习惯。`logic/routineLog.ts` 记着谁在做什么。 |
 | `logic/facilities.ts`、`scene/facilityParts.ts` | 公司设施十组：站在哪、谁能用、怎么走过去；怎么画。 |
 | `logic/demoTeam.ts` | 只给截图用的替身团队（见文末）。 |
@@ -164,7 +164,7 @@
 - 世界资料加载好以后，`hooks/useWorldLooks.ts` 把所有成员资料和目录交给 `setWorldLooks`，之后每次变化都再交一次；换装是乐观更新，内核拒绝时人会换回原来的样子。
 - 换装（工具栏「换装」）：选一位成员，镜头推近到这个人（借 `CameraRig` 现有的 `focusId`，不改它）；点已拥有的就穿上，再点一次换回默认。没买的可以「试穿」：只改画面（`setLookPreview`），不写进任何数据，关掉面板就没了。
 - 换装面板左边一列图标（人物、整套、各个槽位、辅具），右边三列格子（`ui/WardrobeGrid.tsx`）；每一列、每一块格子只占一个 Tab 位，里面用方向键走。输入文字时在所有槽位里找；「已有 / 还没有」筛选。已有的格子是实线，没买的是虚线加价格，点一下就试穿。整套（目录的 `sets`）可以一次试穿全部；「穿上整套」把已有的一件件换上，逐件报结果，缺的提示去买，不代买、不打折，也不记任何东西。Esc 或关闭后焦点回到打开它的地方。正在给谁换，坐在工位上只看得到背影的人就走到白板和沙发之间的空地、转过来给你看，镜头也跟过去（`dressingSpot`）；关掉面板再走回去。
-- 辅具是免费的外观，存在成员资料的 `aid`，只有这里能选；派工、规划、复核都不读它。别处要知道一个人用不用辅具，读 `memberAid(id)` / `useMemberAid(id)`（`hooks/useMemberProfile.ts`），怎么动问 `logic/aids.ts`。坐轮椅的人一直坐着：用模型自带的 `wheelchair-*` 动作，走路是推轮椅，庆祝是点头不跳，在工位和桌边占椅子的位置，在沙发前停下。轮椅、手杖和卫衣都并进身体的几何（`scene/bodyParts.ts`、`scene/aids.ts`、`scene/hoodie.ts`），不多一次绘制，也不多一个着色程序。
+- 辅具是免费的外观，存在成员资料的 `aid`，只有这里能选；派工、规划、复核都不读它。别处要知道一个人用不用辅具，读 `memberAid(id)` / `useMemberAid(id)`（`hooks/useMemberProfile.ts`），怎么动问 `logic/aids.ts`。坐轮椅的人一直坐着：用模型自带的 `wheelchair-*` 动作，走路是推轮椅，庆祝举手、点头，不跳，在工位和桌边占椅子的位置，在沙发前停下。拄拐的人站着时左手不离拐、脚不离地：欢呼是举右手挥，加两下点头；不上跑步机和吊椅，在小睡舱里坐着打盹。每种动作配每种辅具都在真模型上量过（`test/office3d/aidMoves.test.ts`）。轮椅、手杖和卫衣都并进身体的几何（`scene/bodyParts.ts`、`scene/aids.ts`、`scene/hoodie.ts`），不多一次绘制，也不多一个着色程序。
 - 花纹上衣和下装（条纹、波点、格子、渐变）和纯色共用一个着色程序，图案和颜色按人写参数（`scene/dress.ts`）。
 - 内核收九个槽位：上面五个，加手持、椅子、显示器、桌面。后四个在换装里只有「有东西可换」（目录在卖，或成员已经有）时才出现；界面还画不出的件照样能换上，写明先显示默认样子。
 - 商店（工具栏「商店」，或顶栏钱包里的「去商店」）是 3D 右侧 360 宽的面板；视图窄于 900 时盖在房间上，镜头不让位（换装、试穿、看看摆哪时例外：人和那块地方在面板旁边露出来的地方）。没买的衣服可以「试穿」、装修可以「看看效果」（`logic/itemPreview.ts`、`hooks/useRoomDecor.ts`），家具可以「看看摆哪」（`logic/placePreview.ts`、`hooks/usePlacePreview.ts`：画在现在点「摆上」会先放的格子上，四角有框、头上有箭头，镜头移过去；不看了就回到原来的区或默认视角，自己动过镜头就不动它），只改画面，不买也不存；装修买到后能直接「现在换上」。价格、余额、能不能买都以内核为准。

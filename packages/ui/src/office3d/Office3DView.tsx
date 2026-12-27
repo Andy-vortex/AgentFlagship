@@ -38,7 +38,7 @@ import { initialQuality, nextQuality, qualityOverride, type Quality } from './lo
 import type { Rect, TagInput } from './logic/tags.ts';
 import { useOfficeData } from './hooks/useOfficeData';
 import { useOfficePositions } from './hooks/useOfficePositions';
-import { rereadDemoLooks, useDeskGear, useMemberProfiles, useTryingGear, useWheeled } from './hooks/useMemberProfile';
+import { rereadDemoLooks, useAids, useDeskGear, useMemberProfiles, useTryingGear, useWheeled } from './hooks/useMemberProfile';
 import { usePets } from './hooks/usePets';
 import { petLovers, petLoversOverride } from './logic/petLovers.ts';
 import { PET_REGISTRY, petsMayMove } from './logic/pets.ts';
@@ -225,6 +225,7 @@ export function Office3DView({ onEditProfile }: Office3DViewProps = {}) {
   }), [shown, profiles, layout]);
   // Wheelchairs need more floor than the plan gives somebody standing or on the sofa (logic/wheelRoom.ts).
   const wheeled = useWheeled(ids);
+  const aids = useAids(ids);
   const wheels = useMemo(() => roomForWheels(seated, wheeled, layout.plan, floorThings), [seated, wheeled, layout.plan, floorThings]);
   // Their seat is their own: no small gesture takes them off it, and no chair rolls back for them.
   const people = useMemo(() => (wheeled.size > 0 ? seated.map(p => (wheeled.has(p.id) ? { ...p, spot: wheels.spots.get(p.id) ?? p.spot, seatFixed: true } : p)) : seated), [seated, wheeled, wheels]);
@@ -239,7 +240,7 @@ export function Office3DView({ onEditProfile }: Office3DViewProps = {}) {
   // Idle walks of resting people (B5); off with reduced motion, a hidden view or the lowest quality step (no shadows).
   const petsOut = usePetsOut();
   const { people: scenePeople, doorOpen, chairsBack } = useIdleMotion(people, members, layout.plan, {
-    enabled: !reducedMotion && visible && quality.shadowMapSize > 0, habits, desks: ownDesks, pets: petsOut, wheeled,
+    enabled: !reducedMotion && visible && quality.shadowMapSize > 0, habits, desks: ownDesks, pets: petsOut, aids,
   });
   // The looping ones (running, playing, nodding along, the swing) wake the animations once when they begin.
   const loops = loopsNow(scenePeople, layout.plan);

@@ -4,6 +4,7 @@
 // render loop), and hands back the very same `people` array when nothing changes, so a still office
 // renders nothing. Also says when the door leaf stands open (block WU6b: somebody comes in or goes out).
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import type { MemberAid } from '@agent-office/shared';
 import { arrivedNow, doorOpenAt, doorOverride, episodeEnd, episodeOverride, episodesBetween, handoffArrival, keepWaiting, nextEpisodeChange, PRINT_MS, shownEpisodeViews, stopArrival, withStops, type Episode } from '../logic/handoff.ts';
 import type { HabitId } from '../logic/habits.ts';
 import type { Spot } from '../logic/layout.ts';
@@ -114,8 +115,8 @@ export interface IdleOptions {
   desks: ReadonlyMap<string, Spot>;
   /** A pet is out in the office (hooks/usePetsOut.ts). */
   pets: boolean;
-  /** Who sits in a wheelchair (hooks/useMemberProfile.ts useWheeled). */
-  wheeled: ReadonlySet<string>;
+  /** Who uses which aid (hooks/useMemberProfile.ts useAids). */
+  aids: ReadonlyMap<string, MemberAid>;
 }
 
 export interface IdleMotion {
@@ -131,7 +132,7 @@ export function useIdleMotion(
   people: readonly ScenePerson[],
   members: readonly OfficeMember[],
   plan: OfficePlan,
-  { enabled, habits, desks, pets, wheeled }: IdleOptions,
+  { enabled, habits, desks, pets, aids }: IdleOptions,
 ): IdleMotion {
   const [clock] = useState(() => (typeof window === 'undefined' ? new IdleClock(null, null) : new IdleClock(idleClockOverride(window), clockOverride(window), benchOverride(window))));
   const [now, setNow] = useState(() => clock.now());
@@ -146,9 +147,9 @@ export function useIdleMotion(
     const working = clock.workingSince(new Set(inView.filter(({ m }) => m.activity === 'working').map(({ p }) => p.id)));
     return inView.map(({ p, m }) => ({
       id: p.id, activity: m.activity, phase: m.phase, spot: p.spot, restingSince: clock.fixed ? undefined : since.get(p.id),
-      workingSince: working.get(p.id), habit: habits.get(p.id) ?? 'chatty', desk: desks.get(p.id), wheeled: wheeled.has(p.id),
+      workingSince: working.get(p.id), habit: habits.get(p.id) ?? 'chatty', desk: desks.get(p.id), aid: aids.get(p.id),
     }));
-  }, [people, members, clock, habits, desks, wheeled]);
+  }, [people, members, clock, habits, desks, aids]);
 
   // Episodes (logic/handoff.ts): coming in, leaving, handing a folder over. Derived from each change of
   // `members` during render (the "adjust state when a prop changes" pattern), so no effect sets state.

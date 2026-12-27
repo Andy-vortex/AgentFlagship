@@ -230,6 +230,57 @@ export function gesturePose(gesture: Gesture, t: number, out: GesturePose): Gest
   return out;
 }
 
+/**
+ * What says the same as `gesture` with one hand and both feet on the floor: for whoever has the other hand on a cane
+ * (logic/aids.ts MOVES, `instead`). As long as the gesture itself; the left arm and the back are left alone.
+ */
+export function oneHandPose(gesture: Gesture, t: number, out: GesturePose): GesturePose {
+  clearPose(out);
+  const end = GESTURE_SECONDS[gesture];
+  if (!(t > 0) || t >= end) return out;
+  switch (gesture) {
+    case 'cheer': {
+      // The free arm high up, waving wide, and two big nods: yes, yes!
+      const w = hold(t, end, 0.22, 0.3);
+      aim(out.right, -0.62 + 0.24 * Math.sin(t * 12), 0.8, 0.28, w);
+      out.reach = REACH_UP * w;
+      out.headPitch = -0.14 * w + 0.36 * (bump(t, 0.35, 0.85) + bump(t, 0.95, 1.45));
+      out.headRoll = 0.12 * w * Math.sin(t * 5);
+      out.turn = out.look = hold(t, end, 0.25, 0.3);
+      break;
+    }
+    case 'hop': {
+      // The arm goes up and the head with it.
+      const w = hold(t, end, 0.25, 0.35);
+      aim(out.right, -0.7, 0.68, 0.25, w);
+      out.reach = 0.6 * REACH_UP * w;
+      out.headPitch = 0.28 * bump(t, 0, 0.4) - 0.16 * bump(t, 0.3, 1.1);
+      break;
+    }
+    case 'stretch': {
+      // One side at a time: the arm up and out, the head over to the other shoulder.
+      const w = hold(t, end, 0.6, 0.5);
+      aim(out.right, -0.8, 0.6 + 0.06 * Math.sin(t * 5), -0.1, w);
+      out.reach = 0.4 * REACH_UP * w;
+      out.headPitch = -0.18 * w;
+      out.headRoll = -0.2 * w;
+      break;
+    }
+    case 'sleeves': {
+      // Nobody rolls up a sleeve with one hand: a fist in front of the chest, twice, and the firm nod at the end.
+      const w = hold(t, end, 0.2, 0.3);
+      const up = bump(t, 0.2, 0.9) + bump(t, 0.95, 1.65);
+      aim(out.right, -0.6, -0.12 + 0.5 * up, 0.75, w);
+      out.headPitch = w * (0.05 + 0.26 * bump(t, 1.7, 2.15));
+      out.turn = out.look = hold(t, end, 0.3, 0.3);
+      break;
+    }
+    default:
+      return gesturePose(gesture, t, out);
+  }
+  return out;
+}
+
 const mix = (a: number, b: number, k: number) => a + (b - a) * k;
 const scratchArms = { a: emptyPose(), b: emptyPose() };
 
@@ -459,8 +510,11 @@ export class GestureRig {
     this.touched = false;
   }
 
-  /** Lays `p` over what is there: first what lasts (scene/acts.ts), then the gesture of the moment. */
-  add(p: GesturePose): void {
+  /**
+   * Lays `p` over what is there: first what lasts (scene/acts.ts), then the gesture of the moment. `leftKeeps`: the left
+   * arm stays as long as it is, whatever hangs on it.
+   */
+  add(p: GesturePose, leftKeeps = false): void {
     this.touch();
     const [torso, , left, right] = this.bones;
     if (p.crouch > 0) {
@@ -471,7 +525,7 @@ export class GestureRig {
     }
     if (p.left.w > 0) left?.quaternion.slerp(turnTo.setFromUnitVectors(LEFT, dir.set(p.left.x, p.left.y, p.left.z)), p.left.w);
     if (p.right.w > 0) right?.quaternion.slerp(turnTo.setFromUnitVectors(RIGHT, dir.set(p.right.x, p.right.y, p.right.z)), p.right.w);
-    if (p.reach > 0) this.stretch(p.reach);
+    if (p.reach > 0) this.stretch(p.reach, leftKeeps);
     if (p.torsoPitch !== 0 || p.torsoRoll !== 0) torso?.quaternion.multiply(turnTo.setFromEuler(euler.set(p.torsoPitch, 0, p.torsoRoll)));
     this.look(p.headYaw, p.headPitch, p.headRoll);
   }
@@ -492,8 +546,8 @@ export class GestureRig {
   }
 
   /** The arms lie along x at bind pose. */
-  private stretch(by: number): void {
-    this.bones[2]?.scale.setX(1 + by);
+  private stretch(by: number, leftKeeps = false): void {
+    this.bones[2]?.scale.setX(leftKeeps ? 1 : 1 + by);
     this.bones[3]?.scale.setX(1 + by);
   }
 

@@ -5,7 +5,7 @@
 import * as THREE from 'three';
 import type { MemberAid } from '@agent-office/shared';
 import { SEAT_Y, pathLength, pointAlong, walkPath, type Spot, type Vec2 } from '../logic/layout.ts';
-import { canHop, isWheeled } from '../logic/aids.ts';
+import { canHop, footingOf, howTo, isWheeled } from '../logic/aids.ts';
 import { poseAlong, type Pose, type Route } from '../logic/wheelRoute.ts';
 import { angleDelta, approach, easeInOutSine, walkDuration } from '../logic/motion.ts';
 
@@ -28,9 +28,11 @@ export const EMOTE_REPEATS = 2;
 
 /**
  * The clip an emote plays: a seated person nods instead (the jump's legs would go through the chair) and raises the arms
- * (cheerSwing), and so does somebody whose aid makes jumping wrong (logic/aids.ts canHop).
+ * (cheerSwing), and so does somebody whose aid makes jumping wrong (logic/aids.ts canHop). With a cane nobody bends
+ * down to pick something up: they reach out for it.
  */
 export function emoteClip(emote: Emote, pose: Spot['pose'], aid?: MemberAid | null): Emote {
+  if (emote === CLIPS.pickUp && howTo('pick', footingOf(aid, pose === 'sit')) === 'instead') return CLIPS.wave;
   return emote === CLIPS.jump && (pose === 'sit' || !canHop(aid)) ? CLIPS.yes : emote;
 }
 
@@ -348,15 +350,17 @@ export class HoldingArm {
 
   /**
    * `grip` 0..1: how much of the holding pose, so a gesture takes the arm over and gives it back without a jump.
-   * `swing` moves the arm on from there (aidSwing).
+   * `swing` moves the arm on from there (aidSwing). `upright`: by the hips and not by the chest, so what stands on the
+   * floor stays there while its owner breathes.
    */
-  apply(grip = 1, swing?: { forward: number; aside: number }): void {
+  apply(grip = 1, swing?: { forward: number; aside: number }, upright = false): void {
     if (!this.arm || this.held || grip <= 0) return;
     this.saved.copy(this.arm.quaternion);
     if (grip >= 1) this.arm.quaternion.copy(this.turn);
     else this.arm.quaternion.slerp(this.turn, grip);
     if (swing?.forward) this.arm.quaternion.premultiply(swingScratch.turn.setFromAxisAngle(swingScratch.axis.x, swing.forward));
     if (swing?.aside) this.arm.quaternion.premultiply(swingScratch.turn.setFromAxisAngle(swingScratch.axis.y, swing.aside));
+    if (upright && this.arm.parent) this.arm.quaternion.premultiply(swingScratch.turn.copy(this.arm.parent.quaternion).invert());
     this.held = true;
   }
 }

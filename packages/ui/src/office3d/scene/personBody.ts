@@ -2,11 +2,13 @@
 // held out, where the head looks and the drop of sweat, laid over the clips Person.tsx plays. Kept out of React: it
 // changes every frame and nothing renders because of it. test/office3d/personBody.test.ts.
 import type * as THREE from 'three';
+import type { MemberAid } from '@agent-office/shared';
+import { footingOf, howTo, type Footing, type How } from '../logic/aids.ts';
 import type { Spot, Vec2 } from '../logic/layout.ts';
 import { angleDelta } from '../logic/motion.ts';
 import { ACT_FADE, ACT_ONCE, actPose, asleepInPicture, scalePose, usesHands, type Act } from './acts.ts';
 import {
-  GAZE_PITCH, GestureQueue, PassingGreetings, beatNod, clearPose, emptyPose, followGaze, gazeYaw, gentle, gesturePose, headOnly, mirrorPose, noteGesture, passing, playGesture, type Cue, type GestureRig,
+  GAZE_PITCH, GestureQueue, PassingGreetings, beatNod, clearPose, emptyPose, followGaze, gazeYaw, gentle, gesturePose, headOnly, mirrorPose, noteGesture, oneHandPose, passing, playGesture, type Cue, type GesturePose, type GestureRig,
 } from './gestures.ts';
 import { personSeed, type MotionState } from './personMotion.ts';
 import type { SceneRuntime } from './sceneContext.ts';
@@ -33,7 +35,9 @@ export interface Wanted {
   gaze?: Vec2;
   carrying: boolean;
   headphones: boolean;
-  /** Never leaves the seat (ScenePerson.seatFixed): no hop lifts them off the floor, and their knees do not bend for one. */
+  /** The aid they use: what they do and how is up to logic/aids.ts MOVES. */
+  aid?: MemberAid | null;
+  /** Never leaves the seat (ScenePerson.seatFixed): the same as with wheels. */
   seatFixed?: boolean;
   /** Their task does not go on now (paused, or it went wrong): nobody rolls their sleeves up for it. */
   stopped?: boolean;
@@ -48,8 +52,6 @@ export interface BodyFrame {
   emoting: boolean;
   /** The right hand holds something now. */
   handFull: boolean;
-  /** The left hand is on a cane or a crutch now: the right one makes the gesture, whatever it holds. */
-  leftFull?: boolean;
 }
 
 export class PersonBody {
@@ -85,9 +87,9 @@ export class PersonBody {
     this.seed = personSeed(id);
   }
 
-  /** What lasts. `handFull`: something is held in the right hand, so a folder goes into the left one, unless that has a cane (`leftFull`). */
-  want(next: Wanted, handFull: boolean, leftFull = false): void {
-    if (next.carrying && !this.wanted.carrying) this.folderHand = handFull && !leftFull ? 'left' : 'right';
+  /** What lasts. `handFull`: something is held in the right hand, so a folder goes into the left one, unless that has a cane. */
+  want(next: Wanted, handFull: boolean): void {
+    if (next.carrying && !this.wanted.carrying) this.folderHand = handFull && footingOf(next.aid, false) !== 'cane' ? 'left' : 'right';
     if (next.stopped && !this.wanted.stopped) this.queue.drop('sleeves');
     this.wanted = next;
     this.runtime.setMoving(this.key, true);
@@ -133,7 +135,8 @@ export class PersonBody {
     // after a rest is another matter: nothing went on before it.
     const dt = this.moving ? f.dt : Math.min(f.dt, FIRST_STEP);
     if (still && this.queue.busy) this.queue.clear();
-    const acting = this.act(rig, group, walking, still, dt);
+    const footing: Footing = this.wanted.seatFixed ? 'wheels' : footingOf(this.wanted.aid, target.pose === 'sit' && !walking);
+    const acting = this.act(rig, group, walking, still, dt, footing);
     if (walking && !still) this.greet(s, dt);
 
     const last = this.queue.current;
@@ -151,12 +154,12 @@ export class PersonBody {
     let pitch = 0;
     let turn = 0;
     if (now) {
-      const p = scalePose(gesturePose(now.cue.gesture, now.seconds, this.pose), now.weight);
-      if (arms && !f.leftFull && (f.handFull || this.seed > LEFT_HANDED)) mirrorPose(p);
-      // A cup or a cane does not get longer with the arm.
-      if (f.handFull || f.leftFull) p.reach = 0;
-      // Knees bend to jump; whoever stays in the seat keeps the feet where they are.
-      if (this.wanted.seatFixed) p.crouch = 0;
+      const how = howTo(now.cue.gesture, footing);
+      const p = scalePose((how === 'instead' ? oneHandPose : gesturePose)(now.cue.gesture, now.seconds, this.pose), now.weight);
+      if (arms && footing !== 'cane' && (f.handFull || this.seed > LEFT_HANDED)) mirrorPose(p);
+      // A cup does not get longer with the arm.
+      if (f.handFull) p.reach = 0;
+      keepFooting(p, how, footing);
       const at = this.lookingAt(now.cue, camera);
       if (at) {
         const dx = at.x - s.pos.x;
@@ -169,9 +172,9 @@ export class PersonBody {
           if (now.cue.at === 'user') pitch = -Math.min(GAZE_PITCH, Math.max(0, Math.atan2(camera.position.y - s.y - HEAD_Y, Math.hypot(dx, dz)))) * p.look;
         }
       }
-      rig.gestures.add(p);
+      rig.gestures.add(p, footing === 'cane');
       // Off a chair it is a bounce, and nobody sinks into the seat.
-      if (!this.wanted.seatFixed) group.position.y += target.pose === 'sit' ? Math.max(0, p.lift) * 0.4 : p.lift;
+      group.position.y += target.pose === 'sit' ? Math.max(0, p.lift) * 0.4 : p.lift;
     } else if (this.wanted.gaze && !walking) yaw = gazeYaw(s.pos, s.heading, this.wanted.gaze) ?? 0;
     // A head that shakes or nods by itself looks ahead.
     if (f.emoting) yaw = pitch = 0;
@@ -203,8 +206,9 @@ export class PersonBody {
   }
 
   /** The act comes, goes on, goes; another one waits until the last has gone. True while it has to be drawn anew. */
-  private act(rig: { gestures: GestureRig; holder: THREE.Object3D }, group: THREE.Object3D, walking: boolean, still: boolean, dt: number): boolean {
-    const next = walking || still ? null : this.wanted.act ?? null;
+  private act(rig: { gestures: GestureRig; holder: THREE.Object3D }, group: THREE.Object3D, walking: boolean, still: boolean, dt: number, footing: Footing): boolean {
+    const asked = walking || still ? null : this.wanted.act ?? null;
+    const next = asked && howTo(asked, footing) !== 'not' ? asked : null;
     if (this.doing !== next && (this.actWeight <= 0 || still)) {
       this.doing = next;
       this.actSeconds = 0;
@@ -217,8 +221,10 @@ export class PersonBody {
     const once = ACT_ONCE[this.doing];
     const playing = once !== undefined && this.actSeconds < once;
     if (playing || this.runtime.animate) this.actSeconds += dt;
-    const p = scalePose(actPose(this.doing, this.actSeconds, this.seed, this.pose), this.actWeight);
-    rig.gestures.add(p);
+    const how = howTo(this.doing, footing);
+    const p = scalePose(actPose(this.doing, this.actSeconds, this.seed, this.pose, how === 'instead'), this.actWeight);
+    keepFooting(p, how, footing);
+    rig.gestures.add(p, footing === 'cane');
     group.position.y += p.lift;
     if (p.recline > 0) {
       // Tipped back around the hips, not around the feet.
@@ -249,6 +255,12 @@ export class PersonBody {
     this.place.z = camera.position.z;
     return this.place;
   }
+}
+
+/** Takes out of `p` what somebody on this footing does not do: leave the floor, bend the knees, lean on a cane that stands. */
+function keepFooting(p: GesturePose, how: How, footing: Footing): void {
+  if (how !== 'do') p.lift = p.crouch = 0;
+  if (footing === 'cane') p.left.w = p.torsoPitch = p.torsoRoll = 0;
 }
 
 /** `now` a step nearer to 0 or 1, ACT_FADE seconds from one to the other. */
