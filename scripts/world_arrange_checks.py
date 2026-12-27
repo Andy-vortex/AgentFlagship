@@ -8,7 +8,7 @@ scripts/ui-screenshots-world.mts answering /api/world. With real presses of the 
   - a drag that begins on a piece turns the camera and selects nothing; members and pets keep their own clicks;
   - with the panel shut a click on a piece is nothing at all.
 check_arrange_endings(browser, url, tmp, out), on a page of its own, checks what is said when a change does not simply go through,
-always read where it is in sight at the foot of the panel, with the list scrolled to its end:
+always read where it is in sight at the foot of the panel, with the list at its head and scrolled to its end:
   - refused, overtaken by another page, without an answer: never called done, the reason or "not known", and in the end the word of the world;
   - a double click on 收起 puts one piece away; a search that leaves the selected piece out keeps its row on top.
 Where things are in the picture comes from the page (window.__AO_OFFICE3D_STATS__: arrangeSpots, personBox).
@@ -219,7 +219,7 @@ FOOT = """() => {
   const f = foot.getBoundingClientRect(), p = panel.getBoundingClientRect(), on = document.elementFromPoint(f.left + f.width / 2, f.bottom - 3);
   return { text: foot.innerText, sight: f.height > 10 && f.top >= p.top && f.bottom <= p.bottom + 1 && foot.contains(on) };
 }"""
-SCROLL_TO_END = "() => { const p = document.querySelector('[data-testid=office3d-arrange]'); p.scrollTop = p.scrollHeight; }"
+SCROLL = "(end) => { const p = document.querySelector('[data-testid=office3d-arrange]'); p.scrollTop = end ? p.scrollHeight : 0; }"
 # The frame of the selected row and the rows that are not laid out while out of sight, as the browser has them.
 ROW_STYLE = """(id) => { const s = getComputedStyle(document.querySelector(`[data-owned-id="${id}"]`)); return [s.boxShadow !== 'none', s.contentVisibility]; }"""
 
@@ -253,15 +253,16 @@ def check_arrange_endings(browser, url, tmp, out):
         refused = lambda r: r.fulfill(status=409, content_type='application/json', body=json.dumps({'code': 'PLACEMENT_LIMIT', 'error': '满了'}))
 
         def foot(*words, never=()):
-            """The foot says all of it, in sight with the list at its end, and none of `never`."""
-            for _ in range(100):
-                page.evaluate(SCROLL_TO_END)
-                now = page.evaluate(FOOT)
-                if now['sight'] and all(w in now['text'] for w in words):
-                    break
-                page.wait_for_timeout(100)
-            assert now['sight'] and all(w in now['text'] for w in words), (words, now)
-            assert not any(w in now['text'] for w in never), ('said too much', never, now)
+            """The foot says all of it, in sight with the list at its head and at its end, and none of `never`."""
+            for end in (False, True):
+                for _ in range(100):
+                    page.evaluate(SCROLL, end)
+                    now = page.evaluate(FOOT)
+                    if now['sight'] and all(w in now['text'] for w in words):
+                        break
+                    page.wait_for_timeout(100)
+                assert now['sight'] and all(w in now['text'] for w in words), (words, 'at the end' if end else 'at the head', now)
+                assert not any(w in now['text'] for w in never), ('said too much', never, now)
 
         a.row(piece).locator('.o3d-grid-item__pick').click()
         a.selected(piece)
