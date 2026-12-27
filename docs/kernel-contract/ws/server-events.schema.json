@@ -73,6 +73,9 @@
       "$ref": "#/$defs/message.LOCAL_PROJECT_UPDATED"
     },
     {
+      "$ref": "#/$defs/message.LOCAL_COPY_PROGRESS"
+    },
+    {
       "$ref": "#/$defs/message.ORG_UPDATED"
     },
     {
@@ -566,6 +569,9 @@
     },
     "message.LOCAL_PROJECT_UPDATED": {
       "$ref": "#/$defs/LocalProjectServerEvent"
+    },
+    "message.LOCAL_COPY_PROGRESS": {
+      "$ref": "#/$defs/LocalCopyProgressEvent"
     },
     "message.ORG_UPDATED": {
       "$ref": "#/$defs/OrgServerEvent"
@@ -1514,6 +1520,43 @@
         "gross",
         "memberDelta",
         "treasuryDelta"
+      ]
+    },
+    "LocalCopyProgressEvent": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "LOCAL_COPY_PROGRESS"
+        },
+        "id": {
+          "type": "string"
+        },
+        "step": {
+          "enum": [
+            "looking",
+            "deleting"
+          ]
+        },
+        "files": {
+          "type": "number"
+        },
+        "total": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "number"
+            }
+          ]
+        }
+      },
+      "required": [
+        "type",
+        "id",
+        "step",
+        "files",
+        "total"
       ]
     },
     "LocalProject": {

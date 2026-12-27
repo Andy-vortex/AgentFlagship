@@ -551,7 +551,9 @@ paths:
       operationId: "deleteApiLocalProjectsLeftoversName"
       x-kernel: "rust-only"
       x-source: "packages/shared/src/local-projects.ts"
-      description: "Deletes one copy no project uses, by the user's own decision. The first request never does: it is refused with what is in the copy (LOCAL_PROJECT_UNMERGED, `check`), and only its digest, sent back as `seen`, deletes. One whose deletion stopped in the middle (state half) goes on without it. Refused for the copy of a project."
+      x-events:
+        - "LOCAL_COPY_PROGRESS"
+      description: "Deletes one copy no project uses, by the user's own decision. The first request never does: it is refused with what is in the copy (LOCAL_PROJECT_UNMERGED, `check`), and only its digest, sent back as `seen`, deletes. One whose deletion stopped in the middle (state half) goes on without it. Refused for the copy of a project. Refused as well (LOCAL_PROJECT_IN_USE, the message names what and where) while anything in it cannot be read, since then nobody can tell whether it changed. The look can be stopped with POST /api/local-projects/{id}/cancel (LOCAL_PROJECT_CANCELLED: nothing was deleted)."
       parameters:
         - name: "name"
           in: "path"
@@ -606,6 +608,7 @@ paths:
                   - "LOCAL_PROJECT_IN_USE"
                   - "LOCAL_PROJECT_UNMERGED"
                   - "LOCAL_PROJECT_DELETE_FAILED"
+                  - "LOCAL_PROJECT_CANCELLED"
         "500":
           $ref: "#/components/responses/InternalError"
   "/api/local-projects/{id}":
@@ -707,7 +710,8 @@ paths:
       x-source: "packages/shared/src/local-projects.ts"
       x-events:
         - "LOCAL_PROJECT_UPDATED"
-      description: "Deletes the internal copy and the record. The user's folder is not touched."
+        - "LOCAL_COPY_PROGRESS"
+      description: "Deletes the internal copy and the record. The user's folder is not touched. The first request never does: as for a copy no project uses, it is refused with what is in the copy, and only the digest of that, sent back as `seen`, deletes. A copy that did not get its name back from an earlier try is found under the one it has. Refused while anything in the copy cannot be read; the look can be stopped with POST /api/local-projects/{id}/cancel."
       parameters:
         - name: "id"
           in: "path"
@@ -763,6 +767,7 @@ paths:
                   - "LOCAL_PROJECT_IN_USE"
                   - "LOCAL_PROJECT_DELETE_FAILED"
                   - "LOCAL_PROJECT_UNMERGED"
+                  - "LOCAL_PROJECT_CANCELLED"
         "500":
           $ref: "#/components/responses/InternalError"
   "/api/local-projects/{id}/answer":
@@ -835,7 +840,7 @@ paths:
       x-source: "packages/shared/src/local-projects.ts"
       x-events:
         - "LOCAL_PROJECT_UPDATED"
-      description: "Asks the running import or refresh to stop (between two files; once the copy is being recorded it goes through), or drops the open question. Nothing to cancel is not an error."
+      description: "Asks the running import or refresh to stop (between two files; once the copy is being recorded it goes through), or drops the open question. Nothing to cancel is not an error. Also stops looking through a copy that is to be deleted: that deletion is refused with LOCAL_PROJECT_CANCELLED, and nothing was deleted. For a copy no project uses, `id` is the first twelve characters of its name, and `project` is null. A deletion that has begun is not stopped."
       parameters:
         - name: "id"
           in: "path"
@@ -848,7 +853,7 @@ paths:
           content:
             "application/json":
               schema:
-                $ref: "#/components/schemas/LocalProjectResponse"
+                $ref: "#/components/schemas/CancelLocalProjectResponse"
         "401":
           $ref: "#/components/responses/Unauthorized"
         "403":
@@ -7619,6 +7624,7 @@ components:
             - "unchecked"
             - "checked"
             - "half"
+            - "renamed"
         since:
           anyOf:
             - type: "null"
@@ -7827,6 +7833,15 @@ components:
       properties:
         project:
           $ref: "#/components/schemas/LocalProject"
+      required:
+        - "project"
+    CancelLocalProjectResponse:
+      type: "object"
+      properties:
+        project:
+          anyOf:
+            - type: "null"
+            - $ref: "#/components/schemas/LocalProject"
       required:
         - "project"
     LocalProjectsResponse:

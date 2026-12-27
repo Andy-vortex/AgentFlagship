@@ -25,7 +25,7 @@ import type {
   SkillItem,
 } from './store-types.js';
 import type { WorldServerEvent } from './world.js';
-import type { LocalProjectServerEvent } from './local-projects.js';
+import type { LocalCopyProgressEvent, LocalProjectServerEvent } from './local-projects.js';
 import type { OrgServerEvent } from './org.js';
 import type { ScheduleServerEvent } from './schedule.js';
 
@@ -549,6 +549,7 @@ export type WsServerEvent =
   | WorldServerEvent
   /** Local folder projects (local-projects.ts). */
   | LocalProjectServerEvent
+  | LocalCopyProgressEvent
   /** The organization (org.ts). */
   | OrgServerEvent
   /** Scheduled tasks (schedule.ts). */

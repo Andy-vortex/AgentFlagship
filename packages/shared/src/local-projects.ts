@@ -32,6 +32,8 @@ export const LOCAL_PROJECT_ERROR_CODES = [
   'LOCAL_PROJECT_DELETE_FAILED',
   /** Nothing was deleted yet: `check` tells what is in the copy. Delete with `seen` = the digest of what the user saw. */
   'LOCAL_PROJECT_UNMERGED',
+  /** The user stopped the look into the copy that a deletion begins with. Nothing was deleted. */
+  'LOCAL_PROJECT_CANCELLED',
   'LOCAL_FOLDER_IS_GIT',
   'GIT_MISSING',
 ] as const;
@@ -178,6 +180,11 @@ export interface LocalProjectResponse {
   project: LocalProject;
 }
 
+/** `project` is `null` when it was a copy no project uses that was being looked through. */
+export interface CancelLocalProjectResponse {
+  project: LocalProject | null;
+}
+
 export interface LocalProjectsResponse {
   projects: LocalProject[];
 }
@@ -238,11 +245,12 @@ export interface LocalLeftover {
   /**
    * `unchecked`: nobody could look into it yet. `checked`: `found` is what was in it at `checkedAt`. `half`: a deletion
    * the user agreed to stopped in the middle; the next start goes on, or the user does, without being asked again.
+   * `renamed`: it was not deleted, but did not get its name back; all of it is there, and it can be deleted like any other.
    */
-  state: 'unchecked' | 'checked' | 'half';
+  state: 'unchecked' | 'checked' | 'half' | 'renamed';
   /** When it was first seen to have no project; `null` until the next start. */
   since: number | null;
-  /** For the user: why it could not be looked into, or not be deleted to the end. */
+  /** For the user: why it could not be looked into or not be deleted to the end, or what it is called now and where it is. */
   why: string | null;
   found: LocalCopyFinding[];
   /** `null` while nobody counted. */
@@ -289,3 +297,10 @@ export interface AnswerLocalProjectRequest {
 
 /** Sent to every socket. `project` is `null` once the project was removed. */
 export type LocalProjectServerEvent = { type: 'LOCAL_PROJECT_UPDATED'; id: string; project: LocalProject | null };
+
+/**
+ * How far the look into a copy that is to be deleted is, or the deletion. `id`: of its project, or the first twelve
+ * characters of its folder's name. `looking` can be stopped (`cancelLocalProject`), `deleting` cannot. `total` is `null`
+ * while nobody counted yet.
+ */
+export type LocalCopyProgressEvent = { type: 'LOCAL_COPY_PROGRESS'; id: string; step: 'looking' | 'deleting'; files: number; total: number | null };
