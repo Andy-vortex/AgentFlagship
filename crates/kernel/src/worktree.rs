@@ -24,6 +24,7 @@ pub mod answers;
 #[path = "worktree_gate.rs"]
 mod gate;
 pub use answers::{Answers, NoAnswer, Place, WorkTree};
+pub use gate::{Registered, registered_below};
 
 /// [`gate::registers`].
 pub fn registers(root: &Path) -> bool {

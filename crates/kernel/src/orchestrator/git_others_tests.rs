@@ -246,8 +246,15 @@ async fn nothing_in_another_repository_inside_of_a_members_tree_is_its_work() {
         std::fs::remove_dir_all(folder).unwrap();
         Box::new(())
     });
+    // As `git worktree remove` leaves it when it is stopped half way: that begins with the files.
+    let begun: (&str, Spoil) = ("there, its `.git` gone", |entry| {
+        std::fs::remove_file(std::fs::read_to_string(entry.join("gitdir")).unwrap().trim()).unwrap();
+        Box::new(())
+    });
     // Where it is, whether its `.git` is a folder, and what is the matter with it.
     let cases = [
+        (one, false, "", begun),
+        (deeper, false, "", begun),
         (one, false, "", sound),
         (one, false, "HEAD", removed),
         (one, false, "HEAD", shut),
@@ -305,6 +312,47 @@ async fn nothing_in_another_repository_inside_of_a_members_tree_is_its_work() {
         let receipt = run.receipt(&name, &member, &task).await;
         assert_eq!(receipt["status"], "PASSED", "{scene}: {receipt}");
         assert_eq!(run.stage(&member, Some(&folder_scope)).await, Ok(vec![own]), "{scene}");
+    }
+    run.end().await;
+}
+
+// With its `.git` gone only the registration tells that a folder is another work tree. One that cannot be read may be
+// that of a folder of its name, and of no other: a member works beside others whose registrations come and go.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_registration_that_cannot_be_read_speaks_against_a_folder_of_its_name_only() {
+    let run = Run::new("inside-unread").await;
+    for (n, (state, spoil)) in STATES.into_iter().enumerate() {
+        let (mine, theirs) = (format!("m{n}"), format!("o{n}"));
+        let (member, other) = (run.member(&mine).await, run.member(&theirs).await);
+        let root = &member.execution_path;
+        std::fs::create_dir(root.join("src")).unwrap();
+        let own = format!("src/{mine}.txt");
+        std::fs::rename(root.join(format!("{mine}.txt")), root.join(&own)).unwrap();
+        let task = json!({"role": "implement", "targetFiles": [own], "writeScope": ["src"]});
+        let scope = ["src".to_string()];
+
+        // That of a member beside it, in the same state.
+        let held = spoil(&entry(&other).join("gitdir"));
+        let receipt = run.receipt(&mine, &member, &task).await;
+        let staged = run.stage(&member, Some(&scope)).await;
+        drop(held);
+        assert_eq!((receipt["status"].as_str(), staged), (Some("PASSED"), Ok(vec![own.clone()])), "{state}: {receipt}");
+        std::fs::remove_dir_all(entry(&other)).unwrap();
+
+        // That of a work tree inside of its own.
+        let inner = Context { execution_path: root.join("src/inner"), ..member.clone() };
+        git(&run.dir, &["worktree", "add", "-q", "-b", &format!("inner{n}"), &inner.execution_path.to_string_lossy(), &run.first]).await;
+        let kept = entry(&inner);
+        std::fs::remove_file(inner.execution_path.join(".git")).unwrap();
+        let held = spoil(&kept.join("gitdir"));
+        let receipt = run.receipt(&mine, &member, &task).await;
+        let staged = run.stage(&member, Some(&scope)).await;
+        drop(held);
+        let unsure = |told: &str| told.contains("看不出 src/inner 是不是另一个工作树 / 仓库（");
+        assert!(receipt["status"] != "PASSED" && unsure(receipt["summary"].as_str().unwrap()), "{state}: {receipt}");
+        assert!(staged.as_ref().is_err_and(|told| unsure(told)), "{state}: {staged:?}");
+        std::fs::remove_dir_all(&inner.execution_path).unwrap();
+        std::fs::remove_dir_all(&kept).unwrap();
     }
     run.end().await;
 }

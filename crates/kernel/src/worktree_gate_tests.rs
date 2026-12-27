@@ -343,3 +343,71 @@ async fn a_work_tree_is_registered_by_its_own_entry_alone() {
     std::fs::remove_dir_all(&entry).unwrap();
     assert!(!gate::registers(&linked));
 }
+
+// However the place is written, it is the folder that counts.
+#[test]
+fn a_registered_place_is_found_in_every_spelling() {
+    let base = crate::util::test_dir("gate-places");
+    let root = base.join("root");
+    let (inner, beside) = (root.join("src/Inner"), base.join("root-beside"));
+    for folder in [&inner, &beside, &root.join("other")] {
+        std::fs::create_dir_all(folder).unwrap();
+    }
+    crate::util::dir_link(&base.join("way"), &root.join("src"));
+    let entry = root.join(".git/worktrees/e");
+    std::fs::create_dir_all(&entry).unwrap();
+    let plain = inner.join(".git").to_string_lossy().into_owned();
+    let mut spellings = vec![
+        plain.clone(),
+        plain.replace('\\', "/"),
+        format!("{plain}/\n"),
+        base.join("way/Inner/.git").to_string_lossy().into_owned(),
+        root.join("other/../src/Inner/.git").to_string_lossy().into_owned(),
+        "../../../src/Inner/.git\n".into(),
+    ];
+    if cfg!(windows) {
+        spellings.extend([plain.to_uppercase(), plain.to_lowercase(), format!(r"\\?\{plain}"), format!(r"\\?\{plain}").replace('\\', "/")]);
+    }
+    for spelling in spellings {
+        std::fs::write(entry.join("gitdir"), &spelling).unwrap();
+        let found = gate::registered_below(&root).unwrap();
+        assert_eq!(found.has(&inner), Ok(true), "{spelling}");
+        for folder in [root.join("src"), root.join("other"), root.join("gone")] {
+            assert_eq!(found.has(&folder), Ok(false), "{spelling}: {}", folder.display());
+        }
+    }
+    // Not below the root: the root itself, one whose name only begins like it, and one that is gone.
+    for place in [root.join(".git"), beside.join(".git"), root.join("gone/.git")] {
+        std::fs::write(entry.join("gitdir"), place.to_string_lossy().as_bytes()).unwrap();
+        let found = gate::registered_below(&root).unwrap();
+        for folder in [&inner, &root.join("src"), &root.join("gone")] {
+            assert_eq!(found.has(folder), Ok(false), "{}: {}", place.display(), folder.display());
+        }
+    }
+    // What is no place at all is not "nowhere".
+    for nothing in ["", "\n", "src/Inner", "\u{fffd}/.git"] {
+        std::fs::write(entry.join("gitdir"), nothing).unwrap();
+        let found = gate::registered_below(&root).unwrap();
+        assert!(found.has(&base.join("e")).is_err(), "{nothing:?}");
+        assert_eq!(found.has(&inner), Ok(false), "{nothing:?}");
+    }
+}
+
+// As Git 2.56 names them.
+#[tokio::test]
+async fn a_registration_is_known_by_the_name_of_its_folder() {
+    let repo = Repo::new().await;
+    let registry = repo.dir.join(".git/worktrees");
+    std::fs::create_dir_all(&registry).unwrap();
+    let names = || std::fs::read_dir(&registry).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect::<BTreeSet<_>>();
+    for (n, name) in ["inner", "inner", "Inner 2", "a.b~1", "x.lock", "中 文", "@{", ".dot"].into_iter().enumerate() {
+        let before = names();
+        let place = repo.plain.join(format!("in{n}")).join(name);
+        let done = git(&repo.dir, &["worktree", "add", "-q", "--detach", &place.to_string_lossy()]).await;
+        assert!(done.ok, "{name}: {done:?}");
+        let made = names().difference(&before).next().cloned().expect(name);
+        assert!(gate::named_after(&made, name), "{made} for {name}");
+        assert!(!gate::named_after(&made, "other"), "{made}");
+    }
+    assert!(!gate::named_after("inner", "inner2") && !gate::named_after("o1", "src"));
+}

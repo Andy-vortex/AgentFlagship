@@ -249,3 +249,84 @@ fn registration(entry: &Path, whole: bool) -> Fit {
     }
     Ok(())
 }
+
+/// The work trees that are registered at a place below a folder, by the disk alone.
+pub struct Registered {
+    /// Their real places.
+    places: Vec<PathBuf>,
+    /// Names of the registrations that do not tell their place just now, and why.
+    unplaced: Vec<(String, String)>,
+}
+
+/// `Err` when the registrations cannot be listed. `root` is the root of a work tree; its own does not count.
+pub fn registered_below(root: &Path) -> Fit<Registered> {
+    let (own, _) = storage(root)?.ok_or_else(|| lacks(&root.join(".git")))?;
+    let (root, registry) = (fs::canonicalize(root).map_err(|e| shut(root, &e))?, common(&own)?.join("worktrees"));
+    let mut found = Registered { places: vec![], unplaced: vec![] };
+    if super::answers::absent(&registry) {
+        return Ok(found);
+    }
+    let own = fs::canonicalize(&own).map_err(|e| shut(&own, &e))?;
+    for entry in within(&registry)?.iter().map(fs::DirEntry::path) {
+        if fs::canonicalize(&entry).is_ok_and(|entry| entry == own) {
+            continue;
+        }
+        match place(&entry) {
+            Ok(Some(tree)) if tree != root && tree.starts_with(&root) => found.places.push(tree),
+            Ok(_) => {}
+            // It was listed, and is gone altogether: so is its work tree, which Git takes away before it.
+            Err(_) if super::answers::absent(&entry) => {}
+            Err(why) => found.unplaced.push((entry.file_name().unwrap_or_default().to_string_lossy().into_owned(), why)),
+        }
+    }
+    Ok(found)
+}
+
+/// Where the work tree of a registration really is; `None` when nothing is there.
+fn place(entry: &Path) -> Fit<Option<PathBuf>> {
+    let named = entry.join("gitdir");
+    let mut written = text(&named)?;
+    if cfg!(windows) {
+        // Git writes `/`, which Windows does not take for a separator behind `\\?\`.
+        written = written.replace('/', "\\");
+    }
+    let file = entry.join(written.trim());
+    // What is not UTF-8 was replaced when it was read.
+    let tree =
+        file.parent().filter(|_| file.file_name().is_some_and(|name| name.eq_ignore_ascii_case(".git")) && !written.contains('\u{fffd}'));
+    let tree = tree.ok_or_else(|| format!("{} 里写的不是一个工作树的位置", named.display()))?;
+    match fs::canonicalize(tree) {
+        Ok(real) => Ok(Some(real)),
+        Err(e) if matches!(e.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => Ok(None),
+        Err(e) => Err(shut(tree, &e)),
+    }
+}
+
+impl Registered {
+    /// Whether `folder` is one of them. `Err` when it can be the one of a registration that does not tell its place.
+    /// Such a registration does not speak against every folder there is: another member's is in that state each time
+    /// its work tree is taken away, and this one's work would not count for it. Git names a registration after the
+    /// folder it makes, so it can only be one of that name.
+    pub fn has(&self, folder: &Path) -> Fit<bool> {
+        let name = folder.file_name().unwrap_or_default().to_string_lossy();
+        if let Some((_, why)) = self.unplaced.iter().find(|(entry, _)| named_after(entry, &name)) {
+            return Err(why.clone());
+        }
+        if self.places.is_empty() {
+            return Ok(false);
+        }
+        match fs::canonicalize(folder) {
+            Ok(real) => Ok(self.places.contains(&real)),
+            Err(e) if matches!(e.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => Ok(false),
+            Err(e) => Err(shut(folder, &e)),
+        }
+    }
+}
+
+/// Whether Git may have given a registration the name `entry` for a folder `name`: it puts `-` for what a ref may not
+/// have, leaves `.lock` out, and adds a number when the name is taken. Rather once too often than not.
+pub(super) fn named_after(entry: &str, name: &str) -> bool {
+    let plain = |text: &str| text.to_lowercase().chars().filter(|c| c.is_alphanumeric()).collect::<String>();
+    let name = name.to_lowercase();
+    plain(entry).strip_prefix(&plain(name.trim_end_matches(".lock"))).is_some_and(|rest| rest.chars().all(|c| c.is_ascii_digit()))
+}
