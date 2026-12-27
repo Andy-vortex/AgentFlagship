@@ -105,4 +105,17 @@ test('a task goes by its title; its number is in the details, and beside the tit
     assert.match(container.textContent, /登录页/, action);
     assert.doesNotMatch(container.textContent, /t-7f3a/, `${action}: no bare number`);
   }
+
+  // The one to be handed over has the title of another: each place that names it before the user agrees tells the two apart.
+  const twin = { ...shown, suggestion: { ...suggestion, taskId: 't-02dd', affected: ['t-02dd'] } };
+  app.render(React.createElement(RecoveryCard, { key: 'twin', preview: twin }));
+  await settle();
+  assert.match(container.textContent, /本次可改派：改说明（t-02dd）/);
+  assert.match(container.textContent, /受影响任务 改说明（t-02dd） · 保留成果 改说明（t-91bc）/);
+  app.render(React.createElement(RecoveryConfirmation, { key: 'twin-reassign', preview: twin, action: 'reassign', agentId: 'gemini', onCancel() {}, disabled: false }));
+  await settle();
+  assert.match(container.textContent, /「改说明（t-02dd）」将从/);
+  app.render(React.createElement(RecoveryConfirmation, { key: 'twin-resume', preview: twin, action: 'resume', onCancel() {}, disabled: false }));
+  await settle();
+  assert.deepEqual(container.querySelectorAll('li').map((li) => li.textContent.split(' · ')[1]), ['登录页', '改说明（t-91bc）', '改说明（t-02dd）', 't-55ee']);
 });
