@@ -410,5 +410,7 @@ describe('the organization', { skip }, () => {
     const late = await switchOff(kernel);
     assert.deepEqual([late.status, late.body.code], [409, 'REVISION_CONFLICT']);
     assert.deepEqual(await get(kernel), mended);
+    await kernel.stop();
+    assert.equal(rows(kernel.home).enforced, 0, 'stored as off, not only told so');
   });
 });
