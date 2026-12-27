@@ -42,7 +42,7 @@ async fn org_now(o: &Office) -> Applied {
     o.state.db.call(|conn| Applied::now(conn)).await.unwrap()
 }
 
-fn drafting(agents: &[Value], supervisor: &str, goal: &str) -> PlanInput {
+pub(super) fn drafting(agents: &[Value], supervisor: &str, goal: &str) -> PlanInput {
     PlanInput {
         workspace: "/w".into(),
         supervisor_id: supervisor.into(),
@@ -65,7 +65,7 @@ fn drafting(agents: &[Value], supervisor: &str, goal: &str) -> PlanInput {
     }
 }
 
-async fn draft(input: &PlanInput, org: &Applied) -> Result<super::budget::Planned, DraftError> {
+pub(super) async fn draft(input: &PlanInput, org: &Applied) -> Result<super::budget::Planned, DraftError> {
     let (tx, mut rx) = tokio::sync::mpsc::channel(64);
     let drain = tokio::spawn(async move { while rx.recv().await.is_some() {} });
     let mut budget = Budget::new(Limits::from_json(&json!({})), input.assessment.level);

@@ -6,6 +6,7 @@ use serde_json::{Value, json};
 
 use super::complexity::Level;
 use super::plan_gate_fixture_tests::{GOAL, Office, answer, plan};
+use super::plan_gate_tests::{draft, drafting};
 use super::skill_use::member_skills;
 use super::worker_prompt::{Inputs, build};
 use super::{plans, plugins, runs};
@@ -316,6 +317,36 @@ async fn nobody_stands_in_to_plan_with_skills_he_may_not_use() {
             o.end().await;
         }
     }
+}
+
+// R9-R5: the same for who plans in his own right: Claude chosen for the planning while somebody else leads, and
+// Claude leading. Wherever the prompt's skills came from, one its position does not have keeps the prompt from it.
+#[tokio::test(flavor = "multi_thread")]
+async fn claude_gets_no_planning_prompt_with_a_skill_its_position_does_not_have() {
+    const FAILED: &str = "Claude CLI 启动失败";
+    const BARRED: &str = "“克劳德”的职位“员工”不允许用技能“beta”。";
+    let o = office("codex", vec![answer("好")]).await;
+    organize(&o, true, &["claude"], json!({ "skills": [key("alpha")] })).await;
+    let org = o.state.db.call(|conn| Applied::now(conn)).await.unwrap();
+    let agents = o.state.agents(None).await.unwrap();
+    let skill = |name: &str| o.state.skills.list(None).into_iter().find(|s| s.name == name).unwrap();
+    for (supervisor, route) in [("codex", Some(json!({ "targetKind": "cli", "agentId": "claude" }))), ("claude", None)] {
+        for (named, prerequisites, barred) in [
+            (None, vec!["alpha"], false),
+            (None, vec!["alpha", "beta"], true),
+            (Some("alpha"), vec![], false),
+            (Some("beta"), vec!["alpha"], true),
+        ] {
+            let mut input = drafting(&agents, supervisor, GOAL);
+            input.supervisor_route = route.clone();
+            input.skill = named.map(skill);
+            input.prerequisites = prerequisites.iter().map(|name| skill(name)).collect();
+            let planned = draft(&input, &org).await.unwrap();
+            let why = planned.diagnostics.join("\n");
+            assert_eq!((why.contains(BARRED), why.contains(FAILED)), (barred, !barred), "{supervisor} {named:?} {prerequisites:?}: {why}");
+        }
+    }
+    o.end().await;
 }
 
 // R9-R: a revised card names a skill only if it was read for it; with nothing enforced it keeps the old name.

@@ -700,6 +700,41 @@ async fn nothing_begins_with_somebody_whose_position_is_gone() {
     }
 }
 
+// R9-R5: everybody a run needs is asked by himself: who leads it, whom the user named for a task though the list
+// begins with somebody else, who is first on a list, and whom the card names where the list is empty. Who is on a
+// list only to take over is not, however the leader is spelled.
+#[tokio::test(flavor = "multi_thread")]
+async fn each_one_a_run_needs_is_asked_by_himself() {
+    let s = Started::new("start-needed").await;
+    s.organize(staffed(true)).await;
+    s.lose("kimi").await;
+    let ask = async |supervisor: &'static str, named: Value, card: &'static str, listed: Value| {
+        let state = s.f.state.clone();
+        let begun = s.f.state.db.call(move |conn| {
+            let (tasks, routes) = ([task("a", card)], json!({ "a": listed }));
+            let needed = org::supervise::Needed { supervisor, locked: named.as_object().unwrap(), tasks: &tasks, routes };
+            Ok(org::supervise::start_facts(&state, conn, &[], needed).map(|(_, routes)| routes).map_err(|e| (e.code, e.message)))
+        });
+        begun.await.unwrap()
+    };
+    let on = |ids: &[&str]| ids.iter().map(|id| json!({ "agentId": id })).collect::<Value>();
+    let gone = [
+        ask("kimi", json!({}), "gemini", on(&["gemini"])).await,
+        ask(" KIMI ", json!({}), "gemini", on(&["gemini"])).await,
+        ask("claude", json!({ "a": "kimi" }), "gemini", on(&["gemini"])).await,
+        ask("claude", json!({}), "gemini", on(&["kimi", "gemini"])).await,
+        ask("claude", json!({}), "kimi", on(&[])).await,
+        ask("claude", json!({}), "kimi", Value::Null).await,
+    ];
+    for (i, refused) in gone.into_iter().enumerate() {
+        let (code, why) = refused.unwrap_err();
+        assert!(code == Some(org::supervise::POSITION_LOST_CODE) && why.contains("“kimi”"), "{i}: {why}");
+    }
+    let begun = ask("Claude", json!({ "a": "gemini" }), "kimi", on(&["gemini", "kimi", "qwen"])).await;
+    assert_eq!(begun, Ok(json!({ "a": on(&["gemini", "qwen"]) })));
+    s.f.end().await;
+}
+
 // Somebody who takes no part holds nobody up, and is not on the lists of those who could take over. With the
 // limits off nobody is looked at, and the lists are what they were.
 #[tokio::test(flavor = "multi_thread")]
