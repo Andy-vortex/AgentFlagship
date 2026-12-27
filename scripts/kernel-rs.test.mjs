@@ -219,8 +219,8 @@ test('runner reports TIMEOUT on a hanging test file, continues to the next passi
 });
 
 test('what a system may leave out is this and no more', () => {
-  // P1 to P3 run on every Mac and every Linux. In each of the last two files macOS leaves out one test: the
-  // end of a killed kernel's processes, for which it has no subreaper.
+  // P1 to P3 run on every Mac and every Linux. The last two files hold the end of a killed kernel's
+  // processes: macOS once left that out, and may not any more.
   assert.deepEqual(PLATFORM_RULES, {
     'flow-containment-posix.test.ts': { platforms: ['linux', 'darwin'] },
     'flow-containment-windows.test.ts': { platforms: ['win32'] },
@@ -231,8 +231,8 @@ test('what a system may leave out is this and no more', () => {
     'flow-local-folder-windows-files.test.ts': { platforms: ['win32'] },
     'flow-local-folder-windows-names.test.ts': { platforms: ['win32'] },
     'flow-long-prompt.test.ts': { platforms: ['win32'] },
-    'flow-containment.test.ts': { allowSkippedByPlatform: { darwin: 1 } },
-    'flow-pause.test.ts': { allowSkippedByPlatform: { darwin: 1 } },
+    'flow-containment.test.ts': { allowSkippedByPlatform: { darwin: 0 } },
+    'flow-pause.test.ts': { allowSkippedByPlatform: { darwin: 0 } },
   });
 });
 

@@ -25,8 +25,8 @@ export const PLATFORM_RULES = {
   'flow-local-folder-windows-files.test.ts': { platforms: ['win32'] },
   'flow-local-folder-windows-names.test.ts': { platforms: ['win32'] },
   'flow-long-prompt.test.ts': { platforms: ['win32'] },
-  'flow-containment.test.ts': { allowSkippedByPlatform: { darwin: 1 } },
-  'flow-pause.test.ts': { allowSkippedByPlatform: { darwin: 1 } },
+  'flow-containment.test.ts': { allowSkippedByPlatform: { darwin: 0 } },
+  'flow-pause.test.ts': { allowSkippedByPlatform: { darwin: 0 } },
 };
 
 /**

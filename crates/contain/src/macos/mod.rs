@@ -1,10 +1,13 @@
 //! macOS: libproc process table, `waitid` through libc (nix 0.28 has none for Apple targets), the
 //! environment of another process through `KERN_PROCARGS2`, and the current directory through
 //! `PROC_PIDVNODEPATHINFO`. Owned by K1a (design `stage1-process-containment.md` 2.3, 8.2; K1v V6,
-//! V9, V10). [`Lineage`] keeps track of who descends from a containment's root (CT1).
+//! V9, V10). [`Lineage`] keeps track of who descends from a containment's root (CT1); [`TreeGuard`]
+//! ends an executor terminal's tree when the kernel dies (PK2).
 
+pub mod guard;
 pub mod lineage;
 
+pub use guard::TreeGuard;
 pub use lineage::Lineage;
 
 use std::ffi::CStr;

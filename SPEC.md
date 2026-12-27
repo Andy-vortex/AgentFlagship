@@ -43,7 +43,7 @@ crates/
 │       ├── mcp/                           # --mcp-stdio 换行分隔 JSON-RPC 服务与插件授权
 │       ├── orchestrator/                  # 规划、派工、回读、验收、回执、退出确认、恢复
 │       ├── code_index/, world/, org/      # 代码索引与上下文包、小世界、组织架构
-│       ├── local/, schedule/              # 本地文件夹项目（副本、写回、撤销）、定时任务（目前没有界面）
+│       ├── local/, schedule/              # 本地文件夹项目（副本、写回、撤销）、定时任务
 │       └── providers/, relays/, ui.rs, logging.rs # 模型调用、本地中转、静态界面 CSP、日志轮换与打码
 └── contain/             # 跨平台进程树收容库（隔离 OS FFI 与 unsafe 代码）
 ```

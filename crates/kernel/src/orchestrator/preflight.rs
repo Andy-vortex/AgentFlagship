@@ -259,7 +259,7 @@ pub async fn prepared_checks(
             .and_then(|mut f| f.write_all(b"\n/node_modules/\n"))
             .map_err(|e| e.to_string())?;
         let install = ["ci", "--offline", "--ignore-scripts", "--no-audit", "--no-fund", "--no-workspaces"];
-        step(Spec::new("npm", install).env(env), &copy).await?;
+        step(Spec::new("npm", install).env(env).contain_subtree(), &copy).await?;
         Ok(review::run_trusted_checks(&copy, candidate, base, names, names, approved, limit).await)
     }
     .await;
