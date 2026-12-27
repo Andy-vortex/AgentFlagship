@@ -123,7 +123,7 @@ async fn a_run_is_not_ended_while_a_written_file_cannot_be_read() {
     .await;
     f.restart().await;
     assert!(f.said(MAYBE_THEIRS).await);
-    assert!(!f.said("恢复了原样").await && f.journal().1.is_open());
+    assert!(!f.said("内容都恢复").await && f.journal().1.is_open());
     drop(held);
     assert_eq!(read(f.user.join(FIRST)), "成员写的一\n", "changed while nobody could read it");
     f.restart().await;
@@ -419,7 +419,7 @@ fn told_as_no_right(record: &Value, early: bool) {
     let begins = if early {
         "没有写回，你的文件夹保持原样。"
     } else {
-        "没有写回。已经写进去的都恢复了原样（别的.txt）。"
+        "没有写回。已经写进去的，内容都恢复成写回之前的了：别的.txt（内容以外的，如修改时间、单独设的访问规则、附加数据流或扩展属性、压缩标记，不一定还在）。"
     };
     assert!(said.starts_with(&format!("{begins}你没有读取“说明.txt”的权限")), "{early}: {said}");
     assert!(said.contains("请先加上你自己的读取和写入权限"), "{early}: {said}");
@@ -520,7 +520,7 @@ async fn an_undo_that_was_taken_back_says_what_it_had_done() {
     });
     let refused = f.undo().await.unwrap_err();
     f.faults(TestHooks::default());
-    assert!(refused.contains("没有撤销。已经换回去的又都恢复了：别的.txt。") && !refused.contains("保持原样"), "{refused}");
+    assert!(refused.contains("没有撤销。已经换回去的，内容又都恢复了：别的.txt（") && !refused.contains("保持原样"), "{refused}");
     assert_eq!((read(f.user.join(FIRST)), read(f.user.join(SECOND))), ("成员写的一\n".into(), "成员写的二\r\n".into()));
     f.undo().await.unwrap();
     f.finished().await;

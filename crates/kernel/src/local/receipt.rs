@@ -253,17 +253,14 @@ impl Theirs {
 
     /// [`Self::taken_back`], with the names of those that are as before again.
     pub fn taken_back_by_name(&self) -> String {
-        let names = if self.back.is_empty() { String::new() } else { format!("（{}）", every(&self.back)) };
-        format!("{}{names}", self.taken_back())
+        let names = if self.back.is_empty() { String::new() } else { format!("：{}", every(&self.back)) };
+        self.taken_back().replacen(NOT_KEPT, &format!("{names}{NOT_KEPT}"), 1)
     }
 
     /// That a write-back was taken back, but for the files that are named after this.
-    pub fn taken_back(&self) -> &'static str {
-        if self.is_empty() {
-            "已经写进去的都恢复了原样"
-        } else {
-            "除了下面点名的文件，已经写进去的都恢复了原样"
-        }
+    pub fn taken_back(&self) -> String {
+        let but = if self.is_empty() { "" } else { "除了下面点名的文件，" };
+        format!("{but}已经写进去的，内容都恢复成写回之前的了{NOT_KEPT}")
     }
 
     /// Into the record, next to the words, in place of what it named. All of them: whatever becomes of the
@@ -292,6 +289,10 @@ impl Theirs {
     }
 }
 
+/// After files that have their content again: they may have it from a backup, and that is all a backup has besides the
+/// name, the attributes and the permission bits.
+pub(super) const NOT_KEPT: &str = "（内容以外的，如修改时间、单独设的访问规则、附加数据流或扩展属性、压缩标记，不一定还在）";
+
 /// `now`, the record of a write-back that is not in the folder, with what an earlier record told the user
 /// of their own files: whatever happens next, they can still read which files have their content and where
 /// the rest was put.
@@ -315,5 +316,9 @@ pub(super) fn still(earlier: &Theirs, during: &str, mut now: Value) -> Value {
 
 /// What was done and undone again by a try that is not the one the rest is about.
 pub(super) fn put_back_words(back: &[String], during: &str) -> String {
-    if back.is_empty() { String::new() } else { format!("{during}动过这些文件，都已经恢复了原样：{}。", every(back)) }
+    if back.is_empty() {
+        String::new()
+    } else {
+        format!("{during}动过这些文件，内容都已经恢复：{}{NOT_KEPT}。", every(back))
+    }
 }

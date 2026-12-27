@@ -104,6 +104,25 @@ fn what_a_power_cut_left_behind_is_told() {
     }
 }
 
+// A backup has the content of a file, and not all there was of it: nobody may say that it is as it was.
+#[test]
+fn what_is_not_back_with_the_content_is_said() {
+    let theirs = Theirs { back: vec!["a.txt".into(), "b.txt".into()], ..Theirs::default() };
+    let but = Theirs { kept: vec!["c.txt".into()], ..theirs.clone() };
+    let all = [
+        (theirs.taken_back_by_name(), "已经写进去的，内容都恢复成写回之前的了：a.txt、b.txt（"),
+        (but.taken_back_by_name(), "除了下面点名的文件，已经写进去的，内容都恢复成写回之前的了：a.txt、b.txt（"),
+        (put_back_words(&theirs.back, "上次写回"), "上次写回动过这些文件，内容都已经恢复：a.txt、b.txt（"),
+        (super::super::over::unsure_undo(false, &theirs), "没有撤销：已经换回去的，内容都恢复成撤销之前的了：a.txt、b.txt（"),
+    ];
+    for (said, begins) in all {
+        assert!(said.starts_with(begins) && !said.contains("原样"), "{said}");
+        for what in ["修改时间", "访问规则", "附加数据流", "扩展属性", "压缩标记", "不一定还在"] {
+            assert!(said.contains(what), "{what}: {said}");
+        }
+    }
+}
+
 // Of one that stopped in the middle: every file by what it is now, and the rest only if there is any.
 #[test]
 fn every_file_of_an_unfinished_one_is_told_as_what_it_is() {

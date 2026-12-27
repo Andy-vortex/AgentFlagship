@@ -117,7 +117,7 @@ impl Judge<'_> {
             if undoing && is_old {
                 never.extend(["没有文件需要恢复", "没有恢复文件", "没有撤销", "保持原样"]);
             } else if is_new && !undoing {
-                never.extend(["没有写回", "保持原样", "恢复了原样"]);
+                never.extend(["没有写回", "保持原样", "内容都恢复"]);
             }
             if !is_new && !undoing || !sure && !undoing {
                 never.push("已写回你的文件夹");

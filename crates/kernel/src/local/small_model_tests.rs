@@ -661,9 +661,10 @@ impl Scene<'_> {
                     named.insert(rel);
                 }
             };
-            if what.ends_with("已经写进去的都恢复了原样，没有写回") {
+            if what.ends_with(&format!("已经写进去的，内容都恢复成写回之前的了{}，没有写回", super::receipt::NOT_KEPT))
+            {
                 if what.contains("除了下面点名的文件") { all_but = true } else { all_back = true }
-            } else if what.contains("恢复了原样") || what.contains("保持原样") {
+            } else if what.contains("都恢复") || what.contains("原样") {
                 odd = Some("a sentence nobody knows about being as before");
             } else if what == "这些文件你在写回过程中改过，保留了你的内容" {
                 claim(&|s, rel| s.is_users(rel));
@@ -835,14 +836,14 @@ const FIXED: &[&str] = &[
     "写回中途出了问题，没有做完，过程都记下来了",
     "程序会先把没做完的接着理好",
     "重启本软件时也会",
-    "不想要这次的成果，就结束这一轮，程序会先把已经写进去的恢复原样",
+    "不想要这次的成果，就结束这一轮，程序会先把已经写进去的恢复成写回之前的内容",
     "请关掉正在用这些文件的程序",
     "没有读写权限的，请先加上权限",
     "请把它放回原来的位置",
     "实在找不回来，可以在原处新建一个同名的空文件夹",
     "这一轮已经取消，写回停在了半路",
     "这一轮不再继续了，写回停在了半路",
-    "下次派工、刷新文件夹、写回、撤销或重启程序时，会先把写进去的恢复原样",
+    "下次派工、刷新文件夹、写回、撤销或重启程序时，会先把写进去的恢复成写回之前的内容",
     "上一次写回或撤销停在半路，还没收拾完",
     "请再试一次",
     "然后再试一次",
@@ -954,7 +955,7 @@ fn what_is_said_is_what_is_there() {
     };
     let backup = bench.place.history(ID).join("pre").join("0");
     let backup = backup.display();
-    let over = "这一轮不再继续了，写回停在了半路：除了下面点名的文件，已经写进去的都恢复了原样，没有写回。";
+    let over = "这一轮不再继续了，写回停在了半路：除了下面点名的文件，已经写进去的，内容都恢复成写回之前的了（内容以外的，如修改时间、单独设的访问规则、附加数据流或扩展属性、压缩标记，不一定还在），没有写回。";
     // The member's version made room, and may share its data with the other name.
     let twin = format!(
         "断电或拔盘留下了这些临时文件，它们可能和你的文件共用磁盘上的同一份数据，所以没有删：sub/{TMP}、sub/{RTMP}。请先给这个磁盘做一次“检查错误”，再自己删。"
@@ -995,7 +996,7 @@ fn what_is_said_is_what_is_there() {
     for named in
         ["子文件夹“sub”不在原来的位置了", "这些文件跟着它不见了，还没恢复：sub/a.txt。", &format!("“sub/a.txt”的在“{}”", open.display())]
     {
-        assert!(said[0].contains(named) && !said[0].contains("保留了你的内容") && !said[0].contains("恢复了原样"), "{}", said[0]);
+        assert!(said[0].contains(named) && !said[0].contains("保留了你的内容") && !said[0].contains("都恢复"), "{}", said[0]);
     }
 }
 

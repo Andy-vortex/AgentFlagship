@@ -16,7 +16,7 @@ use super::over::{Disk, unknown_undo, unsure_undo};
 use super::publish::{
     AWAY, COPY_BEHIND, Fate, Place, Theirs, UNDO, UNTOLD, WRITE, also, blocking, every, forward, half, names, new_id, store, text, writer,
 };
-use super::receipt::put_back_words;
+use super::receipt::{NOT_KEPT, put_back_words};
 use super::registry::{self, LocalProject};
 use super::settle::{self, By};
 use super::writeback::{Conflict, Outcome, RefusalReason, Request, WritebackError, prune, undo_request, volume_ignores_case};
@@ -65,9 +65,9 @@ fn not_undone(theirs: &Theirs) -> String {
     if theirs.nothing_done() {
         AS_IT_IS.into()
     } else if theirs.is_empty() {
-        format!("没有撤销。已经换回去的又都恢复了：{}。", every(&theirs.back))
+        format!("没有撤销。已经换回去的，内容又都恢复了：{}{NOT_KEPT}。", every(&theirs.back))
     } else {
-        format!("没有撤销。除了下面点名的文件，已经换回去的又都恢复了。{}", theirs.words("撤销"))
+        format!("没有撤销。除了下面点名的文件，已经换回去的，内容又都恢复了{NOT_KEPT}。{}", theirs.words("撤销"))
     }
 }
 

@@ -782,7 +782,7 @@ fn unfinished(id: &str, which: &str, left: &Held) -> Value {
     let mut record = waiting(
         "unfinished",
         format!(
-            "写回中途出了问题，没有做完，过程都记下来了。{which}{AGAIN}程序会先把没做完的接着理好；重启本软件时也会。不想要这次的成果，就结束这一轮，程序会先把已经写进去的恢复原样。"
+            "写回中途出了问题，没有做完，过程都记下来了。{which}{AGAIN}程序会先把没做完的接着理好；重启本软件时也会。不想要这次的成果，就结束这一轮，程序会先把已经写进去的恢复成写回之前的内容。"
         ),
     );
     record["id"] = json!(id);
@@ -804,7 +804,7 @@ pub(super) fn unfinished_half(id: &str, left: &Held) -> Value {
 }
 
 /// What the program does with a half-written run that nobody wants any more.
-pub(super) const TAKE_BACK: &str = "把写进去的恢复原样";
+pub(super) const TAKE_BACK: &str = "把写进去的恢复成写回之前的内容";
 
 /// Not ended because the folder is away. `given_up`: its run is over, and keeps no dispatch or refresh out.
 pub(super) fn unfinished_away(id: &str, left: &[String], given_up: bool) -> Value {

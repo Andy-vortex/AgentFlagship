@@ -181,7 +181,7 @@ pub(super) fn unsure_write(id: &str, in_folder: bool, theirs: &Theirs, given_up:
         false => format!("没有写回：{}", theirs.taken_back_by_name()),
     };
     let kept = if in_folder {
-        "写回之前的内容程序都留着。万一现在断电，重启后程序会重新核对，可能会把写进去的恢复原样。"
+        "写回之前的内容程序都留着。万一现在断电，重启后程序会重新核对，可能会把写进去的恢复成写回之前的内容。"
     } else {
         ""
     };
@@ -206,7 +206,7 @@ pub(super) fn unsure_undo(back: bool, theirs: &Theirs) -> String {
     let what = match back {
         true if theirs.kept.is_empty() => "文件都已经恢复成写回之前的内容".to_string(),
         true => "除了下面点名的文件，都已经恢复成写回之前的内容".to_string(),
-        false => format!("没有撤销：{}", theirs.taken_back_by_name().replacen("写进去", "换回去", 1)),
+        false => format!("没有撤销：{}", theirs.taken_back_by_name().replacen("写进去", "换回去", 1).replacen("写回之前", "撤销之前", 1)),
     };
     format!(
         "{what}。但磁盘报错，程序没能确认这个结果已经存稳，所以还不能算做完。{}请先看看程序数据所在的磁盘有没有报错、满没满，再撤销一次。",

@@ -299,7 +299,7 @@ impl Scene {
             if written && *last == wants {
                 continue;
             }
-            let back = theirs.back.contains(rel) && said.contains("都恢复了原样");
+            let back = theirs.back.contains(rel) && (said.contains("内容都恢复成写回之前的了") || said.contains("内容都已经恢复："));
             if !named.contains(rel) || !said.contains(rel.as_str()) && !back {
                 wrong.push(format!("{rel} was touched, and is not named"));
             }
@@ -426,7 +426,7 @@ fn a_second_try_does_not_forget_what_the_first_one_did() {
             let said = text(&record, "message");
             assert_eq!(fs::read_to_string(root.join("a.txt")).unwrap(), "old a");
             assert!(!said.contains("保持原样"), "{said}");
-            assert!(said.starts_with("没有写回。除了下面点名的文件，已经写进去的都恢复了原样"), "{said}");
+            assert!(said.starts_with("没有写回。除了下面点名的文件，已经写进去的，内容都恢复成写回之前的了"), "{said}");
             assert!(said.contains("没有动过，现在不在原来的位置：d1/b.txt。"), "{said}");
             if deleted {
                 // Not tried again: that could write over a file that the user is asked to look at.
@@ -441,7 +441,8 @@ fn a_second_try_does_not_forget_what_the_first_one_did() {
                 // Tried again: nothing has to be looked at before. What the first try did is told with it.
                 assert_eq!((&record["state"], &record["putBack"]), (&json!("conflict"), &json!(["a.txt"])), "{record}");
                 assert!(
-                    said.contains("都恢复了原样（a.txt）。") && said.contains("成员要改的这些文件，现在不能直接写：\n- d1/b.txt："),
+                    said.contains("内容都恢复成写回之前的了：a.txt（内容以外的，")
+                        && said.contains("成员要改的这些文件，现在不能直接写：\n- d1/b.txt："),
                     "{said}"
                 );
             }
