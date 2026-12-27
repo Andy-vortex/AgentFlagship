@@ -15,7 +15,7 @@ import { DESK_TOP } from './instancing.ts';
 import { wornMaterial } from './materials.ts';
 import type { ScenePerson } from './OfficeCanvas';
 import { nextGrip } from './personMotion';
-import { HAND_USE, HandProp, type HandUse } from './routineHand.ts';
+import { HAND_USE, HandProp, inBothHands, type HandUse } from './routineHand.ts';
 import { propParts, tokenParts } from './routineShapes.ts';
 import { useSceneRuntime } from './sceneContext';
 import { acquireGeometry, releaseGeometry } from './sharedGeometry.ts';
@@ -23,9 +23,8 @@ import { acquireGeometry, releaseGeometry } from './sharedGeometry.ts';
 function PropInHand({ id, prop, acting, material }: { id: string; prop: RoutineProp; acting: boolean; material: THREE.Material }) {
   const runtime = useSceneRuntime();
   const invalidate = useThree(s => s.invalidate);
-  // The left hand may be on a cane: then there is one dumbbell.
   const aid = useMemberAid(id);
-  const pair = prop === 'dumbbell' && !isHandAid(aid);
+  const pair = inBothHands(prop, isHandAid(aid));
   const item = useRef<HandProp | null>(null);
   const grip = useRef(0);
   /** The arm of the thing in use, kept until it is down again. */

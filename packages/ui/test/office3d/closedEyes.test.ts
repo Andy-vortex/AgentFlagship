@@ -96,7 +96,7 @@ test('asleep on every character: each eye is a thin line that hangs down in the 
         assert.ok(high > low && high - low < 0.02, `${model}: a line, not an eye: ${high - low}`);
         for (const end of [middle - half * 0.89, middle + half * 0.89]) {
           const [endLow, endHigh] = spanAt(lid, end);
-          assert.ok(endHigh - endLow < 0.02, 'a line at its ends too');
+          assert.ok(endHigh - endLow < (number === 6 ? 0.009 : 0.02), `${model}: a line at its ends too, and one with upright ends gets thin there: ${endHigh - endLow}`);
           assert.ok((endLow + endHigh) / 2 > (low + high) / 2 + 0.002, 'the middle hangs down, unlike a smiling eye');
         }
       });

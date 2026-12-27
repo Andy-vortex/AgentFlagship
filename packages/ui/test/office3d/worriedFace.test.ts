@@ -52,6 +52,8 @@ test('a worried face on every character: the smile upside down, two brows, near 
       const g = head.geometry;
       assert.notEqual(g, born);
       assert.ok(Math.abs(sag(g, mouth) + smile) < 1e-5, `${model}: the corners of the mouth are down`);
+      const reach = (of: THREE.BufferGeometry) => { const y = mouth.map(i => of.getAttribute('position').getY(i)); return [Math.min(...y), Math.max(...y)]; };
+      reach(g).forEach((y, i) => assert.ok(Math.abs(y - reach(born)[i]) < 1e-5, `${model}: the mouth is where it was: ${reach(g)}, born ${reach(born)}`));
       const from = born.getAttribute('position').count;
       assert.equal(g.getAttribute('position').count, from + 8);
       const brows = new Set(Array.from({ length: 8 }, (_, i) => from + i));
