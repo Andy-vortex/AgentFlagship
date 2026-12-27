@@ -2,6 +2,8 @@
 //! /api/org/export`, `POST /api/org/check` and `POST /api/org/import` (packages/shared/src/org.ts).
 //! The answers and `ORG_UPDATED` carry the whole organization.
 
+use std::collections::HashMap;
+
 use axum::Router;
 use axum::body::Body;
 use axum::extract::{Query, State};
@@ -73,7 +75,7 @@ async fn presets() -> Response {
 pub(super) async fn edit(state: &Shared, bytes: &[u8], enforceable: bool) -> ApiResult<(StatusCode, Value, Option<Value>)> {
     let request = match parse_json(bytes, "组织架构参数无效", "INVALID_ORG").map_err(|_| shape("")).and_then(parse) {
         Ok(request) => request,
-        Err(problem) => return Ok(invalid(problem)),
+        Err(problem) => return Ok(invalid(vec![problem])),
     };
     let agents = agents(state).await?;
     let outcome = state
@@ -99,7 +101,7 @@ fn answer(outcome: Result<(Value, bool), OrgError>) -> ApiResult<(StatusCode, Va
             let event = changed.then(|| json!({ "type": "ORG_UPDATED", "org": org }));
             Ok((StatusCode::OK, org, event))
         }
-        Err(OrgError::Invalid(problem)) => Ok(invalid(problem)),
+        Err(OrgError::Invalid(problems)) => Ok(invalid(problems)),
         Err(OrgError::RevisionConflict) => Err(ApiError::conflict("组织架构刚在别处改过，请刷新后再试", Some("REVISION_CONFLICT"))),
         Err(OrgError::NotReady { message, diagnostics }) => {
             Ok((StatusCode::CONFLICT, json!({ "error": message, "code": "ORG_NOT_READY", "diagnostics": diagnostics }), None))
@@ -176,7 +178,7 @@ fn object<T: DeserializeOwned>(bytes: &[u8]) -> Result<T, Problem> {
 pub(super) async fn preview(state: &Shared, bytes: &[u8]) -> ApiResult<(StatusCode, Value)> {
     let document = match object(bytes).and_then(|CheckRequest { file }| transfer::read(&file)) {
         Ok(document) => document,
-        Err(problem) => return Ok(refused(problem)),
+        Err(problem) => return Ok(refused(vec![problem])),
     };
     let agents = agents(state).await?;
     let found = state
@@ -208,15 +210,17 @@ pub(super) async fn bring_in(state: &Shared, bytes: &[u8], enforceable: bool) ->
     };
     let (revision, document, accepted) = match object(bytes).and_then(read) {
         Ok(read) => read,
-        Err(problem) => return Ok(invalid(problem)),
+        Err(problem) => return Ok(invalid(vec![problem])),
     };
-    let agents = agents(state).await?;
+    let (agents, tools) = roster(state).await?;
     let outcome = state
         .db
         .call(move |conn| {
             let sessions = supervised(conn)?;
             // `Document::draft` leaves `enforced` off, so there is nothing to allow.
-            let next = |old: &Draft| document.draft(old).and_then(|file| pay::settle(old, file, &accepted)).map_err(OrgError::Invalid);
+            let name = |id: &str| tools.get(id).cloned().unwrap_or_else(|| id.into());
+            let next =
+                |old: &Draft| document.draft(old).and_then(|file| pay::settle(old, file, &accepted, &name)).map_err(OrgError::Invalid);
             Ok(store::replace_with(conn, revision, next).map(|(org, changed)| (snapshot(&org, &agents, &sessions, enforceable), changed)))
         })
         .await?;
@@ -224,14 +228,31 @@ pub(super) async fn bring_in(state: &Shared, bytes: &[u8], enforceable: bool) ->
 }
 
 /// 400 `INVALID_ORG` of a request that has no event.
-fn refused(problem: Problem) -> (StatusCode, Value) {
-    let (status, answer, _) = invalid(problem);
+fn refused(problems: Vec<Problem>) -> (StatusCode, Value) {
+    let (status, answer, _) = invalid(problems);
     (status, answer)
 }
 
-/// 400 `INVALID_ORG` with the refused field (`""` for the request as a whole).
-fn invalid(problem: Problem) -> (StatusCode, Value, Option<Value>) {
-    (StatusCode::BAD_REQUEST, json!({ "error": problem.message, "code": "INVALID_ORG", "path": problem.path }), None)
+/// 400 `INVALID_ORG` with every fault in `problems`, `path` being the first one's (`""` for the request
+/// as a whole) and `error` all of them in one text. Of more than `model::LISTED` it says how many are left out.
+fn invalid(mut problems: Vec<Problem>) -> (StatusCode, Value, Option<Value>) {
+    let more = problems.len().saturating_sub(model::LISTED);
+    if more > 0 {
+        problems.truncate(model::LISTED);
+        problems.push(Problem::new("", format!("另外还有 {more} 处没有列出来，改好上面这些再试")));
+    }
+    let error = problems.iter().map(|p| p.message.as_str()).collect::<Vec<_>>().join("；");
+    let list: Vec<Value> = problems
+        .iter()
+        .map(|p| {
+            let mut one = json!({ "path": p.path, "message": p.message });
+            if !p.members.is_empty() {
+                one["members"] = p.members.iter().map(|(id, name)| json!({ "id": id, "name": name })).collect();
+            }
+            one
+        })
+        .collect();
+    (StatusCode::BAD_REQUEST, json!({ "error": error, "code": "INVALID_ORG", "path": problems[0].path, "problems": list }), None)
 }
 
 struct Request {
@@ -244,7 +265,7 @@ struct Request {
 }
 
 fn shape(path: &str) -> Problem {
-    Problem { path: path.into(), message: "内容不完整、类型不对，或有不认识的项".into() }
+    Problem::new(path, "内容不完整、类型不对，或有不认识的项")
 }
 
 fn part<T: DeserializeOwned>(value: Option<Value>, path: &str) -> Result<T, Problem> {
@@ -267,7 +288,7 @@ fn parse(request: Value) -> Result<Request, Problem> {
         Some(codes) => list::<String>(Some(codes), "acknowledge")?,
     };
     if let Some(i) = acknowledge.iter().position(|code| !diagnose::SEVERITY.iter().any(|(known, _)| known == code)) {
-        return Err(Problem { path: format!("acknowledge[{i}]"), message: "没有这项体检".into() });
+        return Err(Problem::new(format!("acknowledge[{i}]"), "没有这项体检"));
     }
     let pay_changes = match take("payChanges") {
         None => Vec::new(),
@@ -275,7 +296,7 @@ fn parse(request: Value) -> Result<Request, Problem> {
     };
     let twice = |i: &usize| pay_changes[..*i].iter().any(|row| row.position_id == pay_changes[*i].position_id);
     if let Some(i) = (0..pay_changes.len()).find(twice) {
-        return Err(Problem { path: format!("payChanges[{i}]"), message: "同一个职位的工资系数写了两遍".into() });
+        return Err(Problem::new(format!("payChanges[{i}]"), "同一个职位的工资系数写了两遍"));
     }
     let draft = Draft {
         enforced: part(take("enforced"), "enforced")?,
@@ -315,8 +336,8 @@ fn may_enforce(
         return Err(OrgError::NotReady { message: "这样改会带来还没确认的严重问题，没有保存", diagnostics });
     }
     if contents(old) != contents(new) {
-        let message = "先保存其他改动，再单独让职位限制生效；套用模板或导入不会顺带打开它".into();
-        return Err(OrgError::Invalid(Problem { path: "enforced".into(), message }));
+        let message = "先保存其他改动，再单独让职位限制生效；套用模板或导入不会顺带打开它";
+        return Err(OrgError::Invalid(vec![Problem::new("enforced", message)]));
     }
     let diagnostics = diagnostics(new);
     if diagnose::error_codes(&diagnostics).into_iter().all(accepted) {
@@ -349,10 +370,18 @@ fn contents(draft: &Draft) -> Draft {
 
 /// The current members as the findings see them.
 async fn agents(state: &Shared) -> ApiResult<Vec<Agent>> {
+    Ok(roster(state).await?.0)
+}
+
+/// `agents`, and what the tool of each is called.
+async fn roster(state: &Shared) -> ApiResult<(Vec<Agent>, HashMap<String, String>)> {
     let policy = state.db.call(|conn| crate::orchestrator::store::read_policy(conn)).await?;
     let cli_review = policy["cliReviewByWorkspace"].as_object().is_some_and(|projects| projects.values().any(|on| *on == true));
-    let mut agents = Vec::new();
+    let (mut agents, mut tools) = (Vec::new(), HashMap::new());
     for agent in state.agents(None).await? {
+        if let (Some(id), Some(name)) = (agent["id"].as_str(), agent["displayName"].as_str().filter(|name| !name.is_empty())) {
+            tools.insert(id.into(), name.into());
+        }
         agents.push(Agent {
             id: agent["id"].as_str().unwrap_or_default().to_string(),
             installed: agent["installed"] == true,
@@ -360,7 +389,7 @@ async fn agents(state: &Shared) -> ApiResult<Vec<Agent>> {
             can_run_review: batch_review::pick_reviewer(state, Some(&agent), cli_review).await.is_some(),
         });
     }
-    Ok(agents)
+    Ok((agents, tools))
 }
 
 fn supervised(conn: &Connection) -> ApiResult<Vec<Supervised>> {

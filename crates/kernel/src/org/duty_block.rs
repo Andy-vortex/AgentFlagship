@@ -1,7 +1,7 @@
 //! A member's position and duties as text for two prompts (ext-roles.md 4.2): its own work prompt
 //! (`orchestrator/worker_prompt.rs`, before the tone block) and the list of members in the planning
 //! prompt (`orchestrator/planner.rs`). Never the review prompt, and not the supervisor's direct
-//! answer; a test holds the `orchestrator` folder to that. Nothing calls it yet; R8b does.
+//! answer; a test holds the `orchestrator` folder to that. Neither prompt changes or adds to the text.
 //!
 //! It is there only while the organization is enforced, and only for a member with a position or with
 //! duties of its own, so otherwise the prompts stay byte-identical.

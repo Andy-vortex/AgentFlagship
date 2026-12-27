@@ -180,7 +180,8 @@ it('a yes to one order of those who take over is no yes to another one', { timeo
   assert.deepEqual([after.messages.find((m: any) => m.id === message.id).planPayload.status, after.threads], ['PENDING', []]);
   const taken = await approve(now.digest);
   assert.equal(taken.status, 200, JSON.stringify(taken.body));
-  const [thread] = await until(async () => { const { threads } = await read(sessionId); return threads.length ? threads : undefined; }, 'the task');
+  // The task is stored first, for nobody yet ('pending'), and given to a member after that.
+  const thread = await until(async () => (await read(sessionId)).threads.find((x: any) => x.status !== 'PENDING'), 'the task given to a member');
   assert.equal(thread.agentId, does);
 });
 

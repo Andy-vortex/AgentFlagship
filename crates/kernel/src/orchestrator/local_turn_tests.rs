@@ -335,12 +335,16 @@ async fn a_commit_that_only_looks_like_a_sync_stops_the_next_stage() {
 // ---- a refused mention ----
 
 async fn mentioned(f: &Fixture) -> (Result<(), String>, Value) {
+    mentioned_with(f, None).await
+}
+
+async fn mentioned_with(f: &Fixture, skill_name: Option<&str>) -> (Result<(), String>, Value) {
     let sid = f.session.clone();
     let session = f.state.db.call(move |conn| repo::get_session(conn, &sid)).await.unwrap().unwrap();
     let agents = f.state.cli_store.read().unwrap().clone();
     let request = intent::Request {
         content: "改说明",
-        skill_name: None,
+        skill_name,
         target_agent_id: Some("codex"),
         thinking_mode: None,
         disable_prerequisites: true,
@@ -380,6 +384,25 @@ async fn a_refused_mention_leaves_the_session_as_it_was() {
     let (got, now) = mentioned(&f).await;
     assert!(got.is_err());
     assert_eq!(now[0], "EXECUTING");
+    f.end().await;
+}
+
+/// Refused before there is a run, in a project that is no local folder: nobody works, and the session does not say so.
+/// It does not go back to a planning or a run either that is over by now.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_mention_refused_in_a_git_project_leaves_nobody_working() {
+    let f = Fixture::new("lf2-mention-git").await;
+    let repo = crate::util::test_dir("lf2-mention-repo");
+    git(&repo, &["init", "-q", "-b", "main"]).await;
+    for (before, after) in
+        [("COMPLETED", "COMPLETED"), ("AWAITING_PLAN_APPROVAL", "AWAITING_PLAN_APPROVAL"), ("PLANNING", "IDLE"), ("EXECUTING", "IDLE")]
+    {
+        let (sid, path) = (f.session.clone(), repo.to_string_lossy().into_owned());
+        let sql = "UPDATE sessions SET workspace_path = ?2, plan_status = ?3 WHERE id = ?1";
+        f.state.db.call(move |conn| Ok(conn.execute(sql, [&sid, &path, before])?)).await.unwrap();
+        let (got, now) = mentioned_with(&f, Some("没有这个技能")).await;
+        assert_eq!((got, &now[0]), (Err("技能不可用，已停止本次点名。".into()), &json!(after)), "{before}");
+    }
     f.end().await;
 }
 

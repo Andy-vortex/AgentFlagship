@@ -50,6 +50,12 @@ import type {
   UpsertProviderRequest,
   UpsertSkillRequest,
   WriteBack,
+  ScheduleCreateRequest,
+  ScheduleListResponse,
+  ScheduleResponse,
+  ScheduleRunResponse,
+  ScheduleRunsPage,
+  ScheduleUpdateRequest,
 } from '@agent-office/shared';
 import type {
   DecideWorkspaceCommandsRequest,
@@ -682,6 +688,32 @@ export const apiClient = {
   /** 撤销一条记录；下次遇到同样的命令会重新询问 */
   revokeWorkspaceCommands(id: string): Promise<{ ok: true }> {
     return requestJson(`/api/workspace-commands/${encodeURIComponent(id)}`, { method: 'DELETE' });
+  },
+
+  /** 一段对话的定时任务（七条路由见 packages/shared/src/schedule.ts SCHEDULE_ROUTES） */
+  listSchedules(sessionId: string): Promise<ScheduleListResponse> {
+    return requestJson(`/api/sessions/${encodeURIComponent(sessionId)}/schedules`, { cache: 'no-store' });
+  },
+  createSchedule(sessionId: string, body: ScheduleCreateRequest): Promise<ScheduleResponse> {
+    return requestJson(`/api/sessions/${encodeURIComponent(sessionId)}/schedules`, { method: 'POST', body: JSON.stringify(body) });
+  },
+  updateSchedule(id: string, body: ScheduleUpdateRequest): Promise<ScheduleResponse> {
+    return requestJson(`/api/schedules/${encodeURIComponent(id)}`, { method: 'PATCH', body: JSON.stringify(body) });
+  },
+  deleteSchedule(id: string): Promise<{ ok: true }> {
+    return requestJson(`/api/schedules/${encodeURIComponent(id)}`, { method: 'DELETE' });
+  },
+  /** 立即运行一次；没有发出去时也回一条运行记录，写着原因 */
+  runSchedule(id: string): Promise<ScheduleRunResponse> {
+    return requestJson(`/api/schedules/${encodeURIComponent(id)}/run`, { method: 'POST' });
+  },
+  listScheduleRuns(id: string, cursor?: string): Promise<ScheduleRunsPage> {
+    const query = cursor ? `?cursor=${encodeURIComponent(cursor)}` : '';
+    return requestJson(`/api/schedules/${encodeURIComponent(id)}/runs${query}`, { cache: 'no-store' });
+  },
+  /** 一条历史消息是谁发的；只用来认出不在当前窗口里的定时消息 */
+  messageSender(id: string): Promise<{ messages?: Array<{ messageId: string; senderName: string }> }> {
+    return requestJson(`/api/messages/${encodeURIComponent(id)}/detail?radius=0`);
   },
 
   /** 获取 Token 效率与省流归因汇总 */

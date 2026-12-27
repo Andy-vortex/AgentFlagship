@@ -1250,8 +1250,8 @@ jobs:
           path: ${{ runner.temp }}/verify-desk
           if-no-files-found: ignore
           retention-days: 14
-      # Delivery, team templates, history pagination, reconnect/deferred chunks, workbench and plugins
-      # against the default Rust fixture kernel.
+      # Delivery, team templates, history pagination, reconnect/deferred chunks, workbench, plugins and
+      # scheduled tasks against the default Rust fixture kernel.
       - name: verify-delivery-browser (Rust kernel)
         run: node scripts/ci-timed.mjs verify-delivery-browser "$RUNNER_TEMP/pw/bin/python" scripts/verify-delivery-browser.py "$RUNNER_TEMP/verify-flow/delivery"
       - name: verify-team-browser (Rust kernel)
@@ -1264,6 +1264,8 @@ jobs:
         run: node scripts/ci-timed.mjs verify-workbench-browser "$RUNNER_TEMP/pw/bin/python" scripts/verify-workbench-browser.py "$RUNNER_TEMP/verify-flow/workbench"
       - name: verify-plugins-browser (Rust kernel)
         run: node scripts/ci-timed.mjs verify-plugins-browser "$RUNNER_TEMP/pw/bin/python" scripts/verify-plugins-browser.py "$RUNNER_TEMP/verify-flow/plugins"
+      - name: verify-schedule-browser (Rust kernel)
+        run: node scripts/ci-timed.mjs verify-schedule-browser "$RUNNER_TEMP/pw/bin/python" scripts/verify-schedule-browser.py "$RUNNER_TEMP/verify-flow/schedule"
       - name: Keep the flow screenshots of a failed run
         if: failure()
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6

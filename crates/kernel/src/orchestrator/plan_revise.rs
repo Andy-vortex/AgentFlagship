@@ -31,7 +31,10 @@ pub struct CardRequest {
 /// plan that is kept and comes later is one too, with a code of its own: it must not be asked for again.
 pub async fn revise(state: &Shared, session_id: &str, req: CardRequest) -> ApiResult<()> {
     super::plan_gate::may_revise(state, session_id).await?;
-    plan_again(state, session_id, req).await.map_err(|failed| match failed {
+    let planning = super::planning::UnderWay::begin(state, session_id);
+    let done = plan_again(state, session_id, req).await;
+    planning.over().await;
+    done.map_err(|failed| match failed {
         Failed::Said(message) => ApiError::not_found(message, None),
         Failed::Kept(message) => ApiError::not_found(message, Some(STORED_LATER)),
     })
