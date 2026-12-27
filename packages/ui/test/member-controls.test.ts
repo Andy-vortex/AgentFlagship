@@ -282,7 +282,7 @@ test('at work, waiting for you or for the others, and failed: each a sign of its
   const { LeftRail } = await load('/src/components/LeftRail.tsx');
   const agent = { id: 'codex', name: 'codex', displayName: 'Codex CLI', kind: 'cli', installed: true, status: 'RUNNING', currentTaskTitle: '任务' };
   for (const leftRailExpanded of [true, false]) for (const [status, planStatus, tone, name, words] of [
-    ['RUNNING', 'EXECUTING', 'working', '在忙', /任务/], ['PENDING', 'EXECUTING', 'waitingOthers', '等同事', /排着队/], ['REVIEWING', 'EXECUTING', 'waitingOthers', '等同事', /等验收/], ['DONE', 'AWAITING_PLAN_APPROVAL', 'waiting', '等你', /等你/], ['FAILED', 'EXECUTING', 'failed', '出错', /没做成/],
+    ['RUNNING', 'EXECUTING', 'working', '在做', /任务/], ['PENDING', 'EXECUTING', 'waitingOthers', '等同事', /排着队/], ['REVIEWING', 'EXECUTING', 'waitingOthers', '等同事', /等验收/], ['DONE', 'AWAITING_PLAN_APPROVAL', 'waiting', '等你', /等你/], ['FAILED', 'EXECUTING', 'failed', '出错了', /没做成/],
   ] as const) {
     const supervisor = tone === 'waiting' ? { status: 'AWAITING_PLAN_APPROVAL', currentTaskTitle: undefined } : {};
     useOfficeStore.setState({ leftRailExpanded, activeSession: { ...session, planStatus }, sessions: [session], agents: [{ ...agent, ...supervisor }], threads: [{ ...thread, status }], wsStatus: 'connected' });
@@ -297,6 +297,67 @@ test('at work, waiting for you or for the others, and failed: each a sign of its
     assert.match(said?.textContent ?? '', words, what);
   }
   useOfficeStore.setState({ agents: [], sessions: [] });
+});
+
+// One answer, four places: the left rail, the line over the composer, the office and the chart, on the real components.
+test('the same moment has the same sign in the left rail, over the composer, in the office and in the chart', async () => {
+  const { LeftRail } = await load('/src/components/LeftRail.tsx');
+  const { RunningWorkLine } = await load('/src/components/RunningWorkLine.tsx');
+  const { AgentTaskNode } = await load('/src/components/AgentTaskNode.tsx');
+  const { StatusBadge } = await load('/src/office3d/ui/Lists.tsx');
+  const { deriveMembers } = await load('/src/office3d/logic/members.ts');
+  const { deskSignals } = await load('/src/utils/deskSignals.ts');
+  const { ReactFlowProvider } = await import('@xyflow/react');
+  const agents = ['claude', 'codex', 'gemini'].map((id) => ({ id, name: id, displayName: id, kind: 'cli', installed: true, status: 'IDLE', isSupervisor: id === 'claude' }));
+  const step = (id: string, agentId: string, status: string, latestLine = '') => ({ ...thread, id, agentId, agentName: agentId, runId: 'r', title: id, status, latestLine });
+  const named = '等待指定成员 codex（未就绪或不具备所需执行能力），请检查设置后恢复或取消';
+  const other = '没有开始，等你确认：你同意的是 A，现在用不了；现在可以用的是 B';
+  const work = step('文档', 'gemini', 'RUNNING');
+  const [ASK, QUEUED, TEAM, FAILED, REVIEW] = [['waiting', '等你'], ['waitingOthers', '等同事'], ['waitingOthers', '等同事'], ['failed', '出错了'], ['waitingOthers', '等同事']] as const;
+  for (const [what, own, who, sign, line, words, icon] of [
+    ['whom the user chose cannot work', step('接口', 'codex', 'PENDING', named), 'codex', ASK, ASK, /^「接口」没有开始，等你决定/, 'hourglass'],
+    ['only another could', step('接口', 'codex', 'PENDING', other), 'codex', ASK, ASK, /^「接口」没有开始，等你决定/, 'hourglass'],
+    ['queued', step('接口', 'codex', 'PENDING', '等待可用工位'), 'codex', QUEUED, ['working', '在做'], /^gemini 在做「文档」/, 'ellipsis'],
+    ['queued, nobody at work', step('接口', 'codex', 'PENDING', '等待可用工位'), 'codex', QUEUED, QUEUED, /^「接口」排着队/, 'ellipsis', true],
+    ['in review, nobody at work', step('接口', 'codex', 'REVIEWING'), 'codex', REVIEW, REVIEW, /^codex 交了「接口」，在等验收/, '验收中', true],
+    ['the leader waits for the team', step('接口', 'codex', 'DONE'), 'claude', TEAM, ['working', '在做'], /^gemini 在做「文档」/, 'ellipsis'],
+    ['the step of the leader failed', step('接口', 'claude', 'FAILED'), 'claude', FAILED, FAILED, /^claude 的「接口」没做成/, 'alert'],
+  ] as [string, ReturnType<typeof step>, string, readonly string[], readonly string[], RegExp, string, true?][]) {
+    const threads = what.endsWith('nobody at work') ? [own] : [own, work];
+    useOfficeStore.setState({ activeSession: { ...session, planStatus: 'EXECUTING', supervisorAgentId: 'claude' }, sessions: [session], agents, threads, deliveries: [], messages: [], skills: [], wsStatus: 'connected', leftRailExpanded: true });
+    app.render(h(LeftRail, { key: opened++ }));
+    await settle();
+    const signOf = (el: PageElement) => el.querySelectorAll('[role="img"]').map((m) => [m.getAttribute('data-mark'), m.getAttribute('aria-label')]);
+    assert.deepEqual(signOf(tid(`rail-cli-slot-${who}`)), [sign], `${what}: the left rail`);
+    const outline = tid(`rail-cli-slot-${who}`).querySelector('[role="img"]')?.querySelector('path')?.getAttribute('d');
+    app.render(h(RunningWorkLine, { key: opened++, onShowPendingPlan() {}, onShowDelivery() {} }));
+    await settle();
+    assert.deepEqual(signOf(tid('chat-live-task-bar')), [line], `${what}: over the composer`);
+    assert.match(tid('chat-live-task-bar').querySelector('p')!.textContent, words, what);
+    const members = deriveMembers({ agents, threads, supervisorAgentId: 'claude', planStatus: 'EXECUTING', signals: deskSignals('s', [], threads, [], true), connected: true });
+    app.render(h(StatusBadge, { key: opened++, member: members.find((m: { id: string }) => m.id === who) }));
+    await settle();
+    assert.equal(document.body.textContent, icon === '验收中' ? icon : sign[1], `${what}: the office`);
+    if (own.agentId !== who) continue;
+    app.render(h(ReactFlowProvider, { key: opened++, children: h(AgentTaskNode as React.FC<any>, { data: { thread: own, agentKind: 'cli', selected: false } }) }));
+    await settle();
+    const node = tid(`node-status-${own.id}`).querySelector('[data-node-mark]');
+    assert.deepEqual([node?.getAttribute('data-node-mark'), node?.querySelector('path')?.getAttribute('d')], [sign[0], outline], `${what}: the chart`);
+    assert.equal(document.body.textContent.includes('取消任务'), sign === ASK, `${what}: what can be done about it`);
+  }
+  // Nobody has anything in hand while the run is not over: no sign claims that somebody is at work.
+  useOfficeStore.setState({ threads: [step('接口', 'codex', 'DONE')] });
+  app.render(h(RunningWorkLine, { key: opened++, onShowPendingPlan() {}, onShowDelivery() {} }));
+  await settle();
+  assert.match(tid('chat-status-line').textContent, /眼下没有人在做具体的事/);
+  assert.equal(tid('chat-status-line').querySelectorAll('[role="img"]').length, 0);
+  // A receipt for the user, with a step that was left queued: the receipt.
+  const item = { sessionId: 's', runId: 'r', revision: 1, reason: 'INTERRUPTED', execution: 'incomplete', review: 'blocked', integration: 'none', completed: 0, total: 1, authorized: [], verified: [], canCheck: false, attention: true };
+  useOfficeStore.setState({ threads: [step('接口', 'codex', 'PENDING')], deliveries: [item] });
+  await settle();
+  assert.match(tid('chat-status-line').textContent, /有一步需要你处理一下/);
+  assert.equal(tid('chat-status-line').querySelector('[role="img"]')?.getAttribute('aria-label'), '等你');
+  useOfficeStore.setState({ agents: [], sessions: [], deliveries: [], threads: [thread] });
 });
 
 // A part of it stands: nobody has to open its details to see that, nor to read what to do. One look at every place, on the real components.

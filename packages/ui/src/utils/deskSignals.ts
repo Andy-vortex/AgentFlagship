@@ -61,6 +61,11 @@ export function deskSignals(sessionId: string | undefined, messages: ChatMessage
         label:stateOf(t).desk, detail:t.agentName+' · '+t.title};
       actions.push(action);
       byThread.set(t.id, {label:action.label, action});
+    } else if (stateOf(t).kind === 'ASKING') {
+      const action: DeskAction = {type:'thread', sessionId, threadId:t.id, key:'ask:'+t.id,
+        label:stateOf(t).desk, detail:t.title};
+      actions.push(action);
+      byThread.set(t.id, {label:action.label, action});
     } else if (receipt) {
       byThread.set(t.id, {label:receipt.label, action:receipt});
     } else {

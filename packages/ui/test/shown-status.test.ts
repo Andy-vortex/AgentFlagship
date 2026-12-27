@@ -110,7 +110,8 @@ test('those of whom a part stands are counted for themselves', () => {
   const partly = thread({ partlyPaused: PART });
   const other = thread({ id: 't2', agentId: 'claude', agentName: 'claude', title: '接口' });
   assert.deepEqual([isAtWork(partly), isAgentBusy(agent, [partly])], [false, false]);
-  assert.deepEqual(workLine([partly]), { who: 'codex 的「登录页」有一部分还停着：点「看过程」，再点「再恢复一次」', progress: '1 件事做完 0 件', paused: false, partly: true });
+  const { who, progress, tone, thread: about } = workLine([partly])!;
+  assert.deepEqual({ who, progress, tone, about: about.id }, { who: 'codex 的「登录页」有一部分还停着：点「看过程」，再点「再恢复一次」', progress: '1 件事做完 0 件', tone: 'partly', about: 't1' });
   assert.match(workLine([partly, other, thread({ id: 't3', paused: true })])!.who, /再恢复一次」，另有 1 件在做，另有 1 件已暂停$/);
   assert.match(workLine([partly, { ...other, partlyPaused: UNSEEN }])!.who, /^codex、claude 的 2 件事可能有一部分还停着/);
   const summary = flowSummary([partly, other], []);
@@ -150,7 +151,7 @@ test('a paused one is not counted among those at work', () => {
   assert.deepEqual([isAtWork(paused), isAtWork(other), isAgentBusy(agent, [paused]), isAgentBusy(agent, [thread()]), isAgentBusy(agent, [])], [false, true, false, true, true]);
   assert.equal(workLine([paused, other])!.who, 'claude 在做「接口」，另有 1 件已暂停');
   assert.equal(workLine([paused, thread({ ...other, paused: true })])!.who, 'codex、claude 已暂停，2 件事停在半路');
-  assert.deepEqual([workLine([paused])!.paused, workLine([paused, other])!.paused], [true, false]);
+  assert.deepEqual([workLine([paused])!.tone, workLine([paused, other])!.tone], ['paused', 'working']);
   const { running, members, paused: n } = flowSummary([paused, other], []);
   assert.deepEqual([running, members, n], [1, 1, 1]);
   assert.deepEqual(workspaceActiveBadge(0, 'connected', 1), { text: '1 件已暂停', live: false });
@@ -177,8 +178,9 @@ const RAW: Record<string, [number, string]> = {
   'components/uiNames.ts': [3, 'the words of the flowchart, by name'],
   'components/ChatTimeline.tsx': [3, 'colours by shown state'],
   'utils/flowEvents.ts': [1, 'counts by shown state'],
-  'utils/teamVoice.ts': [11, 'sentences by shown state; LIVE: neither over nor given up'],
-  'office3d/logic/members.ts': [10, 'a halt is taken out first; ACTIVE: whom a queued one waits for'],
+  'utils/teamVoice.ts': [6, 'sentences by shown state'],
+  'utils/memberState.ts': [8, 'by shown state; LIVE: neither over nor given up; the states of agents'],
+  'office3d/logic/members.ts': [6, 'the finer word of a member that memberState calls at work'],
   'components/Flow2DView.tsx': [3, 'the status of an edge is the shown one'],
   'components/AgentTaskNode.tsx': [2, 'the colour of a rework'],
   'components/InspectorPane.tsx': [3, 'whether there is something to pause, resume or end'],
@@ -192,14 +194,14 @@ const RAW: Record<string, [number, string]> = {
   'utils/threadBatches.ts': [3, 'whether a run is over'],
 };
 const PAUSE_READS: Record<string, number> = {
-  'components/FloatingWorkspaceWindow.tsx': 2, 'components/Flow2DView.tsx': 2, 'components/InspectorPane.tsx': 1, 'components/RunningWorkLine.tsx': 1, 'utils/shownStatus.ts': 5,
+  'components/FloatingWorkspaceWindow.tsx': 2, 'components/Flow2DView.tsx': 2, 'components/InspectorPane.tsx': 1, 'utils/shownStatus.ts': 5,
 };
 /** How often each file reads the status that the kernel sent for a thread: is it queued, over, the same as before. None says or draws it. */
 const STATUS_READS: Record<string, number> = {
-  'components/AgentTaskNode.tsx': 5, 'components/ChatTimeline.tsx': 1, 'components/FloatingWorkspaceWindow.tsx': 1, 'components/Flow2DView.tsx': 1, 'components/GroupChat.tsx': 1,
+  'components/AgentTaskNode.tsx': 4, 'components/ChatTimeline.tsx': 1, 'components/FloatingWorkspaceWindow.tsx': 1, 'components/Flow2DView.tsx': 1, 'components/GroupChat.tsx': 1,
   'components/InspectorPane.tsx': 6, 'components/OfficeDirectoryView.tsx': 5, 'components/RecoveryPanel.tsx': 5, 'components/RunningWorkLine.tsx': 1, 'components/TeamUsage.tsx': 1,
   'components/schedule/useConversation.ts': 1,
-  'office3d/logic/members.ts': 9, 'store/useOfficeStore.ts': 8, 'utils/deskSignals.ts': 1, 'utils/flowEvents.ts': 1, 'utils/shownStatus.ts': 4, 'utils/teamVoice.ts': 15, 'utils/threadBatches.ts': 1,
+  'office3d/logic/members.ts': 2, 'store/useOfficeStore.ts': 8, 'utils/deskSignals.ts': 1, 'utils/flowEvents.ts': 2, 'utils/memberState.ts': 1, 'utils/shownStatus.ts': 5, 'utils/teamVoice.ts': 6, 'utils/threadBatches.ts': 1,
 };
 /** The words of a halt: in the one table; as the name of the button in what the kernel's refusal is told as; and about something else. */
 const OWN_WORDS: Record<string, number> = { 'api/errors.ts': 1, 'components/BenchmarkTab.tsx': 1, 'utils/shownStatus.ts': 14 };

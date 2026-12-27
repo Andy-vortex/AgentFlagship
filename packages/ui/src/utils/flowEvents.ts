@@ -14,7 +14,7 @@ export function recordFlowEvent(events: FlowEvent[], incoming: FlowEvent): FlowE
 /** The edge from the supervisor to a member: its state, and what is written on it. */
 export function flowEdge(t: ThreadNode): { status: ShownStatus; label: string | null } {
   const status = shownStatus(t);
-  return { status, label: status === 'PENDING' ? t.latestLine || '等待派发' : stateNamed(status).edge };
+  return { status, label: t.status === 'PENDING' ? t.latestLine || '等待派发' : stateNamed(status).edge };
 }
 
 export function flowSummary(threads: ThreadNode[], events: FlowEvent[]) {

@@ -3,6 +3,7 @@ import type { AgentInfo, PlanPayload, ThreadNode } from '@agent-office/shared';
 import { useOfficeStore } from '../store/useOfficeStore';
 import { deskSignals } from '../utils/deskSignals';
 import { groupThreadsIntoRuns } from '../utils/threadBatches';
+import type { MemberNow } from '../utils/memberState';
 import { latestPlan, memberPresence, presenceBeforeDisconnect, type MemberPresence } from '../utils/teamVoice';
 import { deriveMembers } from '../office3d/logic/members.ts';
 
@@ -10,6 +11,8 @@ export interface TeamMember {
   agent: AgentInfo;
   isLeader: boolean;
   presence: MemberPresence;
+  /** Before the disconnect too: whom the presence is told of. */
+  now?: MemberNow;
 }
 
 export interface TeamView {
@@ -77,7 +80,7 @@ export function useTeam(): TeamView {
       members: ordered.map((agent) => {
         const isLeader = agent.id === leader?.id;
         const presence = memberPresence({ agent, isLeader, latestThreads, plan, officeMember: officeById.get(agent.id) });
-        return { agent, isLeader, presence: connected ? presence : presenceBeforeDisconnect(presence) };
+        return { agent, isLeader, now: officeById.get(agent.id)?.now, presence: connected ? presence : presenceBeforeDisconnect(presence) };
       }),
     };
   }, [agents, connected, leader, latestThreads, officeById, plan]);

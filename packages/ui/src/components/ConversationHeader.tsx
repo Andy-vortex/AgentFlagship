@@ -8,7 +8,7 @@ import { MOTION_BASE } from '../utils/motion';
 import { formatWorkspaceSegments } from '../utils/format';
 import { headerAvatarSlice, headerLayout } from '../utils/headerLayout';
 import { stateOf } from '../utils/shownStatus';
-import { isLiveThread } from '../utils/teamVoice';
+import { isLiveThread } from '../utils/memberState';
 import { composing } from './heldKeys.ts';
 import { MemberAvatar } from './MemberAvatar';
 import { ScheduleEntry } from './schedule/ScheduleEntry';

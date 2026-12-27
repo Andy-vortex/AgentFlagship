@@ -23,7 +23,9 @@ import {
 import { useMemberDisplayName } from '../world/hooks';
 import { flowThreadStatusLabel } from './uiNames';
 import { shownStatus, stateNamed } from '../utils/shownStatus';
+import { threadNow } from '../utils/memberState';
 import { HaltMark } from './HaltMark';
+import { TONE_MARKS } from './MemberToneMark';
 
 export interface AgentTaskNodeData {
   thread: ThreadNode;
@@ -74,7 +76,10 @@ export const AgentTaskNode: React.FC<NodeProps<AgentTaskFlowNode>> = ({ data }) 
   const threadUsedTokens = thread.usedTokens;
   const usageTone = getUsageVisualTone(threadUsedTokens, isRunningActive);
   const usedTokensText = threadUsedTokens === undefined ? '暂无用量' : `${tokenSourceLabel(thread.tokenSource)} ${formatUsedTokensLabel(threadUsedTokens)}`;
-  const waitingForMember = thread.status === 'PENDING' && /^(等待指定成员|没有开始，等你确认)/.test(thread.latestLine);
+  const { why, tone } = threadNow(thread);
+  const waitingForMember = why === 'ask';
+  // The sign of the left rail and of the office, beside the word; at work the ring at the picture turns.
+  const sign = exitView || tone === 'working' ? null : TONE_MARKS[tone];
   const progress =
     thread.status === 'DONE' ? 100 : Math.min(100, Math.max(0, Math.round(thread.progress)));
 
@@ -97,6 +102,8 @@ export const AgentTaskNode: React.FC<NodeProps<AgentTaskFlowNode>> = ({ data }) 
 
   const statusSign = shape ? (
     <HaltMark shape={shape} className="w-2.5 h-2.5 shrink-0 text-ao-primary" />
+  ) : sign ? (
+    <span aria-hidden="true" data-node-mark={tone} className={`shrink-0 ${sign.color}`}>{sign.shape}</span>
   ) : (
     <span className="w-2 h-2 rounded-full shrink-0" style={{ backgroundColor: statusDotColor }} aria-hidden="true" />
   );

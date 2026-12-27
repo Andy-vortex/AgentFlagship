@@ -3,11 +3,11 @@ import type { AgentInfo, ThreadNode, ThreadStatus } from '@agent-office/shared';
 /**
  * What a member is doing with a thread, worked out in this one place: the kind of state, what it is called wherever it is
  * told, and the shape that is drawn for it. That the kernel has a member paused, or only a part of it, is a state of its
- * own and not an addition to RUNNING, and neither is a task that the user ended a kind of failure. Every place that says or
+ * own and not an addition to RUNNING, and so is one that is queued until the user decides; neither is a task that the user ended a kind of failure. Every place that says or
  * draws what a member is doing takes all of it from {@link stateOf} (test/shown-status.test.ts shows each of them, and
  * lists the places that look at the kernel's own status instead, and why).
  */
-export type ShownStatus = ThreadStatus | 'PAUSED' | 'PARTLY' | 'MAYBE_PARTLY' | 'ENDED';
+export type ShownStatus = ThreadStatus | 'ASKING' | 'PAUSED' | 'PARTLY' | 'MAYBE_PARTLY' | 'ENDED';
 
 /** The shapes of a member that does not simply go on: two bars, or a bar and a triangle (components/HaltMark.tsx). */
 export type HaltShape = 'pause' | 'partly';
@@ -54,6 +54,7 @@ const again = `点「${RESUME_AGAIN}」`;
 
 const STATES: Readonly<Record<ShownStatus, Omit<MemberState, 'kind'>>> = {
   PENDING: still({ list: '队列中', chat: '排队中', node: '排队', edge: null, desk: '排队中', card: '排队中', output: '还没开始' }),
+  ASKING: still({ list: '等你决定', chat: '等你决定', node: '等你', edge: null, desk: '等你决定', card: '等你决定', output: '还没开始，等你决定' }),
   DISPATCHING: goes({ list: '派发中', chat: '准备中', node: '派发', edge: '派发中', desk: '派发中', card: '刚接手', output: '实时输出传输中' }),
   RUNNING: goes({ list: '执行中', chat: '在做', node: '在做', edge: '执行中', desk: '执行中', card: '正在执行', output: '实时输出传输中' }),
   REVIEWING: goes({ list: '验收中', chat: '等验收', node: '验收', edge: '任务核验中', desk: '复核中', card: '验收中', output: '实时输出传输中' }),
@@ -67,15 +68,24 @@ const STATES: Readonly<Record<ShownStatus, Omit<MemberState, 'kind'>>> = {
   FAILED: still({ list: '已失败', chat: '没做成', node: '出错', edge: null, desk: '执行异常', card: null, output: '执行异常结束' }),
 };
 
-export type Told = Pick<ThreadNode, 'status' | 'paused' | 'partlyPaused' | 'reworkReason'> & { receipt?: Pick<NonNullable<ThreadNode['receipt']>, 'summary'> };
+export type Told = Pick<ThreadNode, 'status' | 'paused' | 'partlyPaused' | 'reworkReason'> & Partial<Pick<ThreadNode, 'latestLine'>> & { receipt?: Pick<NonNullable<ThreadNode['receipt']>, 'summary'> };
 
 /** Whether the user ended this task, by the reason that the kernel writes then, or by its receipt (all of them stopped at once). */
 export function endedByUser(t: Omit<Told, 'paused' | 'partlyPaused'>): boolean {
   return t.status === 'FAILED' && (t.reworkReason === '用户手动终止' || t.receipt?.summary === '任务已被用户手动终止');
 }
 
+/**
+ * Queued, and it stays so until the user goes on with it or cancels it: whom they chose cannot work, or only somebody they
+ * did not agree to could. The kernel has no field for that (`pump` in orchestrator/dispatch.rs only writes the line of the
+ * task), so the beginnings of its two lines are all there is to go by; test/member-state.test.ts holds them against its source.
+ */
+export const ASKING_LINES = ['等待指定成员 ', '没有开始，等你确认：'] as const;
+const asksUser = (t: Told) => t.status === 'PENDING' && ASKING_LINES.some((line) => t.latestLine?.startsWith(line));
+
 export function shownStatus(t: Told): ShownStatus {
   if (endedByUser(t)) return 'ENDED';
+  if (asksUser(t)) return 'ASKING';
   // Over is over: the last word about a pause may come late.
   if (!STATES[t.status]?.atWork) return t.status;
   if (t.paused) return 'PAUSED';

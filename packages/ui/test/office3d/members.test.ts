@@ -126,11 +126,11 @@ test('a member whose tool is unavailable is absent even with threads; offline sh
   assert.equal(offline[0].line, null);
 });
 
-test('a kernel overlay for work outside the visible threads counts only with a title', () => {
+test('a kernel overlay for work outside the visible threads: without a title too it is at work, as the left rail says, and no title is made up', () => {
   const titled = deriveMembers(input({ agents: [agent('qwen', { status: 'RUNNING', currentTaskTitle: '整理接口文档' })] }));
   assert.deepEqual([titled[0].activity, titled[0].line], ['working', '整理接口文档']);
   const blank = deriveMembers(input({ agents: [agent('qwen', { status: 'RUNNING', currentTaskTitle: '  ' })] }));
-  assert.equal(blank[0].activity, 'resting');
+  assert.deepEqual([blank[0].activity, blank[0].line, blank[0].doing], ['working', null, '在忙别的对话里的事']);
 });
 
 test('blank thread titles never become filler text', () => {

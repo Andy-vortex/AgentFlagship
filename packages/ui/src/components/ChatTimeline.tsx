@@ -21,6 +21,7 @@ const STATE_TONE: Record<ShownStatus, string> = {
   PARTLY: 'text-ao-primary',
   MAYBE_PARTLY: 'text-ao-primary',
   PENDING: 'text-ao-muted',
+  ASKING: 'text-amber-700 dark:text-amber-300',
   DISPATCHING: 'text-ao-accent',
   RUNNING: 'text-ao-accent',
   REWORKING: 'text-ao-accent',

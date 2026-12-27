@@ -3,8 +3,8 @@ import { AnimatePresence, motion } from 'framer-motion';
 import { Network, Square, SquareTerminal } from 'lucide-react';
 import { useOfficeStore } from '../store/useOfficeStore';
 import { MOTION_BASE } from '../utils/motion';
-import { isAtWork, isPartlyPaused, isPaused } from '../utils/shownStatus';
-import { isLiveThread, workLine } from '../utils/teamVoice';
+import { runNow, type RunNow } from '../utils/memberState';
+import { workLine } from '../utils/teamVoice';
 import { MemberAvatar } from './MemberAvatar';
 import { MemberToneMark } from './MemberToneMark';
 import { useTeam } from './useTeam';
@@ -32,36 +32,26 @@ export const RunningWorkLine: React.FC<{ onShowPendingPlan: () => void; onShowDe
   const { leader, latestThreads, plan } = useTeam();
   const receipt = useOfficeStore((s) => s.deliveries.find((d) => d.runId === latestThreads[0]?.runId));
 
-  const live = latestThreads.filter(isLiveThread);
   const running = latestThreads.filter((t) => ACTIVE.has(t.status)).length;
   const canStop = connected && (running > 0 || session?.planStatus === 'EXECUTING');
   const line = workLine(latestThreads, plan, (id) => nameOf(id).name);
   const leaderName = leader?.displayName ?? '带队的成员';
 
-  const firstThread = live.find(isPartlyPaused) ?? live.find(isAtWork) ?? live.find(isPaused) ?? live[0] ?? latestThreads[0];
-  let content: { key: string; who?: string; text: string; sub?: string; tone: 'work' | 'paused' | 'partly' | 'wait' | 'others' | 'off' } | null = null;
-  if (line) {
-    content = { key: 'work', who: firstThread?.agentId, text: line.who, sub: line.progress, tone: line.partly ? 'partly' : line.paused ? 'paused' : 'work' };
-  } else if (session?.planStatus === 'EXECUTING') {
+  // Which of all this comes first, and with which sign, is decided where the state of a member is. Here it gets its words.
+  const now = runNow({ threads: latestThreads, leader, planStatus: session?.planStatus, receipt });
+  const texts: Partial<Record<RunNow['why'], { key: string; text: string; who?: string }>> = {
+    approval: { key: 'approve', who: leader?.id, text: `${leaderName} 拿出了方案，等你点头` },
+    receipt: { key: 'receipt', text: receipt?.integration === 'pending' ? '改动做好了，要不要合进代码由你决定' : '有一步需要你处理一下' },
     // 会话还在执行，但这一轮没有人手上有事：只说这个，不猜带队的在干什么
-    content = { key: 'wrap', text: '这一轮还没结束，眼下没有人在做具体的事', tone: 'work' };
-  } else if (leader?.status === 'PLANNING' || session?.planStatus === 'PLANNING') {
-    content = { key: 'plan', who: leader?.id, text: `${leaderName} 在想怎么拆这件事`, tone: 'work' };
-  } else if (session?.planStatus === 'AWAITING_PLAN_APPROVAL' || leader?.status === 'AWAITING_PLAN_APPROVAL') {
-    content = { key: 'approve', who: leader?.id, text: `${leaderName} 拿出了方案，等你点头`, tone: 'wait' };
-  } else if (receipt?.attention) {
-    content = {
-      key: 'receipt',
-      text: receipt.integration === 'pending' ? '改动做好了，要不要合进代码由你决定' : '有一步需要你处理一下',
-      tone: 'wait',
-    };
-  } else if (receipt?.review === 'waiting' && receipt.execution === 'returned') {
-    content = { key: 'review', text: '活都交回来了，在等验收', tone: 'others' };
-  }
-
-  if (content && !connected) content = { ...content, text: '断开前：' + content.text, tone: 'off' };
-
-  const tone = content?.tone === 'work' ? 'working' : content?.tone === 'wait' ? 'waiting' : content?.tone === 'others' ? 'waitingOthers' : content?.tone === 'paused' || content?.tone === 'partly' ? content.tone : 'idle';
+    wrapUp: { key: 'wrap', text: '这一轮还没结束，眼下没有人在做具体的事' },
+    planning: { key: 'plan', who: leader?.id, text: `${leaderName} 在想怎么拆这件事` },
+    reviewing: { key: 'review', text: '活都交回来了，在等验收' },
+  };
+  let content: { key: string; who?: string; text: string; sub?: string } | null = null;
+  if (now?.thread && line) content = { key: 'work', who: line.thread.agentId, text: line.who, sub: line.progress };
+  else if (now) content = { ...texts[now.why]!, sub: line?.progress };
+  if (content && !connected) content = { ...content, text: '断开前：' + content.text };
+  const tone = connected && now ? now.tone : 'idle';
   const whoAgent = useOfficeStore((s) => s.agents.find((a) => a.id === content?.who));
 
   return (
@@ -78,9 +68,9 @@ export const RunningWorkLine: React.FC<{ onShowPendingPlan: () => void; onShowDe
           style={{ ['--ao-dot-ring' as string]: 'var(--ao-bg-surface)' }}
         >
           {whoAgent ? (
-            <MemberAvatar agent={whoAgent} size="sm" tone={tone} />
+            <MemberAvatar agent={whoAgent} size="sm" tone={tone} mark={now?.name} />
           ) : tone !== 'idle' ? (
-            <MemberToneMark tone={tone} className="mx-1" />
+            <MemberToneMark tone={tone} name={now?.name} className="mx-1" />
           ) : (
             <span className="w-2 h-2 mx-1.5 rounded-full shrink-0 bg-ao-muted" aria-hidden="true" />
           )}
@@ -99,12 +89,12 @@ export const RunningWorkLine: React.FC<{ onShowPendingPlan: () => void; onShowDe
                 去看看
               </button>
             )}
-            {content.key === 'work' && firstThread && (
+            {line && (
               <>
                 <button
                   type="button"
                   data-testid="live-bar-open-terminal"
-                  onClick={() => selectThread(firstThread.id, true, true, 'terminal')}
+                  onClick={() => selectThread(line.thread.id, true, true, 'terminal')}
                   title="右边打开终端输出和改动的代码"
                   className={quiet}
                 >
