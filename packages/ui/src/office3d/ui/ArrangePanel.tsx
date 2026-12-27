@@ -123,7 +123,7 @@ export function ArrangePanel({ arrangement, onClose, plan, furniture, onOpenShop
     setActiveId(row.ownedId);
     setReveal(v => ({ ownedId: row.ownedId, seq: v.seq + 1 }));
     setSaid({ kind: 'picked', ownedId: row.ownedId });
-  }, [furniture, activeId, setNote]);
+  }, [furniture, activeId, setActiveId, setNote]);
   /** On 装修 no piece is selected: its marks and the hint about the arrows go too. How the last change ends is still said. */
   const goTo = (next: Page) => {
     setPicked(next);
