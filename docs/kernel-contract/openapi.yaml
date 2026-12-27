@@ -532,7 +532,7 @@ paths:
       operationId: "getApiLocalProjectsLeftovers"
       x-kernel: "rust-only"
       x-source: "packages/shared/src/local-projects.ts"
-      description: "Internal copies no project uses any more, and those that were deleted. Which are there is looked at now; why, by the last check at a start or the last try to delete."
+      description: "Internal copies no project uses any more, and those the user had deleted. Which are there is looked at now; what is in them, by the last check: at the start that first saw one, or when the user wanted to delete it. Nothing deletes one but the user."
       responses:
         "200":
           description: "Success"
@@ -551,17 +551,17 @@ paths:
       operationId: "deleteApiLocalProjectsLeftoversName"
       x-kernel: "rust-only"
       x-source: "packages/shared/src/local-projects.ts"
-      description: "Deletes one copy no project uses, by the user's own decision. Refused for the copy of a project."
+      description: "Deletes one copy no project uses, by the user's own decision. The first request never does: it is refused with what is in the copy (LOCAL_PROJECT_UNMERGED, `check`), and only its digest, sent back as `seen`, deletes. One whose deletion stopped in the middle (state half) goes on without it. Refused for the copy of a project."
       parameters:
         - name: "name"
           in: "path"
           required: true
           schema:
             type: "string"
-        - name: "discardUnmerged"
+        - name: "seen"
           in: "query"
           required: false
-          description: "true once the user was told what is in it (LOCAL_PROJECT_UNMERGED) and wants to delete it anyway."
+          description: "The digest of the LocalCopyCheck the user agreed to. The copy is looked through again, and what is different is refused with a new one."
           schema:
             type: "string"
       responses:
@@ -596,6 +596,12 @@ paths:
               schema:
                 allOf:
                   - $ref: "#/components/schemas/ApiErrorResponse"
+                properties:
+                  check:
+                    $ref: "#/components/schemas/LocalCopyCheck"
+                  details:
+                    type: "string"
+                    description: "What the system said, not for everyone."
                 x-codes:
                   - "LOCAL_PROJECT_IN_USE"
                   - "LOCAL_PROJECT_UNMERGED"
@@ -708,10 +714,10 @@ paths:
           required: true
           schema:
             type: "string"
-        - name: "discardUnmerged"
+        - name: "seen"
           in: "query"
           required: false
-          description: "true once the user was told which results were never written back (LOCAL_PROJECT_UNMERGED) and wants to delete anyway."
+          description: "The digest of the LocalCopyCheck the user agreed to. The copy is looked through again, and what is different is refused with a new one."
           schema:
             type: "string"
       responses:
@@ -746,6 +752,12 @@ paths:
               schema:
                 allOf:
                   - $ref: "#/components/schemas/ApiErrorResponse"
+                properties:
+                  check:
+                    $ref: "#/components/schemas/LocalCopyCheck"
+                  details:
+                    type: "string"
+                    description: "What the system said, not for everyone."
                 x-codes:
                   - "LOCAL_PROJECT_BUSY"
                   - "LOCAL_PROJECT_IN_USE"
@@ -7466,9 +7478,61 @@ components:
         - "volume"
         - "defaultRules"
         - "folder"
+    LocalCopyCheck:
+      type: "object"
+      description: "What a refused deletion tells, looked up on the disk right then."
+      properties:
+        digest:
+          type: "string"
+          description: "Of all that was found, with the complete lists; sent back as `seen`."
+        path:
+          type: "string"
+        files:
+          type: "number"
+        bytes:
+          anyOf:
+            - type: "null"
+            - type: "number"
+        found:
+          type: "array"
+          items:
+            $ref: "#/components/schemas/LocalCopyFinding"
+        about:
+          type: "array"
+          items:
+            type: "string"
+        folder:
+          anyOf:
+            - type: "null"
+            - $ref: "#/components/schemas/LocalProjectFolder"
+        changed:
+          type: "boolean"
+          description: "The digest that was sent is of something else."
+      required:
+        - "digest"
+        - "path"
+        - "files"
+        - "bytes"
+        - "found"
+        - "about"
+        - "folder"
+        - "changed"
+    LocalCopyFinding:
+      type: "object"
+      description: "One thing in an internal copy that may be nowhere else, or that could not be found out (kind unknown)."
+      properties:
+        kind:
+          type: "string"
+        text:
+          type: "string"
+        detail:
+          type: "string"
+      required:
+        - "kind"
+        - "text"
     LocalLeftover:
       type: "object"
-      description: "An internal copy no project uses any more, as a lost or older database leaves it."
+      description: "An internal copy no project uses any more, as a lost or older database leaves it. Only the user deletes one."
       properties:
         name:
           type: "string"
@@ -7477,12 +7541,30 @@ components:
         state:
           type: "string"
           enum:
-            - "waits"
-            - "kept"
+            - "unchecked"
+            - "checked"
             - "half"
+        since:
+          anyOf:
+            - type: "null"
+            - type: "number"
         why:
-          type: "string"
+          anyOf:
+            - type: "null"
+            - type: "string"
+        found:
+          type: "array"
+          items:
+            $ref: "#/components/schemas/LocalCopyFinding"
+        files:
+          anyOf:
+            - type: "null"
+            - type: "number"
         bytes:
+          anyOf:
+            - type: "null"
+            - type: "number"
+        checkedAt:
           anyOf:
             - type: "null"
             - type: "number"
@@ -7490,8 +7572,12 @@ components:
         - "name"
         - "path"
         - "state"
+        - "since"
         - "why"
+        - "found"
+        - "files"
         - "bytes"
+        - "checkedAt"
     LocalLeftovers:
       type: "object"
       properties:
