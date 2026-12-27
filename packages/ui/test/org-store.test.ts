@@ -39,6 +39,24 @@ test('org: not served means no request, status unavailable, and a save that says
   assert.deepEqual(await store().save(requestOf(createFakeOrg().snapshot())), { ok: false, reason: 'unavailable' });
 });
 
+test('org: a save refused for a multiplier nobody agreed to is sent once and never again with a yes of its own', async () => {
+  const fake = createFakeOrg({ mode: 'demo' });
+  const sent: string[] = [];
+  store().reset();
+  setOrgAdapter(createHttpOrgAdapter((path, init) => {
+    sent.push(`${init?.method ?? 'GET'} ${path}`);
+    return fake.fetch(path, init);
+  }, true));
+  await store().load();
+  const org = store().org!;
+  const [{ id, payMultiplierPct }] = org.positions;
+  sent.length = 0;
+  const outcome = await store().save(requestOf(org, { positions: org.positions.map((p) => (p.id === id ? { ...p, payMultiplierPct: payMultiplierPct + 20 } : p)) }));
+  assert.equal(outcome.ok === false && outcome.reason, 'payNotConfirmed');
+  assert.deepEqual(sent, ['PUT /api/org', 'GET /api/org'], 'one save, and what is stored now read again');
+  assert.equal(store().org!.positions.find((p) => p.id === id)!.payMultiplierPct, payMultiplierPct);
+});
+
 test('org: a kernel without the route is unavailable, any other failure is an error and never "saved"', async () => {
   const answer = (status: number, body: unknown) => () => Promise.resolve(new Response(JSON.stringify(body), { status }));
   for (const [status, body, want] of [

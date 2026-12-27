@@ -274,6 +274,53 @@ async fn large_prompt_is_delivered_via_stdin_with_system_arg_and_timeout_discard
     assert!(err.contains("规划超时"), "{err}");
 }
 
+/// TS: a planning CLI that has printed a whole successful result and does not end is out of time all the same, and
+/// nothing it printed counts.
+#[tokio::test]
+async fn a_result_that_was_printed_before_the_time_ran_out_does_not_count() {
+    let dir = crate::util::test_dir("planner-late-result");
+    let js = "const say = m => process.stdout.write(JSON.stringify(m) + '\\n');\n\
+              say({type:'stream_event', event:{type:'content_block_delta', delta:{type:'text_delta', text:'half a plan'}}});\n\
+              say({type:'result', subtype:'success', is_error:false, result:'a whole plan'});\n\
+              setInterval(() => {}, 1000);\n";
+    #[cfg(windows)]
+    let stub = {
+        std::fs::write(dir.join("late.cjs"), js).unwrap();
+        let cmd = dir.join("claude.cmd");
+        std::fs::write(
+            &cmd,
+            "@ECHO off\r\nSET \"_prog=node\"\r\nendLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & \"%_prog%\"  \"%dp0%\\late.cjs\" %*\r\n",
+        )
+        .unwrap();
+        cmd
+    };
+    #[cfg(unix)]
+    let stub = {
+        use std::os::unix::fs::PermissionsExt;
+        let sh = dir.join("claude");
+        std::fs::write(&sh, format!("#!/usr/bin/env node\n{js}")).unwrap();
+        std::fs::set_permissions(&sh, std::fs::Permissions::from_mode(0o755)).unwrap();
+        sh
+    };
+    let (tx, mut rx) = mpsc::channel(64);
+    let said = tokio::spawn(async move {
+        let mut said = String::new();
+        while let Some(part) = rx.recv().await {
+            if let Stream::Answer(text) = part {
+                said.push_str(&text);
+            }
+        }
+        said
+    });
+    let cli = Cli { executable: stub.to_str().unwrap(), cwd: dir.to_str().unwrap(), level: "low", model: None, system: None };
+    // As long as the other stubs here have to answer.
+    let result = run_claude_metered(cli, "goal", Duration::from_secs(15), &tx, &CliProbe::default(), None).await;
+    drop(tx);
+    assert_eq!(said.await.unwrap(), "half a plan", "it was read before the time ran out");
+    assert_eq!(result, Err("规划超时，已丢弃未完成的输出。".to_string()));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 // O4c-R M1: a goal a scheduled task set says so, and does not pose as the user speaking now.
 #[test]
 fn the_prompt_says_when_a_scheduled_task_set_the_goal() {

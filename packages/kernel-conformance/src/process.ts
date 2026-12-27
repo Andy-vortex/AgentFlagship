@@ -32,6 +32,8 @@ export interface ProcessQueryDeps {
       timeout: number;
     },
   ) => string;
+  /** Reads a file of `/proc`. */
+  readFile?: (file: string) => string;
   kill?: (pid: number, signal: number) => void;
   now?: () => number;
   writeStderr?: (line: string) => void;
@@ -102,40 +104,64 @@ export function parseWindowsProcessLine(text: string): ProcessSnapshot | undefin
   return { startToken, commandLine };
 }
 
+/**
+ * The process with this pid as it is now, or undefined once it has ended. That needs an answer that says so: a
+ * zombie, or no such process and a pid that is free as well. A look that failed or timed out, or an answer that
+ * cannot be read, says nothing about the process, and throws.
+ */
 export function readProcessSnapshot(
   pid: number,
   platform: NodeJS.Platform = process.platform,
   deps: ProcessQueryDeps = {},
 ): ProcessSnapshot | undefined {
   if (!isPidAlive(pid, deps.kill)) return undefined;
+  const cannotTell = (why: string, cause?: unknown) =>
+    new Error(`cannot tell whether pid ${pid} is still running: ${why}`, { cause });
   if (platform === 'linux') {
+    const readFile = deps.readFile ?? ((file: string) => readFileSync(file, 'utf8'));
+    /** For a file of /proc/<pid> that could not be read: returns when the process ended meanwhile. */
+    const endedMeanwhile = (error: unknown): undefined => {
+      const code = (error as NodeJS.ErrnoException)?.code;
+      if ((code === 'ENOENT' || code === 'ESRCH') && !isPidAlive(pid, deps.kill)) return undefined;
+      throw cannotTell(error instanceof Error ? error.message : String(error), error);
+    };
+    let raw: string;
     try {
-      const stat = parseLinuxStat(readFileSync(`/proc/${pid}/stat`, 'utf8'));
-      if (!stat) return undefined;
-      let commandLine = '';
-      try {
-        commandLine = readFileSync(`/proc/${pid}/cmdline`, 'utf8').replace(/\0/g, ' ');
-      } catch (err) {
-        const code = (err as NodeJS.ErrnoException)?.code;
-        if (code !== 'EACCES' && code !== 'EPERM') return undefined;
-      }
-      return { startToken: stat.startToken, commandLine };
-    } catch {
-      return undefined;
+      raw = readFile(`/proc/${pid}/stat`);
+    } catch (error) {
+      return endedMeanwhile(error);
     }
+    if (/^[ZX]\s/.test(raw.slice(raw.lastIndexOf(')') + 2))) return undefined;
+    const stat = parseLinuxStat(raw);
+    if (!stat) throw cannotTell(`its stat is ${JSON.stringify(raw.slice(0, 200))}`);
+    let commandLine = '';
+    try {
+      commandLine = readFile(`/proc/${pid}/cmdline`).replace(/\0/g, ' ');
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException)?.code;
+      if (code !== 'EACCES' && code !== 'EPERM') return endedMeanwhile(error);
+    }
+    return { startToken: stat.startToken, commandLine };
   }
   if (platform === 'darwin') {
+    const execFile = deps.execFile ?? defaultExecFile;
+    let out: string;
     try {
-      const execFile = deps.execFile ?? defaultExecFile;
-      const out = execFile('ps', ['-o', 'stat=,lstart=,command=', '-p', String(pid)], {
+      out = execFile('ps', ['-o', 'stat=,lstart=,command=', '-p', String(pid)], {
         encoding: 'utf8',
         stdio: ['ignore', 'pipe', 'ignore'],
         timeout: 10_000,
       });
-      return parseDarwinPsLine(out);
-    } catch {
-      return undefined;
+    } catch (error) {
+      // `ps` exits with 1 and prints nothing when there is no such process, but on its own errors too.
+      const { status, stdout } = error as { status?: number | null; stdout?: unknown };
+      if (status === 1 && !String(stdout ?? '').trim() && !isPidAlive(pid, deps.kill)) return undefined;
+      throw cannotTell(error instanceof Error ? error.message : String(error), error);
     }
+    if (/^\s*Z/.test(out)) return undefined;
+    const snapshot = parseDarwinPsLine(out);
+    if (!snapshot) throw cannotTell(`ps says ${JSON.stringify(out.slice(0, 200))}`);
+    return snapshot;
   }
   if (platform === 'win32') {
     const execFile = deps.execFile ?? defaultExecFile;
@@ -195,7 +221,7 @@ export function captureProcessIdentity(
 /**
  * Checks whether the specific process described by `identity` is still alive.
  * Returns `false` if the PID is gone, is a zombie, or now belongs to a different process
- * (different start time or command line missing `marker`).
+ * (different start time or command line missing `marker`). Throws when it cannot be told (readProcessSnapshot).
  */
 export function isSameProcessAlive(
   identity: ProcessIdentity,
@@ -402,7 +428,7 @@ export async function spawnOutsider(cwd: string, probeFile: string, writeEveryMs
   const stop = async () => {
     if (stopped) return;
     stopped = true;
-    killByIdentity(identity);
+    // Its own child, whose pid nobody else can have before it is collected: no need to look first.
     try { child.kill('SIGKILL'); } catch { /* ignore */ }
     await Promise.race([exited, new Promise(resolve => setTimeout(resolve, 5_000))]);
     await waitForProcessGone(identity, 'outsider', 10_000).catch(() => {});

@@ -3,10 +3,11 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { existsSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { it, type TestContext } from 'node:test';
+import { packageDir } from '../src/contract.js';
 import { captureProcessIdentity, isSameProcessAlive, killByIdentity, type ProcessIdentity } from '../src/process.js';
 import { startKernel } from '../src/kernel.js';
 import { killLeftoverStubs } from '../src/leftovers.js';
@@ -134,6 +135,34 @@ it('the cleanup waits until the process has ended, and fails when it does not', 
   await assert.rejects(endedOnMac(t, ['S']), /could not be ended: pid 21 \(p\)$/);
 });
 
+/** The cleanup of a log with the pids 41 and 42, of which `tell` may throw for 41; what it was asked to end, and how it failed. */
+async function endedUntold(t: TestContext, tell: (look: number) => boolean) {
+  const root = mkdtempSync(path.join(os.tmpdir(), 'af-leftover-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const file = path.join(root, 'stub-calls.log');
+  writeFileSync(file, [41, 42].map(pid => JSON.stringify({ event: 'spawning', name: `p${pid}`, kind: 'setsid', pid }) + '\n').join(''));
+  const running = new Set([41, 42]);
+  const asked: number[] = [];
+  let looks = 0;
+  let clock = 0;
+  const error = await killLeftoverStubs(file, root, {
+    alive: p => (p.pid === 41 && !tell(++looks) ? assert.fail('ps timed out') : running.has(p.pid)),
+    kill: p => { asked.push(p.pid); return running.delete(p.pid); },
+    now: () => clock, sleep: async ms => { clock += ms; },
+  }).then(() => undefined, (e: Error) => e.message);
+  return { asked, error };
+}
+
+it('one that nobody can tell about gets no signal and fails the test by its pid, and the others are ended all the same', async t => {
+  assert.deepEqual(await endedUntold(t, () => false), {
+    asked: [42], error: 'the test left processes running that could not be ended: pid 41 (p41; ps timed out)',
+  });
+});
+
+it('one that can be told about after all is ended then', async t => {
+  assert.deepEqual(await endedUntold(t, look => look > 2), { asked: [42, 41], error: undefined });
+});
+
 it('a real process that is no child of this one is ended', async t => {
   const root = realpathSync(mkdtempSync(path.join(os.tmpdir(), 'af-leftover-')));
   t.after(() => rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }));
@@ -150,39 +179,90 @@ it('a real process that is no child of this one is ended', async t => {
   assert.equal(isSameProcessAlive(identity), false);
 });
 
+/** Stands in for a kernel (it only says that it is ready), with one stub in its log that is still running. */
+async function kernelWithOneLeft(t: TestContext) {
+  const hooks: Array<() => unknown> = [];
+  let left: ReturnType<typeof spawn> | undefined;
+  let exit: Promise<unknown[]> | undefined;
+  const ready = "const fs = require('node:fs'); const f = process.argv[process.argv.indexOf('--ready-file') + 1];"
+    + "fs.writeFileSync(f + '.new', JSON.stringify({ type: 'kernel-ready', port: 1, token: 'a'.repeat(43) })); fs.renameSync(f + '.new', f); setInterval(() => {}, 1000);";
+  const kernel = await startKernel({ after(fn: () => unknown) { hooks.push(fn); } }, {
+    command: { argv: [process.execPath, '-e', ready, '--'] },
+    prepare({ root }) {
+      left = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)', root], { stdio: 'ignore', windowsHide: true });
+      exit = once(left, 'exit');
+      t.after(() => { left!.kill('SIGKILL'); });
+      writeFileSync(path.join(root, 'stub-calls.log'), JSON.stringify({ event: 'spawning', name: 'left', kind: 'setsid', pid: left.pid }) + '\n');
+    },
+  });
+  return { hooks, kernel, left: left!, exit: exit! };
+}
+
 // node:test runs the hooks of a test in the order they were added, a suite's cleanup list in reverse.
 for (const order of ['first to last', 'last to first']) {
   it(`what stubs left running is ended before the folder with their log is removed (hooks ${order})`, async t => {
-    const hooks: Array<() => unknown> = [];
-    let left: ReturnType<typeof spawn> | undefined;
-    let exit: Promise<unknown[]> | undefined;
-    // Stands in for the kernel: it only says that it is ready.
-    const ready = "const fs = require('node:fs'); const f = process.argv[process.argv.indexOf('--ready-file') + 1];"
-      + "fs.writeFileSync(f + '.new', JSON.stringify({ type: 'kernel-ready', port: 1, token: 'a'.repeat(43) })); fs.renameSync(f + '.new', f); setInterval(() => {}, 1000);";
-    const kernel = await startKernel({ after(fn: () => unknown) { hooks.push(fn); } }, {
-      command: { argv: [process.execPath, '-e', ready, '--'] },
-      prepare({ root }) {
-        left = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)', root], { stdio: 'ignore', windowsHide: true });
-        exit = once(left, 'exit');
-        t.after(() => { left!.kill('SIGKILL'); });
-        writeFileSync(path.join(root, 'stub-calls.log'), JSON.stringify({ event: 'spawning', name: 'left', kind: 'setsid', pid: left.pid }) + '\n');
-      },
-    });
+    const { hooks, kernel, left, exit } = await kernelWithOneLeft(t);
     // The signals that the cleanup sends to it, and whether the folder still had its log at that moment.
     const signals: unknown[] = [];
     const log = path.join(kernel.root, 'stub-calls.log');
     const kill = process.kill.bind(process);
     t.mock.method(process, 'kill', (pid: number, signal?: string | number) => {
-      if (pid === left!.pid && signal !== 0) signals.push([signal, existsSync(log)]);
+      if (pid === left.pid && signal !== 0) signals.push([signal, existsSync(log)]);
       return kill(pid, signal);
     });
-    assert.deepEqual([left!.exitCode, left!.signalCode], [null, null], 'it runs until the cleanup');
+    assert.deepEqual([left.exitCode, left.signalCode], [null, null], 'it runs until the cleanup');
     for (const hook of order === 'first to last' ? hooks : hooks.reverse()) await hook();
     assert.deepEqual(signals, [['SIGKILL', true]], 'the cleanup ends it, and before it removes the folder');
     // It is a child of this process, so on POSIX its pid still answers here: nobody has collected it yet.
-    assert.equal(isSameProcessAlive({ pid: left!.pid!, marker: kernel.root }), false, 'the cleanup returns once it has ended');
+    assert.equal(isSameProcessAlive({ pid: left.pid!, marker: kernel.root }), false, 'the cleanup returns once it has ended');
     assert.equal(existsSync(kernel.root), false);
     // That signal is what ended it. Windows knows no signals, only the exit code that ending it gives.
     assert.deepEqual(await exit, process.platform === 'win32' ? [1, null] : [null, 'SIGKILL']);
   });
 }
+
+it('what the stubs left running and the cleanup cannot end fails the test, and the folder is removed all the same', async t => {
+  const { hooks, kernel, left, exit } = await kernelWithOneLeft(t);
+  // Every signal to it gets lost, and the ten seconds it has to be gone go by at once.
+  const kill = process.kill.bind(process);
+  let lost = 0;
+  let ahead = 0;
+  const now = Date.now.bind(Date);
+  t.mock.method(process, 'kill', (pid: number, signal?: string | number) => {
+    if (pid === left.pid && signal !== 0) return !!++lost;
+    if (pid === left.pid && lost) ahead += 60_000;
+    return kill(pid, signal);
+  });
+  t.mock.method(Date, 'now', () => now() + ahead);
+  const errors: string[] = [];
+  for (const hook of hooks) await Promise.resolve(hook()).catch((e: Error) => { errors.push(e.message); });
+  assert.equal(lost, 1);
+  assert.deepEqual([left.exitCode, left.signalCode], [null, null], 'it is still running');
+  assert.equal(errors.length, 1, errors.join('\n'));
+  assert.match(errors[0], new RegExp(`^the test left processes running that could not be ended: pid ${left.pid} \\(left\\)$`));
+  assert.equal(existsSync(kernel.root), false);
+  t.mock.restoreAll();
+  left.kill('SIGKILL');
+  await exit;
+});
+
+it('a probe child says its pid before it looks up its start time, which takes a while', async t => {
+  const root = realpathSync(mkdtempSync(path.join(os.tmpdir(), 'af-leftover-')));
+  const cfg = path.join(root, 'probes', 'p.cfg.json');
+  const stubLog = path.join(root, 'stub-calls.log');
+  mkdirSync(path.dirname(cfg));
+  writeFileSync(cfg, JSON.stringify({ name: 'p', kind: 'setsid', probeFile: path.join(root, 'probes', 'p.log'), stubLog, writeEveryMs: 100 }));
+  const child = spawn(process.execPath, [path.join(packageDir, 'stubs', 'probe-child.mjs'), cfg], { cwd: root, stdio: 'ignore', windowsHide: true });
+  const exit = once(child, 'exit');
+  t.after(async () => {
+    child.kill('SIGKILL');
+    await exit;
+    rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+  });
+  const said = () => (existsSync(stubLog) ? readFileSync(stubLog, 'utf8') : '').split('\n').slice(0, -1).map(l => JSON.parse(l) as { event: string; pid: number });
+  // Only guards against a hang; it is no claim about speed.
+  for (const deadline = Date.now() + 60_000; !said().some(l => l.event === 'spawned'); await new Promise(r => setTimeout(r, 20))) {
+    assert.ok(Date.now() < deadline && child.exitCode === null, 'the probe child never said that it is there');
+  }
+  assert.deepEqual(said().map(l => [l.event, l.pid]), [['spawning', child.pid], ['spawned', child.pid]]);
+});

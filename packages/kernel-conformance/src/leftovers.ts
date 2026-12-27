@@ -15,7 +15,7 @@ const GONE_WITHIN_MS = 10_000;
  * Ends what the stubs of a test started and left running: worker stubs that logged a start but no exit, and
  * the descendants they recorded, those of root too. Only a process that the log names by its pid and that
  * still has the test folder in its command line (and its start time, where that was recorded) is ended.
- * Rejects with the pids of those that are still there afterwards.
+ * Rejects with the pids of those that are still there afterwards, or of which nobody can tell.
  */
 export async function killLeftoverStubs(stubLog: string, root: string, deps: LeftoverDeps = {}): Promise<void> {
   if (!existsSync(stubLog)) return;
@@ -33,7 +33,7 @@ export async function killLeftoverStubs(stubLog: string, root: string, deps: Lef
         return {};
       }
     });
-  const found = new Map<string, { identity: ProcessIdentity; sudo: boolean; what: string }>();
+  const found = new Map<string, { identity: ProcessIdentity; sudo: boolean; what: string; unanswered?: string; asked?: boolean }>();
   const add = (pid: number | undefined, startToken: string | undefined, sudo: boolean, what: string) => {
     // One process is a pid and its start time; a reused pid is another process.
     const key = `${pid} ${startToken ?? ''}`;
@@ -51,15 +51,33 @@ export async function killLeftoverStubs(stubLog: string, root: string, deps: Lef
     // The sudo that waits for it, which is of root as well.
     if (sudo) add(l.ppid, undefined, true, `sudo of ${l.name ?? 'descendant'}`);
   }
-  let left = [...found.values()].filter(p => alive(p.identity));
-  for (const p of left) kill(p.identity, { sudo: p.sudo });
+  // One that nobody can tell about is no ended one, and gets no signal either; the others are ended all the same.
+  const look = (p: { identity: ProcessIdentity; unanswered?: string }, ask: () => boolean) => {
+    p.unanswered = undefined;
+    try {
+      return ask();
+    } catch (error) {
+      p.unanswered = error instanceof Error ? error.message : String(error);
+      return true;
+    }
+  };
+  let left = [...found.values()].filter(p => look(p, () => alive(p.identity)));
+  const end = () => {
+    for (const p of left) {
+      if (p.unanswered || p.asked) continue;
+      p.asked = true;
+      look(p, () => kill(p.identity, { sudo: p.sudo }));
+    }
+  };
+  end();
   const deadline = now() + GONE_WITHIN_MS;
   for (;;) {
-    left = left.filter(p => alive(p.identity));
+    left = left.filter(p => look(p, () => alive(p.identity)));
     if (!left.length) return;
     if (now() >= deadline) break;
+    end();
     await sleep(50);
   }
   throw new Error('the test left processes running that could not be ended: '
-    + left.map(p => `pid ${p.identity.pid} (${p.what})`).join(', '));
+    + left.map(p => `pid ${p.identity.pid} (${p.what}${p.unanswered ? `; ${p.unanswered}` : ''})`).join(', '));
 }
