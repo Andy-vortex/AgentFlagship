@@ -1044,3 +1044,50 @@ async fn the_run_of_a_member_is_told_as_soon_as_it_is_at_work() {
     member.abort();
     exit_confirm::clear_for_test(&state);
 }
+
+/// A member that no file could be opened for: its log has the line, and the receipt's reason is read from there.
+#[tokio::test]
+async fn a_member_that_did_not_start_says_why_in_its_log() {
+    let (_dir, state) = exit_confirm::test_state("worker-not-started");
+    for (failure, line) in [
+        (SpawnFailure::NoOpenFiles("到了上限（256 个）".into()), "[成员没有启动] 到了上限（256 个）"),
+        (SpawnFailure::Other("无法启动进程".into()), "[执行异常] 无法启动进程"),
+        (SpawnFailure::TooLong(crate::process::cmdline::TooLong { units: 40_000, limit: 32_767 }), "[任务说明太长] "),
+    ] {
+        let too_long = matches!(failure, SpawnFailure::TooLong(_));
+        let rt = Runtime::new("t", "s", "task");
+        let outcome = not_started(&state, &rt, failure, 7);
+        let log = super::super::text::strip_csi(&rt.log());
+        assert!(log.contains(line), "{line}: {log:?}");
+        assert_eq!((outcome.exit.code, outcome.exit.started, outcome.too_long.is_some()), (Some(1), false, too_long));
+    }
+}
+
+/// macOS has no degraded terminal: its members never have a shim.
+#[cfg(not(target_os = "macos"))]
+#[tokio::test]
+async fn a_degraded_member_says_so_and_keeps_its_work() {
+    for (tag, denied) in [("worker-degraded", true), ("worker-contained", false)] {
+        let (_ws, data_dir, state, run_ref, mut job, _run_id, tid) = setup_lifecycle_fixture(tag).await;
+        let cli = write_cli_fixture(&data_dir, "require('fs').writeFileSync('b.txt', 'made\\n');console.log('Created b.txt');");
+        job.agent["installed"] = json!(true);
+        job.agent["executablePath"] = json!(cli.to_string_lossy());
+        let denied = denied.then(crate::containment::denied::deny);
+        tokio::time::timeout(Duration::from_secs(120), lifecycle(&state, run_ref, job)).await.expect("it ends");
+
+        let thread = get_thread(&state, &tid).await.unwrap();
+        let log = super::super::text::strip_csi(thread["logSnapshot"].as_str().unwrap_or_default());
+        let at = |what: &str| log.find(what);
+        assert_eq!(thread["status"], json!("DONE"), "{log}");
+        assert!(Worktrees::new(&state.data_dir).quarantine_list().list().await.is_empty());
+        assert!(at("[退出未确认]").is_none(), "{log}");
+        if denied.is_some() {
+            let started = at("[降级启动] 系统没能给它完整的进程收容").expect("said at the start");
+            let ended = at("[降级启动] 主进程已结束；这次是降级启动的，没能确认它启动的其他进程都退出了。").expect("said at the end");
+            assert!(started < at("Created b.txt").unwrap() && at("[进程退出 code=0]").unwrap() < ended, "{log}");
+        } else {
+            assert!(at("降级").is_none() && at("[进程退出 code=0]").is_some(), "{log}");
+        }
+        exit_confirm::clear_for_test(&state);
+    }
+}

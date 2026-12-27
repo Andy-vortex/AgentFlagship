@@ -41,7 +41,7 @@ pub struct Exit {
 /// the shim did not confirm an empty subtree (design 3.2, K1a M1).
 #[cfg(any(unix, test))]
 pub(crate) fn release_warning(outcome: ReleaseOutcome) -> Option<(&'static str, Option<u32>)> {
-    if outcome.confirmed {
+    if outcome.confirmed || outcome.leader_only {
         return None;
     }
     match outcome.remaining {
@@ -334,11 +334,12 @@ impl Tree {
 
     /// Ends the pin: with a Unix pipe shim, sends `Exit` and judges `Bye` with
     /// [`crate::containment::judge_bye`], logging a warning if undrained or missing, then reaps
-    /// the shim; otherwise reaps the child directly.
+    /// the shim; otherwise reaps the child directly, and then whoever left its group unseen is not
+    /// accounted for. Only the first call can say anything.
     pub fn release(&self) -> ReleaseOutcome {
         if let Some(shim) = &self.shim {
             if shim.released.swap(true, std::sync::atomic::Ordering::SeqCst) {
-                return ReleaseOutcome::confirmed();
+                return ReleaseOutcome::unconfirmed(None);
             }
             let outcome = if shim.link_broken.load(std::sync::atomic::Ordering::SeqCst) {
                 self.kill_shim_fallback(shim);
@@ -369,7 +370,7 @@ impl Tree {
         }
         let reaped = self.reap_pinned("发送 SIGKILL 后子进程仍未在时限内退出，无法回收，视为退出未确认");
         self.known_guard.unregister();
-        crate::containment::apply_reap_outcome(ReleaseOutcome::confirmed(), reaped)
+        crate::containment::apply_reap_outcome(ReleaseOutcome::leader_only(), reaped)
     }
 
     fn reap_pinned(&self, timeout_message: &str) -> bool {
@@ -496,10 +497,16 @@ impl Tree {
     }
 
     /// Nothing to reap on Windows; unregisters from `KNOWN` immediately (and `KnownChildGuard`
-    /// guarantees unregistration on drop as well).
+    /// guarantees unregistration on drop as well). What is left in the Job ends with it.
     pub fn release(&self) -> ReleaseOutcome {
         self.known_guard.unregister();
-        ReleaseOutcome::confirmed()
+        if self.job.is_none() {
+            ReleaseOutcome::leader_only()
+        } else if self.is_empty() {
+            ReleaseOutcome::confirmed()
+        } else {
+            ReleaseOutcome::unconfirmed(None)
+        }
     }
 }
 

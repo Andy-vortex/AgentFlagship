@@ -388,3 +388,45 @@ async fn duties_are_told_for_a_plan_but_not_for_a_direct_answer() {
     assert_eq!((asked[1].matches("看管账本").count(), asked[1].matches("只写测试").count()), (1, 0));
     o.end().await;
 }
+
+/// Started without containment, the supervisor's terminal says so at both ends, also when it had to be stopped.
+#[tokio::test]
+async fn a_degraded_planner_says_so() {
+    let dir = crate::util::test_dir("planner-degraded");
+    let result = "process.stdout.write(JSON.stringify({type:'result',subtype:'success',is_error:false,result:'好'})+'\\n')";
+    for (script, limit, denied) in [(result, 60, true), ("setInterval(()=>{},1000)", 1, true), (result, 60, false)] {
+        std::fs::write(dir.join("stub.cjs"), script).unwrap();
+        #[cfg(windows)]
+        let stub = {
+            let cmd = dir.join("claude.cmd");
+            let line = "@ECHO off\r\nSET \"_prog=node\"\r\nendLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & \"%_prog%\"  \"%dp0%\\stub.cjs\" %*\r\n";
+            std::fs::write(&cmd, line).unwrap();
+            cmd
+        };
+        #[cfg(unix)]
+        let stub = {
+            use std::os::unix::fs::PermissionsExt;
+            let sh = dir.join("claude");
+            std::fs::write(&sh, format!("#!/bin/sh\nexec node \"{}\"\n", dir.join("stub.cjs").display())).unwrap();
+            std::fs::set_permissions(&sh, std::fs::Permissions::from_mode(0o755)).unwrap();
+            sh
+        };
+        let (tx, mut rx) = mpsc::channel(64);
+        let cli = Cli { executable: stub.to_str().unwrap(), cwd: dir.to_str().unwrap(), level: "low", model: None, system: None };
+        let answer = {
+            let _denied = denied.then(crate::containment::denied::deny);
+            run_claude_metered(cli, "goal", Duration::from_secs(limit), &tx, &CliProbe::default(), None).await
+        };
+        drop(tx);
+        let mut said = String::new();
+        while let Some(piece) = rx.recv().await {
+            if let Stream::Terminal(text) = piece {
+                said.push_str(&text);
+            }
+        }
+        assert_eq!(answer.is_ok(), limit == 60, "{answer:?}");
+        let (started, ended) = (said.find(&super::super::degraded::started()), said.find(&super::super::degraded::ended()));
+        assert_eq!((started.is_some(), ended.is_some()), (denied, denied), "{said:?}");
+        assert!(!denied || started < ended);
+    }
+}

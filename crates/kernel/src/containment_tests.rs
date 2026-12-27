@@ -177,3 +177,60 @@ fn unreaped_process_downgrades_release_outcome_to_unconfirmed() {
     assert_eq!(apply_reap_outcome(ReleaseOutcome::unconfirmed(Some(2)), false), ReleaseOutcome::unconfirmed(Some(2)));
     assert_eq!(apply_reap_outcome(ReleaseOutcome::unconfirmed(Some(2)), true), ReleaseOutcome::unconfirmed(Some(2)));
 }
+
+#[test]
+fn nobody_is_reaped_or_reported_while_a_child_may_be_unregistered() {
+    for found in [Adopted::Reap, Adopted::Report] {
+        assert_eq!(spare_the_unregistered(found, true), Adopted::Wait);
+        assert_eq!(spare_the_unregistered(found, false), found);
+    }
+    // These carry a token of ours, so they are known for what they are.
+    for found in [Adopted::Kill, Adopted::Leave, Adopted::Wait] {
+        assert_eq!(spare_the_unregistered(found, true), found);
+    }
+}
+
+#[test]
+fn a_child_may_be_unregistered_as_long_as_somebody_has_the_lock() {
+    // Other tests start children meanwhile; while this one has the lock none of them can.
+    let guard = spawn_lock();
+    assert!(being_created() && held::here());
+    drop(guard);
+    assert!(!held::here());
+}
+
+/// In a process of its own: the sweep reaps every child of the process that is not registered.
+#[cfg(target_os = "linux")]
+#[test]
+fn the_sweep_leaves_a_child_that_is_not_registered_yet_to_its_starter() {
+    const ALONE: &str = "AF_KERNEL_TEST_SWEEP_ALONE";
+    let name = "containment::tests::the_sweep_leaves_a_child_that_is_not_registered_yet_to_its_starter";
+    if std::env::var_os(ALONE).is_none() {
+        let mut command = std::process::Command::new(std::env::current_exe().unwrap());
+        command.args([name, "--exact", "--nocapture", "--test-threads=1"]).env(ALONE, "1");
+        let out = command.output().unwrap();
+        let text = String::from_utf8_lossy(&out.stdout).into_owned() + &String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.success() && text.contains("1 passed"), "{text}");
+        return;
+    }
+    init_process();
+    // Ended, and not waited for: what `create` has in hand between the start and the registration.
+    let ended = || {
+        let child = std::process::Command::new("/bin/true").spawn().unwrap();
+        // Only against a hanging test.
+        let start = std::time::Instant::now();
+        while !contain::posix::process_table().unwrap().entries.iter().any(|e| e.pid == child.id() && e.zombie) {
+            assert!(start.elapsed() < Duration::from_secs(60), "it does not end");
+            std::thread::yield_now();
+        }
+        child
+    };
+    let spawning = spawn_lock();
+    let mut own = ended();
+    sweep_adopted(false);
+    assert!(own.wait().expect("still there for its starter").success());
+    drop(spawning);
+    let mut adopted = ended();
+    sweep_adopted(false);
+    assert!(adopted.wait().is_err(), "with nobody starting anything it is an orphan and reaped");
+}
