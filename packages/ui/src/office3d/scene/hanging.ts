@@ -24,10 +24,23 @@ export interface Hanging {
   remove(): void;
 }
 
+/** Leaves out triangles without area: a turned shape has a ring of them at each of its two ends, and they show nothing. */
+function withArea(source: THREE.BufferGeometry): THREE.BufferGeometry {
+  const at = source.getAttribute('position');
+  const all = source.index ? Array.from(source.index.array) : Array.from({ length: at.count }, (_, i) => i);
+  const [a, b, c] = [new THREE.Vector3(), new THREE.Vector3(), new THREE.Vector3()];
+  const kept: number[] = [];
+  for (let i = 0; i < all.length; i += 3) {
+    [a, b, c].forEach((v, k) => v.fromBufferAttribute(at, all[i + k]));
+    if (b.sub(a).cross(c.sub(a)).lengthSq() > 1e-16) kept.push(all[i], all[i + 1], all[i + 2]);
+  }
+  return source.setIndex(kept);
+}
+
 /** Every corner its own, each triangle with the normal of its face: looks as `flatShading` does. */
 function faceted(source: THREE.BufferGeometry): THREE.BufferGeometry {
-  const g = source.index ? source.toNonIndexed() : source;
-  if (g !== source) source.dispose();
+  const g = withArea(source).toNonIndexed();
+  source.dispose();
   g.deleteAttribute('uv');
   g.computeVertexNormals();
   return g;

@@ -340,6 +340,11 @@ test('sweat: runs down and starts again, stays put when still, on the side of th
   const other = hangSweat(scene, new THREE.Object3D());
   const mesh = scene.getObjectByName('ao-sweat') as THREE.InstancedMesh;
   assert.ok(mesh.geometry.getAttribute('position').count / 3 <= 84, 'a handful of triangles');
+  const at = mesh.geometry.getAttribute('position');
+  const corner = (i: number) => new THREE.Vector3().fromBufferAttribute(at, i);
+  const areas = Array.from({ length: at.count / 3 }, (_, t) => corner(t * 3 + 1).sub(corner(t * 3)).cross(corner(t * 3 + 2).sub(corner(t * 3))).length() / 2);
+  assert.ok(Math.min(...areas) > 1e-7, `none of them without area: ${Math.min(...areas)}`);
+  assert.equal(areas.length, 64);
   const first = () => {
     scene.updateMatrixWorld();
     const m = new THREE.Matrix4();
