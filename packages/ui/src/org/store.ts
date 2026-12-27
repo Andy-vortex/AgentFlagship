@@ -2,7 +2,7 @@
 // (components/org) and the 3D office (office3d/logic/positions.ts). Never optimistic: a change shows as
 // saved only after the local service answered.
 import { create } from 'zustand';
-import type { OrgCheckResponse, OrgDiagnostic, OrgPayDifference, OrgPayRow, OrgPreset, OrgSnapshot, PutOrgRequest } from '@agent-office/shared';
+import type { OrgCheckResponse, OrgDiagnostic, OrgPayDifference, OrgPayRow, OrgPreset, OrgProblem, OrgSnapshot, PutOrgRequest } from '@agent-office/shared';
 import type { KernelError } from '../api/errors.ts';
 import { getOrgAdapter, type OrgApiError, type OrgResult } from './api.ts';
 
@@ -18,8 +18,8 @@ export type OrgSaveOutcome =
   /** A saved salary multiplier would have changed without the user's yes; the store holds the newest. */
   | { ok: false; reason: 'payNotConfirmed'; differences: OrgPayDifference[] }
   | { ok: false; reason: 'unavailable' }
-  /** `path`: the refused field of the request, when the kernel named one. */
-  | { ok: false; reason: 'failed'; error: KernelError; path?: string };
+  /** `path`: the refused field of the request, when the kernel named one; `problems`: every fault it found. */
+  | { ok: false; reason: 'failed'; error: KernelError; path?: string; problems?: OrgProblem[] };
 
 export interface OrgStoreState {
   status: OrgStatus;
@@ -82,7 +82,7 @@ export const useOrgStore = create<OrgStoreState>((set, get) => {
       await get().load();
       return { ok: false, reason: 'payNotConfirmed', differences: error.payDifferences ?? [] };
     }
-    return { ok: false, reason: 'failed', error: error.error, ...(error.path ? { path: error.path } : {}) };
+    return { ok: false, reason: 'failed', error: error.error, ...(error.path ? { path: error.path } : {}), ...(error.problems ? { problems: error.problems } : {}) };
   };
   return {
     ...initial,

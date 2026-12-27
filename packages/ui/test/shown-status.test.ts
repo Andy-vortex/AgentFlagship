@@ -187,6 +187,7 @@ const RAW: Record<string, [number, string]> = {
   'components/RunningWorkLine.tsx': [3, 'whether there is something to stop'],
   'components/TeamUsage.tsx': [3, 'which thread stands for the usage of a member'],
   'components/RecoveryPanel.tsx': [1, 'the phase of a recovery'],
+  'components/schedule/useConversation.ts': [3, 'whether the kernel would skip a scheduled run: its own list, and a paused member keeps the run away too'],
   'store/useOfficeStore.ts': [11, 'what was just started; which thread is selected first'],
   'utils/threadBatches.ts': [3, 'whether a run is over'],
 };
@@ -197,6 +198,7 @@ const PAUSE_READS: Record<string, number> = {
 const STATUS_READS: Record<string, number> = {
   'components/AgentTaskNode.tsx': 5, 'components/ChatTimeline.tsx': 1, 'components/FloatingWorkspaceWindow.tsx': 1, 'components/Flow2DView.tsx': 1, 'components/GroupChat.tsx': 1,
   'components/InspectorPane.tsx': 6, 'components/OfficeDirectoryView.tsx': 5, 'components/RecoveryPanel.tsx': 5, 'components/RunningWorkLine.tsx': 1, 'components/TeamUsage.tsx': 1,
+  'components/schedule/useConversation.ts': 1,
   'office3d/logic/members.ts': 8, 'store/useOfficeStore.ts': 8, 'utils/deskSignals.ts': 1, 'utils/flowEvents.ts': 1, 'utils/shownStatus.ts': 4, 'utils/teamVoice.ts': 15, 'utils/threadBatches.ts': 1,
 };
 /** The words of a halt: in the one table; as the name of the button in what the kernel's refusal is told as; and about something else. */

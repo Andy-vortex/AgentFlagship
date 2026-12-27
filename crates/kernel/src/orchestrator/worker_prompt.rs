@@ -21,6 +21,10 @@ const MAX_BLUEPRINT_CHARS: usize = 700;
 pub struct Blocks {
     pub prerequisite_hint: String,
     pub blueprint: String,
+    /// The worker's position and duties (`org::duty_block`), after the blueprint and before the tone:
+    /// already framed, cleaned and cut there, so nothing may be changed or added here. Empty for a
+    /// member without a position and duties of its own, whose prompt is then exactly what it was.
+    pub duty: String,
     /// The worker's tone block (`world::persona`), last in the stable prefix; empty for a
     /// default profile, so the prompt is then exactly what it was without the world.
     pub persona: String,
@@ -150,6 +154,7 @@ pub async fn build(state: &Shared, input: Inputs<'_>) -> Blocks {
         blocks.memory = memory::session_block(state, session_id, memory::Role::Worker, options).await;
     }
 
+    blocks.duty = crate::org::duty_block::for_agent(state, s(thread, "agentId")).await;
     blocks.persona = crate::world::persona::for_agent(state, s(thread, "agentId")).await;
 
     let kinds = super::delivery_check::task_kinds(title, input.goal, spec, &targets);
@@ -158,6 +163,10 @@ pub async fn build(state: &Shared, input: Inputs<'_>) -> Blocks {
     blocks.attachments = super::mention::attachments_for_cli(&attachments);
     blocks
 }
+
+#[cfg(test)]
+#[path = "worker_prompt_duty_tests.rs"]
+mod duty_tests;
 
 #[cfg(test)]
 mod tests {
@@ -201,14 +210,14 @@ mod tests {
     use super::super::receipt::{cli_args, prompt};
     use super::super::routing::DEFAULT_WORKER_DISPATCH_PREFACE;
     use crate::util;
-    use crate::world::persona::sample as tone;
+    pub(super) use crate::world::persona::sample as tone;
 
     /// The line between the stable prefix and the task part of a worker prompt.
-    const PREFIX_END: &str = "\n\n---\n\n";
-    const SAFETY: &str = "重要：不要把本次回答、思考过程或总结记录单独写成工作区文档文件";
+    pub(super) const PREFIX_END: &str = "\n\n---\n\n";
+    pub(super) const SAFETY: &str = "重要：不要把本次回答、思考过程或总结记录单独写成工作区文档文件";
 
     /// A writing task with a rework reason and a previous receipt, so every part of the prompt is there.
-    fn thread() -> Value {
+    pub(super) fn thread() -> Value {
         json!({
             "title": "实现 core",
             "executionSpec": "在 src/core.ts 导出 core 常量。",
@@ -218,14 +227,15 @@ mod tests {
         })
     }
 
-    fn task() -> Value {
+    pub(super) fn task() -> Value {
         json!({ "role": "implement", "writeScope": ["src/core.ts"] })
     }
 
-    fn blocks(persona: &str) -> Blocks {
+    pub(super) fn blocks(persona: &str) -> Blocks {
         Blocks {
             prerequisite_hint: "[前置工程纪律: 先读后写]".into(),
             blueprint: "[项目架构蓝图 (精简)]\n技术栈: pnpm".into(),
+            duty: String::new(),
             persona: persona.into(),
             delivery_hint: "[交付落地验收要求]\n写入磁盘".into(),
             memory: "[最近对话记忆]\n无".into(),
@@ -235,7 +245,7 @@ mod tests {
     }
 
     /// `with` is `without` with exactly one block added at the end of the stable prefix; returns it.
-    fn inserted(with: &str, without: &str) -> String {
+    pub(super) fn inserted(with: &str, without: &str) -> String {
         let at = without.find(PREFIX_END).expect("a stable prefix");
         assert!(with.starts_with(&format!("{}\n\n", &without[..at])), "unchanged up to the end of the prefix");
         assert!(with.ends_with(&without[at..]), "unchanged from the end of the prefix on");
@@ -313,7 +323,7 @@ mod tests {
         assert!(with.find("[推理模式: 深度思考]").unwrap() > with.find(PREFIX_END).unwrap(), "the real reasoning line is in the task part");
     }
 
-    const AGENTS: [&str; 14] = [
+    pub(super) const AGENTS: [&str; 14] = [
         "claude",
         "codex",
         "opencode",
@@ -549,9 +559,14 @@ mod tests {
         let preface = "p".repeat(PREFACE_MAX);
         let name = "n".repeat(16);
         let persona = crate::world::persona::sample(Some(&name), "energetic", &"t".repeat(60), &"c".repeat(20));
+        // Header, frame, a name of 12 and 300 characters of duties, and the rule.
+        let duty = super::duty_tests::longest();
+        let longest_duty = duty.chars().count();
+        assert_eq!(longest_duty, 457);
         let blocks = Blocks {
             prerequisite_hint: format!("[前置工程纪律: s1]\n### s1\n{}", "k".repeat(PREREQ_BODY_MAX)),
             blueprint: format!("[项目架构蓝图 (精简)]\n{}", "b".repeat(BLUEPRINT_MAX)),
+            duty,
             persona,
             delivery_hint: super::super::delivery_check::requirement_hint(&[
                 super::super::delivery_check::Kind::Text,
@@ -584,6 +599,6 @@ mod tests {
         let utf16 = super::super::text::js_len(&built);
         println!("O3 large-task worker prompt: chars={chars}, utf16={utf16}, bytes={}", built.len());
         assert!(utf16 > 32_767, "expected large-task prompt to exceed Windows 32,767 UTF-16 limit, got {utf16}");
-        assert_eq!(chars, 61_370, "pinned current assembled char count for large-task sample");
+        assert_eq!(chars, 61_370 + 2 + longest_duty, "pinned current assembled char count for large-task sample");
     }
 }

@@ -2,8 +2,9 @@
 //!
 //! A file comes from anybody, so it is read as untrusted data: its size and nesting are limited, a
 //! field written twice, an unknown, missing or mistyped one is refused, and everything in it then
-//! passes the same checks as an edit (`Draft::check`). It has no `enforced`: an import always leaves
-//! the switch off. Refusals name the place in the file, never its words.
+//! passes the same checks as an edit (`Draft::check_all`). It has no `enforced`: an import always leaves
+//! the switch off. Refusals name the place in the file, and of its words only the names of positions,
+//! departments and members that passed their own check (short, one line, nothing hidden).
 //!
 //! An import has two steps, both reading the same file: the check, which stores nothing and answers
 //! with every change, and the import itself once the user has seen them. Salary multipliers change
@@ -41,7 +42,7 @@ pub struct Document {
 }
 
 fn problem(path: &str, message: &str) -> Problem {
-    Problem { path: path.into(), message: message.into() }
+    Problem::new(path, message)
 }
 
 // ---- reading ---------------------------------------------------------------------------------
@@ -183,8 +184,8 @@ pub fn read(text: &str) -> Result<Document, Problem> {
 impl Document {
     /// The organization the import would store in place of `current`: checked, in stored order and
     /// never enforced. A file without assignments keeps the current ones, less the positions and
-    /// departments that go (as a template does).
-    pub fn draft(self, current: &Draft) -> Result<Draft, Problem> {
+    /// departments that go (as a template does). Refused with everything that is wrong.
+    pub fn draft(self, current: &Draft) -> Result<Draft, Vec<Problem>> {
         let Document { rules, positions, departments, members } = self;
         let members = members.unwrap_or_else(|| {
             let mut members = current.members.clone();
@@ -195,7 +196,7 @@ impl Document {
             members
         });
         let mut draft = Draft { enforced: false, rules, positions, departments, members };
-        draft.check()?;
+        draft.check_all()?;
         Ok(draft)
     }
 }

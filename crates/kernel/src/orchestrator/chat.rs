@@ -126,6 +126,22 @@ async fn plan_directive(
     let session_id = str_of(session, "id");
     // Before the supervisor answers himself or plans (P1).
     super::plan_gate::may_begin(state, &session_id, supervisor, &agents).await?;
+    let planning = super::planning::UnderWay::begin(state, &session_id);
+    let done = answer_or_plan(state, session, supervisor, agents, directive, attachments, (message_id, scheduled)).await;
+    planning.over().await;
+    done
+}
+
+async fn answer_or_plan(
+    state: &Shared,
+    session: &Value,
+    supervisor: &str,
+    agents: Vec<Value>,
+    directive: Directive,
+    attachments: Vec<Value>,
+    (message_id, scheduled): (&str, bool),
+) -> StepResult<()> {
+    let session_id = str_of(session, "id");
     let workspace = str_of(session, "workspacePath");
     let files = intent::file_paths(&directive.clean_content);
     let skills = skill_use::member_skills(state, &workspace, supervisor, None).await;

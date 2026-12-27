@@ -8,12 +8,13 @@
 
 | 检查 | 文件 | 什么时候跑 | 做什么 |
 | --- | --- | --- | --- |
-| 主流程 | `.github/workflows/ci.yml`（`verify`） | 每次推送、每个 PR、手动 | 在 Linux、macOS、Windows 三台机器上依次跑 `pnpm lint`、`pnpm typecheck`、`cargo build --release --locked -p agentflagship-kernel`（`pnpm test` 中有脚本测试依赖该二进制）、`pnpm test`、`pnpm build`。macOS 额外跑一次磁盘镜像安装演练（只有 macOS 有这一步）。 |
-| Rust 内核 | `ci.yml` 里的 `rust-kernel` | 同上 | 在同样三台机器上安装 `rust-toolchain.toml` 固定的 Rust 版本，依次跑 `cargo fmt --all --check`（格式）、`cargo clippy --locked --all-targets -- -D warnings`、`cargo clippy --locked -p agentflagship-kernel --all-targets --features fault-injection -- -D warnings`（任何告警都算失败）、`cargo test --locked -p agentflagship-kernel`、`cargo test --locked -p agentflagship-kernel --features fault-injection --test fatal_exit`、`cargo test --locked -p contain`（时限 30 分钟）。Windows 上内核测试太慢，拆成 `core`、`core-runs`、`local`、`local-crash`、`local-states`、`local-runs` 六个任务（任务名如 `rust-kernel (windows-2025, local)`），其余几步只在 `core` 里跑；分片见下文。黑盒接口测试在单独的 `rust-kernel-conformance` job 运行。 |
-| Rust 内核接口测试 | `ci.yml` 里的 `rust-kernel-conformance` | 同上 | 在 Linux、macOS、Windows 上编译 Rust 内核发布版并按分片跑 `pnpm test:kernel-rs --shard`（Ubuntu/macOS 为 `1/1`，Windows 拆为 `1/7`–`7/7`；时限 45 分钟，见下文）。 |
-| 桌面打包与冒烟 | `ci.yml` 里的 `desktop-package` | 同上 | 在 Linux、macOS、Windows 上构建解包态桌面产物（`package:dir`），运行 `verify-packaged-kernel` 校验随包 Rust 内核，再运行 `verify-packaged-app` 做解包后启动冒烟（时限 30 分钟）；冒烟结尾会打印启动用时和目录大小，只供参考，不影响结论。 |
-| 3D 办公桌与浏览器校验 | `ci.yml` 里的 `verify-desk-browser` | 同上 | 在 Ubuntu 上先编译 Rust 内核发布版与界面、运行 `scripts/delivery-fixture.test.mjs` 夹具自检，再以真实 Chrome 对隔离 Rust 夹具内核运行 9 项浏览器校验：3D 办公桌（`verify-desk-browser.py`）、错误页（`verify-errors-browser.py`）、组织架构导入（`verify-org-browser.py`），以及交付 / 团队 / 历史 / 重连恢复 / 工作台 / 插件流程（`verify-delivery-browser.py`、`verify-team-browser.py`、`verify-history-browser.py`、`verify-rc-browser.py`、`verify-workbench-browser.py`、`verify-plugins-browser.py`）（时限 30 分钟）。 |
-| 小世界与重命名 | `ci.yml` 里的 `verify-world-browser` | 同上 | 环境同上一行，另起一个任务并行跑 `verify-world-browser.py`：小世界的商店、换装、钱包、弹窗，以及从四个入口给会话改名。单独一个任务是因为它一项就要 10–18 分钟，而且小世界每加一块内容它就更长；原来和上一行同在一个任务里，2026-12-24 撞上了 30 分钟时限。时限 30 分钟。 |
+| 主流程 | `.github/workflows/ci.yml`（`verify`） | 每次推送、每个 PR、手动 | 在 Linux、Windows 两台机器上依次跑 `pnpm lint`、`pnpm typecheck`、`cargo build --release --locked -p agentflagship-kernel`（`pnpm test` 中有脚本测试依赖该二进制）、`cargo fetch --locked`（`pnpm test` 里的许可检查要离线读各平台的 crate）、`pnpm test`、`pnpm build`（时限 40 分钟）。macOS 上的同一套见下文 `macos` 任务，那里多一步磁盘镜像安装演练。 |
+| Rust 内核 | `ci.yml` 里的 `rust-kernel` | 同上 | 在同样两台机器上安装 `rust-toolchain.toml` 固定的 Rust 版本，依次跑 `cargo fmt --all --check`（格式）、编译全部测试程序（`cargo test --no-run`）、`cargo clippy --locked --all-targets -- -D warnings`、`cargo clippy --locked -p agentflagship-kernel --all-targets --features fault-injection -- -D warnings`（任何告警都算失败）、`cargo test --locked -p agentflagship-kernel`、`cargo test --locked -p agentflagship-kernel --features fault-injection --test fatal_exit`、`cargo test --locked -p contain`（时限 30 分钟）。Windows 上内核测试太慢，拆成 `core`、`core-runs`、`local`、`local-crash`、`local-states`、`local-runs` 六个任务（任务名如 `rust-kernel (windows-2025, local)`），其余几步只在 `core` 里跑；分片见下文。黑盒接口测试在单独的 `rust-kernel-conformance` job 运行。 |
+| Rust 内核接口测试 | `ci.yml` 里的 `rust-kernel-conformance` | 同上 | 在 Linux、Windows 上编译 Rust 内核发布版并按分片跑 `pnpm test:kernel-rs --shard`（Ubuntu 为 `1/1`，Windows 拆为 `1/7`–`7/7`；时限 45 分钟）。每个系统的第 1 片另外跑桌面启动器冒烟和升级演练，都用刚编好的内核。 |
+| 桌面打包与冒烟 | `ci.yml` 里的 `desktop-package` | 同上 | 在 Linux、Windows 上构建解包态桌面产物（`package:dir`），运行 `verify-packaged-kernel` 校验随包 Rust 内核，核对随包的 npm、crate 和 Electron 许可文件，再运行 `verify-packaged-app` 做解包后启动冒烟（时限 30 分钟）；冒烟结尾会打印启动用时和目录大小，只供参考，不影响结论。 |
+| 3D 办公桌与浏览器校验 | `ci.yml` 里的 `verify-desk-browser` | 同上 | 在 Ubuntu 上先编译 Rust 内核发布版与界面、运行 `scripts/delivery-fixture.test.mjs` 夹具自检，再以真实 Chrome 对隔离 Rust 夹具内核运行 10 项浏览器校验：3D 办公桌（`verify-desk-browser.py`）、错误页（`verify-errors-browser.py`）、组织架构导入（`verify-org-browser.py`），以及交付 / 团队 / 历史 / 重连恢复 / 工作台 / 插件 / 定时任务流程（`verify-delivery-browser.py`、`verify-team-browser.py`、`verify-history-browser.py`、`verify-rc-browser.py`、`verify-workbench-browser.py`、`verify-plugins-browser.py`、`verify-schedule-browser.py`）（时限 30 分钟）。 |
+| 小世界与重命名 | `ci.yml` 里的 `verify-world-browser` | 同上 | 环境同上一行，另起一个任务并行跑 `verify-world-browser.py`：小世界的换装、钱包、弹窗和商店检查的前半，以及从四个入口给会话改名。小世界每加一块内容它就更长：2026-12-24 和上一行同在一个任务里时撞上了 30 分钟时限，单独成任务后 2026-12-26 又在慢机器上用到 24 分钟，所以把商店的后半分到下一行。时限 30 分钟。 |
+| 商店（后半） | `ci.yml` 里的 `verify-shop-browser` | 同上 | 环境同“3D 办公桌与浏览器校验”，另起一个任务并行跑 `verify-shop-browser.py`：一串连点剩下的几下落在哪里、商店旁边的镜头、“去看看”、找东西。商店的哪一部分归哪个脚本只写在 `scripts/world_shop_checks.py` 的 `SHOP_PARTS` 里；漏掉一部分或两边都跑，`scripts/ci-browser-steps.test.mjs` 和两个脚本自己都会失败。时限 30 分钟。 |
 | 办公室气泡与代码改动着色 | `ci.yml` 里的 `verify-view-browser` | 同上 | 环境同“3D 办公桌与浏览器校验”，另起一个任务并行跑：`verify-office3d-bubbles.py`（3D 办公室的气泡、心情和午休标记）和 `verify-diff-highlight.py`（检查器里带颜色的代码改动，在内核真实的内容安全策略下）。时限 30 分钟。 |
 | 打开本地文件夹 | `ci.yml` 里的 `verify-local-folder-browser` | 同上 | 环境同“3D 办公桌与浏览器校验”，另起一个任务并行跑 `verify-local-folder-browser.py`：选普通文件夹、看过说明再同意、导入、询问、报告，以及窗口的每种状态。时限 30 分钟。 |
 | 3D 办公室渲染预算 | `ci.yml` 里的 `verify-office3d-perf` | 同上 | 在 Ubuntu 上编译 Rust 内核发布版与界面，用真实 Chrome 跑 `verify-office3d-perf.mjs`：绘制次数、三角形、几何体、贴图、着色器程序和贴图字节数不得超过 `scripts/office3d-budget.json` 的上限，只计数、不看帧率。时限 45 分钟：2026-12-22 实测脚本约 19.5 分钟，加准备共约 22 分钟，留一倍余量。 |
@@ -22,7 +23,8 @@
 | 密钥扫描 | `security.yml` 里的 `secret-scan` | 同上 | 用 gitleaks 扫描本次推送或 PR 的提交（定时和手动时扫全部历史），发现疑似密钥就失败。 |
 | 静态安全扫描 | `.github/workflows/codeql.yml` | 推送到 main、每个 PR、每周三、手动 | 用 CodeQL（`security-extended` 查询集）分析 JavaScript / TypeScript 代码，结果显示在仓库的 Security 页面。 |
 | 性能取数（不是检查） | `.github/workflows/baseline.yml` | 只在推送名字以 `baseline/` 开头的分支时、或手动 | 在三台机器上把解包后的桌面应用启动三次，打印启动各段用时、空闲一分钟后的内存和安装目录大小，再跑一遍内核 bench，结果存成构建产物。只量数，不设门槛，别的检查不依赖它。 |
-| 依赖更新 | `.github/dependabot.yml` | 每周 | 为 npm 依赖和 GitHub Actions 自动开更新 PR，小版本合并成一组。每个生态最多同时开 2 个（每个 PR 都会跑完整 CI，包括最紧张的 macOS）。 |
+| 界面截图（不是检查） | `.github/workflows/ui-screenshots.yml` | 推送到 `ui/world` 且改了界面、共享类型或截图脚本时 | 在 Ubuntu 上用真实 Chrome 拍主界面、3D 办公室和小世界面板，拍之前先核对每个场景；有一项不对任务就失败。图片存成构建产物，留 14 天。时限 30 分钟。文件里也写了手动触发，但 GitHub 只给默认分支上有的工作流提供手动运行。 |
+| 依赖更新 | `.github/dependabot.yml` | 每周 | 为 npm 依赖、GitHub Actions 和 cargo 依赖自动开更新 PR；npm 和 cargo 的小版本各合并成一组，Actions 合成一组。npm 和 Actions 最多各同时开 2 个，cargo 最多 5 个（每个 PR 都会跑推送那一套 CI，不含 macOS）。 |
 
 所有工作流默认只有读权限，只有 CodeQL 额外拿到“写入安全结果”的权限。
 
@@ -48,7 +50,7 @@
 ## Rust 内核的接口测试
 
 - `pnpm test:kernel-rs` 不在 `pnpm test` 里，单独运行。它先编译 Rust 内核发布版，再逐个运行 `packages/kernel-conformance/test/` 下的所有接口测试文件（每文件均有超时保护，CI 用 `--shard` 分片并行）。
-- Rust 内核自己的测试在 Windows 上的分片只写在 `scripts/kernel-unit.mjs` 的 `SHARDS` 里，`ci.yml` 只写分片的名字。Linux 任务用 `node scripts/kernel-unit.mjs --check`、每个 Windows 分片在开跑前，都会拿 `cargo test -- --list` 的结果核对：每条测试恰好属于一片，`ci.yml` 里每片恰好一个任务，否则失败。macOS 用同样的六片，每片一步（见下文）。新加顶层模块时，把它写进 `SHARDS` 里的一片；没写时测试仍会在 `core` 里跑，但这道检查会失败。`orchestrator::` 里新加的模块默认归 `core`，检查不会提醒；跑得慢的要自己写进 `ORCHESTRATOR_RUNS`（`core-runs` 片）。
+- Rust 内核自己的测试在 Windows 上的分片只写在 `scripts/kernel-unit.mjs` 的 `SHARDS` 里，`ci.yml` 只写分片的名字。Linux 任务用 `node scripts/kernel-unit.mjs --check`、每个 Windows 分片在开跑前，都会拿 `cargo test -- --list` 的结果核对：每条测试恰好属于一片，`ci.yml` 里每片恰好一个任务，否则失败。macOS 用同样的六片，每片一步（见下文）。新加顶层模块时，把它写进 `SHARDS` 里的一片；没写时测试仍会在 `core` 里跑，但这道检查会失败。`orchestrator::` 里新加的模块也一样：必须写进 `ORCHESTRATOR_RUNS`（整轮运行、跑得慢的，归 `core-runs` 片）或 `ORCHESTRATOR_CORE`（归 `core`），否则这道检查和 `scripts/kernel-unit.test.mjs` 都会失败；名字以两个名单里某一项或 `local_` 开头的算已经写了。已有模块里新加的慢测试，检查看不出来。
 - 所有测试文件必须全部通过（平台专属用例按平台规则跳过）。
 - 本地运行需要先装好 Rust（版本见 `rust-toolchain.toml`）。
 
@@ -145,10 +147,11 @@ macOS 只有一个任务 `macos (机型)`，只由手动运行触发，在一台
 
 **怎么手动运行**：Actions → CI → Run workflow，选分支，`macos` 选机型。其余任务也会一起跑；它和同一分支的推送互不取消。桌面产物的架构跟着机器走：Intel 机器打出 `release/mac`（x64），Apple 芯片机器打出 `release/mac-arm64`。
 
-**Mac 上最近的结果**（截至 2026-12-24，合并之前；有新结果后请更新）：
+**Mac 上最近的结果**（截至 2026-12-26；有新结果后请更新）：
 
-- Intel 四项最近一次全过：运行 51236190878，提交 `9cdc7012`。之后各项最后一次在 Intel 上通过：`verify` 和 `rust-kernel-conformance` 仍是 `9cdc7012`；`rust-kernel` 是 `41f416df`（运行 51354421457）；`desktop-package` 是 `22dba99d`（运行 51429756123）。所以 L6（写回本地文件夹）、DM1、CI4 并入后，只有打包和启动在 Mac 上验证过，它们的测试没有在任何 Mac 上跑过；SW-A、SW-G（小世界设施和商店）的内核测试在 Intel 上跑过，界面测试和黑盒测试没有。
-- Apple 芯片：这四项没有一起跑成过；只有 `verify` 在 2026-12-18 跑成过一次（运行 50394821884，提交 `eb39162f`）。
+- 自己的 Mac（Apple 芯片，`self-hosted`）：运行 51967621449，提交 `699ab725`，四个阶段全部通过，`macos` 任务用时约 43 分钟；同一轮的 Linux 和 Windows 各项也全部通过。
+- GitHub 的 Intel 机器：最后一次四个阶段全过是运行 51879331083（2026-12-26，提交 `6300481e`）；之后的 51904818746（`467542bd`）撞上时限失败。改成只由手动触发以后，还没有在 Intel 上跑过。
+- GitHub 的 Apple 芯片机器（`macos-15`）：12-25 和 12-26 的三次手动运行都没有等到机器，被取消。
 
 ## 依赖审计与白名单
 
@@ -179,7 +182,7 @@ macOS 只有一个任务 `macos (机型)`，只由手动运行触发，在一台
 - 到期日当天仍然放行，第二天起这一条失效，所有 PR 和每周定时运行都会失败。日期按日历日比较（UTC），不是按字符串比较。
 - 到期前 30 天起，每次运行都会在输出里打出 `WARNING: allowlist entry expiring soon: ...`，并在 GitHub 运行摘要页上显示一条警告（`::warning::`），但不失败。看到警告就该处理：升级修掉，或者重新评估后把到期日往后改，并在 `reason` 里写明新的判断。
 - 漏洞修好、不再出现时，检查会提示 `allowlist entry no longer reported, remove it`，把这一条删掉。
-- 目前只有一条：zod 3 的高危问题（GHSA-mrhx-c7xc-m3w5），修复只在 zod 4，需要和 ai SDK 一起升级，单独处理，到期日 2027-03-31（2027-03-01 起开始警告）。
+- 目前只有一条：zod 3 的高危问题（GHSA-mrhx-c7xc-m3w5），修复只在 zod 4；现在只有 `eslint-plugin-react-hooks` 间接用到它（只在跑 lint 时用，不随应用分发），等升级那个插件时一起处理，到期日 2027-03-31（2027-03-01 起开始警告）。
 
 ### 本机怎么跑
 

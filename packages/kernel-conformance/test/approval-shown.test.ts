@@ -2,8 +2,10 @@ import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { it } from 'node:test';
-import { approveAsShown, GOAL, policyFor, requestPlan, shownOn, startFlowKernel, task, until, waitForDelivery } from '../src/flow.js';
+import { startFakeProvider } from '../src/fake-provider.js';
+import { approveAsShown, GOAL, onlyMembers, policyFor, requestPlan, shownOn, startFlowKernel, task, until, waitForDelivery } from '../src/flow.js';
 import { contents, deliver, importFolder, openForWork, recoveryOf } from './local.js';
 
 // A yes counts for what the user was shown: the kernel makes a digest of it, the client brings it back.
@@ -134,6 +136,98 @@ it('only a member and a model that the card named are started', { timeout: 180_0
   const named = now.routes.one.find((e: any) => e.agentId === started.name);
   assert.ok(named, `${started.name} was not on the card: ${JSON.stringify(now.routes.one)}`);
   assert.equal(started.model, named.modelId ?? null, 'the command line names another model than the card');
+});
+
+const TIERS = { enabled: true, preferFreeForWorkers: true, fallbackToCheapForWorkers: true };
+
+// Found by the acceptance of AP1: members of one tier are in the order of what they have used, and that comes in late.
+it('a yes to one order of those who take over is no yes to another one', { timeout: 180_000 }, async t => {
+  const kernel = await startFlowKernel(t, {
+    scriptedClis: ['opencode', 'aider'], prepare: ({ bin }) => { onlyMembers(bin, ['codex', 'opencode', 'aider']); },
+    // No member is made for this role, so that the order is all there is to it.
+    script: { plan: { tasks: [task('one', 'src/one.ts', { role: 'docs' })] }, workers: [{ write: { 'src/one.ts': '1\n' } }], review: { verdict: 'PASS' } },
+  });
+  const events = await kernel.ws<any>();
+  const workspace = realpathSync.native(kernel.workspace);
+  assert.equal((await kernel.api('PUT /api/routing-policy', { body: { ...policyFor(workspace, { workerConcurrency: 4 }), ...TIERS } })).status, 200);
+  for (const agentId of ['codex', 'opencode', 'aider']) assert.equal((await kernel.api('PUT /api/local-relays/cli-override', { body: { agentId, modelId: 'gpt-5-mini' } })).status, 200);
+  const open = async (title: string) => (await kernel.api<any>('POST /api/sessions', { body: { title, workspacePath: workspace } })).body.session.session.id as string;
+  const read = async (id: string) => (await kernel.api<any>('GET /api/sessions/{id}', { params: { id } })).body.session;
+  const sessionId = await open('方案');
+  const { message } = await requestPlan(kernel, events, sessionId, GOAL);
+  const { planId, revisionCount } = message.planPayload;
+  const see = async () => (await kernel.api<any>('GET /api/sessions/{id}/plan/{planId}/card', { params: { id: sessionId, planId }, query: { messageId: message.id } })).body;
+  const approve = (shown: string) => kernel.api<any>('POST /api/sessions/{id}/plan/approve', { params: { id: sessionId }, body: { planId, messageId: message.id, revisionCount, shown } });
+  const order = (card: any) => card.routes.one.map((e: any) => e.agentId) as string[];
+
+  const first = await see();
+  const [does, second] = order(first);
+  assert.ok(order(first).length >= 3, `nobody could change places: ${order(first)}`);
+  // The first of those who take over works for another conversation meanwhile.
+  const other = await open('别的会话');
+  assert.equal((await kernel.api('POST /api/sessions/{id}/messages', { params: { id: other }, body: { content: `@${second} 请阅读项目结构并给出一句结论。` } })).status, 201);
+  await until(async () => String(order(await see())) !== String(order(first)), 'another order of those who take over');
+  await until(async () => (await read(other)).session.planStatus !== 'EXECUTING', 'the end of the work for the other conversation');
+  const now = await see();
+  assert.equal(order(now)[0], does, 'who does it is the same');
+  assert.notEqual(order(now)[1], second);
+  assert.deepEqual([...now.routes.one].map((e: any) => JSON.stringify(e)).sort(), [...first.routes.one].map((e: any) => JSON.stringify(e)).sort(), 'the same members and models');
+
+  const refused = await approve(first.digest);
+  assert.deepEqual([refused.status, refused.body.code], [409, 'SHOWN_CHANGED'], JSON.stringify(refused.body));
+  assert.match(refused.body.error, /变了（谁来做、用什么模型和后备），什么都没有做/);
+  const after = await read(sessionId);
+  assert.deepEqual([after.messages.find((m: any) => m.id === message.id).planPayload.status, after.threads], ['PENDING', []]);
+  const taken = await approve(now.digest);
+  assert.equal(taken.status, 200, JSON.stringify(taken.body));
+  // The task is stored first, for nobody yet ('pending'), and given to a member after that.
+  const thread = await until(async () => (await read(sessionId)).threads.find((x: any) => x.status !== 'PENDING'), 'the task given to a member');
+  assert.equal(thread.agentId, does);
+});
+
+// Found by the acceptance of AP1-F: with either of the two gone, every test was still green.
+it('a plan that could not be started leaves the conversation idle, and going on keeps the thinking level of the yes', { timeout: 180_000 }, async t => {
+  const provider = await startFakeProvider(t, { chat: { text: '方案：无需改动。' } });
+  const design = task('one', '', { role: 'design', targetFiles: [], writeScope: [], title: '给出设计结论', executionSpec: '阅读项目结构，给出一段设计结论，不改文件。' });
+  const kernel = await startFlowKernel(t, { prepare: ({ bin }) => { onlyMembers(bin, ['codex']); }, script: { plan: { tasks: [design] }, review: { verdict: 'PASS' } } });
+  const events = await kernel.ws<any>();
+  const workspace = realpathSync.native(kernel.workspace);
+  assert.equal((await kernel.api('PUT /api/routing-policy', { body: { ...policyFor(workspace), workerCliOnly: false } })).status, 200);
+  // Its model goes by the thinking level: o3 for deep work, else the one it is set to.
+  const made = await kernel.api<any>('POST /api/providers', { body: { name: 'P', type: 'openai-compatible', baseUrl: provider.baseUrl, apiKey: 'sk-stub-not-a-real-key', models: ['gpt-4o-mini', 'o3', 'gpt-5'], selectedModel: 'gpt-4o-mini' } });
+  const member = await kernel.api<any>('POST /api/custom-agents', { body: { name: 'apix', displayName: 'API X', providerId: made.body.provider.id, modelId: 'gpt-4o-mini', roleTag: '设计' } });
+  const agentId = member.body.customAgent.id as string;
+  const created = await kernel.api<any>('POST /api/sessions', { body: { title: '深度', workspacePath: workspace } });
+  const sessionId = created.body.session.session.id;
+  const sent = await kernel.api<any>('POST /api/sessions/{id}/messages', { params: { id: sessionId }, body: { content: GOAL, thinkingMode: 'high' } });
+  const { message } = await events.waitFor('MESSAGE_UPDATED', (e: any) => e.message.type === 'PLAN_APPROVAL_CARD' && e.message.planPayload?.originMessageId === sent.body.message.id, 60_000);
+  const { planId, revisionCount } = message.planPayload;
+  const chosen = { editedTasks: message.planPayload.proposedTasks.map((x: any) => ({ ...x, agentId, agentName: 'API X' })) };
+  const card = await kernel.api<any>('GET /api/sessions/{id}/plan/{planId}/card', { params: { id: sessionId, planId }, query: { messageId: message.id, chosen: JSON.stringify(chosen) } });
+  const models = (list: any[]) => list.filter(e => e.agentId === agentId).map(e => e.modelId);
+  assert.equal(models(card.body.routes.one)[0], 'o3', JSON.stringify(card.body.routes));
+
+  // Its tasks cannot be stored: nothing begins.
+  const sql = (text: string) => {
+    const db = new DatabaseSync(path.join(kernel.home, '.agenthub', 'history.db'), { timeout: 10_000 });
+    try { db.exec(text); } finally { db.close(); }
+  };
+  sql("CREATE TRIGGER af_no_tasks BEFORE INSERT ON thread_nodes BEGIN SELECT RAISE(ABORT, 'no tasks'); END");
+  const answer = await kernel.api<any>('POST /api/sessions/{id}/plan/approve', { params: { id: sessionId }, body: { planId, messageId: message.id, revisionCount, ...chosen, shown: card.body.digest } });
+  assert.ok(answer.status >= 400, JSON.stringify(answer.body));
+  assert.match(answer.body.error, /方案没有开始，也没有派工/);
+  sql('DROP TRIGGER af_no_tasks');
+  const { session, threads } = (await kernel.api<any>('GET /api/sessions/{id}', { params: { id: sessionId } })).body.session;
+  assert.deepEqual([session.planStatus, threads], ['IDLE', []], 'nobody works, and the conversation does not say so either');
+
+  const asked = provider.chatRequests.length;
+  const run = await until(async () => (await kernel.api<any>('GET /api/sessions/{id}/recoveries', { params: { id: sessionId } })).body.find((x: any) => x.actions.includes('resume')), 'the run that can go on');
+  assert.deepEqual([models(run.tasks[0].routes)[0], run.tasks[0].agreed ?? null], ['o3', null], 'the list the user said yes to');
+  const resumed = await kernel.api<any>('POST /api/sessions/{id}/recoveries/{runId}', { params: { id: sessionId, runId: run.runId },
+    body: { action: 'resume', revision: run.revision, expectedSha: run.expectedSha, idempotencyKey: 'on', shown: run.shown } });
+  assert.equal(resumed.status, 200, JSON.stringify(resumed.body));
+  await until(() => provider.chatRequests.length > asked, 'the member at work');
+  assert.equal(provider.chatRequests[asked].body.model, 'o3');
 });
 
 it('typing 确认方案 approves nothing without what the card showed', { timeout: 120_000 }, async t => {

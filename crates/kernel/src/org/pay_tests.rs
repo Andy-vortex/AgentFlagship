@@ -247,6 +247,121 @@ async fn a_position_that_goes_stays_for_those_who_do_not_move() {
     assert_eq!(stored(&state).await.0, pays(&[("乙", 100)]));
 }
 
+/// The answer of a refused import: nothing is stored or sent. What it says, fault by fault.
+async fn refusal(state: &Shared, file: &Value, ticks: Value) -> Vec<String> {
+    let load = || state.db.call(|conn| Ok(store::load(conn)?));
+    let before = load().await.unwrap();
+    let (status, answer, event) = import(state, 2, file, ticks).await;
+    assert_eq!((status, &answer["code"], event), (StatusCode::BAD_REQUEST, &json!("INVALID_ORG"), None), "{answer}");
+    assert!(load().await.unwrap() == before);
+    let list = answer["problems"].as_array().unwrap();
+    assert!(list.iter().all(|p| p["path"].as_str().unwrap().starts_with("acceptPay")), "{answer}");
+    list.iter().map(|p| p["message"].as_str().unwrap().to_owned()).collect()
+}
+
+// R2b-F: with nothing ticked, positions that have to stay may not fit beside the file's. The user is told whom to
+// tick, on which position, and what is in the way, all at once; doing so is enough.
+#[tokio::test]
+async fn what_does_not_fit_is_told_by_name() {
+    let before = file(
+        &[(A, "甲", 100), (B, "乙", 150), (C, "丙", 200)],
+        &[("claude", Some(B)), ("codex", Some(B)), ("gemini", Some(C)), ("other", Some(A))],
+    );
+    let (_dir, state) = office("org-pay-told", &before).await;
+    // 甲 is called 乙 now and a new one 丙, but the stored one of that name would be the same; so it takes another that is stored too.
+    let d = "pos_000000000000000d";
+    let twins =
+        file(&[(A, "乙", 100), (d, "丁", 100)], &[("claude", Some(A)), ("codex", Some(A)), ("gemini", Some(d)), ("other", Some(A))]);
+    assert_eq!(
+        refusal(&state, &twins, json!([])).await,
+        [
+            "成员 claude、codex 的工资系数没勾，要留在现在的职位「乙」上，但文件里另有一个职位也叫「乙」，重名了。勾上 claude、codex 的工资系数，再导入"
+        ]
+    );
+    assert_eq!(
+        refusal(&state, &twins, accept(&["claude"])).await,
+        ["成员 codex 的工资系数没勾，要留在现在的职位「乙」上，但文件里另有一个职位也叫「乙」，重名了。勾上 codex 的工资系数，再导入"]
+    );
+
+    // Whom it is about, by id: the page adds what the user calls them.
+    let (_, answer, _) = import(&state, 2, &twins, json!([])).await;
+    assert_eq!(answer["problems"][0]["members"], json!([{ "id": "claude", "name": "claude" }, { "id": "codex", "name": "codex" }]));
+    // Where the tool has a name, that is in the words.
+    let (old, new) = (draft(&before), draft(&twins));
+    let found = settle(&old, new, &[], &|id| format!("{id} CLI")).unwrap_err();
+    assert!(found[0].message.starts_with("成员 claude CLI、codex CLI 的工资系数没勾"), "{found:?}");
+    assert_eq!(found[0].members[1], ("codex".to_owned(), "codex CLI".to_owned()));
+
+    // Both at once: a name twice and too many.
+    let ids: Vec<(String, String)> = (0..31).map(|i| (format!("pos_{:016x}", 0x100 + i), format!("新{i}"))).collect();
+    let mut full: Vec<(&str, &str, i64)> = ids.iter().map(|(id, name)| (id.as_str(), name.as_str(), 100)).collect();
+    full.push((A, "乙", 100));
+    let full = file(&full, &[("claude", None), ("codex", None), ("gemini", None), ("other", Some(A))]);
+    let said = refusal(&state, &full, json!([])).await;
+    assert_eq!(said.len(), 2, "{said:?}");
+    assert!(said[0].starts_with("成员 claude、codex 的工资系数没勾，要留在现在的职位「乙」上"), "{said:?}");
+    assert_eq!(
+        said[1],
+        "文件里有 32 个职位，没勾工资系数的成员还要留住 2 个：「乙」（claude、codex）、「丙」（gemini）。加起来 34 个，最多 32 个。至少让其中 2 个不用留：把括号里的成员都勾上，再导入"
+    );
+    assert_eq!(
+        refusal(&state, &full, accept(&["claude", "codex"])).await,
+        [
+            "文件里有 32 个职位，没勾工资系数的成员还要留住 1 个：「丙」（gemini）。加起来 33 个，最多 32 个。至少让其中 1 个不用留：把括号里的成员都勾上，再导入"
+        ]
+    );
+
+    // As many members as there may be, and two more that stay without a row in the file.
+    let many: Vec<String> = (0..499).map(|i| format!("m{i}")).collect();
+    let mut many: Vec<(&str, Option<&str>)> = many.iter().map(|id| (id.as_str(), None)).collect();
+    many.push(("codex", Some(B)));
+    let crowd = file(&[(A, "甲", 100), (B, "乙", 150)], &many);
+    assert_eq!(
+        refusal(&state, &crowd, json!([])).await,
+        [
+            "文件里有 500 位成员，另有 2 位文件里没有、工资系数又没勾，要留在现在的职位上：claude、gemini。加起来 502 位，最多 500 位。至少勾上其中 2 位，再导入"
+        ]
+    );
+
+    // Rows that are not there to be ticked: each by its place and name.
+    let odd = json!([
+        { "subject": "position", "id": C }, { "subject": "member", "id": "codex" }, { "subject": "member", "id": "other" },
+        { "subject": "member", "id": "codex" }, { "subject": "position", "id": "nowhere" }
+    ]);
+    assert_eq!(
+        refusal(&state, &twins, odd).await,
+        [
+            "勾选的第 1 行，职位「丙」：工资系数没有要改的",
+            "勾选的第 3 行，成员 other：工资系数没有要改的",
+            "勾选的第 4 行，成员 codex：工资系数写了两遍",
+            "勾选的第 5 行不是组织架构或文件里的职位或成员",
+        ]
+    );
+
+    // What it said to do is enough.
+    let (status, answer, _) = import(&state, 2, &twins, accept(&["claude", "codex"])).await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+}
+
+// R2b-F: the file differs, but only in multipliers nobody ticked and in what stays for them: nothing is
+// stored, no time or revision moves, nothing is sent.
+#[tokio::test]
+async fn an_import_that_comes_to_nothing_stores_and_sends_nothing() {
+    let before = file(&[(A, "甲", 100), (B, "乙", 150)], &[("claude", Some(B)), ("codex", Some(A))]);
+    let (_dir, state) = office("org-pay-nothing", &before).await;
+    let load = || state.db.call(|conn| Ok((store::load(conn)?, conn.query_row("SELECT total_changes()", [], |r| r.get::<_, i64>(0))?)));
+    let was = load().await.unwrap();
+    let next = file(&[(A, "甲", 200)], &[("codex", Some(A))]);
+    let answer = check(&state, &next).await;
+    assert_eq!(answer["changes"][0]["change"], "removed", "the preview has something to confirm: {answer}");
+    let (status, org, event) = import(&state, 2, &next, json!([])).await;
+    assert_eq!((status, &org["revision"], event), (StatusCode::OK, &answer["revision"], None));
+    assert!(load().await.unwrap() == was, "not one row was written");
+    // A single tick, and it is a change like any other.
+    let (_, org, event) = import(&state, 2, &next, accept(&[A])).await;
+    assert_eq!((&org["revision"], event.is_some()), (&json!(3), true));
+}
+
 // A position that is gone and back under another id, by its name, is the same one: it keeps its multiplier
 // unless its row is ticked, and who held it is not somebody who moves.
 #[tokio::test]
@@ -278,7 +393,7 @@ fn a_move_to_a_position_that_keeps_its_multiplier() {
         [row(Subject::Position, B), row(Subject::Member, "claude")]
     );
     let result = |accepted: &[Row]| {
-        let org = settle(&old, next.clone(), accepted).unwrap_or_else(|p| panic!("{}", p.message));
+        let org = settle(&old, next.clone(), accepted, &str::to_owned).unwrap_or_else(|p| panic!("{p:?}"));
         (org.members[0].position_id.clone().unwrap(), org.positions[1].pay_multiplier_pct)
     };
     assert_eq!(result(&[]), (A.into(), 200));
@@ -331,9 +446,9 @@ fn no_multiplier_changes_unless_it_was_accepted() {
     for round in 0..2000 {
         let (old, file) = (random.org(), random.org());
         let all: Vec<Row> = rows(&old, &file).into_iter().map(|c| c.row).collect();
-        assert!(settle(&old, file.clone(), &all).unwrap() == file, "round {round}: all accepted is the file");
+        assert!(settle(&old, file.clone(), &all, &str::to_owned).unwrap() == file, "round {round}: all accepted is the file");
         let accepted: Vec<Row> = all.iter().filter(|_| random.below(2) == 1).cloned().collect();
-        let next = settle(&old, file.clone(), &accepted).unwrap();
+        let next = settle(&old, file.clone(), &accepted, &str::to_owned).unwrap();
         for p in &next.positions {
             let was = same(&old, &next, &p.id);
             anew += usize::from(was != p.id);
@@ -393,7 +508,7 @@ fn page_cases() -> String {
             .map(|ticks| {
                 let accepted: Vec<usize> = (0..found.len()).filter(|i| ticks >> i & 1 == 1).collect();
                 let list: Vec<Row> = accepted.iter().map(|i| found[*i].row.clone()).collect();
-                let next = settle(&old, file.clone(), &list).unwrap();
+                let next = settle(&old, file.clone(), &list, &str::to_owned).unwrap();
                 let members: Vec<String> = (0..8)
                     .map(|i| format!("m{i}"))
                     .filter(|id| pct(&old, held(&old, id).as_deref()) != pct(&next, held(&next, id).as_deref()))

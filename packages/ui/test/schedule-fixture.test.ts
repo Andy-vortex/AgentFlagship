@@ -44,7 +44,7 @@ function checkRun(run: ScheduleRunView, scheduleId: string): void {
   if (run.reasonCode !== null) assert.ok((SCHEDULE_REASON_CODES as readonly string[]).includes(run.reasonCode), run.id);
   if (run.status === 'posted') {
     assert.equal(typeof run.messageId, 'string', run.id);
-    assert.ok(run.reasonCode === null || run.reasonCode === 'stopped_before_start', run.id);
+    assert.ok(run.reasonCode === null || run.reasonCode === 'stopped_before_start' || run.reasonCode === 'turn_failed', run.id);
     assert.equal(run.reasonCode === 'stopped_before_start', run.startedAt === null, run.id);
   } else {
     assert.equal(run.messageId, null, run.id);
@@ -85,6 +85,7 @@ test('F2: run histories are consistent, newest first, and cover every status', (
   assert.deepEqual([...statuses].sort(), [...SCHEDULE_RUN_STATUSES].sort());
   assert.ok(Object.values(FIXTURE_SCHEDULE_RUNS).flat().some((r) => r.occurrences === 3), 'one folded skip row');
   assert.ok(Object.values(FIXTURE_SCHEDULE_RUNS).flat().some((r) => r.trigger === 'manual'));
+  for (const code of ['compact_command', 'turn_failed']) assert.ok(Object.values(FIXTURE_SCHEDULE_RUNS).flat().some((r) => r.reasonCode === code), code);
 });
 
 test('F3: createFixtureSchedule copies, so fixtures never share a spec object', () => {

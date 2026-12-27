@@ -13,6 +13,8 @@ export interface KernelErrorInit {
   /** Everything we know, for the expandable detail. Plain text. */
   raw: string;
   memberRun?: string;
+  path?: string;
+  reasonCode?: string;
 }
 
 /** A failed kernel request. `message` is already a short Chinese reason. */
@@ -24,6 +26,9 @@ export class KernelError extends Error {
   raw: string;
   /** With `THREAD_RUN_CHANGED`: the run of the member that is at work. */
   memberRun?: string;
+  /** The refused field (`INVALID_SCHEDULE`) and why a sentence was refused (`SCHEDULE_CONTENT_REFUSED`). */
+  path?: string;
+  reasonCode?: string;
 
   constructor(init: KernelErrorInit) {
     super(explain(init).reason);
@@ -34,6 +39,8 @@ export class KernelError extends Error {
     this.serverMessage = init.serverMessage;
     this.raw = init.raw;
     this.memberRun = init.memberRun;
+    this.path = init.path;
+    this.reasonCode = init.reasonCode;
   }
 }
 
@@ -260,6 +267,7 @@ export function kernelHttpError(status: number, body: unknown, text: string): Ke
   const serverMessage = error ?? (body === undefined && text ? text.trim() : undefined);
   return new KernelError({
     kind: 'http', status, code, serverMessage, memberRun: typeof fields.memberRun === 'string' ? fields.memberRun : undefined,
+    path: typeof fields.path === 'string' ? fields.path : undefined, reasonCode: typeof fields.reasonCode === 'string' ? fields.reasonCode : undefined,
     raw: rawLine([`HTTP ${status}`, code, serverMessage, details]),
   });
 }
@@ -334,6 +342,12 @@ export const ACTION_LABELS = {
   exportOrg: '导出组织架构',
   checkOrgFile: '核对导入文件',
   importOrg: '导入组织架构',
+  loadSchedules: '加载定时任务',
+  saveSchedule: '保存定时任务',
+  enableSchedule: '启用定时任务',
+  disableSchedule: '停用定时任务',
+  deleteSchedule: '删除定时任务',
+  runSchedule: '立即运行',
 } as const;
 export type ActionId = keyof typeof ACTION_LABELS;
 

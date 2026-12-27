@@ -18,9 +18,23 @@ const CRASH_MATRICES = [
   'local::writeback::tests::accept_matrix::', 'local::writeback::tests::r3_io_matrix::', 'local::writeback::tests::undo_and_matrix::',
 ];
 
-// The slowest modules of the orchestrator. A new module there is in core until it is named here.
+// The modules of the orchestrator are named one by one, in one of the two lists below or by `local_`: a new one is
+// in no shard, and the check fails, until somebody who knows how long its tests take on Windows puts it in one. Each
+// is known by the start of its name. The slowest, whole runs, are the first list.
 const ORCHESTRATOR_RUNS = [
-  'batch_review::', 'git_', 'late::', 'lineup_flow_tests::', 'recovery_', 'take_back_tests::', 'worker',
+  'batch_review::', 'git_', 'late::', 'lineup_flow_tests::', 'recovery_', 'take_back', 'worker',
+].map(m => 'orchestrator::' + m);
+// The others, which take little time; core has every other step of its job to do as well.
+const ORCHESTRATOR_CORE = [
+  'abort_tests::', 'adjustment::', 'api_model::', 'api_worker::', 'approve::', 'budget::', 'chat::',
+  'claude_stream::', 'cleaner::', 'compact::', 'complexity::', 'control::', 'coverage::', 'delivery::',
+  'delivery_check::', 'direct::', 'dispatch::', 'exit_confirm::', 'finish::', 'graph::', 'insights::',
+  'intent::', 'js_syntax::', 'lineup::', 'live::', 'managed::', 'member_fixture_tests::', 'memory::',
+  'mention::', 'org_stamp_tests::', 'orphans::', 'parse::', 'plan_approval_tests::', 'plan_gate::',
+  'plan_gate_fixture_tests::', 'plan_gate_tests::', 'plan_json::', 'plan_revise::', 'planner::', 'planning::',
+  'plans::', 'plugins::', 'preflight::', 'readback::', 'receipt::', 'recovery::', 'repair::', 'review::', 'route_sim::',
+  'routing::', 'runs::', 'say::', 'scheduled_turn::', 'shown::', 'shown_tests::', 'skill_use::', 'stages::',
+  'stopping::', 'store::', 'teams::', 'tests::', 'text::', 'usage::', 'wrap_up::',
 ].map(m => 'orchestrator::' + m);
 
 /**
@@ -45,15 +59,13 @@ export const SHARDS = [
     owns: [
       'access::', 'accounting::', 'cli::', 'cli_configs::', 'code_index::', 'consent::',
       'containment::', 'db::', 'error::', 'external_read::', 'fsutil::', 'history::', 'install::',
-      'logging::', 'mcp::', 'net::', 'numbers::', 'orchestrator::', 'org::', 'plan_routes::', 'process::',
+      'logging::', 'mcp::', 'net::', 'numbers::', ...ORCHESTRATOR_CORE, 'org::', 'plan_routes::', 'process::',
       'provider_retry::', 'provider_routes::', 'providers::', 'pty::', 'quota::', 'relays::',
       'repo::', 'routes::', 'run_routes::', 'schedule::', 'secret::', 'server::',
       'settings_routes::', 'shutdown::', 'skills::', 'sources::', 'tests::', 'ui::', 'uploads::',
       'util::', 'workbench::', 'workspace_files::', 'worktree::', 'worktree_quarantine::',
       'world::',
     ],
-    // The part of a module above that another shard owns.
-    except: ['orchestrator::local_', ...ORCHESTRATOR_RUNS],
   },
   // Projects on a local folder: the mirror and the write-back.
   { name: 'local', owns: ['local::'], except: ['local::small_model_tests::', ...CRASH_MATRICES] },

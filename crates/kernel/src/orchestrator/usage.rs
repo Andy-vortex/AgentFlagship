@@ -167,10 +167,12 @@ pub fn prefix_hash(prefix: &str) -> String {
 }
 
 /// The stable prefix of a worker prompt (`[staticPrefix, '---', dynamicSuffix]`): it ends with
-/// the persona block, else the blueprint block, else the prerequisite hint, when there is one.
+/// the persona block, else the duty block, else the blueprint block, else the prerequisite hint,
+/// when there is one.
 fn worker_static_prefix<'a>(prompt: &'a str, input: &PromptInput) -> &'a str {
     const SEPARATOR: &str = "\n\n---\n\n";
-    let tail = [&input.blocks.persona, &input.blocks.blueprint, &input.blocks.prerequisite_hint].into_iter().find(|b| !b.is_empty());
+    let b = &input.blocks;
+    let tail = [&b.persona, &b.duty, &b.blueprint, &b.prerequisite_hint].into_iter().find(|b| !b.is_empty());
     if let Some(tail) = tail
         && let Some(i) = prompt.find(tail.as_str())
         && prompt[i + tail.len()..].starts_with(SEPARATOR)
@@ -720,6 +722,7 @@ mod tests {
             memory: String::new(),
             context: String::new(),
             attachments: String::new(),
+            duty: String::new(),
             persona: String::new(),
         };
         PromptInput { blocks, revision: false, workspace: String::new(), prerequisites_disabled: false }
@@ -732,6 +735,13 @@ mod tests {
         assert_eq!(worker_static_prefix(&prompt, &input(blueprint, "")), format!("前言\n\n规则\n\n{blueprint}"));
         assert_eq!(worker_static_prefix("规则\n\n---\n\n任务", &input("", "")), "规则");
         assert_eq!(worker_static_prefix("规则\n\n提示\n\n---\n\n任务", &input("", "提示")), "规则\n\n提示");
+        // The duty block ends it, or stands before the tone.
+        for (tone, ends_with) in [("", "[职责]\n一行"), ("[语气]\n一行", "[职责]\n一行\n\n[语气]\n一行")] {
+            let mut input = input(blueprint, "提示");
+            (input.blocks.duty, input.blocks.persona) = ("[职责]\n一行".into(), tone.into());
+            let prompt = format!("前言\n\n提示\n\n{blueprint}\n\n{ends_with}\n\n---\n\n任务标题: x");
+            assert_eq!(worker_static_prefix(&prompt, &input), format!("前言\n\n提示\n\n{blueprint}\n\n{ends_with}"));
+        }
         assert_eq!(prefix_hash(""), "");
         assert_eq!(prefix_hash("abc"), "ba7816bf8f01cfea");
         assert_eq!(PromptPrefix::of("abcd"), PromptPrefix { tokens: 1, hash: prefix_hash("abcd") });

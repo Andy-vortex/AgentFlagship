@@ -318,8 +318,13 @@ describe('the organization', { skip }, () => {
     const one = await send(none.body.revision, [{ subject: 'member', id: MEMBER }]);
     assert.deepEqual([pays(one.body), holds(one.body)[1]], [pays(none.body), holds(none.body)[1]], 'only that row');
     assert.deepEqual(holds(one.body)[0], [MEMBER, extra.id, '看管接口']);
-    await w.events.waitFor('ORG_UPDATED', e => e.org.revision === one.body.revision);
-    assert.deepEqual(orgEvents(w).map(e => e.org), [before, none.body, one.body]);
+    // The rows that are left stay unticked: it comes to what is stored, so nothing is stored or sent.
+    const nothing = await send(one.body.revision);
+    assert.deepEqual([nothing.status, nothing.body], [200, one.body]);
+    const staff = await send(one.body.revision, [{ subject: 'position', id: 'pos.staff' }]);
+    assert.equal(staff.body.revision, one.body.revision + 1);
+    await w.events.waitFor('ORG_UPDATED', e => e.org.revision === staff.body.revision);
+    assert.deepEqual(orgEvents(w).map(e => e.org), [before, none.body, one.body, staff.body]);
   });
 
   it('refuses a file that is not what it should be, at the check and at the import; nothing changes', async t => {
@@ -344,6 +349,16 @@ describe('the organization', { skip }, () => {
       const imported = await w.kernel.api<any>('POST /api/org/import', { body: { revision: 1, file } });
       assert.deepEqual([imported.status, imported.body], [400, checked.body]);
     }
+    // Every fault at once, by row and name.
+    const twins = change(f => { f.positions[1].name = f.positions[0].name; f.positions[2].rank = 0; f.positions[3].name = f.positions[0].name; });
+    const told = await w.kernel.api<any>('POST /api/org/check', { body: { file: twins } });
+    const name = good.positions[0].name;
+    assert.deepEqual(told.body.problems, [
+      { path: 'positions[2].rank', message: '应在 1 到 9 之间' },
+      { path: 'positions[1].name', message: `第 2 个职位「${name}」和第 1 个职位重名了` },
+      { path: 'positions[3].name', message: `第 4 个职位「${name}」和第 1 个职位重名了` },
+    ]);
+    assert.equal(told.body.path, 'positions[2].rank');
     const file = JSON.stringify(good);
     for (const token of [null, 'not-the-token']) {
       assert.equal((await w.kernel.api('POST /api/org/import', { body: { revision: 1, file }, token })).status, 401);
