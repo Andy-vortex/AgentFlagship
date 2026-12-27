@@ -7,7 +7,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import React from 'react';
 import type { LocalFolderInspection, LocalProject, LocalProjectReport } from '@agent-office/shared';
 import { GIT_MIN_VERSION, gitInstallGuide } from '../src/components/gitGuideText.ts';
-import { OLD_CONTENT_HINT, OLD_CONTENT_LINES } from '../src/localFolder/model.ts';
+import { OLD_CONTENT_HINT, OLD_CONTENT_LINES, consentLines } from '../src/localFolder/model.ts';
 import { User, openMiniPage, settle, type PageElement } from './fixtures/miniPage.ts';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
@@ -172,6 +172,34 @@ test('without Git, or with one too old, the panel is the install guide for this 
   await user.keep('Enter', false);
   await user.up('Enter');
   assert.deepEqual(asked, ['D:\\资料']);
+  useLocalFolders.getState().close();
+  await settle();
+});
+
+test('the consent shows each of its lines, opens on its title, and Enter does not agree', async t => {
+  const asked: string[] = [];
+  const { inspect, create } = apiClient.localProjects;
+  t.after(() => { Object.assign(apiClient.localProjects, { inspect, create }); });
+  Object.assign(apiClient.localProjects, {
+    inspect: async () => inspection({ gitAvailable: true, gitVersion: '2.47.0' }),
+    create: async () => { asked.push('agreed'); throw new Error('nobody agreed'); },
+  });
+  app.render(null);
+  await settle();
+  app.render(React.createElement(LocalFolderDialog));
+  await useLocalFolders.getState().pick('D:\\资料');
+  await settle();
+  const shown = find('[data-testid="local-folder-body"]').querySelectorAll('li').map((li: PageElement) => li.textContent);
+  assert.deepEqual(shown, consentLines('D:\\资料', 'C:\\data', inspection({}).volume));
+  assert.ok(shown.some((line: string) => line.startsWith('导入过的内容会留在这个项目的内部历史里。')), shown.join('\n'));
+  assert.equal(document.activeElement.localName, 'h2');
+  const user = new User();
+  await user.down('Enter');
+  await user.up('Enter');
+  await settle();
+  assert.deepEqual(asked, []);
+  assert.equal(document.querySelector('[role="dialog"] form') === null, true, 'no form that Enter would send');
+  assert.deepEqual(find('footer').querySelectorAll('button').map((b: PageElement) => b.textContent), ['取消', '开始导入']);
   useLocalFolders.getState().close();
   await settle();
 });
