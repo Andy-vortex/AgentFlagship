@@ -7,8 +7,15 @@ scripts/ui-screenshots-world.mts answering /api/world. With real presses of the 
   - something built in says why it stays, and the selection stays; the open floor lets go of it;
   - a drag that begins on a piece turns the camera and selects nothing; members and pets keep their own clicks;
   - with the panel shut a click on a piece is nothing at all.
+check_arrange_endings(browser, url, tmp, out), on a page of its own, checks what is said when a change does not simply go through,
+always read where it is in sight at the foot of the panel, with the list scrolled to its end:
+  - refused, overtaken by another page, without an answer: never called done, the reason or "not known", and in the end the word of the world;
+  - a double click on 收起 puts one piece away; a search that leaves the selected piece out keeps its row on top.
 Where things are in the picture comes from the page (window.__AO_OFFICE3D_STATS__: arrangeSpots, personBox).
 """
+import json
+import re
+
 from browser_session import connect
 from playwright.sync_api import expect
 from world_shop_checks import SAME_HALF_MINUTE, STANDS, SampleWorld, Shop, whole_room
@@ -199,6 +206,132 @@ def check_arrange_by_clicks(browser, url, tmp, out):
     except BaseException:
         if s:
             s.page.screenshot(path=str(out / 'arrange-failed.png'))
+        raise
+    finally:
+        if s:
+            s.page.close()
+        world.close()
+
+
+# What the foot of the panel says, and whether all of it is in sight there: inside the panel and on top.
+FOOT = """() => {
+  const foot = document.querySelector('.o3d-arrange-foot'), panel = document.querySelector('[data-testid=office3d-arrange]');
+  const f = foot.getBoundingClientRect(), p = panel.getBoundingClientRect(), on = document.elementFromPoint(f.left + f.width / 2, f.bottom - 3);
+  return { text: foot.innerText, sight: f.height > 10 && f.top >= p.top && f.bottom <= p.bottom + 1 && foot.contains(on) };
+}"""
+SCROLL_TO_END = "() => { const p = document.querySelector('[data-testid=office3d-arrange]'); p.scrollTop = p.scrollHeight; }"
+# The frame of the selected row and the rows that are not laid out while out of sight, as the browser has them.
+ROW_STYLE = """(id) => { const s = getComputedStyle(document.querySelector(`[data-owned-id="${id}"]`)); return [s.boxShadow !== 'none', s.contentVisibility]; }"""
+
+
+class Line:
+    """The way to the world: `write` answers a change in its place, `read` a look at the world."""
+    def __init__(self, page):
+        self.write = self.read = None
+        page.route('**/api/world/layout/**', lambda r: (self.write or type(r).fallback)(r) if r.request.method != 'GET' else r.fallback())
+        page.route('**/api/world', lambda r: (self.read or type(r).fallback)(r))
+
+
+def check_arrange_endings(browser, url, tmp, out):
+    world, ids = furnished_world(more=('room.open-plan', 'room.lounge'))
+    s = None
+    try:
+        s = Shop(browser, url, tmp, world, team=4, script=SAME_HALF_MINUTE)
+        page = s.page
+        s.tid('view-tab-3d').click()
+        expect(s.tid('office3d-arrange-btn')).to_be_visible(timeout=20000)
+        a = Arranging(s)
+        a.open()
+        for owned in ids[:4]:
+            a.row(owned).get_by_role('button', name='摆上', exact=True).click()
+            expect(a.row(owned)).to_have_attribute('data-state', 'placed')
+            expect(a.row(owned)).not_to_have_attribute('data-saving', re.compile('.'))
+        line = Line(page)
+        piece, other = ids[0], ids[1]
+        turn = a.row(piece).get_by_role('button', name='转 90 度')
+        lost = lambda r: r.abort()
+        refused = lambda r: r.fulfill(status=409, content_type='application/json', body=json.dumps({'code': 'PLACEMENT_LIMIT', 'error': '满了'}))
+
+        def foot(*words, never=()):
+            """The foot says all of it, in sight with the list at its end, and none of `never`."""
+            for _ in range(100):
+                page.evaluate(SCROLL_TO_END)
+                now = page.evaluate(FOOT)
+                if now['sight'] and all(w in now['text'] for w in words):
+                    break
+                page.wait_for_timeout(100)
+            assert now['sight'] and all(w in now['text'] for w in words), (words, now)
+            assert not any(w in now['text'] for w in never), ('said too much', never, now)
+
+        a.row(piece).locator('.o3d-grid-item__pick').click()
+        a.selected(piece)
+        assert page.evaluate(ROW_STYLE, piece) == [True, 'auto'], page.evaluate(ROW_STYLE, piece)
+
+        # Refused.
+        was = placements(world)[piece]
+        line.write = refused
+        turn.click()
+        foot('没挪成', '已经摆满了', never=('转了 90°。',))
+        assert placements(world)[piece] == was
+        a.selected(piece)
+
+        # Without an answer: not known; read again it is not there; then it goes through.
+        line.write = line.read = lost
+        turn.click()
+        foot('不知道', '有没有转成', '没收到本地服务的回答', never=('转了 90°。',))
+        expect(a.row(piece)).to_contain_text('不知道存没存上')
+        line.write = line.read = None
+        s.tid('office3d-arrange-unsaved').get_by_role('button', name='再试一次').click()
+        foot('转了 90°。', never=('不知道',))
+        assert placements(world)[piece] == (*was[:2], (was[2] + 90) % 360)
+
+        # Stored, but the answer got lost: read again it is there, and it is not sent twice.
+        line.write = lambda r: (r.fetch(url=world.base + r.request.url[len(url) - 1:]), r.abort())
+        sent = len(s.changes)
+        turn.click()
+        foot('转了 90°。', never=('不知道',))
+        assert placements(world)[piece] == (*was[:2], (was[2] + 180) % 360) and len(s.changes) <= sent + 1
+        line.write = None
+
+        # Another page put it away meanwhile: it is not here any more, nothing is selected, and it is not put out again.
+        world.call('DELETE', f'/api/world/layout/placements/{piece}')
+        turn.click()
+        foot('布置刚在别处改过，已换成最新的样子', '已经不在办公室里了，没挪成', never=('转了 90°。',))
+        page.screenshot(path=str(out / 'arrange-overtaken.png'))
+        a.none_selected()
+        assert piece not in placements(world)
+        s.tid('office3d-arrange-refused').get_by_role('button', name='知道了').click()
+
+        # A real double click on 收起: one piece.
+        before = placements(world)
+        away = a.row(other).get_by_role('button', name='收回仓库')
+        away.scroll_into_view_if_needed()
+        box = away.bounding_box()
+        page.mouse.dblclick(box['x'] + box['width'] / 2, box['y'] + box['height'] / 2)
+        foot('收回仓库了。')
+        page.wait_for_timeout(300)
+        assert len(placements(world)) == len(before) - 1, ('one press, one piece', before, placements(world))
+
+        # A kind that leaves the selected piece out: its row stays, on top.
+        left = next(i for i in ids if i in placements(world))
+        a.row(left).locator('.o3d-grid-item__pick').click()
+        a.selected(left)
+        kinds = a.panel.get_by_role('group', name='只看哪一类家具').get_by_role('button')
+        for n in range(1, kinds.count()):
+            kinds.nth(n).click()
+            a.selected(left)
+            if s.tid('office3d-arrange-left').count():
+                break
+        expect(s.tid('office3d-arrange-left')).to_contain_text('当前选中，不在筛选结果里')
+        a.panel.get_by_role('tab', name='装修').click()
+        a.panel.get_by_role('tab', name='家具').click()
+        a.none_selected()
+        assert not s.errors, s.errors
+        print('PASS arrange endings: refused, not known, overtaken and gone are said in sight and never called done; a lost answer is '
+              'read again and not sent twice; a double click puts one piece away; the selected row stays through a filter', flush=True)
+    except BaseException:
+        if s:
+            s.page.screenshot(path=str(out / 'arrange-endings-failed.png'))
         raise
     finally:
         if s:
