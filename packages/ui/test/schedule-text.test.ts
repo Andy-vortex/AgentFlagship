@@ -166,6 +166,8 @@ test('schedule reasons: the codes here are the ones the kernel writes', () => {
   const model = readFileSync(new URL('../../../crates/kernel/src/schedule/model.rs', import.meta.url), 'utf8');
   for (const code of SCHEDULE_REASON_CODES) assert.ok(model.includes(`"${code}"`), code);
   const tick = readFileSync(new URL('../../../crates/kernel/src/schedule/tick.rs', import.meta.url), 'utf8');
+  const listed = (path: string, after: string) => [...readFileSync(new URL(path, import.meta.url), 'utf8').split(after)[1].split(']')[0].matchAll(/['"](\w+)['"]/g)].map((m) => m[1]);
+  assert.deepEqual(listed('../src/components/schedule/useConversation.ts', 'AT_WORK = ['), listed('../../../crates/kernel/src/orchestrator/mod.rs', 'ACTIVE_THREAD_STATUSES: [&str; 5] = ['), 'the members at work that keep a run away');
   const senders = readFileSync(new URL('../src/components/schedule/senders.ts', import.meta.url), 'utf8');
   assert.ok(tick.includes('format!("定时任务·{}"') && senders.includes("PREFIX = '定时任务·'"), 'the sender a scheduled message is known by');
 });
