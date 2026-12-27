@@ -1,0 +1,58 @@
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { chmodSync, realpathSync } from 'node:fs';
+import path from 'node:path';
+import { describe, it } from 'node:test';
+import { kernelLogTail, waitForDelivery } from '../src/flow.js';
+import { traced } from '../src/steps.js';
+import { deliver, openForWork, type Work } from './local.js';
+import { bytes, click, tree, tried, undo } from './local-platform.js';
+
+// Local folder projects on Windows: read-only and hidden files. What is asserted is the user's file, its bytes and
+// its attributes.
+
+const skipSuite = process.platform !== 'win32' ? 'Windows-only local folder cases' : false;
+const state = (p: Work, receipt: unknown): string => JSON.stringify(receipt) + kernelLogTail(p.kernel);
+
+/** The letters `attrib` prints before the path. */
+function attributes(file: string): string {
+  return execFileSync('attrib', [realpathSync.native(file)], { encoding: 'latin1', windowsHide: true }).slice(0, 20).replaceAll(' ', '');
+}
+
+describe('local folder projects on Windows: file attributes', { skip: skipSuite }, () => {
+  it('a read-only file is a conflict that says so, and is written once the user takes that off', { timeout: 170_000 }, traced(async t => {
+    const p = await openForWork(t, { '只读.txt': '第一版\n', '旁边.txt': '一\n' });
+    const file = path.join(p.folder, '只读.txt');
+    chmodSync(file, 0o444);
+    const before = tree(p.folder);
+    const run = await deliver(p, { '只读.txt': '成员写的\n', '旁边.txt': '二\n' });
+    const receipt = await waitForDelivery(p.kernel, p.sessionId, run, tried) as any;
+    assert.deepEqual([receipt.writeBack.state, receipt.writeBack.conflicts], ['conflict', [{ path: '只读.txt', text: '它是只读的，请先去掉只读' }]], state(p, receipt));
+    assert.match(attributes(file), /R/u);
+    assert.deepEqual(tree(p.folder), before);
+    chmodSync(file, 0o666);
+    const written = await click(p, run, 'publish');
+    assert.equal(written.status, 200, JSON.stringify(written.body));
+    const done = await waitForDelivery(p.kernel, p.sessionId, run, ['MERGED']);
+    assert.deepEqual(tree(p.folder), { ...before, '只读.txt': bytes('成员写的\n'), '旁边.txt': bytes('二\n') });
+    const undone = await undo(p, run, done);
+    assert.equal(undone.status, 200, JSON.stringify(undone.body));
+    assert.deepEqual(tree(p.folder), before);
+  }));
+
+  it('a hidden file is written like any other and stays hidden, also after undo', { timeout: 170_000 }, traced(async t => {
+    const p = await openForWork(t, { '藏着.txt': '第一版\n' });
+    const file = path.join(p.folder, '藏着.txt');
+    execFileSync('attrib', ['+h', file], { stdio: 'pipe', windowsHide: true });
+    const before = tree(p.folder);
+    const run = await deliver(p, { '藏着.txt': '成员写的\n' });
+    const receipt = await waitForDelivery(p.kernel, p.sessionId, run, tried) as any;
+    assert.equal(receipt.reason, 'MERGED', state(p, receipt));
+    assert.deepEqual(tree(p.folder), { ...before, '藏着.txt': bytes('成员写的\n') });
+    const written = attributes(file);
+    const undone = await undo(p, run, receipt);
+    assert.equal(undone.status, 200, JSON.stringify(undone.body));
+    assert.deepEqual(tree(p.folder), before);
+    assert.deepEqual([written.includes('H'), attributes(file).includes('H')], [true, true], `hidden after the write-back, after undo; attributes: ${written}, ${attributes(file)}`);
+  }));
+});

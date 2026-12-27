@@ -224,6 +224,11 @@ test('what a system may leave out is this and no more', () => {
   assert.deepEqual(PLATFORM_RULES, {
     'flow-containment-posix.test.ts': { platforms: ['linux', 'darwin'] },
     'flow-containment-windows.test.ts': { platforms: ['win32'] },
+    'flow-local-folder-posix.test.ts': { platforms: ['linux', 'darwin'] },
+    'flow-local-folder-posix-links.test.ts': { platforms: ['linux', 'darwin'] },
+    'flow-local-folder-windows.test.ts': { platforms: ['win32'] },
+    'flow-local-folder-windows-attributes.test.ts': { platforms: ['win32'] },
+    'flow-local-folder-windows-names.test.ts': { platforms: ['win32'] },
     'flow-long-prompt.test.ts': { platforms: ['win32'] },
     'flow-containment.test.ts': { allowSkippedByPlatform: { darwin: 1 } },
     'flow-pause.test.ts': { allowSkippedByPlatform: { darwin: 1 } },
