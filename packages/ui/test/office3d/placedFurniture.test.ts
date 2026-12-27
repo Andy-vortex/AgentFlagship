@@ -70,6 +70,17 @@ test('P5: a square is as wide as it says, everywhere on the floor, also left of 
   assert.equal(squareOf({ x: -0, z: -0 }), squareOf({ x: 0, z: 0 }));
 });
 
+test('P5b: the squares are as small as was measured: two pieces three apart are two meshes, two pieces one apart are one', async () => {
+  // 5 and 7.5 wide cost what this saves (the table at SQUARE); the triangle cap alone would let that through.
+  assert.equal(SQUARE, 2.5);
+  const model = '/models/furniture/trashcan.glb';
+  const models = new Map([[model, await baked(model)]]);
+  const at = (x: number, z: number): PieceView => ({ id: `${x} ${z}`, model, at: { x, y: 0, z, rotationY: 0 }, scale: 1 });
+  assert.equal(mergePieces([at(1, 1), at(4, 1)], models).length, 2);
+  assert.equal(mergePieces([at(1, 1), at(1, 4)], models).length, 2);
+  assert.equal(mergePieces([at(1, 1), at(2, 1)], models).length, 1);
+});
+
 test('P6: the camera close to one piece has its square drawn in full and the rest of that half of the room not', async () => {
   const model = '/models/furniture/trashcan.glb';
   const models = new Map([[model, await baked(model)]]);

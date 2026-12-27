@@ -8,6 +8,7 @@ import test, { type TestContext } from 'node:test';
 import { act, createElement } from 'react';
 import * as THREE from 'three';
 import type { WorldCatalog } from '@agent-office/shared';
+import { MAX_FURNITURE_PLACEMENTS } from '@agent-office/shared/world';
 import { mountScene } from '../fixtures/mountScene.ts';
 import { PageElement, PageEvent, User, openMiniPage, settle } from '../fixtures/miniPage.ts';
 import { companyFurniture, freePlaceFor } from '../../src/office3d/logic/companyFurniture.ts';
@@ -41,6 +42,7 @@ Object.assign(window, observers, { location: { origin: 'http://localhost', searc
 Object.assign(globalThis, observers);
 const { createRoot } = await import('react-dom/client');
 const { Office3DView } = await import('../../src/office3d/Office3DView.tsx');
+const { ShopItemRow } = await import('../../src/components/world/ShopItemRow.tsx');
 const { useShopEntry } = await import('../../src/components/world/shopEntry.ts');
 const { useOfficeStore } = await import('../../src/store/useOfficeStore.ts');
 const { useWorldStore } = await import('../../src/world/store.ts');
@@ -63,7 +65,7 @@ const user = new User();
 const MARKS = new Set<string>(Object.values(MARKER_MODELS));
 
 /** The 3D view with the shop open on its furniture, a treasury full of coins and `more.bought` pieces, `more.out` of them put out. */
-async function openShop(t: TestContext, more: { width?: number; level?: number } = {}) {
+async function openShop(t: TestContext, more: { width?: number; level?: number; reading?: boolean } = {}) {
   width = more.width ?? 1440;
   window.__AO_OFFICE3D_LEVEL__ = more.level ?? 3;
   const fx = createFixtureWorld({ catalog: CATALOG, agents: ['claude', 'codex'], now: () => 1000 });
@@ -111,7 +113,7 @@ async function openShop(t: TestContext, more: { width?: number; level?: number }
   }
   await view.click('office3d-shop-btn');
   await view.click('shop-tab-furniture');
-  assert.equal(view.button(PLANT).getAttribute('aria-disabled'), null, view.button(PLANT).getAttribute('title')!);
+  if (!more.reading) assert.equal(view.button(PLANT).getAttribute('aria-disabled'), null, view.button(PLANT).getAttribute('title')!);
   fx.requests.length = 0;
   saved.length = 0;
   return view;
@@ -276,6 +278,182 @@ test('bought and put out, it stands exactly where it was shown', async t => {
   assert.deepEqual(useWorldStore.getState().layoutSave.refused, []);
   const stands = v.canvas().pieces.find(p => p.id === 'grid:' + ownedId)!;
   assert.deepEqual([stands.model, stands.at], [shown.model, shown.at]);
+});
+
+/** Buys one of them and leaves it in the store room; its id. */
+async function store(v: Awaited<ReturnType<typeof openShop>>, id: string) {
+  let owned = '';
+  await v.act(async () => {
+    const bought = await useWorldStore.getState().purchase(id, { kind: 'treasury' });
+    assert.ok(bought.ok);
+    owned = bought.response.owned.id;
+  });
+  return owned;
+}
+type Owned = ReturnType<typeof useWorldStore.getState>['inventory'][number];
+/** Furniture on every free cell of the room, as if it had been put out long ago; gives back how it was. */
+async function fillRoom(v: Awaited<ReturnType<typeof openShop>>) {
+  const { inventory, layout, catalog } = useWorldStore.getState();
+  const { plan } = v.canvas();
+  const blocked = blockedCells(plan);
+  const like = inventory.find(o => o.itemId === PLANT)!;
+  const more: Owned[] = [];
+  const placements = [...layout!.placements];
+  const small = SHELF.find(i => i.id !== PLANT && i.footprint!.w * i.footprint!.d === 1)!.id;
+  for (const id of ['furniture.round-table', small]) for (;;) {
+    const rows = companyFurniture([...inventory, ...more], catalog, placements.map(p => ({ ownedId: p.ownedId, col: p.col, row: p.row, turns: p.rotation / 90 })), plan);
+    const at = freePlaceFor(plan, blocked, rows, 'next', byId(id).footprint!);
+    if (!at) break;
+    const ownedId = 'fill' + more.length;
+    more.push({ ...like, id: ownedId, itemId: id });
+    placements.push({ ...layout!.placements[0], ownedId, col: at.col, row: at.row, rotation: ((at.turns % 4) * 90) as 0 });
+  }
+  assert.ok(placements.length < MAX_FURNITURE_PLACEMENTS, `full before there are too many: ${placements.length}`);
+  await v.act(() => { useWorldStore.setState({ inventory: [...inventory, ...more], layout: { ...layout!, placements } }); });
+  return () => v.act(() => { useWorldStore.setState({ inventory, layout }); });
+}
+const cellsAt = (at: { x: number; z: number }) => `${at.x.toFixed(3)},${at.z.toFixed(3)}`;
+
+test('a piece in the store room stays there when the look ends, whichever way', async t => {
+  for (const leave of ['shop-looking-stop', 'office3d-shop-btn', 'shop-tab-decor']) {
+    const v = await openShop(t);
+    const owned = await store(v, PLANT);
+    v.fx.requests.length = 0;
+    await v.look(PLANT);
+    assert.ok(v.ghost().length > 0);
+    await v.click(leave);
+    await v.act(() => settle());
+    assert.deepEqual(v.ghost(), []);
+    assert.deepEqual(v.writes(), [], leave);
+    const { layout, layoutSave, inventory } = useWorldStore.getState();
+    assert.deepEqual([layout?.placements, layoutSave.changes], [[], []], leave);
+    assert.ok(inventory.some(o => o.id === owned) && !v.canvas().pieces.some(p => p.id === 'grid:' + owned));
+    await v.unmount();
+  }
+});
+
+test('what stands there already is walked round, by the look and by 「摆上」, and the look moves on when its place is taken', async t => {
+  const v = await openShop(t, { level: 0 });
+  const [first, second] = [await store(v, PLANT), await store(v, PLANT)];
+  await v.look(PLANT);
+  const free = v.ghost().find(p => p.id === 'grid:preview')!.at;
+  const at = freePlaceFor(v.canvas().plan, blockedCells(v.canvas().plan), [], 'x', { w: 1, d: 1 })!;
+  // Put where it is being shown: the look goes to the next free place.
+  await v.act(async () => { await useWorldStore.getState().placeFurniture(first, { col: at.col, row: at.row, rotation: 0 }); });
+  assert.equal(cellsAt(v.canvas().pieces.find(p => p.id === 'grid:' + first)!.at), cellsAt(free));
+  const shown = v.ghost().find(p => p.id === 'grid:preview')!.at;
+  assert.notEqual(cellsAt(shown), cellsAt(free), 'not on top of what stands there');
+  await v.click('shop-looking-stop');
+  await v.click('office3d-arrange-btn');
+  const add = v.must('office3d-arrange-grid').querySelectorAll('button').find(b => b.textContent === '摆上')!;
+  await v.act(() => user.mouse(add));
+  assert.equal(cellsAt(v.canvas().pieces.find(p => p.id === 'grid:' + second)!.at), cellsAt(shown));
+});
+
+test('no room for it: the row itself says so, in words with a sign, and a look whose place is gone does not come back', async t => {
+  const v = await openShop(t, { level: 0 });
+  await store(v, PLANT);
+  await v.act(async () => { await useWorldStore.getState().placeFurniture(useWorldStore.getState().inventory[0].id, { col: 0, row: 0, rotation: 0 }); });
+  const row = () => v.must(`[data-testid="shop-item"][data-item-id="${PLANT}"]`);
+  const why = () => row().querySelector('[data-testid="shop-item-why"]');
+  assert.equal(why(), null, 'nothing to say while there is room');
+  assert.equal(v.button(PLANT).getAttribute('aria-describedby'), null);
+  await v.look(PLANT);
+  assert.ok(v.ghost().length > 0);
+  const empty = await fillRoom(v);
+  assert.deepEqual(v.ghost(), []);
+  assert.equal(why()?.textContent, '办公室里没有空地方放小盆栽了，先收起别的家具');
+  assert.ok(why()!.querySelector('svg'));
+  assert.equal(v.button(PLANT).getAttribute('aria-disabled'), 'true');
+  assert.equal(v.button(PLANT).getAttribute('aria-describedby'), why()!.getAttribute('id'));
+  await empty();
+  assert.equal(why(), null);
+  assert.deepEqual(v.ghost(), [], 'only when asked again');
+  assert.equal(v.find('shop-looking'), null);
+});
+
+test('as many pieces out as there may be, or a layout not read yet: said, and nothing shown', async t => {
+  const v = await openShop(t);
+  const { layout } = useWorldStore.getState();
+  const said = () => v.must(`[data-testid="shop-item"][data-item-id="${PLANT}"]`).querySelector('[data-testid="shop-item-why"]')?.textContent;
+  const out = (n: number) => v.act(() => { useWorldStore.setState({ layout: { ...layout!, placements: Array.from({ length: n }, (_, i) => ({ ownedId: 'gone' + i, col: 0, row: 0, rotation: 0 as const })) as NonNullable<typeof layout>['placements'] } }); });
+  await out(MAX_FURNITURE_PLACEMENTS - 1);
+  assert.equal(said(), undefined);
+  await out(MAX_FURNITURE_PLACEMENTS);
+  assert.match(said()!, new RegExp(`最多摆 ${MAX_FURNITURE_PLACEMENTS} 件`));
+  await v.look(PLANT);
+  assert.deepEqual(v.ghost(), []);
+  await v.unmount();
+  const read = apiClient.getOffice3DDiyConfig;
+  t.after(() => { Object.assign(apiClient, { getOffice3DDiyConfig: read }); });
+  let arrive: (v: typeof settings) => void = () => {};
+  Object.assign(apiClient, { getOffice3DDiyConfig: () => new Promise(done => { arrive = done; }) });
+  const w = await openShop(t, { reading: true });
+  assert.equal(w.must(`[data-testid="shop-item"][data-item-id="${PLANT}"]`).querySelector('[data-testid="shop-item-why"]')?.textContent, '布置还没读到，读到后再看');
+  await w.look(PLANT);
+  assert.deepEqual(w.ghost(), []);
+  await w.act(async () => { arrive(settings); await settle(); });
+  assert.equal(w.button(PLANT).getAttribute('aria-disabled'), null);
+});
+
+test('looking makes the spread shop narrow again, so that the place is in the picture', async t => {
+  const v = await openShop(t, { width: 1000 });
+  await v.act(() => { useShopEntry.setState({ wide: true }); });
+  const cols = () => v.must('[data-cols]').getAttribute('data-cols');
+  assert.notEqual(cols(), '1');
+  await v.look(PLANT);
+  assert.equal(cols(), '1');
+  await v.click('shop-looking-stop');
+  assert.notEqual(cols(), '1');
+});
+
+test('nothing to look at: a piece there is only one of and the company has, and an office whose picture is gone', async t => {
+  const v = await openShop(t);
+  const once = SHELF.find(i => !i.stackable && !i.reward && !i.requires && i.price < useWorldStore.getState().balances.treasury)!;
+  await v.act(async () => { await user.write(v.must('shop-search'), once.name); await settle(); });
+  assert.ok(v.button(once.id));
+  await store(v, once.id);
+  assert.equal(v.must(`[data-testid="shop-item"][data-item-id="${once.id}"]`).querySelector('[data-testid="shop-try"]'), null);
+  await v.act(async () => { await user.write(v.must('shop-search'), byId(PLANT).name); await settle(); });
+  assert.ok(v.button(PLANT));
+  await v.act(() => { v.canvas().onContextLost(); });
+  assert.equal(v.must(`[data-testid="shop-item"][data-item-id="${PLANT}"]`).querySelector('[data-testid="shop-try"]'), null);
+});
+
+test('a button that is off does nothing itself, and the look leaves nothing in the browser', async t => {
+  const box = document.createElement('div');
+  document.body.appendChild(box);
+  const root = createRoot(box as unknown as Element);
+  t.after(async () => { await act(async () => { root.unmount(); await settle(); }); document.body.removeChild(box); });
+  let pressed = 0;
+  const none = () => {};
+  const row = (blocked: string | null) => act(async () => {
+    root.render(createElement(ShopItemRow, {
+      item: byId(PLANT), index: 0, current: true, tile: false, status: { kind: 'buyable' }, currency: 'coin', flow: null, inFlight: false, onBuy: none, onConfirm: none, onCancel: none,
+      preview: { label: '看看摆哪', on: false, note: '', blocked, tell: true, toggle: () => { pressed++; } },
+    }));
+    await settle();
+  });
+  const press = () => act(async () => { await user.mouse(box.querySelector('[data-testid="shop-try"]')!); });
+  await row('没有地方');
+  await press();
+  assert.equal(pressed, 0);
+  await row(null);
+  await press();
+  assert.equal(pressed, 1);
+
+  const kept: string[] = [];
+  const had = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
+  const had2 = Object.getOwnPropertyDescriptor(window, 'localStorage');
+  const spy = { getItem: () => null, removeItem: none, setItem: (key: string) => { kept.push(key); } };
+  for (const on of [globalThis, window]) Object.defineProperty(on, 'localStorage', { value: spy, configurable: true, writable: true });
+  t.after(() => { for (const [on, was] of [[globalThis, had], [window, had2]] as const) if (was) Object.defineProperty(on, 'localStorage', was); else Reflect.deleteProperty(on, 'localStorage'); });
+  const v = await openShop(t);
+  kept.length = 0;
+  await v.look(PLANT);
+  assert.ok(v.ghost().length > 0);
+  await v.click('shop-looking-stop');
+  assert.deepEqual(kept, []);
 });
 
 test('no place, no connection, no layout: the button says why and does nothing', async t => {

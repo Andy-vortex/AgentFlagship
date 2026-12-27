@@ -577,6 +577,8 @@ button.o3d-card__growth:hover { color: var(--ao-text-primary); text-decoration: 
 .o3d-shop-item__state--locked,
 .o3d-shop-item__state--insufficient { color: var(--o3d-wait); }
 .o3d-shop-item__state--retired { color: var(--ao-text-muted); }
+.o3d-shop-item__why { display: flex; align-items: flex-start; gap: var(--o3d-space-1); font-size: var(--ao-fs-caption); color: var(--ao-text-secondary); }
+.o3d-shop-item__why svg { flex: none; margin-top: 2px; }
 .o3d-shop-item__badge { display: inline-flex; align-items: center; gap: 2px; font-size: var(--ao-fs-caption); color: var(--ao-text-secondary); white-space: nowrap; padding-top: 4px; }
 .o3d-shop-art {
   flex: none;

@@ -404,6 +404,7 @@ export function ShopPanel({ onClose, returnTo, defaultMemberId = null, onOpenWar
         note: `箭头指着、四个角框住的就是${spot.where ?? ''}。照现在的布置，${status.kind === 'owned' ? '' : '买下后'}点「摆上」会先放在这里，还能再挪。`
           + (status.kind === 'owned' ? '已经是公司的了；画面里看到的还是试看，不会保存。' : '只是看看：这样看不会购买，也不会保存。'),
         blocked: cannotShow(false) ?? spot.blocked,
+        tell: connected && spot.blocked !== null,
         toggle: () => setTrying(on ? null : item.id),
       };
     }

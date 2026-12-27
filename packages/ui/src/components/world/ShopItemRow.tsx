@@ -4,7 +4,7 @@
 // (ShopItemDetail) opens below the whole line of tiles.
 import React from 'react';
 import type { WorldCatalogItem } from '@agent-office/shared';
-import { Award, CalendarDays, Check, Coffee, DoorOpen, Glasses, HardHat, ImageOff, Layers, Loader2, Package, Shirt, Sofa, Sprout, User } from 'lucide-react';
+import { Award, CalendarDays, Check, Coffee, DoorOpen, Glasses, HardHat, ImageOff, Layers, Loader2, MapPinOff, Package, Shirt, Sofa, Sprout, User } from 'lucide-react';
 import { itemIcon } from './itemIcons.ts';
 import { catalogArt } from '../../office3d/logic/catalogArt.ts';
 import { contrastRatio, hexToRgb } from '../../office3d/logic/contrast.ts';
@@ -55,6 +55,8 @@ export interface ItemPreviewControl {
   note: string;
   /** Why it cannot be shown now. */
   blocked: string | null;
+  /** `blocked` is about this item (there is no room for it): it is said in the row itself, not only on hover. */
+  tell?: boolean;
   toggle: () => void;
 }
 
@@ -101,6 +103,8 @@ export function ShopItemRow({ item, index, current, tile, status, how, ownedCoun
   const placeholder = catalogArt(item).kind === 'placeholder';
   const season = seasonText(item);
   const stop = current ? 0 : -1;
+  const why = preview?.tell ? preview.blocked : null;
+  const whyId = `shop-why-${item.id}`;
   const onKeyDown = (e: React.KeyboardEvent) => {
     if (!enterAsksToBuy(e.key, e.target === e.currentTarget, startable)) return;
     e.preventDefault();
@@ -139,6 +143,7 @@ export function ShopItemRow({ item, index, current, tile, status, how, ownedCoun
               <span data-testid="shop-item-owned"> · {ownedLabel}</span>
             )}
           </div>
+          {why && <div className="o3d-shop-item__why" id={whyId} data-testid="shop-item-why"><MapPinOff size={12} aria-hidden="true" /><span>{why}</span></div>}
         </div>
         {/* Where the focus waits while 买 is off: Enter on the item itself would ask to buy it. */}
         <div className="o3d-shop-item__actions" role="group" aria-label={`${item.name}的操作`} data-focus-place tabIndex={-1}>
@@ -171,6 +176,7 @@ export function ShopItemRow({ item, index, current, tile, status, how, ownedCoun
             tabIndex={stop}
             aria-pressed={preview.on}
             aria-disabled={preview.blocked ? true : undefined}
+            aria-describedby={why ? whyId : undefined}
             aria-label={`${preview.on ? '不看了：' : ''}${preview.label}${item.name}`}
             title={preview.blocked ?? '只是看看，不会保存'}
             onClick={preview.blocked ? undefined : preview.toggle}
