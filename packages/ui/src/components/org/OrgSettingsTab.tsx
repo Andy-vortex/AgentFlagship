@@ -16,11 +16,11 @@ import { useSkillName } from './skillNames.ts';
 import { PositionEditor } from './PositionEditor';
 import { PresetConfirm } from './PresetConfirm';
 import {
-  addPosition, assignPosition, canAddPosition, draftAfterSave, draftOf, draftShapes, holdersOf, isDirty, limitsChanged, newPositionId, overLatest, payClashes,
+  addPosition, assignPosition, canAddPosition, draftAfterSave, draftOf, draftShapes, holdersOf, isDirty, isLost, limitsChanged, newPositionId, overLatest, payClashes,
   placeOf, problemsOf, requestOf, restrictionCount, settled, type DraftProblem, type OrgDraft,
 } from './orgDraft.ts';
 import { CLASH_WORDS, NOTHING_ACCEPTED, PAY_TEXT, payMoved, payMovedText, payUnconfirmed, storedRow, withPay } from './orgPay.ts';
-import { ORG_TEXT, orgText } from './orgText.ts';
+import { ORG_TEXT, findingText, orgText } from './orgText.ts';
 import { PaySection } from './PaySection';
 import { UnreadableOrg } from './UnreadableOrg';
 
@@ -112,6 +112,7 @@ type Notice = { tone: 'ok' | 'bad'; text: string; hint?: string; detail?: UiErro
 
 const OrgPage: React.FC<{ org: OrgSnapshot }> = ({ org }) => {
   const save = useOrgStore((s) => s.save);
+  const switchOff = useOrgStore((s) => s.switchOff);
   const presets = useOrgStore((s) => s.presets);
   const loadPresets = useOrgStore((s) => s.loadPresets);
   const enforceable = useOrgStore((s) => s.enforceable);
@@ -194,12 +195,24 @@ const OrgPage: React.FC<{ org: OrgSnapshot }> = ({ org }) => {
     setAsking(ask);
   };
 
+  /** An organization with a position that is gone cannot be saved, so its limits have a way off of their own. */
+  const turnOffUnsaved = async (): Promise<string | null> => {
+    setBusy(true);
+    const error = await switchOff();
+    setBusy(false);
+    return error && describeFailure('saveOrg', error).headline;
+  };
   const onTurn = async (acknowledge: OrgDiagnosticCode[]) => {
     const on = turning === 'on';
-    const outcome = await send(on, acknowledge);
-    if (!outcome.ok) {
-      if (outcome.reason === 'notReady') setFindings(outcome.diagnostics);
-      return setTurnProblem(refusal(outcome).text);
+    if (!on && org.members.some((m) => isLost(org, m.positionId))) {
+      const problem = await turnOffUnsaved();
+      if (problem) return setTurnProblem(problem);
+    } else {
+      const outcome = await send(on, acknowledge);
+      if (!outcome.ok) {
+        if (outcome.reason === 'notReady') setFindings(outcome.diagnostics);
+        return setTurnProblem(refusal(outcome).text);
+      }
     }
     setTurning(null);
     setDraft(null);
@@ -310,19 +323,28 @@ const OrgPage: React.FC<{ org: OrgSnapshot }> = ({ org }) => {
         <ul className="mt-2 grid grid-cols-1 sm:grid-cols-2 gap-x-5 gap-y-1.5">
           {people.map((id) => {
             const name = memberName(id);
+            const heldId = draft.members.find((m) => m.agentId === id)?.positionId ?? null;
+            const lost = isLost(draft, heldId);
+            const notes = [lost && `org-member-lost-${id}`, moved.has(id) && `org-member-pay-${id}`].filter(Boolean).join(' ');
             return (
               <li key={id} className="flex flex-wrap items-center gap-x-2">
                 <span className="min-w-0 flex-1 truncate text-ao-body text-ao-secondary">
                   {name.name}{name.tool && <span className="text-ao-muted"> · {name.tool}</span>}{!inList.has(id) && <span className="text-ao-muted">（不在名单）</span>}
                 </span>
                 <select
-                  aria-label={`${name.name} 的职位`} data-testid={`org-member-${id}`} aria-describedby={moved.has(id) ? `org-member-pay-${id}` : undefined} value={draft.members.find((m) => m.agentId === id)?.positionId ?? ''}
+                  aria-label={`${name.name} 的职位`} data-testid={`org-member-${id}`} aria-describedby={notes || undefined} value={heldId ?? ''}
                   onChange={(e) => edit(assignPosition(draft, id, e.target.value || null))}
                   className="w-32 h-7 px-2 rounded-md bg-ao-surface border border-ao-hairline focus:border-ao-strong outline-none text-ao-body text-ao-primary"
                 >
+                  {lost && <option value={heldId ?? ''}>{ORG_TEXT.positionLost}</option>}
                   <option value="">没有职位</option>
                   {draft.positions.map((p) => <option key={p.id} value={p.id}>{p.name.trim() || '未命名'}</option>)}
                 </select>
+                {lost && (
+                  <p id={`org-member-lost-${id}`} data-testid={`org-member-lost-${id}`} className="w-full mt-0.5 flex items-start gap-1.5 text-ao-caption text-ao-primary">
+                    <AlertTriangle className="mt-0.5 w-3 h-3 text-red-600 dark:text-red-400 shrink-0" aria-hidden="true" />{ORG_TEXT.positionLostNote}
+                  </p>
+                )}
                 {moved.has(id) && (
                   <p id={`org-member-pay-${id}`} data-testid={`org-member-pay-${id}`} className="w-full mt-0.5 flex items-center gap-1.5 text-ao-caption text-ao-primary">
                     <Info className="w-3 h-3 text-ao-muted shrink-0" aria-hidden="true" />保存后{moved.get(id)}
@@ -364,7 +386,7 @@ const OrgPage: React.FC<{ org: OrgSnapshot }> = ({ org }) => {
                 {d.severity === 'error'
                   ? <AlertTriangle className="mt-0.5 w-3.5 h-3.5 text-red-600 dark:text-red-400 shrink-0" aria-label="严重" />
                   : <Info className="mt-0.5 w-3.5 h-3.5 text-ao-muted shrink-0" aria-label="提醒" />}
-                {d.message}
+                {findingText(d, nameOf)}
               </li>
             ))}
           </ul>
@@ -402,7 +424,7 @@ const OrgPage: React.FC<{ org: OrgSnapshot }> = ({ org }) => {
       )}
 
       <EnforceDialog
-        open={turning !== null} turnOn={turning !== 'off'} diagnostics={findings ?? org.diagnostics} busy={busy} problem={turnProblem}
+        open={turning !== null} turnOn={turning !== 'off'} diagnostics={findings ?? org.diagnostics} nameOf={nameOf} busy={busy} problem={turnProblem}
         onClose={() => setTurning(null)} onConfirm={(codes) => void onTurn(codes)}
       />
     </div>

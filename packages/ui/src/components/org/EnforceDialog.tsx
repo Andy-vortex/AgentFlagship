@@ -3,13 +3,14 @@ import { AlertTriangle, CheckCircle2, Info } from 'lucide-react';
 import type { OrgDiagnostic, OrgDiagnosticCode } from '@agent-office/shared';
 import { Dialog } from '../Dialog';
 import { canEnforce, findingsToAcknowledge } from './orgDraft.ts';
-import { ORG_TEXT } from './orgText.ts';
+import { ORG_TEXT, findingText } from './orgText.ts';
 
 interface EnforceDialogProps {
   open: boolean;
   /** true: turning the limits on; false: turning them off. */
   turnOn: boolean;
   diagnostics: readonly OrgDiagnostic[];
+  nameOf: (agentId: string) => string;
   busy: boolean;
   /** Why the last try did not go through. */
   problem: string | null;
@@ -18,7 +19,7 @@ interface EnforceDialogProps {
 }
 
 /** The confirmation before limits take effect: the findings, one tick per serious one, and what stays the user's. */
-export const EnforceDialog: React.FC<EnforceDialogProps> = ({ open, turnOn, diagnostics, busy, problem, onClose, onConfirm }) => {
+export const EnforceDialog: React.FC<EnforceDialogProps> = ({ open, turnOn, diagnostics, nameOf, busy, problem, onClose, onConfirm }) => {
   const titleId = useId();
   return (
     <Dialog
@@ -31,13 +32,13 @@ export const EnforceDialog: React.FC<EnforceDialogProps> = ({ open, turnOn, diag
       className="w-full max-w-[460px] max-h-[80vh] overflow-y-auto bg-ao-surface rounded-2xl shadow-ao-modal p-5"
     >
       <h2 id={titleId} className="text-ao-heading font-semibold text-ao-primary">{turnOn ? '让职位限制生效？' : '关掉职位限制？'}</h2>
-      <EnforceBody turnOn={turnOn} diagnostics={diagnostics} busy={busy} problem={problem} onClose={onClose} onConfirm={onConfirm} />
+      <EnforceBody turnOn={turnOn} diagnostics={diagnostics} nameOf={nameOf} busy={busy} problem={problem} onClose={onClose} onConfirm={onConfirm} />
     </Dialog>
   );
 };
 
 /** Mounted with the dialog, so every opening starts with nothing ticked. */
-const EnforceBody: React.FC<Omit<EnforceDialogProps, 'open'>> = ({ turnOn, diagnostics, busy, problem, onClose, onConfirm }) => {
+const EnforceBody: React.FC<Omit<EnforceDialogProps, 'open'>> = ({ turnOn, diagnostics, nameOf, busy, problem, onClose, onConfirm }) => {
   const [ticked, setTicked] = useState<ReadonlySet<OrgDiagnosticCode>>(new Set());
   const errors = findingsToAcknowledge(diagnostics);
   const warnings = diagnostics.filter((d) => d.severity === 'warn');
@@ -72,12 +73,12 @@ const EnforceBody: React.FC<Omit<EnforceDialogProps, 'open'>> = ({ turnOn, diagn
                 onChange={() => toggle(d.code)}
                 className="mt-0.5 w-3 h-3 accent-sky-500 cursor-pointer shrink-0"
               />
-              <span>{d.message}<span className="block text-ao-caption text-ao-secondary">我知道，仍然要生效</span></span>
+              <span>{findingText(d, nameOf)}<span className="block text-ao-caption text-ao-secondary">我知道，仍然要生效</span></span>
             </label>
           ))}
           {warnings.map((d, i) => (
             <p key={`${d.code}-${i}`} className="flex items-start gap-1.5 text-ao-body text-ao-secondary">
-              <Info className="mt-0.5 w-3.5 h-3.5 text-ao-muted shrink-0" aria-hidden="true" />{d.message}
+              <Info className="mt-0.5 w-3.5 h-3.5 text-ao-muted shrink-0" aria-hidden="true" />{findingText(d, nameOf)}
             </p>
           ))}
           <p className="text-ao-caption text-ao-muted">{ORG_TEXT.onlyYou}{ORG_TEXT.yourSwitches}</p>

@@ -42,7 +42,7 @@ export const UnreadableOrg: React.FC<{ limits: 'on' | 'off'; what?: string }> = 
         <button type="button" onClick={() => void load()} className={button}>重新加载</button>
         {on && <button type="button" data-testid="org-unreadable-off" onClick={() => { setProblem(null); setAsking(true); }} className={button}>关掉限制…</button>}
       </div>
-      <EnforceDialog open={asking} turnOn={false} diagnostics={[]} busy={busy} problem={problem} onClose={() => setAsking(false)} onConfirm={() => void confirm()} />
+      <EnforceDialog open={asking} turnOn={false} diagnostics={[]} nameOf={(id) => id} busy={busy} problem={problem} onClose={() => setAsking(false)} onConfirm={() => void confirm()} />
     </div>
   );
 };

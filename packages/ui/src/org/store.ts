@@ -38,7 +38,7 @@ export interface OrgStoreState {
   check(file: string): Promise<OrgResult<OrgCheckResponse>>;
   /** Imports the checked file over the revision the check answered with; only the rows in `acceptPay` may change their salary multiplier. */
   importFile(revision: number, file: string, acceptPay: OrgPayRow[]): Promise<OrgSaveOutcome>;
-  /** Turns the limits off while the organization cannot be read, then asks for it again. Null when it worked. */
+  /** Turns the limits off while the organization cannot be read, or not saved because a position is gone, then asks for it again. Null when it worked. */
   switchOff(): Promise<KernelError | null>;
   /** A snapshot from anywhere (answer or ORG_UPDATED): kept unless it is older than the one held. */
   receive(org: OrgSnapshot): void;

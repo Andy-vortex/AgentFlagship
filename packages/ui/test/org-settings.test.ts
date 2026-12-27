@@ -6,13 +6,13 @@ import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { ORG_GRANT_INFO, ORG_LIMITS, ORG_MCP_TOOLS, ORG_NEW_POSITION_GRANTS, ORG_POSITION_ID_PATTERN, ORG_TASK_ROLES } from '@agent-office/shared/org';
 import {
-  addPosition, applyPreset, assignPosition, canAddPosition, canEnforce, draftAfterSave, draftOf, findingsToAcknowledge, holdersOf, isDirty, limitsChanged,
+  addPosition, applyPreset, assignPosition, canAddPosition, canEnforce, draftAfterSave, draftOf, findingsToAcknowledge, holdersOf, isDirty, isLost, limitsChanged,
   movePosition, newPositionId, patchDuties, patchGrants, patchPosition, placeOf, presetLosses, problemsOf, removePosition, requestOf, restrictionCount,
   scopeProblem, toggleRole,
 } from '../src/components/org/orgDraft.ts';
 import { allowState, allowWords, choices, skillOptions, skillText, toggled } from '../src/components/org/allowList.ts';
 import { PAY_TEXT } from '../src/components/org/orgPay.ts';
-import { GRANT_TEXT, MCP_TOOL_TEXT, ORG_TEXT, orgText, ROLE_TEXT, presetWarning } from '../src/components/org/orgText.ts';
+import { GRANT_TEXT, MCP_TOOL_TEXT, ORG_TEXT, findingText, orgText, ROLE_TEXT, presetWarning } from '../src/components/org/orgText.ts';
 import { createHttpOrgAdapter, createUnservedOrgAdapter, setOrgAdapter } from '../src/org/api.ts';
 import { FAKE_REFUSAL, createFakeOrg } from '../src/org/fakeServer.ts';
 import { useOrgStore } from '../src/org/store.ts';
@@ -377,4 +377,29 @@ test('wording: a position\'s payMultiplierPct is called 工资系数 wherever it
   assert.ok(files.length > 400, `${files.length} files`);
   const other = files.filter((f) => /职位系数|发薪(比例|系数)|工资比例|薪资系数/.test(readFileSync(f, 'utf8'))).map((f) => f.slice(root.length));
   assert.deepEqual(other, []);
+});
+
+test('a position that is gone: it is no "no position", the finding says who, and the limits have a way off without a save', () => {
+  const saved = draftOf(createFixtureOrgSnapshot());
+  const draft = assignPosition(saved, 'codex', saved.positions[0].id);
+  const holder = draft.members.find((m) => m.positionId)!;
+  assert.equal(isLost(draft, holder.positionId), false);
+  assert.equal(isLost(draft, null), false, 'nobody lost what he never had');
+  assert.equal(isLost({ positions: draft.positions.filter((p) => p.id !== holder.positionId) }, holder.positionId), true);
+
+  const names: Record<string, string> = { a: '小码', b: '小双' };
+  const finding = { message: '有人的职位在组织架构里找不到了。', agentIds: ['a', 'b'] };
+  assert.equal(findingText({ ...finding, code: 'POSITION_LOST' }, (id) => names[id]), '有人的职位在组织架构里找不到了。找不到职位的是：小码、小双。');
+  assert.equal(findingText({ ...finding, code: 'UNKNOWN_MEMBER' }, (id) => names[id]), finding.message);
+  assert.equal(findingText({ message: '甲', code: 'POSITION_LOST' }, (id) => id), '甲', 'an answer without the ids');
+
+  const source = (name: string) => readFileSync(new URL(`../src/components/org/${name}`, import.meta.url), 'utf8');
+  const page = source('OrgSettingsTab.tsx');
+  assert.match(page, /\{lost && <option value=\{heldId \?\? ''\}>\{ORG_TEXT\.positionLost\}<\/option>\}\s+<option value="">没有职位<\/option>/);
+  assert.match(page, /\{lost && \(\s+<p id=\{`org-member-lost-\$\{id\}`\}[^>]*>\s+<AlertTriangle [^>]*\/>\{ORG_TEXT\.positionLostNote\}/, 'an icon and words, not a colour');
+  assert.match(page, /if \(!on && org\.members\.some\(\(m\) => isLost\(org, m\.positionId\)\)\) \{\s+const problem = await turnOffUnsaved\(\);/);
+  for (const text of [page, source('EnforceDialog.tsx')]) {
+    assert.ok(text.includes('findingText(d, nameOf)'));
+    assert.equal(text.includes('{d.message}'), false, 'no finding is shown without who it is about');
+  }
 });

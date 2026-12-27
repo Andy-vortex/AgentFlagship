@@ -28,8 +28,10 @@ Importing an organization (settings, 组织架构): what the yes is bound to. In
  15. A member who gets another multiplier because the position is deleted or changed is told so, from what to what.
  16. A file that is refused lists every fault by row and name; ticks that do not work out name whom to tick, and doing so is
      enough; an import that comes to what is stored says that nothing changed, not that it was imported.
+ 17. A position that is gone from the stored data (an edit by hand) is said so beside who held it, in words and with an
+     icon, never as "no position"; the finding names him, and the limits can be switched off although nothing can be saved.
 """
-import json, os, re, shutil, socket, subprocess, sys, tempfile
+import json, os, re, shutil, socket, sqlite3, subprocess, sys, tempfile
 from pathlib import Path
 from browser_session import STOP_ON_STDIN, connect, stop_fixture
 from playwright.sync_api import expect, sync_playwright
@@ -59,7 +61,7 @@ CONTRAST = """() => {
   const over = (a, b) => [0, 1, 2].map((i) => a[i] * a[3] + b[i] * (1 - a[3]));
   const lum = (v) => { const [r, g, b] = v.map((x) => { x /= 255; return x <= 0.04045 ? x / 12.92 : ((x + 0.055) / 1.055) ** 2.4; }); return 0.2126 * r + 0.7152 * g + 0.0722 * b; };
   const found = {};
-  for (const el of document.querySelectorAll('[data-testid=org-transfer-problem] *, [data-testid=org-import-problem] *, [data-testid=org-import-pay] *, [data-testid=org-import-pay-count], [data-testid=org-import-limits-lost] *, [data-testid=org-import-findings-note], [data-testid=org-preset-confirm] *, [data-testid=org-elsewhere] *, [data-testid=org-save-bar] p, [data-testid^=org-member-pay-], [data-testid^=org-member-pay-] *, [data-testid=org-position-remove-confirm] *, [data-testid=org-position-pay-note], [data-testid=org-position-pay-changed], [data-testid=org-position-pay-changed] *')) {
+  for (const el of document.querySelectorAll('[data-testid=org-transfer-problem] *, [data-testid=org-import-problem] *, [data-testid=org-import-pay] *, [data-testid=org-import-pay-count], [data-testid=org-import-limits-lost] *, [data-testid=org-import-findings-note], [data-testid=org-preset-confirm] *, [data-testid=org-elsewhere] *, [data-testid=org-save-bar] p, [data-testid^=org-member-pay-], [data-testid^=org-member-pay-] *, [data-testid^=org-member-lost-], [data-testid^=org-member-lost-] *, [data-testid=org-position-remove-confirm] *, [data-testid=org-position-pay-note], [data-testid=org-position-pay-changed], [data-testid=org-position-pay-changed] *')) {
     const icon = el.localName === 'svg';
     if (!icon && ![...el.childNodes].some((n) => n.nodeType === 3 && n.textContent.trim())) continue;
     const layers = [];
@@ -834,6 +836,38 @@ with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_
         assert kernel('GET', '')['revision'] == revision
         both_themes('org-import-nothing', tid('org-save-bar'))
         print('PASS an import says every fault by name, and that nothing changed when nothing did', flush=True)
+
+        # 17. A position that is gone.
+        db = sqlite3.connect(next(Path(tmp).rglob('history.db')), timeout=10)
+        with db:
+            db.execute("INSERT INTO org_members (agent_id, position_id, limits_json, created_at, updated_at) VALUES ('codex', 'pos.gone', '{}', 1, 1)"
+                       " ON CONFLICT (agent_id) DO UPDATE SET position_id = 'pos.gone'")
+            db.execute('UPDATE org_settings SET enforced = 1')
+        db.close()
+        open_org()
+        held, note = tid('org-member-codex'), tid('org-member-lost-codex')
+        expect(held).to_have_value('pos.gone')
+        expect(held.locator('option:checked')).to_have_text('原来的职位（已找不到）')
+        expect(note).to_contain_text('原来的职位已经找不到了')
+        expect(note.locator('svg')).to_have_count(1)
+        expect(page.get_by_text('找不到职位的是：Codex', exact=False)).to_have_count(1)
+        both_themes('org-position-lost', note)
+        for width, height in ((1280, 900), (390, 844)):
+            page.set_viewport_size({'width': width, 'height': height})
+            note.scroll_into_view_if_needed()
+            box = note.bounding_box()
+            assert box['x'] >= 0 and box['x'] + box['width'] <= width, (width, box)
+            page.screenshot(path=str(out / f'org-position-lost-{width}.png'))
+        page.set_viewport_size({'width': 1440, 'height': 900})
+        before = kernel('GET', '')
+        tid('org-enforce-toggle').click()
+        tid('org-enforce-confirm').click()
+        expect(tid('org-enforcement')).to_have_attribute('data-enforced', 'false')
+        after = kernel('GET', '')
+        assert (after['enforced'], after['members']) == (False, before['members']), after
+        held.select_option('')
+        expect(note).to_have_count(0)
+        print('PASS a position that is gone is said so, by name, and its limits can be switched off', flush=True)
 
         assert not errors, errors
     except Exception:

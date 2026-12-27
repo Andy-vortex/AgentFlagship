@@ -4,6 +4,7 @@ import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import type { OrgServerEvent, OrgSnapshot, PutOrgRequest } from '@agent-office/shared';
 import { ORG_BADGES } from '@agent-office/shared/org';
+import { describeFailure } from '../src/api/errors.ts';
 import { contrastRatio, hexToRgb } from '../src/office3d/logic/contrast.ts';
 import { ORG_SERVED, createHttpOrgAdapter, createUnservedOrgAdapter, orgFixtureMode, setOrgAdapter } from '../src/org/api.ts';
 import { ORG_BADGE_COLOR, ORG_BADGE_NAME } from '../src/org/badges.ts';
@@ -204,4 +205,22 @@ test('org: the page for damaged data says in words whether limits hold, and asks
   assert.match(page, /const confirm = async \(\) => \{\s+setBusy\(true\);\s+const error = await switchOff\(\);/);
   assert.match(page, /onConfirm=\{\(\) => void confirm\(\)\}/);
   assert.equal(page.includes('useEffect'), false, 'nothing happens by looking at it');
+});
+
+test('org: data that was not reached this once is no damaged data, and what is on screen stays', async () => {
+  const fake = createFakeOrg({ mode: 'demo' });
+  let busy = true;
+  setOrgAdapter(createHttpOrgAdapter((path, init) => busy
+    ? Promise.resolve(new Response(JSON.stringify({ error: '没有读到', code: 'ORG_NOT_READ' }), { status: 409 }))
+    : fake.fetch(path, init), true));
+  store().reset();
+  await store().load();
+  assert.deepEqual([store().status, store().org, store().unreadable], ['error', null, null], 'no page that says it is damaged');
+  assert.match(describeFailure('loadOrg', store().error!).headline, /这一刻没有读到/);
+  busy = false;
+  await store().load();
+  const held = store().org;
+  busy = true;
+  await store().load();
+  assert.deepEqual([store().status, store().org, store().unreadable], ['ready', held, null]);
 });

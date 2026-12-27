@@ -134,6 +134,10 @@ export function payChangesOf(draft: OrgDraft): OrgPayConfirmation[] {
 /** A list that narrows as it is sent: in one order, so ticking something off and on again is no change; left out when it is no limit. */
 const allowed = (list: string[] | null | undefined): string[] | undefined => (list ? [...list].sort() : undefined);
 
+/** Whether the position somebody holds is not there (only after an edit by hand). The kernel saves nothing with one. */
+export const isLost = (org: { positions: readonly { id: string }[] }, positionId: string | null): boolean =>
+  positionId !== null && !org.positions.some((p) => p.id === positionId);
+
 /** The body of PUT /api/org. `enforced` is always said by the caller: an ordinary save never changes it. */
 export function requestOf(from: OrgDraft, enforced: boolean, acknowledge?: OrgDiagnosticCode[]): PutOrgRequest {
   const draft = settled(from);

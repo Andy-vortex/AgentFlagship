@@ -1,7 +1,7 @@
 // Every sentence of the organization page, in one place, so the honesty tests can read them
 // (test/org-settings.test.ts): what is not in effect says so, no position approves for the user, and
 // nobody but the supervisor splits work.
-import type { OrgGrantKey, OrgMcpTool, OrgTaskRole } from '@agent-office/shared';
+import type { OrgDiagnostic, OrgGrantKey, OrgMcpTool, OrgTaskRole } from '@agent-office/shared';
 
 /** An import always leaves the restrictions off, so what its preview says of them is about later. */
 const IMPORT_LATER = '下面写的权限、限制和放宽，都要等以后生效了才起作用。';
@@ -29,6 +29,8 @@ export const ORG_TEXT = {
   importTurnsOff: `职位限制现在是已生效；导入后会关掉（未生效），要再打开得你自己来。${IMPORT_LATER}`,
   importDuties: '职责文字我都看过了（导入后只作记录；以后限制生效了，会写进成员收到的说明里）',
   importFindings: '假如以后让限制生效，会是下面这样；现在不会拦住任何事。',
+  positionLost: '原来的职位（已找不到）',
+  positionLostNote: '原来的职位已经找不到了。限制生效时他什么都不能做；重新选好职位（或选“没有职位”），这一页才能保存。',
   imported: '已导入。职位限制：未生效。',
   importedNothing: '没有变化：按你的勾选，导入的结果和现在的组织架构一样，所以什么都没有保存。',
 } as const;
@@ -89,6 +91,12 @@ const IN_EFFECT: OrgStateText = {
   roster: ORG_TEXT.active,
   leading: ORG_TEXT.active,
 };
+
+/** A finding as it is told on the page: the kernel knows the members by id only, so who it is about is added here. */
+export function findingText(finding: Pick<OrgDiagnostic, 'code' | 'message' | 'agentIds'>, nameOf: (agentId: string) => string): string {
+  const who = finding.code === 'POSITION_LOST' ? finding.agentIds ?? [] : [];
+  return who.length ? `${finding.message}找不到职位的是：${who.map(nameOf).join('、')}。` : finding.message;
+}
 
 export function orgText(enforced: boolean): OrgStateText {
   return enforced ? IN_EFFECT : NOT_IN_EFFECT;
