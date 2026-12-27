@@ -5,7 +5,7 @@ import type {
 } from '@agent-office/shared';
 import { ORG_ROUTES } from '@agent-office/shared/org';
 import { kernelHttpError, kernelTransportError, type KernelError } from '../api/errors.ts';
-import { kernelFetch } from '../api/session.ts';
+import { VERSION_LIMIT_MS, kernelFetch } from '../api/session.ts';
 import { createFakeOrg, type FakeOrgMode } from './fakeServer.ts';
 
 /**
@@ -48,6 +48,33 @@ export interface OrgAdapter {
 
 export type OrgFetch = (path: string, init?: RequestInit) => Promise<Response>;
 
+/** How long a request may take, down to the last word of its answer: as long as the question for the version before it (api/session.ts). */
+export const ORG_LIMIT_MS = VERSION_LIMIT_MS;
+
+/** The clock, so that a test need not wait for it. */
+export const orgClock: { after: (ms: number, run: () => void) => unknown; cancel: (timer: unknown) => void } = {
+  after: (ms, run) => setTimeout(run, ms),
+  cancel: (timer) => clearTimeout(timer as Parameters<typeof clearTimeout>[0]),
+};
+
+/** `work`, or a TimeoutError when it takes too long. Its signal stops what was not sent yet; what was may be done all the same. */
+async function inTime<T>(work: (signal: AbortSignal) => Promise<T>): Promise<T> {
+  const over = new AbortController();
+  let timer: unknown;
+  const late = new Promise<never>((_, reject) => {
+    timer = orgClock.after(ORG_LIMIT_MS, () => {
+      const why = new DOMException('no answer in time', 'TimeoutError');
+      over.abort(why);
+      reject(why);
+    });
+  });
+  try {
+    return await Promise.race([work(over.signal), late]);
+  } finally {
+    orgClock.cancel(timer);
+  }
+}
+
 const failed = (error: KernelError, more: { path?: string; problems?: OrgProblem[]; limits?: 'on' | 'off'; diagnostics?: OrgDiagnostic[]; payDifferences?: OrgPayDifference[] } = {}): OrgApiError =>
   ({ kind: 'failed', code: error.code ?? null, error, ...more });
 
@@ -72,11 +99,19 @@ async function readError(res: Response): Promise<OrgApiError> {
 }
 
 export function createHttpOrgAdapter(fetchImpl: OrgFetch = kernelFetch, enforceable: boolean = ORG_ENFORCEABLE): OrgAdapter {
+  /** Always comes to an end: without an answer in time, or without one at all, it is a failure of that kind. */
   async function call<T>(route: { method: string; path: string }, body?: unknown): Promise<OrgResult<T>> {
+    try {
+      return await inTime((signal) => ask<T>(route, body, signal));
+    } catch (err) {
+      return { ok: false, error: failed(kernelTransportError(err)) };
+    }
+  }
+  async function ask<T>(route: { method: string; path: string }, body: unknown, signal: AbortSignal): Promise<OrgResult<T>> {
     let res: Response;
     try {
       res = await fetchImpl(route.path, {
-        method: route.method,
+        method: route.method, signal,
         ...(body === undefined ? {} : { body: JSON.stringify(body), headers: { 'Content-Type': 'application/json' } }),
       });
     } catch (err) {

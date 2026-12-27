@@ -9,6 +9,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import React from 'react';
 import type { OrgCheckResponse, OrgDiagnostic, OrgImportChange, OrgSnapshot } from '@agent-office/shared';
 import { PageEvent, User, openMiniPage, settle, type PageElement } from './fixtures/miniPage.ts';
+import { VERSION_LIMIT_MS } from '../src/api/session.ts';
 import { contentsOf, isImported } from '../src/org/contents.ts';
 import { draftOf, patchPosition, requestOf } from '../src/components/org/orgDraft.ts';
 
@@ -26,7 +27,7 @@ Object.assign(globalThis, { ResizeObserver: Observer, MutationObserver: Observer
 const { createRoot } = await import('react-dom/client');
 await vite.ssrLoadModule('/src/components/heldKeys.ts');
 const { useOrgStore } = await vite.ssrLoadModule('/src/org/store.ts');
-const { createHttpOrgAdapter, setOrgAdapter } = await vite.ssrLoadModule('/src/org/api.ts');
+const { ORG_LIMIT_MS, createHttpOrgAdapter, orgClock, setOrgAdapter } = await vite.ssrLoadModule('/src/org/api.ts');
 const { createFakeOrg } = await vite.ssrLoadModule('/src/org/fakeServer.ts');
 const { OrgSettingsTab } = await vite.ssrLoadModule('/src/components/org/OrgSettingsTab.tsx');
 
@@ -333,6 +334,124 @@ test('the way off for damaged data: no answer, and what is read decides', async 
     await press('org-unreadable-off');
     await press('org-enforce-confirm');
     assert.match(words('org-switch-problem'), stored ? /没有当场确认；刚刚重新读过，职位限制现在是关着的/ : /^没有关掉：.*仍然开着/);
+  }
+});
+
+/** A clock that stands still until it is moved. */
+function stopClock() {
+  const [held, timers] = [{ ...orgClock }, new Map<number, { ms: number; run: () => void }>()];
+  let [time, ids] = [0, 0];
+  Object.assign(orgClock, {
+    after: (ms: number, run: () => void) => { timers.set(++ids, { ms: time + ms, run }); return ids; },
+    cancel: (id: number) => { timers.delete(id); },
+  });
+  return {
+    timers,
+    pass: async (ms: number) => {
+      time += ms;
+      for (const [id, timer] of [...timers]) if (timer.ms <= time && timers.delete(id)) timer.run();
+      await calm();
+    },
+    restore: () => Object.assign(orgClock, held),
+  };
+}
+const never: Answer = () => new Promise(() => {});
+/** The answer begins and never ends. */
+const half: Answer = () => Promise.resolve({ ok: true, status: 200, json: never } as unknown as Response);
+
+test('a service that never answers: the wait ends with the limit there already is, and then it is read', async () => {
+  assert.equal(ORG_LIMIT_MS, VERSION_LIMIT_MS);
+  for (const silent of [never, half]) {
+    for (const [stored, back, says] of [
+      [true, null, /^已保存。刚才没有收到答复/], [false, null, /^没有保存：.*原因：本地服务太久没有响应。/], [true, never, /^不知道有没有存上：.*原因：本地服务太久没有响应。/],
+    ] as const) {
+      const clock = stopClock();
+      try {
+        await open();
+        await edit();
+        [arrives, answer, read] = [stored, silent, back];
+        await press('org-save');
+        await clock.pass(ORG_LIMIT_MS - 1);
+        assert.equal(words('org-save'), '正在保存…');
+        await press('org-save');
+        assert.equal(sent.length, 1, 'pressed again while it waits: nothing');
+        await clock.pass(1);
+        if (back) {
+          assert.equal(words('org-save'), '正在重新读取…');
+          await clock.pass(ORG_LIMIT_MS);
+        }
+        assert.match(words('org-save-bar'), says);
+        assert.doesNotMatch(words('org-save-bar'), /正在/);
+        assert.equal(sent.length, 1);
+        assert.equal(clock.timers.size, 0, 'and no clock runs on');
+      } finally {
+        clock.restore();
+      }
+    }
+  }
+});
+
+test('the page is left while the service is silent, the limit passes, the page is opened again: it says what became of it', async () => {
+  const clock = stopClock();
+  try {
+    await open();
+    await edit();
+    [arrives, answer] = [false, never];
+    await press('org-save');
+    app.render(null);
+    await calm();
+    await clock.pass(ORG_LIMIT_MS - 1);
+    app.render(React.createElement(OrgSettingsTab));
+    await calm();
+    assert.equal(words('org-save'), '正在保存…', 'opened again before that: still on its way');
+    await press('org-save');
+    app.render(null);
+    await calm();
+    await clock.pass(1);
+    app.render(React.createElement(OrgSettingsTab));
+    await calm();
+    assert.match(words('org-doubt'), /^没有保存：/);
+    assert.equal(sent.length, 1);
+  } finally {
+    clock.restore();
+  }
+});
+
+test('an import and the limits: silence ends there as well', async () => {
+  const clock = stopClock();
+  try {
+    await open();
+    await choose();
+    [arrives, answer] = [false, never];
+    await press('org-import-confirm');
+    assert.equal(words('org-import-confirm'), '正在导入…');
+    await clock.pass(ORG_LIMIT_MS);
+    assert.match(words('org-import-problem'), /^没有导入：.*原因：本地服务太久没有响应。/);
+    await open({ on: true });
+    [arrives, answer] = [false, never];
+    await press('org-enforce-toggle');
+    await press('org-enforce-confirm');
+    await clock.pass(ORG_LIMIT_MS);
+    assert.match(words('org-enforce-problem'), /^没有关掉：.*仍然开着。原因：本地服务太久没有响应。/);
+    assert.equal(at('org-enforce-confirm').hasAttribute('disabled'), false);
+  } finally {
+    clock.restore();
+  }
+});
+
+test('what is over before it was sent is not sent any more', async () => {
+  const clock = stopClock();
+  try {
+    let signal: AbortSignal | null | undefined;
+    const asked = createHttpOrgAdapter((_path: string, init?: RequestInit) => { signal = init?.signal; return never(); }, true).switchOff();
+    await clock.pass(ORG_LIMIT_MS - 1);
+    assert.equal(signal?.aborted, false);
+    await clock.pass(1);
+    assert.equal(signal?.aborted, true);
+    const result = await asked;
+    assert.equal(!result.ok && result.error.kind === 'failed' && result.error.error.kind, 'timeout');
+  } finally {
+    clock.restore();
   }
 });
 
