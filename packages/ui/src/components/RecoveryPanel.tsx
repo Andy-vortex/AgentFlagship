@@ -140,7 +140,7 @@ export function RecoveryConfirmation({ preview, action, agentId, onCancel, disab
                   {goesOn(t.id) ? '续做' : statusLabels[t.status]} · {t.id} {t.title} · {t.agentId ? who(t.agentId) : '成员待定'} · 剩余 {t.remaining} 次
                   {reused && t.sha && <code className="block select-text">{t.sha}</code>}
                   {t.agreed && <p data-testid="lineup-changed" className="font-medium text-ao-primary">和你上次同意的不一样：原来{t.agreed.length ? `是 ${t.agreed.map(entryText).join('；')}` : '没有记下用谁、用什么模型'}。现在换成：</p>}
-                  {t.routes && reused && <p>验收要求返工时才会用到：</p>}
+                  {t.routes && reused && <p>{preview.continues ? '这次不会启动它，以后要重做时才会用到：' : '验收要求返工时才会用到：'}</p>}
                   {t.routes && <Lineup entries={t.routes} className="pl-4" />}
                 </li>
               );

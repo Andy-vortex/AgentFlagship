@@ -41,7 +41,8 @@ test('the confirmation of a merge or of writing back says it, and the others do 
 
 test('going on with it is a choice of its own, says what it costs, and is no default', async () => {
   const { RecoveryConfirmation, RecoveryCard } = await load('/src/components/RecoveryPanel.tsx');
-  const task = (id: string) => ({ id, title: '写入 ' + id, status: 'reuse', reason: '', agentId: 'claude', attempts: 1, remaining: 5, sha: 'b'.repeat(40), files: [] });
+  const task = (id: string) => ({ id, title: '写入 ' + id, status: 'reuse', reason: '', agentId: 'claude', attempts: 1, remaining: 5, sha: 'b'.repeat(40), files: [],
+    routes: [{ agentId: 'claude', agentName: 'Claude Code', targetKind: 'cli', ownDefault: true }] });
   const preview = (more: object) => ({ sessionId: 's', workspace: '/w', runId: 'r', goal: 'g', phase: 'REVIEWED', revision: 1, expectedSha: 'a', reason: WHY, unfinished: WHY,
     actions: ['publish', 'resume', 'end'], tasks: [task('a'), task('b')], shown: 'outer', continues: { tasks: ['a'], shown: 'inner' }, ...more });
   const card = renderToStaticMarkup(createElement(RecoveryCard, { preview: preview({}) }));
@@ -59,6 +60,8 @@ test('going on with it is a choice of its own, says what it costs, and is no def
     const rows = [...html.matchAll(/<li>(.*?)<\/li>/g)].map(m => m[1]!.replace(/<[^>]*>/g, ''));
     assert.deepEqual(rows.map(row => row.split(' · ').slice(0, 2)), [['续做', 'a 写入 a'], ['可复用', 'b 写入 b']]);
     assert.doesNotMatch(words, /仅重新验收|继续剩余任务/);
+    // The review sends nothing back by itself after this click, so it starts nobody for the task that is kept.
+    assert.ok(rows[1]!.includes('这次不会启动它，以后要重做时才会用到：') && !words.includes('验收要求返工时'), rows[1]);
     // Nothing takes the focus or the Enter key by itself.
     assert.doesNotMatch(html, /autofocus|type="submit"|<form/i);
     assert.equal([...html.matchAll(/<button /g)].length, [...html.matchAll(/<button type="button"/g)].length);
