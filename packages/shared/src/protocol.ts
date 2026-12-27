@@ -137,7 +137,7 @@ export interface PlanPayload {
   targetName?: string;
   targetPath?: string;
   /**
-   * 不是方案，而是一句到点了但没有自动开始的话：带队的工具没法由内核强制只读，用户又不在场，所以没有调用它。
+   * 不是方案，而是一句到点了但没有自动开始的话：带队的工具没法由内核强制只读，所以在用户亲自点之前没有调用它。
    * proposedTasks 是空的，originalGoal 是那句话。批准（plan/approve，要带 messageId 和 revisionCount）就是用户亲自点了开始；不能修订，可以取消
    */
   heldTurn?: { reason: 'supervisor_not_read_only'; supervisorId: string; supervisorName: string };

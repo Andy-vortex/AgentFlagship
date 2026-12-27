@@ -67,7 +67,7 @@ export const HeldTurnCard: React.FC<{ message: ChatMessage; plan: PlanPayload }>
                   <Play className="w-3 h-3" aria-hidden="true" /><span>现在开始</span>
                 </button>
                 <button type="button" data-testid="held-turn-drop" disabled={busy}
-                  onClick={() => void press(() => cancelPlan(plan.planId, message.id, '这句定时的话没有开始，你收起了它。'))}
+                  onClick={() => void press(() => cancelPlan(plan.planId, message.id))}
                   className="h-8 px-3 rounded-lg ao-btn-quiet text-ao-body text-ao-primary flex items-center gap-1 disabled:opacity-50 cursor-pointer">
                   <X className="w-3 h-3" aria-hidden="true" /><span>不用了</span>
                 </button>

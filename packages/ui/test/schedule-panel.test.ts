@@ -438,6 +438,18 @@ test('held: it can be put away; what became of it is told by a sign and words, w
   assert.notEqual(signs[0], signs[1]);
 });
 
+test('held: a refused click is told in the words of the card', async () => {
+  await start();
+  await showHeld();
+  kernel.refuse = [409, { error: '这句话已经收起，不会开始。要做的话请重新发一次。', code: 'CONFLICT' }];
+  for (const [button, words] of [['held-turn-start', '开始这句话失败'], ['held-turn-drop', '收起这句话失败']] as const) {
+    await press(button);
+    const said = useOfficeStore.getState().errorBanner ?? '';
+    assert.ok(said.startsWith(words) && !said.includes('方案'), said);
+  }
+  assert.deepEqual(sent()[1][2], { planId: 'p', messageId: 'm_card' }, 'the kernel has its own words for it');
+});
+
 test('held: while it waits no run is promised', async () => {
   await start([one()]);
   await press('schedule-entry');

@@ -14,7 +14,7 @@ The scheduled tasks of a conversation (block O4f), against the kernel's own chec
   8. A supervisor that cannot be held to reading: the sentence waits on a card that says so, nothing is called, the focus is
      not on its button, and one click says yes to that very card.
 """
-import json, os, shutil, socket, subprocess, sys, tempfile
+import json, os, re, shutil, socket, subprocess, sys, tempfile
 from pathlib import Path
 from browser_session import STOP_ON_STDIN, connect, slowed, still, stop_fixture
 from playwright.sync_api import expect, sync_playwright
@@ -297,6 +297,20 @@ with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_
             page.emulate_media(color_scheme=scheme)
             still(page, '[data-testid=held-turn]')
             page.screenshot(path=str(out / f'8-held-{scheme}.png'))
+        # The overview and another conversation of the same leader do not say plan either.
+        page.get_by_test_id('project-overview').click()
+        overview = page.get_by_test_id('project-dialog')
+        expect(overview.get_by_test_id('open-approval').filter(has_text='等你点开始 → 早会')).to_have_count(1)
+        still(page, '[data-testid=project-dialog]')
+        page.screenshot(path=str(out / '8-overview-dark.png'))
+        page.keyboard.press('Escape')
+        kernel('POST', '/api/sessions', {'title': '别处', 'workspacePath': detail()['session']['workspacePath'], 'supervisorAgentId': 'codex'}, 201)
+        page.get_by_role('button', name=re.compile('^别处 ')).click()
+        expect(page.get_by_text('别的对话里有句到点的话等你开始').first).to_be_visible()
+        expect(page.get_by_text('等你点头')).to_have_count(0)
+        expect(page.get_by_test_id('chat-status-line')).to_have_count(0)
+        page.get_by_role('button', name=re.compile('^早会 ')).click()
+        expect(card).to_have_count(1)
         page.emulate_media(color_scheme='light')
         busy = kernel('POST', f"/api/schedules/{light['id']}/run", {})['run']
         assert (busy['status'], busy['reasonCode']) == ('skipped_busy', 'busy_pending_plan'), busy

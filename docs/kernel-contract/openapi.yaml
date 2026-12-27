@@ -5944,6 +5944,7 @@ components:
             - "IDLE"
             - "PLANNING"
             - "AWAITING_PLAN_APPROVAL"
+            - "AWAITING_TURN_START"
             - "RUNNING"
             - "REWORKING"
             - "OFFLINE"
@@ -9180,6 +9181,10 @@ components:
                 type: "string"
               messageId:
                 type: "string"
+              held:
+                type: "boolean"
+                const: true
+                description: "No plan, but a due sentence that waits to be started (planPayload.heldTurn)"
             required:
               - "sessionId"
               - "planId"
@@ -10412,6 +10417,7 @@ components:
             - "IDLE"
             - "PLANNING"
             - "AWAITING_PLAN_APPROVAL"
+            - "AWAITING_TURN_START"
             - "EXECUTING"
             - "COMPLETED"
         progress:

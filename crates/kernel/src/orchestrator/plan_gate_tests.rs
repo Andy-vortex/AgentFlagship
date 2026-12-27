@@ -958,12 +958,19 @@ async fn until_told(o: &mut Office, status: &str) {
 /// A card of an earlier plan still waits for the user.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_planning_that_is_cancelled_puts_its_session_back() {
-    for (asked_for, left) in ["a plan", "a plan beside a card", "another version"].into_iter().flat_map(|a| [(a, false), (a, true)]) {
-        let rests = if asked_for == "a plan beside a card" { "AWAITING_PLAN_APPROVAL" } else { "IDLE" };
+    for (asked_for, left) in
+        ["a plan", "a plan beside a card", "a plan beside a sentence", "another version"].into_iter().flat_map(|a| [(a, false), (a, true)])
+    {
+        let rests = match asked_for {
+            "a plan beside a card" => "AWAITING_PLAN_APPROVAL",
+            "a plan beside a sentence" => "AWAITING_TURN_START",
+            _ => "IDLE",
+        };
+        let held = if asked_for == "a plan beside a sentence" { json!({ "heldTurn": { "supervisorId": "codex" } }) } else { json!({}) };
         let mut reply = plan("codex");
         reply.gate = Some(std::sync::Arc::new(tokio::sync::Semaphore::new(0)));
         let mut o = Office::new("api_boss", vec![reply]).await;
-        let old = if asked_for == "a plan" { None } else { Some(o.card(json!({})).await) };
+        let old = if asked_for == "a plan" { None } else { Some(o.card(held).await) };
         let again = old.as_ref().filter(|_| asked_for == "another version");
         {
             let request = |card: &Value| super::plan_revise::CardRequest {

@@ -8,7 +8,8 @@ export interface ProjectCard {
   activeRuns: number;
   tasks: number;
   returned: number;
-  approvals: { sessionId: string; planId: string; messageId: string }[];
+  /** What waits for the user; `held`: no plan, but a due sentence to be started (planPayload.heldTurn). */
+  approvals: { sessionId: string; planId: string; messageId: string; held?: true }[];
   merges: { sessionId: string; runId: string; candidate?: string }[];
   pluginUsage?: { calls:number; denied:number; failures:number; elapsedMs:number; outputBytes:number };
   usage: Omit<CallSummary, 'rows'> & { calls: number; runsWithoutUsage: number };

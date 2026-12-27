@@ -1,7 +1,7 @@
 // The words the whole app uses for the same things (block P3c), in one place so the conversation header,
 // the workspace window, the command palette and the screen-reader labels cannot drift apart again.
 // Pure, so the unit tests check it under node.
-import type { PlanStatus } from '@agent-office/shared';
+import type { PlanStatus, ProjectCard } from '@agent-office/shared';
 import type { ViewMode, WsConnectionStatus } from '../store/useOfficeStore';
 import { stateNamed, type MemberState, type ShownStatus } from '../utils/shownStatus.ts';
 
@@ -67,6 +67,7 @@ export function flowPlanStatusLabel(status: PlanStatus): string {
     case 'PLANNING':
       return UI_TERMS.flowStatusPlanning;
     case 'AWAITING_PLAN_APPROVAL':
+    case 'AWAITING_TURN_START':
       return UI_TERMS.flowStatusWaiting;
     case 'EXECUTING':
       return UI_TERMS.flowStatusWorking;
@@ -76,6 +77,11 @@ export function flowPlanStatusLabel(status: PlanStatus): string {
     default:
       return UI_TERMS.flowStatusIdle;
   }
+}
+
+/** What waits for the user in the overview of projects: a plan, or a due sentence, which is none. */
+export function approvalLabel(item: ProjectCard['approvals'][number], title: string): string {
+  return item.held ? `等你点开始 → ${title}` : `待确认 → ${title} · ${item.planId.slice(-8)}`;
 }
 
 /** Two-character Chinese status label for a task node in the 2D flowchart. */

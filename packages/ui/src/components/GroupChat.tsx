@@ -7,7 +7,7 @@ import { isVisible } from '../utils/timeline';
 import { historyWindow, HISTORY_PAGE_SIZE } from '../utils/historyWindow';
 import { groupThreadsIntoRuns, type ThreadRunBatch } from '../utils/threadBatches';
 import { MOTION_BASE } from '../utils/motion';
-import { sendHint } from '../utils/teamVoice';
+import { pendingCards, sendHint } from '../utils/teamVoice';
 import { ChatTimeline, type TimelineItem } from './ChatTimeline';
 import { Composer } from './Composer';
 import { ConversationHeader } from './ConversationHeader';
@@ -282,7 +282,7 @@ export const GroupChat: React.FC = () => {
           )}
           {page.pending > 0 && (
             <button type="button" data-testid="history-pending" className="h-6 px-2 rounded-md bg-amber-500/10 text-amber-700 dark:text-amber-300 cursor-pointer" onClick={() => scrollTo('[data-pending-plan]')}>
-              {page.pending} {page.visible.some((m) => m.planPayload?.status === 'PENDING' && m.planPayload.heldTurn) ? '张卡' : '份方案'}在等你点头
+              {pendingCards(page.pending, page.visible)}
             </button>
           )}
         </nav>

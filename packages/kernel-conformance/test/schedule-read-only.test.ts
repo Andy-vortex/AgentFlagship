@@ -141,7 +141,7 @@ describe('a scheduled task that falls due while the user is away', { skip }, () 
         ['PLAN_APPROVAL_CARD', 'PENDING', said.id, content, []]);
       assert.deepEqual(card.planPayload.heldTurn, { reason: 'supervisor_not_read_only', supervisorId: 'codex', supervisorName: card.senderName });
       assert.ok(card.content.includes(content) && card.content.includes('只读'), card.content);
-      assert.equal(session.planStatus, 'AWAITING_PLAN_APPROVAL');
+      assert.equal(session.planStatus, 'AWAITING_TURN_START', 'no plan waits');
       // It keeps the next run away, as a plan that waits does.
       const busy = (await kernel.api<any>('POST /api/schedules/{id}/run', { params: { id: schedules[i].id } })).body.run;
       assert.deepEqual([busy.status, busy.reasonCode], ['skipped_busy', 'busy_pending_plan']);
@@ -168,8 +168,13 @@ describe('a scheduled task that falls due while the user is away', { skip }, () 
     assert.deepEqual(asCodex(called(kernel)).map(a => a.slice(0, 5)), [exact], 'once');
     assert.equal(workers(kernel), 0);
 
-    // The other card is put away; nothing is called for it.
+    // What the user types beside the other card is answered, and leaves the sentence waiting: still no plan.
     const other = await settled(kernel, sessions[1]);
+    assert.equal((await kernel.api('POST /api/sessions/{id}/messages', { params: { id: sessions[1] }, body: { content: LIGHT } })).status, 201);
+    await until(async () => (await detail(kernel, sessions[1])).messages.find((m: any) => m.content === ANSWER && !m.streaming), 'the answer beside the card');
+    await until(async () => (await detail(kernel, sessions[1])).session.planStatus === 'AWAITING_TURN_START' || undefined, 'the state after the answer');
+
+    // It is put away; nothing is called for it.
     const gone = await kernel.api<any>('POST /api/sessions/{id}/plan/cancel', { params: { id: sessions[1] }, body: { planId: other.planPayload.planId, messageId: other.id } });
     assert.equal(gone.status, 200, JSON.stringify(gone.body));
     assert.equal((await detail(kernel, sessions[1])).session.planStatus, 'IDLE');

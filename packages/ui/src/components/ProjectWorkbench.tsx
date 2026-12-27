@@ -5,6 +5,7 @@ import { useOfficeStore } from '../store/useOfficeStore';
 import { useWorkbench, updateBoard } from '../store/workbench';
 import { useLocalFolders } from '../localFolder';
 import { folderName, projectAt, projectLabel } from '../localFolder/model.ts';
+import { approvalLabel } from './uiNames.ts';
 import { usePressGate } from './world/usePressGate.ts';
 
 function Usage({ usage: u }: { usage: ProjectCard['usage'] }) {
@@ -106,7 +107,7 @@ export function ProjectWorkbench() {
           {p.pluginUsage && p.pluginUsage.calls + p.pluginUsage.denied > 0 &&
             <p className="text-ao-muted text-ao-body">插件 · 调用 {p.pluginUsage.calls} · 失败 {p.pluginUsage.failures} · 拒绝 {p.pluginUsage.denied} · {p.pluginUsage.elapsedMs} ms · 返回 {p.pluginUsage.outputBytes} B</p>}
           {p.approvals.map(item => <button key={item.messageId} type="button" data-testid="open-approval" onClick={() => go(item.sessionId,undefined,item.messageId)}
-            className="block text-left truncate w-full p-2 rounded-md bg-amber-500/10 text-amber-700 dark:text-amber-300">待确认 → {title(item.sessionId)} · {item.planId.slice(-8)}</button>)}
+            className="block text-left truncate w-full p-2 rounded-md bg-amber-500/10 text-amber-700 dark:text-amber-300">{approvalLabel(item, title(item.sessionId))}</button>)}
           {p.merges.map(item => <button key={item.runId} type="button" data-testid="open-merge" onClick={() => go(item.sessionId,item.runId)}
             className="block text-left truncate w-full p-2 rounded-md bg-sky-500/10 text-sky-700 dark:text-sky-300">待合入 → {title(item.sessionId)} · {item.candidate?.slice(0,8)}</button>)}
         </article>; })}

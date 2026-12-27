@@ -663,6 +663,7 @@
             "IDLE",
             "PLANNING",
             "AWAITING_PLAN_APPROVAL",
+            "AWAITING_TURN_START",
             "RUNNING",
             "REWORKING",
             "OFFLINE"
@@ -3440,6 +3441,7 @@
             "IDLE",
             "PLANNING",
             "AWAITING_PLAN_APPROVAL",
+            "AWAITING_TURN_START",
             "EXECUTING",
             "COMPLETED"
           ]

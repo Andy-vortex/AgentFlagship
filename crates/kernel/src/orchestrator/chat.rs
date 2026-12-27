@@ -107,7 +107,7 @@ async fn confirm_plan(state: &Shared, session: &Value, shown: Option<&str>) -> S
     let cards: Vec<&Value> = messages.iter().filter(|m| store::is_pending_card(m)).collect();
     let pending: Vec<&&Value> =
         cards.iter().filter(|c| c["planPayload"]["proposedTasks"].as_array().is_some_and(|t| !t.is_empty())).collect();
-    if pending.is_empty() && !cards.is_empty() && cards.iter().all(|c| super::unattended::is_held(c)) {
+    if pending.is_empty() && !cards.is_empty() && cards.iter().all(|c| store::is_held_turn(c)) {
         return Err("这里没有方案，只有一句到点没有自动开始的话，请在那张卡片上点“现在开始”。".into());
     }
     if pending.is_empty() && !cards.is_empty() {

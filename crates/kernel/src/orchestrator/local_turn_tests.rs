@@ -394,9 +394,13 @@ async fn a_mention_refused_in_a_git_project_leaves_nobody_working() {
     let f = Fixture::new("lf2-mention-git").await;
     let repo = crate::util::test_dir("lf2-mention-repo");
     git(&repo, &["init", "-q", "-b", "main"]).await;
-    for (before, after) in
-        [("COMPLETED", "COMPLETED"), ("AWAITING_PLAN_APPROVAL", "AWAITING_PLAN_APPROVAL"), ("PLANNING", "IDLE"), ("EXECUTING", "IDLE")]
-    {
+    for (before, after) in [
+        ("COMPLETED", "COMPLETED"),
+        ("AWAITING_PLAN_APPROVAL", "AWAITING_PLAN_APPROVAL"),
+        ("AWAITING_TURN_START", "AWAITING_TURN_START"),
+        ("PLANNING", "IDLE"),
+        ("EXECUTING", "IDLE"),
+    ] {
         let (sid, path) = (f.session.clone(), repo.to_string_lossy().into_owned());
         let sql = "UPDATE sessions SET workspace_path = ?2, plan_status = ?3 WHERE id = ?1";
         f.state.db.call(move |conn| Ok(conn.execute(sql, [&sid, &path, before])?)).await.unwrap();

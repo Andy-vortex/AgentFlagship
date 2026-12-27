@@ -238,6 +238,7 @@ test('flowchart nodes (U-P5c #3): member display name from shared source, model 
     ['IDLE', UI_TERMS.flowStatusIdle],
     ['PLANNING', UI_TERMS.flowStatusPlanning],
     ['AWAITING_PLAN_APPROVAL', UI_TERMS.flowStatusWaiting],
+    ['AWAITING_TURN_START', UI_TERMS.flowStatusWaiting],
     ['EXECUTING', UI_TERMS.flowStatusWorking],
     ['COMPLETED', UI_TERMS.flowStatusDone],
   ] as const) {

@@ -156,20 +156,19 @@ pub async fn reply(state: &Shared, ask: Ask<'_>) -> StepResult<Outcome> {
         emit(state, "MESSAGE_UPDATED", "message", streaming(&m, false));
     }
     let sid = ask.session_id.to_string();
-    let (active, pending) = state
+    let (active, waits) = state
         .db
         .call(move |conn| {
             let active =
                 repo::list_threads(conn, &sid)?.iter().any(|t| ACTIVE_THREAD_STATUSES.contains(&t["status"].as_str().unwrap_or_default()));
-            let pending = repo::list_messages(conn, &sid)?.iter().any(store::is_pending_card);
-            Ok((active, pending))
+            Ok((active, store::session_waits_for(conn, &sid)?))
         })
         .await
         .map_err(msg)?;
     if active {
         super::finish::recompute_completion(state, ask.session_id).await;
     } else {
-        let (status, progress) = if pending { ("AWAITING_PLAN_APPROVAL", None) } else { ("COMPLETED", Some(100.0)) };
+        let (status, progress) = waits.map_or(("COMPLETED", Some(100.0)), |waits| (waits, None));
         let sid = ask.session_id.to_string();
         if let Some(s) = state.db.call(move |conn| store::set_status(conn, &sid, status, progress)).await.map_err(msg)? {
             emit(state, "SESSION_UPDATED", "session", s);

@@ -76,8 +76,8 @@ async fn tell(state: &Shared, session_id: &str, planning: Option<&str>, placehol
                 None
             } else if has_active_threads(&tx, &sid)? {
                 store::set_status(&tx, &sid, "EXECUTING", None)?
-            } else if store::has_pending_plan(&tx, &sid)? {
-                store::set_status(&tx, &sid, "AWAITING_PLAN_APPROVAL", None)?
+            } else if let Some(waits) = store::session_waits_for(&tx, &sid)? {
+                store::set_status(&tx, &sid, waits, None)?
             } else {
                 store::set_status(&tx, &sid, "IDLE", Some(0.0))?
             };

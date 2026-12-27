@@ -37,6 +37,8 @@ export function getAgentStatusMeta(status: AgentStatus): StatusMeta {
       return { color: SIGNAL_COLORS.thinking, label: '规划中', isActive: true };
     case 'AWAITING_PLAN_APPROVAL':
       return { color: SIGNAL_COLORS.thinking, label: '待确认', isActive: true };
+    case 'AWAITING_TURN_START':
+      return { color: SIGNAL_COLORS.thinking, label: '等你开始', isActive: true };
     case 'REWORKING':
       return { color: SIGNAL_COLORS.error, label: '返工中', isActive: true };
     case 'OFFLINE':
@@ -54,6 +56,8 @@ export function getPlanStatusMeta(status: PlanStatus): StatusMeta {
       return { color: SIGNAL_COLORS.thinking, label: '方案规划中', isActive: true };
     case 'AWAITING_PLAN_APPROVAL':
       return { color: SIGNAL_COLORS.thinking, label: '方案待确认', isActive: true };
+    case 'AWAITING_TURN_START':
+      return { color: SIGNAL_COLORS.thinking, label: '有句到点的话等你开始', isActive: true };
     case 'EXECUTING':
       return { color: SIGNAL_COLORS.running, label: '并发执行中', isActive: true };
     case 'COMPLETED':

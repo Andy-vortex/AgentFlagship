@@ -68,12 +68,13 @@ pub(super) fn must_wait(agents: &[Value], supervisor: &str) -> bool {
     })
 }
 
-/// Leaves the card a due sentence waits on. It counts as a plan that waits, so the next due task is skipped.
+/// Leaves the card a due sentence waits on. It is no plan (`store::is_held_turn`); it keeps the
+/// next due task away as one does.
 pub(super) async fn hold(state: &Shared, session_id: &str, supervisor: (&str, &str), goal: &str, message_id: &str) -> StepResult<()> {
     let (id, name) = supervisor;
     let quoted = goal.lines().map(|l| format!("> {l}")).collect::<Vec<_>>().join("\n");
     let content = format!(
-        "到点了，这句话没有自动开始：\n\n{quoted}\n\n应用没法保证「{name}」只读不改，你又不在，所以没有调用它，什么都没有做。\n\n\
+        "到点了，这句话没有自动开始：\n\n{quoted}\n\n应用没法保证「{name}」只读不改，所以在你亲自点之前没有调用它，什么都没有做。\n\n\
          要开始的话，点这张卡上的“现在开始”。这张卡没处理之前，这段对话后面到点的定时任务都会跳过。"
     );
     let plan = json!({
@@ -90,15 +91,17 @@ pub(super) async fn hold(state: &Shared, session_id: &str, supervisor: (&str, &s
             let patch = MessagePatch { plan_payload: Some(plan), ..MessagePatch::default() };
             let message = store::update_message(&tx, added["id"].as_str().unwrap_or_default(), patch)?
                 .ok_or_else(|| ApiError::conflict("保存卡片失败", None))?;
-            let session = store::set_status(&tx, &sid, "AWAITING_PLAN_APPROVAL", None)?;
+            let session = match store::session_waits_for(&tx, &sid)? {
+                Some(waits) => store::set_status(&tx, &sid, waits, None)?,
+                None => None,
+            };
             tx.commit()?;
             Ok((message, session))
         })
         .await
         .map_err(msg)?;
     emit(state, "MESSAGE_ADDED", "message", message);
-    let overlay = Overlay { status: "AWAITING_PLAN_APPROVAL", progress: 25, title: Some("有句定时的话等你开始".into()) };
-    state.orchestrator.set_overlay(id, Some(overlay));
+    state.orchestrator.set_overlay(id, Some(waits_overlay()));
     if let Some(session) = session {
         emit(state, "SESSION_UPDATED", "session", session);
     }
@@ -106,9 +109,9 @@ pub(super) async fn hold(state: &Shared, session_id: &str, supervisor: (&str, &s
     Ok(())
 }
 
-/// Whether this card is a sentence that waits to be started, not a plan.
-pub(super) fn is_held(card: &Value) -> bool {
-    card["planPayload"]["heldTurn"].is_object()
+/// How the supervisor stands while such a card waits.
+pub(super) fn waits_overlay() -> Overlay {
+    Overlay { status: store::AWAITING_START, progress: 25, title: Some("有句定时的话等你开始".into()) }
 }
 
 /// The user's click on that card (`plan/approve`): the sentence starts once, as if they had typed it now. A plan that

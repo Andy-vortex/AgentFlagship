@@ -648,7 +648,12 @@ async fn a_session_works_as_long_as_one_of_its_runs() {
 async fn what_a_session_is_asked_after_the_end_of_its_run_stays() {
     use crate::orchestrator::finish::recompute;
     for (phase, rests) in ENDS {
-        for (asked, stays) in [("PLANNING", "PLANNING"), ("AWAITING_PLAN_APPROVAL", "AWAITING_PLAN_APPROVAL"), (rests, rests)] {
+        for (asked, stays) in [
+            ("PLANNING", "PLANNING"),
+            ("AWAITING_PLAN_APPROVAL", "AWAITING_PLAN_APPROVAL"),
+            ("AWAITING_TURN_START", "AWAITING_TURN_START"),
+            (rests, rests),
+        ] {
             let f = Fixture::new("late-asked-again").await;
             f.set_status("EXECUTING").await;
             f.ends_as(&f.at_work(), phase).await.unwrap();

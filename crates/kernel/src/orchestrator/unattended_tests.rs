@@ -1,6 +1,7 @@
 use super::super::approve::approve;
 use super::super::chat;
 use super::super::direct;
+use super::super::memory;
 use super::super::plan_gate_fixture_tests::Office;
 use super::super::scheduled_turn::{settle_cut_off, waits_for_user};
 use super::*;
@@ -29,6 +30,22 @@ async fn falls_due(office: &Office, content: &str) -> String {
 async fn waits(office: &Office) -> bool {
     let sid = office.session.clone();
     office.state.db.call(move |conn| waits_for_user(conn, &sid)).await.unwrap()
+}
+
+/// Until no turn is under way any more.
+async fn ends(office: &Office) {
+    let ended = async {
+        loop {
+            let open: i64 =
+                office.state.db.call(|c| Ok(c.query_row("SELECT sum(planning_open) FROM messages", [], |r| r.get(0))?)).await.unwrap();
+            if open == 0 {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+    };
+    // Hang guard only.
+    tokio::time::timeout(std::time::Duration::from_secs(60), ended).await.expect("the started turn ends");
 }
 
 fn yes(card: &Value) -> Value {
@@ -81,7 +98,7 @@ async fn a_due_sentence_waits_on_a_card_until_the_user_clicks_that_card() {
     assert_eq!(plan["heldTurn"], json!({ "reason": NOT_READ_ONLY, "supervisorId": "codex", "supervisorName": card["senderName"] }));
     let content = card["content"].as_str().unwrap();
     assert!(content.contains(LIGHT) && content.contains("没法保证") && content.contains("现在开始"), "{content}");
-    assert_eq!(office.session().await["planStatus"], "AWAITING_PLAN_APPROVAL");
+    assert_eq!(office.session().await["planStatus"], "AWAITING_TURN_START", "no plan waits");
     assert_eq!(office.messages().await.len(), 2, "no answer was begun");
     assert!(waits(&office).await);
     // It is busy for the next due task (`schedule::gate`).
@@ -107,22 +124,15 @@ async fn a_due_sentence_waits_on_a_card_until_the_user_clicks_that_card() {
     // The click. The CLI of the fixture does not exist, so the sentence goes on to a plan, which waits as well.
     approve(&office.state, &office.session, &yes(card)).await.unwrap();
     approve(&office.state, &office.session, &yes(card)).await.unwrap();
-    let ended = async {
-        loop {
-            let open: i64 =
-                office.state.db.call(|c| Ok(c.query_row("SELECT sum(planning_open) FROM messages", [], |r| r.get(0))?)).await.unwrap();
-            if open == 0 {
-                break;
-            }
-            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
-        }
-    };
-    // Hang guard only.
-    tokio::time::timeout(std::time::Duration::from_secs(60), ended).await.expect("the started turn ends");
+    ends(&office).await;
     let cards = office.cards().await;
     assert_eq!(cards.len(), 2, "started once: {cards:?}");
     assert_eq!((&cards[0]["planPayload"]["status"], &cards[1]["planPayload"]["status"]), (&json!("APPROVED"), &json!("PENDING")));
     assert!(cards[1]["planPayload"].get("heldTurn").is_none());
+    assert_eq!(office.session().await["planStatus"], "AWAITING_PLAN_APPROVAL", "now a plan does wait");
+    let cancel = format!("/api/sessions/{}/plan/cancel", office.session);
+    let late = office.ask("POST", &cancel, json!({ "planId": cards[0]["planPayload"]["planId"], "messageId": cards[0]["id"] })).await;
+    assert_eq!((late.0, &late.1["error"]), (404, &json!("这句话已经开始了，不能再收起。")));
     assert!(waits(&office).await, "the click let the sentence begin; it approved no plan");
     assert!(office.state.orchestrator.registry().all().is_empty());
     office.end().await;
@@ -168,10 +178,65 @@ async fn the_click_is_no_approval_of_a_plan_and_hides_no_turn_that_was_cut_off()
 async fn a_status_question_waits_too_and_the_users_own_does_not() {
     let office = Office::new("codex", vec![]).await;
     falls_due(&office, "刚才的任务完成了吗？").await;
-    assert!(is_held(&office.cards().await[0]));
+    assert!(store::is_held_turn(&office.cards().await[0]));
     office.end().await;
     let office = Office::new("codex", vec![]).await;
     office.say("刚才的任务完成了吗？").await.unwrap();
     assert!(office.cards().await.is_empty(), "answered as before");
+    office.end().await;
+}
+
+// No plan waits, so nothing says that one does: not the state, not the answer about the state, not what the model reads.
+#[tokio::test(flavor = "multi_thread")]
+async fn nothing_calls_the_sentence_a_plan() {
+    let office = Office::new("codex", vec![]).await;
+    falls_due(&office, LIGHT).await;
+    let supervisor = || async {
+        let agents = office.state.agents(Some("codex".into())).await.unwrap();
+        find_agent(&agents, "codex").unwrap()["status"].clone()
+    };
+    assert_eq!((&office.session().await["planStatus"], supervisor().await), (&json!("AWAITING_TURN_START"), json!("AWAITING_TURN_START")));
+    let said = |messages: &[Value]| {
+        let card = messages.iter().rfind(|m| store::is_held_turn(m)).unwrap();
+        [memory::status_report(&[], messages), memory::task_ledger(&[], messages, 5), memory::rolling_summary(None, &[card], 4000)]
+    };
+    let [report, ledger, summary] = said(&office.messages().await);
+    assert!(report.contains("1 句到点的话等你开始") && report.contains(LIGHT) && !report.contains("方案"), "{report}");
+    assert!(ledger.contains("没有方案") && ledger.contains(LIGHT) && !ledger.contains("确认方案"), "{ledger}");
+    assert!(summary.contains("还没开始，等用户点") && !summary.contains("方案"), "{summary}");
+
+    // Begun, it is told so, and it is too late to put it away.
+    let mut begun = office.messages().await;
+    begun.iter_mut().rfind(|m| store::is_held_turn(m)).unwrap()["planPayload"]["status"] = json!("APPROVED");
+    assert!(said(&begun)[2].contains("用户点了开始"));
+
+    // Beside a plan both are told, and the plan comes first; with the plan gone the sentence waits on.
+    let sid = office.session.clone();
+    let plan = json!({ "planId": "p", "status": "PENDING", "revisionCount": 0, "planMarkdown": "", "proposedTasks": [{ "title": "写", "agentName": "甲" }] });
+    let added = plan.clone();
+    let id = office.state.db.call(move |conn| {
+        let card = store::add_message(conn, &sid, ("codex", "小码"), "PLAN_APPROVAL_CARD", "")?;
+        let id = card["id"].as_str().unwrap().to_string();
+        store::update_message(conn, &id, MessagePatch { plan_payload: Some(added), ..MessagePatch::default() })?;
+        store::set_status(conn, &sid, store::session_waits_for(conn, &sid)?.unwrap(), None)?;
+        Ok(id)
+    });
+    let id = id.await.unwrap();
+    assert_eq!(office.session().await["planStatus"], "AWAITING_PLAN_APPROVAL");
+    let [report, ..] = said(&office.messages().await);
+    assert!(report.contains("1 项待确认方案，1 句到点的话等你开始"), "{report}");
+    let cancel = format!("/api/sessions/{}/plan/cancel", office.session);
+    let put_away = |plan: Value, id: Value| office.ask("POST", &cancel, json!({ "planId": plan, "messageId": id }));
+    assert_eq!(put_away(json!("p"), json!(id)).await.0, 200);
+    assert_eq!(office.messages().await.last().unwrap()["content"], "执行方案已取消。");
+    assert_eq!((&office.session().await["planStatus"], supervisor().await), (&json!("AWAITING_TURN_START"), json!("AWAITING_TURN_START")));
+
+    let held = office.cards().await[0].clone();
+    assert_eq!(put_away(held["planPayload"]["planId"].clone(), held["id"].clone()).await.0, 200);
+    let messages = office.messages().await;
+    assert_eq!(messages.last().unwrap()["content"], "这句定时的话没有开始，你收起了它。");
+    assert!(said(&messages)[2].contains("用户收起了，没有开始"));
+    assert_eq!((&office.session().await["planStatus"], supervisor().await), (&json!("IDLE"), json!("IDLE")));
+    assert!(approve(&office.state, &office.session, &yes(&held)).await.is_err(), "put away, it does not start");
     office.end().await;
 }
