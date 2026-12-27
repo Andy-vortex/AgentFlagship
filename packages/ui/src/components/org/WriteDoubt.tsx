@@ -17,9 +17,9 @@ export const ReadAgain: React.FC<{ testId: string; onStored?: () => void }> = ({
 export const WriteDoubt: React.FC<{ kept: boolean; className?: string }> = ({ kept, className }) => {
   const doubt = useOrgStore((s) => s.doubt);
   if (!doubt || doubt.now === 'stored') return null;
-  const { headline, hint } = doubtText({ ...doubt, now: doubt.now }, kept);
+  const { headline, hint, detail } = doubtText({ ...doubt, now: doubt.now }, kept);
   return (
-    <FormFailure key={doubt.now} testId="org-doubt" kind={doubt.now === 'not' ? 'failed' : 'changed'} headline={headline} hint={hint} className={className}>
+    <FormFailure key={doubt.now} testId="org-doubt" kind={doubt.now === 'not' ? 'failed' : 'changed'} headline={headline} hint={hint} detail={detail} className={className}>
       {doubt.now === 'unknown' && <ReadAgain testId="org-doubt-read" />}
     </FormFailure>
   );
