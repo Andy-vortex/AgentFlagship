@@ -398,7 +398,7 @@ impl Area {
             }
             Ok(_) if is_link(path)? => self.unlink(path)?,
             Ok(_meta) => {
-                // Windows does not remove a file that is read-only.
+                // NTFS on a current Windows removes a read-only file as it is; other file systems refuse.
                 #[cfg(windows)]
                 if _meta.permissions().readonly() {
                     let mut permissions = _meta.permissions();
