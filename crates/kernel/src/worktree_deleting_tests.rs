@@ -61,8 +61,8 @@ async fn everything_only_a_member_has_is_named_and_goes_only_with_a_yes() {
     let left = place.trees.left_by("s1").await;
     assert_eq!(place.trees.give_up("s1", &left).await, vec![]);
     assert!(!place.trees.base().join("s1").exists());
-    for i in 0..cases.len() {
-        assert!(place.branch(&format!("agentoffice/t{i}")).await, "{}: the branch stays", cases[i].0);
+    for (i, (case, _, _)) in cases.iter().enumerate() {
+        assert!(place.branch(&format!("agentoffice/t{i}")).await, "{case}: the branch stays");
     }
     assert!(!git(&place.ws, &["stash", "list"]).await.stdout.is_empty(), "so does what was stashed");
     let registered = git(&place.ws, &["worktree", "list", "--porcelain"]).await.stdout;

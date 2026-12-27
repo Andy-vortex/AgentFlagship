@@ -76,7 +76,7 @@ export const UNREAD_VERSION = 'KERNEL_VERSION_UNREAD';
 /** Kernel error code → copy. The one place to add a new code. */
 export const ERROR_COPY: Readonly<Record<string, ErrorCopy>> = {
   SESSION_NOT_FOUND: { reason: '这段对话已经不存在（可能在别处删掉了）', hint: '换一段对话继续，或刷新页面更新对话列表。' },
-  SESSION_AT_WORK: { reason: '还有成员在干活', hint: '最好等成员做完再删。不想等可以打开这段对话点「全部停止」，但成员手上还没交付的改动会一起丢掉。' },
+  SESSION_AT_WORK: { reason: '还有成员在干活，或者这一轮还没结束', hint: '最好等这一轮结束再删。不想等可以打开这段对话点「全部停止」，但成员手上还没交付的改动会一起丢掉。' },
   SESSION_HAS_WORK: { reason: '成员的工作树里有别处没有的成果', hint: '再删一次，看清楚会丢什么再决定。' },
   MESSAGE_NOT_FOUND: { reason: '找不到这条消息', hint: '回到最新消息后再试。' },
   MEMORY_NOT_FOUND: { reason: '这条记忆已经不存在', hint: REFRESH },

@@ -332,7 +332,7 @@ pub(crate) async fn delete_session(State(state): State<Shared>, Path(id): Path<S
 /// Its work tree is not taken from under a member that writes there.
 fn nobody_at_work(state: &Shared, session: &str) -> ApiResult<()> {
     if state.orchestrator.registry().at_work(session) {
-        return Err(ApiError::conflict("还有成员在干活，这段对话没有删", Some("SESSION_AT_WORK")));
+        return Err(ApiError::conflict("还有成员在干活，或者这一轮还没结束，这段对话没有删", Some("SESSION_AT_WORK")));
     }
     Ok(())
 }

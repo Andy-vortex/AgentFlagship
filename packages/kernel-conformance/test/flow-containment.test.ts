@@ -490,6 +490,8 @@ describe('process containment (cross-platform: X1, X2, S1-S3, Q1-Q3, D1, D2, E1)
       writeFileSync(path.join(k1.root, flag), 'go\n');
       await ev1.waitFor('THREAD_UPDATED', e => e.thread.id === run.thread.id && e.thread.status === 'DONE', 45_000);
       await waitForDelivery(k1, sid, 'run_' + planId, d => d.execution !== 'working', 45_000);
+      // The member is back, its run is not over yet; until then a session is not deleted (SESSION_AT_WORK).
+      await ev1.waitFor('MESSAGE_ADDED', e => e.message.sessionId === sid && e.message.type === 'EXECUTION_FEEDBACK', 45_000);
 
       // Delete the session while the quarantined worktree is still occupied.
       const del = await k1.api<any>('DELETE /api/sessions/{id}', { params: { id: sid } });

@@ -384,11 +384,11 @@ test('delete: the open conversation is back on screen when it is asked about; a 
   assert.equal(state().activeSession.id, 'c');
 
   serve((method) => (method === 'DELETE'
-    ? Response.json({ error: '还有成员在干活，这段对话没有删', code: 'SESSION_AT_WORK' }, { status: 409 }) : undefined as unknown as Response));
+    ? Response.json({ error: '还有成员在干活，或者这一轮还没结束，这段对话没有删', code: 'SESSION_AT_WORK' }, { status: 409 }) : undefined as unknown as Response));
   await state().deleteSession('b');
   mock.timers.tick(UNDO_DELETE_MS);
   await settle();
   assert.deepEqual(ids(), ['a', 'b', 'c']);
-  assert.equal(state().errorBanner, '删除对话失败：还有成员在干活');
-  assert.match(state().errorDetail.hint, /对话没有删除，已放回列表。最好等成员做完再删。.*「全部停止」，但成员手上还没交付的改动会一起丢掉/);
+  assert.equal(state().errorBanner, '删除对话失败：还有成员在干活，或者这一轮还没结束');
+  assert.match(state().errorDetail.hint, /对话没有删除，已放回列表。最好等这一轮结束再删。.*「全部停止」，但成员手上还没交付的改动会一起丢掉/);
 });
