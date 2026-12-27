@@ -269,7 +269,7 @@ with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_
         # 8. A sentence that was not begun.
         page.set_viewport_size({'width': 1440, 'height': 900})
         page.emulate_media(color_scheme='light')
-        sid = kernel('POST', '/api/sessions', {'title': '早会', 'workspacePath': detail()['workspacePath'], 'supervisorAgentId': 'codex'}, 201)['session']['session']['id']
+        sid = kernel('POST', '/api/sessions', {'title': '早会', 'workspacePath': detail()['session']['workspacePath'], 'supervisorAgentId': 'codex'}, 201)['session']['session']['id']
         light = kernel('POST', f'/api/sessions/{sid}/schedules', {'name': '早安', 'content': '你好，今天怎么样', 'spec': {'kind': 'daily', 'time': '09:00'}, 'costAck': True}, 201)['schedule']
         start()
         entry.click()
