@@ -3,7 +3,6 @@ import { AnimatePresence, motion } from 'framer-motion';
 import { RefreshCw } from 'lucide-react';
 import type { AgentInfo, AgentModelQuota, ThreadNode } from '@agent-office/shared';
 import { useOfficeStore } from '../store/useOfficeStore';
-import { isAgentBusy } from '../utils/shownStatus';
 import {
   formatResetCountdown,
   formatShortModelName,
@@ -44,7 +43,7 @@ export const TeamUsage: React.FC<{ compact?: boolean }> = ({ compact = false }) 
   const wsStatus = useOfficeStore((s) => s.wsStatus);
   // What each is at: the same answer as at the avatars of the rail.
   const { members } = useTeam();
-  const nowOf = new Map(members.map((m) => [m.agent.id, m]));
+  const nowOf = useMemo(() => new Map(members.map((m) => [m.agent.id, m])), [members]);
   const { open, setOpen, triggerRef, panelRef, style } = usePopover({ width: 360, placement: compact ? 'right' : 'below' });
 
   const items = useMemo<UsageItem[]>(() => {
@@ -56,7 +55,7 @@ export const TeamUsage: React.FC<{ compact?: boolean }> = ({ compact = false }) 
         agent,
         activeThread,
         latestThread,
-        isBusy: isAgentBusy(agent, own),
+        isBusy: nowOf.get(agent.id)?.now?.tone === 'working',
         quota: resolveAgentQuota({ agent, thread: activeThread ?? latestThread, providers, customAgents, threads, ptyBuffers }),
       };
     });
@@ -66,10 +65,10 @@ export const TeamUsage: React.FC<{ compact?: boolean }> = ({ compact = false }) 
       if (a.agent.installed !== b.agent.installed) return a.agent.installed ? -1 : 1;
       return a.agent.displayName.localeCompare(b.agent.displayName);
     });
-  }, [agents, customAgents, providers, ptyBuffers, threads]);
+  }, [agents, customAgents, nowOf, providers, ptyBuffers, threads]);
 
   const ready = items.filter((i) => i.agent.installed && i.agent.status !== 'OFFLINE');
-  const busy = ready.filter((i) => nowOf.get(i.agent.id)?.now?.tone === 'working').length;
+  const busy = ready.filter((i) => i.isBusy).length;
   const total = items.reduce((sum, i) => sum + (i.quota.usedTokens ?? 0), 0);
   const summary = teamUsageSummary(busy, ready.length, wsStatus);
 

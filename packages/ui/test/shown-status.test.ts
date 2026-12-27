@@ -11,8 +11,9 @@ import { factsBetween } from '../src/office3d/logic/bubbles.ts';
 import { STATUS_ICON, describeChanges, describeRoom, deriveMembers, lineBesideStatus, memberStatus, memberZoneOf, screenToneFor, statusSnapshot } from '../src/office3d/logic/members.ts';
 import { deskSignals } from '../src/utils/deskSignals.ts';
 import { flowEdge, flowSummary } from '../src/utils/flowEvents.ts';
+import { memberNow } from '../src/utils/memberState.ts';
 import { getThreadStatusMeta } from '../src/utils/format.ts';
-import { RESUME_AGAIN, clockSince, isAgentBusy, isAtWork, partlyAmong, runHalt, shownStatus, stateNamed, stateOf } from '../src/utils/shownStatus.ts';
+import { RESUME_AGAIN, clockSince, isAtWork, partlyAmong, runHalt, shownStatus, stateNamed, stateOf } from '../src/utils/shownStatus.ts';
 import { memberPresence, threadEvent, workLine } from '../src/utils/teamVoice.ts';
 
 const src = fileURLToPath(new URL('../src/', import.meta.url));
@@ -33,6 +34,9 @@ function said(t: ThreadNode): Record<string, string> {
   };
 }
 const WORKING = /在做|正在|正要|在忙|执行中|返工|在重做|准备|派发|接手|keyboard|repeat/;
+
+/** Whether the usage panel and the roster count a member among those at work. */
+const atWork = (who: AgentInfo, threads: ThreadNode[]) => memberNow({ agent: who, isLeader: false, threads }).tone === 'working';
 
 test('whatever a thread was at, a paused one is said to be paused, everywhere', () => {
   for (const status of ['DISPATCHING', 'RUNNING', 'REWORKING'] as const) {
@@ -98,7 +102,7 @@ test('the office and the lists of a member of whom a part stands, also when it i
   assert.deepEqual([there.activity, there.doing], ['partly', '「登录页」有一部分还停着，点「再恢复一次」让它全部继续']);
   const { sentence, tone } = memberPresence({ agent: away, isLeader: false, latestThreads: [], officeMember: there });
   assert.deepEqual([sentence, tone], ['别的对话里的事有一部分还停着，到那里点「再恢复一次」', 'partly']);
-  assert.equal(isAgentBusy(away, []), false);
+  assert.equal(atWork(away, []), false);
   assert.deepEqual([PART, UNSEEN].map((partlyPaused) => deskSignals('s', [], [thread({ partlyPaused })], [], true).byThread.get('t1')?.label), ['部分停着', '可能部分停着']);
   // It waits for the user: named before what the same member does besides, and before what others do.
   const both = [thread({ partlyPaused: PART }), thread({ id: 't2', title: '接口', updatedAt: 9 })];
@@ -109,7 +113,7 @@ test('the office and the lists of a member of whom a part stands, also when it i
 test('those of whom a part stands are counted for themselves', () => {
   const partly = thread({ partlyPaused: PART });
   const other = thread({ id: 't2', agentId: 'claude', agentName: 'claude', title: '接口' });
-  assert.deepEqual([isAtWork(partly), isAgentBusy(agent, [partly])], [false, false]);
+  assert.deepEqual([isAtWork(partly), atWork(agent, [partly])], [false, false]);
   const { who, progress, tone, thread: about } = workLine([partly])!;
   assert.deepEqual({ who, progress, tone, about: about.id }, { who: 'codex 的「登录页」有一部分还停着：点「看过程」，再点「再恢复一次」', progress: '1 件事做完 0 件', tone: 'partly', about: 't1' });
   assert.match(workLine([partly, other, thread({ id: 't3', paused: true })])!.who, /再恢复一次」，另有 1 件在做，另有 1 件已暂停$/);
@@ -138,7 +142,7 @@ test('the office: the member sits still at the desk, with a mark of its own shap
   const [there] = deriveMembers({ agents: [away], threads: [], planStatus: 'IDLE', signals: deskSignals('b', [], [], [], true), connected: true });
   assert.deepEqual([there.activity, there.doing], ['paused', '「登录页」停在半路，恢复后接着做']);
   assert.match(memberPresence({ agent: away, isLeader: false, latestThreads: [], officeMember: there }).sentence, /暂停/);
-  assert.equal(isAgentBusy(away, []), false);
+  assert.equal(atWork(away, []), false);
   // Another task of the same member goes on: that is what the member does.
   const both = [thread({ paused: true, updatedAt: 9 }), thread({ id: 't2', title: '接口' })];
   assert.equal(at(both)[0].threadId, 't2');
@@ -148,7 +152,7 @@ test('the office: the member sits still at the desk, with a mark of its own shap
 test('a paused one is not counted among those at work', () => {
   const paused = thread({ paused: true });
   const other = thread({ id: 't2', agentId: 'claude', agentName: 'claude', title: '接口' });
-  assert.deepEqual([isAtWork(paused), isAtWork(other), isAgentBusy(agent, [paused]), isAgentBusy(agent, [thread()]), isAgentBusy(agent, [])], [false, true, false, true, true]);
+  assert.deepEqual([isAtWork(paused), isAtWork(other), atWork(agent, [paused]), atWork(agent, [thread()]), atWork(agent, [])], [false, true, false, true, true]);
   assert.equal(workLine([paused, other])!.who, 'claude 在做「接口」，另有 1 件已暂停');
   assert.equal(workLine([paused, thread({ ...other, paused: true })])!.who, 'codex、claude 已暂停，2 件事停在半路');
   assert.deepEqual([workLine([paused])!.tone, workLine([paused, other])!.tone], ['paused', 'working']);
@@ -185,7 +189,6 @@ const RAW: Record<string, [number, string]> = {
   'components/AgentTaskNode.tsx': [2, 'the colour of a rework'],
   'components/InspectorPane.tsx': [3, 'whether there is something to pause, resume or end'],
   'components/GroupChat.tsx': [3, 'whether the run is over'],
-  'components/OfficeDirectoryView.tsx': [3, 'which threads are not over'],
   'components/RunningWorkLine.tsx': [3, 'whether there is something to stop'],
   'components/TeamUsage.tsx': [3, 'which thread stands for the usage of a member'],
   'components/RecoveryPanel.tsx': [1, 'the phase of a recovery'],
@@ -199,7 +202,7 @@ const PAUSE_READS: Record<string, number> = {
 /** How often each file reads the status that the kernel sent for a thread: is it queued, over, the same as before. None says or draws it. */
 const STATUS_READS: Record<string, number> = {
   'components/AgentTaskNode.tsx': 4, 'components/ChatTimeline.tsx': 1, 'components/Flow2DView.tsx': 1, 'components/GroupChat.tsx': 1,
-  'components/InspectorPane.tsx': 6, 'components/OfficeDirectoryView.tsx': 5, 'components/RecoveryPanel.tsx': 5, 'components/RunningWorkLine.tsx': 1, 'components/TeamUsage.tsx': 1,
+  'components/InspectorPane.tsx': 6, 'components/OfficeDirectoryView.tsx': 1, 'components/RecoveryPanel.tsx': 5, 'components/RunningWorkLine.tsx': 1, 'components/TeamUsage.tsx': 1,
   'components/schedule/useConversation.ts': 1,
   'office3d/logic/members.ts': 2, 'store/useOfficeStore.ts': 8, 'utils/deskSignals.ts': 1, 'utils/flowEvents.ts': 2, 'utils/memberState.ts': 1, 'utils/shownStatus.ts': 5, 'utils/teamVoice.ts': 6, 'utils/threadBatches.ts': 1,
 };

@@ -20,7 +20,8 @@ import {
   getThreadStatusMeta,
   SIGNAL_COLORS,
 } from '../utils/format';
-import { isAgentBusy, shownStatus } from '../utils/shownStatus';
+import { isLiveThread } from '../utils/memberState';
+import { shownStatus } from '../utils/shownStatus';
 import { useOfficeData } from '../office3d/hooks/useOfficeData';
 import { memberStatus, type StatusKey } from '../office3d/logic/members.ts';
 import { StatusIcon } from '../office3d/ui/Lists';
@@ -72,14 +73,6 @@ const ROSTER_EMPTY_TEXT: Record<RosterFilter, string> = {
 };
 type LedgerScope = 'latest' | 'all';
 type LedgerStatus = 'all' | 'active' | 'done' | 'failed';
-
-const ACTIVE_THREAD_STATUSES = new Set([
-  'PENDING',
-  'DISPATCHING',
-  'RUNNING',
-  'REVIEWING',
-  'REWORKING',
-]);
 
 /**
  * 办公室「完整列表」独立功能视图：
@@ -139,9 +132,10 @@ export const OfficeDirectoryView: React.FC = () => {
       const agentThreads = threads
         .filter((t) => t.agentId === agent.id)
         .sort((a, b) => b.updatedAt - a.updatedAt);
-      const activeThread = agentThreads.find((t) => ACTIVE_THREAD_STATUSES.has(t.status));
+      const activeThread = agentThreads.find(isLiveThread);
       const latestThread = agentThreads[0];
-      const isBusy = isAgentBusy(agent, agentThreads) || agentThreads.some((t) => t.status === 'PENDING');
+      // The answer that the chip of the card gives: only who is 在做 is counted and listed under 执行中.
+      const isBusy = memberById.get(agent.id)?.now?.tone === 'working';
       const isSupervisor = agent.id === supervisorId || agent.isSupervisor;
       const quota = resolveAgentQuota({
         agent,
@@ -167,7 +161,7 @@ export const OfficeDirectoryView: React.FC = () => {
       if (a.agent.installed !== b.agent.installed) return a.agent.installed ? -1 : 1;
       return a.agent.displayName.localeCompare(b.agent.displayName);
     });
-  }, [agents, customAgents, providers, ptyBuffers, supervisorId, threads]);
+  }, [agents, customAgents, memberById, providers, ptyBuffers, supervisorId, threads]);
 
   const rosterCounts = useMemo(() => {
     return {
@@ -198,7 +192,7 @@ export const OfficeDirectoryView: React.FC = () => {
         : [...threads].sort((a, b) => b.createdAt - a.createdAt);
 
     if (ledgerStatus === 'active') {
-      return base.filter((t) => ACTIVE_THREAD_STATUSES.has(t.status));
+      return base.filter(isLiveThread);
     }
     if (ledgerStatus === 'done') {
       return base.filter((t) => t.status === 'DONE');
@@ -342,7 +336,7 @@ export const OfficeDirectoryView: React.FC = () => {
             const refusal = supervisorRefusal(org, agent.id);
             // The thread the state chip is about (the office view's pick), so the line and the chip agree.
             const chipThread = officeMember?.threadId ? threads.find((t) => t.id === officeMember.threadId) : undefined;
-            const taskLine = rosterTaskLine(chipThread && ACTIVE_THREAD_STATUSES.has(chipThread.status) ? chipThread : activeThread, connected);
+            const taskLine = rosterTaskLine(!officeMember ? activeThread : chipThread && isLiveThread(chipThread) ? chipThread : undefined, connected);
             const mention = rosterMentionProps(agent.installed);
 
             return (

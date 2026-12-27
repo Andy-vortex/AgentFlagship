@@ -409,6 +409,36 @@ test('the chart says of the leader and of every task what the left rail says of 
   }
 });
 
+test('the roster and the usage count and mark those who are at work, and no one else', async () => {
+  const { OfficeDirectoryView } = await load('/src/components/OfficeDirectoryView.tsx');
+  const { TeamUsage } = await load('/src/components/TeamUsage.tsx');
+  const old = { runId: 'before', createdAt: 0, updatedAt: 0 };
+  for (const [what, plan, threads, working] of [
+    ['one works, one is queued', 'EXECUTING', [task('a', 'codex', 'RUNNING'), task('b', 'gemini', 'PENDING')], ['codex']],
+    ['one waits for the review, one for the user', 'EXECUTING', [task('a', 'codex', 'REVIEWING'), task('b', 'gemini', 'PENDING', { latestLine: NAMED })], []],
+    ['the plan waits for the user', 'AWAITING_PLAN_APPROVAL', [], []],
+    ['left over from an earlier run', 'EXECUTING', [task('a', 'codex', 'RUNNING'), task('b', 'gemini', 'RUNNING', old)], ['codex']],
+    ['the leader plans', 'PLANNING', [], ['claude']],
+  ] as [string, string, object[], string[]][]) {
+    at(plan, threads);
+    app.render(h(OfficeDirectoryView, { key: opened++ }));
+    await settle();
+    assert.equal(tid('directory-roster-filter-busy').textContent, `执行中 (${working.length})`, what);
+    if (what.startsWith('left over')) assert.equal(find('directory-agent-task-gemini') === null, true, 'the card does not name what its chip does not know');
+    await user.mouse(tid('directory-roster-filter-busy'));
+    assert.deepEqual(crew.map((a) => a.id).filter((id) => find(`directory-agent-card-${id}`)), working, `${what}: listed`);
+    app.render(h(TeamUsage, { key: opened++ }));
+    await settle();
+    const trigger = tid('footer-agents-popover-trigger');
+    assert.equal(trigger.getAttribute('data-busy'), String(working.length), what);
+    assert.equal(trigger.textContent, working.length ? `${working.length} 人在忙 · 3 人可用` : '3 人可用', what);
+    await user.mouse(trigger);
+    const rows = crew.map(({ id }) => tid(`footer-agent-quota-${id}`));
+    assert.deepEqual(rows.map((row) => row.querySelector('[role="img"]')?.getAttribute('data-mark') === 'working'), crew.map(({ id }) => working.includes(id)), `${what}: the signs`);
+    assert.deepEqual(rows.map((row) => /在做/.test(row.textContent)), crew.map(({ id }) => working.includes(id)), `${what}: the words`);
+  }
+});
+
 // A part of it stands: nobody has to open its details to see that, nor to read what to do. One look at every place, on the real components.
 for (const [name, partlyPaused, word, stuck] of [
   ['seen which', { pids: [12, 34], reason: '没放开' }, '部分停着', '有一部分还停着'], ['not seen which', { pids: [], reason: '没有回应' }, '可能部分停着', '可能有一部分还停着'],

@@ -123,15 +123,6 @@ export function runHalt({ sessionId, runId }: { sessionId: string; runId: string
   return partlyAmong(own) ?? (own.some(isPaused) && !own.some(isAtWork) ? stateNamed('PAUSED') : null);
 }
 
-/** Whether a member is busy. The kernel calls it RUNNING while its process is there, which a paused one's is. */
-export function isAgentBusy(agent: Pick<AgentInfo, 'id' | 'status' | 'currentTaskPaused' | 'currentTaskPartlyPaused'>, threads: readonly ThreadNode[]): boolean {
-  const own = threads.filter((t) => t.agentId === agent.id);
-  if (own.some(isAtWork)) return true;
-  const task = stateOfAgent(agent);
-  if (task) return task.atWork && !own.some((t) => stateOf(t).shape);
-  return agent.status === 'PLANNING' || agent.status === 'AWAITING_PLAN_APPROVAL';
-}
-
 /** 「03:07」, 「1:02:07」: how long since `since`. */
 export function clockSince(since: number, now: number): string {
   const s = Math.max(0, Math.floor((now - since) / 1000));
