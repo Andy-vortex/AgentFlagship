@@ -334,7 +334,7 @@ const OrgPage: React.FC<{ org: OrgSnapshot }> = ({ org }) => {
                 <select
                   aria-label={`${name.name} 的职位`} data-testid={`org-member-${id}`} aria-describedby={notes || undefined} value={heldId ?? ''}
                   onChange={(e) => edit(assignPosition(draft, id, e.target.value || null))}
-                  className="w-32 h-7 px-2 rounded-md bg-ao-surface border border-ao-hairline focus:border-ao-strong outline-none text-ao-body text-ao-primary"
+                  className={`${lost ? 'w-44' : 'w-32'} h-7 px-2 rounded-md bg-ao-surface border border-ao-hairline focus:border-ao-strong outline-none text-ao-body text-ao-primary`}
                 >
                   {lost && <option value={heldId ?? ''}>{ORG_TEXT.positionLost}</option>}
                   <option value="">没有职位</option>

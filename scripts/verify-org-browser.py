@@ -844,6 +844,17 @@ with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_
                        " ON CONFLICT (agent_id) DO UPDATE SET position_id = 'pos.gone'")
             db.execute('UPDATE org_settings SET enforced = 1')
         db.close()
+
+        def as_stored(route):
+            # This build enforces nothing and says so; the page is asked about one that would.
+            if route.request.method != 'GET':
+                return route.fallback()
+            answer = route.fetch()
+            db = sqlite3.connect(next(Path(tmp).rglob('history.db')), timeout=10)
+            on = db.execute('SELECT enforced FROM org_settings').fetchone()[0] == 1
+            db.close()
+            route.fulfill(response=answer, json={**answer.json(), 'enforced': on})
+        page.route('**/api/org', as_stored)
         open_org()
         held, note = tid('org-member-codex'), tid('org-member-lost-codex')
         expect(held).to_have_value('pos.gone')
@@ -864,7 +875,8 @@ with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_
         tid('org-enforce-confirm').click()
         expect(tid('org-enforcement')).to_have_attribute('data-enforced', 'false')
         after = kernel('GET', '')
-        assert (after['enforced'], after['members']) == (False, before['members']), after
+        assert (after['revision'], after['members']) == (before['revision'] + 1, before['members']), after
+        page.unroute('**/api/org')
         held.select_option('')
         expect(note).to_have_count(0)
         print('PASS a position that is gone is said so, by name, and its limits can be switched off', flush=True)
