@@ -20,6 +20,7 @@
       "scripts/ui-screenshots*", "scripts/make-thumbs*", "scripts/thumbs/**"
     ],
     "desktop": ["packages/desktop/**", "scripts/verify-packaged-*", "scripts/app-measure.mjs"],
+    "release": ["README.md", "CHANGELOG.md", "docs/releases/**"],
     "docs": [
       "docs/**", "README.md", "README.en.md", "CHANGELOG.md", "CONTRIBUTING.md", "MAINTAINERS.md", "SECURITY.md", "SPEC.md",
       "examples/**", "promo-video/**"
@@ -31,10 +32,10 @@
     ]
   },
   "jobs": {
-    "verify": ["kernel", "ui", "desktop", "docs"],
+    "verify": ["kernel", "ui", "desktop", "release", "docs"],
     "rust-kernel": ["kernel"],
     "rust-kernel-conformance": ["kernel", "desktop"],
-    "desktop-package": ["kernel", "ui", "desktop"],
+    "desktop-package": ["kernel", "ui", "desktop", "release"],
     "verify-desk-browser": ["kernel", "ui"],
     "verify-world-browser": ["kernel", "ui"],
     "verify-shop-browser": ["kernel", "ui"],

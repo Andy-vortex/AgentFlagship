@@ -44,13 +44,16 @@ test('every job of ci.yml is classified, and asks right after the checkout', () 
   assert.deepEqual([...TABLE.jobs.verify].sort(), Object.keys(TABLE.groups).filter(g => g !== 'all').sort());
 });
 
-/** The value of an `if:` where the scope step said `run`; what else the condition asks for is `other`. */
-function holds(condition, run, other) {
+/** The value of an `if:` where the scope step's output is `skip`; what else the condition asks for is `other`. */
+function holds(condition, skip, other) {
   const code = condition.replace(/^\$\{\{ (.+) \}\}$/, '$1').replace(/\.(cache-hit|clippy-fault)\b/g, "['$1']");
   const step = { outcome: other ? 'success' : 'failure', outputs: { 'cache-hit': other ? '' : 'true' } };
   const names = { runner: { os: 'Linux' }, matrix: { shard: other ? 'core' : '' }, github: { ref: other ? 'refs/heads/main' : '' },
-    steps: { scope: { outputs: { run } }, install: step, native: step, cache: step, 'clippy-fault': step },
+    steps: { scope: { outputs: {} }, install: step, native: step, cache: step, 'clippy-fault': step },
     contains: (a, b) => a.includes(b), fromJSON: JSON.parse, startsWith: (a, b) => a.startsWith(b), failure: () => other, always: () => true, cancelled: () => !other };
+  // GitHub compares text without regard to case.
+  if (typeof skip === 'string') skip = skip.toLowerCase();
+  names.steps.scope.outputs.skip = skip;
   return Boolean(new Function(...Object.keys(names), `return (${code});`)(...Object.values(names)));
 }
 
@@ -65,10 +68,10 @@ test('every step after that listens to the answer, in one of three forms', () =>
       const own = besides(conditions[0]);
       assert.notEqual(own, undefined, `${where}: ${conditions[0]}`);
       if (own === '') bare++; else if (own.startsWith('$')) braces++; else plain++;
-      // "false", and no answer: no step runs, not even one that cleans up. "true": as if nobody had asked.
+      // "true": no step runs, not even one that cleans up. Anything else, or nothing: as if nobody had asked.
       for (const other of [true, false]) {
-        for (const run of ['false', '', undefined]) assert.equal(holds(conditions[0], run, other), false, where);
-        assert.equal(holds(conditions[0], 'true', other), own === '' || holds(own, 'true', other), where);
+        assert.equal(holds(conditions[0], 'true', other), false, where);
+        for (const skip of ['false', '', undefined, '1', 'trueskip=false']) assert.equal(holds(conditions[0], skip, other), own === '' || holds(own, skip, other), where);
       }
       // The answer has one name, and nothing else may be made of it.
       assert.equal(s.match(/scope/g).length, 1, where);
@@ -76,30 +79,36 @@ test('every step after that listens to the answer, in one of three forms', () =>
   }
   assert.ok(bare > 90 && plain > 20 && braces > 15, `${bare} ${plain} ${braces}`);
   assert.doesNotMatch(withoutScope(workflow).split(/^jobs:\n/m)[1], /scope/);
-  const asks = "steps.scope.outputs.run == 'true'";
+  const asks = "steps.scope.outputs.skip != 'true'";
   assert.deepEqual([asks, `${asks} && (failure())`, `\${{ ${asks} && (!a || b) }}`].map(besides), ['', 'failure()', '${{ !a || b }}']);
-  for (const wrong of ["steps.scope.outputs.run == 'false'", "steps.scope.outputs.run != 'false'", "steps.scope.outputs.run", `${asks} || true`, `${asks} && failure()`,
+  for (const wrong of ["steps.scope.outputs.skip == 'true'", "steps.scope.outputs.skip == 'false'", "steps.scope.outputs.skip != 'false'", "!steps.scope.outputs.skip", `${asks} || true`, `${asks} && failure()`,
     `${asks} && (a) || (b)`, `\${{ ${asks} && (a) || (b) }}`, `\${{ ${asks} && (a)`, `${asks} && (a) }}`, `(a) && ${asks}`, `!(${asks})`, 'failure()', 'false']) assert.equal(besides(wrong), undefined, wrong);
 });
 
 const BASH = process.platform === 'win32' ? 'C:/Program Files/Git/bin/bash.exe' : 'bash';
 const noBash = process.platform === 'win32' && !existsSync(BASH) ? 'no Git Bash' : false;
-test('the step says "check" when the script fails, hangs or says nothing', { skip: noBash }, t => {
+test('the step skips the checks after one exact answer only, and has a time limit', { skip: noBash }, t => {
   const dir = mkdtempSync(path.join(tmpdir(), 'ci-changes-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const out = path.join(dir, 'out').replaceAll('\\', '/');
   const script = scopeStep('verify').split('        run: |\n')[1].replace(/^ {10}/gm, '');
-  // `node` is replaced by what it could do. Of two answers GitHub takes the last one.
-  const answer = node => {
+  // More than a git command of the script may take, and nothing that a job would notice.
+  const limit = Number(/^timeout (\d+) node scripts\/ci-changes\.mjs verify /.exec(script)?.[1]);
+  assert.ok(limit > 60 && limit <= 100, 'the script runs under `timeout`');
+  // `node` is replaced by one that writes this and ends like that. Of several answers GitHub takes the last one.
+  const skips = (text, status = 0) => {
     writeFileSync(out, '');
-    const r = spawnSync(BASH, ['--noprofile', '--norc', '-eo', 'pipefail', '-c', `timeout() { shift; "$@"; }; node() { [ "$*" = 'scripts/ci-changes.mjs verify' ] || return 9; ${node}; }\n` + script],
-      { encoding: 'utf8', timeout: 60_000, env: { ...process.env, GITHUB_OUTPUT: out } });
+    const r = spawnSync(BASH, ['--noprofile', '--norc', '-eo', 'pipefail', '-c', `timeout() { shift; "$@"; }; node() { printf '%b' "$SAYS" >> "$GITHUB_OUTPUT"; return ${status}; }\n` + script],
+      { encoding: 'utf8', timeout: 60_000, env: { ...process.env, GITHUB_OUTPUT: out, SAYS: text } });
     assert.equal(r.status, 0, r.stderr);
-    return readFileSync(out, 'utf8').trim().split('\n').at(-1);
+    const answer = readFileSync(out, 'utf8').split(/\r\n|\n|\r/).filter(l => l.startsWith('skip=')).at(-1)?.slice(5);
+    return !holds("steps.scope.outputs.skip != 'true'", answer, true);
   };
-  assert.equal(answer('echo run=false >> "$GITHUB_OUTPUT"'), 'run=false');
-  assert.equal(answer('echo run=true >> "$GITHUB_OUTPUT"'), 'run=true');
-  for (const bad of ['return 1', 'return 124', 'echo run=false >> "$GITHUB_OUTPUT"; return 1', 'true']) assert.equal(answer(bad), 'run=true', bad);
+  assert.equal(skips('skip=true\\n'), true);
+  for (const [text, status] of [['skip=false\\n'], [''], ['skip=\\n'], ['skip=1\\n'], ['skip=true'], ['skip=tr'], ['skip=TRUE\\n'], ['skip=True\\n'], ['skip=true\\r\\n'], ['skip=true \\n'], [' skip=true\\n'],
+    ['skip=false\\nskip=true\\n'], ['skip=true\\nskip=true\\n'], ['\\nskip=true\\n'], ['run=false\\n'], ['skip=true\\n', 1], ['skip=true', 1], ['skip=true\\n', 124], ['', 1]]) {
+    assert.equal(skips(text, status), false, JSON.stringify([text, status]));
+  }
 });
 
 test('every path of the repository is classified, and no pattern is out of date', () => {
@@ -114,7 +123,7 @@ test('every path of the repository is classified, and no pattern is out of date'
     'packages/kernel-conformance/stubs/scripted-cli.mjs': ['kernel'], 'docs/kernel-contract/openapi.yaml': ['kernel', 'docs'],
     'scripts/kernel-rs.mjs': ['kernel'], 'packages/shared/src/world.ts': ['kernel', 'ui'], 'packages/ui/index.html': ['ui'],
     'scripts/verify-desk-browser.py': ['ui'], 'scripts/office3d-budget.json': ['ui'], 'packages/desktop/src/main.ts': ['desktop'],
-    'docs/CI-GATES.md': ['docs'], '.github/workflows/ci.yml': ['all'], '.github/actions/cjk-fonts/action.yml': ['all'], 'package.json': ['all'],
+    'docs/CI-GATES.md': ['docs'], 'README.md': ['release', 'docs'], 'CHANGELOG.md': ['release', 'docs'], 'docs/releases/v2.0.0.md': ['release', 'docs'], '.github/workflows/ci.yml': ['all'], '.github/actions/cjk-fonts/action.yml': ['all'], 'package.json': ['all'],
     'pnpm-lock.yaml': ['all'], 'pnpm-workspace.yaml': ['all'], 'scripts/ci-changes.json': ['all'], 'scripts/ci-changes.mjs': ['all'],
     'scripts/ci-timed.mjs': ['all'], 'scripts/npm-licenses.mjs': ['all'], 'LICENSE': ['all'],
   })) {
@@ -130,18 +139,59 @@ const run = (...files) => planFor(files).run;
 /** The tracked files that a path names: itself, or all below it. */
 const under = name => (tracked.has(name) ? [name] : [...tracked].filter(f => f.startsWith(name + '/')));
 
-test('the kernel jobs run for every file that the kernel or its black-box tests read outside their own folders', () => {
-  const found = { 'rust-kernel': new Set(), 'rust-kernel-conformance': new Set() };
-  const note = (job, name) => under(name).filter(f => !f.startsWith('crates/')).forEach(f => found[job].add(f));
-  for (const file of [...tracked].filter(f => /^crates\/.*\.rs$/.test(f))) {
-    const crate = file.split('/').slice(0, 2).join('/');
-    // include_str!("../..") starts at the file, CARGO_MANIFEST_DIR at the crate.
-    for (const [, up] of read(file).matchAll(/"\/?((?:\.\.\/)+[\w./-]+)"/g)) {
-      for (const from of [path.posix.dirname(file), crate]) note('rust-kernel', path.posix.normalize(from + '/' + up));
+/** The paths that a Rust file may read outside its crate, as far as its text tells. docs/CI-GATES.md lists these forms. */
+function rustReads(file, text) {
+  const crate = file.split('/').slice(0, 2).join('/'), names = [];
+  // include_str!("../..") starts at the file, CARGO_MANIFEST_DIR at the crate.
+  for (const [, up] of text.matchAll(/"\/?((?:\.\.\/)+[\w./-]+)"/g)) {
+    for (const from of [path.posix.dirname(file), crate]) names.push(path.posix.normalize(from + '/' + up));
+  }
+  // .join("..").join("docs/x.md"), .parent().unwrap().join("docs").join("x.md"), and the last part of it alone, after
+  // a variable. Where it starts is not known, so it counts from the top if it is a path there.
+  if (text.includes('CARGO_MANIFEST_DIR')) {
+    for (const [chain] of text.matchAll(/(?:\s*\.(?:join\("[^"]*"\)|parent\(\)|unwrap\(\)|expect\("[^"]*"\)|ancestors\(\)|nth\(\d+\)\??))+/g)) {
+      const parts = [...chain.matchAll(/join\("([^"]*)"\)|parent\(\)/g)].map(m => m[1] ?? '..');
+      const name = path.posix.normalize(parts.join('/')).replace(/^(\.\.\/)+/, '');
+      if (name.includes('/')) names.push(name);
     }
   }
-  for (const file of [...tracked].filter(f => /^packages\/kernel-conformance\/(src|test)\/.*\.ts$/.test(f))) {
-    for (const [, parts] of read(file).matchAll(/\brepoRoot, ((?:'[^']+'(?:, )?)+)\)/g)) note('rust-kernel-conformance', parts.match(/[^', ]+/g).join('/'));
+  return names;
+}
+
+/** The same for a black-box test. */
+function blackBoxReads(file, text) {
+  const names = [...text.matchAll(/\brepoRoot, ((?:'[^']+'(?:, )?)+)\)/g)].map(m => m[1].match(/[^', ]+/g).join('/'));
+  for (const [, name] of text.matchAll(/\$\{repoRoot\}\/([\w./-]+)/g)) names.push(name);
+  for (const [, up] of text.matchAll(/['"`]((?:\.\.\/)+[\w./-]+)['"`]/g)) {
+    const name = path.posix.normalize(path.posix.dirname(file) + '/' + up);
+    if (!name.startsWith('packages/kernel-conformance/') && name.includes('/')) names.push(name, name.replace(/\.js$/, '.ts'));
+  }
+  return names;
+}
+
+test('the search below knows the usual ways to name a file outside', () => {
+  const wanted = 'packages/ui/src/i18n.ts';
+  const top = 'Path::new(env!("CARGO_MANIFEST_DIR"))';
+  for (const text of [
+    'include_str!("../../../packages/ui/src/i18n.ts")', 'concat!(env!("CARGO_MANIFEST_DIR"), "/../../packages/ui/src/i18n.ts")',
+    top + '.join("../../packages/ui/src/i18n.ts")', top + '.join("..").join("..").join("packages/ui/src/i18n.ts")',
+    top + '.join("..").join("..").join("packages").join("ui").join("src").join("i18n.ts")', top + '\n    .join("..")\n    .join("..")\n    .join("packages/ui/src/i18n.ts")',
+    top + '.parent().unwrap().parent().unwrap().join("packages/ui/src/i18n.ts")', top + '.parent()\n  .expect("crates")\n  .parent()\n  .expect("top")\n  .join("packages")\n  .join("ui/src/i18n.ts")',
+    top + '.join("../../packages/ui/test").parent().unwrap().join("src/i18n.ts")',
+    top + '.ancestors().nth(2).unwrap().join("packages/ui/src/i18n.ts")', `let top = ${top}.parent().unwrap().parent().unwrap();\nlet a = top.join("packages/ui/src/i18n.ts");`,
+  ]) assert.ok(rustReads('crates/kernel/src/x.rs', text).includes(wanted), text);
+  for (const text of ["path.join(repoRoot, 'packages', 'ui', 'src', 'i18n.ts')", 'readFileSync(`${repoRoot}/packages/ui/src/i18n.ts`)',
+    "import { x } from '../../ui/src/i18n.js';", "new URL('../../ui/src/i18n.ts', import.meta.url)", 'await import("../../ui/src/i18n.ts")']) {
+    assert.ok(blackBoxReads('packages/kernel-conformance/test/x.test.ts', text).includes(wanted), text);
+  }
+});
+
+test('the kernel jobs run for every file that the kernel or its black-box tests read outside their own folders', () => {
+  const found = { 'rust-kernel': new Set(), 'rust-kernel-conformance': new Set() };
+  const note = (job, names) => names.flatMap(under).filter(f => !f.startsWith('crates/')).forEach(f => found[job].add(f));
+  for (const file of tracked) {
+    if (/^crates\/.*\.rs$/.test(file)) note('rust-kernel', rustReads(file, read(file)));
+    if (/^packages\/kernel-conformance\/(src|test)\/.*\.ts$/.test(file)) note('rust-kernel-conformance', blackBoxReads(file, read(file)));
   }
   // What was there when this was written, so that a search which finds nothing is noticed.
   for (const file of ['packages/ui/src/api/errors.ts', 'packages/ui/src/components/RecoveryPanel.tsx', 'packages/ui/test/fixtures/org-pay-cases.json',
@@ -166,20 +216,28 @@ test('a job runs for every script it starts, and for what those scripts use', ()
       for (const name of names) {
         if (!tracked.has(name) || seen.has(name)) continue;
         seen.add(name);
-        if (/^scripts\/.*\.(mjs|mts|py)$/.test(name)) visit(read(name), name);
+        if (/^(scripts|packages\/desktop)\/.*\.(mjs|mts|ts|py)$/.test(name)) visit(read(name), name);
       }
     };
     visit(jobs.get(job));
+    // `package:dir` starts this one.
+    if (job === 'desktop-package') visit("'../packages/desktop/scripts/prepare-bundle.mjs'", 'scripts/x');
     assert.ok(seen.size || job === 'verify', job);
     if (BROWSER.includes(job)) assert.ok(seen.has('scripts/delivery-fixture-rust.mts') && seen.has('packages/kernel-conformance/stubs/scripted-cli.mjs'), job);
     for (const file of seen) assert.ok(run(file).includes(job), `${job} uses ${file}, and after a change of it alone the job checks nothing`);
   }
+  // What the packaging reads to know its version.
+  const reads = [...read('scripts/verify-version.mjs').matchAll(/\bread\('([^']+)'\)/g)].map(m => m[1]);
+  assert.ok(reads.includes('README.md') && reads.includes('CHANGELOG.md'), String(reads));
+  assert.match(read('scripts/verify-version.mjs'), /const notes = 'docs\/releases\/v' \+ version/);
+  for (const file of [...reads, ...under('docs/releases')]) assert.ok(run(file).includes('desktop-package'), file);
 });
 
 const SAMPLES = [
   ['the UI', ['packages/ui/src/office3d/x.ts'], ['verify', 'desktop-package', ...BROWSER]],
   ['the kernel', ['crates/kernel/src/x.rs'], ALL],
-  ['the documents', ['docs/OPERATIONS.md', 'CHANGELOG.md'], ['verify']],
+  ['the documents', ['docs/OPERATIONS.md', 'SPEC.md'], ['verify']],
+  ['the notes of a release', ['CHANGELOG.md'], ['verify', 'desktop-package']],
   ['the contract', ['docs/kernel-contract/ws.md'], ALL],
   ['the desktop app', ['packages/desktop/src/main.ts'], ['verify', 'rust-kernel-conformance', 'desktop-package']],
   ['shared types', ['packages/shared/src/world.ts'], ALL],
@@ -242,7 +300,7 @@ test('the script as the step runs it: real branches, and whatever goes wrong', t
     const page = readFileSync(at('page'), 'utf8');
     if (r.status !== 0) return { failed: r.stderr };
     assert.ok(r.stdout.includes(page.trimEnd()), 'the log says the same');
-    return { run: /^run=(true|false)\n$/.exec(readFileSync(at('out'), 'utf8'))?.[1], page, log: r.stdout };
+    return { run: { 'skip=true\n': 'false', 'skip=false\n': 'true' }[readFileSync(at('out'), 'utf8')], page, log: r.stdout };
   };
   const BLOCK = 'integration/some-block';
 

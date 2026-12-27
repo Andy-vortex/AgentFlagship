@@ -5,7 +5,7 @@
 // The groups of paths, and the groups that each job looks at, are in scripts/ci-changes.json. Whatever this script
 // is not sure about means "check": no base, no change, a path that nobody classified, an error.
 //
-//   node scripts/ci-changes.mjs <job>    says run=true or run=false, and why on the summary page
+//   node scripts/ci-changes.mjs <job>    says skip=true or skip=false, and why on the summary page
 import { spawnSync } from 'node:child_process';
 import { appendFileSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -16,16 +16,21 @@ export const TABLE = JSON.parse(readFileSync(new URL('./ci-changes.json', import
 // Never without checks itself, so what it says about the whole run is always there, and early.
 const TELLS_ALL = 'verify';
 
-/** The step as it stands in ci.yml. An error, no answer in 100 s, or no answer at all: the job checks. */
+/**
+ * The step as it stands in ci.yml. The job skips its checks only if the script ended well within 100 s and wrote
+ * `skip=true` and a line feed, byte for byte, and nothing else. After anything else the last word is `skip=false`;
+ * and without any word the later steps run as well, because they ask for `!= 'true'`.
+ */
 export const scopeStep = job => `      - name: Does this change concern this job?
         id: scope
         shell: bash
         run: |
-          timeout 100 node scripts/ci-changes.mjs ${job} || echo 'run=true' >> "$GITHUB_OUTPUT"
-          grep -q '^run=' "$GITHUB_OUTPUT" || echo 'run=true' >> "$GITHUB_OUTPUT"
+          timeout 100 node scripts/ci-changes.mjs ${job} &&
+            printf 'skip=true\\n' | cmp -s - "$GITHUB_OUTPUT" ||
+            printf '\\nskip=false\\n' >> "$GITHUB_OUTPUT"
 `;
 
-const ASKS = "steps.scope.outputs.run == 'true'";
+const ASKS = "steps.scope.outputs.skip != 'true'";
 /** The text without a pair of brackets around all of it, or undefined if they are not one pair. */
 function inBrackets(text) {
   let depth = 0;
@@ -38,7 +43,7 @@ function inBrackets(text) {
 /** What an `if:` of a later step says besides asking the scope step: '' for nothing. Undefined if it is not one of the three forms. */
 export function besides(condition) {
   if (condition === ASKS) return '';
-  const [, open, rest, close] = /^(\$\{\{ )?steps\.scope\.outputs\.run == 'true' && (\(.+\))( \}\})?$/.exec(condition) ?? [];
+  const [, open, rest, close] = /^(\$\{\{ )?steps\.scope\.outputs\.skip != 'true' && (\(.+\))( \}\})?$/.exec(condition) ?? [];
   const inner = rest && !open === !close ? inBrackets(rest) : undefined;
   return inner && (open ? `\${{ ${inner} }}` : inner);
 }
@@ -137,7 +142,7 @@ function main(job, env) {
   console.log(lines.join('\n'));
   for (const text of notices) console.log(`::notice title=${text}`);
   if (env.GITHUB_STEP_SUMMARY) appendFileSync(env.GITHUB_STEP_SUMMARY, lines.join('\n') + '\n');
-  if (env.GITHUB_OUTPUT) appendFileSync(env.GITHUB_OUTPUT, `run=${run}\n`);
+  if (env.GITHUB_OUTPUT) appendFileSync(env.GITHUB_OUTPUT, `skip=${!run}\n`);
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) main(process.argv[2], process.env);

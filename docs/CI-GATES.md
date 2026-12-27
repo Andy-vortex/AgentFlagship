@@ -75,15 +75,20 @@
 | 界面（`packages/ui/**`、浏览器校验脚本） | `verify`、`desktop-package`、六个浏览器任务 | `rust-kernel`、`rust-kernel-conformance` |
 | 内核、内核接口测试、契约文档、`packages/shared/**` | 全部（浏览器任务和打包都要起真内核） | 无 |
 | 桌面端（`packages/desktop/**`、`scripts/verify-packaged-*`） | `verify`、`rust-kernel-conformance`（它的第 1 片跑桌面启动器）、`desktop-package` | `rust-kernel`、六个浏览器任务 |
+| `README.md`、`CHANGELOG.md`、`docs/releases/**` | `verify`、`desktop-package`（打包时核对版本说明） | 其余全部 |
 | 其他文档（`docs/**`、根目录的说明文件、`examples/**`、`promo-video/**`） | `verify` | 其余全部 |
 | `.github/**`、根目录的包清单和配置、公共脚本、任何没有归类的路径 | 全部 | 无 |
 
 - 改了几类就取并集。路径归哪组、任务看哪几组，只写在 `scripts/ci-changes.json`；判断逻辑在 `scripts/ci-changes.mjs`；`scripts/ci-changes.test.mjs` 拿它们和 `ci.yml` 核对。
-- **拿不准就跑全部检查**：取不到历史、找不到基底、和基底没有差别、有没归类的路径、脚本自己出错或超过 100 秒，都算有关。
+- **拿不准就跑全部检查**：取不到历史、找不到基底、和基底没有差别、有没归类的路径、脚本自己出错或超过 100 秒，都算有关。只有脚本正常结束、并且一字不差地只回答了 `skip=true`，才不跑检查。
 - **怎么看哪些任务没跑检查**：打开运行的摘要页。没跑的任务各写一行“本任务这一轮没有跑检查”，并各有一条提示；`verify`（Linux）那一段是整轮的汇总：基底、命中的组、哪些任务没有跑检查。`verify` 自己从不省略。
 - 为什么不用一个单独的任务来判断、把无关的显示成“已跳过”：其余任务都得等它，队长的时候每个任务等于排两次队，而多数块本来就要全量。
-- **新加任务**：写进 `ci-changes.json` 的 `jobs`，照别的任务在 checkout 后面放上 `id: scope` 那一步。**新加步骤**：带上 `if: steps.scope.outputs.run == 'true'`；本来有条件的写成 `steps.scope.outputs.run == 'true' && (原条件)`。只认这几种写法，漏了或写成别的，测试失败。
-- **新加顶层目录或文件**：归进一组，否则测试失败（在那之前它按全量算）。内核的测试新读了 `crates/` 以外的文件时，测试也会要求把它归进 `kernel`。
+- **新加任务**：写进 `ci-changes.json` 的 `jobs`，照别的任务在 checkout 后面放上 `id: scope` 那一步。**新加步骤**：带上 `if: steps.scope.outputs.skip != 'true'`；本来有条件的写成 `steps.scope.outputs.skip != 'true' && (原条件)`。只认这几种写法，漏了或写成别的，测试失败。
+- **新加顶层目录或文件**：归进一组，否则测试失败（在那之前它按全量算）。
+- **内核或黑盒测试新读了自己目录以外的文件，要人工确认它归进了 `kernel`。** 守卫是搜文字的，只认这几种写法，认出来而没归组才会失败：
+  - Rust：字面量里的 `"../../…"`（`include_str!`、`concat!`、`.join`），以及用到 `CARGO_MANIFEST_DIR` 的文件里 `.join("..")`、`.parent()`、`.join("目录/文件")` 连成的一串。
+  - 黑盒测试：`path.join(repoRoot, '…', …)`、`${repoRoot}/…`、`'../../…'` 这样的相对路径。
+  - 别的写法（路径放在变量或常量里、`format!`、循环拼出来、只写一个顶层目录名）守卫看不见，不会失败。漏了的话，块分支上可能少跑任务，要到预备分支的全量轮才红。
 - 要在块分支上看全量结果，手动运行一次 CI（它会同时跑 `macos`）。
 - 从旧提交开出的块分支，用的是它自己那份 `ci.yml`，合入这条规则之前仍跑全量。
 
