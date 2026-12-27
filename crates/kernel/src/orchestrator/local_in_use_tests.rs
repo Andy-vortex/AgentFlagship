@@ -207,6 +207,33 @@ async fn every_file_that_is_in_the_way_is_named_at_once() {
     }
 }
 
+// Everybody may open it, but another program has locked what is in it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_file_that_is_locked_inside_is_named() {
+    let f = fixture("lp1-locked").await;
+    let lock = || {
+        let file = OpenOptions::new().read(true).share_mode(7).open(f.user.join("sub/b.txt")).unwrap();
+        file.try_lock().unwrap();
+        file
+    };
+    let program = lock();
+    assert_eq!(std::fs::read(f.user.join("sub/b.txt")).unwrap_err().raw_os_error(), Some(33));
+    f.click("publish").await.unwrap_err();
+    let record = f.run(RUN).await.unwrap()["writeBack"].clone();
+    assert_eq!((&record["state"], &record["busy"]), (&json!("busy"), &json!(["sub/b.txt"])), "{record}");
+    drop(program);
+    assert_eq!((sub(&f).as_str(), f.open_journals()), (BEFORE, 0));
+    f.click("publish").await.unwrap();
+
+    let program = lock();
+    let said = f.undo().await.unwrap_err();
+    assert!(said.contains("“sub/b.txt”现在读不了，或者正被其他程序打开"), "{said}");
+    drop(program);
+    f.undo().await.unwrap();
+    assert_eq!((sub(&f).as_str(), f.open_journals()), (BEFORE, 0));
+    f.finished().await;
+}
+
 // Its last program has yet to let go of a file that was deleted: until then the system says of it what it says of a
 // file without rights. Nobody can tell the two apart, so both are said.
 #[tokio::test(flavor = "multi_thread")]

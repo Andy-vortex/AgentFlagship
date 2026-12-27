@@ -103,6 +103,11 @@ pub(super) fn is_busy_error(error: &io::Error) -> bool {
     }
 }
 
+/// Another program keeps a part of a file, which can be opened, from being read. Unix has no such locks.
+pub(super) fn is_locked(error: &io::Error) -> bool {
+    cfg!(windows) && error.raw_os_error() == Some(33)
+}
+
 pub(super) fn is_hard_linked(meta: &fs::Metadata) -> bool {
     #[cfg(unix)]
     {

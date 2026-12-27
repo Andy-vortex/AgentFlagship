@@ -31,8 +31,8 @@ use crate::{fsutil, util, workspace_files};
 
 use self::helpers::{
     check_parents_live, cleanup_stage_dirs, collect_residual_temp_ops, create_own_dir, dir_depth, fresh_probe_names, fresh_temp_names,
-    io_err, is_begun, is_hard_linked, is_valid_id, join_rel, links_unsupported, marks, nearest_existing_parent_rel, parent_rels, probe_rel,
-    prune_empty_dirs, validate_journal_names,
+    io_err, is_begun, is_hard_linked, is_locked, is_valid_id, join_rel, links_unsupported, marks, nearest_existing_parent_rel, parent_rels,
+    probe_rel, prune_empty_dirs, validate_journal_names,
 };
 pub(crate) use self::helpers::{is_unsafe_path, volume_ignores_case};
 pub(crate) use self::recover::UNREADABLE;
@@ -802,6 +802,11 @@ impl Writer {
                     let pre_path = jdir.join(&pre_name);
                     let actual_hash = match copy_hashed(&mut file, len, &pre_path) {
                         Ok(h) => h,
+                        // Open to everybody, but another program has locked a part of it.
+                        Err(e) if is_locked(&e) => {
+                            unread.push(ch.path.clone());
+                            continue;
+                        }
                         Err(e) => {
                             return Err(self.fail_before_prepared(&jdir, replaced_run_dir.as_deref(), "capture pre-image", e).at(&ch.path));
                         }
