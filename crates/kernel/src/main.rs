@@ -426,7 +426,8 @@ async fn run(args: Args, home: PathBuf, data_dir: PathBuf) -> i32 {
     if let Ok(references) = database.call(|conn| orchestrator::orphans::referenced(conn)).await {
         let owner = orchestrator::orphans::owner_of(&data_dir);
         tokio::task::spawn_blocking(move || {
-            for kept in orchestrator::orphans::unaccounted(&std::env::temp_dir(), owner, &references) {
+            let temp = std::env::temp_dir();
+            for kept in orchestrator::orphans::told(&temp, orchestrator::orphans::unaccounted(&temp, owner, &references)) {
                 logging::warn("WORKTREE", "遗留的候选目录留着没删", json!({ "path": kept.path.to_string_lossy(), "why": kept.why }));
             }
         });
