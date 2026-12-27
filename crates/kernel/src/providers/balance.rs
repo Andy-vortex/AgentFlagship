@@ -20,6 +20,14 @@ pub struct Balance {
     pub percent: f64,
 }
 
+/// What OpenRouter said about a key.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Answer {
+    Left(Balance),
+    /// The key has no limit (any more), so an earlier balance is no longer true.
+    NoLimit,
+}
+
 /// `clampPercent`.
 fn clamp_percent(value: f64) -> f64 {
     if !value.is_finite() {
@@ -36,20 +44,23 @@ pub fn asks(base_url: &str) -> bool {
     host.is_some_and(|host| host == "openrouter.ai" || host.ends_with(".openrouter.ai"))
 }
 
-/// OpenRouter's key answer to a balance; none for a key without a limit.
-fn openrouter_balance(payload: &Value) -> Option<Balance> {
+/// OpenRouter's answer about a key; none when it does not say what the limit is.
+fn openrouter_answer(payload: &Value) -> Option<Answer> {
     let info = &payload["data"];
+    if info.get("limit").is_some_and(Value::is_null) {
+        return Some(Answer::NoLimit);
+    }
     let limit = info["limit"].as_f64().filter(|l| *l > 0.0)?;
     let remaining = info["limit_remaining"].as_f64().unwrap_or_else(|| (limit - info["usage"].as_f64().unwrap_or(0.0)).max(0.0));
-    Some(Balance { label: format!("${remaining:.2}"), percent: clamp_percent(remaining / limit * 100.0) })
+    Some(Answer::Left(Balance { label: format!("${remaining:.2}"), percent: clamp_percent(remaining / limit * 100.0) }))
 }
 
 /// Asks `url` ([`OPENROUTER_KEY_URL`]; a stand-in in tests) what is left on `api_key`.
-pub async fn query(url: &str, api_key: &str) -> Option<Balance> {
+pub async fn query(url: &str, api_key: &str) -> Option<Answer> {
     let request =
         Request::get(url, QUERY_TIMEOUT).header("authorization", format!("Bearer {api_key}")).header("accept", "application/json");
     let answer = net::send(request).await.ok().filter(net::Answer::ok)?;
-    openrouter_balance(&answer.json()?)
+    openrouter_answer(&answer.json()?)
 }
 
 #[cfg(test)]
@@ -59,11 +70,13 @@ mod tests {
 
     #[test]
     fn balances_read_like_the_typescript_tracker() {
-        let b = openrouter_balance(&json!({"data":{"limit":10.0,"usage":2.5}})).unwrap();
-        assert_eq!((b.label.as_str(), b.percent), ("$7.50", 75.0));
-        let b = openrouter_balance(&json!({"data":{"limit":10.0,"limit_remaining":1.0,"usage":2.5}})).unwrap();
-        assert_eq!((b.label.as_str(), b.percent), ("$1.00", 10.0));
-        assert!(openrouter_balance(&json!({"data":{"limit":null}})).is_none());
+        let left = |label: &str, percent| Some(Answer::Left(Balance { label: label.into(), percent }));
+        assert_eq!(openrouter_answer(&json!({"data":{"limit":10.0,"usage":2.5}})), left("$7.50", 75.0));
+        assert_eq!(openrouter_answer(&json!({"data":{"limit":10.0,"limit_remaining":1.0,"usage":2.5}})), left("$1.00", 10.0));
+        assert_eq!(openrouter_answer(&json!({"data":{"limit":null,"limit_remaining":null,"usage":2.5}})), Some(Answer::NoLimit));
+        for unknown in [json!({}), json!({"data": null}), json!({"data": {}}), json!({"data": {"limit": "10"}})] {
+            assert_eq!(openrouter_answer(&unknown), None, "{unknown}");
+        }
         assert_eq!(clamp_percent(33.333), 33.3);
         assert_eq!(clamp_percent(f64::NAN), 0.0);
     }

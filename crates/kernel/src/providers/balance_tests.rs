@@ -12,7 +12,8 @@ use crate::orchestrator::exit_confirm::test_state_in;
 use crate::server::Shared;
 use crate::{quota, repo, util};
 
-const KEY: &str = "sk-or-balance-test-key";
+/// Like no key the log knows how to mask (logging::redact): one that is logged is seen.
+const KEY: &str = "openrouter.balance.test.key";
 /// Only keeps a broken test from hanging; it says nothing about how fast the product is.
 const HANG_GUARD: Duration = Duration::from_secs(60);
 
@@ -130,6 +131,10 @@ async fn the_switch_decides_whether_openrouter_is_ever_asked() {
     let times = everything_that_asks(&kernel, &provider, &member).await;
     assert_eq!(asked(&stub), 1 + times);
 
+    // Nothing of all this is logged with the key, whatever the answer was.
+    let lines = serde_json::Value::from(crate::logging::taken_for_test()).to_string();
+    assert!(!lines.contains(KEY) && !lines.contains("cc-secret"), "the key is in the log: {lines}");
+
     // Off: the balance known so far goes, and nothing asks any more.
     assert_eq!(kernel.ok("PUT", "/api/providers/balance-query", json!({"enabled": false})).await, json!({"enabled": false}));
     assert_eq!(balance_of(&kernel.state, &member), is("session-budget", None));
@@ -158,6 +163,37 @@ async fn the_switch_decides_whether_openrouter_is_ever_asked() {
     kernel.ok("PUT", "/api/providers/balance-query", json!({"enabled": true})).await;
     assert_eq!(asked(&stub), 2 + times);
     assert_eq!(balance_of(&kernel.state, &member), is("live-api", Some("$2.50")));
+    kernel.stop();
+}
+
+/// Whatever comes back, the key is in no log line, also where the answer repeats it.
+#[tokio::test]
+async fn an_answer_that_says_nothing_keeps_the_balance_and_no_limit_drops_it_and_no_key_is_logged() {
+    let dir = util::test_dir("balance-answers");
+    let echo = format!(r#"{{"error":"no such key {KEY}"}}"#);
+    let answers = [
+        (200, r#"{"data":{"limit":10,"limit_remaining":0}}"#.to_string(), Some("$0.00")),
+        (401, echo.clone(), Some("$0.00")),
+        (500, echo.clone(), Some("$0.00")),
+        (200, echo, Some("$0.00")),
+        (200, format!("not JSON {KEY}"), Some("$0.00")),
+        (200, r#"{"data":{"limit":null,"limit_remaining":null,"usage":10}}"#.to_string(), None),
+    ];
+    let stub = stub::start(answers.iter().map(|(status, body, _)| Reply::json(*status, body)).collect()).await;
+    let kernel = Kernel::start(&dir, &stub).await;
+    crate::logging::warn("test", "is seen", json!({"key": KEY}));
+    assert!(serde_json::Value::from(crate::logging::taken_for_test()).to_string().contains(KEY), "a logged key would be seen here");
+    let (_, member) = kernel.add_member("or", "https://openrouter.ai/api/v1").await;
+    for (i, (status, body, label)) in answers.iter().enumerate() {
+        if i > 0 {
+            kernel.ok("POST", "/api/agents/quota/refresh", Value::Null).await;
+        }
+        assert_eq!(asked(&stub), i + 1);
+        let source = if label.is_some() { "live-api" } else { "session-budget" };
+        assert_eq!(balance_of(&kernel.state, &member), is(source, *label), "{status} {body}");
+    }
+    let lines = serde_json::Value::from(crate::logging::taken_for_test()).to_string();
+    assert!(!lines.contains(KEY), "the key is in the log: {lines}");
     kernel.stop();
 }
 

@@ -21,6 +21,7 @@ use serde_json::{Map, Value, json};
 use crate::cli_configs::{self, default_model, infer_context_limit};
 use crate::orchestrator::routing::js_number;
 use crate::orchestrator::text::{estimate_tokens, js_trim, re, strip_csi};
+use crate::providers::balance::Answer;
 use crate::util;
 
 /// How long streamed usage waits before it is written (`schedulePersist`).
@@ -426,11 +427,11 @@ impl Tracker {
 
     /// `refreshProviders`: model and balance of each API agent. `provider_of` names the provider of
     /// each agent whose provider is asked for its balance, `balances` what those answered: without
-    /// an answer the last balance stays, and an agent nobody asks for has none.
+    /// an answer the last balance stays; a key without a limit and an agent nobody asks for have none.
     pub fn apply_providers(
         &self,
         agents: &[(String, String)],
-        balances: &BTreeMap<String, crate::providers::balance::Balance>,
+        balances: &BTreeMap<String, crate::providers::balance::Answer>,
         provider_of: &BTreeMap<String, String>,
     ) {
         let now = util::now_ms();
@@ -443,14 +444,15 @@ impl Tracker {
                 rec
             });
             let provider = provider_of.get(agent);
-            if provider.is_none() {
+            let answer = provider.and_then(|p| balances.get(p));
+            if provider.is_none() || answer == Some(&Answer::NoLimit) {
                 rec.forget_balance();
             }
             rec.model_id = model.clone();
             if rec.source == "session-budget" || rec.source == "cli-config" {
                 rec.limit_tokens = limit;
             }
-            if let Some(balance) = provider.and_then(|p| balances.get(p)) {
+            if let Some(Answer::Left(balance)) = answer {
                 rec.remaining_label = Some(balance.label.clone());
                 rec.live_balance_label = true;
                 rec.remaining_percent = Some(balance.percent);
@@ -804,7 +806,7 @@ mod tests {
         assert_eq!(tracker.quota("claude").unwrap()["source"], "cli-config");
 
         let mut balances = BTreeMap::new();
-        balances.insert("p1".to_string(), crate::providers::balance::Balance { label: "$1.00".into(), percent: 10.0 });
+        balances.insert("p1".to_string(), Answer::Left(crate::providers::balance::Balance { label: "$1.00".into(), percent: 10.0 }));
         let mut owners = BTreeMap::new();
         owners.insert("api_a".to_string(), "p1".to_string());
         tracker.apply_providers(&[("api_a".into(), "deepseek-chat".into()), ("api_b".into(), "gpt-4o".into())], &balances, &owners);
@@ -832,18 +834,31 @@ mod tests {
         std::fs::write(dir.join("quota-usage.json"), r#"{"api_old":{"modelId":"deepseek-chat","usedTokens":7,"source":"live-api"}}"#)
             .unwrap();
         let tracker = Tracker::load(&dir);
-        let balance = |percent| crate::providers::balance::Balance { label: "$0.00".into(), percent };
+        let balance = |percent| Answer::Left(crate::providers::balance::Balance { label: "$0.00".into(), percent });
         let agents: Vec<(String, String)> = ["api_a", "api_b", "api_old"].map(|a| (a.to_string(), "m".to_string())).to_vec();
         let owners = BTreeMap::from([("api_a".to_string(), "p".to_string()), ("api_b".to_string(), "p".to_string())]);
         tracker.apply_providers(&agents, &BTreeMap::from([("p".to_string(), balance(0.0))]), &owners);
         assert_eq!(tracker.quota("api_old").unwrap()["source"], "session-budget");
-        let headers = vec![("x-ratelimit-remaining-tokens".into(), "50".into()), ("x-ratelimit-limit-tokens".into(), "100".into())];
-        tracker.reconcile_telemetry("api_b", "m", &Telemetry { headers, ..Telemetry::default() }, 0, 0);
+        let header = || Telemetry {
+            headers: vec![("x-ratelimit-remaining-tokens".into(), "50".into()), ("x-ratelimit-limit-tokens".into(), "100".into())],
+            ..Telemetry::default()
+        };
+        tracker.reconcile_telemetry("api_b", "m", &header(), 0, 0);
 
         // Asked without an answer: the last balance stays.
         tracker.apply_providers(&agents, &BTreeMap::new(), &owners);
         let a = tracker.quota("api_a").unwrap();
         assert_eq!((a["source"].as_str(), a["remainingPercent"].as_f64()), (Some("live-api"), Some(0.0)));
+
+        // The key has no limit any more: the 0 % goes, though the provider is still asked.
+        let before = tracker.quota("api_b").unwrap();
+        tracker.apply_providers(&agents, &BTreeMap::from([("p".to_string(), Answer::NoLimit)]), &owners);
+        let a = tracker.quota("api_a").unwrap();
+        assert_eq!((a["source"].as_str(), a.get("remainingPercent"), a.get("remainingLabel")), (Some("session-budget"), None, None));
+        assert_eq!(tracker.quota("api_b").unwrap()["remainingPercent"], before["remainingPercent"], "the header's figure is its own");
+        tracker.apply_providers(&agents, &BTreeMap::from([("p".to_string(), balance(0.0))]), &owners);
+        assert_eq!(tracker.quota("api_a").unwrap()["remainingPercent"], 0.0);
+        tracker.reconcile_telemetry("api_b", "m", &header(), 0, 0);
 
         // Not asked: no balance, so none left to keep the member out of work; the header's figure is its own.
         tracker.apply_providers(&agents, &BTreeMap::new(), &BTreeMap::new());
