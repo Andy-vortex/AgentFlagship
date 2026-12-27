@@ -520,7 +520,7 @@ test('a project is removed only with the digest of what the user was shown', asy
   await s().showReport(project());
   assert.deepEqual([s().flow!.folder, h.names()], [away, ['detail']], 'looking at it removes nothing');
   await s().remove();
-  assert.deepEqual([h.calls.at(-1), s().flow!.error, Object.keys(s().projects)], [['remove', '0123456789ab', undefined], null, ['0123456789ab']]);
+  assert.deepEqual([h.calls.at(-1), s().flow!.error, Object.keys(s().projects)], [['remove', '0123456789ab'], null, ['0123456789ab']]);
   assert.deepEqual(s().flow!.check, checked());
   s().keep();
   assert.deepEqual([s().flow!.check, h.names()], [null, ['detail', 'remove']], 'the no asks nobody');
