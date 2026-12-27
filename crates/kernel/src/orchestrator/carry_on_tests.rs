@@ -10,14 +10,14 @@ use super::super::{recovery, recovery_ops, runs};
 use super::*;
 use crate::server::Shared;
 
-const WHY: &str = "成员没有正常做完就停了，交付可能不完整：Claude 的用量到了上限。";
+pub(super) const WHY: &str = "成员没有正常做完就停了，交付可能不完整：Claude 的用量到了上限。";
 
-fn started(f: &Fixture, task: &str) -> usize {
+pub(super) fn started(f: &Fixture, task: &str) -> usize {
     let rule = format!("[执行单] {task} ");
     f.stub_calls().iter().filter(|c| c["event"] == "worker" && c["match"] == rule.as_str()).count()
 }
 
-fn script(f: &Fixture, verdict: &str, api: Value) {
+pub(super) fn script(f: &Fixture, verdict: &str, api: Value) {
     let member = |id: &str, more: Value| {
         let mut rule =
             json!({"match": format!("[执行单] {id} "), "write": {format!("{id}.txt"): format!("{id} verified\n")}, "lines": ["已写入。"]});
@@ -28,11 +28,11 @@ fn script(f: &Fixture, verdict: &str, api: Value) {
     std::fs::write(f.root.join("script.json"), all.to_string()).unwrap();
 }
 
-fn has(preview: &Value, action: &str) -> bool {
+pub(super) fn has(preview: &Value, action: &str) -> bool {
     preview["actions"].as_array().unwrap().iter().any(|a| a == action)
 }
 
-async fn click(f: &Fixture, state: &Shared, preview: &Value, action: &str) -> Result<Value, crate::error::ApiError> {
+pub(super) async fn click(f: &Fixture, state: &Shared, preview: &Value, action: &str) -> Result<Value, crate::error::ApiError> {
     let mut request = recovery_request(preview, action);
     request["idempotencyKey"] = json!(format!("{action}-{}", preview["revision"]));
     if action == "resume" && preview["continues"].is_object() {
@@ -42,7 +42,7 @@ async fn click(f: &Fixture, state: &Shared, preview: &Value, action: &str) -> Re
 }
 
 /// The run once it has ended again, in `phase`.
-async fn ended(f: &Fixture, phase: &str) -> Value {
+pub(super) async fn ended(f: &Fixture, phase: &str) -> Value {
     let from = Instant::now();
     loop {
         let run = f.snapshot().await;
@@ -56,7 +56,7 @@ async fn ended(f: &Fixture, phase: &str) -> Value {
 }
 
 /// A run with both tasks delivered, `api` cut short, that the review answered with `verdict`.
-async fn waiting(verdict: &str, phase: &str) -> (Fixture, Shared, Value) {
+pub(super) async fn waiting(verdict: &str, phase: &str) -> (Fixture, Shared, Value) {
     let mut f = Fixture::setup(Point::StagedFirstItem, true).await;
     let mut run = f.snapshot().await;
     run["attempts"][0]["unfinished"] = json!(WHY);
@@ -175,7 +175,7 @@ async fn a_restart_in_the_middle_of_it_starts_nobody_and_keeps_the_delivery() {
     f.shutdown_current().await;
 }
 
-fn stored() -> Value {
+pub(super) fn stored() -> Value {
     json!({"sessionId": "s", "runId": "r", "phase": "REVIEWED", "settled": true, "allowAutoPublish": true, "candidateSha": "c",
         "tasks": [{"id": "a", "title": "a"}, {"id": "b", "title": "b", "dependsOn": ["a"]}, {"id": "c", "title": "c"}],
         "attempts": [{"id": "1", "taskId": "a", "receipt": "PASSED", "after": "x", "unfinished": WHY},

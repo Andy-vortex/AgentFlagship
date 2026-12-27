@@ -199,6 +199,12 @@ pub(super) struct Fixture {
 
 impl Fixture {
     pub(super) async fn setup(point: Point, approve_commands: bool) -> Fixture {
+        let docs = if point == Point::StagedFirstItem { vec![task_spec("docs", &["api"])] } else { vec![] };
+        Fixture::setup_with(point, approve_commands, docs).await
+    }
+
+    /// `rest`: the tasks after `api`.
+    pub(super) async fn setup_with(point: Point, approve_commands: bool, rest: Vec<Value>) -> Fixture {
         let permit = acquire_slot().await;
         let n = SEQ.fetch_add(1, Ordering::Relaxed);
         let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
@@ -221,11 +227,7 @@ impl Fixture {
         let stub_log = root.join("stub-calls.log");
         let script_json = root.join("script.json");
 
-        let tasks = if point == Point::StagedFirstItem {
-            vec![task_spec("api", &[]), task_spec("docs", &["api"])]
-        } else {
-            vec![task_spec("api", &[])]
-        };
+        let tasks = [vec![task_spec("api", &[])], rest].concat();
 
         let script = json!({
             "review": { "verdict": "PASS" },
@@ -251,6 +253,7 @@ impl Fixture {
             .unwrap();
         let check_js: String = tasks
             .iter()
+            .filter(|t| t["writeScope"] != json!([]))
             .map(|t| {
                 let id = t["id"].as_str().unwrap();
                 format!(

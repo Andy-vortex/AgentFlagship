@@ -205,3 +205,7 @@ pub fn tries_left(attempts: &[Value], again: &[String], limit: i64) -> bool {
 #[cfg(test)]
 #[path = "carry_on_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "carry_on_end_tests.rs"]
+mod end_tests;

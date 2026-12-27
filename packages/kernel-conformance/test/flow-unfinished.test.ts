@@ -201,6 +201,45 @@ describe('a delivery cut off by the usage limit of its account', () => {
       await letIn(session, seen, 'still.txt');
     });
 
+    it('a go that the review sends back is one start and one review, and what was there can still be let in', { timeout: 300_000 }, async () => {
+      const session = await open();
+      works({ 'back.txt': { attempts: [half('back.txt')], write: { 'back.txt': 'other\n' }, lines: FINE, exit: 0 } });
+      verdicts = ['PASS', ...Array<'NEEDS_REWORK'>(8).fill('NEEDS_REWORK')];
+      const run = await approveNextPlan(kernel, events, session);
+      const before = await waits(session, run, 'back.txt');
+      const said = (await messages(session)).length;
+      const answer = await click(session, before, 'resume');
+      assert.equal(answer.status, 200, JSON.stringify(answer.body));
+      await until(async () => (await messages(session)).length > said, 'the end of it', 240_000);
+      assert.deepEqual([starts('back.txt'), reviews.length], [2, 2], 'one click, one start, one review');
+      const last = (await messages(session)).at(-1) ?? '';
+      assert.match(last, /续做没有做成/);
+      assert.match(last, /不满足/, 'the user reads what the review said: ' + last);
+      const seen = await waits(session, run, 'back.txt', '已回传');
+      assert.deepEqual([seen.expectedSha, seen.actions], [before.expectedSha, before.actions]);
+      verdicts = [];
+      await letIn(session, seen, 'back.txt');
+    });
+
+    it('when the tries are used up nobody is told to go on, and what was there can still be let in', { timeout: 300_000 }, async () => {
+      const session = await open();
+      works({ 'spent.txt': { attempts: [half('spent.txt')], lines: ['x'], exit: 1 } });
+      const run = await approveNextPlan(kernel, events, session);
+      let seen: Preview | undefined = await waits(session, run, 'spent.txt');
+      for (const count of [2, 3, 4]) {
+        const said = (await messages(session)).length;
+        const answer = await click(session, seen!, 'resume');
+        assert.equal(answer.status, 200, JSON.stringify(answer.body));
+        await until(async () => (await messages(session)).length > said, 'the end of it', 120_000);
+        assert.equal(starts('spent.txt'), count);
+        seen = await entry(session, run);
+        const last = (await messages(session)).at(-1) ?? '';
+        assert.deepEqual([/点“续做”/.test(last), seen?.actions.includes('resume')], [count < 4, count < 4], last + JSON.stringify(seen));
+      }
+      assert.ok(seen && !seen.continues && !/点“续做”/.test(seen.reason) && told(seen.unfinished), JSON.stringify(seen));
+      await letIn(session, seen, 'spent.txt');
+    });
+
     it('a run that was continued tells it at the click', { timeout: 300_000 }, async () => {
       const session = await open();
       works({ 'kept.txt': half('kept.txt'), 'other.txt': { exit: 1, lines: ['x'] } });
