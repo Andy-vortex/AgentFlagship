@@ -82,7 +82,8 @@ describe('local folder projects on Windows: names that differ only in case', { s
     const receipt = await waitForDelivery(p.kernel, p.sessionId, run, tried) as any;
     const now = tree(p.folder);
     const left = Object.keys(now).filter(name => name.toLowerCase() === 'src/readme.md').map(name => now[name]);
-    assert.deepEqual(left, [mine['src/Readme.md']], `the user's file; the folder is now ${JSON.stringify(now)}, the user was told: ${receipt.writeBack.message}`);
+    const undone = receipt.reason === 'MERGED' ? `; undo ${(await undo(p, run, receipt)).status} leaves ${JSON.stringify(tree(p.folder))}` : '';
+    assert.deepEqual(left, [mine['src/Readme.md']], `the user's file; the folder was ${JSON.stringify(now)}, the user was told: ${receipt.writeBack.message}${undone}`);
     assert.equal(receipt.writeBack.state, 'refused', state(p, receipt));
     assert.match(receipt.writeBack.message, /src\/README\.md：和“src\/Readme\.md”只差大小写/u);
     assert.deepEqual(now, mine);
