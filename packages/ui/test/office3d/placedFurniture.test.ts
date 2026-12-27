@@ -6,6 +6,7 @@ import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { FURNITURE_BY_ASSET_KEY } from '../../src/office3d/logic/catalogArt.ts';
 import { blockedCells, placementAt } from '../../src/office3d/logic/furnitureGrid.ts';
 import { isMadeModel } from '../../src/office3d/logic/furniture.ts';
+import { memberZoneOf } from '../../src/office3d/logic/members.ts';
 import { createOfficePlanner } from '../../src/office3d/logic/officePlan.ts';
 import { FULL_WITHIN } from '../../src/office3d/scene/farFurniture.ts';
 import { bakeModel, bulbParts, chairParts, mugParts, placeMatrix, type Part, type PieceView } from '../../src/office3d/scene/instancing.ts';
@@ -95,7 +96,7 @@ test('P6: the camera close to one piece has its square drawn in full and the res
 test('P7: the fullest room, pieces on every spot of the floor, is few enough meshes for the draw calls there are', () => {
   // 96 draw calls in the picture and 39 for the shadow with one mesh per quarter, of 160 and 100 (scripts/office3d-budget.json).
   for (const level of [0, 1, 2, 3, 4, 5, 6] as const) {
-    const { plan } = createOfficePlanner<{ id: string }>(() => 'desks')({ level, facilities: new Set() }, [], new Map());
+    const { plan } = createOfficePlanner(memberZoneOf)({ level, facilities: new Set() }, [], new Map());
     const blocked = blockedCells(plan);
     const keys = new Set<string>();
     for (let row = 0; row < plan.gridRows; row++) for (let col = 0; col < plan.gridCols; col++) {

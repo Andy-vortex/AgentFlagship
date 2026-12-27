@@ -13,6 +13,7 @@ import { PageElement, PageEvent, User, openMiniPage, settle } from '../fixtures/
 import { companyFurniture, freePlaceFor } from '../../src/office3d/logic/companyFurniture.ts';
 import { blockedCells } from '../../src/office3d/logic/furnitureGrid.ts';
 import { MARKER_MODELS } from '../../src/office3d/logic/furniture.ts';
+import { memberZoneOf } from '../../src/office3d/logic/members.ts';
 import { createOfficePlanner } from '../../src/office3d/logic/officePlan.ts';
 import { placeFinder, placeSpot } from '../../src/office3d/logic/placePreview.ts';
 import { madeGeometry } from '../../src/office3d/scene/madeFurniture.ts';
@@ -294,7 +295,7 @@ test('no place, no connection, no layout: the button says why and does nothing',
 });
 
 test('in a room without a free place nothing is shown, and every piece of the catalog has its place in an empty one', () => {
-  const plan = createOfficePlanner<{ id: string }>(() => 'desks' as never)({ level: 3 } as never, [], new Map()).plan;
+  const plan = createOfficePlanner(memberZoneOf)({ level: 3 }, [], new Map()).plan;
   const find = placeFinder([], plan);
   assert.equal(placeSpot(byId(PLANT), [], plan, new Uint8Array(plan.gridCols * plan.gridRows).fill(1)), 'full');
   assert.equal(placeSpot(byId('decor.wall.brick'), [], plan, blockedCells(plan)), null);
