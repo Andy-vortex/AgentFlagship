@@ -1,49 +1,262 @@
-// A press agrees to something only when the hand went to that button. Buttons come and go under a pointer that rests: a
-// set of commands is refused, revoked or read again, the list moves, a message appears above it. Whoever then presses once
-// more, soon or late, means what was there before. The browser does not tell: its count of clicks (oneClick.ts) starts
-// anew after half a second or a few pixels. So the place of the last press is kept until the pointer has been away from
-// it, and there a button that agrees takes a press only if that last press was on it already.
-// A key needs none of this: where the focus goes when a button is gone is decided in disabledFocus.ts.
-import type { MouseEvent } from 'react';
+// A press agrees to something only when the user saw it there and went to it. Buttons come and go under a pointer that
+// rests or is on its way: a set of commands is refused, revoked or read again, the list moves, the page scrolls. Whoever
+// presses then means what was there before (CMD-UI-R2: a list came back and 6 ms later 「允许执行」 of another set took the
+// press). The browser does not tell, so this file watches every button that agrees, in every frame, and hears every press:
+// - It has been to be seen for SEEN: what its place shows (its text), what it stands for (its name) and where it stands
+//   have been the same since a frame that was drawn. Read again, moved, scrolled, a window of another size, covered and
+//   free again: the time starts anew. That it was off for a moment does not count: what the user saw stayed.
+// - The mouse went to it: when it last moved by itself, it pointed at this button. (A pen and a finger do not hover.)
+// - The last press at this place was on this button too, or it stood here already at that press, or the pointer has been
+//   away since: a hand that rests, and trembles, means what it pressed before.
+// - The focus went to it by a key that moves the focus (Tab, the arrows), for a press of Enter or Space.
+// - Between the press and the release none of this changed, and the release was on the button.
+// - Assistive technology that presses it without a key (a click with `detail` 0 and no key down) needs only that what it
+//   stands for and its text have been the same for SEEN: it reads them out wherever the page is scrolled to.
+// A press that is not taken leaves the focus on the place the button is in (disabledFocus.ts), so that the next key does
+// nothing, and the caller says why. Nothing here stops a key: which presses of a key count is heldKeys.ts, and it goes
+// first. This file only has to hear the keys before heldKeys.ts takes them away, so main.tsx loads it before all else.
+//
+// To use it elsewhere: spread agreesTo(...) on the button (or the label of a checkbox), put `data-focus-place` on what it is
+// about (the card, the row: its text is what the user agrees to), and show whyNot(...) there, below the button, so that the
+// words do not push it away. While it is pressed it may shrink or grow around its middle (index.css), but not move: then it would take no press.
+import type { MouseEvent as ReactMouseEvent } from 'react';
+import { focusOrPlace, placeOf } from './disabledFocus.ts';
+import { pressesButtons } from './world/pressGate.ts';
 
 /** How far away the pointer must have been, in CSS pixels: about the height of a button, more than a hand trembles. */
 export const AWAY = 24;
 
+/**
+ * How long, in ms, before a press counts. A press that was on its way to something else comes within the time to react to
+ * a change, a quarter of a second, and the time to stop the hand; the second of two quick clicks within half a second,
+ * what systems take for a double click. Browsers guard their own questions with the same half second.
+ */
+export const SEEN = 500;
+
 /** Put on a button that agrees, with a name for what it agrees to. */
 const NAME = 'data-agrees-to';
 
-/** `on`: the name of the button that every press at this place was on; null when one was on anything else. */
-let last: { x: number; y: number; on: string | null } | null = null;
+/** Why a press was not taken. */
+export type NotMeant = 'elsewhere' | 'came-under' | 'just-changed' | 'just-changed-key' | 'focus';
+
+/** What there is to see of a button, from when on; another object as soon as any of it changes. `told`: since when it says the same, in sight or not. */
+interface Sight { name: string; text: string; at: number[]; open: boolean; frames: number; since: number | null; told: number | null }
+
+const watched = new Map<HTMLElement, Sight>();
+/** Where the mouse was when it last moved by itself, on the screen, and the button it pointed at. */
+let hand: { x: number; y: number; on: string | null } | null = null;
+/** The last press, until the pointer has been away. `on`: the button that every press at this place was on; null when one was on anything else. */
+let last: { x: number; y: number; at: number; on: string | null } | null = null;
+let press: { el: HTMLElement; sight: Sight | undefined; why: NotMeant | null } | null = null;
+let key: { key: string; down: boolean; el: HTMLElement | null; sight?: Sight; why: NotMeant | null } | null = null;
+/** What the focus is on, and what that stood for when the user moved it there; null: it came another way. */
+let focus: { el: HTMLElement; name: string | null } | null = null;
+let movesFocus = false;
+let frame = 0;
+
+const agreeing = (target: EventTarget | null) => (target instanceof Element ? target.closest<HTMLElement>(`[${NAME}]`) : null);
+const nameOf = (el: HTMLElement | null) => el?.getAttribute(NAME) ?? null;
+
+/** Whether the button can be seen at one of three points: not scrolled out, not under anything. One that is off lets the pointer through. */
+function isOpen(el: HTMLElement, box: DOMRect): boolean {
+  const place = placeOf(el);
+  return [box.left + 3, box.left + box.width / 2, box.right - 3].some((x) => {
+    const hit = document.elementFromPoint(x, box.top + box.height / 2);
+    return !!hit && (el.contains(hit) || (hit.contains(el) && !!place?.contains(hit)));
+  });
+}
+
+/** Notes what every button shows and where it is. In a frame that is drawn now, what has been drawn before can be seen. */
+function look(drawing = false): void {
+  for (const [el, was] of watched) {
+    const name = nameOf(el);
+    if (!el.isConnected || name === null) { watched.delete(el); continue; }
+    const place = placeOf(el), box = el.getBoundingClientRect(), around = place?.getBoundingClientRect() ?? box;
+    // Its middle and its size without a transform: index.css draws every button a little smaller while it is pressed.
+    const at = [box.left + box.width / 2, box.top + box.height / 2, el.offsetWidth, el.offsetHeight, around.left, around.top];
+    const text = (place ?? el).textContent ?? '', open = isOpen(el, box);
+    let sight = was;
+    // Measured from where it was first seen, so that something that creeps is not at rest.
+    if (was.name !== name || was.text !== text || was.open !== open || was.at.length !== at.length || at.some((n, i) => Math.abs(n - was.at[i]) > 1)) {
+      sight = { name, text, at, open, frames: 0, since: null, told: was.name === name && was.text === text ? was.told : null };
+      watched.set(el, sight);
+    }
+    if (!drawing || sight.since !== null || ++sight.frames < 2) continue;
+    sight.told ??= performance.now();
+    if (open) sight.since = performance.now();
+  }
+}
+
+function everyFrame(): void {
+  look(true);
+  frame = watched.size ? requestAnimationFrame(everyFrame) : 0;
+}
+
+function watch(el: HTMLElement | null): void {
+  if (!el || watched.has(el)) return;
+  watched.set(el, { name: '', text: '', at: [], open: false, frames: 0, since: null, told: null });
+  if (!frame) frame = requestAnimationFrame(everyFrame);
+}
+
+const longEnough = (since: number | null | undefined) => typeof since === 'number' && performance.now() - since >= SEEN;
+const hasBeenSeen = (sight: Sight | undefined) => longEnough(sight?.since);
 
 const near = (e: { clientX: number; clientY: number }) => !!last && Math.hypot(e.clientX - last.x, e.clientY - last.y) <= AWAY;
 
+function within(el: HTMLElement, e: PointerEvent): boolean {
+  // A finger is as large as the browser says, and the browser takes it for the button it touches with any part.
+  const box = el.getBoundingClientRect(), x = (e.width || 1) / 2, y = (e.height || 1) / 2;
+  return e.clientX >= box.left - x && e.clientX <= box.right + x && e.clientY >= box.top - y && e.clientY <= box.bottom + y;
+}
+
+/** The button the pointer is at, also one that is off at the moment. */
+function pointedAt(e: PointerEvent): string | null {
+  const el = agreeing(e.target);
+  if (el) return nameOf(el);
+  const off = [...watched.keys()].find((b) => e.target instanceof Node && placeOf(b)?.contains(e.target) && within(b, e));
+  return off ? nameOf(off) : null;
+}
+
+/** The focus goes from the button, or from any other one, to the place that `el` is in. */
+function leave(el: HTMLElement): void {
+  const active = document.activeElement;
+  if (el.contains(active) || active?.closest('button')) focusOrPlace(placeOf(el));
+}
+
+function onMove(e: PointerEvent): void {
+  if (e.pointerType !== 'touch' && e.pointerType !== 'pen') {
+    // A browser also tells of a move when the page moved under a mouse that rests. Of the first one nobody can say.
+    if (!hand || e.screenX !== hand.x || e.screenY !== hand.y) hand = { x: e.screenX, y: e.screenY, on: hand && pointedAt(e) };
+  }
+  if (e.buttons === 0 && !near(e)) last = null;
+}
+
 function onDown(e: PointerEvent): void {
-  const on = e.target instanceof Element ? e.target.closest(`[${NAME}]`)?.getAttribute(NAME) ?? null : null;
-  if (last && near(e)) last.on = last.on === on ? on : null;
-  else last = { x: e.clientX, y: e.clientY, on };
+  const el = agreeing(e.target), on = nameOf(el);
+  look();
+  const sight = el ? watched.get(el) : undefined, now = performance.now();
+  const hovers = e.pointerType !== 'touch' && e.pointerType !== 'pen';
+  const before = near(e) && last!.on !== on && !(sight && sight.since !== null && last!.at >= sight.since);
+  press = el && { el, sight, why: before ? 'elsewhere' : hovers && hand?.on !== on ? 'came-under' : hasBeenSeen(sight) ? null : 'just-changed' };
+  if (!last || !near(e)) last = { x: e.clientX, y: e.clientY, at: now, on };
+  else if (last.on !== on) last.on = null;
+  else last.at = now;
 }
 
 /** A press that was drawn to somewhere else (a selection of text) leaves the pointer there. */
 function onUp(e: PointerEvent): void {
-  if (!near(e)) last = { x: e.clientX, y: e.clientY, on: null };
+  const on = press && within(press.el, e) ? nameOf(press.el) : null;
+  if (!near(e)) last = { x: e.clientX, y: e.clientY, at: performance.now(), on };
+  if (press && !on) { leave(press.el); press = null; }
 }
 
-function onMove(e: PointerEvent): void {
-  if (e.buttons === 0 && !near(e)) last = null;
+function onCancel(): void {
+  if (press) leave(press.el);
+  press = null;
 }
+
+const movesTheFocus = (e: KeyboardEvent) => e.key === 'Tab' || e.key.startsWith('Arrow');
+
+function onKeyDown(e: KeyboardEvent): void {
+  if (!e.isTrusted) return;
+  if (movesTheFocus(e)) movesFocus = true;
+  if (!pressesButtons(e.key)) return;
+  const el = agreeing(e.target);
+  if (e.repeat || (key?.down && key.key === e.key)) {
+    // A key that was pressed elsewhere is still down: heldKeys.ts lets it do nothing here, and the next one should not either.
+    if (el && key?.el !== el) leave(el);
+    key ??= { key: e.key, down: true, el: null, why: null };
+    return;
+  }
+  look();
+  const sight = el ? watched.get(el) : undefined;
+  key = { key: e.key, down: true, el, sight, why: !el || focus?.el !== el || focus.name !== nameOf(el) ? 'focus' : hasBeenSeen(sight) ? null : 'just-changed-key' };
+}
+
+function onKeyUp(e: KeyboardEvent): void {
+  if (!e.isTrusted) return;
+  if (movesTheFocus(e)) movesFocus = false;
+  const up = key;
+  // Space presses the button right after this.
+  if (up?.key !== e.key) return;
+  up.down = false;
+  setTimeout(() => { if (key === up) key = null; });
+}
+
+function onFocus(e: FocusEvent): void {
+  const el = agreeing(e.target);
+  // The window came back to the front: the focus is where the user left it.
+  if (el && focus?.el === el) return;
+  focus = el && { el, name: movesFocus ? nameOf(el) : null };
+}
+
+function onFocusGone(): void {
+  if (document.hasFocus()) focus = null;
+}
+
+function onWindowGone(): void {
+  key = null;
+  movesFocus = false;
+}
+
+let followedIn: Window | null = null;
 
 /** Watches the presses of this page from the start, so that the one that opened a panel is known in it. */
 export function followPresses(): void {
+  if (typeof window === 'undefined' || window === followedIn) return;
+  followedIn = window;
   window.addEventListener('pointerdown', onDown, true);
   window.addEventListener('pointerup', onUp, true);
+  window.addEventListener('pointercancel', onCancel, true);
   window.addEventListener('pointermove', onMove, true);
+  window.addEventListener('keydown', onKeyDown, true);
+  window.addEventListener('keyup', onKeyUp, true);
+  window.addEventListener('focusout', onFocusGone, true);
+  window.addEventListener('focusin', onFocus, true);
+  window.addEventListener('blur', onWindowGone);
+}
+
+followPresses();
+
+/** Why the click on `el` that is heard now is not taken; null: it is. */
+function judge(el: HTMLElement, detail: number): NotMeant | null {
+  look();
+  const sight = watched.get(el);
+  if (detail > 0) {
+    const mine = press?.el === el ? press : null;
+    press = null;
+    if (!mine) return 'elsewhere';
+    return mine.why ?? (mine.sight === sight ? null : 'just-changed');
+  }
+  if (key) return key.el !== el ? 'focus' : key.why ?? (key.sight === sight ? null : 'just-changed-key');
+  return longEnough(sight?.told) ? null : 'just-changed';
 }
 
 /** For a button that agrees to `name`: `agree` runs only on a press that was meant for it, `notMeant` on any other. */
-export function agreesTo(name: string, agree: () => void, notMeant: () => void) {
-  return {
-    [NAME]: name,
-    // `detail` is 0 for a key and for assistive technology, which press what has the focus.
-    onClick: (e: MouseEvent) => (e.detail === 0 || last?.on === name ? agree : notMeant)(),
+export function agreesTo(name: string, agree: () => void, notMeant: (why: NotMeant) => void) {
+  const heard = (e: ReactMouseEvent<HTMLElement>) => {
+    const why = judge(e.currentTarget, e.detail);
+    if (!why) { agree(); return; }
+    leave(e.currentTarget);
+    notMeant(why);
   };
+  return { [NAME]: name, ref: watch, onClick: heard };
+}
+
+/** The same for the <label> around a checkbox: a click in it ticks nothing by itself, `agree` does. */
+export function labelAgreesTo(name: string, agree: () => void, notMeant: (why: NotMeant) => void) {
+  const { onClick, ...rest } = agreesTo(name, agree, notMeant);
+  return { ...rest, onClickCapture: (e: ReactMouseEvent<HTMLElement>) => { e.preventDefault(); e.stopPropagation(); onClick(e); } };
+}
+
+/** What to tell the user about a press that was not taken. `not`: what did not happen; `what` stands there; `button`: its words. */
+export function whyNot(why: NotMeant, not: string, what: string, button: string): string {
+  const said: Record<NotMeant, string> = {
+    elsewhere: `指针刚在这里点过别的，这一下不算。把指针移开（触屏先点一下别处），看清${what}再点「${button}」。`,
+    'came-under': `「${button}」是自己来到指针底下的，不是指针移过去的，这一下不算。看清${what}，动一下指针再点。`,
+    'just-changed': `这里刚刚变了或移动过，这一下不算。请再看一眼${what}，然后重新点「${button}」。`,
+    'just-changed-key': `这里刚刚变了或移动过，这一下不算。请再看一眼${what}，然后按 Tab 移到「${button}」上重新按。`,
+    focus: `焦点不是用 Tab 键移到「${button}」上的，这一下不算。看清${what}，按 Tab 移过去再按。`,
+  };
+  return `${not}：${said[why]}`;
 }

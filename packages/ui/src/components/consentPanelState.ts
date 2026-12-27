@@ -1,4 +1,5 @@
 import type { ExternalSourceId, ExternalSourceInfo, WorkspaceCommandRequest } from '@agent-office/shared';
+import { whyNot, type NotMeant } from './pressOrigin.ts';
 
 function messageOf(err: unknown): string {
   return err instanceof Error ? err.message : String(err);
@@ -69,6 +70,8 @@ export class WorkspaceCommandList {
   }
 
   private disposed = false;
+  /** actionError 说的是一下没有算数的按，不是一次失败：那一组没有了，这句话也就没有意义了。 */
+  private notTaken = false;
 
   private set(next: Partial<CommandListState>): void {
     if (this.disposed) return;
@@ -95,20 +98,24 @@ export class WorkspaceCommandList {
     }
     try {
       const { requests } = await this.api.list(workspacePath);
-      if (seq === this.seq) this.set({ requests: inPlace(this.current.requests, requests), loading: false, loadError: null });
+      if (seq !== this.seq) return;
+      const over = this.notTaken && !requests.some((request) => request.id === this.current.actionOn);
+      this.set({ requests: inPlace(this.current.requests, requests), loading: false, loadError: null, ...(over && { actionError: null, actionOn: null }) });
     } catch (err) {
       if (seq === this.seq) this.set({ loading: false, loadError: messageOf(err) });
     }
   }
 
-  /** 点到了「允许执行」，但不是冲着它去的（pressOrigin.ts）：什么都不做，说清怎么点才算。 */
-  notMeant(request: WorkspaceCommandRequest): void {
-    this.set({ actionOn: request.id, actionError: '没有允许：指针刚在这里点过别的，这一下不算。把指针移开（触屏先点一下别处），看清命令再点「允许执行」。' });
+  /** 点到了「允许执行」或「撤销」，但不是冲着它去的（pressOrigin.ts）：什么都不做，说清为什么不算、怎么点才算。 */
+  notMeant(request: WorkspaceCommandRequest, action: 'approve' | 'revoke', why: NotMeant): void {
+    this.notTaken = true;
+    this.set({ actionOn: request.id, actionError: action === 'approve' ? whyNot(why, '没有允许', '命令', '允许执行') : whyNot(why, '没有撤销', '命令', '撤销') });
   }
 
   async act(request: WorkspaceCommandRequest, action: 'approve' | 'refuse' | 'revoke'): Promise<void> {
     if (this.current.busy !== null) return; // one at a time, also before the buttons are drawn as disabled
     const workspacePath = this.current.workspacePath;
+    this.notTaken = false;
     this.set({ busy: request.id, actionOn: request.id, actionError: null });
     try {
       if (action === 'revoke') await this.api.revoke(request.id);
@@ -132,6 +139,8 @@ export interface SourceListState {
   loading: boolean;
   error: string | null;
   busy: ExternalSourceId[];
+  /** 点了某一项但没有算数，说在那一项下面；下一次勾选时清掉 */
+  notTaken: { on: ExternalSourceId; text: string } | null;
 }
 
 export interface SourceListApi {
@@ -140,7 +149,7 @@ export interface SourceListApi {
 }
 
 export function initialSourceListState(): SourceListState {
-  return { sources: null, loading: true, error: null, busy: [] };
+  return { sources: null, loading: true, error: null, busy: [], notTaken: null };
 }
 
 /**
@@ -208,9 +217,14 @@ export class ExternalSourceList {
     }
   }
 
+  /** 点到了某一项，但不是冲着它去的（pressOrigin.ts）：不勾选，说清怎么点才算。 */
+  notMeant(source: ExternalSourceInfo, why: NotMeant): void {
+    this.set({ notTaken: { on: source.id, text: whyNot(why, '没有勾选', '这一项', source.name) } });
+  }
+
   async toggle(id: ExternalSourceId, granted: boolean): Promise<void> {
     this.begin();
-    this.set({ busy: [...this.current.busy, id], error: null });
+    this.set({ busy: [...this.current.busy, id], error: null, notTaken: null });
     let result: { sources: ExternalSourceInfo[] } | null = null;
     let error: string | null = null;
     try {

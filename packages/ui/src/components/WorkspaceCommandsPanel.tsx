@@ -13,7 +13,7 @@ import {
   type CommandListState,
 } from './consentPanelState';
 import { oneClickPerBurst } from './oneClick.ts';
-import { agreesTo } from './pressOrigin.ts';
+import { agreesTo, type NotMeant } from './pressOrigin.ts';
 
 const STATUS_LABEL: Record<WorkspaceCommandRequest['status'], { text: string; cls: string }> = {
   pending: { text: '等你确认', cls: 'text-amber-700 dark:text-amber-300 border-amber-500/25 bg-amber-500/10' },
@@ -54,8 +54,8 @@ export interface WorkspaceCommandsViewProps {
   state: CommandListState;
   onRefresh: () => void;
   onAct: (request: WorkspaceCommandRequest, action: 'approve' | 'refuse' | 'revoke') => void;
-  /** 点在「允许执行」上，但指针是在它出现之前就停在那里的 */
-  onNotMeant: (request: WorkspaceCommandRequest) => void;
+  /** 点在「允许执行」或「撤销」上，但那一下不是冲着它去的（pressOrigin.ts） */
+  onNotMeant: (request: WorkspaceCommandRequest, action: 'approve' | 'revoke', why: NotMeant) => void;
 }
 
 export const WorkspaceCommandsView: React.FC<WorkspaceCommandsViewProps> = ({ state, onRefresh, onAct, onNotMeant }) => {
@@ -136,7 +136,7 @@ export const WorkspaceCommandsView: React.FC<WorkspaceCommandsViewProps> = ({ st
                     <button
                       type="button"
                       disabled={waiting || hidden.length > 0}
-                      {...agreesTo(`${request.id} ${request.contentHash}`, () => onAct(request, 'approve'), () => onNotMeant(request))}
+                      {...agreesTo(`${request.id} ${request.contentHash}`, () => onAct(request, 'approve'), (why) => onNotMeant(request, 'approve', why))}
                       className="h-6 px-2.5 rounded-md border border-emerald-500/30 bg-emerald-500/10 text-ao-caption text-emerald-700 dark:text-emerald-300 cursor-pointer disabled:opacity-50 disabled:pointer-events-none"
                     >
                       允许执行
@@ -157,7 +157,8 @@ export const WorkspaceCommandsView: React.FC<WorkspaceCommandsViewProps> = ({ st
                   <button
                     type="button"
                     disabled={waiting}
-                    onClick={() => onAct(request, 'revoke')}
+                    // 撤销以后这条记录就没有了，点一下恢复不了；「不执行」留着记录，随时能改回来，所以不必这样守。
+                    {...agreesTo(`${request.id} ${request.contentHash} revoke`, () => onAct(request, 'revoke'), (why) => onNotMeant(request, 'revoke', why))}
                     className="h-6 px-2.5 rounded-md border border-ao-hairline text-ao-caption text-ao-muted cursor-pointer disabled:opacity-50"
                   >
                     撤销
@@ -193,7 +194,7 @@ export const WorkspaceCommandsPanel: React.FC<{ workspacePath: string; api?: Com
       state={visibleCommandListState(state, workspacePath)}
       onRefresh={() => void list.current?.load()}
       onAct={(request, action) => void list.current?.act(request, action)}
-      onNotMeant={(request) => list.current?.notMeant(request)}
+      onNotMeant={(request, action, why) => list.current?.notMeant(request, action, why)}
     />
   );
 };
