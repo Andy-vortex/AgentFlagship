@@ -206,7 +206,7 @@ const STATUS_READS: Record<string, number> = {
   'office3d/logic/members.ts': 2, 'store/useOfficeStore.ts': 8, 'utils/deskSignals.ts': 1, 'utils/flowEvents.ts': 2, 'utils/memberState.ts': 1, 'utils/shownStatus.ts': 5, 'utils/teamVoice.ts': 6, 'utils/threadBatches.ts': 1,
 };
 /** The words of a halt: in the one table; as the name of the button in what the kernel's refusal is told as; and about something else. */
-const OWN_WORDS: Record<string, number> = { 'api/errors.ts': 1, 'components/BenchmarkTab.tsx': 1, 'utils/shownStatus.ts': 14 };
+const OWN_WORDS: Record<string, number> = { 'api/errors.ts': 1, 'components/BenchmarkTab.tsx': 1, 'utils/shownStatus.ts': 13 };
 const files = (dir: string): string[] => readdirSync(dir, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? files(join(dir, e.name)) : /\.tsx?$/.test(e.name) ? [join(dir, e.name)] : []));
 
 test('every place that looks at the status of the kernel is known: a new one takes the shown state, or says here why not', () => {

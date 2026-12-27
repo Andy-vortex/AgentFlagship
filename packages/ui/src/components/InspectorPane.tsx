@@ -51,6 +51,8 @@ import {
 } from '../utils/exitConfirmation';
 import { useSharedSecondClock } from '../utils/useSharedClock';
 import { ENDED_WORD, endedByUser, stateOf } from '../utils/shownStatus';
+import { threadNow } from '../utils/memberState';
+import { ToneSign } from './MemberToneMark';
 import { CliBrandIcon, getCliTheme } from '../utils/cliTheme';
 import {
   type WorktreeFileNode,
@@ -1301,6 +1303,7 @@ export const InspectorPane: React.FC = () => {
 
   const state = stateOf(activeThread);
   const meta = getThreadStatusMeta(state.kind);
+  const outputTone = threadNow(activeThread).tone;
   const exitView = describeExitConfirmation(activeThread.exitConfirmation, exitNowMs);
   const activeAgentObj = agents.find((a) => a.id === activeThread.agentId);
   const activeQuota = resolveAgentQuota({
@@ -1608,18 +1611,8 @@ export const InspectorPane: React.FC = () => {
                 className="shrink-0 px-4 py-1 bg-ao-rail border-b border-ao-hairline flex items-center justify-between gap-2 text-ao-caption text-ao-secondary font-mono-tabular"
               >
                 <div className="flex items-center gap-2 min-w-0">
-                  <span
-                    className={`w-1.5 h-1.5 rounded-full shrink-0 ${
-                      state.shape || state.kind === 'ENDED' || state.kind === 'PENDING'
-                        ? 'bg-ao-secondary'
-                        : state.atWork
-                        ? 'bg-emerald-500 animate-pulse'
-                        : state.kind === 'FAILED'
-                          ? 'bg-red-500'
-                          : 'bg-emerald-500'
-                    }`}
-                  />
-                  <span className={state.atWork ? 'text-emerald-500 font-medium shrink-0' : 'shrink-0'}>
+                  <ToneSign tone={outputTone} />
+                  <span className={outputTone === 'working' ? 'text-emerald-500 font-medium shrink-0' : 'shrink-0'}>
                     {state.output}
                   </span>
                   <span className="shrink-0">· {lineCount} 行</span>

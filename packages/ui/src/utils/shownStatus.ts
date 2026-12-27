@@ -57,7 +57,7 @@ const STATES: Readonly<Record<ShownStatus, Omit<MemberState, 'kind'>>> = {
   ASKING: still({ list: '等你决定', chat: '等你决定', node: '等你', edge: null, desk: '等你决定', card: '等你决定', output: '还没开始，等你决定' }),
   DISPATCHING: goes({ list: '派发中', chat: '准备中', node: '派发', edge: '派发中', desk: '派发中', card: '刚接手', output: '实时输出传输中' }),
   RUNNING: goes({ list: '执行中', chat: '在做', node: '在做', edge: '执行中', desk: '执行中', card: '正在执行', output: '实时输出传输中' }),
-  REVIEWING: goes({ list: '验收中', chat: '等验收', node: '验收', edge: '任务核验中', desk: '复核中', card: '验收中', output: '实时输出传输中' }),
+  REVIEWING: goes({ list: '验收中', chat: '等验收', node: '验收', edge: '任务核验中', desk: '复核中', card: '验收中', output: '做完了，在等验收' }),
   REWORKING: goes({ list: '返工中', chat: '在重做', node: '返工', edge: null, desk: '返工中', card: '返工中', output: '实时输出传输中' }),
   PAUSED: halted('已暂停', 'pause', '已暂停，没有新输出', '停在半路', null),
   PARTLY: halted('部分停着', 'partly', '有一部分还停着，输出可能不全', '有一部分还停着', again),

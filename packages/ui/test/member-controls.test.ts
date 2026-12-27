@@ -9,6 +9,9 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import React from 'react';
 import { User, openMiniPage, settle, type PageElement } from './fixtures/miniPage.ts';
 
+import type { MemberTone } from '../src/utils/memberState.ts';
+import type { ShownStatus } from '../src/utils/shownStatus.ts';
+
 const root = fileURLToPath(new URL('../', import.meta.url));
 Object.defineProperty(globalThis, 'localStorage', {
   configurable: true, writable: true, value: { getItem: () => null, setItem() {}, removeItem() {}, clear() {} },
@@ -448,6 +451,24 @@ test('the title of the workspace counts who is at work, not what waits for its r
     app.render(h(DockedWorkspacePanel, { key: opened++ }));
     await settle();
     assert.equal(document.body.textContent.match(/\d+ 件在做/)?.[0] ?? null, words);
+  }
+});
+
+test('over the output of a task: every state has the sign that it has everywhere', async () => {
+  const PART = { pids: [12], reason: '没放开' };
+  // Every state by name: one more in the type does not compile here until its sign is said.
+  const states: Record<ShownStatus, [object, MemberTone]> = {
+    PENDING: [{ status: 'PENDING' }, 'waitingOthers'], ASKING: [{ status: 'PENDING', latestLine: NAMED }, 'waiting'], DISPATCHING: [{ status: 'DISPATCHING' }, 'working'],
+    RUNNING: [{}, 'working'], REVIEWING: [{ status: 'REVIEWING' }, 'waitingOthers'], REWORKING: [{ status: 'REWORKING' }, 'working'],
+    PAUSED: [{ paused: true }, 'paused'], PARTLY: [{ partlyPaused: PART }, 'partly'], MAYBE_PARTLY: [{ partlyPaused: { ...PART, pids: [] } }, 'partly'],
+    DONE: [{ status: 'DONE' }, 'done'], FAILED: [{ status: 'FAILED', reworkReason: '退出码 1' }, 'failed'], ENDED: [{ status: 'FAILED', reworkReason: '用户手动终止' }, 'idle'],
+  };
+  for (const [state, [more, tone]] of Object.entries(states)) {
+    await inspector(more);
+    const line = tid('terminal-live-status');
+    assert.equal(signIn(line), tone, state);
+    assert.equal(!!line.querySelector('[data-node-mark]')!.querySelector('svg'), !['done', 'idle'].includes(tone), `${state}: only what is over has a dot`);
+    assert.equal(/实时输出传输中/.test(line.textContent), tone === 'working', `${state}: the words`);
   }
 });
 
