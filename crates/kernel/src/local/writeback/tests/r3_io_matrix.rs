@@ -549,37 +549,49 @@ fn op_kind_tag(kind: OpKind) -> &'static str {
     }
 }
 
-#[test]
-fn x2_io_and_recover_matrices_sampled() {
-    io_and_recover_matrices_sampled(Vol::Links, "");
-}
+/// All sampled cases, and those of the parts: errors that come once, that stay, and that say busy or unsupported
+/// while writing back, and then the failures of a recovery.
+const SAMPLED_CASES: usize = 316;
+const SAMPLED_CASES_OF_PART: [usize; 4] = [68, 59, 105, 84];
+const RECOVER_PART: usize = 3;
 
-/// The same faults on a volume without hard links.
-#[test]
-fn x2_io_and_recover_matrices_sampled_without_hard_links() {
-    io_and_recover_matrices_sampled(Vol::NoLinks, "x");
-}
+matrix_in_parts!(|part| io_and_recover_matrices_sampled(Vol::Links, "", part), SAMPLED_CASES, SAMPLED_CASES_OF_PART;
+    0 x2_io_matrix_sampled_errors_that_come_once,
+    1 x2_io_matrix_sampled_errors_that_stay,
+    2 x2_io_matrix_sampled_busy_and_unsupported,
+    3 x2_recover_matrix_sampled,
+);
 
-fn io_and_recover_matrices_sampled(vol: Vol, x: &str) {
+// The same faults on a volume without hard links.
+matrix_in_parts!(|part| io_and_recover_matrices_sampled(Vol::NoLinks, "x", part), SAMPLED_CASES, SAMPLED_CASES_OF_PART;
+    0 x2_io_matrix_sampled_errors_that_come_once_without_hard_links,
+    1 x2_io_matrix_sampled_errors_that_stay_without_hard_links,
+    2 x2_io_matrix_sampled_busy_and_unsupported_without_hard_links,
+    3 x2_recover_matrix_sampled_without_hard_links,
+);
+
+fn io_and_recover_matrices_sampled(vol: Vol, x: &str, part: usize) {
     let mut rng = SplitMix64::new(IO_MATRIX_SAMPLE_SEED);
+    let mut cases = CasesOfPart::default();
     let mut seen_cp = BTreeSet::new();
     let mut seen_scen = BTreeSet::new();
     let mut seen_fault = BTreeSet::new();
     let mut seen_io_kinds = BTreeSet::new();
     let mut seen_crash_kinds = BTreeSet::new();
-    let fx_probe = fixture(&format!("{x}iocov"));
+    let fx_probe = fixture(&format!("{x}iocov{part}"));
 
     // 1. Sampled apply-time IO matrices (io_once, io_persist, busy_persist, unsupported_persist).
     // Include deterministic coverage across all 7 scenarios and all 4 fault modes, plus op 0/1/2/4
     // from 0..4 so N13 (rollback first-pass normalization) and Item 2 (Unfinished) are always hit.
     // Note: Chmod (op 3) has no injectable IO because `exec_chmod` does not go through `retry_io`.
+    // The sample is drawn for all parts in each of them, so that a case is the same whatever the parts are.
     let io_modes = [
-        (Fail::Once, "sio1", &SCENS[..]),
-        (Fail::Persist, "siop", &SCENS[..]),
-        (Fail::PersistBusy, "sbsp", &SCENS[..]),
-        (Fail::PersistUnsupported, "susp", &[Scen::None, Scen::MoveAsideWrite(0), Scen::VerifyAppend(0)][..]),
+        (0, Fail::Once, "sio1", &SCENS[..]),
+        (1, Fail::Persist, "siop", &SCENS[..]),
+        (2, Fail::PersistBusy, "sbsp", &SCENS[..]),
+        (2, Fail::PersistUnsupported, "susp", &[Scen::None, Scen::MoveAsideWrite(0), Scen::VerifyAppend(0)][..]),
     ];
-    for (mode, name, scens) in io_modes {
+    for (io_part, mode, name, scens) in io_modes {
         for (si, &scen) in scens.iter().enumerate() {
             for op in [0usize, 1, 2, 4] {
                 for from in 0..5u32 {
@@ -589,7 +601,7 @@ fn io_and_recover_matrices_sampled(vol: Vol, x: &str) {
                         continue;
                     }
                     let tag = format!("{x}{name}{si}o{op}f{from}");
-                    if run_combo(vol, &tag, scen, None, Some(FailSpec { op, from, mode }), None) {
+                    if cases.is_own(&tag, io_part == part) && run_combo(vol, &tag, scen, None, Some(FailSpec { op, from, mode }), None) {
                         seen_scen.insert(scen_kind_tag(scen));
                         seen_fault.insert(fail_kind_tag(mode));
                         seen_io_kinds.insert(op_kind_tag(fx_probe.kinds[op]));
@@ -622,7 +634,8 @@ fn io_and_recover_matrices_sampled(vol: Vol, x: &str) {
             _ => Scen::None,
         };
         // First ensure the crash point itself triggers cleanly with a recover pass.
-        if run_combo(vol, &format!("{x}srcp{ci}"), scen, Some(cp), None, None) {
+        let tag = format!("{x}srcp{ci}");
+        if cases.is_own(&tag, part == RECOVER_PART) && run_combo(vol, &tag, scen, Some(cp), None, None) {
             seen_cp.insert(crash_kind_tag(cp));
             seen_scen.insert(scen_kind_tag(scen));
             if let Some(op_idx) = crash_op_index(cp) {
@@ -633,7 +646,9 @@ fn io_and_recover_matrices_sampled(vol: Vol, x: &str) {
         for (mi, mode) in [Fail::Once, Fail::Persist, Fail::PersistBusy].iter().enumerate() {
             for from in 0..=1u32 {
                 let tag = format!("{x}srf{ci}m{mi}f{from}");
-                if run_combo(vol, &tag, scen, Some(cp), None, Some(FailSpec { op: 0, from, mode: *mode })) {
+                if cases.is_own(&tag, part == RECOVER_PART)
+                    && run_combo(vol, &tag, scen, Some(cp), None, Some(FailSpec { op: 0, from, mode: *mode }))
+                {
                     seen_cp.insert(crash_kind_tag(cp));
                     seen_fault.insert(fail_kind_tag(*mode));
                     if let Some(op_idx) = crash_op_index(cp) {
@@ -644,7 +659,28 @@ fn io_and_recover_matrices_sampled(vol: Vol, x: &str) {
         }
     }
 
-    // Coverage guard 1: every crash point kind hit at least once.
+    cases.assert_count(SAMPLED_CASES, SAMPLED_CASES_OF_PART[part]);
+
+    // Coverage guard 1: every injected fault type hit at least once, each in the parts that have it.
+    let faults: &[&str] = [&["Once"][..], &["Persist"], &["PersistBusy", "PersistUnsupported"], &["Once", "Persist", "PersistBusy"]][part];
+    for expected in faults {
+        assert!(seen_fault.contains(expected), "sampled IO/recover matrix missed fault type {expected}; seen={seen_fault:?}");
+    }
+    if part != RECOVER_PART {
+        // Coverage guard 2: every user-action hook kind hit at least once by each kind of IO error.
+        for expected in ["None", "MoveAsideWrite", "PlaceCreate", "VerifyAppend"] {
+            assert!(seen_scen.contains(expected), "sampled IO matrix missed user hook {expected}; seen={seen_scen:?}");
+        }
+        // Coverage guard 3: every injectable operation kind hit by IO injection (Chmod has no injectable IO
+        // because `exec_chmod` does not go through `retry_io`). The sampled busy and unsupported errors on an added
+        // file never come to pass: an added file is hit in the first two parts.
+        let kinds: &[&str] = if part == 2 { &["Modify", "Delete"] } else { &["Add", "Modify", "Delete"] };
+        for expected in kinds {
+            assert!(seen_io_kinds.contains(expected), "sampled IO matrix missed injected IO op kind {expected}; seen={seen_io_kinds:?}");
+        }
+        return;
+    }
+    // Coverage guard 4: every crash point kind and all four operation kinds hit by crashes.
     for expected in [
         "AfterProbeLinked",
         "AfterJournal",
@@ -656,23 +692,10 @@ fn io_and_recover_matrices_sampled(vol: Vol, x: &str) {
         "BeforeFinish",
         "InRollbackAfter",
     ] {
-        assert!(seen_cp.contains(expected), "sampled IO/recover matrix missed crash point {expected}; seen={seen_cp:?}");
-    }
-    // Coverage guard 2: every user-action hook kind hit at least once.
-    for expected in ["None", "MoveAsideWrite", "PlaceCreate", "VerifyAppend"] {
-        assert!(seen_scen.contains(expected), "sampled IO/recover matrix missed user hook {expected}; seen={seen_scen:?}");
-    }
-    // Coverage guard 3: every injectable operation kind hit by IO injection (Chmod has no injectable IO
-    // because `exec_chmod` does not go through `retry_io`), and all four operation kinds hit by crashes.
-    for expected in ["Add", "Modify", "Delete"] {
-        assert!(seen_io_kinds.contains(expected), "sampled IO matrix missed injected IO op kind {expected}; seen={seen_io_kinds:?}");
+        assert!(seen_cp.contains(expected), "sampled recover matrix missed crash point {expected}; seen={seen_cp:?}");
     }
     for expected in ["Add", "Modify", "Delete", "Chmod"] {
         assert!(seen_crash_kinds.contains(expected), "sampled recover matrix missed crashed op kind {expected}; seen={seen_crash_kinds:?}");
-    }
-    // Coverage guard 4: every injected fault type hit at least once.
-    for expected in ["Once", "Persist", "PersistBusy", "PersistUnsupported"] {
-        assert!(seen_fault.contains(expected), "sampled IO/recover matrix missed fault type {expected}; seen={seen_fault:?}");
     }
 }
 

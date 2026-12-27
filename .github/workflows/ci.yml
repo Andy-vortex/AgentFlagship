@@ -1182,7 +1182,7 @@ jobs:
   #
   # The fonts have 5 minutes of their own: in the last 60 runs (2026-12-24) 177 of 183 installations took at most
   # 77 s and six took 310 to 942 s, all on a slow Ubuntu mirror. 5 minutes stop such a one while the job still
-  # says why, and leave the checks of verify-world-browser 20 of their 30 minutes.
+  # says why, and leave the checks of each job 20 of their 30 minutes.
   verify-desk-browser:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
@@ -1273,8 +1273,9 @@ jobs:
         if: ${{ always() }}
         run: node scripts/ci-timed.mjs --summary
 
-  # The small world and the session rename: more than half the time of the browser checks, and growing with
-  # the world, so it has a job of its own; set up like verify-desk-browser and run beside it.
+  # The small world, the session rename and the first half of the checks of the shop; the second half has the job
+  # below. In one job they took 24 of its 30 minutes on a slow runner (run 51976142895, 2026-12-26: 1146 s for the
+  # script), and they grow with the world. Which part of the shop is where: SHOP_PARTS in scripts/world_shop_checks.py.
   verify-world-browser:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
@@ -1331,6 +1332,68 @@ jobs:
         with:
           name: verify-world-browser
           path: ${{ runner.temp }}/verify-world
+          if-no-files-found: ignore
+          retention-days: 14
+      - name: Step times
+        if: ${{ always() }}
+        run: node scripts/ci-timed.mjs --summary
+
+  # The second half of the checks of the shop, set up like verify-desk-browser and run beside it.
+  verify-shop-browser:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      GIT_AUTHOR_NAME: AgentFlagship CI
+      GIT_AUTHOR_EMAIL: ci@example.invalid
+      GIT_COMMITTER_NAME: AgentFlagship CI
+      GIT_COMMITTER_EMAIL: ci@example.invalid
+      CARGO_TERM_COLOR: never
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v5, version from packageManager
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version-file: .node-version
+          cache: pnpm
+          cache-dependency-path: pnpm-lock.yaml
+      - name: Install locked dependencies
+        run: pnpm install --frozen-lockfile
+      - name: Install the pinned Rust toolchain
+        shell: bash
+        run: |
+          rustup toolchain install
+          rustc --version
+          cargo --version
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            target
+          key: rust-release-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}
+      - name: Build the Rust kernel (release)
+        run: cargo build --release --locked -p agentflagship-kernel
+      - name: Build the UI
+        run: pnpm --filter "@agent-office/ui..." build
+      - name: Install CJK fonts (the UI is Chinese; the Ubuntu image has none)
+        timeout-minutes: 5
+        uses: ./.github/actions/cjk-fonts
+      - name: Install Playwright (Python) in a venv; uses the runner's Google Chrome
+        run: |
+          python3 -m venv "$RUNNER_TEMP/pw"
+          "$RUNNER_TEMP/pw/bin/pip" install --quiet playwright==1.66.0
+          "$RUNNER_TEMP/pw/bin/python" -c "import importlib.metadata as m; print('playwright', m.version('playwright'))"
+          google-chrome --version
+      - name: verify-shop-browser (Rust kernel)
+        run: node scripts/ci-timed.mjs verify-shop-browser "$RUNNER_TEMP/pw/bin/python" scripts/verify-shop-browser.py "$RUNNER_TEMP/verify-shop/rust"
+      - name: Keep the screenshots
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: verify-shop-browser
+          path: ${{ runner.temp }}/verify-shop
           if-no-files-found: ignore
           retention-days: 14
       - name: Step times

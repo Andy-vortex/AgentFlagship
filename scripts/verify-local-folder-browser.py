@@ -3,6 +3,7 @@ progress, the report and its ticks, a large folder's question, one past the limi
 of the panel, answered by the script, in both themes at 1024 and 1440 wide. No models."""
 from pathlib import Path
 import hashlib
+import itertools
 import json
 import os
 import re
@@ -127,8 +128,45 @@ with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_
         def step(name):
             expect(body).to_have_attribute('data-step', name, timeout=60000)
 
+        def still():
+            """The page has come to rest: its fonts are there, no transition or animation that ends is still going, and
+            what is drawn has stayed where it is for three frames. The limit only guards against a hang."""
+            page.evaluate("""async () => {
+              const frame = () => new Promise(done => requestAnimationFrame(done));
+              const going = () => document.getAnimations().some(a => a.playState === 'running' && a.effect?.getComputedTiming().endTime !== Infinity);
+              // What only turns (a waiting icon) never rests, and has no place of its own to compare.
+              const turning = new Set(document.getAnimations().filter(a => a.effect?.getComputedTiming().endTime === Infinity).map(a => a.effect.target));
+              const places = () => JSON.stringify([...document.querySelectorAll('body *')].filter(e => { for (let n = e; n; n = n.parentElement) if (turning.has(n)) return false; return true; })
+                .map(e => { const { x, y, width, height } = e.getBoundingClientRect(); return [x, y, width, height, getComputedStyle(e).opacity]; }));
+              const end = performance.now() + 30000;
+              await document.fonts.ready;
+              for (let same = 0, last = ''; same < 3;) {
+                if (performance.now() > end) throw new Error('the page never came to rest');
+                await frame();
+                const now = going() ? '' : places();
+                same = now && now === last ? same + 1 : 0;
+                last = now;
+              }
+            }""")
+
+        marks = itertools.count(1)
+        page.route('**/af-mark-*', lambda route: route.fulfill(status=204))
+
+        def settled():
+            """All that the keys and clicks so far set going is in the records of this script. The page works in turns: it has
+            drawn twice since, it has worked out a digest, which is what an agreement waits for before it is sent, and a
+            request it made after all that has arrived here, behind whatever it sent before."""
+            mark = f'{url}af-mark-{next(marks)}'
+            with page.expect_request(mark):
+                page.evaluate("""async mark => {
+                  for (let n = 0; n < 2; n++) await new Promise(done => requestAnimationFrame(done));
+                  await crypto.subtle.digest('SHA-256', new Uint8Array(4096));
+                  await new Promise(done => setTimeout(done));
+                  await fetch(mark);
+                }""", mark)
+
         def shot(name):
-            page.wait_for_timeout(250)
+            still()
             assert body.evaluate('e => e.scrollWidth <= e.clientWidth + 1'), name + ' scrolls sideways'
             page.screenshot(path=out / f'local-folder-{name}.png')
 
@@ -140,7 +178,7 @@ with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_
             expect(dialog.locator('h2')).to_be_focused()
             count = len(agreed)
             page.keyboard.press('Enter')
-            page.wait_for_timeout(200)
+            settled()
             assert len(agreed) == count, f'{name}: Enter agreed for the user'
 
         def held_down(name):
@@ -159,7 +197,7 @@ with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_
                     for _ in range(3):
                         page.keyboard.down(key)
                     page.keyboard.up(key)
-                    page.wait_for_timeout(100)
+                    settled()
                     clicks = page.evaluate('window.__clicks')
                     assert not writes and not clicks, f'{name}: {key} held down pressed {label}: {writes} {clicks}'
             dialog.locator('h2').focus()
@@ -181,7 +219,7 @@ with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_
             expect(landing).to_be_focused()
             for _ in range(5):
                 page.keyboard.down('Enter')
-            page.wait_for_timeout(300)
+            settled()
             assert opened() == count, f'{name}: the key held down went on to the button that got the focus back'
             page.keyboard.up('Enter')
 
@@ -278,7 +316,7 @@ with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_
         expect(tab(small)).to_have_attribute('aria-pressed', 'true')
         expect(page.get_by_test_id('composer-textarea')).to_be_enabled()
         assert [x['workspacePath'] for x in page.kernel_get(url + 'api/sessions').json()['sessions'] if x['title'] == small.name + ' · 协同会话'] == [str(small)]
-        page.wait_for_timeout(250)
+        still()
         page.screenshot(path=out / 'local-folder-conversation.png')
         print('PASS: consent, import, report, one ticked file, project tab with the folder icon')
 
@@ -292,7 +330,7 @@ with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_
         page.get_by_test_id('local-folder-answer').focus()
         for _ in range(5):
             page.keyboard.down('Enter')
-        page.wait_for_timeout(300)
+        settled()
         assert [w.split('/api/')[1] for w in writes if not w.endswith('/inspect')] == ['local-projects'], f'one press, held down: {writes}'
         page.keyboard.up('Enter')
         dialog.locator('h2').focus()
@@ -359,7 +397,7 @@ with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_
         expect(page.get_by_test_id('local-import-unread')).to_have_count(1)
         page.keyboard.press('Enter')
         page.keyboard.type('接着写')
-        page.wait_for_timeout(500)
+        settled()
         expect(dialog).to_have_count(0)
         expect(composer).to_be_focused()
         expect(composer).to_have_value('写到一半\n接着写')
@@ -393,7 +431,7 @@ with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_
         expect(tab(small)).to_have_attribute('aria-pressed', 'true')
         page.get_by_test_id('project-overview').click()
         overview = page.get_by_test_id('project-dialog')
-        page.wait_for_timeout(250)
+        still()
         page.screenshot(path=out / 'local-folder-overview.png')
         overview.get_by_test_id('project-card').filter(has_text=small.name).get_by_test_id('open-local-report').click()
         step('report')
@@ -542,8 +580,7 @@ with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_
                             expect(dialog.get_by_role('button', name='去掉勾选的，重新导入')).to_be_visible()
                             held_down('ask, one folder left out')
                             box('历年照片/').uncheck()
-                    dialog.evaluate('e => Promise.all(e.getAnimations({ subtree: true }).filter(a => a.effect.getTiming().iterations !== Infinity).map(a => a.finished.catch(() => {})))')
-                    page.wait_for_timeout(200)
+                    still()
                     label = f'{name}-{theme}-{width}'
                     assert body.evaluate('e => e.scrollWidth <= e.clientWidth + 1'), label + ' scrolls sideways'
                     area = dialog.bounding_box()
@@ -700,7 +737,7 @@ with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_
                 seen[state] = (pill.evaluate(IN_SIGHT), pill.locator('svg').inner_html())
                 for theme in ('light', 'dark'):
                     page.evaluate("""t => { const d = document.documentElement; d.dataset.theme = t; d.classList.toggle('dark', t === 'dark'); }""", theme)
-                    page.wait_for_timeout(200)
+                    still()
                     page.screenshot(path=out / f'pill-{length}-{state}-{theme}.png', clip=dict(x=0, y=0, width=1024, height=48))
             for state, word in words.items():
                 assert word in seen[state][0], f'{length} characters, {state}: only this is in sight: {seen[state][0]}'

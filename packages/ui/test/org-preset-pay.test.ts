@@ -349,6 +349,19 @@ test('members: whom a deleted or another position gives another multiplier is to
   assert.equal(find(`org-position-remove-pay-${a}`), undefined);
 });
 
+test('members: the question before a position is deleted names only who holds it, whoever else is about to earn another', async () => {
+  const [org, a, b] = directors();
+  const c = demo.members.map((m) => m.agentId).find((id) => id !== a && id !== b)!;
+  const members = [...org.members, { ...plainPage.members[0], agentId: c }];
+  await show({ ...org, members, positions: org.positions.map((p) => (p.id === 'pos.manager' ? { ...p, payMultiplierPct: 200 } : p)) });
+  await assign(c, 'pos.manager');
+  assert.equal(at(`org-member-pay-${c}`).textContent, '保存后工资系数从 100% 变成 200%', 'not saved yet');
+  await user.mouse(at('org-position-pos.director'));
+  await user.mouse(at('org-position-remove'));
+  const named = at('org-position-remove-confirm').querySelectorAll('[data-testid]').map((x) => x.getAttribute('data-testid')!).filter((x) => x.startsWith('org-position-remove-pay-'));
+  assert.deepEqual(named.sort(), [a, b].map((id) => `org-position-remove-pay-${id}`).sort());
+});
+
 test('position editor: what is not a whole number of digits is refused as it stands, never made into another number', async () => {
   for (const text of ['10.5', '-60', '+60', '1 20', '１２０', '120%', '一百', '1e2', '0120', '49', '301', '1000', '']) {
     await show(directorAt(150));
@@ -443,4 +456,22 @@ test('a refusal by the service says which multiplier it was, and keeps the draft
   await user.mouse(at('org-save'));
   assert.match(at('org-save-bar').textContent, /没有保存.*「主任」现在是 200%，会变成 150%/);
   assert.equal(field('org-position-name'), '主任');
+});
+
+test('a refusal by the service is not answered by the page: one click is one save, and the next one says yes to nothing', async () => {
+  await show(directorAt(150));
+  await user.mouse(at('org-position-pos.director'));
+  await typeIn('org-position-name', '主任');
+  answer = { ok: false, reason: 'payNotConfirmed', differences: [{ positionId: 'pos.director', name: '主任', stored: 200, requested: 150 }] };
+  await user.mouse(at('org-save'));
+  // What the store has read again by then.
+  await show(directorAt(200, demo.revision + 1));
+  await settle();
+  assert.deepEqual([saves.length, sentYes()], [1, []], 'sent by the click, and not again');
+  assert.equal(at('org-elsewhere-pay-pos.director').getAttribute('data-accepted'), 'false', 'the user is asked');
+  answer = null;
+  await user.mouse(at('org-keep-mine'));
+  assert.equal(saves.length, 1, 'keeping one\'s own saves nothing yet');
+  await user.mouse(at('org-save'));
+  assert.deepEqual([saves.length, sentPct()['pos.director'], sentYes()], [2, 200, []]);
 });
