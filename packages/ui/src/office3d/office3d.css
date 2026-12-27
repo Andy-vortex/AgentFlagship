@@ -791,6 +791,29 @@ button.o3d-card__growth:hover { color: var(--ao-text-primary); text-decoration: 
 }
 .o3d-linkish:disabled { cursor: default; }
 .o3d-linkish[aria-pressed='true'] { font-weight: 600; text-decoration: underline; }
+/* A row of 布置 (block ARR): its picture, how it stands (an icon and a word), and when selected a thick frame, a check on the
+   picture and the word: none of it by colour alone. Rows out of sight are not laid out or painted, however long the list. */
+.o3d-grid-item { content-visibility: auto; contain-intrinsic-size: auto 82px; scroll-margin-block: 8px 64px; }
+.o3d-grid-item[data-state='misfit'] { border: 1px dashed var(--ao-border-strong); }
+.o3d-grid-item[data-active] { border-color: var(--ao-accent); box-shadow: inset 0 0 0 2px var(--ao-accent); background: var(--ao-accent-soft); }
+.o3d-grid-item__pick {
+  flex: 1; min-width: 0; display: flex; align-items: center; gap: var(--o3d-space-2); padding: 0; border: 0; border-radius: 8px;
+  background: transparent; color: var(--ao-text-primary); font: inherit; font-size: var(--ao-fs-body); text-align: left; cursor: pointer;
+}
+.o3d-grid-item__pick[aria-disabled='true'] { cursor: default; }
+.o3d-grid-item__pick:focus-visible { outline: 2px solid var(--ao-border-accent); outline-offset: 1px; }
+.o3d-grid-item__pick[aria-pressed='true'] .o3d-grid-item__name { font-weight: 600; }
+.o3d-grid-item__pick:hover:not([aria-disabled='true']) .o3d-grid-item__name { text-decoration: underline; }
+.o3d-grid-item__name { min-width: 0; overflow-wrap: anywhere; }
+.o3d-grid-item__art { position: relative; flex: none; display: flex; }
+.o3d-grid-item__check { position: absolute; right: -4px; top: -3px; display: grid; place-items: center; width: 18px; height: 18px; border-radius: 50%; background: var(--ao-text-primary); color: var(--ao-bg-surface); }
+.o3d-grid-item__where { font-size: var(--ao-fs-caption); color: var(--ao-text-secondary); line-height: 1.5; }
+.o3d-grid-item__state { display: inline-flex; align-items: center; gap: 3px; margin-right: 6px; padding: 0 6px; border: 1px solid var(--ao-border-strong); border-radius: var(--o3d-radius-pill); color: var(--ao-text-primary); white-space: nowrap; }
+.o3d-grid-item[data-state='stored'] .o3d-grid-item__state, .o3d-grid-item[data-state='undrawn'] .o3d-grid-item__state { border-style: dashed; }
+.o3d-grid-item[data-state='misfit'] .o3d-grid-item__state { border-color: var(--ao-text-primary); font-weight: 600; }
+/* What was found or done, always in sight at the foot of the panel. */
+.o3d-arrange-said { position: sticky; bottom: 0; z-index: 1; flex: none; margin: 0 calc(-1 * var(--o3d-space-4)) calc(-1 * var(--o3d-space-4)); padding: var(--o3d-space-2) var(--o3d-space-4); border-top: 1px solid var(--ao-border-strong); background: var(--ao-bg-surface); color: var(--ao-text-primary); font-size: var(--ao-fs-caption); line-height: 1.5; }
+.o3d-arrange-said:empty { padding: 0; border: 0; }
 /* Grid map (logic/gridMap.ts): free = plain surface, blocked = hatch, piece = solid, selected = accent with a dot,
    cursor = double ring. Each kind differs by texture or symbol as well as colour; contrasts in gridMap.test.ts. */
 .o3d-grid-map { display: grid; gap: 1px; align-self: flex-start; width: max-content; padding: 1px; border-radius: 4px; background: var(--ao-border-strong); }
