@@ -229,9 +229,9 @@ async fn what_a_member_left_in_the_tree_of_another_is_never_delivered() {
     run.end().await;
 }
 
-/// What is said of a work tree or repository inside of the member's.
+/// What is said of a work tree or repository inside of the member's. It may be of somebody else: nobody is told to touch it.
 fn names(told: &str, inner: &str) -> bool {
-    told.contains(&format!("还套着另一个工作树 / 仓库：{inner}；"))
+    told.contains(&format!("还套着另一个工作树 / 仓库：{inner}；")) && told.contains("不要移动、改动或删除它")
 }
 
 // To Git a folder whose `.git` leads nowhere is a plain one, and all in it new files of the member: a whole tree of

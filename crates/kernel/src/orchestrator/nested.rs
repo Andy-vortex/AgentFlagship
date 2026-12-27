@@ -14,7 +14,8 @@ fn above(file: &str) -> impl Iterator<Item = &str> {
 }
 
 /// `Err` tells which folder below `root` on the way to one of these files has a `.git`, a file or a folder. One that
-/// cannot be looked for is not "there is none". The `.git` of `root` itself is the member's own.
+/// cannot be looked for is not "there is none". A member is told this and works on: what it finds there may be the work
+/// of another one, so it is told to leave it alone. The `.git` of `root` itself is the member's own.
 pub fn none_in<'a>(root: &Path, files: impl IntoIterator<Item = &'a str>) -> Result<(), String> {
     let mut seen = HashSet::new();
     for folder in files.into_iter().flat_map(above) {
@@ -24,7 +25,7 @@ pub fn none_in<'a>(root: &Path, files: impl IntoIterator<Item = &'a str>) -> Res
         match root.join(folder).join(".git").symlink_metadata() {
             Ok(_) => {
                 return Err(format!(
-                    "成员的工作目录里还套着另一个工作树 / 仓库：{folder}；它里面的文件不会被收进这次交付。请把它移走，要交付的文件放在它外面"
+                    "成员的工作目录里还套着另一个工作树 / 仓库：{folder}；它里面的文件不会被收进这次交付。不要移动、改动或删除它（它可能不是你的）；要交付的文件请放在它外面"
                 ));
             }
             Err(e) if matches!(e.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => {}
@@ -59,6 +60,7 @@ mod tests {
         ] {
             let told = none_in(&dir, ["a.txt", "src/a.txt", file]).unwrap_err();
             assert!(told.contains(&format!("还套着另一个工作树 / 仓库：{inner}；")), "{file}: {told}");
+            assert!(told.contains("不要移动、改动或删除它（它可能不是你的）"), "{file}: {told}");
         }
     }
 }
