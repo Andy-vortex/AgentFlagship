@@ -19,6 +19,8 @@ use crate::consent::{self, Command, CommandSet};
 use crate::process::{self, Env, Output, Spec};
 use crate::worktree_quarantine::{Quarantine, Target};
 
+#[path = "worktree_disk.rs"]
+mod disk;
 #[path = "worktree_leftovers.rs"]
 pub(crate) mod leftovers;
 

@@ -133,7 +133,8 @@ async fn prune_removes_folders_of_sessions_that_are_gone() {
     std::fs::create_dir_all(worktrees.base().join("empty")).unwrap();
     std::fs::write(worktrees.base().join("stray.txt"), "x").unwrap();
     let removed = worktrees.prune_stale(Some(&["kept".to_string()])).await;
-    assert_eq!(removed, 3);
+    assert_eq!(removed, 2);
+    assert!(worktrees.base().join("stray.txt").exists(), "nothing says whose it is");
     assert!(worktrees.base().join("kept").join("t1").exists());
     assert!(!worktrees.base().join("gone").exists());
 }
@@ -195,10 +196,10 @@ use crate::worktree_quarantine::{Kind, Quarantine, path_key, resolve};
 
 /// A process of the test (not of the kernel) whose current directory is `dir`: what a user's
 /// terminal or editor would be. It is ended by its own handle when dropped.
-struct Outsider(std::process::Child, PathBuf, Option<std::process::ChildStdout>);
+pub(super) struct Outsider(std::process::Child, PathBuf, Option<std::process::ChildStdout>);
 
 impl Outsider {
-    fn start(dir: &Path) -> Outsider {
+    pub(super) fn start(dir: &Path) -> Outsider {
         #[cfg(unix)]
         let mut command = {
             let mut c = std::process::Command::new("sleep");
@@ -818,10 +819,10 @@ async fn prune_stale_without_active_list_keeps_fresh_sessions() {
     std::fs::write(worktrees.base().join("stray.txt"), "x").unwrap();
 
     let removed = worktrees.prune_stale(None).await;
-    assert_eq!(removed, 2, "empty folder and stray file removed; fresh non-empty session kept");
+    assert_eq!(removed, 1, "empty folder removed; stray file and fresh non-empty session kept");
     assert!(worktrees.base().join("fresh").join("t1").exists());
     assert!(!worktrees.base().join("empty").exists());
-    assert!(!worktrees.base().join("stray.txt").exists());
+    assert!(worktrees.base().join("stray.txt").exists());
 }
 
 #[tokio::test]

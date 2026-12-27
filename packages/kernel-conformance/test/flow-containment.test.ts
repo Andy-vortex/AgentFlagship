@@ -78,8 +78,11 @@ function checkDbIntegrity(home: string): string {
 
 function samePath(a: string, b: string): boolean {
   const norm = (p: string) => {
-    const clean = p.replace(/^\\\\\?\\/, '');
-    const resolved = existsSync(clean) ? realpathSync.native(clean) : path.resolve(clean);
+    const clean = path.resolve(p.replace(/^\\\\\?\\/, ''));
+    // The deepest folder that exists is resolved (links, Windows short names); a missing rest is appended as written.
+    let existing = clean;
+    while (!existsSync(existing) && path.dirname(existing) !== existing) existing = path.dirname(existing);
+    const resolved = path.join(existsSync(existing) ? realpathSync.native(existing) : existing, path.relative(existing, clean));
     return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
   };
   return norm(a) === norm(b);
@@ -434,22 +437,20 @@ describe('process containment (cross-platform: X1, X2, S1-S3, Q1-Q3, D1, D2, E1)
       outsiderA = undefined;
 
       const k2 = await startFlowKernel(t, { reuse: { root: k1.root, home: k1.home, workspace: k1.workspace } });
-      // Reclaim runs asynchronously on start: wait up to 60 s for dirA to disappear.
-      await until(() => !existsSync(dirA), 'dirA reclaimed on restart', 60_000);
-      // Reclaim deletes the folder before deleting its branch and removing the entry from the
-      // quarantine list (reversing that order could leave an untracked folder on crash). Wait for
-      // the list update to land before stopping k2, otherwise stopping right after the folder
-      // disappears can close the database before the entry leaves the list.
+      // Reclaim runs asynchronously on start: wait up to 60 s for the entry to leave the list. That is its last
+      // step, after the folder and its branch are gone. The missing folder says nothing: it has another name for a
+      // moment while it is looked at, and stopping k2 then stops the reclaim.
       await until(
         () => !readQuarantineList(k1.home).some(e => samePath(e.path, dirA)),
         'dirA removed from quarantine list on restart',
         60_000,
       );
+      await until(() => !existsSync(dirA), 'dirA reclaimed on restart', 60_000);
       assert.ok(existsSync(dirB), 'dirB must remain while outsiderB still occupies it');
       await k2.stop();
 
       const listAfter = readQuarantineList(k1.home);
-      assert.equal(listAfter.some(e => samePath(e.path, dirA)), false, 'dirA must leave quarantine list: ' + JSON.stringify(listAfter));
+      assert.equal(listAfter.some(e => samePath(e.path, dirA)), false, 'dirA must leave quarantine list: ' + JSON.stringify(listAfter) + kernelLogTail(k1, 60));
       assert.equal(listAfter.some(e => samePath(e.path, dirB)), true, 'dirB must stay in quarantine list: ' + JSON.stringify(listAfter));
     } finally {
       await outsiderA?.stop();

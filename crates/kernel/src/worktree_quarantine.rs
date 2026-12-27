@@ -785,6 +785,11 @@ impl Worktrees {
                 done.dropped.push(shown);
                 continue;
             };
+            if let Err(why) = leftovers::put_back(&path) {
+                list.warn(&format!("隔离目录没有回收，继续隔离：{shown}"), json!({ "path": shown, "why": why }));
+                done.kept.push(shown);
+                continue;
+            }
             match occupancy(&path).await {
                 Occupancy::Missing => {
                     if list.is_shutting_down() {
@@ -792,7 +797,7 @@ impl Worktrees {
                     }
                     if let Err(why) = self.finish_reclaimed_metadata(&entry, &path, kind, true).await {
                         list.warn(
-                            &format!("隔离目录已不存在，但它的分支还不能删，继续留在清单里：{shown}"),
+                            &format!("隔离目录已不存在，但它的登记或分支还不能删，继续留在清单里：{shown}"),
                             json!({ "path": shown, "why": why }),
                         );
                         done.kept.push(shown);
@@ -802,7 +807,8 @@ impl Worktrees {
                         break;
                     }
                     if list.remove(&path).await.is_ok() {
-                        logging::info("WORKTREE", &format!("隔离目录已不存在，移出清单：{shown}"), json!({}));
+                        let why = "文件夹已经不在了，项目仓库里它的登记和分支也没有别处没有的成果";
+                        logging::info("WORKTREE", &format!("隔离目录已不存在，移出清单：{shown}"), json!({ "path": shown, "why": why }));
                         done.reclaimed.push(shown);
                     } else {
                         done.kept.push(shown);
@@ -812,14 +818,20 @@ impl Worktrees {
                     if list.is_shutting_down() {
                         break;
                     }
-                    list.warn(&format!("隔离目录内仍有进程（仅报告，未结束），继续隔离：{shown}"), json!({ "pids": pids }));
+                    list.warn(
+                        &format!("隔离目录内仍有进程（仅报告，未结束），继续隔离：{shown}"),
+                        json!({ "path": shown, "why": "有程序正在用它", "pids": pids }),
+                    );
                     done.kept.push(shown);
                 }
                 Occupancy::Unknown(error) => {
                     if list.is_shutting_down() {
                         break;
                     }
-                    list.warn(&format!("无法检查隔离目录内的进程，继续隔离：{shown}"), json!({ "error": error }));
+                    list.warn(
+                        &format!("无法检查隔离目录内的进程，继续隔离：{shown}"),
+                        json!({ "path": shown, "why": format!("没法检查有没有程序在用它：{error}") }),
+                    );
                     done.kept.push(shown);
                 }
                 Occupancy::Idle => {
@@ -835,10 +847,7 @@ impl Worktrees {
                         Err(why) => Err(why),
                     };
                     match removed {
-                        Ok(()) => {
-                            logging::info("WORKTREE", &format!("隔离目录内已无进程，已回收：{shown}"), json!({}));
-                            done.reclaimed.push(shown);
-                        }
+                        Ok(()) => done.reclaimed.push(shown),
                         Err(why) => {
                             list.warn(&format!("隔离目录没有回收，继续隔离：{shown}"), json!({ "path": shown, "why": why }));
                             done.kept.push(shown);
@@ -853,7 +862,8 @@ impl Worktrees {
     /// Removes an idle quarantined folder and its registration, if nothing is in it that would be lost, then the
     /// kernel's own branch of it. `Err` says why the folder is still there.
     async fn remove_reclaimed(&self, entry: &Entry, path: &Path, kind: Managed) -> Result<(), String> {
-        leftovers::take_away(path).await?;
+        let why = leftovers::clear_away(path).await?;
+        logging::info("WORKTREE", &format!("隔离目录内已无进程，已回收：{}", entry.path()), json!({ "path": entry.path(), "why": why }));
         if self.quarantine_list().is_shutting_down() {
             return Ok(());
         }
@@ -864,9 +874,9 @@ impl Worktrees {
     }
 
     /// Cleans up what is left of a folder that is gone: for a work tree, the kernel's own branch
-    /// (`agentoffice/<folder_name>`), unless it has commits that nothing else has (`Err`, and nothing was done), and
-    /// any stale registration for `path` (when the folder was already missing); for a candidate, its empty temp
-    /// directory.
+    /// (`agentoffice/<folder_name>`) and any stale registration for `path` (when the folder was already missing),
+    /// unless one of the two has something that nothing else has (`Err`, and nothing was done); for a candidate, its
+    /// empty temp directory.
     async fn finish_reclaimed_metadata(
         &self,
         entry: &Entry,
@@ -883,8 +893,11 @@ impl Worktrees {
                 if own {
                     leftovers::may_drop(&workspace, &name).await?;
                 }
-                if remove_missing_registration {
-                    worktree::git(&workspace, &["worktree", "remove", &text(path)]).await;
+                if remove_missing_registration && leftovers::may_forget(&workspace, path).await? {
+                    let gone = worktree::git(&workspace, &["worktree", "remove", &text(path)]).await;
+                    if !gone.ok {
+                        return Err(format!("它在项目仓库里的登记没能拆掉：{}", gone.stderr.trim()));
+                    }
                 }
                 if own && !self.quarantine_list().is_shutting_down() {
                     leftovers::drop_branch(&workspace, &name).await?;
@@ -917,7 +930,7 @@ pub fn bind_database(state: &Shared) {
 /// Start-up clean-up of work trees, called once by `main` after the app state exists. The
 /// quarantine list is pointed at the database first (synchronously), then a background task
 /// reclaims quarantined work trees and afterwards prunes leftover work trees of sessions that no
-/// longer exist (quarantined folders are skipped there). Every folder that stays is logged with the reason.
+/// longer exist (quarantined folders are skipped there). Every folder that goes or stays is logged with the reason.
 pub fn clean_up_on_start(state: &Shared, worktrees: Worktrees) -> tokio::task::JoinHandle<()> {
     bind_database(state);
     let state = Arc::downgrade(state);
@@ -946,9 +959,7 @@ pub fn clean_up_on_start(state: &Shared, worktrees: Worktrees) -> tokio::task::J
         if let Err(error) = &sessions {
             logging::warn("WORKTREE", "没有清理成员的旧工作树：读不到对话列表", json!({ "error": error.message }));
         }
-        for kept in worktrees.prune(found, sessions.ok().as_deref()).await.kept {
-            logging::warn("WORKTREE", "成员的旧工作树留着没删", json!({ "path": text(&kept.path), "why": kept.why }));
-        }
+        worktrees.prune(found, sessions.ok().as_deref()).await;
     })
 }
 
