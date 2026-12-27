@@ -22,6 +22,7 @@ from pathlib import Path
 from browser_session import STOP_ON_STDIN, connect, slowed, still, stop_fixture
 from world_shop_checks import SHOP_PARTS, check_shop_money
 from playwright.sync_api import expect, sync_playwright
+from world_wardrobe_checks import check_wardrobe_in_view
 
 root = Path(__file__).resolve().parents[1]
 out = Path(sys.argv[1]).resolve()
@@ -1573,6 +1574,7 @@ with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_
         check_payroll_hidden(browser, url, tmp)
         check_arrange_focus(page)
         check_shop_escape_in_view(browser, url, tmp, out)
+        check_wardrobe_in_view(browser, url, tmp, out, world_page)
         check_shop_by_keyboard(browser, url, tmp, out)
         check_shop_money(browser, url, tmp, out, SHOP_PARTS['verify-world-browser'])
         check_world_dialogs(browser, url, tmp, out)

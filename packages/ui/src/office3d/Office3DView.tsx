@@ -31,13 +31,14 @@ import {
 import { lightAt, skyAt } from './logic/lighting.ts';
 import { decorLight, decorOverride, officeDecorOf } from './logic/decor.ts';
 import { activePieces, drawnModel } from './logic/furniture.ts';
+import { roomForWheels } from './logic/wheelRoom.ts';
 import { isHalted, memberZoneOf, screenToneFor, type OfficeMember } from './logic/members.ts';
 import { BENCH_CHANGE_EVENT, benchOverride, demoTeam, teamOverride } from './logic/demoTeam.ts';
 import { initialQuality, nextQuality, qualityOverride, type Quality } from './logic/quality.ts';
 import type { Rect, TagInput } from './logic/tags.ts';
 import { useOfficeData } from './hooks/useOfficeData';
 import { useOfficePositions } from './hooks/useOfficePositions';
-import { rereadDemoLooks, useDeskGear, useMemberProfiles } from './hooks/useMemberProfile';
+import { rereadDemoLooks, useDeskGear, useMemberProfiles, useTryingGear, useWheeled } from './hooks/useMemberProfile';
 import { usePets } from './hooks/usePets';
 import { petLovers, petLoversOverride } from './logic/petLovers.ts';
 import { PET_REGISTRY, petsMayMove } from './logic/pets.ts';
@@ -61,6 +62,8 @@ import { SceneErrorBoundary } from './ui/ErrorBoundary';
 import { ShortcutHelp } from './ui/ShortcutHelp';
 // Shop and wardrobe (block B15).
 import { WardrobePanel } from './ui/WardrobePanel';
+import { OutfitNotice } from './ui/OutfitNotice';
+import { dressingWork, type DressingWork } from './logic/wardrobe.ts';
 import { ShopPanel } from '../components/world/ShopPanel';
 import { closeShop, openShop, useShopEntry, useShopHost } from '../components/world/shopEntry.ts';
 import { ROOM_BESIDE_WIDE, SHOP_WIDE } from '../components/world/shopFilter.ts';
@@ -206,11 +209,27 @@ export function Office3DView({ onEditProfile }: Office3DViewProps = {}) {
   const layout = useMemo(() => planner(officeWorld, members, seats), [planner, officeWorld, members, seats]);
   const shown = useMemo(() => members.filter(m => layout.spots.has(m.id)), [members, layout]);
 
-  const people = useMemo<ScenePerson[]>(() => shown.flatMap(m => {
+  const furniture = useCompanyFurniture(arrangement.placements, layout.plan);
+  const upkeep = useLayoutUpkeep(arrangement, furniture.rows, layout.plan);
+  const standing = useMemo(() => [...activePieces(arrangement.pieces, layout.plan)
+    .map(p => ({ id: p.piece.id, model: drawnModel(p.piece.model), at: p.at, scale: p.piece.scale })), ...furniture.pieces], [arrangement.pieces, layout.plan, furniture.pieces]);
+  // 「看看摆哪」 in the shop: the piece where it would stand, in the picture only. Nobody in a wheelchair makes room for a look.
+  const { spot: placing, control: placeControl } = usePlacePreview(arrangement, furniture.rows, layout.plan);
+  const pieces = useMemo(() => (placing ? [...standing, ...placing.pieces] : standing), [standing, placing]);
+  const floorThings = useMemo(() => standing.filter(p => p.at.y < 0.05).map(p => ({ x: p.at.x, z: p.at.z })), [standing]);
+
+  const seated = useMemo<ScenePerson[]>(() => shown.flatMap(m => {
     const profile = profiles.get(m.id);
     const spot = layout.spots.get(m.id);
     return profile && spot ? [{ id: m.id, model: profile.characterModel, spot, working: m.activity === 'working' && spot.kind === 'desk', ...(isHalted(m.activity) ? { halted: true } : {}) }] : [];
   }), [shown, profiles, layout]);
+  // Wheelchairs need more floor than the plan gives somebody standing or on the sofa (logic/wheelRoom.ts).
+  const wheeled = useWheeled(ids);
+  const wheels = useMemo(() => roomForWheels(seated, wheeled, layout.plan, floorThings), [seated, wheeled, layout.plan, floorThings]);
+  // Their seat is their own: no small gesture takes them off it, and no chair rolls back for them.
+  const people = useMemo(() => (wheeled.size > 0 ? seated.map(p => (wheeled.has(p.id) ? { ...p, spot: wheels.spots.get(p.id) ?? p.spot, seatFixed: true } : p)) : seated), [seated, wheeled, wheels]);
+  const takenKey = JSON.stringify(wheels.taken);
+  const taken = useMemo(() => JSON.parse(takenKey) as Array<{ x: number; z: number }>, [takenKey]);
 
   // The little habit of each member (block U8): from their profile, otherwise fixed by the id.
   const worldMembers = useWorldStore(s => s.members);
@@ -220,7 +239,7 @@ export function Office3DView({ onEditProfile }: Office3DViewProps = {}) {
   // Idle walks of resting people (B5); off with reduced motion, a hidden view or the lowest quality step (no shadows).
   const petsOut = usePetsOut();
   const { people: scenePeople, doorOpen, chairsBack } = useIdleMotion(people, members, layout.plan, {
-    enabled: !reducedMotion && visible && quality.shadowMapSize > 0, habits, desks: ownDesks, pets: petsOut,
+    enabled: !reducedMotion && visible && quality.shadowMapSize > 0, habits, desks: ownDesks, pets: petsOut, wheeled,
   });
   // The looping ones (running, playing, nodding along, the swing) wake the animations once when they begin.
   const loops = loopsNow(scenePeople, layout.plan);
@@ -229,20 +248,19 @@ export function Office3DView({ onEditProfile }: Office3DViewProps = {}) {
 
   // Who is asleep in the picture: the Zz over the name tag is theirs alone. The scene says who of them is up right now.
   const [stirring, setStirring] = useState<ReadonlySet<string>>(NOBODY);
-  const asleep = useMemo(() => new Set(scenePeople.filter(p => asleepInPicture(p, p.spot.pose, stirring.has(p.id))).map(p => p.id)), [scenePeople, stirring]);
 
   const desks = useMemo<DeskView[]>(() => layout.desks.map(d => {
     const m = members.find(x => x.id === d.memberId);
     const profile = profiles.get(d.memberId);
     return {
       ...d,
+      ownSeat: wheeled.has(d.memberId),
       chairBack: chairsBack.includes(d.memberId),
       screen: m ? screenToneFor(m) : 'off',
       color: getCliTheme(`${d.memberId} ${profile?.toolName ?? ''}`).brandColor,
     };
-  }), [layout, members, profiles, chairsBack]);
+  }), [layout, members, profiles, chairsBack, wheeled]);
 
-  const furniture = useCompanyFurniture(arrangement.placements, layout.plan);
   // The members' own chairs, screens and desks (block U12c); the office's own for everybody when the picture is slow.
   const ownGear = useDeskGear();
   const gear = quality.shadowMapSize > 0 ? ownGear : undefined;
@@ -258,11 +276,6 @@ export function Office3DView({ onEditProfile }: Office3DViewProps = {}) {
       petKeysRef.current?.place(list);
     },
   }), [petsNow, petsMove, scenePeople, petFriends]);
-  const upkeep = useLayoutUpkeep(arrangement, furniture.rows, layout.plan);
-  // 「看看摆哪」 in the shop: the piece where it would stand, in the picture only.
-  const { spot: placing, control: placeControl } = usePlacePreview(arrangement, furniture.rows, layout.plan);
-  const pieces = useMemo(() => [...activePieces(arrangement.pieces, layout.plan)
-    .map(p => ({ id: p.piece.id, model: drawnModel(p.piece.model), at: p.at, scale: p.piece.scale })), ...furniture.pieces, ...(placing?.pieces ?? [])], [arrangement.pieces, layout.plan, furniture.pieces, placing]);
   // What is put up in the room: the kernel's choice (hooks/useRoomDecor.ts); the screenshot driver may set
   // window.__AO_OFFICE3D_DECOR__ instead.
   const roomDecor = useRoomDecor();
@@ -315,12 +328,24 @@ export function Office3DView({ onEditProfile }: Office3DViewProps = {}) {
 
   // Like the shop: only with a ready world (a world that becomes unavailable closes it, review fix 9).
   const wardrobeMember = worldReady && wardrobeId && shown.some(m => m.id === wardrobeId) ? wardrobeId : null;
+  // Who comes to the mirror: whoever tries on or changes clothes. A chair, screens or a desk are seen where they stand.
+  const [gearPage, setGearPage] = useState(false);
+  const tryingGear = useTryingGear();
+  const mirrorId = tryingGear || (wardrobeMember && gearPage) ? null : wardrobeMember ?? tryMember;
+  // Whoever tries something on stands there awake.
+  const asleep = useMemo(() => new Set(scenePeople.filter(p => p.id !== mirrorId && asleepInPicture(p, p.spot.pose, stirring.has(p.id))).map(p => p.id)), [scenePeople, stirring, mirrorId]);
+  // Work that comes in while they are being dressed is said in the panel; they go back to it when it closes.
+  const [dressing, setDressing] = useState<DressingWork>({ memberId: null, working: false, came: false });
+  const dressingNow = dressingWork(dressing, wardrobeMember, members.some(m => m.id === wardrobeMember && m.activity === 'working'));
+  if (dressingNow !== dressing) setDressing(dressingNow);
+  const [outfitNote, setOutfitNote] = useState('');
   const openWardrobe = useCallback((id: string | null) => {
+    setOutfitNote('');
     setSelectedId(null);
     setArranging(false);
     closeShop();
     setWardrobeId(id);
-  }, []);
+  }, [setOutfitNote]);
   // Each request for the shop (toolbar, wallet popover, a panel's link) closes the other panels.
   const [shopSeen, setShopSeen] = useState(shopSeq);
   if (shopOpen && shopSeen !== shopSeq) {
@@ -546,6 +571,7 @@ export function Office3DView({ onEditProfile }: Office3DViewProps = {}) {
               plan={layout.plan}
               desks={desks}
               pieces={pieces}
+              taken={taken}
               gear={gear}
               offices={layout.offices}
               pets={pets}
@@ -559,6 +585,7 @@ export function Office3DView({ onEditProfile }: Office3DViewProps = {}) {
               visible={visible}
               reducedMotion={reducedMotion}
               selectedId={openId ?? wardrobeMember ?? tryMember}
+              shownId={mirrorId}
               resetToken={resetToken}
               insetRight={selected || arranging ? PANEL_INSET : shopOpen && shopWide && viewWidth >= ROOM_BESIDE_WIDE ? SPREAD_INSET : sidePanel && viewWidth >= WIDE_MIN ? WIDE_INSET
                 // Too narrow for the whole room beside the panel, but whoever is being dressed, or the place being looked at, is in what is left.
@@ -588,7 +615,8 @@ export function Office3DView({ onEditProfile }: Office3DViewProps = {}) {
             zones={layout.zoneOf}
             profiles={profiles}
             connected={connected}
-            selectedId={openId}
+            selectedId={openId ?? wardrobeMember ?? tryMember}
+            shownId={mirrorId}
             focusedId={focusedId}
             impacted={impacted}
             getObstacles={getTagObstacles}
@@ -713,8 +741,9 @@ export function Office3DView({ onEditProfile }: Office3DViewProps = {}) {
       )}
       {wardrobeMember && !broken && (
         <WardrobePanel memberId={wardrobeMember} memberIds={shown.map(m => m.id)} onPickMember={setWardrobeId} onClose={() => setWardrobeId(null)}
-          returnTo={wardrobeBtnRef} onOpenShop={id => openShop({ tab: 'apparel', memberId: id })} />
+          returnTo={wardrobeBtnRef} onOpenShop={id => openShop({ tab: 'apparel', memberId: id })} workCame={dressingNow.came} onLateResult={setOutfitNote} onGearPage={setGearPage} />
       )}
+      <OutfitNotice text={outfitNote} onDismiss={() => setOutfitNote('')} />
       <DeskInbox actions={signals.actions} connected={connected} batches={data.batches} />
       {helpOpen && <ShortcutHelp onClose={closeHelp} lockedZones={lockedZones} />}
     </div>

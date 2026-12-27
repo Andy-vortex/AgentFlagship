@@ -4,8 +4,8 @@
 // four triangles and no draw call. Covered by test/office3d/worriedFace.test.ts on the real models.
 import * as THREE from 'three';
 
-/** Where the mouth is at bind pose, the same in every character (the smile is lower in the middle than at its ends). */
-const MOUTH = { x: 0.046, low: 0.401, high: 0.436, front: 0.16 } as const;
+/** Where the mouth is at bind pose, in every character (the smile is lower in the middle than at its ends). */
+const MOUTH = { x: 0.046, low: 0.397, high: 0.441, front: 0.16 } as const;
 /** The colour cell mouth and eyes are painted from. */
 const DARK_CELL = 3 / 8;
 /** Inner end, outer end, thickness; just in front of the face. */
@@ -42,7 +42,9 @@ export function worry(head: THREE.BufferGeometry): void {
   const mouth = mouthCorners(position, uv);
   if (mouth.length === 0 || !head.index) return;
   // Half a turn, not a mirror: the triangles keep facing forward.
-  for (const i of mouth) position.setXY(i, -position.getX(i), MOUTH.low + MOUTH.high - position.getY(i));
+  const heights = mouth.map(i => position.getY(i));
+  const ends = Math.min(...heights) + Math.max(...heights);
+  for (const i of mouth) position.setXY(i, -position.getX(i), ends - position.getY(i));
 
   const from = position.count;
   for (const name of Object.keys(head.attributes)) head.setAttribute(name, longer(head.attributes[name], 8, mouth[0]));

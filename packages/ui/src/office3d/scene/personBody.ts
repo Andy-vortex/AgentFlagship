@@ -33,7 +33,7 @@ export interface Wanted {
   gaze?: Vec2;
   carrying: boolean;
   headphones: boolean;
-  /** Never leaves the seat (ScenePerson.seatFixed): no hop lifts them off the floor. */
+  /** Never leaves the seat (ScenePerson.seatFixed): no hop lifts them off the floor, and their knees do not bend for one. */
   seatFixed?: boolean;
   /** Their task does not go on now (paused, or it went wrong): nobody rolls their sleeves up for it. */
   stopped?: boolean;
@@ -48,6 +48,8 @@ export interface BodyFrame {
   emoting: boolean;
   /** The right hand holds something now. */
   handFull: boolean;
+  /** The left hand is on a cane or a crutch now: the right one makes the gesture, whatever it holds. */
+  leftFull?: boolean;
 }
 
 export class PersonBody {
@@ -83,9 +85,9 @@ export class PersonBody {
     this.seed = personSeed(id);
   }
 
-  /** What lasts. `handFull`: something is held in the right hand, so a folder goes into the left one. */
-  want(next: Wanted, handFull: boolean): void {
-    if (next.carrying && !this.wanted.carrying) this.folderHand = handFull ? 'left' : 'right';
+  /** What lasts. `handFull`: something is held in the right hand, so a folder goes into the left one, unless that has a cane (`leftFull`). */
+  want(next: Wanted, handFull: boolean, leftFull = false): void {
+    if (next.carrying && !this.wanted.carrying) this.folderHand = handFull && !leftFull ? 'left' : 'right';
     if (next.stopped && !this.wanted.stopped) this.queue.drop('sleeves');
     this.wanted = next;
     this.runtime.setMoving(this.key, true);
@@ -150,9 +152,11 @@ export class PersonBody {
     let turn = 0;
     if (now) {
       const p = scalePose(gesturePose(now.cue.gesture, now.seconds, this.pose), now.weight);
-      if (arms && (f.handFull || this.seed > LEFT_HANDED)) mirrorPose(p);
-      // A cup does not get longer with the arm.
-      if (f.handFull) p.reach = 0;
+      if (arms && !f.leftFull && (f.handFull || this.seed > LEFT_HANDED)) mirrorPose(p);
+      // A cup or a cane does not get longer with the arm.
+      if (f.handFull || f.leftFull) p.reach = 0;
+      // Knees bend to jump; whoever stays in the seat keeps the feet where they are.
+      if (this.wanted.seatFixed) p.crouch = 0;
       const at = this.lookingAt(now.cue, camera);
       if (at) {
         const dx = at.x - s.pos.x;

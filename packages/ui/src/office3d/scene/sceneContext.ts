@@ -6,6 +6,7 @@ import type { CameraFocus } from '../logic/cameraControl.ts';
 import { ZONE_IDS, type ZoneId } from '../logic/officePlan.ts';
 import type { Chest } from './chestBadge';
 import type { ModelCache } from './modelCache';
+import { Traffic } from './traffic.ts';
 
 export interface PersonHandle {
   group: THREE.Group;
@@ -22,6 +23,8 @@ export class SceneRuntime {
   /** Who and what is drawn in full right now (logic/detail.ts); everything else shows its simple version. */
   private near: ReadonlySet<string> = new Set();
   private readonly nearListeners = new Set<() => void>();
+  /** Who goes when and which way, so that nobody and no wheelchair goes through somebody. */
+  readonly traffic = new Traffic();
   /** Ids of things that move right now (walking people, camera moves, damping); true: gently, half the frames will do. */
   private readonly moving = new Map<string, boolean>();
   private readonly stirring = new Set<string>();

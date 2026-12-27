@@ -12,6 +12,7 @@ import { getCliTheme } from '../../utils/cliTheme';
 import {
   TAG_PRIORITY,
   estimateRoomRect,
+  figureRect,
   layoutBubbles,
   layoutTags,
   raisedPlace,
@@ -53,6 +54,8 @@ interface TagLayerProps {
   profiles: ReadonlyMap<string, MemberProfile>;
   connected: boolean;
   selectedId: string | null;
+  /** Who is being dressed or tries something on: no name tag covers them. */
+  shownId?: string | null;
   focusedId: string | null;
   impacted: ReadonlySet<string>;
   /** Returns the control rects (toolbar band, pending strip) in view CSS pixels. */
@@ -197,7 +200,7 @@ const RaisedTag = forwardRef<RaisedTagHandle, RaisedTagProps>(function RaisedTag
 });
 
 export const TagLayer = forwardRef<TagLayerHandle, TagLayerProps>(function TagLayer(
-  { members, marks = NO_MARKS, carrying = NOBODY, asleep = NOBODY, zones, profiles, connected, selectedId, focusedId, impacted, getObstacles, getRoomRect, onOpen }, ref,
+  { members, marks = NO_MARKS, carrying = NOBODY, asleep = NOBODY, zones, profiles, connected, selectedId, shownId = null, focusedId, impacted, getObstacles, getRoomRect, onOpen }, ref,
 ) {
   const bubbles = useBubbles(members, carrying, asleep);
   const carryKey = [...carrying].sort().join(',');
@@ -213,9 +216,9 @@ export const TagLayer = forwardRef<TagLayerHandle, TagLayerProps>(function TagLa
   const raised = useRef<RaisedTagHandle>(null);
   /** What the last layout came to, for what is drawn around the tags. */
   const placed = useRef<{ placements: TagPlacement[]; view: { width: number; height: number }; obstacles: Rect[]; reserved?: ReadonlySet<string> } | null>(null);
-  const stateRef = useRef({ members, selectedId, focusedId, getObstacles, getRoomRect, bubbles });
+  const stateRef = useRef({ members, selectedId, shownId, focusedId, getObstacles, getRoomRect, bubbles });
   useLayoutEffect(() => {
-    stateRef.current = { members, selectedId, focusedId, getObstacles, getRoomRect, bubbles };
+    stateRef.current = { members, selectedId, shownId, focusedId, getObstacles, getRoomRect, bubbles };
   });
 
   const last = useRef('');
@@ -378,6 +381,9 @@ export const TagLayer = forwardRef<TagLayerHandle, TagLayerProps>(function TagLa
       }
     }
 
+    const figure = anchors.find(a => a.id === stateRef.current.shownId && a.visible);
+    if (figure) obstacles = [...obstacles, figureRect(figure)];
+
     const memberById = new Map(curMembers.map(m => [m.id, m]));
     const priorityOf = (id: string): TagPriority => {
       if (id === curFocused) return TAG_PRIORITY.active;
@@ -500,7 +506,7 @@ export const TagLayer = forwardRef<TagLayerHandle, TagLayerProps>(function TagLa
   // Re-layout when selection, keyboard focus, member statuses or bubbles change even if the 3D scene draws no new frame.
   useEffect(() => {
     triggerRelayout();
-  }, [members, selectedId, focusedId, bubbleKey, carryKey, triggerRelayout]);
+  }, [members, selectedId, shownId, focusedId, bubbleKey, carryKey, triggerRelayout]);
 
   // The toolbar wrapping to a second row, the strip growing, fonts arriving: lay out again with the last anchors.
   useEffect(() => {

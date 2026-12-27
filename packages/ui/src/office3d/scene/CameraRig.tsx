@@ -12,7 +12,7 @@ import {
   type CameraCommand, type CameraFocus,
 } from '../logic/cameraControl.ts';
 import type { OfficePlan } from '../logic/officePlan.ts';
-import { frameLeftPx, frameView, homePose } from './cameraFit.ts';
+import { focusKey, frameLeftPx, frameView, homePose, personPose, type PersonFocus } from './cameraFit.ts';
 import { useSceneRuntime } from './sceneContext';
 
 /** Direction from the target to the camera: front right, above. */
@@ -117,6 +117,8 @@ export interface CameraReport {
 interface CameraRigProps {
   /** Id of the person to look at (card open), or null for the default view. */
   focusId: string | null;
+  /** Where that person is or goes to, and whether they are being dressed there (cameraFit.ts personPose). */
+  focusAt?: PersonFocus | null;
   /** Incremented to go back to the default view. */
   resetToken: number;
   /**
@@ -135,7 +137,7 @@ interface CameraRigProps {
 
 const Y_AXIS = new THREE.Vector3(0, 1, 0);
 
-export function CameraRig({ focusId, resetToken, insetRight, insetTop = 0, room, command, onReport }: CameraRigProps) {
+export function CameraRig({ focusId, focusAt = null, resetToken, insetRight, insetTop = 0, room, command, onReport }: CameraRigProps) {
   const runtime = useSceneRuntime();
   const camera = useThree(s => s.camera) as THREE.PerspectiveCamera;
   const gl = useThree(s => s.gl);
@@ -276,22 +278,21 @@ export function CameraRig({ focusId, resetToken, insetRight, insetTop = 0, room,
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [size.width, size.height, inset, top, room.halfW, room.halfD, room.level]);
 
-  // Look at a person: closer, with the person in the part of the view the card leaves free.
+  // Look at a person: closer, with the person in the part of the view the card leaves free. Again when somebody whose
+  // card was open comes to be dressed: it is the same person, but they stand somewhere else then (focusKey).
+  const focus = focusKey(focusId, focusAt);
   useEffect(() => {
     const controls = controlsRef.current;
-    if (!focusId || !controls) return;
-    const person = runtime.people.get(focusId);
-    if (!person) return;
-    const p = person.group.position;
+    if (!focus || !focusAt || !controls) return;
     const dir = camera.position.clone().sub(controls.target).normalize();
-    const distance = Math.max(controls.minDistance, defaultPose(controls).fullDistance * 0.6);
-    const right = new THREE.Vector3().crossVectors(Y_AXIS, dir).normalize();
-    const worldPerPx = (2 * distance * Math.tan(THREE.MathUtils.degToRad(camera.fov) / 2)) / Math.max(1, size.height);
-    const target = inRoom(new THREE.Vector3(p.x, 0.45, p.z).addScaledVector(right, (inset / 2) * worldPerPx));
+    const fullDistance = defaultPose(controls).fullDistance;
+    const { target, distance } = personPose(focusAt, {
+      dir, fovDeg: camera.fov, heightPx: size.height, insetPx: inset, fullDistance, minDistance: controls.minDistance, room,
+    });
     userMoved.current = true;
     moveTo(controls, target, target.clone().addScaledVector(dir, distance), 'person');
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [focusId]);
+  }, [focus]);
 
   useEffect(() => {
     const controls = controlsRef.current;

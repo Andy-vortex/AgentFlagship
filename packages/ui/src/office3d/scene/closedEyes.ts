@@ -4,11 +4,20 @@
 // geometry, material or program more, whoever sleeps. Covered by test/office3d/closedEyes.test.ts on the real models.
 import * as THREE from 'three';
 
-/** Where the eyes are at bind pose, the same in every character. */
-const EYE = { from: 0.043, to: 0.119, low: 0.461, high: 0.512, front: 0.16, middle: 0.072 } as const;
+/** Where the eyes are at bind pose, in every character. */
+const EYE = { from: 0.043, to: 0.119, low: 0.45, high: 0.512, front: 0.16, middle: 0.072, height: 0.483 } as const;
+/** The alien has a third one, higher and in the middle. */
+const THIRD = { to: 0.029, low: 0.484, high: 0.542, middle: 0, height: 0.513 } as const;
+/** Which one: the person's left, their right, or the one in the middle. */
+export type EyeSide = 1 | -1 | 0;
+export const EYE_SIDES: readonly EyeSide[] = [1, -1, 0];
 const DARK_CELL = 3 / 8;
+/** The robot's and the alien's are painted from the last row of the first column (a beard, close by, from the row above). */
+const eyePaint = (u: number, v: number) => (u >= DARK_CELL && u < DARK_CELL + 1 / 8) || (u < 1 / 8 && v >= 3 / 4);
 /** Heights of the closed eye: its two ends, the corners next to them, the middle. */
 const LINE = { end: 0.485, top: 0.488, low: 0.477, middleTop: 0.4885, middleLow: 0.472 } as const;
+/** An eye of six corners has no end of its own: an upright edge there, which closes to this. */
+const EDGE = { top: 0.4875, low: 0.4815 } as const;
 /**
  * How far the bones move when the eyes close; a corner follows by its weight. Twice as far as any corner has to go, so
  * the head stays the bone that counts most and the far version of the model (scene/simplify.ts) is the same as ever.
@@ -17,24 +26,26 @@ const REACH = 0.05;
 
 type Attribute = THREE.BufferAttribute | THREE.InterleavedBufferAttribute;
 
-/** The corners of the eye on one side (1: the person's left). */
-export function eyeCorners(position: Attribute, uv: Attribute, side: 1 | -1): number[] {
+/** The corners of one eye: eight, or six; none where there is no such eye. */
+export function eyeCorners(position: Attribute, uv: Attribute, side: EyeSide): number[] {
   const out: number[] = [];
   for (let i = 0; i < position.count; i++) {
-    const x = position.getX(i) * side;
+    const x = position.getX(i) * (side || 1);
     const y = position.getY(i);
-    if (x >= EYE.from && x <= EYE.to && y >= EYE.low && y <= EYE.high && Math.abs(position.getZ(i) - EYE.front) < 0.002
-      && uv.getX(i) >= DARK_CELL && uv.getX(i) < DARK_CELL + 1 / 8) out.push(i);
+    const there = side === 0 ? Math.abs(x) <= THIRD.to && y >= THIRD.low && y <= THIRD.high : x >= EYE.from && x <= EYE.to && y >= EYE.low && y <= EYE.high;
+    if (there && Math.abs(position.getZ(i) - EYE.front) < 0.002 && eyePaint(uv.getX(i), uv.getY(i))) out.push(i);
   }
   return out;
 }
 
 /** Where a corner of the open eye goes. */
-function closedHeight(x: number, y: number): number {
-  const across = Math.abs(x);
-  if (Math.abs(y - 0.483) < 0.005) return LINE.end;
-  if (Math.abs(across - EYE.middle) < 0.005) return y > 0.483 ? LINE.middleTop : LINE.middleLow;
-  return y < 0.483 ? LINE.low : LINE.top;
+function closedHeight(x: number, y: number, side: EyeSide, corners: number): number {
+  const { middle, height } = side === 0 ? THIRD : EYE;
+  const up = height - EYE.height;
+  if (corners === 8 && Math.abs(y - height) < 0.005) return up + LINE.end;
+  if (Math.abs(Math.abs(x) - middle) < 0.005) return up + (y > height ? LINE.middleTop : LINE.middleLow);
+  const line = corners === 8 ? LINE : EDGE;
+  return up + (y < height ? line.low : line.top);
 }
 
 const bound = new WeakSet<THREE.BufferGeometry>();
@@ -44,11 +55,11 @@ function bind(head: THREE.BufferGeometry, up: number, down: number): void {
   if (bound.has(head)) return;
   bound.add(head);
   const { position, uv, skinIndex, skinWeight } = head.attributes;
-  for (const side of [1, -1] as const) {
+  for (const side of EYE_SIDES) {
     const eye = eyeCorners(position, uv, side);
-    if (eye.length !== 8) continue;
+    if (eye.length !== 8 && eye.length !== 6) continue;
     for (const i of eye) {
-      const move = closedHeight(position.getX(i), position.getY(i)) - position.getY(i);
+      const move = closedHeight(position.getX(i), position.getY(i), side, eye.length) - position.getY(i);
       const weight = Math.abs(move) / REACH;
       skinIndex.setY(i, move > 0 ? up : down);
       skinWeight.setXY(i, 1 - weight, weight);

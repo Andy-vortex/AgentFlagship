@@ -15,10 +15,10 @@ import { SceneRuntime } from '../../src/office3d/scene/sceneContext.ts';
 const desk: Spot = { x: 1, z: 1, kind: 'desk', rotationY: 0, pose: 'sit', way: [{ x: 1, z: 1.4 }, { x: -1, z: 1.4 }] };
 const board: Spot = { x: 0, z: 0, kind: 'waiting', rotationY: 0, pose: 'stand', way: [] };
 
-function stage(id: string, spot: Spot, reducedMotion = false, everyDrop = false) {
+function stage(id: string, spot: Spot, reducedMotion = false, everyDrop = false, clips: readonly THREE.AnimationClip[] = []) {
   const runtime = new SceneRuntime({} as ModelCache, reducedMotion, everyDrop);
   const bones = new Map(['torso', 'head', 'arm-left', 'arm-right', 'leg-left', 'leg-right'].map(n => [n, new THREE.Bone()]));
-  const rig = { gestures: new GestureRig(n => bones.get(n) ?? null, []), holder: new THREE.Group() };
+  const rig = { gestures: new GestureRig(n => bones.get(n) ?? null, clips), holder: new THREE.Group() };
   const group = new THREE.Group();
   const camera = new THREE.PerspectiveCamera();
   camera.position.set(5, 5, 0);
@@ -35,7 +35,7 @@ function stage(id: string, spot: Spot, reducedMotion = false, everyDrop = false)
   const yaw = () => new THREE.Euler().setFromQuaternion(bones.get('head')!.quaternion, 'YXZ').y;
   const torso = () => new THREE.Euler().setFromQuaternion(bones.get('torso')!.quaternion, 'YXZ').x;
   const arm = () => bones.get('arm-left')!.scale.x;
-  return { runtime, body, rig, group, state, frame, yaw, pitch, torso, arm };
+  return { runtime, body, bones, rig, group, state, frame, yaw, pitch, torso, arm };
 }
 
 test('a wave: somebody standing turns round to the camera and back, and then the frames may stop', () => {
@@ -240,6 +240,55 @@ test('a folder goes into the free hand', () => {
   s.body.want({ carrying: false, headphones: false }, false);
   s.body.want({ carrying: true, headphones: false }, true);
   assert.equal(s.body.handsOverLeft, true);
+});
+
+test('in a wheelchair every gesture is made in the seat: no hop, no bent knees, no turning round', () => {
+  // The knees of the real clip: a seated person's legs would go up with them.
+  const knees = new THREE.Quaternion().setFromEuler(new THREE.Euler(-0.8, 0, 0));
+  const clip = new THREE.AnimationClip('crouch', 1, ['leg-left', 'leg-right'].map(n => new THREE.QuaternionKeyframeTrack(n + '.quaternion', [0], knees.toArray())));
+  const seat: Spot = { ...board, pose: 'sit' };
+  for (const fixed of [true, false]) {
+    let [knee, up] = [0, 0];
+    for (const gesture of Object.keys(GESTURE_SECONDS) as Array<keyof typeof GESTURE_SECONDS>) {
+      const s = stage('gemini', seat, false, false, [clip]);
+      s.body.want({ carrying: false, headphones: false, seatFixed: fixed }, false);
+      assert.ok(s.body.take({ gesture, at: 'user' }));
+      let seen = false;
+      for (let t = 0; t < GESTURE_SECONDS[gesture] + 0.5; t += 1 / 30) {
+        s.frame(1 / 30);
+        const leg = s.bones.get('leg-left')!.quaternion.angleTo(new THREE.Quaternion());
+        [knee, up] = [Math.max(knee, leg), Math.max(up, Math.abs(s.group.position.y - s.state.y))];
+        seen ||= ['head', 'arm-left', 'arm-right', 'torso'].some(b => s.bones.get(b)!.quaternion.angleTo(new THREE.Quaternion()) > 0.1);
+        assert.equal(s.group.rotation.y, 0, gesture);
+      }
+      assert.ok(seen, `${gesture}: something is seen of it`);
+    }
+    if (fixed) assert.deepEqual([knee, up], [0, 0]);
+    else assert.ok(knee > 0.1 && up > 0.01, 'a chair that rolls leaves both');
+  }
+});
+
+test('a cane in the left hand: the right one waves, cup or no cup, and takes the folder; the cane gets no longer', () => {
+  // Somebody left-handed too.
+  for (const id of ['gemini', ...Array.from({ length: 12 }, (_, i) => 'member' + i)]) for (const handFull of [false, true]) {
+    const s = stage(id, board);
+    let [right, left, longest] = [0, 0, 1];
+    for (const gesture of ['wave', 'cheer'] as const) {
+      s.body.take({ gesture, at: 'user' });
+      for (let t = 0; t < GESTURE_SECONDS[gesture]; t += 0.05) {
+        s.frame(0.05, { leftFull: true, handFull });
+        longest = Math.max(longest, s.arm());
+        if (gesture !== 'wave') continue;
+        right = Math.max(right, s.bones.get('arm-right')!.quaternion.angleTo(new THREE.Quaternion()));
+        left = Math.max(left, s.bones.get('arm-left')!.quaternion.angleTo(new THREE.Quaternion()));
+      }
+    }
+    assert.ok(right > 0.5 && left === 0, `${id} ${handFull}: ${right} ${left}`);
+    assert.equal(longest, 1);
+  }
+  const s = stage('gemini', board);
+  s.body.want({ carrying: true, headphones: false }, true, true);
+  assert.deepEqual([s.body.folderHand, s.body.handsOverLeft], ['right', false]);
 });
 
 test('asleep: the eyes close for a nap and in the lunch break, with reduced motion too, and open for everything else', () => {

@@ -33,12 +33,13 @@ const SOURCE: &str = include_str!("../../../assets/world-catalog.json");
 
 /// How many items each category has in this version of the catalog (retired ones included).
 ///
-/// The one place where the numbers are written down: the tests here, of the UI (`packages/ui/test/fixtures/catalogCounts.ts`)
-/// and of the contract (`packages/kernel-conformance/test/world-catalog.test.ts`) all read this table.
+/// The one place where the numbers are written down, together with `EXPECTED_SETS`: the tests here, of the UI
+/// (`packages/ui/test/fixtures/catalogCounts.ts`) and of the contract
+/// (`packages/kernel-conformance/test/world-catalog.test.ts`) all read them here.
 /// 并入别的小世界块时由计划方重算。
 pub const EXPECTED_COUNTS: [(Category, usize); 8] = [
-    (Category::Character, 8),
-    (Category::Apparel, 87),
+    (Category::Character, 16),
+    (Category::Apparel, 107),
     (Category::Gear, 12),
     (Category::Furniture, 78),
     (Category::Decor, 38),
@@ -46,6 +47,9 @@ pub const EXPECTED_COUNTS: [(Category, usize); 8] = [
     (Category::Facility, 10),
     (Category::Pet, 6),
 ];
+/// How many sets it has: outfits, furnishings and seasons.
+#[cfg(test)]
+const EXPECTED_SETS: usize = 25;
 
 /// Upper bound of every price (`WorldCatalogItem.price`).
 pub const MAX_PRICE: i64 = 100_000;

@@ -245,12 +245,15 @@ export function roomInstances(
       add(M.lampRoundTable, times(d, placeMatrix(0.28, DESK_TOP, 0.13, 0, 0.8)), false);
       out.bulbs.push(times(d, placeMatrix(0.28, DESK_TOP + 0.2, 0.13, 0, 0.03)));
     }
-    // The chair of an empty desk is pushed in; rolled back, there is room to stand between it and the desk.
-    const seat = times(d, placeMatrix(0, 0, -(desk.chairBack ? CHAIR_AT.back : desk.occupied ? CHAIR_AT.seat : CHAIR_AT.in)));
-    if (own?.chair) out.gear.push({ shape: own.chair, matrix: seat, chairOf: desk });
-    else {
-      out.chairs.push(seat);
-      out.chairOf.push(desk);
+    // Whoever comes in a wheelchair needs neither the office's chair nor one they bought.
+    if (!desk.ownSeat) {
+      // The chair of an empty desk is pushed in; rolled back, there is room to stand between it and the desk.
+      const seat = times(d, placeMatrix(0, 0, -(desk.chairBack ? CHAIR_AT.back : desk.occupied ? CHAIR_AT.seat : CHAIR_AT.in)));
+      if (own?.chair) out.gear.push({ shape: own.chair, matrix: seat, chairOf: desk });
+      else {
+        out.chairs.push(seat);
+        out.chairOf.push(desk);
+      }
     }
   });
 
@@ -338,6 +341,9 @@ export function shape(geometry: THREE.BufferGeometry, at: THREE.Matrix4, color: 
   };
 }
 
+/** Whether a wheelchair stands where this chair or stool would (logic/wheelRoom.ts). */
+export const isTaken = (seat: Vec2, taken: readonly Vec2[]): boolean => taken.some(t => Math.hypot(t.x - seat.x, t.z - seat.z) < 0.12);
+
 export const T = (x: number, y: number, z: number) => placeMatrix(x, y, z);
 
 /**
@@ -375,8 +381,8 @@ export function mergeParts(parts: readonly Part[]): MergedGroup[] {
   return out;
 }
 
-/** Walls, slab, window frames, door, board, sofa, low table, stools and the coffee machine. */
-export function shellParts(plan: RoomPlan, footprint?: readonly Bounds[]): Part[] {
+/** Walls, slab, window frames, door, board, sofa, low table, stools (but those `taken` by a wheelchair) and the coffee machine. */
+export function shellParts(plan: RoomPlan, footprint?: readonly Bounds[], taken: readonly Vec2[] = []): Part[] {
   const d = plan.halfD * 2;
   const backZ = -plan.halfD;
   const leftX = -plan.halfW;
@@ -459,6 +465,7 @@ export function shellParts(plan: RoomPlan, footprint?: readonly Bounds[]): Part[
   }
   const top = SEAT_Y + 0.07;
   for (const s of plan.stools) {
+    if (isTaken(s, taken)) continue;
     parts.push(
       shape(new THREE.CylinderGeometry(0.11, 0.1, 0.05, 20), T(s.x, top, s.z), C.fabric, { rough: 0.9, cast: true, receive: true }),
       shape(new THREE.CylinderGeometry(0.025, 0.03, top, 8), T(s.x, top / 2, s.z), C.wood, { rough: 0.8, cast: true }),

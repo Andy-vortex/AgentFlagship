@@ -128,6 +128,20 @@ test('facilities: used once they are there, every one of them; without them only
   assert.deepEqual([...done(office(15, { facilities: ['facility.tea-room'] }), 4).keys()].filter(k => ['browse', 'pet', 'read', 'game'].includes(k)), []);
 });
 
+test('in a wheelchair: whatever is climbed on or lain down in is left to others, all the rest is used', () => {
+  const uses = (wheeled: boolean) => {
+    const found = new Set<string>();
+    for (const hour of [9, 13, 16, 23]) for (const habit of HABITS) {
+      const input = office(hour, { habit: habit.id });
+      for (const kind of done({ ...input, members: input.members.map(m => ({ ...m, wheeled })) }, 6).keys()) found.add(kind);
+    }
+    return found;
+  };
+  const [onFoot, onWheels] = [uses(false), uses(true)];
+  assert.deepEqual([...onFoot].filter(use => !onWheels.has(use)).sort(), ['nap', 'run', 'swing']);
+  assert.deepEqual([...onWheels].filter(use => !onFoot.has(use)), []);
+});
+
 test('the hour: lunch and night are for dozing and napping, the day is not; mornings are for a warm cup, evenings for tidying', () => {
   const asleep = (hour: number) => {
     const input = office(hour);

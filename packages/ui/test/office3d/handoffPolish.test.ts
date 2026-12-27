@@ -122,7 +122,7 @@ test('H11: a member carrying a folder shows no lunch Zz chip, and the tag says é
   assert.match(view, /scenePeople\.filter\(p => p\.carrying\)/);
   assert.match(view, /carrying=\{carrying\}/);
   assert.match(view, /asleep=\{asleep\}/);
-  assert.match(view, /scenePeople\.filter\(p => asleepInPicture\(p, /);
+  assert.match(view, /scenePeople\.filter\(p => p\.id !== mirrorId && asleepInPicture\(p, /);
   assert.match(view, /doorOpen=\{doorOpen\}/);
 });
 

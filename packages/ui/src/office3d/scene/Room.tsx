@@ -7,7 +7,7 @@
 import { useEffect, useLayoutEffect, useMemo, useRef } from 'react';
 import { useThree } from '@react-three/fiber';
 import * as THREE from 'three';
-import type { DeskPlace, RoomPlan } from '../logic/layout.ts';
+import type { DeskPlace, RoomPlan, Vec2 } from '../logic/layout.ts';
 import type { LightState, SkyState } from '../logic/lighting.ts';
 import { floorShades, type FloorDecor, type OfficeDecor } from '../logic/decor.ts';
 import { FURNITURE_MODELS, drawnModel } from '../logic/furniture.ts';
@@ -18,7 +18,7 @@ import { BoardSigns, DoorLeaf, InstancedFurniture, PlacedFurniture, RoomShell, W
 import { DeskOrnaments } from './DeskOrnaments';
 import { RoomWingsGlow, RoomWingsShell } from './RoomWings';
 import { Facilities } from './Facilities';
-import { SLAB_T, placeMatrix, screenLook, type PieceView, type ScreenLook, type ScreenState } from './instancing.ts';
+import { SLAB_T, isTaken, placeMatrix, screenLook, type PieceView, type ScreenLook, type ScreenState } from './instancing.ts';
 import { gearInOffices } from './officeGear.ts';
 import { DecorLayer, LampGlow } from './DecorLayer';
 import { lightMaterial, setSurface, whiteCorners } from './materials.ts';
@@ -46,6 +46,8 @@ interface RoomProps {
   /** How many people wait for the user: the board gets a soft accent and one pin each. */
   waitingCount: number;
   pieces: readonly PieceView[];
+  /** Chairs and stools that are not drawn: a wheelchair stands there (logic/wheelRoom.ts). Keep it stable. */
+  taken: readonly Vec2[];
   /** The members' own desk equipment (block U12c). */
   gear?: ReadonlyMap<string, DeskGear>;
   /** Who has which executive office (L6). */
@@ -186,9 +188,9 @@ function Floor({ plan, footprint, palette, decor, theme }: { plan: OfficePlan; f
   return <OneThing geometry={geometry} material={material} rotation={[multi ? 0 : -Math.PI / 2, 0, 0]} receiveShadow />;
 }
 
-export function Room({ plan, decor, sky, particles, desks, light, waitingCount, pieces, gear, offices, theme = 'light', doorOpen = false, doorStill = false }: RoomProps) {
+export function Room({ plan, decor, sky, particles, desks, light, waitingCount, pieces, taken, gear, offices, theme = 'light', doorOpen = false, doorStill = false }: RoomProps) {
   const dressing = useMemo(() => dressRoomShared(plan), [plan]);
-  const officeGear = useMemo(() => gearInOffices(plan, dressing, offices, gear), [plan, dressing, offices, gear]);
+  const officeGear = useMemo(() => gearInOffices(plan, dressing, offices, gear, taken), [plan, dressing, offices, gear, taken]);
   const screens = useMemo(() => {
     const active = deskScreens(desks, theme);
     if (plan.emptyDesks.length === 0 && officeGear.length === 0) return active;
@@ -198,8 +200,8 @@ export function Room({ plan, decor, sky, particles, desks, light, waitingCount, 
   }, [desks, plan.emptyDesks, officeGear, theme]);
   // What an office comes with goes away where its member has something of their own.
   const extraChairs = useMemo(
-    () => dressing.items.filter(it => it.kind === 'chair' && !officeGear.some(o => o.gear.chair && o.office === it.office)).map(it => placeMatrix(it.x, 0, it.z, it.rotationY)),
-    [dressing, officeGear],
+    () => dressing.items.filter(it => it.kind === 'chair' && !isTaken(it, taken) && !officeGear.some(o => o.gear.chair && o.office === it.office)).map(it => placeMatrix(it.x, 0, it.z, it.rotationY)),
+    [dressing, officeGear, taken],
   );
   const ownPieces = useMemo<PieceView[]>(
     () => dressing.pieces.filter(p => !officeGear.some(o => o.gear.monitor && p.id === o.screenId)).map(p => ({ id: p.id, model: drawnModel(FURNITURE_MODELS[p.model]), at: p.at, scale: p.scale })),
@@ -227,14 +229,14 @@ export function Room({ plan, decor, sky, particles, desks, light, waitingCount, 
       }
     });
     invalidate();
-  }, [palette, plan, furnished, invalidate]);
+  }, [palette, plan, furnished, taken, invalidate]);
   return (
     <group>
       <FloatShadow plan={plan} />
       <Floor plan={plan} footprint={dressing.footprint} palette={palette} decor={decor.floor} theme={theme} />
       <DecorLayer plan={plan} footprint={dressing.footprint} dressing={dressing} decor={decor} lamps={light.lamps} theme={theme} particles={particles} />
       <group ref={shellRef}>
-        <RoomShell plan={plan} footprint={dressing.footprint} />
+        <RoomShell plan={plan} footprint={dressing.footprint} taken={taken} />
         <DoorLeaf plan={plan} open={doorOpen} still={doorStill} />
         <RoomWingsShell dressing={furnished} />
         <Facilities places={plan.facilities} />

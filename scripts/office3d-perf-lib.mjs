@@ -172,6 +172,7 @@ export const SCENES = [
     `L${level} full dress and decor`,
   ]),
   ...[0, 6].flatMap(level => closer(level, `L${level} full dress and decor, coming closer`, false)),
+  ...[0, 6].flatMap(level => [`L${level} everybody in a wheelchair`, ...closer(level, `L${level} everybody in a wheelchair, coming closer`, false)]),
   ...['', ', all with badges'].flatMap(more => [0, 3, 5, 6].flatMap(level => [
     `L${level} N pieces, full dress and decor${more}`,
     ...closer(level, `L${level} N pieces, full dress and decor${more}, coming closer`, true),

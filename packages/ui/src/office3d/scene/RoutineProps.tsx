@@ -4,6 +4,8 @@
 import { useEffect, useMemo, useRef } from 'react';
 import { useFrame, useThree } from '@react-three/fiber';
 import type * as THREE from 'three';
+import { useMemberAid } from '../hooks/useMemberProfile';
+import { isHandAid } from '../logic/aids.ts';
 import type { HabitId } from '../logic/habits.ts';
 import type { DeskPlace } from '../logic/layout.ts';
 import { easeInOutSine } from '../logic/motion.ts';
@@ -21,13 +23,16 @@ import { acquireGeometry, releaseGeometry } from './sharedGeometry.ts';
 function PropInHand({ id, prop, acting, material }: { id: string; prop: RoutineProp; acting: boolean; material: THREE.Material }) {
   const runtime = useSceneRuntime();
   const invalidate = useThree(s => s.invalidate);
+  // The left hand may be on a cane: then there is one dumbbell.
+  const aid = useMemberAid(id);
+  const pair = prop === 'dumbbell' && !isHandAid(aid);
   const item = useRef<HandProp | null>(null);
   const grip = useRef(0);
   /** The arm of the thing in use, kept until it is down again. */
   const using = useRef<{ use: HandUse; lift: number; seconds: number } | undefined>(undefined);
   useEffect(() => {
     const key = 'routine:' + prop;
-    const made = new HandProp(acquireGeometry(key, () => mergeParts(propParts(prop))), material, prop === 'dumbbell', HAND_USE[prop]);
+    const made = new HandProp(acquireGeometry(key, () => mergeParts(propParts(prop))), material, pair, HAND_USE[prop]);
     item.current = made;
     invalidate();
     return () => {
@@ -37,7 +42,7 @@ function PropInHand({ id, prop, acting, material }: { id: string; prop: RoutineP
       runtime.setMoving('prop:' + id, false);
       invalidate();
     };
-  }, [id, prop, material, runtime, invalidate]);
+  }, [id, prop, pair, material, runtime, invalidate]);
   useFrame((_, dt) => {
     const person = runtime.people.get(id)?.group;
     if (!item.current || !person || !item.current.attach(person)) return;

@@ -1,4 +1,5 @@
 import test from 'node:test';
+import { CATALOG_COUNTS } from '../fixtures/catalogCounts.ts';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import * as THREE from 'three';
@@ -35,7 +36,7 @@ async function baked(model: string): Promise<THREE.BufferGeometry> {
 
 test('P1: every kind of furniture at once is one mesh per square of the floor, with every piece whole and in its place', async () => {
   const kinds = [...new Set(Object.values(FURNITURE_BY_ASSET_KEY))];
-  assert.ok(kinds.length >= 65, String(kinds.length));
+  assert.ok(kinds.length >= CATALOG_COUNTS.furniture, String(kinds.length));
   const models = new Map<string, THREE.BufferGeometry>();
   for (const k of kinds) models.set(k, await baked(k));
   const pieces: PieceView[] = kinds.map((model, i) => ({ id: 'p' + i, model, at: { x: (i % 6) * 1.5 - 4, y: i % 5 ? 0 : 0.4, z: Math.floor(i / 6) * 1.5 - 3.5, rotationY: i * 90 }, scale: i % 3 ? 1 : 0.8 }));

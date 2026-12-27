@@ -3,18 +3,21 @@
 // (setWorldLooks) and otherwise from the member id, so it stays the same across sessions; by default
 // members on screen share a character model only when all 8 are in use.
 import { useMemo, useSyncExternalStore } from 'react';
-import type { EquippedItem, WorldCatalogItem, WorldMemberProfile } from '@agent-office/shared';
-import type { GearSlot } from '@agent-office/shared/world';
+import type { EquippedItem, MemberAid, WorldCatalogItem, WorldMemberProfile } from '@agent-office/shared';
+import { GEAR_SLOTS, type GearSlot } from '@agent-office/shared/world';
 import { getCliTheme } from '../../utils/cliTheme';
 import { useOfficeStore } from '../../store/useOfficeStore';
 import {
   characterModelOf, looksOverride, resolveAppearance, resolveAppearances, type Appearance, type LookPlace, type LookProfile,
 } from '../logic/appearance.ts';
+import { bringsOwnSeat } from '../logic/aids.ts';
 import { deskGearOf, gearOverride, type DeskGear } from '../logic/gear.ts';
 import { buildProfile, type MemberProfile } from '../logic/profile.ts';
 
+type DrawnProfile = LookProfile & { aid?: MemberAid };
+
 interface Looks {
-  profiles: ReadonlyMap<string, LookProfile>;
+  profiles: ReadonlyMap<string, DrawnProfile>;
   catalog?: ReadonlyMap<string, Pick<WorldCatalogItem, 'id' | 'assetKey'>>;
 }
 
@@ -93,9 +96,16 @@ export function setLookPreview(next: LookPreview | readonly LookPreview[] | null
   for (const l of listeners) l();
 }
 
+const gearOnly = (): boolean => !!preview && preview.every(p => (GEAR_SLOTS as readonly string[]).includes(p.place));
+/** What is tried on now stands at the desk (a chair, screens, a desk): nobody has to come to the mirror for it. */
+export function useTryingGear(): boolean {
+  return useSyncExternalStore(subscribe, gearOnly, gearOnly);
+}
+
 function withPreview(base: Looks, p: LookPreview): Looks {
   const before = base.profiles.get(p.agentId);
-  const look: Omit<LookProfile, 'equipment'> & { equipment: NonNullable<LookProfile['equipment']> & Partial<Record<GearSlot, EquippedItem>> } = {
+  const look: Omit<DrawnProfile, 'equipment'> & { equipment: NonNullable<LookProfile['equipment']> & Partial<Record<GearSlot, EquippedItem>> } = {
+    ...(before?.aid ? { aid: before.aid } : {}),
     characterKey: before?.characterKey ?? null,
     equipment: { ...(before?.equipment ?? {}) },
   };
@@ -168,6 +178,23 @@ export function useMemberProfile(cliId: string): MemberProfile | undefined {
 export function useMemberLook(agentId: string): Appearance {
   const looks = useLooks();
   return useMemo(() => resolveAppearance(looks.profiles.get(agentId), agentId, { catalog: looks.catalog, onUnknown: warnUnknown }), [looks, agentId]);
+}
+
+/** The aid a member uses, or null: what the drawn office shows now. logic/aids.ts says what that means for how they move. */
+export function memberAid(agentId: string): MemberAid | null {
+  return currentLooks().profiles.get(agentId)?.aid ?? null;
+}
+
+/** Those of `ids` who sit in a wheelchair now; the same set while nobody changes. */
+export function useWheeled(ids: readonly string[]): ReadonlySet<string> {
+  const looks = useLooks();
+  const key = ids.filter(id => bringsOwnSeat(looks.profiles.get(id)?.aid)).join('\n');
+  return useMemo(() => new Set(key ? key.split('\n') : []), [key]);
+}
+
+/** memberAid for components. */
+export function useMemberAid(agentId: string): MemberAid | null {
+  return useLooks().profiles.get(agentId)?.aid ?? null;
 }
 
 const NO_GEAR: ReadonlyMap<string, DeskGear> = new Map();
