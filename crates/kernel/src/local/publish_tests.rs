@@ -141,3 +141,17 @@ fn a_file_the_user_changed_is_named_beside_the_others_that_are_as_before() {
     let words = held.half_words();
     assert!(words.starts_with("这些文件你在写回过程中改过，保留了你的内容：a。这次写回要动的其他文件，"), "{words}");
 }
+
+// What an earlier try left on the record counts until the next one says something else, and no longer.
+#[test]
+fn nothing_of_a_try_that_stopped_is_left_once_it_is_written() {
+    let mut record = unfinished_stuck("wb-1", &Held { rest: true, ..Held::default() });
+    assert_eq!((&record[REST], &record[ENDED]), (&json!(true), &Value::Null));
+    assert!(shown(&record)[REST].is_null() && shown(&record)["unconfirmed"].is_null());
+    record[ENDED] = json!("in");
+    assert_eq!(shown(&record)["unconfirmed"], true);
+    let again = onto(record.clone(), unfinished_stuck("wb-1", &Held::default()));
+    assert!(shown(&again)["unconfirmed"].is_null() && again[REST] == false, "{again}");
+    let done = written(record, false);
+    assert!(done[REST].is_null() && done[ENDED].is_null() && shown(&done)["unconfirmed"].is_null(), "{done}");
+}
