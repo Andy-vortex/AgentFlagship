@@ -1021,3 +1021,6 @@ fn a_journal_that_was_closed_too_early_is_noticed() {
         assert!(scene.wrong.iter().any(|wrong| wrong.starts_with(said)), "{what}: {:?}", scene.wrong);
     }
 }
+
+#[path = "small_model_fault_tests.rs"]
+mod faults;

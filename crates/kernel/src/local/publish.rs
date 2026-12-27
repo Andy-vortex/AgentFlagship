@@ -449,8 +449,8 @@ pub(super) fn settle_journals(place: &Place, wanted: &HashSet<String>) -> Result
     for (id, result) in each {
         let fate = match result {
             Ok(done) if !done.not_restored.is_empty() => Fate::Stuck(place.held(&id, done.not_restored)),
-            // Over: what it came to is in its journal, see below.
-            Ok(_) => continue,
+            // Over: what it came to is in its journal, see below. This is for one that cannot be read there.
+            Ok(_) => Fate::Unreadable,
             Err(WritebackError::Elsewhere(half)) => {
                 logging::warn("LOCAL", "用户的文件夹不在原来的位置，没做完的写回没有动", json!({ "project": place.project.id, "id": id }));
                 Fate::Away(half)
@@ -462,6 +462,9 @@ pub(super) fn settle_journals(place: &Place, wanted: &HashSet<String>) -> Result
                     json!({ "project": place.project.id, "id": id, "error": format!("{error:?}") }),
                 );
                 if matches!(&error, WritebackError::Journal(why) if why == super::writeback::UNREADABLE) {
+                    Fate::Unreadable
+                } else if journal::read(&root.join(&id)).is_ok_and(|journal| !journal.is_open()) {
+                    // Its end was on the disk before that went wrong: it is over like the others.
                     Fate::Unreadable
                 } else {
                     Fate::Broken(place.half_done(&id))
@@ -475,7 +478,8 @@ pub(super) fn settle_journals(place: &Place, wanted: &HashSet<String>) -> Result
         if let Ok(journal) = journal::read(&entry.path())
             && !journal.is_open()
         {
-            fates.entry(id.clone()).or_insert_with(|| place.ended(&id, &journal));
+            // The disk has the last word, whatever went wrong on the way there.
+            fates.insert(id.clone(), place.ended(&id, &journal));
             if let Err(error) = place.file(&id) {
                 logging::warn("LOCAL", "写回记录没有归档", json!({ "project": place.project.id, "id": id, "error": error }));
             }
