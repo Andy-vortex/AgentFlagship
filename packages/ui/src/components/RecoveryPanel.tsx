@@ -141,6 +141,7 @@ export function RecoveryConfirmation({ preview, action, agentId, onCancel, disab
         </>
       )}
       {action === 'publish' && preview.targetKind !== 'localFolder' && <p>仅将上述已验收的候选提交合入原目标分支。若目标已变化，将停止合入。</p>}
+      {(action === 'publish' || action === 'overwrite') && preview.unfinished && <p data-testid="unfinished" className="whitespace-pre-line font-medium text-ao-primary">{preview.unfinished}</p>}
       {action === 'end' && <p>保留现有提交和工作树，结束此批次。结束后无法继续剩余任务。{preview.writeBack?.state === 'unfinished' && '写到一半的文件会先恢复原样。'}</p>}
       {action === 'reassign' && target && member && (
         <p>

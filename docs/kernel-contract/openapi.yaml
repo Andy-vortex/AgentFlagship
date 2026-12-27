@@ -6564,6 +6564,11 @@ components:
           type: "boolean"
         attention:
           type: "boolean"
+        unfinished:
+          type: "array"
+          items:
+            type: "string"
+          description: "Tasks whose member stopped at its account's usage limit: their delivery may be half of it."
         targetKind:
           const: "localFolder"
         writeBack:
@@ -6900,6 +6905,9 @@ components:
         failureCode:
           enum:
             - "PROMPT_TOO_LONG"
+        unfinished:
+          type: "string"
+          description: "Only with `PASSED`: the member stopped at its account's usage limit and what it delivered may be half of it. The sentence for the user; such a result is merged or written back by the user's click only."
         verifiedAt:
           type: "number"
       required:
@@ -9622,6 +9630,9 @@ components:
         shown:
           type: "string"
           description: "Only for a result that can be written into the user's folder or a run that can go on: the digest a `publish`, `overwrite` or `resume` brings back."
+        unfinished:
+          type: "string"
+          description: "Only when a member stopped at its account's usage limit: what the user has to read before `publish` or `overwrite`, as the result may be half of it. Also part of `reason`."
       required:
         - "sessionId"
         - "workspace"

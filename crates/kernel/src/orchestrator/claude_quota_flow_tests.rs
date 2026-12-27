@@ -83,7 +83,10 @@ async fn a_member_at_the_limit_is_not_sent_back_and_its_receipt_says_why() {
     let ctx = Context { is_git_worktree: true, workspace_path: dir.to_path_buf(), execution_path: folder.clone(), ..Default::default() };
     let told = |rec: &Value| {
         let summary = rec["summary"].as_str().unwrap().to_string();
-        assert!(summary.contains(LIMIT) && summary.contains(SAID) && summary.contains("没有自动重试"), "{summary}");
+        assert!(
+            summary.contains(LIMIT) && summary.contains(SAID) && (summary.contains("不会为此自动重试") || rec["unfinished"].is_string()),
+            "{summary}"
+        );
         summary
     };
     let rec = receipt(&dir, Some(&ctx), "claude", 1, &stopped).await;
@@ -93,7 +96,11 @@ async fn a_member_at_the_limit_is_not_sent_back_and_its_receipt_says_why() {
     // Ended without an error code: what is there goes to the review, with a word that it may not be all.
     let rec = receipt(&dir, Some(&ctx), "claude", 0, &stopped).await;
     assert_eq!((&rec["status"], &rec["filesChanged"]), (&json!("PASSED"), &json!(1)), "{rec}");
-    assert!(told(&rec).contains("没有做完就停了"));
+    let said = told(&rec);
+    let whole = rec["unfinished"].as_str().unwrap();
+    assert!(whole.contains("交付可能不完整") && whole.contains(LIMIT) && whole.contains(SAID) && said.contains(whole), "{rec}");
+    // The review may start this member again, so nothing says that it is not tried again.
+    assert!(said.contains("如果复核要求返工，软件可能会再启动这个成员") && !said.contains("自动重试"), "{said}");
     // Nothing usable: it ends here, on the first of three attempts, and the folder stays.
     assert!(worktree::git(&folder, &["rm", "-q", "-f", "half.ts"]).await.ok);
     let rec = receipt(&dir, Some(&ctx), "claude", 0, &stopped).await;
@@ -121,7 +128,8 @@ async fn talk_of_a_rate_limit_is_not_one() {
     assert_eq!(rec["summary"], "CLI 已退出（退出码 1），未交付，已保留现场。");
 }
 
-/// Through a real terminal of the usual width: the events are longer than its lines.
+/// Through a real terminal of the usual width: it does not break the events, which are longer than its lines, so
+/// each still is one line of the log. (One that was broken would not be put together again.)
 #[tokio::test]
 async fn the_signal_survives_a_terminal() {
     let (dir, state) = test_state("quota-pty");

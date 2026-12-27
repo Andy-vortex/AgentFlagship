@@ -453,6 +453,7 @@ pub(super) async fn review_candidate(state: &Shared, run: &mut Run, sha: &str) -
         diff_truncated: truncated,
         required: approved.clone(),
         checks: checks.clone(),
+        notes: delivery::reviewer_notes(&run.attempts()),
     };
     let mut abort = run.abort.clone();
     let reviewer = reviewer.expect("checked above");
@@ -625,6 +626,15 @@ pub(super) async fn review_candidate(state: &Shared, run: &mut Run, sha: &str) -
         // Asked last before the merge, of the record and the organization as they are now.
         run.evidence.insert("blockReason".into(), json!(reason));
         result = format!("主控验收后又核对了一次组织架构，候选已保留，未合入。{why}");
+    } else if reviewed && run.allow_auto_publish && delivery::unfinished(&run.tasks, &run.attempts()).is_some() {
+        // The yes to the plan was not one to half of it. The message says why (`finish::report`).
+        phase = "REVIEWED";
+        result = if is_local(run) {
+            "主控验收通过，但没有写回你的文件夹：有成员的交付可能没做完，要你看过再决定。要用的话，请在恢复区点“写回文件夹”。"
+        } else {
+            "主控验收通过，但没有合入：有成员的交付可能没做完，要你看过再决定。要用的话，请在恢复区点“合入候选提交”。"
+        }
+        .into();
     } else if reviewed && run.allow_auto_publish && is_local(run) {
         run.evidence.insert("publishIntent".into(), json!(sha));
         (phase, result) = write_back(state, run, &integration).await;

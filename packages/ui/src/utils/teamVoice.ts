@@ -151,6 +151,7 @@ function threadSentence(t: ThreadNode, queued: number, title: string, reasonWidt
     case 'DONE':
     default: {
       const files = t.receipt?.filesChanged;
+      if (t.receipt?.unfinished) return { sentence: `我因为账号的用量或付款问题停下了，可能没做完${files ? `，改了 ${files} 个文件` : ''}`, tone: 'waiting' };
       if (files === undefined) return { sentence: '我做完了', tone: 'done' };
       return { sentence: files > 0 ? `我做完了，改了 ${files} 个文件` : '我做完了，没有改文件', tone: 'done' };
     }

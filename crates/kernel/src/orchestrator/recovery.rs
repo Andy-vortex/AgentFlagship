@@ -9,7 +9,7 @@ use std::sync::atomic::Ordering;
 use serde_json::{Value, json};
 
 use super::adjustment::{Adjust, affected, can_resume_with, suggest};
-use super::delivery::{has_review, may_check_target, returned};
+use super::delivery::{has_review, held, may_check_target, returned, unfinished_of};
 use super::git_run::{self, Answers, Base, RunIntegration};
 use super::graph::{self, GraphOptions};
 use super::lineup::{self, Crew};
@@ -65,7 +65,7 @@ pub fn visible(state: &Shared, run: &Value) -> bool {
     match s(run, "phase") {
         "RUNNING" => live.as_ref().is_some_and(|c| !c.is_finalizing()) && !live_cancelled && run["dismissed"] != true,
         "INTERRUPTED" => live.is_none() || (settled && feedback && !live_cancelled),
-        "REVIEWED" => (run["resumed"] == true || run["targetKind"] == LOCAL_FOLDER) && (live.is_none() || settled),
+        "REVIEWED" => (run["resumed"] == true || run["targetKind"] == LOCAL_FOLDER || held(run)) && (live.is_none() || settled),
         "PUBLISHED" | "NO_CHANGES" => live.is_none() && !settled && run["schemaVersion"] == 1,
         "BLOCKED" | "NEEDS_REWORK" => {
             run["dismissed"] != true && run["review"].is_object() && run["review"]["passed"] != true && !has_ended_task(run)
@@ -238,6 +238,11 @@ pub async fn inspect(state: &Shared, run: &Value, agents: &[Value], active: bool
     if let Some(why) = super::late::held_up(state, s(run, "runId"), way_out).await {
         found.preview["actions"] = json!(actions);
         found.preview["reason"] = json!(why);
+    }
+    // Wherever the user decides about it, whatever else there is to say.
+    if let Some(told) = unfinished_of(run) {
+        found.preview["reason"] = json!(format!("{}\n{told}", s(&found.preview, "reason")));
+        found.preview["unfinished"] = json!(told);
     }
     Ok(found)
 }
@@ -543,7 +548,7 @@ pub(super) async fn inspect_with(state: &Shared, run: &Value, agents: &[Value], 
                 actions.push("prepare");
                 preview["reason"] = json!("离线准备并只重验原提交，不重新派工、不自动合入");
             } else if phase == "REVIEWED" || (phase == "INTERRUPTED" && run["interruptedPhase"] == "PUBLISHING") {
-                if !all_reuse || !has_review(run) || (run["resumed"] != true && run["publishIntent"] != run["candidateSha"]) {
+                if !all_reuse || !has_review(run) || (run["resumed"] != true && !held(run) && run["publishIntent"] != run["candidateSha"]) {
                     return Err("缺少与候选一致的验收记录".into());
                 }
                 actions.push("publish");

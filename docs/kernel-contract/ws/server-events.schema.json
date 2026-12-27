@@ -1303,6 +1303,9 @@
         "failureCode": {
           "const": "PROMPT_TOO_LONG"
         },
+        "unfinished": {
+          "type": "string"
+        },
         "verifiedAt": {
           "type": "number"
         }

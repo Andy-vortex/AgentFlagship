@@ -333,9 +333,17 @@ pub(super) async fn report(state: &Shared, run: &mut Run, threads: &[Value], sha
     if !candidate_label.is_empty() && keep && !local {
         result.push_str(&format!("\n\n{candidate_label}"));
     }
+    let attempts = run.attempts();
+    let unfinished = delivery::unfinished(&run.tasks, &attempts);
+    if let Some(told) = &unfinished {
+        result.push_str(&format!("\n\n{told}"));
+    }
     let mut receipt_lines = Vec::new();
     for t in threads {
-        receipt_lines.push(format!("- {} · {}：{}", s(t, "title"), s(t, "agentName"), get_line(state, t).await));
+        let again = attempts.iter().any(|a| a["threadId"] == t["id"] && a["invalidated"] == true && a["unfinished"].is_string());
+        let again =
+            if again { "（之前因为账号的用量或付款问题停下过，复核要求返工后又启动过它）" } else { "" };
+        receipt_lines.push(format!("- {} · {}：{}{again}", s(t, "title"), s(t, "agentName"), get_line(state, t).await));
     }
     if !receipt_lines.is_empty() {
         result.push_str(&format!("\n\n{}", receipt_lines.join("\n")));
@@ -389,7 +397,7 @@ pub(super) async fn report(state: &Shared, run: &mut Run, threads: &[Value], sha
         && !(relay && phase == "INTERRUPTED" && !run.cancelled)
         && !retain_for_checks(phase, &run.evidence, planned)
         // The user's click goes on with it.
-        && !((resumed || local && run.allow_auto_publish) && phase == "REVIEWED")
+        && !((resumed || run.allow_auto_publish && (local || unfinished.is_some())) && phase == "REVIEWED")
         && let Err(e) = c.close(keep).await
     {
         logging::warn("REVIEW", "候选工作树未清理", json!({"error": e.to_string()}));
@@ -458,7 +466,7 @@ fn retain_for_checks(phase: &str, evidence: &serde_json::Map<String, Value>, pla
 async fn get_line(state: &Shared, thread: &Value) -> String {
     let current = get_thread(state, s(thread, "id")).await.unwrap_or_else(|| thread.clone());
     if current["status"] == "DONE" {
-        "已回传".into()
+        if current["receipt"]["unfinished"].is_string() { "已回传，可能没做完" } else { "已回传" }.into()
     } else {
         current["latestLine"].as_str().filter(|l| !l.is_empty()).unwrap_or("未通过").to_string()
     }

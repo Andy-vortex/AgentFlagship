@@ -315,6 +315,8 @@ export interface ExecutionReceipt {
   quarantine?: { path: string; reason: string; pids: number[] };
   /** 失败原因码（仅在可归类的失败时出现）：PROMPT_TOO_LONG = 交给系统的命令行超过上限，成员未启动、不重试 */
   failureCode?: 'PROMPT_TOO_LONG';
+  /** 只在 PASSED 上出现：成员因为账号的用量或付款问题没有正常做完就停了，交付可能不完整。给用户看的整句说明；这种结果只有用户点了才会合入或写回 */
+  unfinished?: string;
   /** 验收完成时间戳（毫秒） */
   verifiedAt: number;
 }

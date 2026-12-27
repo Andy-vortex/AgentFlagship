@@ -33,7 +33,7 @@ use crate::worktree::Worktrees;
 use crate::{code_index, install, org, quota, relays, repo, skills};
 
 const PLAN_ID: &str = "plan_matrix";
-const RUN_ID: &str = "run_plan_matrix";
+pub(super) const RUN_ID: &str = "run_plan_matrix";
 const RECOVERY_TIMEOUT: Duration = Duration::from_secs(120);
 
 pub(super) static SEQ: AtomicU64 = AtomicU64::new(1);
@@ -148,7 +148,7 @@ fn task_spec(id: &str, depends_on: &[&str]) -> Value {
     })
 }
 
-fn recovery_request(preview: &Value, action: &str) -> Value {
+pub(super) fn recovery_request(preview: &Value, action: &str) -> Value {
     let mut request = json!({
         "action": action,
         "revision": preview["revision"],
@@ -585,7 +585,7 @@ impl Fixture {
         }
     }
 
-    async fn save_snapshot(&self, run: &Value) {
+    pub(super) async fn save_snapshot(&self, run: &Value) {
         let r = run.clone();
         if let Some(st) = &self.state {
             st.db.call(move |conn| runs::save_run(conn, RUN_ID, &r)).await.unwrap();
@@ -606,7 +606,7 @@ impl Fixture {
         }
     }
 
-    async fn messages(&self) -> Vec<Value> {
+    pub(super) async fn messages(&self) -> Vec<Value> {
         let sid = self.session_id.clone();
         if let Some(st) = &self.state {
             st.db.call(move |conn| repo::list_messages(conn, &sid)).await.unwrap()
@@ -620,7 +620,7 @@ impl Fixture {
         self.messages().await.into_iter().filter(|m| m["planPayload"]["previousPlanId"] == PLAN_ID).collect()
     }
 
-    async fn preview(&self, state: &Shared) -> Value {
+    pub(super) async fn preview(&self, state: &Shared) -> Value {
         let sid = self.session_id.clone();
         let (session, runs_list) = state
             .db
@@ -639,7 +639,7 @@ impl Fixture {
         git(&self.workspace, &["reflog", "show", "--format=%H", "refs/heads/main"])
     }
 
-    fn head(&self) -> String {
+    pub(super) fn head(&self) -> String {
         git(&self.workspace, &["rev-parse", "HEAD"])
     }
 

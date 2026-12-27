@@ -851,6 +851,9 @@ where
         let mark = checkpoint && status == "FAILED" && !aborted && !run.cancelled;
         if let Some(a) = run.attempts_mut().iter_mut().find(|a| a["id"] == attempt_id.as_str()) {
             a["receipt"] = json!(status);
+            if status == "PASSED" && rec["unfinished"].is_string() {
+                a["unfinished"] = rec["unfinished"].clone();
+            }
             if mark {
                 a["checkpoint"] = json!({"kind": "cli-exit", "model": model});
             }

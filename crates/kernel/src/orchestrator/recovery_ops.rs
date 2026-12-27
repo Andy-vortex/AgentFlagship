@@ -569,7 +569,11 @@ pub async fn settle(state: &Shared, run: &Value, content: &str) -> bool {
     let run_id = s(run, "runId").to_string();
     let session_id = s(run, "sessionId").to_string();
     let phase = if run["phase"] == "NO_CHANGES" { "NO_CHANGES" } else { "PUBLISHED" };
-    let (st, rid, sid, expected, text) = (state.clone(), run_id.clone(), session_id.clone(), run["revision"].clone(), content.to_string());
+    let mut text = content.to_string();
+    if super::delivery::unfinished_of(run).is_some() {
+        text.push_str("\n\n⚠️ 有成员因为账号的用量或付款问题停下了，这个结果可能没做完。");
+    }
+    let (st, rid, sid, expected) = (state.clone(), run_id.clone(), session_id.clone(), run["revision"].clone());
     let recorded = state
         .db
         .call(move |conn: &mut Connection| {

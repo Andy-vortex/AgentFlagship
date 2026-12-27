@@ -98,12 +98,46 @@ pub fn returned(run: &Value) -> Vec<String> {
         .collect()
 }
 
+/// The tasks whose delivery may be half of it, as its member's account ran into its limit, with what
+/// is told of each. A task done again counts by its last attempt.
+fn cut_short(attempts: &[Value]) -> Vec<(&str, &str)> {
+    let last = |a: &Value| attempts.iter().rfind(|b| b["taskId"] == a["taskId"]).is_some_and(|b| std::ptr::eq(a, b));
+    let open = attempts.iter().filter(|a| a["invalidated"] != true && last(a));
+    open.filter_map(|a| Some((a["taskId"].as_str()?, a["unfinished"].as_str()?))).collect()
+}
+
+/// What the user has to read before the result is used, when a delivery in it may be half of it.
+pub fn unfinished(tasks: &[Value], attempts: &[Value]) -> Option<String> {
+    let title = |id: &str| tasks.iter().find(|t| t["id"] == id).map_or(id, |t| s(t, "title")).to_string();
+    let lines: Vec<String> = cut_short(attempts).iter().map(|(id, why)| format!("⚠️ “{}”：{why}", title(id))).collect();
+    (!lines.is_empty()).then(|| lines.join("\n"))
+}
+
+/// `unfinished` of a stored run.
+pub fn unfinished_of(run: &Value) -> Option<String> {
+    unfinished(arr(&run["tasks"]), arr(&run["attempts"]))
+}
+
+/// The tasks of `unfinished`, for the reviewer. In fixed words: what the CLI said stays here.
+pub fn reviewer_notes(attempts: &[Value]) -> Vec<Value> {
+    let note = "这个任务的成员因为账号的用量或付款问题，没有正常做完就停了，交付可能不完整。";
+    cut_short(attempts).iter().map(|(id, _)| json!({"taskId": id, "note": note})).collect()
+}
+
+/// A result that would have been merged or written back by itself, but waits for the user's click because it
+/// may be half of it.
+pub fn held(run: &Value) -> bool {
+    run["allowAutoPublish"] == true && !cut_short(arr(&run["attempts"])).is_empty()
+}
+
 /// `mayCheckTarget`.
 pub fn may_check_target(run: &Value) -> bool {
     let candidate = s(run, "candidateSha");
     !candidate.is_empty()
         && (run["publishIntent"] == candidate
-            || (run["phase"] == "REVIEWED" && run["resumed"] == true && run["publishIntent"].as_str().is_none_or(str::is_empty)))
+            || (run["phase"] == "REVIEWED"
+                && (run["resumed"] == true || held(run))
+                && run["publishIntent"].as_str().is_none_or(str::is_empty)))
 }
 
 /// `projectDelivery`.
@@ -175,6 +209,11 @@ pub fn project(run: &Value) -> Value {
             "none"
         }),
     );
+    // Only which tasks: what the CLI said is not for a receipt, which may be kept offline.
+    let short = cut_short(arr(&run["attempts"]));
+    if !short.is_empty() {
+        out.insert("unfinished".into(), json!(short.iter().map(|(id, _)| id).collect::<Vec<_>>()));
+    }
     let same = |v: &Value| candidate.is_some() && v["sha"].as_str() == candidate.as_deref();
     if same(&run["preflight"]) {
         out.insert("preflight".into(), run["preflight"].clone());

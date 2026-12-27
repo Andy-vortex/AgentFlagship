@@ -77,4 +77,6 @@ export interface RecoveryPreview {
   writeBack?: import('./delivery.js').WriteBack;
   /** 能写回文件夹或能继续时才有：内核算的“所见摘要”，确认时原样带回。 */
   shown?: string;
+  /** 有成员因为账号的用量或付款问题停下时才有：交付可能没做完，点合入或写回之前要让用户看到的整句说明。 */
+  unfinished?: string;
 }

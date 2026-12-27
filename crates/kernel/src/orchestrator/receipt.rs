@@ -514,12 +514,17 @@ pub async fn receipt_with(input: ReceiptInput<'_>, worktrees: &Worktrees, meta: 
     } else {
         format!("已采集 {} 个文件变更 (+{additions} / -{deletions})，待批次验收", files.len())
     };
-    // What it did deliver was paid for and goes on to the review, which is told that it may be half of it.
-    let summary = match quota_stop(input.agent, input.log) {
-        Some(stop) => format!("{summary}。注意，成员没有做完就停了：{}", stop.words()),
-        None => summary,
+    // What it did deliver was paid for and goes on to the review. `unfinished` goes with it: the reviewer is
+    // told, and nothing merges or writes it back but the user's click (`delivery::unfinished`).
+    let unfinished = quota_stop(input.agent, input.log).map(|stop| stop.unfinished());
+    let mut r = match unfinished {
+        Some(why) => {
+            let mut r = base("PASSED", format!("{summary}。{why}如果复核要求返工，软件可能会再启动这个成员。"));
+            r["unfinished"] = json!(why);
+            r
+        }
+        None => base("PASSED", summary),
     };
-    let mut r = base("PASSED", summary);
     r["testOutput"] = json!(tail);
     if let Some(field) = field {
         r["deliveryCheck"] = field;

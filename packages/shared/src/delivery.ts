@@ -27,6 +27,8 @@ export interface DeliveryReceipt {
   verified: string[];
   canCheck: boolean;
   attention: boolean;
+  /** Tasks whose member stopped at its account's usage limit: their delivery may be half of it. */
+  unfinished?: string[];
   /** Local folder projects: files of this delivery that the user has changed since the plan was approved. */
   userChanged?: string[];
   /** Only on a run of a local folder project. */

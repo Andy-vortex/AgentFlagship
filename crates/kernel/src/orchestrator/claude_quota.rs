@@ -50,11 +50,30 @@ pub struct QuotaStop {
 const SAID_CHARS: usize = 200;
 
 impl QuotaStop {
-    /// Whose limit, until when if that is known, and what the user can do. Ends a sentence.
+    /// Of a run that delivered nothing: whose limit, until when if that is known, and what the user can do.
+    /// Ends a sentence.
     pub fn words(&self) -> String {
-        let (what, then) = match self.kind {
-            Kind::Limit => ("Claude 的用量到了上限（额度用完，或短时间内请求太多）", "等恢复后再重试"),
-            Kind::Billing => ("Claude 账号的余额或付款有问题，请求被拒绝", "处理好余额或付款后再重试"),
+        let after = self.after();
+        format!("{}软件不会为此自动重试，也不会自动换账号；可以{after}再重试，或交给别的成员。", self.facts())
+    }
+
+    /// Of a delivery that may be half of it, for whoever decides whether it is used. Ends a sentence.
+    pub fn unfinished(&self) -> String {
+        let after = self.after();
+        format!("成员没有正常做完就停了，交付可能不完整：{}可以先看过改动再决定要不要用，或{after}重新派工。", self.facts())
+    }
+
+    fn after(&self) -> &'static str {
+        match self.kind {
+            Kind::Limit => "等恢复后",
+            Kind::Billing => "处理好余额或付款后",
+        }
+    }
+
+    fn facts(&self) -> String {
+        let what = match self.kind {
+            Kind::Limit => "Claude 的用量到了上限（额度用完，或短时间内请求太多）",
+            Kind::Billing => "Claude 账号的余额或付款有问题，请求被拒绝",
         };
         let mut out = format!("{what}。用的是本机 Claude CLI 现在的账号或服务商。");
         let reset = self.resets_at.and_then(|at| Local.timestamp_opt(at, 0).single());
@@ -66,7 +85,6 @@ impl QuotaStop {
             None if reset.is_none() => out.push_str("Claude CLI 没有说什么时候恢复。"),
             None => {}
         }
-        out.push_str(&format!("软件没有自动重试，也不会自动换账号；可以{then}，或交给别的成员。"));
         out
     }
 }
@@ -159,6 +177,7 @@ mod tests {
         assert_eq!(kind(&[retry("rate_limit"), failed(Value::Null, limit)]), Some(Kind::Limit));
         assert_eq!(kind(&[message("billing_error"), failed(json!(400), "Credit balance is too low")]), Some(Kind::Billing));
         assert_eq!(kind(&[retry("billing_error"), failed(Value::Null, "")]), Some(Kind::Billing));
+        assert_eq!(kind(&[failed(json!(402), "")]), Some(Kind::Billing), "the status alone");
     }
 
     #[test]
@@ -179,6 +198,18 @@ mod tests {
         // The words alone are nothing.
         assert_eq!(kind(&[answer, failed(Value::Null, "You've hit your session limit")]), None);
         assert_eq!(kind(&[retry("rate_limit")]), None, "still running");
+        assert_eq!(kind(&[failed(json!(429), "x"), fine]), None, "a later result is the run's");
+    }
+
+    #[test]
+    fn the_reset_time_of_one_failure_is_not_told_of_another() {
+        let mut limited = retry("rate_limit");
+        limited["usage_limit"] = json!({"resets_at": 1_798_000_000});
+        let billing = json!({"type":"assistant","error":"billing_error","parent_tool_use_id":null,"message":{"content":[]}});
+        let resets = |events: &[Value]| watch(events).unwrap().resets_at;
+        assert_eq!(resets(&[limited.clone(), failed(json!(429), "")]), Some(1_798_000_000));
+        assert_eq!(resets(&[limited.clone(), billing, failed(Value::Null, "")]), None);
+        assert_eq!(resets(&[limited, retry("rate_limit"), failed(json!(429), "")]), None, "the last retry did not say");
     }
 
     #[test]
@@ -193,7 +224,7 @@ mod tests {
         let words = watch(&[failed(json!(429), "You've hit your limit\r\n\u{1b}· resets 3pm")]).unwrap().words();
         assert_eq!(
             words,
-            "Claude 的用量到了上限（额度用完，或短时间内请求太多）。用的是本机 Claude CLI 现在的账号或服务商。Claude CLI 的原话：“You've hit your limit · resets 3pm”。软件没有自动重试，也不会自动换账号；可以等恢复后再重试，或交给别的成员。"
+            "Claude 的用量到了上限（额度用完，或短时间内请求太多）。用的是本机 Claude CLI 现在的账号或服务商。Claude CLI 的原话：“You've hit your limit · resets 3pm”。软件不会为此自动重试，也不会自动换账号；可以等恢复后再重试，或交给别的成员。"
         );
 
         let words = watch(&[failed(json!(429), "")]).unwrap().words();
