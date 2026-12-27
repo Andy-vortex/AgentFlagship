@@ -6,11 +6,13 @@ import { getOrgAdapter, type OrgApiError } from '../../org/api.ts';
 import { useOrgStore } from '../../org/store.ts';
 import { Dialog } from '../Dialog';
 import {
-  CHANGE_TEXT, EXPORT_FILE_NAME, SECTIONS, enforcementText, exportText, fieldLabel, fitsImport, introOf, limitsLost, markText, markedOnly, mayImport, placeText, readImportFile, toConfirm, valueLines,
+  CHANGE_TEXT, EXPORT_FILE_NAME, SECTIONS, enforcementText, exportText, fieldLabel, fitsImport, introOf, limitsLost, markText, markedOnly, mayImport, plainRefusal, readImportFile, refusalOf, toConfirm, valueLines,
+  type Refusal,
 } from './orgImport.ts';
 import { NOTHING_ACCEPTED, PAY_TEXT, acceptedRows, heldText, payCount, withPay } from './orgPay.ts';
 import { ORG_TEXT } from './orgText.ts';
 import { PaySection, Warned } from './PaySection';
+import { Refused } from './Refused';
 
 const button = 'h-7 px-3 rounded-md text-ao-body text-ao-primary ao-btn cursor-pointer disabled:cursor-not-allowed disabled:opacity-50';
 
@@ -27,16 +29,11 @@ function download(text: string): void {
  * A checked file waiting for the user's yes. `text` is what was checked and what would be imported.
  * `preview` counts the comparisons shown: no two share a number, so no tick outlives the one it was made for.
  */
-interface Pending { preview: number; fileName: string; text: string; check: OrgCheckResponse; problem: string | null }
+interface Pending { preview: number; fileName: string; text: string; check: OrgCheckResponse; problem: Refusal | null }
 
-/** Why a file cannot be imported: for a fault in it, the place and the kernel's words. */
-function refusal(action: 'checkOrgFile' | 'importOrg', error: OrgApiError): string {
-  if (error.kind === 'unavailable') return '本地服务现在没有组织架构功能。';
-  // About the ticks, not about the file.
-  if (error.code === 'INVALID_ORG' && error.path?.startsWith('acceptPay')) return `${error.error.serverMessage ?? PAY_TEXT.refused}。`;
-  if (error.code === 'INVALID_ORG') return `这个文件不能导入。${placeText(error.path ?? '')}${error.error.serverMessage ?? '内容不符合要求'}。`;
-  const copy = describeFailure(action, error.error);
-  return `${copy.headline.replace(/。$/, '')}。${copy.hint}`;
+function notImported(action: 'checkOrgFile' | 'importOrg', error: OrgApiError, nameOf: (agentId: string) => string): Refusal {
+  const refusal = refusalOf(action, error, nameOf);
+  return { ...refusal, text: `没有导入。${refusal.text}` };
 }
 
 /** 导出、导入组织架构：导入先列出每一处改动，用户确认后才保存。 */
@@ -45,7 +42,8 @@ export const OrgTransfer: React.FC<{
   /** Unsaved edits: they are neither exported nor compared with, so both wait. */
   dirty: boolean;
   nameOf: (agentId: string) => string;
-  onImported: () => void;
+  /** `changed`: whether anything is stored now that was not before. */
+  onImported: (changed: boolean) => void;
 }> = ({ enforced, dirty, nameOf, onImported }) => {
   const check = useOrgStore((s) => s.check);
   const importFile = useOrgStore((s) => s.importFile);
@@ -57,7 +55,8 @@ export const OrgTransfer: React.FC<{
   useLayoutEffect(() => { dirtyNow.current = dirty; });
   const [members, setMembers] = useState(true);
   const [busy, setBusy] = useState(false);
-  const [problem, setProblem] = useState<string | null>(null);
+  const [refused, setRefused] = useState<Refusal | null>(null);
+  const setProblem = (text: string | null) => setRefused(text === null ? null : plainRefusal(text));
   const [pending, setPending] = useState<Pending | null>(null);
 
   const run = async (work: () => Promise<void>) => {
@@ -80,28 +79,32 @@ export const OrgTransfer: React.FC<{
     const read = await readImportFile(file);
     if ('problem' in read) return setProblem(`${read.problem}没有改动任何内容。`);
     const result = await check(read.text);
-    if (!result.ok) return setProblem(`${refusal('checkOrgFile', result.error)}没有改动任何内容。`);
+    if (!result.ok) {
+      const { text, items } = refusalOf('checkOrgFile', result.error, nameOf);
+      return setRefused(items.length ? { text: `没有改动任何内容。${text}`, items } : plainRefusal(`${text}没有改动任何内容。`));
+    }
     // The page stays editable during the check; an import would drop what was typed meanwhile.
     if (dirtyNow.current) return setProblem('没有导入：核对文件的时候，页面上又有了没保存的改动。先保存或放弃它，再选一次文件。');
     setPending({ preview: ++previews.current, fileName: file.name, text: read.text, check: result.value, problem: null });
   });
   const onConfirm = (held: Pending, acceptPay: OrgPayRow[]) => run(async () => {
     const outcome = dirtyNow.current ? null : await importFile(held.check.revision, held.text, acceptPay);
-    if (!outcome) return setPending({ ...held, problem: '没有导入：页面上有没保存的改动。先关掉这个窗口，保存或放弃改动，再来导入。' });
+    if (!outcome) return setPending({ ...held, problem: plainRefusal('没有导入：页面上有没保存的改动。先关掉这个窗口，保存或放弃改动，再来导入。') });
     if (outcome.ok) {
       setPending(null);
-      return onImported();
+      // The kernel raises the revision with every change, and only then.
+      return onImported(outcome.org.revision !== held.check.revision);
     }
     if (outcome.reason === 'conflict') {
       // What was read is no longer what would happen: compare again and ask again.
       const again = await check(held.text);
-      if (again.ok) return setPending({ ...held, preview: ++previews.current, check: again.value, problem: '没有导入：组织架构刚在别处被改过。下面是重新核对的结果，请再看一遍。' });
-      return setPending({ ...held, problem: `没有导入。${refusal('checkOrgFile', again.error)}` });
+      if (again.ok) return setPending({ ...held, preview: ++previews.current, check: again.value, problem: plainRefusal('没有导入：组织架构刚在别处被改过。下面是重新核对的结果，请再看一遍。') });
+      return setPending({ ...held, problem: notImported('checkOrgFile', again.error, nameOf) });
     }
     const error: OrgApiError = outcome.reason === 'failed'
-      ? { kind: 'failed', code: outcome.error.code ?? null, error: outcome.error, path: outcome.path }
+      ? { kind: 'failed', code: outcome.error.code ?? null, error: outcome.error, path: outcome.path, problems: outcome.problems }
       : { kind: 'unavailable' };
-    setPending({ ...held, problem: `没有导入。${refusal('importOrg', error)}` });
+    setPending({ ...held, problem: notImported('importOrg', error, nameOf) });
   });
 
   return (
@@ -125,11 +128,7 @@ export const OrgTransfer: React.FC<{
         </label>
       </div>
       {dirty && <p className="mt-1 text-ao-caption text-ao-muted">先保存或放弃改动，再来导出或导入。</p>}
-      {problem && (
-        <p role="alert" data-testid="org-transfer-problem" className="mt-2 flex items-start gap-1.5 text-ao-body text-red-600 dark:text-red-400 break-words">
-          <AlertTriangle className="mt-0.5 w-3.5 h-3.5 shrink-0" aria-hidden="true" />{problem}
-        </p>
-      )}
+      {refused && <Refused refusal={refused} testId="org-transfer-problem" className="mt-2" />}
       <ImportDialog pending={pending} opener={importButton} enforced={enforced} busy={busy} nameOf={nameOf} onClose={() => { if (!busy) setPending(null); }} onConfirm={onConfirm} />
     </section>
   );
@@ -198,11 +197,7 @@ const ImportBody: React.FC<ImportDialogProps & { pending: Pending; titleId: stri
             {short ? `只看标出的 ${ask.wider} 处（其余改动没有显示，导入时一样会改）` : `只看标出的 ${ask.wider} 处`}
           </label>
         )}
-        {pending.problem && (
-          <p role="alert" data-testid="org-import-problem" className="flex items-start gap-1.5 text-ao-body text-red-600 dark:text-red-400 break-words">
-            <AlertTriangle className="mt-0.5 w-3.5 h-3.5 shrink-0" aria-hidden="true" />{pending.problem}
-          </p>
-        )}
+        {pending.problem && <Refused refusal={pending.problem} testId="org-import-problem" bounded />}
       </div>
       <div
         ref={list} role="region" aria-label="将要改动的内容" data-autofocus="" data-testid="org-import-changes"

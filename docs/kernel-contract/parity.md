@@ -18,6 +18,7 @@ Test: a conformance file (`packages/kernel-conformance/test/…`, run against th
 | stage 6 GZ parity close-out (gaps, containment, RF1, SP1, S4; D50 added) | 158 | 49 | 0 | 207 |
 | PF1 (D33 checked; R8 amended; P20, P21, D51 added) | 158 | 52 | 0 | 210 |
 | D2 doc close-out (P15 same → differs; D52 added) | 157 | 54 | 0 | 211 |
+| later changes, counted 2026-12-26 (same → differs: R31, R35, R38, R39, D1, D20, D28, D39, B5) | 148 | 63 | 0 | 211 |
 
 Rows of a batch that is under way are counted `missing` until the Rust kernel does them; their
 Rust column names the target status the batch aims for.
@@ -26,7 +27,9 @@ Rust column names the target status the batch aims for.
 ## 1. HTTP routes (85 operations)
 
 Test names: `access`, `lifecycle`, `sessions`, `settings`, `uploads`, `workbench`, `workspace`, `consent`, `consent-runs`, `dev-ui`, `flow-answers`, `flow-api-worker`, `flow-approval`, `flow-checkpoint`, `flow-containment`, `flow-containment-posix`, `flow-containment-windows`, `flow-delivery`, `flow-insights`, `flow-plan`, `flow-review-integrity`, `flow-rework`, `flow-run`, `flow-team`, `flow-usage`, `flow-workers`, `flow-recovery`, `flow-drills`, `flow-long-prompt`, `flow-outcomes`, `flow-quality`, `flow-scheduling`, `parity`, `legacy-db`, `mcp-stdio`, `stdin-exit`, `shutdown-idle-connection` are the
-conformance files of that name. Every operation is called by at least one of them; its answer is
+conformance files of that name. Later files (`flow-abort`, `flow-pause`, `route-edges`, and for what only the
+Rust kernel has `approval-shown`, `local-*`, `org*`, `schedule*` and `world-*`) are named in a row only where it
+needs them. Every operation is called by at least one of them; its answer is
 checked against `openapi.yaml`. General rules (access guard, bearer token, CORS, JSON errors) are
 section 7.
 
@@ -39,7 +42,7 @@ section 7.
 | R5 | `POST /api/agents/scan` | server.ts:410 | same | settings |
 | R6 | `POST /api/agents/quota/refresh` | server.ts:425 | same | settings, flow-usage |
 | R7 | `GET /api/cli-store` | server.ts:433 | same | settings |
-| R8 | `POST /api/cli-store/{id}/install` | server.ts:437 | differs: output read from pipes, not a terminal; `winget install …` is classified as manual-install-only (`manual_install_reason`, `crates/kernel/src/cli.rs:357`) because winget may raise a UAC prompt or ask to accept source and package agreements and cannot guarantee unattended completion (TS treats it as in-app install) | settings, `install.rs` tests, `cli.rs` tests |
+| R8 | `POST /api/cli-store/{id}/install` | server.ts:437 | differs: output read from pipes, not a terminal; `winget install …` is classified as manual-install-only (`manual_install_reason`, `crates/kernel/src/cli.rs:339`) because winget may raise a UAC prompt or ask to accept source and package agreements and cannot guarantee unattended completion (TS treats it as in-app install) | settings, `install.rs` tests, `cli.rs` tests |
 | R9 | `GET /api/workbench` | server.ts:468 | same | workspace |
 | R10 | `PATCH /api/workbench` | server.ts:472 | same | workspace |
 | R11 | `GET /api/sessions/{id}/draft` | server.ts:478 | same | sessions |
@@ -62,11 +65,11 @@ section 7.
 | R28 | `GET /api/sessions/{id}/project-insights` | server.ts:723 | differs: `tally` treats a stored `null` `input`/`output` as missing and skips pricing (TS prices it as 0) | sessions, flow-insights, `insights.rs` tests |
 | R29 | `GET /api/deliveries/pending` | server.ts:730 | same | sessions, flow-run |
 | R30 | `POST /api/sessions/{id}/deliveries/{runId}/check` | server.ts:737 | same | flow-run, workspace |
-| R31 | `POST /api/sessions/{id}/recoveries/{runId}` | server.ts:745 | same | flow-recovery, flow-review-integrity |
+| R31 | `POST /api/sessions/{id}/recoveries/{runId}` | server.ts:745 | differs: `resume` and `reassign` must carry `shown`, the digest of what the user saw; without it 409 `SHOWN_MISSING`, and 409 `SHOWN_CHANGED` when that has changed (README.md "What the user agreed to"). TS has no such field | flow-recovery, flow-review-integrity |
 | R32 | `GET /api/sessions/{id}/plan/{planId}/teams` | server.ts:755 | same | flow-run, workspace |
 | R33 | `POST /api/sessions/{id}/plan/{planId}/teams` | server.ts:760 | same | flow-run, workspace |
 | R34 | `GET /api/sessions/{id}/plan/{planId}/dispatch-preview` | server.ts:769 | same | flow-run, workspace |
-| R35 | `POST /api/sessions/{id}/plan/approve` | server.ts:778 | same | flow-run, flow-workers, flow-recovery |
+| R35 | `POST /api/sessions/{id}/plan/approve` | server.ts:778 | differs: must carry `shown`, as in R31 | approval-shown, flow-run, flow-workers, flow-recovery |
 | R36 | `POST /api/sessions/{id}/plan/revise` | server.ts:793 | same (prompt blocks as in section 4) | flow-plan |
 | R37 | `POST /api/sessions/{id}/plan/cancel` | server.ts:808 | differs: with active threads the session status is left as is (TS recomputes completion) | flow-plan |
 | R38 | `POST /api/sessions/{id}/stop-all` | server.ts:823 | differs: 409 `ALREADY_MERGED` when a result had landed already; `stopping: true` while the database is busy (open question 33) | sessions, flow-workers, flow-abort |
@@ -166,13 +169,13 @@ section 7.
 | P18 | start: supervisor MCP config `mcp/supervisor-mcp.json` | mcp-server.ts:635 | differs: `command` is the Rust kernel binary; written at every start | none |
 | P19 | fatal exit on an uncaught fault | fatal-exit.ts | same (panic policy) | `tests/fatal_exit.rs` |
 | P20 | shutdown: wait for in-flight delivery read-back | ops-lifecycle.ts | differs: waits on tracked worker lifecycles (including read-back) for at most `SHUTDOWN_LIFECYCLE_WAIT` = 2 s per step, further bounded by `ShutdownBudget` (`crates/kernel/src/shutdown.rs:39`, `orchestrator/control.rs` `shut_down_with_budget`, followed by `settle_with_budget` up to `SETTLE_WAIT` = 2 s); TS waits up to 10 s for in-flight finishers (`ops-lifecycle.ts` `settleWithin(inFlight, 10_000)`) after a 2 s worker-exit wait | `control.rs` tests |
-| P21 | shutdown: abandon terminal exit confirmations | pty-manager.ts | differs: `PtyManager::abandon_all` (`crates/kernel/src/pty.rs:811`) abandons exit confirmation for every terminal (one last forced kill each) and returns the count still not released; TS's process pool abandons only processes still in confirmation and returns the abandoned count | `pty_tests.rs` |
+| P21 | shutdown: abandon terminal exit confirmations | pty-manager.ts | differs: `PtyManager::abandon_all` (`crates/kernel/src/pty.rs:1047`) abandons exit confirmation for every terminal (one last forced kill each) and returns the count still not released; TS's process pool abandons only processes still in confirmation and returns the abandoned count | `pty_tests.rs` |
 
 ## 4. Chat directives and orchestration
 
 | # | item | TypeScript | Rust | test |
 |---|---|---|---|---|
-| D1 | plan approval phrase ("确认方案" etc.) approves the one pending card | ops-directives.ts:172 | same for Git projects; for a local folder project (Rust only) the phrase is answered with a system message that points to the card | local-approval |
+| D1 | plan approval phrase ("确认方案" etc.) approves the one pending card | ops-directives.ts:172 | differs: the message must carry `shown`, as in R31; without it nothing is approved and an `ERROR` event points to the card. For a local folder project (Rust only) the phrase is answered with a system message that points to the card | local-approval |
 | D2 | `/plan` and plan-only phrases wait for approval | planning-intent.ts | same | flow-plan |
 | D3 | light chat answered directly by the supervisor (CLI or API), streamed into an `EXECUTION_FEEDBACK` message, session `COMPLETED` | ops-directives.ts:326 | differs: an API supervisor's answer arrives whole as one delta (TS streams it) | parity, flow-answers |
 | D4 | status question answered directly, with the deterministic task report as fallback | ops-directives.ts:401, session-memory.ts | same | parity, `memory::tests` (report against the TS fixture) |
@@ -191,7 +194,7 @@ section 7.
 | D17 | supervisor CLI planner (Claude, tool-free) with its budget, repair and preview | ops-planning.ts | same | flow-plan, `budget.rs`, `claude_stream.rs` tests |
 | D18 | API planner (provider call) | ops-planning.ts | differs: whole answer, retries, length check | `api_model_tests.rs` |
 | D19 | plan revise / cancel | ops-approval.ts | same (R37) | flow-plan |
-| D20 | approve, run record, dispatch | ops-approval.ts | same | flow-run |
+| D20 | approve, run record, dispatch | ops-approval.ts | differs: the approval fixes for each task who may do it with which model (`orchestrator/lineup.rs`); a later start takes only members and models of that list | approval-shown, flow-run |
 | D21 | scheduling, slots, dependencies, same-provider exclusion | ops-scheduling.ts | same | flow-run, flow-usage, `dispatch.rs`, `managed.rs` |
 | D22 | worker run in its work tree, time limit, receipt, rework | ops-workers.ts, ops-lifecycle.ts | same | flow-run, flow-workers |
 | D23 | worker prompt: blueprint, repo map, context pack, skills, session memory, attachment text | ops-prompts.ts, ops-workers.ts | differs: same blocks in the same order and the same delivery hint and compact blueprint (unit tests against the TS strings); the context pack and repo map come from the Rust index, whose ranking is not compared line by line | parity (delivery hint), worker_prompt unit tests |
@@ -199,7 +202,7 @@ section 7.
 | D25 | answer cleaning: Claude stream-json, Codex, noise filter | cli-output-cleaner.ts | same | `cleaner.rs` tests |
 | D26 | answer cleaning: OpenCode, Aider, generic stream-json; live terminal parsing | cli-output-cleaner.ts | differs: structured CLIs render parsed terminal text to `PTY_DATA` while the thread log keeps raw output; OpenCode growing text replaces instead of duplicating paragraphs (TS defect not copied); Aider workers use the Aider extractor instead of the generic line filter (TS defect not copied); `MESSAGE_STREAM_DELTA` is not pushed for managed worker runs, as in the baseline | flow-answers, `parse/` tests, `live.rs` tests |
 | D27 | delivery verifier: deeper per-file checks | readback.ts, delivery-verifier.ts | differs: JS/TS syntax checked with `oxc_parser` (no TypeScript error codes; skips syntax check past 192 KiB; rejects some constructs TypeScript defers to its checker) | flow-delivery, `js_syntax.rs` tests, `delivery_check_tests.rs` |
-| D28 | interventions: pause, resume, stop, retry, message | ops-lifecycle.ts | same | flow-workers |
+| D28 | interventions: pause, resume, stop, retry, message | ops-lifecycle.ts | differs: stop as in R39 | flow-workers, flow-abort, flow-pause |
 | D29 | batch review: preflight, coverage, consent gate, trusted checks, supervisor review | ops-scheduling.ts, run-review.ts | same | flow-run, flow-review-integrity |
 | D30 | batch review: lock-file analysis (`prepare` eligibility) | preflight.ts | same | flow-review-integrity, `preflight.rs` tests |
 | D31 | batch review: integrity blocks for an unreadable diff | coverage.ts | same | flow-review-integrity, `coverage.rs` tests |
@@ -217,13 +220,13 @@ section 7.
 | D43 | candidate folders of a deleted repository | run-integration.ts | differs: removed at start (item 26) | `orphans.rs` tests |
 | D44 | project memory distilled after a run (`distillProjectMemory`) | ops-memory.ts:241 | same: it had no caller in the baseline, and the Rust kernel does not do it | none (code reading) |
 | D45 | exit confirmation: a worker's process tree confirmed gone before receipt, clean-up and slot release; unconfirmed retried every 2 s, abandoned after 60 s; `exitConfirmation` on the thread (platforms.md item 26) | pty-manager.ts on `review/p0-exit-confirm` (not on this branch) | differs: implemented in the Rust kernel (`exit_confirm.rs`); the baseline had no exit confirmation | flow-containment, `exit_confirm.rs` tests |
-| D46 | work tree quarantine (`worktree_quarantine:v1`), `receipt.quarantine`, rework in the next free slot `<thread>-rN` | worktree-manager.ts on `review/p0-exit-confirm` (not on this branch) | differs: implemented in the Rust kernel (`worktree_quarantine.rs`); the baseline had no quarantine; exit-unconfirmed summary text is Rust's “退出未确认，工作区已隔离（存活 PID n）” (`finish_exit_confirmation`, `orchestrator/worker.rs:432`; `receipt_with`, `orchestrator/receipt.rs:366`) rather than TS `review/p0-exit-confirm`'s “仍有进程存活（PID n），工作树已隔离” (intentionally kept as Rust wording) | flow-containment, `worktree_quarantine.rs` tests |
+| D46 | work tree quarantine (`worktree_quarantine:v1`), `receipt.quarantine`, rework in the next free slot `<thread>-rN` | worktree-manager.ts on `review/p0-exit-confirm` (not on this branch) | differs: implemented in the Rust kernel (`worktree_quarantine.rs`); the baseline had no quarantine; exit-unconfirmed summary text is Rust's “退出未确认，工作区已隔离（存活 PID n）” (`finish_exit_confirmation`, `orchestrator/worker.rs:441`; `receipt_with`, `orchestrator/receipt.rs:365`) rather than TS `review/p0-exit-confirm`'s “仍有进程存活（PID n），工作树已隔离” (intentionally kept as Rust wording) | flow-containment, `worktree_quarantine.rs` tests |
 | D47 | quarantined folders reclaimed at start once no process uses them | worktree-manager.ts on `review/p0-exit-confirm` (not on this branch) | differs: implemented in the Rust kernel (`worktree_quarantine.rs`); the baseline had no quarantine | flow-containment, `worktree_quarantine.rs` tests |
 | D48 | Windows: a worker's whole process tree ended (job object, kill-on-close) | none: `taskkill /T` only, children may survive (platforms.md item 15) | differs: the Rust kernel contains every worker and one-shot child in a kill-on-close job object (no breakaway) and hardens its own process DACL/privileges; the baseline did not | flow-containment-windows, `crates/contain/tests/` |
 | D49 | descendants that left the process group (`setsid`, double fork, detached) ended | none: process group only (platforms.md item 15) | differs: the Rust kernel contains them via the subreaper shim on Linux (terminals and process-layer AI CLIs), via the pipe-mode shim (process-layer AI CLIs) and process-group/session/token scanning (terminals) on macOS, and via job objects on Windows; the baseline did not | flow-containment-posix, `crates/contain/tests/` |
 | D50 | API worker execution (`executeApiWorker`) | ops-workers.ts:45 | differs: reads the whole answer in one piece without streaming, omits attachments and extended-thinking options, fails on output-limit truncation, enforces `workerTimeoutSeconds`, and truncates/redacts provider error text to 300 chars | flow-api-worker, `api_worker.rs` tests |
-| D51 | compare Git-printed directory against known checkout path | git-run.ts (`sameGitPath`) | differs: compares filesystem identity by resolving the Git-printed path with realpath against the known realpath (`crates/kernel/src/orchestrator/git_run.rs:84` `same_path`), so Windows 8.3 short names and long names match; TS uses string normalization (drive case and separators), where short and long names do not match | `git_run_tests.rs` |
-| D52 | `delivery_events` rows of a non-successful run that ends normally | run-integration.ts / ops-scheduling.ts | differs: one row, not two (the "settled" flip row, identical to the previous one, is not written; `finish`, `crates/kernel/src/orchestrator/finish.rs:307-308,328`; `save_run`, `crates/kernel/src/orchestrator/runs.rs:178`); only `world/payroll.rs` reads the table and only for `PUBLISHED` | none |
+| D51 | compare Git-printed directory against known checkout path | git-run.ts (`sameGitPath`) | differs: compares filesystem identity by resolving the Git-printed path with realpath against the known realpath (`crates/kernel/src/orchestrator/git_run.rs:103` `same_path`), so Windows 8.3 short names and long names match; TS uses string normalization (drive case and separators), where short and long names do not match | `git_run_tests.rs` |
+| D52 | `delivery_events` rows of a non-successful run that ends normally | run-integration.ts / ops-scheduling.ts | differs: one row, not two (the "settled" flip row, identical to the previous one, is not written; `report`, `crates/kernel/src/orchestrator/finish.rs`; `save_run`, `crates/kernel/src/orchestrator/runs.rs`); only `world/payroll.rs` reads the table and only for `PUBLISHED` | none |
 
 ## 5. MCP tools (`--mcp-stdio`)
 
@@ -251,7 +254,7 @@ section 7.
 | B2 | rolling summary (checkpoint) refresh | ops-memory.ts | same | parity, `memory::tests` |
 | B3 | stale work tree prune at start | worktree-manager.ts | same | `worktree.rs` tests |
 | B4 | run reconcile at start | orchestrator.ts | same | flow-recovery |
-| B5 | `history.db` (schema v6) | database.ts | same | legacy-db |
+| B5 | `history.db` (schema v6) | database.ts | differs: the version 6 objects are the same; the Rust kernel upgrades the file in place to version 12 (process.md "SQLite database") | legacy-db |
 | B6 | `secret.key` | secret-box.ts | same | `secret.rs` tests, legacy-db |
 | B7 | log file and rotation | logger.ts | differs: JSON lines, `kernel.1.log`…`kernel.4.log` | `logging.rs` tests |
 | B8 | uploads under `uploads/<session>/` | upload-manager.ts | same | sessions |

@@ -191,6 +191,7 @@ pub(super) async fn generate(state: &Shared, session: &str, input: PlanInput, me
     let routed = input.supervisor_route.as_ref().and_then(|r| r["agentId"].as_str()).filter(|a| !a.is_empty());
     let leads: Vec<&str> = std::iter::once(input.supervisor_id.as_str()).chain(routed).collect();
     let org = plan_gate::may_go_on(state, session, &leads, &input.agents, message.as_deref()).await?;
+    let notes = planner::member_notes(state, &input.agents).await;
     let mut budget = Budget::new(Limits::from_json(&input.policy["planningTimeoutSeconds"]), input.assessment.level);
     let meter = super::usage::PlanMeter::new(state, session);
     // `setAgentThinkingLevel` before planning (ops-directives.ts, ops-approval.ts): the planner
@@ -204,7 +205,7 @@ pub(super) async fn generate(state: &Shared, session: &str, input: PlanInput, me
     let (tx, rx) = mpsc::channel(256);
     let forwarder = forward_stream(state.clone(), session.to_string(), message.clone(), rx);
     let outcome = {
-        let work = tokio::time::timeout(total, planner::build_draft(&input, &org, &mut budget, &tx));
+        let work = tokio::time::timeout(total, planner::build_draft(&input, &org, &notes, &mut budget, &tx));
         tokio::select! {
             result = work => Some(result),
             // A closed channel means the planner was replaced or stopped as well.

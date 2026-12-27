@@ -224,6 +224,33 @@ pub(crate) mod started {
     }
 }
 
+/// How the last git command of a test's own thread ended, with what [`Git`] leaves out, so that a test
+/// that fails on it can say why.
+#[cfg(test)]
+pub(crate) mod ended {
+    use std::cell::RefCell;
+    use std::time::{Duration, Instant};
+
+    use crate::process::{Finished, SpawnError, Spec};
+
+    pub(crate) struct Ended {
+        pub(crate) spec: Spec,
+        pub(crate) took: Duration,
+        pub(crate) result: Result<Finished, String>,
+    }
+
+    thread_local!(static LAST: RefCell<Option<Ended>> = const { RefCell::new(None) });
+
+    pub(super) fn note((spec, start): (Spec, Instant), result: &Result<std::sync::Arc<Finished>, SpawnError>) {
+        let result = result.as_ref().map(|done| Finished::clone(done)).map_err(|error| error.to_string());
+        LAST.set(Some(Ended { spec, took: start.elapsed(), result }));
+    }
+
+    pub(crate) fn last() -> Option<Ended> {
+        LAST.take()
+    }
+}
+
 /// One git command; with `input`, it reads that to its end.
 async fn run_git(cwd: &Path, args: &[&str], limit: Duration, env: Env, input: Option<&[u8]>) -> Git {
     #[cfg(test)]
@@ -233,7 +260,14 @@ async fn run_git(cwd: &Path, args: &[&str], limit: Duration, env: Env, input: Op
     let spec = git_spec(cwd, args, limit, env);
     let done = match input {
         Some(input) => feed(spec.with_stdin(), input).await,
-        None => process::run(spec).await.map_or_else(|error| Git::not_started(&error), |done| Git::of(&done)),
+        None => {
+            #[cfg(test)]
+            let noted = (spec.clone(), std::time::Instant::now());
+            let ended = process::run(spec).await;
+            #[cfg(test)]
+            ended::note(noted, &ended);
+            ended.map_or_else(|error| Git::not_started(&error), |done| Git::of(&done))
+        }
     };
     #[cfg(test)]
     let done = answers::staged::complaining(cwd, args, done);
@@ -241,15 +275,22 @@ async fn run_git(cwd: &Path, args: &[&str], limit: Duration, env: Env, input: Op
 }
 
 async fn feed(spec: Spec, input: &[u8]) -> Git {
-    let running = match process::spawn_async(spec).await {
-        Ok(running) => running,
-        Err(error) => return Git::not_started(&error),
+    // Without its sink: kept in the note, that would hold back whoever waits for the end of the output.
+    #[cfg(test)]
+    let noted = (spec.clone().output(Output::Capture(GIT_OUTPUT_BYTES)), std::time::Instant::now());
+    let mut fed = false;
+    let ended = match process::spawn_async(spec).await {
+        Ok(running) => {
+            // The output is read meanwhile, so neither side waits for the other.
+            fed = running.write(input).await;
+            running.close_input().await;
+            Ok(running.wait().await)
+        }
+        Err(error) => Err(error),
     };
-    // The output is read meanwhile, so neither side waits for the other.
-    let fed = running.write(input).await;
-    running.close_input().await;
-    let done = running.wait().await;
-    let done = Git::of(&done);
+    #[cfg(test)]
+    ended::note(noted, &ended);
+    let done = ended.map_or_else(|error| Git::not_started(&error), |done| Git::of(&done));
     Git { ok: fed && done.ok, ..done }
 }
 
@@ -879,7 +920,8 @@ pub(crate) async fn run_setup_commands(dir: &Path, commands: &[Command]) -> Vec<
             .cwd(dir)
             .env(process::git::without_local_vars(Env::Worker(Vec::new())))
             .time_limit(SETUP_TIME_LIMIT)
-            .output(Output::Capture(1024 * 1024));
+            .output(Output::Capture(1024 * 1024))
+            .contain_subtree();
         let note = match process::run(spec).await {
             Ok(done) if done.success() => format!("setup OK: {}", clip(command, 60)),
             Ok(done) if done.timed_out => format!("setup failed ({}): {}", clip(command, 40), "timed out"),

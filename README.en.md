@@ -28,6 +28,10 @@ Click a supervisor to review a pending plan, a failed worker to inspect its term
 
 [Workspace tabs, data and rollback](./docs/workbench.md#english) · Saved drafts and uploads follow their session. Hiding a tab never cancels a job; restart does not silently re-dispatch it.
 
+[Scheduled tasks](./docs/schedules.md#english) · New in this fork; build from source. Posts a sentence you wrote to the supervisor at set times. Work that needs a worker stops as a plan until you approve it. Each run uses a model and may cost money.
+
+[Local folders and the small world (changelog, in Chinese)](./CHANGELOG.md#小世界组织架构本地文件夹) · New in this fork; build from source. A plain folder that is not a Git repository can be worked on too: workers change only a copy the app keeps, and results go into your folder after the checks pass and you agree. A write-back can be undone. In the small world, workers earn coins when their work is merged, and you can buy clothes and furniture for the 3D office; it does not affect dispatch or acceptance. Size limits, write-back limits and the disks not yet tested on real hardware are in the changelog.
+
 ![The plan proposes Codex for the API and withholds a documentation recommendation due to limited data](./docs/media/workstation.png)
 
 [Recovery and offline self-test report (Chinese)](./docs/selftest/v1.6.6.md) · 30 drills, 15 contract controls, 5 host regressions and 3 stress scenarios. Local model doubles, not user success rates.

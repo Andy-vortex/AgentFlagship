@@ -54,6 +54,22 @@
     box-shadow: none;
     opacity: 1;
   }
+  /* 停用的按钮边框是虚线，能按的是实线：不靠颜色和深浅也认得出。这几种连边框一起变淡，
+     所以边框颜色单独取：淡到 0.5 时对各种底色仍在 3:1 以上，再淡就不够了（test/ui-contrast.test.ts 会查） */
+  .ao-btn:disabled,
+  .ao-btn[aria-disabled='true'],
+  .ao-btn-quiet:disabled {
+    border-style: dashed;
+    border-color: var(--ao-btn-off-edge);
+    box-shadow: none;
+  }
+  /* 主按钮和发送按钮停用时不变淡 */
+  .ao-btn-primary:not(.ao-btn-send):disabled,
+  .ao-btn-send:disabled {
+    border-style: dashed;
+    border-color: var(--ao-text-secondary);
+    box-shadow: none;
+  }
 }
 
 @layer utilities {
@@ -282,6 +298,7 @@
 
   /* 按钮细亮边：1px 细边 + 顶部一道内高光，取代粗边框与重投影 */
   --ao-btn-edge: rgba(15, 23, 42, 0.12);
+  --ao-btn-off-edge: #0f172a;
   --ao-btn-highlight: rgba(255, 255, 255, 0.9);
   --ao-btn-primary-edge: rgba(15, 23, 42, 0.9);
   --ao-btn-primary-highlight: rgba(255, 255, 255, 0.16);
@@ -345,6 +362,7 @@
   --ao-dim: rgba(0, 0, 0, 0.36);
 
   --ao-btn-edge: rgba(255, 255, 255, 0.1);
+  --ao-btn-off-edge: #cbd5e1;
   --ao-btn-highlight: rgba(255, 255, 255, 0.07);
   --ao-btn-primary-edge: rgba(255, 255, 255, 0.7);
   --ao-btn-primary-highlight: rgba(255, 255, 255, 0.9);
@@ -733,7 +751,8 @@ select:focus-visible {
 /* 花名册未安装成员「@ 点名调用」等禁用态次级按钮：亮色保持原有 0.5 置灰观感，暗色提亮至 ≥ 3:1 且与可用态明显区分 */
 .ao-btn-disabled-muted {
   background-color: rgba(255, 255, 255, 0.5);
-  border-color: rgba(15, 23, 42, 0.06);
+  border-style: dashed;
+  border-color: var(--ao-text-muted);
   box-shadow: none;
   color: var(--ao-text-muted);
 }
@@ -742,7 +761,7 @@ select:focus-visible {
 }
 [data-theme='dark'] .ao-btn-disabled-muted {
   background-color: transparent;
-  border-color: var(--ao-border-hairline);
+  border-color: var(--ao-text-muted);
   box-shadow: none;
   color: var(--ao-text-muted);
 }

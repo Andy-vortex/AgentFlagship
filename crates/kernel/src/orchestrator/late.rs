@@ -547,18 +547,39 @@ fn write(conn: &Connection, record: &Record) -> ApiResult<Put> {
     Ok(put)
 }
 
-/// Stores the end of a run that no kernel works for any more. The kernel that would have told its session
-/// so is gone: as at a start for an interrupted run, the session does not count as working any longer.
-fn put_left_alone(conn: &Connection, record: &Record) -> ApiResult<Put> {
+/// Stores `record`; with the end of a run also, in the same transaction, that its session does not count as
+/// working any longer. Nobody reads the one without the other, and a kernel killed right after it leaves no
+/// session that works for ever: a start looks only at runs that have no end.
+fn put_with_rest(conn: &Connection, record: &Record) -> ApiResult<Put> {
     let done = put(conn, record)?;
-    if let (Record::Run { .. }, Some((message, true))) = (record, &done.message) {
-        let session = message["sessionId"].as_str().unwrap_or_default();
-        let working = repo::get_session(conn, session)?.is_some_and(|s| s["planStatus"] == "EXECUTING");
-        if working && !works_on(conn, session, &[])? {
-            tables::set_status(conn, session, "IDLE", None)?;
-        }
+    if let Record::Run { snapshot, .. } = record
+        && let Some(session) = to_rest(conn, &done)?
+    {
+        let threads: Vec<String> =
+            snapshot["threadIds"].as_array().into_iter().flatten().filter_map(|t| t.as_str().map(str::to_string)).collect();
+        let success = ["PUBLISHED", "NO_CHANGES"].contains(&snapshot["phase"].as_str().unwrap_or_default());
+        let (progress, status) = super::finish::at_rest(conn, &threads, success)?;
+        tables::set_status(conn, &session, status, Some(progress))?;
     }
     Ok(done)
+}
+
+/// The same for a run that no kernel works for any more. Its session is idle, as at a start for an interrupted
+/// run: whether it is completed is told when the result is wrapped up (`recovery_ops::settle`).
+fn put_left_alone(conn: &Connection, record: &Record) -> ApiResult<Put> {
+    let done = put(conn, record)?;
+    if let (Record::Run { .. }, Some(session)) = (record, to_rest(conn, &done)?) {
+        tables::set_status(conn, &session, "IDLE", None)?;
+    }
+    Ok(done)
+}
+
+/// The session that still counts as working though the end that was stored just now is that of its last run at work.
+fn to_rest(conn: &Connection, done: &Put) -> ApiResult<Option<String>> {
+    let Some((message, true)) = &done.message else { return Ok(None) };
+    let session = message["sessionId"].as_str().unwrap_or_default();
+    let working = repo::get_session(conn, session)?.is_some_and(|s| s["planStatus"] == "EXECUTING");
+    Ok((working && !works_on(conn, session, &[])?).then(|| session.to_string()))
 }
 
 /// Whether a run of the session is at work that is not one of the `stopped`.
@@ -568,7 +589,7 @@ fn works_on(conn: &Connection, session_id: &str, stopped: &[String]) -> ApiResul
         .any(|run| at_work(run) && !runs::truthy(&run["cancelled"]) && !stopped.iter().any(|id| run["runId"] == id.as_str())))
 }
 
-fn at_work(run: &Value) -> bool {
+pub(super) fn at_work(run: &Value) -> bool {
     ["PREPARING", "RUNNING", "REVIEWING", "PUBLISHING"].contains(&run["phase"].as_str().unwrap_or_default())
 }
 
@@ -1049,7 +1070,7 @@ async fn later(state: Shared, kept: Kept, mut written: Written) {
         let Some(record) = kept.read() else { return };
         let (to_store, dir) = (record.clone(), state.data_dir.clone());
         let left_alone = matches!(&record, Record::Run { run_id, .. } if state.orchestrator.registry().run(run_id).is_none());
-        let put = if left_alone { put_left_alone } else { put };
+        let put = if left_alone { put_left_alone } else { put_with_rest };
         let (stop, done) = match state.db.write_soon(move |tx| in_order(tx, &dir, &to_store, || put(tx, &to_store))).await {
             Ok(done) => done,
             Err(why) => {
@@ -1256,7 +1277,7 @@ pub async fn keep(state: &Shared, run: &Run, phase: &str, result: &str, sender: 
     snapshot["feedbackId"] = message["id"].clone();
     let planned = runs::truthy(&snapshot["planId"]);
     let record = Record::Run { run_id: run.run_id.clone(), snapshot, message: Some(message.clone()), threads: Vec::new() };
-    match store(state, record.clone(), |tx, record| put(tx, record)).await {
+    match store(state, record.clone(), |tx, record| put_with_rest(tx, record)).await {
         Ok(Put { dropped: None, .. }) => {
             let id = run.run_id.clone();
             let run = state.db.call(move |conn| runs::get_run(conn, &id)).await.ok().flatten();

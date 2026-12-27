@@ -25,8 +25,6 @@
 
 pub mod badge_shape;
 pub mod diagnose;
-// Called from the orchestrator by R8b.
-#[allow(dead_code)]
 pub mod duty_block;
 // Called from the orchestrator: what starts a run (R3b), then R4 to R7 and R9; R9 removes the `allow`.
 #[allow(dead_code)]
