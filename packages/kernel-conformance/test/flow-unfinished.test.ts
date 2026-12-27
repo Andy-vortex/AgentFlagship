@@ -191,6 +191,7 @@ describe('a delivery cut off by the usage limit of its account', () => {
       await letIn(session, seen, 'both.txt', 'overwrite');
     });
 
+    // Whatever the review of such a run comes to (today the kernel refuses its evidence, also of whole work): nobody lets it in.
     if (kind === 'git') it('a member asked by name, and the MCP tool, keep it on its branch and say it', { timeout: 300_000 }, async () => {
       const known = kernel.git('rev-parse', 'HEAD');
       const created = await kernel.api<any>('POST /api/sessions', { body: { workspacePath: folder, supervisorAgentId: supervisor, requirePlanApproval: false } });
