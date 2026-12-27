@@ -1,6 +1,6 @@
 // What a member is at is decided once (utils/memberState.ts): each state that the kernel sends, the sign, its name and the sentence.
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { readFileSync, readdirSync } from 'node:fs';
 import { test } from 'node:test';
 import type { AgentInfo, ChatMessage, DeliveryReason, DeliveryReceipt, PlanStatus, ThreadNode } from '@agent-office/shared';
 import { deriveMembers, lineBesideStatus, memberStatus } from '../src/office3d/logic/members.ts';
@@ -9,7 +9,9 @@ import { TONE_NAMES, memberNow, runNow, threadNow, type MemberTone } from '../sr
 import { ASKING_LINES } from '../src/utils/shownStatus.ts';
 import { memberPresence, workLine } from '../src/utils/teamVoice.ts';
 
-const kernel = readFileSync(new URL('../../../crates/kernel/src/orchestrator/dispatch.rs', import.meta.url), 'utf8');
+const KERNEL = new URL('../../../crates/kernel/src/', import.meta.url);
+const read = (file: string) => readFileSync(new URL(file, KERNEL), 'utf8').replaceAll('\r\n', '\n');
+const kernel = read('orchestrator/dispatch.rs');
 const NAMED = '等待指定成员 codex（未就绪或不具备所需执行能力），请检查设置后恢复或取消';
 const ANOTHER = '没有开始，等你确认：你同意的是 CODEX · gpt-5-mini，现在用不了；现在可以用的是 CODEX · gpt-5-pro';
 
@@ -116,7 +118,45 @@ test('the lines that a queued task can have, as the kernel writes them, and whic
   const asks = (latestLine: string) => threadNow(thread('codex', 'PENDING', { latestLine })).why === 'ask';
   assert.deepEqual(said.map((line) => [line.slice(0, 7), asks(line)]), [['没有开始：读不', false], ['等待指定成员 ', true], ['等待指定成员 ', true], ['没有开始，等你', true]]);
   for (const start of ASKING_LINES) assert.ok(said.some((line) => line.startsWith(start)), start);
-  for (const line of ['等待前置任务交付', '等待可用工位', '等待本项返工或前置交付']) assert.equal(asks(line), false, line);
+  // The three that are not of the pump, from where they are written.
+  const others = [...(kernel.match(/let pending_line =[^;]+;/)?.[0] ?? '').matchAll(/"([^"]*等待[^"]*)"/g), ...read('orchestrator/finish.rs').matchAll(/"latestLine": "([^"]+)"/g)].map(([, line]) => line);
+  assert.deepEqual(others, ['等待前置任务交付', '等待可用工位', '等待本项返工或前置交付']);
+  for (const line of others) assert.equal(asks(line), false, line);
+});
+
+// Whoever writes a line without the pump's `say`, or in another file, comes past the test above. Not past this one.
+test('every place of the kernel that writes the line of a task that is queued, or without saying what it is at, is known', () => {
+  const code = readdirSync(KERNEL, { recursive: true, encoding: 'utf8' }).map((f) => f.replaceAll('\\', '/')).filter((f) => f.endsWith('.rs') && !/(^|[/_])tests?(\.rs$|\/)/.test(f)).sort();
+  assert.ok(code.includes('orchestrator/dispatch.rs') && code.includes('orchestrator/finish.rs'));
+  const written: string[] = [];
+  for (const file of code) {
+    const text = read(file).replace(/#\[cfg\(test\)\]\n(pub )?mod \w+ \{\n[\s\S]*?\n\}/g, '').replace(/^\s*\/\/.*$/gm, '');
+    // As a field of an object, set by its name, or put into a map: reading it looks like none of these.
+    for (const m of text.matchAll(/"latestLine"(:|\.(?:into|to_string|to_owned)\(\),|\]\s*=(?!=))\s*([^,}\n;]+)/g)) {
+      let open = m.index;
+      for (let depth = 0; m[1] === ':' && open > 0; open--) {
+        if (text[open] === '}') depth++;
+        if (text[open] === '{' && depth-- === 0) break;
+      }
+      const object = m[1] === ':' ? text.slice(open, text.indexOf(';', m.index)) : '';
+      const status = object.match(/"status": "(\w+)"/)?.[1] ?? (object.includes('"status":') ? 'computed' : 'not said');
+      if (['PENDING', 'computed', 'not said'].includes(status)) written.push(`${file} ${status}: ${m[2].trim()}`);
+    }
+  }
+  assert.deepEqual(written, [
+    'orchestrator/dispatch.rs PENDING: pending_line',
+    'orchestrator/dispatch.rs PENDING: pending_line',
+    'orchestrator/dispatch.rs not said: line', // `say`, and nobody but the pump calls it
+    'orchestrator/finish.rs PENDING: "等待本项返工或前置交付"',
+    // The task is at work: its process has ended or not, says the watcher of exits.
+    'orchestrator/worker.rs not said: line',
+    'orchestrator/worker.rs not said: line',
+    'orchestrator/worker.rs not said: line',
+    'orchestrator/worker.rs computed: rec["summary"]', // the end of a task: done or failed
+    'repo/mod.rs not said: json!(text(row', // what was stored, on its way out
+  ]);
+  assert.match(kernel, /\nasync fn say\(/, 'its own, not for other files');
+  assert.equal([...kernel.matchAll(/(?<!fn )\bsay\(/g)].length, 4);
 });
 
 test('a step that failed is told until the run is closed, with the sign of the member, and not after', () => {
