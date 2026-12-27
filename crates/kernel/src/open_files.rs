@@ -2,8 +2,9 @@
 //! none is left.
 //!
 //! macOS gives a program started from the desktop a soft limit of 256. A running member holds about
-//! four of the kernel's descriptors, more while it starts, and every database file, page and request
-//! takes some too. So the kernel raises its own soft limit once, at its start, to [`WANTED`].
+//! four of the kernel's descriptors (a macOS terminal one more, for its guard), more while it starts,
+//! and every database file, page and request takes some too. So the kernel raises its own soft limit
+//! once, at its start, to [`WANTED`].
 //!
 //! **Why 1024.** It is room for well over a hundred members, whose own processes use up the machine
 //! first, and it is what a Linux desktop session has anyway. It is also the largest limit under which

@@ -675,7 +675,8 @@ pub(crate) async fn run_setup_commands(dir: &Path, commands: &[Command]) -> Vec<
             .cwd(dir)
             .env(process::git::without_local_vars(Env::Worker(Vec::new())))
             .time_limit(SETUP_TIME_LIMIT)
-            .output(Output::Capture(1024 * 1024));
+            .output(Output::Capture(1024 * 1024))
+            .contain_subtree();
         let note = match process::run(spec).await {
             Ok(done) if done.success() => format!("setup OK: {}", clip(command, 60)),
             Ok(done) if done.timed_out => format!("setup failed ({}): {}", clip(command, 40), "timed out"),
