@@ -490,6 +490,15 @@ const GESTURE_BONES = ['torso', 'head', 'arm-left', 'arm-right', 'leg-left', 'le
  * Lays gesture poses over the clips. Like TypingArms: `reset` before the mixer moves on, `apply` after it, because the
  * mixer writes a bone only when the clip's own value changes. Allocates nothing per frame.
  */
+/** The pose of an arm that lies along `along` at bind pose, with the hand this much of the arm's length lower. */
+const CARRY_LOWER = 0.4;
+function lowered(pose: THREE.Quaternion | undefined, along: THREE.Vector3): THREE.Quaternion | null {
+  if (!pose) return null;
+  const from = along.clone().applyQuaternion(pose);
+  const to = from.clone().setY(from.y - CARRY_LOWER).normalize();
+  return new THREE.Quaternion().setFromUnitVectors(from, to).multiply(pose);
+}
+
 export class GestureRig {
   private readonly bones: ReadonlyArray<THREE.Object3D | null>;
   private readonly saved = GESTURE_BONES.map(() => new THREE.Quaternion());
@@ -501,7 +510,7 @@ export class GestureRig {
     this.bones = GESTURE_BONES.map(bone);
     const knees = clipPose(clips, 'crouch');
     this.crouch = GESTURE_BONES.map(name => knees.get(name) ?? null);
-    this.carry = { left: clipPose(clips, 'holding-left').get('arm-left') ?? null, right: clipPose(clips, 'holding-right').get('arm-right') ?? null };
+    this.carry = { left: lowered(clipPose(clips, 'holding-left').get('arm-left'), LEFT), right: lowered(clipPose(clips, 'holding-right').get('arm-right'), RIGHT) };
   }
 
   reset(): void {
@@ -538,7 +547,7 @@ export class GestureRig {
     this.bones[1]?.quaternion.multiply(turnTo.setFromEuler(euler.set(pitch, yaw, roll)));
   }
 
-  /** The arm that holds a folder out, as the `holding-*` clips do; `grip` 0..1. */
+  /** The arm that carries a folder: as the `holding-*` clips hold something out, but down in front of the belly; `grip` 0..1. */
   hold(side: 'left' | 'right', grip: number): void {
     const pose = this.carry[side];
     if (!pose || grip <= 0) return;

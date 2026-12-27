@@ -116,3 +116,32 @@ test('the fist of joy: from the moment it is up until it comes down for good it 
   assert.ok(bent < 0.5, `no horse stance: the legs turn by ${bent.toFixed(2)}`);
 });
 
+test('up from the sofa with a folder: it is in the fist all the way, below the shoulder, and the feet are on the floor at once', async () => {
+  const s = await office(2, () => ({ working: false }));
+  const lounge = s.base.people.find(p => p.spot.kind === 'lounge')!;
+  const board = s.base.people.find(p => p.spot.kind === 'waiting' && p.spot.pose === 'stand')!;
+  const person = s.of(lounge.id);
+  const body = person.getObjectByName('body-mesh') as THREE.SkinnedMesh;
+  await s.change(p => (p.id === lounge.id ? { carrying: true, spot: { ...board.spot, x: board.spot.x + 0.4 } } : {}));
+  const folders = s.m.scene.getObjectByName('ao-folder') as THREE.InstancedMesh;
+  const box = new THREE.Box3().setFromBufferAttribute(folders.geometry.getAttribute('position') as THREE.BufferAttribute);
+  const m = new THREE.Matrix4();
+  const v = new THREE.Vector3();
+  let walked = 0;
+  const from = person.position.clone();
+  for (let t = 0.05; t < 3; t += 0.05) {
+    await s.m.play(0.05);
+    s.m.scene.updateMatrixWorld(true);
+    const arm = person.getObjectByName('arm-right')!;
+    folders.getMatrixAt(0, m);
+    const hand = v.set(-HAND, 0, 0).applyMatrix4(arm.matrixWorld).clone();
+    const off = box.distanceToPoint(hand.clone().applyMatrix4(m.clone().invert()));
+    assert.ok(off <= 0.01, `${t.toFixed(2)} s: ${off.toFixed(3)} from the hand`);
+    if (t > 0.5) assert.ok(v.setFromMatrixPosition(m).y < arm.matrixWorld.elements[13], `${t.toFixed(2)} s: held up like a sign`);
+    let low = Infinity;
+    for (let i = 0; i < body.geometry.attributes.position.count; i++) low = Math.min(low, body.getVertexPosition(i, v).applyMatrix4(body.matrixWorld).y);
+    assert.ok(low <= 0.035, `${t.toFixed(2)} s: ${low.toFixed(3)} above the floor`);
+    walked = Math.hypot(person.position.x - from.x, person.position.z - from.z);
+  }
+  assert.ok(walked > 1, 'nobody got up');
+});

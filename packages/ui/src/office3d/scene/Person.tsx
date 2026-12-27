@@ -63,10 +63,10 @@ interface PersonProps {
   onPick: (id: string) => void;
 }
 
-/** Where the hand is along the arm at bind pose (dress.ts GRIP), a little above it, and turned back so it faces ahead. */
+/** In the fist, which closes around its lower part (dress.ts GRIP is where the hand is along the arm), and turned back so it faces ahead. */
 const folderMatrix = (side: 'left' | 'right') => {
   const s = side === 'left' ? 1 : -1;
-  return new THREE.Matrix4().makeRotationY(1.05 * s).setPosition(0.275 * s, 0.075, 0.03);
+  return new THREE.Matrix4().makeRotationY(1.05 * s).setPosition(0.262 * s, 0.04, 0.01);
 };
 
 /** The ring on the floor around whoever is selected, `y` above their own zero. */
