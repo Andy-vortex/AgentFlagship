@@ -55,15 +55,21 @@ export function folderName(path: string): string {
 const PATH_SHOWN = 240;
 
 /**
- * A path from the user's disk as the report shows it. What cannot be seen, or turns the reading direction round, is
- * written out (`\u202E`), so that no name passes for another; a very long one is cut in the middle and says so.
+ * A path from the user's disk, all of it. What cannot be seen, or turns the reading direction round, is written out
+ * (`\u202E`), and so are tabs and the spaces a page swallows, so that no name passes for another. For every row the
+ * user ticks: two names cut in the middle can look the same.
  */
+export function wholePath(path: string): string {
+  return revealInvisibleCommandCharacters(path).replace(/\t/g, '\\u0009').replace(/(?<=^| ) | $/g, '\\u0020');
+}
+
+/** The same for a row that is only read: a very long path is cut in the middle and says so. */
 export function shownPath(path: string): string {
   // Cut between characters, never inside one, and before writing out, so that no `\u202E` is cut in two.
   const all = [...path];
   const half = PATH_SHOWN / 2;
-  if (all.length <= PATH_SHOWN) return revealInvisibleCommandCharacters(path);
-  const [start, end] = [all.slice(0, half), all.slice(-half)].map(part => revealInvisibleCommandCharacters(part.join('')));
+  if (all.length <= PATH_SHOWN) return wholePath(path);
+  const [start, end] = [all.slice(0, half), all.slice(-half)].map(part => wholePath(part.join('')));
   return `${start}…（中间省略 ${countText(all.length - PATH_SHOWN)} 个字）…${end}`;
 }
 
@@ -263,9 +269,26 @@ export interface LeftOutSection {
   list: LocalLeftOutList;
 }
 
+export const OLD_CONTENT_TITLE = '以前导入过、现在不想让成员读到的内容';
+
+/** Wherever the panel says that something is left out: true of new content only, the copy keeps its Git history. */
+export const OLD_CONTENT_HINT = `以前导入过的，旧内容还在项目历史里，成员仍然读得到，见最下面的「${OLD_CONTENT_TITLE}」。`;
+
+/** What is so today, and the way out there is today; packages/kernel-conformance/test/local-ignored-later.test.ts holds the kernel to it. */
+export const OLD_CONTENT_LINES = [
+  '加入忽略、取消勾选或从文件夹里删掉，管的都是以后：重新读取之后不再同步。之前已经导入过的旧版本还在项目历史里，成员仍然读得到。本软件现在不能把它们从历史里单独清掉。',
+  '眼下能做的：先把还没写回的成果写回，把这些内容移出文件夹，再给文件夹改个名字，用本软件重新打开。它会当作新项目重新导入，新项目的历史里没有这些旧内容。',
+  '原来的项目、它的历史和旧对话都还在本软件里，不要再用它派工。已经被读过的收不回来；如果里面有密码或密钥，请换成新的。',
+];
+
+/** Whether anything is left out that may have been imported before. */
+export function mayHaveOldContent(project: LocalProject, report: LocalProjectReport): boolean {
+  return report.ignored > 0 || project.ignore.length > 0 || leftOutSections(report, project.include).length > 0;
+}
+
 const LEFT_OUT: Array<Pick<LeftOutSection, 'key' | 'title' | 'hint'>> = [
-  { key: 'sensitive', title: '疑似敏感的文件', hint: '名字看起来像密码或密钥，所以没有交给成员。确认没问题的可以逐个勾选纳入，纳入后成员和它们用的模型服务都能看到内容。勾选文件夹会纳入里面的文件，其中名字敏感的仍会单独列出。' },
-  { key: 'tooLarge', title: '太大的文件', hint: '超过单个文件上限，成员看不到。' },
+  { key: 'sensitive', title: '疑似敏感的文件', hint: '名字看起来像密码或密钥，所以这次没有导入。确认没问题的可以逐个勾选纳入，纳入后成员和它们用的模型服务都能看到内容。勾选文件夹会纳入里面的文件，其中名字敏感的仍会单独列出。' + OLD_CONTENT_HINT },
+  { key: 'tooLarge', title: '太大的文件', hint: '超过单个文件上限，这次没有导入。' + OLD_CONTENT_HINT },
   { key: 'cloudOnly', title: '只在云端的文件', hint: '读取会触发下载，所以没有碰。先在网盘里把它们下载到本机，再重新读取。' },
   { key: 'unreadable', title: '读不到的文件', hint: '正被别的程序占用或没有权限。处理好之后再重新读取。' },
   { key: 'links', title: '指向别处的链接', hint: '不会跟着链接去别的地方，也不能纳入。' },
@@ -283,12 +306,12 @@ export function ignoredSection(report: LocalProjectReport): { title: string; hin
   if (!report.ignored) return null;
   const list = report.ignoredFolders;
   // Stored by a version that only counted: that is not "no folder".
-  if (!list) return { title: `按忽略规则跳过的：${countText(report.ignored)} 项`, hint: '那次读取只记了个数。重新读取一次文件夹，这里就会列出跳过的文件夹。', list: null };
+  if (!list) return { title: `按忽略规则跳过的：${countText(report.ignored)} 项`, hint: '那次读取只记了个数。重新读取一次文件夹，这里就会列出跳过的文件夹。' + OLD_CONTENT_HINT, list: null };
   const files = report.ignored - list.total;
-  if (!list.total) return { title: `按忽略规则跳过的：${countText(files)} 个文件`, hint: '跳过的都是单个的文件，没有整个跳过的文件夹。', list: null };
+  if (!list.total) return { title: `按忽略规则跳过的：${countText(files)} 个文件`, hint: '跳过的都是单个的文件，没有整个跳过的文件夹。' + OLD_CONTENT_HINT, list: null };
   return {
     title: `按忽略规则跳过的文件夹：${countText(list.total)} 个`,
-    hint: `它们整个没有导入，成员看不到里面的内容。${files > 0 ? `另外还跳过了 ${countText(files)} 个单个的文件，这里不列出。` : ''}`,
+    hint: `这次没有导入它们，从现在起不再同步。${OLD_CONTENT_HINT}${files > 0 ? `另外还跳过了 ${countText(files)} 个单个的文件，这里不列出。` : ''}`,
     list,
   };
 }

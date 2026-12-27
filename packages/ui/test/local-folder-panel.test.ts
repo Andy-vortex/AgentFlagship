@@ -7,6 +7,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import React from 'react';
 import type { LocalFolderInspection, LocalProject, LocalProjectReport } from '@agent-office/shared';
 import { GIT_MIN_VERSION, gitInstallGuide } from '../src/components/gitGuideText.ts';
+import { OLD_CONTENT_HINT, OLD_CONTENT_LINES } from '../src/localFolder/model.ts';
 import { User, openMiniPage, settle, type PageElement } from './fixtures/miniPage.ts';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
@@ -73,6 +74,43 @@ test('the report names the folders that were left out, as text and with nothing 
   useLocalFolders.setState({ flow: { ...flow, report: report({}) } });
   await settle();
   assert.equal(document.querySelector('[data-testid="local-ignored-folders"]') === null, true, 'nothing was left out');
+});
+
+test('every sensitive file can be told from the others before it is ticked, and the panel does not say that old content is out of reach', async () => {
+  const deep = (mid: string) => '深'.repeat(200) + mid + '层'.repeat(200) + '/secret.txt';
+  const odd = [deep('甲'), deep('乙'), '密\n钥.key', '密钥\u202Eyek.txt', '密  钥.key'];
+  const names = [...odd, ...Array.from({ length: 495 }, (_, n) => `客户/${n}/secret.txt`)];
+  const shown = report({ ignored: 1, ignoredFolders: { total: 1, items: [{ path: '私人/' }], include: 'no' } });
+  shown.leftOut = { ...shown.leftOut, sensitive: { total: 612, items: names.map(path => ({ path })), include: 'tick' } };
+  useLocalFolders.setState({ projects: { [project.id]: { ...project, ignore: ['/' + deep('丙') + '/'] } }, flow: { ...flow, report: shown, defaultRules: [{ rule: 'build/', locked: false }] } });
+  app.render(React.createElement(LocalFolderDialog));
+  await settle();
+  const rows = find('[data-testid="local-left-out-sensitive"]').querySelectorAll('li').map((li: PageElement) => li.textContent);
+  assert.equal(rows.length, 500);
+  assert.deepEqual(rows.slice(0, 5), [deep('甲'), deep('乙'), '密\\u000A钥.key', '密钥\\u202Eyek.txt', '密 \\u0020钥.key']);
+  assert.equal(new Set(rows).size, 500);
+  assert.match(find('[data-testid="local-left-out-sensitive"]').textContent, /共 612 个，这里列出前 500 个，还有 112 个没有列出/);
+  assert.equal(find('[data-testid="local-ignored"]').querySelector('li')!.textContent, deep('丙') + '/', 'a rule to take back is ticked too');
+
+  const body = () => find('[data-testid="local-folder-body"]').textContent;
+  assert.doesNotMatch(body(), /成员看不到|没有交给成员/);
+  for (const place of ['local-left-out-sensitive', 'local-ignored', 'local-ignored-folders', 'local-skipped-names']) {
+    assert.ok(find(`[data-testid="${place}"]`).textContent.includes(OLD_CONTENT_HINT), place);
+  }
+  for (const line of OLD_CONTENT_LINES) assert.ok(find('[data-testid="local-old-content"]').textContent.includes(line), line);
+
+  // The largest folders are ticked as well; only a project with a copy has old content.
+  const large = { ...report({}), tier: 'refused', largestDirs: [deep('甲'), deep('乙')].map(path => ({ path, files: 1, bytes: 1 })) };
+  for (const hasCopy of [true, false]) {
+    useLocalFolders.setState({ projects: { [project.id]: { ...project, status: 'TOO_LARGE', hasCopy } }, flow: { ...flow, report: large } });
+    await settle();
+    const picks = find('[data-testid="local-folder-largest"]').querySelectorAll('label').map((l: PageElement) => l.textContent);
+    assert.ok(picks[0].startsWith(deep('甲')) && picks[1].startsWith(deep('乙')), picks.join('\n'));
+    assert.equal(document.querySelector('[data-testid="local-old-content"]') !== null, hasCopy);
+  }
+  useLocalFolders.setState({ projects: { [project.id]: project }, flow: { ...flow, report: report({}) } });
+  await settle();
+  assert.equal(document.querySelector('[data-testid="local-old-content"]') === null, true, 'nothing is left out');
 });
 
 const inspection = (over: Partial<LocalFolderInspection>): LocalFolderInspection => ({

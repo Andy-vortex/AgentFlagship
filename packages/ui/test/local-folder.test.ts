@@ -6,8 +6,8 @@ import type { AgentInfo, LocalFolderInspection, LocalLeftOutList, LocalProject, 
 import { LOCAL_PROJECT_PROBLEM_CODES } from '@agent-office/shared/local-projects';
 import type { LocalFolderApi } from '../src/localFolder/api.ts';
 import {
-  ASK_TITLE, CONSENT_TITLE, MOST_BYTES, MOST_FILES, SINGLE_FILE_CEILING, SINGLE_FILE_DEFAULT, askLines, awayLabel, awayState, awayText, canRaiseLimit, consentLines, folderStep, ignoreRuleFor, ignoredSection, leftAfter, leftOutSections, listNote, neededBytes, noteLines, phaseText,
-  problemText, progressShare, progressText, projectAt, projectLabel, remainingText, reportChange, ruleText, shownPath, sizeText, skippedNames, summaryText, textHash, tooLargeText, volumeWarnings,
+  ASK_TITLE, CONSENT_TITLE, OLD_CONTENT_HINT, OLD_CONTENT_LINES, OLD_CONTENT_TITLE, MOST_BYTES, MOST_FILES, SINGLE_FILE_CEILING, SINGLE_FILE_DEFAULT, askLines, awayLabel, awayState, awayText, canRaiseLimit, consentLines, folderStep, ignoreRuleFor, ignoredSection, leftAfter, leftOutSections, listNote, mayHaveOldContent, neededBytes, noteLines, phaseText,
+  problemText, progressShare, progressText, projectAt, projectLabel, remainingText, reportChange, ruleText, shownPath, sizeText, skippedNames, summaryText, textHash, tooLargeText, volumeWarnings, wholePath,
 } from '../src/localFolder/model.ts';
 import { createPressGate } from '../src/components/world/pressGate.ts';
 import { usePressGate } from '../src/components/world/usePressGate.ts';
@@ -190,6 +190,41 @@ test('the folders an ignore rule left out are listed by name; the files and what
   const old = ignoredSection({ ...report(), ignored: 7 })!;
   assert.deepEqual([old.title, old.list], ['按忽略规则跳过的：7 项', null]);
   assert.match(old.hint, /只记了个数.*重新读取/);
+});
+
+test('what is left out now may have been imported before: every place that says so says that members can still read the old content', () => {
+  const folders = (paths: string[], ignored: number) => ({ ...report(), ignored, ignoredFolders: list(paths.map(path => ({ path }))) });
+  const sections = leftOutSections(report({ sensitive: list([{ path: '.env' }], 'tick'), tooLarge: list([{ path: 'big' }], 'raiseLimit') }), []);
+  const hints = [ignoredSection(folders(['私人/'], 3))!, ignoredSection(folders([], 4))!, ignoredSection({ ...report(), ignored: 7 })!, ...sections].map(s => s.hint);
+  assert.equal(hints.length, 5);
+  for (const hint of hints) {
+    assert.ok(hint.includes(OLD_CONTENT_HINT), hint);
+    assert.doesNotMatch(hint, /看不到|没有交给/, 'not true of what was imported before');
+  }
+  assert.match(hints[0], /^这次没有导入它们，从现在起不再同步。/);
+  assert.match(OLD_CONTENT_HINT, /旧内容还在项目历史里，成员仍然读得到/);
+  assert.ok(OLD_CONTENT_HINT.includes(OLD_CONTENT_TITLE), 'it leads to the section by its name');
+  // What cannot be done is said, what can be done is all there today, and nothing is promised for later.
+  const text = OLD_CONTENT_LINES.join('\n');
+  assert.match(text, /现在不能把它们从历史里单独清掉/);
+  assert.match(text, /先把还没写回的成果写回，把这些内容移出文件夹，再给文件夹改个名字/);
+  assert.match(text, /原来的项目、它的历史和旧对话都还在/);
+  assert.doesNotMatch(text, /以后会|将来|即将|下个版本|看不到/);
+  assert.deepEqual([
+    mayHaveOldContent(project(), report()), mayHaveOldContent(project(), { ...report(), ignored: 1 }), mayHaveOldContent(project({ ignore: ['/私人/'] }), report()),
+    mayHaveOldContent(project({ include: ['.env'] }), report()), mayHaveOldContent(project(), report({ tooLarge: list([{ path: 'big' }]) })),
+  ], [false, true, true, true, true]);
+});
+
+test('a row the user ticks shows its whole path, and two different paths never look the same', () => {
+  const [a, b] = ['甲', '乙'].map(mid => '深'.repeat(200) + mid + '层'.repeat(200) + '/secret.txt');
+  assert.equal(shownPath(a), shownPath(b), 'cut in the middle they are one and the same');
+  assert.deepEqual([wholePath(a), wholePath(b)], [a, b]);
+  assert.equal(wholePath('密\n钥\r\u0000\u001B\t\u202E.key'), '密\\u000A钥\\u000D\\u0000\\u001B\\u0009\\u202E.key');
+  // The page makes one space of several and drops the outer ones.
+  const alike = ['a b', 'a  b', 'a\tb', ' a b', 'a b ', 'a\u00A0b'].map(wholePath);
+  assert.deepEqual(alike, ['a b', 'a \\u0020b', 'a\\u0009b', '\\u0020a b', 'a b\\u0020', 'a\\u00A0b']);
+  assert.equal(new Set(alike.map(s => s.replace(/\s+/g, ' ').trim())).size, alike.length);
 });
 
 test('a path is shown so that no name passes for another, however long it is', () => {

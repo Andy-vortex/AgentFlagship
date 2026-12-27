@@ -4,8 +4,8 @@ import type { LocalProject, LocalProjectDetail, LocalProjectReport, UpdateLocalP
 import { explainAny } from '../api/errors.ts';
 import { useLocalFolders } from '../localFolder';
 import {
-  ASK_TITLE, CONSENT_TITLE, SINGLE_FILE_CEILING, askLines, awayLabel, awayState, awayText, canRaiseLimit, consentLines, countText, folderName, folderStep, ignoreRuleFor, ignoredSection, leftAfter, leftOutSections,
-  listNote, noteLines, phaseText, problemText, progressShare, progressText, remainingText, reportChange, ruleText, shownPath, sizeText, skippedNames, summaryText, tooLargeText, volumeWarnings,
+  ASK_TITLE, CONSENT_TITLE, OLD_CONTENT_HINT, OLD_CONTENT_LINES, OLD_CONTENT_TITLE, SINGLE_FILE_CEILING, askLines, awayLabel, awayState, awayText, canRaiseLimit, consentLines, countText, folderName, folderStep, ignoreRuleFor, ignoredSection, leftAfter, leftOutSections,
+  listNote, mayHaveOldContent, noteLines, phaseText, problemText, progressShare, progressText, remainingText, reportChange, ruleText, shownPath, sizeText, skippedNames, summaryText, tooLargeText, volumeWarnings, wholePath,
   type FolderStep,
 } from '../localFolder/model.ts';
 import { useOfficeStore } from '../store/useOfficeStore';
@@ -42,6 +42,14 @@ const ListNote = ({ shown, total }: { shown: number; total: number }) => {
   return text ? <p className="mt-1 text-ao-caption text-ao-muted">{text}</p> : null;
 };
 
+/** Leaving something out does not take it out of the history: what is so, and what the user can do about it now. */
+const OldContent = () => (
+  <section data-testid="local-old-content" className="rounded-md border border-ao-hairline p-2">
+    <h3 className="text-ao-body font-medium text-ao-primary">{OLD_CONTENT_TITLE}</h3>
+    {OLD_CONTENT_LINES.map(line => <p key={line} className="mt-1 text-ao-caption text-ao-secondary">{line}</p>)}
+  </section>
+);
+
 /** The largest folders of the last scan, to leave out before importing again. */
 function LargestFolders({ report, picked, onPick }: { report: LocalProjectReport; picked: string[]; onPick: (path: string) => void }) {
   if (!report.largestDirs.length) return <p className="text-ao-body text-ao-secondary">文件都直接放在最外层，没有可以单独去掉的子文件夹。把用不着的文件移到别处，再重新读取。</p>;
@@ -51,7 +59,7 @@ function LargestFolders({ report, picked, onPick }: { report: LocalProjectReport
       {report.largestDirs.map(dir => (
         <label key={dir.path} className={ROW}>
           <input type="checkbox" className={BOX} checked={picked.includes(dir.path)} onChange={() => onPick(dir.path)} />
-          <span className="min-w-0 flex-1 break-all">{shownPath(dir.path)}</span>
+          <span className="min-w-0 flex-1 break-all">{wholePath(dir.path)}</span>
           <span className="shrink-0 font-mono-tabular text-ao-muted">{countText(dir.files)} 个文件 · {sizeText(dir.bytes)}</span>
         </label>
       ))}
@@ -88,7 +96,7 @@ function ReportBody({ project, report, defaultRules, ticked, onTick, raise, onRa
                   {list.include === 'tick' ? (
                     <label className={ROW}>
                       <input type="checkbox" className={BOX} checked={ticked.includes(item.path)} onChange={() => onTick(item.path)} />
-                      <span className="break-all">{shownPath(item.path)}</span>
+                      <span className="break-all">{wholePath(item.path)}</span>
                     </label>
                   ) : (
                     <span className="break-all"><bdi>{shownPath(item.path)}</bdi>{item.bytes === undefined ? '' : ` · ${sizeText(item.bytes)}`}{item.reason ? ` · ${item.reason}` : ''}</span>
@@ -103,13 +111,13 @@ function ReportBody({ project, report, defaultRules, ticked, onTick, raise, onRa
       {project.ignore.length > 0 && (
         <details data-testid="local-ignored" className="rounded-md border border-ao-hairline p-2">
           <summary className="cursor-pointer text-ao-body text-ao-primary">你加入忽略的：{countText(project.ignore.length)} 项</summary>
-          <p className="mt-1 text-ao-caption text-ao-muted">取消勾选，下次读取时就会重新导入。</p>
+          <p className="mt-1 text-ao-caption text-ao-muted">取消勾选，下次读取时就会重新导入。{OLD_CONTENT_HINT}</p>
           <ul className={LIST}>
             {project.ignore.map(rule => (
               <li key={rule}>
                 <label className={ROW}>
                   <input type="checkbox" className={BOX} checked={!restored.includes(rule)} onChange={() => onRestore(rule)} />
-                  <span className="break-all">{shownPath(ruleText(rule))}</span>
+                  <span className="break-all">{wholePath(ruleText(rule))}</span>
                 </label>
               </li>
             ))}
@@ -132,7 +140,7 @@ function ReportBody({ project, report, defaultRules, ticked, onTick, raise, onRa
       {report.ignored > 0 && defaultRules.length > 0 && (
         <details data-testid="local-skipped-names" className="rounded-md border border-ao-hairline p-2">
           <summary className="cursor-pointer text-ao-body text-ao-primary">按名字跳过的有哪些</summary>
-          <p className="mt-1 text-ao-caption text-ao-muted">叫下面这些名字的文件夹和文件会整个跳过，成员看不到。如果你自己的资料正好用了这样的名字，改个名字再重新读取。文件夹里 .gitignore 写明的和你加入忽略的也会跳过。</p>
+          <p className="mt-1 text-ao-caption text-ao-muted">叫下面这些名字的文件夹和文件会整个跳过，不导入。{OLD_CONTENT_HINT}如果你自己的资料正好用了这样的名字，改个名字再重新读取。文件夹里 .gitignore 写明的和你加入忽略的也会跳过。</p>
           <p className="mt-1 break-words text-ao-body text-ao-secondary">{skippedNames(defaultRules, project.disabledRules).join('、')}</p>
         </details>
       )}
@@ -142,6 +150,7 @@ function ReportBody({ project, report, defaultRules, ticked, onTick, raise, onRa
           <p className="mt-1 break-all text-ao-caption text-ao-muted">{note.paths.map(shownPath).join('、')}</p>
         </details>
       ))}
+      {mayHaveOldContent(project, report) && <OldContent />}
     </div>
   );
 }
@@ -230,6 +239,7 @@ function FolderPanel({ titleId, title }: { titleId: string; title: RefObject<HTM
         )}
         {warnings.map(line => <p key={line} role="alert" className={WARNING}>{line}</p>)}
         {(step === 'ask' || step === 'tooLarge') && report && <LargestFolders report={report} picked={skip} onPick={pickDir} />}
+        {(step === 'ask' || step === 'tooLarge') && project?.hasCopy && <OldContent />}
         {step === 'report' && project && report && (
           <ReportBody project={project} report={report} defaultRules={flow.defaultRules} ticked={ticked} onTick={path => setTicked(list => toggled(list, path))} raise={raise} onRaise={() => setRaise(on => !on)}
             restored={restored} onRestore={rule => setRestored(list => toggled(list, rule))} />
