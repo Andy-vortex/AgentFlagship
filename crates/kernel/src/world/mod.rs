@@ -31,6 +31,8 @@ pub mod events;
 pub mod layout;
 pub mod ledger;
 pub mod milestones;
+#[cfg(test)]
+mod old_save_tests;
 pub mod payroll;
 pub mod persona;
 pub mod profile;
