@@ -1,66 +1,78 @@
-//! What a start takes away of the folders of members (`<data>/worktrees/<session>/<thread>`), and what it leaves.
+//! What is in a folder of a member (`<data>/worktrees/<session>/<thread>`) that nothing else has. This is for the user,
+//! who decides whether it may go: nothing here changes anything, and no start asks it ([`super::unused`]).
 //!
-//! A folder is asked itself, with its own git, and not the database: a session is unknown just as well because the
-//! database was lost or replaced. The database may speak for a folder (its session is there), never against it. What
-//! goes without the user having said so is only what has nothing in it that would be lost ([`look`]); whatever cannot
-//! be told, for whatever reason, counts as something. A warning of git too: git leaves out what it warns about and
-//! still ends well. What is on the disk is not asked of git at all but walked (`worktree_disk.rs`).
+//! A folder is asked itself, with its own git, and walked (`worktree_disk.rs`). [`Report`] says what goes for good with
+//! it, what stays elsewhere, and what cannot be told, which is never taken for nothing. A warning of git is such a thing
+//! too: git leaves out what it warns about and still ends well. Not looked for, and gone with the folder: alternate data
+//! streams of files (Windows).
 //!
-//! What a member committed is not lost while the branch the user's repository is on has it, or the candidate branch
-//! of its run (`agentoffice/run-*`), where its accepted work goes. No start deletes such a branch; the end of a run
-//! does (`git_run.rs`, `close`), once the user's branch has it or when it has nothing new.
-//!
-//! What goes and what stays is logged, each with the reason.
+//! To delete the folder its registration in the repository goes as well (`<repository>/.git/worktrees/<thread>/`), and
+//! with that all that git keeps there: where the member's `HEAD` was, and the repositories of its submodules. So that is
+//! looked through too. No branch goes with it.
 
+use std::collections::HashSet;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use serde_json::json;
-
-use super::disk::{self, Entries};
-use super::{GIT_TIME_LIMIT, Git, Worktrees, delete_branch, git, git_fed, git_with_env, is_inside};
-use crate::logging;
-use crate::worktree_quarantine::{Kind, Occupancy, Target, occupancy, owning_repository, path_key};
+use super::disk::{self, Walked, literal};
+use super::{Git, git_fed, git_with_env};
+use crate::worktree_quarantine::path_key;
 
 const LIMIT: Duration = Duration::from_secs(60);
 const NAMED: usize = 5;
-/// The name a folder has while it is deleted: `<thread>.deleting`. Not one a member can get, and no proof of anything:
-/// what a stop in the middle leaves is looked through like any other folder.
-const GOING: &str = ".deleting";
+/// The name a folder has while it is deleted: `<thread>.deleting`. Not one a member can get.
+pub(super) const GOING: &str = ".deleting";
+/// The name it has for a moment while somebody looks whether it is in use (`contain::windows::probe_folder`).
+const PROBED: &str = ".af-probe-";
 const CANDIDATES: &str = "--glob=refs/heads/agentoffice/run-*";
 /// Git answers in the user's language otherwise.
 const PLAIN: &[(&str, &str)] = &[("LC_ALL", "C"), ("LANGUAGE", "C")];
-/// What git keeps next to the index while something is only half done.
+/// What git keeps in the registration while something is only half done.
 const HALF_DONE: [&str; 7] = ["MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "BISECT_LOG", "rebase-merge", "rebase-apply", "sequencer"];
+/// What else git keeps there of every work tree. Refs and logs are asked for; the commits in the last two are looked up.
+const USUAL: [&str; 10] = ["HEAD", "index", "logs", "refs", "reftable", "commondir", "gitdir", "COMMIT_EDITMSG", "ORIG_HEAD", "FETCH_HEAD"];
 
-/// A folder that is still there, or is not any more, and why.
+/// A folder that is still there, and why.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Kept {
     pub path: PathBuf,
     pub why: String,
 }
 
-/// What [`Worktrees::prune`] did. Every line of it is logged at once: a stop may come before the end.
-#[derive(Debug, Default)]
-pub struct Pruned {
-    /// Entries of the worktrees folder that are gone.
-    pub removed: usize,
-    /// Work trees and empty folders that are gone, and why they could go.
-    pub gone: Vec<Kept>,
-    pub kept: Vec<Kept>,
+/// What there is to look at or to delete: the folder of a member, or a candidate's.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Item {
+    pub path: PathBuf,
+    /// The project it belongs to, if that is known. Its registration is found there once the folder is gone.
+    pub repository: Option<PathBuf>,
 }
 
-impl Pruned {
-    fn keep(&mut self, path: &Path, why: String) {
-        logging::warn("WORKTREE", "成员的旧工作树留着没删", json!({ "path": path.to_string_lossy(), "why": why }));
-        self.kept.push(Kept { path: path.to_path_buf(), why });
+/// What [`look`] saw, in words for the user.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Report {
+    /// Nothing else has it, and it goes for good with the folder.
+    pub lost: Vec<String>,
+    /// Still there afterwards.
+    pub stays: Vec<String>,
+    /// What could not be told. There may be more to lose.
+    pub unclear: Vec<String>,
+    /// Stands for all that was there, for [`super::removing`]; `None` when not all of it was seen.
+    pub seen: Option<String>,
+}
+
+impl Report {
+    /// Whether nothing would be lost, for sure.
+    #[cfg_attr(not(test), allow(dead_code))] // For the window that offers to delete leftovers (WP1-UI).
+    pub fn nothing(&self) -> bool {
+        self.lost.is_empty() && self.unclear.is_empty()
     }
 
-    fn gone(&mut self, path: &Path, why: String) {
-        logging::info("WORKTREE", "成员的旧工作树删掉了", json!({ "path": path.to_string_lossy(), "why": why }));
-        self.gone.push(Kept { path: path.to_path_buf(), why });
+    fn note(&mut self, told: Result<(), String>) {
+        if let Err(why) = told {
+            self.unclear.push(why);
+        }
     }
 }
 
@@ -98,316 +110,89 @@ pub(super) async fn fed(dir: &Path, git_dir: &Path, args: &[&str], input: &str, 
     answer(args[0], git_fed(dir, &argv, limit, PLAIN, input.as_bytes(), None).await, began, limit)
 }
 
-/// The name a folder has when nobody is deleting it.
-fn plain_name(name: &str) -> &str {
-    name.strip_suffix(GOING).unwrap_or(name)
+/// The name a folder has when nobody is deleting or probing it.
+pub(super) fn plain_name(name: &str) -> &str {
+    let mut name = name;
+    loop {
+        let probed = name.rfind(PROBED).filter(|at| name[at + PROBED.len()..].bytes().all(|b| b.is_ascii_digit() || b == b'-'));
+        match probed.map(|at| &name[..at]).or_else(|| name.strip_suffix(GOING)) {
+            Some(shorter) if !shorter.is_empty() => name = shorter,
+            _ => return name,
+        }
+    }
 }
 
-fn name_of(dir: &Path) -> String {
+/// Whether this program itself gave the folder this name, to have it back in a moment.
+pub(super) fn being_probed(name: &str) -> bool {
+    name.contains(&format!("{PROBED}{}-", std::process::id()))
+}
+
+pub(super) fn name_of(dir: &Path) -> String {
     dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
 }
 
-/// Whether both are the folder of the same member, under whichever of its two names.
+/// Whether both are the folder of the same member, under whichever of its names.
 pub(super) fn same_place(a: &Path, b: &Path) -> bool {
     let key = |dir: &Path| path_key(&dir.with_file_name(plain_name(&name_of(dir))));
     key(a) == key(b)
 }
 
 /// Whether there is anything at `path`. What cannot be looked at is not taken for missing.
-fn is_there(path: &Path) -> Result<bool, String> {
-    match fs::symlink_metadata(path) {
+pub(super) fn is_there(path: &Path) -> Result<bool, String> {
+    match fs::symlink_metadata(literal(path)) {
         Ok(_) => Ok(true),
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
         Err(e) => Err(format!("有的内容读不了：{e}")),
     }
 }
 
-fn some(names: &[&str]) -> String {
-    let more = if names.len() > NAMED { format!(" 等 {} 个", names.len()) } else { String::new() };
-    format!("{}{more}", names.iter().take(NAMED).copied().collect::<Vec<_>>().join("、"))
+/// Where a folder is that was `dir`.
+#[derive(Debug, Clone, PartialEq)]
+pub(super) enum Whereabouts {
+    Here,
+    /// A stop in the middle of a deletion or a probe left it under this name.
+    As(PathBuf),
+    Gone,
+    /// It cannot be told.
+    Unknown(String),
 }
 
-/// The branch the kernel made for the folder of this name.
-fn own_branch(name: &str) -> String {
-    format!("refs/heads/agentoffice/{}", plain_name(name))
-}
-
-/// The branch the user's repository is on.
-async fn target(dir: &Path, common: &Path) -> Result<String, String> {
-    let on = ask(dir, common, &["symbolic-ref", "HEAD"]).await?.trim().to_string();
-    if on.starts_with("refs/heads/") { Ok(on) } else { Err(format!("项目的 git 仓库现在停在 {on}，没法比较")) }
-}
-
-/// The first of the commits `from` that neither `target` nor a candidate branch has. `own` is no candidate branch,
-/// whatever it is called.
-async fn only_here(dir: &Path, git_dir: &Path, from: &str, target: &str, own: &str) -> Result<Option<String>, String> {
-    let own = format!("--exclude={own}");
-    let args = ["rev-list", "--max-count=1", "--stdin", "--not", target, own.as_str(), CANDIDATES];
-    let found = fed(dir, git_dir, &args, from, LIMIT).await?;
-    let found = found.trim();
-    Ok((!found.is_empty()).then(|| found.chars().take(12).collect()))
-}
-
-/// What [`look`] saw.
-pub(crate) struct Looked {
-    /// What would be lost with the work tree; only when it is empty was everything looked at.
-    pub found: Vec<String>,
-    /// The git folder of the repository it belongs to.
-    pub common: PathBuf,
-    /// Its own part of that folder.
-    own: PathBuf,
-    /// The commit it stands on.
-    head: String,
-    /// All that was on the disk, there and in `own`, before any of it was judged.
-    entries: Entries,
-    records: Entries,
-}
-
-impl Looked {
-    /// Whether nothing changed since, there or, by now, in `dir`. Quick: nothing is read and git is not asked.
-    async fn still(&self, dir: &Path) -> Result<(), String> {
-        for (before, now) in [(&self.entries, disk::walked(dir).await?), (&self.records, disk::walked(&self.own).await?)] {
-            if let Some(name) = disk::difference(before, &now) {
-                return Err(format!("查看的时候里面还在变：{name}"));
-            }
-        }
-        Ok(())
+pub(super) fn whereabouts(dir: &Path) -> Whereabouts {
+    match is_there(dir) {
+        Ok(true) => return Whereabouts::Here,
+        Ok(false) => {}
+        Err(why) => return Whereabouts::Unknown(why),
     }
-
-    fn why(&self) -> String {
-        let files = self.entries.len().saturating_sub(1);
-        format!("里面的 {files} 项都和提交 {} 里的一样，它的提交在项目的当前分支或候选分支上都有", self.head)
-    }
-}
-
-/// What the registration `own` of a work tree, whose git folder is `git_dir`, has that would be lost with it.
-async fn recorded(dir: &Path, git_dir: &Path, own: &Path, common: &Path, branch: &str) -> Result<Vec<String>, String> {
-    let mut found = Vec::new();
-    for (file, what) in
-        HALF_DONE.iter().map(|file| (*file, "有做到一半的合并、变基或类似操作")).chain([("locked", "被 git worktree lock 锁住了")])
-    {
-        if is_there(&own.join(file))? && !found.iter().any(|one| one == what) {
-            found.push(what.to_string());
-        }
-    }
-
-    let refs = ["for-each-ref", "--format=%(refname)", branch, "refs/worktree", "refs/bisect", "refs/rewritten", "refs/stash"];
-    let refs = ask(dir, git_dir, &refs).await?;
-    let (stash, refs): (Vec<&str>, Vec<&str>) = refs.lines().partition(|name| *name == "refs/stash");
-    // Whatever they lead to: it need not be a commit, and nobody else can see them.
-    let (branches, private): (Vec<&str>, Vec<&str>) = refs.into_iter().partition(|name| *name == branch);
-    if !private.is_empty() {
-        found.push(format!("有只属于这个工作树的 git 引用：{}", some(&private)));
-    }
-    // Where the work tree has been: also what a member reset away again.
-    let been = ask(dir, git_dir, &["rev-list", "--walk-reflogs", "HEAD"]).await?;
-    if been.trim().is_empty() {
-        return Err("git 没有留下这个工作树的历史记录，没法确认有没有别处没有的提交".into());
-    }
-    let from = format!("HEAD\n{}\n{been}", branches.join("\n")).replace("\n\n", "\n");
-    if let Some(commit) = only_here(dir, git_dir, &from, &target(dir, common).await?, branch).await? {
-        found.push(format!("有提交还没有合入：{commit}"));
-    }
-    if !stash.is_empty() {
-        // Every work tree of a repository has the same stash. It says which branch an entry was made on; what it
-        // does not say so plainly counts.
-        let entries = ask(dir, git_dir, &["log", "--walk-reflogs", "--format=%gs", "refs/stash"]).await?;
-        let own = format!("on {}: ", branch.trim_start_matches("refs/heads/"));
-        let on = ask(dir, git_dir, &["rev-parse", "--abbrev-ref", "HEAD"]).await?;
-        let now = format!("on {}: ", on.trim());
-        let made: Vec<String> =
-            entries.lines().map(|line| line.strip_prefix("WIP ").map_or_else(|| line.replacen("On ", "on ", 1), str::to_string)).collect();
-        if made.iter().any(|line| line.starts_with(&own) || line.starts_with(&now)) {
-            found.push("有用 git stash 存起来的改动".into());
-        } else if made.iter().any(|line| !line.starts_with("on ") || line.starts_with("on (no branch)")) {
-            found.push("项目仓库里有一条 git stash 没写是在哪个分支上存的，可能是在这里存的".into());
-        }
-    }
-    Ok(found)
-}
-
-/// Everything in the work tree `dir` that would be lost with it, and what else has to be known to remove it.
-pub(crate) async fn look(dir: &Path) -> Result<Looked, String> {
-    let dot_git = dir.join(".git");
-    let places = ask(dir, &dot_git, &["rev-parse", "--path-format=absolute", "--git-dir", "--git-common-dir"]).await?;
-    let places: Vec<PathBuf> = places.lines().map(PathBuf::from).collect();
-    let [own, common] = places.as_slice() else { return Err(unanswered("rev-parse", "")) };
-    if own.parent() != Some(&common.join("worktrees")) {
-        return Err("里面的 git 仓库不是程序建的那种工作树，没法确认有没有别处没有的成果".into());
-    }
-    match disk::registered(own)? {
-        Some(at) if same_place(&at, dir) => {}
-        at => {
-            let at = at.map_or("没有写".to_string(), |at| at.display().to_string());
-            return Err(format!("它的 .git 指向的登记属于别的文件夹（{at}），没法确认有没有别处没有的成果"));
-        }
-    }
-    let records = disk::walked(own).await?;
-    let mut looked =
-        Looked { found: vec![], common: common.clone(), own: own.clone(), head: String::new(), entries: Entries::new(), records };
-    looked.found = recorded(dir, &dot_git, own, common, &own_branch(&name_of(dir))).await?;
-
-    let status = ["status", "--porcelain=v1", "-z", "--no-renames", "--untracked-files=all", "--ignored", "--ignore-submodules=none"];
-    let status = ask(dir, &dot_git, &status).await?;
-    let changed: Vec<&str> = status.split('\0').filter_map(|entry| entry.get(3..)).collect();
-    if !changed.is_empty() {
-        looked.found.push(format!("有改过但没提交，或者没有记录过的文件：{}", some(&changed)));
-    }
-    // Files git was told not to look at: `status` says nothing about them.
-    let files = ask(dir, &dot_git, &["ls-files", "-v", "-z"]).await?;
-    let hidden: Vec<&str> =
-        files.split('\0').filter(|f| f.starts_with(|c: char| c == 'S' || c.is_ascii_lowercase())).filter_map(|f| f.get(2..)).collect();
-    if !hidden.is_empty() {
-        looked.found.push(format!("有让 git 不要检查的文件：{}", some(&hidden)));
-    }
-    if !looked.found.is_empty() {
-        return Ok(looked);
-    }
-    // So far git's own answers, which say more plainly what it is. That there is nothing only the disk can say.
-    looked.head = ask(dir, &dot_git, &["rev-parse", "HEAD"]).await?.trim().chars().take(12).collect();
-    looked.entries = disk::walked(dir).await?;
-    looked.found.extend(disk::beyond_head(dir, &dot_git, &looked.entries).await?);
-    Ok(looked)
-}
-
-/// Something in `dir` that is not a folder; links are not followed.
-fn any_file(dir: &Path) -> io::Result<Option<String>> {
-    for entry in fs::read_dir(dir)? {
-        let entry = entry?;
-        let name = entry.file_name().to_string_lossy().into_owned();
-        if !entry.file_type()?.is_dir() {
-            return Ok(Some(name));
-        }
-        if let Some(inner) = any_file(&entry.path())? {
-            return Ok(Some(format!("{name}/{inner}")));
-        }
-    }
-    Ok(None)
-}
-
-/// Removes empty folders only: what came in a moment ago stops it.
-fn remove_empty(dir: &Path) -> io::Result<()> {
-    for entry in fs::read_dir(dir)? {
-        let entry = entry?;
-        if !entry.file_type()?.is_dir() {
-            return Err(io::Error::other(entry.file_name().to_string_lossy()));
-        }
-        remove_empty(&entry.path())?;
-    }
-    fs::remove_dir(dir)
-}
-
-/// The folder `dir`, which nobody uses and the user did not give up, goes if nothing is in it that would be lost, and
-/// `Ok` says why it could. `Err` says why it is still there.
-pub(crate) async fn clear_away(dir: &Path) -> Result<String, String> {
-    match fs::symlink_metadata(dir) {
-        Ok(meta) if meta.is_dir() && !meta.file_type().is_symlink() => {}
-        Ok(_) => return Err("它不是普通的文件夹".into()),
-        Err(e) => return Err(format!("有的内容读不了：{e}")),
-    }
-    if !is_there(&dir.join(".git"))? {
-        return match any_file(dir) {
-            Ok(None) => remove_empty(dir).map(|()| "它是空的文件夹".into()).map_err(|e| format!("没能删掉这个空文件夹：{e}")),
-            Ok(Some(file)) => Err(format!("它不是 git 工作树，但里面有文件：{file}")),
-            Err(e) => Err(format!("有的内容读不了：{e}")),
-        };
-    }
-    let looked = look(dir).await?;
-    if !looked.found.is_empty() {
-        return Err(looked.found.join("；"));
-    }
-    // All that takes time is done. It gets another name for the last moment, because whoever still writes there does so
-    // by its name, and because Windows refuses that while a program has something in it open: from here on only a
-    // program that had one of its files open before (POSIX) could add something. So once more, but only quickly, and
-    // it is gone or has its name back.
-    let name = name_of(dir);
-    let going = if name.ends_with(GOING) { dir.to_path_buf() } else { dir.with_file_name(format!("{name}{GOING}")) };
-    if going != dir {
-        if is_there(&going)? {
-            return Err(format!("旁边还有一份没删完的 {name}{GOING}，要先处理那一份"));
-        }
-        fs::rename(dir, &going).map_err(|e| format!("有程序正开着它里面的文件，或者没有权限：{e}"))?;
-    }
-    #[cfg(test)]
-    meanwhile::happen(dir, &going);
-    let still = match occupancy(&going).await {
-        Occupancy::Idle => looked.still(&going).await,
-        _ => Err("有程序正在用它".into()),
+    let Some(parent) = dir.parent() else { return Whereabouts::Gone };
+    let all = match fs::read_dir(literal(parent)) {
+        Ok(all) => all,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Whereabouts::Gone,
+        Err(e) => return Whereabouts::Unknown(format!("有的内容读不了：{e}")),
     };
-    if let Err(why) = still {
-        // Not over a folder that somebody made there meanwhile.
-        let back = if dir != going && is_there(dir)? {
-            Err("原来的名字又被用了".to_string())
-        } else {
-            fs::rename(&going, dir).map_err(|e| e.to_string())
-        };
-        return match back {
-            Ok(()) => Err(why),
-            Err(e) => Err(format!("{why}；它现在叫 {name}{GOING}，没能改回原名：{e}")),
-        };
-    }
-    fs::remove_dir_all(&going).map_err(|e| format!("里面没有别处没有的成果，但是没有删干净，剩下的在 {}：{e}", name_of(&going)))?;
-    unregister(&looked.common, dir).await;
-    Ok(looked.why())
-}
-
-/// [`clear_away`] without the reason why it could go.
-#[cfg(test)]
-pub(crate) async fn take_away(dir: &Path) -> Result<(), String> {
-    clear_away(dir).await.map(drop)
-}
-
-/// Drops the registration of a folder that is gone. Git deletes a folder that is there, so there must be none, under
-/// neither name.
-async fn unregister(common: &Path, dir: &Path) {
-    let plain = dir.with_file_name(plain_name(&name_of(dir)));
-    let going = dir.with_file_name(format!("{}{GOING}", name_of(&plain)));
-    let mut dropped = false;
-    if is_there(&plain) == Ok(false) && is_there(&going) == Ok(false) {
-        for gone in [&plain, &going] {
-            // Without `--force`. Git may have noticed the other name.
-            dropped = dropped || git(common, &["worktree", "remove", &gone.to_string_lossy()]).await.ok;
-        }
-    }
-    if !dropped {
-        let why = "文件夹删掉了，它在项目仓库里的登记还留着";
-        logging::warn("WORKTREE", why, json!({ "path": dir.to_string_lossy(), "why": "同名的文件夹还在，或者 git 没有答应" }));
-    }
-}
-
-/// Gives `dir` its name back when a stop in the middle of [`clear_away`] left it as `<name>.deleting`: whoever lists it
-/// lists it by its name, and would take it for gone. When that fails, the folder stays under the other name.
-pub(crate) fn put_back(dir: &Path) -> Result<(), String> {
     let name = name_of(dir);
-    let going = dir.with_file_name(format!("{name}{GOING}"));
-    if is_there(dir)? || !is_there(&going)? {
-        return Ok(());
-    }
-    fs::rename(&going, dir).map_err(|e| format!("它现在叫 {name}{GOING}，没能改回原名：{e}"))
-}
-
-/// The folder `dir` of a member is not there any more. Whether what `workspace` still has registered for it can go
-/// too; `Err` says why not. `true`: there is something registered.
-pub(crate) async fn may_forget(workspace: &Path, dir: &Path) -> Result<bool, String> {
-    let common = common_of(workspace).await?;
-    let branch = own_branch(&name_of(dir));
-    let all = disk::registrations(&common, dir)?;
-    for own in &all {
-        let mut found = recorded(workspace, own, own, &common, &branch).await?;
-        // What was added and not committed is only in the index of the work tree.
-        let added = ask(workspace, own, &["diff-index", "--cached", "--name-only", "-z", "HEAD"]).await?;
-        let added: Vec<&str> = added.split_terminator('\0').collect();
-        if !added.is_empty() {
-            found.push(format!("有 git add 过但没提交的文件：{}", some(&added)));
-        }
-        if !found.is_empty() {
-            return Err(format!("文件夹已经不在了，但项目仓库里它的登记还有别处没有的成果：{}", found.join("；")));
+    for entry in all {
+        match entry {
+            Ok(entry) if plain_name(&entry.file_name().to_string_lossy()) == name => {
+                return Whereabouts::As(parent.join(entry.file_name()));
+            }
+            Ok(_) => {}
+            Err(e) => return Whereabouts::Unknown(format!("有的内容读不了：{e}")),
         }
     }
-    Ok(!all.is_empty())
+    Whereabouts::Gone
 }
 
-async fn common_of(workspace: &Path) -> Result<PathBuf, String> {
+pub(super) fn some<T: AsRef<str>>(names: &[T]) -> String {
+    let more = if names.len() > NAMED { format!(" 等 {} 个", names.len()) } else { String::new() };
+    format!("{}{more}", names.iter().take(NAMED).map(AsRef::as_ref).collect::<Vec<_>>().join("、"))
+}
+
+/// The first of `all`, and how many there are.
+fn commits(all: &[&str]) -> String {
+    some(&all.iter().map(|commit| commit.chars().take(12).collect::<String>()).collect::<Vec<_>>())
+}
+
+pub(super) async fn common_of(workspace: &Path) -> Result<PathBuf, String> {
     let args = ["rev-parse", "--path-format=absolute", "--git-common-dir"];
     let began = Instant::now();
     let common = git_with_env(workspace, &args, LIMIT, PLAIN).await;
@@ -416,178 +201,289 @@ async fn common_of(workspace: &Path) -> Result<PathBuf, String> {
     answer("rev-parse", common, began, LIMIT).map(|common| PathBuf::from(common.trim_end_matches(['\r', '\n'])))
 }
 
-/// What a test lets happen between the first look at a folder and the second.
-#[cfg(test)]
-pub(super) mod meanwhile {
-    use std::cell::RefCell;
-    use std::path::Path;
-
-    type Event = Box<dyn FnOnce(&Path, &Path)>;
-    thread_local!(static EVENT: RefCell<Option<Event>> = const { RefCell::new(None) });
-
-    pub fn set(event: impl FnOnce(&Path, &Path) + 'static) {
-        EVENT.set(Some(Box::new(event)));
+/// The part of its repository's git folder that the work tree `dir` is registered as, and that git folder.
+pub(super) async fn registration(dir: &Path) -> Result<(PathBuf, PathBuf), String> {
+    let places = ask(dir, &dir.join(".git"), &["rev-parse", "--path-format=absolute", "--git-dir", "--git-common-dir"]).await?;
+    let places: Vec<PathBuf> = places.lines().map(PathBuf::from).collect();
+    let [own, common] = places.as_slice() else { return Err(unanswered("rev-parse", "")) };
+    if own.parent() != Some(&common.join("worktrees")) {
+        return Err("里面的 git 仓库不是程序建的那种工作树，没法确认有没有别处没有的成果".into());
     }
-
-    pub fn happen(dir: &Path, going: &Path) {
-        if let Some(event) = EVENT.take() {
-            event(dir, going);
+    match disk::registered(own)? {
+        Some(at) if same_place(&at, dir) => Ok((own.clone(), common.clone())),
+        at => {
+            let at = at.map_or("没有写".to_string(), |at| at.display().to_string());
+            Err(format!("它的 .git 指向的登记属于别的文件夹（{at}），没法确认有没有别处没有的成果"))
         }
     }
 }
 
-/// Whether the kernel's branch `agentoffice/<name>` of `workspace` leads to no commit that nothing else has, and where
-/// it is then; `None` when there is none. `Err` says why it has to stay.
-pub(crate) async fn may_drop(workspace: &Path, name: &str) -> Result<Option<String>, String> {
-    let branch = own_branch(name);
-    let common = common_of(workspace).await?;
-    let tip = ask(workspace, &common, &["for-each-ref", "--format=%(objectname)", &branch]).await?;
-    let tip = tip.trim();
-    if tip.is_empty() {
-        return Ok(None);
+/// The repositories of submodules that git keeps in the registration `own`: a member's commits there are nowhere else.
+async fn submodules(own: &Path, records: &Walked, report: &mut Report) {
+    let mut found = Vec::new();
+    for name in records.all.keys().filter_map(|name| name.strip_suffix("/HEAD")) {
+        let Some(module) = name.strip_prefix("modules/") else { continue };
+        // `logs/HEAD` of one, or of `modules/<name>/worktrees`, is none.
+        if !records.all.contains_key(&format!("{name}/objects")) {
+            continue;
+        }
+        let at = own.join(name);
+        // On no remote branch: also what was stashed, and what the member reset away or left without a branch.
+        match ask(&at, &at, &["rev-list", "--all", "--reflog", "HEAD", "--not", "--remotes"]).await {
+            Ok(all) if all.is_empty() => found.push(format!("{module}（提交都推送过）")),
+            Ok(all) => found.push(format!("{module}（没推送过的提交：{}）", commits(&all.lines().collect::<Vec<_>>()))),
+            Err(why) => found.push(format!("{module}（{why}）")),
+        }
     }
-    if let Some(commit) = only_here(workspace, &common, &format!("{tip}\n"), &target(workspace, &common).await?, &branch).await? {
-        return Err(format!("分支 agentoffice/{name} 上有提交还没有合入：{commit}"));
-    }
-    Ok(Some(tip.to_string()))
+    let all = if found.is_empty() { "认不出是哪个子模块的".into() } else { some(&found) };
+    report.lost.push(format!("子模块的 git 仓库在它的登记里，提交和存起来的改动会跟着没：{all}"));
 }
 
-/// Deletes the branch if it may go. Git compares again, so one that moved meanwhile stays.
-pub(crate) async fn drop_branch(workspace: &Path, name: &str) -> Result<(), String> {
-    let Some(tip) = may_drop(workspace, name).await? else { return Ok(()) };
-    #[cfg(test)]
-    meanwhile::happen(workspace, workspace);
-    let gone = delete_branch(workspace, &format!("agentoffice/{name}"), Some(&tip), GIT_TIME_LIMIT).await;
-    if gone.ok { Ok(()) } else { Err(unanswered("update-ref", &gone.stderr)) }
+/// The commits that are named at the start of a line of one of git's notes.
+fn noted(file: &Path) -> Result<Vec<String>, String> {
+    let text = match fs::read(literal(file)) {
+        Ok(text) => String::from_utf8_lossy(&text).into_owned(),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(format!("有的内容读不了（{}：{e}）", file.display())),
+    };
+    let first = text.lines().filter_map(|line| line.split_whitespace().next());
+    Ok(first.filter(|word| word.len() >= 40 && word.bytes().all(|b| b.is_ascii_hexdigit())).map(str::to_string).collect())
 }
 
-impl Worktrees {
-    /// What is in the worktrees folder now. To be asked before the database is: a session is there before its folder.
-    pub fn entries(&self) -> Vec<PathBuf> {
-        let all = fs::read_dir(self.base()).and_then(|all| all.map(|e| e.map(|e| e.path())).collect::<io::Result<Vec<_>>>());
-        let mut found = all.unwrap_or_else(|e| {
-            if e.kind() != io::ErrorKind::NotFound {
-                let why = format!("有的内容读不了：{e}");
-                logging::warn("WORKTREE", "没有清理成员的旧工作树", json!({ "path": self.base().to_string_lossy(), "why": why }));
-            }
-            Vec::new()
-        });
-        found.retain(|p| is_inside(p, self.base()));
-        found.sort();
-        found
-    }
-
-    /// `pruneStaleWorktrees`: of `found`, removes empty session folders and, of the sessions that no longer exist, what
-    /// [`clear_away`] lets go. `active` are the sessions there are; without it, or when it knows none of the sessions
-    /// with a work tree on the disk, it is not to be believed and no such folder goes. Of a session that exists only
-    /// what a stop left half deleted is looked at. A file that is no member's stays: nothing says whose it is.
-    pub async fn prune(&self, found: Vec<PathBuf>, active: Option<&[String]>) -> Pruned {
-        const STRAY: &str = "不是程序放在这里的文件，没法确认是谁的、还要不要";
-        let mut done = Pruned::default();
-        let known = |dir: &Path| active.is_some_and(|ids| ids.contains(&name_of(dir)));
-        let holding: Vec<&PathBuf> = found.iter().filter(|dir| holds_work_tree(dir)).collect();
-        let doubt = match active {
-            None => Some("读不到对话列表，没法确认它属于哪个对话，所以没有清理"),
-            Some(_) if !holding.is_empty() && !holding.iter().any(|dir| known(dir)) => {
-                Some("磁盘上的成员工作树，数据库连一个都不认识；数据库可能丢了或换过，所以没有清理")
-            }
-            Some(_) => None,
-        };
-        for dir in &found {
-            if self.quarantine_list().is_shutting_down() {
-                break;
-            }
-            match fs::symlink_metadata(dir) {
-                Ok(meta) if meta.is_dir() => {}
-                Ok(_) => {
-                    done.keep(dir, STRAY.into());
-                    continue;
-                }
-                Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
-                Err(e) => {
-                    done.keep(dir, format!("有的内容读不了：{e}"));
-                    continue;
-                }
-            }
-            let inside: Vec<PathBuf> = match fs::read_dir(dir).and_then(|all| all.map(|e| e.map(|e| e.path())).collect()) {
-                Ok(inside) => inside,
-                Err(e) => {
-                    done.keep(dir, format!("有的内容读不了：{e}"));
-                    continue;
-                }
-            };
-            for thread in &inside {
-                if self.quarantine_list().is_shutting_down() {
-                    return done;
-                }
-                let half = name_of(thread).ends_with(GOING);
-                if known(dir) && !half {
-                    continue;
-                }
-                if let Some(doubt) = doubt {
-                    done.keep(thread, doubt.into());
-                } else if !fs::symlink_metadata(thread).is_ok_and(|m| m.is_dir()) {
-                    done.keep(thread, STRAY.into());
-                } else {
-                    let (at, ended) = self.let_go(thread, known(dir)).await;
-                    match ended {
-                        Ok(why) => done.gone(&at, why),
-                        Err(why) => done.keep(&at, why),
-                    }
-                }
-            }
-            // Only when it is empty.
-            if !(known(dir) && !inside.is_empty()) && fs::remove_dir(dir).is_ok() {
-                done.removed += 1;
-                if inside.is_empty() {
-                    done.gone(dir, "它是空的文件夹".into());
-                }
-            }
-        }
-        done
-    }
-
-    /// A folder of a session that is not there any more, or one half deleted: where it is or was in the end, and what
-    /// came of it.
-    async fn let_go(&self, thread: &Path, known: bool) -> (PathBuf, Result<String, String>) {
-        let plain = thread.with_file_name(plain_name(&name_of(thread)));
-        if let Err(why) = put_back(&plain) {
-            return (thread.to_path_buf(), Err(why));
-        }
-        // Still under the other name when its own is taken.
-        let at = if is_there(thread) == Ok(true) { thread.to_path_buf() } else { plain };
-        let target = Target {
-            path: at.clone(),
-            workspace_path: owning_repository(&at).unwrap_or_else(|| at.clone()),
-            branch_name: at.join(".git").exists().then(|| format!("agentoffice/{}", plain_name(&name_of(&at)))),
-            thread_id: None,
-        };
-        if self.guard(&target, "清理").await {
-            return (at, Err("在隔离清单里，或者有程序正在用它".into()));
-        }
-        let ended = clear_away(&at).await;
-        if known && at != thread && ended.is_err() {
-            // Nothing else would look at it again, or say that it is there.
-            self.quarantine(&target, Kind::Shutdown, "上次清理停在半路，里面可能有别处没有的成果", &[]).await;
-        }
-        (at, ended)
-    }
-
-    /// [`Worktrees::prune`] of everything there is now.
-    #[cfg(test)]
-    pub async fn prune_stale(&self, active: Option<&[String]>) -> usize {
-        self.prune(self.entries(), active).await.removed
-    }
+/// Where git is asked about a work tree.
+struct Place<'a> {
+    /// Where it runs: the work tree, or the project when that is gone.
+    dir: &'a Path,
+    git_dir: &'a Path,
+    /// Its registration.
+    own: &'a Path,
+    common: &'a Path,
+    /// The member's own branch.
+    branch: String,
 }
 
-/// Whether a member's work tree is in the session folder `dir`; one that cannot be read may have one.
-fn holds_work_tree(dir: &Path) -> bool {
-    match fs::read_dir(dir) {
-        Ok(threads) => threads.flatten().any(|thread| thread.path().join(".git").symlink_metadata().is_ok()),
-        Err(e) => !matches!(e.kind(), io::ErrorKind::NotFound | io::ErrorKind::NotADirectory),
+fn own_branch(dir: &Path) -> String {
+    format!("refs/heads/agentoffice/{}", plain_name(&name_of(dir)))
+}
+
+/// What the registration has that would be lost with it.
+async fn recorded(at: &Place<'_>, records: &Walked, report: &mut Report) {
+    report.unclear.extend(records.unclear.iter().cloned());
+    let top: Vec<&str> = records.all.keys().map(String::as_str).filter(|name| !name.contains('/')).collect();
+    if top.iter().any(|name| HALF_DONE.contains(name)) {
+        report.lost.push("有做到一半的合并、变基或类似操作".into());
     }
+    if top.contains(&"locked") {
+        report.unclear.push("被 git worktree lock 锁住了，有人不想让它被清理".into());
+    }
+    if top.contains(&"modules") {
+        submodules(at.own, records, report).await;
+    }
+    let known = |name: &str| {
+        HALF_DONE.contains(&name) || USUAL.contains(&name) || matches!(name, "locked" | "modules" | "") || name.starts_with("sharedindex.")
+    };
+    let others: Vec<&str> = top.into_iter().filter(|name| !known(name)).collect();
+    if !others.is_empty() {
+        report.lost.push(format!("它的登记里有不认识的东西：{}", some(&others)));
+    }
+    let told = committed(at, report).await;
+    report.note(told);
+}
+
+/// The commits and the stash of the work tree.
+async fn committed(at: &Place<'_>, report: &mut Report) -> Result<(), String> {
+    let refs = ["for-each-ref", "--format=%(refname)", "refs/worktree", "refs/bisect", "refs/rewritten", "refs/stash"];
+    let refs = ask(at.dir, at.git_dir, &refs).await?;
+    // Whatever they lead to: it need not be a commit, and nobody else can see them.
+    let private: Vec<&str> = refs.lines().filter(|name| *name != "refs/stash").collect();
+    if !private.is_empty() {
+        report.lost.push(format!("有只属于这个工作树的 git 引用：{}", some(&private)));
+    }
+    if refs.lines().any(|name| name == "refs/stash") {
+        // Every work tree of a repository has the same stash, and it outlives them.
+        let entries = ask(at.dir, at.git_dir, &["log", "--walk-reflogs", "--format=%gs", "refs/stash"]).await?;
+        let many = entries.lines().count();
+        report.stays.push(format!("项目仓库的 git stash 列表里有 {many} 条存起来的改动，可能有在这里存的（会留着）"));
+    }
+    // Where the work tree has been: also what a member reset away again.
+    let been = ask(at.dir, at.git_dir, &["rev-list", "--walk-reflogs", "HEAD"]).await?;
+    if been.trim().is_empty() {
+        report.unclear.push("git 没有留下这个工作树的历史记录，没法确认有没有别处没有的提交".into());
+    }
+    let mut from = vec!["HEAD".to_string()];
+    from.extend(been.lines().map(str::to_string));
+    for file in ["ORIG_HEAD", "FETCH_HEAD"] {
+        from.extend(noted(&at.own.join(file))?);
+    }
+    // No branch goes with the folder, so whatever one of them has is not lost.
+    let branches = ["rev-list", "--stdin", "--not", "--branches", "--tags", "--remotes"];
+    let loose = fed(at.dir, at.git_dir, &branches, &(from.join("\n") + "\n"), LIMIT).await?;
+    let loose: Vec<&str> = loose.lines().collect();
+    if !loose.is_empty() {
+        report.lost.push(format!("有提交不在任何分支上：{}", commits(&loose)));
+    }
+    unmerged(at, from, &loose, report).await
+}
+
+/// The commits `from` leads to, and those of the member's own branch, that are neither on the branch the user's
+/// repository is on nor on a candidate branch, where its accepted work goes. Those that are `loose` were told.
+async fn unmerged(at: &Place<'_>, mut from: Vec<String>, loose: &[&str], report: &mut Report) -> Result<(), String> {
+    let own = ask(at.dir, at.git_dir, &["for-each-ref", "--format=%(refname)", &at.branch]).await?;
+    from.extend(own.lines().map(str::to_string));
+    if from.is_empty() {
+        return Ok(());
+    }
+    let on = match ask(at.dir, at.common, &["symbolic-ref", "HEAD"]).await {
+        Ok(on) if on.starts_with("refs/heads/") => on.trim().to_string(),
+        _ => return Err("项目的 git 仓库没有停在分支上，没法确认它的提交合入了没有（分支会留着）".into()),
+    };
+    // It is no candidate branch, whatever it is called.
+    let except = format!("--exclude={}", at.branch);
+    let left = ["rev-list", "--stdin", "--not", &on, &except, CANDIDATES];
+    let left = fed(at.dir, at.git_dir, &left, &(from.join("\n") + "\n"), LIMIT).await?;
+    let left: Vec<&str> = left.lines().filter(|commit| !loose.contains(commit)).collect();
+    if !left.is_empty() {
+        report.stays.push(format!("有提交还没有合入：{}（在项目仓库的分支上，分支会留着）", commits(&left)));
+    }
+    Ok(())
+}
+
+/// What git says of the files in the work tree; what it names goes into `named`.
+async fn changed(dir: &Path, git_dir: &Path, named: &mut HashSet<String>, report: &mut Report) -> Result<(), String> {
+    let status = ["status", "--porcelain=v1", "-z", "--no-renames", "--untracked-files=all", "--ignored", "--ignore-submodules=none"];
+    let status = ask(dir, git_dir, &status).await?;
+    let changed: Vec<&str> = status.split('\0').filter_map(|entry| entry.get(3..)).collect();
+    if !changed.is_empty() {
+        report.lost.push(format!("有改过但没提交，或者没有记录过的文件：{}", some(&changed)));
+    }
+    // Files git was told not to look at: `status` says nothing about them.
+    let files = ask(dir, git_dir, &["ls-files", "-v", "-z"]).await?;
+    let hidden: Vec<&str> =
+        files.split('\0').filter(|f| f.starts_with(|c: char| c == 'S' || c.is_ascii_lowercase())).filter_map(|f| f.get(2..)).collect();
+    if !hidden.is_empty() {
+        report.lost.push(format!("有让 git 不要检查的文件：{}", some(&hidden)));
+    }
+    named.extend(changed.iter().chain(&hidden).map(|name| name.to_string()));
+    Ok(())
+}
+
+/// Everything in `item` that would be lost with it. Takes as long as there is to read; whoever stops waiting ends it, and
+/// what takes long is not on the threads that answer others.
+pub async fn look(item: &Item) -> Report {
+    let mut report = Report::default();
+    let dir = item.path.as_path();
+    match fs::symlink_metadata(literal(dir)) {
+        Ok(meta) if meta.is_dir() => {}
+        Ok(_) => {
+            report.unclear.push("它不是普通的文件夹".into());
+            return report;
+        }
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return look_for(item).await,
+        Err(e) => {
+            report.unclear.push(format!("有的内容读不了：{e}"));
+            return report;
+        }
+    }
+    // First: what comes in while it is looked through is no part of it.
+    let files = disk::walked(dir).await;
+    report.unclear.extend(files.unclear.iter().cloned());
+    let mut seen = vec![files.clone()];
+    match is_there(&dir.join(".git")) {
+        Err(why) => report.unclear.push(why),
+        Ok(false) => {
+            let all: Vec<&str> = files.all.iter().filter(|(_, stamp)| !stamp.is_folder()).map(|(name, _)| name.as_str()).collect();
+            if !all.is_empty() {
+                report.lost.push(format!("它不是 git 工作树，但里面有文件：{}", some(&all)));
+            }
+        }
+        Ok(true) => match registration(dir).await {
+            Err(why) => report.unclear.push(why),
+            Ok((own, common)) => {
+                let git_dir = dir.join(".git");
+                let records = disk::walked(&own).await;
+                let at = Place { dir, git_dir: &git_dir, own: &own, common: &common, branch: own_branch(dir) };
+                recorded(&at, &records, &mut report).await;
+                seen.push(without_place(records));
+                let mut named = HashSet::new();
+                let told = changed(dir, &git_dir, &mut named, &mut report).await;
+                report.note(told);
+                // That there is nothing git does not name only the disk can say.
+                match disk::beyond_head(dir, &git_dir, &files.all, named).await {
+                    Ok(more) => report.lost.extend(more),
+                    Err(why) => report.unclear.push(why),
+                }
+            }
+        },
+    }
+    report.seen = disk::print(seen).await;
+    report
+}
+
+/// Git writes anew where the folder is whenever it is asked something there.
+pub(super) fn without_place(mut records: Walked) -> Walked {
+    std::sync::Arc::make_mut(&mut records.all).remove("gitdir");
+    records
+}
+
+/// [`look`] when the folder is not there any more: what the project still has registered for it.
+async fn look_for(item: &Item) -> Report {
+    let mut report = Report::default();
+    match whereabouts(&item.path) {
+        Whereabouts::Gone => {}
+        Whereabouts::As(at) => {
+            report.unclear.push(format!("它没有不在：上次停在半路，它现在叫 {}", name_of(&at)));
+            return report;
+        }
+        Whereabouts::Here => {
+            report.unclear.push("查看的时候它又出现了".into());
+            return report;
+        }
+        Whereabouts::Unknown(why) => {
+            report.unclear.push(why);
+            return report;
+        }
+    }
+    let Some(repository) = &item.repository else {
+        report.unclear.push("文件夹已经不在了，也不知道它属于哪个项目，没法确认项目仓库里还有没有它的成果".into());
+        return report;
+    };
+    if !repository.is_dir() {
+        let place = repository.display();
+        report.unclear.push(format!("文件夹已经不在了，它的项目现在也够不着（{place}），没法确认项目仓库里还有没有它的成果"));
+        return report;
+    }
+    let told = registered_still(repository, &item.path, &mut report).await;
+    report.note(told);
+    report
+}
+
+async fn registered_still(repository: &Path, dir: &Path, report: &mut Report) -> Result<(), String> {
+    let common = common_of(repository).await?;
+    let mut seen = Vec::new();
+    for own in disk::registrations(&common, dir)? {
+        let records = disk::walked(&own).await;
+        let at = Place { dir: repository, git_dir: &own, own: &own, common: &common, branch: own_branch(dir) };
+        recorded(&at, &records, report).await;
+        // What was added and not committed is only in the index of the work tree.
+        let added = ask(repository, &own, &["diff-index", "--cached", "--name-only", "-z", "HEAD"]).await;
+        match added {
+            Ok(added) if added.is_empty() => {}
+            Ok(added) => {
+                let added: Vec<&str> = added.split_terminator('\0').collect();
+                report.lost.push(format!("文件夹已经不在了，但它的登记里有 git add 过、没提交的文件：{}", some(&added)));
+            }
+            Err(why) => report.unclear.push(why),
+        }
+        seen.push(without_place(records));
+    }
+    if seen.is_empty() {
+        let at = Place { dir: repository, git_dir: &common, own: &common, common: &common, branch: own_branch(dir) };
+        unmerged(&at, Vec::new(), &[], report).await?;
+    }
+    report.seen = disk::print(seen).await;
+    Ok(())
 }
 
 #[cfg(test)]
 #[path = "worktree_leftovers_tests.rs"]
-mod tests;
+pub(super) mod tests;

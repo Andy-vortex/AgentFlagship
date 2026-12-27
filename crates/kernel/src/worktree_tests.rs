@@ -71,12 +71,18 @@ async fn a_thread_gets_its_own_branch_and_folder_and_cleanup_removes_both() {
     // The shared link is excluded, so the work tree looks clean to git.
     assert_eq!(git(&context.execution_path, &["status", "--porcelain"]).await.stdout, "");
 
-    // A leftover is replaced when the same thread prepares again.
+    // A leftover stays when the same thread prepares again, and so does a branch without a folder.
+    std::fs::write(context.execution_path.join("new.txt"), "work").unwrap();
+    assert!(git(&ws, &["branch", "agentoffice/t1-r2"]).await.ok);
     let again = worktrees.prepare(&db, &ws, "s1", "t1", None).await.unwrap();
-    assert_eq!(again.execution_path, context.execution_path);
-
+    assert_eq!(again.execution_path, worktrees.base().join("s1").join("t1-r3"));
+    assert!(context.execution_path.join("new.txt").exists());
+    assert!(git(&ws, &["rev-parse", "--verify", "agentoffice/t1-r2"]).await.ok);
     worktrees.cleanup(&again).await;
     assert!(!again.execution_path.exists());
+
+    worktrees.cleanup(&context).await;
+    assert!(!context.execution_path.exists());
     assert!(ws.join("node_modules").is_dir(), "the shared source stays");
     assert!(!git(&ws, &["rev-parse", "--verify", "agentoffice/t1"]).await.ok, "branch removed");
     db.close();
@@ -98,9 +104,9 @@ async fn unsafe_ids_paths_and_bases_are_refused() {
     let outside = Context { is_git_worktree: true, workspace_path: ws.clone(), execution_path: ws.clone(), ..Context::default() };
     worktrees.cleanup(&outside).await;
     assert!(ws.join("a.txt").exists());
-    worktrees.cleanup_session("..").await;
+    worktrees.cleanup_session("..", &yes()).await;
     assert!(worktrees.base().exists());
-    worktrees.cleanup_session("s1").await;
+    worktrees.cleanup_session("s1", &yes()).await;
     assert!(!worktrees.base().join("s1").exists());
     db.close();
 }
@@ -125,18 +131,19 @@ async fn setup_commands_wait_for_approval_of_their_exact_text() {
 }
 
 #[tokio::test]
-async fn prune_removes_folders_of_sessions_that_are_gone() {
+async fn a_start_lists_folders_of_sessions_that_are_gone() {
     let data = test_dir("wt-prune");
     let worktrees = Worktrees::new(&data);
     std::fs::create_dir_all(worktrees.base().join("gone").join("t1")).unwrap();
     std::fs::create_dir_all(worktrees.base().join("kept").join("t1")).unwrap();
     std::fs::create_dir_all(worktrees.base().join("empty")).unwrap();
     std::fs::write(worktrees.base().join("stray.txt"), "x").unwrap();
-    let removed = worktrees.prune_stale(Some(&["kept".to_string()])).await;
-    assert_eq!(removed, 2);
-    assert!(worktrees.base().join("stray.txt").exists(), "nothing says whose it is");
-    assert!(worktrees.base().join("kept").join("t1").exists());
-    assert!(!worktrees.base().join("gone").exists());
+    let listed = after_a_start(&worktrees, &["kept"]).await;
+    let listed: Vec<PathBuf> = listed.into_iter().map(|one| one.path).collect();
+    assert_eq!(listed, [worktrees.base().join("gone").join("t1"), worktrees.base().join("stray.txt")]);
+    for name in ["gone/t1", "kept/t1", "empty", "stray.txt"] {
+        assert!(worktrees.base().join(name).exists(), "{name}");
+    }
 }
 
 /// What a rewrite of `.git/config` by lock and rename would change.
@@ -160,7 +167,7 @@ async fn branches_are_deleted_without_rewriting_the_git_config() {
     let config = ws.join(".git").join("config");
     let before = config_stamp(&config);
 
-    // prepare removes a leftover branch first; a missing one is no error.
+    // A missing one is no error.
     let context = worktrees.prepare(&db, &ws, "s1", "t1", None).await.unwrap();
     assert!(context.is_git_worktree);
     assert!(delete_branch(&ws, "agentoffice/never-existed", None, GIT_TIME_LIMIT).await.ok);
@@ -266,6 +273,25 @@ fn private(data: &Path) -> Worktrees {
     Worktrees::with_quarantine(data, Quarantine::memory())
 }
 
+/// What a start puts on the list, when the database has these sessions.
+async fn after_a_start(worktrees: &Worktrees, sessions: &[&str]) -> Vec<list::Leftover> {
+    let sessions = sessions.iter().map(|id| id.to_string()).collect();
+    let scan = worktrees.unused(Some(&sessions), worktrees.quarantined_folders().await);
+    let list = worktrees.list_of_leftovers();
+    list.change(|all| unused::enter(all, scan.found, Some(&sessions), worktrees.base())).unwrap();
+    list.read().unwrap()
+}
+
+/// The user deletes it, whatever is in it.
+async fn give_up(worktrees: &Worktrees, dir: &Path, workspace: &Path) -> Result<(), String> {
+    let item = leftovers::Item { path: dir.to_path_buf(), repository: Some(workspace.to_path_buf()) };
+    worktrees.remove(&item, &Confirmed::in_a_test(None)).await
+}
+
+fn yes() -> Confirmed {
+    Confirmed::in_a_test(None)
+}
+
 async fn branch_exists(ws: &Path, branch: &str) -> bool {
     git(ws, &["rev-parse", "--verify", "--quiet", &format!("refs/heads/{branch}")]).await.ok
 }
@@ -332,16 +358,22 @@ async fn cleanup_quarantines_a_folder_in_use_and_rework_moves_to_a_new_slot() {
     assert!(!second.execution_path.exists(), "an idle folder is cleaned up as before");
     assert!(!branch_exists(&ws, "agentoffice/t1-r2").await);
 
-    // Q2: reclaim keeps the folder while the outsider lives, and removes it once it is gone.
-    let kept = worktrees.reclaim_quarantined().await;
-    assert_eq!(kept.kept.len(), 1);
-    assert!(kept.reclaimed.is_empty());
-    assert!(first.execution_path.exists());
+    // Q2: a start leaves it alone, whether somebody is in it or not; it goes when the user says so and nobody is.
+    let stays = async || {
+        let listed = after_a_start(&worktrees, &["s1"]).await;
+        assert_eq!(listed.len(), 1, "{listed:?}");
+        assert_eq!((path_key(&listed[0].path), listed[0].state), (path_key(&first.execution_path), list::State::Left));
+        assert!(first.execution_path.join("a.txt").exists() && branch_exists(&ws, "agentoffice/t1").await);
+        assert!(worktrees.is_quarantined(&first.execution_path).await);
+    };
+    stays().await;
+    assert!(give_up(&worktrees, &first.execution_path, &ws).await.is_err());
+    stays().await;
     outsider.stop();
-    let done = worktrees.reclaim_quarantined().await;
-    assert_eq!(done.reclaimed.len(), 1, "{done:?}");
+    stays().await;
+    give_up(&worktrees, &first.execution_path, &ws).await.unwrap();
     assert!(!first.execution_path.exists());
-    assert!(!branch_exists(&ws, "agentoffice/t1").await, "the kernel's branch goes with it");
+    assert!(branch_exists(&ws, "agentoffice/t1").await, "no branch goes with a folder");
     assert!(worktrees.quarantine_list().list().await.is_empty());
     let registered = git(&ws, &["worktree", "list", "--porcelain"]).await.stdout;
     assert!(!registered.contains("t1"), "{registered}");
@@ -402,29 +434,31 @@ async fn deleting_a_session_and_pruning_keep_quarantined_folders() {
     let target = crate::worktree_quarantine::Target { path: listed.clone(), workspace_path: data.to_path_buf(), ..Default::default() };
     assert!(worktrees.quarantine(&target, Kind::Unconfirmed, "退出未确认，工作区已隔离", &[]).await);
 
-    worktrees.cleanup_session("s1").await;
+    worktrees.cleanup_session("s1", &yes()).await;
     assert!(listed.join("f.txt").exists(), "the quarantined folder stays");
     assert!(!other.exists(), "the rest of the session goes");
     assert!(!base.join("s1").join("stray.txt").exists());
     assert!(worktrees.is_quarantined(&listed).await, "and stays listed");
 
-    // A used folder of a session that is gone is kept by the prune and quarantined.
+    // A start keeps the folders of sessions that are gone, used or not, and puts them on the list.
     let used = base.join("s2").join("t1");
     std::fs::create_dir_all(used.join("deep")).unwrap();
     let outsider = Outsider::start(&used.join("deep"));
-    std::fs::create_dir_all(base.join("s3").join("t1")).unwrap();
-    let removed = worktrees.prune_stale(Some(&[])).await;
-    assert_eq!(removed, 1, "only s3 was removed");
-    assert!(listed.join("f.txt").exists());
-    assert!(used.join("deep").exists());
-    assert!(!base.join("s3").exists());
-    assert!(worktrees.is_quarantined(&used).await);
+    let idle = base.join("s3").join("t1");
+    std::fs::create_dir_all(&idle).unwrap();
+    let found = after_a_start(&worktrees, &[]).await;
+    for dir in [&listed, &used, &idle] {
+        assert!(dir.exists());
+        assert!(found.iter().any(|one| path_key(&one.path) == path_key(dir) && one.state == list::State::Left), "{found:?}");
+    }
+    assert!(listed.join("f.txt").exists() && used.join("deep").exists());
+    assert!(!worktrees.is_quarantined(&used).await, "nobody looked whether it is in use");
     assert!(worktrees.is_quarantined(&listed).await);
     drop(outsider);
 }
 
 #[tokio::test]
-async fn reclaiming_never_touches_folders_the_kernel_does_not_make() {
+async fn a_start_passes_over_folders_the_kernel_does_not_make() {
     let ws = repo("wq-safe").await;
     let data = test_dir("wq-safe-data");
     let base = data.join("worktrees");
@@ -455,19 +489,34 @@ async fn reclaiming_never_touches_folders_the_kernel_does_not_make() {
     ])
     .to_string();
     let worktrees = Worktrees::with_quarantine(&data, Quarantine::memory_with(Some(&text)));
-    let done = worktrees.reclaim_quarantined().await;
-    assert_eq!(done.dropped.len(), 3, "{done:?}");
-    assert_eq!(done.reclaimed.len(), 3, "{done:?}");
-    assert!(done.kept.is_empty());
+    let found = after_a_start(&worktrees, &["s1"]).await;
+    let of = |dir: &Path| found.iter().find(|one| path_key(&one.path) == path_key(dir)).map(|one| one.state);
+    for (dir, state) in [
+        (ws.as_path(), None),
+        (&deeper, None),
+        (&data, None),
+        (&missing, Some(list::State::Gone)),
+        (&foreign_branch, Some(list::State::Left)),
+        (&own_branch, Some(list::State::Left)),
+    ] {
+        assert_eq!(of(dir), state, "{}: {found:?}", dir.display());
+    }
     assert!(ws.join("a.txt").exists() && deeper.exists() && data.exists(), "untouched");
-    assert!(!foreign_branch.exists() && !own_branch.exists());
-    assert!(branch_exists(&ws, "main").await, "a branch the kernel does not name after the folder is kept");
-    assert!(!branch_exists(&ws, "agentoffice/t9").await);
-    assert!(worktrees.quarantine_list().list().await.is_empty());
+    assert!(foreign_branch.exists() && own_branch.exists());
+    assert_eq!(worktrees.quarantine_list().list().await.len(), 6, "nothing leaves the quarantine list by itself");
+    // Nor can the user delete those from here.
+    for dir in [ws.as_path(), &deeper, &data] {
+        assert!(give_up(&worktrees, dir, &ws).await.is_err() && dir.exists());
+    }
+    for dir in [&foreign_branch, &own_branch] {
+        give_up(&worktrees, dir, &ws).await.unwrap();
+        assert!(!dir.exists());
+    }
+    assert!(branch_exists(&ws, "main").await && branch_exists(&ws, "agentoffice/t9").await);
 }
 
 #[tokio::test]
-async fn reclaiming_a_missing_quarantined_worktree_removes_entry_and_own_branch() {
+async fn a_missing_quarantined_worktree_is_told_as_gone_and_keeps_its_registration() {
     let ws = repo("wq-missing-branch").await;
     let data = test_dir("wq-missing-branch-data");
     let worktrees = private(&data);
@@ -502,8 +551,7 @@ async fn reclaiming_a_missing_quarantined_worktree_removes_entry_and_own_branch(
     assert!(!gone_fs.execution_path.exists());
     assert!(branch_exists(&ws, "agentoffice/t_gone_fs").await);
 
-    // Case 3: missing folder entry carrying a non-own branch (`main`) must remove the entry
-    // without touching `main`.
+    // Case 3: missing folder entry carrying a non-own branch (`main`).
     let foreign_missing = worktrees.base().join("s1").join("t_foreign_missing");
     let target_foreign = crate::worktree_quarantine::Target {
         path: foreign_missing.clone(),
@@ -524,34 +572,31 @@ async fn reclaiming_a_missing_quarantined_worktree_removes_entry_and_own_branch(
     };
     assert!(worktrees.quarantine(&target_occupied, Kind::Outsider, "r", &[4]).await);
 
-    let done = worktrees.reclaim_quarantined().await;
-    assert_eq!(done.reclaimed.len(), 3, "{done:?}");
-    assert_eq!(done.kept.len(), 1, "{done:?}");
-    assert!(done.dropped.is_empty(), "{done:?}");
-    assert!(!worktrees.is_quarantined(&gone_git.execution_path).await);
-    assert!(!worktrees.is_quarantined(&gone_fs.execution_path).await);
-    assert!(!worktrees.is_quarantined(&foreign_missing).await);
-    assert!(worktrees.is_quarantined(&occupied.execution_path).await);
-    assert!(!branch_exists(&ws, "agentoffice/t_gone_git").await, "own branch of git-removed missing worktree must be deleted");
-    assert!(!branch_exists(&ws, "agentoffice/t_gone_fs").await, "own branch of fs-removed missing worktree must be deleted");
-    assert!(branch_exists(&ws, "main").await, "non-own branch must be kept");
+    let found = after_a_start(&worktrees, &["s1"]).await;
+    let of = |dir: &Path| found.iter().find(|one| path_key(&one.path) == path_key(dir)).map(|one| one.state);
+    for dir in [&gone_git.execution_path, &gone_fs.execution_path, &foreign_missing] {
+        assert_eq!(of(dir), Some(list::State::Gone), "{found:?}");
+        assert!(worktrees.is_quarantined(dir).await);
+    }
+    assert_eq!(of(&occupied.execution_path), Some(list::State::Left));
+    for branch in ["agentoffice/t_gone_git", "agentoffice/t_gone_fs", "main", "agentoffice/t_occupied"] {
+        assert!(branch_exists(&ws, branch).await, "{branch}");
+    }
     assert!(occupied.execution_path.exists());
-    assert!(branch_exists(&ws, "agentoffice/t_occupied").await);
     let registered = git(&ws, &["worktree", "list", "--porcelain"]).await.stdout;
     assert!(!registered.contains("t_gone_git"), "{registered}");
-    assert!(!registered.contains("t_gone_fs"), "{registered}");
-    assert!(registered.contains("t_occupied"), "{registered}");
+    assert!(registered.contains("t_gone_fs") && registered.contains("t_occupied"), "{registered}");
 
+    // The user may have what is left of it forgotten.
+    give_up(&worktrees, &gone_fs.execution_path, &ws).await.unwrap();
+    let registered = git(&ws, &["worktree", "list", "--porcelain"]).await.stdout;
+    assert!(!registered.contains("t_gone_fs") && registered.contains("t_occupied"), "{registered}");
     outsider.stop();
-    let final_done = worktrees.reclaim_quarantined().await;
-    assert_eq!(final_done.reclaimed.len(), 1, "{final_done:?}");
-    assert!(!branch_exists(&ws, "agentoffice/t_occupied").await);
-    assert!(worktrees.quarantine_list().list().await.is_empty());
     db.close();
 }
 
 #[tokio::test]
-async fn reclaiming_a_missing_quarantined_worktree_preserves_user_prunable_worktree() {
+async fn forgetting_a_missing_worktree_preserves_user_prunable_worktree() {
     let ws = repo("wq-keep-user-wt").await;
     let data = test_dir("wq-keep-user-wt-data");
     let user_parent = test_dir("wq-keep-user-wt-outside");
@@ -566,7 +611,7 @@ async fn reclaiming_a_missing_quarantined_worktree_preserves_user_prunable_workt
     std::fs::remove_dir_all(&user_wt).unwrap();
     assert!(!user_wt.exists());
     let before = git(&ws, &["worktree", "list", "--porcelain"]).await.stdout;
-    assert!(before.contains("user-feature-wt"), "user prunable worktree must be registered before reclaim: {before}");
+    assert!(before.contains("user-feature-wt"), "user prunable worktree must be registered before: {before}");
 
     // Kernel has its own quarantined worktree whose folder was removed directly on disk.
     let gone_kernel = worktrees.prepare(&db, &ws, "s1", "t_kernel_gone", Some("HEAD")).await.unwrap();
@@ -580,12 +625,9 @@ async fn reclaiming_a_missing_quarantined_worktree_preserves_user_prunable_workt
     std::fs::remove_dir_all(&gone_kernel.execution_path).unwrap();
     assert!(!gone_kernel.execution_path.exists());
 
-    let done = worktrees.reclaim_quarantined().await;
-    assert_eq!(done.reclaimed.len(), 1, "{done:?}");
-    assert!(done.kept.is_empty(), "{done:?}");
-    assert!(done.dropped.is_empty(), "{done:?}");
+    give_up(&worktrees, &gone_kernel.execution_path, &ws).await.unwrap();
     assert!(!worktrees.is_quarantined(&gone_kernel.execution_path).await);
-    assert!(!branch_exists(&ws, "agentoffice/t_kernel_gone").await, "kernel own branch must be deleted");
+    assert!(branch_exists(&ws, "agentoffice/t_kernel_gone").await, "no branch goes with a folder");
 
     let after = git(&ws, &["worktree", "list", "--porcelain"]).await.stdout;
     assert!(!after.contains("t_kernel_gone"), "kernel worktree registration must be removed: {after}");
@@ -608,16 +650,19 @@ async fn a_candidate_in_use_is_quarantined_and_kept_on_close() {
     let global = Quarantine::global();
     assert!(global.contains(&path).await);
     let entry = global.list().await.into_iter().find(|e| path_key(Path::new(e.path())) == path_key(&path)).unwrap();
-    assert_eq!(entry.branch_name(), None, "a candidate's branch is never deleted on reclaim");
+    assert_eq!(entry.branch_name(), None, "a candidate's branch is none of its own");
     assert!(run.close(false).await.is_ok(), "closed: nothing more happens");
-    // Reclaimed once the outsider is gone, with its temp folder; the branch stays.
+    // On the list after a start, and deleted when the user says so, with its temp folder; the branch stays.
     outsider.stop();
     global.remove(&path).await.unwrap();
     let text = Value::Array(vec![Value::Object(entry.fields_for_test())]).to_string();
     let data = test_dir("wq-cand-data");
     let worktrees = Worktrees::with_quarantine(&data, Quarantine::memory_with(Some(&text)));
-    let done = worktrees.reclaim_quarantined().await;
-    assert_eq!(done.reclaimed.len(), 1, "{done:?}");
+    let found = after_a_start(&worktrees, &[]).await;
+    assert_eq!(found.iter().map(|one| one.state).collect::<Vec<_>>(), [list::State::Left], "{found:?}");
+    assert!(path.exists() && branch_exists(&ws, &run.candidate_branch).await);
+    assert!(leftovers::look(&found[0].item()).await.nothing());
+    worktrees.remove(&found[0].item(), &yes()).await.unwrap();
     assert!(!path.exists());
     assert!(!path.parent().unwrap().exists(), "the empty temp folder goes too");
     assert!(branch_exists(&ws, &run.candidate_branch).await);
@@ -811,22 +856,22 @@ async fn setup_commands_refusal_and_failure_notes() {
 }
 
 #[tokio::test]
-async fn prune_stale_without_active_list_keeps_fresh_sessions() {
+async fn without_a_list_of_sessions_no_folder_is_a_leftover() {
     let data = test_dir("wt-prune-age");
     let worktrees = private(&data);
     std::fs::create_dir_all(worktrees.base().join("fresh").join("t1")).unwrap();
     std::fs::create_dir_all(worktrees.base().join("empty")).unwrap();
     std::fs::write(worktrees.base().join("stray.txt"), "x").unwrap();
 
-    let removed = worktrees.prune_stale(None).await;
-    assert_eq!(removed, 1, "empty folder removed; stray file and fresh non-empty session kept");
+    let scan = worktrees.unused(None, vec![]);
+    assert_eq!(scan.found.iter().map(|one| &one.path).collect::<Vec<_>>(), [&worktrees.base().join("stray.txt")], "{scan:?}");
     assert!(worktrees.base().join("fresh").join("t1").exists());
-    assert!(!worktrees.base().join("empty").exists());
+    assert!(worktrees.base().join("empty").exists());
     assert!(worktrees.base().join("stray.txt").exists());
 }
 
 #[tokio::test]
-async fn quarantine_covers_explicit_base_slot_non_git_cleanup_session_outsider_and_missing_reclaim() {
+async fn quarantine_covers_explicit_base_slot_non_git_cleanup_session_and_outsider() {
     let ws = repo("wq-extra").await;
     let data = test_dir("wq-extra-data");
     let worktrees = private(&data);
@@ -847,10 +892,10 @@ async fn quarantine_covers_explicit_base_slot_non_git_cleanup_session_outsider_a
     assert_eq!(moved.base_commit.as_deref().map(str::len), Some(40));
     worktrees.cleanup(&moved).await;
 
-    // Reclaiming a quarantined folder that does not exist on disk drops it into `reclaimed`.
-    let reclaimed = worktrees.reclaim_quarantined().await;
-    assert_eq!(reclaimed.reclaimed.len(), 1, "{reclaimed:?}");
-    assert!(worktrees.quarantine_list().list().await.is_empty());
+    // A quarantined folder that does not exist on disk is told as gone.
+    let found = after_a_start(&worktrees, &["s1"]).await;
+    assert_eq!(found.iter().map(|one| one.state).collect::<Vec<_>>(), [list::State::Gone], "{found:?}");
+    assert_eq!(worktrees.quarantine_list().list().await.len(), 1);
 
     // cleanup on a non-git Context leaves the folder alone and does not quarantine it.
     let plain_dir = worktrees.base().join("s_plain").join("t_plain");
@@ -867,14 +912,15 @@ async fn quarantine_covers_explicit_base_slot_non_git_cleanup_session_outsider_a
     std::fs::create_dir_all(&busy_dir).unwrap();
     std::fs::create_dir_all(&idle_dir).unwrap();
     let outsider = Outsider::start(&busy_dir);
-    worktrees.cleanup_session("s_mix").await;
+    worktrees.cleanup_session("s_mix", &yes()).await;
     assert!(busy_dir.exists(), "in-use folder stays");
     assert!(!idle_dir.exists(), "idle sibling is removed");
     assert!(worktrees.is_quarantined(&busy_dir).await);
     drop(outsider);
 
-    let done = worktrees.reclaim_quarantined().await;
-    assert_eq!(done.reclaimed.len(), 1, "{done:?}");
+    after_a_start(&worktrees, &["s_mix", "s_plain"]).await;
+    assert!(busy_dir.exists());
+    give_up(&worktrees, &busy_dir, &ws).await.unwrap();
     assert!(!busy_dir.exists());
     db.close();
 }
@@ -917,7 +963,7 @@ async fn approved_setup_command_preserves_quoted_argument_with_spaces() {
 // TS: exit-confirm.test.ts — 运行集成移除候选工作树前发现进程停留：只报告不结束，隔离而不移除；无进程后可回收
 #[cfg(unix)]
 #[tokio::test]
-async fn outsider_process_stays_alive_across_cleanup_reclaim_and_candidate_close() {
+async fn outsider_process_stays_alive_across_cleanup_deletion_and_candidate_close() {
     let ws = repo("wq-outsider-alive").await;
     let data = test_dir("wq-outsider-alive-data");
     let worktrees = private(&data);
@@ -928,9 +974,10 @@ async fn outsider_process_stays_alive_across_cleanup_reclaim_and_candidate_close
     let mut outsider_wt = Outsider::start(&first.execution_path);
     worktrees.cleanup(&first).await;
     assert!(outsider_wt.is_alive(), "outsider in worktree must not be killed by cleanup");
-    let kept = worktrees.reclaim_quarantined().await;
-    assert_eq!(kept.kept.len(), 1);
-    assert!(outsider_wt.is_alive(), "outsider in worktree must not be killed by reclaim");
+    after_a_start(&worktrees, &["s1"]).await;
+    assert!(outsider_wt.is_alive() && first.execution_path.exists(), "outsider in worktree must not be killed by a start");
+    assert!(give_up(&worktrees, &first.execution_path, &ws).await.is_err());
+    assert!(outsider_wt.is_alive(), "nor by the user deleting the folder");
 
     // 2. Preparing again skips the occupied folder without killing the outsider.
     let second = worktrees.prepare(&db, &ws, "s1", "t1", Some("HEAD")).await.unwrap();
@@ -969,8 +1016,9 @@ async fn candidate_quarantine_entry_records_workspace_path() {
     let text = Value::Array(vec![Value::Object(entry.fields_for_test())]).to_string();
     let data = test_dir("wq-cand-ws-data");
     let worktrees = Worktrees::with_quarantine(&data, Quarantine::memory_with(Some(&text)));
-    let done = worktrees.reclaim_quarantined().await;
-    assert_eq!(done.reclaimed.len(), 1, "{done:?}");
+    let found = after_a_start(&worktrees, &[]).await;
+    assert_eq!(found[0].repository.as_deref().map(path_key), Some(path_key(&ws)));
+    worktrees.remove(&found[0].item(), &yes()).await.unwrap();
 }
 
 // TS: workspace-command-consent.test.ts — setup commands from .agentoffice.json never run unapproved, and a change asks again
