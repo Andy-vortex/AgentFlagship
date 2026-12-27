@@ -3,16 +3,15 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
-import { AWAKE_FPS, AWAKE_MS, FramePace, GENTLE_FPS, QUIET_FPS, type PaceState, type PaceStep } from '../../src/office3d/logic/framePace.ts';
+import { AWAKE_FPS, AWAKE_MS, FramePace, GENTLE_FPS, LEAST_FPS, MAX_CALLS_PER_SECOND, QUIET_FPS, QUIET_SHARE, type PaceState, type PaceStep } from '../../src/office3d/logic/framePace.ts';
 import { SLOW_FRAME_MS } from '../../src/office3d/logic/quality.ts';
 import { TYPING_RATE } from '../../src/office3d/scene/personMotion.ts';
 
-const LIVELY: PaceState = { busy: false, gentle: false, alive: true, simplest: false, reducedMotion: false };
-const idle = JSON.parse(readFileSync(new URL('../../../../scripts/office3d-budget.json', import.meta.url), 'utf8')).idle as { picturesPerSecond: number };
+const LIVELY: PaceState = { busy: false, gentle: false, alive: true, simplest: false, canLower: true, reducedMotion: false };
+const idle = JSON.parse(readFileSync(new URL('../../../../scripts/office3d-budget.json', import.meta.url), 'utf8')).idle as { picturesPerSecond: number; drawCallsPerSecond: number };
 
 /** A screen with `hz` frames a second. */
-function screen(hz = 60) {
-  const pace = new FramePace();
+function screen(hz = 60, pace = new FramePace()) {
   let frame = 0;
   pace.wake(0);
   const run = (seconds: number, more: Partial<PaceState> = {}): PaceStep[] => Array.from({ length: Math.round(seconds * hz) }, () => pace.next((++frame * 1000) / hz, { ...LIVELY, ...more }));
@@ -116,4 +115,88 @@ test('only the full rate says how fast the machine is: a low rate, a gentle one 
   // And a machine that is slow is still found out.
   const slow = screen(20);
   assert.ok(slow.run(5, { busy: true }).some(step => step.averageMs !== null && step.averageMs > SLOW_FRAME_MS));
+});
+
+/** An office left alone on a machine that takes `ms` for a picture of `calls` draw calls; what it settles at, second by second. */
+function machine(ms: () => number, { software = false, calls = 75, lowered = () => {} } = {}) {
+  const s = screen(60, new FramePace(software));
+  let left = 2;
+  const second = (more: Partial<PaceState> = {}) => {
+    let pictures = 0;
+    for (let i = 0; i < 60; i++) {
+      const [step] = s.run(1 / 60, { canLower: left > 0, ...more });
+      if (step.tooDear) { left--; lowered(); }
+      if (!step.draw) continue;
+      pictures++;
+      s.pace.drew(calls);
+      if (step.mode !== 'full') s.pace.took(ms());
+    }
+    return pictures;
+  };
+  return { ...s, second, seconds: (n: number, more?: Partial<PaceState>) => Array.from({ length: n }, () => second(more)), left: () => left };
+}
+
+test('being alive costs so much and no more: a dearer picture comes less often, then in a lower quality, then not at all', () => {
+  for (const [ms, fps, steps] of [[1, 15, 0], [9.9, 15, 0], [12, 10, 0], [18, 7.5, 0], [21, 0, 2], [350, 0, 2]] as const) {
+    let lowered = 0;
+    const m = machine(() => ms, { lowered: () => { lowered++; } });
+    m.seconds(60);
+    const n = m.seconds(60).reduce((a, b) => a + b, 0) / 60;
+    assert.ok(Math.abs(n - fps) < 0.2, `${ms} ms: ${n} pictures a second, not ${fps}`);
+    assert.ok((n * ms) / 1000 <= QUIET_SHARE + 0.003, `${ms} ms: ${n * ms} ms of a second`);
+    assert.equal(lowered, steps, `${ms} ms: quality lowered`);
+  }
+  // A lower quality that helps: it goes on.
+  let ms = 40;
+  const m = machine(() => ms, { lowered: () => { ms = 15; } });
+  m.seconds(60);
+  assert.deepEqual([m.left(), m.seconds(4).every(n => n === 7 || n === 8 || n === 10)], [1, true]);
+});
+
+test('a machine at the edge does not go to and fro, one that was only busy for a while comes back', () => {
+  const near = [9, 11, 9, 11, 11, 9];
+  let i = 0;
+  const m = machine(() => near[Math.floor(i++ / 45) % near.length]);
+  m.seconds(AWAKE_MS / 1000 + 10);
+  assert.deepEqual([...new Set(m.seconds(300))], [10], 'once slower it stays there');
+  let ms = 400;
+  const busy = machine(() => ms);
+  busy.seconds(60);
+  assert.equal(busy.second(), 0);
+  ms = 2;
+  assert.equal(busy.seconds(60).reduce((a, b) => a + b), 0, 'nothing is drawn, so nothing is known');
+  busy.pace.wake(busy.now());
+  busy.seconds(20);
+  assert.deepEqual([...new Set(busy.seconds(30))], [QUIET_FPS], 'after the next change it is cheap again');
+});
+
+test('a renderer in software rests after the last change as it did, and only its own pictures show that it need not', () => {
+  const m = machine(() => 14, { software: true });
+  assert.deepEqual([...new Set(m.seconds(14))], [AWAKE_FPS]);
+  m.seconds(2);
+  for (let again = 0; again < 3; again++) {
+    assert.equal(m.seconds(60).reduce((a, b) => a + b), 0);
+    m.pace.wake(m.now());
+    m.seconds(17);
+  }
+  assert.equal(m.left(), 2, 'no lower picture either');
+  const quick = machine(() => 1, { software: true });
+  quick.seconds(20);
+  assert.equal(quick.second(), QUIET_FPS);
+});
+
+test('a heavy office is drawn less often: its draw calls never pass the most a second, and it rests rather than stutter', () => {
+  assert.equal(MAX_CALLS_PER_SECOND, idle.drawCallsPerSecond);
+  assert.ok(LEAST_FPS >= 2 * TYPING_RATE * 1.15, 'two pictures of the quickest typing at least');
+  for (const hz of [60, 144, 165]) {
+    for (let calls = 20; calls <= 260; calls += 8) {
+      const s = screen(hz);
+      s.pace.drew(calls);
+      s.run(AWAKE_MS / 1000 + 1);
+      const n = drawn(s.run(60)) / 60;
+      assert.ok(n * calls <= MAX_CALLS_PER_SECOND * 1.001 + calls / 60, `${hz} Hz, ${calls} calls: ${n * calls} a second`);
+      if (calls > MAX_CALLS_PER_SECOND / LEAST_FPS) assert.equal(n, 0, `${calls} calls`);
+      else assert.ok(n >= LEAST_FPS * 0.88, `${hz} Hz, ${calls} calls: ${n} pictures a second`);
+    }
+  }
 });

@@ -9,12 +9,13 @@ import * as THREE from 'three';
 import { officeProps } from '../fixtures/wholeOffice.ts';
 import { mountScene, type MountedScene } from '../fixtures/mountScene.ts';
 import { AWAKE_MS, QUIET_FPS } from '../../src/office3d/logic/framePace.ts';
-import { SLOW_FRAME_MS } from '../../src/office3d/logic/quality.ts';
+import { cheaperQuality, initialQuality, SLOW_FRAME_MS } from '../../src/office3d/logic/quality.ts';
+import { LOOK_MS } from '../../src/office3d/scene/pictureCost.ts';
 import type { OfficeCanvasProps } from '../../src/office3d/scene/OfficeCanvas.tsx';
 
 const { SceneRoot } = await import('../../src/office3d/scene/OfficeCanvas.tsx');
 const { act } = await import('@react-three/fiber');
-const idle = JSON.parse(readFileSync(new URL('../../../../scripts/office3d-budget.json', import.meta.url), 'utf8')).idle as { picturesPerSecond: number };
+const idle = JSON.parse(readFileSync(new URL('../../../../scripts/office3d-budget.json', import.meta.url), 'utf8')).idle as { picturesPerSecond: number; drawCallsPerSecond: number };
 const HZ = 60;
 
 // ---- The screen and its clock ---------------------------------------------------------------------
@@ -27,9 +28,21 @@ Object.assign(globalThis, {
   cancelAnimationFrame: (id: number) => { waiting.delete(id); },
 });
 performance.now = () => now;
+/** The looks at whether a picture is done (scene/pictureCost.ts); every other timer is the real one. */
+const looks: Array<{ at: number; f: () => void }> = [];
+const later = globalThis.setTimeout;
+globalThis.setTimeout = ((f: () => void, ms?: number, ...rest: unknown[]) => (ms === LOOK_MS ? looks.push({ at: now + ms, f }) : later(f, ms, ...rest))) as typeof setTimeout;
+/** The graphics card: what it is called, how long it takes for a picture, how many draw calls one has, and until when it is at work. */
+const card = { name: 'a card', ms: 1, calls: 75, until: 0 };
 /** One frame of the screen: whoever asked for it gets it. */
 function tick(): void {
-  now += 1000 / HZ;
+  const next = now + 1000 / HZ;
+  for (let look = looks.shift(); look; look = looks.shift()) {
+    if (look.at > next) { looks.unshift(look); break; }
+    now = look.at;
+    look.f();
+  }
+  now = next;
   const due = [...waiting.values()];
   waiting.clear();
   for (const f of due) f(now);
@@ -40,8 +53,10 @@ async function close(): Promise<void> {
   await mounted?.unmount();
   mounted = null;
   // React Three Fiber stops asking for frames by itself once nobody wants a picture.
-  for (let i = 0; i < 10; i++) tick();
+  for (let i = 0; i < 100; i++) tick();
   assert.equal(waiting.size, 0, 'somebody still asks for frames after the view is closed');
+  assert.equal(looks.length, 0, 'somebody still waits for a picture');
+  Object.assign(card, { name: 'a card', ms: 1, calls: 75 });
 }
 afterEach(close);
 
@@ -52,15 +67,28 @@ interface Office {
   run: (seconds: number, look?: (dt: number) => void) => Promise<number[]>;
   /** Averages the picture quality is lowered by. */
   times: number[];
+  /** The quality the office is drawn in: it goes down when the scene asks for that, as in Office3DView. */
+  level: () => number;
   pace: () => unknown;
 }
 
 /** A renderer that draws nothing and says when it was asked to. */
 const counting = (drawn: () => void) => (canvas: HTMLCanvasElement) => {
   const nothing = () => {};
+  const info = { memory: {}, render: { calls: 0, triangles: 0 } };
+  const context = {
+    SYNC_GPU_COMMANDS_COMPLETE: 1, SYNC_STATUS: 2, SIGNALED: 3, NAME: 4,
+    fenceSync: () => { card.until = Math.max(card.until, now) + card.ms; return { at: card.until }; },
+    getSyncParameter: (fence: { at: number }) => (now >= fence.at ? 3 : 0),
+    getExtension: () => ({ UNMASKED_RENDERER_WEBGL: 4 }), getParameter: () => card.name,
+    flush: nothing, deleteSync: nothing, isContextLost: () => false,
+  };
+  const shadowMap = { render: () => { info.render.calls += 25; } };
+  // As three does it: the shadow pass is counted, then the counts begin again.
+  const render = () => { shadowMap.render(); info.render.calls = card.calls - 25; drawn(); };
   return {
-    domElement: canvas, render: drawn, compile: nothing, setSize: nothing, setPixelRatio: nothing, dispose: nothing, forceContextLoss: nothing,
-    renderLists: { dispose: nothing }, shadowMap: {}, xr: { addEventListener: nothing, removeEventListener: nothing }, info: { memory: {}, render: {} },
+    domElement: canvas, render, getContext: () => context, compile: nothing, setSize: nothing, setPixelRatio: nothing, dispose: nothing, forceContextLoss: nothing,
+    renderLists: { dispose: nothing }, shadowMap, xr: { addEventListener: nothing, removeEventListener: nothing }, info,
   } as unknown as THREE.WebGLRenderer;
 };
 const RAIN = { window: 'decor.window-view.rain' };
@@ -74,7 +102,8 @@ async function open(more: Partial<OfficeCanvasProps> = {}): Promise<Office> {
   mounted = await mountScene(null, { width: 1440, height: 900, onDemand: true, gl: counting(() => { pictures++; }) });
   const { scene, render } = mounted;
   const times: number[] = [];
-  let props: OfficeCanvasProps = { ...team(), onFrameTiming: ms => { times.push(ms); }, ...more };
+  let lower = 0;
+  let props: OfficeCanvasProps = { ...team(), onFrameTiming: ms => { times.push(ms); }, onTooDear: () => { lower++; }, ...more };
   const show = async (next: Partial<OfficeCanvasProps>) => {
     props = { ...props, ...next };
     await render(createElement(SceneRoot, props));
@@ -93,6 +122,7 @@ async function open(more: Partial<OfficeCanvasProps> = {}): Promise<Office> {
       const before = pictures;
       await act(async () => { for (let i = 0; i < HZ; i++) frame(look); });
       each.push(pictures - before);
+      for (; lower > 0; lower--) await show({ quality: cheaperQuality(props.quality, 1) });
     }
     return each;
   };
@@ -104,7 +134,7 @@ async function open(more: Partial<OfficeCanvasProps> = {}): Promise<Office> {
     await new Promise(done => setImmediate(done));
     ready = scene.getObjectsByProperty('name', 'person-body').length === props.people.length ? ready + 1 : 0;
   }
-  return { scene, show, run, times, pace: () => (globalThis.window as unknown as { __AO_OFFICE3D_STATS__: { pace: unknown } }).__AO_OFFICE3D_STATS__.pace };
+  return { scene, show, run, times, level: () => props.quality.level, pace: () => (globalThis.window as unknown as { __AO_OFFICE3D_STATS__: { pace: unknown } }).__AO_OFFICE3D_STATS__.pace };
 }
 
 const bodyOf = (o: Office, id: string) => o.scene.getObjectByName('person:' + id)!;
@@ -160,6 +190,39 @@ test('hidden: not one picture; shown again: it goes on, and nobody has jumped', 
   const each = await o.run(3, () => { steps.push(rainOf(o).value - was); was = rainOf(o).value; });
   for (const n of each) assert.ok(n >= QUIET_FPS - 1 && n <= idle.picturesPerSecond + 1, `${n}`);
   assert.ok(Math.max(...steps) <= 0.1 + 1e-9, `half a minute of rain at once: ${Math.max(...steps)}`);
+});
+
+test('a slow graphics card: fewer pictures, then a lower quality, then rest; a renderer in software rests at once', async () => {
+  for (const [name, ms, pictures, level] of [['a card', 12, 10, 0], ['a card', 30, 0, 2], ['ANGLE (Google, Vulkan 1.3.0 (SwiftShader Device), SwiftShader driver)', 30, 0, 0]] as const) {
+    Object.assign(card, { name, ms });
+    const o = await open({ quality: initialQuality({ devicePixelRatio: 1 }) });
+    assert.ok((await o.run(5)).at(-1)! >= 15, 'as lively as ever at first');
+    await o.run(40);
+    assert.deepEqual([await o.run(10), o.level()], [new Array(10).fill(pictures), level], `${name}, ${ms} ms`);
+    assert.deepEqual([o.pace(), looks.length], [pictures ? 'quiet' : 'rest', 0]);
+    await close();
+  }
+});
+
+test('the performance script may see the low rate on every machine', async () => {
+  Object.assign(card, { name: 'llvmpipe', ms: 60 });
+  Object.assign(globalThis.window, { __AO_OFFICE3D_QUIET__: true });
+  try {
+    const o = await open();
+    await o.run(30);
+    assert.deepEqual([rates(await o.run(5)), o.pace(), o.level()], [true, 'quiet', team().quality.level]);
+  } finally {
+    Object.assign(globalThis.window, { __AO_OFFICE3D_QUIET__: undefined });
+  }
+});
+
+test('a heavy office keeps under the draw calls a second of the budget, shadow pass included', async () => {
+  card.calls = 110;
+  const o = await open();
+  await o.run(20);
+  const each = await o.run(20);
+  const calls = each.reduce((a, b) => a + b, 0) * 110 / 20;
+  assert.ok(calls <= idle.drawCallsPerSecond && calls > idle.drawCallsPerSecond * 0.7, `${calls} draw calls a second: ${each}`);
 });
 
 test('reduced motion and the simplest picture come to rest', async () => {

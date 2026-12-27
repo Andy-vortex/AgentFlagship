@@ -1,9 +1,9 @@
 // The WebGL part of the office: a transparent canvas, rendered on demand, only while the view is visible.
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { Canvas, useFrame, useThree } from '@react-three/fiber';
+import { addAfterEffect, addEffect, Canvas, useFrame, useThree } from '@react-three/fiber';
 import * as THREE from 'three';
 import { whatLives } from '../logic/alive.ts';
-import { benchOverride } from '../logic/demoTeam.ts';
+import { benchOverride, quietOverride } from '../logic/demoTeam.ts';
 import { FramePace, type PaceMode } from '../logic/framePace.ts';
 import { combinePasses, renderTargetBytes, textureBytes, type GpuBytesEstimate } from '../logic/frameStats.ts';
 import type { RoomPlan, Spot, Vec2 } from '../logic/layout.ts';
@@ -14,7 +14,7 @@ import type { OfficeDecor } from '../logic/decor.ts';
 import type { Placement } from '../logic/furniture.ts';
 import type { DeskGear } from '../logic/gear.ts';
 import type { MemberPosition } from '../logic/positions.ts';
-import type { Quality } from '../logic/quality.ts';
+import { canBeCheaper, type Quality } from '../logic/quality.ts';
 import type { Rect, TagInput } from '../logic/tags.ts';
 import type { CameraCommand } from '../logic/cameraControl.ts';
 import type { HabitId } from '../logic/habits.ts';
@@ -35,6 +35,7 @@ import { SwingRide } from './SwingRide';
 import { WALL_H } from './instancing.ts';
 import { roomPalette, type RoomTheme } from './palette.ts';
 import { setRimLight } from './rimLight.ts';
+import { PictureClock, shadowPassOf } from './pictureCost.ts';
 import { SceneContext, SceneRuntime, useSceneRuntime } from './sceneContext';
 
 export interface ScenePerson {
@@ -110,6 +111,8 @@ export interface OfficeCanvasProps {
   onContextLost: () => void;
   onRenderer: (info: { software: boolean }) => void;
   onFrameTiming: (averageMs: number) => void;
+  /** An office left alone costs too much even at the lowest rate: a lower quality, please (logic/framePace.ts). */
+  onTooDear: () => void;
   /** The door leaf stands open (hooks/useIdleMotion: somebody comes in or goes out; block WU6b). */
   doorOpen?: boolean;
   /** The members' own desk equipment (block U12c). */
@@ -186,14 +189,13 @@ function estimateGpuBytes(scene: THREE.Scene): GpuBytesEstimate {
  * Benchmark mode only (test only; mounted when `window.__AO_OFFICE3D_BENCH__ === true`): publishes the
  * numbers of the last rendered frame as `__AO_OFFICE3D_STATS__.frame` and a memory estimate as
  * `__AO_OFFICE3D_STATS__.gpuBytesEstimate`. three resets `renderer.info.render` after the shadow pass, so
- * the shadow pass is counted around `shadowMap.render` and what `info.render` holds afterwards is the main
- * pass. Without the switch this component is not mounted and the renderer is not touched.
+ * the shadow pass is counted by itself (scene/pictureCost.ts) and what `info.render` holds afterwards is the
+ * main pass. Without the switch this component is not mounted.
  */
 function FrameProbe() {
   const gl = useThree(s => s.gl);
   const scene = useThree(s => s.scene);
   const runtime = useSceneRuntime();
-  const shadow = useRef({ calls: 0, triangles: 0 });
   const gpu = useRef<GpuBytesEstimate | null>(null);
   const rendered = useRef(0);
   const estimatedAt = useRef('');
@@ -201,18 +203,7 @@ function FrameProbe() {
 
   useEffect(() => {
     renderer.current = rendererName(gl);
-    const map = gl.shadowMap;
-    const original = map.render;
-    map.render = function (this: THREE.WebGLShadowMap, ...args: Parameters<THREE.WebGLShadowMap['render']>) {
-      const info = gl.info.render;
-      const calls = info.calls;
-      const triangles = info.triangles;
-      original.apply(this, args);
-      shadow.current = { calls: info.calls - calls, triangles: info.triangles - triangles };
-    };
-    return () => {
-      map.render = original;
-    };
+    shadowPassOf(gl);
   }, [gl]);
 
   useFrame(() => {
@@ -229,7 +220,7 @@ function FrameProbe() {
     }
     const frame = combinePasses(
       { calls: info.render.calls, triangles: info.render.triangles, points: info.render.points, lines: info.render.lines },
-      shadow.current,
+      { ...shadowPassOf(gl) },
       { geometries: info.memory.geometries, textures: info.memory.textures, programs: (info.programs ?? []).length },
     );
     const [drops, folders] = [hangingIn(scene, 'ao-sweat'), hangingIn(scene, 'ao-folder')];
@@ -247,16 +238,49 @@ function FrameProbe() {
  * In benchmark mode (test only) it renders every animation frame with animations on and reports no frame
  * timing, so the quality level the view started with stays put while the numbers are read.
  */
-function FrameDriver({ visible, alive, simplest, activityToken, onFrameTiming, bench }: {
-  visible: boolean; alive: boolean; simplest: boolean; activityToken: string; onFrameTiming: (ms: number) => void; bench: boolean;
+function FrameDriver({ visible, alive, quality, activityToken, onFrameTiming, onTooDear, bench }: {
+  visible: boolean; alive: boolean; quality: Quality; activityToken: string; onFrameTiming: (ms: number) => void; onTooDear: () => void; bench: boolean;
 }) {
   const runtime = useSceneRuntime();
   const invalidate = useThree(s => s.invalidate);
-  const [pace] = useState(() => new FramePace());
-  const timing = useRef(onFrameTiming);
+  const gl = useThree(s => s.gl);
+  const [always] = useState(() => quietOverride(window));
+  const [pace] = useState(() => new FramePace(!always && isSoftwareRenderer(gl)));
+  const simplest = quality.shadowMapSize === 0;
+  const canLower = canBeCheaper(quality);
+  const tell = useRef({ onFrameTiming, onTooDear });
   useEffect(() => {
-    timing.current = onFrameTiming;
-  }, [onFrameTiming]);
+    tell.current = { onFrameTiming, onTooDear };
+  }, [onFrameTiming, onTooDear]);
+
+  // What each picture took. React Three Fiber calls the first before anything of a frame is worked out, the last once it is drawn.
+  const drawing = useRef({ start: 0, mine: false, mode: 'rest' as PaceMode });
+  useFrame(() => {
+    drawing.current.mine = true;
+  });
+  useEffect(() => {
+    if (bench) return;
+    const now = drawing.current;
+    const clock = new PictureClock();
+    const shadows = shadowPassOf(gl);
+    const offs = [
+      addEffect(() => {
+        now.start = performance.now();
+        now.mine = false;
+      }),
+      addAfterEffect(() => {
+        if (!now.mine) return;
+        now.mine = false;
+        pace.drew(gl.info.render.calls + shadows.calls);
+        // At the full rate the time between the frames says how fast the machine is.
+        if (!always && now.mode !== 'full') clock.time(gl, now.start, ms => {
+          pace.took(ms);
+          publishStats({ pictureMs: Math.round(ms * 10) / 10 });
+        });
+      }),
+    ];
+    return () => offs.forEach(off => off());
+  }, [gl, pace, bench, always]);
 
   useEffect(() => {
     pace.wake(performance.now());
@@ -275,9 +299,11 @@ function FrameDriver({ visible, alive, simplest, activityToken, onFrameTiming, b
         invalidate();
         return;
       }
-      const step = pace.next(now, { busy: runtime.busy, gentle: runtime.gentle, alive, simplest, reducedMotion: runtime.reducedMotion });
+      const step = pace.next(now, { busy: runtime.busy, gentle: runtime.gentle, alive, simplest, canLower, reducedMotion: runtime.reducedMotion });
+      drawing.current.mode = step.mode;
       if (runtime.setAnimate(step.animate) || step.draw) invalidate();
-      if (step.averageMs !== null) timing.current(step.averageMs);
+      if (step.averageMs !== null && !always) tell.current.onFrameTiming(step.averageMs);
+      if (step.tooDear) tell.current.onTooDear();
       if (step.mode === mode) return;
       mode = step.mode;
       publishStats({ pace: mode });
@@ -288,7 +314,7 @@ function FrameDriver({ visible, alive, simplest, activityToken, onFrameTiming, b
       cancelAnimationFrame(raf);
       publishStats({ pace: 'hidden' });
     };
-  }, [visible, alive, simplest, runtime, pace, invalidate, bench]);
+  }, [visible, alive, simplest, canLower, runtime, pace, invalidate, bench, always]);
   return null;
 }
 
@@ -528,7 +554,7 @@ export function SceneRoot(props: OfficeCanvasProps) {
       <CameraRig focusId={props.selectedId} focusAt={focusSpot ? { x: focusSpot.x, z: focusSpot.z, dressed: shown?.id === props.selectedId } : null} resetToken={props.resetToken} insetRight={props.insetRight} insetTop={props.insetTop ?? 0} room={props.plan}
         command={props.cameraCommand} onReport={props.onCameraReport} />
       <DetailDriver plan={props.plan} insetTop={props.insetTop ?? 0} />
-      <FrameDriver visible={props.visible} alive={whatLives({ people: props.people, pets: props.pets?.pets ?? [], falling: props.decor.window?.falling }).length > 0} simplest={props.quality.shadowMapSize === 0} activityToken={props.activityToken} onFrameTiming={props.onFrameTiming} bench={bench} />
+      <FrameDriver visible={props.visible} alive={whatLives({ people: props.people, pets: props.pets?.pets ?? [], falling: props.decor.window?.falling }).length > 0} quality={props.quality} activityToken={props.activityToken} onFrameTiming={props.onFrameTiming} onTooDear={props.onTooDear} bench={bench} />
       <TagProjector plan={props.plan} onAnchors={props.onAnchors} roomBoundsReaderRef={props.roomBoundsReaderRef} />
       {bench && <FrameProbe />}
     </SceneContext.Provider>

@@ -49,6 +49,14 @@ export function nextQuality(current: Quality, averageFrameMs: number, devicePixe
   return { level, dpr: dprFor(level, devicePixelRatio), ...LADDER[level] };
 }
 
+/** The quality can go down a step for an office left alone (logic/framePace.ts), but not to the last one: that takes the walks, too. */
+export const canBeCheaper = (current: Quality): boolean => current.level < LADDER.length - 2;
+
+/** One step down because the pictures of an office left alone take too long; the last step is only for a slow walk (nextQuality). */
+export function cheaperQuality(current: Quality, devicePixelRatio: number): Quality {
+  return canBeCheaper(current) ? nextQuality(current, Infinity, devicePixelRatio) : current;
+}
+
 /**
  * Benchmark mode only, read again on BENCH_CHANGE_EVENT (logic/demoTeam.ts): a step of the ladder above on
  * `window.__AO_OFFICE3D_QUALITY__`, for scripts/verify-office3d-perf.mjs to go down and up with one view open. null: not set.

@@ -34,7 +34,7 @@ import { activePieces, drawnModel } from './logic/furniture.ts';
 import { roomForWheels } from './logic/wheelRoom.ts';
 import { isHalted, memberZoneOf, screenToneFor, type OfficeMember } from './logic/members.ts';
 import { BENCH_CHANGE_EVENT, benchOverride, demoTeam, teamOverride } from './logic/demoTeam.ts';
-import { initialQuality, nextQuality, qualityOverride, type Quality } from './logic/quality.ts';
+import { cheaperQuality, initialQuality, nextQuality, qualityOverride, type Quality } from './logic/quality.ts';
 import type { Rect, TagInput } from './logic/tags.ts';
 import { useOfficeData } from './hooks/useOfficeData';
 import { useOfficePositions } from './hooks/useOfficePositions';
@@ -403,6 +403,8 @@ export function Office3DView({ onEditProfile }: Office3DViewProps = {}) {
     setQuality(q => nextQuality(q, ms, window.devicePixelRatio || 1));
   }, []);
 
+  const onTooDear = useCallback(() => setQuality(q => cheaperQuality(q, window.devicePixelRatio || 1)), []);
+
   const onContextLost = useCallback(() => setBroken('lost'), []);
   const retry = useCallback(() => {
     setBroken(webglAvailable() ? null : 'unsupported');
@@ -604,6 +606,7 @@ export function Office3DView({ onEditProfile }: Office3DViewProps = {}) {
               onContextLost={onContextLost}
               onRenderer={onRenderer}
               onFrameTiming={onFrameTiming}
+              onTooDear={onTooDear}
             />
           </Suspense>
           <TagLayer
