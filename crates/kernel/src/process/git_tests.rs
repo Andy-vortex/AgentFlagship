@@ -364,6 +364,15 @@ pub(crate) struct Probe {
     root: PathBuf,
 }
 
+/// The least that Git takes for a repository. Made by hand: what is tested is which repository the program under test
+/// is led to, and a Git that only sets the scene can be ended by its time limit on a machine whose disk stands still.
+fn bare_minimum(dir: &Path) {
+    for folder in ["objects", "refs"] {
+        std::fs::create_dir_all(dir.join(".git").join(folder)).unwrap();
+    }
+    std::fs::write(dir.join(".git").join("HEAD"), "ref: refs/heads/main\n").unwrap();
+}
+
 /// Runs the test `name` (as `module_path!()` and the function name spell it) again in a child test
 /// process that has the environment a git hook of another repository gives. In that child it
 /// returns the probe for the test to start; in the first process, once the child has passed, `None`.
@@ -374,8 +383,8 @@ pub(crate) async fn in_git_hook(name: &str) -> Option<Probe> {
     let root = test_dir("git-hook");
     let probe = Probe { root: root.to_path_buf() };
     let outer = root.join("outer");
-    repo(&outer, "outer\n").await;
-    repo(&probe.own(), "own\n").await;
+    bare_minimum(&outer);
+    bare_minimum(&probe.own());
     probe.write();
 
     let inside = outer.join(".git");
