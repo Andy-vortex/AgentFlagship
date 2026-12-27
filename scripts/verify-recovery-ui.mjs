@@ -163,7 +163,7 @@ test('离线建议展示受影响和保留任务、可选成员，合入需另�
   const { RecoveryCard } = await vite.ssrLoadModule('/src/components/RecoveryPanel.tsx');
   const render = item => renderToStaticMarkup(createElement(RecoveryCard, { preview: item }));
   const html = render(proposed);
-  for (const text of ['原成员离线', 'B、C', '保留', '备用成员', '改派', '不采纳']) assert.ok(html.includes(text), text);
+  for (const text of ['原成员离线', '前端、C', '保留', '备用成员', '改派', '不采纳']) assert.ok(html.includes(text), text);
   assert.doesNotMatch(html, /继续剩余任务|确认合入/);
   const publish = render({ ...preview, actions: ['publish'] });
   assert.match(publish, /合入/);
