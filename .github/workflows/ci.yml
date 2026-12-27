@@ -2,7 +2,8 @@ name: CI
 
 on:
   push:
-    # wip/ is for keeping work on GitHub: nothing runs there. The same commit on any other branch gets everything.
+    # wip/ is for keeping work on GitHub: nothing runs there. main, integration/stage1-merged and integration/next get
+    # everything; on any other branch a job checks only what the changes can touch (see above `jobs:`).
     branches: ['**', '!wip/**']
   pull_request:
   workflow_dispatch:

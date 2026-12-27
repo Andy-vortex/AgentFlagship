@@ -5,6 +5,10 @@
 // The groups of paths, and the groups that each job looks at, are in scripts/ci-changes.json. Whatever this script
 // is not sure about means "check": no base, no change, a path that nobody classified, an error.
 //
+// Two ways to skip by mistake would get past the step below, and neither can happen. The file for the answer holds
+// `skip=true` before the script starts: GitHub gives each step a new, empty file. A process left behind writes it after
+// the step has looked: this script starts nothing but git, waits for it, and git does not write to that file.
+//
 //   node scripts/ci-changes.mjs <job>    says skip=true or skip=false, and why on the summary page
 import { spawnSync } from 'node:child_process';
 import { appendFileSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
