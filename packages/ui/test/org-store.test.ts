@@ -39,6 +39,24 @@ test('org: not served means no request, status unavailable, and a save that says
   assert.deepEqual(await store().save(requestOf(createFakeOrg().snapshot())), { ok: false, reason: 'unavailable' });
 });
 
+test('org: a save refused for a multiplier nobody agreed to is sent once and never again with a yes of its own', async () => {
+  const fake = createFakeOrg({ mode: 'demo' });
+  const sent: string[] = [];
+  store().reset();
+  setOrgAdapter(createHttpOrgAdapter((path, init) => {
+    sent.push(`${init?.method ?? 'GET'} ${path}`);
+    return fake.fetch(path, init);
+  }, true));
+  await store().load();
+  const org = store().org!;
+  const [{ id, payMultiplierPct }] = org.positions;
+  sent.length = 0;
+  const outcome = await store().save(requestOf(org, { positions: org.positions.map((p) => (p.id === id ? { ...p, payMultiplierPct: payMultiplierPct + 20 } : p)) }));
+  assert.equal(outcome.ok === false && outcome.reason, 'payNotConfirmed');
+  assert.deepEqual(sent, ['PUT /api/org', 'GET /api/org'], 'one save, and what is stored now read again');
+  assert.equal(store().org!.positions.find((p) => p.id === id)!.payMultiplierPct, payMultiplierPct);
+});
+
 test('org: a kernel without the route is unavailable, any other failure is an error and never "saved"', async () => {
   const answer = (status: number, body: unknown) => () => Promise.resolve(new Response(JSON.stringify(body), { status }));
   for (const [status, body, want] of [
@@ -82,18 +100,22 @@ test('org: a save shows only after the answer, a conflict loads the newest, a fa
 
 test('org: enforcing with an unacknowledged error finding is refused with the findings', async () => {
   await ready();
-  const org = store().org!;
+  let org = store().org!;
   const nobody = { ...org.positions[4] }; // staff: no supervising, no reviewing
   const members = ['claude', 'codex', 'gemini'].map((agentId) => ({
     agentId, positionId: nobody.id, departmentId: null, reportsTo: null, personalDuty: '', limits: {},
   }));
-  const refused = await store().save(requestOf(org, { enforced: true, members }));
+  const both = await store().save(requestOf(org, { enforced: true, members }));
+  assert.equal(!both.ok && both.reason === 'failed' && both.path, 'enforced', 'as in the kernel: never together with another change');
+  assert.equal((await store().save(requestOf(org, { members }))).ok, true);
+  org = store().org!;
+  const refused = await store().save(requestOf(org, { enforced: true }));
   assert.equal(refused.ok, false);
   assert.equal(!refused.ok && refused.reason, 'notReady');
   const codes = !refused.ok && refused.reason === 'notReady' ? refused.diagnostics.filter((d) => d.severity === 'error').map((d) => d.code) : [];
   assert.deepEqual(codes, ['NO_SUPERVISOR_ELIGIBLE', 'NO_REVIEWER_PATH']);
   assert.equal(store().org!.enforced, false);
-  const done = await store().save(requestOf(org, { enforced: true, members, acknowledge: codes }));
+  const done = await store().save(requestOf(org, { enforced: true, acknowledge: codes }));
   assert.equal(done.ok, true);
   assert.equal(store().org!.enforced, true);
 });

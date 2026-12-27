@@ -6,8 +6,8 @@ import type { AgentInfo, LocalFolderInspection, LocalLeftOutList, LocalProject, 
 import { LOCAL_PROJECT_PROBLEM_CODES } from '@agent-office/shared/local-projects';
 import type { LocalFolderApi } from '../src/localFolder/api.ts';
 import {
-  ASK_TITLE, CONSENT_TITLE, MIN_GIT, MOST_BYTES, MOST_FILES, SINGLE_FILE_CEILING, SINGLE_FILE_DEFAULT, askLines, awayLabel, awayState, awayText, canRaiseLimit, consentLines, folderAwayText, folderStep, gitSteps, ignoreRuleFor, leftAfter, leftOutSections, listNote, neededBytes, noteLines, phaseText,
-  problemText, progressShare, progressText, projectAt, projectLabel, remainingText, REMOVE_LINES, reportChange, ruleText, sizeText, skippedNames, summaryText, textHash, tooLargeText, volumeWarnings,
+  ASK_TITLE, CONSENT_TITLE, OLD_CONTENT_HINT, OLD_CONTENT_LINES, OLD_CONTENT_TITLE, MOST_BYTES, MOST_FILES, SINGLE_FILE_CEILING, SINGLE_FILE_DEFAULT, askLines, awayLabel, awayState, awayText, canRaiseLimit, consentLines, folderAwayText, folderStep, ignoreRuleFor, ignoredSection, leftAfter, leftOutSections, listNote, mayHaveOldContent, neededBytes, noteLines, phaseText,
+  problemText, progressShare, progressText, projectAt, projectLabel, remainingText, REMOVE_LINES, reportChange, ruleText, shownPath, sizeText, skippedNames, summaryText, textHash, tooLargeText, volumeWarnings, wholePath,
 } from '../src/localFolder/model.ts';
 import { createPressGate } from '../src/components/world/pressGate.ts';
 import { usePressGate } from '../src/components/world/usePressGate.ts';
@@ -157,8 +157,6 @@ test('every limit the user is told is the one in the source of the kernel, which
   assert.deepEqual([SINGLE_FILE_CEILING], found('local/scan.rs', /SINGLE_FILE_CEILING: u64 = ([^;]+);/));
   const [times, extra] = found('local/volume.rs', /content\.saturating_mul\(([^)]+)\)\.saturating_add\(([^)]+)\)/);
   assert.deepEqual([neededBytes(0), neededBytes(MIB)], [extra, MIB * times + extra]);
-  const [major, minor] = found('local/routes.rs', /MIN_GIT: \(u32, u32\) = \((\d+), (\d+)\);/);
-  assert.equal(MIN_GIT, `${major}.${minor}`);
   // The same numbers in the words of the consent.
   const text = consentLines('D:\\x', 'C:\\data').join('\n');
   assert.ok(text.includes(`文件夹大小 ${times} 倍再加 ${sizeText(extra)}`));
@@ -176,7 +174,69 @@ test('the names skipped by default, folders first; a rule that was switched off 
 
 test('a list that scrolls says how many there are', () => {
   assert.deepEqual([listNote(7, 7), listNote(200, 200), listNote(200, 1340)],
-    ['', '共 200 个，往下滚动查看全部。', '共 1,340 个，这里列出前 200 个，往下滚动查看。']);
+    ['', '共 200 个，往下滚动查看全部。', '共 1,340 个，这里列出前 200 个，还有 1,140 个没有列出。往下滚动查看。']);
+});
+
+test('the folders an ignore rule left out are listed by name; the files and what is past the limit are counted', () => {
+  assert.equal(ignoredSection(report()), null);
+  const folders = (paths: string[], total = paths.length, ignored = total) => ({ ...report(), ignored, ignoredFolders: list(paths.map(path => ({ path })), 'no', total) });
+  const some = ignoredSection(folders(['build/', '网站/node_modules/'], 2, 5))!;
+  assert.equal(some.title, '按忽略规则跳过的文件夹：2 个');
+  assert.match(some.hint, /另外还跳过了 3 个单个的文件/);
+  assert.deepEqual(some.list?.items.map(i => i.path), ['build/', '网站/node_modules/']);
+  assert.doesNotMatch(ignoredSection(folders(['build/']))!.hint, /另外/);
+  assert.deepEqual([ignoredSection(folders([], 0, 4))!.title, ignoredSection(folders([], 0, 4))!.list], ['按忽略规则跳过的：4 个文件', null]);
+  // A report stored before the names were kept: not told as if no folder had been left out.
+  const old = ignoredSection({ ...report(), ignored: 7 })!;
+  assert.deepEqual([old.title, old.list], ['按忽略规则跳过的：7 项', null]);
+  assert.match(old.hint, /只记了个数.*重新读取/);
+});
+
+test('what is left out now may have been imported before: every place that says so says that members can still read the old content', () => {
+  const folders = (paths: string[], ignored: number) => ({ ...report(), ignored, ignoredFolders: list(paths.map(path => ({ path }))) });
+  const sections = leftOutSections(report({ sensitive: list([{ path: '.env' }], 'tick'), tooLarge: list([{ path: 'big' }], 'raiseLimit') }), []);
+  const hints = [ignoredSection(folders(['私人/'], 3))!, ignoredSection(folders([], 4))!, ignoredSection({ ...report(), ignored: 7 })!, ...sections].map(s => s.hint);
+  assert.equal(hints.length, 5);
+  for (const hint of hints) {
+    assert.ok(hint.includes(OLD_CONTENT_HINT), hint);
+    assert.doesNotMatch(hint, /看不到|没有交给/, 'not true of what was imported before');
+  }
+  assert.match(hints[0], /^这次没有导入它们，从现在起不再同步。/);
+  assert.match(OLD_CONTENT_HINT, /旧内容还在项目历史里，成员仍然读得到/);
+  assert.ok(OLD_CONTENT_HINT.includes(OLD_CONTENT_TITLE), 'it leads to the section by its name');
+  // What cannot be done is said, what can be done is all there today, and nothing is promised for later.
+  const text = OLD_CONTENT_LINES.join('\n');
+  assert.match(text, /现在不能把它们从历史里单独清掉/);
+  assert.match(text, /先把还没写回的成果写回，把这些内容移出文件夹，再给文件夹改个名字/);
+  assert.match(text, /原来的项目、它的历史和旧对话都还在/);
+  assert.doesNotMatch(text, /以后会|将来|即将|下个版本|看不到/);
+  assert.deepEqual([
+    mayHaveOldContent(project(), report()), mayHaveOldContent(project(), { ...report(), ignored: 1 }), mayHaveOldContent(project({ ignore: ['/私人/'] }), report()),
+    mayHaveOldContent(project({ include: ['.env'] }), report()), mayHaveOldContent(project(), report({ tooLarge: list([{ path: 'big' }]) })),
+  ], [false, true, true, true, true]);
+});
+
+test('a row the user ticks shows its whole path, and two different paths never look the same', () => {
+  const [a, b] = ['甲', '乙'].map(mid => '深'.repeat(200) + mid + '层'.repeat(200) + '/secret.txt');
+  assert.equal(shownPath(a), shownPath(b), 'cut in the middle they are one and the same');
+  assert.deepEqual([wholePath(a), wholePath(b)], [a, b]);
+  assert.equal(wholePath('密\n钥\r\u0000\u001B\t\u202E.key'), '密\\u000A钥\\u000D\\u0000\\u001B\\u0009\\u202E.key');
+  // The page makes one space of several and drops the outer ones.
+  const alike = ['a b', 'a  b', 'a\tb', ' a b', 'a b ', 'a\u00A0b'].map(wholePath);
+  assert.deepEqual(alike, ['a b', 'a \\u0020b', 'a\\u0009b', '\\u0020a b', 'a b\\u0020', 'a\\u00A0b']);
+  assert.equal(new Set(alike.map(s => s.replace(/\s+/g, ' ').trim())).size, alike.length);
+});
+
+test('a path is shown so that no name passes for another, however long it is', () => {
+  assert.equal(shownPath('项目 测试/文件 名.txt'), '项目 测试/文件 名.txt');
+  assert.equal(shownPath('<b>x</b>&amp;'), '<b>x</b>&amp;', 'markup is text, the page escapes it');
+  assert.equal(shownPath('a\u202Egpj.exe\nb\u200B/'), 'a\\u202Egpj.exe\\u000Ab\\u200B/');
+  const long = shownPath('头' + '😀'.repeat(40_000) + '尾/');
+  assert.ok(long.startsWith('头😀') && long.endsWith('😀尾/'), long.slice(0, 20));
+  assert.match(long, /…（中间省略 39,763 个字）…/);
+  assert.ok([...long].length < 270 && long.isWellFormed(), String([...long].length));
+  // Both ends full of hidden characters: each is written out whole.
+  assert.match(shownPath('\u202E'.repeat(5000)), /^(\\u202E){120}…（中间省略 4,760 个字）…(\\u202E){120}$/);
 });
 
 test('the title bar tells how an import that was put away stands', () => {
@@ -271,13 +331,6 @@ test('progress: the time left only once there is enough to go by, and a phase th
   assert.equal(remainingText(at(500, 500), 20000), '不到 1 分钟就好');
   assert.equal(remainingText(at(900, 250), 60000), '大约还要 3 分钟', 'the slower of files and bytes counts');
   assert.deepEqual([running(), at(1, 1), running({ status: 'RECORDING' }), running({ status: 'DELETING' })].map(phaseText), ['正在读取文件夹', '正在复制文件', '正在整理', '正在删除']);
-});
-
-test('no Git: steps for the system at hand, each ending with what to do when it is still not found', () => {
-  assert.match(gitSteps('windows').join('\n'), /下载安装程序[\s\S]*Next[\s\S]*Install/);
-  assert.match(gitSteps('macos').join('\n'), /xcode-select --install/);
-  assert.match(gitSteps('linux').join('\n'), /apt install git/);
-  for (const p of ['windows', 'macos', 'linux'] as const) assert.match(gitSteps(p).at(-1)!, /再检查一次[\s\S]*完全退出再打开/);
 });
 
 test('every problem has words of its own, and no text shows an internal word', () => {

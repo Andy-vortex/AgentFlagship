@@ -216,8 +216,10 @@ pub struct ScanReport {
     pub hard_links: Vec<String>,
     /// Imported, but longer than `PATH_WARN_UNITS` in a task's work tree.
     pub long_paths: Vec<String>,
-    /// Entries left out by an ignore rule (default, `.gitignore` or the user's), not listed.
+    /// Entries left out by an ignore rule (default, `.gitignore` or the user's): folders and files.
     pub ignored: u64,
+    /// The folders among them, each ending in `/`; none was entered. The files are only counted.
+    pub ignored_dirs: Vec<String>,
 }
 
 #[derive(Debug)]
@@ -435,6 +437,7 @@ pub fn scan(
         hard_links: Vec::new(),
         long_paths: Vec::new(),
         ignored: 0,
+        ignored_dirs: Vec::new(),
     };
     let mut top: BTreeMap<String, DirSize> = BTreeMap::new();
     let mut stack: Vec<(PathBuf, String, Vec<Arc<Gitignore>>)> = vec![(root.clone(), String::new(), Vec::new())];
@@ -489,6 +492,9 @@ pub fn scan(
                     report.ignored += 1;
                     if !rel_dir.is_empty() && REPOSITORY_NAMES.contains(&name) {
                         report.nested_repos.push(rel_dir.clone());
+                    }
+                    if is_dir {
+                        report.ignored_dirs.push(format!("{rel}/"));
                     }
                     continue;
                 }
@@ -558,6 +564,7 @@ pub fn scan(
     for list in [&mut report.sensitive, &mut report.links, &mut report.cloud_only, &mut report.unsupported_names, &mut report.read_only] {
         list.sort();
     }
+    report.ignored_dirs.sort();
     for list in [&mut report.nested_repos, &mut report.hard_links, &mut report.long_paths] {
         list.sort();
         list.dedup();

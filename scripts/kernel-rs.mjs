@@ -19,8 +19,8 @@ export const PLATFORM_RULES = {
   'flow-containment-posix.test.ts': { platforms: ['linux', 'darwin'] },
   'flow-containment-windows.test.ts': { platforms: ['win32'] },
   'flow-long-prompt.test.ts': { platforms: ['win32'] },
-  'flow-containment.test.ts': { allowSkippedByPlatform: { darwin: 1 } },
-  'flow-pause.test.ts': { allowSkippedByPlatform: { darwin: 1 } },
+  'flow-containment.test.ts': { allowSkippedByPlatform: { darwin: 0 } },
+  'flow-pause.test.ts': { allowSkippedByPlatform: { darwin: 0 } },
 };
 
 /**

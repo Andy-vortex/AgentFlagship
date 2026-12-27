@@ -386,6 +386,53 @@ describe('process identity helpers', () => {
     assert.equal(sleepsB, 0);
   });
 
+  // A process that is "gone" because the look failed is one that the cleanup leaves running without a word.
+  it('macOS: a ps that fails, times out or cannot be read is no process that has ended', () => {
+    const ask = (execFile: ProcessQueryDeps['execFile'], kill = aliveKill) =>
+      () => isSameProcessAlive({ pid: 31, startToken: 'Mon Dec 20 10:00:00 2026' }, 'darwin', { kill, execFile });
+    const fails = (error: object) => () => { throw Object.assign(new Error('Command failed: ps'), error); };
+    /** Free by the second look: the process ended between the two. */
+    const endedMeanwhile = () => { let looks = 0; return () => { if (looks++ > 1) throw makeErrno('ESRCH', 'no such process'); }; };
+
+    assert.throws(ask(fails({ code: 'ETIMEDOUT', status: null, stdout: '' })), /cannot tell whether pid 31 is still running: Command failed: ps/);
+    assert.throws(ask(fails({ code: 'ENOENT' })), /cannot tell/);
+    assert.throws(ask(fails({ status: 1, stdout: '' })), /cannot tell/, 'nothing found, and the pid still answers');
+    assert.throws(ask(fails({ status: 2, stdout: '' }), endedMeanwhile()), /cannot tell/, 'not the way ps says that there is none');
+    for (const said of ['', '\n', 'S 20/12/2026 node worker.js\n']) assert.throws(ask(() => said), /cannot tell .*ps says/, JSON.stringify(said));
+
+    assert.equal(ask(fails({ status: 1, stdout: '' }), endedMeanwhile())(), false, 'ps finds none, and the pid is free');
+    assert.equal(ask(() => 'Z+   Mon Dec 20 10:00:00 2026 <defunct>\n')(), false);
+    assert.equal(ask(() => 'Z\n')(), false, 'a zombie, whatever else there is of it');
+    assert.equal(ask(() => 'S+   Mon Dec 20 10:00:00 2026 node worker.js\n')(), true);
+    assert.equal(ask(() => 'S+   Mon Dec 20 11:00:00 2026 node other.js\n')(), false, 'another one with its pid');
+  });
+
+  it('Linux: a /proc that cannot be read is no process that has ended', () => {
+    const stat = (state: string) => `32 (a) b) ${state} ${Array.from({ length: 18 }, () => '0').join(' ')} 987654`;
+    const ask = (of: { stat: string | NodeJS.ErrnoException; cmdline?: string | NodeJS.ErrnoException }, answers = Infinity) => {
+      let looks = 0;
+      return () => isSameProcessAlive({ pid: 32, startToken: '987654', marker: 'worker' }, 'linux', {
+        kill: () => { if (looks++ >= answers) throw makeErrno('ESRCH', 'no such process'); },
+        readFile: file => {
+          const said = file === '/proc/32/stat' ? of.stat : file === '/proc/32/cmdline' ? of.cmdline ?? 'node\0worker.js\0' : assert.fail(file);
+          if (typeof said !== 'string') throw said;
+          return said;
+        },
+      });
+    };
+    const none = makeErrno('ENOENT', 'no such file');
+    assert.throws(ask({ stat: makeErrno('EMFILE', 'too many open files') }), /cannot tell whether pid 32 is still running: too many open files/);
+    assert.throws(ask({ stat: none }), /cannot tell/, 'hidden, and the pid still answers');
+    assert.throws(ask({ stat: 'nonsense' }), /cannot tell .*its stat is/);
+    assert.throws(ask({ stat: stat('S'), cmdline: makeErrno('EIO', 'i/o error') }), /cannot tell/);
+    // The pid answers to both looks before /proc is read, and is free after it.
+    assert.equal(ask({ stat: none }, 2)(), false);
+    assert.equal(ask({ stat: stat('S'), cmdline: makeErrno('ESRCH', 'no such process') }, 2)(), false);
+    for (const state of ['Z', 'X']) assert.equal(ask({ stat: stat(state) })(), false, state);
+    assert.equal(ask({ stat: stat('S') })(), true);
+    assert.equal(ask({ stat: stat('S'), cmdline: 'node\0other.js\0' })(), false, 'another one with its pid');
+  });
+
   it('parses platform snapshot lines and rejects zombies/malformed output', () => {
     assert.deepEqual(parseWindowsProcessLine('639000|node.exe --flag\r\n'), {
       startToken: '639000',

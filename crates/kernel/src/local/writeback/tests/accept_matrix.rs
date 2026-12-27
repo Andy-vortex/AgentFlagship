@@ -299,100 +299,91 @@ fn scen_tag(s: Scen) -> &'static str {
     }
 }
 
-#[derive(Default)]
-struct SampledCoverage {
-    cp: BTreeSet<&'static str>,
-    scen: BTreeSet<&'static str>,
-    fault: BTreeSet<&'static str>,
-    crash_kinds: BTreeSet<&'static str>,
-}
+/// The scenarios of the sampled matrix, one for each part, with the start of the names of their cases.
+const SAMPLED_SCENS: [(Scen, &str); 4] =
+    [(Scen::None, "pls0"), (Scen::MoveAsideWrite(0), "mas0"), (Scen::MoveAsideWrite(1), "mas1"), (Scen::MoveAsideWrite(4), "mas2")];
+/// For each scenario one case without a crash, and for each of the 38 crash points the crash alone, with a write of
+/// the user after it, and with a second crash in the recovery.
+const SAMPLED_CASES: usize = 460;
+const SAMPLED_CASES_OF_PART: [usize; 4] = [115; 4];
 
-fn run_matrix_sampled(vol: Vol, scens: &[Scen], name: &str, rng: &mut SplitMix64, fx_kinds: &[OpKind], cov: &mut SampledCoverage) -> usize {
+matrix_in_parts!(|part| matrix_sampled(Vol::Links, "", part), SAMPLED_CASES, SAMPLED_CASES_OF_PART;
+    0 acc_matrix_sampled_nobody_writes,
+    1 acc_matrix_sampled_a_changed_file_is_written_to,
+    2 acc_matrix_sampled_a_deleted_file_is_written_to,
+    3 acc_matrix_sampled_a_later_changed_file_is_written_to,
+);
+
+// The same matrix on a volume without hard links.
+matrix_in_parts!(|part| matrix_sampled(Vol::NoLinks, "x", part), SAMPLED_CASES, SAMPLED_CASES_OF_PART;
+    0 acc_matrix_sampled_nobody_writes_without_hard_links,
+    1 acc_matrix_sampled_a_changed_file_is_written_to_without_hard_links,
+    2 acc_matrix_sampled_a_deleted_file_is_written_to_without_hard_links,
+    3 acc_matrix_sampled_a_later_changed_file_is_written_to_without_hard_links,
+);
+
+fn matrix_sampled(vol: Vol, x: &str, part: usize) {
     let n = 6;
+    let mut rng = SplitMix64::new(MATRIX_SAMPLE_SEED);
+    let mut cases = CasesOfPart::default();
+    let mut seen_cp = BTreeSet::new();
+    let mut seen_fault = BTreeSet::new();
+    let mut seen_crash_kinds = BTreeSet::new();
+    let fx_kinds = fixture(&format!("{x}cov{part}")).kinds;
+
     let all_c2 = crash_points(n);
-    let mut ran = 0usize;
-    for (si, &scen) in scens.iter().enumerate() {
-        let mut cps: Vec<Option<CrashPoint>> = vec![None];
-        cps.extend(crash_points(n).into_iter().map(Some));
-        for (ci, &cp) in cps.iter().enumerate() {
-            let tag = format!("{name}s{si}c{ci}");
-            if !run_combo(vol, &tag, scen, cp, None, None) {
-                continue;
+    for (si, (scen, name)) in SAMPLED_SCENS.into_iter().enumerate() {
+        let own = si == part;
+        for (ci, cp) in std::iter::once(None).chain(crash_points(n).into_iter().map(Some)).enumerate() {
+            let tag = format!("{x}{name}c{ci}");
+            if cases.is_own(&tag, own) {
+                assert!(run_combo(vol, &tag, scen, cp, None, None), "[{tag}] a case without a second step always counts");
             }
-            ran += 1;
-            cov.scen.insert(scen_tag(scen));
             let Some(cp_val) = cp else {
                 continue;
             };
-            cov.cp.insert(crash_kind_tag(cp_val));
-            if let Some(op_idx) = crash_op_index(cp_val) {
-                cov.crash_kinds.insert(op_kind_tag(fx_kinds[op_idx]));
-            }
-            cov.fault.insert("crash");
 
-            // Deterministically sample 1 post-crash user write and 1 double-crash recovery point.
+            // Deterministically sample 1 post-crash user write and 1 double-crash recovery point. They are drawn for
+            // the cases of the other parts too, so that a case is the same whatever the parts are.
             let j = rng.pick_index(n);
-            if run_combo(vol, &format!("{tag}p{j}"), scen, cp, Some(j), None) {
-                ran += 1;
-                cov.fault.insert("post_write");
-            }
             let c2i = rng.pick_index(all_c2.len());
-            if run_combo(vol, &format!("{tag}x{c2i}"), scen, cp, None, Some(all_c2[c2i])) {
-                ran += 1;
-                cov.fault.insert("recover_crash");
+            let post = format!("{tag}p{j}");
+            if cases.is_own(&post, own) && run_combo(vol, &post, scen, cp, Some(j), None) {
+                seen_fault.insert("post_write");
+            }
+            let twice = format!("{tag}x{c2i}");
+            if cases.is_own(&twice, own) && run_combo(vol, &twice, scen, cp, None, Some(all_c2[c2i])) {
+                seen_fault.insert("recover_crash");
                 if let Some(op_idx) = crash_op_index(all_c2[c2i]) {
-                    cov.crash_kinds.insert(op_kind_tag(fx_kinds[op_idx]));
+                    seen_crash_kinds.insert(op_kind_tag(fx_kinds[op_idx]));
                 }
+            }
+            if own {
+                seen_cp.insert(crash_kind_tag(cp_val));
+                if let Some(op_idx) = crash_op_index(cp_val) {
+                    seen_crash_kinds.insert(op_kind_tag(fx_kinds[op_idx]));
+                }
+                seen_fault.insert("crash");
             }
         }
     }
-    ran
-}
+    cases.assert_count(SAMPLED_CASES, SAMPLED_CASES_OF_PART[part]);
 
-#[test]
-fn acc_matrix_sampled() {
-    matrix_sampled(Vol::Links, "");
-}
-
-/// The same matrix on a volume without hard links.
-#[test]
-fn acc_matrix_sampled_without_hard_links() {
-    matrix_sampled(Vol::NoLinks, "x");
-}
-
-fn matrix_sampled(vol: Vol, x: &str) {
-    let mut rng = SplitMix64::new(MATRIX_SAMPLE_SEED);
-    let mut cov = SampledCoverage::default();
-    let fx_probe = fixture("cov");
-
-    let plain_count = run_matrix_sampled(vol, &[Scen::None], &format!("{x}pl"), &mut rng, &fx_probe.kinds, &mut cov);
-    let ma_count = run_matrix_sampled(
-        vol,
-        &[Scen::MoveAsideWrite(0), Scen::MoveAsideWrite(1), Scen::MoveAsideWrite(4)],
-        &format!("{x}ma"),
-        &mut rng,
-        &fx_probe.kinds,
-        &mut cov,
-    );
-    assert!(plain_count > 0 && ma_count > 0);
-
-    // Coverage guard 1: every crash point variant in crash_points() hit at least once.
+    // Coverage guard 1: every crash point variant in crash_points() hit at least once, in each part.
     for expected in
         ["AfterJournal", "BeforeFinish", "AfterStaged", "AfterMovedAside", "AfterPlaced", "InRevert", "AfterOp", "InRollbackAfter"]
     {
-        assert!(cov.cp.contains(expected), "sampled matrix missed crash point {expected}; seen={:?}", cov.cp);
+        assert!(seen_cp.contains(expected), "sampled matrix missed crash point {expected}; seen={seen_cp:?}");
     }
-    // Coverage guard 2: every user-action scenario hit at least once.
-    for expected in ["None", "MoveAsideWrite(0)", "MoveAsideWrite(1)", "MoveAsideWrite(4)"] {
-        assert!(cov.scen.contains(expected), "sampled matrix missed scenario {expected}; seen={:?}", cov.scen);
-    }
-    // Coverage guard 3: every operation kind actually hit by a crash in the sampled run.
+    // Coverage guard 2: every user-action scenario has its part, and each part (the count above) its cases.
+    assert_eq!(SAMPLED_SCENS.map(|(scen, _)| scen_tag(scen)), ["None", "MoveAsideWrite(0)", "MoveAsideWrite(1)", "MoveAsideWrite(4)"]);
+    // Coverage guard 3: every operation kind actually hit by a crash, in each part.
     for expected in ["Add", "Modify", "Delete", "Chmod"] {
-        assert!(cov.crash_kinds.contains(expected), "sampled matrix missed crashed op kind {expected}; seen={:?}", cov.crash_kinds);
+        assert!(seen_crash_kinds.contains(expected), "sampled matrix missed crashed op kind {expected}; seen={seen_crash_kinds:?}");
     }
-    // Coverage guard 4: every fault class in this matrix covered.
+    // Coverage guard 4: every fault class in this matrix covered, in each part.
     for expected in ["crash", "post_write", "recover_crash"] {
-        assert!(cov.fault.contains(expected), "sampled matrix missed fault type {expected}; seen={:?}", cov.fault);
+        assert!(seen_fault.contains(expected), "sampled matrix missed fault type {expected}; seen={seen_fault:?}");
     }
 }
 

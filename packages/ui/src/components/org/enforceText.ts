@@ -1,0 +1,48 @@
+// What the page says when the limits are switched, or when a change is saved while they hold. It has to be what the kernel
+// does (crates/kernel/src/org/effective.rs), and test/org-confirm-findings.test.ts reads it here:
+// - A run is asked about at its next step, so switching on and tightening reach the ones under way.
+// - A run that began while the limits held is also held to how they were then: loosening, and deleting a position, do not
+//   widen it. Switching off frees every run at once.
+// - Without a position nobody is limited by one. A member's own limits and the two rules of the company hold all the same.
+
+export type EnforceMode = 'on' | 'off' | 'save';
+
+const NO_POSITION = '没有职位的成员不受职位权限限制';
+const STILL_HELD = '单独给他们设的上限和全公司规则照样有效';
+
+/** Who has no position, by name, when the limits are switched on. */
+export function withoutPosition(names: readonly string[]): string {
+  return `${NO_POSITION}${names.length ? `，现在是：${names.join('、')}` : ''}。${STILL_HELD}。`;
+}
+
+/** After 「某某 正担任这个职位，删掉后会变成没有职位，也就不受职位权限限制。」, while the limits hold. */
+export const REMOVED_WHILE_HELD = `${STILL_HELD}。限制生效后才开始、还没做完的任务，仍要守开始时的规定。`;
+
+export const ENFORCE_WORDS: Readonly<Record<EnforceMode, { title: string; body: string; findings: (count: number) => string; yes: string; no: string; confirm: string }>> = {
+  on: {
+    title: '让职位限制生效？',
+    body: '之后派工和复核会按职位权限执行，做不到就拒绝。正在做的任务从下一步起也受限制。随时可以关掉。',
+    findings: (count) => `体检发现 ${count} 个会让活卡住的问题，逐条确认知道了才能继续：`,
+    yes: '我知道，仍然要生效', no: '先不改', confirm: '让限制生效',
+  },
+  off: {
+    title: '关掉职位限制？',
+    body: '职位权限、单独给成员设的上限和全公司规则都不再拦，正在做的任务也立刻不受限制。小世界里的工资仍按职位的工资系数算。设好的权限会留着。',
+    findings: () => '', yes: '', no: '先不改', confirm: '关掉限制',
+  },
+  save: {
+    title: '保存后会有活卡住，仍然保存？',
+    body: '现在还没有保存。职位限制正在生效，这些改动一保存就起作用：收紧的，正在做的任务从下一步起就要守；放宽的，限制生效后才开始、还没做完的任务仍要守开始时的规定。',
+    findings: (count) => `体检发现保存后有 ${count} 个会让活卡住的问题（原来就有的也算在内），逐条确认知道了才能保存：`,
+    yes: '我知道，仍然要保存', no: '先不保存', confirm: '仍然保存',
+  },
+};
+
+export const ENFORCE_REFUSED = {
+  /** The first refusal of a save, and what is said once the question was closed without a yes. */
+  save: '没有保存：这样改会带来还没确认的严重问题。',
+  saveHint: '你的改动还在；再按一次保存，逐条确认后才会存下。',
+  saveAgain: '没有保存：体检的结果又变了，没打勾的请再看一遍。',
+  /** Every finding was accepted, or there is none: then the kernel refuses because it applies no positions. */
+  notYet: '没有保存：这一版的本地服务还不能让职位限制生效。',
+} as const;

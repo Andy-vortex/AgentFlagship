@@ -46,6 +46,7 @@ impl Fixture {
 
     async fn on(data: Arc<util::TestDir>) -> Fixture {
         let state = crate::orchestrator::exit_confirm::test_state_in(&data, crate::pty::PtyManager::new);
+        matrix::closed_after(&state);
         let events = state.hub.tap_for_test();
         let workspace = data.to_string_lossy().into_owned();
         let session = state
@@ -70,9 +71,13 @@ impl Fixture {
     }
 
     fn at_work(&self) -> RunRef {
+        self.working(RUN)
+    }
+
+    fn working(&self, id: &str) -> RunRef {
         let (tx, abort) = tokio::sync::watch::channel(false);
         let run = Run {
-            run_id: RUN.into(),
+            run_id: id.into(),
             session_id: self.session.clone(),
             user_goal: "g".into(),
             thread_ids: vec![],
@@ -98,7 +103,7 @@ impl Fixture {
             stops: Default::default(),
         };
         let run: RunRef = Arc::new(Mutex::new(run));
-        self.state.orchestrator.registry().insert(run.clone(), |order| RunCtl::new(RUN, &self.session, tx, order)).unwrap();
+        self.state.orchestrator.registry().insert(run.clone(), |order| RunCtl::new(id, &self.session, tx, order)).unwrap();
         run
     }
 
@@ -529,5 +534,217 @@ async fn a_plan_is_stored_late_unless_the_user_went_on() {
         assert_eq!(void.len(), usize::from(went_on), "{all:?}");
         assert!(void.iter().all(|m| m["id"] == waits.as_deref().unwrap_or("msg_plan") && !m["planPayload"].is_object()), "{void:?}");
         assert!(!all.iter().any(|m| m["content"] == "正在深度思考"), "still said to be thinking: {all:?}");
+    }
+}
+
+// ---- the end of a run and the rest of its session ----
+
+const ENDS: [(&str, &str); 5] =
+    [("INTERRUPTED", "IDLE"), ("BLOCKED", "IDLE"), ("NEEDS_REWORK", "IDLE"), ("NO_CHANGES", "COMPLETED"), ("PUBLISHED", "COMPLETED")];
+
+impl Fixture {
+    /// Another run of the session, begun after the first one.
+    async fn newer(&self) -> RunRef {
+        let run = json!({"sessionId": self.session, "phase": "RUNNING", "threadIds": [], "goal": "g"});
+        self.state.db.call(move |conn| runs::save_run(conn, "run_newer", &run)).await.unwrap();
+        self.working("run_newer")
+    }
+
+    async fn ends_as(&self, run: &RunRef, phase: &str) -> Option<(Value, bool)> {
+        let run = run.lock().await;
+        self.state.orchestrator.registry().run(&run.run_id).unwrap().1.set_finalizing(true);
+        self.answered(keep(&self.state, &run, phase, SAID, ("claude", "主控"))).await
+    }
+
+    fn given_back(&self, id: &str) {
+        self.state.orchestrator.registry().run(id).unwrap().1.reported();
+    }
+
+    /// `work` asks the database while that is busy, and `meanwhile` comes before it gets its answer.
+    async fn overlapped(&self, work: impl Future<Output = ()>, meanwhile: impl FnOnce()) {
+        let (go, wait) = std::sync::mpsc::channel::<()>();
+        // Asked for in this order, all in the first round.
+        let busy = self.state.db.call(move |_| {
+            wait.recv().unwrap();
+            Ok(())
+        });
+        let answer = async {
+            meanwhile();
+            go.send(()).unwrap();
+        };
+        let (busy, (), ()) = tokio::join!(biased; busy, work, answer);
+        busy.unwrap();
+    }
+}
+
+/// Whoever reads that a run has ended reads that its session does not work any more, and a kernel that is killed
+/// before it says so to anybody leaves nothing else.
+#[tokio::test(start_paused = true)]
+async fn the_end_of_a_run_is_the_rest_of_its_session() {
+    for (phase, rests) in ENDS {
+        let f = Fixture::new("late-one-step").await;
+        f.set_status("EXECUTING").await;
+        // Neither without the other.
+        let sql = |text: &'static str| f.state.db.call(move |conn| Ok(conn.execute_batch(text)?));
+        sql("CREATE TRIGGER t BEFORE UPDATE OF plan_status ON sessions BEGIN SELECT RAISE(ABORT, 'not now'); END").await.unwrap();
+        let run = f.at_work();
+        assert!(f.ends_as(&run, phase).await.is_none(), "{phase}");
+        for tries in ["at once", "and in the background"] {
+            let now = (f.run().await["phase"].clone(), f.status().await, f.said().await.len(), f.files());
+            assert_eq!(now, (json!("REVIEWING"), json!("EXECUTING"), 0, 1), "{phase}, {tries}");
+            for _ in 0..100 {
+                f.tick().await;
+            }
+        }
+        sql("DROP TRIGGER t").await.unwrap();
+        f.write().await;
+        f.until_no_file().await;
+        assert_eq!((f.run().await["phase"].clone(), f.status().await), (json!(phase), json!(rests)));
+
+        let f = Fixture::new("late-one-step-killed").await;
+        f.set_status("EXECUTING").await;
+        f.ends_as(&f.at_work(), phase).await.unwrap();
+        assert_eq!((f.run().await["phase"].clone(), f.status().await), (json!(phase), json!(rests)));
+        assert_eq!(f.restart().await, (0, 0), "{phase}: a start finds nothing to do");
+        assert_eq!(f.status().await, rests);
+    }
+}
+
+/// The run that was begun first ends last. Its session works until then and not after it, however the two ends overlap.
+#[tokio::test(start_paused = true)]
+async fn a_session_works_as_long_as_one_of_its_runs() {
+    use crate::orchestrator::finish::recompute;
+    for between in [false, true] {
+        let mut f = Fixture::new("late-two-runs").await;
+        f.set_status("EXECUTING").await;
+        let (older, newer) = (f.at_work(), f.newer().await);
+        f.ends_as(&newer, "BLOCKED").await.unwrap();
+        assert_eq!(f.status().await, "EXECUTING", "the older one is at work");
+        f.given_back("run_newer");
+        if !between {
+            recompute(&f.state, &f.session, Some(("run_newer", false))).await;
+        }
+        assert_eq!(f.status().await, "EXECUTING", "the older one is at work");
+        f.ends_as(&older, "BLOCKED").await.unwrap();
+        assert_eq!(f.status().await, "IDLE");
+        if between {
+            // The newer one tells its end before the older one is given back.
+            recompute(&f.state, &f.session, Some(("run_newer", false))).await;
+            assert_eq!(f.status().await, "IDLE", "the older one has ended");
+        }
+        f.given_back(RUN);
+        recompute(&f.state, &f.session, Some((RUN, false))).await;
+        assert_eq!(f.status().await, "IDLE", "between: {between}");
+        // Nor does the older one say of an idle session that it is completed.
+        recompute(&f.state, &f.session, Some((RUN, true))).await;
+        assert_eq!(f.status().await, "IDLE", "between: {between}");
+        let told = std::iter::from_fn(|| f.events.try_recv().ok()).filter(|e| e["type"] == "SESSION_UPDATED");
+        assert_eq!(told.last().unwrap()["session"]["planStatus"], "IDLE", "between: {between}: the page is told");
+    }
+}
+
+/// The candidate is put away after the end was stored, which takes a while: what the session was asked for
+/// meanwhile stays.
+#[tokio::test(start_paused = true)]
+async fn what_a_session_is_asked_after_the_end_of_its_run_stays() {
+    use crate::orchestrator::finish::recompute;
+    for (phase, rests) in ENDS {
+        for (asked, stays) in [("PLANNING", "PLANNING"), ("AWAITING_PLAN_APPROVAL", "AWAITING_PLAN_APPROVAL"), (rests, rests)] {
+            let f = Fixture::new("late-asked-again").await;
+            f.set_status("EXECUTING").await;
+            f.ends_as(&f.at_work(), phase).await.unwrap();
+            f.given_back(RUN);
+            f.set_status(asked).await;
+            recompute(&f.state, &f.session, Some((RUN, rests == "COMPLETED"))).await;
+            assert_eq!(f.status().await, stays, "{phase}");
+        }
+    }
+}
+
+/// The projects are listed by what was touched last: the end of a run is that, putting its candidate away is not.
+#[tokio::test(start_paused = true)]
+async fn putting_the_candidate_away_does_not_touch_the_session() {
+    use crate::orchestrator::finish::recompute;
+    for (phase, rests) in ENDS {
+        let mut f = Fixture::new("late-touched").await;
+        f.set_status("EXECUTING").await;
+        f.ends_as(&f.at_work(), phase).await.unwrap();
+        f.given_back(RUN);
+        // The end was long ago.
+        f.state.db.call(|conn| Ok(conn.execute("UPDATE sessions SET updated_at = 7", [])?)).await.unwrap();
+        recompute(&f.state, &f.session, Some((RUN, rests == "COMPLETED"))).await;
+        let session = f.session.clone();
+        let stored = f.state.db.call(move |conn| repo::get_session(conn, &session)).await.unwrap().unwrap();
+        assert_eq!((&stored["planStatus"], &stored["updatedAt"]), (&json!(rests), &json!(7)), "{phase}");
+        let told = std::iter::from_fn(|| f.events.try_recv().ok()).filter(|e| e["type"] == "SESSION_UPDATED");
+        assert_eq!(told.last().map(|e| e["session"].clone()), Some(stored), "{phase}: the page is told");
+    }
+}
+
+/// Another run ends while somebody waits for the database to say that the session works, or does not.
+#[tokio::test(start_paused = true)]
+async fn who_works_is_asked_when_it_is_stored() {
+    use crate::orchestrator::{dispatch, finish};
+    let f = Fixture::new("late-who-works").await;
+    let (_older, _newer) = (f.at_work(), f.newer().await);
+    f.given_back("run_newer");
+    f.set_status("IDLE").await;
+    f.overlapped(finish::recompute(&f.state, &f.session, Some(("run_newer", false))), || f.given_back(RUN)).await;
+    assert_eq!(f.status().await, "IDLE", "nobody works any more");
+
+    for (resumed, over) in [None, Some(false), Some(true)].into_iter().flat_map(|r| [(r, true), (r, false)]) {
+        let f = Fixture::new("late-who-works-unstarted").await;
+        let _other = f.at_work();
+        let asked = json!({"sessionId": f.session, "phase": "PREPARING", "threadIds": [], "goal": "g"});
+        f.state.db.call(move |conn| runs::save_run(conn, "run_asked", &asked)).await.unwrap();
+        f.set_status("EXECUTING").await;
+        let unstarted = async {
+            match resumed {
+                None => dispatch::left_unstarted(&f.state, &f.session, "run_asked", "x").await,
+                Some(resumed) => dispatch::not_started(&f.state, &f.session, "run_asked", resumed).await,
+            };
+        };
+        f.overlapped(unstarted, || {
+            if over {
+                f.given_back(RUN)
+            }
+        })
+        .await;
+        assert_eq!(f.status().await, if over { "IDLE" } else { "EXECUTING" }, "resumed: {resumed:?}, the other run is over: {over}");
+    }
+}
+
+/// A planning is stopped beside a run that is merged after all: the session is where the run left it, whichever of the
+/// two is over first. Another planning goes on being one.
+#[tokio::test(start_paused = true)]
+async fn a_planning_beside_a_run_leaves_the_session_where_the_run_does() {
+    use crate::orchestrator::finish::recompute;
+    use crate::orchestrator::planning::UnderWay;
+    for (phase, rests) in ENDS {
+        for run_first in [false, true] {
+            let what = format!("{phase}, the run first: {run_first}");
+            let f = Fixture::new("late-planning").await;
+            f.set_status("EXECUTING").await;
+            let run = f.at_work();
+            let (planning, another) = (UnderWay::begin(&f.state, &f.session), UnderWay::begin(&f.state, &f.session));
+            f.set_status("PLANNING").await;
+            f.answered(another.over()).await;
+            assert_eq!(f.status().await, "PLANNING", "{what}");
+            let end = async || {
+                f.ends_as(&run, phase).await.unwrap();
+                f.given_back(RUN);
+                recompute(&f.state, &f.session, Some((RUN, rests == "COMPLETED"))).await;
+            };
+            if run_first {
+                end().await;
+                assert_eq!(f.status().await, "PLANNING", "{what}");
+                f.answered(planning.over()).await;
+            } else {
+                f.answered(planning.over()).await;
+                assert_eq!(f.status().await, "EXECUTING", "{what}");
+                end().await;
+            }
+            assert_eq!(f.status().await, rests, "{what}");
+        }
     }
 }

@@ -797,7 +797,11 @@ fn accept_loop(socket: &ControlSocket, shared: &Arc<Shared>) {
                 let _ = spawned;
             }
             Err(e) if e.kind() == io::ErrorKind::WouldBlock || e.kind() == io::ErrorKind::Interrupted => {}
-            Err(e) => shared.note(format!("control socket accept failed: {e}")),
+            Err(e) => {
+                // With no descriptor left (`EMFILE`) the connection stays in the queue and `poll` returns at once.
+                shared.note(format!("control socket accept failed: {e}"));
+                thread::sleep(Duration::from_millis(100));
+            }
         }
     }
 }

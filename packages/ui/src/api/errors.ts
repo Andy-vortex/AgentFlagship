@@ -15,6 +15,8 @@ export interface KernelErrorInit {
   memberRun?: string;
   details?: string;
   check?: unknown;
+  path?: string;
+  reasonCode?: string;
 }
 
 /** A failed kernel request. `message` is already a short Chinese reason. */
@@ -30,6 +32,9 @@ export class KernelError extends Error {
   details?: string;
   /** With `LOCAL_PROJECT_UNMERGED`: what is in the copy (`LocalCopyCheck`). */
   check?: unknown;
+  /** The refused field (`INVALID_SCHEDULE`) and why a sentence was refused (`SCHEDULE_CONTENT_REFUSED`). */
+  path?: string;
+  reasonCode?: string;
 
   constructor(init: KernelErrorInit) {
     super(explain(init).reason);
@@ -42,6 +47,8 @@ export class KernelError extends Error {
     this.memberRun = init.memberRun;
     this.details = init.details;
     this.check = init.check;
+    this.path = init.path;
+    this.reasonCode = init.reasonCode;
   }
 }
 
@@ -266,7 +273,9 @@ export function kernelHttpError(status: number, body: unknown, text: string): Ke
   const details = typeof fields.details === 'string' ? fields.details : undefined;
   const serverMessage = error ?? (body === undefined && text ? text.trim() : undefined);
   return new KernelError({
-    kind: 'http', status, code, serverMessage, memberRun: typeof fields.memberRun === 'string' ? fields.memberRun : undefined, details, check: fields.check,
+    kind: 'http', status, code, serverMessage, memberRun: typeof fields.memberRun === 'string' ? fields.memberRun : undefined,
+    path: typeof fields.path === 'string' ? fields.path : undefined, reasonCode: typeof fields.reasonCode === 'string' ? fields.reasonCode : undefined,
+    details, check: fields.check,
     raw: rawLine([`HTTP ${status}`, code, serverMessage, details]),
   });
 }
@@ -341,6 +350,12 @@ export const ACTION_LABELS = {
   exportOrg: '导出组织架构',
   checkOrgFile: '核对导入文件',
   importOrg: '导入组织架构',
+  loadSchedules: '加载定时任务',
+  saveSchedule: '保存定时任务',
+  enableSchedule: '启用定时任务',
+  disableSchedule: '停用定时任务',
+  deleteSchedule: '删除定时任务',
+  runSchedule: '立即运行',
 } as const;
 export type ActionId = keyof typeof ACTION_LABELS;
 
