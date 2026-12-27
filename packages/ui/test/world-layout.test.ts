@@ -102,19 +102,20 @@ test('layout queue: no answer keeps the change and retries by itself a few times
 test('layout queue: no answer: the world is read again and what it says counts', async () => {
   const lost = { kind: 'network', message: 'down' } as const;
   // Stored after all: done, and not sent twice.
-  const a = queue([60_000]);
+  const a = queue();
   const first = a.q.commit(place('p', 1));
   a.kernel.onReload = () => { a.kernel.revision = 1; a.kernel.holds = true; };
   await a.refuse(lost);
-  assert.deepEqual([await first, a.sent.length, a.state()], [{ ok: true }, 1, { changes: [], failed: false, retrying: false, refused: [] }]);
+  assert.deepEqual([a.sent.length, a.state()], [1, { changes: [], failed: false, retrying: false, refused: [] }]);
+  assert.deepEqual(await first, { ok: true });
   // Another page was faster: never written over it, and named like a refusal.
-  const b = queue([60_000]);
+  const b = queue();
   b.kernel.standing = ['p'];
   b.kernel.onReload = () => { b.kernel.revision = 1; };
   const [second, third] = [b.q.commit(place('p', 1)), b.q.commit(place('q', 1))];
   await b.refuse(lost);
-  assert.deepEqual([(await second).ok, (await third).ok, b.sent.length], [false, false, 1]);
   assert.deepEqual(b.state().refused.map((r) => [r.conflict, r.moving]), [[true, true], [true, undefined]]);
+  assert.deepEqual([(await second).ok, (await third).ok, b.sent.length], [false, false, 1]);
   // Not stored yet: it says so, and goes on trying. Not to be read: it does not claim to know.
   for (const reads of [true, false]) {
     const c = queue([1]);
