@@ -14,7 +14,7 @@ use std::sync::atomic::AtomicBool;
 
 use serde_json::{Value, json};
 
-use super::held::{GONE, REST, SEEN, denied};
+use super::held::{GONE, REST, SEEN, denied, disk_error};
 pub(super) use super::held::{Held, Seen};
 use super::journal::{self, End, JournalState, Mark, Now, OpKind, OpStatus, Phase};
 use super::mirror::out::{self, Recorded};
@@ -496,7 +496,7 @@ pub(super) const AGAIN: &str = "请在恢复区点“写回文件夹”再试。
 
 /// Nothing was written because of these files, which could not be read or moved.
 fn held_up(root: &Path, busy: Vec<String>) -> Value {
-    let (denied, open) = denied(root, &busy, "再在恢复区点“写回文件夹”。");
+    let (denied, open) = denied(root, &busy, "处理好以后，再在恢复区点“写回文件夹”。");
     let close = format!("“{}”正被其他程序打开，请关掉后在恢复区点“写回文件夹”。", every(&open));
     if !denied.is_empty() {
         return failed(if open.is_empty() { denied } else { format!("{denied}{close}") });
@@ -934,10 +934,11 @@ fn carry_out(id: &str, place: &Place, plan: &Plan) -> Result<(), Stopped> {
                     Err(Stopped::at(unfinished_stuck(id, &place.held(id, not_restored))))
                 }
                 (Disk::Open, _) => Err(Stopped::at(unfinished_half(id, &place.half_done(id)))),
-                (_, WritebackError::Io { error, .. }) => {
+                (_, WritebackError::Io { error, at, .. }) => {
+                    let files: Vec<String> = request.changes.iter().map(|c| c.path.clone()).collect();
                     // A file taken away in the middle: looked at again from the start, it is a conflict.
                     let gone = error.kind() == io::ErrorKind::NotFound;
-                    let stopped = given_way(place, id, failed(format!("磁盘报错：{error}。{AGAIN}")));
+                    let stopped = given_way(place, id, failed(format!("{}{AGAIN}", disk_error(root, &files, at.as_deref(), &error))));
                     // What the user has to look at first, the next try could write over.
                     let again = gone && !stopped.theirs.has_to_be_seen();
                     Err(Stopped { again, ..stopped })

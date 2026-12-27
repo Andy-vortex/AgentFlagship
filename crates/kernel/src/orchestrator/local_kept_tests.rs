@@ -45,7 +45,7 @@ impl Fixture {
     }
 
     /// The one journal that is open.
-    fn journal(&self) -> (PathBuf, journal::Journal) {
+    pub(crate) fn journal(&self) -> (PathBuf, journal::Journal) {
         let dir = std::fs::read_dir(self.journals("journal")).unwrap().next().unwrap().unwrap().path();
         let journal = journal::read(&dir).unwrap();
         (dir, journal)
@@ -163,7 +163,7 @@ async fn an_undo_waits_for_a_file_that_cannot_be_read() {
     let held = Unreadable::new(&f.user.join(FIRST));
     let refused = f.undo().await.unwrap_err();
     // What keeps it from being read is another program on Windows, and a missing right elsewhere.
-    let why = if cfg!(windows) { "读不了" } else { "你没有读取“别的.txt”的权限" };
+    let why = if cfg!(windows) { "读不了" } else { "系统不让程序读取“别的.txt”。多半是没有权限" };
     assert!(refused.contains(FIRST) && refused.contains(why) && !refused.contains("改过"), "{refused}");
     drop(held);
     assert_eq!((read(f.user.join(FIRST)), read(f.user.join(SECOND))), ("成员写的一\n".into(), "成员写的二\r\n".into()));
@@ -421,8 +421,11 @@ fn told_as_no_right(record: &Value, early: bool) {
     } else {
         "没有写回。已经写进去的，内容都恢复成写回之前的了：别的.txt（内容以外的，如修改时间、单独设的访问规则、附加数据流或扩展属性、压缩标记，不一定还在）。"
     };
-    assert!(said.starts_with(&format!("{begins}你没有读取“说明.txt”的权限")), "{early}: {said}");
-    assert!(said.contains("请先加上你自己的读取和写入权限"), "{early}: {said}");
+    assert!(
+        said.starts_with(&format!("{begins}系统不让程序读取“说明.txt”。多半是没有权限：请检查它和所在文件夹的权限")),
+        "{early}: {said}"
+    );
+    assert!(said.contains("设了“拒绝”的要去掉；属于别的用户时，请那个用户或管理员来改。"), "{early}: {said}");
     assert!(!said.contains("只读") && !said.contains("其他程序") && !said.contains("改过"), "{early}: {said}");
 }
 

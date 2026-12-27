@@ -59,7 +59,7 @@ pub(crate) fn volume_ignores_case(root: &Path) -> bool {
 }
 
 pub(super) fn io_err(context: &str, error: io::Error) -> WritebackError {
-    WritebackError::Io { context: context.to_string(), error }
+    WritebackError::Io { context: context.to_string(), error, at: None }
 }
 
 /// Copied from `crates/kernel/src/workspace_files.rs:146-148` (`has_prefix`).

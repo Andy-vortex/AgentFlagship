@@ -1,0 +1,80 @@
+//! What the user is told when the system does not let the program make files in a folder of theirs, or a copy of the
+//! program's own cannot be read: which file, why, and what helps. The others are seen to all the same, and it goes on
+//! as soon as nothing is in the way.
+
+use std::path::Path;
+
+use super::local_publish_tests::{RUN, contents};
+use super::local_run_tests::Fixture;
+use crate::local::writeback::{CrashPoint, TestHooks};
+use crate::util::{NoRight, Unreadable, test_dir};
+
+const CLOSED: &str = "系统不让程序在子文件夹“sub”里新建文件。多半是没有权限：请检查这个位置的权限，设了“拒绝”的要去掉；属于别的用户时，请那个用户或管理员来改。权限没问题的话，可能是被安全软件拦住了。";
+/// By their ops: the member changed the first and the third, deleted the second, and made the fourth.
+const FILES: [&str; 4] = ["0.txt", "sub/a.txt", "sub/b.txt", "z.txt"];
+
+async fn fixture(label: &str) -> Fixture {
+    let user = test_dir(&format!("{label}-user"));
+    std::fs::create_dir(user.join("sub")).unwrap();
+    for rel in &FILES[..3] {
+        std::fs::write(user.join(rel), format!("old {rel}")).unwrap();
+    }
+    let f = Fixture::of(label, user).await;
+    f.delivered(|candidate: &Path| {
+        for rel in ["0.txt", "sub/b.txt", "z.txt"] {
+            std::fs::write(candidate.join(rel), format!("new {rel}")).unwrap();
+        }
+        std::fs::remove_file(candidate.join("sub/a.txt")).unwrap();
+    })
+    .await;
+    f
+}
+
+/// Which of [`FILES`] are as before (`o`), the member's (`n`), or something else.
+fn state(f: &Fixture) -> String {
+    let now = |rel: &str| std::fs::read_to_string(f.user.join(rel)).ok();
+    let each = FILES.map(|rel| {
+        let old = (rel != "z.txt").then(|| format!("old {rel}"));
+        let new = (rel != "sub/a.txt").then(|| format!("new {rel}"));
+        if now(rel) == old {
+            'o'
+        } else if now(rel) == new {
+            'n'
+        } else {
+            '?'
+        }
+    });
+    let temps = contents(&f.user).iter().filter(|(rel, _)| rel.contains(".agentoffice-")).count();
+    format!("{}{}", each.iter().collect::<String>(), "+".repeat(temps))
+}
+
+fn on(no_hard_links: bool, crash: Option<CrashPoint>) -> TestHooks {
+    TestHooks { no_hard_links, crash, ..Default::default() }
+}
+
+async fn told(f: &Fixture) -> String {
+    f.run(RUN).await.unwrap()["writeBack"]["message"].as_str().unwrap().to_string()
+}
+
+// Before anything is written: the folder is named, and the user can do something about it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_folder_that_takes_no_new_files_is_named() {
+    for no_hard_links in [false, true] {
+        let f = fixture("lp1-closed").await;
+        f.faults(on(no_hard_links, None));
+        let closed = NoRight::to_add(&f.user.join("sub"));
+        f.click("publish").await.unwrap_err();
+        assert_eq!(told(&f).await, format!("没有写回，你的文件夹保持原样。{CLOSED}请在恢复区点“写回文件夹”再试。"), "{no_hard_links}");
+        assert_eq!((state(&f).as_str(), f.open_journals()), ("oooo", 0), "{no_hard_links}");
+        drop(closed);
+        f.click("publish").await.unwrap();
+
+        let closed = NoRight::to_add(&f.user.join("sub"));
+        assert_eq!(f.undo().await.unwrap_err(), format!("{CLOSED}没有撤销，你的文件夹保持原样。请再撤销一次。"), "{no_hard_links}");
+        assert_eq!((state(&f).as_str(), f.open_journals()), ("nnnn", 0), "{no_hard_links}");
+        drop(closed);
+        f.undo().await.unwrap();
+        assert_eq!(state(&f), "oooo", "{no_hard_links}");
+        f.finished().await;
+    }
+}

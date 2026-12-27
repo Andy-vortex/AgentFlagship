@@ -261,6 +261,8 @@ pub(crate) enum WritebackError {
     Io {
         context: String,
         error: io::Error,
+        /// The file of the user's that was worked on, or the folder it is in, with a `/` at the end.
+        at: Option<String>,
     },
     Journal(String),
     /// The folder of the journal is gone, or its place leads to another one now. Nothing in either was
@@ -275,6 +277,16 @@ pub(crate) enum WritebackError {
     },
     #[cfg(test)]
     InjectedCrash(CrashPoint),
+}
+
+impl WritebackError {
+    /// While `rel` was worked on.
+    fn at(self, rel: &str) -> WritebackError {
+        match self {
+            WritebackError::Io { context, error, at: None } => WritebackError::Io { context, error, at: Some(rel.to_string()) },
+            other => other,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -572,7 +584,7 @@ impl Writer {
             let src_rel = probe_rel(&probe.dir, &probe.src);
             let dst_rel = probe_rel(&probe.dir, &probe.dst);
             if let Err(e) = OpenOptions::new().write(true).create_new(true).open(&src_path) {
-                return Err(self.fail_before_prepared(jdir, None, "create hard-link probe", e));
+                return Err(self.fail_before_prepared(jdir, None, "create hard-link probe", e).at(&format!("{}/", probe.dir)));
             }
             self.fire_probe_link(&probe.dir, &dst_path);
             let link_res = if self.force_no_hard_links(&probe.dir) {
@@ -653,7 +665,7 @@ impl Writer {
                             reason: RefusalReason::HardLinksUnsupported { dir: probe.dir.clone(), message: message.to_string() },
                         }));
                     }
-                    return Err(self.fail_before_prepared(jdir, None, "probe hard link", err));
+                    return Err(self.fail_before_prepared(jdir, None, "probe hard link", err).at(&format!("{}/", probe.dir)));
                 }
             }
         }
@@ -720,7 +732,7 @@ impl Writer {
                         }
                     }
                     Err(e) => {
-                        return Err(self.fail_before_prepared(&jdir, replaced_run_dir.as_deref(), "stat parent", e));
+                        return Err(self.fail_before_prepared(&jdir, replaced_run_dir.as_deref(), "stat parent", e).at(&ch.path));
                     }
                     Ok(meta) => {
                         if !meta.is_dir() {
@@ -739,7 +751,7 @@ impl Writer {
             let meta_opt = match fs::symlink_metadata(&target) {
                 Err(e) if journal::is_absent(&e) => None,
                 Err(e) => {
-                    return Err(self.fail_before_prepared(&jdir, replaced_run_dir.as_deref(), "stat target", e));
+                    return Err(self.fail_before_prepared(&jdir, replaced_run_dir.as_deref(), "stat target", e).at(&ch.path));
                 }
                 Ok(m) => Some(m),
             };
@@ -791,7 +803,7 @@ impl Writer {
                     let actual_hash = match copy_hashed(&mut file, len, &pre_path) {
                         Ok(h) => h,
                         Err(e) => {
-                            return Err(self.fail_before_prepared(&jdir, replaced_run_dir.as_deref(), "capture pre-image", e));
+                            return Err(self.fail_before_prepared(&jdir, replaced_run_dir.as_deref(), "capture pre-image", e).at(&ch.path));
                         }
                     };
                     if Some(actual_hash) != ch.old_hash {
@@ -996,7 +1008,7 @@ impl Writer {
                         Ok(Outcome::Busy { busy: vec![path], not_restored: Vec::new() }),
                     );
                 }
-                Err(WritebackError::Io { context, error }) => {
+                Err(WritebackError::Io { context, error, at }) => {
                     let cause = format!("{context}: {error}");
                     return self.rollback_then_return(
                         &mut ctx,
@@ -1004,7 +1016,7 @@ impl Writer {
                         None,
                         Vec::new(),
                         Some(cause),
-                        Err(WritebackError::Io { context, error }),
+                        Err(WritebackError::Io { context, error, at }),
                     );
                 }
                 #[cfg(test)]

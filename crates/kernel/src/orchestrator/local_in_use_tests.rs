@@ -207,10 +207,34 @@ async fn every_file_that_is_in_the_way_is_named_at_once() {
     }
 }
 
+// Its last program has yet to let go of a file that was deleted: until then the system says of it what it says of a
+// file without rights. Nobody can tell the two apart, so both are said.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_file_that_is_about_to_go_is_not_said_to_be_without_rights_only() {
+    const DELETE: u32 = 0x1_0000;
+    const FILE_FLAG_DELETE_ON_CLOSE: u32 = 0x0400_0000;
+    for undoing in [false, true] {
+        let f = fixture("lp1-going").await;
+        if undoing {
+            f.click("publish").await.unwrap();
+        }
+        let path = f.user.join("sub/c.txt");
+        let program = OpenOptions::new().read(true).share_mode(7).open(&path).unwrap();
+        drop(OpenOptions::new().access_mode(DELETE).share_mode(7).custom_flags(FILE_FLAG_DELETE_ON_CLOSE).open(&path).unwrap());
+        let said = if undoing { f.undo().await.unwrap_err() } else { f.click("publish").await.unwrap_err().message };
+        for part in ["系统不让程序读取“sub/c.txt”。多半是没有权限", "可能是别的程序正要删除它"] {
+            assert!(said.contains(part), "{undoing}, not said: {part}\n{said}");
+        }
+        assert!(!said.contains("你没有"), "{undoing}: {said}");
+        drop(program);
+        f.finished().await;
+    }
+}
+
 // Nobody has the file open: that is not said, and closing programs would not help.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_file_the_user_may_not_replace_is_told_as_that() {
-    const RIGHTS: &str = "你没有改名或删除“sub/c.txt”的权限，程序没法换掉它。请先加上你自己的读取、写入和删除权限（文件属于别的用户时，请那个用户或管理员来加），再";
+    const RIGHTS: &str = "系统不让程序改名或删除“sub/c.txt”。多半是没有权限：请检查它和所在文件夹的权限，设了“拒绝”的要去掉；属于别的用户时，请那个用户或管理员来改。权限没问题的话，可能是别的程序正要删除它，或者被安全软件拦住了。处理好以后，再";
     for no_hard_links in [false, true] {
         for with_open in [false, true] {
             let context = format!("no links {no_hard_links}, another one open {with_open}");

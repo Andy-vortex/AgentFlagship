@@ -8,7 +8,7 @@ use std::path::Path;
 use serde_json::{Value, json};
 
 use super::drift::Now;
-use super::held::{Held, denied};
+use super::held::{Held, denied, disk_error};
 use super::journal::{Journal, JournalOp, OpKind};
 use super::mirror::out::{self, Back};
 use super::names::twins;
@@ -73,7 +73,7 @@ fn not_undone(theirs: &Theirs) -> String {
 
 /// Why nothing came of an undo (`not_undone`): these files could not be read or moved.
 fn held_up(root: &Path, files: &[String], not_undone: &str) -> String {
-    let (denied, open) = denied(root, files, "再撤销一次。");
+    let (denied, open) = denied(root, files, "处理好以后，再撤销一次。");
     let open = if open.is_empty() {
         String::new()
     } else {
@@ -175,8 +175,9 @@ fn put_back(place: &Place, record_id: &str, id: &str) -> Took {
                     }
                     (_, error) => {
                         theirs.add(place.theirs(id));
-                        let why = if let WritebackError::Io { error, .. } = error {
-                            format!("磁盘报错：{error}。")
+                        let why = if let WritebackError::Io { error, at, .. } = error {
+                            let files: Vec<String> = request.changes.iter().map(|c| c.path.clone()).collect();
+                            disk_error(root, &files, at.as_deref(), &error)
                         } else {
                             HALF_BACK.into()
                         };

@@ -1,6 +1,7 @@
 //! What the user is told of files that a write-back or an undo cannot have now: which ones, what is in the way,
 //! what every other file is meanwhile, and what they can do.
 
+use std::collections::BTreeSet;
 use std::io;
 use std::path::Path;
 
@@ -190,38 +191,116 @@ pub(super) const SEEN: &str = "filesSeen";
 /// Where it has [`Held::rest`].
 pub(super) const REST: &str = "restAsBefore";
 
-/// What the user has no right to do with this file, as opposed to another program that has it open: that denies it
-/// with another error.
-#[derive(Clone, Copy, PartialEq)]
-enum NoRight {
+/// What the system does not let the program do, as opposed to another program that has the file open: that denies it
+/// with another error. Mostly the user has no right to, but nobody can tell that from the other reasons there are.
+#[derive(Debug, Clone, PartialEq)]
+enum Denied {
     Read,
     /// To rename it or delete it, and that is how it is replaced.
     Replace,
+    /// To make a file or a folder in this one, which every way of replacing a file needs. Empty: the user's own.
+    Add(String),
 }
 
-fn no_right(root: &Path, rel: &str) -> Option<NoRight> {
-    let (path, denied) = (target(root, rel), |e: &io::Error| e.kind() == io::ErrorKind::PermissionDenied);
-    if crate::workspace_files::try_open_regular(&path).is_err_and(|e| denied(&e)) {
-        return Some(NoRight::Read);
+fn is_denied(error: &io::Error) -> bool {
+    error.kind() == io::ErrorKind::PermissionDenied
+}
+
+fn denial(root: &Path, rel: &str) -> Option<Denied> {
+    let path = target(root, rel);
+    if crate::workspace_files::try_open_regular(&path).is_err_and(|e| is_denied(&e)) {
+        return Some(Denied::Read);
     }
-    contain::volume::hold(&path).is_err_and(|e| denied(&e)).then_some(NoRight::Replace)
+    if contain::volume::hold(&path).is_err_and(|e| is_denied(&e)) {
+        return Some(Denied::Replace);
+    }
+    closed_folder(root, rel).map(Denied::Add)
 }
 
-/// Why nothing was done with those of `busy` that the user has no right to, and what helps; and the others, which
-/// another program has open. `then`: what to do after that.
+/// The folder in which the file `rel`, or the first folder on the way to it that is not there, would be made, if the
+/// system does not let the program do that. Only asked for: nothing is made.
+fn closed_folder(root: &Path, rel: &str) -> Option<String> {
+    let above: Vec<&str> = parents(rel).collect();
+    let there = above.iter().rev().find(|dir| target(root, dir).is_dir()).copied().unwrap_or_default();
+    let dir = if there.is_empty() { root.to_path_buf() } else { target(root, there) };
+    #[cfg(windows)]
+    let refused = {
+        use std::os::windows::fs::OpenOptionsExt;
+        const FILE_ADD_FILE: u32 = 0x2;
+        const FILE_ADD_SUBDIRECTORY: u32 = 0x4;
+        const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
+        let right = if above.last().is_none_or(|dir| *dir == there) { FILE_ADD_FILE } else { FILE_ADD_SUBDIRECTORY };
+        std::fs::OpenOptions::new().access_mode(right).share_mode(7).custom_flags(FILE_FLAG_BACKUP_SEMANTICS).open(dir).map(drop)
+    };
+    #[cfg(unix)]
+    let refused = {
+        use nix::unistd::{AccessFlags, access};
+        access(&dir, AccessFlags::W_OK | AccessFlags::X_OK).map_err(io::Error::from)
+    };
+    refused.is_err_and(|e| is_denied(&e)).then(|| there.to_string())
+}
+
+/// `what` the system refuses, of which the user can only be told what it may be, and what helps.
+fn refused(what: &str, whose: &str, or: &str) -> String {
+    format!(
+        "系统不让程序{what}。多半是没有权限：请检查{whose}的权限，设了“拒绝”的要去掉；属于别的用户时，请那个用户或管理员来改。权限没问题的话，可能是{or}被安全软件拦住了。"
+    )
+}
+
+fn no_new_files(folders: &[String]) -> String {
+    let each: Vec<String> =
+        folders.iter().map(|dir| if dir.is_empty() { "你的文件夹".into() } else { format!("子文件夹“{dir}”") }).collect();
+    refused(&format!("在{}里新建文件", each.join("、")), "这个位置", "")
+}
+
+/// Why nothing was done with those of `busy` that the system does not let the program have, and what helps; and the
+/// others, which another program has open. `then`: what to do after that.
 pub(super) fn denied(root: &Path, busy: &[String], then: &str) -> (String, Vec<String>) {
     // Asked once: each file is told in one way.
-    let rights: Vec<(&String, Option<NoRight>)> = busy.iter().map(|rel| (rel, no_right(root, rel))).collect();
-    let of = |right: Option<NoRight>| rights.iter().filter(|(_, known)| *known == right).map(|(rel, _)| (*rel).clone()).collect::<Vec<_>>();
+    let all: Vec<(String, Option<Denied>)> = busy.iter().map(|rel| (rel.clone(), denial(root, rel))).collect();
+    let mut out = in_words(&all);
+    if !out.is_empty() {
+        out.push_str(then);
+    }
+    (out, all.into_iter().filter(|(_, why)| why.is_none()).map(|(rel, _)| rel).collect())
+}
+
+fn in_words(all: &[(String, Option<Denied>)]) -> String {
+    let of = |which: Denied| all.iter().filter(|(_, why)| *why == Some(which.clone())).map(|(rel, _)| rel.clone()).collect::<Vec<_>>();
     let mut out = String::new();
-    for (files, what, needed) in [
-        (of(Some(NoRight::Read)), "读取“{}”的权限，程序没法核对里面的内容", "读取和写入"),
-        (of(Some(NoRight::Replace)), "改名或删除“{}”的权限，程序没法换掉它", "读取、写入和删除"),
-    ] {
+    for (files, what) in [(of(Denied::Read), "读取"), (of(Denied::Replace), "改名或删除")] {
         if !files.is_empty() {
-            let what = what.replace("{}", &every(&files));
-            out.push_str(&format!("你没有{what}。请先加上你自己的{needed}权限（文件属于别的用户时，请那个用户或管理员来加），{then}"));
+            out.push_str(&refused(&format!("{what}“{}”", every(&files)), "它和所在文件夹", "别的程序正要删除它，或者"));
         }
     }
-    (out, of(None))
+    let folders: BTreeSet<&String> =
+        all.iter().filter_map(|(_, why)| if let Some(Denied::Add(dir)) = why { Some(dir) } else { None }).collect();
+    if !folders.is_empty() {
+        out.push_str(&no_new_files(&folders.into_iter().cloned().collect::<Vec<_>>()));
+    }
+    out
+}
+
+/// What the disk said while the program was at work on `at` (a folder ends with `/`), one of `files` or beside it.
+pub(super) fn disk_error(root: &Path, files: &[String], at: Option<&str>, error: &io::Error) -> String {
+    if is_denied(error) {
+        let folders: BTreeSet<String> = files.iter().filter_map(|rel| closed_folder(root, rel)).collect();
+        if !folders.is_empty() {
+            return no_new_files(&folders.into_iter().collect::<Vec<_>>());
+        }
+        if let Some(rel) = at.filter(|rel| !rel.ends_with('/')) {
+            let (why, _) = denied(root, &[rel.to_string()], "");
+            if !why.is_empty() {
+                return why;
+            }
+        }
+    }
+    match at {
+        None => format!("磁盘报错：{error}。"),
+        Some("/") => format!("在你的文件夹里试着新建临时文件时，磁盘报错：{error}。"),
+        Some(at) => match at.strip_suffix('/') {
+            Some(dir) => format!("在子文件夹“{dir}”里试着新建临时文件时，磁盘报错：{error}。"),
+            None => format!("处理“{at}”和它旁边的临时文件时，磁盘报错：{error}。"),
+        },
+    }
 }
