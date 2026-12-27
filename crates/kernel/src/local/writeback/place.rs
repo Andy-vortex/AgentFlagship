@@ -82,7 +82,7 @@ impl Writer {
 
     /// The folder of the op is where it was: there, and reached through no link.
     pub(super) fn folder_there(ctx: &JournalCtx<'_>, k: usize) -> bool {
-        let (root, rel) = (&ctx.journal.root, &ctx.journal.ops[k].path);
+        let (root, rel) = (&ctx.journal.root, ctx.journal.ops[k].place());
         Writer::still_there(ctx)
             && join_rel(root, rel).parent().is_some_and(Path::is_dir)
             && check_parents_live(root, ctx.real_root, rel).is_ok()
@@ -98,7 +98,7 @@ impl Writer {
         // Nothing of the user's was in a folder that was made for the file, and nothing is left of a file
         // whose deletion is done: whoever deleted the folder since took nothing away.
         let absent = |rel: &String| fs::symlink_metadata(join_rel(&ctx.journal.root, rel)).is_err_and(|e| is_absent(&e));
-        let parents = parent_rels(&op.path);
+        let parents = parent_rels(op.place());
         let ours = op.kind == OpKind::Add && parents.iter().any(|dir| ctx.journal.created_dirs.contains(dir) && absent(dir));
         let deleted = op.kind == OpKind::Delete && op.status == OpStatus::Done && parents.iter().any(absent);
         !(ours || deleted)
@@ -108,7 +108,7 @@ impl Writer {
     /// deleted it: another folder is in the place of the one it is in.
     pub(super) fn is_nowhere(ctx: &JournalCtx<'_>, k: usize) -> bool {
         let op = &ctx.journal.ops[k];
-        let target = join_rel(&ctx.journal.root, &op.path);
+        let target = join_rel(&ctx.journal.root, op.place());
         let absent = |path: &Path| fs::symlink_metadata(path).is_err_and(|e| is_absent(&e));
         op.kind == OpKind::Modify
             && op.status == OpStatus::Pending
@@ -128,11 +128,11 @@ impl Writer {
             return TargetClass::Unreadable;
         }
         let op = &ctx.journal.ops[k];
-        if check_parents_live(&ctx.journal.root, ctx.real_root, &op.path).is_err() {
+        if check_parents_live(&ctx.journal.root, ctx.real_root, op.place()).is_err() {
             // Nothing of ours is there, and nobody looks where a link leads.
             return TargetClass::Other;
         }
-        let target = join_rel(&ctx.journal.root, &op.path);
+        let target = join_rel(&ctx.journal.root, op.place());
         let mut class = TargetClass::Unreadable;
         let read = self.retry_io_raw(|| {
             class = classify_target(op, &target)?;
@@ -201,7 +201,7 @@ impl Writer {
     /// The paths O, S and the other temporary one of the op.
     pub(super) fn names(ctx: &JournalCtx<'_>, k: usize) -> [PathBuf; 3] {
         let op = &ctx.journal.ops[k];
-        let target = join_rel(&ctx.journal.root, &op.path);
+        let target = join_rel(&ctx.journal.root, op.place());
         [&op.old, &op.tmp, &op.rtmp].map(|name| target.with_file_name(name))
     }
 
@@ -209,7 +209,7 @@ impl Writer {
     /// no journal of their own to see to it.
     pub(super) fn sync_renamed(&self, journal: &Journal, not_restored: &mut Vec<String>) {
         for op in journal.ops.iter().filter(|op| op.by_rename) {
-            let target = join_rel(&journal.root, &op.path);
+            let target = join_rel(&journal.root, op.place());
             // A folder that is not there (any more) has no names to keep.
             let failed = target.parent().is_some_and(|p| p.is_dir() && self.sync_dir_checked(p).is_err());
             if failed && !not_restored.contains(&op.path) {

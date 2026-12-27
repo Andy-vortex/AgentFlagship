@@ -76,7 +76,7 @@ impl Writer {
     }
 
     fn exec_modify(&self, ctx: &mut JournalCtx<'_>, k: usize, dir: Direction) -> Result<StepResult, WritebackError> {
-        let rel = ctx.journal.ops[k].path.clone();
+        let rel = ctx.journal.ops[k].place().to_string();
         let target = join_rel(&ctx.journal.root, &rel);
         let parent = target.parent().unwrap_or(&ctx.journal.root).to_path_buf();
         let (exp_old, exp_new, img_rel, stage_name, m5_name, target_mode) = match dir {
@@ -272,7 +272,7 @@ impl Writer {
     }
 
     fn exec_delete(&self, ctx: &mut JournalCtx<'_>, k: usize, dir: Direction) -> Result<StepResult, WritebackError> {
-        let rel = ctx.journal.ops[k].path.clone();
+        let rel = ctx.journal.ops[k].place().to_string();
         let target = join_rel(&ctx.journal.root, &rel);
         let parent = target.parent().unwrap_or(&ctx.journal.root).to_path_buf();
         let exp_old = match dir {
@@ -355,7 +355,7 @@ impl Writer {
     }
 
     fn exec_add(&self, ctx: &mut JournalCtx<'_>, k: usize, dir: Direction) -> Result<StepResult, WritebackError> {
-        let rel = ctx.journal.ops[k].path.clone();
+        let rel = ctx.journal.ops[k].place().to_string();
         let target = join_rel(&ctx.journal.root, &rel);
         let parent = target.parent().unwrap_or(&ctx.journal.root).to_path_buf();
         let (img_rel, img_hash, stage_name, target_mode) = match dir {
@@ -437,7 +437,7 @@ impl Writer {
     }
 
     fn exec_chmod(&self, ctx: &mut JournalCtx<'_>, k: usize, dir: Direction) -> Result<StepResult, WritebackError> {
-        let rel = ctx.journal.ops[k].path.clone();
+        let rel = ctx.journal.ops[k].place().to_string();
         let target = join_rel(&ctx.journal.root, &rel);
         let exp_hash = ctx.journal.ops[k].old_hash.clone();
         let target_mode = match dir {

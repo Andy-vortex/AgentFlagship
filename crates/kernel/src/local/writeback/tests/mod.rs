@@ -37,6 +37,7 @@ mod recovery;
 mod safety_and_busy;
 mod state_machine;
 mod touch_only;
+mod traits;
 mod undo_and_matrix;
 
 use super::*;
@@ -125,6 +126,7 @@ fn mk_add(path: &str, src: PathBuf, hash: String) -> Change {
         new_mode: Some(MODE_FILE),
         new_source: Some(src),
         keep_replaced: false,
+        traits: Default::default(),
     }
 }
 
@@ -138,6 +140,7 @@ fn mk_modify(path: &str, old_hash: String, src: PathBuf, new_hash: String) -> Ch
         new_mode: Some(MODE_FILE),
         new_source: Some(src),
         keep_replaced: false,
+        traits: Default::default(),
     }
 }
 
@@ -151,6 +154,7 @@ fn mk_delete(path: &str, old_hash: String) -> Change {
         new_mode: None,
         new_source: None,
         keep_replaced: false,
+        traits: Default::default(),
     }
 }
 
@@ -164,6 +168,7 @@ fn mk_chmod(path: &str, hash: String, old_mode: u32, new_mode: u32) -> Change {
         new_mode: Some(new_mode),
         new_source: None,
         keep_replaced: false,
+        traits: Default::default(),
     }
 }
 

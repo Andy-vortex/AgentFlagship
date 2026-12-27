@@ -384,7 +384,7 @@ pub(super) fn validate_journal_names(journal: &Journal) -> bool {
     }
     let mut op_parents = BTreeSet::new();
     for (idx, op) in journal.ops.iter().enumerate() {
-        if is_unsafe_path(&op.path) {
+        if is_unsafe_path(&op.path) || is_unsafe_path(op.place()) || !names::is_spelling(&op.path, op.place()) {
             return false;
         }
         if !is_valid_tmp_name(&op.tmp, ".tmp") || !is_valid_tmp_name(&op.rtmp, ".tmp") || !is_valid_tmp_name(&op.old, ".old") {
@@ -400,7 +400,7 @@ pub(super) fn validate_journal_names(journal: &Journal) -> bool {
         {
             return false;
         }
-        for pr in parent_rels(&op.path) {
+        for pr in parent_rels(&op.path).into_iter().chain(parent_rels(op.place())) {
             op_parents.insert(pr);
         }
     }
@@ -414,7 +414,7 @@ pub(super) fn validate_journal_names(journal: &Journal) -> bool {
 
 pub(super) fn collect_residual_temp_ops(journal: &Journal, not_restored: &mut Vec<String>) {
     for op in &journal.ops {
-        let target = join_rel(&journal.root, &op.path);
+        let target = join_rel(&journal.root, op.place());
         let parent = target.parent().unwrap_or(&journal.root);
         let ours = |name: &String| !super::guard::is_apart(op, name) && fs::symlink_metadata(parent.join(name)).is_ok();
         let has_residual = ours(&op.tmp) || ours(&op.rtmp) || ours(&op.old);

@@ -873,6 +873,7 @@ fn request(id: &str, place: &Place, plan: &Plan) -> Request {
             new_hash: c.after.as_ref().map(|(_, b)| b.clone()),
             new_mode: c.after.as_ref().map(|(m, _)| *m),
             new_source: source,
+            traits: Default::default(),
             kind,
         });
     }

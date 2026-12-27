@@ -232,7 +232,8 @@ impl Writer {
                 }
                 continue;
             }
-            self.ensure_planned_parents(ctx, &rel)?;
+            let place = ctx.journal.ops[k].place().to_string();
+            self.ensure_planned_parents(ctx, &place)?;
             self.free_names(ctx, k)?;
             let step = match self.execute_op(ctx, k, Direction::Forward) {
                 Ok(step) => step,
@@ -259,7 +260,7 @@ impl Writer {
     fn note_away(&self, ctx: &mut JournalCtx<'_>, k: usize, live: bool, run: &Run) {
         let there = Writer::folder_there(ctx, k);
         let op = &ctx.journal.ops[k];
-        let target = join_rel(&ctx.journal.root, &op.path);
+        let target = join_rel(&ctx.journal.root, op.place());
         let mut here: Vec<String> = [&op.old, &op.tmp, &op.rtmp].into_iter().cloned().collect();
         here.retain(|name| there && exists(&target.with_file_name(name)));
         if here.iter().any(|name| !op.away.anew.contains(name)) {
@@ -275,13 +276,14 @@ impl Writer {
             may.old = may.old.filter(|_| !matches!(op.phase, Phase::M1 | Phase::D0));
         } else if there && state == JournalState::Prepared && op.status == OpStatus::Pending && op.dir == Direction::Forward {
             // On record after it was made, and nothing was done with it before the next record.
-            let absent = !exists(&join_rel(&ctx.journal.root, &op.path));
+            let absent = !exists(&join_rel(&ctx.journal.root, op.place()));
             may.sure = op.phase == Phase::M1 || matches!(op.phase, Phase::A1 | Phase::D0 | Phase::D1) && absent;
             // One that is there as it was has never been moved.
-            let never = op.phase == Phase::D0 && self.is_still(&join_rel(&ctx.journal.root, &op.path), &op.old_hash).is_ok_and(|same| same);
+            let never =
+                op.phase == Phase::D0 && self.is_still(&join_rel(&ctx.journal.root, op.place()), &op.old_hash).is_ok_and(|same| same);
             may.old = may.old.filter(|_| !never);
         } else if there && op.dir == Direction::Restore && op.phase == Phase::A1 {
-            may.sure = !exists(&join_rel(&ctx.journal.root, &op.path));
+            may.sure = !exists(&join_rel(&ctx.journal.root, op.place()));
         }
         // On its way out it was moved aside, in whatever state the journal is by now, and it is nowhere here. Made anew
         // from the backup it looks as if nothing had happened: so that is kept on record.
@@ -319,7 +321,7 @@ impl Writer {
             run.stuck.insert(rel);
             return Ok(());
         }
-        let target = join_rel(&ctx.journal.root, &rel);
+        let target = join_rel(&ctx.journal.root, ctx.journal.ops[k].place());
         let [old, tmp, rtmp] = Writer::names(ctx, k);
         let op = &ctx.journal.ops[k];
         let has_old = exists(&old) && !is_apart(op, &op.old);
@@ -400,7 +402,7 @@ impl Writer {
             let old = Writer::beside(ctx, k, |op| &op.old);
             if exists(&old) && !is_apart(&ctx.journal.ops[k], &ctx.journal.ops[k].old) {
                 // Its own file is still there: not a copy, but that one.
-                let target = join_rel(&ctx.journal.root, &rel);
+                let target = join_rel(&ctx.journal.root, ctx.journal.ops[k].place());
                 self.swap_back(ctx, k, &target, &old)?;
                 run.restored.push(rel);
                 return Ok(());

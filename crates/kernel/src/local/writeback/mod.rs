@@ -21,9 +21,10 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use crate::local::journal::{
-    self, Away, Direction, JOURNAL_VERSION, Journal, JournalOp, JournalProbe, JournalState, OpKind, OpStatus, Phase, blob_id_file,
+    self, Away, Direction, JOURNAL_VERSION, Journal, JournalOp, JournalProbe, JournalState, OpKind, OpStatus, Phase, Traits, blob_id_file,
     copy_hashed, sync_dir,
 };
+use crate::local::names::{Names, is_spelling};
 use crate::local::registry;
 use crate::orchestrator::git_run;
 use crate::{fsutil, util, workspace_files};
@@ -55,6 +56,15 @@ pub(crate) struct Change {
     pub new_mode: Option<u32>,
     pub new_source: Option<PathBuf>,
     pub keep_replaced: bool,
+    /// Of an undo: what the record says the file had. It only counts for one that is not there.
+    pub traits: Traits,
+}
+
+impl Change {
+    /// See [`JournalOp::place`].
+    fn place(&self) -> &str {
+        self.traits.spelled.as_deref().unwrap_or(&self.path)
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -691,9 +701,11 @@ impl Writer {
         let mut planned_set: BTreeSet<String> = BTreeSet::new();
         let mut journal_ops: Vec<JournalOp> = Vec::with_capacity(req.changes.len());
 
+        let mut names = Names::new(&req.root);
         for (idx, ch) in req.changes.iter().enumerate() {
+            let mut traits = ch.traits.clone();
             let mut op_conflict = false;
-            for pr in parent_rels(&ch.path) {
+            for pr in parent_rels(ch.place()) {
                 let p = join_rel(&req.root, &pr);
                 match fs::symlink_metadata(&p) {
                     Err(e) if journal::is_absent(&e) => {
@@ -721,7 +733,7 @@ impl Writer {
                 continue;
             }
 
-            let target = join_rel(&req.root, &ch.path);
+            let target = join_rel(&req.root, ch.place());
             let meta_opt = match fs::symlink_metadata(&target) {
                 Err(e) if journal::is_absent(&e) => None,
                 Err(e) => {
@@ -767,6 +779,8 @@ impl Writer {
                             return self.finish_clean_outcome_before_prepared(&jdir, replaced_run_dir.as_deref(), busy);
                         }
                     };
+                    // The user's file keeps its own name, whatever the member calls it.
+                    traits.spelled = Some(names.on_disk(&ch.path)).filter(|name| *name != ch.path && is_spelling(name, &ch.path));
                     let pre_name = format!("pre/{idx}");
                     let pre_path = jdir.join(&pre_name);
                     let actual_hash = match copy_hashed(&mut file, len, &pre_path) {
@@ -792,7 +806,7 @@ impl Writer {
                                 Err(e) => return Err(self.fail_before_prepared(&jdir, None, "create replaced dir", e)),
                             }
                         }
-                        let dst = join_rel(&base, &ch.path);
+                        let dst = join_rel(&base, traits.spelled.as_deref().unwrap_or(&ch.path));
                         if let Some(parent) = dst.parent()
                             && let Err(e) = fsutil::ensure_private_dir(parent)
                         {
@@ -848,6 +862,7 @@ impl Writer {
                 left: Vec::new(),
                 away: Away::default(),
                 end: None,
+                traits,
             });
         }
 
@@ -932,12 +947,13 @@ impl Writer {
 
         for k in 0..ctx.journal.ops.len() {
             let path = ctx.journal.ops[k].path.clone();
-            if let Some(parent) = join_rel(&ctx.journal.root, &path).parent() {
+            let place = ctx.journal.ops[k].place().to_string();
+            if let Some(parent) = join_rel(&ctx.journal.root, &place).parent() {
                 touched_parents.insert(parent.to_path_buf());
             }
 
             // Create any planned parent directories for this op, shallowest first.
-            if let Err(err) = self.ensure_planned_parents(&mut ctx, &path) {
+            if let Err(err) = self.ensure_planned_parents(&mut ctx, &place) {
                 #[cfg(test)]
                 if matches!(err, WritebackError::InjectedCrash(_)) {
                     return Err(err);
@@ -1316,9 +1332,10 @@ pub(crate) fn undo_request(record_dir: &Path, new_id: &str) -> Result<Request, W
                 new_mode: None,
                 new_source: None,
                 keep_replaced: false,
+                traits: Traits::default(),
             },
             OpKind::Delete => {
-                for pr in parent_rels(&op.path) {
+                for pr in parent_rels(op.place()) {
                     new_dirs.insert(pr);
                 }
                 let pre = op.pre.as_ref().ok_or_else(|| WritebackError::Journal("missing pre image for Delete".into()))?;
@@ -1331,6 +1348,7 @@ pub(crate) fn undo_request(record_dir: &Path, new_id: &str) -> Result<Request, W
                     new_mode: op.old_mode,
                     new_source: Some(record_dir.join(pre)),
                     keep_replaced: false,
+                    traits: op.traits.clone(),
                 }
             }
             OpKind::Modify => {
@@ -1344,6 +1362,7 @@ pub(crate) fn undo_request(record_dir: &Path, new_id: &str) -> Result<Request, W
                     new_mode: op.old_mode,
                     new_source: Some(record_dir.join(pre)),
                     keep_replaced: false,
+                    traits: Traits::default(),
                 }
             }
             OpKind::Chmod => Change {
@@ -1355,6 +1374,7 @@ pub(crate) fn undo_request(record_dir: &Path, new_id: &str) -> Result<Request, W
                 new_mode: op.old_mode,
                 new_source: None,
                 keep_replaced: false,
+                traits: Traits::default(),
             },
         };
         changes.push(change);

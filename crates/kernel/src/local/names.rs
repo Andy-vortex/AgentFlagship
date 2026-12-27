@@ -68,6 +68,12 @@ fn is_same(a: &Path, b: &Path) -> bool {
     same_file::is_same_file(a, b).unwrap_or(false)
 }
 
+/// Whether the two are one path in another case, or with letters like é written the other way.
+pub(crate) fn is_spelling(a: &str, b: &str) -> bool {
+    let nfc = icu_normalizer::ComposingNormalizerBorrowed::new_nfc();
+    nfc.normalize(&a.to_lowercase()) == nfc.normalize(&b.to_lowercase())
+}
+
 /// Those of `changes` (a path, and whether there is to be a file afterwards) that this disk takes for the file of
 /// another one, or for one of `stays`: files that are not changed. Each with that other name. To be asked of all
 /// changes, before any of them is left out as done already: a renaming in the case alone looks half done, as the

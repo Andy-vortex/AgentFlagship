@@ -164,9 +164,26 @@ pub(crate) struct JournalProbe {
     pub dst: String,
 }
 
+/// What a file has besides its content. A journal from before this was kept says nothing of it.
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct Traits {
+    /// The path of the user's file as their disk spells it, when that is another way than `path` (`A.TXT`, and the
+    /// member calls it `a.txt`). A file that is put there gets this name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub spelled: Option<String>,
+}
+
+impl Traits {
+    pub fn is_nothing(&self) -> bool {
+        *self == Traits::default()
+    }
+}
+
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct JournalOp {
+    /// As the member and the copy call it; see [`JournalOp::place`].
     pub path: String,
     pub kind: OpKind,
     pub old_hash: Option<String>,
@@ -197,6 +214,15 @@ pub(crate) struct JournalOp {
     /// The last look, by which the journal was closed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub end: Option<End>,
+    #[serde(default, skip_serializing_if = "Traits::is_nothing")]
+    pub traits: Traits,
+}
+
+impl JournalOp {
+    /// The path of the file as the user's disk spells it: everything that is looked at, moved or put there goes by it.
+    pub fn place(&self) -> &str {
+        self.traits.spelled.as_deref().unwrap_or(&self.path)
+    }
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]

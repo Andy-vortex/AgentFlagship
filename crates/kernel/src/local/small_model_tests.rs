@@ -379,6 +379,7 @@ impl Bench {
             left: Vec::new(),
             away: Away::default(),
             end: None,
+            traits: Default::default(),
         };
         let name = |digit: &str, ext: &str| format!(".agentoffice-{}{ext}", digit.repeat(32));
         let z = JournalOp {

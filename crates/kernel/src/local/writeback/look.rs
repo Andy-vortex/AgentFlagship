@@ -66,7 +66,7 @@ impl Writer {
     /// Reads only.
     pub(super) fn look(&self, ctx: &JournalCtx<'_>, k: usize, live: bool) -> End {
         let op = &ctx.journal.ops[k];
-        let target = join_rel(&ctx.journal.root, &op.path);
+        let target = join_rel(&ctx.journal.root, op.place());
         let clear = Writer::way_is_clear(ctx, k);
         let now = if !clear || Writer::out_of_sight(ctx, k) {
             Now::Unseen
@@ -235,7 +235,7 @@ impl Writer {
     /// Something of ours is still beside the file.
     pub(super) fn has_residue(ctx: &JournalCtx<'_>, k: usize) -> bool {
         let op = &ctx.journal.ops[k];
-        let target = join_rel(&ctx.journal.root, &op.path);
+        let target = join_rel(&ctx.journal.root, op.place());
         let ours = |name: &&String| !is_apart(op, name) && exists(&target.with_file_name(name));
         Writer::way_is_clear(ctx, k) && [&op.old, &op.tmp, &op.rtmp].iter().any(ours)
     }

@@ -153,7 +153,7 @@ impl Writer {
         // The second name of the target can go whatever is written in the file: it stays under the first one. There are
         // none without hard links, where some network shares have one number for all files.
         let op = &ctx.journal.ops[k];
-        let second = !op.by_rename && same_file::is_same_file(join_rel(&ctx.journal.root, &op.path), path).unwrap_or(false);
+        let second = !op.by_rename && same_file::is_same_file(join_rel(&ctx.journal.root, op.place()), path).unwrap_or(false);
         let mut held = if second { None } else { self.hold(path)? };
         let hash = match &mut held {
             Some(held) => {
@@ -208,7 +208,7 @@ impl Writer {
         let mut held: Vec<&Change> = changes.iter().filter(|ch| matches!(ch.kind, OpKind::Modify | OpKind::Delete)).collect();
         let mut attempt = 0u32;
         loop {
-            held.retain(|ch| contain::volume::hold(&join_rel(root, &ch.path)).is_err_and(|e| is_busy_error(&e)));
+            held.retain(|ch| contain::volume::hold(&join_rel(root, ch.place())).is_err_and(|e| is_busy_error(&e)));
             if held.is_empty() || attempt >= self.tuning.busy_retries {
                 return held.into_iter().map(|ch| ch.path.clone()).collect();
             }
@@ -219,7 +219,7 @@ impl Writer {
 
     /// Every folder from the root to the file is the one it was, as far as there are any.
     pub(super) fn way_is_clear(ctx: &JournalCtx<'_>, k: usize) -> bool {
-        Writer::still_there(ctx) && check_parents_live(&ctx.journal.root, ctx.real_root, &ctx.journal.ops[k].path).is_ok()
+        Writer::still_there(ctx) && check_parents_live(&ctx.journal.root, ctx.real_root, ctx.journal.ops[k].place()).is_ok()
     }
 
     /// The rule of [`Self::touch`] for removing `path`, which has the content `hash`. `Ok(false)`: it is nothing
@@ -236,7 +236,7 @@ impl Writer {
             return Ok(false);
         }
         let op = &ctx.journal.ops[k];
-        let target = join_rel(&ctx.journal.root, &op.path);
+        let target = join_rel(&ctx.journal.root, op.place());
         if op.new_hash.as_ref() == Some(hash) || same_file::is_same_file(&target, path).unwrap_or(false) {
             return Ok(true);
         }
@@ -303,7 +303,7 @@ impl Writer {
     /// The path of one of the names of the op beside its target.
     pub(super) fn beside(ctx: &JournalCtx<'_>, k: usize, name: fn(&JournalOp) -> &String) -> PathBuf {
         let op = &ctx.journal.ops[k];
-        join_rel(&ctx.journal.root, &op.path).with_file_name(name(op))
+        join_rel(&ctx.journal.root, op.place()).with_file_name(name(op))
     }
 
     /// What has to stay under one of our names. A power cut in the middle of a rename can leave a file on a
@@ -313,7 +313,7 @@ impl Writer {
     /// nobody made here.
     pub(super) fn set_apart(&self, ctx: &mut JournalCtx<'_>, k: usize, after_a_cut: bool) -> Result<(), WritebackError> {
         let op = &ctx.journal.ops[k];
-        let target = join_rel(&ctx.journal.root, &op.path);
+        let target = join_rel(&ctx.journal.root, op.place());
         // One that the user has deleted meanwhile is nothing to tell of any more.
         let mut left: Vec<String> =
             op.left.iter().filter(|rel| exists(&join_rel(&ctx.journal.root, rel.trim_end_matches('/')))).cloned().collect();
