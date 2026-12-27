@@ -384,6 +384,69 @@ test('line 5: a question the kernel does not follow stays open and says what sti
   assert.equal(tid('schedule-standing').textContent, '已启用');
 });
 
+// ---- a sentence that was not begun (O4h)
+const held = (status = 'PENDING') => {
+  const plan = { planId: 'p', planMarkdown: '', revisionCount: 0, status, originMessageId: 'm_origin', originalGoal: '今天怎么样', proposedTasks: [], heldTurn: { reason: 'supervisor_not_read_only', supervisorId: 'codex', supervisorName: 'Codex' } };
+  return { id: 'm_card', sessionId: 's', senderId: 'codex', senderName: 'Codex', type: 'PLAN_APPROVAL_CARD', content: '', timestamp: 2, planPayload: plan };
+};
+const showHeld = async (status?: string) => {
+  const message = held(status);
+  const origin = { id: 'm_origin', sessionId: 's', senderId: 'user', senderName: '定时任务·早会', type: 'USER_TEXT', content: '今天怎么样', timestamp: 1, source: { kind: 'schedule', scheduleId: ID, name: '早会' } };
+  useOfficeStore.setState({ messages: [origin, message] });
+  app.render(h('div', null, h(ScheduleEntry), h(PlanApprovalCard, { plan: message.planPayload, message })));
+  await settle();
+};
+
+test('held: the card says what fell due, why nothing began and where to begin; only a click begins it, once', async () => {
+  await start();
+  await showHeld();
+  const card = tid('held-turn');
+  assert.match(card.textContent, /定时发起 · 早会/);
+  assert.match(card.textContent, /到点了.*今天怎么样.*没法保证「Codex」只读.*没有调用它.*现在开始.*都会跳过/);
+  assert.equal(/重新规划|确认方案|提交修订/.test(card.textContent), false, 'it is no plan');
+  assert.match(tid('held-turn-state').textContent, /没有自动开始，等你点/);
+  assert.equal(tid('held-turn-state').querySelectorAll('svg').length, 1, 'a sign beside the words');
+  assert.equal(document.activeElement === tid('held-turn-start'), false);
+  assert.deepEqual(sent(), []);
+
+  // A key that is held since before the focus came here begins nothing.
+  await user.down('Enter');
+  tid('held-turn-start').focus();
+  await user.keep('Enter', true);
+  await user.up('Enter');
+  assert.deepEqual(sent(), []);
+
+  kernel.hold = [];
+  await press('held-turn-start');
+  await press('held-turn-start');
+  assert.deepEqual(sent(), [['POST', '/api/sessions/s/plan/approve', { planId: 'p', messageId: 'm_card', revisionCount: 0 }]]);
+});
+
+test('held: it can be put away; what became of it is told by a sign and words, without buttons', async () => {
+  await start();
+  await showHeld();
+  await press('held-turn-drop');
+  assert.deepEqual(writes(), ['POST /api/sessions/s/plan/cancel']);
+  const signs = [shape(tid('held-turn-state'))];
+  for (const [status, words] of [['APPROVED', '你点了开始'], ['CANCELLED', '没有开始，你收起了']] as const) {
+    await showHeld(status);
+    assert.equal(tid('held-turn-state').textContent, words);
+    none('held-turn-start');
+    none('held-turn-drop');
+    signs.push(shape(tid('held-turn-state')));
+  }
+  assert.notEqual(signs[0], signs[1]);
+});
+
+test('held: while it waits no run is promised', async () => {
+  await start([one()]);
+  await press('schedule-entry');
+  useOfficeStore.setState({ messages: [held()] });
+  await settle();
+  assert.equal(tid('schedule-standing').textContent, '到点会跳过');
+  assert.match(tid('schedule-plan-waits').textContent, /没有自动开始/);
+});
+
 // ---- the cost
 test('cost: the form names the supervisor and what it costs; the tick is empty, needed, and gone with another supervisor', async () => {
   await openPanel([], {}, { supervisor: 'gpt' });
@@ -401,6 +464,7 @@ test('cost: the form names the supervisor and what it costs; the tick is empty, 
   useOfficeStore.setState({ activeSession: { ...session, supervisorAgentId: 'claude' } });
   await settle();
   assert.match(tid('schedule-cost').textContent, /「Claude Code」是本机编程工具/);
+  assert.match(tid('schedule-cost').textContent, /我知道：到点后会调用模型，可能不止一次，可能产生费用/);
   await press('schedule-form-save');
   assert.deepEqual(sent(), [], 'the yes was about the other one');
 });

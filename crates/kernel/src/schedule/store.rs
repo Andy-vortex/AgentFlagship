@@ -21,7 +21,12 @@ pub fn up(conn: &Connection) -> rusqlite::Result<()> {
     conn.execute_batch(include_str!("../../sql/012_schedules.sql"))
 }
 
-/// The user's agreement that every run calls the supervisor, and which supervisor it was about.
+/// Which words the user agreed to. An agreement to earlier words is none: those said that a run calls the supervisor
+/// once, which was never sure. Raise it when what a run may cost changes. It is stored before the supervisor's id, so
+/// an older kernel that reads it takes it for another supervisor and asks again too.
+const COST_WORDS: &str = "2:";
+
+/// The user's agreement that a run calls models and may cost money, and which supervisor it was about.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CostAck {
     pub at: i64,
@@ -47,6 +52,11 @@ pub struct Schedule {
     pub updated_at: i64,
     /// The session's supervisor now. Read with the row, never written.
     pub supervisor: String,
+}
+
+/// The supervisor of a stored agreement, if it was given to the words of now.
+fn agreed_now(stored: String) -> Option<String> {
+    stored.strip_prefix(COST_WORDS).map(str::to_string)
 }
 
 impl Schedule {
@@ -100,7 +110,7 @@ fn read(row: &Row) -> rusqlite::Result<Schedule> {
         grace_minutes: row.get(7)?,
         next_run_at: row.get(8)?,
         last_run_at: row.get(9)?,
-        cost_ack: at.zip(agent).map(|(at, agent)| CostAck { at, agent }),
+        cost_ack: at.zip(agent.and_then(agreed_now)).map(|(at, agent)| CostAck { at, agent }),
         created_at: row.get(12)?,
         updated_at: row.get(13)?,
         supervisor: row.get(14)?,
@@ -147,7 +157,7 @@ pub fn insert(conn: &Connection, s: &Schedule) -> rusqlite::Result<()> {
             s.next_run_at,
             s.last_run_at,
             s.cost_ack.as_ref().map(|a| a.at),
-            s.cost_ack.as_ref().map(|a| a.agent.as_str()),
+            s.cost_ack.as_ref().map(|a| format!("{COST_WORDS}{}", a.agent)),
             s.created_at,
             s.updated_at
         ],
@@ -169,7 +179,7 @@ pub fn save(conn: &Connection, s: &Schedule) -> rusqlite::Result<()> {
             s.grace_minutes,
             s.next_run_at,
             s.cost_ack.as_ref().map(|a| a.at),
-            s.cost_ack.as_ref().map(|a| a.agent.as_str()),
+            s.cost_ack.as_ref().map(|a| format!("{COST_WORDS}{}", a.agent)),
             s.updated_at,
             s.id
         ],

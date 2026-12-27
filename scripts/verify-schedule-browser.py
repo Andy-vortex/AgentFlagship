@@ -11,6 +11,8 @@ The scheduled tasks of a conversation (block O4f), against the kernel's own chec
   6. 停用 and 删除 ask first, with the focus on the button that changes nothing; Enter changes nothing. The sentence that
      was sent keeps its mark after the task is gone.
   7. Nothing overlaps or runs out of the header and the panel, from a wide window to a narrow one.
+  8. A supervisor that cannot be held to reading: the sentence waits on a card that says so, nothing is called, the focus is
+     not on its button, and one click says yes to that very card.
 """
 import json, os, shutil, socket, subprocess, sys, tempfile
 from pathlib import Path
@@ -126,7 +128,7 @@ with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_
 
         # 2. Run now while a plan waits.
         at('schedule-run-now').click()
-        expect(at('schedule-told')).to_contain_text('上次的方案还在等你确认，这次没有发送')
+        expect(at('schedule-told')).to_contain_text('上次的方案还在等你确认，或有句没开始的话在等你，这次没有发送')
         expect(at('schedule-told')).to_contain_text('怎么办：到对话里确认、修改或取消那份方案')
         assert [m['id'] for m in pending()] == waiting
         assert not [m for m in detail()['messages'] if m.get('source')]
@@ -264,7 +266,45 @@ with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_
             page.screenshot(path=str(out / f'7-page-{width}-{scheme}.png'))
         print('PASS sizes: nothing overlaps or runs out, from 1440 to 480', flush=True)
 
-        assert len(approvals) == 1 and not errors, (approvals, errors)
+        # 8. A sentence that was not begun.
+        page.set_viewport_size({'width': 1440, 'height': 900})
+        page.emulate_media(color_scheme='light')
+        sid = kernel('POST', '/api/sessions', {'title': '早会', 'workspacePath': detail()['workspacePath'], 'supervisorAgentId': 'codex'}, 201)['session']['session']['id']
+        light = kernel('POST', f'/api/sessions/{sid}/schedules', {'name': '早安', 'content': '你好，今天怎么样', 'spec': {'kind': 'daily', 'time': '09:00'}, 'costAck': True}, 201)['schedule']
+        start()
+        entry.click()
+        at('schedule-run-now').click()
+        expect(at('schedule-told')).to_contain_text('已发送')
+        expect(at('schedule-plan-waits')).to_contain_text('没有自动开始')
+        expect(at('schedule-standing')).to_have_text('到点会跳过')
+        page.keyboard.press('Escape')
+        card = at('held-turn')
+        expect(card).to_have_count(1)
+        expect(card.get_by_test_id('plan-scheduled')).to_have_text('定时发起 · 早安')
+        expect(card.get_by_test_id('held-turn-state')).to_have_text('没有自动开始，等你点')
+        for words in ('你好，今天怎么样', '只读不改', '没有调用它'):
+            expect(card).to_contain_text(words)
+        assert [m['senderId'] for m in detail()['messages']][1:] == ['codex'] and pending()[0]['planPayload']['heldTurn']['supervisorId'] == 'codex', detail()['messages']
+        expect(at('held-turn-start')).to_be_enabled()
+        expect(at('held-turn-start')).not_to_be_focused()
+        assert len(approvals) == 1
+        for scheme in ('light', 'dark'):
+            page.emulate_media(color_scheme=scheme)
+            still(page, '[data-testid=held-turn]')
+            page.screenshot(path=str(out / f'8-held-{scheme}.png'))
+        page.emulate_media(color_scheme='light')
+        busy = kernel('POST', f"/api/schedules/{light['id']}/run", {})['run']
+        assert (busy['status'], busy['reasonCode']) == ('skipped_busy', 'busy_pending_plan'), busy
+        with page.expect_response('**/plan/approve'):
+            at('held-turn-start').click()
+        waits = pending()[0]
+        assert approvals[1:] == [{'planId': waits['planPayload']['planId'], 'messageId': waits['id'], 'revisionCount': 0}], approvals
+        at('held-turn-drop').click()
+        expect(at('held-turn-state')).to_have_text('没有开始，你收起了')
+        assert pending() == []
+        print('PASS held: a sentence nobody could be called for only to read waits on a card, and one click is the yes', flush=True)
+
+        assert len(approvals) == 2 and not errors, (approvals, errors)
         browser.close()
     except Exception:
         if page:
