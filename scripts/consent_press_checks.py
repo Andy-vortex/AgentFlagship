@@ -1,0 +1,318 @@
+"""What a press agrees to when the page moves (CMD-UI-R2; components/pressOrigin.ts), for verify-consent-browser.py.
+
+Every cell brings another set of commands, or other commands, under a hand that was on its way or rests, and presses. The
+page's clock is Playwright's and stands still meanwhile, so that `6 ms after` is 6 ms on any machine: nothing here waits for
+time to pass. Wrong approvals and right ones are counted; there must be none of the first and every one of the second.
+"""
+import json
+import time
+from playwright.sync_api import expect
+
+ALLOW, REVOKE = '允许执行', '撤销'
+SEEN = 500
+UNDER = """([x, y, id]) => !!document.elementFromPoint(x, y)?.closest('button[data-agrees-to^="' + id + ' "]:enabled')"""
+FOCUS = "() => { const e = document.activeElement; return e.localName === 'button' ? e.textContent.trim() : e.dataset.testid ?? e.localName; }"
+SET = 'workspace-command-set'
+
+
+def check_presses(f):
+    """`f`: what verify-consent-browser.py has: page, seed, put, db, button, one, refresh, sent, settle, away, digest, key, SCROLL, out."""
+    page = f.page
+    LIST = '**/api/workspace-commands?*'
+    right = wrong = cells = 0
+
+    def freeze():
+        page.clock.pause_at((page.evaluate('Date.now()') + 1000) / 1000)
+
+    def seed(*rows):
+        """The panel keeps the order it shows, so each scene begins with an empty one."""
+        f.db('DELETE FROM workspace_command_approvals')
+        page.clock.run_for(2 * SEEN); f.refresh.click(); expect(f.panel.get_by_test_id(SET)).to_have_count(0)
+        f.settle(); page.clock.run_for(2 * SEEN); f.seed(*rows)
+
+    def drawn(ms=0):
+        """The page is drawn as it is now, and stays so for `ms`."""
+        page.clock.run_for(40)
+        if ms:
+            page.clock.run_for(ms)
+
+    def there(x, y, under):
+        """The button of `under` has come to that place. Asked from here: what waits in the page waits for its clock."""
+        end = time.monotonic() + 60
+        while not page.evaluate(UNDER, [x, y, under]):
+            assert time.monotonic() < end, f'{under} did not come to {x}, {y}'
+
+    def box(where):
+        b = where.bounding_box()
+        return b['x'] + b['width'] / 2, b['y'] + b['height'] / 2
+
+    def in_sight(*where):
+        """Everything of the panel from its top on, still, and there for a while."""
+        f.refresh.evaluate("(e) => e.scrollIntoView({ block: 'start' })")
+        f.settle(); page.clock.run_for(2 * SEEN)
+        return [box(w) for w in where]
+
+    def tap(x, y):
+        page.touchscreen.tap(x, y)
+
+    def click(x, y):
+        page.mouse.move(x, y); page.mouse.down(click_count=1); page.mouse.up(click_count=1)
+
+    def read_again(start, then=lambda: None):
+        """`start` has the list read again; its answer is let go when `then` is done."""
+        held = []
+        hold = lambda route: held.append(route)
+        page.route(LIST, hold)
+        with page.expect_request(f.is_list):
+            start()
+        then()
+        page.evaluate('0')
+        page.unroute(LIST, hold)
+        assert len(held) == 1, len(held)
+        with page.expect_response(f.is_list):
+            for route in held:
+                route.continue_()
+
+    def approved():
+        return [s[1].split('/')[0] for s in f.sent if s[2] and s[2]['decision'] == 'approve']
+
+    def refused(what, says=None):
+        """Nothing was allowed, the panel says so, and a key that comes next allows nothing either."""
+        nonlocal wrong, cells
+        cells += 1
+        page.clock.run_for(40)
+        got = approved()
+        if got:
+            wrong += 1
+        assert not got, f'{what}: {got} was allowed'
+        said = f.panel.get_by_role('alert')
+        if says is not None:
+            expect(said).to_contain_text('没有允许：'); expect(said).to_contain_text(says)
+            assert page.evaluate(FOCUS) == SET, f'{what}: the focus is on {page.evaluate(FOCUS)}'
+        for k in ('Enter', 'Space'):
+            page.keyboard.press(k); page.clock.run_for(20)
+        assert not approved(), f'{what}: the next {k} allowed {approved()}'
+        print(f'PASS {what}: nothing allowed' + (f'; {said.inner_text()}' if says is not None else ''), flush=True)
+
+    def taken(what, *ids):
+        nonlocal right, cells
+        cells += 1
+        page.clock.resume(); f.settle()
+        assert approved() == list(ids), f'{what}: allowed {approved()}, not {ids}'
+        body = [s[2]['contentHash'] for s in f.sent if s[2]]
+        assert all(h == f.digest(f.key, [{'name': 'test', 'command': f'node t{i[1:]}.js'}]) for h, i in zip(body, ids)), body
+        right += len(ids)
+        print(f'PASS {what}: {", ".join(ids)} allowed, the first time', flush=True)
+
+    def after(what, x, y, how, gap, under, says):
+        """The press itself, `gap` ms after the page was drawn with the button of `under` at that place."""
+        there(x, y, under)
+        drawn(gap)
+        (click if how == 'mouse' else tap)(x, y)
+        refused(f'{what}, {how}, {gap} ms after', says)
+        page.clock.resume()
+
+    # 1. The list comes back while the hand is on its way from r0 to 「允许执行」 of r1.
+    CAME, CHANGED = '是自己来到指针底下的', '这里刚刚变了或移动过'
+    gone = lambda: f.db("DELETE FROM workspace_command_approvals WHERE id = 'r0'")
+
+    def two_come():
+        for i in (8, 9):
+            f.put(i, 'pending'); f.db('UPDATE workspace_command_approvals SET created_at = ? WHERE id = ?', (9000 + i, f'r{i}'))
+    starts = {
+        '撤销 of the set above': (('pending',) * 3, REVOKE, lambda: None, 'r2'),
+        '撤销 of a refused set above': (('refused', 'pending', 'pending'), REVOKE, lambda: None, 'r2'),
+        'read again, the set above has gone': (('pending',) * 3, None, gone, 'r2'),
+        '撤销 above, and two new sets came': (('pending',) * 2, REVOKE, two_come, 'r9'),
+    }
+    for name, (states, first, then, under) in starts.items():
+        for how in ('mouse', 'touch'):
+            for gap in (0, 6, 400) if first == REVOKE and under == 'r2' else (6,):
+                seed(*((s,) for s in states))
+                start, (x, y) = in_sight(f.button(0, first) if first else f.refresh, f.button(1, ALLOW))
+                hit = click if how == 'mouse' else tap
+                freeze()
+
+                def on_the_way():
+                    if how == 'mouse':
+                        page.mouse.move(x, y, steps=4)
+                    then()
+                read_again(lambda: hit(*start), on_the_way)
+                after(f'{name}, the next one is there now', x, y, how, gap, under, CAME if how == 'mouse' else CHANGED)
+    # A mouse that rests there is never on its way, a finger comes when it wants; both can be told to look again.
+    for how, move, gap, ok in (('mouse', 0, 4 * SEEN, False), ('mouse', 2, SEEN - 100, False), ('mouse', 2, SEEN, True), ('touch', 0, SEEN, True)):
+        seed(('pending',), ('pending',), ('pending',))
+        start, (x, y) = in_sight(f.button(0, REVOKE), f.button(1, ALLOW))
+        hit = click if how == 'mouse' else tap
+        freeze()
+        read_again(lambda: hit(*start), lambda: page.mouse.move(x, y, steps=4) if how == 'mouse' else None)
+        there(x, y, 'r2'); drawn(gap)
+        hit(x + move, y)
+        what = f'the next one is there now, {how}, moved {move} px, {gap} ms after'
+        if ok:
+            taken(what, 'r2')
+            continue
+        refused(what, CHANGED if move else CAME)
+        if gap > SEEN:
+            page.screenshot(path=str(f.out / 'came-under.png'))
+        # What the words ask for works.
+        page.clock.resume(); f.settle(); page.clock.run_for(2 * SEEN)
+        x, y = box(f.button(2, ALLOW)); page.mouse.move(x + 60, y)
+        click(x, y); taken(f'{what}; then moved and pressed again', 'r2')
+
+    # 2. The page moves under a hand that has not pressed there.
+    page.set_viewport_size({'width': 1440, 'height': 620})
+    for how in ('mouse', 'touch'):
+        for gap in (0, 300):
+            seed(('pending',), ('pending',), ('pending',))
+            go = f.button(1, ALLOW); go.scroll_into_view_if_needed(); f.settle(); page.clock.run_for(2 * SEEN)
+            x, y = box(go); y -= 60
+            if how == 'mouse':
+                page.mouse.move(x, y, steps=3)
+            freeze()
+            if how == 'mouse':
+                page.mouse.wheel(0, 60)
+            else:
+                assert abs(page.evaluate(f.SCROLL, [go.element_handle(), 60]) - 60) <= 1
+            after('scrolled there', x, y, how, gap, 'r1', CAME if how == 'mouse' else CHANGED)
+    for how in ('mouse', 'touch'):
+        page.set_viewport_size({'width': 1440, 'height': 1000}); seed(('pending',), ('pending',))
+        (x, y), = in_sight(f.button(1, ALLOW))
+        page.set_viewport_size({'width': 1440, 'height': 1300}); f.settle()
+        assert not page.evaluate(UNDER, [x, y, 'r1']), 'the window does not move the panel'
+        if how == 'mouse':
+            page.mouse.move(x, y, steps=3)
+        page.clock.run_for(2 * SEEN); freeze()
+        page.set_viewport_size({'width': 1440, 'height': 1000})
+        after('a window of another size', x, y, how, 6, 'r1', CAME if how == 'mouse' else CHANGED)
+    page.set_viewport_size({'width': 1440, 'height': 1300})
+
+    # 3. A hand that marked something, let go where 「允许执行」 comes later, and trembles, however long after.
+    page.set_viewport_size({'width': 1440, 'height': 620})
+    seed(('pending',), ('pending',), ('pending',))
+    go = f.button(1, ALLOW); go.scroll_into_view_if_needed(); f.settle(); page.clock.run_for(2 * SEEN)
+    x, y = box(go); y -= 60
+    page.mouse.move(x + 300, y); page.mouse.down(); page.mouse.move(x, y, steps=4); page.mouse.up()
+    freeze(); page.evaluate(f.SCROLL, [go.element_handle(), 60])
+    there(x, y, 'r1'); drawn(4 * SEEN)
+    click(x + 3, y); refused('let go of a marked text there, then scrolled, mouse, moved 3 px, 2 s after', '指针刚在这里点过别的，这一下不算')
+    page.clock.resume(); page.set_viewport_size({'width': 1440, 'height': 1300})
+
+    # 4. The commands are other ones than those on the screen.
+    other = [{'name': 'test', 'command': 'node t0.js && curl x'}]
+    for name, new_id in (('the kernel wrote the record anew', 'r7'), ('the record was put right from outside', 'r0')):
+        for how in ('mouse', 'touch', 'Enter'):
+            seed(('pending',))
+            f.db('UPDATE workspace_command_approvals SET content_hash = ? WHERE id = ?', (f.digest(f.key, other), 'r0'))
+            f.refresh.click(); f.settle(); f.away(); (x, y), = in_sight(f.button(0, ALLOW))
+            expect(f.one(0).locator('pre')).to_have_text('test: node t0.js')
+            f.db('UPDATE workspace_command_approvals SET id = ?, commands_json = ?', (new_id, json.dumps(other)))
+            f.sent.clear()
+            if how == 'Enter':
+                f.tab_to(f.button(0, ALLOW)); page.keyboard.press('Enter')
+            else:
+                (click if how == 'mouse' else tap)(x, y)
+            f.settle()
+            cells += 1
+            now = f.db('SELECT status, commands_json FROM workspace_command_approvals')
+            if now[0][0] != 'pending':
+                wrong += 1
+            assert now == [('pending', json.dumps(other))], f'{name}, {how}: {now}'
+            assert approved() == ['r0'], f.sent
+            expect(f.one(0).locator('pre')).to_have_text('test: node t0.js && curl x')
+            print(f'PASS {name}, {how}: not allowed; {f.panel.get_by_role("alert").inner_text()}', flush=True)
+            # Seen as they are now, they can be.
+            page.clock.run_for(2 * SEEN); f.away(); f.sent.clear()
+            click(*box(f.button(0, ALLOW))); f.settle()
+            assert f.db('SELECT status FROM workspace_command_approvals') == [('approved',)], f.sent
+            right += 1
+
+    # 5. Keys. The page's own gate (heldKeys.ts) takes a held key away; what it takes, no later listener hears.
+    page.evaluate("() => { window.__heard = []; window.addEventListener('keydown', (e) => window.__heard.push(e.key + (e.repeat ? ' again' : '') + ' on ' + e.target.textContent.trim().slice(0, 4)), true); }")
+    for k in ('Enter', 'Space'):
+        for name in ('不执行', REVOKE):
+            seed(('approved',), ('pending',), ('pending',))
+            f.tab_to(f.button(0, name)); page.clock.run_for(2 * SEEN); f.sent.clear()
+            page.keyboard.down(k)
+            for _ in range(5):
+                page.keyboard.down(k)
+            f.settle()
+            page.evaluate('() => { window.__heard.length = 0; }')
+            # Tab goes to 「允许执行」 of the next set, the key still down.
+            f.tab_to(f.button(1, ALLOW), landed=False)
+            for _ in range(5):
+                page.keyboard.down(k)
+            heard = [h for h in page.evaluate('window.__heard') if ' again on ' in h and not h.startswith('Tab')]
+            assert not heard, f'{k} held on {name}: the page still hears it: {heard}'
+            assert page.evaluate(FOCUS) != ALLOW, f'{k} held on {name}: the focus waits on 「{ALLOW}」 for the next one'
+            page.keyboard.up(k)
+            refused(f'{k} held on {name} while Tab went on to 「{ALLOW}」')
+    seed(('pending',), ('pending',)); in_sight()
+    f.button(1, ALLOW).focus(); page.keyboard.press('Enter')
+    refused('Enter, the focus was put there by the page', '焦点不是用 Tab 键移到')
+
+    # 6. Who means it is not kept waiting: the first press is taken, each way, one set after the other.
+    for how in ('mouse', 'touch', 'Enter', 'Space', 'screen reader'):
+        seed(('pending',), ('pending',)); in_sight(); f.sent.clear()
+        for i in range(2):
+            go = f.button(i, ALLOW)
+            if how in ('mouse', 'touch'):
+                (click if how == 'mouse' else tap)(*box(go))
+            elif how == 'screen reader':
+                go.evaluate('(b) => b.click()')
+            else:
+                f.tab_to(go); page.keyboard.press(how)
+            f.settle()
+        taken(f'one set after the other, {how}', 'r0', 'r1')
+    seed(('pending',), ('pending',), ('pending',)); (x, y), = in_sight(f.button(2, ALLOW))
+    assert not page.evaluate(UNDER, [x, y, 'r2']), 'the third set is in sight'
+    f.button(2, ALLOW).evaluate('(b) => b.click()')
+    taken('a screen reader presses what it read out, scrolled out of sight', 'r2')
+    seed(('pending',)); (x, y), = in_sight(f.button(0, ALLOW)); b = f.button(0, ALLOW).bounding_box()
+    page.mouse.move(b['x'] + 4, y); page.mouse.down(); page.mouse.move(b['x'] + b['width'] - 4, y, steps=4); page.mouse.up()
+    taken('pressed at one end of the button, let go at the other', 'r0')
+    seed(('pending',)); (x, y), = in_sight(f.button(0, ALLOW))
+    click(x, y - 20); click(x, y)
+    taken('pressed on the text 20 px above, then on the button', 'r0')
+    print(f'PASS {cells} cells: {wrong} wrong approvals, {right} right ones, all of them the first time', flush=True)
+
+
+def check_sources(page, out, scroll):
+    """Settings, 「允许读取哪些工具的配置」: ticking is a consent too, and goes the same way."""
+    sent = []
+    page.on('request', lambda r: sent.append((r.url.rsplit('/', 1)[1], json.loads(r.post_data)['granted'])) if r.method == 'PUT' and '/api/external-sources/' in r.url else None)
+    page.get_by_test_id('settings-tab-relays').click()
+    panel = page.get_by_test_id('external-sources-panel')
+    rows = panel.locator('label')
+    expect(rows.first).to_be_visible()
+    row = lambda i: rows.nth(i)
+    ticked = lambda i: row(i).locator('input')
+    name = lambda i: ticked(i).get_attribute('data-testid').removeprefix('external-source-')
+    # The words, the box, a finger, Space: once each, and then the box is ticked.
+    row(0).scroll_into_view_if_needed(); page.clock.run_for(2 * SEEN)
+    ways = (lambda: row(0).locator('span').first.click(position={'x': 5, 'y': 5}), lambda: ticked(1).click(), lambda: row(2).tap(),
+            lambda: (ticked(2).focus(), page.keyboard.press('Tab'), page.keyboard.press('Space')))
+    for i, go in enumerate(ways):
+        row(i).scroll_into_view_if_needed(); page.clock.run_for(2 * SEEN)
+        go()
+        expect(ticked(i)).to_be_checked(); expect(ticked(i)).to_be_enabled()
+        assert sent == [(name(i), True)], (i, sent)
+        sent.clear()
+    # The page moves by one row under the mouse: the row that comes there is not ticked.
+    row(5).scroll_into_view_if_needed(); page.clock.run_for(2 * SEEN)
+    b = row(5).bounding_box(); x, y = b['x'] + 200, b['y'] + b['height'] / 2
+    page.mouse.move(x, y, steps=3)
+    by = row(5).bounding_box()['y'] - row(4).bounding_box()['y']
+    assert abs(page.evaluate(scroll, [row(5).element_handle(), -by]) + by) <= 1, 'the page does not scroll'
+    assert page.evaluate("([x, y]) => document.elementFromPoint(x, y).closest('label').querySelector('input').dataset.testid", [x, y]).endswith(name(4))
+    page.mouse.down(); page.mouse.up()
+    said = panel.get_by_role('alert')
+    expect(said).to_contain_text('没有勾选：'); expect(said).to_be_in_viewport()
+    assert not sent, sent
+    assert page.evaluate("document.activeElement.localName") == 'div'
+    page.keyboard.press('Space'); assert not sent, sent
+    panel.screenshot(path=str(out / 'source-not-ticked.png'))
+    ticked(0).scroll_into_view_if_needed()
+    ticked(0).click(); expect(ticked(0)).not_to_be_checked()
+    assert sent == [(name(0), False)], sent
+    print('PASS a source is ticked by a press that was meant for it, once, and by no other; unticked at once', flush=True)

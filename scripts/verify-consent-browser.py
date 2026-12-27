@@ -12,11 +12,15 @@ The panel 工作区命令 (settings, 模型路由): nothing lets a command run b
      not taken and the panel says why; after the pointer has been elsewhere, it is.
   6. A damaged record: the panel says that it cannot be allowed and the way out, and the way out works.
   7. The state of a set is a word, and every word has a contrast of 4.5 or more, in both themes, printed.
+  8. The page moves, or the commands change, under a hand that was on its way or rests (consent_press_checks.py).
+The page's clock is Playwright's: how long something has been to be seen before a press is set here, never waited for.
 """
 import hashlib, json, os, shutil, socket, sqlite3, subprocess, sys, tempfile
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
-from browser_session import STOP_ON_STDIN, connect, still, stop_fixture
+from types import SimpleNamespace
+from browser_session import STOP_ON_STDIN, connect, slowed, still, stop_fixture
+from consent_press_checks import SEEN, check_presses, check_sources
 from playwright.sync_api import expect, sync_playwright
 
 root = Path(__file__).resolve().parents[1]
@@ -78,8 +82,9 @@ with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_
     proc = subprocess.Popen([shutil.which('node'), '--experimental-strip-types',
                              'scripts/delivery-fixture.mts', str(port), 'EMPTY', STOP_ON_STDIN], cwd=root, env=env,
                             stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
-    browser = api.chromium.launch(channel='chrome', headless=True, args=['--disable-background-networking'])
-    page = browser.new_context(viewport={'width': 1440, 'height': 1300}, locale='zh-CN', has_touch=True).new_page()
+    browser = slowed(api.chromium.launch(channel='chrome', headless=True, args=['--disable-background-networking']))
+    page = browser.new_page(viewport={'width': 1440, 'height': 1300}, locale='zh-CN', has_touch=True)
+    page.clock.install()
     page.set_default_timeout(12000)
     errors, sent, lists = [], [], []
     page.on('pageerror', lambda e: errors.append(str(e)))
@@ -143,14 +148,15 @@ with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_
             expect(sets).to_have_count(len(rows)); idle()
             for i, row in enumerate(rows):
                 expect(one(i)).to_contain_text(WORD[row[0]])
-            away(); sent.clear()
+            away(); page.clock.run_for(2 * SEEN); sent.clear()
 
         status = lambda: dict(db('SELECT id, status FROM workspace_command_approvals'))
         allowed = lambda: {i for i, s in status().items() if s == 'approved'}
         approvals = lambda: [s for s in sent if s[2] and s[2]['decision'] == 'approve']
 
         def centre(where):
-            where.scroll_into_view_if_needed()
+            """Where to press it. It has been there to be seen by then, also when the page had to be scrolled."""
+            where.scroll_into_view_if_needed(); page.clock.run_for(2 * SEEN)
             box = where.bounding_box()
             return box['x'] + box['width'] / 2, box['y'] + box['height'] / 2
 
@@ -162,6 +168,12 @@ with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_
             idle()
             page.evaluate("() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)))")
             idle()
+
+        def tab_to(where, landed=True):
+            """The focus goes there as a user moves it, by Tab."""
+            where.focus(); page.keyboard.press('Shift+Tab'); page.keyboard.press('Tab')
+            if landed:
+                expect(where).to_be_focused()
 
         # 1. Every button sends what it says, once.
         says = {ALLOW: ('POST', 'approve', 'approved'), REFUSE: ('POST', 'refuse', 'refused'), REVOKE: ('DELETE', None, None)}
@@ -178,7 +190,7 @@ with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_
                     elif how == 'touch':
                         page.touchscreen.tap(x, y)
                     else:
-                        button(1, name).focus(); page.keyboard.press(how)
+                        tab_to(button(1, name)); page.keyboard.press(how)
                 states = panel.locator('[data-testid=workspace-command-set] button')
                 expect(states.locator('visible=true')).to_have_count(6)
                 for b in states.all():
@@ -198,7 +210,8 @@ with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_
 
         # 2 and 3. Every state x every button x every ending; then again without moving the hand.
         def changed_meanwhile():
-            db('UPDATE workspace_command_approvals SET content_hash = ? WHERE id = ?', ('0' * 64, 'r1'))
+            later = [{'name': 'test', 'command': 'node t1.js --later'}]
+            db('UPDATE workspace_command_approvals SET content_hash = ?, commands_json = ? WHERE id = ?', (digest(key, later), json.dumps(later), 'r1'))
 
         def arrive():
             put(9, 'pending'); db("UPDATE workspace_command_approvals SET created_at = 9000 WHERE id = 'r9'")
@@ -227,7 +240,7 @@ with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_
                 if how == 'mouse':
                     press(x, y)
                 else:
-                    target.focus(); page.keyboard.press(how)
+                    tab_to(target); page.keyboard.press(how)
             settle()
             what = f'{state} / {name} / {ending} / {how}'
             first, now = list(sent), allowed()
@@ -358,7 +371,7 @@ with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_
             expect(panel.get_by_role('alert')).to_have_text('这条记录对不上，不能允许。请点「撤销」，下次用到时会重新询问')
             assert status() == {'r0': 'pending'}
             panel.screenshot(path=str(out / 'damaged.png'))
-            away()
+            away(); page.clock.run_for(2 * SEEN)
             with page.expect_response(is_list):
                 button(0, name).click()
             settle()
@@ -377,6 +390,12 @@ with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_
             print(theme, json.dumps(found, ensure_ascii=False), flush=True)
             assert set(WORD.values()) <= set(found), found
             assert min(found.values()) >= 4.5, {k: v for k, v in found.items() if v < 4.5}
+        page.emulate_media(color_scheme='light')
+
+        # 8. The page moves under the hand.
+        check_presses(SimpleNamespace(page=page, panel=panel, seed=seed, put=put, db=db, button=button, one=one, refresh=refresh, sent=sent,
+                                      settle=settle, away=away, digest=digest, key=key, tab_to=tab_to, is_list=is_list, SCROLL=SCROLL, out=out))
+        check_sources(page, out, SCROLL)
         assert not errors, errors
         print('PASS', flush=True)
     finally:
