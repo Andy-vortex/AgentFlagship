@@ -415,21 +415,26 @@ async fn a_degraded_planner_says_so() {
         };
         let (tx, mut rx) = mpsc::channel(64);
         let cli = Cli { executable: stub.to_str().unwrap(), cwd: dir.to_str().unwrap(), level: "low", model: None, system: None };
-        let answer = {
+        let run = async {
             let _denied = denied.then(crate::containment::denied::deny);
-            run_claude_metered(cli, "goal", Duration::from_secs(limit), &tx, &CliProbe::default(), None).await
+            let answer = run_claude_metered(cli, "goal", Duration::from_secs(limit), &tx, &CliProbe::default(), None).await;
+            drop(tx);
+            answer
         };
-        drop(tx);
+        // Read meanwhile, as the page does: the channel is short and the planner waits for room in it.
         let mut said = String::new();
-        while let Some(piece) = rx.recv().await {
-            if let Stream::Terminal(text) = piece {
-                said.push_str(&text);
+        let shown = async {
+            while let Some(piece) = rx.recv().await {
+                if let Stream::Terminal(text) = piece {
+                    said.push_str(&text);
+                }
             }
-        }
+        };
+        let (answer, ()) = tokio::join!(run, shown);
         assert_eq!(answer.is_ok(), script == result, "{answer:?}");
         assert_eq!(answer.is_err_and(|e| e == PLANNER_OVERFLOW), script == flood);
         let (started, ended) = (said.find(&super::super::degraded::started()), said.find(&super::super::degraded::ended()));
-        assert_eq!((started.is_some(), ended.is_some()), (denied, denied), "{said:?}");
+        assert_eq!((started.is_some(), ended.is_some()), (denied, denied), "{:?}", crate::orchestrator::text::js_tail(&said, 400));
         assert!(!denied || started < ended);
     }
 }
