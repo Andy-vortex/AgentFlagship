@@ -90,6 +90,7 @@ async fn a_yes_does_not_cover_what_came_after_it() {
     assert!(!digests.contains(&was) && digests[1] != digests[2], "{digests:?}");
 
     let kept = place.trees.give_up("s1", &told).await;
+    assert_eq!(kept.len(), 1, "the folder stays, and it is told");
     assert!(kept[0].why.contains("确认删除以后，里面的内容又变了"), "{kept:?}");
     assert_eq!(fs::read_to_string(dir.join("new.txt")).unwrap(), "work, and more\n", "under its own name");
 
@@ -97,6 +98,7 @@ async fn a_yes_does_not_cover_what_came_after_it() {
     let told = place.trees.left_by("s1").await;
     meanwhile::set(|_, going| fs::write(going.join("late.txt"), "work\n").unwrap());
     let kept = place.trees.give_up("s1", &told).await;
+    assert_eq!(kept.len(), 1, "the folder stays, and it is told");
     assert!(kept[0].why.contains("里面的内容又变了"), "{kept:?}");
     assert!(dir.join("late.txt").exists());
 
