@@ -4,6 +4,7 @@
 use std::fs::{File, OpenOptions};
 use std::os::windows::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 
 use serde_json::json;
 
@@ -231,6 +232,35 @@ async fn a_file_that_is_locked_inside_is_named() {
     drop(program);
     f.undo().await.unwrap();
     assert_eq!((sub(&f).as_str(), f.open_journals()), (BEFORE, 0));
+    f.finished().await;
+}
+
+// Another program looks into the new file under the name it has first, and lets nobody remove that until it is to be
+// removed once more, when all is taken back. The disk says only that something is in use.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_error_beside_a_file_is_told_with_its_name() {
+    let f = with_more("lp1-beside", "sub/0.txt").await;
+    let program: Arc<Mutex<Option<File>>> = Arc::default();
+    let opened = program.clone();
+    f.faults(TestHooks {
+        before_remove: Some(Arc::new(move |k, path| {
+            let mut program = opened.lock().unwrap();
+            if k == 0 && program.is_none() && path.to_string_lossy().ends_with(".tmp") {
+                *program = Some(OpenOptions::new().read(true).share_mode(1 | 2).open(path).unwrap());
+            } else {
+                program.take();
+            }
+        })),
+        ..Default::default()
+    });
+    f.click("publish").await.unwrap_err();
+    let said = message(&f).await;
+    assert!(said.contains("处理“sub/0.txt”和它旁边的临时文件时，磁盘报错："), "{said}");
+    f.faults(TestHooks::default());
+    drop(program);
+    assert_eq!((sub(&f).as_str(), f.open_journals()), (BEFORE, 0), "{said}");
+    f.click("publish").await.unwrap();
+    assert_eq!(sub(&f), format!("0=new {AFTER}"));
     f.finished().await;
 }
 

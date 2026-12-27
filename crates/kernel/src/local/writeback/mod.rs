@@ -985,7 +985,7 @@ impl Writer {
                     return Err(err);
                 }
                 let cause = format!("{err:?}");
-                return self.rollback_then_return(&mut ctx, "io", None, Vec::new(), Some(cause), Err(err));
+                return self.rollback_then_return(&mut ctx, "io", None, Vec::new(), Some(cause), Err(err.at(&path)));
             }
 
             match self.execute_op(&mut ctx, k, Direction::Forward) {
@@ -1013,7 +1013,7 @@ impl Writer {
                         Ok(Outcome::Busy { busy: vec![path], not_restored: Vec::new() }),
                     );
                 }
-                Err(WritebackError::Io { context, error, at }) => {
+                Err(WritebackError::Io { context, error, .. }) => {
                     let cause = format!("{context}: {error}");
                     return self.rollback_then_return(
                         &mut ctx,
@@ -1021,7 +1021,7 @@ impl Writer {
                         None,
                         Vec::new(),
                         Some(cause),
-                        Err(WritebackError::Io { context, error, at }),
+                        Err(WritebackError::Io { context, error, at: Some(path) }),
                     );
                 }
                 #[cfg(test)]
