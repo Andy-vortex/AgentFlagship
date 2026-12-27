@@ -205,6 +205,11 @@ async fn collect_files(ctx: &Context) -> Result<Vec<Value>, NoAnswer> {
     let mut out = Vec::new();
     // Only a file Git was told of is in its lists; one it did not take is still a new file.
     for file in answers.untracked(dir).await?.into_iter().filter(|f| !shared(f)) {
+        if super::nested::none_in(dir, [file.as_str()]).is_err() {
+            // Not named to Git: it would stay in the index. The read-back refuses it by its name.
+            out.push(json!({"path": file, "additions": 0, "deletions": 0, "status": "added", "diff": ""}));
+            continue;
+        }
         match worktree::git(dir, &["--literal-pathspecs", "add", "-N", "--", &file]).await.done() {
             Ok(()) => {}
             Err(why) if why.ended == Ended::Exited => {

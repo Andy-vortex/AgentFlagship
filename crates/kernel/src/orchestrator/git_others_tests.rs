@@ -11,7 +11,7 @@ use super::git_silence_tests::git_project;
 use super::local_run_tests::git;
 use super::receipt::{Exit, ReceiptInput, ReceiptMeta, receipt_with};
 use crate::util::{NoEntry, NoRight, TestDir, now_ms, test_dir};
-use crate::worktree::{Context, Worktrees};
+use crate::worktree::{self, Context, Worktrees};
 
 /// What is given back when it is dropped.
 type Hold = Box<dyn std::any::Any>;
@@ -61,9 +61,19 @@ impl Run {
     /// As when a member has come to its end: the receipt, and with one that passed, its work in the candidate.
     async fn deliver(&self, name: &str, ctx: &Context) -> (Value, Result<Vec<String>, String>) {
         let file = format!("{name}.txt");
+        let task = json!({"role": "implement", "targetFiles": [file], "writeScope": [file]});
+        let receipt = self.receipt(name, ctx, &task).await;
+        let staged = match receipt["status"].as_str() {
+            Some("PASSED") => self.stage(ctx, Some(&[file])).await,
+            _ => Err("no receipt".into()),
+        };
+        (receipt, staged)
+    }
+
+    async fn receipt(&self, name: &str, ctx: &Context, task: &Value) -> Value {
         let input = ReceiptInput {
             thread: &json!({"id": name, "title": "写入", "attempt": 1, "maxAttempts": 3}),
-            task: &json!({"role": "implement", "targetFiles": [file], "writeScope": [file]}),
+            task,
             ctx: Some(ctx),
             exit: &Exit { code: Some(0), timed_out: false, started: true },
             log: "写好了",
@@ -75,12 +85,11 @@ impl Run {
             prior: &[],
             assistant: "写好了",
         };
-        let receipt = receipt_with(input, &self.trees, ReceiptMeta { timeout_s: 600, ..Default::default() }).await;
-        let staged = match receipt["status"].as_str() {
-            Some("PASSED") => self.candidate.stage(ctx, &self.first, Some(&[file]), None).await,
-            _ => return (receipt, Err("no receipt".into())),
-        };
-        (receipt, staged.map(|s| s.files).map_err(|e| e.to_string()))
+        receipt_with(input, &self.trees, ReceiptMeta { timeout_s: 600, ..Default::default() }).await
+    }
+
+    async fn stage(&self, ctx: &Context, scope: Option<&[String]>) -> Result<Vec<String>, String> {
+        self.candidate.stage(ctx, &self.first, scope, None).await.map(|s| s.files).map_err(|e| e.to_string())
     }
 
     async fn end(self) {
@@ -217,5 +226,214 @@ async fn what_a_member_left_in_the_tree_of_another_is_never_delivered() {
             let _ = std::fs::remove_dir_all(entry(ctx));
         }
     }
+    run.end().await;
+}
+
+/// What is said of a work tree or repository inside of the member's.
+fn names(told: &str, inner: &str) -> bool {
+    told.contains(&format!("还套着另一个工作树 / 仓库：{inner}；"))
+}
+
+// To Git a folder whose `.git` leads nowhere is a plain one, and all in it new files of the member: a whole tree of
+// somebody else in its delivery, for one `HEAD` that could not be read at that moment.
+#[tokio::test(flavor = "multi_thread")]
+async fn nothing_in_another_repository_inside_of_a_members_tree_is_its_work() {
+    let run = Run::new("inside").await;
+    let [removed, shut, gone] = STATES;
+    let (one, deeper) = ("src/inner", "src/a/b/inner");
+    let sound: (&str, Spoil) = ("sound", |_| Box::new(()));
+    let lost: (&str, Spoil) = ("gone", |folder| {
+        std::fs::remove_dir_all(folder).unwrap();
+        Box::new(())
+    });
+    // Where it is, whether its `.git` is a folder, and what is the matter with it.
+    let cases = [
+        (one, false, "", sound),
+        (one, false, "HEAD", removed),
+        (one, false, "HEAD", shut),
+        (one, false, "HEAD", gone),
+        (one, false, "", lost),
+        (deeper, false, "", sound),
+        (deeper, false, "HEAD", gone),
+        (one, true, "", sound),
+        (one, true, "HEAD", gone),
+        (deeper, true, "HEAD", shut),
+    ];
+    for (n, (place, folder, part, (state, spoil))) in cases.into_iter().enumerate() {
+        let scene = format!("{place}, .git a folder: {folder}, its {part:?} {state}");
+        let name = format!("m{n}");
+        let member = run.member(&name).await;
+        let (root, inner) = (&member.execution_path, member.execution_path.join(place));
+        std::fs::create_dir_all(inner.parent().unwrap()).unwrap();
+        let own = format!("src/{name}.txt");
+        std::fs::rename(root.join(format!("{name}.txt")), root.join(&own)).unwrap();
+        let at = inner.to_string_lossy().into_owned();
+        let kept = if folder {
+            git(&run.dir, &["clone", "-q", "--no-hardlinks", ".", &at]).await;
+            inner.join(".git")
+        } else {
+            git(&run.dir, &["worktree", "add", "-q", "-b", &format!("inner{n}"), &at, &run.first]).await;
+            entry(&Context { execution_path: inner.clone(), ..member.clone() })
+        };
+        std::fs::create_dir(inner.join("x")).unwrap();
+        std::fs::write(inner.join("x/deep.txt"), "别人的\n").unwrap();
+
+        let before = run.candidate.source_ref().await;
+        let held = spoil(&if part.is_empty() { kept.clone() } else { kept.join(part) });
+        let folder_scope = ["src".to_string()];
+        for scope in [Some(&folder_scope[..]), None] {
+            let task = json!({"role": "implement", "targetFiles": [own], "writeScope": scope});
+            let receipt = run.receipt(&name, &member, &task).await;
+            let told = receipt["summary"].as_str().unwrap();
+            assert!(receipt["status"] == "NEEDS_REWORK" && names(told, place), "{scene}, {scope:?}: {receipt}");
+            // Without a receipt that says so it does not get in either.
+            let staged = run.stage(&member, scope).await;
+            assert!(staged.as_ref().is_err_and(|told| names(told, place)), "{scene}, {scope:?}: {staged:?}");
+        }
+        // Nobody reads back what a designer delivers.
+        let receipt = run.receipt(&name, &member, &json!({"role": "design"})).await;
+        assert!(receipt["status"] != "PASSED" && names(receipt["summary"].as_str().unwrap(), place), "{scene}: {receipt}");
+        assert_eq!(run.candidate.source_ref().await, before, "{scene}");
+        assert_eq!(git(root, &["rev-parse", "HEAD"]).await, run.first, "{scene}: nothing was committed");
+        assert_eq!(git(root, &["ls-files", place]).await, "", "{scene}: nothing was named to Git");
+        assert_eq!(std::fs::read_to_string(inner.join("x/deep.txt")).unwrap(), "别人的\n", "{scene}");
+        drop(held);
+
+        // Taken away, it leaves nothing behind, and the member's own work counts.
+        std::fs::remove_dir_all(&inner).unwrap();
+        let task = json!({"role": "implement", "targetFiles": [own], "writeScope": ["src"]});
+        let receipt = run.receipt(&name, &member, &task).await;
+        assert_eq!(receipt["status"], "PASSED", "{scene}: {receipt}");
+        assert_eq!(run.stage(&member, Some(&folder_scope)).await, Ok(vec![own]), "{scene}");
+    }
+    run.end().await;
+}
+
+// It may have put them into a commit of its own, where neither "new" nor "changed" names them any more.
+#[tokio::test(flavor = "multi_thread")]
+async fn what_a_member_committed_out_of_another_tree_is_not_taken_either() {
+    let run = Run::new("inside-commit").await;
+    let member = run.member("m").await;
+    let inner = member.execution_path.join("src/inner");
+    std::fs::create_dir_all(inner.parent().unwrap()).unwrap();
+    git(&run.dir, &["worktree", "add", "-q", "-b", "inner", &inner.to_string_lossy(), &run.first]).await;
+    std::fs::remove_file(entry(&Context { execution_path: inner.clone(), ..member.clone() }).join("HEAD")).unwrap();
+    git(&member.execution_path, &["add", "--all"]).await;
+    let staged = run.stage(&member, None).await;
+    assert!(staged.as_ref().is_err_and(|told| names(told, "src/inner")), "only put into the index: {staged:?}");
+    assert_eq!(git(&member.execution_path, &["rev-parse", "HEAD"]).await, run.first, "nothing was committed for it");
+    git(&member.execution_path, &["commit", "-q", "-m", "all of it"]).await;
+    let listed = git(&member.execution_path, &["ls-files", "src/inner/"]).await;
+    assert!(!listed.is_empty(), "the scene: Git took the files of the other tree");
+    let staged = run.stage(&member, None).await;
+    assert!(staged.as_ref().is_err_and(|told| names(told, "src/inner")), "{staged:?}");
+    assert_eq!(run.candidate.source_ref().await, run.first);
+    run.end().await;
+}
+
+// A submodule belongs to the project: Git names its folder alone, and that it was moved on is the member's work.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_submodule_the_member_moved_on_is_still_its_work() {
+    let mut run = Run::new("inside-sub").await;
+    let sub = git_project("inside-sub-module").await;
+    let local = ["-c", "protocol.file.allow=always", "submodule"];
+    git(&run.dir, &[&local[..], &["add", "-q", &sub.to_string_lossy(), "sm"]].concat()).await;
+    git(&run.dir, &["commit", "-q", "-m", "a submodule"]).await;
+    run.first = git(&run.dir, &["rev-parse", "HEAD"]).await;
+    run.candidate.close(false).await.unwrap();
+    run.candidate = RunIntegration::open(&run.dir, "run_s").await.unwrap();
+    let member = run.member("m").await;
+    git(&member.execution_path, &[&local[..], &["update", "-q", "--init"]].concat()).await;
+    let sm = member.execution_path.join("sm");
+    let who = ["-c", "user.name=T", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false"];
+    git(&sm, &[&who[..], &["commit", "-q", "--allow-empty", "-m", "on"]].concat()).await;
+    assert_eq!(run.stage(&member, None).await, Ok(vec!["m.txt".into(), "sm".into()]));
+    run.end().await;
+}
+
+// While one registration cannot be read Git lists none, and what the disk says of the member's own is all there is.
+#[tokio::test(flavor = "multi_thread")]
+async fn without_a_list_only_a_tree_that_is_registered_where_it_stands_counts() {
+    let run = Run::new("unlisted").await;
+    let other = run.member("o").await;
+    // One that is gone does not stop Git from making its list, one that cannot be read does.
+    let unlisted = || NoRight::new(&entry(&other).join("commondir"));
+    type Change = fn(&Context, &Context);
+    let changes: [(&str, Change); 3] = [
+        ("its registration is of another folder", |member, other| {
+            std::fs::write(entry(member).join("gitdir"), other.execution_path.join(".git").to_string_lossy().as_bytes()).unwrap();
+        }),
+        ("its .git is that of another one", |member, third| {
+            std::fs::copy(third.execution_path.join(".git"), member.execution_path.join(".git")).unwrap();
+        }),
+        ("its registration is gone", |member, _| std::fs::remove_dir_all(entry(member)).unwrap()),
+    ];
+    for (n, (scene, change)) in changes.into_iter().enumerate() {
+        let (mine, theirs) = (format!("m{n}"), format!("t{n}"));
+        let (member, third) = (run.member(&mine).await, run.member(&theirs).await);
+        change(&member, &third);
+        let held = unlisted();
+        let mut taken = vec![run.stage(&member, None).await];
+        // Also when it is given out for the one whose `.git` it has.
+        taken.push(run.stage(&Context { branch_name: third.branch_name.clone(), ..member.clone() }, None).await);
+        let (receipt, staged) = run.deliver(&mine, &member).await;
+        drop(held);
+        assert!(taken.iter().all(Result::is_err), "{scene}: {taken:?}");
+        assert!(staged.is_err(), "{scene}: {receipt}");
+        assert_eq!(run.candidate.source_ref().await, run.first, "{scene}");
+        assert_eq!(std::fs::read_to_string(member.execution_path.join(format!("{mine}.txt"))).unwrap(), "成员写的\n", "{scene}");
+    }
+    // The project itself stands where it always did, but on another branch.
+    git(&run.dir, &["checkout", "-q", "-b", "another"]).await;
+    let held = unlisted();
+    assert!(!worktree::git(&run.dir, &["worktree", "list"]).await.ok, "the scene: Git has no list");
+    let moved = run.candidate.assert_ready().await;
+    drop(held);
+    git(&run.dir, &["checkout", "-q", "main"]).await;
+    let held = unlisted();
+    let back = run.candidate.assert_ready().await;
+    drop(held);
+    assert!(moved.is_err(), "another branch at the same commit is not the one the run began on");
+    assert!(back.is_ok(), "{back:?}");
+    run.end().await;
+}
+
+// A work tree may be registered soundly where it stands, on the branch the member was given, and be of another repository.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_work_tree_of_another_repository_is_refused_before_anything_is_committed_there() {
+    let run = Run::new("foreign").await;
+    let member = run.member("m").await;
+    let beside = test_dir("foreign-clone");
+    let copy = beside.join("copy").to_string_lossy().into_owned();
+    git(&run.dir, &["clone", "-q", "--no-hardlinks", ".", &copy]).await;
+    let place = beside.join("tree");
+    let branch = member.branch_name.clone().unwrap();
+    git(Path::new(&copy), &["worktree", "add", "-q", "-b", &branch, &place.to_string_lossy(), &run.first]).await;
+    std::fs::write(place.join("m.txt"), "别人的\n").unwrap();
+    let staged = run.stage(&Context { execution_path: place.clone(), ..member }, None).await;
+    assert!(staged.as_ref().is_err_and(|told| told.contains("不属于这个项目")), "{staged:?}");
+    assert_eq!(git(&place, &["rev-parse", "HEAD"]).await, run.first);
+    assert_eq!(git(&place, &["status", "--porcelain"]).await, "?? m.txt");
+    run.end().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_run_leaves_the_settings_of_the_users_repository_as_they_were() {
+    let run = Run::new("settings").await;
+    let file = run.dir.join(".git/config");
+    // Written anew: the kernel's own git has set the scene, and may have left something in it.
+    let before = "# mine\n[core]\n\trepositoryformatversion = 0\n\tbare = false\n\tautocrlf = false\n\
+                  [user]\n\tname = T\n\temail = t@example.invalid\n[commit]\n\tgpgsign = false\n";
+    std::fs::write(&file, before).unwrap();
+    let settings = || std::fs::read_to_string(&file).unwrap();
+    let member = run.member("m").await;
+    let (receipt, staged) = run.deliver("m", &member).await;
+    assert_eq!(staged, Ok(vec!["m.txt".into()]), "{receipt}");
+    assert_eq!(settings(), before, "after the work was taken");
+    let at = run.candidate.source_ref().await;
+    assert_eq!(run.candidate.publish(&at).await, (true, None));
+    assert_eq!(settings(), before, "after it was merged");
+    run.candidate.close(false).await.unwrap();
+    assert_eq!(settings(), before, "after the run");
     run.end().await;
 }

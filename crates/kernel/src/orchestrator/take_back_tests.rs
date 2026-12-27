@@ -434,11 +434,8 @@ async fn a_task_the_user_ended_before_its_start_does_not_ask_again() {
     f.end().await;
 }
 
-// Whoever still waits to hear what a click came to hears it when the kernel is closed, and does not keep it open.
-#[tokio::test(flavor = "multi_thread")]
-async fn a_click_that_waits_is_answered_when_the_kernel_is_closed() {
-    let (f, _dir, _) = ready("take-back-closing").await;
-    // A new run, as the approval registers it: nobody else has it, and what comes of it is not known yet.
+/// A new run, as the approval registers it: nobody else has it, and what comes of it is not known yet.
+fn registered(f: &Fixture) -> Arc<RunCtl> {
     let (abort_tx, abort) = tokio::sync::watch::channel(false);
     let run = Run {
         run_id: RUN.into(),
@@ -469,11 +466,32 @@ async fn a_click_that_waits_is_answered_when_the_kernel_is_closed() {
         stops: Default::default(),
     };
     let run = Arc::new(tokio::sync::Mutex::new(run));
-    let ctl = f.state.orchestrator.registry().insert(run, |order| RunCtl::new(RUN, &f.session, abort_tx, order)).unwrap();
+    f.state.orchestrator.registry().insert(run, |order| RunCtl::new(RUN, &f.session, abort_tx, order)).unwrap()
+}
+
+// Whoever still waits to hear what a click came to hears it when the kernel is closed, and does not keep it open.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_click_that_waits_is_answered_when_the_kernel_is_closed() {
+    let (f, _dir, _) = ready("take-back-closing").await;
+    let ctl = registered(&f);
     let mut click = Box::pin(take_back::came_to(&f.state, &f.session, "plan_a"));
     let mut hears = std::task::Context::from_waker(std::task::Waker::noop());
     assert!(click.as_mut().poll(&mut hears).is_pending(), "nothing is known yet");
     f.state.orchestrator.shut_down();
+    assert_eq!(click.as_mut().poll(&mut hears), std::task::Poll::Ready(Err(take_back::CLOSING.to_string())));
+    assert!(!ctl.answer(Ok(())), "the first answer counts");
+    drop(click);
+    f.end().await;
+}
+
+// Nobody is left then who would answer one that comes later.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_click_that_comes_when_the_kernel_was_closed_is_answered_at_once() {
+    let (f, _dir, _) = ready("take-back-closed").await;
+    f.state.orchestrator.shut_down();
+    let ctl = registered(&f);
+    let mut click = Box::pin(take_back::came_to(&f.state, &f.session, "plan_a"));
+    let mut hears = std::task::Context::from_waker(std::task::Waker::noop());
     assert_eq!(click.as_mut().poll(&mut hears), std::task::Poll::Ready(Err(take_back::CLOSING.to_string())));
     assert!(!ctl.answer(Ok(())), "the first answer counts");
     drop(click);
