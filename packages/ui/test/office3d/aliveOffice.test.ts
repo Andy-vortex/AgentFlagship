@@ -183,6 +183,7 @@ test('hidden: not one picture; shown again: it goes on, and nobody has jumped', 
   await o.run(1);
   assert.deepEqual(await o.run(30), new Array(30).fill(0));
   assert.equal(o.pace(), 'hidden');
+  assert.deepEqual([waiting.size, looks.length], [0, 0], 'nobody is even called: no frame asked for, no timer');
   const rain = rainOf(o).value;
   await o.show({ visible: true });
   const steps: number[] = [];
@@ -190,6 +191,27 @@ test('hidden: not one picture; shown again: it goes on, and nobody has jumped', 
   const each = await o.run(3, () => { steps.push(rainOf(o).value - was); was = rainOf(o).value; });
   for (const n of each) assert.ok(n >= QUIET_FPS - 1 && n <= idle.picturesPerSecond + 1, `${n}`);
   assert.ok(Math.max(...steps) <= 0.1 + 1e-9, `half a minute of rain at once: ${Math.max(...steps)}`);
+});
+
+test('hidden in the middle of a walk: the time nobody saw is no slow frame', async () => {
+  const o = await open();
+  await o.run(1);
+  const props = team();
+  const walker = props.people.find(p => !p.working)!;
+  o.times.length = 0;
+  const people = (x: number) => props.people.map(p => (p === walker ? { ...p, spot: { ...p.spot, x: p.spot.x + x, z: p.spot.z + 0.3 } } : p));
+  await o.show({ people: people(0.9) });
+  await o.run(1);
+  assert.equal(o.pace(), 'full');
+  await o.show({ visible: false });
+  await o.run(30);
+  await o.show({ visible: true, people: people(-0.9) });
+  await o.run(3);
+  assert.ok(o.times.length >= 2 && Math.max(...o.times) < 1000 / HZ + 0.01, `${o.times}`);
+});
+
+test('the canvas itself draws nothing either while it is hidden, whoever asks', () => {
+  assert.match(readFileSync(new URL('../../src/office3d/scene/OfficeCanvas.tsx', import.meta.url), 'utf8'), /<Canvas\s[^>]*?frameloop=\{props\.visible \? 'demand' : 'never'\}/);
 });
 
 test('a slow graphics card: fewer pictures, then a lower quality, then rest; a renderer in software rests at once', async () => {
