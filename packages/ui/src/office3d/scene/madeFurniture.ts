@@ -165,21 +165,28 @@ function meetingTable(): Part[] {
   ];
 }
 
-/** One corner of a place that is being looked at: two bars that meet at the back left, dark with a pale top, so they stand out on any floor. */
+/**
+ * One corner of a place that is being looked at: two bars that meet at the back left, dark with a pale stripe painted on top, so they
+ * stand out on any floor. One bent bar and a flat stripe: 20 triangles, and four of them are there when the budget is tightest.
+ */
 function placeCorner(): Part[] {
-  const [arm, wide] = [BRACKET_ARM, 0.045];
-  const edge = (arm - wide) / 2;
-  const bar = (inset: number, h: number, y: number, color: string) => [
-    box(arm - inset, h, wide - inset, color, [0, y, -edge]),
-    box(wide - inset, h, arm - wide, color, [-edge, y, wide / 2]),
+  const [half, wide] = [BRACKET_ARM / 2, 0.045];
+  /** The bent bar from above, `inset` smaller all round. */
+  const bent = (inset: number) => {
+    const [out, ends, inner] = [half - inset, half - inset, wide - half - inset];
+    return new THREE.Shape([[-out, out], [-out, -ends], [inner, -ends], [inner, -inner], [ends, -inner], [ends, out]].map(([x, y]) => new THREE.Vector2(x, y)));
+  };
+  const flat: Vec3 = [-Math.PI / 2, 0, 0];
+  return [
+    part(new THREE.ExtrudeGeometry(bent(0), { depth: 0.05, bevelEnabled: false }), INK, [0, 0, 0], flat),
+    part(new THREE.ShapeGeometry(bent(0.009)), CREAM, [0, 0.056, 0], flat),
   ];
-  return [...bar(0, 0.05, 0.025, INK), ...bar(0.018, 0.012, 0.056, CREAM)];
 }
 
 /** The arrow over such a place, pointing down at it: dark with a pale middle. */
 function placeArrow(): Part[] {
   return [
-    rod(0.13, 0.004, 0.17, 4, INK, [0, 0.085, 0]),
+    rod(0.13, 0, 0.17, 4, INK, [0, 0.085, 0]),
     rod(0.05, 0.05, 0.16, 4, INK, [0, 0.25, 0]),
     rod(0.062, 0.062, 0.05, 4, CREAM, [0, 0.25, 0]),
     rod(0.136, 0.136, 0.025, 4, CREAM, [0, 0.18, 0]),

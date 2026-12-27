@@ -176,7 +176,7 @@ export function cleanPaydays(entries: readonly LedgerEntry[]): string[] {
   return out;
 }
 
-/** Drops of sweat drawn at once: one draw call for all of them (scene/hanging.ts), 64 triangles each. */
+/** Drops of sweat drawn at once: one draw call for all of them (scene/hanging.ts), 48 triangles each. */
 export const MAX_SWEATING = 6;
 
 /** Who sweats: those whose task went wrong, the first few; the name tag tells of all of them. */

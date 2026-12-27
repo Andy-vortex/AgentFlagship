@@ -17,6 +17,7 @@ import { MARKER_MODELS } from '../../src/office3d/logic/furniture.ts';
 import { memberZoneOf } from '../../src/office3d/logic/members.ts';
 import { createOfficePlanner } from '../../src/office3d/logic/officePlan.ts';
 import { placeFinder, placeSpot } from '../../src/office3d/logic/placePreview.ts';
+import { leanGeometry } from '../../src/office3d/scene/leanMesh.ts';
 import { madeGeometry } from '../../src/office3d/scene/madeFurniture.ts';
 import type { OfficeCanvasProps } from '../../src/office3d/scene/OfficeCanvas.tsx';
 
@@ -518,6 +519,11 @@ test('the marks differ from the floor by light, not by colour alone, and cost fe
     most += (g.index!.count / 3) * (model === MARKER_MODELS.corner ? 4 : 1);
   }
   assert.ok(most <= 300, String(most));
+  // As the room draws a corner (scene/InstancedFurniture.tsx): the budget has room for four of these, not for more.
+  const corner = leanGeometry(madeGeometry(MARKER_MODELS.corner), MARKER_MODELS.corner);
+  assert.ok(Math.min(corner.index!.count, corner.drawRange.count) / 3 <= 20, `a corner is ${Math.min(corner.index!.count, corner.drawRange.count) / 3} triangles`);
+  const arrow = leanGeometry(madeGeometry(MARKER_MODELS.arrow), MARKER_MODELS.arrow);
+  assert.ok(Math.min(arrow.index!.count, arrow.drawRange.count) / 3 <= 34, `the arrow is ${Math.min(arrow.index!.count, arrow.drawRange.count) / 3}`);
 });
 
 for (const view of [700, 900, 1099, 1440]) {

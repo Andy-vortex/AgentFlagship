@@ -14,7 +14,7 @@ const FALL = 0.13;
 
 function dropGeometry(): THREE.BufferGeometry {
   // A pointed top on a round belly.
-  const outline = [[0, 0.075], [0.012, 0.045], [0.027, 0.012], [0.033, -0.012], [0.024, -0.035], [0, -0.045]].map(([x, y]) => new THREE.Vector2(x, y));
+  const outline = [[0, 0.075], [0.027, 0.012], [0.033, -0.012], [0.024, -0.035], [0, -0.045]].map(([x, y]) => new THREE.Vector2(x, y));
   const g = new THREE.LatheGeometry(outline.reverse(), 8);
   const at = g.getAttribute('position');
   const colors = new Float32Array(at.count * 3);
