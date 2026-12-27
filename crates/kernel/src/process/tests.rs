@@ -1165,3 +1165,14 @@ async fn a_run_is_reported_while_a_write_is_left_lying() {
     assert!(finished.stopped, "{finished:?}");
     assert!(!tokio::time::timeout(HANG_GUARD, write).await.expect("the write ends too"));
 }
+
+/// What ends that write is told by the run itself, once its child has exited and not before.
+#[tokio::test]
+async fn a_run_tells_its_writers_that_its_child_has_exited() {
+    let running = spawn_in(node("process.stdin.once('data',()=>process.exit(0))", &[]).with_stdin(), &registry()).unwrap();
+    let mut over = running.control.input_over.subscribe();
+    assert!(!*over.borrow(), "still running");
+    assert!(running.write(b"x").await);
+    tokio::time::timeout(HANG_GUARD, over.wait_for(|over| *over)).await.expect("the writers were never told").unwrap();
+    tokio::time::timeout(HANG_GUARD, running.wait()).await.expect("the run is reported");
+}

@@ -295,9 +295,8 @@ function assertRefusedReceipt(
     String(receipt.summary ?? ''),
     /^这个任务的说明太长（约 \d+ 字），成员启动不了。请把任务拆小，或减少附件和前置说明。$/,
   );
-  // 206 as a number of its own: the measured length may well contain those digits (32060).
-  assert.doesNotMatch(String(receipt.summary ?? ''), /os error|CreateProcessW|\b206\b/);
-  assert.doesNotMatch(String(receipt.testOutput ?? ''), /os error|CreateProcessW|\b206\b/);
+  // The whole of it, so nothing of the system's own words is in it.
+  assert.match(String(receipt.testOutput ?? ''), /^命令行长度 \d+ \/ 上限 \d+（UTF-16 码元）；提示词 \d+ 字$/);
   assert.equal(res.delivery.reason, 'WORK_INCOMPLETE');
 
   const lines = res.strippedLog.split(/\r?\n/);
