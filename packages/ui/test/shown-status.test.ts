@@ -203,25 +203,25 @@ const RAW: Record<string, [number, string]> = {
   'office3d/logic/members.ts': [8, 'the finer word of a member that memberState calls at work; whose tasks are done'],
   'store/useOfficeStore.ts': [17, 'what was just started; which thread is selected first; plans; installing a tool'],
 };
-/** Who asks for the state of a task alone, without asking what its member is at, and why that is enough. */
-const ASKS: Record<string, [number, string]> = {
-  'utils/shownStatus.ts': [9, 'the one place that makes the shown state'],
-  'utils/memberState.ts': [5, 'the one place that makes the state of a member'],
-  'utils/teamVoice.ts': [3, 'the sentence of a task; whether anything is open'],
-  'utils/deskSignals.ts': [5, 'what the button of a task says'],
-  'utils/flowEvents.ts': [1, 'the edge to a task'],
-  'office3d/logic/members.ts': [2, 'the finer word; how many colleagues a member waits for'],
-  'components/AgentTaskNode.tsx': [1, 'the word and the frame of a task'],
-  'components/ChatTimeline.tsx': [4, 'the line of a task in the conversation'],
-  'components/CommandPaletteModal.tsx': [2, 'a list of tasks'],
-  'components/ConversationHeader.tsx': [2, 'whether there may be new output behind the button'],
-  'components/FloatingWorkspaceWindow.tsx': [1, 'the count of memberState'],
-  'components/Flow2DView.tsx': [1, 'the name of the plan, beside the state of the leader'],
-  'components/HistoryDrawer.tsx': [2, 'the plans of old conversations'],
-  'components/InspectorPane.tsx': [3, 'the details of one task'],
-  'components/MemberControls.tsx': [2, 'what can be pressed for one task'],
-  'components/OfficeDirectoryView.tsx': [7, 'the list of tasks and its filters; the line of a card is about the task of its chip'],
-  'components/rosterCard.ts': [1, 'the line about a task'],
+/** Who asks for the state of a task alone, with what and how often, without asking what its member is at, and why that is enough. */
+const ASKS: Record<string, [string, string]> = {
+  'utils/shownStatus.ts': ['.atWork:2 isAtWork:1 shownStatus:3 stateOf:3', 'the one place that makes the shown state'],
+  'utils/memberState.ts': ['isLiveThread:3 stateOf:1 stateOfAgent:1', 'the one place that makes the state of a member'],
+  'utils/teamVoice.ts': ['isLiveThread:1 stateOf:2', 'the sentence of a task; whether anything is open'],
+  'utils/deskSignals.ts': ['stateOf:5', 'what the button of a task says'],
+  'utils/flowEvents.ts': ['shownStatus:1', 'the edge to a task'],
+  'office3d/logic/members.ts': ['isLiveThread:1 stateOf:1', 'the finer word; how many colleagues a member waits for'],
+  'components/AgentTaskNode.tsx': ['shownStatus:1', 'the word and the frame of a task'],
+  'components/ChatTimeline.tsx': ['shownStatus:4', 'the line of a task in the conversation'],
+  'components/CommandPaletteModal.tsx': ['getThreadStatusMeta:1 shownStatus:1', 'a list of tasks'],
+  'components/ConversationHeader.tsx': ['isLiveThread:1 stateOf:1', 'whether there may be new output behind the button'],
+  'components/FloatingWorkspaceWindow.tsx': ['countAtWork:1', 'the count of memberState'],
+  'components/Flow2DView.tsx': ['getPlanStatusMeta:1', 'the name of the plan, beside the state of the leader'],
+  'components/HistoryDrawer.tsx': ['getPlanStatusMeta:2', 'the plans of old conversations'],
+  'components/InspectorPane.tsx': ['getThreadStatusMeta:2 stateOf:1', 'the details of one task'],
+  'components/MemberControls.tsx': ['.atWork:1 stateOf:1', 'what can be pressed for one task'],
+  'components/OfficeDirectoryView.tsx': ['getThreadStatusMeta:2 isLiveThread:3 shownStatus:2', 'the list of tasks and its filters; the line of a card is about the task of its chip'],
+  'components/rosterCard.ts': ['stateOf:1', 'the line about a task'],
 };
 /** The words of the signs. Whoever wants one takes the name that comes with the state. */
 const SAYS: Record<string, [number, string]> = {
@@ -253,7 +253,9 @@ test('every place that looks at a state itself is known: a new one asks memberSt
     [ASKS, /(?<!function )(?<!const )\b(isAtWork|isLiveThread|countAtWork|shownStatus|stateOfAgent|stateOf|getThreadStatusMeta|getPlanStatusMeta)\b(?=[(),])(?![^\n]*from ')|\.atWork\b/g, 'asks for the state of a task'],
     [SAYS, /['"`>](在做|等你|等同事|出错了|在忙|执行中)['"`<]|人在忙|件在做/g, 'writes the word of a sign'],
   ] as const) {
-    const found = Object.fromEntries(files(src).map((path) => [path.slice(src.length).replaceAll('\\', '/'), [...code(path).matchAll(what)].length]).filter(([, n]) => n));
+    const seen = files(src).map((path) => [path.slice(src.length).replaceAll('\\', '/'), [...code(path).matchAll(what)].map(([name]) => name)] as const).filter(([, names]) => names.length);
+    // One that asks something else than before is a new one too, although the count is the same.
+    const found = Object.fromEntries(seen.map(([path, names]) => [path, table === ASKS ? [...new Set(names)].sort().map((name) => `${name}:${names.filter((n) => n === name).length}`).join(' ') : names.length]));
     assert.deepEqual(found, Object.fromEntries(Object.entries(table).map(([path, [n]]) => [path, n])), where);
     for (const [path, [, why]] of Object.entries(table)) assert.ok(why, path);
   }
