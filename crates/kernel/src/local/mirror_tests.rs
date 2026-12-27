@@ -359,6 +359,10 @@ async fn every_mirror_has_the_fixed_settings() {
     let hooks = mirror.join(".git").join(NO_HOOKS);
     assert_eq!(PathBuf::from(git_text(&mirror, &["config", "--local", "--get", "core.hookspath"])), hooks);
     assert!(hooks.is_dir() && names(&hooks).is_empty());
+    // Without it the user's global ignore list hides what members write, and it is lost without a word.
+    let ignores = mirror.join(".git").join("agentoffice-no-ignores");
+    assert_eq!(PathBuf::from(git_text(&mirror, &["config", "--local", "--get", "core.excludesfile"])), ignores);
+    assert_eq!(fs::read(&ignores).unwrap(), b"");
     #[cfg(windows)]
     assert_eq!(git_text(&mirror, &["config", "--local", "--get", "core.filemode"]), "false");
     assert_eq!(fs::read_to_string(mirror.join(".git/info/attributes")).unwrap(), "* -text -eol -filter -ident -working-tree-encoding\n");

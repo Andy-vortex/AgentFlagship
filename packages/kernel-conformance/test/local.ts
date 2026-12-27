@@ -56,8 +56,8 @@ export const recoveryOf = async (p: Work, run: string): Promise<any> => until(as
   ((await p.kernel.api<any>('GET /api/sessions/{id}/recoveries', { params: { id: p.sessionId } })).body as any[]).find(r => r.runId === run), 'recovery of ' + run);
 
 /** An imported folder with a session, checks and reviews allowed, and its `test` command agreed to. */
-export async function openForWork(t: TestContext, files: Record<string, string>): Promise<Work> {
-  const kernel = await startFlowKernel(t);
+export async function openForWork(t: TestContext, files: Record<string, string>, env: Record<string, string> = {}): Promise<Work> {
+  const kernel = await startFlowKernel(t, { env });
   const made = path.join(kernel.root, '我的 资料');
   mkdirSync(made);
   const folder = realpathSync.native(made);

@@ -27,6 +27,13 @@ pub const STAGING_PREFIX: &str = "mirror.partial-";
 const COPY_TMP: &str = "agentoffice-copy.tmp";
 /// `core.hooksPath` points at this empty folder inside `.git`: no hook ever runs in a mirror.
 const NO_HOOKS: &str = "agentoffice-no-hooks";
+/// `IGNORES_KEY` points at this empty file inside `.git`: what a member writes is hidden by the rules
+/// of the project (`info/exclude`, its own `.gitignore` files), never by the ignore list the user keeps
+/// for all their repositories. That one took delivered files away without a word.
+const NO_IGNORES: &str = "agentoffice-no-ignores";
+/// Set, it also keeps git from its default place for that list (`$XDG_CONFIG_HOME/git/ignore`,
+/// `~/.config/git/ignore`).
+const IGNORES_KEY: &str = "core.excludesfile";
 
 /// `git add` / `git commit` of an import may take long (design 4.3); they never use the 15 s limit
 /// of `worktree.rs`.
@@ -49,8 +56,8 @@ const MOVE_PAUSE: Duration = Duration::from_millis(200);
 pub const ATTRIBUTES: &str = "* -text -eol -filter -ident -working-tree-encoding\n";
 pub const IDENTITY_NAME: &str = "AgentOffice";
 pub const IDENTITY_EMAIL: &str = "agentoffice@localhost.invalid";
-/// Repository settings of every mirror (design 4.1); `core.hooksPath` and, on Windows,
-/// `core.filemode=false` are added by `configure`.
+/// Repository settings of every mirror (design 4.1); `core.hooksPath`, `core.excludesFile` and, on
+/// Windows, `core.filemode=false` are added by `configure`.
 pub const FIXED_CONFIG: &[(&str, &str)] = &[
     ("core.autocrlf", "false"),
     ("core.eol", "lf"),
@@ -687,17 +694,46 @@ async fn record_settings(area: &Area, repo: &Path, settings: &[(&str, &str)]) ->
     let file = repo.join(".git").join("config");
     let from_init = fs::read_to_string(&file).map_err(|e| io_error("读 git 设置", e))?;
     area.put(&file, mirror_config::with_settings(&from_init, settings).as_bytes())?;
-    let listed = git(repo, &["config", "--local", "--list", "-z"], SMALL_GIT_LIMIT).await?;
-    mirror_config::check(&listed, settings).map_err(MirrorError::Git)
+    read_back(repo, settings).await?.map_err(MirrorError::Git)
 }
 
-/// Writes the settings, `info/attributes`, `info/exclude` and the empty hooks folder of a fresh
-/// repository at `repo`, which will live at `final_place`.
+/// Whether git reads `settings` from the repository's own config as they are meant.
+async fn read_back(repo: &Path, settings: &[(&str, &str)]) -> Result<Result<(), String>, MirrorError> {
+    let listed = git(repo, &["config", "--local", "--list", "-z"], SMALL_GIT_LIMIT).await?;
+    Ok(mirror_config::check(&listed, settings))
+}
+
+/// The mirror's ignore list for all repositories is its own empty file. An import sets it up; copies
+/// made before that get it here, before a sync looks at them and before any run starts on them
+/// (`work::mark`), also one that goes on without a sync. An error means that a member's files could
+/// still go missing without a word, so nothing may start. Git itself changes the config of a copy that
+/// is in use: it replaces the file whole.
+pub async fn only_own_ignores(area: &Area) -> Result<(), MirrorError> {
+    let mirror = area.mirror();
+    let file = mirror.join(".git").join(NO_IGNORES);
+    if !fs::symlink_metadata(&file).is_ok_and(|m| m.is_file() && m.len() == 0) {
+        area.unlink(&file)?;
+        area.put(&file, b"")?;
+    }
+    let place = file.to_string_lossy();
+    let wanted = [(IGNORES_KEY, &*place)];
+    if read_back(&mirror, &wanted).await?.is_ok() {
+        return Ok(());
+    }
+    git(&mirror, &["config", "--local", "--replace-all", IGNORES_KEY, &place], SMALL_GIT_LIMIT).await?;
+    read_back(&mirror, &wanted).await?.map_err(MirrorError::Git)
+}
+
+/// Writes the settings, `info/attributes`, `info/exclude`, the empty hooks folder and the empty ignore
+/// list of a fresh repository at `repo`, which will live at `final_place`.
 async fn configure(area: &Area, repo: &Path, final_place: &Path, options: &ScanOptions<'_>) -> Result<(), MirrorError> {
     let hooks = final_place.join(".git").join(NO_HOOKS);
     let hooks_text = hooks.to_string_lossy();
     let mut settings: Vec<(&str, &str)> = FIXED_CONFIG.to_vec();
     settings.push(("core.hookspath", &hooks_text));
+    let ignores = final_place.join(".git").join(NO_IGNORES);
+    let ignores_text = ignores.to_string_lossy();
+    settings.push((IGNORES_KEY, &ignores_text));
     if cfg!(windows) {
         settings.push(("core.filemode", "false"));
     }
@@ -705,6 +741,7 @@ async fn configure(area: &Area, repo: &Path, final_place: &Path, options: &ScanO
     let info = repo.join(".git").join("info");
     area.make_dir(&info)?;
     area.make_dir(&repo.join(".git").join(NO_HOOKS))?;
+    area.put(&repo.join(".git").join(NO_IGNORES), b"")?;
     area.put(&info.join("attributes"), ATTRIBUTES.as_bytes())?;
     area.put(&info.join("exclude"), exclude_text(options).as_bytes())
 }
@@ -897,6 +934,7 @@ pub async fn sync(
         return Err(MirrorError::NotImported);
     }
     area.free_of_links()?;
+    only_own_ignores(area).await?;
     let repaired = !status(&mirror, SYNC_GIT_LIMIT).await?.is_empty();
     if repaired {
         restore(area, &mirror, "HEAD").await?;
@@ -1023,6 +1061,9 @@ pub mod out;
 #[cfg(test)]
 #[path = "mirror_config_tests.rs"]
 mod config_tests;
+#[cfg(test)]
+#[path = "mirror_ignores_tests.rs"]
+mod ignores_tests;
 #[cfg(test)]
 #[path = "mirror_tests.rs"]
 mod tests;

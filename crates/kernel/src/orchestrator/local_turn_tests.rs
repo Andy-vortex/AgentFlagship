@@ -294,6 +294,30 @@ async fn a_resumed_run_waits_for_its_turn_too() {
     f.end().await;
 }
 
+// A run that goes on after an update is not synced first; its copy is from a version that let the user's
+// global ignore list hide what members write. It gets its own list before anybody works, or nobody does.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_resumed_run_on_an_old_copy_works_with_the_copys_own_ignore_list() {
+    let f = Fixture::new("dlv3-resumed").await;
+    let (file, lock) = (f.mirror.join(".git/agentoffice-no-ignores"), f.mirror.join(".git/config.lock"));
+    git(&f.mirror, &["config", "--local", "--unset", "core.excludesFile"]).await;
+    std::fs::remove_file(&file).unwrap();
+    // With a record of its own a run is a resumed one: it is not synced.
+    let record = json!({"sessionId": f.session.clone(), "phase": "INTERRUPTED"});
+    f.state.db.call(move |conn| crate::orchestrator::runs::save_run(conn, "run_resumed", &record)).await.unwrap();
+    let resume = || DispatchOptions { run_id: "run_resumed".into(), recovery: Some((None, vec![])), ..Default::default() };
+    std::fs::write(&lock, "").unwrap();
+    let refused = dispatch(&f.state, &f.session, &[task()], "改说明", resume()).await.unwrap_err();
+    assert!(refused.contains("忽略清单") && refused.contains("没有开始"), "{refused}");
+    assert!(f.state.orchestrator.registry().all().is_empty());
+    std::fs::remove_file(&lock).unwrap();
+    // How far this made-up run gets does not matter here: the copy is right before any member starts.
+    let _ = dispatch(&f.state, &f.session, &[task()], "改说明", resume()).await;
+    let set = git(&f.mirror, &["config", "--local", "--get-all", "core.excludesFile"]).await;
+    assert_eq!((std::path::PathBuf::from(set), std::fs::read(&file).unwrap()), (file, vec![]));
+    f.end().await;
+}
+
 // ---- the next stage ----
 
 #[tokio::test(flavor = "multi_thread")]
