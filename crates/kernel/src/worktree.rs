@@ -93,8 +93,41 @@ pub(crate) mod started {
     }
 }
 
+/// How the last git command of a test's own thread ended, with what [`Git`] leaves out, so that a test
+/// that fails on it can say why.
+#[cfg(test)]
+pub(crate) mod ended {
+    use std::cell::RefCell;
+    use std::time::{Duration, Instant};
+
+    use crate::process::{Finished, SpawnError, Spec};
+
+    pub(crate) struct Ended {
+        pub(crate) spec: Spec,
+        pub(crate) took: Duration,
+        pub(crate) result: Result<Finished, String>,
+    }
+
+    thread_local!(static LAST: RefCell<Option<Ended>> = const { RefCell::new(None) });
+
+    pub(super) fn note((spec, start): (Spec, Instant), result: &Result<std::sync::Arc<Finished>, SpawnError>) {
+        let result = result.as_ref().map(|done| Finished::clone(done)).map_err(|error| error.to_string());
+        LAST.set(Some(Ended { spec, took: start.elapsed(), result }));
+    }
+
+    pub(crate) fn last() -> Option<Ended> {
+        LAST.take()
+    }
+}
+
 async fn run_git(cwd: &Path, args: &[&str], limit: Duration, vars: &[(&str, &str)]) -> Git {
-    match process::run(git_spec(cwd, args, limit, vars)).await {
+    let spec = git_spec(cwd, args, limit, vars);
+    #[cfg(test)]
+    let noted = (spec.clone(), std::time::Instant::now());
+    let ended = process::run(spec).await;
+    #[cfg(test)]
+    ended::note(noted, &ended);
+    match ended {
         Ok(done) => Git { ok: done.success() && !done.truncated, stdout: done.stdout.clone(), stderr: done.stderr.clone() },
         Err(error) => Git { ok: false, stdout: String::new(), stderr: error.to_string() },
     }
