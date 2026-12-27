@@ -40,34 +40,63 @@ async function office(level: number, change: (p: ScenePerson, i: number) => Part
   return { base, camera, m, of, change: (more: typeof change) => m.render(element(more)) };
 }
 
+/** Whether a head of anybody is between the camera and `p`: `p` lies in the picture of a triangle that is nearer. */
+function headsInFront(meshes: readonly THREE.SkinnedMesh[], camera: THREE.Camera): (p: THREE.Vector3) => boolean {
+  const triangles: THREE.Vector3[][] = [];
+  for (const mesh of meshes) {
+    const at = Array.from({ length: mesh.geometry.attributes.position.count }, (_, i) => mesh.getVertexPosition(i, new THREE.Vector3()).applyMatrix4(mesh.matrixWorld).project(camera));
+    const index = mesh.geometry.index;
+    for (let i = 0; i < (index?.count ?? at.length); i += 3) triangles.push([0, 1, 2].map(k => at[index ? index.getX(i + k) : i + k]));
+  }
+  const side = (a: THREE.Vector3, b: THREE.Vector3, p: THREE.Vector3) => (b.x - a.x) * (p.y - a.y) - (b.y - a.y) * (p.x - a.x);
+  return p => triangles.some(([a, b, c]) => {
+    const [u, v, w] = [side(b, c, p), side(c, a, p), side(a, b, p)];
+    const area = u + v + w;
+    return ((u >= 0 && v >= 0 && w >= 0) || (u <= 0 && v <= 0 && w <= 0)) && area !== 0 && (a.z * u + b.z * v + c.z * w) / area < p.z;
+  });
+}
+
 for (const level of [2, 6]) {
-  test(`a drop of sweat is at least 13 pixels high and 7 wide at the opening camera, level ${level}`, async () => {
-    const s = await office(level, (_, i) => ({ sweating: i < 6 }));
+  test(`a drop of sweat is at least 13 pixels high and 7 wide at the opening camera and in sight half of the time, level ${level}`, async () => {
+    const s = await office(level, (_, i) => ({ sweating: i === 2 }));
     const drops = s.m.scene.getObjectByName('ao-sweat') as THREE.InstancedMesh;
     const at = drops.geometry.getAttribute('position');
+    const heads = s.base.people.map(p => s.of(p.id).getObjectByName('head-mesh') as THREE.SkinnedMesh);
     const m = new THREE.Matrix4();
     const v = new THREE.Vector3();
-    let seen = 0;
-    // Every drop is small at the top and at the end of its run, so the largest within one run counts.
     const largest = { w: 0, h: 0 };
-    for (let t = 0; t < 2.6; t += 0.2) {
-      await s.m.play(0.2);
-      s.m.scene.updateMatrixWorld(true);
-      for (let n = 0; n < drops.count; n++) {
-        drops.getMatrixAt(n, m);
+    let inSight = 0;
+    const steps = 52;
+    // The run of a drop goes by the clock of the page.
+    const real = performance.now;
+    let now = real.call(performance);
+    performance.now = () => now;
+    try {
+      for (let step = 0; step < steps; step++) {
+        now += 50;
+        await s.m.play(0.05);
+        s.m.scene.updateMatrixWorld(true);
+        if (drops.count === 0) continue;
+        const hidden = headsInFront(heads, s.camera);
+        drops.getMatrixAt(0, m);
         const box = new THREE.Box2();
+        let free = 0;
         for (let i = 0; i < at.count; i++) {
           v.fromBufferAttribute(at, i).applyMatrix4(m).project(s.camera);
           box.expandByPoint(new THREE.Vector2((v.x * WIDTH) / 2, (v.y * HEIGHT) / 2));
+          if (!hidden(v)) free++;
         }
-        largest.w = Math.max(largest.w, box.max.x - box.min.x);
-        largest.h = Math.max(largest.h, box.max.y - box.min.y);
-        seen++;
+        const [w, h] = [box.max.x - box.min.x, box.max.y - box.min.y];
+        largest.w = Math.max(largest.w, w);
+        largest.h = Math.max(largest.h, h);
+        if (h >= 10 && free >= 0.45 * at.count) inSight++;
       }
+    } finally {
+      performance.now = real;
     }
-    assert.ok(seen > 0, 'nobody sweats');
     assert.ok(largest.h >= 13 && largest.w >= 7, `${largest.w.toFixed(1)} x ${largest.h.toFixed(1)}`);
     assert.ok(largest.h <= 24, 'a drop and not a balloon');
+    assert.ok(inSight >= steps / 2, `in sight ${inSight} of ${steps} times`);
   });
 }
 

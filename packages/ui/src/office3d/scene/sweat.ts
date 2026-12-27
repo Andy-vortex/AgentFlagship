@@ -7,10 +7,12 @@ import { hang } from './hanging.ts';
 
 /** One run down the temple, then a short pause before the next drop. */
 export const SWEAT_SECONDS = 2.6;
-const RUN = 1.7;
+const RUN = 2;
 /** Top of the run, relative to the head bone; beside the head, clear of hair and headphones. */
 const AT = { x: 0.25, y: 0.2, z: 0.1 };
 const FALL = 0.13;
+/** Moved by this much when seen from across the room: up and ahead, onto the brow. */
+const FAR = { x: -0.02, y: 0.12, z: 0.26 };
 /**
  * From across the room a drop of its own size is a few pixels. It grows with the distance, so it is always seen this
  * large: its height per unit of distance (15 pixels in a picture 700 high). Close by it is never smaller than its shape.
@@ -68,9 +70,9 @@ export function hangSweat(scene: THREE.Object3D, head: THREE.Object3D): SweatDro
     drop.shown = size > 0;
     const large = sweatScale(distance);
     const s = size * large;
-    // A larger one hangs a little further out, so the head does not hide it.
-    const out = 0.03 * (large - 1);
-    drop.matrix.makeScale(s, s, s).setPosition(side * (AT.x + out), AT.y - FALL * fall + out, AT.z + out);
+    // From across the room it hangs at the front corner of the forehead: at the temple the head hides it, or a neighbour's.
+    const far = Math.min(1, large - 1);
+    drop.matrix.makeScale(s, s, s).setPosition(side * (AT.x + FAR.x * far), AT.y + FAR.y * far - FALL * fall, AT.z + FAR.z * far);
   };
   move(null, 0);
   return { move, remove: drop.remove };
