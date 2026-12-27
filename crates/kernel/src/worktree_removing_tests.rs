@@ -3,7 +3,7 @@
 use super::super::leftovers::tests::{Place, commit, contents, run};
 use super::super::leftovers::{Report, look};
 use super::super::list::List;
-use super::super::tests::{Outsider, repo};
+use super::super::tests::Outsider;
 use super::*;
 use crate::util::{dir_link, test_dir};
 use crate::worktree::git;
@@ -260,8 +260,6 @@ async fn a_registration_that_stays_is_told() {
 #[tokio::test]
 async fn a_name_that_windows_shortens_is_looked_into_and_goes_whole() {
     let place = Place::new("wr-dot").await;
-    let lib = repo("wr-dot-lib").await;
-    drop(lib);
     let dir = place.dir("t1").await;
     for name in ["sub", "sub."] {
         fs::create_dir(literal(&dir).join(name)).unwrap();

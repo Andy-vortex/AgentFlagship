@@ -71,20 +71,33 @@ async fn a_thread_gets_its_own_branch_and_folder_and_cleanup_removes_both() {
     // The shared link is excluded, so the work tree looks clean to git.
     assert_eq!(git(&context.execution_path, &["status", "--porcelain"]).await.stdout, "");
 
-    // A leftover stays when the same thread prepares again, and so does a branch without a folder.
-    std::fs::write(context.execution_path.join("new.txt"), "work").unwrap();
-    assert!(git(&ws, &["branch", "agentoffice/t1-r2"]).await.ok);
-    let again = worktrees.prepare(&db, &ws, "s1", "t1", None).await.unwrap();
-    assert_eq!(again.execution_path, worktrees.base().join("s1").join("t1-r3"));
-    assert!(context.execution_path.join("new.txt").exists());
-    assert!(git(&ws, &["rev-parse", "--verify", "agentoffice/t1-r2"]).await.ok);
-    worktrees.cleanup(&again).await;
-    assert!(!again.execution_path.exists());
-
     worktrees.cleanup(&context).await;
     assert!(!context.execution_path.exists());
     assert!(ws.join("node_modules").is_dir(), "the shared source stays");
     assert!(!git(&ws, &["rev-parse", "--verify", "agentoffice/t1"]).await.ok, "branch removed");
+    db.close();
+}
+
+/// Nobody said that a folder or a branch from before may go, so the thread gets the next slot that has neither.
+#[tokio::test]
+async fn a_leftover_is_not_replaced_when_a_thread_prepares_again() {
+    let ws = repo("wt-again").await;
+    let data_dir = test_dir("wt-again-data");
+    let worktrees = Worktrees::new(&data_dir);
+    let (db, _db_dir) = db("wt-again-db");
+    let first = worktrees.prepare(&db, &ws, "s1", "t1", None).await.unwrap();
+    std::fs::write(first.execution_path.join("new.txt"), "work").unwrap();
+    assert!(git(&ws, &["branch", "agentoffice/t1-r2"]).await.ok);
+    let folder = worktrees.base().join("s1").join("t1-r3");
+    std::fs::create_dir(&folder).unwrap();
+    std::fs::write(folder.join("new.txt"), "work").unwrap();
+    let again = worktrees.prepare(&db, &ws, "s1", "t1", None).await.unwrap();
+    assert_eq!(again.execution_path, worktrees.base().join("s1").join("t1-r4"));
+    assert_eq!(again.branch_name.as_deref(), Some("agentoffice/t1-r4"));
+    assert!(first.execution_path.join("new.txt").exists() && folder.join("new.txt").exists());
+    assert!(branch_exists(&ws, "agentoffice/t1").await && branch_exists(&ws, "agentoffice/t1-r2").await);
+    worktrees.cleanup(&again).await;
+    assert!(!again.execution_path.exists() && first.execution_path.exists());
     db.close();
 }
 

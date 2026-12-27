@@ -389,7 +389,7 @@ async fn a_start_with_many() {
     }
     commit(&at.ws, "many.txt").await;
     for i in 0..40 {
-        let dir = at.member("gone", &format!("t{i}")).await;
+        let dir = at.member("gone", &format!("m{i}")).await;
         fs::write(dir.join("new.txt"), "work\n").unwrap();
     }
     for _ in 0..3 {

@@ -372,6 +372,12 @@ async fn a_name_is_read_as_it_is_written() {
     }
     #[cfg(windows)]
     {
+        // Also when the commit has such a name: git would read `a.txt` for it, and find what it looks for.
+        let dir = place.member("both").await;
+        let mut commit = Commit::head(&dir, &dir.join(".git")).await.unwrap();
+        commit.0.insert("a.txt.".into(), commit.0["a.txt"].clone());
+        fs::write(literal(&dir).join("a.txt."), "hours\n").unwrap();
+        assert_eq!(lacks(&commit, &dir), ["有提交里没有的文件，或者类型和提交里的不一样：a.txt."]);
         assert_eq!(literal(Path::new(r"C:\a/b.\c")), Path::new(r"\\?\C:\a\b.\c"));
         assert_eq!(literal(Path::new(r"\\host\share\a.")), Path::new(r"\\?\UNC\host\share\a."));
         assert_eq!(literal(Path::new(r"\\?\C:\a.")), Path::new(r"\\?\C:\a."));
