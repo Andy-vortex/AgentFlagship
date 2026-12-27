@@ -8,18 +8,19 @@
 //   view tabs, icons only    ≈ 124px  (4 × 30 + 4)
 //   「过程」 with label        ≈ 71px   (icon 16 + 4 + label 25 + 16 padding + 10 for the busy dot)
 //   「过程」, icon only        ≈ 42px
+//   定时任务, icon only       ≈ 36px   (32 and the gap of 4 to 「过程」)
 //   divider and the three gap-4 gaps ≈ 49px, header padding 48px (px-6)
 //   avatars (4 × 20, overlapped) and their gap ≈ 74px
 //   a readable title (about five characters at the 14px title size) ≈ 70px
-// Labels: 253 + 71 + 49 + 48 + 74 + 70 ≈ 565, rounded up to 580 for font metrics.
-// Icons with avatars: 124 + 42 + 49 + 48 + 74 + 70 ≈ 407, rounded up to 420.
+// Labels: 253 + 71 + 36 + 49 + 48 + 74 + 70 ≈ 601, rounded up to 610 for font metrics.
+// Icons with avatars: 124 + 42 + 36 + 49 + 48 + 74 + 70 ≈ 443, rounded up to 456.
 // Below that the avatars go too (the subtitle already says how many members there are) and the
-// spacing tightens, so the four tabs and 「过程」 still fit in full down to about 220px.
+// spacing tightens, so the four tabs and 「过程」 still fit in full down to about 256px.
 
-export const HEADER_LABELS_MIN_WIDTH = 580;
+export const HEADER_LABELS_MIN_WIDTH = 610;
 /** Extra width needed when >3 members add a +N badge beside the stacked avatars so the title never clips. */
-export const HEADER_LABELS_MIN_WIDTH_CROWDED = 640;
-export const HEADER_AVATARS_MIN_WIDTH = 420;
+export const HEADER_LABELS_MIN_WIDTH_CROWDED = 670;
+export const HEADER_AVATARS_MIN_WIDTH = 456;
 /** Maximum stacked avatars shown in the conversation header before folding the rest into `+N`. */
 export const HEADER_MAX_AVATARS = 3;
 

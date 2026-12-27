@@ -1,8 +1,10 @@
 // What the export button writes and how the import preview says each change (POST /api/org/check). Pure, so
 // node can test it. Every word that comes out of a file stays plain text: nothing here builds markup or links.
-import type { OrgBadge, OrgExportDocument, OrgGrantKey, OrgImportChange, OrgImportField, OrgImportValue, OrgPayChange, OrgTaskRole } from '@agent-office/shared';
+import type { OrgBadge, OrgExportDocument, OrgGrantKey, OrgImportChange, OrgImportField, OrgImportValue, OrgPayChange, OrgProblem, OrgTaskRole } from '@agent-office/shared';
 import { ORG_LIMITS, ORG_USER_NODE } from '@agent-office/shared/org';
 import { ORG_BADGE_NAME } from '../../org/badges.ts';
+import type { OrgApiError } from '../../org/api.ts';
+import { describeFailure } from '../../api/errors.ts';
 import { PAY_TEXT, payDoes, payIntro } from './orgPay.ts';
 import { GRANT_TEXT, ORG_TEXT, ROLE_TEXT } from './orgText.ts';
 
@@ -156,4 +158,32 @@ export function placeText(path: string): string {
   const row = `第 ${Number(index) + 1} ${PART[list]}`;
   if (!field || fieldLabel(field) === field) return `${row}：`;
   return `${row}的“${fieldLabel(field)}”${item === undefined ? '' : `第 ${Number(item) + 1} 条`}：`;
+}
+
+/** Why an import was refused: a sentence, and every fault when there is more than one. */
+export interface Refusal { text: string; items: readonly string[] }
+
+export const plainRefusal = (text: string): Refusal => ({ text, items: [] });
+
+/** One fault in the kernel's words, after its place in the file unless the words begin with it, and who is meant where the page calls a member something else. */
+export function faultText({ path, message, members = [] }: OrgProblem, nameOf: (agentId: string) => string): string {
+  const place = placeText(path);
+  const row = /^第 \d+ (?:个职位|个部门|位成员)/.exec(place)?.[0];
+  const others = members.filter(({ id, name }) => nameOf(id) !== name).map(({ id, name }) => `${name} 就是「${nameOf(id)}」`);
+  return `${row && message.startsWith(row) ? '' : place}${message}。${others.length ? `（${others.join('，')}）` : ''}`;
+}
+
+/** Why a file cannot be imported. The kernel's words are shown as they are, every one of them. */
+export function refusalOf(action: 'checkOrgFile' | 'importOrg', error: OrgApiError, nameOf: (agentId: string) => string): Refusal {
+  if (error.kind === 'unavailable') return plainRefusal('本地服务现在没有组织架构功能。');
+  if (error.code !== 'INVALID_ORG') {
+    const copy = describeFailure(action, error.error);
+    return plainRefusal(`${copy.headline.replace(/。$/, '')}。${copy.hint}`);
+  }
+  // About the ticks, not about the file.
+  const ticks = error.path?.startsWith('acceptPay') ?? false;
+  const problems = error.problems?.length ? error.problems : [{ path: error.path ?? '', message: error.error.serverMessage ?? (ticks ? PAY_TEXT.refused : '内容不符合要求') }];
+  const items = problems.map((p) => faultText(p, nameOf));
+  if (items.length === 1) return plainRefusal(`${ticks ? '' : '这个文件不能导入。'}${items[0]}`);
+  return { text: ticks ? '按现在的勾选不能导入，原因都在下面：' : '这个文件不能导入，要改的都在下面：', items };
 }

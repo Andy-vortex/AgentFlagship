@@ -4,7 +4,6 @@
 
 use std::collections::HashMap;
 use std::sync::Arc;
-use std::sync::atomic::Ordering;
 
 use rusqlite::Connection;
 use serde_json::{Map, Value, json};
@@ -346,11 +345,12 @@ pub async fn dispatch(state: &Shared, session_id: &str, tasks: &[Value], goal: &
 /// so (a resumed one can be resumed again), and the session no longer counts as working.
 pub(super) async fn not_started(state: &Shared, session_id: &str, run_id: &str, resumed: bool) -> String {
     let (sid, rid) = (session_id.to_string(), run_id.to_string());
-    let idle = state.orchestrator.registry().runs_of_session(session_id).iter().all(|(_, c)| c.feedback.load(Ordering::SeqCst));
+    let st = state.clone();
     let stored = state
         .db
         .call(move |conn| {
             let tx = conn.transaction()?;
+            let idle = super::finish::working(&st, &tx, &sid)?.is_none();
             if let Some(mut run) = runs::get_run(&tx, &rid)? {
                 if resumed {
                     runs::mark_unstarted(&tx, &rid, stopping::NOT_STARTED)?;
@@ -401,11 +401,12 @@ pub(super) async fn left_unstarted(state: &Shared, session_id: &str, run_id: &st
         return told;
     }
     let (sid, rid, summary) = (session_id.to_string(), run_id.to_string(), told.clone());
-    let idle = state.orchestrator.registry().runs_of_session(session_id).iter().all(|(_, c)| c.feedback.load(Ordering::SeqCst));
+    let st = state.clone();
     let stored = state
         .db
         .call(move |conn| {
             let tx = conn.transaction()?;
+            let idle = super::finish::working(&st, &tx, &sid)?.is_none();
             let phase = runs::get_run(&tx, &rid)?.map(|run| run["phase"].as_str().unwrap_or_default().to_string());
             if matches!(phase.as_deref(), Some("PREPARING" | "RUNNING")) {
                 runs::mark_unstarted(&tx, &rid, &summary)?;

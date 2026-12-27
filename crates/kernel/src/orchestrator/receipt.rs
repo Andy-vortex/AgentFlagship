@@ -146,6 +146,7 @@ pub fn prompt(thread: &Value, task: &Value, level: Level, preface: &str, revisio
     prefix.push("重要：不要把本次回答、思考过程或总结记录单独写成工作区文档文件（如 SUMMARY.md、REPORT.md）；但若用户明确要求制作网页、HTML、SVG、脚本或具体交付文件，请在当前工作区创建保存该成品文件，并在回复正文中完整输出可渲染代码块与文件落地路径。".into());
     prefix.push(blocks.prerequisite_hint.clone());
     prefix.push(blocks.blueprint.clone());
+    prefix.push(blocks.duty.clone());
     prefix.push(blocks.persona.clone());
     prefix.retain(|p| !p.is_empty());
     let writing = task["writeScope"].as_array().is_some_and(|w| !w.is_empty()) && ["implement", "docs"].contains(&s(task, "role"));
@@ -270,6 +271,21 @@ pub(super) fn spawn_too_long(log: &str, windows: bool) -> bool {
         let lower = clean.to_lowercase();
         clean.contains("(os error 7)") || lower.contains("argument list too long")
     }
+}
+
+const NO_OPEN_FILES: &str = "[成员没有启动]";
+
+/// The line in a member's log when no file could be opened any more to start it.
+pub(super) fn no_open_files_line(reason: &str) -> String {
+    format!("\r\n\x1b[31m{NO_OPEN_FILES}\x1b[0m {reason}\r\n")
+}
+
+/// The reason given by [`no_open_files_line`]. Like [`spawn_too_long`] only believed when the CLI never
+/// started: then nothing in the log is its own.
+fn no_open_files(log: &str, started: bool) -> Option<String> {
+    let clean = super::text::strip_csi(log);
+    let (_, rest) = clean.rsplit_once(NO_OPEN_FILES).filter(|_| !started)?;
+    rest.lines().next().map(|line| line.trim().to_string())
 }
 
 /// `isNonRetryableEnvFailure`. Returns `(reason, optional failureCode)`.
@@ -455,8 +471,15 @@ pub async fn receipt_with(input: ReceiptInput<'_>, worktrees: &Worktrees, meta: 
         return r;
     }
     if fatal && !input.aborted && attempt < max {
-        let (summary, detail) = rework_reason(code, input.log);
-        let mut r = base("NEEDS_REWORK", format!("第 {attempt} 次执行未通过验收：{summary}"));
+        // Tried again all the same: another member may have ended by then.
+        let (summary, detail) = match no_open_files(input.log, input.exit.started) {
+            Some(reason) => (format!("第 {attempt} 次没能启动成员：{reason}"), tail),
+            None => {
+                let (summary, detail) = rework_reason(code, input.log);
+                (format!("第 {attempt} 次执行未通过验收：{summary}"), detail)
+            }
+        };
+        let mut r = base("NEEDS_REWORK", summary);
         r["testOutput"] = json!(detail);
         return r;
     }
@@ -466,6 +489,8 @@ pub async fn receipt_with(input: ReceiptInput<'_>, worktrees: &Worktrees, meta: 
         }
         let (summary, detail) = if input.aborted {
             ("任务已被用户手动终止".to_string(), tail.clone())
+        } else if let Some(reason) = no_open_files(input.log, input.exit.started) {
+            (format!("成员没有启动（已尝试 {attempt}/{max} 次）：{reason}"), tail.clone())
         } else {
             let (s, d) = rework_reason(code, input.log);
             (format!("执行失败（已尝试 {attempt}/{max} 次）：{s}"), if d.is_empty() { tail.clone() } else { d })
@@ -1063,6 +1088,44 @@ mod tests {
             assert_eq!(env_failure(1, unix_e2big, 50, true).and_then(|(_, c)| c), None);
             assert_eq!(env_failure(1, unix_text, 50, true).and_then(|(_, c)| c), None);
         }
+    }
+
+    /// No file could be opened to start the member: the receipt says that, not that its work was poor.
+    #[tokio::test]
+    async fn a_member_that_got_no_open_file_is_not_said_to_have_failed_its_task() {
+        let dir = crate::util::test_dir("receipt-open-files");
+        let worktrees = Worktrees::new(&dir);
+        let task = json!({"role": "implement", "writeScope": []});
+        let log = no_open_files_line("打开的文件到了上限（256 个）。请再重试。");
+        let receipt = async |attempt: i64, started: bool| {
+            let thread = json!({"id": "t-files", "title": "任务", "attempt": attempt, "maxAttempts": 3});
+            let exit = Exit { code: Some(1), timed_out: false, started };
+            let input = ReceiptInput {
+                thread: &thread,
+                task: &task,
+                ctx: None,
+                exit: &exit,
+                log: &log,
+                aborted: false,
+                checkpoint: false,
+                started_at: util::now_ms() - 100,
+                agent: "claude",
+                goal: "任务",
+                prior: &[],
+                assistant: "",
+            };
+            let rec = receipt_with(input, &worktrees, ReceiptMeta { timeout_s: 600, ..Default::default() }).await;
+            (rec["status"].as_str().unwrap().to_string(), rec["summary"].as_str().unwrap().to_string())
+        };
+        let (status, summary) = receipt(1, false).await;
+        assert_eq!(status, "NEEDS_REWORK", "tried again as before");
+        assert_eq!(summary, "第 1 次没能启动成员：打开的文件到了上限（256 个）。请再重试。");
+        let (status, summary) = receipt(3, false).await;
+        assert_eq!(status, "FAILED");
+        assert_eq!(summary, "成员没有启动（已尝试 3/3 次）：打开的文件到了上限（256 个）。请再重试。");
+        // A member that ran may print the same line; then it is only its output.
+        let (_, summary) = receipt(1, true).await;
+        assert!(summary.starts_with("第 1 次执行未通过验收"), "{summary}");
     }
 
     #[tokio::test]

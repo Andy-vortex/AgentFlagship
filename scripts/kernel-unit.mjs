@@ -31,8 +31,8 @@ const ORCHESTRATOR_CORE = [
   'delivery_check::', 'direct::', 'dispatch::', 'exit_confirm::', 'finish::', 'graph::', 'insights::',
   'intent::', 'js_syntax::', 'lineup::', 'live::', 'managed::', 'member_fixture_tests::', 'memory::',
   'mention::', 'org_stamp_tests::', 'orphans::', 'parse::', 'plan_approval_tests::', 'plan_gate::',
-  'plan_gate_fixture_tests::', 'plan_gate_tests::', 'plan_json::', 'plan_revise::', 'planner::', 'plans::',
-  'plugins::', 'preflight::', 'readback::', 'receipt::', 'recovery::', 'repair::', 'review::', 'route_sim::',
+  'plan_gate_fixture_tests::', 'plan_gate_tests::', 'plan_json::', 'plan_revise::', 'planner::', 'planning::',
+  'plans::', 'plugins::', 'preflight::', 'readback::', 'receipt::', 'recovery::', 'repair::', 'review::', 'route_sim::',
   'routing::', 'runs::', 'say::', 'scheduled_turn::', 'shown::', 'shown_tests::', 'skill_use::', 'stages::',
   'stopping::', 'store::', 'teams::', 'tests::', 'text::', 'usage::', 'wrap_up::',
 ].map(m => 'orchestrator::' + m);
@@ -59,7 +59,7 @@ export const SHARDS = [
     owns: [
       'access::', 'accounting::', 'cli::', 'cli_configs::', 'code_index::', 'consent::',
       'containment::', 'db::', 'error::', 'external_read::', 'fsutil::', 'history::', 'install::',
-      'logging::', 'mcp::', 'net::', 'numbers::', ...ORCHESTRATOR_CORE, 'org::', 'plan_routes::', 'process::',
+      'logging::', 'mcp::', 'net::', 'numbers::', 'open_files::', ...ORCHESTRATOR_CORE, 'org::', 'plan_routes::', 'process::',
       'provider_retry::', 'provider_routes::', 'providers::', 'pty::', 'quota::', 'relays::',
       'repo::', 'routes::', 'run_routes::', 'schedule::', 'secret::', 'server::',
       'settings_routes::', 'shutdown::', 'skills::', 'sources::', 'tests::', 'ui::', 'uploads::',

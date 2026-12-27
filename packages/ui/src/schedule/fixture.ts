@@ -1,6 +1,4 @@
-// Scheduled-task data for building and testing the schedule panel before the kernel serves the
-// schedule routes (blocks O4c–O4e). Data only: the API client and a fake fetch come with block
-// O4f. Times are fixed numbers (UTC host), never the current time.
+// Scheduled-task data for testing the schedule panel (test/schedule-panel.test.ts). Data only. Times are fixed numbers (UTC host), never the current time.
 import type { ScheduleRunView, ScheduleView } from '@agent-office/shared';
 import { SCHEDULE_LIMITS } from '@agent-office/shared/schedule';
 
@@ -124,7 +122,7 @@ export const FIXTURE_SCHEDULE_RUNS: Record<string, ScheduleRunView[]> = {
       scheduledFor: FIXTURE_SCHEDULE_NOW - 4 * DAY - 15 * HOUR,
       status: 'skipped_missed',
       reasonCode: 'missed',
-      reason: '应用没有打开，错过 3 次。',
+      reason: '应用没有打开，或电脑在睡眠，错过 3 次。',
       messageId: null,
       occurrences: 3,
       lastOccurrenceAt: FIXTURE_SCHEDULE_NOW - 2 * DAY - 15 * HOUR,
@@ -156,7 +154,7 @@ export const FIXTURE_SCHEDULE_RUNS: Record<string, ScheduleRunView[]> = {
       scheduledFor: FIXTURE_SCHEDULE_NOW - 5 * HOUR - HOUR / 2,
       status: 'skipped_gate',
       reasonCode: 'cost_unconfirmed',
-      reason: '这个会话换了主控，需要你重新确认每次运行都会调用主控。',
+      reason: '换了主控，或改过内容、时间，需要你重新确认每次运行都会调用主控，这次没有发送。',
       messageId: null,
       occurrences: 1,
       lastOccurrenceAt: null,
@@ -179,7 +177,38 @@ export const FIXTURE_SCHEDULE_RUNS: Record<string, ScheduleRunView[]> = {
       createdAt: FIXTURE_SCHEDULE_NOW - 1 * DAY - 5 * HOUR - HOUR / 2 + 97_583,
     },
   ],
-  sch_c0ffee0000000001: [],
+  sch_c0ffee0000000001: [
+    {
+      id: 'run_fixture_0202',
+      scheduleId: 'sch_c0ffee0000000001',
+      runNumber: 2,
+      trigger: 'scheduled',
+      scheduledFor: FIXTURE_SCHEDULE_NOW - 14 * HOUR,
+      status: 'posted',
+      reasonCode: 'turn_failed',
+      reason: '已经发出，但主控没能完成规划：模型没有回应。请到会话里重新发送。',
+      messageId: 'msg_fixture_0202',
+      occurrences: 1,
+      lastOccurrenceAt: null,
+      startedAt: FIXTURE_SCHEDULE_NOW - 14 * HOUR + 36_500,
+      createdAt: FIXTURE_SCHEDULE_NOW - 14 * HOUR + 35_730,
+    },
+    {
+      id: 'run_fixture_0201',
+      scheduleId: 'sch_c0ffee0000000001',
+      runNumber: 1,
+      trigger: 'scheduled',
+      scheduledFor: FIXTURE_SCHEDULE_NOW - 3 * DAY - 14 * HOUR,
+      status: 'skipped_gate',
+      reasonCode: 'compact_command',
+      reason: '这句话是压缩记忆的命令，不是交给主控的事，这次没有发送。',
+      messageId: null,
+      occurrences: 1,
+      lastOccurrenceAt: null,
+      startedAt: null,
+      createdAt: FIXTURE_SCHEDULE_NOW - 3 * DAY - 14 * HOUR + 35_730,
+    },
+  ],
   sch_d15ab1ed00000002: [],
 };
 

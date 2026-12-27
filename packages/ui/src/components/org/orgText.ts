@@ -26,6 +26,7 @@ export const ORG_TEXT = {
   importDuties: '职责文字我都看过了（导入后只作记录；以后限制生效了，会写进成员收到的说明里）',
   importFindings: '假如以后让限制生效，会是下面这样；现在不会拦住任何事。',
   imported: '已导入。职位限制：未生效。',
+  importedNothing: '没有变化：按你的勾选，导入的结果和现在的组织架构一样，所以什么都没有保存。',
 } as const;
 
 /** What depends on whether the restrictions are in effect (OrgSnapshot.enforced). Each page shows what is true now. */

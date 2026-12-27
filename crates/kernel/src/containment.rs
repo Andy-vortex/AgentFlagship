@@ -1076,7 +1076,9 @@ impl Contained {
                 break None;
             }
         };
+        let mut full = None;
         for line in server.take_log() {
+            full = full.or_else(|| crate::open_files::reason(&line));
             logging::warn("CONTAIN", "收容垫片控制连接", json!({ "detail": line }));
         }
         let Some(link) = link else {
@@ -1097,7 +1099,7 @@ impl Contained {
             if !wait_exit_bounded(&self.leader, REAP_WAIT_LIMIT) {
                 logging::warn("CONTAIN", "收容垫片未连上，发送 SIGKILL 后仍未在时限内退出", json!({ "pid": self.pid }));
             }
-            return LeaderExit { setup_failed: Some("收容垫片未连上".into()), ..LeaderExit::default() };
+            return LeaderExit { setup_failed: Some(full.unwrap_or_else(|| "收容垫片未连上".into())), ..LeaderExit::default() };
         };
         server.gate().revoke(key);
         let (requests, inbox) = std::sync::mpsc::channel::<Request>();

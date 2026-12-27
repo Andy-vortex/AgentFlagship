@@ -41,6 +41,10 @@ The kernel supports `--dev-ui` (`dev-ui.test.ts`) and `--mcp-stdio` (details in 
 
 Variables listed in `KERNEL_ONLY_KEYS` (`crates/kernel/src/process/env.rs:20`) — `HOST`, `PORT`, `AGENT_OFFICE_HOST`, `AGENT_OFFICE_WORKSPACE`, `AGENT_OFFICE_UI_DIST`, `AF_UNIT_PRICES`, `AF_SHADOW_DIFF`, `ELECTRON_RUN_AS_NODE`, `NODE_CHANNEL_FD`, `NODE_CHANNEL_SERIALIZATION_MODE`, `NODE_UNIQUE_ID`, `AF_DESKTOP_KERNEL`, `AF_KERNEL_BIN`, plus the containment environment variables (`contain::common::{TOKEN_ENV, SHIM_ADDR_ENV, SHIM_KEY_ENV}`) — are removed from the environment of worker CLIs; everything else, including the user's API keys and proxies, is passed on.
 
+### Limit on open files (macOS, Linux)
+
+At its start (not with `--mcp-stdio`) the kernel raises its soft limit on open files (`RLIMIT_NOFILE`) to 1024, or to the hard limit if that is lower (`raise_at_start`, `crates/kernel/src/open_files.rs`); macOS gives a program started from the desktop 256. A higher limit is left alone, and the kernel starts even when the limit cannot be raised. `logs/kernel.log` has the values before and after. Every child process inherits the limit: 1024 is no more than an ordinary Linux session gives, and the largest with which `select()` is safe. When a member, the planner or an API call cannot start because the limit is reached, the message names the limit and what to do. Windows has no such limit.
+
 ## Ready signal
 
 Once the HTTP server listens, the kernel publishes one message:
