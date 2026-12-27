@@ -44,6 +44,14 @@ test('every state with a sign has a shape and a name of its own', () => {
   }
 });
 
+test('who is not there is struck through, and nobody else: a paler picture alone tells it to nobody', () => {
+  const line = (html: string) => html.match(/<svg data-absent[^]*?<\/svg>/)?.[0];
+  const [halo, stroke] = [...(line(avatar('absent')) ?? '').matchAll(/<path d="([^"]+)" stroke="([^"]+)" stroke-width="([\d.]+)"/g)].map((m) => m.slice(1));
+  assert.equal(halo[0], stroke[0]);
+  assert.ok(Number(halo[2]) > Number(stroke[2]) && halo[1] !== stroke[1], 'set off from the picture');
+  for (const tone of [undefined, 'idle', 'done', ...shown]) assert.equal(line(avatar(tone)), undefined, String(tone));
+});
+
 test('the sign can be read out: nothing around it is hidden, and the picture of the tool is', () => {
   const html = avatar('failed');
   assert.match(html, /^<span class=/, 'the avatar itself is not hidden');
