@@ -909,6 +909,40 @@ with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_
         expect(page.get_by_test_id('leftover-copy')).to_have_count(2)
         assert asked[-1] == '0123456789ab?seen=d1', asked
         page.unroute(re.compile('/api/local-projects/leftovers'))
+        # Two copies one after the other: the click for the second one is no yes to the first, whenever it comes.
+        draft = dict(kind='files', text='有 1 个文件和主线上记录的不一样，或者没有记录过：草稿.txt')
+        shapes = [(draft,), (), (branch,), (draft, branch), (branch, kept, member)]
+        inside, wanted = [draft], []
+
+        def two_rows(route):
+            if route.request.method == 'DELETE':
+                wanted.append(route.request.url.split('/leftovers/')[1])
+                return route.fulfill(json=dict(ok=True)) if '?seen=' in wanted[-1] else route.fulfill(status=409, json=refusal(None, inside))
+            many = [{**leftover, 'name': f'0123456789{n:02x}', 'path': stored[:-2] + f'{n:02x}', 'found': inside} for n in range(12)]
+            return route.fulfill(json=dict(checkedAt=1798000000000, problem=None, copies=many, cleared=[]))
+        page.route(re.compile('/api/local-projects/leftovers'), two_rows)
+        hit = []
+        for inside, wait in [(shapes[0], ms) for ms in (300, 500, 700, 900, 1200)] + [(shape, 800) for shape in shapes[1:]]:
+            page.keyboard.press('Escape')
+            page.keyboard.press('Escape')
+            page.keyboard.press('Control+,')
+            page.get_by_test_id('settings-tab-update').click()
+            rows = page.get_by_test_id('leftover-remove')
+            expect(rows).to_have_count(12)
+            rows.nth(1).scroll_into_view_if_needed()
+            page.wait_for_timeout(200)
+            one, two = (rows.nth(n).bounding_box() for n in (0, 1))
+            page.mouse.move(one['x'] + one['width'] / 2, one['y'] + one['height'] / 2)
+            page.mouse.click(one['x'] + one['width'] / 2, one['y'] + one['height'] / 2)
+            page.mouse.move(two['x'] + two['width'] / 2, two['y'] + two['height'] / 2, steps=5)
+            page.wait_for_timeout(wait)
+            page.mouse.click(two['x'] + two['width'] / 2, two['y'] + two['height'] / 2)
+            page.wait_for_timeout(300)
+            assert wanted
+            hit += [(len(inside), wait, one) for one in wanted if 'seen' in one]
+            wanted.clear()
+        assert not hit, f'after 删除… of the first copy, a click at 删除… of the second deleted the first (kinds found, ms between, what was sent): {hit}'
+        page.unroute(re.compile('/api/local-projects/leftovers'))
         page.keyboard.press('Escape')
         print('PASS: two clicks at one place, 700 ms apart, delete nothing; a yes is for the list that was shown; leftover copies tell what is in them')
         print('PASS: a folder that is gone or unplugged is told as such; removing the project takes a yes of its own')
