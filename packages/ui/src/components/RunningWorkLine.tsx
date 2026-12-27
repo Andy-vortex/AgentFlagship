@@ -39,7 +39,7 @@ export const RunningWorkLine: React.FC<{ onShowPendingPlan: () => void; onShowDe
   const leaderName = leader?.displayName ?? '带队的成员';
 
   const firstThread = live.find(isPartlyPaused) ?? live.find(isAtWork) ?? live.find(isPaused) ?? live[0] ?? latestThreads[0];
-  let content: { key: string; who?: string; text: string; sub?: string; tone: 'work' | 'paused' | 'partly' | 'wait' | 'off' } | null = null;
+  let content: { key: string; who?: string; text: string; sub?: string; tone: 'work' | 'paused' | 'partly' | 'wait' | 'others' | 'off' } | null = null;
   if (line) {
     content = { key: 'work', who: firstThread?.agentId, text: line.who, sub: line.progress, tone: line.partly ? 'partly' : line.paused ? 'paused' : 'work' };
   } else if (session?.planStatus === 'EXECUTING') {
@@ -56,12 +56,12 @@ export const RunningWorkLine: React.FC<{ onShowPendingPlan: () => void; onShowDe
       tone: 'wait',
     };
   } else if (receipt?.review === 'waiting' && receipt.execution === 'returned') {
-    content = { key: 'review', text: '活都交回来了，在等验收', tone: 'wait' };
+    content = { key: 'review', text: '活都交回来了，在等验收', tone: 'others' };
   }
 
   if (content && !connected) content = { ...content, text: '断开前：' + content.text, tone: 'off' };
 
-  const tone = content?.tone === 'work' ? 'working' : content?.tone === 'wait' ? 'waiting' : content?.tone === 'paused' || content?.tone === 'partly' ? content.tone : 'idle';
+  const tone = content?.tone === 'work' ? 'working' : content?.tone === 'wait' ? 'waiting' : content?.tone === 'others' ? 'waitingOthers' : content?.tone === 'paused' || content?.tone === 'partly' ? content.tone : 'idle';
   const whoAgent = useOfficeStore((s) => s.agents.find((a) => a.id === content?.who));
 
   return (

@@ -278,11 +278,11 @@ test('the avatar in the left rail bears two bars for a paused member, and only f
   useOfficeStore.setState({ agents: [], sessions: [] });
 });
 
-test('at work, waiting for you and failed: each a sign of its own in the left rail, folded or not, and in words that belong to the button', async () => {
+test('at work, waiting for you or for the others, and failed: each a sign of its own in the left rail, folded or not, and in words that belong to the button', async () => {
   const { LeftRail } = await load('/src/components/LeftRail.tsx');
   const agent = { id: 'codex', name: 'codex', displayName: 'Codex CLI', kind: 'cli', installed: true, status: 'RUNNING', currentTaskTitle: '任务' };
   for (const leftRailExpanded of [true, false]) for (const [status, planStatus, tone, name, words] of [
-    ['RUNNING', 'EXECUTING', 'working', '在忙', /任务/], ['DONE', 'AWAITING_PLAN_APPROVAL', 'waiting', '等你', /等你/], ['FAILED', 'EXECUTING', 'failed', '出错', /没做成/],
+    ['RUNNING', 'EXECUTING', 'working', '在忙', /任务/], ['PENDING', 'EXECUTING', 'waitingOthers', '等同事', /排着队/], ['REVIEWING', 'EXECUTING', 'waitingOthers', '等同事', /等验收/], ['DONE', 'AWAITING_PLAN_APPROVAL', 'waiting', '等你', /等你/], ['FAILED', 'EXECUTING', 'failed', '出错', /没做成/],
   ] as const) {
     const supervisor = tone === 'waiting' ? { status: 'AWAITING_PLAN_APPROVAL', currentTaskTitle: undefined } : {};
     useOfficeStore.setState({ leftRailExpanded, activeSession: { ...session, planStatus }, sessions: [session], agents: [{ ...agent, ...supervisor }], threads: [{ ...thread, status }], wsStatus: 'connected' });

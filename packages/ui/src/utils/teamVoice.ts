@@ -15,7 +15,8 @@ import { isAtWork, isPartlyPaused, isPaused, partlyAmong, stateNamed, stateOf, s
  * 成员用「我」说话，对用户用「你」。纯函数，便于测试。
  */
 
-export type MemberTone = 'working' | 'paused' | 'partly' | 'waiting' | 'failed' | 'done' | 'idle' | 'absent';
+/** `waiting` 只指等用户本人处理；排队、等验收是 `waitingOthers`（3D 里的「等同事」）。 */
+export type MemberTone = 'working' | 'paused' | 'partly' | 'waiting' | 'waitingOthers' | 'failed' | 'done' | 'idle' | 'absent';
 
 export interface MemberPresence {
   /** 用大白话说这位成员在团队里做什么，最多两个词，放得进名单的一行 */
@@ -138,9 +139,9 @@ function threadSentence(t: ThreadNode, queued: number, title: string, reasonWidt
     case 'REWORKING':
       return { sentence: `我在重做「${title}」，这是第 ${t.attempt} 次`, tone: 'working' };
     case 'REVIEWING':
-      return { sentence: '我做完了，在等验收', tone: 'waiting' };
+      return { sentence: '我做完了，在等验收', tone: 'waitingOthers' };
     case 'PENDING':
-      return { sentence: `排着队，还没开始「${title}」`, tone: 'waiting' };
+      return { sentence: `排着队，还没开始「${title}」`, tone: 'waitingOthers' };
     case 'ENDED':
       return { sentence: `你中止了「${title}」，我停下了`, tone: 'idle' };
     case 'FAILED': {

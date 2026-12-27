@@ -15,8 +15,8 @@ const drawn = 'w-2.5 h-2.5';
 
 /**
  * The sign of each state at a member. The user is colour-blind, so each has an outline of its own: a ring that is not
- * closed and turns, an hourglass (the one the 3D office has for 等你), a triangle with an exclamation mark cut out, two
- * bars, a bar and a triangle. null: nothing to say at the avatar. A new state has to be entered here to compile.
+ * closed and turns, an hourglass and three dots (what the 3D office has for 等你 and 等同事), a triangle with an
+ * exclamation mark cut out, two bars, a bar and a triangle. null: nothing to say at the avatar. A new state has to be entered here to compile.
  */
 export const TONE_MARKS: Readonly<Record<MemberTone, ToneMark | null>> = {
   working: {
@@ -32,6 +32,14 @@ export const TONE_MARKS: Readonly<Record<MemberTone, ToneMark | null>> = {
     shape: (
       <svg viewBox="0 0 12 12" className={drawn} fill="currentColor" aria-hidden="true">
         <path d="M1.8 0h8.4v2.2L7 6l3.2 3.8V12H1.8V9.8L5 6 1.8 2.2Z" />
+      </svg>
+    ),
+  },
+  waitingOthers: {
+    name: '等同事', color: 'text-ao-secondary',
+    shape: (
+      <svg viewBox="0 0 12 12" className={drawn} fill="currentColor" aria-hidden="true">
+        <path d="M.1 6a1.6 1.6 0 1 0 3.2 0a1.6 1.6 0 1 0-3.2 0ZM4.4 6a1.6 1.6 0 1 0 3.2 0a1.6 1.6 0 1 0-3.2 0ZM8.7 6a1.6 1.6 0 1 0 3.2 0a1.6 1.6 0 1 0-3.2 0Z" />
       </svg>
     ),
   },

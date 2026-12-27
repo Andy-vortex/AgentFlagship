@@ -27,7 +27,7 @@ const outline = (svg: string) => [...svg.matchAll(/<(path|rect|circle|line|polyg
 const shown = Object.entries(TONE_MARKS as Record<string, { name: string } | null>).filter(([, mark]) => mark).map(([tone]) => tone);
 
 test('every state with a sign has a shape and a name of its own', () => {
-  for (const tone of ['working', 'waiting', 'failed', 'paused', 'partly']) assert.ok(shown.includes(tone), tone);
+  for (const tone of ['working', 'waiting', 'waitingOthers', 'failed', 'paused', 'partly']) assert.ok(shown.includes(tone), tone);
   const shapes = new Map<string, string>();
   const names = new Map<string, string>();
   for (const tone of shown) {
