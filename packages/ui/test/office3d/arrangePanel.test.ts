@@ -133,7 +133,7 @@ test('something that stays where it is: said, and what was selected stays select
 test('a search or a kind that hides the row is dropped, and the other page gives way', async t => {
   const v = await arranging(t);
   await v.write('office3d-arrange-search', '没有这件');
-  assert.equal(v.find('office3d-arrange-piece'), null);
+  assert.ok(v.find('office3d-arrange-piece') === null);
   await v.pick(v.piece(0));
   assert.deepEqual([v.active(), sight.at(-1)], [[0], v.owned[0]]);
   // One that shows it anyway stays.
@@ -142,7 +142,7 @@ test('a search or a kind that hides the row is dropped, and the other page gives
   await v.pick(v.piece(0));
   assert.equal(v.must('office3d-arrange-search').value, name);
   await v.press(v.must('[data-arrange-page="decor"]'));
-  assert.equal(v.find('office3d-arrange-grid'), null);
+  assert.ok(v.find('office3d-arrange-grid') === null);
   await v.pick({ kind: 'fixed', why: '工位' });
   assert.equal(v.said(), '工位', 'said on this page too');
   await v.pick(v.piece(1));
@@ -167,7 +167,7 @@ test('another piece selected, by the picture or by its row: the marks go to it',
 test('a filter that leaves the selected piece out: its row stays on top and says so, and still works', async t => {
   const v = await arranging(t);
   await v.pick(v.piece(1));
-  assert.equal(v.find('office3d-arrange-left'), null);
+  assert.ok(v.find('office3d-arrange-left') === null);
   const search = (i: number) => v.write('office3d-arrange-search', CATALOG.items.find(c => c.id === BOUGHT[i])!.name);
   await search(0);
   const left = v.must('office3d-arrange-left');
@@ -181,12 +181,12 @@ test('a filter that leaves the selected piece out: its row stays on top and says
   await v.write('office3d-arrange-search', '没有这件');
   assert.deepEqual(v.active(), [1]);
   await search(1);
-  assert.equal(v.find('office3d-arrange-left'), null, 'found: in its place in the list');
+  assert.ok(v.find('office3d-arrange-left') === null, 'found: in its place in the list');
   assert.deepEqual(v.active(), [1]);
   // Let go of, or put away: nothing to keep.
   await search(0);
   await v.pick({ kind: 'empty' });
-  assert.equal(v.find('office3d-arrange-left'), null);
+  assert.ok(v.find('office3d-arrange-left') === null);
 });
 
 test('装修: nothing is selected any more, neither in the picture nor in words, and coming back brings nothing back', async t => {
@@ -344,13 +344,13 @@ for (const way of WAYS) {
     const told = v.must('office3d-arrange-refused');
     assert.ok(told.textContent.includes(way.not) && told.textContent.includes('已经摆满了'), told.textContent);
     assert.equal(told.getAttribute('role'), 'alert');
-    assert.equal(told.parentNode, v.must('office3d-arrange-note').parentNode, 'at the foot, not at the head of the list');
+    assert.ok(told.parentNode === v.must('office3d-arrange-note').parentNode, 'at the foot, not at the head of the list');
     assert.equal(v.said(), '');
     assert.deepEqual(stored(v), before);
     assert.equal(v.row(way.i).getAttribute('data-state'), way.i === 1 ? 'placed' : 'stored');
     v.line.on = null;
     await v.press(v.button(told, '知道了'));
-    assert.equal(v.find('office3d-arrange-refused'), null);
+    assert.ok(v.find('office3d-arrange-refused') === null);
   });
 
   test(`${way.what}: without an answer nobody knows; read again, the kernel's word counts`, async t => {
@@ -373,7 +373,7 @@ for (const way of WAYS) {
     v.line.on = null;
     await v.press(v.button(v.must('office3d-arrange-unsaved'), '再试一次'));
     await act(settle);
-    assert.equal(v.find('office3d-arrange-unsaved'), null);
+    assert.ok(v.find('office3d-arrange-unsaved') === null);
     assert.match(v.said(), way.done);
   });
 
@@ -384,7 +384,7 @@ for (const way of WAYS) {
     v.line.deaf = true;
     await goes(v, way);
     await act(async () => { await settle(); await settle(); });
-    assert.equal(v.find('office3d-arrange-unsaved'), null);
+    assert.ok(v.find('office3d-arrange-unsaved') === null);
     assert.match(v.said(), way.done);
     assert.equal(writes, 1);
   });
