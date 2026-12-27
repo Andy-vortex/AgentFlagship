@@ -19,7 +19,7 @@ use contain::volume::Held;
 use crate::local::journal::{self, JournalOp, JournalState, OpKind, blob_id_file, blob_id_reader, is_absent};
 
 use super::helpers::{check_parents_live, fresh_temp_names, io_err, is_busy_error, join_rel, links_unsupported, rel_beside};
-use super::{Change, JournalCtx, WritebackError, Writer};
+use super::{Change, JournalCtx, Request, WritebackError, Writer};
 
 /// What is to happen to a file.
 #[derive(Clone, Copy)]
@@ -214,6 +214,15 @@ impl Writer {
             attempt += 1;
             std::thread::sleep(self.tuning.busy_delay);
         }
+    }
+
+    /// `unread`, files of the request that could not be read, and those that are [`Self::not_free`], as the request has
+    /// them. One that was in use for a moment only is left out, unless that goes for all of them.
+    pub(crate) fn all_in_the_way(&self, req: &Request, unread: &[String]) -> Vec<String> {
+        let held = self.not_free(&req.root, &req.changes);
+        let still = |ch: &Change| unread.contains(&ch.path) && content(&join_rel(&req.root, ch.place())).is_err();
+        let all: Vec<String> = req.changes.iter().filter(|ch| held.contains(&ch.path) || still(ch)).map(|ch| ch.path.clone()).collect();
+        if all.is_empty() { unread.to_vec() } else { all }
     }
 
     /// Every folder from the root to the file is the one it was, as far as there are any.

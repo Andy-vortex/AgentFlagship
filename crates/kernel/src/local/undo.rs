@@ -38,7 +38,10 @@ fn split(request: &mut Request) -> Result<Vec<String>, Vec<String>> {
         }
         match now {
             Now::Is(blob) if blob == c.new_hash => {}
-            Now::Unreadable => unread.push(c.path.clone()),
+            Now::Unreadable => {
+                unread.push(c.path.clone());
+                return true;
+            }
             Now::Is(_) | Now::NoFile => kept.push(c.path.clone()),
         }
         false
@@ -102,7 +105,11 @@ fn put_back(place: &Place, record_id: &str, id: &str) -> Took {
     }
     let mut kept = match split(&mut request) {
         Ok(kept) => kept,
-        Err(unread) => return Took::Not(held_up(&place.project.root_path, &unread, AS_IT_IS)),
+        Err(unread) => {
+            // With the others that are in the way: the user is told of all at once.
+            let all = writer(root).all_in_the_way(&request, &unread);
+            return Took::Not(held_up(root, &all, AS_IT_IS));
+        }
     };
     let mut theirs = Theirs::default();
     let held_by = |files: Vec<String>| place.held(id, files);

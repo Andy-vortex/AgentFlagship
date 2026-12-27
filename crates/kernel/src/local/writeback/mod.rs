@@ -702,6 +702,8 @@ impl Writer {
         let mut journal_ops: Vec<JournalOp> = Vec::with_capacity(req.changes.len());
 
         let mut names = Names::new(&req.root);
+        // Those that cannot be read now. The others are looked at all the same: the user is told of all at once.
+        let mut unread: Vec<String> = Vec::new();
         for (idx, ch) in req.changes.iter().enumerate() {
             let mut traits = ch.traits.clone();
             let mut op_conflict = false;
@@ -759,7 +761,9 @@ impl Writer {
                     };
                     // What cannot even be read is told as that, below: on Unix a file without any right counts as
                     // read-only too.
-                    if meta.permissions().readonly() && self.open_target(&target).is_ok() {
+                    // The first one that cannot be had is waited for, and all of them together at the end.
+                    let open = || if unread.is_empty() { self.open_target(&target) } else { workspace_files::try_open_regular(&target) };
+                    if meta.permissions().readonly() && open().is_ok() {
                         conflicts.push(Conflict { path: ch.path.clone(), reason: ConflictReason::ReadOnly });
                         continue;
                     }
@@ -767,7 +771,7 @@ impl Writer {
                         conflicts.push(Conflict { path: ch.path.clone(), reason: ConflictReason::HardLinked });
                         continue;
                     }
-                    let (mut file, len) = match self.open_target(&target) {
+                    let (mut file, len) = match open() {
                         Ok(Some(open)) => open,
                         Ok(None) => {
                             conflicts.push(Conflict { path: ch.path.clone(), reason: ConflictReason::Changed });
@@ -775,8 +779,8 @@ impl Writer {
                         }
                         // Not readable is not changed: nobody may ask the user to replace what it has.
                         Err(_) => {
-                            let busy = Outcome::Busy { busy: vec![ch.path.clone()], not_restored: Vec::new() };
-                            return self.finish_clean_outcome_before_prepared(&jdir, replaced_run_dir.as_deref(), busy);
+                            unread.push(ch.path.clone());
+                            continue;
                         }
                     };
                     // The user's file keeps its own name, whatever the member calls it.
@@ -867,6 +871,10 @@ impl Writer {
             });
         }
 
+        if !unread.is_empty() {
+            let busy = Outcome::Busy { busy: self.all_in_the_way(req, &unread), not_restored: Vec::new() };
+            return self.finish_clean_outcome_before_prepared(&jdir, replaced_run_dir.as_deref(), busy);
+        }
         if !conflicts.is_empty() {
             return self.finish_clean_outcome_before_prepared(&jdir, replaced_run_dir.as_deref(), Outcome::Conflicts(conflicts));
         }

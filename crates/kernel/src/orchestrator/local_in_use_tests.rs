@@ -171,6 +171,42 @@ async fn an_undo_names_the_file_that_is_in_the_way_too() {
     }
 }
 
+/// A program that lets nobody else have the file at all.
+fn shut(path: &Path) -> File {
+    OpenOptions::new().read(true).share_mode(0).open(path).unwrap()
+}
+
+// Two that cannot even be read, one behind the other, and one that can: nobody has to click again to hear of the next.
+#[tokio::test(flavor = "multi_thread")]
+async fn every_file_that_is_in_the_way_is_named_at_once() {
+    const ALL: [&str; 3] = ["sub/a.txt", "sub/b.txt", "sub/c.txt"];
+    for no_hard_links in [false, true] {
+        for written in ALL {
+            let context = format!("no links {no_hard_links}, {written} written in");
+            let f = fixture("lp1-all").await;
+            f.faults(on(no_hard_links, None));
+            let in_use = || ALL.map(|rel| if rel == written { open(&f.user.join(rel)) } else { shut(&f.user.join(rel)) });
+            let programs = in_use();
+            f.click("publish").await.unwrap_err();
+            let record = f.run(RUN).await.unwrap()["writeBack"].clone();
+            assert_eq!((&record["state"], &record["busy"]), (&json!("busy"), &json!(ALL)), "{context}: {record}");
+            assert!(message(&f).await.contains("“sub/a.txt、sub/b.txt、sub/c.txt”正被其他程序打开"), "{context}: {record}");
+            drop(programs);
+            assert_eq!((sub(&f).as_str(), f.open_journals()), (BEFORE, 0), "{context}");
+            f.click("publish").await.unwrap();
+
+            let programs = in_use();
+            let said = f.undo().await.unwrap_err();
+            assert!(said.contains("没有撤销，你的文件夹保持原样。“sub/a.txt、sub/b.txt、sub/c.txt”现在读不了"), "{context}: {said}");
+            drop(programs);
+            assert_eq!((sub(&f).as_str(), f.open_journals()), (AFTER, 0), "{context}");
+            f.undo().await.unwrap();
+            assert_eq!(sub(&f), BEFORE, "{context}");
+            f.finished().await;
+        }
+    }
+}
+
 // Nobody has the file open: that is not said, and closing programs would not help.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_file_the_user_may_not_replace_is_told_as_that() {
