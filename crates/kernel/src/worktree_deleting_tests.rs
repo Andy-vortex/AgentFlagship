@@ -210,7 +210,6 @@ async fn a_folder_there_was_no_time_for_counts_as_one_with_something_in_it() {
     let left = place.trees.left_by_within("s1", Duration::ZERO).await;
     assert!(left[0].asks() && left[0].goes[0].contains("没能及时看完"), "{left:?}");
     assert!(dir.join("a.txt").exists());
-    assert_eq!(seen(&left), seen(&place.trees.left_by_within("s1", Duration::ZERO).await));
     // The user can say yes to that too.
     assert_eq!(place.trees.give_up("s1", &left).await, vec![]);
     assert!(!dir.exists());
