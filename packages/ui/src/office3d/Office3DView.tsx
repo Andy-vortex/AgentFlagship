@@ -40,6 +40,7 @@ import { useOfficeData } from './hooks/useOfficeData';
 import { useOfficePositions } from './hooks/useOfficePositions';
 import { rereadDemoLooks, useDeskGear, useMemberProfiles, useTryingGear, useWheeled } from './hooks/useMemberProfile';
 import { usePets } from './hooks/usePets';
+import { usePetTour, type PetTour } from './hooks/usePetTour.ts';
 import { petLovers, petLoversOverride } from './logic/petLovers.ts';
 import { PET_REGISTRY, petsMayMove } from './logic/pets.ts';
 import { strokePet } from './logic/petStroke.ts';
@@ -150,6 +151,7 @@ export function Office3DView({ onEditProfile }: Office3DViewProps = {}) {
   const tagsRef = useRef<TagLayerHandle>(null);
   const petKeysRef = useRef<PetKeysHandle>(null);
   const petAnchorsRef = useRef<readonly PetAnchor[]>([]);
+  const petTourRef = useRef<PetTour | null>(null);
   const roomBoundsReaderRef = useRef<(() => Rect | null) | null>(null);
   const coinsRef = useRef<CoinFloatHandle>(null); // payday coins over heads (B16)
   const openerRef = useRef<HTMLElement | null>(null);
@@ -190,7 +192,7 @@ export function Office3DView({ onEditProfile }: Office3DViewProps = {}) {
     observer.observe(bar);
     return () => observer.disconnect();
   }, []);
-  const [quality, setQuality] = useState<Quality>(() => initialQuality({
+  const [quality, setQuality] = useState<Quality>(() => qualityOverride(window, window.devicePixelRatio || 1) ?? initialQuality({
     devicePixelRatio: window.devicePixelRatio || 1,
     hardwareConcurrency: navigator.hardwareConcurrency,
   }));
@@ -274,6 +276,7 @@ export function Office3DView({ onEditProfile }: Office3DViewProps = {}) {
     onAnchors: list => {
       petAnchorsRef.current = list;
       petKeysRef.current?.place(list);
+      petTourRef.current?.look(list, !petsMove);
     },
   }), [petsNow, petsMove, scenePeople, petFriends]);
   // What is put up in the room: the kernel's choice (hooks/useRoomDecor.ts); the screenshot driver may set
@@ -282,7 +285,7 @@ export function Office3DView({ onEditProfile }: Office3DViewProps = {}) {
   const [decorChoice, setDecorChoice] = useState(() => decorOverride(typeof window === 'undefined' ? undefined : window));
   const decor = useMemo(() => officeDecorOf(decorChoice ?? roomDecor), [decorChoice, roomDecor]);
   useEffect(() => {
-    if (!benchOverride(window)) return;
+    if (!benchOverride(window) && !qualityOverride(window, 1)) return;
     const reread = () => {
       setDecorChoice(decorOverride(window));
       rereadDemoLooks();
@@ -395,12 +398,12 @@ export function Office3DView({ onEditProfile }: Office3DViewProps = {}) {
   }, []);
 
   const onRenderer = useCallback(({ software }: { software: boolean }) => {
-    if (!software) return;
+    if (!software || qualityOverride(window, 1)) return;
     setQuality(q => (q.level >= 2 ? q : initialQuality({ devicePixelRatio: window.devicePixelRatio || 1, softwareRenderer: true })));
   }, []);
 
   const onFrameTiming = useCallback((ms: number) => {
-    setQuality(q => nextQuality(q, ms, window.devicePixelRatio || 1));
+    if (!qualityOverride(window, 1)) setQuality(q => nextQuality(q, ms, window.devicePixelRatio || 1));
   }, []);
 
   const onContextLost = useCallback(() => setBroken('lost'), []);
@@ -436,6 +439,8 @@ export function Office3DView({ onEditProfile }: Office3DViewProps = {}) {
     moveCamera({ kind: 'zone', zone, bounds });
   }, [layout.plan, moveCamera]);
 
+  const petTour = usePetTour({ command: cameraCommand, resetToken, moveCamera });
+  useEffect(() => { petTourRef.current = petTour; }, [petTour]);
   // 「去看看」 in the shop: the camera goes to a pet that is out today, and it is glad to see somebody.
   const seePet = useMemo(() => {
     const find = (assetKey: string) => petsNow.pets.find(p => PET_REGISTRY[p.kind].key === assetKey);
@@ -443,16 +448,17 @@ export function Office3DView({ onEditProfile }: Office3DViewProps = {}) {
       can: (assetKey: string) => !broken && !!find(assetKey),
       go: (assetKey: string) => {
         const pet = find(assetKey);
-        const at = pet && petsNow.goals.get(pet.id);
+        // As the last picture has it; its goal when there was none yet.
+        const at = pet && (petAnchorsRef.current.find(a => a.id === pet.id)?.place ?? petsNow.goals.get(pet.id));
         if (!pet || !at) return;
         const how = shopMakesRoom(rootRef.current?.clientWidth ?? 0);
         setCameraNote('');
         setShopGaveWay(how && { how, pet: PET_REGISTRY[pet.kind].label });
-        moveCamera({ kind: 'zone', zone: 'lounge', focus: 'free', bounds: { minX: at.x - 0.7, maxX: at.x + 0.7, minZ: at.z - 0.7, maxZ: at.z + 0.7 } });
+        petTour.go(pet.id, at);
         window.setTimeout(() => strokePet(pet.id), reducedMotion ? 0 : 900);
       },
     };
-  }, [petsNow, broken, moveCamera, reducedMotion]);
+  }, [petsNow, broken, petTour, reducedMotion]);
 
   // Milestones: jump, confetti, a short visit to a new part of the office (block U17).
   const goHome = useCallback(() => setResetToken(t => t + 1), []);

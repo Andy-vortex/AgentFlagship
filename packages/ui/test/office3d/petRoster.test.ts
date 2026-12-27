@@ -187,7 +187,7 @@ test('「去看看」 is on the row of a pet that is out and in the thanks after
   const view = read('office3d/Office3DView.tsx');
   assert.match(view, /petLovers\(ids, habits\), \[ids, habits\]/, 'who is mad about pets comes from the habits');
   assert.match(view, /seePet=\{seePet\}/);
-  assert.match(view, /const at = pet && petsNow\.goals\.get\(pet\.id\);[\s\S]{0,400}moveCamera\(\{ kind: 'zone', zone: 'lounge', focus: 'free', bounds: \{ minX: at\.x/);
+  // Where that takes the camera, and that it ends at the pet wherever it goes meanwhile: petTour.test.ts.
   // The tank is one of the things tags make room for, and they do.
   assert.equal(keepsClear('goldfish', undefined, { x: 0, z: 0, way: null }), true);
   assert.match(read('office3d/scene/Pets.tsx'), /if \(anchor\.visible && keepsClear\(p\.kind, [^;]{0,120}\)\) anchor\.keepClear = petBox\(/);

@@ -50,8 +50,9 @@ export function nextQuality(current: Quality, averageFrameMs: number, devicePixe
 }
 
 /**
- * Benchmark mode only, read again on BENCH_CHANGE_EVENT (logic/demoTeam.ts): a step of the ladder above on
- * `window.__AO_OFFICE3D_QUALITY__`, for scripts/verify-office3d-perf.mjs to go down and up with one view open. null: not set.
+ * Test-only: a step of the ladder above on `window.__AO_OFFICE3D_QUALITY__`. Set before the view opens it is what the picture
+ * starts with and stays at, however slow the machine is; it is read again on BENCH_CHANGE_EVENT (logic/demoTeam.ts), for a
+ * script to go down and up with one view open. Unlike benchmark mode it draws no frame that nobody asked for. null: not set.
  */
 export function qualityOverride(globalObject: unknown, devicePixelRatio: number): Quality | null {
   const v = (globalObject as { __AO_OFFICE3D_QUALITY__?: unknown } | undefined)?.__AO_OFFICE3D_QUALITY__;

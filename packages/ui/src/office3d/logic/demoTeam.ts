@@ -49,7 +49,7 @@ export function benchOverride(globalObject: unknown): boolean {
  * Benchmark mode only: the driver dispatches this event on `window` after it has changed `__AO_OFFICE3D_LOOKS__`
  * or `__AO_OFFICE3D_DECOR__`, `__AO_OFFICE3D_CLOCK__` or `__AO_OFFICE3D_QUALITY__`, and the open view reads all of them
  * again. That is how scripts/verify-office3d-perf.mjs dresses everybody, redecorates the room and goes from day to night
- * without a new page. Outside benchmark mode nobody listens.
+ * without a new page. Only a view that was opened in benchmark mode, or with a quality set, listens.
  */
 export const BENCH_CHANGE_EVENT = 'ao-office3d-bench-change';
 

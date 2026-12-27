@@ -93,6 +93,17 @@ export function clampTarget(target: Vec3, room: RoomExtent, fallback: Vec3 = DEF
   };
 }
 
+/**
+ * The target after the hand had it, which began at `from`: inside the room, or no further out than it began. Where the view
+ * itself looks may be a little outside (the whole room in a high window, below the toolbar): a hand that takes hold of the
+ * picture there does not make it jump.
+ */
+export function heldTarget(target: Vec3, from: Vec3, room: RoomExtent): Vec3 {
+  const inside = clampTarget(target, room);
+  const keep = (v: number, c: number, f: number) => (v > c ? Math.max(c, Math.min(v, f)) : v < c ? Math.min(c, Math.max(v, f)) : c);
+  return { x: keep(target.x, inside.x, from.x), y: keep(target.y, inside.y, from.y), z: keep(target.z, inside.z, from.z) };
+}
+
 /** Azimuth and polar angle of a camera offset (camera position minus target). */
 export function anglesOf(offset: Vec3): { azimuth: number; polar: number; distance: number } {
   const distance = Math.hypot(offset.x, offset.y, offset.z);
@@ -194,8 +205,11 @@ export type CameraFocus = ZoneId | 'home' | 'person' | 'free';
 
 /** A keyboard or toolbar move for the camera. */
 export type CameraMove =
-  /** `focus`: what is shown when that is not the zone itself. */
-  | { kind: 'zone'; zone: ZoneId; bounds: Bounds; focus?: CameraFocus }
+  /**
+   * `focus`: what is shown when that is not the zone itself. `follows`: the number of the move this one goes on with, because what
+   * it shows is somewhere else now; nothing is done when the camera has been taken elsewhere since, by hand too.
+   */
+  | { kind: 'zone'; zone: ZoneId; bounds: Bounds; focus?: CameraFocus; follows?: number }
   | { kind: 'orbit'; azimuth: number; polar: number }
   | { kind: 'pan'; right: number; forward: number }
   | { kind: 'zoom'; dir: 1 | -1 };

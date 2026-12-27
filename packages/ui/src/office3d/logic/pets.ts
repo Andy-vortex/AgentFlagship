@@ -663,6 +663,16 @@ export function stepPets(
 }
 
 /**
+ * Where to look for a pet: where it is, or, while it is on its way or waits to set off, where it is going. `there`: it is
+ * at rest, which a stop on the way is not.
+ */
+export function petPlace(goal: PetGoal, motion: PetMotion): Vec2 & { there: boolean } {
+  const there = !motion.way && !motion.trails && motion.goal === goal.name;
+  const { x, z } = there ? motion : goal;
+  return { x, z, there };
+}
+
+/**
  * The point of the floor TRAIL behind somebody, on the side the pet comes from. Null while they walk where no pet goes,
  * between the rows of desks: then it takes its own way round to where they will be.
  */
