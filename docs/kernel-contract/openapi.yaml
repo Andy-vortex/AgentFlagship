@@ -3114,9 +3114,15 @@ paths:
           required: true
           schema:
             type: "string"
+        - name: "discard"
+          in: "query"
+          required: false
+          description: "The `seen` of a `SESSION_HAS_WORK` answer: agrees to losing exactly what that answer told"
+          schema:
+            type: "string"
       responses:
         "200":
-          description: "Success"
+          description: "Deleted for good. The work trees of the members are removed after the answer; one that changed meanwhile, or is in use or quarantined, is left where it is and the log (component `WORKTREE`) says why. The branches `agentoffice/<thread>` are never deleted here"
           content:
             "application/json":
               schema:
@@ -3124,8 +3130,14 @@ paths:
                 properties:
                   ok:
                     const: true
+                  stays:
+                    type: "array"
+                    description: "What of the members is still there and where, one line of text each"
+                    items:
+                      type: "string"
                 required:
                   - "ok"
+                  - "stays"
         "401":
           $ref: "#/components/responses/Unauthorized"
         "403":
@@ -3139,6 +3151,17 @@ paths:
                   - $ref: "#/components/schemas/ApiErrorResponse"
                 x-codes:
                   - "SESSION_NOT_FOUND"
+        "409":
+          description: "Nothing was deleted. `SESSION_AT_WORK`: a member is at work or a run is not over. `SESSION_HAS_WORK`: work trees of the members have something nothing else has, or git cannot tell; `members` names it, and only `?discard=<seen>` deletes it. `changed` is true when `discard` was for another list"
+          content:
+            "application/json":
+              schema:
+                anyOf:
+                  - allOf:
+                      - $ref: "#/components/schemas/ApiErrorResponse"
+                    x-codes:
+                      - "SESSION_AT_WORK"
+                  - $ref: "#/components/schemas/SessionHasWork"
         "500":
           $ref: "#/components/responses/InternalError"
   "/api/sessions/{id}/compact":
@@ -5911,6 +5934,55 @@ components:
           type: "string"
         code:
           type: "string"
+    SessionHasWork:
+      type: "object"
+      required:
+        - "error"
+        - "code"
+        - "seen"
+        - "changed"
+        - "members"
+      properties:
+        error:
+          type: "string"
+        code:
+          const: "SESSION_HAS_WORK"
+        seen:
+          type: "string"
+          description: "Digest of what is told here, with the sizes and times of all files behind it"
+        changed:
+          type: "boolean"
+        members:
+          type: "array"
+          items:
+            type: "object"
+            required:
+              - "thread"
+              - "name"
+              - "title"
+              - "path"
+              - "goes"
+              - "stays"
+            properties:
+              thread:
+                type: "string"
+                description: "Name of the folder: the thread, or `<thread>-r2` and so on when that was taken"
+              name:
+                type: "string"
+              title:
+                type: "string"
+              path:
+                type: "string"
+              goes:
+                type: "array"
+                description: "Lost with the work tree"
+                items:
+                  type: "string"
+              stays:
+                type: "array"
+                description: "Still there afterwards, and where"
+                items:
+                  type: "string"
     AgentInfo:
       type: "object"
       properties:

@@ -123,7 +123,7 @@ ones in [`process.md`](../../docs/kernel-contract/process.md). The crate forbids
 | `cleaner.rs` | `cli-output-cleaner.ts` | the answer a receipt keeps: Claude stream-json, Codex final section, the noise filter |
 | `control.rs` | `ops-lifecycle.ts` | `interveneThread`, `stopAll`, shutdown of runs and workers |
 | `git_run.rs` | `pty/run-integration.ts` | the candidate branch and work tree, staging an attempt, publishing (fast-forward only), target checks, recovery reconnection |
-| `orphans.rs` | (none; open-questions.md item 26) | at start, removes `agentoffice-run-*` candidate folders whose repository was deleted and that no run names |
+| `orphans.rs` | (none; open-questions.md item 26) | at start, tells in the log of `agentoffice-run-*` candidate folders whose repository is out of reach and that no run names |
 | `late.rs` | (none) | paid results (run ends, deliveries, reviews, plans, answers, usage): each is put down in a file under `<data>/late-verdicts` before the database is waited for, stored by a task no caller can cancel (retried with growing pauses while the write lock is taken, and at the next start), and the file goes once it is stored; stored once and never over something newer, however often a file is read and by whichever kernel: what is stored is noted in the same transaction (`app_settings`, `late_marks:<run>`); the user's stop, which goes the same way and before any plan of its session; why a run at rest cannot go on (`held_up`); the order of a start's clean-up |
 | `finish.rs` | `ops-scheduling.ts` `finishManagedRun`, `requeueReviewedTasks` | the end of a run: feedback message, merge result, session completion; the verdict is stored through `late::keep`, so a busy database does not lose it |
 | `batch_review.rs` | `ops-scheduling.ts` | preflight, coverage, the consent gate, trusted checks and the supervisor review of a candidate |
@@ -210,7 +210,8 @@ The rules (no shell, Windows shims, groups, stop, limits) are platforms.md items
 `worktree::Worktrees` keeps one work tree per thread at `<data>/worktrees/<session>/<thread>` on
 branch `agentoffice/<thread>`, ported from the former TypeScript `worktree-manager.ts`:
 
-- `prepare` validates both ids (`[A-Za-z0-9_-]+`), replaces a leftover work tree and branch, adds
+- `prepare` validates both ids (`[A-Za-z0-9_-]+`), replaces a leftover work tree and branch (without
+  an explicit base; refused when something in them would be lost), adds
   the work tree from `HEAD` (or from an explicit base commit, checked with
   `rev-parse --verify --end-of-options <ref>^{commit}`, without shared folders or setup), links
   shared dependency folders (`node_modules`, `.venv`, … and `worktree.sharedDirs`, never outside
@@ -218,10 +219,14 @@ branch `agentoffice/<thread>`, ported from the former TypeScript `worktree-manag
   `.agentoffice.json` need an approval of their exact text (`consent.rs`); without it the work
   tree is removed again. Approved ones run without a shell.
 - A folder that is not a git repository with a commit is used as it is.
-- `cleanup` and `cleanup_session` (when the user deletes a session) remove work trees with what is in
-  them, and never touch a path outside `<data>/worktrees`.
+- `cleanup` removes a work tree with what is in it. Nothing here touches a path outside
+  `<data>/worktrees`.
+- When the user deletes a session, `deleting::left_by` tells what its work trees have that nothing else
+  has; `give_up` removes them once the user agreed to exactly that, and keeps what changed since. The
+  branches stay.
 - At a start, `leftovers::prune` and the reclaim of the quarantine list remove only folders with nothing
   in them that would be lost. The folder's own git is asked; the database can keep a folder, not condemn it.
+  A file that is not the kernel's stays too. What stays is in the log (`WORKTREE`, `path` and `why`).
 - All git calls go through `worktree::git` (fixed argv, 15 s, `core.fsmonitor=false`); `worktree`
   and `branch` commands are serialized per common git folder.
 
