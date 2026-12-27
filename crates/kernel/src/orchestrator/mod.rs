@@ -60,6 +60,7 @@ pub mod stopping;
 pub mod store;
 pub mod teams;
 pub mod text;
+pub mod unattended;
 pub mod usage;
 pub mod worker;
 pub mod worker_prompt;

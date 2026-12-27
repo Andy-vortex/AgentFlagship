@@ -34,6 +34,8 @@ pub struct Ask<'a> {
     pub goal: &'a str,
     /// Who said it when it was not the user in person (`scheduled_turn::speaker`).
     pub said_by: Option<&'a str>,
+    /// Nobody watches (`unattended.rs`): the supervisor is held to reading, or not called.
+    pub unattended: bool,
     pub session_memory: &'a str,
     pub status_inquiry: bool,
     pub policy: &'a Value,
@@ -239,8 +241,12 @@ async fn generate(state: &Shared, ask: &Ask<'_>, live: &mut Live<'_>) -> Option<
     .collect::<Vec<_>>()
     .join("\n\n");
     let id = str_of(&supervisor, "id");
-    let mcp = super::memory::supervisor_mcp_config(state);
-    let args = cli_args(&id, &prompt, ask.workspace, mcp.is_file().then_some(mcp.as_path()))?;
+    let args = if ask.unattended {
+        super::unattended::cli_args(&id, &prompt)?
+    } else {
+        let mcp = super::memory::supervisor_mcp_config(state);
+        cli_args(&id, &prompt, ask.workspace, mcp.is_file().then_some(mcp.as_path()))?
+    };
     let limit = Duration::from_secs(Limits::from_json(&ask.policy["planningTimeoutSeconds"]).low);
     // `effectiveModel` of `tryRunCliPlanner`: the supervisor's quota model, else its configured one.
     let model = supervisor["quota"]["modelId"].as_str().or_else(|| supervisor["modelId"].as_str()).map(str::to_string);

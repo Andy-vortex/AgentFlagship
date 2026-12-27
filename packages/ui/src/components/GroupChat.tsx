@@ -282,7 +282,7 @@ export const GroupChat: React.FC = () => {
           )}
           {page.pending > 0 && (
             <button type="button" data-testid="history-pending" className="h-6 px-2 rounded-md bg-amber-500/10 text-amber-700 dark:text-amber-300 cursor-pointer" onClick={() => scrollTo('[data-pending-plan]')}>
-              {page.pending} 份方案在等你点头
+              {page.pending} {page.visible.some((m) => m.planPayload?.status === 'PENDING' && m.planPayload.heldTurn) ? '张卡' : '份方案'}在等你点头
             </button>
           )}
         </nav>

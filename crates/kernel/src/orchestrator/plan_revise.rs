@@ -71,6 +71,9 @@ async fn plan_again(state: &Shared, session_id: &str, req: CardRequest) -> Resul
             if card["planPayload"]["status"] != "PENDING" {
                 return Err(ApiError::conflict("只能修订待确认的方案。", None));
             }
+            if super::unattended::is_held(&card) {
+                return Err(ApiError::conflict("这不是方案，是一句还没有开始的话，不能修订。", None));
+            }
             if feedback.is_empty() {
                 return Err(ApiError::conflict("请输入要修改的内容。", None));
             }

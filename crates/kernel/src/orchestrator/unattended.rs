@@ -1,0 +1,164 @@
+//! A turn that a scheduled task began, until the user in person says yes (block O4h). Nobody watches it, so the
+//! kernel calls only what the kernel itself holds to reading: arguments the program enforces, never a request in the
+//! prompt. A supervisor that cannot be held to reading is not called; the sentence waits on a card, and the user's
+//! click starts it as if they had typed it then.
+//!
+//! What holds a program to reading is taken from its maker's documentation (docs/THREAT-MODEL.md), not tried out.
+
+use serde_json::{Value, json};
+
+use super::Overlay;
+use super::approve::Refusal;
+use super::planner::find_agent;
+use super::plans::{StepResult, UserRequest, agents_updated, emit, msg, new_plan_id, spawn_directive, str_of};
+use super::scheduled_turn;
+use super::store::{self, MessagePatch};
+use crate::error::ApiError;
+use crate::repo;
+use crate::server::Shared;
+
+/// The CLIs `cli_args` knows arguments for. The same list is `SCHEDULE_READ_ONLY_CLIS` of packages/shared.
+pub const READ_ONLY_CLIS: [&str; 1] = ["claude"];
+/// What a planning that has no tools at all is denied on top: a server that is built into the CLI (claude-artifacts).
+pub const NO_MCP: [&str; 2] = ["--disallowedTools", "mcp__*"];
+/// `PlanPayload.heldTurn.reason`.
+const NOT_READ_ONLY: &str = "supervisor_not_read_only";
+
+/// The arguments for an answer nobody watches; `None` for a CLI that cannot be held to reading. Claude Code gets three
+/// tools that only read, no MCP server and no tool of one, no hooks, no skills. Plan mode is on top of that: alone it
+/// lets some commands run.
+pub(super) fn cli_args(id: &str, prompt: &str) -> Option<Vec<String>> {
+    if !READ_ONLY_CLIS.contains(&id) {
+        return None;
+    }
+    let mut args = super::direct::cli_args(id, prompt, "", None)?;
+    args.extend(
+        [
+            "--tools",
+            "Read,Grep,Glob",
+            "--strict-mcp-config",
+            "--mcp-config",
+            r#"{"mcpServers":{}}"#,
+            NO_MCP[0],
+            NO_MCP[1],
+            "--permission-mode",
+            "plan",
+            "--disable-slash-commands",
+            "--no-session-persistence",
+            "--setting-sources",
+            "user",
+            "--settings",
+            r#"{"disableAllHooks":true}"#,
+        ]
+        .map(String::from),
+    );
+    Some(args)
+}
+
+/// Whether `supervisor` would be called for an answer and cannot be held to reading. An API model is sent no tools, and
+/// one that is not installed is not called at all.
+pub(super) fn must_wait(agents: &[Value], supervisor: &str) -> bool {
+    find_agent(agents, supervisor).is_some_and(|agent| {
+        let id = agent["id"].as_str().unwrap_or_default();
+        agent["kind"] == "cli"
+            && agent["installed"] == true
+            && agent["executablePath"].as_str().is_some_and(|p| !p.is_empty())
+            && super::direct::cli_args(id, "", "", None).is_some()
+            && cli_args(id, "").is_none()
+    })
+}
+
+/// Leaves the card a due sentence waits on. It counts as a plan that waits, so the next due task is skipped.
+pub(super) async fn hold(state: &Shared, session_id: &str, supervisor: (&str, &str), goal: &str, message_id: &str) -> StepResult<()> {
+    let (id, name) = supervisor;
+    let quoted = goal.lines().map(|l| format!("> {l}")).collect::<Vec<_>>().join("\n");
+    let content = format!(
+        "到点了，这句话没有自动开始：\n\n{quoted}\n\n应用没法保证「{name}」只读不改，你又不在，所以没有调用它，什么都没有做。\n\n\
+         要开始的话，点这张卡上的“现在开始”。这张卡没处理之前，这段对话后面到点的定时任务都会跳过。"
+    );
+    let plan = json!({
+        "planId": new_plan_id(), "status": "PENDING", "originMessageId": message_id, "originalGoal": goal, "attachmentIds": [],
+        "planMarkdown": content, "proposedTasks": [], "revisionCount": 0, "feedbackHistory": [],
+        "heldTurn": { "reason": NOT_READ_ONLY, "supervisorId": id, "supervisorName": name },
+    });
+    let (sid, sup, sup_name) = (session_id.to_string(), id.to_string(), name.to_string());
+    let (message, session) = state
+        .db
+        .call(move |conn| {
+            let tx = conn.transaction()?;
+            let added = store::add_message(&tx, &sid, (&sup, &sup_name), "PLAN_APPROVAL_CARD", &content)?;
+            let patch = MessagePatch { plan_payload: Some(plan), ..MessagePatch::default() };
+            let message = store::update_message(&tx, added["id"].as_str().unwrap_or_default(), patch)?
+                .ok_or_else(|| ApiError::conflict("保存卡片失败", None))?;
+            let session = store::set_status(&tx, &sid, "AWAITING_PLAN_APPROVAL", None)?;
+            tx.commit()?;
+            Ok((message, session))
+        })
+        .await
+        .map_err(msg)?;
+    emit(state, "MESSAGE_ADDED", "message", message);
+    let overlay = Overlay { status: "AWAITING_PLAN_APPROVAL", progress: 25, title: Some("有句定时的话等你开始".into()) };
+    state.orchestrator.set_overlay(id, Some(overlay));
+    if let Some(session) = session {
+        emit(state, "SESSION_UPDATED", "session", session);
+    }
+    agents_updated(state, id).await;
+    Ok(())
+}
+
+/// Whether this card is a sentence that waits to be started, not a plan.
+pub(super) fn is_held(card: &Value) -> bool {
+    card["planPayload"]["heldTurn"].is_object()
+}
+
+/// The user's click on that card (`plan/approve`): the sentence starts once, as if they had typed it now. A plan that
+/// comes of it waits for them like any other. The click names the very card; a yes that does not is none.
+pub(super) async fn start(state: &Shared, session_id: &str, card: &Value, req: &Value) -> Result<(), Refusal> {
+    let plan = &card["planPayload"];
+    if req["messageId"] != card["id"] || req["revisionCount"] != plan["revisionCount"] {
+        return Err("请在那张卡片上点“现在开始”。".into());
+    }
+    let (st, sid, card_id) = (state.clone(), session_id.to_string(), str_of(card, "id"));
+    let started = state
+        .db
+        .call(move |conn| {
+            let tx = conn.transaction()?;
+            let card = repo::get_message(&tx, &card_id)?.ok_or_else(|| ApiError::not_found("这张卡片已经不在了。", None))?;
+            let mut plan = card["planPayload"].clone();
+            if plan["status"] == "APPROVED" {
+                return Ok(None);
+            }
+            if plan["status"] != "PENDING" {
+                return Err(ApiError::conflict("这句话已经收起，不会开始。要做的话请重新发一次。", None));
+            }
+            let origin = plan["originMessageId"].as_str().unwrap_or_default().to_string();
+            let said = repo::get_message(&tx, &origin)?.filter(|m| m["sessionId"] == sid.as_str() && m["type"] == "USER_TEXT");
+            let said = said.ok_or_else(|| ApiError::conflict("那句话已经不在了，请重新发一次。", None))?;
+            plan["status"] = json!("APPROVED");
+            let patch = MessagePatch { plan_payload: Some(plan), ..MessagePatch::default() };
+            let message = store::update_message(&tx, &card_id, patch)?;
+            scheduled_turn::open(&tx, &origin)?;
+            let (status, progress) = super::planning::without_planning(&st, &tx, &sid)?;
+            let session = store::set_status(&tx, &sid, status, progress)?;
+            tx.commit()?;
+            Ok(Some((message, session, origin, str_of(&said, "content"))))
+        })
+        .await?;
+    // Another click was first.
+    let Some((message, session, origin, content)) = started else { return Ok(()) };
+    for (kind, key, value) in [("MESSAGE_UPDATED", "message", message), ("SESSION_UPDATED", "session", session)] {
+        if let Some(value) = value {
+            emit(state, kind, key, value);
+        }
+    }
+    let supervisor = plan["heldTurn"]["supervisorId"].as_str().unwrap_or_default();
+    state.orchestrator.set_overlay(supervisor, None);
+    agents_updated(state, supervisor).await;
+    let request = UserRequest { content, scheduled: true, started_by_user: true, ..UserRequest::default() };
+    spawn_directive(state.clone(), session_id.to_string(), request, Vec::new(), origin);
+    Ok(())
+}
+
+#[cfg(test)]
+#[path = "unattended_tests.rs"]
+mod tests;

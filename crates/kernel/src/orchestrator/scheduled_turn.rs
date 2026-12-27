@@ -121,10 +121,12 @@ pub fn waits_for_user(conn: &Connection, session_id: &str) -> ApiResult<bool> {
         }
     };
     // The turn's newest plan: a revision or a next stage waits for the user again. A plan the kernel
-    // started without asking is a SUPERVISOR_PLAN and never counts.
+    // started without asking is a SUPERVISOR_PLAN and never counts, nor does the click that only let the
+    // sentence begin (`unattended::start`).
     let approved: Option<bool> = conn
         .query_row(
-            "SELECT type = 'PLAN_APPROVAL_CARD' AND json_extract(plan_payload_json, '$.status') = 'APPROVED' FROM messages
+            "SELECT type = 'PLAN_APPROVAL_CARD' AND json_extract(plan_payload_json, '$.status') = 'APPROVED'
+               AND json_extract(plan_payload_json, '$.heldTurn') IS NULL FROM messages
              WHERE session_id = ? AND plan_payload_json IS NOT NULL AND json_extract(plan_payload_json, '$.originMessageId') = ?
              ORDER BY rowid DESC LIMIT 1",
             params![session_id, message_id],
@@ -148,7 +150,9 @@ pub fn settle_cut_off(conn: &mut Connection) -> ApiResult<usize> {
         .prepare(
             "SELECT m.id FROM messages m WHERE m.planning_open > 0 AND NOT EXISTS (
                SELECT 1 FROM messages p WHERE p.session_id = m.session_id AND p.plan_payload_json IS NOT NULL
-                 AND json_extract(p.plan_payload_json, '$.originMessageId') = m.id)",
+                 AND json_extract(p.plan_payload_json, '$.originMessageId') = m.id
+                 AND NOT (json_extract(p.plan_payload_json, '$.heldTurn') IS NOT NULL
+                          AND json_extract(p.plan_payload_json, '$.status') = 'APPROVED'))",
         )?
         .query_map([], |r| r.get(0))?
         .collect::<rusqlite::Result<_>>()?;

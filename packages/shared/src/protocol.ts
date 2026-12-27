@@ -136,6 +136,11 @@ export interface PlanPayload {
   /** 这个文件夹的名字和完整路径 */
   targetName?: string;
   targetPath?: string;
+  /**
+   * 不是方案，而是一句到点了但没有自动开始的话：带队的工具没法由内核强制只读，用户又不在场，所以没有调用它。
+   * proposedTasks 是空的，originalGoal 是那句话。批准（plan/approve，要带 messageId 和 revisionCount）就是用户亲自点了开始；不能修订，可以取消
+   */
+  heldTurn?: { reason: 'supervisor_not_read_only'; supervisorId: string; supervisorName: string };
   /** 完善后的 Markdown 技术执行方案书 */
   planMarkdown: string;
   /** 拆解后的子任务清单 */
