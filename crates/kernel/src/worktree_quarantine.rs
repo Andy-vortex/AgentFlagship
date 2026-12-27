@@ -14,9 +14,10 @@
 //! used to decide anything: reclaiming looks at the folder again.
 //!
 //! Reclaiming ([`Worktrees::reclaim_quarantined`]) runs once per start, before the prune of
-//! leftover work trees: entries whose folder is gone leave the list, idle folders are removed and
-//! then leave the list, the rest stay. It removes only folders the kernel itself makes (see
-//! [`managed`]); an entry naming anything else leaves the list and its folder is not touched.
+//! leftover work trees: entries whose folder is gone leave the list, idle folders that have nothing in
+//! them that would be lost (`worktree_leftovers.rs`) are removed and then leave the list, the rest stay. It
+//! removes only folders the kernel itself makes (see [`managed`]); an entry naming anything else leaves the
+//! list and its folder is not touched.
 
 use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
@@ -32,7 +33,7 @@ use crate::error::ApiError;
 use crate::logging;
 use crate::orchestrator::orphans;
 use crate::server::{AppState, Shared};
-use crate::worktree::{self, Worktrees};
+use crate::worktree::{self, Worktrees, leftovers};
 
 /// The `app_settings` key, shared with the TS kernel.
 pub const SETTINGS_KEY: &str = "worktree_quarantine:v1";
@@ -261,7 +262,7 @@ impl Quarantine {
         *lock(&self.0.backend) = Backend::Database(Arc::downgrade(state));
     }
 
-    fn is_shutting_down(&self) -> bool {
+    pub(crate) fn is_shutting_down(&self) -> bool {
         let weak = match &*lock(&self.0.backend) {
             Backend::Memory(_) => return false,
             Backend::Database(weak) => weak.clone(),
@@ -720,7 +721,7 @@ pub async fn quarantine(state: &Shared, target: &Target, kind: Kind, reason: &st
 pub struct Reclaimed {
     /// Entries that left the list (folder removed or already gone).
     pub reclaimed: Vec<String>,
-    /// Entries that stay (folder still occupied, not probeable or not removable).
+    /// Entries that stay (folder still occupied, not probeable, not removable, or with something in it).
     pub kept: Vec<String>,
     /// Entries that named a folder the kernel does not make: dropped, folder untouched.
     pub dropped: Vec<String>,
@@ -789,7 +790,14 @@ impl Worktrees {
                     if list.is_shutting_down() {
                         break;
                     }
-                    self.finish_reclaimed_metadata(&entry, &path, kind, true).await;
+                    if let Err(why) = self.finish_reclaimed_metadata(&entry, &path, kind, true).await {
+                        list.warn(
+                            &format!("隔离目录已不存在，但它的分支还不能删，继续留在清单里：{shown}"),
+                            json!({ "path": shown, "why": why }),
+                        );
+                        done.kept.push(shown);
+                        continue;
+                    }
                     if list.is_shutting_down() {
                         break;
                     }
@@ -822,12 +830,19 @@ impl Worktrees {
                     if list.is_shutting_down() {
                         break;
                     }
-                    if removed && list.remove(&path).await.is_ok() {
-                        logging::info("WORKTREE", &format!("隔离目录内已无进程，已回收：{shown}"), json!({}));
-                        done.reclaimed.push(shown);
-                    } else {
-                        list.warn(&format!("隔离目录回收失败，继续隔离：{shown}"), json!({}));
-                        done.kept.push(shown);
+                    let removed = match removed {
+                        Ok(()) => list.remove(&path).await.map_err(|e| format!("文件夹已删掉，但没能移出隔离清单：{e}")),
+                        Err(why) => Err(why),
+                    };
+                    match removed {
+                        Ok(()) => {
+                            logging::info("WORKTREE", &format!("隔离目录内已无进程，已回收：{shown}"), json!({}));
+                            done.reclaimed.push(shown);
+                        }
+                        Err(why) => {
+                            list.warn(&format!("隔离目录没有回收，继续隔离：{shown}"), json!({ "path": shown, "why": why }));
+                            done.kept.push(shown);
+                        }
                     }
                 }
             }
@@ -835,57 +850,47 @@ impl Worktrees {
         done
     }
 
-    /// Removes an idle quarantined folder: the work tree registration (repository still there),
-    /// the folder, then the kernel's own branch of it. `true` when the folder is gone.
-    async fn remove_reclaimed(&self, entry: &Entry, path: &Path, kind: Managed) -> bool {
-        // Never follow a link: a link where a kernel folder should be is left alone.
-        let real_dir = std::fs::symlink_metadata(path).is_ok_and(|m| m.is_dir() && !m.file_type().is_symlink());
-        if !real_dir {
-            return false;
-        }
-        let workspace = PathBuf::from(entry.workspace_path());
-        let repository = workspace.is_dir();
-        if repository {
-            worktree::git(&workspace, &["worktree", "remove", "--force", &text(path)]).await;
-        }
-        if std::fs::symlink_metadata(path).is_ok() {
-            let _ = std::fs::remove_dir_all(path);
-        }
-        if std::fs::symlink_metadata(path).is_ok() {
-            return false;
-        }
+    /// Removes an idle quarantined folder and its registration, if nothing is in it that would be lost, then the
+    /// kernel's own branch of it. `Err` says why the folder is still there.
+    async fn remove_reclaimed(&self, entry: &Entry, path: &Path, kind: Managed) -> Result<(), String> {
+        leftovers::take_away(path).await?;
         if self.quarantine_list().is_shutting_down() {
-            return true;
+            return Ok(());
         }
-        self.finish_reclaimed_metadata(entry, path, kind, false).await;
-        true
+        if let Err(why) = self.finish_reclaimed_metadata(entry, path, kind, false).await {
+            logging::warn("WORKTREE", "隔离目录已回收，它的分支留着没删", json!({ "path": entry.path(), "why": why }));
+        }
+        Ok(())
     }
 
-    /// Cleans up post-removal artifacts for a reclaimed folder: for a work tree, removes any
-    /// stale registration for `path` (when the folder was already missing) and deletes the
-    /// kernel's own branch (`agentoffice/<folder_name>`); for a candidate, removes its empty
-    /// temp directory.
-    async fn finish_reclaimed_metadata(&self, entry: &Entry, path: &Path, kind: Managed, remove_missing_registration: bool) {
+    /// Cleans up what is left of a folder that is gone: for a work tree, the kernel's own branch
+    /// (`agentoffice/<folder_name>`), unless it has commits that nothing else has (`Err`, and nothing was done), and
+    /// any stale registration for `path` (when the folder was already missing); for a candidate, its empty temp
+    /// directory.
+    async fn finish_reclaimed_metadata(
+        &self,
+        entry: &Entry,
+        path: &Path,
+        kind: Managed,
+        remove_missing_registration: bool,
+    ) -> Result<(), String> {
         let workspace = PathBuf::from(entry.workspace_path());
-        let repository = workspace.is_dir();
         match kind {
-            Managed::Worktree => {
+            Managed::Worktree if workspace.is_dir() => {
                 // Only the branch the kernel names after this folder; a candidate's branch is kept.
-                let own = path.file_name().map(|n| format!("agentoffice/{}", n.to_string_lossy()));
-                if repository {
-                    if remove_missing_registration {
-                        worktree::git(&workspace, &["worktree", "remove", "--force", &text(path)]).await;
-                    }
-                    if self.quarantine_list().is_shutting_down() {
-                        return;
-                    }
-                    if let Some(branch) = entry.branch_name()
-                        && own.as_deref() == Some(branch)
-                    {
-                        worktree::delete_branch(&workspace, branch, None, worktree::GIT_TIME_LIMIT).await;
-                    }
+                let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                let own = entry.branch_name() == Some(format!("agentoffice/{name}").as_str());
+                if own {
+                    leftovers::may_drop(&workspace, &name).await?;
+                }
+                if remove_missing_registration {
+                    worktree::git(&workspace, &["worktree", "remove", &text(path)]).await;
+                }
+                if own && !self.quarantine_list().is_shutting_down() {
+                    leftovers::drop_branch(&workspace, &name).await?;
                 }
             }
+            Managed::Worktree => {}
             Managed::Candidate => {
                 // The candidate's own temp folder goes too once it is empty.
                 if let Some(scratch) = path.parent() {
@@ -893,6 +898,7 @@ impl Worktrees {
                 }
             }
         }
+        Ok(())
     }
 }
 
@@ -911,9 +917,8 @@ pub fn bind_database(state: &Shared) {
 /// Start-up clean-up of work trees, called once by `main` after the app state exists. The
 /// quarantine list is pointed at the database first (synchronously), then a background task
 /// reclaims quarantined work trees and afterwards prunes leftover work trees of sessions that no
-/// longer exist (quarantined folders are skipped there). `active_sessions` is `None` when the
-/// session list could not be read, and then nothing is pruned.
-pub fn clean_up_on_start(state: &Shared, worktrees: Worktrees, active_sessions: Option<Vec<String>>) {
+/// longer exist (quarantined folders are skipped there). Every folder that stays is logged with the reason.
+pub fn clean_up_on_start(state: &Shared, worktrees: Worktrees) -> tokio::task::JoinHandle<()> {
     bind_database(state);
     let state = Arc::downgrade(state);
     tokio::spawn(async move {
@@ -932,12 +937,26 @@ pub fn clean_up_on_start(state: &Shared, worktrees: Worktrees, active_sessions: 
                 json!({ "reclaimed": done.reclaimed, "kept": done.kept, "dropped": done.dropped }),
             );
         }
-        if let Some(active) = active_sessions
-            && !shutting_down()
-        {
-            worktrees.prune_stale(Some(&active)).await;
+        // The folders first and the sessions after: one that begins meanwhile has its row before its folder.
+        let found = worktrees.entries();
+        let sessions = match state.upgrade() {
+            Some(state) if !found.is_empty() => state.db.call(|conn| session_ids(conn)).await,
+            _ => return,
+        };
+        if let Err(error) = &sessions {
+            logging::warn("WORKTREE", "没有清理成员的旧工作树：读不到对话列表", json!({ "error": error.message }));
         }
-    });
+        for kept in worktrees.prune(found, sessions.ok().as_deref()).await.kept {
+            logging::warn("WORKTREE", "成员的旧工作树留着没删", json!({ "path": text(&kept.path), "why": kept.why }));
+        }
+    })
+}
+
+/// Every one of them, or an error: a row that cannot be read is not left out.
+fn session_ids(conn: &Connection) -> crate::error::ApiResult<Vec<String>> {
+    let mut all = conn.prepare("SELECT id FROM sessions")?;
+    let ids = all.query_map([], |row| row.get(0))?;
+    Ok(ids.collect::<Result<_, _>>()?)
 }
 
 #[cfg(test)]

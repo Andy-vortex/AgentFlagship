@@ -239,7 +239,7 @@ async fn separate_data_dirs_have_isolated_quarantine_lists_in_tests() {
     assert!(!trees_a.is_quarantined(&wt_b).await);
 }
 
-pub(super) fn test_state(data: &Path) -> Shared {
+pub(crate) fn test_state(data: &Path) -> Shared {
     use crate::{code_index, db, install, orchestrator, pty, quota, relays, secret, server};
     let hub = Arc::new(server::Hub::default());
     Arc::new(server::AppState {

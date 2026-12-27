@@ -65,7 +65,7 @@ ones in [`process.md`](../../docs/kernel-contract/process.md). The crate forbids
 | `pty.rs` | worker terminals (`portable-pty`): create, write, resize, pause, stop, exit, scrollback; output becomes `PTY_DATA` |
 | `install.rs` | `POST /api/cli-store/{id}/install`: install policy, progress events, rescan |
 | `consent.rs` | workspace command approvals (hash, records, routes, running approved package scripts) and the consent-gated local relay routes |
-| `worktree.rs`, `worktree_quarantine.rs` | git work trees per thread and the `worktree_quarantine:v1` quarantine list with start-up reclaim |
+| `worktree.rs`, `worktree_leftovers.rs`, `worktree_quarantine.rs` | git work trees per thread and the `worktree_quarantine:v1` quarantine list with start-up reclaim |
 | `world/` | small world (Rust-only): world and member profiles, append-only coin ledger, salaries, catalog, purchases, equipment, office layout (furniture placements and decor), milestones (`milestones.rs`: what was reached, its bonus coins and items), persona tone injection, background ledger recheck |
 | `sources.rs` | the fixed catalog of other tools' config sources for `/api/external-sources` |
 | `ui.rs` | static UI files with the Content-Security-Policy and cache rules |
@@ -218,9 +218,10 @@ branch `agentoffice/<thread>`, ported from the former TypeScript `worktree-manag
   `.agentoffice.json` need an approval of their exact text (`consent.rs`); without it the work
   tree is removed again. Approved ones run without a shell.
 - A folder that is not a git repository with a commit is used as it is.
-- `cleanup`, `cleanup_session` and `prune_stale` remove work trees, branches and stale session
-  folders, and never touch a path outside `<data>/worktrees`. The kernel prunes on start and when
-  a session is deleted.
+- `cleanup` and `cleanup_session` (when the user deletes a session) remove work trees with what is in
+  them, and never touch a path outside `<data>/worktrees`.
+- At a start, `leftovers::prune` and the reclaim of the quarantine list remove only folders with nothing
+  in them that would be lost. The folder's own git is asked; the database can keep a folder, not condemn it.
 - All git calls go through `worktree::git` (fixed argv, 15 s, `core.fsmonitor=false`); `worktree`
   and `branch` commands are serialized per common git folder.
 

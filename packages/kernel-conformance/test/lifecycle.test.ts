@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
@@ -103,6 +104,55 @@ describe('process and data directory', () => {
     const sources = await second.api<any>('GET /api/external-sources');
     assert.equal(sources.body.sources.find((s: { id: string }) => s.id === 'codex').granted, true, 'consent survives a restart');
     assert.notEqual(second.token, first.token, 'every start has a new session token');
+  });
+
+  it('what a member left in its work tree outlives a lost database, and only an untouched one is cleaned up', async t => {
+    const first = await startKernel(t);
+    await first.stop();
+    const reuse = { root: first.root, home: first.home, workspace: first.workspace };
+    const data = path.join(first.home, '.agenthub');
+    const git = (cwd: string, ...args: string[]) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.invalid', '-c', 'commit.gpgsign=false', ...args], { cwd, stdio: 'pipe', windowsHide: true });
+    const repo = path.join(first.root, 'member-project');
+    mkdirSync(repo);
+    git(repo, 'init', '-q', '-b', 'main');
+    writeFileSync(path.join(repo, 'a.txt'), 'a\n');
+    git(repo, 'add', '-A');
+    git(repo, 'commit', '-q', '-m', 'first');
+    const member = (session: string, thread: string) => {
+      const dir = path.join(data, 'worktrees', session, thread);
+      git(repo, 'worktree', 'add', '-q', '-b', 'agentoffice/' + thread, dir, 'HEAD');
+      return dir;
+    };
+    const worked = member('gone', 'thr_worked');
+    const untouched = member('gone', 'thr_untouched');
+    writeFileSync(path.join(worked, 'result.txt'), 'not committed\n');
+    const reason = async (kernel: Awaited<ReturnType<typeof startKernel>>, dir: string) => {
+      const deadline = Date.now() + 60_000;
+      while (Date.now() < deadline) {
+        const lines = (await kernel.api<any>('GET /api/logs/recent')).body.lines.map((line: string) => JSON.parse(line));
+        const line = lines.findLast((l: any) => l.pid === kernel.pid && l.component === 'WORKTREE' && l.fields?.path === dir && l.fields?.why);
+        if (line) return String(line.fields.why);
+        await new Promise(done => setTimeout(done, 100));
+      }
+      return assert.fail('the log says nothing about ' + dir);
+    };
+
+    for (const name of readdirSync(data).filter(n => n.startsWith('history.db'))) rmSync(path.join(data, name));
+    const second = await startKernel(t, { reuse });
+    assert.match(await reason(second, worked), /数据库可能丢了或换过/);
+    assert.match(await reason(second, untouched), /数据库可能丢了或换过/);
+    assert.ok(existsSync(path.join(worked, 'result.txt')) && existsSync(untouched));
+    const session = (await second.api<any>('GET /api/bootstrap')).body.activeSession.session.id;
+    await second.stop();
+
+    // Now the database knows a session with a work tree: the folders of the others are looked through.
+    const known = member(session, 'thr_known');
+    const third = await startKernel(t, { reuse });
+    // The kernel logs what stays once it is through with all of them.
+    assert.match(await reason(third, worked), /有改过但没提交，或者没有记录过的文件：result\.txt/);
+    assert.ok(existsSync(path.join(worked, 'result.txt')));
+    assert.ok(!existsSync(untouched), 'nothing was in it');
+    assert.ok(existsSync(known));
   });
 });
 

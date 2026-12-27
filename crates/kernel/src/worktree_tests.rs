@@ -1,8 +1,9 @@
 use super::*;
 use crate::util::test_dir;
 use serde_json::json;
+use std::time::SystemTime;
 
-async fn repo(label: &str) -> crate::util::TestDir {
+pub(super) async fn repo(label: &str) -> crate::util::TestDir {
     let dir = test_dir(label);
     for args in [
         vec!["init", "-q", "-b", "main"],
@@ -20,7 +21,7 @@ async fn repo(label: &str) -> crate::util::TestDir {
 }
 
 /// The database thread and the folder it lives in (removed when the test ends).
-fn db(label: &str) -> (crate::db::Db, crate::util::TestDir) {
+pub(super) fn db(label: &str) -> (crate::db::Db, crate::util::TestDir) {
     let dir = test_dir(label);
     (crate::db::Db::start(crate::db::open_database(&dir).unwrap().conn), dir)
 }

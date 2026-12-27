@@ -431,11 +431,6 @@ async fn run(args: Args, home: PathBuf, data_dir: PathBuf) -> i32 {
             }
         });
     }
-    let active_sessions: Option<Vec<String>> = database
-        .call(|conn| repo::list_sessions(conn))
-        .await
-        .ok()
-        .map(|sessions| sessions.iter().filter_map(|s| s["id"].as_str().map(str::to_string)).collect());
     let ui = std::env::var_os("AGENT_OFFICE_UI_DIST").filter(|v| !v.is_empty()).and_then(|dir| ui::Ui::load(Path::new(&dir)));
 
     let hub = Arc::new(server::Hub::default());
@@ -470,8 +465,8 @@ async fn run(args: Args, home: PathBuf, data_dir: PathBuf) -> i32 {
     orchestrator::worker_tap::bind(&state);
     containment::start(&state).await;
     // In the background, quarantined work trees are reclaimed first; then leftover work trees of
-    // sessions that no longer exist are removed.
-    worktree_quarantine::clean_up_on_start(&state, worktree::Worktrees::new(&data_dir), active_sessions);
+    // sessions that no longer exist are removed, if nothing is in them that would be lost.
+    worktree_quarantine::clean_up_on_start(&state, worktree::Worktrees::new(&data_dir));
     // The model of each CLI is read now; provider balances arrive in the background.
     quota::refresh_cli(&state).await;
     tokio::spawn(quota::refresh_providers_logged(state.clone()));

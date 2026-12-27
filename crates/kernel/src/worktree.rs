@@ -11,7 +11,7 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
-use std::time::{Duration, SystemTime};
+use std::time::Duration;
 
 use serde_json::Value;
 
@@ -19,11 +19,13 @@ use crate::consent::{self, Command, CommandSet};
 use crate::process::{self, Env, Output, Spec};
 use crate::worktree_quarantine::{Quarantine, Target};
 
+#[path = "worktree_leftovers.rs"]
+pub(crate) mod leftovers;
+
 pub(crate) const GIT_TIME_LIMIT: Duration = Duration::from_secs(15);
 const GIT_OUTPUT_BYTES: usize = 10 * 1024 * 1024;
 const SETUP_TIME_LIMIT: Duration = Duration::from_secs(30);
 const SETUP_COMMANDS: usize = 3;
-const STALE_AFTER: Duration = Duration::from_secs(24 * 60 * 60);
 /// Folders tried per thread: `<thread>`, then `<thread>-r2` … (TS `MAX_SLOT_CANDIDATES`).
 const MAX_SLOTS: usize = 50;
 const DEFAULT_SHARED_PATTERNS: &[&str] =
@@ -534,7 +536,7 @@ impl Worktrees {
         found
     }
 
-    /// `cleanupSessionWorktrees`.
+    /// `cleanupSessionWorktrees`: only for a session the user deleted. Whatever is in its folders goes with it.
     pub async fn cleanup_session(&self, session_id: &str) {
         if session_id.is_empty() || session_id.contains('/') || session_id.contains('\\') || session_id.contains("..") {
             return;
@@ -574,48 +576,6 @@ impl Worktrees {
                 let _ = std::fs::remove_dir(entry);
             }
         }
-    }
-
-    /// `pruneStaleWorktrees`: removes stray files, empty session folders and the folders of
-    /// sessions that no longer exist (or, without a list, untouched for a day).
-    pub async fn prune_stale(&self, active: Option<&[String]>) -> usize {
-        let Ok(entries) = std::fs::read_dir(&self.base) else { return 0 };
-        let mut removed = 0;
-        for entry in entries.flatten() {
-            let target = entry.path();
-            if !is_inside(&target, &self.base) {
-                continue;
-            }
-            let name = entry.file_name().to_string_lossy().to_string();
-            if !entry.file_type().is_ok_and(|t| t.is_dir()) {
-                let _ = std::fs::remove_file(&target);
-                removed += 1;
-                continue;
-            }
-            if std::fs::read_dir(&target).map(|mut d| d.next().is_none()).unwrap_or(true) {
-                let _ = std::fs::remove_dir_all(&target);
-                removed += 1;
-                continue;
-            }
-            let is_active = active.is_some_and(|ids| ids.contains(&name));
-            if is_active {
-                continue;
-            }
-            let old = entry
-                .metadata()
-                .and_then(|m| m.modified())
-                .ok()
-                .and_then(|t| SystemTime::now().duration_since(t).ok())
-                .is_some_and(|age| age > STALE_AFTER);
-            if active.is_some() || old {
-                self.cleanup_session(&name).await;
-                // cleanup_session keeps quarantined and used folders, and then the session folder.
-                if target.symlink_metadata().is_err() {
-                    removed += 1;
-                }
-            }
-        }
-        removed
     }
 }
 
