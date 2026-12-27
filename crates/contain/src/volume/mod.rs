@@ -1,5 +1,6 @@
 //! Free space and file system type of the volume a folder is on, whether files on such a volume can
-//! have hard links, and a rename that never replaces anything.
+//! have hard links, a rename that never replaces anything, and a file that is read and removed while
+//! nobody else can write in it ([`hold`]).
 //!
 //! For the local folder import: a copy needs room on the data volume, and writing back places files
 //! with hard links, or, where there are none (FAT32 and exFAT, most USB sticks), with
@@ -93,11 +94,49 @@ pub fn rename_no_replace(from: &Path, to: &Path) -> io::Result<()> {
     })
 }
 
+/// The regular file at `path`, held so that nobody else can write in it, rename or delete it until the
+/// [`Held`] is dropped. Others can go on reading it. An error like that of any file in use (32) when
+/// somebody has it open for writing, or does not let others delete it. A link is not followed: that, and
+/// anything else that is no regular file, is `InvalidInput`.
+///
+/// `None` where the system has no such thing, and nothing was looked at then: on Linux and macOS locks bind
+/// only the programs that ask for them.
+pub fn hold(path: &Path) -> io::Result<Option<Held>> {
+    #[cfg(windows)]
+    return windows::hold(path).map(Some);
+    #[cfg(not(windows))]
+    {
+        let _ = path;
+        Ok(None)
+    }
+}
+
+#[cfg(windows)]
+pub use windows::Held;
+
+/// See [`hold`]: there are none here.
+#[cfg(not(windows))]
+#[derive(Debug)]
+pub enum Held {}
+
+#[cfg(not(windows))]
+impl Held {
+    pub fn content(&mut self) -> io::Result<(&mut std::fs::File, u64)> {
+        match *self {}
+    }
+
+    pub fn remove(&self) -> io::Result<()> {
+        match *self {}
+    }
+}
+
 #[cfg(unix)]
 fn c_path(path: &Path) -> io::Result<std::ffi::CString> {
     use std::os::unix::ffi::OsStrExt;
     std::ffi::CString::new(path.as_os_str().as_bytes()).map_err(|_| io::ErrorKind::InvalidInput.into())
 }
 
+#[cfg(all(test, windows))]
+mod hold_tests;
 #[cfg(test)]
 mod tests;

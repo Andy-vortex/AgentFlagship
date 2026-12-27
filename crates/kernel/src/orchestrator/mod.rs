@@ -79,6 +79,8 @@ mod local_early_undo_tests;
 mod local_gone_tests;
 #[cfg(test)]
 mod local_guard_tests;
+#[cfg(all(test, windows))]
+mod local_in_use_tests;
 #[cfg(test)]
 mod local_kept_tests;
 #[cfg(test)]

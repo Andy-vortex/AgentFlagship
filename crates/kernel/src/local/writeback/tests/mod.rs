@@ -25,6 +25,8 @@ mod accept_and_r2;
 mod accept_matrix;
 mod by_rename;
 mod last_look;
+#[cfg(windows)]
+mod one_handle;
 mod r3_io_matrix;
 mod r3_tamper_and_fixes;
 mod r4_regressions;

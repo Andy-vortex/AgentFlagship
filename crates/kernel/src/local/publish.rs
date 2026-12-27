@@ -198,8 +198,11 @@ impl Place {
         });
         let gone = gone(&journal);
         let new_there = |seen: &Seen| !seen.was && parents(&seen.path).any(|above| gone.iter().any(|dir| dir == above));
-        let seen = seen.filter(|seen| files.contains(&seen.path) || seen.was && seen.end.now != Now::Old || new_there(seen)).collect();
-        Held { files, gone, seen, undo: id.starts_with(UNDO) }
+        let changed = |seen: &Seen| seen.end.now != Now::Old && (seen.was || matches!(seen.end.now, Now::New | Now::Other));
+        let (seen, as_before): (Vec<Seen>, Vec<Seen>) =
+            seen.partition(|seen| files.contains(&seen.path) || changed(seen) || new_there(seen));
+        let rest = as_before.iter().any(|seen| seen.end.now == Now::Old);
+        Held { files, gone, seen, rest, undo: id.starts_with(UNDO) }
     }
 
     /// What the journal `id`, which is open, may have half written.
@@ -298,6 +301,8 @@ pub(super) struct Held {
     pub gone: Vec<String>,
     /// Those of `files`, and every other one that is not as it was.
     pub seen: Vec<Seen>,
+    /// There are others, and they are as they were.
+    pub rest: bool,
     pub undo: bool,
 }
 
@@ -306,7 +311,7 @@ impl Held {
     pub fn of(record: &Value) -> Held {
         let all = |key: &str| record[key].as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_string).collect();
         let seen = serde_json::from_value(record[SEEN].clone()).unwrap_or_default();
-        Held { files: all("notRestored"), gone: all(GONE), seen, undo: false }
+        Held { files: all("notRestored"), gone: all(GONE), seen, rest: record[REST] == true, undo: false }
     }
 
     fn now(&self, rel: &str) -> Option<Now> {
@@ -332,7 +337,12 @@ impl Held {
         } else {
             format!("这些文件跟着它不见了，还没恢复：{}。", every(&inside))
         };
-        format!("{}{}{beside}{free}{}{}", not_back(&unread), self.known(&held), self.place(&inside), self.originals())
+        let unread = if self.undo && !unread.is_empty() {
+            format!("这些文件现在读不了、改不了或者被别的程序占用，撤销还没做完：{}。", every(&unread))
+        } else {
+            not_back(&unread)
+        };
+        format!("{unread}{}{beside}{free}{}{}{}", self.known(&held), self.others(), self.place(&inside), self.originals())
     }
 
     /// The same when something else than a program that has the files open is in the way.
@@ -340,13 +350,42 @@ impl Held {
         let touched = |rel: &&String| !matches!(self.now(rel), Some(Now::Old | Now::Other));
         let files: Vec<String> = self.files.iter().filter(touched).cloned().collect();
         let new: Vec<String> =
-            self.seen.iter().filter(|seen| !seen.was && !self.files.contains(&seen.path)).map(|seen| seen.path.clone()).collect();
+            self.others_are(|seen| !seen.was && !matches!(seen.end.now, Now::New | Now::Other)).map(|seen| seen.path.clone()).collect();
         let new = if new.is_empty() {
             String::new()
         } else {
             format!("这些新文件要放在它里面，还没有写进去：{}。", every(&new))
         };
-        format!("{}{}{}{}", half(&files), self.known(&files), self.place(&new), self.originals())
+        format!("{}{}{}{}{}", half(&files), self.known(&files), self.others(), self.place(&new), self.originals())
+    }
+
+    fn others_are(&self, which: impl Fn(&Seen) -> bool) -> impl Iterator<Item = &Seen> {
+        self.seen.iter().filter(move |seen| !self.files.contains(&seen.path) && which(seen))
+    }
+
+    /// What the files are now that are not in `files`: whoever is told that it stopped in the middle has to know it
+    /// of every one of them.
+    fn others(&self) -> String {
+        let which = |now: Now| {
+            let these = self.others_are(|seen| seen.end.now == now && (seen.was || now != Now::Absent));
+            these.map(|seen| seen.path.clone()).collect::<Vec<_>>()
+        };
+        let (new, other, absent) = (which(Now::New), which(Now::Other), which(Now::Absent));
+        let (what, act) = if self.undo { ("写回之前的内容", "撤销") } else { ("成员写的版本", "写回") };
+        let mut out = String::new();
+        if !new.is_empty() {
+            out.push_str(&format!("这些文件现在是{what}：{}。", every(&new)));
+        }
+        if !other.is_empty() {
+            out.push_str(&format!("这些文件你在{act}过程中改过，保留了你的内容：{}。", every(&other)));
+        }
+        if !absent.is_empty() {
+            out.push_str(&format!("这些文件现在不在原来的位置：{}。", every(&absent)));
+        }
+        if self.rest {
+            out.push_str(&format!("这次{act}要动的其他文件，内容都和{act}之前一样。"));
+        }
+        out
     }
 
     /// Those of `files` that are known not to be back.
@@ -610,21 +649,50 @@ pub(super) const AWAY: &str = "你的文件夹不在原来的位置了：可能�
 const AS_BEFORE: &str = "没有写回，你的文件夹保持原样。";
 pub(super) const AGAIN: &str = "请在恢复区点“写回文件夹”再试。";
 
-/// Whether the user has no right to read this file, as opposed to another program that has it open.
-fn no_right(root: &Path, rel: &str) -> bool {
-    crate::workspace_files::try_open_regular(&target(root, rel)).is_err_and(|e| e.kind() == io::ErrorKind::PermissionDenied)
+/// What the user has no right to do with this file, as opposed to another program that has it open: that denies it
+/// with another error.
+#[derive(Clone, Copy, PartialEq)]
+enum NoRight {
+    Read,
+    /// To rename it or delete it, and that is how it is replaced.
+    Replace,
+}
+
+fn no_right(root: &Path, rel: &str) -> Option<NoRight> {
+    let (path, denied) = (target(root, rel), |e: &io::Error| e.kind() == io::ErrorKind::PermissionDenied);
+    if crate::workspace_files::try_open_regular(&path).is_err_and(|e| denied(&e)) {
+        return Some(NoRight::Read);
+    }
+    contain::volume::hold(&path).is_err_and(|e| denied(&e)).then_some(NoRight::Replace)
+}
+
+/// Why nothing was done with those of `busy` that the user has no right to, and what helps; and the others, which
+/// another program has open. `then`: what to do after that.
+pub(super) fn denied(root: &Path, busy: &[String], then: &str) -> (String, Vec<String>) {
+    // Asked once: each file is told in one way.
+    let rights: Vec<(&String, Option<NoRight>)> = busy.iter().map(|rel| (rel, no_right(root, rel))).collect();
+    let of = |right: Option<NoRight>| rights.iter().filter(|(_, known)| *known == right).map(|(rel, _)| (*rel).clone()).collect::<Vec<_>>();
+    let mut out = String::new();
+    for (files, what, needed) in [
+        (of(Some(NoRight::Read)), "读取“{}”的权限，程序没法核对里面的内容", "读取和写入"),
+        (of(Some(NoRight::Replace)), "改名或删除“{}”的权限，程序没法换掉它", "读取、写入和删除"),
+    ] {
+        if !files.is_empty() {
+            let what = what.replace("{}", &every(&files));
+            out.push_str(&format!("你没有{what}。请先加上你自己的{needed}权限（文件属于别的用户时，请那个用户或管理员来加），{then}"));
+        }
+    }
+    (out, of(None))
 }
 
 /// Nothing was written because of these files, which could not be read or moved.
 fn held_up(root: &Path, busy: Vec<String>) -> Value {
-    let denied: Vec<String> = busy.iter().filter(|rel| no_right(root, rel)).cloned().collect();
+    let (denied, open) = denied(root, &busy, "再在恢复区点“写回文件夹”。");
+    let close = format!("“{}”正被其他程序打开，请关掉后在恢复区点“写回文件夹”。", every(&open));
     if !denied.is_empty() {
-        return failed(format!(
-            "你没有读取“{}”的权限，程序没法核对里面的内容。请先加上你自己的读取和写入权限（文件属于别的用户时，请那个用户或管理员来加），再在恢复区点“写回文件夹”。",
-            every(&denied)
-        ));
+        return failed(if open.is_empty() { denied } else { format!("{denied}{close}") });
     }
-    let mut record = waiting("busy", format!("{AS_BEFORE}“{}”正被其他程序打开，请关掉后在恢复区点“写回文件夹”。", every(&busy)));
+    let mut record = waiting("busy", format!("{AS_BEFORE}{close}"));
     record["busy"] = json!(busy);
     record
 }
@@ -646,7 +714,7 @@ pub fn shown(record: &Value) -> Value {
             out.insert("unconfirmed".into(), json!(true));
         }
         // In the words of the message.
-        for key in ["rescuedFiles", "lost", "fromBackup", "leftFiles", PUT_BACK, GONE, SEEN, ENDED, NOTES] {
+        for key in ["rescuedFiles", "lost", "fromBackup", "leftFiles", PUT_BACK, GONE, SEEN, REST, ENDED, NOTES] {
             out.remove(key);
         }
     }
@@ -875,6 +943,8 @@ pub(super) const FREE: &str = "请关掉正在用这些文件的程序；没有�
 const GONE: &str = "goneFolders";
 /// Where it has [`Held::seen`].
 const SEEN: &str = "filesSeen";
+/// Where it has [`Held::rest`].
+const REST: &str = "restAsBefore";
 
 /// Files of a write-back that stopped, for whatever reason.
 pub(super) fn half(left: &[String]) -> String {
@@ -898,6 +968,7 @@ fn unfinished(id: &str, which: &str, left: &Held) -> Value {
     record["notRestored"] = json!(left.files);
     record[GONE] = json!(left.gone);
     record[SEEN] = json!(left.seen);
+    record[REST] = json!(left.rest);
     // In place of what was said before.
     record[ENDED] = Value::Null;
     record
@@ -1170,6 +1241,7 @@ pub(super) fn written(mut record: Value, later: bool) -> Value {
         record.remove("notRestored");
         record.remove(GONE);
         record.remove(SEEN);
+        record.remove(REST);
         record.remove(ENDED);
     }
     if later {

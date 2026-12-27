@@ -142,6 +142,8 @@ pub(crate) struct TestHooks {
     pub before_revert_move: Option<PathHook>,
     pub before_verify: Option<PathHook>,
     pub before_place: Option<PathHook>,
+    /// Between the last look at one of our names and its removal.
+    pub before_remove: Option<PathHook>,
     pub before_probe_link: Option<ProbeLinkHook>,
     pub no_hard_links: bool,
     pub no_hard_links_for: Option<DirPredHook>,
@@ -363,6 +365,16 @@ impl Writer {
 
     #[cfg(not(test))]
     fn fire_place(&self, _op: usize, _target: &Path) {}
+
+    #[cfg(test)]
+    fn fire_remove(&self, op: usize, path: &Path) {
+        if let Some(ref f) = self.hooks.before_remove {
+            f(op, path);
+        }
+    }
+
+    #[cfg(not(test))]
+    fn fire_remove(&self, _op: usize, _path: &Path) {}
 
     /// `contain::volume::rename_no_replace`: gives `from` the name `to` unless that is taken.
     fn rename_no_replace(&self, from: &Path, to: &Path) -> io::Result<()> {
@@ -883,6 +895,15 @@ impl Writer {
         }
         if let Err(e) = self.sync_dir_checked(&new_dir) {
             return Err(self.fail_before_prepared(&jdir, replaced_run_dir.as_deref(), "sync new dir", e));
+        }
+
+        // The last thing before the first file is touched: with one of them not to be had none is, instead of the
+        // ones before it being written and then taken back from the backup. One that is opened after this is found
+        // in its turn.
+        let busy = self.not_free(&req.root, &req.changes);
+        if !busy.is_empty() {
+            let busy = Outcome::Busy { busy, not_restored: Vec::new() };
+            return self.finish_clean_outcome_before_prepared(&jdir, replaced_run_dir.as_deref(), busy);
         }
 
         let mut journal = Journal {

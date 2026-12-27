@@ -193,6 +193,16 @@ impl NoRight {
         denied
     }
 
+    /// The user can read the file at `path` (in a folder of its own), but neither rename nor delete it.
+    #[cfg(windows)]
+    pub fn to_replace(path: &std::path::Path) -> [NoRight; 2] {
+        let folder = path.parent().unwrap();
+        NoRight::icacls(folder, &["/deny", "*S-1-1-0:(DC)"]);
+        NoRight::icacls(path, &["/deny", "*S-1-1-0:(DE)"]);
+        assert!(std::fs::read(path).is_ok(), "{}", path.display());
+        [path, folder].map(|path| NoRight { path: path.to_path_buf() })
+    }
+
     #[cfg(windows)]
     fn icacls(path: &std::path::Path, args: &[&str]) {
         use std::os::windows::process::CommandExt;

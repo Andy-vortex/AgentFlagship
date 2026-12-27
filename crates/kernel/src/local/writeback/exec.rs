@@ -1,12 +1,13 @@
 use std::fs;
 use std::io;
 
-use crate::local::journal::{self, Direction, OpKind, OpStatus, Phase, blob_id_file};
+use crate::local::journal::{self, Direction, OpKind, OpStatus, Phase};
 
 #[cfg(test)]
 use super::CrashPoint;
 #[cfg(unix)]
 use super::guard::Act;
+use super::guard::Dropped;
 use super::helpers::{check_parents_live, io_err, is_busy_error, join_rel, parent_rels, unix_mode};
 use super::{JournalCtx, MODE_FILE, StepResult, WritebackError, Writer};
 
@@ -126,6 +127,10 @@ impl Writer {
                 return Ok(if changed.is_ok() { StepResult::Conflict } else { StepResult::Busy { putback_failed: false } });
             }
         }
+        if self.is_written_in(&target) {
+            let _ = self.drop_stage(ctx, k, &stage_path, false);
+            return Ok(StepResult::Busy { putback_failed: false });
+        }
         self.fire_move_aside(k, &target);
         if old_path.exists() {
             let _ = self.drop_stage(ctx, k, &stage_path, false);
@@ -178,11 +183,15 @@ impl Writer {
         ctx.journal.ops[k].phase = Phase::M3;
         journal::write(ctx.jdir, ctx.journal).map_err(|e| io_err("write M3", e))?;
 
-        // M4: Verify O == exp_old.
+        // M4: Verify O == exp_old and remove it, in one.
         self.fire_verify(k, &old_path);
-        let o_hash = blob_id_file(&old_path).map_err(|e| io_err("verify old file", e))?;
-        if o_hash == exp_old {
-            self.drop_name(ctx, k, &old_path).map_err(|e| io_err("remove verified old", e))?;
+        let (dropped, mut in_use) = match self.drop_if(ctx, k, &old_path, &[&exp_old], true) {
+            Ok(dropped) => (dropped, false),
+            // As it was, but somebody opened it right before it was moved aside: back it goes, as if changed.
+            Err(e) if is_busy_error(&e) => (Dropped::Changed, true),
+            Err(e) => return Err(io_err("remove verified old", e)),
+        };
+        if matches!(dropped, Dropped::Gone | Dropped::Stays) {
             self.drop_stage(ctx, k, &stage_path, true)?;
             #[cfg(test)]
             self.maybe_crash(CrashPoint::AfterOp(k))?;
@@ -191,19 +200,23 @@ impl Writer {
             journal::write(ctx.jdir, ctx.journal).map_err(|e| io_err("write M4", e))?;
             return Ok(StepResult::Done);
         }
-        if o_hash.is_none() {
+        if dropped == Dropped::Missing {
             // Gone is not changed: nobody knows what was in it, or whether this is still the same folder.
             // The file stays as it is, and is told, until the next look.
             let _ = self.drop_stage(ctx, k, &stage_path, true);
             return Ok(StepResult::Busy { putback_failed: true });
         }
 
-        // M5: O != exp_old -> user saved right before move-aside; move T aside to m5_path and verify.
+        // M5: O != exp_old, or in use -> user saved right before move-aside; move T aside to m5_path and verify.
         self.fire_revert_move(k, &target);
         self.move_aside(ctx, k, &target, &m5_path).map_err(|e| io_err("M5 move target aside", e))?;
-        let m5_hash = blob_id_file(&m5_path).map_err(|e| io_err("M5 verify", e))?;
-        if m5_hash == exp_new {
-            let _ = self.remove_registered_file(ctx, k, &m5_path)?;
+        let (dropped, m5_in_use) = match self.drop_if(ctx, k, &m5_path, &[&exp_new], false) {
+            Ok(dropped) => (dropped, false),
+            // Ours, and stays beside the file until nobody can write in it any more.
+            Err(e) if is_busy_error(&e) => (Dropped::Stays, true),
+            Err(e) => return Err(io_err("M5 remove ours", e)),
+        };
+        if matches!(dropped, Dropped::Gone | Dropped::Stays) {
             #[cfg(test)]
             self.maybe_crash(CrashPoint::InRevert(k))?;
             ctx.journal.ops[k].phase = Phase::M5;
@@ -220,12 +233,19 @@ impl Writer {
                 }
                 Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
                     self.drop_name(ctx, k, &old_path).map_err(|e| io_err("M6 remove rescued old", e))?;
+                    in_use = false;
                 }
                 Err(e) if is_busy_error(&e) => {
                     let _ = self.drop_stage(ctx, k, &stage_path, true);
                     return Ok(StepResult::Busy { putback_failed: true });
                 }
                 Err(e) => return Err(io_err("M6 putback", e)),
+            }
+            if m5_in_use {
+                let _ = self.drop_stage(ctx, k, &stage_path, true);
+                ctx.journal.ops[k].phase = Phase::M6;
+                journal::write(ctx.jdir, ctx.journal).map_err(|e| io_err("write M6", e))?;
+                return Ok(StepResult::Busy { putback_failed: true });
             }
         } else {
             // T was modified again by user before M5 moved it aside: put m5_path back, rescue O.
@@ -243,11 +263,12 @@ impl Writer {
 
         self.drop_stage(ctx, k, &stage_path, true)?;
         ctx.journal.ops[k].phase = Phase::M6;
-        if dir == Direction::Restore {
+        let still_ours = in_use && dropped != Dropped::Changed;
+        if dir == Direction::Restore && !still_ours {
             ctx.journal.ops[k].status = OpStatus::Kept;
         }
         journal::write(ctx.jdir, ctx.journal).map_err(|e| io_err("write M6", e))?;
-        Ok(StepResult::Conflict)
+        Ok(if still_ours { StepResult::Busy { putback_failed: false } } else { StepResult::Conflict })
     }
 
     fn exec_delete(&self, ctx: &mut JournalCtx<'_>, k: usize, dir: Direction) -> Result<StepResult, WritebackError> {
@@ -269,6 +290,9 @@ impl Writer {
             Ok(false) => return Ok(StepResult::Conflict),
             Err(_) => return Ok(StepResult::Busy { putback_failed: false }),
         }
+        if self.is_written_in(&target) {
+            return Ok(StepResult::Busy { putback_failed: false });
+        }
         self.fire_move_aside(k, &target);
         if old_path.exists() {
             return Err(io_err("old path exists before delete", io::Error::new(io::ErrorKind::AlreadyExists, "old exists")));
@@ -288,11 +312,15 @@ impl Writer {
         ctx.journal.ops[k].phase = Phase::D1;
         journal::write(ctx.jdir, ctx.journal).map_err(|e| io_err("write D1", e))?;
 
-        // D2: Verify O == exp_old -> delete O.
+        // D2: Verify O == exp_old and delete it, in one.
         self.fire_verify(k, &old_path);
-        let o_hash = blob_id_file(&old_path).map_err(|e| io_err("D2 verify old", e))?;
-        if o_hash == exp_old {
-            self.drop_name(ctx, k, &old_path).map_err(|e| io_err("D2 remove old", e))?;
+        let (dropped, mut in_use) = match self.drop_if(ctx, k, &old_path, &[&exp_old], true) {
+            Ok(dropped) => (dropped, false),
+            // As in M4.
+            Err(e) if is_busy_error(&e) => (Dropped::Changed, true),
+            Err(e) => return Err(io_err("D2 remove old", e)),
+        };
+        if matches!(dropped, Dropped::Gone | Dropped::Stays) {
             #[cfg(test)]
             self.maybe_crash(CrashPoint::AfterOp(k))?;
             ctx.journal.ops[k].phase = Phase::D2;
@@ -301,7 +329,7 @@ impl Writer {
             return Ok(StepResult::Done);
         }
 
-        // D3: O != exp_old -> InRevert crash point before action, then put O back without clobbering.
+        // D3: O != exp_old, or in use -> InRevert crash point before action, then put O back without clobbering.
         #[cfg(test)]
         self.maybe_crash(CrashPoint::InRevert(k))?;
         self.fire_place(k, &target);
@@ -311,6 +339,7 @@ impl Writer {
             }
             Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
                 self.drop_name(ctx, k, &old_path).map_err(|e| io_err("D3 remove rescued old", e))?;
+                in_use = false;
             }
             Err(e) if is_busy_error(&e) => {
                 return Ok(StepResult::Busy { putback_failed: true });
@@ -318,11 +347,11 @@ impl Writer {
             Err(e) => return Err(io_err("D3 putback", e)),
         }
         ctx.journal.ops[k].phase = Phase::D3;
-        if dir == Direction::Restore {
+        if dir == Direction::Restore && !in_use {
             ctx.journal.ops[k].status = OpStatus::Kept;
         }
         journal::write(ctx.jdir, ctx.journal).map_err(|e| io_err("write D3", e))?;
-        Ok(StepResult::Conflict)
+        Ok(if in_use { StepResult::Busy { putback_failed: false } } else { StepResult::Conflict })
     }
 
     fn exec_add(&self, ctx: &mut JournalCtx<'_>, k: usize, dir: Direction) -> Result<StepResult, WritebackError> {

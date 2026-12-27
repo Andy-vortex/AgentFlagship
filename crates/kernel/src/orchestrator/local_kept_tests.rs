@@ -80,7 +80,10 @@ async fn a_file_that_cannot_be_read_while_a_write_back_gives_way_is_not_said_to_
     f.faults(TestHooks::default());
     assert!(refused.message.contains(NOT_BACK) && refused.message.contains(FIRST), "{}", refused.message);
     assert!(refused.message.contains(MAYBE_THEIRS), "{}", refused.message);
-    assert!(!refused.message.contains("保持原样") && !refused.message.contains("改过，"), "{}", refused.message);
+    // Of the other one it is known, and said.
+    let theirs = format!("这些文件你在写回过程中改过，保留了你的内容：{SECOND}。");
+    assert!(refused.message.contains(&theirs) && !refused.message.contains("保持原样"), "{}", refused.message);
+    assert!(!refused.message.replace(&theirs, "").contains("改过，"), "{}", refused.message);
     let record = f.run(RUN).await.unwrap()["writeBack"].clone();
     assert_eq!((&record["state"], &record["notRestored"]), (&json!("unfinished"), &json!([FIRST])), "{record}");
     assert_eq!(f.open_journals(), 1);
@@ -159,7 +162,9 @@ async fn an_undo_waits_for_a_file_that_cannot_be_read() {
     f.click("publish").await.unwrap();
     let held = Unreadable::new(&f.user.join(FIRST));
     let refused = f.undo().await.unwrap_err();
-    assert!(refused.contains(FIRST) && refused.contains("读不了") && !refused.contains("改过"), "{refused}");
+    // What keeps it from being read is another program on Windows, and a missing right elsewhere.
+    let why = if cfg!(windows) { "读不了" } else { "你没有读取“别的.txt”的权限" };
+    assert!(refused.contains(FIRST) && refused.contains(why) && !refused.contains("改过"), "{refused}");
     drop(held);
     assert_eq!((read(f.user.join(FIRST)), read(f.user.join(SECOND))), ("成员写的一\n".into(), "成员写的二\r\n".into()));
     f.undo().await.unwrap();

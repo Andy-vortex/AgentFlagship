@@ -233,7 +233,7 @@ impl Writer {
     }
 
     /// Something of ours is still beside the file.
-    fn has_residue(ctx: &JournalCtx<'_>, k: usize) -> bool {
+    pub(super) fn has_residue(ctx: &JournalCtx<'_>, k: usize) -> bool {
         let op = &ctx.journal.ops[k];
         let target = join_rel(&ctx.journal.root, &op.path);
         let ours = |name: &&String| !is_apart(op, name) && exists(&target.with_file_name(name));

@@ -2,6 +2,8 @@ use std::fs::{self, OpenOptions};
 use std::io;
 use std::path::{Path, PathBuf};
 
+use contain::volume::Held;
+
 use crate::local::journal::{self, Journal, Mark, OpKind, OpStatus, Phase, blob_id_bytes, blob_id_file, copy_hashed, is_absent, sync_dir};
 use crate::{fsutil, workspace_files};
 
@@ -313,8 +315,15 @@ impl Writer {
         }
     }
 
-    /// Copy `path` into `<jdir>/rescued/<k>-<name>` (verifying hash and syncing) and record it.
-    pub(super) fn rescue_file(&self, ctx: &mut JournalCtx<'_>, op_idx: usize, path: &Path) -> Result<String, WritebackError> {
+    /// Copy `path` (what is `held`, if it is) into `<jdir>/rescued/<k>-<name>` (verifying hash and syncing) and
+    /// record it.
+    pub(super) fn rescue_file(
+        &self,
+        ctx: &mut JournalCtx<'_>,
+        op_idx: usize,
+        path: &Path,
+        held: Option<&mut Held>,
+    ) -> Result<String, WritebackError> {
         let rescued_dir = ctx.jdir.join("rescued");
         fsutil::ensure_private_dir(&rescued_dir).map_err(|e| io_err("create rescued dir", e))?;
         let base = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "file".into());
@@ -326,9 +335,15 @@ impl Writer {
             dst = ctx.jdir.join(&rel);
             seq += 1;
         }
-        let (mut src, len) = workspace_files::open_regular(path)
-            .ok_or_else(|| io_err("open file to rescue", io::Error::new(io::ErrorKind::InvalidInput, "not regular")))?;
-        let copied_hash = copy_hashed(&mut src, len, &dst).map_err(|e| io_err("copy rescued file", e))?;
+        let copied_hash = match held {
+            Some(held) => held.content().and_then(|(src, len)| copy_hashed(src, len, &dst)),
+            None => {
+                let (mut src, len) = workspace_files::open_regular(path)
+                    .ok_or_else(|| io_err("open file to rescue", io::Error::new(io::ErrorKind::InvalidInput, "not regular")))?;
+                copy_hashed(&mut src, len, &dst)
+            }
+        }
+        .map_err(|e| io_err("copy rescued file", e))?;
         let verify_hash = blob_id_file(&dst).map_err(|e| io_err("verify rescued file", e))?;
         if verify_hash.as_deref() != Some(copied_hash.as_str()) {
             return Err(WritebackError::Journal("rescued file hash verification failed".into()));
