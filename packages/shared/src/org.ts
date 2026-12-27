@@ -532,7 +532,8 @@ export const ORG_ERROR_CODES = [
   'ORG_NOT_READY',             // 409, enforcing with unacknowledged error diagnostics
   'ORG_PAY_NOT_CONFIRMED',     // 409, with `payDifferences`: a stored salary multiplier would change without its row in `payChanges`
   'ORG_UNREADABLE',            // 409, the stored data is damaged; the organization's own routes add `limits`: 'on' (nobody is let through) or 'off'
-  'ORG_NOT_READ',              // 409, the stored data was not reached this time (locked, or its file does not open): try again
+  'ORG_NOT_READ',              // 409, the stored data was not reached this time (locked, or its file does not open): try again; ORG_UNREADABLE once the disk failed several times in a row
+  'ORG_NOT_SWITCHED_OFF',      // 409 of switchOffOrg: the database takes no writing at all, so the limits are as they were
   'ORG_POSITION_LOST',         // 409, a plan is approved whose run needs a member whose position is not there any more; the card still waits
   'MEMBER_NOT_FOUND',          // 404, GET effective for an unknown id
   'SUPERVISOR_NOT_PERMITTED',  // 409, a member without P1 would lead a session: create it, take it over, plan again

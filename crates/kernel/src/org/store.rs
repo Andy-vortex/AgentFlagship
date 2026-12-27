@@ -240,6 +240,7 @@ pub fn replace_with(
     )?;
     // From what the last reader saw, so a position without a number written down keeps the one shown.
     badge_shape::write(&tx, &badge_shape::assign(&old.badge_shapes, draft.positions.iter().map(|p| p.id.as_str())))?;
+    super::unreadable::forget_off(&tx)?;
     let new = load(&tx)?;
     tx.commit()?;
     Ok((new, true))

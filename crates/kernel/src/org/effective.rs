@@ -697,9 +697,9 @@ pub(super) fn read_in_force(conn: &Connection, applied: bool, between: impl FnOn
         return Ok(None);
     }
     let _tx = if conn.is_autocommit() { Some(Transaction::new_unchecked(conn, TransactionBehavior::Deferred)?) } else { None };
-    let on: bool = conn.query_row("SELECT enforced FROM org_settings WHERE id = 1", [], |r| r.get(0))?;
+    let on = unreadable::limits_hold(conn)?;
     between();
-    if on { Ok(Some(store::load(conn)?.draft)) } else { Ok(None) }
+    if on { Ok(Some(store::load(conn).inspect(|_| unreadable::was_read())?.draft)) } else { Ok(None) }
 }
 
 /// [`draft_in_force`] for the callers of this build.

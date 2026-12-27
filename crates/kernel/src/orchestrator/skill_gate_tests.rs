@@ -13,6 +13,7 @@ use super::{plans, plugins, runs};
 use crate::mcp::tools;
 use crate::org;
 use crate::org::effective::{Applied, stamp};
+use crate::org::unreadable_tests::{fail_reading, fail_with, read_again};
 
 const READER: &str = "get_project_blueprint";
 const FINDER: &str = "match_and_load_skill";
@@ -249,6 +250,29 @@ async fn a_tool_needs_the_project_and_then_the_position_of_who_leads() {
     let unread = call(READER).await.unwrap_err();
     assert!(unread.contains("读不出来") && unread.contains("没有调用"), "{unread}");
     assert_eq!(counted(&o, READER).await, (denied + 1, calls));
+    o.end().await;
+}
+
+// R9-R5: a database that is busy is no broken one: the member is told to ask again, not that something is wrong.
+// A disk that goes on failing is.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_tool_that_could_not_be_checked_says_whether_asking_again_helps() {
+    let o = office("claude", vec![answer("好")]).await;
+    let call = async || tools::call(&o.state, READER, json!({"session_id": o.session})).await.map(drop).map_err(|e| e.message);
+    organize(&o, true, &["claude"], json!({})).await;
+    o.state.db.call(|conn| Ok(fail_reading(conn, "org_departments", rusqlite::ffi::SQLITE_BUSY))).await.unwrap();
+    for _ in 0..5 {
+        let busy = call().await.unwrap_err();
+        assert!(
+            busy.contains("现在忙") && busy.contains("没有调用") && busy.contains("过一会儿再试") && !busy.contains("读不出来"),
+            "{busy}"
+        );
+    }
+    o.state.db.call(|conn| Ok(fail_with(conn, rusqlite::ffi::SQLITE_IOERR))).await.unwrap();
+    let told = [call().await.unwrap_err(), call().await.unwrap_err(), call().await.unwrap_err()];
+    assert_eq!(told.map(|why| why.contains("读不出来")), [false, false, true]);
+    o.state.db.call(|conn| Ok(read_again(conn, "org_departments"))).await.unwrap();
+    assert_eq!(call().await, Ok(()));
     o.end().await;
 }
 

@@ -18,7 +18,7 @@ use crate::orchestrator::skill_use;
 use crate::orchestrator::stopping::{self, Asked};
 use crate::orchestrator::{runs, scheduled_turn};
 use crate::org::effective::{Applied, Way};
-use crate::org::supervise;
+use crate::org::{supervise, unreadable};
 use crate::server::Shared;
 use crate::skills::Skill;
 use crate::{history, logging, repo, util};
@@ -92,7 +92,12 @@ fn against_position(state: &Shared, conn: &Connection, session: &str, tool: &str
     };
     asked().unwrap_or_else(|error: ApiError| {
         logging::error("MCP", "核对不了职位能不能用这个工具，没有调用", json!({"tool": tool, "error": error.message}));
-        Some("组织架构现在读不出来，核对不了职位能不能用这个工具，没有调用。".into())
+        let why = if unreadable::is_passing(&error) {
+            "数据库现在忙，没有读到组织架构，核对不了职位能不能用这个工具，没有调用。请过一会儿再试。"
+        } else {
+            "组织架构现在读不出来，核对不了职位能不能用这个工具，没有调用。"
+        };
+        Some(why.into())
     })
 }
 

@@ -169,6 +169,7 @@ export const ERROR_COPY: Readonly<Record<string, ErrorCopy>> = {
   INVALID_ORG: { reason: '组织架构里有内容不符合要求', withServer: true, hint: '按上面说的改好再保存。' },
   ORG_UNREADABLE: { reason: '组织架构的数据读不出来', hint: '到“设置 → 团队 → 组织架构”里看坏在哪里；限制开着的话，也在那里关。' },
   ORG_NOT_READ: { reason: '组织架构的数据这一刻没有读到', hint: '数据库可能正忙，过一会儿再试。' },
+  ORG_NOT_SWITCHED_OFF: { reason: '数据库文件现在写不进去', claim: '限制还没有关掉', hint: '看看磁盘是不是满了、坏了，或者这个文件不允许写入，处理好再点一次。' },
   ORG_POSITION_LOST: { reason: '有人的职位在组织架构里找不到了', withServer: true, hint: '到“设置 → 团队 → 组织架构”里给他重新选一个职位，或者关掉职位限制，再试一次。' },
   ORG_NOT_READY: { reason: '体检还有没确认的问题', hint: '看过体检结果，逐条确认后再让限制生效。' },
   ORG_PAY_NOT_CONFIRMED: { reason: '有职位的工资系数会变，但没有经过你逐行确认', hint: '看清楚现在的数，再改一次工资系数并保存。' },
