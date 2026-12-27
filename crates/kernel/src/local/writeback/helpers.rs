@@ -204,7 +204,7 @@ fn is_windows_reserved_name(segment: &str) -> bool {
     false
 }
 
-pub(super) fn is_unsafe_path(p: &str) -> bool {
+pub(crate) fn is_unsafe_path(p: &str) -> bool {
     if p.is_empty()
         || p.starts_with('/')
         || p.contains('\\')

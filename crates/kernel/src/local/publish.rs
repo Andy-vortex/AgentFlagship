@@ -18,6 +18,7 @@ use serde_json::{Value, json};
 use super::journal::{self, End, JournalState, Mark, Now, OpKind, OpStatus, Phase};
 use super::mirror::out::{self, Recorded};
 use super::mirror::{Area, MirrorError};
+use super::names::twins;
 use super::over::{Disk, ENDED, unknown_write, unsure_write};
 use super::receipt::{About, NOTES, Note, PUT_BACK, put_back_words};
 pub(super) use super::receipt::{EARLIER, Theirs, still};
@@ -26,7 +27,7 @@ use super::scan::Native;
 use super::settle::{self, By};
 use super::work;
 use super::writeback::{Change, Conflict, ConflictReason, MODE_FILE, MODE_LINK, MODE_SUBMODULE, Outcome, Refusal, RefusalReason, Request};
-use super::writeback::{WritebackError, Writer, half_written, prune as prune_folders};
+use super::writeback::{WritebackError, Writer, half_written, is_unsafe_path, prune as prune_folders, volume_ignores_case};
 use super::{drift, files, jobs};
 use crate::orchestrator::git_run::{RunIntegration, is_full_sha};
 use crate::orchestrator::runs;
@@ -600,7 +601,7 @@ fn conflict_text(reason: &ConflictReason) -> String {
     }
 }
 
-fn refusal_text(reason: &RefusalReason) -> String {
+fn refusal_text(path: &str, reason: &RefusalReason) -> String {
     match reason {
         RefusalReason::SymlinkMode => "成员新建的是链接，链接不写回".into(),
         RefusalReason::Submodule => "成员放进来的是另一个 Git 仓库，不写回".into(),
@@ -609,7 +610,10 @@ fn refusal_text(reason: &RefusalReason) -> String {
         RefusalReason::OutsideRoot => "这个位置现在通向文件夹外面".into(),
         RefusalReason::Elsewhere => AWAY.into(),
         RefusalReason::NotRegularFile => "这个位置现在不是普通文件".into(),
-        RefusalReason::CaseCollision(other) => format!("和“{other}”只差大小写，在这个磁盘上会互相覆盖"),
+        RefusalReason::CaseCollision(other) if path.to_lowercase() == other.to_lowercase() => {
+            format!("和“{other}”只差大小写，在这个磁盘上会互相覆盖")
+        }
+        RefusalReason::CaseCollision(other) => format!("和“{other}”是同一个名字的两种写法，在这个磁盘上是同一个文件"),
         RefusalReason::UnsafePath => "这个文件名在这台电脑上不能用".into(),
         RefusalReason::HardLinksUnsupported { message, .. } => message.clone(),
         RefusalReason::BadMode | RefusalReason::Duplicate | RefusalReason::SourceMismatch | RefusalReason::BadRequest(_) => {
@@ -802,6 +806,30 @@ fn already_there(root: &Path, change: &Recorded) -> bool {
     }
 }
 
+/// What of `changes` is still to be written. The error: names that cannot be told apart from another one here.
+/// They are looked at in all changes, before one is left out as done already: with a renaming in the case alone the
+/// new name finds the old file, and the deletion left alone would take the only copy. `stays`: files of the result.
+fn still_to_write(root: &Path, mut changes: Vec<Recorded>, mut stays: BTreeSet<String>) -> Result<Vec<Recorded>, Vec<Refusal>> {
+    let mut found: Vec<Refusal> = changes
+        .iter()
+        .filter(|c| cfg!(windows) && is_unsafe_path(&c.rel))
+        .map(|c| Refusal { path: c.rel.clone(), reason: RefusalReason::UnsafePath })
+        .collect();
+    if found.is_empty() {
+        let all: Vec<(&str, bool)> = changes.iter().map(|c| (c.rel.as_str(), c.after.is_some())).collect();
+        for (rel, _) in &all {
+            stays.remove(*rel);
+        }
+        let twins = twins(root, volume_ignores_case(root), &all, &stays);
+        found = twins.into_iter().map(|(path, other)| Refusal { path, reason: RefusalReason::CaseCollision(other) }).collect();
+    }
+    if !found.is_empty() {
+        return Err(found);
+    }
+    changes.retain(|c| !already_there(root, c));
+    Ok(changes)
+}
+
 struct Plan {
     changes: Vec<Recorded>,
     contents: BTreeMap<String, PathBuf>,
@@ -908,7 +936,11 @@ fn refusals(found: &[Refusal]) -> Value {
         .iter()
         .take(20)
         .map(|r| {
-            if r.path.is_empty() { format!("- {}", refusal_text(&r.reason)) } else { format!("- {}：{}", r.path, refusal_text(&r.reason)) }
+            if r.path.is_empty() {
+                format!("- {}", refusal_text(&r.path, &r.reason))
+            } else {
+                format!("- {}：{}", r.path, refusal_text(&r.path, &r.reason))
+            }
         })
         .collect();
     logging::warn("LOCAL", "写回被拒绝", json!({ "refusals": found.iter().take(20).map(|r| format!("{r:?}")).collect::<Vec<_>>() }));
@@ -1309,7 +1341,7 @@ async fn write(state: &Shared, place: &Place, run: &Value, overwrite: bool, befo
     }
     let mirror = place.area().map_err(failed)?.mirror();
     let git = |e: MirrorError| failed(told(e));
-    let mut changes = out::changes(&mirror, from, to).await.map_err(git)?;
+    let changes = out::changes(&mirror, from, to).await.map_err(git)?;
     let unwritable: Vec<Refusal> = changes
         .iter()
         .filter_map(|c| match c.after.as_ref()?.0 {
@@ -1340,12 +1372,8 @@ async fn write(state: &Shared, place: &Place, run: &Value, overwrite: bool, befo
         }
     };
     let root = place.project.root_path.clone();
-    changes = blocking(move || {
-        changes.retain(|c| !already_there(&root, c));
-        changes
-    })
-    .await
-    .map_err(failed)?;
+    let stays = out::files(&mirror, to).await.map_err(git)?;
+    let changes = blocking(move || still_to_write(&root, changes, stays)).await.map_err(failed)?.map_err(|found| refusals(&found))?;
 
     let area = place.area().map_err(failed)?;
     let blobs: BTreeSet<String> = changes.iter().filter_map(|c| c.after.as_ref()).map(|(_, blob)| blob.clone()).collect();

@@ -2,7 +2,7 @@
 //! `history/`: the same journal and the same comparison as a write-back. A file the user changed since is
 //! left alone and named. The internal copy gets a commit of its own on top; its `main` never goes back.
 
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 use std::path::Path;
 
 use serde_json::{Value, json};
@@ -10,6 +10,7 @@ use serde_json::{Value, json};
 use super::drift::Now;
 use super::journal::{Journal, JournalOp, OpKind};
 use super::mirror::out::{self, Back};
+use super::names::twins;
 use super::over::{Disk, unknown_undo, unsure_undo};
 use super::publish::{
     AWAY, COPY_BEHIND, Fate, Held, Place, Theirs, UNDO, UNTOLD, WRITE, also, blocking, denied, every, forward, half, names, new_id, store,
@@ -18,7 +19,7 @@ use super::publish::{
 use super::receipt::put_back_words;
 use super::registry::{self, LocalProject};
 use super::settle::{self, By};
-use super::writeback::{Conflict, Outcome, RefusalReason, Request, WritebackError, prune, undo_request};
+use super::writeback::{Conflict, Outcome, RefusalReason, Request, WritebackError, prune, undo_request, volume_ignores_case};
 use super::{drift, work};
 use crate::orchestrator::runs;
 use crate::server::Shared;
@@ -91,6 +92,14 @@ fn put_back(place: &Place, record_id: &str, id: &str) -> Took {
             return Took::Not(format!("撤销要用的记录读不出来了，{AS_IT_IS}"));
         }
     };
+    // Before any of them is left out: see `publish::still_to_write`.
+    let root = &place.project.root_path;
+    let all: Vec<(&str, bool)> = request.changes.iter().map(|c| (c.path.as_str(), c.new_hash.is_some())).collect();
+    let same = twins(root, volume_ignores_case(root), &all, &BTreeSet::new());
+    if !same.is_empty() {
+        let pairs: Vec<String> = same.iter().map(|(a, b)| format!("“{a}”和“{b}”")).collect();
+        return Took::Not(format!("{}在这个磁盘上是同一个文件，程序没法分开恢复，{AS_IT_IS}", pairs.join("、")));
+    }
     let mut kept = match split(&mut request) {
         Ok(kept) => kept,
         Err(unread) => return Took::Not(held_up(&place.project.root_path, &unread, AS_IT_IS)),

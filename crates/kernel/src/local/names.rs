@@ -1,0 +1,99 @@
+//! Names as the user's disk has them. On Windows, and on most Macs, `Readme.md` and `README.md` are one file; on
+//! a Mac so are the two ways to write an `é`. Whoever takes two such names for two files deletes the user's file
+//! where it was only to be renamed. Only reads names, never what is in a file.
+
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use super::drift;
+
+/// The names in the folders below `root`, each folder listed once.
+pub(crate) struct Names {
+    root: PathBuf,
+    listed: HashMap<PathBuf, Vec<String>>,
+}
+
+impl Names {
+    pub fn new(root: &Path) -> Names {
+        Names { root: root.to_path_buf(), listed: HashMap::new() }
+    }
+
+    /// `rel` as the disk spells it, as far as there is something under that name; the rest as given. No link on
+    /// the way may lead elsewhere: the caller has looked.
+    pub fn on_disk(&mut self, rel: &str) -> String {
+        let (mut dir, mut out) = (self.root.clone(), String::new());
+        let mut there = true;
+        for part in rel.split('/') {
+            let path = dir.join(part);
+            there = there && fs::symlink_metadata(&path).is_ok();
+            let name = if there { self.spelled(&dir, part) } else { part.to_string() };
+            if !out.is_empty() {
+                out.push('/');
+            }
+            out.push_str(&name);
+            dir = dir.join(name);
+        }
+        out
+    }
+
+    /// The name in the list of `dir` under which `name`, which is there, is found. One that cannot be listed is
+    /// taken as it was asked for.
+    fn spelled(&mut self, dir: &Path, name: &str) -> String {
+        let listed = self.listed.entry(dir.to_path_buf()).or_insert_with(|| {
+            let entries = fs::read_dir(dir).into_iter().flatten().flatten();
+            entries.filter_map(|entry| entry.file_name().into_string().ok()).collect()
+        });
+        if listed.iter().any(|known| known == name) {
+            return name.to_string();
+        }
+        let lower = name.to_lowercase();
+        let found = listed
+            .iter()
+            .find(|known| known.to_lowercase() == lower)
+            .or_else(|| listed.iter().find(|known| is_same(&dir.join(known), &dir.join(name))));
+        found.cloned().unwrap_or_else(|| name.to_string())
+    }
+}
+
+#[cfg(unix)]
+fn is_same(a: &Path, b: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    let id = |path: &Path| fs::symlink_metadata(path).map(|meta| (meta.dev(), meta.ino())).ok();
+    id(a).is_some_and(|known| Some(known) == id(b))
+}
+
+#[cfg(not(unix))]
+fn is_same(a: &Path, b: &Path) -> bool {
+    same_file::is_same_file(a, b).unwrap_or(false)
+}
+
+/// Those of `changes` (a path, and whether there is to be a file afterwards) that this disk takes for the file of
+/// another one, or for one of `stays`: files that are not changed. Each with that other name. To be asked of all
+/// changes, before any of them is left out as done already: a renaming in the case alone looks half done, as the
+/// new name finds the old file, and with only the other half left the file is gone.
+pub(crate) fn twins(root: &Path, ignores_case: bool, changes: &[(&str, bool)], stays: &BTreeSet<String>) -> Vec<(String, String)> {
+    let mut names = Names::new(root);
+    let fold = |rel: &str| if ignores_case { rel.to_lowercase() } else { rel.to_string() };
+    let quiet: HashMap<String, &String> = stays.iter().map(|rel| (fold(rel), rel)).collect();
+    let mut out = Vec::new();
+    let mut same: BTreeMap<String, Vec<(&str, bool)>> = BTreeMap::new();
+    for &(rel, after) in changes {
+        // Where a link leads nothing is looked for; the write-back refuses it by itself.
+        let there = if drift::behind_a_link(root, rel) { rel.to_string() } else { names.on_disk(rel) };
+        let other = [fold(&there), fold(rel)].iter().find_map(|key| quiet.get(key)).filter(|other| other.as_str() != rel);
+        out.extend(other.map(|other| (rel.to_string(), (*other).clone())));
+        same.entry(fold(&there)).or_default().push((rel, after));
+    }
+    for mut group in same.into_values().filter(|group| group.len() > 1) {
+        // The one that is to be there is the one the member made.
+        group.sort_by_key(|(_, after)| !after);
+        let (made, _) = group[0];
+        out.extend(group[1..].iter().filter(|(rel, _)| *rel != made).map(|(rel, _)| (made.to_string(), (*rel).to_string())));
+    }
+    out
+}
+
+#[cfg(test)]
+#[path = "names_tests.rs"]
+mod tests;

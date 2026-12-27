@@ -11,6 +11,7 @@ pub(crate) mod journal;
 pub mod lock;
 pub mod mirror;
 mod mirror_config;
+pub(crate) mod names;
 mod over;
 pub mod publish;
 mod receipt;

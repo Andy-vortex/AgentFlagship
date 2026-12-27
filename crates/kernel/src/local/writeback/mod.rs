@@ -28,12 +28,12 @@ use crate::local::registry;
 use crate::orchestrator::git_run;
 use crate::{fsutil, util, workspace_files};
 
-pub(crate) use self::helpers::volume_ignores_case;
 use self::helpers::{
     check_parents_live, cleanup_stage_dirs, collect_residual_temp_ops, create_own_dir, dir_depth, fresh_probe_names, fresh_temp_names,
-    io_err, is_begun, is_hard_linked, is_unsafe_path, is_valid_id, join_rel, links_unsupported, nearest_existing_parent_rel, parent_rels,
-    probe_rel, prune_empty_dirs, validate_journal_names,
+    io_err, is_begun, is_hard_linked, is_valid_id, join_rel, links_unsupported, nearest_existing_parent_rel, parent_rels, probe_rel,
+    prune_empty_dirs, validate_journal_names,
 };
+pub(crate) use self::helpers::{is_unsafe_path, volume_ignores_case};
 pub(crate) use self::recover::UNREADABLE;
 
 pub(crate) const TMP_PREFIX: &str = ".agentoffice-";

@@ -155,3 +155,60 @@ fn nothing_of_a_try_that_stopped_is_left_once_it_is_written() {
     let done = written(record, false);
     assert!(done[REST].is_null() && done[ENDED].is_null() && shown(&done)["unconfirmed"].is_null(), "{done}");
 }
+
+// The new name finds the old file, so the half that comes looks done already: with the other half alone the only
+// copy would be deleted.
+#[test]
+fn a_renaming_in_the_case_alone_is_refused_whole() {
+    let root = util::test_dir("publish-case");
+    fs::create_dir_all(root.join("src")).unwrap();
+    let blob = |text: &str| Some((MODE_FILE, journal::blob_id_bytes(text.as_bytes())));
+    let of = |rel: &str, before: Option<&str>, after: Option<&str>| Recorded {
+        rel: rel.into(),
+        before: before.and_then(blob),
+        after: after.and_then(blob),
+    };
+    fs::write(root.join("src/Readme.md"), "one").unwrap();
+    for text in ["one", "two"] {
+        for (new, old) in [("src/README.md", "src/Readme.md"), ("SRC/Readme.md", "src/Readme.md")] {
+            let changes = vec![of(new, None, Some(text)), of(old, Some("one"), None)];
+            let left = still_to_write(&root, changes, BTreeSet::from([new.to_string()]));
+            if !volume_ignores_case(&root) {
+                // Two files here, both still to be done.
+                assert_eq!(left.map(|all| all.len()).unwrap(), 2);
+                continue;
+            }
+            let found = left.err().unwrap();
+            assert_eq!(found, [Refusal { path: new.into(), reason: RefusalReason::CaseCollision(old.into()) }]);
+            let said = refusals(&found);
+            assert!(text_of(&said).contains(&format!("{new}：和“{old}”只差大小写")), "{said}");
+        }
+    }
+    // The control: what is there already is left out, and the rest stays.
+    let rest = vec![of("src/Readme.md", None, Some("one")), of("src/b.md", None, Some("b"))];
+    let left = still_to_write(&root, rest, BTreeSet::new()).unwrap();
+    assert_eq!(left.iter().map(|c| c.rel.as_str()).collect::<Vec<_>>(), ["src/b.md"]);
+}
+
+fn text_of(record: &Value) -> &str {
+    text(record, "message")
+}
+
+#[test]
+fn a_name_in_two_spellings_is_told_as_that_and_not_as_a_case() {
+    let said = refusal_text("\u{e9}.txt", &RefusalReason::CaseCollision("e\u{301}.txt".into()));
+    assert!(said.contains("两种写法") && !said.contains("大小写"), "{said}");
+}
+
+// `a.` finds `a` on Windows: it is refused before anybody looks what is in it.
+#[cfg(windows)]
+#[test]
+fn a_name_windows_cannot_use_is_refused_before_it_is_looked_at() {
+    let root = util::test_dir("publish-unsafe");
+    fs::write(root.join("a"), "one").unwrap();
+    for name in ["a.", "aux.txt", "sub/com1.log"] {
+        let change = Recorded { rel: name.into(), before: None, after: Some((MODE_FILE, journal::blob_id_bytes(b"one"))) };
+        let found = still_to_write(&root, vec![change], BTreeSet::new()).err().unwrap();
+        assert_eq!(found, [Refusal { path: name.into(), reason: RefusalReason::UnsafePath }]);
+    }
+}

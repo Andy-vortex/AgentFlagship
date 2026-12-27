@@ -55,6 +55,12 @@ pub async fn folders(mirror: &Path, commit: &str) -> Result<BTreeSet<String>, Mi
     Ok(listed.split('\0').filter(|s| !s.is_empty()).map(str::to_string).collect())
 }
 
+/// Every file of a commit, by its name with `/`.
+pub async fn files(mirror: &Path, commit: &str) -> Result<BTreeSet<String>, MirrorError> {
+    let listed = git(mirror, &["ls-tree", "-r", "-z", "--name-only", "--full-tree", commit], SYNC_GIT_LIMIT).await?;
+    Ok(listed.split('\0').filter(|s| !s.is_empty()).map(str::to_string).collect())
+}
+
 /// The output of `git cat-file --batch`, taken apart as it comes: every content goes into the file named
 /// after its blob, and must be what that name says.
 struct Unpacking {
