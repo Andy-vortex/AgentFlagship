@@ -67,7 +67,7 @@ async fn draft(input: &PlanInput, org: &Applied) -> Result<super::budget::Planne
     let (tx, mut rx) = tokio::sync::mpsc::channel(64);
     let drain = tokio::spawn(async move { while rx.recv().await.is_some() {} });
     let mut budget = Budget::new(Limits::from_json(&json!({})), input.assessment.level);
-    let drafted = build_draft(input, org, &mut budget, &tx).await;
+    let drafted = build_draft(input, org, &Default::default(), &mut budget, &tx).await;
     drop(tx);
     drain.await.unwrap();
     drafted
@@ -95,10 +95,51 @@ async fn with_nothing_enforced_every_entrance_does_what_it_did() {
     as_before(&every_entrance(false, true, &NOBODY).await);
 }
 
-// Enforced, but with a position for everybody that allows everything: the same again.
+/// `line` with the member lists of its planning requests as they are without positions: exactly the three
+/// notes, the rule after them and the bytes they add to the length of the request are taken back.
+fn without_notes(line: &mut Value) -> usize {
+    const NOTE: &str = "经理，职责：职责";
+    let rule = format!("\\\\n{}", crate::org::duty_block::PLAN_RULE);
+    let text = line[1].as_str().unwrap().to_string();
+    let mut parts = text.split("content-length: ");
+    let (mut out, mut lists) = (parts.next().unwrap().to_string(), 0);
+    for part in parts {
+        let digits = part.find(|c: char| !c.is_ascii_digit()).unwrap();
+        let (mut length, mut rest) = (part[..digits].parse::<usize>().unwrap(), part[digits..].to_string());
+        if rest.contains(&rule) {
+            lists += 1;
+            for (name, role) in [("克劳德", "全栈架构师"), ("小码", "核心编码工程师"), ("小双", "长上下文分析专家")]
+            {
+                let noted = format!("({name}, {NOTE})");
+                assert_eq!(rest.matches(&noted).count(), 1, "{rest}");
+                rest = rest.replace(&noted, &format!("({name}, {role})"));
+                length = length + role.len() - NOTE.len();
+            }
+            assert_eq!(rest.matches(&rule).count(), 1);
+            rest = rest.replace(&rule, "");
+            // A line break is two bytes in the request.
+            length -= 2 + crate::org::duty_block::PLAN_RULE.len();
+        }
+        out.push_str(&format!("content-length: {length}{rest}"));
+    }
+    // What the prompts are estimated at grew by the same: 80 tokens for a list without `claude`,
+    // who leads there, and 77.5 for the lists without `api_boss`.
+    for (noted, before) in [(1458, 1378), (1823, 1745), (1945, 1868)] {
+        out = out.replace(&format!("\"input\":{noted},"), &format!("\"input\":{before},"));
+    }
+    line[1] = json!(out);
+    lists
+}
+
+// Enforced, but with a position for everybody that allows everything: the same again, but that a planner is
+// told of the positions.
 #[tokio::test(flavor = "multi_thread")]
 async fn who_may_everything_goes_on_as_before() {
-    as_before(&every_entrance(true, false, &EVERYBODY).await);
+    let mut now = every_entrance(true, false, &EVERYBODY).await;
+    // The plan, and with its revision the plan's request again.
+    let lists: Vec<usize> = now.iter_mut().map(without_notes).collect();
+    assert_eq!(lists, [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 2, 0]);
+    as_before(&now);
 }
 
 // What the members did for a plan is told before the plan is: told later it would be missed, or show them
