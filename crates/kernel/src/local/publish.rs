@@ -592,7 +592,8 @@ pub(super) fn every(paths: &[String]) -> String {
 fn conflict_text(reason: &ConflictReason) -> String {
     match reason {
         ConflictReason::Changed | ConflictReason::ChangedBeforeRename => "你也改了它".into(),
-        ConflictReason::AlreadyExists => "你也新建了同名的文件".into(),
+        // Not that the user made it now: it may be one that the import left out, unread or too large.
+        ConflictReason::AlreadyExists => "你的文件夹里已经有同名的文件，成员没有拿到它（你后来放进去的，或者导入时没有纳入）".into(),
         ConflictReason::Missing => "你已经把它删掉或改名了".into(),
         ConflictReason::ParentMissing(dir) => format!("它所在的文件夹“{dir}”已经不在了"),
         ConflictReason::ParentIsFile(dir) => format!("“{dir}”现在不是文件夹了"),

@@ -214,3 +214,13 @@ fn reserved_device_names_are_not_delivered_files() {
     let outcome = check_answer("帮我生成一张图片", "已保存到 nul.png", &ws.to_string_lossy());
     assert!(!outcome.passed, "{}", outcome.summary);
 }
+
+// Not a link: the member changed the case of the name, and nobody told Git.
+#[test]
+fn a_name_that_leads_to_another_one_is_told_with_both_reasons() {
+    let mut check = json!({});
+    add_readback_failure(&mut check, "src/Readme.md 不是工作树内的普通文件");
+    let said = check["summary"].as_str().unwrap();
+    assert!(said.contains("src/Readme.md") && said.contains("链接") && said.contains("大小写"), "{said}");
+    assert_eq!(check["checks"][0]["detail"], json!(said.strip_prefix("强制回读：").unwrap()));
+}

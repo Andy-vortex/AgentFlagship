@@ -923,3 +923,9 @@ fn names_windows_cannot_use_are_listed_and_their_neighbours_come_in() {
     }
     fs::remove_dir_all(exact.join("dir.")).unwrap();
 }
+
+#[test]
+fn a_file_that_went_away_is_told_in_words() {
+    let said = reason(&io::Error::from(io::ErrorKind::NotFound));
+    assert!(said.contains("不见了") && !said.contains("os error"), "{said}");
+}

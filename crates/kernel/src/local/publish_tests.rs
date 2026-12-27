@@ -212,3 +212,10 @@ fn a_name_windows_cannot_use_is_refused_before_it_is_looked_at() {
         assert_eq!(found, [Refusal { path: name.into(), reason: RefusalReason::UnsafePath }]);
     }
 }
+
+// It may be a file that the import left out, and then the user made nothing.
+#[test]
+fn a_file_that_is_there_already_is_not_blamed_on_the_user() {
+    let said = conflict_text(&ConflictReason::AlreadyExists);
+    assert!(!said.contains("你也新建") && said.contains("已经有同名的文件") && said.contains("导入时没有纳入"), "{said}");
+}

@@ -703,6 +703,13 @@ impl RunIntegration {
             .collect();
         let modified: Vec<String> = paths(&tracked).into_iter().chain(paths(&indexed)).collect();
         assert_scope(&[modified.clone(), untracked.clone()].concat(), scope)?;
+        // Git would tell it in its own English, or take the content of `a` for that of `a.`.
+        let unusable = |f: &&String| f.split('/').any(|part| crate::local::names::unusable_on_windows(part).is_some());
+        if let Some(file) = untracked.iter().filter(|_| cfg!(windows)).find(unusable) {
+            return fail(&format!(
+                "成员新建的“{file}”用了 Windows 上不能当普通文件名用的名字（aux、con 这类设备名，或者以点、空格结尾），这次的成果没有收进来，你的文件夹没有改动。请换个名字再做"
+            ));
+        }
         if !modified.is_empty() {
             git(&cwd, &["add", "-u", "--"]).await?;
         }

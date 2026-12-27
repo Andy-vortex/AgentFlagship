@@ -368,7 +368,10 @@ fn reason(error: &io::Error) -> String {
     if error.kind() == io::ErrorKind::PermissionDenied {
         return "没有读取权限".to_string();
     }
-    format!("打不开: {error}")
+    if error.kind() == io::ErrorKind::NotFound {
+        return "列出来以后就不见了，可能刚被删掉或改名".to_string();
+    }
+    format!("打不开，系统给的原因是：{error}")
 }
 
 fn join(prefix: &str, name: &str) -> String {

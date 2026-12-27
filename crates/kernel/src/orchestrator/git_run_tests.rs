@@ -1040,3 +1040,27 @@ async fn a_candidate_taken_over_in_a_check_keeps_none_of_its_answers() {
     std::fs::remove_file(run.execution_path.join("draft.txt")).unwrap();
     run.close(false).await.unwrap();
 }
+
+// In words, with the file named, and `a.` never taken for the `a` beside it.
+#[cfg(windows)]
+#[tokio::test]
+async fn a_name_windows_cannot_use_is_told_in_words() {
+    let ws = repo().await;
+    let run = RunIntegration::open(&ws, "run_n").await.unwrap();
+    let base = run.source_ref().await;
+    let data = util::test_dir("git-run-names");
+    let db = crate::db::Db::start(crate::db::open_database(&data).unwrap().conn);
+    let child = worktree::Worktrees::new(&data).prepare(&db, &ws, "s1", "t1", Some(&base)).await.unwrap();
+    let exact = std::fs::canonicalize(&child.execution_path).unwrap();
+    std::fs::write(exact.join("a"), "a\n").unwrap();
+    for name in ["aux.txt", "a."] {
+        std::fs::write(exact.join(name), "x\n").unwrap();
+        let said = run.stage(&child, &base, None, None).await.unwrap_err().to_string();
+        assert!(said.contains(&format!("“{name}”")) && said.contains("没有收进来") && !said.contains("error:"), "{said}");
+        std::fs::remove_file(exact.join(name)).unwrap();
+    }
+    assert_eq!(run.stage(&child, &base, None, None).await.unwrap().files, ["a"]);
+    run.close(false).await.unwrap();
+    db.close();
+    let _ = std::fs::remove_dir_all(&ws);
+}
