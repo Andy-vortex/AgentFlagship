@@ -71,6 +71,26 @@ for (const level of [2, 6]) {
   });
 }
 
+test('who sleeps shows the face: on the sofa and in the nap pod it is turned to the opening camera by 50 degrees or less', async () => {
+  const pods = facilitySpots(officeProps({ level: 6, full: true, there: 20 }).plan.facilities, 'nap');
+  let pod = 0;
+  const asleep = new Map<string, Act>();
+  const s = await office(6, p => {
+    if (p.spot.kind === 'lounge') { asleep.set(p.id, 'doze'); return { act: 'doze', working: false }; }
+    if (p.spot.kind === 'desk' || pod >= pods.length) return {};
+    asleep.set(p.id, 'nap');
+    return { act: 'nap', working: false, spot: { ...p.spot, ...pods[pod++], rotationY: pods[pod - 1].rotationY } };
+  });
+  assert.deepEqual([...new Set(asleep.values())].sort(), ['doze', 'nap']);
+  for (const [id, act] of asleep) {
+    const head = s.of(id).getObjectByName('head')!;
+    const face = new THREE.Vector3(0, 0, 1).transformDirection(head.matrixWorld);
+    const to = s.camera.position.clone().sub(head.getWorldPosition(new THREE.Vector3())).normalize();
+    const off = THREE.MathUtils.radToDeg(face.angleTo(to));
+    assert.ok(off <= 50, `${id} (${act}): ${off.toFixed(0)} degrees`);
+  }
+});
+
 test('the fist of joy: from the moment it is up until it comes down for good it is above the shoulder, and the knees hardly bend', async () => {
   const s = await office(2, () => ({ working: false }));
   const who = s.base.people.find(p => p.spot.pose === 'stand')!.id;
