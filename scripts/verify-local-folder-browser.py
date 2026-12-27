@@ -827,13 +827,14 @@ with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_
             (at or page).screenshot(path=out / f'r2-{name}-grey.png')
             page.evaluate("document.documentElement.style.filter = ''")
 
-        def twice(first, second, asked):
+        def twice(first, second, no, asked):
             """Two clicks at the place of `first`, 700 ms apart, with a hand that does not move."""
             spot = first.bounding_box()
             x, y = spot['x'] + spot['width'] / 2, spot['y'] + spot['height'] / 2
             page.mouse.move(x, y)
             page.mouse.click(x, y)
             expect(second).to_be_visible()
+            expect(no).to_be_focused()
             page.wait_for_timeout(700)
             there = second.bounding_box()
             assert not (there['x'] <= x <= there['x'] + there['width'] and there['y'] <= y <= there['y'] + there['height']), 'the yes is where the user clicked'
@@ -853,12 +854,11 @@ with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_
         both('in-use')
         page.get_by_test_id('local-folder-keep').click()
         planning.clear()
-        twice(page.get_by_test_id('local-folder-remove'), yes, removals)
+        twice(page.get_by_test_id('local-folder-remove'), yes, page.get_by_test_id('local-folder-keep'), removals)
         if not yes.count():
             # The second click was a no.
             page.get_by_test_id('local-folder-remove').click()
         expect(yes).to_have_text('里面的东西不要了，移除')
-        expect(page.get_by_test_id('local-folder-keep')).to_be_focused()
         both('project-gone')
         yes.click()
         expect(page.get_by_test_id('copy-changed')).to_be_visible()
@@ -899,7 +899,7 @@ with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_
         yes = page.get_by_test_id('leftover-remove-yes')
         delete = page.get_by_test_id('leftover-remove').first
         delete.scroll_into_view_if_needed()
-        twice(delete, yes, asked)
+        twice(delete, yes, page.get_by_test_id('leftover-keep'), asked)
         if not yes.count():
             delete.click()
         both('leftover-question', page.get_by_test_id('leftover-copy').first)

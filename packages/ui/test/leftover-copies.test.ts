@@ -146,6 +146,7 @@ test('a key that is held, or pressed while another one is down, deletes nothing'
     await user.down('Enter');
     assert.deepEqual([asked.length, focused()], [1, 'leftover-keep']);
     for (const says of [true, false]) await user.keep('Enter', says);
+    assert.ok(by(at, 'leftover-remove-yes'), 'the key that asked does not answer as well, not even with a no');
     by(at, 'leftover-remove-yes')!.focus();
     for (const says of [true, false]) await user.keep('Enter', says);
     await user.up('Enter');
