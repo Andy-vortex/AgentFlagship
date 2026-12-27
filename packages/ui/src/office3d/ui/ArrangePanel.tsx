@@ -3,7 +3,7 @@
 // spots, and when the lamps are on; on a second page the decor in use (DecorSection). Furniture and decor
 // are the kernel's layout: how each change ended is said at the foot (ArrangeFoot.tsx), and nothing is called done before it is.
 // While it is open a click on a piece in the picture selects it here (block ARR; logic/arrangePick.ts, scene/ArrangePicker.tsx).
-import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type MouseEvent } from 'react';
 import type { FurnitureZone, Office3DLightingMode } from '@agent-office/shared';
 import { ArrowDown, ArrowLeft, ArrowRight, ArrowUp, Check, Loader2, RotateCw, X } from 'lucide-react';
 import { OPTIONAL_PIECES, type PieceState } from '../logic/furniture.ts';
@@ -15,13 +15,14 @@ import {
 import type { Arrangement } from '../hooks/useArrangement';
 import type { LayoutOutcome } from '../../world/layoutQueue.ts';
 import { useWorldStore } from '../../world/store.ts';
-import { NOTHING, SAVING_STATE, saidText, savingOf, settledSaid, targetOf, type Said, type Saving } from '../logic/arrangeSaid.ts';
+import { NOTHING, NOT_COUNTED, SAVING_STATE, saidText, savingOf, settledSaid, targetOf, type Said, type Saving } from '../logic/arrangeSaid.ts';
 import { SEARCH_FROM, filterRows, groupRows, zonesToOffer } from '../logic/storageFilter.ts';
 import { ArrangeFoot, refusalReason } from './ArrangeFoot';
 import { DecorSection } from './DecorSection';
 import { cursorCells, moveCursor, type GridCursor } from '../logic/gridCursor.ts';
 import { GRID_LEGEND, gridCellKinds } from '../logic/gridMap.ts';
 import { fixedBoxes, pieceBoxes, selectionMarks, setArrangeSession, type Picked } from '../logic/arrangePick.ts';
+import { OnePress } from '../logic/onePress.ts';
 import { ROW_STATE, rowState, whereText } from '../logic/arrangeRows.ts';
 import { ShopArt } from '../../components/world/ShopItemRow';
 import { useEscape } from './useEscape';
@@ -123,6 +124,8 @@ export function ArrangePanel({ arrangement, onClose, plan, furniture, onOpenShop
     setReveal(v => ({ ownedId: row.ownedId, seq: v.seq + 1 }));
     setSaid({ kind: 'picked', ownedId: row.ownedId });
   }, [furniture, activeId, setNote]);
+  /** A press that does not count: said behind what the one before it did. */
+  const notCounted = useCallback(() => setSaid(now => (now.kind === 'act' ? { ...now, extra: true } : { kind: 'text', text: NOT_COUNTED })), []);
   // Taken away elsewhere: nothing is selected any more, and it says so unless the lines about refused changes do.
   const active = activeId ? furniture?.find(r => r.ownedId === activeId) : undefined;
   if (activeId && furniture && !active?.placement) {
@@ -183,7 +186,7 @@ export function ArrangePanel({ arrangement, onClose, plan, furniture, onOpenShop
       <div className="o3d-shop-body" {...(paged ? { role: 'tabpanel', id: `${pagesId}-page`, 'aria-labelledby': `${pagesId}-${page}` } : {})}>
       {page === 'decor' ? <DecorSection act={act} saving={saving} onOpenShop={onOpenShop && (() => onOpenShop('decor'))} /> : <>
       {plan && furniture && <GridSection arrangement={arrangement} plan={plan} rows={furniture} locked={locked || !arrangement.canPlace} onOpenShop={onOpenShop} onTouch={keepFocus}
-        activeId={activeId} setActiveId={setActiveId} setNote={setNote} act={act} saving={saving} reveal={reveal} />}
+        activeId={activeId} setActiveId={setActiveId} setNote={setNote} act={act} notCounted={notCounted} saving={saving} reveal={reveal} />}
       <div className="o3d-panel__title">自带小物件</div>
       <div className="o3d-panel__note">摆上或收起几件小物件，点“换位置”在几个固定位置之间挪动。</div>
       {OPTIONAL_PIECES.map(piece => {
@@ -248,10 +251,10 @@ const MOVES: Array<{ dc: number; dr: number; label: string; Icon: typeof ArrowLe
   { dc: 1, dr: 0, label: '往右挪一格', Icon: ArrowRight },
 ];
 
-function GridSection({ arrangement, plan, rows, locked, onOpenShop, onTouch, activeId, setActiveId, setNote, act, saving, reveal }: {
+function GridSection({ arrangement, plan, rows, locked, onOpenShop, onTouch, activeId, setActiveId, setNote, act, notCounted, saving, reveal }: {
   arrangement: Arrangement; plan: OfficePlan; rows: readonly FurnitureRow[]; locked: boolean; onOpenShop?: ArrangePanelProps['onOpenShop']; onTouch: (ownedId: string) => void;
   activeId: string | null; setActiveId: (ownedId: string | null) => void; setNote: (text: string) => void;
-  act: (a: Act) => void; saving: ReadonlyMap<string, Saving>; reveal: Reveal;
+  act: (a: Act) => void; notCounted: () => void; saving: ReadonlyMap<string, Saving>; reveal: Reveal;
 }) {
   const blocked = useMemo(() => blockedCells(plan), [plan]);
   const [query, setQuery] = useState('');
@@ -312,8 +315,18 @@ function GridSection({ arrangement, plan, rows, locked, onOpenShop, onTouch, act
     put(row, spot, `正在把${row.item.name}摆上…`, `${row.item.name}摆在${cellText(spot)}。`);
   };
 
+  // A press that was not meant for what has just slid under it does not count (logic/onePress.ts); of a key held down components/heldKeys.ts takes care.
+  const [one] = useState(() => new OnePress());
+  const onPress = (e: MouseEvent<HTMLElement>) => {
+    const key = (e.target as HTMLElement).closest<HTMLElement>('[data-press]')?.dataset.press ?? '';
+    if (one.counts({ key, detail: e.detail, x: e.clientX, y: e.clientY }, !(one.key && saving.get(one.key.split(' ')[1]) === 'sending'))) return;
+    e.preventDefault();
+    e.stopPropagation();
+    notCounted();
+  };
+
   return (
-    <section ref={section} aria-label="公司的家具" data-testid="office3d-arrange-grid" className="o3d-shop-body">
+    <section ref={section} aria-label="公司的家具" data-testid="office3d-arrange-grid" className="o3d-shop-body" onClickCapture={onPress}>
       <div className="o3d-panel__title">公司的家具</div>
       <div className="o3d-panel__note">
         金库买的家具按格子摆。点「摆上」放到空地方，再用方向按钮挪、「转向」转 90°；桌椅、座位和走道上放不了。在办公室画面里点一下家具，或者点清单里的名字，就选中它；选中后也可以点一下格子图，用方向键选位置，回车或空格摆过去。
@@ -367,6 +380,7 @@ function GridSection({ arrangement, plan, rows, locked, onOpenShop, onTouch, act
                   <button
                     type="button"
                     className="o3d-grid-item__pick"
+                    data-press={`pick ${row.ownedId}`}
                     aria-pressed={active}
                     aria-disabled={state === 'placed' ? undefined : true}
                     aria-describedby={whereId}
@@ -385,10 +399,10 @@ function GridSection({ arrangement, plan, rows, locked, onOpenShop, onTouch, act
                     <span className="o3d-grid-item__name">{row.item.name}</span>
                   </button>
                   {row.model && (!row.placement || row.problem) && (
-                    <button type="button" className="o3d-btn" disabled={locked} onClick={() => placeNew(row)}>摆上</button>
+                    <button type="button" className="o3d-btn" data-press={`out ${row.ownedId}`} disabled={locked} onClick={() => placeNew(row)}>摆上</button>
                   )}
                   {row.placement && (
-                    <button type="button" className="o3d-btn" disabled={locked} aria-label={`把${row.item.name}收回仓库`}
+                    <button type="button" className="o3d-btn" data-press={`away ${row.ownedId}`} disabled={locked} aria-label={`把${row.item.name}收回仓库`}
                       onClick={() => put(row, null, `正在把${row.item.name}收回仓库…`, `${row.item.name}收回仓库了。`)}>收起</button>
                   )}
                 </div>

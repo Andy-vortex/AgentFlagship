@@ -8,7 +8,7 @@ import test, { type TestContext } from 'node:test';
 import { act, createElement } from 'react';
 import type { WorldCatalog } from '@agent-office/shared';
 import '../fixtures/mountScene.ts';
-import { PageElement, User, openMiniPage, settle } from '../fixtures/miniPage.ts';
+import { PageElement, PageEvent, User, openMiniPage, settle } from '../fixtures/miniPage.ts';
 import type { Arrangement } from '../../src/office3d/hooks/useArrangement.ts';
 import type { FurnitureRow } from '../../src/office3d/logic/companyFurniture.ts';
 import { planOffice } from '../../src/office3d/logic/officePlan.ts';
@@ -442,4 +442,57 @@ test('装修: on its way, refused, without an answer: never called done before i
   await v.press(v.button(v.must('office3d-arrange-unsaved'), '再试一次'));
   await act(settle);
   assert.match(v.said(), /^地面?板?.*换成.+了。$/);
+});
+
+// ---- one press does one thing ----
+
+const states = (v: Arranging) => BOUGHT.map((_, i) => (v.row(i).getAttribute('data-state') === 'placed' ? i : -1)).filter(i => i >= 0);
+/** The buttons 「收起」 (or 「摆上」) from the top of the list. */
+const buttons = (v: Arranging, kind: 'away' | 'out') => v.must('office3d-arrange-grid').querySelectorAll('button').filter(b => b.getAttribute('data-press')?.startsWith(kind + ' '));
+
+test('a double click on 收起 or 摆上 does it to one piece, and says that the second did not count', async t => {
+  const v = await arranging(t);
+  // The second lands on what is under the pointer by then: the first row, whose piece is another one.
+  await v.press(buttons(v, 'away')[0]);
+  await act(async () => { await user.mouse(buttons(v, 'away')[0], 2); await settle(); });
+  assert.deepEqual(states(v), [1]);
+  assert.match(v.said(), /收回仓库了。后面紧跟着的那一下没有算。$/);
+  await v.press(buttons(v, 'out')[0]);
+  await act(async () => { await user.mouse(buttons(v, 'out')[0], 2); await settle(); });
+  assert.equal(states(v).length, 2);
+  await v.press(buttons(v, 'away')[0]);
+  assert.equal(states(v).length, 1, 'a new press counts');
+  // On the same button twice is twice: an arrow moves two cells.
+  const i = states(v)[0];
+  await v.pick(v.piece(i));
+  const col = () => useWorldStore.getState().layout!.placements.find(p => p.ownedId === v.owned[i])!.rotation;
+  const was = col();
+  await v.press(v.button(v.row(i), '转 90 度'));
+  await act(async () => { await user.mouse(v.button(v.row(i), '转 90 度'), 2); await settle(); });
+  assert.equal(col(), (was + 180) % 360);
+});
+
+test('a second press on the same spot before the first is stored does not count, one elsewhere does', async t => {
+  const v = await arranging(t);
+  const answers: Array<() => void> = [];
+  v.line.on = async (method, go) => { if (isWrite(method)) await new Promise<void>(done => { answers.push(done); }); return go(); };
+  const click = (at: PageElement, clientX: number) => act(async () => { at.dispatchEvent(new PageEvent('click', { detail: 1, button: 0, clientX, clientY: 40 })); await settle(); });
+  await click(buttons(v, 'away')[0], 200);
+  await click(buttons(v, 'away')[0], 202);
+  assert.deepEqual(states(v), [1]);
+  assert.match(v.said(), /^正在把.+收回仓库…后面紧跟着的那一下没有算。$/);
+  await click(buttons(v, 'away')[0], 240);
+  assert.deepEqual(states(v), []);
+  await act(async () => { while (answers.length) { answers.shift()!(); await settle(); } });
+});
+
+test('Enter held down on 收起: once, though the focus goes on to 摆上 of the same piece', async t => {
+  const v = await arranging(t);
+  const writes = v.fx.requests.filter(r => r.method !== 'GET').length;
+  await act(async () => { v.button(v.row(0), '收回仓库').focus(); await user.down('Enter'); await settle(); });
+  await act(async () => { v.button(v.row(0), '摆上').focus(); await user.keep('Enter', true); await user.up('Enter'); await settle(); });
+  assert.deepEqual(states(v), [1]);
+  assert.equal(v.fx.requests.filter(r => r.method !== 'GET').length, writes + 1);
+  await act(async () => { await user.tap('Enter'); await settle(); });
+  assert.deepEqual(states(v), [0, 1], 'pressed again it counts');
 });

@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import type { FurnitureRow } from '../../src/office3d/logic/companyFurniture.ts';
 import { NOT_COUNTED, saidText, savingOf, settledSaid, unknownText, verbOf, type Said } from '../../src/office3d/logic/arrangeSaid.ts';
+import { OnePress } from '../../src/office3d/logic/onePress.ts';
 import { refusalLines } from '../../src/office3d/logic/layoutShown.ts';
 import type { LayoutChange, LayoutRefusal } from '../../src/world/layoutQueue.ts';
 
@@ -51,4 +52,18 @@ test('overtaken: a piece that is gone is said to be gone, and the newest office 
   assert.deepEqual(say('read'), ['布置刚在别处改过，已换成最新的样子；「i.a」没挪成，「i.b」已经不在办公室里了，没挪成，看一眼再摆。']);
   assert.match(say('reading')[0], /^布置刚在别处改过，正在读最新的样子；/);
   assert.match(say('failed')[0], /^布置刚在别处改过，最新的样子还没读到；/);
+});
+
+test('one press does one thing: a second one on what slid under it does not count, on the same button it does', () => {
+  const at = (key: string, detail = 1, x = 10) => ({ key, detail, x, y: 10 });
+  const one = new OnePress();
+  assert.equal(one.counts(at('away a'), true), true);
+  assert.deepEqual([one.counts(at('away b', 2), true), one.counts(at('away c', 3), true)], [false, false], 'the rest of the burst');
+  assert.equal(one.counts(at('away b'), true), true, 'settled: a new press, even there');
+  assert.equal(one.counts(at('away c', 1, 13), false), false, 'the same spot before the list has settled');
+  assert.equal(one.counts(at('away c', 1, 30), false), true, 'somewhere else was meant');
+  assert.equal(one.counts(at('', 1), true), true);
+  assert.equal(one.counts(at('', 2), true), true, 'an arrow twice is two cells');
+  assert.equal(one.counts(at('away a'), true), true);
+  assert.equal(one.counts(at('out a', 0), false), true, 'the keyboard');
 });
