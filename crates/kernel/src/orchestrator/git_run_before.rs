@@ -31,8 +31,8 @@ async fn assert_commits(cwd: &Path, shas: &[&str]) -> R<()> {
 /// `registeredHead`: only a work tree root the original repository registered counts.
 async fn registered_head(base: &Base, cwd: &Path, reference: &str) -> R<String> {
     let at = standing(&anew(), cwd).await?;
-    let list = anew().work_trees(Path::new(&base.workspace), true).await?;
-    let registered = list.iter().any(|t| same_path(&t.path, cwd) && t.branch.as_deref() == Some(reference) && t.head == at.sha);
+    let is_it = |t: &crate::worktree::WorkTree| same_path(&t.path, cwd) && t.branch.as_deref() == Some(reference) && t.head == at.sha;
+    let registered = anew().work_tree(Path::new(&base.workspace), &is_it).await?.is_some();
     if at.repository != base.repository || !registered || at.branch != reference || !reference.starts_with("refs/heads/") {
         return fail(MISMATCH);
     }

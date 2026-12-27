@@ -13,6 +13,8 @@ enum Part {
     Gone(&'static str),
     /// It may not be read.
     Shut(&'static str),
+    /// Git is just taking it away (Windows; elsewhere it is there or gone, and it is as [`Part::Shut`]).
+    Leaves(&'static str),
     /// Of the one pack that has everything, the file with this ending.
     PackGone(&'static str),
     PackShut(&'static str),
@@ -20,7 +22,7 @@ enum Part {
     Shallow,
 }
 
-use Part::{Gone, PackGone, PackShut, Shallow, Shut};
+use Part::{Gone, Leaves, PackGone, PackShut, Shallow, Shut};
 
 /// The entry of the work tree every repository of these tests has registered.
 const ENTRY: &str = "worktrees/linked";
@@ -28,7 +30,7 @@ const ENTRY: &str = "worktrees/linked";
 /// What is not asked of a history that is cut off, not even for the "yes".
 const HISTORY: [&str; 6] = ["contains", "between", "changed_on_the_way", "touched", "common_ancestor", "can_say_no"];
 
-const DAMAGES: [Part; 22] = [
+const DAMAGES: [Part; 24] = [
     Gone("HEAD"),
     Shut("HEAD"),
     Gone("refs"),
@@ -48,6 +50,8 @@ const DAMAGES: [Part; 22] = [
     Shut(ENTRY),
     Gone("worktrees/linked/gitdir"),
     Shut("worktrees/linked/gitdir"),
+    Leaves("worktrees/linked/gitdir"),
+    Leaves("worktrees/linked/HEAD"),
     Gone("index"),
     Shut("index"),
     Shallow,
@@ -60,7 +64,7 @@ impl Part {
             if path.is_dir() { Some(Box::new(NoEntry::new(&path))) } else { Some(Box::new(NoRight::new(&path))) }
         };
         match self {
-            Gone(part) | Shut(part) if absent(&store.join(part)) => {
+            Gone(part) | Shut(part) | Leaves(part) if absent(&store.join(part)) => {
                 // A project without a commit has some of them not yet.
                 assert!(dir.join("unborn").exists() || part == "refs/heads/side", "{self:?} at {}", dir.display());
                 None
@@ -71,6 +75,10 @@ impl Part {
                 Some(Box::new(()))
             }
             Shut(part) => shut(store.join(part)),
+            #[cfg(windows)]
+            Leaves(part) => Some(Box::new(crate::util::BeingRemoved::new(&store.join(part)))),
+            #[cfg(unix)]
+            Leaves(part) => shut(store.join(part)),
             PackGone(ending) | PackShut(ending) => {
                 let files = std::fs::read_dir(store.join("objects/pack")).ok()?.map(|e| e.unwrap().path());
                 let file = files.into_iter().find(|p| p.extension().is_some_and(|e| e == ending))?;
@@ -100,8 +108,8 @@ impl Part {
             Gone("packed-refs") => row.question != "tip",
             // Known and left (open-questions.md): nothing on the disk says that there was one. The work tree itself does.
             Gone("worktrees") => true,
-            // One may be in the making; it matters for the list only.
-            Gone(part) if part.starts_with("worktrees/") => row.question != "work_trees",
+            // It is about another work tree than the one that is asked in, and matters for the "no" of the list only.
+            Gone(part) | Shut(part) | Leaves(part) if part.starts_with("worktrees") => row.question != "work_tree",
             // To Git these objects are not there. A commit or file it cannot find is not taken for one that was never
             // there, and what it compares or lists then fails.
             PackGone(_) => true,
@@ -186,9 +194,6 @@ async fn against(damage: Part) -> BTreeSet<(&'static str, &'static str)> {
                 let other = match damage {
                     // What was made of the index is another thing without one.
                     Gone("index") => row.no.is_empty(),
-                    Gone("worktrees") => row.question == "work_trees",
-                    // The list is whole; of the one whose branch is lost it says that it is at no commit.
-                    Gone("packed-refs") => row.question == "work_trees" && got.contains("of-dir"),
                     _ => false,
                 };
                 assert!(got == *truth || other, "{damage:?}: {} {}: {got}", row.question, row.no);
@@ -211,7 +216,8 @@ async fn against(damage: Part) -> BTreeSet<(&'static str, &'static str)> {
 // The same of a linked work tree, which keeps some of its parts in the repository it belongs to.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_work_tree_whose_registration_is_damaged_gives_no_no() {
-    for part in [Gone("HEAD"), Gone("index"), Gone("commondir"), Shut("HEAD"), Shut("index"), Shut("commondir"), Gone("")] {
+    let shut = [Shut("HEAD"), Shut("index"), Shut("commondir"), Shut("gitdir")];
+    for part in [Gone("HEAD"), Gone("index"), Gone("commondir"), Gone("")].into_iter().chain(shut) {
         let repo = Repo::new().await;
         let (linked, entry) = (repo.plain.join("linked"), repo.dir.join(".git").join(ENTRY));
         settled(&repo.dir, &linked).await;
@@ -236,9 +242,32 @@ async fn a_work_tree_whose_registration_is_damaged_gives_no_no() {
         let status = answers.status(&linked).await;
         assert!(status.is_err() || part == Gone("index") && status != Ok(Status(String::new())), "{part:?}: {status:?}");
         if part == Gone("") {
-            assert!(answers.place(&linked).await.is_err() && answers.work_trees(&linked, true).await.is_err());
+            assert!(answers.place(&linked).await.is_err() && answers.work_tree(&linked, &|_| false).await.is_err());
         }
     }
+}
+
+// "No commit yet" is about every work tree: the only commit there is may be known by another one alone.
+#[tokio::test]
+async fn a_project_is_not_without_a_commit_because_another_work_tree_cannot_be_read() {
+    let repo = Repo::new().await;
+    let (dir, linked) = (&repo.clean, repo.plain.join("linked"));
+    for args in [
+        &["-c", "core.logAllRefUpdates=false", "worktree", "add", "-q", "--detach", &linked.to_string_lossy()][..],
+        &["update-ref", "-d", "refs/heads/main"],
+    ] {
+        assert!(git(dir, args).await.ok, "{args:?}");
+    }
+    let _ = std::fs::remove_dir_all(dir.join(".git/logs"));
+    let entry = dir.join(".git/worktrees/linked");
+    let _ = std::fs::remove_dir_all(entry.join("logs"));
+    let answers = Answers::never_reused();
+    assert_eq!(answers.place(dir).await, Ok(Place::Adrift));
+    let shut = NoRight::new(&entry.join("HEAD"));
+    let got = answers.place(dir).await;
+    assert!(got.is_err(), "{got:?}");
+    drop(shut);
+    assert_eq!(answers.place(dir).await, Ok(Place::Adrift));
 }
 
 // The list of the packed refs is whole and does not have it, but its log is left: Git takes that away with a branch.
@@ -270,7 +299,7 @@ async fn a_look_for_one_question_is_none_for_another() {
     std::fs::remove_file(repo.dir.join(".git").join(ENTRY).join("gitdir")).unwrap();
     let answers = Answers::of_one_check(std::time::Duration::from_secs(30));
     assert_eq!(answers.is_tracked(&repo.dir, "no-such").await, Ok(false));
-    assert!(answers.work_trees(&repo.dir, true).await.is_err());
+    assert!(answers.work_tree(&repo.dir, &|_| false).await.is_err());
 }
 
 // What the disk says, in the user's words: which part it is, not a remark of Git.
@@ -289,4 +318,28 @@ async fn the_reason_names_the_part() {
     assert!(silent.told().contains("浅克隆"), "{silent:?}");
     let silent = answers.can_say_no(&repo.dir).await.unwrap_err();
     assert!(silent.told().contains("git fetch --unshallow"), "{silent:?}");
+}
+
+// The disk alone says that a work tree is registered: only of its root, and only while both name each other.
+#[tokio::test]
+async fn a_work_tree_is_registered_by_its_own_entry_alone() {
+    let repo = Repo::new().await;
+    let linked = repo.plain.join("linked");
+    settled(&repo.dir, &linked).await;
+    let entry = repo.dir.join(".git").join(ENTRY);
+    std::fs::create_dir(linked.join("inside")).unwrap();
+    let copy = repo.plain.join("copy");
+    std::fs::create_dir(&copy).unwrap();
+    std::fs::copy(linked.join(".git"), copy.join(".git")).unwrap();
+    for (folder, is) in [(&*repo.dir, true), (&linked, true), (&linked.join("inside"), false), (&copy, false), (&repo.plain, false)] {
+        assert_eq!(gate::registers(folder), is, "{}", folder.display());
+    }
+    for part in ["gitdir", "commondir"] {
+        let shut = NoRight::new(&entry.join(part));
+        assert!(!gate::registers(&linked), "{part}");
+        drop(shut);
+        assert!(gate::registers(&linked), "{part}");
+    }
+    std::fs::remove_dir_all(&entry).unwrap();
+    assert!(!gate::registers(&linked));
 }

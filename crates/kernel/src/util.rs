@@ -208,6 +208,29 @@ impl Drop for NoRight {
     }
 }
 
+/// The file at `path` is being removed until this is dropped, as each one is for a moment when Git takes a work tree
+/// away: it is still in its folder, and nobody can open it.
+#[cfg(all(test, windows))]
+pub struct BeingRemoved(#[allow(dead_code)] std::fs::File);
+
+#[cfg(all(test, windows))]
+impl BeingRemoved {
+    pub fn new(path: &std::path::Path) -> BeingRemoved {
+        use std::os::windows::fs::OpenOptionsExt;
+        const DELETE: u32 = 0x0001_0000;
+        const GENERIC_READ: u32 = 0x8000_0000;
+        const DELETE_ON_CLOSE: u32 = 0x0400_0000;
+        let open = |access: u32, flags: u32| {
+            std::fs::OpenOptions::new().read(true).access_mode(access).share_mode(7).custom_flags(flags).open(path).unwrap()
+        };
+        let kept = open(GENERIC_READ, 0);
+        drop(open(GENERIC_READ | DELETE, DELETE_ON_CLOSE));
+        assert_eq!(std::fs::File::open(path).unwrap_err().kind(), std::io::ErrorKind::PermissionDenied, "{}", path.display());
+        assert!(path.symlink_metadata().is_ok(), "gone already: {}", path.display());
+        BeingRemoved(kept)
+    }
+}
+
 /// The user may not look into the folder at `path` until this is dropped (which does not stop root).
 #[cfg(test)]
 pub struct NoEntry(std::path::PathBuf);

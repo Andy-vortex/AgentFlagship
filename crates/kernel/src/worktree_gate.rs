@@ -4,7 +4,9 @@
 //! be read. Nothing here comes from Git.
 //!
 //! What is looked at: `HEAD`, `index`, `refs/`, `packed-refs`, `objects/` with its packs and those of the
-//! repositories it borrows from, `worktrees/`, and `shallow` for what is below what. What is not: whether the
+//! repositories it borrows from, `shallow` for what is below what, and in `worktrees/` the registration of the work
+//! tree that is asked in. Those of the others only where the "no" is about them: they come and go while members
+//! work, and on Windows a file that is being removed may not be opened, so theirs says nothing about this one. What is not: whether the
 //! contents of these files are true (docs/kernel-contract/open-questions.md).
 
 use std::fs::{self, File};
@@ -19,6 +21,8 @@ pub(super) enum About<'a> {
     Anything,
     /// This full ref.
     Ref(&'a str),
+    /// A commit anywhere: `HEAD` and the logs of every work tree can lead to one.
+    AnyCommit,
     /// The registered work trees. Only then has an entry to be complete: one may be in the making. The caller holds
     /// the queue of the repository.
     Trees,
@@ -137,6 +141,19 @@ fn common(own: &Path) -> Fit<PathBuf> {
     Ok(if readable(&named)? { own.join(text(&named)?.trim()) } else { own.into() })
 }
 
+/// Whether the folder is the root of a work tree that is registered, by the disk alone: its `.git` names an entry of
+/// `worktrees/`, and the entry names that `.git`. `false` also when that cannot be read.
+pub(super) fn registers(root: &Path) -> bool {
+    let named = root.join(".git");
+    if named.is_dir() {
+        return true; // the main one
+    }
+    let (Ok(true), Ok(Some((entry, _)))) = (readable(&named), storage(root)) else { return false };
+    let same = |one: &Path, other: &Path| matches!((fs::canonicalize(one), fs::canonicalize(other)), (Ok(a), Ok(b)) if a == b);
+    let back = text(&entry.join("gitdir")).is_ok_and(|back| same(&entry.join(back.trim()), &named));
+    back && common(&entry).is_ok_and(|common| entry.parent().is_some_and(|all| same(all, &common.join("worktrees"))))
+}
+
 /// `Err` when the history is cut off somewhere (a shallow clone), or that cannot be read.
 pub(super) fn whole_history(cwd: &Path) -> Fit {
     can_look(cwd).map_err(|why| why.what().to_string())?;
@@ -175,7 +192,11 @@ pub(super) fn askable(cwd: &Path, about: About<'_>) -> Fit {
     if !readable(&index)? && files && born {
         return Err(lacks(&index));
     }
-    trees(&common.join("worktrees"), about == About::Trees)?;
+    if matches!(about, About::Trees | About::AnyCommit) {
+        trees(&common.join("worktrees"), about == About::Trees)?;
+    } else if own != common {
+        registration(&own, false)?;
+    }
     match about {
         About::Ref(reference) => {
             // Git takes the log of a ref away with the ref: one that is left was of a ref that got lost.
@@ -195,7 +216,7 @@ pub(super) fn askable(cwd: &Path, about: About<'_>) -> Fit {
                 }
             }
         }
-        About::Anything | About::Trees => {}
+        About::Anything | About::AnyCommit | About::Trees => {}
     }
     Ok(())
 }
@@ -207,18 +228,23 @@ fn trees(registry: &Path, whole: bool) -> Fit {
     }
     for entry in within(registry)? {
         let path = entry.path();
-        if !path.is_dir() {
-            continue;
+        if path.is_dir() {
+            registration(&path, whole)?;
         }
-        let empty = match within(&path) {
-            Err(_) if super::answers::absent(&path) => continue,
-            inside => inside?.is_empty(),
-        };
-        for part in ["gitdir", "HEAD", "commondir"] {
-            // Of one that was removed, Windows may keep the empty folder for a while.
-            if !readable(&path.join(part))? && whole && !empty {
-                return Err(lacks(&path.join(part)));
-            }
+    }
+    Ok(())
+}
+
+/// One entry of `worktrees/`.
+fn registration(entry: &Path, whole: bool) -> Fit {
+    let empty = match within(entry) {
+        Err(_) if super::answers::absent(entry) => return Ok(()),
+        inside => inside?.is_empty(),
+    };
+    for part in ["gitdir", "HEAD", "commondir"] {
+        // Of one that was removed, Windows may keep the empty folder for a while.
+        if !readable(&entry.join(part))? && whole && !empty {
+            return Err(lacks(&entry.join(part)));
         }
     }
     Ok(())

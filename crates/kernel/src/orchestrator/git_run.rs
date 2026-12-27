@@ -12,7 +12,7 @@ use tokio::sync::Mutex;
 use super::readback::Blobs;
 use crate::util;
 pub use crate::worktree::Answers;
-use crate::worktree::{self, Context, Ended, NoAnswer, NoStart, Place};
+use crate::worktree::{self, Context, Ended, NoAnswer, NoStart, Place, WorkTree};
 
 pub(super) const GIT_TIME_LIMIT: Duration = Duration::from_secs(30);
 const PREVIEW_BYTES: usize = 8192;
@@ -205,20 +205,23 @@ async fn standing(answers: &Answers, cwd: &Path) -> R<Standing> {
     }
 }
 
+/// Whether `cwd` is a registered work tree root. Git gives no list at all while one registration of the many cannot be
+/// read (its `commondir`); this one's own says the same then. The caller knows its repository, branch and commit from
+/// Git, which came to them through that registration.
+async fn has_its_entry(answers: &Answers, workspace: &Path, cwd: &Path, is_it: &(dyn Fn(&WorkTree) -> bool + Send + Sync)) -> R<bool> {
+    match answers.work_tree(workspace, is_it).await {
+        Ok(found) => Ok(found.is_some()),
+        Err(silent) if silent.ended == Ended::Exited && worktree::registers(cwd) => Ok(true),
+        Err(silent) => Err(silent.into()),
+    }
+}
+
 /// `registeredHead`: only a work tree root the original repository registered counts.
 async fn registered_head(answers: &Answers, base: &Base, cwd: &Path, reference: &str) -> R<String> {
     let at = standing(answers, cwd).await?;
     let workspace = Path::new(&base.workspace);
-    // The list tells of every work tree, and this one may have moved since it was printed for another:
-    // an earlier list can confirm, only a new one can refuse.
-    let mut registered = false;
-    for again in [false, true] {
-        let list = answers.work_trees(workspace, again).await?;
-        registered = list.iter().any(|t| t.branch.as_deref() == Some(reference) && t.head == at.sha && same_path(&t.path, cwd));
-        if registered || !answers.keeps() {
-            break;
-        }
-    }
+    let is_it = |t: &WorkTree| t.branch.as_deref() == Some(reference) && t.head == at.sha && same_path(&t.path, cwd);
+    let registered = has_its_entry(answers, workspace, cwd, &is_it).await?;
     if at.repository != base.repository || !registered || at.branch != reference || !reference.starts_with("refs/heads/") {
         return fail(MISMATCH);
     }
@@ -508,8 +511,8 @@ impl RunIntegration {
         const OTHER: &str = "成员的工作目录或分支不是派给它的那个";
         let answers = anew();
         let Place::Branch { branch, sha, .. } = answers.place(cwd).await? else { return fail(OTHER) };
-        let list = answers.work_trees(&self.workspace, true).await?;
-        let registered = list.iter().any(|t| t.branch.as_ref() == Some(&branch) && same_path(&t.path, cwd));
+        let is_it = |t: &WorkTree| t.branch.as_ref() == Some(&branch) && same_path(&t.path, cwd);
+        let registered = has_its_entry(&answers, &self.workspace, cwd, &is_it).await?;
         if !registered || Some(branch.as_str()) != ctx.branch_name.as_ref().map(|b| format!("refs/heads/{b}")).as_deref() {
             return fail(OTHER);
         }

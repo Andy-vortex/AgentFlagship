@@ -136,11 +136,11 @@ fn table(r: &Repo) -> Vec<Row> {
     row!(rows, between, |a, r| a.between(&r.dir, &r.first, &r.second, 5), shown(&[second]));
     row!(
         rows,
-        work_trees,
-        "not registered",
-        |a, r| a.work_trees(&r.dir, true),
-        shown(&[WorkTree { path: git_path(&r.dir), head: second.clone(), branch: Some("refs/heads/main".into()) }])
+        work_tree,
+        |a, r| a.work_tree(&r.dir, &|t| t.branch.as_deref() == Some("refs/heads/main")),
+        shown(&Some(WorkTree { path: git_path(&r.dir), head: second.clone(), branch: Some("refs/heads/main".into()) }))
     );
+    row!(rows, work_tree, "not registered", |a, r| a.work_tree(&r.dir, &|_| false), shown(&None::<WorkTree>));
     row!(rows, status, |a, r| a.status(&r.dir), shown(&Status(" M a.txt\0A  staged.txt\0?? loose.txt\0".into())));
     row!(rows, changed, |a, r| a.changed(&r.dir, &r.first, &r.second), shown(&["a.txt", "new.txt"]));
     row!(rows, gone, |a, r| a.gone(&r.dir, &r.second, &r.first), shown(&["new.txt"]));

@@ -73,6 +73,8 @@ mod git_held_tests;
 #[cfg(test)]
 pub(crate) mod git_landing_tests;
 #[cfg(test)]
+mod git_others_tests;
+#[cfg(test)]
 mod git_silence_tests;
 #[cfg(test)]
 mod lineup_flow_tests;

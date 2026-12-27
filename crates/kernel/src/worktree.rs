@@ -23,7 +23,12 @@ use crate::worktree_quarantine::{Quarantine, Target};
 pub mod answers;
 #[path = "worktree_gate.rs"]
 mod gate;
-pub use answers::{Answers, NoAnswer, Place};
+pub use answers::{Answers, NoAnswer, Place, WorkTree};
+
+/// [`gate::registers`].
+pub fn registers(root: &Path) -> bool {
+    gate::registers(root)
+}
 
 pub(crate) const GIT_TIME_LIMIT: Duration = Duration::from_secs(15);
 const GIT_OUTPUT_BYTES: usize = 10 * 1024 * 1024;
@@ -188,7 +193,9 @@ fn git_env(vars: &[(&str, &str)]) -> Env {
 fn git_spec(cwd: &Path, args: &[&str], limit: Duration, env: Env) -> Spec {
     #[cfg(test)]
     started::note(cwd, args);
-    let mut argv = vec!["-c", "core.fsmonitor=false"];
+    // After a commit or a merge Git tidies up by itself. That takes away the registration of any work tree whose
+    // `gitdir` cannot be read at that moment, and with it what another member has done there; and packs others read.
+    let mut argv = vec!["-c", "core.fsmonitor=false", "-c", "gc.auto=0", "-c", "maintenance.auto=false"];
     argv.extend_from_slice(args);
     process::git::spec(argv, env).cwd(cwd).time_limit(limit).output(Output::Capture(GIT_OUTPUT_BYTES))
 }
