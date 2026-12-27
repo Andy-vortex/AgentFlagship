@@ -1372,7 +1372,7 @@ paths:
           content:
             "application/json":
               schema:
-                $ref: "#/components/schemas/OrgSnapshot"
+                $ref: "#/components/schemas/OrgSavedSnapshot"
         "400":
           description: "400 Error"
           content:
@@ -1587,7 +1587,7 @@ paths:
           content:
             "application/json":
               schema:
-                $ref: "#/components/schemas/OrgSnapshot"
+                $ref: "#/components/schemas/OrgSavedSnapshot"
         "400":
           description: "400 Error"
           content:
@@ -8175,6 +8175,10 @@ components:
           type: "array"
           items:
             $ref: "#/components/schemas/OrgDiagnostic"
+        renamedMembers:
+          type: "array"
+          items:
+            $ref: "#/components/schemas/OrgRenamedMember"
       required:
         - "revision"
         - "changes"
@@ -8818,6 +8822,25 @@ components:
         - "departments"
         - "members"
         - "diagnostics"
+    OrgRenamedMember:
+      type: "object"
+      properties:
+        from:
+          type: "string"
+        to:
+          type: "string"
+      required:
+        - "from"
+        - "to"
+    OrgSavedSnapshot:
+      allOf:
+        - $ref: "#/components/schemas/OrgSnapshot"
+        - type: "object"
+          properties:
+            renamedMembers:
+              type: "array"
+              items:
+                $ref: "#/components/schemas/OrgRenamedMember"
     OwnedItem:
       type: "object"
       properties:

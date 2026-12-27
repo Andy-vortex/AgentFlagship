@@ -151,6 +151,17 @@ test('a file with several faults: all of them are listed as the kernel says them
   assert.equal(at('org-transfer-problem').textContent, '这个文件不能导入。第 2 个职位的“职级”：应在 1 到 9 之间。没有改动任何内容。');
 });
 
+test('ids of the file that are taken for a member are named with whom they mean, in words beside a sign', async () => {
+  await choose();
+  assert.equal(find('org-import-renamed'), undefined, 'nothing to say when every id was the own one');
+  await user.mouse(at('org-import-cancel'));
+  await calm();
+  answers.check = { status: 200, body: { ...preview, renamedMembers: [{ from: ' Codex', to: 'codex' }, { from: 'CLAUDE', to: 'claude' }] } };
+  await choose();
+  assert.match(at('org-import-renamed').textContent, /^文件里的成员编号「Codex」（[^）]+）、「CLAUDE」（[^）]+）写法和这里的不一样（大小写或空格），会按括号里的成员存。$/);
+  assert.equal(at('org-import-renamed').querySelectorAll('svg').length, 1);
+});
+
 test('ticks that do not work out: the dialog stays and says whom to tick, every reason', async () => {
   const twin = '成员 ghost 的工资系数没勾，要留在现在的职位「乙」上，但文件里另有一个职位也叫「乙」，重名了。勾上 ghost 的工资系数，再导入';
   const many = '文件里有 32 个职位，没勾工资系数的成员还要留住 1 个：「乙」（ghost）。加起来 33 个，最多 32 个。至少让其中 1 个不用留：把括号里的成员都勾上，再导入';

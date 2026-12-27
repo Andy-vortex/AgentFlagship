@@ -177,7 +177,7 @@ const ImportBody: React.FC<ImportDialogProps & { pending: Pending; titleId: stri
   const list = useRef<HTMLDivElement>(null);
   // A comparison that takes the place of another took the focused control away: start at its text, never at a button.
   useEffect(() => { list.current?.focus({ preventScroll: true }); }, []);
-  const { changes, pay, diagnostics } = pending.check;
+  const { changes, pay, diagnostics, renamedMembers: renamed = [] } = pending.check;
   const ask = toConfirm(changes, pay);
   const listed = short ? markedOnly(changes) : changes;
   const doubt = useOrgStore((s) => (s.doubt?.kind === 'import' ? s.doubt : null));
@@ -203,6 +203,12 @@ const ImportBody: React.FC<ImportDialogProps & { pending: Pending; titleId: stri
           <Info className="mt-0.5 w-3.5 h-3.5 text-ao-accent shrink-0" aria-hidden="true" />
           <span>{enforcementText(enforced)}</span>
         </p>
+        {renamed.length > 0 && (
+          <p data-testid="org-import-renamed" className="flex items-start gap-1.5 text-ao-body text-ao-secondary">
+            <Info className="mt-0.5 w-3.5 h-3.5 text-ao-muted shrink-0" aria-hidden="true" />
+            <span className="min-w-0 break-words">{ORG_TEXT.importRenamed(renamed.map((r) => `「${r.from.trim()}」（${nameOf(r.to)}）`))}</span>
+          </p>
+        )}
         {ask.wider > 0 && (
           <label className="flex items-start gap-2 text-ao-body text-ao-secondary cursor-pointer">
             <input

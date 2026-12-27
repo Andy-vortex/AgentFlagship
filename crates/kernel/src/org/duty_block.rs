@@ -15,8 +15,8 @@ use std::collections::HashMap;
 
 use rusqlite::Connection;
 
-use super::effective;
 use super::model::{self, Draft, Position, TaskRole, USER_NODE};
+use super::{effective, known};
 use crate::server::Shared;
 use crate::world::validate::sanitize_text;
 
@@ -111,7 +111,7 @@ pub fn render(position: Option<&Position>, personal_duty: &str) -> String {
 
 /// The member's row and its position, if it holds one that is there.
 fn row<'a>(org: &'a Draft, agent_id: &str) -> Option<(Option<&'a Position>, &'a model::Member)> {
-    let member = org.members.iter().find(|m| m.agent_id == agent_id)?;
+    let member = known::row(&org.members, agent_id)?;
     Some((org.positions.iter().find(|p| Some(&p.id) == member.position_id.as_ref()), member))
 }
 

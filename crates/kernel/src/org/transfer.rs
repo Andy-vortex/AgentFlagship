@@ -18,6 +18,7 @@ use serde::Serialize;
 use serde::de::{DeserializeOwned, DeserializeSeed, Deserializer, Error, MapAccess, SeqAccess, Visitor};
 use serde_json::{Map, Value, json};
 
+use super::known::{self, Renamed};
 use super::model::{self, Department, Draft, Member, Position, Problem, Rules, USER_NODE};
 use super::pay::USUAL_PCT;
 
@@ -182,6 +183,11 @@ pub fn read(text: &str) -> Result<Document, Problem> {
 }
 
 impl Document {
+    /// Gives the file's members the ids `known` has for them (`known::recognize`).
+    pub fn recognize(&mut self, known: &[&str]) -> Vec<Renamed> {
+        self.members.as_mut().map(|members| known::recognize(members, known)).unwrap_or_default()
+    }
+
     /// The organization the import would store in place of `current`: checked, in stored order and
     /// never enforced. A file without assignments keeps the current ones, less the positions and
     /// departments that go (as a template does). Refused with everything that is wrong.

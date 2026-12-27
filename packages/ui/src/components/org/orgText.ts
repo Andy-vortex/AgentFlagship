@@ -28,6 +28,7 @@ export const ORG_TEXT = {
   importStaysOff: `导入后，职位限制还是关着的（未生效）。${IMPORT_LATER}`,
   importTurnsOff: `职位限制现在是已生效；导入后会关掉（未生效），要再打开得你自己来。${IMPORT_LATER}`,
   importDuties: '职责文字我都看过了（导入后只作记录；以后限制生效了，会写进成员收到的说明里）',
+  importRenamed: (ids: readonly string[]) => `文件里的成员编号${ids.join('、')}写法和这里的不一样（大小写或空格），会按括号里的成员存。`,
   importFindings: '假如以后让限制生效，会是下面这样；现在不会拦住任何事。',
   positionLost: '原来的职位（已找不到）',
   positionLostShort: '职位已找不到',

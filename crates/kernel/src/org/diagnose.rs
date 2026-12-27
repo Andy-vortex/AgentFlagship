@@ -6,6 +6,7 @@ use serde_json::{Value, json};
 
 use crate::orchestrator::plugins::is_tool;
 
+use super::known;
 use super::model::{Draft, Grants, Member, Position, TaskRole, USER_NODE};
 
 /// `ORG_DIAGNOSTIC_SEVERITY`, in the order the findings are listed. `REPORTS_CYCLE` is never found
@@ -53,7 +54,7 @@ pub fn error_codes(diagnostics: &[Value]) -> Vec<&str> {
 }
 
 pub fn diagnose(org: &Draft, agents: &[Agent], sessions: &[Supervised]) -> Vec<Value> {
-    let row = |id: &str| -> Option<&Member> { org.members.iter().find(|m| m.agent_id == id) };
+    let row = |id: &str| -> Option<&Member> { known::row(&org.members, id) };
     let position = |id: &str| -> Option<&Position> {
         let held = row(id)?.position_id.as_deref()?;
         org.positions.iter().find(|p| p.id == held)

@@ -24,7 +24,7 @@ use serde_json::{Map, Value, json};
 
 use super::duty_block::clean;
 use super::model::{self, Draft, Grants, Limits, Rules, TaskRole};
-use super::{routes, store, unreadable};
+use super::{known, routes, store, unreadable};
 use crate::error::{ApiError, ApiResult};
 
 /// The key of the run record that keeps the organization a run began under. Absent = the run began
@@ -531,7 +531,7 @@ impl Company {
         let members: Vec<Seat> = draft
             .members
             .iter()
-            .filter(|m| m.position_id.is_some() || m.reports_to.is_some() || m.limits != Limits::default())
+            .filter(|m| known::restricts(m))
             .map(|m| Seat {
                 agent_id: m.agent_id.clone(),
                 position_id: m.position_id.clone(),
@@ -560,8 +560,11 @@ impl Company {
         Some(Company { rules: draft.rules, positions, members })
     }
 
+    /// The member's row however its id was written in it (`known::row`): in data from before a write put it right,
+    /// or in the record of a run from then.
     fn seat(&self, agent_id: &str) -> Option<&Seat> {
-        self.members.iter().find(|m| m.agent_id == agent_id)
+        let own = self.members.iter().find(|m| m.agent_id == agent_id);
+        own.or_else(|| self.members.iter().find(|m| known::same(&m.agent_id, agent_id)))
     }
 
     /// The position held; `None` also when it is not there, which is not the same as none ([`Self::is_lost`]).
@@ -610,7 +613,7 @@ impl Company {
         let mut at = agent_id;
         for _ in 0..self.members.len() {
             match self.seat(at).and_then(|s| s.reports_to.as_deref()) {
-                Some(to) if to == leader => return leader != agent_id,
+                Some(to) if known::same(to, leader) => return !known::same(leader, agent_id),
                 Some(to) => at = to,
                 None => return false,
             }

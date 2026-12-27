@@ -326,6 +326,14 @@ export interface OrgSnapshot {
   diagnostics: OrgDiagnostic[];
 }
 
+/** A member id a write or a file had in another case, or with blanks around it, and the member's own it was stored under. */
+export interface OrgRenamedMember { from: string; to: string }
+/** The answer to `PUT /api/org` and to an import. Other pages get the OrgSnapshot of the event, without this. */
+export interface OrgSavedSnapshot extends OrgSnapshot {
+  /** Each once; absent when every id was the member's own. An id that belongs to nobody stays as it is (UNKNOWN_MEMBER). */
+  renamedMembers?: OrgRenamedMember[];
+}
+
 /** "未生效 / 已生效" (ruling Q4 b, c): the UI shows this state on the organization page and member profiles. */
 export type OrgEnforcementState = 'inactive' | 'active';
 export function orgEnforcementState(enforced: boolean): OrgEnforcementState {
@@ -436,6 +444,8 @@ export interface OrgCheckResponse {
   pay: OrgPayChange[];
   /** The findings of the organization as the file has it. */
   diagnostics: OrgDiagnostic[];
+  /** Ids of the file that are taken for a member's own; `changes` and `pay` have the own ones. As in OrgSavedSnapshot. */
+  renamedMembers?: OrgRenamedMember[];
 }
 export interface OrgPayPlace { id: string; name: string }
 /** Names one row of OrgCheckResponse.pay. */
