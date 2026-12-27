@@ -37,6 +37,8 @@ const app = createRoot(container as unknown as Element);
 const user = new User();
 const find = (id: string): PageElement | undefined => document.querySelector(`[data-testid="${id}"]`) ?? undefined;
 const at = (id: string): PageElement => { const el = find(id); assert.equal(!!el, true, id); return el!; };
+/** Compared as this and never as the element: a failure would write out the whole page. */
+const shown = (id: string): boolean => !!find(id);
 const words = (id: string) => find(id)?.textContent ?? '';
 const calm = async () => { for (let i = 0; i < 5; i++) await settle(); };
 const press = async (id: string) => { await user.mouse(at(id)); await calm(); };
@@ -132,7 +134,7 @@ test('the answers there are: a yes says saved, a refusal says not saved with its
   [arrives, answer] = [false, refuse(500, { error: '坏了' })];
   await press('org-save');
   assert.match(words('org-save-error'), /保存组织架构失败：坏了/);
-  assert.equal(find('org-doubt'), undefined);
+  assert.equal(shown('org-doubt'), false);
   assert.equal(sent.length, 1);
 });
 
@@ -144,8 +146,8 @@ for (const [what, none] of NO_ANSWER) {
     answer = none;
     await press('org-save');
     assert.equal(words('org-save-bar'), '已保存。刚才没有收到答复，重新读过，确实存上了。');
-    assert.equal(find('org-save'), undefined, 'nothing is left to save');
-    assert.equal(find('org-elsewhere'), undefined);
+    assert.equal(shown('org-save'), false, 'nothing is left to save');
+    assert.equal(shown('org-elsewhere'), false);
     // It had not.
     await open();
     await edit();
@@ -178,7 +180,7 @@ test('somebody else saved meanwhile: it says that this is not what is stored, an
   shift = { revision: now().revision + 1 };
   await press('org-save');
   assert.match(words('org-doubt'), /^你的这一版现在不在里面：.*已经在别处被改过。.*请在页面上方选一个办法。$/);
-  assert.ok(find('org-elsewhere'));
+  assert.ok(shown('org-elsewhere'));
   assert.doesNotMatch(words('org-doubt'), /没有保存|不知道/);
 });
 
@@ -193,7 +195,7 @@ test('it comes through late: the page follows, also from "not saved", and what w
     const late = { ...now(), rules: JSON.parse(bodies[0]).rules, revision: now().revision + 1 };
     useOrgStore.getState().receive(late);
     await calm();
-    assert.equal(find('org-doubt'), undefined);
+    assert.equal(shown('org-doubt'), false);
     assert.match(words('org-save-bar'), /^已保存。/);
   }
 });
@@ -256,7 +258,7 @@ test('findings confirmed one by one: the second try without an answer goes the s
     await calm();
     await press('org-enforce-confirm');
     assert.deepEqual(JSON.parse(bodies[0]).acknowledge, ['NO_REVIEWER_PATH']);
-    assert.equal(find('org-enforce-dialog'), undefined);
+    assert.equal(shown('org-enforce-dialog'), false);
     assert.match(words(stored ? 'org-save-bar' : 'org-doubt'), says);
     assert.deepEqual([tries, sent.length], [2, 1]);
   }
@@ -267,7 +269,7 @@ test('an import: stored, not stored, nobody knows; the dialog says which and off
   await choose();
   answer = lost('TimeoutError');
   await press('org-import-confirm');
-  assert.equal(find('org-import-dialog'), undefined);
+  assert.equal(shown('org-import-dialog'), false);
   assert.equal(words('org-save-bar'), '已导入。职位限制：未生效。刚才没有收到答复，重新读过，确实存上了。');
 
   await open();
@@ -276,17 +278,17 @@ test('an import: stored, not stored, nobody knows; the dialog says which and off
   await press('org-import-confirm');
   assert.match(words('org-import-problem'), /^没有导入：刚刚重新读过，存着的还是原来的。原因：连不上本地服务。/);
   assert.doesNotMatch(words('org-import-problem'), GOOD);
-  assert.ok(find('org-import-confirm'));
+  assert.ok(shown('org-import-confirm'));
 
   await open();
   await choose();
   [answer, read] = [lost('TypeError'), lost('TypeError')];
   await press('org-import-confirm');
   assert.match(words('org-import-problem'), /^不知道有没有导入：/);
-  assert.equal(find('org-import-confirm'), undefined, 'not again before it is known');
+  assert.equal(shown('org-import-confirm'), false, 'not again before it is known');
   read = null;
   await press('org-import-read');
-  assert.equal(find('org-import-dialog'), undefined);
+  assert.equal(shown('org-import-dialog'), false);
   assert.match(words('org-save-bar'), /^已导入。.*确实存上了。$/);
   assert.deepEqual(sent, ['POST /api/org/import']);
 });
@@ -312,7 +314,7 @@ test('switching the limits on and off: what is read decides there too', async ()
         await settle();
       }
       await press('org-enforce-confirm');
-      assert.equal(find('org-doubt'), undefined, 'told once');
+      assert.equal(shown('org-doubt'), false, 'told once');
       assert.match(words('org-switch-problem'), stored ? /没有当场确认；刚刚重新读过/ : on ? /^没有关掉：/ : /^没有生效：/);
       assert.equal(at('org-enforcement').getAttribute('data-enforced'), String(stored ? !on : on));
       assert.deepEqual(sent, ['PUT /api/org']);
