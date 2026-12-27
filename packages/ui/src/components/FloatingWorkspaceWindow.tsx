@@ -134,7 +134,7 @@ function useCurrentRunThreads() {
 function useActiveThreadCount(): { active: number; paused: number; partly: ReturnType<typeof partlyAmong> } {
   const currentThreads = useCurrentRunThreads();
   return useMemo(
-    () => ({ active: currentThreads.filter((t) => isAtWork(t) || t.status === 'PENDING').length, paused: currentThreads.filter(isPaused).length, partly: partlyAmong(currentThreads) }),
+    () => ({ active: currentThreads.filter(isAtWork).length, paused: currentThreads.filter(isPaused).length, partly: partlyAmong(currentThreads) }),
     [currentThreads],
   );
 }

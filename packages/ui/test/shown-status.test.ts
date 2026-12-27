@@ -198,7 +198,7 @@ const PAUSE_READS: Record<string, number> = {
 };
 /** How often each file reads the status that the kernel sent for a thread: is it queued, over, the same as before. None says or draws it. */
 const STATUS_READS: Record<string, number> = {
-  'components/AgentTaskNode.tsx': 4, 'components/ChatTimeline.tsx': 1, 'components/FloatingWorkspaceWindow.tsx': 1, 'components/Flow2DView.tsx': 1, 'components/GroupChat.tsx': 1,
+  'components/AgentTaskNode.tsx': 4, 'components/ChatTimeline.tsx': 1, 'components/Flow2DView.tsx': 1, 'components/GroupChat.tsx': 1,
   'components/InspectorPane.tsx': 6, 'components/OfficeDirectoryView.tsx': 5, 'components/RecoveryPanel.tsx': 5, 'components/RunningWorkLine.tsx': 1, 'components/TeamUsage.tsx': 1,
   'components/schedule/useConversation.ts': 1,
   'office3d/logic/members.ts': 2, 'store/useOfficeStore.ts': 8, 'utils/deskSignals.ts': 1, 'utils/flowEvents.ts': 2, 'utils/memberState.ts': 1, 'utils/shownStatus.ts': 5, 'utils/teamVoice.ts': 6, 'utils/threadBatches.ts': 1,
