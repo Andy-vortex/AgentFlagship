@@ -346,10 +346,9 @@ fn main() {
     logging::init(&data_dir);
     fsutil::tighten_data_dir(&data_dir, &mut |message| logging::warn("FS", &message, json!({})));
 
-    // Before the runtime and the database, the first to need more than a few. The MCP process starts nothing.
-    if !args.mcp_stdio {
-        open_files::raise_at_start();
-    }
+    // Before the runtime and the database, the first to need more than a few. Also with `--mcp-stdio`: that process
+    // opens the same database, looks for the CLIs, and `dispatch_worker` starts members in it, which inherit the limit.
+    open_files::raise_at_start();
 
     let runtime = match tokio::runtime::Builder::new_multi_thread().enable_all().build() {
         Ok(runtime) => runtime,

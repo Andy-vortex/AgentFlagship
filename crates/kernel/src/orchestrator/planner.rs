@@ -461,6 +461,9 @@ async fn run_claude_with(
         None => start_failure.to_string(),
     })?;
     let guard = StopOnDrop(running.clone());
+    if running.is_degraded() {
+        let _ = out.send(Stream::Terminal(super::degraded::started())).await;
+    }
     if via_stdin {
         running.write(prompt.as_bytes()).await;
         running.close_input().await;
@@ -473,7 +476,9 @@ async fn run_claude_with(
             chunk = stdout_rx.recv(), if stdout_open => match chunk {
                 Some(chunk) => {
                     if raw.len() + chunk.len() > MAX_PLANNER_STDOUT_BYTES {
-                        running.stop().await;
+                        if running.stop().await.degraded {
+                            let _ = out.send(Stream::Terminal(super::degraded::ended())).await;
+                        }
                         drop(guard);
                         return Err(PLANNER_OVERFLOW.into());
                     }
@@ -499,12 +504,16 @@ async fn run_claude_with(
     }
     let finished = running.wait().await;
     drop(guard);
-    if finished.timed_out {
-        return Err("规划超时，已丢弃未完成的输出。".into());
-    }
-    let flushed = parser.flush();
+    // Whatever the parser still held comes before the line about the end.
+    let flushed = if finished.timed_out { Default::default() } else { parser.flush() };
     if !flushed.terminal.is_empty() {
         let _ = out.send(Stream::Terminal(flushed.terminal)).await;
+    }
+    if finished.degraded {
+        let _ = out.send(Stream::Terminal(super::degraded::ended())).await;
+    }
+    if finished.timed_out {
+        return Err("规划超时，已丢弃未完成的输出。".into());
     }
     if !flushed.delta.is_empty() {
         let _ = out.send(Stream::Answer(flushed.delta)).await;

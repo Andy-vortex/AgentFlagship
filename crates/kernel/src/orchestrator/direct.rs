@@ -380,6 +380,9 @@ pub(super) async fn run_cli(
             return None;
         }
     };
+    if running.is_degraded() {
+        live.terminal(&super::degraded::started());
+    }
     let mut parser = Stream::for_agent(id);
     let mut raw = String::new();
     let (mut out_open, mut err_open) = (true, true);
@@ -388,7 +391,9 @@ pub(super) async fn run_cli(
             chunk = stdout_rx.recv(), if out_open => match chunk {
                 Some(chunk) => {
                     if raw.len() + chunk.len() > MAX_PLANNER_STDOUT_BYTES {
-                        running.stop().await;
+                        if running.stop().await.degraded {
+                            live.terminal(&super::degraded::ended());
+                        }
                         return None;
                     }
                     raw.push_str(&chunk);
@@ -420,6 +425,9 @@ pub(super) async fn run_cli(
     }
     let finished = running.wait().await;
     if finished.timed_out {
+        if finished.degraded {
+            live.terminal(&super::degraded::ended());
+        }
         return None;
     }
     let text = match parser.as_mut() {
@@ -458,6 +466,9 @@ pub(super) async fn run_cli(
         }
         None => strip_model_thinking_tags(&raw),
     };
+    if finished.degraded {
+        live.terminal(&super::degraded::ended());
+    }
     if finished.code != Some(0) {
         return None;
     }
@@ -503,6 +514,36 @@ mod tests {
         );
         assert!(spec.contain_subtree);
         assert!(!spec.stdin);
+    }
+
+    /// The supervisor's terminal says at both ends that the run had no containment, also when the time limit or too
+    /// much output ended it.
+    #[tokio::test]
+    async fn a_degraded_answer_says_so() {
+        let (dir, state) = super::super::exit_confirm::test_state("direct-degraded");
+        let mut events = state.hub.tap_for_test();
+        let flood = "const b='x'.repeat(65535)+'\\n';const w=()=>{while(process.stdout.write(b));process.stdout.once('drain',w)};w()";
+        let runs =
+            [("console.log('好')", 60, true), ("setInterval(()=>{},1000)", 1, true), (flood, 60, true), ("console.log('好')", 60, false)];
+        for (script, limit, denied) in runs {
+            let mut live = Live { state: &state, session: "s", message: "m".into(), text: String::new(), saved: None };
+            let limit = Duration::from_secs(limit);
+            let usage = CliUsage { cwd: dir.to_str().unwrap(), limit, est_prompt: 0, model: None, prompt_chars: 1 };
+            let answer = {
+                let _denied = denied.then(crate::containment::denied::deny);
+                run_cli(&state, "other", "node", vec!["-e".into(), script.into()], &mut live, &usage).await
+            };
+            assert_eq!(answer.is_some(), script.starts_with("console"), "{answer:?}");
+            let mut said = String::new();
+            while let Ok(event) = events.try_recv() {
+                said.push_str(event["data"].as_str().unwrap_or_default());
+            }
+            let (started, ended) = (said.find(&super::super::degraded::started()), said.find(&super::super::degraded::ended()));
+            assert_eq!((started.is_some(), ended.is_some()), (denied, denied), "{:?}", super::super::text::js_tail(&said, 400));
+            assert!(!denied || started < ended);
+            // They are shown, and are no part of the answer.
+            assert!(!live.text.contains("降级") && !answer.unwrap_or_default().contains("降级"));
+        }
     }
 
     #[test]

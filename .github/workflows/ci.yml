@@ -2,7 +2,8 @@ name: CI
 
 on:
   push:
-    branches: ['**']
+    # wip/ is for keeping work on GitHub: nothing runs there. The same commit on any other branch gets everything.
+    branches: ['**', '!wip/**']
   pull_request:
   workflow_dispatch:
     inputs:
@@ -18,9 +19,10 @@ on:
 permissions:
   contents: read
 
-# A run started by hand names its Mac, a push has none: so neither cancels the other.
+# A newer push to a block branch, or to a pull request, cancels the run of the one before. A run started by hand and
+# those of the integration branches are evidence for one commit: each is a group of its own, so nothing cancels it.
 concurrency:
-  group: ci-${{ github.workflow }}-${{ github.ref }}-${{ inputs.macos || 'none' }}
+  group: ci-${{ github.workflow }}-${{ github.ref }}-${{ (github.event_name == 'workflow_dispatch' || contains(fromJSON('["refs/heads/main", "refs/heads/integration/stage1-merged", "refs/heads/integration/next"]'), github.ref)) && github.run_id || 'latest' }}
   cancel-in-progress: true
 
 # macOS has one job, `macos`. In the other jobs a step with `if: runner.os == 'macOS'` therefore never
@@ -139,6 +141,8 @@ jobs:
             shard: local-runs
           - os: windows-2025
             shard: core-runs
+          - os: windows-2025
+            shard: core-git
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     env:
@@ -489,7 +493,7 @@ jobs:
     # workflow runs in the settings of the repository; see docs/CI-GATES.md.)
     runs-on: ${{ github.event_name == 'workflow_dispatch' && inputs.macos == 'self-hosted' && fromJSON('["self-hosted", "macOS", "ARM64", "af-ci"]') || github.event_name == 'workflow_dispatch' && inputs.macos == 'macos-15' && 'macos-15' || 'macos-15-intel' }}
     # 40 + 6 * 30 + 45 + 30: the limits of the four jobs. rust-kernel counts once for each shard of the kernel
-    # tests, as on Windows, where each shard is a job with 30 minutes.
+    # tests, as on Windows, where each shard is a job with 30 minutes; core-runs and core-git are one here.
     timeout-minutes: 295
     env:
       GIT_AUTHOR_NAME: AgentFlagship CI
@@ -508,8 +512,8 @@ jobs:
           echo "PHASE_ENDS=$(( $(date +%s) + 40 * 60 ))" >> "$GITHUB_ENV"
       # The steps "[own Mac]" are for the machine that is ours. It is not new for each run, has other work to do,
       # and pays for every byte it exchanges with GitHub. So it keeps what it downloaded and built, and uses no
-      # cache of GitHub's: those steps are skipped there. Their 4 minutes pay for these; the one that sets up Node
-      # stands in for another.
+      # cache of GitHub's: those steps are skipped there. Their 4 minutes pay for these, and the diagnostics of a failed
+      # installation, which run instead of the lint, for a fifth; the one that sets up Node stands in for another.
       - name: '[own Mac] Before the checkout'
         id: own-before
         if: ${{ runner.environment != 'github-hosted' }}
@@ -572,6 +576,14 @@ jobs:
         uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
           node-version-file: .node-version
+      # What a job that was cancelled or ran out of time left behind: folders in the temp folder, and programs that
+      # still run. The script says what it takes for ours. Red means that the machine is not clean, and the steps
+      # after it do not run.
+      - name: '[own Mac] Clear away what an earlier run left'
+        id: own-clear
+        if: ${{ runner.environment != 'github-hosted' }}
+        timeout-minutes: 1
+        run: node scripts/own-mac-clean.mjs start
       - name: '[setup] pnpm'
         id: pnpm
         timeout-minutes: 3
@@ -840,7 +852,8 @@ jobs:
       # One step for each shard of rust-kernel on Windows (scripts/kernel-unit.mjs), whatever became of the others.
       # The first gets the minutes that are left, as every step after "Time left", and the clock then goes back
       # for each of the others: it has the time that the first one had, no more. "core" is the last, as on Windows
-      # the job of that shard is the one that goes on with the steps after it.
+      # the job of that shard is the one that goes on with the steps after it. Only "core-git" has no step of
+      # its own: with "core-runs" it takes less than two minutes here, and the job as a whole gets no longer.
       - name: '[2/4 rust-kernel] Time left'
         id: kernel-test-local-time
         if: ${{ !cancelled() && steps.kernel-clippy-fault.outcome == 'success' }}
@@ -907,11 +920,11 @@ jobs:
         env:
           RESERVE: 6
         run: *shard-minutes
-      - name: '[2/4 rust-kernel] Kernel tests (core-runs)'
+      - name: '[2/4 rust-kernel] Kernel tests (core-runs, core-git)'
         id: kernel-test-core-runs
         if: ${{ !cancelled() && steps.kernel-test-core-runs-time.outcome == 'success' }}
         timeout-minutes: ${{ fromJSON(steps.kernel-test-core-runs-time.outputs.minutes || '1') }}
-        run: node scripts/kernel-unit.mjs --shard core-runs
+        run: node scripts/kernel-unit.mjs --shard core-runs core-git
       - name: '[2/4 rust-kernel] Time left'
         id: kernel-test-core-time
         if: ${{ !cancelled() && steps.kernel-clippy-fault.outcome == 'success' }}
@@ -1174,6 +1187,12 @@ jobs:
           PHASE: 4/4 desktop-package
           OUTCOME: ${{ steps.package-launch.outcome }}
         run: *phase-result
+      # Also when the job was cancelled or ran out of time: that is when something is left.
+      - name: '[own Mac] Clear away what this run left'
+        id: own-clear-end
+        if: ${{ always() && runner.environment != 'github-hosted' && steps.own-node.outcome == 'success' }}
+        timeout-minutes: 1
+        run: node scripts/own-mac-clean.mjs end
 
   # The 3D desk in real Chrome against the isolated Rust fixture kernel (scripts/delivery-fixture.mts).
   # Ubuntu only: its image ships Google Chrome, which Playwright drives through channel=chrome, so no

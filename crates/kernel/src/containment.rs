@@ -14,18 +14,22 @@
 //!   socket; the CLI's exit, the member list, signals and the subtree kill go over that link.
 //!   Processes adopted by the kernel count only by token.
 //! - macOS (and Linux without a control socket): the CLI itself is pinned and leads its own
-//!   session; members are its process group, its session and the token.
+//!   session; members are its process group, its session and the token. On macOS a guard process
+//!   (`contain::macos::TreeGuard`) stands by, which ends the tree if the kernel dies.
 //!
 //! Kernel-wide (Linux): the kernel is a child subreaper (`init_process`), listens on the control
 //! socket, and every 2 s looks at the children it adopted: zombies are reaped with a directed
 //! `waitpid`, processes with a token of an attempt that has ended are killed when no terminal
 //! runs (and at shutdown), everything else is only reported (2.2, 9.2 #5).
 
+#[cfg(target_os = "linux")]
 use std::collections::HashSet;
 use std::ffi::OsString;
 use std::io;
+#[cfg(target_os = "linux")]
+use std::sync::LazyLock;
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{LazyLock, Mutex};
 use std::time::Duration;
 
 #[cfg(unix)]
@@ -127,111 +131,6 @@ pub(crate) fn token_state(token: Option<&Token>) -> TokenState {
         None => TokenState::Foreign,
         Some(i) if i.running => TokenState::Running,
         Some(_) => TokenState::Ended,
-    }
-}
-
-static SPAWN: Mutex<()> = Mutex::new(());
-
-/// The kernel-wide lock around starting a child process. Hold the guard across every spawn
-/// (`Command::spawn`, tokio's or std's, and the terminal's `openpty` → `spawn_command`).
-///
-/// Why (POSIX): portable-pty 0.9.0 calls `libc::openpty` and only afterwards sets `FD_CLOEXEC`
-/// on the two descriptors (`unix.rs:22-66`); a child forked by another thread in between keeps
-/// the master or slave of another executor's terminal for life (it could type into that
-/// executor's CLI or read its output, and an inherited slave keeps the pseudoterminal from
-/// closing). With every spawn under this lock no fork can fall into that window. portable-pty's
-/// own child closes every inherited descriptor above 2 (`close_random_fds`), so only children
-/// started some other way are at risk, but the lock is taken for all.
-///
-/// Windows needs no lock (std and tokio serialise their spawns internally, portable-pty creates
-/// the pseudoconsole's pipes not inheritable and calls `CreateProcessW` with
-/// `bInheritHandles = FALSE`); the lock is the same there, merely unneeded.
-///
-/// Never spawn while holding it from a thread that waits for another spawn, and keep the section
-/// short: no waiting for the child.
-pub fn spawn_lock() -> std::sync::MutexGuard<'static, ()> {
-    lock(&SPAWN)
-}
-
-/// Children the kernel started itself and waits for (pinned terminal leaders and process-layer
-/// children). The adopted-children sweep never touches them (design 2.2: "已知表来自 process/pty
-/// 的登记").
-static KNOWN: LazyLock<Mutex<HashSet<Pid>>> = LazyLock::new(Mutex::default);
-
-/// Records a child this process started and will reap itself.
-pub fn register_child(pid: Pid) {
-    lock(&KNOWN).insert(pid);
-}
-
-/// Forgets a child recorded with [`register_child`], once it has been reaped.
-pub fn unregister_child(pid: Pid) {
-    lock(&KNOWN).remove(&pid);
-}
-
-/// RAII guard that registers a child PID in `KNOWN` on creation and unregisters it automatically
-/// on [`KnownChildGuard::unregister`] or [`Drop`].
-pub(crate) struct KnownChildGuard {
-    pid: Pid,
-    active: AtomicBool,
-}
-
-impl KnownChildGuard {
-    pub(crate) fn register(pid: Pid) -> Self {
-        register_child(pid);
-        Self { pid, active: AtomicBool::new(true) }
-    }
-
-    pub(crate) fn unregister(&self) {
-        if self.active.swap(false, Ordering::SeqCst) {
-            unregister_child(self.pid);
-        }
-    }
-}
-
-impl Drop for KnownChildGuard {
-    fn drop(&mut self) {
-        self.unregister();
-    }
-}
-
-/// Snapshot of all currently registered child process ids.
-pub fn known_children() -> Vec<Pid> {
-    lock(&KNOWN).iter().copied().collect()
-}
-
-#[cfg(test)]
-pub(crate) fn is_known_child(pid: Pid) -> bool {
-    lock(&KNOWN).contains(&pid)
-}
-
-/// What to do with one process the kernel adopted as subreaper (design 2.2, 6, 9.2 #5).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
-pub(crate) enum Adopted {
-    /// A zombie: reap it with a directed `waitpid`.
-    Reap,
-    /// Carries the token of a running attempt: that executor's confirmation handles it.
-    Leave,
-    /// Carries the token of an ended attempt, but executors run: kill it later.
-    Wait,
-    /// Carries the token of an ended attempt and nothing runs (or the kernel shuts down): kill it.
-    Kill,
-    /// No token of ours: only report it, never signal it.
-    Report,
-}
-
-/// The rules of 2.2 for one adopted process. `idle` is true when no executor terminal runs, or
-/// at shutdown.
-#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
-pub(crate) fn judge_adopted(zombie: bool, token: TokenState, idle: bool) -> Adopted {
-    if zombie {
-        return Adopted::Reap;
-    }
-    match token {
-        TokenState::Running => Adopted::Leave,
-        TokenState::Ended if idle => Adopted::Kill,
-        TokenState::Ended => Adopted::Wait,
-        TokenState::Absent | TokenState::Foreign => Adopted::Report,
     }
 }
 
@@ -394,12 +293,15 @@ fn sweep_adopted(idle: bool) {
     }
     let me = own_pid();
     let Ok(table) = process_table() else { return };
-    let known = lock(&KNOWN).clone();
+    // In this order. A child of our own in the table was created before it was read; if its creation is
+    // over by now, it is registered.
+    let creating = being_created();
+    let known = children::known();
     let uid = own_uid();
     for entry in adopted_children(&table, me, &known) {
         let token = if entry.uid == uid && !entry.zombie { read_token(entry.pid).ok().flatten() } else { None };
         let state = token_state(token.as_ref());
-        match judge_adopted(entry.zombie, state, idle) {
+        match spare_the_unregistered(judge_adopted(entry.zombie, state, idle), creating) {
             Adopted::Reap => {
                 let _ = contain::linux::reap_adopted(entry);
                 lock(&REPORTED).remove(&entry.identity());
@@ -490,6 +392,9 @@ pub(crate) struct Start {
     /// Who was there before the CLI started.
     #[cfg(target_os = "macos")]
     lineage: contain::macos::Lineage,
+    /// Ends the tree if this process dies; `None` when it could not be started (logged).
+    #[cfg(target_os = "macos")]
+    guard: Option<contain::macos::TreeGuard>,
 }
 
 /// Arguments of the test binary that make it run [`tests::shim_entry`] (the kernel binary's
@@ -499,7 +404,11 @@ pub(crate) const TEST_SHIM_ARGV: &str = "AF_KERNEL_TEST_SHIM_ARGV";
 
 #[cfg_attr(target_os = "macos", allow(dead_code))]
 fn shim_launch(token: Token, program: OsString, args: Vec<OsString>) -> io::Result<ShimLaunch> {
-    let line = ShimArgs { mode: ShimMode::Pty, token, program, args }.to_args();
+    own_program(ShimArgs { mode: ShimMode::Pty, token, program, args }.to_args())
+}
+
+/// This program, started with a hidden command line ([`divert_shim_args`]).
+fn own_program(line: Vec<OsString>) -> io::Result<ShimLaunch> {
     let exe = std::env::current_exe()?.into_os_string();
     #[cfg(not(test))]
     {
@@ -530,7 +439,7 @@ pub(crate) struct PipeShimPrepared {
 /// Returns `Ok(None)` when the control server could not be bound (caller degrades with a warning).
 #[cfg(unix)]
 pub(crate) fn prepare_pipe_shim(program: OsString, args: Vec<OsString>) -> io::Result<Option<PipeShimPrepared>> {
-    let Some(server) = control() else { return Ok(None) };
+    let Some(server) = control_for_start() else { return Ok(None) };
     let token = issue_token()?;
     let prepared = match server.prepare_shim(contain::common::ShimStdio::Pipes, token, program, args) {
         Ok(prepared) => prepared,
@@ -568,6 +477,46 @@ pub(crate) fn prepare_pipe_shim(program: OsString, args: Vec<OsString>) -> io::R
     Ok(Some(PipeShimPrepared { program: shim_program, args: shim_args, env: shim_env, key: prepared.key, token, server }))
 }
 
+/// How long a start waits for the guard to get ready, at most.
+#[cfg(target_os = "macos")]
+const GUARD_READY_LIMIT: Duration = Duration::from_secs(5);
+
+/// Starts the guard of one terminal, before the CLI.
+#[cfg(target_os = "macos")]
+fn start_guard(token: &Token) -> io::Result<contain::macos::TreeGuard> {
+    use contain::macos::TreeGuard;
+    let launch = own_program(TreeGuard::args(token))?;
+    let mut command = TreeGuard::command(&launch.program, &launch.args, &launch.env);
+    // Known until it is ready, or ended because it is not; from then on `TreeGuard` reaps it.
+    let (child, _known) = crate::process::create(&mut command)?;
+    TreeGuard::ready(child, GUARD_READY_LIMIT)
+}
+
+#[cfg(target_os = "macos")]
+fn warn_unguarded(error: &io::Error) {
+    logging::warn("CONTAIN", "看护进程不可用：如果内核被强行结束，这名成员启动的进程可能继续运行", json!({ "error": error.to_string() }));
+}
+
+/// A Job of its own for one tree.
+#[cfg(windows)]
+pub(crate) fn new_job() -> io::Result<contain::windows::Job> {
+    #[cfg(test)]
+    if denied::is_denied() {
+        return Err(io::Error::other("denied by the test"));
+    }
+    contain::windows::Job::new()
+}
+
+/// The control server for a start through the shim, if it can have one.
+#[cfg(unix)]
+fn control_for_start() -> Option<&'static contain::posix::control::ControlServer> {
+    #[cfg(test)]
+    if denied::is_denied() {
+        return None;
+    }
+    control()
+}
+
 /// Decides how one executor terminal starts (`program` and `args` are the CLI's) and issues its
 /// token. Never fails for want of containment: when the shim cannot be used the start is
 /// degraded and a warning is logged.
@@ -575,7 +524,7 @@ pub(crate) fn begin(program: OsString, args: Vec<OsString>) -> io::Result<Start>
     let token = issue_token()?;
     #[cfg(windows)]
     {
-        let job = match contain::windows::Job::new() {
+        let job = match new_job() {
             Ok(job) => Some(job),
             Err(error) => {
                 logging::warn("CONTAIN", "无法创建收容 Job，执行成员改为降级启动", json!({ "error": error.to_string() }));
@@ -590,7 +539,7 @@ pub(crate) fn begin(program: OsString, args: Vec<OsString>) -> io::Result<Start>
     }
     #[cfg(target_os = "linux")]
     {
-        let Some(server) = control() else { return Ok(Start { token, shim: None, key: None }) };
+        let Some(server) = control_for_start() else { return Ok(Start { token, shim: None, key: None }) };
         let key = server.gate().issue()?;
         let mut shim = shim_launch(token, program, args)?;
         shim.env.push((contain::common::SHIM_ADDR_ENV.into(), server.address().to_env().into()));
@@ -600,7 +549,8 @@ pub(crate) fn begin(program: OsString, args: Vec<OsString>) -> io::Result<Start>
     #[cfg(target_os = "macos")]
     {
         let _ = (program, args);
-        Ok(Start { token, shim: None, lineage: contain::macos::Lineage::before_start() })
+        let guard = start_guard(&token).inspect_err(warn_unguarded).ok();
+        Ok(Start { token, shim: None, lineage: contain::macos::Lineage::before_start(), guard })
     }
 }
 
@@ -620,6 +570,10 @@ impl Start {
         #[cfg(target_os = "linux")]
         if let (Some(key), Some(server)) = (&self.key, control()) {
             server.gate().revoke(key);
+        }
+        #[cfg(target_os = "macos")]
+        if let Some(guard) = &self.guard {
+            guard.done();
         }
         attempt_ended(&self.token);
     }
@@ -696,6 +650,9 @@ impl Start {
             #[cfg(target_os = "macos")]
             {
                 self.lineage.follow(pid);
+                if let Some(guard) = &self.guard {
+                    let _ = guard.root(pid, not_before).inspect_err(warn_unguarded);
+                }
                 Ok(Contained {
                     token: self.token,
                     pid,
@@ -708,6 +665,7 @@ impl Start {
                     leader,
                     not_before,
                     lineage: self.lineage,
+                    guard: self.guard,
                 })
             }
         }
@@ -727,33 +685,6 @@ pub(crate) struct LeaderExit {
 #[cfg(unix)]
 fn leader_exit(code: Option<i32>, signal: Option<i32>) -> LeaderExit {
     LeaderExit { code: code.map(|c| c as u32), signal: signal.map(contain::posix::signal_name), setup_failed: None }
-}
-
-/// The result of one confirmation check (design 3.2): `confirmed` when no member is left and the
-/// list was complete; `pids` are the members still seen (for reporting).
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub(crate) struct Check {
-    pub confirmed: bool,
-    pub pids: Vec<Pid>,
-}
-
-/// Outcome of [`Contained::release`]: whether the shim (on Linux) confirmed its subtree was
-/// drained before leaving (design 3.2, K1a M1). On platforms without a control-linked shim
-/// (Windows, macOS) or when no shim ran, `confirmed` is `true`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct ReleaseOutcome {
-    pub confirmed: bool,
-    pub remaining: Option<u32>,
-}
-
-impl ReleaseOutcome {
-    pub(crate) fn confirmed() -> Self {
-        Self { confirmed: true, remaining: None }
-    }
-
-    pub(crate) fn unconfirmed(remaining: Option<u32>) -> Self {
-        Self { confirmed: false, remaining }
-    }
 }
 
 /// How long the kernel waits for a pinned child to exit (both before and after `SIGKILL`).
@@ -777,73 +708,6 @@ pub(crate) fn wait_exit_bounded(pinned: &contain::posix::Pinned, limit: Duration
             }
         }
     }
-}
-
-/// Combines a release outcome with whether the pinned process was actually reaped within the
-/// bounded wait: an unreaped process can never be reported as confirmed.
-#[cfg(any(unix, test))]
-pub(crate) fn apply_reap_outcome(outcome: ReleaseOutcome, reaped: bool) -> ReleaseOutcome {
-    if reaped { outcome } else { ReleaseOutcome::unconfirmed(outcome.remaining) }
-}
-
-/// Evaluates the shim's reply to `KernelMessage::Exit` (design 3.2, K1a M1): only
-/// `Bye { drained: true, .. }` counts as confirmed; `drained: false` or a missing/unexpected reply
-/// is unconfirmed.
-#[cfg(any(unix, test))]
-pub(crate) fn judge_bye(answer: Option<&contain::common::protocol::ShimMessage>) -> ReleaseOutcome {
-    match answer {
-        Some(contain::common::protocol::ShimMessage::Bye { drained: true, .. }) => ReleaseOutcome::confirmed(),
-        Some(contain::common::protocol::ShimMessage::Bye { drained: false, remaining, .. }) => {
-            ReleaseOutcome::unconfirmed(Some(*remaining))
-        }
-        _ => ReleaseOutcome::unconfirmed(None),
-    }
-}
-
-#[cfg(any(target_os = "linux", test))]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum LinkPhase {
-    Pending,
-    Up,
-    NeverUp,
-    Gone,
-}
-
-/// Monotonic transition rule for the Linux shim link state: once settled into a terminal state
-/// (`NeverUp` or `Gone`), later writers cannot overwrite it (e.g. `wait_leader_inner` cannot
-/// flip `Gone` or `NeverUp` back to `Up`).
-#[cfg(any(target_os = "linux", test))]
-pub(crate) fn advance_link_phase(current: LinkPhase, next: LinkPhase) -> LinkPhase {
-    match (current, next) {
-        (LinkPhase::Pending, target) => target,
-        (LinkPhase::Up, LinkPhase::Gone) => LinkPhase::Gone,
-        (stable, _) => stable,
-    }
-}
-
-/// Outcome of abandoning or releasing a shim while still in `Pending`: if its one-time gate key
-/// was revoked while still unused, the shim never authenticated and therefore never spawned the
-/// CLI (`NeverUp`); otherwise the CLI may have started (`Gone`, unconfirmed).
-#[cfg(any(target_os = "linux", test))]
-pub(crate) fn pending_abandon_phase(key_was_unused: bool) -> LinkPhase {
-    if key_was_unused { LinkPhase::NeverUp } else { LinkPhase::Gone }
-}
-
-/// Settles `Pending` into `NeverUp` or `Gone` via `revoke_unused`, leaving any non-`Pending`
-/// phase untouched (without calling `revoke_unused`).
-#[cfg(any(target_os = "linux", test))]
-pub(crate) fn settle_pending_phase(current: LinkPhase, revoke_unused: impl FnOnce() -> bool) -> LinkPhase {
-    if current != LinkPhase::Pending {
-        return current;
-    }
-    advance_link_phase(current, pending_abandon_phase(revoke_unused()))
-}
-
-/// Whether `wait_leader_inner` (when exiting without a `ShimLink`) should report `setup_failed`
-/// ("执行器没有启动"): only when settlement confirmed [`LinkPhase::NeverUp`].
-#[cfg(any(target_os = "linux", test))]
-pub(crate) fn should_report_setup_failed(settled: LinkPhase) -> bool {
-    settled == LinkPhase::NeverUp
 }
 
 #[cfg(unix)]
@@ -930,6 +794,8 @@ pub(crate) struct Contained {
     /// Descent from the leader, for members whose environment macOS withholds or has no token.
     #[cfg(target_os = "macos")]
     lineage: contain::macos::Lineage,
+    #[cfg(target_os = "macos")]
+    guard: Option<contain::macos::TreeGuard>,
 }
 
 /// Sends one request over a shim link channel; `None` when the link thread has exited or the
@@ -1287,10 +1153,11 @@ impl Contained {
     /// and is reaped once it exits). The token's attempt is marked ended.
     ///
     /// On Linux with a shim, returns unconfirmed if `Bye` reports `drained == false` or never
-    /// arrives (design 3.2, K1a M1), and logs a warning with `remaining`.
+    /// arrives (design 3.2, K1a M1), and logs a warning with `remaining`. Of a degraded start only
+    /// the leader's end is known, whatever the checks found. Only the first call can say anything.
     pub(crate) fn release(&self) -> ReleaseOutcome {
         if self.released.swap(true, Ordering::SeqCst) {
-            return ReleaseOutcome::confirmed();
+            return ReleaseOutcome::unconfirmed(None);
         }
         #[cfg(windows)]
         {
@@ -1300,7 +1167,7 @@ impl Contained {
             #[cfg(target_os = "linux")]
             {
                 if !self.uses_shim() {
-                    ReleaseOutcome::confirmed()
+                    ReleaseOutcome::leader_only()
                 } else {
                     let state = {
                         let mut guard = lock(&self.link);
@@ -1332,10 +1199,10 @@ impl Contained {
             }
             #[cfg(not(target_os = "linux"))]
             {
-                ReleaseOutcome::confirmed()
+                if self.containment == Containment::Degraded { ReleaseOutcome::leader_only() } else { ReleaseOutcome::confirmed() }
             }
         };
-        if !outcome.confirmed {
+        if !outcome.confirmed && !outcome.leader_only {
             match outcome.remaining {
                 Some(remaining) => {
                     logging::warn(
@@ -1351,8 +1218,16 @@ impl Contained {
         }
         #[cfg(unix)]
         let outcome = apply_reap_outcome(outcome, self.reap_leader());
+        if outcome.leader_only {
+            logging::warn("CONTAIN", LEADER_ONLY, json!({ "pid": self.pid, "containment": self.containment }));
+        }
         #[cfg(target_os = "macos")]
-        self.lineage.stop();
+        {
+            self.lineage.stop();
+            if let Some(guard) = &self.guard {
+                guard.done();
+            }
+        }
         attempt_ended(&self.token);
         outcome
     }
@@ -1443,6 +1318,29 @@ pub(crate) fn link_loop(
     }
     link.close();
 }
+
+#[path = "containment_children.rs"]
+mod children;
+pub(crate) use children::KnownChildGuard;
+#[cfg(any(target_os = "linux", test))]
+use children::{Adopted, being_created, judge_adopted, spare_the_unregistered};
+#[cfg(test)]
+pub(crate) use children::{held, is_known_child};
+pub use children::{known_children, spawn_lock};
+#[cfg(any(unix, test))]
+pub use children::{register_child, unregister_child};
+
+#[path = "containment_outcome.rs"]
+mod outcome;
+#[cfg(test)]
+pub(crate) use outcome::denied;
+#[cfg(test)]
+use outcome::pending_abandon_phase;
+pub(crate) use outcome::{Check, LEADER_ONLY, ReleaseOutcome};
+#[cfg(any(target_os = "linux", test))]
+pub(crate) use outcome::{LinkPhase, advance_link_phase, settle_pending_phase, should_report_setup_failed};
+#[cfg(any(unix, test))]
+pub(crate) use outcome::{apply_reap_outcome, judge_bye};
 
 #[path = "containment_halt.rs"]
 mod halt;

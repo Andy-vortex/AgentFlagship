@@ -1,4 +1,5 @@
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync } from 'node:fs';
+import { readCompleteLines } from './json-lines.mjs';
 import { isSameProcessAlive, killByIdentity, type ProcessIdentity } from './process.js';
 
 export interface LeftoverDeps {
@@ -23,9 +24,7 @@ export async function killLeftoverStubs(stubLog: string, root: string, deps: Lef
   const kill = deps.kill ?? killByIdentity;
   const now = deps.now ?? Date.now;
   const sleep = deps.sleep ?? ((ms: number) => new Promise<void>(resolve => { setTimeout(resolve, ms); }));
-  const lines = readFileSync(stubLog, 'utf8')
-    .split('\n')
-    .filter(Boolean)
+  const lines = readCompleteLines(stubLog)
     .map(line => {
       try {
         return JSON.parse(line) as { event?: string; pid?: number; ppid?: number; callId?: string; startTime?: string | null; kind?: string; name?: string };
