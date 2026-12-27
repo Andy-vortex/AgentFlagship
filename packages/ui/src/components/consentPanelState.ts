@@ -17,6 +17,8 @@ export interface CommandListState {
   loadError: string | null;
   /** 允许、不执行、撤销失败；下一次操作或切换工作区时清掉 */
   actionError: string | null;
+  /** 上面这句话说的是哪一条记录 */
+  actionOn: string | null;
   /** 正在处理的记录 */
   busy: string | null;
 }
@@ -28,7 +30,7 @@ export interface CommandListApi {
 }
 
 export function initialCommandListState(workspacePath: string): CommandListState {
-  return { workspacePath, requests: [], loading: !!workspacePath, loadError: null, actionError: null, busy: null };
+  return { workspacePath, requests: [], loading: !!workspacePath, loadError: null, actionError: null, actionOn: null, busy: null };
 }
 
 /**
@@ -100,14 +102,14 @@ export class WorkspaceCommandList {
   }
 
   /** 点到了「允许执行」，但不是冲着它去的（pressOrigin.ts）：什么都不做，说清怎么点才算。 */
-  notMeant(): void {
-    this.set({ actionError: '没有允许：指针刚在这里点过别的，这一下不算。把指针移开（触屏先点一下别处），看清命令再点「允许执行」。' });
+  notMeant(request: WorkspaceCommandRequest): void {
+    this.set({ actionOn: request.id, actionError: '没有允许：指针刚在这里点过别的，这一下不算。把指针移开（触屏先点一下别处），看清命令再点「允许执行」。' });
   }
 
   async act(request: WorkspaceCommandRequest, action: 'approve' | 'refuse' | 'revoke'): Promise<void> {
     if (this.current.busy !== null) return; // one at a time, also before the buttons are drawn as disabled
     const workspacePath = this.current.workspacePath;
-    this.set({ busy: request.id, actionError: null });
+    this.set({ busy: request.id, actionOn: request.id, actionError: null });
     try {
       if (action === 'revoke') await this.api.revoke(request.id);
       else await this.api.decide(request.id, action, request.contentHash);

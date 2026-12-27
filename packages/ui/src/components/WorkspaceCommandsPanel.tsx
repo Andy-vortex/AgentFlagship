@@ -55,11 +55,14 @@ export interface WorkspaceCommandsViewProps {
   onRefresh: () => void;
   onAct: (request: WorkspaceCommandRequest, action: 'approve' | 'refuse' | 'revoke') => void;
   /** 点在「允许执行」上，但指针是在它出现之前就停在那里的 */
-  onNotMeant: () => void;
+  onNotMeant: (request: WorkspaceCommandRequest) => void;
 }
 
 export const WorkspaceCommandsView: React.FC<WorkspaceCommandsViewProps> = ({ state, onRefresh, onAct, onNotMeant }) => {
   const { requests, loading, loadError, actionError, busy } = state;
+  // 说在按钮下面：点的人看得到，也不会把按钮推走。那一组已经没有了，才说在上面。
+  const failed = actionError && <div role="alert" className="text-ao-caption text-red-600 dark:text-red-400">{actionError}</div>;
+  const failedOn = requests.find((request) => request.id === state.actionOn)?.id;
   // 处理或重新读取时都不能点：读回来的列表可能换了位置。
   const waiting = busy !== null || loading;
   return (
@@ -80,7 +83,7 @@ export const WorkspaceCommandsView: React.FC<WorkspaceCommandsViewProps> = ({ st
         你确认的只是这一行命令文字没变。命令以你的身份运行，不断网，能读写你能访问的其他文件。
       </p>
       {loadError && <div role="alert" className="text-ao-caption text-red-600 dark:text-red-400">读取失败：{loadError}</div>}
-      {actionError && <div role="alert" className="text-ao-caption text-red-600 dark:text-red-400">{actionError}</div>}
+      {failedOn === undefined && failed}
       {!state.workspacePath ? (
         <div className="text-ao-caption text-ao-muted">先打开一个项目，才能看到它的命令。</div>
       ) : requests.length === 0 ? (
@@ -133,7 +136,7 @@ export const WorkspaceCommandsView: React.FC<WorkspaceCommandsViewProps> = ({ st
                     <button
                       type="button"
                       disabled={waiting || hidden.length > 0}
-                      {...agreesTo(`${request.id} ${request.contentHash}`, () => onAct(request, 'approve'), onNotMeant)}
+                      {...agreesTo(`${request.id} ${request.contentHash}`, () => onAct(request, 'approve'), () => onNotMeant(request))}
                       className="h-6 px-2.5 rounded-md border border-emerald-500/30 bg-emerald-500/10 text-ao-caption text-emerald-700 dark:text-emerald-300 cursor-pointer disabled:opacity-50 disabled:pointer-events-none"
                     >
                       允许执行
@@ -161,6 +164,7 @@ export const WorkspaceCommandsView: React.FC<WorkspaceCommandsViewProps> = ({ st
                   </button>
                 </div>
               </div>
+              {failedOn === request.id && failed}
             </div>
           );
         })
@@ -189,7 +193,7 @@ export const WorkspaceCommandsPanel: React.FC<{ workspacePath: string; api?: Com
       state={visibleCommandListState(state, workspacePath)}
       onRefresh={() => void list.current?.load()}
       onAct={(request, action) => void list.current?.act(request, action)}
-      onNotMeant={() => list.current?.notMeant()}
+      onNotMeant={(request) => list.current?.notMeant(request)}
     />
   );
 };

@@ -321,7 +321,7 @@ with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_
                 sent.clear()
 
                 def back():
-                    """The words of the panel move the button: bring it under the pointer once more."""
+                    """The words of the panel may move the button: bring it under the pointer once more."""
                     box = go.bounding_box()
                     page.evaluate(SCROLL, [go.element_handle(), box['y'] + box['height'] / 2 - y])
                     assert page.evaluate(AT, [x, y]) == ALLOW + '1'
@@ -331,10 +331,11 @@ with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_
                 for dx in (0, 6, -6):
                     hit(x + dx, y); settle()
                     if dx == 0:
-                        expect(panel.get_by_role('alert')).to_contain_text(why)
+                        said = one(1).get_by_role('alert')
+                        expect(said).to_contain_text(why); expect(said).to_be_in_viewport()
+                        page.screenshot(path=str(out / f'not-meant-{how}.png'))
                         back()
                 assert not sent and 'r1' not in allowed(), f'{how} after {first}: {sent}'
-                page.screenshot(path=str(out / f'not-meant-{how}.png'))
                 if how == 'mouse':
                     away()
                 else:
