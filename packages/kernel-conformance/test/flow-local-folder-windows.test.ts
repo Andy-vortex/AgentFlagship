@@ -78,8 +78,9 @@ const HOLDERS: Array<{ how: How; what: string }> = [
 describe('local folder projects on Windows', { skip: skipSuite }, () => {
   for (const { how, what } of HOLDERS) {
     it(`a file that another program has ${what}: ${how === 'mapped' ? 'written' : 'nothing is written, the file is named, and one click later all of it is'}; undo as well`, { timeout: 170_000 }, traced(async t => {
-      const p = await openForWork(t, { 'a 第一个.txt': '第一版\r\n', '报表.txt': '一月\n', '旁边.txt': '用户的\n' });
+      // Started first, so it is ended first: what it holds cannot be removed.
       const other = otherProgram(t);
+      const p = await openForWork(t, { 'a 第一个.txt': '第一版\r\n', '报表.txt': '一月\n', '旁边.txt': '用户的\n' });
       const report = path.join(p.folder, '报表.txt');
       const before = tree(p.folder);
       const after = { ...before, 'a 第一个.txt': bytes('成员写的\r\n'), '报表.txt': bytes('二月\n'), '新/x.txt': bytes('新的\n'), '新/': 'folder' };
