@@ -31,7 +31,7 @@ const GIT_CHECK_LIMIT: Duration = Duration::from_secs(8);
 const MIN_GIT: (u32, u32) = (2, 31);
 
 pub fn routes(router: Router<Shared>) -> Router<Shared> {
-    router
+    super::leftovers::routes(router)
         .route("/api/local-projects", get(list).post(create))
         .route("/api/local-projects/inspect", post(inspect))
         .route("/api/local-projects/{id}", get(read).patch(change).delete(remove))

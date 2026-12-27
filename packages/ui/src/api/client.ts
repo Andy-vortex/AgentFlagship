@@ -1,6 +1,6 @@
 import { kernelFetch } from './session';
 import { kernelHttpError, kernelTransportError } from './errors';
-import type { LocalFolderApi } from '../localFolder/api.ts';
+import type { LeftoversApi, LocalFolderApi } from '../localFolder/api.ts';
 import type {
   AgentInfo, PluginCatalog, PluginChange,
   ComposerDraft, Workbench, WorkbenchAction, TeamCatalog, TeamPreview,
@@ -181,6 +181,10 @@ export const apiClient = {
     cancel: id => requestJson('/api/local-projects/' + encodeURIComponent(id) + '/cancel', { method: 'POST' }),
     refresh: id => requestJson('/api/local-projects/' + encodeURIComponent(id) + '/refresh', { method: 'POST' }),
   } satisfies LocalFolderApi as LocalFolderApi,
+  leftovers: {
+    list: () => requestJson('/api/local-projects/leftovers'),
+    remove: (name, discardUnmerged) => requestJson('/api/local-projects/leftovers/' + encodeURIComponent(name) + (discardUnmerged ? '?discardUnmerged=true' : ''), { method: 'DELETE' }),
+  } satisfies LeftoversApi as LeftoversApi,
   workbench(action?: WorkbenchAction) {
     return requestJson<Workbench>('/api/workbench', action ? { method: 'PATCH', body: JSON.stringify(action) } : {});
   },

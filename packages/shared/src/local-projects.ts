@@ -9,6 +9,8 @@ export const LOCAL_PROJECT_ROUTES = {
   listLocalProjects: { method: 'GET', path: '/api/local-projects' },
   createLocalProject: { method: 'POST', path: '/api/local-projects' },
   inspectLocalFolder: { method: 'POST', path: '/api/local-projects/inspect' },
+  listLocalLeftovers: { method: 'GET', path: '/api/local-projects/leftovers' },
+  deleteLocalLeftover: { method: 'DELETE', path: '/api/local-projects/leftovers/{name}' },
   getLocalProject: { method: 'GET', path: '/api/local-projects/{id}' },
   updateLocalProject: { method: 'PATCH', path: '/api/local-projects/{id}' },
   deleteLocalProject: { method: 'DELETE', path: '/api/local-projects/{id}' },
@@ -198,6 +200,32 @@ export interface LocalProjectDetail {
   /** The default ignore list; `locked` rules cannot be switched off. */
   defaultRules: Array<{ rule: string; locked: boolean }>;
   folder: LocalProjectFolder;
+}
+
+/** An internal copy no project uses any more, as a lost or older database leaves it. */
+export interface LocalLeftover {
+  /** The name of its folder. */
+  name: string;
+  path: string;
+  /**
+   * `waits`: no project has used it for less than 30 days; nobody looked into it yet. `kept`: something in it may be
+   * nowhere else, or it cannot be told. `half`: a deletion stopped in the middle.
+   */
+  state: 'waits' | 'kept' | 'half';
+  /** For the user. */
+  why: string;
+  /** `null` while nobody counted. */
+  bytes: number | null;
+}
+
+export interface LocalLeftovers {
+  /** The last check at a start; `null` before the first. */
+  checkedAt: number | null;
+  /** Why it cannot be told which copies have no project, for the user; nothing is deleted then. */
+  problem: string | null;
+  copies: LocalLeftover[];
+  /** The last 50 that were deleted, the latest first. `why`: why it could be. */
+  cleared: Array<{ path: string; bytes: number | null; why: string; at: number }>;
 }
 
 export interface InspectLocalFolderRequest {

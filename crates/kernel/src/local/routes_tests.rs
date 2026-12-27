@@ -83,13 +83,13 @@ fn snapshot(root: &Path) -> BTreeMap<String, (String, u64, Option<SystemTime>, b
 }
 
 /// A kernel state with its real router (Host, Origin and token checks included) on a real port.
-struct World {
-    state: Shared,
+pub(in crate::local) struct World {
+    pub state: Shared,
     base: String,
     events: UnboundedReceiver<Value>,
     client: reqwest::Client,
     server: tokio::task::JoinHandle<io::Result<()>>,
-    data: util::TestDir,
+    pub data: util::TestDir,
 }
 
 impl Drop for World {
@@ -99,7 +99,7 @@ impl Drop for World {
     }
 }
 
-async fn world(label: &str) -> World {
+pub(in crate::local) async fn world(label: &str) -> World {
     let data = util::test_dir(&format!("local-routes-{label}-data"));
     let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
     let port = listener.local_addr().unwrap().port();
@@ -131,7 +131,7 @@ async fn world(label: &str) -> World {
 }
 
 impl World {
-    async fn send(&self, method: &str, path: &str, body: Value) -> (u16, Value) {
+    pub async fn send(&self, method: &str, path: &str, body: Value) -> (u16, Value) {
         let method = reqwest::Method::from_bytes(method.as_bytes()).unwrap();
         let mut request = self.client.request(method, format!("{}{path}", self.base)).bearer_auth(self.state.access.token());
         if !body.is_null() {
@@ -169,7 +169,7 @@ impl World {
     }
 
     /// Creates a project for `root` and waits until its first import has ended.
-    async fn import(&mut self, root: &Path, extra: Value) -> Value {
+    pub async fn import(&mut self, root: &Path, extra: Value) -> Value {
         let (status, body) = self.create(root, extra).await;
         assert_eq!(status, 202, "{body}");
         let id = body["project"]["id"].as_str().unwrap().to_string();
@@ -185,7 +185,7 @@ fn url(project: &Value, tail: &str) -> String {
     format!("/api/local-projects/{}{tail}", project["id"].as_str().unwrap())
 }
 
-fn code(answer: &(u16, Value)) -> (u16, &str) {
+pub(in crate::local) fn code(answer: &(u16, Value)) -> (u16, &str) {
     (answer.0, answer.1["code"].as_str().unwrap_or(""))
 }
 
@@ -581,11 +581,11 @@ async fn a_deletion_that_does_not_come_to_its_end_is_told_by_the_project() {
 async fn every_route_needs_the_session_token() {
     let w = world("token").await;
     let ops: Vec<&str> = crate::server::CONTRACT_OPERATIONS.iter().copied().filter(|op| op.contains("/api/local-projects")).collect();
-    assert_eq!(ops.len(), 9);
+    assert_eq!(ops.len(), 11);
     for op in ops {
         let (method, path) = op.split_once(' ').unwrap();
         let method = reqwest::Method::from_bytes(method.as_bytes()).unwrap();
-        let url = format!("{}{}", w.base, path.replace("{id}", "0123456789ab"));
+        let url = format!("{}{}", w.base, path.replace("{id}", "0123456789ab").replace("{name}", "0123456789ab"));
         for token in [None, Some("wrong")] {
             let mut request = w.client.request(method.clone(), &url).header("content-type", "application/json").body("{}");
             if let Some(token) = token {
@@ -708,7 +708,14 @@ fn only_files_rs_and_the_mirror_write() {
     for (word, times) in [("fs::write", 0), ("fs::rename(&base, &going)", 1), ("fs::rename", 1), ("fs::remove", 1), ("create_dir", 0)] {
         assert_eq!(text.matches(word).count(), times, "{word}");
     }
-    for rel in ["local/tidy.rs", "local/away.rs"] {
+    // What it writes down is one file next to the copies.
+    let text = &files.iter().find(|(r, _)| r == "local/notes.rs").unwrap().1;
+    for (word, times) in
+        [("fs::write", 0), ("fs::rename(&next, &file)", 1), ("fs::rename", 1), ("remove", 0), ("create_dir", 0), ("OpenOptions", 1)]
+    {
+        assert_eq!(text.matches(word).count(), times, "{word}");
+    }
+    for rel in ["local/tidy.rs", "local/away.rs", "local/unmerged.rs", "local/leftovers.rs"] {
         let text = &files.iter().find(|(r, _)| r == rel).unwrap().1;
         for word in WRITES {
             assert!(!text.contains(word), "{rel} contains {word}");

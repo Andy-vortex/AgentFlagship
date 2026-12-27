@@ -527,6 +527,81 @@ paths:
           $ref: "#/components/responses/Forbidden"
         "500":
           $ref: "#/components/responses/InternalError"
+  "/api/local-projects/leftovers":
+    get:
+      operationId: "getApiLocalProjectsLeftovers"
+      x-kernel: "rust-only"
+      x-source: "packages/shared/src/local-projects.ts"
+      description: "Internal copies no project uses any more, and those that were deleted. Which are there is looked at now; why, by the last check at a start or the last try to delete."
+      responses:
+        "200":
+          description: "Success"
+          content:
+            "application/json":
+              schema:
+                $ref: "#/components/schemas/LocalLeftovers"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "500":
+          $ref: "#/components/responses/InternalError"
+  "/api/local-projects/leftovers/{name}":
+    delete:
+      operationId: "deleteApiLocalProjectsLeftoversName"
+      x-kernel: "rust-only"
+      x-source: "packages/shared/src/local-projects.ts"
+      description: "Deletes one copy no project uses, by the user's own decision. Refused for the copy of a project."
+      parameters:
+        - name: "name"
+          in: "path"
+          required: true
+          schema:
+            type: "string"
+        - name: "discardUnmerged"
+          in: "query"
+          required: false
+          description: "true once the user was told what is in it (LOCAL_PROJECT_UNMERGED) and wants to delete it anyway."
+          schema:
+            type: "string"
+      responses:
+        "200":
+          description: "Success"
+          content:
+            "application/json":
+              schema:
+                type: "object"
+                properties:
+                  ok:
+                    const: true
+                required:
+                  - "ok"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          description: "404 Error"
+          content:
+            "application/json":
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/ApiErrorResponse"
+                x-codes:
+                  - "LOCAL_PROJECT_NOT_FOUND"
+        "409":
+          description: "409 Error"
+          content:
+            "application/json":
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/ApiErrorResponse"
+                x-codes:
+                  - "LOCAL_PROJECT_IN_USE"
+                  - "LOCAL_PROJECT_UNMERGED"
+                  - "LOCAL_PROJECT_DELETE_FAILED"
+        "500":
+          $ref: "#/components/responses/InternalError"
   "/api/local-projects/{id}":
     get:
       operationId: "getApiLocalProjectsId"
@@ -7391,6 +7466,72 @@ components:
         - "volume"
         - "defaultRules"
         - "folder"
+    LocalLeftover:
+      type: "object"
+      description: "An internal copy no project uses any more, as a lost or older database leaves it."
+      properties:
+        name:
+          type: "string"
+        path:
+          type: "string"
+        state:
+          type: "string"
+          enum:
+            - "waits"
+            - "kept"
+            - "half"
+        why:
+          type: "string"
+        bytes:
+          anyOf:
+            - type: "null"
+            - type: "number"
+      required:
+        - "name"
+        - "path"
+        - "state"
+        - "why"
+        - "bytes"
+    LocalLeftovers:
+      type: "object"
+      properties:
+        checkedAt:
+          anyOf:
+            - type: "null"
+            - type: "number"
+        problem:
+          anyOf:
+            - type: "null"
+            - type: "string"
+        copies:
+          type: "array"
+          items:
+            $ref: "#/components/schemas/LocalLeftover"
+        cleared:
+          type: "array"
+          items:
+            type: "object"
+            properties:
+              path:
+                type: "string"
+              bytes:
+                anyOf:
+                  - type: "null"
+                  - type: "number"
+              why:
+                type: "string"
+              at:
+                type: "number"
+            required:
+              - "path"
+              - "bytes"
+              - "why"
+              - "at"
+      required:
+        - "checkedAt"
+        - "problem"
+        - "copies"
+        - "cleared"
     LocalProjectFolder:
       type: "object"
       description: "Where the user's folder is, looked at when the detail is asked for. A folder that was moved, renamed or deleted cannot be told apart (notThere), and one on a disk that is not connected is diskAway."

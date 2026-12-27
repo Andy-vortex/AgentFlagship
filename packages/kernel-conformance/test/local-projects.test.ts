@@ -46,6 +46,19 @@ describe('local folder projects', () => {
     assert.ok(!existsSync(copyOf(w, project)));
     assert.equal((await w.kernel.api('GET /api/local-projects/{id}', id(project))).status, 404);
     assert.deepEqual(snapshot(w.folder), before);
+
+    // A copy the database knows nothing of: told, and deleted only once the user was told that nobody can say what is in it.
+    const left = path.join(path.dirname(copyOf(w, project)), 'ffffffffffff');
+    mkdirSync(path.join(left, 'mirror'), { recursive: true });
+    const seenLeft = (await w.kernel.api<any>('GET /api/local-projects/leftovers')).body;
+    assert.deepEqual(seenLeft.copies.map((c: any) => [c.name, c.state]), [['ffffffffffff', 'waits']]);
+    const drop = (query?: Record<string, string>) =>
+      w.kernel.api<any>('DELETE /api/local-projects/leftovers/{name}', { params: { name: 'ffffffffffff' }, query });
+    const refused = await drop();
+    assert.deepEqual([refused.status, refused.body.code, existsSync(left)], [409, 'LOCAL_PROJECT_UNMERGED', true]);
+    assert.deepEqual([(await drop({ discardUnmerged: 'true' })).status, existsSync(left)], [200, false]);
+    assert.equal((await drop()).status, 404);
+    assert.equal((await w.kernel.api<any>('GET /api/local-projects/leftovers')).body.cleared.length, 1);
   });
 
   it('asks before a large folder, takes one answer for its size, asks again when it grew, and refuses one past the limits', async t => {

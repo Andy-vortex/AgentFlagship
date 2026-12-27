@@ -416,6 +416,8 @@ pub const CONTRACT_OPERATIONS: &[&str] = &[
     "GET /api/local-projects",
     "POST /api/local-projects",
     "POST /api/local-projects/inspect",
+    "GET /api/local-projects/leftovers",
+    "DELETE /api/local-projects/leftovers/{name}",
     "GET /api/local-projects/{id}",
     "PATCH /api/local-projects/{id}",
     "DELETE /api/local-projects/{id}",
