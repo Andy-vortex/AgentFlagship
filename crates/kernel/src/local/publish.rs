@@ -342,32 +342,34 @@ impl Held {
         } else {
             not_back(&unread)
         };
-        format!("{unread}{}{beside}{free}{}{}{}", self.known(&held), self.others(), self.place(&inside), self.originals())
+        format!("{unread}{}{beside}{free}{}{}{}", self.known(&held), self.others(&self.files), self.place(&inside), self.originals())
     }
 
     /// The same when something else than a program that has the files open is in the way.
     pub fn half_words(&self) -> String {
         let touched = |rel: &&String| !matches!(self.now(rel), Some(Now::Old | Now::Other));
         let files: Vec<String> = self.files.iter().filter(touched).cloned().collect();
-        let new: Vec<String> =
-            self.others_are(|seen| !seen.was && !matches!(seen.end.now, Now::New | Now::Other)).map(|seen| seen.path.clone()).collect();
+        let new: Vec<String> = self
+            .others_are(&files, |seen| !seen.was && !matches!(seen.end.now, Now::New | Now::Other))
+            .map(|seen| seen.path.clone())
+            .collect();
         let new = if new.is_empty() {
             String::new()
         } else {
             format!("这些新文件要放在它里面，还没有写进去：{}。", every(&new))
         };
-        format!("{}{}{}{}{}", half(&files), self.known(&files), self.others(), self.place(&new), self.originals())
+        format!("{}{}{}{}{}", half(&files), self.known(&files), self.others(&files), self.place(&new), self.originals())
     }
 
-    fn others_are(&self, which: impl Fn(&Seen) -> bool) -> impl Iterator<Item = &Seen> {
-        self.seen.iter().filter(move |seen| !self.files.contains(&seen.path) && which(seen))
+    fn others_are<'a>(&'a self, told: &'a [String], which: impl Fn(&Seen) -> bool + 'a) -> impl Iterator<Item = &'a Seen> {
+        self.seen.iter().filter(move |seen| !told.contains(&seen.path) && which(seen))
     }
 
-    /// What the files are now that are not in `files`: whoever is told that it stopped in the middle has to know it
-    /// of every one of them.
-    fn others(&self) -> String {
+    /// What the files are now that are not `told` of otherwise: whoever is told that it stopped in the middle has to
+    /// know it of every one of them.
+    fn others(&self, told: &[String]) -> String {
         let which = |now: Now| {
-            let these = self.others_are(|seen| seen.end.now == now && (seen.was || now != Now::Absent));
+            let these = self.others_are(told, |seen| seen.end.now == now && (seen.was || now != Now::Absent));
             these.map(|seen| seen.path.clone()).collect::<Vec<_>>()
         };
         let (new, other, absent) = (which(Now::New), which(Now::Other), which(Now::Absent));

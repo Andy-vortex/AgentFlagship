@@ -130,3 +130,14 @@ fn every_file_of_an_unfinished_one_is_told_as_what_it_is() {
     held.undo = false;
     assert_eq!(Held::of(&unfinished_stuck("wb-1", &held)), held);
 }
+
+// One of those that could not be ended has what the user wrote meanwhile: "the others are as before" may not be all
+// that is said then.
+#[test]
+fn a_file_the_user_changed_is_named_beside_the_others_that_are_as_before() {
+    let end = json!({"now": Now::Other, "untouched": false, "aside": null, "copy": null});
+    let seen = vec![Seen { path: "a".into(), was: true, end: serde_json::from_value(end).unwrap() }];
+    let held = Held { files: vec!["a".into()], seen, rest: true, ..Held::default() };
+    let words = held.half_words();
+    assert!(words.starts_with("这些文件你在写回过程中改过，保留了你的内容：a。这次写回要动的其他文件，"), "{words}");
+}
