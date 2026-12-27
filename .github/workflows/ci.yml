@@ -1473,6 +1473,10 @@ jobs:
       # Speech bubbles, mood and lunch chips of the 3D office.
       - name: verify-office3d-bubbles (Rust kernel)
         run: node scripts/ci-timed.mjs verify-office3d-bubbles "$RUNNER_TEMP/pw/bin/python" scripts/verify-office3d-bubbles.py "$RUNNER_TEMP/verify-view/office3d-bubbles"
+      # Black clothes and shoes stand out from the dark floors, in the places with the least to spare. It needs no
+      # kernel; the name is the pattern of all these steps.
+      - name: verify-office3d-outline (Rust kernel)
+        run: node scripts/ci-timed.mjs verify-office3d-outline "$RUNNER_TEMP/pw/bin/python" scripts/verify-office3d-outline.py "$RUNNER_TEMP/verify-view/office3d-outline"
       # Coloured diffs in the inspector under the kernel's real Content Security Policy.
       - name: verify-diff-highlight (Rust kernel)
         if: ${{ !cancelled() }}

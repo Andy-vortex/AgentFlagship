@@ -9,7 +9,7 @@ import { useThree } from '@react-three/fiber';
 import * as THREE from 'three';
 import type { DeskPlace, RoomPlan, Vec2 } from '../logic/layout.ts';
 import type { LightState, SkyState } from '../logic/lighting.ts';
-import { floorShades, type FloorDecor, type OfficeDecor } from '../logic/decor.ts';
+import { floorRoughness, floorShades, type FloorDecor, type OfficeDecor } from '../logic/decor.ts';
 import { FURNITURE_MODELS, drawnModel } from '../logic/furniture.ts';
 import type { Bounds, OfficePlan } from '../logic/officePlan.ts';
 import type { DeskGear } from '../logic/gear.ts';
@@ -133,7 +133,7 @@ function Floor({ plan, footprint, palette, decor, theme }: { plan: OfficePlan; f
   const invalidate = useThree(s => s.invalidate);
   // The floor as built keeps its small picture; chosen floors have finer patterns.
   const size = decor ? FLOOR_PX : 256;
-  const roughness = decor?.roughness ?? 0.85;
+  const roughness = floorRoughness(decor, theme);
   const { canvas, texture } = useMemo(() => {
     const c = document.createElement('canvas');
     c.width = c.height = size;

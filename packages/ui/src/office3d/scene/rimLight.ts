@@ -28,8 +28,8 @@ const THIN = `pow( ${EDGE}, 2.0 )`;
  * Black cloth and shoes get more of it: they are most of the outline of a person, and a dark floor is as dark as they are.
  * All of it up to a linear luminance `below` of the cloth, no more than anything else from `above` on; there light cloth
  * has a light outline of its own, which more light only takes away from. `strength` times the light, falling off with `falloff`:
- * so everybody in black has an outline of 3 at the least on wood, carpet and sand, night and day. Where pale tiles shine at night it
- * is less (from 2), and the light it would take there would make black clothes grey.
+ * so everybody in black has an outline of 3 at the least on every floor, night and day, as scripts/verify-office3d-outline.py measures
+ * it. More light would make black clothes grey; a floor that needs more is too light or shines (logic/decor.ts DARK_FLOOR_ROUGHNESS).
  */
 export const DARK_CLOTH = Object.freeze({ strength: 2.4, falloff: 1, below: 0.04, above: 0.4 });
 

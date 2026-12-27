@@ -1,5 +1,9 @@
 // Block SW-E-rim: black clothes and shoes keep an outline on a dark floor (scene/rimLight.ts DARK_CLOTH). Whoever cannot tell
-// colours apart knows people by it. Measured on the real models with fixtures/outline.ts, by the shader's own line.
+// colours apart knows people by it. Worked out on the real models with fixtures/outline.ts, by the shader's own line.
+// These tests tell when the edge of light, the clothes, the shoes or the colours of a floor get worse: they are quick and need no browser. They
+// are no proof that an outline has 3 on the screen: no gloss, no lamps, no shadows, and more than a browser says (FLATTERS is a middling
+// allowance, some parts would need up to 1.55). The proof is scripts/verify-office3d-outline.py: a browser, the real floor, the real lights;
+// CI measures the cells with the least to spare, and `--all` makes the whole table.
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import * as THREE from 'three';
@@ -11,7 +15,7 @@ import { REGION, roomPalette } from '../../src/office3d/scene/palette.ts';
 import { DARK_CLOTH } from '../../src/office3d/scene/rimLight.ts';
 import { FLATTERS, contrast, edgeOf, linear, loadCharacter, look, luminance, outline, usualEdge, type Part, type Rgb } from '../fixtures/outline.ts';
 
-/** What an outline has to have against the floor: 3 in a browser. */
+/** What an outline has to have here so that nothing is getting worse; whether it is 3 on the screen, only a browser can tell. */
 const ENOUGH = 3 * FLATTERS;
 const THEMES = ['light', 'dark'] as const satisfies readonly LightingTheme[];
 /** Night, midday with the sun, the last of it. */
@@ -21,13 +25,9 @@ await Promise.all(CHARACTER_MODELS.map(loadCharacter));
 const people = new Map(CHARACTER_MODELS.map(m => [m, look(m)]));
 
 const mean = (hexes: readonly string[]) => [0, 1, 2].map(i => hexes.reduce((sum, h) => sum + linear(h)[i], 0) / hexes.length) as unknown as Rgb;
-/**
- * The floor as built and every floor of the shop but those with pale tiles: they shine at night, and in a browser sleeves have 2 on
- * them at the least, some more than before (block SW-E-rim, its report). The mean of their colours is no measure of that.
- */
-const PALE = ['tiles', 'checker', 'terrazzo'];
+/** The floor as built and every floor of the shop, each as the mean of its colours: how it shines is not in here (logic/decor.ts DARK_FLOOR_ROUGHNESS). */
 const floors = (theme: LightingTheme) => new Map<string, Rgb>([['as built', linear(roomPalette(theme).floor)],
-  ...Object.values(DECOR_REGISTRY).filter((d): d is FloorDecor => d.slot === 'floor' && !PALE.includes(d.pattern)).map((d): [string, Rgb] => [d.key, mean(floorGround(d, floorShades(d, theme)))])]);
+  ...Object.values(DECOR_REGISTRY).filter((d): d is FloorDecor => d.slot === 'floor').map((d): [string, Rgb] => [d.key, mean(floorGround(d, floorShades(d, theme)))])]);
 
 /** Every colour of every garment there is, darkest first: also of its pattern, and the ribs of a hoodie. */
 const colours = Object.values(APPEARANCE_REGISTRY).flatMap(e => (e.kind !== 'palette' ? [] : [
