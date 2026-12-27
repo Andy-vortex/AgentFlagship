@@ -19,7 +19,8 @@ const LIMIT: Duration = Duration::from_secs(30);
 /// Called by `start_contained` right after the child was created. In the stand-in kernel it names the
 /// child and never returns; everywhere else it does nothing.
 pub(in crate::process) fn hold_after_creation(pid: u32) {
-    if std::env::var_os(HOW).is_none() {
+    // A kernel that is killed while its children are at work gets past every start (`at_work`).
+    if std::env::var(HOW).map_or(true, |how| how == "setup" || how == "terminal") {
         return;
     }
     // On a line of its own, whatever the test harness wrote before.
@@ -300,6 +301,130 @@ fn a_child_started_without_the_shim_outlives_its_kernel() {
     assert!(work.tree.iter().all(Watched::alive));
 }
 
+/// `text` with every comment and the contents of every string and character literal blanked, so that
+/// only code is left.
+fn code_only(text: &str) -> String {
+    let chars: Vec<char> = text.chars().collect();
+    let word = |c: char| c.is_alphanumeric() || c == '_';
+    let starts = |at: usize, what: &str| what.chars().enumerate().all(|(i, c)| chars.get(at + i) == Some(&c));
+    let mut out = String::new();
+    let mut at = 0;
+    while at < chars.len() {
+        let end = if starts(at, "//") {
+            (at..chars.len()).find(|&i| chars[i] == '\n').unwrap_or(chars.len())
+        } else if starts(at, "/*") {
+            let (mut depth, mut i) = (1, at + 2);
+            while depth > 0 && i < chars.len() {
+                let (step, change) = if starts(i, "/*") {
+                    (2, 1)
+                } else if starts(i, "*/") {
+                    (2, -1)
+                } else {
+                    (1, 0)
+                };
+                i += step;
+                depth += change;
+            }
+            i
+        } else if chars[at] == '"' {
+            // Raw when an `r` that is not the end of a longer name stands before the `#`s.
+            let hashes = chars[..at].iter().rev().take_while(|&&c| c == '#').count();
+            let before: Vec<char> = chars[..at - hashes].iter().rev().take_while(|&&c| word(c)).copied().collect();
+            let raw = matches!(before[..], ['r'] | ['r', 'b' | 'c']);
+            let mut i = at + 1;
+            while i < chars.len() {
+                if !raw && chars[i] == '\\' {
+                    i += 1;
+                } else if chars[i] == '"' && (!raw || (1..=hashes).all(|n| chars.get(i + n) == Some(&'#'))) {
+                    break;
+                }
+                i += 1;
+            }
+            i + 1
+        } else if chars[at] == '\'' && chars.get(at + 1) == Some(&'\\') {
+            (at + 3..chars.len()).find(|&i| chars[i] == '\'').map_or(chars.len(), |i| i + 1)
+        } else if chars[at] == '\'' && chars.get(at + 2) == Some(&'\'') {
+            at + 3
+        } else {
+            // Code; also the quote of a lifetime.
+            out.push(chars[at]);
+            at += 1;
+            continue;
+        };
+        let end = end.min(chars.len());
+        out.extend(chars[at..end].iter().map(|&c| if c == '\n' { '\n' } else { ' ' }));
+        at = end;
+    }
+    out
+}
+
+/// The methods called one after another on the result of the call whose arguments `code` starts with.
+fn calls_on_the_result(code: &str) -> Vec<&str> {
+    /// What follows the parentheses that `code` starts with.
+    fn after_arguments(code: &str) -> Option<&str> {
+        let mut depth = 0;
+        for (at, c) in code.char_indices() {
+            match c {
+                '(' => depth += 1,
+                ')' => depth -= 1,
+                _ => {}
+            }
+            if depth == 0 {
+                return code.starts_with('(').then(|| &code[at + 1..]);
+            }
+        }
+        None
+    }
+    let mut names = Vec::new();
+    let mut rest = after_arguments(code);
+    while let Some(call) = rest.and_then(|r| r.trim_start().strip_prefix('.')) {
+        let call = call.trim_start();
+        let name = call.split(|c: char| !c.is_alphanumeric() && c != '_').next().unwrap();
+        rest = after_arguments(call[name.len()..].trim_start());
+        if rest.is_some() {
+            names.push(name);
+        }
+    }
+    names
+}
+
+/// Whether each `Spec::new` in `text`, outside its tests, is itself told `.contain_subtree()`.
+fn specs_contained(text: &str) -> Vec<bool> {
+    let code = code_only(&text.replace("\r\n", "\n"));
+    let code = code.split("#[cfg(test)]\nmod tests {").next().unwrap();
+    let new = "Spec::new";
+    code.match_indices(new)
+        .filter(|(at, _)| !code[..*at].ends_with("Pty"))
+        .map(|(at, _)| calls_on_the_result(&code[at + new.len()..]).contains(&"contain_subtree"))
+        .collect()
+}
+
+#[test]
+fn only_a_call_on_the_spec_itself_counts_as_contained() {
+    for contained in [
+        "let s = Spec::new(a, [\")\", \"x\"]).env(f(b)).contain_subtree();",
+        "Spec::new(a, b)\n    // why\n    .cwd(c) /* and /* so */ on */\n    .contain_subtree()\n}",
+        "Spec::new('\"', '\\'').limit(1).contain_subtree();",
+        "Spec::new(r#\"a \" b\"#, b).contain_subtree();",
+        "fn f<'a>(x: &'a str) { Spec::new(x, b).contain_subtree(); }",
+    ] {
+        assert_eq!(specs_contained(contained), [true], "{contained}");
+    }
+    for not in [
+        "Spec::new(a, b).env(c); // .contain_subtree()",
+        "Spec::new(a, b)\n    // .contain_subtree()\n    .env(c);",
+        "Spec::new(a, b) /* .contain_subtree() */ .env(c);",
+        "Spec::new(a, \".contain_subtree()\").env(c);",
+        "Spec::new(a, r#\"\" .contain_subtree() \"#).env(c);",
+        "Spec::new(a, other.contain_subtree()).env(c);",
+        "Spec::new(a, b).env(c); other.contain_subtree();",
+        "Spec::new(a, b).contain_subtree;",
+    ] {
+        assert_eq!(specs_contained(not), [false], "{not}");
+    }
+    assert!(specs_contained("PtySpec::new(a); // Spec::new(b)\n#[cfg(test)]\nmod tests { fn t() { Spec::new(c) } }").is_empty());
+}
+
 /// Every caller of the process layer in the product is either contained or one of the exceptions that
 /// [`Spec::contain_subtree`] gives the reasons for.
 #[test]
@@ -317,18 +442,10 @@ fn only_git_and_version_probes_start_without_the_shim() {
             if !name.ends_with(".rs") || name.ends_with("tests.rs") {
                 continue;
             }
-            let text = std::fs::read_to_string(&path).unwrap().replace("\r\n", "\n");
-            let text = text.split("#[cfg(test)]\nmod tests {").next().unwrap();
-            for (at, _) in text.match_indices("Spec::new(") {
-                if text[..at].ends_with("Pty") {
-                    continue;
-                }
-                let rest = &text[at..];
-                let end = [rest.find(';'), rest.find("\n}")].into_iter().flatten().min().unwrap_or(rest.len());
-                let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
-                let file = path.strip_prefix(root).unwrap().to_string_lossy().replace('\\', "/");
-                found.push((file, rest[..end].contains(".contain_subtree()")));
-            }
+            let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+            let file = path.strip_prefix(root).unwrap().to_string_lossy().replace('\\', "/");
+            let specs = specs_contained(&std::fs::read_to_string(&path).unwrap());
+            found.extend(specs.into_iter().map(|contained| (file.clone(), contained)));
         }
     }
     let mut found = Vec::new();
