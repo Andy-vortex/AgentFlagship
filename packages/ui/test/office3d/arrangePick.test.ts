@@ -142,6 +142,33 @@ test('the marks: a bracket at each corner of the cells and an arrow over the top
   for (const none of [undefined, { ...row, placement: null }, { ...row, problem: 'blocked' as const }, { ...row, model: null }]) assert.deepEqual(selectionMarks(none, plan), []);
 });
 
+test('a piece turned a quarter: its box and its marks turn with it', () => {
+  const sofa = SHELF.find(i => (i.footprint?.w ?? 1) >= 2 && i.footprint?.d === 1)!;
+  const [row] = furnished([sofa.id]);
+  const turned = { ...row, placement: { ...row.placement!, turns: 1 } };
+  /** How far the marks and the boxes reach, along x and z. */
+  const reach = (r: FurnitureRow) => {
+    const corners = selectionMarks(r, plan).slice(0, 4).map(m => m.at);
+    const span = (of: (p: { x: number; z: number }) => number) => Math.max(...corners.map(of)) - Math.min(...corners.map(of));
+    const b = pieceBoxes([r], plan)[0];
+    const inBox = (dx: number, dz: number) => through(straightDown(b.x + dx, b.z + dz), b) !== null;
+    const far = Math.max(b.halfX, b.halfZ) * 0.9;
+    return { wide: span(p => p.x) > span(p => p.z), boxX: inBox(far, 0), boxZ: inBox(0, far) };
+  };
+  assert.deepEqual(reach(row), { wide: true, boxX: true, boxZ: false });
+  assert.deepEqual(reach(turned), { wide: false, boxX: false, boxZ: true });
+});
+
+test('a young plant is as small to the click as in the picture', () => {
+  const [row] = furnished(['furniture.plant-snake']);
+  const day = 86_400_000;
+  const height = (now: number) => pieceBoxes([{ ...row, since: 0 }], plan, now)[0].top;
+  assert.ok(height(0) < height(365 * day), `${height(0)} ${height(365 * day)}`);
+  const [drawn] = gridPieces([{ ...row, since: 0 }], plan, 0);
+  const [grown] = gridPieces([{ ...row, since: 0 }], plan, 365 * day);
+  assert.ok(Math.abs(height(0) / height(365 * day) - drawn.scale / grown.scale) < 1e-6);
+});
+
 test('the rows: every piece has the picture of the shop, and each state a word and an icon of its own', () => {
   for (const item of SHELF) assert.match(thumbUrl(item) ?? '', /^\/models\/thumbs\/.+\.png$/, item.id);
   const [row] = furnished(['furniture.plant-small']);

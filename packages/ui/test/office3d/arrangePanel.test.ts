@@ -149,6 +149,21 @@ test('a search or a kind that hides the row is dropped, and the other page gives
   assert.deepEqual(v.active(), [1]);
 });
 
+test('another piece selected, by the picture or by its row: the marks go to it', async t => {
+  const v = await arranging(t);
+  const box = (i: number) => arrangeSession()!.boxes.find(b => b.what.kind === 'piece' && b.what.ownedId === v.owned[i])!;
+  const arrow = () => arrangeSession()!.marks[4].at;
+  const over = (i: number) => assert.ok(Math.hypot(arrow().x - box(i).x, arrow().z - box(i).z) < 1e-6 && arrow().y > box(i).top, 'the arrow is over ' + i);
+  await v.pick(v.piece(0));
+  over(0);
+  await v.pick(v.piece(1));
+  over(1);
+  await v.press(v.name(0));
+  over(0);
+  await v.press(v.name(1));
+  over(1);
+});
+
 test('a filter that leaves the selected piece out: its row stays on top and says so, and still works', async t => {
   const v = await arranging(t);
   await v.pick(v.piece(1));
@@ -529,4 +544,47 @@ test('Enter held down on 收起: once, though the focus goes on to 摆上 of the
   assert.equal(v.fx.requests.filter(r => r.method !== 'GET').length, writes + 1);
   await act(async () => { await user.tap('Enter'); await settle(); });
   assert.deepEqual(states(v), [0, 1], 'pressed again it counts');
+});
+
+// ---- what a mutation run of the acceptance found unguarded ----
+
+test('a click finds the furniture as it is now, not as it was when something was selected last', async t => {
+  const v = await arranging(t);
+  assert.equal(v.row(3).getAttribute('data-state'), 'stored');
+  await act(async () => {
+    // Another page puts the fourth piece out, where the first one stood.
+    await elsewhere(v, 'DELETE', 0);
+    const free = useWorldStore.getState().layout!.placements.find(p => p.ownedId === v.owned[0])!;
+    await elsewhere(v, 'PUT', 3, { col: free.col, row: free.row, rotation: 0 });
+    await useWorldStore.getState().load();
+    await settle();
+  });
+  await v.pick(v.piece(3));
+  assert.deepEqual(v.active(), [3]);
+});
+
+test('a change that is not even sent (the old settings not read yet) says why, and claims nothing', async t => {
+  const { plan } = planOffice({ level: 0 }, [], { zoneOf: () => 'desks' });
+  const item = CATALOG.items.find(i => i.id === BOUGHT[0])!;
+  const furniture: FurnitureRow[] = [{ ownedId: 'a', item, model: '/models/furniture/plantSmall1.glb', footprint: { w: 1, d: 1 }, placement: null, problem: null }];
+  const container = document.createElement('div');
+  document.body.appendChild(container);
+  const root = createRoot(container as unknown as Element);
+  t.after(async () => { await act(async () => { root.unmount(); await settle(); }); document.body.removeChild(container); });
+  for (const [result, words] of [[{ written: false }, '布置还没读到，先不能改。'], [{ written: false, reason: '满了，摆不下。' }, '满了，摆不下。']] as const) {
+    const arrangement = { config: { items: [], lightingMode: 'auto' }, pieces: new Map(), phase: 'ready', loaded: true, notStored: [], canPlace: true, placements: [], legacy: [], setPlacement: () => result } as unknown as Arrangement;
+    await act(async () => { root.render(createElement(ArrangePanel, { arrangement, plan, furniture, onClose() {} })); await settle(); });
+    const put = container.querySelectorAll('button').find(b => b.textContent === '摆上')!;
+    await act(async () => { await user.mouse(put); await settle(); });
+    assert.equal(container.querySelector('[data-testid="office3d-arrange-note"]')!.textContent, words);
+    assert.equal(container.querySelectorAll('[data-active]').length, 0);
+  }
+});
+
+test('the style sheet: the foot stays in sight, the selected row has a frame, and rows out of sight are not laid out', () => {
+  const css = readFileSync(new URL('../../src/office3d/office3d.css', import.meta.url), 'utf8').replaceAll('\r\n', '\n');
+  const rule = (selector: string) => { const at = css.indexOf('\n' + selector + ' {'); assert.ok(at >= 0, selector); return css.slice(at, css.indexOf('}', at)); };
+  assert.match(rule('.o3d-arrange-foot'), /position: sticky; bottom: -24px/);
+  assert.match(rule('.o3d-grid-item[data-active]'), /box-shadow: inset 0 0 0 2px/);
+  assert.match(rule('.o3d-grid-item'), /content-visibility: auto; contain-intrinsic-size: auto \d+px/);
 });
