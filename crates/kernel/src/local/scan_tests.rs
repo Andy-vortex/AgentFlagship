@@ -899,9 +899,11 @@ fn names_windows_cannot_use_are_listed_and_their_neighbours_come_in() {
     let root = folder("local-scan-names");
     // Only this way of naming them is taken as it is.
     let exact = fs::canonicalize(&*root).unwrap();
-    for name in ["aux.txt", "CON", "NUL", "com1.log"] {
+    for name in ["aux.txt", "CON", "NUL", "com1.log", "\u{5c3e}.", "\u{5c3e} "] {
         fs::write(exact.join(name), name).unwrap();
     }
+    fs::create_dir(exact.join("dir.")).unwrap();
+    fs::write(exact.join("dir.").join("in.txt"), b"in").unwrap();
     put(&root, "\u{5c3e}", b"own");
     put(&root, "dir/in.txt", b"other");
     put(&root, "com0.txt", b"0");
@@ -912,11 +914,12 @@ fn names_windows_cannot_use_are_listed_and_their_neighbours_come_in() {
     assert_eq!(files, ["com0.txt", "dir/in.txt", "\u{5c3e}"]);
     let mut left: Vec<&str> = report.unreadable.iter().map(|s| s.rel.as_str()).collect();
     left.sort_unstable();
-    assert_eq!(left, ["CON", "NUL", "aux.txt", "com1.log"]);
+    assert_eq!(left, ["CON", "NUL", "aux.txt", "com1.log", "dir./", "\u{5c3e} ", "\u{5c3e}."]);
     assert!(report.unreadable.iter().all(|s| s.reason.contains("未纳入") && s.reason.contains("不会改动")), "{:?}", report.unreadable);
     assert!(fake.opened.borrow().iter().all(|name| ["com0.txt", "in.txt", "\u{5c3e}"].contains(&name.as_str())));
-    for name in ["aux.txt", "CON", "NUL", "com1.log"] {
+    for name in ["aux.txt", "CON", "NUL", "com1.log", "\u{5c3e}.", "\u{5c3e} "] {
         assert_eq!(fs::read(exact.join(name)).unwrap(), name.as_bytes());
         fs::remove_file(exact.join(name)).unwrap();
     }
+    fs::remove_dir_all(exact.join("dir.")).unwrap();
 }

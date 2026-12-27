@@ -94,14 +94,17 @@ pub(crate) fn twins(root: &Path, ignores_case: bool, changes: &[(&str, bool)], s
     out
 }
 
-/// Why Windows programs cannot use a file or folder with this name. In words for the user, after the name.
+/// Why Windows programs cannot use a file or folder with this name, or take it for another one. In words for the
+/// user, after the name.
 pub(crate) fn unusable_on_windows(name: &str) -> Option<&'static str> {
     if is_device(name) {
         return Some(
             "这个名字在 Windows 上不能当普通文件名用（aux、con、com1 这类是留给设备的），成员的工作副本里放不了，未纳入；你文件夹里的原件不会改动",
         );
     }
-    None
+    // Windows takes them off when a program asks for the file: `a.` opens `a`, somebody else's content.
+    name.ends_with(['.', ' '])
+        .then_some("名字以点或空格结尾，Windows 的程序会把它认成去掉结尾的另一个名字，未纳入；你文件夹里的原件不会改动")
 }
 
 /// A name that Windows keeps for a device, alone or before a dot, in any case:

@@ -37,6 +37,9 @@ fn device_names_in_any_case_and_with_any_ending() {
     for name in ["COM0", "com0.txt", "com10", "COM", "lpt", "auxiliary", "con-1", "console", "my.aux", "nul_", "com\u{2074}", "a.con"] {
         assert!(!is_device(name) && unusable_on_windows(name).is_none(), "{name}");
     }
+    for name in ["尾点.", "尾格 ", "a. .", "x.txt "] {
+        assert!(!is_device(name) && unusable_on_windows(name).is_some_and(|why| why.contains("结尾")), "{name}");
+    }
 }
 
 // Read off the folder, so it goes by what this disk really does.
