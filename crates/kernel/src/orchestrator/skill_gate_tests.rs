@@ -260,7 +260,14 @@ async fn a_tool_that_could_not_be_checked_says_whether_asking_again_helps() {
     let o = office("claude", vec![answer("好")]).await;
     let call = async || tools::call(&o.state, READER, json!({"session_id": o.session})).await.map(drop).map_err(|e| e.message);
     organize(&o, true, &["claude"], json!({})).await;
-    o.state.db.call(|conn| Ok(fail_reading(conn, "org_departments", rusqlite::ffi::SQLITE_BUSY))).await.unwrap();
+    o.state
+        .db
+        .call(|conn| {
+            fail_reading(conn, "org_departments", rusqlite::ffi::SQLITE_BUSY);
+            Ok(())
+        })
+        .await
+        .unwrap();
     for _ in 0..5 {
         let busy = call().await.unwrap_err();
         assert!(
@@ -268,10 +275,24 @@ async fn a_tool_that_could_not_be_checked_says_whether_asking_again_helps() {
             "{busy}"
         );
     }
-    o.state.db.call(|conn| Ok(fail_with(conn, rusqlite::ffi::SQLITE_IOERR))).await.unwrap();
+    o.state
+        .db
+        .call(|conn| {
+            fail_with(conn, rusqlite::ffi::SQLITE_IOERR);
+            Ok(())
+        })
+        .await
+        .unwrap();
     let told = [call().await.unwrap_err(), call().await.unwrap_err(), call().await.unwrap_err()];
     assert_eq!(told.map(|why| why.contains("读不出来")), [false, false, true]);
-    o.state.db.call(|conn| Ok(read_again(conn, "org_departments"))).await.unwrap();
+    o.state
+        .db
+        .call(|conn| {
+            read_again(conn, "org_departments");
+            Ok(())
+        })
+        .await
+        .unwrap();
     assert_eq!(call().await, Ok(()));
     o.end().await;
 }
