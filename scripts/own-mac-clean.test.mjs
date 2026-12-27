@@ -7,7 +7,7 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { TEMP_NAMES, clean, endProcesses, listProcesses, parseProcesses, removeFolder, rootFolder, sortProcesses, tempFolders } from './own-mac-clean.mjs';
+import { TEMP_NAMES, clean, endProcesses, listProcesses, parseProcesses, refuseElsewhere, removeFolder, rootFolder, sortProcesses, tempFolders, verdict } from './own-mac-clean.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const WS = '/Users/ci/runner/_work/repo/repo';
@@ -191,7 +191,18 @@ test('a folder that holds more than this job is not cleared of processes', t => 
   for (const value of [undefined, '', 'target']) assert.throws(() => rootFolder('X', value, '/Users/ci'), /X is not set to a full path/);
 });
 
+test('whatever is left fails the step, at the start as at the end', () => {
+  assert.throws(() => verdict('start', ['x']), /this Mac is not clean, so this run would prove nothing/);
+  assert.throws(() => verdict('end', ['x']), /leaves something behind/);
+  for (const when of ['start', 'end']) assert.equal(verdict(when, []), undefined);
+});
+
 test('the command does nothing on any other machine, and says so with exit 1', () => {
+  const job = { GITHUB_ACTIONS: 'true', RUNNER_ENVIRONMENT: 'self-hosted' };
+  assert.equal(refuseElsewhere('darwin', job), undefined);
+  for (const [platform, env] of [['linux', job], ['win32', job], ['darwin', {}], ['darwin', { ...job, GITHUB_ACTIONS: '' }], ['darwin', { ...job, RUNNER_ENVIRONMENT: 'github-hosted' }]]) {
+    assert.throws(() => refuseElsewhere(platform, env), /on our own Mac/, platform + JSON.stringify(env));
+  }
   const script = path.join(root, 'scripts', 'own-mac-clean.mjs');
   const go = (args, env) => spawnSync(process.execPath, [script, ...args], { encoding: 'utf8', timeout: 60_000, env: { ...process.env, ...env } });
   for (const env of [{ GITHUB_ACTIONS: 'true', RUNNER_ENVIRONMENT: 'github-hosted' }, { GITHUB_ACTIONS: '', RUNNER_ENVIRONMENT: 'self-hosted' }]) {

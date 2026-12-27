@@ -213,13 +213,23 @@ export function listProcesses() {
   return parseProcesses(ids, args, files);
 }
 
+/** Throws anywhere but in a job on our own Mac: the script ends processes and removes folders. */
+export function refuseElsewhere(platform, env) {
+  if (platform !== 'darwin' || env.GITHUB_ACTIONS !== 'true' || env.RUNNER_ENVIRONMENT !== 'self-hosted') {
+    throw new Error('this is for a job of GitHub Actions on our own Mac, and does nothing anywhere else');
+  }
+}
+
+/** Throws when something is left, at the start as at the end. */
+export function verdict(when, problems) {
+  if (!problems.length) return;
+  throw new Error(when === 'start' ? 'this Mac is not clean, so this run would prove nothing: see the lines above' : 'the job leaves something behind that cannot be cleared away: see the lines above');
+}
+
 async function main() {
   const [when, ...more] = process.argv.slice(2);
   if (!['start', 'end'].includes(when) || more.length) throw new Error('usage: node scripts/own-mac-clean.mjs start|end');
-  // It ends processes and removes folders: on no other machine, and not by accident on somebody's desk.
-  if (process.platform !== 'darwin' || process.env.GITHUB_ACTIONS !== 'true' || process.env.RUNNER_ENVIRONMENT !== 'self-hosted') {
-    throw new Error('this is for a job of GitHub Actions on our own Mac, and does nothing anywhere else');
-  }
+  refuseElsewhere(process.platform, process.env);
   const home = realpathSync(os.homedir());
   const temp = realpathSync(os.tmpdir());
   const roots = ['GITHUB_WORKSPACE', 'CARGO_TARGET_DIR'].map(name => rootFolder(name, process.env[name], home));
@@ -228,9 +238,8 @@ async function main() {
     temp, roots, uid: process.getuid(), self: process.pid, list: listProcesses, say: line => console.log(line),
     kill: (pid, signal) => process.kill(pid, signal), wait: ms => new Promise(resolve => { setTimeout(resolve, ms); }),
   });
-  if (!problems.length) return;
-  console.log(problems.join('\n'));
-  throw new Error(when === 'start' ? 'this Mac is not clean, so this run would prove nothing: see the lines above' : 'the job leaves something behind that cannot be cleared away: see the lines above');
+  if (problems.length) console.log(problems.join('\n'));
+  verdict(when, problems);
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href) {
