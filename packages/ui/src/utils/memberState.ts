@@ -142,8 +142,8 @@ export function runNow({ threads, leader, planStatus, receipt }: {
   if (awaitsApproval(leader, planStatus)) return now('approval');
   if (receipt?.attention) return now('receipt');
   if (first && threads.some(isLiveThread)) return first;
-  // Somebody will go on, but nobody is at anything: no sign says that better.
-  if (planStatus === 'EXECUTING') return { ...now('idle'), why: 'wrapUp' };
+  // The run is not closed yet: a step that failed is told until it is. Else somebody will go on, but nobody is at anything: no sign says that better.
+  if (planStatus === 'EXECUTING') return first?.why === 'failed' ? first : { ...now('idle'), why: 'wrapUp' };
   if (plans(leader, planStatus)) return now('planning');
   if (receipt?.review === 'waiting' && receipt.execution === 'returned') return now('reviewing');
   return null;

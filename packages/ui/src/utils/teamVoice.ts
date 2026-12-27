@@ -130,8 +130,7 @@ function threadSentence(t: ThreadNode, queued: number, title: string, reasonWidt
       const reason = reasonWidth ? clipText(full, reasonWidth) : full;
       return reason ? `我这步没做成：${reason}` : '我这步没做成';
     }
-    case 'DONE':
-    default: {
+    case 'DONE': {
       const files = t.receipt?.filesChanged;
       if (files === undefined) return '我做完了';
       return files > 0 ? `我做完了，改了 ${files} 个文件` : '我做完了，没有改文件';
@@ -218,11 +217,12 @@ export function fullTime(ts: number): string {
 /**
  * 这一轮的一句话：先说最要紧的那件（次序和成员的标记同一个，见 utils/memberState.ts 的 foremost），再数别的。
  * tone 和 thread 就是这句话开头说的那件事，标记照它画。交了等验收的不算「在做」，排队的不说什么时候开始。
+ * open：这一轮还没收，没人在做时也还说得出没做成的那件。
  * nameOf: the member's display name by agent id (world/hooks useMemberNames); without it the thread's own agentName.
  */
-export function workLine(threads: ThreadNode[], plan?: PlanPayload, nameOf?: (agentId: string) => string): { who: string; progress: string; tone: MemberTone; mark: string | null; thread: ThreadNode } | null {
+export function workLine(threads: ThreadNode[], plan?: PlanPayload, nameOf?: (agentId: string) => string, open = false): { who: string; progress: string; tone: MemberTone; mark: string | null; thread: ThreadNode } | null {
   const first = foremost(threads);
-  if (!first || !threads.some(isLiveThread)) return null;
+  if (!first || !(threads.some(isLiveThread) || (open && first.why === 'failed'))) return null;
   const nameFor = (t: ThreadNode) => (nameOf ? nameOf(t.agentId) : t.agentName);
   const all = threads.map((t) => threadNow(t));
   const of = (why: Why) => all.filter((n) => n.why === why).map((n) => n.thread!);

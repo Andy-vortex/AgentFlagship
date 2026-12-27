@@ -34,7 +34,7 @@ export const RunningWorkLine: React.FC<{ onShowPendingPlan: () => void; onShowDe
 
   const running = latestThreads.filter((t) => ACTIVE.has(t.status)).length;
   const canStop = connected && (running > 0 || session?.planStatus === 'EXECUTING');
-  const line = workLine(latestThreads, plan, (id) => nameOf(id).name);
+  const line = workLine(latestThreads, plan, (id) => nameOf(id).name, session?.planStatus === 'EXECUTING');
   const leaderName = leader?.displayName ?? '带队的成员';
 
   // Which of all this comes first, and with which sign, is decided where the state of a member is. Here it gets its words.

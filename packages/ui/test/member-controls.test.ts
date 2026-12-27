@@ -472,6 +472,18 @@ test('over the output of a task: every state has the sign that it has everywhere
   }
 });
 
+test('one step failed and the run is not closed: over the composer it says so, as the left rail does', async () => {
+  const { RunningWorkLine } = await load('/src/components/RunningWorkLine.tsx');
+  at('EXECUTING', [task('接口', 'codex', 'FAILED'), task('文档', 'gemini', 'DONE', { updatedAt: 5 })]);
+  app.render(h(RunningWorkLine, { key: opened++, onShowPendingPlan() {}, onShowDelivery() {} }));
+  await settle();
+  const bar = tid('chat-live-task-bar');
+  assert.match(bar.textContent, /^codex 的「接口」没做成：点「看过程」看原因/);
+  assert.equal(bar.querySelector('[role="img"]')?.getAttribute('data-mark'), 'failed');
+  await user.mouse(tid('live-bar-open-terminal'));
+  assert.equal(useOfficeStore.getState().selectedThreadId, '接口');
+});
+
 // A part of it stands: nobody has to open its details to see that, nor to read what to do. One look at every place, on the real components.
 for (const [name, partlyPaused, word, stuck] of [
   ['seen which', { pids: [12, 34], reason: '没放开' }, '部分停着', '有一部分还停着'], ['not seen which', { pids: [], reason: '没有回应' }, '可能部分停着', '可能有一部分还停着'],

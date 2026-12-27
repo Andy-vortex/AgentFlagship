@@ -119,6 +119,19 @@ test('the lines that a queued task can have, as the kernel writes them, and whic
   for (const line of ['等待前置任务交付', '等待可用工位', '等待本项返工或前置交付']) assert.equal(asks(line), false, line);
 });
 
+test('a step that failed is told until the run is closed, with the sign of the member, and not after', () => {
+  const threads = [thread('codex', 'FAILED', { updatedAt: 1 }), thread('gemini', 'DONE', { updatedAt: 2 })];
+  const run = runNow({ threads, planStatus: 'EXECUTING' })!;
+  const line = workLine(threads, undefined, undefined, true)!;
+  assert.deepEqual([run.tone, run.thread?.id, line.tone, line.thread.id], ['failed', threads[0].id, 'failed', threads[0].id]);
+  assert.match(line.who, /^CODEX 的「接口」没做成/);
+  assert.equal(look({ threads }).codex.rail.tone, 'failed');
+  assert.deepEqual([runNow({ threads, planStatus: 'COMPLETED' }), workLine(threads)], [null, null]);
+  // Nothing failed: nobody is at anything, and no line of a task is told.
+  const done = [thread('codex', 'DONE'), thread('gemini', 'FAILED', { reworkReason: '用户手动终止' })];
+  assert.deepEqual([runNow({ threads: done, planStatus: 'EXECUTING' })?.why, workLine(done, undefined, undefined, true)], ['wrapUp', null]);
+});
+
 test('the line over the composer: the sign belongs to what the words begin with', () => {
   const wait = thread('codex', 'PENDING');
   const ask = thread('codex', 'PENDING', { latestLine: NAMED });
