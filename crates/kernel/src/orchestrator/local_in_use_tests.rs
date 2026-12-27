@@ -270,6 +270,48 @@ async fn an_error_beside_a_file_is_told_with_its_name() {
     f.finished().await;
 }
 
+// In the way of an undo that is going on, and still there when what it did is to be taken back: said by the undo
+// itself, with what helps, and not only by the next look.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_undo_that_is_held_up_in_the_middle_says_what_helps() {
+    let f = fixture("lp1-undo-held").await;
+    f.click("publish").await.unwrap();
+    let program: Arc<Mutex<Option<File>>> = Arc::default();
+    let opened = program.clone();
+    f.faults(TestHooks {
+        before_remove: Some(Arc::new(move |k, path| {
+            let mut program = opened.lock().unwrap();
+            if k == 0 && program.is_none() && path.to_string_lossy().ends_with(".tmp") {
+                *program = Some(OpenOptions::new().read(true).share_mode(1 | 2).open(path).unwrap());
+            }
+        })),
+        ..Default::default()
+    });
+    let said = f.undo().await.unwrap_err();
+    assert!(program.lock().unwrap().take().is_some(), "nothing was in the way: {said}");
+    assert!(said.contains("撤销中途出了问题，没有做完") && said.contains("sub/a.txt") && said.contains(CLOSE), "{said}");
+    assert_eq!(f.open_journals(), 1, "{said}");
+    f.faults(TestHooks::default());
+    f.undo().await.unwrap();
+    assert_eq!((sub(&f).as_str(), f.open_journals()), (BEFORE, 0));
+    f.finished().await;
+}
+
+// Cut off by something else, with no program in the way: none is blamed, by the undo itself either.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_undo_that_was_cut_off_blames_no_program() {
+    let f = fixture("lp1-undo-cut").await;
+    f.click("publish").await.unwrap();
+    f.faults(on(false, Some(CrashPoint::AfterOp(0))));
+    let said = f.undo().await.unwrap_err();
+    assert!(said.contains("撤销中途出了问题，没有做完") && said.contains("sub/b.txt"), "{said}");
+    assert!(!said.contains("请关掉"), "{said}");
+    f.faults(TestHooks::default());
+    f.undo().await.unwrap();
+    assert_eq!((sub(&f).as_str(), f.open_journals()), (BEFORE, 0));
+    f.finished().await;
+}
+
 // Its last program has yet to let go of a file that was deleted: until then the system says of it what it says of a
 // file without rights. Nobody can tell the two apart, so both are said.
 #[tokio::test(flavor = "multi_thread")]
