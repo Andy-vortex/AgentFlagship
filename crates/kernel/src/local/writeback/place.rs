@@ -145,7 +145,8 @@ impl Writer {
         class
     }
 
-    /// Write the image `img_rel` of an op beside its target. Before a staged file gets the
+    /// Write the image `img_rel` of an op beside its target, with `marks` (see `helpers::marks_to_give`).
+    /// Before a staged file gets the
     /// user's name it is read back and must be `expect`.
     #[allow(clippy::too_many_arguments)]
     pub(super) fn stage_image(
@@ -154,7 +155,7 @@ impl Writer {
         op_idx: usize,
         img_rel: &str,
         staged: &Path,
-        orig_mode: Option<u32>,
+        marks: Option<u32>,
         target_mode: u32,
         expect: Option<&str>,
     ) -> Result<(), WritebackError> {
@@ -162,7 +163,7 @@ impl Writer {
         if !Writer::way_is_clear(ctx, op_idx) {
             return Err(io_err("create staged file", io::Error::other("the way to the file is not the one it was")));
         }
-        stage_file(&ctx.jdir.join(img_rel), staged, orig_mode, target_mode, ctx.journal.ops[op_idx].by_rename)?;
+        stage_file(&ctx.jdir.join(img_rel), staged, marks, target_mode, ctx.journal.ops[op_idx].by_rename)?;
         let found = blob_id_file(staged).map_err(|e| io_err("read back staged file", e))?;
         if found.as_deref() != expect {
             let _ = fs::remove_file(staged);

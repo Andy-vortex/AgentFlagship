@@ -164,7 +164,11 @@ pub(crate) struct JournalProbe {
     pub dst: String,
 }
 
-/// What a file has besides its content. A journal from before this was kept says nothing of it.
+/// What a file has besides its content. A journal from before these were kept says nothing of them: then what the
+/// file has now stays as it is.
+///
+/// The marks are the permission bits (`0o777`) on Linux and macOS, and on Windows the attributes read-only, hidden
+/// and system, see `writeback::helpers::marks`.
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct Traits {
@@ -172,6 +176,23 @@ pub(crate) struct Traits {
     /// member calls it `a.txt`). A file that is put there gets this name.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub spelled: Option<String>,
+    /// Its marks before the write-back.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub before: Option<u32>,
+    /// Those the write-back gave it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub after: Option<u32>,
+    /// Of an undo: the marks to give, if the file still has those that the write-back gave it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub back: Option<Back>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct Back {
+    pub to: u32,
+    /// `None`: there is no file now.
+    pub from: Option<u32>,
 }
 
 impl Traits {

@@ -3,7 +3,9 @@ use std::fs::{self, File, OpenOptions};
 use std::io;
 use std::path::{Component, Path, PathBuf};
 
-use crate::local::journal::{JOURNAL_FILE, Journal, JournalOp, OpKind, OpStatus, Phase, blob_id_file, is_absent, sync_dir, sync_file};
+use crate::local::journal::{
+    Back, Direction, JOURNAL_FILE, Journal, JournalOp, OpKind, OpStatus, Phase, Traits, blob_id_file, is_absent, sync_dir, sync_file,
+};
 use crate::local::names;
 use crate::orchestrator::git_run;
 use crate::{fsutil, util, workspace_files};
@@ -116,35 +118,89 @@ pub(super) fn is_hard_linked(meta: &fs::Metadata) -> bool {
     }
 }
 
-pub(super) fn unix_mode(meta: &fs::Metadata) -> u32 {
+/// What new content in place of this file keeps of it: its permission bits, or on Windows whether it is hidden,
+/// a system file, or read-only. Not the bits set-uid, set-gid and sticky: the system takes the first two off a
+/// file that is written in, too, and what a member wrote is not to run with somebody else's rights.
+pub(super) fn marks(meta: &fs::Metadata) -> u32 {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
         meta.permissions().mode() & 0o777
     }
-    #[cfg(not(unix))]
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        meta.file_attributes() & (READ_ONLY | HIDDEN | SYSTEM)
+    }
+    #[cfg(not(any(windows, unix)))]
     {
         let _ = meta;
-        0o644
+        0
     }
 }
 
-#[cfg(unix)]
-pub(super) fn apply_exec_bit(orig_mode: u32, target_mode: u32) -> u32 {
-    if target_mode == MODE_EXEC { orig_mode | 0o111 } else { orig_mode & !0o111 }
+#[cfg(windows)]
+pub(super) const READ_ONLY: u32 = 0x1;
+#[cfg(windows)]
+pub(super) const HIDDEN: u32 = 0x2;
+#[cfg(windows)]
+pub(super) const SYSTEM: u32 = 0x4;
+
+/// The marks of a file with those of `now`, once it can be run or not (`target_mode`, as Git has it).
+fn with_exec_bit(now: u32, target_mode: u32) -> u32 {
+    #[cfg(unix)]
+    {
+        // Whatever became of the user's file since it was looked at, this one is ours to read again: one that
+        // cannot be read is never removed, and keeps the journal open for ever.
+        let now = now | 0o400;
+        match target_mode {
+            MODE_EXEC => now | 0o111,
+            _ => now & !0o111,
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = target_mode;
+        now
+    }
 }
 
+/// The marks for the file that an op puts in the place of one with the marks `now` (`None`: there is none), or that it
+/// gives this file. On the way back, and by an undo, a file gets those from before, unless they were changed since the
+/// write-back gave it its own: then the user's stay. `None`: those of any new file.
+pub(super) fn marks_to_give(traits: &Traits, dir: Direction, now: Option<u32>, target_mode: u32) -> Option<u32> {
+    let back = match dir {
+        Direction::Forward => traits.back,
+        Direction::Restore => traits.before.map(|to| Back { to, from: traits.after }),
+    };
+    match (back, now) {
+        (Some(back), None) => Some(back.to),
+        (Some(back), Some(_)) if back.from == now => Some(back.to),
+        (_, now) => now.map(|now| with_exec_bit(now, target_mode)),
+    }
+}
+
+/// The new file has `marks`, or without them those of any new file, from the start: a hidden one is never seen.
 /// With `modes_optional` a volume that refuses to set permissions is no failure: those without hard
 /// links often have none of their own.
 pub(super) fn stage_file(
     src_img: &Path,
     dst: &Path,
-    orig_mode: Option<u32>,
+    marks: Option<u32>,
     target_mode: u32,
     modes_optional: bool,
 ) -> Result<(), WritebackError> {
     let mut src = File::open(src_img).map_err(|e| io_err("open staged source image", e))?;
-    let mut out = OpenOptions::new().write(true).create_new(true).open(dst).map_err(|e| io_err("create staged file", e))?;
+    let mut options = OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        // Without hard links there may only be the older call to remove a file, which refuses a read-only one.
+        let removable = if modes_optional { !READ_ONLY } else { !0 };
+        options.attributes(marks.unwrap_or(0) & removable);
+    }
+    let mut out = options.open(dst).map_err(|e| io_err("create staged file", e))?;
     let res = (|| -> io::Result<()> {
         io::copy(&mut src, &mut out)?;
         sync_file(&out)?;
@@ -159,17 +215,10 @@ pub(super) fn stage_file(
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        let mode = match orig_mode {
-            // Whatever became of the user's file since it was looked at, this one is ours to read again:
-            // one that cannot be read is never removed, and keeps the journal open for ever.
-            Some(m) => apply_exec_bit(m, target_mode) | 0o400,
-            None => {
-                if target_mode == MODE_EXEC {
-                    0o755
-                } else {
-                    0o644
-                }
-            }
+        let mode = match marks {
+            Some(marks) => marks | 0o400,
+            None if target_mode == MODE_EXEC => 0o755,
+            None => 0o644,
         };
         match fs::set_permissions(dst, fs::Permissions::from_mode(mode)) {
             Err(e) if !modes_optional => return Err(io_err("set staged perms", e)),
@@ -177,9 +226,7 @@ pub(super) fn stage_file(
         }
     }
     #[cfg(not(unix))]
-    {
-        let _ = (orig_mode, target_mode, modes_optional);
-    }
+    let _ = target_mode;
     Ok(())
 }
 

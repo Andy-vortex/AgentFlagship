@@ -30,7 +30,7 @@ pub(super) enum Act<'p> {
     Place(&'p Path, &'p Path),
     /// One of our names goes. `counted`: a test may let it fail.
     Drop { path: &'p Path, counted: bool },
-    /// The target can be run, or not (`0o100755`, `0o100644`). Where there are no hard links there are often no
+    /// The target gets these permission bits. Where there are no hard links there are often no
     /// modes either: then it is as on Windows, nothing to do.
     #[cfg(unix)]
     Mode(&'p Path, u32),
@@ -83,10 +83,9 @@ impl Writer {
         let by_rename = ctx.journal.ops[k].by_rename;
         match act {
             #[cfg(unix)]
-            Act::Mode(target, mode) => {
+            Act::Mode(target, bits) => {
                 use std::os::unix::fs::PermissionsExt;
-                let now = fs::symlink_metadata(target)?.permissions().mode() & 0o777;
-                let set = fs::set_permissions(target, fs::Permissions::from_mode(super::helpers::apply_exec_bit(now, mode)));
+                let set = fs::set_permissions(target, fs::Permissions::from_mode(bits));
                 if !by_rename {
                     set?;
                 }

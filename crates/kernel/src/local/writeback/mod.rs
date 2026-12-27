@@ -21,8 +21,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use crate::local::journal::{
-    self, Away, Direction, JOURNAL_VERSION, Journal, JournalOp, JournalProbe, JournalState, OpKind, OpStatus, Phase, Traits, blob_id_file,
-    copy_hashed, sync_dir,
+    self, Away, Back, Direction, JOURNAL_VERSION, Journal, JournalOp, JournalProbe, JournalState, OpKind, OpStatus, Phase, Traits,
+    blob_id_file, copy_hashed, sync_dir,
 };
 use crate::local::names::{Names, is_spelling};
 use crate::local::registry;
@@ -31,7 +31,7 @@ use crate::{fsutil, util, workspace_files};
 
 use self::helpers::{
     check_parents_live, cleanup_stage_dirs, collect_residual_temp_ops, create_own_dir, dir_depth, fresh_probe_names, fresh_temp_names,
-    io_err, is_begun, is_hard_linked, is_valid_id, join_rel, links_unsupported, nearest_existing_parent_rel, parent_rels, probe_rel,
+    io_err, is_begun, is_hard_linked, is_valid_id, join_rel, links_unsupported, marks, nearest_existing_parent_rel, parent_rels, probe_rel,
     prune_empty_dirs, validate_journal_names,
 };
 pub(crate) use self::helpers::{is_unsafe_path, volume_ignores_case};
@@ -56,7 +56,7 @@ pub(crate) struct Change {
     pub new_mode: Option<u32>,
     pub new_source: Option<PathBuf>,
     pub keep_replaced: bool,
-    /// Of an undo: what the record says the file had. It only counts for one that is not there.
+    /// Of an undo: what the record says the file had. `spelled` only counts for one that is not there.
     pub traits: Traits,
 }
 
@@ -781,6 +781,7 @@ impl Writer {
                     };
                     // The user's file keeps its own name, whatever the member calls it.
                     traits.spelled = Some(names.on_disk(&ch.path)).filter(|name| *name != ch.path && is_spelling(name, &ch.path));
+                    traits.before = Some(marks(&meta));
                     let pre_name = format!("pre/{idx}");
                     let pre_path = jdir.join(&pre_name);
                     let actual_hash = match copy_hashed(&mut file, len, &pre_path) {
@@ -1322,6 +1323,7 @@ pub(crate) fn undo_request(record_dir: &Path, new_id: &str) -> Result<Request, W
         if workspace_files::is_sensitive(&op.path) {
             allow_sensitive.insert(op.path.clone());
         }
+        let back = |from: Option<u32>| op.traits.before.map(|to| Back { to, from });
         let change = match op.kind {
             OpKind::Add => Change {
                 path: op.path.clone(),
@@ -1348,7 +1350,7 @@ pub(crate) fn undo_request(record_dir: &Path, new_id: &str) -> Result<Request, W
                     new_mode: op.old_mode,
                     new_source: Some(record_dir.join(pre)),
                     keep_replaced: false,
-                    traits: op.traits.clone(),
+                    traits: Traits { spelled: op.traits.spelled.clone(), back: back(None), ..Traits::default() },
                 }
             }
             OpKind::Modify => {
@@ -1362,7 +1364,7 @@ pub(crate) fn undo_request(record_dir: &Path, new_id: &str) -> Result<Request, W
                     new_mode: op.old_mode,
                     new_source: Some(record_dir.join(pre)),
                     keep_replaced: false,
-                    traits: Traits::default(),
+                    traits: Traits { back: back(op.traits.after), ..Traits::default() },
                 }
             }
             OpKind::Chmod => Change {
@@ -1374,7 +1376,7 @@ pub(crate) fn undo_request(record_dir: &Path, new_id: &str) -> Result<Request, W
                 new_mode: op.old_mode,
                 new_source: None,
                 keep_replaced: false,
-                traits: Traits::default(),
+                traits: Traits { back: back(op.traits.after), ..Traits::default() },
             },
         };
         changes.push(change);

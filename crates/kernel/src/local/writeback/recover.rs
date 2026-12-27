@@ -9,7 +9,7 @@ use crate::orchestrator::git_run;
 use super::CrashPoint;
 use super::guard::{Dropped, exists, is_apart};
 use super::helpers::{
-    check_parents_live, discard_dir, io_err, is_busy_error, is_leftover_journal_dir, join_rel, probe_rel, rel_beside,
+    check_parents_live, discard_dir, io_err, is_busy_error, is_leftover_journal_dir, join_rel, marks_to_give, probe_rel, rel_beside,
     validate_journal_names,
 };
 use super::look::{Run, begun, cut_off};
@@ -466,7 +466,8 @@ impl Writer {
             return Ok(true);
         };
         let (mode, hash) = (ctx.journal.ops[k].old_mode.unwrap_or(MODE_FILE), ctx.journal.ops[k].old_hash.clone());
-        self.stage_image(ctx, k, &image, &rtmp, None, mode, hash.as_deref())?;
+        let marks = marks_to_give(&ctx.journal.ops[k].traits, Direction::Restore, None, mode);
+        self.stage_image(ctx, k, &image, &rtmp, marks, mode, hash.as_deref())?;
         self.fire_place(k, target);
         let placed = self.place_no_clobber(ctx, k, &rtmp, target);
         // Only a rename that succeeded has taken it away. What stays is seen before the journal is closed.

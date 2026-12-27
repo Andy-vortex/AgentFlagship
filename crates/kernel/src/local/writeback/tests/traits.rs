@@ -1,7 +1,9 @@
-//! The name of a file as the user's disk spells it. A write-back keeps it, and an undo gives it back.
+//! What a file has besides its content: its name as the user's disk spells it, its permission bits, and on Windows
+//! whether it is hidden. A write-back keeps them, and an undo gives them back.
 
 use super::*;
-use crate::local::journal::{self};
+use crate::local::journal::{self, Direction, Traits};
+use crate::local::writeback::helpers::marks_to_give;
 use crate::util::test_dir;
 use std::fs;
 use std::path::Path;
@@ -15,10 +17,119 @@ fn undone(data: &Path, record: &str, id: &str) {
     applied(data, &undo_request(&data.join(record), id).unwrap());
 }
 
+fn marks_of(path: &Path) -> u32 {
+    marks(&fs::symlink_metadata(path).unwrap())
+}
+
 fn names_in(dir: &Path) -> Vec<String> {
     let mut names: Vec<String> = fs::read_dir(dir).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect();
     names.sort();
     names
+}
+
+/// Of one file with content, `with` set on it: written over, deleted, and each taken back.
+fn kept_and_given_back(label: &str, set: &dyn Fn(&Path)) {
+    let (root, data, src) = (test_dir(&format!("{label}-root")), test_dir(&format!("{label}-data")), test_dir(&format!("{label}-src")));
+    let (m, d) = (root.join("m.txt"), root.join("d.txt"));
+    let (hm, hd) = (write_file(&root, "m.txt", b"old m"), write_file(&root, "d.txt", b"old d"));
+    set(&m);
+    set(&d);
+    let before = (marks_of(&m), marks_of(&d));
+    let (new, hash) = write_src(&src, "new", b"new m");
+    applied(&data, &mk_req("wb_t", &root, vec![mk_modify("m.txt", hm, new, hash), mk_delete("d.txt", hd)]));
+    assert_eq!((fs::read(&m).unwrap(), marks_of(&m)), (b"new m".to_vec(), before.0));
+    assert!(!d.exists());
+    undone(&data, "wb_t", "un_t");
+    assert_eq!((fs::read(&m).unwrap(), fs::read(&d).unwrap()), (b"old m".to_vec(), b"old d".to_vec()));
+    assert_eq!((marks_of(&m), marks_of(&d)), before);
+    assert_no_tmp(&root);
+}
+
+#[cfg(windows)]
+mod on_windows {
+    use super::*;
+    use crate::local::writeback::helpers::{HIDDEN, SYSTEM};
+
+    fn set(path: &Path, attributes: u32) {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        let sign = |bit: u32, name: &str| format!("{}{name}", if attributes & bit == 0 { '-' } else { '+' });
+        let args = [sign(HIDDEN, "h"), sign(SYSTEM, "s")];
+        let out = std::process::Command::new("attrib").args(args).arg(path).creation_flags(CREATE_NO_WINDOW).output().unwrap();
+        assert!(out.status.success(), "{out:?}");
+        assert_eq!(marks_of(path), attributes);
+    }
+
+    #[test]
+    fn a_hidden_file_stays_hidden_and_comes_back_hidden() {
+        for (n, bits) in [HIDDEN, SYSTEM, HIDDEN | SYSTEM, 0].into_iter().enumerate() {
+            kept_and_given_back(&format!("wt-hidden{n}"), &|path| set(path, bits));
+        }
+    }
+
+    // Shown by the user since: theirs, and an undo does not hide it again.
+    #[test]
+    fn what_the_user_did_to_the_marks_since_stays() {
+        let (root, data, src) = (test_dir("wt-shown-root"), test_dir("wt-shown-data"), test_dir("wt-shown-src"));
+        let old = write_file(&root, "m.txt", b"old");
+        set(&root.join("m.txt"), HIDDEN);
+        let (new, hash) = write_src(&src, "new", b"new");
+        applied(&data, &mk_req("wb_t", &root, vec![mk_modify("m.txt", old, new, hash)]));
+        set(&root.join("m.txt"), 0);
+        undone(&data, "wb_t", "un_t");
+        assert_eq!((fs::read(root.join("m.txt")).unwrap(), marks_of(&root.join("m.txt"))), (b"old".to_vec(), 0));
+    }
+
+    // A record from before the marks were kept: nobody knows them, so those of now stay.
+    #[test]
+    fn an_old_record_changes_no_marks() {
+        let (root, data, src) = (test_dir("wt-old-root"), test_dir("wt-old-data"), test_dir("wt-old-src"));
+        let old = write_file(&root, "m.txt", b"old");
+        let (new, hash) = write_src(&src, "new", b"new");
+        applied(&data, &mk_req("wb_t", &root, vec![mk_modify("m.txt", old, new, hash)]));
+        let record = data.join("wb_t");
+        let mut journal = journal::read(&record).unwrap();
+        assert_eq!(journal.ops[0].traits.before, Some(0));
+        journal.ops[0].traits = Traits::default();
+        journal::write(&record, &journal).unwrap();
+        assert!(!fs::read_to_string(record.join(journal::JOURNAL_FILE)).unwrap().contains("traits"));
+        set(&root.join("m.txt"), HIDDEN);
+        undone(&data, "wb_t", "un_t");
+        assert_eq!((fs::read(root.join("m.txt")).unwrap(), marks_of(&root.join("m.txt"))), (b"old".to_vec(), HIDDEN));
+    }
+
+    // Taken back in the middle, by the program that failed or by the next start: as before, marks and all.
+    #[test]
+    fn a_rollback_gives_the_marks_back() {
+        let (root, data, src) = (test_dir("wt-roll-root"), test_dir("wt-roll-data"), test_dir("wt-roll-src"));
+        let (a, b) = (write_file(&root, "a.txt", b"old a"), write_file(&root, "b.txt", b"old b"));
+        set(&root.join("a.txt"), HIDDEN);
+        let (new, hash) = write_src(&src, "new", b"new");
+        let hooks = TestHooks { crash: Some(CrashPoint::AfterOp(0)), ..Default::default() };
+        let req = mk_req("wb_t", &root, vec![mk_modify("a.txt", a, new.clone(), hash.clone()), mk_modify("b.txt", b, new, hash)]);
+        writer(hooks).apply(&data, &req).unwrap_err();
+        fs::write(root.join("b.txt"), b"the user's").unwrap();
+        // The user's file is in the way, so the first one goes back as well.
+        plain_writer().recover(&data).unwrap();
+        assert_eq!((fs::read(root.join("a.txt")).unwrap(), marks_of(&root.join("a.txt"))), (b"old a".to_vec(), HIDDEN));
+    }
+}
+
+#[cfg(unix)]
+mod on_unix {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+
+    fn set(path: &Path, bits: u32) {
+        fs::set_permissions(path, fs::Permissions::from_mode(bits)).unwrap();
+    }
+
+    #[test]
+    fn the_permission_bits_stay_and_come_back() {
+        for bits in [0o644, 0o640, 0o600, 0o664] {
+            kept_and_given_back(&format!("wt-bits{bits:o}"), &|path| set(path, bits));
+        }
+    }
 }
 
 // The user has `A.TXT` and the member calls it `a.txt`: written over, deleted, and each taken back, the file has the
@@ -55,4 +166,13 @@ fn a_name_in_the_record_that_leads_elsewhere_is_refused() {
         journal::write(&record, &journal).unwrap();
         assert!(undo_request(&record, "un_t").is_err(), "{bad}");
     }
+}
+
+#[test]
+fn the_marks_to_give() {
+    let traits = Traits { before: Some(2), after: Some(3), ..Traits::default() };
+    let give = |traits: &Traits, now| marks_to_give(traits, Direction::Restore, now, MODE_FILE);
+    assert_eq!((give(&traits, None), give(&traits, Some(3))), (Some(2), Some(2)));
+    assert_ne!(give(&traits, Some(4)), Some(2), "changed since by the user");
+    assert_eq!(give(&Traits::default(), None), None);
 }

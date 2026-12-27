@@ -8,7 +8,7 @@ use super::CrashPoint;
 #[cfg(unix)]
 use super::guard::Act;
 use super::guard::Dropped;
-use super::helpers::{check_parents_live, io_err, is_busy_error, join_rel, parent_rels, unix_mode};
+use super::helpers::{check_parents_live, io_err, is_busy_error, join_rel, marks, marks_to_give, parent_rels};
 use super::{JournalCtx, MODE_FILE, StepResult, WritebackError, Writer};
 
 impl Writer {
@@ -75,6 +75,19 @@ impl Writer {
         found.map_err(|e| io_err("read the backup", e))
     }
 
+    /// The marks that the file of the op is to have next, by those it has now. On the way out both are noted in the
+    /// journal, for the way back and for an undo; they are on the disk with its next change.
+    fn take_marks(ctx: &mut JournalCtx<'_>, k: usize, dir: Direction, target_mode: u32) -> Option<u32> {
+        let op = &mut ctx.journal.ops[k];
+        let now = fs::symlink_metadata(join_rel(&ctx.journal.root, op.place())).ok().map(|meta| marks(&meta));
+        let next = marks_to_give(&op.traits, dir, now, target_mode);
+        if dir == Direction::Forward && now.is_some() {
+            op.traits.before = now;
+            op.traits.after = next.filter(|_| op.kind != OpKind::Delete);
+        }
+        next
+    }
+
     fn exec_modify(&self, ctx: &mut JournalCtx<'_>, k: usize, dir: Direction) -> Result<StepResult, WritebackError> {
         let rel = ctx.journal.ops[k].place().to_string();
         let target = join_rel(&ctx.journal.root, &rel);
@@ -107,8 +120,8 @@ impl Writer {
         }
 
         // M1: Stage new content beside target.
-        let orig_mode = fs::symlink_metadata(&target).ok().map(|m| unix_mode(&m));
-        self.stage_image(ctx, k, &img_rel, &stage_path, orig_mode, target_mode, exp_new.as_deref())?;
+        let marks = Writer::take_marks(ctx, k, dir, target_mode);
+        self.stage_image(ctx, k, &img_rel, &stage_path, marks, target_mode, exp_new.as_deref())?;
         #[cfg(test)]
         self.maybe_crash(CrashPoint::AfterStaged(k))?;
         ctx.journal.ops[k].phase = Phase::M1;
@@ -293,6 +306,7 @@ impl Writer {
         if self.is_written_in(&target) {
             return Ok(StepResult::Busy { putback_failed: false });
         }
+        Writer::take_marks(ctx, k, dir, MODE_FILE);
         self.fire_move_aside(k, &target);
         if old_path.exists() {
             return Err(io_err("old path exists before delete", io::Error::new(io::ErrorKind::AlreadyExists, "old exists")));
@@ -380,7 +394,8 @@ impl Writer {
         }
 
         // A1: Stage new content.
-        self.stage_image(ctx, k, &img_rel, &stage_path, None, target_mode, img_hash.as_deref())?;
+        let marks = marks_to_give(&ctx.journal.ops[k].traits, dir, None, target_mode);
+        self.stage_image(ctx, k, &img_rel, &stage_path, marks, target_mode, img_hash.as_deref())?;
         #[cfg(test)]
         self.maybe_crash(CrashPoint::AfterStaged(k))?;
         ctx.journal.ops[k].phase = Phase::A1;
@@ -455,7 +470,13 @@ impl Writer {
                 Ok(false) => return Ok(StepResult::Conflict),
                 Err(_) => return Ok(StepResult::Busy { putback_failed: false }),
             }
-            self.touch(ctx, k, Act::Mode(&target, target_mode)).map_err(|e| io_err("chmod set", e))?;
+            let known = ctx.journal.ops[k].traits.clone();
+            let bits = Writer::take_marks(ctx, k, dir, target_mode).ok_or_else(|| io_err("chmod set", io::ErrorKind::NotFound.into()))?;
+            if ctx.journal.ops[k].traits != known {
+                // On record first: after a power cut nothing else tells what they were.
+                journal::write(ctx.jdir, ctx.journal).map_err(|e| io_err("write C0", e))?;
+            }
+            self.touch(ctx, k, Act::Mode(&target, bits)).map_err(|e| io_err("chmod set", e))?;
         }
         #[cfg(not(unix))]
         {
