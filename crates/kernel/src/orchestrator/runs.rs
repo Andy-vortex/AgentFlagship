@@ -6,8 +6,8 @@
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 use serde_json::{Map, Value, json};
 
-use super::delivery;
 use super::text::js_tail;
+use super::{carry_on, delivery};
 use crate::error::{ApiError, ApiResult};
 use crate::local::publish::is_over;
 use crate::{repo, util};
@@ -255,14 +255,28 @@ pub fn truthy(v: &Value) -> bool {
     }
 }
 
+/// What the user can do now with a stored run that is back where it was before a "go on".
+fn what_now(conn: &Connection, run: &Value) -> ApiResult<String> {
+    let mut limits = Map::new();
+    for (task, thread) in run["taskThreads"].as_object().into_iter().flatten() {
+        let thread = get_thread(conn, thread.as_str().unwrap_or_default())?;
+        limits.insert(task.clone(), thread.map_or(Value::Null, |t| t["maxAttempts"].clone()));
+    }
+    let attempts = run["attempts"].as_array().map(Vec::as_slice).unwrap_or_default();
+    let tries = carry_on::tries_left(attempts, &carry_on::tasks(run), |id| limits.get(id).and_then(Value::as_i64));
+    Ok(carry_on::what_now(run, tries))
+}
+
 /// A run whose dispatch failed before anything of it was started.
 pub fn mark_unstarted(conn: &Connection, run_id: &str, why: &str) -> ApiResult<()> {
     if let Some(mut run) = get_run(conn, run_id)? {
-        if !super::carry_on::put_back_stored(&mut run) {
+        if carry_on::put_back_stored(&mut run) {
+            run["summary"] = json!(format!("{why}{}{}", carry_on::back_again(&run), what_now(conn, &run)?));
+        } else {
             run["interruptedPhase"] = run["phase"].clone();
             run["phase"] = json!("INTERRUPTED");
+            run["summary"] = json!(why);
         }
-        run["summary"] = json!(why);
         save_run(conn, run_id, &run)?;
     }
     Ok(())
@@ -335,11 +349,11 @@ pub fn recover_where(conn: &mut Connection, wanted: impl Fn(&str) -> bool) -> Ap
             next["settled"] = json!(true);
         }
         next["interruptedPhase"] = json!(phase);
-        // Nothing new had come of the user's "go on": the delivery it began with is there as before.
+        // A "go on" that did not come to its end is as if nobody had clicked.
         let mut before = run.clone();
-        if super::carry_on::put_back_stored(&mut before) {
+        if carry_on::put_back_stored(&mut before) {
+            note = format!("续做因重启而中断，没有自动重跑，{}\n{}", carry_on::back_again(&before), what_now(&tx, &before)?);
             next = before;
-            note = "续做因重启而中断，没有自动重跑。续做之前的那份交付还在，可以在恢复区再点“续做”，或者按它原来的状态决定。".into();
         }
         next["summary"] = json!(note);
         save_run(&tx, &run_id, &next)?;

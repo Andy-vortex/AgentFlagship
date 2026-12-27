@@ -67,6 +67,9 @@ fn sort_tasks(tasks: &[Value]) -> Vec<Value> {
     sorted
 }
 
+/// A run cannot be gone on with while the end of it is still being put in order.
+const WRAPS_UP: &str = "这一轮还在收尾，请过一会儿再点一次";
+
 /// `dispatchProposedTasks`: creates the run's threads and candidate, then schedules them.
 pub async fn dispatch(state: &Shared, session_id: &str, tasks: &[Value], goal: &str, mut opts: DispatchOptions) -> Result<(), String> {
     let sid = session_id.to_string();
@@ -77,7 +80,7 @@ pub async fn dispatch(state: &Shared, session_id: &str, tasks: &[Value], goal: &
     let sorted = graph::validate(&sort_tasks(tasks), GraphOptions { strict: false, full_plan: false })?;
     let registry = state.orchestrator.registry();
     if registry.run(&opts.run_id).is_some() {
-        return Ok(());
+        return if opts.recovery.is_some() { Err(WRAPS_UP.into()) } else { Ok(()) };
     }
     let workspace_key = session["workspacePath"].as_str().unwrap_or_default().to_string();
     let local = work::find(state, &workspace_key).await?;
@@ -134,7 +137,9 @@ pub async fn dispatch(state: &Shared, session_id: &str, tasks: &[Value], goal: &
         }
         evidence.insert("publishIntent".into(), json!(""));
         evidence.insert("feedbackId".into(), json!(""));
-        evidence.insert(carry_on::CONTINUED.into(), snapshot[carry_on::CONTINUED].clone());
+        for key in [carry_on::CONTINUED, carry_on::LEFT] {
+            evidence.insert(key.into(), snapshot[key].clone());
+        }
     } else {
         evidence.insert("attempts".into(), json!([]));
     }
@@ -193,7 +198,7 @@ pub async fn dispatch(state: &Shared, session_id: &str, tasks: &[Value], goal: &
     let run_ref: RunRef = Arc::new(Mutex::new(run));
     let Some(ctl) = registry.insert(run_ref.clone(), |order| RunCtl::new(&opts.run_id, session_id, abort_tx, order).marked(mark)) else {
         if registry.run(&opts.run_id).is_some() {
-            return Ok(());
+            return if opts.recovery.is_some() { Err(WRAPS_UP.into()) } else { Ok(()) };
         }
         return Err(not_started(state, session_id, &opts.run_id, opts.recovery.is_some()).await);
     };
@@ -387,7 +392,7 @@ pub(super) async fn worker_ended(state: &Shared, run: &RunRef, task: String) {
     if state.orchestrator.shutting_down() || super::exit_confirm::is_shutdown_abandoned(state) {
         return;
     }
-    let done = run.commits.contains_key(&task);
+    let done = run.commits.contains_key(&task) && !carry_on::cut_again(&run, &task);
     run.states.insert(task, if done { TaskState::Done } else { TaskState::Failed });
     if !run.feedback_emitted && !run.finalizing {
         persist_logged(state, &run, "RUNNING").await;
@@ -558,6 +563,13 @@ async fn pump(state: &Shared, run_ref: RunRef) {
         let pending: Vec<String> = run.states.iter().filter(|(_, s)| **s == TaskState::Pending).map(|(id, _)| id.clone()).collect();
         for id in pending {
             end_unstarted(state, &mut run, &id, "已取消，未派发").await;
+        }
+    }
+    // What a "go on" would still do could not be used any more: nobody is asked, or paid, for it.
+    if carry_on::going_on(&run) && run.states.values().any(|s| *s == TaskState::Failed) {
+        let pending: Vec<String> = run.states.iter().filter(|(_, s)| **s == TaskState::Pending).map(|(id, _)| id.clone()).collect();
+        for id in pending {
+            end_unstarted(state, &mut run, &id, "这次续做已经做不成了，没有再派工").await;
         }
     }
     let (mut next, mut blocked) = ready(&run);

@@ -44,7 +44,12 @@ pub fn prior_files(run: &Run, task_id: &str) -> Vec<String> {
 fn prior_in(attempts: &[Value], task_id: &str) -> Vec<String> {
     attempts
         .iter()
-        .filter(|a| a["taskId"] == task_id && a["after"].as_str().is_some_and(|s| !s.is_empty()) && a["receipt"] == "PASSED")
+        .filter(|a| {
+            a[super::delivery::ASIDE] != true
+                && a["taskId"] == task_id
+                && a["after"].as_str().is_some_and(|s| !s.is_empty())
+                && a["receipt"] == "PASSED"
+        })
         .flat_map(|a| a["files"].as_array().cloned().unwrap_or_default())
         .filter_map(|f| f.as_str().map(str::to_string))
         .collect()

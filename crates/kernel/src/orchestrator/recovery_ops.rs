@@ -149,6 +149,13 @@ async fn carry_out(state: &Shared, session_id: &str, run_id: &str, value: &Value
         Some((r, _)) => r.lock().await.states.get(task) == Some(&TaskState::Pending),
         None => false,
     };
+    // The end of the run is stored before its candidate is put in order: the click waits for that.
+    if action == "resume"
+        && !active
+        && let Some((r, _)) = &live
+    {
+        drop(r.lock().await);
+    }
     if action == "reassign" {
         let suggestion = &preview["suggestion"];
         if suggestion["taskId"] != task_id.as_str()
@@ -267,7 +274,7 @@ async fn carry_out(state: &Shared, session_id: &str, run_id: &str, value: &Value
         }
         if let Err(e) = resume(state, session_id, run_id, &run, preview, integration.clone()).await {
             super::preflight::clear_prepare_lock(run_id);
-            return Err(conflict(e));
+            return Err(conflict(not_begun(state, &run, e).await));
         }
     }
     if publishing && run["targetKind"] == LOCAL_FOLDER {
@@ -487,7 +494,9 @@ fn claim_change(
                 }
             }
             if carry_on::open(run) {
-                carry_on::claim(&mut next);
+                // `run` has the lists of this click already.
+                let stored = runs::get_run(conn, s(run, "runId")).map_err(|e| e.message)?;
+                carry_on::claim(&mut next, stored.map_or(Value::Null, |r| r["routes"].clone()));
             }
             next["phase"] = json!("PREPARING");
             next["resumed"] = json!(true);
@@ -528,6 +537,42 @@ fn claim_change(
     Ok(())
 }
 
+/// A click was stored, and then nothing could be started: `run` is again what it was before. What is told.
+async fn not_begun(state: &Shared, run: &Value, why: String) -> String {
+    let (before, rid, told) = (run.clone(), s(run, "runId").to_string(), why.clone());
+    let stored = state
+        .db
+        .call(move |conn: &mut Connection| {
+            let tx = conn.transaction()?;
+            let Some(mut now) = runs::get_run(&tx, &rid)?.filter(|now| ["PREPARING", "RUNNING"].contains(&s(now, "phase"))) else {
+                return Ok(()); // told already
+            };
+            if now[carry_on::CONTINUED].is_object() {
+                runs::mark_unstarted(&tx, &rid, &format!("没有开始：{told}。"))?;
+            } else {
+                for key in ["phase", "settled", "resumed", "feedbackId", "publishIntent"] {
+                    now[key] = before[key].clone();
+                }
+                runs::save_run(&tx, &rid, &now)?;
+            }
+            Ok(tx.commit()?)
+        })
+        .await;
+    match stored {
+        Ok(()) => {
+            let sid = s(run, "sessionId").to_string();
+            if let Ok(Some(session)) = state.db.call(move |conn| repo::get_session(conn, &sid)).await {
+                emit(state, "SESSION_UPDATED", "session", session);
+            }
+            why
+        }
+        Err(e) => {
+            crate::logging::error("RUN", "没有开始的运行未能放回", json!({"runId": run["runId"], "error": e.message}));
+            format!("{why}。没有派工，但记录没能改回来：重启程序以后，它会带着原来的交付回到恢复区")
+        }
+    }
+}
+
 /// Dispatches a resumed run again from the inspected rows.
 async fn resume(
     state: &Shared,
@@ -558,18 +603,29 @@ async fn resume(
         })
         .collect();
     let locked = run["lockedAgentIds"].as_object().cloned().unwrap_or_default();
+    // What waits stays as it is: a "go on" works on a candidate of its own.
+    let fork = match &integration {
+        Some(waits) if carry_on::open(run) => Some(Arc::new(waits.fork(run_id).await.map_err(|e| e.to_string())?)),
+        _ => None,
+    };
     let options = DispatchOptions {
         run_id: run_id.into(),
         attachments,
         locked,
         allow_auto_publish: false,
         level: None,
-        recovery: Some((integration, rows)),
+        recovery: Some((fork.clone().or(integration), rows)),
         disable_prerequisites: false,
         hold: None,
         way: None, // the record's
     };
-    dispatch(state, session_id, &tasks, s(run, "goal"), options).await
+    let begun = dispatch(state, session_id, &tasks, s(run, "goal"), options).await;
+    if let (Err(_), Some(fork)) = (&begun, fork)
+        && let Err(e) = fork.close(false).await
+    {
+        crate::logging::warn("REVIEW", "续做的候选工作树未清理", json!({"error": e.to_string()}));
+    }
+    begun
 }
 
 /// `settleRecoveredRun`: records the feedback of a run whose result already landed.

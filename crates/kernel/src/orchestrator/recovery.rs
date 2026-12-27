@@ -10,6 +10,7 @@ use serde_json::{Value, json};
 
 use super::adjustment::{Adjust, affected, can_resume_with, suggest};
 use super::carry_on;
+use super::claude_quota::QuotaStop;
 use super::delivery::{has_review, held, may_check_target, returned, unfinished_of};
 use super::git_run::{self, Answers, Base, RunIntegration};
 use super::graph::{self, GraphOptions};
@@ -23,6 +24,8 @@ use crate::local::work::LOCAL_FOLDER;
 use crate::repo;
 use crate::server::Shared;
 use rusqlite::Connection;
+
+const LANDED: &str = "原目标已包含验收结果，只需补记";
 
 /// `MAX_RELAY_ATTEMPTS`.
 const MAX_RELAY_ATTEMPTS: i64 = 3;
@@ -231,9 +234,7 @@ pub async fn inspect(state: &Shared, run: &Value, agents: &[Value], active: bool
     if active {
         return Ok(found);
     }
-    if carry_on::open(run) {
-        offer_to_go_on(state, run, agents, &answers, &mut found).await?;
-    }
+    let spent = carry_on::open(run) && offer_to_go_on(state, run, agents, &answers, &mut found).await?;
     let mut actions = arr(&found.preview["actions"]).to_vec();
     actions.retain(|a| a == "end" || a == "dismiss");
     // The buttons by the names they have on the card.
@@ -242,12 +243,16 @@ pub async fn inspect(state: &Shared, run: &Value, agents: &[Value], active: bool
         false if !actions.is_empty() => "可以点“不采纳建议”来收起这张卡片，这一轮保持原样。",
         false => "",
     };
+    if let Some(told) = carry_on::left_behind(run, false) {
+        found.preview["reason"] = json!(format!("{}\n{told}", s(&found.preview, "reason")));
+    }
     if let Some(why) = super::late::held_up(state, s(run, "runId"), way_out).await {
         found.preview["actions"] = json!(actions);
         found.preview["reason"] = json!(why);
     }
     // Wherever the user decides about it, whatever else there is to say.
     if let Some(told) = unfinished_of(run) {
+        let told = if spent { QuotaStop::without_going_on(&told) } else { told };
         found.preview["reason"] = json!(format!("{}\n{told}", s(&found.preview, "reason")));
         found.preview["unfinished"] = json!(told);
     }
@@ -255,9 +260,13 @@ pub async fn inspect(state: &Shared, run: &Value, agents: &[Value], active: bool
 }
 
 /// Adds "续做" to what the user can do with a run that waits with work cut short, or says why it cannot go on.
-async fn offer_to_go_on(state: &Shared, run: &Value, agents: &[Value], answers: &Answers, found: &mut Inspection) -> ApiResult<()> {
+/// Whether that is since the tries are used up.
+async fn offer_to_go_on(state: &Shared, run: &Value, agents: &[Value], answers: &Answers, found: &mut Inspection) -> ApiResult<bool> {
     if arr(&found.preview["actions"]).iter().any(|a| a == "prepare") {
-        return Ok(()); // the check of it comes first
+        return Ok(false); // the check of it comes first
+    }
+    if found.preview["reason"] == LANDED {
+        return Ok(false); // it is where it was to go
     }
     let other = inspect_with(state, &carry_on::as_interrupted(run), agents, false, answers).await?;
     let redo = carry_on::tasks(run);
@@ -269,16 +278,31 @@ async fn offer_to_go_on(state: &Shared, run: &Value, agents: &[Value], answers: 
     let spent = to_do.iter().find(|r| r["remaining"].as_i64().unwrap_or(0) == 0);
     let nobody = to_do.iter().find(|r| arr(&r["routes"]).is_empty());
     let refused = match (can, spent, nobody) {
-        (false, ..) => Some(format!("现在不能续做：{}", s(&other.preview, "reason"))),
-        (true, Some(row), _) => Some(format!("不能再续做：“{}”已用尽 {} 次尝试。", s(row, "title"), row["attempts"])),
+        // The same finding stops all of it, and was told.
+        (false, ..) if s(&found.preview, "reason").contains(s(&other.preview, "reason")) => Some(String::new()),
+        (false, ..) => Some(format!("\n现在不能续做：{}", s(&other.preview, "reason"))),
+        (true, Some(row), _) => Some(format!("\n“{}”已用尽 {} 次尝试。{}", s(row, "title"), row["attempts"], carry_on::what_now(run, 0))),
         (true, None, Some(row)) => {
-            Some(format!("现在不能续做：没有能做“{}”的成员和模型，请检查成员、额度和设置后重新核对。", s(row, "title")))
+            Some(format!("\n现在不能续做：没有能做“{}”的成员和模型，请检查成员、额度和设置后重新核对。", s(row, "title")))
         }
         (true, None, None) => None,
     };
+    if waiting {
+        found.preview["reason"] = json!(match s(run, "phase") {
+            "NEEDS_REWORK" => "复核要求返工，没有合入。因为有成员的交付可能没做完，软件没有自动重做，等你决定。",
+            _ => "这一轮没有通过验收，没有合入。因为有成员的交付可能没做完，软件没有自动重做，等你决定。",
+        });
+        // Its advice is not to start again for now: this is the user's to say.
+        found.preview.as_object_mut().map(|m| m.remove("suggestion"));
+        let mut actions = arr(&found.preview["actions"]);
+        if !actions.iter().any(|a| a == "dismiss") {
+            actions.push(json!("dismiss"));
+            found.preview["actions"] = json!(actions);
+        }
+    }
     if let Some(why) = refused {
-        found.preview["reason"] = json!(format!("{}\n{why}", s(&found.preview, "reason")));
-        return Ok(());
+        found.preview["reason"] = json!(format!("{}{why}", s(&found.preview, "reason")));
+        return Ok(can && spent.is_some());
     }
     let ids: Vec<Value> = to_do.iter().map(|r| r["id"].clone()).collect();
     for row in rows.iter_mut().filter(|r| r["status"] == "reuse" && ids.contains(&r["id"])) {
@@ -288,33 +312,19 @@ async fn offer_to_go_on(state: &Shared, run: &Value, agents: &[Value], answers: 
     let at = actions.iter().position(|a| a == "end" || a == "dismiss").unwrap_or(actions.len());
     actions.insert(at, json!("resume"));
     if waiting {
-        found.preview["reason"] = json!(match s(run, "phase") {
-            "NEEDS_REWORK" => "复核要求返工，没有合入。因为有成员的交付可能没做完，软件没有自动重做，等你决定。",
-            _ => "这一轮没有通过验收，没有合入。因为有成员的交付可能没做完，软件没有自动重做，等你决定。",
-        });
-        // Its advice is not to start again for now: this is the user's to say.
-        found.preview.as_object_mut().map(|m| m.remove("suggestion"));
-        if !actions.iter().any(|a| a == "dismiss") {
-            actions.push(json!("dismiss"));
-        }
         found.integration = other.integration;
     }
     found.preview["tasks"] = json!(rows);
     found.preview["actions"] = json!(actions);
     found.preview["continues"] = json!({"tasks": ids, "shown": other.preview["shown"]});
-    Ok(())
+    Ok(false)
 }
 
 /// Nothing below may change a repository: what Git answered once is taken to hold until the end.
 pub(super) async fn inspect_with(state: &Shared, run: &Value, agents: &[Value], active: bool, answers: &Answers) -> ApiResult<Inspection> {
     let facts = facts(state, run).await?;
     let thread = |id: &str| facts.threads.get(id);
-    let prepare = run["phase"] == "BLOCKED"
-        && run["settled"] == true
-        && run["blockReason"] == "MISSING_DEPENDENCY"
-        && run["preflight"]["eligible"] == true
-        && run["preflight"]["sha"] == run["candidateSha"]
-        && present(&run["preflight"], "lockHash");
+    let prepare = run["settled"] == true && carry_on::prepares(run);
     let tasks = arr(&run["tasks"]);
     let locks = run["lockedAgentIds"].as_object().cloned().unwrap_or_default();
     let mut rows: Vec<Value> = tasks
@@ -708,7 +718,7 @@ pub(super) async fn inspect_with(state: &Shared, run: &Value, agents: &[Value], 
     .await;
     match checked {
         Ok(Some(_)) => {
-            preview["reason"] = json!("原目标已包含验收结果，只需补记");
+            preview["reason"] = json!(LANDED);
             return finish(preview, rows, vec![], integration);
         }
         Ok(None) => {}
@@ -753,8 +763,7 @@ pub async fn previews(state: &Shared, session: &Value, runs_of_session: &[Value]
         let active = run["phase"] == "RUNNING";
         let inspection = inspect(state, run, &agents, active).await?;
         let preview = inspection.preview;
-        let has_prepare =
-            preview["actions"].as_array().is_some_and(|a| a.iter().any(|x| x == "prepare")) || preview["continues"].is_object();
+        let has_prepare = preview["actions"].as_array().is_some_and(|a| a.iter().any(|x| x == "prepare")) || carry_on::open(run);
         // A run on a local folder keeps the copy from being updated until the user decided: always shown.
         let kept = run["targetKind"] == LOCAL_FOLDER && undecided(run);
         if !kept

@@ -5,6 +5,7 @@
 
 use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::Duration;
 
 use tokio::sync::Mutex;
@@ -477,6 +478,28 @@ pub struct RunIntegration {
     pub execution_path: PathBuf,
     scratch: PathBuf,
     state: Mutex<State>,
+    /// The candidate this one was forked from.
+    origin: Option<Arc<RunIntegration>>,
+}
+
+/// A new branch at `from`, in a work tree of its own in a fresh folder of the temp folder: branch, work tree, folder.
+async fn new_candidate(workspace: &Path, run_id: &str, from: &str) -> R<(String, PathBuf, PathBuf)> {
+    let name = format!("agentoffice-run-{}", util::hex(&util::random_bytes::<4>()));
+    let made = std::env::temp_dir().join(&name);
+    std::fs::create_dir(&made).map_err(|e| GitError::Failed(format!("Cannot create Git candidate worktree: {e}")))?;
+    let scratch = realpath(&made)?;
+    let execution_path = scratch.join("checkout");
+    let mut safe: String =
+        run_id.chars().map(|c| if c.is_ascii_alphanumeric() || c == '_' || c == '-' { c } else { '-' }).take(32).collect();
+    if safe.is_empty() {
+        safe = "run".into();
+    }
+    let branch = format!("agentoffice/run-{safe}-{}", &name[name.len() - 6..]);
+    if let Err(e) = git(workspace, &["worktree", "add", "-b", &branch, &text(&execution_path), from]).await {
+        let _ = std::fs::remove_dir(&scratch);
+        return fail(format!("Cannot create Git candidate worktree: {e}"));
+    }
+    Ok((branch, execution_path, scratch))
 }
 
 impl RunIntegration {
@@ -498,21 +521,7 @@ impl RunIntegration {
         let original_branch =
             checked_out_branch(&workspace).await.map_err(|e| GitError::Failed(format!("Cannot start on a detached Git HEAD: {e}")))?;
         let original_head = head(&workspace).await?;
-        let name = format!("agentoffice-run-{}", util::hex(&util::random_bytes::<4>()));
-        let made = std::env::temp_dir().join(&name);
-        std::fs::create_dir(&made).map_err(|e| GitError::Failed(format!("Cannot create Git candidate worktree: {e}")))?;
-        let scratch = realpath(&made)?;
-        let execution_path = scratch.join("checkout");
-        let mut safe: String =
-            run_id.chars().map(|c| if c.is_ascii_alphanumeric() || c == '_' || c == '-' { c } else { '-' }).take(32).collect();
-        if safe.is_empty() {
-            safe = "run".into();
-        }
-        let candidate_branch = format!("agentoffice/run-{safe}-{}", &name[name.len() - 6..]);
-        if let Err(e) = git(&workspace, &["worktree", "add", "-b", &candidate_branch, &text(&execution_path), &original_head]).await {
-            let _ = std::fs::remove_dir(&scratch);
-            return fail(format!("Cannot create Git candidate worktree: {e}"));
-        }
+        let (candidate_branch, execution_path, scratch) = new_candidate(&workspace, run_id, &original_head).await?;
         Ok(RunIntegration {
             workspace,
             repository,
@@ -522,7 +531,30 @@ impl RunIntegration {
             execution_path,
             scratch,
             state: Mutex::new(State { integrated: original_head, removed: false, closed: false }),
+            origin: None,
         })
+    }
+
+    /// A candidate of its own that goes on from this one as it is now. This one stays as it is, whatever comes of the other.
+    pub async fn fork(self: &Arc<Self>, run_id: &str) -> R<RunIntegration> {
+        let from = self.source_ref().await;
+        let (candidate_branch, execution_path, scratch) = new_candidate(&self.workspace, run_id, &from).await?;
+        Ok(RunIntegration {
+            workspace: self.workspace.clone(),
+            repository: self.repository.clone(),
+            original_branch: self.original_branch.clone(),
+            original_head: self.original_head.clone(),
+            candidate_branch,
+            execution_path,
+            scratch,
+            state: Mutex::new(State { integrated: from, removed: false, closed: false }),
+            origin: Some(self.clone()),
+        })
+    }
+
+    /// The candidate this one was forked from.
+    pub fn origin(&self) -> Option<Arc<RunIntegration>> {
+        self.origin.clone()
     }
 
     /// `RunIntegration.reconnect`: take over the candidate a run kept across a restart.
@@ -565,6 +597,7 @@ impl RunIntegration {
             execution_path: candidate_path.into(),
             scratch,
             state: Mutex::new(State { integrated: candidate_sha.into(), removed: false, closed: false }),
+            origin: None,
         };
         {
             let state = run.state.lock().await;

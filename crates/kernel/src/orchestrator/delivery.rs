@@ -372,11 +372,19 @@ pub fn criteria_for(tasks: &[Value]) -> Vec<(String, String, String)> {
     out
 }
 
+/// Marks an attempt of a "go on" that came to nothing (`carry_on`): it counts as a try, and is no part of the candidate.
+pub const ASIDE: &str = "aside";
+
+/// The attempts that the candidate is made of.
+fn of_candidate(attempts: &[Value]) -> impl Iterator<Item = &Value> {
+    attempts.iter().filter(|a| a[ASIDE] != true)
+}
+
 /// `independent`: every recorded attempt was made by someone other than the reviewer.
 pub fn independent(reviewer: &str, attempts: &[Value]) -> bool {
     !reviewer.is_empty()
         && !attempts.is_empty()
-        && attempts.iter().all(|a| a["agentId"].as_str().is_some_and(|id| !id.is_empty() && id != reviewer))
+        && of_candidate(attempts).all(|a| a["agentId"].as_str().is_some_and(|id| !id.is_empty() && id != reviewer))
 }
 
 /// `affectedTasks`: the targets and everything that depends on them.
@@ -397,14 +405,14 @@ pub fn affected_tasks(tasks: &[Value], targets: &[String]) -> Vec<String> {
 
 fn evidence_for(tasks: &[Value], attempts: &[Value]) -> Value {
     let mut last: HashMap<String, &Value> = HashMap::new();
-    for a in attempts {
+    for a in of_candidate(attempts) {
         last.insert(s(a, "taskId").to_string(), a);
     }
     let rows: Vec<Value> = tasks
         .iter()
         .map(|task| {
             let id = s(task, "id");
-            let history: Vec<&Value> = attempts.iter().filter(|a| a["taskId"] == id).collect();
+            let history: Vec<&Value> = of_candidate(attempts).filter(|a| a["taskId"] == id).collect();
             let delivery = last.get(id);
             let affected = affected_tasks(tasks, &[id.to_string()]);
             let downstream: Vec<String> =

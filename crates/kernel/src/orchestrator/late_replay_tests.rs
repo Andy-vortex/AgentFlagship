@@ -667,3 +667,52 @@ fn a_plan_that_comes_after_the_stop_stands_below_it() {
         });
     }
 }
+
+/// A file of a "go on" that came to nothing, read after the run was made what it was before the click: what was paid
+/// for is on record, and what the user can merge stays as it is, whether that go had ended by then or not.
+#[test]
+fn a_file_of_a_go_that_is_undone_changes_nothing_that_stands() {
+    kernel(async {
+        let f = Fixture::new("late-go").await;
+        let mut stands = f.run().await;
+        for (key, value) in [
+            ("phase", json!("REVIEWED")),
+            ("settled", json!(true)),
+            ("candidateSha", json!("before")),
+            ("review", json!({"sha": "before"})),
+            ("attempts", json!([{"id": "1", "taskId": "a"}])),
+            ("leftBehind", json!([null])),
+        ] {
+            stands[key] = value;
+        }
+        for (phase, continued) in [("RUNNING", json!({"phase": "REVIEWED"})), ("REVIEWED", Value::Null)] {
+            let mut file = stands.clone();
+            for (key, value) in [
+                ("phase", json!(phase)),
+                ("continued", continued),
+                ("candidateSha", json!("new")),
+                ("review", json!({"sha": "new"})),
+                ("attempts", json!([{"id": "1", "taskId": "a", "invalidated": true}, {"id": "2", "taskId": "a"}])),
+                ("calls", json!([{"id": "2"}])),
+                ("leftBehind", Value::Null),
+            ] {
+                file[key] = value;
+            }
+            let now = stands.clone();
+            let read = move |conn: &mut Connection| {
+                let id = now["runId"].as_str().unwrap().to_string();
+                runs::save_run(conn, &id, &now)?;
+                missing(conn, &id, &file, None, &[])
+            };
+            let next = f.state.db.call(read).await.unwrap().run.unwrap();
+            for key in ["phase", "candidateSha", "review", "leftBehind"] {
+                assert_eq!(next[key], stands[key], "{phase}: {key}");
+            }
+            assert_eq!(
+                next["attempts"],
+                json!([{"id": "2", "taskId": "a", "invalidated": true, "aside": true}, {"id": "1", "taskId": "a"}])
+            );
+            assert_eq!(ids(&next, "calls"), ["2"], "{phase}");
+        }
+    });
+}

@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { after, before, describe, it } from 'node:test';
@@ -221,6 +222,25 @@ describe('a delivery cut off by the usage limit of its account', () => {
       await letIn(session, seen, 'back.txt');
     });
 
+    it('a go that is cut short once more leaves what was there, and its own half where the user is told', { timeout: 300_000 }, async () => {
+      const session = await open();
+      works({ 'more.txt': { attempts: [half('more.txt'), { write: { 'more.txt': 'more of it\n' }, lines: CUT, exit: 0 }] } });
+      const run = await approveNextPlan(kernel, events, session);
+      const before = await waits(session, run, 'more.txt');
+      const said = (await messages(session)).length;
+      const answer = await click(session, before, 'resume');
+      assert.equal(answer.status, 200, JSON.stringify(answer.body));
+      await until(async () => (await messages(session)).length > said, 'the end of it', 120_000);
+      const seen = await waits(session, run, 'more.txt');
+      assert.deepEqual([starts('more.txt'), reviews.length, seen.expectedSha], [2, 1, before.expectedSha], 'nobody reviews another half');
+      const last = (await messages(session)).at(-1) ?? '';
+      const [, copy, branch] = /改动没有丢[^`]*(?:内部副本 `([^`]+)` 的)?分支 `([^`]+)`/.exec(last) ?? [];
+      assert.ok(branch && !!copy === (kind === 'local') && seen.reason.includes(branch), last + seen.reason);
+      const kept = execFileSync('git', ['show', `${branch}:more.txt`], { cwd: copy ?? folder, encoding: 'utf8', windowsHide: true });
+      assert.equal(kept, 'more of it\n');
+      await letIn(session, seen, 'more.txt');
+    });
+
     it('when the tries are used up nobody is told to go on, and what was there can still be let in', { timeout: 300_000 }, async () => {
       const session = await open();
       works({ 'spent.txt': { attempts: [half('spent.txt')], lines: ['x'], exit: 1 } });
@@ -236,7 +256,8 @@ describe('a delivery cut off by the usage limit of its account', () => {
         const last = (await messages(session)).at(-1) ?? '';
         assert.deepEqual([/点“续做”/.test(last), seen?.actions.includes('resume')], [count < 4, count < 4], last + JSON.stringify(seen));
       }
-      assert.ok(seen && !seen.continues && !/点“续做”/.test(seen.reason) && told(seen.unfinished), JSON.stringify(seen));
+      assert.ok(seen && !seen.continues && !/点“续做”|接着做/.test(seen.reason) && seen.unfinished?.includes('先看过改动再决定'), JSON.stringify(seen));
+      assert.doesNotMatch((await messages(session)).at(-1) ?? '', /接着做/);
       await letIn(session, seen, 'spent.txt');
     });
 

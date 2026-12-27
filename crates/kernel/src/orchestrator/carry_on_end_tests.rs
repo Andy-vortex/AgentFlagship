@@ -1,9 +1,11 @@
 //! How a "go on" may end: with a new delivery that passed its review, or with the run as it was before the click.
 //! The user clicks once, so nobody is started twice, and what could be merged before can be merged after.
 
+use std::time::{Duration, Instant};
+
 use serde_json::{Value, json};
 
-use super::super::recovery_matrix_tests::{Fixture, Point};
+use super::super::recovery_matrix_tests::{Fixture, Point, git};
 use super::tests::{WHY, click, ended, has, script, started, waiting};
 use super::*;
 use crate::server::Shared;
@@ -175,4 +177,186 @@ async fn a_check_that_is_done_again_is_judged_by_what_it_says() {
     assert!(seen["unfinished"].is_null() && seen["continues"].is_null() && has(&seen, "publish"), "{seen}");
     assert!(!s(&run, "summary").contains("可能"), "{}", run["summary"]);
     merges(&mut f, &state, &seen, &before).await;
+}
+
+async fn until(what: &str, done: impl AsyncFn() -> bool) {
+    let from = Instant::now();
+    while !done().await {
+        assert!(from.elapsed() < Duration::from_secs(60), "{what}");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
+/// Two clicks at once and the same one again later: a request that was lost on the way back is sent again.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_same_click_twice_starts_nobody_twice() {
+    let (mut f, state, before) = waiting("PASS", "REVIEWED").await;
+    let (docs, asked) = (started(&f, "docs"), reviews(&f));
+    let seen = f.preview(&state).await;
+    script(&f, "NEEDS_REWORK", json!({"write": {"api.txt": "api verified\r\n"}}));
+    let (one, two) = tokio::join!(click(&f, &state, &seen, "resume"), click(&f, &state, &seen, "resume"));
+    assert!(one.is_ok() || two.is_ok(), "{one:?} {two:?}");
+    ended(&f, "REVIEWED").await;
+    let (_, after) = is_back(&f, &state, &before, 1).await;
+    let _ = click(&f, &state, &seen, "resume").await;
+    // Another click that was made before: it agreed to a run that is no longer there.
+    let mut late = seen.clone();
+    late["revision"] = json!(seen["revision"].as_i64().unwrap() - 1);
+    assert!(click(&f, &state, &late, "resume").await.is_err());
+    super::super::dispatch::schedule(&state);
+    let (_, still) = is_back(&f, &state, &before, 1).await;
+    assert_eq!(after["revision"], still["revision"], "nothing was begun");
+    assert_eq!((started(&f, "api"), started(&f, "docs") - docs, reviews(&f) - asked), (1, 1, 1));
+    merges(&mut f, &state, &still, &before).await;
+}
+
+/// The kernel is gone after the member delivered and before the review was over. What it made is named.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_restart_after_a_new_delivery_leaves_what_could_be_merged_and_names_the_new_one() {
+    let (mut f, state, before) = waiting("PASS", "REVIEWED").await;
+    let docs = started(&f, "docs");
+    let seen = f.preview(&state).await;
+    let member = |id: &str, more: Value| {
+        let mut rule = json!({"match": format!("[执行单] {id} "), "lines": ["已写入。"]});
+        rule.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+        rule
+    };
+    let hangs =
+        json!({"workers": [member("api", json!({"write": {"api.txt": "api verified\r\n"}})), member("docs", json!({"hang": true}))]});
+    std::fs::write(f.root.join("script.json"), hangs.to_string()).unwrap();
+    click(&f, &state, &seen, "resume").await.unwrap();
+    until("docs did not start", async || started(&f, "docs") > docs).await;
+    let at_work = f.snapshot().await;
+    let branch = s(&at_work, "candidateBranch").to_string();
+    assert_ne!(at_work["candidateBranch"], before["candidateBranch"], "a candidate of its own");
+    let state = f.restart().await;
+    let (run, seen) = is_back(&f, &state, &before, 1).await;
+    for told in [s(&run, "summary"), s(&seen, "reason")] {
+        assert!(told.contains(&format!("分支 `{branch}`")), "{told}");
+    }
+    assert!(s(&run, "summary").contains("因重启而中断") && s(&run, "summary").contains("点“续做”"), "{}", run["summary"]);
+    assert_eq!(git(&f.workspace, &["cat-file", "-s", &format!("{branch}:api.txt")]), "14", "with its line end");
+    assert_eq!((started(&f, "api"), started(&f, "docs")), (1, docs + 1));
+
+    // The last try, and the kernel is gone once more: nobody is told to go on.
+    script(&f, "PASS", json!({"write": {}, "hang": true}));
+    click(&f, &state, &seen, "resume").await.unwrap();
+    until("api did not start", async || started(&f, "api") == 2).await;
+    let state = f.restart().await;
+    let (run, seen) = is_back(&f, &state, &before, 0).await;
+    assert!(!s(&run, "summary").contains("点“续做”") && s(&run, "summary").contains("“合入候选提交”"), "{}", run["summary"]);
+    merges(&mut f, &state, &seen, &before).await;
+}
+
+/// What a member had written when it broke off is where the user is told, and what a go delivered in part is too.
+#[tokio::test(flavor = "multi_thread")]
+async fn what_a_go_made_is_still_there_where_the_user_is_told() {
+    let (mut f, state, before) = waiting("PASS", "REVIEWED").await;
+    let seen = f.preview(&state).await;
+    script(&f, "NEEDS_REWORK", json!({"write": {"api.txt": "api verified\r\n"}}));
+    click(&f, &state, &seen, "resume").await.unwrap();
+    let run = ended(&f, "REVIEWED").await;
+    let branch = s(&run["leftBehind"][0], "branch").to_string();
+
+    let seen = f.preview(&state).await;
+    script(&f, "PASS", json!({"write": {"api.txt": "half of it"}, "exit": 1}));
+    click(&f, &state, &seen, "resume").await.unwrap();
+    let run = ended(&f, "REVIEWED").await;
+    // The first go is all over by now: the second click waited for that.
+    assert_eq!(git(&f.workspace, &["cat-file", "-s", &format!("{branch}:api.txt")]), "14", "with its line end");
+    let path = run["leftBehind"][1]["paths"][0].as_str().unwrap().to_string();
+    assert_eq!(std::fs::read_to_string(std::path::Path::new(&path).join("api.txt")).unwrap(), "half of it");
+    let seen = f.preview(&state).await;
+    assert!(s(&run, "summary").contains(&path) && !s(&run, "summary").contains(&branch), "of this go: {}", run["summary"]);
+    assert!(s(&seen, "reason").contains(&path) && s(&seen, "reason").contains(&branch), "of all of them: {seen}");
+    let (_, seen) = is_back(&f, &state, &before, 0).await;
+    merges(&mut f, &state, &seen, &before).await;
+}
+
+/// Not merged, not to be gone on with: nobody is there who could do it.
+#[tokio::test(flavor = "multi_thread")]
+async fn while_nobody_can_do_it_going_on_is_not_offered() {
+    let (mut f, state, before) = waiting("PASS", "REVIEWED").await;
+    let mut run = before.clone();
+    run["routes"] = json!({});
+    f.save_snapshot(&run).await;
+    state.cli_store.write().unwrap().iter_mut().for_each(|cli| cli["installed"] = json!(false));
+    let seen = f.preview(&state).await;
+    assert!(!has(&seen, "resume") && seen["continues"].is_null(), "{seen}");
+    assert!(s(&seen, "reason").contains("现在不能续做：没有能做") && has(&seen, "publish"), "{seen}");
+    merges(&mut f, &state, &seen, &before).await;
+}
+
+/// Where the review had sent the work back, a go that comes to nothing leaves that, and the user's way out of it.
+#[tokio::test(flavor = "multi_thread")]
+async fn work_that_was_sent_back_is_so_again_after_a_go_that_fails() {
+    let (mut f, state, before) = waiting("NEEDS_REWORK", "NEEDS_REWORK").await;
+    for left in [1, 0] {
+        let seen = f.preview(&state).await;
+        script(&f, "PASS", json!({"write": {}, "lines": ["no"], "exit": 1}));
+        click(&f, &state, &seen, "resume").await.unwrap();
+        let run = ended(&f, "NEEDS_REWORK").await;
+        assert_eq!(stands(&run), stands(&before));
+        let seen = f.preview(&state).await;
+        assert_eq!((has(&seen, "resume"), has(&seen, "dismiss")), (left > 0, true), "{seen}");
+        for told in [s(&run, "summary"), s(&seen, "reason")] {
+            assert_eq!(told.contains("点“收起，不续做”"), left == 0, "{told}");
+        }
+        assert_eq!(s(&run, "summary").contains("点“续做”"), left > 0, "{}", run["summary"]);
+        assert!(!s(&seen, "reason").contains("现在不能续做"), "{seen}");
+    }
+    assert_eq!(started(&f, "api"), 2);
+    f.shutdown_current().await;
+}
+
+/// Whomever the review blames, one member that was cut short stops all rework by itself: the user decides.
+#[tokio::test(flavor = "multi_thread")]
+async fn no_task_of_a_run_with_work_cut_short_is_done_again_by_itself() {
+    let mut f = Fixture::setup(Point::StagedFirstItem, true).await;
+    let mut run = f.snapshot().await;
+    run["attempts"][0]["unfinished"] = json!(WHY);
+    f.save_snapshot(&run).await;
+    let docs = json!({"match": "[执行单] docs ", "write": {"docs.txt": "docs verified\n"}, "lines": ["已写入。"]});
+    let sent = json!({"review": {"verdict": "NEEDS_REWORK", "blame": "docs"}, "workers": [docs]});
+    std::fs::write(f.root.join("script.json"), sent.to_string()).unwrap();
+    let state = f.restart().await;
+    let rest = f.preview(&state).await;
+    click(&f, &state, &rest, "resume").await.unwrap();
+    ended(&f, "NEEDS_REWORK").await;
+    assert_eq!((started(&f, "api"), started(&f, "docs"), reviews(&f)), (0, 1, 1));
+    // Both are the user's to have done again: the one cut short, and the one sent back.
+    let seen = f.preview(&state).await;
+    assert_eq!(seen["continues"]["tasks"], json!(["api", "docs"]), "{seen}");
+    f.shutdown_current().await;
+}
+
+/// The one thing that ends the run: the user's own stop, of all of it or of one of its tasks. The question before a go says so.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_go_that_the_user_stops_ends_the_run() {
+    for whole in [true, false] {
+        let (f, state, before) = waiting("PASS", "REVIEWED").await;
+        let seen = f.preview(&state).await;
+        script(&f, "PASS", json!({"write": {}, "hang": true}));
+        click(&f, &state, &seen, "resume").await.unwrap();
+        until("api did not start", async || started(&f, "api") == 1).await;
+        if whole {
+            super::super::control::stop_session(&state, &f.session_id).await.unwrap();
+        } else {
+            let thread = s(&f.snapshot().await["taskThreads"], "api").to_string();
+            super::super::control::intervene(&state, &thread, "abort", None).await.unwrap();
+        }
+        until("it is still at work", async || {
+            let run = f.snapshot().await;
+            run["settled"] == true && !["PREPARING", "RUNNING", "REVIEWING"].contains(&s(&run, "phase"))
+        })
+        .await;
+        let run = f.snapshot().await;
+        assert!(!open(&run) && run["phase"] != "REVIEWED", "{whole}: {run}");
+        let mut again = seen.clone();
+        again["revision"] = run["revision"].clone();
+        for action in ["publish", "resume"] {
+            assert!(click(&f, &state, &again, action).await.is_err(), "{whole}: {action}");
+        }
+        assert_eq!((git(&f.workspace, &["rev-parse", "HEAD"]) == before["candidateSha"], started(&f, "api")), (false, 1));
+    }
 }

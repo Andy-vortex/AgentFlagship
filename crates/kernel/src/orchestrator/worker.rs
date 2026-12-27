@@ -14,6 +14,7 @@ use serde_json::{Value, json};
 use tokio::sync::watch;
 
 use super::Overlay;
+use super::carry_on;
 use super::complexity::Level;
 use super::exit_confirm::{self, AbandonTransition, AbandonedInfo};
 use super::lineup::Pinned;
@@ -802,9 +803,9 @@ where
     let checkpoint = crashed && plan_id.is_some_and(|p| p.as_str().is_some_and(|p| !p.is_empty()));
     let log = rt.log();
     let current = get_thread(state, tid).await.unwrap_or_else(|| thread.clone());
-    let (prior, kept) = {
+    let (prior, kept, going_on) = {
         let run = run_ref.lock().await;
-        (super::readback::prior_files(&run, &task_id), super::carry_on::kept(&run, &task_id))
+        (super::readback::prior_files(&run, &task_id), carry_on::kept(&run, &job.task), carry_on::going_on(&run))
     };
     let assistant = super::live::assistant_text(tid);
     let input = ReceiptInput {
@@ -836,7 +837,8 @@ where
         return Ok(None);
     }
     let attempts_max = current["maxAttempts"].as_i64().unwrap_or(3);
-    let again = rec["status"] == "NEEDS_REWORK" && attempt_no < attempts_max;
+    // One click on "go on" is one start.
+    let again = rec["status"] == "NEEDS_REWORK" && attempt_no < attempts_max && !going_on;
     // The result was collected meanwhile. Whether it counts is decided here, once: a task the user ended by
     // now delivers nothing and is not tried again; one that is settled can no longer be ended alone.
     if !aborted && (if again { rt.ended() } else { !rt.settle() }) {

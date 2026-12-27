@@ -226,27 +226,85 @@ fn it_does_again_what_was_cut_short_or_sent_back_and_what_rests_on_it() {
 }
 
 #[test]
-fn putting_back_keeps_the_new_tries_and_never_drops_a_new_delivery() {
-    let before = stored();
+fn putting_back_makes_the_run_what_it_was_and_keeps_the_new_tries() {
+    let mut before = stored();
+    before["lockedAgentIds"] = json!({"c": "claude"});
+    before["taskThreads"] = json!({"a": "ta", "b": "tb", "c": "tc"});
+    before["candidateBranch"] = json!("of-before");
+    let routes = json!({"a": ["before"]});
     let mut run = before.clone();
-    claim(&mut run);
+    claim(&mut run, routes.clone());
     assert_eq!(super::super::delivery::unfinished_of(&run), None, "it is being done again");
     assert!(run["attempts"][0].get("rework").is_none(), "a limit is no rework of the member's own");
     assert_eq!(run["attempts"][1]["rework"], "downstream");
+    // What came after the click, up to a new delivery on a candidate of its own.
     run["phase"] = json!("RUNNING");
-    run["attempts"].as_array_mut().unwrap().push(json!({"id": "4", "taskId": "a", "receipt": "FAILED"}));
-    let mut delivered = run.clone();
-    delivered["attempts"][3]["receipt"] = json!("PASSED");
-    assert!(!put_back_stored(&mut delivered));
-    let mut moved = run.clone();
-    moved["candidateSha"] = json!("d");
-    assert!(!put_back_stored(&mut moved));
+    run["settled"] = json!(false);
+    run["lockedAgentIds"] = json!({"a": "codex"});
+    run["taskThreads"]["a"] = json!("another");
+    run["candidateBranch"] = json!("of-the-go");
+    let new =
+        [json!({"id": "4", "taskId": "a", "receipt": "PASSED", "after": "n"}), json!({"id": "5", "taskId": "b", "receipt": "FAILED"})];
+    run["attempts"].as_array_mut().unwrap().extend(new);
+    run["candidateSha"] = json!("d");
     let mut stopped = run.clone();
     stopped["cancelled"] = json!(true);
     assert!(!put_back_stored(&mut stopped));
-    assert!(put_back_stored(&mut run));
-    let ids: Vec<&str> = arr(&run["attempts"]).iter().map(|a| s(a, "id")).collect();
-    assert_eq!(ids, ["3", "4", "1", "2"]);
-    assert_eq!((&run["phase"], tasks(&run)), (&json!("REVIEWED"), tasks(&before)));
-    assert!(!put_back_stored(&mut run), "only once");
+    for phase in ["PREPARING", "RUNNING", "REVIEWING"] {
+        let mut run = run.clone();
+        run["phase"] = json!(phase);
+        assert!(put_back_stored(&mut run), "{phase}");
+        let ids: Vec<&str> = arr(&run["attempts"]).iter().map(|a| s(a, "id")).collect();
+        assert_eq!(ids, ["4", "5", "1", "2", "3"], "those that count are the last ones");
+        assert_eq!(run["attempts"].as_array().unwrap()[2..], before["attempts"].as_array().unwrap()[..]);
+        for key in ["phase", "settled", "candidateSha", "candidateBranch", "taskThreads", "lockedAgentIds"] {
+            assert_eq!(run[key], before[key], "{key}");
+        }
+        assert_eq!((&run["routes"], tasks(&run)), (&routes, tasks(&before)));
+        assert_eq!(tries_left(arr(&run["attempts"]), &tasks(&run), |_| Some(3)), 1, "the tries count");
+        assert!(left_behind(&run, true).unwrap().contains("`of-the-go`"));
+        assert!(!put_back_stored(&mut run), "only once");
+    }
+}
+
+#[test]
+fn a_check_is_never_taken_as_done_since_it_changed_nothing() {
+    for (task, changes) in [
+        (json!({"role": "implement", "writeScope": ["a"]}), true),
+        (json!({"role": "implement"}), true),
+        (json!({"role": "verify", "writeScope": ["a"]}), false),
+        (json!({"role": "docs", "writeScope": []}), false),
+    ] {
+        assert_eq!(changes_files(&task), changes, "{task}");
+    }
+}
+
+/// The reviewer may have done the go that came to nothing: none of it is in what was reviewed before.
+#[test]
+fn the_review_of_what_stands_is_not_changed_by_who_did_the_go() {
+    use super::super::delivery::independent;
+    let mut attempts =
+        vec![json!({"id": "2", "taskId": "a", "agentId": "claude", "aside": true}), json!({"id": "1", "taskId": "a", "agentId": "codex"})];
+    assert!(independent("claude", &attempts) && !independent("codex", &attempts));
+    attempts[0]["aside"] = Value::Null;
+    assert!(!independent("claude", &attempts));
+}
+
+/// What is said of the ways on is said for the tries that are left, in the words of the buttons that are there.
+#[test]
+fn nobody_is_sent_to_a_button_that_is_not_there() {
+    let mut run = stored();
+    for (phase, kind, way) in [
+        ("REVIEWED", Value::Null, "“合入候选提交”"),
+        ("REVIEWED", json!("localFolder"), "“写回文件夹”"),
+        ("NEEDS_REWORK", Value::Null, "“收起，不续做”"),
+        ("BLOCKED", json!("localFolder"), "“收起，不续做”"),
+    ] {
+        run["phase"] = json!(phase);
+        run["targetKind"] = kind;
+        assert!(what_now(&run, 1).contains("点“续做”") && what_now(&run, 1).contains("最多还能续做 1 次"));
+        let spent = what_now(&run, 0);
+        assert!(!spent.contains("点“续做”") && spent.contains(way) && spent.contains("不能再续做"), "{spent}");
+        assert_eq!(spent.contains("“保留现场并结束”"), phase == "REVIEWED" || run["targetKind"].is_string(), "{spent}");
+    }
 }

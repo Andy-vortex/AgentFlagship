@@ -24,6 +24,15 @@ enum Kind {
     Billing,
 }
 
+impl Kind {
+    fn after(self) -> &'static str {
+        match self {
+            Kind::Limit => "等恢复后",
+            Kind::Billing => "处理好余额或付款后",
+        }
+    }
+}
+
 fn kind_of(error: &Value) -> Option<Kind> {
     match error.as_str()? {
         "rate_limit" => Some(Kind::Limit),
@@ -53,21 +62,21 @@ impl QuotaStop {
     /// Of a run that delivered nothing: whose limit, until when if that is known, and what the user can do.
     /// Ends a sentence.
     pub fn words(&self) -> String {
-        let after = self.after();
+        let after = self.kind.after();
         format!("{}软件不会为此自动重试，也不会自动换账号；可以{after}再重试，或交给别的成员。", self.facts())
     }
 
     /// Of a delivery that may be half of it, for whoever decides whether it is used. Ends a sentence.
     pub fn unfinished(&self) -> String {
-        let after = self.after();
+        let after = self.kind.after();
         format!("成员没有正常做完就停了，交付可能不完整：{}可以先看过改动再决定要不要用，或{after}接着做。", self.facts())
     }
 
-    fn after(&self) -> &'static str {
-        match self.kind {
-            Kind::Limit => "等恢复后",
-            Kind::Billing => "处理好余额或付款后",
-        }
+    /// What `unfinished` said, for somebody who cannot have it gone on with any more.
+    pub fn without_going_on(told: &str) -> String {
+        [Kind::Limit, Kind::Billing]
+            .into_iter()
+            .fold(told.to_string(), |told, kind| told.replace(&format!("，或{}接着做", kind.after()), ""))
     }
 
     fn facts(&self) -> String {

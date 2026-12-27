@@ -6,6 +6,7 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 
+use crate::orchestrator::carry_on::{Kept, UNCHANGED};
 use crate::orchestrator::claude_stream::read_planning_result;
 use crate::orchestrator::direct::stdin_tests::stand_in;
 use crate::orchestrator::direct::{Ask, Outcome, reply};
@@ -43,9 +44,12 @@ fn lines(events: &[Value]) -> String {
 
 /// The receipt of a member whose folder is `ctx`, on its first of three attempts.
 async fn receipt(data: &Path, ctx: Option<&Context>, agent: &str, code: i64, log: &str) -> Value {
+    receipt_of(data, ctx, agent, Exit { code: Some(code), timed_out: false, started: true }, log, None).await
+}
+
+async fn receipt_of(data: &Path, ctx: Option<&Context>, agent: &str, exit: Exit, log: &str, kept: Option<Kept>) -> Value {
     let thread = json!({"id": "t-quota", "title": "写入 a.ts", "attempt": 1, "maxAttempts": 3, "targetFiles": ["a.ts"]});
     let task = json!({"id": "task_1", "role": "implement", "writeScope": ["a.ts"], "targetFiles": ["a.ts"]});
-    let exit = Exit { code: Some(code), timed_out: false, started: true };
     let input = ReceiptInput {
         thread: &thread,
         task: &task,
@@ -53,14 +57,14 @@ async fn receipt(data: &Path, ctx: Option<&Context>, agent: &str, code: i64, log
         exit: &exit,
         log,
         aborted: false,
-        checkpoint: code != 0,
+        checkpoint: exit.code != Some(0),
         started_at: crate::util::now_ms() - 100,
         agent,
         goal: "写入 a.ts",
         prior: &[],
         assistant: "",
     };
-    receipt_with(input, &Worktrees::new(data), ReceiptMeta { timeout_s: 600, ..Default::default() }).await
+    receipt_with(input, &Worktrees::new(data), ReceiptMeta { timeout_s: 600, kept, ..Default::default() }).await
 }
 
 #[tokio::test]
@@ -107,6 +111,15 @@ async fn a_member_at_the_limit_is_not_sent_back_and_its_receipt_says_why() {
     assert_eq!(rec["status"], "FAILED", "{rec}");
     told(&rec);
     assert!(folder.join(".git").exists());
+    // Asked by the user's "go on", only a member that came to its end may leave what it delivered before as it is.
+    let kept = Some(Kept { cut: true });
+    let whole = lines(&run("都写完了", done("都写完了")));
+    for (timed_out, log, status) in [(false, &whole, "PASSED"), (false, &stopped, "FAILED"), (true, &whole, "FAILED")] {
+        let exit = Exit { code: Some(0), timed_out, started: true };
+        let rec = receipt_of(&dir, Some(&ctx), "claude", exit, log, kept).await;
+        assert_eq!(rec["status"], status, "{rec}");
+        assert_eq!(rec["unfinished"] == UNCHANGED, status == "PASSED", "{rec}");
+    }
 }
 
 /// The same words from the member, from its tools and from another CLI: everything stays as it was.

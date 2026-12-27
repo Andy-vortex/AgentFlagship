@@ -115,6 +115,7 @@ pub async fn reconnect(base: &Base, candidate_path: &Path, candidate_branch: &st
         execution_path: candidate_path.into(),
         scratch,
         state: Mutex::new(State { integrated: candidate_sha.into(), removed: false, closed: false }),
+        origin: None,
     };
     {
         let state = run.state.lock().await;
