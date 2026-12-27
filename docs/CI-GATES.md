@@ -13,7 +13,8 @@
 | Rust 内核接口测试 | `ci.yml` 里的 `rust-kernel-conformance` | 同上 | 在 Linux、Windows 上编译 Rust 内核发布版并按分片跑 `pnpm test:kernel-rs --shard`（Ubuntu 为 `1/1`，Windows 拆为 `1/7`–`7/7`；时限 45 分钟）。每个系统的第 1 片另外跑桌面启动器冒烟和升级演练，都用刚编好的内核。 |
 | 桌面打包与冒烟 | `ci.yml` 里的 `desktop-package` | 同上 | 在 Linux、Windows 上构建解包态桌面产物（`package:dir`），运行 `verify-packaged-kernel` 校验随包 Rust 内核，核对随包的 npm、crate 和 Electron 许可文件，再运行 `verify-packaged-app` 做解包后启动冒烟（时限 30 分钟）；冒烟结尾会打印启动用时和目录大小，只供参考，不影响结论。 |
 | 3D 办公桌与浏览器校验 | `ci.yml` 里的 `verify-desk-browser` | 同上 | 在 Ubuntu 上先编译 Rust 内核发布版与界面、运行 `scripts/delivery-fixture.test.mjs` 夹具自检，再以真实 Chrome 对隔离 Rust 夹具内核运行 9 项浏览器校验：3D 办公桌（`verify-desk-browser.py`）、错误页（`verify-errors-browser.py`）、组织架构导入（`verify-org-browser.py`），以及交付 / 团队 / 历史 / 重连恢复 / 工作台 / 插件流程（`verify-delivery-browser.py`、`verify-team-browser.py`、`verify-history-browser.py`、`verify-rc-browser.py`、`verify-workbench-browser.py`、`verify-plugins-browser.py`）（时限 30 分钟）。 |
-| 小世界与重命名 | `ci.yml` 里的 `verify-world-browser` | 同上 | 环境同上一行，另起一个任务并行跑 `verify-world-browser.py`：小世界的商店、换装、钱包、弹窗，以及从四个入口给会话改名。单独一个任务是因为它一项就要 10–18 分钟，而且小世界每加一块内容它就更长；原来和上一行同在一个任务里，2026-12-24 撞上了 30 分钟时限。时限 30 分钟。 |
+| 小世界与重命名 | `ci.yml` 里的 `verify-world-browser` | 同上 | 环境同上一行，另起一个任务并行跑 `verify-world-browser.py`：小世界的换装、钱包、弹窗和商店检查的前半，以及从四个入口给会话改名。小世界每加一块内容它就更长：2026-12-24 和上一行同在一个任务里时撞上了 30 分钟时限，单独成任务后 2026-12-26 又在慢机器上用到 24 分钟，所以把商店的后半分到下一行。时限 30 分钟。 |
+| 商店（后半） | `ci.yml` 里的 `verify-shop-browser` | 同上 | 环境同“3D 办公桌与浏览器校验”，另起一个任务并行跑 `verify-shop-browser.py`：一串连点剩下的几下落在哪里、商店旁边的镜头、“去看看”、找东西。商店的哪一部分归哪个脚本只写在 `scripts/world_shop_checks.py` 的 `SHOP_PARTS` 里；漏掉一部分或两边都跑，`scripts/ci-browser-steps.test.mjs` 和两个脚本自己都会失败。时限 30 分钟。 |
 | 办公室气泡与代码改动着色 | `ci.yml` 里的 `verify-view-browser` | 同上 | 环境同“3D 办公桌与浏览器校验”，另起一个任务并行跑：`verify-office3d-bubbles.py`（3D 办公室的气泡、心情和午休标记）和 `verify-diff-highlight.py`（检查器里带颜色的代码改动，在内核真实的内容安全策略下）。时限 30 分钟。 |
 | 打开本地文件夹 | `ci.yml` 里的 `verify-local-folder-browser` | 同上 | 环境同“3D 办公桌与浏览器校验”，另起一个任务并行跑 `verify-local-folder-browser.py`：选普通文件夹、看过说明再同意、导入、询问、报告，以及窗口的每种状态。时限 30 分钟。 |
 | 3D 办公室渲染预算 | `ci.yml` 里的 `verify-office3d-perf` | 同上 | 在 Ubuntu 上编译 Rust 内核发布版与界面，用真实 Chrome 跑 `verify-office3d-perf.mjs`：绘制次数、三角形、几何体、贴图、着色器程序和贴图字节数不得超过 `scripts/office3d-budget.json` 的上限，只计数、不看帧率。时限 45 分钟：2026-12-22 实测脚本约 19.5 分钟，加准备共约 22 分钟，留一倍余量。 |
@@ -49,7 +50,7 @@
 ## Rust 内核的接口测试
 
 - `pnpm test:kernel-rs` 不在 `pnpm test` 里，单独运行。它先编译 Rust 内核发布版，再逐个运行 `packages/kernel-conformance/test/` 下的所有接口测试文件（每文件均有超时保护，CI 用 `--shard` 分片并行）。
-- Rust 内核自己的测试在 Windows 上的分片只写在 `scripts/kernel-unit.mjs` 的 `SHARDS` 里，`ci.yml` 只写分片的名字。Linux 任务用 `node scripts/kernel-unit.mjs --check`、每个 Windows 分片在开跑前，都会拿 `cargo test -- --list` 的结果核对：每条测试恰好属于一片，`ci.yml` 里每片恰好一个任务，否则失败。macOS 用同样的六片，每片一步（见下文）。新加顶层模块时，把它写进 `SHARDS` 里的一片；没写时测试仍会在 `core` 里跑，但这道检查会失败。`orchestrator::` 里新加的模块默认归 `core`，检查不会提醒；跑得慢的要自己写进 `ORCHESTRATOR_RUNS`（`core-runs` 片）。
+- Rust 内核自己的测试在 Windows 上的分片只写在 `scripts/kernel-unit.mjs` 的 `SHARDS` 里，`ci.yml` 只写分片的名字。Linux 任务用 `node scripts/kernel-unit.mjs --check`、每个 Windows 分片在开跑前，都会拿 `cargo test -- --list` 的结果核对：每条测试恰好属于一片，`ci.yml` 里每片恰好一个任务，否则失败。macOS 用同样的六片，每片一步（见下文）。新加顶层模块时，把它写进 `SHARDS` 里的一片；没写时测试仍会在 `core` 里跑，但这道检查会失败。`orchestrator::` 里新加的模块也一样：必须写进 `ORCHESTRATOR_RUNS`（整轮运行、跑得慢的，归 `core-runs` 片）或 `ORCHESTRATOR_CORE`（归 `core`），否则这道检查和 `scripts/kernel-unit.test.mjs` 都会失败；名字以两个名单里某一项或 `local_` 开头的算已经写了。已有模块里新加的慢测试，检查看不出来。
 - 所有测试文件必须全部通过（平台专属用例按平台规则跳过）。
 - 本地运行需要先装好 Rust（版本见 `rust-toolchain.toml`）。
 
