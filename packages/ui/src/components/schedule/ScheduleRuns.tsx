@@ -5,7 +5,7 @@ import { describeFailure, type UiError } from '../../api/errors.ts';
 import { seenKey, unreadRuns } from '../../schedule/runs.ts';
 import { useScheduleStore } from '../../schedule/store';
 import { FormFailure } from '../FormFailure';
-import { OUTCOME_WORDS, fixText, outcomeOf, runWhen, type Outcome } from './scheduleText.ts';
+import { OUTCOME_WORDS, begunText, fixText, outcomeOf, runWhen, type Outcome } from './scheduleText.ts';
 
 /** Told apart by sign and word; the colour only helps. */
 const SIGNS: Record<Outcome, [React.ComponentType<{ className?: string }>, string]> = {
@@ -26,7 +26,7 @@ export const RunLine: React.FC<{ run: ScheduleRunView; task: ScheduleView; appro
       <div className="min-w-0 flex-1">
         <p className="text-ao-primary">
           <span className="font-medium">{OUTCOME_WORDS[outcome]}</span>
-          <span className="text-ao-secondary"> · {runWhen(run, now)} · {run.trigger === 'manual' ? '你点了立即运行' : '到点运行'}</span>
+          <span className="text-ao-secondary"> · {runWhen(run, now)} · {begunText(run, task, now)}</span>
           {fresh && <span className="ml-1.5 px-1 rounded border border-ao-strong text-ao-caption text-ao-primary">新</span>}
         </p>
         {run.reason && <p className="text-ao-secondary break-words">{run.reason}</p>}

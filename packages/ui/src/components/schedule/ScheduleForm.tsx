@@ -37,9 +37,13 @@ export const ScheduleForm: React.FC<{
   onChange: (draft: ScheduleDraft) => void;
   /** `saved`: the task as it is now; null when nothing was saved. */
   onDone: (saved: ScheduleView | null) => void;
-}> = ({ task, sessionId, draft, supervisor, onChange, onDone }) => {
+}> = ({ task: opened, sessionId, draft, supervisor, onChange, onDone }) => {
   const id = useId();
   const form = useRef<HTMLFormElement>(null);
+  // What was changed is measured against the task as it was opened. Whether the yes to the cost holds is not: another
+  // supervisor since then took it back (the service says so in what is read again).
+  const held = useScheduleStore((s) => s.schedules.find((x) => x.id === opened?.id)?.costAckAt);
+  const task = opened && held !== undefined ? { ...opened, costAckAt: held } : opened;
   const [tried, setTried] = useState(false);
   const [busy, setBusy] = useState(false);
   const [refused, setRefused] = useState<{ error: UiError; field: DraftField | null; n: number } | null>(null);

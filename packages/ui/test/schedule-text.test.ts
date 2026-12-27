@@ -5,7 +5,7 @@ import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import { SCHEDULE_REASON_CODES } from '@agent-office/shared/schedule';
 import { createBody, draftOf, draftProblems, needsAck, newDraft, specOf, updateBody, type ScheduleDraft } from '../src/components/schedule/scheduleDraft.ts';
-import { RULES, costText, delayMinutes, fixText, missedText, nextText, outcomeOf, runWhen, specText, standingOf, whenText } from '../src/components/schedule/scheduleText.ts';
+import { RULES, STANDING, begunText, costText, delayMinutes, fixText, missedText, nextText, outcomeOf, runWhen, shiftedText, specText, standingOf, whenText } from '../src/components/schedule/scheduleText.ts';
 import { FIXTURE_SCHEDULES, FIXTURE_SCHEDULE_RUNS, createFixtureSchedule } from '../src/schedule/fixture.ts';
 import { isProblem, mergeRuns, seenKey, unreadRuns } from '../src/schedule/runs.ts';
 
@@ -27,12 +27,15 @@ test('schedule text: the next run is only promised when it will be posted', () =
   assert.equal(nextText(task, 'on', NOW), '下次 今天 09:00，到点后约 1 分钟内发出');
   assert.equal(nextText(task, 'on', at(29, 9)), '今天 09:00 这次到点了，约 1 分钟内发出');
   assert.equal(nextText({ ...task, nextRunAt: null }, 'off', NOW), '停用着，没有下次运行');
-  for (const standing of ['approval_off', 'cost'] as const) {
-    const said = nextText(task, standing, NOW);
+  for (const standing of ['approval_off', 'cost', 'plan'] as const) for (const now of [NOW, at(29, 9)]) {
+    const said = nextText(task, standing, now);
     assert.match(said, /会跳过/);
     assert.doesNotMatch(said, /发出/);
   }
-  assert.deepEqual([standingOf(task, true), standingOf(task, false), standingOf({ ...task, costAckAt: null }, true), standingOf({ ...task, enabled: false }, false)], ['on', 'approval_off', 'cost', 'off']);
+  for (const now of [NOW, at(29, 9)]) assert.match(nextText(task, 'on', now, true), /手上的事还没做完就跳过$/);
+  assert.match(STANDING.plan.note!, /等你确认.*那次就不发，也不补发.*之后到点的才会发/);
+  const free = { approval: true, planWaits: false }, waits = { approval: true, planWaits: true }, off = { approval: false, planWaits: false };
+  assert.deepEqual([standingOf(task, free), standingOf(task, off), standingOf({ ...task, costAckAt: null }, waits), standingOf({ ...task, enabled: false }, waits), standingOf(task, waits)], ['on', 'approval_off', 'cost', 'off', 'plan']);
   assert.equal(missedText(task), '错过的不补');
   assert.equal(missedText({ missedPolicy: 'latest_within_grace', graceMinutes: 120 }), '错过了只补最近一次，最多晚 120 分钟');
 });
@@ -64,6 +67,39 @@ test('schedule text: missed slots and what became of a run', () => {
   assert.match(fixText(missed, { ...task, missedPolicy: 'latest_within_grace', graceMinutes: 90 }, true), /只补最近一次，而且最多晚 90 分钟/);
   assert.deepEqual(['sent', 'broke', 'skipped', 'failed'].map((o) => runs.some((r) => outcomeOf(r) === o)), [true, true, true, true]);
   assert.equal(outcomeOf({ status: 'posted', reasonCode: 'turn_failed' }), 'broke', 'posted, and nothing came of it');
+});
+
+test('schedule text: a run made up for a missed slot says so, and every run says when it really was', () => {
+  const run = { ...FIXTURE_SCHEDULE_RUNS.sch_3f9a0c1d2e4b5a61[0], scheduledFor: at(29, 10), createdAt: at(29, 11, 30) };
+  const now = at(29, 12);
+  assert.equal(begunText(run, task, now), '错过后补发，实际 今天 11:30 发出');
+  assert.equal(begunText({ ...run, createdAt: at(30, 0, 10) }, task, at(30, 8)), '错过后补发，实际 今天 00:10 发出');
+  assert.equal(begunText({ ...run, createdAt: at(29, 10) + 20_000 }, task, now), '到点运行');
+  // Its own delay, and the service waking up: on time for the service, and still not the minute that was asked for.
+  assert.equal(begunText({ ...run, createdAt: at(29, 10, 7) }, { spreadMs: 179_999 }, now), '到点运行，实际 今天 10:07 发出');
+  assert.equal(begunText({ ...run, status: 'skipped_busy', reasonCode: 'busy_pending_plan' }, task, now), '错过后补发，今天 11:30 试过');
+  assert.equal(begunText({ ...run, status: 'skipped_missed', reasonCode: 'missed' }, task, now), '到点运行');
+  assert.equal(begunText({ ...run, trigger: 'manual' }, task, now), '你点了立即运行');
+});
+
+test('schedule text: where the clock goes forward, the day after is tomorrow and a time that is not there is explained', () => {
+  const zone = process.env.TZ;
+  process.env.TZ = 'America/Los_Angeles';
+  try {
+    const eve = new Date(2027, 2, 13, 23, 30).getTime(), next = new Date(2027, 2, 14, 2, 30).getTime();
+    assert.equal(new Date(next).getHours(), 3, 'the zone is in force');
+    assert.equal(whenText(next, eve), '明天 03:30');
+    assert.equal(whenText(new Date(2027, 2, 15, 0, 5).getTime(), new Date(2027, 2, 14, 0, 5).getTime()), '明天 00:05');
+    assert.equal(whenText(new Date(2027, 10, 8, 0, 5).getTime(), new Date(2027, 10, 7, 0, 5).getTime()), '明天 00:05');
+    const daily = { kind: 'daily', time: '02:30' } as const;
+    assert.equal(shiftedText({ spec: daily, nextRunAt: next }), '那天夏令时把钟拨快，没有 02:30，所以顺延到 03:30。');
+    assert.match(shiftedText({ spec: { kind: 'every_hours', n: 2, minute: 0 }, nextRunAt: new Date(2027, 2, 14, 2).getTime() })!, /没有 02:00，所以顺延到 03:00/);
+    assert.equal(shiftedText({ spec: daily, nextRunAt: new Date(2027, 2, 15, 2, 30).getTime() }), null);
+    // Another time for another reason (the zone was changed a moment ago): nothing is made up about it.
+    assert.equal(shiftedText({ spec: daily, nextRunAt: new Date(2027, 2, 15, 5, 30).getTime() }), null);
+  } finally {
+    if (zone === undefined) delete process.env.TZ; else process.env.TZ = zone;
+  }
 });
 
 test('schedule text: the rules and the cost say what the user has to know', () => {

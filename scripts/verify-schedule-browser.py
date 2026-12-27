@@ -3,7 +3,7 @@
 The scheduled tasks of a conversation (block O4f), against the kernel's own checks:
   1. The form: the user's yes to the cost is not given beforehand; a sentence that would approve a plan is refused by the
      kernel and the form says so; a good one is saved as written.
-  2. 「立即运行」 while a plan waits: skipped, the reason and what to do stand there, the plan still waits.
+  2. While a plan waits no run is promised. 「立即运行」 then: skipped, the reason and what to do stand there, the plan still waits.
   3. A run that is sent: the sentence is marked 「定时发起」, never 「你」; its plan waits for the user like any other, with
      the same mark; the page sent no approval by itself; the user's click carries the digest of what the card showed.
   4. Plan approval off: the panel says that nothing will be sent and the kernel sends nothing.
@@ -112,7 +112,10 @@ with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_
         expect(at('schedule-new')).to_be_focused()
         card = at('schedule-card')
         expect(card).to_contain_text('每周一、三 08:30')
-        expect(at('schedule-next')).to_contain_text('到点后约')
+        # A plan waits: no run is promised, and the panel says why.
+        expect(at('schedule-standing')).to_have_text('到点会跳过')
+        expect(at('schedule-next')).to_contain_text('照现在的情况会跳过')
+        expect(at('schedule-plan-waits')).to_contain_text('有方案在等你确认')
         task = kernel('GET', f'/api/sessions/{sid}/schedules')['schedules'][0]
         assert (task['content'], task['spec'], task['enabled'], task['missedPolicy']) == (
             GOAL, {'kind': 'weekly', 'days': [1, 3], 'time': '08:30'}, True, 'skip') and task['costAckAt'], task
@@ -137,6 +140,9 @@ with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_
         threads = [t['id'] for t in detail()['threads']]
         kernel('POST', f'/api/sessions/{sid}/plan/cancel', {'planId': plan, 'messageId': waiting[0]})
         entry.click()
+        expect(at('schedule-plan-waits')).to_have_count(0)
+        expect(at('schedule-standing')).to_have_text('已启用')
+        expect(at('schedule-next')).to_contain_text('到点后约')
         at('schedule-run-now').click()
         expect(at('schedule-told')).to_contain_text('已发送')
         shot('3-sent')

@@ -36,12 +36,23 @@ export function whenText(ts: number, now: number): string {
 const LOOK_MS = 30_000;
 export const delayMinutes = (s: Pick<ScheduleView, 'spreadMs'>): number => Math.ceil((s.spreadMs + LOOK_MS) / 60_000);
 
-export type Standing = 'off' | 'approval_off' | 'cost' | 'on';
-/** What will happen at the next slot, as far as it stands now. `approval`: the conversation asks before anything is done. */
-export function standingOf(s: ScheduleView, approval: boolean): Standing {
+/** What of the conversation decides about a run (crates/kernel/src/schedule/gate.rs). */
+export interface Conversation {
+  /** It asks before anything is done. */
+  approval: boolean;
+  /** A plan waits for the user's yes: every slot until then is skipped. */
+  planWaits: boolean;
+  /** The supervisor plans, or members are at work: they may be done by the next slot. */
+  working: boolean;
+}
+
+export type Standing = 'off' | 'approval_off' | 'cost' | 'plan' | 'on';
+/** What will happen at the next slot, as far as it stands now. */
+export function standingOf(s: ScheduleView, { approval, planWaits }: Pick<Conversation, 'approval' | 'planWaits'>): Standing {
   if (!s.enabled) return 'off';
   if (!approval) return 'approval_off';
-  return s.costAckAt === null ? 'cost' : 'on';
+  if (s.costAckAt === null) return 'cost';
+  return planWaits ? 'plan' : 'on';
 }
 
 export const STANDING: Record<Standing, { word: string; note?: string }> = {
@@ -49,13 +60,33 @@ export const STANDING: Record<Standing, { word: string; note?: string }> = {
   off: { word: '已停用' },
   approval_off: { word: '到点会跳过', note: '这段对话关着“先给我看方案”，定时任务不会在这里发送。要让它运行，在输入框的更多选项里打开“先给我看方案”。' },
   cost: { word: '到点会跳过', note: '换过主控，或改过内容、时间，需要你重新确认每次运行都会调用一次主控。' },
+  plan: { word: '到点会跳过', note: '有方案在等你确认。到点时它还没处理，那次就不发，也不补发。先确认、修改或取消那份方案，等手上的事做完，之后到点的才会发。' },
 };
 
-export function nextText(s: ScheduleView, standing: Standing, now: number): string {
+export function nextText(s: ScheduleView, standing: Standing, now: number, working = false): string {
   if (s.nextRunAt === null) return '停用着，没有下次运行';
   const at = whenText(s.nextRunAt, now), within = `约 ${delayMinutes(s)} 分钟内`;
-  if (standing !== 'on') return `下次 ${at}，照现在的情况会跳过`;
-  return s.nextRunAt <= now ? `${at} 这次到点了，${within}发出` : `下次 ${at}，到点后${within}发出`;
+  const due = s.nextRunAt <= now;
+  if (standing !== 'on') return due ? `${at} 这次到点了，照现在的情况会跳过，之后到点再试` : `下次 ${at}，照现在的情况会跳过`;
+  const said = due ? `${at} 这次到点了，${within}发出` : `下次 ${at}，到点后${within}发出`;
+  return working ? `${said}；到时手上的事还没做完就跳过` : said;
+}
+
+/** Why the next run is at another time than the schedule says: that day the clock goes forward over it. Null on every other day. */
+export function shiftedText({ spec, nextRunAt }: Pick<ScheduleView, 'spec' | 'nextRunAt'>): string | null {
+  if (nextRunAt === null) return null;
+  const at = new Date(nextRunAt);
+  const clock = (d: Date) => `${two(d.getHours())}:${two(d.getMinutes())}`;
+  const written = spec.kind === 'every_hours'
+    ? Array.from({ length: 24 / spec.n }, (_, i) => `${two(i * spec.n)}:${two(spec.minute)}`)
+    : [spec.time];
+  if (written.includes(clock(at))) return null;
+  // A time that is not there that day, and that this clock moves to the very moment the service gave.
+  const gone = written.find((time) => {
+    const [hour, minute] = time.split(':').map(Number);
+    return new Date(at.getFullYear(), at.getMonth(), at.getDate(), hour, minute).getTime() === nextRunAt;
+  });
+  return gone ? `那天夏令时把钟拨快，没有 ${gone}，所以顺延到 ${clock(at)}。` : null;
 }
 
 export function missedText(s: Pick<ScheduleView, 'missedPolicy' | 'graceMinutes'>): string {
@@ -103,6 +134,20 @@ export function fixText(run: Pick<ScheduleRunView, 'reasonCode' | 'trigger'>, ta
 export function runWhen(run: ScheduleRunView, now: number): string {
   const first = whenText(run.scheduledFor, now);
   return run.occurrences > 1 && run.lastOccurrenceAt !== null ? `${first} 到 ${whenText(run.lastOccurrenceAt, now)}，共 ${run.occurrences} 次` : first;
+}
+
+/** Later than this after its own delay, a run made up for a missed slot; less may be the service waking up (due.rs: 2.5 minutes, and as long held back). */
+const MADE_UP_MS = 5 * 60_000;
+
+/** By what a run was begun, and when it really was when that is not the time it was meant for. */
+export function begunText(run: ScheduleRunView, task: Pick<ScheduleView, 'spreadMs'>, now: number): string {
+  if (run.trigger === 'manual') return '你点了立即运行';
+  // Slots that were missed, and rows for several of them, were not tried at one time.
+  if (run.reasonCode === 'missed' || run.occurrences > 1) return '到点运行';
+  const at = whenText(run.createdAt, now), madeUp = run.createdAt - run.scheduledFor - task.spreadMs > MADE_UP_MS;
+  if (run.status !== 'posted') return madeUp ? `错过后补发，${at} 试过` : '到点运行';
+  if (madeUp) return `错过后补发，实际 ${at} 发出`;
+  return at === whenText(run.scheduledFor, now) ? '到点运行' : `到点运行，实际 ${at} 发出`;
 }
 
 /** What each run costs, as far as it can be known here. */

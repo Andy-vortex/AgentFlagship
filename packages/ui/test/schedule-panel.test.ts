@@ -38,7 +38,7 @@ const { TimelineMessage } = await load('/src/components/ChatTimeline.tsx');
 const { PlanApprovalCard } = await load('/src/components/PlanCards.tsx');
 
 // ---- the kernel
-interface Kernel { tasks: ScheduleView[]; runs: Record<string, ScheduleRunView[]>; sent: Array<[string, string, Record<string, unknown> | undefined]>; refuse: [number, object] | null; hold: Array<() => void> | null }
+interface Kernel { tasks: ScheduleView[]; runs: Record<string, ScheduleRunView[]>; sent: Array<[string, string, Record<string, unknown> | undefined]>; reads: number; refuse: [number, object] | null; hold: Array<() => void> | null }
 let kernel: Kernel;
 const session = { id: 's', title: '对话', workspacePath: '/w', supervisorAgentId: 'claude', requirePlanApproval: true, planStatus: 'IDLE', progress: 0, createdAt: 1, updatedAt: 1 };
 const agents = [
@@ -59,7 +59,7 @@ Object.assign(globalThis, { fetch: async (path: string, init: RequestInit = {}):
     if (kernel.refuse) return json(kernel.refuse[1], kernel.refuse[0]);
   }
   if (path === '/api/sessions/s/schedules') {
-    if (method === 'GET') return json({ schedules: kernel.tasks });
+    if (method === 'GET') { kernel.reads += 1; return json({ schedules: kernel.tasks }); }
     const made = one({ ...(body as Partial<ScheduleView>), id: `sch_${String(kernel.tasks.length).padStart(16, 'f')}`, costAckAt: 5 });
     kernel.tasks.push(made); kernel.runs[made.id] = [];
     return json({ schedule: made }, 201);
@@ -103,7 +103,7 @@ const sent = (): Kernel['sent'] => kernel.sent;
 const writes = () => sent().map(([method, path]) => `${method} ${path}`);
 
 async function start(tasks: ScheduleView[] = [], runs: Kernel['runs'] = {}, how: { approval?: boolean; supervisor?: string } = {}) {
-  kernel = { tasks, runs: { ...Object.fromEntries(tasks.map((t) => [t.id, []])), ...runs }, sent: [], refuse: null, hold: null };
+  kernel = { tasks, runs: { ...Object.fromEntries(tasks.map((t) => [t.id, []])), ...runs }, sent: [], reads: 0, refuse: null, hold: null };
   await kernelVersion.matches();
   useOfficeStore.setState({ activeSession: { ...session, requirePlanApproval: how.approval ?? true, supervisorAgentId: how.supervisor ?? 'claude' }, agents, wsStatus: 'connected', messages: [], errorBanner: null });
   app.render(h(ScheduleEntry));
@@ -245,6 +245,108 @@ test('line 3: a sentence the kernel refuses keeps the form, marks the sentence a
   await press('schedule-form-save');
   assert.match(tid('schedule-form-failed').textContent, /看不见的字符/);
   assert.equal(document.activeElement === field('name'), true);
+});
+
+// ---- told apart without colour
+/** What is drawn, without the colour and the size it has. */
+function shape(el: PageElement): string {
+  const signs = el.querySelectorAll('svg');
+  assert.equal(signs.length, 1, `one sign in: ${el.textContent}`);
+  const drawn = signs[0].querySelectorAll('path, circle, rect, line, polyline, polygon')
+    .map((part) => part.localName + ['d', 'cx', 'cy', 'r', 'x', 'y', 'width', 'height', 'x1', 'x2', 'y1', 'y2', 'points'].map((a) => part.getAttribute(a) ?? '').join(' '));
+  assert.ok(drawn.length > 0, 'something is drawn');
+  return drawn.join('|');
+}
+const different = (all: string[]) => assert.equal(new Set(all).size, all.length, all.join('\n'));
+
+test('without colour: each outcome of a run has a sign and words of its own', async () => {
+  const rows = [
+    row({ id: 'a', runNumber: 4, status: 'posted', reasonCode: null, reason: null }), row({ id: 'b', runNumber: 3, status: 'posted', reasonCode: 'turn_failed', reason: '断了' }),
+    row({ id: 'c', runNumber: 2 }), row({ id: 'd', runNumber: 1, status: 'failed', reasonCode: 'post_failed', reason: '没写进去' }),
+  ];
+  await openPanel([one()], { [ID]: rows });
+  const lines = all('schedule-run');
+  assert.deepEqual(lines.map((l) => l.getAttribute('data-outcome')), ['sent', 'broke', 'skipped', 'failed']);
+  different(lines.map(shape));
+  different(lines.map((l) => l.querySelectorAll('span')[0].textContent));
+});
+
+test('without colour: on, off and "will be skipped" each have a sign and words of their own', async () => {
+  await openPanel([one(), one({ id: 'sch_0000000000000002', enabled: false, nextRunAt: null }), one({ id: 'sch_0000000000000003', costAckAt: null })]);
+  const standings = all('schedule-standing');
+  assert.deepEqual(standings.map((s) => s.textContent), ['已启用', '已停用', '到点会跳过']);
+  different(standings.map(shape));
+});
+
+test('without colour: the marks on a scheduled message and on its plan have a sign and words, and a frame', async () => {
+  await start();
+  const origin = { id: 'm_origin', sessionId: 's', senderId: 'user', senderName: '定时任务·早会', type: 'USER_TEXT', content: '汇总进展', timestamp: 1, source: { kind: 'schedule', scheduleId: ID, name: '早会' } };
+  const plan = { planId: 'p', planMarkdown: '', revisionCount: 0, status: 'PENDING', originMessageId: 'm_origin', proposedTasks: [] };
+  useOfficeStore.setState({ messages: [origin] });
+  app.render(h('div', null, h(TimelineMessage, { msg: origin }), h(PlanApprovalCard, { plan, message: { id: 'm_card', sessionId: 's', senderId: 'claude', senderName: '主控', type: 'PLAN_APPROVAL_CARD', content: '', timestamp: 2, planPayload: plan } })));
+  await settle();
+  const marks = [tid('scheduled-chip'), tid('plan-scheduled')];
+  assert.equal(shape(marks[0]), shape(marks[1]), 'the same sign in both places');
+  for (const mark of marks) {
+    assert.equal(mark.textContent, '定时发起 · 早会');
+    assert.match(mark.getAttribute('class')!, /(^| )border( |$)/);
+  }
+});
+
+// ---- what will happen, truthfully
+const card = (status: string) => ({ id: 'm_card', sessionId: 's', senderId: 'claude', senderName: '主控', type: 'PLAN_APPROVAL_CARD', content: '', timestamp: 2, planPayload: { planId: 'p', planMarkdown: '', revisionCount: 0, status, proposedTasks: [] } });
+
+test('truth: while a plan waits for the user no run is promised, and the panel says why and when it goes on', async () => {
+  for (const nextRunAt of [Date.now() - 1000, Date.now() + 3_600_000]) {
+    await openPanel([one({ nextRunAt })]);
+    assert.equal(tid('schedule-standing').textContent, '已启用');
+    assert.match(tid('schedule-next').textContent, /分钟内发出$/);
+    useOfficeStore.setState({ messages: [card('PENDING')] });
+    await settle();
+    assert.equal(tid('schedule-standing').textContent, '到点会跳过');
+    assert.match(tid('schedule-next').textContent, /会跳过/);
+    assert.doesNotMatch(tid('schedule-next').textContent, /发出/);
+    assert.match(tid('schedule-plan-waits').textContent, /有方案在等你确认.*不发，也不补发.*之后到点的才会发/);
+    useOfficeStore.setState({ messages: [card('APPROVED')], activeSession: { ...session, planStatus: 'EXECUTING' } });
+    await settle();
+    none('schedule-plan-waits');
+    assert.match(tid('schedule-next').textContent, /手上的事还没做完就跳过$/);
+    app.render(null);
+    await settle();
+  }
+});
+
+test('truth: a run made up for a missed slot says that, and when it was sent', async () => {
+  const day = (hour: number, minute: number) => new Date(2026, 11, 20, hour, minute).getTime();
+  await openPanel([one()], { [ID]: [row({ id: 'a', status: 'posted', reasonCode: null, reason: null, occurrences: 1, scheduledFor: day(10, 0), createdAt: day(11, 30) })] });
+  await press('schedule-history');
+  assert.match(tid('schedule-run').textContent, /已发送 · .*10:00 · 错过后补发，实际 .*11:30 发出/);
+});
+
+test('truth: another supervisor while the edit form is open takes the yes to the cost back there too', async () => {
+  await openPanel([one()]);
+  await press('schedule-edit');
+  assert.match(tid('schedule-cost').textContent, /你已经确认过费用/);
+  const reads = kernel.reads;
+  // The kernel: the yes was about the one before.
+  kernel.tasks = [one({ costAckAt: null })];
+  useOfficeStore.setState({ activeSession: { ...session, supervisorAgentId: 'gpt' } });
+  await settle();
+  assert.equal(kernel.reads, reads + 1, 'the tasks are read again');
+  assert.doesNotMatch(tid('schedule-cost').textContent, /已经确认过/);
+  assert.equal(!!(tid('schedule-cost-ack') as PageElement & { checked?: boolean }).checked, false);
+  await user.write(field('name'), '新名字');
+  await press('schedule-form-save');
+  assert.deepEqual(kernel.sent, []);
+  assert.equal(focused(), 'schedule-cost-ack');
+});
+
+test('a double click in the panel presses once: the second one does not fall on what has come under the pointer', async () => {
+  await openPanel([one()]);
+  // The list gives way to the form; what stands in the button's place then gets the second click.
+  await user.mouse(tid('schedule-new'), 1);
+  await user.mouse(tid('schedule-form-cancel'), 2);
+  assert.equal(all('schedule-form').length, 1);
 });
 
 // ---- line 5: questions

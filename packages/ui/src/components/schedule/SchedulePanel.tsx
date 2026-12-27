@@ -15,7 +15,8 @@ import { ScheduleConfirm, type Question } from './ScheduleConfirm';
 import { ScheduleForm } from './ScheduleForm';
 import { RunLine, ScheduleRuns } from './ScheduleRuns';
 import { draftOf, newDraft, type ScheduleDraft } from './scheduleDraft.ts';
-import { LIMITS_TEXT, RULES, STANDING, missedText, nextText, specText, standingOf } from './scheduleText.ts';
+import { LIMITS_TEXT, RULES, STANDING, missedText, nextText, shiftedText, specText, standingOf, type Conversation } from './scheduleText.ts';
+import { useConversation } from './useConversation.ts';
 import { useSupervisor } from './useSupervisor.ts';
 
 /** A form that is open: for which conversation, the task as it was then (null: a new one), and what is written. */
@@ -32,6 +33,7 @@ export const SchedulePanel: React.FC<{ titleId: string; form: OpenForm | null; o
   const session = useOfficeStore((s) => s.activeSession);
   const { sessionId, status, error, schedules, load } = useScheduleStore();
   const supervisor = useSupervisor();
+  const conversation = useConversation();
   const version = useKernelVersion();
   const now = useSharedSecondClock(true);
   const [question, setQuestion] = useState<{ what: Question; id: string } | null>(null);
@@ -51,7 +53,7 @@ export const SchedulePanel: React.FC<{ titleId: string; form: OpenForm | null; o
         : page?.querySelector(`[data-schedule-id="${left}"]`)?.querySelector<HTMLElement>('[data-testid="schedule-edit"]')) ?? page);
   }, [written]);
   if (!session) return null;
-  const approval = session.requirePlanApproval;
+  const { approval } = conversation;
   const mine = sessionId === session.id;
   const tasks = mine ? schedules : [];
   const known = mine && (status === 'ready' || tasks.length > 0);
@@ -84,6 +86,11 @@ export const SchedulePanel: React.FC<{ titleId: string; form: OpenForm | null; o
             <CircleAlert className="mt-0.5 w-4 h-4 shrink-0" aria-hidden="true" />{STANDING.approval_off.note}
           </p>
         )}
+        {!editing && tasks.some((task) => standingOf(task, conversation) === 'plan') && (
+          <p data-testid="schedule-plan-waits" className="flex items-start gap-2 rounded-lg border border-amber-500/60 bg-amber-500/10 px-3 py-2 text-ao-body text-ao-primary">
+            <CircleAlert className="mt-0.5 w-4 h-4 shrink-0" aria-hidden="true" />{STANDING.plan.note}
+          </p>
+        )}
         {editing ? (
           <ScheduleForm key={editing.task?.id ?? 'new'} task={editing.task} sessionId={session.id} draft={editing.draft} supervisor={supervisor}
             onChange={(draft) => onForm({ ...editing, draft })} onDone={() => onForm(null)} />
@@ -100,7 +107,7 @@ export const SchedulePanel: React.FC<{ titleId: string; form: OpenForm | null; o
               <ul className="space-y-3">
                 {tasks.map((task) => (
                   <li key={task.id}>
-                    <TaskCard task={task} approval={approval} now={now} usable={version === 'same'} gateId={gateId}
+                    <TaskCard task={task} conversation={conversation} now={now} usable={version === 'same'} gateId={gateId}
                       onEdit={() => onForm({ sessionId: session.id, task, draft: draftOf(task) })} onAsk={(what) => setQuestion({ what, id: task.id })} />
                   </li>
                 ))}
@@ -131,9 +138,10 @@ export const SchedulePanel: React.FC<{ titleId: string; form: OpenForm | null; o
 };
 
 const TaskCard: React.FC<{
-  task: ScheduleView; approval: boolean; now: number; usable: boolean; gateId: string;
+  task: ScheduleView; conversation: Conversation; now: number; usable: boolean; gateId: string;
   onEdit: () => void; onAsk: (what: Question) => void;
-}> = ({ task, approval, now, usable, gateId, onEdit, onAsk }) => {
+}> = ({ task, conversation, now, usable, gateId, onEdit, onAsk }) => {
+  const { approval } = conversation;
   const runs = useScheduleStore((s) => s.runs[task.id]?.runs);
   const seen = useScheduleStore((s) => s.seen[task.id]);
   const unread = unreadRuns(runs ?? [], seen).length;
@@ -144,8 +152,9 @@ const TaskCard: React.FC<{
   const { attempt, refusal, clear } = useRefusal();
   const nameId = useId();
   const runsId = useId();
-  const standing = standingOf(task, approval);
+  const standing = standingOf(task, conversation);
   const { word, note } = STANDING[standing];
+  const shifted = shiftedText(task);
   const Sign = standing === 'on' ? CirclePlay : standing === 'off' ? CirclePause : CircleAlert;
   const off = { disabled: !usable || busy !== null, 'aria-describedby': usable ? undefined : gateId };
 
@@ -177,7 +186,8 @@ const TaskCard: React.FC<{
         </span>
       </div>
       <p className="mt-1 text-ao-body text-ao-primary">{specText(task.spec)}</p>
-      <p data-testid="schedule-next" className="text-ao-body text-ao-secondary">{nextText(task, standing, now)}</p>
+      <p data-testid="schedule-next" className="text-ao-body text-ao-secondary">{nextText(task, standing, now, conversation.working)}</p>
+      {shifted && <p data-testid="schedule-shifted" className="text-ao-caption text-ao-secondary">{shifted}</p>}
       <p className="text-ao-caption text-ao-secondary">{missedText(task)}</p>
       <p className="mt-2 pl-2 border-l-2 border-ao-strong text-ao-body text-ao-secondary whitespace-pre-wrap break-words line-clamp-3" title={task.content}>{task.content}</p>
       {note && standing === 'cost' && (
