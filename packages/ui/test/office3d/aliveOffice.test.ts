@@ -226,6 +226,27 @@ test('a slow graphics card: fewer pictures, then a lower quality, then rest; a r
   }
 });
 
+test('a graphics card that never says it is done: the office rests, and nobody goes on asking', async () => {
+  const never = async () => {
+    Object.assign(card, { ms: Infinity });
+    const o = await open({ quality: initialQuality({ devicePixelRatio: 1 }) });
+    await o.run(17);
+    assert.equal(looks.length, 1, 'a picture is waited for');
+    return o;
+  };
+  const o = await never();
+  await o.run(100);
+  assert.deepEqual([await o.run(5), o.pace(), looks.length], [[0, 0, 0, 0, 0], 'rest', 0]);
+  await close();
+  card.until = 0;
+  await never();
+  await mounted!.unmount();
+  mounted = null;
+  tick();
+  assert.equal(looks.length, 0, 'the view is closed');
+  card.until = 0;
+});
+
 test('the performance script may see the low rate on every machine', async () => {
   Object.assign(card, { name: 'llvmpipe', ms: 60 });
   Object.assign(globalThis.window, { __AO_OFFICE3D_QUIET__: true });

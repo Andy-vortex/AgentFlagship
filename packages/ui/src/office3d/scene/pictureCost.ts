@@ -24,6 +24,8 @@ export function shadowPassOf(gl: THREE.WebGLRenderer): ShadowPass {
 
 /** Looked at again this soon; the browser makes it a few milliseconds. */
 export const LOOK_MS = 1;
+/** Not waited for any longer: many times what is too dear (logic/framePace.ts), and a browser may never say that it is done. */
+export const MOST_MS = 250;
 
 /**
  * Says when the picture that was just drawn is done, in milliseconds since `start`. It is the last time it was seen not to be
@@ -32,10 +34,11 @@ export const LOOK_MS = 1;
  */
 export class PictureClock {
   private waiting = false;
+  private stopped = false;
 
   time(gl: THREE.WebGLRenderer, start: number, done: (ms: number) => void): boolean {
     const ctx = gl.getContext() as WebGL2RenderingContext;
-    if (this.waiting || typeof ctx.fenceSync !== 'function') return false;
+    if (this.stopped || this.waiting || typeof ctx.fenceSync !== 'function') return false;
     const fence = ctx.fenceSync(ctx.SYNC_GPU_COMMANDS_COMPLETE, 0);
     if (!fence) return false;
     ctx.flush();
@@ -43,20 +46,24 @@ export class PictureClock {
     let busyFor = performance.now() - start;
     const look = () => {
       // Its context is gone, and with it the picture.
-      if (ctx.isContextLost()) {
-        this.waiting = false;
+      const gone = ctx.isContextLost();
+      const drawn = gone || ctx.getSyncParameter(fence, ctx.SYNC_STATUS) === ctx.SIGNALED;
+      if (!drawn) busyFor = Math.min(MOST_MS, performance.now() - start);
+      if (!this.stopped && !drawn && busyFor < MOST_MS) {
+        setTimeout(look, LOOK_MS);
         return;
       }
-      if (ctx.getSyncParameter(fence, ctx.SYNC_STATUS) === ctx.SIGNALED) {
-        this.waiting = false;
-        ctx.deleteSync(fence);
-        done(busyFor);
-        return;
-      }
-      busyFor = performance.now() - start;
-      setTimeout(look, LOOK_MS);
+      this.waiting = false;
+      if (gone) return;
+      ctx.deleteSync(fence);
+      if (!this.stopped) done(busyFor);
     };
     setTimeout(look, LOOK_MS);
     return true;
+  }
+
+  /** The view is closed: nobody waits for its last picture. */
+  stop(): void {
+    this.stopped = true;
   }
 }

@@ -279,7 +279,10 @@ function FrameDriver({ visible, alive, quality, activityToken, onFrameTiming, on
         });
       }),
     ];
-    return () => offs.forEach(off => off());
+    return () => {
+      offs.forEach(off => off());
+      clock.stop();
+    };
   }, [gl, pace, bench, always]);
 
   useEffect(() => {
