@@ -18,7 +18,7 @@ const NAMED: usize = 5;
 const PLAIN: &[(&str, &str)] = &[("LC_ALL", "C"), ("LANGUAGE", "C")];
 
 /// The repository is named, as `mirror::git` does, and not even its index is refreshed.
-async fn git(mirror: &Path, args: &[&str]) -> Result<String, String> {
+pub(super) async fn git(mirror: &Path, args: &[&str]) -> Result<String, String> {
     let git_dir = format!("--git-dir={}", mirror.join(".git").to_string_lossy());
     let work_tree = format!("--work-tree={}", mirror.to_string_lossy());
     let mut argv = vec!["--no-optional-locks", "--no-replace-objects", git_dir.as_str(), work_tree.as_str()];

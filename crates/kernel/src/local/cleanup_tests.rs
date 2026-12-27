@@ -679,6 +679,18 @@ async fn a_copy_with_anything_only_it_has_stays_for_good() {
     assert!(place.notes().copies.is_empty());
 }
 
+// Git ends well here and only warns that it left a branch out: that is no answer.
+#[tokio::test]
+async fn a_warning_of_git_is_no_answer() {
+    let place = Place::new("warning");
+    let mirror = place.copy(ID).await.join("mirror");
+    let ask = async || unmerged::git(&mirror, &["for-each-ref", "--format=%(refname)"]).await;
+    assert_eq!(ask().await.unwrap().trim(), "refs/heads/main");
+    put(&mirror, ".git/refs/heads/agentoffice/run-x", "");
+    let why = ask().await.unwrap_err();
+    assert!(why.contains("for-each-ref") && why.contains("agentoffice/run-x"), "{why}");
+}
+
 // The case this was sent back for: a real import, a member's commit that was never written back, and a new, empty database.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_result_that_was_never_written_back_outlives_the_database() {
@@ -784,6 +796,9 @@ async fn half_a_copy_and_a_whole_one_are_told_apart() {
             assert_eq!(there(GONE_NAME), half_is != Absent && !(begun && half_goes), "first look, {label}: {first:?}");
             assert_eq!(first.get(ID), (copy_is != Absent).then_some(&Fate::Waits(0)), "{label}");
             assert_eq!(whole(ID, copy_is), copy, "first look, {label}");
+            if half_is != Absent && !begun {
+                assert_eq!(first[GONE_NAME], Fate::Waits(0), "{label}");
+            }
 
             // Its time is over. A copy that could go has to wait while its other name is taken.
             for day in [20, 10] {
