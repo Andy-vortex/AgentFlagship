@@ -11784,6 +11784,9 @@ components:
           description: "With `unfinished`: files that may have a member's content, wholly or in part, and are not put back yet."
           items:
             type: "string"
+        unconfirmed:
+          type: "boolean"
+          description: "With `unfinished`: not known to have stopped halfway; its end could not be confirmed or read, as the message says."
         rescued:
           type: "array"
           description: "Full paths of copies of what had to make room meanwhile."
