@@ -246,7 +246,7 @@ async fn a_copy_gets_its_own_list_back() {
     let (_user, _data, area) = setup("dlv3-back");
     import_plain(&area).await.unwrap();
     let mirror = area.mirror();
-    let (config, file) = (mirror.join(".git/config"), mirror.join(".git/agentoffice-no-ignores"));
+    let (config, file) = (mirror.join(".git").join("config"), mirror.join(".git").join("agentoffice-no-ignores"));
     let written = |path: &Path| fs::metadata(path).unwrap().modified().unwrap();
     let (before, times) = (fs::read(&config).unwrap(), (written(&config), written(&file)));
     sync_plain(&area).await.unwrap();
@@ -271,7 +271,7 @@ async fn a_copy_gets_its_own_list_back() {
 async fn a_read_only_list_is_emptied() {
     let (_user, _data, area) = setup("dlv3-readonly");
     import_plain(&area).await.unwrap();
-    let file = area.mirror().join(".git/agentoffice-no-ignores");
+    let file = area.mirror().join(".git").join("agentoffice-no-ignores");
     fs::write(&file, "*.log\n").unwrap();
     let mut permissions = fs::metadata(&file).unwrap().permissions();
     permissions.set_readonly(true);
@@ -290,7 +290,7 @@ async fn a_list_that_cannot_be_set_stops_the_sync() {
 
     // Somebody else holds git's lock on the config.
     as_before(&area).await;
-    let lock = mirror.join(".git/config.lock");
+    let lock = mirror.join(".git").join("config.lock");
     put(&lock, b"");
     let error = sync_plain(&area).await.unwrap_err();
     // Its name and what to do; whose lock it is cannot be told, so it stays.
@@ -303,7 +303,7 @@ async fn a_list_that_cannot_be_set_stops_the_sync() {
     fs::remove_file(&lock).unwrap();
 
     // The file itself cannot be written: a folder has its name.
-    let file = mirror.join(".git/agentoffice-no-ignores");
+    let file = mirror.join(".git").join("agentoffice-no-ignores");
     fs::remove_file(&file).unwrap();
     put(&file.join("inside"), b"");
     let error = sync_plain(&area).await.unwrap_err();
