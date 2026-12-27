@@ -24,7 +24,7 @@ const workflow = readFileSync(path.join(root, '.github', 'workflows', 'ci.yml'),
 const NAMES = [...SHARDS.flatMap(s => s.owns.map(p => p + (p.endsWith('_') ? 'x_tests::' : 'tests::') + 'works')), 'full_cycle'];
 const CRASH = ['accept_matrix', 'r3_io_matrix', 'undo_and_matrix'].map(m => `local::writeback::tests::${m}::`);
 // Written out here too: a module that is taken off the list goes back to core, whose job has no time for it.
-const RUNS = ['batch_review::', 'git_', 'late::', 'lineup_flow_tests::', 'recovery_', 'take_back_tests::', 'worker'].map(m => 'orchestrator::' + m);
+const RUNS = ['batch_review::', 'git_', 'late::', 'lineup_flow_tests::', 'recovery_', 'take_back', 'worker'].map(m => 'orchestrator::' + m);
 /** A copy of SHARDS in which the shard `name` is changed. */
 const changed = (name, change) => SHARDS.map(s => (s.name === name ? { ...s, ...change(s) } : s));
 
@@ -49,23 +49,40 @@ test('two shards that overlap are refused', () => {
   const problems = shardProblems(NAMES, both);
   assertProblem(problems, /^local::tests::works: belongs to local and local-runs$/);
   assertProblem(problems, /^local::tests::works: is run by local and local-runs$/);
-  const noExcept = changed('core', () => ({ except: [] }));
-  assertProblem(shardProblems(NAMES, noExcept), /^orchestrator::local_x_tests::works: belongs to core and local-runs$/);
+  const whole = changed('core', s => ({ owns: [...s.owns, 'orchestrator::'] }));
+  assertProblem(shardProblems(NAMES, whole), /^orchestrator::local_x_tests::works: belongs to core and local-runs$/);
   const twice = shardProblems(NAMES, changed('local', () => ({ except: [] })));
   assertProblem(twice, /^local::small_model_tests::tests::works: is run by local and local-states$/);
 });
 
 test('a new module that nobody put into a shard is refused', () => {
   assert.deepEqual(shardProblems([...NAMES, 'brand_new::tests::works']), ['brand_new::tests::works: belongs to no shard']);
+  // In the orchestrator too, where whole runs take minutes. Until then the rest runs it.
+  const inside = 'orchestrator::brand_new_tests::works';
+  assert.deepEqual(shardProblems([...NAMES, inside]), [inside + ': belongs to no shard']);
+  assert.ok(selects(shardFilters(SHARDS[0]), inside));
 });
+
+/** The modules that a file of the kernel declares itself, not those inside another `mod { }`. */
+const modulesOf = (...file) => [...readFileSync(path.join(root, 'crates', 'kernel', 'src', ...file), 'utf8')
+  .matchAll(/^(?:pub(?:\([^)]*\))? )?mod (\w+)(?:;| \{)/gm)].map(m => m[1]);
 
 // The test list of one system does not show a module whose tests exist only on another one.
 test('every top-level module of the kernel is in exactly one shard', () => {
-  const main = readFileSync(path.join(root, 'crates', 'kernel', 'src', 'main.rs'), 'utf8');
-  const modules = [...main.matchAll(/^(?:pub(?:\(crate\))? )?mod (\w+)(?:;| \{)/gm)].map(m => m[1] + '::tests::works');
+  const modules = modulesOf('main.rs').map(m => m + '::tests::works');
   assert.ok(modules.includes('local::tests::works') && modules.includes('tests::tests::works'));
   const runs = ['orchestrator::local_x_tests::works', 'local::small_model_tests::works', ...CRASH.map(p => p + 'works'), ...RUNS.map(p => p + '::works'), 'full_cycle'];
   assert.deepEqual(shardProblems([...modules, ...runs]), []);
+});
+
+test('every module of the orchestrator is named in the table, and nothing in the table is gone', () => {
+  const modules = modulesOf('orchestrator', 'mod.rs').map(m => `orchestrator::${m}::`);
+  assert.ok(modules.includes('orchestrator::worker::') && modules.includes('orchestrator::local_run_tests::') && modules.includes('orchestrator::tests::'));
+  const others = NAMES.filter(n => !n.startsWith('orchestrator::'));
+  const problems = shardProblems([...others, ...modules.map(m => m + 'works')]).filter(p => !p.startsWith('shard '));
+  assert.deepEqual(problems, [], 'put the module into ORCHESTRATOR_RUNS or ORCHESTRATOR_CORE in scripts/kernel-unit.mjs, by how long its tests take on Windows');
+  const core = SHARDS[0].owns.filter(p => p.startsWith('orchestrator::'));
+  assert.deepEqual(core.filter(p => !modules.includes(p)), []);
 });
 
 test('a filter that also matches inside another name is refused', () => {

@@ -26,7 +26,9 @@ Importing an organization (settings, 组织架构): what the yes is bound to. In
  14. What a save tells the kernel as agreed is what was ticked, read from the request itself: with nothing ticked there is
      none, a refusal (409) stores nothing and shows the conflict or the number, and why saving is off is said beside it.
  15. A member who gets another multiplier because the position is deleted or changed is told so, from what to what.
- 16. While limits hold, a save the service refuses for new serious findings asks for them one by one and is sent again with
+ 16. A file that is refused lists every fault by row and name; ticks that do not work out name whom to tick, and doing so is
+     enough; an import that comes to what is stored says that nothing changed, not that it was imported.
+ 17. While limits hold, a save the service refuses for new serious findings asks for them one by one and is sent again with
      exactly those; no key says yes by itself; closed, nothing is stored and no tick is left. This kernel never switches the
      limits on (first checked here, with what the page says then), so the rest is on the page's own stand-in service.
      What cannot be pressed has a dashed edge, also in greys.
@@ -61,7 +63,7 @@ CONTRAST = """() => {
   const over = (a, b) => [0, 1, 2].map((i) => a[i] * a[3] + b[i] * (1 - a[3]));
   const lum = (v) => { const [r, g, b] = v.map((x) => { x /= 255; return x <= 0.04045 ? x / 12.92 : ((x + 0.055) / 1.055) ** 2.4; }); return 0.2126 * r + 0.7152 * g + 0.0722 * b; };
   const found = {};
-  for (const el of document.querySelectorAll('[data-testid=org-import-pay] *, [data-testid=org-import-pay-count], [data-testid=org-import-limits-lost] *, [data-testid=org-import-findings-note], [data-testid=org-preset-confirm] *, [data-testid=org-elsewhere] *, [data-testid=org-save-bar] p, [data-testid^=org-member-pay-], [data-testid^=org-member-pay-] *, [data-testid=org-position-remove-confirm] *, [data-testid=org-position-pay-note], [data-testid=org-position-pay-changed], [data-testid=org-position-pay-changed] *')) {
+  for (const el of document.querySelectorAll('[data-testid=org-transfer-problem] *, [data-testid=org-import-problem] *, [data-testid=org-import-pay] *, [data-testid=org-import-pay-count], [data-testid=org-import-limits-lost] *, [data-testid=org-import-findings-note], [data-testid=org-preset-confirm] *, [data-testid=org-elsewhere] *, [data-testid=org-save-bar] p, [data-testid^=org-member-pay-], [data-testid^=org-member-pay-] *, [data-testid=org-position-remove-confirm] *, [data-testid=org-position-pay-note], [data-testid=org-position-pay-changed], [data-testid=org-position-pay-changed] *')) {
     const icon = el.localName === 'svg';
     if (!icon && ![...el.childNodes].some((n) => n.nodeType === 3 && n.textContent.trim())) continue;
     const layers = [];
@@ -773,7 +775,71 @@ with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_
         expect(tid(f'org-member-pay-{member}')).to_have_count(0)
         print('PASS a member moved to another multiplier by hand is told from what to what', flush=True)
 
-        # 16. New serious findings while the limits hold.
+        # 16. What the page says of an import.
+        now = kernel('GET', '/export')
+        twice = json.loads(json.dumps(now))
+        first, second, third = twice['positions'][:3]
+        second['name'], third['rank'] = first['name'], 0
+        choose(twice)
+        problem = tid('org-transfer-problem')
+        expect(problem.locator('li')).to_have_text([
+            '第 3 个职位的“职级”：应在 1 到 9 之间。', f'第 2 个职位「{first["name"]}」和第 1 个职位重名了。'])
+        expect(problem).to_contain_text('没有改动任何内容')
+        both_themes('org-import-faults', problem)
+        # codex stays on a position whose name another one has in the file.
+        held = next(m for m in now['members'] if m['agentId'] == member)['positionId']
+        name = next(p for p in now['positions'] if p['id'] == held)['name']
+        for p in now['positions']:
+            if p['id'] == held:
+                p['payMultiplierPct'] = 150
+        kernel('POST', '/import', {'revision': kernel('GET', '')['revision'], 'file': json.dumps(now),
+                                   'acceptPay': [{'subject': 'position', 'id': held}]})
+        moved = json.loads(json.dumps(now))
+        moved['positions'] = [p for p in moved['positions'] if p['id'] != held]
+        other = next(p for p in moved['positions'] if p['payMultiplierPct'] == 100)
+        other['name'] = name
+        for m in moved['members']:
+            if m['positionId'] == held:
+                m['positionId'] = other['id']
+        open_org()
+        revision = kernel('GET', '')['revision']
+        choose_by_button(moved)
+        expect(group).to_be_visible()
+        say_yes()
+        confirm.click()
+        expect(tid('org-import-problem')).to_contain_text(f'成员 Codex CLI 的工资系数没勾，要留在现在的职位「{name}」上，但文件里另有一个职位也叫「{name}」，重名了')
+        both_themes('org-import-refused', tid('org-import-problem'))
+        assert kernel('GET', '')['revision'] == revision
+        for m in now['members']:
+            if m['positionId'] == held:
+                box(m['agentId']).check()
+        confirm.click()
+        expect(dialog).to_have_count(0)
+        expect(tid('org-save-bar')).to_contain_text('已导入。')
+        # The file takes a position away, and who has it is not ticked: position and member stay as they are.
+        same = kernel('GET', '/export')
+        held = next(m for m in same['members'] if m['agentId'] == member)['positionId']
+        next(p for p in same['positions'] if p['id'] == held)['payMultiplierPct'] = 150
+        kernel('POST', '/import', {'revision': kernel('GET', '')['revision'], 'file': json.dumps(same),
+                                   'acceptPay': [{'subject': 'position', 'id': held}]})
+        same['positions'] = [p for p in same['positions'] if p['id'] != held]
+        for m in same['members']:
+            if m['positionId'] == held:
+                m['positionId'] = None
+        open_org()
+        revision = kernel('GET', '')['revision']
+        choose_by_button(same)
+        expect(group).to_be_visible()
+        say_yes()
+        confirm.click()
+        expect(dialog).to_have_count(0)
+        expect(tid('org-save-bar')).to_contain_text('没有变化')
+        expect(tid('org-save-bar')).not_to_contain_text('已导入')
+        assert kernel('GET', '')['revision'] == revision
+        both_themes('org-import-nothing', tid('org-save-bar'))
+        print('PASS an import says every fault by name, and that nothing changed when nothing did', flush=True)
+
+        # 17. New serious findings while the limits hold.
         now = kernel('GET', '')
         assert now['enforced'] is False
         res = page.request.fetch(url + 'api/org', method='PUT', headers=auth, data=json.dumps({

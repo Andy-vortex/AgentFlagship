@@ -16,7 +16,7 @@ export const PAY_TEXT = {
   unbound: '不再担任职位，也就没有职位的限制了',
   findings: '按工资系数全部勾选、成员都换到文件里的职位来算；有没勾选的，结果可能不同。',
   refused: '勾选的工资系数和核对的结果对不上',
-  effect: '小世界里发工资时，按他当时职位的系数算；100% 就是不加不减。保存后从下一次发薪起生效，已发的不改。',
+  effect: '小世界里发工资时，按他当时职位的系数算；没发成、后来补发的，按补发那一刻的系数算。100% 就是不加不减。保存后从下一次发薪起生效，已发的不改。',
   presetInvalid: '有职位的工资系数没填对，先改好，再换模板。',
   form: `填 ${ORG_LIMITS.payMultiplierPct.min} 到 ${ORG_LIMITS.payMultiplierPct.max} 的整数，只用 0-9，不要小数点、正负号、空格或百分号`,
   notConfirmed: '没有保存：有职位的工资系数会变，但没有经过你逐行确认。',
@@ -24,7 +24,6 @@ export const PAY_TEXT = {
   conflict: '下面这些职位的工资系数，现在存着的数和你这边的不一样。不勾选就保留现在存着的，勾选才改成你的。',
   clash: '有冲突没处理，现在不能保存：先在页面上方选「用我的改动盖掉它」或「看最新的，放弃我的改动」。',
   clashRows: '有冲突没处理，现在不能保存：先在页面上方逐行选好工资系数，再选「用我的改动盖掉它」或「看最新的，放弃我的改动」。',
-  presetBlocked: '没勾的成员要留在模板里没有的职位上，但那个职位和模板里的重名，或者加上它就超过数量上限了。勾上这些成员的工资系数，再换。',
 } as const;
 
 /** What the rows are called after: the file of an import, or a template. */
@@ -198,6 +197,24 @@ export const payWiderText = (row: OrgPayChange): string | null => (row.wider ? (
 
 /** Which positions a template does not have stay for whoever keeps the salary there. */
 export const payKept = (names: readonly string[]): string => `先不删${names.map((name) => `「${name}」`).join('')}：还有成员没勾选工资系数，要留在上面。`;
+
+/**
+ * Why a template with what stays beside it does not fit, by name: who was not ticked, which position that keeps and what is in
+ * the way. `own`: the template's positions. Empty exactly when it fits (presetFits). `crowded` of pay.rs says it of an import.
+ */
+export function presetClashes(next: PayOrg, own: PayOrg['positions'], nameOf: (agentId: string) => string): string[] {
+  const kept = next.positions.filter((p) => !own.some((x) => x.id === p.id))
+    .map((p) => ({ name: cleanName(p.name), who: next.members.filter((m) => m.positionId === p.id).map((m) => nameOf(m.agentId)).join('、') }));
+  const found = kept.filter(({ name }) => own.some((x) => cleanName(x.name) === name))
+    .map(({ name, who }) => `成员 ${who} 的工资系数没勾，要留在现在的职位「${name}」上，但模板里另有一个职位也叫「${name}」，重名了。勾上 ${who} 的工资系数，再换。`);
+  const { max } = ORG_LIMITS.positions;
+  const all = own.length + kept.length;
+  if (all > max) {
+    const list = kept.map(({ name, who }) => `「${name}」（${who}）`).join('、');
+    found.push(`模板里有 ${own.length} 个职位，没勾工资系数的成员还要留住 ${kept.length} 个：${list}。加起来 ${all} 个，最多 ${max} 个。至少让其中 ${all - max} 个不用留：把括号里的成员都勾上，再换。`);
+  }
+  return found;
+}
 
 /** Whether the ticks alone make the import change something. */
 export const payDoes = (pay: readonly OrgPayChange[], accepted: Accepted): boolean =>

@@ -274,6 +274,53 @@ async fn large_prompt_is_delivered_via_stdin_with_system_arg_and_timeout_discard
     assert!(err.contains("规划超时"), "{err}");
 }
 
+/// TS: a planning CLI that has printed a whole successful result and does not end is out of time all the same, and
+/// nothing it printed counts.
+#[tokio::test]
+async fn a_result_that_was_printed_before_the_time_ran_out_does_not_count() {
+    let dir = crate::util::test_dir("planner-late-result");
+    let js = "const say = m => process.stdout.write(JSON.stringify(m) + '\\n');\n\
+              say({type:'stream_event', event:{type:'content_block_delta', delta:{type:'text_delta', text:'half a plan'}}});\n\
+              say({type:'result', subtype:'success', is_error:false, result:'a whole plan'});\n\
+              setInterval(() => {}, 1000);\n";
+    #[cfg(windows)]
+    let stub = {
+        std::fs::write(dir.join("late.cjs"), js).unwrap();
+        let cmd = dir.join("claude.cmd");
+        std::fs::write(
+            &cmd,
+            "@ECHO off\r\nSET \"_prog=node\"\r\nendLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & \"%_prog%\"  \"%dp0%\\late.cjs\" %*\r\n",
+        )
+        .unwrap();
+        cmd
+    };
+    #[cfg(unix)]
+    let stub = {
+        use std::os::unix::fs::PermissionsExt;
+        let sh = dir.join("claude");
+        std::fs::write(&sh, format!("#!/usr/bin/env node\n{js}")).unwrap();
+        std::fs::set_permissions(&sh, std::fs::Permissions::from_mode(0o755)).unwrap();
+        sh
+    };
+    let (tx, mut rx) = mpsc::channel(64);
+    let said = tokio::spawn(async move {
+        let mut said = String::new();
+        while let Some(part) = rx.recv().await {
+            if let Stream::Answer(text) = part {
+                said.push_str(&text);
+            }
+        }
+        said
+    });
+    let cli = Cli { executable: stub.to_str().unwrap(), cwd: dir.to_str().unwrap(), level: "low", model: None, system: None };
+    // As long as the other stubs here have to answer.
+    let result = run_claude_metered(cli, "goal", Duration::from_secs(15), &tx, &CliProbe::default(), None).await;
+    drop(tx);
+    assert_eq!(said.await.unwrap(), "half a plan", "it was read before the time ran out");
+    assert_eq!(result, Err("规划超时，已丢弃未完成的输出。".to_string()));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 // O4c-R M1: a goal a scheduled task set says so, and does not pose as the user speaking now.
 #[test]
 fn the_prompt_says_when_a_scheduled_task_set_the_goal() {
@@ -295,4 +342,49 @@ async fn a_planner_does_not_get_the_git_variables_of_a_hook() {
         claude_spec(&probe.cli(), vec![], &own.to_string_lossy(), vec![], Duration::from_secs(60), Output::Capture(64 * 1024), false);
     assert!(process::spawn_async(spec).await.unwrap().wait().await.success());
     probe.check(&own, true);
+}
+
+/// A note stands where the role was, as it is, and the rule ends the list; nothing else changes.
+#[test]
+fn a_note_stands_in_for_the_role() {
+    let mut i = input("实现 src/a.ts", vec!["改成 b".into()]);
+    i.agents.push(json!({"id": "kimi", "name": "kimi", "displayName": "Kimi", "kind": "cli", "installed": true, "roleTag": "写手"}));
+    let workers = candidate_workers(&i.agents, "claude");
+    let plain = planning_prompt_parts(&i, &workers, &HashMap::new());
+    let list = "- codex (Codex CLI, 工程师)\n- kimi (Kimi, 写手)";
+    assert_eq!(plain.0.matches(list).count(), 1);
+    // Of a member who is not in the list nothing is said, neither the rule.
+    let of = |id: &str| HashMap::from([(id.to_string(), "员工，擅长：实现/文档，职责：写［界面］ 和 样式".to_string())]);
+    assert_eq!(planning_prompt_parts(&i, &workers, &of("claude")), plain);
+    let noted = planning_prompt_parts(&i, &workers, &of("codex"));
+    let now =
+        format!("- codex (Codex CLI, 员工，擅长：实现/文档，职责：写［界面］ 和 样式)\n- kimi (Kimi, 写手)\n{}", duty_block::PLAN_RULE);
+    assert_eq!(noted, (plain.0.replace(list, &now), plain.1.replace(list, &now)));
+}
+
+/// Duties reach the request for a plan, and no other question to the supervisor's model.
+#[tokio::test(flavor = "multi_thread")]
+async fn duties_are_told_for_a_plan_but_not_for_a_direct_answer() {
+    use crate::orchestrator::plan_gate_fixture_tests::{GOAL, LEAD, Office, answer, plan};
+    let o = Office::new("api_boss", vec![answer("我在。"), plan("codex")]).await;
+    o.organize(true, false, &[("api_boss", LEAD, None), ("codex", LEAD, None)]).await;
+    o.state
+        .db
+        .call(|conn| {
+            conn.execute("UPDATE org_positions SET duties_json = json_set(duties_json, '$.summary', '看管账本')", [])?;
+            Ok(conn.execute("UPDATE org_members SET personal_duty = '只写测试'", [])?)
+        })
+        .await
+        .unwrap();
+    o.say("你好").await.unwrap();
+    o.say(GOAL).await.unwrap();
+    let asked = o.asked();
+    assert_eq!(asked.len(), 2);
+    for text in ["看管账本", "只写测试", "经理", "岗位职责"] {
+        assert!(!asked[0].contains(text), "the direct answer was told {text}");
+    }
+    let list = format!("- codex (小码, 经理，职责：看管账本)\\n- gemini (小双, 长上下文分析专家)\\n{}\\n\\n", duty_block::PLAN_RULE);
+    assert_eq!(asked[1].matches(&list).count(), 1, "{}", asked[1]);
+    assert_eq!((asked[1].matches("看管账本").count(), asked[1].matches("只写测试").count()), (1, 0));
+    o.end().await;
 }

@@ -176,6 +176,42 @@ test('left open all day, down to the simplest picture and up again, it holds the
   assert.equal(office.gl.info.programs!.length, SHADOW_PROGRAMS);
 });
 
+test('programs are let go of when there is another number of lights or shadows, and at no other time', async () => {
+  const noon = { ...LOOKS['noon light'], decor: DECOR };
+  const office = await openWholeOffice(noon);
+  const casts = () => {
+    let n = 0;
+    office.scene.traverse(o => { if ((o as THREE.DirectionalLight).isDirectionalLight && o.castShadow) n++; });
+    return n;
+  };
+  /** What is drawn before and after `look` and had to be compiled again for it, by its row. */
+  const again = async (look: OfficeLook) => {
+    const before = new Map(office.drawn().map(d => [d.material as THREE.Material, rowOf(d)]));
+    const gone = new Set<THREE.Material>();
+    const note = (e: { target: THREE.Material }) => { gone.add(e.target); };
+    for (const m of before.keys()) m.addEventListener('dispose', note);
+    await office.show(look);
+    for (const m of before.keys()) m.removeEventListener('dispose', note);
+    const stayed = new Set(office.drawn().map(d => d.material as THREE.Material).filter(m => before.has(m)));
+    assert.ok(stayed.size > 20, `most of it stays: ${stayed.size}`);
+    return { all: stayed.size, gone: [...stayed].filter(m => gone.has(m)).map(m => before.get(m)!) };
+  };
+  assert.equal(casts(), 1);
+  // An hour later, the lamps up for a dark theme, people come and go, another model: as many lights and shadows as before.
+  for (const [what, look] of [
+    ['an hour later', { ...noon, minutes: NOON + 60 }], ['dark', { ...noon, dark: true }], ['light again', noon],
+    ['fifteen people', { ...noon, there: 15 }], ['twenty again', noon], ['other people', { ...noon, others: 3 }],
+  ] as Array<[string, OfficeLook]>) {
+    assert.deepEqual((await again(look)).gone, [], what);
+    assert.equal(casts(), 1, what);
+  }
+  for (const [what, look] of [['no shadows', { ...noon, quality: { level: 3, shadowMapSize: 0 } }], ['shadows again', noon]] as Array<[string, OfficeLook]>) {
+    const { all, gone } = await again(look);
+    assert.equal(gone.length, all, `${what}: everything that stays`);
+  }
+  await office.unmount();
+});
+
 test('whoever leaves or becomes somebody else, by whatever light, takes their geometry and materials along', async () => {
   const office = await openWholeOffice({ decor: DECOR, there: 0 });
   const { gl } = office;
