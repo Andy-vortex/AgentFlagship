@@ -7,10 +7,13 @@ import { registerHooks } from 'node:module';
 import test, { type TestContext } from 'node:test';
 import { act, createElement } from 'react';
 import * as THREE from 'three';
-import type { OwnedItem, WorldCatalog, WorldMemberProfile } from '@agent-office/shared';
+import type { MemberAid, OwnedItem, WorldCatalog, WorldMemberProfile } from '@agent-office/shared';
 import { mountScene } from '../fixtures/mountScene.ts';
 import { PageElement, User, openMiniPage, settle } from '../fixtures/miniPage.ts';
+import { demoTeam } from '../../src/office3d/logic/demoTeam.ts';
+import { facilitySpots } from '../../src/office3d/logic/facilities.ts';
 import type { DeskGear, GearShape } from '../../src/office3d/logic/gear.ts';
+import { IDLE_SLOT_MS } from '../../src/office3d/logic/idle.ts';
 import { onFloor } from '../../src/office3d/logic/pets.ts';
 import { dressRoomShared } from '../../src/office3d/logic/roomDressing.ts';
 import type { Rect } from '../../src/office3d/logic/tags.ts';
@@ -66,16 +69,22 @@ async function openView(t: TestContext, more: { width?: number; level?: number; 
   const container = document.createElement('div');
   document.body.appendChild(container);
   const root = createRoot(container as unknown as Element);
-  t.after(async () => {
+  let open = true;
+  const close = async () => {
+    if (!open) return;
+    open = false;
     await act(async () => { root.unmount(); await settle(); });
     document.body.removeChild(container);
+  };
+  t.after(async () => {
+    await close();
     useWorldStore.getState().reset();
     useShopEntry.setState({ shopOpen: false, wide: false, tab: 'apparel' });
   });
   await act(async () => { root.render(createElement(Office3DView)); await settle(); });
   const find = (testid: string) => container.querySelector(`[data-testid="${testid}"]`);
   return {
-    find,
+    find, close,
     canvas: () => { assert.ok(given); return given; },
     click: (testid: string) => act(async () => {
       const at = find(testid);
@@ -316,4 +325,34 @@ test('who sits in an executive office has what they bought drawn in there: the v
     return r.own('chair-gaming', place.chair) && r.own('desk-standing', place.desk) && r.own('monitor-triple', place.desk);
   });
   assert.equal(drawn.length, 1, `the chair, the desk and the screens, in one office: ${drawn}`);
+});
+
+test('what resting people get up for goes by their aids: a wheelchair stays off the treadmill and the hanging chair and out of the pod, a cane off the first two', async t => {
+  t.after(() => { delete window.__AO_OFFICE3D_IDLE_CLOCK__; delete window.__AO_OFFICE3D_CLOCK__; delete window.__AO_OFFICE3D_FACILITIES__; });
+  // Lunch time, when the pods are in use; the clock of the page is the test's own.
+  Object.assign(window, { __AO_OFFICE3D_FACILITIES__: true, __AO_OFFICE3D_CLOCK__: 750, __AO_OFFICE3D_TEAM__: 20 });
+  // The small page asks for reduced motion, and then nobody gets up at all.
+  const { matchMedia } = window;
+  Object.assign(window, { matchMedia: () => ({ matches: false, addEventListener() {}, removeEventListener() {} }) });
+  t.after(() => { Object.assign(window, { matchMedia, __AO_OFFICE3D_TEAM__: 8 }); });
+  const everybody = (aid: MemberAid): Record<string, WorldMemberProfile> => Object.fromEntries(demoTeam(20).map(({ id }) => [id, { agentId: id, displayName: id, equipment: {}, aid } as unknown as WorldMemberProfile]));
+  /** Who is on their way to, or at, something of this kind at this moment. */
+  const uses = async (at: number, members: Record<string, WorldMemberProfile>) => {
+    window.__AO_OFFICE3D_IDLE_CLOCK__ = at;
+    const v = await openView(t, { level: 6, members });
+    const { people, plan } = v.canvas();
+    await v.close();
+    return new Set((['nap', 'run', 'swing'] as const).filter(use => facilitySpots(plan.facilities, use).some(s => people.some(p => p.spot.x === s.x && p.spot.z === s.z))));
+  };
+  const found = new Set<string>();
+  for (let block = 0; block < 40 && found.size < 3; block++) {
+    // The middle of a block of stays: everybody who goes is there.
+    const at = (block * 8 + 4) * IDLE_SLOT_MS;
+    const free = await uses(at, {});
+    if (![...free].some(use => !found.has(use))) continue;
+    for (const use of free) found.add(use);
+    assert.deepEqual([...await uses(at, everybody('wheelchair-blue'))], [], `block ${block}`);
+    assert.deepEqual([...await uses(at, everybody('cane'))].filter(use => use !== 'nap'), [], `block ${block}`);
+  }
+  assert.ok(found.has('nap') && (found.has('run') || found.has('swing')), `without an aid all of it is used: ${[...found]}`);
 });

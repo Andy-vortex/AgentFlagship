@@ -7,15 +7,17 @@ import { registerHooks } from 'node:module';
 import test, { type TestContext } from 'node:test';
 import { act, createElement } from 'react';
 import * as THREE from 'three';
-import type { WorldCatalog } from '@agent-office/shared';
+import type { WorldCatalog, WorldMemberProfile } from '@agent-office/shared';
 import { MAX_FURNITURE_PLACEMENTS } from '@agent-office/shared/world';
 import { mountScene } from '../fixtures/mountScene.ts';
 import { PageElement, PageEvent, User, openMiniPage, settle } from '../fixtures/miniPage.ts';
 import { companyFurniture, freePlaceFor } from '../../src/office3d/logic/companyFurniture.ts';
 import { blockedCells } from '../../src/office3d/logic/furnitureGrid.ts';
+import { demoTeam } from '../../src/office3d/logic/demoTeam.ts';
 import { MARKER_MODELS } from '../../src/office3d/logic/furniture.ts';
 import { memberZoneOf } from '../../src/office3d/logic/members.ts';
 import { createOfficePlanner } from '../../src/office3d/logic/officePlan.ts';
+import { roomForWheels } from '../../src/office3d/logic/wheelRoom.ts';
 import { placeFinder, placeSpot } from '../../src/office3d/logic/placePreview.ts';
 import { leanGeometry } from '../../src/office3d/scene/leanMesh.ts';
 import { madeGeometry } from '../../src/office3d/scene/madeFurniture.ts';
@@ -508,6 +510,23 @@ test('in a room without a free place nothing is shown, and every piece of the ca
   }
 });
 
+test('looking at a place moves nobody in a wheelchair, though they would make room for the piece itself', async t => {
+  // In the smallest room, where everybody has wheels, the first free place is beside somebody.
+  const v = await openShop(t, { level: 0 });
+  await v.act(() => { useWorldStore.setState({ members: Object.fromEntries(v.canvas().people.map(({ id }) => [id, { agentId: id, displayName: id, equipment: {}, aid: 'wheelchair-blue' } as unknown as WorldMemberProfile])) }); });
+  const before = v.canvas();
+  const ids = new Set(before.people.map(p => p.id));
+  assert.ok(before.people.length === 8 && before.people.every(p => p.seatFixed));
+  await v.look(PLANT);
+  const floor = v.ghost().filter(p => p.at.y < 0.05).map(p => ({ x: p.at.x, z: p.at.z }));
+  const home = createOfficePlanner(memberZoneOf)({ level: 0 }, demoTeam(8), new Map());
+  const seated = [...home.spots].map(([id, spot]) => ({ id, spot }));
+  const [kept, moved] = [roomForWheels(seated, ids, before.plan), roomForWheels(seated, ids, before.plan, floor)];
+  assert.notDeepEqual(moved.spots, kept.spots, 'were it really there, somebody would stand somewhere else');
+  assert.deepEqual(v.canvas().people.map(p => p.spot), before.people.map(p => p.spot));
+  assert.deepEqual(v.canvas().taken, before.taken);
+});
+
 test('the marks differ from the floor by light, not by colour alone, and cost few triangles', () => {
   let most = 0;
   for (const model of Object.values(MARKER_MODELS)) {
@@ -523,6 +542,12 @@ test('the marks differ from the floor by light, not by colour alone, and cost fe
   const corner = leanGeometry(madeGeometry(MARKER_MODELS.corner), MARKER_MODELS.corner);
   assert.ok(Math.min(corner.index!.count, corner.drawRange.count) / 3 <= 20, `a corner is ${Math.min(corner.index!.count, corner.drawRange.count) / 3} triangles`);
   const arrow = leanGeometry(madeGeometry(MARKER_MODELS.arrow), MARKER_MODELS.arrow);
+  // Its head and its shaft each have a pale band around the dark: whichever half the floor swallows, the other shows.
+  const [at, color] = [arrow.getAttribute('position'), arrow.getAttribute('color')];
+  for (const [part, from, to] of [['head', 0, 0.2], ['shaft', 0.2, 0.4]] as const) {
+    const light = Array.from({ length: at.count }, (_, i) => i).filter(i => at.getY(i) > from && at.getY(i) < to).map(i => 0.2126 * color.getX(i) + 0.7152 * color.getY(i) + 0.0722 * color.getZ(i));
+    assert.ok((Math.max(...light) + 0.05) / (Math.min(...light) + 0.05) > 7, `the ${part} of the arrow`);
+  }
   assert.ok(Math.min(arrow.index!.count, arrow.drawRange.count) / 3 <= 34, `the arrow is ${Math.min(arrow.index!.count, arrow.drawRange.count) / 3}`);
 });
 
