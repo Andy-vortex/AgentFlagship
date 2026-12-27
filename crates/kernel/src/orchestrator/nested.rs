@@ -42,6 +42,11 @@ impl<'a> Look<'a> {
     /// told from one. A member is told this and works on: what it finds there may be the work of another one, so it is
     /// told to leave it alone. The root itself is the member's own.
     pub fn at(&mut self, file: &str) -> Result<(), String> {
+        // Git ends the name of a folder with `/` when it will not look into it, for it is another repository. That is
+        // a "yes", and the `.git` it was told by may be gone by now. A submodule has a plain name.
+        if let Some(folder) = file.strip_suffix('/') {
+            return Err(inner(folder));
+        }
         for folder in above(file) {
             if self.seen.contains(folder) {
                 continue;
@@ -96,6 +101,9 @@ mod tests {
             ("src/folder/deep/down/a.txt", "src/folder"),
             ("src/folder/", "src/folder"),
             ("src/file/", "src/file"),
+            // Git has just said so, and its `.git` is gone since.
+            ("plain/deep/", "plain/deep"),
+            ("gone/", "gone"),
         ] {
             let told = none_in(&dir, ["a.txt", "src/a.txt", file]).unwrap_err();
             assert!(told.contains(&format!("还套着另一个工作树 / 仓库：{inner}；")), "{file}: {told}");
