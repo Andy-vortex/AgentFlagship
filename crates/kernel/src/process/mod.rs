@@ -694,7 +694,7 @@ pub fn child_pids() -> Vec<u32> {
 /// Creates the child under the kernel-wide spawn lock and registers it. The lock is free again when this
 /// returns, also with an error: whoever then starts something else instead takes it again, and a thread
 /// that still held it would wait for itself, and every later start for that thread.
-fn create(command: &mut std::process::Command) -> std::io::Result<(std::process::Child, crate::containment::KnownChildGuard)> {
+pub(crate) fn create(command: &mut std::process::Command) -> std::io::Result<(std::process::Child, crate::containment::KnownChildGuard)> {
     let _spawning = crate::containment::spawn_lock();
     let child = command.spawn()?;
     #[cfg(test)]

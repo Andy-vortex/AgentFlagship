@@ -149,7 +149,7 @@ static SPAWN: Mutex<()> = Mutex::new(());
 /// `bInheritHandles = FALSE`); the lock is the same there, merely unneeded.
 ///
 /// Never spawn while holding it from a thread that waits for another spawn, and keep the section
-/// short: no waiting for the child.
+/// short: no waiting for the child. Taken in `process::create` and `PtyManager::start` only.
 pub fn spawn_lock() -> std::sync::MutexGuard<'static, ()> {
     lock(&SPAWN)
 }
@@ -586,10 +586,8 @@ fn start_guard(token: &Token) -> io::Result<contain::macos::TreeGuard> {
     use contain::macos::TreeGuard;
     let launch = own_program(TreeGuard::args(token))?;
     let mut command = TreeGuard::command(&launch.program, &launch.args, &launch.env);
-    let child = {
-        let _spawning = spawn_lock();
-        command.spawn()?
-    };
+    // Known until it is ready, or ended because it is not; from then on `TreeGuard` reaps it.
+    let (child, _known) = crate::process::create(&mut command)?;
     TreeGuard::ready(child, GUARD_READY_LIMIT)
 }
 

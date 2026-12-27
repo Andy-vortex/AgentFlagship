@@ -16,8 +16,9 @@ const HOW: &str = "AF_KERNEL_TEST_KILLED_PARENT";
 const CREATED: &str = "CREATED ";
 const LIMIT: Duration = Duration::from_secs(30);
 
-/// Called by `start_contained` right after the child was created. In the stand-in kernel it names the
-/// child and never returns; everywhere else it does nothing.
+/// Called by `create` right after the child was created, whatever it is: a contained child, a shim or the
+/// guard of a macOS terminal. In a stand-in kernel that is to be killed at that point it names the child
+/// and never returns (and keeps the spawn lock); everywhere else it does nothing.
 pub(in crate::process) fn hold_after_creation(pid: u32) {
     // A kernel that is killed while its children are at work gets past every start (`at_work`).
     if std::env::var(HOW).map_or(true, |how| how == "setup" || how == "terminal") {
