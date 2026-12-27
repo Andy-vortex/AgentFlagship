@@ -701,10 +701,11 @@ async fn a_link_in_place_of_a_folder_is_not_followed() {
     assert!(outside.join("empty").is_dir() && link.symlink_metadata().is_ok());
 }
 
-#[tokio::test]
-async fn an_answer_that_takes_too_long_is_told_as_such() {
-    let place = Place::new("wl-slow").await;
-    let dir = place.member("s1", "t1").await.execution_path;
-    let late = ask_within(&dir, &dir.join(".git"), &["status"], Duration::from_millis(1)).await.unwrap_err();
-    assert!(late.contains("status：超时"), "{late}");
+#[test]
+fn an_answer_that_takes_too_long_is_told_as_such() {
+    let stopped = || Git { ok: false, stdout: String::new(), stderr: String::new() };
+    let late = answer("status", stopped(), Instant::now(), Duration::ZERO).unwrap_err();
+    assert!(late.contains("status：超时，0 秒里没有答完"), "{late}");
+    let failed = answer("status", stopped(), Instant::now(), LIMIT).unwrap_err();
+    assert!(failed.contains("status：没有说明"), "{failed}");
 }

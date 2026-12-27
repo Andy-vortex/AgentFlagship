@@ -80,16 +80,12 @@ fn answer(command: &str, out: Git, began: Instant, limit: Duration) -> Result<St
 
 /// Asks the repository `git_dir` something that changes nothing, not even the index. `dir` is where it runs.
 pub(super) async fn ask(dir: &Path, git_dir: &Path, args: &[&str]) -> Result<String, String> {
-    ask_within(dir, git_dir, args, LIMIT).await
-}
-
-async fn ask_within(dir: &Path, git_dir: &Path, args: &[&str], limit: Duration) -> Result<String, String> {
     let git_dir = format!("--git-dir={}", git_dir.to_string_lossy());
     let work_tree = format!("--work-tree={}", dir.to_string_lossy());
     let mut argv = vec!["--no-optional-locks", "--no-replace-objects", git_dir.as_str(), work_tree.as_str()];
     argv.extend_from_slice(args);
     let began = Instant::now();
-    answer(args[0], git_with_env(dir, &argv, limit, PLAIN).await, began, limit)
+    answer(args[0], git_with_env(dir, &argv, LIMIT, PLAIN).await, began, LIMIT)
 }
 
 /// [`ask`] with something to read.
