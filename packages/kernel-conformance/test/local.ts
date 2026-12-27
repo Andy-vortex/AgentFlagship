@@ -62,7 +62,10 @@ export async function openForWork(t: TestContext, files: Record<string, string>)
   mkdirSync(made);
   const folder = realpathSync.native(made);
   writeFileSync(path.join(folder, 'package.json'), JSON.stringify({ name: 'local', private: true, scripts: { test: TEST_SCRIPT } }));
-  for (const [rel, text] of Object.entries(files)) writeFileSync(path.join(folder, rel), text);
+  for (const [rel, text] of Object.entries(files)) {
+    mkdirSync(path.dirname(path.join(folder, rel)), { recursive: true });
+    writeFileSync(path.join(folder, rel), text);
+  }
   const w: World = { kernel, events: await kernel.ws<any>(), folder };
   const project = await importFolder(w);
   assert.equal((await kernel.api('PUT /api/routing-policy', { body: policyFor(folder) })).status, 200);

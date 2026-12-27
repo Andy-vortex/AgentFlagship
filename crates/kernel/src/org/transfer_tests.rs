@@ -64,7 +64,7 @@ fn draft(file: &Value) -> Draft {
 }
 
 fn read_draft(text: &str) -> Result<Draft, Problem> {
-    read(text)?.draft(&empty())
+    read(text)?.draft(&empty()).map_err(|mut found| found.remove(0))
 }
 
 /// A small deterministic generator, so that a failure can be run again.
@@ -313,6 +313,94 @@ async fn a_bad_file_is_refused_by_both_steps() {
     assert_eq!(check(&state, &format!("{}{}", file(), " ".repeat(spaces))).await.0, StatusCode::OK);
 }
 
+/// (path, message) of every fault in an answer.
+fn told(answer: &Value) -> Vec<(&str, &str)> {
+    let list = answer["problems"].as_array().unwrap().iter();
+    list.map(|p| (p["path"].as_str().unwrap(), p["message"].as_str().unwrap())).collect()
+}
+
+// R2b-F: a refusal names the rows and what they are called, all of them at once, at the check and at the import.
+#[tokio::test]
+async fn every_fault_of_a_file_is_told_by_name() {
+    let (_dir, state) = test_state("org-every-fault");
+    let before = stored(&state).await;
+    let named = |i: usize, name: &str| position(&format!("pos_{i:016x}"), name, 0, false);
+    let refused = async |file: &Value| {
+        let (status, answer) = check(&state, &file.to_string()).await;
+        assert_eq!((status, &answer["code"]), (StatusCode::BAD_REQUEST, &json!("INVALID_ORG")), "{answer}");
+        assert_eq!(import(&state, 1, &file.to_string()).await, (status, answer.clone(), None));
+        assert!(stored(&state).await == before);
+        assert_eq!(answer["path"], answer["problems"][0]["path"]);
+        for (_, message) in told(&answer) {
+            assert!(answer["error"].as_str().unwrap().contains(message), "{answer}");
+        }
+        answer
+    };
+
+    // Two names used again, one of them twice; and what else is wrong, in a department and with a member too.
+    let mut several = file();
+    several["positions"] =
+        json!([named(0, "甲"), named(1, "乙"), named(2, " 甲"), named(3, "乙"), named(4, "甲"), named(5, ""), named(6, "")]);
+    several["positions"][1]["rank"] = json!(0);
+    several["positions"][1]["duties"]["summary"] = json!("");
+    several["departments"] = json!(
+        ["一部", "一部"]
+            .iter()
+            .enumerate()
+            .map(|(i, n)| json!({ "id": format!("dept_{i:016x}"), "name": n, "sortOrder": 0 }))
+            .collect::<Vec<_>>()
+    );
+    let member = |id: &str, to: &str| json!({ "agentId": id, "positionId": null, "departmentId": null, "reportsTo": to, "personalDuty": "", "limits": {} });
+    several["members"] = json!([member("a", "b"), member("b", "a"), member("c", "d"), member("d", "c"), member("e", "e")]);
+    several["members"][4]["positionId"] = json!("pos.staff");
+    assert_eq!(
+        told(&refused(&several).await),
+        [
+            ("positions[1].rank", "应在 1 到 9 之间"),
+            ("positions[1].duties.summary", "不能为空"),
+            ("positions[5].name", "不能为空"),
+            ("positions[6].name", "不能为空"),
+            ("positions[2].name", "第 3 个职位「甲」和第 1 个职位重名了"),
+            ("positions[3].name", "第 4 个职位「乙」和第 2 个职位重名了"),
+            ("positions[4].name", "第 5 个职位「甲」和第 1 个职位重名了"),
+            ("departments[1].name", "第 2 个部门「一部」和第 1 个部门重名了"),
+            ("members[4].reportsTo", "不能汇报给自己"),
+            ("members[4].positionId", "没有这个职位"),
+            ("members[0].reportsTo", "汇报关系绕成了一圈"),
+            ("members[2].reportsTo", "汇报关系绕成了一圈"),
+        ]
+    );
+
+    // Too many: how many, which ones are past the last that fits, and what else is wrong with them.
+    let mut crowd = file();
+    crowd["members"] = json!([]);
+    crowd["positions"] = json!((0..35).map(|i| named(i, &format!("职位{}", if i == 33 { 0 } else { i }))).collect::<Vec<_>>());
+    crowd["positions"][34]["name"] = json!("x\ny");
+    assert_eq!(
+        told(&refused(&crowd).await),
+        [
+            ("positions", "一共有 35 个职位，最多 32 个职位，多出来的是第 33 个职位「职位32」、第 34 个职位「职位0」、第 35 个职位"),
+            ("positions[34].name", "只能写一行，不能有换行或看不见的字符"),
+            ("positions[33].name", "第 34 个职位「职位0」和第 1 个职位重名了"),
+        ]
+    );
+    crowd["positions"].as_array_mut().unwrap().truncate(32);
+    crowd["members"] = json!((0..502).map(|i| member(&format!("m{i}"), "~user")).collect::<Vec<_>>());
+    assert_eq!(
+        told(&refused(&crowd).await),
+        [("members", "一共有 502 位成员，最多 500 位成员，多出来的是第 501 位成员「m500」、第 502 位成员「m501」")]
+    );
+
+    // A file of nothing but faults gets an answer of a bounded size that says what it leaves out.
+    crowd["members"] = json!([]);
+    crowd["positions"] = json!((0..2000).map(|i| named(i, "甲")).collect::<Vec<_>>());
+    let answer = refused(&crowd).await;
+    let list = told(&answer);
+    assert_eq!(list.len(), 51);
+    assert!(list[0].1.ends_with("第 82 个职位「甲」，后面还有 1918 个职位"), "{}", list[0].1);
+    assert_eq!(list[50], ("", "另外还有 1950 处没有列出来，改好上面这些再试"));
+}
+
 // R2b: the requests around the file are strict too.
 #[tokio::test]
 async fn the_request_is_a_file_and_its_revision_only() {
@@ -385,8 +473,7 @@ fn a_file_without_assignments_keeps_the_people() {
     bare.as_object_mut().unwrap().remove("members");
     bare["positions"].as_array_mut().unwrap().truncate(1);
     bare["departments"] = json!([]);
-    let next =
-        read(&bare.to_string()).unwrap_or_else(|p| panic!("{}", p.message)).draft(&current).unwrap_or_else(|p| panic!("{}", p.message));
+    let next = read(&bare.to_string()).unwrap_or_else(|p| panic!("{}", p.message)).draft(&current).unwrap_or_else(|p| panic!("{p:?}"));
     assert_eq!(next.members[0], current.members[0]);
     let codex = &next.members[1];
     assert_eq!((codex.position_id.as_ref(), codex.department_id.as_ref(), codex.reports_to.as_deref()), (None, None, Some("claude")));

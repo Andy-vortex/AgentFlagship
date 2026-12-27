@@ -1373,8 +1373,33 @@ paths:
                     properties:
                       path:
                         type: "string"
+                      problems:
+                        type: "array"
+                        items:
+                          type: "object"
+                          properties:
+                            path:
+                              type: "string"
+                            message:
+                              type: "string"
+                            members:
+                              type: "array"
+                              items:
+                                type: "object"
+                                properties:
+                                  id:
+                                    type: "string"
+                                  name:
+                                    type: "string"
+                                required:
+                                  - "id"
+                                  - "name"
+                          required:
+                            - "path"
+                            - "message"
                     required:
                       - "path"
+                      - "problems"
                 x-codes:
                   - "INVALID_ORG"
         "401":
@@ -1436,8 +1461,33 @@ paths:
                     properties:
                       path:
                         type: "string"
+                      problems:
+                        type: "array"
+                        items:
+                          type: "object"
+                          properties:
+                            path:
+                              type: "string"
+                            message:
+                              type: "string"
+                            members:
+                              type: "array"
+                              items:
+                                type: "object"
+                                properties:
+                                  id:
+                                    type: "string"
+                                  name:
+                                    type: "string"
+                                required:
+                                  - "id"
+                                  - "name"
+                          required:
+                            - "path"
+                            - "message"
                     required:
                       - "path"
+                      - "problems"
                 x-codes:
                   - "INVALID_ORG"
         "401":
@@ -1488,7 +1538,7 @@ paths:
       operationId: "postApiOrgImport"
       x-kernel: "rust-only"
       x-source: "packages/shared/src/org.ts"
-      description: "Second step of an import, sent only after the user has seen the changes of POST /api/org/check and confirmed them: replaces the organization with the same file in one transaction. revision is the one the check answered with; when the organization is at another by now it is 409 REVISION_CONFLICT and nothing changes. The file is read and refused as by the check. acceptPay names the rows of the check's pay the user accepted one by one, none when it is absent; the kernel compares them with the rows it finds itself, and one that is not among them or is named twice is 400 INVALID_ORG with path acceptPay[i]. A row that is not accepted keeps the multiplier it has now (a new one the default, 100) while everything else comes from the file: a position keeps its number, and a member moves only if the position it goes to pays the same afterwards; otherwise it stays on the one it has, which then stays too when the file does not have it, and a new member gets none. When such a position does not fit beside those of the file (the same name, or too many), it is 400 INVALID_ORG with path acceptPay. Afterwards enforced is false, whatever it was before. A file without members keeps the current assignments, less the positions and departments that go. An import that changes nothing keeps the revision and sends no event."
+      description: "Second step of an import, sent only after the user has seen the changes of POST /api/org/check and confirmed them: replaces the organization with the same file in one transaction. revision is the one the check answered with; when the organization is at another by now it is 409 REVISION_CONFLICT and nothing changes. The file is read and refused as by the check. acceptPay names the rows of the check's pay the user accepted one by one, none when it is absent; the kernel compares them with the rows it finds itself, and one that is not among them or is named twice is 400 INVALID_ORG with path acceptPay[i]. A row that is not accepted keeps the multiplier it has now (a new one the default, 100) while everything else comes from the file: a position keeps its number, and a member moves only if the position it goes to pays the same afterwards; otherwise it stays on the one it has, which then stays too when the file does not have it, and a new member gets none. When such a position or member does not fit beside those of the file (a position of the same name, or too many), it is 400 INVALID_ORG with path acceptPay; the message names the members to accept and the position. Afterwards enforced is false, whatever it was before. A file without members keeps the current assignments, less the positions and departments that go. An import that changes nothing keeps the revision and sends no event."
       requestBody:
         required: true
         content:
@@ -1513,8 +1563,33 @@ paths:
                     properties:
                       path:
                         type: "string"
+                      problems:
+                        type: "array"
+                        items:
+                          type: "object"
+                          properties:
+                            path:
+                              type: "string"
+                            message:
+                              type: "string"
+                            members:
+                              type: "array"
+                              items:
+                                type: "object"
+                                properties:
+                                  id:
+                                    type: "string"
+                                  name:
+                                    type: "string"
+                                required:
+                                  - "id"
+                                  - "name"
+                          required:
+                            - "path"
+                            - "message"
                     required:
                       - "path"
+                      - "problems"
                 x-codes:
                   - "INVALID_ORG"
         "401":
@@ -7444,6 +7519,8 @@ components:
               - "bytes"
         ignored:
           type: "number"
+        ignoredFolders:
+          $ref: "#/components/schemas/LocalLeftOutList"
         leftOut:
           type: "object"
           properties:
