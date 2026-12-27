@@ -64,6 +64,7 @@ for (const [level, there, width, height] of [[2, 20, 1020, 716], [4, 20, 1180, 8
     assert.equal(anchors.length, there);
     for (const a of anchors) {
       const head = heads.get(a.id)!;
+      assert.ok(a.face, `nobody says where the head of ${a.id} is`);
       const share = common(a.face!, head) / ((head.right - head.left) * (head.bottom - head.top));
       assert.ok(share > 0.8, `${a.id}: only ${(share * 100).toFixed(0)}% of the head is in the place kept free`);
     }

@@ -525,6 +525,10 @@ test('looking at a place moves nobody in a wheelchair, though they would make ro
   assert.notDeepEqual(moved.spots, kept.spots, 'were it really there, somebody would stand somewhere else');
   assert.deepEqual(v.canvas().people.map(p => p.spot), before.people.map(p => p.spot));
   assert.deepEqual(v.canvas().taken, before.taken);
+  // Nor when the furniture of the office is read again meanwhile.
+  await v.act(() => { useWorldStore.setState(s => ({ layout: s.layout && { ...s.layout, placements: [...s.layout.placements] } })); });
+  assert.ok(v.ghost().length > 0, 'still looking');
+  assert.deepEqual(v.canvas().people.map(p => p.spot), before.people.map(p => p.spot));
 });
 
 test('the marks differ from the floor by light, not by colour alone, and cost few triangles', () => {

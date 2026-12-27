@@ -71,7 +71,7 @@ for (const level of [2, 6]) {
   });
 }
 
-test('who sleeps shows the face: on the sofa and in the nap pod it is turned to the opening camera by 50 degrees or less', async () => {
+test('who sleeps shows the face: on the sofa and in the nap pod it is turned to the opening camera by 50 and 40 degrees or less', async () => {
   const pods = facilitySpots(officeProps({ level: 6, full: true, there: 20 }).plan.facilities, 'nap');
   let pod = 0;
   const asleep = new Map<string, Act>();
@@ -87,7 +87,7 @@ test('who sleeps shows the face: on the sofa and in the nap pod it is turned to 
     const face = new THREE.Vector3(0, 0, 1).transformDirection(head.matrixWorld);
     const to = s.camera.position.clone().sub(head.getWorldPosition(new THREE.Vector3())).normalize();
     const off = THREE.MathUtils.radToDeg(face.angleTo(to));
-    assert.ok(off <= 50, `${id} (${act}): ${off.toFixed(0)} degrees`);
+    assert.ok(off <= (act === 'nap' ? 40 : 50), `${id} (${act}): ${off.toFixed(0)} degrees`);
   }
 });
 
