@@ -282,7 +282,14 @@ async fn what_the_repository_cannot_tell_keeps_the_folder() {
     let dir = place.member("s1", "t1").await.execution_path;
     let git_dir = place.ws.join(".git");
 
-    // Git only warns about a broken branch, and ends well.
+    // Git only warns about a stash that was cut off, leaves it out and ends well.
+    let broken = git_dir.join("refs/stash");
+    fs::write(&broken, "").unwrap();
+    let kept = take_away(&dir).await.unwrap_err();
+    assert!(kept.contains("for-each-ref") && kept.contains("broken ref"), "{kept}");
+    fs::remove_file(broken).unwrap();
+
+    // A candidate branch that was.
     fs::create_dir_all(git_dir.join("refs/heads/agentoffice")).unwrap();
     let broken = git_dir.join("refs/heads/agentoffice/run-broken");
     fs::write(&broken, "").unwrap();
