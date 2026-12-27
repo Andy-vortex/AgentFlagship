@@ -1,19 +1,21 @@
-// A push to a block branch runs only the jobs of ci.yml that its changes can touch (scripts/ci-changes.mjs). These
-// tests hold what must not get lost by that: every job and every path is classified, a job runs for everything it
-// reads, whatever is unclear means a full run, and the runs that count for a merge are never reduced.
+// In a push to a block branch a job of ci.yml checks something only if the changes can touch it (scripts/ci-changes.mjs).
+// These tests hold what must not get lost by that: every job asks and every later step listens, every path is
+// classified, a job checks after a change of anything it reads, whatever is unclear or fails means "check", a job that
+// checked nothing says so, and the runs that count for a merge are never reduced.
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { TABLE, alwaysFull, gate, groupsOf, matches, planFor } from './ci-changes.mjs';
+import { TABLE, alwaysFull, besides, groupsOf, matches, planFor, scopeStep, withoutScope } from './ci-changes.mjs';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 const read = name => readFileSync(path.join(root, name), 'utf8').replaceAll('\r\n', '\n');
 const workflow = read('.github/workflows/ci.yml');
-const jobs = new Map(workflow.split(/^jobs:\n/m)[1].split(/^(?= {2}[\w-]+:\n)/m).map(text => [/^ {2}([\w-]+):\n/.exec(text)?.[1], text.replace(/^ *#.*\n/gm, '')]).filter(([name]) => name));
+const jobs = new Map(workflow.split(/^jobs:\n/m)[1].split(/^(?= {2}[\w-]+:\n)/m).map(text => [/^ {2}([\w-]+):\n/.exec(text)?.[1], text.replace(/^ {0,8}#.*\n/gm, '')]).filter(([name]) => name));
+const steps = job => jobs.get(job).split(/^ {4}steps:\n/m)[1].split(/^(?= {6}- )/m).map(text => text.trimEnd() + '\n');
 const ALL = Object.keys(TABLE.jobs);
 const BROWSER = ['verify-desk-browser', 'verify-world-browser', 'verify-shop-browser', 'verify-view-browser', 'verify-local-folder-browser', 'verify-office3d-perf'];
 const BRANCHES = ['main', 'integration/stage1-merged', 'integration/next'];
@@ -22,55 +24,82 @@ const listed = spawnSync('git', ['ls-files', '-z'], { cwd: root, encoding: 'utf8
 assert.equal(listed.status, 0, listed.stderr);
 const tracked = new Set(listed.stdout.split('\0').filter(Boolean));
 
-test('every job of ci.yml is classified, waits for `changes`, and asks it for its own name', () => {
-  assert.deepEqual([...jobs.keys()].sort(), [...ALL, ...Object.keys(TABLE.neverSkipped)].sort(), 'a new job goes into "jobs" of scripts/ci-changes.json');
-  for (const [name, text] of jobs) {
-    const own = (text.match(/^ {4}(needs|if):.*\n/gm) ?? []).join('');
-    if (ALL.includes(name)) assert.equal(own, gate(name), name);
-    else assert.doesNotMatch(own, /needs/, name);
+test('every job of ci.yml is classified, and asks right after the checkout', () => {
+  assert.deepEqual([...jobs.keys()].sort(), [...ALL, ...Object.keys(TABLE.notAsked)].sort(), 'a new job goes into "jobs" of scripts/ci-changes.json');
+  for (const job of ALL) {
+    const all = steps(job);
+    const at = all.findIndex(s => /^ {6}- uses: actions\/checkout@/.test(s));
+    assert.ok(at >= 0, job);
+    assert.equal(all[at + 1], scopeStep(job), job);
+    // Before it nothing but what the checkout needs.
+    for (const s of all.slice(0, at)) assert.match(s, /^ {6}- name: Keep LF line endings in Git\n/, job);
+    // No job waits for another one: it would wait for a machine twice.
+    assert.doesNotMatch(jobs.get(job), /^ {4}(needs|if):/m, job);
   }
+  assert.doesNotMatch(jobs.get('macos'), /scope/);
   for (const [name, groups] of Object.entries(TABLE.jobs)) {
     assert.ok(groups.length && groups.every(g => g in TABLE.groups && g !== 'all'), name);
   }
-  // Lint, the types and every test of scripts/ read the whole repository.
+  // Lint, the types and every test of scripts/ read the whole repository. It is also the job that tells about the whole run.
   assert.deepEqual([...TABLE.jobs.verify].sort(), Object.keys(TABLE.groups).filter(g => g !== 'all').sort());
 });
 
-/** Whether GitHub starts this job, from its own `if:`. */
-function starts(job, { result = 'success', skip, cancelled = false } = {}) {
-  const code = /^ {4}if: \$\{\{ (.+) \}\}$/m.exec(jobs.get(job))[1];
-  const contains = (list, item) => {
-    assert.ok(Array.isArray(list), 'contains() on a string would also match a part of a name');
-    return list.includes(item);
-  };
-  return Boolean(new Function('needs', 'contains', 'fromJSON', 'cancelled', `return (${code});`)({ changes: { result, outputs: { skip } } }, contains, JSON.parse, () => cancelled));
+/** The value of an `if:` where the scope step said `run`; what else the condition asks for is `other`. */
+function holds(condition, run, other) {
+  const code = condition.replace(/^\$\{\{ (.+) \}\}$/, '$1').replace(/\.(cache-hit|clippy-fault)\b/g, "['$1']");
+  const step = { outcome: other ? 'success' : 'failure', outputs: { 'cache-hit': other ? '' : 'true' } };
+  const names = { runner: { os: 'Linux' }, matrix: { shard: other ? 'core' : '' }, github: { ref: other ? 'refs/heads/main' : '' },
+    steps: { scope: { outputs: { run } }, install: step, native: step, cache: step, 'clippy-fault': step },
+    contains: (a, b) => a.includes(b), fromJSON: JSON.parse, startsWith: (a, b) => a.startsWith(b), failure: () => other, always: () => true, cancelled: () => !other };
+  return Boolean(new Function(...Object.keys(names), `return (${code});`)(...Object.values(names)));
 }
 
-test('a job is skipped only when `changes` succeeded and named it', () => {
+test('every step after that listens to the answer, in one of three forms', () => {
+  let bare = 0, plain = 0, braces = 0;
   for (const job of ALL) {
-    assert.equal(starts(job, { skip: '[]' }), true, job);
-    assert.equal(starts(job, { skip: JSON.stringify([job]) }), false, job);
-    assert.equal(starts(job, { skip: JSON.stringify(ALL.filter(j => j !== job)) }), true, job);
-    // `changes` failed, had no machine, or said nothing: also when it had already written its answer.
-    for (const result of ['failure', 'cancelled', 'skipped']) {
-      for (const skip of [undefined, '', JSON.stringify(ALL)]) assert.equal(starts(job, { result, skip }), true, `${job} after ${result}`);
+    const all = steps(job);
+    for (const s of all.slice(all.indexOf(scopeStep(job)) + 1)) {
+      const where = `${job}: ${s.split('\n')[0].trim()}`;
+      const conditions = [...s.matchAll(/^(?: {8}| {6}- )if: (.+)$/gm)].map(m => m[1]);
+      assert.equal(conditions.length, 1, where);
+      const own = besides(conditions[0]);
+      assert.notEqual(own, undefined, `${where}: ${conditions[0]}`);
+      if (own === '') bare++; else if (own.startsWith('$')) braces++; else plain++;
+      // "false", and no answer: no step runs, not even one that cleans up. "true": as if nobody had asked.
+      for (const other of [true, false]) {
+        for (const run of ['false', '', undefined]) assert.equal(holds(conditions[0], run, other), false, where);
+        assert.equal(holds(conditions[0], 'true', other), own === '' || holds(own, 'true', other), where);
+      }
+      // The answer has one name, and nothing else may be made of it.
+      assert.equal(s.match(/scope/g).length, 1, where);
     }
-    for (const skip of [undefined, '']) assert.equal(starts(job, { skip }), true, job);
-    // A newer push stops the run.
-    assert.equal(starts(job, { skip: '[]', cancelled: true }), false, job);
   }
+  assert.ok(bare > 90 && plain > 20 && braces > 15, `${bare} ${plain} ${braces}`);
+  assert.doesNotMatch(withoutScope(workflow).split(/^jobs:\n/m)[1], /scope/);
+  const asks = "steps.scope.outputs.run == 'true'";
+  assert.deepEqual([asks, `${asks} && (failure())`, `\${{ ${asks} && (!a || b) }}`].map(besides), ['', 'failure()', '${{ !a || b }}']);
+  for (const wrong of ["steps.scope.outputs.run == 'false'", "steps.scope.outputs.run != 'false'", "steps.scope.outputs.run", `${asks} || true`, `${asks} && failure()`,
+    `${asks} && (a) || (b)`, `\${{ ${asks} && (a) || (b) }}`, `\${{ ${asks} && (a)`, `${asks} && (a) }}`, `(a) && ${asks}`, `!(${asks})`, 'failure()', 'false']) assert.equal(besides(wrong), undefined, wrong);
 });
 
-test('the job `changes` is quick, has the history, and passes on what the script says', () => {
-  const text = jobs.get('changes');
-  assert.match(text, /^ {4}outputs:\n {6}skip: \$\{\{ steps\.plan\.outputs\.skip \}\}\n/m);
-  assert.match(text, /^ {8}id: plan\n {8}timeout-minutes: \d+\n {8}run: node scripts\/ci-changes\.mjs\n/m);
-  assert.match(text, /^ {10}fetch-depth: 0$/m);
-  assert.doesNotMatch(text, /continue-on-error|\|\| true|install|actions\/cache/);
-  // A job that runs into its own limit counts as cancelled, a step that does as failed.
-  const limits = [...text.matchAll(/^ +timeout-minutes: (\d+)$/gm)].map(m => Number(m[1]));
-  assert.equal(limits.length, 1 + text.split(/^ {6}- /m).length - 1);
-  assert.ok(limits.slice(1).reduce((a, b) => a + b, 0) < limits[0]);
+const BASH = process.platform === 'win32' ? 'C:/Program Files/Git/bin/bash.exe' : 'bash';
+const noBash = process.platform === 'win32' && !existsSync(BASH) ? 'no Git Bash' : false;
+test('the step says "check" when the script fails, hangs or says nothing', { skip: noBash }, t => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'ci-changes-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const out = path.join(dir, 'out').replaceAll('\\', '/');
+  const script = scopeStep('verify').split('        run: |\n')[1].replace(/^ {10}/gm, '');
+  // `node` is replaced by what it could do. Of two answers GitHub takes the last one.
+  const answer = node => {
+    writeFileSync(out, '');
+    const r = spawnSync(BASH, ['--noprofile', '--norc', '-eo', 'pipefail', '-c', `timeout() { shift; "$@"; }; node() { [ "$*" = 'scripts/ci-changes.mjs verify' ] || return 9; ${node}; }\n` + script],
+      { encoding: 'utf8', timeout: 60_000, env: { ...process.env, GITHUB_OUTPUT: out } });
+    assert.equal(r.status, 0, r.stderr);
+    return readFileSync(out, 'utf8').trim().split('\n').at(-1);
+  };
+  assert.equal(answer('echo run=false >> "$GITHUB_OUTPUT"'), 'run=false');
+  assert.equal(answer('echo run=true >> "$GITHUB_OUTPUT"'), 'run=true');
+  for (const bad of ['return 1', 'return 124', 'echo run=false >> "$GITHUB_OUTPUT"; return 1', 'true']) assert.equal(answer(bad), 'run=true', bad);
 });
 
 test('every path of the repository is classified, and no pattern is out of date', () => {
@@ -143,7 +172,7 @@ test('a job runs for every script it starts, and for what those scripts use', ()
     visit(jobs.get(job));
     assert.ok(seen.size || job === 'verify', job);
     if (BROWSER.includes(job)) assert.ok(seen.has('scripts/delivery-fixture-rust.mts') && seen.has('packages/kernel-conformance/stubs/scripted-cli.mjs'), job);
-    for (const file of seen) assert.ok(run(file).includes(job), `${job} uses ${file}, and a change of it alone does not run the job`);
+    for (const file of seen) assert.ok(run(file).includes(job), `${job} uses ${file}, and after a change of it alone the job checks nothing`);
   }
 });
 
@@ -183,81 +212,108 @@ test('the integration branches, a run by hand and a pull request are always full
   for (const branch of ['integration/some-block', 'integration/next-2', 'feature/main', 'ui/world']) assert.equal(alwaysFull('push', 'refs/heads/' + branch), undefined, branch);
 });
 
-test('the script as the job runs it: real branches, and a base that is not there', t => {
+test('the script as the step runs it: real branches, and whatever goes wrong', t => {
   const dir = mkdtempSync(path.join(tmpdir(), 'ci-changes-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const repo = path.join(dir, 'repo'), work = path.join(dir, 'work'), elsewhere = path.join(dir, 'elsewhere');
+  for (const name of [repo, work, elsewhere]) mkdirSync(name);
   const git = (...args) => {
-    const r = spawnSync('git', ['-c', 'user.name=x', '-c', 'user.email=x@example.invalid', '-c', 'core.autocrlf=false', '-c', 'commit.gpgsign=false', ...args], { cwd: dir, encoding: 'utf8' });
+    const r = spawnSync('git', ['-c', 'user.name=x', '-c', 'user.email=x@example.invalid', '-c', 'core.autocrlf=false', '-c', 'commit.gpgsign=false', ...args], { cwd: repo, encoding: 'utf8' });
     assert.equal(r.status, 0, r.stderr);
     return r.stdout.trim();
   };
   const commit = (...names) => {
     for (const name of names) {
-      mkdirSync(path.dirname(path.join(dir, name)), { recursive: true });
-      writeFileSync(path.join(dir, name), `the file ${name}\n`.repeat(20));
+      mkdirSync(path.dirname(path.join(repo, name)), { recursive: true });
+      writeFileSync(path.join(repo, name), `the file ${name}\n`.repeat(20));
     }
     git('add', '-A');
     git('commit', '-qm', 'x');
     return git('rev-parse', 'HEAD');
   };
-  const decide = (branch, event = 'push') => {
-    const at = name => path.join(dir, '.git', name);
+  const at = name => path.join(dir, name);
+  /** What one job is told. The checkout it runs in is not looked at: there it has a single commit. */
+  const ask = (job, branch, more = {}) => {
     for (const name of ['out', 'page']) writeFileSync(at(name), '');
-    const r = spawnSync(process.execPath, [path.join(root, 'scripts/ci-changes.mjs')], { cwd: dir, encoding: 'utf8', timeout: 60_000,
-      env: { ...process.env, GITHUB_EVENT_NAME: event, GITHUB_REF: 'refs/heads/' + branch, GITHUB_OUTPUT: at('out'), GITHUB_STEP_SUMMARY: at('page') } });
-    assert.equal(r.status, 0, r.stderr);
-    const line = /^skip=(\[.*\])\n$/.exec(readFileSync(at('out'), 'utf8'));
-    assert.ok(line, 'one line of output');
+    const r = spawnSync(process.execPath, [path.join(root, 'scripts/ci-changes.mjs'), job], { cwd: elsewhere, encoding: 'utf8', timeout: 90_000,
+      env: { ...process.env, GITHUB_EVENT_NAME: 'push', GITHUB_REF: 'refs/heads/' + branch, GITHUB_SHA: git('rev-parse', 'HEAD'), GITHUB_SERVER_URL: 'file://' + (process.platform === 'win32' ? '/' : '') + dir.replaceAll('\\', '/'),
+        GITHUB_REPOSITORY: 'repo', RUNNER_TEMP: work, RUNNER_OS: 'Linux', GITHUB_OUTPUT: at('out'), GITHUB_STEP_SUMMARY: at('page'), ...more } });
+    assert.deepEqual(readdirSync(work), [], 'nothing is left behind');
     const page = readFileSync(at('page'), 'utf8');
+    if (r.status !== 0) return { failed: r.stderr };
     assert.ok(r.stdout.includes(page.trimEnd()), 'the log says the same');
-    return { skip: JSON.parse(line[1]), page, log: r.stdout };
+    return { run: /^run=(true|false)\n$/.exec(readFileSync(at('out'), 'utf8'))?.[1], page, log: r.stdout };
   };
-  const skipped = (...files) => planFor(files).skip;
+  const BLOCK = 'integration/some-block';
 
   git('init', '-q');
+  git('config', 'uploadpack.allowFilter', 'true');
+  git('config', 'uploadpack.allowAnySHA1InWant', 'true');
   git('checkout', '-qb', 'work');
   const left = commit('crates/kernel/src/a.rs', 'docs/a.md');
   // The formal branch went on after this one left it: what it changed there does not count.
+  git('checkout', '-qb', 'integration/stage1-merged');
   commit('crates/kernel/src/later.rs');
-  git('update-ref', 'refs/remotes/origin/integration/stage1-merged', 'HEAD');
-  git('reset', '-q', '--hard', left);
+  git('checkout', '-q', 'work');
 
-  const none = decide('integration/some-block');
-  assert.deepEqual(none.skip, []);
-  assert.match(none.page, /Full run: no change against the base/);
+  const none = ask('rust-kernel', BLOCK);
+  assert.equal(none.run, 'true');
+  assert.match(none.page, /^rust-kernel：跑全部检查。全量：和基底没有差别。\n/);
 
   commit('packages/ui/src/x.ts');
   commit('packages/ui/src/文件 y.ts');
-  const ui = decide('integration/some-block');
-  assert.deepEqual(ui.skip, ['rust-kernel', 'rust-kernel-conformance']);
-  assert.match(ui.page, /REDUCED run: 2 of 10 kinds of jobs are skipped/);
-  assert.ok(ui.page.includes(left) && ui.page.includes('Group `ui`: 2 changed') && ui.page.includes('Skipped: `rust-kernel`, `rust-kernel-conformance`'));
-  assert.match(ui.log, /^::notice title=Reduced run::/m);
+  for (const job of ALL) {
+    const got = ask(job, BLOCK);
+    assert.equal(got.run, String(run('packages/ui/src/x.ts').includes(job)), job);
+    // Green without a check: the job says so itself, in its summary and as a notice of the run.
+    if (got.run === 'false') {
+      assert.ok(got.page.includes(`**${job}：本任务这一轮没有跑检查。** 改动没有碰到 \`kernel\``), got.page);
+      assert.ok(got.page.includes(`基底 \`${left}\`；全量结果以预备分支那一轮为准`), got.page);
+      assert.match(got.log, new RegExp(`^::notice title=${job} 没有跑检查::`, 'm'));
+    } else {
+      assert.ok(got.page.startsWith(`${job}：跑全部检查。改动碰到 \`ui\`；基底 \`${left}\``), got.page);
+      assert.doesNotMatch(got.log, new RegExp(`${job} 没有跑检查`));
+    }
+    // One job tells about the whole run.
+    assert.equal(got.page.includes('### 这一轮是裁剪过的：10 种任务里有 2 种没有跑检查'), job === 'verify', job);
+    if (job === 'verify') {
+      assert.ok(got.page.includes('- 没有跑检查：`rust-kernel`、`rust-kernel-conformance`\n') && got.page.includes('组 `ui`：改了 2 个'), got.page);
+      assert.match(got.log, /^::notice title=裁剪过的一轮::/m);
+    }
+  }
+  assert.doesNotMatch(ask('verify', BLOCK, { RUNNER_OS: 'Windows' }).page, /###/);
 
   // The same commit where a full run is owed.
-  for (const branch of BRANCHES) assert.deepEqual(decide(branch).skip, [], branch);
-  for (const event of ['workflow_dispatch', 'pull_request']) {
-    const full = decide('integration/some-block', event);
-    assert.deepEqual(full.skip, [], event);
-    assert.ok(full.page.includes(`Full run: started by ${event}`) && !full.log.includes('::notice'), event);
+  const owed = (why, got) => {
+    assert.equal(got.run, 'true', why);
+    assert.ok(got.page.includes('跑全部检查。全量：') && !got.log.includes('::notice'), why);
+  };
+  for (const branch of BRANCHES) owed(branch, ask('rust-kernel', branch));
+  for (const event of ['workflow_dispatch', 'pull_request']) owed(event, ask('rust-kernel', BLOCK, { GITHUB_EVENT_NAME: event }));
+  assert.match(ask('verify', 'integration/next').page, /### 这一轮每种任务都跑全部检查\n/);
+  // Nothing to be had from GitHub, or not this commit.
+  for (const more of [{ GITHUB_REPOSITORY: 'gone' }, { GITHUB_SHA: '1'.repeat(40) }, { GITHUB_SHA: '' }]) {
+    const lost = ask('rust-kernel', BLOCK, more);
+    owed(JSON.stringify(more), lost);
+    assert.match(lost.page, /算不出相对 integration\/stage1-merged 改了什么/);
   }
+  // A job that is not in the table, and no place for its files: the script fails, and then the step says "check".
+  assert.match(ask('rust-kernal', BLOCK).failed, /has no job rust-kernal/);
+  assert.ok(ask('rust-kernel', BLOCK, { RUNNER_TEMP: at('no/such/folder') }).failed);
 
   // A file that moves out of the kernel changes the kernel.
   git('reset', '-q', '--hard', left);
   git('mv', 'crates/kernel/src/a.rs', 'docs/moved.md');
   git('commit', '-qm', 'x');
-  assert.deepEqual(decide('integration/some-block').skip, skipped('crates/kernel/src/a.rs'));
-
+  assert.equal(ask('rust-kernel', BLOCK).run, 'true');
   git('reset', '-q', '--hard', left);
   commit('docs/b.md');
-  assert.deepEqual(decide('integration/some-block').skip, skipped('docs/b.md'));
-  assert.equal(skipped('docs/b.md').length, ALL.length - 1);
+  assert.deepEqual([ask('rust-kernel', BLOCK).run, ask('verify', BLOCK).run], ['false', 'true']);
   // A history without a common commit, and no formal branch at all.
   git('checkout', '-q', '--orphan', 'other');
   commit('docs/c.md');
-  assert.match(decide('integration/some-block').page, /Full run: cannot tell what changed/);
-  assert.deepEqual(decide('integration/some-block').skip, []);
+  owed('no common commit', ask('rust-kernel', BLOCK));
   git('checkout', '-q', 'work');
-  git('update-ref', '-d', 'refs/remotes/origin/integration/stage1-merged');
-  assert.deepEqual(decide('integration/some-block').skip, []);
+  git('branch', '-qD', 'integration/stage1-merged');
+  owed('no formal branch', ask('rust-kernel', BLOCK));
 });

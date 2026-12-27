@@ -1,21 +1,57 @@
-// The job `changes` of ci.yml: which jobs does this run need? A push to a block branch runs only those that its
-// changes can touch; every other run (by hand, a pull request, a push to one of the integration branches) runs all.
+// The first step after the checkout in every job of ci.yml (but `macos`): does what was pushed concern this job? In
+// a push to a block branch a job whose checks the changes cannot touch ends right there, green. Every other run (by
+// hand, a pull request, a push to one of the integration branches) checks everything. There is no job that decides
+// for the others: they would all wait for a machine twice.
 // The groups of paths, and the groups that each job looks at, are in scripts/ci-changes.json. Whatever this script
-// is not sure about means "all jobs": no base, no change, a path that nobody classified.
+// is not sure about means "check": no base, no change, a path that nobody classified, an error.
 //
-//   GITHUB_EVENT_NAME=push GITHUB_REF=refs/heads/<block> node scripts/ci-changes.mjs    prints it for the checkout
+//   node scripts/ci-changes.mjs <job>    says run=true or run=false, and why on the summary page
 import { spawnSync } from 'node:child_process';
-import { appendFileSync, readFileSync } from 'node:fs';
+import { appendFileSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 export const TABLE = JSON.parse(readFileSync(new URL('./ci-changes.json', import.meta.url), 'utf8'));
+// Never without checks itself, so what it says about the whole run is always there, and early.
+const TELLS_ALL = 'verify';
 
-/**
- * The two lines that make a job of ci.yml wait for `changes` and ask it. If `changes` did not succeed, or said
- * nothing, the job runs. `!cancelled()` and not `always()`: a run that a newer push cancels has to stop.
- */
-export const gate = job => `    needs: changes\n    if: \${{ !cancelled() && (needs.changes.result != 'success' || !contains(fromJSON(needs.changes.outputs.skip || '[]'), '${job}')) }}\n`;
+/** The step as it stands in ci.yml. An error, no answer in 100 s, or no answer at all: the job checks. */
+export const scopeStep = job => `      - name: Does this change concern this job?
+        id: scope
+        shell: bash
+        run: |
+          timeout 100 node scripts/ci-changes.mjs ${job} || echo 'run=true' >> "$GITHUB_OUTPUT"
+          grep -q '^run=' "$GITHUB_OUTPUT" || echo 'run=true' >> "$GITHUB_OUTPUT"
+`;
+
+const ASKS = "steps.scope.outputs.run == 'true'";
+/** The text without a pair of brackets around all of it, or undefined if they are not one pair. */
+function inBrackets(text) {
+  let depth = 0;
+  for (let i = 0; i < text.length; i++) {
+    depth += text[i] === '(' ? 1 : text[i] === ')' ? -1 : 0;
+    if (depth === 0) return i === text.length - 1 && i > 0 ? text.slice(1, -1) : undefined;
+  }
+}
+
+/** What an `if:` of a later step says besides asking the scope step: '' for nothing. Undefined if it is not one of the three forms. */
+export function besides(condition) {
+  if (condition === ASKS) return '';
+  const [, open, rest, close] = /^(\$\{\{ )?steps\.scope\.outputs\.run == 'true' && (\(.+\))( \}\})?$/.exec(condition) ?? [];
+  const inner = rest && !open === !close ? inBrackets(rest) : undefined;
+  return inner && (open ? `\${{ ${inner} }}` : inner);
+}
+
+/** ci.yml without the scope steps and what the other steps ask them: what a full run does. For the other tests of ci.yml. */
+export function withoutScope(workflow) {
+  let text = workflow;
+  for (const job of Object.keys(TABLE.jobs)) text = text.replace(scopeStep(job), '');
+  return text.replace(/^( {8}| {6}- )if: (.+)\n/gm, (line, start, condition) => {
+    const own = besides(condition);
+    return own === undefined || (own === '' && start.includes('-')) ? line : own && `${start}if: ${own}\n`;
+  });
+}
 
 export function matches(pattern, file) {
   const source = pattern.split(/(\*\*|\*)/).map(part => (part === '**' ? '.*' : part === '*' ? '[^/]*' : part.replace(/[\\^$.|?+()[\]{}]/g, '\\$&'))).join('');
@@ -30,54 +66,78 @@ export function groupsOf(file, table = TABLE) {
 
 /** Why a run has to be a full one whatever was changed, or undefined. */
 export function alwaysFull(event, ref, table = TABLE) {
-  if (event !== 'push') return `started by ${event || 'an unknown event'}, not by a push`;
-  if (!ref?.startsWith('refs/heads/')) return `${ref || 'an unknown ref'} is not a branch`;
+  if (event !== 'push') return `由 ${event || '未知事件'} 触发，不是推送`;
+  if (!ref?.startsWith('refs/heads/')) return `${ref || '未知的 ref'} 不是分支`;
   const branch = ref.slice('refs/heads/'.length);
-  if (table.alwaysFull.includes(branch)) return `a push to ${branch}`;
+  if (table.alwaysFull.includes(branch)) return `推送到 ${branch}`;
 }
 
 /** `files` are the changed paths. Gives { full: why or undefined, groups: Map of group to its files, run, skip }. */
 export function planFor(files, table = TABLE) {
   const groups = new Map();
   for (const file of files) for (const name of groupsOf(file, table)) groups.set(name, [...(groups.get(name) ?? []), file]);
-  const full = !files.length ? 'no change against the base' : groups.has('all') ? `changes that concern every job, such as ${groups.get('all')[0]}` : undefined;
+  const full = !files.length ? '和基底没有差别' : groups.has('all') ? `改了和每个任务都有关的路径，例如 ${groups.get('all')[0]}` : undefined;
   const jobs = Object.keys(table.jobs);
   const run = jobs.filter(job => full || table.jobs[job].some(name => groups.has(name)));
   return { full, groups, run, skip: jobs.filter(job => !run.includes(job)) };
 }
 
-const git = (...args) => {
-  const r = spawnSync('git', args, { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
-  return r.status === 0 ? r.stdout : undefined;
-};
-
-/** What the branch of the checkout changed since it left the formal branch; undefined if that cannot be told. */
-function changedFiles(table) {
-  const base = git('merge-base', `refs/remotes/origin/${table.base}`, 'HEAD')?.trim();
-  // Without renames a moved file counts at its old place as well. Only trees are compared: the checkout has no blobs.
-  const names = base && git('diff', '--name-only', '--no-renames', '-z', base, 'HEAD');
-  return names === undefined || !base ? { base } : { base, files: names.split('\0').filter(Boolean) };
+/**
+ * What the pushed commit changed since its branch left the formal one; without `files` if that cannot be told.
+ * The checkout has one commit and stays as it is: the history (commits and folders, no files; 2.5 MB) goes to a
+ * folder of its own.
+ */
+function changedFiles(env, table) {
+  // An empty one would fetch the default branch.
+  if (!/^[0-9a-f]{40,64}$/.test(env.GITHUB_SHA ?? '')) return {};
+  const dir = mkdtempSync(path.join(env.RUNNER_TEMP || tmpdir(), 'ci-changes-'));
+  const git = (...args) => {
+    const r = spawnSync('git', args, { cwd: dir, encoding: 'utf8', timeout: 60_000, maxBuffer: 64 * 1024 * 1024, env: { ...env, GIT_TERMINAL_PROMPT: '0' } });
+    if (r.status !== 0) console.log(`git ${args.join(' ')}: ${r.error?.message ?? `exit ${r.status}`} ${r.stderr ?? ''}`);
+    return r.status === 0 ? r.stdout : undefined;
+  };
+  try {
+    const fetched = git('init', '-q', '--bare') !== undefined && git('-c', 'http.lowSpeedLimit=1000', '-c', 'http.lowSpeedTime=20',
+      'fetch', '-q', '--no-tags', '--filter=blob:none', `${env.GITHUB_SERVER_URL}/${env.GITHUB_REPOSITORY}`,
+      `+refs/heads/${table.base}:refs/ci/base`, `+${env.GITHUB_SHA}:refs/ci/head`) !== undefined;
+    const base = fetched ? git('merge-base', 'refs/ci/base', 'refs/ci/head')?.trim() : undefined;
+    // Without renames a moved file counts at its old place as well.
+    const names = base && git('diff', '--name-only', '--no-renames', '-z', base, 'refs/ci/head');
+    return names === undefined || !base ? {} : { base, files: names.split('\0').filter(Boolean) };
+  } finally {
+    try { rmSync(dir, { recursive: true, force: true, maxRetries: 3 }); } catch (e) { console.log(`left behind: ${e.message}`); }
+  }
 }
 
-function main(env) {
+function main(job, env) {
   const jobs = Object.keys(TABLE.jobs);
+  if (!jobs.includes(job)) throw new Error(`scripts/ci-changes.json has no job ${job}`);
   let plan = { full: alwaysFull(env.GITHUB_EVENT_NAME, env.GITHUB_REF), groups: new Map(), run: jobs, skip: [] };
   let base;
   if (!plan.full) {
-    const changed = changedFiles(TABLE);
+    const changed = changedFiles(env, TABLE);
     base = changed.base;
     if (changed.files) plan = planFor(changed.files);
-    else plan.full = `cannot tell what changed against ${TABLE.base}`;
+    else plan.full = `算不出相对 ${TABLE.base} 改了什么`;
   }
-  const list = names => names.map(n => '`' + n + '`').join(', ') || 'none';
-  const headline = plan.full ? `Full run: ${plan.full}.` : `REDUCED run: ${plan.skip.length} of ${jobs.length} kinds of jobs are skipped. It does not count for a merge.`;
-  const lines = [`### ${headline}`, '', `- Base: ${base ? `\`${base}\`, where this branch left \`${TABLE.base}\`` : 'not needed or not found'}`];
-  for (const [name, files] of plan.groups) lines.push(`- Group \`${name}\`: ${files.length} changed, such as ${list(files.slice(0, 5))}`);
-  lines.push(`- Run: ${list(plan.run)}`, `- Skipped: ${list(plan.skip)}`, '- The job `macos` is not part of this: it runs only when CI is started by hand.', '');
+  const list = names => names.map(n => '`' + n + '`').join('、') || '无';
+  const from = `基底 \`${base}\``;
+  const run = plan.run.includes(job);
+  const lines = [run ? `${job}：跑全部检查。${plan.full ? `全量：${plan.full}` : `改动碰到 ${list(TABLE.jobs[job].filter(g => plan.groups.has(g)))}；${from}`}。`
+    : `**${job}：本任务这一轮没有跑检查。** 改动没有碰到 ${list(TABLE.jobs[job])}；${from}；全量结果以预备分支那一轮为准。`, ''];
+  const notices = run ? [] : [`${job} 没有跑检查::改动没有碰到 ${TABLE.jobs[job].join('、')}。绿不等于通过，全量结果以预备分支那一轮为准。`];
+  if (job === TELLS_ALL && env.RUNNER_OS !== 'Windows') {
+    if (plan.skip.length) {
+      lines.push(`### 这一轮是裁剪过的：${jobs.length} 种任务里有 ${plan.skip.length} 种没有跑检查，全绿不等于全部通过`, '', `- ${from}，本分支从 \`${TABLE.base}\` 分出来的地方`);
+      notices.push(`裁剪过的一轮::没有跑检查的任务：${plan.skip.join('、')}。全绿不等于全部通过。`);
+    } else lines.push('### 这一轮每种任务都跑全部检查', '');
+    for (const [name, files] of plan.groups) lines.push(`- 组 \`${name}\`：改了 ${files.length} 个，例如 ${list(files.slice(0, 5))}`);
+    lines.push(`- 跑检查：${list(plan.run)}`, `- 没有跑检查：${list(plan.skip)}`, '- `macos` 只在手动运行时跑，不在此列', '');
+  }
   console.log(lines.join('\n'));
-  if (plan.skip.length) console.log(`::notice title=Reduced run::${headline} Skipped: ${plan.skip.join(', ')}`);
+  for (const text of notices) console.log(`::notice title=${text}`);
   if (env.GITHUB_STEP_SUMMARY) appendFileSync(env.GITHUB_STEP_SUMMARY, lines.join('\n') + '\n');
-  if (env.GITHUB_OUTPUT) appendFileSync(env.GITHUB_OUTPUT, `skip=${JSON.stringify(plan.skip)}\n`);
+  if (env.GITHUB_OUTPUT) appendFileSync(env.GITHUB_OUTPUT, `run=${run}\n`);
 }
 
-if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) main(process.env);
+if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) main(process.argv[2], process.env);

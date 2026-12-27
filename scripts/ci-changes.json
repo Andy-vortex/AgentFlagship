@@ -1,6 +1,6 @@
 {
   "about": [
-    "Which jobs of .github/workflows/ci.yml a push to a block branch runs. Read by scripts/ci-changes.mjs (the job `changes`) and scripts/ci-changes.test.mjs; explained in docs/CI-GATES.md.",
+    "Which jobs of .github/workflows/ci.yml check something in a push to a block branch. Read by scripts/ci-changes.mjs (a step of every job) and scripts/ci-changes.test.mjs; explained in docs/CI-GATES.md.",
     "A path belongs to every group with a pattern that matches it. A path that no pattern matches belongs to `all`, and `all` runs every job.",
     "Patterns: a whole path, * for anything but a slash, ** for anything. When in doubt leave a path out, or put it into more groups."
   ],
@@ -42,8 +42,7 @@
     "verify-local-folder-browser": ["kernel", "ui"],
     "verify-office3d-perf": ["kernel", "ui"]
   },
-  "neverSkipped": {
-    "changes": "decides",
+  "notAsked": {
     "macos": "runs only when started by hand, and such a run is always a full one"
   }
 }
