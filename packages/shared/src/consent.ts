@@ -64,7 +64,7 @@ export interface DecideWorkspaceCommandsRequest {
   decision: 'approve' | 'refuse';
   /**
    * 界面所显示记录的内容哈希，不一致时不改动（409）。同一条记录的哈希永远不变（内容变了就是另一条记录），
-   * 所以这里只核对请求和记录对得上；“确认的就是看到的命令”靠的是记录内容写入后不可改，不是这个字段。
+   * 所以它核对请求和记录对得上；允许时内核还按列表显示的命令重算一次，对不上就不允许。
    */
   contentHash: string;
 }

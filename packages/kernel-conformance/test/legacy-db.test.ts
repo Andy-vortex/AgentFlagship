@@ -195,26 +195,29 @@ describe('legacy TS v6 database opened by Rust kernel', () => {
     const kernel = await startKernel(t, { ...stopOptions(), reuse: folders, ownsRoot: true });
     const shown = async (workspacePath: string) => (await kernel.api<any>('GET /api/workspace-commands', { query: { workspacePath } })).body.requests;
     const approve = (id: string, contentHash: string) => kernel.api<any>('POST /api/workspace-commands/{id}/decision', { params: { id }, body: { decision: 'approve', contentHash } });
-    const refusedAsChanged = async (id: string, contentHash: string) => {
+    const refusedAs = async (code: string, why: RegExp, id: string, contentHash: string) => {
       const refused = await approve(id, contentHash);
       assert.equal(refused.status, 409, JSON.stringify(refused.body));
-      assert.equal(refused.body.code, 'WORKSPACE_COMMANDS_CHANGED');
-      assert.match(refused.body.error, /内容已经变化.*刷新.*重新查看/);
+      assert.equal(refused.body.code, code);
+      assert.match(refused.body.error, why);
     };
 
     const [request, ...others] = await shown(waiting.workspace_key);
     assert.deepEqual(others, []);
     assert.deepEqual([request.id, request.status, request.commands, request.contentHash], [waiting.id, 'pending', JSON.parse(waiting.commands_json), waiting.content_hash]);
-    await refusedAsChanged(request.id, old.find(row => row.id !== waiting.id)!.content_hash);
+    await refusedAs('WORKSPACE_COMMANDS_CHANGED', /内容已经变化.*刷新.*重新查看/, request.id, old.find(row => row.id !== waiting.id)!.content_hash);
     assert.deepEqual(await shown(waiting.workspace_key), [request], 'a refused approval changes nothing');
     const allowed = await approve(request.id, request.contentHash);
     assert.equal(allowed.status, 200, JSON.stringify(allowed.body));
     assert.equal(allowed.body.request.status, 'approved');
     assert.equal((await shown(waiting.workspace_key))[0].status, 'approved');
 
-    await refusedAsChanged(changed.id, waiting.content_hash);
+    // Reading again would not help with this one, and the answer does not say so: it names the way out, which works.
+    await refusedAs('WORKSPACE_COMMANDS_DAMAGED', /^这条记录对不上，不能允许。请点「撤销」，下次用到时会重新询问$/, changed.id, waiting.content_hash);
     const [untouched] = await shown('/changed');
     assert.deepEqual([untouched.status, untouched.commands[0].command], ['pending', changed.command]);
+    assert.equal((await kernel.api<any>('DELETE /api/workspace-commands/{id}', { params: { id: changed.id } })).status, 200);
+    assert.deepEqual(await shown('/changed'), []);
     await kernel.stop();
   });
 

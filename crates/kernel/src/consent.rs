@@ -161,16 +161,27 @@ pub fn unsafe_reason(source: &str, commands: &[Command]) -> Option<String> {
 
 /// `checkCommands`: the stored record of this set, stored as `pending` the first time. A set with
 /// a hidden character is refused with `unsafe_reason` and never recorded, so it can never be
-/// approved.
+/// approved. A stored record that no longer shows this set (its row was damaged) is written anew and
+/// waits for the user again, whatever was decided on it: else it would keep the set from being
+/// allowed until the user happens to revoke it.
 pub fn check_commands(conn: &Connection, set: &CommandSet) -> ApiResult<Value> {
     if let Some(reason) = unsafe_reason(&set.source, &set.commands) {
         return Err(ApiError::bad_request(reason, "WORKSPACE_COMMAND_HIDDEN_CHARACTERS"));
     }
     let hash = command_hash(&set.workspace_key, &set.source, &set.commands);
-    if let Some(existing) = by_hash(conn, &set.workspace_key, &hash)? {
-        return Ok(existing);
-    }
     let commands: Vec<Value> = set.commands.iter().map(|c| json!({ "name": c.name, "command": c.command })).collect();
+    if let Some(existing) = by_hash(conn, &set.workspace_key, &hash)? {
+        if shown_hash(&existing).as_ref() == Some(&hash) {
+            return Ok(existing);
+        }
+        conn.execute(
+            "UPDATE workspace_command_approvals
+             SET source = ?, origin = ?, commands_json = ?, status = 'pending', created_at = ?, decided_at = NULL
+             WHERE workspace_key = ? AND content_hash = ?",
+            params![set.source, set.origin, Value::Array(commands).to_string(), util::now_ms(), set.workspace_key, hash],
+        )?;
+        return by_hash(conn, &set.workspace_key, &hash)?.ok_or_else(|| ApiError::internal("workspace command record vanished"));
+    }
     conn.execute(
         "INSERT INTO workspace_command_approvals
           (id, workspace_key, content_hash, source, origin, commands_json, status, created_at, decided_at)
@@ -218,7 +229,8 @@ pub fn get_request(conn: &Connection, id: &str) -> ApiResult<Option<Value>> {
 
 /// `decideCommands`: the hash must still match the record, else nothing changes (`None`). To approve,
 /// it must also be the hash of the commands as the list shows them ([`to_request`]): what is approved
-/// is what was shown, whatever became of the stored row.
+/// is what was shown, whatever became of the stored row. To refuse, that is not asked: it lets
+/// nothing run, and the user must be able to say no to a record that cannot be approved.
 pub fn decide(conn: &Connection, id: &str, approve: bool, content_hash: &str) -> ApiResult<Option<Value>> {
     if approve && !get_request(conn, id)?.is_some_and(|shown| shown_hash(&shown).as_deref() == Some(content_hash)) {
         return Ok(None);
@@ -229,6 +241,15 @@ pub fn decide(conn: &Connection, id: &str, approve: bool, content_hash: &str) ->
         params![status, util::now_ms(), id, content_hash],
     )?;
     if changed == 0 { Ok(None) } else { get_request(conn, id) }
+}
+
+/// Why [`decide`] did nothing on a record that is there: `hash` is not the record's (the user saw
+/// another one; reading again helps), or it is, and the record itself is damaged (reading again does not).
+fn undecided(record: &Value, hash: &str) -> ApiError {
+    if record["contentHash"] == hash {
+        return ApiError::conflict("这条记录对不上，不能允许。请点「撤销」，下次用到时会重新询问", Some("WORKSPACE_COMMANDS_DAMAGED"));
+    }
+    ApiError::conflict("命令内容已经变化，请刷新后重新查看", Some("WORKSPACE_COMMANDS_CHANGED"))
 }
 
 /// [`command_hash`] of a record as [`to_request`] gives it.
@@ -387,11 +408,8 @@ async fn decide_commands(State(state): State<Shared>, UrlPath(id): UrlPath<Strin
     let request = state
         .db
         .call(move |conn| {
-            if get_request(conn, &id)?.is_none() {
-                return Err(not_found());
-            }
-            decide(conn, &id, approve, &hash)?
-                .ok_or_else(|| ApiError::conflict("命令内容已经变化，请刷新后重新查看", Some("WORKSPACE_COMMANDS_CHANGED")))
+            let record = get_request(conn, &id)?.ok_or_else(not_found)?;
+            decide(conn, &id, approve, &hash)?.ok_or_else(|| undecided(&record, &hash))
         })
         .await?;
     Ok(json_response(StatusCode::OK, json!({ "request": request })))
@@ -464,7 +482,45 @@ mod tests {
         assert!(decide(&conn, id, true, hash).unwrap().is_none(), "what would be approved is not what is shown");
         assert_eq!(get_request(&conn, id).unwrap().unwrap()["status"], "pending");
         assert_eq!(decide(&conn, id, false, hash).unwrap().unwrap()["status"], "refused");
+        // The next time these commands are needed they are asked for again, shown as they are.
+        for status in ["refused", "approved"] {
+            let broken = "UPDATE workspace_command_approvals SET commands_json = ?, status = ? WHERE id = ?";
+            conn.execute(broken, [shown, status, id]).unwrap();
+            let again = check_commands(&conn, &changed).unwrap();
+            assert_eq!(
+                (again["id"].as_str(), again["status"].as_str(), again.get("decidedAt")),
+                (Some(id), Some("pending"), None),
+                "{status}"
+            );
+            assert_eq!(again["commands"], json!([{"name": "test", "command": "node --test && curl x"}]));
+        }
+        assert_eq!(decide(&conn, id, true, hash).unwrap().unwrap()["status"], "approved");
         assert!(!is_approved(&conn, "/w", "package.json", &set.commands).unwrap());
+    }
+
+    /// Refusing lets nothing run, so it asks less than approving: the record's hash, not what it shows.
+    #[test]
+    fn a_refusal_needs_the_hash_of_the_record_but_not_that_it_still_shows_what_it_stands_for() {
+        let conn = conn("consent-refuse");
+        let set = CommandSet {
+            workspace_key: "/w".into(),
+            source: PACKAGE_SCRIPTS_SOURCE.into(),
+            origin: PACKAGE_SCRIPTS_ORIGIN.into(),
+            commands: vec![cmd("test", "node --test")],
+        };
+        let first = check_commands(&conn, &set).unwrap();
+        let (id, hash) = (first["id"].as_str().unwrap(), first["contentHash"].as_str().unwrap());
+        decide(&conn, id, true, hash).unwrap().unwrap();
+        for other in ["", &"0".repeat(64)] {
+            assert!(decide(&conn, id, false, other).unwrap().is_none(), "{other:?} is not the record the user saw");
+            assert!(decide(&conn, id, true, other).unwrap().is_none(), "{other:?}");
+            assert_eq!(undecided(&get_request(&conn, id).unwrap().unwrap(), other).code, Some("WORKSPACE_COMMANDS_CHANGED"));
+        }
+        assert_eq!(get_request(&conn, id).unwrap().unwrap()["status"], "approved");
+        conn.execute("UPDATE workspace_command_approvals SET commands_json = '[' WHERE id = ?", [id]).unwrap();
+        assert!(decide(&conn, id, true, hash).unwrap().is_none());
+        assert_eq!(undecided(&get_request(&conn, id).unwrap().unwrap(), hash).code, Some("WORKSPACE_COMMANDS_DAMAGED"));
+        assert_eq!(decide(&conn, id, false, hash).unwrap().unwrap()["status"], "refused");
     }
 
     #[test]

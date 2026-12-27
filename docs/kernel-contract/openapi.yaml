@@ -5032,6 +5032,7 @@ paths:
                   - $ref: "#/components/schemas/ApiErrorResponse"
                 x-codes:
                   - "WORKSPACE_COMMANDS_CHANGED"
+                  - "WORKSPACE_COMMANDS_DAMAGED"
         "500":
           $ref: "#/components/responses/InternalError"
   "/api/workspace/asset":

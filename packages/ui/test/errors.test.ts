@@ -13,6 +13,7 @@ const KERNEL_CODES: Array<[string, number, string]> = [
   ['PROVIDER_NOT_FOUND', 404, '服务商不存在'], ['CUSTOM_AGENT_NOT_FOUND', 404, '自定义成员不存在'],
   ['LOCAL_RELAY_NOT_FOUND', 404, '未找到可导入的本地中转通道或端点配置'], ['EXTERNAL_SOURCE_NOT_FOUND', 404, '没有这个来源'],
   ['WORKSPACE_COMMANDS_NOT_FOUND', 404, '没有这条记录'], ['WORKSPACE_COMMANDS_CHANGED', 409, '命令内容已经变化，请刷新后重新查看'],
+  ['WORKSPACE_COMMANDS_DAMAGED', 409, '这条记录对不上，不能允许。请点「撤销」，下次用到时会重新询问'],
   ['WORKSPACE_COMMAND_HIDDEN_CHARACTERS', 400, '工作区命令包含隐藏控制字符'], ['PAYLOAD_TOO_LARGE', 413, '请求内容过大'],
   ['FILE_NOT_FOUND', 404, '文件不存在或无法读取'], ['PATH_FORBIDDEN', 403, '禁止越权访问工作区之外的路径'],
   ['WORKSPACE_FORBIDDEN', 403, '只能访问已打开的项目目录'], ['SENSITIVE_FILE_BLOCKED', 403, '安全策略禁止读取敏感配置文件'],
