@@ -109,10 +109,24 @@ for (const key of ['Enter', ' ']) {
     await user.down(key);
     await user.keep(key, true);
     await user.up(key);
-    assert.ok(agreed().every(([id, seen]: string[]) => id === 'b' && seen === 's1'), JSON.stringify(agreed()));
+    assert.deepEqual(agreed(), [['b', 's1']]);
     assert.ok(store.getState().deleteQuestions.some((q: any) => q.id === 'a'), 'the other one still waits for an answer');
   });
 }
+
+test('Enter deletes only on the button itself: nowhere else in the dialog does it reach 删除', async () => {
+  await ask({ id: 'b', title: '乙', left: left() });
+  const confirm = must('delete-confirm');
+  assert.equal(confirm.getAttribute('data-autofocus') === null, true);
+  assert.equal(must('delete-conversation-dialog').querySelectorAll('form').length, 0);
+  assert.deepEqual(must('delete-conversation-dialog').querySelectorAll('button').filter((b) => b.type === 'submit').length, 0);
+  must('delete-conversation-dialog').focus();
+  assert.equal(focused(), 'delete-conversation-dialog');
+  await user.tap('Enter');
+  await user.keep('Enter', true);
+  await user.up('Enter');
+  assert.deepEqual([waiting(), agreed()], [1, []]);
+});
 
 test('Escape and a click beside it keep the conversation', async () => {
   await ask({ id: 'b', title: '乙', left: left() });

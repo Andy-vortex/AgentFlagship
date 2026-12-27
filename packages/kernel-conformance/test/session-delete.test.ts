@@ -68,9 +68,15 @@ describe('deleting a conversation', () => {
     assert.ok(await chat.there());
     assert.equal(readFileSync(path.join(changed, 'a.txt'), 'utf8'), 'hours of work\n');
 
-    // The yes is to what was shown: it does not cover what came in since.
+    // The yes is to what was shown: it does not cover another file the member writes between the two clicks, …
+    writeFileSync(path.join(fresh, 'second.txt'), 'not recorded either\n');
+    const more = await chat.remove(asked.body.seen);
+    assert.deepEqual([more.status, more.body.changed], [409, true], JSON.stringify(more.body));
+    assert.match(of(more.body, 'thr_new').goes.join(), /second\.txt/);
+    assert.ok(await chat.there());
+    // … nor what is written to a file that was shown.
     writeFileSync(path.join(fresh, 'new.txt'), 'not recorded, and more\n');
-    const again = await chat.remove(asked.body.seen);
+    const again = await chat.remove(more.body.seen);
     assert.equal(again.status, 409);
     assert.equal(again.body.changed, true);
     assert.notEqual(again.body.seen, asked.body.seen);
