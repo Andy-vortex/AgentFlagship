@@ -180,7 +180,7 @@ async fn what_a_member_left_in_the_tree_of_another_is_never_delivered() {
         let (with, without) = (run.member(&both).await, run.member(&only).await);
         let (outer, other) = (run.member(&around).await, run.member(&theirs).await);
         // One did its own work and left more there, one left all of it there, and one has another work tree in its own.
-        let strays = [&both, &only].map(|name| other.execution_path.join(format!("{name}.txt")));
+        let strays = [format!("{both}-more.txt"), format!("{only}.txt")].map(|name| other.execution_path.join(name));
         std::fs::write(&strays[0], "放错了\n").unwrap();
         std::fs::rename(without.execution_path.join(format!("{only}.txt")), &strays[1]).unwrap();
         let inner = Context { execution_path: outer.execution_path.join("inner"), ..outer.clone() };
