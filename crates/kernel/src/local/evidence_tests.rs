@@ -8,6 +8,7 @@ use std::fmt::Write as _;
 use std::fs;
 use std::io;
 use std::path::Path;
+use std::sync::Mutex;
 use std::time::Duration;
 
 use super::journal::{JOURNAL_FILE, Journal};
@@ -30,7 +31,7 @@ thread_local! {
 
 /// `journal::step` in tests: as the system does it, unless this step is to fail.
 pub(super) fn step<T>(what: &'static str, at: &Path, run: impl FnOnce() -> io::Result<T>) -> io::Result<T> {
-    let refuse = REFUSE.with_borrow_mut(|refuse| refuse.as_mut().is_some_and(|refuse| refuse(what, at)));
+    let refuse = refused_everywhere(what, at) || REFUSE.with_borrow_mut(|refuse| refuse.as_mut().is_some_and(|refuse| refuse(what, at)));
     // 5: `EIO`, and on Windows "access denied".
     let done = if refuse { Err(io::Error::from_raw_os_error(5)) } else { run() };
     if let Err(error) = &done {
@@ -50,6 +51,41 @@ pub(super) fn refusing<T>(refuse: impl FnMut(&'static str, &Path) -> bool + 'sta
     let done = run();
     REFUSE.set(None);
     done
+}
+
+/// A step that fails whatever thread it is on, once the journal it is about is over: `times` times, or always.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Refusal {
+    pub step: &'static str,
+    pub times: usize,
+}
+
+/// By the name of the folder in the data folder that has the journals.
+static EVERYWHERE: Mutex<BTreeMap<String, Vec<Refusal>>> = Mutex::new(BTreeMap::new());
+
+/// Has these steps fail in whole runs of the program on the project with this name, until the next call.
+pub(crate) fn refuse_everywhere(project: &str, steps: &[Refusal]) {
+    EVERYWHERE.lock().unwrap().insert(project.into(), steps.to_vec());
+}
+
+/// Whether the journal in `at` is over, without a step of [`step`].
+pub(super) fn end_written(at: &Path) -> bool {
+    let raw = fs::read(at.join(JOURNAL_FILE)).ok();
+    raw.and_then(|raw| serde_json::from_slice::<Journal>(&raw).ok()).is_some_and(|journal| !journal.is_open())
+}
+
+fn refused_everywhere(what: &str, at: &Path) -> bool {
+    let mut all = EVERYWHERE.lock().unwrap();
+    let of = at.ancestors().filter_map(|dir| dir.file_name()).find(|name| all.contains_key(&*name.to_string_lossy()));
+    let Some(steps) = of.and_then(|name| all.get_mut(&*name.to_string_lossy())) else { return false };
+    let Some(step) = steps.iter_mut().find(|step| step.step == what && step.times > 0) else { return false };
+    // Before its end is written every step does what it has to: that they fail there is what other tests are for.
+    // What is over is filed; that folder has no journal of its own.
+    let over = end_written(at) || what.starts_with("make");
+    if over {
+        step.times -= 1;
+    }
+    over
 }
 
 /// An error with all that the system said.

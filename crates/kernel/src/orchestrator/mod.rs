@@ -86,6 +86,8 @@ mod local_left_tests;
 #[cfg(test)]
 pub(crate) mod local_publish_tests;
 #[cfg(test)]
+mod local_refused_tests;
+#[cfg(test)]
 pub(crate) mod local_run_tests;
 #[cfg(test)]
 mod local_settle_tests;

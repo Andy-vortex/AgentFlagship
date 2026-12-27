@@ -1249,6 +1249,12 @@ impl Writer {
     }
 }
 
+/// The last step of [`Writer::apply`], for a request whose journal turned out to be over after an error: takes away
+/// the folders it leaves empty.
+pub(crate) fn prune(request: &Request) {
+    prune_empty_dirs(&request.root, &request.prune_dirs);
+}
+
 /// The files of an unfinished journal that may have content of the write-back in them.
 pub(crate) fn half_written(journal: &Journal) -> Vec<String> {
     if journal.state == JournalState::Probing {

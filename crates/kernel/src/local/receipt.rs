@@ -8,6 +8,7 @@ use std::path::PathBuf;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+use super::over::{UNFILED, is_unfiled};
 use super::publish::{every, text};
 
 /// Where a record has [`Theirs::notes`].
@@ -70,6 +71,8 @@ pub(super) enum About {
     Stray,
     /// `rel` is a folder that was made for new files, and has something else in it now.
     Folder,
+    /// Of none in particular: the journal cannot be read now, so what the user did meanwhile is not known.
+    Unread,
 }
 
 /// The try before the one that is told of.
@@ -217,6 +220,13 @@ impl Theirs {
                 .map(|(rel, at)| if rel.is_empty() { format!("“{}”", at.display()) } else { format!("“{rel}”的在“{}”", at.display()) })
                 .collect();
             out.push_str(&format!("过程中被挪开的内容另外存了一份，需要时可以拷回来：{}。", each.join("，")));
+        }
+        let mut places = about(About::Backup).filter_map(|note| note.at.as_ref()).chain(self.rescued.iter().map(|(_, at)| at));
+        if places.any(|at| is_unfiled(at)) {
+            out.push_str(UNFILED);
+        }
+        if about(About::Unread).next().is_some() {
+            out.push_str(&format!("{act}的记录现在读不出来，没能核对你在{act}过程中有没有改过这些文件。"));
         }
         if !self.lost.is_empty() {
             out.push_str(&format!("这些文件丢了：原来的位置没有，备份也坏了或不在了，没能恢复：{}。", self.lost.join("、")));

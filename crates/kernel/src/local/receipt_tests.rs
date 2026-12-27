@@ -248,7 +248,7 @@ impl Scene {
             let id = tries.begin(&self.place);
             let came = carry_out(&id, &self.place, &plan);
             self.user.lock().unwrap().look();
-            let Some(end) = tries.end(&id, Ok(came)) else { continue };
+            let Some(end) = tries.end(Ok(came)) else { continue };
             return match end {
                 Ok(()) => {
                     let mut record = tries.record;

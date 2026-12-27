@@ -11,6 +11,7 @@ pub(crate) mod journal;
 pub mod lock;
 pub mod mirror;
 mod mirror_config;
+mod over;
 pub mod publish;
 mod receipt;
 pub mod registry;
@@ -25,7 +26,7 @@ pub mod work;
 pub(crate) mod writeback;
 
 #[cfg(test)]
-mod evidence_tests;
+pub(crate) mod evidence_tests;
 #[cfg(test)]
 mod small_model_tests;
 #[cfg(test)]
