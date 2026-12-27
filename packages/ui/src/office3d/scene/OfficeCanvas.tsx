@@ -18,6 +18,7 @@ import type { CameraCommand } from '../logic/cameraControl.ts';
 import type { HabitId } from '../logic/habits.ts';
 import type { RoutineAct, RoutineProp } from '../logic/routine.ts';
 import { CameraRig, type CameraReport } from './CameraRig';
+import type { CameraOrder } from '../hooks/useCameraOrders.ts';
 import { Confetti } from './Confetti';
 import { dressingSpot } from '../logic/wardrobe.ts';
 import { ChestBadges } from './ChestBadges';
@@ -88,6 +89,8 @@ export interface OfficeCanvasProps {
   insetTop?: number;
   /** Zone jump or keyboard camera move (CameraRig). */
   cameraCommand?: CameraCommand | null;
+  /** The numbers the camera was asked for with (CameraRig). */
+  cameraOrder?: CameraOrder;
   /** Where the camera ended up after a move (CameraRig). */
   onCameraReport?: (report: CameraReport) => void;
   /** Bumped by the view on any change or pointer activity: looping animations run for a while after it. */
@@ -536,7 +539,7 @@ export function SceneRoot(props: OfficeCanvasProps) {
       <HabitTokens desks={props.desks} habits={props.habits} evening={props.light.lamps > 0.5} />
       {props.confetti && props.onConfettiDone && <Confetti key={props.confetti.seed} seed={props.confetti.seed} area={props.confetti.area} onDone={props.onConfettiDone} />}
       <CameraRig focusId={props.selectedId} focusAt={focusSpot ? { x: focusSpot.x, z: focusSpot.z, dressed: shown?.id === props.selectedId } : null} resetToken={props.resetToken} insetRight={props.insetRight} insetTop={props.insetTop ?? 0} room={props.plan}
-        command={props.cameraCommand} onReport={props.onCameraReport} />
+        command={props.cameraCommand} order={props.cameraOrder} onReport={props.onCameraReport} />
       <DetailDriver plan={props.plan} insetTop={props.insetTop ?? 0} />
       <FrameDriver visible={props.visible} activityToken={props.activityToken} onFrameTiming={props.onFrameTiming} bench={bench} />
       <TagProjector plan={props.plan} onAnchors={props.onAnchors} roomBoundsReaderRef={props.roomBoundsReaderRef} />

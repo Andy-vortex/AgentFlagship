@@ -1,0 +1,312 @@
+// Whoever asked last has the camera: of any two things that send it somewhere it ends where the later one was going, however soon
+// that came after the first and however the page hands them on (logic/cameraTurns.ts, scene/CameraRig.tsx, Office3DView.tsx).
+import assert from 'node:assert/strict';
+import test, { type TestContext } from 'node:test';
+import { createElement } from 'react';
+import * as THREE from 'three';
+import { mountScene } from '../fixtures/mountScene.ts';
+import { openRoom } from '../fixtures/cameraRoom.ts';
+import { PageEvent } from '../fixtures/miniPage.ts';
+import type { CameraCommand, CameraMove } from '../../src/office3d/logic/cameraControl.ts';
+import { cameraTurns, commandAfter } from '../../src/office3d/logic/cameraTurns.ts';
+import { planOffice } from '../../src/office3d/logic/officePlan.ts';
+import type { CameraReport } from '../../src/office3d/scene/CameraRig.tsx';
+
+const { CameraRig } = await import('../../src/office3d/scene/CameraRig.tsx');
+const { SceneContext, SceneRuntime } = await import('../../src/office3d/scene/sceneContext.ts');
+
+// ---- The numbers ------------------------------------------------------------------------------------------------
+
+test('the last one asked for is the last, until the hand has moved the camera; a hand that moved nothing counts for nothing', () => {
+  const t = cameraTurns();
+  const [a, b] = [t.next(), t.next()];
+  assert.ok(a < b && !t.isLast(a) && t.isLast(b));
+  const hand = t.hand();
+  assert.ok(hand > b && t.isLast(b), 'only pressed');
+  t.carriedOut(hand);
+  assert.ok(!t.isLast(b) && t.done > b);
+  const c = t.next();
+  assert.ok(c > hand && t.isLast(c), 'asked for after the hand');
+  t.carriedOut(a);
+  assert.equal(t.done, hand, 'one that comes late takes nothing back');
+});
+
+test('a turn keeps what it goes on from, a place forgets it, and no more is kept than so many', () => {
+  const zone = { kind: 'zone', zone: 'board', bounds: { minX: 0, maxX: 1, minZ: 0, maxZ: 1 } } as const;
+  const turn: CameraMove = { kind: 'orbit', azimuth: 1, polar: 0 };
+  const first: CameraCommand = commandAfter(null, 1, zone);
+  assert.deepEqual(first, { seq: 1, move: zone });
+  const third = commandAfter(commandAfter(first, 2, turn), 3, turn);
+  assert.deepEqual(third.behind?.map(c => c.seq), [1, 2]);
+  assert.deepEqual(commandAfter(first, 2, { ...zone, follows: 1 }).behind?.map(c => c.seq), [1]);
+  assert.equal(commandAfter(third, 4, zone).behind, undefined);
+  let c: CameraCommand = first;
+  for (let n = 2; n < 100; n++) c = commandAfter(c, n, turn);
+  assert.equal(c.behind!.length, 8);
+  assert.equal(c.behind!.at(-1)!.seq, 98);
+});
+
+// ---- The rig ----------------------------------------------------------------------------------------------------
+
+const SIZE = { width: 1200, height: 800 };
+const { plan } = planOffice({ level: 3 }, [], { zoneOf: () => 'desks' });
+interface Asked { focusId: string | null; resetToken: number; reset: number; focus: number; command: CameraCommand | null }
+const zone = (name: 'board' | 'lounge' | 'desks', more: object = {}): CameraMove => ({ kind: 'zone', zone: name, bounds: plan.zones[name]!.bounds, ...more });
+const send = (move: CameraMove) => (was: Asked, turn: number): Asked => ({ ...was, command: commandAfter(was.command, turn, move) });
+/** Everything but the hand that sends the camera somewhere; what a place is does not matter to the rig, so one stands for the shop's too. */
+const WAYS: Record<string, (was: Asked, turn: number) => Asked> = {
+  'a zone': send(zone('board')),
+  'a piece or a pet': send(zone('lounge', { focus: 'free' })),
+  'a key that turns': send({ kind: 'orbit', azimuth: 1, polar: 0 }),
+  'a key that moves': send({ kind: 'pan', right: 1, forward: 1 }),
+  'a key that zooms': send({ kind: 'zoom', dir: 1 }),
+  'the usual view': (was, turn) => ({ ...was, resetToken: was.resetToken + 1, reset: turn }),
+  'a card opens': (was, turn) => ({ ...was, focusId: was.focusId === 'a' ? 'b' : 'a', focus: turn }),
+  'the card closes': (was, turn) => ({ ...was, focusId: null, focus: turn }),
+};
+const NEAR: Record<string, object> = { a: { x: 1.2, z: 0.8, dressed: false }, b: { x: -1.5, z: 1.4, dressed: true } };
+
+async function rig(t: TestContext, { reduced = false, card = false } = {}) {
+  const camera = new THREE.PerspectiveCamera(30, SIZE.width / SIZE.height, 0.1, 80);
+  const runtime = new SceneRuntime(null as never, reduced);
+  const turns = cameraTurns();
+  const said: CameraReport[] = [];
+  let now: Asked = { focusId: null, resetToken: 0, reset: 0, focus: 0, command: null };
+  const element = (p: Asked) => createElement(SceneContext.Provider, { value: runtime }, createElement(CameraRig, {
+    focusId: p.focusId, focusAt: p.focusId ? NEAR[p.focusId] as never : null, resetToken: p.resetToken, command: p.command, order: { turns, reset: p.reset, focus: p.focus },
+    insetRight: 0, insetTop: 58, room: plan, onReport: (r: CameraReport) => { said.push(r); },
+  }));
+  const mounted = await mountScene(element(now), { ...SIZE, camera });
+  t.after(() => mounted.unmount());
+  await mounted.play(1);
+  const v = {
+    camera, turns, said, mounted,
+    /** Asked for, and not handed on to the canvas yet. */
+    ask: (way: string) => { now = WAYS[way](now, turns.next()); },
+    hand: () => mounted.render(element(now)),
+    /** The later one overtakes: the canvas hears of `second` alone, and then of both. */
+    overtaken: async (first: string, second: string) => {
+      const [one, two] = [turns.next(), turns.next()];
+      const alone = WAYS[second](now, two);
+      await mounted.render(element(alone));
+      now = WAYS[first](alone, one);
+      if (now.command?.seq === one && alone.command?.seq === two) now = { ...now, command: alone.command };  // the view keeps the later of two commands
+      await mounted.render(element(now));
+    },
+    rest: () => mounted.play(3),
+    at: () => [...camera.position.toArray(), ...camera.getWorldDirection(new THREE.Vector3()).toArray()],
+  };
+  if (card) { v.ask('a card opens'); await v.hand(); await v.rest(); }
+  return v;
+}
+const same = (a: number[], b: number[], what: string, near = 1e-6) => assert.ok(Math.hypot(...a.map((v, i) => v - b[i])) < near, `${what}: it ends ${Math.hypot(...a.slice(0, 3).map((v, i) => v - b[i])).toFixed(3)} away from there`);
+
+for (const reduced of [false, true]) {
+  test(`the rig: of any two the later one has the camera, whatever the time between them${reduced ? ', with less motion' : ''}`, async t => {
+    for (const first of Object.keys(WAYS)) {
+      for (const second of Object.keys(WAYS)) {
+        const card = first === 'the card closes' || (second === 'the card closes' && first !== 'a card opens');
+        if (first === second && first === 'the card closes') continue;
+        // Where it ends when the first is over long before the second.
+        const slow = await rig(t, { reduced, card });
+        slow.ask(first); await slow.hand(); await slow.rest();
+        slow.ask(second); await slow.hand(); await slow.rest();
+        for (const [gap, between] of [
+          ['both in one go', null],
+          ['before the next picture', async () => {}],
+          ['one picture', (v: typeof slow) => v.mounted.play(1 / 60, 1 / 60)],
+          ['50 ms', (v: typeof slow) => v.mounted.play(0.05, 1 / 60)],
+          ['half way', (v: typeof slow) => v.mounted.play(0.4, 0.1)],
+        ] as const) {
+          const v = await rig(t, { reduced, card });
+          v.ask(first);
+          if (between) { await v.hand(); await between(v); }
+          v.ask(second);
+          await v.hand();
+          await v.rest();
+          // A card that opens and closes before the canvas has heard of it: nobody was looked at, and it stays where it was.
+          same(v.at(), slow.at(), `${first}, then ${second}, ${gap}`);
+        }
+      }
+    }
+  });
+}
+
+test('the rig: one that is overtaken on the way to the canvas is not carried out any more', async t => {
+  for (const first of Object.keys(WAYS)) {
+    for (const second of Object.keys(WAYS)) {
+      if (first === second || [first, second].includes('the card closes')) continue;
+      const alone = await rig(t);
+      alone.ask(second); await alone.hand(); await alone.rest();
+      const v = await rig(t);
+      await v.overtaken(first, second);
+      await v.rest();
+      same(v.at(), alone.at(), `${first}, overtaken by ${second}`);
+    }
+  }
+});
+
+const point = (x: number, y = 300) => ({ clientX: x, clientY: y, pageX: x, pageY: y });
+const HANDS = {
+  'a drag': async (v: Awaited<ReturnType<typeof rig>>) => {
+    await v.mounted.send('pointerdown', point(400));
+    await v.mounted.send('pointermove', point(460));
+    await v.mounted.play(0.1, 0.05);
+    await v.mounted.send('pointermove', point(560));
+    await v.mounted.send('pointerup', point(560));
+  },
+  'the wheel': (v: Awaited<ReturnType<typeof rig>>) => v.mounted.send('wheel', { deltaY: -240, deltaMode: 0, ctrlKey: false, ...point(400) }),
+};
+for (const [hand, take] of Object.entries(HANDS)) {
+  test(`the rig: ${hand}, and at once something else: it ends exactly there, and what is left of the push does nothing`, async t => {
+    for (const second of ['a zone', 'a piece or a pet', 'the usual view']) {
+      for (const dt of [1 / 60, 0.4]) {
+        const alone = await rig(t);
+        alone.ask(second); await alone.hand(); await alone.rest();
+        const v = await rig(t);
+        await take(v);
+        v.ask(second);
+        await v.hand();
+        await v.mounted.play(3, dt);
+        same(v.at(), alone.at(), `${hand}, then ${second}, a picture every ${dt.toFixed(2)} s`);
+      }
+    }
+  });
+
+  test(`the rig: ${hand} while something asked for before it is still on its way to the canvas: that does not take the camera back`, async t => {
+    for (const first of Object.keys(WAYS)) {
+      if (first === 'the card closes') continue;
+      const v = await rig(t);
+      const alone = await rig(t);
+      v.ask(first);
+      await take(v); await take(alone);
+      await v.hand();
+      await v.rest(); await alone.rest();
+      // To a millimetre: the end of the push fades out by the picture, whatever was asked for.
+      same(v.at(), alone.at(), `${first}, then ${hand}`, 1e-3);
+    }
+  });
+}
+
+test('the rig: a click while something is on its way to the canvas holds it up, and it goes there then', async t => {
+  for (const first of ['a zone', 'the usual view', 'a card opens', 'a key that turns']) {
+    const v = await rig(t), alone = await rig(t);
+    for (const each of [v, alone]) { each.ask('a piece or a pet'); await each.hand(); await each.rest(); }
+    alone.ask(first); await alone.hand(); await alone.rest();
+    v.ask(first);
+    const before = v.at();
+    await v.mounted.send('pointerdown', point(400));
+    await v.hand();
+    await v.mounted.play(0.5);
+    same(v.at(), before, `${first}: it went on under the hand`);
+    await v.mounted.send('pointerup', point(400));
+    await v.rest();
+    same(v.at(), alone.at(), `${first}, then a click`);
+  }
+});
+
+test('the rig: a key while the hand turns the picture goes on from where the hand has it, not from where it was going before', async t => {
+  const v = await rig(t);
+  v.ask('a piece or a pet');
+  await v.hand();
+  await v.mounted.play(0.4, 0.1);
+  await v.mounted.send('pointerdown', point(400));
+  await v.mounted.send('pointermove', point(520));
+  await v.mounted.play(1, 0.05);
+  const [x, y, z] = v.at();
+  v.ask('a key that zooms');
+  await v.hand();
+  await v.rest();
+  await v.mounted.send('pointerup', point(520));
+  await v.rest();
+  const now = v.at();
+  // Closer along the line it looks: no other way.
+  const way = new THREE.Vector3(now[0] - x, now[1] - y, now[2] - z);
+  assert.ok(way.length() > 0.3, 'the key did nothing');
+  assert.ok(way.normalize().distanceTo(new THREE.Vector3(now[3], now[4], now[5])) < 1e-2, 'it went somewhere else');
+});
+
+test('the rig: what was asked for while there was no canvas yet is carried out when there is one, and nothing twice', async () => {
+  const camera = new THREE.PerspectiveCamera(30, SIZE.width / SIZE.height, 0.1, 80);
+  const turns = cameraTurns();
+  const mount = async (p: Asked) => {
+    const m = await mountScene(createElement(SceneContext.Provider, { value: new SceneRuntime(null as never, false) }, createElement(CameraRig, {
+      focusId: null, resetToken: p.resetToken, command: p.command, order: { turns, reset: p.reset, focus: 0 }, insetRight: 0, insetTop: 58, room: plan,
+    })), { ...SIZE, camera });
+    await m.play(3);
+    await m.unmount();
+    return camera.position.toArray();
+  };
+  const none: Asked = { focusId: null, resetToken: 0, reset: 0, focus: 0, command: null };
+  const home = await mount(none);
+  const zoned = WAYS['a zone'](none, turns.next());
+  const board = await mount(zoned);
+  assert.ok(Math.hypot(...board.map((v, i) => v - home[i])) > 1, 'the zone was forgotten');
+  assert.deepEqual(await mount(zoned), home, 'a rebuilt picture begins with the usual view');
+  const again = WAYS['a zone'](none, turns.next());
+  assert.deepEqual(await mount(WAYS['the usual view'](again, turns.next())), home, 'home was asked for after the zone');
+});
+
+// ---- The buttons of the page --------------------------------------------------------------------------------------
+
+const PIECE = 'furniture.teddy-bear';
+/** How long after the first press the second one comes. */
+const BETWEEN: Array<[string, () => Promise<void> | void]> = [
+  ['in the same breath', () => {}],
+  ['before the page has done anything else', async () => { await Promise.resolve(); await Promise.resolve(); }],
+  ['one turn of the page', () => new Promise<void>(done => { setImmediate(done); })],
+  ['50 ms', () => new Promise<void>(done => { setTimeout(done, 50); })],
+];
+type Room = Awaited<ReturnType<typeof openRoom>>;
+const click = (what: { dispatchEvent: (e: PageEvent) => boolean } | null) => { assert.ok(what); what.dispatchEvent(new PageEvent('click', { button: 0, detail: 1 })); };
+const BUTTONS = {
+  '看看摆哪': (v: Room) => { click(v.must(`[data-item-id="${PIECE}"]`).querySelector('[data-testid="shop-try"]')); },
+  '去看看': (v: Room) => { click(v.must('[data-item-id="pet.corgi"]').querySelector('[data-testid="shop-see"]')); },
+  '重置镜头': (v: Room) => { click(v.must('[data-testid="office3d-reset-view"]')); },
+  '白板': (v: Room) => { click(v.must('[data-testid="office3d-zone-board"]')); },
+};
+
+for (const [first, second, tab] of [
+  ['看看摆哪', '重置镜头', 'furniture'], ['重置镜头', '看看摆哪', 'furniture'], ['看看摆哪', '白板', 'furniture'], ['白板', '看看摆哪', 'furniture'],
+  ['去看看', '重置镜头', 'pet'], ['重置镜头', '去看看', 'pet'], ['去看看', '白板', 'pet'], ['白板', '去看看', 'pet'],
+] as const) {
+  // The picture has to do with where pets are and how much is drawn: with the two buttons that go to something small.
+  for (const picture of [first, second].includes('白板' as never) ? ['good'] as const : ['good', 'the simplest', 'simpler on the way'] as const) {
+    test(`${first}, then ${second}: the camera ends where ${second} goes, with the picture ${picture}`, async t => {
+      const v = await openRoom(t, 'only what is asked for', { quality: picture === 'the simplest' ? 3 : undefined });
+      await v.tab(tab);
+      const slower = async () => { if (picture === 'simpler on the way') await v.slowDown(); };
+      // The second alone, from the usual view.
+      await v.quickly([() => BUTTONS[second](v)], () => {}, 'all of it');
+      await slower();
+      await v.rest();
+      const there = v.camera.position.clone();
+      for (const canvas of ['all of it', 'the last of it'] as const) {
+        // Every time between them with a good picture; the first and the third otherwise.
+        for (const [when, between] of BETWEEN.filter((_, n) => picture === 'good' || n % 2 === 0)) {
+          if (v.placing()) BUTTONS['看看摆哪'](v);
+          await v.again();
+          await v.quickly([() => BUTTONS[first](v), () => BUTTONS[second](v)], between, canvas);
+          await slower();
+          await v.rest();
+          assert.ok(v.camera.position.distanceTo(there) < 0.02, `${when}, the canvas draws ${canvas}: it ends ${v.camera.position.distanceTo(there).toFixed(2)} away from there`);
+        }
+      }
+    });
+  }
+}
+
+test('不看了 after somebody else has the camera leaves it there, and else brings it back', async t => {
+  const v = await openRoom(t, 'only what is asked for');
+  await v.tab('furniture');
+  const home = v.camera.position.clone();
+  for (const between of [[], ['白板']] as Array<Array<keyof typeof BUTTONS>>) {
+    await v.quickly([() => BUTTONS['看看摆哪'](v), ...between.map(b => () => BUTTONS[b](v))], () => {}, 'the last of it');
+    await v.rest();
+    const at = v.camera.position.clone();
+    assert.ok(at.distanceTo(home) > 0.5);
+    await v.quickly([() => BUTTONS['看看摆哪'](v)], () => {}, 'the last of it');
+    await v.rest();
+    assert.ok(v.camera.position.distanceTo(between.length ? at : home) < 0.02);
+  }
+});

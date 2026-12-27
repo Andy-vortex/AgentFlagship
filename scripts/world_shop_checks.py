@@ -14,12 +14,14 @@ Every purchase the page sends is recorded, and one can be held back to look at t
   - what is being bought stays wherever the list is scrolled, and is what is then bought;
   - the focus: kept on 试穿 when the wide shop draws back, on to the item beside one that left the list, Tab in tab order;
   - trying on goes on through a search with 「不看了」 always in reach, and ends with the tab, the member, the panel and Esc;
+  - of 「看看摆哪」, 「去看看」 and the usual view, pressed one right after the other, the last one has the camera (world_camera_checks.py);
   - price steps, the sets named on an item, and the contrast of the words on a set under the mouse.
 """
 import json, os, re, shutil, subprocess, tempfile, threading, time
 from pathlib import Path
 from urllib.request import Request, urlopen
 from browser_session import connect, still
+from world_camera_checks import last_one_has_the_camera
 from playwright.sync_api import TimeoutError, expect
 
 root = Path(__file__).resolve().parents[1]
@@ -1383,6 +1385,7 @@ def see_the_pet(browser, url, tmp, out):
                     expect(note).to_be_empty()
                 said.append(f'{wide} {does} ({free:.0f} px free)')
             said.append('off the middle: ' + slow_picture(s, out))
+            said.append(f'{last_one_has_the_camera(s, QUALITY)} times two buttons one after the other: the last one has the camera')
             assert not s.errors, s.errors
         except BaseException:
             page.screenshot(path=str(out / 'shop-see-failed.png'))

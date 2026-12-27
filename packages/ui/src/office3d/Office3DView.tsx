@@ -7,7 +7,6 @@ import { getCliTheme } from '../utils/cliTheme';
 import { useOfficeStore } from '../store/useOfficeStore';
 import { asleepInPicture } from './scene/acts.ts';
 import { ZONE_IDS, createOfficePlanner, zoneBounds, type ZoneId } from './logic/officePlan.ts';
-import type { CameraCommand, CameraMove } from './logic/cameraControl.ts';
 import { keyIsForSomethingElse, shortcutFor, zoneLockedNote, type ShortcutAction } from './logic/shortcuts.ts';
 import { levelOverride, officeWorldOf } from './logic/officeWorld.ts';
 import { facilitiesOverride } from './logic/facilities.ts';
@@ -39,6 +38,7 @@ import type { Rect, TagInput } from './logic/tags.ts';
 import { useOfficeData } from './hooks/useOfficeData';
 import { useOfficePositions } from './hooks/useOfficePositions';
 import { rereadDemoLooks, useDeskGear, useMemberProfiles, useTryingGear, useWheeled } from './hooks/useMemberProfile';
+import { useCameraOrder, useCameraOrders } from './hooks/useCameraOrders.ts';
 import { usePets } from './hooks/usePets';
 import { usePetTour, type PetTour } from './hooks/usePetTour.ts';
 import { petLovers, petLoversOverride } from './logic/petLovers.ts';
@@ -161,8 +161,10 @@ export function Office3DView({ onEditProfile }: Office3DViewProps = {}) {
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [focusedId, setFocusedId] = useState<string | null>(null);
   const [arranging, setArranging] = useState(false);
-  const [resetToken, setResetToken] = useState(0);
   const [pokes, setPokes] = useState(0);
+  // Everything that sends the camera somewhere goes through this: whoever asked last has it.
+  const cameraOrders = useCameraOrders();
+  const { turns, command: cameraCommand, resetToken, moveCamera, goHome } = cameraOrders;
   // Shop and wardrobe (B15): only with a ready world; at most one panel at a time.
   const worldReady = useWorldStore(s => s.status === 'ready');
   const shopOpen = useShopEntry(s => s.shopOpen) && worldReady;
@@ -216,7 +218,7 @@ export function Office3DView({ onEditProfile }: Office3DViewProps = {}) {
   const standing = useMemo(() => [...activePieces(arrangement.pieces, layout.plan)
     .map(p => ({ id: p.piece.id, model: drawnModel(p.piece.model), at: p.at, scale: p.piece.scale })), ...furniture.pieces], [arrangement.pieces, layout.plan, furniture.pieces]);
   // 「看看摆哪」 in the shop: the piece where it would stand, in the picture only. Nobody in a wheelchair makes room for a look.
-  const { spot: placing, control: placeControl } = usePlacePreview(arrangement, furniture.rows, layout.plan);
+  const { spot: placing, turn: placeTurn, control: placeControl } = usePlacePreview(arrangement, furniture.rows, layout.plan, turns);
   const pieces = useMemo(() => (placing ? [...standing, ...placing.pieces] : standing), [standing, placing]);
   const floorThings = useMemo(() => standing.filter(p => p.at.y < 0.05).map(p => ({ x: p.at.x, z: p.at.z })), [standing]);
 
@@ -335,6 +337,7 @@ export function Office3DView({ onEditProfile }: Office3DViewProps = {}) {
   const [gearPage, setGearPage] = useState(false);
   const tryingGear = useTryingGear();
   const mirrorId = tryingGear || (wardrobeMember && gearPage) ? null : wardrobeMember ?? tryMember;
+  const cameraOrder = useCameraOrder(cameraOrders, openId ? `card ${openId}` : wardrobeMember ?? tryMember ? `${wardrobeMember ? 'wardrobe' : 'try'} ${wardrobeMember ?? tryMember} ${mirrorId ?? ''}` : '');
   // Whoever tries something on stands there awake.
   const asleep = useMemo(() => new Set(scenePeople.filter(p => p.id !== mirrorId && asleepInPicture(p, p.spot.pose, stirring.has(p.id))).map(p => p.id)), [scenePeople, stirring, mirrorId]);
   // Work that comes in while they are being dressed is said in the panel; they go back to it when it closes.
@@ -413,7 +416,6 @@ export function Office3DView({ onEditProfile }: Office3DViewProps = {}) {
   }, []);
 
   // ---- Camera keys, zone buttons and the 「?」 help (logic/shortcuts.ts, logic/cameraControl.ts) ----
-  const [cameraCommand, setCameraCommand] = useState<CameraCommand | null>(null);
   const [cameraReport, setCameraReport] = useState<CameraReport | null>(null);
   const [cameraNote, setCameraNote] = useState('');
   /** What the shop did so that 「去看看」 has something to show, and for which pet; said until it is undone or the camera goes elsewhere. */
@@ -424,22 +426,19 @@ export function Office3DView({ onEditProfile }: Office3DViewProps = {}) {
   const lockedZones = useMemo(() => new Set(ZONE_IDS.filter(z => !layout.plan.zones[z])), [layout.plan]);
   const activeZone = activeCameraZone(cameraReport?.focus, lockedZones);
 
-  const moveCamera = useCallback((move: CameraMove) => {
-    setCameraCommand(c => ({ seq: (c?.seq ?? 0) + 1, move }));
-  }, []);
-
+  /** Returns the number it was asked for with; null: there is no such zone yet. */
   const goToZone = useCallback((zone: ZoneId) => {
     const bounds = zoneBounds(layout.plan, zone);
     if (!bounds) {
       setCameraNote(zoneLockedNote(zone));
-      return;
+      return null;
     }
     setCameraNote('');
     setShopGaveWay(null);
-    moveCamera({ kind: 'zone', zone, bounds });
+    return moveCamera({ kind: 'zone', zone, bounds });
   }, [layout.plan, moveCamera]);
 
-  const petTour = usePetTour({ command: cameraCommand, resetToken, moveCamera });
+  const petTour = usePetTour({ turns, moveCamera });
   useEffect(() => { petTourRef.current = petTour; }, [petTour]);
   // 「去看看」 in the shop: the camera goes to a pet that is out today, and it is glad to see somebody.
   const seePet = useMemo(() => {
@@ -461,13 +460,12 @@ export function Office3DView({ onEditProfile }: Office3DViewProps = {}) {
   }, [petsNow, broken, petTour, reducedMotion]);
 
   // Milestones: jump, confetti, a short visit to a new part of the office (block U17).
-  const goHome = useCallback(() => setResetToken(t => t + 1), []);
   usePlaceCamera(placing, {
-    root: rootRef, plan: layout.plan, report: cameraReport, command: cameraCommand, resetToken, taken: !!(openId ?? wardrobeMember ?? tryMember), moveCamera, goToZone, goHome,
+    root: rootRef, plan: layout.plan, report: cameraReport, command: cameraCommand, resetToken, turns, asked: placeTurn, taken: !!(openId ?? wardrobeMember ?? tryMember), moveCamera, goToZone, goHome,
   });
   const { party, partyOver } = useCelebration({
     live: visible && !broken, reducedMotion, confetti: quality.shadowMapSize > 0, peopleIds: scenePeople.map(p => p.id), places: scenePeople.map(p => p.spot), plan: layout.plan, focus: cameraReport?.focus,
-    touches: pokes + resetToken, commandSeq: cameraCommand?.seq ?? 0, goToZone, goHome,
+    touches: pokes + resetToken, commandSeq: cameraCommand?.seq ?? 0, turns, goToZone, goHome,
   });
   const confetti = useMemo(() => {
     const area = party && !reducedMotion && quality.shadowMapSize > 0 ? party.crowd ?? zoneBounds(layout.plan, party.zone) ?? zoneBounds(layout.plan, 'desks') : null;
@@ -492,10 +490,10 @@ export function Office3DView({ onEditProfile }: Office3DViewProps = {}) {
     else if (action.kind === 'home') {
       setCameraNote('');
       setShopGaveWay(null);
-      setResetToken(t => t + 1);
+      goHome();
     } else if (action.kind === 'help') openHelp(opener);
     else moveCamera(action);
-  }, [goToZone, moveCamera, openHelp]);
+  }, [goToZone, goHome, moveCamera, openHelp]);
 
   // Keys work while focus is inside the view (a click on the picture focuses it), never while typing in a
   // field or inside the card, a panel or the help, and never with Ctrl, ⌘ or Alt (the app's shortcuts).
@@ -598,6 +596,7 @@ export function Office3DView({ onEditProfile }: Office3DViewProps = {}) {
                 : tryMember || wardrobeMember || placing ? Math.min(WIDE_INSET, viewWidth / 2) : 0}
               insetTop={toolbarBottom}
               cameraCommand={cameraCommand}
+              cameraOrder={cameraOrder}
               onCameraReport={setCameraReport}
               activityToken={activityToken}
               positions={positions}

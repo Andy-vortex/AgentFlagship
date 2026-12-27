@@ -215,7 +215,12 @@ export type CameraMove =
   | { kind: 'zoom'; dir: 1 | -1 };
 
 /** A move with a number that changes every time, so the same move twice is two moves. */
-export interface CameraCommand { seq: number; move: CameraMove }
+export interface CameraCommand {
+  seq: number;
+  move: CameraMove;
+  /** Those asked for just before, oldest first, when this one goes on from them: whichever have not been run yet come first. */
+  behind?: readonly CameraCommand[];
+}
 
 /**
  * True when `command` has not been run yet. `lastSeq` is the seq of the last command run, or the seq the

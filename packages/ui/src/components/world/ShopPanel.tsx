@@ -405,7 +405,10 @@ export function ShopPanel({ onClose, returnTo, defaultMemberId = null, onOpenWar
           + (status.kind === 'owned' ? '已经是公司的了；画面里看到的还是试看，不会保存。' : '只是看看：这样看不会购买，也不会保存。'),
         blocked: cannotShow(false) ?? spot.blocked,
         tell: connected && spot.blocked !== null,
-        toggle: () => setTrying(on ? null : item.id),
+        toggle: () => {
+          if (!on) place?.press(item.id);
+          setTrying(on ? null : item.id);
+        },
       };
     }
     const what = previewOf(item);
