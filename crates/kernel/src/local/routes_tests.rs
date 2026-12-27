@@ -738,7 +738,9 @@ fn only_files_rs_and_the_mirror_write() {
         assert_eq!(text.matches(word).count(), times, "{word}");
     }
     let gone = |(_, text): &&(String, String)| text.contains("gone(&going");
-    assert_eq!(files.iter().filter(gone).map(|(rel, _)| rel.as_str()).collect::<Vec<_>>(), ["local/removal.rs", "local/routes_tests.rs"]);
+    // In whatever order the system lists a folder.
+    let places: std::collections::BTreeSet<&str> = files.iter().filter(gone).map(|(rel, _)| rel.as_str()).collect();
+    assert_eq!(places.into_iter().collect::<Vec<_>>(), ["local/removal.rs", "local/routes_tests.rs"]);
     // What it writes down is one file next to the copies.
     let text = &files.iter().find(|(r, _)| r == "local/notes.rs").unwrap().1;
     for (word, times) in
