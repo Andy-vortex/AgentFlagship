@@ -358,6 +358,71 @@ test('a kernel that applies no positions: no tick helps, nothing is asked in vai
   }
 });
 
+/** The page with the limits on and Codex in a position that is gone; `switchOff` answers its own way off. */
+async function openLost(switchOff: () => Response) {
+  const fake = await open();
+  const sent: string[] = [];
+  let enforced = true;
+  const lost = [{ code: 'POSITION_LOST', severity: 'error', message: '有成员的职位找不到了。', agentIds: ['codex'] },
+    { code: 'CURRENT_SUPERVISOR_NOT_ELIGIBLE', severity: 'error', message: '有 1 个对话的主控，职位不允许当主控。', agentIds: ['codex'] }];
+  setOrgAdapter(createHttpOrgAdapter(async (path: string, init?: RequestInit) => {
+    if (init?.method && init.method !== 'GET') sent.push(`${init.method} ${path}`);
+    if (path === '/api/org/switch-off') {
+      const answer = switchOff();
+      if (answer.ok) enforced = false;
+      return answer;
+    }
+    if (path !== '/api/org' || init?.method === 'PUT') return fake.fetch(path, init);
+    const org = fake.snapshot();
+    const members = org.members.map((m: { agentId: string }) => (m.agentId === 'codex' ? { ...m, positionId: 'pos.gone' } : m));
+    return new Response(JSON.stringify({ ...org, revision: org.revision + (enforced ? 0 : 1), enforced, members, diagnostics: lost }), { status: 200 });
+  }, true));
+  useOrgStore.getState().reset();
+  await useOrgStore.getState().load();
+  await settle();
+  return sent;
+}
+
+test('a position is gone: switching off asks as ever and goes its own way, with nothing to tick and no save; switching on says once who it is about', async () => {
+  const sent = await openLost(() => new Response(null, { status: 204 }));
+  at('org-enforce-toggle').focus();
+  await user.down('Enter');
+  await user.keep('Enter', true);
+  assert.deepEqual([shown('org-enforce-dialog'), focused(), sent], [true, 'org-enforce-cancel', []], 'no key says yes');
+  await user.up('Enter');
+  assert.match(at('org-enforce-dialog').textContent, /关掉职位限制.*正在做的任务也立刻不受限制/);
+  assert.deepEqual([shown('org-ack-POSITION_LOST'), shown('org-ack-CURRENT_SUPERVISOR_NOT_ELIGIBLE'), off('org-enforce-confirm')], [false, false, false], 'loosening asks for no finding');
+  await user.mouse(at('org-enforce-confirm'));
+  assert.deepEqual(sent, ['POST /api/org/switch-off']);
+  assert.equal(at('org-enforcement').getAttribute('data-enforced'), 'false');
+  await user.mouse(at('org-enforce-toggle'));
+  const said = at('org-enforce-dialog').textContent;
+  assert.match(said, /有成员的职位找不到了。找不到职位的是：[^，。]*codex[^，。]*。我知道/i);
+  assert.match(said, /职位不允许当主控。涉及：[^，。]*codex/i);
+  assert.equal(said.match(/涉及：/g)?.length, 1, 'named once each');
+  assert.doesNotMatch(at('org-enforce-unplaced').textContent, /codex/i, 'a position that is gone is not "no position"');
+  assert.equal(off('org-enforce-confirm'), true);
+});
+
+test('a save while the data is not reached for a moment: no question about findings, and it is not taken for a kernel that applies none', async () => {
+  await open();
+  await nobodyLeads();
+  const busy = () => new Response(JSON.stringify({ error: '没有读到', code: 'ORG_NOT_READ' }), { status: 409 });
+  before = (nth) => (nth === 1 ? busy() : undefined);
+  await user.mouse(at('org-save'));
+  assert.equal(shown('org-enforce-dialog'), false);
+  assert.match(at('org-save-error').textContent, /这一刻没有读到/);
+  // Nor as the answer to a yes; and the change is still there to be saved.
+  await user.mouse(at('org-save'));
+  for (const code of both) await tick(code);
+  before = busy;
+  await user.mouse(at('org-enforce-confirm'));
+  assert.equal(shown('org-enforce-dialog'), false);
+  assert.match(at('org-save-error').textContent, /这一刻没有读到/);
+  assert.doesNotMatch(at('org-save-bar').textContent, /还不能让职位限制生效|还没确认/);
+  assert.equal(at('org-member-claude').value, 'pos.staff');
+});
+
 test('switching on names who has no position and what still holds for them; switching off says it reaches running work at once', async () => {
   await open({ on: false });
   await user.mouse(at('org-enforce-toggle'));
