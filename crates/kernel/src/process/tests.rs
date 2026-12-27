@@ -1124,17 +1124,19 @@ async fn a_degraded_run_says_that_it_was_one() {
         (quick, spawn_async(spec).await.unwrap())
     };
     for denied in [true, false] {
+        crate::logging::taken_for_test();
         let (quick, limited) = start(denied).await;
         for running in [quick, limited] {
             assert_eq!(running.is_degraded(), denied);
-            crate::logging::taken_for_test();
             assert_eq!(running.wait().await.degraded, denied);
-            // For whoever has no terminal to say it in: checks, setup commands, installs.
-            let logged = crate::logging::taken_for_test().iter().any(|line| line["message"] == crate::containment::LEADER_ONLY);
-            assert_eq!(logged, denied);
             let again = running.control.tree.release();
             assert!(!(again.confirmed && denied), "{again:?}");
         }
+        // For whoever has no terminal to say it in: checks, setup commands, installs. Counted at
+        // the end: the quick one may be gone before the other has started.
+        let said = |line: &serde_json::Value| line["message"] == crate::containment::LEADER_ONLY;
+        let logged = crate::logging::taken_for_test().iter().filter(|line| said(line)).count();
+        assert_eq!(logged, if denied { 2 } else { 0 });
     }
 }
 

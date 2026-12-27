@@ -45,7 +45,17 @@ fn a_start_that_fails_gives_the_lock_back() {
 /// How often `text` takes the lock, its tests left out.
 fn takes(text: &str) -> usize {
     let code = code_only(&text.replace("\r\n", "\n"));
-    let code = code.split("#[cfg(test)]\nmod tests {").next().unwrap();
+    let mut parts = code.split("#[cfg(test)]\nmod tests {");
+    let mut code = parts.next().unwrap().to_string();
+    for part in parts {
+        // Only the module is left out: what stands behind it is product code again.
+        let mut open = 1;
+        let end = part.find(|c| {
+            open += i32::from(c == '{') - i32::from(c == '}');
+            open == 0
+        });
+        code.push_str(&part[end.expect("the module ends")..]);
+    }
     let word = |c: char| c.is_alphanumeric() || c == '_';
     code.match_indices("spawn_lock")
         // Not the end of a longer name, not its definition.
@@ -69,6 +79,7 @@ fn a_taken_lock_is_counted_and_a_mention_is_not() {
         ("pub fn spawn_lock() -> G { x }", 0),
         ("// spawn_lock()\nlet a = \"spawn_lock()\"; my_spawn_lock(); spawn_locked();", 0),
         ("#[cfg(test)]\nmod tests { fn t() { spawn_lock(); } }", 0),
+        ("#[cfg(test)]\nmod tests { fn t() { spawn_lock(); } }\nfn f() { spawn_lock(); }", 1),
     ] {
         assert_eq!(takes(text), count, "{text}");
     }
