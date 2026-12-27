@@ -114,7 +114,7 @@ test('every sensitive file can be told from the others before it is ticked, and 
 });
 
 const inspection = (over: Partial<LocalFolderInspection>): LocalFolderInspection => ({
-  kind: 'localFolder', reason: null, gitAvailable: false, gitVersion: null, project: null, dataDir: 'C:\\data',
+  kind: 'localFolder', reason: null, gitAvailable: false, gitState: over.gitAvailable ? 'ready' : over.gitVersion ? 'tooOld' : 'missing', gitVersion: null, project: null, dataDir: 'C:\\data',
   volume: { fileSystem: null, writeBack: 'unknown', freeBytes: null, neededBytes: null, enough: null }, ...over,
 });
 

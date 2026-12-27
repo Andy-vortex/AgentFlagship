@@ -263,6 +263,7 @@ async fn execute(
         Err(e) => match classify_spawn_error(&e, cfg!(windows)) {
             SpawnFailure::NoOpenFiles(reason) => {
                 rt.append(state, &super::receipt::no_open_files_line(&reason));
+                rt.refuse(reason);
                 return RunOutcome {
                     exit: Exit { code: Some(1), timed_out: false, started: false },
                     abandoned: None,
