@@ -71,7 +71,7 @@ export function filterView(filter: LedgerFilter): 'all' | 'treasury' | 'member' 
  * What is paid for and what is not (crates/kernel/src/world/payroll.rs: every task of a run whose receipt says MERGED,
  * once; a question answered in the chat is no run). Stands in the wallet and over the ledger, or in the words of an empty ledger.
  */
-export const PAY_RULE = '任务验收通过并合入（本地文件夹是写回）后才发薪水，每个任务一笔；直接问答不发。';
+export const PAY_RULE = '任务验收通过并合入（本地文件夹是写回）后才发薪水，每个任务一笔；直接问答和没有改动的不发。';
 
 /** The empty-list text for a filter (design 6.5 for "everything"). */
 export function emptyLedgerText(filter: LedgerFilter, memberName: string): string {

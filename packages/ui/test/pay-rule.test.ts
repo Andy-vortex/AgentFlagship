@@ -32,7 +32,7 @@ test('what pay is for stands in the wallet and over the ledger, and in the words
   const { WalletChip } = await vite.ssrLoadModule('/src/components/world/WalletChip.tsx');
   const { LedgerDrawer } = await vite.ssrLoadModule('/src/components/world/LedgerDrawer.tsx');
   const { useWorldStore } = await vite.ssrLoadModule('/src/world/store.ts');
-  const rule = '任务验收通过并合入（本地文件夹是写回）后才发薪水，每个任务一笔；直接问答不发。';
+  const rule = '任务验收通过并合入（本地文件夹是写回）后才发薪水，每个任务一笔；直接问答和没有改动的不发。';
   const said = (id: string) => document.body.querySelectorAll(`[data-testid="${id}"]`).map((n) => n.textContent);
   const times = () => document.body.textContent.split(rule).length - 1;
   const entry = { id: 1, kind: 'purchase', agentId: null, gross: 5, memberDelta: 0, treasuryDelta: -5, createdAt: 1 };
