@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use serde_json::{Value, json};
 
 use super::super::recovery_matrix_tests::{Fixture, RUN_ID, git};
+use super::super::control;
 use super::end_tests::{is_back, merges, until};
 use super::tests::{click, ended, has, started, waiting};
 use super::*;
@@ -181,6 +182,104 @@ async fn what_was_taken_in_is_the_candidate_and_the_one_before_is_gone() {
     f.shutdown_current().await;
 }
 
+/// What a run says after the user's stop: where the one before is, and where what the go made is.
+fn names_both(f: &Fixture, told: &str, before: &Value, new: &str, half: &Path) {
+    let (old, sha) = (s(before, "candidateBranch"), s(before, "candidateSha"));
+    assert_eq!(git(&f.workspace, &["rev-parse", &format!("refs/heads/{old}")]), sha, "it stays");
+    assert_eq!(git(&f.workspace, &["cat-file", "-s", &format!("{new}:api.txt")]), "14", "with its line end");
+    assert_eq!(read(half, "docs.txt"), "half of it");
+    for name in [format!("分支 `{old}`"), format!("分支 `{new}`"), format!("工作树 `{}`", half.display())] {
+        assert!(told.contains(&name), "{name} is not in: {told}");
+    }
+    assert!(told.contains("原来那份") && !told.contains("点“续做”"), "{told}");
+}
+
+/// M2: one task was delivered and one is at work when the user stops it, all of it or that task.
+#[tokio::test(flavor = "multi_thread")]
+async fn after_a_stop_both_are_there_and_named() {
+    for whole in [true, false] {
+        let (mut f, state, before) = waiting("PASS", "REVIEWED").await;
+        let seen = f.preview(&state).await;
+        rules(&f, json!({"write": {"api.txt": NEW}}), json!({"write": {"docs.txt": "half of it"}, "hang": true}));
+        click(&f, &state, &seen, "resume").await.unwrap();
+        until("docs is not at work", async || f.stub_calls().iter().any(|c| c["event"] == "hang")).await;
+        let at_work = f.snapshot().await;
+        stop(&f, &state, whole, "docs").await;
+        wrapped_up(&state).await;
+        let run = f.snapshot().await;
+        assert!(!open(&run) && run["phase"] != "REVIEWED", "{whole}: {run}");
+        names_both(&f, s(&run, "summary"), &before, s(&at_work, "candidateBranch"), &folder(&run, "docs"));
+        assert_eq!(s(&run, "summary").matches(s(&at_work, "candidateBranch")).count(), 1, "said once: {}", run["summary"]);
+        assert_eq!((f.head(), started(&f, "docs")), (f.baseline.clone(), 2), "{whole}");
+        f.shutdown_current().await;
+    }
+}
+
+async fn stop(f: &Fixture, state: &Shared, whole: bool, task: &str) {
+    if whole {
+        control::stop_session(state, &f.session_id).await.unwrap();
+    } else {
+        let thread = s(&f.snapshot().await["taskThreads"], task).to_string();
+        control::intervene(state, &thread, "abort", None).await.unwrap();
+    }
+    until("it is still at work", async || {
+        let run = f.snapshot().await;
+        run["settled"] == true && !["PREPARING", "RUNNING", "REVIEWING"].contains(&s(&run, "phase"))
+    })
+    .await;
+}
+
+/// Stopped before its member had written anything: there is one delivery, and one place is named.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stop_before_anything_new_leaves_only_what_was_there() {
+    for whole in [true, false] {
+        let (mut f, state, before) = waiting("PASS", "REVIEWED").await;
+        let seen = f.preview(&state).await;
+        rules(&f, json!({"hang": true}), json!({}));
+        click(&f, &state, &seen, "resume").await.unwrap();
+        until("api is not at work", async || f.stub_calls().iter().any(|c| c["event"] == "hang")).await;
+        stop(&f, &state, whole, "api").await;
+        wrapped_up(&state).await;
+        let (run, old) = (f.snapshot().await, s(&before, "candidateBranch"));
+        assert_eq!(branches(&f), [old], "{whole}: no empty one is left");
+        assert_eq!((&run["candidateBranch"], &run["candidateSha"]), (&before["candidateBranch"], &before["candidateSha"]));
+        let told = s(&run, "summary");
+        assert!(told.contains(&format!("分支 `{old}`")) && told.contains("没有做出新的") && !told.contains("工作树 `"), "{whole}: {told}");
+        assert!(!folder(&run, "api").exists(), "{whole}: an empty folder is not kept");
+        f.shutdown_current().await;
+    }
+}
+
+/// The user's stop was stored, and the kernel was gone before the run had ended: it is not offered again as if nobody had
+/// stopped it, and both are named as well.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_go_that_was_stopped_is_not_put_back_by_a_restart() {
+    for (key, value) in [("cancelled", json!(true)), ("endedTasks", json!(["docs"]))] {
+        let (mut f, state, before) = waiting("PASS", "REVIEWED").await;
+        let seen = f.preview(&state).await;
+        rules(&f, json!({"write": {"api.txt": NEW}}), json!({"write": {"docs.txt": "half of it"}, "hang": true}));
+        click(&f, &state, &seen, "resume").await.unwrap();
+        until("docs is not at work", async || f.stub_calls().iter().any(|c| c["event"] == "hang")).await;
+        f.shutdown_current().await;
+        let mut run = f.snapshot().await;
+        assert!(run[CONTINUED].is_object(), "in the middle of it: {run}");
+        run[key] = value;
+        f.save_snapshot(&run).await;
+        let state = f.restart().await;
+        let now = f.snapshot().await;
+        assert!(now["phase"] == "INTERRUPTED" && !open(&now), "{key}: {now}");
+        names_both(&f, s(&now, "summary"), &before, s(&run, "candidateBranch"), &folder(&now, "docs"));
+        let mut again = seen.clone();
+        again["revision"] = now["revision"].clone();
+        again["expectedSha"] = now["candidateSha"].clone();
+        for action in ["publish", "resume"] {
+            assert!(click(&f, &state, &again, action).await.is_err(), "{key}: {action}");
+        }
+        assert_eq!((f.head(), started(&f, "api"), started(&f, "docs")), (f.baseline.clone(), 1, 2), "{key}");
+        f.shutdown_current().await;
+    }
+}
+
 #[test]
 fn what_was_made_is_sorted_by_whether_it_was_taken_in() {
     let here = std::env::temp_dir().to_string_lossy().into_owned();
@@ -191,4 +290,28 @@ fn what_was_made_is_sorted_by_whether_it_was_taken_in() {
     assert_eq!(made(one(json!("FAILED"), Value::Null))["paths"], json!([here]));
     assert_eq!(made(one(Value::Null, Value::Null))["paths"], json!([here]), "the kernel was gone");
     assert_eq!(made(json!({"path": format!("{here}/no-such-folder"), "receipt": "PASSED"})), Value::Null, "nothing is there");
+}
+
+/// On a local folder the branches are in the copy that the software keeps: it is named with them.
+#[test]
+fn after_a_stop_the_copy_of_a_local_folder_is_named() {
+    let mut run = super::tests::stored();
+    run["targetKind"] = json!(LOCAL_FOLDER);
+    (run["workspace"], run["candidateBranch"]) = (json!("the-copy"), json!("of-before"));
+    claim(&mut run, Value::Null);
+    assert_eq!(after_stop(&run), None, "nobody stopped it");
+    run["phase"] = json!("RUNNING");
+    run["cancelled"] = json!(true);
+    let told = after_stop(&run).unwrap();
+    assert!(
+        told.contains("内部副本 `the-copy` 的分支 `of-before`") && told.contains("没有做出新的") && told.contains("没有写回"),
+        "{told}"
+    );
+    (run["candidateBranch"], run["candidateSha"]) = (json!("of-the-go"), json!("d"));
+    let new = json!({"id": "4", "taskId": "a", "receipt": "PASSED", "before": "c", "after": "d"});
+    run["attempts"].as_array_mut().unwrap().push(new);
+    let told = after_stop(&run).unwrap();
+    for name in ["of-before", "of-the-go"] {
+        assert!(told.contains(&format!("内部副本 `the-copy` 的分支 `{name}`")), "{told}");
+    }
 }

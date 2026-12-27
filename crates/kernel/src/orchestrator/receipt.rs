@@ -377,6 +377,8 @@ pub struct ReceiptMeta {
     pub too_long: Option<crate::process::cmdline::TooLong>,
     /// Present when the user's "go on" asks for work that was delivered before (`carry_on::kept`): leaving it as it is counts.
     pub kept: Option<super::carry_on::Kept>,
+    /// The run works on the user's "go on": what a member had written when the user stopped it stays, and is named.
+    pub going_on: bool,
 }
 
 /// `collectExecutionReceipt` with structured timeout, quarantine and containment-setup metadata.
@@ -472,7 +474,9 @@ pub async fn receipt_with(input: ReceiptInput<'_>, worktrees: &Worktrees, meta: 
         return r;
     }
     if fatal {
-        if let Some(ctx) = input.ctx {
+        if let Some(ctx) = input.ctx
+            && (!meta.going_on || worktrees.untouched(ctx).await)
+        {
             worktrees.cleanup(ctx).await;
         }
         let (summary, detail) = if input.aborted {

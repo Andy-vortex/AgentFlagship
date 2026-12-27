@@ -338,11 +338,15 @@ pub async fn finish(state: &Shared, run_ref: RunRef) {
         }
     }
     // A "go on" is over. A new delivery that passed its review takes the place of the one before, whose commits it holds.
-    // So does what the user stopped. After anything else the run is what it was before the click.
+    // The user's stop ends the run, and leaves both. After anything else the run is what it was before the click.
     let (mut beside, mut back, mut placed) = (None, false, false);
     if carry_on::going_on(&run) {
-        let stopped = run.cancelled || run.aborted() || !ended.is_empty();
-        if !stopped && !(reviewed && phase == "REVIEWED") {
+        if run.cancelled || run.aborted() || !ended.is_empty() {
+            if let Some(stopped) = carry_on::stopped(&mut run).await {
+                result = format!("{result}\n\n{}", stopped.told);
+                (keep, placed, sha, beside) = (true, true, stopped.sha, stopped.beside);
+            }
+        } else if !(reviewed && phase == "REVIEWED") {
             if let Some(before) = carry_on::put_back(&mut run).await {
                 let now = run.snapshot(before.phase, None);
                 result = format!("续做没有做成，{}\n\n这一次：{result}", carry_on::back_again(&now, before.stands));

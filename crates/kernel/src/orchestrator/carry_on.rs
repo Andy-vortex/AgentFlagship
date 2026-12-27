@@ -8,6 +8,8 @@
 //! - It ends in one of two ways. A new delivery passed its review: the run goes on with that. Or anything else: the
 //!   run is what it was before the click (`put_back`, `put_back_stored`), less one try of each task that was
 //!   started, and what the go made is named (`left_behind`).
+//! - Only the user's own stop ends the run. The one that waited and what the go made both stay, and are named
+//!   (`stopped`, `after_stop`).
 //!
 //! Whatever was paid for is in the candidate, or the user is told where it is (`made`): the ways are listed in
 //! `carry_on_place_tests.rs`.
@@ -348,6 +350,60 @@ pub async fn put_back(run: &mut Run) -> Option<Back> {
     run.locks = before["lockedAgentIds"].as_object().cloned().unwrap_or_default();
     run.candidate_sha = sha.clone();
     Some(Back { phase, sha, stands, fork })
+}
+
+/// The end of a go by the user's stop, of all of it or of one of its tasks.
+pub struct Stopped {
+    /// What is told of it. Ends a sentence.
+    pub told: String,
+    /// The candidate of the run from now on, and its commit.
+    pub sha: String,
+    /// The other candidate, and whether its branch stays.
+    pub beside: Option<(Arc<RunIntegration>, bool)>,
+}
+
+/// The run is over with this. The user paid for the one that waited and for what the go made: the branches of both stay.
+pub async fn stopped(run: &mut Run) -> Option<Stopped> {
+    let before = run.evidence.get(CONTINUED).filter(|b| b.is_object())?.clone();
+    let own = run.integration.clone()?;
+    let origin = own.origin()?;
+    let (sha, new) = (s(&before, "candidateSha").to_string(), own.source_ref().await);
+    let more = new != sha;
+    let branch = if more { Some(on_branch(&own.candidate_branch, &new, !own.on_its_branch().await)) } else { None };
+    let attempts: Vec<Value> = since(&json!({"attempts": run.attempts()}), &before).cloned().collect();
+    let was = on_branch(&origin.candidate_branch, &sha, !origin.on_its_branch().await);
+    let told = both(&run.snapshot("INTERRUPTED", None), &was, &made(&attempts, branch, None));
+    run.evidence.insert(CONTINUED.into(), Value::Null);
+    if more {
+        return Some(Stopped { told, sha: new, beside: Some((origin, true)) });
+    }
+    run.integration = Some(origin);
+    run.candidate_sha = sha.clone();
+    Some(Stopped { told, sha, beside: Some((own, false)) })
+}
+
+/// What `stopped` tells, for a stored run whose kernel was gone before it came to that; none for any other run.
+pub fn after_stop(run: &Value) -> Option<String> {
+    let before = &run[CONTINUED];
+    if !before.is_object() || run["cancelled"] != true && !has_ended_task(run) {
+        return None;
+    }
+    let (branch, path) = of_its_own(run).unzip();
+    let attempts: Vec<Value> = since(run, before).cloned().collect();
+    let was = on_branch(s(before, "candidateBranch"), s(before, "candidateSha"), false);
+    Some(both(run, &was, &made(&attempts, branch, path.as_deref())))
+}
+
+fn both(run: &Value, was: &Value, made: &Value) -> String {
+    let new = match places(run, made) {
+        Some(places) => format!("这次续做做出来的也留着：{places}"),
+        None => "这次续做还没有做出新的东西。".into(),
+    };
+    let use_it = if run["targetKind"] == LOCAL_FOLDER { "写回" } else { "合入" };
+    format!(
+        "原来那份交付没有动，在{}。{new}都没有{use_it}。这一轮到此结束，不能再续做；要用的话，请从上面说的地方取。",
+        branch_at(run, was)
+    )
 }
 
 /// Where the commit of a candidate is.

@@ -523,6 +523,18 @@ impl Worktrees {
         }
     }
 
+    /// Whether nothing was written into this work tree since it was made. `false` also when Git does not say.
+    pub async fn untouched(&self, context: &Context) -> bool {
+        let dir = &context.execution_path;
+        let status = git(dir, &["status", "--porcelain=v1", "-z", "--no-renames", "--untracked-files=all"]).await;
+        let head = git(dir, &["rev-parse", "--verify", "HEAD"]).await;
+        let own = |entry: &str| entry.get(3..).is_some_and(|p| !context.shared_links.iter().any(|l| p.trim_end_matches('/') == l));
+        status.ok
+            && head.ok
+            && context.base_commit.as_deref() == Some(head.stdout.trim())
+            && !status.stdout.split('\0').filter(|e| !e.is_empty()).any(own)
+    }
+
     /// Thread folders of a session that hold a work tree.
     pub fn list(&self, session_id: &str) -> Vec<PathBuf> {
         if !valid_id(session_id) {

@@ -335,10 +335,14 @@ pub fn recover_where(conn: &mut Connection, wanted: impl Fn(&str) -> bool) -> Ap
         } else {
             "本轮执行因重启而中断，未自动重跑。"
         });
-        if let Some(b) = run["candidateBranch"].as_str().filter(|b| !b.is_empty()) {
+        let after_stop = carry_on::after_stop(&run);
+        if let Some(told) = &after_stop {
+            note.push_str(told);
+        }
+        if let Some(b) = run["candidateBranch"].as_str().filter(|b| !b.is_empty() && after_stop.is_none()) {
             note.push_str(&format!("候选分支：{b}。"));
         }
-        if let Some(p) = run["candidatePath"].as_str().filter(|p| !p.is_empty()) {
+        if let Some(p) = run["candidatePath"].as_str().filter(|p| !p.is_empty() && after_stop.is_none()) {
             note.push_str(&format!("候选工作树：{p}。"));
         }
         if phase == "PUBLISHING" && run["targetKind"] == crate::local::work::LOCAL_FOLDER {

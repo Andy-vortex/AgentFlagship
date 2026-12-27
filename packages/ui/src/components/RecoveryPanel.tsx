@@ -128,7 +128,7 @@ export function RecoveryConfirmation({ preview, action, agentId, onCancel, disab
             <>
               {preview.unfinished && <p className="whitespace-pre-line font-medium text-ao-primary">{preview.unfinished}</p>}
               <p>会重新启动标着“续做”的成员，从现在这份改动往下做，已有的改动不会丢。每个任务最多启动一次，做完复核一次，复核不通过也不会自动返工。会用到成员的额度或费用，启动过的任务会用掉一次尝试；账号还没恢复的话，很可能又会马上停下。</p>
-              <p>没做成的话（复核没通过、又碰到用量限制、成员出错都算），会回到现在这样：这份交付还在，可以再决定，只是启动过的任务少一次剩余次数。这次新做出来的改动也会留着，并告诉你在哪里。中途点停止，或中止其中一个任务，会结束这一轮，之后不能再从这里{preview.targetKind === 'localFolder' ? '写回' : '合入'}或续做。</p>
+              <p>没做成的话（复核没通过、又碰到用量限制、成员出错都算），会回到现在这样：这份交付还在，可以再决定，只是启动过的任务少一次剩余次数。这次新做出来的改动也会留着，并告诉你在哪里。中途点停止，或中止其中一个任务，会结束这一轮，之后不能再从这里{preview.targetKind === 'localFolder' ? '写回' : '合入'}或续做；原来那份和做到一半的都留着，也会告诉你在哪里。</p>
               <p>做完会重新验收，{preview.targetKind === 'localFolder' ? '写回你的文件夹' : '合入'}还要你另外确认。</p>
             </>
           ) : <p>{reviewOnly ? '仅重新验收，保留已核对的交付。' : '按原授权继续。另开尝试会消耗剩余次数，模型调用可能计费。'}合入需要单独确认。</p>}

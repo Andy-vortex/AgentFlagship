@@ -831,6 +831,7 @@ where
         prompt_chars: run_outcome.prompt_chars,
         too_long: run_outcome.too_long,
         kept,
+        going_on,
     };
     let mut rec = receipt_with(input, &worktrees, meta).await;
     if state.orchestrator.shutting_down() || exit_confirm::is_shutdown_abandoned(state) {
@@ -847,7 +848,9 @@ where
         // A worker whose exit is not confirmed keeps its folder, and its receipt says so.
         if confirmed {
             rec["summary"] = json!("任务已被用户手动终止");
-            worktrees.cleanup(&ctx).await;
+            if !going_on || worktrees.untouched(&ctx).await {
+                worktrees.cleanup(&ctx).await;
+            }
         }
     }
     let status = rec["status"].as_str().unwrap_or_default().to_string();
