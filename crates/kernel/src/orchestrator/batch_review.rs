@@ -453,7 +453,7 @@ pub(super) async fn review_candidate(state: &Shared, run: &mut Run, sha: &str) -
         diff_truncated: truncated,
         required: approved.clone(),
         checks: checks.clone(),
-        notes: delivery::reviewer_notes(&run.attempts()),
+        notes: delivery::reviewer_notes(&run.tasks, &run.attempts()),
     };
     let mut abort = run.abort.clone();
     let reviewer = reviewer.expect("checked above");

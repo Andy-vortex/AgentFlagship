@@ -118,10 +118,14 @@ pub fn unfinished_of(run: &Value) -> Option<String> {
     unfinished(arr(&run["tasks"]), arr(&run["attempts"]))
 }
 
-/// The tasks of `unfinished`, for the reviewer. In fixed words: what the CLI said stays here.
-pub fn reviewer_notes(attempts: &[Value]) -> Vec<Value> {
-    let note = "这个任务的成员因为账号的用量或付款问题，没有正常做完就停了，交付可能不完整。";
-    cut_short(attempts).iter().map(|(id, _)| json!({"taskId": id, "note": note})).collect()
+/// The tasks of `unfinished` and those that rest on them, for the reviewer. In fixed words: what the CLI said stays here.
+pub fn reviewer_notes(tasks: &[Value], attempts: &[Value]) -> Vec<Value> {
+    let cut = "这个任务的成员因为账号的用量或付款问题，没有正常做完就停了，交付可能不完整。";
+    let rests = "这个任务的前置任务可能没做完，它是在那份可能不完整的交付上做的。";
+    let short: Vec<String> = cut_short(attempts).iter().map(|(id, _)| id.to_string()).collect();
+    let after = affected_tasks(tasks, &short).into_iter().filter(|id| !short.contains(id));
+    let notes = short.iter().map(|id| json!({"taskId": id, "note": cut}));
+    notes.chain(after.map(|id| json!({"taskId": id, "note": rests}))).collect()
 }
 
 /// A result that would have been merged or written back by itself, but waits for the user's click because it

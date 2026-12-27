@@ -30,7 +30,7 @@ fn a_task_counts_by_its_last_attempt() {
     assert_eq!(told(&[sent_back]), None, "it is not in the result any more");
     let both = [cut, attempt("b", "t2", Some(WHY))];
     assert_eq!(told(&both).unwrap().lines().count(), 2);
-    let notes = reviewer_notes(&both);
+    let notes = reviewer_notes(&tasks, &both);
     assert_eq!((notes.len(), &notes[0]["taskId"]), (2, &json!("a")));
     assert!(notes[0]["note"].as_str().unwrap().contains("可能不完整"));
     // Runs that nobody may merge by themselves anyway (a direct mention, the MCP tool) stay out of the recovery list.
@@ -42,6 +42,28 @@ fn a_task_counts_by_its_last_attempt() {
     let receipt = project(&json!({"tasks": tasks, "attempts": both, "phase": "REVIEWED"}));
     assert_eq!(receipt["unfinished"], json!(["a", "b"]));
     assert!(!receipt.to_string().contains("用量"), "{receipt}");
+}
+
+/// Work done on top of a delivery that may be half of it is judged with that in view, however far down it is.
+#[test]
+fn the_reviewer_is_told_what_rests_on_a_delivery_that_may_be_half_of_it() {
+    let tasks = [
+        json!({"id": "a"}),
+        json!({"id": "b", "dependsOn": ["a"]}),
+        json!({"id": "c", "dependsOn": ["b"]}),
+        json!({"id": "d", "dependsOn": []}),
+    ];
+    let whole = |id: &str| attempt(id, id, None);
+    let notes = |attempts: &[Value]| -> Vec<(String, bool)> {
+        let of = |n: &Value| (n["taskId"].as_str().unwrap().into(), n["note"].as_str().unwrap().contains("前置任务可能没做完"));
+        reviewer_notes(&tasks, attempts).iter().map(of).collect()
+    };
+    let cut = |id: &str| attempt(id, id, Some(WHY));
+    let told = |all: &[(&str, bool)]| all.iter().map(|(id, rests)| (id.to_string(), *rests)).collect::<Vec<_>>();
+    assert_eq!(notes(&[cut("a"), whole("b"), whole("c"), whole("d")]), told(&[("a", false), ("b", true), ("c", true)]));
+    assert_eq!(notes(&[cut("a"), cut("b"), whole("c"), whole("d")]), told(&[("a", false), ("b", false), ("c", true)]), "each once");
+    assert_eq!(notes(&[whole("a"), whole("b"), whole("c"), cut("d")]), told(&[("d", false)]));
+    assert!(notes(&[whole("a"), whole("b")]).is_empty());
 }
 
 /// The kernel went away in the middle of a merge the user had clicked on: the second click is told too.
