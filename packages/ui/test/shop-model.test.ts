@@ -79,9 +79,9 @@ test('item state for the chosen member: free, buyable, short of coins, owned, wo
   assert.deepEqual(shopItemStatus(two, item('furniture.speaker'), 'a'), { kind: 'owned' });
 });
 
-test('the 买 button: only where a purchase can be tried; the kernel decides for short and locked', () => {
+test('the 买 button: only where a purchase can be tried; the kernel decides for short, and what is locked waits for its turn', () => {
   const cases: Array<[ShopItemStatus, boolean]> = [
-    [{ kind: 'buyable' }, true], [{ kind: 'insufficient', short: 5 }, true], [{ kind: 'locked', requires: [] }, true],
+    [{ kind: 'buyable' }, true], [{ kind: 'insufficient', short: 5 }, true], [{ kind: 'locked', requires: [] }, false], [{ kind: 'locked', requires: ['大开间'] }, false],
     [{ kind: 'free' }, false], [{ kind: 'owned' }, false], [{ kind: 'equipped' }, false], [{ kind: 'retired' }, false], [{ kind: 'needMember' }, false],
   ];
   for (const [status, can] of cases) assert.equal(canStartPurchase(status), can, status.kind);
