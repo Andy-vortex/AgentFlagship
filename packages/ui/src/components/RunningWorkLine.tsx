@@ -32,6 +32,8 @@ export const RunningWorkLine: React.FC<{ onShowPendingPlan: () => void; onShowDe
   const { leader, latestThreads, plan } = useTeam();
   const receipt = useOfficeStore((s) => s.deliveries.find((d) => d.runId === latestThreads[0]?.runId));
 
+  const held = useOfficeStore((s) => s.messages.some((m) => m.planPayload?.status === 'PENDING' && m.planPayload.heldTurn));
+
   const live = latestThreads.filter(isLiveThread);
   const running = latestThreads.filter((t) => ACTIVE.has(t.status)).length;
   const canStop = connected && (running > 0 || session?.planStatus === 'EXECUTING');
@@ -48,7 +50,7 @@ export const RunningWorkLine: React.FC<{ onShowPendingPlan: () => void; onShowDe
   } else if (leader?.status === 'PLANNING' || session?.planStatus === 'PLANNING') {
     content = { key: 'plan', who: leader?.id, text: `${leaderName} 在想怎么拆这件事`, tone: 'work' };
   } else if (session?.planStatus === 'AWAITING_PLAN_APPROVAL' || leader?.status === 'AWAITING_PLAN_APPROVAL') {
-    content = { key: 'approve', who: leader?.id, text: `${leaderName} 拿出了方案，等你点头`, tone: 'wait' };
+    content = { key: 'approve', who: leader?.id, text: held ? '有句到点的话没有自动开始，等你点' : `${leaderName} 拿出了方案，等你点头`, tone: 'wait' };
   } else if (receipt?.attention) {
     content = {
       key: 'receipt',

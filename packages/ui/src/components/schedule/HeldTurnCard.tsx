@@ -56,7 +56,7 @@ export const HeldTurnCard: React.FC<{ message: ChatMessage; plan: PlanPayload }>
         <blockquote className="pl-2 border-l-2 border-ao-strong text-ao-secondary whitespace-pre-wrap [overflow-wrap:anywhere]">{plan.originalGoal}</blockquote>
         {pending && (
           <>
-            <p>应用没法保证「{held}」只读不改，你又不在，所以没有调用它，什么都没有做。</p>
+            <p>应用没法保证「{held}」只读不改，所以在你亲自点之前没有调用它，什么都没有做。</p>
             <div role="group" aria-label="要不要开始这句话" aria-describedby={version !== 'same' ? gateId : undefined} data-focus-place tabIndex={-1}
               className="space-y-2 rounded-lg outline-none focus-visible:ring-2 focus-visible:ring-[color:var(--ao-focus-ring)]">
               <p className="text-ao-secondary">点“现在开始”，就和你自己现在发这句话一样，由「{supervisor.name || held}」处理，会调用模型，可能产生费用。</p>

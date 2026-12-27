@@ -177,7 +177,7 @@ export function memberPresence(params: {
     return say('absent', agent.kind === 'api' ? '还没配置好，暂时叫不到我' : '还没装好，暂时叫不到我');
   }
   if (officeMember?.activity === 'waitingUser') {
-    if (officeMember.action?.type === 'approval') return say('waiting', '方案写好了，等你点头');
+    if (officeMember.action?.type === 'approval') return say('waiting', officeMember.action.held ? '有句到点的话等你开始' : '方案写好了，等你点头');
     if (officeMember.action?.type === 'receipt') {
       const sentence = officeMember.doing || `${officeMember.action.label}，需要你处理`;
       return {

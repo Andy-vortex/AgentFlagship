@@ -288,6 +288,10 @@ with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_
         assert [m['senderId'] for m in detail()['messages']][1:] == ['codex'] and pending()[0]['planPayload']['heldTurn']['supervisorId'] == 'codex', detail()['messages']
         expect(at('held-turn-start')).to_be_enabled()
         expect(at('held-turn-start')).not_to_be_focused()
+        # Nowhere on the page is it called a plan; the panel is gone before the pictures.
+        expect(page.get_by_text('等你点头')).to_have_count(0)
+        expect(page.get_by_text('有句到点的话').first).to_be_visible()
+        expect(panel).to_have_count(0)
         assert len(approvals) == 1
         for scheme in ('light', 'dark'):
             page.emulate_media(color_scheme=scheme)

@@ -222,3 +222,13 @@ test('every place that looks at the status of the kernel is known: a new one tak
   assert.deepEqual(files(src).filter((path) => /\b(StepForward|Pause)\b[^;]*from 'lucide-react'/.test(readFileSync(path, 'utf8'))).map((path) => path.slice(src.length).replaceAll('\\', '/')).sort(),
     ['components/HaltMark.tsx', 'components/MemberControls.tsx'], 'the sign, and the button 暂停');
 });
+
+test('a due sentence that waits to be started is not called a plan', () => {
+  const lead = { ...agent, status: 'AWAITING_PLAN_APPROVAL' as const };
+  const says = (heldTurn?: object) => {
+    const card = { id: 'm', sessionId: 's', type: 'PLAN_APPROVAL_CARD', planPayload: { planId: 'p', status: 'PENDING', revisionCount: 0, originalGoal: '今天怎么样', proposedTasks: [], ...(heldTurn && { heldTurn }) } } as unknown as Parameters<typeof deskSignals>[1][number];
+    const [m] = deriveMembers({ agents: [lead], threads: [], supervisorAgentId: lead.id, planStatus: 'AWAITING_PLAN_APPROVAL', signals: deskSignals('s', [card], [], [], true), connected: true });
+    return memberPresence({ agent: lead, isLeader: true, latestThreads: [], officeMember: m }).sentence;
+  };
+  assert.deepEqual([says(), says({ reason: 'supervisor_not_read_only' })], ['方案写好了，等你点头', '有句到点的话等你开始']);
+});
