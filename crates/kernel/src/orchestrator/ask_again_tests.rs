@@ -20,9 +20,8 @@ use crate::local::work::{self, Hold};
 use crate::local::writeback::{CrashPoint, TestHooks};
 use crate::org;
 
-/// Only against a test that hangs; it says nothing about how fast anything is. A whole review, with its checks
-/// in processes of their own, may come before what is waited for.
-pub(crate) const HANG_GUARD: Duration = Duration::from_secs(180);
+/// Only against a test that hangs; it says nothing about how fast anything is.
+pub(crate) const HANG_GUARD: Duration = Duration::from_secs(60);
 
 /// Returns once somebody stands in line for the project that is `held`.
 pub(crate) async fn in_line(held: &Hold) {
@@ -260,4 +259,101 @@ async fn a_result_that_is_in_the_folder_is_not_refused_any_more() {
     f.click_in_line("publish", f.checks(json!([]))).await.unwrap_or_else(|e| panic!("{}", e.message));
     f.assert_written("behind").await;
     f.finished().await;
+}
+
+// ---- half written and taken back: what each way on does, step by step ----
+
+/// A write-back that stopped after its first file, whose check the user took back since; an older result of
+/// another run is in the folder in full. Tells what every step does (`--nocapture` shows it).
+struct Scene {
+    f: Fixture,
+    before: Vec<(String, Vec<u8>)>,
+    told: usize,
+}
+
+impl Scene {
+    async fn half(label: &str) -> Scene {
+        let f = Fixture::new(label).await;
+        f.delivered_as("plan_b", |candidate| std::fs::write(candidate.join("早先.txt"), "早先的\n").unwrap()).await;
+        f.click_on("run_plan_b", "publish").await.unwrap_or_else(|e| panic!("{}", e.message));
+        f.delivered(three).await;
+        let before = contents(&f.user);
+        f.faults(cut(CrashPoint::AfterOp(0)));
+        let stopped = f.click("publish").await.unwrap_err();
+        f.faults(TestHooks::default());
+        let mut scene = Scene { f, before, told: 0 };
+        scene.step("写回停在半路", &stopped.message).await;
+        scene.f.change(scene.f.checks(json!([]))).await;
+        scene.step("撤掉授权", "").await;
+        scene
+    }
+
+    /// The files of the member that are in the folder, of the three there are.
+    fn written(&self) -> usize {
+        let now = contents(&self.f.user);
+        let had = |all: &[(String, Vec<u8>)], name: &str| all.iter().find(|(path, _)| path == name).map(|(_, bytes)| bytes.clone());
+        ["说明.txt", "新/里/页.txt", "别的.txt"].iter().filter(|name| had(&now, name) != had(&self.before, name)).count()
+    }
+
+    async fn step(&mut self, what: &str, answer: &str) -> Value {
+        let (run, shown, sid) = (self.f.run(RUN).await.unwrap(), self.f.preview().await, self.f.session.clone());
+        let messages = self.f.state.db.call(move |conn| crate::repo::list_messages(conn, &sid)).await.unwrap();
+        let said: Vec<&str> = messages[self.told.min(messages.len())..].iter().filter_map(|m| m["content"].as_str()).collect();
+        println!(
+            "[现场] {what}\n  回答：{answer}\n  阶段：{} 写回：{} 恢复区能点：{} 说明：{}\n  写进文件夹的：{} / 3，没收尾的日志：{}\n  恢复区的话：{}\n  会话里新说的：{said:?}",
+            run["phase"],
+            run["writeBack"]["state"],
+            shown["actions"],
+            shown["reason"],
+            self.written(),
+            self.f.open_journals(),
+            shown["writeBack"]["message"]
+        );
+        self.told = messages.len();
+        run
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn half_written_and_taken_back_waits_for_the_user_while_the_kernel_runs() {
+    let mut s = Scene::half("r6b-scene-stays").await;
+    assert_eq!((s.written(), s.f.open_journals()), (1, 1));
+    // Whatever else the user does here leaves it as it is.
+    let publish = s.f.click("publish").await.expect_err("written");
+    s.step("再点写回", &publish.message).await;
+    let folder = s.f.user.to_string_lossy().into_owned();
+    let project = work::find(&s.f.state, &folder).await.unwrap().unwrap();
+    let Err(refresh) = work::claim(&s.f.state, &project, false).await else { panic!("refreshed") };
+    s.step("刷新文件夹", &refresh.message).await;
+    let older = s.f.run("run_plan_b").await.unwrap();
+    let input = json!({"revision": older["revision"], "writeBackId": older["writeBack"]["id"]});
+    let undo = super::recovery_ops::undo_write_back(&s.f.state, &s.f.session, "run_plan_b", &input).await.unwrap_err();
+    s.step("撤销更早的那次写回", &undo).await;
+    s.f.card("plan_c", json!({})).await;
+    let next = s.f.approve("plan_c").await.unwrap_err();
+    let run = s.step("批准下一个方案", &next).await;
+    assert_eq!((&run["phase"], s.written(), s.f.open_journals()), (&json!("REVIEWED"), 1, 1), "{run}");
+    assert_eq!(s.f.preview().await["actions"], json!(["end"]));
+    s.f.click("end").await.unwrap_or_else(|e| panic!("{}", e.message));
+    let run = s.step("结束这一轮", "").await;
+    assert_eq!((&run["phase"], contents(&s.f.user), s.f.open_journals()), (&json!("ENDED"), s.before.clone(), 0), "{run}");
+    s.f.end().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn half_written_and_taken_back_is_carried_through_by_a_start() {
+    let mut s = Scene::half("r6b-scene-start").await;
+    assert_eq!((s.written(), s.f.open_journals()), (1, 1));
+    crate::local::settle::recover_all(&s.f.state.data_dir, &s.f.state.db).await.unwrap();
+    let run = s.step("重启，第一步：收拾日志", "").await;
+    assert_eq!((&run["phase"], s.written(), s.f.open_journals()), (&json!("REVIEWED"), 3, 0), "{run}");
+    s.f.state.db.call(super::runs::recover).await.unwrap();
+    s.step("重启，第二步：标出被打断的", "").await;
+    super::recovery_ops::reconcile(&s.f.state).await;
+    let run = s.step("重启，第三步：副本跟上、收尾", "").await;
+    assert_eq!((&run["phase"], s.written()), (&json!("PUBLISHED"), 3), "{run}");
+    s.f.undo().await.unwrap();
+    s.step("用户撤销这次写回", "").await;
+    assert_eq!(contents(&s.f.user), s.before, "not put back");
+    s.f.end().await;
 }

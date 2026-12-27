@@ -92,14 +92,17 @@ pub fn undecided(run: &Value) -> bool {
     }
 }
 
+/// The tasks and the attachments of an approved plan.
+type Approved = (Vec<Value>, Vec<Value>);
+
 /// `assertApproved`: the approved tasks and attachments, refused when the stored card, supervisor
 /// or workspace no longer match the run.
-pub fn assert_approved(conn: &Connection, run: &Value) -> Result<(Vec<Value>, Vec<Value>), String> {
+pub fn assert_approved(conn: &Connection, run: &Value) -> Result<Approved, String> {
     approved(conn, run).map_err(|e| e.message)?
 }
 
 /// [`assert_approved`]; the outer error: it could not be read, which says nothing about the approval.
-pub fn approved(conn: &Connection, run: &Value) -> ApiResult<Result<(Vec<Value>, Vec<Value>), String>> {
+pub fn approved(conn: &Connection, run: &Value) -> ApiResult<Result<Approved, String>> {
     let refused = || "原方案、主控或工作区无法核对，只能查看原记录".to_string();
     let sid = s(run, "sessionId");
     let session = repo::get_session(conn, sid)?;
