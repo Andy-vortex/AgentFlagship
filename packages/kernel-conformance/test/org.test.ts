@@ -1,6 +1,10 @@
 import assert from 'node:assert/strict';
+import { DatabaseSync } from 'node:sqlite';
 import { describe, it, type TestContext } from 'node:test';
+import { startFlowKernel, type FlowKernel } from '../src/flow.js';
 import { kernelFeatures, startKernel, type EventSocket, type Kernel } from '../src/kernel.js';
+import { startMcp } from '../src/mcp.js';
+import { dbPath } from '../src/world-db.js';
 
 // The organization over HTTP: GET and PUT /api/org, GET /api/org/presets, the export file (GET
 // /api/org/export, POST /api/org/check and /api/org/import) and ORG_UPDATED, against
@@ -37,6 +41,24 @@ function requestOf(org: any): any {
 }
 
 const put = (kernel: Kernel, body: unknown, options: { token?: string | null } = {}) => kernel.api<any>('PUT /api/org', { body, ...options });
+
+const switchOff = (kernel: Kernel, options: { token?: string | null; headers?: Record<string, string> } = {}) => kernel.api<any>('POST /api/org/switch-off', options);
+
+/** Damage by hand: only while no kernel runs on the file. */
+function damage(home: string, sql: string): void {
+  const db = new DatabaseSync(dbPath(home));
+  try { db.exec(sql); } finally { db.close(); }
+}
+
+/** The switch, and every other thing stored of the organization. Only while no kernel runs on the file. */
+function rows(home: string): { enforced: unknown; rest: unknown } {
+  const db = new DatabaseSync(dbPath(home), { readOnly: true });
+  try {
+    const all = (table: string) => db.prepare(`SELECT * FROM ${table} ORDER BY 1`).all().map(row => ({ ...row }));
+    const [{ enforced, revision: _, updated_at: __, ...settings }] = all('org_settings') as Array<Record<string, unknown>>;
+    return { enforced, rest: [settings, all('org_positions'), all('org_departments'), all('org_members')] };
+  } finally { db.close(); }
+}
 
 const orgEvents = (w: World) => w.events.events.filter(e => e.type === 'ORG_UPDATED');
 
@@ -329,5 +351,64 @@ describe('the organization', { skip }, () => {
     assert.equal((await w.kernel.api<any>('GET /api/org/export', { query: { members: 'no' } })).status, 400);
     assert.deepEqual(await get(w.kernel), before);
     assert.deepEqual(orgEvents(w), []);
+  });
+
+  it('has its limits switched off, when it cannot be read, by the holder of the session token and by nobody else', { timeout: 240_000 }, async t => {
+    let kernel = await startFlowKernel(t);
+    const restart = async (sql?: string): Promise<FlowKernel> => {
+      await kernel.stop();
+      if (sql) damage(kernel.home, sql);
+      return kernel = await startFlowKernel(t, { reuse: { root: kernel.root, home: kernel.home, workspace: kernel.workspace } });
+    };
+
+    // One that can be read is switched off as every other change is made, with its revision.
+    const body = requestOf(await get(kernel));
+    body.members = [{ agentId: MEMBER, positionId: 'pos.staff', departmentId: null, reportsTo: null, personalDuty: '', limits: { maxTasksPerRun: 2 } }];
+    assert.equal((await put(kernel, body)).status, 200);
+    const whole = await get(kernel);
+    const early = await switchOff(kernel);
+    assert.deepEqual([early.status, early.body.code], [409, 'REVISION_CONFLICT']);
+    assert.deepEqual(await get(kernel), whole);
+
+    await restart("UPDATE org_settings SET enforced = 1; UPDATE org_positions SET grants_json = '{}' WHERE id = 'pos.staff'");
+    const unreadable = await kernel.api<any>('GET /api/org');
+    assert.deepEqual([unreadable.status, unreadable.body.code], [409, 'ORG_UNREADABLE']);
+    assert.match(unreadable.body.error, /职位“员工”的权限读不懂/);
+
+    // The same door as PUT /api/org. A member's process and the MCP server have no session token.
+    for (const token of [null, 'not-the-token']) {
+      for (const refused of [await switchOff(kernel, { token }), await put(kernel, body, { token })]) assert.equal(refused.status, 401);
+    }
+    assert.equal((await switchOff(kernel, { headers: { Origin: 'https://example.invalid' } })).status, 403);
+    const mcp = startMcp(kernel);
+    t.after(() => mcp.kill());
+    const tools = (await mcp.request('tools/list', {})).result?.tools ?? [];
+    assert.ok(tools.length > 0);
+    assert.deepEqual(tools.filter(tool => /org|position|limit|switch|enforce/i.test(tool.name)), []);
+    for (const name of ['switch_off', 'POST /api/org/switch-off']) {
+      const answer = await mcp.request('tools/call', { name, arguments: {} }) as { error?: unknown; result?: { isError?: boolean } };
+      assert.ok(answer.error !== undefined || answer.result?.isError === true, JSON.stringify(answer));
+    }
+    await mcp.kill();
+    await kernel.stop();
+    const before = rows(kernel.home);
+    assert.equal(before.enforced, 1, 'neither a refused request nor a start turns it off');
+
+    await restart();
+    for (const time of ['first', 'again']) assert.equal((await switchOff(kernel)).status, 204, time);
+    const after = await kernel.api<any>('GET /api/org');
+    assert.deepEqual([after.status, after.body.code, after.body.limits], [409, 'ORG_UNREADABLE', 'off'], 'the damage is still there to be seen');
+    await kernel.stop();
+    assert.deepEqual(rows(kernel.home), { ...before, enforced: 0 }, 'the switch and nothing else');
+
+    // A settings row that is gone comes back switched off, and then there is something to read.
+    await restart(`UPDATE org_positions SET grants_json = (SELECT grants_json FROM org_positions WHERE id = 'pos.manager') WHERE id = 'pos.staff'; DELETE FROM org_settings`);
+    assert.deepEqual([(await kernel.api<any>('GET /api/org')).body.code, (await switchOff(kernel)).status], ['ORG_UNREADABLE', 204]);
+    const mended = await get(kernel);
+    assert.equal(mended.enforced, false);
+    assert.deepEqual(mended.members, whole.members);
+    const late = await switchOff(kernel);
+    assert.deepEqual([late.status, late.body.code], [409, 'REVISION_CONFLICT']);
+    assert.deepEqual(await get(kernel), mended);
   });
 });

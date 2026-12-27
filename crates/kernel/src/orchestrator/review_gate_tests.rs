@@ -755,14 +755,25 @@ async fn a_record_that_cannot_be_read_allows_no_review() {
     g.during(put("org", json!({"rules": "?"})));
     g.finish().await.assert_blocked("INSUFFICIENT_EVIDENCE", damaged, 1);
 
-    // The organization itself, damaged by hand.
+    // The organization itself, damaged by hand. Waiting does not mend it, so the way out is named; once the
+    // user has taken it the same run is reviewed and merged.
+    let spoil = || -> Change {
+        Box::new(|conn| {
+            conn.execute("UPDATE org_positions SET grants_json = '{}'", []).unwrap();
+        })
+    };
+    let unreadable = "候选已保留，未合入。组织架构的数据读不出来，所以没有放行。在“设置 → 团队 → 组织架构”里能看到坏在哪里，也能关掉限制。";
     let g = Gate::new(BOSS).await;
     g.change(stored(led_by(json!({})))).await;
-    g.change(Box::new(|conn| {
-        conn.execute("UPDATE org_positions SET grants_json = '{}'", []).unwrap();
-    }))
-    .await;
-    g.finish().await.assert_blocked("INSUFFICIENT_EVIDENCE", "组织架构的规定读不出来，没有继续。请稍后重新发起。", 0);
+    g.change(spoil()).await;
+    g.finish().await.assert_blocked("INSUFFICIENT_EVIDENCE", unreadable, 0);
+
+    let g = Gate::new(BOSS).await;
+    g.change(stored(led_by(json!({})))).await;
+    g.change(spoil()).await;
+    g.change(Box::new(|conn| crate::org::unreadable::switch_off(conn).unwrap())).await;
+    let ended = g.finish().await;
+    assert!(ended.merged, "{}", ended.told());
 
     // No record at all, or one without its number: `finish` writes both, so the review is asked directly.
     let edits: [Change; 2] = [
