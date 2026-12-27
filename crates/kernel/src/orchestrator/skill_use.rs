@@ -59,7 +59,8 @@ fn within_position(state: &Shared, conn: &Connection, mut granted: Vec<Skill>, a
     Ok(granted)
 }
 
-/// Why the skill the user named cannot be used by `agent`: its position, or else the project.
+/// Why the skill the user named cannot be used by `agent`: its position, an organization nobody can read, or
+/// else the project.
 pub async fn why_not(state: &Shared, workspace: &str, agent: &str, name: &str) -> String {
     const PLAIN: &str = "技能不可用，已停止本次点名。";
     let Some(skill) = match_skill(&project_skills(state, workspace).await, "", Some(name)) else { return PLAIN.into() };
@@ -70,7 +71,21 @@ pub async fn why_not(state: &Shared, workspace: &str, agent: &str, name: &str) -
         let called = super::plans::display_name(&agents, id);
         Ok(Applied::now(conn)?.skill_refusal(id, &called, (&super::plugins::skill_key(&skill), &skill.name)))
     });
-    refusal.await.ok().flatten().unwrap_or_else(|| PLAIN.into())
+    match refusal.await {
+        Ok(refusal) => refusal.unwrap_or_else(|| PLAIN.into()),
+        Err(error) if supervise::is_refusal(&error) => format!("没有用技能“{name}”，这次点名没有开始。{}", error.message),
+        Err(_) => PLAIN.into(),
+    }
+}
+
+/// The skill a revised card names. Under positions only one that was read for it: the name on the old card
+/// may be of a skill the member may not use any more.
+pub async fn named_again(state: &Shared, read: Option<&Skill>, before: Option<&str>) -> Option<String> {
+    if let Some(skill) = read {
+        return Some(skill.name.clone());
+    }
+    let free = state.db.call(|conn| Ok(!Applied::now(conn)?.in_force())).await.unwrap_or(false);
+    before.filter(|_| free).map(str::to_string)
 }
 
 /// The keys of the skills a plan is made with.

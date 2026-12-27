@@ -207,7 +207,7 @@ async fn plan_again(state: &Shared, session_id: &str, req: CardRequest) -> Resul
     if !planned.diagnostics.is_empty() {
         payload.insert("planningDiagnostics".into(), json!(planned.diagnostics));
     }
-    let skill = matched.as_ref().map(|k| k.name.clone()).or_else(|| old_plan["skillName"].as_str().map(str::to_string));
+    let skill = super::skill_use::named_again(state, matched.as_ref(), old_plan["skillName"].as_str()).await;
     if let Some(skill) = &skill {
         payload.insert("skillName".into(), json!(skill));
     }

@@ -269,3 +269,115 @@ async fn the_skill_tool_hands_out_what_the_position_allows() {
     assert_eq!(ask("alpha").await["matched"], json!(true));
     o.end().await;
 }
+
+/// Damages every stored position as an edit by hand can.
+const SPOIL: &str = "UPDATE org_positions SET grants_json = json_object('was', json(grants_json))";
+
+// R9-R: whatever keeps a mention from beginning, the session is as it was before, and the reason is the true one.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_mention_that_does_not_begin_leaves_the_session_as_it_was() {
+    let o = office("claude", vec![answer("好")]).await;
+    organize(&o, true, &["claude", "codex"], json!({ "skills": [key("alpha")] })).await;
+    let unread = org::unreadable::REFUSED;
+    let refused = async |say: &str, why: &str| {
+        let before = o.session().await;
+        let told = o.say(say).await.unwrap_err();
+        assert!(told.contains(why), "{say}: {told}");
+        let after = o.session().await;
+        assert_eq!((&after["planStatus"], &after["progress"]), (&before["planStatus"], &before["progress"]), "{say}");
+        assert_ne!(after["planStatus"], "EXECUTING", "{say}");
+        assert_eq!(o.state.orchestrator.registry().all().len(), 0, "{say}");
+    };
+    refused("@codex /skill:没有这个 修一下", "技能不可用，已停止本次点名。").await;
+    refused("@codex /skill:beta 修一下", "不允许用技能“beta”").await;
+    let lose = "PRAGMA foreign_keys = OFF; UPDATE org_members SET position_id = 'gone' WHERE agent_id = 'codex'; PRAGMA foreign_keys = ON;";
+    o.state.db.call(move |conn| Ok(conn.execute_batch(lose)?)).await.unwrap();
+    refused("@codex 修一下", "这一轮没有开始：“小码”的职位在组织架构里找不到了").await;
+    sql(&o, SPOIL).await;
+    refused("@codex 修一下", unread).await;
+    refused("@codex /skill:alpha 修一下", &format!("没有用技能“alpha”，这次点名没有开始。{unread}")).await;
+    o.end().await;
+}
+
+// R9-R: the prompt holds the skills chosen for the supervisor. Claude gets it in his place only when its own
+// position allows each of them, and also when the supervisor's service has failed.
+#[tokio::test(flavor = "multi_thread")]
+async fn nobody_stands_in_to_plan_with_skills_he_may_not_use() {
+    const FAILED: &str = "Claude CLI 启动失败";
+    const BARRED: &str = "“克劳德”的职位“员工”不允许用技能“beta”。";
+    for supervisor in ["codex", "api_boss"] {
+        for (skills, barred) in [(vec![key("alpha")], true), (vec![key("alpha"), key("beta")], false)] {
+            let o = office(supervisor, vec![answer("这不是方案"), answer("这不是方案"), answer("这不是方案")]).await;
+            organize(&o, true, &["claude"], json!({ "skills": skills })).await;
+            o.say(GOAL).await.unwrap();
+            let card = o.cards().await.pop().unwrap();
+            let why = card["planPayload"]["planningDiagnostics"].to_string();
+            assert_eq!((why.contains(BARRED), why.contains(FAILED)), (barred, !barred), "{supervisor}: {why}");
+            o.end().await;
+        }
+    }
+}
+
+// R9-R: a revised card names a skill only if it was read for it; with nothing enforced it keeps the old name.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_revised_card_names_no_skill_that_was_not_read() {
+    for (enforced, named) in [(true, Value::Null), (false, json!("beta"))] {
+        let o = office("api_boss", vec![plan("codex"), plan("codex")]).await;
+        o.say(&format!("/skill:beta {GOAL}")).await.unwrap();
+        let card = o.cards().await.pop().unwrap();
+        assert_eq!(card["planPayload"]["skillName"], "beta");
+        organize(&o, enforced, &["api_boss"], json!({ "skills": [key("alpha")] })).await;
+        grant(&o, &key("beta"), false).await;
+        let (status, body) = o.revise(&card).await;
+        assert_eq!(status, 200, "{body}");
+        assert_eq!(o.cards().await.pop().unwrap()["planPayload"]["skillName"], named, "{enforced}");
+        o.end().await;
+    }
+}
+
+// R9-R: the record of what a member was sent lists the skills its position left it, and one who gets none because
+// nobody can read the rules is told of in the log.
+#[tokio::test(flavor = "multi_thread")]
+async fn what_was_sent_and_what_could_not_be_checked_is_written_down() {
+    let o = office("claude", vec![answer("好")]).await;
+    organize(&o, true, &["codex"], json!({ "skills": [key("alpha")] })).await;
+    begin(&o, "run_1").await;
+    o.state.orchestrator.registry().bind_thread("t-1", "run_1");
+    let thread = json!({"id": "t-1", "sessionId": o.session, "agentId": "codex", "title": "写入"});
+    let shown = json!({"targetKind": "cli", "agentId": "codex", "modelId": "m"});
+    let job = super::worker::Job {
+        thread_id: "t-1".into(),
+        task: json!({"id": "a"}),
+        agent: json!({"id": "codex", "displayName": "小码"}),
+        pinned: super::lineup::Pinned::for_test(shown),
+        base: String::new(),
+        level: Level::High,
+    };
+    let folder = folder(&o).await;
+    let input = super::worker::PromptInput {
+        blocks: super::worker_prompt::Blocks {
+            prerequisite_hint: String::new(),
+            blueprint: String::new(),
+            delivery_hint: String::new(),
+            memory: String::new(),
+            context: String::new(),
+            attachments: String::new(),
+            duty: String::new(),
+            persona: String::new(),
+        },
+        revision: false,
+        workspace: folder.clone(),
+        prerequisites_disabled: false,
+    };
+    super::usage::dispatched(&o.state, &job, &thread, "做", None, &input).await;
+    let sid = o.session.clone();
+    let sent = o.state.db.call(move |conn| crate::repo::list_dispatch_transcripts(conn, 5, Some(&sid))).await.unwrap();
+    assert_eq!((sent.len(), &sent[0]["prerequisiteSkills"]), (1, &json!(["alpha"])));
+
+    let logged = || crate::logging::taken_for_test().iter().filter(|l| l.to_string().contains("核对不了职位能用哪些技能")).count();
+    logged();
+    assert_eq!((usable(&o, "codex", None).await.len(), logged()), (1, 0));
+    sql(&o, SPOIL).await;
+    assert_eq!((usable(&o, "codex", None).await.len(), logged()), (0, 1));
+    o.end().await;
+}

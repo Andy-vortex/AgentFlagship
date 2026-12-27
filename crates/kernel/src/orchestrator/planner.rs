@@ -606,12 +606,20 @@ pub async fn build_draft(
     let usable = |a: &&Value| {
         a["id"] == "claude" && a["kind"] == "cli" && a["installed"] == true && a["executablePath"].as_str().is_some_and(|p| !p.is_empty())
     };
-    // Claude stands in only if its own position lets it plan (P1).
-    let barred = installed_claude.and_then(|a| supervise::permitted(org, &input.agents, s(a, "id")).err());
-    let stand_in = installed_claude.filter(|_| barred.is_none());
-    let planner = [routed_cli, supervisor, stand_in].into_iter().flatten().find(usable);
-    let Some(planner) = planner else {
-        budget.diagnostics.extend(barred.map(|refused| refused.message));
+    // Claude stands in only if its own position lets it plan (P1). The prompt holds the skills chosen for the
+    // plan, so whoever gets it has to be allowed each of them (P14).
+    let mut barred = installed_claude.and_then(|a| supervise::permitted(org, &input.agents, s(a, "id")).err()).map(|e| e.message);
+    let mut stand_in = installed_claude.filter(|_| barred.is_none());
+    let unread = |a: &Value| {
+        let mut skills = input.skill.iter().chain(&input.prerequisites);
+        skills.find_map(|k| org.skill_refusal(s(a, "id"), s(a, "displayName"), (&super::plugins::skill_key(k), &k.name)))
+    };
+    if let Some(why) = stand_in.and_then(unread) {
+        (barred, stand_in) = (Some(why), None);
+    }
+    let planner = [routed_cli.filter(|a| unread(a).is_none()), supervisor.filter(|a| unread(a).is_none()), stand_in];
+    let Some(planner) = planner.into_iter().flatten().find(usable) else {
+        budget.diagnostics.extend(barred);
         budget.diagnostics.push("CLI 规划已跳过：当前规划路由未配置支持禁用工具和 MCP 的 Claude CLI。".into());
         return Ok(blocked(budget));
     };
