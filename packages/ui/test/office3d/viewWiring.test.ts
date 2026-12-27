@@ -16,7 +16,7 @@ import type { DeskGear, GearShape } from '../../src/office3d/logic/gear.ts';
 import { IDLE_SLOT_MS } from '../../src/office3d/logic/idle.ts';
 import { onFloor } from '../../src/office3d/logic/pets.ts';
 import { dressRoomShared } from '../../src/office3d/logic/roomDressing.ts';
-import type { Rect } from '../../src/office3d/logic/tags.ts';
+import { headBox, type Rect } from '../../src/office3d/logic/tags.ts';
 import { gearGeometry } from '../../src/office3d/scene/gearShapes.ts';
 import { placeMatrix } from '../../src/office3d/scene/instancing.ts';
 import { gearInOffices } from '../../src/office3d/scene/officeGear.ts';
@@ -355,4 +355,50 @@ test('what resting people get up for goes by their aids: a wheelchair stays off 
     assert.deepEqual([...await uses(at, everybody('cane'))].filter(use => use !== 'nap'), [], `block ${block}`);
   }
   assert.ok(found.has('nap') && (found.has('run') || found.has('swing')), `without an aid all of it is used: ${[...found]}`);
+});
+
+test('however the camera came to a view, the name tags are in the same places once it rests', async t => {
+  window.__AO_OFFICE3D_TEAM__ = 20;
+  // The sizes the browser gives a tag, whole, short and as a badge.
+  const wide: Record<string, number> = { full: 150, short: 96, minimal: 30 };
+  Object.defineProperties(PageElement.prototype, {
+    offsetWidth: { configurable: true, get(this: PageElement) { return wide[this.getAttribute('data-size') ?? 'full']; } },
+    offsetHeight: { configurable: true, get(this: PageElement) { return this.getAttribute('data-size') === 'full' ? 36 : 28; } },
+  });
+  t.after(() => {
+    window.__AO_OFFICE3D_TEAM__ = 8;
+    Reflect.deleteProperty(PageElement.prototype, 'offsetWidth');
+    Reflect.deleteProperty(PageElement.prototype, 'offsetHeight');
+  });
+  const v = await openView(t);
+  const ids = v.canvas().people.map(p => p.id);
+  assert.equal(ids.length, 20);
+  /** The picture `zoom` times as large around a point of it: twenty people close together, their heads in it. */
+  const picture = (zoom: number, x: number, y: number) => ids.map((id, i) => {
+    const at = { x: 720 + (430 + (i % 5) * 118 + (i % 3) * 9 - x) * zoom, y: 450 + (240 + Math.floor(i / 5) * 92 + (i % 2) * 14 - y) * zoom };
+    return { id, ...at, width: 0, height: 0, visible: true, face: headBox(at.x, at.y, 62 * zoom) };
+  });
+  const HOME = [1, 720, 450] as const;
+  const draw = (...view: readonly [number, number, number]) => act(async () => { v.canvas().onAnchors(picture(...view), { width: 1440, height: 900 }); await settle(); });
+  const rest = (focus: string) => act(async () => { v.canvas().onCameraReport!({ focus: focus as never, view: '1440x900+58', x: 0, z: 0, distance: 20 }); await settle(); });
+  const tags = () => Object.fromEntries(ids.map(id => { const el = document.documentElement.querySelector(`[data-testid="desk-tag"][data-member="${id}"]`)!; return [id, `${el.getAttribute('data-size')} ${String(el.style.transform)}`]; }));
+  /** A glide there, and the word that it is over: after its last picture, or with reduced motion before the only one. */
+  const go = async (from: readonly [number, number, number], to: readonly [number, number, number], focus: string, reduced: boolean) => {
+    if (reduced) await rest(focus);
+    else for (let k = 1; k < 8; k++) await draw(from[0] + ((to[0] - from[0]) * k) / 8, from[1] + ((to[1] - from[1]) * k) / 8, from[2] + ((to[2] - from[2]) * k) / 8);
+    await draw(...to);
+    if (!reduced) await rest(focus);
+  };
+  await draw(...HOME);
+  await rest('home');
+  const first = tags();
+  assert.ok(new Set(Object.values(first)).size === 20 && Object.values(first).every(p => /translate3d\(-?\d/.test(p)), JSON.stringify(first));
+  for (const reduced of [false, true]) for (const [zoom, i] of [[2.4, 0], [2.4, 7], [2.4, 18], [1.6, 12], [0.7, 3]] as const) {
+    const { x, y } = picture(...HOME)[i];
+    const near = [zoom, x, y] as const;
+    await go(HOME, near, 'person', reduced);
+    assert.notDeepEqual(tags(), first);
+    await go(near, HOME, 'home', reduced);
+    assert.deepEqual(tags(), first, `back from ${ids[i]} at ${zoom}, ${reduced ? 'at once' : 'gliding'}`);
+  }
 });

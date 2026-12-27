@@ -622,6 +622,7 @@ export function Office3DView({ onEditProfile }: Office3DViewProps = {}) {
             impacted={impacted}
             getObstacles={getTagObstacles}
             getRoomRect={getRoomRect}
+            rested={cameraReport}
             onOpen={id => openCard(id)}
           />
           <CoinFloat ref={coinsRef} reducedMotion={reducedMotion} />
