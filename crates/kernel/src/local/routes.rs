@@ -374,6 +374,8 @@ async fn delete(state: Shared, id: String, discard: bool) -> ApiResult<Response>
         .await?;
     jobs::announce(&state, &row);
     let (data_dir, target, root) = (state.data_dir.clone(), id.clone(), row.root_path.clone());
+    #[cfg(test)]
+    super::cleanup::moment::now(&state.data_dir);
     let removed = tokio::task::spawn_blocking(move || files::remove_copy(&data_dir, &target, &root))
         .await
         .map_err(|e| ApiError::internal(e.to_string()))?;

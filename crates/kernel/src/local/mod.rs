@@ -31,6 +31,8 @@ pub mod work;
 pub(crate) mod writeback;
 
 #[cfg(test)]
+mod removal_tests;
+#[cfg(test)]
 mod small_model_tests;
 #[cfg(test)]
 mod tests;

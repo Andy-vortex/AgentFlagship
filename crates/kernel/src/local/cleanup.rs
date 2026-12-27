@@ -389,6 +389,8 @@ fn is_over(run: &Value) -> bool {
 fn dispose(data_dir: &Path, name: &Name, now: i64, by: By, remove: fn(&Path) -> io::Result<()>) -> Fate {
     let (base, going) = (Name { going: false, ..name.clone() }.path(data_dir), name.as_going().path(data_dir));
     let bytes = size(&name.path(data_dir)).ok();
+    #[cfg(test)]
+    moment::now(data_dir);
     if !name.going {
         match files::stands(&going) {
             Ok(false) => {}
@@ -459,6 +461,10 @@ fn again(mut work: impl FnMut() -> io::Result<()>) -> io::Result<()> {
 
 /// Links inside are removed, never followed.
 pub(super) fn delete(dir: &Path) -> io::Result<()> {
+    #[cfg(test)]
+    if moment::fails(dir) {
+        return Err(io::ErrorKind::PermissionDenied.into());
+    }
     fs::remove_dir_all(dir)
 }
 
@@ -539,6 +545,44 @@ fn holds(base: &Path, now: i64, fresh: bool) -> io::Result<Vec<String>> {
         }
     }
     Ok(whys)
+}
+
+/// What tests let happen at the worst moment of a deletion, by the data folder.
+#[cfg(test)]
+pub(super) mod moment {
+    use std::path::{Path, PathBuf};
+    use std::sync::Mutex;
+
+    type Work = Box<dyn FnOnce() + Send>;
+    static BEFORE: Mutex<Vec<(PathBuf, Work)>> = Mutex::new(Vec::new());
+    static FAILING: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
+
+    /// Once, after the copy was looked through and before it is moved.
+    pub fn set(data_dir: &Path, work: impl FnOnce() + Send + 'static) {
+        BEFORE.lock().unwrap().push((data_dir.to_path_buf(), Box::new(work)));
+    }
+
+    pub fn now(data_dir: &Path) {
+        let mut all = BEFORE.lock().unwrap();
+        let work = all.iter().position(|(at, _)| at == data_dir).map(|n| all.remove(n).1);
+        drop(all);
+        if let Some(work) = work {
+            work();
+        }
+    }
+
+    /// No file of a copy in this data folder can be deleted from here on, for the user's own clicks.
+    pub fn fail_to_delete(data_dir: &Path) {
+        FAILING.lock().unwrap().push(super::registry::normalize(data_dir));
+    }
+
+    pub fn works_again(data_dir: &Path) {
+        FAILING.lock().unwrap().retain(|at| *at != super::registry::normalize(data_dir));
+    }
+
+    pub fn fails(dir: &Path) -> bool {
+        FAILING.lock().unwrap().iter().any(|at| dir.starts_with(at))
+    }
 }
 
 #[cfg(test)]
