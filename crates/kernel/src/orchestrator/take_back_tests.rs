@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 use super::git_run::RunIntegration;
 use super::git_silence_tests::{commit, on_git};
 use super::local_run_tests::{Fixture, git, task};
-use super::managed::{RunCtl, tests::sample_run};
+use super::managed::{Run, RunCtl};
 use super::take_back::{self, CARD_BEFORE, NOT_BEGUN};
 use super::{control, late, recovery, runs};
 use crate::process::Spec;
@@ -439,9 +439,37 @@ async fn a_task_the_user_ended_before_its_start_does_not_ask_again() {
 async fn a_click_that_waits_is_answered_when_the_kernel_is_closed() {
     let (f, _dir, _) = ready("take-back-closing").await;
     // A new run, as the approval registers it: nobody else has it, and what comes of it is not known yet.
-    let (run, abort) = sample_run(RUN, &f.session);
+    let (abort_tx, abort) = tokio::sync::watch::channel(false);
+    let run = Run {
+        run_id: RUN.into(),
+        session_id: f.session.clone(),
+        user_goal: "改说明".into(),
+        thread_ids: vec![],
+        feedback_emitted: false,
+        workspace: String::new(),
+        workspace_key: String::new(),
+        policy: json!({}),
+        supervisor_id: "claude".into(),
+        tasks: vec![task()],
+        threads: vec![],
+        states: Default::default(),
+        commits: Default::default(),
+        locks: Default::default(),
+        levels: Default::default(),
+        cancelled: false,
+        finalizing: false,
+        evidence: Default::default(),
+        integration: None,
+        allow_auto_publish: false,
+        abort,
+        candidate_sha: String::new(),
+        disable_prerequisites: false,
+        not_begun: None,
+        unstarted: vec![],
+        stops: Default::default(),
+    };
     let run = Arc::new(tokio::sync::Mutex::new(run));
-    let ctl = f.state.orchestrator.registry().insert(run, |order| RunCtl::new(RUN, &f.session, abort, order)).unwrap();
+    let ctl = f.state.orchestrator.registry().insert(run, |order| RunCtl::new(RUN, &f.session, abort_tx, order)).unwrap();
     let mut click = Box::pin(take_back::came_to(&f.state, &f.session, "plan_a"));
     let mut hears = std::task::Context::from_waker(std::task::Waker::noop());
     assert!(click.as_mut().poll(&mut hears).is_pending(), "nothing is known yet");
