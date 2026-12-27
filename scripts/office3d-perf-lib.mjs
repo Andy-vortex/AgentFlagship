@@ -1,5 +1,5 @@
 // Parts of scripts/verify-office3d-perf.mjs that need no browser of their own; covered by scripts/office3d-perf.test.mjs.
-// `quietFrames`, `watchQuiet` and `cheapPicture` run in the page (their source is sent there), so they use nothing
+// `quietFrames`, `watchQuiet`, `cheapPicture`, `countPictures` and `watchAlone` run in the page (their source is sent there), so they use nothing
 // from outside themselves. The last part decides pass or fail from the finished report alone (`judgeReport`).
 import { checkBudget, measuredValues } from '../packages/ui/src/office3d/logic/frameStats.ts';
 import { MAX_SWEATING } from '../packages/ui/src/office3d/logic/gestureCues.ts';
@@ -83,6 +83,56 @@ export function cheapPicture(page) {
     }
     return live;
   };
+}
+
+/**
+ * Page: counts every WebGL draw call and every picture (a frame of the page in which at least one was made) from the start
+ * in `__AO_PERF_DRAWN__`. Between the two the shadow pass and the picture itself are not told apart: both cost.
+ */
+export function countPictures(page) {
+  const drawn = { calls: 0, pictures: 0 };
+  page.__AO_PERF_DRAWN__ = drawn;
+  let last = null;
+  const proto = page.WebGL2RenderingContext.prototype;
+  for (const name of ['drawElements', 'drawArrays', 'drawElementsInstanced', 'drawArraysInstanced']) {
+    const draw = proto[name];
+    proto[name] = function (...args) {
+      drawn.calls += 1;
+      const frame = page.document.timeline.currentTime;
+      if (frame !== last) drawn.pictures += 1;
+      last = frame;
+      return draw.apply(this, args);
+    };
+  }
+}
+
+/**
+ * Page: what an office that is left alone draws in `ms` milliseconds at one of the `modes` of logic/framePace.ts. Somebody
+ * may walk or wave in between: that time is not counted, and neither is the first picture after it, which was asked for
+ * before. The rate is worked out from frames of the page, so a slow machine only makes it lower.
+ */
+export function watchAlone(page, modes, ms) {
+  return new Promise(done => {
+    const got = { mode: null, ms: 0, frames: 0, pictures: 0, calls: 0 };
+    let before = null;
+    let steady = 0;
+    const look = now => {
+      const mode = (page.__AO_OFFICE3D_STATS__ || {}).pace;
+      const { calls, pictures } = page.__AO_PERF_DRAWN__;
+      if (mode !== got.mode) Object.assign(got, { mode, ms: 0, frames: 0, pictures: 0, calls: 0 });
+      steady = modes.includes(mode) && before && before.mode === mode ? steady + 1 : 0;
+      if (steady > 2) {
+        got.ms += now - before.now;
+        got.frames += 1;
+        got.pictures += pictures - before.pictures;
+        got.calls += calls - before.calls;
+      }
+      before = { mode, now, calls, pictures };
+      if (got.ms >= ms) done(got);
+      else page.requestAnimationFrame(look);
+    };
+    page.requestAnimationFrame(look);
+  });
 }
 
 /** Prints when each scene starts and how long it took, also when it fails; only for reading, nothing is asserted on it. */
@@ -189,7 +239,9 @@ export const SCENES = [
   ...['noon', 'night', 'noon again', 'simplest picture', 'best picture again', 'after 20 times round'].map(state => `switching: ${state}`),
   'baseline after 30 outfits',
   'baseline after 30 decors',
-  ...['stand-in team', 'CROWD', 'worst cases', 'L0 furnished', 'L3 furnished', 'L5 furnished', 'L6 furnished', 'L0 badges', 'L3 badges', 'L5 badges', 'L6 badges', 'L5 looking', 'L6 looking', 'L5 small things', 'L6 small things', 'fullest', 'switching'].map(page => `page (${page})`),
+  'left alone',
+  'left alone, hidden',
+  ...['left alone', 'stand-in team', 'CROWD', 'worst cases', 'L0 furnished', 'L3 furnished', 'L5 furnished', 'L6 furnished', 'L0 badges', 'L3 badges', 'L5 badges', 'L6 badges', 'L5 looking', 'L6 looking', 'L5 small things', 'L6 small things', 'fullest', 'switching'].map(page => `page (${page})`),
 ];
 
 /** The office left open: the first state, those it goes through, and how often it goes round all of them before the last look. */
@@ -239,6 +291,25 @@ function lookingProblems({ name, looking, frames }) {
   if (!looking?.id) return ['looking: at nothing'];
   if (name.endsWith('coming closer')) return looking.frames > 0 && looking.frames === frames ? [] : [`looking: at ${looking.id} in ${looking.frames} of ${frames} frames`];
   return looking.far > 0 && looking.added >= looking.far ? [] : [`looking: ${looking.id} is not in the picture: ${looking.added} triangles more than before, it has ${looking.far}`];
+}
+
+/**
+ * An office nobody touches costs power for as long as it is open: no more pictures and draw calls a second than the caps in
+ * `idle` of the budget file. And it lives: it may rest only where the picture is at its simplest, which is where a renderer
+ * without a graphics card ends up.
+ */
+function aloneProblems({ mode, ms, pictures, calls }, idle, renderer) {
+  const problems = [];
+  for (const [key, n] of [['picturesPerSecond', pictures], ['drawCallsPerSecond', calls]]) {
+    const each = (n * 1000) / ms;
+    // One more than the rate: the time begins and ends anywhere between two pictures.
+    const most = idle[key] + (key === 'picturesPerSecond' ? 1000 / ms : (idle[key] / idle.picturesPerSecond) * (1000 / ms));
+    if (!(each <= most)) problems.push(`${key} ${Number(each.toFixed(2))} > ${idle[key]}`);
+  }
+  if (mode === 'quiet' ? !(pictures > 0) : !(mode === 'rest' && pictures === 0 && /swiftshader|llvmpipe|software|basic render/i.test(renderer))) {
+    problems.push(`stands still: ${pictures} pictures in ${Math.round(ms / 1000)} s (${mode}, ${renderer})`);
+  }
+  return problems;
 }
 
 /** Every scene of a report with what is wrong in it, worked out anew from the numbers in the report. */
@@ -299,6 +370,12 @@ export function reportScenes(report, budget) {
     const problems = differs(before, after);
     if (!Number.isFinite(before.textureBytes) || before.textureBytes !== after.textureBytes) problems.push(`texture bytes ${before.textureBytes} -> ${after.textureBytes}`);
     note(`baseline after ${turns} ${what}`, problems);
+  }
+
+  if (report.alone) note('left alone', aloneProblems(report.alone.seen, budget.idle, report.alone.renderer));
+  if (report.alone?.hidden) {
+    const { mode, pictures, ms } = report.alone.hidden;
+    note('left alone, hidden', mode === 'hidden' && pictures === 0 && ms > 0 ? [] : [`${pictures} pictures in ${Math.round(ms / 1000)} s nobody can see (${mode})`]);
   }
 
   for (const { name, errors, blocked } of report.pages) {

@@ -32,7 +32,7 @@ export const LOOPING_ACTS: ReadonlySet<RoutineAct> = new Set<RoutineAct>(['play'
 export const SLEEPING_ACTS: ReadonlySet<RoutineAct> = new Set<RoutineAct>(['doze', 'nap']);
 /**
  * What moves all the time in the room now, as part of the view's activity token: when somebody begins to run, play or
- * swing, the animations of a quiet office wake up once more.
+ * swing, the loops of a quiet office run a little faster for a while (logic/framePace.ts).
  */
 export function loopsNow(people: ReadonlyArray<{ id: string; spot: Vec2; act?: RoutineAct }>, plan: Pick<IdleInput['plan'], 'facilities'>): string {
   const swing = facilitySpots(plan.facilities, 'swing');

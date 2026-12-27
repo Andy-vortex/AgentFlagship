@@ -1,0 +1,249 @@
+// An office left open is alive: the whole scene (scene/OfficeCanvas.tsx SceneRoot) with twelve people, pets and rain, on
+// a pretended screen of 60 frames a second and a pretended clock. Counted is what costs power, the pictures drawn, and
+// looked at is what moves between them. No wall clock: every number here is the same on every machine.
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { afterEach, test } from 'node:test';
+import { createElement } from 'react';
+import * as THREE from 'three';
+import { officeProps } from '../fixtures/wholeOffice.ts';
+import { mountScene, type MountedScene } from '../fixtures/mountScene.ts';
+import { AWAKE_MS, QUIET_FPS } from '../../src/office3d/logic/framePace.ts';
+import { SLOW_FRAME_MS } from '../../src/office3d/logic/quality.ts';
+import type { OfficeCanvasProps } from '../../src/office3d/scene/OfficeCanvas.tsx';
+
+const { SceneRoot } = await import('../../src/office3d/scene/OfficeCanvas.tsx');
+const { act } = await import('@react-three/fiber');
+const idle = JSON.parse(readFileSync(new URL('../../../../scripts/office3d-budget.json', import.meta.url), 'utf8')).idle as { picturesPerSecond: number };
+const HZ = 60;
+
+// ---- The screen and its clock ---------------------------------------------------------------------
+
+let now = 1000;
+const waiting = new Map<number, (t: number) => void>();
+let ticket = 0;
+Object.assign(globalThis, {
+  requestAnimationFrame: (f: (t: number) => void) => { waiting.set(++ticket, f); return ticket; },
+  cancelAnimationFrame: (id: number) => { waiting.delete(id); },
+});
+performance.now = () => now;
+/** One frame of the screen: whoever asked for it gets it. */
+function tick(): void {
+  now += 1000 / HZ;
+  const due = [...waiting.values()];
+  waiting.clear();
+  for (const f of due) f(now);
+}
+
+let mounted: MountedScene | null = null;
+async function close(): Promise<void> {
+  await mounted?.unmount();
+  mounted = null;
+  // React Three Fiber stops asking for frames by itself once nobody wants a picture.
+  for (let i = 0; i < 10; i++) tick();
+  assert.equal(waiting.size, 0, 'somebody still asks for frames after the view is closed');
+}
+afterEach(close);
+
+interface Office {
+  scene: THREE.Scene;
+  show: (more: Partial<OfficeCanvasProps>) => Promise<void>;
+  /** Pictures drawn in each second; `look` sees every one, with the time since the one before. */
+  run: (seconds: number, look?: (dt: number) => void) => Promise<number[]>;
+  /** Averages the picture quality is lowered by. */
+  times: number[];
+  pace: () => unknown;
+}
+
+/** A renderer that draws nothing and says when it was asked to. */
+const counting = (drawn: () => void) => (canvas: HTMLCanvasElement) => {
+  const nothing = () => {};
+  return {
+    domElement: canvas, render: drawn, compile: nothing, setSize: nothing, setPixelRatio: nothing, dispose: nothing, forceContextLoss: nothing,
+    renderLists: { dispose: nothing }, shadowMap: {}, xr: { addEventListener: nothing, removeEventListener: nothing }, info: { memory: {}, render: {} },
+  } as unknown as THREE.WebGLRenderer;
+};
+const RAIN = { window: 'decor.window-view.rain' };
+function team(): OfficeCanvasProps {
+  const bare = officeProps({ level: 3, full: false, there: 12, decor: RAIN });
+  return { ...bare, visible: true, reducedMotion: false, pets: { ...officeProps({ level: 3 }).pets!, still: false } };
+}
+
+async function open(more: Partial<OfficeCanvasProps> = {}): Promise<Office> {
+  let pictures = 0;
+  mounted = await mountScene(null, { width: 1440, height: 900, onDemand: true, gl: counting(() => { pictures++; }) });
+  const { scene, render } = mounted;
+  const times: number[] = [];
+  let props: OfficeCanvasProps = { ...team(), onFrameTiming: ms => { times.push(ms); }, ...more };
+  const show = async (next: Partial<OfficeCanvasProps>) => {
+    props = { ...props, ...next };
+    await render(createElement(SceneRoot, props));
+  };
+  let last = now;
+  const frame = (look?: (dt: number) => void) => {
+    const before = pictures;
+    tick();
+    if (pictures === before) return;
+    look?.((now - last) / 1000);
+    last = now;
+  };
+  const run = async (seconds: number, look?: (dt: number) => void) => {
+    const each: number[] = [];
+    for (let s = 0; s < seconds; s++) {
+      const before = pictures;
+      await act(async () => { for (let i = 0; i < HZ; i++) frame(look); });
+      each.push(pictures - before);
+    }
+    return each;
+  };
+  await show({});
+  // The models are read over a few turns; a guard against hanging, not a claim about speed.
+  for (let turns = 0, ready = 0; ready < 20; turns++) {
+    assert.ok(turns < 5000, 'the models never came');
+    await act(async () => { frame(); });
+    await new Promise(done => setImmediate(done));
+    ready = scene.getObjectsByProperty('name', 'person-body').length === props.people.length ? ready + 1 : 0;
+  }
+  return { scene, show, run, times, pace: () => (globalThis.window as unknown as { __AO_OFFICE3D_STATS__: { pace: unknown } }).__AO_OFFICE3D_STATS__.pace };
+}
+
+const bodyOf = (o: Office, id: string) => o.scene.getObjectByName('person:' + id)!;
+const armOf = (o: Office, id: string) => bodyOf(o, id).getObjectByName('arm-left')!;
+const rainOf = (o: Office) => ((o.scene.getObjectByName('decor-fall') as THREE.Points).material as THREE.ShaderMaterial).uniforms.uTime as { value: number };
+const petsOf = (o: Office) => {
+  const corners: number[] = [];
+  o.scene.getObjectByName('pets')!.traverse(c => {
+    const mesh = c as THREE.Mesh;
+    if (mesh.isMesh && !mesh.name.startsWith('hit-pet:')) corners.push(...Array.from(mesh.geometry.getAttribute('position').array).slice(0, 3000));
+  });
+  return corners;
+};
+/** Who sits at a desk and works. */
+const typist = (props: OfficeCanvasProps) => props.people.find(p => p.working && p.spot.kind === 'desk' && p.spot.pose === 'sit')!.id;
+
+// ---- What it does -----------------------------------------------------------------------------------
+
+test('nobody touches it for a minute: people type, pets breathe and rain falls, at the low rate and no more', async () => {
+  const o = await open();
+  const id = typist(team());
+  await o.run(AWAKE_MS / 1000 + 5);
+  const seen = { arm: [] as THREE.Quaternion[], rain: [] as number[], pets: [] as number[][] };
+  for (let i = 0; i < 20; i++) {
+    const each = await o.run(2);
+    for (const n of each) assert.ok(n <= idle.picturesPerSecond && n >= QUIET_FPS - 1, `${n} pictures in a second`);
+    assert.equal(o.pace(), 'quiet');
+    seen.arm.push(armOf(o, id).quaternion.clone());
+    seen.rain.push(rainOf(o).value);
+    seen.pets.push(petsOf(o));
+  }
+  for (let i = 1; i < 20; i++) {
+    assert.ok(Math.abs(seen.rain[i] - seen.rain[i - 1] - 2) < 0.1, `two seconds of rain: ${seen.rain[i] - seen.rain[i - 1]}`);
+    assert.ok(seen.pets[i].some((v, k) => Math.abs(v - seen.pets[i - 1][k]) > 1e-5), 'the pets stand still');
+  }
+  const turns = seen.arm.slice(1).map((q, i) => q.angleTo(seen.arm[i]));
+  assert.ok(turns.filter(a => a > 0.005).length >= 8, `the hands hardly move: ${turns.map(a => a.toFixed(3))}`);
+  assert.ok(o.times.every(ms => Math.abs(ms - 1000 / HZ) < 0.01), `the low rate is taken for a slow machine: ${o.times}`);
+});
+
+test('hidden: not one picture; shown again: it goes on, and nobody has jumped', async () => {
+  const o = await open();
+  await o.run(20);
+  await o.show({ visible: false });
+  await o.run(1);
+  assert.deepEqual(await o.run(30), new Array(30).fill(0));
+  assert.equal(o.pace(), 'hidden');
+  const rain = rainOf(o).value;
+  await o.show({ visible: true });
+  const steps: number[] = [];
+  let was = rain;
+  const each = await o.run(3, () => { steps.push(rainOf(o).value - was); was = rainOf(o).value; });
+  for (const n of each) assert.ok(n >= QUIET_FPS - 1 && n <= idle.picturesPerSecond + 1, `${n}`);
+  assert.ok(Math.max(...steps) <= 0.1 + 1e-9, `half a minute of rain at once: ${Math.max(...steps)}`);
+});
+
+test('reduced motion and the simplest picture come to rest', async () => {
+  const still = await open({ reducedMotion: true, pets: { ...team().pets!, still: true } });
+  await still.run(5);
+  assert.deepEqual(await still.run(20), new Array(20).fill(0));
+  await close();
+  const simplest = await open({ quality: { ...team().quality, shadowMapSize: 0 }, pets: { ...team().pets!, still: true } });
+  assert.ok((await simplest.run(5)).at(-1)! > 10, 'lively at first');
+  await simplest.run(AWAKE_MS / 1000);
+  assert.deepEqual(await simplest.run(20), new Array(20).fill(0));
+});
+
+test('nobody there: the plants of the office as built still move in the air', async () => {
+  const o = await open({ people: [], pets: undefined, decor: officeProps({ level: 0, full: false }).decor });
+  await o.run(AWAKE_MS / 1000 + 5);
+  assert.ok((await o.run(5)).every(n => n >= QUIET_FPS - 1 && n <= idle.picturesPerSecond));
+});
+
+test('from the low rate to a walk and back: the full rate while they walk, no jump at either change, and the walk is as long as ever', async () => {
+  const o = await open();
+  const props = team();
+  await o.run(20);
+  const [walker, id] = [props.people.find(p => !p.working)!, typist(props)];
+  const other = { ...walker.spot, x: walker.spot.x + 0.9, z: walker.spot.z + 0.3 };
+  const body = bodyOf(o, walker.id);
+  const place = body.position.clone();
+  const hand = armOf(o, id).quaternion.clone();
+  const jumps: string[] = [];
+  let rain = rainOf(o).value;
+  const look = (dt: number) => {
+    // Nobody goes faster than a run, no hand faster than the quickest typing.
+    if (body.position.distanceTo(place) > 2.5 * dt + 1e-6) jumps.push(`walks ${body.position.distanceTo(place).toFixed(3)} in ${dt.toFixed(3)} s`);
+    if (armOf(o, id).quaternion.angleTo(hand) > 4 * dt + 1e-3) jumps.push(`hand ${armOf(o, id).quaternion.angleTo(hand).toFixed(3)} in ${dt.toFixed(3)} s`);
+    if (Math.abs(rainOf(o).value - rain - dt) > 1e-6) jumps.push(`rain ${(rainOf(o).value - rain).toFixed(4)} in ${dt.toFixed(4)} s`);
+    place.copy(body.position);
+    hand.copy(armOf(o, id).quaternion);
+    rain = rainOf(o).value;
+  };
+  await o.run(1, look);
+  const from = body.position.clone();
+  await o.show({ people: props.people.map(p => (p.id === walker.id ? { ...p, spot: other } : p)) });
+  const each = await o.run(12, look);
+  assert.ok(body.position.distanceTo(from) > 0.5, 'they went');
+  // React Three Fiber draws a picture it was asked for in one frame in the next one, so that is every other frame.
+  assert.ok(each[0] >= HZ / 2 - 1, `the walk at the full rate: ${each}`);
+  assert.ok(each.at(-1)! <= idle.picturesPerSecond, `quiet again: ${each}`);
+  assert.deepEqual(jumps, []);
+  assert.ok(o.times.every(ms => ms < SLOW_FRAME_MS), `the picture would be lowered: ${o.times}`);
+});
+
+test('the same ten seconds look the same with fifteen pictures a second as with sixty', async () => {
+  const props = team();
+  const walker = props.people.find(p => !p.working)!;
+  const moved = props.people.map(p => (p.id === walker.id ? { ...p, spot: { ...p.spot, x: p.spot.x + 0.9 } } : p));
+  const states: Array<{ rain: number; at: THREE.Vector3; hands: THREE.Quaternion; pets: number[] }> = [];
+  const start = now;
+  for (const perSecond of [60, 15]) {
+    now = start;
+    const rest = { ...props, visible: false };
+    const m = await mountScene(createElement(SceneRoot, rest), { width: 1440, height: 900, gl: counting(() => {}) });
+    mounted = m;
+    const step = async (seconds: number) => {
+      for (let i = 0; i < Math.round(seconds * perSecond); i++) {
+        now += 1000 / perSecond;
+        await m.play(1 / perSecond, 1 / perSecond);
+      }
+    };
+    for (let turns = 0, ready = 0; ready < 20; turns++) {
+      assert.ok(turns < 5000, 'the models never came');
+      await m.play(0);
+      await m.render(createElement(SceneRoot, rest));
+      await new Promise(done => setImmediate(done));
+      ready = m.scene.getObjectsByProperty('name', 'person-body').length === props.people.length ? ready + 1 : 0;
+    }
+    await step(2);
+    await m.render(createElement(SceneRoot, { ...rest, people: moved }));
+    await step(10);
+    const o = { scene: m.scene } as Office;
+    states.push({ rain: rainOf(o).value, at: bodyOf(o, walker.id).position.clone(), hands: armOf(o, typist(props)).quaternion.clone(), pets: petsOf(o) });
+    await close();
+  }
+  const [many, few] = states;
+  assert.ok(Math.abs(many.rain - few.rain) < 0.05, `rain ${many.rain} ${few.rain}`);
+  assert.ok(many.at.distanceTo(few.at) < 0.02, `walk ${many.at.toArray()} ${few.at.toArray()}`);
+  assert.ok(many.hands.angleTo(few.hands) < 0.02, `hands ${many.hands.angleTo(few.hands)}`);
+  assert.ok(many.pets.every((v, i) => Math.abs(v - few.pets[i]) < 0.02), 'pets');
+});

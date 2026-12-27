@@ -3,6 +3,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { Canvas, useFrame, useThree } from '@react-three/fiber';
 import * as THREE from 'three';
 import { benchOverride } from '../logic/demoTeam.ts';
+import { FramePace, type PaceMode } from '../logic/framePace.ts';
 import { combinePasses, renderTargetBytes, textureBytes, type GpuBytesEstimate } from '../logic/frameStats.ts';
 import type { RoomPlan, Spot, Vec2 } from '../logic/layout.ts';
 import type { Bounds, OfficePlan } from '../logic/officePlan.ts';
@@ -90,7 +91,7 @@ export interface OfficeCanvasProps {
   cameraCommand?: CameraCommand | null;
   /** Where the camera ended up after a move (CameraRig). */
   onCameraReport?: (report: CameraReport) => void;
-  /** Bumped by the view on any change or pointer activity: looping animations run for a while after it. */
+  /** Bumped by the view on any change or pointer activity: the loops run a little faster for a while after it (logic/framePace.ts). */
   activityToken: string;
   /** Position badges to wear on the chest, by member id. */
   positions: ReadonlyMap<string, MemberPosition>;
@@ -116,15 +117,9 @@ export interface OfficeCanvasProps {
   pets?: PetsProps;
 }
 
-/** Looping animations (breathing, sitting) keep running this long after the last change, then rest. */
-const ANIMATE_MS = 15000;
-
 function setExposure(gl: THREE.WebGLRenderer, exposure: number) {
   gl.toneMappingExposure = exposure;
 }
-const IDLE_FPS = 20;
-/** Waves and looks round of people who wait come again and again: they are drawn at this rate, not at the screen's. */
-const GENTLE_FPS = 30;
 
 interface StatsWindow { __AO_OFFICE3D_STATS__?: Record<string, unknown> }
 
@@ -244,61 +239,53 @@ function FrameProbe() {
 }
 
 /**
- * Renders while something moves; otherwise only at a low rate while animations are allowed, then not at all.
+ * Asks for the pictures: every frame while something moves, a few a second as long as anything in the room lives, none
+ * while the view cannot be seen (logic/framePace.ts). The browser checks read the rate it is at from the stats (`pace`).
  * In benchmark mode (test only) it renders every animation frame with animations on and reports no frame
  * timing, so the quality level the view started with stays put while the numbers are read.
  */
-function FrameDriver({ visible, activityToken, onFrameTiming, bench }: {
-  visible: boolean; activityToken: string; onFrameTiming: (ms: number) => void; bench: boolean;
+function FrameDriver({ visible, simplest, activityToken, onFrameTiming, bench }: {
+  visible: boolean; simplest: boolean; activityToken: string; onFrameTiming: (ms: number) => void; bench: boolean;
 }) {
   const runtime = useSceneRuntime();
   const invalidate = useThree(s => s.invalidate);
-  const animateUntil = useRef(0);
+  const [pace] = useState(() => new FramePace());
   const timing = useRef(onFrameTiming);
   useEffect(() => {
     timing.current = onFrameTiming;
   }, [onFrameTiming]);
 
   useEffect(() => {
-    animateUntil.current = performance.now() + ANIMATE_MS;
+    pace.wake(performance.now());
     invalidate();
-  }, [activityToken, invalidate]);
+  }, [activityToken, pace, invalidate]);
 
   useEffect(() => {
     if (!visible) return;
     let raf = 0;
-    let last = 0;
-    let lastIdle = 0;
-    let samples: number[] = [];
+    let mode: PaceMode | null = null;
+    pace.begin();
     const loop = (now: number) => {
       raf = requestAnimationFrame(loop);
-      if (runtime.setAnimate(!runtime.reducedMotion && (bench || now < animateUntil.current))) invalidate();
       if (bench) {
+        runtime.setAnimate(!runtime.reducedMotion);
         invalidate();
         return;
       }
-      if (runtime.busy && !runtime.gentle) {
-        if (last > 0) samples.push(now - last);
-        last = now;
-        if (samples.length >= 45) {
-          timing.current(samples.reduce((a, b) => a + b, 0) / samples.length);
-          samples = [];
-        }
-        invalidate();
-      } else {
-        last = 0;
-        // A little early is fine: two frames of a 60 Hz screen are not always quite 1/30 s.
-        const wait = runtime.gentle ? 1000 / GENTLE_FPS - 2 : runtime.animate ? 1000 / IDLE_FPS : Infinity;
-        if (now - lastIdle >= wait) {
-          lastIdle = now;
-          invalidate();
-        }
-      }
+      const step = pace.next(now, { busy: runtime.busy, gentle: runtime.gentle, alive: runtime.alive, simplest, reducedMotion: runtime.reducedMotion });
+      if (runtime.setAnimate(step.animate) || step.draw) invalidate();
+      if (step.averageMs !== null) timing.current(step.averageMs);
+      if (step.mode === mode) return;
+      mode = step.mode;
+      publishStats({ pace: mode });
     };
     raf = requestAnimationFrame(loop);
     invalidate();
-    return () => cancelAnimationFrame(raf);
-  }, [visible, runtime, invalidate, bench]);
+    return () => {
+      cancelAnimationFrame(raf);
+      publishStats({ pace: 'hidden' });
+    };
+  }, [visible, simplest, runtime, pace, invalidate, bench]);
   return null;
 }
 
@@ -538,7 +525,7 @@ export function SceneRoot(props: OfficeCanvasProps) {
       <CameraRig focusId={props.selectedId} focusAt={focusSpot ? { x: focusSpot.x, z: focusSpot.z, dressed: shown?.id === props.selectedId } : null} resetToken={props.resetToken} insetRight={props.insetRight} insetTop={props.insetTop ?? 0} room={props.plan}
         command={props.cameraCommand} onReport={props.onCameraReport} />
       <DetailDriver plan={props.plan} insetTop={props.insetTop ?? 0} />
-      <FrameDriver visible={props.visible} activityToken={props.activityToken} onFrameTiming={props.onFrameTiming} bench={bench} />
+      <FrameDriver visible={props.visible} simplest={props.quality.shadowMapSize === 0} activityToken={props.activityToken} onFrameTiming={props.onFrameTiming} bench={bench} />
       <TagProjector plan={props.plan} onAnchors={props.onAnchors} roomBoundsReaderRef={props.roomBoundsReaderRef} />
       {bench && <FrameProbe />}
     </SceneContext.Provider>

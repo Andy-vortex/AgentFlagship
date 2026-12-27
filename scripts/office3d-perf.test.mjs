@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import { settled } from '../packages/ui/src/office3d/logic/frameStats.ts';
-import { SCENES, STEADY_FRAMES, STEADY_KEYS, STEADY_MS, STEADY_RULE, cheapPicture, compareScenes, judgeReport, quietFrames, reportScenes, sceneTimes, watchQuiet } from './office3d-perf-lib.mjs';
+import { SCENES, STEADY_FRAMES, STEADY_KEYS, STEADY_MS, STEADY_RULE, cheapPicture, compareScenes, countPictures, judgeReport, quietFrames, reportScenes, sceneTimes, watchAlone, watchQuiet } from './office3d-perf-lib.mjs';
 
 const frameOf = (n, over = {}) => ({
   mainCalls: 1, shadowCalls: 2, calls: 3, mainTriangles: 4, shadowTriangles: 5, triangles: 9, points: 0, lines: 0,
@@ -110,6 +110,39 @@ test('office3d perf: pixels are switched on every live WebGL 2 canvas and nowher
   assert.deepEqual(calls, [['enable', 0x8c89], ['disable', 0x8c89]]);
 });
 
+test('office3d perf: an office left alone is counted by the frames of the page, at the low rate only', async () => {
+  const { page, tick } = fakePage();
+  const timeline = { currentTime: 0 };
+  page.document.timeline = timeline;
+  const drawn = [];
+  Object.assign(page.WebGL2RenderingContext.prototype, Object.fromEntries(['drawElements', 'drawArrays', 'drawElementsInstanced', 'drawArraysInstanced'].map(name => [name, function (...args) { drawn.push([name, ...args]); return name; }])));
+  page.requestAnimationFrame = (add => f => add(() => f(page.performance.now())))(page.requestAnimationFrame);
+  sent(countPictures)(page);
+  const gl = new page.WebGL2RenderingContext();
+  /** A frame of the page; every `every`th one draws a picture of three calls. */
+  let n = 0;
+  const frame = (mode, every) => {
+    page.__AO_OFFICE3D_STATS__ = { pace: mode };
+    timeline.currentTime += 20;
+    if (every && n++ % every === 0) for (const name of ['drawElements', 'drawArraysInstanced', 'drawArrays']) assert.equal(gl[name](4, 6), name);
+    tick(20);
+  };
+  let got = null;
+  void sent(watchAlone)(page, ['quiet', 'rest'], 2000).then(r => { got = r; });
+  for (let i = 0; i < 200; i++) frame('full', 1);
+  for (let i = 0; i < 50; i++) frame('quiet', 4);
+  // Somebody walks by: what was counted before does not do.
+  for (let i = 0; i < 30; i++) frame('gentle', 1);
+  n = 0;
+  for (let i = 0; i < 102; i++) { frame('quiet', 4); await null; }
+  assert.equal(got, null);
+  frame('quiet', 4);
+  await null;
+  assert.deepEqual(got, { mode: 'quiet', ms: 2000, frames: 100, pictures: 25, calls: 75 });
+  assert.deepEqual(drawn[0], ['drawElements', 4, 6]);
+  assert.equal(page.__AO_PERF_DRAWN__.calls, drawn.length);
+});
+
 test('office3d perf: every scene prints its start and its time, also when it fails, and passes the result on', async () => {
   const lines = [];
   let clock = 1000;
@@ -131,7 +164,14 @@ const HIGHEST_CAPS = { mainCalls: 160, shadowCalls: 100, mainTriangles: 45000, g
 /** The office at its fullest has triangles of its own; everything else there is under the caps above. */
 const HIGHEST_CROWDED = { mainTriangles: 90000 };
 
+/** An office nobody touches: the low rate of logic/framePace.ts, and what a picture of twelve people, three pets and rain takes. */
+const HIGHEST_IDLE = { picturesPerSecond: 16, drawCallsPerSecond: 1300 };
+
 test('office3d perf: no cap is higher than it was', () => {
+  const { about: why, ...idle } = budget.idle;
+  assert.equal(typeof why, 'string');
+  assert.deepEqual(Object.keys(idle), Object.keys(HIGHEST_IDLE));
+  for (const [key, highest] of Object.entries(HIGHEST_IDLE)) assert.ok(idle[key] > 0 && idle[key] <= highest, `idle ${key}: cap ${idle[key]} is above ${highest}`);
   for (const [key, highest] of Object.entries(HIGHEST_CAPS)) {
     assert.equal(typeof budget.limits[key], 'number', `${key} has a cap`);
     assert.ok(budget.limits[key] <= highest, `${key}: cap ${budget.limits[key]} is above ${highest}`);
@@ -143,7 +183,7 @@ test('office3d perf: no cap is higher than it was', () => {
   assert.ok(crowded.mainTriangles <= HIGHEST_CROWDED.mainTriangles, `crowded: cap ${crowded.mainTriangles} is above ${HIGHEST_CROWDED.mainTriangles}`);
 });
 
-const caps = { limits: HIGHEST_CAPS, crowded: HIGHEST_CROWDED };
+const caps = { limits: HIGHEST_CAPS, crowded: HIGHEST_CROWDED, idle: HIGHEST_IDLE };
 const FULLEST = "L6 at its fullest, 80 pieces, 6 pets, everybody's own desk";
 const capOf = (name, key) => (name.startsWith(FULLEST) && HIGHEST_CROWDED[key]) || HIGHEST_CAPS[key];
 const held = (over = {}) => ({ geometries: 40, textures: 20, programs: 12, glPrograms: 12, leftoverPrograms: 2, shadowsOn: true, ...over });
@@ -196,7 +236,11 @@ function goodReport(pieces = 65) {
       people: { base: held(), steps: [1, 2].flatMap(cycle => [{ cycle, people: 5, counts: held({ geometries: 30 }) }, { cycle, people: 20, counts: held() }]) },
     },
     worst: { cases, switching, changes: ['outfits', 'decors'].map(what => ({ what, turns: 30, before: held({ textureBytes: 5 }), after: held({ textureBytes: 5 }) })) },
-    pages: ['CROWD', 'L0 furnished', 'L3 furnished', 'L5 furnished', 'L6 furnished', 'L0 badges', 'L3 badges', 'L5 badges', 'L6 badges', 'L5 looking', 'L6 looking', 'L5 small things', 'L6 small things', 'fullest', 'switching', 'worst cases', 'stand-in team'].map(name => ({ name, errors: [], blocked: [] })),
+    alone: {
+      people: 12, renderer: 'ANGLE (some card)', mainThreadShare: 0.1,
+      seen: { mode: 'quiet', ms: 20000, frames: 1200, pictures: 300, calls: 300 * 75 }, hidden: { mode: 'hidden', ms: 5000, frames: 300, pictures: 0, calls: 0 },
+    },
+    pages: ['left alone', 'CROWD', 'L0 furnished', 'L3 furnished', 'L5 furnished', 'L6 furnished', 'L0 badges', 'L3 badges', 'L5 badges', 'L6 badges', 'L5 looking', 'L6 looking', 'L5 small things', 'L6 small things', 'fullest', 'switching', 'worst cases', 'stand-in team'].map(name => ({ name, errors: [], blocked: [] })),
   };
 }
 const judged = (change, report = goodReport()) => { change(report); return judgeReport(report, caps); };
@@ -222,9 +266,11 @@ test('office3d perf: any one scene left out fails and is named, whatever kind it
     assert.deepEqual(judgeReport(report, caps), gone);
     left += 1;
   }
-  assert.equal(left, 2 + 4 + 64 + 6 + 2 + 17 + 2 * (6 + 10) + 2 * (8 + 9 + 11 + 12) + 2 * (11 + 12) + 12);
+  assert.equal(left, 2 + 4 + 64 + 6 + 2 + 18 + 2 * (6 + 10) + 2 * (8 + 9 + 11 + 12) + 2 * (11 + 12) + 12);
   // The three that are no part of a list.
   assert.deepEqual(['20 people', 'baseline before unmounting', 'baseline with 20 members'].filter(name => !SCENES.includes(name)), []);
+  assert.deepEqual(judged(r => { delete r.alone; }), ['scene not measured: left alone', 'scene not measured: left alone, hidden']);
+  assert.deepEqual(judged(r => { delete r.alone.hidden; }), ['scene not measured: left alone, hidden']);
 });
 
 test('office3d perf: a scene too many, one there twice, other people or fewer changes fail and are named', () => {
@@ -370,6 +416,24 @@ test('office3d perf: left open from day to night and in a simpler picture, no pr
     for (const key of ['geometries', 'textures']) assert.equal(wrong(state, s => { s.counts[key] += 1; }).length, 1, `${state} ${key}`);
     assert.match(wrong(state, s => { s.counts.programs += 1; s.counts.glPrograms += 1; }).join(), /programs in use 12 -> 13/);
   }
+});
+
+test('office3d perf: an office left alone costs no more than its caps, lives, and draws nothing that nobody can see', () => {
+  const wrong = change => judged(r => change(r.alone));
+  // Twenty seconds at the cap, and the one picture that may be at either end.
+  assert.deepEqual(wrong(a => { a.seen.pictures = 16 * 20 + 1; }), []);
+  assert.deepEqual(wrong(a => { a.seen.pictures = 16 * 20 + 2; }), ['left alone: picturesPerSecond 16.1 > 16']);
+  assert.match(wrong(a => { a.seen.pictures = 1200; }).join(), /^left alone: picturesPerSecond 60 > 16$/);
+  const { drawCallsPerSecond } = HIGHEST_IDLE;
+  assert.deepEqual(wrong(a => { a.seen.calls = drawCallsPerSecond * 20; }), []);
+  assert.match(wrong(a => { a.seen.calls = drawCallsPerSecond * 21; }).join(), /^left alone: drawCallsPerSecond [\d.]+ > /);
+  assert.match(wrong(a => { a.seen.pictures = 0; }).join(), /^left alone: stands still: 0 pictures in 20 s \(quiet, /);
+  const rests = a => { Object.assign(a.seen, { mode: 'rest', pictures: 0, calls: 0 }); };
+  assert.match(wrong(rests).join(), /^left alone: stands still: 0 pictures in 20 s \(rest, ANGLE/);
+  assert.deepEqual(wrong(a => { rests(a); a.renderer = 'ANGLE (Google, Vulkan 1.3.0 (SwiftShader Device), SwiftShader driver)'; }), []);
+  assert.match(wrong(a => { a.seen = { mode: 'quiet' }; }).join('\n'), /picturesPerSecond NaN > 16/);
+  assert.deepEqual(wrong(a => { a.hidden.pictures = 1; }), ['left alone, hidden: 1 pictures in 5 s nobody can see (hidden)']);
+  assert.deepEqual(wrong(a => { a.hidden.mode = 'quiet'; }), ['left alone, hidden: 0 pictures in 5 s nobody can see (quiet)']);
 });
 
 test('office3d perf: an error or a request to elsewhere on any page fails', () => {

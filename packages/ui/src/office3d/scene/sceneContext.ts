@@ -27,6 +27,8 @@ export class SceneRuntime {
   readonly traffic = new Traffic();
   /** Ids of things that move right now (walking people, camera moves, damping); true: gently, half the frames will do. */
   private readonly moving = new Map<string, boolean>();
+  /** Things besides people that never quite stand still: pets, what falls outside, plants. */
+  private readonly living = new Set<string>();
   private readonly stirring = new Set<string>();
   private stirringListener: ((ids: ReadonlySet<string>) => void) | null = null;
   /** Turns the bench of the garden's swing (set by scene/Facilities.tsx, used by scene/SwingRide.tsx); null without one. */
@@ -64,6 +66,11 @@ export class SceneRuntime {
     else this.moving.delete(id);
   }
 
+  setLiving(id: string, on: boolean): void {
+    if (on) this.living.add(id);
+    else this.living.delete(id);
+  }
+
   /** Somebody who would be asleep gets up or moves, or is at rest again (scene/acts.ts asleepInPicture). */
   stirs(id: string, on: boolean): void {
     if (this.stirring.has(id) === on) return;
@@ -95,6 +102,11 @@ export class SceneRuntime {
     this.nearListeners.add(listener);
     return () => this.nearListeners.delete(listener);
   };
+
+  /** Somebody is here, or something else moves by itself: the picture does not stand still (logic/framePace.ts). */
+  get alive(): boolean {
+    return this.people.size > 0 || this.living.size > 0;
+  }
 
   get busy(): boolean {
     return this.moving.size > 0;

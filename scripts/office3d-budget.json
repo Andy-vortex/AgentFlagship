@@ -14,6 +14,11 @@
     "about": "The office at its fullest (level 6, 20 people in the heaviest things, 80 pieces of furniture, all ten facilities in use, the heaviest pets that can be out at once and everybody's own desk, the heaviest decor with snow outside), also coming closer. Only the triangles have a cap of their own (ruling 13, provisional until the owner's computer has shown its frame rate); everything else is under the caps above.",
     "mainTriangles": 90000
   },
+  "idle": {
+    "about": "An office nobody touches (scene 'left alone': 12 people, 3 pets and rain, not in benchmark mode). It keeps moving for as long as it can be seen, at the low rate of packages/ui/src/office3d/logic/framePace.ts (15 pictures a second), so these say what an open window may cost. Counted over 20 seconds at that rate, shadow pass included, by frames of the page and not by a clock of the script. Measured: 14.2 pictures and 1064 draw calls a second (75 a picture), so at most 1125; the caps leave one picture and 15 percent. Hidden, nothing may be drawn at all.",
+    "picturesPerSecond": 16,
+    "drawCallsPerSecond": 1300
+  },
   "targets": {
     "mainCalls": 160,
     "shadowCalls": 100,

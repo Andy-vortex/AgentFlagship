@@ -241,7 +241,7 @@ export function Office3DView({ onEditProfile }: Office3DViewProps = {}) {
   const { people: scenePeople, doorOpen, chairsBack } = useIdleMotion(people, members, layout.plan, {
     enabled: !reducedMotion && visible && quality.shadowMapSize > 0, habits, desks: ownDesks, pets: petsOut, wheeled,
   });
-  // The looping ones (running, playing, nodding along, the swing) wake the animations once when they begin.
+  // The looping ones (running, playing, nodding along, the swing) count as a change when they begin.
   const loops = loopsNow(scenePeople, layout.plan);
   // Who carries a folder over now (block WU6b): their name tag says so instead of 歇着, without the lunch Zz.
   const carrying = useMemo(() => new Set(scenePeople.filter(p => p.carrying).map(p => p.id)), [scenePeople]);
@@ -297,7 +297,7 @@ export function Office3DView({ onEditProfile }: Office3DViewProps = {}) {
   const arrangeNow = useCallback(() => { setSelectedId(null); closeShop(); setWardrobeId(null); setArrangePage('furniture'); setArranging(true); }, []);
   const waitingCount = members.filter(m => m.activity === 'waitingUser').length;
 
-  // Any change of what people do, of the room or a touch of the user wakes the looping animations for a while.
+  // Any change of what people do, of the room or a touch of the user: the loops run a little faster for a while (logic/framePace.ts).
   const activityToken = [
     members.map(m => `${m.id}:${m.activity}:${m.phase ?? ''}:${m.line ?? ''}`).join('|'),
     pieces.map(p => `${p.id}@${p.at.x},${p.at.z}`).join('|'),

@@ -2,7 +2,7 @@
 // shell of the room, the window panes, the board and the screens. A batch is rebuilt only when the
 // number of its instances changes; otherwise its matrices, colours and glow are written in place.
 // Every batch frees what it made when it is replaced or unmounted (the model cache frees the models).
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef } from 'react';
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef } from 'react';
 import { useFrame, useThree } from '@react-three/fiber';
 import type * as THREE from 'three';
 import type { DeskGear, GearShape } from '../logic/gear.ts';
@@ -41,9 +41,14 @@ export function useBatch(batch: InstanceBatch | null, matrices: readonly THREE.M
   useEffect(() => (batch && small ? small.track(batch) : undefined), [batch, small]);
 }
 
-/** Calls `step` with the time in seconds on every frame in which plants may move; asks for no frame itself. */
+/** Calls `step` with the time in seconds on every frame in which plants may move; a room with a plant in it is alive. */
 function useSway(on: boolean, step: (seconds: number) => void): void {
   const runtime = useSceneRuntime();
+  const key = 'plant:' + useId();
+  useEffect(() => {
+    runtime.setLiving(key, on);
+    return () => runtime.setLiving(key, false);
+  }, [runtime, key, on]);
   useFrame(() => {
     if (on && runtime.animate && !runtime.reducedMotion) step(performance.now() / 1000);
   });
