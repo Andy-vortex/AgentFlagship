@@ -98,7 +98,7 @@ fn snapshot(root: &Path) -> BTreeMap<String, (String, u64, Option<SystemTime>, b
 pub(in crate::local) struct World {
     pub state: Shared,
     base: String,
-    events: UnboundedReceiver<Value>,
+    pub events: UnboundedReceiver<Value>,
     client: reqwest::Client,
     server: tokio::task::JoinHandle<io::Result<()>>,
     pub data: util::TestDir,
@@ -167,7 +167,7 @@ impl World {
         self.until(id, |p| p["progress"].is_null()).await.pop().unwrap()
     }
 
-    async fn until(&mut self, id: &str, done: impl Fn(&Value) -> bool) -> Vec<Value> {
+    pub async fn until(&mut self, id: &str, done: impl Fn(&Value) -> bool) -> Vec<Value> {
         let mut seen = Vec::new();
         loop {
             let event = tokio::time::timeout(Duration::from_secs(60), self.events.recv()).await.expect("an event").expect("open hub");
@@ -748,7 +748,9 @@ fn only_files_rs_and_the_mirror_write() {
     {
         assert_eq!(text.matches(word).count(), times, "{word}");
     }
-    for rel in ["local/tidy.rs", "local/away.rs", "local/check.rs", "local/strays.rs", "local/unmerged.rs", "local/leftovers.rs"] {
+    for rel in
+        ["local/tidy.rs", "local/away.rs", "local/check.rs", "local/strays.rs", "local/unmerged.rs", "local/leftovers.rs", "local/watch.rs"]
+    {
         let text = &files.iter().find(|(r, _)| r == rel).unwrap().1;
         for word in WRITES {
             assert!(!text.contains(word), "{rel} contains {word}");
@@ -961,7 +963,8 @@ async fn a_deletion_ends_after_its_window_closed() {
             }
         }
     }
-    let gone = async { while !w.events.recv().await.unwrap()["project"].is_null() {} };
+    let is_gone = |event: Value| event["type"] == "LOCAL_PROJECT_UPDATED" && event["project"].is_null();
+    let gone = async { while !is_gone(w.events.recv().await.unwrap()) {} };
     tokio::time::timeout(Duration::from_secs(30), gone).await.expect("the deletion stopped halfway");
     let (_, list) = w.send("GET", "/api/local-projects", Value::Null).await;
     assert_eq!(list["projects"], json!([]));

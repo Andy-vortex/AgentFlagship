@@ -132,14 +132,15 @@ impl Place {
     }
 
     async fn look(&self, name: &str) -> Check {
-        check::look(&self.db, ID, &self.local().join(name), None).await
+        let name = Name::parse(name).unwrap();
+        check::look(&self.db, check::Place::of(&self.data, &name), None, &Watch::alone()).await.unwrap()
     }
 
     /// The user agreed to what is in the copy now.
     async fn agree(&self, name: &str, remove: fn(&Path) -> io::Result<()>) -> Outcome {
         let seen = self.look(name).await.digest().to_string();
         let name = Name::parse(name).unwrap();
-        let job = Job { data_dir: &self.data, db: &self.db, name: &name, project: None, now: 1, remove };
+        let job = Job { data_dir: &self.data, db: &self.db, name: &name, project: None, now: 1, watch: &Watch::alone(), remove };
         job.carry_out(&seen, async || Ok(())).await
     }
 }
@@ -669,10 +670,11 @@ async fn a_warning_of_git_is_no_answer() {
 async fn what_this_program_does_itself_is_not_taken_for_a_result() {
     use crate::orchestrator::local_publish_tests::three;
     let f = Fixture::new("cleanup-own-work").await;
-    let base = f.mirror.parent().unwrap().to_path_buf();
     let project = f.state.db.call(|conn| Ok(registry::list(conn)?.remove(0))).await.map_err(|e| e.message).unwrap();
+    let name = Name::of(&project.id).unwrap();
     let look = async || {
-        let check = check::look(&f.state.db, &project.id, &base, Some(&project)).await;
+        let place = check::Place::of(&f.state.data_dir, &name);
+        let check = check::look(&f.state.db, place, Some(&project), &Watch::alone()).await.unwrap();
         kinds(&check).into_iter().map(str::to_string).collect::<Vec<_>>()
     };
     assert_eq!(look().await, Vec::<String>::new(), "an import");
@@ -813,7 +815,8 @@ async fn without_notes_nothing_is_deleted() {
     fs::remove_dir(place.local().join("leftovers.json.tmp")).unwrap();
     let name = Name::parse(ID).unwrap();
     let seen = place.look(ID).await.digest().to_string();
-    let job = Job { data_dir: &place.data, db: &place.db, name: &name, project: None, now: 1, remove: delete };
+    let watch = Watch::alone();
+    let job = Job { data_dir: &place.data, db: &place.db, name: &name, project: None, now: 1, watch: &watch, remove: delete };
     let outcome = job.carry_out(&seen, async || Err(Why::new("记不下", ""))).await;
     assert!(matches!(outcome, Outcome::Held(why) if why.said == "记不下"));
     assert!(tree(&copy) == before && place.notes().moved.is_empty() && place.notes().cleared.is_empty());

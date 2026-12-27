@@ -14,10 +14,13 @@ use chrono::TimeZone;
 use serde_json::{Map, Value, json};
 use tokio::sync::{Mutex, OwnedMutexGuard};
 
+use super::cleanup::Name;
 use super::jobs;
 use super::lock::{self, FileLock};
 use super::mirror::MirrorError;
+use super::publish::blocking;
 use super::registry::{self, LocalProject, Status};
+use super::removal;
 use super::scan::Native;
 use super::{ProjectKind, classify, undo};
 use crate::db::Db;
@@ -119,6 +122,17 @@ pub struct Turn {
     _here: OwnedMutexGuard<()>,
 }
 
+/// A copy that did not get its name back from a deletion that was not carried out gets it now, before anyone takes it for
+/// missing and makes another one. `Err`: it still does not. For the holder of the lock.
+async fn with_its_name(state: &Shared, project: &LocalProject) -> Result<(), String> {
+    let (data, Some(name)) = (state.data_dir.clone(), Name::of(&project.id)) else { return Ok(()) };
+    let back = blocking(move || removal::take_back(&data, &name)).await?;
+    back.map_err(|why| {
+        logging::warn("LOCAL", "内部副本还没有改回原来的名字", json!({ "project": project.id, "error": why.detail }));
+        format!("程序里保存的那一份上次{}。关掉正在用它的程序后请再试，或者再点一次移除。", why.said)
+    })
+}
+
 fn no_lock(error: &std::io::Error) -> String {
     format!("没法占住程序里保存的那一份：{error}。你的文件夹没有改动，请重试。")
 }
@@ -127,7 +141,9 @@ async fn take(state: &Shared, project: &LocalProject) -> Result<Turn, String> {
     let here = turn(&project.mirror_path).lock_owned().await;
     loop {
         if let Some(file) = lock::project(&state.data_dir, &project.id).map_err(|e| no_lock(&e))? {
-            return Ok(Turn { _file: file, _here: here });
+            let turn = Turn { _file: file, _here: here };
+            with_its_name(state, project).await?;
+            return Ok(turn);
         }
         if state.orchestrator.shutting_down() {
             return Err("程序正在退出，没有开始。".into());
@@ -163,7 +179,13 @@ pub async fn claim(state: &Shared, project: &LocalProject, deleting: bool) -> Ap
     let file = lock::project(&state.data_dir, &project.id).map_err(|e| ApiError::internal(no_lock(&e)))?;
     let turn = Turn { _file: file.ok_or_else(jobs::in_use)?, _here: here };
     match busy(state, project).await.map_err(ApiError::internal)? {
-        None => Ok(turn),
+        None => {
+            // Who deletes it looks for it under both names.
+            if !deleting {
+                with_its_name(state, project).await.map_err(|why| ApiError::conflict(why, Some("LOCAL_PROJECT_IN_USE")))?;
+            }
+            Ok(turn)
+        }
         Some(Busy::Working) => Err(jobs::in_use()),
         Some(Busy::Undecided(_)) if deleting => Ok(turn),
         Some(Busy::Undecided(goals)) => Err(jobs::undecided(&goals)),

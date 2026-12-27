@@ -13,6 +13,7 @@ use std::time::Duration;
 use super::check::{Found, some};
 use super::publish::blocking;
 use super::strays::{self, Seen, Tree};
+use super::watch::Watch;
 use super::{files, journal};
 use crate::worktree;
 
@@ -62,7 +63,7 @@ pub(super) async fn tree(git_dir: &Path, rev: &str) -> Result<Tree, String> {
 }
 
 /// Everything git knows of that `main` does not have.
-pub(super) async fn look(mirror: &Path) -> Vec<Found> {
+pub(super) async fn look(mirror: &Path, watch: &Arc<Watch>) -> Vec<Found> {
     let mut found = Vec::new();
     match git(mirror, &["symbolic-ref", "HEAD"]).await {
         Ok(on) if on.trim() == BASE => {}
@@ -81,7 +82,7 @@ pub(super) async fn look(mirror: &Path) -> Vec<Found> {
         Err(error) => Some(Found::unknown("主线上的提交是不是都是本程序做的", error)),
     });
     found.extend(staged(&mirror.join(".git"), "", "这一份里").await);
-    found.extend(work_trees(mirror).await);
+    found.extend(work_trees(mirror, watch).await);
     found
 }
 
@@ -227,7 +228,7 @@ async fn staged(git_dir: &Path, id: &str, place: &str) -> Option<Found> {
 }
 
 /// The work trees of members: they belong to this repository, and nobody knows them any more without it.
-async fn work_trees(mirror: &Path) -> Vec<Found> {
+async fn work_trees(mirror: &Path, watch: &Arc<Watch>) -> Vec<Found> {
     let at = mirror.join(".git").join("worktrees");
     let listed = blocking(move || -> std::io::Result<Vec<(String, PathBuf)>> {
         let mut dirs = super::cleanup::entries(&at)?;
@@ -251,13 +252,13 @@ async fn work_trees(mirror: &Path) -> Vec<Found> {
             }
             Err(error) => found.push(Found::unknown("成员的工作目录自己留了哪些名字", error)),
         }
-        found.extend(work_tree(&id, &dir).await);
+        found.extend(work_tree(&id, &dir, watch).await);
     }
     found
 }
 
 /// The folder of one work tree, if it is still there.
-async fn work_tree(id: &str, dir: &Path) -> Option<Found> {
+async fn work_tree(id: &str, dir: &Path, watch: &Arc<Watch>) -> Option<Found> {
     let (at, unclear) = (dir.to_path_buf(), "成员的一个工作目录还在不在");
     let place = blocking(move || {
         // The `.git` file of the work tree.
@@ -278,10 +279,12 @@ async fn work_tree(id: &str, dir: &Path) -> Option<Found> {
     let looked = match tree(dir, "HEAD").await {
         Ok(tree) => {
             let root = place.clone();
-            blocking(move || strays::look(&root, &tree)).await
+            watch.blocking(move |watch| strays::look(&root, &tree, watch)).await
         }
         Err(error) => Err(error),
     };
+    // What a link in its place leads to is somebody else's; where the member's files are, nobody can say.
+    let looked = looked.and_then(|strays| if strays.is_link { Err("a link".into()) } else { Ok(strays) });
     let (said, mut seen) = match looked {
         Ok(strays) if strays.unsure.is_empty() && strays.repositories.is_empty() && strays.files.is_empty() => {
             ("里面没有没提交的文件".to_string(), vec![])

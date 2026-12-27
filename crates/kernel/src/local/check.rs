@@ -3,10 +3,15 @@
 //! that; nothing found is said as "nothing was found", never as "there is nothing".
 //!
 //! The digest is of all of it, with complete lists and what tells one state of a file from the next, so that a yes holds
-//! for what was shown and for nothing else. It has no path of the copy in it, which has another name while it is
-//! looked through for the last time.
+//! for what was shown and for nothing else: the copy it was asked about, by its name and its place, is part of it, so
+//! that the yes to one copy is none to another with the same files.
+//!
+//! A yes holds because nothing changed since. Where that cannot be told, because something cannot be read, there is
+//! none (`Check::blocked`). What only git cannot answer is another thing: it is told, and the user may agree, since
+//! every file was looked at all the same.
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::Duration;
 
 use rusqlite::Connection;
@@ -15,10 +20,13 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
 use super::away::{self, Whereabouts};
+use super::cleanup::{self, Name};
 use super::publish::{HISTORY, JOURNAL, REPLACED, blocking};
 use super::registry::LocalProject;
+use super::removal::Why;
 use super::strays::{self, Seen, Tree};
-use super::{cleanup, mirror, unmerged, work};
+use super::watch::Watch;
+use super::{mirror, unmerged, work};
 use crate::db::Db;
 use crate::error::ApiResult;
 use crate::orchestrator::recovery;
@@ -84,13 +92,57 @@ pub(super) struct Check {
     /// Where the user's folder is; `None` when no project says which one it was.
     pub folder: Option<Whereabouts>,
     digest: String,
+    /// What keeps anyone from telling later whether something changed.
+    blocked: Vec<Blocked>,
+    /// All files in it, those of git too.
+    pub whole: u64,
     /// There is not even the beginning of a copy.
     pub is_nothing: bool,
+}
+
+/// Something that could not be looked at: what it is, for the user, where, and what the system said.
+#[derive(Debug, Clone, PartialEq)]
+struct Blocked {
+    what: &'static str,
+    at: String,
+    error: String,
+}
+
+fn blocked(what: &'static str, at: &Path, unsure: &[Seen]) -> Vec<Blocked> {
+    let full = |name: &str| if ["", "."].contains(&name) { at.to_path_buf() } else { at.join(name) };
+    unsure.iter().map(|one| Blocked { what, at: full(&one.name).to_string_lossy().into_owned(), error: one.stamp.clone() }).collect()
+}
+
+const FILES: &str = "这一份里的每个文件";
+const OWN_FOLDER: &str = "你自己的文件夹里是不是还有这些文件";
+const UNDECIDED: &str = "有没有任务的成果还没写回";
+const RECORDS: &str = "程序里还有没有记录提到它";
+
+/// The copy that is looked through: under the name the user was asked about it, and under the one it has now.
+#[derive(Clone, Copy)]
+pub(super) struct Place<'a> {
+    pub data_dir: &'a Path,
+    pub asked: &'a Name,
+    pub now: &'a Name,
+}
+
+impl<'a> Place<'a> {
+    pub fn of(data_dir: &'a Path, name: &'a Name) -> Place<'a> {
+        Place { data_dir, asked: name, now: name }
+    }
 }
 
 impl Check {
     pub fn digest(&self) -> &str {
         &self.digest
+    }
+
+    /// Why nobody can say that the copy is still what the user saw: then it is not deleted, whatever they agree to.
+    pub fn blocked(&self) -> Option<Why> {
+        let first = self.blocked.first()?;
+        let more = if self.blocked.len() > 1 { format!("（一共 {} 处）", self.blocked.len()) } else { String::new() };
+        let detail: Vec<String> = self.blocked.iter().take(50).map(|one| format!("{}: {}", one.at, one.error)).collect();
+        Some(Why::new(format!("没能核对{}，读不了 {}{more}。核对不了就不删，请先让它能读", first.what, first.at), detail.join("\n")))
     }
 
     /// The sentences that go with the list.
@@ -123,12 +175,14 @@ impl Check {
         })
     }
 
-    fn sum(mut self, everything: &str) -> Check {
+    fn sum(mut self, asked: &Name, everything: &str) -> Check {
         let mut hash = Sha256::new();
         let mut add = |text: &str| {
             hash.update((text.len() as u64).to_le_bytes());
             hash.update(text.as_bytes());
         };
+        add(&asked.text());
+        add(&self.path.to_string_lossy());
         for one in &self.found {
             add(&one.kind);
             add(&one.text);
@@ -145,9 +199,20 @@ impl Check {
     }
 }
 
-/// Looks through the copy `id`, whose folder is at `base` now. `project`: the one it belongs to.
-pub(super) async fn look(db: &Db, id: &str, base: &Path, project: Option<&LocalProject>) -> Check {
-    let mut found = Vec::new();
+/// Looks through a copy. `project`: the one it belongs to. `None`: the user stopped it.
+pub(super) async fn look(db: &Db, place: Place<'_>, project: Option<&LocalProject>, watch: &Arc<Watch>) -> Option<Check> {
+    watch.until_stopped(look_through(db, place, project, watch)).await
+}
+
+async fn look_through(db: &Db, place: Place<'_>, project: Option<&LocalProject>, watch: &Arc<Watch>) -> Check {
+    #[cfg(test)]
+    cleanup::moment::reached(place.data_dir, cleanup::moment::Stage::Asked).await;
+    let base = place.now.path(place.data_dir);
+    let (mut found, mut stuck) = (Vec::new(), Vec::new());
+    let mut no_answer = |found: &mut Vec<Found>, what: &'static str, at: &str, error: String| {
+        found.push(Found::unknown(what, error.clone()));
+        stuck.push(Blocked { what, at: at.into(), error });
+    };
     let folder = match project {
         Some(project) => {
             match work::undecided_in(db, project).await {
@@ -157,31 +222,36 @@ pub(super) async fn look(db: &Db, id: &str, base: &Path, project: Option<&LocalP
                     let text = format!("有 {} 轮任务在等你决定，成果还没有写回你的文件夹：{}", seen.len(), some(&seen));
                     found.push(Found::of("undecided", text, seen));
                 }
-                Err(error) => found.push(Found::unknown("有没有任务的成果还没写回", error)),
+                Err(error) => no_answer(&mut found, UNDECIDED, "程序的数据库", error),
             }
             Some(away::look(&project.root_path).await)
         }
         None => {
-            let id = id.to_string();
+            let id = place.now.id.clone();
             match db.call(move |conn| wanted(conn, &id)).await {
                 Ok(more) => found.extend(more),
-                Err(error) => found.push(Found::unknown("程序里还有没有记录提到它", error.message)),
+                Err(error) => no_answer(&mut found, RECORDS, "程序的数据库", error.message),
             }
             None
         }
     };
     let mirror = base.join(mirror::MIRROR_DIR);
-    let at = base.to_path_buf();
-    let kept =
-        blocking(move || beside(&at)).await.unwrap_or_else(|error| Beside { found: vec![unread(error)], is_nothing: false, mirror: true });
+    let at = base.clone();
+    let kept = watch.blocking(move |watch| beside(&at, watch)).await.unwrap_or_else(|error| Beside {
+        found: vec![unread(&error)],
+        unsure: vec![Seen { name: String::new(), stamp: error }],
+        is_nothing: false,
+        mirror: true,
+    });
     found.extend(kept.found);
+    let mut unread_files = kept.unsure;
     let mut files = 0;
     if kept.mirror {
         let at = mirror.clone();
         let stands = blocking(move || unmerged::stands(&at)).await.unwrap_or_else(Err);
         let tree = match stands {
             Ok(()) => {
-                found.extend(unmerged::look(&mirror).await);
+                found.extend(unmerged::look(&mirror, watch).await);
                 unmerged::tree(&mirror.join(".git"), unmerged::BASE).await
             }
             Err(error) => {
@@ -195,26 +265,55 @@ pub(super) async fn look(db: &Db, id: &str, base: &Path, project: Option<&LocalP
             Tree::new()
         });
         let (at, main) = (mirror.clone(), tree.clone());
-        match blocking(move || strays::look(&at, &main)).await {
+        match watch.blocking(move |watch| strays::look(&at, &main, watch)).await {
             Ok(strays) => {
                 files = strays.count;
+                let inside = |one: &Seen| Seen { name: format!("{}/{}", mirror::MIRROR_DIR, one.name), stamp: one.stamp.clone() };
+                unread_files.extend(strays.unsure.iter().map(inside));
                 found.extend(said_of(strays, known));
             }
-            Err(error) => found.push(unread(error)),
+            Err(error) => {
+                found.push(unread(&error));
+                unread_files.push(Seen { name: mirror::MIRROR_DIR.into(), stamp: error });
+            }
         }
         if let (Some(project), Some(Whereabouts::There)) = (project, &folder) {
-            found.extend(not_in_folder(&project.root_path, tree).await);
+            match not_in_folder(&project.root_path, tree, watch).await {
+                Ok(missing) => found.extend(missing),
+                Err((at, error)) => no_answer(&mut found, OWN_FOLDER, &at, error),
+            }
         }
     }
-    let at = base.to_path_buf();
-    let (bytes, everything) = blocking(move || (cleanup::size(&at).ok(), strays::all(&at))).await.unwrap_or((None, Ok(vec![])));
-    let everything = everything.map_or_else(|error| error.to_string(), |all| strays::digest(&all));
-    let check = Check { path: base.to_path_buf(), found, files, bytes, folder, digest: String::new(), is_nothing: kept.is_nothing };
-    check.sum(&everything)
+    let at = base.clone();
+    // The files members work on, and what is next to the repository, were seen by now.
+    let gits = format!("{}/.git/", mirror::MIRROR_DIR);
+    let everything = watch.blocking(move |watch| strays::all(&at, Some(watch), |name| name.starts_with(&gits))).await;
+    let everything = everything
+        .unwrap_or_else(|error| strays::All { unsure: vec![Seen { name: String::new(), stamp: error }], ..strays::All::default() });
+    let bytes = everything.unsure.is_empty().then_some(everything.bytes);
+    unread_files.extend(everything.unsure);
+    unread_files.sort_by(|a, b| a.name.cmp(&b.name));
+    unread_files.dedup_by(|a, b| a.name == b.name);
+    if !unread_files.is_empty() && found.iter().all(|one| one.kind != UNKNOWN) {
+        found.push(unread(&unread_files[0].stamp));
+    }
+    stuck.extend(blocked(FILES, &base, &unread_files));
+    let check = Check {
+        path: place.asked.path(place.data_dir),
+        found,
+        files,
+        bytes,
+        folder,
+        digest: String::new(),
+        blocked: stuck,
+        whole: everything.files.len() as u64,
+        is_nothing: kept.is_nothing,
+    };
+    check.sum(place.asked, &strays::digest(&everything.files))
 }
 
-fn unread(error: impl ToString) -> Found {
-    Found::unknown("里面的全部内容（有的地方读不了）", error.to_string())
+fn unread(error: &str) -> Found {
+    Found::unknown("里面的全部内容（有的地方读不了）", error)
 }
 
 fn said_of(strays: strays::Strays, known: bool) -> Vec<Found> {
@@ -231,6 +330,10 @@ fn said_of(strays: strays::Strays, known: bool) -> Vec<Found> {
         );
         found.push(Found::of("innerRepository", text, strays.repositories));
     }
+    if strays.is_link {
+        let text = "放文件的地方是一个指向别处的链接，没有跟过去查。删除时只去掉这个链接，它指向的东西不会动";
+        found.push(Found::new(UNKNOWN, text.into()));
+    }
     if !strays.unsure.is_empty() {
         let detail = strays.unsure.iter().take(50).map(|one| format!("{}: {}", one.name, one.stamp)).collect::<Vec<_>>().join("\n");
         let text = format!("有 {} 处内容读不了，只能当作有别处没有的东西：{}", strays.unsure.len(), some(&strays.unsure));
@@ -239,49 +342,59 @@ fn said_of(strays: strays::Strays, known: bool) -> Vec<Found> {
     found
 }
 
-/// Files of the copy that are not in the user's folder any more, while the folder itself is there.
-async fn not_in_folder(root: &Path, tree: Tree) -> Option<Found> {
-    let root = root.to_path_buf();
-    let what = "你自己的文件夹里是不是还有这些文件";
-    let missing = blocking(move || -> std::io::Result<Vec<Seen>> {
+/// Files of the copy that are not in the user's folder any more, while the folder itself is there. `Err`: where nobody
+/// can tell, and why.
+async fn not_in_folder(root: &Path, tree: Tree, watch: &Arc<Watch>) -> Result<Option<Found>, (String, String)> {
+    let (folder, root) = (root.to_string_lossy().into_owned(), root.to_path_buf());
+    let watch = watch.clone();
+    // Not through the watch: this reads the user's folder, and a disk that is gone must not hold up a stop.
+    let missing = blocking(move || {
         let mut missing = Vec::new();
         for (name, stamp) in tree {
-            match std::fs::symlink_metadata(root.join(&name)) {
+            if watch.is_cancelled() {
+                break;
+            }
+            let path = root.join(&name);
+            match std::fs::symlink_metadata(&path) {
                 Ok(_) => {}
                 Err(e) if super::journal::is_absent(&e) => missing.push(Seen { name, stamp }),
-                Err(e) => return Err(e),
+                Err(e) => return Err((path.to_string_lossy().into_owned(), e.to_string())),
             }
         }
         Ok(missing)
     });
     match tokio::time::timeout(PATIENCE, missing).await {
-        Ok(Ok(Ok(missing))) if missing.is_empty() => None,
+        Ok(Ok(Ok(missing))) if missing.is_empty() => Ok(None),
         Ok(Ok(Ok(missing))) => {
             let text = format!("有 {} 个文件在你自己的文件夹里已经找不到了，这一份里还有：{}", missing.len(), some(&missing));
-            Some(Found::of("notInFolder", text, missing))
+            Ok(Some(Found::of("notInFolder", text, missing)))
         }
-        Ok(Ok(Err(error))) => Some(Found::unknown(what, error.to_string())),
-        Ok(Err(error)) => Some(Found::unknown(what, error)),
-        Err(_) => Some(Found::unknown(what, "the folder did not answer in time")),
+        Ok(Ok(Err(stuck))) => Err(stuck),
+        Ok(Err(error)) => Err((folder, error)),
+        Err(_) => Err((folder, "the folder did not answer in time".into())),
     }
 }
 
 struct Beside {
     found: Vec<Found>,
+    unsure: Vec<Seen>,
     is_nothing: bool,
     /// Something stands where the repository belongs.
     mirror: bool,
 }
 
 /// What is next to the repository: what write-backs kept for the user, and what this program did not put there.
-fn beside(base: &Path) -> Beside {
-    let (mut found, mut is_nothing, mut mirror) = (Vec::new(), true, false);
+fn beside(base: &Path, watch: &Watch) -> Beside {
+    let (mut found, mut unsure, mut is_nothing, mut mirror) = (Vec::new(), Vec::new(), true, false);
     let entries = match cleanup::entries(base) {
         Ok(mut entries) => {
             entries.sort();
             entries
         }
-        Err(error) => return Beside { found: vec![unread(error)], is_nothing: false, mirror: false },
+        Err(error) => {
+            let unsure = vec![Seen { name: String::new(), stamp: error.to_string() }];
+            return Beside { found: vec![unread(&error.to_string())], unsure, is_nothing: false, mirror: false };
+        }
     };
     let (mut kept, mut foreign) = (Vec::new(), Vec::new());
     for (name, path) in entries {
@@ -292,14 +405,14 @@ fn beside(base: &Path) -> Beside {
             (is_nothing, mirror) = (false, true);
             continue;
         }
-        let inside = match strays::all(&path) {
-            Ok(inside) => inside,
-            Err(error) => {
-                is_nothing = false;
-                found.push(unread(format!("{name}: {error}")));
-                continue;
-            }
-        };
+        let inside = strays::contents(&path, watch);
+        if let Some(first) = inside.unsure.first() {
+            is_nothing = false;
+            found.push(unread(&format!("{name}/{}: {}", first.name, first.stamp)));
+            let full = |one: Seen| Seen { name: format!("{name}/{}", one.name).trim_end_matches('/').into(), ..one };
+            unsure.extend(inside.unsure.into_iter().map(full));
+        }
+        let inside = inside.files;
         let ours = [JOURNAL, HISTORY, REPLACED].contains(&name.as_str()) || name.starts_with(mirror::STAGING_PREFIX);
         // Empty folders of ours.
         if inside.is_empty() && ours {
@@ -339,7 +452,7 @@ fn beside(base: &Path) -> Beside {
     if !foreign.is_empty() {
         found.push(Found::of("foreign", format!("里面有不是本程序放的东西：{}", some(&foreign)), foreign));
     }
-    Beside { found, is_nothing, mirror }
+    Beside { found, unsure, is_nothing, mirror }
 }
 
 /// Why the database still wants the copy `id`, which has no project.

@@ -10,6 +10,7 @@ use std::time::UNIX_EPOCH;
 
 use sha2::{Digest, Sha256};
 
+use super::watch::Watch;
 use super::{files, journal};
 use crate::util;
 
@@ -33,6 +34,8 @@ pub(super) struct Strays {
     pub repositories: Vec<Seen>,
     /// What could not be read, and why.
     pub unsure: Vec<Seen>,
+    /// The folder is a link: what it leads to was not looked at, is not in the copy, and stays when the copy goes.
+    pub is_link: bool,
 }
 
 fn stamp(meta: &Metadata) -> String {
@@ -40,13 +43,19 @@ fn stamp(meta: &Metadata) -> String {
     format!("{}:{changed}", meta.len())
 }
 
-/// Looks through `root` but for its own `.git`.
-pub(super) fn look(root: &Path, tree: &Tree) -> Strays {
+/// Looks through `root` but for its own `.git`. Stopped, it says nothing of use.
+pub(super) fn look(root: &Path, tree: &Tree, watch: &Watch) -> Strays {
     let mut found = Strays::default();
-    // A link in its place leads to files that are not in it.
-    if !matches!(files::is_link(root), Ok(false)) {
-        found.unsure.push(Seen { name: ".".into(), stamp: "a link".into() });
-        return found;
+    match files::is_link(root) {
+        Ok(false) => {}
+        Ok(true) => {
+            found.is_link = true;
+            return found;
+        }
+        Err(error) => {
+            found.unsure.push(Seen { name: ".".into(), stamp: error.to_string() });
+            return found;
+        }
     }
     let mut open = vec![(root.to_path_buf(), String::new())];
     while let Some((dir, prefix)) = open.pop() {
@@ -63,8 +72,9 @@ pub(super) fn look(root: &Path, tree: &Tree) -> Strays {
             let (rel, path) = (format!("{prefix}{name}"), entry.path());
             if name.eq_ignore_ascii_case(".git") {
                 if !prefix.is_empty() {
-                    let state = all(&path).map_or_else(|error| error.to_string(), |files| digest(&files));
-                    found.repositories.push(Seen { name: prefix.trim_end_matches('/').into(), stamp: state });
+                    let inside = all(&path, None, |_| true);
+                    found.repositories.push(Seen { name: prefix.trim_end_matches('/').into(), stamp: digest(&inside.files) });
+                    found.unsure.extend(inside.unsure.into_iter().map(|one| Seen { name: join(&rel, &one.name), ..one }));
                 }
                 continue;
             }
@@ -74,13 +84,13 @@ pub(super) fn look(root: &Path, tree: &Tree) -> Strays {
                 Ok(meta) if meta.is_dir() => open.push((path, format!("{rel}/"))),
                 Ok(meta) => {
                     found.count += 1;
-                    match tree.get(&rel).filter(|_| !odd) {
-                        None => found.files.push(Seen { name: rel, stamp: stamp(&meta) }),
-                        Some(id) => match content(&path, &meta) {
-                            Ok(now) if now == *id => {}
-                            Ok(now) => found.files.push(Seen { name: rel, stamp: now }),
-                            Err(error) => found.unsure.push(Seen { name: rel, stamp: error.to_string() }),
-                        },
+                    if !watch.saw() {
+                        return found;
+                    }
+                    match content(&path, &meta) {
+                        Ok(now) if !odd && tree.get(&rel) == Some(&now) => {}
+                        Ok(now) => found.files.push(Seen { name: rel, stamp: now }),
+                        Err(error) => found.unsure.push(Seen { name: rel, stamp: error.to_string() }),
                     }
                 }
                 Err(error) => found.unsure.push(Seen { name: rel, stamp: error.to_string() }),
@@ -101,26 +111,88 @@ fn content(path: &Path, meta: &Metadata) -> io::Result<String> {
     journal::blob_id_file(path)?.ok_or_else(|| io::ErrorKind::NotFound.into())
 }
 
-/// Every file at or below `path`, by its path from there. Nothing there is nothing.
-pub(super) fn all(path: &Path) -> io::Result<Vec<Seen>> {
-    let (mut found, mut open) = (Vec::new(), vec![(path.to_path_buf(), String::new())]);
+fn join(above: &str, name: &str) -> String {
+    match (above, name) {
+        ("", _) => name.into(),
+        (_, "") => above.into(),
+        _ => format!("{above}/{name}"),
+    }
+}
+
+/// Every file at or below a path, by its path from there.
+#[derive(Debug, Default)]
+pub(super) struct All {
+    pub files: Vec<Seen>,
+    /// What could not be looked at, and why: then `files` is not all of it.
+    pub unsure: Vec<Seen>,
+    pub bytes: u64,
+}
+
+/// What is at or below `path`, links not followed; nothing there is nothing. Files are told apart by their size and time.
+/// Those `counts` says yes to are new to the watch.
+pub(super) fn all(path: &Path, watch: Option<&Watch>, counts: impl Fn(&str) -> bool) -> All {
+    walk(path, watch, counts, false)
+}
+
+/// The same by what is in the files.
+pub(super) fn contents(path: &Path, watch: &Watch) -> All {
+    walk(path, Some(watch), |_| true, true)
+}
+
+fn walk(path: &Path, watch: Option<&Watch>, counts: impl Fn(&str) -> bool, contents: bool) -> All {
+    let (mut found, mut open) = (All::default(), vec![(path.to_path_buf(), String::new())]);
     while let Some((path, rel)) = open.pop() {
-        let meta = match fs::symlink_metadata(&path) {
-            Err(error) if rel.is_empty() && journal::is_absent(&error) => break,
-            meta => meta?,
+        let look = || -> io::Result<Option<Metadata>> {
+            let meta = match fs::symlink_metadata(&path) {
+                Err(error) if rel.is_empty() && journal::is_absent(&error) => return Ok(None),
+                meta => meta?,
+            };
+            Ok(Some(meta))
         };
-        if !meta.is_dir() || files::is_link(&path)? {
-            found.push(Seen { name: rel, stamp: stamp(&meta) });
+        let inside = look().and_then(|meta| match meta {
+            Some(meta) if meta.is_dir() && !files::is_link(&path)? => {
+                fs::read_dir(&path)?.collect::<io::Result<Vec<_>>>().map(|entries| (None, entries))
+            }
+            meta => Ok((meta, Vec::new())),
+        });
+        let (meta, entries) = match inside {
+            Ok(inside) => inside,
+            Err(error) => {
+                found.unsure.push(Seen { name: rel, stamp: error.to_string() });
+                continue;
+            }
+        };
+        if let Some(meta) = meta {
+            if watch.is_some_and(|watch| if counts(&rel) { !watch.saw() } else { watch.is_cancelled() }) {
+                return found;
+            }
+            found.bytes += if meta.is_file() { meta.len() } else { 0 };
+            match if contents { content(&path, &meta) } else { Ok(stamp(&meta)) } {
+                Ok(stamp) => found.files.push(Seen { name: rel, stamp }),
+                Err(error) => found.unsure.push(Seen { name: rel, stamp: error.to_string() }),
+            }
             continue;
         }
-        for entry in fs::read_dir(&path)? {
-            let entry = entry?;
-            let name = entry.file_name().to_string_lossy().into_owned();
-            open.push((entry.path(), if rel.is_empty() { name } else { format!("{rel}/{name}") }));
+        open.extend(entries.into_iter().map(|entry| (entry.path(), join(&rel, &entry.file_name().to_string_lossy()))));
+    }
+    for list in [&mut found.files, &mut found.unsure] {
+        list.sort_by(|a, b| a.name.cmp(&b.name));
+    }
+    found
+}
+
+/// How many files are below `path`, as far as that can be told while they are being deleted.
+pub(super) fn count(path: &Path) -> u64 {
+    let (mut files, mut open) = (0, vec![path.to_path_buf()]);
+    while let Some(dir) = open.pop() {
+        for entry in fs::read_dir(dir).into_iter().flatten().flatten() {
+            match entry.file_type() {
+                Ok(kind) if kind.is_dir() => open.push(entry.path()),
+                _ => files += 1,
+            }
         }
     }
-    found.sort_by(|a, b| a.name.cmp(&b.name));
-    Ok(found)
+    files
 }
 
 /// One text for all of `seen`.

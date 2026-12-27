@@ -26,6 +26,7 @@ use super::notes::{self, Copy, State};
 use super::publish::blocking;
 use super::registry::{self, LocalProject, Status};
 use super::removal::{self, Job, Outcome, Why};
+use super::watch::Watch;
 use super::{files, lock, tidy};
 use crate::db::Db;
 use crate::server::Shared;
@@ -199,8 +200,10 @@ async fn first_look(data_dir: &Path, db: &Db, name: &Name, now: i64) -> Fate {
         Ok(held) => held,
         Err(why) => return Fate::Held(why.said),
     };
-    let check = check::look(db, &name.id, &name.path(data_dir), None).await;
-    record(data_dir, name, now, &check).await;
+    // Nobody can stop this one.
+    if let Some(check) = check::look(db, check::Place::of(data_dir, name), None, &Watch::alone()).await {
+        record(data_dir, name, now, &check).await;
+    }
     Fate::Listed
 }
 
@@ -221,10 +224,10 @@ async fn go_on(data_dir: &Path, db: &Db, name: &Name, now: i64, remove: fn(&Path
         Ok(held) => held,
         Err(why) => return Fate::Half(why.said),
     };
-    match (Job { data_dir, db, name, project: None, now, remove }).finish().await {
+    match (Job { data_dir, db, name, project: None, now, watch: &Watch::alone(), remove }).finish().await {
         Outcome::Gone => {}
         Outcome::Half(why) | Outcome::Held(Why { said: why, .. }) => return Fate::Half(why),
-        Outcome::Differs(_) => return Fate::Half("a deletion that was begun is not looked through again".into()),
+        Outcome::Differs(_) | Outcome::Cancelled => return Fate::Half("a deletion that was begun is not looked through again".into()),
     }
     // The project goes with it, unless it has got a new copy since.
     let (id, whole) = (name.id.clone(), name.as_whole().path(data_dir));
@@ -397,6 +400,7 @@ pub(super) mod moment {
     type Work = Box<dyn FnOnce() + Send>;
     static BEFORE: Mutex<Vec<(PathBuf, Work)>> = Mutex::new(Vec::new());
     static FAILING: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
+    static STUCK: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
 
     /// Once, after the copy was looked through and before it is moved.
     pub fn set(data_dir: &Path, work: impl FnOnce() + Send + 'static) {
@@ -412,6 +416,37 @@ pub(super) mod moment {
         }
     }
 
+    /// A moment between two steps of a deletion (`removal::Job::carry_out`).
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    pub enum Stage {
+        /// Before a look, also the first one.
+        Asked,
+        Marked,
+        Renamed,
+        Looked,
+        Told,
+        Noted,
+    }
+
+    type Then = Box<dyn FnOnce() -> bool + Send>;
+    static AT: Mutex<Vec<(PathBuf, Stage, Then)>> = Mutex::new(Vec::new());
+
+    /// Once, when a deletion in this data folder gets to `stage`. With `true` it stays there for good, as one whose kernel
+    /// was killed at that moment does once it is dropped.
+    pub fn at(data_dir: &Path, stage: Stage, then: impl FnOnce() -> bool + Send + 'static) {
+        AT.lock().unwrap().push((data_dir.to_path_buf(), stage, Box::new(then)));
+    }
+
+    pub async fn reached(data_dir: &Path, stage: Stage) {
+        let then = {
+            let mut all = AT.lock().unwrap();
+            all.iter().position(|(at, when, _)| at == data_dir && *when == stage).map(|n| all.remove(n).2)
+        };
+        if then.is_some_and(|then| then()) {
+            std::future::pending::<()>().await;
+        }
+    }
+
     /// No file of a copy in this data folder can be deleted from here on, for the user's own clicks.
     pub fn fail_to_delete(data_dir: &Path) {
         FAILING.lock().unwrap().push(super::registry::normalize(data_dir));
@@ -419,6 +454,19 @@ pub(super) mod moment {
 
     pub fn works_again(data_dir: &Path) {
         FAILING.lock().unwrap().retain(|at| *at != super::registry::normalize(data_dir));
+    }
+
+    /// From here on a copy in this data folder that is called `.deleting` keeps that name, as one a program has a file of open.
+    pub fn keep_the_name(data_dir: &Path) {
+        STUCK.lock().unwrap().push(data_dir.to_path_buf());
+    }
+
+    pub fn give_it_back(data_dir: &Path) {
+        STUCK.lock().unwrap().retain(|at| at != data_dir);
+    }
+
+    pub fn is_stuck(data_dir: &Path) -> bool {
+        STUCK.lock().unwrap().iter().any(|at| at == data_dir)
     }
 
     pub fn fails(dir: &Path) -> bool {

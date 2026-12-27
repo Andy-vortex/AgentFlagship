@@ -6,6 +6,7 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::Duration;
 
 use axum::Router;
@@ -16,9 +17,10 @@ use axum::response::Response;
 use axum::routing::{get, post};
 use serde_json::{Map, Value, json};
 
+use super::check::Place;
 use super::cleanup::{self, Name};
 use super::jobs::{self, Grant, NoTurn, Turn};
-use super::leftovers::to_agree;
+use super::leftovers::{stopped, to_agree};
 use super::lock::FileLock;
 use super::publish::blocking;
 use super::registry::{self, Consent, LocalProject, RegistryError, Status};
@@ -26,6 +28,7 @@ use super::removal::{self, Job, Outcome, Why};
 use super::rules::Rules;
 use super::scan::UserApproval;
 use super::view::Problem;
+use super::watch::{self, Watch};
 use super::{ProjectKind, away, check, files, settle, view, volume, work};
 use crate::error::{ApiError, ApiResult};
 use crate::server::{JSON_BODY_LIMIT, Shared, json_response, parse_json, read_body, to_the_end};
@@ -291,9 +294,16 @@ async fn refresh(State(state): State<Shared>, UrlPath(id): UrlPath<String>) -> A
     Ok(json_response(StatusCode::ACCEPTED, json!({ "project": begun })))
 }
 
-/// `POST /api/local-projects/{id}/cancel` → `{ project }`. Nothing to cancel is not an error.
+/// `POST /api/local-projects/{id}/cancel` → `{ project }`. Nothing to cancel is not an error. Also stops looking through a
+/// copy that is to be deleted, with `project: null` for one without a project; never a deletion that has begun.
 async fn cancel(State(state): State<Shared>, UrlPath(id): UrlPath<String>) -> ApiResult<Response> {
-    let row = load(&state, &id).await?;
+    let copy = Name::of(&id);
+    let looked_at = copy.is_some_and(|name| watch::is_open(&state.data_dir, &name.id));
+    watch::cancel(&state.data_dir, &id);
+    let row = match load(&state, &id).await {
+        Err(_) if looked_at => return Ok(json_response(StatusCode::OK, json!({ "project": null }))),
+        row => row?,
+    };
     jobs::cancel(&id);
     jobs::announce(&state, &row);
     Ok(json_response(StatusCode::OK, body_of(&row)))
@@ -358,26 +368,30 @@ fn alone(state: &Shared, id: &str) -> ApiResult<FileLock> {
 }
 
 /// Looks through the copy of `row` and refuses unless this is what the user agreed to. Changes nothing, but that a
-/// write-back that stopped half way is put right first.
-async fn ask(state: &Shared, row: &LocalProject, seen: &str) -> ApiResult<()> {
-    if jobs::live(&row.id).running.is_some() {
-        return Err(jobs::busy());
-    }
+/// write-back that stopped half way is put right first. The answer is the name the copy has: its own, unless it did not
+/// get that back from a deletion that was not carried out.
+async fn ask(state: &Shared, row: &LocalProject, seen: &str, watch: &Arc<Watch>) -> ApiResult<Name> {
     let _turn = work::claim(state, row, true).await?;
     drop(alone(state, &row.id)?);
-    let name = Name::of(&row.id).ok_or_else(not_found)?;
-    let (base, data) = (name.path(&state.data_dir), state.data_dir.clone());
-    let (at, root) = (base.clone(), row.root_path.clone());
+    let (name, data) = (Name::of(&row.id).ok_or_else(not_found)?, state.data_dir.clone());
+    let name = blocking(move || match removal::take_back(&data, &name) {
+        Err(_) if removal::is_renamed(&data, &name).unwrap_or(false) => Ok(name.as_going()),
+        back => back.map(|()| name),
+    });
+    let name = name.await.map_err(ApiError::internal)?.map_err(held)?;
+    let (at, root) = (name.path(&state.data_dir), row.root_path.clone());
     if let Err(error) = blocking(move || files::is_ours(&at, &root)).await.map_err(ApiError::internal)? {
         let problem = Problem::new(removal::FAILED, "程序里保存的那一份不在它该在的位置，可能被换成了链接。一个文件都没删");
         let (target, stored) = (row.id.clone(), problem.stored());
         state.db.call(move |conn| Ok(registry::set_status(conn, &target, Status::Failed, &stored)?)).await?;
         return Err(ApiError::conflict(problem.message, Some(removal::FAILED)).with("details", error.to_string()));
     }
-    blocking(move || removal::take_back(&data, &name)).await.map_err(ApiError::internal)?.map_err(held)?;
     settle::before_deletion(state, row).await?;
-    let check = check::look(&state.db, &row.id, &base, Some(row)).await;
-    if check.digest() == seen { Ok(()) } else { Err(to_agree(&check, seen)) }
+    let check = check::look(&state.db, Place::of(&state.data_dir, &name), Some(row), watch).await.ok_or_else(stopped)?;
+    if let Some(why) = check.blocked() {
+        return Err(held(why));
+    }
+    if check.digest() == seen { Ok(name) } else { Err(to_agree(&check, seen)) }
 }
 
 /// `seen`: the digest of what the user was told and agreed to.
@@ -386,13 +400,18 @@ async fn delete(state: Shared, id: String, seen: String) -> ApiResult<Response> 
     let (data, target) = (state.data_dir.clone(), id.clone());
     // Notes nobody can read are no proof that the user agreed: then they are asked, and told why it cannot be done (`ask`).
     let begun = blocking(move || removal::is_begun(&data, &target)).await.map_err(ApiError::internal)?.unwrap_or(false);
-    let name = Name::of(&id).ok_or_else(not_found)?;
+    let mut name = Name::of(&id).ok_or_else(not_found)?;
     let whole = name.path(&state.data_dir);
     // The user agreed before, and part of it is gone already. Another copy that came since is another question.
     let resumes = begun && !whole.exists();
+    if jobs::live(&id).running.is_some() {
+        return Err(jobs::busy());
+    }
+    // One for both looks and what is between them: a stop at any moment before the first file goes is one.
+    let watch = watch::open(&state, &id).ok_or_else(jobs::in_use)?;
     if !resumes {
         // Asked before the turn, which would drop an open question.
-        ask(&state, &row, &seen).await?;
+        name = ask(&state, &row, &seen, &watch).await?;
     }
     let (row, turn) = take(&state, &id, "DELETING").await?;
     let reading = alone(&state, &id)?;
@@ -404,8 +423,15 @@ async fn delete(state: Shared, id: String, seen: String) -> ApiResult<Response> 
         let told = state.db.call(move |conn| Ok(registry::set_status(conn, &target, Status::Failed, &stored)?)).await;
         told.map(|_| ()).map_err(|e| Why::new("没法在项目上记下要删它", e.message))
     };
-    let job =
-        Job { data_dir: &state.data_dir, db: &state.db, name: &name, project: Some(&row), now: util::now_ms(), remove: cleanup::delete };
+    let job = Job {
+        data_dir: &state.data_dir,
+        db: &state.db,
+        name: &name,
+        project: Some(&row),
+        now: util::now_ms(),
+        watch: &watch,
+        remove: cleanup::delete,
+    };
     let outcome = if begun && !resumes {
         match job.finish().await {
             Outcome::Gone => job.carry_out(&seen, begins).await,
@@ -416,7 +442,7 @@ async fn delete(state: Shared, id: String, seen: String) -> ApiResult<Response> 
     } else {
         job.carry_out(&seen, begins).await
     };
-    if matches!(outcome, Outcome::Held(_) | Outcome::Differs(_)) {
+    if matches!(outcome, Outcome::Held(_) | Outcome::Differs(_) | Outcome::Cancelled) {
         // Nothing was deleted: the project is what it was, whatever was said about it in between.
         let (target, status, detail) = (id.clone(), row.status, row.status_detail.clone());
         if let Err(error) = state.db.call(move |conn| Ok(registry::set_status(conn, &target, status, &detail)?)).await {
@@ -434,6 +460,7 @@ async fn delete(state: Shared, id: String, seen: String) -> ApiResult<Response> 
             return Ok(json_response(StatusCode::OK, json!({ "ok": true })));
         }
         Outcome::Differs(check) => to_agree(&check, &seen),
+        Outcome::Cancelled => stopped(),
         Outcome::Held(why) => {
             logging::warn("LOCAL", "没有移除项目", json!({ "project": id, "why": why.said, "error": why.detail }));
             held(why)

@@ -30,6 +30,8 @@ pub(super) enum State {
     Checked,
     /// A deletion stopped in the middle.
     Half,
+    /// It was not deleted, and has its other name. Told of the folders at that moment, and never written down.
+    Renamed,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]

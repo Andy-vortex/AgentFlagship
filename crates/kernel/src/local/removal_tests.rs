@@ -12,16 +12,16 @@ use super::{cleanup, lock, notes};
 use crate::orchestrator::local_run_tests::git as g;
 use crate::util::{TestDir, now_ms, test_dir};
 
-const LIST: &str = "/api/local-projects/leftovers";
+pub(super) const LIST: &str = "/api/local-projects/leftovers";
 
-fn put(root: &Path, rel: &str, text: &str) {
+pub(super) fn put(root: &Path, rel: &str, text: &str) {
     let path = root.join(rel);
     fs::create_dir_all(path.parent().unwrap()).unwrap();
     fs::write(path, text).unwrap();
 }
 
 /// Every name below `dir` with what the files say.
-fn tree(dir: &Path) -> Vec<(PathBuf, Vec<u8>)> {
+pub(super) fn tree(dir: &Path) -> Vec<(PathBuf, Vec<u8>)> {
     let (mut out, mut open) = (Vec::new(), vec![dir.to_path_buf()]);
     while let Some(next) = open.pop() {
         for entry in fs::read_dir(next).unwrap() {
@@ -38,17 +38,17 @@ fn tree(dir: &Path) -> Vec<(PathBuf, Vec<u8>)> {
 }
 
 /// One imported folder.
-struct One {
-    w: World,
-    user: TestDir,
-    id: String,
-    copy: PathBuf,
+pub(super) struct One {
+    pub w: World,
+    pub user: TestDir,
+    pub id: String,
+    pub copy: PathBuf,
     /// What deletes it.
-    url: String,
+    pub url: String,
 }
 
 impl One {
-    async fn new(label: &str) -> One {
+    pub async fn new(label: &str) -> One {
         let mut w = world(&format!("removal-{label}")).await;
         let user = test_dir(&format!("removal-{label}-user"));
         put(&user, "说明.txt", "第一版");
@@ -60,27 +60,27 @@ impl One {
     }
 
     /// The same, after its database was lost.
-    async fn left_over(label: &str) -> One {
+    pub async fn left_over(label: &str) -> One {
         let mut one = One::new(label).await;
         one.sql("DELETE FROM local_projects").await;
         one.url = format!("{LIST}/{}", one.id);
         one
     }
 
-    async fn sql(&self, sql: &'static str) {
+    pub async fn sql(&self, sql: &'static str) {
         self.w.state.db.call(move |conn| Ok(conn.execute_batch(sql)?)).await.map_err(|e| e.message).unwrap();
     }
 
-    fn mirror(&self) -> PathBuf {
+    pub fn mirror(&self) -> PathBuf {
         self.copy.join("mirror")
     }
 
-    async fn ask(&self, query: &str) -> (u16, Value) {
+    pub async fn ask(&self, query: &str) -> (u16, Value) {
         self.w.send("DELETE", &format!("{}{query}", self.url), Value::Null).await
     }
 
     /// The first click: nothing goes, and this is what the user is told.
-    async fn told(&self) -> Value {
+    pub async fn told(&self) -> Value {
         let before = tree(&self.copy);
         let answer = self.ask("").await;
         assert_eq!(code(&answer), (409, "LOCAL_PROJECT_UNMERGED"), "{answer:?}");
@@ -88,13 +88,13 @@ impl One {
         answer.1["check"].clone()
     }
 
-    async fn agree(&self, check: &Value) -> (u16, Value) {
+    pub async fn agree(&self, check: &Value) -> (u16, Value) {
         self.ask(&format!("?seen={}", check["digest"].as_str().unwrap())).await
     }
 }
 
 /// The sentence of the finding `kind`.
-fn text<'a>(check: &'a Value, kind: &str) -> &'a str {
+pub(super) fn text<'a>(check: &'a Value, kind: &str) -> &'a str {
     let found = check["found"].as_array().unwrap();
     let one = found.iter().find(|one| one["kind"] == kind).unwrap_or_else(|| panic!("no {kind}: {check}"));
     one["text"].as_str().unwrap()

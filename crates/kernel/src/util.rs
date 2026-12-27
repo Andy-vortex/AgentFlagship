@@ -193,6 +193,15 @@ impl NoRight {
         denied
     }
 
+    /// It has another place by now.
+    pub fn moved_to(&mut self, path: &std::path::Path) {
+        #[cfg(windows)]
+        let at = &mut self.path;
+        #[cfg(unix)]
+        let at = &mut self._none.path;
+        *at = path.to_path_buf();
+    }
+
     #[cfg(windows)]
     fn icacls(path: &std::path::Path, args: &[&str]) {
         use std::os::windows::process::CommandExt;

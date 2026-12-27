@@ -30,9 +30,12 @@ pub mod undo;
 mod unmerged;
 mod view;
 pub mod volume;
+mod watch;
 pub mod work;
 pub(crate) mod writeback;
 
+#[cfg(test)]
+mod deletion_tests;
 #[cfg(test)]
 mod removal_tests;
 #[cfg(test)]
