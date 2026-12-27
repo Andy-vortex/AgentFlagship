@@ -110,6 +110,11 @@ export function RecoveryConfirmation({ preview, action, agentId, onCancel, disab
   const goesOn = (id: string) => preview.continues?.tasks.includes(id);
   const reviewOnly = !preview.continues && tasks.every(t => t.status === 'reuse');
   const entryText = useEntryText();
+  const cancel = useRef<HTMLButtonElement>(null);
+  // The button that opened this is gone. The focus goes to what changes nothing, never to the yes.
+  useEffect(() => {
+    if (action === 'resume') cancel.current?.focus({ preventScroll: true });
+  }, [action]);
   return (
     <section aria-label={actionText(preview, action, true)} className="rounded-lg bg-ao-subtle p-3 space-y-2">
       <strong className="text-ao-primary">{actionText(preview, action)} · {preview.goal}</strong>
@@ -122,8 +127,8 @@ export function RecoveryConfirmation({ preview, action, agentId, onCancel, disab
           {preview.continues ? (
             <>
               {preview.unfinished && <p className="whitespace-pre-line font-medium text-ao-primary">{preview.unfinished}</p>}
-              <p>会重新启动标着“续做”的成员，从现在这份改动往下做，已有的改动不会丢。会用到成员的额度或费用，也会用掉一次尝试；账号还没恢复的话，很可能又会马上停下。</p>
-              <p>没做成的话，现在这份交付还在，可以再决定。中途点停止会结束这一轮，之后不能再从这里{preview.targetKind === 'localFolder' ? '写回' : '合入'}或续做。</p>
+              <p>会重新启动标着“续做”的成员，从现在这份改动往下做，已有的改动不会丢。每个任务最多启动一次，做完复核一次，复核不通过也不会自动返工。会用到成员的额度或费用，启动过的任务会用掉一次尝试；账号还没恢复的话，很可能又会马上停下。</p>
+              <p>没做成的话（复核没通过、又碰到用量限制、成员出错都算），会回到现在这样：这份交付还在，可以再决定，只是启动过的任务少一次剩余次数。这次新做出来的改动也会留着，并告诉你在哪里。中途点停止，或中止其中一个任务，会结束这一轮，之后不能再从这里{preview.targetKind === 'localFolder' ? '写回' : '合入'}或续做。</p>
               <p>做完会重新验收，{preview.targetKind === 'localFolder' ? '写回你的文件夹' : '合入'}还要你另外确认。</p>
             </>
           ) : <p>{reviewOnly ? '仅重新验收，保留已核对的交付。' : '按原授权继续。另开尝试会消耗剩余次数，模型调用可能计费。'}合入需要单独确认。</p>}
@@ -162,7 +167,7 @@ export function RecoveryConfirmation({ preview, action, agentId, onCancel, disab
       {action === 'reassign' && member && <Lineup entries={member.routes} />}
       {action === 'dismiss' && <p>{suggestion ? '忽略本次调整建议，原计划与成员分配不变。' : '收起这张卡片，不续做也不合入。成员交回的改动留在候选分支里，之后不能再从这里续做。'}</p>}
       <div className="flex flex-wrap gap-2 justify-end">
-        <button type="button" className={button} onClick={onCancel}>取消</button>
+        <button ref={cancel} type="button" className={button} onClick={onCancel}>取消</button>
         <button type="button" className={primary}
           disabled={disabled || (action === 'reassign' && (!member || !target))}
           onClick={() => { onCancel(); void confirm(preview, action, agentId); }}>
@@ -189,6 +194,13 @@ export function RecoveryCard({ preview }: { preview: RecoveryPreview }) {
     return count > 0 ? [`${count} 项${label}`] : [];
   });
   const reviewOnly = !preview.continues && tasks.length > 0 && tasks.every(task => task.status === 'reuse');
+  // 「取消」 of the question goes with it: the focus goes back to the button that asked.
+  const resume = useRef<HTMLButtonElement>(null);
+  const asked = useRef(false);
+  useEffect(() => {
+    if (asked.current && !decision && document.activeElement === document.body) focusOrPlace(resume.current);
+    asked.current = decision?.action === 'resume';
+  }, [decision]);
   return (
     <article className="rounded-xl bg-ao-surface border border-ao-hairline shadow-ao-card p-3 space-y-2 text-ao-body leading-5 text-ao-secondary [overflow-wrap:anywhere]">
       <header className="flex items-start gap-2">
@@ -230,7 +242,7 @@ export function RecoveryCard({ preview }: { preview: RecoveryPreview }) {
         <div className="flex flex-wrap gap-2">
           {member && actions.includes('resume') && <p className="w-full">请先确认改派，或清空选择后由原成员重试。</p>}
           {actions.map(action => (
-            <button key={action} type="button" className={(action === 'resume' && !preview.continues) || action === 'publish' ? primary : button}
+            <button key={action} ref={action === 'resume' ? resume : undefined} type="button" className={(action === 'resume' && !preview.continues) || action === 'publish' ? primary : button}
               disabled={disabled || (action === 'resume' && !!member) || (action === 'reassign' && !suggestion?.alternatives.some(a => a.id === member))}
               onClick={() => setDecision({ preview, action, agentId: action === 'reassign' ? member : undefined })}>
               {action === 'resume' && reviewOnly ? '仅重新验收' : actionText(preview, action)}

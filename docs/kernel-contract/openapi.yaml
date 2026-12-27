@@ -9635,7 +9635,7 @@ components:
           description: "Only when a member stopped at its account's usage limit: what the user has to read before `publish` or `overwrite`, as the result may be half of it. Also part of `reason`."
         continues:
           type: "object"
-          description: "Only while `resume` would go on from a delivery that a usage limit cut short: the tasks it does again from the candidate as it is (the others are kept), and the digest that `resume` then brings back in place of the outer `shown`. If it fails, the run is what it was before; a member that ends well and changes nothing leaves the delivery as it was, and `unfinished` then says that."
+          description: "Only while `resume` would go on from a delivery that a usage limit cut short: the tasks it does again from the candidate as it is (the others are kept), and the digest that `resume` then brings back in place of the outer `shown`. Each of them is started at most once and the result is reviewed once; nothing is started again by itself. It ends with a new delivery that passed its review, or the run is what it was before (`expectedSha`, the review, the actions) but for the tries used, and the entry's `reason` names where the new changes are; only the user's own stop, of the run or of one of its tasks, ends the run. A member that ends well and changes nothing leaves the delivery as it was, and `unfinished` then says that. Absent when a task has no tries left."
           properties:
             tasks:
               type: "array"
