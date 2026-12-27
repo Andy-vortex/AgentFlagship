@@ -304,8 +304,8 @@ async fn an_undo_that_was_cut_off_blames_no_program() {
     f.click("publish").await.unwrap();
     f.faults(on(false, Some(CrashPoint::AfterOp(0))));
     let said = f.undo().await.unwrap_err();
-    assert!(said.contains("撤销中途出了问题，没有做完") && said.contains("sub/b.txt"), "{said}");
-    assert!(!said.contains("请关掉"), "{said}");
+    assert!(said.contains("撤销中途出了问题，没有做完，过程都记下来了。这些文件可能只撤销了一半：sub/a.txt。"), "{said}");
+    assert!(!said.contains("请关掉") && !said.contains("成员写的"), "{said}");
     f.faults(TestHooks::default());
     f.undo().await.unwrap();
     assert_eq!((sub(&f).as_str(), f.open_journals()), (BEFORE, 0));

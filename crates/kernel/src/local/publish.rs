@@ -782,6 +782,11 @@ pub(super) fn half(left: &[String]) -> String {
     format!("这些文件可能写了一半，或者已经是成员写的内容：{}。", every(left))
 }
 
+/// The same of an undo: what is in them may be the version from before the write-back, too.
+pub(super) fn half_undone(left: &[String]) -> String {
+    if left.is_empty() { String::new() } else { format!("这些文件可能只撤销了一半：{}。", every(left)) }
+}
+
 /// `which` says what is known of the files, all of them in `left`. The run still waits for the user: until it
 /// is written or ended, a dispatch and a refresh are refused before they look at the journal (`work::busy`),
 /// so nothing here may promise that they go on with it.

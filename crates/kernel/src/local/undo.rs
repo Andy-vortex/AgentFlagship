@@ -14,7 +14,8 @@ use super::mirror::out::{self, Back};
 use super::names::twins;
 use super::over::{Disk, unknown_undo, unsure_undo};
 use super::publish::{
-    AWAY, COPY_BEHIND, Fate, Place, Theirs, UNDO, UNTOLD, WRITE, also, blocking, every, forward, half, names, new_id, store, text, writer,
+    AWAY, COPY_BEHIND, Fate, Place, Theirs, UNDO, UNTOLD, WRITE, also, blocking, every, forward, half_undone, names, new_id, store, text,
+    writer,
 };
 use super::receipt::{NOT_KEPT, put_back_words};
 use super::registry::{self, LocalProject};
@@ -592,9 +593,10 @@ pub(super) fn after(place: &Place, record_id: &str, undo: &Value, fate: Option<&
         }
         Some(Fate::Stuck(left)) => open(halfway(left, true)),
         Some(Fate::Broken(left)) => open(halfway(left, false)),
-        Some(Fate::Away(left)) => {
-            open(format!("上次撤销停在了半路。{AWAY}，程序没有动任何文件。{}文件夹回到原来的位置以后，程序会先接着做完。", half(left)))
-        }
+        Some(Fate::Away(left)) => open(format!(
+            "上次撤销停在了半路。{AWAY}，程序没有动任何文件。{}文件夹回到原来的位置以后，程序会先接着做完。",
+            half_undone(left)
+        )),
         Some(Fate::Unsure { forward, theirs }) => open(unsure_undo(*forward, theirs)),
         Some(Fate::Unreadable) => open(UNREADABLE.into()),
         // Nothing of it is in the folder: it can be asked for again.

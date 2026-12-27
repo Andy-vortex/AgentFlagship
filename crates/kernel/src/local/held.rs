@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::journal::{End, Now, is_absent};
-use super::publish::{AWAY, every, half, parents, target};
+use super::publish::{AWAY, every, half, half_undone, parents, target};
 
 /// A file of an open journal, as the last look found it.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -117,7 +117,8 @@ impl Held {
             format!("这些新文件要放在它里面，还没有写进去：{}。", every(&new))
         };
         let error = self.error.as_ref().map_or(String::new(), |error| format!("磁盘报错：{error}。"));
-        format!("{}{error}{}{}{}{}", half(&files), self.known(&files), self.others(&files), self.place(&new), self.originals())
+        let begun = if self.undo { half_undone(&files) } else { half(&files) };
+        format!("{begun}{error}{}{}{}{}", self.known(&files), self.others(&files), self.place(&new), self.originals())
     }
 
     fn cause(&self, rel: &str) -> Option<&Why> {
