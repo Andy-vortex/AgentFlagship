@@ -140,6 +140,8 @@ const ZONES = {
   5: ['zone-desks', 'zone-board', 'zone-meeting', 'zone-lounge', 'zone-shop', 'zone-terrace', 'zone-lobby'],
   6: ['zone-desks', 'zone-board', 'zone-meeting', 'zone-lounge', 'zone-shop', 'zone-terrace', 'zone-lobby', 'zone-executive'],
 };
+/** The shop is open at 「看看摆哪」: one more piece in the picture, where it would stand, with its brackets and its arrow. */
+export const LOOKING = ', looking where the heaviest piece would stand';
 const placesOf = (level, party) => ['room', 'far out', ...(party ? ['room, celebrating', 'far out, celebrating'] : []), ...ZONES[level]];
 const closer = (level, name, party) => [name, ...placesOf(level, party).map(place => `${name}: ${place}`)];
 
@@ -171,12 +173,16 @@ export const SCENES = [
     ...closer(level, `L${level} N pieces, full dress and decor${more}, coming closer`, true),
     `L${level} N pieces, full dress and decor${more}, one person selected`,
   ])),
+  ...[5, 6].flatMap(level => [
+    `L${level} N pieces, full dress and decor, all with badges${LOOKING}`,
+    ...closer(level, `L${level} N pieces, full dress and decor, all with badges${LOOKING}, coming closer`, true),
+  ]),
   ...closer(6, `${FULLEST}, coming closer`, true),
   FULLEST,
   ...['noon', 'night', 'noon again', 'simplest picture', 'best picture again', 'after 20 times round'].map(state => `switching: ${state}`),
   'baseline after 30 outfits',
   'baseline after 30 decors',
-  ...['stand-in team', 'CROWD', 'worst cases', 'L0 furnished', 'L3 furnished', 'L5 furnished', 'L6 furnished', 'L0 badges', 'L3 badges', 'L5 badges', 'L6 badges', 'fullest', 'switching'].map(page => `page (${page})`),
+  ...['stand-in team', 'CROWD', 'worst cases', 'L0 furnished', 'L3 furnished', 'L5 furnished', 'L6 furnished', 'L0 badges', 'L3 badges', 'L5 badges', 'L6 badges', 'L5 looking', 'L6 looking', 'fullest', 'switching'].map(page => `page (${page})`),
 ];
 
 /** The office left open: the first state, those it goes through, and how often it goes round all of them before the last look. */
@@ -206,6 +212,16 @@ function badgeProblems({ name, values, badges }, team, cases) {
   const more = values.mainTriangles - without.values.mainTriangles;
   // A card and one bar are the least a badge is.
   return more >= worn * Math.max(4, trianglesEach) ? [] : [`badges not in the picture: ${more} triangles more than without, ${worn} badges of ${trianglesEach}`];
+}
+
+/**
+ * The piece that is looked at is really in the picture: in every frame while coming closer the view says it shows it, and
+ * from the usual place the picture has at least the triangles of the piece and its marks (`far`) more than just before (`added`).
+ */
+function lookingProblems({ name, looking, frames }) {
+  if (!looking?.id) return ['looking: at nothing'];
+  if (name.endsWith('coming closer')) return looking.frames > 0 && looking.frames === frames ? [] : [`looking: at ${looking.id} in ${looking.frames} of ${frames} frames`];
+  return looking.far > 0 && looking.added >= looking.far ? [] : [`looking: ${looking.id} is not in the picture: ${looking.added} triangles more than before, it has ${looking.far}`];
 }
 
 /** Every scene of a report with what is wrong in it, worked out anew from the numbers in the report. */
@@ -242,6 +258,7 @@ export function reportScenes(report, budget) {
       problems.push(`no furniture in the picture: mainTriangles ${c.values.mainTriangles}, without furniture ${bare.values.mainTriangles}`);
     }
     if (c.name.includes(', all with badges') || c.name.startsWith('L6 at its fullest, ')) problems.push(...badgeProblems(c, report.team, worst.cases));
+    if (c.name.includes(LOOKING)) problems.push(...lookingProblems(c));
     note(c.name, problems);
     for (const place of c.places ?? []) note(`${c.name}: ${place}`, []);
   }

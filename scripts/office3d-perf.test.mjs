@@ -170,6 +170,12 @@ function goodReport(pieces = 65) {
       cases.push({ name, values: values(steady), badges }, { name: `${name}, coming closer`, values: values(40000), places: [...near, ...party, ...tiles], badges }, { name: `${name}, one person selected`, values: values(steady), badges });
     }
   }
+  for (const level of [5, 6]) {
+    const name = `L${level} ${pieces} pieces, full dress and decor, all with badges, looking where the heaviest piece would stand`;
+    const more = { badges: { placed: 20, worn: 20, trianglesEach: 8 } };
+    const looking = { id: 'furniture.teddy-bear', near: 900, far: 600, added: 610 };
+    cases.push({ name, values: values(30760), ...more, looking: { ...looking } }, { name: `${name}, coming closer`, values: values(40000), frames: 900, places: [...near, ...party, ...zones[level].map(z => 'zone-' + z)], ...structuredClone(more), looking: { ...looking, frames: 900 } });
+  }
   // More triangles than any other scene may have.
   const badges = { placed: 20, worn: 20, trianglesEach: 8 };
   cases.push({ name: FULLEST, values: values(60000), badges }, { name: `${FULLEST}, coming closer`, values: values(80000), places: [...near, ...party, ...zones[6].map(z => 'zone-' + z)], badges });
@@ -185,7 +191,7 @@ function goodReport(pieces = 65) {
       people: { base: held(), steps: [1, 2].flatMap(cycle => [{ cycle, people: 5, counts: held({ geometries: 30 }) }, { cycle, people: 20, counts: held() }]) },
     },
     worst: { cases, switching, changes: ['outfits', 'decors'].map(what => ({ what, turns: 30, before: held({ textureBytes: 5 }), after: held({ textureBytes: 5 }) })) },
-    pages: ['CROWD', 'L0 furnished', 'L3 furnished', 'L5 furnished', 'L6 furnished', 'L0 badges', 'L3 badges', 'L5 badges', 'L6 badges', 'fullest', 'switching', 'worst cases', 'stand-in team'].map(name => ({ name, errors: [], blocked: [] })),
+    pages: ['CROWD', 'L0 furnished', 'L3 furnished', 'L5 furnished', 'L6 furnished', 'L0 badges', 'L3 badges', 'L5 badges', 'L6 badges', 'L5 looking', 'L6 looking', 'fullest', 'switching', 'worst cases', 'stand-in team'].map(name => ({ name, errors: [], blocked: [] })),
   };
 }
 const judged = (change, report = goodReport()) => { change(report); return judgeReport(report, caps); };
@@ -211,7 +217,7 @@ test('office3d perf: any one scene left out fails and is named, whatever kind it
     assert.deepEqual(judgeReport(report, caps), gone);
     left += 1;
   }
-  assert.equal(left, 2 + 4 + 52 + 6 + 2 + 13 + (6 + 10) + 2 * (8 + 9 + 11 + 12) + 12);
+  assert.equal(left, 2 + 4 + 56 + 6 + 2 + 15 + (6 + 10) + 2 * (8 + 9 + 11 + 12) + (11 + 12) + 12);
   // The three that are no part of a list.
   assert.deepEqual(['20 people', 'baseline before unmounting', 'baseline with 20 members'].filter(name => !SCENES.includes(name)), []);
 });
@@ -238,7 +244,7 @@ test('office3d perf: no furniture fails, none standing as well as none in the pi
 
 test('office3d perf: a scene with badges in which nobody, or not everybody, wears one fails', () => {
   const meant = goodReport().worst.cases.filter(c => c.badges).map(c => c.name);
-  assert.equal(meant.length, 4 * 3 + 2);
+  assert.equal(meant.length, 4 * 3 + 2 * 2 + 2);
   for (const name of meant) {
     const wrong = (badges, said) => assert.deepEqual(judged(r => { caseOf(r, name).badges = badges; }), [`${name}: badges: ${said}`]);
     const all = { placed: 20, worn: 20, trianglesEach: 8 };
@@ -247,11 +253,28 @@ test('office3d perf: a scene with badges in which nobody, or not everybody, wear
     wrong({ ...all, placed: 0, worn: 0 }, 'worn by 0, meant for 0, of 20 people');
     wrong({ ...all, placed: 19, worn: 19 }, 'worn by 19, meant for 19, of 20 people');
     wrong(null, 'worn by undefined, meant for undefined, of 20 people');
-    if (name.endsWith('coming closer') || name === FULLEST) continue;
+    if (name.endsWith('coming closer') || name === FULLEST || name.includes('looking')) continue;
     // Marks on the tags alone are not enough: the chests have to be drawn, every one.
     assert.deepEqual(judged(r => { caseOf(r, name).values.mainTriangles -= 160; }), [`${name}: badges not in the picture: 0 triangles more than without, 20 badges of 8`]);
     assert.deepEqual(judged(r => { caseOf(r, name).values.mainTriangles -= 8; }), [`${name}: badges not in the picture: 152 triangles more than without, 20 badges of 8`]);
     assert.deepEqual(judged(r => { caseOf(r, name).values.mainTriangles -= 160; caseOf(r, name).badges.trianglesEach = 0; }), [`${name}: badges not in the picture: 0 triangles more than without, 20 badges of 0`]);
+  }
+});
+
+test('office3d perf: the scene with the shop open at a place fails when the piece is not shown, not in every frame, or not in the picture', () => {
+  const meant = goodReport().worst.cases.filter(c => c.looking).map(c => c.name);
+  assert.equal(meant.length, 4);
+  for (const name of meant) {
+    const wrong = (change, said) => assert.deepEqual(judged(r => { change(caseOf(r, name)); }), [`${name}: looking: ${said}`]);
+    wrong(c => { c.looking = undefined; }, 'at nothing');
+    if (name.endsWith('coming closer')) {
+      wrong(c => { c.looking.frames = 899; }, 'at furniture.teddy-bear in 899 of 900 frames');
+      wrong(c => { c.looking.frames = c.frames = 0; }, 'at furniture.teddy-bear in 0 of 0 frames');
+    } else {
+      wrong(c => { c.looking.added = 599; }, 'furniture.teddy-bear is not in the picture: 599 triangles more than before, it has 600');
+      wrong(c => { c.looking.added = undefined; }, 'furniture.teddy-bear is not in the picture: undefined triangles more than before, it has 600');
+      wrong(c => { c.looking.far = 0; }, 'furniture.teddy-bear is not in the picture: 610 triangles more than before, it has 0');
+    }
   }
 });
 
@@ -346,6 +369,9 @@ test('office3d perf: the script waits by the shared rule, judges by the budget f
     'const failures = judgeReport(report, budget);',
     // The scenes with badges, on the four levels, and the fullest office: the organization in which everybody has a position.
     "  for (const level of [0, 3, 5, 6]) await furnishedCase(level, { placed: everybodyPlaced(), more: ', all with badges', shot: 'badges' });\n",
+    // The scenes with the shop open at the place of its heaviest piece.
+    "  for (const level of [5, 6]) await furnishedCase(level, { placed: everybodyPlaced(), more: `, all with badges${LOOKING}`, shot: 'looking', looking: toLookAt });\n",
+    'const toLookAt = await heaviestToLookAt();',
     '{ world: crowded, org: placed.org }',
     '{ world: furnished, org: placed?.org }',
     "  if (failures.length) {\n    console.error('office3d perf: FAIL\\n  ' + failures.join('\\n  '));\n  } else {\n    console.log('office3d perf: PASS');\n    failed = false;\n  }\n",

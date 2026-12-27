@@ -33,6 +33,9 @@
 // Last on each furnished page one person is clicked (the ring on the floor, the card) and the counts are read again.
 // The numbers go to office3d-perf.json under "worst".
 //
+// Then, in the two largest of those offices with badges, the shop's 「看看摆哪」: the heaviest piece that can still be
+// bought stands where it would be put, with its brackets and its arrow (`looking` in the report: in every frame).
+//
 // Then the office at its fullest (住满了): the largest one with 80 pieces standing, everybody in full dress with the
 // heaviest desk equipment and a badge, the heaviest pets that can be out at once, every facility and snow outside, seen from
 // everywhere like the other worst cases. Its own cap on triangles (`crowded` in the budget file); every other cap is
@@ -66,6 +69,12 @@ import { checkBudget, measuredValues } from '../packages/ui/src/office3d/logic/f
 import { blockedCells, checkPlacement } from '../packages/ui/src/office3d/logic/furnitureGrid.ts';
 import { memberZoneOf } from '../packages/ui/src/office3d/logic/members.ts';
 import { createOfficePlanner, zoneBounds } from '../packages/ui/src/office3d/logic/officePlan.ts';
+import { MARKER_MODELS, isMadeModel } from '../packages/ui/src/office3d/logic/furniture.ts';
+import { CABINET_MODEL, ON_CABINET, furnitureModelOf } from '../packages/ui/src/office3d/logic/catalogArt.ts';
+import { bakeModel } from '../packages/ui/src/office3d/scene/instancing.ts';
+import { farIndex } from '../packages/ui/src/office3d/scene/farFurniture.ts';
+import { leanGeometry } from '../packages/ui/src/office3d/scene/leanMesh.ts';
+import { madeScene } from '../packages/ui/src/office3d/scene/madeFurniture.ts';
 import { handParts, ornamentParts, wearableParts } from '../packages/ui/src/office3d/scene/accessoryShapes.ts';
 import { gearGeometry } from '../packages/ui/src/office3d/scene/gearShapes.ts';
 import { petGeometry } from '../packages/ui/src/office3d/scene/petShapes.ts';
@@ -73,11 +82,12 @@ import { BADGE_SHAPES, badgeLook } from '../packages/ui/src/org/badgeShapes.ts';
 import { createFixtureOrgSnapshot } from '../packages/ui/src/org/fixture.ts';
 import { farHandParts, farOrnamentParts, farWearableParts } from '../packages/ui/src/office3d/scene/farShapes.ts';
 import { createFixtureWorld } from '../packages/ui/src/world/fixture.ts';
-import { RESOURCE_KEYS, STEADY_RULE, SWITCH_ROUNDS, cheapPicture, judgeReport, programCount, quietFrames, reportScenes, sceneTimes, watchQuiet } from './office3d-perf-lib.mjs';
+import { LOOKING, RESOURCE_KEYS, STEADY_RULE, SWITCH_ROUNDS, cheapPicture, judgeReport, programCount, quietFrames, reportScenes, sceneTimes, watchQuiet } from './office3d-perf-lib.mjs';
 
 const root = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 const requireFromUi = createRequire(path.join(root, 'packages', 'ui', 'package.json'));
 const { MILESTONES } = await import(pathToFileURL(requireFromUi.resolve('@agent-office/shared/world')).href);
+const { GLTFLoader } = await import(pathToFileURL(requireFromUi.resolve('three/examples/jsm/loaders/GLTFLoader.js')).href);
 const TEAM = 20;
 /** Noon: daylight, evening lamps off, so the lights (and the programs they compile) are the same on every run. */
 const CLOCK = 720;
@@ -485,6 +495,58 @@ async function furnishedWorld(level, looks, { pieces: wanted = 0, facilities, pe
     },
   };
 }
+/** Triangles of a model of furniture: `near`, as drawn close by, and `far`, in the simple version (scene/farFurniture.ts). */
+async function furnitureTriangles(model) {
+  let scene;
+  if (isMadeModel(model)) scene = madeScene(model);
+  else {
+    const file = readFileSync(path.join(root, 'packages', 'ui', 'public', model));
+    ({ scene } = await new GLTFLoader().parseAsync(file.buffer.slice(file.byteOffset, file.byteOffset + file.byteLength), ''));
+  }
+  scene.updateMatrixWorld(true);
+  const g = leanGeometry(bakeModel(scene, scene.position.clone().set(0, 0, 0)), model);
+  return { near: Math.min(g.index?.count ?? g.getAttribute('position').count, g.drawRange.count) / 3, far: farIndex(g).length / 3 };
+}
+/**
+ * The heaviest piece the shop can show in its place when the company has every kind already: one that can be bought
+ * again, with the cabinet it brings. `far`: what the picture has more from the usual place, its brackets and its arrow included.
+ */
+async function heaviestToLookAt() {
+  const { items } = JSON.parse(readFileSync(path.join(root, 'packages/ui/test/fixtures/world-catalog.json'), 'utf8'));
+  const sum = async models => {
+    const all = await Promise.all(models.map(furnitureTriangles));
+    return { near: all.reduce((n, t) => n + t.near, 0), far: all.reduce((n, t) => n + t.far, 0) };
+  };
+  let best = null;
+  for (const item of items) {
+    const model = item.category === 'furniture' && item.stackable && !item.reward ? furnitureModelOf(item.assetKey) : null;
+    if (!model) continue;
+    const t = await sum(ON_CABINET.has(model) ? [model, CABINET_MODEL] : [model]);
+    if (!best || t.near > best.near) best = { id: item.id, name: item.name, ...t };
+  }
+  const { corner, arrow } = MARKER_MODELS;
+  const marks = await sum([corner, corner, corner, corner, arrow]);
+  return { ...best, near: best.near + marks.near, far: best.far + marks.far };
+}
+/** Opens the shop and presses 「看看摆哪」 on one piece; resolves when it stands in the picture. */
+async function lookAt(p, { id, name }) {
+  const there = selector => p.evaluate(`!!document.querySelector(${JSON.stringify(selector)})`);
+  const press = selector => p.evaluate(`document.querySelector(${JSON.stringify(selector)}).click()`);
+  await press('[data-testid=office3d-shop-btn]');
+  await waitFor('the shop', () => there('[data-testid=shop-tab-furniture]'), 30000);
+  await press('[data-testid=shop-tab-furniture]');
+  await p.evaluate(`(() => {
+    const field = document.querySelector('[data-testid=shop-search]');
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(field, ${JSON.stringify(name)});
+    field.dispatchEvent(new Event('input', { bubbles: true }));
+  })()`);
+  const button = `[data-testid=shop-item][data-item-id="${id}"] [data-testid=shop-try]`;
+  await waitFor(`「看看摆哪」 of ${id}`, () => there(button + ':not([aria-disabled])'), 30000);
+  await press(button);
+  await waitFor(`${id} in its place`, () => there(`[data-testid=office3d][data-placing="${id}"]`), 30000);
+  await press('[data-testid=office3d-reset-view]');
+}
+
 /** Everybody has the position whose badge takes the most pieces (scene/chestBadge.ts); `badgeTriangles`: what one of them takes from afar, the card and the shape's bars. */
 function everybodyPlaced() {
   const org = createFixtureOrgSnapshot();
@@ -609,7 +671,7 @@ try {
    * drawn in full while the room still fills the picture. The wheel goes to the canvas itself: a name tag under the
    * pointer would keep it.
    */
-  const comeCloser = async (p, name, { party = false, placed = null } = {}) => {
+  const comeCloser = async (p, name, { party = false, placed = null, looking = null } = {}) => {
     if (!(await p.evaluate('__AO_PERF_PIXELS__(false)'))) throw new Error(`${name}: no WebGL 2 canvas`);
     const { seen, places } = await scene(name, () => p.evaluate(`(async () => {
       const view = document.querySelector('[data-testid=office3d]'), canvas = view.querySelector('canvas'), r = canvas.getBoundingClientRect(), seen = [], places = [];
@@ -617,7 +679,7 @@ try {
         for (let i = 0; i < n; i++) {
           await new Promise(done => requestAnimationFrame(() => done()));
           const s = window.__AO_OFFICE3D_STATS__;
-          seen.push({ where, tick, frame: s.frame, gpu: s.gpuBytesEstimate });
+          seen.push({ where, tick, frame: s.frame, gpu: s.gpuBytesEstimate, placing: view.dataset.placing });
         }
       };
       const tiles = [...view.querySelectorAll('[data-testid^=office3d-zone-]')].filter(b => b.getAttribute('aria-disabled') !== 'true');
@@ -651,7 +713,8 @@ try {
       if (f.frame.people !== TEAM) throw new Error(`${name}: ${f.frame.people} people`);
       for (const [k, v] of Object.entries(measuredValues(f.frame, f.gpu))) if (!(v <= most[k])) [most[k], at[k]] = [v, `${f.where} ${f.tick}`];
     }
-    note(name, most, { frames: seen.length, at, places, badges: await badgesOn(p, placed) });
+    note(name, most, { frames: seen.length, at, places, badges: await badgesOn(p, placed),
+      ...(looking ? { looking: { ...looking, frames: seen.filter(f => f.placing === looking.id).length } } : {}) });
   };
   const heavy = allIn(worst.heaviest.far);
   for (const level of [0, 3, 5, 6]) {
@@ -677,16 +740,27 @@ try {
   }
 
   // ── The same with every piece of furniture in the catalog standing in the room (a world of its own) ──
-  const furnishedCase = async (level, { placed = null, more = '', shot = 'furnished' } = {}) => {
+  const furnishedCase = async (level, { placed = null, more = '', shot = 'furnished', looking = null } = {}) => {
     const furnished = await furnishedWorld(level, allIn(worst.heaviest.near));
     const p = await openPage(cdp, kernel, `${CELEBRATE}${PROGRAM_PROBE}window.__AO_OFFICE3D_TEAM__=${TEAM};window.__AO_OFFICE3D_CLOCK__=${CLOCK};window.__AO_OFFICE3D_BENCH__=true;window.__AO_OFFICE3D_LEVEL__=${level};`, { world: furnished, org: placed?.org });
     await clickTab(p, '3d');
     const name = `L${level} ${furnished.pieces} pieces, full dress and decor${more}`;
+    let before = null;
+    if (looking) {
+      before = await steady(p, TEAM, `${name}: the room before`);
+      await lookAt(p, looking);
+    }
     const at = await steady(p, TEAM, name);
-    note(name, measuredValues(at.frame, at.gpu), { badges: await badgesOn(p, placed) });
+    note(name, measuredValues(at.frame, at.gpu), { badges: await badgesOn(p, placed),
+      ...(looking ? { looking: { ...looking, added: at.frame.mainTriangles - before.frame.mainTriangles } } : {}) });
     await picture(p, `office3d-worst-L${level}-${shot}.png`);
-    await comeCloser(p, `${name}, coming closer`, { party: true, placed });
+    await comeCloser(p, `${name}, coming closer`, { party: true, placed, looking });
     await picture(p, `office3d-worst-L${level}-${shot}-close.png`);
+    if (looking) {
+      donePage(`L${level} ${shot}`, p);
+      await cdp.send('Target.closeTarget', { targetId: p.targetId });
+      return;
+    }
     // One person clicked: their ring is drawn on top of all that, and must not need a program of its own.
     await p.evaluate(`(() => {
       document.querySelector('[data-testid=office3d-reset-view]').click();
@@ -702,6 +776,9 @@ try {
   for (const level of [0, 3, 5, 6]) await furnishedCase(level);
   // ── And with a badge on every chest, each of the most pieces ──
   for (const level of [0, 3, 5, 6]) await furnishedCase(level, { placed: everybodyPlaced(), more: ', all with badges', shot: 'badges' });
+  // ── And in the two largest with the shop open and its heaviest piece looked at where it would stand ──
+  const toLookAt = await heaviestToLookAt();
+  for (const level of [5, 6]) await furnishedCase(level, { placed: everybodyPlaced(), more: `, all with badges${LOOKING}`, shot: 'looking', looking: toLookAt });
 
   // ── The office at its fullest: level 6, every facility and three of them in use, 80 pieces of furniture,
   // everybody's own desk, as many pets as can be out and a badge on every chest ──
