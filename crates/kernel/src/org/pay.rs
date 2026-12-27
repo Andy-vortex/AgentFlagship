@@ -191,17 +191,33 @@ pub fn take_out(mut changes: Vec<Value>, rows: &[Change]) -> Vec<Value> {
 }
 
 /// What importing `file` stores when only the rows in `accepted` may change their multiplier. A row
-/// that is not among `rows`, or named twice, is refused: the user cannot have seen and ticked it.
-pub fn settle(old: &Draft, file: Draft, accepted: &[Row]) -> Result<Draft, Problem> {
+/// that is not among `rows`, or named twice, is refused: the user cannot have seen and ticked it. A
+/// refusal has every reason; `name` is what the tool of a member is called.
+pub fn settle(old: &Draft, file: Draft, accepted: &[Row], name: &dyn Fn(&str) -> String) -> Result<Draft, Vec<Problem>> {
     let old = &rekeyed(old, &file);
     let known: HashSet<Row> = rows(old, &file).into_iter().map(|change| change.row).collect();
     let mut yes = HashSet::new();
+    let mut unknown = Vec::new();
     for (i, row) in accepted.iter().enumerate() {
-        if !known.contains(row) || !yes.insert(row) {
-            return Err(Problem {
-                path: format!("acceptPay[{i}]"), message: "这一行的工资系数没有要改的，或者写了两遍".into()
-            });
-        }
+        let why = match (known.contains(row), yes.insert(row)) {
+            (false, _) => "没有要改的",
+            (true, false) => "写了两遍",
+            _ => continue,
+        };
+        let member = |org: &Draft| org.members.iter().any(|m| m.agent_id == row.id);
+        let what = match row.subject {
+            Subject::Position => position(&file, Some(&row.id)).or(position(old, Some(&row.id))).map(|p| format!("职位「{}」", p.name)),
+            Subject::Member => (member(old) || member(&file)).then(|| format!("成员 {}", name(&row.id))),
+        };
+        let message = match what {
+            Some(what) => format!("勾选的第 {} 行，{what}：工资系数{why}", i + 1),
+            None => format!("勾选的第 {} 行不是组织架构或文件里的职位或成员", i + 1),
+        };
+        let members = if row.subject == Subject::Member { about(&[&row.id], name) } else { Vec::new() };
+        unknown.push(Problem { path: format!("acceptPay[{i}]"), message, members });
+    }
+    if !unknown.is_empty() {
+        return Err(unknown);
     }
     let accepts = |subject, id: &str| yes.contains(&Row { subject, id: id.into() });
     let mut next = file.clone();
@@ -210,31 +226,89 @@ pub fn settle(old: &Draft, file: Draft, accepted: &[Row]) -> Result<Draft, Probl
             p.pay_multiplier_pct = pct(old, Some(&p.id));
         }
     }
+    // The positions and the members the file does not have, kept for those who do not move.
+    let mut kept: Vec<(&Position, Vec<&str>)> = Vec::new();
+    let mut back: Vec<&str> = Vec::new();
     for m in moves(old, &file) {
         if accepts(Subject::Member, m.agent_id) || pct(&next, m.to) == pct(old, m.from) {
             continue;
         }
-        if let Some(held) = position(old, m.from).filter(|held| position(&next, Some(&held.id)).is_none()) {
-            next.positions.push(held.clone());
+        if let Some(held) = position(old, m.from).filter(|held| position(&file, Some(&held.id)).is_none()) {
+            match kept.iter_mut().find(|(p, _)| p.id == held.id) {
+                Some((_, holders)) => holders.push(m.agent_id),
+                None => {
+                    kept.push((held, vec![m.agent_id]));
+                    next.positions.push(held.clone());
+                }
+            }
         }
         let position_id = m.from.map(String::from);
         match next.members.iter_mut().find(|row| row.agent_id == m.agent_id) {
             Some(row) => row.position_id = position_id,
-            None => next.members.push(Member {
-                agent_id: m.agent_id.into(),
-                position_id,
-                department_id: None,
-                reports_to: None,
-                personal_duty: String::new(),
-                limits: Limits::default(),
-            }),
+            None => {
+                back.push(m.agent_id);
+                next.members.push(Member {
+                    agent_id: m.agent_id.into(),
+                    position_id,
+                    department_id: None,
+                    reports_to: None,
+                    personal_duty: String::new(),
+                    limits: Limits::default(),
+                });
+            }
         }
     }
-    // The file passed on its own, so this is about a position or member that stays beside it.
-    next.check().map_err(|_| Problem {
-        path: "acceptPay".into(),
-        message: "没勾的成员要留在文件里没有的职位上，但那个职位和文件里的重名，或者加上它就超过数量上限了。勾上这些成员的工资系数，再导入"
-            .into(),
-    })?;
+    let crowded = crowded(&file, &kept, &back, name);
+    if !crowded.is_empty() {
+        return Err(crowded);
+    }
+    next.check_all()?;
     Ok(next)
+}
+
+/// `Problem::members` for these ids.
+fn about(ids: &[&str], name: &dyn Fn(&str) -> String) -> Vec<(String, String)> {
+    ids.iter().map(|id| ((*id).to_owned(), name(id))).collect()
+}
+
+/// Why what stays beside the file does not fit, by name: which members were not ticked, which position
+/// they stay on, and what is in the way. The file passed on its own, so this is all there can be.
+fn crowded(file: &Draft, kept: &[(&Position, Vec<&str>)], back: &[&str], name: &dyn Fn(&str) -> String) -> Vec<Problem> {
+    let names = |ids: &[&str]| ids.iter().map(|id| name(id)).collect::<Vec<_>>().join("、");
+    let mut found: Vec<(String, Vec<&str>)> = Vec::new();
+    for (held, holders) in kept {
+        if file.positions.iter().any(|p| model::same_name(&p.name, &held.name)) {
+            let (who, position) = (names(holders), &held.name);
+            let message = format!(
+                "成员 {who} 的工资系数没勾，要留在现在的职位「{position}」上，但文件里另有一个职位也叫「{position}」，重名了。勾上 {who} 的工资系数，再导入"
+            );
+            found.push((message, holders.clone()));
+        }
+    }
+    let positions = file.positions.len() + kept.len();
+    if positions > model::POSITIONS.1 {
+        let list: Vec<String> = kept.iter().map(|(held, holders)| format!("「{}」（{}）", held.name, names(holders))).collect();
+        let message = format!(
+            "文件里有 {} 个职位，没勾工资系数的成员还要留住 {} 个：{}。加起来 {positions} 个，最多 {} 个。至少让其中 {} 个不用留：把括号里的成员都勾上，再导入",
+            file.positions.len(),
+            kept.len(),
+            list.join("、"),
+            model::POSITIONS.1,
+            positions - model::POSITIONS.1
+        );
+        found.push((message, kept.iter().flat_map(|(_, holders)| holders.iter().copied()).collect()));
+    }
+    let members = file.members.len() + back.len();
+    if members > model::MEMBERS_MAX {
+        let message = format!(
+            "文件里有 {} 位成员，另有 {} 位文件里没有、工资系数又没勾，要留在现在的职位上：{}。加起来 {members} 位，最多 {} 位。至少勾上其中 {} 位，再导入",
+            file.members.len(),
+            back.len(),
+            names(back),
+            model::MEMBERS_MAX,
+            members - model::MEMBERS_MAX
+        );
+        found.push((message, back.to_vec()));
+    }
+    found.into_iter().map(|(message, who)| Problem { path: "acceptPay".into(), message, members: about(&who, name) }).collect()
 }

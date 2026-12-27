@@ -367,7 +367,7 @@ const OrgPage: React.FC<{ org: OrgSnapshot }> = ({ org }) => {
 
       <OrgTransfer
         enforced={org.enforced} dirty={dirty} nameOf={nameOf}
-        onImported={() => { setDraft(null); setAsking(false); setTemplate(null); setNotice({ tone: 'ok', text: ORG_TEXT.imported }); }}
+        onImported={(changed) => { setDraft(null); setAsking(false); setTemplate(null); setNotice({ tone: 'ok', text: changed ? ORG_TEXT.imported : ORG_TEXT.importedNothing }); }}
       />
 
       <AlwaysTrue />
