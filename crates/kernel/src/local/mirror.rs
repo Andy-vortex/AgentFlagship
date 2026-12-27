@@ -34,6 +34,12 @@ const NO_IGNORES: &str = "agentoffice-no-ignores";
 /// Set, it also keeps git from its default place for that list (`$XDG_CONFIG_HOME/git/ignore`,
 /// `~/.config/git/ignore`).
 const IGNORES_KEY: &str = "core.excludesfile";
+/// The same for the attributes the user gives files in all their repositories (`core.attributesFile`, by
+/// default `$XDG_CONFIG_HOME/git/attributes`): `merge=ours` or `merge=union` there made one of two
+/// members' conflicting edits win, or kept both, without a word. `info/attributes` answers only for the
+/// attributes it names; the `.gitattributes` files of the project still count.
+const NO_ATTRIBUTES: &str = "agentoffice-no-attributes";
+const ATTRIBUTES_KEY: &str = "core.attributesfile";
 
 /// `git add` / `git commit` of an import may take long (design 4.3); they never use the 15 s limit
 /// of `worktree.rs`.
@@ -56,7 +62,7 @@ const MOVE_PAUSE: Duration = Duration::from_millis(200);
 pub const ATTRIBUTES: &str = "* -text -eol -filter -ident -working-tree-encoding\n";
 pub const IDENTITY_NAME: &str = "AgentOffice";
 pub const IDENTITY_EMAIL: &str = "agentoffice@localhost.invalid";
-/// Repository settings of every mirror (design 4.1); `core.hooksPath`, `core.excludesFile` and, on
+/// Repository settings of every mirror (design 4.1); `core.hooksPath`, `own_lists` and, on
 /// Windows, `core.filemode=false` are added by `configure`.
 pub const FIXED_CONFIG: &[(&str, &str)] = &[
     ("core.autocrlf", "false"),
@@ -750,34 +756,47 @@ async fn set_config(repo: &Path, key: &str, value: &str) -> Result<(), MirrorErr
     }
 }
 
-/// The mirror's ignore list for all repositories is its own empty file. An import sets it up; copies
-/// made before that get it here, before a sync looks at them and before any run starts on them
-/// (`work::mark`), also one that goes on without a sync. An error means that a member's files could
+/// The settings that point git at the empty files of the copy at `mirror`, in place of the lists the user
+/// keeps for all their repositories.
+fn own_lists(mirror: &Path) -> [(&'static str, PathBuf); 2] {
+    [(IGNORES_KEY, NO_IGNORES), (ATTRIBUTES_KEY, NO_ATTRIBUTES)].map(|(key, name)| (key, mirror.join(".git").join(name)))
+}
+
+/// The files of `own_lists` are there and empty.
+fn empty_lists(area: &Area) -> Result<(), MirrorError> {
+    own_lists(&area.mirror()).iter().try_for_each(|(_, file)| area.empty(file))
+}
+
+/// The mirror's ignore list and attributes for all repositories are its own empty files. An import sets
+/// them up; copies made before that get them here, before a sync looks at them and before any run starts
+/// on them (`work::mark`), also one that goes on without a sync. An error means that a member's work could
 /// still go missing without a word, so nothing may start. Git itself changes the config of a copy that
 /// is in use: it replaces the file whole.
-pub async fn only_own_ignores(area: &Area) -> Result<(), MirrorError> {
+pub async fn only_own_lists(area: &Area) -> Result<(), MirrorError> {
+    empty_lists(area)?;
     let mirror = area.mirror();
-    let file = mirror.join(".git").join(NO_IGNORES);
-    area.empty(&file)?;
-    let place = file.to_string_lossy();
-    let wanted = [(IGNORES_KEY, &*place)];
+    let wanted = own_lists(&mirror).map(|(key, file)| (key, file.to_string_lossy().into_owned()));
+    let wanted = wanted.each_ref().map(|(key, place)| (*key, place.as_str()));
     if read_back(&mirror, &wanted).await?.is_ok() {
         return Ok(());
     }
-    set_config(&mirror, IGNORES_KEY, &place).await?;
+    for (key, place) in wanted {
+        if read_back(&mirror, &[(key, place)]).await?.is_err() {
+            set_config(&mirror, key, place).await?;
+        }
+    }
     read_back(&mirror, &wanted).await?.map_err(MirrorError::Git)
 }
 
-/// Writes the settings, `info/attributes`, `info/exclude`, the empty hooks folder and the empty ignore
-/// list of a fresh repository at `repo`, which will live at `final_place`.
+/// Writes the settings, `info/attributes`, `info/exclude`, the empty hooks folder and the empty lists
+/// of a fresh repository at `repo`, which will live at `final_place`.
 async fn configure(area: &Area, repo: &Path, final_place: &Path, options: &ScanOptions<'_>) -> Result<(), MirrorError> {
     let hooks = final_place.join(".git").join(NO_HOOKS);
     let hooks_text = hooks.to_string_lossy();
     let mut settings: Vec<(&str, &str)> = FIXED_CONFIG.to_vec();
     settings.push(("core.hookspath", &hooks_text));
-    let ignores = final_place.join(".git").join(NO_IGNORES);
-    let ignores_text = ignores.to_string_lossy();
-    settings.push((IGNORES_KEY, &ignores_text));
+    let lists = own_lists(final_place).map(|(key, file)| (key, file.to_string_lossy().into_owned()));
+    settings.extend(lists.iter().map(|(key, place)| (*key, place.as_str())));
     if cfg!(windows) {
         settings.push(("core.filemode", "false"));
     }
@@ -785,7 +804,9 @@ async fn configure(area: &Area, repo: &Path, final_place: &Path, options: &ScanO
     let info = repo.join(".git").join("info");
     area.make_dir(&info)?;
     area.make_dir(&repo.join(".git").join(NO_HOOKS))?;
-    area.put(&repo.join(".git").join(NO_IGNORES), b"")?;
+    for (_, file) in own_lists(repo) {
+        area.put(&file, b"")?;
+    }
     area.put(&info.join("attributes"), ATTRIBUTES.as_bytes())?;
     area.put(&info.join("exclude"), exclude_text(options).as_bytes())
 }
@@ -977,11 +998,11 @@ pub async fn sync(
     if !mirror.join(".git").is_dir() {
         return Err(MirrorError::NotImported);
     }
-    // First: a link in the place of our own file is taken out here, and is no reason to give up.
-    area.empty(&mirror.join(".git").join(NO_IGNORES))?;
+    // First: a link in the place of one of our own files is taken out here, and is no reason to give up.
+    empty_lists(area)?;
     area.free_of_links()?;
     // Before the first look: what the user's list hides would be found only after it was added.
-    only_own_ignores(area).await?;
+    only_own_lists(area).await?;
     let repaired = !status(&mirror, SYNC_GIT_LIMIT).await?.is_empty();
     if repaired {
         restore(area, &mirror, "HEAD").await?;

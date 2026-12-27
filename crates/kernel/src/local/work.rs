@@ -170,10 +170,10 @@ pub async fn claim(state: &Shared, project: &LocalProject, deleting: bool) -> Ap
 
 /// Marks a run as working on the project for every other process, until the lock is dropped. Every run
 /// on a local folder passes here before a member starts, also one that goes on after an interruption and
-/// is not synced: its copy may be from a version that let the user's global ignore list hide results.
+/// is not synced: its copy may be from a version that let the user's global git settings lose results.
 pub async fn mark(state: &Shared, project: &LocalProject, run_id: &str) -> Result<FileLock, String> {
-    own_ignores(state, project).await.map_err(|e| {
-        let what = "没法让程序里保存的那一份不受你电脑上的全局 git 忽略清单影响";
+    own_lists(state, project).await.map_err(|e| {
+        let what = "没法让程序里保存的那一份不受你电脑上的全局 git 忽略清单和属性文件影响";
         match e {
             MirrorError::Blocked(why) => format!("{what}：{why}为免漏收成果，没有开始；你的文件夹没有改动。"),
             e => format!("{what}：{e}。为免漏收成果，没有开始；你的文件夹没有改动，请重试。"),
@@ -184,9 +184,9 @@ pub async fn mark(state: &Shared, project: &LocalProject, run_id: &str) -> Resul
     marked.map_err(|e| no_lock(&e))?.ok_or_else(|| "这一轮任务正在另一个进程里执行，没有重复开始。".into())
 }
 
-async fn own_ignores(state: &Shared, project: &LocalProject) -> Result<(), MirrorError> {
+async fn own_lists(state: &Shared, project: &LocalProject) -> Result<(), MirrorError> {
     let base = files::base(&state.data_dir, &project.id).ok_or_else(|| MirrorError::Io("not a project id".into()))?;
-    mirror::only_own_ignores(&mirror::Area::new(&base, &project.root_path)?).await
+    mirror::only_own_lists(&mirror::Area::new(&base, &project.root_path)?).await
 }
 
 /// A local folder project held for one approval: nothing else syncs or writes it back meanwhile.

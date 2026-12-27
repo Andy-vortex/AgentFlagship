@@ -1,5 +1,6 @@
-//! The ignore list a user keeps for all their repositories does not reach the internal copy: what a
-//! member writes there is listed whatever that list says, in new copies and in those of older versions.
+//! The ignore list and the attributes a user keeps for all their repositories do not reach the internal
+//! copy, a new one or one of an older version: what a member writes there is listed whatever that list
+//! says, and two members' conflicting edits conflict.
 
 use std::ffi::OsString;
 use std::process::{Command, Stdio};
@@ -43,19 +44,25 @@ async fn ask(dir: &Path, args: &[&str]) -> String {
     out.stdout.trim_end().to_string()
 }
 
+const LISTS: [(&str, &str); 2] = [("core.excludesFile", "agentoffice-no-ignores"), ("core.attributesFile", "agentoffice-no-attributes")];
+
 /// The copy as a version before this setting left it.
 async fn as_before(area: &Area) {
     let mirror = area.mirror();
-    ask(&mirror, &["config", "--local", "--unset-all", "core.excludesFile"]).await;
-    fs::remove_file(mirror.join(".git").join("agentoffice-no-ignores")).unwrap();
+    for (key, name) in LISTS {
+        ask(&mirror, &["config", "--local", "--unset-all", key]).await;
+        fs::remove_file(mirror.join(".git").join(name)).unwrap();
+    }
 }
 
 async fn assert_own_list(area: &Area) {
     let mirror = area.mirror();
-    let file = mirror.join(".git").join("agentoffice-no-ignores");
-    // `--get-all`: there once.
-    assert_eq!(PathBuf::from(ask(&mirror, &["config", "--local", "--get-all", "core.excludesFile"]).await), file);
-    assert_eq!(fs::read(&file).unwrap(), b"", "it must be there and empty");
+    for (key, name) in LISTS {
+        let file = mirror.join(".git").join(name);
+        // `--get-all`: there once.
+        assert_eq!(PathBuf::from(ask(&mirror, &["config", "--local", "--get-all", key]).await), file);
+        assert_eq!(fs::read(&file).unwrap(), b"", "{name} must be there and empty");
+    }
 }
 
 /// Runs in a child test process that the test below started as a user with a global ignore list of
@@ -101,6 +108,88 @@ async fn helper_entry() {
 // at its default places once the copy has a list of its own. The homes are folders of this test.
 #[tokio::test]
 async fn no_global_ignore_list_reaches_the_copy() {
+    each_place("helper_entry", "ignore", "excludesFile", "*.log\n");
+}
+
+/// What two members' edits of the same line of `file` come to in `dir`: whether git says they conflict.
+async fn conflicts(dir: &Path, file: &str) -> bool {
+    const WHO: [&str; 6] = ["-c", "user.name=T", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false"];
+    let base = ask(dir, &["rev-parse", "HEAD"]).await;
+    let name = file.replace('.', "-");
+    for who in ["one", "two"] {
+        ask(dir, &["checkout", "-q", "-b", &format!("{who}-{name}"), &base]).await;
+        fs::write(dir.join(file), format!("{who}\n")).unwrap();
+        ask(dir, &[&WHO[..], &["commit", "-q", "-a", "-m", who]].concat()).await;
+    }
+    let merged = worktree::git(dir, &[&WHO[..], &["merge", "--no-ff", "-m", "both", &format!("one-{name}")]].concat()).await;
+    if !merged.ok {
+        // It is the conflict that stopped it.
+        assert_eq!(ask(dir, &["diff", "--name-only", "--diff-filter=U"]).await, file, "{merged:?}");
+        ask(dir, &["merge", "--abort"]).await;
+    }
+    ask(dir, &["checkout", "-q", &base]).await;
+    !merged.ok
+}
+
+/// The attributes git gives the two files, without those `info/attributes` takes away.
+async fn attributes(dir: &Path) -> Vec<String> {
+    let all = ask(dir, &["check-attr", "--all", "--", "a.txt", "b.md"]).await;
+    all.lines().filter(|line| !line.ends_with(": unset")).map(str::to_string).collect()
+}
+
+/// As `helper_entry`, for a user whose attributes settle every conflict.
+#[tokio::test]
+async fn attributes_entry() {
+    let Some(dir) = std::env::var_os(HELPER_DIR) else { return };
+    let dir = PathBuf::from(dir);
+    let user = dir.join("user");
+    // They are really in force here: an ordinary repository never sees a conflict.
+    let plain = dir.join("plain");
+    for folder in [&user, &plain] {
+        put(&folder.join("a.txt"), b"a\n");
+        put(&folder.join("b.md"), b"b\n");
+    }
+    ask(&plain, &["init", "-q", "-b", "main"]).await;
+    ask(&plain, &["add", "."]).await;
+    let who = ["-c", "user.name=T", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false"];
+    ask(&plain, &[&who[..], &["commit", "-q", "-m", "first"]].concat()).await;
+    let there = attributes(&plain).await.join("\n");
+    for one in [
+        "a.txt: merge: ours",
+        "a.txt: eol: crlf",
+        "a.txt: filter: evil",
+        "a.txt: diff: evil",
+        "a.txt: export-ignore: set",
+        "b.md: merge: union",
+    ] {
+        assert!(there.contains(one), "{one} is not in force: {there}");
+    }
+    assert!(!conflicts(&plain, "a.txt").await && !conflicts(&plain, "b.md").await, "the attributes settle nothing here");
+
+    let area = Area::new(&dir.join("data").join("p1"), &user).unwrap();
+    import_plain(&area).await.unwrap();
+    let tree = dir.join("tree");
+    ask(&area.mirror(), &["worktree", "add", "-q", "-b", "member", tree.to_str().unwrap()]).await;
+    assert_eq!(attributes(&tree).await, Vec::<String>::new(), "a new copy");
+    assert!(conflicts(&tree, "a.txt").await && conflicts(&tree, "b.md").await, "a new copy settled a conflict");
+
+    as_before(&area).await;
+    assert!(attributes(&tree).await.contains(&"a.txt: merge: ours".to_string()), "an old copy lets the global attributes in");
+    sync_plain(&area).await.unwrap();
+    assert_own_list(&area).await;
+    assert_eq!(attributes(&tree).await, Vec::<String>::new(), "an old copy after a sync");
+}
+
+// The same for the attributes a user gives files in all their repositories.
+#[tokio::test]
+async fn no_global_attributes_reach_the_copy() {
+    let text = "* merge=ours eol=crlf filter=evil diff=evil export-ignore\n*.md merge=union -text\n";
+    each_place("attributes_entry", "attributes", "attributesFile", text);
+}
+
+/// Runs `helper` once for each place git reads such a list from: its default ones (the file `name`) and
+/// those `core.<key>` names; the list holds `text`.
+fn each_place(helper: &str, name: &str, key: &str, text: &str) {
     let root = util::test_dir("dlv3-global");
     let mut rounds = Vec::new();
     for place in ["home default", "xdg default", "user config", "system config"] {
@@ -108,27 +197,30 @@ async fn no_global_ignore_list_reaches_the_copy() {
         let (home, xdg) = (dir.join("home"), dir.join("xdg"));
         fs::create_dir_all(&home).unwrap();
         fs::create_dir_all(&xdg).unwrap();
-        let list = dir.join("my-ignores");
-        let pointing = format!("[core]\n\texcludesFile = \"{}\"\n", list.to_string_lossy().replace('\\', "/"));
+        let list = dir.join("my-list");
+        let pointing = format!("[core]\n\t{key} = \"{}\"\n", list.to_string_lossy().replace('\\', "/"));
         let mut env: Vec<(&str, OsString)> = vec![("HOME", home.clone().into()), ("USERPROFILE", home.clone().into())];
         match place {
-            "home default" => put(&home.join(".config/git/ignore"), b"*.log\n"),
+            "home default" => put(&home.join(".config/git").join(name), text.as_bytes()),
             "xdg default" => {
-                put(&xdg.join("git/ignore"), b"*.log\n");
+                put(&xdg.join("git").join(name), text.as_bytes());
                 env.push(("XDG_CONFIG_HOME", xdg.into()));
             }
             _ => {
-                put(&list, b"*.log\n");
-                put(&home.join(if place == "user config" { ".gitconfig" } else { "system" }), pointing.as_bytes());
+                put(&list, text.as_bytes());
+                put(&dir.join("points"), pointing.as_bytes());
             }
         }
+        // The driver that keeps our side, as people define it.
+        let points = if place == "user config" { pointing.as_str() } else { "" };
+        put(&home.join(".gitconfig"), format!("[merge \"ours\"]\n\tdriver = true\n{points}").as_bytes());
         env.push(if place == "system config" {
-            ("GIT_CONFIG_SYSTEM", home.join("system").into())
+            ("GIT_CONFIG_SYSTEM", dir.join("points").into())
         } else {
             ("GIT_CONFIG_NOSYSTEM", "1".into())
         });
         let mut command = Command::new(std::env::current_exe().unwrap());
-        command.args(["local::mirror::ignores_tests::helper_entry", "--exact", "--test-threads=1"]);
+        command.args([&format!("local::mirror::ignores_tests::{helper}"), "--exact", "--test-threads=1"]);
         for name in ["XDG_CONFIG_HOME", "GIT_CONFIG_GLOBAL", "GIT_CONFIG_SYSTEM", "GIT_CONFIG_NOSYSTEM"] {
             command.env_remove(name);
         }
