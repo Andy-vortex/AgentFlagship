@@ -2,6 +2,7 @@
 
 use std::path::Path;
 
+use super::super::held::FREE;
 use super::*;
 
 /// Every source file of the kernel but the tests: its path with `/`, and its code.

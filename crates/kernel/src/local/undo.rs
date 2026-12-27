@@ -8,13 +8,13 @@ use std::path::Path;
 use serde_json::{Value, json};
 
 use super::drift::Now;
+use super::held::{Held, denied};
 use super::journal::{Journal, JournalOp, OpKind};
 use super::mirror::out::{self, Back};
 use super::names::twins;
 use super::over::{Disk, unknown_undo, unsure_undo};
 use super::publish::{
-    AWAY, COPY_BEHIND, Fate, Held, Place, Theirs, UNDO, UNTOLD, WRITE, also, blocking, denied, every, forward, half, names, new_id, store,
-    text, writer,
+    AWAY, COPY_BEHIND, Fate, Place, Theirs, UNDO, UNTOLD, WRITE, also, blocking, every, forward, half, names, new_id, store, text, writer,
 };
 use super::receipt::put_back_words;
 use super::registry::{self, LocalProject};

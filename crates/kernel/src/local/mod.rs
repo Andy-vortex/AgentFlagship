@@ -6,6 +6,7 @@
 
 pub mod drift;
 mod files;
+mod held;
 pub mod jobs;
 pub(crate) mod journal;
 pub mod lock;
