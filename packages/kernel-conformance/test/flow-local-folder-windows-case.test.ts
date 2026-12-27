@@ -6,7 +6,7 @@ import { describe, it } from 'node:test';
 import { kernelLogTail, waitForDelivery } from '../src/flow.js';
 import { traced } from '../src/steps.js';
 import { openForWork, type Work } from './local.js';
-import { bytes, click, deliverWhile, memberIn, tree, tried, undo } from './local-platform.js';
+import { bytes, click, deliverWhile, memberIn, told, tree, tried, undo } from './local-platform.js';
 
 // Local folder projects on Windows (design ext-local-folder.md 4.7): names that differ only in case, which the disk
 // takes for one. What is asserted is the user's folder, name for name and byte for byte.
@@ -40,7 +40,7 @@ describe('local folder projects on Windows: names that differ only in case', { s
     assert.deepEqual(tree(p.folder), mine);
   }));
 
-  it('a name the member changed only in its case, with new content: refused with the reason, or the user\'s name stays and the content is written', { timeout: 170_000 }, traced(async t => {
+  it('a name the member changed only in its case, with new content, is refused with the reason', { timeout: 170_000 }, traced(async t => {
     const p = await openForWork(t, { 'src/Readme.md': '第一版\n' });
     const mine = tree(p.folder);
     // As Git does it: the old name goes and the new one comes.
@@ -53,18 +53,27 @@ describe('local folder projects on Windows: names that differ only in case', { s
     assert.match(second.writeBack.message, /src\/README\.md：和“src\/Readme\.md”只差大小写/u);
     assert.deepEqual(tree(p.folder), mine);
     assert.equal((await click(p, moved, 'end')).status, 200);
+  }));
 
-    // And as a file manager does it: Git keeps the name it knows, the content is the member's.
-    const plain = await deliverWhile(p, { 'src/c.txt': 'c\n' }, async () => {
+
+  it('a name the member changed as a file manager does leaves the user one whole file under its name, and what was not taken is named', { timeout: 170_000 }, traced(async t => {
+    const p = await openForWork(t, { 'src/Readme.md': '第一版\n' });
+    const mine = tree(p.folder);
+    const run = await deliverWhile(p, { 'src/c.txt': 'c\n' }, async () => {
       const src = path.join(memberIn(p), 'src');
       renameSync(path.join(src, 'Readme.md'), path.join(src, 'README.md'));
       writeFileSync(path.join(src, 'README.md'), '成员写的\n');
     });
-    const third = await waitForDelivery(p.kernel, p.sessionId, plain, tried) as any;
-    assert.equal(third.reason, 'MERGED', state(p, third));
-    assert.deepEqual(tree(p.folder), { ...mine, 'src/Readme.md': bytes('成员写的\n'), 'src/c.txt': bytes('c\n') });
+    const receipt = await waitForDelivery(p.kernel, p.sessionId, run, tried) as any;
+    assert.equal(receipt.reason, 'MERGED', state(p, receipt));
+    const { 'src/Readme.md': file, ...rest } = tree(p.folder);
+    assert.deepEqual({ ...rest, 'src/Readme.md': mine['src/Readme.md'] }, { ...mine, 'src/c.txt': bytes('c\n') });
+    // The member may be sent back for it (the stub then leaves the name alone); that has to say for which file.
+    if (file !== bytes('成员写的\n')) {
+      assert.equal(file, mine['src/Readme.md']);
+      assert.match(await told(p), /"reworkReason":"[^"]*src\/Readme\.md/iu);
+    }
   }));
-
 
   it('a file whose name the member changed only in its case, and nothing else, is not lost', { timeout: 170_000 }, traced(async t => {
     const p = await openForWork(t, { 'src/Readme.md': '第一版\n' });

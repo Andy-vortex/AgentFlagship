@@ -93,7 +93,11 @@ describe('local folder projects on Linux and macOS', { skip: skipSuite }, () => 
     assert.doesNotMatch(said, /你也(?:新建了同名的文件|改了它)/u, 'the user did nothing: ' + state(p, receipt));
     if (receipt.reason === 'MERGED') {
       const same = Object.keys(now).filter(name => name.normalize('NFC') === 'src/' + COMPOSED);
-      assert.deepEqual(same.map(name => now[name]), ['644 ' + bytes('成员写的\n')], 'one file with the member\'s content: ' + JSON.stringify(now));
+      assert.equal(same.length, 1, 'more or less than one file with that name: ' + JSON.stringify(now));
+      // The member may be sent back for the file (the stub then leaves the name alone); that has to say for which.
+      if (disk.ignoresForm && now[same[0]] === before['src/' + DECOMPOSED]) {
+        assert.ok([...said.matchAll(/"reworkReason":"([^"]*)"/gu)].some(m => m[1].normalize('NFC').includes('src/' + COMPOSED)), state(p, receipt));
+      } else assert.equal(now[same[0]], '644 ' + bytes('成员写的\n'));
       assert.equal(now['src/a.txt'], '644 ' + bytes('a\n'));
       const undone = await undo(p, run, receipt);
       assert.equal(undone.status, 200, JSON.stringify(undone.body));
@@ -112,7 +116,7 @@ describe('local folder projects on Linux and macOS', { skip: skipSuite }, () => 
     assert.deepEqual(tree(p.folder), { ...before, 'src/b.txt': '644 ' + bytes('b\n') });
   }));
 
-  it('a name the member changed only in its case: written, or refused with the reason, and never two files or none', { timeout: 170_000 }, traced(async t => {
+  it('a name the member changed only in its case, as a file manager does, leaves one whole file, and undo brings the old one back', { timeout: 170_000 }, traced(async t => {
     const p = await openForWork(t, { 'src/Readme.md': '第一版\n' });
     const before = tree(p.folder);
     const src = () => path.join(memberIn(p), 'src');
@@ -123,10 +127,14 @@ describe('local folder projects on Linux and macOS', { skip: skipSuite }, () => 
     });
     const first = await waitForDelivery(p.kernel, p.sessionId, plain, tried) as any;
     assert.equal(first.reason, 'MERGED', state(p, first));
-    // Git on a disk that ignores case keeps the name it knows; the content is the member's.
+    const { 'src/Readme.md': original, ...others } = before;
+    const own = '644 ' + bytes('成员写的\n');
+    // On a disk that ignores case Git keeps the name it knows, and the member may be sent back for the file (the stub
+    // then leaves the name alone); that has to say for which.
+    const takenBack = disk.ignoresCase && tree(p.folder)['src/Readme.md'] === original;
+    if (takenBack) assert.match(await told(p), /"reworkReason":"[^"]*src\/Readme\.md/iu);
     const name = disk.ignoresCase ? 'src/Readme.md' : 'src/README.md';
-    const { 'src/Readme.md': _old, ...others } = before;
-    const now = { ...others, 'src/a.txt': '644 ' + bytes('a\n'), [name]: '644 ' + bytes('成员写的\n') };
+    const now = { ...others, 'src/a.txt': '644 ' + bytes('a\n'), [name]: takenBack ? original : own };
     assert.deepEqual(tree(p.folder), now);
     for (const f of first.writeBack.files) if (f.kind !== 'deleted') assert.ok(files(p.folder).includes(f.path), 'the receipt names a file the disk does not have: ' + f.path);
     const back = await undo(p, plain, first);
