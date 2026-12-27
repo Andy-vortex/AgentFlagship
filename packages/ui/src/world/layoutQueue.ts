@@ -7,7 +7,8 @@
 // - what the page shows is the kernel's layout with the waiting changes on top (replayLayout);
 // - an unknown result (no answer, a 5xx) keeps the change and tries again after growing pauses, a few times
 //   only, then retry() (「再试一次」) tries again. Sending a placement twice is safe: the kernel answers 200
-//   for a piece that already stands exactly there;
+//   for a piece that already stands exactly there. Meanwhile the world is read again, and what it says counts: the change
+//   is there (stored after all), the office was rearranged (overtaken, as below), or it is not there yet (`checked`);
 // - a refusal drops the change and says so (`refused`), and the world is read again. A 409 LAYOUT_CONFLICT
 //   means the office was rearranged elsewhere: every placement still waiting was decided on the old picture,
 //   so all of them are dropped and named, never written over what the other page did.
@@ -43,6 +44,8 @@ export interface LayoutSaveState {
   failed: boolean;
   /** After such a failure: another try is scheduled by itself. */
   retrying: boolean;
+  /** The world was read again after that failure, and the first waiting change is not stored. */
+  checked?: true;
   /** Changes that were refused, until the next change or dismissRefused(). */
   refused: readonly LayoutRefusal[];
 }
@@ -58,10 +61,12 @@ export interface LayoutIo {
   revision(): number;
   /** Whether a piece stands in the newest layout from the kernel. */
   stands(ownedId: string): boolean;
+  /** Whether the newest layout from the kernel is already as this change wants it. */
+  holds(change: LayoutChange): boolean;
   /** The new save state, with the kernel's new layout when one was answered: shown together, in one step. */
   publish(state: LayoutSaveState, layout?: WorldLayout): void;
-  /** Reads the world again. */
-  reload(): Promise<void>;
+  /** Reads the world again; false when it could not be read. */
+  reload(): Promise<boolean>;
 }
 
 export interface LayoutQueue {
@@ -74,7 +79,10 @@ export interface LayoutQueue {
   reset(): void;
 }
 
-interface Entry { change: LayoutChange; quiet: boolean; done: (outcome: LayoutOutcome) => void }
+/** `stood`: whether the piece stood in the kernel's layout when this was decided. `asked`: the revision it was sent with when no clear answer came: nobody knows whether it was stored. */
+interface Entry { change: LayoutChange; quiet: boolean; stood: boolean; done: (outcome: LayoutOutcome) => void; asked?: number }
+
+const OVERTAKEN: WorldApiError = { kind: 'world', status: 409, code: 'LAYOUT_CONFLICT', message: '办公室的布置刚在别处改过，请看过最新的样子再摆' };
 
 /** What a change is about: a piece of furniture or a decor place. */
 export function layoutTarget(change: LayoutChange): string {
@@ -103,6 +111,7 @@ export function createLayoutQueue(io: LayoutIo, options: { retryMs?: readonly nu
   let entries: Entry[] = [];
   let refused: LayoutRefusal[] = [];
   let failed = false;
+  let checked = false;
   /** One loop sends at a time; `sending` is the change on its way (it cannot be replaced any more). */
   let running = false;
   let sending: Entry | null = null;
@@ -112,11 +121,43 @@ export function createLayoutQueue(io: LayoutIo, options: { retryMs?: readonly nu
   let epoch = 0;
 
   const publish = (layout?: WorldLayout) =>
-    io.publish({ changes: entries.map((e) => e.change), failed, retrying: timer !== null, refused }, layout);
+    io.publish({ changes: entries.map((e) => e.change), failed, retrying: timer !== null, refused, ...(failed && checked ? { checked: true as const } : {}) }, layout);
   const clearTimer = () => {
     if (timer !== null) clearTimeout(timer);
     timer = null;
   };
+
+  const stored = (entry: Entry, layout?: WorldLayout) => {
+    entries = entries.filter((e) => e !== entry);
+    failed = false;
+    retries = 0;
+    publish(layout);
+    entry.done({ ok: true });
+  };
+
+  /** Takes a refused change out and names it; overtaken by another page, every waiting placement goes with it. */
+  const refuse = (entry: Entry, error: WorldApiError, conflict: boolean): Entry[] => {
+    const gone = conflict ? entries.filter((e) => e.change.kind === 'place') : [entry];
+    entries = entries.filter((e) => !gone.includes(e));
+    failed = false;
+    retries = 0;
+    // Named once per piece: a newer change of the same piece may have been waiting behind the refused one.
+    const told = new Map(gone.filter((e) => !e.quiet).map((e) => [layoutTarget(e.change), {
+      change: e.change, error, conflict, ...(e.change.kind === 'place' && (e.stood || io.stands(e.change.ownedId)) ? { moving: true as const } : {}),
+    }]));
+    refused = [...refused, ...told.values()];
+    publish();
+    return gone;
+  };
+
+  /** No clear answer: what the world says when it is read again decides, without waiting for the next try. */
+  async function readBack(entry: Entry, at: number): Promise<void> {
+    const read = await io.reload();
+    if (at !== epoch || entries[0] !== entry || running || !failed || !read) return;
+    if (io.revision() !== entry.asked) return run();
+    checked = true;
+    publish();
+  }
 
   async function run(): Promise<void> {
     if (running) return;
@@ -126,22 +167,31 @@ export function createLayoutQueue(io: LayoutIo, options: { retryMs?: readonly nu
     while (entries.length) {
       const entry = entries[0];
       const revision = io.revision();
+      if (entry.asked !== undefined && entry.asked !== revision) {
+        // Read again since it was sent: it was stored after all, or another page was faster.
+        if (io.holds(entry.change)) {
+          stored(entry);
+          continue;
+        }
+        if (entry.change.kind === 'place') {
+          for (const e of refuse(entry, OVERTAKEN, true)) e.done({ ok: false, reason: 'refused', error: OVERTAKEN, conflict: true });
+          continue;
+        }
+      }
       sending = entry;
       const result = await io.send(entry.change, revision);
       if (at !== epoch) return;
       sending = null;
       if (result.ok) {
-        entries = entries.filter((e) => e !== entry);
-        failed = false;
-        retries = 0;
-        publish(result.value.layout);
-        entry.done({ ok: true });
+        stored(entry, result.value.layout);
         continue;
       }
       const error = result.error;
       // A kernel without the layout routes (404 without a code, 501) will not grow them: refused, not retried.
       if (error.kind !== 'unavailable' && purchaseResultUnknown(error)) {
         failed = true;
+        checked = false;
+        entry.asked = revision;
         const pause = retryMs[retries];
         if (pause !== undefined) {
           retries += 1;
@@ -149,19 +199,11 @@ export function createLayoutQueue(io: LayoutIo, options: { retryMs?: readonly nu
         }
         running = false;
         publish();
+        void readBack(entry, at);
         return;
       }
       const conflict = error.kind === 'world' && error.code === 'LAYOUT_CONFLICT';
-      const gone = conflict ? entries.filter((e) => e.change.kind === 'place') : [entry];
-      entries = entries.filter((e) => !gone.includes(e));
-      failed = false;
-      retries = 0;
-      // Named once per piece: a newer change of the same piece may have been waiting behind the refused one.
-      const told = new Map(gone.filter((e) => !e.quiet).map((e) => [layoutTarget(e.change), {
-        change: e.change, error, conflict, ...(e.change.kind === 'place' && io.stands(e.change.ownedId) ? { moving: true as const } : {}),
-      }]));
-      refused = [...refused, ...told.values()];
-      publish();
+      const gone = refuse(entry, error, conflict);
       await io.reload();
       // The snapshot may have been on its way since before the other page's change: then once more.
       if (conflict && at === epoch && io.revision() === revision) await io.reload();
@@ -176,7 +218,7 @@ export function createLayoutQueue(io: LayoutIo, options: { retryMs?: readonly nu
       return new Promise((done) => {
         const target = layoutTarget(change);
         const replaced = entries.filter((e) => e !== sending && layoutTarget(e.change) === target);
-        entries = [...entries.filter((e) => !replaced.includes(e)), { change, quiet, done }];
+        entries = [...entries.filter((e) => !replaced.includes(e)), { change, quiet, stood: 'ownedId' in change && io.stands(change.ownedId), done }];
         if (!quiet) refused = [];
         publish();
         for (const e of replaced) e.done({ ok: false, reason: 'replaced' });

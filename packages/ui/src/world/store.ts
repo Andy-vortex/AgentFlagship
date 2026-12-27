@@ -257,8 +257,22 @@ const layoutQueue = createLayoutQueue({
   },
   revision: () => useWorldStore.getState().layout?.revision ?? 0,
   stands: (ownedId) => !!useWorldStore.getState().layout?.placements.some((p) => p.ownedId === ownedId),
+  holds: (change) => {
+    const { layout } = useWorldStore.getState();
+    if (!layout) return false;
+    if (change.kind === 'place') return layout.placements.some((p) => p.ownedId === change.ownedId && p.col === change.col && p.row === change.row && p.rotation === change.rotation);
+    if (change.kind === 'putAway') return !layout.placements.some((p) => p.ownedId === change.ownedId);
+    return change.kind === 'chooseDecor' ? layout.decor[change.slot]?.ownedId === change.ownedId : !layout.decor[change.slot];
+  },
   publish: (layoutSave, layout) => useWorldStore.setState((s) => ({ ...(layout ? applyLayout(s, layout) : s), layoutSave })),
-  reload: () => useWorldStore.getState().load(),
+  reload: async () => {
+    const { load } = useWorldStore.getState();
+    // One already on its way may have left before the change arrived.
+    if (snapshotInFlight) await snapshotInFlight;
+    await load();
+    const { status, error } = useWorldStore.getState();
+    return status === 'ready' && !error;
+  },
 });
 
 /** Hands a layout change to the queue, or refuses it here when there is no layout to change. */

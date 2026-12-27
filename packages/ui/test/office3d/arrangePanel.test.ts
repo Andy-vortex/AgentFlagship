@@ -56,7 +56,10 @@ const BOUGHT = ['furniture.plant-small', 'furniture.round-table', 'furniture.pla
 async function arranging(t: TestContext) {
   const fx = createFixtureWorld({ catalog: CATALOG, agents: ['claude', 'codex'], now: () => 1000 });
   for (let i = 0; i < 60; i++) fx.paySalaries('r' + i, [{ taskId: 't' + i, agentId: 'claude', baseTier: 3 }]);
-  setWorldAdapter({ ...createHttpWorldAdapter(fx.fetch), subscribe: fx.subscribe });
+  /** The line to the kernel: `on` may answer a write in its place, hold it back or lose it; `deaf`: no news of what others do. */
+  const line: { deaf: boolean; on: null | ((method: string, go: () => Promise<Response>) => Promise<Response>) } = { deaf: false, on: null };
+  const fetch: typeof fx.fetch = (path, init) => (line.on ? line.on(init?.method ?? 'GET', () => fx.fetch(path, init)) : fx.fetch(path, init));
+  setWorldAdapter({ ...createHttpWorldAdapter(fetch), subscribe: hear => fx.subscribe(e => { if (!line.deaf) hear(e); }) });
   useWorldStore.getState().reset();
   await useWorldStore.getState().load();
   await useWorldStore.getState().loadCatalog();
@@ -84,7 +87,7 @@ async function arranging(t: TestContext) {
   await press(row(1).querySelector('button')!); // 摆上 selects: let go of it
   sight.length = 0;
   return {
-    fx, owned, find, must, press, row, button, unmount, name: (i: number) => row(i).querySelector('button')!,
+    fx, line, owned, find, must, press, row, button, unmount, name: (i: number) => row(i).querySelector('button')!,
     pick: (what: Picked) => act(async () => { arrangeSession()!.onPick(what); await settle(); }),
     piece: (i: number): Picked => ({ kind: 'piece', ownedId: owned[i] }),
     said: () => must('office3d-arrange-note').textContent,
@@ -234,4 +237,209 @@ test('the picture can be clicked only while 布置 is open', async t => {
   await v.press(v.must('office3d-arrange-btn'));
   await v.unmount();
   assert.ok(arrangeSession() === null);
+});
+
+// ---- how it ended is said at the foot, and nothing is called done before the kernel has it ----
+
+/** Every way to change the layout: its button, and the words that claim it is done. */
+const WAYS = [
+  { what: 'move', i: 1, go: '挪一格', done: /现在第 \d+ 列/, not: '没挪成', unknown: '有没有挪成' },
+  { what: 'turn', i: 1, go: '转 90 度', done: /转了 90°/, not: '没挪成', unknown: '有没有转成' },
+  { what: 'put away', i: 1, go: '收回仓库', done: /收回仓库了/, not: '没收回', unknown: '有没有收回仓库' },
+  { what: 'put out', i: 2, go: '摆上', done: /摆在第 \d+ 列/, not: '没摆上', unknown: '有没有摆上' },
+] as const;
+type Way = (typeof WAYS)[number];
+const lost = () => Promise.reject(new TypeError('Failed to fetch'));
+const refusal = () => Promise.resolve(new Response(JSON.stringify({ code: 'PLACEMENT_LIMIT', error: '满了' }), { status: 409, headers: { 'Content-Type': 'application/json' } }));
+const isWrite = (method: string) => method !== 'GET';
+type Arranging = Awaited<ReturnType<typeof arranging>>;
+
+/** Selects what has to be selected and presses the button; of the four arrows the first that is not in anything's way. */
+async function goes(v: Arranging, way: Way) {
+  if (way.i === 1) await v.pick(v.piece(1));
+  if (way.what !== 'move') return v.press(v.button(v.row(way.i), way.go));
+  for (const arrow of ['往右', '往左', '往里', '往外']) {
+    await v.press(v.button(v.row(1), arrow + way.go));
+    if (!v.said().includes('挪不过去')) return;
+  }
+}
+const foot = (v: Arranging) => ['office3d-arrange-refused', 'office3d-arrange-unsaved', 'office3d-arrange-note'].map(id => v.find(id)?.textContent ?? '').join('|');
+const stored = (v: Arranging) => useWorldStore.getState().layout!.placements.find(p => p.ownedId === v.owned[1]);
+
+for (const way of WAYS) {
+  test(`${way.what}: on its way it is not called done; stored it is`, async t => {
+    const v = await arranging(t);
+    let answer = () => {};
+    const asked = new Promise<void>(done => { answer = done; });
+    v.line.on = async (method, go) => { if (isWrite(method)) await asked; return go(); };
+    await goes(v, way);
+    assert.match(v.said(), /^正在/);
+    assert.doesNotMatch(foot(v), way.done);
+    assert.equal(v.must('office3d-arrange-note').getAttribute('aria-busy'), 'true', 'not read out yet');
+    assert.equal(v.row(way.i).getAttribute('data-saving'), 'sending');
+    assert.ok(v.row(way.i).textContent.includes('正在存'));
+    assert.ok(!/已摆上|没摆上/.test(v.row(way.i).textContent));
+    await act(async () => { answer(); await settle(); await settle(); });
+    assert.match(v.said(), way.done);
+    assert.equal(v.must('office3d-arrange-note').getAttribute('aria-busy'), null);
+    assert.equal(v.row(way.i).getAttribute('data-saving'), null);
+  });
+
+  test(`${way.what}: refused, it says that it was not, and why, at the foot`, async t => {
+    const v = await arranging(t);
+    const before = stored(v);
+    v.line.on = (method, go) => (isWrite(method) ? refusal() : go());
+    await goes(v, way);
+    await act(settle);
+    assert.doesNotMatch(foot(v), way.done);
+    const told = v.must('office3d-arrange-refused');
+    assert.ok(told.textContent.includes(way.not) && told.textContent.includes('已经摆满了'), told.textContent);
+    assert.equal(told.getAttribute('role'), 'alert');
+    assert.equal(told.parentNode, v.must('office3d-arrange-note').parentNode, 'at the foot, not at the head of the list');
+    assert.equal(v.said(), '');
+    assert.deepEqual(stored(v), before);
+    assert.equal(v.row(way.i).getAttribute('data-state'), way.i === 1 ? 'placed' : 'stored');
+    v.line.on = null;
+    await v.press(v.button(told, '知道了'));
+    assert.equal(v.find('office3d-arrange-refused'), null);
+  });
+
+  test(`${way.what}: without an answer nobody knows; read again, the kernel's word counts`, async t => {
+    const v = await arranging(t);
+    // Nothing goes through at all.
+    v.line.on = lost;
+    await goes(v, way);
+    await act(settle);
+    const unsure = () => v.must('office3d-arrange-unsaved').textContent;
+    assert.ok(unsure().includes(way.unknown) && unsure().includes('没收到本地服务的回答') && unsure().includes('读不到最新的布置'), unsure());
+    assert.doesNotMatch(foot(v), way.done);
+    assert.equal(v.row(way.i).getAttribute('data-saving'), 'unknown');
+    assert.ok(v.row(way.i).textContent.includes('不知道存没存上'));
+    // Reading works again, writing does not: it is not there.
+    v.line.on = (method, go) => (isWrite(method) ? lost() : go());
+    await v.press(v.button(v.must('office3d-arrange-unsaved'), '再试一次'));
+    await act(settle);
+    assert.ok(unsure().includes('重新读过一次，还没有'), unsure());
+    assert.doesNotMatch(foot(v), way.done);
+    v.line.on = null;
+    await v.press(v.button(v.must('office3d-arrange-unsaved'), '再试一次'));
+    await act(settle);
+    assert.equal(v.find('office3d-arrange-unsaved'), null);
+    assert.match(v.said(), way.done);
+  });
+
+  test(`${way.what}: only the answer got lost: read again it is there, and is called done without another request`, async t => {
+    const v = await arranging(t);
+    let writes = 0;
+    v.line.on = async (method, go) => { if (!isWrite(method)) return go(); writes++; await go(); return lost(); };
+    v.line.deaf = true;
+    await goes(v, way);
+    await act(async () => { await settle(); await settle(); });
+    assert.equal(v.find('office3d-arrange-unsaved'), null);
+    assert.match(v.said(), way.done);
+    assert.equal(writes, 1);
+  });
+}
+
+/** What another page does, unheard here. */
+const elsewhere = async (v: Arranging, method: string, i: number, body?: object) => {
+  v.line.deaf = true;
+  const { layout } = await (await v.fx.fetch('/api/world')).json() as { layout: { revision: number } };
+  const got = await v.fx.fetch('/api/world/layout/placements/' + v.owned[i], { method, ...(body ? { body: JSON.stringify({ ...body, revision: layout.revision }) } : {}) });
+  assert.ok(got.ok, String(got.status));
+};
+
+for (const way of WAYS.filter(w => w.what !== 'put away')) {
+  test(`${way.what}: another page was faster: not done, and the newest office shows`, async t => {
+    const v = await arranging(t);
+    await elsewhere(v, 'DELETE', 0);
+    await goes(v, way);
+    await act(async () => { await settle(); await settle(); });
+    const told = v.must('office3d-arrange-refused').textContent;
+    assert.ok(told.includes('布置刚在别处改过，已换成最新的样子') && told.includes(way.not), told);
+    assert.doesNotMatch(foot(v), way.done);
+    assert.equal(v.row(0).getAttribute('data-state'), 'stored');
+    assert.deepEqual(v.active(), way.i === 1 ? [1] : [], 'still there: still selected');
+  });
+}
+
+test('put away while another page moved it: it is away, and only then called so', async t => {
+  const v = await arranging(t);
+  await elsewhere(v, 'DELETE', 0);
+  await goes(v, WAYS[2]);
+  await act(settle);
+  assert.match(v.said(), WAYS[2].done);
+  assert.equal(stored(v), undefined);
+});
+
+test('moved while another page had put it away: it is not here any more, and nothing is selected', async t => {
+  for (const answered of [true, false]) {
+    const v = await arranging(t);
+    await v.pick(v.piece(1));
+    await elsewhere(v, 'DELETE', 1);
+    let first = true;
+    if (!answered) v.line.on = (method, go) => { if (isWrite(method) && first) { first = false; return lost(); } return go(); };
+    await goes(v, WAYS[1]);
+    await act(async () => { await settle(); await settle(); });
+    const told = v.must('office3d-arrange-refused').textContent;
+    assert.ok(told.includes('已经不在办公室里了，没挪成'), told);
+    assert.doesNotMatch(foot(v), WAYS[1].done);
+    assert.deepEqual([v.active(), v.cells(), arrangeSession()!.marks.length], [[], 0, 0]);
+    assert.equal(stored(v), undefined, 'and it was not put out again');
+  }
+});
+
+test('changed elsewhere, but the office cannot be read again: it does not say that the newest shows', async t => {
+  const v = await arranging(t);
+  await elsewhere(v, 'DELETE', 0);
+  v.line.on = (method, go) => (isWrite(method) ? go() : lost());
+  await goes(v, WAYS[1]);
+  await act(settle);
+  const told = v.must('office3d-arrange-refused').textContent;
+  assert.ok(told.includes('最新的样子还没读到') && !told.includes('已换成'), told);
+});
+
+test('the selected piece is put away by another page: said, and let go of', async t => {
+  const v = await arranging(t);
+  await v.pick(v.piece(1));
+  await act(async () => { await elsewhere(v, 'DELETE', 1); await useWorldStore.getState().load(); await settle(); });
+  assert.match(v.said(), /已经不在办公室里了，刚在别处被收回了仓库/);
+  assert.deepEqual([v.active(), arrangeSession()!.marks.length], [[], 0]);
+});
+
+test('two moves in a row: only the answer to the last one speaks', async t => {
+  const v = await arranging(t);
+  await v.pick(v.piece(1));
+  const answers: Array<() => void> = [];
+  v.line.on = async (method, go) => { if (isWrite(method)) await new Promise<void>(done => { answers.push(done); }); return go(); };
+  await v.press(v.button(v.row(1), '转 90 度'));
+  await v.press(v.button(v.row(1), '收回仓库'));
+  await act(async () => { answers.shift()!(); await settle(); });
+  assert.match(v.said(), /^正在把.+收回仓库…$/);
+  await act(async () => { answers.shift()!(); await settle(); });
+  assert.match(v.said(), /收回仓库了。$/);
+});
+
+test('装修: on its way, refused, without an answer: never called done before it is', async t => {
+  const v = await arranging(t);
+  const wood = await useWorldStore.getState().purchase('decor.floor.ash', { kind: 'treasury' });
+  assert.ok(wood.ok, JSON.stringify(wood));
+  await act(settle);
+  await v.press(v.must('[data-arrange-page="decor"]'));
+  const choose = () => v.press(v.must('[data-decor-item="decor.floor.ash"]'));
+  v.line.on = (method, go) => (isWrite(method) ? refusal() : go());
+  await choose();
+  await act(settle);
+  assert.ok(v.must('office3d-arrange-refused').textContent.includes('没换上'));
+  assert.doesNotMatch(foot(v), /换成.+了/);
+  v.line.on = lost;
+  await choose();
+  await act(settle);
+  assert.ok(v.must('office3d-arrange-unsaved').textContent.includes('有没有换上'));
+  assert.ok(v.must('office3d-decor-floor').textContent.includes('不知道存没存上'));
+  assert.doesNotMatch(foot(v), /换成.+了/);
+  v.line.on = null;
+  await v.press(v.button(v.must('office3d-arrange-unsaved'), '再试一次'));
+  await act(settle);
+  assert.match(v.said(), /^地面?板?.*换成.+了。$/);
 });

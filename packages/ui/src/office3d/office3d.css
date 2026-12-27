@@ -811,13 +811,24 @@ button.o3d-card__growth:hover { color: var(--ao-text-primary); text-decoration: 
 .o3d-grid-item__state { display: inline-flex; align-items: center; gap: 3px; margin-right: 6px; padding: 0 6px; border: 1px solid var(--ao-border-strong); border-radius: var(--o3d-radius-pill); color: var(--ao-text-primary); white-space: nowrap; }
 .o3d-grid-item[data-state='stored'] .o3d-grid-item__state, .o3d-grid-item[data-state='undrawn'] .o3d-grid-item__state { border-style: dashed; }
 .o3d-grid-item[data-state='misfit'] .o3d-grid-item__state { border-color: var(--ao-text-primary); font-weight: 600; }
-/* What was found or done, always in sight at the foot of the panel; over the padding below the list like .o3d-shop-foot. */
-.o3d-arrange-said {
-  position: sticky; bottom: -24px; z-index: 1; flex: none; margin: 0 calc(-1 * var(--o3d-space-4)) -24px; padding: var(--o3d-space-2) var(--o3d-space-4);
+/* What was found or done and how it ended, always in sight at the foot of the panel; over the padding below the list like
+   .o3d-shop-foot. Refused and not known are told by their icon and words. */
+.o3d-arrange-foot {
+  position: sticky; bottom: -24px; z-index: 1; flex: none; display: flex; flex-direction: column; gap: var(--o3d-space-2); max-height: 50vh; overflow: auto;
+  margin: 0 calc(-1 * var(--o3d-space-4)) -24px; padding: var(--o3d-space-2) var(--o3d-space-4);
   border-top: 1px solid var(--ao-border-strong); background: var(--ao-bg-surface); color: var(--ao-text-primary); font-size: var(--ao-fs-caption); line-height: 1.5;
 }
-.o3d-arrange-said:empty { padding: 0; border: 0; margin-bottom: 0; }
-.o3d-panel:has(> .o3d-arrange-said:not(:empty))::after { display: none; }
+.o3d-arrange-foot p { margin: 0; }
+.o3d-arrange-foot:not(:has(button, p:not(:empty))) { padding: 0; border: 0; margin-bottom: 0; }
+.o3d-panel:has(> .o3d-arrange-foot :is(button, p:not(:empty)))::after { display: none; }
+.o3d-panel:has(> .o3d-arrange-foot button) { scroll-padding-bottom: 140px; }
+.o3d-arrange-foot__part { display: flex; align-items: flex-start; gap: var(--o3d-space-2); padding: var(--o3d-space-2); border: 1px solid var(--ao-border-strong); border-left-width: 4px; border-radius: 8px; }
+.o3d-arrange-foot__part > svg { flex: none; margin-top: 2px; }
+.o3d-arrange-foot__words { flex: 1; min-width: 0; font-weight: 600; }
+.o3d-arrange-foot__part > .o3d-btn { flex: none; }
+.o3d-arrange-said:empty { margin-top: calc(-1 * var(--o3d-space-2)); } /* still there for readers, without the gap */
+.o3d-grid-item[data-saving] .o3d-grid-item__state { border-style: dotted; border-width: 2px; }
+.o3d-decor-saving { margin-left: var(--o3d-space-2); font-weight: 400; }
 /* Grid map (logic/gridMap.ts): free = plain surface, blocked = hatch, piece = solid, selected = accent with a dot,
    cursor = double ring. Each kind differs by texture or symbol as well as colour; contrasts in gridMap.test.ts. */
 .o3d-grid-map { display: grid; gap: 1px; align-self: flex-start; width: max-content; padding: 1px; border-radius: 4px; background: var(--ao-border-strong); }

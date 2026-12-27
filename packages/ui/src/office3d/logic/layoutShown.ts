@@ -72,14 +72,22 @@ export function withPutAway(before: readonly PutAway[], more: readonly PutAway[]
   return [...before.filter(p => !more.some(m => m.ownedId === p.ownedId)), ...more];
 }
 
+/** The office as it was read after that: whether it was, and which pieces are still out. */
+export interface ReadAgain { reading: 'read' | 'reading' | 'failed'; stands: (ownedId: string) => boolean }
+
+const LATEST: Readonly<Record<ReadAgain['reading'], string>> = { read: '已换成最新的样子', reading: '正在读最新的样子', failed: '最新的样子还没读到' };
+
 /** What to say about refused changes: one line for those overtaken by another page, one for each other reason. */
-export function refusalLines(refused: readonly LayoutRefusal[], nameOf: (itemId: string) => string, reasonOf: (r: LayoutRefusal) => string): string[] {
+export function refusalLines(refused: readonly LayoutRefusal[], nameOf: (itemId: string) => string, reasonOf: (r: LayoutRefusal) => string,
+  now: ReadAgain = { reading: 'read', stands: () => true }): string[] {
   const name = (r: LayoutRefusal) => ('itemId' in r.change ? nameOf(r.change.itemId) : '默认装修');
   const lines: string[] = [];
   const overtaken = refused.filter(r => r.conflict);
   if (overtaken.length) {
-    const told = [[overtaken.filter(r => !r.moving), '没摆上'], [overtaken.filter(r => r.moving), '没挪成']] as const;
-    lines.push(`布置刚在别处改过，已换成最新的样子；${told.filter(([list]) => list.length).map(([list, what]) => piecesText(list.map(name)) + what).join('，')}，看一眼再摆。`);
+    const gone = (r: LayoutRefusal) => !!r.moving && r.change.kind === 'place' && !now.stands(r.change.ownedId);
+    const told = [[overtaken.filter(r => !r.moving), '没摆上'], [overtaken.filter(r => r.moving && !gone(r)), '没挪成'],
+      [overtaken.filter(gone), '已经不在办公室里了，没挪成']] as const;
+    lines.push(`布置刚在别处改过，${LATEST[now.reading]}；${told.filter(([list]) => list.length).map(([list, what]) => piecesText(list.map(name)) + what).join('，')}，看一眼再摆。`);
   }
   for (const r of refused.filter(x => !x.conflict)) {
     const what = r.change.kind === 'place' ? (r.moving ? '没挪成' : '没摆上') : r.change.kind === 'putAway' ? '没收回' : '没换上';

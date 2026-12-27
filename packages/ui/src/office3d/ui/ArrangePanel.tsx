@@ -1,7 +1,7 @@
 // 「布置办公室」: the company's furniture on the grid of the office plan (only furniture the treasury owns
 // can be placed; logic/furnitureGrid.ts), the few built-in pieces switched on or off between fixed
 // spots, and when the lamps are on; on a second page the decor in use (DecorSection). Furniture and decor
-// are the kernel's layout: what it refused, and that the office was rearranged elsewhere, is said on top.
+// are the kernel's layout: how each change ended is said at the foot (ArrangeFoot.tsx), and nothing is called done before it is.
 // While it is open a click on a piece in the picture selects it here (block ARR; logic/arrangePick.ts, scene/ArrangePicker.tsx).
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
 import type { FurnitureZone, Office3DLightingMode } from '@agent-office/shared';
@@ -13,10 +13,11 @@ import {
   PLACE_PROBLEM_TEXT, PLACE_REFUSAL_TEXT, blockedCells, checkPlacement, movedBy, turned, type GridPlacement,
 } from '../logic/furnitureGrid.ts';
 import type { Arrangement } from '../hooks/useArrangement';
-import { describeWorldFailure } from '../../world/api.ts';
+import type { LayoutOutcome } from '../../world/layoutQueue.ts';
 import { useWorldStore } from '../../world/store.ts';
-import { refusalLines } from '../logic/layoutShown.ts';
+import { NOTHING, SAVING_STATE, saidText, savingOf, settledSaid, targetOf, type Said, type Saving } from '../logic/arrangeSaid.ts';
 import { SEARCH_FROM, filterRows, groupRows, zonesToOffer } from '../logic/storageFilter.ts';
+import { ArrangeFoot, refusalReason } from './ArrangeFoot';
 import { DecorSection } from './DecorSection';
 import { cursorCells, moveCursor, type GridCursor } from '../logic/gridCursor.ts';
 import { GRID_LEGEND, gridCellKinds } from '../logic/gridMap.ts';
@@ -47,7 +48,7 @@ const PAGES = [{ id: 'furniture', label: '家具' }, { id: 'decor', label: '装�
 type Page = (typeof PAGES)[number]['id'];
 
 export function ArrangePanel({ arrangement, onClose, plan, furniture, onOpenShop, startPage = 'furniture' }: ArrangePanelProps) {
-  const { pieces, config, setPiece, setLighting, saveFailed, phase, retry, retrying, retrySave, notStored } = arrangement;
+  const { pieces, config, setPiece, setLighting, phase, retry } = arrangement;
   // Nothing can change before the stored arrangement has been read: the kernel replaces it as a whole, so a
   // write made earlier would wipe it (B15 review fix 4). Every control that writes waits, and says why.
   const locked = phase !== 'ready';
@@ -88,7 +89,22 @@ export function ArrangePanel({ arrangement, onClose, plan, furniture, onOpenShop
   }, []);
   // Which piece is selected, here because a click in the picture selects too, whichever page is open.
   const [activeId, setActiveId] = useState<string | null>(null);
-  const [note, setNote] = useState('');
+  const [said, setSaid] = useState<Said>(NOTHING);
+  const setNote = useCallback((text: string) => setSaid({ kind: 'text', text }), []);
+  const layoutSave = useWorldStore(s => s.layoutSave);
+  const saving = useMemo(() => savingOf(layoutSave), [layoutSave]);
+  // The answer to what was done last decides the line; an older one says nothing any more, and neither does one after closing.
+  const latest = useRef(0);
+  const act = useCallback((a: Act) => {
+    const seq = ++latest.current;
+    setSaid({ kind: 'act', target: a.target, doing: a.doing, done: a.done, state: 'sending' });
+    void a.saved.then(outcome => {
+      if (seq !== latest.current) return;
+      const listed = useWorldStore.getState().layoutSave.refused.some(r => targetOf(r.change) === a.target);
+      setSaid(now => settledSaid(now, outcome, !outcome.ok && outcome.reason === 'refused' && !listed ? `${a.lost}：${refusalReason(outcome.error)}` : ''));
+      if (!outcome.ok) a.undone?.();
+    });
+  }, []);
   /** The piece to bring into sight in the list, and how often that was asked. */
   const [reveal, setReveal] = useState<Reveal>({ ownedId: null, seq: 0 });
   const onPick = useCallback((what: Picked) => {
@@ -105,8 +121,14 @@ export function ArrangePanel({ arrangement, onClose, plan, furniture, onOpenShop
     setPage('furniture');
     setActiveId(row.ownedId);
     setReveal(v => ({ ownedId: row.ownedId, seq: v.seq + 1 }));
-    setNote(`选中了${row.item.name}，${cellText(row.placement)}。用清单里的方向按钮挪动。`);
-  }, [furniture, activeId]);
+    setSaid({ kind: 'picked', ownedId: row.ownedId });
+  }, [furniture, activeId, setNote]);
+  // Taken away elsewhere: nothing is selected any more, and it says so unless the lines about refused changes do.
+  const active = activeId ? furniture?.find(r => r.ownedId === activeId) : undefined;
+  if (activeId && furniture && !active?.placement) {
+    setActiveId(null);
+    if (!layoutSave.refused.some(r => targetOf(r.change) === activeId)) setNote(`${active ? `${active.item.name}已经不在办公室里了，刚在别处被收回了仓库` : '选中的家具已经不在公司里了'}，没有选中家具了。`);
+  }
   // Plants grow by the day: the time the panel was opened will do (hooks/useCompanyFurniture.ts).
   const [opened] = useState(() => Date.now());
   const boxes = useMemo(() => (plan && furniture ? [...pieceBoxes(furniture, plan, opened), ...fixedBoxes(plan, pieces)] : null), [plan, furniture, pieces, opened]);
@@ -138,21 +160,6 @@ export function ArrangePanel({ arrangement, onClose, plan, furniture, onOpenShop
           <X size={14} aria-hidden="true" />
         </button>
       </div>
-      <LayoutRefusals />
-      {notStored.length > 0 && (
-        // A change accepted here and then refused when saved (another tab filled the stored list): never silent.
-        <p className="o3d-shop-flow__head" role="alert" data-testid="office3d-arrange-not-stored" style={{ margin: 0 }}>
-          {notStored.map(n => `「${n.what}」没存上：${n.reason}`).join('；')}
-        </p>
-      )}
-      {saveFailed && (
-        <div className="o3d-row" role="status" data-testid="office3d-arrange-unsaved">
-          <span className="o3d-panel__note o3d-row__label">
-            还有改动没存上，只留在这一页，刷新就会丢。{retrying ? '过一会儿会自动再试。' : '自动重试也没成功。'}
-          </span>
-          <button type="button" className="o3d-btn" onClick={retrySave}>再试一次</button>
-        </div>
-      )}
       {phase === 'loading' && (
         <p className="o3d-panel__note o3d-row" role="status" data-testid="office3d-arrange-loading" style={{ margin: 0 }}>
           <Loader2 size={13} className="animate-spin motion-reduce:animate-none" aria-hidden="true" />正在读取布置…读到之前不能改，免得把已经摆好的覆盖掉。
@@ -174,9 +181,9 @@ export function ArrangePanel({ arrangement, onClose, plan, furniture, onOpenShop
         </div>
       )}
       <div className="o3d-shop-body" {...(paged ? { role: 'tabpanel', id: `${pagesId}-page`, 'aria-labelledby': `${pagesId}-${page}` } : {})}>
-      {page === 'decor' ? <DecorSection onOpenShop={onOpenShop && (() => onOpenShop('decor'))} /> : <>
+      {page === 'decor' ? <DecorSection act={act} saving={saving} onOpenShop={onOpenShop && (() => onOpenShop('decor'))} /> : <>
       {plan && furniture && <GridSection arrangement={arrangement} plan={plan} rows={furniture} locked={locked || !arrangement.canPlace} onOpenShop={onOpenShop} onTouch={keepFocus}
-        activeId={activeId} setActiveId={setActiveId} setNote={setNote} reveal={reveal} />}
+        activeId={activeId} setActiveId={setActiveId} setNote={setNote} act={act} saving={saving} reveal={reveal} />}
       <div className="o3d-panel__title">自带小物件</div>
       <div className="o3d-panel__note">摆上或收起几件小物件，点“换位置”在几个固定位置之间挪动。</div>
       {OPTIONAL_PIECES.map(piece => {
@@ -224,30 +231,15 @@ export function ArrangePanel({ arrangement, onClose, plan, furniture, onOpenShop
       </div>
       </>}
       </div>
-      {/* Always in sight at the foot, however far the list is scrolled: what a click in the picture found is said here. */}
-      {paged && <p className="o3d-arrange-said" role="status" data-testid="office3d-arrange-note">{note}</p>}
+      <ArrangeFoot arrangement={arrangement} text={saidText(said, furniture ?? [], saving)} busy={said.kind === 'act' && said.state === 'sending' && saving.has(said.target)} />
     </div>
   );
 }
+
+/** A change on its way: what to say meanwhile and once it is stored, and `lost` when it was not; `undone` puts back what only the panel keeps. */
+export interface Act { target: string; doing: string; done: string; lost: string; saved: Promise<LayoutOutcome>; undone?: () => void }
 
 interface Reveal { ownedId: string | null; seq: number }
-
-/** Layout changes the kernel did not take, above all because another page rearranged the office meanwhile. */
-function LayoutRefusals() {
-  const refused = useWorldStore(s => s.layoutSave.refused);
-  const catalog = useWorldStore(s => s.catalog);
-  if (!refused.length) return null;
-  const lines = refusalLines(refused, id => catalog?.items.find(i => i.id === id)?.name ?? id, r => {
-    const why = describeWorldFailure('arrangeOffice', r.error);
-    return `${why.headline.replace(/^[^：]*：/, '')}。${why.hint}`;
-  });
-  return (
-    <div role="alert" data-testid="office3d-arrange-refused">
-      {lines.map(line => <p key={line} className="o3d-shop-flow__head" style={{ margin: 0 }}>{line}</p>)}
-      <button type="button" className="o3d-btn" onClick={() => useWorldStore.getState().dismissLayoutRefusals()}>知道了</button>
-    </div>
-  );
-}
 
 const MOVES: Array<{ dc: number; dr: number; label: string; Icon: typeof ArrowLeft }> = [
   { dc: -1, dr: 0, label: '往左挪一格', Icon: ArrowLeft },
@@ -256,9 +248,10 @@ const MOVES: Array<{ dc: number; dr: number; label: string; Icon: typeof ArrowLe
   { dc: 1, dr: 0, label: '往右挪一格', Icon: ArrowRight },
 ];
 
-function GridSection({ arrangement, plan, rows, locked, onOpenShop, onTouch, activeId, setActiveId, setNote, reveal }: {
+function GridSection({ arrangement, plan, rows, locked, onOpenShop, onTouch, activeId, setActiveId, setNote, act, saving, reveal }: {
   arrangement: Arrangement; plan: OfficePlan; rows: readonly FurnitureRow[]; locked: boolean; onOpenShop?: ArrangePanelProps['onOpenShop']; onTouch: (ownedId: string) => void;
-  activeId: string | null; setActiveId: (ownedId: string | null) => void; setNote: (text: string) => void; reveal: Reveal;
+  activeId: string | null; setActiveId: (ownedId: string | null) => void; setNote: (text: string) => void;
+  act: (a: Act) => void; saving: ReadonlyMap<string, Saving>; reveal: Reveal;
 }) {
   const blocked = useMemo(() => blockedCells(plan), [plan]);
   const [query, setQuery] = useState('');
@@ -287,7 +280,7 @@ function GridSection({ arrangement, plan, rows, locked, onOpenShop, onTouch, act
   const placed = rows.filter(r => r.placement && r.model && !r.problem)
     .map(r => ({ placement: r.placement as GridPlacement, footprint: r.footprint }));
 
-  const put = (row: FurnitureRow, next: GridPlacement | null, done: string) => {
+  const put = (row: FurnitureRow, next: GridPlacement | null, doing: string, done: string) => {
     if (!row.model) return;
     onTouch(row.ownedId);
     if (next) {
@@ -305,7 +298,9 @@ function GridSection({ arrangement, plan, rows, locked, onOpenShop, onTouch, act
     }
     setActiveId(next ? row.ownedId : null);
     setCursor(next ? { ownedId: row.ownedId, col: next.col, row: next.row } : null);
-    setNote(done);
+    const { name } = row.item;
+    if (!result.saved) setNote(`${name}先从画面里收起了；没存上的话，这里会说。`);
+    else act({ target: row.ownedId, doing, done, saved: result.saved, lost: `「${name}」${next ? row.placement ? '没挪成' : '没摆上' : '没收回'}`, undone: () => setCursor(null) });
   };
 
   const placeNew = (row: FurnitureRow) => {
@@ -314,7 +309,7 @@ function GridSection({ arrangement, plan, rows, locked, onOpenShop, onTouch, act
       setNote(`房间里没有空地方放${row.item.name}了，先收起别的家具。`);
       return;
     }
-    put(row, spot, `${row.item.name}摆在${cellText(spot)}。`);
+    put(row, spot, `正在把${row.item.name}摆上…`, `${row.item.name}摆在${cellText(spot)}。`);
   };
 
   return (
@@ -330,10 +325,10 @@ function GridSection({ arrangement, plan, rows, locked, onOpenShop, onTouch, act
         onCursor={setCursor} onPick={(row, at) => {
           const p = row.placement as GridPlacement;
           if (at.col === p.col && at.row === p.row) {
-            setNote(`${row.item.name}已经在${cellText(at)}了。`);
+            setNote(saving.has(row.ownedId) ? `${row.item.name}摆到${cellText(at)}还没存好，等一下。` : `${row.item.name}已经在${cellText(at)}了。`);
             return;
           }
-          put(row, { ...p, col: at.col, row: at.row }, `${row.item.name}摆到了${cellText(at)}。`);
+          put(row, { ...p, col: at.col, row: at.row }, `正在把${row.item.name}摆到${cellText(at)}…`, `${row.item.name}摆到了${cellText(at)}。`);
         }} />
       {rows.length === 0 ? (
         <div className="o3d-row">
@@ -362,10 +357,12 @@ function GridSection({ arrangement, plan, rows, locked, onOpenShop, onTouch, act
           {group.rows.map(row => {
             const state = rowState(row);
             const active = activeId === row.ownedId && state === 'placed';
-            const { Icon: StateIcon, label: stateLabel } = ROW_STATE[state];
+            // Not confirmed yet: said in place of how it stands, with an icon of its own.
+            const unsure = saving.get(row.ownedId);
+            const { Icon: StateIcon, label: stateLabel } = unsure ? SAVING_STATE[unsure] : ROW_STATE[state];
             const whereId = `${listId}-${row.ownedId}`;
             return (
-              <li key={row.ownedId} className="o3d-grid-item" data-testid="office3d-arrange-piece" data-owned-id={row.ownedId} data-state={state} data-active={active || undefined}>
+              <li key={row.ownedId} className="o3d-grid-item" data-testid="office3d-arrange-piece" data-owned-id={row.ownedId} data-state={state} data-saving={unsure} data-active={active || undefined}>
                 <div className="o3d-row">
                   <button
                     type="button"
@@ -392,23 +389,23 @@ function GridSection({ arrangement, plan, rows, locked, onOpenShop, onTouch, act
                   )}
                   {row.placement && (
                     <button type="button" className="o3d-btn" disabled={locked} aria-label={`把${row.item.name}收回仓库`}
-                      onClick={() => put(row, null, `${row.item.name}收回仓库了。`)}>收起</button>
+                      onClick={() => put(row, null, `正在把${row.item.name}收回仓库…`, `${row.item.name}收回仓库了。`)}>收起</button>
                   )}
                 </div>
                 <div id={whereId} className="o3d-grid-item__where">
                   <span className="o3d-grid-item__state"><StateIcon size={12} aria-hidden="true" />{active ? '选中 · ' : ''}{stateLabel}</span>
-                  {whereText(row)}
+                  {unsure ? row.placement ? `摆到${cellText(row.placement)}` : '收回仓库' : whereText(row)}
                 </div>
                 {active && row.placement && (
                   <div className="o3d-row" role="group" aria-label={`挪动${row.item.name}`}>
                     {MOVES.map(({ dc, dr, label, Icon }) => (
                       <button key={label} type="button" className="o3d-btn o3d-btn--icon" disabled={locked} aria-label={`把${row.item.name}${label}`} title={label}
-                        onClick={() => put(row, movedBy(row.placement as GridPlacement, dc, dr), `${row.item.name}${label}，现在${cellText(movedBy(row.placement as GridPlacement, dc, dr))}。`)}>
+                        onClick={() => put(row, movedBy(row.placement as GridPlacement, dc, dr), `正在把${row.item.name}${label}…`, `${row.item.name}${label}，现在${cellText(movedBy(row.placement as GridPlacement, dc, dr))}。`)}>
                         <Icon size={13} aria-hidden="true" />
                       </button>
                     ))}
                     <button type="button" className="o3d-btn" disabled={locked} aria-label={`把${row.item.name}转 90 度`}
-                      onClick={() => put(row, turned(row.placement as GridPlacement), `${row.item.name}转了 90°。`)}>
+                      onClick={() => put(row, turned(row.placement as GridPlacement), `正在把${row.item.name}转 90°…`, `${row.item.name}转了 90°。`)}>
                       <RotateCw size={13} aria-hidden="true" />转向
                     </button>
                   </div>
