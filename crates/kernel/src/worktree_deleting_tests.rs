@@ -308,7 +308,7 @@ async fn a_repository_is_found_by_a_relative_path_too() {
 /// The route: nothing goes while a member is at work, nor before a yes to what is there now.
 #[tokio::test]
 async fn the_route_asks_before_it_deletes() {
-    use crate::orchestrator::managed::{RunCtl, tests::sample_run};
+    use crate::orchestrator::managed::{RunCtl, sample_run};
     use axum::extract::{Path as At, Query, State};
     let ws = repo("wd-route").await;
     let (data, state) = crate::orchestrator::exit_confirm::test_state("wd-route-data");

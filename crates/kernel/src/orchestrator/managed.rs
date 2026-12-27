@@ -539,7 +539,39 @@ pub async fn approval_workspace(workspace_key: &str) -> Map<String, Value> {
 }
 
 #[cfg(test)]
-pub(crate) mod tests {
+pub(crate) fn sample_run(run_id: &str, session_id: &str) -> (Run, watch::Sender<bool>) {
+    let (tx, rx) = watch::channel(false);
+    let run = Run {
+        run_id: run_id.into(),
+        session_id: session_id.into(),
+        user_goal: "deliver feature".into(),
+        thread_ids: vec!["th_1".into(), "th_2".into()],
+        feedback_emitted: false,
+        workspace: "/repo".into(),
+        workspace_key: "/repo".into(),
+        policy: json!({"workerConcurrency": 3}),
+        supervisor_id: "claude".into(),
+        tasks: vec![json!({"id": "t1"}), json!({"id": "t2"})],
+        threads: vec![("t1".into(), "th_1".into()), ("t2".into(), "th_2".into())],
+        states: HashMap::from([("t1".into(), TaskState::Pending), ("t2".into(), TaskState::Pending)]),
+        commits: HashMap::new(),
+        locks: Map::from_iter([("t1".into(), json!("codex"))]),
+        levels: HashMap::new(),
+        cancelled: false,
+        finalizing: false,
+        evidence: Map::from_iter([("round".into(), json!(1))]),
+        integration: None,
+        allow_auto_publish: true,
+        abort: rx,
+        candidate_sha: "a".repeat(40),
+        disable_prerequisites: false,
+        stops: Arc::default(),
+    };
+    (run, tx)
+}
+
+#[cfg(test)]
+mod tests {
     use super::*;
 
     #[test]
@@ -652,37 +684,6 @@ pub(crate) mod tests {
         drop(next);
         assert!(!r.busy_with("api_d", Some("prov_1")));
         drop(b);
-    }
-
-    pub(crate) fn sample_run(run_id: &str, session_id: &str) -> (Run, watch::Sender<bool>) {
-        let (tx, rx) = watch::channel(false);
-        let run = Run {
-            run_id: run_id.into(),
-            session_id: session_id.into(),
-            user_goal: "deliver feature".into(),
-            thread_ids: vec!["th_1".into(), "th_2".into()],
-            feedback_emitted: false,
-            workspace: "/repo".into(),
-            workspace_key: "/repo".into(),
-            policy: json!({"workerConcurrency": 3}),
-            supervisor_id: "claude".into(),
-            tasks: vec![json!({"id": "t1"}), json!({"id": "t2"})],
-            threads: vec![("t1".into(), "th_1".into()), ("t2".into(), "th_2".into())],
-            states: HashMap::from([("t1".into(), TaskState::Pending), ("t2".into(), TaskState::Pending)]),
-            commits: HashMap::new(),
-            locks: Map::from_iter([("t1".into(), json!("codex"))]),
-            levels: HashMap::new(),
-            cancelled: false,
-            finalizing: false,
-            evidence: Map::from_iter([("round".into(), json!(1))]),
-            integration: None,
-            allow_auto_publish: true,
-            abort: rx,
-            candidate_sha: "a".repeat(40),
-            disable_prerequisites: false,
-            stops: Arc::default(),
-        };
-        (run, tx)
     }
 
     #[test]

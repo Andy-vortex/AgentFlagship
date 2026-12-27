@@ -109,9 +109,9 @@ pub(super) async fn print(path: &Path) -> String {
             Err(e) => all.push(format!("unread {:?}", e.kind())),
         }
         if let Some(own) = linked(&path) {
-            files(&own, "git", &mut all);
+            files(&own, "own", &mut all);
             // Git writes this one anew now and then, whoever asks it something.
-            all.retain(|line| !line.starts_with("git/gitdir\0"));
+            all.retain(|line| !line.starts_with("own/gitdir\0"));
         }
         all.sort();
         util::hex(&Sha256::digest(all.join("\n").as_bytes()))
