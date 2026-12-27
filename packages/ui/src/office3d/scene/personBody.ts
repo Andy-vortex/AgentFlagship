@@ -197,7 +197,7 @@ export class PersonBody {
       const dx = camera.position.x - s.pos.x;
       const dz = camera.position.z - s.pos.z;
       const h = group.rotation.y;
-      this.sweat.move(still || !this.runtime.animate || this.runtime.everyDrop ? null : f.seconds + this.seed * 3, dx * Math.cos(h) - dz * Math.sin(h));
+      this.sweat.move(still || !this.runtime.animate || this.runtime.everyDrop ? null : f.seconds + this.seed * 3, dx * Math.cos(h) - dz * Math.sin(h), Math.hypot(dx, camera.position.y - group.position.y - HEAD_Y, dz));
     }
     const moving = acting || this.queue.busy || this.yaw !== yaw || this.pitch !== pitch || this.carry !== carry;
     this.moving = moving;
