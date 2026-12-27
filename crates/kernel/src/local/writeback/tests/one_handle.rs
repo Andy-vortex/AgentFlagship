@@ -689,3 +689,19 @@ fn a_new_file_can_be_opened_at_once() {
         }
     }
 }
+
+/// A program that has the file open for a moment only is not in the way: the look before anything is done waits for
+/// it as long as every other step does.
+#[test]
+fn a_program_that_lets_go_soon_is_waited_for() {
+    for vol in VOLS {
+        let case = Case::new(false);
+        let program: Program = Arc::new(Mutex::new(Some(open_to_write(&case.target()).unwrap())));
+        let p = Arc::clone(&program);
+        let hooks = TestHooks { before_wait: Some(Arc::new(move |_, _| drop(p.lock().unwrap().take()))), ..vol.hooks() };
+        let out = case.apply(hooks).unwrap();
+        assert!(program.lock().unwrap().is_none(), "{vol:?}: nobody waited");
+        assert!(matches!(out, Outcome::Applied(_)), "{vol:?}: {out:?}");
+        case.holds_only(NEW, "waited for");
+    }
+}

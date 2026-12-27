@@ -154,6 +154,8 @@ pub(crate) struct TestHooks {
     pub before_place: Option<PathHook>,
     /// Between the last look at one of our names and its removal.
     pub before_remove: Option<PathHook>,
+    /// Before the files that are in use are tried once more: how often that was done.
+    pub before_wait: Option<PathHook>,
     pub before_probe_link: Option<ProbeLinkHook>,
     pub no_hard_links: bool,
     pub no_hard_links_for: Option<DirPredHook>,
@@ -397,6 +399,16 @@ impl Writer {
 
     #[cfg(not(test))]
     fn fire_remove(&self, _op: usize, _path: &Path) {}
+
+    #[cfg(test)]
+    fn fire_wait(&self, attempt: usize, root: &Path) {
+        if let Some(ref f) = self.hooks.before_wait {
+            f(attempt, root);
+        }
+    }
+
+    #[cfg(not(test))]
+    fn fire_wait(&self, _attempt: usize, _root: &Path) {}
 
     /// `contain::volume::rename_no_replace`: gives `from` the name `to` unless that is taken.
     fn rename_no_replace(&self, from: &Path, to: &Path) -> io::Result<()> {

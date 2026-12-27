@@ -211,6 +211,7 @@ impl Writer {
             if held.is_empty() || attempt >= self.tuning.busy_retries {
                 return held.into_iter().map(|ch| ch.path.clone()).collect();
             }
+            self.fire_wait(attempt as usize, root);
             attempt += 1;
             std::thread::sleep(self.tuning.busy_delay);
         }

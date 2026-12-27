@@ -239,3 +239,39 @@ fn a_file_that_is_there_already_is_not_blamed_on_the_user() {
     let said = conflict_text(&ConflictReason::AlreadyExists);
     assert!(!said.contains("你也新建") && said.contains("已经有同名的文件") && said.contains("导入时没有纳入"), "{said}");
 }
+
+// Which of the two ways to say it belongs to which end: with files that are in the way, what helps; with anything else,
+// what the disk said. A start of the program and the end of the run ask the same.
+#[test]
+fn what_is_in_the_way_and_what_broke_are_not_mixed_up() {
+    let project = registry::LocalProject {
+        id: "p".into(),
+        root_path: "root".into(),
+        root_identity: None,
+        mirror_path: "mirror".into(),
+        consent_at: 1,
+        consent_text_hash: String::new(),
+        ignore_user: Vec::new(),
+        limits: Value::Null,
+        last_sync_sha: None,
+        last_sync_at: None,
+        status: registry::Status::Ready,
+        status_detail: String::new(),
+        created_at: 1,
+        updated_at: 1,
+    };
+    let place = Place { project, base: "data".into() };
+    let end = json!({"now": Now::New, "untouched": false, "aside": null, "copy": null});
+    let seen = vec![Seen { path: "a".into(), was: true, end: serde_json::from_value(end).unwrap() }];
+    for undo in [false, true] {
+        let left = Held { files: vec!["a".into()], seen: seen.clone(), error: Some("full".into()), undo, ..Held::default() };
+        for (fate, helps) in [(Fate::Stuck(left.clone()), true), (Fate::Broken(left.clone()), false)] {
+            let said = if undo {
+                crate::local::undo::after(&place, "wb-1", &json!({"id": "un-1"}), Some(&fate), true).1
+            } else {
+                text_of(&settle::after(json!({"id": "wb-1", "state": "writing"}), Some(&fate), true)).to_string()
+            };
+            assert_eq!((said.contains(FREE), said.contains("磁盘报错：full。")), (helps, !helps), "undo {undo}: {said}");
+        }
+    }
+}
