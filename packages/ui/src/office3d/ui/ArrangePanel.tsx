@@ -321,8 +321,7 @@ function GridSection({ arrangement, plan, rows, locked, onOpenShop, onTouch, act
     <section ref={section} aria-label="公司的家具" data-testid="office3d-arrange-grid" className="o3d-shop-body">
       <div className="o3d-panel__title">公司的家具</div>
       <div className="o3d-panel__note">
-        金库买的家具按格子摆。点「摆上」放到空地方，再用方向按钮挪、「转向」转 90°；桌椅、座位和走道上放不了。
-        在办公室画面里点一下家具，或者点清单里的名字，就选中它；选中后也可以点一下格子图，用方向键选位置，回车或空格摆过去。
+        金库买的家具按格子摆。点「摆上」放到空地方，再用方向按钮挪、「转向」转 90°；桌椅、座位和走道上放不了。在办公室画面里点一下家具，或者点清单里的名字，就选中它；选中后也可以点一下格子图，用方向键选位置，回车或空格摆过去。
       </div>
       {!arrangement.canPlace && (
         <p className="o3d-panel__note" role="status" style={{ margin: 0 }}>本地服务的版本太旧，还不能存家具的摆放；已经摆好的照样显示。更新后就能摆。</p>
