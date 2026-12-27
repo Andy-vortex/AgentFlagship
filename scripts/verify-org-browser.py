@@ -36,6 +36,8 @@ Importing an organization (settings, 组织架构): what the yes is bound to. In
      icon, never as "no position"; the finding names him, and the limits can be switched off although nothing can be saved.
      The chart tells it from "no position" too. When the kernel refuses to switch off, the page says that it did not, why, and
      that the limits still hold, until the user tries again.
+ 19. A save whose answer is lost on the way back: the page reads again and says that it is stored, that it is not, or, when
+     nothing can be read, that nobody knows; then reading again is offered. The save is sent once each time.
 """
 import json, os, re, shutil, socket, sqlite3, subprocess, sys, tempfile
 from pathlib import Path
@@ -1053,6 +1055,48 @@ with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_
         held.select_option('')
         expect(note).to_have_count(0)
         print('PASS a position that is gone is said so, by name, and its limits can be switched off', flush=True)
+
+        # 19. The answer is lost.
+        tid('org-save').click()
+        expect(tid('org-save-bar')).to_have_text('已保存。')
+        rule, bar, doubt = tid('org-rule-reviewerOutranks'), tid('org-save-bar'), tid('org-doubt')
+        lose = {'arrives': True, 'reads': True}
+        puts = []
+
+        def lost(route):
+            if route.request.method == 'GET':
+                return route.fallback() if lose['reads'] else route.abort('connectionreset')
+            puts.append(route.request.method)
+            if lose['arrives']:
+                assert route.fetch().ok
+            route.abort('connectionreset')
+        page.route('**/api/org', lost)
+
+        def outranks():
+            return kernel('GET', '')['rules']['reviewerOutranks']
+        first = outranks()
+        rule.click()
+        tid('org-save').click()
+        expect(bar).to_have_text('已保存。刚才没有收到答复，重新读过，确实存上了。')
+        assert (outranks(), len(puts)) == (not first, 1)
+        shots_of('org-unanswered-saved', bar)
+        lose['arrives'] = False
+        rule.click()
+        tid('org-save').click()
+        expect(doubt).to_contain_text('没有保存：刚刚重新读过，存着的还是原来的。')
+        assert (outranks(), len(puts)) == (not first, 2)
+        shots_of('org-unanswered-not', doubt)
+        lose.update(arrives=True, reads=False)
+        tid('org-save').click()
+        expect(doubt).to_contain_text('不知道有没有存上：没有收到答复，重新读也没有读到。')
+        expect(tid('org-save')).to_be_disabled()
+        shots_of('org-unanswered-unknown', doubt)
+        lose['reads'] = True
+        tid('org-doubt-read').click()
+        expect(bar).to_have_text('已保存。刚才没有收到答复，重新读过，确实存上了。')
+        assert (outranks(), len(puts)) == (first, 3)
+        page.unroute('**/api/org')
+        print('PASS a save whose answer is lost is told by what is read afterwards, and never sent twice', flush=True)
 
         assert not errors, errors
     except Exception:
