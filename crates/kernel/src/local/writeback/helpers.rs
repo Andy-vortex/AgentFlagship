@@ -4,6 +4,7 @@ use std::io;
 use std::path::{Component, Path, PathBuf};
 
 use crate::local::journal::{JOURNAL_FILE, Journal, JournalOp, OpKind, OpStatus, Phase, blob_id_file, is_absent, sync_dir, sync_file};
+use crate::local::names;
 use crate::orchestrator::git_run;
 use crate::{fsutil, util, workspace_files};
 
@@ -186,24 +187,6 @@ pub(super) fn is_valid_id(id: &str) -> bool {
     !id.is_empty() && id.len() <= 64 && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
 }
 
-fn is_windows_reserved_name(segment: &str) -> bool {
-    let stem = segment.split('.').next().unwrap_or("").trim_end_matches(' ');
-    if stem.is_empty() {
-        return false;
-    }
-    let upper = stem.to_ascii_uppercase();
-    if matches!(upper.as_str(), "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$") {
-        return true;
-    }
-    if let Some(rest) = upper.strip_prefix("COM").or_else(|| upper.strip_prefix("LPT")) {
-        let mut chars = rest.chars();
-        if let (Some(ch), None) = (chars.next(), chars.next()) {
-            return ch.is_ascii_digit() || matches!(ch, '\u{00B9}' | '\u{00B2}' | '\u{00B3}');
-        }
-    }
-    false
-}
-
 pub(crate) fn is_unsafe_path(p: &str) -> bool {
     if p.is_empty()
         || p.starts_with('/')
@@ -221,7 +204,7 @@ pub(crate) fn is_unsafe_path(p: &str) -> bool {
             || seg == ".."
             || seg.eq_ignore_ascii_case(".git")
             || seg.to_ascii_lowercase().starts_with(TMP_PREFIX)
-            || is_windows_reserved_name(seg)
+            || names::is_device(seg)
         {
             return true;
         }

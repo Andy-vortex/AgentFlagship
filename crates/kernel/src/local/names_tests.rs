@@ -11,6 +11,34 @@ fn pair(a: &str, b: &str) -> Vec<(String, String)> {
     vec![(a.to_string(), b.to_string())]
 }
 
+// Microsoft's list and what Git for Windows refuses, and nothing that only looks like them.
+#[test]
+fn device_names_in_any_case_and_with_any_ending() {
+    let devices = [
+        "CON",
+        "prn",
+        "Aux",
+        "nul",
+        "aux.txt",
+        "NUL.tar.gz",
+        "com1",
+        "COM9.log",
+        "lpt1",
+        "LPT9.x",
+        "conin$",
+        "CONOUT$.txt",
+        "aux .txt",
+        "LPT0",
+    ];
+    for name in devices.into_iter().chain(["com\u{b9}", "COM\u{b2}.txt", "lpt\u{b3}.a"]) {
+        assert!(is_device(name), "{name}");
+        assert!(unusable_on_windows(name).is_some_and(|why| why.contains("未纳入") && why.contains("不会改动")), "{name}");
+    }
+    for name in ["COM0", "com0.txt", "com10", "COM", "lpt", "auxiliary", "con-1", "console", "my.aux", "nul_", "com\u{2074}", "a.con"] {
+        assert!(!is_device(name) && unusable_on_windows(name).is_none(), "{name}");
+    }
+}
+
 // Read off the folder, so it goes by what this disk really does.
 #[test]
 fn a_name_comes_back_as_the_disk_spells_it() {

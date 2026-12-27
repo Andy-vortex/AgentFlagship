@@ -94,6 +94,30 @@ pub(crate) fn twins(root: &Path, ignores_case: bool, changes: &[(&str, bool)], s
     out
 }
 
+/// Why Windows programs cannot use a file or folder with this name. In words for the user, after the name.
+pub(crate) fn unusable_on_windows(name: &str) -> Option<&'static str> {
+    if is_device(name) {
+        return Some(
+            "这个名字在 Windows 上不能当普通文件名用（aux、con、com1 这类是留给设备的），成员的工作副本里放不了，未纳入；你文件夹里的原件不会改动",
+        );
+    }
+    None
+}
+
+/// A name that Windows keeps for a device, alone or before a dot, in any case:
+/// <https://learn.microsoft.com/windows/win32/fileio/naming-a-file>. The digits are 1 to 9 and the superscript
+/// ¹, ² and ³, which it names too. Not in that list are `CONIN$` and `CONOUT$`, which the console has, and `LPT0`:
+/// Git for Windows refuses all three (tried with 2.x: `COM0` it takes), and the copy is a Git repository.
+pub(crate) fn is_device(name: &str) -> bool {
+    let stem = name.split(['.', ':']).next().unwrap_or("").trim_end_matches(' ').to_ascii_uppercase();
+    if matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$") {
+        return true;
+    }
+    let digit = stem.strip_prefix("COM").or_else(|| stem.strip_prefix("LPT"));
+    stem == "LPT0"
+        || digit.is_some_and(|digit| matches!(digit, "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "\u{b9}" | "\u{b2}" | "\u{b3}"))
+}
+
 #[cfg(test)]
 #[path = "names_tests.rs"]
 mod tests;
