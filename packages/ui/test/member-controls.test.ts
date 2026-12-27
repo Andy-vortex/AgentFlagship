@@ -439,6 +439,18 @@ test('the roster and the usage count and mark those who are at work, and no one 
   }
 });
 
+test('the title of the workspace counts who is at work, not what waits for its review', async () => {
+  const { DockedWorkspacePanel } = await load('/src/components/FloatingWorkspaceWindow.tsx');
+  for (const [threads, words] of [
+    [[task('a', 'codex', 'REVIEWING')], null], [[task('a', 'codex', 'REVIEWING'), task('b', 'gemini', 'RUNNING')], '1 件在做'], [[task('a', 'codex', 'PENDING')], null], [[task('a', 'codex', 'REWORKING')], '1 件在做'],
+  ] as [object[], string | null][]) {
+    at('EXECUTING', threads, { stageFloatOpen: true, stageDisplayMode: 'docked', viewMode: 'list' });
+    app.render(h(DockedWorkspacePanel, { key: opened++ }));
+    await settle();
+    assert.equal(document.body.textContent.match(/\d+ 件在做/)?.[0] ?? null, words);
+  }
+});
+
 // A part of it stands: nobody has to open its details to see that, nor to read what to do. One look at every place, on the real components.
 for (const [name, partlyPaused, word, stuck] of [
   ['seen which', { pids: [12, 34], reason: '没放开' }, '部分停着', '有一部分还停着'], ['not seen which', { pids: [], reason: '没有回应' }, '可能部分停着', '可能有一部分还停着'],

@@ -181,7 +181,6 @@ const RAW: Record<string, [number, string]> = {
   'utils/format.ts': [5, 'colours by shown state; the rest are the states of agents and plans'],
   'components/uiNames.ts': [3, 'the words of the flowchart, by name'],
   'components/ChatTimeline.tsx': [3, 'colours by shown state'],
-  'utils/flowEvents.ts': [1, 'counts by shown state'],
   'utils/teamVoice.ts': [6, 'sentences by shown state'],
   'utils/memberState.ts': [8, 'by shown state; LIVE: neither over nor given up; the states of agents'],
   'office3d/logic/members.ts': [6, 'the finer word of a member that memberState calls at work'],

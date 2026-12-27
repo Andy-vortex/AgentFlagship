@@ -70,6 +70,9 @@ export function threadNow(thread: ThreadNode, signals?: Signals): MemberNow {
   return now(why, { thread, ...(action ? { action } : {}), ...(kind === 'MAYBE_PARTLY' && why === 'partly' ? { name: list } : {}) });
 }
 
+/** How many of them somebody is doing right now: not queued, not handed in, not halted. */
+export const countAtWork = (threads: readonly ThreadNode[]): number => threads.filter((t) => threadNow(t).tone === 'working').length;
+
 /** The task that has to be told first. */
 export function foremost(threads: readonly ThreadNode[], signals?: Signals): MemberNow | undefined {
   return threads.map((t) => threadNow(t, signals)).sort((a, b) => ORDER.indexOf(a.why) - ORDER.indexOf(b.why)

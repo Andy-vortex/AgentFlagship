@@ -17,7 +17,8 @@ import { deferredPanel } from './DeferredPanel';
 import { cornerSizeForKey, separatorWidthForKey, type SeparatorRange } from './separatorKeys.ts';
 import { tabList } from './tabList.ts';
 import { VIEW_NAMES, VIEW_ORDER, workspaceActiveBadge } from './uiNames.ts';
-import { isAtWork, isPaused, partlyAmong } from '../utils/shownStatus.ts';
+import { countAtWork } from '../utils/memberState.ts';
+import { isPaused, partlyAmong } from '../utils/shownStatus.ts';
 import {
   FLOAT_MIN_HEIGHT,
   FLOAT_MIN_WIDTH,
@@ -134,7 +135,7 @@ function useCurrentRunThreads() {
 function useActiveThreadCount(): { active: number; paused: number; partly: ReturnType<typeof partlyAmong> } {
   const currentThreads = useCurrentRunThreads();
   return useMemo(
-    () => ({ active: currentThreads.filter(isAtWork).length, paused: currentThreads.filter(isPaused).length, partly: partlyAmong(currentThreads) }),
+    () => ({ active: countAtWork(currentThreads), paused: currentThreads.filter(isPaused).length, partly: partlyAmong(currentThreads) }),
     [currentThreads],
   );
 }
