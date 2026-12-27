@@ -65,7 +65,7 @@ ones in [`process.md`](../../docs/kernel-contract/process.md). The crate forbids
 | `pty.rs` | worker terminals (`portable-pty`): create, write, resize, pause, stop, exit, scrollback; output becomes `PTY_DATA` |
 | `install.rs` | `POST /api/cli-store/{id}/install`: install policy, progress events, rescan |
 | `consent.rs` | workspace command approvals (hash, records, routes, running approved package scripts) and the consent-gated local relay routes |
-| `worktree.rs`, `worktree_leftovers.rs`, `worktree_quarantine.rs` | git work trees per thread and the `worktree_quarantine:v1` quarantine list with start-up reclaim |
+| `worktree.rs`, `worktree_leftovers.rs`, `worktree_disk.rs`, `worktree_quarantine.rs` | git work trees per thread and the `worktree_quarantine:v1` quarantine list with start-up reclaim |
 | `world/` | small world (Rust-only): world and member profiles, append-only coin ledger, salaries, catalog, purchases, equipment, office layout (furniture placements and decor), milestones (`milestones.rs`: what was reached, its bonus coins and items), persona tone injection, background ledger recheck |
 | `sources.rs` | the fixed catalog of other tools' config sources for `/api/external-sources` |
 | `ui.rs` | static UI files with the Content-Security-Policy and cache rules |
@@ -225,8 +225,9 @@ branch `agentoffice/<thread>`, ported from the former TypeScript `worktree-manag
   has; `give_up` removes them once the user agreed to exactly that, and keeps what changed since. The
   branches stay.
 - At a start, `leftovers::prune` and the reclaim of the quarantine list remove only folders with nothing
-  in them that would be lost. The folder's own git is asked; the database can keep a folder, not condemn it.
-  A file that is not the kernel's stays too. What stays is in the log (`WORKTREE`, `path` and `why`).
+  in them that would be lost. The folder is walked (`worktree_disk.rs`) and its own git asked; the database can
+  keep a folder, not condemn it. A file that is not the kernel's stays too. What goes and what stays is in the log
+  (`WORKTREE`, `path` and `why`). `deleting::left_by` judges by the same two.
 - All git calls go through `worktree::git` (fixed argv, 15 s, `core.fsmonitor=false`); `worktree`
   and `branch` commands are serialized per common git folder.
 

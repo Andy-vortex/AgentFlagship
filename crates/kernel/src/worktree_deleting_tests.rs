@@ -53,8 +53,12 @@ async fn everything_only_a_member_has_is_named_and_goes_only_with_a_yes() {
     assert_eq!(contents(place.trees.base()), before, "looking changes nothing");
     assert_eq!(seen(&left), seen(&place.trees.left_by("s1").await), "and says the same twice");
 
-    // Nobody was told of any of it: only the one with nothing in it goes.
+    // Nobody was told of any of it: only the one with nothing in it goes, and the log says why it could.
+    crate::logging::taken_for_test();
     let kept = place.trees.give_up("s1", &[]).await;
+    let lines = crate::logging::taken_for_test();
+    let line = lines.iter().find(|line| line["fields"]["path"] == *untouched.to_string_lossy()).expect("it is in the log");
+    assert!(line["fields"]["why"].as_str().unwrap().contains("都和提交"), "{line}");
     assert_eq!(kept.len(), cases.len(), "{kept:?}");
     assert!(!untouched.exists());
 
@@ -67,6 +71,94 @@ async fn everything_only_a_member_has_is_named_and_goes_only_with_a_yes() {
     assert!(!git(&place.ws, &["stash", "list"]).await.stdout.is_empty(), "so does what was stashed");
     let registered = git(&place.ws, &["worktree", "list", "--porcelain"]).await.stdout;
     assert!(!registered.contains("/t0") && !registered.contains("/t9"), "the locked one neither: {registered}");
+}
+
+/// The list is made by the same look a start goes by, and goes on where that one stops.
+#[tokio::test]
+async fn what_git_does_not_see_is_on_the_list_whatever_else_is() {
+    const FIRST: &str = "可能不止这些";
+    let place = Place::new("wd-unseen").await;
+    let lib = repo("wd-unseen-lib").await;
+    let from = lib.to_string_lossy().replace('\\', "/");
+    run(&place.ws, &["-c", "protocol.file.allow=always", "submodule", "--quiet", "add", &from, "vendor/lib"]).await;
+    run(&place.ws, &["commit", "-q", "-m", "sub"]).await;
+    let mut dirs = Vec::new();
+    for thread in ["alone", "committed", "changed", "ignored"] {
+        let dir = place.member("s1", thread).await.execution_path;
+        fs::write(dir.join("vendor/lib/unseen.c"), "work\n").unwrap();
+        let status = git(&dir, &["status", "--porcelain", "--untracked-files=all", "--ignored", "--ignore-submodules=none"]).await;
+        assert_eq!(status.stdout, "", "git does not see it");
+        dirs.push(dir);
+    }
+    let start = leftovers::take_away(&dirs[0]).await.unwrap_err();
+    commit(&dirs[1], "done.txt").await;
+    fs::write(dirs[2].join("a.txt"), "work\n").unwrap();
+    fs::write(place.ws.join(".git/info/exclude"), "*.log\nout/\n").unwrap();
+    fs::create_dir(dirs[3].join("out")).unwrap();
+    fs::write(dirs[3].join("out/x"), "work\n").unwrap();
+
+    let left = place.trees.left_by("s1").await;
+    let alone = of(&left, "alone");
+    assert!(alone.goes.len() == 1 && alone.goes[0].starts_with(&start) && alone.goes[0].contains("unseen.c"), "{start}: {alone:?}");
+    let committed = of(&left, "committed");
+    assert!(committed.stays.len() == 1 && committed.goes.len() == 1 && committed.goes[0].contains("unseen.c"), "{committed:?}");
+    for (thread, named) in [("changed", "a.txt"), ("ignored", "out/")] {
+        let one = of(&left, thread);
+        assert!(one.goes.len() == 2 && one.goes[0].contains(named) && one.goes[1].contains("unseen.c"), "{one:?}");
+        assert!(one.goes[1].contains(FIRST), "{one:?}");
+    }
+
+    // What git named is not told a second time.
+    for dir in &dirs {
+        fs::remove_file(dir.join("vendor/lib/unseen.c")).unwrap();
+    }
+    fs::remove_file(dirs[2].join("a.txt")).unwrap();
+    let left = place.trees.left_by("s1").await;
+    assert!(!of(&left, "alone").asks() && of(&left, "committed").goes.is_empty(), "{left:?}");
+    assert!(["changed", "ignored"].iter().all(|thread| of(&left, thread).goes.len() == 1), "{left:?}");
+}
+
+#[tokio::test]
+async fn what_was_written_over_with_its_old_time_is_not_what_was_told() {
+    let place = Place::new("wd-time").await;
+    let dir = place.member("s1", "t1").await.execution_path;
+    let file = dir.join("new.txt");
+    fs::write(&file, "work\n").unwrap();
+    let told = place.trees.left_by("s1").await;
+    let at = fs::metadata(&file).unwrap().modified().unwrap();
+    // As an editor does that writes a new file and puts it in the place of the old one.
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    let other = dir.join("new.tmp");
+    fs::write(&other, "WORK\n").unwrap();
+    fs::File::options().write(true).open(&other).unwrap().set_modified(at).unwrap();
+    fs::rename(&file, place.ws.join("old")).unwrap();
+    fs::rename(&other, &file).unwrap();
+    assert_ne!(seen(&told), seen(&place.trees.left_by("s1").await));
+    let kept = place.trees.give_up("s1", &told).await;
+    assert!(kept.len() == 1 && kept[0].why.contains("里面的内容又变了"), "{kept:?}");
+    assert_eq!(fs::read_to_string(&file).unwrap(), "WORK\n");
+}
+
+/// A stop in the middle of a deletion leaves a folder under its other name.
+#[tokio::test]
+async fn a_folder_half_deleted_is_told_under_the_name_of_its_thread() {
+    let place = Place::new("wd-half").await;
+    let dir = place.member("s1", "t1").await.execution_path;
+    commit(&dir, "done.txt").await;
+    fs::write(dir.join("new.txt"), "work\n").unwrap();
+    let half = dir.with_file_name(format!("t1{GOING}"));
+    fs::rename(&dir, &half).unwrap();
+    fs::create_dir(&dir).unwrap();
+
+    let left = place.trees.left_by("s1").await;
+    let one = left.iter().find(|l| l.path == half).unwrap();
+    assert_eq!(one.name(), "t1");
+    assert!(one.goes.len() == 1 && one.goes[0].contains("new.txt"), "{one:?}");
+    assert!(one.stays.len() == 1 && one.stays[0].contains("分支 agentoffice/t1 上"), "{one:?}");
+    assert_eq!(place.trees.give_up("s1", &[]).await.len(), 1);
+    assert!(half.join("new.txt").exists());
+    assert_eq!(place.trees.give_up("s1", &left).await, vec![]);
+    assert!(!half.exists() && place.branch("agentoffice/t1").await);
 }
 
 #[tokio::test]
@@ -241,8 +333,13 @@ async fn the_route_asks_before_it_deletes() {
     let (status, asked) = delete(None).await;
     assert_eq!((status, &asked["code"], &asked["changed"]), (409, &json!("SESSION_HAS_WORK"), &json!(false)));
     assert!(asked["members"][0]["goes"][0].as_str().unwrap().contains("new.txt"), "{asked}");
+    // Another file, between the two clicks; then the one that was told of is written to.
+    fs::write(member.execution_path.join("second.txt"), "work\n").unwrap();
+    let (status, more) = delete(Some(asked["seen"].as_str().unwrap().into())).await;
+    assert_eq!((status, &more["changed"]), (409, &json!(true)), "the old yes is not for a file that came since");
+    assert!(more["members"][0]["goes"][0].as_str().unwrap().contains("second.txt"), "{more}");
     fs::write(&file, "work, and more\n").unwrap();
-    let (status, again) = delete(Some(asked["seen"].as_str().unwrap().into())).await;
+    let (status, again) = delete(Some(more["seen"].as_str().unwrap().into())).await;
     assert_eq!((status, &again["changed"]), (409, &json!(true)), "the old yes is not for what came since");
     assert_eq!(fs::read_to_string(&file).unwrap(), "work, and more\n");
     let there = id.clone();

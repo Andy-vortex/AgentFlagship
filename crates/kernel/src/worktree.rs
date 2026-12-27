@@ -13,12 +13,15 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use crate::consent::{self, Command, CommandSet};
+use crate::logging;
 use crate::process::{self, Env, Output, Spec};
 use crate::worktree_quarantine::{Quarantine, Target};
 
+#[path = "worktree_disk.rs"]
+mod disk;
 #[path = "worktree_leftovers.rs"]
 pub(crate) mod leftovers;
 
@@ -440,9 +443,12 @@ impl Worktrees {
             let custom = &read_config(workspace)["worktree"]["sharedDirs"];
             let shared_links = shared_dir_candidates(workspace, custom);
             unlink_shared_dirs(&Context { execution_path: dir.clone(), shared_links, ..Context::default() });
-            if let Err(why) = leftovers::take_away(&dir).await {
-                self.link_shared_dirs(workspace, &dir, custom).await;
-                return Err(WorktreeError::Leftover(why));
+            match leftovers::clear_away(&dir).await {
+                Ok(why) => logging::info("WORKTREE", "同名的旧工作树删掉了", json!({ "path": dir_text, "why": why })),
+                Err(why) => {
+                    self.link_shared_dirs(workspace, &dir, custom).await;
+                    return Err(WorktreeError::Leftover(why));
+                }
             }
         }
         leftovers::drop_branch(workspace, id).await.map_err(WorktreeError::Leftover)?;
