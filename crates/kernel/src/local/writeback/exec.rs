@@ -80,7 +80,7 @@ impl Writer {
     fn take_marks(ctx: &mut JournalCtx<'_>, k: usize, dir: Direction, target_mode: u32) -> Option<u32> {
         let op = &mut ctx.journal.ops[k];
         let now = fs::symlink_metadata(join_rel(&ctx.journal.root, op.place())).ok().map(|meta| marks(&meta));
-        let next = marks_to_give(&op.traits, dir, now, target_mode);
+        let next = marks_to_give(&op.traits, dir, now, (op.old_mode != op.new_mode).then_some(target_mode));
         // A mode that was given already, before the journal had it: what it was before is on record.
         let given = op.kind == OpKind::Chmod && op.traits.after.is_some() && op.traits.after == now;
         if dir == Direction::Forward && now.is_some() && !given {
@@ -396,7 +396,7 @@ impl Writer {
         }
 
         // A1: Stage new content.
-        let marks = marks_to_give(&ctx.journal.ops[k].traits, dir, None, target_mode);
+        let marks = marks_to_give(&ctx.journal.ops[k].traits, dir, None, Some(target_mode));
         self.stage_image(ctx, k, &img_rel, &stage_path, marks, target_mode, img_hash.as_deref())?;
         #[cfg(test)]
         self.maybe_crash(CrashPoint::AfterStaged(k))?;

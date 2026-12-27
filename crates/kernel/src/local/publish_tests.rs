@@ -1,6 +1,6 @@
 //! Who may write into a user's folder, read from the sources, and the words of a write-back.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use super::super::held::FREE;
 use super::*;
@@ -240,13 +240,10 @@ fn a_file_that_is_there_already_is_not_blamed_on_the_user() {
     assert!(!said.contains("你也新建") && said.contains("已经有同名的文件") && said.contains("导入时没有纳入"), "{said}");
 }
 
-// Which of the two ways to say it belongs to which end: with files that are in the way, what helps; with anything else,
-// what the disk said. A start of the program and the end of the run ask the same.
-#[test]
-fn what_is_in_the_way_and_what_broke_are_not_mixed_up() {
+fn place_of(root_path: PathBuf) -> Place {
     let project = registry::LocalProject {
         id: "p".into(),
-        root_path: "root".into(),
+        root_path,
         root_identity: None,
         mirror_path: "mirror".into(),
         consent_at: 1,
@@ -260,7 +257,14 @@ fn what_is_in_the_way_and_what_broke_are_not_mixed_up() {
         created_at: 1,
         updated_at: 1,
     };
-    let place = Place { project, base: "data".into() };
+    Place { project, base: "data".into() }
+}
+
+// Which of the two ways to say it belongs to which end: with files that are in the way, what helps; with anything else,
+// what the disk said. A start of the program and the end of the run ask the same.
+#[test]
+fn what_is_in_the_way_and_what_broke_are_not_mixed_up() {
+    let place = place_of("root".into());
     let end = json!({"now": Now::New, "untouched": false, "aside": null, "copy": null});
     let seen = vec![Seen { path: "a".into(), was: true, end: serde_json::from_value(end).unwrap() }];
     for undo in [false, true] {
@@ -280,5 +284,35 @@ fn what_is_in_the_way_and_what_broke_are_not_mixed_up() {
 fn an_error_of_the_disk_is_one_sentence() {
     for text in ["拒绝访问。 (os error 5)", "拒绝访问 (os error 5)"] {
         assert_eq!(crate::local::held::in_a_sentence(&io::Error::other(text)), "拒绝访问 (os error 5)");
+    }
+}
+
+// The copy has the file as one that cannot be run, since it was made a program after the copy was; the member only wrote
+// in it. It is a program afterwards, also where the user's own version is written over, and it counts as done.
+#[test]
+fn a_program_stays_one_when_the_member_only_wrote_in_it() {
+    let root = util::test_dir("lp1-program");
+    std::fs::write(root.join("run.sh"), "new").unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(root.join("run.sh"), std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let now = mode_now(&root.join("run.sh"));
+    let blob = |bytes: &[u8]| journal::blob_id_bytes(bytes);
+    let written = Recorded { rel: "run.sh".into(), before: Some((MODE_FILE, blob(b"old"))), after: Some((MODE_FILE, blob(b"new"))) };
+    let made = Recorded { after: Some((MODE_EXEC, blob(b"new"))), ..written.clone() };
+    assert!(already_there(&root, &written));
+    let place = place_of(root.to_path_buf());
+    for (change, becomes) in [(&written, now), (&made, MODE_EXEC)] {
+        let plan = Plan {
+            changes: vec![change.clone()],
+            contents: BTreeMap::new(),
+            folders_before: BTreeSet::new(),
+            folders_after: BTreeSet::new(),
+            mine: [("run.sh".to_string(), Some(blob(b"the user's")))].into(),
+        };
+        let request = request("wb-1", &place, &plan);
+        assert_eq!((request.changes[0].old_mode, request.changes[0].new_mode), (Some(now), Some(becomes)));
     }
 }

@@ -27,7 +27,9 @@ use super::registry::{self, LocalProject};
 use super::scan::Native;
 use super::settle::{self, By};
 use super::work;
-use super::writeback::{Change, Conflict, ConflictReason, MODE_FILE, MODE_LINK, MODE_SUBMODULE, Outcome, Refusal, RefusalReason, Request};
+use super::writeback::{
+    Change, Conflict, ConflictReason, MODE_EXEC, MODE_FILE, MODE_LINK, MODE_SUBMODULE, Outcome, Refusal, RefusalReason, Request,
+};
 use super::writeback::{WritebackError, Writer, half_written, is_unsafe_path, prune as prune_folders, volume_ignores_case};
 use super::{drift, files, jobs};
 use crate::orchestrator::git_run::{RunIntegration, is_full_sha};
@@ -596,11 +598,18 @@ fn mode_now(path: &Path) -> u32 {
     {
         use std::os::unix::fs::PermissionsExt;
         if fs::symlink_metadata(path).is_ok_and(|m| m.permissions().mode() & 0o111 != 0) {
-            return super::writeback::MODE_EXEC;
+            return MODE_EXEC;
         }
     }
     let _ = path;
     MODE_FILE
+}
+
+/// The member did not change whether the file can be run. What the copy has of that may be older than the file: a sync
+/// takes nothing in when only the permissions changed.
+fn mode_stays(change: &Recorded) -> bool {
+    let of = |side: &Option<(u32, String)>| side.as_ref().map(|(mode, _)| *mode).filter(|mode| [MODE_FILE, MODE_EXEC].contains(mode));
+    of(&change.before).is_some() && of(&change.before) == of(&change.after)
 }
 
 /// The folder has this result already: written by an earlier try, or the user made the same change.
@@ -611,7 +620,7 @@ fn already_there(root: &Path, change: &Recorded) -> bool {
     }
     match (&change.after, drift::blob_of(&path, &Native)) {
         (None, Ok(None)) => true,
-        (Some((mode, blob)), Ok(Some(now))) => now == *blob && (!cfg!(unix) || mode_now(&path) == *mode),
+        (Some((mode, blob)), Ok(Some(now))) => now == *blob && (!cfg!(unix) || mode_stays(change) || mode_now(&path) == *mode),
         _ => false,
     }
 }
@@ -659,7 +668,9 @@ fn request(id: &str, place: &Place, plan: &Plan) -> Request {
             Some(None) => None,
             None => c.before.clone(),
         };
-        let kind = match (&old, &c.after) {
+        // Whether it can be run is as the user has it, unless the member changed that.
+        let after = c.after.clone().map(|(mode, blob)| (old.as_ref().filter(|_| mode_stays(c)).map_or(mode, |(now, _)| *now), blob));
+        let kind = match (&old, &after) {
             (None, None) => continue,
             (None, Some(_)) => OpKind::Add,
             (Some(_), None) => OpKind::Delete,
@@ -681,7 +692,7 @@ fn request(id: &str, place: &Place, plan: &Plan) -> Request {
             old_hash: old.as_ref().map(|(_, b)| b.clone()),
             old_mode: old.map(|(m, _)| m),
             new_hash: c.after.as_ref().map(|(_, b)| b.clone()),
-            new_mode: c.after.as_ref().map(|(m, _)| *m),
+            new_mode: after.map(|(m, _)| m),
             new_source: source,
             traits: Default::default(),
             kind,

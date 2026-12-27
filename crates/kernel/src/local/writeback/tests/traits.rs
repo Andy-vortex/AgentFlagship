@@ -131,6 +131,26 @@ mod on_unix {
         }
     }
 
+    // The copy knows less than the disk: only the content was changed, and the file was made a program after it was
+    // copied. What the member left alone is not taken from the user.
+    #[test]
+    fn what_the_member_left_alone_is_as_the_user_has_it() {
+        for bits in [0o755, 0o700, 0o750, 0o644] {
+            for mode in [MODE_FILE, MODE_EXEC] {
+                let (root, data) = (test_dir("wt-left-root"), test_dir("wt-left-data"));
+                let hash = write_file(&root, "run.sh", b"x");
+                set(&root.join("run.sh"), bits);
+                let (new, new_hash) = write_src(&data, "new", b"y");
+                let mut change = mk_modify("run.sh", hash, new, new_hash);
+                (change.old_mode, change.new_mode) = (Some(mode), Some(mode));
+                applied(&data, &mk_req("wb_t", &root, vec![change]));
+                assert_eq!(marks_of(&root.join("run.sh")), bits, "{bits:o} {mode:o}");
+                undone(&data, "wb_t", "un_t");
+                assert_eq!(marks_of(&root.join("run.sh")), bits, "{bits:o} {mode:o}");
+            }
+        }
+    }
+
     // Made a program: only by those who can read it. One that is a program stays as it is. And back.
     #[test]
     fn a_change_of_the_mode_gives_nobody_a_new_right() {
@@ -209,7 +229,7 @@ fn a_name_in_the_record_that_leads_elsewhere_is_refused() {
 #[test]
 fn the_marks_to_give() {
     let traits = Traits { before: Some(2), after: Some(3), ..Traits::default() };
-    let give = |traits: &Traits, now| marks_to_give(traits, Direction::Restore, now, MODE_FILE);
+    let give = |traits: &Traits, now| marks_to_give(traits, Direction::Restore, now, Some(MODE_FILE));
     assert_eq!((give(&traits, None), give(&traits, Some(3))), (Some(2), Some(2)));
     assert_ne!(give(&traits, Some(4)), Some(2), "changed since by the user");
     assert_eq!(give(&Traits::default(), None), None);

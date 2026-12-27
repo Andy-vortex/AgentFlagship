@@ -151,20 +151,21 @@ pub(super) const HIDDEN: u32 = 0x2;
 #[cfg(windows)]
 pub(super) const SYSTEM: u32 = 0x4;
 
-/// The marks of a file with those of `now`, once it can be run or not (`target_mode`, as Git has it). One that can be
+/// The marks of a file with those of `now`, once it can be run or not (`target_mode`, as Git has it; `None`: the member
+/// left that alone, and it is as the user has it, whatever the copy knew of it). One that can be
 /// run by somebody already keeps its bits as they are. One that becomes a program can be run by those who can read
 /// it: `0o600` gets to `0o700` and `0o640` to `0o750`, as `chmod +x` under a mask that keeps out the same people, and
 /// nobody gets a right to a file that they had none to. What the user's file had goes on: only who may run it is the
 /// member's to say, and Git keeps no more than that.
-fn with_exec_bit(now: u32, target_mode: u32) -> u32 {
+fn with_exec_bit(now: u32, target_mode: Option<u32>) -> u32 {
     #[cfg(unix)]
     {
         // Whatever became of the user's file since it was looked at, this one is ours to read again: one that
         // cannot be read is never removed, and keeps the journal open for ever.
         let now = now | 0o400;
         match target_mode {
-            MODE_EXEC if now & 0o111 == 0 => now | (now & 0o444) >> 2,
-            MODE_EXEC => now,
+            Some(MODE_EXEC) if now & 0o111 == 0 => now | (now & 0o444) >> 2,
+            Some(MODE_EXEC) | None => now,
             _ => now & !0o111,
         }
     }
@@ -178,7 +179,7 @@ fn with_exec_bit(now: u32, target_mode: u32) -> u32 {
 /// The marks for the file that an op puts in the place of one with the marks `now` (`None`: there is none), or that it
 /// gives this file. On the way back, and by an undo, a file gets those from before, unless they were changed since the
 /// write-back gave it its own: then the user's stay. `None`: those of any new file.
-pub(super) fn marks_to_give(traits: &Traits, dir: Direction, now: Option<u32>, target_mode: u32) -> Option<u32> {
+pub(super) fn marks_to_give(traits: &Traits, dir: Direction, now: Option<u32>, target_mode: Option<u32>) -> Option<u32> {
     let back = match dir {
         Direction::Forward => traits.back,
         Direction::Restore => traits.before.map(|to| Back { to, from: traits.after }),

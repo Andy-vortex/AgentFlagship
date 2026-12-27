@@ -482,7 +482,7 @@ impl Writer {
             return Ok(true);
         };
         let (mode, hash) = (ctx.journal.ops[k].old_mode.unwrap_or(MODE_FILE), ctx.journal.ops[k].old_hash.clone());
-        let marks = marks_to_give(&ctx.journal.ops[k].traits, Direction::Restore, None, mode);
+        let marks = marks_to_give(&ctx.journal.ops[k].traits, Direction::Restore, None, Some(mode));
         self.stage_image(ctx, k, &image, &rtmp, marks, mode, hash.as_deref())?;
         self.fire_place(k, target);
         let placed = self.place_no_clobber(ctx, k, &rtmp, target);
