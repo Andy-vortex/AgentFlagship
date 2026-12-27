@@ -461,7 +461,7 @@ with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_
         plain = dict(scannedAt=1, tier='direct', totalFiles=1284, totalBytes=812 << 20, truncated=False, largestDirs=dirs, ignored=5310,
                      leftOut={k: none for k in ('sensitive', 'tooLarge', 'cloudOnly', 'unreadable', 'links', 'unsupportedNames')},
                      notes={k: none for k in ('nestedRepos', 'readOnly', 'hardLinks', 'longPaths', 'kept')})
-        full = {**plain, 'leftOut': dict(
+        full = {**plain, 'ignoredFolders': listed('网站旧版/node_modules/', '策划/旧稿\u202e/', '一层很深的文件夹/' * 30, total=1204), 'leftOut': dict(
             sensitive=listed('.env', '网站旧版/config/credentials.json', '策划/客户 secret 清单（第三版，含各地分公司联系人的完整名单）.xlsx', include='tick'),
             tooLarge=listed(dict(path='视频素材/开场.mp4', bytes=180 << 20), dict(path='视频素材/全程.mp4', bytes=3 * gib), include='raiseLimit'),
             cloudOnly=listed('历年照片/2019/'), unreadable=listed(dict(path='预算.xlsx', reason='正被别的程序占用')),
@@ -565,6 +565,15 @@ with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_
                     if name == 'consent-usb':
                         expect(body).to_contain_text('（exFAT 格式）不支持安全写回：可以导入，但成员的改动写不回去')
                         expect(body).not_to_contain_text('一般能写回')
+                    if state[0] == 'noGit':
+                        expect(page.get_by_test_id('git-install-guide')).to_be_visible()
+                        expect(page.get_by_test_id('git-recheck')).to_be_enabled()
+                    if name == 'report-full':
+                        named = page.get_by_test_id('local-ignored-folders')
+                        named.locator('summary').click()
+                        expect(named.locator('li').nth(1)).to_have_text('策划/旧稿\\u202E/')
+                        expect(named).to_contain_text('还有 1,201 个没有列出')
+                        assert body.evaluate('e => e.scrollWidth <= e.clientWidth'), 'a long name widens the panel'
                     if name == 'report-clean':
                         page.get_by_test_id('local-skipped-names').locator('summary').click()
                     if name == 'too-large':
