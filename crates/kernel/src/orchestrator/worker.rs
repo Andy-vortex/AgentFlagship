@@ -51,12 +51,15 @@ fn spawn_error_line(e: &impl std::fmt::Display) -> String {
 /// Classification of a PTY spawn error, evaluated on the raw error text before truncation.
 enum SpawnFailure {
     TooLong(TooLong),
+    /// No file could be opened any more; the words for the user.
+    NoOpenFiles(String),
     Other(String),
 }
 
 fn classify_spawn_error(e: &PtyError, windows: bool) -> SpawnFailure {
     match e {
         PtyError::CommandLineTooLong(too_long) => SpawnFailure::TooLong(*too_long),
+        PtyError::NoOpenFiles(reason) => SpawnFailure::NoOpenFiles(reason.clone()),
         other => {
             let raw = other.to_string();
             if super::receipt::spawn_too_long(&raw, windows) {
@@ -249,6 +252,16 @@ async fn execute(
     let watched = match state.pty.create_watched(spec) {
         Ok((_, watched)) => Arc::new(watched),
         Err(e) => match classify_spawn_error(&e, cfg!(windows)) {
+            SpawnFailure::NoOpenFiles(reason) => {
+                rt.append(state, &super::receipt::no_open_files_line(&reason));
+                return RunOutcome {
+                    exit: Exit { code: Some(1), timed_out: false, started: false },
+                    abandoned: None,
+                    setup_failed: None,
+                    prompt_chars,
+                    too_long: None,
+                };
+            }
             SpawnFailure::TooLong(too_long) => {
                 let msg = prompt_too_long_message(prompt_chars);
                 rt.append(state, &format!("\r\n\x1b[33m[任务说明太长]\x1b[0m {msg}\r\n"));
@@ -958,6 +971,13 @@ mod spawn_error_tests {
         let cut = spawn_error_line(&long);
         assert!(js_len(&cut) <= 540, "expected js_len <= 540, got {}", js_len(&cut));
         assert!(cut.ends_with("原文共 40000 字）"), "unexpected suffix: {cut}");
+    }
+
+    #[test]
+    fn a_start_without_an_open_file_keeps_its_own_words() {
+        let err = PtyError::NoOpenFiles("到了上限".into());
+        assert!(matches!(classify_spawn_error(&err, false), SpawnFailure::NoOpenFiles(reason) if reason == "到了上限"));
+        assert!(matches!(classify_spawn_error(&PtyError::Spawn("x".into()), false), SpawnFailure::Other(_)));
     }
 
     #[test]

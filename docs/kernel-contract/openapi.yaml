@@ -1348,7 +1348,7 @@ paths:
       operationId: "putApiOrg"
       x-kernel: "rust-only"
       x-source: "packages/shared/src/org.ts"
-      description: "Replaces the whole organization in one transaction, or changes nothing. Checks in this order: the request (400 INVALID_ORG with path, the refused field; unknown and missing fields are refused, and position and department names must differ after trimming and Unicode composition (NFC), and are stored that way); the revision (409 REVISION_CONFLICT, also when nothing would change); then enforced: true. While the kernel does not apply positions that is always 409 ORG_NOT_READY, and enforced reads false whatever the file says. Once it does, switching it on must be the only change of the request (400 INVALID_ORG, path enforced), so a template or an import never brings it along, and every error-level finding must be named in acknowledge (otherwise 409 ORG_NOT_READY with diagnostics); then the salary multipliers. payChanges must name exactly the stored positions whose payMultiplierPct this request changes, each with what is stored now (from) and what it becomes (to); a row that is missing, too many or not true is 409 ORG_PAY_NOT_CONFIRMED with payDifferences, the real ones. A stored position is the one of the same id or, when that id is gone, the new one of its name; any other new position may have any multiplier. A write that changes nothing keeps the revision and sends no event. Only the user edits the organization: no MCP tool does, and members never get the session token."
+      description: "Replaces the whole organization in one transaction, or changes nothing. Checks in this order: the request (400 INVALID_ORG with path, the refused field; unknown and missing fields are refused, and position and department names must differ after trimming and Unicode composition (NFC), and are stored that way); the revision (409 REVISION_CONFLICT, also when nothing would change); then enforced: true. While the kernel does not apply positions that is always 409 ORG_NOT_READY, and enforced reads false whatever the file says. Once it does, switching it on must be the only change of the request (400 INVALID_ORG, path enforced), so a template or an import never brings it along, and every error-level finding must be named in acknowledge (otherwise 409 ORG_NOT_READY with diagnostics); while it is on, a write must name in acknowledge every error-level finding it adds, also one that now concerns other members (otherwise the same 409, whose diagnostics are all there would be); then the salary multipliers. payChanges must name exactly the stored positions whose payMultiplierPct this request changes, each with what is stored now (from) and what it becomes (to); a row that is missing, too many or not true is 409 ORG_PAY_NOT_CONFIRMED with payDifferences, the real ones. A stored position is the one of the same id or, when that id is gone, the new one of its name; any other new position may have any multiplier. A write that changes nothing keeps the revision and sends no event. Only the user edits the organization: no MCP tool does, and members never get the session token."
       requestBody:
         required: true
         content:
@@ -7519,6 +7519,8 @@ components:
               - "bytes"
         ignored:
           type: "number"
+        ignoredFolders:
+          $ref: "#/components/schemas/LocalLeftOutList"
         leftOut:
           type: "object"
           properties:

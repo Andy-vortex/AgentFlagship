@@ -122,7 +122,8 @@ test('the debug cache is saved with every test binary built', () => {
 
 test('every step that writes it names the same branches', () => {
   const lists = [...workflow.matchAll(/fromJSON\('(\["refs[^']+)'\)/g)].map(([, list]) => JSON.parse(list));
-  assert.equal(lists.length, 2);
+  // The two steps, and the group of the workflow: the branches whose runs no other run cancels are the same ones.
+  assert.equal(lists.length, 3);
   for (const list of lists) assert.deepEqual(list, WRITERS.map(b => 'refs/heads/' + b));
 });
 

@@ -26,6 +26,11 @@
       "import": "./src/org.ts",
       "default": "./src/org.ts"
     },
+    "./consent": {
+      "types": "./src/consent.ts",
+      "import": "./src/consent.ts",
+      "default": "./src/consent.ts"
+    },
     "./schedule": {
       "types": "./src/schedule.ts",
       "import": "./src/schedule.ts",

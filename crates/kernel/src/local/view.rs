@@ -112,6 +112,7 @@ pub fn report(scan: &ScanReport, outcome: Option<&Outcome>) -> Value {
         "truncated": scan.truncated,
         "largestDirs": scan.largest_dirs.iter().map(|d| json!({ "path": d.rel, "files": d.files, "bytes": d.bytes })).collect::<Vec<_>>(),
         "ignored": scan.ignored,
+        "ignoredFolders": names(&scan.ignored_dirs, "no"),
         "leftOut": {
             "sensitive": names(&scan.sensitive, "tick"),
             "tooLarge": sizes(&scan.too_large, "raiseLimit"),
