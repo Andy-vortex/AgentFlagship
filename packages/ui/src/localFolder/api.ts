@@ -1,5 +1,5 @@
 import type {
-  AnswerLocalProjectRequest, CreateLocalProjectRequest, LocalFolderInspection, LocalLeftovers, LocalProjectDetail, LocalProjectResponse, LocalProjectsResponse,
+  AnswerLocalProjectRequest, CancelLocalProjectResponse, CreateLocalProjectRequest, LocalFolderInspection, LocalLeftovers, LocalProjectDetail, LocalProjectResponse, LocalProjectsResponse,
   UpdateLocalProjectRequest,
 } from '@agent-office/shared';
 
@@ -14,7 +14,7 @@ export interface LocalFolderApi {
   remove(id: string, seen?: string): Promise<{ ok: true }>;
   /** The user's own yes to the open question. Called only from the panel's 「仍然导入」 button. */
   answer(id: string, request: AnswerLocalProjectRequest): Promise<LocalProjectResponse>;
-  cancel(id: string): Promise<LocalProjectResponse>;
+  cancel(id: string): Promise<CancelLocalProjectResponse>;
   refresh(id: string): Promise<LocalProjectResponse>;
 }
 
@@ -23,4 +23,6 @@ export interface LeftoversApi {
   list(): Promise<LocalLeftovers>;
   /** As for a project. One whose deletion stopped in the middle needs no `seen`: the user agreed before. */
   remove(name: string, seen?: string): Promise<{ ok: true }>;
+  /** Stops the look into the copy `id`; a deletion that has begun goes on. */
+  cancel(id: string): Promise<unknown>;
 }

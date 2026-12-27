@@ -1,13 +1,14 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
-import { CircleHelp, Loader2, Search, Trash2, TriangleAlert } from 'lucide-react';
+import { useCallback, useEffect, useId, useRef, useState } from 'react';
+import { CircleHelp, Search, Trash2, TriangleAlert } from 'lucide-react';
 import type { LocalCopyCheck, LocalLeftover, LocalLeftovers } from '@agent-office/shared';
 import { apiClient } from '../api/client.ts';
 import { explainAny } from '../api/errors.ts';
 import type { LeftoversApi } from '../localFolder/api.ts';
-import { checkOf, countText, sizeText } from '../localFolder/model.ts';
-import { CheckBody, CopyAnswers, CopyFailure, Findings, NOTHING_FOUND, WAY_OUT, isHeavy } from './CopyCheck.tsx';
+import { STOPPED_TEXT, checkOf, countText, sizeText, wasStopped } from '../localFolder/model.ts';
+import { copyId, useCopyProgress } from '../localFolder/progress.ts';
+import { CheckBody, CopyAnswers, CopyFailure, CopyProgress, Findings, NOTHING_FOUND, WAY_OUT, isHeavy, useCopyStep } from './CopyCheck.tsx';
+import { Dialog } from './Dialog.tsx';
 import { FormFailure } from './FormFailure.tsx';
-import { oneClickPerBurst } from './oneClick.ts';
 import { usePressGate } from './world/usePressGate.ts';
 
 const PLAIN = 'h-8 px-3 rounded-md text-ao-body text-ao-primary ao-btn cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed';
@@ -23,32 +24,25 @@ const STATES = {
   unchecked: { label: '还没能查里面有什么', Icon: CircleHelp },
   checked: { label: '查过里面有什么', Icon: Search },
   half: { label: '没删干净，下次启动接着删', Icon: TriangleAlert },
+  renamed: { label: '没删成，全部内容都还在', Icon: TriangleAlert },
 } as const;
 
 const size = (bytes: number | null) => (bytes === null ? '大小还没算过' : sizeText(bytes));
 const time = (at: number) => new Date(at).toLocaleString('zh-CN');
 
-function Copy({ copy, api, onChanged }: { copy: LocalLeftover; api: LeftoversApi; onChanged: () => Promise<void> }) {
-  const [check, setCheck] = useState<LocalCopyCheck | null>(null);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<unknown>(null);
+/** The copy that is asked about or being deleted: one at a time, so that a click for another one is never an answer. */
+interface Asked {
+  copy: LocalLeftover;
+  check: LocalCopyCheck | null;
+  busy: boolean;
+  error: unknown;
+}
+
+const WHY: Partial<Record<LocalLeftover['state'], string>> = { half: '停下的原因：', unchecked: '没能查的原因：' };
+
+function Copy({ copy, said, busy, onRemove }: { copy: LocalLeftover; said: string; busy: boolean; onRemove: () => void }) {
   const [copied, setCopied] = useState(false);
   const { label, Icon } = STATES[copy.state];
-  /** Without `seen` nothing is deleted, but what the user agreed to before (`half`): the answer is what is in it. */
-  const remove = async (seen?: string) => {
-    setBusy(true);
-    setError(null);
-    try {
-      await api.remove(copy.name, seen);
-      setCheck(null);
-    } catch (e) {
-      const now = checkOf(e);
-      setCheck(now);
-      if (!now) setError(e);
-    }
-    await onChanged();
-    setBusy(false);
-  };
   return (
     <li className="py-3 space-y-1.5" data-testid="leftover-copy" data-state={copy.state} data-focus-place aria-label={copy.name}>
       <p className="flex items-center gap-1.5 text-ao-body font-medium text-ao-primary">
@@ -57,30 +51,38 @@ function Copy({ copy, api, onChanged }: { copy: LocalLeftover; api: LeftoversApi
       <p className="text-ao-body text-ao-muted break-all select-text">{copy.path}</p>
       {copy.since !== null && <p className={TEXT}>从 {time(copy.since)} 起没有项目在用（以软件启动时看到的为准）。</p>}
       {copy.state === 'half' && <p className={TEXT}>{HALF_TEXT}</p>}
-      {copy.why && <p className={TEXT}>{copy.state === 'half' ? '停下的原因' : '没能查的原因'}：{copy.why}</p>}
-      {!check && copy.state === 'checked' && <div data-testid="leftover-found" className="space-y-1.5">
+      {copy.why && <p className={TEXT}>{WHY[copy.state] ?? ''}{copy.why}</p>}
+      {copy.state === 'checked' && <div data-testid="leftover-found" className="space-y-1.5">
         {copy.checkedAt !== null && <p className={TEXT}>{time(copy.checkedAt)} 查过，{copy.found.length ? '里面有这些别处可能没有的东西：' : NOTHING_FOUND}</p>}
         <Findings found={copy.found} />
       </div>}
-      {error !== null && <CopyFailure testId="leftover-error" error={error} />}
-      {check ? (
-        <div role="group" aria-label="删除这份副本" className="rounded-lg bg-ao-subtle p-3 space-y-3" data-testid="leftover-question">
-          <p className="text-ao-body font-medium text-ao-primary">删除这份副本？</p>
-          <CheckBody check={check} />
-          <CopyAnswers check={check} busy={busy} no="不删" yes={isHeavy(check) ? '里面的东西不要了，删除' : '删除'} noId="leftover-keep" yesId="leftover-remove-yes"
-            onNo={() => { setCheck(null); setError(null); }} onYes={digest => void remove(digest)} />
-        </div>
-      ) : (
-        <div className="flex flex-wrap items-center gap-2">
-          <button type="button" data-testid="leftover-copy-path" className={PLAIN}
-            onClick={() => void navigator.clipboard?.writeText(copy.path).then(() => setCopied(true), () => undefined)}>{copied ? '已复制路径' : '复制路径'}</button>
-          <button type="button" data-testid="leftover-remove" className={PLAIN} disabled={busy} onClick={() => void remove()}>
-            {copy.state === 'half' ? (busy ? '正在接着删…' : '接着删完') : busy ? '正在查里面有什么…' : '删除…'}
-          </button>
-          {busy && <Loader2 className="w-4 h-4 animate-spin text-ao-muted" aria-hidden="true" />}
-        </div>
-      )}
+      {said && <p role="status" data-testid="leftover-said" className={TEXT}>{said}</p>}
+      {/* What asks for a deletion stands at the end where the box has its no. */}
+      <div className="flex flex-wrap items-center gap-2">
+        <button type="button" data-testid="leftover-copy-path" className={PLAIN}
+          onClick={() => void navigator.clipboard?.writeText(copy.path).then(() => setCopied(true), () => undefined)}>{copied ? '已复制路径' : '复制路径'}</button>
+        <button type="button" data-testid="leftover-remove" className={PLAIN + ' ml-auto'} disabled={busy} onClick={onRemove}>{copy.state === 'half' ? '接着删完' : '删除…'}</button>
+      </div>
     </li>
+  );
+}
+
+function Question({ asked, onAnswer, onStop, onClose }: { asked: Asked; onAnswer: (digest: string) => void; onStop: () => void; onClose: () => void }) {
+  const { copy, check, busy, error } = asked;
+  const step = useCopyStep(copyId(copy.name));
+  return (
+    <>
+      <div className="min-h-0 flex-1 overflow-y-auto px-4 py-3 space-y-3">
+        {!check && <p className="text-ao-body text-ao-muted break-all select-text">{copy.path}</p>}
+        {busy && <CopyProgress step={step} />}
+        {!busy && check && <CheckBody check={check} />}
+        {!busy && error !== null && <CopyFailure testId="leftover-error" error={error} />}
+      </div>
+      <footer className="px-4 py-3 border-t border-ao-hairline">
+        <CopyAnswers check={check} busy={busy} step={step} no={check ? '先不删' : '关闭'} yes={check && isHeavy(check) ? '里面的东西不要了，删除' : '删除'}
+          noId="leftover-keep" yesId="leftover-remove-yes" onNo={onClose} onYes={onAnswer} onStop={onStop} />
+      </footer>
+    </>
   );
 }
 
@@ -88,15 +90,46 @@ function Copy({ copy, api, onChanged }: { copy: LocalLeftover; api: LeftoversApi
 export function LeftoverCopies({ api = apiClient.leftovers }: { api?: LeftoversApi }) {
   const [found, setFound] = useState<LocalLeftovers | null>(null);
   const [error, setError] = useState<unknown>(null);
+  const [asked, setAsked] = useState<Asked | null>(null);
+  /** What came of the last one that was stopped, by its name. */
+  const [said, setSaid] = useState({ name: '', text: '' });
   const box = useRef<HTMLElement>(null);
+  const question = useRef<HTMLDivElement>(null);
+  const titleId = useId();
   usePressGate(box);
+  usePressGate(question);
   const load = useCallback(() => api.list().then(now => { setFound(now); setError(null); }, setError), [api]);
   useEffect(() => { void load(); }, [load]);
+  // The second click of a double click on 「删除…」 falls beside the box, and is no answer.
+  const [fresh, setFresh] = useState(false);
+  const ask = (copy: LocalLeftover) => {
+    setFresh(true);
+    setTimeout(() => setFresh(false), 500);
+    void remove(copy);
+  };
+  /** Without `seen` nothing is deleted, but what the user agreed to before (`half`): the answer is what is in it. */
+  const remove = async (copy: LocalLeftover, seen?: string) => {
+    useCopyProgress.getState().forget(copyId(copy.name));
+    setSaid({ name: '', text: '' });
+    setAsked({ copy, check: null, busy: true, error: null });
+    let next: Asked | null = null;
+    try {
+      await api.remove(copy.name, seen);
+    } catch (e) {
+      const check = checkOf(e);
+      if (wasStopped(e)) setSaid({ name: copy.name, text: STOPPED_TEXT });
+      else next = { copy, check, busy: false, error: check ? null : e };
+    }
+    setAsked(next);
+    await load();
+  };
+  const stop = (copy: LocalLeftover) => { void api.cancel(copyId(copy.name)).catch(() => undefined); };
+  const isAsked = asked !== null;
   const unread = error ? explainAny(error) : null;
   if (unread && !found) return <div className="mt-4"><FormFailure testId="leftover-unread" headline={`没能读到有没有剩下的内部副本：${unread.reason}`} hint={unread.hint} detail={unread} /></div>;
-  if (!found || !(found.copies.length || found.cleared.length || found.problem)) return null;
+  if (!found || !(found.copies.length || found.cleared.length || found.problem || asked)) return null;
   return (
-    <section ref={box} aria-label={LEFTOVER_TITLE} data-testid="leftover-copies" className="mt-4 rounded-xl border border-ao-hairline p-4 space-y-2" {...oneClickPerBurst}>
+    <section ref={box} aria-label={LEFTOVER_TITLE} data-testid="leftover-copies" className="mt-4 rounded-xl border border-ao-hairline p-4 space-y-2">
       <h3 className="text-ao-body font-semibold text-ao-primary">{LEFTOVER_TITLE}</h3>
       <p className={TEXT}>{LEFTOVER_INTRO}</p>
       {found.problem && (
@@ -107,7 +140,7 @@ export function LeftoverCopies({ api = apiClient.leftovers }: { api?: LeftoversA
       )}
       {unread && <FormFailure headline={`没能重新读取，下面可能是旧的：${unread.reason}`} hint={unread.hint} detail={unread} />}
       {found.copies.length > 0 && <>
-        <ul className="divide-y divide-ao-hairline">{found.copies.map(copy => <Copy key={copy.name} copy={copy} api={api} onChanged={load} />)}</ul>
+        <ul className="divide-y divide-ao-hairline">{found.copies.map(copy => <Copy key={copy.name} copy={copy} said={said.name === copy.name ? said.text : ''} busy={isAsked} onRemove={() => ask(copy)} />)}</ul>
         <p className={TEXT} data-testid="leftover-way-out">{WAY_OUT}</p>
       </>}
       {found.cleared.length > 0 && (
@@ -125,6 +158,14 @@ export function LeftoverCopies({ api = apiClient.leftovers }: { api?: LeftoversA
         </details>
       )}
       <p className="text-ao-body text-ao-muted">{found.checkedAt ? `上次检查：${time(found.checkedAt)}。每次启动软件时看一次有没有新剩下的。` : '还没检查过。每次启动软件时看一次。'}</p>
+      <Dialog open={isAsked} portal reclaimFocus closeOnBackdrop={!fresh} labelledBy={titleId} testId="leftover-question"
+        onClose={() => { if (asked?.busy) stop(asked.copy); else setAsked(null); }}
+        className="w-full max-w-[600px] max-h-[82vh] bg-ao-surface border border-ao-hairline rounded-xl shadow-ao-modal flex flex-col overflow-hidden">
+        <div ref={question} className="contents">
+          <header className="px-4 py-3 border-b border-ao-hairline"><h2 id={titleId} className="text-ao-title font-semibold text-ao-primary">删除这份副本？</h2></header>
+          {asked && <Question asked={asked} onAnswer={digest => void remove(asked.copy, digest)} onStop={() => stop(asked.copy)} onClose={() => setAsked(null)} />}
+        </div>
+      </Dialog>
     </section>
   );
 }

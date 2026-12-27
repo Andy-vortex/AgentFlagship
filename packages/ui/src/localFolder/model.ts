@@ -233,6 +233,11 @@ export function checkOf(error: unknown): LocalCopyCheck | null {
   return code === 'LOCAL_PROJECT_UNMERGED' && check && typeof check.digest === 'string' ? check : null;
 }
 
+export const STOPPED_TEXT = '已取消，什么都没有动。';
+
+/** The user stopped the look before anything was deleted. */
+export const wasStopped = (error: unknown): boolean => (error as { code?: string } | null)?.code === 'LOCAL_PROJECT_CANCELLED';
+
 /** Why the last import, refresh or delete did not end well, in the panel's own words. */
 export function problemText(problem: NonNullable<LocalProject['problem']>): string {
   switch (problem.code) {

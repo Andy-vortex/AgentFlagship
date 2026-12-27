@@ -4,7 +4,8 @@
 import { create } from 'zustand';
 import type { LocalCopyCheck, LocalFolderInspection, LocalProject, LocalProjectDetail, LocalProjectReport, LocalProjectServerEvent, LocalProjectVolume, UpdateLocalProjectRequest } from '@agent-office/shared';
 import type { LocalFolderApi } from './api.ts';
-import { ASK_TITLE, CONSENT_TITLE, askLines, awayState, checkOf, consentLines, textHash } from './model.ts';
+import { useCopyProgress } from './progress.ts';
+import { ASK_TITLE, CONSENT_TITLE, askLines, awayState, checkOf, consentLines, textHash, wasStopped } from './model.ts';
 
 /** The panel: opened for a picked folder (`openAfter`) or for the report of an existing project. */
 export interface FolderFlow {
@@ -20,6 +21,8 @@ export interface FolderFlow {
   folder: LocalProjectDetail['folder'] | null;
   /** What is in the copy, while the question whether to remove the project is open. */
   check: LocalCopyCheck | null;
+  /** The look into the copy was stopped by the user, and nothing came of the removal. */
+  stopped: boolean;
   /** A request is under way. */
   busy: boolean;
   error: unknown;
@@ -52,6 +55,8 @@ export interface LocalFolderState {
    * yes to removing it with everything the app keeps of it. The folder stays as it is.
    */
   remove(seen?: string): Promise<void>;
+  /** The user does not want to wait for what is being looked up for `remove`. Too late once the deletion has begun. */
+  stopRemoving(): Promise<void>;
   /** The user's no. */
   keep(): void;
   /** Drops the open question of a project that already has a copy. */
@@ -98,10 +103,10 @@ export function createLocalFolderStore(api: LocalFolderApi, openProject: (path: 
         if (get().flow?.path === path) patch({ busy: false, error });
       }
     };
-    const accept = async (id: string, request: () => Promise<{ project: LocalProject }>) => {
+    const accept = async (id: string, request: () => Promise<{ project: LocalProject | null }>) => {
       const before = count(id);
       const { project } = await request();
-      if (count(id) === before) put(project);
+      if (project && count(id) === before) put(project);
     };
     const loadReport = async (id: string) => {
       const before = count(id);
@@ -111,9 +116,15 @@ export function createLocalFolderStore(api: LocalFolderApi, openProject: (path: 
     };
     /** Removes it, or shows why it is not: what is in the copy is a question and no failure. */
     const removed = async (id: string, seen?: string): Promise<LocalCopyCheck | null> => {
+      useCopyProgress.getState().forget(id);
+      if (get().flow?.projectId === id) patch({ stopped: false });
       try {
         await (seen === undefined ? api.remove(id) : api.remove(id, seen));
       } catch (error) {
+        if (wasStopped(error)) {
+          if (get().flow?.projectId === id) patch({ check: null, stopped: true });
+          return null;
+        }
         const check = checkOf(error);
         if (get().flow?.projectId === id) patch({ check });
         if (check) return check;
@@ -145,7 +156,7 @@ export function createLocalFolderStore(api: LocalFolderApi, openProject: (path: 
       }
     };
     const fresh = (path: string): FolderFlow =>
-      ({ path, inspection: null, projectId: null, report: null, volume: null, defaultRules: [], folder: null, check: null, busy: false, error: null });
+      ({ path, inspection: null, projectId: null, report: null, volume: null, defaultRules: [], folder: null, check: null, stopped: false, busy: false, error: null });
     const current = () => {
       const id = get().flow?.projectId;
       return id ? get().projects[id] : undefined;
@@ -240,7 +251,12 @@ export function createLocalFolderStore(api: LocalFolderApi, openProject: (path: 
         const project = current();
         if (project) await removed(project.id, seen);
       }),
-      keep: () => patch({ check: null, error: null }),
+      stopRemoving: async () => {
+        const project = current();
+        // What it was stopped at, or that it was too late, is the answer to the removal itself.
+        if (project) await api.cancel(project.id).catch(() => undefined);
+      },
+      keep: () => patch({ check: null, stopped: false, error: null }),
       keepOld: () => step(async () => {
         const project = current();
         if (!project) return;

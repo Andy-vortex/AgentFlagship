@@ -4,13 +4,13 @@ import type { LocalProject, LocalProjectDetail, LocalProjectReport, UpdateLocalP
 import { explainAny } from '../api/errors.ts';
 import { useLocalFolders } from '../localFolder';
 import {
-  ASK_TITLE, CONSENT_TITLE, FOLDER_BACK_TEXT, OLD_CONTENT_HINT, OLD_CONTENT_LINES, OLD_CONTENT_TITLE, REMOVE_LINES, REMOVE_TITLE, SINGLE_FILE_CEILING, askLines, awayLabel, awayState, awayText, canRaiseLimit, consentLines, countText, folderAwayText, folderName, folderStep, ignoreRuleFor, ignoredSection, leftAfter, leftOutSections,
+  ASK_TITLE, CONSENT_TITLE, FOLDER_BACK_TEXT, OLD_CONTENT_HINT, OLD_CONTENT_LINES, OLD_CONTENT_TITLE, REMOVE_LINES, REMOVE_TITLE, SINGLE_FILE_CEILING, STOPPED_TEXT, askLines, awayLabel, awayState, awayText, canRaiseLimit, consentLines, countText, folderAwayText, folderName, folderStep, ignoreRuleFor, ignoredSection, leftAfter, leftOutSections,
   listNote, mayHaveOldContent, noteLines, phaseText, problemText, progressShare, progressText, remainingText, reportChange, ruleText, shownPath, sizeText, skippedNames, summaryText, tooLargeText, volumeWarnings, wholePath,
   type FolderStep,
 } from '../localFolder/model.ts';
 import { useOfficeStore } from '../store/useOfficeStore';
 import { getDesktopPlatform, isElectronDesktop, pickWorkspaceDirectory } from '../utils/desktop';
-import { CheckBody, CopyAnswers, CopyFailure, WAY_OUT, isHeavy } from './CopyCheck.tsx';
+import { CheckBody, CopyAnswers, CopyFailure, CopyProgress, WAY_OUT, isHeavy, useCopyStep } from './CopyCheck.tsx';
 import { Dialog } from './Dialog';
 import { FormFailure } from './FormFailure';
 import { GitInstallGuide } from './GitInstallGuide';
@@ -167,6 +167,7 @@ function FolderPanel({ titleId, title }: { titleId: string; title: RefObject<HTM
   const project = useLocalFolders(s => (s.flow?.projectId ? s.projects[s.flow.projectId] : undefined)) ?? null;
   const heardAt = useLocalFolders(s => s.heardAt);
   const act = useLocalFolders.getState;
+  const copyStep = useCopyStep(flow?.projectId ?? undefined);
   const [ticked, setTicked] = useState<string[]>(project?.include ?? []);
   const [raise, setRaise] = useState(false);
   const [skip, setSkip] = useState<string[]>([]);
@@ -211,9 +212,10 @@ function FolderPanel({ titleId, title }: { titleId: string; title: RefObject<HTM
   const back = missing && flow.folder?.state === 'there';
   const canRemove = settled && (halfDeleted || (step === 'report' && ((missing && !back) || goneText !== '')));
   // A folder that was never imported has none to remove, unless something of it was found after all.
-  const asksRemoval = !deleting && ((settled && removing) || Boolean(flow.check));
+  const asksRemoval = ((settled || deleting) && removing) || Boolean(flow.check);
   /** What an earlier yes left of the copy goes without another question. */
   const askRemoval = () => { if (!halfDeleted) setRemoving(true); void act().remove(); };
+  if (removing && flow.stopped) setRemoving(false);
   const pickNew = async () => {
     const dir = await pickWorkspaceDirectory();
     if (dir) await act().pick(dir);
@@ -225,7 +227,7 @@ function FolderPanel({ titleId, title }: { titleId: string; title: RefObject<HTM
     <>
       <header className="px-4 py-3 border-b border-ao-hairline flex items-center gap-2">
         <Folder className="w-4 h-4 shrink-0 text-ao-muted" aria-hidden="true" />
-        <h2 id={titleId} ref={title} tabIndex={-1} className="min-w-0 truncate rounded-sm text-ao-title font-semibold text-ao-primary">{deleting ? '正在删除' : asksRemoval ? REMOVE_TITLE : step === 'checking' && failure ? '没能读取这个文件夹' : step === 'noGit' ? gitInstallGuide(system, gitVersion).title : TITLES[step]}</h2>
+        <h2 id={titleId} ref={title} tabIndex={-1} className="min-w-0 truncate rounded-sm text-ao-title font-semibold text-ao-primary">{asksRemoval ? REMOVE_TITLE : deleting ? '正在删除' : step === 'checking' && failure ? '没能读取这个文件夹' : step === 'noGit' ? gitInstallGuide(system, gitVersion).title : TITLES[step]}</h2>
       </header>
       <div className="min-h-0 flex-1 overflow-y-auto px-4 py-3 space-y-3" data-step={step} data-testid="local-folder-body">
         {step !== 'consent' && step !== 'ask' && <p className="text-ao-body text-ao-muted break-all">{project?.path ?? flow.path}</p>}
@@ -235,7 +237,8 @@ function FolderPanel({ titleId, title }: { titleId: string; title: RefObject<HTM
           <GitInstallGuide system={system} foundVersion={gitVersion} checking={busy} onRecheck={() => void act().recheck()} />
         )}
         {step === 'consent' && flow.inspection && <Lines lines={consentLines(flow.path, flow.inspection.dataDir, flow.inspection.volume)} />}
-        {step === 'running' && project && (
+        {!asksRemoval && deleting && <CopyProgress step={copyStep} />}
+        {step === 'running' && !deleting && project && (
           <div className="space-y-2">
             <p role="status" className="sr-only">{phaseText(project)}</p>
             <p data-testid="local-folder-progress" className="text-ao-body text-ao-secondary">{[progressText(project), remainingText(project, heardAt)].filter(Boolean).join(' · ')}</p>
@@ -253,12 +256,13 @@ function FolderPanel({ titleId, title }: { titleId: string; title: RefObject<HTM
         </>}
         {asksRemoval && <div data-testid="local-folder-remove-lines" className="space-y-3">
           <Lines lines={REMOVE_LINES} />
-          {!flow.check && busy && <p role="status" className="flex items-center gap-2 text-ao-body text-ao-secondary"><Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" />正在查这一份里有没有别处没有的东西…</p>}
-          {flow.check && <>
+          {busy && <CopyProgress step={copyStep} />}
+          {!busy && flow.check && <>
             <CheckBody check={flow.check} />
             {isHeavy(flow.check) && <p className="text-ao-body text-ao-muted break-words">{WAY_OUT}</p>}
           </>}
         </div>}
+        {!asksRemoval && flow.stopped && <p role="status" data-testid="local-folder-stopped" className="text-ao-body text-ao-secondary">{STOPPED_TEXT}</p>}
         {!asksRemoval && goneText && (
           <p role="alert" data-testid="local-folder-away" data-state={flow.folder?.state} className={WARNING + ' flex items-start gap-2'}>
             <TriangleAlert className="mt-0.5 w-4 h-4 shrink-0" aria-hidden="true" />
@@ -283,8 +287,8 @@ function FolderPanel({ titleId, title }: { titleId: string; title: RefObject<HTM
       </div>
       {asksRemoval ? (
         <footer className="px-4 py-3 border-t border-ao-hairline">
-          <CopyAnswers check={flow.check} busy={busy} no="不移除" yes={flow.check && isHeavy(flow.check) ? '里面的东西不要了，移除' : '移除'} noId="local-folder-keep" yesId="local-folder-remove-yes"
-            onNo={() => { setRemoving(false); act().keep(); }} onYes={digest => void act().remove(digest)}
+          <CopyAnswers check={flow.check} busy={busy} step={copyStep} no="不移除" yes={flow.check && isHeavy(flow.check) ? '里面的东西不要了，移除' : '移除'} noId="local-folder-keep" yesId="local-folder-remove-yes"
+            onNo={() => { setRemoving(false); act().keep(); }} onYes={digest => void act().remove(digest)} onStop={() => void act().stopRemoving()}
             more={failure && !flow.check ? <button type="button" data-testid="local-folder-check-again" className={PLAIN} disabled={busy} onClick={() => void act().remove()}>再查一次</button> : null} />
         </footer>
       ) : (
@@ -293,7 +297,6 @@ function FolderPanel({ titleId, title }: { titleId: string; title: RefObject<HTM
         <button type="button" data-testid="local-folder-close" className={PLAIN} onClick={() => act().close()}>{step === 'running' ? '收起' : step === 'consent' ? '取消' : '关闭'}</button>
         {project && !project.hasCopy && ['ask', 'tooLarge', 'failed'].includes(step) && !halfDeleted &&
           <button type="button" data-testid="local-folder-give-up" className={PLAIN} disabled={busy} onClick={() => void act().giveUp()}>先不导入</button>}
-        {canRemove && <button type="button" data-testid="local-folder-remove" className={PLAIN} disabled={busy} onClick={askRemoval}>{halfDeleted ? '接着删完' : '移除这个项目'}</button>}
         {settled && goneText && isElectronDesktop() && <button type="button" data-testid="local-folder-elsewhere" className={PLAIN} disabled={busy} onClick={() => void pickNew()}>重新指定位置</button>}
         {project?.hasCopy && step === 'ask' && <button type="button" className={PLAIN} disabled={busy} onClick={() => void act().keepOld()}>先不刷新</button>}
         {step === 'checking' && failure && <button type="button" className={PRIMARY} disabled={busy} onClick={() => void act().recheck()}>再试一次</button>}
@@ -311,6 +314,8 @@ function FolderPanel({ titleId, title }: { titleId: string; title: RefObject<HTM
           </button>
           <button type="button" data-testid="local-folder-open" className={change ? PLAIN : PRIMARY} disabled={busy} onClick={() => void act().open()}>打开项目</button>
         </>}
+        {/* At the end where the question has its no: its yes comes up at the other one. */}
+        {canRemove && <button type="button" data-testid="local-folder-remove" className={PLAIN} disabled={busy} onClick={askRemoval}>{halfDeleted ? '接着删完' : '移除这个项目'}</button>}
       </footer>
       )}
     </>

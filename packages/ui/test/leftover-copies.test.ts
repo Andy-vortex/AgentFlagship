@@ -16,10 +16,14 @@ const vite = await createServer({
 });
 after(() => vite.close());
 const { document } = openMiniPage();
+// The small page has none; nothing here takes the focused control away while the question is open.
+Object.assign(globalThis, { MutationObserver: class { observe() {} disconnect() {} } });
 const { createRoot } = await import('react-dom/client');
 const { LeftoverCopies, LEFTOVER_INTRO, HALF_TEXT, CLEARED_NOTE } = await vite.ssrLoadModule('/src/components/LeftoverCopies.tsx');
-const { WAY_OUT, NOT_MOVED, NOTHING_FOUND } = await vite.ssrLoadModule('/src/components/CopyCheck.tsx');
+const { WAY_OUT, NOT_MOVED, NOTHING_FOUND, LOOKING_TEXT, LAST_LOOK_TEXT, DELETING_TEXT } = await vite.ssrLoadModule('/src/components/CopyCheck.tsx');
 const { kernelHttpError } = await vite.ssrLoadModule('/src/api/errors.ts');
+const { useCopyProgress } = await vite.ssrLoadModule('/src/localFolder/progress.ts');
+const { STOPPED_TEXT } = await vite.ssrLoadModule('/src/localFolder/model.ts');
 
 const NONE: LocalLeftovers = { checkedAt: 1, problem: null, copies: [], cleared: [] };
 const BRANCH = { kind: 'branches', text: '有 1 个分支上的改动没有并进主线：agentoffice/run-x' };
@@ -33,17 +37,18 @@ const check = (more: Partial<LocalCopyCheck> = {}): LocalCopyCheck =>
 const asks = (more: Partial<LocalCopyCheck> = {}) => kernelHttpError(409, { error: '还没有删，请先看清楚。', code: 'LOCAL_PROJECT_UNMERGED', check: check(more) }, '');
 
 type Remove = (name: string, seen?: string) => Promise<{ ok: true }>;
-async function shown(answers: LocalLeftovers | (() => LocalLeftovers), remove: Remove, run: (at: Element) => Promise<void>) {
+async function shown(answers: LocalLeftovers | (() => LocalLeftovers), remove: Remove, run: (at: Element) => Promise<void>, cancel: (id: string) => Promise<unknown> = no) {
   const container = document.createElement('div');
   document.body.appendChild(container);
   const app = createRoot(container as unknown as Element);
-  const api = { list: async () => (typeof answers === 'function' ? answers() : answers), remove };
+  const api = { list: async () => (typeof answers === 'function' ? answers() : answers), remove, cancel };
   app.render(React.createElement(LeftoverCopies, { api }));
   await settle();
   try { await run(container as unknown as Element); } finally { app.unmount(); await settle(); document.body.removeChild(container); }
 }
 const no = async (): Promise<{ ok: true }> => { throw new Error('not asked for'); };
-const by = (at: Element, id: string) => at.querySelector(`[data-testid="${id}"]`) as HTMLElement | null;
+/** In the list, or in the box of the question, which is not inside it. */
+const by = (at: Element, id: string) => (at.querySelector(`[data-testid="${id}"]`) ?? document.body.querySelector(`[data-testid="${id}"]`)) as HTMLElement | null;
 const focused = () => (document.activeElement as unknown as Element)?.getAttribute('data-testid');
 const user = new User();
 /** Clicks where the pointer is. */
@@ -51,6 +56,9 @@ const press = (at: Element, id: string, nth = 1) => user.mouse(by(at, id) as nev
 let place = 0;
 /** Goes there first, away from wherever it was. */
 const go = async (at: Element, id: string) => { await user.move(place += 100, 0); await press(at, id); };
+/** As long as it takes until a question that came up can be answered with a yes. */
+const read = () => new Promise(done => setTimeout(done, 520));
+const goLater = async (at: Element, id: string) => { await read(); await go(at, id); };
 /** Refuses everything but the digest of what it just told; records what it was asked. */
 function kernel(told: Array<Partial<LocalCopyCheck>>) {
   const asked: Array<string | undefined> = [];
@@ -110,9 +118,9 @@ test('deleting first tells what is in it, with the focus on the no, and then del
     assert.deepEqual([by(at, 'leftover-remove-yes'), asked.length], [null, 1]);
     // The next time it is asked from the beginning.
     await go(at, 'leftover-remove');
-    await go(at, 'leftover-remove-yes');
+    await goLater(at, 'leftover-remove-yes');
     assert.deepEqual(asked, [undefined, undefined, 'd1']);
-    assert.equal(at.textContent, '');
+    assert.deepEqual([at.textContent, by(at, 'leftover-question')], ['', null]);
   });
 });
 
@@ -147,6 +155,7 @@ test('a key that is held, or pressed while another one is down, deletes nothing'
     assert.deepEqual([asked.length, focused()], [1, 'leftover-keep']);
     for (const says of [true, false]) await user.keep('Enter', says);
     assert.ok(by(at, 'leftover-remove-yes'), 'the key that asked does not answer as well, not even with a no');
+    await read();
     by(at, 'leftover-remove-yes')!.focus();
     for (const says of [true, false]) await user.keep('Enter', says);
     await user.up('Enter');
@@ -168,13 +177,14 @@ test('a copy that changed meanwhile is told anew, and the yes is for the new lis
   const { asked, remove } = kernel([{}, { digest: 'd2', changed: true, found: [BRANCH, TREE, { kind: 'files', text: '有 1 个文件没有记录过：论文.txt' }] }]);
   await shown({ ...NONE, copies: [KEPT] }, remove, async at => {
     await go(at, 'leftover-remove');
-    await go(at, 'leftover-remove-yes');
+    await goLater(at, 'leftover-remove-yes');
     assert.ok(by(at, 'copy-changed'), at.textContent ?? '');
     assert.ok(by(at, 'leftover-question')!.textContent!.includes('论文.txt'));
     assert.equal(focused(), 'leftover-keep');
+    await read();
     await press(at, 'leftover-remove-yes');
     assert.deepEqual(asked, [undefined, 'd1'], 'the hand is where it said yes to the old list');
-    await go(at, 'leftover-remove-yes');
+    await goLater(at, 'leftover-remove-yes');
     assert.deepEqual(asked, [undefined, 'd1', 'd2']);
   });
 });
@@ -203,8 +213,141 @@ test('a copy that cannot be deleted now says why in words, what the system said 
     await go(at, 'leftover-remove');
     const said = by(at, 'leftover-error')!.textContent!;
     assert.ok(said.includes('有程序正在用它') && !said.includes('os error'), said);
-    assert.ok(at.textContent!.includes('os error 32'));
+    assert.ok(by(at, 'leftover-question')!.textContent!.includes('os error 32'));
+    await go(at, 'leftover-keep');
     await go(at, 'leftover-remove');
-    assert.deepEqual([asked, by(at, 'leftover-question')], [[undefined, undefined], null]);
+    assert.deepEqual([asked, by(at, 'leftover-remove-yes')], [[undefined, undefined], null], 'there is nothing to say yes to');
+  });
+});
+
+const OTHER: LocalLeftover = { ...KEPT, name: 'bbbbbbbbbbbb', path: 'D:\\data\\local\\bbbbbbbbbbbb' };
+/** Answers when told to. */
+function slow() {
+  const asked: Array<[string, string | undefined]> = [];
+  let end = { resolve: (_: { ok: true }) => {}, reject: (_: unknown) => {} };
+  const remove: Remove = (name, seen) => { asked.push([name, seen]); return new Promise((resolve, reject) => { end = { resolve, reject }; }); };
+  return { asked, remove, answer: async () => { end.resolve({ ok: true }); await settle(); }, refuse: async (why: unknown) => { end.reject(why); await settle(); } };
+}
+const progress = async (step: 'looking' | 'deleting', files: number, total: number | null = null) => {
+  useCopyProgress.getState().receive({ type: 'LOCAL_COPY_PROGRESS', id: KEPT.name, step, files, total });
+  await settle();
+};
+
+test('one question at a time, in a box of its own: a click beside it is a no, and never the yes to another copy', async () => {
+  const { asked, remove } = kernel([{}]);
+  await shown({ ...NONE, copies: [KEPT, OTHER] }, remove, async at => {
+    const [first, second] = at.querySelectorAll('[data-testid="leftover-remove"]') as unknown as HTMLButtonElement[];
+    await user.move(place += 100, 0);
+    await user.mouse(first as never);
+    const box = by(at, 'leftover-question')!;
+    assert.deepEqual([box.getAttribute('role'), box.getAttribute('aria-modal'), at.contains(box)], ['dialog', 'true', false], 'not in the list');
+    assert.ok(box.textContent!.includes(KEPT.path) && !box.textContent!.includes(OTHER.path));
+    assert.ok([first, second].every(one => one.hasAttribute('disabled')), 'no other one can be asked about meanwhile');
+    // The second click of a double click falls beside it.
+    await user.mouse(by(at, 'leftover-question-backdrop') as never);
+    assert.ok(by(at, 'leftover-remove-yes'));
+    await read();
+    await user.mouse(by(at, 'leftover-question-backdrop') as never);
+    assert.deepEqual([by(at, 'leftover-remove-yes'), asked, first.hasAttribute('disabled')], [null, [undefined], false]);
+  });
+});
+
+test('the yes counts only after half a second, for the mouse and for a key', async () => {
+  const { asked, remove } = kernel([{}]);
+  await shown({ ...NONE, copies: [KEPT] }, remove, async at => {
+    await go(at, 'leftover-remove');
+    await go(at, 'leftover-remove-yes');
+    by(at, 'leftover-remove-yes')!.focus();
+    await user.tap('Enter');
+    assert.deepEqual([asked, by(at, 'copy-not-moved')!.textContent], [[undefined], NOT_MOVED]);
+    await goLater(at, 'leftover-remove-yes');
+    assert.deepEqual(asked, [undefined, 'd1']);
+  });
+});
+
+test('the hand has to go to the yes: where it was when the question came up is not on the way', async () => {
+  const { asked, remove } = kernel([{}]);
+  await shown({ ...NONE, copies: [KEPT] }, remove, async at => {
+    // Asked with a key, while the mouse rests somewhere; it was pressed last far away from there.
+    await user.move(place += 100, 0);
+    by(at, 'leftover-remove')!.focus();
+    await user.tap('Enter');
+    await read();
+    await press(at, 'leftover-remove-yes');
+    assert.deepEqual(asked, [undefined]);
+    await go(at, 'leftover-remove-yes');
+    assert.deepEqual(asked, [undefined, 'd1']);
+  });
+});
+
+test('the look tells how far it is and can be stopped, and what came of that is told', async () => {
+  const { asked, remove, refuse } = slow();
+  const stopped: string[] = [];
+  await shown({ ...NONE, copies: [KEPT] }, remove, async at => {
+    await go(at, 'leftover-remove');
+    assert.ok(by(at, 'copy-progress')!.textContent!.includes(LOOKING_TEXT));
+    assert.deepEqual([by(at, 'copy-progress-files'), by(at, 'leftover-remove-yes'), by(at, 'leftover-keep')!.textContent, focused()], [null, null, '取消', 'leftover-keep']);
+    await progress('looking', 12_345);
+    assert.equal(by(at, 'copy-progress-files')!.textContent, '已经看了 12,345 个文件。');
+    await go(at, 'leftover-keep');
+    assert.deepEqual([stopped, by(at, 'leftover-keep')!.textContent, by(at, 'leftover-keep')!.hasAttribute('disabled')], [[KEPT.name], '正在取消…', true]);
+    // It may have come before the kernel began: said again while it still looks.
+    await progress('looking', 12_400);
+    assert.deepEqual(stopped, [KEPT.name, KEPT.name]);
+    await refuse(kernelHttpError(409, { error: '已取消，这一份什么都没有动', code: 'LOCAL_PROJECT_CANCELLED' }, ''));
+    assert.deepEqual([by(at, 'leftover-remove-yes'), by(at, 'leftover-said')!.textContent, asked.length], [null, STOPPED_TEXT, 1]);
+    assert.ok(!by(at, 'leftover-remove')!.hasAttribute('disabled'));
+  }, async id => { stopped.push(id); throw new Error('nothing to stop yet'); });
+});
+
+test('a deletion tells how far it is and that it cannot be stopped, and there is nothing to press meanwhile', async () => {
+  const { asked, remove, answer, refuse } = slow();
+  let left = [KEPT];
+  await shown(() => ({ ...NONE, copies: left }), remove, async at => {
+    await go(at, 'leftover-remove');
+    await refuse(asks());
+    await goLater(at, 'leftover-remove-yes');
+    assert.deepEqual(asked, [[KEPT.name, undefined], [KEPT.name, 'd1']]);
+    assert.equal(by(at, 'leftover-remove-yes'), null, 'one yes');
+    await progress('looking', 2, 3);
+    assert.ok(by(at, 'copy-progress')!.textContent!.includes(LAST_LOOK_TEXT + '已经看了 2 个文件，一共 3 个。'), by(at, 'copy-progress')!.textContent!);
+    await progress('deleting', 1, 3);
+    assert.equal(by(at, 'copy-progress')!.textContent, DELETING_TEXT + '已经删掉 1 个文件，一共 3 个。');
+    assert.deepEqual([by(at, 'leftover-keep')!.textContent, by(at, 'leftover-keep')!.hasAttribute('disabled'), by(at, 'leftover-remove-yes')], ['不能中断', true, null]);
+    assert.ok(by(at, 'leftover-remove')!.hasAttribute('disabled'));
+    left = [];
+    await answer();
+    assert.deepEqual([at.textContent, by(at, 'leftover-question')], ['', null]);
+  });
+});
+
+test('each answer says what it does, and does it', async () => {
+  for (const [found, yes] of [[[], '删除'], [[BRANCH], '里面的东西不要了，删除']] as const) {
+    const { asked, remove } = kernel([{ found: [...found], folder: { state: 'there', message: '' } }]);
+    await shown({ ...NONE, copies: [KEPT] }, remove, async at => {
+      await go(at, 'leftover-remove');
+      const named = (text: string) => [...document.body.querySelectorAll('button')].find(one => one.textContent === text)!;
+      await read();
+      await user.move(place += 100, 0);
+      await user.mouse(named('先不删'));
+      assert.deepEqual([asked, by(at, 'leftover-remove-yes')], [[undefined], null]);
+      await go(at, 'leftover-remove');
+      await read();
+      await user.move(place += 100, 0);
+      await user.mouse(named(yes));
+      assert.deepEqual(asked, [undefined, undefined, 'd1']);
+    });
+  }
+});
+
+test('one that was not deleted but did not get its name back says what it is called now and where, and can still be deleted', async () => {
+  const why = '没删成，文件夹现在叫 0123456789ab.deleting，在 D:\\data\\local\\0123456789ab.deleting';
+  const { asked, remove } = kernel([{}]);
+  await shown({ ...NONE, copies: [{ ...KEPT, name: '0123456789ab.deleting', state: 'renamed', why }] }, remove, async at => {
+    assert.ok(at.textContent!.includes('没删成，全部内容都还在') && at.textContent!.includes(why), at.textContent!);
+    assert.ok(!at.textContent!.includes(HALF_TEXT));
+    await go(at, 'leftover-remove');
+    await goLater(at, 'leftover-remove-yes');
+    assert.deepEqual(asked, [undefined, 'd1']);
   });
 });

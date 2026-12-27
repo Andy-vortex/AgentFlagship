@@ -51,6 +51,7 @@ import { KernelError, asksAgain, describeFailure, type ActionId, type UiError } 
 import { cleanLegacySceneKeys } from '../office3d/logic/legacy';
 import { routeWorldEvent } from '../world/events';
 import { useLocalFolders } from '../localFolder';
+import { useCopyProgress } from '../localFolder/progress';
 import { routeOrgEvent } from '../org/store';
 import { routeScheduleEvent } from '../schedule/store';
 import { routeSettledInput } from './settledInputs';
@@ -725,6 +726,10 @@ export const useOfficeStore = create<OfficeStoreState>((set, get, store) => ({
     if (event.type === 'LOCAL_PROJECT_UPDATED') {
       folderLookup.projectChanged(event);
       useLocalFolders.getState().receive(event);
+      return;
+    }
+    if (event.type === 'LOCAL_COPY_PROGRESS') {
+      useCopyProgress.getState().receive(event);
       return;
     }
     if (routeOrgEvent(event)) return;

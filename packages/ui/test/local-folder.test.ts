@@ -530,6 +530,25 @@ test('a project is removed only with the digest of what the user was shown', asy
   assert.deepEqual(h.opened, []);
 });
 
+test('a look that the user stopped is no failure: nothing was removed, and it can be asked again', async () => {
+  const stop = Object.assign(new Error('已取消'), { code: 'LOCAL_PROJECT_CANCELLED' });
+  let look = (_: unknown) => {};
+  const h = harness({ remove: () => new Promise((_, reject) => { look = reject; }), cancel: async () => { throw new Error('too late'); } });
+  const s = h.store.getState;
+  await s().showReport(project());
+  const asked = s().remove();
+  await s().stopRemoving();
+  assert.deepEqual([h.calls.at(-1), s().flow!.busy, s().flow!.stopped], [['cancel', '0123456789ab'], true, false], 'the removal itself answers');
+  look(stop);
+  await asked;
+  assert.deepEqual([s().flow!.error, s().flow!.check, s().flow!.stopped, s().flow!.busy, Object.keys(s().projects)], [null, null, true, false, ['0123456789ab']]);
+  const again = s().remove();
+  assert.equal(s().flow!.stopped, false);
+  look(refusal());
+  await again;
+  assert.deepEqual(s().flow!.check, checked());
+});
+
 test('ticks are stored first, then the copy is refreshed; an error stays in the panel', async () => {
   const h = harness({ refresh: async () => { throw new Error('这个文件夹正在导入'); } });
   await h.store.getState().showReport(project());

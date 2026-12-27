@@ -16,6 +16,8 @@ from playwright.sync_api import expect, sync_playwright
 from browser_session import connect
 
 root = Path(__file__).resolve().parents[1]
+# The smallest window of the desktop app is 960 x 620; in a browser it may be narrower.
+SIZES = ((960, 620), (1024, 720), (1280, 860), (1920, 1080), (640, 700), (420, 800))
 out = Path(sys.argv[1]).resolve()
 out.mkdir(exist_ok=True, parents=True)
 
@@ -506,7 +508,7 @@ with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_
         stored = 'D:\\\\资料\\\\.agenthub\\\\local\\\\0123456789ab'.replace('\\\\', '\\')
         branch = dict(kind='branches', text='有 1 个分支上的改动没有并进主线：agentoffice/run-x')
         kept = dict(kind='kept', text='有写回时替你留下的 2 个文件，是你自己的版本：说明.txt、章节/一.md', detail=stored)
-        member = dict(kind='workTree', text='还有成员的工作目录连着这一份，里面有 1 个没提交的文件：草稿.txt。删了这一份以后就没人认这个工作目录了，里面的东西以后可能被当成没人要的清掉',
+        member = dict(kind='workTree', text='还有成员的工作目录连着这一份，里面有 1 个没提交的文件：草稿.txt。删了这一份以后就没人认这个工作目录了；程序自己不会删它，它会留在原来的地方',
                       detail='C:\\Temp\\agentoffice-run-0001\\checkout')
         older = '每个文件以前导入过的旧版本也在这一份里，没有逐个列出来，删除时会一起删掉。'
         last_one = f'这可能是这些文件的最后一份：里面有 18 个文件，存在 {stored}。'
@@ -860,6 +862,19 @@ with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_
             page.get_by_test_id('local-folder-remove').click()
         expect(yes).to_have_text('里面的东西不要了，移除')
         both('project-gone')
+        size = page.viewport_size
+        for width, height in SIZES:
+            page.set_viewport_size(dict(width=width, height=height))
+            page.get_by_test_id('local-folder-keep').click()
+            page.wait_for_timeout(200)
+            spot = page.get_by_test_id('local-folder-remove').bounding_box()
+            page.get_by_test_id('local-folder-remove').click()
+            expect(yes).to_be_visible()
+            there = yes.bounding_box()
+            assert there['y'] + there['height'] <= height, (width, height, there)
+            assert spot['x'] >= there['x'] + there['width'] + 8 or spot['x'] + spot['width'] + 8 <= there['x'], f'{width}x{height}: 移除 at {spot} and the yes at {there} are in one column'
+        page.set_viewport_size(size)
+        page.wait_for_timeout(600)
         yes.click()
         expect(page.get_by_test_id('copy-changed')).to_be_visible()
         both('project-changed')
@@ -902,7 +917,17 @@ with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_
         twice(delete, yes, page.get_by_test_id('leftover-keep'), asked)
         if not yes.count():
             delete.click()
-        both('leftover-question', page.get_by_test_id('leftover-copy').first)
+        expect(yes).to_be_visible()
+        question = page.get_by_test_id('leftover-question')
+        both('leftover-question')
+        for theme in ('light', 'dark'):
+            page.evaluate("""t => { const d = document.documentElement; d.dataset.theme = t; d.classList.toggle('dark', t === 'dark'); }""", theme)
+            page.wait_for_timeout(200)
+            assert not (faint := question.evaluate(LUMA)), f'leftover question {theme}: too faint: {faint}'
+        # The no comes first for the Tab key.
+        expect(page.get_by_test_id('leftover-keep')).to_be_focused()
+        page.keyboard.press('Tab')
+        expect(yes).to_be_focused()
         assert all('seen' not in one for one in asked), asked
         page.mouse.move(5, 5)
         yes.click()
@@ -942,8 +967,106 @@ with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_
             hit += [(len(inside), wait, one) for one in wanted if 'seen' in one]
             wanted.clear()
         assert not hit, f'after 删除… of the first copy, a click at 删除… of the second deleted the first (kinds found, ms between, what was sent): {hit}'
+        # In a window of any size the yes is nowhere where a copy is asked about, and the no has the focus.
+        size = page.viewport_size
+        yes, no = page.get_by_test_id('leftover-remove-yes'), page.get_by_test_id('leftover-keep')
+        for width, height in SIZES:
+            page.set_viewport_size(dict(width=width, height=height))
+            page.wait_for_timeout(200)
+            if question.count():
+                page.keyboard.press('Escape')
+                expect(question).to_have_count(0)
+            for nth in (0, 5, 11):
+                rows.nth(nth).scroll_into_view_if_needed()
+                page.wait_for_timeout(100)
+                spots = [spot for n in range(12) if (spot := rows.nth(n).bounding_box())]
+                rows.nth(nth).click()
+                expect(yes).to_be_visible()
+                expect(no).to_be_focused()
+                page.wait_for_timeout(300)
+                there, refuse = yes.bounding_box(), no.bounding_box()
+                assert 0 <= there['x'] and there['y'] + there['height'] <= height and refuse['x'] + refuse['width'] <= width, (width, height, there, refuse)
+                for spot in spots:
+                    apart = spot['x'] >= there['x'] + there['width'] + 8 or spot['x'] + spot['width'] + 8 <= there['x']
+                    assert apart, f'{width}x{height}: 删除… at {spot} and the yes at {there} are in one column'
+                page.keyboard.press('Escape')
+                expect(question).to_have_count(0)
+            if width in (960, 420):
+                rows.nth(0).click()
+                expect(yes).to_be_visible()
+                page.wait_for_timeout(300)
+                page.screenshot(path=out / f'r3-question-{width}.png')
+                page.keyboard.press('Escape')
+                expect(question).to_have_count(0)
+        page.set_viewport_size(size)
+        assert not [one for one in wanted if 'seen' in one], wanted
         page.unroute(re.compile('/api/local-projects/leftovers'))
+        # The look and the deletion tell how far they are; only the look can be stopped.
+        held, stops = [], []
+        renamed = {**leftover, 'name': '0123456789ae.deleting', 'state': 'renamed', 'why': '没删成，文件夹现在叫 0123456789ae.deleting，在 ' + stored[:-2] + 'ae.deleting'}
+
+        def slow(route):
+            if route.request.method == 'DELETE':
+                return held.append(route)
+            return route.fulfill(json=dict(checkedAt=1798000000000, problem=None, copies=[leftover, renamed], cleared=[]))
+
+        def stop(route):
+            stops.append(route.request.url)
+            route.fulfill(json=dict(project=None))
+
+        def wait_for(what):
+            for _ in range(100):
+                if what():
+                    return
+                page.wait_for_timeout(50)
+            raise AssertionError(f'never came: {held} {stops}')
+
+        def moved_on(step, files, total=None):
+            sockets[-1].send(json.dumps(dict(type='LOCAL_COPY_PROGRESS', id=leftover['name'], step=step, files=files, total=total)))
+        page.route(re.compile('/api/local-projects/leftovers'), slow)
+        page.route(re.compile('/api/local-projects/' + leftover['name'] + '/cancel'), stop)
         page.keyboard.press('Escape')
+        page.keyboard.press('Control+,')
+        page.get_by_test_id('settings-tab-update').click()
+        rows = page.get_by_test_id('leftover-remove')
+        expect(rows).to_have_count(2)
+        expect(listed).to_contain_text('没删成，文件夹现在叫 0123456789ae.deleting')
+        both('leftover-renamed', listed)
+        rows.first.click()
+        wait_for(lambda: held)
+        moved_on('looking', 23456)
+        told = page.get_by_test_id('copy-progress')
+        expect(told).to_contain_text('已经看了 23,456 个文件')
+        expect(yes).to_have_count(0)
+        both('leftover-looking')
+        no.click()
+        wait_for(lambda: stops)
+        expect(no).to_have_text('正在取消…')
+        held.pop().fulfill(status=409, json=dict(code='LOCAL_PROJECT_CANCELLED', error='已取消，这一份什么都没有动'))
+        expect(question).to_have_count(0)
+        expect(page.get_by_test_id('leftover-said')).to_have_text('已取消，什么都没有动。')
+        rows.first.click()
+        wait_for(lambda: held)
+        held.pop().fulfill(status=409, json=refusal(None))
+        expect(yes).to_be_visible()
+        page.wait_for_timeout(600)
+        yes.click()
+        wait_for(lambda: held)
+        assert held[0].request.url.endswith('?seen=d1'), held[0].request.url
+        moved_on('deleting', 1234, 56789)
+        expect(told).to_contain_text('现在不能中断')
+        expect(told).to_contain_text('已经删掉 1,234 个文件，一共 56,789 个')
+        expect(no).to_be_disabled()
+        both('leftover-deleting')
+        page.keyboard.press('Escape')
+        page.wait_for_timeout(200)
+        expect(told).to_be_visible()
+        held.pop().fulfill(json=dict(ok=True))
+        expect(question).to_have_count(0)
+        page.unroute(re.compile('/api/local-projects/leftovers'))
+        page.unroute(re.compile('/api/local-projects/' + leftover['name'] + '/cancel'))
+        page.keyboard.press('Escape')
+        print('PASS: asking about one copy and then clicking at another one deletes neither, in a window of any size; a look can be stopped, a deletion says that it cannot')
         print('PASS: two clicks at one place, 700 ms apart, delete nothing; a yes is for the list that was shown; leftover copies tell what is in them')
         print('PASS: a folder that is gone or unplugged is told as such; removing the project takes a yes of its own')
         assert not errors, errors
