@@ -5,8 +5,8 @@ import { useOfficeStore } from '../store/useOfficeStore';
 import { MOTION_BASE } from '../utils/motion';
 import { isAtWork, isPartlyPaused, isPaused } from '../utils/shownStatus';
 import { isLiveThread, workLine } from '../utils/teamVoice';
-import { HaltMark } from './HaltMark';
 import { MemberAvatar } from './MemberAvatar';
+import { MemberToneMark } from './MemberToneMark';
 import { useTeam } from './useTeam';
 import { useMemberNames } from '../world/hooks';
 
@@ -61,6 +61,7 @@ export const RunningWorkLine: React.FC<{ onShowPendingPlan: () => void; onShowDe
 
   if (content && !connected) content = { ...content, text: '断开前：' + content.text, tone: 'off' };
 
+  const tone = content?.tone === 'work' ? 'working' : content?.tone === 'wait' ? 'waiting' : content?.tone === 'paused' || content?.tone === 'partly' ? content.tone : 'idle';
   const whoAgent = useOfficeStore((s) => s.agents.find((a) => a.id === content?.who));
 
   return (
@@ -77,11 +78,11 @@ export const RunningWorkLine: React.FC<{ onShowPendingPlan: () => void; onShowDe
           style={{ ['--ao-dot-ring' as string]: 'var(--ao-bg-surface)' }}
         >
           {whoAgent ? (
-            <MemberAvatar agent={whoAgent} size="sm" tone={content.tone === 'work' ? 'working' : content.tone === 'paused' || content.tone === 'partly' ? content.tone : content.tone === 'wait' ? 'waiting' : 'idle'} />
-          ) : content.tone === 'paused' || content.tone === 'partly' ? (
-            <HaltMark shape={content.tone === 'paused' ? 'pause' : 'partly'} className="w-3 h-3 mx-1 shrink-0 text-ao-primary" />
+            <MemberAvatar agent={whoAgent} size="sm" tone={tone} />
+          ) : tone !== 'idle' ? (
+            <MemberToneMark tone={tone} className="mx-1" />
           ) : (
-            <span className={`w-2 h-2 mx-1.5 rounded-full shrink-0 ${content.tone === 'work' ? 'bg-ao-accent-dot ao-breathe' : content.tone === 'wait' ? 'bg-amber-500' : 'bg-ao-muted'}`} aria-hidden="true" />
+            <span className="w-2 h-2 mx-1.5 rounded-full shrink-0 bg-ao-muted" aria-hidden="true" />
           )}
           <p aria-live="polite" className="flex-1 min-w-[12rem] break-words [text-wrap:pretty] text-ao-body text-ao-primary">
             {content.text}

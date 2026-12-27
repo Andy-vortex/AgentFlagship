@@ -278,6 +278,27 @@ test('the avatar in the left rail bears two bars for a paused member, and only f
   useOfficeStore.setState({ agents: [], sessions: [] });
 });
 
+test('at work, waiting for you and failed: each a sign of its own in the left rail, folded or not, and in words that belong to the button', async () => {
+  const { LeftRail } = await load('/src/components/LeftRail.tsx');
+  const agent = { id: 'codex', name: 'codex', displayName: 'Codex CLI', kind: 'cli', installed: true, status: 'RUNNING', currentTaskTitle: '任务' };
+  for (const leftRailExpanded of [true, false]) for (const [status, planStatus, tone, name, words] of [
+    ['RUNNING', 'EXECUTING', 'working', '在忙', /任务/], ['DONE', 'AWAITING_PLAN_APPROVAL', 'waiting', '等你', /等你/], ['FAILED', 'EXECUTING', 'failed', '出错', /没做成/],
+  ] as const) {
+    const supervisor = tone === 'waiting' ? { status: 'AWAITING_PLAN_APPROVAL', currentTaskTitle: undefined } : {};
+    useOfficeStore.setState({ leftRailExpanded, activeSession: { ...session, planStatus }, sessions: [session], agents: [{ ...agent, ...supervisor }], threads: [{ ...thread, status }], wsStatus: 'connected' });
+    app.render(h(LeftRail, { key: opened++ }));
+    await settle();
+    const slot = tid('rail-cli-slot-codex');
+    const what = `${tone}, ${leftRailExpanded ? 'open' : 'folded'}`;
+    const marks = slot.querySelectorAll('[role="img"]');
+    assert.deepEqual(marks.map((m) => [m.getAttribute('data-mark'), m.getAttribute('aria-label'), m.getAttribute('title')]), [[tone, name, name]], what);
+    assert.equal(marks[0].querySelectorAll('path').length, 1, `${what}: drawn`);
+    const said = document.getElementById(slot.getAttribute('aria-describedby') ?? '');
+    assert.match(said?.textContent ?? '', words, what);
+  }
+  useOfficeStore.setState({ agents: [], sessions: [] });
+});
+
 // A part of it stands: nobody has to open its details to see that, nor to read what to do. One look at every place, on the real components.
 for (const [name, partlyPaused, word, stuck] of [
   ['seen which', { pids: [12, 34], reason: '没放开' }, '部分停着', '有一部分还停着'], ['not seen which', { pids: [], reason: '没有回应' }, '可能部分停着', '可能有一部分还停着'],

@@ -435,11 +435,15 @@ export const LeftRail: React.FC = () => {
                   type="button"
                   data-testid={`rail-cli-slot-${agent.id}`}
                   aria-label={`点击插入 @${agent.name}`}
+                  aria-describedby={`rail-member-detail-${agent.id}`}
                   title={`${memberNameText(nameOf(agent.id))} · ${presence.roleFull}\n${presence.sentence}`}
                   onClick={() => requestInsertMention(agent.name)}
-                  className="rounded-full cursor-pointer block"
+                  className="relative rounded-full cursor-pointer block"
                 >
                   <MemberAvatar agent={agent} size="lg" tone={presence.tone} />
+                  <span id={`rail-member-detail-${agent.id}`} className="sr-only">
+                    {presence.roleFull}。{presence.sentence}
+                  </span>
                 </button>
               </li>
             ))}
