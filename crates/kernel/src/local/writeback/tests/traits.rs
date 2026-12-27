@@ -130,6 +130,44 @@ mod on_unix {
             kept_and_given_back(&format!("wt-bits{bits:o}"), &|path| set(path, bits));
         }
     }
+
+    // Made a program: only by those who can read it. One that is a program stays as it is. And back.
+    #[test]
+    fn a_change_of_the_mode_gives_nobody_a_new_right() {
+        for (was, becomes) in [(0o644, 0o755), (0o600, 0o700), (0o640, 0o750), (0o700, 0o700), (0o750, 0o750)] {
+            let (root, data) = (test_dir(&format!("wt-x{was:o}-root")), test_dir(&format!("wt-x{was:o}-data")));
+            let hash = write_file(&root, "run.sh", b"x");
+            set(&root.join("run.sh"), was);
+            let old_mode = if was & 0o111 == 0 { MODE_FILE } else { MODE_EXEC };
+            if old_mode == MODE_EXEC {
+                let (new, new_hash) = write_src(&data, "new", b"y");
+                let mut change = mk_modify("run.sh", hash, new, new_hash);
+                (change.old_mode, change.new_mode) = (Some(MODE_EXEC), Some(MODE_EXEC));
+                applied(&data, &mk_req("wb_t", &root, vec![change]));
+            } else {
+                applied(&data, &mk_req("wb_t", &root, vec![mk_chmod("run.sh", hash, old_mode, MODE_EXEC)]));
+            }
+            assert_eq!(marks_of(&root.join("run.sh")), becomes, "{was:o}");
+            undone(&data, "wb_t", "un_t");
+            assert_eq!(marks_of(&root.join("run.sh")), was, "{was:o}");
+        }
+    }
+
+    // Stopped with the mode given and the journal not saying so: the next start does it again, and the record still
+    // has what it was before.
+    #[test]
+    fn a_mode_given_twice_is_still_taken_back() {
+        let (root, data) = (test_dir("wt-twice-root"), test_dir("wt-twice-data"));
+        let hash = write_file(&root, "run.sh", b"x");
+        set(&root.join("run.sh"), 0o640);
+        let hooks = TestHooks { crash: Some(CrashPoint::AfterOp(0)), ..Default::default() };
+        writer(hooks).apply(&data, &mk_req("wb_t", &root, vec![mk_chmod("run.sh", hash, MODE_FILE, MODE_EXEC)])).unwrap_err();
+        assert_eq!(marks_of(&root.join("run.sh")), 0o750);
+        plain_writer().recover(&data).unwrap();
+        assert_eq!(marks_of(&root.join("run.sh")), 0o750);
+        undone(&data, "wb_t", "un_t");
+        assert_eq!(marks_of(&root.join("run.sh")), 0o640);
+    }
 }
 
 // The user has `A.TXT` and the member calls it `a.txt`: written over, deleted, and each taken back, the file has the

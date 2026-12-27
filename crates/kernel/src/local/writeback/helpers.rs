@@ -146,7 +146,11 @@ pub(super) const HIDDEN: u32 = 0x2;
 #[cfg(windows)]
 pub(super) const SYSTEM: u32 = 0x4;
 
-/// The marks of a file with those of `now`, once it can be run or not (`target_mode`, as Git has it).
+/// The marks of a file with those of `now`, once it can be run or not (`target_mode`, as Git has it). One that can be
+/// run by somebody already keeps its bits as they are. One that becomes a program can be run by those who can read
+/// it: `0o600` gets to `0o700` and `0o640` to `0o750`, as `chmod +x` under a mask that keeps out the same people, and
+/// nobody gets a right to a file that they had none to. What the user's file had goes on: only who may run it is the
+/// member's to say, and Git keeps no more than that.
 fn with_exec_bit(now: u32, target_mode: u32) -> u32 {
     #[cfg(unix)]
     {
@@ -154,7 +158,8 @@ fn with_exec_bit(now: u32, target_mode: u32) -> u32 {
         // cannot be read is never removed, and keeps the journal open for ever.
         let now = now | 0o400;
         match target_mode {
-            MODE_EXEC => now | 0o111,
+            MODE_EXEC if now & 0o111 == 0 => now | (now & 0o444) >> 2,
+            MODE_EXEC => now,
             _ => now & !0o111,
         }
     }

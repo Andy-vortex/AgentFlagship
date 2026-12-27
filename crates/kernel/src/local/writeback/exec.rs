@@ -81,7 +81,9 @@ impl Writer {
         let op = &mut ctx.journal.ops[k];
         let now = fs::symlink_metadata(join_rel(&ctx.journal.root, op.place())).ok().map(|meta| marks(&meta));
         let next = marks_to_give(&op.traits, dir, now, target_mode);
-        if dir == Direction::Forward && now.is_some() {
+        // A mode that was given already, before the journal had it: what it was before is on record.
+        let given = op.kind == OpKind::Chmod && op.traits.after.is_some() && op.traits.after == now;
+        if dir == Direction::Forward && now.is_some() && !given {
             op.traits.before = now;
             op.traits.after = next.filter(|_| op.kind != OpKind::Delete);
         }
