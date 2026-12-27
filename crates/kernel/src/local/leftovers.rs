@@ -1,5 +1,5 @@
-//! `/api/local-projects/leftovers`: the copies without a project (`cleanup`), for the settings: which are there and
-//! why, what was deleted and why it could be, and the user's own decision to delete one.
+//! `/api/local-projects/leftovers`: the copies without a project (`cleanup`), for the settings: which are there, since
+//! when and what was found in them, what was deleted, and the user's own decision to delete one.
 
 use std::collections::{BTreeSet, HashMap};
 
@@ -11,21 +11,22 @@ use axum::routing::{delete, get};
 use rusqlite::TransactionBehavior;
 use serde_json::{Value, json};
 
-use super::cleanup::{self, By, Fate, Name};
+use super::check::{self, Check};
+use super::cleanup::{self, Name};
+use super::lock;
 use super::notes::{self, State as Now};
 use super::publish::blocking;
+use super::removal::{self, Job, Outcome, Why};
 use crate::error::{ApiError, ApiResult};
 use crate::server::{Shared, json_response, to_the_end};
 use crate::{logging, util};
-
-const DAY: i64 = 24 * 60 * 60 * 1000;
 
 pub(super) fn routes(router: Router<Shared>) -> Router<Shared> {
     router.route("/api/local-projects/leftovers", get(list)).route("/api/local-projects/leftovers/{name}", delete(remove))
 }
 
-/// `GET /api/local-projects/leftovers` → `LocalLeftovers`. Which folders are there is looked at now; why they are is
-/// what the last look at a start, or the user's last try, found.
+/// `GET /api/local-projects/leftovers` → `LocalLeftovers`. Which folders are there is looked at now; what is in them is
+/// what the last look, at a start or for the user, found.
 async fn list(State(state): State<Shared>) -> ApiResult<Response> {
     let data = state.data_dir.clone();
     let (found, notes) = blocking(move || (cleanup::look(&data), notes::read(&data))).await.map_err(ApiError::internal)?;
@@ -48,21 +49,21 @@ async fn list(State(state): State<Shared>) -> ApiResult<Response> {
         .iter()
         .filter_map(|name| {
             let note = notes.copies.get(&name.text());
-            if owned.contains(name) && !name.is_going() || unsure && note.is_none() {
+            // One that is being looked through for the last time is not left over.
+            let being_deleted = name.is_going() && notes.moved.contains(&name.id);
+            if owned.contains(name) && !name.is_going() || being_deleted || unsure && note.is_none() {
                 return None;
             }
-            let (now, days) = note.map_or((Now::Waits, 0), |note| (note.state, note.waited / DAY));
-            let why = match note {
-                Some(note) if now != Now::Waits => note.why.clone(),
-                _ => format!("已经 {days} 天没有项目在用它。满 30 天后程序才会检查能不能清理；里面有没有没写回的成果，现在还没查过"),
-            };
-            let path = name.path(&state.data_dir);
             Some(json!({
                 "name": name.text(),
-                "path": path.to_string_lossy(),
-                "state": now,
-                "why": why,
+                "path": name.path(&state.data_dir).to_string_lossy(),
+                "state": note.map_or(Now::Unchecked, |note| note.state),
+                "since": note.map(|note| note.since),
+                "why": note.and_then(|note| note.why.as_ref()),
+                "found": note.map(|note| note.found.as_slice()).unwrap_or_default(),
+                "files": note.and_then(|note| note.files),
                 "bytes": note.and_then(|note| note.bytes),
+                "checkedAt": note.and_then(|note| note.checked_at),
             }))
         })
         .collect();
@@ -78,44 +79,85 @@ async fn list(State(state): State<Shared>) -> ApiResult<Response> {
     ))
 }
 
-/// `DELETE /api/local-projects/leftovers/{name}` → `{ ok }`: the user does not want this copy. With something in it, or
-/// when that cannot be told, refused until they were told what (`discardUnmerged`).
+/// The answer to everyone who has not agreed to exactly this: what was found, and its digest. `seen`: what they sent.
+pub(super) fn to_agree(check: &Check, seen: &str) -> ApiError {
+    let changed = !seen.is_empty();
+    let first = if changed {
+        "还没有删：这一份和你刚才看到的不一样了，请重新看一遍"
+    } else {
+        "还没有删，请先看清楚"
+    };
+    let found = match check.found.len() {
+        0 => "没有查到只在这一份里才有的东西".to_string(),
+        n => format!("里面查到 {n} 类别处可能没有的东西，删掉就找不回来了"),
+    };
+    ApiError::conflict(format!("{first}。{found}。"), Some("LOCAL_PROJECT_UNMERGED")).with("check", check.json(changed))
+}
+
+/// `DELETE /api/local-projects/leftovers/{name}?seen=` → `{ ok }`: the user does not want this copy. Refused with what is
+/// in it until `seen` is the digest of that.
 async fn remove(
     State(state): State<Shared>,
     UrlPath(name): UrlPath<String>,
     Query(query): Query<HashMap<String, String>>,
 ) -> ApiResult<Response> {
-    let given_up = query.get("discardUnmerged").is_some_and(|v| v == "true");
-    to_the_end(let_go(state, name, given_up)).await?
+    let seen = query.get("seen").cloned().unwrap_or_default();
+    to_the_end(let_go(state, name, seen)).await?
 }
 
-async fn let_go(state: Shared, name: String, given_up: bool) -> ApiResult<Response> {
+fn held(why: Why) -> ApiError {
+    let error = ApiError::conflict(format!("这一份现在不能删：{}。一个文件都没删。", why.said), Some("LOCAL_PROJECT_IN_USE"));
+    if why.detail.is_empty() { error } else { error.with("details", why.detail) }
+}
+
+async fn let_go(state: Shared, name: String, seen: String) -> ApiResult<Response> {
     let gone = || ApiError::not_found("这一份已经不在了", Some("LOCAL_PROJECT_NOT_FOUND"));
     let name = Name::parse(&name).ok_or_else(gone)?;
-    let data = state.data_dir.clone();
-    let found = blocking(move || cleanup::look(&data)).await.map_err(ApiError::internal)?;
+    let (data, id) = (state.data_dir.clone(), name.id.clone());
+    let (found, begun) = blocking(move || (cleanup::look(&data), removal::is_begun(&data, &id))).await.map_err(ApiError::internal)?;
     if !found.map_err(|e| ApiError::internal(e.to_string()))?.contains(&name) {
         return Err(gone());
     }
-    let fate = cleanup::let_go(&state.data_dir, &state.db, &name, util::now_ms(), By::User { given_up }, cleanup::delete).await;
-    if !matches!(fate, Fate::Held(_)) {
-        cleanup::record(&state.data_dir, &name, &fate).await;
+    let _held = cleanup::hold(&state.data_dir, &name.id).map_err(held)?;
+    let reader = lock::no_readers(&state.data_dir, &name.id).map_err(|e| held(Why::new("没法确认有没有人在读它", e)))?;
+    let _alone = reader.ok_or_else(|| held(Why::new("有程序正在读它，比如正在规划或整理对话", "")))?;
+    let this = BTreeSet::from([name.clone()]);
+    let owned = cleanup::owned(&state.db, &this, TransactionBehavior::Immediate);
+    let owned = !owned.await.map_err(|why| held(Why::new("没法确认它有没有项目", why)))?.is_empty();
+    if owned && !name.is_going() {
+        return Err(held(Why::new("它有项目在用，请在那个项目里移除", "")));
     }
-    match fate {
-        Fate::Deleted => {
-            logging::info("LOCAL", "用户删除了无主的内部副本", json!({ "copy": name.text(), "givenUp": given_up }));
+    let now = util::now_ms();
+    let job = Job { data_dir: &state.data_dir, db: &state.db, name: &name, project: None, now, remove: cleanup::delete };
+    let outcome = if name.is_going() && begun.map_err(held)? {
+        // The user agreed before, and part of it is gone already.
+        job.finish().await
+    } else {
+        let check = check::look(&state.db, &name.id, &name.path(&state.data_dir), None).await;
+        cleanup::record(&state.data_dir, &name, now, &check).await;
+        if check.digest() != seen {
+            return Err(to_agree(&check, &seen));
+        }
+        job.carry_out(&seen, async || Ok(())).await
+    };
+    match outcome {
+        Outcome::Gone => {
+            logging::info("LOCAL", "用户删除了没有项目在用的内部副本", json!({ "copy": name.text() }));
+            if !owned {
+                lock::forget_project(&state.data_dir, &name.id);
+            }
             Ok(json_response(StatusCode::OK, json!({ "ok": true })))
         }
-        Fate::Kept(why) => Err(ApiError::conflict(
-            format!("这一份还没删：{why}。现在删除，里面的内容就找不回来了。确定不要了，请再确认一次"),
-            Some("LOCAL_PROJECT_UNMERGED"),
-        )),
-        Fate::Half(why) => Err(ApiError::conflict(
-            format!("这一份没有删干净：{why}。下次启动程序时会接着删，你也可以再点一次删除"),
-            Some("LOCAL_PROJECT_DELETE_FAILED"),
-        )),
-        Fate::Held(why) => Err(ApiError::conflict(format!("这一份现在不能删：{why}"), Some("LOCAL_PROJECT_IN_USE"))),
-        Fate::Waits(_) => Err(ApiError::internal("a deletion by the user does not wait")),
+        Outcome::Differs(check) => {
+            cleanup::record(&state.data_dir, &name, now, &check).await;
+            Err(to_agree(&check, &seen))
+        }
+        Outcome::Half(why) => {
+            cleanup::write_down(&state.data_dir, &name.as_going(), now, Now::Half, Some(&why)).await;
+            let said = "这一份没有删干净。下次启动程序时会接着删，你也可以再点一次删除";
+            Err(ApiError::conflict(said, Some("LOCAL_PROJECT_DELETE_FAILED")).with("details", why))
+        }
+        Outcome::Held(why) => Err(held(why)),
     }
 }
 

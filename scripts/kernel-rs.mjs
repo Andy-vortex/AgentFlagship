@@ -70,6 +70,7 @@ export const FILE_SECONDS = {
   // Not from the runner yet: timed on a busy Windows desktop; the killed one took 88 there and keeps the default.
   'local-write-back.test.ts': 27,
   'local-conflict.test.ts': 49,
+  'local-removal.test.ts': 40,
   'local-write-back-killed.test.ts': 60,
   'flow-abort.test.ts': 120,
   'org.test.ts': 10,

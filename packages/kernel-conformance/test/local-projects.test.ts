@@ -41,7 +41,11 @@ describe('local folder projects', () => {
     const listed = await w.kernel.api<any>('GET /api/local-projects');
     assert.deepEqual(listed.body.projects.map((p: { id: string }) => p.id), [project.id]);
     assert.equal((await w.kernel.api('POST /api/local-projects/{id}/cancel', id(project))).status, 200);
-    assert.equal((await w.kernel.api('DELETE /api/local-projects/{id}', id(project))).status, 200);
+    // The first request only tells what is in the copy; its digest, sent back, deletes it.
+    const told = await w.kernel.api<any>('DELETE /api/local-projects/{id}', id(project));
+    assert.deepEqual([told.status, told.body.code, told.body.check.found, told.body.check.files], [409, 'LOCAL_PROJECT_UNMERGED', [], 3]);
+    assert.ok(existsSync(mirror));
+    assert.equal((await w.kernel.api('DELETE /api/local-projects/{id}', { ...id(project), query: { seen: told.body.check.digest } })).status, 200);
     await w.events.waitFor('LOCAL_PROJECT_UPDATED', e => e.id === project.id && e.project === null);
     assert.ok(!existsSync(copyOf(w, project)));
     assert.equal((await w.kernel.api('GET /api/local-projects/{id}', id(project))).status, 404);
@@ -51,14 +55,14 @@ describe('local folder projects', () => {
     const left = path.join(path.dirname(copyOf(w, project)), 'ffffffffffff');
     mkdirSync(path.join(left, 'mirror'), { recursive: true });
     const seenLeft = (await w.kernel.api<any>('GET /api/local-projects/leftovers')).body;
-    assert.deepEqual(seenLeft.copies.map((c: any) => [c.name, c.state]), [['ffffffffffff', 'waits']]);
+    assert.deepEqual(seenLeft.copies.map((c: any) => [c.name, c.state]), [['ffffffffffff', 'unchecked']]);
     const drop = (query?: Record<string, string>) =>
       w.kernel.api<any>('DELETE /api/local-projects/leftovers/{name}', { params: { name: 'ffffffffffff' }, query });
     const refused = await drop();
     assert.deepEqual([refused.status, refused.body.code, existsSync(left)], [409, 'LOCAL_PROJECT_UNMERGED', true]);
-    assert.deepEqual([(await drop({ discardUnmerged: 'true' })).status, existsSync(left)], [200, false]);
+    assert.deepEqual([(await drop({ seen: refused.body.check.digest })).status, existsSync(left)], [200, false]);
     assert.equal((await drop()).status, 404);
-    assert.equal((await w.kernel.api<any>('GET /api/local-projects/leftovers')).body.cleared.length, 1);
+    assert.equal((await w.kernel.api<any>('GET /api/local-projects/leftovers')).body.cleared.length, 2);
   });
 
   it('asks before a large folder, takes one answer for its size, asks again when it grew, and refuses one past the limits', async t => {

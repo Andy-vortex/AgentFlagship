@@ -6,9 +6,9 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
 
-use super::cleanup;
 use super::routes::tests::{World, code, world};
 use super::work;
+use super::{cleanup, lock, notes};
 use crate::orchestrator::local_run_tests::git as g;
 use crate::util::{TestDir, now_ms, test_dir};
 
@@ -324,8 +324,135 @@ async fn the_work_of_a_member_that_would_lose_its_repository_is_told() {
         let check = one.told().await;
         let said = text(&check, "workTree");
         assert!(said.contains("成员没提交的.txt") && said.contains("没提交"), "{check}");
-        assert!(check["found"].as_array().unwrap().iter().any(|one| one["detail"].as_str().is_some_and(|d| d.contains("agentoffice-run-0001"))));
+        assert!(
+            check["found"].as_array().unwrap().iter().any(|one| one["detail"].as_str().is_some_and(|d| d.contains("agentoffice-run-0001")))
+        );
         put(&at, "又写了一份.txt", "x");
         assert_eq!(one.agree(&check).await.0, 409);
     }
+}
+
+// N4: whoever is about to read, or reads, keeps a copy; and nobody begins to while it is looked through and deleted.
+#[tokio::test]
+async fn readers_and_a_deletion_keep_each_other_out() {
+    let one = One::new("readers").await;
+    let folder = one.user.to_string_lossy().into_owned();
+    let state = &one.w.state;
+    let check = one.told().await;
+    // Two at a time, as a summary of a long conversation next to a code tool.
+    let (copy, first) = work::reading_folder(state, &folder).await.unwrap();
+    let (_, second) = work::reading_folder(state, &folder).await.unwrap();
+    assert_eq!(Path::new(&copy), one.mirror());
+    drop(first);
+    assert_eq!(code(&one.agree(&check).await), (409, "LOCAL_PROJECT_IN_USE"));
+    drop(second);
+    // As the deletion has it, in this process or another.
+    let alone = lock::no_readers(&state.data_dir, &one.id).unwrap().unwrap();
+    assert!(work::reading_folder(state, &folder).await.unwrap_err().contains("正在被移除"));
+    assert!(work::planning(state, &folder).await.is_err());
+    drop(alone);
+    assert_eq!(one.agree(&check).await.0, 200);
+    assert!(!state.data_dir.join("local-locks").join(format!("{}.reading.lock", one.id)).exists());
+
+    // A copy without a project can be read by one that had it before the database was lost.
+    let left = One::left_over("readers-left").await;
+    let reader = lock::reading(&left.w.data, &left.id).unwrap().unwrap();
+    assert_eq!(code(&left.ask("").await), (409, "LOCAL_PROJECT_IN_USE"));
+    drop(reader);
+    left.told().await;
+}
+
+/// The right to read has to live as long as the reading: every caller gives it a name.
+#[test]
+fn every_way_into_a_copy_keeps_the_right_to_read_there() {
+    let mut found = Vec::new();
+    for (file, text) in super::routes::tests::sources() {
+        if file.ends_with("tests.rs") {
+            continue;
+        }
+        for name in ["planning_folder(state", "readable_root(state", "reading_folder(state", "work::planning(state"] {
+            let calls = text.match_indices(name).filter(|(at, _)| !text[..*at].ends_with("fn ") && text[*at..].contains(".await"));
+            for (at, _) in calls {
+                let near: String = text[..at].lines().rev().take(3).chain(text[at..].lines().take(9)).collect::<Vec<_>>().join(" ");
+                assert!(["_kept", "kept)", "reading)", "planning.reading"].iter().any(|word| near.contains(word)), "{file}: {near}");
+                found.push(file.clone());
+            }
+        }
+    }
+    found.sort();
+    let known = ["code_index/mod.rs", "mcp/tools.rs", "orchestrator/chat.rs", "orchestrator/compact.rs", "orchestrator/plan_revise.rs"];
+    assert_eq!(found, [&known[..], &["orchestrator/plans.rs"]].concat());
+}
+
+// N1 and N3: with nothing in it that is not elsewhere, the first request does not delete either.
+#[tokio::test]
+async fn the_first_request_deletes_nothing_whatever_it_carries() {
+    for one in [One::new("first").await, One::left_over("first-left").await] {
+        let before = tree(&one.copy);
+        for query in ["", "?seen=", "?seen=x", "?discardUnmerged=true", "?discardUnmerged=true&seen=x"] {
+            let answer = one.ask(query).await;
+            assert_eq!(code(&answer), (409, "LOCAL_PROJECT_UNMERGED"), "{query}");
+            assert_eq!(answer.1["check"]["found"], json!([]), "{query}");
+            let about = answer.1["check"]["about"].to_string();
+            assert!(about.contains("没有查到只在这一份里才有的东西") && about.contains("旧版本"), "{about}");
+            assert_eq!(answer.1["check"]["changed"], json!(query.contains("seen=x")), "{query}");
+            assert!(tree(&one.copy) == before, "{query}");
+        }
+        // Not known to be somewhere else is said only of a folder that is there.
+        let about = one.told().await["about"].to_string();
+        assert_eq!(
+            about.contains("这次删除不会动它"),
+            one.url.starts_with("/api/local-projects/") && !one.url.contains("leftovers"),
+            "{about}"
+        );
+        // A yes that is given twice is as good as once.
+        let check = one.told().await;
+        assert_eq!(one.agree(&check).await.0, 200);
+        assert_eq!(one.agree(&check).await.0, 404);
+    }
+}
+
+// Of a project whose deletion was stopped: it tells that, a click ends it, and so does the next start.
+#[tokio::test]
+async fn a_project_that_was_half_deleted_is_ended_by_a_click_or_by_the_next_start() {
+    for by_a_click in [true, false] {
+        let one = One::new("half-project").await;
+        let state = &one.w.state;
+        put(&one.copy, "replaced/w1/说明.txt", "x");
+        let check = one.told().await;
+        cleanup::moment::fail_to_delete(&state.data_dir);
+        let refused = one.agree(&check).await;
+        assert_eq!(code(&refused), (409, "LOCAL_PROJECT_DELETE_FAILED"));
+        assert!(refused.1["details"].is_string(), "{refused:?}");
+        let half = one.w.data.join("local").join(format!("{}.deleting", one.id));
+        assert!(half.join("mirror/说明.txt").exists() && !one.copy.exists());
+        let project = one.w.send("GET", &one.url, Value::Null).await.1["project"].clone();
+        assert_eq!(
+            (project["status"].as_str(), project["problem"]["code"].as_str()),
+            (Some("FAILED"), Some("LOCAL_PROJECT_DELETE_FAILED"))
+        );
+        cleanup::moment::works_again(&state.data_dir);
+        if by_a_click {
+            assert_eq!(one.ask("").await.0, 200);
+        } else {
+            cleanup::sweep(&state.data_dir, &state.db, now_ms(), cleanup::delete).await.unwrap();
+        }
+        assert!(!half.exists());
+        assert_eq!(one.w.send("GET", &one.url, Value::Null).await.0, 404);
+        let (_, seen) = one.w.send("GET", LIST, Value::Null).await;
+        assert!(seen["cleared"][0]["why"].as_str().unwrap().contains("你移除项目时删除的"), "{seen}");
+        assert_eq!(fs::read_to_string(one.user.join("说明.txt")).unwrap(), "第一版");
+    }
+}
+
+// Stopped between the rename and the last look: a click finds the copy, and not an empty place.
+#[tokio::test]
+async fn a_project_whose_copy_was_only_renamed_is_asked_about_as_a_whole() {
+    let one = One::new("renamed-project").await;
+    let half = one.w.data.join("local").join(format!("{}.deleting", one.id));
+    fs::rename(&one.copy, &half).unwrap();
+    notes::change(&one.w.data, |notes| notes.moved.insert(one.id.clone())).unwrap();
+    let refused = one.ask("").await;
+    assert_eq!((code(&refused), refused.1["check"]["files"].as_u64()), ((409, "LOCAL_PROJECT_UNMERGED"), Some(2)));
+    assert!(one.mirror().join("说明.txt").exists() && !half.exists());
 }

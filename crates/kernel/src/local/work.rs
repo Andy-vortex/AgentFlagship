@@ -20,6 +20,7 @@ use super::mirror::MirrorError;
 use super::registry::{self, LocalProject, Status};
 use super::scan::Native;
 use super::{ProjectKind, classify, undo};
+use crate::db::Db;
 use crate::error::{ApiError, ApiResult};
 use crate::orchestrator::managed::approval_workspace;
 use crate::orchestrator::recovery;
@@ -37,6 +38,8 @@ pub const WRITE_BACK_READY: bool = true;
 const PLANNING_WAIT: Duration = Duration::from_secs(20);
 const GIT_LIMIT: Duration = Duration::from_secs(30);
 const LOCK_PAUSE: Duration = Duration::from_millis(50);
+/// Whoever only looks whether a copy could be deleted keeps readers out for a moment.
+const READING_ATTEMPTS: u32 = 40;
 /// More of this program's own commits than this after a delivery are not looked through.
 const MAX_SYNCS: usize = 1_000;
 
@@ -234,14 +237,38 @@ pub struct Planning {
     pub folder: String,
     /// For the user, when the copy could not be brought up to date first.
     pub note: Option<String>,
+    /// To keep for as long as anything reads there.
+    pub reading: Reading,
 }
 
-/// The folder the supervisor may read for the project at `folder`. The user's own folder of a local
-/// folder project is never it: what was left out of the copy is kept from every member.
-pub async fn reading_folder(state: &Shared, folder: &str) -> Result<String, String> {
+/// Somebody reads in an internal copy: nobody deletes it meanwhile, in this process or another. Nothing for any other
+/// folder.
+#[derive(Debug)]
+#[must_use = "the copy may be deleted as soon as this is dropped"]
+pub struct Reading(#[allow(dead_code)] Option<FileLock>);
+
+async fn begin_reading(state: &Shared, project: &LocalProject) -> Result<Reading, String> {
+    for attempt in 0..READING_ATTEMPTS {
+        if attempt > 0 {
+            tokio::time::sleep(LOCK_PAUSE).await;
+        }
+        if let Some(held) = lock::reading(&state.data_dir, &project.id).map_err(|e| no_lock(&e))? {
+            return Ok(Reading(Some(held)));
+        }
+    }
+    Err("这个本地文件夹项目正在被移除，没有读取。".into())
+}
+
+/// The folder the supervisor may read for the project at `folder`, and the right to read there. The user's own folder
+/// of a local folder project is never it: what was left out of the copy is kept from every member.
+pub async fn reading_folder(state: &Shared, folder: &str) -> Result<(String, Reading), String> {
+    let Some(project) = registered(state, folder).await? else { return Ok((folder.to_string(), Reading(None))) };
+    ready(&project)?;
+    let reading = begin_reading(state, &project).await?;
+    // It may have been removed right before.
     match registered(state, folder).await? {
-        Some(project) => copy_of(&project),
-        None => Ok(folder.to_string()),
+        Some(now) if now.id == project.id => Ok((copy_of(&now)?, reading)),
+        _ => Err("这个本地文件夹项目刚刚被删除或换掉了，没有读取。请重新打开它。".into()),
     }
 }
 
@@ -256,8 +283,12 @@ fn copy_of(project: &LocalProject) -> Result<String, String> {
 /// `reading_folder` for a planning that starts now: the copy is brought up to date first unless a run
 /// works on it, someone keeps it for long, or the user has to be asked; then it is used as it is.
 pub async fn planning(state: &Shared, folder: &str) -> Result<Planning, String> {
-    let Some(project) = registered(state, folder).await? else { return Ok(Planning { folder: folder.to_string(), note: None }) };
+    let Some(project) = registered(state, folder).await? else {
+        return Ok(Planning { folder: folder.to_string(), note: None, reading: Reading(None) });
+    };
     ready(&project)?;
+    // Before the copy is brought up to date: from then on it is there until the planning is over.
+    let reading = begin_reading(state, &project).await?;
     let taken = tokio::time::timeout(PLANNING_WAIT, take(state, &project)).await;
     // The row may have changed while this waited. A project deleted meanwhile must not be taken for a
     // folder nobody registered: that one is read where it is.
@@ -276,7 +307,7 @@ pub async fn planning(state: &Shared, folder: &str) -> Result<Planning, String> 
         let at = at.map_or_else(|| "上次导入时".to_string(), |t| t.format("%Y-%m-%d %H:%M").to_string());
         format!("这次规划看的是 {at} 程序里保存的那一份，在那之后你对文件夹的改动，规划时看不到。没有先更新的原因：{why}")
     });
-    Ok(Planning { folder: copy, note })
+    Ok(Planning { folder: copy, note, reading })
 }
 
 /// `hold` and `sync` in one step, for a plan that needs no card.
@@ -418,23 +449,24 @@ async fn busy(state: &Shared, project: &LocalProject) -> Result<Option<Busy>, St
 /// such a wait in the recovery list; a run whose approval no longer holds can only be looked at and
 /// keeps nothing.
 pub async fn undecided(state: &Shared, project: &LocalProject) -> Result<Vec<String>, String> {
+    undecided_in(&state.db, project).await
+}
+
+pub(super) async fn undecided_in(db: &Db, project: &LocalProject) -> Result<Vec<String>, String> {
     let mirror = registry::normalize(&project.mirror_path);
-    state
-        .db
-        .call(move |conn| {
-            let mut goals = Vec::new();
-            for run in repo::list_managed_runs(conn, None)? {
-                let here = || run["workspace"].as_str().is_some_and(|w| registry::normalize(Path::new(w)) == mirror);
-                if run["targetKind"] == LOCAL_FOLDER && recovery::undecided(&run) && here() && recovery::assert_approved(conn, &run).is_ok()
-                {
-                    let goal = run["goal"].as_str().unwrap_or_default().trim();
-                    goals.push(crate::orchestrator::text::js_head(if goal.is_empty() { "任务批次" } else { goal }, 40).to_string());
-                }
+    db.call(move |conn| {
+        let mut goals = Vec::new();
+        for run in repo::list_managed_runs(conn, None)? {
+            let here = || run["workspace"].as_str().is_some_and(|w| registry::normalize(Path::new(w)) == mirror);
+            if run["targetKind"] == LOCAL_FOLDER && recovery::undecided(&run) && here() && recovery::assert_approved(conn, &run).is_ok() {
+                let goal = run["goal"].as_str().unwrap_or_default().trim();
+                goals.push(crate::orchestrator::text::js_head(if goal.is_empty() { "任务批次" } else { goal }, 40).to_string());
             }
-            Ok(goals)
-        })
-        .await
-        .map_err(|e| e.message)
+        }
+        Ok(goals)
+    })
+    .await
+    .map_err(|e| e.message)
 }
 
 /// Whether a run of any session on this folder has not reported its result yet, here or in another

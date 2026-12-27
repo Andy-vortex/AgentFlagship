@@ -201,8 +201,8 @@ async fn nothing_else_touches_a_folder_in_the_place_of_the_users() {
         assert!(refused.message.contains(MOVED) && !refused.message.contains("保持原样"), "{label}: {}", refused.message);
         assert_eq!(f.run(RUN).await.unwrap()["writeBack"]["id"], id, "{label}: nobody knows the journal any more");
         let _ = crate::local::work::planning(&f.state, &f.user.to_string_lossy()).await;
-        let deleted = routes::tests::delete_project(&f.state, &project.id, false).await.unwrap_err();
-        assert!(!deleted.contains("LOCAL_PROJECT_DELETE_FAILED"), "{label}: {deleted}");
+        let told = routes::tests::told_first(&f.state, &project.id).await;
+        assert!(told["found"].to_string().contains("停在了半路"), "{label}: {told}");
         moved.check(&label);
         assert_eq!(f.open_journals(), 1, "{label}");
         moved.back();

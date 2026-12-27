@@ -1,7 +1,7 @@
 use std::fs;
 use std::path::Path;
 
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use crate::local::routes::tests::{code, world};
 use crate::orchestrator::local_run_tests::git;
@@ -43,25 +43,38 @@ async fn the_user_sees_what_is_left_over_and_decides() {
     let (_, seen) = w.send("GET", LIST, Value::Null).await;
     assert_eq!(seen["copies"].as_array().unwrap().len(), 1, "{seen}");
     let one = &seen["copies"][0];
-    assert_eq!((one["name"].as_str(), one["state"].as_str()), (Some(ID), Some("waits")));
+    assert_eq!((one["name"].as_str(), one["state"].as_str()), (Some(ID), Some("unchecked")));
     assert_eq!(one["path"].as_str().unwrap(), w.data.join("local").join(ID).to_string_lossy());
-    assert!(one["why"].as_str().unwrap().contains("还没查过"), "{one}");
+    // Nobody has looked into it yet, and that is what is said: nothing about what is in it.
+    let unknown = [&one["since"], &one["why"], &one["files"], &one["bytes"], &one["checkedAt"]];
+    assert!(unknown.iter().all(|value| value.is_null()) && one["found"] == json!([]), "{one}");
     let mine = project["id"].as_str().unwrap();
-    assert_eq!(code(&w.send("DELETE", &format!("{LIST}/{mine}?discardUnmerged=true"), Value::Null).await), (409, "LOCAL_PROJECT_IN_USE"));
+    assert_eq!(code(&w.send("DELETE", &format!("{LIST}/{mine}?seen=x"), Value::Null).await), (409, "LOCAL_PROJECT_IN_USE"));
     assert!(w.data.join("local").join(mine).join("mirror/a.txt").exists());
     for name in ["ffffffffffff", "0123456789AB", "leftovers.json"] {
         assert_eq!(w.send("DELETE", &format!("{LIST}/{name}"), Value::Null).await.0, 404, "{name}");
     }
 
     // Told what is in it first; deleted only after that.
-    let refused = w.send("DELETE", &format!("{LIST}/{ID}"), Value::Null).await;
-    assert_eq!(code(&refused), (409, "LOCAL_PROJECT_UNMERGED"));
-    assert!(refused.1["error"].as_str().unwrap().contains("agentoffice/run-x"), "{refused:?}");
-    assert!(mirror.join("a.txt").exists());
+    for query in ["", "?discardUnmerged=true"] {
+        let refused = w.send("DELETE", &format!("{LIST}/{ID}{query}"), Value::Null).await;
+        assert_eq!(code(&refused), (409, "LOCAL_PROJECT_UNMERGED"));
+        let check = &refused.1["check"];
+        assert!(check["found"][0]["text"].as_str().unwrap().contains("agentoffice/run-x"), "{refused:?}");
+        assert_eq!((&check["folder"], &check["changed"], check["files"].as_u64()), (&Value::Null, &json!(false), Some(1)));
+        // Which folder it came from is not known: then nothing is promised about it.
+        let about = check["about"].to_string();
+        assert!(about.contains("可能是这些文件的最后一份") && about.contains("1 个文件") && !about.contains("不会动"), "{about}");
+        assert!(mirror.join("a.txt").exists());
+    }
     let (_, seen) = w.send("GET", LIST, Value::Null).await;
-    assert_eq!(seen["copies"][0]["state"], "kept");
-    assert!(seen["copies"][0]["why"].as_str().unwrap().contains("agentoffice/run-x") && seen["copies"][0]["bytes"].as_u64().unwrap() > 0);
-    assert_eq!(w.send("DELETE", &format!("{LIST}/{ID}?discardUnmerged=true"), Value::Null).await.0, 200);
+    let one = &seen["copies"][0];
+    assert_eq!((one["state"].as_str(), one["files"].as_u64()), (Some("checked"), Some(1)));
+    assert!(one["found"].to_string().contains("agentoffice/run-x") && one["bytes"].as_u64().unwrap() > 0);
+    assert!(one["since"].as_i64().unwrap() <= one["checkedAt"].as_i64().unwrap(), "{one}");
+    let refused = w.send("DELETE", &format!("{LIST}/{ID}"), Value::Null).await;
+    let agreed = format!("{LIST}/{ID}?seen={}", refused.1["check"]["digest"].as_str().unwrap());
+    assert_eq!(w.send("DELETE", &agreed, Value::Null).await, (200, json!({ "ok": true })));
     assert!(!w.data.join("local").join(ID).exists());
     let (_, seen) = w.send("GET", LIST, Value::Null).await;
     assert_eq!(seen["copies"].as_array().unwrap().len(), 0, "{seen}");
@@ -75,6 +88,6 @@ async fn the_user_sees_what_is_left_over_and_decides() {
     let (_, seen) = w.send("GET", LIST, Value::Null).await;
     assert!(seen["problem"].as_str().unwrap().contains("登记读不完整"), "{seen}");
     assert_eq!(seen["copies"].as_array().unwrap().len(), 0, "{seen}");
-    assert_eq!(code(&w.send("DELETE", &format!("{LIST}/{ID}?discardUnmerged=true"), Value::Null).await), (409, "LOCAL_PROJECT_IN_USE"));
+    assert_eq!(code(&w.send("DELETE", &format!("{LIST}/{ID}?seen=x"), Value::Null).await), (409, "LOCAL_PROJECT_IN_USE"));
     assert!(mirror.join("a.txt").exists());
 }

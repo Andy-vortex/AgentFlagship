@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { describe, it } from 'node:test';
 import { GOAL, startFlowKernel, until } from '../src/flow.js';
@@ -16,7 +16,7 @@ describe('local folder projects: removing one', () => {
   it('tells first what is only in the copy, and deletes exactly what was agreed to', { timeout: 300_000 }, async t => {
     const w = await open(t, { '说明.txt': '第一版\n', 'src/a.js': 'a' });
     const project = await importFolder(w);
-    const copy = copyOf(w, project);
+    const copy = realpathSync.native(copyOf(w, project));
     const mirror = path.join(copy, 'mirror');
 
     // B2: a branch, files a write-back kept, a stash.
@@ -67,7 +67,7 @@ describe('local folder projects: removing one', () => {
     assert.equal((await kernel.api<any>('POST /api/sessions/{id}/messages', { params: { id: session.body.session.session.id }, body: { content: GOAL } })).status, 201);
     const call = await until(async () => kernel.calls().find(c => c.role === 'supervisor' && c.event === 'plan'), 'the supervisor to start');
     const mirror = path.join(copyOf(w, project), 'mirror');
-    assert.equal(path.resolve(String(call.cwd)).toLowerCase(), path.resolve(mirror).toLowerCase());
+    assert.equal(realpathSync.native(String(call.cwd)), realpathSync.native(mirror));
     for (const query of [undefined, { discardUnmerged: 'true' }, { seen: 'x' }] as (Record<string, string> | undefined)[]) {
       const refused = await remove(w, project, query);
       assert.deepEqual([refused.status, refused.body.code], [409, 'LOCAL_PROJECT_IN_USE'], JSON.stringify(refused.body));

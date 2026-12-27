@@ -69,7 +69,12 @@ pub async fn call(state: &Shared, tool: &str, args: Value) -> ApiResult<Value> {
 }
 
 async fn run(state: &Shared, tool: &str, args: &Value, session: &str, workspace: &str) -> ApiResult<Value> {
-    let root = if CODE_TOOLS.contains(&tool) { readable_root(state, workspace).await? } else { String::new() };
+    let (root, _kept) = if CODE_TOOLS.contains(&tool) {
+        let (root, kept) = readable_root(state, workspace).await?;
+        (root, Some(kept))
+    } else {
+        (String::new(), None)
+    };
     match tool {
         "match_and_load_skill" => match_skill(state, args, session, workspace).await,
         "inspect_and_verify" => {

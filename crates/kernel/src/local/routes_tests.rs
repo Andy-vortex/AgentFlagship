@@ -14,9 +14,21 @@ use crate::server::{AppState, Hub};
 
 static LIMITS: LazyLock<Mutex<HashMap<PathBuf, Thresholds>>> = LazyLock::new(Mutex::default);
 
-/// `DELETE /api/local-projects/{id}`, for tests of what else goes on in a project.
-pub async fn delete_project(state: &Shared, id: &str, discard: bool) -> Result<(), String> {
-    delete(state.clone(), id.to_string(), discard).await.map(|_| ()).map_err(|e| format!("{:?} {}", e.code, e.message))
+/// `DELETE /api/local-projects/{id}` as a user who agrees to whatever they are told: the first answer has to tell them.
+pub async fn delete_project(state: &Shared, id: &str) -> Result<(), String> {
+    let told = delete(state.clone(), id.to_string(), String::new()).await.unwrap_err();
+    let answer = match told.also("check") {
+        Some(check) => delete(state.clone(), id.to_string(), check["digest"].as_str().unwrap().into()).await,
+        None => Err(told),
+    };
+    answer.map(|_| ()).map_err(|e| format!("{:?} {}", e.code, e.message))
+}
+
+/// What the first click on the deletion of a project is answered with.
+pub async fn told_first(state: &Shared, id: &str) -> Value {
+    let told = delete(state.clone(), id.to_string(), String::new()).await.unwrap_err();
+    assert_eq!(told.code, Some("LOCAL_PROJECT_UNMERGED"), "{}", told.message);
+    told.also("check").unwrap().clone()
 }
 
 /// The size tiers `jobs` uses for this folder in a test; `None` means the real ones.
@@ -174,6 +186,15 @@ impl World {
         assert_eq!(status, 202, "{body}");
         let id = body["project"]["id"].as_str().unwrap().to_string();
         self.settled(&id).await
+    }
+
+    /// Told what is in the copy, and agreed to exactly that.
+    async fn remove(&self, project: &Value) -> (u16, Value) {
+        let (status, told) = self.send("DELETE", &url(project, ""), Value::Null).await;
+        match told["check"]["digest"].as_str() {
+            Some(seen) => self.send("DELETE", &url(project, &format!("?seen={seen}")), Value::Null).await,
+            None => (status, told),
+        }
     }
 
     fn project_dir(&self, project: &Value) -> PathBuf {
@@ -514,7 +535,7 @@ async fn deleting_removes_only_the_copy() {
     let (before, before_other) = (snapshot(&user), snapshot(&other));
     // A link inside the copy that leads to the user's folder is removed, not followed.
     link_dir(&w.project_dir(&project).join("mirror").join("into-user"), &user);
-    assert_eq!(w.send("DELETE", &url(&project, ""), Value::Null).await, (200, json!({ "ok": true })));
+    assert_eq!(w.remove(&project).await, (200, json!({ "ok": true })));
     assert!(!w.project_dir(&project).exists());
     let id = project["id"].as_str().unwrap();
     assert_eq!(w.until(id, Value::is_null).await.last(), Some(&Value::Null), "the removal is announced");
@@ -538,13 +559,16 @@ async fn deleting_removes_only_the_copy() {
     fs::rename(&local, w.data.join("local-away")).unwrap();
     fs::create_dir(&local).unwrap();
     link_dir(&local.join(id), &trap.join(id));
-    assert!(files::remove_copy(&w.data, id, &other).is_err());
+    let base = files::base(&w.data, id).unwrap();
+    assert!(files::is_ours(&base, &other).is_err());
+    assert_eq!(code(&w.remove(&kept).await), (409, "LOCAL_PROJECT_DELETE_FAILED"));
     fs::rename(&local, w.data.join("local-away-2")).unwrap();
     link_dir(&local, &trap);
-    assert!(files::remove_copy(&w.data, id, &other).is_err());
+    assert!(files::is_ours(&base, &other).is_err());
+    assert_eq!(code(&w.remove(&kept).await), (409, "LOCAL_PROJECT_DELETE_FAILED"));
     assert_eq!(snapshot(&trap), before_trap);
     for bad in ["", "..", "../../x", "ABCDEF012345", "0123456789abc"] {
-        assert!(files::remove_copy(&w.data, bad, &other).is_err(), "{bad:?}");
+        assert!(files::base(&w.data, bad).is_none(), "{bad:?}");
     }
 }
 
@@ -562,17 +586,17 @@ async fn a_deletion_that_does_not_come_to_its_end_is_told_by_the_project() {
     };
     // It cannot be written down: then nothing is deleted.
     sql(&w, "CREATE TRIGGER no_word BEFORE UPDATE ON local_projects BEGIN SELECT RAISE(ABORT, 'no'); END").await;
-    assert!(w.send("DELETE", &url(&project, ""), Value::Null).await.0 >= 400);
+    assert_eq!(code(&w.remove(&project).await), (409, "LOCAL_PROJECT_IN_USE"));
     assert!(w.project_dir(&project).join("mirror/a.txt").exists());
     sql(&w, "DROP TRIGGER no_word; CREATE TRIGGER no_end BEFORE DELETE ON local_projects BEGIN SELECT RAISE(ABORT, 'no'); END").await;
-    assert!(w.send("DELETE", &url(&project, ""), Value::Null).await.0 >= 400);
+    assert!(w.remove(&project).await.0 >= 400);
     assert!(!w.project_dir(&project).exists());
     let (_, detail) = w.send("GET", &url(&project, ""), Value::Null).await;
     let told = (detail["project"]["status"].as_str(), detail["project"]["problem"]["code"].as_str());
     assert_eq!(told, (Some("FAILED"), Some("LOCAL_PROJECT_DELETE_FAILED")));
     // And the user can end it.
     sql(&w, "DROP TRIGGER no_end").await;
-    assert_eq!(w.send("DELETE", &url(&project, ""), Value::Null).await, (200, json!({ "ok": true })));
+    assert_eq!(w.remove(&project).await, (200, json!({ "ok": true })));
     assert_eq!(snapshot(&user), before);
 }
 
@@ -596,7 +620,7 @@ async fn every_route_needs_the_session_token() {
     }
 }
 
-fn sources() -> Vec<(String, String)> {
+pub(in crate::local) fn sources() -> Vec<(String, String)> {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
     let mut out = Vec::new();
     let mut stack = vec![root.clone()];
@@ -703,26 +727,33 @@ fn only_files_rs_and_the_mirror_write() {
     {
         assert_eq!(text.matches(word).count(), times, "{word}");
     }
-    // The cleanup renames and deletes a whole copy in one place each, and packing one only runs git.
+    // A whole copy is deleted in one place, which is asked for after the user agreed (`removal`) or, for the same one, at
+    // the next start; and it is renamed in one place and back in another.
     let text = &files.iter().find(|(r, _)| r == "local/cleanup.rs").unwrap().1;
-    for (word, times) in [("fs::write", 0), ("fs::rename(&base, &going)", 1), ("fs::rename", 1), ("fs::remove", 1), ("create_dir", 0)] {
+    for (word, times) in [("fs::write", 0), ("fs::rename", 0), ("fs::remove_dir_all(dir)", 1), ("fs::remove", 1), ("create_dir", 0)] {
         assert_eq!(text.matches(word).count(), times, "{word}");
     }
+    let text = &files.iter().find(|(r, _)| r == "local/removal.rs").unwrap().1;
+    for (word, times) in [("fs::write", 0), ("fs::rename", 2), ("fs::remove", 0), ("cleanup::gone(&going, remove)", 1), ("create_dir", 0)] {
+        assert_eq!(text.matches(word).count(), times, "{word}");
+    }
+    let gone = |(_, text): &&(String, String)| text.contains("gone(&going");
+    assert_eq!(files.iter().filter(gone).map(|(rel, _)| rel.as_str()).collect::<Vec<_>>(), ["local/removal.rs", "local/routes_tests.rs"]);
     // What it writes down is one file next to the copies.
     let text = &files.iter().find(|(r, _)| r == "local/notes.rs").unwrap().1;
     for (word, times) in
-        [("fs::write", 0), ("fs::rename(&next, &file)", 1), ("fs::rename", 1), ("remove", 0), ("create_dir", 0), ("OpenOptions", 1)]
+        [("fs::write", 0), ("fs::rename(&next, &file)", 1), ("fs::rename", 1), ("fs::remove", 0), ("create_dir", 0), ("OpenOptions", 1)]
     {
         assert_eq!(text.matches(word).count(), times, "{word}");
     }
-    for rel in ["local/tidy.rs", "local/away.rs", "local/unmerged.rs", "local/leftovers.rs"] {
+    for rel in ["local/tidy.rs", "local/away.rs", "local/check.rs", "local/strays.rs", "local/unmerged.rs", "local/leftovers.rs"] {
         let text = &files.iter().find(|(r, _)| r == rel).unwrap().1;
         for word in WRITES {
             assert!(!text.contains(word), "{rel} contains {word}");
         }
     }
     let text = &files.iter().find(|(r, _)| r == "local/files.rs").unwrap().1;
-    for (word, times) in [("fs::write", 1), ("fs::rename", 1), ("fs::remove_dir_all(&base)", 1), ("remove_", 3), ("create", 0)] {
+    for (word, times) in [("fs::write", 1), ("fs::rename", 1), ("remove_", 0), ("create", 0)] {
         assert_eq!(text.matches(word).count(), times, "{word}");
     }
 }
@@ -916,8 +947,10 @@ async fn a_deletion_ends_after_its_window_closed() {
     put(&user, "a.txt", b"a");
     let project = w.import(&user, Value::Null).await;
     let id = project["id"].as_str().unwrap().to_string();
+    let told = w.send("DELETE", &url(&project, ""), Value::Null).await.1;
+    let seen = HashMap::from([("seen".to_string(), told["check"]["digest"].as_str().unwrap().to_string())]);
     {
-        let mut handler = std::pin::pin!(remove(State(w.state.clone()), UrlPath(id.clone()), Query(HashMap::new())));
+        let mut handler = std::pin::pin!(remove(State(w.state.clone()), UrlPath(id.clone()), Query(seen)));
         loop {
             tokio::select! {
                 biased;

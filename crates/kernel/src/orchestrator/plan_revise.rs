@@ -54,9 +54,9 @@ async fn plan_again(state: &Shared, session_id: &str, req: CardRequest) -> Resul
     // Before the card changes: a project that cannot be read now leaves it as it is.
     let sid = session_id.to_string();
     let session = state.db.call(move |conn| repo::get_session(conn, &sid)).await.map_err(msg)?;
-    let reading = match session.as_ref().and_then(|s| s["workspacePath"].as_str()) {
-        Some(workspace) => super::plans::planning_folder(state, session_id, workspace).await?,
-        None => String::new(),
+    let (reading, _kept) = match session.as_ref().and_then(|s| s["workspacePath"].as_str()) {
+        Some(workspace) => super::plans::planning_folder(state, session_id, workspace).await.map(|(folder, kept)| (folder, Some(kept)))?,
+        None => (String::new(), None),
     };
     let sid = session_id.to_string();
     let prepared = state

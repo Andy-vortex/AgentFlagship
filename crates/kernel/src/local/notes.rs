@@ -1,11 +1,12 @@
-//! What the cleanup of copies without a project writes down, in `<data>/local/leftovers.json`: how long each
-//! copy has had no project, why it is still there, and what was deleted. Next to the copies and not in the
-//! database, since a database that is lost or put back is what makes such copies. The settings show it.
+//! What is written down about copies outside the database, in `<data>/local/leftovers.json`: which copies have no
+//! project and what was found in them, and every deletion. Next to the copies and not in the database, since a
+//! database that is lost or put back is what makes such copies. The settings show it.
 //!
-//! A record of a deletion is written before the first file goes, and marked as done after the last. While it is not
-//! done, it is the only proof that what stands under `<id>.deleting` was looked through and may be deleted.
+//! A deletion has two marks. `moved`: the copy has its other name and is looked through for the last time; not one file
+//! is gone, so a stop there is taken back. `cleared` that is not `done`: the user agreed to what was found, and it is
+//! being deleted; this is the only proof for it, and what the next start goes on by.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -13,32 +14,37 @@ use std::sync::Mutex;
 
 use serde::{Deserialize, Serialize};
 
+use super::check::Found;
 use super::{files, registry};
 
 const FILE: &str = "leftovers.json";
+/// So many deletions that came to their end are kept, the latest ones.
 const LISTED: usize = 50;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) enum State {
+    /// Nobody could look into it yet.
     #[default]
-    Waits,
-    Kept,
+    Unchecked,
+    Checked,
+    /// A deletion stopped in the middle.
     Half,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
 pub(super) struct Copy {
-    /// Without a project for this long, in milliseconds, as far as the starts tell.
-    pub waited: i64,
-    /// The latest time any look had.
-    pub last: i64,
-    #[serde(default)]
+    /// When it was first seen to have no project.
+    pub since: i64,
     pub state: State,
-    #[serde(default)]
-    pub why: String,
-    #[serde(default)]
+    /// Why it could not be looked into, or not be deleted to the end.
+    pub why: Option<String>,
+    /// As it was at `checked_at`.
+    pub found: Vec<Found>,
+    pub files: Option<u64>,
     pub bytes: Option<u64>,
+    pub checked_at: Option<i64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -49,22 +55,21 @@ pub(super) struct Cleared {
     pub bytes: Option<u64>,
     pub why: String,
     pub at: i64,
-    pub by_user: bool,
-    /// The user was told what is in it, and does not want it.
-    pub given_up: bool,
+    /// With the project it belonged to.
+    pub project: bool,
     pub done: bool,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", default)]
 pub(super) struct Notes {
     /// The last look that came to its end.
     pub checked_at: Option<i64>,
     /// Why the last look could not be done.
-    #[serde(default)]
     pub problem: Option<String>,
     /// By the names of the folders.
     pub copies: BTreeMap<String, Copy>,
+    pub moved: BTreeSet<String>,
     pub cleared: Vec<Cleared>,
 }
 
@@ -74,11 +79,11 @@ impl Notes {
         self.cleared.iter().find(|one| one.id == id && !one.done)
     }
 
-    /// Writes down that `now` is deleted, or goes on being deleted.
+    /// Writes down that `now` is deleted from here on.
     pub fn begin(&mut self, now: Cleared) {
-        match self.cleared.iter_mut().find(|one| one.id == now.id && !one.done) {
-            Some(before) => before.given_up |= now.given_up,
-            None => self.cleared.push(now),
+        self.moved.remove(&now.id);
+        if self.begun(&now.id).is_none() {
+            self.cleared.push(now);
         }
     }
 
@@ -102,7 +107,7 @@ fn place(data_dir: &Path) -> io::Result<Option<PathBuf>> {
     Ok(files::stands(&local)?.then(|| local.join(FILE)))
 }
 
-/// Notes that say nothing readable are none: every count starts anew then, and nothing is taken for half deleted.
+/// Notes that say nothing readable are none: nothing is taken for half deleted then.
 pub(super) fn read(data_dir: &Path) -> io::Result<Notes> {
     let Some(file) = place(data_dir)? else { return Ok(Notes::default()) };
     match fs::read(file) {

@@ -3,7 +3,7 @@
 
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
-use serde_json::json;
+use serde_json::{Value, json};
 
 use crate::logging;
 
@@ -13,7 +13,7 @@ pub struct ApiError {
     pub message: String,
     pub code: Option<&'static str>,
     /// One more field of the answer.
-    more: Option<Box<(&'static str, String)>>,
+    more: Option<Box<(&'static str, Value)>>,
     /// Never sent to the client.
     detail: Option<String>,
 }
@@ -23,9 +23,14 @@ impl ApiError {
         ApiError { status, message: message.into(), code, more: None, detail: None }
     }
     /// Also says `value` as `name`.
-    pub fn with(mut self, name: &'static str, value: impl Into<String>) -> Self {
+    pub fn with(mut self, name: &'static str, value: impl Into<Value>) -> Self {
         self.more = Some(Box::new((name, value.into())));
         self
+    }
+    /// What [`ApiError::with`] put into it as `name`.
+    #[cfg(test)]
+    pub fn also(&self, name: &str) -> Option<&Value> {
+        self.more.as_deref().filter(|more| more.0 == name).map(|more| &more.1)
     }
     pub fn bad_request(message: impl Into<String>, code: &'static str) -> Self {
         Self::new(StatusCode::BAD_REQUEST, message, Some(code))
@@ -83,7 +88,7 @@ impl IntoResponse for ApiError {
             None => json!({ "error": self.message }),
         };
         if let Some((name, value)) = self.more.map(|more| *more) {
-            body[name] = json!(value);
+            body[name] = value;
         }
         (self.status, axum::Json(body)).into_response()
     }

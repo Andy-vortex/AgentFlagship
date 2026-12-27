@@ -5,6 +5,7 @@
 //! reaches it through `work`.
 
 mod away;
+mod check;
 pub mod cleanup;
 pub mod drift;
 mod files;
@@ -18,10 +19,12 @@ mod notes;
 pub mod publish;
 mod receipt;
 pub mod registry;
+mod removal;
 pub mod routes;
 mod rules;
 pub mod scan;
 pub mod settle;
+mod strays;
 mod tidy;
 pub mod undo;
 mod unmerged;

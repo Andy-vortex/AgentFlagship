@@ -51,15 +51,20 @@ pub(super) async fn context_blocks(state: &Shared, workspace: &str, template: bo
 }
 
 /// The folder a planning of this session reads (`local::work::planning`). When the internal copy of a
-/// local folder project could not be brought up to date, a message in the session says so.
-pub(super) async fn planning_folder(state: &Shared, session_id: &str, workspace: &str) -> StepResult<String> {
+/// local folder project could not be brought up to date, a message in the session says so. The second one is to be kept
+/// until nothing reads there any more: the copy is not deleted before.
+pub(super) async fn planning_folder(
+    state: &Shared,
+    session_id: &str,
+    workspace: &str,
+) -> StepResult<(String, crate::local::work::Reading)> {
     let planning = crate::local::work::planning(state, workspace).await?;
     if let Some(note) = planning.note {
         let sid = session_id.to_string();
         let added = state.db.call(move |conn| store::add_message(conn, &sid, ("system", "本地文件夹"), "SYSTEM_EVENT", &note)).await;
         emit(state, "MESSAGE_ADDED", "message", added.map_err(msg)?);
     }
-    Ok(planning.folder)
+    Ok((planning.folder, planning.reading))
 }
 
 /// The API planner for this plan, when the route or the supervisor is an API agent.

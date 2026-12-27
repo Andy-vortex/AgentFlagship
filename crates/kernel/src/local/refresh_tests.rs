@@ -66,7 +66,7 @@ async fn a_copy_that_is_a_link_itself_is_left_alone() {
         assert_eq!((snapshot(&user), snapshot(&other)), before, "{place}: the refresh wrote through the link");
         linked(&project);
         // The way out the message names: delete the copy. The link goes, what it led to stays.
-        assert_eq!(w.send("DELETE", &url(&project, ""), Value::Null).await.0, 200, "{place}");
+        assert_eq!(w.remove(&project).await.0, 200, "{place}");
         assert_eq!((snapshot(&user), snapshot(&other)), before, "{place}: the deletion followed the link");
     }
 }
@@ -258,7 +258,7 @@ async fn work_on_the_folder_refuses_refresh_delete_and_an_answer() {
     assert_eq!(fs::read(mirror_of(&w, &project).join("a.txt")).unwrap(), b"later");
     let row = load(&w.state, &id(&project)).await.unwrap();
     drop(work::claim(&w.state, &row, false).await.unwrap());
-    assert_eq!(w.send("DELETE", &url(&project, ""), Value::Null).await.0, 200);
+    assert_eq!(w.remove(&project).await.0, 200);
     assert!(!w.data.join("local-locks").join(format!("{}.lock", id(&project))).exists());
 }
 
@@ -288,11 +288,12 @@ async fn a_deletion_says_first_what_was_never_written_back() {
     f.approve("plan_a").await.unwrap();
     f.leave("plan_a", json!({"phase": "REVIEWED", "settled": true})).await;
     let project = work::find(&f.state, &f.user.to_string_lossy()).await.unwrap().unwrap();
-    let asked = delete(f.state.clone(), project.id.clone(), false).await.unwrap_err();
+    let asked = delete(f.state.clone(), project.id.clone(), String::new()).await.unwrap_err();
     assert_eq!((asked.status, asked.code), (axum::http::StatusCode::CONFLICT, Some("LOCAL_PROJECT_UNMERGED")));
-    assert!(asked.message.contains("1 轮") && asked.message.contains("改说明"), "{}", asked.message);
+    let first = asked.also("check").unwrap()["found"][0]["text"].as_str().unwrap().to_string();
+    assert!(first.contains("1 轮") && first.contains("改说明"), "{first}");
     assert!(f.mirror.join(".git").is_dir());
-    delete(f.state.clone(), project.id, true).await.unwrap();
+    delete_project(&f.state, &project.id).await.unwrap();
     assert!(!f.mirror.exists());
     assert_eq!(std::fs::read_to_string(f.user.join("说明.txt")).unwrap(), "第一版\r\n");
     f.end().await;
@@ -313,11 +314,11 @@ async fn a_deletion_takes_back_first_what_is_half_written() {
     assert_ne!(contents(&f.user), before, "nothing was half written");
     let project = work::find(&f.state, &f.user.to_string_lossy()).await.unwrap().unwrap();
     f.faults(TestHooks { fail_attempt: Some(std::sync::Arc::new(|_, _| Some(std::io::Error::other("held")))), ..Default::default() });
-    let refused = delete(f.state.clone(), project.id.clone(), true).await.unwrap_err();
-    assert_eq!(refused.code, Some("LOCAL_PROJECT_IN_USE"), "{}", refused.message);
+    let refused = delete_project(&f.state, &project.id).await.unwrap_err();
+    assert!(refused.contains("LOCAL_PROJECT_IN_USE"), "{refused}");
     assert!(f.mirror.join(".git").is_dir());
     f.faults(TestHooks::default());
-    delete(f.state.clone(), project.id, true).await.unwrap();
+    delete_project(&f.state, &project.id).await.unwrap();
     assert!(!f.mirror.exists());
     assert_eq!(contents(&f.user), before);
     f.finished().await;

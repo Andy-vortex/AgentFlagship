@@ -16,12 +16,17 @@ use axum::response::Response;
 use axum::routing::{get, post};
 use serde_json::{Map, Value, json};
 
+use super::cleanup::{self, Name};
 use super::jobs::{self, Grant, NoTurn, Turn};
+use super::leftovers::to_agree;
+use super::lock::FileLock;
+use super::publish::blocking;
 use super::registry::{self, Consent, LocalProject, RegistryError, Status};
+use super::removal::{self, Job, Outcome, Why};
 use super::rules::Rules;
 use super::scan::UserApproval;
 use super::view::Problem;
-use super::{ProjectKind, away, files, settle, view, volume, work};
+use super::{ProjectKind, away, check, files, settle, view, volume, work};
 use crate::error::{ApiError, ApiResult};
 use crate::server::{JSON_BODY_LIMIT, Shared, json_response, parse_json, read_body, to_the_end};
 use crate::{logging, util, worktree};
@@ -51,17 +56,6 @@ fn not_found() -> ApiError {
 async fn object(headers: &HeaderMap, body: Body) -> ApiResult<Map<String, Value>> {
     let bytes = read_body(headers, body, JSON_BODY_LIMIT).await?;
     parse_json(&bytes, "本地文件夹参数无效", "INVALID_LOCAL_PROJECT")
-}
-
-fn unmerged(goals: &[String]) -> ApiError {
-    ApiError::conflict(
-        format!(
-            "这个项目还有 {} 轮任务的成果没有写回你的文件夹（{}）。现在删除，这些成果会和程序里保存的那一份一起删掉，找不回来；你自己的文件不受影响。确定不要了，请再确认一次",
-            goals.len(),
-            goals.join("、")
-        ),
-        Some("LOCAL_PROJECT_UNMERGED"),
-    )
 }
 
 /// The hash of the text the user saw: 64 lower-case hexadecimal characters.
@@ -340,58 +334,118 @@ async fn answer(State(state): State<Shared>, UrlPath(id): UrlPath<String>, heade
     Ok(json_response(StatusCode::ACCEPTED, json!({ "project": begun })))
 }
 
-/// `DELETE /api/local-projects/{id}` → `{ ok }`: deletes the internal copy, then the record. The
-/// user's folder is not touched. Refused while a run of the project works or one is being started.
+/// `DELETE /api/local-projects/{id}?seen=` → `{ ok }`: deletes the internal copy, then the record. The user's folder is
+/// not touched. Refused while a run of the project works, one is being started, or anyone reads in the copy; and with
+/// what is in the copy until `seen` is the digest of that (`check`), so never done at the first request.
 async fn remove(
     State(state): State<Shared>,
     UrlPath(id): UrlPath<String>,
     Query(query): Query<HashMap<String, String>>,
 ) -> ApiResult<Response> {
-    let discard = query.get("discardUnmerged").is_some_and(|v| v == "true");
-    to_the_end(delete(state, id, discard)).await?
+    let seen = query.get("seen").cloned().unwrap_or_default();
+    to_the_end(delete(state, id, seen)).await?
 }
 
-/// `discard`: the user was told which results are not in their folder yet, and deletes them too.
-async fn delete(state: Shared, id: String, discard: bool) -> ApiResult<Response> {
-    let ask = async |row: &LocalProject| -> ApiResult<()> {
-        let goals = if discard { vec![] } else { work::undecided(&state, row).await.map_err(ApiError::internal)? };
-        if goals.is_empty() { Ok(()) } else { Err(unmerged(&goals)) }
-    };
-    // Asked before the turn, which would drop an open question, and again once nothing can change it.
-    ask(&load(&state, &id).await?).await?;
-    let (row, turn) = take(&state, &id, "DELETING").await?;
-    ask(&row).await?;
-    settle::before_deletion(&state, &row, discard).await?;
-    // Said before the first file goes: stopped half way, the project tells it after the next start as well.
-    let problem = Problem::new("LOCAL_PROJECT_DELETE_FAILED", "程序里保存的那一份没有删干净，请再删一次");
-    let (target, stored) = (id.clone(), problem.stored());
-    let row = state
-        .db
-        .call(move |conn| {
-            registry::set_status(conn, &target, Status::Failed, &stored)?;
-            registry::get(conn, &target)?.ok_or_else(not_found)
-        })
-        .await?;
-    jobs::announce(&state, &row);
-    let (data_dir, target, root) = (state.data_dir.clone(), id.clone(), row.root_path.clone());
-    #[cfg(test)]
-    super::cleanup::moment::now(&state.data_dir);
-    let removed = tokio::task::spawn_blocking(move || files::remove_copy(&data_dir, &target, &root))
-        .await
-        .map_err(|e| ApiError::internal(e.to_string()))?;
-    let target = id.clone();
-    if let Err(e) = removed {
-        logging::error("LOCAL", "删除内部副本失败", json!({ "project": id, "error": e.to_string() }));
-        drop(turn);
-        jobs::announce(&state, &row);
-        return Err(ApiError::conflict(problem.message, Some("LOCAL_PROJECT_DELETE_FAILED")));
+fn held(why: Why) -> ApiError {
+    let error = ApiError::conflict(format!("现在不能移除：{}。一个文件都没删。", why.said), Some("LOCAL_PROJECT_IN_USE"));
+    if why.detail.is_empty() { error } else { error.with("details", why.detail) }
+}
+
+/// Nobody else reads in the copy for as long as this is kept.
+fn alone(state: &Shared, id: &str) -> ApiResult<FileLock> {
+    let taken = super::lock::no_readers(&state.data_dir, id).map_err(|e| held(Why::new("没法确认有没有人在读它", e)))?;
+    taken.ok_or_else(jobs::in_use)
+}
+
+/// Looks through the copy of `row` and refuses unless this is what the user agreed to. Changes nothing, but that a
+/// write-back that stopped half way is put right first.
+async fn ask(state: &Shared, row: &LocalProject, seen: &str) -> ApiResult<()> {
+    if jobs::live(&row.id).running.is_some() {
+        return Err(jobs::busy());
     }
-    state.db.call(move |conn| Ok(registry::remove(conn, &target)?)).await?;
-    super::lock::forget_project(&state.data_dir, &id);
-    drop(turn);
-    jobs::forget(&id);
-    state.hub.broadcast(&json!({ "type": "LOCAL_PROJECT_UPDATED", "id": id, "project": null }));
-    Ok(json_response(StatusCode::OK, json!({ "ok": true })))
+    let _turn = work::claim(state, row, true).await?;
+    drop(alone(state, &row.id)?);
+    let name = Name::of(&row.id).ok_or_else(not_found)?;
+    let (base, data) = (name.path(&state.data_dir), state.data_dir.clone());
+    let (at, root) = (base.clone(), row.root_path.clone());
+    if let Err(error) = blocking(move || files::is_ours(&at, &root)).await.map_err(ApiError::internal)? {
+        let problem = Problem::new(removal::FAILED, "程序里保存的那一份不在它该在的位置，可能被换成了链接。一个文件都没删");
+        let (target, stored) = (row.id.clone(), problem.stored());
+        state.db.call(move |conn| Ok(registry::set_status(conn, &target, Status::Failed, &stored)?)).await?;
+        return Err(ApiError::conflict(problem.message, Some(removal::FAILED)).with("details", error.to_string()));
+    }
+    blocking(move || removal::take_back(&data, &name)).await.map_err(ApiError::internal)?.map_err(held)?;
+    settle::before_deletion(state, row).await?;
+    let check = check::look(&state.db, &row.id, &base, Some(row)).await;
+    if check.digest() == seen { Ok(()) } else { Err(to_agree(&check, seen)) }
+}
+
+/// `seen`: the digest of what the user was told and agreed to.
+async fn delete(state: Shared, id: String, seen: String) -> ApiResult<Response> {
+    let row = load(&state, &id).await?;
+    let (data, target) = (state.data_dir.clone(), id.clone());
+    // Notes nobody can read are no proof that the user agreed: then they are asked, and told why it cannot be done (`ask`).
+    let begun = blocking(move || removal::is_begun(&data, &target)).await.map_err(ApiError::internal)?.unwrap_or(false);
+    let name = Name::of(&id).ok_or_else(not_found)?;
+    let whole = name.path(&state.data_dir);
+    // The user agreed before, and part of it is gone already. Another copy that came since is another question.
+    let resumes = begun && !whole.exists();
+    if !resumes {
+        // Asked before the turn, which would drop an open question.
+        ask(&state, &row, &seen).await?;
+    }
+    let (row, turn) = take(&state, &id, "DELETING").await?;
+    let reading = alone(&state, &id)?;
+    jobs::announce(&state, &row);
+    let problem = Problem::new(removal::FAILED, "程序里保存的那一份没有删干净，请再删一次");
+    // Said before the first file goes: stopped half way, the project tells it after the next start as well.
+    let begins = async || {
+        let (target, stored) = (id.clone(), problem.stored());
+        let told = state.db.call(move |conn| Ok(registry::set_status(conn, &target, Status::Failed, &stored)?)).await;
+        told.map(|_| ()).map_err(|e| Why::new("没法在项目上记下要删它", e.message))
+    };
+    let job =
+        Job { data_dir: &state.data_dir, db: &state.db, name: &name, project: Some(&row), now: util::now_ms(), remove: cleanup::delete };
+    let outcome = if begun && !resumes {
+        match job.finish().await {
+            Outcome::Gone => job.carry_out(&seen, begins).await,
+            other => other,
+        }
+    } else if resumes {
+        job.finish().await
+    } else {
+        job.carry_out(&seen, begins).await
+    };
+    if matches!(outcome, Outcome::Held(_) | Outcome::Differs(_)) {
+        // Nothing was deleted: the project is what it was, whatever was said about it in between.
+        let (target, status, detail) = (id.clone(), row.status, row.status_detail.clone());
+        if let Err(error) = state.db.call(move |conn| Ok(registry::set_status(conn, &target, status, &detail)?)).await {
+            logging::warn("LOCAL", "没能写回项目原来的状态", json!({ "project": id, "error": error.message }));
+        }
+    }
+    let refused = match outcome {
+        Outcome::Gone => {
+            let target = id.clone();
+            state.db.call(move |conn| Ok(registry::remove(conn, &target)?)).await?;
+            super::lock::forget_project(&state.data_dir, &id);
+            drop((reading, turn));
+            jobs::forget(&id);
+            state.hub.broadcast(&json!({ "type": "LOCAL_PROJECT_UPDATED", "id": id, "project": null }));
+            return Ok(json_response(StatusCode::OK, json!({ "ok": true })));
+        }
+        Outcome::Differs(check) => to_agree(&check, &seen),
+        Outcome::Held(why) => {
+            logging::warn("LOCAL", "没有移除项目", json!({ "project": id, "why": why.said, "error": why.detail }));
+            held(why)
+        }
+        Outcome::Half(error) => {
+            logging::error("LOCAL", "删除内部副本失败", json!({ "project": id, "error": error }));
+            ApiError::conflict(problem.message, Some(removal::FAILED)).with("details", error)
+        }
+    };
+    drop((reading, turn));
+    jobs::announce(&state, &load(&state, &id).await?);
+    Err(refused)
 }
 
 #[cfg(test)]
