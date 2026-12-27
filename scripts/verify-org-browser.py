@@ -810,14 +810,14 @@ with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_
         def shots(name):
             for scheme in ('light', 'dark'):
                 held.emulate_media(color_scheme=scheme)
-                expect(held.locator('html')).to_have_attribute('data-theme', scheme)
-                held.wait_for_timeout(250)  # the colours fade over
+                expect(held.locator('html')).to_have_css('color-scheme', scheme)
+                held.wait_for_function("() => document.getAnimations().every((a) => a.playState !== 'running')")  # the colours fade over
                 held.screenshot(path=str(out / f'{name}-{scheme}.png'))
                 held.evaluate("document.documentElement.style.filter = 'grayscale(1)'")
                 held.screenshot(path=str(out / f'{name}-{scheme}-grey.png'))
                 held.evaluate("document.documentElement.style.filter = ''")
             held.emulate_media(color_scheme='light')
-            expect(held.locator('html')).to_have_attribute('data-theme', 'light')
+            expect(held.locator('html')).to_have_css('color-scheme', 'light')
 
         ask, yes, back = at('org-enforce-dialog'), at('org-enforce-confirm'), at('org-enforce-cancel')
         at('org-enforce-toggle').click()
