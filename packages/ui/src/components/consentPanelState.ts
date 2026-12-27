@@ -44,6 +44,12 @@ export function visibleCommandListState(state: CommandListState, workspacePath: 
  * 读取和操作工作区命令列表。每次读取带序号，只采用最后一次发出的读取结果，
  * 所以切换工作区后迟到的旧结果不会把旧工作区的记录放回来。
  */
+/** 已经显示着的各组留在原来的次序，新来的排在后面：新来的排到前面，会把别组的「允许执行」推到指针底下。 */
+function inPlace(shown: WorkspaceCommandRequest[], read: WorkspaceCommandRequest[]): WorkspaceCommandRequest[] {
+  const at = new Map(shown.map((request, index) => [request.id, index]));
+  return [...read].sort((a, b) => (at.get(a.id) ?? shown.length) - (at.get(b.id) ?? shown.length));
+}
+
 export class WorkspaceCommandList {
   private readonly api: CommandListApi;
   private readonly onChange: (state: CommandListState) => void;
@@ -87,13 +93,19 @@ export class WorkspaceCommandList {
     }
     try {
       const { requests } = await this.api.list(workspacePath);
-      if (seq === this.seq) this.set({ requests, loading: false, loadError: null });
+      if (seq === this.seq) this.set({ requests: inPlace(this.current.requests, requests), loading: false, loadError: null });
     } catch (err) {
       if (seq === this.seq) this.set({ loading: false, loadError: messageOf(err) });
     }
   }
 
+  /** 点到了「允许执行」，但不是冲着它去的（pressOrigin.ts）：什么都不做，说清怎么点才算。 */
+  notMeant(): void {
+    this.set({ actionError: '没有允许：指针刚在这里点过别的，这一下不算。把指针移开（触屏先点一下别处），看清命令再点「允许执行」。' });
+  }
+
   async act(request: WorkspaceCommandRequest, action: 'approve' | 'refuse' | 'revoke'): Promise<void> {
+    if (this.current.busy !== null) return; // one at a time, also before the buttons are drawn as disabled
     const workspacePath = this.current.workspacePath;
     this.set({ busy: request.id, actionError: null });
     try {

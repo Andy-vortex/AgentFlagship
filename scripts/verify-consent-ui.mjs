@@ -50,6 +50,31 @@ test('a command is shown whole and in the order it is written, whatever script i
   assert.doesNotMatch(pre, /truncate|line-clamp|overflow-hidden|max-h-/);
 });
 
+test('a set that is new comes after those on the screen, which stay in their order', async () => {
+  const named = (...ids) => ({ requests: ids.map((id) => setOf('package.json', { id })) });
+  const answers = [named('b', 'a'), named('d', 'c', 'b', 'a'), named('d', 'c', 'a'), named('x', 'a')];
+  const list = new state.WorkspaceCommandList({ list: async () => answers.shift() }, () => {}, '/work');
+  const seen = [];
+  for (const path of ['/work', '/work', '/work', '/other']) { await list.load(path); seen.push(list.state.requests.map((r) => r.id).join('')); }
+  assert.deepEqual(seen, ['ba', 'badc', 'adc', 'xa']);
+});
+
+test('while a decision is out, no other is sent', async () => {
+  const sent = [];
+  let answer;
+  const api = { list: async () => ({ requests: [setOf('package.json'), setOf('.agentoffice.json')] }),
+    decide: (...args) => { sent.push(args); return new Promise((done) => { answer = done; }); }, revoke: async (id) => { sent.push([id]); } };
+  const list = new state.WorkspaceCommandList(api, () => {}, '/work');
+  await list.load();
+  const first = list.act(list.state.requests[0], 'refuse');
+  for (const action of ['approve', 'refuse', 'revoke']) for (const request of list.state.requests) await list.act(request, action);
+  assert.deepEqual(sent, [['r-package.json', 'refuse', 'h']]);
+  answer();
+  await first;
+  await list.act(list.state.requests[1], 'revoke');
+  assert.deepEqual(sent[1], ['r-.agentoffice.json']);
+});
+
 test('a decision carries the id and the hash the list gave, whatever they are', async () => {
   const sent = [];
   const api = { list: async () => ({ requests: [setOf('package.json', { contentHash: 'as-listed' })] }),

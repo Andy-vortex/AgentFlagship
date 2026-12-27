@@ -13,10 +13,11 @@ import {
   type CommandListState,
 } from './consentPanelState';
 import { oneClickPerBurst } from './oneClick.ts';
+import { agreesTo } from './pressOrigin.ts';
 
 const STATUS_LABEL: Record<WorkspaceCommandRequest['status'], { text: string; cls: string }> = {
   pending: { text: '等你确认', cls: 'text-amber-700 dark:text-amber-300 border-amber-500/25 bg-amber-500/10' },
-  approved: { text: '已允许执行', cls: 'text-emerald-600 dark:text-emerald-400 border-emerald-500/25 bg-emerald-500/10' },
+  approved: { text: '已允许执行', cls: 'text-emerald-700 dark:text-emerald-400 border-emerald-500/25 bg-emerald-500/10' },
   refused: { text: '已选择不执行', cls: 'text-ao-secondary border-ao-hairline bg-ao-elevated' },
 };
 
@@ -53,10 +54,14 @@ export interface WorkspaceCommandsViewProps {
   state: CommandListState;
   onRefresh: () => void;
   onAct: (request: WorkspaceCommandRequest, action: 'approve' | 'refuse' | 'revoke') => void;
+  /** 点在「允许执行」上，但指针是在它出现之前就停在那里的 */
+  onNotMeant: () => void;
 }
 
-export const WorkspaceCommandsView: React.FC<WorkspaceCommandsViewProps> = ({ state, onRefresh, onAct }) => {
+export const WorkspaceCommandsView: React.FC<WorkspaceCommandsViewProps> = ({ state, onRefresh, onAct, onNotMeant }) => {
   const { requests, loading, loadError, actionError, busy } = state;
+  // 处理或重新读取时都不能点：读回来的列表可能换了位置。
+  const waiting = busy !== null || loading;
   return (
     <div className="mt-3 space-y-2" data-testid="workspace-commands-panel">
       <div className="flex items-center justify-between gap-2">
@@ -120,35 +125,41 @@ export const WorkspaceCommandsView: React.FC<WorkspaceCommandsViewProps> = ({ st
                 <li>{request.status === 'approved' ? '已允许' : '允许后'}：{whatAllowingDoes(request.source)}</li>
                 <li>撤销：删掉这条记录，不再运行，下次遇到会重新询问。已经运行过的，造成的改动撤不回来。</li>
               </ul>
-              <div className="flex flex-wrap gap-2">
-                {request.status !== 'approved' && (
+              {/* 「允许执行」单独在左边，别的按钮（包括上面的「刷新」）都靠右：列表怎么上下移动，它都不会到别的按钮待过的位置。
+                  位置以外的情况由 pressOrigin.ts 挡住。 */}
+              <div className="flex items-center justify-between gap-6">
+                <div className="shrink-0">
+                  {request.status !== 'approved' && (
+                    <button
+                      type="button"
+                      disabled={waiting || hidden.length > 0}
+                      {...agreesTo(`${request.id} ${request.contentHash}`, () => onAct(request, 'approve'), onNotMeant)}
+                      className="h-6 px-2.5 rounded-md border border-emerald-500/30 bg-emerald-500/10 text-ao-caption text-emerald-700 dark:text-emerald-300 cursor-pointer disabled:opacity-50 disabled:pointer-events-none"
+                    >
+                      允许执行
+                    </button>
+                  )}
+                </div>
+                <div className="shrink-0 flex gap-2">
+                  {request.status !== 'refused' && (
+                    <button
+                      type="button"
+                      disabled={waiting}
+                      onClick={() => onAct(request, 'refuse')}
+                      className="h-6 px-2.5 rounded-md border border-ao-hairline text-ao-caption text-ao-secondary cursor-pointer disabled:opacity-50"
+                    >
+                      不执行
+                    </button>
+                  )}
                   <button
                     type="button"
-                    disabled={busy === request.id || hidden.length > 0}
-                    onClick={() => onAct(request, 'approve')}
-                    className="h-6 px-2.5 rounded-md border border-emerald-500/30 bg-emerald-500/10 text-ao-caption text-emerald-700 dark:text-emerald-300 cursor-pointer disabled:opacity-50"
+                    disabled={waiting}
+                    onClick={() => onAct(request, 'revoke')}
+                    className="h-6 px-2.5 rounded-md border border-ao-hairline text-ao-caption text-ao-muted cursor-pointer disabled:opacity-50"
                   >
-                    允许执行
+                    撤销
                   </button>
-                )}
-                {request.status !== 'refused' && (
-                  <button
-                    type="button"
-                    disabled={busy === request.id}
-                    onClick={() => onAct(request, 'refuse')}
-                    className="h-6 px-2.5 rounded-md border border-ao-hairline text-ao-caption text-ao-secondary cursor-pointer disabled:opacity-50"
-                  >
-                    不执行
-                  </button>
-                )}
-                <button
-                  type="button"
-                  disabled={busy === request.id}
-                  onClick={() => onAct(request, 'revoke')}
-                  className="h-6 px-2.5 rounded-md border border-ao-hairline text-ao-caption text-ao-muted cursor-pointer disabled:opacity-50"
-                >
-                  撤销
-                </button>
+                </div>
               </div>
             </div>
           );
@@ -178,6 +189,7 @@ export const WorkspaceCommandsPanel: React.FC<{ workspacePath: string; api?: Com
       state={visibleCommandListState(state, workspacePath)}
       onRefresh={() => void list.current?.load()}
       onAct={(request, action) => void list.current?.act(request, action)}
+      onNotMeant={() => list.current?.notMeant()}
     />
   );
 };

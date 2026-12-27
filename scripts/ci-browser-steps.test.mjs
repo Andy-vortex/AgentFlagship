@@ -24,6 +24,7 @@ const CHECKS = {
     ['verify-desk-browser', 'verify-desk/rust'],
     ['verify-errors-browser', 'verify-desk/errors-rust'],
     ['verify-org-browser', 'verify-desk/org-rust'],
+    ['verify-consent-browser', 'verify-desk/consent-rust'],
     ['verify-delivery-browser', 'verify-flow/delivery'],
     ['verify-team-browser', 'verify-flow/team'],
     ['verify-history-browser', 'verify-flow/history'],
