@@ -53,7 +53,7 @@ export interface WorkspaceCommandRequest {
   /** 面向用户的出处说明，例如 “package.json（提交 1a2b3c4d5e6f）” */
   origin: string;
   commands: WorkspaceCommand[];
-  /** 工作区与命令内容的哈希；内容变了就是另一条记录，需要重新确认 */
+  /** 上面显示的工作区与命令内容的哈希；内容变了就是另一条记录，编号也换新的，需要重新确认 */
   contentHash: string;
   status: WorkspaceCommandStatus;
   createdAt: number;
@@ -63,8 +63,8 @@ export interface WorkspaceCommandRequest {
 export interface DecideWorkspaceCommandsRequest {
   decision: 'approve' | 'refuse';
   /**
-   * 界面所显示记录的内容哈希，不一致时不改动（409）。同一条记录的哈希永远不变（内容变了就是另一条记录），
-   * 所以它核对请求和记录对得上；允许时内核还按列表显示的命令重算一次，对不上就不允许。
+   * 界面所显示内容的哈希，不一致时不改动（409）。允许时，它必须既是这条记录现在显示的内容的哈希，
+   * 又是它保存时的哈希：两个对不上说明记录坏了，不能允许，只能不执行或撤销。
    */
   contentHash: string;
 }
