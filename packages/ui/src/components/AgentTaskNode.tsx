@@ -2,7 +2,7 @@ import { replanFromRun } from './DeliveryBoard';
 import { tokenSourceLabel } from '../utils/flowEvents';
 import React from 'react';
 import { Handle, Position, type Node, type NodeProps } from '@xyflow/react';
-import { AlertTriangle, FileDiff, Loader2, RotateCcw, ShieldAlert, Terminal } from 'lucide-react';
+import { AlertTriangle, FileDiff, RotateCcw, ShieldAlert, Terminal } from 'lucide-react';
 import type { ThreadNode } from '@agent-office/shared';
 import { useOfficeStore } from '../store/useOfficeStore';
 import { CliBrandIcon, getCliTheme, getCliTileStyle } from '../utils/cliTheme';
@@ -23,12 +23,13 @@ import {
 import { useMemberDisplayName } from '../world/hooks';
 import { flowThreadStatusLabel } from './uiNames';
 import { shownStatus, stateNamed } from '../utils/shownStatus';
-import { threadNow } from '../utils/memberState';
-import { HaltMark } from './HaltMark';
-import { TONE_MARKS } from './MemberToneMark';
+import { TONE_NAMES, type MemberNow } from '../utils/memberState';
+import { ToneSign } from './MemberToneMark';
 
 export interface AgentTaskNodeData {
   thread: ThreadNode;
+  /** What the task says, its receipt with it: threadNow(thread, signals). */
+  now: MemberNow;
   agentKind?: 'cli' | 'api';
   displayName?: string;
   selected: boolean;
@@ -43,16 +44,18 @@ export type AgentTaskFlowNode = Node<AgentTaskNodeData, 'threadNode'>;
  * - 悬停右上角提供 [终端][Diff][重新规划] 快捷操作，点击节点查看右侧详情
  */
 export const AgentTaskNode: React.FC<NodeProps<AgentTaskFlowNode>> = ({ data }) => {
-  const { thread, agentKind, selected } = data;
+  const { thread, agentKind, selected, now: { why, tone, action } } = data;
   const worldDisplayName = useMemberDisplayName(thread.agentId);
   const memberDisplayName = data.displayName || worldDisplayName || thread.agentName;
   const isExitUnconfirmed = thread.exitConfirmation?.state === 'unconfirmed';
   const nowMs = useSharedSecondClock(isExitUnconfirmed);
   const exitView = describeExitConfirmation(thread.exitConfirmation, nowMs);
   const nodeHeight = getTaskNodeHeight(thread);
-  const statusShortLabel = flowThreadStatusLabel(shownStatus(thread));
   const shown = shownStatus(thread);
-  const { atWork: isRunningActive, shape, remedy } = stateNamed(shown);
+  // Done, but its receipt waits for the user: that is what everybody else says of it.
+  const statusShortLabel = why === 'receipt' ? TONE_NAMES.waiting : flowThreadStatusLabel(shown);
+  const remedy = why === 'receipt' ? action?.label : stateNamed(shown).remedy;
+  const isRunningActive = tone === 'working';
   const impacted = useOfficeStore(s=>s.impactFocus?.threads.includes(thread.id));
   const selectThread = useOfficeStore((s) => s.selectThread);
   const interveneThread = useOfficeStore((s) => s.interveneThread);
@@ -76,10 +79,7 @@ export const AgentTaskNode: React.FC<NodeProps<AgentTaskFlowNode>> = ({ data }) 
   const threadUsedTokens = thread.usedTokens;
   const usageTone = getUsageVisualTone(threadUsedTokens, isRunningActive);
   const usedTokensText = threadUsedTokens === undefined ? '暂无用量' : `${tokenSourceLabel(thread.tokenSource)} ${formatUsedTokensLabel(threadUsedTokens)}`;
-  const { why, tone } = threadNow(thread);
   const waitingForMember = why === 'ask';
-  // The sign of the left rail and of the office, beside the word; at work the ring at the picture turns.
-  const sign = exitView || tone === 'working' ? null : TONE_MARKS[tone];
   const progress =
     thread.status === 'DONE' ? 100 : Math.min(100, Math.max(0, Math.round(thread.progress)));
 
@@ -96,17 +96,8 @@ export const AgentTaskNode: React.FC<NodeProps<AgentTaskFlowNode>> = ({ data }) 
   const progressBarColor = exitView
     ? exitView.color
     : ownColor;
-  const statusDotColor = exitView
-    ? exitView.color
-    : ownColor;
-
-  const statusSign = shape ? (
-    <HaltMark shape={shape} className="w-2.5 h-2.5 shrink-0 text-ao-primary" />
-  ) : sign ? (
-    <span aria-hidden="true" data-node-mark={tone} className={`shrink-0 ${sign.color}`}>{sign.shape}</span>
-  ) : (
-    <span className="w-2 h-2 rounded-full shrink-0" style={{ backgroundColor: statusDotColor }} aria-hidden="true" />
-  );
+  // The sign of the left rail and of the office, at the picture and beside the word.
+  const statusSign = <ToneSign tone={tone} color={exitView?.color} />;
 
   const exitTitleLines = exitView
     ? exitView.countdownText
@@ -234,19 +225,7 @@ export const AgentTaskNode: React.FC<NodeProps<AgentTaskFlowNode>> = ({ data }) 
             className="absolute -bottom-0.5 -right-0.5 w-3 h-3 rounded-full bg-ao-surface flex items-center justify-center border border-ao-hairline"
             aria-hidden="true"
           >
-            {shape ? (
-              <HaltMark shape={shape} className="w-2 h-2 text-ao-primary" />
-            ) : isRunningActive ? (
-              <Loader2
-                className="w-2 h-2 animate-spin"
-                style={{ color: statusDotColor }}
-              />
-            ) : (
-              <span
-                className="w-2 h-2 rounded-full"
-                style={{ backgroundColor: statusDotColor }}
-              />
-            )}
+            {statusSign}
           </span>
         </div>
 

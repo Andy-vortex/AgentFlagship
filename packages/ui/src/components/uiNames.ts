@@ -3,6 +3,7 @@
 // Pure, so the unit tests check it under node.
 import type { PlanStatus } from '@agent-office/shared';
 import type { ViewMode, WsConnectionStatus } from '../store/useOfficeStore';
+import { TONE_NAMES, type MemberNow } from '../utils/memberState.ts';
 import { stateNamed, type MemberState, type ShownStatus } from '../utils/shownStatus.ts';
 
 /** The four ways to look at a conversation. The conversation header's buttons set these names. */
@@ -51,7 +52,8 @@ export const UI_TERMS = Object.freeze({
   /** Two-character Chinese status labels for flowchart nodes (supervisor & task nodes). */
   flowStatusIdle: '就绪',
   flowStatusPlanning: '规划',
-  flowStatusWaiting: '等你',
+  flowStatusWaiting: TONE_NAMES.waiting,
+  flowStatusAbsent: '不在',
   flowStatusWorking: stateNamed('RUNNING').node,
   flowStatusDone: stateNamed('DONE').node,
   flowStatusPending: stateNamed('PENDING').node,
@@ -61,21 +63,11 @@ export const UI_TERMS = Object.freeze({
   flowStatusFailed: stateNamed('FAILED').node,
 });
 
-/** Two-character Chinese status label for a supervisor node in the 2D flowchart. */
-export function flowPlanStatusLabel(status: PlanStatus): string {
-  switch (status) {
-    case 'PLANNING':
-      return UI_TERMS.flowStatusPlanning;
-    case 'AWAITING_PLAN_APPROVAL':
-      return UI_TERMS.flowStatusWaiting;
-    case 'EXECUTING':
-      return UI_TERMS.flowStatusWorking;
-    case 'COMPLETED':
-      return UI_TERMS.flowStatusDone;
-    case 'IDLE':
-    default:
-      return UI_TERMS.flowStatusIdle;
-  }
+/** The leader's node in the flowchart: what memberNow says; only where that has no name does the plan add whether all is done. */
+export function flowLeaderLabel({ why, tone, name }: Pick<MemberNow, 'why' | 'tone' | 'name'>, planStatus: PlanStatus): string {
+  if (why === 'planning') return UI_TERMS.flowStatusPlanning;
+  if (tone === 'absent') return UI_TERMS.flowStatusAbsent;
+  return name ?? (tone === 'done' || planStatus === 'COMPLETED' ? UI_TERMS.flowStatusDone : UI_TERMS.flowStatusIdle);
 }
 
 /** Two-character Chinese status label for a task node in the 2D flowchart. */

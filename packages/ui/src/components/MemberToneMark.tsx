@@ -55,6 +55,20 @@ export const TONE_MARKS: Readonly<Record<MemberTone, ToneMark | null>> = {
   absent: null,
 };
 
+/**
+ * The same sign beside words that say the state, so it is not read out: in the chart and over the output of a task.
+ * The states that have none get a dot. `color`: what else is told by the colour there.
+ */
+export function ToneSign({ tone, color, className = '' }: { tone: MemberTone; color?: string; className?: string }) {
+  const mark = TONE_MARKS[tone];
+  return (
+    <span aria-hidden="true" data-node-mark={tone} style={color ? { color } : undefined}
+      className={`shrink-0 ${color ? '' : mark ? mark.color : tone === 'done' ? 'text-emerald-500' : 'text-ao-secondary'} ${className}`}>
+      {mark ? mark.shape : <span className="block w-2 h-2 rounded-full bg-current" />}
+    </span>
+  );
+}
+
 /** The sign of a state: 14 px with its ground, 10 px drawn, read out and named on hover. Nothing for the states that have none. */
 export function MemberToneMark({ tone, name, className = '' }: { tone?: MemberTone; name?: string | null; className?: string }) {
   const mark = tone && TONE_MARKS[tone];

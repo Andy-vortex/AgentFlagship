@@ -5,10 +5,12 @@ import test from 'node:test';
 import { readFileSync, readdirSync, statSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { UI_TERMS, VIEW_HINTS, VIEW_NAMES, VIEW_ORDER, flowPlanStatusLabel, flowThreadStatusLabel, joinWithName, showInspectorLiveDot, teamUsageSummary, workspaceActiveBadge } from '../src/components/uiNames.ts';
+import type { AgentInfo } from '@agent-office/shared';
+import { UI_TERMS, VIEW_HINTS, VIEW_NAMES, VIEW_ORDER, flowLeaderLabel, flowThreadStatusLabel, joinWithName, showInspectorLiveDot, teamUsageSummary, workspaceActiveBadge } from '../src/components/uiNames.ts';
 import { CONNECTION_TEXT } from '../src/components/connectionText.ts';
 import { confirmText, SHOP_TABS } from '../src/components/world/shopModel.ts';
 import { formatShortModelName, formatUsedTokensLabel } from '../src/utils/modelQuota.ts';
+import { memberNow } from '../src/utils/memberState.ts';
 import { memberRoleWords } from '../src/utils/teamVoice.ts';
 import { shortcutLabel } from '../src/utils/shortcutLabel.ts';
 
@@ -234,17 +236,20 @@ test('copy (U-P4c1 #19 & #22): tightened copy without awkward phrasing or single
 });
 
 test('flowchart nodes (U-P5c #3): member display name from shared source, model demoted, and 2-char Chinese status from UI_TERMS', () => {
+  const leader = { id: 'claude', installed: true, status: 'IDLE' } as AgentInfo;
   for (const [status, expected] of [
     ['IDLE', UI_TERMS.flowStatusIdle],
     ['PLANNING', UI_TERMS.flowStatusPlanning],
     ['AWAITING_PLAN_APPROVAL', UI_TERMS.flowStatusWaiting],
-    ['EXECUTING', UI_TERMS.flowStatusWorking],
+    // The plan runs, but nobody has anything in hand: it does not say that the leader is at work.
+    ['EXECUTING', UI_TERMS.flowStatusIdle],
     ['COMPLETED', UI_TERMS.flowStatusDone],
   ] as const) {
-    const label = flowPlanStatusLabel(status);
+    const label = flowLeaderLabel(memberNow({ agent: leader, isLeader: true, threads: [], planStatus: status }), status);
     assert.equal(label, expected);
     assert.equal([...label].length, 2, `plan status ${status} label "${label}" must be 2 Chinese chars`);
   }
+  assert.equal(flowLeaderLabel(memberNow({ agent: { ...leader, installed: false }, isLeader: true, threads: [], planStatus: 'COMPLETED' }), 'COMPLETED'), '不在');
   for (const [status, expected] of [
     ['PENDING', UI_TERMS.flowStatusPending],
     ['DISPATCHING', UI_TERMS.flowStatusDispatching],
@@ -262,14 +267,14 @@ test('flowchart nodes (U-P5c #3): member display name from shared source, model 
   const flow = stripComments(read('components/Flow2DView.tsx'));
   assert.match(flow, /useMemberNames\(\)/, 'Flow2DView uses shared world member display name hook');
   assert.match(flow, /data-testid="supervisor-node-title"[\s\S]{0,120}\{data\.displayName\}/, 'SupervisorNode main title shows member displayName, not modelName');
-  assert.match(flow, /data-testid="supervisor-node-status"[\s\S]{0,360}\{data\.planStatusShort\}/, 'SupervisorNode shows 2-char Chinese status next to dot');
-  assert.match(flow, /flowPlanStatusLabel\(/, 'Flow2DView derives status label from flowPlanStatusLabel');
+  assert.match(flow, /data-testid="supervisor-node-status"[\s\S]{0,360}<ToneSign tone=\{data\.tone\} \/>\s*<span>\{data\.statusShort\}/, 'SupervisorNode shows the sign and the word');
+  assert.match(flow, /flowLeaderLabel\(now, /, 'Flow2DView says of the leader what memberNow says');
 
   const taskNode = stripComments(read('components/AgentTaskNode.tsx'));
   assert.match(taskNode, /useMemberDisplayName\(/, 'AgentTaskNode uses shared world member display name hook');
   assert.match(taskNode, /data-testid=\{`node-member-name-\$\{thread\.id\}`\}[\s\S]{0,160}\{memberDisplayName\}/, 'AgentTaskNode main title shows member display name');
   assert.match(taskNode, /data-testid=\{`node-status-\$\{thread\.id\}`\}[\s\S]{0,360}\{statusShortLabel\}/, 'AgentTaskNode shows 2-char Chinese status next to dot');
-  assert.match(taskNode, /flowThreadStatusLabel\(shownStatus\(thread\)\)/, 'AgentTaskNode derives status label from flowThreadStatusLabel');
+  assert.match(taskNode, /const shown = shownStatus\(thread\);[\s\S]*flowThreadStatusLabel\(shown\)/, 'AgentTaskNode derives status label from flowThreadStatusLabel');
 });
 
 test('the kernel\'s hint about a missing CLI names the settings tab as the interface does', () => {

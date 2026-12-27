@@ -27,13 +27,16 @@ import {
   getUsageVisualTone,
   resolveAgentQuota,
 } from '../utils/modelQuota';
+import { deskSignals } from '../utils/deskSignals';
+import { memberNow, threadNow, type MemberTone } from '../utils/memberState';
 import { flowEdge, flowSummary } from '../utils/flowEvents';
 import { stateNamed, type ShownStatus } from '../utils/shownStatus';
 import { computeFlow2DLayout } from '../utils/flowLayout';
 import { groupThreadsIntoRuns } from '../utils/threadBatches';
+import { ToneSign } from './MemberToneMark';
 import { AgentTaskNode, type AgentTaskFlowNode } from './AgentTaskNode';
 import { RecoveryPanel } from './RecoveryPanel';
-import { flowPlanStatusLabel, UI_TERMS } from './uiNames';
+import { flowLeaderLabel, UI_TERMS } from './uiNames';
 import { useMemberNames } from '../world/hooks';
 
 interface SupervisorNodeData {
@@ -44,8 +47,9 @@ interface SupervisorNodeData {
   usedTokensText: string;
   usageColor: string;
   planStatusLabel: string;
-  planStatusShort: string;
-  planStatusColor: string;
+  /** What the leader is at, as everywhere else (utils/memberState.ts). */
+  tone: MemberTone;
+  statusShort: string;
   [key: string]: unknown;
 }
 
@@ -57,7 +61,7 @@ const SupervisorNodeComponent: React.FC<NodeProps<SupervisorFlowNode>> = ({ data
 
   return (
     <div
-      title={`${data.displayName} · ${data.planStatusLabel}\n模型：${data.modelName} · ${data.usedTokensText}`}
+      title={`${data.displayName} · ${data.statusShort}\n方案：${data.planStatusLabel}\n模型：${data.modelName} · ${data.usedTokensText}`}
       className="w-[196px] min-h-[76px] bg-ao-surface border border-ao-hairline rounded-xl px-3 py-2 flex items-center gap-2 select-none shadow-ao-card"
     >
       <div
@@ -92,14 +96,10 @@ const SupervisorNodeComponent: React.FC<NodeProps<SupervisorFlowNode>> = ({ data
           <span
             data-testid="supervisor-node-status"
             className="inline-flex items-center gap-1 shrink-0 text-ao-caption text-ao-secondary"
-            title={data.planStatusLabel}
+            title={`方案：${data.planStatusLabel}`}
           >
-            <span
-              className="w-2 h-2 rounded-full shrink-0"
-              style={{ backgroundColor: data.planStatusColor }}
-              aria-hidden="true"
-            />
-            <span>{data.planStatusShort}</span>
+            <ToneSign tone={data.tone} />
+            <span>{data.statusShort}</span>
           </span>
         </div>
         <div
@@ -343,6 +343,7 @@ const Flow2DInner: React.FC = () => {
   const ptyBuffers = useOfficeStore((s) => s.ptyBuffers);
   const selectedThreadId = useOfficeStore((s) => s.selectedThreadId);
   const deliveries = useOfficeStore(s => s.deliveries);
+  const messages = useOfficeStore((s) => s.messages);
   const selectedRunId = useOfficeStore((s) => s.selectedRunId);
   const resolvedTheme = useOfficeStore((s) => s.resolvedTheme);
   const selectThread = useOfficeStore((s) => s.selectThread);
@@ -393,14 +394,15 @@ const Flow2DInner: React.FC = () => {
     [customAgents, providers, ptyBuffers, supervisor, threads],
   );
 
+  // Without the kernel the chart stays as it was before: `true`.
+  const signals = useMemo(() => deskSignals(activeSession?.id, messages, threads, deliveries, true), [activeSession?.id, messages, threads, deliveries]);
+
   const { nodes, edges } = useMemo(() => {
     const planStatus = activeSession?.planStatus ?? 'IDLE';
     const planMeta = getPlanStatusMeta(planStatus);
     const supUsedTokens = supervisorQuota?.usedTokens;
-    const supIsBusy =
-      planStatus === 'PLANNING' ||
-      planStatus === 'EXECUTING';
-    const supTone = getUsageVisualTone(supUsedTokens, supIsBusy);
+    const now = memberNow({ agent: supervisor, isLeader: true, threads: visibleThreads, agents, planStatus, signals });
+    const supTone = getUsageVisualTone(supUsedTokens, now.tone === 'working');
 
     const supNode: SupervisorFlowNode = {
       id: 'supervisor-hub',
@@ -416,8 +418,8 @@ const Flow2DInner: React.FC = () => {
         usedTokensText: supUsedTokens === undefined ? '暂无用量' : `${supervisor?.quota ? '已用' : '约'} ${formatUsedTokensLabel(supUsedTokens)}`,
         usageColor: supTone.color,
         planStatusLabel: planMeta.label,
-        planStatusShort: flowPlanStatusLabel(planStatus),
-        planStatusColor: planMeta.color,
+        tone: now.tone === 'idle' && planStatus === 'COMPLETED' ? 'done' : now.tone,
+        statusShort: flowLeaderLabel(now, planStatus),
       },
     };
 
@@ -429,6 +431,7 @@ const Flow2DInner: React.FC = () => {
         position: { x: 0, y: 0 },
         data: {
           thread,
+          now: threadNow(thread, signals),
           agentKind: agentObj?.kind,
           displayName: nameOf(thread.agentId).name || thread.agentName,
           selected: thread.id === selectedThreadId,
@@ -478,6 +481,8 @@ const Flow2DInner: React.FC = () => {
     supervisorQuota?.modelId,
     supervisorQuota?.usedTokens,
     visibleThreads,
+    agents,
+    signals,
     selectedThreadId,
     resolvedTheme,
     agentMap,
