@@ -1,6 +1,7 @@
 // Opening a folder that is not a Git repository: what each step shows, and the texts the user agrees
 // to. Pure; the state lives in store.ts, the panel in components/LocalFolderDialog.tsx.
 import type {
+  LocalCopyCheck,
   LocalFolderInspection, LocalLeftOutList, LocalProject, LocalProjectDetail, LocalProjectReport, LocalProjectVolume, UpdateLocalProjectRequest,
 } from '@agent-office/shared';
 
@@ -199,13 +200,16 @@ export const FOLDER_BACK_TEXT = '上次读取时没有找到这个文件夹，�
 
 export const REMOVE_TITLE = '移除这个项目？';
 
-/** What the user agrees to before a project is removed. */
-export function removeLines(unmerged: boolean): string[] {
-  return [
-    ...(unmerged ? ['有成果还没写回你的文件夹，继续移除，它们就没有了。'] : []),
-    '会删掉：本软件为这个项目另存的那一份，以及撤销以前写回用的记录。删掉后找不回来。',
-    '不会动：你自己的文件夹和里面的文件，以及以前的对话。',
-  ];
+/** What removing a project takes and what it leaves; where the user's own files are is told by the kernel, which looked (`LocalCopyCheck.about`). */
+export const REMOVE_LINES = [
+  '会删掉：本软件为这个项目另存的那一份，以及撤销以前写回用的记录。删掉后找不回来。',
+  '会留下：以前的对话。',
+];
+
+/** What came with a refused deletion; `null` when it was refused for another reason. */
+export function checkOf(error: unknown): LocalCopyCheck | null {
+  const { code, check } = (error ?? {}) as { code?: string; check?: LocalCopyCheck };
+  return code === 'LOCAL_PROJECT_UNMERGED' && check && typeof check.digest === 'string' ? check : null;
 }
 
 /** Why the last import, refresh or delete did not end well, in the panel's own words. */

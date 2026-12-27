@@ -465,10 +465,29 @@ with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_
             'offline': ('checking', None, None, None, None),
         }
         now = {}
+        stored = 'D:\\\\资料\\\\.agenthub\\\\local\\\\0123456789ab'.replace('\\\\', '\\')
+        branch = dict(kind='branches', text='有 1 个分支上的改动没有并进主线：agentoffice/run-x')
+        kept = dict(kind='kept', text='有写回时替你留下的 2 个文件，是你自己的版本：说明.txt、章节/一.md', detail=stored)
+        member = dict(kind='workTree', text='还有成员的工作目录连着这一份，里面有 1 个没提交的文件：草稿.txt。删了这一份以后就没人认这个工作目录了，里面的东西以后可能被当成没人要的清掉',
+                      detail='C:\\Temp\\agentoffice-run-0001\\checkout')
+        older = '每个文件以前导入过的旧版本也在这一份里，没有逐个列出来，删除时会一起删掉。'
+        last_one = f'这可能是这些文件的最后一份：里面有 18 个文件，存在 {stored}。'
+
+        def refusal(folder, found=(branch, kept, member), digest='d1', changed=False):
+            """`LocalCopyCheck` with its refusal; `folder` is None for a copy without a project."""
+            said = [] if found else ['没有查到只在这一份里才有的东西。']
+            if folder is None:
+                said.append('程序已经不知道它当初是从哪个文件夹导入的，没法拿它和你的文件夹比。如果那个文件夹已经不在了，' + last_one)
+            else:
+                said.append('你自己的文件夹还在原来的位置，这次删除不会动它。' if folder['state'] == 'there' else folder['message'] + last_one)
+            check = dict(digest=digest, path=stored, files=18, bytes=3 << 20, found=list(found), about=[*said, older], folder=folder, changed=changed)
+            return dict(code='LOCAL_PROJECT_UNMERGED', error='还没有删，请先看清楚。', check=check)
 
         def answer(route):
             step_, inspection, shown, shown_report, disk = now['state'][:5]
             folder = now['state'][5] if len(now['state']) > 5 else dict(state='there', message=None)
+            if route.request.method == 'DELETE':
+                return route.fulfill(status=409, json=refusal(folder))
             if route.request.url.endswith('/inspect'):
                 if inspection is None:
                     return route.abort()
@@ -542,12 +561,19 @@ with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_
                         expect(page.get_by_test_id('local-folder-refresh')).to_be_enabled()
                     if name == 'report-unplugged':
                         expect(body).not_to_contain_text('删除')
-                    if name.startswith('report-') and name not in ('report-clean', 'report-full', 'report-many', 'report-stale'):
-                        # Looked at before the yes, and left without one.
+                    if name == 'report-half-deleted':
+                        # The user agreed to it before: it goes on, and is not asked about again.
+                        expect(page.get_by_test_id('local-folder-remove')).to_have_text('接着删完')
+                    elif name in ('report-gone', 'report-unplugged'):
+                        # What is in the copy is told before the yes, and it is left without one.
                         page.get_by_test_id('local-folder-remove').click()
                         expect(dialog.locator('h2')).to_have_text('移除这个项目？')
-                        expect(dialog.locator('h2')).to_be_focused()
-                        expect(page.get_by_test_id('local-folder-remove-lines')).to_contain_text('不会动：你自己的文件夹')
+                        expect(page.get_by_test_id('local-folder-keep')).to_be_focused()
+                        question = page.get_by_test_id('local-folder-remove-lines')
+                        expect(question).to_contain_text('这可能是这些文件的最后一份')
+                        expect(question).to_contain_text(branch['text'])
+                        expect(question).not_to_contain_text('不会动')
+                        assert not (faint := question.evaluate(LUMA)), f'{name} {theme}: too faint: {faint}'
                         page.screenshot(path=out / f'state-{name}-remove-{theme}-{width}.png')
                         page.get_by_test_id('local-folder-keep').click()
                         expect(page.get_by_test_id('local-folder-remove')).to_be_visible()
@@ -729,31 +755,116 @@ with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_
             assert len({text for text, _ in seen.values()}) == 3 == len({icon for _, icon in seen.values()}), f'{length} characters: outcomes look the same: {seen}'
             sockets[-1].send(json.dumps(dict(type='LOCAL_PROJECT_UPDATED', id=base['id'], project=None)))
             expect(pill).to_have_count(0)
-        # A project whose folder is gone is removed by a yes; results not written back take a second one, after they were named.
+        # A project whose folder is gone is removed by a yes to the list of what is in its copy, and by nothing else.
         now['state'] = (*states['report-gone'][:2], {**states['report-gone'][2], 'id': real['id'], 'path': real['path']}, *states['report-gone'][3:])
-        removals = []
+        removals, planning = [], [True]
 
         def removal(route):
             if route.request.method != 'DELETE':
                 return answer(route)
             removals.append(route.request.url.split(real['id'])[1])
-            if len(removals) == 1:
-                return route.fulfill(status=409, json=dict(code='LOCAL_PROJECT_UNMERGED', error='还没写回的成果：改说明'))
+            if planning:
+                return route.fulfill(status=409, json=dict(code='LOCAL_PROJECT_IN_USE', error='这个文件夹正在派工或规划，或者还有一轮任务没结束，或者程序正在整理保存的那一份。请等它结束或取消后再试，你的文件夹没有动过'))
+            if removals[-1] == '':
+                return route.fulfill(status=409, json=refusal(gone))
+            if removals[-1] == '?seen=d1':
+                return route.fulfill(status=409, json=refusal(gone, (branch, kept, member, dict(kind='files', text='有 1 个文件和主线上记录的不一样，或者没有记录过：论文.txt')), 'd2', True))
             return route.fulfill(json=dict(ok=True))
+
+        def both(name, at=None):
+            """Light, dark, and without any colour."""
+            for theme in ('light', 'dark'):
+                page.evaluate("""t => { const d = document.documentElement; d.dataset.theme = t; d.classList.toggle('dark', t === 'dark'); }""", theme)
+                page.wait_for_timeout(200)
+                (at or page).screenshot(path=out / f'r2-{name}-{theme}.png')
+            page.evaluate("document.documentElement.style.filter = 'grayscale(1)'")
+            (at or page).screenshot(path=out / f'r2-{name}-grey.png')
+            page.evaluate("document.documentElement.style.filter = ''")
+
+        def twice(first, second, asked):
+            """Two clicks at the place of `first`, 700 ms apart, with a hand that does not move."""
+            spot = first.bounding_box()
+            x, y = spot['x'] + spot['width'] / 2, spot['y'] + spot['height'] / 2
+            page.mouse.move(x, y)
+            page.mouse.click(x, y)
+            expect(second).to_be_visible()
+            page.wait_for_timeout(700)
+            there = second.bounding_box()
+            assert not (there['x'] <= x <= there['x'] + there['width'] and there['y'] <= y <= there['y'] + there['height']), 'the yes is where the user clicked'
+            count = len(asked)
+            page.mouse.click(x, y)
+            page.wait_for_timeout(300)
+            assert len(asked) == count, asked
         page.route(re.compile('/api/local-projects/' + real['id']), removal)
         page.get_by_test_id('project-overview').click()
         overview.get_by_test_id('project-card').filter(has_text=small.name).get_by_test_id('open-local-report').click()
         step('report')
         assert removals == []
+        yes = page.get_by_test_id('local-folder-remove-yes')
         page.get_by_test_id('local-folder-remove').click()
-        expect(page.get_by_test_id('local-folder-remove-yes')).to_have_text('移除')
-        page.get_by_test_id('local-folder-remove-yes').click()
-        expect(page.get_by_test_id('local-folder-error')).to_contain_text('改说明')
-        expect(page.get_by_test_id('local-folder-remove-yes')).to_have_text('不要没写回的成果，移除')
-        assert removals == [''], removals
-        page.get_by_test_id('local-folder-remove-yes').click()
+        expect(page.get_by_test_id('local-folder-error')).to_contain_text('正在派工或规划')
+        expect(yes).to_have_count(0)
+        both('in-use')
+        page.get_by_test_id('local-folder-keep').click()
+        planning.clear()
+        twice(page.get_by_test_id('local-folder-remove'), yes, removals)
+        if not yes.count():
+            # The second click was a no.
+            page.get_by_test_id('local-folder-remove').click()
+        expect(yes).to_have_text('里面的东西不要了，移除')
+        expect(page.get_by_test_id('local-folder-keep')).to_be_focused()
+        both('project-gone')
+        yes.click()
+        expect(page.get_by_test_id('copy-changed')).to_be_visible()
+        both('project-changed')
+        yes.click()
+        expect(page.get_by_test_id('copy-not-moved')).to_be_visible()
+        assert [one for one in removals if one] == ['?seen=d1'], removals
+        page.mouse.move(5, 5)
+        yes.click()
         expect(dialog).to_have_count(0)
-        assert removals == ['', '?discardUnmerged=true'], removals
+        assert [one for one in removals if one] == ['?seen=d1', '?seen=d2'], removals
+        # The copies no project uses, in the settings.
+        asked = []
+        leftover = dict(name='0123456789ab', path=stored, state='checked', since=1798000000000, why=None, found=[branch, member], files=18, bytes=3 << 20, checkedAt=1798000000000)
+        half = {**leftover, 'name': '0123456789ac.deleting', 'state': 'half', 'why': '还有内容没删掉', 'found': []}
+        unread = {**leftover, 'name': '0123456789ad', 'state': 'unchecked', 'why': '有程序正在用它', 'found': [], 'files': None, 'bytes': None, 'checkedAt': None}
+        cleared = [dict(path=stored.replace('ab', 'ff'), bytes=1 << 20, why='你在设置里删除的；当时没有查到只在这一份里才有的东西', at=1798000000000)]
+
+        def leftovers(route):
+            if route.request.method == 'DELETE':
+                asked.append(route.request.url.split('/leftovers/')[1])
+                if '?seen=d1' in route.request.url:
+                    return route.fulfill(json=dict(ok=True))
+                return route.fulfill(status=409, json=refusal(None))
+            gone_now = any('?seen=' in one for one in asked)
+            return route.fulfill(json=dict(checkedAt=1798000000000, problem=None, copies=[half, unread] if gone_now else [leftover, half, unread], cleared=cleared))
+        page.route(re.compile('/api/local-projects/leftovers'), leftovers)
+        page.keyboard.press('Escape')
+        page.keyboard.press('Control+,')
+        page.get_by_test_id('settings-tab-update').click()
+        listed = page.get_by_test_id('leftover-copies')
+        expect(listed).to_contain_text(branch['text'])
+        both('leftovers', listed)
+        for theme in ('light', 'dark'):
+            page.evaluate("""t => { const d = document.documentElement; d.dataset.theme = t; d.classList.toggle('dark', t === 'dark'); }""", theme)
+            page.wait_for_timeout(200)
+            assert not (faint := listed.evaluate(LUMA)), f'leftovers {theme}: too faint: {faint}'
+        yes = page.get_by_test_id('leftover-remove-yes')
+        delete = page.get_by_test_id('leftover-remove').first
+        delete.scroll_into_view_if_needed()
+        twice(delete, yes, asked)
+        if not yes.count():
+            delete.click()
+        both('leftover-question', page.get_by_test_id('leftover-copy').first)
+        assert all('seen' not in one for one in asked), asked
+        page.mouse.move(5, 5)
+        yes.click()
+        expect(page.get_by_test_id('leftover-copy')).to_have_count(2)
+        assert asked[-1] == '0123456789ab?seen=d1', asked
+        page.unroute(re.compile('/api/local-projects/leftovers'))
+        page.keyboard.press('Escape')
+        print('PASS: two clicks at one place, 700 ms apart, delete nothing; a yes is for the list that was shown; leftover copies tell what is in them')
         print('PASS: a folder that is gone or unplugged is told as such; removing the project takes a yes of its own')
         assert not errors, errors
         print('PASS: title bar with names of 20 and 60 characters: a question, a failure and a success differ in words and icon')

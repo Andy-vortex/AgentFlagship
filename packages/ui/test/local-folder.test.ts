@@ -7,7 +7,7 @@ import { LOCAL_PROJECT_PROBLEM_CODES } from '@agent-office/shared/local-projects
 import type { LocalFolderApi } from '../src/localFolder/api.ts';
 import {
   ASK_TITLE, CONSENT_TITLE, MIN_GIT, MOST_BYTES, MOST_FILES, SINGLE_FILE_CEILING, SINGLE_FILE_DEFAULT, askLines, awayLabel, awayState, awayText, canRaiseLimit, consentLines, folderAwayText, folderStep, gitSteps, ignoreRuleFor, leftAfter, leftOutSections, listNote, neededBytes, noteLines, phaseText,
-  problemText, progressShare, progressText, projectAt, projectLabel, remainingText, removeLines, reportChange, ruleText, sizeText, skippedNames, summaryText, textHash, tooLargeText, volumeWarnings,
+  problemText, progressShare, progressText, projectAt, projectLabel, remainingText, REMOVE_LINES, reportChange, ruleText, sizeText, skippedNames, summaryText, textHash, tooLargeText, volumeWarnings,
 } from '../src/localFolder/model.ts';
 import { createPressGate } from '../src/components/world/pressGate.ts';
 import { usePressGate } from '../src/components/world/usePressGate.ts';
@@ -426,6 +426,15 @@ test('giving up removes only a project without a copy', async () => {
   await kept.store.getState().showReport(project());
   await kept.store.getState().giveUp();
   assert.ok(!kept.names().includes('remove'));
+  // The kernel never deletes at the first word. With nothing on the disk the user has said it all; with something there, they are asked.
+  for (const [more, calls] of [[{ files: 0 }, 2], [{ files: 1 }, 1], [{ files: 0, found: [{ kind: 'partial', text: '有一次没做完的导入留下的文件' }] }, 1]] as const) {
+    const asked = harness({ remove: async (_id, seen) => { if (seen !== 'd1') throw refusal(more); return { ok: true }; } });
+    asked.store.getState().receive(event(failed));
+    await asked.store.getState().showReport(failed);
+    asked.store.getState().receive(event(failed));
+    await asked.store.getState().giveUp();
+    assert.deepEqual([asked.names().filter(n => n === 'remove').length, asked.store.getState().flow === null], [calls, calls === 2]);
+  }
 });
 
 test('a folder that is not there is told in words that are true, and a disk that is away is not called deleted', () => {
@@ -438,27 +447,33 @@ test('a folder that is not there is told in words that are true, and a disk that
   }
   const missing = problemText({ code: 'LOCAL_FOLDER_MISSING', message: '' });
   for (const way of ['移动', '改名', '删除', '磁盘没接上']) assert.ok(missing.includes(way), way);
-  // What removing takes and what it leaves; results that would be lost are named only when there are some.
-  const lines = removeLines(false).join('\n');
-  for (const part of ['另存的那一份', '撤销以前写回用的记录', '找不回来', '不会动：你自己的文件夹', '以前的对话']) assert.ok(lines.includes(part), part);
-  assert.doesNotMatch(lines, /没写回/);
-  assert.match(removeLines(true)[0], /有成果还没写回/);
+  // What removing takes and what it leaves.
+  const lines = REMOVE_LINES.join('\n');
+  for (const part of ['另存的那一份', '撤销以前写回用的记录', '找不回来', '以前的对话']) assert.ok(lines.includes(part), part);
+  // Whether the user's own files are safe is only said by the kernel, which looked for the folder.
+  assert.doesNotMatch(lines, /你自己的文件夹/);
 });
 
-test('a project is removed on the click alone, and results that were not written back only on a second one', async () => {
+const checked = (more: object = {}) => ({ digest: 'd1', path: 'D:\\data\\local\\0123456789ab', files: 2, bytes: 9, found: [], about: [], folder: HERE, changed: false, ...more });
+const refusal = (more: object = {}) => Object.assign(new Error('还没有删'), { code: 'LOCAL_PROJECT_UNMERGED', check: checked(more) });
+
+test('a project is removed only with the digest of what the user was shown', async () => {
   const away = { state: 'notThere', message: '找不到了。' } as const;
-  const refused = Object.assign(new Error('还有成果没写回'), { code: 'LOCAL_PROJECT_UNMERGED' });
   const h = harness({
     detail: async () => ({ project: project(), report: report(), volume: inspection().volume, defaultRules: [], folder: away }),
-    remove: async (_id, discard) => { if (!discard) throw refused; return { ok: true }; },
+    remove: async (_id, seen) => { if (seen !== 'd1') throw refusal(); return { ok: true }; },
   });
   const s = h.store.getState;
   await s().showReport(project());
   assert.deepEqual([s().flow!.folder, h.names()], [away, ['detail']], 'looking at it removes nothing');
   await s().remove();
-  assert.deepEqual([h.calls.at(-1), s().flow!.error, Object.keys(s().projects)], [['remove', '0123456789ab', undefined], refused, ['0123456789ab']]);
-  await s().remove(true);
-  assert.deepEqual([h.calls.at(-1), s().flow, s().projects], [['remove', '0123456789ab', true], null, {}]);
+  assert.deepEqual([h.calls.at(-1), s().flow!.error, Object.keys(s().projects)], [['remove', '0123456789ab', undefined], null, ['0123456789ab']]);
+  assert.deepEqual(s().flow!.check, checked());
+  s().keep();
+  assert.deepEqual([s().flow!.check, h.names()], [null, ['detail', 'remove']], 'the no asks nobody');
+  await s().remove();
+  await s().remove(s().flow!.check!.digest);
+  assert.deepEqual([h.calls.at(-1), s().flow, s().projects], [['remove', '0123456789ab', 'd1'], null, {}]);
   assert.deepEqual(h.opened, []);
 });
 
@@ -531,10 +546,9 @@ test('only the 「仍然导入」 button answers, and every way to pick a folder
   assert.equal(dialog.match(/\.answer\(\)/g)?.length, 1);
   assert.match(dialog, /data-testid="local-folder-answer"[^>]*onClick=\{\(\) => void act\(\)\.answer\(\)\}>仍然导入</);
   assert.equal(dialog.match(/\.agree\(\)/g)?.length, 1);
-  // One button removes, and gives results up only when the refusal that names them is on the screen.
-  assert.equal(dialog.match(/\.remove\(/g)?.length, 1);
-  assert.match(dialog, /data-testid="local-folder-remove-yes"[^>]*onClick=\{\(\) => void act\(\)\.remove\(unmerged\)\}>/);
-  assert.match(dialog, /unmerged = asksRemoval && [^;]*code === 'LOCAL_PROJECT_UNMERGED'/);
+  // One button agrees, and to the digest of the list that is on the screen (CopyCheck.tsx, leftover-copies.test.ts).
+  assert.equal(dialog.match(/\.remove\([^)]/g)?.length, 1);
+  assert.match(dialog, /<CopyAnswers check=\{flow\.check\}[^>]*yesId="local-folder-remove-yes"\s*onNo=\{[^\n]*\} onYes=\{digest => void act\(\)\.remove\(digest\)\}/);
   // Another place for the folder goes through the same check as every other folder.
   assert.match(dialog, /await pickWorkspaceDirectory\(\);\s*if \(dir\) await act\(\)\.pick\(dir\)/);
   for (const file of ['App.tsx', 'components/TopBar.tsx']) {

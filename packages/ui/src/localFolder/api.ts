@@ -10,8 +10,8 @@ export interface LocalFolderApi {
   create(request: CreateLocalProjectRequest): Promise<LocalProjectResponse>;
   detail(id: string): Promise<LocalProjectDetail>;
   update(id: string, request: UpdateLocalProjectRequest): Promise<LocalProjectResponse>;
-  /** `discardUnmerged`: the user was told which results are not in the folder yet, and gives them up. */
-  remove(id: string, discardUnmerged?: boolean): Promise<{ ok: true }>;
+  /** `seen`: the digest of the `LocalCopyCheck` the user agreed to. Without it nothing is deleted: the refusal has one. */
+  remove(id: string, seen?: string): Promise<{ ok: true }>;
   /** The user's own yes to the open question. Called only from the panel's 「仍然导入」 button. */
   answer(id: string, request: AnswerLocalProjectRequest): Promise<LocalProjectResponse>;
   cancel(id: string): Promise<LocalProjectResponse>;
@@ -21,6 +21,6 @@ export interface LocalFolderApi {
 /** The copies no project uses any more: the two other routes. */
 export interface LeftoversApi {
   list(): Promise<LocalLeftovers>;
-  /** `discardUnmerged`: the user was told what is in it, and gives it up. */
-  remove(name: string, discardUnmerged?: boolean): Promise<{ ok: true }>;
+  /** As for a project. One whose deletion stopped in the middle needs no `seen`: the user agreed before. */
+  remove(name: string, seen?: string): Promise<{ ok: true }>;
 }

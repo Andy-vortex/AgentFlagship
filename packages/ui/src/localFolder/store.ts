@@ -2,9 +2,9 @@
 // (LOCAL_PROJECT_UPDATED) are the source of truth; an answer to a request is used only when no event
 // about that project arrived while it was under way, because the two travel on different connections.
 import { create } from 'zustand';
-import type { LocalFolderInspection, LocalProject, LocalProjectDetail, LocalProjectReport, LocalProjectServerEvent, LocalProjectVolume, UpdateLocalProjectRequest } from '@agent-office/shared';
+import type { LocalCopyCheck, LocalFolderInspection, LocalProject, LocalProjectDetail, LocalProjectReport, LocalProjectServerEvent, LocalProjectVolume, UpdateLocalProjectRequest } from '@agent-office/shared';
 import type { LocalFolderApi } from './api.ts';
-import { ASK_TITLE, CONSENT_TITLE, askLines, awayState, consentLines, textHash } from './model.ts';
+import { ASK_TITLE, CONSENT_TITLE, askLines, awayState, checkOf, consentLines, textHash } from './model.ts';
 
 /** The panel: opened for a picked folder (`openAfter`) or for the report of an existing project. */
 export interface FolderFlow {
@@ -18,6 +18,8 @@ export interface FolderFlow {
   defaultRules: LocalProjectDetail['defaultRules'];
   /** Where the folder itself is, read together with the report. */
   folder: LocalProjectDetail['folder'] | null;
+  /** What is in the copy, while the question whether to remove the project is open. */
+  check: LocalCopyCheck | null;
   /** A request is under way. */
   busy: boolean;
   error: unknown;
@@ -46,10 +48,12 @@ export interface LocalFolderState {
   /** The user does not want the folder after all: removes the record (there is no copy yet) and closes. */
   giveUp(): Promise<void>;
   /**
-   * The user's yes to removing a project with everything the app keeps of it; the folder stays as it is.
-   * `discardUnmerged` only after the user was told which results would be lost.
+   * Asks what would go with the project (`flow.check`); with `seen`, the digest of what the user was shown, it is their
+   * yes to removing it with everything the app keeps of it. The folder stays as it is.
    */
-  remove(discardUnmerged?: boolean): Promise<void>;
+  remove(seen?: string): Promise<void>;
+  /** The user's no. */
+  keep(): void;
   /** Drops the open question of a project that already has a copy. */
   keepOld(): Promise<void>;
   open(): Promise<void>;
@@ -105,6 +109,21 @@ export function createLocalFolderStore(api: LocalFolderApi, openProject: (path: 
       if (count(id) === before) put(detail.project);
       if (get().flow?.projectId === id) patch({ report: detail.report, volume: detail.volume, defaultRules: detail.defaultRules, folder: detail.folder ?? null });
     };
+    /** Removes it, or shows why it is not: what is in the copy is a question and no failure. */
+    const removed = async (id: string, seen?: string): Promise<LocalCopyCheck | null> => {
+      try {
+        await (seen === undefined ? api.remove(id) : api.remove(id, seen));
+      } catch (error) {
+        const check = checkOf(error);
+        if (get().flow?.projectId === id) patch({ check });
+        if (check) return check;
+        throw error;
+      }
+      drop(id);
+      takeBack(id);
+      if (get().flow?.projectId === id) set({ flow: null });
+      return null;
+    };
     const inspect = async (path: string) => {
       const inspection = await api.inspect(path);
       if (get().flow?.path !== path) return;
@@ -126,7 +145,7 @@ export function createLocalFolderStore(api: LocalFolderApi, openProject: (path: 
       }
     };
     const fresh = (path: string): FolderFlow =>
-      ({ path, inspection: null, projectId: null, report: null, volume: null, defaultRules: [], folder: null, busy: false, error: null });
+      ({ path, inspection: null, projectId: null, report: null, volume: null, defaultRules: [], folder: null, check: null, busy: false, error: null });
     const current = () => {
       const id = get().flow?.projectId;
       return id ? get().projects[id] : undefined;
@@ -212,20 +231,16 @@ export function createLocalFolderStore(api: LocalFolderApi, openProject: (path: 
       }),
       giveUp: () => step(async () => {
         const project = current();
-        if (project && !project.hasCopy) {
-          await api.remove(project.id);
-          drop(project.id);
-        }
-        set({ flow: null });
+        if (!project || project.hasCopy) return set({ flow: null });
+        const check = await removed(project.id);
+        // Nothing was ever kept of it: there is nothing to agree to but what the user just said.
+        if (check && !check.found.length && !check.files && !check.changed) await removed(project.id, check.digest);
       }),
-      remove: discardUnmerged => step(async () => {
+      remove: seen => step(async () => {
         const project = current();
-        if (!project) return;
-        await api.remove(project.id, discardUnmerged);
-        drop(project.id);
-        takeBack(project.id);
-        if (get().flow?.projectId === project.id) set({ flow: null });
+        if (project) await removed(project.id, seen);
       }),
+      keep: () => patch({ check: null, error: null }),
       keepOld: () => step(async () => {
         const project = current();
         if (!project) return;

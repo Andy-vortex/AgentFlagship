@@ -30,7 +30,7 @@ export const LOCAL_PROJECT_ERROR_CODES = [
   /** The question was answered already, replaced by a newer scan, or belongs to another project. */
   'LOCAL_PROJECT_ASK_GONE',
   'LOCAL_PROJECT_DELETE_FAILED',
-  /** Results wait that were never written back; the message names them. Delete with `discardUnmerged=true`. */
+  /** Nothing was deleted yet: `check` tells what is in the copy. Delete with `seen` = the digest of what the user saw. */
   'LOCAL_PROJECT_UNMERGED',
   'LOCAL_FOLDER_IS_GIT',
   'GIT_MISSING',
@@ -202,29 +202,60 @@ export interface LocalProjectDetail {
   folder: LocalProjectFolder;
 }
 
-/** An internal copy no project uses any more, as a lost or older database leaves it. */
+/** One thing in an internal copy that may be nowhere else, or that could not be found out (`kind` `unknown`). */
+export interface LocalCopyFinding {
+  kind: string;
+  /** For the user, complete by itself: how many, and the first few names. */
+  text: string;
+  /** Long paths, ids and what git said. */
+  detail?: string;
+}
+
+/** What a refused deletion tells (`code` `LOCAL_PROJECT_UNMERGED`), looked up on the disk right then. */
+export interface LocalCopyCheck {
+  /** Of all that was found, with the complete lists: what the user agrees to, sent back as `seen`. */
+  digest: string;
+  path: string;
+  /** Files members work on; `bytes` is the whole copy, `null` when it could not be counted. */
+  files: number;
+  bytes: number | null;
+  found: LocalCopyFinding[];
+  /** Sentences for the user that go with the list: what was not found, where the user's own files are, what else goes. */
+  about: string[];
+  /** Where the user's folder is; `null` for a copy without a project: nobody knows which folder it was. */
+  folder: LocalProjectFolder | null;
+  /** The digest that was sent is of something else: the copy changed since. */
+  changed: boolean;
+}
+
+/** An internal copy no project uses any more, as a lost or older database leaves it. Only the user deletes one. */
 export interface LocalLeftover {
   /** The name of its folder. */
   name: string;
   path: string;
   /**
-   * `waits`: no project has used it for less than 30 days; nobody looked into it yet. `kept`: something in it may be
-   * nowhere else, or it cannot be told. `half`: a deletion stopped in the middle.
+   * `unchecked`: nobody could look into it yet. `checked`: `found` is what was in it at `checkedAt`. `half`: a deletion
+   * the user agreed to stopped in the middle; the next start goes on, or the user does, without being asked again.
    */
-  state: 'waits' | 'kept' | 'half';
-  /** For the user. */
-  why: string;
+  state: 'unchecked' | 'checked' | 'half';
+  /** When it was first seen to have no project; `null` until the next start. */
+  since: number | null;
+  /** For the user: why it could not be looked into, or not be deleted to the end. */
+  why: string | null;
+  found: LocalCopyFinding[];
   /** `null` while nobody counted. */
+  files: number | null;
   bytes: number | null;
+  checkedAt: number | null;
 }
 
 export interface LocalLeftovers {
   /** The last check at a start; `null` before the first. */
   checkedAt: number | null;
-  /** Why it cannot be told which copies have no project, for the user; nothing is deleted then. */
+  /** Why it cannot be told which copies have no project, for the user. */
   problem: string | null;
   copies: LocalLeftover[];
-  /** The last 50 that were deleted, the latest first. `why`: why it could be. */
+  /** The last 50 the user had deleted, the latest first. `why`: how, and what they had been told. */
   cleared: Array<{ path: string; bytes: number | null; why: string; at: number }>;
 }
 

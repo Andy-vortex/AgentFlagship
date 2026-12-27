@@ -176,14 +176,14 @@ export const apiClient = {
     create: request => requestJson('/api/local-projects', { method: 'POST', body: JSON.stringify(request) }),
     detail: id => requestJson('/api/local-projects/' + encodeURIComponent(id)),
     update: (id, request) => requestJson('/api/local-projects/' + encodeURIComponent(id), { method: 'PATCH', body: JSON.stringify(request) }),
-    remove: (id, discardUnmerged) => requestJson('/api/local-projects/' + encodeURIComponent(id) + (discardUnmerged ? '?discardUnmerged=true' : ''), { method: 'DELETE' }),
+    remove: (id, seen) => requestJson('/api/local-projects/' + encodeURIComponent(id) + (seen ? '?seen=' + encodeURIComponent(seen) : ''), { method: 'DELETE' }),
     answer: (id, request) => requestJson('/api/local-projects/' + encodeURIComponent(id) + '/answer', { method: 'POST', body: JSON.stringify(request) }),
     cancel: id => requestJson('/api/local-projects/' + encodeURIComponent(id) + '/cancel', { method: 'POST' }),
     refresh: id => requestJson('/api/local-projects/' + encodeURIComponent(id) + '/refresh', { method: 'POST' }),
   } satisfies LocalFolderApi as LocalFolderApi,
   leftovers: {
     list: () => requestJson('/api/local-projects/leftovers'),
-    remove: (name, discardUnmerged) => requestJson('/api/local-projects/leftovers/' + encodeURIComponent(name) + (discardUnmerged ? '?discardUnmerged=true' : ''), { method: 'DELETE' }),
+    remove: (name, seen) => requestJson('/api/local-projects/leftovers/' + encodeURIComponent(name) + (seen ? '?seen=' + encodeURIComponent(seen) : ''), { method: 'DELETE' }),
   } satisfies LeftoversApi as LeftoversApi,
   workbench(action?: WorkbenchAction) {
     return requestJson<Workbench>('/api/workbench', action ? { method: 'PATCH', body: JSON.stringify(action) } : {});
