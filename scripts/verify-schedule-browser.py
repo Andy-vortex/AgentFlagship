@@ -270,6 +270,7 @@ with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_
         page.set_viewport_size({'width': 1440, 'height': 900})
         page.emulate_media(color_scheme='light')
         sid = kernel('POST', '/api/sessions', {'title': '早会', 'workspacePath': detail()['session']['workspacePath'], 'supervisorAgentId': 'codex'}, 201)['session']['session']['id']
+        kernel('PATCH', '/api/workbench', {'type': 'focus', 'sessionId': sid})
         light = kernel('POST', f'/api/sessions/{sid}/schedules', {'name': '早安', 'content': '你好，今天怎么样', 'spec': {'kind': 'daily', 'time': '09:00'}, 'costAck': True}, 201)['schedule']
         start()
         entry.click()
