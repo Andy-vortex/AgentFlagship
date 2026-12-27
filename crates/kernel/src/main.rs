@@ -422,12 +422,12 @@ async fn run(args: Args, home: PathBuf, data_dir: PathBuf) -> i32 {
         Ok(late) => late,
         Err(error) => fail_start(&format!("无法核对中断的运行: {}", error.message)),
     };
-    // Candidate folders of runs whose repository was deleted, and that no run names, are removed.
+    // Candidate folders of runs whose repository is out of reach, and that no run names, are told of in the log.
     if let Ok(references) = database.call(|conn| orchestrator::orphans::referenced(conn)).await {
         let owner = orchestrator::orphans::owner_of(&data_dir);
         tokio::task::spawn_blocking(move || {
-            for path in orchestrator::orphans::sweep(&std::env::temp_dir(), owner, &references) {
-                logging::info("RUN", "已清理遗留的候选目录", json!({ "path": path.to_string_lossy() }));
+            for kept in orchestrator::orphans::unaccounted(&std::env::temp_dir(), owner, &references) {
+                logging::warn("WORKTREE", "遗留的候选目录留着没删", json!({ "path": kept.path.to_string_lossy(), "why": kept.why }));
             }
         });
     }

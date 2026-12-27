@@ -54,6 +54,7 @@ export const FILE_SECONDS = {
   'access.test.ts': 8,
   'lifecycle.test.ts': 28,
   'sessions.test.ts': 6,
+  'session-delete.test.ts': 60,
   'stdin-exit.test.ts': 21,
   'shutdown-idle-connection.test.ts': 1,
   'legacy-db.test.ts': 50,

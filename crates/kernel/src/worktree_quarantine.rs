@@ -727,19 +727,24 @@ pub struct Reclaimed {
     pub dropped: Vec<String>,
 }
 
-/// The repository a linked work tree belongs to, from its `.git` file.
-pub fn owning_repository(dir: &Path) -> Option<PathBuf> {
+/// Where git has its notes of the linked work tree `dir` (`<repository>/.git/worktrees/<name>`), from its `.git` file.
+/// Git writes a path relative to the folder there with `worktree.useRelativePaths`.
+pub fn linked(dir: &Path) -> Option<PathBuf> {
     let meta = std::fs::symlink_metadata(dir.join(".git")).ok()?;
     if !meta.is_file() || meta.len() > 4096 {
         return None;
     }
     let content = std::fs::read_to_string(dir.join(".git")).ok()?;
-    let gitdir = Path::new(content.lines().next()?.strip_prefix("gitdir:")?.trim());
-    let worktrees = gitdir.parent()?;
-    if worktrees.file_name()? != "worktrees" {
-        return None;
-    }
-    let common = worktrees.parent()?;
+    let line = content.lines().next()?.strip_prefix("gitdir:")?.trim();
+    let gitdir = if Path::new(line).is_absolute() { PathBuf::from(line) } else { lexical(&dir.join(line)) };
+    let kept_there = !line.is_empty() && gitdir.parent()?.file_name()? == "worktrees";
+    kept_there.then_some(gitdir)
+}
+
+/// The repository a linked work tree belongs to, from its `.git` file.
+pub fn owning_repository(dir: &Path) -> Option<PathBuf> {
+    let gitdir = linked(dir)?;
+    let common = gitdir.parent()?.parent()?;
     if common.file_name()? == ".git" { common.parent().map(Path::to_path_buf) } else { Some(common.to_path_buf()) }
 }
 
@@ -884,6 +889,7 @@ impl Worktrees {
                     leftovers::may_drop(&workspace, &name).await?;
                 }
                 if remove_missing_registration {
+                    leftovers::may_forget(&workspace, path).await?;
                     worktree::git(&workspace, &["worktree", "remove", &text(path)]).await;
                 }
                 if own && !self.quarantine_list().is_shutting_down() {

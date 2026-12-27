@@ -320,6 +320,12 @@ impl Registry {
         runs
     }
 
+    /// Whether a member of the session is at work, or a run of it is not over yet.
+    pub fn at_work(&self, session_id: &str) -> bool {
+        self.runtimes().iter().any(|rt| rt.session_id == session_id)
+            || self.runs_of_session(session_id).iter().any(|(_, ctl)| !ctl.feedback.load(std::sync::atomic::Ordering::SeqCst))
+    }
+
     /// Registers a new run; `None` when one with this id is already held, or when the session was
     /// stopped after the run was asked for. A stop looks for runs after it has raised the epoch, so it
     /// finds the run here or the run is refused.
@@ -533,7 +539,7 @@ pub async fn approval_workspace(workspace_key: &str) -> Map<String, Value> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     #[test]
@@ -648,7 +654,7 @@ mod tests {
         drop(b);
     }
 
-    fn sample_run(run_id: &str, session_id: &str) -> (Run, watch::Sender<bool>) {
+    pub(crate) fn sample_run(run_id: &str, session_id: &str) -> (Run, watch::Sender<bool>) {
         let (tx, rx) = watch::channel(false);
         let run = Run {
             run_id: run_id.into(),

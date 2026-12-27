@@ -133,7 +133,7 @@ async fn prune_removes_folders_of_sessions_that_are_gone() {
     std::fs::create_dir_all(worktrees.base().join("empty")).unwrap();
     std::fs::write(worktrees.base().join("stray.txt"), "x").unwrap();
     let removed = worktrees.prune_stale(Some(&["kept".to_string()])).await;
-    assert_eq!(removed, 3);
+    assert_eq!(removed, 2, "the file is none of the kernel's");
     assert!(worktrees.base().join("kept").join("t1").exists());
     assert!(!worktrees.base().join("gone").exists());
 }
@@ -818,10 +818,10 @@ async fn prune_stale_without_active_list_keeps_fresh_sessions() {
     std::fs::write(worktrees.base().join("stray.txt"), "x").unwrap();
 
     let removed = worktrees.prune_stale(None).await;
-    assert_eq!(removed, 2, "empty folder and stray file removed; fresh non-empty session kept");
+    assert_eq!(removed, 1, "empty folder removed; fresh non-empty session and a file the kernel did not make kept");
     assert!(worktrees.base().join("fresh").join("t1").exists());
     assert!(!worktrees.base().join("empty").exists());
-    assert!(!worktrees.base().join("stray.txt").exists());
+    assert!(worktrees.base().join("stray.txt").exists());
 }
 
 #[tokio::test]

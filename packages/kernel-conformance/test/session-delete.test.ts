@@ -114,13 +114,23 @@ describe('deleting a conversation', () => {
     assert.ok(existsSync(file));
     assert.equal((await kernel.api<any>('GET /api/sessions/{id}', { params: { id } })).status, 200);
 
-    // Once it has been stopped, there is an answer again: gone, or what the member left.
+    // Once it has been stopped there is an answer again. (Stopping a member removes its work tree, as before; so here is
+    // one that was left behind, in the folder of its thread.)
     assert.equal((await kernel.api<any>('POST /api/sessions/{id}/stop-all', { params: { id } })).status, 200);
+    const dir = running.thread.worktreePath;
+    await until(() => !existsSync(dir), 'the member has been stopped');
+    git(kernel.workspace, 'worktree', 'prune');
+    git(kernel.workspace, 'worktree', 'add', '-q', '--detach', dir, 'HEAD');
+    writeFileSync(path.join(dir, 'left.txt'), 'left behind\n');
     const then = await until(async () => {
       const answer = await kernel.api<any>('DELETE /api/sessions/{id}', { params: { id } });
       return answer.body.code === 'SESSION_AT_WORK' ? undefined : answer;
     }, 'nobody is at work any more');
-    assert.ok(then.status === 200 || then.body.code === 'SESSION_HAS_WORK', JSON.stringify(then.body));
+    assert.equal(then.body.code, 'SESSION_HAS_WORK', JSON.stringify(then.body));
+    const [member] = then.body.members;
+    assert.deepEqual([member.name, member.title], [running.thread.agentName, running.thread.title], 'the user is told who it was');
+    assert.ok(member.name);
+    assert.match(member.goes.join(), /left\.txt/);
   });
 });
 

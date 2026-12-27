@@ -22,6 +22,9 @@ use crate::worktree_quarantine::{Quarantine, Target};
 #[path = "worktree_leftovers.rs"]
 pub(crate) mod leftovers;
 
+#[path = "worktree_deleting.rs"]
+pub(crate) mod deleting;
+
 pub(crate) const GIT_TIME_LIMIT: Duration = Duration::from_secs(15);
 const GIT_OUTPUT_BYTES: usize = 10 * 1024 * 1024;
 const SETUP_TIME_LIMIT: Duration = Duration::from_secs(30);
@@ -193,6 +196,8 @@ pub enum WorktreeError {
     CommandCheck(String),
     /// Every folder of the thread is quarantined or in use.
     NoSlot,
+    /// A folder or a branch of the same name is there, with something nothing else has.
+    Leftover(String),
 }
 
 impl std::fmt::Display for WorktreeError {
@@ -207,6 +212,7 @@ impl std::fmt::Display for WorktreeError {
             WorktreeError::NotApproved { refused: false, .. } => write!(f, "这个工作区的初始化命令需要你确认后才会执行，本次没有执行"),
             WorktreeError::CommandCheck(reason) => write!(f, "{reason}"),
             WorktreeError::NoSlot => write!(f, "同一线程的工作树目录均处于隔离中"),
+            WorktreeError::Leftover(why) => write!(f, "同名的旧工作树或分支里有别处没有的成果，没有覆盖它：{why}"),
         }
     }
 }
@@ -427,15 +433,19 @@ impl Worktrees {
 
         let (dir, branch) = self.pick_slot(workspace, session_id, thread_id).await?;
         let dir_text = dir.to_string_lossy().to_string();
-        // A leftover from an earlier run (idle: pick_slot checked) is removed first.
-        if dir.exists() {
-            git(workspace, &["worktree", "remove", "--force", &dir_text]).await;
-            if dir.exists() {
-                let _ = std::fs::remove_dir_all(&dir);
+        let id = branch.trim_start_matches("agentoffice/");
+        // A leftover from an earlier run (idle: pick_slot checked) makes room, unless something in it would be lost.
+        if dir.symlink_metadata().is_ok() {
+            // The shared folders are the workspace's own.
+            let custom = &read_config(workspace)["worktree"]["sharedDirs"];
+            let shared_links = shared_dir_candidates(workspace, custom);
+            unlink_shared_dirs(&Context { execution_path: dir.clone(), shared_links, ..Context::default() });
+            if let Err(why) = leftovers::take_away(&dir).await {
+                self.link_shared_dirs(workspace, &dir, custom).await;
+                return Err(WorktreeError::Leftover(why));
             }
         }
-        // A missing branch is fine here.
-        delete_branch(workspace, &branch, None, GIT_TIME_LIMIT).await;
+        leftovers::drop_branch(workspace, id).await.map_err(WorktreeError::Leftover)?;
         let _ = std::fs::create_dir_all(self.base.join(session_id));
         let added = git(workspace, &["worktree", "add", "-b", &branch, &dir_text, "HEAD"]).await;
         if !added.ok || !dir.exists() {
@@ -534,48 +544,6 @@ impl Worktrees {
         let mut found: Vec<PathBuf> = entries.flatten().map(|e| e.path()).filter(|p| p.is_dir() && p.join(".git").exists()).collect();
         found.sort();
         found
-    }
-
-    /// `cleanupSessionWorktrees`: only for a session the user deleted. Whatever is in its folders goes with it.
-    pub async fn cleanup_session(&self, session_id: &str) {
-        if session_id.is_empty() || session_id.contains('/') || session_id.contains('\\') || session_id.contains("..") {
-            return;
-        }
-        let dir = self.base.join(session_id);
-        if !is_inside(&dir, &self.base) || !dir.is_dir() {
-            return;
-        }
-        let entries: Vec<PathBuf> = std::fs::read_dir(&dir).map(|d| d.flatten().map(|e| e.path()).collect()).unwrap_or_default();
-        let mut kept = Vec::new();
-        for thread in entries.iter().filter(|p| p.is_dir()) {
-            // Quarantined or still used folders stay as they are (and so does the session folder).
-            let name = thread.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-            let target = Target {
-                path: thread.clone(),
-                workspace_path: crate::worktree_quarantine::owning_repository(thread).unwrap_or_else(|| thread.clone()),
-                branch_name: thread.join(".git").exists().then(|| format!("agentoffice/{name}")),
-                thread_id: None,
-            };
-            if self.guard(&target, "清理").await {
-                kept.push(thread.clone());
-                continue;
-            }
-            if thread.join(".git").exists() {
-                let text = thread.to_string_lossy().to_string();
-                git(thread, &["worktree", "remove", "--force", &text]).await;
-            }
-        }
-        if kept.is_empty() {
-            let _ = std::fs::remove_dir_all(&dir);
-            return;
-        }
-        for entry in entries.iter().filter(|p| !kept.contains(p)) {
-            if entry.symlink_metadata().is_ok_and(|m| m.is_dir() && !m.file_type().is_symlink()) {
-                let _ = std::fs::remove_dir_all(entry);
-            } else if std::fs::remove_file(entry).is_err() {
-                let _ = std::fs::remove_dir(entry);
-            }
-        }
     }
 }
 

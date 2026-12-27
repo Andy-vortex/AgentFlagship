@@ -18,6 +18,7 @@ use crate::orchestrator::skill_use;
 use crate::org::effective::Applied;
 use crate::org::supervise;
 use crate::server::{JSON_BODY_LIMIT, PROTOCOL_VERSION, Shared, json_response, parse_json, read_body, to_the_end};
+use crate::worktree::{Worktrees, deleting};
 use crate::{history, logging, repo, uploads, util};
 
 mod memories;
@@ -276,35 +277,88 @@ async fn update_session(State(state): State<Shared>, Path(id): Path<String>, hea
     ok(json!({ "session": updated }))
 }
 
-async fn delete_session(State(state): State<Shared>, Path(id): Path<String>) -> ApiResult<Response> {
-    let target = id.clone();
-    let deleted = state
-        .db
-        .call(move |conn| {
-            let deleted = repo::delete_session(conn, &target)?;
-            if deleted {
-                repo::forget_draft(conn, &target)?;
-            }
-            Ok(deleted)
+/// Goes at once and for good, with the work trees of its members; the window waits before it asks for this. Refused
+/// while a member is at work, and when a work tree has something nothing else has: that is told, and it takes the
+/// digest of what was told (`?discard=`) to delete it.
+pub(crate) async fn delete_session(State(state): State<Shared>, Path(id): Path<String>, Query(query): Q) -> ApiResult<Response> {
+    let sid = id.clone();
+    let threads = state.db.call(move |conn| repo::get_session(conn, &sid)?.map(|_| repo::members_of(conn, &sid)).transpose()).await?;
+    let threads = threads.ok_or_else(ApiError::session_not_found)?;
+    nobody_at_work(&state, &id)?;
+    let worktrees = Worktrees::new(&state.data_dir);
+    let left = worktrees.left_by(&id).await;
+    let (seen, discard) = (deleting::seen(&left), query.get("discard"));
+    if left.iter().any(|l| l.asks()) && discard != Some(&seen) {
+        return Ok(json_response(StatusCode::CONFLICT, has_work(&left, &threads, &seen, discard.is_some())));
+    }
+    to_the_end(async move {
+        nobody_at_work(&state, &id)?;
+        let target = id.clone();
+        let deleted = state
+            .db
+            .call(move |conn| {
+                let deleted = repo::delete_session(conn, &target)?;
+                if deleted {
+                    repo::forget_draft(conn, &target)?;
+                }
+                Ok(deleted)
+            })
+            .await?;
+        if !deleted {
+            return Err(ApiError::session_not_found());
+        }
+        let stays: Vec<String> = left.iter().flat_map(|l| l.stays.clone()).collect();
+        if !id.is_empty() && !id.contains('/') && !id.contains('\\') && !id.contains("..") {
+            let dir = state.data_dir.join("uploads").join(&id);
+            tokio::spawn(async move {
+                for kept in worktrees.give_up(&id, &left).await {
+                    let path = kept.path.to_string_lossy();
+                    logging::warn("WORKTREE", "对话已删除，成员的工作树留着没删", json!({ "path": path, "why": kept.why }));
+                }
+            });
+            tokio::spawn(async move {
+                if let Err(error) = tokio::fs::remove_dir_all(&dir).await
+                    && error.kind() != std::io::ErrorKind::NotFound
+                {
+                    logging::warn("HTTP", "删除会话附件目录失败", json!({ "error": error.to_string() }));
+                }
+            });
+        }
+        ok(json!({ "ok": true, "stays": stays }))
+    })
+    .await?
+}
+
+/// Its work tree is not taken from under a member that writes there.
+fn nobody_at_work(state: &Shared, session: &str) -> ApiResult<()> {
+    if state.orchestrator.registry().at_work(session) {
+        return Err(ApiError::conflict("还有成员在干活，这段对话没有删", Some("SESSION_AT_WORK")));
+    }
+    Ok(())
+}
+
+/// What the user is asked before the conversation goes: which member left what where.
+fn has_work(left: &[deleting::Left], threads: &[Value], seen: &str, changed: bool) -> Value {
+    let members: Vec<Value> = left
+        .iter()
+        .filter(|l| l.asks())
+        .map(|l| {
+            let name = l.name();
+            // `<thread>`, or `<thread>-r2` … when the first folder was taken.
+            let of =
+                |t: &&Value| t["id"].as_str().is_some_and(|id| name.strip_prefix(id).is_some_and(|r| r.is_empty() || r.starts_with("-r")));
+            let thread = threads.iter().find(of).unwrap_or(&Value::Null);
+            let word = |key: &str| thread[key].as_str().unwrap_or_default();
+            json!({ "thread": name, "name": word("agentName"), "title": word("title"), "path": l.path.to_string_lossy(),
+                "goes": l.goes, "stays": l.stays })
         })
-        .await?;
-    if !deleted {
-        return Err(ApiError::session_not_found());
-    }
-    if !id.is_empty() && !id.contains('/') && !id.contains('\\') && !id.contains("..") {
-        let dir = state.data_dir.join("uploads").join(&id);
-        let worktrees = crate::worktree::Worktrees::new(&state.data_dir);
-        let session = id.clone();
-        tokio::spawn(async move { worktrees.cleanup_session(&session).await });
-        tokio::spawn(async move {
-            if let Err(error) = tokio::fs::remove_dir_all(&dir).await
-                && error.kind() != std::io::ErrorKind::NotFound
-            {
-                logging::warn("HTTP", "删除会话附件目录失败", json!({ "error": error.to_string() }));
-            }
-        });
-    }
-    ok(json!({ "ok": true }))
+        .collect();
+    let error = if changed {
+        "你看过以后，成员留下的东西又变了，没有删"
+    } else {
+        "成员的工作树里有别处没有的成果，没有删"
+    };
+    json!({ "error": error, "code": "SESSION_HAS_WORK", "seen": seen, "changed": changed, "members": members })
 }
 
 async fn get_draft(State(state): State<Shared>, Path(id): Path<String>) -> ApiResult<Response> {

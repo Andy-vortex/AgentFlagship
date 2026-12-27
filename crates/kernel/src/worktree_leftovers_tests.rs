@@ -42,7 +42,7 @@ fn lose_the_database(data: &Path) {
 }
 
 /// Every file below `dir` with its bytes, and every folder.
-fn contents(dir: &Path) -> BTreeMap<PathBuf, Option<Vec<u8>>> {
+pub(in crate::worktree) fn contents(dir: &Path) -> BTreeMap<PathBuf, Option<Vec<u8>>> {
     let (mut all, mut open) = (BTreeMap::new(), vec![dir.to_path_buf()]);
     while let Some(next) = open.pop() {
         for entry in fs::read_dir(&next).unwrap().flatten() {
@@ -56,36 +56,36 @@ fn contents(dir: &Path) -> BTreeMap<PathBuf, Option<Vec<u8>>> {
     all
 }
 
-async fn run(dir: &Path, args: &[&str]) {
+pub(in crate::worktree) async fn run(dir: &Path, args: &[&str]) {
     let done = git(dir, args).await;
     assert!(done.ok, "git {args:?}: {}", done.stderr);
 }
 
-async fn commit(dir: &Path, file: &str) {
+pub(in crate::worktree) async fn commit(dir: &Path, file: &str) {
     fs::write(dir.join(file), "work\n").unwrap();
     run(dir, &["add", "-A"]).await;
     run(dir, &["commit", "-q", "-m", file]).await;
 }
 
-struct Place {
-    ws: TestDir,
+pub(in crate::worktree) struct Place {
+    pub ws: TestDir,
     _data: TestDir,
-    trees: Worktrees,
-    db: (crate::db::Db, TestDir),
+    pub trees: Worktrees,
+    pub db: (crate::db::Db, TestDir),
 }
 
 impl Place {
-    async fn new(label: &str) -> Place {
+    pub async fn new(label: &str) -> Place {
         let data = test_dir(&format!("{label}-data"));
         let trees = Worktrees::with_quarantine(&data, Quarantine::memory());
         Place { ws: repo(label).await, trees, _data: data, db: db(&format!("{label}-db")) }
     }
 
-    async fn member(&self, session: &str, thread: &str) -> Context {
+    pub async fn member(&self, session: &str, thread: &str) -> Context {
         self.trees.prepare(&self.db.0, &self.ws, session, thread, Some("HEAD")).await.unwrap()
     }
 
-    async fn branch(&self, name: &str) -> bool {
+    pub async fn branch(&self, name: &str) -> bool {
         git(&self.ws, &["rev-parse", "--verify", "--quiet", &format!("refs/heads/{name}")]).await.ok
     }
 }
@@ -161,7 +161,7 @@ async fn a_start_that_cannot_read_the_sessions_takes_nothing_away() {
 }
 
 /// Leaves something in the work tree `dir` of `ws` that nothing else has, and says what is told about it.
-async fn leave(case: &str, ws: &Path, dir: &Path) -> &'static str {
+pub(in crate::worktree) async fn leave(case: &str, ws: &Path, dir: &Path) -> &'static str {
     const FILES: &str = "有改过但没提交，或者没有记录过的文件：";
     const COMMITS: &str = "有提交还没有合入：";
     const UNKNOWN: &str = "git 答不出里面有没有别处没有的成果";
