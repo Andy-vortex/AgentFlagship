@@ -890,8 +890,19 @@ where
     if status == "PASSED" && !aborted {
         let scope: Option<Vec<String>> =
             job.task["writeScope"].as_array().map(|w| w.iter().filter_map(Value::as_str).map(str::to_string).collect());
-        let staged =
-            integration.stage(&ctx, &job.base, scope.as_deref(), super::readback::take_blobs(tid)).await.map_err(|e| e.to_string())?;
+        let staged = match integration.stage(&ctx, &job.base, scope.as_deref(), super::readback::take_blobs(tid)).await {
+            Ok(staged) => staged,
+            Err(e) => {
+                if going_on {
+                    let why = carry_on::why_refused(&integration, &e).await;
+                    let mut run = run_ref.lock().await;
+                    if let Some(a) = run.attempts_mut().iter_mut().find(|a| a["id"] == attempt_id.as_str()) {
+                        a[carry_on::REFUSED] = json!(why);
+                    }
+                }
+                return Err(e.to_string());
+            }
+        };
         if state.orchestrator.shutting_down() || exit_confirm::is_shutdown_abandoned(state) {
             return Ok(None);
         }

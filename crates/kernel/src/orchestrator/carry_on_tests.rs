@@ -32,13 +32,17 @@ pub(super) fn has(preview: &Value, action: &str) -> bool {
     preview["actions"].as_array().unwrap().iter().any(|a| a == action)
 }
 
-pub(super) async fn click(f: &Fixture, state: &Shared, preview: &Value, action: &str) -> Result<Value, crate::error::ApiError> {
+pub(super) fn request(preview: &Value, action: &str) -> Value {
     let mut request = recovery_request(preview, action);
     request["idempotencyKey"] = json!(format!("{action}-{}", preview["revision"]));
     if action == "resume" && preview["continues"].is_object() {
         request["shown"] = preview["continues"]["shown"].clone();
     }
-    recovery_ops::confirm(state, &f.session_id, RUN_ID, &request).await
+    request
+}
+
+pub(super) async fn click(f: &Fixture, state: &Shared, preview: &Value, action: &str) -> Result<Value, crate::error::ApiError> {
+    recovery_ops::confirm(state, &f.session_id, RUN_ID, &request(preview, action)).await
 }
 
 /// The run once it has ended again, in `phase`.

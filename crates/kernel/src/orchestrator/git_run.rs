@@ -631,6 +631,18 @@ impl RunIntegration {
         self.check_recovery_candidate(&Answers::never_reused(), &state).await
     }
 
+    /// Whether the candidate is there as this run left it: work tree, branch and commit. `false` also when Git does not say.
+    pub async fn stands(&self) -> bool {
+        self.assert_candidate(&*self.state.lock().await).await.is_ok()
+    }
+
+    /// Whether the candidate's commit is on its branch, whatever became of the work tree.
+    pub async fn on_its_branch(&self) -> bool {
+        let state = self.state.lock().await;
+        let reference = format!("refs/heads/{}", self.candidate_branch);
+        assert_ancestor(&self.workspace, &state.integrated, &reference).await.is_ok()
+    }
+
     /// `sourceRef`: the candidate's current commit.
     pub async fn source_ref(&self) -> String {
         self.state.lock().await.integrated.clone()

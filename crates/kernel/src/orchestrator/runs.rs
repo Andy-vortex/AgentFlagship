@@ -267,11 +267,18 @@ fn what_now(conn: &Connection, run: &Value) -> ApiResult<String> {
     Ok(carry_on::what_now(run, tries))
 }
 
+/// What is told of a stored run that is back where it was: how it stands, and then what the user can do.
+fn back_told(conn: &Connection, run: &Value, between: &str) -> ApiResult<String> {
+    let stands = carry_on::seems_there(run);
+    let now = if stands { format!("{between}{}", what_now(conn, run)?) } else { String::new() };
+    Ok(format!("{}{now}", carry_on::back_again(run, stands)))
+}
+
 /// A run whose dispatch failed before anything of it was started.
 pub fn mark_unstarted(conn: &Connection, run_id: &str, why: &str) -> ApiResult<()> {
     if let Some(mut run) = get_run(conn, run_id)? {
         if carry_on::put_back_stored(&mut run) {
-            run["summary"] = json!(format!("{why}{}{}", carry_on::back_again(&run), what_now(conn, &run)?));
+            run["summary"] = json!(format!("{why}{}", back_told(conn, &run, "")?));
         } else {
             run["interruptedPhase"] = run["phase"].clone();
             run["phase"] = json!("INTERRUPTED");
@@ -352,7 +359,7 @@ pub fn recover_where(conn: &mut Connection, wanted: impl Fn(&str) -> bool) -> Ap
         // A "go on" that did not come to its end is as if nobody had clicked.
         let mut before = run.clone();
         if carry_on::put_back_stored(&mut before) {
-            note = format!("续做因重启而中断，没有自动重跑，{}\n{}", carry_on::back_again(&before), what_now(&tx, &before)?);
+            note = format!("续做因重启而中断，没有自动重跑，{}", back_told(&tx, &before, "\n")?);
             next = before;
         }
         next["summary"] = json!(note);

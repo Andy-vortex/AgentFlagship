@@ -37,7 +37,7 @@ fn stands(run: &Value) -> Value {
 }
 
 /// After a click that came to nothing: all is as it was, but for one try of each task that was started.
-async fn is_back(f: &Fixture, state: &Shared, before: &Value, tries: i64) -> (Value, Value) {
+pub(super) async fn is_back(f: &Fixture, state: &Shared, before: &Value, tries: i64) -> (Value, Value) {
     let run = f.snapshot().await;
     assert_eq!(stands(&run), stands(before), "{}", run["summary"]);
     let seen = f.preview(state).await;
@@ -49,7 +49,7 @@ async fn is_back(f: &Fixture, state: &Shared, before: &Value, tries: i64) -> (Va
 }
 
 /// What was there before the click is merged, commit for commit.
-async fn merges(f: &mut Fixture, state: &Shared, seen: &Value, before: &Value) {
+pub(super) async fn merges(f: &mut Fixture, state: &Shared, seen: &Value, before: &Value) {
     assert_eq!(f.head(), f.baseline);
     click(f, state, seen, "publish").await.unwrap();
     assert_eq!(json!(f.head()), before["candidateSha"]);
@@ -95,22 +95,29 @@ async fn a_go_that_brings_a_part_leaves_what_could_be_merged() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_go_that_cannot_be_started_is_as_if_nobody_had_clicked() {
     let (mut f, state, before) = waiting("PASS", "REVIEWED").await;
-    let seen = f.preview(&state).await;
+    let mut seen = f.preview(&state).await;
     let folder = f.workspace.to_string_lossy().into_owned();
-    // As soon as the click is stored, the session is no longer the one that was approved.
-    let breaks = "CREATE TRIGGER breaks AFTER INSERT ON app_settings
-                  WHEN NEW.key GLOB 'orchestration_run:*' AND json_extract(NEW.value_json, '$.phase') = 'PREPARING'
-                  BEGIN UPDATE sessions SET workspace_path = 'elsewhere'; END";
-    state.db.call(move |conn| Ok(conn.execute_batch(breaks)?)).await.unwrap();
-    let refused = click(&f, &state, &seen, "resume").await.unwrap_err();
-    assert!(!refused.message.is_empty());
-    let mend = move |conn: &mut rusqlite::Connection| {
-        conn.execute_batch("DROP TRIGGER breaks")?;
-        Ok(conn.execute("UPDATE sessions SET workspace_path = ?", [folder])?)
-    };
-    state.db.call(mend).await.unwrap();
-    assert_eq!(started(&f, "api"), 0);
-    let (_, seen) = is_back(&f, &state, &before, 2).await;
+    // As soon as the click is stored, the session is no longer the one that was approved; or, later, once the new
+    // candidate is there, the member's entry cannot be stored.
+    let other = "CREATE TRIGGER breaks AFTER INSERT ON app_settings
+                 WHEN NEW.key GLOB 'orchestration_run:*' AND json_extract(NEW.value_json, '$.phase') = 'PREPARING'
+                 BEGIN UPDATE sessions SET workspace_path = 'elsewhere'; END";
+    let full = "CREATE TRIGGER breaks BEFORE INSERT ON thread_nodes BEGIN SELECT RAISE(ABORT, 'disk full'); END";
+    for breaks in [other, full] {
+        state.db.call(move |conn| Ok(conn.execute_batch(breaks)?)).await.unwrap();
+        let refused = click(&f, &state, &seen, "resume").await.unwrap_err();
+        assert!(!refused.message.is_empty());
+        let folder = folder.clone();
+        let mend = move |conn: &mut rusqlite::Connection| {
+            conn.execute_batch("DROP TRIGGER breaks")?;
+            Ok(conn.execute("UPDATE sessions SET workspace_path = ?", [folder])?)
+        };
+        state.db.call(mend).await.unwrap();
+        assert_eq!(started(&f, "api"), 0);
+        let left = git(&f.workspace, &["for-each-ref", "--format=%(refname:short)", "refs/heads/agentoffice/run-*"]);
+        assert_eq!(json!(left), before["candidateBranch"], "no empty branch is left");
+        seen = is_back(&f, &state, &before, 2).await.1;
+    }
     merges(&mut f, &state, &seen, &before).await;
 }
 
@@ -179,7 +186,7 @@ async fn a_check_that_is_done_again_is_judged_by_what_it_says() {
     merges(&mut f, &state, &seen, &before).await;
 }
 
-async fn until(what: &str, done: impl AsyncFn() -> bool) {
+pub(super) async fn until(what: &str, done: impl AsyncFn() -> bool) {
     let from = Instant::now();
     while !done().await {
         assert!(from.elapsed() < Duration::from_secs(60), "{what}");

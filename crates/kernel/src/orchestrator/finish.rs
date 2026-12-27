@@ -245,7 +245,11 @@ pub async fn finish(state: &Shared, run_ref: RunRef) {
     let outcome: Result<Outcome, String> = if run.cancelled || run.aborted() {
         Ok(Outcome::Done { phase: "INTERRUPTED", result: CANCELLED.into(), reviewed: false, keep: changed })
     } else if carry_on::going_on(&run) && ended.is_empty() && (candidate.is_none() || !failed.is_empty()) {
-        let result = "有任务没有交回可以用的结果，没有再复核。".to_string();
+        let result = match carry_on::any_refused(&run) {
+            true => "有任务做完了，但做出来的没能收进候选（原因和位置在上面），没有再复核。",
+            false => "有任务没有交回可以用的结果，没有再复核。",
+        }
+        .to_string();
         Ok(Outcome::Done { phase: "BLOCKED", result, reviewed: false, keep: true })
     } else if candidate.is_some() && !sha.is_empty() && relay {
         run.evidence.insert("blockReason".into(), json!("WORK_INCOMPLETE"));
@@ -333,15 +337,16 @@ pub async fn finish(state: &Shared, run_ref: RunRef) {
             (phase, result, reviewed, keep) = ("INTERRUPTED", CANCELLED.into(), false, changed);
         }
     }
-    // A "go on" is over. A new delivery that passed its review takes the place of the one before, whose commits it holds;
-    // so does what the user stopped. After anything else the run is what it was before the click.
-    let (mut beside, mut back) = (None, false);
+    // A "go on" is over. A new delivery that passed its review takes the place of the one before, whose commits it holds.
+    // So does what the user stopped. After anything else the run is what it was before the click.
+    let (mut beside, mut back, mut placed) = (None, false, false);
     if carry_on::going_on(&run) {
         let stopped = run.cancelled || run.aborted() || !ended.is_empty();
         if !stopped && !(reviewed && phase == "REVIEWED") {
             if let Some(before) = carry_on::put_back(&mut run).await {
                 let now = run.snapshot(before.phase, None);
-                result = format!("续做没有做成，{}\n\n这一次：{result}", carry_on::back_again(&now));
+                result = format!("续做没有做成，{}\n\n这一次：{result}", carry_on::back_again(&now, before.stands));
+                placed = !before.stands;
                 (phase, reviewed, keep, back) = (before.phase, false, true, true);
                 (sha, beside) = (before.sha, before.fork);
             }
@@ -350,7 +355,7 @@ pub async fn finish(state: &Shared, run_ref: RunRef) {
             run.evidence.insert(carry_on::CONTINUED.into(), Value::Null);
         }
     }
-    report(state, &mut run, &threads, &sha, relay && !back, Ended { phase, result, reviewed, keep, back, beside }).await;
+    report(state, &mut run, &threads, &sha, relay && !back, Ended { phase, result, reviewed, keep, back, placed, beside }).await;
 }
 
 /// What the review of a run came to. `keep`: its candidate branch stays.
@@ -361,6 +366,8 @@ pub(super) struct Ended {
     pub keep: bool,
     /// The run is what it was before a "go on".
     pub back: bool,
+    /// The result says already where everything is and what can be done.
+    pub placed: bool,
     /// Another candidate of the run that nobody needs any more, and whether its branch stays.
     pub beside: Option<(Arc<RunIntegration>, bool)>,
 }
@@ -373,7 +380,7 @@ fn task_of(run: &Run, attempts: &[Value], thread: &Value) -> Option<String> {
 
 /// The last part of `finishManagedRun`: stores the end of the run with its message, and puts the candidate away.
 pub(super) async fn report(state: &Shared, run: &mut Run, threads: &[Value], sha: &str, relay: bool, ended: Ended) {
-    let Ended { phase, mut result, reviewed, keep, back, beside } = ended;
+    let Ended { phase, mut result, reviewed, keep, back, placed, beside } = ended;
     let candidate = run.integration.clone();
     let candidate_label = match &candidate {
         Some(c) if sha != c.original_head => format!("候选分支：`{}`（`{}`）。", c.candidate_branch, &sha[..12.min(sha.len())]),
@@ -381,7 +388,7 @@ pub(super) async fn report(state: &Shared, run: &mut Run, threads: &[Value], sha
     };
     // The branch lives in the internal copy, where the user has no business.
     let local = run.evidence.get("targetKind") == Some(&json!(crate::local::work::LOCAL_FOLDER));
-    if !candidate_label.is_empty() && keep && !local {
+    if !candidate_label.is_empty() && keep && !local && !placed {
         result.push_str(&format!("\n\n{candidate_label}"));
     }
     let attempts = run.attempts();
@@ -400,7 +407,7 @@ pub(super) async fn report(state: &Shared, run: &mut Run, threads: &[Value], sha
         let tries = carry_on::tries_left(&attempts, &again, limit);
         let told = if waits && tries == 0 { QuotaStop::without_going_on(told) } else { told.clone() };
         result.push_str(&format!("\n\n{told}"));
-        if waits {
+        if waits && !placed {
             result.push_str(&format!("\n{}", carry_on::what_now(&run.snapshot(phase, None), tries)));
         }
     }

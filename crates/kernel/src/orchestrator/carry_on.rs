@@ -9,6 +9,9 @@
 //!   run is what it was before the click (`put_back`, `put_back_stored`), less one try of each task that was
 //!   started, and what the go made is named (`left_behind`).
 //!
+//! Whatever was paid for is in the candidate, or the user is told where it is (`made`): the ways are listed in
+//! `carry_on_place_tests.rs`.
+//!
 //! `claim` keeps what the run was in its `continued` for as long as the go lasts.
 
 use std::path::Path;
@@ -17,10 +20,11 @@ use std::sync::Arc;
 use serde_json::{Map, Value, json};
 
 use super::delivery::{ASIDE, affected_tasks, held};
-use super::git_run::RunIntegration;
+use super::git_run::{GitError, RunIntegration};
 use super::managed::Run;
 use super::recovery::retries_left;
 use super::stopping::has_ended_task;
+use super::text::js_head;
 use crate::local::publish::said_of_theirs;
 use crate::local::work::LOCAL_FOLDER;
 
@@ -28,8 +32,10 @@ use crate::local::work::LOCAL_FOLDER;
 pub const SENT_BACK: &str = "sentBack";
 /// The run as it was before the user's click.
 pub const CONTINUED: &str = "continued";
-/// What goes that came to nothing have made and where it is, oldest first: `[{branch?, paths}]`.
+/// What goes that came to nothing have made and where it is, oldest first: what `made` says of each.
 pub const LEFT: &str = "leftBehind";
+/// Of an attempt: why the candidate could not take what its member delivered.
+pub const REFUSED: &str = "refused";
 
 /// What describes one candidate: put aside by a click, and brought back with it.
 const OF_CANDIDATE: [&str; 9] =
@@ -157,6 +163,48 @@ pub fn going_on(run: &Run) -> bool {
     run.evidence.get(CONTINUED).is_some_and(Value::is_object)
 }
 
+/// Whether the candidate took what the member of `attempt` delivered.
+fn taken_in(attempt: &Value) -> bool {
+    attempt["receipt"] == "PASSED" && attempt["after"].is_string()
+}
+
+/// What the `attempts` of one go have made and where it is, or null: on its own branch (`branch`, when anything is on
+/// it), in the work tree of that (`path`), and in the folders of members whose work was not taken in, as it was not
+/// finished (`paths`) or as the candidate refused it (`refused`). A folder that was cleared held nothing more.
+fn made(attempts: &[Value], branch: Option<Value>, path: Option<&str>) -> Value {
+    let there = |a: &&Value| a["path"].as_str().is_some_and(|p| Path::new(p).is_dir());
+    let (done, open): (Vec<&Value>, Vec<&Value>) =
+        attempts.iter().filter(|a| !taken_in(a)).filter(there).partition(|a| a["receipt"] == "PASSED");
+    let path = path.filter(|p| Path::new(p).is_dir());
+    if branch.is_none() && path.is_none() && done.is_empty() && open.is_empty() {
+        return Value::Null;
+    }
+    let paths: Vec<&Value> = open.into_iter().map(|a| &a["path"]).collect();
+    let refused: Vec<Value> = done.into_iter().map(|a| json!({"path": a["path"], "why": a[REFUSED]})).collect();
+    let branch = branch.unwrap_or_default();
+    json!({"branch": branch["branch"], "sha": branch["sha"], "gone": branch["gone"], "path": path, "paths": paths, "refused": refused})
+}
+
+fn on_branch(branch: &str, sha: &str, gone: bool) -> Value {
+    json!({"branch": branch, "sha": sha, "gone": gone})
+}
+
+/// Why `candidate` did not take a delivery, for the user. Ends no sentence.
+pub async fn why_refused(candidate: &RunIntegration, error: &GitError) -> String {
+    if !candidate.stands().await {
+        return "续做另开的候选分支或它的工作树对不上了，可能被别的操作删掉或改过".into();
+    }
+    match error {
+        GitError::DeliveryChanged(_) => {
+            "提交进去的内容和成员写下的不一样，可能是仓库的提交检查改动了文件；先处理好它，不然下次也收不进来".into()
+        }
+        GitError::Failed(said) => {
+            let said = said.split_whitespace().collect::<Vec<_>>().join(" ").replace('`', "'");
+            format!("Git 没有放行，说的是“{}”；先处理好它，不然下次也收不进来", js_head(&said, 200))
+        }
+    }
+}
+
 /// `attempts` of goes that came to nothing, as they stay on record.
 fn aside<'a>(attempts: impl Iterator<Item = &'a Value>) -> Vec<Value> {
     let mut all: Vec<Value> = attempts.cloned().collect();
@@ -179,17 +227,14 @@ pub fn add_tries(run: &mut Value, other: &Value) {
 
 /// Makes a run what it was before the click: `record` holds the fields of a stored run. The attempts made since stay in
 /// its list for the count of tries, before all that count again, and are marked as no part of the candidate. `branch` and
-/// `path` are where the go had its own candidate. The phase it is back in.
-fn restore(record: &mut Map<String, Value>, branch: Option<&str>, path: Option<&str>) -> Option<&'static str> {
+/// `path`: see `made`. The phase it is back in.
+fn restore(record: &mut Map<String, Value>, branch: Option<Value>, path: Option<&str>) -> Option<&'static str> {
     let before = record.get(CONTINUED).filter(|b| b.is_object())?.clone();
     let earlier = arr(&before["attempts"]);
     let now = record.get("attempts").map(arr).unwrap_or_default();
     let mut attempts = aside(now.iter().filter(|a| !earlier.iter().any(|e| e["id"] == a["id"])));
-    // What a member had written when it stopped is in the folder it worked in, unless that was cleared.
-    let unfinished = attempts.iter().filter(|a| a["receipt"] != "PASSED").filter_map(|a| a["path"].as_str());
-    let paths: Vec<&str> = path.into_iter().chain(unfinished).filter(|p| Path::new(p).is_dir()).collect();
     let mut left = record.get(LEFT).map(arr).unwrap_or_default().to_vec();
-    left.push(if branch.is_some() || !paths.is_empty() { json!({"branch": branch, "paths": paths}) } else { Value::Null });
+    left.push(made(&attempts, branch, path));
     record.insert(LEFT.into(), json!(left));
     attempts.extend(earlier.iter().cloned());
     for key in OF_CANDIDATE.into_iter().chain(["feedbackId", "resumed", "dismissed", "routes"]) {
@@ -240,18 +285,28 @@ pub fn cut_again(run: &Run, task: &str) -> bool {
     going_on(run) && last(&attempts, task).is_some_and(|a| a["unfinished"].as_str().is_some_and(|why| why != UNCHANGED))
 }
 
+/// The attempts a go has made so far.
+fn since<'a>(run: &'a Value, before: &'a Value) -> impl Iterator<Item = &'a Value> {
+    arr(&run["attempts"]).iter().filter(|a| !arr(&before["attempts"]).iter().any(|e| e["id"] == a["id"]))
+}
+
+/// Of a stored run whose go is not over: the branch of the go and its work tree, when anything was taken in there. They
+/// are still there: nobody closed them.
+fn of_its_own(run: &Value) -> Option<(Value, String)> {
+    let before = &run[CONTINUED];
+    let more = |a: &Value| taken_in(a) && a["before"] != a["after"];
+    let forked = run["candidateBranch"] != before["candidateBranch"] && since(run, before).any(more);
+    forked.then(|| (on_branch(s(run, "candidateBranch"), s(run, "candidateSha"), false), s(run, "candidatePath").to_string()))
+}
+
 /// `restore` for a stored run that did not come to its end (a restart, a start that failed). The user's own stop ends it.
 pub fn put_back_stored(run: &mut Value) -> bool {
     let before = run[CONTINUED].clone();
     if run["cancelled"] == true || has_ended_task(run) || !["PREPARING", "RUNNING", "REVIEWING"].contains(&s(run, "phase")) {
         return false;
     }
-    // Its candidate is still there, with what was taken over: nobody closed it.
-    let brought = |a: &Value| a["receipt"] == "PASSED" && !arr(&before["attempts"]).iter().any(|e| e["id"] == a["id"]);
-    let forked = run["candidateBranch"] != before["candidateBranch"] && arr(&run["attempts"]).iter().any(brought);
-    let (branch, path) = (s(run, "candidateBranch").to_string(), s(run, "candidatePath").to_string());
-    let (branch, path) = if forked { (Some(branch.as_str()), Some(path.as_str())) } else { (None, None) };
-    let Some(phase) = run.as_object_mut().and_then(|record| restore(record, branch, path)) else { return false };
+    let (branch, path) = of_its_own(run).unzip();
+    let Some(phase) = run.as_object_mut().and_then(|record| restore(record, branch, path.as_deref())) else { return false };
     for key in OF_CLICK.into_iter().filter(|key| *key != "attempts") {
         run[key] = before[key].clone();
     }
@@ -265,6 +320,8 @@ pub fn put_back_stored(run: &mut Value) -> bool {
 pub struct Back {
     pub phase: &'static str,
     pub sha: String,
+    /// Whether what waited is there as it was: the user can have removed it meanwhile.
+    pub stands: bool,
     /// The candidate of the go, and whether anything is on it.
     pub fork: Option<(Arc<RunIntegration>, bool)>,
 }
@@ -273,13 +330,16 @@ pub struct Back {
 pub async fn put_back(run: &mut Run) -> Option<Back> {
     let before = run.evidence.get(CONTINUED).filter(|b| b.is_object())?.clone();
     let sha = s(&before, "candidateSha").to_string();
-    let mut fork = None;
+    let (mut fork, mut stands, mut branch) = (None, true, None);
     if let Some((own, origin)) = run.integration.clone().and_then(|own| Some((own.clone(), own.origin()?))) {
-        let more = own.source_ref().await != sha;
+        let made = own.source_ref().await;
+        if made != sha {
+            branch = Some(on_branch(&own.candidate_branch, &made, !own.on_its_branch().await));
+        }
+        stands = origin.stands().await;
         run.integration = Some(origin);
-        fork = Some((own, more));
+        fork = Some((own, branch.is_some()));
     }
-    let branch = fork.as_ref().filter(|(_, more)| *more).map(|(own, _)| own.candidate_branch.as_str());
     let phase = restore(&mut run.evidence, branch, None)?;
     let thread = |id: &str| before["taskThreads"][id].as_str().unwrap_or_default().to_string();
     run.threads = run.tasks.iter().map(|t| (s(t, "id").to_string(), thread(s(t, "id")))).collect();
@@ -287,18 +347,36 @@ pub async fn put_back(run: &mut Run) -> Option<Back> {
     // A member that broke off holds its task from then on, which is for going on from there.
     run.locks = before["lockedAgentIds"].as_object().cloned().unwrap_or_default();
     run.candidate_sha = sha.clone();
-    Some(Back { phase, sha, fork })
+    Some(Back { phase, sha, stands, fork })
 }
 
-/// Where the things of one go are. Ends a sentence.
-fn place(run: &Value, left: &Value) -> Option<String> {
-    let branch = left["branch"].as_str().map(|branch| match run["targetKind"] == LOCAL_FOLDER {
-        true => format!("内部副本 `{}` 的分支 `{branch}`", s(run, "workspace")),
-        false => format!("分支 `{branch}`"),
+/// Where the commit of a candidate is.
+fn branch_at(run: &Value, branch: &Value) -> String {
+    let copy = if run["targetKind"] == LOCAL_FOLDER { format!("内部副本 `{}` 的", s(run, "workspace")) } else { String::new() };
+    let (name, sha) = (s(branch, "branch"), s(branch, "sha"));
+    match branch["gone"] == true {
+        true => format!("{copy}提交 `{sha}`（它的分支 `{name}` 已经不在了，或者被改过）"),
+        false => format!("{copy}分支 `{name}`（提交 `{}`）", js_head(sha, 12)),
+    }
+}
+
+/// Where the things of one go are (`made`). Ends a sentence.
+fn places(run: &Value, made: &Value) -> Option<String> {
+    let branch = made["branch"].is_string().then(|| branch_at(run, made));
+    let path = made["path"].as_str().map(|p| format!("它的工作树 `{p}`"));
+    let open = arr(&made["paths"]).iter().filter_map(|p| Some(format!("工作树 `{}`（没有做完，或者没有通过核验）", p.as_str()?)));
+    let refused = arr(&made["refused"]).iter().map(|r| {
+        let why = r["why"].as_str().map_or("内核在收进之前停了".to_string(), str::to_string);
+        format!("工作树 `{}`（做完了，但没能收进候选：{why}。可以直接从这里取用）", s(r, "path"))
     });
-    let paths = arr(&left["paths"]).iter().filter_map(|p| Some(format!("工作树 `{}`", p.as_str()?)));
-    let all: Vec<String> = branch.into_iter().chain(paths).collect();
+    let all: Vec<String> = branch.into_iter().chain(path).chain(refused).chain(open).collect();
     (!all.is_empty()).then(|| format!("{}。", all.join("、")))
+}
+
+/// Whether a member of the go that is over did its work, and the candidate could not take it.
+pub fn any_refused(run: &Run) -> bool {
+    let Some(before) = run.evidence.get(CONTINUED).filter(|b| b.is_object()) else { return false };
+    since(&json!({"attempts": run.attempts()}), before).any(|a| a[REFUSED].is_string())
 }
 
 /// How many goes of a stored run have come to nothing.
@@ -310,7 +388,7 @@ pub fn undone(run: &Value) -> usize {
 pub fn left_behind(run: &Value, only_last: bool) -> Option<String> {
     let all = arr(&run[LEFT]);
     let of = if only_last { &all[all.len().saturating_sub(1)..] } else { all };
-    let places: Vec<String> = of.iter().filter_map(|left| place(run, left)).collect();
+    let places: Vec<String> = of.iter().filter_map(|left| places(run, left)).collect();
     (!places.is_empty()).then(|| format!("没做成的续做留下的改动没有丢，也没有算进这份交付：{}", places.concat()))
 }
 
@@ -320,11 +398,24 @@ pub fn tries_left(attempts: &[Value], again: &[String], saved: impl Fn(&str) -> 
     again.iter().map(|id| retries_left(&of(id), saved(id))).min().unwrap_or(0)
 }
 
-/// What a run that is back is said to be.
-pub fn back_again(run: &Value) -> String {
+/// Whether the delivery of a stored run that is back can still be there: as much as can be seen without Git.
+pub fn seems_there(run: &Value) -> bool {
+    run["candidatePath"].as_str().is_none_or(|p| p.is_empty() || Path::new(p).is_dir())
+}
+
+/// What a run that is back is said to be. `stands`: what waited is there as it was.
+pub fn back_again(run: &Value, stands: bool) -> String {
     let use_it = if run["targetKind"] == LOCAL_FOLDER { "写回" } else { "合入" };
-    let stands = format!("已经回到续做之前：那份交付原样还在，没有{use_it}，可以再决定。");
-    format!("{stands}{}", left_behind(run, true).map(|left| format!("\n{left}")).unwrap_or_default())
+    let is = if stands {
+        format!("已经回到续做之前：那份交付原样还在，没有{use_it}，可以再决定。")
+    } else {
+        let was = on_branch(s(run, "candidateBranch"), s(run, "candidateSha"), false);
+        format!(
+            "已经回到续做之前，但是那份交付对不上了：{}或者它的工作树，续做期间可能被删掉或改过。没有{use_it}，请到恢复区核对。",
+            branch_at(run, &was)
+        )
+    };
+    format!("{is}{}", left_behind(run, true).map(|left| format!("\n{left}")).unwrap_or_default())
 }
 
 /// What the user of a run that waits with work cut short can do, with `tries` left: said here and nowhere else, so that
@@ -364,3 +455,7 @@ mod tests;
 #[cfg(test)]
 #[path = "carry_on_end_tests.rs"]
 mod end_tests;
+
+#[cfg(test)]
+#[path = "carry_on_place_tests.rs"]
+mod place_tests;
