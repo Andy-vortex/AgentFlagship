@@ -1,5 +1,5 @@
 // How often the 3D office draws a picture. Something moves from one place to another: every frame of the screen. Otherwise,
-// as long as the office can be seen and anything in it lives (people breathe and type, pets, rain, plants), at a low rate
+// as long as the office can be seen and anything in it lives (logic/alive.ts: somebody there, pets, rain), at a low rate
 // that never stops: a task takes minutes, and an office that stands still meanwhile looks dead. Nothing alive, reduced
 // motion or a hidden view: nothing is drawn. Pure; test/office3d/framePace.test.ts, and test/office3d/aliveOffice.test.ts
 // for the whole office.
@@ -31,7 +31,7 @@ export interface PaceState {
   /** Something moves right now, and all of it gently (scene/sceneContext.ts). */
   busy: boolean;
   gentle: boolean;
-  /** Something in the room never quite stands still. */
+  /** Something in the room never quite stands still (logic/alive.ts). */
   alive: boolean;
   /** The lowest step of the picture quality: this machine is slow, so the loops rest after AWAKE_MS. */
   simplest: boolean;

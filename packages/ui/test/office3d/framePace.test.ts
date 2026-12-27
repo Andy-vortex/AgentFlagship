@@ -5,9 +5,7 @@ import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import { AWAKE_FPS, AWAKE_MS, FramePace, GENTLE_FPS, QUIET_FPS, type PaceState, type PaceStep } from '../../src/office3d/logic/framePace.ts';
 import { SLOW_FRAME_MS } from '../../src/office3d/logic/quality.ts';
-import type { ModelCache } from '../../src/office3d/scene/modelCache.ts';
 import { TYPING_RATE } from '../../src/office3d/scene/personMotion.ts';
-import { SceneRuntime } from '../../src/office3d/scene/sceneContext.ts';
 
 const LIVELY: PaceState = { busy: false, gentle: false, alive: true, simplest: false, reducedMotion: false };
 const idle = JSON.parse(readFileSync(new URL('../../../../scripts/office3d-budget.json', import.meta.url), 'utf8')).idle as { picturesPerSecond: number };
@@ -118,18 +116,4 @@ test('only the full rate says how fast the machine is: a low rate, a gentle one 
   // And a machine that is slow is still found out.
   const slow = screen(20);
   assert.ok(slow.run(5, { busy: true }).some(step => step.averageMs !== null && step.averageMs > SLOW_FRAME_MS));
-});
-
-test('a room is alive with somebody in it, or with anything that moves by itself, and not a moment longer', () => {
-  const runtime = new SceneRuntime({} as ModelCache, false);
-  assert.equal(runtime.alive, false);
-  runtime.people.set('a', {} as never);
-  assert.equal(runtime.alive, true);
-  runtime.people.delete('a');
-  for (const id of ['pets', 'falling']) runtime.setLiving(id, true);
-  runtime.setLiving('pets', false);
-  assert.equal(runtime.alive, true);
-  runtime.setLiving('falling', false);
-  assert.equal(runtime.alive, false);
-  assert.equal(runtime.busy, false, 'and asks for no frame of its own');
 });

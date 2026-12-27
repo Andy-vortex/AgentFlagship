@@ -2,6 +2,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Canvas, useFrame, useThree } from '@react-three/fiber';
 import * as THREE from 'three';
+import { whatLives } from '../logic/alive.ts';
 import { benchOverride } from '../logic/demoTeam.ts';
 import { FramePace, type PaceMode } from '../logic/framePace.ts';
 import { combinePasses, renderTargetBytes, textureBytes, type GpuBytesEstimate } from '../logic/frameStats.ts';
@@ -41,6 +42,8 @@ export interface ScenePerson {
   model: string;
   spot: Spot;
   working: boolean;
+  /** As they were when the connection to the kernel went down: nobody is really there (logic/alive.ts). */
+  away?: boolean;
   /** Carries a folder to a colleague (logic/handoff.ts, block WU6). */
   carrying?: boolean;
   /** What the body does where it is (scene/acts.ts), and what is in the right hand for it (logic/routine.ts, block U8). */
@@ -244,8 +247,8 @@ function FrameProbe() {
  * In benchmark mode (test only) it renders every animation frame with animations on and reports no frame
  * timing, so the quality level the view started with stays put while the numbers are read.
  */
-function FrameDriver({ visible, simplest, activityToken, onFrameTiming, bench }: {
-  visible: boolean; simplest: boolean; activityToken: string; onFrameTiming: (ms: number) => void; bench: boolean;
+function FrameDriver({ visible, alive, simplest, activityToken, onFrameTiming, bench }: {
+  visible: boolean; alive: boolean; simplest: boolean; activityToken: string; onFrameTiming: (ms: number) => void; bench: boolean;
 }) {
   const runtime = useSceneRuntime();
   const invalidate = useThree(s => s.invalidate);
@@ -272,7 +275,7 @@ function FrameDriver({ visible, simplest, activityToken, onFrameTiming, bench }:
         invalidate();
         return;
       }
-      const step = pace.next(now, { busy: runtime.busy, gentle: runtime.gentle, alive: runtime.alive, simplest, reducedMotion: runtime.reducedMotion });
+      const step = pace.next(now, { busy: runtime.busy, gentle: runtime.gentle, alive, simplest, reducedMotion: runtime.reducedMotion });
       if (runtime.setAnimate(step.animate) || step.draw) invalidate();
       if (step.averageMs !== null) timing.current(step.averageMs);
       if (step.mode === mode) return;
@@ -285,7 +288,7 @@ function FrameDriver({ visible, simplest, activityToken, onFrameTiming, bench }:
       cancelAnimationFrame(raf);
       publishStats({ pace: 'hidden' });
     };
-  }, [visible, simplest, runtime, pace, invalidate, bench]);
+  }, [visible, alive, simplest, runtime, pace, invalidate, bench]);
   return null;
 }
 
@@ -525,7 +528,7 @@ export function SceneRoot(props: OfficeCanvasProps) {
       <CameraRig focusId={props.selectedId} focusAt={focusSpot ? { x: focusSpot.x, z: focusSpot.z, dressed: shown?.id === props.selectedId } : null} resetToken={props.resetToken} insetRight={props.insetRight} insetTop={props.insetTop ?? 0} room={props.plan}
         command={props.cameraCommand} onReport={props.onCameraReport} />
       <DetailDriver plan={props.plan} insetTop={props.insetTop ?? 0} />
-      <FrameDriver visible={props.visible} simplest={props.quality.shadowMapSize === 0} activityToken={props.activityToken} onFrameTiming={props.onFrameTiming} bench={bench} />
+      <FrameDriver visible={props.visible} alive={whatLives({ people: props.people, pets: props.pets?.pets ?? [], falling: props.decor.window?.falling }).length > 0} simplest={props.quality.shadowMapSize === 0} activityToken={props.activityToken} onFrameTiming={props.onFrameTiming} bench={bench} />
       <TagProjector plan={props.plan} onAnchors={props.onAnchors} roomBoundsReaderRef={props.roomBoundsReaderRef} />
       {bench && <FrameProbe />}
     </SceneContext.Provider>

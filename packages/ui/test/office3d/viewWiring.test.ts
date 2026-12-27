@@ -317,3 +317,22 @@ test('who sits in an executive office has what they bought drawn in there: the v
   });
   assert.equal(drawn.length, 1, `the chair, the desk and the screens, in one office: ${drawn}`);
 });
+
+test('while the kernel cannot be reached nobody in the picture is really there: they do not keep it going (logic/alive.ts)', async t => {
+  const { useOfficeStore } = await import('../../src/store/useOfficeStore.ts');
+  const before = useOfficeStore.getState();
+  delete window.__AO_OFFICE3D_TEAM__;
+  t.after(() => {
+    window.__AO_OFFICE3D_TEAM__ = 8;
+    useOfficeStore.setState({ agents: before.agents, wsStatus: before.wsStatus });
+  });
+  const agents = ['claude', 'codex', 'gemini'].map(id => ({ id, name: id, displayName: id, kind: id, installed: true, status: 'IDLE' }));
+  useOfficeStore.setState({ agents: agents as never, wsStatus: 'connected' });
+  const v = await openView(t);
+  const away = () => v.canvas().people.map(p => p.away ?? false);
+  assert.deepEqual(away(), [false, false, false]);
+  await act(async () => { useOfficeStore.setState({ wsStatus: 'disconnected' }); await settle(); });
+  assert.deepEqual(away(), [true, true, true]);
+  await act(async () => { useOfficeStore.setState({ wsStatus: 'connected' }); await settle(); });
+  assert.deepEqual(away(), [false, false, false]);
+});

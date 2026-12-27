@@ -155,10 +155,6 @@ function Falling({ kind, plan }: { kind: 'rain' | 'snow'; plan: OfficePlan }) {
   const runtime = useSceneRuntime();
   const fall = useMemo(() => fallBatch(kind, plan.windows, -plan.halfD + WALL_T / 2 + 0.0095), [kind, plan]);
   useEffect(() => () => fall.dispose(), [fall]);
-  useEffect(() => {
-    runtime.setLiving('falling', true);
-    return () => runtime.setLiving('falling', false);
-  }, [runtime]);
   useFrame(({ gl }, dt) => fall.step(runtime.animate && !runtime.reducedMotion ? Math.min(dt, 0.1) : 0, gl.domElement.height));
   return <primitive object={fall.object} dispose={null} />;
 }

@@ -78,11 +78,6 @@ export function Pets({ pets, goals, homes, floor, people, lovers, still, onHover
     };
   }, [runtime, pets, invalidate]);
 
-  useEffect(() => {
-    runtime.setLiving(MOVING, pets.length > 0 && !still);
-    return () => runtime.setLiving(MOVING, false);
-  }, [runtime, pets, still]);
-
   useEffect(() => onStroke(id => {
     if (!pets.some(p => p.id === id)) return;
     if (!runtime.reducedMotion) glad.current.set(id, 0);

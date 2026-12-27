@@ -221,7 +221,7 @@ export function Office3DView({ onEditProfile }: Office3DViewProps = {}) {
   const seated = useMemo<ScenePerson[]>(() => shown.flatMap(m => {
     const profile = profiles.get(m.id);
     const spot = layout.spots.get(m.id);
-    return profile && spot ? [{ id: m.id, model: profile.characterModel, spot, working: m.activity === 'working' && spot.kind === 'desk', ...(isHalted(m.activity) ? { halted: true } : {}) }] : [];
+    return profile && spot ? [{ id: m.id, model: profile.characterModel, spot, working: m.activity === 'working' && spot.kind === 'desk', ...(isHalted(m.activity) ? { halted: true } : {}), ...(m.activity === 'offline' ? { away: true } : {}) }] : [];
   }), [shown, profiles, layout]);
   // Wheelchairs need more floor than the plan gives somebody standing or on the sofa (logic/wheelRoom.ts).
   const wheeled = useWheeled(ids);

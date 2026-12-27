@@ -9,7 +9,6 @@ import * as THREE from 'three';
 import { officeProps } from '../fixtures/wholeOffice.ts';
 import { mountScene, type MountedScene } from '../fixtures/mountScene.ts';
 import { AWAKE_MS, QUIET_FPS } from '../../src/office3d/logic/framePace.ts';
-import { deskProps } from '../../src/office3d/logic/layout.ts';
 import { SLOW_FRAME_MS } from '../../src/office3d/logic/quality.ts';
 import type { OfficeCanvasProps } from '../../src/office3d/scene/OfficeCanvas.tsx';
 
@@ -174,25 +173,30 @@ test('reduced motion and the simplest picture come to rest', async () => {
   assert.deepEqual(await simplest.run(20), new Array(20).fill(0));
 });
 
-test('nobody there: the plants of the office as built still move in the air', async () => {
-  const o = await open({ people: [], pets: undefined, decor: officeProps({ level: 0, full: false }).decor });
-  await o.run(AWAKE_MS / 1000 + 5);
-  assert.ok(rates(await o.run(5)));
-});
-
-test('nobody there and no plant: it rests, but for a pet or the rain it goes on', async () => {
-  const { plan, decor, desks } = officeProps({ level: 0, full: false });
-  const empty = { people: [], pets: undefined, pieces: [], decor, plan: { ...plan, plants: [] }, desks: desks.filter(d => !deskProps(d.memberId).includes('plant')) };
+test('nobody really there: plants and people of an old picture do not keep it going, one person, one pet or the rain does', async () => {
+  const { people, decor } = officeProps({ level: 3, full: false });
+  const empty = { people: [], pets: undefined, decor };
   const o = await open(empty);
+  assert.ok(o.scene.getObjectsByProperty('type', 'Mesh').length > 20, 'an office stands there');
   await o.run(AWAKE_MS / 1000 + 5);
   assert.deepEqual([o.pace(), await o.run(3)], ['rest', [0, 0, 0]]);
-  for (const alive of [{ pets: team().pets }, { decor: team().decor }]) {
-    await o.show({ ...empty, ...alive });
-    await o.run(2);
-    assert.deepEqual([o.pace(), rates(await o.run(5))], ['quiet', true], Object.keys(alive)[0]);
+  const pets = team().pets!;
+  const lives: Array<[string, Partial<OfficeCanvasProps>, boolean]> = [
+    ['everybody away', { people: people.map(p => ({ ...p, away: true })) }, false],
+    ['one of them here', { people: people.map((p, i) => ({ ...p, away: i > 0 })) }, true],
+    ['a fish tank', { pets: { ...pets, pets: pets.pets.filter(p => p.kind === 'goldfish') } }, true],
+    ['a cat', { pets: { ...pets, pets: pets.pets.slice(0, 1) } }, true],
+    ['pets, but none out today', { pets: { ...pets, pets: [] } }, false],
+    ['rain', { decor: team().decor }, true],
+  ];
+  for (const [name, life, goes] of lives) {
+    await o.show({ ...empty, ...life });
+    await o.run(3);
+    const each = await o.run(5);
+    assert.deepEqual([o.pace(), goes ? rates(each) : each], goes ? ['quiet', true] : ['rest', [0, 0, 0, 0, 0]], name);
     await o.show(empty);
     await o.run(2);
-    assert.deepEqual([o.pace(), await o.run(3)], ['rest', [0, 0, 0]]);
+    assert.deepEqual([o.pace(), await o.run(3)], ['rest', [0, 0, 0]], `${name}: gone again`);
   }
 });
 
