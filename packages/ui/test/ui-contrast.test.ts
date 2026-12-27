@@ -2,7 +2,7 @@
 // dark-theme roster secondary badges (>= 4.5:1), and dark-theme inline rename hint (>= 4.5:1).
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { readFileSync } from 'node:fs';
+import { readFileSync, readdirSync } from 'node:fs';
 import { contrastRatio, hexToRgb, over, type Rgb } from '../src/office3d/logic/contrast.ts';
 
 const css = readFileSync(new URL('../src/index.css', import.meta.url), 'utf8');
@@ -49,6 +49,34 @@ test('disabled send button: opacity 1, visible border, and text contrast >= 3:1 
     // Border must be visibly distinct (alpha >= 0.15)
     const borderAlpha = Number(token(block, 'ao-border-strong').match(/rgba\([^,]+,[^,]+,[^,]+,\s*([\d.]+)\)/)?.[1] ?? '0');
     assert.ok(borderAlpha >= 0.15, `${name} border-strong alpha ${borderAlpha} too faint`);
+  }
+});
+
+test('disabled buttons that fade: their dashed edge stays >= 3:1 on every ground, light and dark', () => {
+  const rule = css.match(/\.ao-btn:disabled,\s*\.ao-btn\[aria-disabled='true'\],\s*\.ao-btn-quiet:disabled\s*\{([^}]+)\}/)?.[1];
+  assert.ok(rule, 'one rule for the kinds of button that fade');
+  assert.match(rule, /border-style:\s*dashed\s*;/);
+  const edge = rule.match(/border-color:\s*([^;]+);/)?.[1];
+  assert.ok(edge, 'it says the colour of the edge');
+
+  // The fade takes the edge along. What a button without a fade of its own gets, and every one written next to it.
+  const fades = new Map([['index.css button:disabled', Number(css.match(/\nbutton:disabled\s*\{\s*opacity:\s*([\d.]+)/)?.[1])]]);
+  const src = new URL('../src/', import.meta.url);
+  for (const file of readdirSync(src, { recursive: true, encoding: 'utf8' }).filter((f) => f.endsWith('.tsx'))) {
+    readFileSync(new URL(file.replaceAll('\\', '/'), src), 'utf8').split('\n').forEach((line, i) => {
+      if (!/\bao-btn(-quiet)?(?![\w-])/.test(line)) return;
+      for (const [, percent] of line.matchAll(/disabled:opacity-(\d+)/g)) fades.set(`${file}:${i + 1} ${percent}`, Number(percent) / 100);
+    });
+  }
+  assert.ok(fades.size > 20, `found only ${fades.size} buttons that fade`);
+  for (const [name, block] of Object.entries(themes)) {
+    for (const ground of ['canvas', 'rail', 'surface', 'elevated', 'subtle']) {
+      const bg = hexToRgb(token(block, `ao-bg-${ground}`));
+      for (const [where, fade] of fades) {
+        const ratio = contrastRatio(over(resolveColor(block, edge), fade, bg), bg);
+        assert.ok(ratio >= 3, `${name}, ${where}: edge at ${fade} on ${ground} is ${ratio.toFixed(2)}:1 < 3:1`);
+      }
+    }
   }
 });
 

@@ -8,7 +8,7 @@ import { join } from 'node:path';
 import { after, afterEach, test } from 'node:test';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import React from 'react';
-import type { OrgDiagnosticCode, OrgSnapshot, PutOrgRequest } from '@agent-office/shared';
+import type { OrgDiagnostic, OrgDiagnosticCode, OrgSnapshot, PutOrgRequest } from '@agent-office/shared';
 import { PageEvent, User, openMiniPage, settle, type PageElement } from './fixtures/miniPage.ts';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
@@ -190,6 +190,105 @@ test('other findings by the time of the yes: refused again, and only what was no
   assert.deepEqual(puts[2].acknowledge, ['CURRENT_SUPERVISOR_NOT_ELIGIBLE', 'NO_REVIEWER_PATH', 'REVIEWER_RANK_UNSATISFIABLE']);
 });
 
+test('a tick is for the finding as it was read: the same words about another member, or other words about the same, have none', async () => {
+  const all: OrgDiagnosticCode[] = ['NO_SUPERVISOR_ELIGIBLE', 'CURRENT_SUPERVISOR_NOT_ELIGIBLE', 'NO_REVIEWER_PATH'];
+  const others: [string, (d: OrgDiagnostic) => OrgDiagnostic][] = [
+    ['another member', (d) => ({ ...d, agentIds: ['codex'] })],
+    ['other words', (d) => ({ ...d, message: '有 3 个对话的主控，职位不允许当主控。' })],
+  ];
+  for (const [what, change] of others) {
+    const fake = await open({ supervisors: ['claude'] });
+    await nobodyLeads();
+    await user.mouse(at('org-save'));
+    // What the page was shown, as the service says it; then the same again with one thing about one
+    // finding changed, and a finding more: with every code accepted already, the page would take it for a kernel that applies none.
+    const res: Response = await fake.fetch('/api/org', { method: 'PUT', body: JSON.stringify(puts[0]) });
+    const read: OrgDiagnostic[] = (await res.json()).diagnostics;
+    const now = [...read.map((d) => (d.code === 'CURRENT_SUPERVISOR_NOT_ELIGIBLE' ? change(d) : d)), { code: 'REVIEWER_RANK_UNSATISFIABLE', severity: 'error', message: 'x' }];
+    assert.deepEqual([read.map((d) => d.code), read.find((d) => d.code === 'CURRENT_SUPERVISOR_NOT_ELIGIBLE')!.agentIds], [all, ['claude']]);
+    for (const code of all) await tick(code);
+    before = (nth) => (nth === 2 ? new Response(JSON.stringify({ error: 'x', code: 'ORG_NOT_READY', diagnostics: now }), { status: 409 }) : undefined);
+    await user.mouse(at('org-enforce-confirm'));
+    assert.equal(puts.length, 2);
+    await tick('REVIEWER_RANK_UNSATISFIABLE');
+    assert.equal(off('org-enforce-confirm'), true, `${what}: not what was ticked`);
+    await tick('CURRENT_SUPERVISOR_NOT_ELIGIBLE');
+    assert.equal(off('org-enforce-confirm'), false, `${what}: only that one was open`);
+    await user.mouse(at('org-enforce-cancel'));
+    await user.mouse(at('org-discard'));
+    app.render(null);
+    await settle();
+  }
+});
+
+test('the question is about the change that was refused: another edit closes it, and the save after that asks anew', async () => {
+  // While it is open, everything ticked.
+  const fake = await open();
+  const revision = fake.snapshot().revision;
+  await nobodyLeads();
+  await user.mouse(at('org-save'));
+  for (const code of both) await tick(code);
+  await assign('gemini', 'pos.manager');
+  assert.equal(shown('org-enforce-dialog'), false, 'edited: the old question is gone');
+  await user.mouse(at('org-save'));
+  assert.deepEqual([puts.length, 'acknowledge' in puts[1], shown('org-enforce-dialog')], [2, false, true]);
+  assert.equal(off('org-enforce-confirm'), true, 'the old ticks are not for this one');
+  assert.equal(fake.snapshot().revision, revision, 'nothing stored');
+  await user.mouse(at('org-enforce-cancel'));
+  await user.mouse(at('org-discard'));
+  app.render(null);
+  await settle();
+  // While the save it answers is still on its way.
+  await open();
+  await nobodyLeads();
+  let go = () => {};
+  const wait = new Promise<void>((done) => { go = done; });
+  before = (nth) => (nth === 1 ? wait : undefined);
+  await user.mouse(at('org-save'));
+  await assign('gemini', 'pos.manager');
+  go();
+  await settle();
+  assert.equal(shown('org-enforce-dialog'), false, 'the answer was about the change before');
+  await user.mouse(at('org-save'));
+  assert.deepEqual([puts.length, 'acknowledge' in puts[1], shown('org-enforce-dialog')], [2, false, true]);
+});
+
+test('while a save is on its way, pressing again sends nothing', async () => {
+  await open();
+  await nobodyLeads();
+  let go = () => {};
+  const held = () => new Promise<void>((done) => { go = done; });
+  before = held;
+  await user.mouse(at('org-save'));
+  await user.mouse(at('org-save'));
+  assert.equal(puts.length, 1, 'the save button');
+  go();
+  await settle();
+  for (const code of both) await tick(code);
+  await user.mouse(at('org-enforce-confirm'));
+  assert.equal(off('org-enforce-confirm'), true, 'the yes is off while it is being sent');
+  await user.mouse(at('org-enforce-confirm'));
+  assert.equal(puts.length, 2, 'the yes');
+  go();
+  await settle();
+  assert.match(at('org-save-bar').textContent, /已保存/);
+  assert.equal(puts.length, 2);
+});
+
+test('a finding that is only a warning is shown with who it is about, and asks for no tick', async () => {
+  await open();
+  await nobodyLeads();
+  const diagnostics = [{ code: 'NO_REVIEWER_PATH', severity: 'error', message: '没有成员能复核。' },
+    { code: 'SUBTREE_EMPTY', severity: 'warn', message: '当主控的人没有下属。', agentIds: ['codex'] }];
+  before = (nth) => (nth === 1 ? new Response(JSON.stringify({ error: 'x', code: 'ORG_NOT_READY', diagnostics }), { status: 409 }) : undefined);
+  await user.mouse(at('org-save'));
+  assert.match(at('org-enforce-dialog').textContent, /当主控的人没有下属。涉及：[^，。]*codex/i);
+  assert.equal(shown('org-ack-SUBTREE_EMPTY'), false);
+  await tick('NO_REVIEWER_PATH');
+  await user.mouse(at('org-enforce-confirm'));
+  assert.deepEqual(puts[1].acknowledge, ['NO_REVIEWER_PATH']);
+});
+
 test('closed while the yes was on its way, the question does not come back by itself', async () => {
   await open();
   await nobodyLeads();
@@ -340,12 +439,14 @@ test('a button that cannot be pressed has a dashed edge, on every kind of button
   const css = readFileSync(new URL('../src/index.css', import.meta.url), 'utf8').replace(/\/\*[\s\S]*?\*\//g, '');
   const rules = [...css.matchAll(/([^{}]+)\{([^{}]*)\}/g)].map(([, on, what]) => ({ on: on.split(',').map((s) => s.trim()), what }));
   const muted = '.ao-btn-disabled-muted';
-  const all = ['.ao-btn-primary:not(.ao-btn-send):disabled', '.ao-btn-quiet:disabled', '.ao-btn-send:disabled', '.ao-btn:disabled', ".ao-btn[aria-disabled='true']"];
+  const fading = ['.ao-btn-quiet:disabled', '.ao-btn:disabled', ".ao-btn[aria-disabled='true']"];
+  const steady = ['.ao-btn-primary:not(.ao-btn-send):disabled', '.ao-btn-send:disabled'];
   const dashed = rules.filter((r) => /border-style:\s*dashed/.test(r.what) && r.on.some((s) => s.startsWith('.ao-btn')));
-  assert.deepEqual(dashed.map((r) => r.on.sort()), [all, [muted]]);
-  // Dark enough to be seen on a faded button, and no later rule draws the edge of a disabled one fainter again.
-  assert.match(dashed[0].what, /border-color:\s*var\(--ao-text-secondary\)/);
-  const later = rules.slice(rules.indexOf(dashed[0]) + 1).filter((r) => /border/.test(r.what) && r.on.some((s) => /ao-btn.*disabled/.test(s.replace(/:not\([^)]*\)\)?/g, ''))));
+  assert.deepEqual(dashed.map((r) => r.on.sort()), [fading, steady, [muted]]);
+  // Dark enough to be seen on a faded button (how dark: ui-contrast.test.ts), and no later rule draws the edge of a disabled one fainter again.
+  assert.match(dashed[0].what, /border-color:\s*var\(--ao-btn-off-edge\)/);
+  assert.match(dashed[1].what, /border-color:\s*var\(--ao-text-secondary\)/);
+  const later = rules.slice(rules.indexOf(dashed[1]) + 1).filter((r) => /border/.test(r.what) && r.on.some((s) => /ao-btn.*disabled/.test(s.replace(/:not\([^)]*\)\)?/g, ''))));
   assert.deepEqual(later.map((r) => [...r.on, /border-color:\s*var\(--ao-text-muted\)/.test(r.what), /border-style:(?!\s*dashed)/.test(r.what)]),
     [[muted, true, false], [`[data-theme='dark'] ${muted}`, true, false]]);
 });
