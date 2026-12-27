@@ -11,10 +11,11 @@ import { clockOverride } from '../logic/lighting.ts';
 import { benchOverride } from '../logic/demoTeam.ts';
 import { routineAt, type RoutineGesture, type RoutineInput, type RoutineMember, type RoutineView } from '../logic/routine.ts';
 import { ForwardClock, RoutineLog } from '../logic/routineLog.ts';
-import type { OfficeMember } from '../logic/members.ts';
+import { isHalted, type OfficeMember } from '../logic/members.ts';
 import type { OfficePlan } from '../logic/officePlan.ts';
 import type { ScenePerson } from '../scene/OfficeCanvas';
 import { CLIPS, emoteForPhaseChange, playEmote, type Emote } from '../scene/personMotion';
+import { useGestures } from './useGestures';
 
 /**
  * Test-only: a whole number of milliseconds on `window.__AO_OFFICE3D_IDLE_CLOCK__`, set before the view
@@ -117,6 +118,8 @@ export interface IdleMotion {
   people: readonly ScenePerson[];
   /** The door leaf stands open (block WU6b); always false with motion off. */
   doorOpen: boolean;
+  /** Whose desk chair is rolled back (hooks/useGestures.ts, block SW-F). */
+  chairsBack: readonly string[];
 }
 
 export function useIdleMotion(
@@ -276,7 +279,8 @@ export function useIdleMotion(
   const phases = useRef<Map<string, string | undefined> | null>(null);
   useEffect(() => {
     const before = phases.current;
-    phases.current = new Map(members.map(m => [m.id, m.phase]));
+    // Going on after a pause is no new rework: whoever is halted keeps the step they were at.
+    phases.current = new Map(members.map(m => [m.id, isHalted(m.activity) ? before?.get(m.id) : m.phase]));
     if (!before || !enabled) return;
     for (const m of members) {
       if (!before.has(m.id)) continue;
@@ -305,5 +309,8 @@ export function useIdleMotion(
     // `targets`, `acts`, `props` and `views` are rebuilt each render; `key` and `viewKey` say when they really changed.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [people, key, viewKey, track.ghosts]);
-  return { people: shown, doorOpen };
+  // ---- SW-F: small gestures (hooks/useGestures.ts) ----
+  const gesturing = useGestures({ members, people, shown, inEpisode: views, visits: schedule.actions, clock, desks: plan.desks, enabled });
+  // ---- /SW-F ----
+  return { ...gesturing, doorOpen };
 }

@@ -132,7 +132,7 @@ export function officeProps({ level = 6, minutes = NOON, dark = false, quality =
   return {
     people: ids.slice(0, there).map((id, i) => ({
       id, model: CHARACTER_MODELS[(i + others) % CHARACTER_MODELS.length], spot: spots.get(id)!, working: i % 2 === 0,
-      ...(full ? { carrying: i === 1, prop: PROPS[i - 2], act: i === 2 ? 'sip' as const : undefined } : {}),
+      ...(full ? { carrying: i === 1 || i === 9, ...(i > 9 && i < 16 ? { sweating: true, worried: true } : {}), prop: PROPS[i - 2], act: i === 2 ? 'sip' as const : undefined } : {}),
     })),
     plan,
     desks: desks.map((d, i) => ({ ...d, screen: (['brand', 'blue', 'amber', 'red', 'dim', 'off'] as const)[i % 6], color: '#4f8cff' })),

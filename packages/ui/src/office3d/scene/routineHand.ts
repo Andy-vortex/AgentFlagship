@@ -21,6 +21,12 @@ export const HAND_USE: Readonly<Partial<Record<RoutineProp, HandUse>>> = {
   tongs: { turn: towards(-0.12, -0.02, 1), swing: t => [0.12 * Math.max(0, Math.sin(t * 3.4)), 0.1 * Math.sin(t * 1.7)] },
 };
 
+const turns = new WeakMap<THREE.Object3D, ArmTurn>();
+/** Takes the holding pose back off an arm, before anything else moves it: whoever turned it last has to go first. */
+export function letGoOfArm(arm: THREE.Object3D | null): void {
+  if (arm) turns.get(arm)?.release();
+}
+
 /**
  * Turns an arm into the holding pose on top of whatever moved it this frame. The person's own code may or may not have
  * written the bone since the last frame (a clip that stands still writes nothing), so what this left there is taken
@@ -33,6 +39,7 @@ class ArmTurn {
   readonly bone: THREE.Bone;
   constructor(bone: THREE.Bone) {
     this.bone = bone;
+    turns.set(bone, this);
   }
 
   release(): void {

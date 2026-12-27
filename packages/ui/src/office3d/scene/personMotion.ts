@@ -8,7 +8,7 @@ import { angleDelta, approach, easeInOutSine, walkDuration } from '../logic/moti
 
 /** Animation clips of the Kenney mini characters used here (each model has 32). */
 export const CLIPS = {
-  idle: 'idle', walk: 'walk', sit: 'sit', yes: 'emote-yes', no: 'emote-no', wave: 'interact-right', pickUp: 'pick-up', jump: 'jump',
+  idle: 'idle', walk: 'walk', sit: 'sit', yes: 'emote-yes', no: 'emote-no', wave: 'interact-right', waveLeft: 'interact-left', pickUp: 'pick-up', jump: 'jump',
 } as const;
 export type ClipName = (typeof CLIPS)[keyof typeof CLIPS];
 

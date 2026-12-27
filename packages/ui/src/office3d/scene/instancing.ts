@@ -8,8 +8,9 @@ import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { FURNITURE_MODELS, type Placement } from '../logic/furniture.ts';
 import type { DeskGear, GearShape } from '../logic/gear.ts';
-import { deskProps, SEAT_Y, type DeskPlace, type DeskSlot, type RoomPlan } from '../logic/layout.ts';
+import { deskProps, SEAT_Y, type DeskPlace, type DeskSlot, type RoomPlan, type Vec2 } from '../logic/layout.ts';
 import { mixHex } from '../logic/lighting.ts';
+import { approach } from '../logic/motion.ts';
 import type { ScreenTone } from '../logic/members.ts';
 import type { Bounds } from '../logic/officePlan.ts';
 import { screenFaces } from './gearScreens.ts';
@@ -122,6 +123,8 @@ export interface RoomInstances {
   models: ModelBatchSpec[];
   /** One chair per desk. */
   chairs: THREE.Matrix4[];
+  /** Whose desk each of `chairs` is at; null: nobody's. */
+  chairOf: (DeskPlace | null)[];
   /** Mugs on desks (hidden from far away) and elsewhere in the room. */
   deskMugs: THREE.Matrix4[];
   roomMugs: THREE.Matrix4[];
@@ -139,7 +142,46 @@ export interface RoomInstances {
 export interface OfficeGear { chair: THREE.Matrix4; desk: THREE.Matrix4; gear: DeskGear }
 
 /** One piece of a member's own desk equipment. */
-export interface GearPlace { shape: GearShape; matrix: THREE.Matrix4 }
+export interface GearPlace { shape: GearShape; matrix: THREE.Matrix4; /** A chair at a desk of the hall: it rolls. */ chairOf?: DeskPlace }
+/** How far in front of the desk's middle its chair stands: pushed in, somebody on it, rolled back. */
+export const CHAIR_AT = { in: 0.34, seat: 0.5, back: 0.76 } as const;
+export type ChairPlace = keyof typeof CHAIR_AT;
+
+/** Where a chair that is drawn at `chair` stands at `desk`; null: on the way from one place to another. */
+export function chairPlace(chair: THREE.Matrix4, desk: Vec2): ChairPlace | null {
+  const away = Math.hypot(chair.elements[12] - desk.x, chair.elements[14] - desk.z);
+  return (Object.keys(CHAIR_AT) as ChairPlace[]).find(k => Math.abs(CHAIR_AT[k] - away) < 1e-3) ?? null;
+}
+
+/** A chair that moves no further than this rolls; anything else is another chair in its place. */
+const ROLL_MAX = 0.6;
+
+/** Whether somebody at `at` stands, or passes, where the chair of `desk` is or rolls: in front of the desk, no further aside than half a chair and themselves. */
+export function inChairsWay(at: Vec2, desk: Vec2): boolean {
+  const away = Math.abs(at.z - desk.z);
+  return Math.abs(at.x - desk.x) < 0.3 && away > 0.2 && away < 1.1;
+}
+
+/** Moves the chairs drawn (`shown`, changed in place) a step of `dt` seconds towards `wanted`. True while one still rolls, or waits for `blocked` to let it. */
+export function rollChairs(shown: THREE.Matrix4[], wanted: readonly THREE.Matrix4[], dt: number, blocked: (i: number) => boolean = () => false): boolean {
+  let rolling = false;
+  if (shown.length !== wanted.length) shown.splice(0, shown.length, ...wanted.map(m => m.clone()));
+  for (let i = 0; i < wanted.length; i++) {
+    const a = shown[i].elements;
+    const b = wanted[i].elements;
+    const left = Math.hypot(b[12] - a[12], b[14] - a[14]);
+    const sameTurn = Math.abs(b[0] - a[0]) < 1e-6 && Math.abs(b[2] - a[2]) < 1e-6;
+    if (left < 0.004 || left > ROLL_MAX || !sameTurn) {
+      shown[i].copy(wanted[i]);
+      continue;
+    }
+    rolling = true;
+    if (blocked(i)) continue;
+    a[12] = approach(a[12], b[12], 0.9995, dt);
+    a[14] = approach(a[14], b[14], 0.9995, dt);
+  }
+  return rolling;
+}
 
 /** Desk-top things that do not cast shadows; keyboard, mouse and mugs also disappear from far away. */
 const DESK_SMALL = new Set<string>([FURNITURE_MODELS.computerKeyboard, FURNITURE_MODELS.computerMouse]);
@@ -168,7 +210,7 @@ export function roomInstances(
     }
     spec.matrices.push(matrix);
   };
-  const out: RoomInstances = { models: [], chairs: [], deskMugs: [], roomMugs: [], bulbs: [], screens: [], screenOf: [], gear: [] };
+  const out: RoomInstances = { models: [], chairs: [], chairOf: [], deskMugs: [], roomMugs: [], bulbs: [], screens: [], screenOf: [], gear: [] };
   const M = FURNITURE_MODELS;
 
   const ownScreens = (shape: GearShape, desk: THREE.Matrix4, look: number) => {
@@ -203,10 +245,13 @@ export function roomInstances(
       add(M.lampRoundTable, times(d, placeMatrix(0.28, DESK_TOP, 0.13, 0, 0.8)), false);
       out.bulbs.push(times(d, placeMatrix(0.28, DESK_TOP + 0.2, 0.13, 0, 0.03)));
     }
-    // The chair of an empty desk is pushed in.
-    const seat = times(d, placeMatrix(0, 0, desk.occupied ? -0.5 : -0.34));
-    if (own?.chair) out.gear.push({ shape: own.chair, matrix: seat });
-    else out.chairs.push(seat);
+    // The chair of an empty desk is pushed in; rolled back, there is room to stand between it and the desk.
+    const seat = times(d, placeMatrix(0, 0, -(desk.chairBack ? CHAIR_AT.back : desk.occupied ? CHAIR_AT.seat : CHAIR_AT.in)));
+    if (own?.chair) out.gear.push({ shape: own.chair, matrix: seat, chairOf: desk });
+    else {
+      out.chairs.push(seat);
+      out.chairOf.push(desk);
+    }
   });
 
   (extra.emptyDesks ?? []).forEach((desk, i) => {
@@ -216,7 +261,7 @@ export function roomInstances(
     add(M.computerScreen, screen, true);
     out.screens.push(times(screen, placeMatrix(0, 0.185, 0.054)));
     out.screenOf.push(desks.length + i);
-    out.chairs.push(times(d, placeMatrix(0, 0, -0.34)));
+    out.chairs.push(times(d, placeMatrix(0, 0, -CHAIR_AT.in)));
   });
   (extra.offices ?? []).forEach((o, i) => {
     if (o.gear.chair) out.gear.push({ shape: o.gear.chair, matrix: o.chair });
@@ -620,8 +665,36 @@ export function gearRoomGeometry(places: readonly GearPlace[], shapeOf: (shape: 
   const merged = mergeGeometries(parts, false);
   for (const g of parts) g.dispose();
   if (!merged) throw new Error('office3d: gear could not be merged');
+  merged.name = 'gear';
   merged.computeBoundingSphere();
   return merged;
+}
+
+/** The chairs in such a geometry, made with these `places`: which corners are whose, and where they were put. */
+export class GearChairs {
+  private readonly position: THREE.BufferAttribute;
+  /** `made`: the corners as the geometry was made, `x`, `z`: where the chair was then; every step is worked out from there. */
+  private readonly chairs: Array<{ from: number; made: Float32Array; x: number; z: number }> = [];
+
+  constructor(geometry: THREE.BufferGeometry, places: readonly GearPlace[], shapeOf: (shape: GearShape) => THREE.BufferGeometry) {
+    this.position = geometry.getAttribute('position') as THREE.BufferAttribute;
+    let from = 0;
+    for (const p of places) {
+      const to = from + shapeOf(p.shape).getAttribute('position').count;
+      if (p.chairOf) this.chairs.push({ from, made: (this.position.array as Float32Array).slice(from * 3, to * 3), x: p.matrix.elements[12], z: p.matrix.elements[14] });
+      from = to;
+    }
+  }
+
+  /** Chairs roll, they do not turn: one matrix for each, in the order of the places. */
+  moveTo(shown: readonly THREE.Matrix4[]): void {
+    this.chairs.forEach(({ from, made, x, z }, i) => {
+      const [dx, dz] = [shown[i].elements[12] - x, shown[i].elements[14] - z];
+      if (this.position.getX(from) === Math.fround(made[0] + dx) && this.position.getZ(from) === Math.fround(made[2] + dz)) return;
+      for (let v = 0; v < made.length / 3; v++) this.position.setXYZ(from + v, made[v * 3] + dx, made[v * 3 + 1], made[v * 3 + 2] + dz);
+      this.position.needsUpdate = true;
+    });
+  }
 }
 
 /**

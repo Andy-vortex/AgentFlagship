@@ -491,8 +491,9 @@ test('when somebody goes, the graphics card holds nothing of them: not their geo
 
 test('Person.tsx puts the person together at the end of every frame, after the thing held has its place', () => {
   const source = readFileSync(new URL('../../src/office3d/scene/Person.tsx', import.meta.url), 'utf8');
-  const frame = source.slice(source.indexOf('useFrame((_, rawDelta)'), source.indexOf('const handleClick'));
-  assert.ok(frame.indexOf('rig.one?.update(g)') > frame.indexOf('keepHeld(item'));
+  const frame = source.slice(source.indexOf('useFrame(({ camera }, rawDelta)'), source.indexOf('const handleClick'));
+  assert.ok(frame.startsWith('useFrame(') && frame.indexOf('keepHeld(item') > 0 && frame.indexOf('rig.eyes(') > 0);
+  for (const before of ['keepHeld(item', 'body.frame(rig', 'rig.eyes(']) assert.ok(frame.indexOf('rig.one?.update(g)') > frame.indexOf(before), before);
   // The zone that is clicked goes where the group goes, as the one mesh does.
   const start = source.indexOf('<group ref={group}');
   const drawn = source.slice(start, source.indexOf('</group>', start));

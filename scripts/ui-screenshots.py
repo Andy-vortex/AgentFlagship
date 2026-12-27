@@ -31,7 +31,7 @@ from browser_session import STOP_ON_STDIN, connect, stop_fixture
 from held_form_checks import IN_SIGHT
 from held_key_checks import Keyboard
 from world_shop_checks import COUNTS, fixed_day
-from playwright.sync_api import expect, sync_playwright
+from playwright.sync_api import TimeoutError, expect, sync_playwright
 
 root = Path(__file__).resolve().parents[1]
 out = Path(sys.argv[1]).resolve()
@@ -1824,6 +1824,7 @@ def scene_states(s):
         s.kernel.stop()
         expect(s.page.locator('[data-kernel-status=connected]')).to_have_count(0, timeout=20000)
         s.page.wait_for_timeout(1500)
+        expect(s.page.locator('[data-testid=office3d-mood][data-mood=offline]').first).to_be_attached()  # SW-F: 「…」
         each_theme(s, lambda theme: s.shot(scene, f'office3d-states-offline-{theme}-1440'))
 
     def ok(c):
@@ -2373,6 +2374,87 @@ def wings_open(s, level):
     wait_3d(s, 2500)
     expect(tid(s, 'office3d')).to_have_attribute('data-office-level', str(level))
     expect(tid(s, 'office3d-fallback')).to_have_count(0)
+
+
+def scene_gestures(s):
+    """SW-F: real news on the STATES team, told as the kernel tells it (THREAD_UPDATED). For each piece the bubble comes up
+    and the person really does the gesture (window.__AO_OFFICE3D_GESTURE_LOG__, written by the body as it begins).
+    Later, qwen, whose task has failed from the start, looks sorry and never waves."""
+    def body(scene):
+        session = s.page.kernel_get(s.kernel.url + 'api/sessions').json()['sessions'][0]['id']
+        detail = s.page.kernel_get(s.kernel.url + 'api/sessions/' + session).json()['session']
+        threads = {t['id']: t for t in detail['threads']}
+        s.page.evaluate('() => { window.__AO_OFFICE3D_GESTURE_LOG__ = []; }')
+
+        def tell(member, status, line):
+            # The kernel's own thread, only further on: same createdAt, so nothing looks older or newer than it is.
+            thread = {**threads['thr_state_' + member], 'status': status, 'latestLine': line, 'updatedAt': int(time.time() * 1000)}
+            assert s.page.evaluate('e => window.__AO_SHOT_WS__(e)', {'type': 'THREAD_UPDATED', 'thread': thread}), 'no open office WebSocket'
+
+        def did(member, *what):
+            try:
+                s.page.wait_for_function("([id, what]) => window.__AO_OFFICE3D_GESTURE_LOG__.some(g => g.id === id && what.includes(g.what))",
+                                         arg=[member, list(what)], timeout=20000)
+            except TimeoutError:
+                seen = s.page.evaluate("id => window.__AO_OFFICE3D_GESTURE_LOG__.filter(g => g.id === id).map(g => g.what)", member)
+                raise AssertionError(f'{member} never did {what}, only {seen}') from None
+
+        open_view(s, '3d')
+        wait_3d(s, 4500)  # the bubbles' quiet time after opening
+        tell('codex', 'DONE', '已回传')
+        bubble = s.page.locator('[data-testid=office3d-bubble][data-kind=done]')
+        expect(bubble).to_have_attribute('data-member', 'codex')
+        expect(bubble).to_contain_text('「实现预约接口」')
+        did('codex', 'pump', 'cheer')
+        did('chair:codex', 'back')  # it rolled out from under them, all the way
+        s.page.wait_for_timeout(500)
+        s.shot(scene, 'office3d-gesture-done-light-1440')
+        s.page.wait_for_timeout(5000)
+        chair = [g['what'] for g in s.page.evaluate('() => window.__AO_OFFICE3D_GESTURE_LOG__') if g['id'] == 'chair:codex']
+        assert chair[-2:] == ['back', 'in'], f'the chair rolls back, and in again when codex has gone: {chair}'
+        tell('kimi', 'REWORKING', '按验收意见修改')
+        did('kimi', 'sleeves')
+        s.page.wait_for_timeout(700)
+        s.shot(scene, 'office3d-gesture-rework-light-1440')
+        s.page.wait_for_timeout(5000)
+        tell('kimi', 'FAILED', '未成功退出')
+        did('kimi', 'sweat')
+        did('kimi', 'worried')
+        s.page.wait_for_timeout(1500)
+        s.shot(scene, 'office3d-gesture-failed-light-1440')
+        # The next time those who wait show it: at most a minute after the last.
+        s.page.wait_for_function("() => window.__AO_OFFICE3D_GESTURE_LOG__.some(g => g.what === 'sorry')", timeout=75000)
+        log = s.page.evaluate('() => window.__AO_OFFICE3D_GESTURE_LOG__')
+        assert not [g for g in log if g['what'] == 'wave' and g['id'] in ('qwen', 'kimi')], log
+        s.page.evaluate('() => { delete window.__AO_OFFICE3D_GESTURE_LOG__; }')
+    run_scene(s, 'office3d-gestures', body, console_ok=world_404)
+
+
+def scene_nap(s):
+    """SW-F-R2: the lunch break of a whole team at rest (CROWD, clock 12:30, the day's schedule from a fixed moment). Some doze
+    in their seats with their eyes shut, the others are up to something with open eyes, and the Zz are over people with
+    their eyes shut and over nobody else (six at most)."""
+    def body(scene):
+        s.page.evaluate('() => { window.__AO_OFFICE3D_GESTURE_LOG__ = []; window.__AO_OFFICE3D_IDLE_CLOCK__ = 1800003030000; }')
+        open_view(s, '3d')
+        wait_3d(s, 9000)
+        s.page.get_by_role('button', name='把镜头转到休息').click()
+        s.page.wait_for_timeout(1500)
+        # Only who sits in the lounge may doze (logic/idle.ts canIdle): at this moment of the schedule four or more of them do.
+        # At one moment: who has a Zz, whose eyes are shut by what the scene did last with them, and who is there.
+        seen = s.page.evaluate("""() => {
+          const eyes = {};
+          for (const g of window.__AO_OFFICE3D_GESTURE_LOG__) if (g.what.startsWith('eyes-')) eyes[g.id] = g.what;
+          return { shut: Object.keys(eyes).filter(id => eyes[id] === 'eyes-shut'),
+            zz: [...document.querySelectorAll('[data-testid=office3d-mood][data-mood=lunch]')].map(e => e.dataset.member),
+            all: [...document.querySelectorAll('[data-testid=desk-tag]')].map(e => e.dataset.member) };
+        }""")
+        assert set(seen['zz']) <= set(seen['shut']), f'a Zz over open eyes: {seen}'
+        assert len(seen['zz']) == min(6, len(seen['shut'])), f'a sleeper without a Zz: {seen}'
+        assert 3 <= len(seen['shut']) < len(seen['all']), f'some sleep, some are awake: {seen}'
+        each_theme(s, lambda theme: s.shot(scene, f'office3d-nap-{theme}-1440'))
+        s.page.evaluate('() => { delete window.__AO_OFFICE3D_GESTURE_LOG__; delete window.__AO_OFFICE3D_IDLE_CLOCK__; }')
+    run_scene(s, 'office3d-nap', body, console_ok=world_404)
 
 
 def scene_episodes(s):
@@ -3011,8 +3093,18 @@ with sync_playwright() as api:
             ex = Shots(browser, advice, boss, clock + "window.__AO_OFFICE3D_TEAM__ = 8;window.__AO_ORG_FIXTURE__ = 'demo';", 'executive-desk'); pages.append(ex)
             scene_executive_desk(ex)
             ex.close()
-        if not only or 'office3d-states' in only:
+        if not only or 'office3d-states' in only or 'office3d-gestures' in only:
             states = Kernel('STATES'); kernels.append(states)
+        if not only or 'office3d-gestures' in only:
+            ge = Shots(browser, states, None, clock, 'gestures'); pages.append(ge)
+            scene_gestures(ge)
+            ge.close()
+        if not only or 'office3d-nap' in only:
+            crowd = Kernel('CROWD'); kernels.append(crowd)
+            np = Shots(browser, crowd, None, 'window.__AO_OFFICE3D_CLOCK__ = 750;', 'nap'); pages.append(np)
+            scene_nap(np)
+            np.close()
+        if not only or 'office3d-states' in only:
             st = Shots(browser, states, None, clock, 'states'); pages.append(st)
             scene_states(st)
             st.close()

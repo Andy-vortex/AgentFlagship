@@ -46,7 +46,7 @@ interface TagLayerProps {
   marks?: ReadonlyMap<string, TagMark>;
   /** Members carrying a folder over now (block WU6b): the tag says 送文件夹 instead of their state, no mood chip. */
   carrying?: ReadonlySet<string>;
-  /** Members who are asleep in the picture (logic/routine.ts SLEEPING_ACTS): the Zz over their tag. */
+  /** Members who are asleep in the picture (scene/acts.ts asleepInPicture): the Zz over their tag. */
   asleep?: ReadonlySet<string>;
   /** Zone each person is in now (the layout's `zoneOf`), exposed as `data-zone` for the browser checks. */
   zones?: ReadonlyMap<string, ZoneId>;

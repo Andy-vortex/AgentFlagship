@@ -21,6 +21,7 @@ import { Confetti } from './Confetti';
 import { ChestBadges } from './ChestBadges';
 import { DetailDriver } from './DetailDriver';
 import { Lights } from './Lights';
+import { hangingIn } from './hanging.ts';
 import { ModelCache, disposeObject } from './modelCache';
 import { Person } from './Person';
 import { Pets, type PetsProps } from './Pets';
@@ -39,9 +40,21 @@ export interface ScenePerson {
   working: boolean;
   /** Carries a folder to a colleague (logic/handoff.ts, block WU6). */
   carrying?: boolean;
-  /** What the body does where it is, and what is in the right hand for it (logic/routine.ts, block U8). */
+  /** What the body does where it is (scene/acts.ts), and what is in the right hand for it (logic/routine.ts, block U8). */
   act?: RoutineAct;
   prop?: RoutineProp;
+  /** A drop of sweat (`failed`), and where they keep looking (block SW-F). */
+  sweating?: boolean;
+  /** A worried face (`failed`, everybody; the drops are only for the first few). */
+  worried?: boolean;
+  /**
+   * Their seat goes nowhere and they never leave it for a gesture (a wheelchair, block SW-C): they celebrate and roll up
+   * their sleeves where they sit, no chair rolls back, nothing lifts them off the floor. Nobody sets it yet.
+   */
+  seatFixed?: boolean;
+  /** Their task is halted (logic/members.ts isHalted): nothing looks like work. */
+  halted?: boolean;
+  gaze?: { x: number; z: number };
 }
 
 export interface OfficeCanvasProps {
@@ -79,6 +92,8 @@ export interface OfficeCanvasProps {
   confetti?: { seed: number; area: Bounds } | null;
   onConfettiDone?: () => void;
   onPick: (id: string) => void;
+  /** Who of those that would be asleep is up or moves at this moment (scene/acts.ts asleepInPicture). */
+  onStirring?: (ids: ReadonlySet<string>) => void;
   onAnchors: (anchors: TagInput[], view: { width: number; height: number }) => void;
   /** Optional ref populated with a cached reader that projects the room's 8 corners to view CSS pixels. */
   roomBoundsReaderRef?: { current: (() => Rect | null) | null };
@@ -102,6 +117,8 @@ function setExposure(gl: THREE.WebGLRenderer, exposure: number) {
   gl.toneMappingExposure = exposure;
 }
 const IDLE_FPS = 20;
+/** Waves and looks round of people who wait come again and again: they are drawn at this rate, not at the screen's. */
+const GENTLE_FPS = 30;
 
 interface StatsWindow { __AO_OFFICE3D_STATS__?: Record<string, unknown> }
 
@@ -211,8 +228,9 @@ function FrameProbe() {
       shadow.current,
       { geometries: info.memory.geometries, textures: info.memory.textures, programs: (info.programs ?? []).length },
     );
+    const [drops, folders] = [hangingIn(scene, 'ao-sweat'), hangingIn(scene, 'ao-folder')];
     publishStats({
-      frame: { ...frame, people: runtime.people.size, frame: info.render.frame, renderer: renderer.current, at: Date.now() },
+      frame: { ...frame, small: { drops: drops.count, folders: folders.count, drawn: drops.drawn + folders.drawn }, people: runtime.people.size, frame: info.render.frame, renderer: renderer.current, at: Date.now() },
       gpuBytesEstimate: gpu.current,
     });
   });
@@ -248,12 +266,12 @@ function FrameDriver({ visible, activityToken, onFrameTiming, bench }: {
     let samples: number[] = [];
     const loop = (now: number) => {
       raf = requestAnimationFrame(loop);
-      runtime.setAnimate(!runtime.reducedMotion && (bench || now < animateUntil.current));
+      if (runtime.setAnimate(!runtime.reducedMotion && (bench || now < animateUntil.current))) invalidate();
       if (bench) {
         invalidate();
         return;
       }
-      if (runtime.busy) {
+      if (runtime.busy && !runtime.gentle) {
         if (last > 0) samples.push(now - last);
         last = now;
         if (samples.length >= 45) {
@@ -263,7 +281,9 @@ function FrameDriver({ visible, activityToken, onFrameTiming, bench }: {
         invalidate();
       } else {
         last = 0;
-        if (runtime.animate && now - lastIdle >= 1000 / IDLE_FPS) {
+        // A little early is fine: two frames of a 60 Hz screen are not always quite 1/30 s.
+        const wait = runtime.gentle ? 1000 / GENTLE_FPS - 2 : runtime.animate ? 1000 / IDLE_FPS : Infinity;
+        if (now - lastIdle >= wait) {
           lastIdle = now;
           invalidate();
         }
@@ -410,8 +430,10 @@ export function SceneRoot(props: OfficeCanvasProps) {
   const gl = useThree(s => s.gl);
   const scene = useThree(s => s.scene);
   // One runtime per mounted canvas; reduced motion is updated in place so a change never rebuilds the scene.
-  const [runtime] = useState(() => new SceneRuntime(new ModelCache(window.location.origin), props.reducedMotion));
+  const [runtime] = useState(() => new SceneRuntime(new ModelCache(window.location.origin), props.reducedMotion, benchOverride(window)));
   useEffect(() => runtime.setReducedMotion(props.reducedMotion), [runtime, props.reducedMotion]);
+  const { onStirring } = props;
+  useEffect(() => (onStirring ? runtime.listenStirring(onStirring) : undefined), [runtime, onStirring]);
   const invalidate = useThree(s => s.invalidate);
   const theme: RoomTheme = props.dark ? 'dark' : 'light';
   const exposure = roomPalette(theme).exposure;
@@ -460,7 +482,7 @@ export function SceneRoot(props: OfficeCanvasProps) {
       <Room plan={props.plan} decor={props.decor} sky={props.sky} particles={props.quality.shadowMapSize > 0} desks={props.desks} light={props.light} waitingCount={props.waitingCount} pieces={props.pieces} gear={props.gear} offices={props.offices} theme={theme}
         doorOpen={!!props.doorOpen} doorStill={props.reducedMotion} />
       {props.people.map(p => (
-        <Person key={p.id} id={p.id} model={p.model} spot={p.spot} working={p.working} carrying={!!p.carrying} selected={p.id === props.selectedId} onPick={props.onPick} />
+        <Person key={p.id} id={p.id} model={p.model} spot={p.spot} working={p.working} carrying={!!p.carrying} sweating={p.sweating} worried={p.worried} seatFixed={p.seatFixed} halted={p.halted} act={p.act} gaze={p.gaze} selected={p.id === props.selectedId} onPick={props.onPick} />
       ))}
       {props.pets && <Pets {...props.pets} />}
       <ChestBadges people={props.people} positions={props.positions} />

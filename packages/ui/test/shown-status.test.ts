@@ -199,7 +199,7 @@ const STATUS_READS: Record<string, number> = {
   'components/AgentTaskNode.tsx': 5, 'components/ChatTimeline.tsx': 1, 'components/FloatingWorkspaceWindow.tsx': 1, 'components/Flow2DView.tsx': 1, 'components/GroupChat.tsx': 1,
   'components/InspectorPane.tsx': 6, 'components/OfficeDirectoryView.tsx': 5, 'components/RecoveryPanel.tsx': 5, 'components/RunningWorkLine.tsx': 1, 'components/TeamUsage.tsx': 1,
   'components/schedule/useConversation.ts': 1,
-  'office3d/logic/members.ts': 8, 'store/useOfficeStore.ts': 8, 'utils/deskSignals.ts': 1, 'utils/flowEvents.ts': 1, 'utils/shownStatus.ts': 4, 'utils/teamVoice.ts': 15, 'utils/threadBatches.ts': 1,
+  'office3d/logic/members.ts': 9, 'store/useOfficeStore.ts': 8, 'utils/deskSignals.ts': 1, 'utils/flowEvents.ts': 1, 'utils/shownStatus.ts': 4, 'utils/teamVoice.ts': 15, 'utils/threadBatches.ts': 1,
 };
 /** The words of a halt: in the one table; as the name of the button in what the kernel's refusal is told as; and about something else. */
 const OWN_WORDS: Record<string, number> = { 'api/errors.ts': 1, 'components/BenchmarkTab.tsx': 1, 'utils/shownStatus.ts': 14 };

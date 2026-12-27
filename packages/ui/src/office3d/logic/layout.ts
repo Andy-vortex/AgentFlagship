@@ -239,6 +239,8 @@ export interface DeskPlace extends DeskSlot {
   memberId: string;
   /** True while the member sits at this desk; otherwise the chair is pushed in. */
   occupied: boolean;
+  /** The member has got up from it for a moment and stands in front of the chair, which is rolled back (block SW-F). */
+  chairBack?: boolean;
 }
 
 export interface OfficeLayout {

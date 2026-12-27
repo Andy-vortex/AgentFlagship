@@ -779,6 +779,10 @@ button.o3d-card__growth:hover { color: var(--ao-text-primary); text-decoration: 
   color: var(--ao-accent);
   box-shadow: 0 1px 4px rgba(15, 23, 42, 0.12);
 }
+.o3d-mood[data-mood='offline'] { background: var(--ao-bg-surface); color: var(--ao-text-muted); }
+.o3d-mood[data-mood='offline'] svg { animation: o3d-offline 2.4s ease-in-out infinite; }
+@keyframes o3d-offline { 0%, 100% { opacity: 1; } 50% { opacity: 0.35; } }
+@media (prefers-reduced-motion: reduce) { .o3d-mood[data-mood='offline'] svg { animation: none; } }
 .o3d-mood__zz { font-weight: 700; line-height: 1; }
 .o3d-bubble[data-hidden], .o3d-mood[data-hidden] { visibility: hidden; }
 @keyframes o3d-bubble-in { from { opacity: 0; } to { opacity: 1; } }

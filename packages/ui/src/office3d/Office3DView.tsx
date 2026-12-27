@@ -5,6 +5,7 @@ import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } fro
 import { LayoutGrid, LocateFixed, Shirt, ShoppingBag } from 'lucide-react';
 import { getCliTheme } from '../utils/cliTheme';
 import { useOfficeStore } from '../store/useOfficeStore';
+import { asleepInPicture } from './scene/acts.ts';
 import { ZONE_IDS, createOfficePlanner, zoneBounds, type ZoneId } from './logic/officePlan.ts';
 import type { CameraCommand, CameraMove } from './logic/cameraControl.ts';
 import { keyIsForSomethingElse, shortcutFor, zoneLockedNote, type ShortcutAction } from './logic/shortcuts.ts';
@@ -12,7 +13,7 @@ import { levelOverride, officeWorldOf } from './logic/officeWorld.ts';
 import { facilitiesOverride } from './logic/facilities.ts';
 import { habitOf } from './logic/habits.ts';
 import { deskSeat } from './logic/layout.ts';
-import { SLEEPING_ACTS, loopsNow } from './logic/routine.ts';
+import { loopsNow } from './logic/routine.ts';
 import {
   TOOLBAR_COMPACT_ACTIONS_WIDTH,
   TOOLBAR_DEFAULT_METRICS,
@@ -30,7 +31,7 @@ import {
 import { lightAt, skyAt } from './logic/lighting.ts';
 import { decorLight, decorOverride, officeDecorOf } from './logic/decor.ts';
 import { activePieces, drawnModel } from './logic/furniture.ts';
-import { memberZoneOf, screenToneFor, type OfficeMember } from './logic/members.ts';
+import { isHalted, memberZoneOf, screenToneFor, type OfficeMember } from './logic/members.ts';
 import { BENCH_CHANGE_EVENT, benchOverride, demoTeam, teamOverride } from './logic/demoTeam.ts';
 import { initialQuality, nextQuality, qualityOverride, type Quality } from './logic/quality.ts';
 import type { Rect, TagInput } from './logic/tags.ts';
@@ -96,6 +97,8 @@ function shopMakesRoom(viewWidth: number): 'closed' | 'narrow' | null {
   useShopEntry.setState({ wide: false });
   return 'narrow';
 }
+
+const NOBODY: ReadonlySet<string> = new Set();
 
 const OfficeCanvas = lazy(() => import('./scene/OfficeCanvas'));
 
@@ -206,7 +209,7 @@ export function Office3DView({ onEditProfile }: Office3DViewProps = {}) {
   const people = useMemo<ScenePerson[]>(() => shown.flatMap(m => {
     const profile = profiles.get(m.id);
     const spot = layout.spots.get(m.id);
-    return profile && spot ? [{ id: m.id, model: profile.characterModel, spot, working: m.activity === 'working' && spot.kind === 'desk' }] : [];
+    return profile && spot ? [{ id: m.id, model: profile.characterModel, spot, working: m.activity === 'working' && spot.kind === 'desk', ...(isHalted(m.activity) ? { halted: true } : {}) }] : [];
   }), [shown, profiles, layout]);
 
   // The little habit of each member (block U8): from their profile, otherwise fixed by the id.
@@ -216,7 +219,7 @@ export function Office3DView({ onEditProfile }: Office3DViewProps = {}) {
 
   // Idle walks of resting people (B5); off with reduced motion, a hidden view or the lowest quality step (no shadows).
   const petsOut = usePetsOut();
-  const { people: scenePeople, doorOpen } = useIdleMotion(people, members, layout.plan, {
+  const { people: scenePeople, doorOpen, chairsBack } = useIdleMotion(people, members, layout.plan, {
     enabled: !reducedMotion && visible && quality.shadowMapSize > 0, habits, desks: ownDesks, pets: petsOut,
   });
   // The looping ones (running, playing, nodding along, the swing) wake the animations once when they begin.
@@ -224,18 +227,20 @@ export function Office3DView({ onEditProfile }: Office3DViewProps = {}) {
   // Who carries a folder over now (block WU6b): their name tag says so instead of 歇着, without the lunch Zz.
   const carrying = useMemo(() => new Set(scenePeople.filter(p => p.carrying).map(p => p.id)), [scenePeople]);
 
-  // Who is asleep in the picture: the Zz over the name tag is theirs alone.
-  const asleep = useMemo(() => new Set(scenePeople.filter(p => p.act && SLEEPING_ACTS.has(p.act)).map(p => p.id)), [scenePeople]);
+  // Who is asleep in the picture: the Zz over the name tag is theirs alone. The scene says who of them is up right now.
+  const [stirring, setStirring] = useState<ReadonlySet<string>>(NOBODY);
+  const asleep = useMemo(() => new Set(scenePeople.filter(p => asleepInPicture(p, p.spot.pose, stirring.has(p.id))).map(p => p.id)), [scenePeople, stirring]);
 
   const desks = useMemo<DeskView[]>(() => layout.desks.map(d => {
     const m = members.find(x => x.id === d.memberId);
     const profile = profiles.get(d.memberId);
     return {
       ...d,
+      chairBack: chairsBack.includes(d.memberId),
       screen: m ? screenToneFor(m) : 'off',
       color: getCliTheme(`${d.memberId} ${profile?.toolName ?? ''}`).brandColor,
     };
-  }), [layout, members, profiles]);
+  }), [layout, members, profiles, chairsBack]);
 
   const furniture = useCompanyFurniture(arrangement.placements, layout.plan);
   // The members' own chairs, screens and desks (block U12c); the office's own for everybody when the picture is slow.
@@ -566,6 +571,7 @@ export function Office3DView({ onEditProfile }: Office3DViewProps = {}) {
               confetti={confetti}
               onConfettiDone={partyOver}
               onPick={id => openCard(id)}
+              onStirring={setStirring}
               onAnchors={onAnchors}
               roomBoundsReaderRef={roomBoundsReaderRef}
               onContextLost={onContextLost}
