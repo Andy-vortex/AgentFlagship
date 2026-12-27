@@ -253,7 +253,7 @@ test('a card opened over it keeps the camera: nobody is sent home while somebody
   await v.look(PLANT);
   const { resetToken, cameraCommand } = v.canvas();
   await v.act(() => { v.canvas().onPick('claude'); });
-  assert.equal(v.find('shop-panel'), null);
+  assert.ok(!v.find('shop-panel'));
   assert.deepEqual(v.ghost(), []);
   assert.equal(v.canvas().selectedId, 'claude');
   assert.equal(v.canvas().resetToken, resetToken);
@@ -370,7 +370,7 @@ test('no room for it: the row itself says so, in words with a sign, and a look w
   await empty();
   assert.equal(why(), null);
   assert.deepEqual(v.ghost(), [], 'only when asked again');
-  assert.equal(v.find('shop-looking'), null);
+  assert.ok(!v.find('shop-looking'));
 });
 
 test('as many pieces out as there may be, or a layout not read yet: said, and nothing shown', async t => {
@@ -414,11 +414,11 @@ test('nothing to look at: a piece there is only one of and the company has, and 
   await v.act(async () => { await user.write(v.must('shop-search'), once.name); await settle(); });
   assert.ok(v.button(once.id));
   await store(v, once.id);
-  assert.equal(v.must(`[data-testid="shop-item"][data-item-id="${once.id}"]`).querySelector('[data-testid="shop-try"]'), null);
+  assert.ok(!v.must(`[data-testid="shop-item"][data-item-id="${once.id}"]`).querySelector('[data-testid="shop-try"]'));
   await v.act(async () => { await user.write(v.must('shop-search'), byId(PLANT).name); await settle(); });
   assert.ok(v.button(PLANT));
   await v.act(() => { v.canvas().onContextLost(); });
-  assert.equal(v.must(`[data-testid="shop-item"][data-item-id="${PLANT}"]`).querySelector('[data-testid="shop-try"]'), null);
+  assert.ok(!v.must(`[data-testid="shop-item"][data-item-id="${PLANT}"]`).querySelector('[data-testid="shop-try"]'));
 });
 
 test('a button that is off does nothing itself, and the look leaves nothing in the browser', async t => {
