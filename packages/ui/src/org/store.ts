@@ -3,14 +3,18 @@
 // saved only after the local service answered.
 import { create } from 'zustand';
 import type { OrgCheckResponse, OrgDiagnostic, OrgPayDifference, OrgPayRow, OrgPreset, OrgProblem, OrgSnapshot, PutOrgRequest } from '@agent-office/shared';
-import { kernelHttpError, type KernelError } from '../api/errors.ts';
+import { explainAny, kernelHttpError, type KernelError } from '../api/errors.ts';
 import { getOrgAdapter, type OrgApiError, type OrgResult } from './api.ts';
+import { contentsOf, isImported } from './contents.ts';
 
 /** idle: never asked. unavailable: no organization routes (see api.ts). error: the first load failed. */
 export type OrgStatus = 'idle' | 'loading' | 'ready' | 'unavailable' | 'error';
 
 export type OrgSaveOutcome =
-  | { ok: true; org: OrgSnapshot }
+  /** `reread`: no answer came, and what was read afterwards is what was to be stored; told by a `doubt` that is 'stored'. */
+  | { ok: true; org: OrgSnapshot; reread?: true }
+  /** Another write is on its way: nothing was sent. */
+  | { ok: false; reason: 'busy' }
   /** Changed elsewhere meanwhile; the store already holds the newest. */
   | { ok: false; reason: 'conflict' }
   /** Enforcing was refused: these findings are not acknowledged. */
@@ -18,8 +22,11 @@ export type OrgSaveOutcome =
   /** A saved salary multiplier would have changed without the user's yes; the store holds the newest. */
   | { ok: false; reason: 'payNotConfirmed'; differences: OrgPayDifference[] }
   | { ok: false; reason: 'unavailable' }
-  /** `path`: the refused field of the request, when the kernel named one; `problems`: every fault it found. */
-  | { ok: false; reason: 'failed'; error: KernelError; path?: string; problems?: OrgProblem[] };
+  /**
+   * `path`: the refused field of the request, when the kernel named one; `problems`: every fault it found. `unanswered`: it
+   * refused nothing, no answer came; what is known of it is in `doubt`.
+   */
+  | { ok: false; reason: 'failed'; error: KernelError; path?: string; problems?: OrgProblem[]; unanswered?: true };
 
 /** What the limits are now, as last read; unknown: they were to change, and nothing could be read since. */
 export type OrgLimits = 'on' | 'off' | 'unknown';
@@ -31,6 +38,23 @@ export interface OrgSwitchProblem {
   error: KernelError;
 }
 
+/**
+ * What became of a save or an import that got no answer, by what was read afterwards. moved: something else is stored,
+ * neither this nor what was there before. unknown: nothing could be read either.
+ */
+export interface OrgDoubt {
+  kind: 'save' | 'import';
+  now: 'stored' | 'not' | 'moved' | 'unknown';
+  /** The revision it was to replace. */
+  revision: number;
+  /** Why there was no answer. */
+  error: KernelError;
+  /** What was read; null while unknown. */
+  org: OrgSnapshot | null;
+  /** Read again on the user's click, and still nothing. */
+  again: boolean;
+}
+
 export interface OrgStoreState {
   status: OrgStatus;
   org: OrgSnapshot | null;
@@ -39,17 +63,25 @@ export interface OrgStoreState {
   unreadable: 'on' | 'off' | null;
   /** Stays until the next try, a read that says otherwise changes `now`, or the user has seen it. */
   switchProblem: OrgSwitchProblem | null;
+  /** Stays until it is known and seen, or something else is written. Follows what is read later. */
+  doubt: OrgDoubt | null;
+  /** A write is on its way (one at a time), or what it did is being read. */
+  writing: 'sending' | 'reading' | null;
   presets: OrgPreset[] | null;
   /** Turning enforcement on would do something (api.ts ORG_ENFORCEABLE). */
   enforceable: boolean;
   /** GET /api/org; one at a time. Resolves when it settles. */
   load(): Promise<void>;
   loadPresets(): Promise<void>;
-  save(request: PutOrgRequest): Promise<OrgSaveOutcome>;
+  /** `switching`: the request is to switch the limits, and settleSwitch finds out what became of it. */
+  save(request: PutOrgRequest, switching?: boolean): Promise<OrgSaveOutcome>;
   /** What importing the file would change. Nothing here or in the kernel changes. */
   check(file: string): Promise<OrgResult<OrgCheckResponse>>;
   /** Imports the checked file over the revision the check answered with; only the rows in `acceptPay` may change their salary multiplier. */
   importFile(revision: number, file: string, acceptPay: OrgPayRow[]): Promise<OrgSaveOutcome>;
+  /** Finds out again what became of the write in `doubt`; whether it is stored. Only reads. */
+  reread(): Promise<boolean>;
+  dismissDoubt(): void;
   /**
    * After a request to switch the limits: reads them anew. Null only when the kernel said yes (`error` null) and they
    * read as wanted; anything else is a `switchProblem`, and its error is the answer.
@@ -65,7 +97,17 @@ export interface OrgStoreState {
 
 let inFlight: Promise<void> | null = null;
 
-const initial = { status: 'idle' as OrgStatus, org: null, error: null, unreadable: null, switchProblem: null, presets: null, enforceable: false };
+/** The write a `doubt` is about. `isStored` reads and writes nothing; null: that could not be told. */
+interface Unanswered { kind: OrgDoubt['kind']; revision: number; error: KernelError; isStored(org: OrgSnapshot): boolean | Promise<boolean | null> }
+let unanswered: Unanswered | null = null;
+
+/** No answer, or a yes that broke off: it may have been stored all the same. A refusal is an answer. */
+const isAnswered = (error: KernelError): boolean => !explainAny(error).unsure && !(error.status !== undefined && error.status < 300);
+
+const verdict = (about: Unanswered, org: OrgSnapshot, isStored: boolean | null): OrgDoubt['now'] =>
+  isStored === null ? 'unknown' : isStored ? 'stored' : org.revision === about.revision ? 'not' : 'moved';
+
+const initial = { status: 'idle' as OrgStatus, org: null, error: null, unreadable: null, switchProblem: null, doubt: null, writing: null, presets: null, enforceable: false };
 
 export const useOrgStore = create<OrgStoreState>((set, get) => {
   const unavailable = () => set({ ...initial, status: 'unavailable' });
@@ -119,6 +161,37 @@ export const useOrgStore = create<OrgStoreState>((set, get) => {
     }
     return { ok: false, reason: 'failed', error: error.error, ...(error.path ? { path: error.path } : {}), ...(error.problems ? { problems: error.problems } : {}) };
   };
+  /** One write at a time; the last one's doubt is over with the next. */
+  const alone = async <T>(busy: T, work: () => Promise<T>, reading = false): Promise<T> => {
+    if (get().writing) return busy;
+    if (reading) set({ writing: 'reading' });
+    else {
+      unanswered = null;
+      set({ writing: 'sending', doubt: null });
+    }
+    try {
+      return await work();
+    } finally {
+      set({ writing: null });
+    }
+  };
+  /** Reads what is stored now and says what became of the write without an answer. Nothing is sent again. */
+  const settleWrite = async (about: Unanswered, again = false): Promise<OrgSaveOutcome> => {
+    unanswered = about;
+    set({ writing: 'reading' });
+    // A read that left before the write may bring what was there before it.
+    while (inFlight) await inFlight;
+    const known = await read();
+    const org = known ? get().org : null;
+    const now = org ? verdict(about, org, await about.isStored(org)) : 'unknown';
+    set({ doubt: { kind: about.kind, revision: about.revision, now, error: about.error, org: now === 'unknown' ? null : org, again: again && now === 'unknown' } });
+    if (now === 'stored') return { ok: true, org: org!, reread: true };
+    return { ok: false, reason: 'failed', error: about.error, unanswered: true };
+  };
+  /** The one way out of every write of the organization but switching (settleSwitch). */
+  const written = async (result: OrgResult<OrgSnapshot>, about: Omit<Unanswered, 'error'>): Promise<OrgSaveOutcome> =>
+    (!result.ok && result.error.kind === 'failed' && !isAnswered(result.error.error) ? settleWrite({ ...about, error: result.error.error }) : stored(result));
+  const BUSY: OrgSaveOutcome = { ok: false, reason: 'busy' };
   return {
     ...initial,
 
@@ -133,20 +206,41 @@ export const useOrgStore = create<OrgStoreState>((set, get) => {
       if (result.ok) set({ presets: result.value.presets });
     },
 
-    save: async (request) => stored(await getOrgAdapter().putOrg(request)),
+    save: (request, switching = false) => alone(BUSY, async () => {
+      const result = await getOrgAdapter().putOrg(request);
+      return switching ? stored(result) : written(result, { kind: 'save', revision: request.revision, isStored: (org) => contentsOf(org) === contentsOf(request) });
+    }),
     check: (file) => getOrgAdapter().checkOrg(file),
-    importFile: async (revision, file, acceptPay) => stored(await getOrgAdapter().importOrg({ revision, file, acceptPay })),
+    importFile: (revision, file, acceptPay) => alone(BUSY, async () => written(await getOrgAdapter().importOrg({ revision, file, acceptPay }), {
+      kind: 'import', revision,
+      // An import always switches the limits off: where nothing changed and they are on, there was none.
+      isStored: async (org) => {
+        const left = await getOrgAdapter().checkOrg(file);
+        return left.ok ? isImported(left.value, acceptPay) && !(org.enforced && org.revision === revision) : null;
+      },
+    })),
 
-    async switchOff() {
+    async reread() {
+      const about = unanswered;
+      return about !== null && alone(false, async () => (await settleWrite(about, true)).ok, true);
+    },
+    dismissDoubt() {
+      unanswered = null;
+      set({ doubt: null });
+    },
+
+    switchOff: () => alone<KernelError | null>(kernelHttpError(409, { error: '上一次改动还没有结束' }, ''), async () => {
       const result = await getOrgAdapter().switchOff();
       return get().settleSwitch('off', result.ok ? null
         : result.error.kind === 'failed' ? result.error.error : kernelHttpError(404, { error: '本地服务没有这项功能' }, ''));
-    },
+    }),
 
     async settleSwitch(wanted, error) {
+      set({ writing: 'reading' });
       // A read that left before the switch may bring what was there before it.
       while (inFlight) await inFlight;
       const known = await read();
+      set({ writing: null });
       const { org, unreadable } = get();
       const now: OrgLimits = !known ? 'unknown' : org ? (org.enforced ? 'on' : 'off') : unreadable ?? 'unknown';
       if (!error && now === wanted) {
@@ -167,10 +261,18 @@ export const useOrgStore = create<OrgStoreState>((set, get) => {
       if (held && org.revision < held.revision) return;
       set({ org, status: 'ready', error: null, unreadable: null });
       nowThey(org.enforced ? 'on' : 'off');
+      const doubt = get().doubt;
+      if (!doubt || !unanswered || get().writing || doubt.now === 'stored') return;
+      // The write may have come through late. Of an import only the service can tell: then nobody knows until it is asked.
+      const isStored = doubt.kind === 'save' ? unanswered.isStored(org) : null;
+      if (isStored === null && org.revision === doubt.org?.revision) return;
+      const now = verdict(unanswered, org, isStored as boolean | null);
+      set({ doubt: { ...doubt, now, org: now === 'unknown' ? null : org } });
     },
 
     reset() {
       inFlight = null;
+      unanswered = null;
       set({ ...initial });
     },
   };

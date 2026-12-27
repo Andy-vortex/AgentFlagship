@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { create } from 'zustand';
 import { AlertCircle, AlertTriangle, CheckCircle2, Info, Plus, RefreshCw, ShieldCheck, UserRound } from 'lucide-react';
 import type { OrgDiagnostic, OrgDiagnosticCode, OrgPreset, OrgSnapshot } from '@agent-office/shared';
@@ -9,6 +9,7 @@ import { useOfficeStore } from '../../store/useOfficeStore';
 import { useMemberNames } from '../../world/hooks';
 import { PositionMark } from './BadgeMark';
 import { FormFailure } from '../FormFailure';
+import { REREAD, importedText } from './doubtText.ts';
 import { EnforceDialog } from './EnforceDialog';
 import { ENFORCE_REFUSED, switchText } from './enforceText.ts';
 import { OrgChart } from './OrgChart';
@@ -25,15 +26,30 @@ import { ORG_TEXT, findingText, orgText } from './orgText.ts';
 import { PaySection } from './PaySection';
 import { SwitchProblem } from './SwitchProblem';
 import { UnreadableOrg } from './UnreadableOrg';
+import { WriteDoubt } from './WriteDoubt';
 
-/** The unsaved draft outlives the settings window: closing it by accident loses nothing. Never stored. */
-const useDraftStore = create<{ draft: OrgDraft | null; selectedId: string | null }>(() => ({ draft: null, selectedId: null }));
+/** The draft that was last sent, and whether to ask about switching the limits on once it is saved: its answer may come late. */
+interface Sent { draft: OrgDraft; ask: boolean }
+
+type Notice = { tone: 'ok' | 'bad'; text: string; hint?: string; detail?: UiError } | null;
+
+/**
+ * The unsaved draft outlives the settings window: closing it by accident loses nothing. So does what is said of a save that
+ * was on its way then (`notice`, and `asking`: whether to switch the limits on now). Never stored.
+ */
+interface Kept { draft: OrgDraft | null; selectedId: string | null; sent: Sent | null; notice: Notice; asking: boolean }
+const useDraftStore = create<Kept>(() => ({ draft: null, selectedId: null, sent: null, notice: null, asking: false }));
+const setNotice = (notice: Notice) => useDraftStore.setState({ notice });
+const setAsking = (asking: boolean) => useDraftStore.setState({ asking });
 const setDraft = (draft: OrgDraft | null) => useDraftStore.setState({ draft });
 
 const button = 'h-7 px-3 rounded-md text-ao-body text-ao-primary ao-btn cursor-pointer disabled:cursor-not-allowed disabled:opacity-50';
 
 /** 设置 → 团队 → 组织架构：职位、职责、权限、谁担任什么，以及要不要让限制生效。 */
-export const OrgSettingsTab: React.FC = () => <><SwitchProblem /><OrgTab /></>;
+export const OrgSettingsTab: React.FC = () => <><SwitchProblem /><DoubtAlone /><OrgTab /></>;
+
+/** While there is no page with its save bar to tell it. */
+const DoubtAlone: React.FC = () => (useOrgStore((s) => s.org !== null) ? null : <WriteDoubt kept={useDraftStore.getState().draft !== null} className="mb-5" />);
 
 const OrgTab: React.FC = () => {
   useOrgSync();
@@ -112,13 +128,16 @@ const Elsewhere: React.FC<{ draft: OrgDraft; org: OrgSnapshot; nameOf: (agentId:
   );
 };
 
-type Notice = { tone: 'ok' | 'bad'; text: string; hint?: string; detail?: UiError } | null;
-
 const OrgPage: React.FC<{ org: OrgSnapshot }> = ({ org }) => {
   const save = useOrgStore((s) => s.save);
   const switchOff = useOrgStore((s) => s.switchOff);
   const settleSwitch = useOrgStore((s) => s.settleSwitch);
   const unsure = useOrgStore((s) => s.switchProblem?.now === 'unknown');
+  const doubt = useOrgStore((s) => s.doubt);
+  const writing = useOrgStore((s) => s.writing);
+  const busy = writing !== null;
+  /** Whether the last save or import is stored is not known: first it is read again. */
+  const unread = doubt?.now === 'unknown';
   const presets = useOrgStore((s) => s.presets);
   const loadPresets = useOrgStore((s) => s.loadPresets);
   const enforceable = useOrgStore((s) => s.enforceable);
@@ -126,9 +145,8 @@ const OrgPage: React.FC<{ org: OrgSnapshot }> = ({ org }) => {
   const memberName = useMemberNames();
   const held = useDraftStore((s) => s.draft);
   const selectedId = useDraftStore((s) => s.selectedId);
-  const [busy, setBusy] = useState(false);
-  const [notice, setNotice] = useState<Notice>(null);
-  const [asking, setAsking] = useState(false);
+  const notice = useDraftStore((s) => s.notice);
+  const asking = useDraftStore((s) => s.asking);
   /** null: closed; else what the dialog is about to do. */
   const [turning, setTurning] = useState<'on' | 'off' | null>(null);
   const [turnProblem, setTurnProblem] = useState<string | null>(null);
@@ -142,6 +160,23 @@ const OrgPage: React.FC<{ org: OrgSnapshot }> = ({ org }) => {
   const [refused, setRefused] = useState<{ draft: OrgDraft; problem: DraftProblem } | null>(null);
 
   useEffect(() => { void loadPresets(); }, [loadPresets]);
+  // Leaving ends what was said, but not before it was: a write that is on its way still has something to say.
+  useEffect(() => () => { if (!useOrgStore.getState().writing) useDraftStore.setState({ notice: null, asking: false }); }, []);
+  // Without an answer, but stored: found by reading, now or later, perhaps while this page was closed.
+  useLayoutEffect(() => {
+    const { doubt: open, dismissDoubt } = useOrgStore.getState();
+    if (!doubt || doubt !== open || doubt.now !== 'stored') return;
+    dismissDoubt();
+    const { sent, draft: now } = useDraftStore.getState();
+    if (doubt.kind === 'import') {
+      const changed = doubt.org!.revision !== doubt.revision;
+      setAsking(false);
+      return setNotice({ tone: 'ok', text: `${importedText(changed, doubt.org!.enforced)}${changed ? REREAD : ''}` });
+    }
+    if (sent) setDraft(draftAfterSave({ ok: true, org: doubt.org! }, sent.draft, now));
+    setNotice({ tone: 'ok', text: `已保存。${REREAD}` });
+    setAsking(sent?.ask ?? false);
+  }, [doubt]);
 
   // An untouched page follows the saved data; a touched one keeps the user's edits (see `elsewhere`).
   const draft = held ?? draftOf(org);
@@ -157,22 +192,20 @@ const OrgPage: React.FC<{ org: OrgSnapshot }> = ({ org }) => {
   // The import preview names the skills of a position too.
   const nameOf = (id: string) => (id.startsWith('skill:') ? skillName(id) : memberName(id).name);
   const select = (id: string) => useDraftStore.setState({ selectedId: id });
-  const edit = (next: OrgDraft) => { setNotice(null); setAsking(false); setTemplate(null); setDraft(settled(next)); };
+  const clear = () => { setNotice(null); if (!unread) useOrgStore.getState().dismissDoubt(); };
+  const edit = (next: OrgDraft) => { clear(); setAsking(false); setTemplate(null); setDraft(settled(next)); };
   const presetButton = useRef<HTMLButtonElement | null>(null);
   const takePreset = (p: OrgPreset, next: OrgDraft) => { edit(next); setNotice({ tone: 'ok', text: `已换成「${p.name}」模板，还没有保存。` }); presetButton.current?.focus(); };
 
-  const send = async (enforced: boolean, acknowledge?: OrgDiagnosticCode[]): Promise<OrgSaveOutcome> => {
-    setBusy(true);
-    try {
-      return await save(requestOf(draft, enforced, acknowledge));
-    } finally {
-      setBusy(false);
-    }
+  const send = (enforced: boolean, acknowledge?: OrgDiagnosticCode[]): Promise<OrgSaveOutcome> => {
+    useDraftStore.setState({ sent: { draft, ask: !enforced && enforceable && limitsChanged(draft, org) } });
+    return save(requestOf(draft, enforced, acknowledge), enforced !== org.enforced);
   };
   const refusal = (o: Exclude<OrgSaveOutcome, { ok: true }>): { text: string; hint?: string; detail?: UiError } => {
     if (o.reason === 'conflict') return { text: '没有保存：组织架构刚在别处被改过。', hint: '你的改动还在，请在页面上方选一个办法。' };
     if (o.reason === 'notReady') return { text: '没有生效：体检发现了新的问题，请看过再确认。' };
     if (o.reason === 'payNotConfirmed') return { text: PAY_TEXT.notConfirmed, hint: payUnconfirmed(o.differences) };
+    if (o.reason === 'busy') return { text: '没有保存：上一次改动还没有结束。' };
     if (o.reason === 'unavailable') return { text: '没有保存：本地服务现在没有组织架构功能。' };
     const copy = describeFailure('saveOrg', o.error);
     return { text: `${copy.headline.replace(/。$/, '')}。`, hint: copy.hint, detail: copy };
@@ -183,7 +216,7 @@ const OrgPage: React.FC<{ org: OrgSnapshot }> = ({ org }) => {
 
   /** `acknowledge`: the findings ticked one by one in the dialog; the first try never has any. */
   const onSave = async (acknowledge?: OrgDiagnosticCode[]) => {
-    if (busy) return;
+    if (busy || unread) return;
     if (problems.length) {
       select(problems[0].positionId);
       setNotice({ tone: 'bad', text: '没有保存：有几处要先改好，已标出。' });
@@ -203,6 +236,8 @@ const OrgPage: React.FC<{ org: OrgSnapshot }> = ({ org }) => {
       return setNotice({ tone: 'bad', text: ENFORCE_REFUSED.save, hint: ENFORCE_REFUSED.saveHint });
     }
     setConfirming(null);
+    // What is known of it is told by WriteDoubt, or by the effect above.
+    if (outcome.ok ? outcome.reread : outcome.reason === 'failed' && outcome.unanswered) return outcome.ok ? undefined : setNotice(null);
     if (!outcome.ok) {
       const said = refusal(outcome);
       const place = outcome.reason === 'failed' && outcome.path ? placeOf(draft, outcome.path) : null;
@@ -225,9 +260,7 @@ const OrgPage: React.FC<{ org: OrgSnapshot }> = ({ org }) => {
   };
   /** An organization with a position that is gone cannot be saved, so its limits have a way off of their own. */
   const turnOffUnsaved = async (): Promise<string | null> => {
-    setBusy(true);
     await switchOff();
-    setBusy(false);
     return stillOpen();
   };
   const onTurn = async (acknowledge: OrgDiagnosticCode[]) => {
@@ -241,9 +274,7 @@ const OrgPage: React.FC<{ org: OrgSnapshot }> = ({ org }) => {
         setFindings(outcome.diagnostics);
         return setTurnProblem(needsYes(outcome.diagnostics, acknowledge) ? refusal(outcome).text : notYet());
       }
-      setBusy(true);
       await settleSwitch(on ? 'on' : 'off', outcome.ok ? null : outcome.reason === 'failed' ? outcome.error : kernelHttpError(409, { error: refusal(outcome).text }, ''));
-      setBusy(false);
       const problem = stillOpen();
       if (problem) return setTurnProblem(problem);
     }
@@ -275,7 +306,7 @@ const OrgPage: React.FC<{ org: OrgSnapshot }> = ({ org }) => {
           {dirty && (enforceable || org.enforced) && <p className="mt-0.5 text-ao-caption text-ao-muted">先保存改动，再来开关。</p>}
         </div>
         <button
-          type="button" data-testid="org-enforce-toggle" disabled={dirty || busy || (!enforceable && !org.enforced)} onClick={() => openTurn(org.enforced ? 'off' : 'on')}
+          type="button" data-testid="org-enforce-toggle" disabled={dirty || busy || unread || (!enforceable && !org.enforced)} onClick={() => openTurn(org.enforced ? 'off' : 'on')}
           className={`${button} shrink-0`}
         >
           {org.enforced ? '关掉限制…' : '让限制生效…'}
@@ -285,7 +316,7 @@ const OrgPage: React.FC<{ org: OrgSnapshot }> = ({ org }) => {
       {elsewhere && (
         <Elsewhere
           key={org.revision} draft={draft} org={org} nameOf={nameOf}
-          onLatest={() => { setDraft(null); setNotice(null); }} onMine={(next) => { setDraft(next); setNotice(null); setTemplate(null); }}
+          onLatest={() => { setDraft(null); clear(); }} onMine={(next) => { setDraft(next); clear(); setTemplate(null); }}
         />
       )}
 
@@ -429,17 +460,19 @@ const OrgPage: React.FC<{ org: OrgSnapshot }> = ({ org }) => {
 
       <OrgTransfer
         enforced={org.enforced} dirty={dirty} nameOf={nameOf}
-        onImported={(changed, on) => { setDraft(null); setAsking(false); setTemplate(null); setNotice({ tone: 'ok', text: !changed ? ORG_TEXT.importedNothing : on ? ORG_TEXT.importedStillOn : ORG_TEXT.imported }); }}
+        onImporting={() => setDraft(null)}
+        onImported={(changed, on) => { setAsking(false); setTemplate(null); setNotice({ tone: 'ok', text: importedText(changed, on) }); }}
       />
 
       <AlwaysTrue />
       <p className="text-ao-caption text-ao-muted"><span className="font-medium">{ORG_TEXT.cannotTitle}：</span>{words.cannotBody}</p>
 
-      {(dirty || notice || asking) && (
+      {(dirty || notice || asking || doubt) && (
         <div className="sticky -bottom-4 -mx-5 -mb-4 px-5 py-3 border-t border-ao-hairline bg-ao-surface flex flex-wrap items-center gap-2" data-testid="org-save-bar">
+          <WriteDoubt kept={dirty} className="w-full" />
           {bad && !blocked && <FormFailure testId="org-save-error" headline={bad.text} hint={bad.hint} detail={bad.detail} className="w-full" />}
           <p id="org-save-why" role={bad && blocked ? 'alert' : 'status'} className={`min-w-0 flex-1 text-ao-body ${bad && blocked ? 'text-red-600 dark:text-red-400' : 'text-ao-secondary'}`}>
-            {asking ? '已保存，但限制还没有生效。要现在让它生效吗？' : blocked ? `${bad?.text ?? ''}${blocked}` : notice && !bad ? `${notice.text}${notice.hint ?? ''}` : dirty ? '有改动还没有保存。' : ''}
+            {asking ? '已保存，但限制还没有生效。要现在让它生效吗？' : blocked ? `${bad?.text ?? ''}${blocked}` : notice && !bad ? `${notice.text}${notice.hint ?? ''}` : dirty && !unread ? '有改动还没有保存。' : ''}
           </p>
           {asking ? (
             <>
@@ -448,9 +481,9 @@ const OrgPage: React.FC<{ org: OrgSnapshot }> = ({ org }) => {
             </>
           ) : dirty && (
             <>
-              <button type="button" data-testid="org-discard" disabled={busy} onClick={() => { setDraft(null); setNotice(null); }} className={button}>放弃改动</button>
-              <button type="button" data-testid="org-save" disabled={elsewhere} aria-disabled={busy} aria-describedby={blocked ? 'org-save-why' : undefined} onClick={() => void onSave()} className="h-7 px-3 rounded-md text-ao-body font-medium ao-btn-primary cursor-pointer disabled:cursor-not-allowed">
-                {busy ? '正在保存…' : '保存'}
+              <button type="button" data-testid="org-discard" disabled={busy} onClick={() => { setDraft(null); clear(); }} className={button}>放弃改动</button>
+              <button type="button" data-testid="org-save" disabled={elsewhere || unread} aria-disabled={busy} aria-describedby={blocked ? 'org-save-why' : undefined} onClick={() => void onSave()} className="h-7 px-3 rounded-md text-ao-body font-medium ao-btn-primary cursor-pointer disabled:cursor-not-allowed">
+                {writing === 'reading' ? '正在重新读取…' : busy ? '正在保存…' : '保存'}
               </button>
             </>
           )}

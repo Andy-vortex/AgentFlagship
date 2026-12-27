@@ -16,7 +16,9 @@ export const UnreadableOrg: React.FC<{ limits: 'on' | 'off'; what?: string }> = 
   const switchOff = useOrgStore((s) => s.switchOff);
   const unsure = useOrgStore((s) => s.switchProblem?.now === 'unknown');
   const [asking, setAsking] = useState(false);
-  const [busy, setBusy] = useState(false);
+  const [working, setBusy] = useState(false);
+  const writing = useOrgStore((s) => s.writing !== null);
+  const busy = working || writing;
   const [problem, setProblem] = useState<string | null>(null);
   const on = limits === 'on';
   const State = on ? Lock : LockOpen;
