@@ -149,6 +149,8 @@ async fn carry_out(state: &Shared, session_id: &str, run_id: &str, value: &Value
         Some((r, _)) => r.lock().await.states.get(task) == Some(&TaskState::Pending),
         None => false,
     };
+    #[cfg(test)]
+    state.orchestrator.registry().wrap_ups.reach(super::wrap_up::At::Checked).await;
     // The end of the run is stored before its candidate is put in order: the click waits for that.
     if action == "resume"
         && !active
@@ -266,6 +268,8 @@ async fn carry_out(state: &Shared, session_id: &str, run_id: &str, value: &Value
     if action == "reassign" && active {
         super::dispatch::schedule(state);
     }
+    #[cfg(test)]
+    state.orchestrator.registry().wrap_ups.reach(super::wrap_up::At::Claimed).await;
     if action == "resume" || action == "prepare" {
         // `prepareLock`: only the `prepare` dispatch installs the locked packages for its review.
         match s(&run["preflight"], "lockHash") {
@@ -608,6 +612,8 @@ async fn resume(
         Some(waits) if carry_on::open(run) => Some(Arc::new(waits.fork(run_id).await.map_err(|e| e.to_string())?)),
         _ => None,
     };
+    #[cfg(test)]
+    registry.wrap_ups.reach(super::wrap_up::At::Forked).await;
     let options = DispatchOptions {
         run_id: run_id.into(),
         attachments,

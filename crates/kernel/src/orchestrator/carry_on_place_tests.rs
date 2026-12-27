@@ -1,14 +1,30 @@
 //! Where the things are that a "go on" was paid for. However it ends, they are in the candidate, or the user is told
-//! where they are, why they are not in it, and what can be done.
+//! where they are, why they are not in it, and what can be done. The ways it can end, and the test of each:
+//!
+//! | How it ends                              | Test                                                             |
+//! |------------------------------------------|------------------------------------------------------------------|
+//! | Taken in                                 | `what_was_taken_in_is_the_candidate_and_the_one_before_is_gone`  |
+//! | A commit hook refused it                 | `work_that_could_not_be_taken_in_is_named_with_its_folder_and_why` |
+//! | A hook changed it, so it is not what was read back | the same                                               |
+//! | The branch of the go was removed         | the same, and `what_was_on_a_branch_that_is_gone_is_named_by_its_commit` |
+//! | The branch of the go was changed         | the same                                                         |
+//! | Another limit                            | `flow-unfinished.test.ts`, "a go that is cut short once more …" |
+//! | A member broke off, the review sent it back | `what_a_go_made_is_still_there_where_the_user_is_told`        |
+//! | The user stopped it, or one of its tasks | `after_a_stop_both_are_there_and_named`                          |
+//! | The kernel was gone                      | `a_restart_after_a_new_delivery_…`, `gone_before_anybody_was_asked_…` |
+//! | Stopped, and then the kernel was gone    | `a_go_that_was_stopped_is_not_put_back_by_a_restart`             |
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::Duration;
 
 use serde_json::{Value, json};
 
-use super::super::recovery_matrix_tests::{Fixture, RUN_ID, git};
-use super::super::control;
+use super::super::recovery_matrix_tests::{Fixture, Point, RUN_ID, git};
+use super::super::wrap_up::{At, Pause};
+use super::super::{control, recovery_ops, store};
 use super::end_tests::{is_back, merges, until};
-use super::tests::{click, ended, has, started, waiting};
+use super::tests::{WHY, click, ended, has, request, script, started, waiting};
 use super::*;
 use crate::server::Shared;
 
@@ -278,6 +294,148 @@ async fn a_go_that_was_stopped_is_not_put_back_by_a_restart() {
         assert_eq!((f.head(), started(&f, "api"), started(&f, "docs")), (f.baseline.clone(), 1, 2), "{key}");
         f.shutdown_current().await;
     }
+}
+
+fn paused(state: &Shared, at: At) -> Arc<Pause> {
+    let pause = Arc::new(Pause { at, reached: Default::default(), go: Default::default() });
+    *state.orchestrator.registry().wrap_ups.pause.lock().unwrap() = Some(pause.clone());
+    pause
+}
+
+/// The click is stored, and the kernel is gone before anybody was asked: no try is used, nobody is asked by the start,
+/// and the next click asks once.
+#[tokio::test(flavor = "multi_thread")]
+async fn gone_before_anybody_was_asked_it_is_as_if_nobody_had_clicked() {
+    for at in [At::Claimed, At::Forked, At::Begun] {
+        let (mut f, state, before) = waiting("PASS", "REVIEWED").await;
+        let seen = f.preview(&state).await;
+        rules(&f, json!({"write": {"api.txt": NEW}}), json!({}));
+        let pause = paused(&state, at);
+        let (st, session, asked) = (state.clone(), f.session_id.clone(), request(&seen, "resume"));
+        let going = tokio::spawn(async move { recovery_ops::confirm(&st, &session, RUN_ID, &asked).await.map_err(|e| e.message) });
+        tokio::time::timeout(Duration::from_secs(60), pause.reached.notified()).await.expect("the click did not come that far");
+        let stored = f.snapshot().await;
+        assert!(stored[CONTINUED].is_object() && ["PREPARING", "RUNNING"].contains(&s(&stored, "phase")), "{at:?}: {stored}");
+        going.abort();
+        let _ = going.await;
+        drop(state);
+        let state = f.restart().await;
+        super::super::dispatch::schedule(&state);
+        let (run, seen) = is_back(&f, &state, &before, 2).await;
+        assert!(s(&run, "summary").contains("因重启而中断") && !s(&run, "summary").contains("留下的改动"), "{at:?}: {}", run["summary"]);
+        assert_eq!((started(&f, "api"), started(&f, "docs")), (0, 1), "{at:?}");
+        click(&f, &state, &seen, "resume").await.unwrap();
+        ended(&f, "REVIEWED").await;
+        assert_eq!((started(&f, "api"), started(&f, "docs")), (1, 2), "{at:?}");
+        let seen = f.preview(&state).await;
+        click(&f, &state, &seen, "publish").await.unwrap();
+        assert_eq!(std::fs::read_to_string(f.workspace.join("api.txt")).unwrap(), NEW, "{at:?}");
+        f.shutdown_current().await;
+    }
+}
+
+/// A click that is refused where it is stored leaves no trace: the same request, sent again, is not taken for done.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_click_that_is_refused_is_not_stored() {
+    let (mut f, state, before) = waiting("PASS", "REVIEWED").await;
+    let seen = f.preview(&state).await;
+    let folder = f.workspace.to_string_lossy().into_owned();
+    // In the same step the session becomes another than the one that was approved.
+    let breaks = "CREATE TRIGGER breaks AFTER INSERT ON app_settings WHEN NEW.key GLOB 'recovery_claim:*'
+                  BEGIN UPDATE sessions SET workspace_path = 'elsewhere'; END";
+    state.db.call(move |conn| Ok(conn.execute_batch(breaks)?)).await.unwrap();
+    assert!(click(&f, &state, &seen, "resume").await.is_err());
+    let mend = move |conn: &mut rusqlite::Connection| {
+        conn.execute_batch("DROP TRIGGER breaks")?;
+        Ok(conn.execute("UPDATE sessions SET workspace_path = ?", [folder])?)
+    };
+    state.db.call(mend).await.unwrap();
+    assert_eq!(f.snapshot().await["revision"], before["revision"], "nothing is stored");
+    rules(&f, json!({"write": {"api.txt": NEW}}), json!({}));
+    let answer = click(&f, &state, &seen, "resume").await.unwrap();
+    assert_eq!(answer["duplicate"], false, "{answer}");
+    ended(&f, "REVIEWED").await;
+    assert_eq!(started(&f, "api"), 1);
+    f.shutdown_current().await;
+}
+
+/// Two tasks that do not rest on each other, one after the other: once the first came to nothing, the second is not paid for.
+#[tokio::test(flavor = "multi_thread")]
+async fn nobody_is_asked_for_the_rest_of_a_go_that_cannot_be_used() {
+    let docs = json!({"id": "docs", "title": "docs", "agentId": "codex", "executionSpec": "交付 docs.txt", "targetFiles": ["docs.txt"],
+        "writeScope": ["docs.txt"], "role": "implement", "acceptanceCriteria": ["核对 docs.txt 内容"], "dependsOn": []});
+    let mut f = Fixture::setup_with(Point::StagedFirstItem, true, vec![docs]).await;
+    script(&f, "PASS", json!({}));
+    let state = f.restart().await;
+    let one = |conn: &mut rusqlite::Connection| store::save_policy(conn, &json!({"workerConcurrency": 1})).map(|_| ());
+    state.db.call(one).await.unwrap();
+    let rest = f.preview(&state).await;
+    click(&f, &state, &rest, "resume").await.unwrap();
+    let mut before = ended(&f, "REVIEWED").await;
+    for a in before["attempts"].as_array_mut().unwrap() {
+        a["unfinished"] = json!(WHY);
+    }
+    f.save_snapshot(&before).await;
+    let seen = f.preview(&state).await;
+    assert_eq!(seen["continues"]["tasks"], json!(["api", "docs"]), "{seen}");
+    rules(&f, json!({"exit": 1}), json!({"write": {"docs.txt": "docs again\n"}}));
+    click(&f, &state, &seen, "resume").await.unwrap();
+    let run = ended(&f, "REVIEWED").await;
+    assert_eq!((started(&f, "api"), started(&f, "docs")), (1, 1), "{}", run["summary"]);
+    assert!(s(&run, "summary").contains("这次续做已经做不成了，没有再派工"), "{}", run["summary"]);
+    assert_eq!(run["candidateSha"], before["candidateSha"]);
+    let seen = f.preview(&state).await;
+    let left = |id: &str| arr(&seen["tasks"]).iter().find(|t| t["id"] == id).unwrap()["remaining"].clone();
+    assert_eq!((left("api"), left("docs")), (json!(1), json!(2)), "only who was asked has a try less");
+    f.shutdown_current().await;
+}
+
+/// The kernel was gone in the middle of a merge, and the user goes on with it instead: when that fails, the merge can be
+/// asked for again as before.
+#[tokio::test(flavor = "multi_thread")]
+async fn after_a_merge_that_was_cut_off_a_go_that_fails_leaves_a_delivery_that_waits() {
+    let (mut f, state, before) = waiting("PASS", "REVIEWED").await;
+    let mut run = before.clone();
+    (run["phase"], run["interruptedPhase"], run["publishIntent"]) =
+        (json!("INTERRUPTED"), json!("PUBLISHING"), before["candidateSha"].clone());
+    f.save_snapshot(&run).await;
+    let seen = f.preview(&state).await;
+    rules(&f, json!({"exit": 1}), json!({}));
+    click(&f, &state, &seen, "resume").await.unwrap();
+    ended(&f, "REVIEWED").await;
+    let seen = f.preview(&state).await;
+    assert!(has(&seen, "publish") && has(&seen, "resume"), "{seen}");
+    merges(&mut f, &state, &seen, &before).await;
+}
+
+/// The end of a go is stored before its candidate is put away. A click meanwhile waits for that.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_next_click_waits_until_the_last_go_is_put_away() {
+    let (mut f, state, before) = waiting("PASS", "REVIEWED").await;
+    let seen = f.preview(&state).await;
+    rules(&f, json!({"exit": 1}), json!({}));
+    let pause = paused(&state, At::PutAway);
+    click(&f, &state, &seen, "resume").await.unwrap();
+    tokio::time::timeout(Duration::from_secs(60), pause.reached.notified()).await.expect("the go did not end");
+    let seen = f.preview(&state).await;
+    let checked = paused(&state, At::Checked);
+    let (st, session, asked) = (state.clone(), f.session_id.clone(), request(&seen, "resume"));
+    let going = tokio::spawn(async move { recovery_ops::confirm(&st, &session, RUN_ID, &asked).await.map_err(|e| e.message) });
+    tokio::time::timeout(Duration::from_secs(60), checked.reached.notified()).await.expect("the click did not come that far");
+    *state.orchestrator.registry().wrap_ups.pause.lock().unwrap() = None;
+    checked.go.notify_one();
+    // Never red for a slow machine: the click can only be found not to have waited.
+    for _ in 0..50 {
+        assert_eq!(f.snapshot().await["phase"], "REVIEWED", "the click is stored before the last go is put away");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert!(!going.is_finished() && started(&f, "api") == 1, "it did not wait");
+    pause.go.notify_one();
+    going.await.unwrap().unwrap();
+    ended(&f, "REVIEWED").await;
+    assert_eq!(started(&f, "api"), 2);
+    let (_, seen) = is_back(&f, &state, &before, 0).await;
+    merges(&mut f, &state, &seen, &before).await;
 }
 
 #[test]

@@ -521,6 +521,8 @@ mod tests {
             json!({"taskId": "t2", "after": "fed", "receipt": "PASSED", "files": ["e.ts"]}),
             json!({"taskId": "t1", "after": "", "receipt": "PASSED", "files": ["f.ts"]}),
             json!({"taskId": "t1", "after": "123", "receipt": "PASSED"}),
+            // Of a "go on" that came to nothing: none of it is in the candidate.
+            json!({"taskId": "t1", "after": "456", "receipt": "PASSED", "files": ["g.ts"], "aside": true}),
         ];
         assert_eq!(prior_in(&attempts, "t1"), ["a.ts", "b.ts"]);
         assert!(prior_in(&attempts, "t3").is_empty());

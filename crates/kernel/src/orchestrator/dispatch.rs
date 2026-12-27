@@ -336,6 +336,8 @@ pub async fn dispatch(state: &Shared, session_id: &str, tasks: &[Value], goal: &
             run.integration = Some(integration);
             persist_logged(state, &run, "RUNNING").await;
             drop(run);
+            #[cfg(test)]
+            state.orchestrator.registry().wrap_ups.reach(super::wrap_up::At::Begun).await;
             schedule(state);
         }
         Err(err) => {
