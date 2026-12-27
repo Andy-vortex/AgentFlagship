@@ -679,7 +679,18 @@ fn a_database_that_is_locked_is_not_damaged() {
     other.execute_batch("ROLLBACK").unwrap();
     assert!(Applied::now(&conn).unwrap().in_force(), "the switch was not touched");
 
-    // A file that is no database, or a table that is gone, is damage.
+    // The same inside the switch's own write: what was not read is not known to be damaged, so nothing is written.
+    let busy = |_: &rusqlite::functions::Context| -> rusqlite::Result<i64> {
+        Err(rusqlite::Error::SqliteFailure(rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_BUSY), None))
+    };
+    conn.create_scalar_function("busy", 0, rusqlite::functions::FunctionFlags::SQLITE_UTF8, busy).unwrap();
+    let away = "ALTER TABLE org_departments RENAME TO kept; CREATE VIEW org_departments AS SELECT busy() AS id, 0 AS created_at, 0 AS updated_at, '' AS name, 0 AS sort_order;";
+    conn.execute_batch(away).unwrap();
+    assert_eq!(unreadable::switch_off(&mut conn).unwrap_err().code, Some("ORG_NOT_READ"));
+    conn.execute_batch("DROP VIEW org_departments; ALTER TABLE kept RENAME TO org_departments").unwrap();
+    assert!(Applied::now(&conn).unwrap().in_force(), "still not touched");
+
+    // A table that is gone is damage.
     conn.execute_batch("DROP TABLE org_settings").unwrap();
     assert_eq!(Applied::now(&conn).unwrap_err().code, Some("ORG_UNREADABLE"));
 }

@@ -440,7 +440,7 @@ describe('the organization', { skip }, () => {
     kernel = await startFlowKernel(t, { reuse: { root: kernel.root, home: kernel.home, workspace: kernel.workspace } });
 
     const lost = await get(kernel);
-    assert.deepEqual([lost.enforced, lost.members[0].positionId], [true, 'pos.gone']);
+    assert.equal(lost.members[0].positionId, 'pos.gone');
     assert.deepEqual(lost.diagnostics.find((d: any) => d.code === 'POSITION_LOST')?.agentIds, [MEMBER]);
     const unsaved = await put(kernel, { ...requestOf(lost), enforced: false });
     assert.deepEqual([unsaved.status, unsaved.body.path], [400, 'members[0].positionId']);
@@ -454,11 +454,13 @@ describe('the organization', { skip }, () => {
       assert.ok(answer.error !== undefined || answer.result?.isError === true, JSON.stringify(answer));
     }
     await mcp.kill();
-    assert.equal((await get(kernel)).enforced, true, 'none of them did');
+    await kernel.stop();
+    assert.deepEqual(rows(kernel.home), before, 'none of them did');
+    assert.equal(before.enforced, 1);
 
+    kernel = await startFlowKernel(t, { reuse: { root: kernel.root, home: kernel.home, workspace: kernel.workspace } });
     assert.equal((await switchOff(kernel)).status, 204);
-    const after = await get(kernel);
-    assert.deepEqual([after.enforced, after.revision], [false, lost.revision + 1]);
+    assert.equal((await get(kernel)).revision, lost.revision + 1);
     await kernel.stop();
     assert.deepEqual(rows(kernel.home), { ...before, enforced: 0 }, 'the switch and nothing else');
   });
