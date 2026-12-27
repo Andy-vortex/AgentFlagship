@@ -343,6 +343,11 @@ fn in_words(all: &[(String, Option<Denied>)]) -> String {
     out
 }
 
+/// What the system says of an error, within a sentence: Windows puts a full stop before the number.
+pub(super) fn in_a_sentence(error: &io::Error) -> String {
+    error.to_string().replace("。 (", " (").replace(". (", " (")
+}
+
 /// What the disk said while the program was at work on `at` (a folder ends with `/`), one of `files` or beside it.
 pub(super) fn disk_error(root: &Path, files: &[String], at: Option<&str>, error: &io::Error) -> String {
     if is_denied(error) {
@@ -357,6 +362,7 @@ pub(super) fn disk_error(root: &Path, files: &[String], at: Option<&str>, error:
             }
         }
     }
+    let error = in_a_sentence(error);
     match at {
         None => format!("磁盘报错：{error}。"),
         Some("/") => format!("在你的文件夹里试着新建临时文件时，磁盘报错：{error}。"),

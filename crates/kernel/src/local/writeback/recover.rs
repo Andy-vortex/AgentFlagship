@@ -84,20 +84,6 @@ impl Writer {
         }
     }
 
-    /// The write-back cannot be carried on with the op number `k`, so all of it goes back, if the journal can still be
-    /// written. That file is only told if something of ours is beside it: otherwise it is as before.
-    fn turns_back(ctx: &JournalCtx<'_>, k: usize, why: WritebackError, run: &mut Run) -> Result<bool, WritebackError> {
-        if Writer::has_residue(ctx, k) {
-            return Writer::or_stuck(ctx, k, Err(why), run).map(|()| false);
-        }
-        if !matches!(why, WritebackError::Io { .. }) || journal::write(ctx.jdir, ctx.journal).is_err() {
-            return Err(why);
-        }
-        let fields = serde_json::json!({ "path": ctx.journal.ops[k].path, "error": format!("{why:?}") });
-        crate::logging::warn("LOCAL", "写回没法接着做，全部退回", fields);
-        Ok(false)
-    }
-
     /// [`Self::conclude`] of a recovery. An error that is not one of a file in use is told as such, once the
     /// others are seen to.
     fn end(&self, ctx: &mut JournalCtx<'_>, mut run: Run, reason: &str) -> Result<Recovered, WritebackError> {
@@ -256,18 +242,21 @@ impl Writer {
                     Ok(_) => ctx.journal.ops[k].status = OpStatus::Done,
                     // A program goes on writing in it, so it gets its name again, and all is taken back.
                     Err(e) if is_busy_error(&e) => return Ok(false),
-                    Err(e) => return Writer::turns_back(ctx, k, io_err("remove old of a written file", e), run),
+                    Err(e) => return Err(io_err("remove old of a written file", e)),
                 }
                 continue;
             }
             let place = ctx.journal.ops[k].place().to_string();
-            if let Err(e) = self.ensure_planned_parents(ctx, &place) {
-                return Writer::turns_back(ctx, k, e, run);
-            }
+            self.ensure_planned_parents(ctx, &place)?;
             self.free_names(ctx, k)?;
             let step = match self.execute_op(ctx, k, Direction::Forward) {
                 Ok(step) => step,
-                Err(e) => return Writer::turns_back(ctx, k, e, run),
+                Err(e) if is_in_the_way(&e) && Writer::has_residue(ctx, k) => {
+                    Writer::or_stuck(ctx, k, Err(e), run)?;
+                    return Ok(false);
+                }
+                // It goes on from here the next time, an undo as well: nothing is known that speaks against it.
+                Err(e) => return Err(e),
             };
             match step {
                 StepResult::Done => run.completed.push(rel),

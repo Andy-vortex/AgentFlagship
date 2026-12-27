@@ -358,7 +358,8 @@ pub(super) fn settle_journals(place: &Place, wanted: &HashSet<String>) -> Result
                 let unreadable = matches!(&error, WritebackError::Journal(why) if why == super::writeback::UNREADABLE);
                 match journal::read(&root.join(&id)) {
                     Ok(journal) if journal.is_open() && !unreadable => {
-                        let error = if let WritebackError::Io { error, .. } = &error { Some(error.to_string()) } else { None };
+                        let error =
+                            if let WritebackError::Io { error, .. } = &error { Some(super::held::in_a_sentence(error)) } else { None };
                         Fate::Broken(Held { error, ..place.half_done(&id) })
                     }
                     // Its end was on the disk before that went wrong: it is over like the others. Or nobody knows.

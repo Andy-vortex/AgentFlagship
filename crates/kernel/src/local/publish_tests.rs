@@ -275,3 +275,10 @@ fn what_is_in_the_way_and_what_broke_are_not_mixed_up() {
         }
     }
 }
+
+#[test]
+fn an_error_of_the_disk_is_one_sentence() {
+    for text in ["拒绝访问。 (os error 5)", "拒绝访问 (os error 5)"] {
+        assert_eq!(crate::local::held::in_a_sentence(&io::Error::other(text)), "拒绝访问 (os error 5)");
+    }
+}
