@@ -5,7 +5,7 @@
 // While it is open a click on a piece in the picture selects it here (block ARR; logic/arrangePick.ts, scene/ArrangePicker.tsx).
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type MouseEvent } from 'react';
 import type { FurnitureZone, Office3DLightingMode } from '@agent-office/shared';
-import { ArrowDown, ArrowLeft, ArrowRight, ArrowUp, Check, Loader2, RotateCw, X } from 'lucide-react';
+import { ArrowDown, ArrowLeft, ArrowRight, ArrowUp, Check, Loader2, Pin, RotateCw, X } from 'lucide-react';
 import { OPTIONAL_PIECES, type PieceState } from '../logic/furniture.ts';
 import type { OfficePlan } from '../logic/officePlan.ts';
 import { cellText, freePlaceFor, type FurnitureRow } from '../logic/companyFurniture.ts';
@@ -55,14 +55,14 @@ export function ArrangePanel({ arrangement, onClose, plan, furniture, onOpenShop
   const locked = phase !== 'ready';
   const [pieceNote, setPieceNote] = useState('');
   const pagesId = useId();
-  const [picked, setPage] = useState<Page>(startPage);
+  const [picked, setPicked] = useState<Page>(startPage);
   const paged = !!(plan && furniture);
   const page = paged ? picked : 'furniture';
   const onPageKey = (e: KeyboardEvent<HTMLButtonElement>) => {
     if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(e.key)) return;
     e.preventDefault();
     const next: Page = e.key === 'Home' ? 'furniture' : e.key === 'End' ? 'decor' : page === 'furniture' ? 'decor' : 'furniture';
-    setPage(next);
+    goTo(next);
     ref.current?.querySelector<HTMLElement>(`[data-arrange-page="${next}"]`)?.focus();
   };
   const changePiece = (id: string, next: PieceState) => {
@@ -119,11 +119,18 @@ export function ArrangePanel({ arrangement, onClose, plan, furniture, onOpenShop
       setActiveId(null);
       return;
     }
-    setPage('furniture');
+    setPicked('furniture');
     setActiveId(row.ownedId);
     setReveal(v => ({ ownedId: row.ownedId, seq: v.seq + 1 }));
     setSaid({ kind: 'picked', ownedId: row.ownedId });
   }, [furniture, activeId, setNote]);
+  /** On 装修 no piece is selected: its marks and the hint about the arrows go too. How the last change ends is still said. */
+  const goTo = (next: Page) => {
+    setPicked(next);
+    if (next !== 'decor') return;
+    setActiveId(null);
+    setSaid(now => (now.kind === 'act' ? now : NOTHING));
+  };
   /** A press that does not count: said behind what the one before it did. */
   const notCounted = useCallback(() => setSaid(now => (now.kind === 'act' ? { ...now, extra: true } : { kind: 'text', text: NOT_COUNTED })), []);
   // Taken away elsewhere: nothing is selected any more, and it says so unless the lines about refused changes do.
@@ -179,7 +186,7 @@ export function ArrangePanel({ arrangement, onClose, plan, furniture, onOpenShop
           {PAGES.map(p => (
             <button key={p.id} type="button" role="tab" className="o3d-btn" data-arrange-page={p.id} id={`${pagesId}-${p.id}`}
               aria-selected={page === p.id} aria-controls={`${pagesId}-page`} tabIndex={page === p.id ? 0 : -1}
-              onClick={() => setPage(p.id)} onKeyDown={onPageKey}>{p.label}</button>
+              onClick={() => goTo(p.id)} onKeyDown={onPageKey}>{p.label}</button>
           ))}
         </div>
       )}
@@ -264,6 +271,8 @@ function GridSection({ arrangement, plan, rows, locked, onOpenShop, onTouch, act
   const searchable = rows.length >= SEARCH_FROM;
   const found = useMemo(() => filterRows(rows, searchable ? query : '', zone), [rows, searchable, query, zone]);
   const groups = groupRows(found);
+  // A search or a kind that leaves the selected piece out: its row stays on top, or the marks in the picture and the arrows would have none.
+  const left = rows.find(r => r.ownedId === activeId && rowState(r) === 'placed' && !found.includes(r));
   // Clicked in the picture: a search or a filter that hides its row is dropped, and the row comes into sight.
   const [shownSeq, setShownSeq] = useState(0);
   if (shownSeq !== reveal.seq) {
@@ -325,6 +334,68 @@ function GridSection({ arrangement, plan, rows, locked, onOpenShop, onTouch, act
     notCounted();
   };
 
+  const piece = (row: FurnitureRow) => {
+    const state = rowState(row);
+    const active = activeId === row.ownedId && state === 'placed';
+    // Not confirmed yet: said in place of how it stands, with an icon of its own.
+    const unsure = saving.get(row.ownedId);
+    const { Icon: StateIcon, label: stateLabel } = unsure ? SAVING_STATE[unsure] : ROW_STATE[state];
+    const whereId = `${listId}-${row.ownedId}`;
+    return (
+      <li key={row.ownedId} className="o3d-grid-item" data-testid="office3d-arrange-piece" data-owned-id={row.ownedId} data-state={state} data-saving={unsure} data-active={active || undefined}>
+        <div className="o3d-row">
+          <button
+            type="button"
+            className="o3d-grid-item__pick"
+            data-press={`pick ${row.ownedId}`}
+            aria-pressed={active}
+            aria-disabled={state === 'placed' ? undefined : true}
+            aria-describedby={whereId}
+            onClick={() => {
+              if (state === 'placed') {
+                setActiveId(active ? null : row.ownedId);
+                setNote('');
+              } else if (unsure) setNote(`${row.item.name}还没存好，等一下。`);
+              else setNote(`${row.item.name}${whereText(row)}，还不能挪动。${row.model ? '先点「摆上」。' : ''}`);
+            }}
+            title={state === 'placed' ? '选中后用下面的按钮挪动' : undefined}
+          >
+            <span className="o3d-grid-item__art" aria-hidden="true">
+              <ShopArt item={row.item} />
+              {active && <i className="o3d-grid-item__check"><Check size={12} strokeWidth={3} /></i>}
+            </span>
+            <span className="o3d-grid-item__name">{row.item.name}</span>
+          </button>
+          {row.model && (!row.placement || row.problem) && (
+            <button type="button" className="o3d-btn" data-press={`out ${row.ownedId}`} disabled={locked} onClick={() => placeNew(row)}>摆上</button>
+          )}
+          {row.placement && (
+            <button type="button" className="o3d-btn" data-press={`away ${row.ownedId}`} disabled={locked} aria-label={`把${row.item.name}收回仓库`}
+              onClick={() => put(row, null, `正在把${row.item.name}收回仓库…`, `${row.item.name}收回仓库了。`)}>收起</button>
+          )}
+        </div>
+        <div id={whereId} className="o3d-grid-item__where">
+          <span className="o3d-grid-item__state"><StateIcon size={12} aria-hidden="true" />{active ? '选中 · ' : ''}{stateLabel}</span>
+          {unsure ? row.placement ? `摆到${cellText(row.placement)}` : '收回仓库' : whereText(row)}
+        </div>
+        {active && row.placement && (
+          <div className="o3d-row" role="group" aria-label={`挪动${row.item.name}`}>
+            {MOVES.map(({ dc, dr, label, Icon }) => (
+              <button key={label} type="button" className="o3d-btn o3d-btn--icon" disabled={locked} aria-label={`把${row.item.name}${label}`} title={label}
+                onClick={() => put(row, movedBy(row.placement as GridPlacement, dc, dr), `正在把${row.item.name}${label}…`, `${row.item.name}${label}，现在${cellText(movedBy(row.placement as GridPlacement, dc, dr))}。`)}>
+                <Icon size={13} aria-hidden="true" />
+              </button>
+            ))}
+            <button type="button" className="o3d-btn" disabled={locked} aria-label={`把${row.item.name}转 90 度`}
+              onClick={() => put(row, turned(row.placement as GridPlacement), `正在把${row.item.name}转 90°…`, `${row.item.name}转了 90°。`)}>
+              <RotateCw size={13} aria-hidden="true" />转向
+            </button>
+          </div>
+        )}
+      </li>
+    );
+  };
+
   return (
     <section ref={section} aria-label="公司的家具" data-testid="office3d-arrange-grid" className="o3d-shop-body" onClickCapture={onPress}>
       <div className="o3d-panel__title">公司的家具</div>
@@ -362,71 +433,18 @@ function GridSection({ arrangement, plan, rows, locked, onOpenShop, onTouch, act
             ))}
           </div>
         )}
+        {left && (
+          <div className="o3d-grid-left" data-testid="office3d-arrange-left">
+            <div className="o3d-panel__note"><Pin size={12} aria-hidden="true" /> 当前选中，不在筛选结果里</div>
+            <ul className="o3d-grid-list" aria-label="当前选中的家具，不在筛选结果里">{piece(left)}</ul>
+          </div>
+        )}
         {found.length === 0 && <p className="o3d-panel__note" role="status" style={{ margin: 0 }}>没有找到这样的家具，换个词试试。</p>}
         {[{ label: '摆着的', rows: groups.placed }, { label: '在仓库', rows: groups.stored }].map(group => group.rows.length > 0 && (
         <div key={group.label}>
         <div className="o3d-panel__note">{group.label} {group.rows.length} 件</div>
         <ul className="o3d-grid-list" aria-label={`${group.label}的家具`}>
-          {group.rows.map(row => {
-            const state = rowState(row);
-            const active = activeId === row.ownedId && state === 'placed';
-            // Not confirmed yet: said in place of how it stands, with an icon of its own.
-            const unsure = saving.get(row.ownedId);
-            const { Icon: StateIcon, label: stateLabel } = unsure ? SAVING_STATE[unsure] : ROW_STATE[state];
-            const whereId = `${listId}-${row.ownedId}`;
-            return (
-              <li key={row.ownedId} className="o3d-grid-item" data-testid="office3d-arrange-piece" data-owned-id={row.ownedId} data-state={state} data-saving={unsure} data-active={active || undefined}>
-                <div className="o3d-row">
-                  <button
-                    type="button"
-                    className="o3d-grid-item__pick"
-                    data-press={`pick ${row.ownedId}`}
-                    aria-pressed={active}
-                    aria-disabled={state === 'placed' ? undefined : true}
-                    aria-describedby={whereId}
-                    onClick={() => {
-                      if (state === 'placed') {
-                        setActiveId(active ? null : row.ownedId);
-                        setNote('');
-                      } else setNote(`${row.item.name}${whereText(row)}，还不能挪动。${row.model ? '先点「摆上」。' : ''}`);
-                    }}
-                    title={state === 'placed' ? '选中后用下面的按钮挪动' : undefined}
-                  >
-                    <span className="o3d-grid-item__art" aria-hidden="true">
-                      <ShopArt item={row.item} />
-                      {active && <i className="o3d-grid-item__check"><Check size={12} strokeWidth={3} /></i>}
-                    </span>
-                    <span className="o3d-grid-item__name">{row.item.name}</span>
-                  </button>
-                  {row.model && (!row.placement || row.problem) && (
-                    <button type="button" className="o3d-btn" data-press={`out ${row.ownedId}`} disabled={locked} onClick={() => placeNew(row)}>摆上</button>
-                  )}
-                  {row.placement && (
-                    <button type="button" className="o3d-btn" data-press={`away ${row.ownedId}`} disabled={locked} aria-label={`把${row.item.name}收回仓库`}
-                      onClick={() => put(row, null, `正在把${row.item.name}收回仓库…`, `${row.item.name}收回仓库了。`)}>收起</button>
-                  )}
-                </div>
-                <div id={whereId} className="o3d-grid-item__where">
-                  <span className="o3d-grid-item__state"><StateIcon size={12} aria-hidden="true" />{active ? '选中 · ' : ''}{stateLabel}</span>
-                  {unsure ? row.placement ? `摆到${cellText(row.placement)}` : '收回仓库' : whereText(row)}
-                </div>
-                {active && row.placement && (
-                  <div className="o3d-row" role="group" aria-label={`挪动${row.item.name}`}>
-                    {MOVES.map(({ dc, dr, label, Icon }) => (
-                      <button key={label} type="button" className="o3d-btn o3d-btn--icon" disabled={locked} aria-label={`把${row.item.name}${label}`} title={label}
-                        onClick={() => put(row, movedBy(row.placement as GridPlacement, dc, dr), `正在把${row.item.name}${label}…`, `${row.item.name}${label}，现在${cellText(movedBy(row.placement as GridPlacement, dc, dr))}。`)}>
-                        <Icon size={13} aria-hidden="true" />
-                      </button>
-                    ))}
-                    <button type="button" className="o3d-btn" disabled={locked} aria-label={`把${row.item.name}转 90 度`}
-                      onClick={() => put(row, turned(row.placement as GridPlacement), `正在把${row.item.name}转 90°…`, `${row.item.name}转了 90°。`)}>
-                      <RotateCw size={13} aria-hidden="true" />转向
-                    </button>
-                  </div>
-                )}
-              </li>
-            );
-          })}
+          {group.rows.map(piece)}
         </ul>
         </div>
         ))}

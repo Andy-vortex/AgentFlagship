@@ -149,6 +149,40 @@ test('a search or a kind that hides the row is dropped, and the other page gives
   assert.deepEqual(v.active(), [1]);
 });
 
+test('a filter that leaves the selected piece out: its row stays on top and says so, and still works', async t => {
+  const v = await arranging(t);
+  await v.pick(v.piece(1));
+  assert.equal(v.find('office3d-arrange-left'), null);
+  const search = (i: number) => v.write('office3d-arrange-search', CATALOG.items.find(c => c.id === BOUGHT[i])!.name);
+  await search(0);
+  const left = v.must('office3d-arrange-left');
+  assert.ok(left.textContent.includes('当前选中，不在筛选结果里'));
+  assert.deepEqual([v.active(), arrangeSession()!.marks.length], [[1], 5]);
+  assert.equal(left.querySelectorAll('[data-owned-id]').length, 1);
+  assert.equal(v.must('office3d-arrange-grid').querySelectorAll(`[data-owned-id="${v.owned[1]}"]`).length, 1, 'once');
+  const was = useWorldStore.getState().layout!.placements.find(p => p.ownedId === v.owned[1])!.rotation;
+  await v.press(v.button(v.row(1), '转 90 度'));
+  assert.equal(useWorldStore.getState().layout!.placements.find(p => p.ownedId === v.owned[1])!.rotation, (was + 90) % 360);
+  await v.write('office3d-arrange-search', '没有这件');
+  assert.deepEqual(v.active(), [1]);
+  await search(1);
+  assert.equal(v.find('office3d-arrange-left'), null, 'found: in its place in the list');
+  assert.deepEqual(v.active(), [1]);
+  // Let go of, or put away: nothing to keep.
+  await search(0);
+  await v.pick({ kind: 'empty' });
+  assert.equal(v.find('office3d-arrange-left'), null);
+});
+
+test('装修: nothing is selected any more, neither in the picture nor in words, and coming back brings nothing back', async t => {
+  const v = await arranging(t);
+  await v.pick(v.piece(1));
+  await v.press(v.must('[data-arrange-page="decor"]'));
+  assert.deepEqual([arrangeSession()!.marks.length, v.said()], [0, '']);
+  await v.press(v.must('[data-arrange-page="furniture"]'));
+  assert.deepEqual([v.active(), v.cells()], [[], 0]);
+});
+
 test('moved, the marks and the boxes go along; put away, nothing is selected', async t => {
   const v = await arranging(t);
   await v.pick(v.piece(1));

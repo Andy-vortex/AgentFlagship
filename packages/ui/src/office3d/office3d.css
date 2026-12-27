@@ -828,6 +828,9 @@ button.o3d-card__growth:hover { color: var(--ao-text-primary); text-decoration: 
 .o3d-arrange-foot__part > .o3d-btn { flex: none; }
 .o3d-arrange-said:empty { margin-top: calc(-1 * var(--o3d-space-2)); } /* still there for readers, without the gap */
 .o3d-grid-item[data-saving] .o3d-grid-item__state { border-style: dotted; border-width: 2px; }
+/* The selected piece while the filter leaves it out: set apart by a dashed line under it and a pin. */
+.o3d-grid-left { padding-bottom: var(--o3d-space-2); border-bottom: 1px dashed var(--ao-border-strong); }
+.o3d-grid-left > .o3d-panel__note { display: flex; align-items: center; gap: var(--o3d-space-1); font-weight: 600; }
 .o3d-decor-saving { margin-left: var(--o3d-space-2); font-weight: 400; }
 /* Grid map (logic/gridMap.ts): free = plain surface, blocked = hatch, piece = solid, selected = accent with a dot,
    cursor = double ring. Each kind differs by texture or symbol as well as colour; contrasts in gridMap.test.ts. */
