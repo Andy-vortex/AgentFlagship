@@ -9,6 +9,7 @@ import * as THREE from 'three';
 import { officeProps } from '../fixtures/wholeOffice.ts';
 import { mountScene, type MountedScene } from '../fixtures/mountScene.ts';
 import { AWAKE_MS, QUIET_FPS } from '../../src/office3d/logic/framePace.ts';
+import { deskProps } from '../../src/office3d/logic/layout.ts';
 import { SLOW_FRAME_MS } from '../../src/office3d/logic/quality.ts';
 import type { OfficeCanvasProps } from '../../src/office3d/scene/OfficeCanvas.tsx';
 
@@ -118,6 +119,7 @@ const petsOf = (o: Office) => {
   });
   return corners;
 };
+const rates = (each: number[]) => each.every(n => n >= QUIET_FPS - 1 && n <= idle.picturesPerSecond);
 /** Who sits at a desk and works. */
 const typist = (props: OfficeCanvasProps) => props.people.find(p => p.working && p.spot.kind === 'desk' && p.spot.pose === 'sit')!.id;
 
@@ -175,7 +177,23 @@ test('reduced motion and the simplest picture come to rest', async () => {
 test('nobody there: the plants of the office as built still move in the air', async () => {
   const o = await open({ people: [], pets: undefined, decor: officeProps({ level: 0, full: false }).decor });
   await o.run(AWAKE_MS / 1000 + 5);
-  assert.ok((await o.run(5)).every(n => n >= QUIET_FPS - 1 && n <= idle.picturesPerSecond));
+  assert.ok(rates(await o.run(5)));
+});
+
+test('nobody there and no plant: it rests, but for a pet or the rain it goes on', async () => {
+  const { plan, decor, desks } = officeProps({ level: 0, full: false });
+  const empty = { people: [], pets: undefined, pieces: [], decor, plan: { ...plan, plants: [] }, desks: desks.filter(d => !deskProps(d.memberId).includes('plant')) };
+  const o = await open(empty);
+  await o.run(AWAKE_MS / 1000 + 5);
+  assert.deepEqual([o.pace(), await o.run(3)], ['rest', [0, 0, 0]]);
+  for (const alive of [{ pets: team().pets }, { decor: team().decor }]) {
+    await o.show({ ...empty, ...alive });
+    await o.run(2);
+    assert.deepEqual([o.pace(), rates(await o.run(5))], ['quiet', true], Object.keys(alive)[0]);
+    await o.show(empty);
+    await o.run(2);
+    assert.deepEqual([o.pace(), await o.run(3)], ['rest', [0, 0, 0]]);
+  }
 });
 
 test('from the low rate to a walk and back: the full rate while they walk, no jump at either change, and the walk is as long as ever', async () => {
