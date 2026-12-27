@@ -32,6 +32,7 @@ import { ShopSets } from './ShopSets';
 import { previewOf, type ItemPreview } from '../../office3d/logic/itemPreview.ts';
 import { setLookPreview } from '../../office3d/hooks/useMemberProfile';
 import { setDecorPreview } from '../../office3d/hooks/useRoomDecor';
+import type { PlacePreviewControl } from '../../office3d/hooks/usePlacePreview';
 import { PetRoster } from '../../office3d/ui/PetRoster';
 
 export interface ShopPanelProps {
@@ -47,6 +48,8 @@ export interface ShopPanelProps {
   visibleIds?: readonly string[];
   /** Shows a pet of the company in the office, by its asset key; `can`: it is out today. */
   seePet?: { can: (assetKey: string) => boolean; go: (assetKey: string) => void };
+  /** Shows a piece of furniture where it would stand (看看摆哪); absent: there is no picture to show it in. */
+  place?: PlacePreviewControl;
   /** Width of the view the panel lies in: what 「展开」 can do there. Without it, all of it. */
   viewWidth?: number;
 }
@@ -68,7 +71,7 @@ function useToday(): LocalDay {
   return today;
 }
 
-export function ShopPanel({ onClose, returnTo, defaultMemberId = null, onOpenWardrobe, onOpenArrange, visibleIds, seePet, viewWidth = Infinity }: ShopPanelProps) {
+export function ShopPanel({ onClose, returnTo, defaultMemberId = null, onOpenWardrobe, onOpenArrange, visibleIds, seePet, place, viewWidth = Infinity }: ShopPanelProps) {
   const world = useWorldStore();
   const agents = useOfficeStore((s) => s.agents);
   const entry = useShopEntry();
@@ -208,6 +211,14 @@ export function ShopPanel({ onClose, returnTo, defaultMemberId = null, onOpenWar
     useShopEntry.setState({ tryMember: null });
   }, []);
 
+  // Furniture is looked at in the place it would get (block SW-H). Looking buys nothing and keeps nothing: `show` only draws.
+  const placedItem = trying ? world.catalog?.items.find((i) => i.id === trying && i.category === 'furniture') : undefined;
+  const placing = placedItem && place?.about(placedItem)?.blocked === null ? placedItem.id : null;
+  if (placedItem && !placing) setTrying(null);
+  const showPlace = place?.show;
+  useEffect(() => { showPlace?.(placing); }, [showPlace, placing]);
+  useEffect(() => () => showPlace?.(null), [showPlace]);
+
   // 「不看了」 at the foot goes away with what it ends: back to 试穿 of the item, where that is drawn, else to the search.
   const looked = useRef<string | null>(null);
   const stopLooking = () => {
@@ -256,7 +267,7 @@ export function ShopPanel({ onClose, returnTo, defaultMemberId = null, onOpenWar
   const openedSet = setsShown ? shownSets.find((x) => x.id === openSet) ?? null : null;
   const tabInfo = shownTabs.find((t) => t.id === tab) ?? SHOP_TABS[0];
 
-  const spread = shopSpread(entry.wide, viewWidth, looking.length > 0);
+  const spread = shopSpread(entry.wide, viewWidth, looking.length > 0 || !!placing);
   const changeFilter = (next: Partial<ShopFilter>) => move(() => setFilter((f) => ({ ...f, ...next })));
   const clearFilter = () => {
     changeFilter({ ...NO_FILTER, sort: filter.sort });
@@ -381,9 +392,21 @@ export function ShopPanel({ onClose, returnTo, defaultMemberId = null, onOpenWar
     : worn && !memberId ? '先选给谁买'
     : worn && visibleIds && !visibleIds.includes(memberId ?? '') ? '这位成员现在不在办公室里，看不到试穿的样子' : null);
 
-  /** 试穿 / 看看效果 of a row: for what this build can draw and nobody has yet (or while it is being looked at). */
+  /** 试穿 / 看看效果 / 看看摆哪 of a row: for what this build can draw and nobody has yet (or while it is being looked at). */
   const previewFor = (item: WorldCatalogItem, status: ShopItemStatus): ItemPreviewControl | undefined => {
     const on = trying === item.id;
+    if (item.category === 'furniture') {
+      const spot = place?.about(item);
+      if (!spot || (!on && status.kind === 'owned')) return undefined;
+      return {
+        on,
+        label: '看看摆哪',
+        note: `箭头指着、四个角框住的就是${spot.where ?? ''}。照现在的布置，${status.kind === 'owned' ? '' : '买下后'}点「摆上」会先放在这里，还能再挪。`
+          + (status.kind === 'owned' ? '已经是公司的了；画面里看到的还是试看，不会保存。' : '只是看看：这样看不会购买，也不会保存。'),
+        blocked: cannotShow(false) ?? spot.blocked,
+        toggle: () => setTrying(on ? null : item.id),
+      };
+    }
     const what = previewOf(item);
     if (!what || (!on && (status.kind === 'owned' || status.kind === 'equipped'))) return undefined;
     const worn = what.kind === 'look';
@@ -532,7 +555,7 @@ export function ShopPanel({ onClose, returnTo, defaultMemberId = null, onOpenWar
     </>
   );
   const why = filterWords(active, groups.find((g) => g.id === active.group)?.label, tabSets.find((x) => x.id === active.set)?.name);
-  const lookedAt = !trying || looking.length === 0 ? null
+  const lookedAt = !trying || (looking.length === 0 && !placing) ? null
     : trying.startsWith(WHOLE_SET) ? `整套「${sets.find((x) => WHOLE_SET + x.id === trying)?.name ?? ''}」`
     : `「${world.catalog?.items.find((i) => i.id === trying)?.name ?? ''}」`;
   const search = (
@@ -676,7 +699,7 @@ export function ShopPanel({ onClose, returnTo, defaultMemberId = null, onOpenWar
       {lookedAt && (
         <div className="o3d-shop-foot" data-testid="shop-looking">
           <Eye size={14} aria-hidden="true" />
-          <span className="o3d-row__label">{looking.some((p) => p.kind === 'look') ? '正在试穿' : '正在看'}{lookedAt}</span>
+          <span className="o3d-row__label">{looking.some((p) => p.kind === 'look') ? '正在试穿' : '正在看'}{lookedAt}{placing ? '摆哪' : ''}</span>
           <button type="button" className="o3d-btn" data-testid="shop-looking-stop" onClick={stopLooking}>不看了</button>
         </div>
       )}

@@ -71,10 +71,10 @@ test('from far away every piece keeps its size and all its colours, and all of t
   assert.ok(after < before * 0.7, `${before} -> ${after}`);
 });
 
-test('a quarter draws the simple version until the camera comes near a piece, stays full a little longer, and throws the whole shadow', async () => {
+test('a square of the floor draws the simple version until the camera comes near a piece, stays full a little longer, and throws the whole shadow', async () => {
   const models = new Map<string, THREE.BufferGeometry>();
   for (const m of [SEASON_MODELS.pool, SEASON_MODELS.christmasTree]) models.set(m, await lean(m));
-  const pieces: PieceView[] = [...models.keys()].map((model, i) => ({ id: 'p' + i, model, at: { x: 1 + i * 3, y: 0, z: 1, rotationY: 90 }, scale: 1 }));
+  const pieces: PieceView[] = [...models.keys()].map((model, i) => ({ id: 'p' + i, model, at: { x: 1 + i * 1.2, y: 0, z: 1, rotationY: 90 }, scale: 1 }));
   const [merged] = mergePieces(pieces, models);
   const view = farViewOf(merged);
   // Each piece's simple version stands where the piece does.
@@ -118,7 +118,7 @@ test('a quarter draws the simple version until the camera comes near a piece, st
   batch.dispose();
 });
 
-test('the room draws every quarter that way: nothing else makes a mesh of placed furniture', () => {
+test('the room draws every square that way: nothing else makes a mesh of placed furniture', () => {
   const source = readFileSync(new URL('../../src/office3d/scene/InstancedFurniture.tsx', import.meta.url), 'utf8');
   assert.match(source, /function PlacedQuarter\([^]*?quarterBatch\(geometry\)[^]*?<primitive object=\{batch\.object\} \/>/);
   assert.match(source, /mergePieces\([^]*?geometries\.map\(g => <PlacedQuarter key=\{g\.uuid\} geometry=\{g\} sway=\{sway\} \/>\)/);

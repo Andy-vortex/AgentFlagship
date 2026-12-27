@@ -109,9 +109,15 @@ export const CUSHION_MODELS = {
   pillowLong: 'made:pillow-long',
   pillowBlueLong: 'made:pillow-blue-long',
 } as const;
+/** What marks a place that is only being looked at (logic/placePreview.ts); never sold and never kept. */
+export const MARKER_MODELS = {
+  corner: 'made:place-corner',
+  arrow: 'made:place-arrow',
+} as const;
+export type MarkerModel = (typeof MARKER_MODELS)[keyof typeof MARKER_MODELS];
 export type CushionModel = (typeof CUSHION_MODELS)[keyof typeof CUSHION_MODELS];
 export type SeasonModel = (typeof SEASON_MODELS)[keyof typeof SEASON_MODELS];
-export type MadeModel = (typeof MADE_MODELS)[keyof typeof MADE_MODELS] | SeasonModel | CushionModel;
+export type MadeModel = (typeof MADE_MODELS)[keyof typeof MADE_MODELS] | SeasonModel | CushionModel | MarkerModel;
 
 export function isSeasonModel(name: unknown): name is SeasonModel {
   return (Object.values(SEASON_MODELS) as unknown[]).includes(name);
@@ -122,7 +128,7 @@ export function isCushionModel(name: unknown): name is CushionModel {
 }
 
 export function isMadeModel(name: unknown): name is MadeModel {
-  return (Object.values(MADE_MODELS) as unknown[]).includes(name) || isSeasonModel(name) || isCushionModel(name);
+  return (Object.values(MADE_MODELS) as unknown[]).includes(name) || isSeasonModel(name) || isCushionModel(name) || (Object.values(MARKER_MODELS) as unknown[]).includes(name);
 }
 
 /** Models with narrow gaps between their parts: a sliver of what is inside shows here and there, so all of it is drawn. */
