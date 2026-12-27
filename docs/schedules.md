@@ -1,6 +1,6 @@
 # 定时任务：到点替你说一句话，不替你点头
 
-你先写好一句话，定好时间。到点以后，应用把这句话发到你选的那段对话里，由主控来处理，和你自己发的一样。
+你先写好一句话，定好时间。到点以后，应用把这句话发到你选的那段对话里，由主控来处理。你亲自点头之前，应用只会调用它能强制只读的东西。
 
 适合每天或每周都要问一遍的事，比如：“汇总昨天的进展，列出今天先处理的三件事。”
 
@@ -9,8 +9,11 @@
 ## 先看清楚这三件事
 
 - **不会自己开工。** 要成员动手的事，到点只会先出一份方案，停在那里等你确认。你没有亲自确认，就不派成员、不合入、不写回你的文件夹。定时任务不能替你确认方案，也不能绕过这一步；发出去以后你再关掉「先给我看方案」，这一份仍然要你确认。
-- **到点会用到模型，可能花钱。** 主控读这句话、回答或写方案，都可能要调用模型。这发生在你确认方案之前，到点时不会再问你。所以新建时必须先勾选确认费用，没有勾就不能保存。通常调用一次，有时不止一次；写方案的也可能是「设置 → 模型调度」选中的别的模型，不一定是主控。成员干活的费用，要等你确认方案以后才会产生。
-- **有时直接回答，没有方案。** 简单的问题、问进度，主控会直接回答，和你自己问一样。主控如果是本机编程工具（比如 Claude Code、Codex），它是在项目文件夹里回答的，用的是这个工具自己的权限设置。应用会要求它不改代码，但对多数工具没法强制。如果你把那个工具设成了“不问就能改文件”，请先改回来，再用定时任务。
+- **到点会用到模型，可能花钱。** 主控读这句话、回答或写方案，都可能要调用模型。这发生在你确认方案之前，到点时不会再问你。所以新建时必须先勾选确认费用，没有勾就不能保存。可能不止一次：第一份方案看不懂会再要一次，对话很长时还会整理一次记忆。写方案的也可能是「设置 → 模型调度」选中的别的模型，不一定是主控。成员干活的费用，要等你确认方案以后才会产生。
+- **简单的话会直接回答，或者等你点开始。** 看主控是谁：
+  - 在线模型：直接回答。应用没有给它任何工具，它改不了东西。
+  - Claude Code：直接回答。应用只给它看文件、找文件、搜内容这三样工具，不给它改文件、跑命令和外接工具（MCP）。
+  - 其他本机编程工具（Codex、Gemini 等）：应用没法保证它只读，所以到点**不会调用它**，在对话里留一张「没有自动开始」的卡。你点「现在开始」，这句话才交给它，和你那一刻自己发的一样；不想要就点「不用了」。
 
 ## 新建一个
 
@@ -47,8 +50,8 @@
 
 - **不是整点发出。** 每个任务有自己固定的一小段延迟，最多 3 分钟，免得都挤在一起。应用每 30 秒看一次有没有到点的。列表里会写“到点后约几分钟内发出”。
 - **对话里认得出来。** 这样发出的消息和方案都标着「定时发起 · 任务名」。
-- **对话正忙就跳过，不排队。** 主控还在处理、成员还在干活、有方案在等你确认，或者你刚发的话还没得到回答，这一次就不发，也不会事后补。
-- **一份没处理的方案会一直挡着后面的。** 确认、修改或取消它，等手上的事做完，之后到点的才会发。
+- **对话正忙就跳过，不排队。** 主控还在处理、成员还在干活、有方案在等你确认、有“没有自动开始”的卡在等你，或者你刚发的话还没得到回答，这一次就不发，也不会事后补。
+- **一份没处理的方案，或一张没处理的卡，会一直挡着后面的。** 方案要确认、修改或取消，卡要点「现在开始」或「不用了」。处理完，等手上的事做完，之后到点的才会发。
 - **几个任务同时到点，一个一个来。** 不同对话的互不影响。同一段对话里，先发出的那个还没做完，后面的就跳过。
 - **同一个时间点不会发两次。** 发出以后应用被关掉，也不会重发，只会记下来。
 
@@ -94,7 +97,13 @@
 不能，也没有这样的开关。
 
 **为什么一直显示“到点会跳过”？**
-看任务上的说明。通常是三种情况：有方案在等你确认；「先给我看方案」关着；或者你换过主控、改过内容或时间，需要重新确认费用。重新确认之前，到点都会跳过，不会花钱。
+看任务上的说明。通常是三种情况：有方案或“没有自动开始”的卡在等你；「先给我看方案」关着；或者需要重新确认费用。换过主控、改过内容或时间都要重新确认。重新确认之前，到点都会跳过，不会花钱。
+
+**我以前建的任务，为什么要重新确认费用？**
+以前的说明写“每次运行都会调用一次主控”，这不准：可能不止一次，也可能是别的模型。按那句话勾的同意不再算数。任务还在，也还启用着，但在你看过新的说明、点「重新确认费用」之前不会运行。
+
+**为什么到点了却没有自动开始？**
+主控是应用没法保证只读的工具，你又不在。点卡上的「现在开始」就行；想让它到点自动回答，把这段对话的主控换成 Claude Code 或在线模型。
 
 **怎样让它不再花钱？**
 停用或删除任务。跳过的那几次没有发出去，不会调用模型。
@@ -107,13 +116,13 @@
 
 ## English
 
-A scheduled task posts a sentence you wrote into a conversation at the times you choose. The supervisor then handles it as if you had sent it. New in this fork; build from source.
+A scheduled task posts a sentence you wrote into a conversation at the times you choose. The supervisor then handles it. Until you say yes in person, the app calls only what it can hold to reading. New in this fork; build from source.
 
 - **It never starts work by itself.** Anything that needs a worker stops as a plan until you approve it. A scheduled task cannot approve a plan or get round the approval, even if you switch plan approval off after it was posted.
-- **It does use models, and that may cost money.** Answering or planning happens before you approve anything, and you are not asked again at run time. That is why you must accept the cost when you create a task. Usually one call, sometimes more; planning may use another model picked by the routing settings. Workers cost nothing until you approve the plan.
-- **Simple questions are answered directly, without a plan.** If the supervisor is a local CLI, it answers inside the project folder with that CLI's own permission settings. The app asks it not to change code, but for most CLIs cannot enforce that. Do not combine scheduled tasks with a CLI set to edit files without asking.
+- **It does use models, and that may cost money.** Answering or planning happens before you approve anything, and you are not asked again at run time. That is why you must accept the cost when you create a task. It may be more than one call, and planning may use another model picked by the routing settings. An agreement given to the earlier wording (“one call per run”) no longer counts; such a task runs again once you have confirmed the cost anew. Workers cost nothing until you approve the plan.
+- **Simple questions are answered directly, or wait for you.** An online model answers without any tools. Claude Code answers with three tools that only read files. The app cannot hold any other local CLI to reading, so it does not call it: a card in the conversation waits until you click “现在开始” (start now), and the sentence then runs as if you had just sent it.
 - **Times:** daily, Monday to Friday, chosen weekdays, or every 1, 2, 3, 4, 6, 8 or 12 hours, on this computer's clock. Each task goes out within a few minutes of its time. No holidays, no one-off runs.
-- **Skipped, not queued:** if the conversation is busy or a plan is waiting for you, that run is skipped. A waiting plan blocks later runs until you deal with it.
+- **Skipped, not queued:** if the conversation is busy, or a plan or a sentence that was not started is waiting for you, that run is skipped. Either blocks later runs until you deal with it.
 - **Missed runs:** nothing is sent while the app is closed or the computer sleeps. By default missed runs are only noted. You can choose to make up the latest one, at most 1 to 720 minutes late.
 - **Results:** the button shows how many unsuccessful runs you have not looked at in the current conversation. There are no system notifications. Each task keeps its last 100 records.
 - **Stop:** disable or delete the task. Deleting also removes its records; messages and plans already posted stay.
