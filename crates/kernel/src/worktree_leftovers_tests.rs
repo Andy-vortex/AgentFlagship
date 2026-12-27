@@ -30,7 +30,7 @@ async fn clean_up(state: &Shared, data: &Path) -> Vec<Value> {
 fn told(lines: &[Value], dir: &Path) -> String {
     let path = dir.to_string_lossy();
     let line = lines.iter().find(|line| line["fields"]["path"] == *path && line["fields"]["why"].is_string());
-    line.map(|line| line["fields"]["why"].as_str().unwrap().to_string()).unwrap_or_else(|| format!("nothing: {lines:?}"))
+    line.map(|line| line["fields"]["why"].as_str().unwrap().to_string()).unwrap_or_else(|| format!("nothing in {} lines", lines.len()))
 }
 
 fn lose_the_database(data: &Path) {
