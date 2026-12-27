@@ -19,7 +19,7 @@ use contain::volume::Held;
 use crate::local::journal::{self, JournalOp, JournalState, OpKind, blob_id_file, blob_id_reader, is_absent};
 
 use super::helpers::{check_parents_live, fresh_temp_names, io_err, is_busy_error, join_rel, links_unsupported, rel_beside};
-use super::{JournalCtx, WritebackError, Writer};
+use super::{Change, JournalCtx, WritebackError, Writer};
 
 /// What is to happen to a file.
 #[derive(Clone, Copy)]
@@ -199,6 +199,22 @@ impl Writer {
     /// Never on Linux and macOS, where nothing tells.
     pub(super) fn is_written_in(&self, path: &Path) -> bool {
         self.hold(path).is_err_and(|e| is_busy_error(&e))
+    }
+
+    /// The files of `changes` that could not be set aside now: somebody has them open and lets nobody do that, or can
+    /// write in them, or the user has no right to. All are tried together, as often as one alone would be. Nothing
+    /// is changed. Always none on Linux and macOS, see [`Self::is_written_in`].
+    pub(super) fn not_free(&self, root: &Path, changes: &[Change]) -> Vec<String> {
+        let mut held: Vec<&Change> = changes.iter().filter(|ch| matches!(ch.kind, OpKind::Modify | OpKind::Delete)).collect();
+        let mut attempt = 0u32;
+        loop {
+            held.retain(|ch| contain::volume::hold(&join_rel(root, &ch.path)).is_err_and(|e| is_busy_error(&e)));
+            if held.is_empty() || attempt >= self.tuning.busy_retries {
+                return held.into_iter().map(|ch| ch.path.clone()).collect();
+            }
+            attempt += 1;
+            std::thread::sleep(self.tuning.busy_delay);
+        }
     }
 
     /// Every folder from the root to the file is the one it was, as far as there are any.

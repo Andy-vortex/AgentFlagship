@@ -630,7 +630,7 @@ impl Scene<'_> {
         let mut old_at: HashSet<String> = HashSet::new();
         let mut lost: HashSet<String> = HashSet::new();
         let (mut theirs_away, mut ours_away) = (false, Vec::new());
-        let (mut all_back, mut all_but, mut not_back) = (false, false, false);
+        let (mut all_back, mut all_but, mut not_back, mut rest) = (false, false, false, false);
         let said_all = said.replace("写回停在了半路：", "写回停在了半路。");
         for sentence in said_all.split(['。', '；']).map(str::trim).filter(|s| !s.is_empty()) {
             let mut odd = None;
@@ -657,6 +657,12 @@ impl Scene<'_> {
                 odd = Some("a sentence nobody knows about being as before");
             } else if what == "这些文件你在写回过程中改过，保留了你的内容" {
                 claim(&|s, rel| s.is_users(rel));
+            } else if what == "这些文件现在是成员写的版本" {
+                claim(&|s, rel| s.is_new(rel));
+            } else if what == "这些文件现在不在原来的位置" {
+                claim(&|s, rel| s.is_missing(rel) || rel == A && s.away());
+            } else if what == "这次写回要动的其他文件，内容都和写回之前一样" {
+                rest = true;
             } else if what == "这些文件写回没有动过，现在不在原来的位置" {
                 claim(&|s, rel| s.untouched(rel) && (s.is_missing(rel) || rel == A && s.away()));
             } else if what == "这些文件之前已经处理好了，现在不在原来的位置" {
@@ -783,6 +789,9 @@ impl Scene<'_> {
             }
             if all_back && !old || !open && !old && !named.contains(rel) && self.was_there(rel) || all_but && new && !named.contains(rel) {
                 self.wrong.push(format!("I2: {rel} is not as before, and not named: {said}"));
+            }
+            if (open && new || rest && seen && !old) && !named.contains(rel) {
+                self.wrong.push(format!("I2: {rel} is not as before, and nobody says so of what is not ended: {said}"));
             }
             // I1 and I1b.
             if !self.was_there(rel) {

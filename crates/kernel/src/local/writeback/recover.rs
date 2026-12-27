@@ -18,6 +18,11 @@ use super::{JournalCtx, MODE_FILE, Recovered, StepResult, TargetClass, Writeback
 /// What [`Writer::recover_each`] says of a journal nobody can read.
 pub(crate) const UNREADABLE: &str = "unreadable journal";
 
+/// Another program has the file open, or the user has no right to it.
+fn is_in_the_way(why: &WritebackError) -> bool {
+    matches!(why, WritebackError::Io { error, .. } if is_busy_error(error) || error.kind() == io::ErrorKind::PermissionDenied)
+}
+
 impl Writer {
     /// Explicit rollback (never called from Drop). Populates `not_restored` with any path that
     /// could not be restored or still has residual temp files (if non-empty, journal stays
@@ -45,11 +50,7 @@ impl Writer {
             });
             match done {
                 Ok(()) => {}
-                Err(e @ (WritebackError::Io { .. } | WritebackError::Journal(_))) => {
-                    let rel = ctx.journal.ops[k].path.clone();
-                    crate::logging::warn("LOCAL", "写回没能退回这个文件", serde_json::json!({ "path": rel, "error": format!("{e:?}") }));
-                    run.stuck.insert(rel);
-                }
+                Err(e @ (WritebackError::Io { .. } | WritebackError::Journal(_))) => Writer::sticks(ctx, k, &e, &mut run),
                 Err(other) => return Err(other),
             }
         }
@@ -59,6 +60,25 @@ impl Writer {
             Err(other) => return Err(other),
         }
         Ok(())
+    }
+
+    fn sticks(ctx: &JournalCtx<'_>, k: usize, why: &WritebackError, run: &mut Run) {
+        let rel = ctx.journal.ops[k].path.clone();
+        crate::logging::warn("LOCAL", "写回没能理好这个文件", serde_json::json!({ "path": rel, "error": format!("{why:?}") }));
+        run.stuck.insert(rel);
+    }
+
+    /// `done` of a recovery, for the op number `k`. That its file is in use, or that the user has no right to it, is
+    /// told of this file and keeps nobody from seeing to the others. Only while something of ours is still beside
+    /// it: otherwise it was not the file that was in the way.
+    fn or_stuck(ctx: &JournalCtx<'_>, k: usize, done: Result<(), WritebackError>, run: &mut Run) -> Result<(), WritebackError> {
+        match done {
+            Err(e) if is_in_the_way(&e) && Writer::has_residue(ctx, k) => {
+                Writer::sticks(ctx, k, &e, run);
+                Ok(())
+            }
+            done => done,
+        }
     }
 
     /// [`Self::recover_each`] with the first problem in place of what the other journals came to.
@@ -153,9 +173,11 @@ impl Writer {
 
         // Step 1: Normalize on-disk state for every op (N1 / N2 / N3a / N3b / N4 + tmp/rtmp).
         for k in 0..ctx.journal.ops.len() {
-            self.tidy(&mut ctx, k, false, &mut run)?;
+            let done = self.tidy(&mut ctx, k, false, &mut run);
+            Writer::or_stuck(&ctx, k, done, &mut run)?;
         }
-        if !run.stuck.is_empty() {
+        if !run.stuck.is_empty() && ctx.journal.state == JournalState::Prepared {
+            // Which way it goes is not known yet. On the way back the others do not wait for these.
             return self.conclude(&mut ctx, run, false, "restored");
         }
 
@@ -187,7 +209,8 @@ impl Writer {
         journal::write(ctx.jdir, ctx.journal).map_err(|e| io_err("write RollingBack in recover", e))?;
         for k in (0..ctx.journal.ops.len()).rev() {
             if !run.stuck.contains(&ctx.journal.ops[k].path) {
-                self.take_back(&mut ctx, k, false, &mut run)?;
+                let done = self.take_back(&mut ctx, k, false, &mut run);
+                Writer::or_stuck(&ctx, k, done, &mut run)?;
             }
         }
         self.conclude(&mut ctx, run, false, "restored")
@@ -211,7 +234,14 @@ impl Writer {
             }
             self.ensure_planned_parents(ctx, &rel)?;
             self.free_names(ctx, k)?;
-            match self.execute_op(ctx, k, Direction::Forward)? {
+            let step = match self.execute_op(ctx, k, Direction::Forward) {
+                Ok(step) => step,
+                Err(e) => {
+                    Writer::or_stuck(ctx, k, Err(e), run)?;
+                    return Ok(false);
+                }
+            };
+            match step {
                 StepResult::Done => run.completed.push(rel),
                 StepResult::Conflict | StepResult::Busy { putback_failed: false } => return Ok(false),
                 StepResult::Busy { putback_failed: true } => {

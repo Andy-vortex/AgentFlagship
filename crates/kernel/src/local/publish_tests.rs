@@ -102,3 +102,31 @@ fn what_a_power_cut_left_behind_is_told() {
         assert_eq!(shown(&record), json!({"state": "restored", "at": record["at"], "message": ""}));
     }
 }
+
+// Of one that stopped in the middle: every file by what it is now, and the rest only if there is any.
+#[test]
+fn every_file_of_an_unfinished_one_is_told_as_what_it_is() {
+    let seen = |path: &str, now: Now| {
+        let end = json!({"now": now, "untouched": false, "aside": null, "copy": null});
+        Seen { path: path.into(), was: true, end: serde_json::from_value(end).unwrap() }
+    };
+    let mut held = Held {
+        files: vec!["a".into()],
+        seen: vec![seen("a", Now::Old), seen("b", Now::New), seen("c", Now::Other), seen("d", Now::Absent)],
+        ..Held::default()
+    };
+    for (undo, rest) in [(false, false), (false, true), (true, false), (true, true)] {
+        (held.undo, held.rest) = (undo, rest);
+        let (what, act) = if undo { ("写回之前的内容", "撤销") } else { ("成员写的版本", "写回") };
+        let others = format!(
+            "这些文件现在是{what}：b。这些文件你在{act}过程中改过，保留了你的内容：c。这些文件现在不在原来的位置：d。{}",
+            if rest { format!("这次{act}要动的其他文件，内容都和{act}之前一样。") } else { String::new() }
+        );
+        let words = held.words();
+        assert!(words.starts_with(&format!("这些文件旁边的临时文件还没收拾掉：a。{FREE}{others}")), "{words}");
+        assert!(held.half_words().starts_with(&others), "{}", held.half_words());
+        assert_eq!(words.contains("其他文件"), rest, "{words}");
+    }
+    held.undo = false;
+    assert_eq!(Held::of(&unfinished_stuck("wb-1", &held)), held);
+}

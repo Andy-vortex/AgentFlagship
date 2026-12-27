@@ -897,6 +897,15 @@ impl Writer {
             return Err(self.fail_before_prepared(&jdir, replaced_run_dir.as_deref(), "sync new dir", e));
         }
 
+        // The last thing before the first file is touched: with one of them not to be had none is, instead of the
+        // ones before it being written and then taken back from the backup. One that is opened after this is found
+        // in its turn.
+        let busy = self.not_free(&req.root, &req.changes);
+        if !busy.is_empty() {
+            let busy = Outcome::Busy { busy, not_restored: Vec::new() };
+            return self.finish_clean_outcome_before_prepared(&jdir, replaced_run_dir.as_deref(), busy);
+        }
+
         let mut journal = Journal {
             version: JOURNAL_VERSION,
             id: req.id.clone(),

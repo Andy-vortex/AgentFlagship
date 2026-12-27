@@ -11,7 +11,8 @@ use super::drift::Now;
 use super::journal::{Journal, JournalOp, OpKind};
 use super::mirror::out::{self, Back};
 use super::publish::{
-    AWAY, COPY_BEHIND, Fate, Held, Place, Theirs, UNDO, UNTOLD, WRITE, also, blocking, every, half, names, new_id, store, text, writer,
+    AWAY, COPY_BEHIND, Fate, Held, Place, Theirs, UNDO, UNTOLD, WRITE, also, blocking, denied, every, half, names, new_id, store, text,
+    writer,
 };
 use super::receipt::put_back_words;
 use super::registry::{self, LocalProject};
@@ -61,12 +62,16 @@ fn not_undone(theirs: &Theirs) -> String {
     }
 }
 
-fn held(files: &[String]) -> String {
-    format!("“{}”现在读不了，或者正被其他程序打开，", every(files))
+/// Why nothing came of an undo (`not_undone`): these files could not be read or moved.
+fn held_up(root: &Path, files: &[String], not_undone: &str) -> String {
+    let (denied, open) = denied(root, files, "再撤销一次。");
+    let open = if open.is_empty() {
+        String::new()
+    } else {
+        format!("“{}”现在读不了，或者正被其他程序打开，请关掉用着它的程序，然后再撤销一次。", every(&open))
+    };
+    format!("{not_undone}{denied}{open}")
 }
-
-/// After the names of files that are [`held`].
-const FREED: &str = "请关掉用着它的程序；没有读写权限的，请先加上权限。然后";
 
 /// Blocking: puts the old contents back. `Took::Back` names the files left as the user has them.
 fn put_back(place: &Place, record_id: &str, id: &str) -> Took {
@@ -83,7 +88,7 @@ fn put_back(place: &Place, record_id: &str, id: &str) -> Took {
     };
     let mut kept = match split(&mut request) {
         Ok(kept) => kept,
-        Err(unread) => return Took::Not(format!("{}{AS_IT_IS}{FREED}再撤销一次。", held(&unread))),
+        Err(unread) => return Took::Not(held_up(&place.project.root_path, &unread, AS_IT_IS)),
     };
     let mut theirs = Theirs::default();
     let held_by = |files: Vec<String>| place.held(id, files);
@@ -100,7 +105,7 @@ fn put_back(place: &Place, record_id: &str, id: &str) -> Took {
             Ok(Outcome::Conflicts(found)) => found,
             Ok(Outcome::Busy { busy, not_restored }) if not_restored.is_empty() => {
                 theirs.add(place.theirs(id));
-                return Took::Not(format!("{}{}{FREED}再撤销一次。", held(&busy), not_undone(&theirs)));
+                return Took::Not(held_up(&place.project.root_path, &busy, &not_undone(&theirs)));
             }
             Ok(Outcome::Refused(found)) if found.iter().any(|r| r.reason == RefusalReason::Elsewhere) => {
                 return Took::Not(format!("{AWAY}。{}", not_undone(&theirs)));
@@ -114,7 +119,7 @@ fn put_back(place: &Place, record_id: &str, id: &str) -> Took {
                 return Took::Not(format!("撤销前的核对没有通过，{}", not_undone(&theirs)));
             }
             Ok(Outcome::Busy { not_restored, .. }) => {
-                return Took::Not(format!("{}{}", halfway(&held_by(not_restored)), theirs.words("撤销")));
+                return Took::Not(format!("{}{}", halfway(&held_by(not_restored), true), theirs.words("撤销")));
             }
             Err(error) => {
                 logging::error("LOCAL", "撤销出错", json!({ "project": place.project.id, "id": id, "error": format!("{error:?}") }));
@@ -127,16 +132,16 @@ fn put_back(place: &Place, record_id: &str, id: &str) -> Took {
                         format!("磁盘报错：{error}。{}请再撤销一次。", not_undone(&theirs))
                     }
                     WritebackError::Unfinished { not_restored, .. } => {
-                        format!("{}{}", halfway(&held_by(not_restored)), theirs.words("撤销"))
+                        format!("{}{}", halfway(&held_by(not_restored), true), theirs.words("撤销"))
                     }
-                    _ => format!("{}{}", halfway(&place.half_done(id)), theirs.words("撤销")),
+                    _ => format!("{}{}", halfway(&place.half_done(id), false), theirs.words("撤销")),
                 });
             }
         };
         theirs.add(place.theirs(id));
         // Rolled back whole: out of the way before the next try uses the same id.
         if place.journal().join(id).exists() && place.file(id).is_err() {
-            return Took::Not(format!("{}{}", halfway(&Held::default()), theirs.words("撤销")));
+            return Took::Not(format!("{}{}", halfway(&Held::default(), false), theirs.words("撤销")));
         }
         for conflict in changed {
             request.changes.retain(|c| c.path != conflict.path);
@@ -153,8 +158,10 @@ fn put_back(place: &Place, record_id: &str, id: &str) -> Took {
 const UNREADABLE: &str = "上次撤销的记录读不出来了，没法确认撤到了哪一步。请看一眼文件夹里的内容，需要的话再撤销一次。";
 const HALF: &str = "撤销中途出了问题，没有做完，过程都记下来了。";
 
-fn halfway(left: &Held) -> String {
-    format!("{HALF}{}请再撤销一次，程序会先把没做完的接着理好；下次派工、刷新文件夹或重启程序时也会。", left.half_words())
+/// `held`: as far as is known, other programs or missing rights keep these files from being put back.
+fn halfway(left: &Held, held: bool) -> String {
+    let which = if held { left.words() } else { left.half_words() };
+    format!("{HALF}{which}请再撤销一次，程序会先把没做完的接着理好；下次派工、刷新文件夹或重启程序时也会。")
 }
 
 fn done(id: &str, kept: &[String], restored: usize, later: bool, theirs: &Theirs) -> Value {
@@ -487,7 +494,8 @@ pub(super) fn after(place: &Place, record_id: &str, undo: &Value, fate: Option<&
             }
             now
         }
-        Some(Fate::Stuck(left) | Fate::Broken(left)) => open(halfway(left)),
+        Some(Fate::Stuck(left)) => open(halfway(left, true)),
+        Some(Fate::Broken(left)) => open(halfway(left, false)),
         Some(Fate::Away(left)) => {
             open(format!("上次撤销停在了半路。{AWAY}，程序没有动任何文件。{}文件夹回到原来的位置以后，程序会先接着做完。", half(left)))
         }

@@ -180,10 +180,172 @@ fn a_file_open_for_writing_is_left_alone() {
         assert_eq!(case.apply(hooks).unwrap(), busy("a.txt"), "{vol:?} {delete}");
         assert!(!*moved.lock().unwrap(), "{vol:?} {delete}");
         case.holds_only(OLD, "open");
+        assert!(!case.data.join("lw1").exists(), "{vol:?} {delete}: there is nothing to keep a journal of");
         drop(program);
-        fs::remove_dir_all(case.data.join("lw1")).unwrap();
         assert!(matches!(case.apply(vol.hooks()).unwrap(), Outcome::Applied(_)), "{vol:?} {delete}");
     }
+}
+
+/// Opened after all files were tried, right before its turn: still not moved aside, and what was written before it is
+/// taken back.
+#[test]
+fn a_file_that_is_opened_after_all_were_tried_is_left_alone() {
+    for (vol, delete) in VOLS.into_iter().flat_map(|vol| [(vol, false), (vol, true)]) {
+        let context = format!("{vol:?} {delete}");
+        let mut case = Case::new(delete);
+        let first = add_file(&mut case, "0.txt");
+        let (program, target, moved) = (Program::default(), case.target(), Arc::new(Mutex::new(Vec::new())));
+        let (p, m) = (Arc::clone(&program), Arc::clone(&moved));
+        let hooks = TestHooks {
+            before_op: Some(Arc::new(move |k, _| {
+                if k == 1 {
+                    *p.lock().unwrap() = Some(open_to_write(&target).unwrap());
+                }
+            })),
+            before_move_aside: Some(Arc::new(move |k, _| m.lock().unwrap().push(k))),
+            ..vol.hooks()
+        };
+        assert_eq!(case.apply(hooks).unwrap(), busy("a.txt"), "{context}");
+        // The first one twice: written, and taken back.
+        assert_eq!(*moved.lock().unwrap(), [0, 0], "{context}");
+        assert_eq!((case.content().unwrap(), fs::read(first).unwrap()), (OLD.to_vec(), OLD.to_vec()), "{context}");
+        assert_eq!(case.state(), JournalState::RolledBack, "{context}");
+        assert_no_tmp(&case.root);
+    }
+}
+
+/// `rel` goes from [`OLD`] to [`NEW`] as well, before the file of the case.
+fn add_file(case: &mut Case, rel: &str) -> PathBuf {
+    let old = write_file(&case.root, rel, OLD);
+    let (s, n) = write_src(&case._src, rel, NEW);
+    case.req.changes.insert(0, mk_modify(rel, old, s, n));
+    case.root.join(rel)
+}
+
+/// Everything there is of a file but its content: another stream of it, and when it was made and changed.
+fn marks(path: &Path) -> (Vec<u8>, std::time::SystemTime, std::time::SystemTime) {
+    let meta = fs::metadata(path).unwrap();
+    let stream = PathBuf::from(format!("{}:note", path.display()));
+    (fs::read(stream).unwrap(), meta.created().unwrap(), meta.modified().unwrap())
+}
+
+/// The last of several files is in use, or not the user's to replace: none is touched, not even to be put back
+/// from its backup a moment later, and all that are in the way are named.
+#[test]
+fn with_one_file_not_to_be_had_none_is_touched() {
+    for (vol, delete) in VOLS.into_iter().flat_map(|vol| [(vol, false), (vol, true)]) {
+        for way in ["written", "not shared", "both", "no right"] {
+            let context = format!("{vol:?} delete: {delete}, {way}");
+            let mut case = Case::at("sub/z.txt", delete);
+            let paths = ["1.txt", "2.txt"].map(|rel| add_file(&mut case, rel));
+            for path in &paths {
+                fs::write(format!("{}:note", path.display()), "stream").unwrap();
+            }
+            let before = paths.clone().map(|path| marks(&path));
+            // Lets others read and write, but not rename.
+            let keep = |path: &Path| OpenOptions::new().read(true).share_mode(1 | 2).open(path).unwrap();
+            let (mut open, mut rights, mut named) = (Vec::new(), None, vec!["sub/z.txt"]);
+            match way {
+                "written" => open.push(open_to_write(&case.target()).unwrap()),
+                "not shared" => open.push(keep(&case.target())),
+                "both" => {
+                    open.extend([open_to_write(&case.target()).unwrap(), keep(&paths[1])]);
+                    named = vec!["2.txt", "sub/z.txt"];
+                }
+                _ => rights = Some(crate::util::NoRight::to_replace(&case.target())),
+            }
+            let touched = Arc::new(Mutex::new(Vec::new()));
+            let t = Arc::clone(&touched);
+            let hooks = TestHooks { before_op: Some(Arc::new(move |k, _| t.lock().unwrap().push(k))), ..vol.hooks() };
+            let Outcome::Busy { mut busy, not_restored } = case.apply(hooks).unwrap() else { panic!("{context}") };
+            busy.sort();
+            assert_eq!((busy, not_restored.len()), (named.iter().map(ToString::to_string).collect(), 0), "{context}");
+            assert!(touched.lock().unwrap().is_empty() && !case.data.join("lw1").exists(), "{context}");
+            assert_eq!(paths.clone().map(|path| marks(&path)), before, "{context}");
+            case.holds_only(OLD, &context);
+            drop((open, rights));
+            assert!(matches!(case.apply(vol.hooks()).unwrap(), Outcome::Applied(_)), "{context}");
+            assert_eq!(case.content().as_deref(), (!delete).then_some(NEW), "{context}");
+        }
+    }
+}
+
+/// Three written files, stopped before the end, and nobody wants them any more. Whichever of them is open, the
+/// others are taken back at once, and that one is told, again and again until it is closed.
+#[test]
+fn a_recovery_takes_the_others_back_when_one_is_open() {
+    let points = [CrashPoint::BeforeFinish, CrashPoint::AfterPlaced(2), CrashPoint::AfterMovedAside(2), CrashPoint::AfterStaged(2)];
+    for (vol, point) in VOLS.into_iter().flat_map(|vol| points.map(|point| (vol, point))) {
+        for which in ["0.txt", "1.txt", "a.txt"] {
+            let context = format!("{vol:?} {point:?} {which} open");
+            let mut case = Case::new(false);
+            add_file(&mut case, "1.txt");
+            add_file(&mut case, "0.txt");
+            assert!(case.apply(TestHooks { crash: Some(point), ..vol.hooks() }).is_err());
+            let mut path = case.root.join(which);
+            if point == CrashPoint::AfterStaged(2) && which == "a.txt" {
+                // Not written yet: what waits beside it.
+                path = case.root.join(&journal::read(&case.data.join("lw1")).unwrap().ops[2].tmp);
+            }
+            if !path.exists() {
+                continue;
+            }
+            let program = open_to_write(&path).unwrap();
+            let told = writer(vol.hooks()).recover_each(&case.data, |_| false).unwrap().remove(0).1.unwrap();
+            assert_eq!(told.not_restored, [which], "{context}");
+            for name in ["0.txt", "1.txt", "a.txt"].into_iter().filter(|name| *name != which) {
+                assert_eq!(fs::read(case.root.join(name)).unwrap(), OLD, "{context}: {name}");
+            }
+            assert!([OLD, NEW].contains(&&fs::read(&path).unwrap()[..]), "{context}");
+            assert_eq!(case.state(), JournalState::RollingBack, "{context}");
+            let again = writer(vol.hooks()).recover_each(&case.data, |_| false).unwrap().remove(0).1.unwrap();
+            assert_eq!(again.not_restored, [which], "{context}, the second time");
+            drop(program);
+            let told = writer(vol.hooks()).recover_each(&case.data, |_| false).unwrap().remove(0).1.unwrap();
+            assert!(told.not_restored.is_empty(), "{context}: {told:?}");
+            for name in ["0.txt", "1.txt", "a.txt"] {
+                assert_eq!(fs::read(case.root.join(name)).unwrap(), OLD, "{context}: {name}");
+            }
+            assert_no_tmp(&case.root);
+        }
+    }
+}
+
+/// It is the backup that cannot be read, in the folder of the journal: no program has the user's file, and nobody is
+/// told so. Nothing is touched.
+#[test]
+fn a_backup_that_is_open_is_not_the_users_file() {
+    for vol in VOLS {
+        let case = Case::new(false);
+        assert!(case.apply(TestHooks { crash: Some(CrashPoint::BeforeFinish), ..vol.hooks() }).is_err());
+        let backup = OpenOptions::new().read(true).share_mode(0).open(case.data.join("lw1/pre/0")).unwrap();
+        let told = writer(vol.hooks()).recover_each(&case.data, |_| false).unwrap().remove(0).1;
+        assert!(matches!(&told, Err(WritebackError::Io { error, .. }) if error.raw_os_error() == Some(32)), "{vol:?}: {told:?}");
+        case.holds_only(NEW, "not taken back yet");
+        drop(backup);
+        let told = writer(vol.hooks()).recover_each(&case.data, |_| false).unwrap().remove(0).1.unwrap();
+        assert!(told.not_restored.is_empty(), "{vol:?}: {told:?}");
+        case.holds_only(OLD, "taken back");
+    }
+}
+
+/// The write-back is carried on, and the second name of a new file cannot go: that file is told, and the one before
+/// it is taken back at once.
+#[test]
+fn a_recovery_that_goes_on_stops_for_the_file_that_is_in_the_way_only() {
+    let mut case = Case::new(false);
+    case.becomes_added();
+    let first = add_file(&mut case, "0.txt");
+    assert!(case.apply(TestHooks { crash: Some(CrashPoint::AfterStaged(1)), ..Default::default() }).is_err());
+    let target = case.target();
+    let in_use: FailAttemptHook = Arc::new(move |k, _| (k == 1 && target.exists()).then(|| io::Error::from_raw_os_error(32)));
+    let hooks = TestHooks { fail_attempt: Some(in_use), ..Default::default() };
+    let told = writer(hooks).recover(&case.data).unwrap().remove(0);
+    assert_eq!((told.forward, &told.not_restored[..]), (false, &["a.txt".to_string()][..]), "{told:?}");
+    assert_eq!((fs::read(&first).unwrap(), case.content().unwrap()), (OLD.to_vec(), NEW.to_vec()));
+    let told = plain_writer().recover(&case.data).unwrap().remove(0);
+    assert!(told.not_restored.is_empty() && fs::read(first).unwrap() == OLD && !case.target().exists(), "{told:?}");
+    assert_no_tmp(&case.root);
 }
 
 /// Programs that only read are in nobody's way.
@@ -274,7 +436,6 @@ fn a_name_in_another_case_is_the_same_file() {
         assert_eq!(names(&case), ["ReadMe.TXT"]);
         case.holds_only(OLD, "case");
         drop(program);
-        fs::remove_dir_all(case.data.join("lw1")).unwrap();
 
         let save: PathHook = Arc::new(|_, path| fs::write(path.with_file_name("README.TXT"), b"saved").unwrap());
         assert_eq!(case.apply(TestHooks { before_move_aside: Some(save), ..vol.hooks() }).unwrap(), changed("readme.txt"));
@@ -328,6 +489,9 @@ fn a_file_of_ours_that_is_open_does_not_keep_the_users_from_its_name() {
             assert_eq!(not_restored(case.apply(hooks).unwrap_err(), &context), ["a.txt"], "{context}");
             assert_eq!(case.content().unwrap(), b"saved", "{context}");
             assert_eq!(case.state(), JournalState::RollingBack, "{context}");
+            // Asked again with nothing changed: the same file is told.
+            let told = writer(vol.hooks()).recover(&case.data).unwrap().remove(0);
+            assert_eq!((told.not_restored, case.state()), (vec!["a.txt".to_string()], JournalState::RollingBack), "{context}");
             if written {
                 writes(&program, b"late\n");
             }
@@ -349,7 +513,7 @@ fn a_recovery_puts_the_users_file_back_first() {
         assert!(matches!(case.apply(hooks), Err(WritebackError::InjectedCrash(_))));
         let mut program = open_to_write(&case.target()).unwrap();
         let (_, told) = writer(vol.hooks()).recover_each(&case.data, |_| false).unwrap().remove(0);
-        assert!(told.is_err(), "{vol:?}: {told:?}");
+        assert_eq!(told.unwrap().not_restored, ["a.txt"], "{vol:?}");
         assert_eq!(case.content().unwrap(), OLD, "{vol:?}");
         assert_eq!(case.state(), JournalState::RollingBack, "{vol:?}");
         program.write_all(b"late\n").unwrap();
