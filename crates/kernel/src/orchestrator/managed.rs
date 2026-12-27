@@ -647,7 +647,7 @@ pub fn not_startable(why: impl std::fmt::Display) -> String {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
 
     #[test]
@@ -803,7 +803,7 @@ mod tests {
         assert_eq!(run.why_unstarted().unwrap(), "没有密钥");
     }
 
-    fn sample_run(run_id: &str, session_id: &str) -> (Run, watch::Sender<bool>) {
+    pub(crate) fn sample_run(run_id: &str, session_id: &str) -> (Run, watch::Sender<bool>) {
         let (tx, rx) = watch::channel(false);
         let run = Run {
             run_id: run_id.into(),

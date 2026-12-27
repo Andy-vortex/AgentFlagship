@@ -152,3 +152,70 @@ async fn a_member_whose_own_registration_cannot_be_read_delivers_nothing_and_los
     }
     run.end().await;
 }
+
+/// What is said of the work of the member `name`, without the name.
+fn told(name: &str, (receipt, staged): (Value, Result<Vec<String>, String>)) -> (String, Result<Vec<String>, String>) {
+    let plain = |text: String| text.replace(name, "<name>");
+    (plain(format!("{} {}", receipt["status"], receipt["summary"])), staged.map(|files| files.into_iter().map(plain).collect()))
+}
+
+// Its own registration is all that is looked at, so what a member put into the work tree of another one must not pass
+// for its own work, nor for that of the other one. Whatever is the matter with the registration of the other one, the
+// member is told the same as when nothing is, and the file stays where it was put.
+#[tokio::test(flavor = "multi_thread")]
+async fn what_a_member_left_in_the_tree_of_another_is_never_delivered() {
+    let run = Run::new("stray").await;
+    let [removed, shut, _] = STATES;
+    let cases: [(&str, (&str, Spoil)); 5] = [
+        ("", ("sound", |_| Box::new(()))),
+        ("gitdir", removed),
+        ("HEAD", removed),
+        ("commondir", shut),
+        ("", ("not to be looked into", |folder| Box::new(NoEntry::new(folder)))),
+    ];
+    let mut sound = None;
+    for (n, (part, (state, spoil))) in cases.into_iter().enumerate() {
+        let scene = format!("{part} of another {state}");
+        let [both, only, around, theirs] = ["b", "n", "a", "o"].map(|name| format!("{name}{n}"));
+        let (with, without) = (run.member(&both).await, run.member(&only).await);
+        let (outer, other) = (run.member(&around).await, run.member(&theirs).await);
+        // One did its own work and left more there, one left all of it there, and one has another work tree in its own.
+        let strays = [&both, &only].map(|name| other.execution_path.join(format!("{name}.txt")));
+        std::fs::write(&strays[0], "放错了\n").unwrap();
+        std::fs::rename(without.execution_path.join(format!("{only}.txt")), &strays[1]).unwrap();
+        let inner = Context { execution_path: outer.execution_path.join("inner"), ..outer.clone() };
+        let place = inner.execution_path.to_string_lossy().into_owned();
+        git(&run.dir, &["worktree", "add", "-q", "-b", &format!("inner{n}"), &place, &run.first]).await;
+        let deep = inner.execution_path.join("deep.txt");
+        std::fs::rename(outer.execution_path.join(format!("{around}.txt")), &deep).unwrap();
+
+        let held = [&other, &inner].map(|ctx| spoil(&entry(ctx).join(part)));
+        let with = told(&both, run.deliver(&both, &with).await);
+        let before = run.candidate.source_ref().await;
+        let without = told(&only, run.deliver(&only, &without).await);
+        let (outer, _) = run.deliver(&around, &outer).await;
+        // The folder of the other one, passed off as its own.
+        let taken = Context { branch_name: Some(format!("agentoffice/{only}")), ..other.clone() };
+        let taken = run.candidate.stage(&taken, &run.first, None, None).await.map(|s| s.files);
+        assert_eq!(with.1, Ok(vec!["<name>.txt".into()]), "{scene}");
+        assert!(without.0.contains("NEEDS_REWORK") && without.1.is_err(), "{scene}: {without:?}");
+        assert_ne!(outer["status"], "PASSED", "{scene}: {outer}");
+        assert!(taken.is_err(), "{scene}: {taken:?}");
+        let first = sound.get_or_insert_with(|| (with.clone(), without.clone()));
+        assert_eq!((&with, &without), (&first.0, &first.1), "{scene}");
+        drop(held);
+        // Nor does it get in with the work of the one it was left with.
+        if !state.starts_with("being") {
+            let (receipt, staged) = run.deliver(&theirs, &other).await;
+            assert!(staged.is_err(), "{scene}: {receipt}");
+        }
+        assert_eq!(run.candidate.source_ref().await, before, "{scene}");
+        for file in strays.iter().chain([&deep]) {
+            assert!(file.exists(), "{scene}: {}", file.display());
+        }
+        for ctx in [&other, &inner] {
+            let _ = std::fs::remove_dir_all(entry(ctx));
+        }
+    }
+    run.end().await;
+}
