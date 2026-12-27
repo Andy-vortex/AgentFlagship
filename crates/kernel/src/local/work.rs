@@ -173,7 +173,11 @@ pub async fn claim(state: &Shared, project: &LocalProject, deleting: bool) -> Ap
 /// is not synced: its copy may be from a version that let the user's global ignore list hide results.
 pub async fn mark(state: &Shared, project: &LocalProject, run_id: &str) -> Result<FileLock, String> {
     own_ignores(state, project).await.map_err(|e| {
-        format!("没法让程序里保存的那一份不受你电脑上的全局 git 忽略清单影响：{e}。为免漏收成果，没有开始；你的文件夹没有改动，请重试。")
+        let what = "没法让程序里保存的那一份不受你电脑上的全局 git 忽略清单影响";
+        match e {
+            MirrorError::Blocked(why) => format!("{what}：{why}为免漏收成果，没有开始；你的文件夹没有改动。"),
+            e => format!("{what}：{e}。为免漏收成果，没有开始；你的文件夹没有改动，请重试。"),
+        }
     })?;
     let (data_dir, id, run_id) = (state.data_dir.clone(), project.id.clone(), run_id.to_string());
     let marked = tokio::task::spawn_blocking(move || lock::run(&data_dir, &id, &run_id)).await.map_err(|e| e.to_string())?;
@@ -507,6 +511,7 @@ fn told(error: &MirrorError) -> String {
             format!("你的文件夹现在有 {} 个文件，超出了你同意过的大小，需要你先在项目里刷新并重新确认。", r.total_files)
         }
         MirrorError::HalfWritten(why) => why.clone(),
+        MirrorError::Blocked(why) => format!("更新程序里保存的那一份没有成功：{why}你的文件夹没有改动。"),
         MirrorError::Refused(_) => "你的文件夹现在太大，不能派工；请先把不需要的大文件夹加入忽略。".into(),
         e => format!("更新程序里保存的那一份没有成功：{e}。你的文件夹没有改动，请重试。"),
     }

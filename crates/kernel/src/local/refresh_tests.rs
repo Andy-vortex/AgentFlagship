@@ -322,3 +322,23 @@ async fn a_deletion_takes_back_first_what_is_half_written() {
     assert_eq!(contents(&f.user), before);
     f.finished().await;
 }
+
+// Trying again alone never helps here: the words name the folder in the way and say what to do with it.
+#[tokio::test]
+async fn a_refresh_says_what_is_in_the_way_of_a_file_of_the_copy() {
+    let mut w = world("refresh-blocked").await;
+    let user = util::test_dir("refresh-blocked-user");
+    put(&user, "a.txt", b"a");
+    let project = w.import(&user, json!({})).await;
+    let file = mirror_of(&w, &project).join(".git").join("agentoffice-no-ignores");
+    fs::remove_file(&file).unwrap();
+    put(&file, "inside", b"x");
+    let project = done(&mut w, &project, "/refresh", Value::Null).await;
+    assert_eq!(project["problem"]["code"], "LOCAL_PROJECT_COPY_FAILED", "{project}");
+    let message = project["problem"]["message"].as_str().unwrap();
+    assert!(message.contains(&*file.to_string_lossy()) && message.contains("移走或删掉") && !message.contains("请重试"), "{message}");
+    assert!(file.join("inside").is_file(), "the folder was removed");
+    fs::remove_dir_all(&file).unwrap();
+    let project = done(&mut w, &project, "/refresh", Value::Null).await;
+    assert!(project["problem"].is_null(), "{project}");
+}

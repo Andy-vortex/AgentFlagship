@@ -118,6 +118,9 @@ pub enum MirrorError {
     Unclean(String),
     /// A write-back or an undo stopped in the middle and could not be ended; the words for the user.
     HalfWritten(String),
+    /// Something is in the way that this program must not take away; the words for the user say what it
+    /// is and what to do, because trying again alone never helps.
+    Blocked(String),
 }
 
 impl std::fmt::Display for MirrorError {
@@ -135,7 +138,7 @@ impl std::fmt::Display for MirrorError {
             MirrorError::DiskFull => write!(f, "磁盘空间不够，已撤销这次导入"),
             MirrorError::Io(e) => write!(f, "保存文件失败: {e}"),
             MirrorError::Git(e) => write!(f, "git 失败: {e}"),
-            MirrorError::HalfWritten(why) => write!(f, "{why}"),
+            MirrorError::HalfWritten(why) | MirrorError::Blocked(why) => write!(f, "{why}"),
             MirrorError::Unclean(e) => write!(f, "程序里保存的那一份记录后仍有差异: {e}"),
         }
     }
@@ -373,6 +376,36 @@ impl Area {
     fn put(&self, path: &Path, bytes: &[u8]) -> Result<(), MirrorError> {
         self.check(path)?;
         fs::write(path, bytes).map_err(|e| io_error("写文件", e))
+    }
+
+    /// `path`, a file of this program's own, is there and empty afterwards, whatever its rights were or
+    /// where a link in its place led. A folder there is not ours to take away.
+    fn empty(&self, path: &Path) -> Result<(), MirrorError> {
+        self.check(path)?;
+        match fs::symlink_metadata(path) {
+            Ok(meta) if meta.is_file() && meta.len() == 0 => return Ok(()),
+            Ok(meta) if meta.is_dir() => {
+                return Err(MirrorError::Blocked(format!(
+                    "{} 应该是程序自己的一个空文件，现在却是一个文件夹。程序不会替你删它：请把这个文件夹移走或删掉，然后再试一次。",
+                    path.display()
+                )));
+            }
+            Ok(_) if is_link(path)? => self.unlink(path)?,
+            Ok(_meta) => {
+                // Windows does not remove a file that is read-only.
+                #[cfg(windows)]
+                if _meta.permissions().readonly() {
+                    let mut permissions = _meta.permissions();
+                    #[allow(clippy::permissions_set_readonly_false)] // Windows: the one flag of the file
+                    permissions.set_readonly(false);
+                    fs::set_permissions(path, permissions).map_err(|e| io_error("写文件", e))?;
+                }
+                self.discard(path)?;
+            }
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+            Err(e) => return Err(io_error("写文件", e)),
+        }
+        fs::write(path, b"").map_err(|e| io_error("写文件", e))
     }
 
     /// A new file in the project's data folder.
@@ -703,6 +736,20 @@ async fn read_back(repo: &Path, settings: &[(&str, &str)]) -> Result<Result<(), 
     Ok(mirror_config::check(&listed, settings))
 }
 
+/// `git config` for a copy in use. The lock git leaves behind when it is killed keeps every later one
+/// out; whose it is cannot be told, so it stays and the user hears of it.
+async fn set_config(repo: &Path, key: &str, value: &str) -> Result<(), MirrorError> {
+    let done = git(repo, &["config", "--local", "--replace-all", key, value], SMALL_GIT_LIMIT).await;
+    let lock = repo.join(".git").join("config.lock");
+    match done {
+        Err(MirrorError::Git(_)) if fs::symlink_metadata(&lock).is_ok() => Err(MirrorError::Blocked(format!(
+            "git 的设置文件被锁住了：{}。可能是另一个 git 正在用它，也可能是上次异常退出留下的。请先等几秒再试；如果还是这样，确认没有别的 git 在运行后，删掉这个锁文件再试。",
+            lock.display()
+        ))),
+        done => done.map(drop),
+    }
+}
+
 /// The mirror's ignore list for all repositories is its own empty file. An import sets it up; copies
 /// made before that get it here, before a sync looks at them and before any run starts on them
 /// (`work::mark`), also one that goes on without a sync. An error means that a member's files could
@@ -711,16 +758,13 @@ async fn read_back(repo: &Path, settings: &[(&str, &str)]) -> Result<Result<(), 
 pub async fn only_own_ignores(area: &Area) -> Result<(), MirrorError> {
     let mirror = area.mirror();
     let file = mirror.join(".git").join(NO_IGNORES);
-    if !fs::symlink_metadata(&file).is_ok_and(|m| m.is_file() && m.len() == 0) {
-        area.unlink(&file)?;
-        area.put(&file, b"")?;
-    }
+    area.empty(&file)?;
     let place = file.to_string_lossy();
     let wanted = [(IGNORES_KEY, &*place)];
     if read_back(&mirror, &wanted).await?.is_ok() {
         return Ok(());
     }
-    git(&mirror, &["config", "--local", "--replace-all", IGNORES_KEY, &place], SMALL_GIT_LIMIT).await?;
+    set_config(&mirror, IGNORES_KEY, &place).await?;
     read_back(&mirror, &wanted).await?.map_err(MirrorError::Git)
 }
 

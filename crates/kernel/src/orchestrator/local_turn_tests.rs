@@ -309,6 +309,9 @@ async fn a_resumed_run_on_an_old_copy_works_with_the_copys_own_ignore_list() {
     std::fs::write(&lock, "").unwrap();
     let refused = dispatch(&f.state, &f.session, &[task()], "改说明", resume()).await.unwrap_err();
     assert!(refused.contains("忽略清单") && refused.contains("没有开始"), "{refused}");
+    assert!(refused.contains("config.lock") && refused.contains("删掉这个锁文件") && !refused.contains("请重试"), "{refused}");
+    let refused = work::approve_now(&f.state, &f.user.to_string_lossy()).await.map(|_| ()).unwrap_err();
+    assert!(refused.contains("config.lock") && refused.contains("删掉这个锁文件") && !refused.contains("请重试"), "{refused}");
     assert!(f.state.orchestrator.registry().all().is_empty());
     std::fs::remove_file(&lock).unwrap();
     // How far this made-up run gets does not matter here: the copy is right before any member starts.

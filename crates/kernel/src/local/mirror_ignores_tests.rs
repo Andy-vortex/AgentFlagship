@@ -172,6 +172,20 @@ async fn a_copy_gets_its_own_list_back() {
     assert_eq!(ask(&mirror, &["config", "--local", "--get", "core.hooksPath"]).await, mirror.join(".git").join(NO_HOOKS).to_string_lossy());
 }
 
+// A file of our own that somebody wrote to and made read-only is put right without a word.
+#[tokio::test]
+async fn a_read_only_list_is_emptied() {
+    let (_user, _data, area) = setup("dlv3-readonly");
+    import_plain(&area).await.unwrap();
+    let file = area.mirror().join(".git/agentoffice-no-ignores");
+    fs::write(&file, "*.log\n").unwrap();
+    let mut permissions = fs::metadata(&file).unwrap().permissions();
+    permissions.set_readonly(true);
+    fs::set_permissions(&file, permissions).unwrap();
+    sync_plain(&area).await.unwrap();
+    assert_own_list(&area).await;
+}
+
 // An old copy that cannot be given the setting is an error, never a copy that passes for up to date.
 #[tokio::test]
 async fn a_list_that_cannot_be_set_stops_the_sync() {
@@ -185,7 +199,12 @@ async fn a_list_that_cannot_be_set_stops_the_sync() {
     let lock = mirror.join(".git/config.lock");
     put(&lock, b"");
     let error = sync_plain(&area).await.unwrap_err();
-    assert!(matches!(&error, MirrorError::Git(why) if why.contains("config")), "{error:?}");
+    // Its name and what to do; whose lock it is cannot be told, so it stays.
+    assert!(
+        matches!(&error, MirrorError::Blocked(why) if why.contains(&*lock.to_string_lossy()) && why.contains("删掉这个锁文件")),
+        "{error:?}"
+    );
+    assert!(lock.is_file(), "somebody else's lock was removed");
     assert_eq!(ask(&mirror, &["rev-parse", "HEAD"]).await, first.head, "the sync went on");
     fs::remove_file(&lock).unwrap();
 
@@ -194,7 +213,11 @@ async fn a_list_that_cannot_be_set_stops_the_sync() {
     fs::remove_file(&file).unwrap();
     put(&file.join("inside"), b"");
     let error = sync_plain(&area).await.unwrap_err();
-    assert!(matches!(error, MirrorError::Io(_)), "{error:?}");
+    assert!(
+        matches!(&error, MirrorError::Blocked(why) if why.contains(&*file.to_string_lossy()) && why.contains("移走或删掉")),
+        "{error:?}"
+    );
+    assert!(file.join("inside").is_file(), "the folder in its place was removed");
     assert_eq!(ask(&mirror, &["rev-parse", "HEAD"]).await, first.head, "the sync went on");
     fs::remove_dir_all(&file).unwrap();
 
