@@ -13,7 +13,7 @@ import type { Placement } from '../logic/furniture.ts';
 import type { DeskGear } from '../logic/gear.ts';
 import type { MemberPosition } from '../logic/positions.ts';
 import type { Quality } from '../logic/quality.ts';
-import type { Rect, TagInput } from '../logic/tags.ts';
+import { headBox, type Rect, type TagInput } from '../logic/tags.ts';
 import type { CameraCommand } from '../logic/cameraControl.ts';
 import type { HabitId } from '../logic/habits.ts';
 import type { RoutineAct, RoutineProp } from '../logic/routine.ts';
@@ -452,9 +452,13 @@ function TagProjector({
     for (const [id, handle] of runtime.people) {
       handle.group.getWorldPosition(v);
       v.y += handle.anchorHeight();
-      v.project(camera);
+      // Pixels to the unit at this distance, for the place the head takes in the picture.
+      const scale = (camera.projectionMatrix.elements[5] * size.height) / 2 / Math.max(0.1, -v.applyMatrix4(camera.matrixWorldInverse).z);
+      v.applyMatrix4(camera.projectionMatrix);
       const visible = v.z > -1 && v.z < 1 && Math.abs(v.x) <= 1.1 && Math.abs(v.y) <= 1.1;
-      list.push({ id, x: ((v.x + 1) / 2) * size.width, y: ((1 - v.y) / 2) * size.height, width: 0, height: 0, visible });
+      const x = ((v.x + 1) / 2) * size.width;
+      const y = ((1 - v.y) / 2) * size.height;
+      list.push({ id, x, y, width: 0, height: 0, visible, face: headBox(x, y, scale) });
     }
     onAnchors(list, { width: size.width, height: size.height });
   });
