@@ -1021,7 +1021,7 @@ with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_
         card = tid('org-chart-codex')
         expect(card).to_contain_text('职位已找不到')
         expect(card.locator('svg.lucide-triangle-alert')).to_have_count(1)
-        expect(tid('org-chart-claude')).to_contain_text('没有职位')
+        expect(card).not_to_contain_text('没有职位')
         shots_of('org-refused-chart', card)
         before = kernel('GET', '')
         # Refused by the kernel itself: somebody else is writing its database. What the page says then is what is stored.
