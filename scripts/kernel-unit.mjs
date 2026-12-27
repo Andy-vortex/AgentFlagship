@@ -1,8 +1,9 @@
 // The Rust tests of agentflagship-kernel in shards. CI runs them on windows-2025 as one
 // rust-kernel job per shard, because in one job they no longer fit its 30-minute limit, and on macOS as one
-// step per shard of the job macos.
+// step per shard of the job macos; there core-runs and core-git are one step.
 //
-//   node scripts/kernel-unit.mjs --shard <name>    checks the shards, then runs one of them
+//   node scripts/kernel-unit.mjs --shard <name>    checks the shards, then runs one of them, or several (not the
+//                                                  rest) at once where they do not need a job each
 //   node scripts/kernel-unit.mjs --check [<file>]  only checks the shards, against the output of
 //                                                  `cargo test ... -- --list` or a file holding it
 //
@@ -18,12 +19,14 @@ const CRASH_MATRICES = [
   'local::writeback::tests::accept_matrix::', 'local::writeback::tests::r3_io_matrix::', 'local::writeback::tests::undo_and_matrix::',
 ];
 
-// The modules of the orchestrator are named one by one, in one of the two lists below or by `local_`: a new one is
-// in no shard, and the check fails, until somebody who knows how long its tests take on Windows puts it in one. Each
-// is known by the start of its name. The slowest, whole runs, are the first list.
+// The modules of the orchestrator are named one by one, in one of the three lists below or by `local_`: a new one
+// is in no shard, and the check fails, until somebody who knows how long its tests take on Windows puts it in one.
+// Each is known by the start of its name. The slowest, whole runs, are the first list.
 const ORCHESTRATOR_RUNS = [
-  'batch_review::', 'git_', 'late::', 'lineup_flow_tests::', 'recovery_', 'take_back', 'worker',
+  'batch_review::', 'late::', 'lineup_flow_tests::', 'recovery_', 'worker',
 ].map(m => 'orchestrator::' + m);
+// What git itself says and does in the middle of a run, and a git that is slow, stuck or gone.
+const ORCHESTRATOR_GIT = ['git_', 'take_back'].map(m => 'orchestrator::' + m);
 // The others, which take little time; core has every other step of its job to do as well.
 const ORCHESTRATOR_CORE = [
   'abort_tests::', 'adjustment::', 'api_model::', 'api_worker::', 'approve::', 'budget::', 'chat::',
@@ -46,10 +49,10 @@ const ORCHESTRATOR_CORE = [
  * `integration: true` claims the tests of crates/kernel/tests/, whose names have no module.
  *
  * Seconds on windows-2025 (4 test threads) in run 51959596912, the slowest so far: local 330, local-crash
- * 570, local-states 545, local-runs 735, and by the times of its tests core 450 and core-runs 710. On top
- * of that a job takes 5 to 7 minutes to set up and compile, and core another 5 for the rest of its compiling,
- * clippy, fatal_exit and contain. Our own Mac with 12 cores (dc800dc3): local 169, local-crash 651,
- * local-states 253, local-runs 84, and 77 for what core and core-runs are now.
+ * 570, local-states 545, local-runs 735, and by the times of its tests core 450 and core-runs 710, both
+ * with what is core-git now. On top of that a job takes 5 to 7 minutes to set up and compile, and core
+ * another 5 for the rest of its compiling, clippy, fatal_exit and contain. Our own Mac with 12 cores
+ * (dc800dc3): local 169, local-crash 651, local-states 253, local-runs 84, and 77 for the three cores.
  */
 export const SHARDS = [
   {
@@ -63,8 +66,7 @@ export const SHARDS = [
       'provider_retry::', 'provider_routes::', 'providers::', 'pty::', 'quota::', 'relays::',
       'repo::', 'routes::', 'run_routes::', 'schedule::', 'secret::', 'server::',
       'settings_routes::', 'shutdown::', 'skills::', 'sources::', 'tests::', 'ui::', 'uploads::',
-      'util::', 'workbench::', 'workspace_files::', 'worktree::', 'worktree_quarantine::',
-      'world::',
+      'util::', 'workbench::', 'workspace_files::', 'world::',
     ],
   },
   // Projects on a local folder: the mirror and the write-back.
@@ -77,9 +79,13 @@ export const SHARDS = [
   { name: 'local-states', owns: ['local::small_model_tests::'] },
   // Whole runs of the orchestrator on such a project.
   { name: 'local-runs', owns: ['orchestrator::local_'] },
-  // Whole runs of the orchestrator on a repository, and what git and the user do in the middle of one. The job
+  // Whole runs of the orchestrator on a repository, and what the user does in the middle of one. The job
   // of core, which has every other step as well, came to the 30 minutes with them (run 51959596912).
   { name: 'core-runs', owns: ORCHESTRATOR_RUNS },
+  // The tests that are about git: work trees, and runs in which git fails. Little yet, but they come to 510
+  // seconds with the branch that asks git again before it believes a "no" (run 52062645439), whose jobs core
+  // and core-runs took 22 minutes each.
+  { name: 'core-git', owns: ['worktree::', 'worktree_quarantine::', ...ORCHESTRATOR_GIT] },
 ];
 
 const CARGO_TEST = ['test', '--locked', '-p', 'agentflagship-kernel'];
@@ -87,6 +93,7 @@ const startsWithAny = (name, prefixes = []) => prefixes.some(p => name.startsWit
 
 /** True if `shard` says that the test `name` is its own. */
 export function claims(shard, name) {
+  if (shard.parts) return shard.parts.some(s => claims(s, name));
   if (!name.includes('::')) return Boolean(shard.integration);
   return startsWithAny(name, shard.owns) && !startsWithAny(name, shard.except);
 }
@@ -95,6 +102,16 @@ export function claims(shard, name) {
 export function shardFilters(shard, shards = SHARDS) {
   if (!shard.rest) return [...shard.owns, ...(shard.except ?? []).flatMap(p => ['--skip', p])];
   return shards.filter(s => s !== shard).flatMap(s => s.owns.flatMap(p => ['--skip', p]));
+}
+
+/** The shards of these names as one; undefined for a name that is none, twice the same, or the rest with others. */
+export function together(names, shards = SHARDS) {
+  const found = names.map(n => shards.find(s => s.name === n));
+  if (!found.length || found.includes(undefined) || new Set(found).size !== found.length) return undefined;
+  if (found.length === 1) return found[0];
+  if (found.some(s => s.rest)) return undefined;
+  // Where one leaves out what another one owns, main() sees that cargo does not select all of them, and stops.
+  return { name: names.join(' and '), parts: found, owns: found.flatMap(s => s.owns), except: found.flatMap(s => s.except ?? []) };
 }
 
 /** Whether libtest runs `name` with `filters`. It looks for them anywhere in the name; --skip wins. */
@@ -203,8 +220,8 @@ function main() {
   }));
 
   const [mode, value, ...more] = process.argv.slice(2);
-  const shard = SHARDS.find(s => s.name === value);
-  if (more.length || !(mode === '--check' || (mode === '--shard' && shard))) {
+  const shard = mode === '--shard' ? together([value, ...more]) : undefined;
+  if (!(shard || (mode === '--check' && !more.length))) {
     console.error('usage: node scripts/kernel-unit.mjs --check [<list file>] | --shard ' + SHARDS.map(s => s.name).join('|'));
     process.exit(1);
   }
