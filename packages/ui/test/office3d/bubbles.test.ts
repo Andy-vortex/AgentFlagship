@@ -296,6 +296,8 @@ test('a sip: a cup over whoever drinks and rests, after every chip that lasts, o
   const lamp = { memberId: 'lead', mood: 'planning' as const };
   assert.deepEqual(withDrinking([lamp], members, [], none, all), [lamp, { memberId: 'a', mood: 'tea' }, { memberId: 'b', mood: 'tea' }], 'not over somebody at work, nor beside a lamp');
   assert.deepEqual(withDrinking([lamp], members, [], none, none), [lamp], 'nobody drinks');
+  const waits = [member('u', 'waitingUser'), member('f', 'waitingUser', { phase: 'failed' }), member('q', 'waitingColleague'), member('p', 'paused')];
+  assert.deepEqual(withDrinking([], waits, [], none, new Set(waits.map(m => m.id))), [], 'only over who rests: a cup would hide who waits for the user');
   const says = { key: 'a#1', memberId: 'a', kind: 'salary' as const, text: '发工资啦', mood: 'celebrate' as const, until: 4000 };
   assert.deepEqual(withDrinking([], members, [says], new Set(['b']), all), [], 'a says something, b carries a folder');
   const offline = [member('a', 'offline'), member('b', 'resting')];
