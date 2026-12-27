@@ -167,6 +167,11 @@ export function errandChoices(m: RoutineMember, plan: IdleInput['plan'], slot: n
 const walkMs = (from: Spot, to: Spot) => Math.round(walkDuration(pathLength(walkPath({ x: from.x, z: from.z, way: from.way }, to))) * 1000);
 const byId = (a: { id: string }, b: { id: string }) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
 
+/** Whether somebody with this aid can be at something they do in this pose (logic/aids.ts MOVES). */
+export function goesWith(aid: MemberAid | null | undefined, use: StayUse, pose: Spot['pose'] | undefined): boolean {
+  return howTo(use, footingOf(aid, pose === 'sit')) !== 'not';
+}
+
 /** The stays of the block that contains `slot`, the i-th at index i of the block (missing ones left out). */
 export function staysOf(input: RoutineInput, slot: number): Array<RoutineStay & { lane: number }> {
   if (!input.enabled || input.plan.facilities.length === 0) return [];
@@ -187,7 +192,7 @@ export function staysOf(input: RoutineInput, slot: number): Array<RoutineStay & 
     const who = able.filter(m => !out.some(s => s.id === m.id))
       .sort((a, b) => idleHash(a.id, block, lane) - idleHash(b.id, block, lane) || byId(a, b))[0];
     if (!who) continue;
-    const uses = weightedOrder(STAY_USES.filter(use => howTo(use, footingOf(who.aid, facilitySpots(input.plan.facilities, use)[0]?.pose === 'sit')) !== 'not').map(use => ({
+    const uses = weightedOrder(STAY_USES.filter(use => goesWith(who.aid, use, facilitySpots(input.plan.facilities, use)[0]?.pose)).map(use => ({
       use, weight: (use === 'nap' ? nap : night && use !== 'read' ? 0 : STAY_WEIGHT[use]) * liked(who, use),
     })), who.id, block, 'stay');
     for (const { use } of uses) {
