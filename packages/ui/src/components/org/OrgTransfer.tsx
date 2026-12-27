@@ -43,7 +43,8 @@ export const OrgTransfer: React.FC<{
   dirty: boolean;
   nameOf: (agentId: string) => string;
   /** `changed`: whether anything is stored now that was not before. */
-  onImported: (changed: boolean) => void;
+  /** `enforced`: whether the limits hold after it, as the answer says. */
+  onImported: (changed: boolean, enforced: boolean) => void;
 }> = ({ enforced, dirty, nameOf, onImported }) => {
   const check = useOrgStore((s) => s.check);
   const importFile = useOrgStore((s) => s.importFile);
@@ -93,7 +94,7 @@ export const OrgTransfer: React.FC<{
     if (outcome.ok) {
       setPending(null);
       // The kernel raises the revision with every change, and only then.
-      return onImported(outcome.org.revision !== held.check.revision);
+      return onImported(outcome.org.revision !== held.check.revision, outcome.org.enforced);
     }
     if (outcome.reason === 'conflict') {
       // What was read is no longer what would happen: compare again and ask again.

@@ -5,6 +5,9 @@
 //   widen it. Switching off frees every run at once.
 // - Without a position nobody is limited by one. A member's own limits and the two rules of the company hold all the same.
 
+import { describeFailure } from '../../api/errors.ts';
+import type { OrgSwitchProblem } from '../../org/store.ts';
+
 export type EnforceMode = 'on' | 'off' | 'save';
 
 const NO_POSITION = '没有职位的成员不受职位权限限制';
@@ -37,6 +40,26 @@ export const ENFORCE_WORDS: Readonly<Record<EnforceMode, { title: string; body: 
     yes: '我知道，仍然要保存', no: '先不保存', confirm: '仍然保存',
   },
 };
+
+const SWITCH_NOW: Readonly<Record<'on' | 'off', Readonly<Record<OrgSwitchProblem['now'], string>>>> = {
+  off: {
+    on: '没有关掉：刚刚重新读过，职位限制现在仍然开着。',
+    unknown: '没有确认关掉：现在不知道职位限制是开着还是关着。',
+    off: '刚才关限制的结果没有当场确认；刚刚重新读过，职位限制现在是关着的。',
+  },
+  on: {
+    off: '没有生效：刚刚重新读过，职位限制现在仍然关着。',
+    unknown: '没有确认生效：现在不知道职位限制是开着还是关着。',
+    on: '刚才让限制生效的结果没有当场确认；刚刚重新读过，职位限制现在是开着的。',
+  },
+};
+
+/** After a try to switch the limits that is not known to have worked: what they are now, why, and what to do. */
+export function switchText({ wanted, now, error }: OrgSwitchProblem): string {
+  const { cause, hint, known } = describeFailure('saveOrg', error);
+  const next = now === wanted ? '' : now === 'unknown' ? '先点“重新读一次”，看清现在的状态再决定。' : known ? hint : '可以再试一次。';
+  return `${SWITCH_NOW[wanted][now]}原因：${(cause ?? '').replace(/。$/, '')}。${next}`;
+}
 
 export const ENFORCE_REFUSED = {
   /** The first refusal of a save, and what is said once the question was closed without a yes. */

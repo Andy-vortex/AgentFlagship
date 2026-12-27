@@ -34,6 +34,8 @@ Importing an organization (settings, 组织架构): what the yes is bound to. In
      What cannot be pressed has a dashed edge, also in greys.
  18. A position that is gone from the stored data (an edit by hand) is said so beside who held it, in words and with an
      icon, never as "no position"; the finding names him, and the limits can be switched off although nothing can be saved.
+     The chart tells it from "no position" too. When the kernel refuses to switch off, the page says that it did not, why, and
+     that the limits still hold, until the user tries again.
 """
 import json, os, re, shutil, socket, sqlite3, subprocess, sys, tempfile
 from pathlib import Path
@@ -972,6 +974,18 @@ with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_
         print('PASS new findings while the limits hold are ticked one by one, no key says yes, and what is off has a dashed edge', flush=True)
 
         # 18. A position that is gone.
+        def shots_of(name, at):
+            for scheme in ('light', 'dark'):
+                page.emulate_media(color_scheme=scheme)
+                expect(page.locator('html')).to_have_css('color-scheme', scheme)
+                page.wait_for_function("() => document.getAnimations().every((a) => a.playState !== 'running')")
+                at.scroll_into_view_if_needed()
+                page.screenshot(path=str(out / f'{name}-{scheme}.png'))
+                page.evaluate("document.documentElement.style.filter = 'grayscale(1)'")
+                page.screenshot(path=str(out / f'{name}-{scheme}-grey.png'))
+                page.evaluate("document.documentElement.style.filter = ''")
+            page.emulate_media(color_scheme='light')
+
         db = sqlite3.connect(next(Path(tmp).rglob('history.db')), timeout=10)
         with db:
             db.execute("INSERT INTO org_members (agent_id, position_id, limits_json, created_at, updated_at) VALUES ('codex', 'pos.gone', '{}', 1, 1)"
@@ -1004,9 +1018,34 @@ with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_
             assert box['x'] >= 0 and box['x'] + box['width'] <= width, (width, box)
             page.screenshot(path=str(out / f'org-position-lost-{width}.png'))
         page.set_viewport_size({'width': 1440, 'height': 900})
+        card = tid('org-chart-codex')
+        expect(card).to_contain_text('职位已找不到')
+        expect(card.locator('svg.lucide-triangle-alert')).to_have_count(1)
+        expect(tid('org-chart-claude')).to_contain_text('没有职位')
+        shots_of('org-refused-chart', card)
         before = kernel('GET', '')
+        # Refused by the kernel itself: somebody else is writing its database. What the page says then is what is stored.
+        writing = sqlite3.connect(next(Path(tmp).rglob('history.db')), timeout=10, isolation_level=None)
+        writing.execute('BEGIN IMMEDIATE')
+        tid('org-enforce-toggle').click()
+        with page.expect_response(lambda r: r.url.endswith('/api/org/switch-off'), timeout=30000) as refused:
+            tid('org-enforce-confirm').click()
+        assert (refused.value.status, refused.value.json()['code']) == (409, 'ORG_NOT_READ'), refused.value.text()
+        why = tid('org-enforce-problem')
+        expect(why).to_contain_text('没有关掉：刚刚重新读过，职位限制现在仍然开着。原因：组织架构的数据这一刻没有读到')
+        expect(tid('org-enforcement')).to_have_attribute('data-enforced', 'true')
+        expect(page.get_by_text('职位限制已经关掉')).to_have_count(0)
+        shots_of('org-refused-dialog', why)
+        tid('org-enforce-cancel').click()
+        expect(tid('org-switch-problem')).to_contain_text('没有关掉')
+        shots_of('org-refused-page', tid('org-switch-problem'))
+        writing.execute('ROLLBACK')
+        writing.close()
+        assert kernel('GET', '')['revision'] == before['revision']
+        print('PASS switching off that the kernel refuses is said to have failed, with why and what holds now', flush=True)
         tid('org-enforce-toggle').click()
         tid('org-enforce-confirm').click()
+        expect(tid('org-switch-problem')).to_have_count(0)
         expect(tid('org-enforcement')).to_have_attribute('data-enforced', 'false')
         after = kernel('GET', '')
         assert (after['revision'], after['members']) == (before['revision'] + 1, before['members']), after

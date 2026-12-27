@@ -201,3 +201,12 @@ test('a template that does not fit: the page says whom to tick, and offers it on
   assert.equal(find('org-preset-problem'), undefined);
   assert.ok(!at('org-preset-yes').hasAttribute('disabled'));
 });
+
+test('an import that did not switch the limits off never says that they are off', async () => {
+  answers.import = { status: 200, body: { ...demo, revision: demo.revision + 100, enforced: true } };
+  await choose();
+  await confirm();
+  assert.equal(at('org-save-bar').textContent, ORG_TEXT.importedStillOn);
+  assert.match(ORG_TEXT.importedStillOn, /没有跟着关掉，现在仍然已生效/);
+  assert.equal(at('org-enforcement').getAttribute('data-enforced'), 'true');
+});

@@ -30,7 +30,12 @@ export const ORG_TEXT = {
   importDuties: '职责文字我都看过了（导入后只作记录；以后限制生效了，会写进成员收到的说明里）',
   importFindings: '假如以后让限制生效，会是下面这样；现在不会拦住任何事。',
   positionLost: '原来的职位（已找不到）',
+  positionLostShort: '职位已找不到',
+  positionLostMember: '原来的职位已经找不到了。限制生效时他什么都不能做；到组织架构里重新选一个职位（或选“没有职位”）。',
   positionLostNote: '原来的职位已经找不到了。限制生效时他什么都不能做；重新选好职位（或选“没有职位”），这一页才能保存。',
+  limitsUnknown: '职位限制：现在不知道是开是关',
+  limitsUnknownBody: '刚才要改这个开关，但之后没能重新读到它。',
+  importedStillOn: '已导入，但职位限制没有跟着关掉，现在仍然已生效。要关掉，请用页面上方的“关掉限制…”。',
   imported: '已导入。职位限制：未生效。',
   importedNothing: '没有变化：按你的勾选，导入的结果和现在的组织架构一样，所以什么都没有保存。',
 } as const;

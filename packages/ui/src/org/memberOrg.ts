@@ -18,6 +18,9 @@ export function memberOrgOf(org: OrgLike | null | undefined, agentId: string | n
   return member ? { member, position: org!.positions.find((p) => p.id === member.positionId) ?? null } : null;
 }
 
+/** Somebody holds a position that is not there any more, which is not the same as none. */
+export const placeLost = (of: MemberOrg | null): boolean => of !== null && of.position === null && of.member.positionId !== null;
+
 /** 「总经理 · 研发部」, just the position without a department; null without a position. */
 export function positionTitle(of: MemberOrg | null): string | null {
   if (!of?.position) return null;

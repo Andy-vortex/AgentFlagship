@@ -1,13 +1,14 @@
 // 「职位」 in the member profile panel: what the user made this member (organization), to read. Changing it is
 // done in one place, the organization page. While the restrictions are not in effect every permission says so.
 import React from 'react';
+import { AlertTriangle } from 'lucide-react';
 import type { OrgGrants } from '@agent-office/shared';
 import { ORG_GRANT_INFO } from '@agent-office/shared/org';
 import { useMemberNames } from '../../world/hooks';
 import { useOfficeStore } from '../../store/useOfficeStore';
 import { useOrgStore } from '../../org/store.ts';
 import { useMemberOrg } from '../../org/hooks';
-import { grantValue, ownLimits, superiorName } from '../../org/memberOrg.ts';
+import { grantValue, ownLimits, placeLost, superiorName } from '../../org/memberOrg.ts';
 import { useSkillName } from '../org/skillNames.ts';
 import { joinWithName } from '../uiNames.ts';
 import { PositionMark } from '../org/BadgeMark';
@@ -22,15 +23,17 @@ export const MemberPositionTab: React.FC<{ agentId: string; onOpenOrg: () => voi
   const nameOf = useMemberNames();
   const skillName = useSkillName();
   const position = place?.position ?? null;
+  const lost = placeLost(place);
   const name = nameOf(agentId).name;
   const own = ownLimits(place);
   const edit = (
     <button type="button" data-testid="position-open-org" onClick={onOpenOrg} className="h-7 px-3 rounded-md text-ao-body text-ao-primary ao-btn cursor-pointer">
-      {position ? '去组织架构里改' : '去组织架构里安排'}
+      {position || lost ? '去组织架构里改' : '去组织架构里安排'}
     </button>
   );
   const facts: [string, React.ReactNode][] = [
-    ['职位', position ? <span className="inline-flex items-center gap-1.5"><PositionMark position={position} />{position.name}</span> : '还没有'],
+    ['职位', position ? <span className="inline-flex items-center gap-1.5"><PositionMark position={position} />{position.name}</span>
+      : lost ? <span className="inline-flex items-center gap-1.5"><AlertTriangle className="w-3 h-3 text-red-600 dark:text-red-400 shrink-0" aria-hidden="true" />{ORG_TEXT.positionLost}</span> : '还没有'],
     ['部门', place?.member.departmentName ?? '没有分'],
     ['上级', superiorName(place, (id) => nameOf(id).name) ?? '没有设'],
   ];
@@ -45,7 +48,7 @@ export const MemberPositionTab: React.FC<{ agentId: string; onOpenOrg: () => voi
             </div>
           ))}
         </dl>
-        {!position && <p className="text-ao-body text-ao-secondary">{joinWithName([name, words.noPosition])}</p>}
+        {!position && <p className="text-ao-body text-ao-secondary">{joinWithName([name, lost ? ORG_TEXT.positionLostMember : words.noPosition])}</p>}
         {edit}
       </section>
       {position && (

@@ -2,7 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import { create } from 'zustand';
 import { AlertCircle, AlertTriangle, CheckCircle2, Info, Plus, RefreshCw, ShieldCheck, UserRound } from 'lucide-react';
 import type { OrgDiagnostic, OrgDiagnosticCode, OrgPreset, OrgSnapshot } from '@agent-office/shared';
-import { describeFailure, type UiError } from '../../api/errors.ts';
+import { describeFailure, kernelHttpError, type UiError } from '../../api/errors.ts';
 import { useOrgSync } from '../../org/hooks';
 import { useOrgStore, type OrgSaveOutcome } from '../../org/store.ts';
 import { useOfficeStore } from '../../store/useOfficeStore';
@@ -10,7 +10,7 @@ import { useMemberNames } from '../../world/hooks';
 import { PositionMark } from './BadgeMark';
 import { FormFailure } from '../FormFailure';
 import { EnforceDialog } from './EnforceDialog';
-import { ENFORCE_REFUSED } from './enforceText.ts';
+import { ENFORCE_REFUSED, switchText } from './enforceText.ts';
 import { OrgChart } from './OrgChart';
 import { OrgTransfer } from './OrgTransfer';
 import { useSkillName } from './skillNames.ts';
@@ -23,6 +23,7 @@ import {
 import { CLASH_WORDS, NOTHING_ACCEPTED, PAY_TEXT, payMoved, payMovedText, payUnconfirmed, storedRow, withPay } from './orgPay.ts';
 import { ORG_TEXT, findingText, orgText } from './orgText.ts';
 import { PaySection } from './PaySection';
+import { SwitchProblem } from './SwitchProblem';
 import { UnreadableOrg } from './UnreadableOrg';
 
 /** The unsaved draft outlives the settings window: closing it by accident loses nothing. Never stored. */
@@ -32,7 +33,9 @@ const setDraft = (draft: OrgDraft | null) => useDraftStore.setState({ draft });
 const button = 'h-7 px-3 rounded-md text-ao-body text-ao-primary ao-btn cursor-pointer disabled:cursor-not-allowed disabled:opacity-50';
 
 /** 设置 → 团队 → 组织架构：职位、职责、权限、谁担任什么，以及要不要让限制生效。 */
-export const OrgSettingsTab: React.FC = () => {
+export const OrgSettingsTab: React.FC = () => <><SwitchProblem /><OrgTab /></>;
+
+const OrgTab: React.FC = () => {
   useOrgSync();
   const status = useOrgStore((s) => s.status);
   const org = useOrgStore((s) => s.org);
@@ -114,6 +117,8 @@ type Notice = { tone: 'ok' | 'bad'; text: string; hint?: string; detail?: UiErro
 const OrgPage: React.FC<{ org: OrgSnapshot }> = ({ org }) => {
   const save = useOrgStore((s) => s.save);
   const switchOff = useOrgStore((s) => s.switchOff);
+  const settleSwitch = useOrgStore((s) => s.settleSwitch);
+  const unsure = useOrgStore((s) => s.switchProblem?.now === 'unknown');
   const presets = useOrgStore((s) => s.presets);
   const loadPresets = useOrgStore((s) => s.loadPresets);
   const enforceable = useOrgStore((s) => s.enforceable);
@@ -213,12 +218,17 @@ const OrgPage: React.FC<{ org: OrgSnapshot }> = ({ org }) => {
     setAsking(ask);
   };
 
+  /** Why the limits are not known to be as asked; null when they are, by a yes to this or not. */
+  const stillOpen = (): string | null => {
+    const open = useOrgStore.getState().switchProblem;
+    return open && open.now !== open.wanted ? switchText(open) : null;
+  };
   /** An organization with a position that is gone cannot be saved, so its limits have a way off of their own. */
   const turnOffUnsaved = async (): Promise<string | null> => {
     setBusy(true);
-    const error = await switchOff();
+    await switchOff();
     setBusy(false);
-    return error && describeFailure('saveOrg', error).headline;
+    return stillOpen();
   };
   const onTurn = async (acknowledge: OrgDiagnosticCode[]) => {
     const on = turning === 'on';
@@ -227,18 +237,21 @@ const OrgPage: React.FC<{ org: OrgSnapshot }> = ({ org }) => {
       if (problem) return setTurnProblem(problem);
     } else {
       const outcome = await send(on, acknowledge);
-      if (!outcome.ok) {
-        if (outcome.reason === 'notReady') {
-          setFindings(outcome.diagnostics);
-          if (!needsYes(outcome.diagnostics, acknowledge)) return setTurnProblem(notYet());
-        }
-        return setTurnProblem(refusal(outcome).text);
+      if (!outcome.ok && outcome.reason === 'notReady') {
+        setFindings(outcome.diagnostics);
+        return setTurnProblem(needsYes(outcome.diagnostics, acknowledge) ? refusal(outcome).text : notYet());
       }
+      setBusy(true);
+      await settleSwitch(on ? 'on' : 'off', outcome.ok ? null : outcome.reason === 'failed' ? outcome.error : kernelHttpError(409, { error: refusal(outcome).text }, ''));
+      setBusy(false);
+      const problem = stillOpen();
+      if (problem) return setTurnProblem(problem);
     }
     setTurning(null);
     setDraft(null);
     setAsking(false);
-    setNotice({ tone: 'ok', text: on ? '职位限制已经生效。' : '职位限制已经关掉。' });
+    // Said only of what this did: otherwise SwitchProblem tells how they came to be so.
+    setNotice(useOrgStore.getState().switchProblem ? null : { tone: 'ok', text: on ? '职位限制已经生效。' : '职位限制已经关掉。' });
   };
   const openTurn = (to: 'on' | 'off') => { setTurnProblem(null); setFindings(null); setTurning(to); };
 
@@ -252,13 +265,13 @@ const OrgPage: React.FC<{ org: OrgSnapshot }> = ({ org }) => {
   return (
     <div data-testid="org-page" className="space-y-5">
       <section
-        aria-label="职位限制" data-testid="org-enforcement" data-enforced={org.enforced}
-        className={`rounded-xl border p-3 flex items-start gap-3 ${org.enforced ? 'border-emerald-500/50 bg-emerald-500/10' : 'border-ao-hairline bg-ao-canvas'}`}
+        aria-label="职位限制" data-testid="org-enforcement" data-enforced={unsure ? 'unknown' : org.enforced}
+        className={`rounded-xl border p-3 flex items-start gap-3 ${org.enforced && !unsure ? 'border-emerald-500/50 bg-emerald-500/10' : 'border-ao-hairline bg-ao-canvas'}`}
       >
         <div className="min-w-0 flex-1">
-          <p className="text-ao-title font-medium text-ao-primary">{org.enforced ? ORG_TEXT.active : ORG_TEXT.inactive}</p>
-          <p className="mt-0.5 text-ao-body text-ao-secondary">{words.body}</p>
-          {!enforceable && !org.enforced && <p className="mt-0.5 text-ao-body text-ao-secondary">{ORG_TEXT.notEnforceable}</p>}
+          <p className="text-ao-title font-medium text-ao-primary">{unsure ? ORG_TEXT.limitsUnknown : org.enforced ? ORG_TEXT.active : ORG_TEXT.inactive}</p>
+          <p className="mt-0.5 text-ao-body text-ao-secondary">{unsure ? `${ORG_TEXT.limitsUnknownBody}上次读到的是${org.enforced ? '已生效' : '未生效'}。` : words.body}</p>
+          {!enforceable && !org.enforced && !unsure && <p className="mt-0.5 text-ao-body text-ao-secondary">{ORG_TEXT.notEnforceable}</p>}
           {dirty && (enforceable || org.enforced) && <p className="mt-0.5 text-ao-caption text-ao-muted">先保存改动，再来开关。</p>}
         </div>
         <button
@@ -416,7 +429,7 @@ const OrgPage: React.FC<{ org: OrgSnapshot }> = ({ org }) => {
 
       <OrgTransfer
         enforced={org.enforced} dirty={dirty} nameOf={nameOf}
-        onImported={(changed) => { setDraft(null); setAsking(false); setTemplate(null); setNotice({ tone: 'ok', text: changed ? ORG_TEXT.imported : ORG_TEXT.importedNothing }); }}
+        onImported={(changed, on) => { setDraft(null); setAsking(false); setTemplate(null); setNotice({ tone: 'ok', text: !changed ? ORG_TEXT.importedNothing : on ? ORG_TEXT.importedStillOn : ORG_TEXT.imported }); }}
       />
 
       <AlwaysTrue />

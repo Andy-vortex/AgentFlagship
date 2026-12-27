@@ -1,8 +1,8 @@
 import React, { useState } from 'react';
 import { AlertCircle, Lock, LockOpen } from 'lucide-react';
-import { describeFailure } from '../../api/errors.ts';
 import { useOrgStore } from '../../org/store.ts';
 import { EnforceDialog } from './EnforceDialog';
+import { switchText } from './enforceText.ts';
 import { ORG_TEXT } from './orgText.ts';
 
 const button = 'h-7 px-3 rounded-md text-ao-body text-ao-primary ao-btn cursor-pointer disabled:cursor-not-allowed disabled:opacity-50';
@@ -14,6 +14,7 @@ const button = 'h-7 px-3 rounded-md text-ao-body text-ao-primary ao-btn cursor-p
 export const UnreadableOrg: React.FC<{ limits: 'on' | 'off'; what?: string }> = ({ limits, what }) => {
   const load = useOrgStore((s) => s.load);
   const switchOff = useOrgStore((s) => s.switchOff);
+  const unsure = useOrgStore((s) => s.switchProblem?.now === 'unknown');
   const [asking, setAsking] = useState(false);
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
@@ -24,8 +25,10 @@ export const UnreadableOrg: React.FC<{ limits: 'on' | 'off'; what?: string }> = 
     setBusy(true);
     const error = await switchOff();
     setBusy(false);
-    setProblem(error && describeFailure('saveOrg', error).headline);
-    if (!error) setAsking(false);
+    const open = useOrgStore.getState().switchProblem;
+    setProblem(open && switchText(open));
+    // Off, though not by a yes to this: there is nothing left to ask, and the tab says how it came.
+    if (!error || open?.now === 'off') setAsking(false);
   };
 
   return (
@@ -35,7 +38,7 @@ export const UnreadableOrg: React.FC<{ limits: 'on' | 'off'; what?: string }> = 
       </p>
       {what && <p className="text-ao-body text-ao-secondary break-words">{what}</p>}
       <p data-testid="org-unreadable-limits" className="flex items-start gap-1.5 text-ao-body text-ao-primary">
-        <State className="mt-0.5 w-3.5 h-3.5 shrink-0" aria-hidden="true" />{on ? ORG_TEXT.unreadableOn : ORG_TEXT.unreadableOff}
+        <State className="mt-0.5 w-3.5 h-3.5 shrink-0" aria-hidden="true" />{unsure ? `${ORG_TEXT.limitsUnknown}。${ORG_TEXT.limitsUnknownBody}` : on ? ORG_TEXT.unreadableOn : ORG_TEXT.unreadableOff}
       </p>
       <p className="text-ao-body text-ao-secondary">{ORG_TEXT.unreadableKept}</p>
       <div className="flex flex-wrap gap-2">
