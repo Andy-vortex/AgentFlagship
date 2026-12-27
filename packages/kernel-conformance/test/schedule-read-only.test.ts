@@ -19,6 +19,23 @@ const ANSWER = '在的，今天一切正常，没有需要你马上处理的事�
 const SCRIPT: Script = { plan: { tasks: [task('one', 'src/one.ts')] }, reply: { text: ANSWER }, supervisorCli: { text: ANSWER } };
 const EXACT = ['--effort', 'low', '--output-format', 'stream-json', '--verbose', '--include-partial-messages', '--mcp-config'];
 
+/**
+ * The whole list of arguments Claude Code gets while nobody is there, without the prompt and what is chosen by the settings, the level of effort and the model: one
+ * more or one less fails. `--setting-sources user` keeps out what the project's own files allow, and
+ * `--no-session-persistence` leaves nothing another start could go on with.
+ */
+const HEAD = ['-p', '--effort', '--output-format', 'stream-json', '--verbose', '--include-partial-messages'];
+const TAIL = ['--permission-mode', 'plan', '--disable-slash-commands', '--no-session-persistence', '--setting-sources', 'user', '--settings', '{"disableAllHooks":true}'];
+const NO_SERVER = ['--strict-mcp-config', '--mcp-config', '{"mcpServers":{}}'], NO_MCP = ['--disallowedTools', 'mcp__*'];
+const READS = [...HEAD, '--tools', 'Read,Grep,Glob', ...NO_SERVER, ...NO_MCP, ...TAIL];
+const PLANS = [...HEAD, '--model', '--tools', '', ...NO_SERVER, ...TAIL, ...NO_MCP];
+const listOf = (call: StubCall) => {
+  const args = call.args as string[], effort = args.indexOf('--effort');
+  assert.ok(effort === 1 || effort === 2, 'the prompt, if it is an argument, comes first');
+  const rest = ['-p', ...args.slice(effort)];
+  return rest.filter((_, i) => !['--effort', '--model'].includes(rest[i - 1]));
+};
+
 /** Programs somebody was to answer or plan with; the look for the version of a CLI has no role. */
 const called = (kernel: FlowKernel) => kernel.calls().filter(c => c.event === 'call' && c.role);
 
@@ -115,6 +132,8 @@ describe('a scheduled task that falls due while the user is away', { skip }, () 
     onlyReads(kernel);
     const calls = called(kernel);
     assert.ok(calls.filter(c => (c.args as string[]).includes('Read,Grep,Glob')).length >= 3, 'two answers and the memory of the long conversation');
+    const kinds = [...new Set(calls.map(c => JSON.stringify(listOf(c))))].map(k => JSON.parse(k) as string[]);
+    assert.deepEqual(kinds.sort(), [READS, PLANS].sort(), 'answers and the memory, and plans: nothing else, and each exactly so');
     const [light, status, work] = await Promise.all(sessions.map(id => settled(kernel, id)));
     assert.deepEqual([light, status].map(m => [m.type, m.content]), [['EXECUTION_FEEDBACK', ANSWER], ['EXECUTION_FEEDBACK', ANSWER]]);
     assert.deepEqual([work.type, work.planPayload.status], ['PLAN_APPROVAL_CARD', 'PENDING']);

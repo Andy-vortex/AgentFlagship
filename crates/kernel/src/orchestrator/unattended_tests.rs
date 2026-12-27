@@ -69,15 +69,35 @@ fn only_what_the_program_enforces_counts_as_reading() {
             assert!(!must_wait(&agent(never_called.clone()), id), "{id} {never_called}");
         }
     }
-    let args = cli_args("claude", "问").unwrap();
-    let after = |flag: &str| args[args.iter().position(|a| a == flag).unwrap_or_else(|| panic!("{flag}")) + 1].as_str();
-    assert_eq!(after("--tools"), "Read,Grep,Glob");
-    assert_eq!((after("--mcp-config"), after("--disallowedTools")), (r#"{"mcpServers":{}}"#, "mcp__*"));
-    assert_eq!((after("--permission-mode"), after("--settings")), ("plan", r#"{"disableAllHooks":true}"#));
-    for alone in ["--strict-mcp-config", "--disable-slash-commands"] {
-        assert!(args.iter().any(|a| a == alone), "{alone}");
-    }
-    assert_eq!(args.iter().filter(|a| *a == "--mcp-config").count(), 1);
+    // The whole list: one more or one less is a decision somebody has to take here. `--setting-sources user` keeps out
+    // what the project's own files allow; `--no-session-persistence` leaves nothing another start could resume.
+    // Planning and the memory: packages/kernel-conformance/test/schedule-read-only.test.ts.
+    let exact = [
+        "-p",
+        "问",
+        "--effort",
+        "low",
+        "--output-format",
+        "stream-json",
+        "--verbose",
+        "--include-partial-messages",
+        "--tools",
+        "Read,Grep,Glob",
+        "--strict-mcp-config",
+        "--mcp-config",
+        r#"{"mcpServers":{}}"#,
+        "--disallowedTools",
+        "mcp__*",
+        "--permission-mode",
+        "plan",
+        "--disable-slash-commands",
+        "--no-session-persistence",
+        "--setting-sources",
+        "user",
+        "--settings",
+        r#"{"disableAllHooks":true}"#,
+    ];
+    assert_eq!(cli_args("claude", "问").unwrap(), exact);
 }
 
 #[test]
@@ -183,6 +203,39 @@ async fn a_status_question_waits_too_and_the_users_own_does_not() {
     let office = Office::new("codex", vec![]).await;
     office.say("刚才的任务完成了吗？").await.unwrap();
     assert!(office.cards().await.is_empty(), "answered as before");
+    office.end().await;
+}
+
+// A yes is for the sentence on that card, that one time. Whatever falls due later asks again, the same sentence too,
+// and so it is after a third (docs/kernel-contract/README.md, "Scheduled tasks").
+#[tokio::test(flavor = "multi_thread")]
+async fn a_yes_is_for_one_sentence_one_time() {
+    let office = Office::new("codex", vec![]).await;
+    for round in 1..=3 {
+        let said = falls_due(&office, LIGHT).await;
+        let cards = office.cards().await;
+        let card = cards.last().unwrap();
+        assert!(store::is_held_turn(card) && card["planPayload"]["status"] == "PENDING", "round {round}: {card}");
+        assert_eq!(card["planPayload"]["originMessageId"], json!(said), "round {round}: its own card");
+        assert_eq!(cards.iter().filter(|c| store::is_held_turn(c)).count(), round);
+        approve(&office.state, &office.session, &yes(card)).await.unwrap();
+        ends(&office).await;
+    }
+    office.end().await;
+}
+
+// Nor does the click reach the plan that comes of the sentence, not even with plan approval switched off meanwhile.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_click_with_plan_approval_off_still_leaves_the_plan_to_the_user() {
+    let office = Office::new("codex", vec![]).await;
+    falls_due(&office, LIGHT).await;
+    let card = office.cards().await[0].clone();
+    let sid = office.session.clone();
+    office.state.db.call(move |c| Ok(c.execute("UPDATE sessions SET require_plan_approval = 0 WHERE id = ?", [sid])?)).await.unwrap();
+    approve(&office.state, &office.session, &yes(&card)).await.unwrap();
+    ends(&office).await;
+    assert_eq!(office.cards().await.last().unwrap()["planPayload"]["status"], "PENDING");
+    assert!(waits(&office).await && office.state.orchestrator.registry().all().is_empty());
     office.end().await;
 }
 
