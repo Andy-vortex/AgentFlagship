@@ -21,6 +21,7 @@ import { Lineup } from './Lineup';
 import { CardUpdated, useCardNews } from './CardUpdated';
 import { costBasis } from '../store/costBasis';
 import { oneClickPerBurst, useSamePress } from './oneClick';
+import { ScheduledPlanMark } from './schedule/ScheduledMark';
 import { planLead } from '../utils/teamVoice';
 
 /** 方案流式编排中占位卡片（默认仅显示精简状态，按需展开中间思考文本） */
@@ -130,7 +131,8 @@ export const PlanApprovalCard: React.FC<{
   const statusWord = isPending ? (
     <span className="text-ao-caption text-amber-700 dark:text-amber-300">{count ? '等你点头' : '没拆出来'}</span>
   ) : null;
-  const author = { senderId: message.senderId, name: message.senderName || '带队的成员', timestamp: message.timestamp, mouse: oneClickPerBurst };
+  const author = { senderId: message.senderId, name: message.senderName || '带队的成员', timestamp: message.timestamp, mouse: oneClickPerBurst,
+    status: <><ScheduledPlanMark originMessageId={plan.originMessageId} />{statusWord}</> };
 
   // 已经处理过的方案收成一段话，不和后面的回答抢位置
   if (!isPending && !cardExpanded) {
@@ -207,7 +209,6 @@ export const PlanApprovalCard: React.FC<{
     <MemberMessage
       {...author}
       pendingPlan={isPending}
-      status={statusWord}
       actions={
         <>
           {!isPending && (

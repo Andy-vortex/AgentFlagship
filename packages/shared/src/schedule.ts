@@ -4,8 +4,8 @@
 // ext-o4-scheduled-tasks.md, rulings ext-rulings.md "12-21 O4". Types, limits and a few pure
 // helpers only. No imports, so node can load `@agent-office/shared/schedule` directly (as world.ts).
 // Times are Unix epoch milliseconds; schedules are read on the host's wall clock. String lengths
-// count Unicode code points. The Rust kernel serves SCHEDULE_ROUTES (crates/kernel/src/schedule); the
-// UI still works from packages/ui/src/schedule/fixture.ts.
+// count Unicode code points. The Rust kernel serves SCHEDULE_ROUTES (crates/kernel/src/schedule);
+// the UI shows them in packages/ui/src/components/schedule.
 
 /** The four schedule kinds (design 2.4). */
 export const SCHEDULE_KINDS = ['daily', 'weekdays', 'weekly', 'every_hours'] as const;
