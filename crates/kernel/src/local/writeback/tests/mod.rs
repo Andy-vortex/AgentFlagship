@@ -1,3 +1,26 @@
+/// The tests of a matrix that is run in parts, side by side: as one test the big ones took up to ten minutes on
+/// Windows CI. `$cases` are all cases of the matrix and `$of_part` those of each part. It does not compile unless
+/// every part has its one test, in order, and the parts add up to the whole; `CasesOfPart` holds the rest.
+macro_rules! matrix_in_parts {
+    ($run:expr, $cases:expr, $of_part:expr; $($part:literal $test:ident),+ $(,)?) => {
+        const _: () = {
+            let tests = [$($part),+];
+            assert!(tests.len() == $of_part.len(), "every part needs its one test");
+            let (mut part, mut sum) = (0, 0);
+            while part < tests.len() {
+                assert!(tests[part] == part, "the parts need their tests in order, one each");
+                sum += $of_part[part];
+                part += 1;
+            }
+            assert!(sum == $cases, "the parts do not add up to the matrix");
+        };
+        $(#[test]
+        fn $test() {
+            $run($part);
+        })+
+    };
+}
+
 mod accept_and_r2;
 mod accept_matrix;
 mod by_rename;
@@ -36,6 +59,26 @@ fn writer(hooks: TestHooks) -> Writer {
 
 fn plain_writer() -> Writer {
     writer(TestHooks::default())
+}
+
+/// The cases that one part of a matrix comes by, its own and those of the other parts.
+#[derive(Default)]
+struct CasesOfPart {
+    all: BTreeSet<String>,
+    own: usize,
+}
+
+impl CasesOfPart {
+    /// Whether this part is to run the case. To be asked once for every case of the whole matrix.
+    fn is_own(&mut self, case: &str, own: bool) -> bool {
+        assert!(self.all.insert(case.to_string()), "case {case} is there twice");
+        self.own += usize::from(own);
+        own
+    }
+
+    fn assert_count(&self, cases: usize, of_part: usize) {
+        assert_eq!((self.all.len(), self.own), (cases, of_part), "cases of the matrix and of this part");
+    }
 }
 
 /// Which way files are placed in a matrix.
