@@ -100,7 +100,13 @@ function useSpotsForChecks(boxes: ArrangeSession['boxes']): void {
 
 /** The marks as one geometry with the furniture's own material: no shader, no shadow, one draw call. */
 function marksBatch(marks: ArrangeSession['marks']): InstanceBatch {
-  const shapes = new Map(Object.values(MARKER_MODELS).map(m => [m as string, leanGeometry(madeGeometry(m as MarkerModel), m)]));
+  const shapes = new Map(Object.values(MARKER_MODELS).map(m => {
+    const lean = leanGeometry(madeGeometry(m as MarkerModel), m);
+    // Merging takes the whole index: without what lies inside, which leanMesh.ts keeps behind the draw range for the shadow only.
+    if (lean.index && lean.drawRange.count < lean.index.count) lean.setIndex([...lean.index.array.slice(0, lean.drawRange.count)]);
+    lean.setDrawRange(0, Infinity);
+    return [m as string, lean];
+  }));
   const parts = marks.map(m => shapes.get(m.model)!.clone().applyMatrix4(placeMatrix(m.at.x, m.at.y, m.at.z, (m.at.rotationY * Math.PI) / 180, m.scale)));
   const merged = mergeGeometries(parts, false);
   for (const g of [...parts, ...shapes.values()]) g.dispose();

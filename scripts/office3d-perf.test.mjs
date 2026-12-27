@@ -180,6 +180,9 @@ function goodReport(pieces = 65) {
     const shop = `L${level} ${pieces} pieces, full dress and decor, all with badges, 6 drops of sweat and 2 folders, looking where the heaviest piece would stand`;
     const looking = { id: 'furniture.teddy-bear', near: 900, far: 600, added: 610 };
     cases.push({ name: shop, values: values(30760), ...structuredClone(more), looking: { ...looking } }, { name: `${shop}, coming closer`, values: values(40000), frames: 900, places: [...near, ...party, ...zones[level].map(z => 'zone-' + z)], ...structuredClone(more), looking: { ...looking, frames: 900 } });
+    const panel = `${name}, one piece selected in the arrange panel`;
+    const arranging = { id: 'own_1', marks: 114, added: 114 };
+    cases.push({ name: panel, values: values(30760), ...structuredClone(more), arranging: { ...arranging } }, { name: `${panel}, coming closer`, values: values(40000), frames: 900, places: [...near, ...party, ...zones[level].map(z => 'zone-' + z)], ...structuredClone(more), arranging: { ...arranging, frames: 900 } });
   }
   // More triangles than any other scene may have.
   const badges = { placed: 20, worn: 20, trianglesEach: 8 };
@@ -196,7 +199,7 @@ function goodReport(pieces = 65) {
       people: { base: held(), steps: [1, 2].flatMap(cycle => [{ cycle, people: 5, counts: held({ geometries: 30 }) }, { cycle, people: 20, counts: held() }]) },
     },
     worst: { cases, switching, changes: ['outfits', 'decors'].map(what => ({ what, turns: 30, before: held({ textureBytes: 5 }), after: held({ textureBytes: 5 }) })) },
-    pages: ['CROWD', 'L0 furnished', 'L3 furnished', 'L5 furnished', 'L6 furnished', 'L0 badges', 'L3 badges', 'L5 badges', 'L6 badges', 'L5 looking', 'L6 looking', 'L5 small things', 'L6 small things', 'fullest', 'switching', 'worst cases', 'stand-in team'].map(name => ({ name, errors: [], blocked: [] })),
+    pages: ['CROWD', 'L0 furnished', 'L3 furnished', 'L5 furnished', 'L6 furnished', 'L0 badges', 'L3 badges', 'L5 badges', 'L6 badges', 'L5 looking', 'L6 looking', 'L5 arranging', 'L6 arranging', 'L5 small things', 'L6 small things', 'fullest', 'switching', 'worst cases', 'stand-in team'].map(name => ({ name, errors: [], blocked: [] })),
   };
 }
 const judged = (change, report = goodReport()) => { change(report); return judgeReport(report, caps); };
@@ -222,7 +225,7 @@ test('office3d perf: any one scene left out fails and is named, whatever kind it
     assert.deepEqual(judgeReport(report, caps), gone);
     left += 1;
   }
-  assert.equal(left, 2 + 4 + 64 + 6 + 2 + 17 + 2 * (6 + 10) + 2 * (8 + 9 + 11 + 12) + 2 * (11 + 12) + 12);
+  assert.equal(left, 2 + 4 + 68 + 6 + 2 + 19 + 2 * (6 + 10) + 2 * (8 + 9 + 11 + 12) + 3 * (11 + 12) + 12);
   // The three that are no part of a list.
   assert.deepEqual(['20 people', 'baseline before unmounting', 'baseline with 20 members'].filter(name => !SCENES.includes(name)), []);
 });
@@ -249,7 +252,7 @@ test('office3d perf: no furniture fails, none standing as well as none in the pi
 
 test('office3d perf: a scene with badges in which nobody, or not everybody, wears one fails', () => {
   const meant = goodReport().worst.cases.filter(c => c.badges).map(c => c.name);
-  assert.equal(meant.length, 4 * 3 + 4 * 2 + 2);
+  assert.equal(meant.length, 4 * 3 + 4 * 3 + 2);
   for (const name of meant) {
     const wrong = (badges, said) => assert.deepEqual(judged(r => { caseOf(r, name).badges = badges; }), [`${name}: badges: ${said}`]);
     const all = { placed: 20, worn: 20, trianglesEach: 8 };
@@ -268,7 +271,7 @@ test('office3d perf: a scene with badges in which nobody, or not everybody, wear
 
 test('office3d perf: the scene with every small thing fails with one drop of sweat or one folder missing, or never all drawn at once', () => {
   const meant = goodReport().worst.cases.filter(c => c.small).map(c => c.name);
-  assert.equal(meant.length, 8);
+  assert.equal(meant.length, 12);
   for (const name of meant) {
     const wrong = (small, said) => assert.deepEqual(judged(r => { caseOf(r, name).small = small; }), [`${name}: small things: ${said}, meant to be 6 and 2`]);
     wrong({ drops: 5, folders: 2, drawn: 7 }, '5 drops of sweat and 2 folders, 7 drawn at once');
@@ -292,6 +295,23 @@ test('office3d perf: the scene with the shop open at a place fails when the piec
       wrong(c => { c.looking.added = 599; }, 'furniture.teddy-bear is not in the picture: 599 triangles more than before, it has 600');
       wrong(c => { c.looking.added = undefined; }, 'furniture.teddy-bear is not in the picture: undefined triangles more than before, it has 600');
       wrong(c => { c.looking.far = 0; }, 'furniture.teddy-bear is not in the picture: 610 triangles more than before, it has 0');
+    }
+  }
+});
+
+test('office3d perf: the scene with the arrange panel open fails when nothing is selected, not in every frame, or the marks are not in the picture', () => {
+  const meant = goodReport().worst.cases.filter(c => c.arranging).map(c => c.name);
+  assert.equal(meant.length, 4);
+  for (const name of meant) {
+    const wrong = (change, said) => assert.deepEqual(judged(r => { change(caseOf(r, name)); }), [`${name}: arranging: ${said}`]);
+    wrong(c => { c.arranging = undefined; }, 'nothing selected');
+    wrong(c => { c.arranging.id = ''; }, 'nothing selected');
+    if (name.endsWith('coming closer')) {
+      wrong(c => { c.arranging.frames = 899; }, 'own_1 selected in 899 of 900 frames');
+      wrong(c => { c.arranging.frames = c.frames = 0; }, 'own_1 selected in 0 of 0 frames');
+    } else {
+      wrong(c => { c.arranging.added = 113; }, 'the marks are not in the picture: 113 triangles more than before, they have 114');
+      wrong(c => { c.arranging.marks = 0; }, 'the marks are not in the picture: 114 triangles more than before, they have 0');
     }
   }
 });
@@ -392,6 +412,8 @@ test('office3d perf: the script waits by the shared rule, judges by the budget f
     'TEAM_IDS.slice(0, MAX_SWEATING)', 'Array.from({ length: MAX_HANDOFFS }',
     // The same with the shop open at the place of its heaviest piece.
     "  for (const level of [5, 6]) await furnishedCase(level, { placed: everybodyPlaced(), more: `, all with badges${SMALL_THINGS}${LOOKING}`, shot: 'looking', small: true, looking: toLookAt });\n",
+    // And with a piece selected in the arrange panel instead.
+    "  for (const level of [5, 6]) await furnishedCase(level, { placed: everybodyPlaced(), more: `, all with badges${SMALL_THINGS}${ARRANGING}`, shot: 'arranging', small: true, select: true });\n",
     'const toLookAt = await heaviestToLookAt();',
     '{ world: crowded, org: placed.org }',
     '{ world: furnished, org: placed?.org }',

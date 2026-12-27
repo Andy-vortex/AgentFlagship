@@ -39,6 +39,8 @@
 // Then the same two once more with the shop's 「看看摆哪」 on top of all that: the heaviest piece that can still be bought
 // stands where it would be put, with its brackets and its arrow (`looking` in the report: in every frame).
 //
+// And the same two with 「布置办公室」 open instead and one of the pieces selected (`arranging` in the report: in every frame).
+//
 // Then the office at its fullest (住满了): the largest one with 80 pieces standing, everybody in full dress with the
 // heaviest desk equipment and a badge, the heaviest pets that can be out at once, every facility and snow outside, seen from
 // everywhere like the other worst cases. Its own cap on triangles (`crowded` in the budget file); every other cap is
@@ -88,7 +90,7 @@ import { createFixtureOrgSnapshot } from '../packages/ui/src/org/fixture.ts';
 import { farHandParts, farOrnamentParts, farWearableParts } from '../packages/ui/src/office3d/scene/farShapes.ts';
 import { hoodieShell } from '../packages/ui/src/office3d/scene/hoodie.ts';
 import { createFixtureWorld } from '../packages/ui/src/world/fixture.ts';
-import { LOOKING, RESOURCE_KEYS, SMALL_THINGS, STEADY_RULE, SWITCH_ROUNDS, cheapPicture, judgeReport, programCount, quietFrames, reportScenes, sceneTimes, watchQuiet } from './office3d-perf-lib.mjs';
+import { ARRANGING, LOOKING, RESOURCE_KEYS, SMALL_THINGS, STEADY_RULE, SWITCH_ROUNDS, cheapPicture, judgeReport, programCount, quietFrames, reportScenes, sceneTimes, watchQuiet } from './office3d-perf-lib.mjs';
 
 const root = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 const requireFromUi = createRequire(path.join(root, 'packages', 'ui', 'package.json'));
@@ -521,21 +523,22 @@ async function furnitureTriangles(model) {
  * The heaviest piece the shop can show in its place when the company has every kind already: one that can be bought
  * again, with the cabinet it brings. `far`: what the picture has more from the usual place, its brackets and its arrow included.
  */
+const sumOfTriangles = async models => {
+  const all = await Promise.all(models.map(furnitureTriangles));
+  return { near: all.reduce((n, t) => n + t.near, 0), far: all.reduce((n, t) => n + t.far, 0) };
+};
+/** The four brackets and the arrow of a place. */
+const marksTriangles = () => sumOfTriangles([...Array(4).fill(MARKER_MODELS.corner), MARKER_MODELS.arrow]);
 async function heaviestToLookAt() {
   const { items } = JSON.parse(readFileSync(path.join(root, 'packages/ui/test/fixtures/world-catalog.json'), 'utf8'));
-  const sum = async models => {
-    const all = await Promise.all(models.map(furnitureTriangles));
-    return { near: all.reduce((n, t) => n + t.near, 0), far: all.reduce((n, t) => n + t.far, 0) };
-  };
   let best = null;
   for (const item of items) {
     const model = item.category === 'furniture' && item.stackable && !item.reward ? furnitureModelOf(item.assetKey) : null;
     if (!model) continue;
-    const t = await sum(ON_CABINET.has(model) ? [model, CABINET_MODEL] : [model]);
+    const t = await sumOfTriangles(ON_CABINET.has(model) ? [model, CABINET_MODEL] : [model]);
     if (!best || t.near > best.near) best = { id: item.id, name: item.name, ...t };
   }
-  const { corner, arrow } = MARKER_MODELS;
-  const marks = await sum([corner, corner, corner, corner, arrow]);
+  const marks = await marksTriangles();
   return { ...best, near: best.near + marks.near, far: best.far + marks.far };
 }
 /** Opens the shop and presses 「看看摆哪」 on one piece; resolves when it stands in the picture. */
@@ -555,6 +558,18 @@ async function lookAt(p, { id, name }) {
   await press(button);
   await waitFor(`${id} in its place`, () => there(`[data-testid=office3d][data-placing="${id}"]`), 30000);
   await press('[data-testid=office3d-reset-view]');
+}
+
+/** The one piece that is selected in 「布置办公室」, as its row says. */
+const SELECTED_PIECE = `(rows => (rows.length === 1 ? rows[0].dataset.ownedId : ''))(document.querySelectorAll('[data-testid=office3d-arrange-piece][data-active]'))`;
+/** Opens 「布置办公室」 and selects the first piece that stands; resolves to its id. */
+async function selectPiece(p) {
+  await p.evaluate(`document.querySelector('[data-testid=office3d-arrange-btn]').click()`);
+  const first = `document.querySelector('[data-testid=office3d-arrange-piece][data-state=placed] .o3d-grid-item__pick')`;
+  await waitFor('the pieces in 「布置办公室」', () => p.evaluate(`!!${first}`), 30000);
+  await p.evaluate(`${first}.click()`);
+  await waitFor('one piece selected', () => p.evaluate(`!!${SELECTED_PIECE}`), 30000);
+  return p.evaluate(SELECTED_PIECE);
 }
 
 /** Everybody has the position whose badge takes the most pieces (scene/chestBadge.ts); `badgeTriangles`: what one of them takes from afar, the card and the shape's bars. */
@@ -681,7 +696,7 @@ try {
    * drawn in full while the room still fills the picture. The wheel goes to the canvas itself: a name tag under the
    * pointer would keep it.
    */
-  const comeCloser = async (p, name, { party = false, placed = null, small = false, looking = null } = {}) => {
+  const comeCloser = async (p, name, { party = false, placed = null, small = false, looking = null, arranging = null } = {}) => {
     if (!(await p.evaluate('__AO_PERF_PIXELS__(false)'))) throw new Error(`${name}: no WebGL 2 canvas`);
     const { seen, places } = await scene(name, () => p.evaluate(`(async () => {
       const view = document.querySelector('[data-testid=office3d]'), canvas = view.querySelector('canvas'), r = canvas.getBoundingClientRect(), seen = [], places = [];
@@ -689,7 +704,7 @@ try {
         for (let i = 0; i < n; i++) {
           await new Promise(done => requestAnimationFrame(() => done()));
           const s = window.__AO_OFFICE3D_STATS__;
-          seen.push({ where, tick, frame: s.frame, gpu: s.gpuBytesEstimate, placing: view.dataset.placing });
+          seen.push({ where, tick, frame: s.frame, gpu: s.gpuBytesEstimate, placing: view.dataset.placing, selected: ${SELECTED_PIECE} });
         }
       };
       const tiles = [...view.querySelectorAll('[data-testid^=office3d-zone-]')].filter(b => b.getAttribute('aria-disabled') !== 'true');
@@ -726,7 +741,8 @@ try {
     }
     note(name, most, { frames: seen.length, at, places, badges: await badgesOn(p, placed),
       ...(small ? { small: { drops: Math.min(...things.map(t => t.drops)), folders: Math.min(...things.map(t => t.folders)), drawn: Math.max(...things.map(t => t.drawn)) } } : {}),
-      ...(looking ? { looking: { ...looking, frames: seen.filter(f => f.placing === looking.id).length } } : {}) });
+      ...(looking ? { looking: { ...looking, frames: seen.filter(f => f.placing === looking.id).length } } : {}),
+      ...(arranging ? { arranging: { ...arranging, frames: seen.filter(f => f.selected === arranging.id).length } } : {}) });
   };
   const heavy = allIn(worst.heaviest.far);
   for (const level of [0, 3, 5, 6]) {
@@ -759,22 +775,23 @@ try {
   }
 
   // ── The same with every piece of furniture in the catalog standing in the room (a world of its own) ──
-  const furnishedCase = async (level, { placed = null, more = '', shot = 'furnished', small = false, looking = null } = {}) => {
+  const furnishedCase = async (level, { placed = null, more = '', shot = 'furnished', small = false, looking = null, select = false } = {}) => {
     const furnished = await furnishedWorld(level, allIn(worst.heaviest.near));
     const p = await openPage(cdp, kernel, `${CELEBRATE}${PROGRAM_PROBE}window.__AO_OFFICE3D_TEAM__=${TEAM};window.__AO_OFFICE3D_CLOCK__=${CLOCK};window.__AO_OFFICE3D_BENCH__=true;window.__AO_OFFICE3D_LEVEL__=${level};${small ? EVERY_SMALL_THING : ''}`, { world: furnished, org: placed?.org });
     await clickTab(p, '3d');
     const name = `L${level} ${furnished.pieces} pieces, full dress and decor${more}`;
     if (small) await waitFor('everybody who sweats or carries', () => p.evaluate(`(s => !!s && s.drops === ${MAX_SWEATING} && s.folders === ${MAX_HANDOFFS})(window.__AO_OFFICE3D_STATS__?.frame?.small)`), 30000);
     let before = null;
-    if (looking) {
-      before = await steady(p, TEAM, `${name}: the room before`);
-      await lookAt(p, looking);
-    }
+    let arranging = null;
+    if (looking || select) before = await steady(p, TEAM, `${name}: the room before`);
+    if (looking) await lookAt(p, looking);
+    if (select) arranging = { id: await selectPiece(p), marks: (await marksTriangles()).near };
     const at = await steady(p, TEAM, name);
     note(name, measuredValues(at.frame, at.gpu), { badges: await badgesOn(p, placed),
-      ...(small ? { small: at.frame.small } : {}), ...(looking ? { looking: { ...looking, added: at.frame.mainTriangles - before.frame.mainTriangles } } : {}) });
+      ...(small ? { small: at.frame.small } : {}), ...(looking ? { looking: { ...looking, added: at.frame.mainTriangles - before.frame.mainTriangles } } : {}),
+      ...(arranging ? { arranging: { ...arranging, added: at.frame.mainTriangles - before.frame.mainTriangles } } : {}) });
     await picture(p, `office3d-worst-L${level}-${shot}.png`);
-    await comeCloser(p, `${name}, coming closer`, { party: true, placed, small, looking });
+    await comeCloser(p, `${name}, coming closer`, { party: true, placed, small, looking, arranging });
     await picture(p, `office3d-worst-L${level}-${shot}-close.png`);
     if (small) {
       donePage(`L${level} ${shot}`, p);
@@ -802,6 +819,8 @@ try {
   // ── And the same with the shop open and its heaviest piece looked at where it would stand ──
   const toLookAt = await heaviestToLookAt();
   for (const level of [5, 6]) await furnishedCase(level, { placed: everybodyPlaced(), more: `, all with badges${SMALL_THINGS}${LOOKING}`, shot: 'looking', small: true, looking: toLookAt });
+  // ── And the same with 「布置办公室」 open and one of the pieces selected ──
+  for (const level of [5, 6]) await furnishedCase(level, { placed: everybodyPlaced(), more: `, all with badges${SMALL_THINGS}${ARRANGING}`, shot: 'arranging', small: true, select: true });
 
   // ── The office at its fullest: level 6, every facility and three of them in use, 80 pieces of furniture,
   // everybody's own desk, as many pets as can be out and a badge on every chest ──

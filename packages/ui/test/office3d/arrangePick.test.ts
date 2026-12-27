@@ -288,7 +288,7 @@ test('in the picture: the marks are one mesh for one draw call, without a shadow
   await r.open({ marks: selectionMarks(row, plan) });
   assert.equal(drawn().length, 1);
   assert.equal(drawn()[0].castShadow, false);
-  assert.ok(drawn()[0].geometry.index!.count / 3 <= 150, String(drawn()[0].geometry.index!.count / 3));
+  assert.ok(drawn()[0].geometry.index!.count / 3 <= 114, String(drawn()[0].geometry.index!.count / 3));
   await r.open({ root: { contains: () => false }, marks: selectionMarks(row, plan) });
   assert.equal(drawn().length, 0);
   await r.press(middle(pieceBoxes([row], plan)[0]));
