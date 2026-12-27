@@ -562,6 +562,8 @@ with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_
                     if name == 'consent':
                         expect(body).to_contain_text('exFAT 或 FAT32 格式的 U 盘、移动硬盘一般能写回')
                         expect(body).to_contain_text('就会接着写完，或者恢复原样')
+                    if state[0] == 'consent':
+                        expect(body.locator('li', has_text='默认不会另存：').locator('+ li')).to_have_text(re.compile('^导入过的内容会留在这个项目的内部历史里。.*现在没有办法单独清掉。'))
                     if name == 'consent-usb':
                         expect(body).to_contain_text('（exFAT 格式）不支持安全写回：可以导入，但成员的改动写不回去')
                         expect(body).not_to_contain_text('一般能写回')
