@@ -1100,6 +1100,23 @@ mod tests {
         assert_eq!(found.unattributed.iter().map(|i| i.pid).collect::<Vec<_>>(), [501, 502]);
     }
 
+    /// Its token is read after the table, by the pid alone: it may be that of a later process than the row.
+    #[test]
+    fn a_process_with_our_token_and_no_start_time_is_a_member_but_places_nobody() {
+        let (token, other) = (Token::generate().unwrap(), Token::generate().unwrap());
+        let claim = Claim { tokens: vec![token], not_before: Some(StartTime(10)), uid: Some(1000), ..Claim::default() };
+        for (start, members) in [(0, &[500][..]), (50, &[500, 501][..])] {
+            let entries = [
+                entry(500, 1, 500, 500, start),
+                entry(501, 500, 501, 501, 60), // child of whoever had the pid in the table; another worker's
+            ];
+            let found = collect_claims(&entries, &claim, |pid| Ok(Some(if pid == 500 { token } else { other })));
+            assert_eq!(found.members.iter().map(|m| m.id.pid).collect::<Vec<_>>(), members, "started at {start}");
+            assert_eq!(found.members[0].how_found, HowFound::Token);
+            assert!(found.unattributed.is_empty());
+        }
+    }
+
     #[test]
     fn gone_candidates_are_not_unattributed_and_sweep_retries_transient_unattributed() {
         let kernel = 100;

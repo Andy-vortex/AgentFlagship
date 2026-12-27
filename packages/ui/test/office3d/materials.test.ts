@@ -5,6 +5,8 @@
 import assert from 'node:assert/strict';
 import { readFileSync, readdirSync } from 'node:fs';
 import path from 'node:path';
+import { setFlagsFromString } from 'node:v8';
+import { runInNewContext } from 'node:vm';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import * as THREE from 'three';
@@ -163,4 +165,21 @@ test('the white point is one texture for everybody without a picture, and goes w
   assert.deepEqual([freed, M.whiteUsers()], [0, 1]);
   b.dispose();
   assert.deepEqual([freed, M.whiteUsers()], [1, 0]);
+});
+
+test('a material nobody uses any more is not kept by the list of those that are around', async () => {
+  setFlagsFromString('--expose-gc');
+  const gc = runInNewContext('gc') as () => void;
+  const kept = M.litMaterial();
+  const refs = Array.from({ length: 50 }, () => new WeakRef(M.litMaterial()));
+  assert.ok(refs.every(r => r.deref()), 'they are there at first');
+  // What was made or looked at stays until the turn it happened in is over.
+  await new Promise(done => setImmediate(done));
+  gc();
+  assert.equal(refs.filter(r => r.deref()).length, 0);
+  // The list goes on with those that are left.
+  let times = 0;
+  kept.addEventListener('dispose', () => { times++; });
+  M.letGoOfPrograms();
+  assert.equal(times, 1);
 });

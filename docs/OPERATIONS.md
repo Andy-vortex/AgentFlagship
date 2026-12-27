@@ -24,6 +24,8 @@
 | Skill 文件 | `skills/*.md`（项目里还可以有 `.agenthub/skills/*.md`） |
 | 主控的 MCP 配置 | `mcp/supervisor-mcp.json` |
 | 执行成员的 Git 工作树 | `worktrees/<会话ID>/…` |
+| 本地文件夹项目的内部副本和写回备份 | `local/<项目编号>/`：`mirror/` 是副本，`journal/` 是没写完的那次写回，`history/` 是撤销要用的备份，`replaced/` 是选择覆盖时被换下的你的版本 |
+| 本地文件夹项目的锁 | `local-locks/`（空文件，不用备份） |
 
 macOS 和 Linux 上，内核每次启动会把数据目录及 `logs`、`uploads`、`mcp` 里的文件设为仅本人可读写（目录 0700、文件 0600）。Windows 上不设置权限位，依靠用户目录本身的权限。完整说明见 [`process.md` 的数据目录一节](./kernel-contract/process.md#data-directory)。
 
@@ -33,6 +35,8 @@ macOS 和 Linux 上，内核每次启动会把数据目录及 `logs`、`uploads`
 - **整份复制 `.agenthub` 文件夹。** `history.db-wal`、`history.db-shm` 必须和 `history.db` 一起复制、一起恢复；不要把不同时间的数据库和 WAL/SHM 混在一起。
 - **`secret.key` 决定已存的 API Key 能否解开。** 它和数据库一起恢复，Key 就还能用；只恢复数据库、不带它，已存的 Key 会显示为未填写，需要重新输入（不会报错退出）。如果你要把备份交给别人或放到云盘，把 `secret.key` 分开保管。详见 [`SECRETS.md`](./SECRETS.md)。
 - **工作树和项目分开备份。** `worktrees/` 里是执行成员的 Git 工作树，它们和你的项目仓库互相登记。你的项目、未提交的改动请在项目里自己备份。
+- **本地文件夹项目**：你的文件夹在原来的地方，不在 `.agenthub` 里，要自己备份。`local/<项目编号>/` 是程序另存的一份，默认不含依赖目录、疑似含密码的文件和大文件，**不能当作你的文件夹的备份**。它里面有还没写回的成果，以及撤销写回要用的备份（每个项目最近 20 次、最多 30 天，过期的在下一次成功写回时删除）。
+- **丢了或删了 `.agenthub`，对本地文件夹意味着什么**：已经写回的内容还在你的文件夹里；没写回的成果、撤销的机会，以及没写完的写回要用来恢复的备份，都会一起丢失。如果上次写回停在半路，先重新打开应用等它收拾完，再做备份、重置或搬动文件夹。
 - **恢复**：退出应用，把当前的 `.agenthub` 改名留存，再把备份放回原位。
 
 ## 升级、自动备份与回退
@@ -85,7 +89,7 @@ macOS 和 Linux 上，内核每次启动会把数据目录及 `logs`、`uploads`
 
 1. 完全退出应用。
 2. 把 `.agenthub` 改名（例如加上日期），不要直接删除，以便需要时找回。
-3. 重新打开应用，会生成新的空数据目录。之前存的 API Key、会话和授权都不会带过来。
+3. 重新打开应用，会生成新的空数据目录。之前存的 API Key、会话和授权都不会带过来；本地文件夹项目要重新导入，之前没写回的成果和撤销记录只在改名留存的那份里。
 4. 项目仓库里可能还登记着旧的工作树。在项目里运行 `git worktree list` 查看，确认不需要后再自己清理。
 
 ## 报告问题时不要泄露什么
@@ -98,4 +102,4 @@ macOS 和 Linux 上，内核每次启动会把数据目录及 `logs`、`uploads`
 
 ## English
 
-Data lives in `<home>/.agenthub` on every OS (`history.db` with its `-wal`/`-shm`, `secret.key`, `logs/`, `uploads/`, `skills/`, `mcp/`, `worktrees/`). Quit the app before backing up, copy the whole folder, and keep WAL/SHM with the database; `secret.key` is needed to open saved API keys. Migrations run on start, one transaction per step (current schema version: 12); before upgrading an existing database from version `N`, the Rust kernel creates and verifies `history.db.schema-v<N>.bak` (fresh databases get no backup; a `history.db.pre-1.7.0.bak` comes from an older release and is never created or rewritten, only its file mode is tightened to 0600 on macOS and Linux), though you should still back up yourself before every upgrade. The Rust kernel refuses to open a database newer than itself without modifying it; to roll back, restore the matching `history.db.schema-v<N>.bak` or a full pre-upgrade backup. Kernel logs rotate at 5 MiB across `kernel.1.log` … `kernel.4.log` and redact tokens and keys on every line (paths, commands, raw errors and desktop shell logs are not redacted). On shutdown, the desktop shell closes kernel stdin and waits up to 10 s (sending `SIGTERM` at 8 s on POSIX; no signal on Windows before `kill()` / TerminateProcess at 10 s). The desktop shell restarts a kernel that exits after becoming ready (1 s, 3 s, 10 s; at most three times in five minutes), then asks the user; interrupted tasks are not re-run. The app never checks for or downloads updates; to update, pull the source and rebuild. To reset, quit and rename `.agenthub` rather than deleting it. When reporting a problem, never attach keys, the database, raw logs or project code; report security issues privately as described in `SECURITY.md`.
+Data lives in `<home>/.agenthub` on every OS (`history.db` with its `-wal`/`-shm`, `secret.key`, `logs/`, `uploads/`, `skills/`, `mcp/`, `worktrees/`, `local/`). `local/<id>/` holds the internal copy of a local folder project, results not written back yet, and what an undo of a write-back needs (the last 20 per project, up to 30 days); it is not a backup of your folder, which stays where it is and is yours to back up. Losing the data folder loses unwritten results and undos, not what is in your folder already. Let the app finish an interrupted write-back before you back up, reset or move the folder. Quit the app before backing up, copy the whole folder, and keep WAL/SHM with the database; `secret.key` is needed to open saved API keys. Migrations run on start, one transaction per step (current schema version: 12); before upgrading an existing database from version `N`, the Rust kernel creates and verifies `history.db.schema-v<N>.bak` (fresh databases get no backup; a `history.db.pre-1.7.0.bak` comes from an older release and is never created or rewritten, only its file mode is tightened to 0600 on macOS and Linux), though you should still back up yourself before every upgrade. The Rust kernel refuses to open a database newer than itself without modifying it; to roll back, restore the matching `history.db.schema-v<N>.bak` or a full pre-upgrade backup. Kernel logs rotate at 5 MiB across `kernel.1.log` … `kernel.4.log` and redact tokens and keys on every line (paths, commands, raw errors and desktop shell logs are not redacted). On shutdown, the desktop shell closes kernel stdin and waits up to 10 s (sending `SIGTERM` at 8 s on POSIX; no signal on Windows before `kill()` / TerminateProcess at 10 s). The desktop shell restarts a kernel that exits after becoming ready (1 s, 3 s, 10 s; at most three times in five minutes), then asks the user; interrupted tasks are not re-run. The app never checks for or downloads updates; to update, pull the source and rebuild. To reset, quit and rename `.agenthub` rather than deleting it. When reporting a problem, never attach keys, the database, raw logs or project code; report security issues privately as described in `SECURITY.md`.

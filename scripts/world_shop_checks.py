@@ -1,6 +1,6 @@
-"""The shop of the small world, checked in a real page for scripts/verify-world-browser.py (block SW-G-R): money first.
+"""The shop of the small world, checked in a real page for scripts/verify-world-browser.py and verify-shop-browser.py (block SW-G-R): money first.
 
-check_shop_money(browser, url, tmp, out) opens one page on the fixture kernel, with the fake world kernel of
+check_shop_money(browser, url, tmp, out, parts) opens one page on the fixture kernel, with the fake world kernel of
 scripts/ui-screenshots-world.mts (the built-in catalog, sample sets and seasons, a fixed day) answering /api/world.
 Every purchase the page sends is recorded, and one can be held back to look at the time in between. It checks:
   - a key held for two seconds (Enter, Space; said to repeat or not) buys nothing or one thing, and is charged once;
@@ -1373,7 +1373,14 @@ CONTRAST = """sel => {
 }"""
 
 
-def check_shop_money(browser, url, tmp, out, only=None):
+# Which script runs which of the parts of check_shop_money, in this order; every part in one of them.
+SHOP_PARTS = {
+    'verify-world-browser': ('held keys', 'focus', 'bursts', 'question', 'buying', 'scrolled', 'gone', 'trying'),
+    'verify-shop-browser': ('landing', 'camera', 'see', 'finding'),
+}
+
+
+def check_shop_money(browser, url, tmp, out, only):
     world = SampleWorld()
     s = None
     try:
@@ -1396,9 +1403,10 @@ def check_shop_money(browser, url, tmp, out, only=None):
             'see': (lambda x: see_the_pet(browser, url, tmp, out), lambda r: f'去看看 with the shop spread out: the pet beside it, said where the shop went, one press back; view {r}'),
             'finding': (lambda x: finding(x, out), lambda r: f'price steps, the way to the set, words on a set under the mouse {r}'),
         }
-        for name, (part, words) in parts.items():
-            if only and name not in only:
-                continue
+        shared_out = [name for names in SHOP_PARTS.values() for name in names]
+        assert sorted(shared_out) == sorted(parts), ('each part belongs to one script', shared_out, list(parts))
+        for name in only:
+            part, words = parts[name]
             print(f'PASS shop {name}: {words(part(s))}', flush=True)
         assert not s.errors, s.errors
     except BaseException:
