@@ -428,7 +428,8 @@ export const LeftRail: React.FC = () => {
           <div className="mt-3 pt-3 border-t border-ao-hairline">
             <TeamUsage compact />
           </div>
-          <ul data-testid="rail-cli-slots" className="mt-2 w-8 flex-1 min-h-0 overflow-y-auto no-scrollbar flex flex-col items-center gap-2">
+          {/* Wider than the avatars by the 4 px that the sign of the state stands out: what scrolls cuts off the rest. */}
+          <ul data-testid="rail-cli-slots" className="mt-2 w-10 pb-1 flex-1 min-h-0 overflow-y-auto no-scrollbar flex flex-col items-center gap-2">
             {team.members.map(({ agent, presence }) => (
               <li key={agent.id}>
                 <button
