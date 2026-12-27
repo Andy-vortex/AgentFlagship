@@ -1061,12 +1061,12 @@ with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_
         expect(tid('org-save-bar')).to_have_text('已保存。')
         rule, bar, doubt = tid('org-rule-reviewerOutranks'), tid('org-save-bar'), tid('org-doubt')
         lose = {'arrives': True, 'reads': True}
-        puts = []
+        unanswered = []
 
         def lost(route):
             if route.request.method == 'GET':
                 return route.fallback() if lose['reads'] else route.abort('connectionreset')
-            puts.append(route.request.method)
+            unanswered.append(route.request.method)
             if lose['arrives']:
                 assert route.fetch().ok
             route.abort('connectionreset')
@@ -1078,13 +1078,13 @@ with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_
         rule.click()
         tid('org-save').click()
         expect(bar).to_have_text('已保存。刚才没有收到答复，重新读过，确实存上了。')
-        assert (outranks(), len(puts)) == (not first, 1)
+        assert (outranks(), len(unanswered)) == (not first, 1), (first, outranks(), unanswered)
         shots_of('org-unanswered-saved', bar)
         lose['arrives'] = False
         rule.click()
         tid('org-save').click()
         expect(doubt).to_contain_text('没有保存：刚刚重新读过，存着的还是原来的。')
-        assert (outranks(), len(puts)) == (not first, 2)
+        assert (outranks(), len(unanswered)) == (not first, 2), (first, outranks(), unanswered)
         shots_of('org-unanswered-not', doubt)
         lose.update(arrives=True, reads=False)
         tid('org-save').click()
@@ -1094,7 +1094,7 @@ with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_
         lose['reads'] = True
         tid('org-doubt-read').click()
         expect(bar).to_have_text('已保存。刚才没有收到答复，重新读过，确实存上了。')
-        assert (outranks(), len(puts)) == (first, 3)
+        assert (outranks(), len(unanswered)) == (first, 3), (first, outranks(), unanswered)
         page.unroute('**/api/org')
         print('PASS a save whose answer is lost is told by what is read afterwards, and never sent twice', flush=True)
 
