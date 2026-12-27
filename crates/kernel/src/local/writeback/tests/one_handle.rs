@@ -311,6 +311,34 @@ fn a_recovery_takes_the_others_back_when_one_is_open() {
     }
 }
 
+/// The user has no right to replace one of them, and no program has it open: as above.
+#[test]
+fn a_recovery_takes_the_others_back_when_one_may_not_be_replaced() {
+    let points = [CrashPoint::BeforeFinish, CrashPoint::AfterPlaced(2), CrashPoint::AfterMovedAside(2)];
+    for (vol, point) in VOLS.into_iter().flat_map(|vol| points.map(|point| (vol, point))) {
+        let context = format!("{vol:?} {point:?}");
+        let mut case = Case::at("sub/z.txt", false);
+        let others = ["1.txt", "0.txt"].map(|rel| add_file(&mut case, rel));
+        assert!(case.apply(TestHooks { crash: Some(point), ..vol.hooks() }).is_err());
+        let op = journal::read(&case.data.join("lw1")).unwrap().ops.remove(2);
+        // What has the user's file in it now, or the member's.
+        let path = if point == CrashPoint::AfterMovedAside(2) { case.target().with_file_name(&op.old) } else { case.target() };
+        let rights = crate::util::NoRight::to_replace(&path);
+        for time in 1..=2 {
+            let told = writer(vol.hooks()).recover_each(&case.data, |_| false).unwrap().remove(0).1.unwrap();
+            assert_eq!((told.not_restored, case.state()), (vec!["sub/z.txt".to_string()], JournalState::RollingBack), "{context} {time}");
+            for other in &others {
+                assert_eq!(fs::read(other).unwrap(), OLD, "{context} {time}");
+            }
+        }
+        assert!([OLD, NEW].contains(&&fs::read(&path).unwrap()[..]), "{context}");
+        drop(rights);
+        let told = writer(vol.hooks()).recover_each(&case.data, |_| false).unwrap().remove(0).1.unwrap();
+        assert!(told.not_restored.is_empty() && case.content().unwrap() == OLD, "{context}: {told:?}");
+        assert_no_tmp(&case.root);
+    }
+}
+
 /// It is the backup that cannot be read, in the folder of the journal: that file stays as it is and is told, and the
 /// other one is taken back.
 #[test]

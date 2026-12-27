@@ -166,6 +166,12 @@ async fn an_undo_names_the_file_that_is_in_the_way_too() {
         assert!(told.contains("还没收拾掉：sub/b.txt。") && told.contains(CLOSE), "{no_hard_links}: {told}");
         f.faults(on(no_hard_links, None));
         drop(program);
+        // The file itself: nothing is known of it but that it is not done, and it is not said to be the member's.
+        let program = shut(&f.user.join("sub/b.txt"));
+        let said = f.undo().await.unwrap_err();
+        assert!(said.contains("撤销还没做完：sub/b.txt。") && said.contains(CLOSE), "{no_hard_links}: {said}");
+        assert!(!said.contains("可能是成员写的") && !said.contains("还没恢复"), "{no_hard_links}: {said}");
+        drop(program);
         f.undo().await.unwrap();
         assert_eq!((sub(&f).as_str(), f.open_journals()), (BEFORE, 0), "{no_hard_links}");
         f.finished().await;
