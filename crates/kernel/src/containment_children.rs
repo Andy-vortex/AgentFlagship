@@ -66,7 +66,10 @@ pub(super) fn being_created() -> bool {
 pub(crate) mod held {
     use std::cell::Cell;
 
-    thread_local! { static HERE: Cell<bool> = const { Cell::new(false) }; }
+    thread_local! {
+        static HERE: Cell<bool> = const { Cell::new(false) };
+        static REGISTERED: Cell<Option<bool>> = const { Cell::new(None) };
+    }
 
     pub(crate) fn here() -> bool {
         HERE.get()
@@ -79,6 +82,16 @@ pub(crate) mod held {
     pub(super) fn give_back() {
         HERE.set(false);
     }
+
+    pub(super) fn registered() {
+        REGISTERED.set(Some(here()));
+    }
+
+    /// Whether this thread had the lock when it last registered a child; `None`: it has registered none
+    /// since this was last asked.
+    pub(crate) fn when_registered() -> Option<bool> {
+        REGISTERED.take()
+    }
 }
 
 /// Children the kernel started itself and waits for (pinned terminal leaders and process-layer
@@ -88,6 +101,8 @@ static KNOWN: LazyLock<Mutex<HashSet<Pid>>> = LazyLock::new(Mutex::default);
 
 /// Records a child this process started and will reap itself.
 pub fn register_child(pid: Pid) {
+    #[cfg(test)]
+    held::registered();
     lock(&KNOWN).insert(pid);
 }
 

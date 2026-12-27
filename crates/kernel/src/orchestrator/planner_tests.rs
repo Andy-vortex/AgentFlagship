@@ -394,7 +394,9 @@ async fn duties_are_told_for_a_plan_but_not_for_a_direct_answer() {
 async fn a_degraded_planner_says_so() {
     let dir = crate::util::test_dir("planner-degraded");
     let result = "process.stdout.write(JSON.stringify({type:'result',subtype:'success',is_error:false,result:'好'})+'\\n')";
-    for (script, limit, denied) in [(result, 60, true), ("setInterval(()=>{},1000)", 1, true), (result, 60, false)] {
+    let flood = "const b='x'.repeat(65535)+'\\n';const w=()=>{while(process.stdout.write(b));process.stdout.once('drain',w)};w()";
+    let runs = [(result, 60, true), ("setInterval(()=>{},1000)", 1, true), (flood, 60, true), (result, 60, false)];
+    for (script, limit, denied) in runs {
         std::fs::write(dir.join("stub.cjs"), script).unwrap();
         #[cfg(windows)]
         let stub = {
@@ -424,7 +426,8 @@ async fn a_degraded_planner_says_so() {
                 said.push_str(&text);
             }
         }
-        assert_eq!(answer.is_ok(), limit == 60, "{answer:?}");
+        assert_eq!(answer.is_ok(), script == result, "{answer:?}");
+        assert_eq!(answer.is_err_and(|e| e == PLANNER_OVERFLOW), script == flood);
         let (started, ended) = (said.find(&super::super::degraded::started()), said.find(&super::super::degraded::ended()));
         assert_eq!((started.is_some(), ended.is_some()), (denied, denied), "{said:?}");
         assert!(!denied || started < ended);

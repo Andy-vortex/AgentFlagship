@@ -335,7 +335,8 @@ impl Tree {
     /// Ends the pin: with a Unix pipe shim, sends `Exit` and judges `Bye` with
     /// [`crate::containment::judge_bye`], logging a warning if undrained or missing, then reaps
     /// the shim; otherwise reaps the child directly, and then whoever left its group unseen is not
-    /// accounted for. Only the first call can say anything.
+    /// accounted for. Asked again, one with a shim says that nothing is confirmed; one without is judged
+    /// anew, which comes to the same as before once the child is reaped.
     pub fn release(&self) -> ReleaseOutcome {
         if let Some(shim) = &self.shim {
             if shim.released.swap(true, std::sync::atomic::Ordering::SeqCst) {

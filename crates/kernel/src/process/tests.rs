@@ -1164,4 +1164,12 @@ fn only_a_tree_that_was_held_is_confirmed() {
     let whole =
         if cfg!(windows) { crate::containment::ReleaseOutcome::confirmed() } else { crate::containment::ReleaseOutcome::leader_only() };
     assert_eq!(released(false), whole);
+    #[cfg(windows)]
+    {
+        // Its Job still has somebody in it, whom the end of the tree ends.
+        let mut command = std::process::Command::new(node_path());
+        command.args(["-e", "setInterval(()=>{},1000)"]).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+        let (_child, tree) = start_contained(command).unwrap();
+        assert_eq!(tree.release(), crate::containment::ReleaseOutcome::unconfirmed(None));
+    }
 }

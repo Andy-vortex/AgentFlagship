@@ -175,6 +175,9 @@ fn unreaped_process_downgrades_release_outcome_to_unconfirmed() {
     assert_eq!(apply_reap_outcome(ReleaseOutcome::confirmed(), true), ReleaseOutcome::confirmed());
     assert_eq!(apply_reap_outcome(ReleaseOutcome::confirmed(), false), ReleaseOutcome::unconfirmed(None));
     assert_eq!(apply_reap_outcome(ReleaseOutcome::unconfirmed(Some(2)), false), ReleaseOutcome::unconfirmed(Some(2)));
+    // Not even the leader's end is known then.
+    assert_eq!(apply_reap_outcome(ReleaseOutcome::leader_only(), false), ReleaseOutcome::unconfirmed(None));
+    assert_eq!(apply_reap_outcome(ReleaseOutcome::leader_only(), true), ReleaseOutcome::leader_only());
     assert_eq!(apply_reap_outcome(ReleaseOutcome::unconfirmed(Some(2)), true), ReleaseOutcome::unconfirmed(Some(2)));
 }
 

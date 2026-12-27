@@ -1343,6 +1343,31 @@ async fn a_degraded_terminal_ends_without_a_confirmation() {
     contained.wait().await;
     assert!(!contained.is_degraded());
     assert_eq!(*contained.confirmation().borrow(), Confirmation::Confirmed);
+
+    // `kernel.log` has it too. Released from here, since what is logged is seen on its own thread only.
+    let logged = start("logged", "console.log('ready');setInterval(()=>{},1000)");
+    assert!(wait_for_output(&seen, "logged", "ready").await);
+    crate::logging::taken_for_test();
+    logged.0.contained.kill_tree();
+    assert_eq!(logged.0.contained.release(), containment::ReleaseOutcome::leader_only());
+    assert!(crate::logging::taken_for_test().iter().any(|line| line["message"] == containment::LEADER_ONLY));
+    tokio::time::timeout(Duration::from_secs(60), logged.wait()).await.expect("it ends");
+}
+
+/// The other half of what the sweep of adopted processes relies on (`containment::children::being_created`): once
+/// the lock is free the child is registered. Windows has no such sweep and registers no terminal.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_terminal_is_registered_before_the_spawn_lock_is_free() {
+    let (manager, _, _, _) = manager();
+    for denied in [false, true] {
+        let _denied = denied.then(containment::denied::deny);
+        containment::held::when_registered();
+        let watched = manager.create_watched(node("registered", "0", &[])).unwrap().1;
+        assert_eq!(containment::held::when_registered(), Some(true), "the lock was given back before");
+        assert!(!containment::held::here(), "still held");
+        tokio::time::timeout(Duration::from_secs(60), watched.wait()).await.expect("it ends");
+    }
 }
 
 /// Why nothing more may be said: somebody who is not found any more, and runs on. Its parent is gone, and
