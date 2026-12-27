@@ -28,7 +28,31 @@ concurrency:
 # macOS has one job, `macos`. In the other jobs a step with `if: runner.os == 'macOS'` therefore never
 # runs; it stays there as the text that scripts/ci-macos.test.mjs compares the phases of `macos` with.
 jobs:
+  # A push to a block branch runs only the jobs that its changes can touch; every other run is a full one. The rules
+  # are in scripts/ci-changes.json, docs/CI-GATES.md explains them, and scripts/ci-changes.test.mjs holds this file to
+  # them: every job is listed there, waits for this one, and runs if this one fails. The steps have limits below that
+  # of the job, so that a slow one is a failure of this job and not a cancelled one.
+  changes:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      skip: ${{ steps.plan.outputs.skip }}
+    steps:
+      # The commits and folders of every branch, for the merge base; of the files only those of scripts/.
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        timeout-minutes: 3
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+          sparse-checkout: scripts
+      - name: What this run has to check
+        id: plan
+        timeout-minutes: 1
+        run: node scripts/ci-changes.mjs
+
   verify:
+    needs: changes
+    if: ${{ !cancelled() && (needs.changes.result != 'success' || !contains(fromJSON(needs.changes.outputs.skip || '[]'), 'verify')) }}
     strategy:
       fail-fast: false
       matrix:
@@ -123,6 +147,8 @@ jobs:
   # rust-kernel-conformance (<os>, ...) part (on macOS: both phases) are success. A part that fails names its files in the
   # log ("shard i/n: ..."); `node scripts/kernel-rs.mjs --only <file>` runs one of them locally.
   rust-kernel:
+    needs: changes
+    if: ${{ !cancelled() && (needs.changes.result != 'success' || !contains(fromJSON(needs.changes.outputs.skip || '[]'), 'rust-kernel')) }}
     name: rust-kernel (${{ matrix.os }}${{ matrix.shard && format(', {0}', matrix.shard) || '' }})
     strategy:
       fail-fast: false
@@ -238,6 +264,8 @@ jobs:
           key: rust-debug-v2-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}
 
   rust-kernel-conformance:
+    needs: changes
+    if: ${{ !cancelled() && (needs.changes.result != 'success' || !contains(fromJSON(needs.changes.outputs.skip || '[]'), 'rust-kernel-conformance')) }}
     name: rust-kernel-conformance (${{ matrix.os }}, ${{ matrix.shard }})
     strategy:
       fail-fast: false
@@ -322,6 +350,8 @@ jobs:
   # kernel from the packaged layout: binary present and executable, health, UI with CSP, token
   # required, clean exit when stdin closes, database at a current schema version.
   desktop-package:
+    needs: changes
+    if: ${{ !cancelled() && (needs.changes.result != 'success' || !contains(fromJSON(needs.changes.outputs.skip || '[]'), 'desktop-package')) }}
     strategy:
       fail-fast: false
       matrix:
@@ -1203,6 +1233,8 @@ jobs:
   # 77 s and six took 310 to 942 s, all on a slow Ubuntu mirror. 5 minutes stop such a one while the job still
   # says why, and leave the checks of each job 20 of their 30 minutes.
   verify-desk-browser:
+    needs: changes
+    if: ${{ !cancelled() && (needs.changes.result != 'success' || !contains(fromJSON(needs.changes.outputs.skip || '[]'), 'verify-desk-browser')) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     env:
@@ -1298,6 +1330,8 @@ jobs:
   # below. In one job they took 24 of its 30 minutes on a slow runner (run 51976142895, 2026-12-26: 1146 s for the
   # script), and they grow with the world. Which part of the shop is where: SHOP_PARTS in scripts/world_shop_checks.py.
   verify-world-browser:
+    needs: changes
+    if: ${{ !cancelled() && (needs.changes.result != 'success' || !contains(fromJSON(needs.changes.outputs.skip || '[]'), 'verify-world-browser')) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     env:
@@ -1361,6 +1395,8 @@ jobs:
 
   # The second half of the checks of the shop, set up like verify-desk-browser and run beside it.
   verify-shop-browser:
+    needs: changes
+    if: ${{ !cancelled() && (needs.changes.result != 'success' || !contains(fromJSON(needs.changes.outputs.skip || '[]'), 'verify-shop-browser')) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     env:
@@ -1424,6 +1460,8 @@ jobs:
   # The office's speech bubbles and the inspector's coloured diffs, set up like verify-desk-browser and
   # run beside it.
   verify-view-browser:
+    needs: changes
+    if: ${{ !cancelled() && (needs.changes.result != 'success' || !contains(fromJSON(needs.changes.outputs.skip || '[]'), 'verify-view-browser')) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     env:
@@ -1492,6 +1530,8 @@ jobs:
   # Opening a folder that is not a Git repository, from the choice to the report; set up like verify-desk-browser
   # and run beside it.
   verify-local-folder-browser:
+    needs: changes
+    if: ${{ !cancelled() && (needs.changes.result != 'success' || !contains(fromJSON(needs.changes.outputs.skip || '[]'), 'verify-local-folder-browser')) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     env:
@@ -1556,6 +1596,8 @@ jobs:
   # Time limit: 1171 s for the script (run 51030094585) and about 150 s of setup make 22 minutes; doubled
   # for slow runners and for scenes still to come.
   verify-office3d-perf:
+    needs: changes
+    if: ${{ !cancelled() && (needs.changes.result != 'success' || !contains(fromJSON(needs.changes.outputs.skip || '[]'), 'verify-office3d-perf')) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     env:

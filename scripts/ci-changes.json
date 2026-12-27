@@ -1,0 +1,49 @@
+{
+  "about": [
+    "Which jobs of .github/workflows/ci.yml a push to a block branch runs. Read by scripts/ci-changes.mjs (the job `changes`) and scripts/ci-changes.test.mjs; explained in docs/CI-GATES.md.",
+    "A path belongs to every group with a pattern that matches it. A path that no pattern matches belongs to `all`, and `all` runs every job.",
+    "Patterns: a whole path, * for anything but a slash, ** for anything. When in doubt leave a path out, or put it into more groups."
+  ],
+  "base": "integration/stage1-merged",
+  "alwaysFull": ["main", "integration/stage1-merged", "integration/next"],
+  "groups": {
+    "kernel": [
+      "crates/**", "Cargo.toml", "Cargo.lock", "rust-toolchain.toml", "rustfmt.toml",
+      "packages/kernel-conformance/**", "packages/shared/**", "docs/kernel-contract/**", "scripts/kernel-*",
+      "packages/desktop/test/history-v1.2.0.sql",
+      "packages/ui/src/api/errors.ts", "packages/ui/src/components/RecoveryPanel.tsx", "packages/ui/test/fixtures/org-pay-cases.json"
+    ],
+    "ui": [
+      "packages/ui/**", "packages/shared/**",
+      "scripts/verify-*.py", "scripts/browser_session.py", "scripts/held_*_checks.py", "scripts/world_*_checks.py",
+      "scripts/delivery-fixture*", "scripts/office3d-*", "scripts/verify-office3d-perf.mjs",
+      "scripts/ui-screenshots*", "scripts/make-thumbs*", "scripts/thumbs/**"
+    ],
+    "desktop": ["packages/desktop/**", "scripts/verify-packaged-*", "scripts/app-measure.mjs"],
+    "docs": [
+      "docs/**", "README.md", "README.en.md", "CHANGELOG.md", "CONTRIBUTING.md", "MAINTAINERS.md", "SECURITY.md", "SPEC.md",
+      "examples/**", "promo-video/**"
+    ],
+    "all": [
+      ".github/**", "package.json", "pnpm-lock.yaml", "pnpm-workspace.yaml", "tsconfig.base.json", "eslint.config.mjs",
+      ".node-version", ".gitattributes", ".gitignore", ".gitleaksignore", "LICENSE", "THIRD-PARTY-NOTICES.md",
+      "scripts/ci-*", "scripts/bench/**", "scripts/contract/**"
+    ]
+  },
+  "jobs": {
+    "verify": ["kernel", "ui", "desktop", "docs"],
+    "rust-kernel": ["kernel"],
+    "rust-kernel-conformance": ["kernel", "desktop"],
+    "desktop-package": ["kernel", "ui", "desktop"],
+    "verify-desk-browser": ["kernel", "ui"],
+    "verify-world-browser": ["kernel", "ui"],
+    "verify-shop-browser": ["kernel", "ui"],
+    "verify-view-browser": ["kernel", "ui"],
+    "verify-local-folder-browser": ["kernel", "ui"],
+    "verify-office3d-perf": ["kernel", "ui"]
+  },
+  "neverSkipped": {
+    "changes": "decides",
+    "macos": "runs only when started by hand, and such a run is always a full one"
+  }
+}

@@ -8,6 +8,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, 
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
+import { gate } from './ci-changes.mjs';
 import { SHARDS, matrixRows } from './kernel-unit.mjs';
 
 const workflow = readFileSync(new URL('../.github/workflows/ci.yml', import.meta.url), 'utf8').replaceAll('\r\n', '\n');
@@ -112,7 +113,8 @@ test('a newer push cancels the run of an older one only on a block branch, and n
 
 test('every push runs the checks, except on a branch that is only for keeping work', () => {
   assert.match(head, /^on:\n {2}push:\n(?: {4}#.*\n)* {4}branches: \['\*\*', '!wip\/\*\*'\]\n {2}pull_request:\n {2}workflow_dispatch:\n/m);
-  // No job may be told to skip by the name of its branch either, see "no other job looks at the branch or the event".
+  // No job looks at the name of its branch itself, see "no other job looks at the branch or the event". Which jobs a
+  // block branch may skip is for the job `changes` to say (scripts/ci-changes.test.mjs).
 });
 
 // The repository is public and that Mac is somebody's own.
@@ -377,8 +379,9 @@ test('the checkout leaves nothing of the last phase in the workspace', t => {
 
 test('no other job looks at the branch or the event, and what the job macos does is unchanged', () => {
   for (const [name, text] of jobs) {
-    // Except for saving the debug build cache, which scripts/ci-cache.test.mjs holds to its branches.
-    const checks = text.replace(/^ *#.*\n/gm, '').replace(/^ {6}- name: (Leave our own crates out of|Save) the build cache\n {8}if: .+\n/gm, '');
+    // Except for saving the debug build cache, which scripts/ci-cache.test.mjs holds to its branches, and for asking the
+    // job `changes`, which scripts/ci-changes.test.mjs holds to this one condition.
+    const checks = text.replace(gate(name), '').replace(/^ *#.*\n/gm, '').replace(/^ {6}- name: (Leave our own crates out of|Save) the build cache\n {8}if: .+\n/gm, '');
     if (name !== 'macos') assert.doesNotMatch(checks, /github\.(ref|event_name|head_ref|base_ref)|^ {4}if:/m, name);
   }
   // The whole job, byte for byte, without its condition and the comment above it. Its result is the

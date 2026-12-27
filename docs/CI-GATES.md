@@ -4,7 +4,7 @@
 
 ## 每道检查做什么
 
-表里前四行（`verify`、`rust-kernel`、`rust-kernel-conformance`、`desktop-package`）在 Linux 和 Windows 上是各自的任务；在 macOS 上是同一个任务 `macos` 的四个阶段，见“macOS：四项检查合成一个任务”。`macos` 任务不是每次推送都跑，见那一节的“什么时候跑”。
+表里前四行（`verify`、`rust-kernel`、`rust-kernel-conformance`、`desktop-package`）在 Linux 和 Windows 上是各自的任务；在 macOS 上是同一个任务 `macos` 的四个阶段，见“macOS：四项检查合成一个任务”。`macos` 任务不是每次推送都跑，见那一节的“什么时候跑”。表里 `ci.yml` 各行的“每次推送”，在块分支上只包括和改动有关的任务，见“块分支的推送按改动只跑相关的任务”。
 
 | 检查 | 文件 | 什么时候跑 | 做什么 |
 | --- | --- | --- | --- |
@@ -62,6 +62,27 @@
 - 缓存按分支存：一个分支第一次运行，或缓存被挤掉之后（整个仓库上限 10 GB，最久没用的先删），仍要下载一次。
 - 每项校验结束时在日志里打印自己的秒数；任务最后一步 `Step times` 把它们列成表，放在运行的摘要页。被时限切断的那一项写作 `cut off`。
 
+## 块分支的推送按改动只跑相关的任务
+
+账号同时只能跑 20 个 GitHub 托管任务，一轮全量有 26 个。所以推送到块分支时，`ci.yml` 先跑一个很快的任务 `changes`：算出这个分支从 `integration/stage1-merged` 分出来（`git merge-base`）以后改了哪些路径，跳过碰不到的任务。
+
+**并入门槛不变：预备分支（`integration/next`）和正式分支（`integration/stage1-merged`、`main`）的推送永远全量，含 macOS 的手动轮永远全量，PR 也永远全量。** 裁剪过的一轮全绿，只说明跑了的那些任务通过，不能当并入或发布的依据。
+
+| 只改了 | 跑 | 跳过 |
+| --- | --- | --- |
+| 界面（`packages/ui/**`、浏览器校验脚本） | `verify`、`desktop-package`、六个浏览器任务 | `rust-kernel`、`rust-kernel-conformance` |
+| 内核、内核接口测试、契约文档、`packages/shared/**` | 全部（浏览器任务和打包都要起真内核） | 无 |
+| 桌面端（`packages/desktop/**`、`scripts/verify-packaged-*`） | `verify`、`rust-kernel-conformance`（它的第 1 片跑桌面启动器）、`desktop-package` | `rust-kernel`、六个浏览器任务 |
+| 其他文档（`docs/**`、根目录的说明文件、`examples/**`、`promo-video/**`） | `verify` | 其余全部 |
+| `.github/**`、根目录的包清单和配置、公共脚本、任何没有归类的路径 | 全部 | 无 |
+
+- 改了几类就取并集。路径归哪组、任务看哪几组，只写在 `scripts/ci-changes.json`；判断逻辑在 `scripts/ci-changes.mjs`；`scripts/ci-changes.test.mjs` 拿它们和 `ci.yml` 核对。`pnpm-lock.yaml` 等一改就是全量。
+- **拿不准就全量**：找不到基底、和基底没有差别、有没归类的路径，都跑全部。`changes` 自己失败时，其余任务也照常全跑（这一轮会因为 `changes` 红）。
+- **怎么看一轮是不是裁剪过的**：打开运行的摘要页，`changes` 写着 `REDUCED run` 或 `Full run`、基底、命中的组和跳过的任务；裁剪过的还有一条 `Reduced run` 提示。被跳过的任务显示为“已跳过”（skipped），整轮的结论仍可以是成功；有矩阵的任务跳过时只剩一行，名字里是没有展开的 `${{ matrix.os }}`。
+- **新加任务**：写进 `ci-changes.json` 的 `jobs`，并照别的任务加上 `needs: changes` 和 `if:` 两行，否则测试失败。**新加顶层目录或文件**：归进一组，否则测试失败（在那之前它按全量算）。内核的测试新读了 `crates/` 以外的文件时，测试也会要求把它归进 `kernel`。
+- 要在块分支上看全量结果，手动运行一次 CI（它会同时跑 `macos`）。
+- 从旧提交开出的块分支，用的是它自己那份 `ci.yml`，合入这条规则之前仍跑全量。
+
 ## 哪些推送不跑、哪些会被取消
 
 - **只想把分支存到 GitHub 上、不想跑 CI**：推到名字以 `wip/` 开头的分支。`ci.yml` 不在那里跑，所以那里没有绿也没有红，不能当任何结论。要结论时，把同一个提交推到别的名字（例如 `integration/…`），或对任何分支手动运行。从 `wip/` 分支开的 PR 照常跑。
@@ -107,7 +128,7 @@ macOS 只有一个任务 `macos (机型)`，只由手动运行触发，在一台
 
 | 触发 | macOS |
 | --- | --- |
-| 推送（`wip/` 以外的任何分支）、PR | 不跑，任务 `macos (none)` 显示为“已跳过”（skipped）；Linux 和 Windows 各项照常 |
+| 推送（`wip/` 以外的任何分支）、PR | 不跑，任务 `macos (none)` 显示为“已跳过”（skipped）；Linux 和 Windows 各项照常（块分支只跑和改动有关的） |
 | 手动运行（任何分支） | 由输入 `macos` 决定，默认 `self-hosted`（自己的 Mac），可选 `macos-15-intel`、`macos-15` |
 
 **推送的 CI 全绿不包括 macOS。** 要 macOS 的结论，就在同一个提交上手动运行一次，并看到 `macos` 任务真的跑完并通过；“已跳过”不算。发布脚本 `scripts/release.mjs` 也按这条查，缺了就拒绝。推送不要 Mac 的原因：

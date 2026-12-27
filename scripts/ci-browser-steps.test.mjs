@@ -9,6 +9,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { gate } from './ci-changes.mjs';
 import { DOWNLOAD_SECONDS, fontPackage, installFonts, missingFamilies } from './ci-cjk-fonts.mjs';
 
 const root = new URL('../', import.meta.url);
@@ -84,7 +85,8 @@ test('each check of the small world and each part of the shop is run by one of t
 
 test('no check is skipped, tolerated, or given more time', () => {
   for (const [job, [minutes, list]] of Object.entries(CHECKS)) {
-    const text = jobs.get(job).replace(/^ *#.*\n/gm, '');
+    // Except that a push to a block branch may skip the whole job, see scripts/ci-changes.test.mjs.
+    const text = jobs.get(job).replace(/^ *#.*\n/gm, '').replace(gate(job), '');
     assert.equal(/^ {4}timeout-minutes: (.+)$/m.exec(text)?.[1], String(minutes), job);
     assert.doesNotMatch(text, /continue-on-error|^ {4}(if|needs|strategy):|\|\| true/m, job);
     const all = steps(job);
