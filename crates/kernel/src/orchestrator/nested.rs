@@ -110,4 +110,29 @@ mod tests {
             assert!(told.contains("不要移动、改动或删除它（它可能不是你的）"), "{file}: {told}");
         }
     }
+
+    #[test]
+    fn what_cannot_be_looked_at_is_not_missing() {
+        let dir = crate::util::test_dir("nested-unsure");
+        std::fs::create_dir_all(dir.join(".git")).unwrap();
+        // No system takes such a name: an error that says nothing of what is there.
+        let told = none_in(&dir, ["a.txt", "a\0b/x"]).unwrap_err();
+        assert!(told.starts_with("看不出 a\0b 是不是另一个工作树 / 仓库（"), "{told:?}");
+        // A `.git` that leads nowhere is there.
+        std::fs::create_dir_all(dir.join("inner")).unwrap();
+        std::fs::create_dir(dir.join("target")).unwrap();
+        crate::util::dir_link(&dir.join("inner/.git"), &dir.join("target"));
+        std::fs::remove_dir(dir.join("target")).unwrap();
+        assert!(!dir.join("inner/.git").exists() && none_in(&dir, ["inner/x"]).unwrap_err().contains("仓库：inner；"));
+        // The registrations are a part of it.
+        std::fs::create_dir_all(dir.join(".git/worktrees")).unwrap();
+        std::fs::create_dir(dir.join("src")).unwrap();
+        assert_eq!(none_in(&dir, ["src/x"]), Ok(()));
+        let shut = crate::util::NoEntry::new(&dir.join(".git/worktrees"));
+        let told = none_in(&dir, ["src/x"]).unwrap_err();
+        assert!(told.starts_with("看不出 src 是不是另一个工作树 / 仓库（"), "{told}");
+        assert_eq!(none_in(&dir, ["x"]), Ok(()), "no folder, so no other tree");
+        drop(shut);
+        assert_eq!(none_in(&dir, ["src/x"]), Ok(()));
+    }
 }
