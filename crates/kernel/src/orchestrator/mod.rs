@@ -15,6 +15,7 @@ pub mod compact;
 pub mod complexity;
 pub mod control;
 pub mod coverage;
+mod degraded;
 pub mod delivery;
 pub mod delivery_check;
 pub mod direct;

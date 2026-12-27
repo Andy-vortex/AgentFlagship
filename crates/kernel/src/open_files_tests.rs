@@ -386,8 +386,11 @@ mod real {
             }
         }
         let Some(expected) = child else { return };
+        let hard = || getrlimit(Resource::RLIMIT_NOFILE).unwrap().1;
+        let before = hard();
         raise_at_start();
         assert_eq!(soft(), expected);
+        assert_eq!(hard(), before, "the hard limit is not touched: nobody could get it back");
         // Only to know: Node raises its own limit and hands that on to what it starts, as most AI CLIs do.
         let text = Said::default();
         let script = "process.stdout.write(require('child_process').execSync('ulimit -Sn').toString().trim())";
@@ -419,21 +422,27 @@ mod real {
             return;
         }
         let steps = Steps::watched();
+        // One that is there and ends without a word to the kernel: the start is given up after the child was created.
+        let silent = ["/usr/bin/false", "/bin/false"].into_iter().find(|p| std::path::Path::new(p).exists()).expect("false");
+        for (program, what) in [(silent, "whose shim says nothing"), ("/nonexistent/shim", "whose shim is not there")] {
+            let text = Said::default();
+            let mut shim = crate::containment::prepare_pipe_shim("/bin/sh".into(), vec!["-c".into(), "echo up".into()]);
+            shim.as_mut().unwrap().as_mut().expect("the control socket").program = program.into();
+            steps.at(format!("a member {what}: its start"));
+            let spec = piped("echo up", &text).contain_subtree();
+            let running = process::spawn_in_with_pipe_shim(spec, process::Registry::global(), shim).unwrap();
+            assert_eq!(running.containment(), contain::common::Containment::Degraded);
+            steps.at(format!("a member {what}: its end"));
+            assert!(running.wait().await.success());
+            assert_eq!(said(&text).matches("up").count(), 1, "{what}");
+        }
         let text = Said::default();
-        let mut shim = crate::containment::prepare_pipe_shim("/bin/sh".into(), vec!["-c".into(), "echo up".into()]);
-        shim.as_mut().unwrap().as_mut().expect("the control socket").program = "/nonexistent/shim".into();
-        steps.at("a member whose shim is not there: its start");
-        let spec = piped("echo up", &text).contain_subtree();
-        let running = process::spawn_in_with_pipe_shim(spec, process::Registry::global(), shim).unwrap();
-        assert_eq!(running.containment(), contain::common::Containment::Degraded);
-        steps.at("a member whose shim is not there: its end");
-        assert!(running.wait().await.success());
         steps.at("the next member");
         assert!(process::spawn_async(piped("echo up", &text).contain_subtree()).await.unwrap().wait().await.success());
         steps.at("a terminal after it");
         let (manager, _) = terminals();
         manager.create_watched(terminal("t", "echo up")).unwrap().1.wait().await;
-        assert_eq!(said(&text).matches("up").count(), 2);
+        assert_eq!(said(&text).matches("up").count(), 1);
     }
 
     /// Opens files until none is left, then closes `free` of them.

@@ -260,43 +260,11 @@ async fn execute(
     spec.env = env;
     let watched = match state.pty.create_watched(spec) {
         Ok((_, watched)) => Arc::new(watched),
-        Err(e) => match classify_spawn_error(&e, cfg!(windows)) {
-            SpawnFailure::NoOpenFiles(reason) => {
-                rt.append(state, &super::receipt::no_open_files_line(&reason));
-                rt.refuse(reason);
-                return RunOutcome {
-                    exit: Exit { code: Some(1), timed_out: false, started: false },
-                    abandoned: None,
-                    setup_failed: None,
-                    prompt_chars,
-                    too_long: None,
-                };
-            }
-            SpawnFailure::TooLong(too_long) => {
-                let msg = prompt_too_long_message(prompt_chars);
-                rt.append(state, &format!("\r\n\x1b[33m[任务说明太长]\x1b[0m {msg}\r\n"));
-                rt.refuse(msg);
-                return RunOutcome {
-                    exit: Exit { code: Some(1), timed_out: false, started: false },
-                    abandoned: None,
-                    setup_failed: None,
-                    prompt_chars,
-                    too_long: Some(too_long),
-                };
-            }
-            SpawnFailure::Other(line) => {
-                rt.append(state, &format!("\r\n\x1b[31m[执行异常]\x1b[0m {line}\r\n"));
-                rt.refuse(format!("{display} 启动不起来（{line}）"));
-                return RunOutcome {
-                    exit: Exit { code: Some(1), timed_out: false, started: false },
-                    abandoned: None,
-                    setup_failed: None,
-                    prompt_chars,
-                    too_long: None,
-                };
-            }
-        },
+        Err(e) => return not_started(state, rt, display, classify_spawn_error(&e, cfg!(windows)), prompt_chars),
     };
+    if watched.is_degraded() {
+        rt.append(state, &super::degraded::started());
+    }
     // Whoever wants to say something to the member has to know this run of it (say.rs). Nothing waits for that here.
     tokio::spawn({
         let (state, tid) = (state.clone(), rt.thread_id.clone());
@@ -452,6 +420,10 @@ async fn execute(
     let shown = code.map(|c| c.to_string()).unwrap_or_else(|| "null".into());
     if !exit_confirm::is_shutdown_abandoned(state) {
         rt.append(state, &format!("\r\n\x1b[90m[进程退出 code={shown}]\x1b[0m\r\n"));
+        // Of one that was given up the lines about that say more.
+        if watched.is_degraded() && !pty_exit.abandoned {
+            rt.append(state, &super::degraded::ended());
+        }
     }
     if let Some(why) = &pty_exit.setup_failed {
         rt.refuse(format!("{display} 启动不起来（{why}）"));
@@ -462,6 +434,30 @@ async fn execute(
         setup_failed: pty_exit.setup_failed.clone(),
         prompt_chars,
         too_long: None,
+    }
+}
+
+/// Says in the member's log why its CLI did not start.
+fn not_started(state: &Shared, rt: &Runtime, display: &str, failure: SpawnFailure, prompt_chars: usize) -> RunOutcome {
+    let mut too_long = None;
+    let (line, why) = match failure {
+        SpawnFailure::NoOpenFiles(reason) => (super::receipt::no_open_files_line(&reason), reason),
+        SpawnFailure::TooLong(units) => {
+            too_long = Some(units);
+            let msg = prompt_too_long_message(prompt_chars);
+            (format!("\r\n\x1b[33m[任务说明太长]\x1b[0m {msg}\r\n"), msg)
+        }
+        SpawnFailure::Other(line) => (format!("\r\n\x1b[31m[执行异常]\x1b[0m {line}\r\n"), format!("{display} 启动不起来（{line}）")),
+    };
+    // What its card says when the whole run came to nothing by this.
+    rt.refuse(why);
+    rt.append(state, &line);
+    RunOutcome {
+        exit: Exit { code: Some(1), timed_out: false, started: false },
+        abandoned: None,
+        setup_failed: None,
+        prompt_chars,
+        too_long,
     }
 }
 

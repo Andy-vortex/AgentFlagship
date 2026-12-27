@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict';
-import { existsSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { describe, it, type TestContext } from 'node:test';
 import { deliveryOf, planAndApprove, policyFor, runToMerge, startFlowKernel, SUPERVISOR, task, WORKER, type FlowKernel, type Script } from '../src/flow.js';
+import { readJsonLines } from '../src/json-lines.mjs';
 import { kernelFeatures, type EventSocket } from '../src/kernel.js';
 
 // Member tone in prompts (stage 2, docs/kernel-contract/world-operations.json for the profile route;
@@ -89,10 +89,8 @@ async function start(t: TestContext, reuse?: FlowKernel): Promise<PersonaKernel>
   return {
     kernel, events,
     recorded() {
-      if (!existsSync(log)) return [];
       const calls = new Map<string, Recorded>();
-      for (const line of readFileSync(log, 'utf8').split('\n').filter(Boolean)) {
-        const entry = JSON.parse(line) as { name: string; role: string; callId: string; args?: string[]; stdin?: string };
+      for (const entry of readJsonLines<{ name: string; role: string; callId: string; args?: string[]; stdin?: string }>(log)) {
         const call = calls.get(entry.callId) ?? { name: entry.name, role: entry.role, args: [], stdin: null };
         if (entry.args) call.args = entry.args;
         if (entry.stdin !== undefined) call.stdin = entry.stdin;

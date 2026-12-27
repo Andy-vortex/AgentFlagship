@@ -262,6 +262,9 @@ pub struct Finished {
     pub stderr: String,
     /// Some output was cut to the capture limit.
     pub truncated: bool,
+    /// It was started without the containment that knows every descendant: the child has ended, whether
+    /// everything it started has cannot be told.
+    pub degraded: bool,
 }
 
 impl Finished {
@@ -337,6 +340,11 @@ impl Running {
     #[cfg(test)]
     pub(crate) fn containment(&self) -> contain::common::Containment {
         self.control.tree.containment()
+    }
+
+    /// Whether it runs without the containment that knows every descendant ([`Finished::degraded`]).
+    pub fn is_degraded(&self) -> bool {
+        self.control.tree.containment() == contain::common::Containment::Degraded
     }
 
     /// Writes to the child's input. `false` when there is no input pipe or it is closed; the
@@ -718,7 +726,7 @@ fn start_contained(mut command: std::process::Command) -> Result<(std::process::
     // `init_process` did this already and `containment::start` logs a failure; asked here because the
     // suspended child below depends on it. Without it the child is as safe as its own Job makes it.
     let _ = contain::windows::tie_children();
-    let job = match contain::windows::Job::new() {
+    let job = match crate::containment::new_job() {
         Ok(job) => Some(job),
         Err(error) => {
             logging::warn("PROC", "无法创建作业对象，子进程退回快照方式收容", json!({ "error": error.to_string() }));
@@ -1039,7 +1047,11 @@ where
     let spec_for_start = spec.clone();
     let cancelled = Arc::new(AtomicBool::new(false));
     let mut cancel_guard = CancelOnDrop::new(cancelled.clone());
+    #[cfg(test)]
+    let denied = crate::containment::denied::is_denied();
     let mut started = tokio::task::spawn_blocking(move || {
+        #[cfg(test)]
+        let _denied = denied.then(crate::containment::denied::deny);
         let (child, tree) = starter(&spec_for_start)?;
         let started = StartedChild::new(child, tree);
         if cancelled.load(Ordering::SeqCst) {
@@ -1156,15 +1168,21 @@ fn spawn_from_started(mut child: std::process::Child, tree: Tree, spec: Spec, re
                 json!({ "pid": pid, "containment": tree.containment() }),
             );
         }
+        let degraded = tree.containment() == contain::common::Containment::Degraded;
         let release_tree = tree.clone();
-        if tokio::task::spawn_blocking(move || release_tree.release()).await.is_err() {
-            let _ = tree.release();
+        let released = match tokio::task::spawn_blocking(move || release_tree.release()).await {
+            Ok(released) => released,
+            Err(_) => tree.release(),
+        };
+        if degraded && released.leader_only {
+            logging::warn("PROC", crate::containment::LEADER_ONLY, json!({ "pid": pid, "containment": tree.containment() }));
         }
         guard.disarm();
         control.stdin.lock().await.take();
         let (stdout, cut_out) = collect(stdout).await;
         let (stderr, cut_err) = collect(stderr).await;
-        let finished = Finished { code: exit.code, signal: exit.signal, timed_out, stopped, stdout, stderr, truncated: cut_out || cut_err };
+        let finished =
+            Finished { code: exit.code, signal: exit.signal, timed_out, stopped, stdout, stderr, truncated: cut_out || cut_err, degraded };
         registry.remove(id);
         let _ = done_sender.send(Some(Arc::new(finished)));
     });
