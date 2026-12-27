@@ -14,7 +14,8 @@
 //!   socket; the CLI's exit, the member list, signals and the subtree kill go over that link.
 //!   Processes adopted by the kernel count only by token.
 //! - macOS (and Linux without a control socket): the CLI itself is pinned and leads its own
-//!   session; members are its process group, its session and the token.
+//!   session; members are its process group, its session and the token. On macOS a guard process
+//!   (`contain::macos::TreeGuard`) stands by, which ends the tree if the kernel dies.
 //!
 //! Kernel-wide (Linux): the kernel is a child subreaper (`init_process`), listens on the control
 //! socket, and every 2 s looks at the children it adopted: zombies are reaped with a directed
@@ -148,7 +149,7 @@ static SPAWN: Mutex<()> = Mutex::new(());
 /// `bInheritHandles = FALSE`); the lock is the same there, merely unneeded.
 ///
 /// Never spawn while holding it from a thread that waits for another spawn, and keep the section
-/// short: no waiting for the child.
+/// short: no waiting for the child. Taken in `process::create` and `PtyManager::start` only.
 pub fn spawn_lock() -> std::sync::MutexGuard<'static, ()> {
     lock(&SPAWN)
 }
@@ -490,6 +491,9 @@ pub(crate) struct Start {
     /// Who was there before the CLI started.
     #[cfg(target_os = "macos")]
     lineage: contain::macos::Lineage,
+    /// Ends the tree if this process dies; `None` when it could not be started (logged).
+    #[cfg(target_os = "macos")]
+    guard: Option<contain::macos::TreeGuard>,
 }
 
 /// Arguments of the test binary that make it run [`tests::shim_entry`] (the kernel binary's
@@ -499,7 +503,11 @@ pub(crate) const TEST_SHIM_ARGV: &str = "AF_KERNEL_TEST_SHIM_ARGV";
 
 #[cfg_attr(target_os = "macos", allow(dead_code))]
 fn shim_launch(token: Token, program: OsString, args: Vec<OsString>) -> io::Result<ShimLaunch> {
-    let line = ShimArgs { mode: ShimMode::Pty, token, program, args }.to_args();
+    own_program(ShimArgs { mode: ShimMode::Pty, token, program, args }.to_args())
+}
+
+/// This program, started with a hidden command line ([`divert_shim_args`]).
+fn own_program(line: Vec<OsString>) -> io::Result<ShimLaunch> {
     let exe = std::env::current_exe()?.into_os_string();
     #[cfg(not(test))]
     {
@@ -568,6 +576,26 @@ pub(crate) fn prepare_pipe_shim(program: OsString, args: Vec<OsString>) -> io::R
     Ok(Some(PipeShimPrepared { program: shim_program, args: shim_args, env: shim_env, key: prepared.key, token, server }))
 }
 
+/// How long a start waits for the guard to get ready, at most.
+#[cfg(target_os = "macos")]
+const GUARD_READY_LIMIT: Duration = Duration::from_secs(5);
+
+/// Starts the guard of one terminal, before the CLI.
+#[cfg(target_os = "macos")]
+fn start_guard(token: &Token) -> io::Result<contain::macos::TreeGuard> {
+    use contain::macos::TreeGuard;
+    let launch = own_program(TreeGuard::args(token))?;
+    let mut command = TreeGuard::command(&launch.program, &launch.args, &launch.env);
+    // Known until it is ready, or ended because it is not; from then on `TreeGuard` reaps it.
+    let (child, _known) = crate::process::create(&mut command)?;
+    TreeGuard::ready(child, GUARD_READY_LIMIT)
+}
+
+#[cfg(target_os = "macos")]
+fn warn_unguarded(error: &io::Error) {
+    logging::warn("CONTAIN", "看护进程不可用：如果内核被强行结束，这名成员启动的进程可能继续运行", json!({ "error": error.to_string() }));
+}
+
 /// Decides how one executor terminal starts (`program` and `args` are the CLI's) and issues its
 /// token. Never fails for want of containment: when the shim cannot be used the start is
 /// degraded and a warning is logged.
@@ -600,7 +628,8 @@ pub(crate) fn begin(program: OsString, args: Vec<OsString>) -> io::Result<Start>
     #[cfg(target_os = "macos")]
     {
         let _ = (program, args);
-        Ok(Start { token, shim: None, lineage: contain::macos::Lineage::before_start() })
+        let guard = start_guard(&token).inspect_err(warn_unguarded).ok();
+        Ok(Start { token, shim: None, lineage: contain::macos::Lineage::before_start(), guard })
     }
 }
 
@@ -620,6 +649,10 @@ impl Start {
         #[cfg(target_os = "linux")]
         if let (Some(key), Some(server)) = (&self.key, control()) {
             server.gate().revoke(key);
+        }
+        #[cfg(target_os = "macos")]
+        if let Some(guard) = &self.guard {
+            guard.done();
         }
         attempt_ended(&self.token);
     }
@@ -696,6 +729,9 @@ impl Start {
             #[cfg(target_os = "macos")]
             {
                 self.lineage.follow(pid);
+                if let Some(guard) = &self.guard {
+                    let _ = guard.root(pid, not_before).inspect_err(warn_unguarded);
+                }
                 Ok(Contained {
                     token: self.token,
                     pid,
@@ -708,6 +744,7 @@ impl Start {
                     leader,
                     not_before,
                     lineage: self.lineage,
+                    guard: self.guard,
                 })
             }
         }
@@ -930,6 +967,8 @@ pub(crate) struct Contained {
     /// Descent from the leader, for members whose environment macOS withholds or has no token.
     #[cfg(target_os = "macos")]
     lineage: contain::macos::Lineage,
+    #[cfg(target_os = "macos")]
+    guard: Option<contain::macos::TreeGuard>,
 }
 
 /// Sends one request over a shim link channel; `None` when the link thread has exited or the
@@ -1035,7 +1074,9 @@ impl Contained {
                 break None;
             }
         };
+        let mut full = None;
         for line in server.take_log() {
+            full = full.or_else(|| crate::open_files::reason(&line));
             logging::warn("CONTAIN", "收容垫片控制连接", json!({ "detail": line }));
         }
         let Some(link) = link else {
@@ -1056,7 +1097,7 @@ impl Contained {
             if !wait_exit_bounded(&self.leader, REAP_WAIT_LIMIT) {
                 logging::warn("CONTAIN", "收容垫片未连上，发送 SIGKILL 后仍未在时限内退出", json!({ "pid": self.pid }));
             }
-            return LeaderExit { setup_failed: Some("收容垫片未连上".into()), ..LeaderExit::default() };
+            return LeaderExit { setup_failed: Some(full.unwrap_or_else(|| "收容垫片未连上".into())), ..LeaderExit::default() };
         };
         server.gate().revoke(key);
         let (requests, inbox) = std::sync::mpsc::channel::<Request>();
@@ -1350,7 +1391,12 @@ impl Contained {
         #[cfg(unix)]
         let outcome = apply_reap_outcome(outcome, self.reap_leader());
         #[cfg(target_os = "macos")]
-        self.lineage.stop();
+        {
+            self.lineage.stop();
+            if let Some(guard) = &self.guard {
+                guard.done();
+            }
+        }
         attempt_ended(&self.token);
         outcome
     }

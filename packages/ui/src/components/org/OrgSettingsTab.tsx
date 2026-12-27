@@ -10,13 +10,14 @@ import { useMemberNames } from '../../world/hooks';
 import { PositionMark } from './BadgeMark';
 import { FormFailure } from '../FormFailure';
 import { EnforceDialog } from './EnforceDialog';
+import { ENFORCE_REFUSED } from './enforceText.ts';
 import { OrgChart } from './OrgChart';
 import { OrgTransfer } from './OrgTransfer';
 import { useSkillName } from './skillNames.ts';
 import { PositionEditor } from './PositionEditor';
 import { PresetConfirm } from './PresetConfirm';
 import {
-  addPosition, assignPosition, canAddPosition, draftAfterSave, draftOf, draftShapes, holdersOf, isDirty, isLost, limitsChanged, newPositionId, overLatest, payClashes,
+  addPosition, assignPosition, canAddPosition, draftAfterSave, draftOf, draftShapes, holdersOf, isDirty, isLost, limitsChanged, needsYes, newPositionId, overLatest, payClashes,
   placeOf, problemsOf, requestOf, restrictionCount, settled, type DraftProblem, type OrgDraft,
 } from './orgDraft.ts';
 import { CLASH_WORDS, NOTHING_ACCEPTED, PAY_TEXT, payMoved, payMovedText, payUnconfirmed, storedRow, withPay } from './orgPay.ts';
@@ -128,6 +129,8 @@ const OrgPage: React.FC<{ org: OrgSnapshot }> = ({ org }) => {
   const [turnProblem, setTurnProblem] = useState<string | null>(null);
   /** Findings a refusal came with; newer than the ones on the page. */
   const [findings, setFindings] = useState<OrgDiagnostic[] | null>(null);
+  /** A save the kernel refused while the limits hold, with its findings: open for as long as the draft is the one it refused. */
+  const [confirming, setConfirming] = useState<{ draft: OrgDraft; findings: OrgDiagnostic[]; problem: string | null } | null>(null);
   /** The template waiting for a yes: every one does, whatever it takes away. */
   const [template, setTemplate] = useState<OrgPreset | null>(null);
   /** The input the service refused, for as long as the draft is the one it refused. */
@@ -170,7 +173,11 @@ const OrgPage: React.FC<{ org: OrgSnapshot }> = ({ org }) => {
     return { text: `${copy.headline.replace(/。$/, '')}。`, hint: copy.hint, detail: copy };
   };
 
-  const onSave = async () => {
+  /** Refused although every finding was accepted: the kernel applies no positions, so the page may be wrong about the state. */
+  const notYet = () => { void useOrgStore.getState().load(); return ENFORCE_REFUSED.notYet; };
+
+  /** `acknowledge`: the findings ticked one by one in the dialog; the first try never has any. */
+  const onSave = async (acknowledge?: OrgDiagnosticCode[]) => {
     if (busy) return;
     if (problems.length) {
       select(problems[0].positionId);
@@ -178,8 +185,19 @@ const OrgPage: React.FC<{ org: OrgSnapshot }> = ({ org }) => {
       return;
     }
     const ask = !org.enforced && enforceable && limitsChanged(draft, org);
-    const outcome = await send(org.enforced);
+    const outcome = await send(org.enforced, acknowledge);
     setDraft(draftAfterSave(outcome, draft, useDraftStore.getState().draft));
+    if (!outcome.ok && outcome.reason === 'notReady') {
+      const { diagnostics } = outcome;
+      if (!enforceable || !needsYes(diagnostics, acknowledge)) {
+        setConfirming(null);
+        return setNotice({ tone: 'bad', text: notYet() });
+      }
+      // Closed while the second try was on its way: it stays closed.
+      setConfirming((open) => (acknowledge && !open ? null : { draft, findings: diagnostics, problem: acknowledge ? ENFORCE_REFUSED.saveAgain : null }));
+      return setNotice({ tone: 'bad', text: ENFORCE_REFUSED.save, hint: ENFORCE_REFUSED.saveHint });
+    }
+    setConfirming(null);
     if (!outcome.ok) {
       const said = refusal(outcome);
       const place = outcome.reason === 'failed' && outcome.path ? placeOf(draft, outcome.path) : null;
@@ -210,7 +228,10 @@ const OrgPage: React.FC<{ org: OrgSnapshot }> = ({ org }) => {
     } else {
       const outcome = await send(on, acknowledge);
       if (!outcome.ok) {
-        if (outcome.reason === 'notReady') setFindings(outcome.diagnostics);
+        if (outcome.reason === 'notReady') {
+          setFindings(outcome.diagnostics);
+          if (!needsYes(outcome.diagnostics, acknowledge)) return setTurnProblem(notYet());
+        }
         return setTurnProblem(refusal(outcome).text);
       }
     }
@@ -424,8 +445,13 @@ const OrgPage: React.FC<{ org: OrgSnapshot }> = ({ org }) => {
       )}
 
       <EnforceDialog
-        open={turning !== null} turnOn={turning !== 'off'} diagnostics={findings ?? org.diagnostics} nameOf={nameOf} busy={busy} problem={turnProblem}
+        open={turning !== null} mode={turning ?? 'on'} diagnostics={findings ?? org.diagnostics} busy={busy} problem={turnProblem}
+        unplaced={people.filter((id) => inList.has(id) && !org.members.some((m) => m.agentId === id && m.positionId)).map(nameOf)} nameOf={nameOf}
         onClose={() => setTurning(null)} onConfirm={(codes) => void onTurn(codes)}
+      />
+      <EnforceDialog
+        open={confirming?.draft === draft} mode="save" diagnostics={confirming?.findings ?? []} busy={busy} problem={confirming?.problem ?? null} nameOf={nameOf}
+        onClose={() => setConfirming(null)} onConfirm={(codes) => void onSave(codes)}
       />
     </div>
   );

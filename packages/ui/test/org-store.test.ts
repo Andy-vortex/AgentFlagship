@@ -101,18 +101,22 @@ test('org: a save shows only after the answer, a conflict loads the newest, a fa
 
 test('org: enforcing with an unacknowledged error finding is refused with the findings', async () => {
   await ready();
-  const org = store().org!;
+  let org = store().org!;
   const nobody = { ...org.positions[4] }; // staff: no supervising, no reviewing
   const members = ['claude', 'codex', 'gemini'].map((agentId) => ({
     agentId, positionId: nobody.id, departmentId: null, reportsTo: null, personalDuty: '', limits: {},
   }));
-  const refused = await store().save(requestOf(org, { enforced: true, members }));
+  const both = await store().save(requestOf(org, { enforced: true, members }));
+  assert.equal(!both.ok && both.reason === 'failed' && both.path, 'enforced', 'as in the kernel: never together with another change');
+  assert.equal((await store().save(requestOf(org, { members }))).ok, true);
+  org = store().org!;
+  const refused = await store().save(requestOf(org, { enforced: true }));
   assert.equal(refused.ok, false);
   assert.equal(!refused.ok && refused.reason, 'notReady');
   const codes = !refused.ok && refused.reason === 'notReady' ? refused.diagnostics.filter((d) => d.severity === 'error').map((d) => d.code) : [];
   assert.deepEqual(codes, ['NO_SUPERVISOR_ELIGIBLE', 'NO_REVIEWER_PATH']);
   assert.equal(store().org!.enforced, false);
-  const done = await store().save(requestOf(org, { enforced: true, members, acknowledge: codes }));
+  const done = await store().save(requestOf(org, { enforced: true, acknowledge: codes }));
   assert.equal(done.ok, true);
   assert.equal(store().org!.enforced, true);
 });
