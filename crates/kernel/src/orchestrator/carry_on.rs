@@ -222,10 +222,13 @@ fn changes_files(task: &Value) -> bool {
 /// What `task` delivered before the user's "go on", when that was a change of files; none in any other run. A check
 /// changes nothing however well it is done: it is judged by what it says, like the first time.
 pub fn kept(run: &Run, task: &Value) -> Option<Kept> {
-    if !going_on(run) || !changes_files(task) {
+    going_on(run).then(|| kept_of(&run.attempts(), task))?
+}
+
+fn kept_of(attempts: &[Value], task: &Value) -> Option<Kept> {
+    if !changes_files(task) {
         return None;
     }
-    let attempts = run.attempts();
     let delivered = || attempts.iter().filter(|a| a["taskId"] == task["id"] && a["receipt"] == "PASSED" && a["after"].is_string());
     delivered().find(|a| a["before"] != a["after"])?;
     Some(Kept { cut: delivered().next_back()?["unfinished"].is_string() })

@@ -276,6 +276,10 @@ fn a_check_is_never_taken_as_done_since_it_changed_nothing() {
         (json!({"role": "docs", "writeScope": []}), false),
     ] {
         assert_eq!(changes_files(&task), changes, "{task}");
+        let mut one = task.clone();
+        one["id"] = json!("one");
+        let before = [json!({"taskId": "one", "receipt": "PASSED", "before": "a", "after": "b", "unfinished": WHY})];
+        assert_eq!(kept_of(&before, &one), changes.then_some(Kept { cut: true }), "{task}");
     }
 }
 
