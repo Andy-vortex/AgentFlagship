@@ -131,10 +131,10 @@ test('office3d perf: an office left alone is counted by the frames of the page, 
   void sent(watchAlone)(page, ['quiet', 'rest'], 2000).then(r => { got = r; });
   for (let i = 0; i < 200; i++) frame('full', 1);
   for (let i = 0; i < 50; i++) frame('quiet', 4);
-  // Somebody walks by: what was counted before does not do.
+  // Somebody walks by: that is not counted, what was before it is.
   for (let i = 0; i < 30; i++) frame('gentle', 1);
   n = 0;
-  for (let i = 0; i < 102; i++) { frame('quiet', 4); await null; }
+  for (let i = 0; i < 55; i++) { frame('quiet', 4); await null; }
   assert.equal(got, null);
   frame('quiet', 4);
   await null;
@@ -165,7 +165,7 @@ const HIGHEST_CAPS = { mainCalls: 160, shadowCalls: 100, mainTriangles: 45000, g
 const HIGHEST_CROWDED = { mainTriangles: 90000 };
 
 /** An office nobody touches: the low rate of logic/framePace.ts, and what a picture of twelve people, three pets and rain takes. */
-const HIGHEST_IDLE = { picturesPerSecond: 16, drawCallsPerSecond: 1300 };
+const HIGHEST_IDLE = { picturesPerSecond: 16, drawCallsPerSecond: 1300, drawCallsPerPicture: 173 };
 
 test('office3d perf: no cap is higher than it was', () => {
   const { about: why, ...idle } = budget.idle;
@@ -238,9 +238,10 @@ function goodReport(pieces = 65) {
     worst: { cases, switching, changes: ['outfits', 'decors'].map(what => ({ what, turns: 30, before: held({ textureBytes: 5 }), after: held({ textureBytes: 5 }) })) },
     alone: {
       people: 12, renderer: 'ANGLE (some card)', mainThreadShare: 0.1,
-      seen: { mode: 'quiet', ms: 20000, frames: 1200, pictures: 300, calls: 300 * 75 }, hidden: { mode: 'hidden', ms: 5000, frames: 300, pictures: 0, calls: 0 },
+      seen: { mode: 'quiet', ms: 10000, frames: 600, pictures: 150, calls: 150 * 75 }, hidden: { mode: 'hidden', ms: 3000, frames: 180, pictures: 0, calls: 0 },
+      fullest: { mode: 'quiet', ms: 10000, frames: 600, pictures: 80, calls: 80 * 150 }, machine: { mode: 'quiet', ms: 5000, frames: 300, pictures: 75, calls: 75 * 75, pictureMs: 1.2 },
     },
-    pages: ['left alone', 'CROWD', 'L0 furnished', 'L3 furnished', 'L5 furnished', 'L6 furnished', 'L0 badges', 'L3 badges', 'L5 badges', 'L6 badges', 'L5 looking', 'L6 looking', 'L5 small things', 'L6 small things', 'fullest', 'switching', 'worst cases', 'stand-in team'].map(name => ({ name, errors: [], blocked: [] })),
+    pages: ['left alone', 'left alone at its fullest', 'left alone on this machine', 'CROWD', 'L0 furnished', 'L3 furnished', 'L5 furnished', 'L6 furnished', 'L0 badges', 'L3 badges', 'L5 badges', 'L6 badges', 'L5 looking', 'L6 looking', 'L5 small things', 'L6 small things', 'fullest', 'switching', 'worst cases', 'stand-in team'].map(name => ({ name, errors: [], blocked: [] })),
   };
 }
 const judged = (change, report = goodReport()) => { change(report); return judgeReport(report, caps); };
@@ -266,10 +267,10 @@ test('office3d perf: any one scene left out fails and is named, whatever kind it
     assert.deepEqual(judgeReport(report, caps), gone);
     left += 1;
   }
-  assert.equal(left, 2 + 4 + 64 + 6 + 2 + 18 + 2 * (6 + 10) + 2 * (8 + 9 + 11 + 12) + 2 * (11 + 12) + 12);
+  assert.equal(left, 2 + 4 + 64 + 6 + 2 + 20 + 2 * (6 + 10) + 2 * (8 + 9 + 11 + 12) + 2 * (11 + 12) + 12);
   // The three that are no part of a list.
   assert.deepEqual(['20 people', 'baseline before unmounting', 'baseline with 20 members'].filter(name => !SCENES.includes(name)), []);
-  assert.deepEqual(judged(r => { delete r.alone; }), ['scene not measured: left alone', 'scene not measured: left alone, hidden']);
+  assert.deepEqual(judged(r => { delete r.alone; }), ['left alone', 'left alone, hidden', 'left alone at its fullest', 'left alone on this machine'].map(name => 'scene not measured: ' + name));
   assert.deepEqual(judged(r => { delete r.alone.hidden; }), ['scene not measured: left alone, hidden']);
 });
 
@@ -418,22 +419,40 @@ test('office3d perf: left open from day to night and in a simpler picture, no pr
   }
 });
 
-test('office3d perf: an office left alone costs no more than its caps, lives, and draws nothing that nobody can see', () => {
+test('office3d perf: an office left alone is measured at work, costs no more than its caps, and draws nothing that nobody can see', () => {
   const wrong = change => judged(r => change(r.alone));
-  // Twenty seconds at the cap, and the one picture that may be at either end.
-  assert.deepEqual(wrong(a => { a.seen.pictures = 16 * 20 + 1; }), []);
-  assert.deepEqual(wrong(a => { a.seen.pictures = 16 * 20 + 2; }), ['left alone: picturesPerSecond 16.1 > 16']);
-  assert.match(wrong(a => { a.seen.pictures = 1200; }).join(), /^left alone: picturesPerSecond 60 > 16$/);
-  const { drawCallsPerSecond } = HIGHEST_IDLE;
-  assert.deepEqual(wrong(a => { a.seen.calls = drawCallsPerSecond * 20; }), []);
-  assert.match(wrong(a => { a.seen.calls = drawCallsPerSecond * 21; }).join(), /^left alone: drawCallsPerSecond [\d.]+ > /);
-  assert.match(wrong(a => { a.seen.pictures = 0; }).join(), /^left alone: stands still: 0 pictures in 20 s \(quiet, /);
-  const rests = a => { Object.assign(a.seen, { mode: 'rest', pictures: 0, calls: 0 }); };
-  assert.match(wrong(rests).join(), /^left alone: stands still: 0 pictures in 20 s \(rest, ANGLE/);
-  assert.deepEqual(wrong(a => { rests(a); a.renderer = 'ANGLE (Google, Vulkan 1.3.0 (SwiftShader Device), SwiftShader driver)'; }), []);
-  assert.match(wrong(a => { a.seen = { mode: 'quiet' }; }).join('\n'), /picturesPerSecond NaN > 16/);
-  assert.deepEqual(wrong(a => { a.hidden.pictures = 1; }), ['left alone, hidden: 1 pictures in 5 s nobody can see (hidden)']);
-  assert.deepEqual(wrong(a => { a.hidden.mode = 'quiet'; }), ['left alone, hidden: 0 pictures in 5 s nobody can see (quiet)']);
+  for (const [key, name] of [['seen', 'left alone'], ['fullest', 'left alone at its fullest']]) {
+    const at = change => wrong(a => Object.assign(a[key], change));
+    // Ten seconds at the cap, and the one picture that may be at either end.
+    assert.deepEqual(at({ pictures: 161, calls: 161 * 80 }), []);
+    assert.deepEqual(at({ pictures: 162, calls: 162 * 80 }), [`${name}: picturesPerSecond 16.2 > 16`]);
+    const { drawCallsPerSecond: second, drawCallsPerPicture: picture } = HIGHEST_IDLE;
+    assert.deepEqual(at({ pictures: 100, calls: second * 10 + second / 10 }), []);
+    assert.deepEqual(at({ pictures: 100, calls: second * 10.2 }), [`${name}: drawCallsPerSecond ${second * 1.02} > ${second}`]);
+    assert.deepEqual(at({ pictures: 50, calls: 50 * picture }), []);
+    assert.deepEqual(at({ pictures: 50, calls: 50 * picture + 50 }), [`${name}: drawCallsPerPicture ${picture + 1} > ${picture}`]);
+    // At rest every number is under its cap: that is no pass, whatever the renderer.
+    for (const nothing of [{ mode: 'rest', pictures: 0, calls: 0 }, { pictures: 0 }, { calls: 0 }, { mode: 'rest' }, { mode: 'awake' }, { ms: 0 }, { pictures: undefined }]) {
+      for (const renderer of ['ANGLE (some card)', SOFTWARE]) {
+        const problems = wrong(a => { a.renderer = renderer; a.machine = { ...a.machine, mode: 'rest', pictures: 0, calls: 0 }; Object.assign(a[key], nothing); });
+        assert.equal(problems.length, 1);
+        assert.ok(problems[0].startsWith(`${name}: nothing measured: `), problems[0]);
+      }
+    }
+  }
+  assert.deepEqual(wrong(a => { a.hidden.pictures = 1; }), ['left alone, hidden: 1 pictures in 3 s nobody can see (hidden)']);
+  assert.deepEqual(wrong(a => { a.hidden.mode = 'quiet'; }), ['left alone, hidden: 0 pictures in 3 s nobody can see (quiet)']);
+});
+
+const SOFTWARE = 'ANGLE (Google, Vulkan 1.3.0 (SwiftShader Device), SwiftShader driver)';
+test('office3d perf: without a graphics card an office left alone has to come to rest, with one it may', () => {
+  const machine = (renderer, seen) => judged(r => { r.alone.renderer = renderer; Object.assign(r.alone.machine, seen); });
+  const rests = { mode: 'rest', pictures: 0, calls: 0 };
+  assert.deepEqual(machine('ANGLE (some card)', {}), []);
+  assert.deepEqual(machine('ANGLE (some card)', rests), []);
+  assert.deepEqual(machine(SOFTWARE, rests), []);
+  for (const renderer of [SOFTWARE, 'llvmpipe (LLVM 17.0.6, 256 bits)']) assert.deepEqual(machine(renderer, {}), [`left alone on this machine: 75 pictures in 5000 ms (quiet, ${renderer})`]);
+  for (const seen of [{ ...rests, pictures: 3 }, { pictures: 0 }, { mode: 'full' }, { ...rests, ms: 0 }]) assert.equal(machine('ANGLE (some card)', seen).length, 1);
 });
 
 test('office3d perf: an error or a request to elsewhere on any page fails', () => {

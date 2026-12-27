@@ -15,9 +15,10 @@
     "mainTriangles": 90000
   },
   "idle": {
-    "about": "An office nobody touches (scene 'left alone': 12 people, 3 pets and rain, not in benchmark mode). It keeps moving for as long as it can be seen, at the low rate of packages/ui/src/office3d/logic/framePace.ts (15 pictures a second), so these say what an open window may cost. Counted over 20 seconds at that rate, shadow pass included, by frames of the page and not by a clock of the script. Measured: 14.2 pictures and 1064 draw calls a second (75 a picture), so at most 1125; the caps leave one picture and 15 percent. Hidden, nothing may be drawn at all.",
+    "about": "An office nobody touches, not in benchmark mode, at the low rate of packages/ui/src/office3d/logic/framePace.ts: twelve people with three pets and rain, and the office at its fullest. It keeps moving for as long as it can be seen, so these say what an open window may cost. The scene has to have been at that rate and drawn: at rest there is nothing to hold against a cap, and that fails. Counted for ten seconds, shadow pass included, by frames of the page and not by a clock of the script. The rate gives way to a heavy office, so that its draw calls a second stay under the cap; what it cannot hide is the draw calls of one picture. At 173 of them the rate is 7.5 pictures a second, and an office heavier than that would have to rest (LEAST_FPS). Hidden, nothing may be drawn at all.",
     "picturesPerSecond": 16,
-    "drawCallsPerSecond": 1300
+    "drawCallsPerSecond": 1300,
+    "drawCallsPerPicture": 173
   },
   "targets": {
     "mainCalls": 160,

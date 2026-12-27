@@ -109,7 +109,7 @@ export function countPictures(page) {
 /**
  * Page: what an office that is left alone draws in `ms` milliseconds at one of the `modes` of logic/framePace.ts. Somebody
  * may walk or wave in between: that time is not counted, and neither is the first picture after it, which was asked for
- * before. The rate is worked out from frames of the page, so a slow machine only makes it lower.
+ * before. Going over from one of the modes to another begins again. The rate is worked out from frames of the page, so a slow machine only makes it lower.
  */
 export function watchAlone(page, modes, ms) {
   return new Promise(done => {
@@ -119,7 +119,7 @@ export function watchAlone(page, modes, ms) {
     const look = now => {
       const mode = (page.__AO_OFFICE3D_STATS__ || {}).pace;
       const { calls, pictures } = page.__AO_PERF_DRAWN__;
-      if (mode !== got.mode) Object.assign(got, { mode, ms: 0, frames: 0, pictures: 0, calls: 0 });
+      if (modes.includes(mode) && mode !== got.mode) Object.assign(got, { mode, ms: 0, frames: 0, pictures: 0, calls: 0 });
       steady = modes.includes(mode) && before && before.mode === mode ? steady + 1 : 0;
       if (steady > 2) {
         got.ms += now - before.now;
@@ -241,7 +241,9 @@ export const SCENES = [
   'baseline after 30 decors',
   'left alone',
   'left alone, hidden',
-  ...['left alone', 'stand-in team', 'CROWD', 'worst cases', 'L0 furnished', 'L3 furnished', 'L5 furnished', 'L6 furnished', 'L0 badges', 'L3 badges', 'L5 badges', 'L6 badges', 'L5 looking', 'L6 looking', 'L5 small things', 'L6 small things', 'fullest', 'switching'].map(page => `page (${page})`),
+  'left alone at its fullest',
+  'left alone on this machine',
+  ...['left alone', 'left alone at its fullest', 'left alone on this machine', 'stand-in team', 'CROWD', 'worst cases', 'L0 furnished', 'L3 furnished', 'L5 furnished', 'L6 furnished', 'L0 badges', 'L3 badges', 'L5 badges', 'L6 badges', 'L5 looking', 'L6 looking', 'L5 small things', 'L6 small things', 'fullest', 'switching'].map(page => `page (${page})`),
 ];
 
 /** The office left open: the first state, those it goes through, and how often it goes round all of them before the last look. */
@@ -294,22 +296,28 @@ function lookingProblems({ name, looking, frames }) {
 }
 
 /**
- * An office nobody touches costs power for as long as it is open: no more pictures and draw calls a second than the caps in
- * `idle` of the budget file. And it lives: it may rest only where the picture is at its simplest, which is where a renderer
- * without a graphics card ends up.
+ * An office nobody touches costs power for as long as it is open. First of all it has to have been seen at the low rate, and
+ * drawn: numbers of an office at rest are under every cap and say nothing. Then no more pictures and draw calls a second
+ * than the caps in `idle` of the budget file, and no more draw calls in one picture, which no slow machine can hide.
  */
-function aloneProblems({ mode, ms, pictures, calls }, idle, renderer) {
+function aloneProblems({ mode, ms, pictures, calls }, idle) {
+  if (mode !== 'quiet' || !(pictures > 0) || !(calls > 0) || !(ms > 0)) return [`nothing measured: ${pictures} pictures and ${calls} draw calls in ${ms} ms (${mode})`];
   const problems = [];
-  for (const [key, n] of [['picturesPerSecond', pictures], ['drawCallsPerSecond', calls]]) {
-    const each = (n * 1000) / ms;
-    // One more than the rate: the time begins and ends anywhere between two pictures.
-    const most = idle[key] + (key === 'picturesPerSecond' ? 1000 / ms : (idle[key] / idle.picturesPerSecond) * (1000 / ms));
-    if (!(each <= most)) problems.push(`${key} ${Number(each.toFixed(2))} > ${idle[key]}`);
-  }
-  if (mode === 'quiet' ? !(pictures > 0) : !(mode === 'rest' && pictures === 0 && /swiftshader|llvmpipe|software|basic render/i.test(renderer))) {
-    problems.push(`stands still: ${pictures} pictures in ${Math.round(ms / 1000)} s (${mode}, ${renderer})`);
-  }
+  const caps = [
+    ['picturesPerSecond', pictures * 1000 / ms, 1000 / ms],
+    ['drawCallsPerSecond', calls * 1000 / ms, (calls / pictures) * (1000 / ms)],
+    ['drawCallsPerPicture', calls / pictures, 0],
+  ];
+  // The time begins and ends anywhere between two pictures, so there may be one more of them than the rate.
+  for (const [key, value, one] of caps) if (!(value <= idle[key] + one)) problems.push(`${key} ${Number(value.toFixed(2))} > ${idle[key]}`);
   return problems;
+}
+
+/** On the machine as it is an office may rest, and one that draws in software has to: a picture there keeps every core busy. */
+function onThisMachine({ mode, ms, pictures }, renderer) {
+  const software = /swiftshader|llvmpipe|software|basic render/i.test(renderer);
+  const right = ms > 0 && (mode === 'rest' ? pictures === 0 : mode === 'quiet' && !software && pictures > 0);
+  return right ? [] : [`${pictures} pictures in ${ms} ms (${mode}, ${renderer})`];
 }
 
 /** Every scene of a report with what is wrong in it, worked out anew from the numbers in the report. */
@@ -372,7 +380,9 @@ export function reportScenes(report, budget) {
     note(`baseline after ${turns} ${what}`, problems);
   }
 
-  if (report.alone) note('left alone', aloneProblems(report.alone.seen, budget.idle, report.alone.renderer));
+  if (report.alone?.seen) note('left alone', aloneProblems(report.alone.seen, budget.idle));
+  if (report.alone?.fullest) note('left alone at its fullest', aloneProblems(report.alone.fullest, budget.idle));
+  if (report.alone?.machine) note('left alone on this machine', onThisMachine(report.alone.machine, report.alone.renderer));
   if (report.alone?.hidden) {
     const { mode, pictures, ms } = report.alone.hidden;
     note('left alone, hidden', mode === 'hidden' && pictures === 0 && ms > 0 ? [] : [`${pictures} pictures in ${Math.round(ms / 1000)} s nobody can see (${mode})`]);
