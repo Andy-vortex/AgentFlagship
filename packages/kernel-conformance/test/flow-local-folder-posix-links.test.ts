@@ -30,7 +30,7 @@ describe('local folder projects on Linux and macOS: links and permissions', { sk
     const { report } = (await w.kernel.api<any>('GET /api/local-projects/{id}', id(project))).body;
     assert.deepEqual([report.totalFiles, report.leftOut.links.total, report.leftOut.links.items.map((i: any) => i.path).sort()],
       [2, Object.keys(links).length, Object.keys(links).sort()]);
-    const copy = Object.entries(tree(path.join(copyOf(w, project), 'mirror'))).filter(([rel]) => !rel.startsWith('.git/'));
+    const copy = Object.entries(tree(path.join(copyOf(w, project), 'mirror')));
     assert.deepEqual(copy.map(([rel, what]) => [rel, what.replace(/^\d+ /u, '')]),
       [['说明.txt', bytes('正文\n')], ['资料/', 'folder'], ['资料/一.txt', bytes('一\n')]]);
     assert.deepEqual([tree(w.folder), tree(outside)], [before, theirs]);

@@ -1,15 +1,14 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { rmSync } from 'node:fs';
 import path from 'node:path';
 import { describe, it, type TestContext } from 'node:test';
 import { kernelLogTail, waitForDelivery } from '../src/flow.js';
 import { traced } from '../src/steps.js';
-import { id, openForWork, recoveryOf, type Work } from './local.js';
-import { bytes, click, deliverWhile, ended, memberIn, raw, tree, tried, undo } from './local-platform.js';
+import { openForWork, recoveryOf, type Work } from './local.js';
+import { bytes, click, deliverWhile, tree, tried, undo } from './local-platform.js';
 
-// Local folder projects on Windows (design ext-local-folder.md 4.7): a file that another program holds, and long
-// paths. What is asserted is the user's folder, byte for byte.
+// Local folder projects on Windows (design ext-local-folder.md 4.7): a file that another program holds. What is
+// asserted is the user's folder, byte for byte.
 
 const skipSuite = process.platform !== 'win32' ? 'Windows-only local folder cases' : false;
 
@@ -126,35 +125,4 @@ describe('local folder projects on Windows', { skip: skipSuite }, () => {
       assert.deepEqual(tree(p.folder), before);
     }));
   }
-
-  it('paths longer than 260 characters, deep and with spaces, are imported, changed, written and undone like any other', { timeout: 170_000 }, traced(async t => {
-    const deep = '深/' + Array.from({ length: 24 }, (_, i) => `第 ${i} 层 folder`).join('/');
-    const wide = '宽/' + '很长的 name '.repeat(16).trim() + '.txt';
-    const gone = deep + '/要删.txt';
-    const p = await openForWork(t, { '说明.txt': '短\n', [deep + '/最里 面.txt']: '最里面\r\n', [wide]: '长名字\n', [gone]: '删我\n' });
-    assert.ok(path.join(p.folder, deep).length > 260);
-    const before = tree(p.folder);
-    const project = (await p.kernel.api<any>('GET /api/local-projects')).body.projects[0];
-    const { report } = (await p.kernel.api<any>('GET /api/local-projects/{id}', id(project))).body;
-    assert.deepEqual([report.totalFiles, report.leftOut.unreadable.total], [5, 0], JSON.stringify(report));
-    assert.ok(report.notes.longPaths.items.some((i: any) => i.path === deep + '/最里 面.txt'), 'the report does not warn of the long path: ' + JSON.stringify(report.notes));
-    const copy = tree(p.mirror);
-    for (const rel of [deep + '/最里 面.txt', wide, gone]) assert.equal(copy[rel], before[rel]);
-    let seen: Record<string, string> = {};
-    const run = await deliverWhile(p, { '说明.txt': '成员写的\n', [deep + '/最里 面.txt']: '成员改的\r\n', [wide]: '成员改的 2\n', [deep + '/再深 一层/新的.txt']: '新的\n' }, async () => {
-      seen = tree(memberIn(p));
-      rmSync(raw(path.join(memberIn(p), gone)));
-    });
-    assert.equal(seen[gone], before[gone]);
-    const receipt = await waitForDelivery(p.kernel, p.sessionId, run, ended) as any;
-    assert.equal(receipt.reason, 'MERGED', state(p, receipt));
-    const { [gone]: _gone, ...kept } = before;
-    assert.deepEqual(tree(p.folder), {
-      ...kept, '说明.txt': bytes('成员写的\n'), [deep + '/最里 面.txt']: bytes('成员改的\r\n'), [wide]: bytes('成员改的 2\n'),
-      [deep + '/再深 一层/']: 'folder', [deep + '/再深 一层/新的.txt']: bytes('新的\n'),
-    });
-    const undone = await undo(p, run, receipt);
-    assert.equal(undone.status, 200, JSON.stringify(undone.body));
-    assert.deepEqual(tree(p.folder), before);
-  }));
 });

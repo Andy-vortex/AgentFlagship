@@ -1,15 +1,15 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { chmodSync, realpathSync } from 'node:fs';
+import { chmodSync, realpathSync, rmSync } from 'node:fs';
 import path from 'node:path';
 import { describe, it } from 'node:test';
 import { kernelLogTail, waitForDelivery } from '../src/flow.js';
 import { traced } from '../src/steps.js';
-import { deliver, openForWork, type Work } from './local.js';
-import { bytes, click, tree, tried, undo } from './local-platform.js';
+import { deliver, id, openForWork, type Work } from './local.js';
+import { bytes, click, deliverWhile, ended, memberIn, raw, tree, tried, undo } from './local-platform.js';
 
-// Local folder projects on Windows: read-only and hidden files. What is asserted is the user's file, its bytes and
-// its attributes.
+// Local folder projects on Windows (design ext-local-folder.md 4.7): long paths, read-only and hidden files. What is
+// asserted is the user's folder, byte for byte, and the attributes of the file.
 
 const skipSuite = process.platform !== 'win32' ? 'Windows-only local folder cases' : false;
 const state = (p: Work, receipt: unknown): string => JSON.stringify(receipt) + kernelLogTail(p.kernel);
@@ -19,7 +19,38 @@ function attributes(file: string): string {
   return execFileSync('attrib', [realpathSync.native(file)], { encoding: 'latin1', windowsHide: true }).slice(0, 20).replaceAll(' ', '');
 }
 
-describe('local folder projects on Windows: file attributes', { skip: skipSuite }, () => {
+describe('local folder projects on Windows: long paths and file attributes', { skip: skipSuite }, () => {
+  it('paths longer than 260 characters, deep and with spaces, are imported, changed, written and undone like any other', { timeout: 170_000 }, traced(async t => {
+    const deep = '深/' + Array.from({ length: 24 }, (_, i) => `第 ${i} 层 folder`).join('/');
+    const wide = '宽/' + '很长的 name '.repeat(16).trim() + '.txt';
+    const gone = deep + '/要删.txt';
+    const p = await openForWork(t, { '说明.txt': '短\n', [deep + '/最里 面.txt']: '最里面\r\n', [wide]: '长名字\n', [gone]: '删我\n' });
+    assert.ok(path.join(p.folder, deep).length > 260);
+    const before = tree(p.folder);
+    const project = (await p.kernel.api<any>('GET /api/local-projects')).body.projects[0];
+    const { report } = (await p.kernel.api<any>('GET /api/local-projects/{id}', id(project))).body;
+    assert.deepEqual([report.totalFiles, report.leftOut.unreadable.total], [5, 0], JSON.stringify(report));
+    assert.ok(report.notes.longPaths.items.some((i: any) => i.path === deep + '/最里 面.txt'), 'the report does not warn of the long path: ' + JSON.stringify(report.notes));
+    const copy = tree(p.mirror);
+    for (const rel of [deep + '/最里 面.txt', wide, gone]) assert.equal(copy[rel], before[rel]);
+    let seen: Record<string, string> = {};
+    const run = await deliverWhile(p, { '说明.txt': '成员写的\n', [deep + '/最里 面.txt']: '成员改的\r\n', [wide]: '成员改的 2\n', [deep + '/再深 一层/新的.txt']: '新的\n' }, async () => {
+      seen = tree(memberIn(p));
+      rmSync(raw(path.join(memberIn(p), gone)));
+    });
+    assert.equal(seen[gone], before[gone]);
+    const receipt = await waitForDelivery(p.kernel, p.sessionId, run, ended) as any;
+    assert.equal(receipt.reason, 'MERGED', state(p, receipt));
+    const { [gone]: _gone, ...kept } = before;
+    assert.deepEqual(tree(p.folder), {
+      ...kept, '说明.txt': bytes('成员写的\n'), [deep + '/最里 面.txt']: bytes('成员改的\r\n'), [wide]: bytes('成员改的 2\n'),
+      [deep + '/再深 一层/']: 'folder', [deep + '/再深 一层/新的.txt']: bytes('新的\n'),
+    });
+    const undone = await undo(p, run, receipt);
+    assert.equal(undone.status, 200, JSON.stringify(undone.body));
+    assert.deepEqual(tree(p.folder), before);
+  }));
+
   it('a read-only file is a conflict that says so, and is written once the user takes that off', { timeout: 170_000 }, traced(async t => {
     const p = await openForWork(t, { '只读.txt': '第一版\n', '旁边.txt': '一\n' });
     const file = path.join(p.folder, '只读.txt');

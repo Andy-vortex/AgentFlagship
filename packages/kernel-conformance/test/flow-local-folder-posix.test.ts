@@ -132,21 +132,31 @@ describe('local folder projects on Linux and macOS', { skip: skipSuite }, () => 
     const back = await undo(p, plain, first);
     assert.equal(back.status, 200, JSON.stringify(back.body));
     assert.deepEqual(tree(p.folder), before);
+  }));
 
-    // As Git does it: the old name is gone and the new one is there.
-    const moved = await deliverWhile(p, { 'src/b.txt': 'b\n' }, async () => {
-      execFileSync('git', ['mv', 'src/Readme.md', 'src/README.md'], { cwd: memberIn(p), stdio: 'pipe' });
-    });
-    const second = await waitForDelivery(p.kernel, p.sessionId, moved, tried) as any;
-    if (disk.ignoresCase) {
-      assert.equal(second.writeBack.state, 'refused', state(p, second));
-      assert.match(second.writeBack.message, /src\/README\.md：和“src\/Readme\.md”只差大小写/u);
-      assert.deepEqual(tree(p.folder), before);
-    } else {
-      assert.equal(second.reason, 'MERGED', state(p, second));
-      assert.deepEqual(tree(p.folder), { ...others, 'src/README.md': before['src/Readme.md'], 'src/b.txt': '644 ' + bytes('b\n') });
-      const undone = await undo(p, moved, second);
-      assert.equal(undone.status, 200, JSON.stringify(undone.body));
+  it('a name the member changed only in its case with git mv: refused where the disk takes both for one, and never lost', { timeout: 170_000 }, traced(async t => {
+    const p = await openForWork(t, { 'src/Readme.md': '第一版\n' });
+    const before = tree(p.folder);
+    const { 'src/Readme.md': original, ...others } = before;
+    for (const [file, content] of [['src/a.txt', '改了名也改了字\n'], ['src/b.txt', null]] as const) {
+      const run = await deliverWhile(p, { [file]: 'x\n' }, async () => {
+        execFileSync('git', ['mv', 'src/Readme.md', 'src/README.md'], { cwd: memberIn(p), stdio: 'pipe' });
+        if (content) writeFileSync(path.join(memberIn(p), 'src', 'README.md'), content);
+      });
+      const receipt = await waitForDelivery(p.kernel, p.sessionId, run, tried) as any;
+      const now = tree(p.folder);
+      assert.equal(Object.keys(now).filter(name => name.toLowerCase() === 'src/readme.md').length, 1,
+        `the user's file; the folder is now ${JSON.stringify(now)}, the user was told: ${receipt.writeBack.message}`);
+      if (disk.ignoresCase) {
+        assert.equal(receipt.writeBack.state, 'refused', state(p, receipt));
+        assert.match(receipt.writeBack.message, /src\/README\.md：和“src\/Readme\.md”只差大小写/u);
+        assert.equal((await click(p, run, 'end')).status, 200);
+      } else {
+        assert.equal(receipt.reason, 'MERGED', state(p, receipt));
+        assert.deepEqual(now, { ...others, 'src/README.md': content ? '644 ' + bytes(content) : original, [file]: '644 ' + bytes('x\n') });
+        const undone = await undo(p, run, receipt);
+        assert.equal(undone.status, 200, JSON.stringify(undone.body));
+      }
       assert.deepEqual(tree(p.folder), before);
     }
   }));

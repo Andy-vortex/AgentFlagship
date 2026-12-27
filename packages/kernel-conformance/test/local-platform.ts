@@ -10,11 +10,12 @@ export const raw = (file: string): string => process.platform === 'win32' ? '\\\
 
 /**
  * Every entry of the folder by its name as the disk gives it: what it is, its bytes, and on Linux and macOS its
- * permission bits. No link is followed.
+ * permission bits. No link is followed. The repository of a copy, which Git works in meanwhile, is left out.
  */
 export function tree(folder: string, rel = ''): Record<string, string> {
   const out: Record<string, string> = {};
   for (const name of readdirSync(raw(path.join(folder, rel))).sort()) {
+    if (name === '.git') continue;
     const at = rel ? rel + '/' + name : name;
     const file = raw(path.join(folder, at));
     const stat = lstatSync(file);
