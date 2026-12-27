@@ -129,13 +129,14 @@ export function gesturePose(gesture: Gesture, t: number, out: GesturePose): Gest
   if (!(t > 0) || t >= end) return out;
   switch (gesture) {
     case 'pump': {
-      // Yes! Turned to the user, the fist goes up over the head twice, the second time with a jump.
+      // Yes! Turned to the user, the fist goes up over the head and stays there: one short pull down, never below the
+      // shoulder, and up again with a jump. The other hand hangs at the side.
       const w = hold(t, end, 0.2, 0.3);
-      const up = Math.max(ramp(t, 0.12, 0.34) * (1 - ramp(t, 0.6, 0.8)), ramp(t, 0.86, 1.06) * (1 - ramp(t, 1.5, 1.75)));
+      const up = ramp(t, 0.1, 0.32) * (1 - ramp(t, 1.5, 1.75)) * (1 - 0.4 * bump(t, 0.55, 0.98));
       aim(out.right, -0.62 + 0.02 * up, -0.35 + 1.17 * up, 0.62 - 0.38 * up, w);
       out.reach = REACH_UP * w * up;
-      aim(out.left, 0.8, -0.42, 0.42, w * 0.8);
-      out.crouch = Math.max(0.6 * bump(t, 0.62, 0.98), 0.6 * bump(t, 1.28, 1.62));
+      aim(out.left, 0.5, -0.8, 0.3, w * 0.8);
+      out.crouch = 0.25 * Math.max(bump(t, 0.62, 0.98), bump(t, 1.28, 1.62));
       out.lift = jump(t, 0.9, 1.34, CHEER_HOP) - CROUCH_DROP * out.crouch;
       out.headPitch = w * (0.04 - 0.16 * up);
       out.torsoRoll = 0.07 * w * up;

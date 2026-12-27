@@ -71,3 +71,28 @@ for (const level of [2, 6]) {
   });
 }
 
+test('the fist of joy: from the moment it is up until it comes down for good it is above the shoulder, and the knees hardly bend', async () => {
+  const s = await office(2, () => ({ working: false }));
+  const who = s.base.people.find(p => p.spot.pose === 'stand')!.id;
+  assert.ok(playGesture(who, { gesture: 'pump', at: 'user' }));
+  const v = new THREE.Vector3();
+  const legs = () => s.of(who).getObjectByName('leg-left')!.quaternion.clone();
+  const straight = legs();
+  let bent = 0;
+  const fists = ['arm-left', 'arm-right'].map(() => Infinity);
+  for (let t = 0.05; t < GESTURE_SECONDS.pump; t += 0.05) {
+    await s.m.play(0.05);
+    s.m.scene.updateMatrixWorld(true);
+    bent = Math.max(bent, legs().angleTo(straight));
+    if (t < 0.45 || t > 1.45) continue;
+    ['arm-left', 'arm-right'].forEach((name, i) => {
+      const arm = s.of(who).getObjectByName(name)!;
+      const hand = v.set(i === 0 ? HAND : -HAND, 0, 0).applyMatrix4(arm.matrixWorld).y;
+      fists[i] = Math.min(fists[i], hand - arm.matrixWorld.elements[13]);
+    });
+  }
+  // Every sixth person or so does it with the left one.
+  assert.ok(Math.max(...fists) > 0.05, `the fist sinks to ${Math.max(...fists).toFixed(3)} above the shoulder`);
+  assert.ok(bent < 0.5, `no horse stance: the legs turn by ${bent.toFixed(2)}`);
+});
+
