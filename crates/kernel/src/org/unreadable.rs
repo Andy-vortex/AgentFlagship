@@ -16,20 +16,47 @@ use crate::util;
 pub const CODE: &str = "ORG_UNREADABLE";
 /// What a session is told.
 pub const REFUSED: &str = "组织架构的数据读不出来，所以没有放行。在“设置 → 团队 → 组织架构”里能看到坏在哪里，也能关掉限制。";
+/// 409 of the same when the data was not reached this time, which says nothing about the data.
+pub const NOT_READ_CODE: &str = "ORG_NOT_READ";
+/// What a session is told then. Nothing is allowed either.
+pub const NOT_READ: &str = "组织架构的数据这一刻没有读到（数据库正忙，或者暂时打不开），所以先没有放行。请过一会儿再试。";
 /// How many places are named; the rest is counted.
 const NAMED: usize = 5;
 
 /// The error of a question to the organization, in the user's words. The cause goes to the log only.
 pub fn refused(error: rusqlite::Error) -> ApiError {
-    let mut error = ApiError::from(error).retold(REFUSED, CODE);
+    let (told, code) = if missed(&error) { (NOT_READ, NOT_READ_CODE) } else { (REFUSED, CODE) };
+    let mut error = ApiError::from(error).retold(told, code);
     error.status = axum::http::StatusCode::CONFLICT;
     error
+}
+
+/// Whether the data was not reached at all, so that another try may well succeed: the database is locked, or
+/// its file cannot be opened or read now. Anything else was read and is damaged.
+fn missed(error: &rusqlite::Error) -> bool {
+    use rusqlite::ErrorCode::*;
+    error.sqlite_error_code().is_some_and(|code| {
+        matches!(
+            code,
+            DatabaseBusy
+                | DatabaseLocked
+                | OperationInterrupted
+                | OutOfMemory
+                | SystemIoFailure
+                | CannotOpen
+                | FileLockingProtocolFailed
+                | PermissionDenied
+        )
+    })
 }
 
 /// The stored organization, or 409 with what is damaged and, in `limits`, whether it holds everybody up
 /// now (`on`) or not (`off`).
 pub fn load(conn: &Connection, enforceable: bool) -> ApiResult<Org> {
     store::load(conn).map_err(|error| {
+        if missed(&error) {
+            return refused(error);
+        }
         let mut told = refused(error);
         told.message = format!("组织架构的数据读不出来：{}。", damage(conn));
         // A switch that cannot be read counts as on, as it does for whoever asks for permission.
@@ -76,12 +103,19 @@ fn broken<T: DeserializeOwned>(conn: &Connection, sql: &str, kind: &str, part: &
     Ok(())
 }
 
-/// The user's way out: the limits go off although the organization cannot be read. One that can be read is
-/// switched off as every other change is made, with its revision.
+/// The user's way out: the limits go off although the organization cannot be read, or cannot be saved as it
+/// is because the position of a member is not there. Any other is switched off as every other change is
+/// made, with its revision.
 pub fn switch_off(conn: &mut Connection) -> ApiResult<()> {
-    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    if store::load(&tx).is_ok() {
-        return Err(ApiError::conflict("组织架构现在读得出来了，这次没有改动。请刷新后在页面里开关限制。", Some("REVISION_CONFLICT")));
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate).map_err(refused)?;
+    match store::load(&tx) {
+        Ok(org) if !org.draft.members.iter().any(|m| org.draft.is_lost(m)) => {
+            let why = "组织架构现在读得出来，也没有人的职位找不到，这次没有改动。请刷新后在页面里开关限制。";
+            return Err(ApiError::conflict(why, Some("REVISION_CONFLICT")));
+        }
+        // Not known to be damaged: nothing is written over it.
+        Err(error) if missed(&error) => return Err(refused(error)),
+        _ => (),
     }
     let now = util::now_ms();
     if tx.execute("UPDATE org_settings SET enforced = 0, revision = revision + 1, updated_at = ?1 WHERE id = 1", [now])? == 0 {

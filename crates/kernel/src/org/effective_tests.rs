@@ -3,7 +3,7 @@ use serde_json::{Map, Value, json};
 use super::effective::{Applied, Code, Company, Effective, RUN_KEY, Rule, Way, draft_in_force, of_run, read_in_force, stamp, tasks_taken};
 use super::model::{Draft, TaskRole};
 use super::unreadable::REFUSED;
-use super::{model, store};
+use super::{model, store, unreadable};
 use crate::orchestrator::exit_confirm::test_state;
 
 const WAYS: [Way; 6] = Way::KNOWN;
@@ -129,6 +129,7 @@ fn a_member_whose_position_is_gone_may_do_nothing() {
         }
     }
     let e = applied.effective("lost");
+    assert_eq!(e, shut_out());
     assert!(!e.can_supervise && !e.can_review && !e.can_write && e.roles.is_empty() && !e.allows_skill("a") && !e.allows_tool("x"));
     assert_eq!(applied.delivery_scope("lost", None), Some(vec![]));
     let told = "“小码”的职位在组织架构里找不到了，不知道它允许什么，所以没有放行。可以在“设置 → 团队 → 组织架构”里改。";
@@ -144,6 +145,11 @@ fn a_member_whose_position_is_gone_may_do_nothing() {
     let refusal = applied.may_review("boss", &["codex", "lost"]).unwrap_err();
     assert_eq!((refusal.code, refusal.rule), (Code::ReviewRank, Rule::G2));
     assert!(refusal.message("老板").contains("有人的职位在组织架构里找不到了"), "{}", refusal.message("老板"));
+    let named = applied.may_review("boss", &["lost", "codex", "lost"]).unwrap_err().naming(|id| format!("成员 {id}"));
+    assert_eq!(
+        named.message("老板"),
+        "这一轮干活的人里，有人的职位在组织架构里找不到了（“成员 lost”），比不出职级，不能由“老板”复核。可以在“设置 → 团队 → 组织架构”里改。"
+    );
     let level = applied.may_review("codex", &["boss"]).unwrap_err();
     assert!(level.message("小码").contains("职级没有高过"), "{}", level.message("小码"));
 
@@ -551,26 +557,131 @@ fn a_run_keeps_the_organization_it_began_with() {
     for old in [json!({}), json!({ "phase": "PREPARING" }), json!({ "org": null }), Value::Null] {
         assert_eq!(of_run(&old).unwrap(), None, "{old}");
     }
-    for damaged in [
-        json!(1),
-        json!({}),
-        json!({ "rules": {}, "positions": [], "members": [] }),
-        {
-            let mut newer = saved.clone();
-            newer["more"] = json!(true);
-            newer
-        },
-        {
-            // A member's position the record does not have.
-            let mut lost = saved.clone();
-            lost["positions"] = json!([]);
-            lost
-        },
-    ] {
+    for damaged in [json!(1), json!({}), json!({ "rules": {}, "positions": [], "members": [] }), {
+        let mut newer = saved.clone();
+        newer["more"] = json!(true);
+        newer
+    }] {
         let error = of_run(&json!({ "org": damaged })).unwrap_err();
         assert_eq!(error.status, axum::http::StatusCode::CONFLICT);
         assert!(error.message.contains("重新规划"));
     }
+    // A member's position the record does not have: about that member alone, not about the record.
+    let mut lost = saved.clone();
+    lost["positions"] = json!([]);
+    let lost = of_run(&json!({ "org": lost })).unwrap().unwrap();
+    assert_eq!((lost.effective("claude"), lost.effective("free")), (shut_out(), Effective::unrestricted()));
+}
+
+/// Everything a member could be allowed, closed.
+fn shut_out() -> Effective {
+    Effective {
+        can_supervise: false,
+        can_review: false,
+        can_write: false,
+        roles: vec![],
+        auto_dispatch: false,
+        advisable: false,
+        mentionable: false,
+        mcp_dispatchable: false,
+        recovery_pickable: false,
+        write_scope: Some(vec![]),
+        time_limit_secs: None,
+        max_tasks_per_run: None,
+        max_attempts: None,
+        skills: Some(vec![]),
+        mcp_tools: Some(vec![]),
+    }
+}
+
+// R9-R: whichever position is cut out of a run's record, its holder may do nothing in the run, whatever the
+// organization of now allows him, and nobody else may do anything he could not before.
+#[test]
+fn a_position_cut_out_of_a_record_shuts_out_its_holder_alone() {
+    let mut draft = org(
+        json!([
+            position(1, json!({})),
+            position(4, json!({ "canReview": false, "writeScope": ["src/"], "maxTasksPerRun": 2 })),
+            position(6, json!({ "mentionable": false, "roles": ["docs"], "skills": ["a"], "mcpTools": [] })),
+        ]),
+        json!([
+            seat("boss", Some("p1"), Some("~user")),
+            seat("codex", Some("p4"), Some("boss")),
+            seat("kimi", Some("p6"), Some("codex")),
+            seat("free", None, None)
+        ]),
+    );
+    for rules in [(false, false), (true, false), (false, true), (true, true)] {
+        draft.rules = model::Rules { subtree_dispatch: rules.0, reviewer_outranks: rules.1 };
+        let mut run = Map::new();
+        stamp(&mut run, now(&draft).company());
+        let whole = of_run(&Value::Object(run.clone())).unwrap();
+        // Later the user takes every limit but the switch back.
+        let loose = org(json!([]), json!([]));
+        let present = Company::of(&loose);
+        let before = Applied::between(whole, present.clone());
+        for (i, holder) in ["boss", "codex", "kimi"].into_iter().enumerate() {
+            let mut cut = Value::Object(run.clone());
+            cut["org"]["positions"].as_array_mut().unwrap().remove(i);
+            let after = Applied::between(of_run(&cut).unwrap(), present.clone());
+            assert_eq!(after.effective(holder), shut_out(), "{holder}");
+            assert!(
+                after.may_supervise(holder).is_err() && after.may_review(holder, &["free"]).is_err() && !after.may_plan_for("boss", holder)
+            );
+            for agent in ["boss", "codex", "kimi", "free"] {
+                if agent != holder {
+                    assert_eq!(after.effective(agent), before.effective(agent), "{holder} {agent}");
+                    assert_eq!(after.may_supervise(agent), before.may_supervise(agent));
+                }
+                assert!(before.may_plan_for("boss", agent) || !after.may_plan_for("boss", agent));
+                for worker in ["boss", "codex", "kimi", "free"] {
+                    assert!(
+                        before.may_review(agent, &[worker]).is_ok() || after.may_review(agent, &[worker]).is_err(),
+                        "{holder} {agent} {worker}"
+                    );
+                }
+                for way in WAYS.into_iter().chain([Way::Unknown]) {
+                    for job in [task(None, None), task(Some("docs"), Some(&["src/a"])), task(Some("verify"), None)] {
+                        let takes = |org: &Applied| org.may_take(agent, &job, way, "boss", 0).is_ok();
+                        assert!(takes(&before) || !takes(&after), "{holder} {agent} {way:?} {job}");
+                        assert!(agent != holder || !takes(&after), "{holder} {way:?} {job}");
+                    }
+                }
+            }
+        }
+    }
+}
+
+// R9-R: a locked database says nothing about the data: nothing is allowed, and the user is told to try again
+// rather than that the data is damaged. The same connection reads it once the lock is gone.
+#[test]
+fn a_database_that_is_locked_is_not_damaged() {
+    let dir = crate::util::test_dir("org-locked");
+    let mut conn = crate::db::open_database(&dir).unwrap().conn;
+    let mut draft = store::load(&conn).unwrap().draft;
+    draft.enforced = true;
+    assert!(store::replace(&mut conn, 1, draft, |_, _| Ok(())).is_ok());
+    // Without the write-ahead log a writer keeps readers out.
+    conn.pragma_update_and_check(None, "journal_mode", "DELETE", |_| Ok(())).unwrap();
+    conn.busy_timeout(std::time::Duration::ZERO).unwrap();
+    let other = rusqlite::Connection::open(dir.join("history.db")).unwrap();
+    other.execute_batch("BEGIN EXCLUSIVE").unwrap();
+    let told = "组织架构的数据这一刻没有读到（数据库正忙，或者暂时打不开），所以先没有放行。请过一会儿再试。";
+    let asked = [
+        Applied::now(&conn).map(drop).unwrap_err(),
+        unreadable::load(&conn, true).map(drop).unwrap_err(),
+        unreadable::switch_off(&mut conn).unwrap_err(),
+    ];
+    for error in asked {
+        let status = axum::http::StatusCode::CONFLICT;
+        assert_eq!((error.status, error.code, error.message.as_str()), (status, Some("ORG_NOT_READ"), told));
+    }
+    other.execute_batch("ROLLBACK").unwrap();
+    assert!(Applied::now(&conn).unwrap().in_force(), "the switch was not touched");
+
+    // A file that is no database, or a table that is gone, is damage.
+    conn.execute_batch("DROP TABLE org_settings").unwrap();
+    assert_eq!(Applied::now(&conn).unwrap_err().code, Some("ORG_UNREADABLE"));
 }
 
 // R3a: a run asks its record and the database. Loosening later does not widen it, and the sentence says

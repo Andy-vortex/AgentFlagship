@@ -448,6 +448,11 @@ fn reporting_cycles(members: &[Member]) -> Vec<usize> {
 }
 
 impl Draft {
+    /// The member holds a position that is not there (only after an edit by hand); such a draft cannot be saved.
+    pub fn is_lost(&self, member: &Member) -> bool {
+        member.position_id.as_ref().is_some_and(|id| !self.positions.iter().any(|p| p.id == *id))
+    }
+
     /// Checks everything and leaves the draft as it is stored: texts trimmed, positions and
     /// departments by `sortOrder` and id, members by id. The first fault, if there is one; paths in a
     /// refusal name the order given.

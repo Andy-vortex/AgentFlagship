@@ -238,11 +238,11 @@ async fn plan_again(state: &Shared, session_id: &str, req: CardRequest) -> Resul
         };
         let card = store::update_message(tx, &placeholder_id, patch)?;
         let session = store::set_status(tx, &sid, "AWAITING_PLAN_APPROVAL", None)?;
-        Ok(Stored::InTime(card.unwrap_or_default(), session))
+        Ok(Stored::InTime(card.unwrap_or_default(), session, None))
     });
     let (card, session) =
         match stored.await.map_err(|e| if e.code == Some(STORED_LATER) { Failed::Kept(e.message) } else { Failed::Said(e.message) })? {
-            Stored::InTime(card, session) => (card, session),
+            Stored::InTime(card, session, _) => (card, session),
             Stored::AfterStop(done, session) => {
                 tell_after_stop(state, &done, session, &supervisor).await;
                 return Ok(());

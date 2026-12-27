@@ -12,8 +12,8 @@ use super::skill_use::{self, Role};
 use super::store;
 use super::text::{js_head, js_len};
 use crate::org::effective::Way;
-use crate::repo;
 use crate::server::Shared;
+use crate::{logging, repo};
 
 /// `formatAttachmentsForCli`.
 pub fn attachments_for_cli(attachments: &[Value]) -> String {
@@ -81,8 +81,10 @@ async fn put_back(state: &Shared, before: &Value) {
             store::set_status(conn, sid, status, progress)
         })
         .await;
-    if let Ok(Some(session)) = restored {
-        emit(state, "SESSION_UPDATED", "session", session);
+    match restored {
+        Ok(Some(session)) => emit(state, "SESSION_UPDATED", "session", session),
+        Ok(None) => (),
+        Err(error) => logging::error("SESSION", "点名没有开始，对话的状态没能放回去", json!({"error": error.message})),
     }
 }
 

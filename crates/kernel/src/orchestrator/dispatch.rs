@@ -20,6 +20,7 @@ use super::planner::find_agent;
 use super::{runs, stopping, worker};
 use crate::local::work;
 use crate::org::effective::{self, Way};
+use crate::org::supervise::{self, Needed};
 use crate::server::Shared;
 use crate::{logging, repo, util};
 
@@ -140,24 +141,26 @@ pub async fn dispatch(state: &Shared, session_id: &str, tasks: &[Value], goal: &
             evidence.insert("userApproved".into(), json!(true));
         }
     }
-    if snapshot.is_null() {
-        let ids = sorted.iter().map(|t| t["id"].as_str().unwrap_or_default().to_string());
-        let ways: Vec<(String, Way)> = opts.way.map(|way| ids.map(|id| (id, way)).collect()).unwrap_or_default();
-        evidence.extend(state.db.call(move |conn| effective::start_facts(conn, &ways)).await.map_err(|e| e.message)?);
-    }
     // The thinking level has a say in the model: what was agreed to with one goes on with it.
     let asked = opts.level.or_else(|| lineup::asked_of(&snapshot));
-    evidence.insert("thinking".into(), json!(asked.map(Level::as_str)));
-    let (abort_tx, abort_rx) = watch::channel(false);
     let supervisor = session["supervisorAgentId"].as_str().unwrap_or("claude").to_string();
     // Who may do what: as it was agreed to, or as it is now for a run nobody was asked about.
     let routes = if snapshot.is_null() {
+        let ids = sorted.iter().map(|t| t["id"].as_str().unwrap_or_default().to_string());
+        let ways: Vec<(String, Way)> = opts.way.map(|way| ids.map(|id| (id, way)).collect()).unwrap_or_default();
         let (st, sup, tasks, locks) = (state.clone(), supervisor.clone(), sorted.clone(), opts.locked.clone());
-        let read = move |conn: &mut Connection| Ok(Crew::read(&st, conn, &sup, None, asked)?.routes(&tasks, &locks));
-        state.db.call(read).await.map_err(|e| e.message)?
+        let begin = move |conn: &mut Connection| {
+            let routes = Crew::read(&st, conn, &sup, None, asked)?.routes(&tasks, &locks);
+            supervise::start_facts(&st, conn, &ways, Needed { supervisor: &sup, locked: &locks, tasks: &tasks, routes })
+        };
+        let (facts, routes) = state.db.call(begin).await.map_err(|e| e.message)?;
+        evidence.extend(facts);
+        routes
     } else {
         snapshot["routes"].as_object().map_or_else(|| json!({}), |r| json!(r))
     };
+    evidence.insert("thinking".into(), json!(asked.map(Level::as_str)));
+    let (abort_tx, abort_rx) = watch::channel(false);
     evidence.insert("routes".into(), routes);
     let run = Run {
         run_id: opts.run_id.clone(),

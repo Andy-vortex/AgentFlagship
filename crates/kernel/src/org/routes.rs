@@ -67,8 +67,9 @@ async fn write(State(state): State<Shared>, headers: HeaderMap, body: Body) -> A
     Ok(json_response(status, answer))
 }
 
-/// `POST /api/org/switch-off` → 204: the limits of an organization that cannot be read go off
-/// (`unreadable::switch_off`). Only a click of the user sends it. No event: there is no organization to send.
+/// `POST /api/org/switch-off` → 204: the limits of an organization that cannot be read, or not be saved for a
+/// position that is gone, go off (`unreadable::switch_off`). Only a click of the user sends it. No event:
+/// there may be no organization to send.
 async fn switch_off(State(state): State<Shared>) -> ApiResult<StatusCode> {
     state.db.call(unreadable::switch_off).await?;
     Ok(StatusCode::NO_CONTENT)

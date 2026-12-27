@@ -13,12 +13,13 @@ use super::shown::{self, Yes};
 use super::stopping::{self, Asked};
 use crate::error::ApiError;
 use crate::local::work::{self, Hold};
-use crate::org::effective::{Way, start_facts};
+use crate::org::effective::Way;
+use crate::org::supervise::{self, Needed, start_facts};
 use crate::repo;
 use crate::server::Shared;
 
 /// Why an approval was not taken. With a `code` the user agreed to something else than what holds now
-/// (`shown.rs`), and has to be asked again.
+/// (`shown.rs`), and has to be asked again, or the organization let no run begin; the card still waits.
 #[derive(Debug)]
 pub struct Refusal {
     pub message: String,
@@ -39,7 +40,7 @@ impl From<&str> for Refusal {
 
 impl From<ApiError> for Refusal {
     fn from(error: ApiError) -> Self {
-        let code = error.code.filter(|_| shown::is_refusal(&error));
+        let code = error.code.filter(|_| shown::is_refusal(&error) || supervise::is_refusal(&error));
         Refusal { message: error.message, code }
     }
 }
@@ -313,7 +314,10 @@ pub async fn record_approval(
                 return Err(ApiError::conflict("方案运行标识缺失或已占用", None));
             }
             let mut record = run_record(&session, &supervisor, &plan, &locked, approval, super::store::read_policy(&tx)?);
-            for (key, value) in start_facts(&tx, &ways)? {
+            let tasks = plan["proposedTasks"].as_array().map_or(&[][..], Vec::as_slice);
+            let leads = session["supervisorAgentId"].as_str().unwrap_or("claude");
+            let (facts, routes) = start_facts(&st, &tx, &ways, Needed { supervisor: leads, locked: &locked, tasks, routes })?;
+            for (key, value) in facts {
                 record[key] = value;
             }
             // Whatever starts a task of this run later chooses from these.

@@ -107,11 +107,19 @@ impl Started {
 
     /// Starts one run and gives its id.
     async fn start(&self, how: Start) -> String {
+        self.begin(how).await.unwrap();
+        let runs = self.f.state.orchestrator.registry().all();
+        assert_eq!(runs.len(), 1, "{how:?}");
+        runs[0].1.run_id.clone()
+    }
+
+    /// Asks for one run; `Err` is what the user is told when none begins.
+    async fn begin(&self, how: Start) -> Result<(), String> {
         let (state, session) = (&self.f.state, self.f.session.clone());
         match how {
             Start::Approved => {
                 self.card(three()).await;
-                self.approve(json!({})).await.unwrap();
+                self.approve(json!({})).await?;
             }
             Start::Edited => {
                 self.card(three()).await;
@@ -149,7 +157,7 @@ impl Started {
             }
             Start::Unasked => {
                 self.unasked().await;
-                propose(state, self.proposal()).await.unwrap();
+                propose(state, self.proposal()).await?;
             }
             Start::Mention => {
                 let request = intent::Request {
@@ -163,7 +171,7 @@ impl Started {
                 let directive = intent::parse(&request, &state.agents(None).await.unwrap());
                 let assessment = Assessment { mode: "auto".into(), level: Level::Low, score: 0, reasons: vec![] };
                 let session = state.db.call(move |conn| repo::get_session(conn, &session)).await.unwrap().unwrap();
-                mention::dispatch(state, &session, &directive, &assessment, vec![], "m_user").await.unwrap();
+                mention::dispatch(state, &session, &directive, &assessment, vec![], "m_user").await?;
             }
             Start::Mcp => {
                 self.unasked().await;
@@ -180,12 +188,39 @@ impl Started {
                     .unwrap();
                 let call = json!({ "session_id": session, "agent_id": "qwen", "task_title": "改说明", "execution_spec": "改 说明.txt",
                     "target_files": ["说明.txt"] });
-                tools::call(state, "dispatch_worker", call).await.unwrap();
+                tools::call(state, "dispatch_worker", call).await.map_err(|e| e.message)?;
             }
         }
-        let runs = state.orchestrator.registry().all();
-        assert_eq!(runs.len(), 1, "{how:?}");
-        runs[0].1.run_id.clone()
+        Ok(())
+    }
+
+    async fn sql(&self, sql: String) {
+        self.f.state.db.call(move |conn| Ok(conn.execute_batch(&sql)?)).await.unwrap();
+    }
+
+    /// The position of `who` is not there any more, as after an edit by hand.
+    async fn lose(&self, who: &str) {
+        let change = format!("UPDATE org_members SET position_id = 'pos.gone' WHERE agent_id = '{who}'");
+        self.sql(format!("PRAGMA foreign_keys = OFF; {change}; PRAGMA foreign_keys = ON;")).await;
+    }
+
+    /// No run is at work or on record, and the session does not say that one is.
+    async fn assert_nothing_began(&self, what: &str) {
+        assert_eq!(self.f.state.orchestrator.registry().all().len(), 0, "{what}");
+        let count = "SELECT count(*) FROM app_settings WHERE key LIKE 'orchestration_run:%'";
+        let records: i64 = self.f.state.db.call(move |conn| Ok(conn.query_row(count, [], |r| r.get(0))?)).await.unwrap();
+        assert_eq!(records, 0, "{what}");
+        assert_ne!(self.session().await["planStatus"], "EXECUTING", "{what}");
+    }
+
+    async fn session(&self) -> Value {
+        let sid = self.f.session.clone();
+        self.f.state.db.call(move |conn| repo::get_session(conn, &sid)).await.unwrap().unwrap()
+    }
+
+    async fn messages(&self) -> Vec<Value> {
+        let sid = self.f.session.clone();
+        self.f.state.db.call(move |conn| repo::list_messages(conn, &sid)).await.unwrap()
     }
 
     fn proposal(&self) -> Proposal {
@@ -572,4 +607,122 @@ async fn a_task_without_a_name_starts_nothing() {
     assert!(s.approve(json!({})).await.unwrap_err().contains("任务 ID 无效"));
     assert!(s.f.run("run_p").await.is_none());
     s.f.end().await;
+}
+
+// ---- what lets no run begin ----
+
+/// The ways to begin a run that differ in the code: with a card, without one, and by the dispatcher itself.
+const BEGINNINGS: [Start; 4] = [Start::Approved, Start::Unasked, Start::Mention, Start::Mcp];
+
+/// `organization`, with everybody in the position that allows everything.
+fn staffed(enforced: bool) -> Value {
+    let mut all = organization("员工", 5);
+    all["enforced"] = json!(enforced);
+    all["rules"]["subtreeDispatch"] = json!(false);
+    let seat = |id: &str| json!({ "agentId": id, "positionId": "pos_0000000000000001", "departmentId": null, "reportsTo": null, "personalDuty": "", "limits": {} });
+    all["members"] = json!(["claude", "gemini", "kimi", "qwen"].map(seat));
+    all["positions"][0]["grants"]["writeScope"] = json!([]);
+    all
+}
+
+/// After a refused start: `why` was told, and a plan, which was paid for, waits on its card.
+async fn assert_refused(s: &Started, how: Start, begun: Result<(), String>, why: &str, what: &str) {
+    s.assert_nothing_began(what).await;
+    let messages = s.messages().await;
+    if let Start::Unasked = how {
+        assert_eq!(begun, Ok(()), "{what}: the plan itself is there");
+        let told = messages.last().unwrap();
+        assert_eq!((&told["senderName"], &told["type"]), (&json!("组织架构"), &json!("SYSTEM_EVENT")), "{what}");
+        assert_eq!(told["content"], format!("方案没有自动开始，留在方案卡上等你批准。{why}"), "{what}");
+    } else {
+        assert!(begun.as_ref().is_err_and(|told| told.contains(why)), "{what}: {begun:?}");
+    }
+    if let Start::Unasked | Start::Approved = how {
+        let cards: Vec<&Value> = messages.iter().filter(|m| m["type"] == "PLAN_APPROVAL_CARD").collect();
+        assert_eq!(cards.len(), 1, "{what}");
+        let plan = &cards[0]["planPayload"];
+        assert_eq!((&plan["status"], plan.get("runId")), (&json!("PENDING"), None), "{what}: {plan}");
+        assert_eq!(plan["proposedTasks"].as_array().unwrap().len(), 3, "{what}");
+    }
+}
+
+// What cannot be read lets nothing begin, by any way; the card stays and can be approved once it can.
+#[tokio::test(flavor = "multi_thread")]
+async fn nothing_begins_while_the_organization_cannot_be_read() {
+    for how in BEGINNINGS {
+        let s = Started::new("start-unread").await;
+        s.organize(staffed(true)).await;
+        s.sql("UPDATE org_positions SET grants_json = json_object('was', json(grants_json))".into()).await;
+        let begun = s.begin(how).await;
+        let why = if let Start::Mcp = how { "读不出来" } else { org::unreadable::REFUSED };
+        assert_refused(&s, how, begun, why, &format!("{how:?}")).await;
+        if let Start::Unasked = how {
+            assert_eq!(s.session().await["planStatus"], "AWAITING_PLAN_APPROVAL");
+            s.sql("UPDATE org_positions SET grants_json = json_extract(grants_json, '$.was')".into()).await;
+            let card = s.messages().await.into_iter().find(|m| m["type"] == "PLAN_APPROVAL_CARD").unwrap();
+            let request = json!({ "planId": card["planPayload"]["planId"], "messageId": card["id"], "revisionCount": 0 });
+            approve::as_shown(&s.f.state, &s.f.session, &request).await.unwrap();
+            assert_eq!(s.f.state.orchestrator.registry().all().len(), 1, "approved later, it runs");
+        }
+        s.f.end().await;
+    }
+}
+
+// Whoever does a task or leads and reviews the run has to have a position that is there. The refusal says who
+// it is, what is wrong, and both ways out.
+#[tokio::test(flavor = "multi_thread")]
+async fn nothing_begins_with_somebody_whose_position_is_gone() {
+    for how in BEGINNINGS {
+        // Whoever is first on the list of a task does it; the member a card names need not be.
+        let s = Started::new("start-whole").await;
+        s.organize(staffed(true)).await;
+        let run = s.start(how).await;
+        let routes = s.stored(&run).await["routes"].clone();
+        let worker = routes.as_object().unwrap().values().next().unwrap()[0]["agentId"].as_str().unwrap().to_string();
+        s.f.end().await;
+        for who in [worker.as_str(), "claude"] {
+            let s = Started::new("start-lost").await;
+            s.organize(staffed(true)).await;
+            s.lose(who).await;
+            let begun = s.begin(how).await;
+            if let (Start::Mcp, "claude") = (how, who) {
+                // Who leads may use no tool then; that is said before the start is asked for.
+                s.assert_nothing_began("mcp").await;
+                assert!(begun.unwrap_err().contains("“claude”的职位在组织架构里找不到了"));
+            } else {
+                let why = format!(
+                    "这一轮没有开始：“{who}”的职位在组织架构里找不到了，不知道允许做什么。请在“设置 → 团队 → 组织架构”里重新选一个职位，或者关掉职位限制，然后再试一次。"
+                );
+                assert_refused(&s, how, begun, &why, &format!("{how:?} {who}")).await;
+            }
+            s.f.end().await;
+        }
+    }
+}
+
+// Somebody who takes no part holds nobody up, and is not on the lists of those who could take over. With the
+// limits off nobody is looked at, and the lists are what they were.
+#[tokio::test(flavor = "multi_thread")]
+async fn somebody_who_takes_no_part_does_not_hold_a_run_up() {
+    let listed =
+        |run: &Value| run["routes"].as_object().unwrap().values().any(|l| l.as_array().unwrap().iter().any(|e| e["agentId"] == "kimi"));
+    for how in BEGINNINGS {
+        let s = Started::new("start-bystander").await;
+        s.organize(staffed(true)).await;
+        s.lose("kimi").await;
+        let run = s.start(how).await;
+        assert!(!listed(&s.stored(&run).await), "{how:?}");
+        s.f.end().await;
+
+        let s = Started::new("start-lost-off").await;
+        s.organize(staffed(false)).await;
+        for who in ["claude", "gemini", "kimi", "qwen"] {
+            s.lose(who).await;
+        }
+        let run = s.start(how).await;
+        let run = s.stored(&run).await;
+        assert!(run.get("org").is_none(), "{how:?}");
+        assert_eq!(listed(&run), matches!(how, Start::Approved | Start::Unasked), "{how:?}");
+        s.f.end().await;
+    }
 }

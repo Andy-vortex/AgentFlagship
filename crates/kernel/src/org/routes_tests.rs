@@ -220,6 +220,36 @@ async fn a_missing_settings_row_is_damage_and_comes_back_switched_off() {
     assert_eq!(current(&state, true).await.unwrap()["enforced"], json!(false));
 }
 
+// R9-R: a position that is gone keeps the organization from being saved, so its limits can be switched off
+// without saving it; the page then has it as it was, with a revision of its own.
+#[tokio::test]
+async fn limits_can_be_switched_off_while_a_position_is_gone() {
+    let (_dir, state) = test_state("org-lost-off");
+    let mut body = request(&state).await;
+    body["members"] = json!([member("claude", Some("pos.gm"), None), member("codex", Some("pos.staff"), None)]);
+    assert_eq!(put(&state, &body, true).await.0, StatusCode::OK);
+    let lose = "PRAGMA foreign_keys = OFF; UPDATE org_settings SET enforced = 1;
+                UPDATE org_members SET position_id = 'pos.gone' WHERE agent_id = 'codex'; PRAGMA foreign_keys = ON;";
+    state.db.call(move |conn| Ok(conn.execute_batch(lose)?)).await.unwrap();
+    let before = raw(&state).await;
+    let mut off = request(&state).await;
+    off["enforced"] = json!(false);
+    let (status, refused, _) = put(&state, &off, true).await;
+    assert_eq!((status, &refused["path"]), (StatusCode::BAD_REQUEST, &json!("members[1].positionId")), "{refused}");
+
+    let revision = stored(&state).await.revision;
+    state.db.call(switch_off).await.unwrap();
+    let org = current(&state, true).await.unwrap();
+    assert_eq!((&org["enforced"], &org["revision"]), (&json!(false), &json!(revision + 1)));
+    assert_eq!(raw(&state).await, before, "nothing else was touched");
+    // Once nobody's is gone, the page's own switch does it.
+    let mut mended = request(&state).await;
+    mended["members"][1]["positionId"] = json!("pos.staff");
+    assert_eq!(put(&state, &mended, true).await.0, StatusCode::OK);
+    let error = state.db.call(switch_off).await.unwrap_err();
+    assert_eq!((error.status, error.code), (StatusCode::CONFLICT, Some("REVISION_CONFLICT")));
+}
+
 // R2 acceptance M1: a file whose switch is on, while nothing applies positions, reads as off, can be
 // saved as usual, and that save turns it off.
 #[tokio::test]
@@ -395,6 +425,12 @@ fn each_finding_has_its_case() {
     let mut level = company(outranks, staffed("claude", "codex"));
     level.positions.iter_mut().find(|p| p.id == "pos.manager").unwrap().rank = 2;
     assert_eq!(codes(&diagnose(&level, &two, &[])), ["REVIEWER_RANK_UNSATISFIABLE"]);
+    // Somebody whose position is gone does no work, so nobody has to outrank him.
+    let mut idle = level.clone();
+    idle.members[0].position_id = None;
+    assert_eq!(codes(&diagnose(&idle, &two, &[])), ["REVIEWER_RANK_UNSATISFIABLE"]);
+    idle.members[1].position_id = Some("pos_0000000000000009".into());
+    assert_eq!(codes(&diagnose(&idle, &two, &[])), ["POSITION_LOST"]);
     level.rules.reviewer_outranks = false;
     assert_eq!(codes(&diagnose(&level, &two, &[])), Vec::<String>::new());
 

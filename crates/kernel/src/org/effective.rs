@@ -1,5 +1,5 @@
 //! What positions allow at this moment (ext-roles.md 2 and 3), worked out and nothing else: this
-//! file decides. [`start_facts`] writes down what a run began under (R3b), `supervise` asks for planning
+//! file decides. `supervise::start_facts` writes down what a run began under (R3b) and asks for planning
 //! (R4), `batch_review` before a review and its merge (R6); R5, R7 and R9 are to.
 //!
 //! - Positions only narrow. Every answer comes on top of the kernel's own rules, never instead of
@@ -348,6 +348,8 @@ pub struct Refusal {
     position_name: Option<String>,
     /// The position of the member is not there any more; with G2, the one of somebody who worked on the run.
     lost: bool,
+    /// With G2 and `lost`: who they are.
+    whose: Vec<String>,
     /// Today's organization would allow it; the one the run began under does not.
     pub since_start: bool,
     /// The run does not say how the task came to the member, and one way it may have come is closed.
@@ -355,13 +357,20 @@ pub struct Refusal {
 }
 
 impl Refusal {
+    /// The same with the members of `whose` as the user knows them.
+    pub fn naming(mut self, name_of: impl Fn(&str) -> String) -> Refusal {
+        self.whose = self.whose.iter().map(|id| name_of(id)).collect();
+        self
+    }
+
     /// The sentence for the user; `name` is the member's display name.
     pub fn message(&self, name: &str) -> String {
         let name = clean(name, 40);
         let words = self.rule.words();
         let what = match &self.position_name {
             _ if self.lost && self.rule == Rule::G2 => {
-                format!("这一轮干活的人里，有人的职位在组织架构里找不到了，比不出职级，不能由“{name}”复核")
+                let whose = if self.whose.is_empty() { String::new() } else { format!("（{}）", quoted(&self.whose)) };
+                format!("这一轮干活的人里，有人的职位在组织架构里找不到了{whose}，比不出职级，不能由“{name}”复核")
             }
             _ if self.lost => format!("“{name}”的职位在组织架构里找不到了，不知道它允许什么，所以没有放行"),
             _ if matches!(self.rule, Rule::G1 | Rule::G2) => format!("“{name}”{words}"),
@@ -386,6 +395,11 @@ impl Refusal {
         json!({ "taskId": task_id, "agentId": self.agent_id, "rule": self.rule.as_str(), "positionId": self.position_id,
                 "message": self.message(name) })
     }
+}
+
+/// Names as a sentence lists them.
+pub(super) fn quoted(names: &[String]) -> String {
+    names.iter().map(|name| format!("“{}”", clean(name, 40))).collect::<Vec<_>>().join("、")
 }
 
 /// How a task comes to a member. Whoever starts a run says it in so many words; neither the task's id
@@ -449,16 +463,18 @@ pub fn stamp_ways<'a>(run: &mut Map<String, Value>, ways: impl IntoIterator<Item
 /// What the record of a run that begins says for good, from its first save on: the organization of now
 /// while it is enforced, and how each task came to its member. Without `ways` nothing is said of them.
 /// A run that has a record is never given these later: what is missing there counts as unknown.
-pub fn start_facts(conn: &Connection, ways: &[(String, Way)]) -> ApiResult<Map<String, Value>> {
+///
+/// Only for `supervise::start_facts`, which asks first whether those the run needs have a position at all.
+pub(super) fn facts_of(now: &Applied, ways: &[(String, Way)]) -> Map<String, Value> {
     let mut facts = Map::new();
-    stamp(&mut facts, Applied::now(conn)?.company());
+    stamp(&mut facts, now.company());
     if !ways.is_empty() {
         stamp_ways(&mut facts, ways.iter().map(|(id, way)| (id.as_str(), *way)));
     }
-    Ok(facts)
+    facts
 }
 
-/// Takes [`start_facts`] out of a run's evidence once they are stored. `runs::save_run` keeps the keys
+/// Takes [`facts_of`] out of a run's evidence once they are stored. `runs::save_run` keeps the keys
 /// a save does not name, so from here on only the record has them; as evidence they would come with
 /// every later save and undo what a recovery card wrote in between.
 pub fn leave_to_record(evidence: &mut Map<String, Value>) {
@@ -611,6 +627,7 @@ impl Company {
             position_id: position.map(|p| p.id.clone()),
             position_name: position.map(|p| p.name.clone()),
             lost: self.is_lost(agent_id),
+            whose: Vec::new(),
             since_start: false,
             way_unknown: false,
         }
@@ -699,12 +716,12 @@ fn unreadable(what: &str) -> ApiError {
     ApiError::conflict(format!("{what}，没有继续。请重新规划。"), None)
 }
 
-/// The organization a stored run began under. One that cannot be read is refused, also when a member
-/// holds a position the record does not have: what that position forbade is not known any more.
+/// The organization a stored run began under. One that cannot be read is refused. A member who holds a
+/// position the record does not have may do nothing in the run ([`Company::is_lost`]): what it forbade is
+/// not known any more. That is about him alone; the others are held to what the record says of them.
 pub(super) fn of_run(run: &Value) -> ApiResult<Option<Company>> {
     let Some(saved) = run.get(RUN_KEY).filter(|saved| !saved.is_null()) else { return Ok(None) };
-    let known = |c: &Company| c.members.iter().filter_map(|m| m.position_id.as_ref()).all(|id| c.positions.iter().any(|p| p.id == *id));
-    Company::deserialize(saved).ok().filter(known).map(Some).ok_or_else(|| unreadable("这一轮保存的组织架构规定读不出来"))
+    Company::deserialize(saved).ok().map(Some).ok_or_else(|| unreadable("这一轮保存的组织架构规定读不出来"))
 }
 
 /// Whether `run` is a record as `runs::get_run` reads it. `Run::snapshot` and `Run::evidence` are not:
@@ -747,6 +764,16 @@ impl Applied {
     /// Whether anything is restricted at all.
     pub fn in_force(&self) -> bool {
         self.now.is_some()
+    }
+
+    /// Whether the member holds a position that cannot be found now.
+    pub(super) fn is_lost(&self, agent_id: &str) -> bool {
+        self.now.as_ref().is_some_and(|c| c.is_lost(agent_id))
+    }
+
+    /// Whether it could not be found when the run began, which stays so whatever is changed since.
+    pub(super) fn began_lost(&self, agent_id: &str) -> bool {
+        self.start.as_ref().is_some_and(|c| c.is_lost(agent_id))
     }
 
     fn each(&self) -> impl Iterator<Item = &Company> {
@@ -809,10 +836,17 @@ impl Applied {
             }
         })
         .map_err(|refusal| {
-            // The record a run began with has every position its members hold (`of_run`).
-            let lost = |c: &Company| executors.iter().any(|e| c.is_lost(e));
-            let unknown = refusal.rule == Rule::G2 && self.now.as_ref().is_some_and(lost);
-            Refusal { lost: refusal.lost || unknown, ..refusal }
+            if refusal.rule != Rule::G2 {
+                return refusal;
+            }
+            let gone = |e: &str| if refusal.since_start { self.began_lost(e) } else { self.is_lost(e) };
+            let mut whose: Vec<String> = Vec::new();
+            for e in executors.iter().filter(|e| gone(e)) {
+                if !whose.iter().any(|known| known == e) {
+                    whose.push(e.to_string());
+                }
+            }
+            Refusal { lost: refusal.lost || !whose.is_empty(), whose, ..refusal }
         })
     }
 

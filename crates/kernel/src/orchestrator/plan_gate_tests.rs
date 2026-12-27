@@ -919,11 +919,45 @@ async fn the_next_stage_does_not_come_while_the_organization_cannot_be_read() {
     spoil(&o).await;
     o.finished_stage().await;
     assert_eq!(o.cards().await.len(), 1, "only the finished stage's own");
+    assert_eq!(o.told().await.last().unwrap(), &format!("下一阶段的方案没有生成：{UNREADABLE}"));
     // It was not offered, so it still can be; the user is asked as always.
     mend(&o).await;
     super::stages::offer_next(&o.state, &o.session, "run_plan_aaaa1111", "abc").await;
     let next = o.cards().await.pop().unwrap();
     assert_eq!((&next["planPayload"]["status"], &next["planPayload"]["previousPlanId"]), (&json!("PENDING"), &json!("plan_aaaa1111")));
+    o.end().await;
+}
+
+// R9-R: the answer of the approval itself. The card stays as it is, and no run is on record.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_card_waits_when_the_organization_lets_no_run_begin() {
+    let o = Office::new("claude", vec![answer("好")]).await;
+    o.organize(true, false, &EVERYBODY).await;
+    let task =
+        json!({"id": "b", "agentId": "codex", "agentName": "小码", "title": "b", "executionSpec": "写入", "targetFiles": ["src/b.ts"]});
+    let card = o.card(json!({"proposedTasks": [task]})).await;
+    let path = format!("/api/sessions/{}/plan", o.session);
+    let approve = async || {
+        let (_, shown) = o.ask("GET", &format!("{path}/plan_aaaa1111/card?messageId={}", card["id"].as_str().unwrap()), json!(null)).await;
+        let body = json!({"planId": "plan_aaaa1111", "messageId": card["id"], "revisionCount": 0, "shown": shown["digest"]});
+        o.ask("POST", &format!("{path}/approve"), body).await
+    };
+    let waits = async || {
+        assert_eq!(o.cards().await, std::slice::from_ref(&card));
+        let count = "SELECT count(*) FROM app_settings WHERE key LIKE 'orchestration_run:%'";
+        assert_eq!(o.state.db.call(move |conn| Ok(conn.query_row(count, [], |r| r.get::<_, i64>(0))?)).await.unwrap(), 0);
+    };
+    spoil(&o).await;
+    assert_eq!(approve().await, (409, json!({"error": UNREADABLE, "code": "ORG_UNREADABLE"})));
+    waits().await;
+    mend(&o).await;
+    let lose =
+        "PRAGMA foreign_keys = OFF; UPDATE org_members SET position_id = 'pos.gone' WHERE agent_id = 'claude'; PRAGMA foreign_keys = ON;";
+    o.state.db.call(move |conn| Ok(conn.execute_batch(lose)?)).await.unwrap();
+    let (status, body) = approve().await;
+    assert_eq!((status, &body["code"]), (409, &json!("ORG_POSITION_LOST")));
+    assert!(body["error"].as_str().unwrap().contains("“克劳德”的职位在组织架构里找不到了"), "{body}");
+    waits().await;
     o.end().await;
 }
 

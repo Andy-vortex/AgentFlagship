@@ -368,7 +368,7 @@ describe('the organization', { skip }, () => {
     assert.deepEqual(orgEvents(w), []);
   });
 
-  it('has its limits switched off, when it cannot be read, by the holder of the session token and by nobody else', { timeout: 240_000 }, async t => {
+  it('has its limits switched off, when it cannot be read, by the holder of the session token and by nobody else', async t => {
     let kernel = await startFlowKernel(t);
     const restart = async (sql?: string): Promise<FlowKernel> => {
       await kernel.stop();
@@ -427,5 +427,39 @@ describe('the organization', { skip }, () => {
     assert.deepEqual(await get(kernel), mended);
     await kernel.stop();
     assert.equal(rows(kernel.home).enforced, 0, 'stored as off, not only told so');
+  });
+
+  it('has its limits switched off, while it can be read but not saved because a position is gone, by the user alone', async t => {
+    let kernel = await startFlowKernel(t);
+    const body = requestOf(await get(kernel));
+    body.members = [{ agentId: MEMBER, positionId: 'pos.staff', departmentId: null, reportsTo: null, personalDuty: '', limits: {} }];
+    assert.equal((await put(kernel, body)).status, 200);
+    await kernel.stop();
+    damage(kernel.home, "PRAGMA foreign_keys = OFF; UPDATE org_settings SET enforced = 1; UPDATE org_members SET position_id = 'pos.gone'");
+    const before = rows(kernel.home);
+    kernel = await startFlowKernel(t, { reuse: { root: kernel.root, home: kernel.home, workspace: kernel.workspace } });
+
+    const lost = await get(kernel);
+    assert.deepEqual([lost.enforced, lost.members[0].positionId], [true, 'pos.gone']);
+    assert.deepEqual(lost.diagnostics.find((d: any) => d.code === 'POSITION_LOST')?.agentIds, [MEMBER]);
+    const unsaved = await put(kernel, { ...requestOf(lost), enforced: false });
+    assert.deepEqual([unsaved.status, unsaved.body.path], [400, 'members[0].positionId']);
+
+    for (const token of [null, 'not-the-token']) assert.equal((await switchOff(kernel, { token })).status, 401);
+    assert.equal((await switchOff(kernel, { headers: { Origin: 'https://example.invalid' } })).status, 403);
+    const mcp = startMcp(kernel);
+    t.after(() => mcp.kill());
+    for (const name of ['switch_off', 'POST /api/org/switch-off']) {
+      const answer = await mcp.request('tools/call', { name, arguments: {} }) as { error?: unknown; result?: { isError?: boolean } };
+      assert.ok(answer.error !== undefined || answer.result?.isError === true, JSON.stringify(answer));
+    }
+    await mcp.kill();
+    assert.equal((await get(kernel)).enforced, true, 'none of them did');
+
+    assert.equal((await switchOff(kernel)).status, 204);
+    const after = await get(kernel);
+    assert.deepEqual([after.enforced, after.revision], [false, lost.revision + 1]);
+    await kernel.stop();
+    assert.deepEqual(rows(kernel.home), { ...before, enforced: 0 }, 'the switch and nothing else');
   });
 });

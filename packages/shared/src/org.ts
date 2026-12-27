@@ -507,7 +507,7 @@ export const ORG_ROUTES = {
   /** `?members=false` leaves the assignments out. */
   exportOrg: { method: 'GET', path: '/api/org/export' },
   importOrg: { method: 'POST', path: '/api/org/import' },
-  /** 204. Only for an organization that cannot be read (409 ORG_UNREADABLE): the limits go off, nothing else changes. */
+  /** 204. Only for an organization that cannot be read (409 ORG_UNREADABLE) or saved (POSITION_LOST): the limits go off, nothing else changes. */
   switchOffOrg: { method: 'POST', path: '/api/org/switch-off' },
   getEffective: { method: 'GET', path: '/api/org/effective/{agentId}' },
 } as const;
@@ -520,6 +520,8 @@ export const ORG_ERROR_CODES = [
   'ORG_NOT_READY',             // 409, enforcing with unacknowledged error diagnostics
   'ORG_PAY_NOT_CONFIRMED',     // 409, with `payDifferences`: a stored salary multiplier would change without its row in `payChanges`
   'ORG_UNREADABLE',            // 409, the stored data is damaged; the organization's own routes add `limits`: 'on' (nobody is let through) or 'off'
+  'ORG_NOT_READ',              // 409, the stored data was not reached this time (locked, or its file does not open): try again
+  'ORG_POSITION_LOST',         // 409, a plan is approved whose run needs a member whose position is not there any more; the card still waits
   'MEMBER_NOT_FOUND',          // 404, GET effective for an unknown id
   'SUPERVISOR_NOT_PERMITTED',  // 409, a member without P1 would lead a session: create it, take it over, plan again
   'ORG_NO_WORKERS',            // 409, plan/revise when no member may be given a task of the plan
