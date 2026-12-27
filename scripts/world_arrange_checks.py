@@ -9,6 +9,7 @@ scripts/ui-screenshots-world.mts answering /api/world. With real presses of the 
   - with the panel shut a click on a piece is nothing at all.
 Where things are in the picture comes from the page (window.__AO_OFFICE3D_STATS__: arrangeSpots, personBox).
 """
+from browser_session import connect
 from playwright.sync_api import expect
 from world_shop_checks import SAME_HALF_MINUTE, STANDS, SampleWorld, Shop, whole_room
 
@@ -113,6 +114,7 @@ def check_arrange_by_clicks(browser, url, tmp, out):
         expect(a.note).to_contain_text('选中了')
         assert page.evaluate(IN_SIGHT, first), 'the row of the clicked piece is not in sight'
         assert page.locator('[data-cell=active]').count() > 0, 'the grid map does not show it'
+        page.wait_for_timeout(500)  # for the picture only: the marks are drawn with the next frame
         page.screenshot(path=str(out / 'arrange-picked.png'))
 
         # One cell further, saved.
@@ -174,6 +176,7 @@ def check_arrange_by_clicks(browser, url, tmp, out):
 
         # Still there after a reload; with the panel shut a click on it is nothing.
         page.reload(wait_until='domcontentloaded')
+        connect(page, tmp)
         page.locator('[data-kernel-status=connected]').wait_for()
         if not s.tid('office3d-arrange-btn').count():
             s.tid('view-tab-3d').click()

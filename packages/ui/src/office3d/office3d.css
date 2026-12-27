@@ -811,9 +811,13 @@ button.o3d-card__growth:hover { color: var(--ao-text-primary); text-decoration: 
 .o3d-grid-item__state { display: inline-flex; align-items: center; gap: 3px; margin-right: 6px; padding: 0 6px; border: 1px solid var(--ao-border-strong); border-radius: var(--o3d-radius-pill); color: var(--ao-text-primary); white-space: nowrap; }
 .o3d-grid-item[data-state='stored'] .o3d-grid-item__state, .o3d-grid-item[data-state='undrawn'] .o3d-grid-item__state { border-style: dashed; }
 .o3d-grid-item[data-state='misfit'] .o3d-grid-item__state { border-color: var(--ao-text-primary); font-weight: 600; }
-/* What was found or done, always in sight at the foot of the panel. */
-.o3d-arrange-said { position: sticky; bottom: 0; z-index: 1; flex: none; margin: 0 calc(-1 * var(--o3d-space-4)) calc(-1 * var(--o3d-space-4)); padding: var(--o3d-space-2) var(--o3d-space-4); border-top: 1px solid var(--ao-border-strong); background: var(--ao-bg-surface); color: var(--ao-text-primary); font-size: var(--ao-fs-caption); line-height: 1.5; }
-.o3d-arrange-said:empty { padding: 0; border: 0; }
+/* What was found or done, always in sight at the foot of the panel; over the padding below the list like .o3d-shop-foot. */
+.o3d-arrange-said {
+  position: sticky; bottom: -24px; z-index: 1; flex: none; margin: 0 calc(-1 * var(--o3d-space-4)) -24px; padding: var(--o3d-space-2) var(--o3d-space-4);
+  border-top: 1px solid var(--ao-border-strong); background: var(--ao-bg-surface); color: var(--ao-text-primary); font-size: var(--ao-fs-caption); line-height: 1.5;
+}
+.o3d-arrange-said:empty { padding: 0; border: 0; margin-bottom: 0; }
+.o3d-panel:has(> .o3d-arrange-said:not(:empty))::after { display: none; }
 /* Grid map (logic/gridMap.ts): free = plain surface, blocked = hatch, piece = solid, selected = accent with a dot,
    cursor = double ring. Each kind differs by texture or symbol as well as colour; contrasts in gridMap.test.ts. */
 .o3d-grid-map { display: grid; gap: 1px; align-self: flex-start; width: max-content; padding: 1px; border-radius: 4px; background: var(--ao-border-strong); }
