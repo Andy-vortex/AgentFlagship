@@ -898,3 +898,81 @@ async fn the_conversation_is_folded_whoever_leads() {
     assert_eq!(status, 200);
     o.end().await;
 }
+
+// ---- the end of a planning that comes to nothing ----
+
+/// Waits until everybody is told that the session stands at `status`; before that it has to be stored.
+async fn until_told(o: &mut Office, status: &str) {
+    let there = async {
+        while !o.events().iter().any(|e| e["type"] == "SESSION_UPDATED" && e["session"]["planStatus"] == status) {
+            tokio::task::yield_now().await;
+        }
+    };
+    let told = tokio::time::timeout(std::time::Duration::from_secs(60), there).await;
+    assert!(told.is_ok(), "nobody is told that the session stands at {status}");
+    assert_eq!(o.session().await["planStatus"], status);
+}
+
+/// The planning alone is cancelled, or whoever waits for it goes away: nobody else says what becomes of the session.
+/// A card of an earlier plan still waits for the user.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_planning_that_is_cancelled_puts_its_session_back() {
+    for (asked_for, left) in ["a plan", "a plan beside a card", "another version"].into_iter().flat_map(|a| [(a, false), (a, true)]) {
+        let rests = if asked_for == "a plan beside a card" { "AWAITING_PLAN_APPROVAL" } else { "IDLE" };
+        let mut reply = plan("codex");
+        reply.gate = Some(std::sync::Arc::new(tokio::sync::Semaphore::new(0)));
+        let mut o = Office::new("api_boss", vec![reply]).await;
+        let old = if asked_for == "a plan" { None } else { Some(o.card(json!({})).await) };
+        let again = old.as_ref().filter(|_| asked_for == "another version");
+        {
+            let request = |card: &Value| super::plan_revise::CardRequest {
+                plan_id: card["planPayload"]["planId"].as_str().unwrap().into(),
+                message_id: card["id"].as_str().map(str::to_string),
+                text: Some("换个文件名".into()),
+            };
+            let asking = async {
+                match again {
+                    Some(card) => super::plan_revise::revise(&o.state, &o.session, request(card)).await.map_err(|e| e.message),
+                    None => o.say(GOAL).await,
+                }
+            };
+            let mut asking = Box::pin(asking);
+            let asked = async {
+                while o.asked().is_empty() {
+                    tokio::task::yield_now().await;
+                }
+            };
+            tokio::select! {
+                got = &mut asking => panic!("over already: {got:?}"),
+                () = asked => {}
+            }
+            assert_eq!(o.session().await["planStatus"], "PLANNING");
+            if !left {
+                assert!(o.state.orchestrator.cancel_planner(&o.session));
+                assert_eq!(asking.await, Ok(()));
+                assert_eq!(o.session().await["planStatus"], rests, "{asked_for}");
+            }
+        }
+        until_told(&mut o, rests).await;
+        o.end().await;
+    }
+}
+
+/// The organization cannot be read any more when the session has just begun to be planned.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_planning_that_fails_puts_its_session_back() {
+    for again in [false, true] {
+        let o = Office::new("api_boss", vec![plan("codex")]).await;
+        o.organize(true, false, &EVERYBODY).await;
+        let old = if again { Some(o.card(json!({})).await) } else { None };
+        let sql = "CREATE TRIGGER spoil AFTER UPDATE OF plan_status ON sessions WHEN NEW.plan_status = 'PLANNING'
+                   BEGIN UPDATE org_positions SET grants_json = json_object('was', json(grants_json)); END";
+        o.state.db.call(move |conn| Ok(conn.execute_batch(sql)?)).await.unwrap();
+        match &old {
+            Some(card) => assert_eq!(o.revise(card).await.0, 404),
+            None => assert!(o.say(GOAL).await.is_err()),
+        }
+        assert_eq!((o.session().await["planStatus"].clone(), o.asked().len()), (json!("IDLE"), 0), "again: {again}");
+        o.end().await;
+    }
+}
