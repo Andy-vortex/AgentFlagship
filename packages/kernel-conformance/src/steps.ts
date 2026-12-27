@@ -2,6 +2,7 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import { appendFileSync, existsSync, readFileSync, rmSync } from 'node:fs';
 import path from 'node:path';
 import type { TestContext } from 'node:test';
+import { readCompleteLines } from './json-lines.mjs';
 import { isPidAlive } from './process.js';
 
 // Names and times the waits of a flow test, so a case that runs into its time limit says which wait
@@ -190,8 +191,7 @@ export class StepTrace {
     const stubs = new Map<number, string>();
     for (const root of this.folders.keys()) {
       const file = path.join(root, 'stub-calls.log');
-      if (!existsSync(file)) continue;
-      for (const line of readFileSync(file, 'utf8').split('\n').filter(Boolean)) {
+      for (const line of readCompleteLines(file)) {
         let call: { pid?: number; event?: string; name?: string };
         try { call = JSON.parse(line); } catch { continue; }
         if (!call.pid) continue;
