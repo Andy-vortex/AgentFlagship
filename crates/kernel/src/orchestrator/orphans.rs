@@ -9,12 +9,17 @@
 //! tree quarantine list (`worktree_quarantine.rs`: processes may still be inside; it is reclaimed
 //! there once idle). Anything else is left as it is, including folders whose repository still
 //! exists (recovery may still need them).
+//!
+//! And never one of an internal copy of a local folder project, which is told in the log instead: such a copy goes, or
+//! has another name for a while, because the user removes it, and what a member had not committed was shown to them as
+//! something that stays (`local::unmerged`). That nobody names it any more proves only that the records are gone.
 
 use std::path::{Path, PathBuf};
 
 use rusqlite::Connection;
 
 use crate::error::ApiError;
+use crate::local;
 
 pub const PREFIX: &str = "agentoffice-run-";
 
@@ -74,36 +79,43 @@ pub fn owner_of(_path: &Path) -> Option<u32> {
     None
 }
 
-/// Whether the folder `dir` (a direct entry of the temp folder) is an orphan to remove.
-fn orphan(dir: &Path, owner: Option<u32>, references: &[String]) -> bool {
-    let Some(name) = dir.file_name().and_then(|n| n.to_str()) else { return false };
+/// The Git folder that is gone, of an orphan: the folder `dir` (a direct entry of the temp folder).
+fn orphan(dir: &Path, owner: Option<u32>, references: &[String]) -> Option<PathBuf> {
+    let name = dir.file_name().and_then(|n| n.to_str())?;
     if !name.starts_with(PREFIX) || name.len() <= PREFIX.len() {
-        return false;
+        return None;
     }
-    let Ok(meta) = std::fs::symlink_metadata(dir) else { return false };
+    let meta = std::fs::symlink_metadata(dir).ok()?;
     if !meta.is_dir() || !owned_by(&meta, owner) {
-        return false;
+        return None;
     }
     if references.iter().any(|r| r.contains(name)) {
-        return false;
+        return None;
     }
-    match common_dir(&dir.join("checkout")) {
-        Some(git) => std::fs::symlink_metadata(git).is_err(),
-        None => false,
-    }
+    common_dir(&dir.join("checkout")).filter(|git| std::fs::symlink_metadata(git).is_err())
 }
 
-/// Removes the orphaned candidate folders in `temp` and returns them.
-pub fn sweep(temp: &Path, owner: Option<u32>, references: &[String]) -> Vec<PathBuf> {
-    let Ok(entries) = std::fs::read_dir(temp) else { return Vec::new() };
-    let mut removed = Vec::new();
+#[derive(Debug, Default, PartialEq)]
+pub struct Swept {
+    pub removed: Vec<PathBuf>,
+    /// Orphans of an internal copy: left where they are.
+    pub kept: Vec<PathBuf>,
+}
+
+/// Removes the orphaned candidate folders in `temp`, but for those of internal copies.
+pub fn sweep(temp: &Path, owner: Option<u32>, references: &[String]) -> Swept {
+    let mut swept = Swept::default();
+    let Ok(entries) = std::fs::read_dir(temp) else { return swept };
     for entry in entries.flatten() {
         let path = entry.path();
-        if orphan(&path, owner, references) && std::fs::remove_dir_all(&path).is_ok() {
-            removed.push(path);
+        let Some(git) = orphan(&path, owner, references) else { continue };
+        if local::is_git_of_a_copy(&git) {
+            swept.kept.push(path);
+        } else if std::fs::remove_dir_all(&path).is_ok() {
+            swept.removed.push(path);
         }
     }
-    removed
+    swept
 }
 
 #[cfg(test)]
@@ -136,8 +148,8 @@ mod tests {
         std::fs::create_dir(&empty).unwrap();
         let references = vec![format!("{{\"candidatePath\":\"{}\"}}", named.join("checkout").to_string_lossy())];
 
-        let removed = sweep(&temp, owner, &references);
-        assert_eq!(removed, vec![orphaned.clone()]);
+        let swept = sweep(&temp, owner, &references);
+        assert_eq!(swept, Swept { removed: vec![orphaned.clone()], kept: vec![] });
         assert!(!orphaned.exists());
         for kept in [&live, &named, &other, &odd, &empty] {
             assert!(kept.exists(), "{} is kept", kept.display());
@@ -145,7 +157,7 @@ mod tests {
         // A folder owned by someone else is never touched.
         let foreign = candidate(&temp, "agentoffice-run-aaaa0007", &gone.to_string_lossy());
         if cfg!(unix) {
-            assert!(sweep(&temp, owner.map(|u| u + 1), &references).is_empty());
+            assert_eq!(sweep(&temp, owner.map(|u| u + 1), &references), Swept::default());
             assert!(foreign.exists());
         }
         let _ = std::fs::remove_dir_all(&temp);
@@ -159,7 +171,7 @@ mod tests {
         let outside = temp.join("outside");
         std::fs::create_dir(&outside).unwrap();
         std::os::unix::fs::symlink(&target, outside.join("agentoffice-run-bbbb0001")).unwrap();
-        assert!(sweep(&outside, owner_of(&temp), &[]).is_empty());
+        assert_eq!(sweep(&outside, owner_of(&temp), &[]), Swept::default());
         assert!(target.join("checkout/src/a.ts").exists());
         let _ = std::fs::remove_dir_all(&temp);
     }
@@ -195,7 +207,7 @@ mod tests {
         .unwrap();
         let references = referenced(&conn).unwrap();
         assert_eq!(references.len(), 1);
-        assert_eq!(sweep(&temp, owner_of(&temp), &references), vec![swept.clone()]);
+        assert_eq!(sweep(&temp, owner_of(&temp), &references).removed, vec![swept.clone()]);
         assert!(kept.join("checkout/src/a.ts").exists());
         assert!(!swept.exists());
         drop(conn);

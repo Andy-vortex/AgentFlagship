@@ -273,7 +273,8 @@ async fn work_tree(id: &str, dir: &Path) -> Option<Found> {
         Ok(place) => place?,
         Err(error) => return Some(Found::unknown(unclear, error)),
     };
-    let after = "删了这一份以后就没人认这个工作目录了，里面的东西以后可能被当成没人要的清掉";
+    // `orphans::sweep` leaves it alone.
+    let after = "删了这一份以后就没人认这个工作目录了；程序自己不会删它，它会留在原来的地方";
     let looked = match tree(dir, "HEAD").await {
         Ok(tree) => {
             let root = place.clone();

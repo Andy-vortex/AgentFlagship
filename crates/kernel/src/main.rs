@@ -441,8 +441,13 @@ async fn run(args: Args, home: PathBuf, data_dir: PathBuf) -> i32 {
     if let Ok(references) = database.call(|conn| orchestrator::orphans::referenced(conn)).await {
         let owner = orchestrator::orphans::owner_of(&data_dir);
         tokio::task::spawn_blocking(move || {
-            for path in orchestrator::orphans::sweep(&std::env::temp_dir(), owner, &references) {
+            let swept = orchestrator::orphans::sweep(&std::env::temp_dir(), owner, &references);
+            for path in swept.removed {
                 logging::info("RUN", "已清理遗留的候选目录", json!({ "path": path.to_string_lossy() }));
+            }
+            for path in swept.kept {
+                let why = "它的仓库是本地文件夹项目的内部副本，现在不在了，也没有运行记录提到它";
+                logging::warn("RUN", "成员的工作目录没有动，里面可能有没提交的东西", json!({ "path": path.to_string_lossy(), "why": why }));
             }
         });
     }
