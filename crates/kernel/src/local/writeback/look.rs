@@ -20,6 +20,8 @@ pub(super) struct Run {
     pub tmp_removed: Vec<String>,
     /// Files with which something did not work.
     pub stuck: BTreeSet<String>,
+    /// The first error of a recovery that was not that something is in the way.
+    pub broke: Option<WritebackError>,
     /// How a recovery found the journal.
     pub found: Option<JournalState>,
 }

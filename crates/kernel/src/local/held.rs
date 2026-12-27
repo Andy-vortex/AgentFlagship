@@ -3,12 +3,12 @@
 
 use std::collections::BTreeSet;
 use std::io;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use super::journal::{End, Now};
+use super::journal::{End, Now, is_absent};
 use super::publish::{AWAY, every, half, parents, target};
 
 /// A file of an open journal, as the last look found it.
@@ -31,7 +31,35 @@ pub(super) struct Held {
     pub seen: Vec<Seen>,
     /// There are others, and they are as they were.
     pub rest: bool,
+    /// What keeps some of `files` from being seen to, as far as it is known.
+    pub causes: Vec<Cause>,
+    /// What the disk said, if it was not that a file is in use.
+    pub error: Option<String>,
     pub undo: bool,
+}
+
+/// Why one of the files of [`Held`] could not be seen to.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub(super) struct Cause {
+    path: String,
+    why: Why,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+enum Why {
+    Denied(Denied),
+    /// This copy of the program's own, a whole path, cannot be read now.
+    Copy(String),
+}
+
+/// What is in the way of the file `rel`, for which the program has its own `copies`.
+pub(super) fn cause(root: &Path, rel: &str, copies: impl Iterator<Item = PathBuf>) -> Option<Cause> {
+    let locked = |copy: &PathBuf| crate::workspace_files::try_open_regular(copy).is_err_and(|e| !is_absent(&e));
+    let why = match copies.filter(locked).last() {
+        Some(copy) => Why::Copy(copy.to_string_lossy().into_owned()),
+        None => Why::Denied(denial(root, rel)?),
+    };
+    Some(Cause { path: rel.to_string(), why })
 }
 
 impl Held {
@@ -39,7 +67,9 @@ impl Held {
     pub fn of(record: &Value) -> Held {
         let all = |key: &str| record[key].as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_string).collect();
         let seen = serde_json::from_value(record[SEEN].clone()).unwrap_or_default();
-        Held { files: all("notRestored"), gone: all(GONE), seen, rest: record[REST] == true, undo: false }
+        let causes = serde_json::from_value(record[CAUSES].clone()).unwrap_or_default();
+        let error = record[ERROR].as_str().map(str::to_string);
+        Held { files: all("notRestored"), gone: all(GONE), seen, rest: record[REST] == true, causes, error, undo: false }
     }
 
     fn now(&self, rel: &str) -> Option<Now> {
@@ -59,7 +89,7 @@ impl Held {
         } else {
             format!("这些文件旁边的临时文件还没收拾掉：{}。", every(&beside))
         };
-        let free = if held.is_empty() { "" } else { FREE };
+        let free = self.help(&held);
         let inside = if inside.is_empty() {
             String::new()
         } else {
@@ -86,7 +116,33 @@ impl Held {
         } else {
             format!("这些新文件要放在它里面，还没有写进去：{}。", every(&new))
         };
-        format!("{}{}{}{}{}", half(&files), self.known(&files), self.others(&files), self.place(&new), self.originals())
+        let error = self.error.as_ref().map_or(String::new(), |error| format!("磁盘报错：{error}。"));
+        format!("{}{error}{}{}{}{}", half(&files), self.known(&files), self.others(&files), self.place(&new), self.originals())
+    }
+
+    fn cause(&self, rel: &str) -> Option<&Why> {
+        self.causes.iter().find(|cause| cause.path == rel).map(|cause| &cause.why)
+    }
+
+    /// What the user can do about each of `files`.
+    fn help(&self, files: &[String]) -> String {
+        let denied = |rel: &String| match self.cause(rel) {
+            Some(Why::Denied(why)) => Some((rel.clone(), Some(why.clone()))),
+            _ => None,
+        };
+        let mut out = String::new();
+        for rel in files {
+            if let Some(Why::Copy(at)) = self.cause(rel) {
+                out.push_str(&format!(
+                    "收拾“{rel}”要用程序自己存的那一份，它在“{at}”，现在读不了，多半是正被别的程序占用：请关掉用着它的程序。"
+                ));
+            }
+        }
+        out.push_str(&in_words(&files.iter().filter_map(denied).collect::<Vec<_>>()));
+        if files.iter().any(|rel| self.cause(rel).is_none()) {
+            out.push_str(FREE);
+        }
+        out
     }
 
     fn others_are<'a>(&'a self, told: &'a [String], which: impl Fn(&Seen) -> bool + 'a) -> impl Iterator<Item = &'a Seen> {
@@ -143,6 +199,8 @@ impl Held {
             match (&seen.end.aside, &seen.end.copy) {
                 (Some(rel), _) => there.push(format!("“{}”的是你的文件夹里的“{rel}”", seen.path)),
                 (None, Some(at)) => there.push(format!("“{}”的在“{at}”", seen.path)),
+                // Said with what helps.
+                (None, None) if matches!(self.cause(&seen.path), Some(Why::Copy(_))) => {}
                 (None, None) => lost.push(seen.path.clone()),
             }
         }
@@ -190,10 +248,14 @@ pub(super) const GONE: &str = "goneFolders";
 pub(super) const SEEN: &str = "filesSeen";
 /// Where it has [`Held::rest`].
 pub(super) const REST: &str = "restAsBefore";
+/// Where it has [`Held::causes`].
+pub(super) const CAUSES: &str = "filesInTheWay";
+/// Where it has [`Held::error`].
+pub(super) const ERROR: &str = "diskError";
 
 /// What the system does not let the program do, as opposed to another program that has the file open: that denies it
 /// with another error. Mostly the user has no right to, but nobody can tell that from the other reasons there are.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 enum Denied {
     Read,
     /// To rename it or delete it, and that is how it is replaced.

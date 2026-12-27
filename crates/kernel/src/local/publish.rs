@@ -14,7 +14,7 @@ use std::sync::atomic::AtomicBool;
 
 use serde_json::{Value, json};
 
-use super::held::{GONE, REST, SEEN, denied, disk_error};
+use super::held::{CAUSES, ERROR, GONE, REST, SEEN, cause, denied, disk_error};
 pub(super) use super::held::{Held, Seen};
 use super::journal::{self, End, JournalState, Mark, Now, OpKind, OpStatus, Phase};
 use super::mirror::out::{self, Recorded};
@@ -199,12 +199,15 @@ impl Place {
             Seen { path: op.path.clone(), was: op.old_hash.is_some(), end }
         });
         let gone = gone(&journal);
+        let copies = |op: &journal::JournalOp| [&op.post, &op.pre].into_iter().flatten().map(|rel| target(&dir, rel)).collect::<Vec<_>>();
+        let causes = journal.ops.iter().filter(|op| files.contains(&op.path));
+        let causes = causes.filter_map(|op| cause(&journal.root, &op.path, copies(op).into_iter())).collect();
         let new_there = |seen: &Seen| !seen.was && parents(&seen.path).any(|above| gone.iter().any(|dir| dir == above));
         let changed = |seen: &Seen| seen.end.now != Now::Old && (seen.was || matches!(seen.end.now, Now::New | Now::Other));
         let (seen, as_before): (Vec<Seen>, Vec<Seen>) =
             seen.partition(|seen| files.contains(&seen.path) || changed(seen) || new_there(seen));
         let rest = as_before.iter().any(|seen| seen.end.now == Now::Old);
-        Held { files, gone, seen, rest, undo: id.starts_with(UNDO) }
+        Held { files, gone, seen, rest, causes, error: None, undo: id.starts_with(UNDO) }
     }
 
     /// What the journal `id`, which is open, may have half written.
@@ -354,7 +357,10 @@ pub(super) fn settle_journals(place: &Place, wanted: &HashSet<String>) -> Result
                 );
                 let unreadable = matches!(&error, WritebackError::Journal(why) if why == super::writeback::UNREADABLE);
                 match journal::read(&root.join(&id)) {
-                    Ok(journal) if journal.is_open() && !unreadable => Fate::Broken(place.half_done(&id)),
+                    Ok(journal) if journal.is_open() && !unreadable => {
+                        let error = if let WritebackError::Io { error, .. } = &error { Some(error.to_string()) } else { None };
+                        Fate::Broken(Held { error, ..place.half_done(&id) })
+                    }
                     // Its end was on the disk before that went wrong: it is over like the others. Or nobody knows.
                     _ => Fate::Unreadable,
                 }
@@ -523,7 +529,7 @@ pub fn shown(record: &Value) -> Value {
             out.insert("unconfirmed".into(), json!(true));
         }
         // In the words of the message.
-        for key in ["rescuedFiles", "lost", "fromBackup", "leftFiles", PUT_BACK, GONE, SEEN, REST, ENDED, NOTES] {
+        for key in ["rescuedFiles", "lost", "fromBackup", "leftFiles", PUT_BACK, GONE, SEEN, REST, CAUSES, ERROR, ENDED, NOTES] {
             out.remove(key);
         }
     }
@@ -790,6 +796,8 @@ fn unfinished(id: &str, which: &str, left: &Held) -> Value {
     record[GONE] = json!(left.gone);
     record[SEEN] = json!(left.seen);
     record[REST] = json!(left.rest);
+    record[CAUSES] = json!(left.causes);
+    record[ERROR] = json!(left.error);
     // In place of what was said before.
     record[ENDED] = Value::Null;
     record
@@ -1064,6 +1072,8 @@ pub(super) fn written(mut record: Value, later: bool) -> Value {
         record.remove(GONE);
         record.remove(SEEN);
         record.remove(REST);
+        record.remove(CAUSES);
+        record.remove(ERROR);
         record.remove(ENDED);
     }
     if later {

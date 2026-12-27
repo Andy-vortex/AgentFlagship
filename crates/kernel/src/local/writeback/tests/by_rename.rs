@@ -609,15 +609,16 @@ fn a_folder_that_does_not_sync_keeps_the_journal_open() {
     }
 }
 
-/// A damaged image must not become the user's file, whichever way it is damaged.
+/// A damaged image must not become the user's file, and nothing waits for one for ever.
 #[test]
 fn a_damaged_image_is_not_placed() {
     for old in [None, Some(b"old".as_slice())] {
         let case = Case::new(&format!("damaged{}", old.is_some()), old, b"new content");
         case.crash(crash_at(CrashPoint::AfterJournal));
         fs::write(case.data.join(&case.req.id).join("new/0"), b"new c0ntent").unwrap();
-        let out = writer(no_links()).recover(&case.data);
-        assert!(matches!(out, Err(WritebackError::Io { .. })), "{out:?}");
+        // It will not get any better, so the write-back is taken back.
+        let told = writer(no_links()).recover(&case.data).unwrap().remove(0);
+        assert!(!told.forward && told.completed.is_empty() && told.not_restored.is_empty(), "{told:?}");
         assert_eq!(case.content().as_deref(), old);
         assert_no_tmp(&case.root);
     }

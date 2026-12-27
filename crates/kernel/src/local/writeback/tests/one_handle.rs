@@ -311,17 +311,19 @@ fn a_recovery_takes_the_others_back_when_one_is_open() {
     }
 }
 
-/// It is the backup that cannot be read, in the folder of the journal: no program has the user's file, and nobody is
-/// told so. Nothing is touched.
+/// It is the backup that cannot be read, in the folder of the journal: that file stays as it is and is told, and the
+/// other one is taken back.
 #[test]
-fn a_backup_that_is_open_is_not_the_users_file() {
+fn a_backup_that_is_open_keeps_only_its_own_file() {
     for vol in VOLS {
-        let case = Case::new(false);
+        let mut case = Case::new(false);
+        let other = add_file(&mut case, "0.txt");
         assert!(case.apply(TestHooks { crash: Some(CrashPoint::BeforeFinish), ..vol.hooks() }).is_err());
-        let backup = OpenOptions::new().read(true).share_mode(0).open(case.data.join("lw1/pre/0")).unwrap();
-        let told = writer(vol.hooks()).recover_each(&case.data, |_| false).unwrap().remove(0).1;
-        assert!(matches!(&told, Err(WritebackError::Io { error, .. }) if error.raw_os_error() == Some(32)), "{vol:?}: {told:?}");
-        case.holds_only(NEW, "not taken back yet");
+        let backup = OpenOptions::new().read(true).share_mode(0).open(case.data.join("lw1/pre/1")).unwrap();
+        let told = writer(vol.hooks()).recover_each(&case.data, |_| false).unwrap().remove(0).1.unwrap();
+        assert_eq!((told.not_restored, case.state()), (vec!["a.txt".to_string()], JournalState::RollingBack), "{vol:?}");
+        assert_eq!((case.content().unwrap(), fs::read(other).unwrap()), (NEW.to_vec(), OLD.to_vec()), "{vol:?}");
+        assert_no_tmp(&case.root);
         drop(backup);
         let told = writer(vol.hooks()).recover_each(&case.data, |_| false).unwrap().remove(0).1.unwrap();
         assert!(told.not_restored.is_empty(), "{vol:?}: {told:?}");

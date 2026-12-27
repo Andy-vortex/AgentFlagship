@@ -68,16 +68,44 @@ impl Writer {
         run.stuck.insert(rel);
     }
 
-    /// `done` of a recovery, for the op number `k`. That its file is in use, or that the user has no right to it, is
-    /// told of this file and keeps nobody from seeing to the others. Only while something of ours is still beside
-    /// it: otherwise it was not the file that was in the way.
+    /// `done` of a recovery, for the op number `k`. Whatever is in the way of this file, or of its backup or its
+    /// folder, is told of this file and keeps nobody from seeing to the others. Only while the journal can be
+    /// written: nothing is done that is not on record.
     fn or_stuck(ctx: &JournalCtx<'_>, k: usize, done: Result<(), WritebackError>, run: &mut Run) -> Result<(), WritebackError> {
         match done {
-            Err(e) if is_in_the_way(&e) && Writer::has_residue(ctx, k) => {
+            Err(e @ WritebackError::Io { .. }) if journal::write(ctx.jdir, ctx.journal).is_ok() => {
                 Writer::sticks(ctx, k, &e, run);
+                if !is_in_the_way(&e) {
+                    run.broke.get_or_insert(e.at(&ctx.journal.ops[k].path));
+                }
                 Ok(())
             }
             done => done,
+        }
+    }
+
+    /// The write-back cannot be carried on with the op number `k`, so all of it goes back, if the journal can still be
+    /// written. That file is only told if something of ours is beside it: otherwise it is as before.
+    fn turns_back(ctx: &JournalCtx<'_>, k: usize, why: WritebackError, run: &mut Run) -> Result<bool, WritebackError> {
+        if Writer::has_residue(ctx, k) {
+            return Writer::or_stuck(ctx, k, Err(why), run).map(|()| false);
+        }
+        if !matches!(why, WritebackError::Io { .. }) || journal::write(ctx.jdir, ctx.journal).is_err() {
+            return Err(why);
+        }
+        let fields = serde_json::json!({ "path": ctx.journal.ops[k].path, "error": format!("{why:?}") });
+        crate::logging::warn("LOCAL", "写回没法接着做，全部退回", fields);
+        Ok(false)
+    }
+
+    /// [`Self::conclude`] of a recovery. An error that is not one of a file in use is told as such, once the
+    /// others are seen to.
+    fn end(&self, ctx: &mut JournalCtx<'_>, mut run: Run, reason: &str) -> Result<Recovered, WritebackError> {
+        let broke = run.broke.take();
+        let told = self.conclude(ctx, run, false, reason)?;
+        match broke {
+            Some(why) if !told.not_restored.is_empty() => Err(why),
+            _ => Ok(told),
         }
     }
 
@@ -178,7 +206,7 @@ impl Writer {
         }
         if !run.stuck.is_empty() && ctx.journal.state == JournalState::Prepared {
             // Which way it goes is not known yet. On the way back the others do not wait for these.
-            return self.conclude(&mut ctx, run, false, "restored");
+            return self.end(&mut ctx, run, "restored");
         }
 
         // Step 2: Classify every op by its forward definition.
@@ -196,10 +224,10 @@ impl Writer {
                 // Whether it can go on is not known yet: everything stays as it is until the next look.
                 let unread = ctx.journal.ops.iter().zip(&classes).filter(|(_, class)| **class == TargetClass::Unreadable);
                 run.stuck.extend(unread.map(|(op, _)| op.path.clone()));
-                return self.conclude(&mut ctx, run, false, "restored");
+                return self.end(&mut ctx, run, "restored");
             }
             if self.go_on(&mut ctx, &classes, &mut run)? {
-                return self.conclude(&mut ctx, run, false, "forward");
+                return self.end(&mut ctx, run, "forward");
             }
             run.completed.clear();
         }
@@ -213,7 +241,7 @@ impl Writer {
                 Writer::or_stuck(&ctx, k, done, &mut run)?;
             }
         }
-        self.conclude(&mut ctx, run, false, "restored")
+        self.end(&mut ctx, run, "restored")
     }
 
     /// Carries the rest of the write-back through. `false`: something of the user's came in between, and all
@@ -228,19 +256,18 @@ impl Writer {
                     Ok(_) => ctx.journal.ops[k].status = OpStatus::Done,
                     // A program goes on writing in it, so it gets its name again, and all is taken back.
                     Err(e) if is_busy_error(&e) => return Ok(false),
-                    Err(e) => return Err(io_err("remove old of a written file", e)),
+                    Err(e) => return Writer::turns_back(ctx, k, io_err("remove old of a written file", e), run),
                 }
                 continue;
             }
             let place = ctx.journal.ops[k].place().to_string();
-            self.ensure_planned_parents(ctx, &place)?;
+            if let Err(e) = self.ensure_planned_parents(ctx, &place) {
+                return Writer::turns_back(ctx, k, e, run);
+            }
             self.free_names(ctx, k)?;
             let step = match self.execute_op(ctx, k, Direction::Forward) {
                 Ok(step) => step,
-                Err(e) => {
-                    Writer::or_stuck(ctx, k, Err(e), run)?;
-                    return Ok(false);
-                }
+                Err(e) => return Writer::turns_back(ctx, k, e, run),
             };
             match step {
                 StepResult::Done => run.completed.push(rel),

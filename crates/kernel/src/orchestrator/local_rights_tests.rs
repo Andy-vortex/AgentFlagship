@@ -2,7 +2,7 @@
 //! program's own cannot be read: which file, why, and what helps. The others are seen to all the same, and it goes on
 //! as soon as nothing is in the way.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use super::local_publish_tests::{RUN, contents};
 use super::local_run_tests::Fixture;
@@ -76,5 +76,71 @@ async fn a_folder_that_takes_no_new_files_is_named() {
         f.undo().await.unwrap();
         assert_eq!(state(&f), "oooo", "{no_hard_links}");
         f.finished().await;
+    }
+}
+
+// All is written but the end, and the user does not want it. The folder keeps two of the files, and no other one: those
+// are back at once. It is told again at the next click, and after a start.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_folder_that_takes_no_new_files_keeps_no_other_file_from_being_taken_back() {
+    for no_hard_links in [false, true] {
+        let f = fixture("lp1-closed-back").await;
+        f.faults(on(no_hard_links, Some(CrashPoint::BeforeFinish)));
+        f.click("publish").await.unwrap_err();
+        f.faults(on(no_hard_links, None));
+        let closed = NoRight::to_add(&f.user.join("sub"));
+        for time in 1..=2 {
+            let said = f.click("end").await.unwrap_err().message;
+            assert_eq!((state(&f).as_str(), f.open_journals()), ("onno", 1), "{no_hard_links} {time}: {said}");
+            for part in ["sub/a.txt", "sub/b.txt", CLOSED, "这次写回要动的其他文件，内容都和写回之前一样。"] {
+                assert!(said.contains(part), "{no_hard_links} {time}, not said: {part}\n{said}");
+            }
+            for part in ["都恢复成", "0.txt、", "z.txt", "请关掉正在用这些文件的程序", "找不到了"] {
+                assert!(!said.contains(part), "{no_hard_links} {time}, not so: {part}\n{said}");
+            }
+        }
+        f.restart().await;
+        assert_eq!((state(&f).as_str(), f.open_journals()), ("onno", 1), "{no_hard_links}");
+        assert!(told(&f).await.contains(CLOSED), "{no_hard_links}: {}", told(&f).await);
+        drop(closed);
+        f.click("end").await.unwrap();
+        assert_eq!((state(&f).as_str(), f.open_journals()), ("oooo", 0), "{no_hard_links}");
+        f.finished().await;
+    }
+}
+
+// The same with the backup of any one of them.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_backup_that_cannot_be_read_keeps_no_other_file_from_being_taken_back() {
+    for no_hard_links in [false, true] {
+        for (k, after) in [(0, "nooo"), (1, "onoo"), (2, "oono")] {
+            let context = format!("no links {no_hard_links}, the backup of {}", FILES[k]);
+            let f = fixture("lp1-backup").await;
+            f.faults(on(no_hard_links, Some(CrashPoint::BeforeFinish)));
+            f.click("publish").await.unwrap_err();
+            f.faults(on(no_hard_links, None));
+            let (dir, journal) = f.journal();
+            assert_eq!(journal.ops.iter().map(|op| op.path.as_str()).collect::<Vec<_>>(), FILES);
+            // As the system writes it.
+            let backup: PathBuf = dir.join(journal.ops[k].pre.as_ref().unwrap()).components().collect();
+            let shut = Unreadable::new(&backup);
+            for time in 1..=2 {
+                let said = f.click("end").await.unwrap_err().message;
+                assert_eq!((state(&f).as_str(), f.open_journals()), (after, 1), "{context} {time}: {said}");
+                let why = format!("收拾“{}”要用程序自己存的那一份，它在“{}”，现在读不了", FILES[k], backup.display());
+                for part in [why.as_str(), "这次写回要动的其他文件，内容都和写回之前一样。"] {
+                    assert!(said.contains(part), "{context} {time}, not said: {part}\n{said}");
+                }
+                for part in ["都恢复成", "找不到了", "坏了"] {
+                    assert!(!said.contains(part), "{context} {time}, not so: {part}\n{said}");
+                }
+            }
+            f.restart().await;
+            assert_eq!((state(&f).as_str(), f.open_journals()), (after, 1), "{context}");
+            drop(shut);
+            f.click("end").await.unwrap();
+            assert_eq!((state(&f).as_str(), f.open_journals()), ("oooo", 0), "{context}");
+            f.finished().await;
+        }
     }
 }
