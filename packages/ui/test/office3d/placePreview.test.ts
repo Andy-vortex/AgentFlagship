@@ -304,6 +304,7 @@ async function fillRoom(v: Awaited<ReturnType<typeof openShop>>) {
     const rows = companyFurniture([...inventory, ...more], catalog, placements.map(p => ({ ownedId: p.ownedId, col: p.col, row: p.row, turns: p.rotation / 90 })), plan);
     const at = freePlaceFor(plan, blocked, rows, 'next', byId(id).footprint!);
     if (!at) break;
+    assert.ok(placements.length < MAX_FURNITURE_PLACEMENTS, 'a place is free for ever');
     const ownedId = 'fill' + more.length;
     more.push({ ...like, id: ownedId, itemId: id });
     placements.push({ ...layout!.placements[0], ownedId, col: at.col, row: at.row, rotation: ((at.turns % 4) * 90) as 0 });
