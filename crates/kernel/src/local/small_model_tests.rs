@@ -25,6 +25,7 @@ use std::sync::{Condvar, Mutex};
 
 use serde_json::{Value, json};
 
+use super::evidence_tests::{Evidence, evidence, forget, report};
 use super::journal::{self, Away, Direction, Journal, JournalOp, JournalState, OpKind, OpStatus, Phase, blob_id_bytes};
 use super::publish::{Fate, Place, settle_journals};
 use super::registry::{LocalProject, Status};
@@ -464,6 +465,14 @@ impl Bench {
     }
 }
 
+impl Bench {
+    /// What there is to see after a combination that went wrong.
+    fn evidence(&self, at: std::time::Duration) -> Evidence {
+        let folders = ["data/journal", "data/history", "root"].map(|dir| self.base.join(dir));
+        evidence(at, &self.base, &folders.each_ref().map(PathBuf::as_path))
+    }
+}
+
 struct Scene<'a> {
     c: &'a Combo,
     root: &'a Path,
@@ -867,10 +876,12 @@ fn hold(kind: OpKind, by_rename: bool, state: JournalState) {
                 // Nobody pulls the plug here.
                 journal::NO_SYNC.set(true);
                 while let Some(combo) = all.get(next.fetch_add(1, Ordering::Relaxed)) {
-                    let found = on_a_bench(workers, |bench| bench.run(combo)).0;
-                    if !found.is_empty() {
-                        wrong.lock().unwrap().push((*combo, found));
-                    }
+                    let found = on_a_bench(workers, |bench| {
+                        forget();
+                        let found = bench.run(combo).0;
+                        (!found.is_empty()).then(|| (format!("{combo:?}"), found, bench.evidence(begun.elapsed())))
+                    });
+                    wrong.lock().unwrap().extend(found);
                 }
             });
         }
@@ -887,16 +898,7 @@ fn hold(kind: OpKind, by_rename: bool, state: JournalState) {
         wrong.len(),
         begun.elapsed()
     );
-    let mut shown: BTreeMap<String, (usize, String)> = BTreeMap::new();
-    for (combo, found) in &wrong {
-        for one in found {
-            let key: String = one.chars().take(60).collect();
-            let entry = shown.entry(key).or_insert_with(|| (0, format!("{combo:?}\n    {one}")));
-            entry.0 += 1;
-        }
-    }
-    let shown: Vec<String> = shown.into_values().map(|(n, first)| format!("{n} times, first {first}")).collect();
-    assert!(wrong.is_empty(), "{} of {} combinations are wrong:\n{}", wrong.len(), all.len(), shown.join("\n"));
+    assert!(wrong.is_empty(), "{} of {} combinations are wrong:\n{}", wrong.len(), all.len(), report(&wrong));
 }
 
 macro_rules! shards {

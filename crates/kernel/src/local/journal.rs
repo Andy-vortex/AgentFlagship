@@ -291,18 +291,27 @@ pub(crate) fn sync_file(file: &File) -> io::Result<()> {
     file.sync_all()
 }
 
+/// One step on the disk that can fail. Tests can have it fail, and print which one did.
+#[cfg(not(test))]
+fn step<T>(_what: &'static str, _at: &Path, run: impl FnOnce() -> io::Result<T>) -> io::Result<T> {
+    run()
+}
+#[cfg(test)]
+use super::evidence_tests::step;
+
 /// Sync a directory on POSIX; no-op on Windows where opening a directory requires a
 /// Windows-specific flag and NTFS metadata journaling already makes renames durable.
 pub(crate) fn sync_dir(dir: &Path) -> io::Result<()> {
     #[cfg(unix)]
     {
-        sync_file(&File::open(dir)?)?;
+        let opened = step("open the folder to sync it", dir, || File::open(dir))?;
+        step("sync the folder", dir, || sync_file(&opened))
     }
     #[cfg(not(unix))]
     {
-        let _ = dir;
+        step("open the folder to sync it", dir, || Ok(()))?;
+        step("sync the folder", dir, || Ok(()))
     }
-    Ok(())
 }
 
 /// Atomically replace `<dir>/journal.json`: write `<dir>/journal.json.tmp` (0600 on POSIX via
@@ -316,18 +325,18 @@ pub(crate) fn write(dir: &Path, journal: &Journal) -> io::Result<()> {
     opts.write(true).create(true).truncate(true);
     fsutil::owner_only_create(&mut opts);
     {
-        let mut file = opts.open(&tmp)?;
-        file.write_all(&data)?;
-        sync_file(&file)?;
+        let mut file = step("open the new journal", dir, || opts.open(&tmp))?;
+        step("write the new journal", dir, || file.write_all(&data))?;
+        step("sync the new journal", dir, || sync_file(&file))?;
     }
-    fs::rename(&tmp, &target)?;
+    step("rename the new journal", dir, || fs::rename(&tmp, &target))?;
     sync_dir(dir)?;
     Ok(())
 }
 
 /// Read `<dir>/journal.json`; version != 1 returns `Err(InvalidData)`.
 pub(crate) fn read(dir: &Path) -> io::Result<Journal> {
-    let raw = fs::read(dir.join(JOURNAL_FILE))?;
+    let raw = step("read the journal", dir, || fs::read(dir.join(JOURNAL_FILE)))?;
     let journal: Journal = serde_json::from_slice(&raw).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
     if journal.version != JOURNAL_VERSION {
         return Err(io::Error::new(io::ErrorKind::InvalidData, format!("unsupported journal version {}", journal.version)));
@@ -374,9 +383,9 @@ pub(crate) fn archive(journal_root: &Path, id: &str, dest_root: &Path) -> io::Re
     if journal.is_open() {
         return Err(io::Error::new(io::ErrorKind::InvalidInput, "journal is not in a final state"));
     }
-    fsutil::ensure_private_dir(dest_root)?;
+    step("make the folder of what is over", dest_root, || fsutil::ensure_private_dir(dest_root))?;
     let dst = dest_root.join(id);
-    fs::rename(&src, &dst)?;
+    step("file the journal", &src, || fs::rename(&src, &dst))?;
     Ok(dst)
 }
 
