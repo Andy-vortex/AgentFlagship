@@ -243,6 +243,29 @@ async fn an_import_whose_settings_fail_leaves_nothing_and_can_be_done_again() {
     assert_eq!(fs::read(area.mirror().join("a.txt")).unwrap(), b"a");
 }
 
+// A copy in use gets a setting that git then reads otherwise: that is an error, not a copy set right.
+#[tokio::test]
+async fn a_setting_of_a_copy_in_use_is_read_back() {
+    let (user, data) = (util::test_dir("dlv3-read-user"), util::test_dir("dlv3-read-data"));
+    put(&user.join("a.txt"), b"a");
+    let area = Area::new(&data.join("p1"), &user).unwrap();
+    import_plain(&area).await.unwrap();
+    let mirror = area.mirror();
+    git(&mirror, &["config", "--local", "--unset", "core.excludesfile"], SMALL_GIT_LIMIT).await.unwrap();
+    AFTER.set(Some(Box::new(|repo, command| {
+        let config = repo.join(".git").join("config");
+        let text = fs::read_to_string(&config).unwrap();
+        // As soon as it is written, somebody else writes theirs.
+        if command == "config" && text.contains("agentoffice-no-ignores") {
+            fs::write(&config, format!("{text}[core]\n\texcludesFile = elsewhere\n")).unwrap();
+        }
+    })));
+    let result = only_own_ignores(&area).await;
+    AFTER.set(None);
+    assert!(matches!(&result, Err(MirrorError::Git(m)) if m.contains("core.excludesfile")), "{result:?}");
+    only_own_ignores(&area).await.unwrap();
+}
+
 // Hooks, a filter and a git config of the user's folder are files like any other. And even with the
 // filter defined and hooks in the copy's own default folder, put there as soon as it exists, neither
 // the import nor a sync runs one.

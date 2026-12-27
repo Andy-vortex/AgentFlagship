@@ -342,3 +342,25 @@ async fn a_refresh_says_what_is_in_the_way_of_a_file_of_the_copy() {
     let project = done(&mut w, &project, "/refresh", Value::Null).await;
     assert!(project["problem"].is_null(), "{project}");
 }
+
+// The link goes, what it leads to stays as it is, and the copy has its own empty file again.
+#[tokio::test]
+async fn a_link_in_the_place_of_a_file_of_the_copy_is_taken_out() {
+    let mut w = world("refresh-own-link").await;
+    let (user, other) = (util::test_dir("refresh-own-link-user"), util::test_dir("refresh-own-link-other"));
+    put(&user, "a.txt", b"a");
+    put(&other, "folder/theirs.txt", b"theirs");
+    put(&other, "list", b"*.log\n");
+    let project = w.import(&user, json!({})).await;
+    let file = mirror_of(&w, &project).join(".git").join("agentoffice-no-ignores");
+    // A link to a file needs a right on Windows that this user may not have.
+    for target in if cfg!(windows) { &["folder"][..] } else { &["folder", "list"] } {
+        fs::remove_file(&file).unwrap();
+        link_dir(&file, &other.join(target));
+        let before = snapshot(&other);
+        let project = done(&mut w, &project, "/refresh", Value::Null).await;
+        assert!(project["problem"].is_null(), "{target}: {project}");
+        assert_eq!(snapshot(&other), before, "{target}: written through the link");
+        assert!(fs::symlink_metadata(&file).unwrap().is_file() && fs::read(&file).unwrap().is_empty(), "{target}");
+    }
+}

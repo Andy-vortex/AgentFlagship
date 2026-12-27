@@ -977,7 +977,10 @@ pub async fn sync(
     if !mirror.join(".git").is_dir() {
         return Err(MirrorError::NotImported);
     }
+    // First: a link in the place of our own file is taken out here, and is no reason to give up.
+    area.empty(&mirror.join(".git").join(NO_IGNORES))?;
     area.free_of_links()?;
+    // Before the first look: what the user's list hides would be found only after it was added.
     only_own_ignores(area).await?;
     let repaired = !status(&mirror, SYNC_GIT_LIMIT).await?.is_empty();
     if repaired {

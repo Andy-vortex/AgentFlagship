@@ -89,8 +89,10 @@ async fn helper_entry() {
 
     as_before(&area).await;
     assert_eq!(new_files(&tree).await, ["src/new.txt"], "an old copy lets the global list in");
+    // Left in the copy itself, and hidden so far: the sync sees it at once and clears it away.
+    put(&area.mirror().join("left.log"), b"1");
     let synced = sync_plain(&area).await.unwrap();
-    assert!(!synced.committed, "{synced:?}");
+    assert!(synced.repaired && !synced.committed && !area.mirror().join("left.log").exists(), "{synced:?}");
     assert_own_list(&area).await;
     assert_eq!(new_files(&tree).await, both, "an old copy after a sync");
 }
