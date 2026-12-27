@@ -26,7 +26,7 @@
 | `logic/aids.ts` | 辅具（轮椅、手杖、盲杖、肘拐、助听器）：名字，以及「用辅具的人怎么动」的判断：`isWheeled`、`isHandAid`、`canHop`、`wheeledSpot`。 |
 | `logic/idle.ts`、`logic/routine.ts`、`logic/habits.ts` | 歇着的人做什么：短走动的 30 秒时段表；一天的作息（午休、夜里打盹、下班前收拾、久坐伸懒腰）和用设施；八种小习惯。`logic/routineLog.ts` 记着谁在做什么。 |
 | `logic/facilities.ts`、`scene/facilityParts.ts` | 公司设施十组：站在哪、谁能用、怎么走过去；怎么画。 |
-| `logic/bubbles.ts`、`hooks/useBubbles.ts`、`ui/Bubbles.tsx` | 头顶偶尔说的一句话（同一人 20 秒一句、全屋最多 4 句），和名牌上的小图标：想方案、午休、睡着、喝水、断开（最多 6 个）。喝水的由场景告诉（`logic/drinking.ts`）：杯子举到嘴边时才有，排在别的图标后面。 |
+| `logic/bubbles.ts`、`hooks/useBubbles.ts`、`ui/Bubbles.tsx` | 头顶偶尔说的一句话（同一人 20 秒一句、全屋最多 4 句），和名牌上的小图标：想方案、午休、睡着、喝水（合起来最多 6 个）；和内核断开时别的都收起，每个人头上都是断开的图标，不受 6 个限制。喝水的由场景告诉（`logic/drinking.ts`）：杯子举到嘴边时才有，排在别的图标后面。 |
 | `logic/demoTeam.ts` | 只给截图用的替身团队（见文末）。 |
 | `logic/legacy.ts` | 清掉旧版本留在本地存储里的 3D 主题和画质键。 |
 | `logic/quality.ts` | 自动画质：按设备选起点，帧慢了往下降一档。 |
