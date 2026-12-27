@@ -59,7 +59,7 @@ export const SHARDS = [
     owns: [
       'access::', 'accounting::', 'cli::', 'cli_configs::', 'code_index::', 'consent::',
       'containment::', 'db::', 'error::', 'external_read::', 'fsutil::', 'history::', 'install::',
-      'logging::', 'mcp::', 'net::', 'numbers::', ...ORCHESTRATOR_CORE, 'org::', 'plan_routes::', 'process::',
+      'logging::', 'mcp::', 'net::', 'numbers::', 'open_files::', ...ORCHESTRATOR_CORE, 'org::', 'plan_routes::', 'process::',
       'provider_retry::', 'provider_routes::', 'providers::', 'pty::', 'quota::', 'relays::',
       'repo::', 'routes::', 'run_routes::', 'schedule::', 'secret::', 'server::',
       'settings_routes::', 'shutdown::', 'skills::', 'sources::', 'tests::', 'ui::', 'uploads::',
