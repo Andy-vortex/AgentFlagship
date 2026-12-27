@@ -200,6 +200,22 @@ test('it comes through late: the page follows, also from "not saved", and what w
   }
 });
 
+test('told by the kernel meanwhile, though neither the answer nor the read came: the page knows, whoever saved', async () => {
+  for (const [own, says] of [[true, /^已保存。刚才没有收到答复/], [false, /^你的这一版现在不在里面/]] as const) {
+    await open();
+    await edit();
+    read = lost('TypeError');
+    answer = () => {
+      const org = now();
+      useOrgStore.getState().receive(own ? org : { ...org, rules: { ...org.rules, reviewerOutranks: !org.rules.reviewerOutranks }, positions: org.positions.map((p, i) => (i ? p : { ...p, name: '别处改的' })) });
+      return lost('TypeError')();
+    };
+    await press('org-save');
+    assert.match(own ? words('org-save-bar') : words('org-doubt'), says);
+    assert.equal(sent.length, 1);
+  }
+});
+
 test('closed while it is on its way and opened again: what became of it is there', async () => {
   for (const [stored, says] of [[true, /^已保存。刚才没有收到答复/], [false, /^没有保存：/], [null, /^不知道有没有存上/]] as const) {
     await open();

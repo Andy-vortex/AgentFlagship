@@ -182,7 +182,10 @@ export const useOrgStore = create<OrgStoreState>((set, get) => {
     // A read that left before the write may bring what was there before it.
     while (inFlight) await inFlight;
     const known = await read();
-    const org = known ? get().org : null;
+    // The kernel tells every page of a write, and that may have come although the answer and the read did not. Whoever's
+    // it is, a newer revision settles ours: it is this one, or it was refused.
+    const last = get().org;
+    const org = known || (last && last.revision > about.revision) ? last : null;
     const now = org ? verdict(about, org, await about.isStored(org)) : 'unknown';
     set({ doubt: { kind: about.kind, revision: about.revision, now, error: about.error, org: now === 'unknown' ? null : org, again: again && now === 'unknown' } });
     if (now === 'stored') return { ok: true, org: org!, reread: true };
