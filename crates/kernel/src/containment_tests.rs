@@ -83,7 +83,7 @@ async fn sweep_adopted_skips_running_process_layer_children() {
     let me = contain::posix::own_pid();
     let table = contain::posix::process_table().unwrap();
     assert!(table.entries.iter().any(|e| e.pid == pid && e.ppid == me));
-    let known = lock(&KNOWN).clone();
+    let known = children::known();
     assert!(adopted_children(&table, me, &known).iter().all(|e| e.pid != pid));
 
     let _ = running.stop().await;

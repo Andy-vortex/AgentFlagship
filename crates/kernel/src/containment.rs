@@ -1326,7 +1326,9 @@ pub(crate) use children::KnownChildGuard;
 use children::{Adopted, being_created, judge_adopted, spare_the_unregistered};
 #[cfg(test)]
 pub(crate) use children::{held, is_known_child};
-pub use children::{known_children, register_child, spawn_lock, unregister_child};
+pub use children::{known_children, spawn_lock};
+#[cfg(any(unix, test))]
+pub use children::{register_child, unregister_child};
 
 #[path = "containment_outcome.rs"]
 mod outcome;
