@@ -108,6 +108,13 @@ async fn what_git_does_not_see_is_on_the_list_whatever_else_is() {
         assert!(one.goes[1].contains(FIRST), "{one:?}");
     }
 
+    // That the disk could not be gone through is told as well: a name no text comes back the same from.
+    let odd = place.member("s1", "odd").await.execution_path;
+    commit(&odd, "odd\u{fffd}.txt").await;
+    let left = place.trees.left_by("s1").await;
+    let odd = of(&left, "odd");
+    assert!(odd.goes.len() == 1 && odd.goes[0].starts_with("看不出里面有没有没保存的成果"), "{odd:?}");
+
     // What git named is not told a second time.
     for dir in &dirs {
         fs::remove_file(dir.join("vendor/lib/unseen.c")).unwrap();
