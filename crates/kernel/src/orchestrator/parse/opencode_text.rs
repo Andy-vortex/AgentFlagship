@@ -25,8 +25,17 @@ static CHINESE_START: LazyLock<Regex> = LazyLock::new(|| re(r"^[\x{4e00}-\x{9fa5
 static BOLD_START: LazyLock<Regex> = LazyLock::new(|| re(r"^\*\*[\x{4e00}-\x{9fa5}A-Za-z]"));
 static ENGLISH_START: LazyLock<Regex> = LazyLock::new(|| re(r"(?i)^(?:I |The |All |No |Yes,|Done|Summary|Here|This |There |Found )"));
 
-const BANNERS: &[&str] =
-    &["[AgentOffice]", "[AgentFlagship]", "[成本路由]", "[思考调度]", "[进程退出 code=", "[超时保护]", "工作目录:", "尝试轮次:"];
+const BANNERS: &[&str] = &[
+    "[AgentOffice]",
+    "[AgentFlagship]",
+    "[成本路由]",
+    "[思考调度]",
+    "[进程退出 code=",
+    "[超时保护]",
+    super::super::degraded::MARK,
+    "工作目录:",
+    "尝试轮次:",
+];
 
 /// `isLikelyCommandOutputLine` (for a trimmed line).
 fn command_output(t: &str) -> bool {
