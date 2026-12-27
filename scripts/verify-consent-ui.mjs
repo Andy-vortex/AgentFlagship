@@ -50,6 +50,17 @@ test('a command is shown whole and in the order it is written, whatever script i
   assert.doesNotMatch(pre, /truncate|line-clamp|overflow-hidden|max-h-/);
 });
 
+test('a decision carries the id and the hash the list gave, whatever they are', async () => {
+  const sent = [];
+  const api = { list: async () => ({ requests: [setOf('package.json', { contentHash: 'as-listed' })] }),
+    decide: async (...args) => { sent.push(args); }, revoke: async () => ({}) };
+  const list = new state.WorkspaceCommandList(api, () => {}, '/work');
+  await list.load();
+  await list.act(list.state.requests[0], 'approve');
+  await list.act(list.state.requests[0], 'refuse');
+  assert.deepEqual(sent, [['r-package.json', 'approve', 'as-listed'], ['r-package.json', 'refuse', 'as-listed']]);
+});
+
 test('without a project the panel says so, not that nothing needs confirming', () => {
   const html = renderToStaticMarkup(createElement(WorkspaceCommandsPanel, { workspacePath: '' }));
   assert.match(html, /先打开一个项目，才能看到它的命令。/);

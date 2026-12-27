@@ -173,6 +173,51 @@ describe('legacy TS v6 database opened by Rust kernel', () => {
     assert.ok(existsSync(dbPath(folders.home) + '.schema-v6.bak'), 'the version 6 database was backed up');
   });
 
+  // The panel sends back the hash the list gave it (scripts/verify-consent-ui.mjs), and so does this.
+  it('commands waiting for the user before the upgrade are shown after it and can be allowed; an outdated hash is refused', { timeout: 120_000 }, async t => {
+    const folders = copyFixture(t, 'basic');
+    const changed = { id: 'changed-later', command: 'node other.js' };
+    type Row = { id: string; workspace_key: string; content_hash: string; commands_json: string; status: string };
+    const runs = new DatabaseSync(path.join(copyFixture(t, 'runs').home, '.agenthub', 'history.db'), { readOnly: true });
+    const old = (() => {
+      try { return runs.prepare('SELECT * FROM workspace_command_approvals').all() as unknown as Row[]; } finally { runs.close(); }
+    })();
+    const waiting = old.find(row => row.status === 'pending')!;
+    const db = new DatabaseSync(dbPath(folders.home));
+    try {
+      // Byte for byte as the TS kernel stored them, its own path included: an upgrade in place.
+      const add = (row: Row) => db.prepare(`INSERT INTO workspace_command_approvals (${Object.keys(row).join(', ')}) VALUES (${Object.keys(row).map(() => '?').join(', ')})`).run(...Object.values(row));
+      for (const row of old) add(row);
+      // One whose commands are no longer those its hash was made for.
+      add({ ...waiting, id: changed.id, workspace_key: '/changed', commands_json: JSON.stringify([{ name: 'test', command: changed.command }]) });
+    } finally { db.close(); }
+
+    const kernel = await startKernel(t, { ...stopOptions(), reuse: folders, ownsRoot: true });
+    const shown = async (workspacePath: string) => (await kernel.api<any>('GET /api/workspace-commands', { query: { workspacePath } })).body.requests;
+    const approve = (id: string, contentHash: string) => kernel.api<any>('POST /api/workspace-commands/{id}/decision', { params: { id }, body: { decision: 'approve', contentHash } });
+    const refusedAsChanged = async (id: string, contentHash: string) => {
+      const refused = await approve(id, contentHash);
+      assert.equal(refused.status, 409, JSON.stringify(refused.body));
+      assert.equal(refused.body.code, 'WORKSPACE_COMMANDS_CHANGED');
+      assert.match(refused.body.error, /内容已经变化.*刷新.*重新查看/);
+    };
+
+    const [request, ...others] = await shown(waiting.workspace_key);
+    assert.deepEqual(others, []);
+    assert.deepEqual([request.id, request.status, request.commands, request.contentHash], [waiting.id, 'pending', JSON.parse(waiting.commands_json), waiting.content_hash]);
+    await refusedAsChanged(request.id, old.find(row => row.id !== waiting.id)!.content_hash);
+    assert.deepEqual(await shown(waiting.workspace_key), [request], 'a refused approval changes nothing');
+    const allowed = await approve(request.id, request.contentHash);
+    assert.equal(allowed.status, 200, JSON.stringify(allowed.body));
+    assert.equal(allowed.body.request.status, 'approved');
+    assert.equal((await shown(waiting.workspace_key))[0].status, 'approved');
+
+    await refusedAsChanged(changed.id, waiting.content_hash);
+    const [untouched] = await shown('/changed');
+    assert.deepEqual([untouched.status, untouched.commands[0].command], ['pending', changed.command]);
+    await kernel.stop();
+  });
+
   it('fresh Rust kernel creates the same base schema as legacy TS v6 plus exactly the version 7 objects', { timeout: 120_000 }, async t => {
     const basicCopy = copyFixture(t, 'basic');
     const legacySchema = schema(basicCopy.home);
@@ -452,8 +497,12 @@ function rewritePathPrefix(text: string, fromDir: string, toDir: string, useForw
   return out;
 }
 
-/** Relocates frozen git worktree pointers (including candidate checkouts under tmp/) and SQLite path strings in the temp copy (never in the repo). */
-function relocateRunsCopy(folders: TempFolders, origRoot: string, origHome: string): void {
+/**
+ * Relocates frozen git worktree pointers (including candidate checkouts under tmp/) and SQLite path strings in the temp copy (never in the repo).
+ * Returns, for each record of workspace commands, the hash the TS kernel stored and the one it has in the copy.
+ */
+function relocateRunsCopy(folders: TempFolders, origRoot: string, origHome: string): Map<string, { stored: string; moved: string }> {
+  const hashes = new Map<string, { stored: string; moved: string }>();
   const targetTmp = path.join(folders.root, 'tmp');
   const srcTmp = path.join(FIXTURE_ROOT, 'runs', 'tmp');
   assert.ok(existsSync(srcTmp), 'runs fixture must include frozen candidate worktrees under runs/tmp');
@@ -542,15 +591,16 @@ function relocateRunsCopy(folders: TempFolders, origRoot: string, origHome: stri
       // the original path. Only then is recomputing it for the relocated path a faithful move of the
       // user's approval rather than a hash this test made up.
       assert.equal(hashFor(row.workspace_key), row.content_hash, `approval ${row.id}: the hash stored by the TS kernel`);
+      // command_hash binds workspace_key, so every row gets the hash of its new path, pending ones too:
+      // both kernels write key and hash together and never change either, so no user has a row whose
+      // hash is of another path. A pending row that kept its old hash was one only this copy could make.
+      hashes.set(row.id, { stored: row.content_hash, moved: hashFor(next) });
       if (next !== row.workspace_key) {
-        // command_hash binds workspace_key; recompute it for already-approved rows so resumed runs
-        // keep their pre-switch approval after relocation (pending rows keep their frozen hash for
-        // the gate-request assertion).
-        const nextHash = row.status === 'approved' ? hashFor(next) : row.content_hash;
-        db.prepare('UPDATE workspace_command_approvals SET workspace_key = ?, content_hash = ? WHERE id = ?').run(next, nextHash, row.id);
+        db.prepare('UPDATE workspace_command_approvals SET workspace_key = ?, content_hash = ? WHERE id = ?').run(next, hashFor(next), row.id);
       }
     }
   } finally { db.close(); }
+  return hashes;
 }
 
 interface RunKernel extends Kernel {
@@ -652,7 +702,7 @@ describe('legacy TS v6 database in the middle of supervised runs', () => {
   it('Rust kernel lists every legacy run and carries the interrupted ones on', { timeout: 600_000 }, async t => {
     const folders = copyFixture(t, 'runs');
     const meta = readMeta<{ origRoot: string; origHome: string; driven: Driven }>('runs');
-    relocateRunsCopy(folders, meta.origRoot, meta.origHome);
+    const hashes = relocateRunsCopy(folders, meta.origRoot, meta.origHome);
     const d = meta.driven;
     const two = await startRunKernel(t, folders);
     const events = await two.ws<any>();
@@ -683,7 +733,8 @@ describe('legacy TS v6 database in the middle of supervised runs', () => {
     assert.equal((await receipt(two, d.gate.sessionId, d.gate.runId))?.reason, 'CHECK_PERMISSION');
     const requests = await two.api<any>('GET /api/workspace-commands', { query: { workspacePath: wsPath(two.root, 'gate') } });
     const request = requests.body.requests.find((r: { id: string }) => r.id === d.gate.request.id);
-    assert.deepEqual([request?.status, request?.contentHash], ['pending', d.gate.request.contentHash]);
+    assert.equal(hashes.get(d.gate.request.id)?.stored, d.gate.request.contentHash, 'the request the TS kernel showed');
+    assert.deepEqual([request?.status, request?.contentHash], ['pending', hashes.get(d.gate.request.id)?.moved]);
     const decided = await two.api<any>('POST /api/workspace-commands/{id}/decision', { params: { id: request.id }, body: { decision: 'approve', contentHash: request.contentHash } });
     assert.equal(decided.status, 200);
     assert.equal(decided.body.request?.status, 'approved');
