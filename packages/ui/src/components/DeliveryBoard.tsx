@@ -177,7 +177,7 @@ export function DeliveryCard({item:d}:{item:DeliveryReceipt}) {
     finally { setChecking(false); }
   };
   const values = [
-    ['执行', {working:d.reason==='ACTIVE' ? openRunWords(d,threads).word : '进行中',returned:'已回传',incomplete:'未全部交付',unknown:'待核对'}[d.execution]],
+    ['执行', {working:goesOn ? openRunWords(d,threads).word : '进行中',returned:'已回传',incomplete:'未全部交付',unknown:'待核对'}[d.execution]],
     ['验收', {waiting:'待验收',passed:'通过',rework:'需返工',blocked:'受阻',none:'不适用'}[d.review]],
     ['合入', {pending:'待合入',merged:'已合入',none:'未合入'}[d.integration]],
   ];

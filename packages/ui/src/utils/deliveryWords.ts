@@ -26,7 +26,7 @@ const WORDS: Partial<Record<Why, RunWords>> = {
  * What a receipt says while its run is not over. The kernel calls all of that ACTIVE, also when nobody does anything; what is
  * told first is the same as everywhere else ({@link foremost}).
  */
-export function openRunWords(d: Pick<DeliveryReceipt, 'sessionId' | 'runId' | 'execution' | 'review'>, threads: readonly ThreadNode[]): RunWords {
+export function openRunWords(d: Pick<DeliveryReceipt, 'sessionId' | 'runId' | 'execution' | 'review' | 'reason'>, threads: readonly ThreadNode[]): RunWords {
   if (beingAccepted(d)) return { title: '已回传，等待验收', hint: '正在核对同一提交的差异和检查。', word: '已回传' };
   // An old record has no run: then it is one of the whole conversation. One whose run is not known yet is not told of here.
   const first = foremost(threads.filter((t) => (t.runId ? t.runId === d.runId : !unplaced(t) && t.sessionId === d.sessionId)), null);

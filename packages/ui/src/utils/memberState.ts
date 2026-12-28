@@ -65,9 +65,12 @@ export interface Signals {
   accepting: ReadonlySet<string>;
 }
 
-/** All of the run is handed in and it is not over: the kernel prepares the check, checks, or merges. */
-export const beingAccepted = (receipt: Pick<DeliveryReceipt, 'review' | 'execution'>): boolean =>
-  receipt.review === 'waiting' && receipt.execution === 'returned';
+/**
+ * All of the run is handed in and it is not over: the kernel prepares the check, checks, or merges. A run without a plan has
+ * no tasks to count as handed in: there only the reason tells it.
+ */
+export const beingAccepted = (receipt: Pick<DeliveryReceipt, 'review' | 'execution' | 'reason'>): boolean =>
+  receipt.review === 'waiting' && (receipt.execution === 'returned' || receipt.reason === 'RETURNED');
 
 const now = (why: Why, more: Partial<MemberNow> = {}): MemberNow => ({ why, tone: TONE_OF[why], name: TONE_NAMES[TONE_OF[why]], ...more });
 
@@ -161,7 +164,7 @@ export function runNow({ threads, leader, planStatus, receipt, signals }: {
   threads: readonly ThreadNode[];
   leader?: Pick<AgentInfo, 'status'>;
   planStatus: PlanStatus | undefined;
-  receipt: Pick<DeliveryReceipt, 'attention' | 'review' | 'execution'> | undefined;
+  receipt: Pick<DeliveryReceipt, 'attention' | 'review' | 'execution' | 'reason'> | undefined;
   signals: Pick<Signals, 'actions'> | null;
 }): RunNow | null {
   // The receipt is told of the run and not of one of its tasks, so it is not asked for there.

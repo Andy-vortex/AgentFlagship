@@ -207,11 +207,11 @@ test('the line over the composer: the sign belongs to what the words begin with'
   const over = [thread('codex', 'DONE')];
   const run = (more: Partial<Parameters<typeof runNow>[0]>) => { const n = runNow({ threads: over, planStatus: undefined, receipt: undefined, signals: null, ...more }); return n && [n.why, n.tone]; };
   assert.deepEqual(run({ planStatus: 'EXECUTING' }), ['wrapUp', 'idle'], 'nobody is at work: no sign that says so');
-  assert.deepEqual(run({ receipt: { attention: false, review: 'waiting', execution: 'returned' } }), ['reviewing', 'waitingOthers']);
+  assert.deepEqual(run({ receipt: { attention: false, reason: 'ACTIVE', review: 'waiting', execution: 'returned' } }), ['reviewing', 'waitingOthers']);
   assert.deepEqual(run({ planStatus: 'PLANNING' }), ['planning', 'working']);
   // What waits for the user comes before what goes on or was left queued.
   assert.deepEqual(run({ threads: [works], planStatus: 'AWAITING_PLAN_APPROVAL' }), ['approval', 'waiting']);
-  assert.deepEqual(run({ threads: [wait], receipt: { attention: true, review: 'blocked', execution: 'incomplete' } }), ['receipt', 'waiting']);
+  assert.deepEqual(run({ threads: [wait], receipt: { reason: 'CHECK_PERMISSION', attention: true, review: 'blocked', execution: 'incomplete' } }), ['receipt', 'waiting']);
   assert.equal(run({ planStatus: 'COMPLETED' }), null);
 });
 

@@ -68,6 +68,8 @@ const receipt = (more: object = {}) => ({
   sessionId: 's', runId: 'r', revision: 1, reason: 'ACTIVE', execution: 'working', review: 'waiting', integration: 'none', completed: 0, total: 1, authorized: [], verified: [], canCheck: false, attention: false, ...more,
 });
 const RETURNED = receipt({ reason: 'RETURNED', execution: 'returned', completed: 1 });
+/** The same of a member who was asked by name: no plan, so nothing to count. */
+const NO_PLAN = receipt({ reason: 'RETURNED', completed: 0, total: 0 });
 const MERGE = receipt({ reason: 'AWAITING_MERGE', execution: 'returned', review: 'passed', integration: 'pending', completed: 1, attention: true });
 interface Scene { plan?: string; lead?: object; threads: Task[]; deliveries?: object[]; more?: object }
 function set({ plan = 'EXECUTING', lead = {}, threads, deliveries = [], more = {} }: Scene) {
@@ -115,7 +117,7 @@ async function outlets() {
   out.outputTurns = find('terminal-live-status')?.querySelectorAll('svg').some((svg) => /animate-spin/.test(svg.getAttribute('class') ?? ''));
   if (deliveries[0]) {
     await show(DeliveryCard, { item: deliveries[0] });
-    out.card = [text(find('delivery-title')), document.body.textContent.match(/执行(.+?) \d\/\d/)?.[1]];
+    out.card = [text(find('delivery-title')), document.body.textContent.match(/执行(已回传|.+?)(?: \d\/\d|02验收)/)?.[1]];
   }
   return out;
 }
@@ -187,7 +189,7 @@ test('the kernel leaves 等批准 and 规划中 on the leader: once the conversa
 });
 
 test('all is handed in and the leader checks it: 在等验收 over the composer, 在验收 at the leader', async () => {
-  for (const lead of [{}, { status: 'PLANNING' }, { status: 'AWAITING_PLAN_APPROVAL' }]) for (const item of [RETURNED, { ...RETURNED, reason: 'ACTIVE' }]) {
+  for (const lead of [{}, { status: 'PLANNING' }, { status: 'AWAITING_PLAN_APPROVAL' }]) for (const item of [RETURNED, { ...RETURNED, reason: 'ACTIVE' }, NO_PLAN]) {
     set({ lead, threads: [task('接口', 'codex', 'DONE')], deliveries: [item] });
     const o = await outlets();
     assert.deepEqual(leaderOf(o), ['在验收', '在验收', '在验收', '在验收']);

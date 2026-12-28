@@ -36,7 +36,7 @@ function said(t: ThreadNode): Record<string, string> {
 }
 const WORKING = /在做|正在|正要|在忙|执行中|返工|在重做|准备|派发|接手|keyboard|repeat/;
 
-const words = (threads: ThreadNode[]) => openRunWords({ sessionId: 's', runId: 'r', execution: 'working', review: 'waiting' }, threads).title;
+const words = (threads: ThreadNode[]) => openRunWords({ sessionId: 's', runId: 'r', execution: 'working', review: 'waiting', reason: 'ACTIVE' }, threads).title;
 
 /** Whether the usage panel and the roster count a member among those at work. */
 const atWork = (who: AgentInfo, threads: ThreadNode[]) => memberNow({ agent: who, isLeader: false, threads, planStatus: undefined, signals: null }).tone === 'working';
