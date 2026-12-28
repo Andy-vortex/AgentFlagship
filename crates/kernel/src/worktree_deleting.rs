@@ -31,9 +31,9 @@ use crate::worktree_quarantine::{Target, owning_repository, path_key};
 /// The user waits for the answer, and the window gives up after 2 min (`DELETE_REQUEST_TIMEOUT_MS`). A folder that takes
 /// longer was not seen as a whole.
 /// The tests are about what is seen, not about how fast; for them it is only against hanging.
-const PATIENCE: Duration = Duration::from_secs(if cfg!(test) { 600 } else { 30 });
+const PATIENCE: Duration = Duration::from_secs(if cfg!(test) { 600 } else { 10 });
 const AT_ONCE: usize = 4;
-const SLOW: &str = "东西太多，没能及时看完";
+const SLOW: &str = "没能及时看完，东西太多或者电脑正忙";
 
 /// Whether a folder can go with a yes.
 #[derive(Debug, Clone, PartialEq)]
@@ -101,6 +101,8 @@ impl Left {
 #[derive(Debug, Default, PartialEq)]
 pub struct Given {
     pub gone: Vec<PathBuf>,
+    /// Of these the folder is gone, and the registration in the project is there still, or may be.
+    pub registered: Vec<Kept>,
     /// The user was told before that these stay.
     pub kept: Vec<Kept>,
     /// These should have gone, or nobody was told of them. The conversation is not deleted then.
@@ -118,7 +120,14 @@ impl Given {
             0 => "别的文件夹也都没有删".to_string(),
             many => format!("另外 {many} 个文件夹已经删掉了，它们的分支留着"),
         };
-        Some(format!("对话没有删：有成员的工作文件夹没能删掉：{}。{gone}", why.join("、")))
+        let rest = if self.registered.is_empty() { String::new() } else { format!("。{}", self.still_registered().join("；")) };
+        Some(format!("对话没有删：有成员的工作文件夹没能删掉：{}。{gone}{rest}", why.join("、")))
+    }
+
+    /// Of which one the registration did not go with the folder, a line each.
+    pub fn still_registered(&self) -> Vec<String> {
+        let line = |one: &Kept| format!("{}：文件夹删掉了；{}", plain_name(&name_of(&one.path)), one.why);
+        self.registered.iter().map(line).collect()
     }
 }
 
@@ -161,6 +170,11 @@ async fn branch_of(path: &Path, repository: Option<&Path>) -> Option<(String, Pa
     there.then(|| (branch, repository.to_path_buf()))
 }
 
+/// The name that is in the list of the quarantine, also when a stop left the folder under another one.
+fn plain(path: &Path) -> PathBuf {
+    path.with_file_name(plain_name(&name_of(path)))
+}
+
 fn item(path: &Path) -> Item {
     Item { path: path.to_path_buf(), repository: owning_repository(path) }
 }
@@ -175,7 +189,7 @@ impl Worktrees {
         let (until, places) = (Instant::now() + patience, Arc::new(Semaphore::new(AT_ONCE)));
         let mut looking = JoinSet::new();
         for path in self.entries_of(session_id) {
-            let quarantined = self.is_quarantined(&path).await;
+            let quarantined = self.is_quarantined(&plain(&path)).await;
             let places = places.clone();
             looking.spawn(async move {
                 if quarantined {
@@ -218,12 +232,18 @@ impl Worktrees {
             let gone = match known {
                 Some((_, Some(yes))) => self.give_up_one(&path, yes).await,
                 Some((Left { fate: Fate::Unseen(why), .. }, _)) => Err(format!("里面没能看全（{why}）")),
-                Some(_) => Err("在隔离清单里".into()),
+                Some((Left { fate: Fate::Quarantined, .. }, _)) => Err("在隔离清单里".into()),
+                Some(_) => Err("没有你对它的确认".into()),
                 None => Err("确认删除以后才有的，没有给你看过".into()),
             };
             match gone {
-                Ok(()) => given.gone.push(path),
-                Err(why) if matches!(known, Some((_, None))) => given.kept.push(Kept { path, why }),
+                Ok(rest) => {
+                    given.registered.extend(rest.map(|why| Kept { path: path.clone(), why }));
+                    given.gone.push(path);
+                }
+                Err(why) if matches!(known, Some((Left { fate: Fate::Unseen(_) | Fate::Quarantined, .. }, None))) => {
+                    given.kept.push(Kept { path, why })
+                }
                 Err(why) => given.failed.push(Kept { path, why }),
             }
         }
@@ -241,7 +261,7 @@ impl Worktrees {
         given
     }
 
-    async fn give_up_one(&self, path: &Path, yes: &Confirmed) -> Result<(), String> {
+    async fn give_up_one(&self, path: &Path, yes: &Confirmed) -> Result<Option<String>, String> {
         let item = item(path);
         let name = plain_name(&name_of(path)).to_string();
         let target = Target {
@@ -250,7 +270,7 @@ impl Worktrees {
             branch_name: item.repository.is_some().then(|| format!("agentoffice/{name}")),
             thread_id: None,
         };
-        if path.is_dir() && self.guard(&target, "清理").await {
+        if path.is_dir() && (self.is_quarantined(&plain(path)).await || self.guard(&target, "清理").await) {
             return Err("在隔离清单里，或者有程序正在用它".into());
         }
         self.remove(&item, yes).await
@@ -265,7 +285,13 @@ impl Worktrees {
         self.list_of_leftovers().change(|all| {
             for one in kept {
                 let key = path_key(&one.path);
-                if all.iter().any(|known| path_key(&known.path) == key || path_key(known.place()) == key) {
+                let known = all.iter_mut().find(|known| path_key(&known.path) == key || path_key(known.place()) == key);
+                if let Some(known) = known {
+                    // It is there, and the conversation that a start may have found for it is what is being deleted.
+                    if matches!(known.state, State::Gone | State::Used | State::Removed) {
+                        (known.state, known.still_registered) = (State::Left, false);
+                        known.note = Some(format!("删对话时它留着：{}", one.why));
+                    }
                     continue;
                 }
                 all.push(Leftover {
@@ -280,6 +306,8 @@ impl Worktrees {
                     note: None,
                     confirmed_at: None,
                     run: None,
+                    touched: false,
+                    still_registered: false,
                 });
             }
         })

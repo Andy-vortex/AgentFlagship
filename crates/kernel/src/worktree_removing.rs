@@ -1,11 +1,14 @@
 //! Deletes the folder of a member, or what a deletion that stopped left of it. This is the only way there is, and it
-//! takes the user's yes ([`Confirmed`]), which only a route can make.
+//! takes the user's yes ([`Confirmed`]), which only a route can make. One folder at a time: whoever wants several gone
+//! asks for each, so that each is put down, deleted and told by itself.
 //!
-//! That it begins is put down first, on the list of leftovers and on the disk (`worktree_list.rs`); when that cannot be
-//! done, nothing is deleted. Then what came of it. A program that stopped in the middle leaves `removing` there, which
-//! the next start turns into `half` and tells the user; nothing goes on by itself.
+//! That it begins is put down first, on the list of leftovers and on the disk (`worktree_list.rs`), and once more right
+//! before the first of it goes; when that cannot be done, nothing is deleted. Then what came of it. A program that
+//! stopped in the middle leaves `removing` there, and the next start tells the user whether anything was gone by then.
+//! Nothing goes on by itself.
 //!
-//! The registration in the project's repository goes with the folder, with all that is in it. A branch never does.
+//! The registration in the project's repository goes with the folder, with all that is in it, but only once the folder
+//! is under none of its names any more. When it stays, that is told. A branch never goes.
 
 use std::fs;
 use std::io;
@@ -14,11 +17,12 @@ use std::path::{Path, PathBuf};
 use serde_json::json;
 
 use super::disk::{self, literal};
-use super::leftovers::{GOING, Item, common_of, is_there, name_of, plain_name, registration, same_place, without_place};
-use super::list::{Leftover, State, this_run};
+use super::leftovers::{GOING, Item, Whereabouts, by_the_project, is_there, name_of, now_at};
+use super::leftovers::{plain_name, registered_as, same_place, whereabouts, without_place};
+use super::list::{Leftover, List, State};
 use super::{Worktrees, git, is_inside};
 use crate::logging;
-use crate::routes::confirmed::Confirmed;
+use crate::routes::confirmed::{Confirmed, To};
 use crate::util::now_ms;
 use crate::worktree_quarantine::{Managed, Occupancy, occupancy, path_key};
 
@@ -27,71 +31,113 @@ use crate::worktree_quarantine::{Managed, Occupancy, occupancy, path_key};
 enum Failed {
     /// All is as it was, under its own name or the one given.
     Untouched(String, Option<PathBuf>),
+    /// There is no folder, and what the project has of it is as it was.
+    NoFolder(String),
     /// Part of it is gone; the rest is there.
     Halfway(String, PathBuf),
 }
 
-/// What is said besides that it is gone.
-type Rest = Option<String>;
+/// What is said besides that the folder is gone: that its registration is there still, or may be, and why.
+pub type Rest = Option<String>;
+
+fn untouched(why: String) -> Failed {
+    Failed::Untouched(why, None)
+}
 
 impl Worktrees {
     /// Deletes `item`, if it is still what the user said yes to; `Err` says why it is there still, or what is left of
     /// it. Goes on to its end when nobody waits for it any more.
-    pub async fn remove(&self, item: &Item, yes: &Confirmed) -> Result<(), String> {
+    pub async fn remove(&self, item: &Item, yes: &Confirmed) -> Result<Rest, String> {
         let (trees, item, yes) = (self.clone(), item.clone(), yes.clone());
-        let done = tokio::spawn(async move { trees.put_down_and_remove(&item, &yes).await }).await;
+        let done = tokio::spawn(async move { trees.put_down_and_remove(item, yes).await }).await;
         done.unwrap_or_else(|e| Err(format!("删除没有做完：{e}")))
     }
 
-    fn may_be_deleted(&self, path: &Path) -> bool {
-        let below = path.strip_prefix(self.base()).map(|rest| rest.components().count()).unwrap_or_default();
-        (is_inside(path, self.base()) && below <= 2) || self.managed(path) == Some(Managed::Candidate)
+    /// Takes the entry of `path` (its [`Leftover::path`]) off the list, for good. Nothing on the disk changes; so not
+    /// while the folder is there, which the next start would put on the list again.
+    #[cfg_attr(not(test), allow(dead_code))] // For the window that offers to delete leftovers (WP1-UI).
+    pub async fn strike_out(&self, path: &Path, yes: &Confirmed) -> Result<(), String> {
+        let (list, key) = (self.list_of_leftovers(), path_key(path));
+        let at_it = list.clone();
+        let struck = list.change_aside(move |all| -> Result<(), String> {
+            let at = all.iter().position(|one| path_key(&one.path) == key).ok_or("清单里没有这一条")?;
+            if at_it.under_way(&all[at]) {
+                return Err("正在删它，等删完再划".to_string());
+            }
+            match whereabouts(&all[at].path) {
+                _ if all[at].state == State::Used => {}
+                Whereabouts::Gone => {}
+                Whereabouts::Here => return Err("文件夹还在，没有划掉；不要它了可以删掉它".into()),
+                Whereabouts::As(at) => return Err(format!("文件夹还在，现在叫 {}，没有划掉；不要它了可以删掉它", name_of(&at))),
+                Whereabouts::Unknown(why) => return Err(format!("现在看不到文件夹还在不在，没有划掉：{why}")),
+            }
+            all.remove(at);
+            Ok(())
+        });
+        struck.await.and_then(|struck| struck)?;
+        logging::info("WORKTREE", "残留清单里划掉了一条，用户确认过", json!({ "path": path.to_string_lossy(), "confirmedAt": yes.at() }));
+        Ok(())
     }
 
-    async fn put_down_and_remove(&self, item: &Item, yes: &Confirmed) -> Result<(), String> {
-        if !self.may_be_deleted(&item.path) {
+    /// How many folders below the folder of all work trees `path` is: 2 for a member's, 1 for a conversation's.
+    fn below(&self, path: &Path) -> usize {
+        let inside = path.strip_prefix(self.base()).ok().filter(|_| is_inside(path, self.base()));
+        inside.map(|rest| rest.components().count()).unwrap_or_default()
+    }
+
+    async fn put_down_and_remove(&self, mut item: Item, yes: Confirmed) -> Result<Rest, String> {
+        let below = self.below(&item.path);
+        if !matches!(below, 1 | 2) && self.managed(&item.path) != Some(Managed::Candidate) {
             return Err("它不在程序放成员工作目录的地方，不能从这里删".into());
         }
+        // What is there instead of the folder of a conversation, a file or a link, is an entry like others.
+        if below == 1 && fs::symlink_metadata(literal(&item.path)).is_ok_and(|meta| meta.is_dir()) {
+            return Err("这是整个对话的目录，不能一次删掉；里面的要一个一个删".into());
+        }
         let (list, shown) = (self.list_of_leftovers(), item.path.to_string_lossy().into_owned());
-        let before = list.change(|all| begin(all, item, yes));
-        let before = before.map_err(|why| format!("没有删：要先记下来才能删，但是清单 {} {why}", list.path().display()))?;
-        let Some(before) = before else { return Err("已经在删它了".into()) };
+        let unwritten = |why: String| format!("没有删：要先记下来才能删，但是清单 {} {why}", list.path().display());
+        let (run, _held) = list.begin_run().map_err(|e| unwritten(e.to_string()))?;
+        let (at_it, of, at) = (list.clone(), item.clone(), yes.at());
+        let before = list.change_aside(move |all| begin(&at_it, all, &of, at, run)).await.map_err(unwritten)?;
+        let Some((before, repository)) = before else { return Err("已经在删它了".into()) };
+        item.repository = item.repository.or(repository);
         logging::info("WORKTREE", "正在删成员的工作目录，用户确认过", json!({ "path": shown, "confirmedAt": yes.at() }));
 
-        let ended = delete(item, yes).await;
+        let ended = delete(&item, &yes, below == 1, &list).await;
         let ended_in_words = match &ended {
             Ok(None) => "删掉了".to_string(),
-            Ok(Some(rest)) => format!("删掉了；{rest}"),
-            Err(Failed::Untouched(why, _)) => format!("没有删：{why}"),
+            Ok(Some(rest)) => format!("文件夹删掉了；{rest}"),
+            Err(Failed::Untouched(why, _) | Failed::NoFolder(why)) => format!("没有删：{why}"),
             Err(Failed::Halfway(why, at)) => format!("没有删干净，剩下的在 {}：{why}", name_of(at)),
         };
-        let note = ended_in_words.clone();
-        let noted = list.change(|all| {
-            let Some(one) = all.iter_mut().find(|one| is_it(one, &item.path)) else { return };
-            (one.run, one.note) = (None, Some(note));
-            match &ended {
-                Ok(_) => (one.state, one.now_at) = (State::Removed, None),
-                Err(Failed::Untouched(_, at)) => {
-                    one.state = before;
-                    one.now_at = at.clone().filter(|at| *at != one.path);
-                }
-                Err(Failed::Halfway(_, at)) => (one.state, one.now_at) = (State::Half, Some(at.clone()).filter(|at| *at != one.path)),
+        let (note, path) = (ended_in_words.clone(), item.path.clone());
+        let told = ended.as_ref().map(Clone::clone).map_err(|_| ended_in_words.clone());
+        let noted = list.change_aside(move |all| {
+            if let Some(one) = all.iter_mut().find(|one| is_it(one, &path)) {
+                (one.run, one.note) = (None, Some(note));
+                end(one, &path, before, ended);
             }
         });
-        if let Err(why) = noted {
+        if let Err(why) = noted.await {
             logging::warn("WORKTREE", "删成员工作目录的结果没能记进清单", json!({ "path": shown, "why": why }));
         }
         let fields = json!({ "path": shown, "why": ended_in_words });
-        if ended.is_err() {
+        if told.is_err() {
             logging::warn("WORKTREE", "成员的工作目录没有删掉", fields);
-            return Err(ended_in_words);
+            return told;
         }
-        logging::info("WORKTREE", "成员的工作目录删掉了", fields);
+        match &told {
+            Ok(Some(_)) => logging::warn("WORKTREE", "成员的工作目录删掉了，它的登记可能还在", fields),
+            _ => logging::info("WORKTREE", "成员的工作目录删掉了", fields),
+        }
         let plain = item.path.with_file_name(plain_name(&name_of(&item.path)));
-        if let Err(why) = self.quarantine_list().remove(&plain).await {
+        // Another one may have its name by now, and that entry is for the name.
+        if whereabouts(&plain) == Whereabouts::Gone
+            && let Err(why) = self.quarantine_list().remove(&plain).await
+        {
             logging::warn("WORKTREE", "工作目录删掉了，但没能移出隔离清单", json!({ "path": shown, "why": why }));
         }
-        Ok(())
+        told
     }
 }
 
@@ -100,9 +146,9 @@ fn is_it(one: &Leftover, path: &Path) -> bool {
     path_key(&one.path) == path_key(path) || path_key(one.place()) == path_key(path)
 }
 
-/// Puts down that `item` is being deleted, and says what it was before; `None` when it is being deleted already.
-fn begin(all: &mut Vec<Leftover>, item: &Item, yes: &Confirmed) -> Option<State> {
-    let run = this_run().to_string();
+/// Puts down that `item` is being deleted, and says what it was before and whose it is; `None` when somebody is
+/// deleting it already.
+fn begin(list: &List, all: &mut Vec<Leftover>, item: &Item, confirmed_at: i64, run: String) -> Option<(State, Option<PathBuf>)> {
     let known = all.iter().position(|one| is_it(one, &item.path));
     let at = known.unwrap_or_else(|| {
         let name = |path: Option<&Path>| path.map(name_of).filter(|name| !name.is_empty());
@@ -118,64 +164,118 @@ fn begin(all: &mut Vec<Leftover>, item: &Item, yes: &Confirmed) -> Option<State>
             note: None,
             confirmed_at: None,
             run: None,
+            touched: false,
+            still_registered: false,
         });
         all.len() - 1
     });
     let one = &mut all[at];
-    if one.state == State::Removing && one.run.as_ref() == Some(&run) {
+    if list.under_way(one) {
         return None;
     }
     // One that is there again after it was gone is just left over.
-    let before = if matches!(one.state, State::Removing | State::Half) { State::Half } else { State::Left };
+    let before = if one.touched { State::Half } else { State::Left };
     one.state = State::Removing;
-    one.confirmed_at = Some(yes.at());
+    one.confirmed_at = Some(confirmed_at);
     one.note = Some("用户确认过，正在删".into());
     one.run = Some(run);
-    Some(before)
+    Some((before, one.repository.clone()))
 }
 
-async fn delete(item: &Item, yes: &Confirmed) -> Result<Rest, Failed> {
+/// Puts down how it ended for `one`, which was `before` and at `path`.
+fn end(one: &mut Leftover, path: &Path, before: State, ended: Result<Rest, Failed>) {
+    // Only an entry by the folder's own name can say that it is under another one.
+    let moved =
+        |one: &Leftover, at: PathBuf| Some(at).filter(|at| *at != one.path && plain_name(&name_of(&one.path)) == name_of(&one.path));
+    match ended {
+        Ok(rest) => (one.state, one.now_at, one.touched, one.still_registered) = (State::Removed, None, false, rest.is_some()),
+        Err(Failed::NoFolder(_)) => (one.state, one.now_at, one.touched, one.still_registered) = (State::Gone, None, false, true),
+        Err(Failed::Untouched(_, at)) => {
+            (one.state, one.touched) = (before, before == State::Half);
+            one.now_at = moved(one, at.unwrap_or_else(|| path.to_path_buf()));
+        }
+        Err(Failed::Halfway(_, at)) => (one.state, one.now_at) = (State::Half, moved(one, at)),
+    }
+}
+
+/// Puts down that from now on something of it is gone. Without that on the disk nothing may go.
+async fn touch(list: &List, dir: &Path) -> Result<(), String> {
+    let dir = dir.to_path_buf();
+    let put_down = list.change_aside(move |all| {
+        let one = all.iter_mut().find(|one| one.state == State::Removing && is_it(one, &dir));
+        one.map(|one| one.touched = true).ok_or("里没有它了".to_string())
+    });
+    put_down.await.and_then(|done| done).map_err(|why| format!("要先记下来才能动它，但是清单 {} {why}", list.path().display()))
+}
+
+/// `lone`: there may be anything but a folder.
+async fn delete(item: &Item, yes: &Confirmed, lone: bool, list: &List) -> Result<Rest, Failed> {
     let dir = item.path.as_path();
-    let untouched = |why: String| Failed::Untouched(why, None);
     match fs::symlink_metadata(literal(dir)) {
-        Ok(meta) if meta.is_dir() => delete_folder(dir, yes).await,
+        Ok(meta) if meta.is_dir() && lone => Err(untouched("它变成了整个对话的目录，里面的要一个一个删".into())),
+        Ok(meta) if meta.is_dir() => delete_folder(item, yes, list).await,
         Ok(meta) => {
             // A file, or a link: what it leads to is not touched. A link to a folder is one itself on Windows.
-            if yes.seen().is_some() {
-                return Err(untouched("看过以后它变成了别的东西".into()));
-            }
+            as_seen(vec![disk::alone(dir).map_err(untouched)?], yes).await.map_err(untouched)?;
+            touch(list, dir).await.map_err(untouched)?;
             let path = literal(dir);
             let gone = if meta.is_file() { fs::remove_file(&path) } else { fs::remove_file(&path).or_else(|_| fs::remove_dir(&path)) };
-            gone.map(|()| None).map_err(|e| untouched(format!("没能删掉：{e}")))
+            gone.map_err(|e| untouched(format!("没能删掉：{e}")))?;
+            // What a registration of this name has was not part of it.
+            Ok(match by_the_project(item).await {
+                Ok((_, all)) if !all.is_empty() => Some("它在项目仓库里的登记还留着，可以再看一遍、再删一次".into()),
+                Err(why) if item.repository.is_some() => Some(format!("它在项目仓库里的登记可能还留着：{why}")),
+                _ => None,
+            })
         }
         Err(e) if e.kind() == io::ErrorKind::NotFound => {
-            let Some(repository) = item.repository.as_deref().filter(|place| place.is_dir()) else {
-                return Err(untouched("文件夹已经不在了，它的项目也够不着，没有什么能删".into()));
-            };
-            let common = common_of(repository).await.map_err(untouched)?;
-            let mut seen = Vec::new();
-            for own in disk::registrations(&common, dir).map_err(untouched)? {
-                seen.push(without_place(disk::walked(&own).await));
+            match now_at(dir) {
+                Whereabouts::Gone => {}
+                Whereabouts::As(at) => {
+                    return Err(Failed::Untouched(format!("文件夹还在，它现在叫 {}；要删就删那一个", name_of(&at)), Some(at)));
+                }
+                Whereabouts::Here => return Err(untouched("它又出现了，请重新看一遍再决定".into())),
+                Whereabouts::Unknown(why) => return Err(untouched(why)),
             }
-            as_seen(seen, yes).await.map_err(untouched)?;
-            unregister(&common, dir, yes).await.map(|()| None).map_err(untouched)
+            let none = |why: String| Failed::NoFolder(format!("文件夹已经不在了；{why}"));
+            let (common, all) = by_the_project(item).await.map_err(none)?;
+            let mut seen = Vec::new();
+            for own in &all {
+                seen.push(without_place(disk::walked(own).await));
+            }
+            as_seen(seen, yes).await.map_err(none)?;
+            touch(list, dir).await.map_err(none)?;
+            unregister(&common, dir, yes).await.map(|()| None).map_err(none)
         }
         Err(e) => Err(untouched(format!("有的内容读不了：{e}"))),
     }
 }
 
 async fn as_seen(now: Vec<disk::Walked>, yes: &Confirmed) -> Result<(), String> {
-    let Some(seen) = yes.seen() else { return Ok(()) };
+    let To::Seen(seen) = yes.to() else { return Ok(()) };
     match disk::print(now).await {
-        Some(now) if now == seen => Ok(()),
-        Some(_) => Err("看过以后里面又变了，请重新看一遍再决定".into()),
+        Some(now) if now == *seen => Ok(()),
+        Some(_) => Err("看过以后里面又变了，或者它变成了别的东西，请重新看一遍再决定".into()),
         None => Err("没能再核对一遍里面有没有变".into()),
     }
 }
 
-async fn delete_folder(dir: &Path, yes: &Confirmed) -> Result<Rest, Failed> {
-    let untouched = |why: String| Failed::Untouched(why, None);
-    let registered = if is_there(&dir.join(".git")).map_err(untouched)? { registration(dir).await.ok() } else { None };
+/// Gives a folder that was to go its name back; not over a folder that somebody made there meanwhile.
+fn put_back(dir: &Path, going: &Path, why: String) -> Failed {
+    let back = match is_there(dir) {
+        _ if dir == going => Ok(()),
+        Ok(false) => fs::rename(literal(going), literal(dir)).map_err(|e| e.to_string()),
+        _ => Err("原来的名字又被用了".to_string()),
+    };
+    match back {
+        Ok(()) => untouched(why),
+        Err(e) => Failed::Untouched(format!("{why}；它现在叫 {}，没能改回原名：{e}", name_of(going)), Some(going.to_path_buf())),
+    }
+}
+
+async fn delete_folder(item: &Item, yes: &Confirmed, list: &List) -> Result<Rest, Failed> {
+    let dir = item.path.as_path();
+    let registered = registered_as(item).await;
     // It gets another name for the last moment, because whoever still writes there does so by its name, and because
     // Windows refuses that while a program has something in it open: from here on only a program that had one of its
     // files open before (POSIX) could add something. So once more, but only quickly, and it is gone or has its name back.
@@ -188,11 +288,12 @@ async fn delete_folder(dir: &Path, yes: &Confirmed) -> Result<Rest, Failed> {
         fs::rename(literal(dir), literal(&going)).map_err(|e| untouched(format!("有程序正开着它里面的文件，或者没有权限：{e}")))?;
     }
     #[cfg(test)]
-    meanwhile::happen(dir, &going);
+    meanwhile::happen(false, dir, &going);
+    let files = disk::walked(&going).await;
     let still = match occupancy(&going).await {
         Occupancy::Idle => {
-            let mut now = vec![disk::walked(&going).await];
-            if let Some((own, _)) = &registered {
+            let mut now = vec![files.clone()];
+            for own in registered.iter().flat_map(|(_, all)| all) {
                 now.push(without_place(disk::walked(own).await));
             }
             as_seen(now, yes).await
@@ -200,37 +301,43 @@ async fn delete_folder(dir: &Path, yes: &Confirmed) -> Result<Rest, Failed> {
         _ => Err("有程序正在用它".into()),
     };
     if let Err(why) = still {
-        // Not over a folder that somebody made there meanwhile.
-        let back = match is_there(dir) {
-            _ if dir == going => Ok(()),
-            Ok(false) => fs::rename(literal(&going), literal(dir)).map_err(|e| e.to_string()),
-            _ => Err("原来的名字又被用了".to_string()),
-        };
-        return Err(match back {
-            Ok(()) => untouched(why),
-            Err(e) => Failed::Untouched(format!("{why}；它现在叫 {name}{GOING}，没能改回原名：{e}"), Some(going)),
-        });
+        return Err(put_back(dir, &going, why));
     }
-    fs::remove_dir_all(literal(&going)).map_err(|e| Failed::Halfway(e.to_string(), going.clone()))?;
+    if let Err(why) = touch(list, dir).await {
+        return Err(put_back(dir, &going, why));
+    }
+    #[cfg(test)]
+    meanwhile::happen(true, dir, &going);
+    if let Err(e) = fs::remove_dir_all(literal(&going)) {
+        let left = disk::walked(&going).await;
+        let all_there = files.whole && left.whole && left.unclear == files.unclear && left.all == files.all;
+        return Err(if all_there { put_back(dir, &going, format!("没能删掉：{e}")) } else { Failed::Halfway(e.to_string(), going) });
+    }
     if let Some(scratch) = dir.parent().filter(|_| name == "checkout") {
         // A candidate's own folder in the temp folder, if it is empty now.
         let _ = fs::remove_dir(scratch);
     }
-    let Some((_, common)) = registered else { return Ok(None) };
-    let left = unregister(&common, dir, yes).await;
-    Ok(left.err().map(|why| format!("它在项目仓库里的登记还留着：{why}")))
+    Ok(match registered {
+        Ok((common, _)) => unregister(&common, dir, yes).await.err().map(|why| format!("它在项目仓库里的登记还留着：{why}")),
+        Err(why) => Some(format!("它在项目仓库里的登记可能还留着：{why}")),
+    })
 }
 
-/// Drops the registrations of a folder that is gone. Git deletes a folder that is there, so there must be none, under
-/// neither name.
+/// Drops the registrations of a folder that is gone. Git deletes a folder that is there, and what is registered belongs
+/// to it as long as it is under any of its names.
 async fn unregister(common: &Path, dir: &Path, _yes: &Confirmed) -> Result<(), String> {
-    let plain = dir.with_file_name(plain_name(&name_of(dir)));
-    let going = dir.with_file_name(format!("{}{GOING}", name_of(&plain)));
-    if is_there(&plain)? || is_there(&going)? {
-        return Err("同名的文件夹还在".into());
+    let all = disk::registrations(common, dir)?;
+    if all.is_empty() {
+        return Ok(());
+    }
+    match whereabouts(&dir.with_file_name(plain_name(&name_of(dir)))) {
+        Whereabouts::Gone => {}
+        Whereabouts::Here => return Err("同名的文件夹还在".into()),
+        Whereabouts::As(at) => return Err(format!("同名的文件夹还在，现在叫 {}", name_of(&at))),
+        Whereabouts::Unknown(why) => return Err(why),
     }
     let mut said = String::new();
-    for own in disk::registrations(common, dir)? {
+    for own in all {
         // By the name that git has.
         let Some(at) = disk::registered(&own)?.filter(|at| same_place(at, dir)) else { continue };
         let at = at.to_string_lossy();
@@ -245,21 +352,25 @@ async fn unregister(common: &Path, dir: &Path, _yes: &Confirmed) -> Result<(), S
     if disk::registrations(common, dir)?.is_empty() { Ok(()) } else { Err(format!("git 没有答应：{said}")) }
 }
 
-/// What a test lets happen in the last moment.
+/// What a test lets happen in the last moment: `set` before it is looked at once more, `set_last` right before it goes.
 #[cfg(test)]
 pub(super) mod meanwhile {
     use std::cell::RefCell;
     use std::path::Path;
 
     type Event = Box<dyn FnOnce(&Path, &Path)>;
-    thread_local!(static EVENT: RefCell<Option<Event>> = const { RefCell::new(None) });
+    thread_local!(static EVENTS: RefCell<[Option<Event>; 2]> = const { RefCell::new([None, None]) });
 
     pub fn set(event: impl FnOnce(&Path, &Path) + 'static) {
-        EVENT.set(Some(Box::new(event)));
+        EVENTS.with_borrow_mut(|all| all[0] = Some(Box::new(event)));
     }
 
-    pub fn happen(dir: &Path, going: &Path) {
-        if let Some(event) = EVENT.take() {
+    pub fn set_last(event: impl FnOnce(&Path, &Path) + 'static) {
+        EVENTS.with_borrow_mut(|all| all[1] = Some(Box::new(event)));
+    }
+
+    pub fn happen(last: bool, dir: &Path, going: &Path) {
+        if let Some(event) = EVENTS.with_borrow_mut(|all| all[usize::from(last)].take()) {
             event(dir, going);
         }
     }

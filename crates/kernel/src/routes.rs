@@ -295,11 +295,11 @@ pub(crate) async fn delete_session(State(state): State<Shared>, Path(id): Path<S
     if left.iter().any(|l| l.asks()) && discard != Some(&seen) {
         return Ok(json_response(StatusCode::CONFLICT, has_work(&left, &threads, &seen, discard.is_some())));
     }
-    let stays = deleting::still_there(&left);
+    let mut stays = deleting::still_there(&left);
     // The user said yes just now: to what was seen in each folder, and to nothing else.
     let yes = |l: deleting::Left| {
-        let seen = if let deleting::Fate::Seen(seen) = &l.fate { Some(seen.clone()) } else { None };
-        (l, seen.map(|seen| Confirmed::by_the_user(Some(seen))))
+        let yes = if let deleting::Fate::Seen(seen) = &l.fate { Confirmed::to_what_was_seen(seen) } else { None };
+        (l, yes)
     };
     let agreed: Vec<_> = left.into_iter().map(yes).collect();
     to_the_end(async move {
@@ -308,6 +308,7 @@ pub(crate) async fn delete_session(State(state): State<Shared>, Path(id): Path<S
         if let Some(why) = given.refusal() {
             return Err(ApiError::conflict(why, Some("SESSION_FOLDERS_STAY")));
         }
+        stays.extend(given.still_registered());
         // A run may have begun meanwhile.
         nobody_at_work(&state, &id)?;
         let target = id.clone();

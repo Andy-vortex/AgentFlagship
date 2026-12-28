@@ -2,6 +2,7 @@
 
 use std::time::{Duration, Instant};
 
+use super::super::leftovers::look;
 use super::super::leftovers::tests::{commit, contents, run, shut};
 use super::super::tests::repo;
 use super::*;
@@ -99,6 +100,13 @@ fn a_start_has_no_way_to_delete() {
         ("worktree_unused.rs", include_str!("worktree_unused.rs")),
         ("orphans.rs", include_str!("orchestrator/orphans.rs").split("#[cfg(test)]\nmod tests").next().unwrap()),
     ];
+    // Nor the quarantine list, which a start asks: it may drop an entry of its own, no folder, registration or branch.
+    let quarantine = include_str!("worktree_quarantine.rs");
+    for (at, line) in quarantine.lines().enumerate().filter(|(_, line)| !line.trim_start().starts_with("//")) {
+        for word in ["remove_dir", "remove_file", "remove_reclaimed", "reclaim_", "rename(", "git(", "delete_branch", "Command::"] {
+            assert!(!line.contains(word), "worktree_quarantine.rs:{}: {word}: {line}", at + 1);
+        }
+    }
     for (name, source) in sources {
         for (at, line) in source.lines().enumerate().filter(|(_, line)| !line.trim_start().starts_with("//")) {
             for word in ["remove", "delete", "rename", "git(", "guard", "occupancy", "probe_", "Confirmed", "cleanup", "write(", "Command"]
@@ -110,7 +118,8 @@ fn a_start_has_no_way_to_delete() {
     }
     // And `main` has nothing to do with work trees but this.
     let main = include_str!("main.rs");
-    let calls: Vec<&str> = main.lines().filter(|line| line.contains("worktree::")).map(str::trim).collect();
+    let code = main.lines().map(str::trim).filter(|line| !line.starts_with("//"));
+    let calls: Vec<&str> = code.filter(|line| line.contains("worktree") && line.contains("::")).collect();
     assert_eq!(calls, ["worktree::unused::list_on_start(&state, worktree::Worktrees::new(&data_dir), candidates);"]);
     assert!(!main.contains("Confirmed"));
 }
@@ -253,7 +262,7 @@ async fn a_folder_left_under_another_name_is_found_and_not_said_to_be_gone() {
     for (dir, aside) in &dirs {
         let one = entry(&at.data, dir);
         assert_eq!((one.state, one.now_at.as_ref()), (State::Left, Some(aside)), "{one:?}");
-        assert!(super::super::leftovers::look(&one.item()).await.nothing());
+        assert!(look(&one.item()).await.nothing());
     }
     // Its own name was taken again: they are two.
     fs::create_dir(&dirs[2].0).unwrap();
@@ -327,7 +336,8 @@ async fn a_deletion_that_stopped_in_the_middle_is_told_and_left() {
     let list_of = at.trees.list_of_leftovers();
     let put_down = |all: &mut Vec<Leftover>| {
         for one in all.iter_mut() {
-            (one.state, one.run, one.confirmed_at) = (State::Removing, Some("another run".into()), Some(7));
+            (one.state, one.run, one.confirmed_at) = (State::Removing, Some("another-run".into()), Some(7));
+            one.touched = [&dirs[2], &dirs[3]].contains(&&one.path);
         }
     };
     list_of.change(put_down).unwrap();
@@ -340,31 +350,91 @@ async fn a_deletion_that_stopped_in_the_middle_is_told_and_left() {
     let before = everything(&at.data, &at.ws);
     for _ in 0..2 {
         let lines = at.again().await;
-        assert!(summary(&lines).contains("发现 3 个不再使用的成员工作目录（其中 3 个上次删到一半）"), "{lines:?}");
+        assert!(summary(&lines).contains("发现 3 个不再使用的成员工作目录（其中 1 个上次删到一半）"), "{lines:?}");
         assert!(everything(&at.data, &at.ws) == before, "nothing goes on by itself");
-        for dir in &dirs[..3] {
+        for (dir, state, said) in [
+            (&dirs[0], State::Left, "还没动它程序就停了；东西都在 begun，"),
+            (&dirs[1], State::Left, "还没动它程序就停了；东西都在 renamed.deleting，"),
+            (&dirs[2], State::Half, "上次删到一半停了，剩下的在 partly.deleting；"),
+        ] {
             let one = entry(&at.data, dir);
-            assert_eq!((one.state, one.confirmed_at), (State::Half, Some(7)), "{one:?}");
-            assert!(one.note.as_ref().unwrap().contains("删到一半停了"), "{one:?}");
+            assert_eq!((one.state, one.confirmed_at), (state, Some(7)), "{one:?}");
+            assert!(one.note.as_ref().unwrap().contains(said), "{one:?}");
         }
         assert_eq!(entry(&at.data, &dirs[1]).now_at, Some(going(&dirs[1])));
         let last = entry(&at.data, &dirs[3]);
-        assert_eq!(last.state, State::Gone);
+        assert_eq!((last.state, last.still_registered), (State::Gone, true));
         assert!(last.note.unwrap().contains("删的时候程序停了"));
     }
-    // One that is being deleted right now is not touched by it.
-    let mine = |all: &mut Vec<Leftover>| {
+    // One that is being deleted right now, here or by another program with this data folder, is not touched by it.
+    let (run, held) = list_of.begin_run().unwrap();
+    let theirs = |all: &mut Vec<Leftover>| {
         let one = all.iter_mut().find(|one| one.path == dirs[0]).unwrap();
-        (one.state, one.run) = (State::Removing, Some(this_run().into()));
+        (one.state, one.run, one.touched) = (State::Removing, Some(run), true);
     };
-    list_of.change(mine).unwrap();
+    list_of.change(theirs).unwrap();
+    let was = entry(&at.data, &dirs[0]);
     at.again().await;
-    assert_eq!(entry(&at.data, &dirs[0]).state, State::Removing);
+    assert_eq!(entry(&at.data, &dirs[0]), was);
+    let kept = at.trees.remove(&was.item(), &Confirmed::in_a_test(None)).await.unwrap_err();
+    assert!(kept.contains("已经在删它了") && dirs[0].exists(), "{kept}");
+    drop(held);
+    at.again().await;
+    assert_eq!(entry(&at.data, &dirs[0]).state, State::Half);
     // The user may go on with it.
     let one = entry(&at.data, &dirs[2]);
     at.trees.remove(&one.item(), &Confirmed::in_a_test(None)).await.unwrap();
     assert!(!going(&dirs[2]).exists());
     assert_eq!(entry(&at.data, &dirs[2]).state, State::Removed);
+}
+
+/// How an entry goes on when the folder is seen again, or cannot be seen.
+#[test]
+fn an_entry_says_what_the_disk_says() {
+    let dir = test_dir("wu-settle");
+    let was = |path: &Path, state, touched| {
+        let one = json!({ "path": path, "why": "x", "foundAt": 1, "state": "left", "note": "old", "run": "r", "stillRegistered": true });
+        Leftover { state, touched, ..serde_json::from_value(one).unwrap() }
+    };
+    let now = |path: &Path, state, touched| {
+        let mut one = was(path, state, touched);
+        settle(&mut one);
+        assert_eq!(one.run, None);
+        one
+    };
+    let (here, gone, hidden) = (dir.join("t1"), dir.join("t2"), dir.join("a\0b"));
+    fs::create_dir(&here).unwrap();
+    // There again after it was gone, or after it was deleted.
+    for (state, touched, then) in
+        [(State::Gone, false, State::Left), (State::Removed, false, State::Left), (State::Gone, true, State::Half)]
+    {
+        let one = now(&here, state, touched);
+        assert_eq!((one.state, one.note, one.still_registered), (then, None, false));
+    }
+    // Not to be seen: not said to be gone, and what a stop came into is what it was by then.
+    for (state, touched, then) in [
+        (State::Removing, true, State::Half),
+        (State::Removing, false, State::Left),
+        (State::Left, false, State::Left),
+        (State::Half, true, State::Half),
+    ] {
+        let one = now(&hidden, state, touched);
+        assert_eq!(one.state, then);
+        assert!(one.note.unwrap().contains("现在看不到它"));
+    }
+    for (touched, said) in [(true, "删的时候程序停了"), (false, "还没动它程序就停了；现在文件夹已经不在了，不是程序删的")]
+    {
+        let one = now(&gone, State::Removing, touched);
+        assert!(one.state == State::Gone && one.note.as_ref().unwrap().contains(said), "{one:?}");
+    }
+    assert_eq!(now(&gone, State::Removed, false), Leftover { run: None, ..was(&gone, State::Removed, false) });
+}
+
+/// Whose folder came while the database was asked has just begun.
+#[test]
+fn a_conversation_that_begins_at_the_start_is_no_leftover() {
+    let names = |all: &[&str]| all.iter().map(|name| name.to_string()).collect::<HashSet<_>>();
+    assert_eq!(in_use(vec!["known".into()], &names(&["known", "old"]), names(&["known", "old", "new"])), names(&["known", "new"]));
 }
 
 #[tokio::test]

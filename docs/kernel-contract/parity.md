@@ -26,7 +26,7 @@ Rust column names the target status the batch aims for.
 
 ## 1. HTTP routes (85 operations)
 
-Test names: `access`, `lifecycle`, `sessions`, `settings`, `uploads`, `workbench`, `workspace`, `consent`, `consent-runs`, `dev-ui`, `flow-answers`, `flow-api-worker`, `flow-approval`, `flow-checkpoint`, `flow-containment`, `flow-containment-posix`, `flow-containment-windows`, `flow-delivery`, `flow-insights`, `flow-plan`, `flow-review-integrity`, `flow-rework`, `flow-run`, `flow-team`, `flow-usage`, `flow-workers`, `flow-recovery`, `flow-drills`, `flow-long-prompt`, `flow-outcomes`, `flow-quality`, `flow-scheduling`, `parity`, `legacy-db`, `mcp-stdio`, `stdin-exit`, `shutdown-idle-connection` are the
+Test names: `access`, `lifecycle`, `sessions`, `settings`, `uploads`, `workbench`, `workspace`, `consent`, `consent-runs`, `dev-ui`, `flow-answers`, `flow-api-worker`, `flow-approval`, `flow-checkpoint`, `flow-containment`, `flow-containment-posix`, `flow-containment-windows`, `flow-delivery`, `flow-insights`, `flow-leftovers`, `flow-plan`, `flow-review-integrity`, `flow-rework`, `flow-run`, `flow-team`, `flow-usage`, `flow-workers`, `flow-recovery`, `flow-drills`, `flow-long-prompt`, `flow-outcomes`, `flow-quality`, `flow-scheduling`, `parity`, `legacy-db`, `mcp-stdio`, `stdin-exit`, `shutdown-idle-connection` are the
 conformance files of that name. Later files (`flow-abort`, `flow-pause`, `route-edges`, and for what only the
 Rust kernel has `approval-shown`, `local-*`, `org*`, `schedule*` and `world-*`) are named in a row only where it
 needs them. Every operation is called by at least one of them; its answer is
