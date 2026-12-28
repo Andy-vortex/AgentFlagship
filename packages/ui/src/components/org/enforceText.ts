@@ -8,7 +8,7 @@
 import { describeFailure } from '../../api/errors.ts';
 import type { OrgSwitchProblem } from '../../org/store.ts';
 
-export type EnforceMode = 'on' | 'off' | 'save';
+export type EnforceMode = 'on' | 'off' | 'save' | 'repair';
 
 const NO_POSITION = '没有职位的成员不受职位权限限制';
 const STILL_HELD = '单独给他们设的上限和全公司规则照样有效';
@@ -33,6 +33,11 @@ export const ENFORCE_WORDS: Readonly<Record<EnforceMode, { title: string; body: 
     body: '职位权限、单独给成员设的上限和全公司规则都不再拦，正在做的任务也立刻不受限制。小世界里的工资仍按职位的工资系数算。设好的权限会留着。',
     findings: () => '', yes: '', no: '先不改', confirm: '关掉限制',
   },
+  repair: {
+    title: '修好开关并关掉限制？',
+    body: '存总开关的那张表坏了，写不进去，所以再点“关掉限制”也没有用。确认后，坏的那张表会改个名字留着，另外新建一张，开关记成关着；全公司的两条规则读得出来就照抄，读不出来就先关着。职位、部门、成员和设好的权限都不动。关掉以后，职位权限、单独给成员设的上限和全公司规则都不再拦，正在做的任务也立刻不受限制。',
+    findings: () => '', yes: '', no: '先不修', confirm: '修好并关掉',
+  },
   save: {
     title: '保存后会有活卡住，仍然保存？',
     body: '现在还没有保存。职位限制正在生效，这些改动一保存就起作用：收紧的，正在做的任务从下一步起就要守；放宽的，限制生效后才开始、还没做完的任务仍要守开始时的规定。',
@@ -40,6 +45,9 @@ export const ENFORCE_WORDS: Readonly<Record<EnforceMode, { title: string; body: 
     yes: '我知道，仍然要保存', no: '先不保存', confirm: '仍然保存',
   },
 };
+
+/** The switch is on and takes no writing: pressing the same again never helps, mending it does. */
+export const needsRepair = (problem: OrgSwitchProblem | null): boolean => problem?.wanted === 'off' && problem.now === 'on' && problem.error.code === 'ORG_SWITCH_DAMAGED';
 
 const SWITCH_NOW: Readonly<Record<'on' | 'off', Readonly<Record<OrgSwitchProblem['now'], string>>>> = {
   off: {

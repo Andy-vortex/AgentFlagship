@@ -6,7 +6,7 @@
 use std::cell::Cell;
 
 use axum::http::StatusCode;
-use rusqlite::{Connection, TransactionBehavior, params};
+use rusqlite::{Connection, Transaction, TransactionBehavior, params};
 use serde::de::DeserializeOwned;
 
 use super::duty_block::clean;
@@ -23,11 +23,14 @@ pub const REFUSED: &str = "组织架构的数据读不出来，所以没有放�
 pub const NOT_READ_CODE: &str = "ORG_NOT_READ";
 /// What a session is told then. Nothing is allowed either.
 pub const NOT_READ: &str = "组织架构的数据这一刻没有读到（数据库正忙，或者暂时打不开），所以先没有放行。请过一会儿再试。";
-/// 409 of [`switch_off`] alone.
+/// 409 when the switch stays on because the file takes no writing.
 pub const NOT_WRITTEN_CODE: &str = "ORG_NOT_SWITCHED_OFF";
-const NOT_WRITTEN: &str = "限制还没有关掉：数据库文件现在写不进去。请看看磁盘是不是满了、坏了，或者这个文件不允许写入，处理好再点一次。";
-/// The row that says the user switched the limits off while `org_settings` could not be written.
-const OFF_KEY: &str = "org:limits-off:v1";
+const NOT_WRITTEN: &str =
+    "限制没有关掉，仍在生效：数据库文件现在写不进去。请看看磁盘是不是满了、坏了，或者这个文件不允许写入，处理好再点一次。";
+/// 409 when the switch stays on because the table it is in takes no writing: [`repair_switch`] helps.
+pub const SWITCH_DAMAGED_CODE: &str = "ORG_SWITCH_DAMAGED";
+const SWITCH_DAMAGED: &str =
+    "限制没有关掉，仍在生效：存总开关的那张表坏了，写不进去。可以在“设置 → 团队 → 组织架构”里点“修好开关并关掉限制”。";
 /// How many places are named; the rest is counted.
 const NAMED: usize = 5;
 
@@ -84,24 +87,11 @@ fn missed(error: &rusqlite::Error) -> Option<Missed> {
     }
 }
 
-/// Whether limits hold now. Where the switch cannot be read, what the user said of it last ([`switch_off`]) counts,
-/// and without that nobody can say it is off: the error. Not while the database is busy: the switch is there.
+/// Whether limits hold now. The switch alone says so, and nothing is remembered beside it: one that cannot be
+/// read is the error, as nobody can say it is off, whatever the user said of it some other time. He is heard by
+/// making it readable ([`repair_switch`]).
 pub(super) fn limits_hold(conn: &Connection) -> rusqlite::Result<bool> {
-    let switch = conn.query_row("SELECT enforced FROM org_settings WHERE id = 1", [], |r| r.get(0));
-    match switch {
-        Err(error) if missed(&error) != Some(Missed::Busy) && said_off(conn) => Ok(false),
-        switch => switch,
-    }
-}
-
-/// Whether the user switched the limits off when the switch itself could not be written.
-fn said_off(conn: &Connection) -> bool {
-    conn.query_row("SELECT count(*) FROM app_settings WHERE key = ?1", [OFF_KEY], |r| r.get::<_, i64>(0)).is_ok_and(|rows| rows > 0)
-}
-
-/// From here on the switch says it itself.
-pub(super) fn forget_off(conn: &Connection) -> rusqlite::Result<()> {
-    conn.execute("DELETE FROM app_settings WHERE key = ?1", [OFF_KEY]).map(drop)
+    conn.query_row("SELECT enforced FROM org_settings WHERE id = 1", [], |r| r.get(0))
 }
 
 /// The stored organization, or 409 with what is damaged and, in `limits`, whether it holds everybody up
@@ -163,14 +153,10 @@ fn broken<T: DeserializeOwned>(conn: &Connection, sql: &str, kind: &str, part: &
 
 /// The user's way out: the limits go off although the organization cannot be read, or cannot be saved as it
 /// is because the position of a member is not there. Any other is switched off as every other change is
-/// made, with its revision. Only a database that is busy, which passes, or takes no writing at all is in the way:
-/// with the switch itself out of reach, that the user said so is written down beside it ([`limits_hold`]).
+/// made, with its revision. It says yes only when the switch now reads off; otherwise the limits hold, and the
+/// answer says so, why, and what helps: another try, or [`repair_switch`].
 pub fn switch_off(conn: &mut Connection) -> ApiResult<()> {
-    let busy = |error: &rusqlite::Error| missed(error) == Some(Missed::Busy);
-    let tx = match conn.transaction_with_behavior(TransactionBehavior::Immediate) {
-        Err(error) if busy(&error) => return Err(refused(error)),
-        tx => tx.map_err(not_written)?,
-    };
+    let tx = begin(conn)?;
     match store::load(&tx) {
         Ok(org) if !org.draft.members.iter().any(|m| org.draft.is_lost(m)) => {
             was_read();
@@ -178,17 +164,53 @@ pub fn switch_off(conn: &mut Connection) -> ApiResult<()> {
             return Err(ApiError::conflict(why, Some("REVISION_CONFLICT")));
         }
         // Another try will tell; nothing is written over what may be whole.
-        Err(error) if busy(&error) => return Err(refused(error)),
+        Err(error) if is_busy(&error) => return Err(refused(error)),
         _ => (),
     }
     match write_off(&tx).and_then(|()| tx.commit()) {
-        Err(error) if busy(&error) => Err(refused(error)),
-        Err(_) => {
-            let sql = "INSERT OR REPLACE INTO app_settings (key, value_json, updated_at) VALUES (?1, 'true', ?2)";
-            conn.execute(sql, params![OFF_KEY, util::now_ms()]).map(drop).map_err(not_written)
-        }
-        Ok(()) => Ok(()),
+        // They are off already, though nothing could be written.
+        Err(_) if limits_hold(conn).is_ok_and(|on| !on) => Ok(()),
+        done => done.map_err(still_on),
     }
+}
+
+/// The other half of the way out, for a switch that takes no writing. The user confirms it apart from
+/// [`switch_off`], and nothing does it by itself: the table that holds the switch is set aside under another
+/// name, with all that is in it, and a new one says off. The rules are taken over where they can be read. No
+/// other table is touched. Where plain writing does, nothing is set aside.
+pub fn repair_switch(conn: &mut Connection) -> ApiResult<()> {
+    let tx = begin(conn)?;
+    match limits_hold(&tx) {
+        Ok(false) => return Ok(()),
+        Err(error) if is_busy(&error) => return Err(refused(error)),
+        _ => (),
+    }
+    match write_off(&tx).and_then(|()| tx.commit()) {
+        Ok(()) => return Ok(()),
+        Err(error) if is_busy(&error) => return Err(refused(error)),
+        Err(_) => (),
+    }
+    let tx = begin(conn)?;
+    match rebuild(&tx).and_then(|()| tx.commit()) {
+        Err(error) if is_busy(&error) => Err(refused(error)),
+        done => done.map_err(|error| conflict(error, NOT_WRITTEN, NOT_WRITTEN_CODE)),
+    }
+}
+
+/// A save that was to switch the limits off and failed: while they hold, the way out is told with it.
+pub fn or_still_on<T>(conn: &Connection, done: Result<T, OrgError>) -> ApiResult<Result<T, OrgError>> {
+    match done {
+        Err(OrgError::Sql(error)) if !is_busy(&error) && limits_hold(conn).is_ok_and(|on| on) => Err(still_on(error)),
+        done => Ok(done),
+    }
+}
+
+fn is_busy(error: &rusqlite::Error) -> bool {
+    missed(error) == Some(Missed::Busy)
+}
+
+fn begin(conn: &mut Connection) -> ApiResult<Transaction<'_>> {
+    conn.transaction_with_behavior(TransactionBehavior::Immediate).map_err(still_on)
 }
 
 fn write_off(tx: &Connection) -> rusqlite::Result<()> {
@@ -197,12 +219,46 @@ fn write_off(tx: &Connection) -> rusqlite::Result<()> {
         // The revision that was lost is not known; the time is above any that was reached by saving.
         tx.execute("INSERT INTO org_settings (id, enforced, revision, updated_at) VALUES (1, 0, ?1, ?1)", [now])?;
     }
-    forget_off(tx)
+    reads_off(tx)
 }
 
-/// The database takes nothing at all, so no work could be stored either.
-fn not_written(error: rusqlite::Error) -> ApiError {
-    let mut error = ApiError::from(error).retold(NOT_WRITTEN, NOT_WRITTEN_CODE);
+/// What was written is what counts: a write that took no hold is none.
+fn reads_off(tx: &Connection) -> rusqlite::Result<()> {
+    if limits_hold(tx)? { Err(rusqlite::Error::StatementChangedRows(0)) } else { Ok(()) }
+}
+
+fn rebuild(tx: &Connection) -> rusqlite::Result<()> {
+    let now = util::now_ms();
+    let kept = |column: &str| tx.query_row(&format!("SELECT {column} FROM org_settings WHERE id = 1"), [], |r| r.get::<_, i64>(0)).ok();
+    let (subtree, outranks) = (kept("rule_subtree_dispatch") == Some(1), kept("rule_reviewer_outranks") == Some(1));
+    let revision = kept("revision").filter(|r| (1..i64::MAX).contains(r)).map_or(now, |r| r + 1);
+    let there = "SELECT count(*) FROM sqlite_schema WHERE type = 'table' AND name = 'org_settings'";
+    if tx.query_row(there, [], |r| r.get::<_, i64>(0))? > 0 {
+        tx.execute_batch(&format!("ALTER TABLE org_settings RENAME TO org_settings_damaged_{now}"))?;
+    }
+    tx.execute_batch(store::settings_table())?;
+    tx.execute(
+        "INSERT INTO org_settings (id, enforced, rule_subtree_dispatch, rule_reviewer_outranks, revision, updated_at) VALUES (1, 0, ?1, ?2, ?3, ?4)",
+        params![subtree, outranks, revision, now],
+    )?;
+    reads_off(tx)
+}
+
+/// The switch was not written, so the limits are as they were.
+fn still_on(error: rusqlite::Error) -> ApiError {
+    use rusqlite::ErrorCode::*;
+    if is_busy(&error) {
+        return refused(error);
+    }
+    // The file as a whole takes nothing; anything else is about the one table.
+    match error.sqlite_error_code() {
+        Some(ReadOnly | DiskFull | CannotOpen | PermissionDenied) => conflict(error, NOT_WRITTEN, NOT_WRITTEN_CODE),
+        _ => conflict(error, SWITCH_DAMAGED, SWITCH_DAMAGED_CODE),
+    }
+}
+
+fn conflict(error: rusqlite::Error, told: &'static str, code: &'static str) -> ApiError {
+    let mut error = ApiError::from(error).retold(told, code);
     error.status = StatusCode::CONFLICT;
     error
 }

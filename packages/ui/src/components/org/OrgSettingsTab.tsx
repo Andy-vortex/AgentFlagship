@@ -11,7 +11,7 @@ import { PositionMark } from './BadgeMark';
 import { FormFailure } from '../FormFailure';
 import { REREAD, importedText } from './doubtText.ts';
 import { EnforceDialog } from './EnforceDialog';
-import { ENFORCE_REFUSED, switchText } from './enforceText.ts';
+import { ENFORCE_REFUSED, needsRepair, switchText } from './enforceText.ts';
 import { OrgChart } from './OrgChart';
 import { OrgTransfer } from './OrgTransfer';
 import { useSkillName } from './skillNames.ts';
@@ -43,10 +43,14 @@ const setNotice = (notice: Notice) => useDraftStore.setState({ notice });
 const setAsking = (asking: boolean) => useDraftStore.setState({ asking });
 const setDraft = (draft: OrgDraft | null) => useDraftStore.setState({ draft });
 
+const LIMITS_OFF = '职位限制已经关掉。';
 const button = 'h-7 px-3 rounded-md text-ao-body text-ao-primary ao-btn cursor-pointer disabled:cursor-not-allowed disabled:opacity-50';
 
+/** Only where there is a page to say it on: the one of damaged data says itself how the limits are. */
+const saidOff = () => { if (useOrgStore.getState().org) setNotice({ tone: 'ok', text: LIMITS_OFF }); };
+
 /** 设置 → 团队 → 组织架构：职位、职责、权限、谁担任什么，以及要不要让限制生效。 */
-export const OrgSettingsTab: React.FC = () => <><SwitchProblem /><DoubtAlone /><OrgTab /></>;
+export const OrgSettingsTab: React.FC = () => <><SwitchProblem onOff={saidOff} /><DoubtAlone /><OrgTab /></>;
 
 /** While there is no page with its save bar to tell it. */
 const DoubtAlone: React.FC = () => (useOrgStore((s) => s.org !== null) ? null : <WriteDoubt kept={useDraftStore.getState().draft !== null} className="mb-5" />);
@@ -263,11 +267,13 @@ const OrgPage: React.FC<{ org: OrgSnapshot }> = ({ org }) => {
     await switchOff();
     return stillOpen();
   };
+  /** The question stays to be pressed again, but for a switch that takes no writing: its way out is above the page (SwitchProblem). */
+  const isStuck = (problem: string) => (needsRepair(useOrgStore.getState().switchProblem) ? setTurning(null) : setTurnProblem(problem));
   const onTurn = async (acknowledge: OrgDiagnosticCode[]) => {
     const on = turning === 'on';
     if (!on && org.members.some((m) => isLost(org, m.positionId))) {
       const problem = await turnOffUnsaved();
-      if (problem) return setTurnProblem(problem);
+      if (problem) return isStuck(problem);
     } else {
       const outcome = await send(on, acknowledge);
       if (!outcome.ok && outcome.reason === 'notReady') {
@@ -276,13 +282,13 @@ const OrgPage: React.FC<{ org: OrgSnapshot }> = ({ org }) => {
       }
       await settleSwitch(on ? 'on' : 'off', outcome.ok ? null : outcome.reason === 'failed' ? outcome.error : kernelHttpError(409, { error: refusal(outcome).text }, ''));
       const problem = stillOpen();
-      if (problem) return setTurnProblem(problem);
+      if (problem) return isStuck(problem);
     }
     setTurning(null);
     setDraft(null);
     setAsking(false);
     // Said only of what this did: otherwise SwitchProblem tells how they came to be so.
-    setNotice(useOrgStore.getState().switchProblem ? null : { tone: 'ok', text: on ? '职位限制已经生效。' : '职位限制已经关掉。' });
+    setNotice(useOrgStore.getState().switchProblem ? null : { tone: 'ok', text: on ? '职位限制已经生效。' : LIMITS_OFF });
   };
   const openTurn = (to: 'on' | 'off') => { setTurnProblem(null); setFindings(null); setTurning(to); };
 

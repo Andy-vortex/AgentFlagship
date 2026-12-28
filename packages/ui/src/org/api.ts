@@ -41,7 +41,7 @@ export interface OrgAdapter {
   checkOrg(file: string): Promise<OrgResult<OrgCheckResponse>>;
   importOrg(body: OrgImportRequest): Promise<OrgResult<OrgSnapshot>>;
   /** Turns the limits of an organization that cannot be read off; sent by the user's click only. */
-  switchOff(): Promise<OrgResult<null>>;
+  switchOff(repair?: boolean): Promise<OrgResult<null>>;
   /** Whether turning enforcement on would do anything. */
   enforceable: boolean;
 }
@@ -132,7 +132,7 @@ export function createHttpOrgAdapter(fetchImpl: OrgFetch = kernelFetch, enforcea
     exportOrg: (members) => call({ ...ORG_ROUTES.exportOrg, path: ORG_ROUTES.exportOrg.path + (members ? '' : '?members=false') }),
     checkOrg: (file) => call(ORG_ROUTES.checkOrg, { file }),
     importOrg: (body) => call(ORG_ROUTES.importOrg, body),
-    switchOff: () => call(ORG_ROUTES.switchOffOrg),
+    switchOff: (repair) => call({ ...ORG_ROUTES.switchOffOrg, path: ORG_ROUTES.switchOffOrg.path + (repair ? '?repair=true' : '') }),
     enforceable,
   };
 }

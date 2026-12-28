@@ -73,10 +73,15 @@ async fn write(State(state): State<Shared>, headers: HeaderMap, body: Body) -> A
 }
 
 /// `POST /api/org/switch-off` → 204: the limits of an organization that cannot be read, or not be saved for a
-/// position that is gone, go off (`unreadable::switch_off`). Only a click of the user sends it. No event:
-/// there may be no organization to send.
-async fn switch_off(State(state): State<Shared>) -> ApiResult<StatusCode> {
-    state.db.call(unreadable::switch_off).await?;
+/// position that is gone, go off (`unreadable::switch_off`). `?repair=true`: also when the switch takes no
+/// writing (`unreadable::repair_switch`). Only a click of the user sends either. No event: there may be no
+/// organization to send.
+async fn switch_off(State(state): State<Shared>, Query(query): Query<SwitchOffQuery>) -> ApiResult<StatusCode> {
+    match query.repair.as_deref() {
+        None | Some("false") => state.db.call(unreadable::switch_off).await?,
+        Some("true") => state.db.call(unreadable::repair_switch).await?,
+        Some(_) => return Err(ApiError::bad_request("repair 应是 true 或 false", "INVALID_ORG")),
+    }
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -87,6 +92,11 @@ async fn presets() -> Response {
 
 /// `PUT /api/org` without the socket side: the status and body of the answer, and the event to
 /// send (only after a real change, once it is committed).
+#[derive(Deserialize)]
+struct SwitchOffQuery {
+    repair: Option<String>,
+}
+
 pub(super) async fn edit(state: &Shared, bytes: &[u8], enforceable: bool) -> ApiResult<(StatusCode, Value, Option<Value>)> {
     let mut request = match parse_json(bytes, "组织架构参数无效", "INVALID_ORG").map_err(|_| shape("")).and_then(parse) {
         Ok(request) => request,
@@ -105,12 +115,14 @@ pub(super) async fn edit(state: &Shared, bytes: &[u8], enforceable: bool) -> Api
                 pay::confirmed(old, new, &pay_changes).map_err(OrgError::PayNotConfirmed)
             };
             let done = store::replace(conn, revision, draft, allow);
-            Ok(unreadable::explained(conn, enforceable, done)?
-                .map(|(org, changed)| (snapshot(&org, &agents, &sessions, enforceable), changed)))
+            let done = unreadable::explained(conn, enforceable, done)?;
+            let done = if off { unreadable::or_still_on(conn, done)? } else { done };
+            Ok(done.map(|(org, changed)| (snapshot(&org, &agents, &sessions, enforceable), changed)))
         })
         .await?;
     answer(outcome, renamed)
 }
+            let off = enforceable && !draft.enforced;
 
 /// The status and body for what `store::replace` did, and the event after a real change. The answer
 /// alone says which ids of the request were stored under the member's own (`renamedMembers`).

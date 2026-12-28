@@ -60,7 +60,7 @@ let write: (path: string, enforced: boolean) => Response | Promise<Response>;
 let readBack: (() => Response | Promise<Response>) | null;
 const ok = (path: string, enforced: boolean) => {
   stored = { ...stored, enforced, revision: stored.revision + 1 };
-  return path.endsWith('switch-off') ? new Response(null, { status: 204 }) : refuse(200, stored);
+  return path.includes('switch-off') ? new Response(null, { status: 204 }) : refuse(200, stored);
 };
 
 async function open({ on = true, lost = true } = {}) {
@@ -76,7 +76,7 @@ async function open({ on = true, lost = true } = {}) {
     if (init?.method && init.method !== 'GET') {
       sent.push(`${init.method} ${path}`);
       wrote = true;
-      return write(path, path.endsWith('switch-off') ? false : JSON.parse(String(init.body)).enforced);
+      return write(path, path.includes('switch-off') ? false : JSON.parse(String(init.body)).enforced);
     }
     if (path !== '/api/org') return refuse(200, { presets: [] });
     return wrote && readBack ? readBack() : refuse(200, stored);
@@ -120,6 +120,65 @@ for (const [what, answer, why] of failures) {
     assert.match(at('org-save-bar').textContent, /职位限制已经关掉。/);
   });
 }
+
+const STUCK = () => refuse(409, { error: '限制没有关掉，仍在生效：存总开关的那张表坏了', code: 'ORG_SWITCH_DAMAGED' });
+
+test('the switch takes no writing: it says so and why, and mending it is offered, asked for apart and never done by itself', async () => {
+  for (const kind of ['a position is gone', 'readable', 'unreadable'] as const) {
+    await open({ lost: kind === 'a position is gone' });
+    let limits = 'on';
+    if (kind === 'unreadable') {
+      readBack = () => refuse(409, { error: '组织架构的数据读不出来：坏了。', code: 'ORG_UNREADABLE', limits });
+      // As it was found before any click.
+      write = () => refuse(500, {});
+      await useOrgStore.getState().switchOff();
+      useOrgStore.getState().dismissSwitch();
+      await settle();
+      sent = [];
+    }
+    write = (path, enforced) => {
+      if (!path.endsWith('?repair=true')) return STUCK();
+      limits = 'off';
+      return ok(path, enforced);
+    };
+    const toggle = kind === 'unreadable' ? 'org-unreadable-off' : 'org-enforce-toggle';
+    await press(toggle);
+    await press('org-enforce-confirm');
+    assert.equal(shown('org-enforce-dialog'), false, 'the same question again would never help');
+    assert.doesNotMatch(all(), DONE);
+    assert.match(at('org-switch-problem').textContent, /^没有关掉：刚刚重新读过，职位限制现在仍然开着。原因：存总开关的那张表坏了，写不进去。再点一次也没有用；/, kind);
+    assert.equal(sent.length, 1);
+    // Asked apart: what is done and what is not touched. Not doing it is what the focus is on.
+    await press('org-switch-repair');
+    const asked = at('org-enforce-dialog').textContent;
+    for (const word of ['修好开关并关掉限制？', '改个名字留着', '读不出来就先关着', '职位、部门、成员和设好的权限都不动', '立刻不受限制']) assert.ok(asked.includes(word), word);
+    assert.ok(at('org-enforce-cancel').hasAttribute('data-autofocus'));
+    await press('org-enforce-cancel');
+    assert.equal(sent.length, 1, 'no yes, nothing sent');
+    await press('org-switch-repair');
+    await press('org-enforce-confirm');
+    assert.deepEqual(sent.slice(1), ['POST /api/org/switch-off?repair=true']);
+    assert.equal(shown('org-switch-problem'), false);
+    if (kind === 'unreadable') assert.match(at('org-unreadable-limits').textContent, /限制没有生效/);
+    else {
+      assert.equal(at('org-enforcement').getAttribute('data-enforced'), 'false');
+      assert.match(at('org-save-bar').textContent, /职位限制已经关掉。/);
+    }
+  }
+});
+
+test('mending did not work either: still on, with the reason, and it is not offered as if it would', async () => {
+  await open();
+  write = (path) => (path.endsWith('?repair=true') ? refuse(409, { error: 'x', code: 'ORG_NOT_SWITCHED_OFF' }) : STUCK());
+  await press('org-enforce-toggle');
+  await press('org-enforce-confirm');
+  await press('org-switch-repair');
+  await press('org-enforce-confirm');
+  assert.match(at('org-switch-problem').textContent, /^没有关掉：.*仍然开着。原因：数据库文件现在写不进去。看看磁盘是不是满了/);
+  assert.equal(shown('org-switch-repair'), false);
+  assert.doesNotMatch(all(), DONE);
+  assert.equal(at('org-enforcement').getAttribute('data-enforced'), 'true');
+});
 
 test('the kernel said yes, but nothing can be read afterwards: nobody knows, and reading again is offered', async () => {
   for (const [lost, back] of [[true, NOT_READ], [true, broken('TypeError')], [false, NOT_READ]] as const) {

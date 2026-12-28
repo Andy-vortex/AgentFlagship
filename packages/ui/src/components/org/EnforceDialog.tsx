@@ -53,7 +53,9 @@ const EnforceBody: React.FC<Omit<EnforceDialogProps, 'open'>> = ({ mode, diagnos
   const errors = findingsToAcknowledge(diagnostics);
   const warnings = diagnostics.filter((d) => d.severity === 'warn');
   const accepted = errors.filter((d) => ticked.has(asRead(d))).map((d) => d.code);
-  const allowed = mode === 'off' || canEnforce(diagnostics, new Set(accepted));
+  /** Nothing to acknowledge: the limits go off. */
+  const isOff = mode === 'off' || mode === 'repair';
+  const allowed = isOff || canEnforce(diagnostics, new Set(accepted));
   const toggle = (finding: string) => setTicked((old) => {
     const next = new Set(old);
     if (!next.delete(finding)) next.add(finding);
@@ -65,7 +67,7 @@ const EnforceBody: React.FC<Omit<EnforceDialogProps, 'open'>> = ({ mode, diagnos
   return (
     <>
       <p className="mt-1 text-ao-body text-ao-secondary">{words.body}</p>
-      {mode !== 'off' && (
+      {!isOff && (
         <div className="mt-3 space-y-2">
           {mode === 'on' && <p data-testid="org-enforce-unplaced" className="text-ao-body text-ao-secondary break-words">{withoutPosition(unplaced)}</p>}
           {errors.length === 0 && warnings.length === 0 && (

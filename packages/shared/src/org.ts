@@ -519,7 +519,7 @@ export const ORG_ROUTES = {
   /** `?members=false` leaves the assignments out. */
   exportOrg: { method: 'GET', path: '/api/org/export' },
   importOrg: { method: 'POST', path: '/api/org/import' },
-  /** 204. Only for an organization that cannot be read (409 ORG_UNREADABLE) or saved (POSITION_LOST): the limits go off, nothing else changes. */
+  /** 204. Only for an organization that cannot be read (409 ORG_UNREADABLE) or saved (POSITION_LOST): the limits go off, nothing else changes. `?repair=true`, after a yes of its own: also when the switch takes no writing (409 ORG_SWITCH_DAMAGED); its table is set aside and made anew. */
   switchOffOrg: { method: 'POST', path: '/api/org/switch-off' },
   getEffective: { method: 'GET', path: '/api/org/effective/{agentId}' },
 } as const;
@@ -533,7 +533,8 @@ export const ORG_ERROR_CODES = [
   'ORG_PAY_NOT_CONFIRMED',     // 409, with `payDifferences`: a stored salary multiplier would change without its row in `payChanges`
   'ORG_UNREADABLE',            // 409, the stored data is damaged; the organization's own routes add `limits`: 'on' (nobody is let through) or 'off'
   'ORG_NOT_READ',              // 409, the stored data was not reached this time (locked, or its file does not open): try again; ORG_UNREADABLE once the disk failed several times in a row
-  'ORG_NOT_SWITCHED_OFF',      // 409 of switchOffOrg: the database takes no writing at all, so the limits are as they were
+  'ORG_NOT_SWITCHED_OFF',      // 409 of switchOffOrg and putOrg: the database takes no writing at all, so the limits are as they were
+  'ORG_SWITCH_DAMAGED',        // 409 of the same: only the table of the switch takes none; switchOffOrg with `?repair=true` helps
   'ORG_POSITION_LOST',         // 409, a plan is approved whose run needs a member whose position is not there any more; the card still waits
   'MEMBER_NOT_FOUND',          // 404, GET effective for an unknown id
   'SUPERVISOR_NOT_PERMITTED',  // 409, a member without P1 would lead a session: create it, take it over, plan again

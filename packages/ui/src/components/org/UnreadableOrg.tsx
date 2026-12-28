@@ -2,7 +2,7 @@ import React, { useState } from 'react';
 import { AlertCircle, Lock, LockOpen } from 'lucide-react';
 import { useOrgStore } from '../../org/store.ts';
 import { EnforceDialog } from './EnforceDialog';
-import { switchText } from './enforceText.ts';
+import { needsRepair, switchText } from './enforceText.ts';
 import { ORG_TEXT } from './orgText.ts';
 
 const button = 'h-7 px-3 rounded-md text-ao-body text-ao-primary ao-btn cursor-pointer disabled:cursor-not-allowed disabled:opacity-50';
@@ -30,7 +30,8 @@ export const UnreadableOrg: React.FC<{ limits: 'on' | 'off'; what?: string }> = 
     const open = useOrgStore.getState().switchProblem;
     setProblem(open && switchText(open));
     // Off, though not by a yes to this: there is nothing left to ask, and the tab says how it came.
-    if (!error || open?.now === 'off') setAsking(false);
+    // And pressing again does not help a switch that takes no writing: the way out of that stands above (SwitchProblem).
+    if (!error || open?.now === 'off' || needsRepair(open)) setAsking(false);
   };
 
   return (

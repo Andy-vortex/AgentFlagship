@@ -1438,6 +1438,8 @@ paths:
                 x-codes:
                   - "ORG_NOT_READY"
                   - "ORG_PAY_NOT_CONFIRMED"
+                  - "ORG_NOT_SWITCHED_OFF"
+                  - "ORG_SWITCH_DAMAGED"
                   - "REVISION_CONFLICT"
                   - "ORG_UNREADABLE"
                   - "ORG_NOT_READ"
@@ -1653,10 +1655,28 @@ paths:
       operationId: "postApiOrgSwitchOff"
       x-kernel: "rust-only"
       x-source: "packages/shared/src/org.ts"
-      description: "The way out of the limits of an organization that cannot be read (409 ORG_UNREADABLE): enforced goes off and nothing else is touched, so the damaged rows stay as they are; a settings row that is missing is written anew with everything off. Takes no body. It also does so for one that can be read while the position of a member is not there any more (POSITION_LOST), as PUT /api/org refuses such an organization whole. Any other is not changed (409 REVISION_CONFLICT) and is switched off by PUT /api/org; while the database is busy (409 ORG_NOT_READ) nothing is written. A disk that does not answer does not keep the limits on: when the switch itself cannot be written, that the user switched them off is written beside it and counts as long as the switch cannot be read; only a database that takes no writing at all is 409 ORG_NOT_SWITCHED_OFF. Sent only when the user confirms it: nothing in the kernel does this by itself, no MCP tool reaches it, and members never get the session token. Sends no event."
+      description: "The way out of the limits of an organization that cannot be read (409 ORG_UNREADABLE): enforced goes off and nothing else is touched, so the damaged rows stay as they are; a settings row that is missing is written anew with everything off. Takes no body. It also does so for one that can be read while the position of a member is not there any more (POSITION_LOST), as PUT /api/org refuses such an organization whole. Any other is not changed (409 REVISION_CONFLICT) and is switched off by PUT /api/org; while the database is busy (409 ORG_NOT_READ) nothing is written. 204 only when the switch then reads off. Otherwise the limits are as they were: 409 ORG_NOT_SWITCHED_OFF when the database takes no writing at all, 409 ORG_SWITCH_DAMAGED when only the table of the switch takes none. With repair=true, which the user confirms apart, that table is set aside under another name with all that is in it, and a new one says off. Sent only when the user confirms it: nothing in the kernel does this by itself, no MCP tool reaches it, and members never get the session token. Sends no event."
+      parameters:
+        - name: "repair"
+          in: "query"
+          required: false
+          schema:
+            type: "string"
+            enum:
+              - "true"
+              - "false"
       responses:
         "204":
           description: "The limits are off"
+        "400":
+          description: "400 Error"
+          content:
+            "application/json":
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/ApiErrorResponse"
+                x-codes:
+                  - "INVALID_ORG"
         "401":
           $ref: "#/components/responses/Unauthorized"
         "403":
@@ -1672,6 +1692,7 @@ paths:
                   - "REVISION_CONFLICT"
                   - "ORG_NOT_READ"
                   - "ORG_NOT_SWITCHED_OFF"
+                  - "ORG_SWITCH_DAMAGED"
         "500":
           $ref: "#/components/responses/InternalError"
   "/api/org/presets":

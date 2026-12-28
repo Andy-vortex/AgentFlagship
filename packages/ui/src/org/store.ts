@@ -88,8 +88,11 @@ export interface OrgStoreState {
    */
   settleSwitch(wanted: 'on' | 'off', error: KernelError | null): Promise<KernelError | null>;
   dismissSwitch(): void;
-  /** Turns the limits off while the organization cannot be read, or not saved because a position is gone; null as in settleSwitch. */
-  switchOff(): Promise<KernelError | null>;
+  /**
+   * Turns the limits off while the organization cannot be read, or not saved because a position is gone; null as in
+   * settleSwitch. `repair`: also when the switch takes no writing (ORG_SWITCH_DAMAGED), which the user confirms apart.
+   */
+  switchOff(repair?: boolean): Promise<KernelError | null>;
   /** A snapshot from anywhere (answer or ORG_UPDATED): kept unless it is older than the one held. */
   receive(org: OrgSnapshot): void;
   reset(): void;
@@ -232,8 +235,8 @@ export const useOrgStore = create<OrgStoreState>((set, get) => {
       set({ doubt: null });
     },
 
-    switchOff: () => alone<KernelError | null>(kernelHttpError(409, { error: '上一次改动还没有结束' }, ''), async () => {
-      const result = await getOrgAdapter().switchOff();
+    switchOff: (repair = false) => alone<KernelError | null>(kernelHttpError(409, { error: '上一次改动还没有结束' }, ''), async () => {
+      const result = await getOrgAdapter().switchOff(repair);
       return get().settleSwitch('off', result.ok ? null
         : result.error.kind === 'failed' ? result.error.error : kernelHttpError(404, { error: '本地服务没有这项功能' }, ''));
     }),
