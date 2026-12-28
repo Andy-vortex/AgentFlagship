@@ -409,6 +409,29 @@ async fn a_refusal_in_the_last_moment_leaves_the_list_as_it_was() {
     assert_eq!(serde_json::to_value(list.entries().unwrap()).unwrap(), serde_json::to_value(before).unwrap());
 }
 
+/// After the first one that cannot go no other one goes, and how many were not touched is said.
+#[tokio::test]
+async fn after_one_that_cannot_go_the_others_are_left_alone() {
+    let place = Place::new("wd-spared").await;
+    let dirs = [place.dir("t1").await, place.dir("t2").await, place.dir("t3").await];
+    let left = place.trees.left_by("s1").await.unwrap();
+    // Of the first one, before the last look at it.
+    meanwhile::set(|_, going| fs::write(going.join("late.txt"), "work\n").unwrap());
+    let told: Vec<_> = left.into_iter().map(|one| (one.clone(), yes(&one))).collect();
+    let given = place.trees.give_up("s1", &told).await;
+    assert!(dirs.iter().all(|dir| dir.exists()) && given.gone.is_empty() && given.spared == 2, "{given:?}");
+    assert!(dirs[0].join("late.txt").exists() && given.refusal().is_some_and(|said| said.contains("里面又变了")));
+}
+
+/// Not all of it was seen: what was is told, and that there may be more.
+#[test]
+fn what_was_seen_of_a_folder_is_told_when_it_was_not_all() {
+    let report = Report { lost: vec!["b.txt".into()], unclear: vec!["超时".into()], ..Report::default() };
+    let one = Left::new("/w/s1/t1".into(), report, None);
+    assert!(!one.whole() && one.asks() && one.goes == ["b.txt"], "{one:?}");
+    assert!(one.stays[0].contains("里面没能看全（超时），会留着不删"), "{one:?}");
+}
+
 /// One that came while the others went would be left behind without a word.
 #[tokio::test]
 async fn what_comes_while_the_others_go_keeps_the_conversation() {
