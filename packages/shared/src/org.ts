@@ -543,6 +543,7 @@ export const ORG_ERROR_CODES = [
   'ORG_NOT_READ',              // 409, the stored data was not reached this time (locked, or its file does not open): try again; ORG_UNREADABLE once the disk failed several times in a row
   'ORG_NOT_SWITCHED_OFF',      // 409 of switchOffOrg and putOrg: the database takes no writing at all, so the limits are as they were
   'ORG_SWITCH_DAMAGED',        // 409 of the same: only the table of the switch takes none; switchOffOrg with `?repair=true` helps
+  'ORG_SWITCH_NOT_MENDED',     // 409 of `?repair=true`: that did not work, and nothing was changed; `error` says what is in the way
   'ORG_POSITION_LOST',         // 409, a plan is approved whose run needs a member whose position is not there any more; the card still waits
   'MEMBER_NOT_FOUND',          // 404, GET effective for an unknown id
   'SUPERVISOR_NOT_PERMITTED',  // 409, a member without P1 would lead a session: create it, take it over, plan again

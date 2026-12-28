@@ -1164,7 +1164,7 @@ with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_
         shots_of('org-switch-stuck', stuck)
         tid('org-switch-repair').click()
         expect(tid('org-enforce-cancel')).to_be_focused()
-        expect(tid('org-enforce-dialog')).to_contain_text('坏的那张表会改个名字留着')
+        expect(tid('org-enforce-dialog')).to_contain_text('还是写不进，才把那张表改个名字留着')
         shots_of('org-switch-repair', tid('org-enforce-dialog'))
         tid('org-enforce-confirm').click()
         expect(stuck).to_have_count(0)

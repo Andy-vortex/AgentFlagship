@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { readFileSync, writeFileSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import { describe, it, type TestContext } from 'node:test';
 import { startFlowKernel, type FlowKernel } from '../src/flow.js';
@@ -507,6 +508,31 @@ describe('the organization', { skip }, () => {
     assert.equal((await switchOff(kernel)).body.code, 'ORG_SWITCH_DAMAGED');
     assert.equal((await repair()).status, 204);
     assert.equal((await get(kernel)).enforced, false);
+  });
+
+  it('mends a switch whose page in the file is broken, and it stays off', async t => {
+    let kernel = await startFlowKernel(t);
+    const again = async (): Promise<FlowKernel> => kernel = await startFlowKernel(t, { reuse: { root: kernel.root, home: kernel.home, workspace: kernel.workspace } });
+    const before = await get(kernel);
+    await kernel.stop();
+    damage(kernel.home, 'UPDATE org_settings SET enforced = 1; PRAGMA wal_checkpoint(TRUNCATE)');
+    const db = new DatabaseSync(dbPath(kernel.home), { readOnly: true });
+    const page = Number(db.prepare("SELECT rootpage FROM sqlite_schema WHERE name = 'org_settings'").get()!.rootpage);
+    const size = Number(db.prepare('PRAGMA page_size').get()!.page_size);
+    db.close();
+    const file = readFileSync(dbPath(kernel.home));
+    file.fill(0xff, (page - 1) * size, page * size);
+    writeFileSync(dbPath(kernel.home), file);
+    await again();
+    assert.equal((await kernel.api<any>('GET /api/org')).body.code, 'ORG_UNREADABLE');
+    assert.equal((await switchOff(kernel)).body.code, 'ORG_SWITCH_DAMAGED');
+    assert.equal((await kernel.api<any>('POST /api/org/switch-off', { query: { repair: 'true' } })).status, 204);
+    for (const time of ['at once', 'after a start']) {
+      const org = await get(kernel);
+      assert.deepEqual([org.enforced, org.positions], [false, before.positions], time);
+      await kernel.stop();
+      await again();
+    }
   });
 
   it('never takes two members for one whose ids differ in case, and says which one to change', async t => {

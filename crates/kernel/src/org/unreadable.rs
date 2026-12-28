@@ -31,6 +31,8 @@ const NOT_WRITTEN: &str =
 pub const SWITCH_DAMAGED_CODE: &str = "ORG_SWITCH_DAMAGED";
 const SWITCH_DAMAGED: &str =
     "限制没有关掉，仍在生效：存总开关的那张表坏了，写不进去。可以在“设置 → 团队 → 组织架构”里点“修好开关并关掉限制”。";
+/// 409 when the user had the switch mended and that did not work, though the file as a whole can be written.
+pub const NOT_MENDED_CODE: &str = "ORG_SWITCH_NOT_MENDED";
 /// How many places are named; the rest is counted.
 const NAMED: usize = 5;
 
@@ -156,7 +158,7 @@ fn broken<T: DeserializeOwned>(conn: &Connection, sql: &str, kind: &str, part: &
 /// made, with its revision. It says yes only when the switch now reads off; otherwise the limits hold, and the
 /// answer says so, why, and what helps: another try, or [`repair_switch`].
 pub fn switch_off(conn: &mut Connection) -> ApiResult<()> {
-    let tx = begin(conn)?;
+    let tx = begin(conn).map_err(still_on)?;
     match store::load(&tx) {
         Ok(org) if !org.draft.members.iter().any(|m| org.draft.is_lost(m)) => {
             was_read();
@@ -167,6 +169,9 @@ pub fn switch_off(conn: &mut Connection) -> ApiResult<()> {
         Err(error) if is_busy(&error) => return Err(refused(error)),
         _ => (),
     }
+    // A page that could not be read spoils the transaction it was read in: nothing could be written there any more.
+    drop(tx);
+    let tx = begin(conn).map_err(still_on)?;
     match write_off(&tx).and_then(|()| tx.commit()) {
         // They are off already, though nothing could be written.
         Err(_) if limits_hold(conn).is_ok_and(|on| !on) => Ok(()),
@@ -177,24 +182,23 @@ pub fn switch_off(conn: &mut Connection) -> ApiResult<()> {
 /// The other half of the way out, for a switch that takes no writing. The user confirms it apart from
 /// [`switch_off`], and nothing does it by itself: the table that holds the switch is set aside under another
 /// name, with all that is in it, and a new one says off. The rules are taken over where they can be read. No
-/// other table is touched. Where plain writing does, nothing is set aside.
+/// other table is touched. Where plain writing does, nothing is set aside. All that is read of the old table is
+/// read before anything is written, as a damaged page spoils the transaction it is read in.
 pub fn repair_switch(conn: &mut Connection) -> ApiResult<()> {
-    let tx = begin(conn)?;
-    match limits_hold(&tx) {
+    match limits_hold(conn) {
         Ok(false) => return Ok(()),
         Err(error) if is_busy(&error) => return Err(refused(error)),
         _ => (),
     }
+    let kept = kept(conn);
+    let tx = begin(conn).map_err(not_mended)?;
     match write_off(&tx).and_then(|()| tx.commit()) {
         Ok(()) => return Ok(()),
         Err(error) if is_busy(&error) => return Err(refused(error)),
         Err(_) => (),
     }
-    let tx = begin(conn)?;
-    match rebuild(&tx).and_then(|()| tx.commit()) {
-        Err(error) if is_busy(&error) => Err(refused(error)),
-        done => done.map_err(|error| conflict(error, NOT_WRITTEN, NOT_WRITTEN_CODE)),
-    }
+    let tx = begin(conn).map_err(not_mended)?;
+    rebuild(&tx, kept).and_then(|()| tx.commit()).map_err(not_mended)
 }
 
 /// A save that was to switch the limits off and failed: while they hold, the way out is told with it.
@@ -209,8 +213,8 @@ fn is_busy(error: &rusqlite::Error) -> bool {
     missed(error) == Some(Missed::Busy)
 }
 
-fn begin(conn: &mut Connection) -> ApiResult<Transaction<'_>> {
-    conn.transaction_with_behavior(TransactionBehavior::Immediate).map_err(still_on)
+fn begin(conn: &mut Connection) -> rusqlite::Result<Transaction<'_>> {
+    conn.transaction_with_behavior(TransactionBehavior::Immediate)
 }
 
 fn write_off(tx: &Connection) -> rusqlite::Result<()> {
@@ -227,11 +231,27 @@ fn reads_off(tx: &Connection) -> rusqlite::Result<()> {
     if limits_hold(tx)? { Err(rusqlite::Error::StatementChangedRows(0)) } else { Ok(()) }
 }
 
-fn rebuild(tx: &Connection) -> rusqlite::Result<()> {
+/// What a new table takes over from the one that is set aside: each where it can be read.
+struct Kept {
+    subtree: bool,
+    outranks: bool,
+    revision: Option<i64>,
+}
+
+fn kept(conn: &Connection) -> Kept {
+    let read = |column: &str| conn.query_row(&format!("SELECT {column} FROM org_settings WHERE id = 1"), [], |r| r.get::<_, i64>(0)).ok();
+    Kept {
+        subtree: read("rule_subtree_dispatch") == Some(1),
+        outranks: read("rule_reviewer_outranks") == Some(1),
+        revision: read("revision").filter(|r| (1..i64::MAX).contains(r)),
+    }
+}
+
+/// Reads nothing of the old table.
+fn rebuild(tx: &Connection, kept: Kept) -> rusqlite::Result<()> {
     let now = util::now_ms();
-    let kept = |column: &str| tx.query_row(&format!("SELECT {column} FROM org_settings WHERE id = 1"), [], |r| r.get::<_, i64>(0)).ok();
-    let (subtree, outranks) = (kept("rule_subtree_dispatch") == Some(1), kept("rule_reviewer_outranks") == Some(1));
-    let revision = kept("revision").filter(|r| (1..i64::MAX).contains(r)).map_or(now, |r| r + 1);
+    let Kept { subtree, outranks, revision } = kept;
+    let revision = revision.map_or(now, |r| r + 1);
     let there = "SELECT count(*) FROM sqlite_schema WHERE type = 'table' AND name = 'org_settings'";
     if tx.query_row(there, [], |r| r.get::<_, i64>(0))? > 0 {
         tx.execute_batch(&format!("ALTER TABLE org_settings RENAME TO org_settings_damaged_{now}"))?;
@@ -246,18 +266,55 @@ fn rebuild(tx: &Connection) -> rusqlite::Result<()> {
 
 /// The switch was not written, so the limits are as they were.
 fn still_on(error: rusqlite::Error) -> ApiError {
-    use rusqlite::ErrorCode::*;
     if is_busy(&error) {
         return refused(error);
     }
     // The file as a whole takes nothing; anything else is about the one table.
-    match error.sqlite_error_code() {
-        Some(ReadOnly | DiskFull | CannotOpen | PermissionDenied) => conflict(error, NOT_WRITTEN, NOT_WRITTEN_CODE),
-        _ => conflict(error, SWITCH_DAMAGED, SWITCH_DAMAGED_CODE),
+    if takes_nothing(&error) {
+        conflict(error, NOT_WRITTEN, NOT_WRITTEN_CODE)
+    } else {
+        conflict(error, SWITCH_DAMAGED, SWITCH_DAMAGED_CODE)
     }
 }
 
-fn conflict(error: rusqlite::Error, told: &'static str, code: &'static str) -> ApiError {
+fn takes_nothing(error: &rusqlite::Error) -> bool {
+    use rusqlite::ErrorCode::*;
+    matches!(error.sqlite_error_code(), Some(ReadOnly | DiskFull | CannotOpen | PermissionDenied))
+}
+
+/// Mending did not work, and nothing was changed. The disk is to blame only where it is.
+fn not_mended(error: rusqlite::Error) -> ApiError {
+    use rusqlite::ErrorCode::*;
+    if is_busy(&error) || takes_nothing(&error) {
+        return still_on(error);
+    }
+    let why = match error.sqlite_error_code() {
+        Some(SystemIoFailure) => "磁盘没能读写数据库文件，请先检查磁盘，再点一次".to_string(),
+        Some(DatabaseCorrupt | NotADatabase) => {
+            "数据库文件坏得不止存总开关的那张表，新的表写不进去。再点一次也没有用，要换回一份完好的数据库文件".into()
+        }
+        _ => match in_the_way(&error.to_string()) {
+            Some(what) => format!("数据库里的{what}本身有错，数据库因此不让换掉存总开关的那张表。要先改好或删掉它，再点一次"),
+            None => "数据库不接受这一步，具体原因写在内核日志里。再点一次多半也一样".into(),
+        },
+    };
+    conflict(error, format!("限制没有关掉，仍在生效：开关没有修好，什么都没有改。{why}。"), NOT_MENDED_CODE)
+}
+
+/// The view or trigger for which SQLite refused to rename a table, by its message `error in view x: …`.
+fn in_the_way(error: &str) -> Option<String> {
+    let (_, rest) = error.split_once("error in ")?;
+    let (kind, rest) = rest.split_once(' ')?;
+    let kind = match kind {
+        "view" => "视图",
+        "trigger" => "触发器",
+        _ => return None,
+    };
+    let name = rest.split(" after rename").next()?.split(": ").next()?;
+    Some(format!("{kind}“{}”", clean(name, model::POSITION_NAME.1)))
+}
+
+fn conflict(error: rusqlite::Error, told: impl Into<String>, code: &'static str) -> ApiError {
     let mut error = ApiError::from(error).retold(told, code);
     error.status = StatusCode::CONFLICT;
     error

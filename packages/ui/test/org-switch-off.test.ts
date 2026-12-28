@@ -151,7 +151,7 @@ test('the switch takes no writing: it says so and why, and mending it is offered
     // Asked apart: what is done and what is not touched. Not doing it is what the focus is on.
     await press('org-switch-repair');
     const asked = at('org-enforce-dialog').textContent;
-    for (const word of ['修好开关并关掉限制？', '改个名字留着', '读不出来就先关着', '职位、部门、成员和设好的权限都不动', '立刻不受限制']) assert.ok(asked.includes(word), word);
+    for (const word of ['修好开关并关掉限制？', '先再写一次，写得进就只把开关记成关着。还是写不进，才把那张表改个名字留着', '读不出来就先关着', '职位、部门、成员和设好的权限都不动', '立刻不受限制']) assert.ok(asked.includes(word), word);
     assert.ok(at('org-enforce-cancel').hasAttribute('data-autofocus'));
     await press('org-enforce-cancel');
     assert.equal(sent.length, 1, 'no yes, nothing sent');
@@ -178,6 +178,16 @@ test('mending did not work either: still on, with the reason, and it is not offe
   assert.equal(shown('org-switch-repair'), false);
   assert.doesNotMatch(all(), DONE);
   assert.equal(at('org-enforcement').getAttribute('data-enforced'), 'true');
+
+  // What the kernel found in the way is what the page says, and nothing of a disk.
+  const why = '限制没有关掉，仍在生效：开关没有修好，什么都没有改。数据库里的视图“v”本身有错，数据库因此不让换掉存总开关的那张表。要先改好或删掉它，再点一次。';
+  write = (path) => (path.endsWith('?repair=true') ? refuse(409, { error: why, code: 'ORG_SWITCH_NOT_MENDED' }) : STUCK());
+  await press('org-enforce-toggle');
+  await press('org-enforce-confirm');
+  await press('org-switch-repair');
+  await press('org-enforce-confirm');
+  assert.equal(at('org-switch-problem').textContent.replace(/知道了$/, ''), `没有关掉：刚刚重新读过，职位限制现在仍然开着。原因：${why}开关修好以前，限制一直生效。`);
+  assert.doesNotMatch(all(), DONE);
 });
 
 test('the kernel said yes, but nothing can be read afterwards: nobody knows, and reading again is offered', async () => {
