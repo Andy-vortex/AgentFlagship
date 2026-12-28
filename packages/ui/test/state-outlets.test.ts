@@ -360,7 +360,7 @@ test('an older run that is taken up again is the current one, and the attempt th
   set({ threads: [kept, failed, newer], deliveries: [goesOn], more: quietly });
   told(bare('再来', 'RUNNING', { title: '首页', createdAt: 9000 }));
   // As the kernel answers: of the run it names what is done and the new attempt, and the old one is in none.
-  await (await next(1)).answer([kept, { ...failed, runId: undefined }, newer, task('再来', 'codex', 'RUNNING', at('one', 9000))]);
+  await (await next(1)).answer([kept, { ...failed, runId: undefined } as unknown as Task, newer, task('再来', 'codex', 'RUNNING', at('one', 9000))]);
   assert.deepEqual([runOf('旧'), runOf('再来')], [undefined, 'one']);
   const o = await outlets();
   assert.deepEqual([o.rail, leaderOf(o), o.busy, o.title], ['在做', ['等同事', '等同事', '等同事', '等同事'], '执行中 (1)', '1 件在做']);
