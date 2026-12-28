@@ -20,6 +20,8 @@ const RAD = 180 / Math.PI;
 /** How steeply the usual view looks down: what is turned up a little is seen from further around. */
 const SLOPE = DEFAULT_DIR.y / Math.hypot(DEFAULT_DIR.x, DEFAULT_DIR.z);
 const USUAL = Math.atan2(DEFAULT_DIR.x, DEFAULT_DIR.z) * RAD;
+/** Room units: triangles whose planes are no further apart than this lie in one plane; what is reckoned for them differs by rounding only. */
+const ONE_PLANE = 1e-4;
 /** How things are turned against the usual side is taken in steps of this (degrees), each with an order of its own. */
 const STEP = 15;
 
@@ -86,6 +88,12 @@ export class Facing {
       // Of those that look the same way, the ones the camera has to come round furthest for are further out.
       const order = Array.from({ length: n }, (_, t) => t).sort((s, t) =>
         keys[s] - keys[t] || Math.sign(keys[s]) * (of[s * 4 + 3] - of[t * 4 + 3]) || s - t);
+      // In one plane the one drawn first stays on top, so there they keep the order they came in.
+      for (let from = 0, i = 1; i <= n; i++) {
+        if (i < n && keys[order[i]] === keys[order[i - 1]] && Math.abs(of[order[i] * 4 + 3] - of[order[i - 1] * 4 + 3]) <= ONE_PLANE) continue;
+        if (i - from > 1) order.splice(from, i - from, ...order.slice(from, i).sort((s, t) => s - t));
+        from = i;
+      }
       const planes = of.slice();
       order.forEach((t, i) => {
         for (let k = 0; k < 3; k++) index.array[stretch.start + i * 3 + k] = corners[t * 3 + k];

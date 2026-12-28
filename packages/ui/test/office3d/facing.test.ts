@@ -107,6 +107,21 @@ test('the triangles are the same ones as before, only in another order', () => {
   assert.deepEqual(key(batchOf(at(0, 0, 0)).geometry), was);
 });
 
+test('of what lies in one plane the first still comes first: a border on the back of a cupboard stays on top of it', () => {
+  // Boards of all sizes on one wall, somewhere in the room and turned any way: rounding puts each a hair before or behind.
+  const boards = Array.from({ length: 40 }, (_, i) => new THREE.PlaneGeometry(0.1 + (i % 7) * 0.13, 0.05 + (i % 5) * 0.21).translate((i % 11) * 0.17, (i % 3) * 0.3, 0));
+  for (const turn of [110, 143, 200, 251, 300]) {
+    const placed = new THREE.Matrix4().makeRotationY(turn * Math.PI / 180).setPosition(5.3, 0.7, -4.1);
+    const parts = boards.map(b => b.clone().applyMatrix4(placed).toNonIndexed());
+    const g = new THREE.BufferGeometry();
+    for (const name of ['position', 'normal', 'uv']) g.setAttribute(name, new THREE.Float32BufferAttribute(parts.flatMap(p => [...p.getAttribute(name).array]), name === 'uv' ? 2 : 3));
+    const batch = bakedBatch(whiteCorners(g), 1, true);
+    batch.setMatrices([new THREE.Matrix4()]);
+    const firsts = [...batch.meshes[0].geometry.index!.array].filter((_, i) => i % 3 === 0);
+    assert.deepEqual(firsts, [...firsts].sort((x, y) => x - y), `turned by ${turn}`);
+  }
+});
+
 test('glass, whose far side shows through, is drawn whole', () => {
   const batch = bakedBatch(thing(), 1, true);
   makeGlass(batch.owned.materials, 0.35);
