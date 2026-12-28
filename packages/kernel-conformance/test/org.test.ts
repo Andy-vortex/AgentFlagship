@@ -510,12 +510,18 @@ describe('the organization', { skip }, () => {
   });
 
   it('never takes two members for one whose ids differ in case, and says which one to change', async t => {
-    const w = await open(t);
+    const w = { kernel: await startFlowKernel(t) };
     const made = await w.kernel.api<any>('POST /api/providers', { body: { name: 'P', type: 'openai-compatible', baseUrl: 'http://127.0.0.1:9', apiKey: 'sk-stub-not-a-real-key', models: ['m'], selectedModel: 'm' } });
     assert.equal(made.status, 200, JSON.stringify(made.body));
     const own = MEMBER.toUpperCase();
-    const agent = await w.kernel.api<any>('POST /api/custom-agents', { body: { id: own, name: 'api member', displayName: 'API', providerId: made.body.provider.id, modelId: 'm' } });
-    assert.deepEqual([agent.status, agent.body.customAgent?.id], [200, own], JSON.stringify(agent.body));
+    // No such member can be made any more; there may be one from before.
+    for (const id of [own, MEMBER]) {
+      const agent = await w.kernel.api<any>('POST /api/custom-agents', { body: { id, name: 'api member', displayName: 'API', providerId: made.body.provider.id, modelId: 'm' } });
+      assert.deepEqual([agent.status, agent.body.code], [400, 'INVALID_CUSTOM_AGENT'], JSON.stringify(agent.body));
+    }
+    await w.kernel.stop();
+    damage(w.kernel.home, `INSERT INTO custom_agents (id, name, display_name, provider_id, model_id, created_at) VALUES ('${own}', 'api member', 'API', '${made.body.provider.id}', 'm', 1)`);
+    w.kernel = await startFlowKernel(t, { reuse: { root: w.kernel.root, home: w.kernel.home, workspace: w.kernel.workspace } });
     const body = requestOf(await get(w.kernel));
     const seat = (agentId: string, positionId: string | null, reportsTo: string | null = null) => ({ agentId, positionId, departmentId: null, reportsTo, personalDuty: '', limits: {} });
     body.members = [seat(own, 'pos.staff'), seat('claude', null, own)];

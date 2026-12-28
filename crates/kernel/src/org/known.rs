@@ -38,12 +38,23 @@ pub fn twins_among<'a>(known: &[&'a str]) -> Vec<&'a str> {
     known.iter().filter(|id| known.iter().filter(|other| same(other, id)).count() > 1).copied().collect()
 }
 
+/// The ids of all members there are now, those the user added last.
+fn everybody(conn: &Connection) -> rusqlite::Result<Vec<String>> {
+    let mut added = conn.prepare("SELECT id FROM custom_agents ORDER BY created_at, id")?;
+    let added = added.query_map([], |r| r.get(0))?;
+    BUILTIN_CLIS.iter().map(|cli| Ok(cli.id.to_string())).chain(added).collect()
+}
+
 /// [`twins_among`] all members there are now.
 pub fn twins(conn: &Connection) -> rusqlite::Result<Vec<String>> {
-    let added: Vec<String> =
-        conn.prepare("SELECT id FROM custom_agents ORDER BY created_at, id")?.query_map([], |r| r.get(0))?.collect::<Result<_, _>>()?;
-    let known: Vec<&str> = BUILTIN_CLIS.iter().map(|cli| cli.id).chain(added.iter().map(String::as_str)).collect();
+    let known = everybody(conn)?;
+    let known: Vec<&str> = known.iter().map(String::as_str).collect();
     Ok(twins_among(&known).into_iter().map(str::to_string).collect())
+}
+
+/// The member there is already whose id `id` is but for case.
+pub fn alike(conn: &Connection, id: &str) -> rusqlite::Result<Option<String>> {
+    Ok(everybody(conn)?.into_iter().find(|known| same(known, id)))
 }
 
 /// Whether `id` could be either of two members.

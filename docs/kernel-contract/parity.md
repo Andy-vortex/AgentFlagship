@@ -85,7 +85,7 @@ section 7.
 | R48 | `POST /api/providers` | server.ts:914 | differs: unknown `type` is 400 (TS item 5) | settings |
 | R49 | `DELETE /api/providers/{id}` | server.ts:941 | same | settings |
 | R50 | `POST /api/providers/test` | server.ts:960 | differs: address rule on every request, no redirects (`net.rs`); a stored key that cannot be opened answers `API_KEY_REQUIRED` (TS treats it as no key) | settings, `net.rs` tests, `providers/mod.rs` tests |
-| R51 | `POST /api/custom-agents` | server.ts:972 | differs: a new member with a caller-chosen `id` outside `[A-Za-z0-9._:@-]{1,128}` is 400 `INVALID_CUSTOM_AGENT` (the small world addresses members by that rule; the interface never sends an id, and members stored earlier can still be updated). TS takes any id | settings, `repo/providers.rs` tests |
+| R51 | `POST /api/custom-agents` | server.ts:972 | differs: a new member with a caller-chosen `id` outside `[A-Za-z0-9._:@-]{1,128}` is 400 `INVALID_CUSTOM_AGENT` (the small world addresses members by that rule), and so is one that differs from another member's in case alone (the interface never sends an id, and members stored earlier can still be updated). TS takes any id | settings, `repo/providers.rs` tests |
 | R52 | `DELETE /api/custom-agents/{id}` | server.ts:995 | same | settings |
 | R53 | `GET /api/routing-policy` | server.ts:1017 | same | settings |
 | R54 | `PUT /api/routing-policy` | server.ts:1024 | differs: wrongly typed fields read leniently (TS item 18: 500) | settings |
