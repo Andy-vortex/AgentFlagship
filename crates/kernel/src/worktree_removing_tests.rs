@@ -659,6 +659,10 @@ async fn a_repository_above_the_project_does_not_answer_for_it() {
         if how == "empty" {
             fs::create_dir(&own).unwrap();
         }
+        // Nor does another project the entry names, when it is known where the folder was registered.
+        let name_another =
+            |all: &mut Vec<Leftover>| all.iter_mut().find(|at| at.path == one).unwrap().repository = Some(place.ws.to_path_buf());
+        place.trees.list_of_leftovers().change(name_another).unwrap();
         for dir in [&one, &two] {
             after_a_start(&place.trees, &[]).await;
             let at = entry(&place, dir);
@@ -681,7 +685,9 @@ async fn a_repository_above_the_project_does_not_answer_for_it() {
         list.checked(Some(Ok(1)));
         assert!(!list.read().nothing(), "{how}");
         // One that is there goes; that its registration does is not claimed.
-        let item = Item { path: here.clone(), repository: Some(app.clone()), registration: None };
+        let project = if how == "empty" { place.ws.to_path_buf() } else { app.clone() };
+        let item = Item { path: here.clone(), repository: Some(project), registration: None };
+        assert_eq!(registered_as(&item).await.is_err(), how != "no HEAD", "{how}");
         let rest = place.trees.remove(&item, &yes()).await.unwrap();
         let said = if how == "no HEAD" { "现在不是完整的 git 仓库" } else { "可能还留着" };
         assert!(!here.exists() && rest.as_ref().is_some_and(|rest| rest.contains(said)), "{how}: {rest:?}");
