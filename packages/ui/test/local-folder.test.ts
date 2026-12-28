@@ -36,7 +36,7 @@ function report(over: Partial<LocalProjectReport['leftOut']> = {}): LocalProject
   };
 }
 const inspection = (over: Partial<LocalFolderInspection> = {}): LocalFolderInspection => ({
-  kind: 'localFolder', reason: null, gitAvailable: true, gitVersion: '2.47.0', project: null, dataDir: 'C:\\data',
+  kind: 'localFolder', reason: null, gitAvailable: true, gitState: 'ready', gitVersion: '2.47.0', project: null, dataDir: 'C:\\data',
   volume: { fileSystem: null, writeBack: 'unknown', freeBytes: null, neededBytes: null, enough: null }, ...over,
 });
 
@@ -105,6 +105,34 @@ test('the ticks become the smallest change', () => {
 });
 
 const volume = (over: Partial<LocalProjectVolume> = {}): LocalProjectVolume => ({ ...inspection().volume, ...over });
+
+test('the consent says, right after what is not copied, that what was imported once stays readable, as the panel does later', () => {
+  const said = '导入过的内容会留在这个项目的内部历史里。以后把它加入忽略、取消勾选或从文件夹里删掉，只是不再同步新的，成员仍然能翻到以前那份；'
+    + '现在没有办法单独清掉。不想让成员看到的，请在导入前先移出文件夹。';
+  for (const disk of [undefined, volume(), volume({ writeBack: 'no' })]) {
+    const lines = consentLines('D:\\资料', 'C:\\data', disk);
+    // No way out is named that the panel does not have.
+    assert.doesNotMatch(lines.join('\n'), /清掉旧内容|以后会|将来|即将/);
+    assert.equal(lines.filter(line => line === said).length, 1, lines.join('\n'));
+    assert.match(lines[lines.indexOf(said) - 1], /^默认不会另存：/);
+  }
+  // The section of the panel about old content says the same.
+  const later = OLD_CONTENT_LINES.join('\n');
+  for (const same of [/加入忽略、取消勾选或从文件夹里删掉/, /不再同步/, /成员仍然(?:读得到|能翻到)/, /(?:不能把它们从历史里|没有办法)单独清掉/, /移出文件夹/]) {
+    assert.match(said, same);
+    assert.match(later, same);
+  }
+});
+
+test('a folder that was agreed to under an earlier text is not asked again', async () => {
+  for (const old of [project(), project({ hasCopy: false, status: 'FAILED' }), running()]) assert.notEqual(folderStep(inspection(), old), 'consent');
+  const h = harness({ inspect: async () => inspection({ project: project() }) });
+  await h.store.getState().pick('D:\\资料');
+  assert.deepEqual([h.names(), h.opened, h.store.getState().flow], [['inspect'], ['D:\\资料'], null]);
+  await h.store.getState().showReport(project());
+  await h.store.getState().again(null);
+  assert.ok(h.names().includes('refresh') && !h.names().includes('create'), h.names().join());
+});
 
 test('a disk that cannot be written back to, or is too full, is said plainly; an unknown one is not guessed about', () => {
   const plain = consentLines('E:\\x', 'C:\\data', volume()).join('\n');
@@ -349,19 +377,33 @@ test('every problem has words of its own, and no text shows an internal word', (
 test('a Git project that cannot be started on says so in plain words; everything else is untouched', () => {
   const failed = (why: string) => plainGitStart(`未启动：无法建立隔离 Git 工作树（${why}）`);
   assert.equal(failed('Cannot start on a detached Git HEAD: git symbolic-ref failed'), '未启动：项目没有停在分支上，先切回一个分支再派工');
-  assert.equal(failed('fatal: Needed a single revision'), '未启动：项目还没有任何提交，先提交一次再派工');
   assert.equal(failed('disk full'), '未启动：无法建立隔离 Git 工作树（disk full）');
   // Both ends of it: the words the kernel really writes, and a member's own sentence.
-  const outer = kernel('orchestrator/dispatch.rs').match(/"(未启动：无法建立隔离 Git 工作树（\{err\}）)"/)?.[1];
-  const inner = kernel('orchestrator/git_run.rs').match(/checked_out_branch\(&workspace\)\.await\.map_err\(\|e\| GitError::Failed\(format!\("([^"]+)\{e\}"\)\)\)/)?.[1];
-  assert.ok(outer && inner, 'the kernel writes this somewhere else now');
+  const dispatch = kernel('orchestrator/dispatch.rs');
+  const outer = dispatch.match(/"(未启动：无法建立隔离 Git 工作树（\{err\}）)"/)?.[1];
+  const detached = kernel('orchestrator/git_run.rs').split('Place::Detached { .. } => fail("')[1]?.split('"')[0];
+  assert.ok(outer && detached && dispatch.includes('GitError::NoStart(why) => format!("未启动：{why}")'), 'the kernel writes this somewhere else now');
+  // What the kernel says of a folder it cannot start on is shown as it is, and an earlier kernel's line as the same.
+  const [, what, next] = kernel('worktree.rs').split(/pub fn what\(self\)|let next = match self/);
+  const sentence = (at: string) => {
+    const [first, then] = [what, next].map(part => part?.match(new RegExp(`NoStart::${at} => (?:\\{\\s*)?"([^"]+)"`))?.[1]);
+    assert.ok(first && then, at);
+    return `未启动：${first}。${then}。没有动你的文件夹。`;
+  };
+  for (const at of ['Gone', 'Unread', 'NotGit', 'NoCommit', 'Adrift', 'Storage']) assert.equal(plainGitStart(sentence(at)), sentence(at));
+  // An earlier kernel did not look whether there is a history elsewhere: its line must not advise a first commit.
+  for (const old of ['fatal: Needed a single revision', '项目还没有任何提交']) {
+    assert.match(failed(old), /^未启动：当前分支上还没有提交.*请重新派工.*没有动你的文件夹。$/);
+    assert.doesNotMatch(failed(old), /提交一次|任何提交/);
+  }
+  assert.equal(failed('这个文件夹不是 git 项目'), sentence('NotGit'));
   const agent = { id: 'codex', kind: 'cli', name: 'Codex', installed: true, status: 'IDLE' } as unknown as AgentInfo;
   const says = (why: string) => memberPresence({
-    agent, isLeader: false, latestThreads: [{ id: 't', agentId: 'codex', title: '接口', status: 'FAILED', updatedAt: 1, latestLine: outer.replace('{err}', why) } as unknown as ThreadNode],
+    agent, isLeader: false, latestThreads: [{ id: 't', agentId: 'codex', title: '接口', status: 'FAILED', updatedAt: 1, latestLine: why } as unknown as ThreadNode],
   }).sentence;
-  assert.equal(says(inner + 'git symbolic-ref failed'), '我这步没做成：未启动：项目没有停在分支上，先切回一个分支再派工');
-  assert.equal(says('fatal: Needed a single revision'), '我这步没做成：未启动：项目还没有任何提交，先提交一次再派工');
-  assert.match(readFileSync(new URL('../src/components/OfficeDirectoryView.tsx', import.meta.url), 'utf8'), /\{plainGitStart\(thr\.latestLine\)\}/);
+  assert.equal(says(outer.replace('{err}', detached)), '我这步没做成：未启动：项目没有停在分支上，先切回一个分支再派工');
+  assert.equal(says(sentence('NoCommit')), '我这步没做成：' + sentence('NoCommit'));
+  assert.match(readFileSync(new URL('../src/components/OfficeDirectoryView.tsx', import.meta.url), 'utf8'), /title=\{plainGitStart\(thr\.latestLine\)\}>\{plainGitStart\(thr\.latestLine\)\}/);
   assert.equal(plainGitStart('我在讲 Needed a single revision'), '我在讲 Needed a single revision');
 });
 

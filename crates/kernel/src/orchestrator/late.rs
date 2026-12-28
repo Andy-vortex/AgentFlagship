@@ -787,6 +787,29 @@ pub async fn held_up(state: &Shared, run_id: &str, way_out: &str) -> Option<Stri
     ))
 }
 
+/// Whether nothing that was put down for `run_id` can still reach it: a card whose run never began is approved
+/// again under the same id, and what is left of the run before is not meant for the next one. A file that is stored
+/// already goes. `false`: the database or the disk has to let go first.
+pub async fn is_free(state: &Shared, run_id: &str, session_id: &str) -> bool {
+    for path in [file_named(&state.data_dir, run_id), stop_file(&state.data_dir, session_id)] {
+        let Some(record) = read(&path) else {
+            if path.exists() {
+                return false;
+            }
+            continue;
+        };
+        if !runs_of(&record).iter().any(|id| id == run_id) {
+            continue;
+        }
+        let asked = record.clone();
+        let settled = matches!(state.db.call(move |conn| check(conn, &asked)).await, Ok(Check::Stored | Check::Outdated(_)));
+        if !settled || !remove(&path, &record) || path.exists() {
+            return false;
+        }
+    }
+    true
+}
+
 /// The receipt of a delivery that still waits for the database.
 pub async fn waiting_receipt(state: &Shared, run_id: &str, thread: &str) -> Option<Value> {
     let Some(Record::Run { snapshot, threads, .. }) = read(&file_named(&state.data_dir, run_id)) else { return None };
@@ -1076,14 +1099,24 @@ async fn later(state: Shared, kept: Kept, mut written: Written) {
             continue;
         }
         // Left alone at the start, and nobody works for it. One that waits for another record goes with that.
-        let mut left = runs_of(&record);
-        left.retain(|id| state.orchestrator.registry().run(id).is_none() && !file_named(&state.data_dir, id).exists());
-        if !left.is_empty()
-            && let Err(e) = state.db.call(move |conn| runs::recover_where(conn, |id| left.iter().any(|l| l == id))).await
-        {
-            logging::error("RUN", "中断的运行没有标记", json!({ "error": e.message }));
+        for left in runs_of(&record) {
+            interrupt(&state, left).await;
         }
         return;
+    }
+}
+
+/// What a start does with a run that was at work, for one it had to leave alone. Clicks come meanwhile: one of them may
+/// have begun it, or may be about to.
+pub(super) async fn interrupt(state: &Shared, run_id: String) {
+    let _turn = super::take_back::alone(state, &run_id).await;
+    if state.orchestrator.registry().run(&run_id).is_some() || file_named(&state.data_dir, &run_id).exists() {
+        return;
+    }
+    #[cfg(test)]
+    super::take_back::reach(state, super::wrap_up::At::Interrupting).await;
+    if let Err(e) = state.db.call(move |conn| runs::recover_where(conn, |id| id == run_id)).await {
+        logging::error("RUN", "中断的运行没有标记", json!({ "error": e.message }));
     }
 }
 

@@ -96,8 +96,7 @@ async fn git(mirror: &Path, args: &[&str], limit: Duration) -> Result<String, St
     let git_dir = format!("--git-dir={}", mirror.join(".git").to_string_lossy());
     let mut argv = vec![git_dir.as_str()];
     argv.extend_from_slice(args);
-    let out = worktree::git_limited(mirror, &argv, limit).await;
-    if out.ok { Ok(out.stdout) } else { Err(out.stderr) }
+    worktree::git_limited(mirror, &argv, limit).await.printed().map_err(|why| why.in_full())
 }
 
 #[cfg(test)]

@@ -7,8 +7,8 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import React from 'react';
 import type { LocalFolderInspection, LocalProject, LocalProjectReport } from '@agent-office/shared';
 import { GIT_MIN_VERSION, gitInstallGuide } from '../src/components/gitGuideText.ts';
-import { OLD_CONTENT_HINT, OLD_CONTENT_LINES } from '../src/localFolder/model.ts';
-import { User, openMiniPage, settle, type PageElement } from './fixtures/miniPage.ts';
+import { CONSENT_BELOW, CONSENT_UNREAD, OLD_CONTENT_HINT, OLD_CONTENT_LINES, consentLines } from '../src/localFolder/model.ts';
+import { PageElement, PageEvent, User, openMiniPage, settle } from './fixtures/miniPage.ts';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 Object.defineProperty(globalThis, 'localStorage', {
@@ -114,7 +114,7 @@ test('every sensitive file can be told from the others before it is ticked, and 
 });
 
 const inspection = (over: Partial<LocalFolderInspection>): LocalFolderInspection => ({
-  kind: 'localFolder', reason: null, gitAvailable: false, gitVersion: null, project: null, dataDir: 'C:\\data',
+  kind: 'localFolder', reason: null, gitAvailable: false, gitState: over.gitAvailable ? 'ready' : over.gitVersion ? 'tooOld' : 'missing', gitVersion: null, project: null, dataDir: 'C:\\data',
   volume: { fileSystem: null, writeBack: 'unknown', freeBytes: null, neededBytes: null, enough: null }, ...over,
 });
 
@@ -246,4 +246,171 @@ test('the card of a project whose removal stopped says so, with a sign and words
     assert.equal(find('[data-testid="open-local-report"]').textContent, '查看导入情况');
   }
   useLocalFolders.setState({ flow: flowBefore });
+});
+
+test('the consent shows each of its lines, opens on its title, and Enter does not agree', async t => {
+  const asked: string[] = [];
+  const { inspect, create } = apiClient.localProjects;
+  t.after(() => { Object.assign(apiClient.localProjects, { inspect, create }); });
+  Object.assign(apiClient.localProjects, {
+    inspect: async () => inspection({ gitAvailable: true, gitVersion: '2.47.0' }),
+    create: async () => { asked.push('agreed'); throw new Error('nobody agreed'); },
+  });
+  app.render(null);
+  await settle();
+  app.render(React.createElement(LocalFolderDialog));
+  await useLocalFolders.getState().pick('D:\\资料');
+  await settle();
+  const shown = find('[data-testid="local-folder-body"]').querySelectorAll('li').map((li: PageElement) => li.textContent);
+  assert.deepEqual(shown, consentLines('D:\\资料', 'C:\\data', inspection({}).volume));
+  assert.ok(shown.some((line: string) => line.startsWith('导入过的内容会留在这个项目的内部历史里。')), shown.join('\n'));
+  assert.equal(document.activeElement.localName, 'h2');
+  const user = new User();
+  await user.down('Enter');
+  await user.up('Enter');
+  await settle();
+  assert.deepEqual(asked, []);
+  assert.equal(document.querySelector('[role="dialog"] form') === null, true, 'no form that Enter would send');
+  assert.deepEqual(find('footer').querySelectorAll('button').map((b: PageElement) => b.textContent), ['取消', '开始导入']);
+  useLocalFolders.getState().close();
+  await settle();
+});
+
+/** The consent in a box `view` high: each of its lines takes 50, and the page has no other sizes. Returns how to scroll, resize and rewrap. */
+async function longConsent(t: { after(run: () => void): void }, view: number) {
+  const sizes = { view, line: 50, top: 0 };
+  const agreed: string[] = [];
+  const observers = new Set<{ run: () => void; at: Set<unknown> }>();
+  const real = { rect: PageElement.prototype.getBoundingClientRect, inspect: apiClient.localProjects.inspect, create: apiClient.localProjects.create };
+  const box = (bottom: number) => ({ x: 0, y: 0, top: 0, left: 0, right: 0, bottom, width: 0, height: 0 });
+  const inBody = (el: PageElement) => el.closest('[data-testid="local-folder-body"]');
+  PageElement.prototype.getBoundingClientRect = function (this: PageElement) {
+    const body = inBody(this);
+    if (!body) return box(0);
+    if (body === this) return box(sizes.view);
+    const lines = body.querySelectorAll('li');
+    return box((this.localName === 'li' ? lines.indexOf(this) + 1 : lines.length) * sizes.line - sizes.top);
+  };
+  Object.assign(globalThis, { ResizeObserver: class {
+    at = new Set<unknown>();
+    run: () => void;
+    constructor(run: () => void) { this.run = run; observers.add(this); }
+    observe(el: unknown) { this.at.add(el); }
+    disconnect() { observers.delete(this); }
+  } });
+  t.after(() => {
+    PageElement.prototype.getBoundingClientRect = real.rect;
+    Object.assign(apiClient.localProjects, { inspect: real.inspect, create: real.create });
+    delete (globalThis as { ResizeObserver?: unknown }).ResizeObserver;
+    useLocalFolders.setState({ flow: null });
+  });
+  Object.assign(apiClient.localProjects, {
+    inspect: async () => inspection({ gitAvailable: true, gitVersion: '2.47.0' }),
+    create: async () => { agreed.push('agreed'); throw new Error('not in this test'); },
+  });
+  app.render(null);
+  await settle();
+  app.render(React.createElement(LocalFolderDialog));
+  await useLocalFolders.getState().pick('D:\\资料');
+  await settle();
+  const body = () => find('[data-testid="local-folder-body"]');
+  const lines = () => body().querySelectorAll('li').length;
+  const changed = async (el: PageElement) => {
+    for (const o of [...observers]) if (o.at.has(el)) o.run();
+    await settle();
+  };
+  return {
+    agreed, body,
+    agree: () => find('[data-testid="local-folder-agree"]'),
+    off: () => find('[data-testid="local-folder-agree"]').hasAttribute('disabled'),
+    said: () => find('[data-testid="local-folder-below"]').textContent,
+    focus: () => document.activeElement.getAttribute('data-testid') ?? document.activeElement.localName,
+    end: () => lines() * sizes.line - sizes.view,
+    scroll: async (top: number) => { sizes.top = top; body().dispatchEvent(new PageEvent('scroll', { bubbles: false })); await settle(); },
+    resize: async (to: number) => { sizes.view = to; await changed(body()); },
+    rewrap: async (line: number) => { sizes.line = line; await changed(body().childNodes[0] as PageElement); },
+  };
+}
+
+test('a consent that fits says nothing more and can be agreed to at once', async t => {
+  const c = await longConsent(t, 5000);
+  assert.deepEqual([c.off(), c.said(), c.focus()], [false, '', 'h2']);
+  assert.equal(find('[data-testid="local-folder-below"]').querySelector('svg') === null, true);
+  assert.equal(c.agree().getAttribute('aria-describedby'), null);
+});
+
+test('a consent that goes on below says so in words and a sign, and why 「开始导入」 is off, where everyone can read it', async t => {
+  const c = await longConsent(t, 200);
+  assert.deepEqual([c.off(), c.said(), c.focus()], [true, CONSENT_BELOW + CONSENT_UNREAD, 'h2']);
+  const why = find('[data-testid="local-folder-below"]');
+  assert.equal(why.querySelector('svg') !== null, true, 'a sign beside the words');
+  assert.equal(why.closest('footer') !== null, true, 'beside the button');
+  assert.doesNotMatch(why.getAttribute('class')!, /sr-only|hidden|opacity-0/);
+  assert.equal(why.getAttribute('role'), 'status');
+  for (const el of [c.agree(), c.body()]) assert.equal(el.getAttribute('aria-describedby'), why.getAttribute('id'));
+  assert.equal(find('[data-testid="local-folder-close"]').hasAttribute('disabled'), false, 'no is always possible');
+  // All but the last line, and half of that.
+  await c.scroll(c.end() - 25);
+  assert.deepEqual([c.off(), c.said()], [true, CONSENT_BELOW + CONSENT_UNREAD]);
+  const user = new User();
+  await user.mouse(c.agree());
+  assert.deepEqual(c.agreed, []);
+});
+
+test('its last line in sight once, 「开始导入」 is on and stays on; the focus does not go there', async t => {
+  const c = await longConsent(t, 200);
+  await c.scroll(c.end());
+  assert.deepEqual([c.off(), c.said(), c.focus()], [false, '', 'h2']);
+  assert.equal(c.agree().getAttribute('aria-describedby'), null);
+  await c.scroll(0);
+  assert.deepEqual([c.off(), c.said(), c.focus()], [false, CONSENT_BELOW, 'h2'], 'there is more below again, and nothing left to wait for');
+  // Another text is another question.
+  const { flow: now } = useLocalFolders.getState();
+  useLocalFolders.setState({ flow: { ...now, inspection: { ...now.inspection, dataDir: 'E:\\别处' } } });
+  await settle();
+  assert.deepEqual([c.off(), c.said()], [true, CONSENT_BELOW + CONSENT_UNREAD]);
+});
+
+test('a larger window, or lines that wrap another way, are measured anew', async t => {
+  const c = await longConsent(t, 200);
+  await c.resize(5000);
+  assert.deepEqual([c.off(), c.said()], [false, '']);
+  await c.resize(200);
+  assert.deepEqual([c.off(), c.said()], [false, CONSENT_BELOW], 'all of it was in sight');
+  useLocalFolders.setState({ flow: null });
+  await settle();
+  const d = await longConsent(t, 5000);
+  assert.equal(d.off(), false);
+  useLocalFolders.setState({ flow: null });
+  await settle();
+  const e = await longConsent(t, 420);
+  assert.equal(e.off(), true);
+  await e.rewrap(20);
+  assert.deepEqual([e.off(), e.said()], [false, '']);
+});
+
+test('by the keyboard alone: the text takes the focus, its keys are left to the browser, and only a new press on the button agrees', async t => {
+  const c = await longConsent(t, 200);
+  const user = new User();
+  assert.deepEqual([c.body().getAttribute('tabindex'), c.body().getAttribute('role'), c.body().getAttribute('aria-label')], ['0', 'group', '要同意的内容']);
+  c.body().focus();
+  for (const key of ['ArrowDown', 'PageDown', ' ', 'End']) {
+    assert.equal(c.body().dispatchEvent(new PageEvent('keydown', { key })), true, `${key} scrolls`);
+    c.body().dispatchEvent(new PageEvent('keyup', { key }));
+  }
+  // The key that scrolls to the end is still down there.
+  await user.down('Enter');
+  await c.scroll(c.end());
+  assert.deepEqual([c.off(), c.focus()], [false, 'local-folder-body'], 'the focus stays in the text');
+  await user.keep('Enter', true);
+  await user.up('Enter');
+  assert.deepEqual(c.agreed, []);
+  await user.down('Enter');
+  c.agree().focus();
+  await user.keep('Enter', true);
+  await user.keep('Enter', false);
+  await user.up('Enter');
+  assert.deepEqual(c.agreed, [], 'held down, it agrees to nothing');
+  await user.tap('Enter');
+  assert.deepEqual(c.agreed, ['agreed']);
 });

@@ -200,3 +200,19 @@ async fn an_undo_puts_aside_what_only_the_copy_has() {
     assert!(!mirror.join("a.txt").exists());
     assert_eq!((aside(&area).len(), news(area.base())), (1, None));
 }
+
+// D1: git answers everything but what is there.
+#[tokio::test]
+async fn a_list_that_did_not_come_is_not_an_empty_one() {
+    use crate::worktree::answers::staged;
+    let (user, _data, area, mirror) = imported("aside-no-list").await;
+    put(&mirror, "草稿.txt", b"x");
+    put(&user, "a.txt", b"new");
+    let silent = staged::stage(staged::end("killed"), staged::asked_in(&mirror, &["status"]));
+    assert!(matches!(sync_plain(&area, &ScanOptions::v1(), &Native).await, Err(MirrorError::Git(_))));
+    assert!(matches!(clear_the_way(&area, &mirror, "HEAD", &Native, Known::Nothing).await, Err(MirrorError::Git(_))));
+    assert_eq!(fs::read(mirror.join("草稿.txt")).unwrap(), b"x");
+    drop(silent);
+    sync_plain(&area, &ScanOptions::v1(), &Native).await.unwrap();
+    assert_eq!(aside(&area), owned(&[("草稿.txt", "x")]));
+}

@@ -7,15 +7,17 @@ use super::complexity::Level;
 use super::dispatch::{DispatchOptions, dispatch};
 use super::graph::{self, GraphOptions};
 use super::lineup;
-use super::managed::{approval_workspace, emit};
+use super::managed::{approval_facts, emit, not_checked, not_startable};
 use super::runs;
 use super::shown::{self, Yes};
 use super::stopping::{self, Asked};
+use super::take_back;
 use crate::error::ApiError;
 use crate::local::work::{self, Hold};
 use crate::org::effective::{Way, start_facts};
 use crate::repo;
 use crate::server::Shared;
+use crate::worktree::{Answers, NoStart, Place, can_look};
 
 /// Why an approval was not taken. With a `code` the user agreed to something else than what holds now
 /// (`shown.rs`), and has to be asked again.
@@ -51,8 +53,25 @@ pub async fn approve(state: &Shared, session_id: &str, req: &Value) -> Result<()
 }
 
 async fn carry_out(state: &Shared, session_id: &str, req: &Value) -> Result<(), Refusal> {
+    let mut asked_for = None;
+    if let Err(why) = approve_card(state, session_id, req, &mut asked_for).await {
+        match asked_for {
+            // Refused, and meanwhile another click on the same card was not: what the user wanted is under way.
+            Some(card) if approved_meanwhile(state, &card).await.unwrap_or(false) => {}
+            _ => return Err(why),
+        }
+    }
+    // Stored is not begun: the click is answered when it is known which of the two it came to.
+    Ok(take_back::came_to(state, session_id, req["planId"].as_str().unwrap_or_default()).await?)
+}
+
+/// `asked_for`: the card, as long as this approval has not been recorded.
+async fn approve_card(state: &Shared, session_id: &str, req: &Value, asked_for: &mut Option<Value>) -> Result<(), Refusal> {
     let plan_id = req["planId"].as_str().unwrap_or_default().to_string();
     let message_id = req["messageId"].as_str().map(str::to_string);
+    // When another click before this one came to nothing, the card tells so, and this one was not given to that (`shown`).
+    let run_id = format!("run_{plan_id}");
+    let turn = take_back::alone(state, &run_id).await;
     let (sid, pid, mid) = (session_id.to_string(), plan_id.clone(), message_id.clone());
     let (card, session, origin) = state
         .db
@@ -73,7 +92,7 @@ async fn carry_out(state: &Shared, session_id: &str, req: &Value) -> Result<(), 
         return Err("方案版本已变化，请刷新后重试。".into());
     }
     if plan["status"] == "APPROVED" {
-        return Ok(());
+        return Ok(()); // `came_to` says what became of it
     }
     if plan["status"] != "PENDING" {
         return Err("此方案已取消或已被修订，不能执行。".into());
@@ -106,17 +125,38 @@ async fn carry_out(state: &Shared, session_id: &str, req: &Value) -> Result<(), 
         let continues = if let Some(hold) = &hold {
             hold.continues(state, previous).await?
         } else {
-            let limit = std::time::Duration::from_secs(5);
-            let head = crate::worktree::git_limited(std::path::Path::new(&workspace), &["rev-parse", "HEAD"], limit).await;
-            head.stdout.trim() == previous
+            let folder = std::path::Path::new(&workspace);
+            match can_look(folder) {
+                Err(NoStart::Unread) => {
+                    *asked_for = Some(card);
+                    return Err(not_startable(NoStart::Unread).into());
+                }
+                // A folder that is gone is not where the stage before it left the project.
+                _ if !folder.is_dir() => false,
+                _ => match Answers::within(std::time::Duration::from_secs(5)).place(folder).await {
+                    Ok(Place::Detached { sha } | Place::Branch { sha, .. }) => sha == previous,
+                    Ok(Place::Nowhere | Place::Unborn | Place::Adrift) => false,
+                    Err(silent) => {
+                        *asked_for = Some(card);
+                        return Err(not_checked(&silent).into());
+                    }
+                },
+            }
         };
         if !continues {
             return Err("工作区与上阶段交付提交不一致，请重新规划。".into());
         }
     }
     let Choice { tasks: final_tasks, locked, ways, team, decisions } = choice(state, session_id, &plan, req, same_card).await?;
-    let run_id = format!("run_{plan_id}");
+    if plan[take_back::NOT_BEGUN].is_object() && !super::late::is_free(state, &run_id, session_id).await {
+        return Err(
+            "上一次批准留下的记录还没有存好，多半是数据库正被别的程序占着，所以这次没有开始。方案还在，请稍后在方案卡片上再点批准。".into(),
+        );
+    }
     let mut next = plan.clone();
+    if let Some(next) = next.as_object_mut() {
+        next.shift_remove(take_back::NOT_BEGUN);
+    }
     next["runId"] = json!(run_id);
     next["originalGoal"] = json!(goal);
     next["attachmentIds"] = json!(attachments.iter().map(|a| a["id"].clone()).collect::<Vec<_>>());
@@ -129,7 +169,13 @@ async fn carry_out(state: &Shared, session_id: &str, req: &Value) -> Result<(), 
     }
     next["proposedTasks"] = json!(final_tasks);
     let approval = match &hold {
-        None => approval_workspace(&workspace).await,
+        None => match approval_facts(&workspace).await {
+            Ok(facts) => facts,
+            Err(why) => {
+                *asked_for = Some(card);
+                return Err(why.into());
+            }
+        },
         Some(hold) => {
             let synced = hold.sync(state).await;
             super::plans::tell_set_aside(state, session_id, hold.set_aside()).await;
@@ -155,9 +201,11 @@ async fn carry_out(state: &Shared, session_id: &str, req: &Value) -> Result<(), 
     let start = Start { locked: locked.clone(), approval, ways };
     let updated = record_approval(state, session_id, &card, next, start, yes).await?;
     let Some(updated) = updated else { return Ok(()) };
+    #[cfg(test)]
+    take_back::reach(state, super::wrap_up::At::Approved).await;
     emit(state, "MESSAGE_UPDATED", "message", updated);
     let opts = DispatchOptions {
-        run_id,
+        run_id: run_id.clone(),
         attachments,
         locked,
         allow_auto_publish: true,
@@ -166,13 +214,11 @@ async fn carry_out(state: &Shared, session_id: &str, req: &Value) -> Result<(), 
         disable_prerequisites: false,
         hold,
         way: None, // in the record already, task by task
+        turn: Some(turn.clone()),
     };
-    let run_id = opts.run_id.clone();
     match dispatch(state, session_id, &final_tasks, &goal, opts).await {
-        Ok(()) => Ok(()),
-        // A stop has said what became of the run.
-        Err(why) if why == stopping::NOT_STARTED => Err(why.into()),
-        Err(why) => Err(super::dispatch::left_unstarted(state, session_id, &run_id, &why).await.into()),
+        Err(why) => Err(take_back::take_back(state, &turn, &folder, &why).await.into()),
+        begun => Ok(begun?),
     }
 }
 
@@ -317,10 +363,19 @@ pub async fn record_approval(
             )?
             .ok_or_else(|| ApiError::conflict("保存方案失败", None))?;
             let run_id = plan["runId"].as_str().unwrap_or_default();
-            if run_id.is_empty() || runs::get_run(&tx, run_id)?.is_some() {
+            let earlier = runs::get_run(&tx, run_id)?;
+            if run_id.is_empty() || earlier.as_ref().is_some_and(|run| run[take_back::NOT_BEGUN] != true) {
                 return Err(ApiError::conflict("方案运行标识缺失或已占用", None));
             }
+            if let Some(never) = &earlier {
+                take_back::make_room(&tx, run_id, never)?;
+            }
             let mut record = run_record(&session, &supervisor, &plan, &locked, approval, super::store::read_policy(&tx)?);
+            let mut before = current["planPayload"].clone();
+            if let Some(before) = before.as_object_mut() {
+                before.shift_remove(take_back::NOT_BEGUN);
+            }
+            record[take_back::CARD_BEFORE] = before;
             for (key, value) in start_facts(&tx, &ways)? {
                 record[key] = value;
             }

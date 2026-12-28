@@ -346,10 +346,9 @@ fn main() {
     logging::init(&data_dir);
     fsutil::tighten_data_dir(&data_dir, &mut |message| logging::warn("FS", &message, json!({})));
 
-    // Before the runtime and the database, the first to need more than a few. The MCP process starts nothing.
-    if !args.mcp_stdio {
-        open_files::raise_at_start();
-    }
+    // Before the runtime and the database, the first to need more than a few. Also with `--mcp-stdio`: that process
+    // opens the same database, looks for the CLIs, and `dispatch_worker` starts members in it, which inherit the limit.
+    open_files::raise_at_start();
 
     let runtime = match tokio::runtime::Builder::new_multi_thread().enable_all().build() {
         Ok(runtime) => runtime,
@@ -437,20 +436,19 @@ async fn run(args: Args, home: PathBuf, data_dir: PathBuf) -> i32 {
         Ok(late) => late,
         Err(error) => fail_start(&format!("无法核对中断的运行: {}", error.message)),
     };
-    // Candidate folders of runs whose repository is out of reach, and that no run names, are told of. They stay.
-    if let Ok(references) = database.call(|conn| orchestrator::orphans::referenced(conn)).await {
-        let owner = orchestrator::orphans::owner_of(&data_dir);
-        tokio::task::spawn_blocking(move || {
-            for kept in orchestrator::orphans::unaccounted(&std::env::temp_dir(), owner, &references) {
-                logging::warn("WORKTREE", "遗留的候选目录留着没删", json!({ "path": kept.path.to_string_lossy(), "why": kept.why }));
-            }
-        });
-    }
-    let active_sessions: Option<Vec<String>> = database
-        .call(|conn| repo::list_sessions(conn))
-        .await
-        .ok()
-        .map(|sessions| sessions.iter().filter_map(|s| s["id"].as_str().map(str::to_string)).collect());
+    // Candidate folders of runs whose repository is out of reach, and that no run names, are told of. Nobody waits for it.
+    let references = database.call(|conn| orchestrator::orphans::referenced(conn)).await;
+    let owner = orchestrator::orphans::owner_of(&data_dir);
+    let candidates = tokio::task::spawn_blocking(move || {
+        let references = references.map_err(|e| e.message)?;
+        let temp = std::env::temp_dir();
+        let mut all = orchestrator::orphans::unaccounted(&temp, owner, &references).map_err(|e| e.to_string())?;
+        for kept in orchestrator::orphans::told(&temp, all.clone()) {
+            logging::warn("WORKTREE", "遗留的候选目录留着没删", json!({ "path": kept.path.to_string_lossy(), "why": kept.why }));
+        }
+        all.iter_mut().for_each(|kept| kept.path.push("checkout"));
+        Ok(all)
+    });
     let ui = std::env::var_os("AGENT_OFFICE_UI_DIST").filter(|v| !v.is_empty()).and_then(|dir| ui::Ui::load(Path::new(&dir)));
 
     let hub = Arc::new(server::Hub::default());
@@ -484,14 +482,14 @@ async fn run(args: Args, home: PathBuf, data_dir: PathBuf) -> i32 {
     world::check_at_start(&state).await;
     orchestrator::worker_tap::bind(&state);
     containment::start(&state).await;
-    // In the background, quarantined work trees are reclaimed first; then leftover work trees of
-    // sessions that no longer exist are removed.
-    worktree_quarantine::clean_up_on_start(&state, worktree::Worktrees::new(&data_dir), active_sessions);
+    // In the background, the folders of members that no conversation uses any more are put on a list. Nothing is deleted.
+    worktree::unused::list_on_start(&state, worktree::Worktrees::new(&data_dir), candidates);
     // The model of each CLI is read now; provider balances arrive in the background.
     quota::refresh_cli(&state).await;
     tokio::spawn(quota::refresh_providers_logged(state.clone()));
     // Results that already landed get their missing feedback; nothing is started or merged.
     orchestrator::recovery_ops::reconcile(&state).await;
+    tokio::spawn(orchestrator::take_back::note_places(state.clone()));
     // Scheduled tasks: what was missed is noted, then due sentences are said for the user.
     schedule::tick::start(&state).await;
     local::cleanup::start(&state);

@@ -21,6 +21,7 @@
 //!
 //! Every handle is an `OwnedHandle` inside these types and is closed on drop.
 
+mod changed;
 pub mod degraded;
 mod harden;
 mod job;
@@ -31,6 +32,7 @@ mod standing;
 mod sys;
 pub mod toolhelp;
 
+pub use changed::metadata_and_change;
 pub use harden::{USER_RIGHTS, harden_current_process, hardening_outcome};
 pub(crate) use job::own_job_is_ours_alone;
 pub use job::{Job, Suspended, TERMINATED_EXIT_CODE};

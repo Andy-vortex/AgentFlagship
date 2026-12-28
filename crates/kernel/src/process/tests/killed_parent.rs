@@ -20,6 +20,7 @@ const LIMIT: Duration = Duration::from_secs(30);
 /// guard of a macOS terminal. In a stand-in kernel that is to be killed at that point it names the child
 /// and never returns (and keeps the spawn lock); everywhere else it does nothing.
 pub(in crate::process) fn hold_after_creation(pid: u32) {
+    super::spawn_lock::seen_at_creation();
     // A kernel that is killed while its children are at work gets past every start (`at_work`).
     if std::env::var(HOW).map_or(true, |how| how == "setup" || how == "terminal") {
         return;
@@ -304,7 +305,7 @@ fn a_child_started_without_the_shim_outlives_its_kernel() {
 
 /// `text` with every comment and the contents of every string and character literal blanked, so that
 /// only code is left.
-fn code_only(text: &str) -> String {
+pub(super) fn code_only(text: &str) -> String {
     let chars: Vec<char> = text.chars().collect();
     let word = |c: char| c.is_alphanumeric() || c == '_';
     let starts = |at: usize, what: &str| what.chars().enumerate().all(|(i, c)| chars.get(at + i) == Some(&c));

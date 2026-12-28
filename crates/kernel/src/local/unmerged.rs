@@ -37,12 +37,9 @@ async fn ask(git_dir: &Path, args: &[&str]) -> Result<String, String> {
     // Without a limit on the length: a list that is cut off would be one that says too little.
     let keep = move |bytes: &[u8]| sink.lock().unwrap_or_else(|p| p.into_inner()).extend_from_slice(bytes);
     let out = worktree::git_fed(git_dir, &argv, LIMIT, PLAIN, b"", Some(Arc::new(keep))).await;
-    if out.ok && out.stderr.trim().is_empty() {
-        let bytes = std::mem::take(&mut *text.lock().unwrap_or_else(|p| p.into_inner()));
-        return Ok(String::from_utf8_lossy(&bytes).into_owned());
-    }
-    let said = out.stderr.trim();
-    Err(format!("git {}: {}", args[0], if said.is_empty() { "no answer" } else { said }).chars().take(2000).collect())
+    out.printed_in_peace().map_err(|why| format!("git {}: {}", args[0], why.in_full()).chars().take(2000).collect::<String>())?;
+    let bytes = std::mem::take(&mut *text.lock().unwrap_or_else(|p| p.into_inner()));
+    Ok(String::from_utf8_lossy(&bytes).into_owned())
 }
 
 fn lines(text: &str) -> Vec<String> {
@@ -65,8 +62,10 @@ pub(super) async fn tree(git_dir: &Path, rev: &str) -> Result<Tree, String> {
 /// Everything git knows of that `main` does not have.
 pub(super) async fn look(mirror: &Path, watch: &Arc<Watch>) -> Vec<Found> {
     let mut found = Vec::new();
-    match git(mirror, &["symbolic-ref", "HEAD"]).await {
+    match git(mirror, &["rev-parse", "--symbolic-full-name", "HEAD"]).await {
         Ok(on) if on.trim() == BASE => {}
+        // On no branch.
+        Ok(on) if on.trim() == "HEAD" => found.push(Found::new("head", "里面的 git 仓库现在停在一个单独的提交上，不在主线 main 上".into())),
         Ok(on) => found.push(Found::new("head", format!("里面的 git 仓库现在停在 {}，不在主线 main 上", on.trim()))),
         Err(error) => found.push(Found::unknown("里面的 git 仓库现在停在哪里", error)),
     }

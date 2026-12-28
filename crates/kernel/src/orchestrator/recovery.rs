@@ -9,13 +9,15 @@ use std::sync::atomic::Ordering;
 use serde_json::{Value, json};
 
 use super::adjustment::{Adjust, affected, can_resume_with, suggest};
+use super::batch_review::{MERGE_LEFT, NO_ANSWER};
 use super::delivery::{has_review, may_check_target, returned};
-use super::git_run::{self, Answers, Base, RunIntegration};
+use super::git_run::{self, Answers, Base, GitError, Held, RunIntegration};
 use super::graph::{self, GraphOptions};
 use super::lineup::{self, Crew};
 use super::managed::{MAX_ATTEMPTS, attempt_limit};
 use super::runs;
 use super::stopping::has_ended_task;
+use super::take_back;
 use crate::error::ApiResult;
 use crate::local::publish;
 use crate::local::work::LOCAL_FOLDER;
@@ -55,7 +57,8 @@ pub fn retries_left(attempts: &[Value], saved: Option<i64>) -> i64 {
 
 /// `recoveryVisible`: whether a stored run shows in the recovery list.
 pub fn visible(state: &Shared, run: &Value) -> bool {
-    if run["cancelled"] == true || s(run, "runId").is_empty() {
+    // What never began waits on its card, not here.
+    if run["cancelled"] == true || run[take_back::NOT_BEGUN] == true || s(run, "runId").is_empty() {
         return false;
     }
     let live = state.orchestrator.registry().run(s(run, "runId")).map(|(_, ctl)| ctl);
@@ -77,7 +80,7 @@ pub fn visible(state: &Shared, run: &Value) -> bool {
 /// Whether a stored run on a local folder still waits for its user: its result can be merged, or the
 /// rest of it continued, only while the target stays where the run began.
 pub fn undecided(run: &Value) -> bool {
-    if run["cancelled"] == true {
+    if run["cancelled"] == true || run[take_back::NOT_BEGUN] == true {
         return false;
     }
     match s(run, "phase") {
@@ -223,7 +226,7 @@ fn set(row: &mut Value, status: &str, reason: &str) {
 /// `RunRecovery.inspect`.
 pub async fn inspect(state: &Shared, run: &Value, agents: &[Value], active: bool) -> ApiResult<Inspection> {
     // Of this one check of this one run, and gone with it: the next one asks Git again.
-    let mut found = inspect_with(state, run, agents, active, &Answers::of_one_check()).await?;
+    let mut found = inspect_with(state, run, agents, active, &Answers::of_one_check(git_run::GIT_TIME_LIMIT)).await?;
     if active {
         return Ok(found);
     }
@@ -300,6 +303,13 @@ pub(super) async fn inspect_with(state: &Shared, run: &Value, agents: &[Value], 
         }
         return finish(preview, rows, actions, None);
     }
+    if run[take_back::NOT_BEGUN] == true {
+        for row in &mut rows {
+            set(row, "blocked", "没有开始");
+        }
+        preview["reason"] = json!(format!("这一轮没有开始，没有交给任何成员，项目没有任何改动。原因：{}", s(run, "summary")));
+        return finish(preview, rows, vec![], None);
+    }
     let phase = s(run, "phase");
     let reviewing = phase == "BLOCKED" || phase == "NEEDS_REWORK";
     // A run on a local folder can always be ended: until then it keeps the copy where it is.
@@ -332,21 +342,38 @@ pub(super) async fn inspect_with(state: &Shared, run: &Value, agents: &[Value], 
         let approved = facts.approved.clone()?;
         let base = git_base(run)?;
         if !active && (prepare || !reviewing) {
-            let head = answers.check_target(&base).await.map_err(|e| e.to_string())?;
-            facts.policy.clone()?;
-            let intent = s(run, "publishIntent");
-            if !intent.is_empty()
-                && intent == s(run, "candidateSha")
-                && has_review(run)
-                && run["review"]["sha"] == head.as_str()
-                && intent == head
-                && head != base.original_sha
-                && (run["interruptedPhase"] == "PUBLISHING" || phase == "PUBLISHED")
+            let (head, unclean) = match git_run::check_target_in(answers, &base).await {
+                Ok(head) => (head, None),
+                Err(e) => match e.clone() {
+                    GitError::Unclean { head } => (head, Some(e.to_string())),
+                    _ => return Err(e.to_string()),
+                },
+            };
+            if head == base.original_sha
+                && let Some(why) = unclean
             {
-                return Ok(Some("published"));
+                return Err(left_by_a_merge(run, &base).await.unwrap_or(why));
             }
+            facts.policy.clone()?;
             if head != base.original_sha {
-                return Err("原目标已前进，请保留候选并人工核对".into());
+                let candidate = s(run, "candidateSha");
+                let reviewed = has_review(run) && run["review"]["sha"] == candidate && !candidate.is_empty();
+                let stands = if reviewed {
+                    let workspace = Path::new(&base.workspace);
+                    git_run::holds(answers, workspace, &base.original_sha, candidate, &head).await.map_err(|e| e.to_string())?
+                } else {
+                    false
+                };
+                return match stands {
+                    true if s(run, "publishIntent") == candidate && (run["interruptedPhase"] == "PUBLISHING" || phase == "PUBLISHED") => {
+                        Ok(Some("published"))
+                    }
+                    true if may_check_target(run) && run["allowAutoPublish"] == true => {
+                        Err("原目标已包含验收结果。在交付记录里点“只核对目标”就能补记。".into())
+                    }
+                    true => Err("原目标已包含验收结果，不用再合入，可以结束这一轮。".into()),
+                    false => Err(unclean.unwrap_or("原目标已前进，请保留候选并人工核对".into())),
+                };
             }
             if phase == "PUBLISHED" {
                 return Err("当前目标与已记录合入结果不一致".into());
@@ -604,6 +631,7 @@ pub(super) async fn inspect_with(state: &Shared, run: &Value, agents: &[Value], 
                 agents,
                 invalidated: &invalidated,
                 failure,
+                unanswered: run[NO_ANSWER] == true,
                 exit_models: &exit_models,
                 stuck,
             });
@@ -708,8 +736,25 @@ pub async fn previews(state: &Shared, session: &Value, runs_of_session: &[Value]
     Ok(out)
 }
 
-/// `verifyLanded`: the stored approval, receipts and exact commit all hold; read-only.
-pub async fn verify_landed(state: &Shared, run: &Value) -> Result<(), String> {
+/// The project's files are still as a merge of `run` left them that broke off in the middle, or nobody can say
+/// whether they are; `None` when they are not.
+async fn left_by_a_merge(run: &Value, base: &Base) -> Option<String> {
+    let begun = run[MERGE_LEFT] == true || run["interruptedPhase"] == "PUBLISHING";
+    // A folder that is not there is told as that.
+    if !begun || run["targetKind"] == LOCAL_FOLDER || !Path::new(&base.workspace).is_dir() {
+        return None;
+    }
+    match git_run::left_half(base, s(run, "candidateSha"), s(run, "candidateBranch")).await {
+        Ok(left) => left,
+        // Taken for the user's own changes, half a result would be committed.
+        Err(why) => {
+            Some(format!("{why}。上次合入没有做完，没能查清项目文件夹里有没有那时留下的半成品。请先不要提交项目里的改动，稍后再核对一次。"))
+        }
+    }
+}
+
+/// `verifyLanded`: the stored approval and receipts hold, and the target has the commit; read-only.
+pub async fn verify_landed(state: &Shared, run: &Value) -> Result<Held, String> {
     let r = run.clone();
     let checked: Result<Vec<Value>, String> = state
         .db
@@ -767,5 +812,12 @@ pub async fn verify_landed(state: &Shared, run: &Value) -> Result<(), String> {
         original_branch: s(run, "originalBranch").into(),
         original_sha: s(run, "originalSha").into(),
     };
-    git_run::verify_landing(&base, s(run, "candidateSha")).await.map_err(|e| e.to_string())
+    match git_run::verify_landing(&base, s(run, "candidateSha")).await {
+        Ok(held) => Ok(held),
+        Err(e) => Err(left_by_a_merge(run, &base).await.unwrap_or(match e {
+            GitError::Unclean { .. } => "原目录有草稿，请先自行保存并清理。".into(),
+            GitError::NoAnswer(silent) => format!("{silent}，没能核对目标分支。这次核对没有改动任何东西，请再试一次。"),
+            e => e.to_string(),
+        })),
+    }
 }

@@ -26,9 +26,10 @@ use super::scan::Native;
 use super::{ProjectKind, classify, undo};
 use crate::db::Db;
 use crate::error::{ApiError, ApiResult};
-use crate::orchestrator::managed::approval_workspace;
+use crate::orchestrator::managed::{approval_facts, approval_workspace, not_checked};
 use crate::orchestrator::recovery;
 use crate::server::Shared;
+use crate::worktree::{Answers, NoAnswer};
 use crate::{logging, repo};
 
 /// `targetKind` of a run on a local folder project; a Git run has no such key.
@@ -79,7 +80,7 @@ async fn registered(state: &Shared, folder: &str) -> Result<Option<LocalProject>
     if registry::in_place(&path) && registry::git_marker(&path).is_some() {
         return Ok(None);
     }
-    let kind = state.db.call(move |conn| Ok(classify(conn, &path)?)).await.map_err(|e| e.message)?;
+    let kind = state.db.call(move |conn| Ok(classify(conn, &path)?)).await.map_err(|e| e.told_of("读取项目记录"))?;
     Ok(match kind {
         ProjectKind::LocalFolder(project) => Some(*project),
         ProjectKind::Git { .. } | ProjectKind::Unregistered => None,
@@ -387,7 +388,7 @@ pub async fn planning(state: &Shared, folder: &str) -> Result<Planning, String> 
     };
     let copy = copy_of(state, &project, matches!(taken, Ok(Ok(_)))).await?;
     let synced = match taken {
-        Ok(Ok(turn)) => Hold { project: project.clone(), turn: Arc::new(turn) }.sync(state).await.map(|_| ()),
+        Ok(Ok(turn)) => Hold { project: project.clone(), turn: Arc::new(turn) }.update(state).await.map(|_| ()),
         Ok(Err(why)) => Err(why),
         Err(_) => Err("这个文件夹正在导入、刷新或派工，或者程序正在整理保存的那一份。".into()),
     };
@@ -404,11 +405,12 @@ fn set_aside(project: &LocalProject) -> Option<String> {
     mirror::aside::news(project.mirror_path.parent()?)
 }
 
-/// `hold` and `sync` in one step, for a plan that needs no card.
-pub async fn approve_now(state: &Shared, folder: &str) -> Result<Option<(Hold, Map<String, Value>)>, String> {
-    let Some(hold) = hold(state, folder).await? else { return Ok(None) };
+/// The facts to record for a plan that needs no card, with the hold of a local folder project; a Git
+/// project has none. `Err` when it cannot start now.
+pub async fn approve_now(state: &Shared, folder: &str) -> Result<(Option<Hold>, Map<String, Value>), String> {
+    let Some(hold) = hold(state, folder).await? else { return Ok((None, approval_facts(folder).await?)) };
     let facts = hold.sync(state).await?;
-    Ok(Some((hold, facts)))
+    Ok((Some(hold), facts))
 }
 
 impl Hold {
@@ -454,30 +456,44 @@ impl Hold {
         if undo::took_back(state, &self.project, previous).await? {
             return Ok(false);
         }
-        let git = async |args: &[&str]| crate::worktree::git_limited(&self.project.mirror_path, args, GIT_LIMIT).await;
-        let head = git(&["rev-parse", "--verify", "HEAD"]).await;
-        let head = head.stdout.trim();
+        let (answers, copy) = (Answers::within(GIT_LIMIT), self.project.mirror_path.as_path());
+        // No answer is not a "no": the plan stays as it is and can be approved again.
+        let silent = |silent: NoAnswer| not_checked(&silent);
+        let head = answers.head(copy).await.map_err(silent)?;
         if head == previous {
             return Ok(true);
         }
-        if !git(&["merge-base", "--is-ancestor", previous, "HEAD"]).await.ok {
+        if !answers.are_commits(copy, &[previous]).await.map_err(silent)?
+            || !answers.contains(copy, &head, previous).await.map_err(silent)?
+        {
             return Ok(false);
         }
-        let (most, range) = (format!("--max-count={}", MAX_SYNCS + 1), format!("{previous}..{head}"));
-        let between = git(&["rev-list", &most, &range]).await;
-        let shas: Vec<String> = between.stdout.lines().map(str::to_string).collect();
-        if !between.ok || shas.is_empty() || shas.len() > MAX_SYNCS {
+        let shas = answers.between(copy, previous, &head, MAX_SYNCS + 1).await.map_err(silent)?;
+        if shas.is_empty() || shas.len() > MAX_SYNCS {
             return Ok(false);
         }
         let id = self.project.id.clone();
         state.db.call(move |conn| Ok(registry::all_syncs(conn, &id, &shas)?)).await.map_err(|e| e.message)
     }
 
-    /// Brings the mirror up to date with the user's folder and returns the facts an approval
-    /// records: those of `approval_workspace` for the mirror, and what kind of target this is.
-    /// Refused while a run of this project still works or waits for the user's decision, because its
-    /// merge needs `main` unmoved.
+    /// Brings the mirror up to date with the user's folder (`update`) and returns the facts an
+    /// approval records: those of `approval_workspace` for the mirror, and what kind of target this is.
     pub async fn sync(&self, state: &Shared) -> Result<Map<String, Value>, String> {
+        let head = self.update(state).await?;
+        let mut facts = approval_workspace(&self.git_folder()).await?;
+        let found = facts.get("originalSha").and_then(Value::as_str);
+        if found != Some(head.as_str()) {
+            // Git did answer: a silent one is refused above, in its own words.
+            logging::warn("LOCAL", "内部副本核对不上", json!({ "project": self.project.id, "expected": head, "found": found }));
+            return Err("程序里保存的那一份核对不上，请重试；你的文件夹没有改动。".into());
+        }
+        facts.insert("targetKind".into(), json!(LOCAL_FOLDER));
+        Ok(facts)
+    }
+
+    /// Brings the mirror up to date with the user's folder; its commit. Refused while a run of this
+    /// project still works or waits for the user's decision, because its merge needs `main` unmoved.
+    async fn update(&self, state: &Shared) -> Result<String, String> {
         match busy(state, &self.project).await? {
             None => {}
             Some(Busy::Working) => return Err("这个文件夹还有一轮任务没结束，请等它结束或取消后再批准新的方案。".into()),
@@ -499,19 +515,7 @@ impl Hold {
             let _turn = turn;
             runtime.block_on(bring_up_to_date(&st, &project, &cancel))
         });
-        let head = synced.await.map_err(|e| format!("更新程序里保存的那一份时中断了: {e}"))??;
-        let asked = std::time::Instant::now();
-        let mut facts = approval_workspace(&self.git_folder()).await;
-        let found = facts.get("originalSha").and_then(Value::as_str);
-        if found != Some(head.as_str()) {
-            // `found` of nothing with some five seconds gone is a `git` that did not answer in time.
-            let elapsed = u64::try_from(asked.elapsed().as_millis()).unwrap_or(u64::MAX);
-            let fields = json!({ "project": self.project.id, "expected": head, "found": found, "elapsedMs": elapsed });
-            logging::warn("LOCAL", "内部副本核对不上", fields);
-            return Err("程序里保存的那一份核对不上，请重试；你的文件夹没有改动。".into());
-        }
-        facts.insert("targetKind".into(), json!(LOCAL_FOLDER));
-        Ok(facts)
+        synced.await.map_err(|e| format!("更新程序里保存的那一份时中断了: {e}"))?
     }
 }
 

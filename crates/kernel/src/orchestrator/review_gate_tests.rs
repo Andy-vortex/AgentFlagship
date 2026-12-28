@@ -275,6 +275,8 @@ impl Gate {
             locks: Map::new(),
             levels: Default::default(),
             cancelled: false,
+            not_begun: None,
+            unstarted: vec![],
             finalizing: false,
             evidence: evidence.as_object().cloned().unwrap(),
             integration: Some(Arc::new(integration)),

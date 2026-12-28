@@ -227,6 +227,15 @@ fn table_token_and_current_directory_of_a_child() {
     assert!(until(LIMIT, || posix::dir_use(&dir).unwrap() == DirUse::Idle));
     fs::remove_dir_all(&dir).unwrap();
     assert!(matches!(posix::dir_use(&dir).unwrap(), DirUse::Missing(_)));
+    // What cannot be looked at is not missing.
+    let shut = dir.with_file_name("shut");
+    std::fs::create_dir_all(shut.join("inside")).unwrap();
+    let mode = |bits| std::fs::set_permissions(&shut, std::os::unix::fs::PermissionsExt::from_mode(bits)).unwrap();
+    mode(0o000);
+    let found = std::fs::metadata(shut.join("inside")).is_err().then(|| posix::dir_use(&shut.join("inside")));
+    mode(0o700);
+    // `None`: root may look anywhere.
+    assert!(found.is_none_or(|found| found.is_err()));
     assert_eq!(posix::start_time(i32::MAX as u32 - 7).unwrap(), None);
 }
 

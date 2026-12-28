@@ -60,7 +60,7 @@ async fn start_again(one: &One, temp: &Path) -> Vec<PathBuf> {
     let named = state.db.call(|conn| orphans::referenced(conn)).await.map_err(|e| e.message).unwrap();
     settle::recover_all(&state.data_dir, &state.db).await.unwrap();
     let mut told: Vec<PathBuf> =
-        orphans::unaccounted(temp, orphans::owner_of(&state.data_dir), &named).into_iter().map(|one| one.path).collect();
+        orphans::unaccounted(temp, orphans::owner_of(&state.data_dir), &named).unwrap().into_iter().map(|one| one.path).collect();
     cleanup::sweep(&state.data_dir, &state.db, now_ms()).await.unwrap();
     if let Some(project) = one.project().await {
         let renamed = going(one).exists() && notes::read(&state.data_dir).unwrap().moved.contains(&one.id);

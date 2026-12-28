@@ -27,7 +27,7 @@ use super::work::{self, Hold};
 use super::writeback::{Change, Conflict, ConflictReason, MODE_FILE, MODE_LINK, MODE_SUBMODULE, Outcome, Refusal, RefusalReason, Request};
 use super::writeback::{WritebackError, Writer, half_written};
 use super::{drift, files, jobs};
-use crate::orchestrator::git_run::{RunIntegration, is_full_sha};
+use crate::orchestrator::git_run::{GitError, RunIntegration, is_full_sha};
 use crate::orchestrator::runs;
 use crate::server::Shared;
 use crate::{db::Db, logging, util};
@@ -1044,7 +1044,10 @@ async fn landed(state: &Shared, hold: &Hold, integration: &RunIntegration, run: 
     // The copy must still be where the run began, before anything is written.
     if let Err(error) = integration.assert_ready().await {
         logging::warn("LOCAL", "写回前核对没有通过", json!({ "run": run_id, "error": error.to_string() }));
-        return Err(not_begun(run, "程序里保存的那一份和派工时不一样了，请重新核对。"));
+        return Err(match error {
+            GitError::NoAnswer(silent) => not_begun(run, format!("{silent}，没能核对程序里保存的那一份，请再试一次。")),
+            _ => not_begun(run, "程序里保存的那一份和派工时不一样了，请重新核对。"),
+        });
     }
     let begun = |why: String| not_begun(run, why);
     let place = Place::new(&state.data_dir, hold.project()).map_err(begun)?;

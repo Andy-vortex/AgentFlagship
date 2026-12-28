@@ -58,6 +58,13 @@ impl ApiError {
         let detail = self.detail.or(Some(self.message));
         ApiError { status: self.status, message: message.into(), code: Some(code), more: self.more, detail }
     }
+    /// What the user is told when this came of `doing`: what it says itself, except that an internal failure says nothing
+    /// anybody can use. That one is told as what failed, and what it was goes into the log.
+    pub fn told_of(self, doing: &str) -> String {
+        let Some(detail) = self.detail else { return self.message };
+        logging::error("KERNEL", "内部步骤出错", json!({ "step": doing, "detail": detail }));
+        format!("{doing}时出错")
+    }
     pub fn unavailable() -> Self {
         Self::internal("database thread is not running")
     }
@@ -106,5 +113,7 @@ mod tests {
         assert_eq!(error.message, "内核内部错误");
         assert_eq!(error.code, Some("INTERNAL_ERROR"));
         assert!(!error.message.contains("history.db"));
+        assert_eq!(error.told_of("保存任务"), "保存任务时出错");
+        assert_eq!(ApiError::conflict("方案版本已变化", None).told_of("保存任务"), "方案版本已变化");
     }
 }

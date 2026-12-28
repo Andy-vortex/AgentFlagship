@@ -20,6 +20,7 @@ use crate::org::supervise;
 use crate::server::{JSON_BODY_LIMIT, PROTOCOL_VERSION, Shared, json_response, parse_json, read_body, to_the_end};
 use crate::{history, logging, repo, uploads, util};
 
+pub mod confirmed;
 mod memories;
 
 type Q = Query<HashMap<String, String>>;
@@ -295,7 +296,10 @@ async fn delete_session(State(state): State<Shared>, Path(id): Path<String>) -> 
         let dir = state.data_dir.join("uploads").join(&id);
         let worktrees = crate::worktree::Worktrees::new(&state.data_dir);
         let session = id.clone();
-        tokio::spawn(async move { worktrees.cleanup_session(&session).await });
+        // The user asked for this one to be deleted, with all that is in it.
+        let yes = confirmed::Confirmed::to_whatever_is_there();
+        // What stays is in the log.
+        tokio::spawn(async move { worktrees.cleanup_session(&session, &yes).await });
         tokio::spawn(async move {
             if let Err(error) = tokio::fs::remove_dir_all(&dir).await
                 && error.kind() != std::io::ErrorKind::NotFound

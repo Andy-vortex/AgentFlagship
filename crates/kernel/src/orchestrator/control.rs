@@ -241,6 +241,9 @@ async fn not_running(state: &Shared, ctl: Option<&RunCtl>, thread: Value) -> Api
     if landed && !undone {
         return Err(ApiError::conflict(Late::of(&run).told(), Some("ALREADY_MERGED")));
     }
+    if ctl.is_some_and(|c| c.stops.phase() == Phase::Unsure) {
+        return Err(ApiError::conflict(Late::Unsure.told(), Some("ALREADY_MERGED")));
+    }
     let at_work = ctl.is_some_and(|c| !c.feedback.load(Ordering::SeqCst));
     let why = if at_work && now["status"] == "DONE" {
         "这个任务已经做完、交回来了，不能再单独中止。要停下整轮，请用“全部停止”。"
@@ -901,6 +904,29 @@ mod tests {
         state.pty.set_paused_for_test(&tid);
         assert_eq!(act(&state, &tid, "resume").await.unwrap_err(), (409, Some("THREAD_NOT_RESUMED"), "动不了".into()));
         assert!(state.pty.is_paused(&tid), "it still stands");
+        assert_eq!(told(&mut events), (vec![], String::new()));
+        state.pty.abandon_all(Duration::from_secs(10)).await;
+        super::super::exit_confirm::clear_for_test(&state);
+    }
+
+    /// The same with a real member that was started without containment. macOS has no degraded terminal.
+    #[cfg(not(target_os = "macos"))]
+    #[tokio::test]
+    async fn a_degraded_member_is_never_called_paused() {
+        let (_dir, state) = super::super::exit_confirm::test_state("control-pause-degraded");
+        let (tid, mut events) = stored_thread(&state, "pause-degraded", "RUNNING").await;
+        working(&state, &tid);
+        {
+            let _denied = crate::containment::denied::deny();
+            state.pty.create(node(&tid, STAYS)).unwrap();
+        }
+        let (http, code, why) = act(&state, &tid, "pause").await.unwrap_err();
+        assert_eq!((http, code), (409, Some("THREAD_NOT_PAUSABLE")));
+        assert!(why.ends_with("没法保证全部停住"), "{why}");
+        // Nor is there anything to resume: it runs, as the page says of it.
+        for thread in [act(&state, &tid, "resume").await.unwrap(), get_thread(&state, &tid).await.unwrap()] {
+            assert_eq!((thread.get("paused"), thread.get("pausedAt"), thread.get("partlyPaused")), (None, None, None));
+        }
         assert_eq!(told(&mut events), (vec![], String::new()));
         state.pty.abandon_all(Duration::from_secs(10)).await;
         super::super::exit_confirm::clear_for_test(&state);
