@@ -76,13 +76,15 @@ pub fn amounts(final_tier: i64) -> Amounts {
 }
 
 /// The pay multiplier of `agent_id` now, in percent: the one of the position it holds (a member
-/// holds at most one), or `NO_MULTIPLIER`. Reads that one column of the organization and nothing
-/// else, `enforced` neither.
+/// holds at most one), or `NO_MULTIPLIER`. The member's row is the one the page shows and the limits
+/// go by (`known::row`), however its id was written in it. Reads that one column of the organization
+/// and nothing else, `enforced` neither.
 fn pay_multiplier(conn: &Connection, agent_id: &str) -> ApiResult<i64> {
+    let Some(row) = crate::org::known::stored_id(conn, agent_id)? else { return Ok(NO_MULTIPLIER) };
     Ok(conn
         .query_row(
             "SELECT p.pay_multiplier_pct FROM org_members m JOIN org_positions p ON p.id = m.position_id WHERE m.agent_id = ?",
-            [agent_id],
+            [row],
             |r| r.get(0),
         )
         .optional()?
