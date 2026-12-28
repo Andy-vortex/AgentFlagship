@@ -56,6 +56,7 @@ describe('local folder projects: removing one', () => {
     assert.equal((await remove(w, project, { seen: last.body.check.digest })).status, 200);
     assert.ok(!existsSync(copy));
     // How far it was: the looks, which can be stopped, and then the deletion.
+    await w.events.waitFor('LOCAL_COPY_PROGRESS', e => e.id === project.id && e.step === 'deleting', 60_000);
     const steps = w.events.events.filter(e => e.type === 'LOCAL_COPY_PROGRESS' && e.id === project.id).map(e => e.step);
     assert.deepEqual([...new Set(steps)], ['looking', 'deleting'], JSON.stringify(steps));
     assert.equal((await remove(w, project)).status, 404);
