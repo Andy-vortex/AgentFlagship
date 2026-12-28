@@ -747,7 +747,7 @@ where
             }
             drop(run);
             worktrees.cleanup(&ctx).await;
-            return Err(format!("没能记下这一轮已经开始（{}），成员没有启动", e.message));
+            return Err(format!("没能记下这一轮已经开始（{}），成员没有启动", e.told_of("保存")));
         }
         if let Some((_, ctl)) = state.orchestrator.registry().run(&run.run_id) {
             ctl.answer(Ok(()));
