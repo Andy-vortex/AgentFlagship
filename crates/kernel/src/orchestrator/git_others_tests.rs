@@ -718,3 +718,44 @@ async fn without_the_list_an_old_registration_is_told_as_what_it_may_be() {
     }
     run.end().await;
 }
+
+// A known limit, decided on 2026-12-28 and written down in docs/kernel-contract/README.md ("Known limits" of what is
+// another work tree), not a wish: the tree of the first try is moved away by hand, the kernel takes the folder of that
+// try, the tree is moved back to its old place, and loses its `.git`. The disk then looks to the letter as when the member
+// had made a plain folder there, so the files are taken as the member's. Whoever changes this, look at that decision
+// first: the plain folder of the member must not be refused again for it.
+#[tokio::test(flavor = "multi_thread")]
+async fn known_limit_an_older_tree_put_back_by_hand_counts_as_the_members_once_its_git_is_gone() {
+    let run = Run::new("put-back").await;
+    for (n, repaired) in [false, true].into_iter().enumerate() {
+        let name = format!("m{n}");
+        let (first, was) = (run.member(&name).await, run.candidate.source_ref().await);
+        let inner = first.execution_path.join(PKG);
+        std::fs::create_dir(first.execution_path.join("src")).unwrap();
+        git(&run.dir, &["worktree", "add", "-q", "-f", "--detach", &inner.to_string_lossy(), &run.first]).await;
+        let old = entry(&Context { execution_path: inner.clone(), ..first.clone() });
+        std::fs::write(inner.join(format!("{name}-older.txt")), "上一次的\n").unwrap();
+        let aside = run.dir.with_file_name(format!("{}-aside{n}", run.dir.file_name().unwrap().to_string_lossy()));
+        std::fs::rename(&inner, &aside).unwrap();
+        run.trees.cleanup(&first).await;
+        let member = run.member(&name).await;
+        assert!(old.join("gitdir").exists() && member.execution_path == first.execution_path, "the scene");
+        std::fs::create_dir(member.execution_path.join("src")).unwrap();
+        std::fs::rename(&aside, &inner).unwrap();
+        if repaired {
+            git(&run.dir, &["worktree", "repair", &inner.to_string_lossy()]).await;
+        }
+        // As long as it has its `.git` it is another work tree.
+        let (receipt, staged) = both(&run, &name, &member).await;
+        assert_ne!(receipt["status"], "PASSED", "repaired: {repaired}, {receipt}");
+        assert!(staged.as_ref().is_err_and(|told| names(told, PKG)), "repaired: {repaired}, {staged:?}");
+        assert_eq!(run.candidate.source_ref().await, was, "repaired: {repaired}");
+        std::fs::remove_file(inner.join(".git")).unwrap();
+        let (receipt, staged) = both(&run, &name, &member).await;
+        assert_eq!(receipt["status"], "PASSED", "repaired: {repaired}, {receipt}");
+        let taken = staged.unwrap();
+        assert!(taken.contains(&format!("{PKG}/{name}-older.txt")), "repaired: {repaired}, {taken:?}");
+        std::fs::remove_dir_all(&old).unwrap();
+    }
+    run.end().await;
+}
