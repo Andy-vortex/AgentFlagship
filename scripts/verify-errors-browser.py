@@ -8,7 +8,8 @@ Checks, in this order (P3 of the small-world UI line):
   4. The members list shows an empty state instead of a blank area when a filter matches nobody.
   5. The members of a conversation left work that is nowhere else: nothing is deleted, a dialog names who left what, the
      focus is on 「先不删」 and Enter keeps it; when a file changes after the list was read, the yes is asked for again;
-     then it goes, the branch stays, and the page says which.
+     then it goes, the branch stays, and the page says which. Of two that wait for an answer, the second click of a
+     double click on the button of the first does not agree to the second.
   6. Kernel gone (断网, the process is killed) when the window ends: the row comes back and the error bar says, in Chinese, which action
      failed and why; the original text is behind 「详情」; the bar can be closed.
 """
@@ -72,7 +73,7 @@ with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_
         # 1. Undo.
         row('要删的对话').click()
         expect(row('要删的对话')).to_have_count(0)
-        expect(toast).to_contain_text('已删除「要删的对话」')
+        expect(toast).to_contain_text('将删除「要删的对话」')
         page.screenshot(path=str(out / 'undo-toast.png'))
         toast.get_by_role('button', name='撤销删除「要删的对话」').click()
         expect(row('要删的对话')).to_have_count(1)
@@ -84,7 +85,7 @@ with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_
 
         # 2. No undo: one DELETE after the window.
         row('要删的对话').click()
-        expect(toast).to_contain_text('已删除「要删的对话」')
+        expect(toast).to_contain_text('将删除「要删的对话」')
         # Focus left with the vanished row and lands on 「撤销」; placing it there must not stop the clock.
         expect(toast.get_by_role('button', name='撤销删除「要删的对话」')).to_be_focused()
         page.mouse.move(5, 5)  # off the toast, so the clock runs
@@ -100,7 +101,7 @@ with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_
         # 3. Reload inside the undo window.
         deletes.clear()
         row('关窗前删的对话').click()
-        expect(toast).to_contain_text('已删除「关窗前删的对话」')
+        expect(toast).to_contain_text('将删除「关窗前删的对话」')
         start()
         notice = page.get_by_test_id('interrupted-deletes')
         expect(notice).to_contain_text('「关窗前删的对话」')
@@ -157,6 +158,9 @@ with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_
             expect(dialog).to_be_visible(timeout=wait)
             expect(dialog.get_by_test_id('delete-keep')).to_be_focused()
 
+        def shown():  # its buttons take a press only after it could be read
+            expect(dialog.get_by_test_id('delete-confirm')).to_have_attribute('aria-disabled', 'false')
+
         ask()
         expect(row('有成果的对话')).to_have_count(1)
         expect(dialog).to_contain_text('「有成果的对话」里有没保存的成果，还要删吗？')
@@ -179,6 +183,7 @@ with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_
             cdp.send('Emulation.setEmulatedVisionDeficiency', {'type': 'none'})
         page.emulate_media(color_scheme='light')
         page.evaluate("document.documentElement.classList.remove('dark')")
+        shown()
         page.keyboard.press('Enter')
         expect(dialog).to_have_count(0)
         page.wait_for_timeout((UNDO_SECONDS + 1) * 1000)
@@ -187,6 +192,7 @@ with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_
 
         ask()
         (trees / 'thr_draft' / 'a.txt').write_text('hours of work, and more\n', encoding='utf-8')
+        shown()
         dialog.get_by_test_id('delete-confirm').click()
         expect(toast.get_by_test_id('undo-delete-truth')).to_contain_text('删掉以后找不回来')
         page.mouse.move(5, 5)
@@ -194,6 +200,7 @@ with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_
         expect(dialog.get_by_test_id('delete-keep')).to_be_focused()
         page.screenshot(path=str(out / 'delete-question-changed.png'))
         assert (trees / 'thr_draft' / 'a.txt').exists() and '有成果的对话' in kernel_titles()
+        shown()
         dialog.get_by_test_id('delete-confirm').click()
         page.mouse.move(5, 5)
         left = page.get_by_test_id('deleted-left')
@@ -210,9 +217,46 @@ with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_
         expect(left).to_have_count(0)
         print('PASS work of the members: named first, asked again when it changed, the branch stays', flush=True)
 
+        pair = []
+        for i, title in enumerate(['先问的对话', '后问的对话']):
+            dir = Path(tmp) / '.agenthub' / 'worktrees' / create(title) / f'thr_pair{i}'
+            git('worktree', 'add', '-q', '-b', f'agentoffice/thr_pair{i}', str(dir), 'HEAD')
+            (dir / 'draft.txt').write_text('hours of work\n', encoding='utf-8')
+            pair.append(dir)
+        for gap in (60, 200, 450, 600, 'held key'):
+            expect(row('后问的对话')).to_have_count(1)
+            deletes.clear()
+            row('先问的对话').click()
+            row('后问的对话').click()
+            page.mouse.move(5, 5)
+            expect(dialog).to_contain_text('「先问的对话」', timeout=wait)
+            expect(row('后问的对话')).to_have_count(1, timeout=wait)
+            assert len(deletes) == 2, deletes
+            shown()
+            box = dialog.get_by_test_id('delete-confirm').bounding_box()
+            if gap == 'held key':
+                dialog.get_by_test_id('delete-confirm').focus()
+                for _ in range(30):  # the first one is the press, the others are its repeats
+                    page.keyboard.down('Enter')
+                    page.wait_for_timeout(50)
+                page.keyboard.up('Enter')
+            else:
+                page.mouse.move(box['x'] + box['width'] / 2, box['y'] + box['height'] / 2)
+                for count in (1, 2):
+                    page.mouse.down(click_count=count); page.mouse.up(click_count=count)
+                    page.wait_for_timeout(gap if count == 1 else 300)
+            expect(dialog).to_contain_text('「后问的对话」')
+            expect(toast.get_by_test_id('undo-delete')).to_have_count(1)
+            toast.get_by_test_id('undo-delete').click()
+            page.keyboard.press('Escape')
+            expect(dialog).to_have_count(0)
+            expect(toast).to_have_count(0)
+        assert all((dir / 'draft.txt').exists() for dir in pair)
+        print('PASS a double click, or a key that is held, answers one question only', flush=True)
+
         # 6. Kernel gone while the delete waits.
         row('断网时删的对话').click()
-        expect(toast).to_contain_text('已删除「断网时删的对话」')
+        expect(toast).to_contain_text('将删除「断网时删的对话」')
         page.mouse.move(5, 5)
         # Gone means killed, not shut down. SIGTERM runs kernel.close(), whose http server waits for every open
         # connection; Node's server.close() drops idle keep-alive ones but not one that never carried a request,
