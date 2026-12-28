@@ -3,8 +3,10 @@ import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { describe, it } from 'node:test';
-import { GOAL, startFlowKernel, until } from '../src/flow.js';
+import { GOAL, approveAsShown, requestPlan, startFlowKernel, task, until, waitForDelivery, WORKING_REASONS } from '../src/flow.js';
+import { kernelFeatures } from '../src/kernel.js';
 import { type World, copyOf, id, importFolder, open, snapshot } from './local.js';
+import { begin, planOf, session as openSession, workers } from './schedule.js';
 
 // Nothing of a copy is deleted before the user was told what is in it, and only what they were told of.
 const git = (dir: string, ...args: string[]) =>
@@ -50,9 +52,59 @@ describe('local folder projects: removing one', () => {
     const said = last.body.check.about.join('\n');
     assert.ok(said.includes('这可能是这些文件的最后一份') && said.includes(copy), said);
     assert.doesNotMatch(said, /不会动/);
+    w.events.clear();
     assert.equal((await remove(w, project, { seen: last.body.check.digest })).status, 200);
     assert.ok(!existsSync(copy));
+    // How far it was: the looks, which can be stopped, and then the deletion.
+    const steps = w.events.events.filter(e => e.type === 'LOCAL_COPY_PROGRESS' && e.id === project.id).map(e => e.step);
+    assert.deepEqual([...new Set(steps)], ['looking', 'deleting'], JSON.stringify(steps));
     assert.equal((await remove(w, project)).status, 404);
+  });
+
+  // Of a copy no project uses the user is told and asked just as well, and what they agreed to is of this one.
+  it('a copy no project uses has the same question, its own answer, and nothing that a cancel could find afterwards', { timeout: 300_000 }, async t => {
+    const w = await open(t, { 'a.txt': 'a' });
+    const [one, two] = ['aaaaaaaaaaaa', 'bbbbbbbbbbbb'];
+    const place = (name: string) => path.join(w.kernel.home, '.agenthub', 'local', name);
+    for (const name of [one, two]) {
+      mkdirSync(path.join(place(name), 'kept'), { recursive: true });
+      writeFileSync(path.join(place(name), 'kept', 'x.txt'), 'x');
+    }
+    const leftover = (name: string, seen?: string) => w.kernel.api<any>('DELETE /api/local-projects/leftovers/{name}', { params: { name }, query: seen === undefined ? undefined : { seen } });
+    const told = await leftover(one);
+    assert.deepEqual([told.status, told.body.code], [409, 'LOCAL_PROJECT_UNMERGED'], JSON.stringify(told.body));
+    const other = await leftover(two, told.body.check.digest);
+    assert.deepEqual([other.status, other.body.code, existsSync(path.join(place(two), 'kept', 'x.txt'))], [409, 'LOCAL_PROJECT_UNMERGED', true], JSON.stringify(other.body));
+    assert.equal((await leftover(one, told.body.check.digest)).status, 200);
+    assert.deepEqual([existsSync(place(one)), existsSync(place(two))], [false, true]);
+    assert.equal((await w.kernel.api('POST /api/local-projects/{id}/cancel', id({ id: one }))).status, 404);
+  });
+
+  // What still points at a project that is gone must not take the user's own folder for a project to work in.
+  it('a plan that waited and a scheduled task do nothing in the folder once the project was removed', { timeout: 300_000, skip: kernelFeatures().includes('world') ? false : 'AO_KERNEL_FEATURES does not list world' }, async t => {
+    const kernel = await startFlowKernel(t, { script: { plan: { tasks: [task('one', 'src/one.ts')] }, workers: [{ write: { 'src/one.ts': 'export {};\n' } }] } });
+    const folder = path.join(kernel.root, 'docs');
+    mkdirSync(folder);
+    writeFileSync(path.join(folder, 'a.txt'), 'a');
+    const w: World = { kernel, events: await kernel.ws<any>(), folder };
+    const project = await importFolder(w);
+    const before = snapshot(folder);
+    const sessionId = await openSession(kernel, folder);
+    const card = await requestPlan(kernel, w.events as any, sessionId);
+    const { planId } = card.message.planPayload as any;
+    const told = await remove(w, project);
+    assert.equal(told.body.code, 'LOCAL_PROJECT_UNMERGED', JSON.stringify(told.body));
+    assert.equal((await remove(w, project, { seen: told.body.check.digest })).status, 200);
+    const approved = await approveAsShown(kernel, sessionId, { planId, messageId: card.message.id });
+    // The card can still be approved; the run then finds no repository to work in and ends without a member.
+    assert.equal(approved.status, 200, JSON.stringify(approved.body));
+    const receipt = await waitForDelivery(kernel, sessionId, 'run_' + planId, d => !WORKING_REASONS.includes(d.reason));
+    assert.notEqual(receipt.reason, 'MERGED', JSON.stringify(receipt));
+    assert.deepEqual([workers(kernel), snapshot(folder)], [0, before]);
+    await begin(kernel, sessionId);
+    const next = await planOf(kernel, sessionId, [planId]);
+    assert.equal(next.planPayload.status, 'PENDING');
+    assert.deepEqual([workers(kernel), snapshot(folder), existsSync(copyOf(w, project))], [0, before, false]);
   });
 
   // B3
