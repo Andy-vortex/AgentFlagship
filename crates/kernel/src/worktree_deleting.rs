@@ -361,7 +361,7 @@ impl Worktrees {
                     path: one.path.clone(),
                     now_at: None,
                     session: Some(session_id.to_string()),
-                    thread: Some(plain_name(&name_of(&one.path)).to_string()).filter(|_| one.path != whole),
+                    thread: (one.path != whole).then(|| plain_name(&name_of(&one.path)).to_string()),
                     repository: owning_repository(&one.path),
                     why: format!("删对话时它留着：{}", one.why),
                     found_at: util::now_ms(),
