@@ -90,6 +90,7 @@ export async function openRoom(t: TestContext, drawing: Drawing, { quality, redu
   const container = document.createElement('div');
   document.body.appendChild(container);
   const root = createRoot(container as unknown as Element);
+  const opened = clock;
   const must = (selector: string) => { const at = container.querySelector(selector); assert.ok(at, selector); return at; };
   await act(async () => { root.render(createElement(Office3DView)); await settle(); await settle(); });
 
@@ -181,6 +182,10 @@ export async function openRoom(t: TestContext, drawing: Drawing, { quality, redu
     },
     /** As slow pictures make it, one step after the other, to the last: no shadows, and pets in their baskets. */
     slowDown: () => act(async () => { for (let n = 0; n < 3; n++) given!.onFrameTiming(100); await settle(); }),
+    /** Until `seconds` before the corgi has somewhere else to go: the one it sits with gets up 153 seconds in. */
+    waitUntil: async (seconds: number) => { while (clock < opened + (153 - seconds) * 1000) await turn(0.5); },
+    /** The canvas finds that there is no graphics card. */
+    software: () => act(async () => { given!.onRenderer!({ software: true } as never); await settle(); }),
     change: () => act(async () => { window.dispatchEvent(new PageEvent(BENCH_CHANGE_EVENT)); await settle(); }),
     zone: (name: string) => click(must(`[data-testid="office3d-zone-${name}"]`)),
     /** How far from the middle of what the shop and the toolbar leave free the pet is, as a share of that. */

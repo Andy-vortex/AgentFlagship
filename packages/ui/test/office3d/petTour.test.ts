@@ -43,6 +43,30 @@ for (const drawing of ['only what is asked for', 'all the time'] as const) {
   }
 }
 
+for (const [what, seconds, along] of [['while it is shown round is gone after', 1.5, true], ['long after that is not', 6, false]] as const) {
+  test(`a pet that has somewhere else to go ${what}`, async t => {
+    const v = await openRoom(t, 'only what is asked for');
+    await v.waitUntil(seconds);
+    await v.press();
+    for (let n = 0; n < 10; n++) await v.turn(0.1);
+    v.shows('where it was at first');
+    const was = { ...v.pet() }, at = v.camera.position.clone();
+    // It takes some six seconds to get there.
+    for (let n = 0; n < seconds * 10 + 55; n++) await v.turn(0.1);
+    assert.ok(apart(v.pet(), was) > 1, 'it has not gone anywhere: this says nothing');
+    if (along) v.shows('where it went');
+    else assert.ok(v.camera.position.distanceTo(at) < 0.02, `it moved by ${v.camera.position.distanceTo(at)}`);
+  });
+}
+
+test('the camera is sent straight to where the pet is, not to where it would be with a better picture', async t => {
+  const v = await openRoom(t, 'only what is asked for', { quality: 3 });
+  await v.press();
+  const { move } = v.given().cameraCommand!;
+  assert.ok(move.kind === 'zone' && move.bounds);
+  assert.ok(apart({ x: (move.bounds.minX + move.bounds.maxX) / 2, z: (move.bounds.minZ + move.bounds.maxZ) / 2 }, v.home()) < 0.05, 'not to its basket');
+});
+
 test('with less motion the camera is there at once, and so is the picture on the screen', async t => {
   const v = await openRoom(t, 'only what is asked for', { reduced: true });
   assert.ok(apart(v.pet(), v.home()) < 0.01);
@@ -67,6 +91,7 @@ test('it is home long after it was looked at, with nobody having touched the cam
 for (const [what, take] of [
   ['a turn of the wheel', async (v: Awaited<ReturnType<typeof openRoom>>) => { await v.mounted.send('wheel', { deltaY: -100, deltaMode: 0, ctrlKey: false, clientX: 400, clientY: 300 }); }],
   ['a key for a place', async (v: Awaited<ReturnType<typeof openRoom>>) => { await v.zone('board'); }],
+  ['the usual view', async (v: Awaited<ReturnType<typeof openRoom>>) => { await v.again(); }],
 ] as const) {
   test(`${what} on the way and the camera is somebody else's: it does not go after the pet`, async t => {
     const v = await openRoom(t, 'only what is asked for');
@@ -113,6 +138,14 @@ test('a quality that was set stays, however slow the pictures are, and nothing i
   assert.equal(v.given().quality.level, 3);
   assert.ok(apart(v.pet(), v.home()) < 0.01);
 });
+
+for (const [what, quality, level] of [['the picture is a simple one', undefined, 2], ['a quality that was set stays', 1, 1]] as const) {
+  test(`without a graphics card ${what}`, async t => {
+    const v = await openRoom(t, 'only what is asked for', { quality });
+    await v.software();
+    assert.equal(v.given().quality.level, level);
+  });
+}
 
 test('a pet is looked for where it is, or where it is going until it is there; a stop on the way is no rest', () => {
   const goal: PetGoal = { x: 3, y: 0, z: 1, heading: 0, act: 'sit', why: 'stroll', name: 'there' };

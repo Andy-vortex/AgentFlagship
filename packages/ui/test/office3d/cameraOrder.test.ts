@@ -71,6 +71,7 @@ async function rig(t: TestContext, { reduced = false, card = false } = {}) {
   const runtime = new SceneRuntime(null as never, reduced);
   const turns = cameraTurns();
   const said: CameraReport[] = [];
+  let asked = 0;
   let now: Asked = { focusId: null, resetToken: 0, reset: 0, focus: 0, command: null };
   const element = (p: Asked) => createElement(SceneContext.Provider, { value: runtime }, createElement(CameraRig, {
     focusId: p.focusId, focusAt: p.focusId ? NEAR[p.focusId] as never : null, resetToken: p.resetToken, command: p.command, order: { turns, reset: p.reset, focus: p.focus },
@@ -82,7 +83,10 @@ async function rig(t: TestContext, { reduced = false, card = false } = {}) {
   const v = {
     camera, turns, said, mounted,
     /** Asked for, and not handed on to the canvas yet. */
-    ask: (way: string) => { now = WAYS[way](now, turns.next()); },
+    ask: (way: string) => { now = WAYS[way](now, asked = turns.next()); },
+    send: (move: CameraMove) => { now = send(move)(now, asked = turns.next()); },
+    /** The number of the last of these. */
+    asked: () => asked,
     hand: () => mounted.render(element(now)),
     /** The later one overtakes: the canvas hears of `second` alone, and then of both. */
     overtaken: async (first: string, second: string) => {
@@ -203,6 +207,26 @@ test('the rig: a click while something is on its way to the canvas holds it up, 
     await v.rest();
     same(v.at(), alone.at(), `${first}, then a click`);
   }
+});
+
+test('the rig: a command that goes along with one before it does nothing once the camera was sent elsewhere, and all it takes when both come at once', async t => {
+  const along = (turn: number) => zone('lounge', { focus: 'free', follows: turn });
+  for (const [what, card] of [['the usual view', false], ['a card opens', false], ['the card closes', true]] as const) {
+    const v = await rig(t, { card });
+    v.ask('a zone'); await v.hand(); await v.rest();
+    const first = v.asked();
+    v.ask(what); await v.hand(); await v.rest();
+    const at = v.at();
+    v.send(along(first)); await v.hand(); await v.rest();
+    same(v.at(), at, `${what}, and then what went along with the zone before it`);
+  }
+  const alone = await rig(t);
+  alone.send(zone('lounge', { focus: 'free' })); await alone.hand(); await alone.rest();
+  const v = await rig(t);
+  v.ask('a zone');
+  v.send(along(v.asked()));
+  await v.hand(); await v.rest();
+  same(v.at(), alone.at(), 'a zone, and what goes along with it, both in one go');
 });
 
 test('the rig: a key while the hand turns the picture goes on from where the hand has it, not from where it was going before', async t => {

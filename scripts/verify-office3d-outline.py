@@ -90,7 +90,7 @@ assert not errors, errors
 if everything:
     (out / 'outline.md').write_text('\n\n'.join(table(cells, theme, floors) for theme in ('dark', 'light')) + '\n', encoding='utf-8')
 dark = {key: v for key, v in cells.items() if key[0] == 'dark'}
-low = sorted((round(v, 2), *key[1:]) for key, v in dark.items() if v < ENOUGH)
+low = sorted(((round(v, 2), *key[1:]) for key, v in dark.items() if v < ENOUGH), key=str)
 assert not low, (f'{len(low)} of {len(dark)} outlines are below {ENOUGH}', low[:12])
 least = min(dark, key=dark.get)
 print(f"PASS outline: everybody in {known['wearing']['top']} and {known['wearing']['bottom']}: {len(dark)} outlines in the dark theme, the least {dark[least]:.2f} ({least[3]}, {least[4]}, {name_of(least[1])}, {least[2] // 60}:{least[2] % 60:02})", flush=True)

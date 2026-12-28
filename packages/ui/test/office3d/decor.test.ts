@@ -333,7 +333,7 @@ test('SW-E-rim: in the dark theme no floor shines, by day each is as smooth as i
     assert.ok(dark >= own, `${f?.key} shines more than by day`);
     if (dark !== own) raised.push(f?.pattern ?? 'as built');
   }
-  assert.equal(DARK_FLOOR_ROUGHNESS < 0.75, true, 'wood stays as it is');
+  assert.ok(DARK_FLOOR_ROUGHNESS <= 0.65, 'rougher than the outline takes: tiles look like cloth');
   assert.deepEqual(raised.sort(), ['checker', 'terrazzo', 'tiles']);
   const l = (hex: string) => luminance(hexToRgb(hex)) + 0.05;
   const [white, black] = floorShades(lookupDecor('decor.floor-checker.mono', 'floor')!, 'dark').tones.map(l);

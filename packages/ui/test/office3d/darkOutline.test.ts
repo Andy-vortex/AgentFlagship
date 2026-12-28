@@ -64,6 +64,17 @@ test('without more of it than anything else has, black cloth would have none: th
   for (const part of CLOTHES) assert.ok(all.some(o => o[part]! < ENOUGH), part);
 });
 
+test('black cloth gets no more light than its outline takes: it is grey already, and all of it, not only its edge', () => {
+  // The mean of the light over all that is seen of a garment, at most 0.96 of it today. That is no praise, only a stop: twice as strong,
+  // or falling off so slowly that it is no edge any more, and every outline above is better still.
+  for (const [model, picture] of people) for (const part of ['top', 'bottom'] as const) {
+    const light = picture.flatMap(s => (s?.part === part ? [edgeOf(REGION[part], s.edge, luminance(BLACK[part]))] : []));
+    if (light.length < 200) continue;
+    const mean = light.reduce((a, v) => a + v, 0) / light.length;
+    assert.ok(mean <= 1, `${model}, ${part}: ${mean.toFixed(2)}`);
+  }
+});
+
 test('no garment and no shoe has less of an outline than before, and light ones look as they did', () => {
   const floor = floors('dark').get('as built')!, minutes = 12 * 60;
   let light = 0;
