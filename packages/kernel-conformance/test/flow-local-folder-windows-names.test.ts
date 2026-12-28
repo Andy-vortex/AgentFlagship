@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { describe, it, type TestContext } from 'node:test';
 import { kernelLogTail, waitForDelivery } from '../src/flow.js';
@@ -45,6 +45,18 @@ async function imports(t: TestContext, cases: Record<string, string[]>): Promise
 const cameIn = (left: string[], more: Record<string, string> = {}) =>
   ({ status: 'READY', said: null, copy: { '说明.txt': bytes('正文\n'), ...more }, left: left.sort() });
 
+/** Makes Windows tell names in this folder apart by case. fsutil can be refused that and still exit with 0. */
+function tellCaseApart(folder: string): void {
+  const asked = spawnSync('fsutil', ['file', 'setCaseSensitiveInfo', folder, 'enable'], { encoding: 'utf8', windowsHide: true });
+  writeFileSync(path.join(folder, 'Case'), '');
+  const apart = !existsSync(path.join(folder, 'case'));
+  rmSync(path.join(folder, 'Case'));
+  const answer = `${asked.error?.message ?? ''}${asked.stdout ?? ''}${asked.stderr ?? ''}`.trim();
+  assert.ok(apart, 'This is the machine, not the program under test: Windows does not let this test have a folder that tells names '
+    + `apart by case on the disk of ${folder}, so two such files cannot be made. Run it with TEMP on another disk, or with the right `
+    + `to do that. fsutil (exit ${asked.status}): ${answer}`);
+}
+
 describe('local folder projects on Windows: names', { skip: skipSuite }, () => {
   it('a file with a device name (aux.txt, NUL, CON, com1.log) is left out by name and does not keep the rest from coming in', { timeout: 120_000 }, async t => {
     const names = ['NUL', 'aux.txt', 'CON', 'com1.log'];
@@ -83,7 +95,7 @@ describe('local folder projects on Windows: names', { skip: skipSuite }, () => {
     const w = await open(t, { '说明.txt': '正文\n' });
     const pair = path.join(w.folder, '一对');
     mkdirSync(pair);
-    execFileSync('fsutil', ['file', 'setCaseSensitiveInfo', pair, 'enable'], { stdio: 'pipe', windowsHide: true });
+    tellCaseApart(pair);
     writeFileSync(path.join(pair, 'A.txt'), '大写\n');
     writeFileSync(path.join(pair, 'a.txt'), '小写\n');
     const before = tree(w.folder);
