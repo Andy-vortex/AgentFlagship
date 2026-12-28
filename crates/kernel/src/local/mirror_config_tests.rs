@@ -253,19 +253,24 @@ async fn a_setting_of_a_copy_in_use_is_read_back() {
     let area = Area::new(&data.join("p1"), &user).unwrap();
     import_plain(&area).await.unwrap();
     let mirror = area.mirror();
-    git(&mirror, &["config", "--local", "--unset", "core.excludesfile"], SMALL_GIT_LIMIT).await.unwrap();
-    AFTER.set(Some(Box::new(|repo, command| {
-        let config = repo.join(".git").join("config");
-        let text = fs::read_to_string(&config).unwrap();
-        // As soon as it is written, somebody else writes theirs.
-        if command == "config" && text.contains("agentoffice-no-ignores") {
-            fs::write(&config, format!("{text}[core]\n\texcludesFile = elsewhere\n")).unwrap();
-        }
-    })));
-    let result = only_own_lists(&area).await;
-    AFTER.set(None);
-    assert!(matches!(&result, Err(MirrorError::Git(m)) if m.contains("core.excludesfile")), "{result:?}");
-    only_own_lists(&area).await.unwrap();
+    for (key, name, short) in [
+        ("core.excludesfile", "agentoffice-no-ignores", "excludesFile"),
+        ("core.attributesfile", "agentoffice-no-attributes", "attributesFile"),
+    ] {
+        git(&mirror, &["config", "--local", "--unset-all", key], SMALL_GIT_LIMIT).await.unwrap();
+        AFTER.set(Some(Box::new(move |repo, command| {
+            let config = repo.join(".git").join("config");
+            let text = fs::read_to_string(&config).unwrap();
+            // As soon as it is written, somebody else writes theirs.
+            if command == "config" && text.contains(name) {
+                fs::write(&config, format!("{text}[core]\n\t{short} = elsewhere\n")).unwrap();
+            }
+        })));
+        let result = only_own_lists(&area).await;
+        AFTER.set(None);
+        assert!(matches!(&result, Err(MirrorError::Git(m)) if m.contains(key)), "{key}: {result:?}");
+        only_own_lists(&area).await.unwrap();
+    }
 }
 
 // Hooks, a filter and a git config of the user's folder are files like any other. And even with the

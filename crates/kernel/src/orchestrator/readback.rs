@@ -638,6 +638,15 @@ mod tests {
         list.iter().map(|(p, d)| (p.to_string(), *d)).collect()
     }
 
+    // Five are all there; from the sixth on the reader has to know that there are more.
+    #[test]
+    fn names_that_are_left_out_are_counted_from_the_first_on() {
+        let names = ["a", "b", "c", "d", "e", "f"];
+        let five = "「a」、「b」、「c」、「d」、「e」";
+        assert!(out_of_scope(&names[..5]).starts_with(&format!("{five}文件超出")), "{}", out_of_scope(&names[..5]));
+        assert!(out_of_scope(&names).starts_with(&format!("{five}等 6 个文件超出")), "{}", out_of_scope(&names));
+    }
+
     #[test]
     fn the_read_back_follows_readback_ts() {
         let dir = crate::util::test_dir("readback");

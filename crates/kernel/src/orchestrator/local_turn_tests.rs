@@ -321,6 +321,22 @@ async fn a_resumed_run_on_an_old_copy_works_with_the_copys_own_ignore_list() {
     f.end().await;
 }
 
+// The settings are right and lead git to our own files, but somebody wrote rules into them.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_run_that_is_not_synced_starts_with_empty_lists() {
+    let f = Fixture::new("dlv3-mark").await;
+    let project = work::find(&f.state, &f.user.to_string_lossy()).await.unwrap().unwrap();
+    let files = ["agentoffice-no-ignores", "agentoffice-no-attributes"].map(|name| f.mirror.join(".git").join(name));
+    for file in &files {
+        std::fs::write(file, "*.log merge=ours\n").unwrap();
+    }
+    drop(work::mark(&f.state, &project, "run_marked").await.unwrap());
+    for file in &files {
+        assert_eq!(std::fs::read_to_string(file).unwrap(), "", "{}", file.display());
+    }
+    f.end().await;
+}
+
 // ---- the next stage ----
 
 #[tokio::test(flavor = "multi_thread")]

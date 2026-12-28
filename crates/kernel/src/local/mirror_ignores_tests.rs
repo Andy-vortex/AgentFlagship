@@ -280,6 +280,57 @@ async fn a_read_only_list_is_emptied() {
     assert_own_list(&area).await;
 }
 
+// Rules in either of the two files would be in force: the settings lead git there.
+#[tokio::test]
+async fn rules_in_either_list_are_taken_out() {
+    let (_user, _data, area) = setup("dlv3-rules");
+    import_plain(&area).await.unwrap();
+    for (_, name) in LISTS {
+        let file = area.mirror().join(".git").join(name);
+        fs::write(&file, "* merge=ours\n").unwrap();
+        sync_plain(&area).await.unwrap();
+        assert_eq!(fs::read_to_string(&file).unwrap(), "", "{name}");
+    }
+}
+
+// One setting that is right says nothing about the other.
+#[tokio::test]
+async fn a_copy_with_one_setting_right_gets_the_other_too() {
+    let (_user, _data, area) = setup("dlv3-one");
+    import_plain(&area).await.unwrap();
+    for (key, _) in LISTS {
+        ask(&area.mirror(), &["config", "--local", key, "elsewhere"]).await;
+        only_own_lists(&area).await.unwrap();
+        assert_own_list(&area).await;
+    }
+}
+
+// Not even an empty folder is ours to remove.
+#[tokio::test]
+async fn an_empty_folder_in_the_place_of_a_list_stays() {
+    let (_user, _data, area) = setup("dlv3-empty-folder");
+    import_plain(&area).await.unwrap();
+    for (_, name) in LISTS {
+        let file = area.mirror().join(".git").join(name);
+        fs::remove_file(&file).unwrap();
+        fs::create_dir(&file).unwrap();
+        let result = only_own_lists(&area).await;
+        assert!(matches!(&result, Err(MirrorError::Blocked(why)) if why.contains(&*file.to_string_lossy())), "{name}: {result:?}");
+        assert!(file.is_dir(), "{name}: the folder was removed");
+        fs::remove_dir(&file).unwrap();
+    }
+}
+
+// The words about a lock send the user to a file: only when it is there.
+#[tokio::test]
+async fn a_setting_refused_for_another_reason_is_not_put_down_to_a_lock() {
+    let (_user, _data, area) = setup("dlv3-no-lock");
+    import_plain(&area).await.unwrap();
+    // Git refuses a key without a section.
+    let result = set_config(&area.mirror(), "nosection", "x").await;
+    assert!(matches!(&result, Err(MirrorError::Git(why)) if why.contains("nosection")), "{result:?}");
+}
+
 // An old copy that cannot be given the setting is an error, never a copy that passes for up to date.
 #[tokio::test]
 async fn a_list_that_cannot_be_set_stops_the_sync() {
