@@ -382,7 +382,15 @@ def check_arrange_turned(browser, url, tmp, out):
         # The room's grid, from the small plant alone: what is asked of the sofa does not come from its own box.
         px, pz = next(x['room'] for x in page.evaluate('() => window.__AO_OFFICE3D_STATS__.arrangeSpots()') if x.get('ownedId') == plant)
         x, z = px - 2 * CELL, pz
-        marks = lambda: page.evaluate('() => window.__AO_OFFICE3D_STATS__.arrangeMarks()')
+
+        def marks(at_x, at_z):
+            """The brackets, once the arrow is over that point of the room: the picture follows the list a moment later."""
+            for _ in range(50):
+                *corners, arrow = page.evaluate('() => window.__AO_OFFICE3D_STATS__.arrangeMarks()') or [None]
+                if arrow and abs(arrow[0] - at_x) < 0.01 and abs(arrow[1] - at_z) < 0.01:
+                    return corners
+                page.wait_for_timeout(100)
+            raise AssertionError(('the arrow is not over what is selected', at_x, at_z, arrow))
 
         def click(at_x, at_z):
             """A press on that point of the room, a little above the floor, once nobody stands there."""
@@ -400,13 +408,12 @@ def check_arrange_turned(browser, url, tmp, out):
         for end in (0, 2):
             click(x, z + end * CELL)
             a.selected(sofa)
-            *corners, arrow = marks()
+            corners = marks(x, z + CELL)
             assert len(corners) == 4 and all(abs(cx - x) < CELL / 2 and -CELL / 2 < cz - z < 2.5 * CELL for cx, cz in corners), ('around the turned cells', x, z, corners)
             assert max(cz for _, cz in corners) - min(cz for _, cz in corners) > 2 * CELL, corners
-            assert abs(arrow[0] - x) < 0.01 and abs(arrow[1] - z - CELL) < 0.01, arrow
             page.mouse.click(*a.piece(plant))
             a.selected(plant)
-            assert all(abs(mx - px) < CELL / 2 and abs(mz - pz) < CELL / 2 for mx, mz in marks()), ('the marks go along', px, pz, marks())
+            assert all(abs(mx - px) < CELL / 2 and abs(mz - pz) < CELL / 2 for mx, mz in marks(px, pz)), ('the marks go along', px, pz)
         assert not s.errors, s.errors
         print('PASS arrange turned: a long piece turned a quarter is found at both the ends it turned to, with the marks around it; '
               'another one clicked, they go there', flush=True)
