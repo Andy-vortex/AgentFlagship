@@ -4,7 +4,7 @@
 
 ## 每道检查做什么
 
-表里前四行（`verify`、`rust-kernel`、`rust-kernel-conformance`、`desktop-package`）在 Linux 和 Windows 上是各自的任务；在 macOS 上是同一个任务 `macos` 的四个阶段，见“macOS：四项检查合成一个任务”。`macos` 任务不是每次推送都跑，见那一节的“什么时候跑”。
+表里前四行（`verify`、`rust-kernel`、`rust-kernel-conformance`、`desktop-package`）在 Linux 和 Windows 上是各自的任务；在 macOS 上是同一个任务 `macos` 的四个阶段，见“macOS：四项检查合成一个任务”。`macos` 任务不是每次推送都跑，见那一节的“什么时候跑”。表里 `ci.yml` 各行的“每次推送”，在块分支上，和改动无关的任务不跑检查、直接显示绿，见“块分支的推送：和改动无关的任务不跑检查”。
 
 | 检查 | 文件 | 什么时候跑 | 做什么 |
 | --- | --- | --- | --- |
@@ -62,9 +62,43 @@
 - 缓存按分支存：一个分支第一次运行，或缓存被挤掉之后（整个仓库上限 10 GB，最久没用的先删），仍要下载一次。
 - 每项校验结束时在日志里打印自己的秒数；任务最后一步 `Step times` 把它们列成表，放在运行的摘要页。被时限切断的那一项写作 `cut off`。
 
+## 块分支的推送：和改动无关的任务不跑检查
+
+推送到块分支时，`ci.yml` 的每个任务（`macos` 除外）在 checkout 之后先问一句：这个分支从 `integration/stage1-merged` 分出来（`git merge-base`）以后的改动，和本任务有没有关系？没有关系，后面的步骤全部跳过，任务马上结束。
+
+**并入门槛不变：预备分支（`integration/next`）和正式分支（`integration/stage1-merged`、`main`）的推送永远全量，含 macOS 的手动轮永远全量，PR 也永远全量。**
+
+**块分支上的绿不等于“全部检查都过了”。** 没跑检查的任务也显示成绿。块分支的一轮只说明跑了检查的那些任务通过，不能当并入或发布的依据；全量结果只看预备分支、正式分支和手动轮。
+
+| 只改了 | 跑检查 | 不跑检查 |
+| --- | --- | --- |
+| 界面（`packages/ui/**`、浏览器校验脚本） | `verify`、`desktop-package`、六个浏览器任务 | `rust-kernel`、`rust-kernel-conformance` |
+| 内核、内核接口测试、契约文档、`packages/shared/**` | 全部（浏览器任务和打包都要起真内核） | 无 |
+| 桌面端（`packages/desktop/**`、`scripts/verify-packaged-*`） | `verify`、`rust-kernel-conformance`（它的第 1 片跑桌面启动器）、`desktop-package` | `rust-kernel`、六个浏览器任务 |
+| `README.md`、`CHANGELOG.md`、`docs/releases/**` | `verify`、`desktop-package`（打包时核对版本说明） | 其余全部 |
+| 其他文档（`docs/**`、根目录的说明文件、`examples/**`、`promo-video/**`） | `verify` | 其余全部 |
+| `.github/**`、根目录的包清单和配置、公共脚本、任何没有归类的路径 | 全部 | 无 |
+
+- 改了几类就取并集。路径归哪组、任务看哪几组，只写在 `scripts/ci-changes.json`；判断逻辑在 `scripts/ci-changes.mjs`；`scripts/ci-changes.test.mjs` 拿它们和 `ci.yml` 核对。
+- **拿不准就跑全部检查**：取不到历史、找不到基底、和基底没有差别、有没归类的路径、脚本自己出错或超过 100 秒，都算有关。只有脚本正常结束、并且一字不差地只回答了 `skip=true`，才不跑检查。
+- **怎么看哪些任务没跑检查**：打开运行的摘要页。没跑的任务各写一行“本任务这一轮没有跑检查”，并各有一条提示；`verify`（Linux）那一段是整轮的汇总：基底、命中的组、哪些任务没有跑检查。`verify` 自己从不省略。
+- **裁剪过的一轮长什么样**（以只改界面为例）：
+  - `rust-kernel` 和 `rust-kernel-conformance` 的各个任务里，判断那一步成功，它后面的步骤全是 skipped。
+  - `verify`（Linux）的汇总写明 10 种任务里有 2 种没有跑检查，并列出名字。
+  - 任务列表和整轮结论仍然显示绿，光看 success 分不出来。所以并入只认 `integration/next` 那一轮或手动轮。
+- 为什么不用一个单独的任务来判断、把无关的显示成“已跳过”：其余任务都得等它，队长的时候每个任务等于排两次队，而多数块本来就要全量。
+- **新加任务**：写进 `ci-changes.json` 的 `jobs`，照别的任务在 checkout 后面放上 `id: scope` 那一步。**新加步骤**：带上 `if: steps.scope.outputs.skip != 'true'`；本来有条件的写成 `steps.scope.outputs.skip != 'true' && (原条件)`。只认这几种写法，漏了或写成别的，测试失败。
+- **新加顶层目录或文件**：归进一组，否则测试失败（在那之前它按全量算）。
+- **内核或黑盒测试新读了自己目录以外的文件，要人工确认它归进了 `kernel`。** 守卫是搜文字的，只认这几种写法，认出来而没归组才会失败：
+  - Rust：字面量里的 `"../../…"`（`include_str!`、`concat!`、`.join`），以及用到 `CARGO_MANIFEST_DIR` 的文件里 `.join("..")`、`.parent()`、`.join("目录/文件")` 连成的一串。
+  - 黑盒测试：`path.join(repoRoot, '…', …)`、`${repoRoot}/…`、`'../../…'` 这样的相对路径。
+  - 别的写法（路径放在变量或常量里、`format!`、循环拼出来、只写一个顶层目录名）守卫看不见，不会失败。漏了的话，块分支上可能少跑任务，要到预备分支的全量轮才红。
+- 要在块分支上看全量结果，手动运行一次 CI（它会同时跑 `macos`）。
+- 从旧提交开出的块分支，用的是它自己那份 `ci.yml`，合入这条规则之前仍跑全量。
+
 ## 哪些推送不跑、哪些会被取消
 
-- **只想把分支存到 GitHub 上、不想跑 CI**：推到名字以 `wip/` 开头的分支。`ci.yml` 不在那里跑，所以那里没有绿也没有红，不能当任何结论。要结论时，把同一个提交推到别的名字（例如 `integration/…`），或对任何分支手动运行。从 `wip/` 分支开的 PR 照常跑。
+- **只想把分支存到 GitHub 上、不想跑 CI**：推到名字以 `wip/` 开头的分支。`ci.yml` 不在那里跑，所以那里没有绿也没有红，不能当任何结论。要全量结论时，对任何分支手动运行，或看 `integration/next`、`integration/stage1-merged`、`main` 上的那一轮。推到别的名字（包括其他 `integration/…`）只算块分支，得到的可能是裁剪过的一轮，见上一节。从 `wip/` 分支开的 PR 照常跑。
 - **同一个块分支或 PR 又有新推送时，旧的那轮自动取消**，只有最新的提交有结论。
 - **不会被取消的**：手动运行，以及 `main`、`integration/stage1-merged`、`integration/next` 的每一次推送。
 
@@ -107,7 +141,7 @@ macOS 只有一个任务 `macos (机型)`，只由手动运行触发，在一台
 
 | 触发 | macOS |
 | --- | --- |
-| 推送（`wip/` 以外的任何分支）、PR | 不跑，任务 `macos (none)` 显示为“已跳过”（skipped）；Linux 和 Windows 各项照常 |
+| 推送（`wip/` 以外的任何分支）、PR | 不跑，任务 `macos (none)` 显示为“已跳过”（skipped）；Linux 和 Windows 各项照常（块分支上和改动无关的不跑检查） |
 | 手动运行（任何分支） | 由输入 `macos` 决定，默认 `self-hosted`（自己的 Mac），可选 `macos-15-intel`、`macos-15` |
 
 **推送的 CI 全绿不包括 macOS。** 要 macOS 的结论，就在同一个提交上手动运行一次，并看到 `macos` 任务真的跑完并通过；“已跳过”不算。发布脚本 `scripts/release.mjs` 也按这条查，缺了就拒绝。推送不要 Mac 的原因：

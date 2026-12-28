@@ -99,13 +99,13 @@ async fn init_test_repo(tag: &str) -> util::TestDir {
         vec!["config", "commit.gpgsign", "false"],
     ] {
         let out = crate::worktree::git_limited(&dir, &args, Duration::from_secs(10)).await;
-        assert!(out.ok, "git {args:?} failed: {}", out.stderr);
+        assert!(out.ok, "git {args:?} failed: {out:?}");
     }
     std::fs::write(dir.join("a.txt"), "a\n").unwrap();
     let out = crate::worktree::git_limited(&dir, &["add", "."], Duration::from_secs(10)).await;
-    assert!(out.ok, "git add failed: {}", out.stderr);
+    assert!(out.ok, "git add failed: {out:?}");
     let out = crate::worktree::git_limited(&dir, &["commit", "-qm", "init"], Duration::from_secs(10)).await;
-    assert!(out.ok, "git commit failed: {}", out.stderr);
+    assert!(out.ok, "git commit failed: {out:?}");
     dir
 }
 
@@ -184,6 +184,8 @@ async fn setup_lifecycle_fixture_with_pty(
         candidate_sha: base.clone(),
         disable_prerequisites: true,
         stops: Arc::default(),
+        not_begun: None,
+        unstarted: vec![],
     };
     {
         let (rid, snap) = (run_id.clone(), run.snapshot("RUNNING", None));
@@ -1043,4 +1045,136 @@ async fn the_run_of_a_member_is_told_as_soon_as_it_is_at_work() {
     state.pty.abandon_all(Duration::from_secs(10)).await;
     member.abort();
     exit_confirm::clear_for_test(&state);
+}
+
+/// A member that no file could be opened for: its log has the line, and the receipt's reason is read from there. Why it
+/// was also goes to the card, when nobody of the run could be started.
+#[tokio::test]
+async fn a_member_that_did_not_start_says_why_in_its_log() {
+    let (_dir, state) = exit_confirm::test_state("worker-not-started");
+    let long = prompt_too_long_message(7);
+    for (failure, line, why) in [
+        (SpawnFailure::NoOpenFiles("到了上限（256 个）".into()), "[成员没有启动] 到了上限（256 个）", "到了上限（256 个）"),
+        (SpawnFailure::Other("无法启动进程".into()), "[执行异常] 无法启动进程", "Codex 启动不起来（无法启动进程）"),
+        (SpawnFailure::TooLong(crate::process::cmdline::TooLong { units: 40_000, limit: 32_767 }), "[任务说明太长] ", long.as_str()),
+    ] {
+        let too_long = matches!(failure, SpawnFailure::TooLong(_));
+        let rt = Runtime::new("t", "s", "task");
+        let outcome = not_started(&state, &rt, "Codex", failure, 7);
+        let log = super::super::text::strip_csi(&rt.log());
+        assert!(log.contains(line), "{line}: {log:?}");
+        assert_eq!((outcome.exit.code, outcome.exit.started, outcome.too_long.is_some()), (Some(1), false, too_long));
+        assert_eq!(rt.refused.lock().unwrap().as_deref(), Some(why), "{line}: what the card says");
+    }
+}
+
+/// macOS has no degraded terminal: its members never have a shim.
+#[cfg(not(target_os = "macos"))]
+#[tokio::test]
+async fn a_degraded_member_says_so_and_keeps_its_work() {
+    for (tag, denied) in [("worker-degraded", true), ("worker-contained", false)] {
+        let (_ws, data_dir, state, run_ref, mut job, _run_id, tid) = setup_lifecycle_fixture(tag).await;
+        let cli = write_cli_fixture(&data_dir, "require('fs').writeFileSync('b.txt', 'made\\n');console.log('Created b.txt');");
+        job.agent["installed"] = json!(true);
+        job.agent["executablePath"] = json!(cli.to_string_lossy());
+        let denied = denied.then(crate::containment::denied::deny);
+        tokio::time::timeout(Duration::from_secs(120), lifecycle(&state, run_ref, job)).await.expect("it ends");
+
+        let thread = get_thread(&state, &tid).await.unwrap();
+        let log = super::super::text::strip_csi(thread["logSnapshot"].as_str().unwrap_or_default());
+        let at = |what: &str| log.find(what);
+        assert_eq!(thread["status"], json!("DONE"), "{log}");
+        assert!(Worktrees::new(&state.data_dir).quarantine_list().list().await.is_empty());
+        assert!(at("[退出未确认]").is_none(), "{log}");
+        if denied.is_some() {
+            let started = at("[降级启动] 系统没能给它完整的进程收容").expect("said at the start");
+            let ended = at("[降级启动] 主进程已结束；这次是降级启动的，没能确认它启动的其他进程都退出了。").expect("said at the end");
+            assert!(started < at("Created b.txt").unwrap() && at("[进程退出 code=0]").unwrap() < ended, "{log}");
+        } else {
+            assert!(at("降级").is_none() && at("[进程退出 code=0]").is_some(), "{log}");
+        }
+        exit_confirm::clear_for_test(&state);
+    }
+}
+
+/// Of one that had to be given up only the lines about that speak: "the main process has ended" would say less.
+#[cfg(not(target_os = "macos"))]
+#[tokio::test]
+async fn a_degraded_member_that_was_given_up_says_only_that() {
+    let survivor = WorkerTestSurvivor::spawn();
+    let spid = survivor.pid();
+    let (_ws, data_dir, state, run_ref, mut job, _run_id, tid) = setup_lifecycle_fixture_with_pty("worker-degraded-left", move |events| {
+        let short = Duration::from_millis(30);
+        let timing = crate::pty::ConfirmTiming { quick: short, retry: short, limit: Duration::from_millis(400) };
+        let hooks = crate::pty::TestHooks {
+            check: Some(Arc::new(move |_| crate::containment::Check { confirmed: false, pids: vec![spid] })),
+            ..Default::default()
+        };
+        crate::pty::PtyManager::with_test_tuning(events, timing, hooks)
+    })
+    .await;
+    job.agent["installed"] = json!(true);
+    job.agent["executablePath"] = json!(write_cli_fixture(&data_dir, "console.log('done');").to_string_lossy());
+    let denied = crate::containment::denied::deny();
+    tokio::time::timeout(Duration::from_secs(120), lifecycle(&state, run_ref, job)).await.expect("it ends");
+    drop(denied);
+
+    let thread = get_thread(&state, &tid).await.unwrap();
+    let log = super::super::text::strip_csi(thread["logSnapshot"].as_str().unwrap_or_default());
+    assert_eq!(thread["status"], json!("FAILED"), "{log}");
+    assert!(log.contains("[降级启动] 系统没能给它") && log.contains("[进程退出 code="), "{log}");
+    assert!(!log.contains("主进程已结束"), "{log}");
+    for entry in Worktrees::new(&state.data_dir).quarantine_list().list().await {
+        assert_eq!(entry.pids(), vec![i64::from(spid)]);
+    }
+    exit_confirm::clear_for_test(&state);
+}
+
+/// The first try of a member makes a work tree at `pkg` in its own and is refused. The kernel takes its folder away and
+/// gives the same place to the second one, which puts plain files there. Git still has the registration of the first.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_member_told_to_rework_may_use_the_folder_where_its_last_try_made_a_work_tree() {
+    let (ws, _data, state, run_ref, mut job, _run, tid) = setup_lifecycle_fixture("worker-rework-same-folder").await;
+    let scope = json!(["b.txt", "pkg"]);
+    job.task["writeScope"] = scope.clone();
+    run_ref.lock().await.tasks[0]["writeScope"] = scope;
+    let tries: Arc<StdMutex<Vec<(std::path::PathBuf, String)>>> = Arc::default();
+    let (seen, project) = (tries.clone(), ws.to_path_buf());
+    lifecycle_with(&state, run_ref.clone(), job, move |_state, _rt, _job, thread, ctx, _timeout_s, _prompt| {
+        let (seen, project) = (seen.clone(), project.clone());
+        async move {
+            let root = ctx.execution_path.clone();
+            seen.lock().unwrap().push((root.clone(), thread["reworkReason"].as_str().unwrap_or_default().to_string()));
+            if thread["attempt"] == 1 {
+                let made =
+                    crate::worktree::git_limited(&root, &["worktree", "add", "-q", "-b", "inner", "pkg"], Duration::from_secs(10)).await;
+                assert!(made.ok, "{made:?}");
+            } else {
+                assert!(project.join(".git/worktrees/pkg/gitdir").exists(), "the scene: the registration was left behind");
+                std::fs::create_dir(root.join("pkg")).unwrap();
+            }
+            std::fs::write(root.join("pkg/new.txt"), "a plain file\n").unwrap();
+            std::fs::write(root.join("b.txt"), "mine\n").unwrap();
+            RunOutcome {
+                exit: Exit { code: Some(0), timed_out: false, started: true },
+                abandoned: None,
+                setup_failed: None,
+                prompt_chars: 0,
+                too_long: None,
+            }
+        }
+    })
+    .await;
+    let tries = tries.lock().unwrap().clone();
+    assert_eq!(tries.len(), 2, "{tries:?}");
+    assert_eq!(tries[0].0, tries[1].0, "the scene: the same place");
+    assert!(tries[1].1.contains("还套着另一个工作树 / 仓库：pkg；"), "{tries:?}");
+    let thread = get_thread(&state, &tid).await.unwrap();
+    assert_eq!((&thread["status"], &thread["attempt"]), (&json!("DONE"), &json!(2)), "{thread}");
+    let run = run_ref.lock().await;
+    let at = run.integration.as_ref().unwrap().source_ref().await;
+    for (file, content) in [("pkg/new.txt", "a plain file"), ("b.txt", "mine")] {
+        let shown = crate::worktree::git_limited(&ws, &["show", &format!("{at}:{file}")], Duration::from_secs(10)).await;
+        assert_eq!((shown.ok, shown.stdout.trim()), (true, content), "{file}: {shown:?}");
+    }
 }

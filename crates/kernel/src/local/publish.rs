@@ -32,7 +32,7 @@ use super::writeback::{
 };
 use super::writeback::{WritebackError, Writer, half_written, is_unsafe_path, prune as prune_folders, volume_ignores_case};
 use super::{drift, files, jobs};
-use crate::orchestrator::git_run::{RunIntegration, is_full_sha};
+use crate::orchestrator::git_run::{GitError, RunIntegration, is_full_sha};
 use crate::orchestrator::runs;
 use crate::server::Shared;
 use crate::{db::Db, logging, util};
@@ -1063,7 +1063,10 @@ async fn landed(state: &Shared, place: &Place, integration: &RunIntegration, run
     // The copy must still be where the run began, before anything is written.
     if let Err(error) = integration.assert_ready().await {
         logging::warn("LOCAL", "写回前核对没有通过", json!({ "run": run_id, "error": error.to_string() }));
-        return Err(not_begun(run, "程序里保存的那一份和派工时不一样了，请重新核对。"));
+        return Err(match error {
+            GitError::NoAnswer(silent) => not_begun(run, format!("{silent}，没能核对程序里保存的那一份，请再试一次。")),
+            _ => not_begun(run, "程序里保存的那一份和派工时不一样了，请重新核对。"),
+        });
     }
     let fates = settle::settle(place, &state.db, By::Run(run_id)).await.map_err(|why| not_begun(run, why))?.told(state);
     let earlier = place.refiled(run["writeBack"].clone());

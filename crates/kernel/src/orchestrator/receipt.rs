@@ -10,7 +10,7 @@ use super::lineup::Pinned;
 use super::text::js_tail;
 use super::{cleaner, delivery_check, readback, routing};
 use crate::util;
-use crate::worktree::{self, Context, Worktrees};
+use crate::worktree::{self, Answers, Context, Ended, NoAnswer, Worktrees};
 
 pub struct Exit {
     pub code: Option<i64>,
@@ -193,56 +193,45 @@ pub fn prompt(thread: &Value, task: &Value, level: Level, preface: &str, revisio
     [prefix.join("\n\n"), "---".into(), suffix.join("\n\n")].into_iter().filter(|p| !p.is_empty()).collect::<Vec<_>>().join("\n\n")
 }
 
-/// `collectDiff` of worktree-manager.ts: the files a work tree changed against HEAD.
-async fn collect_files(ctx: &Context) -> Vec<Value> {
+/// `collectDiff` of worktree-manager.ts: the files a work tree changed against HEAD. `Err` when git
+/// gave no complete answer: that is not "no file changed".
+async fn collect_files(ctx: &Context) -> Result<Vec<Value>, NoAnswer> {
     let dir = &ctx.execution_path;
     if !ctx.is_git_worktree || !dir.exists() {
-        return vec![];
+        return Ok(vec![]);
     }
+    let answers = Answers::never_reused();
     let shared = |p: &str| ctx.shared_links.iter().any(|l| p == l || p.starts_with(&format!("{l}/")));
-    let untracked = worktree::git(dir, &["-c", "core.quotePath=false", "ls-files", "--others", "--exclude-standard"]).await;
-    if untracked.ok {
-        for file in untracked.stdout.lines().map(str::trim).filter(|f| !f.is_empty() && !shared(f)) {
-            worktree::git(dir, &["add", "-N", "--", file]).await;
-        }
-    }
-    let numstat = worktree::git(dir, &["-c", "core.quotePath=false", "diff", "--no-renames", "--numstat", "HEAD"]).await;
-    if !numstat.ok {
-        return vec![];
-    }
-    let status = worktree::git(dir, &["-c", "core.quotePath=false", "diff", "--no-renames", "--name-status", "HEAD"]).await;
-    let kind = |path: &str| -> &'static str {
-        for line in status.stdout.lines() {
-            let mut parts = line.trim().split('\t');
-            let code = parts.next().unwrap_or_default();
-            if parts.next_back() == Some(path) {
-                return if code.starts_with('A') {
-                    "added"
-                } else if code.starts_with('D') {
-                    "deleted"
-                } else {
-                    "modified"
-                };
-            }
-        }
-        "modified"
-    };
     let mut out = Vec::new();
-    for line in numstat.stdout.lines().map(str::trim).filter(|l| !l.is_empty()) {
-        let parts: Vec<&str> = line.split('\t').collect();
-        if parts.len() < 3 {
+    // Only a file Git was told of is in its lists; one it did not take is still a new file.
+    let mut inside = super::nested::Look::new(dir);
+    for file in answers.untracked(dir).await?.into_iter().filter(|f| !shared(f)) {
+        if inside.at(&file).is_err() {
+            // Not named to Git: it would stay in the index. The read-back refuses it by its name.
+            out.push(json!({"path": file, "additions": 0, "deletions": 0, "status": "added", "diff": ""}));
             continue;
         }
-        let path = parts[2..].join("\t");
-        if shared(&path) {
-            continue;
+        match worktree::git(dir, &["--literal-pathspecs", "add", "-N", "--", &file]).await.done() {
+            Ok(()) => {}
+            Err(why) if why.ended == Ended::Exited => {
+                out.push(json!({"path": file, "additions": 0, "deletions": 0, "status": "added", "diff": ""}));
+            }
+            Err(why) => return Err(why),
         }
-        let count = |p: &str| p.parse::<i64>().unwrap_or(0);
-        let diff = worktree::git(dir, &["diff", "--unified=3", "HEAD", "--", &path]).await;
-        let diff = if diff.ok { super::text::js_head(&diff.stdout, 20_000).to_string() } else { String::new() };
-        out.push(json!({"path": path, "additions": count(parts[0]), "deletions": count(parts[1]), "status": kind(&path), "diff": diff}));
     }
-    out
+    let counts = answers.line_counts(dir).await?;
+    let kinds = answers.kinds(dir).await?;
+    for (more, less, path) in counts.into_iter().filter(|(_, _, path)| !shared(path)) {
+        let kind = match kinds.get(&path).map(|k| &k[..1]) {
+            Some("A") => "added",
+            Some("D") => "deleted",
+            _ => "modified",
+        };
+        let diff = answers.patch_of(dir, &path).await?;
+        let diff = super::text::js_head(&diff, 20_000);
+        out.push(json!({"path": path, "additions": more.unwrap_or(0), "deletions": less.unwrap_or(0), "status": kind, "diff": diff}));
+    }
+    Ok(out)
 }
 
 /// Structured failure code emitted on a thread's execution receipt when the worker command line
@@ -413,9 +402,9 @@ pub async fn receipt_with(input: ReceiptInput<'_>, worktrees: &Worktrees, meta: 
         }
         return r;
     }
-    let files = match input.ctx {
-        Some(ctx) => collect_files(ctx).await,
-        None => vec![],
+    let (files, unread) = match input.ctx {
+        Some(ctx) => collect_files(ctx).await.map_or_else(|silent| (vec![], Some(silent)), |files| (files, None)),
+        None => (vec![], None),
     };
     let additions: i64 = files.iter().map(|f| f["additions"].as_i64().unwrap_or(0)).sum();
     let deletions: i64 = files.iter().map(|f| f["deletions"].as_i64().unwrap_or(0)).sum();
@@ -501,6 +490,20 @@ pub async fn receipt_with(input: ReceiptInput<'_>, worktrees: &Worktrees, meta: 
     }
     // Security audit #17: read timeout seconds from structured worker config, never regex over worker log.
     let label = format!("{}s", if meta.timeout_s > 0 { meta.timeout_s } else { 600 });
+    // Nothing is known about what was delivered: neither accepted nor sent back to the member, and the
+    // folder stays as it is.
+    if let Some(silent) = unread {
+        let mut r = base(
+            "FAILED",
+            if timed_out {
+                format!("执行达到 {label} 超时上限；结果未验收")
+            } else {
+                format!("{silent}，没能核对成员改了哪些文件；结果未验收，改动还留在它的工作目录里")
+            },
+        );
+        r["testOutput"] = json!(tail);
+        return r;
+    }
     let mut check = delivery_check::check_task(&input, &files, &excerpt).await;
     if !timed_out
         && let Some(ctx) = input.ctx

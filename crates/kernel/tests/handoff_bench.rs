@@ -131,7 +131,7 @@ fn make_folders(tag: &str) -> Folders {
     let n = SEQ.fetch_add(1, Ordering::Relaxed);
     let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
     let raw = std::env::temp_dir().join(format!("af-handoff-{tag}-{}-{n}-{nanos}", std::process::id()));
-    std::fs::create_dir_all(&raw).unwrap();
+    std::fs::create_dir(&raw).expect("a temp folder of its own");
     let guard = TempRoot(raw.clone());
     let root = real(&raw).unwrap();
     let (home, workspace, bin) = (root.join("home"), root.join("project"), root.join("bin"));

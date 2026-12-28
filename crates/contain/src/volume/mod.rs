@@ -130,6 +130,33 @@ impl Held {
     }
 }
 
+/// What tells the folder at `path` from every other one that has had or will have this name on this volume. It is the
+/// same as long as the folder is there, and after a restart. Compare it for equality only. It is made of:
+///
+/// - the number of the folder. Never given twice on NTFS (it counts how often its place in the table was used), ReFS
+///   and APFS. ext4 and others on Linux do give it again, at once even; so with it goes
+/// - the time the folder was made, as fine as the clock of the disk (some milliseconds on Linux): two that were made
+///   one after the other within that are not told apart. No program can set it on Linux; on Windows and macOS one can, which makes it
+///   another folder here, never the same one again.
+///
+/// An error where one of the two is missing (FAT and exFAT on Windows, older Linux file systems), for a link and for
+/// anything else that is no folder. `path` itself is looked at, not what a link leads to.
+pub fn folder_identity(path: &Path) -> io::Result<String> {
+    let meta = std::fs::symlink_metadata(path)?;
+    if !meta.is_dir() {
+        return Err(io::ErrorKind::NotADirectory.into());
+    }
+    let made = meta.created()?.duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_nanos();
+    if made == 0 {
+        return Err(io::ErrorKind::Unsupported.into());
+    }
+    #[cfg(unix)]
+    let number = std::os::unix::fs::MetadataExt::ino(&meta);
+    #[cfg(windows)]
+    let number = sys::folder_number(path)?;
+    Ok(format!("{number}-{made}"))
+}
+
 #[cfg(unix)]
 fn c_path(path: &Path) -> io::Result<std::ffi::CString> {
     use std::os::unix::ffi::OsStrExt;

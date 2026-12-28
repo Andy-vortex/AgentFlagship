@@ -65,6 +65,7 @@ export const FILE_SECONDS = {
   'legacy-db.test.ts': 50,
   'independence.test.ts': 1,
   'bench.test.ts': 1,
+  'json-lines.test.ts': 1,
   'process.test.ts': 1,
   'settings.test.ts': 10,
   'uploads.test.ts': 8,
