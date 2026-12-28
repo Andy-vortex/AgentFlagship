@@ -614,6 +614,10 @@ test('what of a write is stored is told piece by piece, whatever else changed be
   const grant = requestOf(patchPosition(draftOf(org), first.id, { grants: { ...first.grants, canWrite: !first.grants.canWrite } }), false);
   const other = { ...org, positions: org.positions.map((p) => (p.id === first.id ? { ...p, grants: { ...p.grants, canWrite: !p.grants.canWrite, advisable: !p.grants.advisable } } : p)) };
   assert.equal(storedPart(org, grant, other), 'all');
+  // What was taken away counts: put back elsewhere, it is not as it was meant.
+  const gone = { ...mine, positions: mine.positions.filter((p) => p.id !== second.id) };
+  assert.equal(storedPart(org, gone, named({ [first.id]: '甲' })), 'some');
+  assert.equal(storedPart(org, { ...gone, positions: org.positions.filter((p) => p.id !== second.id) }, { ...org, rules: { ...org.rules, subtreeDispatch: !org.rules.subtreeDispatch } }), 'none');
   // Nothing but the order.
   const turned = { ...mine, positions: org.positions.map((p, i) => ({ ...p, sortOrder: -i })) };
   assert.equal(storedPart(org, turned, org), 'none');
