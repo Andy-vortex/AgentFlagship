@@ -90,7 +90,13 @@ async fn carry_out(state: &Shared, session_id: &str, req: &Value) -> Result<(), 
     state.db.call(move |conn| shown::check_plan(&st, conn, &session_now, &card_now, &yes)).await?;
     let (goal, attachments, _) = origin.map_err(|e| e.message)?;
     // A local folder project (never a Git one) is held from here until its run is dispatched.
-    let hold = work::hold(state, &workspace).await?;
+    let hold = match work::hold(state, &workspace).await {
+        Ok(hold) => hold,
+        Err(why) => {
+            super::plans::tell_stopped_removal(state, session_id, &workspace, &why).await;
+            return Err(why.into());
+        }
+    };
     if hold.is_some() && approved_meanwhile(state, &card).await? {
         return Ok(());
     }

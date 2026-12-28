@@ -68,8 +68,9 @@ impl One {
         one
     }
 
-    pub async fn sql(&self, sql: &'static str) {
-        self.w.state.db.call(move |conn| Ok(conn.execute_batch(sql)?)).await.map_err(|e| e.message).unwrap();
+    pub async fn sql(&self, sql: impl Into<String>) {
+        let sql = sql.into();
+        self.w.state.db.call(move |conn| Ok(conn.execute_batch(&sql)?)).await.map_err(|e| e.message).unwrap();
     }
 
     pub async fn project(&self) -> Option<LocalProject> {

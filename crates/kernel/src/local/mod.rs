@@ -41,6 +41,8 @@ mod removal_tests;
 #[cfg(test)]
 mod small_model_tests;
 #[cfg(test)]
+mod stopped_tests;
+#[cfg(test)]
 mod tests;
 
 use std::path::{Path, PathBuf};

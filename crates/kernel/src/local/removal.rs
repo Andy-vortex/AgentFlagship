@@ -23,8 +23,9 @@ use super::cleanup::{self, Name};
 use super::files;
 use super::notes::{self, Cleared};
 use super::publish::blocking;
-use super::registry::LocalProject;
+use super::registry::{LocalProject, Status};
 use super::strays;
+use super::view::Problem;
 use super::watch::Watch;
 use crate::db::Db;
 use crate::logging;
@@ -276,10 +277,73 @@ pub(super) fn renamed(data_dir: &Path, name: &Name) -> String {
     format!("没删成，文件夹现在叫 {}，在 {}", going.text(), going.path(data_dir).display())
 }
 
+fn is_absent(data_dir: &Path, name: &Name) -> bool {
+    matches!(fs::symlink_metadata(name.path(data_dir)), Err(e) if e.kind() == io::ErrorKind::NotFound)
+}
+
 /// Whether [`set_aside`] is all that happened to the copy, and it has not got its name back.
 pub(super) fn is_renamed(data_dir: &Path, name: &Name) -> io::Result<bool> {
-    let there = |name: Name| fs::symlink_metadata(name.path(data_dir)).is_ok();
-    Ok(!there(name.as_whole()) && there(name.as_going()) && notes::read(data_dir)?.moved.contains(&name.id))
+    Ok(rest(data_dir, name)? == Some(Left::Renamed))
+}
+
+/// What a removal that stopped on its way has left of a project.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(super) enum Left {
+    /// All of the copy, under its other name.
+    Renamed,
+    /// Some of the copy, under its other name.
+    Half,
+    /// No copy, and the project.
+    Nothing,
+}
+
+fn rest(data_dir: &Path, name: &Name) -> io::Result<Option<Left>> {
+    if !is_absent(data_dir, &name.as_whole()) || is_absent(data_dir, &name.as_going()) {
+        return Ok(None);
+    }
+    let notes = notes::read(data_dir)?;
+    let moved = notes.moved.contains(&name.id).then_some(Left::Renamed);
+    Ok(moved.or_else(|| notes.begun(&name.id).map(|_| Left::Half)))
+}
+
+/// The project says that its deletion was to begin.
+pub(super) fn was_told(project: &LocalProject) -> bool {
+    project.status == Status::Failed && Problem::read(&project.status_detail).is_some_and(|problem| problem.code == FAILED)
+}
+
+/// `None`: the copy has its own name, or no removal has to do with it that there is none. Looks at the disk.
+pub(super) fn left(data_dir: &Path, project: &LocalProject) -> io::Result<Option<Left>> {
+    let Some(name) = Name::of(&project.id) else { return Ok(None) };
+    if !is_absent(data_dir, &name) {
+        return Ok(None);
+    }
+    Ok(rest(data_dir, &name)?.or_else(|| (was_told(project) && is_absent(data_dir, &name.as_going())).then_some(Left::Nothing)))
+}
+
+/// For the user: what is so.
+pub(super) fn told(data_dir: &Path, project: &LocalProject, left: Left) -> String {
+    let going = Name::of(&project.id).map(|name| name.as_going());
+    let (name, place) = going.map_or_else(Default::default, |name| (name.text(), name.path(data_dir).to_string_lossy().into_owned()));
+    match left {
+        Left::Renamed => format!("上次移除这个项目停在了半路：程序里保存的那一份现在叫 {name}，在 {place}，里面的文件都还在"),
+        Left::Half => format!("上次移除这个项目时删到一半停下了：程序里保存的那一份只剩一部分，现在叫 {name}，在 {place}"),
+        Left::Nothing => "上次移除这个项目没有做完：程序里保存的那一份已经删掉了，项目还留着".into(),
+    }
+}
+
+/// For the user, wherever they are: [`told`], and where they go on or have it as it was.
+pub(super) fn told_with_way(data_dir: &Path, project: &LocalProject, left: Left) -> String {
+    // What the button of the window is called for a project that has never been imported.
+    let again = if project.last_sync_sha.is_some() { "重新读取文件夹" } else { "重新导入" };
+    let way = match left {
+        Left::Renamed => format!("点「{again}」会改回原来的名字，接着用；不要它的话，点「移除这个项目」"),
+        Left::Half => format!("点「移除这个项目」，看过剩下的内容再确认删完；还要用的话，点「{again}」，会从你的文件夹重新导入一份"),
+        Left::Nothing => format!("点「移除这个项目」再确认一次就移除完了；还要用的话，点「{again}」，会从你的文件夹重新导入一份"),
+    };
+    format!(
+        "{}。请点窗口最上面的「所有项目」（四个小方格的图标），在这个项目下面点「查看导入情况」：{way}。",
+        told(data_dir, project, left)
+    )
 }
 
 /// Takes [`set_aside`] back. When that fails, the mark stays, and the user can try again (`take_back`).

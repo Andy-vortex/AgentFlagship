@@ -15,6 +15,7 @@ use serde_json::{Map, Value, json};
 use tokio::sync::{Mutex, OwnedMutexGuard};
 
 use super::cleanup::Name;
+use super::files;
 use super::jobs;
 use super::lock::{self, FileLock};
 use super::mirror::MirrorError;
@@ -85,7 +86,31 @@ async fn registered(state: &Shared, folder: &str) -> Result<Option<LocalProject>
     })
 }
 
-fn ready(project: &LocalProject) -> Result<(), String> {
+/// What a removal that stopped on its way has left of the project, for the user, with where they go on; the same words
+/// for everyone who cannot work for it.
+async fn left(state: &Shared, project: &LocalProject) -> Result<Option<String>, String> {
+    let (data, row) = (state.data_dir.clone(), project.clone());
+    let left = blocking(move || removal::left(&data, &row).map(|left| left.map(|left| removal::told_with_way(&data, &row, left))));
+    left.await?.map_err(|error| format!("读不到程序里保存的那一份以前的删除记录：{error}。请重试。"))
+}
+
+/// [`left`] of the project at `folder`, when it is one.
+pub async fn stopped_removal(state: &Shared, folder: &str) -> Option<String> {
+    let project = registered(state, folder).await.ok()??;
+    left(state, &project).await.ok()?
+}
+
+/// `mine`: the caller has the project's lock.
+async fn ready(state: &Shared, project: &LocalProject, mine: bool) -> Result<(), String> {
+    if let Some(why) = left(state, project).await? {
+        // Whoever has the lock may be removing it at this moment, and may still give it its name back.
+        if mine || lock::project(&state.data_dir, &project.id).map_err(|e| no_lock(&e))?.is_some() {
+            return Err(why);
+        }
+        if project.status == Status::Failed {
+            return Err("这个本地文件夹项目正在被移除，请等它结束。".into());
+        }
+    }
     match project.status {
         Status::Ready => Ok(()),
         Status::Scanning | Status::Copying | Status::Recording => Err("这个文件夹还没导入完，请等导入完成后再试。".into()),
@@ -96,11 +121,15 @@ fn ready(project: &LocalProject) -> Result<(), String> {
 /// The local folder project at `folder`, ready to work on. `None` for a Git project (decided by
 /// looking for `.git` only) and for a folder nobody registered.
 pub async fn find(state: &Shared, folder: &str) -> Result<Option<LocalProject>, String> {
+    find_as(state, folder, false).await
+}
+
+async fn find_as(state: &Shared, folder: &str, mine: bool) -> Result<Option<LocalProject>, String> {
     let Some(project) = registered(state, folder).await? else { return Ok(None) };
     if !write_back_ready(&project) {
         return Err("这个版本还不能把改动写回本地文件夹，暂时不能在这个项目里派工。".into());
     }
-    ready(&project)?;
+    ready(state, &project, mine).await?;
     Ok(Some(project))
 }
 
@@ -127,15 +156,23 @@ pub struct Turn {
 /// (`with_its_name`). For the holder of the lock.
 async fn has_its_name(state: &Shared, project: &LocalProject) -> Result<(), String> {
     let (data, Some(name)) = (state.data_dir.clone(), Name::of(&project.id)) else { return Ok(()) };
-    let (at, this) = (data.clone(), name.clone());
-    match blocking(move || removal::is_renamed(&at, &this)).await? {
+    match blocking(move || removal::is_renamed(&data, &name)).await? {
         Ok(false) => Ok(()),
-        Ok(true) => Err(format!(
-            "程序里保存的那一份上次{}。里面的文件都还在。请先在这个项目里点「重新读取文件夹」，它会改回原来的名字；不要它的话，再点一次移除。",
-            removal::renamed(&data, &name)
-        )),
+        Ok(true) => left(state, project).await?.map_or(Ok(()), Err),
         Err(error) => Err(format!("读不到程序里保存的那一份以前的删除记录：{error}。请重试。")),
     }
+}
+
+/// The copy is all there under its own name: whatever the project says of a deletion that was to begin is over. For the
+/// holder of the lock, at a click of the user.
+pub(super) async fn whole_again(state: &Shared, project: &LocalProject) -> ApiResult<()> {
+    let Some(base) = files::base(&state.data_dir, &project.id) else { return Ok(()) };
+    if !removal::was_told(project) || project.last_sync_sha.is_none() || !matches!(files::stands(&base), Ok(true)) {
+        return Ok(());
+    }
+    let id = project.id.clone();
+    state.db.call(move |conn| Ok(registry::set_status(conn, &id, Status::Ready, "")?)).await?;
+    Ok(())
 }
 
 /// The user wants the copy read again: then it gets its name back first. `Err`: it still does not.
@@ -194,6 +231,7 @@ pub async fn claim(state: &Shared, project: &LocalProject, deleting: bool) -> Ap
     // Who deletes it looks for it under both names. A run that waits for the user needs it under its own as well.
     if !deleting {
         with_its_name(state, project).await.map_err(|why| ApiError::conflict(why, Some("LOCAL_PROJECT_IN_USE")))?;
+        whole_again(state, project).await?;
     }
     match busy {
         Some(goals) if !deleting => Err(jobs::undecided(&goals)),
@@ -238,7 +276,7 @@ pub async fn hold(state: &Shared, folder: &str) -> Result<Option<Hold>, String> 
     let Some(project) = find(state, folder).await? else { return Ok(None) };
     let turn = Arc::new(take(state, &project).await?);
     // The row may have changed while this waited.
-    match find(state, folder).await? {
+    match find_as(state, folder, true).await? {
         Some(now) if now.id == project.id => Ok(Some(Hold { project: now, turn })),
         _ => {
             lock::forget_project(&state.data_dir, &project.id);
@@ -312,17 +350,17 @@ async fn begin_reading(state: &Shared, project: &LocalProject) -> Result<Reading
 /// of a local folder project is never it: what was left out of the copy is kept from every member.
 pub async fn reading_folder(state: &Shared, folder: &str) -> Result<(String, Reading), String> {
     let Some(project) = registered(state, folder).await? else { return Ok((folder.to_string(), Reading(None))) };
-    ready(&project)?;
+    ready(state, &project, false).await?;
     let reading = begin_reading(state, &project).await?;
     // It may have been removed right before.
     match registered(state, folder).await? {
-        Some(now) if now.id == project.id => Ok((copy_of(&now)?, reading)),
+        Some(now) if now.id == project.id => Ok((copy_of(state, &now, false).await?, reading)),
         _ => Err("这个本地文件夹项目刚刚被删除或换掉了，没有读取。请重新打开它。".into()),
     }
 }
 
-fn copy_of(project: &LocalProject) -> Result<String, String> {
-    ready(project)?;
+async fn copy_of(state: &Shared, project: &LocalProject, mine: bool) -> Result<String, String> {
+    ready(state, project, mine).await?;
     if !project.mirror_path.join(".git").is_dir() {
         return Err("程序里保存的那一份不见了，请先在项目里重新导入。".into());
     }
@@ -335,7 +373,7 @@ pub async fn planning(state: &Shared, folder: &str) -> Result<Planning, String> 
     let Some(project) = registered(state, folder).await? else {
         return Ok(Planning { folder: folder.to_string(), note: None, reading: Reading(None) });
     };
-    ready(&project)?;
+    ready(state, &project, false).await?;
     // Before the copy is brought up to date: from then on it is there until the planning is over.
     let reading = begin_reading(state, &project).await?;
     let taken = tokio::time::timeout(PLANNING_WAIT, take(state, &project)).await;
@@ -345,7 +383,7 @@ pub async fn planning(state: &Shared, folder: &str) -> Result<Planning, String> 
         Some(now) if now.id == project.id => now,
         _ => return Err("这个本地文件夹项目刚刚被删除或换掉了，没有规划。请重新打开它。".into()),
     };
-    let copy = copy_of(&project)?;
+    let copy = copy_of(state, &project, matches!(taken, Ok(Ok(_)))).await?;
     let synced = match taken {
         Ok(Ok(turn)) => Hold { project: project.clone(), turn: Arc::new(turn) }.sync(state).await.map(|_| ()),
         Ok(Err(why)) => Err(why),

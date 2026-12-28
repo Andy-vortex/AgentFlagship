@@ -6,6 +6,7 @@ use serde_json::{Value, json};
 use super::jobs::Live;
 use super::mirror::{self, Outcome};
 use super::registry::{LocalProject, Status};
+use super::removal::{self, Left};
 use super::rules::Rules;
 use super::scan::{DirSize, LOCKED_RULES, ScanReport, Skipped, Tier};
 use crate::util;
@@ -30,7 +31,7 @@ impl Problem {
         json!({ "code": self.code, "message": self.message }).to_string()
     }
 
-    fn read(detail: &str) -> Option<Problem> {
+    pub(super) fn read(detail: &str) -> Option<Problem> {
         let value: Value = serde_json::from_str(detail).ok()?;
         Some(Problem::new(value["code"].as_str()?, value["message"].as_str()?))
     }
@@ -38,6 +39,17 @@ impl Problem {
     fn interrupted() -> Problem {
         Problem::new("LOCAL_PROJECT_INTERRUPTED", "上次导入没有做完就停下了，请重新导入")
     }
+}
+
+/// A removal that stopped before the first file went.
+const REMOVAL_STOPPED: &str = "LOCAL_PROJECT_REMOVAL_STOPPED";
+
+/// What a removal that stopped on its way has left, as it is on the disk now: that counts more than what came after it.
+fn removal_stopped(row: &LocalProject) -> Option<Problem> {
+    let data_dir = row.mirror_path.ancestors().nth(3)?;
+    let left = removal::left(data_dir, row).ok()??;
+    let code = if left == Left::Renamed { REMOVAL_STOPPED } else { removal::FAILED };
+    Some(Problem::new(code, removal::told(data_dir, row, left)))
 }
 
 /// `LocalProject`: the stored row with what is going on right now laid over it.
@@ -48,7 +60,7 @@ pub fn project(row: &LocalProject, live: &Live) -> Value {
     } else if live.ask.is_some() {
         ("NEEDS_APPROVAL", None)
     } else {
-        let problem = live.problem.clone().or_else(|| Problem::read(&row.status_detail));
+        let problem = removal_stopped(row).or_else(|| live.problem.clone()).or_else(|| Problem::read(&row.status_detail));
         let too_large = problem.as_ref().is_some_and(|p| p.code == "LOCAL_PROJECT_TOO_LARGE");
         match row.status {
             Status::Ready if too_large => ("TOO_LARGE", problem),
