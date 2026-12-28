@@ -513,6 +513,8 @@ async fn after_a_merge_that_was_cut_off_a_go_that_fails_leaves_a_delivery_that_w
     let mut run = before.clone();
     (run["phase"], run["interruptedPhase"], run["publishIntent"]) =
         (json!("INTERRUPTED"), json!("PUBLISHING"), before["candidateSha"].clone());
+    assert_eq!(as_interrupted(&run)[MERGE_LEFT], true, "what is half done is looked for, also when nobody could note it");
+    run[MERGE_LEFT] = json!(true);
     f.save_snapshot(&run).await;
     let seen = f.preview(&state).await;
     rules(&f, json!({"exit": 1}), json!({}));
@@ -526,7 +528,6 @@ async fn after_a_merge_that_was_cut_off_a_go_that_fails_leaves_a_delivery_that_w
         run
     };
     assert_eq!(as_interrupted(&mark(MERGE_LEFT, &before))[MERGE_LEFT], true, "what is half done is looked for");
-    assert_eq!(as_interrupted(&run)[MERGE_LEFT], true, "also when nobody could note it");
     assert!(as_interrupted(&before)[MERGE_LEFT].is_null());
     assert!(f.snapshot().await[MERGE_LEFT].is_null(), "the click found nothing of it");
     merges(&mut f, &state, &seen, &before).await;
