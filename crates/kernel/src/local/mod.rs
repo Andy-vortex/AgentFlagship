@@ -80,13 +80,6 @@ pub fn classify(conn: &Connection, user_path: &Path) -> rusqlite::Result<Project
     Ok(ProjectKind::Unregistered)
 }
 
-/// Whether `git` is, or by its name was, the Git folder of an internal copy: `<data>/local/<id>/mirror/.git`, also while
-/// the copy has the name it has during its deletion. Which data folder it is does not matter: any of them is ours.
-pub fn is_git_of_a_copy(git: &Path) -> bool {
-    let names: Vec<_> = git.iter().rev().take(4).map(|name| name.to_str().unwrap_or_default()).collect();
-    matches!(names[..], [".git", mirror::MIRROR_DIR, copy, "local"] if cleanup::Name::parse(copy).is_some())
-}
-
 /// The only mapping from a user's folder to the folder Git commands run in: a registered local
 /// folder maps to its mirror; everything else (Git projects included) comes back exactly as given.
 pub fn git_workspace(conn: &Connection, user_path: &Path) -> rusqlite::Result<PathBuf> {

@@ -274,7 +274,7 @@ async fn work_tree(id: &str, dir: &Path, watch: &Arc<Watch>) -> Option<Found> {
         Ok(place) => place?,
         Err(error) => return Some(Found::unknown(unclear, error)),
     };
-    // `orphans::sweep` leaves it alone.
+    // No start deletes it (`orphans`).
     let after = "删了这一份以后就没人认这个工作目录了；程序自己不会删它，它会留在原来的地方";
     let looked = match tree(dir, "HEAD").await {
         Ok(tree) => {
