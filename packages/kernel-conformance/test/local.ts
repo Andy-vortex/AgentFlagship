@@ -85,7 +85,7 @@ export async function openForWork(t: TestContext, files: Record<string, string>)
   return p;
 }
 
-/** One approved plan whose member writes `files`; `meanwhile` runs while the member works. Returns the run id. */
+/** One approved plan whose member writes `files`; `meanwhile` runs while the member works, with its files written. Returns the run id. */
 export async function deliver(p: Work, files: Record<string, string>, meanwhile?: () => Promise<void>): Promise<string> {
   const [first] = Object.keys(files);
   const scope = [...new Set(Object.keys(files).map(f => f.includes('/') ? f.slice(0, f.indexOf('/')) : f))];
@@ -94,10 +94,12 @@ export async function deliver(p: Work, files: Record<string, string>, meanwhile?
     workers: [{ match: '任务标题: 写入 ' + first, write: files, lines: ['已写入'], ...(meanwhile ? { waitForFile: 'go' } : {}) }],
   };
   p.kernel.setScript(script);
-  const calls = p.kernel.calls().filter(c => c.event === 'worker').length;
+  // The stub logs `worker` as it starts, before it writes a file, and `waiting-file` once it has written them all.
+  const waiting = () => p.kernel.calls().filter(c => c.event === 'waiting-file').length;
+  const earlier = waiting();
   const run = await approveNextPlan(p.kernel, p.events, p.sessionId);
   if (meanwhile) {
-    await until(() => p.kernel.calls().filter(c => c.event === 'worker').length > calls, 'the member to start');
+    await until(() => waiting() > earlier, 'the member to have written its files');
     await meanwhile();
     writeFileSync(path.join(p.kernel.root, 'go'), '');
   }
