@@ -1,6 +1,6 @@
 //! What goes with a conversation: real repositories, real folders.
 
-use super::super::leftovers::tests::{Place, commit, contents, leave, run};
+use super::super::leftovers::tests::{Place, commit, contents, leave, run, shut};
 use super::super::removing::meanwhile;
 use super::super::{git, tests::Outsider, tests::repo};
 use super::*;
@@ -789,9 +789,34 @@ async fn the_route_keeps_a_conversation_it_cannot_look_into() {
     for discard in [None, Some("0".repeat(64)), Some(seen(&[]))] {
         let refused = at.delete(discard).await.unwrap_err();
         assert_eq!((refused.status.as_u16(), refused.code), (409, Some("SESSION_FOLDERS_STAY")));
-        assert!(refused.message.contains("是一个文件或联接") && refused.message.contains("可以稍后再删一次"), "{}", refused.message);
+        assert!(refused.message.contains("是一个文件或联接") && refused.message.contains("然后再删一次"), "{}", refused.message);
         assert!(at.there().await);
     }
+}
+
+/// That is no dead end: what cannot be read, why and what to do is said, and once it can be read again the user is asked as
+/// ever, and the conversation goes.
+#[tokio::test]
+async fn a_conversation_goes_once_its_folders_can_be_read_again() {
+    let at = Route::new("wd-route-again").await;
+    let dir = at.member("t1").await;
+    fs::write(dir.join("w.txt"), "work\n").unwrap();
+    let place = dir.parent().unwrap().to_path_buf();
+    if shut(&place, true) {
+        let refused = at.delete(None).await;
+        shut(&place, false);
+        let refused = refused.unwrap_err();
+        assert_eq!(refused.code, Some("SESSION_FOLDERS_STAY"));
+        for words in [&*place.to_string_lossy(), "os error", "把盘接回来、把权限改回来，或者关掉占着它的程序"] {
+            assert!(refused.message.contains(words), "{words}: {}", refused.message);
+        }
+        assert!(at.there().await && dir.join("w.txt").exists());
+    }
+    assert_eq!(at.delete(None).await.unwrap(), 409, "the user is asked");
+    let left = Worktrees::new(&at.data).left_by(&at.id).await.unwrap();
+    assert!(left[0].goes[0].contains("w.txt"), "{left:?}");
+    assert_eq!(at.delete(Some(seen(&left))).await.unwrap(), 200);
+    assert!(!at.there().await && !dir.exists());
 }
 
 /// While one request deletes it, no other one asks or deletes, and whoever looks is told so.

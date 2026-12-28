@@ -130,7 +130,7 @@ describe('deleting a conversation', () => {
       for (const discard of [undefined, '0'.repeat(64)]) {
         const refused = await chat.remove(discard);
         assert.deepEqual([refused.status, refused.body.code], [409, 'SESSION_FOLDERS_STAY'], JSON.stringify(refused.body));
-        assert.ok(refused.body.error.includes(dir) && /原因：.*可以稍后再删一次/.test(refused.body.error), refused.body.error);
+        assert.ok(refused.body.error.includes(dir) && /原因：.*os error \d+.*把权限改回来.*然后再删一次/.test(refused.body.error), refused.body.error);
         assert.ok(await chat.there());
       }
     } finally {
