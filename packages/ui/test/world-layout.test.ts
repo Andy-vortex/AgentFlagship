@@ -169,8 +169,8 @@ test('layout queue: a refused move is told apart from a piece that was not put o
   k.kernel.onReload = () => { k.kernel.revision = 8; k.kernel.standing = ['q']; }; // what the other page left
   const done = [k.q.commit(place('p', 1)), k.q.commit(place('q', 5))];
   await k.refuse(CONFLICT);
-  await Promise.all(done);
   assert.deepEqual(k.state().refused.map((r) => ['ownedId' in r.change && r.change.ownedId, r.moving]), [['p', true], ['q', undefined]]);
+  await Promise.all(done);
 });
 
 test('layout queue: changed elsewhere: every waiting placement is dropped and named once, the world is read again', async () => {
@@ -295,14 +295,17 @@ test('layout store: a lost answer is asked again after a reconnect; nothing is p
   fx.failNext('placeFurniture', 'after');
   fx.failNext('getWorld', 'before'); // nor can the world be read again
   const placed = store().placeFurniture(plant, { col: 0, row: 10, rotation: 0 });
-  while (!store().layoutSave.failed) await new Promise((r) => setTimeout(r, 1));
+  let ended: unknown = null;
+  void placed.then((outcome) => { ended = outcome; });
+  while (!store().layoutSave.failed && !ended) await new Promise((r) => setTimeout(r, 1));
+  assert.deepEqual([store().layoutSave.failed, ended], [true, null], 'nobody can know yet');
   assert.equal(selectLayout(store())?.placements.length, 1);
   store().connectionChanged('disconnected');
   store().connectionChanged('connected');
   await store().load();
   for (let i = 0; i < 5; i++) await new Promise((r) => setTimeout(r, 0)); // well before the first automatic retry (2 s)
   assert.equal(store().layoutSave.failed, false);
-  assert.deepEqual(await placed, { ok: true });
+  assert.deepEqual(ended, { ok: true });
   assert.equal(fx.snapshot().layout.revision, 1);
   assert.equal(store().layoutSave.retrying, false);
 });
