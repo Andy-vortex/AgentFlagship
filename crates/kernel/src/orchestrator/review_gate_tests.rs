@@ -23,7 +23,7 @@ use crate::org::effective::{Company, stamp};
 use crate::org::{model::Draft, store as org_store};
 use crate::repo;
 use crate::server::Shared;
-use crate::util::{TestDir, test_dir};
+use crate::util::{TestDir, seed::Seed, test_dir};
 
 const RUN: &str = "run_gate";
 const BOSS: &str = "api_boss";
@@ -126,21 +126,24 @@ impl Gate {
                 imported(&state, user).await
             }
             None => {
+                static SEED: Seed = Seed::new();
+                let make = async |folder: &Path| {
+                    for args in [
+                        &["init", "-q", "-b", "main"][..],
+                        &["config", "core.autocrlf", "false"],
+                        &["config", "core.eol", "lf"],
+                        &["config", "user.name", "T"],
+                        &["config", "user.email", "t@example.invalid"],
+                        &["config", "commit.gpgsign", "false"],
+                    ] {
+                        git(folder, args).await;
+                    }
+                    project_files(folder);
+                    git(folder, &["add", "."]).await;
+                    git(folder, &["commit", "-q", "-m", "first"]).await;
+                };
                 let folder = dir.join("project");
-                std::fs::create_dir_all(&folder).unwrap();
-                for args in [
-                    &["init", "-q", "-b", "main"][..],
-                    &["config", "core.autocrlf", "false"],
-                    &["config", "core.eol", "lf"],
-                    &["config", "user.name", "T"],
-                    &["config", "user.email", "t@example.invalid"],
-                    &["config", "commit.gpgsign", "false"],
-                ] {
-                    git(&folder, args).await;
-                }
-                project_files(&folder);
-                git(&folder, &["add", "."]).await;
-                git(&folder, &["commit", "-q", "-m", "first"]).await;
+                SEED.copy_to(&folder, make).await;
                 folder
             }
         };

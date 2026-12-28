@@ -11,7 +11,7 @@ use serde_json::{Value, json};
 use super::budget::Planned;
 use super::complexity::{Assessment, Level};
 use super::dispatch::{DispatchOptions, dispatch};
-use super::local_run_tests::{Fixture, git};
+use super::local_run_tests::{Fixture, git_repo};
 use super::managed::{self, SlotGuard};
 use super::plan_json::Draft;
 use super::plans::{Proposal, Routing, propose};
@@ -19,7 +19,7 @@ use super::{approve, delivery, finish, intent, mention, plugins, recovery, recov
 use crate::mcp::tools;
 use crate::org;
 use crate::repo;
-use crate::util::{TestDir, test_dir};
+use crate::util::TestDir;
 
 /// A task of a plan; each has a folder of its own, so none waits for another.
 fn task(id: &str, member: &str) -> Value {
@@ -53,18 +53,7 @@ enum Start {
 impl Started {
     async fn new(label: &str) -> Started {
         let f = Fixture::new(label).await;
-        let repo = test_dir(&format!("{label}-repo"));
-        std::fs::write(repo.join("说明.txt"), "a\n").unwrap();
-        for args in [
-            &["init", "-q", "-b", "main"][..],
-            &["config", "user.name", "T"],
-            &["config", "user.email", "t@example.invalid"],
-            &["config", "commit.gpgsign", "false"],
-            &["add", "."],
-            &["commit", "-q", "-m", "first"],
-        ] {
-            git(&repo, args).await;
-        }
+        let repo = git_repo(&format!("{label}-repo")).await;
         let member =
             |id: &str| json!({ "id": id, "name": id, "displayName": id, "installed": true, "executablePath": format!("/fixture/{id}") });
         *f.state.cli_store.write().unwrap() = ["claude", "gemini", "qwen", "kimi"].map(member).to_vec();
