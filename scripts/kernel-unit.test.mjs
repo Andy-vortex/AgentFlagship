@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
@@ -184,6 +184,74 @@ test('nothing of ci.yml may fail unnoticed but the two steps that sample the mac
     assert.match(during, tests, name);
   }
   assert.equal(sampled, 2);
+});
+
+// Where the tests of Windows keep their files. Whole and word for word: a folder that is new in every run (New-Item
+// without -Force fails on one that is there), on the disk of the workspace, for the two kinds of kernel job only.
+const WORK_DISK = `      - name: Put temporary folders on the work disk
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $folder = "$env:RUNNER_TEMP\\tests-$env:GITHUB_RUN_ID"
+          $null = New-Item -ItemType Directory $folder -ErrorAction Stop
+          "SYSTEM_TEMP=$env:TEMP", "TEMP=$folder", "TMP=$folder" | Tee-Object -Append $env:GITHUB_ENV
+`;
+const backOnSystemDisk = (name, when, rest) => `      - name: ${name}
+        if: runner.os == 'Windows' && ${when}
+        env:
+          TEMP: \${{ env.SYSTEM_TEMP }}
+          TMP: \${{ env.SYSTEM_TEMP }}
+${rest}`;
+// Tests that say nothing on the work disk, with their files: they pass there without having looked at anything.
+const SHORT_NAMES = {
+  'code_index::query::tests::the_symbol_body_source_refuses_short_names_of_credential_files': 'code_index/query.rs',
+  'orchestrator::delivery_check::tests::a_short_name_of_a_credential_file_does_not_count': 'orchestrator/delivery_check_tests.rs',
+  'workspace_files::tests::windows_aliases_of_sensitive_files_are_refused': 'workspace_files_tests.rs',
+};
+const ANOTHER_VOLUME = 'volume::tests::another_volume_is_an_error_and_not_a_copy';
+const SYSTEM_DISK = {
+  'rust-kernel': backOnSystemDisk('The tests that need the system disk', "matrix.shard == 'core'", `        shell: pwsh
+        run: |
+          cargo test --locked -p agentflagship-kernel -- --nocapture --exact ${Object.keys(SHORT_NAMES).join(' ')}
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          cargo test --locked -p contain -- --nocapture --exact ${ANOTHER_VOLUME}
+`),
+  'rust-kernel-conformance': backOnSystemDisk('The run that needs a short name in its path', "startsWith(matrix.shard, '1/')",
+    '        run: node scripts/kernel-rs.mjs --skip-build --only flow-quality.test.ts\n'),
+};
+
+test('the Windows tests of the kernel keep their files in a new folder on the work disk, and nothing else moves', () => {
+  const text = workflow.replace(/^ *#.*\n/gm, '');
+  const [head, all] = text.split(/^jobs:\n/m);
+  const moves = /(?<!runner\.)\b(TEMP|TMP|TMPDIR|SYSTEM_TEMP)\b/i;
+  assert.doesNotMatch(head, moves);
+  const moved = [];
+  for (const job of all.split(/^(?= {2}[\w-]+:\n)/m)) {
+    const name = /^ {2}([\w-]+):\n/.exec(job)?.[1];
+    const again = SYSTEM_DISK[name];
+    if (!again) { assert.doesNotMatch(job, moves, `${name}: only the kernel jobs of Windows have their temporary files moved`); continue; }
+    moved.push(name);
+    const parts = job.split(WORK_DISK);
+    assert.equal(parts.length, 2, `${name}: the step that makes the folder, once and as it is written here`);
+    assert.equal(parts[1].split(again).length, 2, `${name}: the step for the system disk, once and as it is written here`);
+    assert.doesNotMatch(parts[0] + parts[1].replace(again, ''), moves, `${name}: nothing else moves temporary files`);
+    // Before everything that builds or tests, so that one job has one place.
+    assert.doesNotMatch(parts[0].split(/^ {4}steps:\n/m)[1], /cargo (build|test|clippy|fmt)|kernel-unit\.mjs|test:kernel-rs|--test /, name);
+  }
+  assert.deepEqual(moved, ['rust-kernel', 'rust-kernel-conformance']);
+});
+
+test('the tests that are run again on the system disk are there, and are all that look for short names', () => {
+  const source = (...file) => readFileSync(path.join(root, 'crates', ...file), 'utf8');
+  for (const [name, file] of Object.entries(SHORT_NAMES)) {
+    const body = source('kernel', 'src', ...file.split('/')).split(`fn ${name.split('::').at(-1)}() {`);
+    assert.equal(body.length, 2, name);
+    assert.match(body[1].split(/^ *#\[test\]$/m)[0], /SKIPPED short-name aliases/, name);
+  }
+  assert.equal(source('contain', 'src', 'volume', 'tests.rs').split(`fn ${ANOTHER_VOLUME.split('::').at(-1)}() {`).length, 2);
+  const looking = readdirSync(path.join(root, 'crates'), { recursive: true, encoding: 'utf8' }).map(f => f.replaceAll('\\', '/')).filter(f => f.endsWith('.rs'))
+    .filter(f => source(...f.split('/')).includes('SKIPPED short-name aliases'));
+  assert.deepEqual(looking.sort(), Object.values(SHORT_NAMES).map(f => 'kernel/src/' + f).sort(), 'a new one needs the system disk as well');
 });
 
 test('the steps of rust-kernel run once for each system: unsplit, or in the core shard', () => {

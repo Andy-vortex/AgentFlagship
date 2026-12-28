@@ -393,6 +393,7 @@ test('each phase runs every step that the job of its name has for macOS, in the 
   const runsOnMac = {
     undefined: true, "runner.os == 'macOS'": true, "runner.os == 'Windows'": false, "runner.os == 'Linux'": false,
     "always() && runner.os == 'Windows'": false,
+    "runner.os == 'Windows' && matrix.shard == 'core'": false, "runner.os == 'Windows' && startsWith(matrix.shard, '1/')": false,
     '${{ !matrix.shard }}': false, "${{ !matrix.shard || matrix.shard == 'core' }}": true,
     '${{ matrix.shard }}': true, // One step for each shard, see below. "${{ matrix.shard && matrix.shard != 'core' }}": false,
     "startsWith(matrix.shard, '1/')": true, "runner.os == 'macOS' && startsWith(matrix.shard, '1/')": true,

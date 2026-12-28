@@ -30,6 +30,9 @@ function Start-Sampler {
   # Two different processes can have the same number, one after the other, but not the same start as well.
   Set-Content $note ('{0} {1}' -f $process.Id, $process.StartTime.Ticks) -Encoding ascii
   "sampler $($process.Id), one line every $Seconds s"
+  # Which disk gives the files 8.3 names, which some tests look for. Through cmd, so that a refusal fails nothing.
+  "tests keep their files in $env:TEMP"
+  foreach ($drive in $env:SystemDrive, (Split-Path -Qualifier $Folder) | Select-Object -Unique) { cmd /c "fsutil 8dot3name query $drive 2>&1 & exit /b 0" }
 }
 
 function Invoke-Sampler {
