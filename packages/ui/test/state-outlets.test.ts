@@ -242,7 +242,7 @@ test('a task whose receipt waits for the user: 等你 over its output too', asyn
 
 test('an older run is looked at: what somebody is at now stays that of the newest, and the older one says that it is old', async () => {
   const old = { runId: 'old', createdAt: 1, updatedAt: 1 };
-  const threads = [task('旧活', 'codex', 'FAILED', old), task('旧领', 'claude', 'DONE', old), task('旧问', 'nobody', 'PENDING', { ...old, latestLine: NAMED }), task('接口', 'codex', 'RUNNING')];
+  const threads = [task('旧活', 'codex', 'FAILED', old), task('旧领', 'claude', 'DONE', old), task('旧问', 'nobody', 'PENDING', { ...old, latestLine: NAMED }), task('旧停', 'gemini', 'RUNNING', { ...old, paused: true }), task('接口', 'codex', 'RUNNING')];
   const now = async () => { const { rail, leaderRail, line, chip, leaderChip, busy, office, leaderOffice, usage, light, title } = await outlets(); return { rail, leaderRail, line, chip, leaderChip, busy, office, leaderOffice, usage, light, title }; };
   set({ threads });
   const newest = await now();
@@ -253,7 +253,7 @@ test('an older run is looked at: what somebody is at now stays that of the newes
   await show(Flow2DView);
   assert.deepEqual([text(find('node-status-旧活')), text(find('node-status-旧问')), text(find('supervisor-node-status'))], ['那一轮：出错', '那一轮：等你', '那一轮：完成']);
   assert.match(text(find('past-round'))!, /^第 1 轮（不是最新一轮）回到最新一轮$/);
-  assert.ok(find('past-round')!.querySelector('svg'), 'a sign, not only words');
+  assert.equal(find('past-round')!.querySelectorAll('svg').length, 2, 'a sign of its own, not only words and the one of the button');
   await user.mouse(find('past-round-back')!);
   assert.deepEqual([useOfficeStore.getState().selectedRunId, find('past-round') === null, text(find('node-status-接口')), text(find('supervisor-node-status'))], ['latest', true, '在做', '等同事']);
   // All of them: only the newest is now, and the leader is at what it is at now.
@@ -265,10 +265,10 @@ test('an older run is looked at: what somebody is at now stays that of the newes
   await settle();
   assert.deepEqual([find('past-round') === null, text(find('node-status-接口'))], [true, '在做']);
   // The leader of an older run who had no task there; one whose receipt still waits.
-  set({ threads: [threads[0], threads[3]], more: { selectedRunId: 'old' } });
+  set({ threads: [threads[0], threads.at(-1)!], more: { selectedRunId: 'old' } });
   await show(Flow2DView);
   assert.equal(text(find('supervisor-node-status')), '那一轮：带队');
-  set({ threads: [task('旧活', 'codex', 'DONE', old), threads[3]], deliveries: [{ ...MERGE, runId: 'old' }], more: { selectedRunId: 'old' } });
+  set({ threads: [task('旧活', 'codex', 'DONE', old), threads.at(-1)!], deliveries: [{ ...MERGE, runId: 'old' }], more: { selectedRunId: 'old' } });
   await show(Flow2DView);
   assert.deepEqual([text(find('node-status-旧活')), text(find('supervisor-node-status'))], ['那一轮：等你', '那一轮：等你']);
   // The receipt that led there, and the output of its task.
