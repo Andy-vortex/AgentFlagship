@@ -10,7 +10,7 @@
 //! there, as it put it; and what the user's folder has at the same place, byte for byte, which is what a sync that was
 //! killed leaves.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::{LazyLock, Mutex};
 
 use serde_json::json;
@@ -76,6 +76,16 @@ fn names(files: &[String]) -> String {
     if files.len() > NAMED { format!("{first} 等 {} 个", files.len()) } else { first }
 }
 
+/// The first folder on the way to `rel` that is a link. What `rel` names is then not in the copy at all; the link is.
+fn link_on_the_way(mirror: &Path, rel: &str) -> Result<Option<String>, MirrorError> {
+    for (at, _) in rel.match_indices('/') {
+        if is_link(&under(mirror, &rel[..at]))? {
+            return Ok(Some(rel[..at].to_string()));
+        }
+    }
+    Ok(None)
+}
+
 /// Moves what is only in the copy out of the way of a `reset --hard` to `commit` and a `clean`. `Err`: nothing may be
 /// cleared.
 pub(super) async fn clear_the_way<S: Source + ?Sized>(
@@ -90,11 +100,17 @@ pub(super) async fn clear_the_way<S: Source + ?Sized>(
         git(mirror, &["reset", "--quiet", commit], SYNC_GIT_LIMIT).await?;
     }
     let mut there = Vec::new();
+    let mut links = HashSet::new();
     for name in differing(mirror).await? {
         let rel = name.trim_end_matches('/');
         // A name that is no text is not the name on the disk.
         if rel.contains(char::REPLACEMENT_CHARACTER) {
             return Err(stuck(std::slice::from_ref(&name), "名字不是能识别的文字", None));
+        }
+        if let Some(link) = link_on_the_way(mirror, rel)? {
+            // The link alone goes, never what it leads to. Git may name it too, or only files behind it.
+            links.insert(link);
+            continue;
         }
         match fs::symlink_metadata(under(mirror, rel)) {
             Ok(meta) => there.push((rel.to_string(), meta.is_dir())),
@@ -103,6 +119,8 @@ pub(super) async fn clear_the_way<S: Source + ?Sized>(
             Err(e) => return Err(stuck(std::slice::from_ref(&name), &e.to_string(), None)),
         }
     }
+    there.retain(|(rel, _)| !links.contains(rel));
+    there.extend(links.into_iter().map(|link| (link, false)));
     if there.is_empty() {
         return Ok(());
     }

@@ -98,6 +98,40 @@ async fn what_the_users_folder_has_is_not_put_aside() {
     assert_eq!((aside(&area), news(area.base())), (Vec::new(), None));
 }
 
+#[cfg(windows)]
+fn link_dir(link: &Path, target: &Path) {
+    use std::os::windows::process::CommandExt;
+    let mut mklink = std::process::Command::new("cmd");
+    mklink.args(["/c", "mklink", "/J"]).arg(link).arg(target).stdin(std::process::Stdio::null());
+    let out = mklink.creation_flags(0x0800_0000).output().unwrap(); // CREATE_NO_WINDOW
+    assert!(out.status.success(), "mklink /J failed: {}", String::from_utf8_lossy(&out.stderr));
+}
+
+#[cfg(not(windows))]
+fn link_dir(link: &Path, target: &Path) {
+    std::os::unix::fs::symlink(target, link).unwrap();
+}
+
+// D1: a folder of the copy became a link: the link is put aside, and what is behind it is not the copy's.
+#[tokio::test]
+async fn a_link_in_place_of_a_folder_is_put_aside_alone() {
+    let (user, _data, area, mirror) = imported("aside-link").await;
+    let other = util::test_dir("aside-link-other");
+    put(&other, "b.txt", b"somebody else's");
+    put(&other, "deep/c.txt", b"theirs");
+    fs::remove_dir_all(mirror.join("sub")).unwrap();
+    link_dir(&mirror.join("sub"), &other);
+    clear_the_way(&area, &mirror, "HEAD", &Native, Known::Nothing).await.unwrap();
+    assert!(fs::symlink_metadata(mirror.join("sub")).is_err(), "the link is still in the way");
+    let when = fs::read_dir(area.base().join(SET_ASIDE)).unwrap().next().unwrap().unwrap().path();
+    assert!(is_link(&when.join("sub")).unwrap());
+    assert!(!sync_plain(&area, &ScanOptions::v1(), &Native).await.unwrap().committed);
+    assert_eq!(fs::read(mirror.join("sub/b.txt")).unwrap(), b"b");
+    assert_eq!(fs::read(other.join("b.txt")).unwrap(), b"somebody else's");
+    assert_eq!(fs::read(other.join("deep/c.txt")).unwrap(), b"theirs");
+    assert_eq!(fs::read(user.join("sub/b.txt")).unwrap(), b"b");
+}
+
 // D1: nobody can tell what is there: nothing is cleared.
 #[tokio::test]
 async fn without_an_answer_of_git_nothing_is_cleared() {
