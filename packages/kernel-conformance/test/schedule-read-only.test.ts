@@ -1,8 +1,11 @@
 import assert from 'node:assert/strict';
+import { realpathSync } from 'node:fs';
+import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { describe, it, type TestContext } from 'node:test';
 import { startFakeProvider, type FakeProvider } from '../src/fake-provider.js';
 import { GOAL, startFlowKernel, task, until, type FlowKernel, type Script, type StubCall } from '../src/flow.js';
+import { readJsonLines } from '../src/json-lines.mjs';
 import { kernelFeatures } from '../src/kernel.js';
 import { dbPath } from '../src/world-db.js';
 import { detail, save, workers } from './schedule.js';
@@ -36,8 +39,25 @@ const listOf = (call: StubCall) => {
   return rest.filter((_, i) => !['--effort', '--model'].includes(rest[i - 1]));
 };
 
-/** Programs somebody was to answer or plan with; the look for the version of a CLI has no role. */
-const called = (kernel: FlowKernel) => kernel.calls().filter(c => c.event === 'call' && c.role);
+const promptLog = (root: string) => path.join(root, 'prompts.log');
+
+/** A kernel whose stubs also record their whole arguments, in the folder that a restart keeps. */
+function start(t: TestContext, options: Parameters<typeof startFlowKernel>[1] = {}): Promise<FlowKernel> {
+  const env: Record<string, string> = { ...options.env as Record<string, string> };
+  return startFlowKernel(t, { ...options, env, prepare: folders => { env.AF_STUB_PROMPT_LOG = promptLog(folders.root); } });
+}
+
+/**
+ * Programs somebody was to answer or plan with, each with its whole arguments; the look for the version of a CLI has no
+ * role. `kernel.calls()` keeps 80 characters of an argument: a path below the temporary folder of macOS is longer.
+ */
+function called(kernel: FlowKernel): StubCall[] {
+  const whole = new Map(readJsonLines<StubCall>(promptLog(kernel.root)).filter(line => line.args).map(line => [line.callId, line.args]));
+  return kernel.calls().filter(c => c.event === 'call' && c.role).map(call => {
+    assert.ok(whole.has(call.callId), `the arguments of this call were not recorded: ${JSON.stringify(call)}`);
+    return { ...call, args: whole.get(call.callId) };
+  });
+}
 
 /** What lets this program write, run commands or reach a tool of an MCP server; empty when nothing does. */
 function unenforced(call: StubCall): string[] {
@@ -74,7 +94,7 @@ function talkedLong(kernel: FlowKernel, sessionId: string): void {
 
 /** Tasks that fall due on a kernel whose supervisor is `supervisor`, one session per sentence, and what became of them. */
 async function due(t: TestContext, supervisorOf: (kernel: FlowKernel) => Promise<string>): Promise<{ kernel: FlowKernel; supervisor: string; sessions: string[]; schedules: any[] }> {
-  const first = await startFlowKernel(t, { script: SCRIPT });
+  const first = await start(t, { script: SCRIPT });
   const supervisor = await supervisorOf(first);
   const sessions: string[] = [], schedules: any[] = [];
   for (const content of SENTENCES) {
@@ -89,7 +109,7 @@ async function due(t: TestContext, supervisorOf: (kernel: FlowKernel) => Promise
   await first.stop();
   talkedLong(first, sessions[0]);
   const at = Math.max(...schedules.map(s => s.nextRunAt + s.spreadMs)) + 1_000;
-  const kernel = await startFlowKernel(t, {
+  const kernel = await start(t, {
     reuse: { root: first.root, home: first.home, workspace: first.workspace },
     env: { AGENTHUB_SCHEDULE_TEST_CLOCK: `${Math.round(at - Date.now())},50` },
   });
@@ -142,7 +162,8 @@ describe('a scheduled task that falls due while the user is away', { skip }, () 
     for (const [content, [call, ...more]] of [[LIGHT, said], [STATUS, asked]] as const) {
       const args = call.args as string[];
       assert.deepEqual([args[0], args.slice(2, -1), more.length], ['-p', EXACT, 0], content);
-      assert.match(args.at(-1)!, /supervisor-mcp\.json|mcp/);
+      const own = path.join(kernel.home, '.agenthub', 'mcp', 'supervisor-mcp.json');
+      assert.equal(realpathSync.native(args.at(-1)!), realpathSync.native(own), `${content}: the kernel's own MCP file`);
     }
     assert.ok(!planned.some(c => (c.args as string[]).includes('--disallowedTools')), 'nor is planning called any other way');
   });
@@ -205,7 +226,7 @@ describe('a scheduled task that falls due while the user is away', { skip }, () 
   });
 
   it('the member says that a sentence waits as long as its card does, however the card goes', { timeout: 300_000 }, async t => {
-    let kernel = await startFlowKernel(t, { script: SCRIPT });
+    let kernel = await start(t, { script: SCRIPT });
     const codex = async () => (await kernel.api<any>('GET /api/agents')).body.agents.find((a: any) => a.id === 'codex').status;
     const held = async () => {
       const id = await open(kernel, 'codex');
@@ -248,7 +269,7 @@ describe('a scheduled task that falls due while the user is away', { skip }, () 
     // After a restart the conversation still says it, the member does not, and putting it away goes as before.
     const kept = await held();
     await kernel.stop();
-    kernel = await startFlowKernel(t, { reuse: { root: kernel.root, home: kernel.home, workspace: kernel.workspace } });
+    kernel = await start(t, { reuse: { root: kernel.root, home: kernel.home, workspace: kernel.workspace } });
     assert.deepEqual([(await detail(kernel, kept.id)).session.planStatus, await codex()], ['AWAITING_TURN_START', 'IDLE']);
     await putAway(kept.id, kept.card);
     assert.deepEqual([(await detail(kernel, kept.id)).session.planStatus, await codex()], ['IDLE', 'IDLE']);
