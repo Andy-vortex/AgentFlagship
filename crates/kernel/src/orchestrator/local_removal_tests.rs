@@ -50,3 +50,26 @@ async fn a_conversation_says_that_the_removal_of_its_project_stopped() {
         f.end().await;
     }
 }
+
+// D1: whoever brings the copy up to date, the conversation says what was put aside, once, and where it is.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_conversation_says_what_was_put_aside() {
+    for approving in [false, true] {
+        let f = Fixture::new("l13b-aside").await;
+        f.card("plan_a", json!({})).await;
+        std::fs::write(f.mirror.join("草稿.txt"), "只在这里").unwrap();
+        if approving {
+            f.approve("plan_a").await.unwrap();
+        } else {
+            drop(plans::planning_folder(&f.state, &f.session, &f.user.to_string_lossy()).await.unwrap());
+        }
+        let said: Vec<String> = events(&f).await.into_iter().filter(|said| said.contains("草稿.txt")).collect();
+        assert_eq!(said.len(), 1, "{said:?}");
+        let place = f.mirror.with_file_name("set-aside");
+        assert!(said[0].contains(&*place.to_string_lossy()), "{said:?}");
+        let when = std::fs::read_dir(&place).unwrap().next().unwrap().unwrap().path();
+        assert_eq!(std::fs::read_to_string(when.join("草稿.txt")).unwrap(), "只在这里");
+        assert!(!f.mirror.join("草稿.txt").exists());
+        f.end().await;
+    }
+}

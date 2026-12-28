@@ -450,7 +450,7 @@ fn explain(id: &str, error: MirrorError) -> Problem {
     };
     match &error {
         MirrorError::Cancelled | MirrorError::Scan(ScanError::Cancelled) => cancelled(),
-        MirrorError::HalfWritten(why) => Problem::new("LOCAL_PROJECT_IN_USE", why.clone()),
+        MirrorError::HalfWritten(why) | MirrorError::OnlyHere(why) => Problem::new("LOCAL_PROJECT_IN_USE", why.clone()),
         MirrorError::DiskFull => Problem::new("LOCAL_PROJECT_DISK_FULL", "磁盘空间不够，这次导入已撤销，你的文件夹没有动过"),
         MirrorError::Scan(ScanError::GitRepository { .. }) => Problem::new("LOCAL_FOLDER_IS_GIT", error.to_string()),
         MirrorError::Scan(ScanError::NotADirectory | ScanError::NotAbsolute) => {

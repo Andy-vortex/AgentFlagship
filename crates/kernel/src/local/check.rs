@@ -36,12 +36,11 @@ use crate::util;
 
 /// Names in a sentence; the digest and the count are of all.
 const NAMED: usize = 5;
-/// For asking the user's folder about every file; a network drive can take minutes to say that it is gone.
 /// Names in the detail of a finding that nothing else can tell more of.
+const LISTED: usize = 200;
 /// Of this start alone.
 static THIS_START: LazyLock<[u8; 16]> = LazyLock::new(util::random_bytes);
 /// For asking the user's folder about every file; a network drive can take minutes to say that it is gone.
-const LISTED: usize = 200;
 const PATIENCE: Duration = Duration::from_secs(20);
 /// What an import that never began leaves, and what the system itself puts into folders.
 const NOTHING: [&str; 5] = ["report.json", "report.json.tmp", ".DS_Store", "Thumbs.db", "desktop.ini"];
@@ -192,8 +191,8 @@ impl Check {
         let mut add = |text: &str| {
             hash.update((text.len() as u64).to_le_bytes());
             hash.update(text.as_bytes());
-        add(&util::hex(&*THIS_START));
         };
+        add(&util::hex(&*THIS_START));
         add(&asked.text());
         add(&self.path.to_string_lossy());
         for one in &self.found {
@@ -437,7 +436,8 @@ fn beside(base: &Path, watch: &Watch) -> Beside {
             unsure.extend(inside.unsure.into_iter().map(full));
         }
         let inside = inside.files;
-        let ours = [JOURNAL, HISTORY, REPLACED].contains(&name.as_str()) || name.starts_with(mirror::STAGING_PREFIX);
+        let ours =
+            [JOURNAL, HISTORY, REPLACED, mirror::aside::SET_ASIDE].contains(&name.as_str()) || name.starts_with(mirror::STAGING_PREFIX);
         // Empty folders of ours.
         if inside.is_empty() && ours {
             continue;
@@ -462,6 +462,14 @@ fn beside(base: &Path, watch: &Watch) -> Beside {
                 name: one.name.split_once('/').map_or(one.name.clone(), |(_, name)| name.to_string()),
                 stamp: one.stamp,
             })),
+            mirror::aside::SET_ASIDE => {
+                let text = format!("有 {} 个从这一份里挪出来的文件，更新时怕弄丢留在这里的：", inside.len());
+                let seen: Vec<Seen> = inside
+                    .into_iter()
+                    .map(|one| Seen { name: one.name.split_once('/').map_or(one.name.clone(), |(_, name)| name.into()), stamp: one.stamp })
+                    .collect();
+                found.push(Found::of("setAside", text + &some(&seen), seen).with(path.to_string_lossy()));
+            }
             _ if ours => {
                 let text = "有一次没做完的导入留下的文件".to_string();
                 found.push(Found::of("partial", text, inside).with(path.to_string_lossy()));

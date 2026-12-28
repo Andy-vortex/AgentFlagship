@@ -161,7 +161,7 @@ pub fn drop_export(area: &Area) -> Result<(), MirrorError> {
     area.drop_staging(&area.base().join(EXPORT_DIR))
 }
 
-fn same_bytes(source: &dyn Source, theirs: &Path, ours: &Path) -> io::Result<bool> {
+pub(super) fn same_bytes<S: Source + ?Sized>(source: &S, theirs: &Path, ours: &Path) -> io::Result<bool> {
     let (mut a, mut b) =
         (io::BufReader::with_capacity(1 << 18, source.read(theirs)?), io::BufReader::with_capacity(1 << 18, File::open(ours)?));
     loop {
@@ -224,9 +224,10 @@ pub async fn mark_back(area: &Area) -> Result<(), MirrorError> {
 async fn commit_back(area: &Area, files: &[Back], anyway: bool) -> Result<bool, MirrorError> {
     let mirror = area.mirror();
     area.free_of_links()?;
-    if !status(&mirror, SYNC_GIT_LIMIT).await?.is_empty() {
+    if !aside::differing(&mirror).await?.is_empty() {
         restore(area, &mirror, "HEAD").await?;
     }
+    let before = head(&mirror).await?;
     let recorded = async {
         // Without bytes only the mode changed: git has this content already.
         let kept: Vec<(&str, &str, &PathBuf)> = files
@@ -258,7 +259,7 @@ async fn commit_back(area: &Area, files: &[Back], anyway: bool) -> Result<bool, 
         Ok(changed)
     }
     .await;
-    restore(area, &mirror, "HEAD").await?;
+    restore_with(area, &mirror, "HEAD", &scan::Native, Known::From(&before)).await?;
     recorded
 }
 

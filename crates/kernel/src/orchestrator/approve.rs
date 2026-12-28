@@ -131,7 +131,9 @@ async fn carry_out(state: &Shared, session_id: &str, req: &Value) -> Result<(), 
     let approval = match &hold {
         None => approval_workspace(&workspace).await,
         Some(hold) => {
-            let mut facts = hold.sync(state).await?;
+            let synced = hold.sync(state).await;
+            super::plans::tell_set_aside(state, session_id, hold.set_aside()).await;
+            let mut facts = synced?;
             // This function runs for the user's own approval only; a plan that starts without one goes
             // through `plans.rs` and never gets this mark. `batch_review` writes back only with it.
             facts.insert("userApproved".into(), json!(true));

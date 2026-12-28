@@ -71,6 +71,16 @@ pub(super) async fn tell_stopped_removal(state: &Shared, session_id: &str, works
     }
 }
 
+/// Something only the internal copy had was put aside before it was brought up to date: the conversation says what and where.
+pub(super) async fn tell_set_aside(state: &Shared, session_id: &str, text: Option<String>) {
+    let Some(text) = text else { return };
+    let sid = session_id.to_string();
+    match state.db.call(move |conn| store::add_message(conn, &sid, ("system", "本地文件夹"), "SYSTEM_EVENT", &text)).await {
+        Ok(message) => emit(state, "MESSAGE_ADDED", "message", message),
+        Err(error) => crate::logging::warn("LOCAL", "没能在会话里说明有内容挪到了旁边", json!({ "error": msg(error) })),
+    }
+}
+
 /// The folder a planning of this session reads (`local::work::planning`). When the internal copy of a
 /// local folder project could not be brought up to date, a message in the session says so. The second one is to be kept
 /// until nothing reads there any more: the copy is not deleted before.
@@ -79,13 +89,14 @@ pub(super) async fn planning_folder(
     session_id: &str,
     workspace: &str,
 ) -> StepResult<(String, crate::local::work::Reading)> {
-    let (folder, reading, note) = match crate::local::work::planning(state, workspace).await {
-        Ok(planning) => (planning.folder, planning.reading, planning.note),
+    let (folder, reading, note, aside) = match crate::local::work::planning(state, workspace).await {
+        Ok(planning) => (planning.folder, planning.reading, planning.note, planning.aside),
         Err(why) => {
             tell_stopped_removal(state, session_id, workspace, &why).await;
             return Err(why);
         }
     };
+    tell_set_aside(state, session_id, aside).await;
     if let Some(note) = note {
         let sid = session_id.to_string();
         let added = state.db.call(move |conn| store::add_message(conn, &sid, ("system", "本地文件夹"), "SYSTEM_EVENT", &note)).await;
@@ -377,7 +388,10 @@ pub(super) async fn propose(state: &Shared, p: Proposal) -> StepResult<()> {
             let workspace = session["workspacePath"].as_str().unwrap_or_default();
             match crate::local::work::approve_now(state, workspace).await {
                 Ok(None) => (Some(super::managed::approval_workspace(workspace).await), None),
-                Ok(Some((hold, facts))) => (Some(facts), Some(hold)),
+                Ok(Some((hold, facts))) => {
+                    tell_set_aside(state, &p.session_id, hold.set_aside()).await;
+                    (Some(facts), Some(hold))
+                }
                 // A local folder that cannot start now: the plan is kept as a card to approve later.
                 Err(message) => {
                     tell_stopped_removal(state, &p.session_id, workspace, &message).await;

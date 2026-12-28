@@ -100,7 +100,9 @@ pub async fn dispatch(state: &Shared, session_id: &str, tasks: &[Value], goal: &
         return Ok(()); // started by another call while this one waited
     }
     if let Some(hold) = held.as_ref().filter(|_| snapshot.is_null()) {
-        hold.sync(state).await?;
+        let synced = hold.sync(state).await;
+        super::plans::tell_set_aside(state, session_id, hold.set_aside()).await;
+        synced?;
     }
     let mark = match &local {
         Some(project) => Some(work::mark(state, project, &opts.run_id).await?),

@@ -2,7 +2,8 @@
 //! Git repository at `<data>/local/<id>/mirror`, on branch `main`, holding the files the scanner
 //! admitted, byte for byte. `import` builds it in a folder of its own next to that place and moves
 //! it there only when everything worked; `sync` brings it up to date and, when anything fails, puts
-//! it back exactly at the commit it had. The user's folder is only read (`Source`); every write goes
+//! it back exactly at the commit it had; what somebody else left in it goes out of the way first
+//! (`mirror/aside.rs`). The user's folder is only read (`Source`); every write goes
 //! through `Area`, which refuses any path outside the project's data folder, and a test reads this
 //! file to hold that. The only program started is git, through the kernel's child process layer
 //! (`worktree::git_limited`: no window, no prompt, a time limit). `jobs.rs` calls it for the
@@ -13,11 +14,15 @@ use std::fs::{self, File, Metadata};
 use std::io::{self, Read, Write};
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
+
+use serde_json::json;
 
 use super::scan::{self, Admission, CLOUD_ATTRIBUTES, Entry, Probe, ScanError, ScanOptions, ScanReport, Skipped, UserApproval};
 use super::{files, mirror_config, registry};
-use crate::worktree;
+use crate::{logging, worktree};
+use aside::Known;
 
 /// The mirror's folder name inside the project's data folder.
 pub const MIRROR_DIR: &str = "mirror";
@@ -111,6 +116,8 @@ pub enum MirrorError {
     Unclean(String),
     /// A write-back or an undo stopped in the middle and could not be ended; the words for the user.
     HalfWritten(String),
+    /// Something in the mirror is nowhere else and could not be put aside, so nothing was cleared; the words for the user.
+    OnlyHere(String),
 }
 
 impl std::fmt::Display for MirrorError {
@@ -128,7 +135,7 @@ impl std::fmt::Display for MirrorError {
             MirrorError::DiskFull => write!(f, "磁盘空间不够，已撤销这次导入"),
             MirrorError::Io(e) => write!(f, "保存文件失败: {e}"),
             MirrorError::Git(e) => write!(f, "git 失败: {e}"),
-            MirrorError::HalfWritten(why) => write!(f, "{why}"),
+            MirrorError::HalfWritten(why) | MirrorError::OnlyHere(why) => write!(f, "{why}"),
             MirrorError::Unclean(e) => write!(f, "程序里保存的那一份记录后仍有差异: {e}"),
         }
     }
@@ -216,6 +223,8 @@ pub struct Outcome {
 pub struct Area {
     base: PathBuf,
     root: PathBuf,
+    /// The files `place` has put into the mirror, as they were then: size and time.
+    placed: Arc<Mutex<BTreeMap<PathBuf, (u64, Option<SystemTime>)>>>,
 }
 
 /// `path` with its real spelling: the longest existing ancestor through `registry::normalize`, the
@@ -266,7 +275,7 @@ impl Area {
         if base.starts_with(&root) || root.starts_with(&base) {
             return Err(MirrorError::Overlap);
         }
-        Ok(Area { base, root })
+        Ok(Area { base, root, placed: Arc::default() })
     }
 
     pub fn base(&self) -> &Path {
@@ -345,6 +354,12 @@ impl Area {
         Ok(())
     }
 
+    /// `path` is a file this area has put there, and nobody has changed it since.
+    fn has_placed(&self, path: &Path, now: &Metadata) -> bool {
+        let placed = self.placed.lock().unwrap_or_else(|p| p.into_inner());
+        placed.get(path).is_some_and(|(len, modified)| modified.is_some() && (*len, *modified) == (now.len(), now.modified().ok()))
+    }
+
     // --- Area: every write of this module is below this line ---
 
     /// Creates the data folder (0700 on Linux and macOS: the mirror holds copies of the user's files).
@@ -415,7 +430,33 @@ impl Area {
         if fs::symlink_metadata(dest).is_ok_and(|m| m.is_dir()) {
             fs::remove_dir(dest).map_err(|e| io_error("删空文件夹", e))?;
         }
-        fs::rename(tmp, dest).map_err(|e| io_error("保存文件", e))
+        let filled = fs::symlink_metadata(tmp).ok();
+        fs::rename(tmp, dest).map_err(|e| io_error("保存文件", e))?;
+        if let Some(meta) = filled {
+            let as_put = (meta.len(), meta.modified().ok());
+            self.placed.lock().unwrap_or_else(|p| p.into_inner()).insert(dest.to_path_buf(), as_put);
+        }
+        Ok(())
+    }
+
+    /// Moves a file, a link or a whole folder of the mirror to `dest`, where nothing is: all of it or nothing.
+    fn move_out(&self, path: &Path, dest: &Path) -> Result<(), MirrorError> {
+        self.check(path)?;
+        self.check(dest)?;
+        if let Some(parent) = dest.parent() {
+            fs::create_dir_all(parent).map_err(|e| io_error("建文件夹", e))?;
+        }
+        let mut last = Ok(());
+        for attempt in 0..3 {
+            if attempt > 0 {
+                std::thread::sleep(MOVE_PAUSE);
+            }
+            match fs::rename(path, dest) {
+                Ok(()) => return Ok(()),
+                Err(e) => last = Err(io_error("挪开文件", e)),
+            }
+        }
+        last
     }
 
     /// Removes a file, then every folder above it that became empty, up to (not including) `top`.
@@ -869,9 +910,21 @@ async fn build(
     })
 }
 
-/// Puts the mirror back at `commit` with nothing else in its working tree.
+/// Puts the mirror back at `commit` with nothing else in its working tree. What is only there is put aside first; when
+/// that cannot be done, the mirror stays as it is.
 async fn restore(area: &Area, mirror: &Path, commit: &str) -> Result<(), MirrorError> {
+    restore_with(area, mirror, commit, &scan::Native, Known::Nothing).await
+}
+
+async fn restore_with<S: Source + ?Sized>(
+    area: &Area,
+    mirror: &Path,
+    commit: &str,
+    source: &S,
+    known: Known<'_>,
+) -> Result<(), MirrorError> {
     area.free_of_links()?;
+    aside::clear_the_way(area, mirror, commit, source, known).await?;
     area.discard(&mirror.join(".git").join(COPY_TMP))?;
     git(mirror, &["reset", "--quiet", "--hard", commit], SYNC_GIT_LIMIT).await?;
     git(mirror, &["clean", "--quiet", "-ffdx"], SYNC_GIT_LIMIT).await?;
@@ -898,9 +951,9 @@ pub async fn sync(
         return Err(MirrorError::NotImported);
     }
     area.free_of_links()?;
-    let repaired = !status(&mirror, SYNC_GIT_LIMIT).await?.is_empty();
+    let repaired = !aside::differing(&mirror).await?.is_empty();
     if repaired {
-        restore(area, &mirror, "HEAD").await?;
+        restore_with(area, &mirror, "HEAD", source, Known::Nothing).await?;
     }
     let report = scan_and_admit(area, options, source, approval, cancel, progress)?;
     // The rules may have changed since the import (L4: `PATCH /api/local-projects/{id}`).
@@ -913,7 +966,9 @@ pub async fn sync(
         }
         Err(e) => {
             // When even the reset fails, the next sync finds the mirror unclean and resets it first.
-            let _ = restore(area, &mirror, &before).await;
+            if let Err(why) = restore_with(area, &mirror, &before, source, Known::Placed).await {
+                logging::warn("LOCAL", "内部副本没有退回更新之前的样子，下次更新前会再试", json!({ "error": why.to_string() }));
+            }
             Err(e)
         }
     }
@@ -1019,6 +1074,7 @@ async fn update(
     })
 }
 
+pub mod aside;
 pub mod out;
 
 #[cfg(test)]

@@ -18,7 +18,7 @@ use super::cleanup::Name;
 use super::files;
 use super::jobs;
 use super::lock::{self, FileLock};
-use super::mirror::MirrorError;
+use super::mirror::{self, MirrorError};
 use super::publish::blocking;
 use super::registry::{self, LocalProject, Status};
 use super::removal;
@@ -324,6 +324,8 @@ pub struct Planning {
     pub folder: String,
     /// For the user, when the copy could not be brought up to date first.
     pub note: Option<String>,
+    /// For the user, when something only the copy had was put aside.
+    pub aside: Option<String>,
     /// To keep for as long as anything reads there.
     pub reading: Reading,
 }
@@ -371,7 +373,7 @@ async fn copy_of(state: &Shared, project: &LocalProject, mine: bool) -> Result<S
 /// works on it, someone keeps it for long, or the user has to be asked; then it is used as it is.
 pub async fn planning(state: &Shared, folder: &str) -> Result<Planning, String> {
     let Some(project) = registered(state, folder).await? else {
-        return Ok(Planning { folder: folder.to_string(), note: None, reading: Reading(None) });
+        return Ok(Planning { folder: folder.to_string(), note: None, aside: None, reading: Reading(None) });
     };
     ready(state, &project, false).await?;
     // Before the copy is brought up to date: from then on it is there until the planning is over.
@@ -394,7 +396,12 @@ pub async fn planning(state: &Shared, folder: &str) -> Result<Planning, String> 
         let at = at.map_or_else(|| "上次导入时".to_string(), |t| t.format("%Y-%m-%d %H:%M").to_string());
         format!("这次规划看的是 {at} 程序里保存的那一份，在那之后你对文件夹的改动，规划时看不到。没有先更新的原因：{why}")
     });
-    Ok(Planning { folder: copy, note, reading })
+    Ok(Planning { folder: copy, note, aside: set_aside(&project), reading })
+}
+
+/// What was put aside in the copy and no conversation was told of yet (`mirror::aside`).
+fn set_aside(project: &LocalProject) -> Option<String> {
+    mirror::aside::news(project.mirror_path.parent()?)
 }
 
 /// `hold` and `sync` in one step, for a plan that needs no card.
@@ -407,6 +414,11 @@ pub async fn approve_now(state: &Shared, folder: &str) -> Result<Option<(Hold, M
 impl Hold {
     pub fn project(&self) -> &LocalProject {
         &self.project
+    }
+
+    /// For the user, once: what a sync has put aside because only the copy had it.
+    pub fn set_aside(&self) -> Option<String> {
+        set_aside(&self.project)
     }
 
     /// Whether `run` worked on this project: its folder's place may lead to another project by now.
@@ -611,7 +623,7 @@ fn told(error: &MirrorError) -> String {
         MirrorError::NeedsApproval(r) => {
             format!("你的文件夹现在有 {} 个文件，超出了你同意过的大小，需要你先在项目里刷新并重新确认。", r.total_files)
         }
-        MirrorError::HalfWritten(why) => why.clone(),
+        MirrorError::HalfWritten(why) | MirrorError::OnlyHere(why) => why.clone(),
         MirrorError::Refused(_) => "你的文件夹现在太大，不能派工；请先把不需要的大文件夹加入忽略。".into(),
         e => format!("更新程序里保存的那一份没有成功：{e}。你的文件夹没有改动，请重试。"),
     }

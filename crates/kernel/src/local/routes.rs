@@ -243,10 +243,12 @@ async fn read(State(state): State<Shared>, UrlPath(id): UrlPath<String>) -> ApiR
     let row = load(&state, &id).await?;
     let worker = state.clone();
     let root = row.root_path.clone();
-    let (report, volume) =
-        tokio::task::spawn_blocking(move || (jobs::report(&worker.data_dir, &id), volume::look(&root, &worker.data_dir)))
-            .await
-            .map_err(|e| ApiError::internal(e.to_string()))?;
+    let (report, volume, aside) = tokio::task::spawn_blocking(move || {
+        let aside = files::base(&worker.data_dir, &id).map_or_else(|| json!([]), |base| super::mirror::aside::list(&base));
+        (jobs::report(&worker.data_dir, &id), volume::look(&root, &worker.data_dir), aside)
+    })
+    .await
+    .map_err(|e| ApiError::internal(e.to_string()))?;
     // Not in the same go: a disk that does not answer must not keep the report back.
     let folder = away::look(&row.root_path).await;
     let content = report.as_ref().and_then(|r| r["totalBytes"].as_u64());
@@ -255,6 +257,7 @@ async fn read(State(state): State<Shared>, UrlPath(id): UrlPath<String>) -> ApiR
     answer["volume"] = volume::json(&volume, content);
     answer["defaultRules"] = view::default_rules();
     answer["folder"] = folder.json();
+    answer["setAside"] = aside;
     Ok(json_response(StatusCode::OK, answer))
 }
 
@@ -382,10 +385,10 @@ async fn ask(state: &Shared, row: &LocalProject, seen: &str, watch: &Arc<Watch>)
         Ok(if is_rest { name.as_going() } else { name })
     });
     let name = name.await.map_err(ApiError::internal)?.map_err(held)?;
+    work::whole_again(state, row).await?;
     let (at, root) = (name.path(&state.data_dir), row.root_path.clone());
     if let Err(error) = blocking(move || files::is_ours(&at, &root)).await.map_err(ApiError::internal)? {
         let problem = Problem::new(removal::FAILED, "程序里保存的那一份不在它该在的位置，可能被换成了链接。一个文件都没删");
-    work::whole_again(state, row).await?;
         let (target, stored) = (row.id.clone(), problem.stored());
         state.db.call(move |conn| Ok(registry::set_status(conn, &target, Status::Failed, &stored)?)).await?;
         return Err(ApiError::conflict(problem.message, Some(removal::FAILED)).with("details", error.to_string()));
