@@ -748,11 +748,11 @@ export function Office3DView({ onEditProfile }: Office3DViewProps = {}) {
       )}
       {shopOpen && (
         <ShopPanel onClose={() => { lookAt(''); closeShop(); }} lookAt={lookAt} returnTo={shopBtnRef} defaultMemberId={openId}
-          onOpenWardrobe={id => openWardrobe(id)} onOpenArrange={page => { closeShop(); setArrangePage(page); setArranging(true); }} visibleIds={shown.map(m => m.id)} seePet={seePet} place={broken ? undefined : placeControl} viewWidth={viewWidth} />
+          onOpenWardrobe={id => openWardrobe(id)} onOpenArrange={page => { lookAt(''); closeShop(); setArrangePage(page); setArranging(true); }} visibleIds={shown.map(m => m.id)} seePet={seePet} place={broken ? undefined : placeControl} viewWidth={viewWidth} />
       )}
       {wardrobeMember && !broken && (
         <WardrobePanel memberId={wardrobeMember} memberIds={shown.map(m => m.id)} onPickMember={showWardrobe} onClose={() => showWardrobe(null)}
-          returnTo={wardrobeBtnRef} onOpenShop={id => openShop({ tab: 'apparel', memberId: id })} workCame={dressingNow.came} onLateResult={setOutfitNote} onGearPage={setGearPage} />
+          returnTo={wardrobeBtnRef} onOpenShop={id => { lookAt(''); openShop({ tab: 'apparel', memberId: id }); }} workCame={dressingNow.came} onLateResult={setOutfitNote} onGearPage={setGearPage} />
       )}
       <OutfitNotice text={outfitNote} onDismiss={() => setOutfitNote('')} />
       <DeskInbox actions={signals.actions} connected={connected} batches={data.batches} />
