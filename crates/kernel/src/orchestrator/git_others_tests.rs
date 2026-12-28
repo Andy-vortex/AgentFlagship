@@ -348,7 +348,7 @@ async fn a_registration_that_cannot_be_read_speaks_against_a_folder_of_its_name_
         let receipt = run.receipt(&mine, &member, &task).await;
         let staged = run.stage(&member, Some(&scope)).await;
         drop(held);
-        let unsure = |told: &str| told.contains("看不出 src/inner 是不是另一个工作树 / 仓库（");
+        let unsure = |told: &str| told.contains("看不出 src/inner 是不是另一个工作树 / 仓库（") && !told.contains("..");
         assert!(receipt["status"] != "PASSED" && unsure(receipt["summary"].as_str().unwrap()), "{state}: {receipt}");
         assert!(staged.as_ref().is_err_and(|told| unsure(told)), "{state}: {staged:?}");
         std::fs::remove_dir_all(&inner.execution_path).unwrap();
@@ -483,5 +483,238 @@ async fn a_run_leaves_the_settings_of_the_users_repository_as_they_were() {
     assert_eq!(settings(), before, "after it was merged");
     run.candidate.close(false).await.unwrap();
     assert_eq!(settings(), before, "after the run");
+    run.end().await;
+}
+
+/// How the kernel makes room for the next try of a member.
+enum Room {
+    TakenAway,
+    /// The whole folder is kept somewhere else.
+    MovedAside,
+}
+
+const PKG: &str = "src/pkg";
+
+/// The second try of a member, at the place of the first one, which had made a work tree of its own at `PKG`. Git still
+/// has the registration of that; it is given back.
+async fn second_try(run: &Run, name: &str, room: &Room) -> (Context, PathBuf) {
+    let first = run.member(name).await;
+    let inner = Context { execution_path: first.execution_path.join(PKG), ..first.clone() };
+    std::fs::create_dir(first.execution_path.join("src")).unwrap();
+    git(&run.dir, &["worktree", "add", "-q", "--detach", &inner.execution_path.to_string_lossy(), &run.first]).await;
+    let old = entry(&inner);
+    std::fs::write(inner.execution_path.join("unsaved.txt"), "没存过的\n").unwrap();
+    match room {
+        Room::TakenAway => run.trees.cleanup(&first).await,
+        Room::MovedAside => {
+            let aside = first.execution_path.with_file_name(format!("{name}-kept"));
+            let [from, to] = [&first.execution_path, &aside].map(|p| p.to_string_lossy().into_owned());
+            git(&run.dir, &["worktree", "move", &from, &to]).await;
+            git(&run.dir, &["branch", "-m", &format!("agentoffice/{name}"), &format!("kept/{name}")]).await;
+        }
+    }
+    assert!(!first.execution_path.exists() && old.join("gitdir").exists(), "the scene: the registration was left behind");
+    let second = run.member(name).await;
+    assert_eq!(second.execution_path, first.execution_path);
+    std::fs::create_dir(second.execution_path.join("src")).unwrap();
+    (second, old)
+}
+
+fn set_time(file: &Path, by: fn(std::time::SystemTime) -> std::time::SystemTime) {
+    let open = std::fs::File::options().write(true).open(file).unwrap();
+    open.set_modified(by(std::time::SystemTime::now())).unwrap();
+}
+
+const LIST: &str = "agentoffice-registered-before.json";
+const DAY: std::time::Duration = std::time::Duration::from_secs(86_400);
+
+/// The receipt and the taking in of a member that has written its own file and what is at `PKG`.
+async fn both(run: &Run, name: &str, member: &Context) -> (Value, Result<Vec<String>, String>) {
+    let scope = [format!("{name}.txt"), PKG.to_string()];
+    let task = json!({"role": "implement", "targetFiles": [scope[0]], "writeScope": scope});
+    (run.receipt(name, member, &task).await, run.stage(member, Some(&scope)).await)
+}
+
+// Git keeps the registration of a work tree whose folder was taken away with the first try of the member. The second one
+// is given the same place, and what it puts into a folder of that name is its own.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_registration_from_before_the_members_tree_says_nothing_about_it() {
+    let run = Run::new("older").await;
+    type Then = fn(&Path);
+    let cases: [(&str, Room, Then); 5] = [
+        ("taken away", Room::TakenAway, |_| ()),
+        ("moved aside", Room::MovedAside, |_| ()),
+        ("its time set back", Room::TakenAway, |old| set_time(&old.join("gitdir"), |now| now - DAY)),
+        ("its time set on", Room::TakenAway, |old| set_time(&old.join("gitdir"), |now| now + DAY)),
+        ("locked by the user", Room::TakenAway, |old| std::fs::write(old.join("locked"), "mine").unwrap()),
+    ];
+    for (n, (scene, room, then)) in cases.into_iter().enumerate() {
+        let name = format!("m{n}");
+        let (member, old) = second_try(&run, &name, &room).await;
+        let was = std::fs::read(old.join("gitdir")).unwrap();
+        then(&old);
+        std::fs::create_dir(member.execution_path.join(PKG)).unwrap();
+        std::fs::write(member.execution_path.join(PKG).join(format!("{name}-new.txt")), "普通文件\n").unwrap();
+        let (receipt, staged) = both(&run, &name, &member).await;
+        assert_eq!(receipt["status"], "PASSED", "{scene}: {receipt}");
+        assert_eq!(staged, Ok(vec![format!("{name}.txt"), format!("{PKG}/{name}-new.txt")]), "{scene}");
+        assert_eq!(std::fs::read(old.join("gitdir")).unwrap(), was, "{scene}: the registration is not the kernel's");
+        if matches!(room, Room::MovedAside) {
+            let kept = member.execution_path.with_file_name(format!("{name}-kept")).join(PKG).join("unsaved.txt");
+            assert_eq!(std::fs::read_to_string(kept).unwrap(), "没存过的\n", "{scene}");
+        }
+    }
+    // Every work tree of a member has its list, also one that starts where the project is.
+    let member = run.trees.prepare(&run.db, &run.dir, "s1", "plain", None).await.unwrap();
+    assert!(entry(&member).join(LIST).is_file());
+    run.end().await;
+}
+
+// The other way about: a work tree that really is in the member's own came there after it, whatever its registration is
+// called and however old it looks. Its `.git` is gone here, so the registration is all that is left to tell.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_registration_made_after_the_members_tree_counts_however_old_it_looks() {
+    let run = Run::new("newer").await;
+    // Whether the new registration is the old one again to the letter, and where the tree is.
+    let cases = [
+        ("over the old one", true, PKG),
+        ("after the old one was locked", true, PKG),
+        ("after the old one was removed by hand", true, PKG),
+        ("after a prune", true, PKG),
+        ("moved to there", false, "src/moved"),
+        ("repaired there", false, "src/moved"),
+        ("led to there by a link", false, "src/moved"),
+        ("the member's own repaired", true, PKG),
+        ("the first try's one brought back", false, "src/moved"),
+    ];
+    for (n, (scene, again, place)) in cases.into_iter().enumerate() {
+        let name = format!("m{n}");
+        let beside = run.dir.with_file_name(format!("{}-beside{n}", run.dir.file_name().unwrap().to_string_lossy()));
+        let at = |path: &Path| path.to_string_lossy().into_owned();
+        // Registered somewhere else while the member's tree is made.
+        if scene.starts_with("repaired") || scene.starts_with("led") {
+            git(&run.dir, &["worktree", "add", "-q", "--detach", &at(&beside), &run.first]).await;
+        }
+        let room = if scene.contains("brought back") { Room::MovedAside } else { Room::TakenAway };
+        let (member, old) = second_try(&run, &name, &room).await;
+        let was = std::fs::read(old.join("gitdir")).unwrap();
+        let inner = member.execution_path.join(place);
+        let add = |force: &'static [&'static str]| {
+            let args = [&["worktree", "add", "-q", "--detach"], force].concat();
+            let (dir, first, to) = (run.dir.to_path_buf(), run.first.clone(), at(&member.execution_path.join(PKG)));
+            async move { git(&dir, &[&args[..], &[&to, &first]].concat()).await }
+        };
+        match scene {
+            "over the old one" => {
+                add(&["-f"]).await;
+            }
+            "after the old one was locked" => {
+                std::fs::write(old.join("locked"), "mine").unwrap();
+                add(&["-f", "-f"]).await;
+            }
+            "after the old one was removed by hand" => {
+                std::fs::remove_dir_all(&old).unwrap();
+                add(&[]).await;
+            }
+            "after a prune" => {
+                git(&run.dir, &["worktree", "prune", "--expire", "now"]).await;
+                assert!(!old.exists());
+                add(&[]).await;
+            }
+            "moved to there" => {
+                add(&["-f"]).await;
+                git(&run.dir, &["worktree", "move", &at(&member.execution_path.join(PKG)), &at(&inner)]).await;
+            }
+            "repaired there" => {
+                std::fs::rename(&beside, &inner).unwrap();
+                git(&run.dir, &["worktree", "repair", &at(&inner)]).await;
+            }
+            "the first try's one brought back" => {
+                std::fs::rename(member.execution_path.with_file_name(format!("{name}-kept")).join(PKG), &inner).unwrap();
+                git(&run.dir, &["worktree", "repair", &at(&inner)]).await;
+                assert_eq!(entry(&Context { execution_path: inner.clone(), ..member.clone() }).file_name(), old.file_name());
+            }
+            "led to there by a link" => {
+                std::fs::rename(&beside, &inner).unwrap();
+                crate::util::dir_link(&beside, &inner);
+            }
+            _ => {
+                add(&["-f"]).await;
+                git(&run.dir, &["worktree", "repair", &at(&member.execution_path)]).await;
+            }
+        }
+        let new = entry(&Context { execution_path: inner.clone(), ..member.clone() });
+        if again {
+            assert_eq!((new.file_name(), std::fs::read(new.join("gitdir")).unwrap()), (old.file_name(), was), "{scene}");
+        }
+        std::fs::remove_file(inner.join(".git")).unwrap();
+        std::fs::write(inner.join("theirs.txt"), "别人的\n").unwrap();
+        for old_looking in [false, true] {
+            if old_looking {
+                set_time(&new.join("gitdir"), |now| now - 400 * DAY);
+            }
+            let scope = [format!("{name}.txt"), "src".to_string()];
+            let task = json!({"role": "implement", "targetFiles": [scope[0]], "writeScope": scope});
+            let receipt = run.receipt(&name, &member, &task).await;
+            let staged = run.stage(&member, Some(&scope)).await;
+            assert!(names(receipt["summary"].as_str().unwrap(), place), "{scene}, {old_looking}: {receipt}");
+            assert!(receipt["status"] != "PASSED", "{scene}, {old_looking}: {receipt}");
+            assert!(staged.as_ref().is_err_and(|told| names(told, place)), "{scene}, {old_looking}: {staged:?}");
+        }
+        assert_eq!(run.candidate.source_ref().await, run.first, "{scene}");
+        // The next one begins with names that are free.
+        for left in [&new, &old] {
+            let _ = std::fs::remove_dir_all(left);
+        }
+        if scene.starts_with("led") {
+            std::fs::remove_dir(&beside).or_else(|_| std::fs::remove_file(&beside)).unwrap();
+        }
+    }
+    run.end().await;
+}
+
+// Of a tree that an earlier version made there is no list, and one that cannot be read is none. Then a registration is
+// not known to be old: the folder is refused as before, and the member told what is the matter and what it can do.
+#[tokio::test(flavor = "multi_thread")]
+async fn without_the_list_an_old_registration_is_told_as_what_it_may_be() {
+    let run = Run::new("no-list").await;
+    type Spoiled = fn(&Path);
+    let cases: [(&str, Spoiled, &str); 4] = [
+        ("none", |list| std::fs::remove_file(list).unwrap(), "没有创建时的登记名单"),
+        ("half of one", |list| std::fs::write(list, "[{\"name\":\"pkg\"").unwrap(), "读不出这个工作目录创建时的登记名单"),
+        ("one that is no list", |list| std::fs::write(list, "{}").unwrap(), "读不出这个工作目录创建时的登记名单"),
+        (
+            "an entry that could not be told",
+            |list| {
+                let mut all: Value = serde_json::from_str(&std::fs::read_to_string(list).unwrap()).unwrap();
+                all.as_array_mut().unwrap().iter_mut().for_each(|one| one["folder"] = Value::Null);
+                std::fs::write(list, all.to_string()).unwrap();
+            },
+            "这条登记没能认清",
+        ),
+    ];
+    for (n, (scene, spoil, why)) in cases.into_iter().enumerate() {
+        let name = format!("m{n}");
+        let (member, _) = second_try(&run, &name, &Room::TakenAway).await;
+        spoil(&entry(&member).join(LIST));
+        // Nothing to do with a folder of another name.
+        std::fs::write(member.execution_path.join("src/own.txt"), "普通文件\n").unwrap();
+        let scope = [format!("{name}.txt"), "src".to_string()];
+        let task = json!({"role": "implement", "targetFiles": [scope[0]], "writeScope": scope});
+        let receipt = run.receipt(&name, &member, &task).await;
+        assert_eq!(receipt["status"], "PASSED", "{scene}: {receipt}");
+        std::fs::create_dir(member.execution_path.join(PKG)).unwrap();
+        std::fs::write(member.execution_path.join(PKG).join("new.txt"), "普通文件\n").unwrap();
+        let receipt = run.receipt(&name, &member, &task).await;
+        let staged = run.stage(&member, Some(&scope)).await.unwrap_err();
+        assert_ne!(receipt["status"], "PASSED", "{scene}: {receipt}");
+        for told in [receipt["summary"].as_str().unwrap(), &staged] {
+            for part in [&format!("还有一条登记指着 {PKG}，"), "只是一个普通文件夹", why, "换一个文件夹名", "不要移动、改动或删除"]
+            {
+                assert!(told.contains(part), "{scene}: {part:?} in {told}");
+            }
+            assert!(!told.contains("还套着"), "{scene}: {told}");
+        }
+    }
     run.end().await;
 }

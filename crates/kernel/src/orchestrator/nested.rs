@@ -22,6 +22,13 @@ fn inner(folder: &str) -> String {
     )
 }
 
+/// Git still has a registration for the folder, which has no `.git`, and nothing tells whether that is an old one.
+fn left_over(folder: &str, why: &str) -> String {
+    format!(
+        "git 里还有一条登记指着 {folder}，这个文件夹自己却没有 .git：多半是以前的工作树留下的旧登记，它现在只是一个普通文件夹。但没法确认（{why}），所以它里面的文件没有收进这次交付。最简单的办法是换一个文件夹名来放；不要移动、改动或删除它和那条登记"
+    )
+}
+
 fn unsure(folder: &str, why: impl std::fmt::Display) -> String {
     format!("看不出 {folder} 是不是另一个工作树 / 仓库（{why}），它里面的文件没有收进这次交付")
 }
@@ -64,7 +71,7 @@ impl<'a> Look<'a> {
             }
             match registered.has(&path) {
                 Ok(false) => {}
-                Ok(true) => return Err(inner(folder)),
+                Ok(true) => return Err(registered.may_be_old(&path).map_or_else(|| inner(folder), |why| left_over(folder, why))),
                 Err(why) => return Err(unsure(folder, why)),
             }
             self.seen.insert(folder.into());

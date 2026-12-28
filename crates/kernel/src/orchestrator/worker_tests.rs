@@ -1129,3 +1129,52 @@ async fn a_degraded_member_that_was_given_up_says_only_that() {
     }
     exit_confirm::clear_for_test(&state);
 }
+
+/// The first try of a member makes a work tree at `pkg` in its own and is refused. The kernel takes its folder away and
+/// gives the same place to the second one, which puts plain files there. Git still has the registration of the first.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_member_told_to_rework_may_use_the_folder_where_its_last_try_made_a_work_tree() {
+    let (ws, _data, state, run_ref, mut job, _run, tid) = setup_lifecycle_fixture("worker-rework-same-folder").await;
+    let scope = json!(["b.txt", "pkg"]);
+    job.task["writeScope"] = scope.clone();
+    run_ref.lock().await.tasks[0]["writeScope"] = scope;
+    let tries: Arc<StdMutex<Vec<(std::path::PathBuf, String)>>> = Arc::default();
+    let (seen, project) = (tries.clone(), ws.to_path_buf());
+    lifecycle_with(&state, run_ref.clone(), job, move |_state, _rt, _job, thread, ctx, _timeout_s, _prompt| {
+        let (seen, project) = (seen.clone(), project.clone());
+        async move {
+            let root = ctx.execution_path.clone();
+            seen.lock().unwrap().push((root.clone(), thread["reworkReason"].as_str().unwrap_or_default().to_string()));
+            if thread["attempt"] == 1 {
+                let made =
+                    crate::worktree::git_limited(&root, &["worktree", "add", "-q", "-b", "inner", "pkg"], Duration::from_secs(10)).await;
+                assert!(made.ok, "{made:?}");
+            } else {
+                assert!(project.join(".git/worktrees/pkg/gitdir").exists(), "the scene: the registration was left behind");
+                std::fs::create_dir(root.join("pkg")).unwrap();
+            }
+            std::fs::write(root.join("pkg/new.txt"), "a plain file\n").unwrap();
+            std::fs::write(root.join("b.txt"), "mine\n").unwrap();
+            RunOutcome {
+                exit: Exit { code: Some(0), timed_out: false, started: true },
+                abandoned: None,
+                setup_failed: None,
+                prompt_chars: 0,
+                too_long: None,
+            }
+        }
+    })
+    .await;
+    let tries = tries.lock().unwrap().clone();
+    assert_eq!(tries.len(), 2, "{tries:?}");
+    assert_eq!(tries[0].0, tries[1].0, "the scene: the same place");
+    assert!(tries[1].1.contains("还套着另一个工作树 / 仓库：pkg；"), "{tries:?}");
+    let thread = get_thread(&state, &tid).await.unwrap();
+    assert_eq!((&thread["status"], &thread["attempt"]), (&json!("DONE"), &json!(2)), "{thread}");
+    let run = run_ref.lock().await;
+    let at = run.integration.as_ref().unwrap().source_ref().await;
+    for (file, content) in [("pkg/new.txt", "a plain file"), ("b.txt", "mine")] {
+        let shown = crate::worktree::git_limited(&ws, &["show", &format!("{at}:{file}")], Duration::from_secs(10)).await;
+        assert_eq!((shown.ok, shown.stdout.trim()), (true, content), "{file}: {shown:?}");
+    }
+}

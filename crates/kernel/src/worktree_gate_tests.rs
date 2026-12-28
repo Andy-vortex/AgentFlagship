@@ -400,7 +400,9 @@ async fn a_registration_is_known_by_the_name_of_its_folder() {
     let registry = repo.dir.join(".git/worktrees");
     std::fs::create_dir_all(&registry).unwrap();
     let names = || std::fs::read_dir(&registry).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect::<BTreeSet<_>>();
-    for (n, name) in ["inner", "inner", "Inner 2", "a.b~1", "x.lock", "中 文", "@{", ".dot"].into_iter().enumerate() {
+    for (n, name) in
+        ["inner", "inner", "Inner 2", "a.b~1", "x.lock", "中 文", "@{", ".dot", "y.LOCK", "z.LOCK.lock"].into_iter().enumerate()
+    {
         let before = names();
         let place = repo.plain.join(format!("in{n}")).join(name);
         let done = git(&repo.dir, &["worktree", "add", "-q", "--detach", &place.to_string_lossy()]).await;

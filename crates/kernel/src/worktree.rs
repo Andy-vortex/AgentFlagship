@@ -24,7 +24,7 @@ pub mod answers;
 #[path = "worktree_gate.rs"]
 mod gate;
 pub use answers::{Answers, NoAnswer, Place, WorkTree};
-pub use gate::{Registered, registered_below};
+pub use gate::{Registered, before, registered_below};
 
 /// [`gate::registers`].
 pub fn registers(root: &Path) -> bool {
@@ -658,8 +658,10 @@ impl Worktrees {
                 return Err(WorktreeError::Exists);
             }
             let _ = std::fs::create_dir_all(self.base.join(session_id));
+            let before = before(workspace, &dir);
             let added = git(workspace, &["worktree", "add", "-b", &branch, &dir_text, &commit]).await;
             added.done().map_err(|why| WorktreeError::Create(why.told()))?;
+            before.keep(&dir);
             return Ok(Context {
                 is_git_worktree: true,
                 workspace_path: workspace.into(),
@@ -682,13 +684,14 @@ impl Worktrees {
         // A missing branch is fine here.
         let _ = delete_branch(workspace, &branch, None, GIT_TIME_LIMIT).await;
         let _ = std::fs::create_dir_all(self.base.join(session_id));
+        let before = before(workspace, &dir);
         let added = git(workspace, &["worktree", "add", "-b", &branch, &dir_text, "HEAD"]).await;
         // Never the workspace itself instead: a member would work among the user's own files.
         match added.done() {
             Err(why) if why.ended != Ended::Exited => return Err(why.into()),
             Err(why) => return Err(WorktreeError::Create(why.told())),
             Ok(()) if !dir.exists() => return Err(WorktreeError::Create("目录没有出现".into())),
-            Ok(()) => {}
+            Ok(()) => before.keep(&dir),
         }
         let mut context = Context {
             is_git_worktree: true,
