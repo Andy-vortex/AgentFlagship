@@ -1,11 +1,14 @@
 import React, { useEffect, useRef, useState } from 'react';
+import { Ban, Check, Clock, type LucideIcon } from 'lucide-react';
 import {
   invisibleCommandCharacters,
   revealInvisibleCommandCharacters,
   type WorkspaceCommandRequest,
 } from '@agent-office/shared';
 import { apiClient } from '../api/client';
+import { CommandCount, oneCommand } from './CommandCount.tsx';
 import {
+  approveWords,
   initialCommandListState,
   visibleCommandListState,
   WorkspaceCommandList,
@@ -15,14 +18,12 @@ import {
 import { oneClickPerBurst } from './oneClick.ts';
 import { agreesTo, longestWhyNot, readFirst, type NotMeant } from './pressOrigin.ts';
 
-const STATUS_LABEL: Record<WorkspaceCommandRequest['status'], { text: string; cls: string }> = {
-  pending: { text: '等你确认', cls: 'text-amber-700 dark:text-amber-300 border-amber-500/25 bg-amber-500/10' },
-  approved: { text: '已允许执行', cls: 'text-emerald-700 dark:text-emerald-400 border-emerald-500/25 bg-emerald-500/10' },
-  refused: { text: '已选择不执行', cls: 'text-ao-secondary border-ao-hairline bg-ao-elevated' },
+/** 图标和文字一起说状态，不靠颜色。 */
+const STATUS_LABEL: Record<WorkspaceCommandRequest['status'], { text: string; icon: LucideIcon; cls: string }> = {
+  pending: { text: '等你确认', icon: Clock, cls: 'text-amber-700 dark:text-amber-300 border-amber-500/25 bg-amber-500/10' },
+  approved: { text: '已允许执行', icon: Check, cls: 'text-emerald-700 dark:text-emerald-400 border-emerald-500/25 bg-emerald-500/10' },
+  refused: { text: '已选择不执行', icon: Ban, cls: 'text-ao-secondary border-ao-hairline bg-ao-elevated' },
 };
-
-/** 按钮下面留给说明的地方，按最长的那一句留：说明出现、消失，都不会推动别组的按钮。 */
-const ROOM = longestWhyNot('没有允许', '命令', '允许执行');
 
 const defaultApi: CommandListApi = {
   list: (workspacePath) => apiClient.listWorkspaceCommands(workspacePath),
@@ -35,22 +36,21 @@ function hiddenCharacters(request: WorkspaceCommandRequest): string[] {
   return [...new Set(request.commands.flatMap((c) => invisibleCommandCharacters(c.name + c.command)))];
 }
 
-/** 命令原文，不可见字符显示为转义写法，显示的就是会执行的。 */
-export function commandText(request: WorkspaceCommandRequest): string {
-  return request.commands
-    .map((c) => `${revealInvisibleCommandCharacters(c.name)}: ${revealInvisibleCommandCharacters(c.command)}`)
-    .join('\n');
-}
+/** 每条命令的原文，不可见字符显示为转义写法，显示的就是会执行的。 */
+const commandLines = (request: WorkspaceCommandRequest) =>
+  request.commands.map((c) => `${revealInvisibleCommandCharacters(c.name)}: ${revealInvisibleCommandCharacters(c.command)}`);
+
+export const commandText = (request: WorkspaceCommandRequest): string => commandLines(request).join('\n');
 
 /** 允许以后，这组命令什么时候、在哪里运行。两种来源在内核里走的是两条路（batch_review.rs、worktree.rs）。 */
 export function whatAllowingDoes(source: string): string {
   if (source === 'package.json') {
-    return '每次验收时，在应用另建的一份隔离副本里（不在你的项目文件夹里），用 npm run 运行上面的命令。副本里是执行成员这一轮改过的候选代码，命令调用的文件可能已被改写。';
+    return '每次验收时，在应用另建的一份隔离副本里（不在你的项目文件夹里），用 npm run 运行下面的命令。副本里是执行成员这一轮改过的候选代码，命令调用的文件可能已被改写。';
   }
   if (source === '.agentoffice.json') {
-    return '每次给执行成员新建工作副本时，在那份副本里（不在你的项目文件夹里）依次运行上面的命令。';
+    return '每次给执行成员新建工作副本时，在那份副本里（不在你的项目文件夹里）依次运行下面的命令。';
   }
-  return `需要用到 ${source} 里的命令时，运行上面的命令。`;
+  return `需要用到 ${source} 里的命令时，运行下面的命令。`;
 }
 
 export interface WorkspaceCommandsViewProps {
@@ -63,7 +63,7 @@ export interface WorkspaceCommandsViewProps {
 
 export const WorkspaceCommandsView: React.FC<WorkspaceCommandsViewProps> = ({ state, onRefresh, onAct, onNotMeant }) => {
   const { requests, loading, loadError, actionError, busy } = state;
-  // 说在按钮下面留好的地方（ROOM）：点的人看得到，也不会推动任何按钮。那一组已经没有了，才说在上面。
+  // 说在按钮下面留好的地方（data-room）：点的人看得到，也不会推动任何按钮。那一组已经没有了，才说在上面。
   const failed = actionError && <div role="alert" className="text-ao-caption text-red-600 dark:text-red-400">{actionError}</div>;
   const failedOn = requests.find((request) => request.id === state.actionOn)?.id;
   // 处理或重新读取时都不能点：读回来的列表可能换了位置。
@@ -97,7 +97,8 @@ export const WorkspaceCommandsView: React.FC<WorkspaceCommandsViewProps> = ({ st
         )
       ) : (
         requests.map((request) => {
-          const status = STATUS_LABEL[request.status];
+          const status = STATUS_LABEL[request.status], Icon = status.icon;
+          const lines = commandLines(request), approve = approveWords(request);
           const hidden = hiddenCharacters(request);
           return (
             <div
@@ -110,10 +111,18 @@ export const WorkspaceCommandsView: React.FC<WorkspaceCommandsViewProps> = ({ st
               {...oneClickPerBurst}
             >
               <div className="flex flex-wrap items-center gap-1.5 text-ao-caption">
-                <span className={`px-1.5 py-0.5 rounded text-ao-caption border ${status.cls}`}>{status.text}</span>
+                <span className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-ao-caption border ${status.cls}`}>
+                  <Icon aria-hidden="true" className="w-3 h-3 shrink-0" />{status.text}
+                </span>
+                <span className="text-ao-secondary">共 {lines.length} 条命令</span>
                 <span className="text-ao-secondary">来自 {request.origin}</span>
               </div>
               <div className="text-ao-caption text-ao-secondary break-all">项目：{revealInvisibleCommandCharacters(request.workspaceKey)}</div>
+              {/* 说明放在命令上面：命令的末尾紧挨着按钮，窗口再小、再放大，按钮在眼前时也看得到命令。 */}
+              <ul className="list-disc pl-4 text-ao-caption text-ao-secondary space-y-0.5">
+                <li>{request.status === 'approved' ? '已允许' : '允许后'}：{whatAllowingDoes(request.source)}</li>
+                <li>撤销：删掉这条记录，不再运行，下次遇到会重新询问。已经运行过的，造成的改动撤不回来。</li>
+              </ul>
               {hidden.length > 0 && (
                 <div className="text-ao-caption text-red-600 dark:text-red-400">
                   含看不见的字符（{hidden.join('、')}），下面已显示为转义写法。显示的和实际执行的可能不一样，不会执行。
@@ -126,12 +135,10 @@ export const WorkspaceCommandsView: React.FC<WorkspaceCommandsViewProps> = ({ st
                 // break-spaces：一长串空格照样占地方，不会缩成一个看着像换行的断口。
                 style={{ direction: 'ltr', unicodeBidi: 'bidi-override' }}
                 className="text-ao-caption font-mono text-ao-primary whitespace-break-spaces break-all bg-ao-canvas border border-ao-hairline rounded p-2">
-                {commandText(request)}
+                {lines.map((line, i) => <React.Fragment key={i}>{i > 0 && '\n'}<span {...oneCommand}>{line}</span></React.Fragment>)}
               </pre>
-              <ul className="list-disc pl-4 text-ao-caption text-ao-secondary space-y-0.5">
-                <li>{request.status === 'approved' ? '已允许' : '允许后'}：{whatAllowingDoes(request.source)}</li>
-                <li>撤销：删掉这条记录，不再运行，下次遇到会重新询问。已经运行过的，造成的改动撤不回来。</li>
-              </ul>
+              {/* 允许以后也留着：少了这一行，下面各组会往上移。 */}
+              <CommandCount count={lines.length} words={lines.join('\n')} />
               {/* 「允许执行」单独在左边，别的按钮（包括上面的「刷新」）都靠右：列表怎么上下移动，它都不会到别的按钮待过的位置。
                   位置以外的情况由 pressOrigin.ts 挡住。 */}
               <div className="flex items-center justify-between gap-6">
@@ -144,7 +151,7 @@ export const WorkspaceCommandsView: React.FC<WorkspaceCommandsViewProps> = ({ st
                       {...agreesTo(`${request.id} ${request.contentHash}`, () => onAct(request, 'approve'), (why) => onNotMeant(request, 'approve', why))}
                       className="h-6 px-2.5 rounded-md border border-emerald-500/30 bg-emerald-500/10 text-ao-caption text-emerald-700 dark:text-emerald-300 cursor-pointer disabled:opacity-50 disabled:pointer-events-none"
                     >
-                      允许执行
+                      {approve}
                     </button>
                   )}
                 </div>
@@ -170,9 +177,9 @@ export const WorkspaceCommandsView: React.FC<WorkspaceCommandsViewProps> = ({ st
                   </button>
                 </div>
               </div>
-              {/* 占满整行，不放在两边按钮中间：那里的宽度随按钮多少变，留的地方就会变高变矮，推动下面各组。 */}
+              {/* 按最长的那一句留地方：说明出现、消失，都不会推动别组的按钮。占满整行，不放在两边按钮中间：那里的宽度随按钮多少变，留的地方就会变高变矮，推动下面各组。 */}
               <div
-                data-room={ROOM}
+                data-room={longestWhyNot('没有允许', '命令', approve)}
                 className="grid text-ao-caption [&>*]:[grid-area:1/1] before:[grid-area:1/1] before:invisible before:content-[attr(data-room)]"
               >
                 {failedOn === request.id && failed}

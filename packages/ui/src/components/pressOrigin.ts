@@ -16,6 +16,7 @@
 //   the press, and its beginning, about three lines, has been in sight for SEEN at a stretch since the text is this one and
 //   the window in front. So a long text may be scrolled through; its middle is not asked for.
 // - The focus went to it by a key that moves the focus (Tab, the arrows), for a press of Enter or Space.
+//   From the place a press that was not taken left it on, one Tab goes back to the button.
 // - Between the press and the release none of this changed, and the release was on the button.
 // - Assistive technology that presses it without a key (a click with `detail` 0 and no key down) needs only that what it
 //   stands for and its text have been the same for SEEN: it reads them out wherever the page is scrolled to.
@@ -49,6 +50,8 @@ export const SEEN = 500;
 const NAME = 'data-agrees-to';
 /** Put on such a button whose text must be read first, and on that text. */
 const READ = 'data-agrees-read', TEXT = 'data-agreed-text';
+/** Put on what counts how much of the text was seen: it changes as one scrolls, and says nothing of what is agreed to. */
+const COUNT = 'data-seen-count';
 /** In CSS pixels: how far inside its edges a text is looked at, and how far down its beginning goes. */
 const EDGE = 12, BEGINNING = 48;
 
@@ -92,6 +95,10 @@ function isOpen(el: HTMLElement, box: DOMRect): boolean {
   });
 }
 
+/** What the place of the button says, without what only counts. */
+const wordsIn = (el: HTMLElement) =>
+  [...el.querySelectorAll(`[${COUNT}]`)].reduce((text, count) => text.replace(count.textContent ?? '', ''), el.textContent ?? '');
+
 /** The text that is to be read before the button counts, null: it is not there. */
 const textFor = (el: HTMLElement) => placeOf(el)?.querySelector<HTMLElement>(`[${TEXT}]`) ?? null;
 
@@ -116,12 +123,12 @@ function look(drawing = false): void {
     const place = placeOf(el), box = el.getBoundingClientRect(), around = place?.getBoundingClientRect() ?? box;
     // Its middle and its size without a transform: index.css draws every button a little smaller while it is pressed.
     const at = [box.left + box.width / 2, box.top + box.height / 2, el.offsetWidth, el.offsetHeight, around.left, around.top];
-    const text = (place ?? el).textContent ?? '', open = isOpen(el, box);
+    const text = wordsIn(place ?? el), open = isOpen(el, box);
     const readsFirst = el.hasAttribute(READ), toRead = readsFirst ? textFor(el) : null, words = toRead?.textContent ?? '';
     const { beginning, any: shown } = readsFirst ? textInSight(toRead) : { beginning: true, any: true };
     let sight = was;
-    // Measured from where it was first seen, so that something that creeps is not at rest.
-    if (was.name !== name || was.text !== text || was.open !== open || was.shown !== shown || was.words !== words || was.at.length !== at.length || at.some((n, i) => Math.abs(n - was.at[i]) > 1)) {
+    // `text` has the words in it. Measured from where it was first seen, so that something that creeps is not at rest.
+    if (was.name !== name || was.text !== text || was.open !== open || was.shown !== shown || was.at.length !== at.length || at.some((n, i) => Math.abs(n - was.at[i]) > 1)) {
       const same = was.name === name && was.words === words;
       sight = {
         name, text, at, open, frames: 0, since: null, told: was.name === name && was.text === text ? was.told : null,
@@ -191,10 +198,31 @@ function pointedAt(e: PointerEvent): string | null {
   return off ? nameOf(off) : null;
 }
 
+/** The button whose press was not taken, and what it stood for: Tab goes back to it. */
+let left: { el: HTMLElement; name: string | null } | null = null;
+
 /** The focus goes from the button, or from any other one, to the place that `el` is in. */
 function leave(el: HTMLElement): void {
   const active = document.activeElement;
-  if (el.contains(active) || active?.closest('button')) focusOrPlace(placeOf(el));
+  if (!el.contains(active) && !active?.closest('button')) return;
+  focusOrPlace(placeOf(el));
+  left = { el, name: nameOf(el) };
+}
+
+/**
+ * The words say to go there by Tab. In a dialog Tab would go from the place to the first control of the dialog, up to
+ * twenty away. That the button has the focus allows nothing: the next press is judged as any other.
+ */
+function goBack(e: KeyboardEvent): void {
+  const to = left;
+  left = null;
+  if (!to || e.shiftKey || e.ctrlKey || e.altKey || e.metaKey || nameOf(to.el) !== to.name || !to.el.isConnected) return;
+  // Of a label, what has the focus is the box in it.
+  const at = to.el.localName === 'label' ? to.el.querySelector('input') : to.el;
+  if (!at || at.hasAttribute('disabled') || document.activeElement !== placeOf(to.el)) return;
+  e.preventDefault();
+  e.stopImmediatePropagation();
+  at.focus();
 }
 
 function onMove(e: PointerEvent): void {
@@ -245,6 +273,7 @@ const movesTheFocus = (e: KeyboardEvent) => e.key === 'Tab' || e.key.startsWith(
 function onKeyDown(e: KeyboardEvent): void {
   if (!e.isTrusted) return;
   if (movesTheFocus(e)) movesFocus = true;
+  if (e.key === 'Tab') goBack(e);
   if (!pressesButtons(e.key)) return;
   const el = agreeing(e.target);
   // One that was down when the window went may have come up elsewhere: only the browser's own word makes it a repeat.
@@ -373,7 +402,7 @@ export function whyNot(why: NotMeant, not: string, what: string, button: string)
     focus: `焦点不是用 Tab 键移到「${button}」上的，这一下不算。看清${what}，按 Tab 移过去再按。`,
     away: `这个窗口刚刚才回到前面，这一下不算。请再看一眼${what}，动一下指针，再点「${button}」。`,
     'away-key': `这个窗口刚刚才回到前面，这一下不算。请再看一眼${what}，然后按 Tab 移到「${button}」上重新按。`,
-    unread: `先看一眼要执行的${what}，这一下不算。滚动到${what}的开头看过，再点「${button}」（键盘按 Tab 移过去再按）。`,
+    unread: `先看一眼要执行的${what}，这一下不算。滚动到${what}的开头看过，再点「${button}」（键盘：按上箭头滚过去看，再按 Tab 回到按钮上，停一下再按）。`,
   };
   return `${not}：${said[why]}`;
 }

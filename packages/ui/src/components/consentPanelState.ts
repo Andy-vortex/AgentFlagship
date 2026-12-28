@@ -47,6 +47,9 @@ export function visibleCommandListState(state: CommandListState, workspacePath: 
  * 读取和操作工作区命令列表。每次读取带序号，只采用最后一次发出的读取结果，
  * 所以切换工作区后迟到的旧结果不会把旧工作区的记录放回来。
  */
+/** 允许一组命令的按钮上写什么：几条一起批准时说清是全部，不只是眼前的几条。 */
+export const approveWords = ({ commands }: WorkspaceCommandRequest): string => (commands.length > 1 ? `批准全部 ${commands.length} 条` : '允许执行');
+
 /** 已经显示着的各组留在原来的次序，新来的排在后面：新来的排到前面，会把别组的「允许执行」推到指针底下。 */
 function inPlace(shown: WorkspaceCommandRequest[], read: WorkspaceCommandRequest[]): WorkspaceCommandRequest[] {
   const at = new Map(shown.map((request, index) => [request.id, index]));
@@ -109,7 +112,7 @@ export class WorkspaceCommandList {
   /** 点到了「允许执行」或「撤销」，但不是冲着它去的（pressOrigin.ts）：什么都不做，说清为什么不算、怎么点才算。 */
   notMeant(request: WorkspaceCommandRequest, action: 'approve' | 'revoke', why: NotMeant): void {
     this.notTaken = true;
-    this.set({ actionOn: request.id, actionError: action === 'approve' ? whyNot(why, '没有允许', '命令', '允许执行') : whyNot(why, '没有撤销', '命令', '撤销') });
+    this.set({ actionOn: request.id, actionError: action === 'approve' ? whyNot(why, '没有允许', '命令', approveWords(request)) : whyNot(why, '没有撤销', '命令', '撤销') });
   }
 
   async act(request: WorkspaceCommandRequest, action: 'approve' | 'refuse' | 'revoke'): Promise<void> {

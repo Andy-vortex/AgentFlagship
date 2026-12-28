@@ -32,11 +32,11 @@ test('each set of commands says what allowing it runs, when, where, and what rev
     /你确认的只是这一行命令文字没变。命令以你的身份运行，不断网，能读写你能访问的其他文件。/);
   const checks = renderSets(setOf('package.json'));
   assert.match(checks, /项目：\/work</);
-  assert.match(checks, /允许后：每次验收时，在应用另建的一份隔离副本里（不在你的项目文件夹里），用 npm run 运行上面的命令。副本里是执行成员这一轮改过的候选代码，命令调用的文件可能已被改写。/);
+  assert.match(checks, /允许后：每次验收时，在应用另建的一份隔离副本里（不在你的项目文件夹里），用 npm run 运行下面的命令。副本里是执行成员这一轮改过的候选代码，命令调用的文件可能已被改写。/);
   assert.match(checks, /撤销：删掉这条记录，不再运行，下次遇到会重新询问。已经运行过的，造成的改动撤不回来。/);
   // The set-up commands of a work tree run at another time, and on other files.
   const setup = renderSets(setOf('.agentoffice.json', { status: 'approved' }));
-  assert.match(setup, /已允许：每次给执行成员新建工作副本时，在那份副本里（不在你的项目文件夹里）依次运行上面的命令。/);
+  assert.match(setup, /已允许：每次给执行成员新建工作副本时，在那份副本里（不在你的项目文件夹里）依次运行下面的命令。/);
   assert.doesNotMatch(setup, /验收/);
 });
 
@@ -48,6 +48,22 @@ test('a command is shown whole and in the order it is written, whatever script i
   assert.match(pre, /direction:ltr;unicode-bidi:bidi-override/);
   assert.match(pre, /whitespace-break-spaces break-all/);
   assert.doesNotMatch(pre, /truncate|line-clamp|overflow-hidden|max-h-/);
+});
+
+test('a set says how many commands it has, its button that all of them are allowed, and an icon with words what was decided', () => {
+  const many = Array.from({ length: 200 }, (_, i) => ({ name: 's' + i, command: 'echo ' + i }));
+  const html = renderSets(setOf('package.json', { commands: many }));
+  assert.match(html, />批准全部 200 条</);
+  assert.match(html, />共 200 条命令</);
+  assert.match(html, /还有 200 条没完整滚到过。<\/span>/, 'nothing has been in sight yet');
+  assert.match(renderSets(setOf('package.json')), />允许执行</);
+  const icons = new Set();
+  for (const [status, words] of [['pending', '等你确认'], ['approved', '已允许执行'], ['refused', '已选择不执行']]) {
+    const drawn = renderSets(setOf('package.json', { status })).match(new RegExp(`<svg[^>]*aria-hidden="true"[^>]*>(.*?)</svg>${words}</span>`));
+    assert.ok(drawn, `${words}: no icon beside the words`);
+    icons.add(drawn[1]);
+  }
+  assert.equal(icons.size, 3, 'each of another shape');
 });
 
 test('a set that is new comes after those on the screen, which stay in their order', async () => {
