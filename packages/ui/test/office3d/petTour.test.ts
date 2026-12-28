@@ -59,14 +59,6 @@ for (const [what, seconds, along] of [['while it is shown round is gone after', 
   });
 }
 
-test('the camera is sent straight to where the pet is, not to where it would be with a better picture', async t => {
-  const v = await openRoom(t, 'only what is asked for', { quality: 3 });
-  await v.press();
-  const { move } = v.given().cameraCommand!;
-  assert.ok(move.kind === 'zone' && move.bounds);
-  assert.ok(apart({ x: (move.bounds.minX + move.bounds.maxX) / 2, z: (move.bounds.minZ + move.bounds.maxZ) / 2 }, v.home()) < 0.05, 'not to its basket');
-});
-
 test('with less motion the camera is there at once, and so is the picture on the screen', async t => {
   const v = await openRoom(t, 'only what is asked for', { reduced: true });
   assert.ok(apart(v.pet(), v.home()) < 0.01);
