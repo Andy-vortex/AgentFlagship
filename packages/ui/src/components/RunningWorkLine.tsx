@@ -4,7 +4,7 @@ import { Network, Square, SquareTerminal } from 'lucide-react';
 import { useOfficeStore } from '../store/useOfficeStore';
 import { MOTION_BASE } from '../utils/motion';
 import { isAtWork, isPartlyPaused, isPaused } from '../utils/shownStatus';
-import { isLiveThread, workLine } from '../utils/teamVoice';
+import { isLiveThread, waitingLine, workLine } from '../utils/teamVoice';
 import { HaltMark } from './HaltMark';
 import { MemberAvatar } from './MemberAvatar';
 import { useTeam } from './useTeam';
@@ -36,6 +36,7 @@ export const RunningWorkLine: React.FC<{ onShowPendingPlan: () => void; onShowDe
   const running = latestThreads.filter((t) => ACTIVE.has(t.status)).length;
   const canStop = connected && (running > 0 || session?.planStatus === 'EXECUTING');
   const line = workLine(latestThreads, plan, (id) => nameOf(id).name);
+  const waiting = waitingLine(session?.planStatus, leader);
   const leaderName = leader?.displayName ?? '带队的成员';
 
   const firstThread = live.find(isPartlyPaused) ?? live.find(isAtWork) ?? live.find(isPaused) ?? live[0] ?? latestThreads[0];
@@ -47,12 +48,13 @@ export const RunningWorkLine: React.FC<{ onShowPendingPlan: () => void; onShowDe
     content = { key: 'wrap', text: '这一轮还没结束，眼下没有人在做具体的事', tone: 'work' };
   } else if (leader?.status === 'PLANNING' || session?.planStatus === 'PLANNING') {
     content = { key: 'plan', who: leader?.id, text: `${leaderName} 在想怎么拆这件事`, tone: 'work' };
-  } else if (session?.planStatus === 'AWAITING_PLAN_APPROVAL' || leader?.status === 'AWAITING_PLAN_APPROVAL') {
-    content = { key: 'approve', who: leader?.id, text: `${leaderName} 拿出了方案，等你点头`, tone: 'wait' };
+  } else if (waiting) {
+    content = { key: 'approve', who: leader?.id, text: waiting, tone: 'wait' };
   } else if (receipt?.attention) {
     content = {
       key: 'receipt',
-      text: receipt.integration === 'pending' ? '改动做好了，要不要合进代码由你决定' : '有一步需要你处理一下',
+      text: receipt.integration === 'pending' ? '改动做好了，要不要合进代码由你决定'
+        : receipt.integration === 'unknown' ? '改动做好了，但没能核对有没有合进代码' : '有一步需要你处理一下',
       tone: 'wait',
     };
   } else if (receipt?.review === 'waiting' && receipt.execution === 'returned') {

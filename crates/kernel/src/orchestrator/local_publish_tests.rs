@@ -76,7 +76,7 @@ impl Fixture {
         self.preview_of(RUN).await
     }
 
-    async fn preview_of(&self, run: &str) -> Value {
+    pub(crate) async fn preview_of(&self, run: &str) -> Value {
         let run = self.run(run).await.unwrap();
         recovery::inspect(&self.state, &run, &[], false).await.map_err(|e| e.message).unwrap().preview
     }
@@ -300,8 +300,7 @@ async fn a_write_back_that_was_cut_off_is_finished_by_the_next_start() {
     for (n, point) in points.into_iter().enumerate() {
         let f = Fixture::new(&format!("l6-crash-{n}")).await;
         let run = f.delivered(three).await;
-        f.faults(TestHooks { crash: Some(point), ..Default::default() });
-        let refused = f.click("publish").await.unwrap_err();
+        let refused = f.cut_off(TestHooks { crash: Some(point), ..Default::default() }).await;
         assert!(!refused.message.contains("保持原样"), "{n}: {}", refused.message);
         let mut stored = f.run(RUN).await.unwrap();
         // As a killed kernel leaves it: the claim is there, the answer was never stored.
@@ -329,8 +328,7 @@ async fn a_write_back_that_was_cut_off_is_finished_by_the_next_start() {
 async fn a_cut_off_write_back_gives_way_to_the_user() {
     let f = Fixture::new("l6-crash-user").await;
     let run = f.delivered(three).await;
-    f.faults(TestHooks { crash: Some(CrashPoint::AfterOp(0)), ..Default::default() });
-    f.click("publish").await.unwrap_err();
+    f.cut_off(TestHooks { crash: Some(CrashPoint::AfterOp(0)), ..Default::default() }).await;
     let mut stored = f.run(RUN).await.unwrap();
     stored["phase"] = json!("PUBLISHING");
     stored["settled"] = json!(false);
@@ -372,11 +370,7 @@ async fn an_undo_that_was_cut_off_is_finished_by_the_next_start() {
 async fn a_result_that_is_written_is_never_written_twice() {
     let f = Fixture::new("l6-behind").await;
     let run = f.delivered(three).await;
-    let stray = f.mirror.join("挡路.txt");
-    let block = stray.clone();
-    f.faults(TestHooks { before_place: Some(std::sync::Arc::new(move |_, _| std::fs::write(&block, "x").unwrap())), ..Default::default() });
-    f.click("publish").await.unwrap_err();
-    f.faults(TestHooks::default());
+    let stray = f.written_but_behind().await;
     assert_eq!(read(f.user.join("说明.txt")), "成员写的\r\n");
     std::fs::remove_file(&stray).unwrap();
     std::fs::write(f.user.join("说明.txt"), "第一版\r\n").unwrap();

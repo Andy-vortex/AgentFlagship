@@ -3,9 +3,9 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
-import { SCHEDULE_REASON_CODES } from '@agent-office/shared/schedule';
+import { SCHEDULE_LATE_TOLERANCE_MS, SCHEDULE_REASON_CODES } from '@agent-office/shared/schedule';
 import { createBody, draftOf, draftProblems, needsAck, newDraft, specOf, updateBody, type ScheduleDraft } from '../src/components/schedule/scheduleDraft.ts';
-import { RULES, STANDING, begunText, costText, delayMinutes, fixText, missedText, nextText, outcomeOf, runWhen, shiftedText, specText, standingOf, whenText } from '../src/components/schedule/scheduleText.ts';
+import { COST_YES, RULES, STANDING, begunText, costText, delayMinutes, fixText, missedText, nextText, outcomeOf, runWhen, shiftedText, specText, standingOf, whenText } from '../src/components/schedule/scheduleText.ts';
 import { FIXTURE_SCHEDULES, FIXTURE_SCHEDULE_RUNS, createFixtureSchedule } from '../src/schedule/fixture.ts';
 import { isProblem, mergeRuns, seenKey, unreadRuns } from '../src/schedule/runs.ts';
 
@@ -108,6 +108,25 @@ test('schedule text: the rules and the cost say what the user has to know', () =
   assert.match(costText({ kind: 'api' }, '甲'), /「甲」是在线模型.*计费/);
   assert.match(costText({ kind: 'cli' }, '乙'), /「乙」是本机编程工具.*额度或账单/);
   assert.match(costText(undefined, '丙'), /可能产生费用/);
+  // O4h: what a run may cost, as the kernel does it; nothing says "once" or "the supervisor" alone.
+  for (const agent of [{ id: 'gpt', kind: 'api' as const }, { id: 'claude', kind: 'cli' as const }, { id: 'codex', kind: 'cli' as const }, undefined]) {
+    const said = costText(agent, '甲');
+    assert.match(said, /可能不止一次/);
+    assert.match(said, /别的模型，不一定是主控/);
+    assert.doesNotMatch(said, /调用它一次|调用一次/);
+    assert.equal(/没法保证.*点“现在开始”/.test(said), agent?.id === 'codex', agent?.id);
+  }
+  assert.match(COST_YES, /可能不止一次，可能产生费用/);
+});
+
+test('schedule runs: one that made up for a missed slot is called so from the moment the kernel calls it late', () => {
+  const due = Date.UTC(2026, 11, 27, 1, 0), spreadMs = 60_000;
+  const said = (lateBy: number, missedPolicy: 'skip' | 'latest_within_grace') =>
+    begunText({ ...FIXTURE_SCHEDULE_RUNS.sch_3f9a0c1d2e4b5a61[0], scheduledFor: due, createdAt: due + spreadMs + lateBy }, { spreadMs, missedPolicy }, due + 3_600_000);
+  assert.doesNotMatch(said(SCHEDULE_LATE_TOLERANCE_MS, 'latest_within_grace'), /补发/);
+  assert.match(said(SCHEDULE_LATE_TOLERANCE_MS + 1, 'latest_within_grace'), /补发/);
+  // Such a task makes up for nothing: this one was held back after the computer woke up.
+  assert.doesNotMatch(said(SCHEDULE_LATE_TOLERANCE_MS + 1, 'skip'), /补发/);
 });
 
 test('schedule draft: nothing is agreed to beforehand, and nothing in the form lets a plan through', () => {
@@ -116,7 +135,7 @@ test('schedule draft: nothing is agreed to beforehand, and nothing in the form l
   assert.deepEqual(Object.keys(draftProblems(fresh, null, 'claude')).sort(), ['content', 'costAck', 'name']);
   assert.equal(createBody({ ...filled(), ackFor: null }, 'claude').costAck, false);
   assert.equal(createBody(filled(), 'codex').costAck, false, 'the tick was for another supervisor');
-  assert.match(draftProblems(filled(), null, 'codex').costAck!, /调用一次主控/);
+  assert.match(draftProblems(filled(), null, 'codex').costAck!, /会调用模型，可能产生费用/);
   assert.deepEqual(createBody(filled(), 'claude'), {
     name: '早会', content: '汇总进展', spec: { kind: 'daily', time: '09:00' }, missedPolicy: 'skip', graceMinutes: 0, costAck: true,
   });

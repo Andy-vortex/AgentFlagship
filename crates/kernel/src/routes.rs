@@ -14,7 +14,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::error::{ApiError, ApiResult};
-use crate::orchestrator::skill_use;
+use crate::orchestrator::{skill_use, unattended};
 use crate::org::effective::Applied;
 use crate::org::supervise;
 use crate::server::{JSON_BODY_LIMIT, PROTOCOL_VERSION, Shared, json_response, parse_json, read_body, to_the_end};
@@ -277,19 +277,26 @@ async fn update_session(State(state): State<Shared>, Path(id): Path<String>, hea
 }
 
 async fn delete_session(State(state): State<Shared>, Path(id): Path<String>) -> ApiResult<Response> {
-    let target = id.clone();
-    let deleted = state
+    let (st, target) = (state.clone(), id.clone());
+    let (deleted, waited) = state
         .db
         .call(move |conn| {
+            let waited = unattended::named(conn, Some(&target))?;
             let deleted = repo::delete_session(conn, &target)?;
             if deleted {
+                // The due sentences that waited in it are gone with it, and nobody waits with them any more.
+                unattended::stand(&st, conn, &waited);
                 repo::forget_draft(conn, &target)?;
             }
-            Ok(deleted)
+            Ok((deleted, waited))
         })
         .await?;
     if !deleted {
         return Err(ApiError::session_not_found());
+    }
+    if let Some(one) = waited.into_iter().next() {
+        // It is deleted, told or not: its files go as well.
+        let _ = state.announce_agents(Some(one)).await;
     }
     if !id.is_empty() && !id.contains('/') && !id.contains('\\') && !id.contains("..") {
         let dir = state.data_dir.join("uploads").join(&id);
@@ -412,6 +419,7 @@ async fn take_message(state: Shared, id: String, request: SendMessageRequest, co
         disable_prerequisites: request.disable_prerequisites.unwrap_or(false),
         shown: request.shown.clone(),
         scheduled: false,
+        started_by_user: false,
     };
     let skill_used = parsed.explicit_skill_name.clone();
     let (message, attachments) = state
@@ -455,9 +463,9 @@ pub(crate) fn begin_turn(
     state.hub.broadcast(&json!({ "type": "MESSAGE_ADDED", "message": message }));
     if refresh_summary {
         // `maybeRefreshSessionRollingSummary`: a background checkpoint refresh.
-        let (state, sid) = (state.clone(), session_id.clone());
+        let (state, sid, unattended) = (state.clone(), session_id.clone(), directive.scheduled);
         tokio::spawn(async move {
-            crate::orchestrator::compact::compact_session(&state, &sid, false).await;
+            crate::orchestrator::compact::compact_session(&state, &sid, false, unattended).await;
         });
     }
     let message_id = message["id"].as_str().unwrap_or_default().to_string();
@@ -584,7 +592,7 @@ async fn compact(State(state): State<Shared>, Path(id): Path<String>) -> ApiResu
 
 async fn forced_compaction(state: Shared, id: String) -> ApiResult<Response> {
     session_or_404(&state, &id, Some("SESSION_NOT_FOUND")).await?;
-    ok(crate::orchestrator::compact::compact_session(&state, &id, true).await.to_json())
+    ok(crate::orchestrator::compact::compact_session(&state, &id, true, false).await.to_json())
 }
 
 /// `stopAll`: cancels the session's planning and runs and stops their workers. The event and the plan

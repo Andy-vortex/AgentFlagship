@@ -19,6 +19,18 @@ use crate::consent::{self, Command, CommandSet};
 use crate::process::{self, Env, Output, Spec};
 use crate::worktree_quarantine::{Quarantine, Target};
 
+#[path = "worktree_answers.rs"]
+pub mod answers;
+#[path = "worktree_gate.rs"]
+mod gate;
+pub use answers::{Answers, NoAnswer, Place, WorkTree};
+pub use gate::{Registered, before, registered_below};
+
+/// [`gate::registers`].
+pub fn registers(root: &Path) -> bool {
+    gate::registers(root)
+}
+
 pub(crate) const GIT_TIME_LIMIT: Duration = Duration::from_secs(15);
 const GIT_OUTPUT_BYTES: usize = 10 * 1024 * 1024;
 const SETUP_TIME_LIMIT: Duration = Duration::from_secs(30);
@@ -29,11 +41,112 @@ const MAX_SLOTS: usize = 50;
 const DEFAULT_SHARED_PATTERNS: &[&str] =
     &["node_modules", "packages/*/node_modules", "apps/*/node_modules", ".venv", ".turbo", ".next/cache"];
 
+/// How a git command ended. Only `Exited` says anything about the repository: after any other end
+/// the question is still open, and no caller may take it for a "no".
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Ended {
+    /// It ran to its own end, well or not.
+    Exited,
+    TimedOut,
+    /// The kernel stopped it, on its way out.
+    Stopped,
+    /// There is no git on this computer.
+    Missing,
+    /// None was found, and not every folder where one could be was readable.
+    Unsure,
+    /// It could not be started, or something else ended it.
+    Broken,
+    /// It ran to its end and did not find an object that was in the project before.
+    Lost,
+    /// It ran to its end, and the repository is not one where a "no" would mean anything (`worktree_gate.rs`).
+    Unsound,
+}
+
+impl Ended {
+    pub(crate) fn of(done: &process::Finished) -> Ended {
+        match done {
+            d if d.timed_out => Ended::TimedOut,
+            d if d.stopped => Ended::Stopped,
+            d if d.code.is_none() => Ended::Broken,
+            _ => Ended::Exited,
+        }
+    }
+
+    pub(crate) fn of_start(error: &process::SpawnError) -> Ended {
+        match error {
+            process::SpawnError::Resolve(process::resolve::ResolveError::NotFound(_)) => Ended::Missing,
+            process::SpawnError::Resolve(process::resolve::ResolveError::Unreadable { .. }) => Ended::Unsure,
+            _ => Ended::Broken,
+        }
+    }
+
+    /// For the user, as part of a sentence.
+    pub fn told(self) -> &'static str {
+        match self {
+            Ended::Exited => "git 报告了错误",
+            Ended::TimedOut => "git 没有及时回应",
+            Ended::Stopped => "程序正在退出，没有等到 git 的结果",
+            Ended::Missing => "电脑上没有找到 git",
+            Ended::Unsure => "没能确认 git 在不在",
+            Ended::Broken => "git 没能正常运行",
+            Ended::Lost => "以前在这个项目里的提交，现在 git 找不到了",
+            Ended::Unsound => "项目的 git 数据不完整或者读不了",
+        }
+    }
+}
+
+/// A git command that has ended. Nobody outside can read more of it than whether the work it was started for was
+/// done: what Git has to say about a repository is asked through [`Answers`].
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[must_use]
 pub struct Git {
+    #[cfg(not(test))]
+    ok: bool,
+    #[cfg(test)]
     pub ok: bool,
+    #[cfg(not(test))]
+    ended: Ended,
+    #[cfg(test)]
+    pub ended: Ended,
+    /// Git's own exit code; `None` when it did not run to its end, whatever the system calls that.
+    code: Option<i32>,
+    #[cfg(not(test))]
+    stdout: String,
+    #[cfg(test)]
     pub stdout: String,
+    #[cfg(not(test))]
+    stderr: String,
+    #[cfg(test)]
     pub stderr: String,
+}
+
+impl Git {
+    fn of(done: &process::Finished) -> Git {
+        let ok = done.success() && !done.truncated;
+        let ended = Ended::of(done);
+        Git { ok, ended, code: done.code.filter(|_| ended == Ended::Exited), stdout: done.stdout.clone(), stderr: done.stderr.clone() }
+    }
+
+    fn not_started(error: &process::SpawnError) -> Git {
+        let stderr = match error {
+            process::SpawnError::Resolve(process::resolve::ResolveError::Unreadable { folder, .. }) => {
+                format!("读不了文件夹 {}", folder.display())
+            }
+            _ => error.to_string(),
+        };
+        Git { ok: false, ended: Ended::of_start(error), code: None, stdout: String::new(), stderr }
+    }
+
+    /// Whether the work was done; if not, why. A failure says nothing about the repository: some of the work
+    /// may have been done.
+    pub fn done(self) -> Result<(), NoAnswer> {
+        // A merge says on its standard output what is in conflict; what is beside it may be a remark of every command.
+        let said = self.stdout.lines().find(|l| l.starts_with("CONFLICT")).map(str::to_string);
+        self.printed().map(drop).map_err(|why| match said {
+            Some(words) if !why.words.lines().any(answers::is_error) => NoAnswer { words, ..why },
+            _ => why,
+        })
+    }
 }
 
 /// One git command in `cwd`; never through a shell, never prompting.
@@ -50,24 +163,42 @@ pub async fn git_limited(cwd: &Path, args: &[&str], limit: Duration) -> Git {
 /// The variables of `process::git::LOCAL_VARS` cannot be set this way; they are always removed.
 pub async fn git_with_env(cwd: &Path, args: &[&str], limit: Duration, vars: &[(&str, &str)]) -> Git {
     if !matches!(args.first(), Some(&"worktree") | Some(&"branch") | Some(&"update-ref")) {
-        return run_git(cwd, args, limit, vars).await;
+        return run_git(cwd, args, limit, git_env(vars), None).await;
     }
-    let lock = metadata_lock(cwd, limit).await;
-    let _turn = match &lock {
-        Some(lock) => Some(lock.lock().await),
-        None => None,
-    };
-    run_git(cwd, args, limit, vars).await
+    in_turn(cwd, args, limit, git_env(vars)).await
 }
 
-fn git_spec(cwd: &Path, args: &[&str], limit: Duration, vars: &[(&str, &str)]) -> Spec {
-    #[cfg(test)]
-    started::note(cwd, args);
-    let mut argv = vec!["-c", "core.fsmonitor=false"];
-    argv.extend_from_slice(args);
+/// One command that reads or changes the metadata of work trees, in the queue of its common git folder.
+async fn in_turn(cwd: &Path, args: &[&str], limit: Duration, env: Env) -> Git {
+    let _turn = match turn(cwd, limit).await {
+        Ok(turn) => turn,
+        Err(silent) => return silent,
+    };
+    run_git(cwd, args, limit, env, None).await
+}
+
+/// The queue of the common git folder is the caller's until this is dropped; there is none outside a repository.
+async fn turn(cwd: &Path, limit: Duration) -> Result<Option<tokio::sync::OwnedMutexGuard<()>>, Git> {
+    Ok(match metadata_lock(cwd, limit).await? {
+        Some(lock) => Some(lock.lock_owned().await),
+        None => None,
+    })
+}
+
+fn git_env(vars: &[(&str, &str)]) -> Env {
     let mut env = vec![("GIT_TERMINAL_PROMPT".to_string(), Some("0".to_string()))];
     env.extend(vars.iter().map(|(name, value)| (name.to_string(), Some(value.to_string()))));
-    process::git::spec(argv, Env::Worker(env)).cwd(cwd).time_limit(limit).output(Output::Capture(GIT_OUTPUT_BYTES))
+    Env::Worker(env)
+}
+
+fn git_spec(cwd: &Path, args: &[&str], limit: Duration, env: Env) -> Spec {
+    #[cfg(test)]
+    started::note(cwd, args);
+    // After a commit or a merge Git tidies up by itself. That takes away the registration of any work tree whose
+    // `gitdir` cannot be read at that moment, and with it what another member has done there; and packs others read.
+    let mut argv = vec!["-c", "core.fsmonitor=false", "-c", "gc.auto=0", "-c", "maintenance.auto=false"];
+    argv.extend_from_slice(args);
+    process::git::spec(argv, env).cwd(cwd).time_limit(limit).output(Output::Capture(GIT_OUTPUT_BYTES))
 }
 
 /// The git commands a test's own task starts, in order.
@@ -81,11 +212,12 @@ pub(crate) mod started {
     thread_local!(static LOG: RefCell<Option<Started>> = const { RefCell::new(None) });
 
     pub(super) fn note(cwd: &Path, args: &[&str]) {
+        let args = args.strip_prefix(&super::answers::QUIET).unwrap_or(args);
         let command = || (cwd.to_path_buf(), args.iter().map(|a| a.to_string()).collect());
         LOG.with_borrow_mut(|log| log.iter_mut().for_each(|l| l.push(command())));
     }
 
-    /// What `work` answers and the commands it started. Awaited by the test itself, it stays on one thread.
+    /// What `work` answers and the commands it started, without the settings every question has in front. Awaited by the test itself, it stays on one thread.
     pub(crate) async fn during<T>(work: impl Future<Output = T>) -> (T, Started) {
         LOG.set(Some(vec![]));
         let answer = work.await;
@@ -120,17 +252,47 @@ pub(crate) mod ended {
     }
 }
 
-async fn run_git(cwd: &Path, args: &[&str], limit: Duration, vars: &[(&str, &str)]) -> Git {
-    let spec = git_spec(cwd, args, limit, vars);
+/// One git command; with `input`, it reads that to its end.
+async fn run_git(cwd: &Path, args: &[&str], limit: Duration, env: Env, input: Option<&[u8]>) -> Git {
     #[cfg(test)]
-    let noted = (spec.clone(), std::time::Instant::now());
-    let ended = process::run(spec).await;
+    if let Some(end) = answers::staged::ending(cwd, args) {
+        return end;
+    }
+    let spec = git_spec(cwd, args, limit, env);
+    let done = match input {
+        Some(input) => feed(spec.with_stdin(), input).await,
+        None => {
+            #[cfg(test)]
+            let noted = (spec.clone(), std::time::Instant::now());
+            let ended = process::run(spec).await;
+            #[cfg(test)]
+            ended::note(noted, &ended);
+            ended.map_or_else(|error| Git::not_started(&error), |done| Git::of(&done))
+        }
+    };
+    #[cfg(test)]
+    let done = answers::staged::complaining(cwd, args, done);
+    done
+}
+
+async fn feed(spec: Spec, input: &[u8]) -> Git {
+    // Without its sink: kept in the note, that would hold back whoever waits for the end of the output.
+    #[cfg(test)]
+    let noted = (spec.clone().output(Output::Capture(GIT_OUTPUT_BYTES)), std::time::Instant::now());
+    let mut fed = false;
+    let ended = match process::spawn_async(spec).await {
+        Ok(running) => {
+            // The output is read meanwhile, so neither side waits for the other.
+            fed = running.write(input).await;
+            running.close_input().await;
+            Ok(running.wait().await)
+        }
+        Err(error) => Err(error),
+    };
     #[cfg(test)]
     ended::note(noted, &ended);
-    match ended {
-        Ok(done) => Git { ok: done.success() && !done.truncated, stdout: done.stdout.clone(), stderr: done.stderr.clone() },
-        Err(error) => Git { ok: false, stdout: String::new(), stderr: error.to_string() },
-    }
+    let done = ended.map_or_else(|error| Git::not_started(&error), |done| Git::of(&done));
+    Git { ok: fed && done.ok, ..done }
 }
 
 /// One git command that reads `input` to its end, with these variables set; its output goes to `sink`
@@ -144,27 +306,22 @@ pub async fn git_fed(
     sink: Option<process::ByteSink>,
 ) -> Git {
     let output = sink.map_or(Output::Capture(GIT_OUTPUT_BYTES), Output::Bytes);
-    let failed = |error: String| Git { ok: false, stdout: String::new(), stderr: error };
-    let running = match process::spawn_async(git_spec(cwd, args, limit, vars).output(output).with_stdin()).await {
-        Ok(running) => running,
-        Err(error) => return failed(error.to_string()),
-    };
-    // The output is read meanwhile, so neither side waits for the other.
-    let fed = running.write(input).await;
-    running.close_input().await;
-    let done = running.wait().await;
-    let ok = fed && done.success() && !done.truncated;
-    Git { ok, stdout: done.stdout.clone(), stderr: done.stderr.clone() }
+    feed(git_spec(cwd, args, limit, git_env(vars)).output(output).with_stdin(), input).await
 }
 
-/// withWorktreeMetadata: one metadata change at a time per common git folder.
-async fn metadata_lock(cwd: &Path, limit: Duration) -> Option<Arc<tokio::sync::Mutex<()>>> {
-    let common = run_git(cwd, &["rev-parse", "--path-format=absolute", "--git-common-dir"], limit, &[]).await;
-    let key = common.ok.then(|| common.stdout.trim_end_matches(['\r', '\n']).to_string())?;
+/// withWorktreeMetadata: one metadata change at a time per common git folder. `None` outside a
+/// repository; `Err` (git's own result) when git did not say which folder it is, and then the change
+/// must not run: it would run beside another one.
+async fn metadata_lock(cwd: &Path, limit: Duration) -> Result<Option<Arc<tokio::sync::Mutex<()>>>, Git> {
+    let key = match Answers::within(limit).common_dir(cwd).await {
+        Ok(Some(common)) => common,
+        Ok(None) => return Ok(None),
+        Err(NoAnswer { ended, words }) => return Err(Git { ok: false, ended, code: None, stdout: String::new(), stderr: words }),
+    };
     let key = std::fs::canonicalize(&key).unwrap_or_else(|_| PathBuf::from(key));
     static LOCKS: OnceLock<Mutex<HashMap<PathBuf, Arc<tokio::sync::Mutex<()>>>>> = OnceLock::new();
     let mut map = LOCKS.get_or_init(Mutex::default).lock().unwrap_or_else(|p| p.into_inner());
-    Some(map.entry(key).or_default().clone())
+    Ok(Some(map.entry(key).or_default().clone()))
 }
 
 /// Delete a local branch the kernel created, without `git branch -D`: that command always
@@ -176,23 +333,22 @@ async fn metadata_lock(cwd: &Path, limit: Duration) -> Option<Arc<tokio::sync::M
 /// error. Runs in the metadata queue of the common git folder.
 pub async fn delete_branch(cwd: &Path, branch: &str, expected_sha: Option<&str>, limit: Duration) -> Git {
     let reference = format!("refs/heads/{branch}");
-    let lock = metadata_lock(cwd, limit).await;
-    let _turn = match &lock {
-        Some(lock) => Some(lock.lock().await),
-        None => None,
+    let _turn = match turn(cwd, limit).await {
+        Ok(turn) => turn,
+        Err(silent) => return silent,
     };
-    let list = run_git(cwd, &["worktree", "list", "--porcelain", "-z"], limit, &[]).await;
+    let list = run_git(cwd, &["worktree", "list", "--porcelain", "-z"], limit, git_env(&[]), None).await;
     if !list.ok {
         return list;
     }
     let used = format!("branch {reference}");
     if list.stdout.split('\0').any(|entry| entry == used) {
         let stderr = format!("error: cannot delete branch '{branch}' used by a worktree");
-        return Git { ok: false, stdout: String::new(), stderr };
+        return Git { ok: false, ended: Ended::Exited, code: None, stdout: String::new(), stderr };
     }
     let mut args = vec!["update-ref", "-d", "--end-of-options", reference.as_str()];
     args.extend(expected_sha);
-    run_git(cwd, &args, limit, &[]).await
+    run_git(cwd, &args, limit, git_env(&[]), None).await
 }
 
 /// `WorktreeContext`.
@@ -207,10 +363,73 @@ pub struct Context {
     pub setup_notes: Vec<String>,
 }
 
+/// Why a member's work cannot start from a folder. Only what is known for certain: a Git that gave no answer is
+/// [`NoAnswer`], never one of these.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum NoStart {
+    /// The folder is not there.
+    Gone,
+    /// It may not be looked into, so nothing is known of it.
+    Unread,
+    /// In no Git project.
+    NotGit,
+    /// No commit yet.
+    NoCommit,
+    /// No commit on the branch it is on, and some elsewhere: a commit made now would begin a second history.
+    Adrift,
+    /// In the storage of a repository, where there are no files of the project.
+    Storage,
+}
+
+impl NoStart {
+    /// Which case it is, without a way on: for a check that starts nothing.
+    pub fn what(self) -> &'static str {
+        match self {
+            NoStart::Gone => "找不到这个文件夹",
+            NoStart::Unread => "读不了这个文件夹",
+            NoStart::NotGit => "这个文件夹不是 git 项目",
+            NoStart::NoCommit => "这个项目还没有任何提交，没法给成员准备各自的工作目录",
+            NoStart::Adrift => "当前分支指不到任何提交，但这个项目里有历史",
+            NoStart::Storage => "这个文件夹是 git 存放历史的地方，里面没有项目文件",
+        }
+    }
+}
+
+/// Which case it is, what to do next, and that the folder is as it was.
+impl std::fmt::Display for NoStart {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let next = match self {
+            NoStart::Gone => "它可能被移动、改名或删除了，也可能所在的磁盘没有连上。请把它放回原处，或者打开它现在的位置，再派工",
+            NoStart::Unread => "请检查它的权限，或者所在的磁盘是不是正常，再派工",
+            NoStart::NotGit => "请把它当作本地文件夹项目打开，再派工",
+            NoStart::NoCommit => "请先在这个文件夹里提交一次（哪怕只有一个文件），再派工",
+            NoStart::Adrift => {
+                "请先切回原来的分支，再派工。找不到原来的分支时，先不要在这里提交，否则会另起一条接不上的历史：以前的提交可以用 git reflog 找，或者请人看看"
+            }
+            NoStart::Storage => "请打开放着项目文件的那个文件夹，再派工",
+        };
+        write!(f, "{}。{next}。没有动你的文件夹。", self.what())
+    }
+}
+
+/// Refused when the folder is known not to be there, and as something else when it cannot be looked into.
+pub fn can_look(folder: &Path) -> Result<(), NoStart> {
+    match folder.try_exists() {
+        Ok(false) => Err(NoStart::Gone),
+        Err(_) => Err(NoStart::Unread),
+        // What a file there is, Git says.
+        Ok(true) if folder.is_file() => Ok(()),
+        Ok(true) if std::fs::canonicalize(folder).is_err() || std::fs::read_dir(folder).is_err() => Err(NoStart::Unread),
+        Ok(true) => Ok(()),
+    }
+}
+
 #[derive(Debug, PartialEq)]
 pub enum WorktreeError {
     InvalidId,
-    NotGit,
+    NoStart(NoStart),
+    /// Git gave no answer about the workspace; it is not known to be anything else than a repository.
+    NoAnswer(NoAnswer),
     BadBase(String),
     Exists,
     Create(String),
@@ -230,15 +449,22 @@ impl std::fmt::Display for WorktreeError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             WorktreeError::InvalidId => write!(f, "Invalid Git worktree session or thread identifier"),
-            WorktreeError::NotGit => write!(f, "An explicit base ref requires a Git worktree with a valid HEAD"),
-            WorktreeError::BadBase(e) => write!(f, "Invalid Git worktree base ref: {e}"),
+            WorktreeError::NoStart(why) => write!(f, "{why}"),
+            WorktreeError::NoAnswer(silent) => write!(f, "{silent}，没能准备独立的工作目录"),
+            WorktreeError::BadBase(e) => write!(f, "派工起点的提交不在这个项目里：{e}"),
             WorktreeError::Exists => write!(f, "The managed Git worktree already exists"),
-            WorktreeError::Create(e) => write!(f, "Cannot create Git worktree from the explicit base: {e}"),
+            WorktreeError::Create(e) => write!(f, "没能建好成员独立的工作目录：{e}"),
             WorktreeError::NotApproved { refused: true, .. } => write!(f, "你之前选择了不执行这个工作区的初始化命令，本次没有执行"),
             WorktreeError::NotApproved { refused: false, .. } => write!(f, "这个工作区的初始化命令需要你确认后才会执行，本次没有执行"),
             WorktreeError::CommandCheck(reason) => write!(f, "{reason}"),
             WorktreeError::NoSlot => write!(f, "同一线程的工作树目录均处于隔离中"),
         }
+    }
+}
+
+impl From<NoAnswer> for WorktreeError {
+    fn from(silent: NoAnswer) -> WorktreeError {
+        WorktreeError::NoAnswer(silent)
     }
 }
 
@@ -393,17 +619,23 @@ impl Worktrees {
         Err(WorktreeError::NoSlot)
     }
 
-    /// `isGitRepoWithHead`.
-    pub async fn is_git_repo_with_head(&self, path: &Path) -> bool {
-        if !path.exists() {
-            return false;
-        }
-        let inside = git(path, &["rev-parse", "--is-inside-work-tree"]).await;
-        inside.ok && inside.stdout.trim() == "true" && git(path, &["rev-parse", "--verify", "HEAD"]).await.ok
+    /// `isGitRepoWithHead`: `Ok` for a work tree with a commit.
+    async fn can_start(path: &Path) -> Result<(), WorktreeError> {
+        can_look(path).map_err(WorktreeError::NoStart)?;
+        let answers = Answers::never_reused();
+        let why = match answers.place(path).await? {
+            Place::Nowhere => NoStart::NotGit,
+            Place::Unborn => NoStart::NoCommit,
+            Place::Adrift => NoStart::Adrift,
+            Place::Detached { .. } | Place::Branch { .. } if answers.in_work_tree(path).await? => return Ok(()),
+            Place::Detached { .. } | Place::Branch { .. } => NoStart::Storage,
+        };
+        Err(WorktreeError::NoStart(why))
     }
 
     /// `prepareWorktree`. With `base_ref` the work tree starts at that commit and gets neither
-    /// shared folders nor setup commands (managed runs).
+    /// shared folders nor setup commands (managed runs); without, it starts at the commit the project is at.
+    /// Where there is no commit to start from there is no folder either: never the user's own instead.
     pub async fn prepare(
         &self,
         db: &crate::db::Db,
@@ -415,26 +647,21 @@ impl Worktrees {
         if !valid_id(session_id) || !valid_id(thread_id) {
             return Err(WorktreeError::InvalidId);
         }
+        Self::can_start(workspace).await?;
         if let Some(base_ref) = base_ref {
-            if !self.is_git_repo_with_head(workspace).await {
-                return Err(WorktreeError::NotGit);
-            }
-            let spec = format!("{base_ref}^{{commit}}");
-            let base = git(workspace, &["rev-parse", "--verify", "--end-of-options", &spec]).await;
-            if !base.ok {
-                return Err(WorktreeError::BadBase(base.stderr.trim().to_string()));
-            }
-            let commit = base.stdout.trim().to_string();
+            let Some(commit) = Answers::never_reused().commit_of(workspace, base_ref).await? else {
+                return Err(WorktreeError::BadBase(base_ref.into()));
+            };
             let (dir, branch) = self.pick_slot(workspace, session_id, thread_id).await?;
             let dir_text = dir.to_string_lossy().to_string();
             if dir.exists() {
                 return Err(WorktreeError::Exists);
             }
             let _ = std::fs::create_dir_all(self.base.join(session_id));
+            let before = before(workspace, &dir);
             let added = git(workspace, &["worktree", "add", "-b", &branch, &dir_text, &commit]).await;
-            if !added.ok {
-                return Err(WorktreeError::Create(added.stderr.trim().to_string()));
-            }
+            added.done().map_err(|why| WorktreeError::Create(why.told()))?;
+            before.keep(&dir);
             return Ok(Context {
                 is_git_worktree: true,
                 workspace_path: workspace.into(),
@@ -445,33 +672,26 @@ impl Worktrees {
             });
         }
 
-        if !self.is_git_repo_with_head(workspace).await {
-            let execution_path = if workspace.exists() {
-                workspace.to_path_buf()
-            } else {
-                let (dir, _) = self.pick_slot(workspace, session_id, thread_id).await?;
-                let _ = std::fs::create_dir_all(&dir);
-                dir
-            };
-            return Ok(Context { workspace_path: workspace.into(), execution_path, ..Context::default() });
-        }
-
         let (dir, branch) = self.pick_slot(workspace, session_id, thread_id).await?;
         let dir_text = dir.to_string_lossy().to_string();
         // A leftover from an earlier run (idle: pick_slot checked) is removed first.
         if dir.exists() {
-            git(workspace, &["worktree", "remove", "--force", &dir_text]).await;
+            let _ = git(workspace, &["worktree", "remove", "--force", &dir_text]).await;
             if dir.exists() {
                 let _ = std::fs::remove_dir_all(&dir);
             }
         }
         // A missing branch is fine here.
-        delete_branch(workspace, &branch, None, GIT_TIME_LIMIT).await;
+        let _ = delete_branch(workspace, &branch, None, GIT_TIME_LIMIT).await;
         let _ = std::fs::create_dir_all(self.base.join(session_id));
+        let before = before(workspace, &dir);
         let added = git(workspace, &["worktree", "add", "-b", &branch, &dir_text, "HEAD"]).await;
-        if !added.ok || !dir.exists() {
-            // As in the TypeScript kernel: fall back to the workspace itself.
-            return Ok(Context { workspace_path: workspace.into(), execution_path: workspace.into(), ..Context::default() });
+        // Never the workspace itself instead: a member would work among the user's own files.
+        match added.done() {
+            Err(why) if why.ended != Ended::Exited => return Err(why.into()),
+            Err(why) => return Err(WorktreeError::Create(why.told())),
+            Ok(()) if !dir.exists() => return Err(WorktreeError::Create("目录没有出现".into())),
+            Ok(()) => before.keep(&dir),
         }
         let mut context = Context {
             is_git_worktree: true,
@@ -547,12 +767,12 @@ impl Worktrees {
         }
         unlink_shared_dirs(context);
         let dir = context.execution_path.to_string_lossy().to_string();
-        git(&context.workspace_path, &["worktree", "remove", "--force", &dir]).await;
+        let _ = git(&context.workspace_path, &["worktree", "remove", "--force", &dir]).await;
         if context.execution_path.exists() {
             let _ = std::fs::remove_dir_all(&context.execution_path);
         }
         if let Some(branch) = &context.branch_name {
-            delete_branch(&context.workspace_path, branch, None, GIT_TIME_LIMIT).await;
+            let _ = delete_branch(&context.workspace_path, branch, None, GIT_TIME_LIMIT).await;
         }
     }
 
@@ -593,7 +813,7 @@ impl Worktrees {
             }
             if thread.join(".git").exists() {
                 let text = thread.to_string_lossy().to_string();
-                git(thread, &["worktree", "remove", "--force", &text]).await;
+                let _ = git(thread, &["worktree", "remove", "--force", &text]).await;
             }
         }
         if kept.is_empty() {
@@ -653,12 +873,8 @@ impl Worktrees {
 }
 
 async fn append_to_exclude(worktree: &Path, rels: &[String]) {
-    let res = git(worktree, &["rev-parse", "--git-path", "info/exclude"]).await;
-    let path = res.stdout.trim();
-    if !res.ok || path.is_empty() {
-        return;
-    }
-    let exclude = worktree.join(path);
+    // Without it the shared folders are listed as new files; `Context::shared_links` leaves them out again.
+    let Ok(exclude) = Answers::never_reused().exclude_file(worktree).await else { return };
     if let Some(parent) = exclude.parent() {
         let _ = std::fs::create_dir_all(parent);
     }

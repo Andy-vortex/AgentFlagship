@@ -12,7 +12,7 @@ export type Question = 'delete' | 'disable' | 'cost';
 const WORDS: Record<Question, { title: (name: string) => string; yes: string; no: string; busy: string; action: ActionId; kept: string }> = {
   delete: { title: (n) => `删除定时任务「${n}」？`, yes: '删除', no: '先留着', busy: '正在删除…', action: 'deleteSchedule', kept: '任务还在。' },
   disable: { title: (n) => `停用定时任务「${n}」？`, yes: '停用', no: '先不停用', busy: '正在停用…', action: 'disableSchedule', kept: '任务还启用着。' },
-  cost: { title: (n) => `确认「${n}」每次运行的费用？`, yes: '我知道，确认费用', no: '先不确认', busy: '正在保存…', action: 'enableSchedule', kept: '费用还没有确认。' },
+  cost: { title: (n) => `确认「${n}」到点运行的费用？`, yes: '我知道，确认费用', no: '先不确认', busy: '正在保存…', action: 'enableSchedule', kept: '费用还没有确认。' },
 };
 
 interface ScheduleConfirmProps {

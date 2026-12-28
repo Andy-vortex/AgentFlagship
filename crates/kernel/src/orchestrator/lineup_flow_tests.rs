@@ -560,6 +560,8 @@ impl World {
             self.between = Some(("codex", "o3"));
         }
         if kinds.contains(&"restart") {
+            // Nobody was started yet: with its card this run would not be gone on with, but the card would wait again.
+            self.without_card(round).await;
             self.restart().await;
         }
         drop(busy);
@@ -849,6 +851,7 @@ async fn going_on_counts_only_for_the_lists_that_were_shown() {
     let busy = w.registry().try_acquire("/elsewhere", "codex", 9, None).unwrap();
     w.approve(1, &mut Dice(1), 0).await;
     w.settled().await;
+    w.without_card(1).await;
     w.restart().await;
     drop(busy);
     let click = async |w: &World, preview: &Value, shown: Option<&Value>, key: &str| {
@@ -993,7 +996,7 @@ async fn the_list_names_the_model_the_user_chose_and_not_the_last_one_that_was_u
     let shown = async |w: &World, member: &str| {
         let (st, member) = (w.state.clone(), member.to_string());
         let read = move |conn: &mut rusqlite::Connection| {
-            let crew = lineup::Crew::read(&st, conn, "claude", None, Some(Level::Medium))?;
+            let crew = lineup::Crew::read(&st, conn, "claude", None, Some(Level::Medium), Default::default())?;
             Ok(lineup::shown(&crew.entries(&json!({"id": "a"}), Some(&member))))
         };
         w.state.db.call(read).await.unwrap()[0]["modelId"].clone()
@@ -1016,6 +1019,7 @@ async fn cut_off() -> World {
     assert!(w.approve(1, &mut Dice(1), 0).await);
     assert_eq!(w.agreed["a1"].iter().map(|e| e["agentId"].clone()).collect::<Vec<_>>(), ["codex", "claude"]);
     w.settled().await;
+    w.without_card(1).await;
     w.restart().await;
     drop(busy);
     w
@@ -1105,6 +1109,17 @@ async fn nothing_is_agreed_to_and_nothing_waits_where_nobody_can_do_the_task() {
 }
 
 impl World {
+    /// Makes the run of round `round` one without a card, or of an earlier version. With one and nobody started, its card
+    /// would wait again (`take_back`), and there would be nothing to go on with.
+    async fn without_card(&self, round: usize) {
+        let run_id = format!("run_p{round}");
+        self.registry().run(&run_id).unwrap().0.lock().await.evidence.remove("cardBefore");
+        self.sql(format!(
+            "UPDATE app_settings SET value_json = json_remove(value_json, '$.cardBefore') WHERE key = 'orchestration_run:{run_id}';"
+        ))
+        .await;
+    }
+
     async fn sql(&self, text: String) {
         self.state.db.call(move |conn| Ok(conn.execute_batch(&text)?)).await.unwrap();
     }
@@ -1136,7 +1151,7 @@ impl World {
         self.state.db.call(move |conn| runs::get_thread(conn, &tid)).await.unwrap().unwrap()
     }
 
-    /// Going on with the run of round 1, as its card offers it.
+    /// Going on with the run of round 1, as the recovery list offers it.
     async fn go_on(&mut self) {
         let preview = self.preview(&self.run(1).await).await;
         assert!(preview["actions"].as_array().unwrap().iter().any(|a| a == "resume"), "{preview}");
@@ -1148,7 +1163,7 @@ impl World {
 }
 
 // A yes is not used up by a run that nobody starts and that nothing looks at again: when it cannot be read who may
-// work, the run ends and says so, and its user goes on with it by a click.
+// work, the card waits again and says so, and nothing starts without another click on it.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_yes_is_not_lost_where_it_cannot_be_read_who_may_work() {
     for phase in ["RUNNING", "PREPARING"] {
@@ -1163,30 +1178,18 @@ async fn a_yes_is_not_lost_where_it_cannot_be_read_who_may_work() {
         w.unreadable_from(phase).await;
         let request = json!({"planId": "p1", "messageId": "m1", "revisionCount": 0, "shown": card["digest"]});
         let answer = approve::approve(&w.state, &sid, &request).await;
-        if phase == "PREPARING" {
-            // Before the run is registered: the click itself is told.
-            let refused = answer.unwrap_err();
-            assert!(
-                refused.message.starts_with("方案没有开始，也没有派工：") && refused.message.contains("继续剩余任务"),
-                "{}",
-                refused.message
-            );
-        } else {
-            answer.unwrap();
-            let began = Instant::now();
-            while w.run(1).await["phase"] != "INTERRUPTED" {
-                assert!(began.elapsed() < LIMIT, "the run waits for nothing: {}", w.run(1).await);
-                tokio::time::sleep(Duration::from_millis(30)).await;
-            }
+        // The click itself is told, before the run is registered and after.
+        let refused = answer.unwrap_err().message;
+        assert!(refused.contains("这一轮没有开始，这次批准没有用掉"), "{phase}: {refused}");
+        if phase == "RUNNING" {
+            assert!(refused.contains("读不到成员和路由设置，没有派工"), "{refused}");
             assert_eq!(w.thread(1, "a1").await["latestLine"], "没有开始：读不到成员和路由设置，没有派工");
         }
         assert_eq!((w.run(1).await["phase"].clone(), w.judge()), (json!("INTERRUPTED"), 0), "{phase}");
-        assert_eq!(w.run(1).await["thinking"], "high", "{phase}: going on makes its lists with the level of the yes");
-        let session = w.state.db.call(move |conn| repo::get_session(conn, &sid)).await.unwrap().unwrap();
-        assert_eq!(session["planStatus"], "IDLE", "{phase}: nobody works");
         w.readable().await;
-        w.go_on().await;
-        w.stop().await;
+        begun::waits_again(&mut w, 1, phase).await;
+        begun::starts_once(&mut w, 1, phase).await;
+        assert_eq!(w.run(1).await["thinking"], "high", "{phase}: the lists are made with the level of the card");
         w.f.shutdown_current().await;
     }
 }
@@ -1225,3 +1228,9 @@ async fn a_task_waits_for_the_end_of_another_one_where_it_cannot_be_read_who_may
     w.stop().await;
     w.f.shutdown_current().await;
 }
+
+#[path = "begun_flow_tests.rs"]
+mod begun;
+
+#[path = "limits_flow_tests.rs"]
+mod limits;
