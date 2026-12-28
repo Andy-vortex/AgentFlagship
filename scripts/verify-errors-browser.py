@@ -225,12 +225,18 @@ with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_
             pair.append(dir)
         for gap in (60, 200, 450, 600, 'held key'):
             expect(row('后问的对话')).to_have_count(1)
+            expect(row('先问的对话')).to_have_count(1)
             deletes.clear()
             row('先问的对话').click()
             row('后问的对话').click()
             page.mouse.move(5, 5)
-            expect(dialog).to_contain_text('「先问的对话」', timeout=wait)
-            expect(row('后问的对话')).to_have_count(1, timeout=wait)
+            # Which of the two the kernel answers first is up to it.
+            expect(dialog).to_be_visible(timeout=wait)
+            for title in ('先问的对话', '后问的对话'):
+                back = page.get_by_role('button', name='删除会话 ' + title, exact=True, include_hidden=True)
+                expect(back).to_have_count(1, timeout=wait)
+            asked = '先问的对话' if '「先问的对话」' in dialog.inner_text() else '后问的对话'
+            other = {'先问的对话': '后问的对话', '后问的对话': '先问的对话'}[asked]
             assert len(deletes) == 2, deletes
             shown()
             box = dialog.get_by_test_id('delete-confirm').bounding_box()
@@ -245,7 +251,7 @@ with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_
                 for count in (1, 2):
                     page.mouse.down(click_count=count); page.mouse.up(click_count=count)
                     page.wait_for_timeout(gap if count == 1 else 300)
-            expect(dialog).to_contain_text('「后问的对话」')
+            expect(dialog).to_contain_text(f'「{other}」')
             expect(toast.get_by_test_id('undo-delete')).to_have_count(1)
             toast.get_by_test_id('undo-delete').click()
             page.keyboard.press('Escape')

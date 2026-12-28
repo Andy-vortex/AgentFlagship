@@ -38,7 +38,9 @@ pub(in crate::worktree) fn shut(dir: &Path, yes: bool) -> bool {
 pub(in crate::worktree) async fn run(dir: &Path, args: &[&str]) {
     let args = [&["-c", "protocol.file.allow=always"], args].concat();
     let done = git(dir, &args).await;
-    assert!(done.ok, "git {args:?}: {}", done.stderr);
+    // Git's own words may be none, as when the time limit ended it.
+    let took = crate::worktree::ended::last().map(|last| last.took);
+    assert!(done.ok, "git {args:?} took {took:?}: {done:?}");
 }
 
 pub(in crate::worktree) async fn commit(dir: &Path, file: &str) {

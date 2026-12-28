@@ -271,7 +271,7 @@ export const createDeleteUndoSlice: StateCreator<OfficeStoreState, [], [], Delet
       restore(now);
       if (known === 'unknown') return unanswered(now, undefined);
       fail({
-        headline: '删除对话失败：内核没有删掉它',
+        headline: '删除对话失败：本地服务没有删掉它',
         hint: '对话还在，已放回列表。有的成员文件夹可能已经删了；是哪些、为什么没删完，在日志里（搜 WORKTREE）。可以再删一次，会从头看一遍再问你。',
         raw: 'GET /api/sessions/{id} · deleting: false',
         known: true, report: false, unsure: false,
@@ -402,7 +402,7 @@ export const createDeleteUndoSlice: StateCreator<OfficeStoreState, [], [], Delet
         ...error,
         hint: answered
           ? `对话没有删除，已放回列表。${error.hint}`
-          : `没有等到回话。刚才又问过内核：对话还在，现在没有在删，已放回列表。${error.hint}`,
+          : `没有等到回话。刚才又问过本地服务：对话还在，现在没有在删，已放回列表。${error.hint}`,
       });
     },
 

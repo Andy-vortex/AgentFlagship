@@ -498,7 +498,12 @@ describe('process containment (cross-platform: X1, X2, S1-S3, Q1-Q3, D1, D2, E1)
       await ev1.waitFor('MESSAGE_ADDED', e => e.message.sessionId === sid && e.message.type === 'EXECUTION_FEEDBACK', 45_000);
 
       // Delete the session while the quarantined worktree is still occupied.
-      const del = await k1.api<any>('DELETE /api/sessions/{id}', { params: { id: sid } });
+      // Nobody looked into it, so the user is asked first, and told that it stays.
+      const asked = await k1.api<any>('DELETE /api/sessions/{id}', { params: { id: sid } });
+      assert.deepEqual([asked.status, asked.body.code], [409, 'SESSION_HAS_WORK']);
+      const kept = asked.body.members.find((m: any) => samePath(m.path, qDir));
+      assert.ok(kept?.whole === false && /隔离清单.*会留着不删/.test(kept.stays.join()), JSON.stringify(asked.body));
+      const del = await k1.api<any>('DELETE /api/sessions/{id}', { params: { id: sid }, query: { discard: asked.body.seen } });
       assert.equal(del.status, 200);
       assert.ok(existsSync(qDir), 'quarantined directory must survive session deletion');
       allInvalid.push(...ev1.invalid);

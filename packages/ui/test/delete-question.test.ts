@@ -190,7 +190,7 @@ test('a folder that was not seen as a whole is not said to be empty, nor to go',
 test('while the kernel deletes, the toast says so and offers no way back', async () => {
   store.setState({ pendingDeletes: [{ session: session('b', '乙'), index: 0, deadline: 0, wasActive: false, committing: true, following: true }] });
   await settle();
-  assert.match(must('undo-delete-toast').textContent, /正在删除「乙」.*内核还在删，没有做完，现在拦不住了/);
+  assert.match(must('undo-delete-toast').textContent, /正在删除「乙」.*本地服务还在删，没有做完，现在拦不住了/);
   assert.equal(part('undo-delete') === null, true);
   store.setState({ pendingDeletes: [] });
 });

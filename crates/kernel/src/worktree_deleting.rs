@@ -119,11 +119,10 @@ pub struct Given {
     pub cleaned: Cleaned,
     /// Of `cleaned.stay`, those the user was told of before: they are no failure.
     pub told: Vec<PathBuf>,
-    /// The list of leftovers has not all of `cleaned.stay`: why.
-    pub unlisted: Option<String>,
     /// The list of leftovers could not be read, so what is registered still of an earlier deletion is not known: why.
     pub unread: Option<String>,
-    /// Nobody could tell what folders there are, so none was touched: that, in words for the user.
+    /// None was touched, for nobody could tell what folders there are, or those that stay could not be put on the list of
+    /// leftovers: that, in words for the user.
     pub blind: Option<String>,
     /// So many were not touched after one could not go.
     pub spared: usize,
@@ -156,7 +155,7 @@ impl Given {
                 format!("另外 {many} 个文件夹已经删掉了{branches}{spared}")
             }
         };
-        let rest = self.still_registered().into_iter().chain(self.not_listed()).map(|line| format!("。{line}")).collect::<String>();
+        let rest = self.still_registered().into_iter().map(|line| format!("。{line}")).collect::<String>();
         Some(format!("对话没有删：有成员的工作文件夹没能删掉：{}。{gone}{rest}", why.join("、")))
     }
 
@@ -166,16 +165,12 @@ impl Given {
         self.cleaned.still_registered.iter().map(line).collect()
     }
 
-    fn not_listed(&self) -> Option<String> {
-        self.unlisted.as_ref().map(|why| format!("留下的这些没能都记进残留清单（{why}），请记下上面写的位置"))
-    }
-
     /// What the user is told besides `still_there`: what else stays, and where it can be found again. With `list`, the
     /// file of the list of leftovers.
     pub fn stays(&self, list: &Path) -> Vec<String> {
         let mut said = self.still_registered();
         if self.cleaned != Cleaned::default() {
-            said.push(self.not_listed().unwrap_or_else(|| where_to(list)));
+            said.push(where_to(list));
         }
         let unread = |why| format!("残留清单 {} 读不了（{why}），不知道以前删掉的文件夹在项目仓库里还有没有登记", list.display());
         said.extend(self.unread.as_ref().map(unread));
@@ -188,6 +183,15 @@ pub fn cannot_tell(dir: &Path, why: &str) -> String {
     let dir = dir.display();
     format!(
         "对话没有删，什么都没有动：放成员文件夹的地方看不了，不知道里面有没有别处没有的成果。位置：{dir}。原因：{why}。可以稍后再删一次；还是这样，就打开这个位置看看是不是权限不够、磁盘没接上，处理好再删"
+    )
+}
+
+/// Why a conversation stays whose folders that stay could not be put on the list, and what to do about it.
+fn cannot_list(stay: &[Kept], why: &str) -> String {
+    let places: Vec<String> = stay.iter().map(|one| one.path.display().to_string()).collect();
+    format!(
+        "对话没有删，什么都没有动：要留下的文件夹没能记进残留清单（{why}），对话没了就没有地方说它们在哪里。位置：{}。可以稍后再删一次",
+        places.join("、")
     )
 }
 
@@ -369,6 +373,11 @@ impl Worktrees {
         if given.refusal().is_none() {
             // What a refusal has to leave as it was.
             let before = self.list_of_leftovers().entries().ok();
+            // First: once the conversation is gone, only the list leads to what stays.
+            if let Err(why) = self.put_down_kept(session_id, &given.cleaned.stay) {
+                given.blind = Some(cannot_list(&given.cleaned.stay, &why));
+                going.clear();
+            }
             let many = going.len();
             for (at, (path, left, yes)) in going.into_iter().enumerate() {
                 match self.give_up_one(&path, yes).await {
@@ -400,12 +409,6 @@ impl Worktrees {
         // Only when it is empty.
         let _ = fs::remove_dir(&dir);
         self.registered_before(session_id, &mut given);
-        if let Err(why) = self.put_down_kept(session_id, &given.cleaned.stay) {
-            logging::warn("WORKTREE", "留着没删的工作树没能记进残留清单", json!({ "why": why }));
-            // From now on the list has less than there is, and must say so.
-            self.list_of_leftovers().checked(Some(Err(format!("删对话时留下的没能记进来：{why}"))));
-            given.unlisted = Some(why);
-        }
         given
     }
 

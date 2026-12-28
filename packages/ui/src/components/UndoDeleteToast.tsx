@@ -107,7 +107,7 @@ export const UndoDeleteToast: React.FC = () => {
                 </span>
               )}
               {p.following && (
-                <span data-testid="undo-delete-following" className="block text-ao-caption text-ao-muted">内核还在删，没有做完，现在拦不住了。做完以后这里会说留下了什么。</span>
+                <span data-testid="undo-delete-following" className="block text-ao-caption text-ao-muted">本地服务还在删，没有做完，现在拦不住了。做完以后这里会说留下了什么。</span>
               )}
             </span>
             {p.committing ? (

@@ -10,12 +10,12 @@ fn of<'a>(left: &'a [Left], name: &str) -> &'a Left {
     left.iter().find(|l| l.name() == name).unwrap_or_else(|| panic!("{name}: {left:?}"))
 }
 
+fn yes(left: &Left) -> Option<Confirmed> {
+    if let Fate::Seen(seen) = &left.fate { Some(Confirmed::in_a_test(Some(seen.clone()))) } else { None }
+}
+
 /// As the route does it: a yes to what was seen.
 async fn give_up(trees: &Worktrees, told: &[Left]) -> Vec<Kept> {
-    let yes = |l: &Left| match &l.fate {
-        Fate::Seen(seen) => Some(Confirmed::in_a_test(Some(seen.clone()))),
-        _ => None,
-    };
     let told: Vec<_> = told.iter().map(|l| (l.clone(), yes(l))).collect();
     let given = trees.give_up("s1", &told).await;
     given.cleaned.stay
@@ -509,16 +509,20 @@ async fn what_stays_is_told_again_and_whether_that_is_all() {
     assert!(said[1].contains(&list.path().display().to_string()) && unsure.is_none(), "{said:?}, {unsure:?}");
     assert_eq!(trees.left_of("s2"), (vec![], None), "of another conversation");
 
-    // When it cannot be put down, both the answer and the list say so.
+    // When it cannot be put down, the conversation stays, and so does what could go.
+    let idle = place.dir("t2").await;
+    let left = trees.left_by("s1").await.unwrap();
+    let before = list.entries().unwrap();
     let lock = list.path().with_extension("lock");
     fs::remove_file(&lock).unwrap();
     fs::create_dir(&lock).unwrap();
-    let told: Vec<_> = left.into_iter().map(|one| (one, None)).collect();
+    let told: Vec<_> = left.into_iter().map(|one| (one.clone(), yes(&one))).collect();
     let given = trees.give_up("s1", &told).await;
-    let said = given.stays(list.path());
-    assert!(said.len() == 1 && said[0].contains("没能都记进残留清单") && said[0].contains("锁不上"), "{said:?}");
-    assert!(trees.left_of("s1").1.is_some_and(|why| why.contains("没能记进来")));
-    assert!(!list.read().nothing());
+    let said = given.refusal().unwrap();
+    assert!(said.contains("对话没有删，什么都没有动") && said.contains("锁不上"), "{said}");
+    assert!(said.contains(&member.execution_path.display().to_string()), "{said}");
+    assert!(idle.exists() && member.execution_path.exists() && given.gone.is_empty());
+    assert_eq!(serde_json::to_value(list.entries().unwrap()).unwrap(), serde_json::to_value(before).unwrap());
 }
 
 /// A start marks an entry whose conversation is there. When that is deleted and the folder stays, it is left over again.

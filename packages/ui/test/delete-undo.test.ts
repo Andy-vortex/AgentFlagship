@@ -288,7 +288,7 @@ test('delete: it was being deleted and was not → only then is the row back, an
   assert.deepEqual([ids(), state().errorBanner], [['a', 'c'], null]);
   await pass(RECHECK_DELETE_MS);
   assert.deepEqual([ids(), state().pendingDeletes, storage.getItem(PENDING_DELETES_KEY)], [['a', 'b', 'c'], [], null]);
-  assert.match(state().errorBanner + state().errorDetail.hint, /内核没有删掉它.*有的成员文件夹可能已经删了/);
+  assert.match(state().errorBanner + state().errorDetail.hint, /本地服务没有删掉它.*有的成员文件夹可能已经删了/);
 });
 
 test('delete: it was being deleted and the kernel is silent → nobody says that it was not deleted', async () => {
