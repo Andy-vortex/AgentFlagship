@@ -187,13 +187,14 @@ test('nothing of ci.yml may fail unnoticed but the two steps that sample the mac
 });
 
 // Where the tests of Windows keep their files. Whole and word for word: a folder that is new in every run (New-Item
-// without -Force fails on one that is there), on the disk of the workspace, for the two kinds of kernel job only.
+// without -Force fails on one that is there), with rights that are inherited as in the old one, on the disk of the workspace, for the two kinds of kernel job only.
 const WORK_DISK = `      - name: Put temporary folders on the work disk
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
           $folder = "$env:RUNNER_TEMP\\tests-$env:GITHUB_RUN_ID"
           $null = New-Item -ItemType Directory $folder -ErrorAction Stop
+          icacls $folder /inheritance:r /grant "*S-1-5-18:(OI)(CI)F" "*S-1-5-32-544:(OI)(CI)F" "\${env:USERNAME}:(OI)(CI)F"
           "SYSTEM_TEMP=$env:TEMP", "TEMP=$folder", "TMP=$folder" | Tee-Object -Append $env:GITHUB_ENV
 `;
 const backOnSystemDisk = (name, when, rest) => `      - name: ${name}
