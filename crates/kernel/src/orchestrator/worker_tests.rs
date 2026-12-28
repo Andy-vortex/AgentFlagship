@@ -99,13 +99,13 @@ async fn init_test_repo(tag: &str) -> util::TestDir {
         vec!["config", "commit.gpgsign", "false"],
     ] {
         let out = crate::worktree::git_limited(&dir, &args, Duration::from_secs(10)).await;
-        assert!(out.ok, "git {args:?} failed: {}", out.stderr);
+        assert!(out.ok, "git {args:?} failed: {}\n{}", out.stderr, crate::process::git::tests::how_it_ended());
     }
     std::fs::write(dir.join("a.txt"), "a\n").unwrap();
     let out = crate::worktree::git_limited(&dir, &["add", "."], Duration::from_secs(10)).await;
-    assert!(out.ok, "git add failed: {}", out.stderr);
+    assert!(out.ok, "git add failed: {}\n{}", out.stderr, crate::process::git::tests::how_it_ended());
     let out = crate::worktree::git_limited(&dir, &["commit", "-qm", "init"], Duration::from_secs(10)).await;
-    assert!(out.ok, "git commit failed: {}", out.stderr);
+    assert!(out.ok, "git commit failed: {}\n{}", out.stderr, crate::process::git::tests::how_it_ended());
     dir
 }
 

@@ -567,7 +567,7 @@ mod tests {
             async move {
                 let refs: Vec<&str> = args.iter().map(String::as_str).collect();
                 let out = crate::worktree::git_limited(&dir, &refs, std::time::Duration::from_secs(10)).await;
-                assert!(out.ok, "git {:?} failed: {}", refs, out.stderr);
+                assert!(out.ok, "git {refs:?} failed: {}\n{}", out.stderr, crate::process::git::tests::how_it_ended());
                 out.stdout.trim().to_string()
             }
         };
