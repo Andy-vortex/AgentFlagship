@@ -266,8 +266,8 @@ describe('a delivery cut off by the usage limit of its account', () => {
       works({ 'kept.txt': half('kept.txt'), 'other.txt': { exit: 1, lines: ['x'] } });
       const run = await approveNextPlan(kernel, events, session);
       await ended(session, run);
-      const broken = await entry(session, run);
-      assert.ok(broken, 'it is not in the recovery list');
+      // Its end is stored a moment before the run is let go, and an interrupted one is listed from then on.
+      const broken = await until(() => entry(session, run), 'the interrupted run in the recovery list');
       assert.ok(broken.actions.includes('resume'), JSON.stringify(broken));
       kernel.setScript({ workers: [{ match: '任务标题: 写入 other.txt', write: { 'other.txt': 'other\n' }, lines: FINE }] });
       assert.equal((await click(session, broken, 'resume')).status, 200);
