@@ -413,3 +413,63 @@ async fn a_registration_is_known_by_the_name_of_its_folder() {
     }
     assert!(!gate::named_after("inner", "inner2") && !gate::named_after("o1", "src"));
 }
+
+/// `<plain>/member` with its list of older registrations, and at `in` in it the place a registration names that is
+/// older: that one, and the place. `there`: something is at the place of the work tree while the list is made.
+async fn with_an_older_one(repo: &Repo, there: bool) -> (PathBuf, PathBuf, PathBuf) {
+    let member = repo.plain.join("member");
+    let inner = member.join("in");
+    let add = async |to: &Path| {
+        let done = git(&repo.dir, &["worktree", "add", "-q", "-f", "--detach", &to.to_string_lossy()]).await;
+        assert!(done.ok, "{done:?}");
+    };
+    add(&member).await;
+    add(&inner).await;
+    if !there {
+        std::fs::remove_dir_all(&member).unwrap();
+    }
+    let list = gate::before(&repo.dir, &member);
+    if !there {
+        add(&member).await;
+        std::fs::create_dir(&inner).unwrap();
+    }
+    list.keep(&member);
+    (member, inner, repo.dir.join(".git/worktrees/in"))
+}
+
+// That a registration was on the list once is not enough: it has to be known now that it is still the same one. What
+// cannot be read at this moment is not old.
+#[tokio::test]
+async fn a_registration_that_cannot_be_looked_at_now_is_not_taken_for_an_old_one() {
+    let repo = Repo::new().await;
+    let (member, inner, entry) = with_an_older_one(&repo, false).await;
+    let found = || gate::registered_below(&member).unwrap();
+    assert_eq!(found().has(&inner), Ok(false), "the scene: it is known to be old");
+    let shut = NoRight::new(&entry.join("gitdir"));
+    let told = found().has(&inner);
+    assert!(told.as_ref().is_err_and(|why| why.contains("gitdir")), "{told:?}");
+    drop(shut);
+    assert_eq!(found().has(&inner), Ok(false));
+    // What it says can be read, and not which folder it is.
+    let away = repo.plain.join("away");
+    std::fs::rename(&entry, &away).unwrap();
+    crate::util::dir_link(&entry, &away);
+    let now = found();
+    assert_eq!(now.has(&inner), Ok(true));
+    let why = now.may_be_old(&inner);
+    assert!(why.is_some_and(|why| why.contains("读不了") && why.contains("in")), "{why:?}");
+}
+
+// Only while nothing is at the place of a work tree is nothing below it. A list that was made with something there
+// would call a work tree old that is in use, so there is none.
+#[tokio::test]
+async fn no_list_is_made_of_a_place_where_something_is() {
+    let repo = Repo::new().await;
+    let (member, inner, entry) = with_an_older_one(&repo, true).await;
+    assert!(inner.join(".git").is_file() && entry.join("gitdir").is_file(), "the scene: a work tree in use");
+    let found = gate::registered_below(&member).unwrap();
+    assert_eq!(found.has(&inner), Ok(true));
+    let why = found.may_be_old(&inner);
+    assert!(why.is_some_and(|why| why.contains("没有创建时的登记名单")), "{why:?}");
+    assert!(!repo.dir.join(".git/worktrees/member/agentoffice-registered-before.json").exists());
+}

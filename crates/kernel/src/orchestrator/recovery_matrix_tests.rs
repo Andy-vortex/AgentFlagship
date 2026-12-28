@@ -68,7 +68,7 @@ pub(super) fn find_on_path(name: &str) -> PathBuf {
 
 fn git_raw(cwd: &Path, args: &[&str]) -> String {
     let out = Command::new(find_on_path("git")).args(args).current_dir(cwd).output().unwrap();
-    assert!(out.status.success(), "git {args:?} in {}: {}", cwd.display(), String::from_utf8_lossy(&out.stderr));
+    assert!(out.status.success(), "git {args:?} in {}: {out:?}", cwd.display());
     String::from_utf8_lossy(&out.stdout).into_owned()
 }
 
