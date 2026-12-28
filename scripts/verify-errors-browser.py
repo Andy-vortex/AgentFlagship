@@ -128,10 +128,11 @@ with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_
         deletes.clear()
         repo = Path(tmp) / 'member-project'
 
+        # With the settings the kernel's git has here: another line-end setting makes every file a changed one.
         def git(*args, cwd=repo):
             run = subprocess.Popen([shutil.which('git'), '-c', 'user.name=t', '-c', 'user.email=t@example.invalid',
                                     '-c', 'commit.gpgsign=false', *args], cwd=cwd, stdout=subprocess.PIPE, text=True,
-                                   encoding='utf-8')
+                                   encoding='utf-8', env={**os.environ, 'GIT_CONFIG_NOSYSTEM': '1'})
             said = run.communicate(timeout=30)[0]
             assert run.returncode == 0, args
             return said
@@ -161,7 +162,10 @@ with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_
         expect(dialog).to_contain_text('「有成果的对话」里有没保存的成果，还要删吗？')
         expect(dialog.get_by_test_id('delete-member')).to_have_count(2)
         expect(dialog).to_contain_text('a.txt')
-        expect(dialog).to_contain_text('有提交还没有合入')
+        done, draft = (dialog.get_by_test_id('delete-member').nth(i) for i in range(2))
+        expect(done).to_contain_text('有提交还没有合入')
+        expect(done).not_to_contain_text('找不回来')
+        expect(draft).to_contain_text('找不回来')
         for thread in ('thr_draft', 'thr_done'):
             expect(dialog).to_contain_text(f'分支 agentoffice/{thread} 留着')
         cdp = page.context.new_cdp_session(page)

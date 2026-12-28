@@ -411,3 +411,23 @@ async fn what_stays_after_a_conversation_is_in_the_log() {
     }
     panic!("the log says nothing about it: {lines:?}");
 }
+
+/// That the database names no run of it is no reason to delete a candidate: the database may be another one.
+#[tokio::test]
+async fn a_start_lists_a_candidate_and_leaves_it() {
+    let (data, state) = crate::orchestrator::exit_confirm::test_state("wd-candidate-data");
+    let temp = test_dir("wd-candidate-temp");
+    let checkout = temp.join("agentoffice-run-0a0b0c0d/checkout");
+    fs::create_dir_all(&checkout).unwrap();
+    fs::write(checkout.join(".git"), format!("gitdir: {}\n", temp.join("gone/.git/worktrees/checkout").display())).unwrap();
+    fs::write(checkout.join("accepted.txt"), "not merged yet\n").unwrap();
+    let before = contents(&temp);
+    let mut found = crate::orchestrator::orphans::unaccounted(&temp, crate::orchestrator::orphans::owner_of(&temp), &[]);
+    found.iter_mut().for_each(|kept| kept.path.push("checkout"));
+    let trees = Worktrees::new(&data);
+    super::super::unused::list_on_start(&state, trees.clone(), tokio::spawn(async { found })).await.unwrap();
+    let one = listed(&trees, &checkout);
+    assert!(one.state == State::Left && one.why.contains("够不着"), "{one:?}");
+    assert_eq!(contents(&temp), before);
+    state.db.close();
+}
