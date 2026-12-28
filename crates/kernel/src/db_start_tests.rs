@@ -424,6 +424,25 @@ fn going_back_after_a_second_upgrade_loses_nothing_from_before_it() {
     assert_eq!(messages(&dir.join("history.db.schema-v6.4.bak")), ["迁移前的消息", "m2"]);
 }
 
+/// What was written after the first backup is taken back again: the copy is the same as the first backup, but
+/// the last one is the second, and that is the one the user would take.
+#[test]
+fn a_copy_that_only_an_older_backup_equals_is_kept_too() {
+    let (dir, path) = older("start-same-as-older", 6);
+    let old_program = |sql: &str| Connection::open(&path).unwrap().execute_batch(sql).unwrap();
+    old_program("CREATE VIEW mine AS SELECT 'world_ledger' AS x;");
+    assert!(open_database(&dir).is_err(), "step 9 refuses");
+    old_program(
+        "INSERT INTO messages (id, session_id, sender_id, type, content, timestamp) VALUES ('m2', 's1', 'user', 'USER_TEXT', 'm2', 3);",
+    );
+    assert!(open_database(&dir).is_err());
+    old_program("DELETE FROM messages WHERE id = 'm2';");
+    assert!(open_database(&dir).is_err());
+    let backup = |name: &str| fs::read(dir.join(name)).unwrap();
+    assert_eq!(backups(&dir), ["history.db.schema-v6.2.bak", "history.db.schema-v6.3.bak", "history.db.schema-v6.bak"]);
+    assert!(backup("history.db.schema-v6.3.bak") == backup("history.db.schema-v6.bak"), "the case this test is for");
+}
+
 /// Half a backup under the right name (the disk was full, somebody copied it) is not taken for a backup.
 #[test]
 fn a_cut_off_backup_does_not_stand_in_for_one() {
@@ -466,8 +485,8 @@ fn a_database_that_became_newer_meanwhile_is_left_alone() {
     start.until("at begin");
     Connection::open(&path).unwrap().execute_batch("PRAGMA user_version = 13;").unwrap();
     start.go();
-    let lines = std::iter::from_fn(|| start.lines.recv_timeout(HANG_GUARD).ok());
-    let end = lines.skip_while(|line| line.starts_with("at ")).next().unwrap();
+    let mut lines = std::iter::from_fn(|| start.lines.recv_timeout(HANG_GUARD).ok());
+    let end = lines.find(|line| !line.starts_with("at ")).unwrap();
     assert!(end.starts_with("refused 数据库版本 13 高于本内核支持的版本"), "{end}");
     assert!(backups(&dir).is_empty(), "{:?}", backups(&dir));
     assert_eq!(user_version(&Connection::open(&path).unwrap()).unwrap(), 13);
