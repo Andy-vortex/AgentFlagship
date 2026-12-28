@@ -25,7 +25,7 @@ use super::batch_review::MERGE_LEFT;
 use super::delivery::{ASIDE, affected_tasks, held};
 use super::git_run::{Found, GitError, RunIntegration};
 use super::managed::Run;
-use super::recovery::retries_left;
+use super::recovery::{Tries, tries_of};
 use super::stopping::has_ended_task;
 use super::take_back::launched;
 use super::text::js_head;
@@ -482,9 +482,10 @@ pub fn left_behind(run: &Value, only_last: bool) -> Option<String> {
 }
 
 /// How often a click can at most still do each of `again`. `saved`: the limit stored with the thread of a task.
-pub fn tries_left(attempts: &[Value], again: &[String], saved: impl Fn(&str) -> Option<i64>) -> i64 {
+pub fn tries_left(attempts: &[Value], again: &[String], saved: impl Fn(&str) -> Option<i64>) -> Tries {
     let of = |id: &String| attempts.iter().filter(|a| a["taskId"] == id.as_str()).cloned().collect::<Vec<_>>();
-    again.iter().map(|id| retries_left(&of(id), saved(id))).min().unwrap_or(0)
+    let least = |a: Tries, b: Tries| Tries { least: a.least.min(b.least), most: a.most.min(b.most) };
+    again.iter().map(|id| tries_of(&of(id), saved(id))).reduce(least).unwrap_or(Tries::NONE)
 }
 
 /// What is known of the delivery of a stored run after a restart: no more than can be seen without Git.
@@ -513,14 +514,16 @@ pub fn back_again(run: &Value, found: &Found) -> String {
 
 /// What the user of a run that waits with work cut short can do, with `tries` left: said here and nowhere else, so that
 /// nobody is sent to a button that is not there.
-pub fn what_now(run: &Value, tries: i64) -> String {
+pub fn what_now(run: &Value, tries: Tries) -> String {
     let (local, passed) = (run["targetKind"] == LOCAL_FOLDER, run["phase"] == "REVIEWED");
     if prepares(run) {
         return "软件没有自动重做。先在恢复区点“准备依赖并仅重验”。".into();
     }
-    if tries > 0 {
+    if tries != Tries::NONE {
+        let Tries { least, most } = tries;
+        let fewer = if least < most { format!("；成员每次都异常退出的话，只能再做 {least} 次") } else { String::new() };
         return format!(
-            "软件没有自动重做。想接着做完的话，可以在恢复区点“续做”：从现在这份改动往下做，会用到成员的额度或费用。最多还能续做 {tries} 次。"
+            "软件没有自动重做。想接着做完的话，可以在恢复区点“续做”：从现在这份改动往下做，会用到成员的额度或费用。最多还能续做 {most} 次{fewer}。"
         );
     }
     let ways = match (passed, local) {

@@ -10100,6 +10100,13 @@ components:
           type: "number"
         remaining:
           type: "number"
+        remainingRange:
+          type: "array"
+          items:
+            type: "number"
+          minItems: 2
+          maxItems: 2
+          description: "Only where it is not known how often the task can still be started: how often when every member breaks off, and when none does. Without it `remaining` is the number."
         sha:
           type: "string"
         files:

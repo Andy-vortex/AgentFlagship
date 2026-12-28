@@ -40,6 +40,8 @@ export interface RecoveryTask {
   agentId: string;
   attempts: number;
   remaining: number;
+  /** 说不准还能启动几次时才有：成员每次都异常退出时的次数、一次都不异常退出时的次数。没有这一项时，`remaining` 就是准数 */
+  remainingRange?: [least: number, most: number];
   sha?: string;
   files: string[];
   worktree?: string;

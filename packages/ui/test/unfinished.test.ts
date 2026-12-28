@@ -66,6 +66,10 @@ test('going on with it is a choice of its own, says what it costs, and is no def
     assert.doesNotMatch(html, /autofocus|type="submit"|<form/i);
     assert.equal([...html.matchAll(/<button /g)].length, [...html.matchAll(/<button type="button"/g)].length);
   }
+  // Where the number depends on how the members end, it is not told as one.
+  const rowsOf = (more: object) => [...said({ tasks: [{ ...task('a'), ...more }] }).matchAll(/<li>(.*?)<\/li>/g)].map(m => m[1]!.replace(/<[^>]*>/g, ''));
+  assert.match(rowsOf({ remaining: 1, remainingRange: [1, 4] })[0]!, / · 剩余 1 到 4 次（成员异常退出的话会少得更快）/);
+  assert.match(rowsOf({ remaining: 2 })[0]!, / · 剩余 2 次(?!（)/);
   assert.match(said({ actions: ['resume', 'dismiss'] }, 'dismiss'), /收起这张卡片，不续做也不合入/);
   // With and without a try left, the way out is called the same: the message of the run names it.
   for (const more of [{}, { continues: undefined }]) {

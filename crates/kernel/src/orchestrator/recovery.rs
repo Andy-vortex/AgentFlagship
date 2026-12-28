@@ -53,11 +53,37 @@ fn last_attempt(run: &Value, task: &str) -> Option<Value> {
     attempts_of(run, task).pop()
 }
 
-/// `retriesLeft`.
+fn exits(attempts: &[Value]) -> i64 {
+    attempts.iter().filter(|a| a["checkpoint"]["kind"] == "cli-exit").count() as i64
+}
+
+/// `retriesLeft`: whether the task may be started once more, and how often at the least where a member broke off already.
 pub fn retries_left(attempts: &[Value], saved: Option<i64>) -> i64 {
-    let exits = attempts.iter().filter(|a| a["checkpoint"]["kind"] == "cli-exit").count() as i64;
-    let len = attempts.len() as i64;
+    let (exits, len) = (exits(attempts), attempts.len() as i64);
     (attempt_limit(saved) - len).min(if exits > 0 { MAX_RELAY_ATTEMPTS - exits } else { MAX_ATTEMPTS }).max(0)
+}
+
+/// How often a task can still be started. A member that breaks off uses up one of `MAX_RELAY_ATTEMPTS` as well, any other
+/// end only one of all: until it has ended, only the two ends of the range are known.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Tries {
+    /// When every member breaks off from now on.
+    pub least: i64,
+    /// When none does.
+    pub most: i64,
+}
+
+impl Tries {
+    pub const NONE: Tries = Tries { least: 0, most: 0 };
+}
+
+/// The one count of what is told of the tries left; `retries_left` lets a start go ahead exactly while it is not `NONE`.
+pub fn tries_of(attempts: &[Value], saved: Option<i64>) -> Tries {
+    if retries_left(attempts, saved) == 0 {
+        return Tries::NONE;
+    }
+    let most = attempt_limit(saved) - attempts.len() as i64;
+    Tries { least: most.min(MAX_RELAY_ATTEMPTS - exits(attempts)), most }
 }
 
 /// `recoveryVisible`: whether a stored run shows in the recovery list.
@@ -286,7 +312,9 @@ async fn offer_to_go_on(state: &Shared, run: &Value, agents: &[Value], answers: 
         // The same finding stops all of it, and was told.
         (false, ..) if s(&found.preview, "reason").contains(s(&other.preview, "reason")) => Some(String::new()),
         (false, ..) => Some(format!("\n现在不能续做：{}", s(&other.preview, "reason"))),
-        (true, Some(row), _) => Some(format!("\n“{}”已用尽 {} 次尝试。{}", s(row, "title"), row["attempts"], carry_on::what_now(run, 0))),
+        (true, Some(row), _) => {
+            Some(format!("\n“{}”已用尽 {} 次尝试。{}", s(row, "title"), row["attempts"], carry_on::what_now(run, Tries::NONE)))
+        }
         (true, None, Some(row)) => {
             Some(format!("\n现在不能续做：没有能做“{}”的成员和模型，请检查成员、额度和设置后重新核对。", s(row, "title")))
         }
@@ -346,8 +374,14 @@ pub(super) async fn inspect_with(state: &Shared, run: &Value, agents: &[Value], 
             };
             let agent = locks.get(id).cloned().or_else(|| last.map(|l| l["agentId"].clone())).unwrap_or_else(|| task["agentId"].clone());
             let reason = if active { th.and_then(|t| t["latestLine"].as_str()).unwrap_or("等待派发") } else { "尚未启动" };
-            json!({"id": id, "title": task["title"], "status": status, "agentId": agent, "attempts": attempts.len(),
-                "remaining": retries_left(&attempts, th.and_then(|t| t["maxAttempts"].as_i64())), "files": [], "reason": reason})
+            let saved = th.and_then(|t| t["maxAttempts"].as_i64());
+            let mut row = json!({"id": id, "title": task["title"], "status": status, "agentId": agent, "attempts": attempts.len(),
+                "remaining": retries_left(&attempts, saved), "files": [], "reason": reason});
+            let tries = tries_of(&attempts, saved);
+            if tries.least < tries.most {
+                row["remainingRange"] = json!([tries.least, tries.most]);
+            }
+            row
         })
         .collect();
     let expected = run["candidateSha"].as_str().or(run["originalSha"].as_str()).unwrap_or_default();

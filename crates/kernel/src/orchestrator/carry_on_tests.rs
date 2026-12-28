@@ -265,7 +265,7 @@ fn putting_back_makes_the_run_what_it_was_and_keeps_the_new_tries() {
             assert_eq!(run[key], before[key], "{key}");
         }
         assert_eq!((&run["routes"], tasks(&run)), (&routes, tasks(&before)));
-        assert_eq!(tries_left(arr(&run["attempts"]), &tasks(&run), |_| Some(3)), 1, "the tries count");
+        assert_eq!(tries_left(arr(&run["attempts"]), &tasks(&run), |_| Some(3)), Tries { least: 1, most: 1 }, "the tries count");
         assert!(left_behind(&run, true).unwrap().contains("`of-the-go`"));
         assert!(!put_back_stored(&mut run), "only once");
     }
@@ -310,9 +310,39 @@ fn nobody_is_sent_to_a_button_that_is_not_there() {
     ] {
         run["phase"] = json!(phase);
         run["targetKind"] = kind;
-        assert!(what_now(&run, 1).contains("点“续做”") && what_now(&run, 1).contains("最多还能续做 1 次"));
-        let spent = what_now(&run, 0);
+        let once = what_now(&run, Tries { least: 1, most: 1 });
+        assert!(once.contains("点“续做”") && once.ends_with("最多还能续做 1 次。"), "{once}");
+        let spent = what_now(&run, Tries::NONE);
         assert!(!spent.contains("点“续做”") && spent.contains(way) && spent.contains("不能再续做"), "{spent}");
         assert_eq!(spent.contains("“保留现场并结束”"), phase == "REVIEWED" || run["targetKind"].is_string(), "{spent}");
     }
+}
+
+/// What is told of the tries left is what is let through, whatever the members come to: how often a task can be started when
+/// each breaks off, and when none does.
+#[test]
+fn the_tries_that_are_told_are_those_that_are_let_through() {
+    let one = |exit: bool| if exit { json!({"taskId": "a", "checkpoint": {"kind": "cli-exit"}}) } else { json!({"taskId": "a"}) };
+    let started = |mut attempts: Vec<Value>, limit: i64, exit: bool| {
+        let had = attempts.len();
+        while super::super::recovery::retries_left(&attempts, Some(limit)) > 0 {
+            attempts.push(one(exit));
+        }
+        (attempts.len() - had) as i64
+    };
+    let again = ["a".to_string()];
+    for limit in 1..=6 {
+        for made in 0..=limit as usize {
+            for exits in 0..=made.min(3) {
+                let attempts: Vec<Value> = (0..made).map(|i| one(i < exits)).collect();
+                let told = tries_left(&attempts, &again, |_| Some(limit));
+                let so = Tries { least: started(attempts.clone(), limit, true), most: started(attempts, limit, false) };
+                assert_eq!(told, so, "{made} of {limit}, {exits} broke off");
+            }
+        }
+    }
+    let attempts = [one(true), one(true)];
+    assert_eq!(tries_left(&attempts, &again, |_| None), Tries { least: 1, most: 4 });
+    let told = what_now(&stored(), Tries { least: 1, most: 4 });
+    assert!(told.ends_with("最多还能续做 4 次；成员每次都异常退出的话，只能再做 1 次。"), "{told}");
 }

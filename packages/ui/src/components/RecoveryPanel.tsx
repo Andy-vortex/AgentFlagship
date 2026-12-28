@@ -42,6 +42,11 @@ function actionText(preview: RecoveryPreview, action: RecoveryAction, confirming
 const button = 'ao-btn min-h-6 px-2 rounded-md text-ao-primary disabled:opacity-50 disabled:cursor-not-allowed';
 const primary = 'ao-btn-primary min-h-6 px-3 rounded-md disabled:opacity-50 disabled:cursor-not-allowed';
 
+/** How often a task can still be started. A member that breaks off uses up more than one that comes to its end. */
+function triesText({ remaining, remainingRange: range }: RecoveryTask): string {
+  return range ? `剩余 ${range[0]} 到 ${range[1]} 次（成员异常退出的话会少得更快）` : `剩余 ${remaining} 次`;
+}
+
 function RelaySummary({ tasks }: { tasks: RecoveryTask[] }) {
   const who = useMemberLabel();
   const exits = tasks.filter(t => t.checkpoint);
@@ -54,7 +59,7 @@ function RelaySummary({ tasks }: { tasks: RecoveryTask[] }) {
       {exits.map(t => (
         <p key={t.id}>
           {t.title} · {who(t.checkpoint!.agentId)} 退出码 {t.checkpoint!.exitCode} · 接手人 {who(t.agentId)} ·
-          {t.remaining ? ` 剩余 ${t.remaining} 次` : ' 已用尽 '+t.attempts+' 次尝试'}
+          {t.remaining ? ` ${triesText(t)}` : ' 已用尽 '+t.attempts+' 次尝试'}
         </p>
       ))}
       <p>只带入已核对的交付，旧工作树中的草稿不带入。换人不重置次数。</p>
@@ -68,7 +73,7 @@ function TaskEvidence({ task }: { task: RecoveryTask }) {
     <li className="py-2">
       <div className="flex flex-wrap items-baseline gap-x-2">
         <span className="font-medium text-ao-primary">{task.id} · {task.title}</span>
-        <span>{statusLabels[task.status]} · {task.agentId ? who(task.agentId) : '成员待定'} · 已尝试 {task.attempts} 次，剩余 {task.remaining} 次</span>
+        <span>{statusLabels[task.status]} · {task.agentId ? who(task.agentId) : '成员待定'} · 已尝试 {task.attempts} 次，{triesText(task)}</span>
       </div>
       <p>{task.reason}</p>
       {task.sha && <code className="select-text">{task.sha}</code>}
@@ -137,7 +142,7 @@ export function RecoveryConfirmation({ preview, action, agentId, onCancel, disab
               const reused = t.status === 'reuse' && !goesOn(t.id);
               return (
                 <li key={t.id}>
-                  {goesOn(t.id) ? '续做' : statusLabels[t.status]} · {t.id} {t.title} · {t.agentId ? who(t.agentId) : '成员待定'} · 剩余 {t.remaining} 次
+                  {goesOn(t.id) ? '续做' : statusLabels[t.status]} · {t.id} {t.title} · {t.agentId ? who(t.agentId) : '成员待定'} · {triesText(t)}
                   {reused && t.sha && <code className="block select-text">{t.sha}</code>}
                   {t.agreed && <p data-testid="lineup-changed" className="font-medium text-ao-primary">和你上次同意的不一样：原来{t.agreed.length ? `是 ${t.agreed.map(entryText).join('；')}` : '没有记下用谁、用什么模型'}。现在换成：</p>}
                   {t.routes && reused && <p>{preview.continues ? '这次不会启动它，以后要重做时才会用到：' : '验收要求返工时才会用到：'}</p>}
@@ -160,7 +165,7 @@ export function RecoveryConfirmation({ preview, action, agentId, onCancel, disab
       {action === 'end' && <p>保留现有提交和工作树，结束此批次。结束后无法继续剩余任务。{preview.writeBack?.state === 'unfinished' && '写到一半的文件会先恢复原样。'}</p>}
       {action === 'reassign' && target && member && (
         <p>
-          {target.id} · {target.title} 将从 {who(target.agentId)} 改派给 {memberName?.tool ? memberNameText(memberName) : `${member.name}（${member.id}）`}，剩余 {target.remaining} 次。
+          {target.id} · {target.title} 将从 {who(target.agentId)} 改派给 {memberName?.tool ? memberNameText(memberName) : `${member.name}（${member.id}）`}，{triesText(target)}。
           {preview.phase === 'RUNNING' ? '确认后将按原授权立即继续调度。' : '改派后仍需另行确认续做。'}
         </p>
       )}
