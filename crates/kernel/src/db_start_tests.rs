@@ -31,6 +31,35 @@ pub(super) fn reached(place: &str) {
     }
 }
 
+type Fault = Box<dyn FnMut(&str) -> i32>;
+
+thread_local! {
+    /// What SQLite is to answer at a place (`wait`: before every attempt that is waited for, `copy`: before
+    /// the backup is copied); 0 for nothing. Only for `open_database` on the thread of the test.
+    static FAULT: std::cell::RefCell<Option<Fault>> = const { std::cell::RefCell::new(None) };
+    /// The longest time in milliseconds SQLite was told to wait.
+    static LONGEST: std::cell::Cell<i64> = const { std::cell::Cell::new(0) };
+}
+
+pub(super) fn fault(place: &str, conn: &Connection) -> rusqlite::Result<()> {
+    if place == "wait" {
+        let told = conn.query_row("PRAGMA busy_timeout", [], |row| row.get(0))?;
+        LONGEST.set(LONGEST.get().max(told));
+    }
+    match FAULT.with_borrow_mut(|fault| fault.as_mut().map_or(0, |fault| fault(place))) {
+        0 => Ok(()),
+        code => Err(rusqlite::Error::SqliteFailure(rusqlite::ffi::Error::new(code), None)),
+    }
+}
+
+/// `open_database` while SQLite fails as `fault` says.
+fn open_with(dir: &Path, fault: impl FnMut(&str) -> i32 + 'static) -> Result<Opened, OpenError> {
+    FAULT.set(Some(Box::new(fault)));
+    let opened = open_database(dir);
+    FAULT.set(None);
+    opened
+}
+
 /// Not a test of its own: with a folder in the environment it is one start, held at `ready` first.
 #[test]
 fn one_start() {
@@ -282,7 +311,9 @@ fn a_start_that_waited_in_vain_says_who_has_the_database() {
     let holder = Connection::open(&path).unwrap();
     holder.execute_batch("BEGIN IMMEDIATE;").unwrap();
     let asked = Instant::now();
+    LONGEST.set(0);
     let error = open_database(&dir).err().expect("nobody lets it in");
+    assert!((1..=5000).contains(&LONGEST.get()), "nor may it wait longer than it says: {} ms", LONGEST.get());
     // Not about speed: the sentence says how long it waited.
     assert!(asked.elapsed() >= busy::DEFAULT_BUSY_TIMEOUT, "it did not wait as long as it says");
     assert_eq!(error.to_string(), TAKEN);
@@ -332,6 +363,114 @@ fn a_database_somebody_made_gets_its_backup_even_without_a_table() {
     let opened = open_database(&dir).unwrap();
     assert_eq!((opened.previous_version, opened.applied.len()), (Some(0), LATEST_SCHEMA_VERSION as usize));
     assert_eq!(header_version(&backup_path(&path, 0)).unwrap(), Some(0));
+}
+
+fn backups(dir: &Path) -> Vec<String> {
+    let mut names: Vec<_> = fs::read_dir(dir).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect();
+    names.retain(|name| name.contains(".bak"));
+    names.sort();
+    names
+}
+
+fn messages(path: &Path) -> Vec<String> {
+    let conn = Connection::open(path).unwrap();
+    let mut stmt = conn.prepare("SELECT content FROM messages ORDER BY timestamp, id").unwrap();
+    stmt.query_map([], |r| r.get(0)).unwrap().map(Result::unwrap).collect()
+}
+
+/// An upgrade fails, the user goes on with the older program, a later upgrade succeeds, and the user goes
+/// back as docs/OPERATIONS.md says: what was written in between is there.
+#[test]
+fn going_back_after_a_second_upgrade_loses_nothing_from_before_it() {
+    let (dir, path) = older("start-back", 6);
+    let old_program = |sql: &str| Connection::open(&path).unwrap().execute_batch(sql).unwrap();
+    let write = |id: &str, at: i64| {
+        old_program(&format!(
+            "INSERT INTO messages (id, session_id, sender_id, type, content, timestamp) VALUES ('{id}', 's1', 'user', 'USER_TEXT', '{id}', {at});"
+        ));
+    };
+    old_program("CREATE VIEW mine AS SELECT 'world_ledger' AS x;");
+    for _ in 0..3 {
+        assert!(open_database(&dir).is_err(), "step 9 refuses");
+        assert_eq!(backups(&dir), ["history.db.schema-v6.bak"], "nothing has changed: one backup is enough");
+    }
+    let first = fs::read(backup_path(&path, 6)).unwrap();
+    write("m2", 3);
+    assert!(open_database(&dir).is_err());
+    write("m3", 4);
+    old_program("DROP VIEW mine;");
+    let opened = open_database(&dir).unwrap();
+    assert_eq!(opened.backup.as_deref(), Some(dir.join("history.db.schema-v6.3.bak").as_path()));
+    drop(opened);
+    assert_eq!(backups(&dir), ["history.db.schema-v6.2.bak", "history.db.schema-v6.3.bak", "history.db.schema-v6.bak"]);
+    assert_eq!(fs::read(backup_path(&path, 6)).unwrap(), first, "the first one is as it was");
+    write("m4", 5);
+
+    // The one with the highest number, as history.db.
+    let restore = |name: &str| {
+        for suffix in ["-wal", "-shm"] {
+            let _ = fs::remove_file(sibling(&path, suffix));
+        }
+        fs::copy(dir.join(name), &path).unwrap();
+    };
+    restore("history.db.schema-v6.3.bak");
+    assert_eq!(user_version(&Connection::open(&path).unwrap()).unwrap(), 6);
+    assert_eq!(messages(&path), ["迁移前的消息", "m2", "m3"], "all from before the upgrade, and nothing from after it");
+
+    // Upgraded from an older one again: the highest number is still the one of the last upgrade.
+    restore("history.db.schema-v6.2.bak");
+    old_program("DROP VIEW mine;");
+    assert_eq!(open_database(&dir).unwrap().backup.as_deref(), Some(dir.join("history.db.schema-v6.4.bak").as_path()));
+    assert_eq!(messages(&dir.join("history.db.schema-v6.4.bak")), ["迁移前的消息", "m2"]);
+}
+
+/// Half a backup under the right name (the disk was full, somebody copied it) is not taken for a backup.
+#[test]
+fn a_cut_off_backup_does_not_stand_in_for_one() {
+    let (dir, path) = older("start-half", 11);
+    Connection::open(&path)
+        .unwrap()
+        .execute_batch("VACUUM INTO 'whole'".replace("whole", &dir.join("whole").to_string_lossy()).as_str())
+        .unwrap();
+    let whole = fs::read(dir.join("whole")).unwrap();
+    fs::write(backup_path(&path, 11), &whole[..whole.len() / 2]).unwrap();
+    assert!(open_database(&dir).unwrap().backup.is_some());
+    assert_eq!(fs::read(dir.join("history.db.schema-v11.2.bak")).unwrap(), whole);
+}
+
+#[test]
+fn a_new_database_gets_no_backup() {
+    let (dir, _) = older("start-new", 0);
+    let opened = open_database(&dir).unwrap();
+    assert_eq!((opened.previous_version, opened.backup), (None, None), "there is nothing to go back to");
+    assert!(backups(&dir).is_empty(), "{:?}", backups(&dir));
+}
+
+#[test]
+fn a_copy_the_disk_does_not_take_stops_the_upgrade() {
+    let (dir, path) = older("start-copy-full", 11);
+    for code in [rusqlite::ffi::SQLITE_FULL, rusqlite::ffi::SQLITE_IOERR_WRITE] {
+        let error = open_with(&dir, move |place| if place == "copy" { code } else { 0 }).err().unwrap().to_string();
+        assert!(error.starts_with("升级前备份失败，已停止启动，请检查磁盘和权限"), "{error}");
+        assert!(backups(&dir).is_empty(), "{:?}", backups(&dir));
+        assert_eq!(user_version(&Connection::open(&path).unwrap()).unwrap(), 11);
+    }
+}
+
+/// A newer program upgrades the database between the look at the version and the lock.
+#[test]
+fn a_database_that_became_newer_meanwhile_is_left_alone() {
+    let (dir, path) = older("start-newer", 11);
+    let mut start = Start::new(&dir, "begin");
+    start.go();
+    start.until("at begin");
+    Connection::open(&path).unwrap().execute_batch("PRAGMA user_version = 13;").unwrap();
+    start.go();
+    let lines = std::iter::from_fn(|| start.lines.recv_timeout(HANG_GUARD).ok());
+    let end = lines.skip_while(|line| line.starts_with("at ")).next().unwrap();
+    assert!(end.starts_with("refused 数据库版本 13 高于本内核支持的版本"), "{end}");
+    assert!(backups(&dir).is_empty(), "{:?}", backups(&dir));
+    assert_eq!(user_version(&Connection::open(&path).unwrap()).unwrap(), 13);
 }
 
 const DISK: &str = "请检查磁盘和权限";
@@ -392,6 +531,13 @@ fn a_file_another_program_keeps_to_itself_is_no_matter_of_the_disk() {
     let error = open_database(&dir).err().unwrap().to_string();
     assert!(error.starts_with("历史数据库的文件正被别的程序打开着") && !error.contains(DISK), "{error}");
     drop(held);
+    // Nor are the two files next to it.
+    for suffix in ["-wal", "-shm"] {
+        let (dir, path) = older("start-held-next", 11);
+        fs::write(sibling(&path, suffix), "").unwrap();
+        let _held = fs::OpenOptions::new().read(true).share_mode(0).open(sibling(&path, suffix)).unwrap();
+        assert_eq!(open_database(&dir).err().unwrap().to_string(), error, "{suffix}");
+    }
     // The same for the backup of an earlier start.
     let backup = backup_path(&path, 11);
     fs::write(&backup, "whatever").unwrap();
@@ -408,6 +554,68 @@ fn a_file_another_program_keeps_to_itself_is_no_matter_of_the_disk() {
         opening.join().unwrap()
     });
     assert_eq!(opened.unwrap(), [12]);
+}
+
+/// What a process that was just ended leaves for a moment: `-shm` is mapped into its memory, and it has no
+/// lock on it any more. Here another SQLite database lies under that name, mapped by its connection.
+#[cfg(windows)]
+fn mapped_shm(path: &Path) -> Connection {
+    let other = path.with_file_name("other.db");
+    let conn = Connection::open(&other).unwrap();
+    conn.execute_batch("CREATE TABLE t (x); INSERT INTO t VALUES (zeroblob(40000));").unwrap();
+    fs::hard_link(&other, sibling(path, "-shm")).unwrap();
+    conn.query_row("PRAGMA mmap_size = 1000000", [], |row| row.get::<_, i64>(0)).unwrap();
+    conn.query_row("SELECT length(hex(x)) FROM t", [], |row| row.get::<_, i64>(0)).unwrap();
+    let error = fs::OpenOptions::new().write(true).open(&other).unwrap().set_len(0).unwrap_err();
+    assert_eq!(error.raw_os_error(), Some(1224), "it is mapped");
+    conn
+}
+
+#[cfg(windows)]
+#[test]
+fn a_start_waits_until_an_ended_process_is_gone() {
+    let (dir, path) = older("start-mapped", 11);
+    let mut mapped = Some(mapped_shm(&path));
+    let mut attempts = 0;
+    let opened = open_with(&dir, move |place| {
+        attempts += i32::from(place == "wait");
+        if attempts == 4 {
+            mapped.take();
+        }
+        0
+    });
+    assert_eq!(opened.unwrap().applied, [12]);
+}
+
+#[cfg(windows)]
+#[test]
+fn a_mapped_file_that_stays_and_a_disk_that_fails_are_told_apart() {
+    const ENDED: &str = "历史数据库的文件正被别的程序打开着，不让本程序读写（常见的是杀毒、备份或同步软件，或刚结束、还没退干净的内核），已停止启动；本次启动没有改动数据，请稍后再试";
+    let (dir, path) = older("start-stays-mapped", 11);
+    let mapped = mapped_shm(&path);
+    let asked = Instant::now();
+    assert_eq!(open_database(&dir).err().unwrap().to_string(), ENDED);
+    assert!(asked.elapsed() >= busy::DEFAULT_BUSY_TIMEOUT, "it did not wait");
+    drop(mapped);
+    assert_eq!(open_database(&dir).unwrap().applied, [12]);
+    // The same answer of SQLite, and nobody has the file: that does not get better by waiting.
+    let (dir, path) = older("start-truncate-fails", 11);
+    fs::write(sibling(&path, "-shm"), vec![0; 32768]).unwrap();
+    let before = fs::read(&path).unwrap();
+    let truncate = |place: &str| if place == "wait" { rusqlite::ffi::SQLITE_IOERR_TRUNCATE } else { 0 };
+    let asked = Instant::now();
+    let error = open_with(&dir, truncate).err().unwrap().to_string();
+    assert!(asked.elapsed() >= busy::DEFAULT_BUSY_TIMEOUT, "it did not wait");
+    assert!(error.starts_with("无法读写历史数据库，已停止启动，请检查磁盘和权限") && !error.contains("稍后再试"), "{error}");
+    assert_eq!(fs::read(&path).unwrap(), before);
+    // Any other failure of the disk is told at once.
+    let mut attempts = 0;
+    let error = open_with(&dir, move |_| {
+        attempts += 1;
+        assert_eq!(attempts, 1, "nothing to wait for");
+        rusqlite::ffi::SQLITE_IOERR_READ
+    });
+    assert!(error.err().unwrap().to_string().contains(DISK));
 }
 
 /// A process killed while it wrote without the WAL (the change to WAL mode is such a write) leaves a

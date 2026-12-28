@@ -277,7 +277,7 @@ impl std::fmt::Display for OpenError {
             ),
             OpenError::Held => write!(
                 f,
-                "历史数据库的文件正被别的程序打开着，不让本程序读写（常见的是杀毒、备份或同步软件），已停止启动；\
+                "历史数据库的文件正被别的程序打开着，不让本程序读写（常见的是杀毒、备份或同步软件，或刚结束、还没退干净的内核），已停止启动；\
                  本次启动没有改动数据，请稍后再试"
             ),
             OpenError::Migration(error) => write!(f, "{error}"),
@@ -293,7 +293,7 @@ impl From<rusqlite::Error> for OpenError {
     }
 }
 
-/// Name of the one-time copy taken before an existing database at `version` is migrated.
+/// Name of the first copy taken before an existing database at `version` is migrated (`take_backup`).
 /// The TypeScript kernel's `history.db.pre-1.7.0.bak` is a different file and is never touched.
 pub fn backup_path(db_path: &Path, version: i64) -> PathBuf {
     let mut name = db_path.file_name().unwrap_or_default().to_os_string();
@@ -366,39 +366,80 @@ fn backup_error(error: std::io::Error) -> OpenError {
     if kept_by_another(&error) { OpenError::Held } else { OpenError::Backup(error.to_string()) }
 }
 
-/// An existing file under the backup's name counts when it is a SQLite file of `version`; then it
-/// is a backup this or another kernel process finished (only finished, checked copies ever get
-/// that name).
-fn existing_backup(target: &Path, version: i64) -> Result<bool, OpenError> {
-    let meta = match fs::symlink_metadata(target) {
-        Ok(meta) => meta,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
-        Err(error) => return Err(backup_error(error)),
+/// Version and number of a pre-upgrade backup of `db_name`: `.schema-v<N>.bak` is number 1, those after
+/// it are `.schema-v<N>.2.bak` and so on.
+pub(crate) fn backup_number(db_name: &str, name: &str) -> Option<(i64, u64)> {
+    let number = |digits: &str| digits.bytes().all(|b| b.is_ascii_digit()).then(|| digits.parse().ok()).flatten();
+    let rest = name.strip_prefix(db_name)?.strip_prefix(".schema-v")?.strip_suffix(".bak")?;
+    let (version, nth) = match rest.split_once('.') {
+        Some((version, nth)) => (version, number(nth).filter(|n| *n >= 2 && !nth.starts_with('0'))?),
+        None => (rest, 1),
     };
-    let found = if meta.is_file() { header_version(target).map_err(backup_error)? } else { None };
-    if found == Some(version) { Ok(true) } else { Err(OpenError::NoBackup(target.to_path_buf())) }
+    Some((i64::try_from(number(version)?).ok()?, nth))
+}
+
+/// The last backup of `version`: the one with the highest number. It has to be a SQLite file of that
+/// version (only finished, checked copies ever get such a name).
+fn last_backup(db_path: &Path, version: i64) -> Result<Option<(u64, PathBuf)>, OpenError> {
+    let db_name = db_path.file_name().unwrap_or_default().to_string_lossy();
+    let mut last: Option<(u64, PathBuf)> = None;
+    for entry in fs::read_dir(db_path.parent().unwrap_or(Path::new("."))).map_err(backup_error)? {
+        let entry = entry.map_err(backup_error)?;
+        if let Some((of, nth)) = entry.file_name().to_str().and_then(|name| backup_number(&db_name, name))
+            && of == version
+            && last.as_ref().is_none_or(|(highest, _)| nth > *highest)
+        {
+            last = Some((nth, entry.path()));
+        }
+    }
+    let Some((nth, path)) = last else { return Ok(None) };
+    let meta = fs::symlink_metadata(&path).map_err(backup_error)?;
+    let found = if meta.is_file() { header_version(&path).map_err(backup_error)? } else { None };
+    if found == Some(version) { Ok(Some((nth, path))) } else { Err(OpenError::NoBackup(path)) }
+}
+
+fn same_content(one: &Path, other: &Path) -> std::io::Result<bool> {
+    use std::io::Read;
+    let (mut one, mut other) = (fs::File::open(one)?, fs::File::open(other)?);
+    if one.metadata()?.len() != other.metadata()?.len() {
+        return Ok(false);
+    }
+    let (mut a, mut b) = (vec![0; 1 << 16], vec![0; 1 << 16]);
+    loop {
+        let read = one.read(&mut a)?;
+        if read == 0 {
+            return Ok(true);
+        }
+        other.read_exact(&mut b[..read])?;
+        if a[..read] != b[..read] {
+            return Ok(false);
+        }
+    }
 }
 
 /// One complete, checked copy (`VACUUM INTO`, which includes what is still in the WAL), flushed to
 /// disk under a temporary name and then published under its final name in one step: with a hard
 /// link, so an existing backup is never replaced, or, where the volume has no hard links (FAT32,
-/// exFAT, some network shares), with a rename. A backup that another process published first
-/// counts as done. `upgrade` calls this with the write lock held, so `version` stays what it is
-/// meanwhile and only one process copies. Any other failure stops the start with its
-/// reason, and no partial file is ever left under the final name.
+/// exFAT, some network shares), with a rename. `upgrade` calls this with the write lock held, so the
+/// database stays what it is meanwhile and only one process copies.
+///
+/// Afterwards the backup of `version` with the highest number is the database as it is now. An upgrade
+/// that did not come to its end left one too, and somebody may have gone on with the older program since:
+/// the last backup counts only when it is byte for byte the new copy (`None`), otherwise the copy gets
+/// the next number. It is compared with the last one alone: were an older one taken, the highest
+/// number would no longer be the right one to go back to. Any failure stops the start with its reason,
+/// and no partial file is ever left under a final name.
 fn take_backup(db_path: &Path, version: i64) -> Result<Option<PathBuf>, OpenError> {
     take_backup_with(db_path, version, &REAL_PUBLISH)
 }
 
 fn take_backup_with(db_path: &Path, version: i64, publish: &Publish) -> Result<Option<PathBuf>, OpenError> {
-    let target = backup_path(db_path, version);
-    if existing_backup(&target, version)? {
-        return Ok(None);
-    }
-    let temp = sibling(&target, &format!(".{}.tmp", util::uuid_prefix(8)));
-    let result = (|| -> Result<bool, OpenError> {
+    last_backup(db_path, version)?;
+    let temp = sibling(&backup_path(db_path, version), &format!(".{}.tmp", util::uuid_prefix(8)));
+    let result = (|| -> Result<Option<PathBuf>, OpenError> {
         let source = Connection::open_with_flags(db_path, OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX)?;
         source.busy_timeout(std::time::Duration::from_secs(5))?;
+        fault("copy", &source)?;
         source.execute("VACUUM INTO ?", [temp.to_string_lossy().as_ref()])?;
         drop(source);
         fsutil::make_file_private(&temp, &mut |m| logging::warn("DB", &m, json!({})));
@@ -410,53 +451,70 @@ fn take_backup_with(db_path: &Path, version: i64, publish: &Publish) -> Result<O
             return Err(OpenError::Backup("备份校验未通过".into()));
         }
         if copied != version {
-            // Only without the write lock: another process upgraded the file between the version check
-            // and the copy.
-            return if existing_backup(&target, version)? {
-                Ok(false)
-            } else {
-                Err(OpenError::Sql(rusqlite::Error::SqliteFailure(rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_BUSY), None)))
-            };
+            // Only without the write lock: another process upgraded the file before the copy.
+            return Err(OpenError::Sql(rusqlite::Error::SqliteFailure(rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_BUSY), None)));
         }
         reached("copied");
         (publish.sync)(&temp).map_err(backup_error)?;
-        match (publish.link)(&temp, &target) {
-            Ok(()) => return Ok(true),
-            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => return existing_backup(&target, version).map(|_| false),
-            Err(error) => {
-                logging::warn("DB", "无法用硬链接发布升级前备份，改为改名", json!({ "error": error.to_string() }));
+        let mut taken = 0;
+        loop {
+            let last = last_backup(db_path, version)?;
+            if let Some((_, path)) = &last
+                && same_content(&temp, path).map_err(backup_error)?
+            {
+                logging::info("DB", "已有的升级前备份与现在的数据逐字节相同，沿用这一份", json!({ "backup": path.to_string_lossy() }));
+                return Ok(None);
             }
+            // Never the same number twice, whatever stands in the way.
+            taken = last.map_or(0, |(nth, _)| nth).max(taken) + 1;
+            let target =
+                if taken == 1 { backup_path(db_path, version) } else { sibling(db_path, &format!(".schema-v{version}.{taken}.bak")) };
+            match (publish.link)(&temp, &target) {
+                Ok(()) => return Ok(Some(target)),
+                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(error) => {
+                    logging::warn("DB", "无法用硬链接发布升级前备份，改为改名", json!({ "error": error.to_string() }));
+                }
+            }
+            // Without hard links: a rename replaces an existing file, so look first.
+            if fs::symlink_metadata(&target).is_ok() {
+                continue;
+            }
+            (publish.rename)(&temp, &target).map_err(backup_error)?;
+            #[cfg(unix)]
+            if let Some(dir) = target.parent() {
+                fs::File::open(dir).and_then(|d| d.sync_all()).map_err(backup_error)?;
+            }
+            return Ok(Some(target));
         }
-        // Without hard links: a rename replaces an existing file, so look first; a backup that
-        // appears in between is a complete copy of the same version and is replaced by another one.
-        if existing_backup(&target, version)? {
-            return Ok(false);
-        }
-        (publish.rename)(&temp, &target).map_err(backup_error)?;
-        #[cfg(unix)]
-        if let Some(dir) = target.parent() {
-            fs::File::open(dir).and_then(|d| d.sync_all()).map_err(backup_error)?;
-        }
-        Ok(true)
     })();
     let _ = fs::remove_file(&temp);
     match result {
-        Ok(true) => Ok(Some(target)),
-        Ok(false) => Ok(None),
         Err(OpenError::Sql(e)) if cause(&e) == Cause::Disk => Err(OpenError::Backup(e.to_string())),
-        Err(other) => Err(other),
+        other => other,
     }
+}
+
+/// `SQLITE_IOERR_TRUNCATE` from the first look into a WAL database on Windows. Whoever has a database open
+/// has a lock on `-shm` and the file mapped into its memory. When that process is ended, Windows
+/// lets go of the lock first and of the memory a moment later. Who comes in between gets the lock, takes
+/// itself for the first (`winLockSharedMemory` in sqlite3.c) and cuts `-shm` to nothing, which Windows
+/// refuses as long as the file is mapped. The code alone does not say so: see `mapped_by_another`.
+fn may_be_mapped(error: &rusqlite::Error) -> bool {
+    cfg!(windows)
+        && matches!(error, rusqlite::Error::SqliteFailure(error, _) if error.extended_code == rusqlite::ffi::SQLITE_IOERR_TRUNCATE)
 }
 
 /// Runs `attempt` until it does not find the file locked by another process, or until `until` has come.
 /// SQLite waits by itself (`busy_timeout`) for most locks; for some it fails at once, among them the
-/// change to WAL mode, for which nobody else may be reading, and two that wait for each other.
+/// change to WAL mode, for which nobody else may be reading, two that wait for each other, and
+/// what a process that was just ended still has (`may_be_mapped`).
 fn patiently<T>(conn: &Connection, until: Instant, mut attempt: impl FnMut() -> rusqlite::Result<T>) -> rusqlite::Result<T> {
     loop {
         conn.busy_timeout(until.saturating_duration_since(Instant::now()))?;
-        match attempt() {
+        match fault("wait", conn).and_then(|()| attempt()) {
             // Not all after the same pause: they would only meet again.
-            Err(error) if cause(&error) == Cause::Taken && Instant::now() < until => {
+            Err(error) if (cause(&error) == Cause::Taken || may_be_mapped(&error)) && Instant::now() < until => {
                 std::thread::sleep(Duration::from_millis(1 + u64::from(util::random_bytes::<1>()[0] % 16)));
             }
             done => return done,
@@ -488,8 +546,13 @@ fn configure_until(conn: &Connection, until: Instant) -> rusqlite::Result<()> {
 /// A place in `open_database` where a test can stop the process.
 #[cfg(not(test))]
 fn reached(_place: &str) {}
+/// A place in `open_database` where a test can let SQLite fail.
+#[cfg(not(test))]
+fn fault(_place: &str, _conn: &Connection) -> rusqlite::Result<()> {
+    Ok(())
+}
 #[cfg(test)]
-use start_tests::reached;
+use start_tests::{fault, reached};
 
 pub struct Opened {
     pub conn: Connection,
@@ -560,13 +623,28 @@ fn held_by_another(path: &Path) -> bool {
         })
 }
 
+/// Whether `-shm` could not be cut because some program has it mapped (`ERROR_USER_MAPPED_FILE`), and not
+/// because of the disk. It tries what SQLite tried. That does no harm: Windows refuses while anybody uses
+/// the file, and SQLite makes its content anew from the database and `-wal`.
+fn mapped_by_another(path: &Path, error: &OpenError) -> bool {
+    matches!(error, OpenError::Sql(error) if may_be_mapped(error))
+        && fs::OpenOptions::new()
+            .write(true)
+            .open(sibling(path, "-shm"))
+            .and_then(|file| file.set_len(0))
+            .is_err_and(|error| error.raw_os_error() == Some(1224))
+}
+
 /// Opens `<data>/history.db` the way the kernel does on start-up. The data folder must exist.
 ///
 /// Any number of processes may do this at once, at any distance: all wait their turn, for
 /// `DEFAULT_BUSY_TIMEOUT` in all, and find the same database. See `upgrade`.
 pub fn open_database(data_dir: &Path) -> Result<Opened, OpenError> {
     let path = data_dir.join("history.db");
-    open(&path).map_err(|error| if error.cause() == Cause::Disk && held_by_another(&path) { OpenError::Held } else { error })
+    open(&path).map_err(|error| {
+        let held = error.cause() == Cause::Disk && (held_by_another(&path) || mapped_by_another(&path, &error));
+        if held { OpenError::Held } else { error }
+    })
 }
 
 fn open(path: &Path) -> Result<Opened, OpenError> {
