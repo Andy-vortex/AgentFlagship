@@ -463,6 +463,10 @@ fn explain(id: &str, error: MirrorError) -> Problem {
                 .into(),
             ..internal(&error)
         },
+        MirrorError::Blocked(why) => Problem {
+            message: format!("程序里保存的那一份没有更新成功，你的文件夹没有动过。{why}"),
+            ..internal(&error)
+        },
         _ => internal(&error),
     }
 }

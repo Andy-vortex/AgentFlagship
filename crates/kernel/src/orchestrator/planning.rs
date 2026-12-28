@@ -71,8 +71,8 @@ pub(super) fn without_planning(state: &Shared, conn: &Connection, session: &str)
     if let Some(run) = working(state, conn, session)? {
         return Ok(("EXECUTING", Some(progress_of(conn, &run.thread_ids())?)));
     }
-    if store::has_pending_plan(conn, session)? {
-        return Ok(("AWAITING_PLAN_APPROVAL", None));
+    if let Some(waits) = store::session_waits_for(conn, session)? {
+        return Ok((waits, None));
     }
     let last = repo::list_managed_runs(conn, Some(session))?.into_iter().next().unwrap_or(Value::Null);
     let threads: Vec<String> = last["threadIds"].as_array().into_iter().flatten().filter_map(|t| t.as_str().map(str::to_string)).collect();

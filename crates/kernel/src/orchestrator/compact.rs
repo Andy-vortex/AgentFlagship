@@ -58,8 +58,9 @@ impl Report {
     }
 }
 
-/// `compactSessionHistory`.
-pub async fn compact_session(state: &Shared, session_id: &str, force: bool) -> Report {
+/// `compactSessionHistory`. `unattended`: a scheduled task asks for it, so the summary is refined only by a supervisor
+/// that is held to reading (`unattended.rs`); without one the deterministic checkpoint stays.
+pub async fn compact_session(state: &Shared, session_id: &str, force: bool, unattended: bool) -> Report {
     let sid = session_id.to_string();
     let Ok(Some((session, messages))) = state
         .db
@@ -114,7 +115,9 @@ pub async fn compact_session(state: &Shared, session_id: &str, force: bool) -> R
         .join("\n\n");
         let workspace = str_of(&session, "workspacePath");
         let refined = match crate::local::work::reading_folder(state, &workspace).await {
-            Ok((folder, _kept)) => fast_inference(state, session_id, &folder, &supervisor, CHECKPOINT_SYSTEM_PROMPT, &user).await,
+            Ok((folder, _kept)) => {
+                fast_inference(state, session_id, &folder, &supervisor, (CHECKPOINT_SYSTEM_PROMPT, &user), unattended).await
+            }
             Err(_) => None,
         };
         if let Some(refined) = refined.filter(|r| js_len(r) >= 24 && r.contains("## ")) {
@@ -146,8 +149,8 @@ pub async fn fast_inference(
     session_id: &str,
     workspace: &str,
     supervisor_id: &str,
-    system: &str,
-    user: &str,
+    (system, user): (&str, &str),
+    unattended: bool,
 ) -> Option<String> {
     let agents = state.agents(Some(supervisor_id.to_string())).await.ok()?;
     let supervisor = find_agent(&agents, supervisor_id)?.clone();
@@ -168,8 +171,12 @@ pub async fn fast_inference(
     let executable = supervisor["executablePath"].as_str().filter(|p| !p.is_empty())?;
     let id = str_of(&supervisor, "id");
     let prompt = format!("{system}\n\n{user}");
-    let mcp = memory::supervisor_mcp_config(state);
-    let args = cli_args(&id, &prompt, workspace, mcp.is_file().then_some(mcp.as_path()))?;
+    let args = if unattended {
+        super::unattended::cli_args(&id, &prompt)?
+    } else {
+        let mcp = memory::supervisor_mcp_config(state);
+        cli_args(&id, &prompt, workspace, mcp.is_file().then_some(mcp.as_path()))?
+    };
     let policy = state.db.call(|conn| store::read_policy(conn)).await.ok()?;
     let limit = Duration::from_secs(super::budget::Limits::from_json(&policy["planningTimeoutSeconds"]).low);
     // `effectiveModel` of the planner CLI: the supervisor's quota model, else its configured one.
@@ -195,7 +202,7 @@ pub async fn fast_inference(
 pub async fn directive(state: &Shared, session: &Value, agents: &[Value]) -> StepResult<()> {
     let session_id = str_of(session, "id");
     let supervisor = str_of(session, "supervisorAgentId");
-    let report = compact_session(state, &session_id, true).await;
+    let report = compact_session(state, &session_id, true, false).await;
     let content = if report.compacted {
         [
             "✅ **已完成结构化上下文检查点压缩（5 段式 Checkpoint）**".to_string(),

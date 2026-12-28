@@ -13,7 +13,7 @@ use super::batch_review::MERGE_LEFT;
 use super::delivery::has_review;
 use super::dispatch::{DispatchOptions, ResumeRow, dispatch};
 use super::git_run::{self, Base, Merge};
-use super::lineup::{self, Crew};
+use super::lineup::{self, Crew, Positions};
 use super::managed::{TaskState, emit};
 use super::recovery::{agents, assert_approved, assert_policy, inspect, stopped_removal, verify_landed, visible};
 use super::stopping::{self, Asked};
@@ -92,7 +92,7 @@ fn agreed_routes(crew: &Crew, run: &Value, request: &Value, roster: &[Value]) ->
                 || lineup::stuck(crew, run, t).is_some_and(|m| m.iter().any(|id| id == member))
         });
         let Some(task) = task else { return Err(ApiError::conflict("改派成员或任务状态已变化", None)) };
-        let entries = lineup::shown(&crew.usable(&task, Some(member)));
+        let entries = lineup::shown(&crew.takeover(&task, Some(member)));
         shown::check_reassign(run, task_id, member, &entries, sent)?;
         routes.insert(task_id.into(), json!(entries));
     }
@@ -216,7 +216,9 @@ async fn carry_out(state: &Shared, session_id: &str, run_id: &str, value: &Value
             // Who may go on is made again here, and only that is kept.
             let routes = match act.as_str() {
                 "resume" | "reassign" => {
-                    let crew = Crew::read(&st, &tx, s(&before, "supervisorId"), Some(&before["policy"]), lineup::asked_of(&before))?;
+                    let positions = Positions::of_run(&tx, &rid, &arr(&before["attempts"]));
+                    let asked = lineup::asked_of(&before);
+                    let crew = Crew::read(&st, &tx, s(&before, "supervisorId"), Some(&before["policy"]), asked, positions)?;
                     agreed_routes(&crew, &before, &req, &roster_tx)?
                 }
                 _ => None,

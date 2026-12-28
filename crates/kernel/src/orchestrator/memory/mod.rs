@@ -14,6 +14,7 @@ use regex::Regex;
 use serde_json::Value;
 
 use super::ACTIVE_THREAD_STATUSES;
+use super::store::{is_held_turn, is_pending_card};
 use super::text::{js_head, js_len, js_trim, js_trim_end, re, strip_ansi_and_control, strip_model_thinking_tags};
 
 static MODE_AUTO_WARNING: LazyLock<Regex> = LazyLock::new(|| re(r"(?im)^warning:\s+--mode auto[^\n\r\x{2028}\x{2029}]*"));
@@ -101,6 +102,15 @@ pub(super) fn conversation_line(m: &Value, user_max: usize, reply_max: usize) ->
         }
         "PLAN_APPROVAL_CARD" => {
             let plan = &m["planPayload"];
+            if is_held_turn(m) {
+                let stands = match plan["status"].as_str() {
+                    Some("APPROVED") => "用户点了开始",
+                    Some("CANCELLED") => "用户收起了，没有开始",
+                    _ => "还没开始，等用户点",
+                };
+                let said = truncate_compact(s(plan, "originalGoal"), reply_max);
+                return Some(format!("- {ts}{} (定时的话 · {stands}): {said}", sender_or(m, "主控")));
+            }
             let status = plan["status"].as_str().unwrap_or("PENDING");
             let names: Vec<&str> = plan["proposedTasks"].as_array().into_iter().flatten().map(|t| s(t, "title")).take(4).collect();
             let names = names.join(" / ");
@@ -214,8 +224,9 @@ pub fn long_term_block(memories: &[Value], query: Option<&str>, max_items: usize
     if lines.len() > 1 { lines.join("\n") } else { String::new() }
 }
 
-pub(super) fn pending_cards(messages: &[Value]) -> Vec<&Value> {
-    messages.iter().filter(|m| s(m, "type") == "PLAN_APPROVAL_CARD" && m["planPayload"]["status"] == "PENDING").collect()
+/// The plans that wait for the user, and the due sentences that wait to be started.
+pub(super) fn pending_cards(messages: &[Value]) -> (Vec<&Value>, Vec<&Value>) {
+    messages.iter().filter(|m| is_pending_card(m)).partition(|m| !is_held_turn(m))
 }
 
 pub(super) fn active(t: &Value) -> bool {
@@ -233,8 +244,8 @@ pub(super) fn failure_reason(t: &Value) -> String {
 
 /// `buildSessionTaskLedger`.
 pub fn task_ledger(threads: &[Value], messages: &[Value], max_threads: usize) -> String {
-    let pending = pending_cards(messages);
-    if threads.is_empty() && pending.is_empty() {
+    let (pending, held) = pending_cards(messages);
+    if threads.is_empty() && pending.is_empty() && held.is_empty() {
         return String::new();
     }
     let mut lines = vec!["[当前会话任务台账]".to_string()];
@@ -244,6 +255,10 @@ pub fn task_ledger(threads: &[Value], messages: &[Value], max_threads: usize) ->
         let titles = titles.join("、");
         let tail = if titles.is_empty() { String::new() } else { format!("：{}", truncate_compact(&titles, 240)) };
         lines.push(format!("- ⏳ **待指挥官确认方案**：共 {} 项待派发子任务{tail}", tasks.len()));
+    }
+    for card in held {
+        let said = truncate_compact(s(&card["planPayload"], "originalGoal"), 120);
+        lines.push(format!("- ⏳ **[还没开始]** 定时任务的一句话，等用户点“现在开始”，没有方案，也没有人在做：「{said}」"));
     }
     let mut selected: Vec<&Value> = threads.iter().filter(|t| active(t)).collect();
     let mut finished: Vec<&Value> =

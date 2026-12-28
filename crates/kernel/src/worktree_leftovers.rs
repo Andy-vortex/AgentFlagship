@@ -148,6 +148,9 @@ pub(super) fn name_of(dir: &Path) -> String {
 
 /// [`path_key`] of the thing at `path` itself: of a link not of what it leads to, which may be another member's folder,
 /// and of a folder by the name asked for. Windows tells the name a folder has by then, and somebody may be renaming it.
+///
+/// On Windows two names that differ only in case are one, also in a folder where the system tells them apart. This rests on
+/// the program never making two such: the names are ids of its own.
 pub(super) fn own_key(path: &Path) -> Vec<String> {
     match (path.parent(), path.file_name()) {
         (Some(parent), Some(name)) => {
@@ -314,6 +317,32 @@ pub(super) async fn registered_as(item: &Item) -> Result<(PathBuf, Vec<PathBuf>)
     }
 }
 
+/// Whether the registration `own` names a folder that is there and names it in turn.
+fn serves_another(own: &Path) -> Result<bool, String> {
+    Ok(disk::registered(own)?.as_deref().and_then(linked).is_some_and(|its| path_key(&its) == path_key(own)))
+}
+
+/// Whether the folder that was `dir`, and is gone, is registered in its project still. `own` is the registration its `.git`
+/// named. This asks the disk only, not git; `Err` when it cannot be told.
+pub(super) fn has_registration(dir: &Path, repository: Option<&Path>, own: Option<&Path>) -> Result<bool, String> {
+    if let Some(own) = own
+        && is_there(own)?
+        && !serves_another(own)?
+    {
+        return Ok(true);
+    }
+    let common = own.and_then(|own| own.parent()?.parent()).filter(|common| common.is_dir()).map(Path::to_path_buf);
+    let common = match (common, repository) {
+        (Some(common), _) => common,
+        (None, Some(repository)) if !repository.is_dir() => return Err(format!("它的项目现在够不着：{}", repository.display())),
+        (None, Some(repository)) => {
+            disk::common_of(repository).ok_or_else(|| format!("它的项目里找不到 git 仓库：{}", repository.display()))?
+        }
+        (None, None) => return Err("不知道它属于哪个项目".into()),
+    };
+    Ok(!disk::registrations(&common, dir)?.is_empty())
+}
+
 /// What is to be said of the registration `own` that a folder's `.git` names, when it does not name that folder: that it
 /// is there still, for the data folder was moved, or part of it is gone. `None` when it is not there, or when it serves
 /// another folder, which is there and says so too.
@@ -321,10 +350,10 @@ pub(super) fn left_behind(own: &Path) -> Result<Option<String>, String> {
     if !is_there(own)? {
         return Ok(None);
     }
-    let at = disk::registered(own)?;
-    if at.as_deref().and_then(linked).is_some_and(|its| path_key(&its) == path_key(own)) {
+    if serves_another(own)? {
         return Ok(None);
     }
+    let at = disk::registered(own)?;
     let at = at.map_or("没有写位置".to_string(), |at| format!("写着别的位置 {}", at.display()));
     Ok(Some(format!("它的登记 {} 还在，{at}，程序不替你拆；里面可能有别处没有的提交", own.display())))
 }

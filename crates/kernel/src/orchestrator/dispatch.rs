@@ -12,7 +12,7 @@ use tokio::sync::{Mutex, watch};
 use super::complexity::Level;
 use super::git_run::{GitError, RunIntegration};
 use super::graph::{self, GraphOptions};
-use super::lineup::{self, Crew};
+use super::lineup::{self, Crew, Positions};
 use super::managed::{
     Run, RunCtl, RunRef, TaskState, attempt_limit, emit, end_unstarted, get_thread, persist_logged, role_matches, update_thread,
 };
@@ -164,7 +164,12 @@ pub async fn dispatch(state: &Shared, session_id: &str, tasks: &[Value], goal: &
     // Who may do what: as it was agreed to, or as it is now for a run nobody was asked about.
     let routes = if snapshot.is_null() {
         let (st, sup, tasks, locks) = (state.clone(), supervisor.clone(), sorted.clone(), opts.locked.clone());
-        let read = move |conn: &mut Connection| Ok(Crew::read(&st, conn, &sup, None, asked)?.routes(&tasks, &locks));
+        let ways: Vec<(String, Way)> =
+            tasks.iter().filter_map(|t| Some((t["id"].as_str().unwrap_or_default().to_string(), opts.way?))).collect();
+        let read = move |conn: &mut Connection| {
+            let positions = Positions::now(conn, &ways);
+            Ok(Crew::read(&st, conn, &sup, None, asked, positions)?.routes(&tasks, &locks))
+        };
         state.db.call(read).await.map_err(|e| e.told_of("读取成员和路由设置"))?
     } else {
         snapshot["routes"].as_object().map_or_else(|| json!({}), |r| json!(r))
@@ -470,6 +475,9 @@ pub(super) async fn worker_ended(state: &Shared, run: &RunRef, task: String) {
 /// The last line of a task that was not started because it could not be read who may work. The run goes on with it by a click.
 pub(super) const UNREAD: &str = "没有开始：读不到成员和路由设置，没有派工";
 
+/// How the last line of a task begins that positions keep everybody from, in a run its user can go on with. The reason follows.
+pub(super) const BARRED: &str = "没有开始：按组织架构不能派工。";
+
 /// The last line of a task that was stored when the next one of its run could not be.
 const LEFT: &str = "没有开始：保存任务时出错，没有派工";
 
@@ -647,7 +655,11 @@ async fn pump(state: &Shared, run_ref: RunRef) {
     let registry = state.orchestrator.registry();
     let (st, sup, approved) = (state.clone(), run.supervisor_id.clone(), run.policy.clone());
     let asked = run.evidence.get("thinking").and_then(Value::as_str).and_then(Level::parse);
-    let read = move |conn: &mut Connection| Ok((super::store::read_policy(conn)?, Crew::read(&st, conn, &sup, Some(&approved), asked)?));
+    let (rid, attempts) = (run.run_id.clone(), run.attempts());
+    let read = move |conn: &mut Connection| {
+        let positions = Positions::of_run(conn, &rid, &attempts);
+        Ok((super::store::read_policy(conn)?, Crew::read(&st, conn, &sup, Some(&approved), asked, positions)?))
+    };
     let mut unstarted = false;
     let (policy_now, crew) = match state.db.call(read).await {
         Ok(read) => read,
@@ -669,15 +681,25 @@ async fn pump(state: &Shared, run_ref: RunRef) {
                     unstarted = true;
                 }
             }
-            (Value::Null, Crew { supervisor: String::new(), agents: vec![], providers: vec![], policy: Value::Null, asked: None })
+            let positions = Positions::default();
+            (
+                Value::Null,
+                Crew { supervisor: String::new(), agents: vec![], providers: vec![], policy: Value::Null, asked: None, positions },
+            )
         }
     };
+    // The tasks positions keep everybody from, with the reason.
+    let mut barred: Vec<(String, String)> = Vec::new();
     for id in next {
         let Some(task) = run.tasks.iter().find(|t| t["id"] == id.as_str()).cloned() else { continue };
         let locked = run.locks.get(&id).and_then(Value::as_str).map(str::to_string);
         let tid = run.thread_of(&id).unwrap_or_default().to_string();
         let wait_line = |reason: &str| format!("等待指定成员 {}（{reason}），请检查设置后恢复或取消", locked.clone().unwrap_or_default());
         let agreed: Vec<Value> = run.evidence.get("routes").and_then(|r| r[&id].as_array()).cloned().unwrap_or_default();
+        if let Some(why) = crew.barred(&task, locked.as_deref()) {
+            barred.push((id, why));
+            continue;
+        }
         let unable = locked.as_deref().and_then(|l| {
             if !role_matches(&task, l) {
                 Some("未适配所需的写入或检查角色，请确认改派或取消")
@@ -705,19 +727,24 @@ async fn pump(state: &Shared, run_ref: RunRef) {
                 say(state, &tid, wait_line("模型配置或额度不可用")).await;
                 continue;
             }
+            let limits = crew.against(&task, &agreed);
             if now.is_empty() {
                 let nobody = "没有符合当前配置的可用执行成员";
                 let spent = "当前路由暂无可用模型，请检查成员配置或模型额度";
-                end_unstarted(state, &mut run, &id, if crew.anybody(&task) { spent } else { nobody }).await;
+                let why = if crew.anybody(&task) { spent } else { nobody };
+                let why = if limits.is_empty() { why.to_string() } else { format!("{why}。{limits}") };
+                end_unstarted(state, &mut run, &id, &why).await;
                 unstarted = true;
                 continue;
             }
             // Somebody could do it, but nobody the user agreed to: never done without asking.
             let (was, instead) = (lineup::labels(&agreed), lineup::labels(&lineup::shown(&now)));
             let was = if was.is_empty() { "没有记下来".into() } else { was };
+            let instead = if limits.is_empty() { instead } else { format!("{instead}。{limits}") };
             if planned(state, &run.run_id).await {
                 say(state, &tid, format!("没有开始，等你确认：你同意的是 {was}，现在用不了；现在可以用的是 {instead}")).await;
             } else {
+                let instead = instead.trim_end_matches('。');
                 let why = format!("没有开始：发出时定的是 {was}，现在用不了；现在可以用的是 {instead}。要用的话请重新发一次");
                 end_unstarted(state, &mut run, &id, &why).await;
                 unstarted = true;
@@ -814,6 +841,23 @@ async fn pump(state: &Shared, run_ref: RunRef) {
             }
         });
         registry.track_thread(tracked_tid, handle);
+    }
+    if !barred.is_empty() {
+        if run.states.values().any(|s| *s == TaskState::Running) {
+            // As above: the end of the task at work looks again, and the user may have changed a position by then.
+            for (id, why) in &barred {
+                let tid = run.thread_of(id).unwrap_or_default().to_string();
+                say(state, &tid, format!("还没有开始：按组织架构不能派工。{why}正在做的任务结束后会再看一次")).await;
+            }
+        } else {
+            // Nothing would look again. With a plan its user can approve it again or go on with it; without one there is
+            // nothing to go on with.
+            let begins = if planned(state, &run.run_id).await { BARRED } else { "没有派工：" };
+            for (id, why) in &barred {
+                end_unstarted(state, &mut run, id, &format!("{begins}{why}")).await;
+            }
+            unstarted = true;
+        }
     }
     if unstarted {
         let (mut more, mut blocked) = ready(&run);

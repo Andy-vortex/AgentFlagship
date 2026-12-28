@@ -18,11 +18,11 @@ use tokio::task::JoinHandle;
 
 use super::Worktrees;
 use super::leftovers::{Kept, Whereabouts, being_probed, is_there, name_of, own_key, plain_name, whereabouts};
-use super::list::{Leftover, List, State};
+use super::list::{Leftover, List, STRAY, State, UNSEEN};
 use crate::logging;
 use crate::server::Shared;
 use crate::util::now_ms;
-use crate::worktree_quarantine::{bind_database, linked, owning_repository};
+use crate::worktree_quarantine::{Managed, bind_database, linked, owning_repository};
 
 /// A folder nobody uses, or something else where only such folders should be.
 #[derive(Debug, Clone)]
@@ -68,7 +68,6 @@ impl Worktrees {
     /// The folders nobody uses. `sessions` are the conversations there are, `None` when they could not be read: whose a
     /// folder is cannot be told then. `quarantined` are the entries of that list, with the reason and the project.
     pub(super) fn unused(&self, sessions: Option<&HashSet<String>>, quarantined: Vec<Found>) -> Scan {
-        const STRAY: &str = "不是程序放在这里的文件，没法确认是谁的、还要不要";
         let mut scan = Scan { found: quarantined, ..Scan::default() };
         let mut taken: HashSet<Vec<String>> = HashSet::new();
         for found in &mut scan.found {
@@ -145,9 +144,13 @@ impl Worktrees {
     }
 }
 
-/// Where `one` is now, in the words of the list.
-fn settle(one: &mut Leftover) {
+/// What a note says of the registration comes after this.
+const OF_IT: &str = "；它在项目仓库里的登记";
+
+/// Where `one` is now, in the words of the list. Returns whether that could be seen.
+fn settle(one: &mut Leftover) -> bool {
     let place = whereabouts(&one.path);
+    let seen = !matches!(place, Whereabouts::Unknown(_));
     let stopped = one.state == State::Removing;
     one.now_at = match &place {
         Whereabouts::As(at) => Some(at.clone()),
@@ -159,8 +162,8 @@ fn settle(one: &mut Leftover) {
     let left = if one.touched { State::Half } else { State::Left };
     match place {
         Whereabouts::Gone if stopped && one.touched => {
-            (one.state, one.still_registered) = (State::Gone, true);
-            one.note = Some("删的时候程序停了；文件夹已经不在了，项目仓库里可能还有它的登记".into());
+            one.state = State::Gone;
+            one.note = Some("删的时候程序停了；文件夹已经不在了".into());
         }
         Whereabouts::Gone if stopped => {
             one.state = State::Gone;
@@ -171,9 +174,11 @@ fn settle(one: &mut Leftover) {
             one.note = Some("文件夹已经不在了，不是程序删完的".into());
         }
         Whereabouts::Gone => {}
+        // What was gone when it could be seen needs no new word.
+        Whereabouts::Unknown(_) if matches!(one.state, State::Gone | State::Removed) => {}
         Whereabouts::Unknown(why) => {
             one.state = if stopped { left } else { one.state };
-            one.note = Some(format!("现在看不到它：{why}"));
+            one.note = Some(format!("{UNSEEN}{why}"));
         }
         Whereabouts::Here | Whereabouts::As(_) if stopped && !one.touched => {
             one.state = left;
@@ -187,8 +192,35 @@ fn settle(one: &mut Leftover) {
         Whereabouts::Here | Whereabouts::As(_) => {
             if matches!(one.state, State::Gone | State::Removed) {
                 (one.state, one.note, one.still_registered) = (left, None, false);
+            } else if one.note.as_ref().is_some_and(|note| note.starts_with(UNSEEN)) {
+                let half = || format!("上次没有删干净，剩下的在 {}", name_of(one.place()));
+                one.note = (one.state == State::Half).then(half);
             }
         }
+    }
+    if seen && matches!(one.state, State::Gone | State::Removed) {
+        registered(one);
+    }
+    seen
+}
+
+/// Whether the registration of `one`, whose folder is gone, is there still.
+fn registered(one: &mut Leftover) {
+    let (still, gone) = (one.has_registration(), one.state == State::Gone);
+    let before = one.note.take().unwrap_or_default();
+    let said = before.split(OF_IT).next().unwrap_or_default().to_string();
+    let said = match &still {
+        Ok(false) if gone => said,
+        Ok(false) if one.still_registered => format!("{said}{OF_IT}后来也没了"),
+        Ok(true) if gone => format!("{said}{OF_IT}还留着"),
+        Err(why) if gone => format!("{said}{OF_IT}可能还留着（{why}）"),
+        // The deletion told more of it.
+        _ => before,
+    };
+    one.note = Some(said).filter(|said| !said.is_empty());
+    one.still_registered = still.unwrap_or(true);
+    if !one.still_registered {
+        one.registration = None;
     }
 }
 
@@ -233,6 +265,8 @@ pub(super) fn enter(all: &mut Vec<Leftover>, found: Vec<Found>, sessions: Option
         if busy(at) {
             continue;
         }
+        // The same folder; this is the name by which it is looked for.
+        entry.path = one.path;
         entry.why = one.why;
         entry.repository = one.repository.or(entry.repository.take());
         if entry.state == State::Used {
@@ -242,9 +276,9 @@ pub(super) fn enter(all: &mut Vec<Leftover>, found: Vec<Found>, sessions: Option
     let mut counted = Counted::default();
     for (at, one) in all.iter_mut().enumerate() {
         if !busy(at) {
-            settle(one);
+            let seen = settle(one);
             let known = sessions.zip(one.session.as_ref()).is_some_and(|(ids, id)| ids.contains(id));
-            if !again.contains(&at) && known && one.state == State::Left {
+            if seen && !again.contains(&at) && known && one.state == State::Left {
                 one.state = State::Used;
             }
         }
@@ -320,6 +354,14 @@ fn put_down(worktrees: &Worktrees, scan: Scan, sessions: Option<&HashSet<String>
         let fields = json!({ "path": aside.to_string_lossy(), "why": why });
         said.push((true, "成员工作目录的残留清单坏了，另起一份，原来的留着".into(), fields));
     }
+    let lost = match list.aside() {
+        Ok(all) if all.is_empty() => None,
+        Ok(all) => Some(format!(
+            "以前的清单坏了，记在上面的（像还留着的登记）没有都列进来；看过以后把它删掉或移走：{}",
+            all.iter().map(|at| at.to_string_lossy()).collect::<Vec<_>>().join("、")
+        )),
+        Err(e) => Some(format!("看不了以前有没有坏掉的清单：{e}")),
+    };
     if !scan.unread.is_empty() {
         said.push((true, "有的成员工作目录看不进去，没有列进清单".into(), json!({ "why": &scan.unread })));
     }
@@ -327,7 +369,7 @@ fn put_down(worktrees: &Worktrees, scan: Scan, sessions: Option<&HashSet<String>
     list.checked(Some(match &entered {
         Err(why) => Err(why.clone()),
         Ok(_) if !scan.unread.is_empty() => Err(format!("有的没能查看：{}", scan.unread.join("；"))),
-        Ok(_) => Ok(now_ms()),
+        Ok(_) => lost.map_or(Ok(now_ms()), Err),
     }));
     match entered {
         // What is gone is only on the list.
@@ -355,14 +397,25 @@ impl Worktrees {
     /// is passed over.
     pub(super) async fn quarantined_folders(&self) -> Vec<Found> {
         let all = self.quarantine_list().list().await;
-        let ours = all.iter().filter(|entry| self.managed(Path::new(entry.path())).is_some());
-        let found = |entry: &crate::worktree_quarantine::Entry| Found {
-            path: entry.path().into(),
-            now_at: None,
-            repository: Some(entry.workspace_path().into()),
-            why: format!("在隔离清单里：{}", entry.reason()),
+        let found = |entry: &crate::worktree_quarantine::Entry| {
+            Some(Found {
+                path: self.as_it_is_looked_for(Path::new(entry.path()))?,
+                now_at: None,
+                repository: Some(entry.workspace_path().into()),
+                why: format!("在隔离清单里：{}", entry.reason()),
+            })
         };
-        ours.map(found).collect()
+        all.iter().filter_map(found).collect()
+    }
+
+    /// The quarantine list has the place that links led to when the folder was put on it. Of that place nobody can tell
+    /// later whether the folder is gone or a drive is not there; of the path through the links one can.
+    fn as_it_is_looked_for(&self, resolved: &Path) -> Option<PathBuf> {
+        let root = match self.managed(resolved)? {
+            Managed::Worktree => self.base().to_path_buf(),
+            Managed::Candidate => std::env::temp_dir(),
+        };
+        Some(root.join(resolved.parent()?.file_name()?).join(resolved.file_name()?))
     }
 }
 

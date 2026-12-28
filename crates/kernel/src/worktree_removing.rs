@@ -19,7 +19,7 @@ use serde_json::json;
 use super::disk::{self, literal};
 use super::leftovers::{GOING, Item, Whereabouts, by_the_project, is_there, left_behind, name_of, now_at, own_key};
 use super::leftovers::{plain_name, registered_as, same_place, whereabouts, without_place};
-use super::list::{Leftover, List, State};
+use super::list::{Leftover, List, State, UNSEEN};
 use super::{Worktrees, is_inside};
 use crate::logging;
 use crate::routes::confirmed::{Confirmed, To};
@@ -76,11 +76,12 @@ impl Worktrees {
             let place = whereabouts(&all[at].path);
             let gone = place == Whereabouts::Gone;
             match place {
+                Whereabouts::Unknown(why) => return Err(format!("现在看不到文件夹还在不在，没有划掉：{why}")),
                 _ if all[at].state == State::Used => {}
-                Whereabouts::Gone => {}
+                // It may have gone since the last start, or its registration.
+                Whereabouts::Gone => all[at].still_registered = all[at].has_registration().unwrap_or(true),
                 Whereabouts::Here => return Err("文件夹还在，没有划掉；不要它了可以删掉它".into()),
                 Whereabouts::As(at) => return Err(format!("文件夹还在，现在叫 {}，没有划掉；不要它了可以删掉它", name_of(&at))),
-                Whereabouts::Unknown(why) => return Err(format!("现在看不到文件夹还在不在，没有划掉：{why}")),
             }
             Ok((all.remove(at), gone))
         });
@@ -131,7 +132,11 @@ impl Worktrees {
             Err(Failed::Untouched(why, _) | Failed::NoFolder(why)) => format!("没有删：{why}"),
             Err(Failed::Halfway(why, at)) => format!("没有删干净，剩下的在 {}：{why}", name_of(at)),
         };
-        let (note, path) = (ended_in_words.clone(), item.path.clone());
+        let note = match (&ended, whereabouts(&item.path)) {
+            (Err(Failed::Untouched(..)), Whereabouts::Unknown(why)) => format!("{UNSEEN}{why}"),
+            _ => ended_in_words.clone(),
+        };
+        let path = item.path.clone();
         let told = ended.as_ref().map(Clone::clone).map_err(|_| ended_in_words.clone());
         let all_gone = ended == Ok(None);
         let noted = list.change_aside(move |all| {

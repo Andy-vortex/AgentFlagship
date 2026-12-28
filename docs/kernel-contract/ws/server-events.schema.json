@@ -669,6 +669,7 @@
             "IDLE",
             "PLANNING",
             "AWAITING_PLAN_APPROVAL",
+            "AWAITING_TURN_START",
             "RUNNING",
             "REWORKING",
             "OFFLINE"
@@ -1019,8 +1020,8 @@
         },
         "installMode": {
           "enum": [
-            "in-app",
-            "manual"
+            "manual",
+            "in-app"
           ]
         },
         "installNote": {
@@ -2718,6 +2719,32 @@
         "targetPath": {
           "type": "string"
         },
+        "heldTurn": {
+          "type": "object",
+          "properties": {
+            "reason": {
+              "const": "supervisor_not_read_only"
+            },
+            "trigger": {
+              "enum": [
+                "scheduled",
+                "manual"
+              ]
+            },
+            "supervisorId": {
+              "type": "string"
+            },
+            "supervisorName": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "reason",
+            "trigger",
+            "supervisorId",
+            "supervisorName"
+          ]
+        },
         "planMarkdown": {
           "type": "string"
         },
@@ -3140,8 +3167,8 @@
         },
         "trigger": {
           "enum": [
-            "manual",
-            "scheduled"
+            "scheduled",
+            "manual"
           ]
         },
         "scheduledFor": {
@@ -3333,10 +3360,10 @@
                     1,
                     2,
                     3,
+                    12,
                     8,
                     4,
-                    6,
-                    12
+                    6
                   ]
                 },
                 "minute": {
@@ -3482,6 +3509,7 @@
             "IDLE",
             "PLANNING",
             "AWAITING_PLAN_APPROVAL",
+            "AWAITING_TURN_START",
             "EXECUTING",
             "COMPLETED"
           ]
