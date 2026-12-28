@@ -1016,6 +1016,8 @@ async fn run_invalid_evidence(variant: &str) {
             git(&f.workspace, &["switch", "-c", "other"]);
         }
         "advanced" => {
+            // Another history than the merge: with the result below it, it still has the result (next test).
+            git(&f.workspace, &["reset", "--hard", &f.baseline]);
             git(&f.workspace, &["commit", "--allow-empty", "-m", "new target"]);
         }
         "squash" => {
@@ -1069,6 +1071,23 @@ async fn invalid_evidence_advanced() {
     run_invalid_evidence("advanced").await;
 }
 
+/// The user, or a hook of the project, committed on top of the merge before the kernel came back.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_target_that_went_on_from_the_result_still_has_it() {
+    let mut f = Fixture::setup(Point::PublishedUnsettled, true).await;
+    git(&f.workspace, &["commit", "--allow-empty", "-m", "new target"]);
+    let (head, before) = (f.head(), f.reflog());
+    let _ = f.restart().await;
+    let run = f.snapshot().await;
+    assert_eq!((&run["phase"], &run["settled"]), (&json!("PUBLISHED"), &json!(true)), "{run}");
+    let told = run["summary"].as_str().unwrap();
+    assert!(told.contains("已核对提交并补记") && told.contains("又有了新的提交"), "{told}");
+    assert_eq!((f.head(), f.reflog()), (head, before));
+    assert_eq!(f.next_stage_cards().await.len(), 1);
+    assert!(f.worker_calls().is_empty() && f.review_calls().is_empty());
+    f.shutdown_current().await;
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn invalid_evidence_squash() {
     run_invalid_evidence("squash").await;
@@ -1089,7 +1108,11 @@ async fn nothing_is_merged_when_the_merge_cannot_be_recorded_first() {
     // Approved, so with the lists the user was shown: without them nobody starts.
     let mut run = f.snapshot().await;
     let (st, supervisor) = (state.clone(), run["supervisorId"].as_str().unwrap().to_string());
-    let crew = state.db.call(move |conn| crate::orchestrator::lineup::Crew::read(&st, conn, &supervisor, None, None)).await.unwrap();
+    let crew = state
+        .db
+        .call(move |conn| crate::orchestrator::lineup::Crew::read(&st, conn, &supervisor, None, None, Default::default()))
+        .await
+        .unwrap();
     run["routes"] = crew.routes(&f.tasks, &Default::default());
     f.save_snapshot(&run).await;
     let refuse = |conn: &mut rusqlite::Connection| {

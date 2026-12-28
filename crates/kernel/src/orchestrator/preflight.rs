@@ -15,6 +15,7 @@ use super::review::{self, Check};
 use crate::consent::Command;
 use crate::process::{self, Env, Output, Spec};
 use crate::util;
+use crate::worktree::{Answers, NoAnswer};
 
 /// Lock file → package manager (`managers`), in the TypeScript kernel's key order.
 const MANAGERS: [(&str, &str); 6] = [
@@ -67,31 +68,51 @@ fn js_trim(s: &str) -> &str {
     s.trim_matches(|c: char| c.is_whitespace() || c == '\u{feff}')
 }
 
-async fn git(cwd: &Path, args: &[&str]) -> Option<String> {
-    let out = crate::worktree::git_limited(cwd, args, GIT_LIMIT).await;
-    (out.ok && out.stdout.len() <= GIT_BYTES).then_some(out.stdout)
+/// Why a plan stays as far as it got.
+enum Stop {
+    /// The project is not one that can be prepared; the note says so.
+    No,
+    /// Git gave no answer, so nothing is known about the project.
+    Silent(NoAnswer),
+}
+
+impl From<NoAnswer> for Stop {
+    fn from(silent: NoAnswer) -> Stop {
+        Stop::Silent(silent)
+    }
+}
+
+/// A file of a commit; one that is not there, or is too long, ends the plan.
+async fn text_of(cwd: &Path, commit: &str, file: &str) -> Result<String, Stop> {
+    let text = Answers::within(GIT_LIMIT).content(cwd, commit, file).await?;
+    text.filter(|t| t.len() <= GIT_BYTES).ok_or(Stop::No)
 }
 
 /// `preflight`: whether the candidate can be checked after an offline `npm ci`. Only a single
 /// npm package with one `package-lock.json` v3, no workspaces, no `.npmrc` or `node_modules`,
 /// a manifest and lock unchanged between base and candidate, and every package from the npm
-/// registry with a sha512 integrity is eligible. A failure leaves the plan as far as it got.
+/// registry with a sha512 integrity is eligible. A failure leaves the plan as far as it got; when
+/// git gave no answer, `unread` says that the empty lists mean nothing.
 pub async fn preflight(cwd: &Path, base: &str, sha: &str) -> Value {
     let mut plan =
         json!({"sha": sha, "manager": "未知", "scripts": [], "locks": [], "eligible": false, "note": "缺少可核对的可信清单，需人工准备"});
-    let _ = fill(cwd, base, sha, &mut plan).await;
+    if let Err(Stop::Silent(silent)) = fill(cwd, base, sha, &mut plan).await {
+        plan["unread"] = json!(true);
+        plan["note"] = json!(format!("{silent}，没能核对依赖清单和锁文件"));
+    }
     plan
 }
 
-async fn fill(cwd: &Path, base: &str, sha: &str, plan: &mut Value) -> Option<()> {
-    let listing = git(cwd, &["ls-tree", "-z", "--name-only", base]).await?;
-    let files: Vec<&str> = listing.split('\0').collect();
+async fn fill(cwd: &Path, base: &str, sha: &str, plan: &mut Value) -> Result<(), Stop> {
+    let answers = Answers::within(GIT_LIMIT);
+    let listing = answers.root(cwd, base).await?;
+    let files: Vec<&str> = listing.iter().map(String::as_str).collect();
     let locks: Vec<&str> = files.iter().copied().filter(|f| manager_of(f).is_some()).collect();
     plan["locks"] = json!(locks);
-    let manifest: Value = serde_json::from_str(&git(cwd, &["show", &format!("{base}:package.json")]).await?).ok()?;
+    let manifest: Value = serde_json::from_str(&text_of(cwd, base, "package.json").await?).map_err(|_| Stop::No)?;
     // `manifest.packageManager` of `null` throws in the TypeScript kernel.
     if manifest.is_null() {
-        return None;
+        return Err(Stop::No);
     }
     // `String(manifest.packageManager ?? '').split('@')[0]`.
     let declared_raw = manifest.get("packageManager").filter(|v| !v.is_null()).map(js_string).unwrap_or_default();
@@ -118,32 +139,33 @@ async fn fill(cwd: &Path, base: &str, sha: &str, plan: &mut Value) -> Option<()>
         || js_truthy(manifest.get("workspaces").unwrap_or(&Value::Null))
         || files.iter().any(|f| *f == ".npmrc" || *f == "node_modules")
     {
-        return None;
+        return Err(Stop::No);
     }
-    let lock = git(cwd, &["show", &format!("{base}:package-lock.json")]).await?;
+    let lock = text_of(cwd, base, "package-lock.json").await?;
     plan["lockHash"] = json!(util::hex(&Sha256::digest(lock.as_bytes())));
     plan["note"] = json!("清单、锁或安装配置变化，需重新确认基线");
-    let mut diff = vec!["diff", "--name-only", base, sha, "--", "package.json"];
-    diff.extend(MANAGERS.iter().map(|(f, _)| *f));
-    diff.extend([".npmrc", "node_modules"]);
-    if !git(cwd, &diff).await?.is_empty() {
-        return None;
+    let fixed = |file: &str| {
+        let is = |name: &str| file == name || file.strip_prefix(name).is_some_and(|rest| rest.starts_with('/'));
+        ["package.json", ".npmrc", "node_modules"].into_iter().chain(MANAGERS.iter().map(|(f, _)| *f)).any(is)
+    };
+    if answers.changed(cwd, base, sha).await?.iter().any(|f| fixed(f)) {
+        return Err(Stop::No);
     }
-    let parsed: Value = serde_json::from_str(&lock).ok()?;
+    let parsed: Value = serde_json::from_str(&lock).map_err(|_| Stop::No)?;
     if parsed.is_null() {
-        return None;
+        return Err(Stop::No);
     }
     let packages = parsed.get("packages").unwrap_or(&Value::Null);
     if parsed.get("lockfileVersion").and_then(Value::as_f64) != Some(3.0)
         || !js_truthy(packages.get("").unwrap_or(&Value::Null))
         || js_truthy(parsed.get("dependencies").unwrap_or(&Value::Null))
     {
-        return None;
+        return Err(Stop::No);
     }
     let name_ok = regex::Regex::new(r"^node_modules/(?:@[A-Za-z0-9_.-]+/)?[A-Za-z0-9_-][A-Za-z0-9_.-]*$").expect("valid pattern");
     let registry = regex::Regex::new(r"^https://registry\.npmjs\.org/").expect("valid pattern");
     let integrity = regex::Regex::new(r"^sha512-[a-zA-Z0-9+/]{86}==$").expect("valid pattern");
-    for (name, entry) in packages.as_object()? {
+    for (name, entry) in packages.as_object().ok_or(Stop::No)? {
         if name.is_empty() {
             continue;
         }
@@ -154,12 +176,12 @@ async fn fill(cwd: &Path, base: &str, sha: &str, plan: &mut Value) -> Option<()>
             || !registry.is_match(&field(entry, "resolved"))
             || !integrity.is_match(&field(entry, "integrity"))
         {
-            return None;
+            return Err(Stop::No);
         }
     }
     plan["eligible"] = json!(true);
     plan["note"] = json!("可批准离线准备，需本机 npm 已缓存锁定包");
-    Some(())
+    Ok(())
 }
 
 /// `String(entry[key])`, with a missing key as `"undefined"`.
@@ -214,18 +236,34 @@ fn prepare_env(home: &Path) -> Vec<(String, String)> {
     env
 }
 
-async fn step(spec: Spec, cwd: &Path) -> Result<(), String> {
+/// Why the prepared checks did not run.
+#[derive(Debug, PartialEq)]
+pub enum Unprepared {
+    /// The packages or the candidate do not allow it (`Err` of the TypeScript kernel).
+    Failed(String),
+    /// A step did not come to its own end; the sentence is for the user.
+    NoAnswer(String),
+}
+
+impl From<String> for Unprepared {
+    fn from(reason: String) -> Self {
+        Unprepared::Failed(reason)
+    }
+}
+
+async fn step(spec: Spec, cwd: &Path) -> Result<(), Unprepared> {
     let name = format!("{} {}", spec.program, spec.args.first().map_or("", String::as_str));
     match process::run(spec.cwd(cwd).time_limit(STEP_LIMIT).output(Output::Capture(64 * 1024))).await {
         Ok(done) if done.success() => Ok(()),
-        Ok(done) => Err(format!("{name}: {}", done.stderr.trim())),
-        Err(e) => Err(e.to_string()),
+        Ok(done) if done.timed_out => Err(Unprepared::NoAnswer(format!("离线准备没有在时限内完成（{name}），检查没有运行，请重试。"))),
+        Ok(done) if done.stopped => Err(Unprepared::NoAnswer("程序正在退出，离线准备没有做完，检查没有运行。".into())),
+        Ok(done) => Err(Unprepared::Failed(format!("{name}: {}", done.stderr.trim()))),
+        Err(e) => Err(Unprepared::Failed(e.to_string())),
     }
 }
 
 /// `preparedChecks`: installs the locked packages offline in a fresh clone of the candidate, outside
 /// every existing work tree, and runs the trusted checks there. The clone is removed afterwards.
-/// `Err` is the TypeScript kernel's thrown error.
 pub async fn prepared_checks(
     cwd: &Path,
     candidate: &str,
@@ -234,7 +272,7 @@ pub async fn prepared_checks(
     approved: impl Fn(&[Command]) -> bool,
     limit: Duration,
     lock_hash: &str,
-) -> Result<Vec<Check>, String> {
+) -> Result<Vec<Check>, Unprepared> {
     let home: PathBuf = std::env::temp_dir().join(format!("af-prepare-{}", util::uuid_prefix(12)));
     std::fs::create_dir(&home).map_err(|e| e.to_string())?;
     let result = async {
@@ -246,8 +284,11 @@ pub async fn prepared_checks(
         step(process::git::spec(["clone", "--no-local", "--no-checkout", "--", &source, &target], env.clone()), &home).await?;
         step(process::git::spec(["checkout", "--detach", candidate], env.clone()), &copy).await?;
         let plan = preflight(&copy, base, candidate).await;
+        if plan["unread"] == true {
+            return Err(Unprepared::NoAnswer(format!("{}。检查没有运行，请重试。", plan["note"].as_str().unwrap_or_default())));
+        }
         if plan["eligible"] != true || plan["lockHash"] != lock_hash {
-            return Err("清单或锁已变化".to_string());
+            return Err(Unprepared::Failed("清单或锁已变化".into()));
         }
         let exclude = copy.join(".git").join("info");
         std::fs::create_dir_all(&exclude).map_err(|e| e.to_string())?;
@@ -288,6 +329,7 @@ pub fn take_prepare_lock(run_id: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::process::pretend::{End, in_dir, pretend};
 
     fn git(dir: &Path, args: &[&str]) -> String {
         let out = std::process::Command::new("git").args(args).current_dir(dir).output().unwrap();
@@ -454,7 +496,8 @@ mod tests {
         assert_eq!((plan["eligible"].clone(), plan["note"].clone()), (json!(false), json!("清单、锁或安装配置变化，需重新确认基线")));
         assert!(plan["lockHash"].is_string(), "the hash of the base lock is kept");
         let missing = preflight(&dir, &"0".repeat(40), &sha).await;
-        assert_eq!(missing["note"], "缺少可核对的可信清单，需人工准备", "a failing git leaves the default plan");
+        assert_eq!((&missing["eligible"], &missing["unread"]), (&json!(false), &json!(true)), "an error of git says nothing: {missing}");
+        assert!(missing["note"].as_str().unwrap().contains("没能核对依赖清单和锁文件"), "{missing}");
     }
 
     #[test]
@@ -503,9 +546,65 @@ mod tests {
         assert_eq!(plan["eligible"], true, "{plan}");
         let names = vec!["test".to_string()];
         let wrong = prepared_checks(&dir, &sha, &base, &names, |_| true, Duration::from_secs(10), "0").await;
-        assert_eq!(wrong.unwrap_err(), "清单或锁已变化");
+        assert_eq!(wrong.unwrap_err(), Unprepared::Failed("清单或锁已变化".into()));
         let bad = prepared_checks(&dir, &"0".repeat(40), &base, &names, |_| true, Duration::from_secs(10), "0").await;
-        assert!(bad.is_err(), "an unknown candidate cannot be checked out");
+        assert!(matches!(bad, Err(Unprepared::Failed(_))), "an unknown candidate cannot be checked out: {bad:?}");
+    }
+
+    async fn eligible_repo(label: &str) -> (util::TestDir, String, String) {
+        let dir = util::test_dir(label);
+        git(&dir, &["init", "-q"]);
+        std::fs::write(dir.join("package.json"), manifest()).unwrap();
+        std::fs::write(dir.join("package-lock.json"), lock(json!({}))).unwrap();
+        std::fs::write(dir.join(label), "").unwrap();
+        let base = commit(&dir);
+        std::fs::write(dir.join("src.txt"), "changed").unwrap();
+        let sha = commit(&dir);
+        (dir, base, sha)
+    }
+
+    // GT1: git's silence is no property of the project.
+    #[tokio::test]
+    async fn a_silent_git_is_not_a_project_that_needs_manual_preparation() {
+        let (dir, base, sha) = eligible_repo("preflight-silent").await;
+        for words in
+            [&["--name-only", "ls-tree"][..], &["ls-tree", "package.json"], &["cat-file"], &["ls-tree", "package-lock.json"], &["diff"]]
+        {
+            let silence = pretend(End::TimedOut, in_dir(&dir, words));
+            let plan = preflight(&dir, &base, &sha).await;
+            assert_eq!(silence.hits(), 1, "{words:?}");
+            assert_eq!((&plan["eligible"], &plan["unread"]), (&json!(false), &json!(true)), "{words:?}: {plan}");
+            assert_eq!(plan["note"], "git 没有及时回应，没能核对依赖清单和锁文件", "{words:?}");
+        }
+        let plan = preflight(&dir, &base, &sha).await;
+        assert_eq!((&plan["eligible"], plan.get("unread")), (&json!(true), None), "{plan}");
+        // A project without a manifest really needs manual preparation.
+        let bare = plan_of("preflight-really-bare", &[("a.txt", "a".into())]).await;
+        assert_eq!((&bare["note"], bare.get("unread")), (&json!("缺少可核对的可信清单，需人工准备"), None));
+    }
+
+    #[tokio::test]
+    async fn a_preparation_that_ran_out_of_time_is_not_a_missing_dependency() {
+        let label = "prepared-silent";
+        let (dir, base, sha) = eligible_repo(label).await;
+        let hash = preflight(&dir, &base, &sha).await["lockHash"].as_str().unwrap().to_string();
+        let names = vec!["test".to_string()];
+        let prepared = async || prepared_checks(&dir, &sha, &base, &names, |_| true, Duration::from_secs(10), &hash).await;
+        let source = dir.to_string_lossy().to_string();
+        let mine = move |s: &Spec| s.cwd.as_ref().is_some_and(|c| c.join(label).is_file());
+        type When = Box<dyn Fn(&Spec) -> bool + Send + Sync>;
+        let steps: [(&str, When); 3] = [
+            ("clone", Box::new(move |s: &Spec| s.args.iter().any(|a| a == "clone") && s.args.contains(&source))),
+            ("清单", Box::new(move |s: &Spec| mine(s) && s.args.iter().any(|a| a == "ls-tree"))),
+            ("npm ci", Box::new(move |s: &Spec| mine(s) && s.program == "npm" && s.args.iter().any(|a| a == "ci"))),
+        ];
+        for (step, when) in steps {
+            let silence = pretend(End::TimedOut, when);
+            let got = prepared().await;
+            assert_eq!(silence.hits(), 1, "{step}");
+            let Err(Unprepared::NoAnswer(told)) = got else { panic!("{step}: {got:?}") };
+            assert!(told.contains(step) && told.contains("检查没有运行，请重试"), "{step}: {told}");
+        }
     }
 
     /// See `in_git_hook`: the exact list has no git variable of the kernel's environment.

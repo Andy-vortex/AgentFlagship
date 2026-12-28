@@ -339,6 +339,9 @@ pub fn back_pay(conn: &Connection, economy_started_at: i64) -> ApiResult<usize> 
 }
 
 #[cfg(test)]
+#[path = "payroll_landing_tests.rs"]
+mod landing_tests;
+#[cfg(test)]
 #[path = "payroll_multiplier_tests.rs"]
 mod multiplier_tests;
 /// For the test in `org/` that goes from an import to the salary.

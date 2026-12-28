@@ -8,7 +8,7 @@ import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { after, afterEach, before, describe, it } from 'node:test';
 import {
-  approveAsShown,
+  approveAsShown, flowDiagnostics,
   onlyMembers, policyFor, requestPlan, startFlowKernel, task, TEST_SCRIPT, until, waitForDelivery, withFlowDiagnostics, WORKER, WORKING_REASONS,
   type FlowKernel, type PlanTask, type StubCall, type WorkerRule,
 } from '../src/flow.js';
@@ -36,10 +36,19 @@ function gitProject(dir: string, owner: string): void {
 
 /** A hang guard for a wait, not an expectation about speed. */
 const WAIT_MS = 240_000;
+/** For a failure only: how each task of the session came to its end, in the words of the kernel. */
+async function endings(k: FlowKernel, sid: string): Promise<string> {
+  try {
+    const { threads } = (await k.api<any>('GET /api/sessions/{id}', { params: { id: sid } })).body.session;
+    return '\nthreads:\n' + threads.map((t: any) => JSON.stringify({ title: t.title, status: t.status, attempt: t.attempt, latestLine: t.latestLine, receipt: t.receipt })).join('\n');
+  } catch (error) {
+    return '\nthreads: could not be read: ' + String(error);
+  }
+}
 /** Waits until the run is over and checks why it ended, so a wrong end fails at once instead of timing out. */
 async function endsWith(k: FlowKernel, sid: string, runId: string, reason: string): Promise<any> {
   const receipt = await waitForDelivery(k, sid, runId, d => !WORKING_REASONS.includes(d.reason), WAIT_MS);
-  assert.equal(receipt.reason, reason, JSON.stringify(receipt));
+  if (receipt.reason !== reason) assert.equal(receipt.reason, reason, JSON.stringify(receipt) + await endings(k, sid) + flowDiagnostics(k));
   return receipt;
 }
 const lf = (s: string) => s.replace(/\r\n/g, '\n');

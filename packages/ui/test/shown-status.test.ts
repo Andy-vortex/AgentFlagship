@@ -5,15 +5,15 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import type { AgentInfo, ThreadNode } from '@agent-office/shared';
-import { flowThreadStatusLabel, workspaceActiveBadge } from '../src/components/uiNames.ts';
+import { approvalLabel, flowThreadStatusLabel, workspaceActiveBadge } from '../src/components/uiNames.ts';
 import { rosterTaskLine } from '../src/components/rosterCard.ts';
 import { factsBetween } from '../src/office3d/logic/bubbles.ts';
 import { STATUS_ICON, describeChanges, describeRoom, deriveMembers, lineBesideStatus, memberStatus, memberZoneOf, screenToneFor, statusSnapshot } from '../src/office3d/logic/members.ts';
 import { deskSignals } from '../src/utils/deskSignals.ts';
 import { flowEdge, flowSummary } from '../src/utils/flowEvents.ts';
-import { getThreadStatusMeta } from '../src/utils/format.ts';
+import { getAgentStatusMeta, getPlanStatusMeta, getThreadStatusMeta } from '../src/utils/format.ts';
 import { RESUME_AGAIN, clockSince, isAgentBusy, isAtWork, partlyAmong, runHalt, shownStatus, stateNamed, stateOf } from '../src/utils/shownStatus.ts';
-import { memberPresence, threadEvent, workLine } from '../src/utils/teamVoice.ts';
+import { memberPresence, pendingCards, systemEventText, threadEvent, waitingLine, workLine } from '../src/utils/teamVoice.ts';
 
 const src = fileURLToPath(new URL('../src/', import.meta.url));
 const agent = { id: 'codex', name: 'codex', displayName: 'Codex CLI', kind: 'cli', installed: true, status: 'RUNNING', currentTaskTitle: '登录页' } as AgentInfo;
@@ -221,4 +221,33 @@ test('every place that looks at the status of the kernel is known: a new one tak
   assert.deepEqual(Object.fromEntries(files(src).map((path) => [path.slice(src.length).replaceAll('\\', '/'), [...code(path).matchAll(own)].length]).filter(([, n]) => n)), OWN_WORDS);
   assert.deepEqual(files(src).filter((path) => /\b(StepForward|Pause)\b[^;]*from 'lucide-react'/.test(readFileSync(path, 'utf8'))).map((path) => path.slice(src.length).replaceAll('\\', '/')).sort(),
     ['components/HaltMark.tsx', 'components/MemberControls.tsx'], 'the sign, and the button 暂停');
+});
+
+test('a due sentence that waits to be started is nowhere called a plan', () => {
+  const says = (status: 'AWAITING_PLAN_APPROVAL' | 'AWAITING_TURN_START', here: boolean) => {
+    const lead = { ...agent, status };
+    const heldTurn = status === 'AWAITING_TURN_START' && { heldTurn: { reason: 'supervisor_not_read_only' } };
+    const card = { id: 'm', sessionId: 's', type: 'PLAN_APPROVAL_CARD', planPayload: { planId: 'p', status: 'PENDING', revisionCount: 0, originalGoal: '今天怎么样', proposedTasks: [], ...heldTurn } } as unknown as Parameters<typeof deskSignals>[1][number];
+    const planStatus = here ? status : 'IDLE';
+    const [m] = deriveMembers({ agents: [lead], threads: [], supervisorAgentId: lead.id, planStatus, signals: deskSignals('s', here ? [card] : [], [], [], true), connected: true });
+    const line = waitingLine(planStatus, lead);
+    return [memberPresence({ agent: lead, isLeader: true, latestThreads: [], officeMember: m }).sentence, line, getPlanStatusMeta(planStatus).label, getAgentStatusMeta(status).label, isAgentBusy(lead, [])];
+  };
+  assert.deepEqual(says('AWAITING_TURN_START', true), ['有句定时的话等你开始', '有句定时的话没有自动开始，等你点', '有句定时的话等你开始', '等你开始', false]);
+  // The same member leads another conversation: it says where, and that one has no line of it.
+  assert.deepEqual(says('AWAITING_TURN_START', false), ['别的对话里有句定时的话等你开始', null, '就绪', '等你开始', false]);
+  assert.deepEqual(says('AWAITING_PLAN_APPROVAL', true).slice(0, 4), ['方案写好了，等你点头', `${agent.displayName} 拿出了方案，等你点头`, '方案待确认', '待确认']);
+  const waits = { sessionId: 's', planId: 'plan_12345678', messageId: 'm' };
+  assert.deepEqual([approvalLabel({ ...waits, held: true }, '周报'), approvalLabel(waits, '周报')], ['等你点开始 → 周报', '待确认 → 周报 · 12345678']);
+  const waiting = (heldTurn?: object) => ({ planPayload: { status: 'PENDING', heldTurn } }) as unknown as Parameters<typeof pendingCards>[1][number];
+  assert.deepEqual([pendingCards(1, [waiting({})]), pendingCards(2, [waiting(), waiting({})]), pendingCards(1, [waiting()])], ['1 张卡在等你处理', '2 张卡在等你处理', '1 份方案在等你点头']);
+  assert.equal(systemEventText('这句定时的话没有开始，你收起了它。'), '这句定时的话没有开始，你收起了它。');
+});
+
+// Whoever reads the state has to say something for both; a new reader is looked at here.
+test('every file that asks for the state of a waiting plan knows the due sentence too', () => {
+  const asks = (word: string) => files(src).filter((path) => readFileSync(path, 'utf8').includes(`'${word}'`)).map((path) => path.slice(src.length).replaceAll('\\', '/')).sort();
+  assert.deepEqual(asks('AWAITING_TURN_START'), ['components/uiNames.ts', 'utils/format.ts', 'utils/teamVoice.ts']);
+  // shownStatus.ts: who waits for a click on such a sentence is not busy.
+  assert.deepEqual(asks('AWAITING_PLAN_APPROVAL'), ['components/uiNames.ts', 'utils/format.ts', 'utils/shownStatus.ts', 'utils/teamVoice.ts']);
 });

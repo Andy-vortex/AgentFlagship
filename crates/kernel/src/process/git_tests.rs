@@ -77,8 +77,19 @@ async fn the_list_covers_what_this_git_calls_local() {
 
 async fn git(dir: &Path, args: &[&str]) -> String {
     let done = worktree::git(dir, args).await;
-    assert!(done.ok, "git {args:?}: {}\n{}", done.stderr, how_it_ended());
+    assert!(done.ok, "git {args:?}: {done:?}\n{}", how_it_ended());
     done.stdout.trim().to_string()
+}
+
+/// Seen once on a busy CI machine as `git ["init", …]: ` and nothing more: a git that ran out of time prints
+/// nothing. The message has to say how it ended.
+#[tokio::test]
+#[should_panic(expected = "ended: TimedOut")]
+async fn a_git_that_did_not_answer_a_test_is_named_as_that() {
+    use crate::process::pretend::{End, in_dir, pretend};
+    let dir = test_dir("git-helper-silent");
+    let _silence = pretend(End::TimedOut, in_dir(&dir, &["init"]));
+    git(&dir, &["init", "-q", "-b", "main"]).await;
 }
 
 /// Everything known about the last git command of this thread. Its stderr alone may be empty, as when the

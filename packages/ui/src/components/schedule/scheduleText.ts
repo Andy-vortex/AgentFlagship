@@ -1,7 +1,7 @@
 // What the scheduled-task panel says, as pure functions. The behaviour behind every sentence is the local service's
 // (crates/kernel/src/schedule); the rows of the history carry their own `reason` from there, and FIXES adds what to do.
 import type { AgentInfo, ScheduleReasonCode, ScheduleRunView, ScheduleSpec, ScheduleView } from '@agent-office/shared';
-import { SCHEDULE_EVERY_HOURS_STEPS, SCHEDULE_LIMITS } from '@agent-office/shared/schedule';
+import { SCHEDULE_EVERY_HOURS_STEPS, SCHEDULE_LATE_TOLERANCE_MS, SCHEDULE_LIMITS, SCHEDULE_READ_ONLY_CLIS } from '@agent-office/shared/schedule';
 
 const DAY_NAMES = ['一', '二', '三', '四', '五', '六', '日'];
 export const WEEKDAYS = DAY_NAMES.map((name, i) => ({ day: (i + 1) as 1 | 2 | 3 | 4 | 5 | 6 | 7, name: `周${name}` }));
@@ -40,7 +40,7 @@ export const delayMinutes = (s: Pick<ScheduleView, 'spreadMs'>): number => Math.
 export interface Conversation {
   /** It asks before anything is done. */
   approval: boolean;
-  /** A plan waits for the user's yes: every slot until then is skipped. */
+  /** A plan, or a sentence that was not begun by itself, waits for the user: every slot until then is skipped. */
   planWaits: boolean;
   /** The supervisor plans, or members are at work: they may be done by the next slot. */
   working: boolean;
@@ -59,8 +59,8 @@ export const STANDING: Record<Standing, { word: string; note?: string }> = {
   on: { word: '已启用' },
   off: { word: '已停用' },
   approval_off: { word: '到点会跳过', note: '这段对话关着“先给我看方案”，定时任务不会在这里发送。要让它运行，在输入框的更多选项里打开“先给我看方案”。' },
-  cost: { word: '到点会跳过', note: '换过主控，或改过内容、时间，需要你重新确认每次运行都会调用一次主控。' },
-  plan: { word: '到点会跳过', note: '有方案在等你确认。到点时它还没处理，那次就不发，也不补发。先确认、修改或取消那份方案，等手上的事做完，之后到点的才会发。' },
+  cost: { word: '到点会跳过', note: '换过主控，或改过内容、时间，或者费用说明更新过，需要你看过现在的说明再确认一次。确认之前不会运行，也不会花钱。' },
+  plan: { word: '到点会跳过', note: '有方案在等你确认，或有一张“没有自动开始”的卡在等你。到点时它还没处理，那次就不发，也不补发。先处理它，等手上的事做完，之后到点的才会发。' },
 };
 
 export function nextText(s: ScheduleView, standing: Standing, now: number, working = false): string {
@@ -119,7 +119,7 @@ export function fixText(run: Pick<ScheduleRunView, 'reasonCode' | 'trigger'>, ta
     case 'busy_planning': return manual ? `等主控处理完，${AGAIN}` : later;
     case 'busy_executing': return manual ? `等手上的做完，${AGAIN}` : later;
     case 'busy_active_thread': return manual ? `等成员做完，${AGAIN}` : later;
-    case 'busy_pending_plan': return `到对话里确认、修改或取消那份方案。${later}`;
+    case 'busy_pending_plan': return `到对话里确认、修改或取消那份方案；是“没有自动开始”的卡，就点“现在开始”或“不用了”。${later}`;
     case 'cost_unconfirmed': return task.costAckAt === null ? `点“重新确认费用”。${manual ? `确认后${AGAIN}` : '确认之前，到点都会跳过。'}` : `费用已经重新确认过了。${later}`;
     case 'missed': return task.missedPolicy === 'skip'
       ? '错过的不会补发。想补最近一次，可以在“编辑”里改。'
@@ -136,32 +136,47 @@ export function runWhen(run: ScheduleRunView, now: number): string {
   return run.occurrences > 1 && run.lastOccurrenceAt !== null ? `${first} 到 ${whenText(run.lastOccurrenceAt, now)}，共 ${run.occurrences} 次` : first;
 }
 
-/** Later than this after its own delay, a run made up for a missed slot; less may be the service waking up (due.rs: 2.5 minutes, and as long held back). */
-const MADE_UP_MS = 5 * 60_000;
+/**
+ * Whether a run made up for a slot that was missed. The service decides by its own tolerance (due.rs), and so does this.
+ * It only makes up where the task asks for it; where it does not, what is up to twice as late was held back after the
+ * computer woke up, which is not lateness, and what is later still was made up before the task was changed.
+ */
+const isMadeUp = (run: ScheduleRunView, task: Pick<ScheduleView, 'spreadMs'> & Partial<Pick<ScheduleView, 'missedPolicy'>>): boolean =>
+  run.createdAt - run.scheduledFor - task.spreadMs > SCHEDULE_LATE_TOLERANCE_MS * (task.missedPolicy === 'latest_within_grace' ? 1 : 2);
 
 /** By what a run was begun, and when it really was when that is not the time it was meant for. */
-export function begunText(run: ScheduleRunView, task: Pick<ScheduleView, 'spreadMs'>, now: number): string {
+export function begunText(run: ScheduleRunView, task: Pick<ScheduleView, 'spreadMs'> & Partial<Pick<ScheduleView, 'missedPolicy'>>, now: number): string {
   if (run.trigger === 'manual') return '你点了立即运行';
   // Slots that were missed, and rows for several of them, were not tried at one time.
   if (run.reasonCode === 'missed' || run.occurrences > 1) return '到点运行';
-  const at = whenText(run.createdAt, now), madeUp = run.createdAt - run.scheduledFor - task.spreadMs > MADE_UP_MS;
+  const at = whenText(run.createdAt, now), madeUp = isMadeUp(run, task);
   if (run.status !== 'posted') return madeUp ? `错过后补发，${at} 试过` : '到点运行';
   if (madeUp) return `错过后补发，实际 ${at} 发出`;
   return at === whenText(run.scheduledFor, now) ? '到点运行' : `到点运行，实际 ${at} 发出`;
 }
 
-/** What each run costs, as far as it can be known here. */
-export function costText(agent: Pick<AgentInfo, 'kind'> | undefined, name: string): string {
-  if (agent?.kind === 'api') return `主控「${name}」是在线模型：每次运行都会调用它一次，按服务商的价格计费。`;
-  if (agent) return `主控「${name}」是本机编程工具：每次运行都会调用它一次，算进它登录的账号的额度或账单。`;
-  return `每次运行都会调用一次主控「${name}」，可能产生费用。`;
+/** What the user agrees to: the words beside every place where the cost is confirmed. */
+export const COST_YES = '我知道：到点后会调用模型，可能不止一次，可能产生费用';
+
+/**
+ * What a run may cost. The service answers with the supervisor (direct.rs), plans with the model the routing picks or with
+ * Claude Code in its place, once more when the first plan cannot be read (planner.rs), and may sum up a long conversation
+ * (compact.rs). It calls no supervisor by itself that it cannot hold to reading (unattended.rs).
+ */
+export function costText(agent: (Pick<AgentInfo, 'kind'> & Partial<Pick<AgentInfo, 'id'>>) | undefined, name: string): string {
+  const calls = '到点后，回答、写方案或整理对话记忆都会调用模型，可能不止一次。写方案的可能是“模型调度”选中的别的模型，不一定是主控。';
+  if (agent?.kind === 'api') return `${calls}主控「${name}」是在线模型，按服务商的价格计费。`;
+  if (!agent) return `${calls}主控是「${name}」。可能产生费用。`;
+  const waits = SCHEDULE_READ_ONLY_CLIS.includes(agent.id ?? '') ? '' : `应用没法保证「${name}」只读，所以到点不会自动调用它：要它直接回答的话，会留一张卡等你点“现在开始”。`;
+  return `${calls}主控「${name}」是本机编程工具，算进它登录的账号的额度或账单。${waits}`;
 }
 
 export const RULES: readonly string[] = [
   '到点后，把你写好的这句话发到这段对话，由主控来处理。',
   '要动手做的事照样先出方案，停在那里等你亲自确认。没有“到点自动批准”。',
+  '你确认之前，应用只会调用它能强制只读的东西。带队的工具保证不了只读时，不会自动开始，对话里会留一张卡等你点。',
   '职位权限、项目授权和用量限制照常算，定时任务没有例外。',
-  '上次的还没做完，或还有方案等你确认时，这次跳过，不排队。',
+  '上次的还没做完，或还有方案、没开始的卡在等你时，这次跳过，不排队。',
   '应用没打开或电脑在睡眠时不会运行。醒来后先等 2 分钟，再看有没有要补的。',
   '时间按这台电脑的时钟和时区。夏令时拨快跳过的钟点会顺延，拨慢重复的钟点只算第一次。',
 ];
