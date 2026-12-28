@@ -28,11 +28,13 @@ const WORDS: Partial<Record<Why, RunWords>> = {
  */
 export function openRunWords(d: Pick<DeliveryReceipt, 'sessionId' | 'runId' | 'execution' | 'review' | 'reason'>, threads: readonly ThreadNode[]): RunWords {
   if (beingAccepted(d)) return { title: '已回传，等待验收', hint: '正在核对同一提交的差异和检查。', word: '已回传' };
-  // An old record has no run: then it is one of the whole conversation. One whose run is not known yet is not told of here.
-  const first = foremost(threads.filter((t) => (t.runId ? t.runId === d.runId : !unplaced(t) && t.sessionId === d.sessionId)), null);
+  const open = threads.some((t) => unplaced(t) && isLiveThread(t));
+  const own = threads.filter((t) => t.runId === d.runId);
+  // An old record names no run at all: then it is one of the whole conversation. One whose run is not known yet is not told of here.
+  const first = foremost(own.length || open ? own : threads.filter((t) => !t.runId && !unplaced(t) && t.sessionId === d.sessionId), null);
   if (first?.why === 'partly' || first?.why === 'paused') {
     const { list, remedy } = stateOf(first.thread!);
     return remedy ? { title: `有成员${list}`, hint: `打开它的过程，${remedy}；${LATER}`, word: list } : { title: `成员${list}`, hint: `恢复后接着做，${LATER}`, word: list };
   }
-  return (first && WORDS[first.why]) ?? (threads.some((t) => unplaced(t) && isLiveThread(t)) ? NOT_KNOWN : OPEN);
+  return (first && WORDS[first.why]) ?? (open ? NOT_KNOWN : OPEN);
 }

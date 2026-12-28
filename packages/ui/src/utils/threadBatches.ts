@@ -69,6 +69,8 @@ export function groupThreadsIntoRuns(threads: ThreadNode[]): ThreadRunBatch[] {
     }
   }
 
+  // An older run that is taken up again has the newest task, and is the current one then.
+  groups.sort((a, b) => a.threads.at(-1)!.createdAt - b.threads.at(-1)!.createdAt);
   const total = groups.length;
   const placed: ThreadRunBatch[] = groups
     .map((g, idx) => ({
@@ -95,16 +97,19 @@ export function withRun(incoming: ThreadNode, known: ThreadNode | undefined): Th
 
 /**
  * The runs of the tasks that have none yet, as the whole conversation tells them; null: it could not be read. `more`: it is
- * read once more, for what came after the question. An ended task that the kernel has in no run belongs to none.
+ * read once more, for what came after the question. An ended task that the kernel has in no run belongs to none: also one
+ * that had a run, when the run was taken up again without it.
  */
 export function withRunsRead(threads: ThreadNode[], read: readonly ThreadNode[] | null, more = false): ThreadNode[] {
   const told = new Map(read?.map((t) => [t.id, t.runId]));
   return threads.map((thread) => {
-    if (thread.runId || (!told.get(thread.id) && (more || unplaced(thread) !== 'asked'))) return thread;
+    const inNone = told.has(thread.id) && !told.get(thread.id) && !isLiveThread(thread);
+    if (thread.runId) return inNone ? { ...thread, runId: undefined } : thread;
+    if (!told.get(thread.id) && (more || unplaced(thread) !== 'asked')) return thread;
     const { runPlace: _, ...rest } = thread as PlacedNode;
     const runId = told.get(thread.id);
     if (runId) return { ...rest, runId };
-    return told.has(thread.id) && !isLiveThread(thread) ? rest : { ...rest, runPlace: 'unread' } as PlacedNode;
+    return inNone ? rest : { ...rest, runPlace: 'unread' } as PlacedNode;
   });
 }
 

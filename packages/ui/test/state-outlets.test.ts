@@ -353,6 +353,28 @@ test('an older run stays an older one while the run of a new task is not known, 
   assert.deepEqual([leaderOf(o), o.busy, o.title], [['等同事', '等同事', '等同事', '等同事'], '执行中 (1)', '1 件在做']);
 });
 
+test('an older run that is taken up again is the current one, and the attempt that the kernel no longer counts in it says nothing about now', () => withKernel(async (_, next) => {
+  const at = (runId: string | undefined, createdAt: number) => ({ runId, title: '首页', createdAt, updatedAt: createdAt });
+  const [kept, failed, newer] = [task('接口', 'gemini', 'DONE', at('one', 1)), task('旧', 'codex', 'FAILED', at('one', 2)), task('新', 'codex', 'FAILED', at('two', 5000))];
+  const goesOn = receipt({ runId: 'one' });
+  set({ threads: [kept, failed, newer], deliveries: [goesOn], more: quietly });
+  told(bare('再来', 'RUNNING', { title: '首页', createdAt: 9000 }));
+  // As the kernel answers: of the run it names what is done and the new attempt, and the old one is in none.
+  await (await next(1)).answer([kept, { ...failed, runId: undefined }, newer, task('再来', 'codex', 'RUNNING', at('one', 9000))]);
+  assert.deepEqual([runOf('旧'), runOf('再来')], [undefined, 'one']);
+  const o = await outlets();
+  assert.deepEqual([o.rail, leaderOf(o), o.busy, o.title], ['在做', ['等同事', '等同事', '等同事', '等同事'], '执行中 (1)', '1 件在做']);
+  await show(DeliveryCard, { item: goesOn });
+  assert.match(document.body.textContent, /成员正在工作/);
+  // While the run of a new task is not known, that old attempt is not told of in its place.
+  told(bare('又一件', 'RUNNING', { createdAt: 9100 }));
+  await show(DeliveryCard, { item: receipt({ runId: 'three' }) });
+  assert.match(document.body.textContent, /还有活没核对到是不是这一轮的/);
+  await (await next(2)).answer([task('又一件', 'codex', 'RUNNING', at('one', 9100))]);
+  await show(Flow2DView);
+  assert.deepEqual(find('flow-run-history-select')!.querySelectorAll('option').map(text), ['历史轮次 (3)', '当前第 3 轮 · 3 项', '第 2 轮 · 1 项', '第 1 轮 · 1 项']);
+}));
+
 test('a queued task whose run is not known names nobody it waits for', async () => {
   const two = (more: object) => [task('接口', 'codex', 'RUNNING', more), task('文档', 'gemini', 'PENDING', more)];
   const doing = async () => { let said = ''; await show(() => { said = useOfficeData().members.find((m: { id: string }) => m.id === 'gemini').doing; return null; }); return said; };
