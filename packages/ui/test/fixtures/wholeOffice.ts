@@ -156,7 +156,7 @@ export function officeProps({ level = 6, minutes = NOON, dark = false, quality =
       return { agentId, positionId: p.id, positionName: p.name, rank: p.rank, badge: p.badge, badgeShape: p.badgeShape, departmentId: null, departmentName: null, reportsTo: null, personalDuty: '', limits: {}, known: true, createdAt: 0, updatedAt: 0 } as never;
     })).positions : new Map(),
     confetti: full ? { seed: 1, area: { minX: -1, maxX: 1, minZ: -1, maxZ: 1 } } : null, onConfettiDone: nothing,
-    onPick: nothing, onAnchors: nothing, onContextLost: nothing, onRenderer: nothing, onFrameTiming: nothing, onTooDear: nothing,
+    onPick: nothing, onAnchors: nothing, onContextLost: nothing, onRenderer: nothing, onFrameTiming: nothing, onTooDear: nothing, onCheap: nothing, bestLevel: 0,
     doorOpen: full,
     gear: new Map(full ? ids.map((id, i): [string, DeskGear] => [id, Object.fromEntries((['chair', 'monitor', 'deskset'] as const).map(place => [place, gearOf(place)[i % (gearOf(place).length + 1)]]).filter(([, shape]) => shape))]) : []),
     offices,

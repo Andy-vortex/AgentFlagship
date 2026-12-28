@@ -9,6 +9,7 @@ import test from 'node:test';
 import * as THREE from 'three';
 import { NIGHT, NOON, openWholeOffice, type Drawn, type OfficeLook, type WholeOffice } from '../fixtures/wholeOffice.ts';
 import { whiteUsers } from '../../src/office3d/scene/materials.ts';
+import { initialQuality, isSimplest, nextQuality, type Quality } from '../../src/office3d/logic/quality.ts';
 import { DECOR_REGISTRY } from '../../src/office3d/logic/decor.ts';
 import { KINDS, TABLE } from './materialTable.ts';
 
@@ -148,7 +149,7 @@ test('nothing else comes in with another decor, level or time of day, and what i
 test('left open all day, down to the simplest picture and up again, it holds the programs it draws with and no others', async () => {
   const noon = { ...LOOKS['noon light'], decor: DECOR };
   const night = { ...LOOKS['night light'], decor: DECOR };
-  const simplest = { ...noon, quality: { level: 3, shadowMapSize: 0 } };
+  const simplest = { ...noon, quality: { level: 3, shadowMapSize: 512 } };
   const office = await openWholeOffice(noon);
   const held = office.gl.info.programs!.length;
   assert.equal(held, KINDS.length + SHADOW_PROGRAMS);
@@ -174,6 +175,24 @@ test('left open all day, down to the simplest picture and up again, it holds the
   assert.deepEqual(office.left(), []);
   assert.equal(whiteUsers(), 0, 'the white point went with its last material');
   assert.equal(office.gl.info.programs!.length, SHADOW_PROGRAMS);
+});
+
+test('every step of the quality has its shadows, down and up again: the map is as big as it is read', async () => {
+  const noon = { ...LOOKS['noon light'], decor: DECOR };
+  const office = await openWholeOffice(noon);
+  const best = initialQuality({ devicePixelRatio: 1 });
+  const steps: Quality[] = [best];
+  while (!isSimplest(steps[0])) steps.unshift(nextQuality(steps[0], Infinity, 1));
+  for (const quality of [...steps].reverse().concat(steps)) {
+    await office.show({ ...noon, quality });
+    const suns: THREE.DirectionalLight[] = [];
+    office.scene.traverse(o => { if ((o as THREE.DirectionalLight).isDirectionalLight && o.castShadow) suns.push(o as THREE.DirectionalLight); });
+    assert.equal(suns.length, 1, `step ${quality.level}: the sun casts`);
+    const { map, mapSize } = suns[0].shadow;
+    assert.deepEqual([map!.width, map!.height, mapSize.x, mapSize.y], new Array(4).fill(quality.shadowMapSize), `step ${quality.level}`);
+    assert.ok(quality.shadowMapSize > 0);
+  }
+  await office.unmount();
 });
 
 test('programs are let go of when there is another number of lights or shadows, and at no other time', async () => {
@@ -218,7 +237,7 @@ test('whoever leaves or becomes somebody else, by whatever light, takes their ge
   const nobody = gl.info.memory.geometries;
   const first = new Map<string, number>();
   const states: Array<[string, OfficeLook]> = [
-    ['noon', {}], ['somebody else', { others: 5 }], ['dark', { dark: true }], ['night', { minutes: NIGHT, others: 3 }], ['simplest', { quality: { level: 3, shadowMapSize: 0 } }], ['five', { there: 5 }],
+    ['noon', {}], ['somebody else', { others: 5 }], ['dark', { dark: true }], ['night', { minutes: NIGHT, others: 3 }], ['simplest', { quality: { level: 3, shadowMapSize: 512 } }], ['five', { there: 5 }],
   ];
   for (let round = 1; round <= 3; round++) {
     for (const [what, look] of states) {

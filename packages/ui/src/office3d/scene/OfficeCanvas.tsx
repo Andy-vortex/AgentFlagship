@@ -14,7 +14,7 @@ import type { OfficeDecor } from '../logic/decor.ts';
 import type { Placement } from '../logic/furniture.ts';
 import type { DeskGear } from '../logic/gear.ts';
 import type { MemberPosition } from '../logic/positions.ts';
-import { canBeCheaper, type Quality } from '../logic/quality.ts';
+import { canBeCheaper, isSimplest, type Quality } from '../logic/quality.ts';
 import type { Rect, TagInput } from '../logic/tags.ts';
 import type { CameraCommand } from '../logic/cameraControl.ts';
 import type { HabitId } from '../logic/habits.ts';
@@ -113,6 +113,9 @@ export interface OfficeCanvasProps {
   onFrameTiming: (averageMs: number) => void;
   /** An office left alone costs too much even at the lowest rate: a lower quality, please (logic/framePace.ts). */
   onTooDear: () => void;
+  /** The pictures have been cheap for a while: a step up again, as far as the level this device began with. */
+  onCheap: () => void;
+  bestLevel: number;
   /** The door leaf stands open (hooks/useIdleMotion: somebody comes in or goes out; block WU6b). */
   doorOpen?: boolean;
   /** The members' own desk equipment (block U12c). */
@@ -238,20 +241,22 @@ function FrameProbe() {
  * In benchmark mode (test only) it renders every animation frame with animations on and reports no frame
  * timing, so the quality level the view started with stays put while the numbers are read.
  */
-function FrameDriver({ visible, alive, quality, activityToken, onFrameTiming, onTooDear, bench }: {
-  visible: boolean; alive: boolean; quality: Quality; activityToken: string; onFrameTiming: (ms: number) => void; onTooDear: () => void; bench: boolean;
+function FrameDriver({ visible, alive, quality, bestLevel, activityToken, onFrameTiming, onTooDear, onCheap, bench }: {
+  visible: boolean; alive: boolean; quality: Quality; bestLevel: number; activityToken: string; onFrameTiming: (ms: number) => void; onTooDear: () => void; onCheap: () => void; bench: boolean;
 }) {
   const runtime = useSceneRuntime();
   const invalidate = useThree(s => s.invalidate);
   const gl = useThree(s => s.gl);
   const [always] = useState(() => quietOverride(window));
   const [pace] = useState(() => new FramePace(!always && isSoftwareRenderer(gl)));
-  const simplest = quality.shadowMapSize === 0;
+  const { level } = quality;
+  const simplest = isSimplest(quality);
   const canLower = canBeCheaper(quality);
-  const tell = useRef({ onFrameTiming, onTooDear });
+  const canRaise = level > bestLevel;
+  const tell = useRef({ onFrameTiming, onTooDear, onCheap });
   useEffect(() => {
-    tell.current = { onFrameTiming, onTooDear };
-  }, [onFrameTiming, onTooDear]);
+    tell.current = { onFrameTiming, onTooDear, onCheap };
+  }, [onFrameTiming, onTooDear, onCheap]);
 
   // What each picture took. React Three Fiber calls the first before anything of a frame is worked out, the last once it is drawn.
   const drawing = useRef({ start: 0, mine: false, mode: 'rest' as PaceMode });
@@ -302,11 +307,12 @@ function FrameDriver({ visible, alive, quality, activityToken, onFrameTiming, on
         invalidate();
         return;
       }
-      const step = pace.next(now, { busy: runtime.busy, gentle: runtime.gentle, alive, simplest, canLower, reducedMotion: runtime.reducedMotion });
+      const step = pace.next(now, { busy: runtime.busy, gentle: runtime.gentle, alive, simplest, canLower, level, canRaise, reducedMotion: runtime.reducedMotion });
       drawing.current.mode = step.mode;
       if (runtime.setAnimate(step.animate) || step.draw) invalidate();
       if (step.averageMs !== null && !always) tell.current.onFrameTiming(step.averageMs);
       if (step.tooDear) tell.current.onTooDear();
+      if (step.cheap) tell.current.onCheap();
       if (step.mode === mode) return;
       mode = step.mode;
       publishStats({ pace: mode });
@@ -317,7 +323,7 @@ function FrameDriver({ visible, alive, quality, activityToken, onFrameTiming, on
       cancelAnimationFrame(raf);
       publishStats({ pace: 'hidden' });
     };
-  }, [visible, alive, simplest, canLower, runtime, pace, invalidate, bench, always]);
+  }, [visible, alive, simplest, canLower, level, canRaise, runtime, pace, invalidate, bench, always]);
   return null;
 }
 
@@ -542,7 +548,7 @@ export function SceneRoot(props: OfficeCanvasProps) {
   return (
     <SceneContext.Provider value={runtime}>
       <Lights light={props.light} shadowMapSize={props.quality.shadowMapSize} plan={props.plan} theme={theme} lampColor={props.decor.light?.lamp} />
-      <Room plan={props.plan} decor={props.decor} sky={props.sky} particles={props.quality.shadowMapSize > 0} desks={props.desks} light={props.light} waitingCount={props.waitingCount} pieces={props.pieces} taken={props.taken} gear={props.gear} offices={props.offices} theme={theme}
+      <Room plan={props.plan} decor={props.decor} sky={props.sky} particles={!isSimplest(props.quality)} desks={props.desks} light={props.light} waitingCount={props.waitingCount} pieces={props.pieces} taken={props.taken} gear={props.gear} offices={props.offices} theme={theme}
         doorOpen={!!props.doorOpen} doorStill={props.reducedMotion} />
       {props.people.map(p => (
         <Person key={p.id} id={p.id} model={p.model} spot={p.id === shown?.id ? shown.spot : p.spot} shown={p.id === shown?.id} working={p.working && p.id !== shown?.id} carrying={!!p.carrying} sweating={p.sweating} worried={p.worried} seatFixed={p.seatFixed} halted={p.halted}
@@ -557,7 +563,7 @@ export function SceneRoot(props: OfficeCanvasProps) {
       <CameraRig focusId={props.selectedId} focusAt={focusSpot ? { x: focusSpot.x, z: focusSpot.z, dressed: shown?.id === props.selectedId } : null} resetToken={props.resetToken} insetRight={props.insetRight} insetTop={props.insetTop ?? 0} room={props.plan}
         command={props.cameraCommand} onReport={props.onCameraReport} />
       <DetailDriver plan={props.plan} insetTop={props.insetTop ?? 0} />
-      <FrameDriver visible={props.visible} alive={whatLives({ people: props.people, pets: props.pets?.pets ?? [], falling: props.decor.window?.falling }).length > 0} quality={props.quality} activityToken={props.activityToken} onFrameTiming={props.onFrameTiming} onTooDear={props.onTooDear} bench={bench} />
+      <FrameDriver visible={props.visible} alive={whatLives({ people: props.people, pets: props.pets?.pets ?? [], falling: props.decor.window?.falling }).length > 0} quality={props.quality} bestLevel={props.bestLevel} activityToken={props.activityToken} onFrameTiming={props.onFrameTiming} onTooDear={props.onTooDear} onCheap={props.onCheap} bench={bench} />
       <TagProjector plan={props.plan} onAnchors={props.onAnchors} roomBoundsReaderRef={props.roomBoundsReaderRef} />
       {bench && <FrameProbe />}
     </SceneContext.Provider>

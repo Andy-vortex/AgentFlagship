@@ -3,11 +3,11 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
-import { AWAKE_FPS, AWAKE_MS, FramePace, GENTLE_FPS, LEAST_FPS, MAX_CALLS_PER_SECOND, QUIET_FPS, QUIET_SHARE, type PaceState, type PaceStep } from '../../src/office3d/logic/framePace.ts';
+import { AWAKE_FPS, AWAKE_MS, FramePace, GENTLE_FPS, LEAST_FPS, MAX_CALLS_PER_SECOND, MOST_PATIENCE_MS, PATIENCE_MS, QUIET_FPS, QUIET_SHARE, TRIES, type PaceState, type PaceStep } from '../../src/office3d/logic/framePace.ts';
 import { SLOW_FRAME_MS } from '../../src/office3d/logic/quality.ts';
 import { TYPING_RATE } from '../../src/office3d/scene/personMotion.ts';
 
-const LIVELY: PaceState = { busy: false, gentle: false, alive: true, simplest: false, canLower: true, reducedMotion: false };
+const LIVELY: PaceState = { busy: false, gentle: false, alive: true, simplest: false, canLower: true, level: 0, canRaise: false, reducedMotion: false };
 const idle = JSON.parse(readFileSync(new URL('../../../../scripts/office3d-budget.json', import.meta.url), 'utf8')).idle as { picturesPerSecond: number; drawCallsPerSecond: number };
 
 /** A screen with `hz` frames a second. */
@@ -117,23 +117,29 @@ test('only the full rate says how fast the machine is: a low rate, a gentle one 
   assert.ok(slow.run(5, { busy: true }).some(step => step.averageMs !== null && step.averageMs > SLOW_FRAME_MS));
 });
 
-/** An office left alone on a machine that takes `ms` for a picture of `calls` draw calls; what it settles at, second by second. */
-function machine(ms: () => number, { software = false, calls = 75, lowered = () => {} } = {}) {
+/** An office left alone on a machine that takes `ms` for a picture of `calls` draw calls (null: nobody can say); what it settles at, second by second. */
+function machine(ms: () => number | null, { software = false, calls = 75, lowered = () => {} } = {}) {
   const s = screen(60, new FramePace(software));
   let left = 2;
+  let still = 0;
+  /** When the quality went down (-1) and up (1), in seconds. */
+  const changes: Array<[number, number]> = [];
   const second = (more: Partial<PaceState> = {}) => {
     let pictures = 0;
     for (let i = 0; i < 60; i++) {
-      const [step] = s.run(1 / 60, { canLower: left > 0, ...more });
-      if (step.tooDear) { left--; lowered(); }
+      const [step] = s.run(1 / 60, { canLower: left > 0, level: 2 - left, canRaise: left < 2, ...more });
+      if (step.tooDear) { left--; lowered(); changes.push([s.now() / 1000, -1]); }
+      if (step.cheap) { left++; changes.push([s.now() / 1000, 1]); }
       if (!step.draw) continue;
-      pictures++;
+      if (step.mode === 'rest') still++;
+      else pictures++;
       s.pace.drew(calls);
-      if (step.mode !== 'full') s.pace.took(ms());
+      const took = ms();
+      if (step.mode !== 'full' && took !== null) s.pace.took(took);
     }
     return pictures;
   };
-  return { ...s, second, seconds: (n: number, more?: Partial<PaceState>) => Array.from({ length: n }, () => second(more)), left: () => left };
+  return { ...s, second, seconds: (n: number, more?: Partial<PaceState>) => Array.from({ length: n }, () => second(more)), left: () => left, changes, still: () => still };
 }
 
 test('being alive costs so much and no more: a dearer picture comes less often, then in a lower quality, then not at all', () => {
@@ -164,10 +170,70 @@ test('a machine at the edge does not go to and fro, one that was only busy for a
   busy.seconds(60);
   assert.equal(busy.second(), 0);
   ms = 2;
-  assert.equal(busy.seconds(60).reduce((a, b) => a + b), 0, 'nothing is drawn, so nothing is known');
   busy.pace.wake(busy.now());
   busy.seconds(20);
-  assert.deepEqual([...new Set(busy.seconds(30))], [QUIET_FPS], 'after the next change it is cheap again');
+  assert.deepEqual([...new Set(busy.seconds(10))], [QUIET_FPS], 'after the next change it is cheap again');
+});
+
+test('busy for a minute: afterwards it lives on and gets its quality back, and nobody has to touch it', () => {
+  let ms = 60;
+  const m = machine(() => ms);
+  m.seconds(60);
+  assert.deepEqual([m.left(), m.second(), m.pace.next(m.now(), LIVELY).mode], [0, 0, 'rest']);
+  const before = m.still();
+  m.seconds(600);
+  assert.ok(m.still() - before <= (600_000 / PATIENCE_MS + 1) * TRIES, `${m.still() - before} pictures in ten minutes at rest, to see whether it is still so`);
+  assert.equal(m.seconds(60).reduce((a, b) => a + b), 0, 'and nothing moves in them');
+  const from = m.now() / 1000;
+  ms = 3;
+  m.seconds(PATIENCE_MS / 1000 + 25);
+  assert.deepEqual([...new Set(m.seconds(4))], [QUIET_FPS]);
+  m.seconds(80);
+  assert.equal(m.left(), 2, 'the best quality again');
+  assert.ok(m.changes.filter(([at]) => at > from).every(([, way]) => way === 1));
+  // The simplest picture rests whatever it costs; it goes up as well, on a machine that began with a better one.
+  const simplest = screen();
+  simplest.pace.wake(0);
+  const cheap = (more: Partial<PaceState>) => {
+    let n = 0;
+    for (let i = 0; i < 60 * 120; i++) {
+      const [step] = simplest.run(1 / 60, { simplest: true, canLower: false, level: 3, ...more });
+      if (step.cheap) n++;
+      if (step.draw) simplest.pace.took(3);
+    }
+    return n;
+  };
+  assert.equal(cheap({ canRaise: false }), 0);
+  assert.ok(cheap({ canRaise: true }) >= 1);
+});
+
+test('up and down again: each time it has to go back it waits twice as long, so the picture never flickers between two', () => {
+  // Cheap as it is and too dear the moment more is taken up: the worst machine there is for this.
+  let m: ReturnType<typeof machine> | null = null;
+  m = machine(() => (m && m.left() > 0 ? 40 : 3));
+  m.seconds(4 * 3600);
+  const ups = m.changes.filter(([, way]) => way === 1).map(([at]) => at);
+  assert.ok(ups.length >= 15, `it never gives up: ${ups.length} times`);
+  const apart = ups.slice(1).map((at, i) => at - ups[i]);
+  for (const [i, s] of apart.entries()) assert.ok(s >= Math.min(MOST_PATIENCE_MS, PATIENCE_MS * 2 ** (i + 1)) / 1000, `${i}: ${s} s`);
+  assert.ok(ups.length <= 5 + (4 * 3600_000) / MOST_PATIENCE_MS, `${ups.length} times in four hours`);
+  // Dear and cheap by turns, however the turns fall: never up within the patience after a way down.
+  for (const turn of [5, 20, 45, 90, 300]) {
+    let at = 0;
+    const o = machine(() => (Math.floor(at / turn) % 2 ? 3 : 40));
+    for (; at < 3600; at++) o.second();
+    for (const [i, [when, way]] of o.changes.entries()) if (way === 1 && i) assert.ok(when - o.changes[i - 1][0] >= PATIENCE_MS / 1000, `${turn} s: ${JSON.stringify(o.changes)}`);
+  }
+});
+
+test('nobody can say what a picture takes: at rest that is no proof, and it goes on resting', () => {
+  let ms: number | null = 60;
+  const m = machine(() => ms);
+  m.seconds(60);
+  ms = null;
+  const before = m.still();
+  assert.equal(m.seconds(300).reduce((a, b) => a + b), 0);
+  assert.ok(m.still() > before && m.still() - before <= (300_000 / PATIENCE_MS + 1) * 2 * TRIES);
 });
 
 test('a renderer in software rests after the last change as it did, and only its own pictures show that it need not', () => {
@@ -180,6 +246,7 @@ test('a renderer in software rests after the last change as it did, and only its
     m.seconds(17);
   }
   assert.equal(m.left(), 2, 'no lower picture either');
+  assert.equal(m.still(), 0, 'and no tries: it said itself what it is');
   const quick = machine(() => 1, { software: true });
   quick.seconds(20);
   assert.equal(quick.second(), QUIET_FPS);

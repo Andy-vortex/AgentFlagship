@@ -105,12 +105,12 @@ test('with nothing allowed to move nobody is followed: a pet is where it should 
 });
 
 test('pets walk only without reduced motion, in a view that is seen, with shadows on; the view asks just that', () => {
-  assert.equal(petsMayMove({ reducedMotion: false, visible: true, shadows: true }), true);
-  assert.equal(petsMayMove({ reducedMotion: true, visible: true, shadows: true }), false);
-  assert.equal(petsMayMove({ reducedMotion: false, visible: false, shadows: true }), false);
-  assert.equal(petsMayMove({ reducedMotion: false, visible: true, shadows: false }), false);
+  assert.equal(petsMayMove({ reducedMotion: false, visible: true, lively: true }), true);
+  assert.equal(petsMayMove({ reducedMotion: true, visible: true, lively: true }), false);
+  assert.equal(petsMayMove({ reducedMotion: false, visible: false, lively: true }), false);
+  assert.equal(petsMayMove({ reducedMotion: false, visible: true, lively: false }), false);
   const view = readFileSync(new URL('../../src/office3d/Office3DView.tsx', import.meta.url), 'utf8');
-  assert.match(view, /const petsMove = petsMayMove\(\{ reducedMotion, visible, shadows: quality\.shadowMapSize > 0 \}\);/);
+  assert.match(view, /const petsMove = petsMayMove\(\{ reducedMotion, visible, lively \}\);/);
   assert.match(view, /usePets\(layout\.plan, furniture\.rows, scenePeople, petsMove, petFriends\)/);
   assert.match(view, /still: !petsMove/);
 });

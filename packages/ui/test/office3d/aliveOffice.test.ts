@@ -9,7 +9,7 @@ import * as THREE from 'three';
 import { officeProps } from '../fixtures/wholeOffice.ts';
 import { mountScene, type MountedScene } from '../fixtures/mountScene.ts';
 import { AWAKE_MS, QUIET_FPS } from '../../src/office3d/logic/framePace.ts';
-import { cheaperQuality, initialQuality, SLOW_FRAME_MS } from '../../src/office3d/logic/quality.ts';
+import { cheaperQuality, dearerQuality, initialQuality, SLOW_FRAME_MS } from '../../src/office3d/logic/quality.ts';
 import { LOOK_MS } from '../../src/office3d/scene/pictureCost.ts';
 import type { OfficeCanvasProps } from '../../src/office3d/scene/OfficeCanvas.tsx';
 
@@ -33,7 +33,14 @@ const looks: Array<{ at: number; f: () => void }> = [];
 const later = globalThis.setTimeout;
 globalThis.setTimeout = ((f: () => void, ms?: number, ...rest: unknown[]) => (ms === LOOK_MS ? looks.push({ at: now + ms, f }) : later(f, ms, ...rest))) as typeof setTimeout;
 /** The graphics card: what it is called, how long it takes for a picture, how many draw calls one has, and until when it is at work. */
-const card = { name: 'a card', ms: 1, calls: 75, until: 0 };
+/** `late`: the browser is busy with the page until the picture is done, as without a graphics card; `mute`: no fence at all. */
+const card = { name: 'a card', ms: 1, calls: 75, until: 0, late: false, mute: false };
+/** A look by message comes at once, or as soon as the browser has time. */
+class Channel {
+  port1 = { onmessage: null as (() => void) | null, close: () => {} };
+  port2 = { postMessage: () => { looks.push({ at: card.late ? Math.max(now, card.until) : now + 0.2, f: () => this.port1.onmessage?.() }); } };
+}
+Object.assign(globalThis, { MessageChannel: Channel });
 /** One frame of the screen: whoever asked for it gets it. */
 function tick(): void {
   const next = now + 1000 / HZ;
@@ -56,7 +63,7 @@ async function close(): Promise<void> {
   for (let i = 0; i < 100; i++) tick();
   assert.equal(waiting.size, 0, 'somebody still asks for frames after the view is closed');
   assert.equal(looks.length, 0, 'somebody still waits for a picture');
-  Object.assign(card, { name: 'a card', ms: 1, calls: 75 });
+  Object.assign(card, { name: 'a card', ms: 1, calls: 75, until: 0, late: false, mute: false });
 }
 afterEach(close);
 
@@ -78,7 +85,7 @@ const counting = (drawn: () => void) => (canvas: HTMLCanvasElement) => {
   const info = { memory: {}, render: { calls: 0, triangles: 0 } };
   const context = {
     SYNC_GPU_COMMANDS_COMPLETE: 1, SYNC_STATUS: 2, SIGNALED: 3, NAME: 4,
-    fenceSync: () => { card.until = Math.max(card.until, now) + card.ms; return { at: card.until }; },
+    fenceSync: () => { card.until = Math.max(card.until, now) + card.ms; return card.mute ? null : { at: card.until }; },
     getSyncParameter: (fence: { at: number }) => (now >= fence.at ? 3 : 0),
     getExtension: () => ({ UNMASKED_RENDERER_WEBGL: 4 }), getParameter: () => card.name,
     flush: nothing, deleteSync: nothing, isContextLost: () => false,
@@ -103,7 +110,8 @@ async function open(more: Partial<OfficeCanvasProps> = {}): Promise<Office> {
   const { scene, render } = mounted;
   const times: number[] = [];
   let lower = 0;
-  let props: OfficeCanvasProps = { ...team(), onFrameTiming: ms => { times.push(ms); }, onTooDear: () => { lower++; }, ...more };
+  let higher = 0;
+  let props: OfficeCanvasProps = { ...team(), onFrameTiming: ms => { times.push(ms); }, onTooDear: () => { lower++; }, onCheap: () => { higher++; }, ...more };
   const show = async (next: Partial<OfficeCanvasProps>) => {
     props = { ...props, ...next };
     await render(createElement(SceneRoot, props));
@@ -123,6 +131,7 @@ async function open(more: Partial<OfficeCanvasProps> = {}): Promise<Office> {
       await act(async () => { for (let i = 0; i < HZ; i++) frame(look); });
       each.push(pictures - before);
       for (; lower > 0; lower--) await show({ quality: cheaperQuality(props.quality, 1) });
+      for (; higher > 0; higher--) await show({ quality: dearerQuality(props.quality, initialQuality({ devicePixelRatio: 1 }), 1) });
     }
     return each;
   };
@@ -215,15 +224,37 @@ test('the canvas itself draws nothing either while it is hidden, whoever asks', 
 });
 
 test('a slow graphics card: fewer pictures, then a lower quality, then rest; a renderer in software rests at once', async () => {
-  for (const [name, ms, pictures, level] of [['a card', 12, 10, 0], ['a card', 30, 0, 2], ['ANGLE (Google, Vulkan 1.3.0 (SwiftShader Device), SwiftShader driver)', 30, 0, 0]] as const) {
+  for (const [name, ms, pictures, level] of [['a card', 12, 10, 0], ['a card', 30, 0, 2], ['ANGLE (Google, Vulkan 1.3.0 (SwiftShader Device), SwiftShader driver)', 30, 0, 0], ['llvmpipe (LLVM 17.0.6, 256 bits)', 30, 0, 0], ['Microsoft Basic Render Driver', 30, 0, 0]] as const) {
     Object.assign(card, { name, ms });
     const o = await open({ quality: initialQuality({ devicePixelRatio: 1 }) });
     assert.ok((await o.run(5)).at(-1)! >= 15, 'as lively as ever at first');
-    await o.run(40);
+    await o.run(20);
     assert.deepEqual([await o.run(10), o.level()], [new Array(10).fill(pictures), level], `${name}, ${ms} ms`);
     assert.deepEqual([o.pace(), looks.length], [pictures ? 'quiet' : 'rest', 0]);
     await close();
   }
+});
+
+test('what a picture takes is never told as less: seen for the first time when it is done, all of it was the price; no way to tell is the dearest', async () => {
+  for (const [how, pictures] of [[{ ms: 25, late: true }, 0], [{ ms: 12, late: true }, 10], [{ ms: 3, late: true }, 15], [{ mute: true }, 0]] as const) {
+    Object.assign(card, how);
+    const o = await open({ quality: initialQuality({ devicePixelRatio: 1 }) });
+    await o.run(35);
+    assert.deepEqual(await o.run(5), new Array(5).fill(pictures), JSON.stringify(how));
+    const { pictureMs } = (globalThis.window as unknown as { __AO_OFFICE3D_STATS__: { pictureMs: number } }).__AO_OFFICE3D_STATS__;
+    assert.ok(pictureMs >= ('ms' in how ? how.ms : 250) && pictureMs <= ('ms' in how ? how.ms + 1 : 250), `${JSON.stringify(how)}: told ${pictureMs} ms`);
+    await close();
+  }
+});
+
+test('the machine was busy for a minute: the office rests, then lives on by itself in the quality it had', async () => {
+  const o = await open({ quality: initialQuality({ devicePixelRatio: 1 }) });
+  Object.assign(card, { ms: 40 });
+  await o.run(60);
+  assert.deepEqual([o.pace(), o.level()], ['rest', 2]);
+  Object.assign(card, { ms: 2, until: 0 });
+  await o.run(150);
+  assert.deepEqual([o.pace(), o.level(), await o.run(3)], ['quiet', 0, [15, 15, 15]]);
 });
 
 test('a graphics card that never says it is done: the office rests, and nobody goes on asking', async () => {
@@ -236,7 +267,8 @@ test('a graphics card that never says it is done: the office rests, and nobody g
   };
   const o = await never();
   await o.run(100);
-  assert.deepEqual([await o.run(5), o.pace(), looks.length], [[0, 0, 0, 0, 0], 'rest', 0]);
+  assert.deepEqual([o.pace(), o.level()], ['rest', 2]);
+  assert.ok((await o.run(60)).reduce((a, b) => a + b) <= 20, 'a few pictures to see whether it is still so');
   await close();
   card.until = 0;
   await never();
@@ -252,7 +284,7 @@ test('the performance script may see the low rate on every machine', async () =>
   Object.assign(globalThis.window, { __AO_OFFICE3D_QUIET__: true });
   try {
     const o = await open();
-    await o.run(30);
+    await o.run(20);
     assert.deepEqual([rates(await o.run(5)), o.pace(), o.level()], [true, 'quiet', team().quality.level]);
   } finally {
     Object.assign(globalThis.window, { __AO_OFFICE3D_QUIET__: undefined });
@@ -273,7 +305,7 @@ test('reduced motion and the simplest picture come to rest', async () => {
   await still.run(5);
   assert.deepEqual(await still.run(20), new Array(20).fill(0));
   await close();
-  const simplest = await open({ quality: { ...team().quality, shadowMapSize: 0 }, pets: { ...team().pets!, still: true } });
+  const simplest = await open({ quality: { ...team().quality, level: 3, shadowMapSize: 512 }, pets: { ...team().pets!, still: true } });
   assert.ok((await simplest.run(5)).at(-1)! > 10, 'lively at first');
   await simplest.run(AWAKE_MS / 1000);
   assert.deepEqual(await simplest.run(20), new Array(20).fill(0));

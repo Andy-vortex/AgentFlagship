@@ -302,7 +302,7 @@ test('D11: the room as built mounts no decor, reads the choice in one place, and
   assert.match(layer, /const falling = particles \? decor\.window\?\.falling : null;/);
   assert.match(layer, /fall\.step\(runtime\.animate && !runtime\.reducedMotion \? Math\.min\(dt, 0\.1\) : 0,/);
   assert.doesNotMatch(layer.slice(layer.indexOf('function Falling')), /invalidate/, 'falling never asks for frames by itself');
-  assert.match(read('scene/OfficeCanvas.tsx'), /particles=\{props\.quality\.shadowMapSize > 0\}/);
+  assert.match(read('scene/OfficeCanvas.tsx'), /particles=\{!isSimplest\(props\.quality\)\}/);
   const view = read('Office3DView.tsx');
   assert.equal(view.match(/officeDecorOf\(/g)?.length, 1);
   assert.doesNotMatch(view, /inventory[^\n]*officeDecorOf|officeDecorOf[^\n]*inventory/, 'owning decor does not put it up');

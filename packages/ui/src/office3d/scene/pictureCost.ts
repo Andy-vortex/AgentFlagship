@@ -22,43 +22,53 @@ export function shadowPassOf(gl: THREE.WebGLRenderer): ShadowPass {
   return pass;
 }
 
-/** Looked at again this soon; the browser makes it a few milliseconds. */
+/** Looked at again and again for so long: up to here it matters how long it took exactly (logic/framePace.ts). */
+const CLOSELY_MS = 20;
+/** Then only this often; the browser makes it a few milliseconds. */
 export const LOOK_MS = 1;
-/** Not waited for any longer: many times what is too dear (logic/framePace.ts), and a browser may never say that it is done. */
+/** Not waited for any longer: many times what is too dear, and a browser may never say that it is done. */
 export const MOST_MS = 250;
 
 /**
- * Says when the picture that was just drawn is done, in milliseconds since `start`. It is the last time it was seen not to be
- * done yet, so a late timer never makes a machine look slower than it is. One picture at a time: false, and nothing is
- * said, while the one before is still being drawn or the browser cannot tell.
+ * Says how long the picture that was just drawn took, in milliseconds from `start` until it was seen to be done. That is
+ * never too little. Without a graphics card the browser may put the page together first and let nobody look before the
+ * picture is done: then all of it was the price, not only the script. A browser that cannot tell gets the dearest there
+ * is. It looks by messages, not timers, which come late on a battery. One picture at a time: false, and nothing is said,
+ * while the one before is still being drawn.
  */
 export class PictureClock {
   private waiting = false;
   private stopped = false;
 
   time(gl: THREE.WebGLRenderer, start: number, done: (ms: number) => void): boolean {
+    if (this.stopped || this.waiting) return false;
     const ctx = gl.getContext() as WebGL2RenderingContext;
-    if (this.stopped || this.waiting || typeof ctx.fenceSync !== 'function') return false;
-    const fence = ctx.fenceSync(ctx.SYNC_GPU_COMMANDS_COMPLETE, 0);
-    if (!fence) return false;
+    const fence = typeof ctx.fenceSync === 'function' ? ctx.fenceSync(ctx.SYNC_GPU_COMMANDS_COMPLETE, 0) : null;
+    if (!fence) {
+      // A lost context has no picture to judge.
+      if (!ctx.isContextLost()) done(MOST_MS);
+      return true;
+    }
     ctx.flush();
     this.waiting = true;
-    let busyFor = performance.now() - start;
+    const { port1, port2 } = new MessageChannel();
     const look = () => {
-      // Its context is gone, and with it the picture.
       const gone = ctx.isContextLost();
       const drawn = gone || ctx.getSyncParameter(fence, ctx.SYNC_STATUS) === ctx.SIGNALED;
-      if (!drawn) busyFor = Math.min(MOST_MS, performance.now() - start);
-      if (!this.stopped && !drawn && busyFor < MOST_MS) {
-        setTimeout(look, LOOK_MS);
+      const ms = Math.min(MOST_MS, performance.now() - start);
+      if (!this.stopped && !drawn && ms < MOST_MS) {
+        if (ms < CLOSELY_MS) port2.postMessage(null);
+        else setTimeout(look, LOOK_MS);
         return;
       }
       this.waiting = false;
+      port1.close();
       if (gone) return;
       ctx.deleteSync(fence);
-      if (!this.stopped) done(busyFor);
+      if (!this.stopped) done(ms);
     };
-    setTimeout(look, LOOK_MS);
+    port1.onmessage = look;
+    port2.postMessage(null);
     return true;
   }
 
