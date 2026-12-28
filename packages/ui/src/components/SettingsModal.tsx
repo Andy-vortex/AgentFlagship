@@ -1645,7 +1645,8 @@ export const SettingsModal: React.FC = () => {
       title="设置中心"
       describedBy="settings-header-title"
       testId="settings-modal"
-      className="w-full max-w-[920px] h-[82vh] max-h-[700px] bg-ao-surface rounded-2xl shadow-ao-modal flex flex-col sm:flex-row overflow-hidden"
+      // 窗口窄（或放大到 200%）时上下排，分类和标题已经占去大半：整个窗口一起滚，滚轮和方向键才到得了内容。
+      className="w-full max-w-[920px] h-[82vh] max-h-[700px] bg-ao-surface rounded-2xl shadow-ao-modal flex flex-col sm:flex-row overflow-x-hidden overflow-y-auto sm:overflow-hidden"
     >
             {/* 左侧分组导航栏 */}
             <nav aria-label="设置分类" className="w-full sm:w-[206px] shrink-0 border-b sm:border-b-0 sm:border-r border-ao-hairline p-3 flex sm:flex-col justify-between gap-3 bg-ao-rail">
