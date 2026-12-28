@@ -307,19 +307,20 @@ test('its run cannot be read: that is said, with a way to read it again, and not
 test('a kernel that never answers: said after ten seconds, and what comes then is asked for all the same', (t) => withKernel(async (readings) => {
   set({ threads: [], more: quietly });
   t.mock.timers.enable({ apis: ['setTimeout'] });
-  const pass = async (ms: number) => { t.mock.timers.tick(ms); for (let i = 0; i < 20; i++) await Promise.resolve(); };
-  const place = () => useOfficeStore.getState().threads.map((x: Task & { runPlace?: string }) => x.runPlace);
-  told(bare('活', 'RUNNING'));
-  await pass(250);
-  await pass(9_999);
-  assert.deepEqual([readings.length, place()], [1, ['asked']]);
-  await pass(1);
-  assert.deepEqual(place(), ['unread']);
-  told(bare('又', 'RUNNING'));
-  await pass(250);
-  assert.equal(readings.length, 2);
-  await pass(10_000);
-  t.mock.timers.reset();
+  try {
+    const pass = async (ms: number) => { t.mock.timers.tick(ms); for (let i = 0; i < 20; i++) await Promise.resolve(); };
+    const place = () => useOfficeStore.getState().threads.map((x: Task & { runPlace?: string }) => x.runPlace);
+    told(bare('活', 'RUNNING'));
+    await pass(250);
+    await pass(9_999);
+    assert.deepEqual([readings.length, place()], [1, ['asked']]);
+    await pass(1);
+    assert.deepEqual(place(), ['unread']);
+    told(bare('又', 'RUNNING'));
+    await pass(250);
+    assert.equal(readings.length, 2);
+    await pass(10_000);
+  } finally { t.mock.timers.reset(); }
 }));
 
 test('what is read for one conversation is not put into another', () => withKernel(async (_, next) => {
