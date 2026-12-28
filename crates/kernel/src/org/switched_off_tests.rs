@@ -192,13 +192,14 @@ fn a_name_with_a_colon_is_told_whole() {
     for name in ["a: <b>x", "a: b: c", "x after rename: y", "say \"@me\" [1]"] {
         told_as(name, name);
     }
-    // Another one has the beginning of it for a name, and is whole.
-    let (_dir, mut conn) = enforced("org-name-two");
-    conn.execute_batch(
-        "ALTER TABLE org_settings DROP COLUMN revision; CREATE VIEW a AS SELECT 1; CREATE VIEW \"a: b\" AS SELECT x FROM nowhere",
-    )
-    .unwrap();
-    assert!(repair_switch(&mut conn).unwrap_err().message.contains("视图“a: b”本身"));
+    // Another one has the beginning of it for a name, and is whole: whichever was made first.
+    let (short, broken) = ("CREATE VIEW a AS SELECT 1", "CREATE VIEW \"a: b\" AS SELECT x FROM nowhere");
+    for made in [[short, broken], [broken, short]] {
+        let (_dir, mut conn) = enforced("org-name-two");
+        conn.execute_batch(&format!("ALTER TABLE org_settings DROP COLUMN revision; {}", made.join("; "))).unwrap();
+        let told = repair_switch(&mut conn).unwrap_err().message;
+        assert!(told.contains("视图“a: b”本身"), "{made:?}: {told}");
+    }
 }
 
 #[test]
