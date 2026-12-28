@@ -165,3 +165,7 @@ pub(super) async fn start(state: &Shared, session_id: &str, card: &Value, req: &
 #[cfg(test)]
 #[path = "unattended_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "unattended_places_tests.rs"]
+mod places_tests;

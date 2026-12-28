@@ -305,7 +305,7 @@ fn a_child_started_without_the_shim_outlives_its_kernel() {
 
 /// `text` with every comment and the contents of every string and character literal blanked, so that
 /// only code is left.
-pub(super) fn code_only(text: &str) -> String {
+pub(crate) fn code_only(text: &str) -> String {
     let chars: Vec<char> = text.chars().collect();
     let word = |c: char| c.is_alphanumeric() || c == '_';
     let starts = |at: usize, what: &str| what.chars().enumerate().all(|(i, c)| chars.get(at + i) == Some(&c));
