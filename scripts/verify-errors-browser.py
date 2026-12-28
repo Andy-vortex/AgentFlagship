@@ -233,7 +233,7 @@ with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_
             # Which of the two the kernel answers first is up to it.
             expect(dialog).to_be_visible(timeout=wait)
             for title in ('先问的对话', '后问的对话'):
-                back = page.get_by_role('button', name='删除会话 ' + title, exact=True, include_hidden=True)
+                back = page.get_by_role('button', name='删除会话 ' + title, include_hidden=True)
                 expect(back).to_have_count(1, timeout=wait)
             asked = '先问的对话' if '「先问的对话」' in dialog.inner_text() else '后问的对话'
             other = {'先问的对话': '后问的对话', '后问的对话': '先问的对话'}[asked]
