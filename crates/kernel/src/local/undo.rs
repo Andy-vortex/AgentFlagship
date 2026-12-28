@@ -9,6 +9,7 @@ use serde_json::{Value, json};
 
 use super::drift::Now;
 use super::journal::{Journal, JournalOp, OpKind};
+use super::mirror::MirrorError;
 use super::mirror::out::{self, Back};
 use super::publish::{
     AWAY, COPY_BEHIND, Fate, Held, Place, Theirs, UNDO, UNTOLD, WRITE, also, blocking, every, half, names, new_id, store, text, writer,
@@ -272,10 +273,14 @@ pub(super) async fn catch_up(state: &Shared, project: &LocalProject) -> Result<(
         return Ok(());
     }
     let marked = match Place::new(&state.data_dir, project)?.area() {
-        Ok(area) => out::mark_back(&area).await.map_err(|e| e.to_string()),
-        Err(why) => Err(why),
+        Ok(area) => out::mark_back(&area).await.map_err(|e| match e {
+            // The user can wait for a git that was only silent.
+            MirrorError::GitSilent { ref silent, .. } => (format!("{silent}，"), e.to_string()),
+            e => (String::new(), e.to_string()),
+        }),
+        Err(why) => Err((String::new(), why)),
     };
-    if let Err(error) = marked {
+    if let Err((why, error)) = marked {
         logging::warn("LOCAL", "撤销还是没有记进内部副本", json!({ "project": project.id, "error": error }));
         // No restart takes away what a Git that was killed left behind.
         let lock = project.mirror_path.join(".git").join("index.lock");
@@ -283,7 +288,7 @@ pub(super) async fn catch_up(state: &Shared, project: &LocalProject) -> Result<(
             true => format!("一直这样的话，请确认没有 Git 程序正在用它，再删掉留下的锁文件：{}", lock.display()),
             false => "一直这样的话，请重启程序。".into(),
         };
-        return Err(format!("上次撤销还没有记进程序里保存的那一份，这次也没记上，没有派工。你的文件夹没有改动，请重试；{hint}"));
+        return Err(format!("上次撤销还没有记进程序里保存的那一份；{why}这次也没记上，没有派工。你的文件夹没有改动，请重试；{hint}"));
     }
     let stored = state.db.call(move |conn| {
         let tx = conn.transaction()?;

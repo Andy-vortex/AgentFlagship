@@ -25,6 +25,28 @@ async fn commit_all(mirror: &Path) -> String {
     head(mirror).await.unwrap()
 }
 
+// A git that is fed is as silent as any other: nothing is known to be wrong with the copy.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_silent_git_that_is_fed_is_not_a_broken_copy() {
+    use crate::process::pretend::{End, in_dir, pretend};
+    let (_user, _data, area) = copy_with("out-silent", &[("a.txt".into(), b"a".to_vec())]).await;
+    let mirror = area.mirror();
+    let from = head(&mirror).await.unwrap();
+    fs::write(mirror.join("a.txt"), "b").unwrap();
+    let to = commit_all(&mirror).await;
+    let blobs = || async { changes(&mirror, &from, &to).await.unwrap().into_iter().filter_map(|c| c.before.map(|(_, b)| b)).collect() };
+    let old: BTreeSet<String> = blobs().await;
+    for (end, ended) in [(End::TimedOut, Ended::TimedOut), (End::Stopped, Ended::Stopped), (End::NotStarted, Ended::Broken)] {
+        let silence = pretend(end, in_dir(&mirror, &["cat-file"]));
+        let error = export(&area, &old).await.unwrap_err();
+        assert_eq!(silence.hits(), 1);
+        assert!(matches!(&error, MirrorError::GitSilent { silent, .. } if silent.ended == ended), "{error:?}");
+    }
+    // One that ran and said no is not silent.
+    let error = export(&area, &["0".repeat(40)].into()).await.unwrap_err();
+    assert!(matches!(&error, MirrorError::Git(_)), "{error:?}");
+}
+
 // What leaves the copy is what is written into the user's folder: not one byte may differ.
 #[tokio::test(flavor = "multi_thread")]
 async fn contents_leave_the_copy_byte_for_byte_and_come_back() {

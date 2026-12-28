@@ -199,7 +199,7 @@ test('a Git that did not answer is told as that: why, that it may well be there,
   // A shape beside the words, not a colour alone; and the reason is in sight, not in a tooltip.
   assert.equal(find('[data-testid="git-silent"]').querySelectorAll('svg').length, 1);
   const dialog = find('[role="dialog"]').textContent;
-  assert.doesNotMatch(dialog, /没有找到|太旧|下载|winget|brew|安装程序/);
+  assert.doesNotMatch(dialog, /没有找到|太旧|下载|winget|brew|安装/);
   assert.equal(document.querySelector('[data-testid="git-install-guide"]') === null, true, 'the install guide is not shown');
   assert.deepEqual(find('[role="dialog"]').querySelectorAll('button').map((b: PageElement) => b.textContent), ['关闭', '再试一次']);
   assert.equal(document.activeElement.localName, 'h2');
@@ -220,6 +220,36 @@ test('a Git that did not answer is told as that: why, that it may well be there,
   assert.equal(body().getAttribute('data-step'), 'consent');
   assert.notEqual(document.activeElement.getAttribute('data-testid'), 'local-folder-agree');
   assert.deepEqual(asked, ['D:\\资料', 'D:\\资料', 'D:\\资料']);
+  useLocalFolders.getState().close();
+  await settle();
+});
+
+test('while Git is asked again the button says so and takes no second press, nor does the store; the button never takes the focus by itself', async t => {
+  const waiting: (() => void)[] = [];
+  const silent = inspection({ gitState: 'noAnswer', gitReason: 'Git 没有在 8 秒内回应，可能是电脑正忙' });
+  const { inspect } = apiClient.localProjects;
+  t.after(() => { Object.assign(apiClient.localProjects, { inspect }); });
+  Object.assign(apiClient.localProjects, { inspect: () => new Promise(done => { waiting.push(() => done(silent)); }) });
+  // From a step without a button that is ready at once: were it to take the focus, it would have it here.
+  useLocalFolders.setState({ flow: { ...flow, projectId: null } });
+  app.render(null);
+  await settle();
+  app.render(React.createElement(LocalFolderDialog));
+  await settle();
+  useLocalFolders.setState({ flow: { ...flow, projectId: null, inspection: silent } });
+  await settle();
+  const again = () => find('[data-testid="git-ask-again"]');
+  assert.deepEqual([again().textContent, again().hasAttribute('disabled')], ['再试一次', false]);
+  assert.equal(document.activeElement.localName, 'h2');
+
+  void useLocalFolders.getState().recheck();
+  void useLocalFolders.getState().recheck();
+  await settle();
+  assert.equal(waiting.length, 1, 'one question at a time, whoever asks');
+  assert.deepEqual([again().textContent, again().hasAttribute('disabled')], ['正在检测…', true]);
+  waiting[0]();
+  await settle();
+  assert.deepEqual([again().textContent, again().hasAttribute('disabled')], ['再试一次', false]);
   useLocalFolders.getState().close();
   await settle();
 });

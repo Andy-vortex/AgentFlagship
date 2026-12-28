@@ -145,6 +145,14 @@ pub(super) const MERGE_LEFT: &str = "mergeLeft";
 /// Of a stored run: Git gave no answer, so its checks have no result.
 pub(super) const NO_ANSWER: &str = "noAnswer";
 
+/// Before a review: what the last one of the run could not be told says nothing about this one. A key that is
+/// only left out of `evidence` stays in what is `stored`.
+pub(super) fn forget_silence(evidence: &mut serde_json::Map<String, Value>, stored: &Value) {
+    if evidence.contains_key(NO_ANSWER) || stored[NO_ANSWER] == true {
+        evidence.insert(NO_ANSWER.into(), Value::Null);
+    }
+}
+
 /// A merge Git gave no answer about.
 pub(super) fn unconfirmed(why: &str) -> String {
     format!("没能确认有没有合入，请看一下项目里的文件，或者稍后再核对一次。{why}")
@@ -296,6 +304,9 @@ pub(super) enum Outcome {
 /// The review part of `finishManagedRun`; `Err` is a thrown error.
 pub(super) async fn review_candidate(state: &Shared, run: &mut Run, sha: &str) -> Result<Outcome, String> {
     let integration = run.integration.clone().ok_or("候选工作树不存在")?;
+    let id = run.run_id.clone();
+    let stored = state.db.call(move |conn| super::runs::get_run(conn, &id)).await.map_err(|e| e.message)?;
+    forget_silence(&mut run.evidence, &stored.unwrap_or(Value::Null));
     let base = integration.original_head.clone();
     let cwd = integration.execution_path.clone();
     // `prepareLock`: set only by the `prepare` recovery, for this one review.
@@ -391,17 +402,16 @@ pub(super) async fn review_candidate(state: &Shared, run: &mut Run, sha: &str) -
         return Ok(Outcome::Done { phase: "BLOCKED", result: result.into(), reviewed: false, keep: true });
     }
     // Not "there are no commands": what the user would have to agree to is not known.
-    run.evidence.remove(NO_ANSWER);
     if let Some(silent) = unread {
         run.evidence.insert(NO_ANSWER.into(), json!(true));
-        run.evidence.insert("blockReason".into(), json!("INSUFFICIENT_EVIDENCE"));
+        run.evidence.insert("blockReason".into(), json!(review::git_reason(silent.ended)));
         let result = format!("候选已保留；{silent}，没能读到这个项目的检查命令，检查没有运行，也没有合入。请稍后重新发起。");
         return Ok(Outcome::Done { phase: "BLOCKED", result, reviewed: false, keep: true });
     }
     // Not "missing or too large": what the members changed is not known.
     if let Some(silent) = undiffed {
         run.evidence.insert(NO_ANSWER.into(), json!(true));
-        run.evidence.insert("blockReason".into(), json!("INSUFFICIENT_EVIDENCE"));
+        run.evidence.insert("blockReason".into(), json!(review::git_reason(silent.ended)));
         let result = format!("候选已保留；{silent}，没能读到候选改了什么，检查没有运行，也没有合入。请稍后重新发起。");
         return Ok(Outcome::Done { phase: "BLOCKED", result, reviewed: false, keep: true });
     }
@@ -442,13 +452,14 @@ pub(super) async fn review_candidate(state: &Shared, run: &mut Run, sha: &str) -
                     vec![]
                 }
                 // Says nothing about the dependencies: every check is without a result, and why.
-                Unprepared::NoAnswer(reason) => {
+                Unprepared::NoAnswer(reason, git) => {
                     preflight["note"] = json!(reason);
                     let silent = |n: &String| review::Check {
                         name: n.clone(),
                         sha: sha.into(),
                         output: reason.clone(),
                         no_answer: Some(reason.clone()),
+                        git,
                         ..Default::default()
                     };
                     approved.iter().map(silent).collect()
@@ -469,6 +480,9 @@ pub(super) async fn review_candidate(state: &Shared, run: &mut Run, sha: &str) -
     };
     if checks.iter().any(|c| c.no_answer.is_some()) {
         run.evidence.insert(NO_ANSWER.into(), json!(true));
+    }
+    if let Some(reason) = review::kept_by_git(&checks) {
+        run.evidence.insert("blockReason".into(), json!(reason));
     }
     preflight["results"] = json!(checks
         .iter()

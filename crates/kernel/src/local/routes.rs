@@ -125,10 +125,25 @@ async fn git(state: &Shared) -> Installed {
         Err(silent) if silent.ended == Ended::Missing => return Installed::Missing,
         Err(silent) => return Installed::NoAnswer(silent),
     };
-    match git_version(&version) {
+    installed(&version)
+}
+
+/// By what `git --version` printed.
+fn installed(said: &str) -> Installed {
+    match git_version(said) {
         Some((version, true)) => Installed::Ready(version),
         Some((version, false)) => Installed::TooOld(version),
-        None => Installed::NoAnswer(NoAnswer { ended: Ended::Exited, words: version }),
+        None => Installed::NoAnswer(NoAnswer { ended: Ended::Exited, words: said.into() }),
+    }
+}
+
+/// `gitState`, `gitVersion` and `gitReason` of an inspection.
+fn shown(git: Installed) -> (&'static str, Option<String>, Option<String>) {
+    match git {
+        Installed::Ready(version) => ("ready", Some(version), None),
+        Installed::TooOld(version) => ("tooOld", Some(version), None),
+        Installed::Missing => ("missing", None, None),
+        Installed::NoAnswer(silent) => ("noAnswer", None, Some(why_silent(&silent))),
     }
 }
 
@@ -204,12 +219,7 @@ async fn inspect(State(state): State<Shared>, headers: HeaderMap, body: Body) ->
             project = Some(view::project(row, &jobs::live(&row.id)));
         }
     }
-    let (git_state, version, git_reason) = match git(&state).await {
-        Installed::Ready(version) => ("ready", Some(version), None),
-        Installed::TooOld(version) => ("tooOld", Some(version), None),
-        Installed::Missing => ("missing", None, None),
-        Installed::NoAnswer(silent) => ("noAnswer", None, Some(why_silent(&silent))),
-    };
+    let (git_state, version, git_reason) = shown(git(&state).await);
     // A network drive that does not answer must not hold up the other requests.
     let data_dir = state.data_dir.clone();
     let volume =

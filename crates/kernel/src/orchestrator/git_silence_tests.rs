@@ -3,6 +3,7 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use serde_json::{Map, Value, json};
@@ -13,7 +14,7 @@ use super::git_run::{Base, GitError, RunIntegration, check_target, target_head, 
 use super::local_run_tests::{Fixture, git, proposal, task};
 use super::plans::propose;
 use super::receipt::{Exit, ReceiptInput, ReceiptMeta, receipt_with};
-use super::review::{Check, ReviewInput, review_run, run_trusted_checks, trusted_commands};
+use super::review::{Check, ReviewInput, kept_by_git, review_run, run_trusted_checks, trusted_commands};
 use super::routing::POLICY_KEY;
 use super::runs;
 use crate::local::publish::{self, Landing};
@@ -399,7 +400,7 @@ async fn a_review_that_cannot_read_the_commands_is_blocked_and_merges_nothing() 
     // Once for the plan of the preparation and once for the commands.
     assert_eq!(silence.hits(), 2, "a check ran although its command could not be read");
     assert!(result.contains(SILENT) && result.contains("没有合入") && result.contains("没能读到这个项目的检查命令"), "{result}");
-    assert_eq!(run.evidence["blockReason"], "INSUFFICIENT_EVIDENCE");
+    assert_eq!(run.evidence["blockReason"], "REVIEW_GIT_SILENT");
     drop(silence);
     // There really is no command: that is still what the user is told.
     let result = blocked(&mut run).await;
@@ -441,26 +442,34 @@ async fn a_review_git_gave_no_difference_for_does_not_call_the_difference_too_la
         ("text", |s| s.args.iter().any(|a| a == "--find-renames") && !s.args.iter().any(|a| a == "--numstat")),
     ];
     for (step, asked) in steps {
-        for (end, ended) in [(End::TimedOut, SILENT), (End::NotStarted, "git 没能正常运行")] {
+        for (end, ended, reason) in
+            [(End::TimedOut, SILENT, "REVIEW_GIT_SILENT"), (End::NotStarted, "git 没能正常运行", "REVIEW_GIT_FAILED")]
+        {
             let here = in_dir(&candidate, &[]);
-            let silence = pretend(end, move |s: &Spec| here(s) && asked(s));
+            let limit = Arc::new(Mutex::new(None));
+            let given = limit.clone();
+            let silence = pretend(end, move |s: &Spec| {
+                let mine = here(s) && asked(s);
+                if mine {
+                    *given.lock().unwrap() = s.time_limit;
+                }
+                mine
+            });
             let result = blocked(&mut run).await;
             assert_eq!(silence.hits(), 1, "{step}");
+            assert_eq!(*limit.lock().unwrap(), Some(Duration::from_secs(15)), "{step}: how long the user waits");
             for part in [ended, "没能读到候选改了什么", "没有合入", "请稍后重新发起"] {
                 assert!(result.contains(part), "{step}: {part}: {result}");
             }
             assert!(!result.contains("上限") && !result.contains("不完整"), "{step}: {result}");
-            assert_eq!(
-                (&run.evidence["blockReason"], &run.evidence["noAnswer"]),
-                (&json!("INSUFFICIENT_EVIDENCE"), &json!(true)),
-                "{step}"
-            );
+            assert_eq!((&run.evidence["blockReason"], &run.evidence["noAnswer"]), (&json!(reason), &json!(true)), "{step}");
         }
     }
     // Git answered, and there is no difference: that is still what the user is told.
     let result = blocked(&mut run).await;
     assert!(result.contains("候选 Git diff 缺失、不完整或超过审核上限"), "{result}");
-    assert_eq!((&run.evidence["blockReason"], run.evidence.get("noAnswer")), (&json!("INCOMPLETE_DIFF"), None));
+    // `null`: what is stored of the last time goes too.
+    assert_eq!((&run.evidence["blockReason"], &run.evidence["noAnswer"]), (&json!("INCOMPLETE_DIFF"), &Value::Null));
     drop(run);
     drop(run_ref);
     assert_eq!(git(&dir, &["rev-parse", "HEAD"]).await, head);
@@ -714,14 +723,15 @@ async fn a_write_back_that_could_not_be_checked_is_not_called_a_changed_copy() {
     let told = record["message"].as_str().unwrap();
     assert!(told.contains(SILENT) && told.contains("你的文件夹保持原样") && !told.contains("不一样了"), "{told}");
     drop(silence);
-    // Silent a step later, when the result is read from the copy: nothing is known to be wrong with it.
-    let silence = pretend(End::TimedOut, in_dir(&f.mirror, &["--raw"]));
-    let Landing::Waiting(record) = publish::land(&f.state, &integration, &stored, false, || false).await else { panic!("written") };
-    assert!(silence.hits() > 0);
-    let told = record["message"].as_str().unwrap();
-    assert!(told.contains(SILENT) && told.contains("你的文件夹保持原样") && told.contains("再试一次"), "{told}");
-    assert!(!told.contains("出了问题") && !told.contains("git 失败"), "{told}");
-    drop(silence);
+    // Silent a step later, when the result or its contents are read from the copy: nothing is known to be wrong with it.
+    for word in ["--raw", "--batch"] {
+        let silence = pretend(End::TimedOut, in_dir(&f.mirror, &[word]));
+        let Landing::Waiting(record) = publish::land(&f.state, &integration, &stored, false, || false).await else { panic!("written") };
+        assert!(silence.hits() > 0, "{word}");
+        let told = record["message"].as_str().unwrap();
+        assert!(told.contains(SILENT) && told.contains("你的文件夹保持原样") && told.contains("再试一次"), "{word}: {told}");
+        assert!(!told.contains("出了问题") && !told.contains("git 失败"), "{word}: {told}");
+    }
     assert_eq!(std::fs::read_to_string(f.user.join("说明.txt")).unwrap(), "第一版\r\n");
     git(&f.mirror, &["-c", "user.name=T", "-c", "user.email=t@example.invalid", "commit", "-q", "--allow-empty", "-m", "x"]).await;
     let Landing::Waiting(record) = publish::land(&f.state, &integration, &stored, false, || false).await else { panic!("written") };
@@ -759,7 +769,7 @@ async fn a_preparation_git_did_not_answer_is_not_a_missing_dependency() {
     assert_eq!(silence.hits(), 1, "{result}");
     drop(silence);
     assert_eq!(phase, "BLOCKED", "{result}");
-    assert_ne!(run.evidence.get("blockReason"), Some(&json!("MISSING_DEPENDENCY")), "{result}");
+    assert_eq!(run.evidence["blockReason"], "REVIEW_GIT_SILENT", "{result}");
     assert!(result.contains("没有在时限内完成") && !result.contains("缺少已声明的依赖"), "{result}");
     assert_eq!(run.evidence.get("noAnswer"), Some(&json!(true)));
     drop(run);
@@ -1218,5 +1228,117 @@ async fn a_preview_git_gave_no_answer_to_is_not_a_failed_one() {
         let silence = pretend(end, in_dir(&attempt, &["diff", "--no-color"]));
         assert!(matches!(look().await, Err(GitError::NoAnswer(no)) if no.ended == ended));
         assert_eq!(silence.hits(), 1);
+    }
+}
+
+/// A check git was silent around: the card names git, and a git that failed is not called a silent one.
+#[tokio::test]
+async fn a_check_without_a_result_names_what_git_did() {
+    let dir = git_project("silent-check-reason").await;
+    std::fs::write(dir.join("package.json"), r#"{"scripts":{"test":"node -e 0"}}"#).unwrap();
+    let sha = commit(&dir, "x.txt", "x\n").await;
+    let names = ["test".to_string()];
+    for (end, reason) in [
+        (End::TimedOut, "REVIEW_GIT_SILENT"),
+        (End::Stopped, "REVIEW_GIT_SILENT"),
+        (End::NotStarted, "REVIEW_GIT_FAILED"),
+        (End::NotFound, "REVIEW_GIT_FAILED"),
+    ] {
+        let silence = pretend(end, in_dir(&dir, &["status"]));
+        let got = run_trusted_checks(&dir, &sha, &sha, &names, &names, |_| true, Duration::from_secs(30)).await.remove(0);
+        assert!(silence.hits() > 0, "{end:?}");
+        assert_eq!((got.exit_code, got.git), (None, Some(reason)), "{end:?}: {}", got.output);
+        let passed = Check { exit_code: Some(0), ..Default::default() };
+        let failed = Check { exit_code: Some(1), ..Default::default() };
+        let ran = Check { observed_exit_code: Some(1), ..got.clone() };
+        assert_eq!(kept_by_git(&[passed, got.clone()]), Some(reason));
+        assert_eq!(kept_by_git(&[failed, got]), None, "the card would say that nothing is known against the work");
+        assert_eq!(kept_by_git(&[ran]), None);
+    }
+}
+
+/// What git was silent about once is not told of a later review of the same run, whose checks really failed.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_silence_of_the_last_review_is_not_kept_for_the_next() {
+    let f = Fixture::new("silent-once").await;
+    f.delivered(|dir| std::fs::write(dir.join("说明.txt"), "成员写的\r\n").unwrap()).await;
+    let store = async |patch: Value| {
+        let mut run = f.run("run_plan_a").await.unwrap();
+        for (key, value) in patch.as_object().unwrap() {
+            run[key] = value.clone();
+        }
+        f.state.db.call(move |conn| runs::save_run(conn, "run_plan_a", &run)).await.unwrap()
+    };
+    let stored = store(json!({"noAnswer": true})).await;
+    assert_eq!(stored["noAnswer"], true);
+    let mut evidence = Map::new();
+    super::batch_review::forget_silence(&mut evidence, &stored);
+    let stored = store(Value::Object(evidence)).await;
+    assert_ne!(stored["noAnswer"], true, "{stored}");
+    f.finished().await;
+}
+
+/// The copy cannot be brought up to date because git is silent for all of its time: at a planning the user is told
+/// what the plan was made from, at an approval nothing starts; the folder and the copy stay, and later both go well.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_copy_git_was_silent_about_before_a_dispatch_loses_nothing() {
+    let f = Fixture::new("silent-before").await;
+    let folder = f.user.to_string_lossy().into_owned();
+    let head = f.head().await;
+    f.card("plan_a", json!({})).await;
+    std::fs::write(f.user.join("别的.txt"), "用户刚改的\n").unwrap();
+    for word in ["config", "status", "add", "commit"] {
+        let silence = pretend(End::TimedOut, in_dir(&f.mirror, &[word]));
+        let planning = work::planning(&f.state, &folder).await.unwrap();
+        let note = planning.note.expect("a plan from an old copy, without a word");
+        assert!(note.contains(SILENT) && note.contains("规划时看不到"), "{word}: {note}");
+        let refused = f.approve("plan_a").await.unwrap_err();
+        assert!(silence.hits() > 1, "{word}");
+        assert!(refused.contains(SILENT) && refused.contains("你的文件夹没有改动，请重试"), "{word}: {refused}");
+        for wrong in ["删除", "重新导入", "没有找到", "不见了"] {
+            assert!(!refused.contains(wrong) && !note.contains(wrong), "{word}: {refused} / {note}");
+        }
+        assert_nothing_started(&f, "plan_a").await;
+        assert_eq!(std::fs::read_to_string(f.user.join("别的.txt")).unwrap(), "用户刚改的\n");
+        drop(silence);
+        assert_eq!(f.head().await, head, "{word}: a commit nobody was told of");
+    }
+    f.approve("plan_a").await.unwrap();
+    assert_eq!(git(&f.mirror, &["show", "HEAD:别的.txt"]).await, "用户刚改的");
+    f.end().await;
+}
+
+/// An undo puts the user's files back whatever git does; what the copy does not know yet is caught up on before
+/// anything starts from it, and until then the user is told that git is what kept it.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_undo_git_was_silent_about_is_done_and_the_copy_follows_before_the_next_start() {
+    for word in ["status", "--index-info", "commit", "reset"] {
+        let f = Fixture::new("silent-undo").await;
+        let before = std::fs::read(f.user.join("说明.txt")).unwrap();
+        f.delivered(|dir| std::fs::write(dir.join("说明.txt"), "成员写的\r\n").unwrap()).await;
+        f.click("publish").await.unwrap();
+        assert_ne!(std::fs::read(f.user.join("说明.txt")).unwrap(), before);
+        f.card("plan_next", json!({})).await;
+        {
+            let silence = pretend(End::TimedOut, in_dir(&f.mirror, &[word]));
+            let told = f.undo().await.unwrap();
+            assert!(silence.hits() > 0, "{word}");
+            assert_eq!(told["writeBack"]["undo"]["state"], "undone", "{word}: {told}");
+            assert_eq!(std::fs::read(f.user.join("说明.txt")).unwrap(), before, "{word}: the user's file");
+            assert_eq!(f.run("run_plan_a").await.unwrap()["writeBack"]["undo"]["copyBehind"], true, "{word}: not kept in mind");
+            if word != "--index-info" {
+                let refused = f.approve("plan_next").await.unwrap_err();
+                for part in [SILENT, "还没有记进", "没有派工", "你的文件夹没有改动，请重试"] {
+                    assert!(refused.contains(part), "{word}: {part}: {refused}");
+                }
+                assert_eq!(f.plan("plan_next").await["status"], "PENDING", "{word}");
+            }
+        }
+        f.approve("plan_next").await.unwrap();
+        let next = f.run("run_plan_next").await.unwrap();
+        let member = PathBuf::from(next["candidatePath"].as_str().unwrap());
+        assert_eq!(std::fs::read(member.join("说明.txt")).unwrap(), before, "{word}: a member starts from what was undone");
+        assert_eq!(f.run("run_plan_a").await.unwrap()["writeBack"]["undo"].get("copyBehind"), None, "{word}");
+        f.end().await;
     }
 }

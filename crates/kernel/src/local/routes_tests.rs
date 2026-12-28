@@ -253,7 +253,15 @@ async fn a_silent_git_is_not_a_missing_one() {
         (End::NotFound, "missing", "GIT_MISSING", "需要先安装 Git（2.31 或更新）才能导入或刷新本地文件夹"),
     ];
     for (end, state, error, told) in cases {
-        let silence = pretend(end, in_dir(&w.data, &["--version"]));
+        let (here, limit) = (in_dir(&w.data, &["--version"]), std::sync::Arc::new(std::sync::Mutex::new(None)));
+        let given = limit.clone();
+        let silence = pretend(end, move |s| {
+            let mine = here(s);
+            if mine {
+                *given.lock().unwrap() = s.time_limit;
+            }
+            mine
+        });
         let (status, seen) = w.send("POST", "/api/local-projects/inspect", json!({ "path": plain.to_string_lossy() })).await;
         assert_eq!((status, &seen["kind"]), (200, &json!("localFolder")));
         assert_eq!((&seen["gitState"], &seen["gitAvailable"], &seen["gitVersion"]), (&json!(state), &json!(false), &Value::Null));
@@ -264,6 +272,8 @@ async fn a_silent_git_is_not_a_missing_one() {
             _ => json!(told.split("，这次没有开始").next().unwrap()),
         };
         assert_eq!(seen["gitReason"], why);
+        // The seconds the sentence names are those the user waits.
+        assert_eq!(*limit.lock().unwrap(), Some(Duration::from_secs(8)));
         let refused = w.create(&plain, json!({})).await;
         assert_eq!((code(&refused), refused.1["error"].as_str().unwrap()), ((409, error), told));
         assert_eq!(silence.hits(), 2);
@@ -278,6 +288,8 @@ async fn a_silent_git_is_not_a_missing_one() {
 fn a_git_that_is_too_old_is_told_with_its_version() {
     let (version, enough) = git_version("2.17.1").unwrap();
     assert!(!enough);
+    let looked = shown(installed("2.17.1"));
+    assert_eq!(looked, ("tooOld", Some("2.17.1".to_string()), None), "the client tells how to update by this");
     let refused = usable(Installed::TooOld(version)).unwrap_err();
     assert_eq!(refused.code, Some("GIT_MISSING"));
     for part in ["2.17.1", "太旧", "更新到 2.31"] {

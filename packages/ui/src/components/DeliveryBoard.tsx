@@ -1,5 +1,6 @@
 import { QualityMatrix, qualitySummary } from './QualityMatrix';
 import { UsageCard } from './RunEconomics';
+import { CircleHelp } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { ArrowUpRight, Download, GitBranch, Inbox } from 'lucide-react';
 import { usageBreakdown, type DeliveryReason, type DeliveryReceipt } from '@agent-office/shared';
@@ -19,6 +20,8 @@ const copy: Record<DeliveryReason, [string,string]> = {
   MISSING_DEPENDENCY: ['隔离环境缺少依赖','工作成果已保留。请在独立环境准备依赖，不能据此判定代码有误。'],
   INCOMPLETE_DIFF: ['差异未完整覆盖','差异超限、包含二进制，或者 git 没有及时给出全部差异。项目不大时请稍后重新验收；否则请人工检查，或拆成更小阶段。'],
   INSUFFICIENT_EVIDENCE: ['验收证据不足','请核对原始提交和检查结果；不能仅凭成员回传判定通过。'],
+  REVIEW_GIT_SILENT: ['复核时 Git 没有回应','这一轮没有验完，也没有合入。候选还在，这不说明成果有问题。可能是电脑正忙，过一会儿带回原指令重新发起。'],
+  REVIEW_GIT_FAILED: ['复核时 Git 没能给出结果','这一轮没有验完，也没有合入。候选还在，这不说明成果有问题。原因写在对话里，处理好以后带回原指令重新发起。'],
   REWORK: ['验收要求返工','先看未通过的标准，再调整任务范围。'],
   TARGET_CHANGED: ['目标已变或无法核对','原候选已保留，请核对分支和提交后重新规划。'],
   TARGET_UNKNOWN: ['没能核对目标','git 没有给出结果，现在不知道这次的成果有没有合入、目标分支有没有变。候选还在，没有丢，请稍后刷新，或者再核对一次。'],
@@ -159,7 +162,8 @@ export function DeliveryCard({item:d}:{item:DeliveryReceipt}) {
   const [title,hint] = d.quality?.state==='conflict' ? ['需要独立复核',''] : halt && d.reason==='ACTIVE' ? (halt.remedy ? [`有成员${halt.stuck}`,`打开它的过程，${halt.remedy}；结果回传后再验收。`] : [`成员${halt.list}`,'恢复后接着做，结果回传后再验收。']) : summaryOf(d);
   const configure = d.quality?.state!=='conflict' && ['CHECK_PERMISSION','REVIEW_UNAVAILABLE'].includes(d.reason);
   const organize = d.quality?.state!=='conflict' && ['REVIEW_NOT_PERMITTED','REVIEW_RANK'].includes(d.reason);
-  const replan = d.quality?.state==='conflict' || ['WORK_INCOMPLETE','REWORK','INCOMPLETE_DIFF','TARGET_CHANGED','TASK_ENDED'].includes(d.reason) || organize;
+  const replan = d.quality?.state==='conflict' || ['WORK_INCOMPLETE','REWORK','INCOMPLETE_DIFF','INSUFFICIENT_EVIDENCE','REVIEW_GIT_SILENT','REVIEW_GIT_FAILED','TARGET_CHANGED','TASK_ENDED'].includes(d.reason) || organize;
+  const unanswered = d.quality?.state!=='conflict' && ['REVIEW_GIT_SILENT','REVIEW_GIT_FAILED'].includes(d.reason);
   const check = async () => {
     if (checking || !connected) return;
     setChecking(true);
@@ -193,7 +197,9 @@ export function DeliveryCard({item:d}:{item:DeliveryReceipt}) {
           </div>
         ))}
       </div>
-      <p>{d.quality?.state==='conflict'?'主控参与过执行，未调用复核模型，也没有合入。':hint}</p>
+      {unanswered
+        ? <p data-testid="delivery-git" className="flex items-start gap-1.5"><CircleHelp size={14} className="mt-[3px] shrink-0" aria-hidden="true"/><span>{hint}</span></p>
+        : <p>{d.quality?.state==='conflict'?'主控参与过执行，未调用复核模型，也没有合入。':hint}</p>}
       <WriteBackResult item={d}/>
       {d.quality && <QualityMatrix key={d.quality.sha} report={d.quality} runId={d.runId} required={d.authorized}/>}
       {d.usage && <UsageCard usage={d.usage}/>}
