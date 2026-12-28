@@ -28,6 +28,9 @@
 // text when that can be out of sight, and show whyNot(...) there, below the button, in a place that is kept free for it
 // (longestWhyNot): words that come or go must not move another button. While it is pressed it may shrink or grow around its
 // middle (index.css), but not move: then it would take no press.
+// What this cannot see: a layer over the button that lets the pointer through (`pointer-events: none`). The browser names
+// what is under it, so the button counts as in sight. Never lay such a layer over a button that agrees unless one can see
+// through it.
 import type { MouseEvent as ReactMouseEvent } from 'react';
 import { focusOrPlace, placeOf } from './disabledFocus.ts';
 import { pressesButtons } from './world/pressGate.ts';

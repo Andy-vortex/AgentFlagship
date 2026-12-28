@@ -92,7 +92,7 @@ Object.defineProperty(proto, 'parentElement', { configurable: true, get(this: Pa
 
 const { createRoot } = await import('react-dom/client');
 // In the order of main.tsx: this file hears the keys first.
-const { AWAY, SEEN, longestWhyNot, whyNot } = await vite.ssrLoadModule('/src/components/pressOrigin.ts');
+const { AWAY, SEEN, agreesTo, longestWhyNot, readFirst, whyNot } = await vite.ssrLoadModule('/src/components/pressOrigin.ts');
 await vite.ssrLoadModule('/src/components/heldKeys.ts');
 (await vite.ssrLoadModule('/src/components/disabledFocus.ts')).followDisabledButtons();
 const { WorkspaceCommandsPanel } = await vite.ssrLoadModule('/src/components/WorkspaceCommandsPanel.tsx');
@@ -765,6 +765,98 @@ test('the place under the buttons is kept for the longest of the words, and they
   assert.deepEqual(document.documentElement.querySelectorAll('[data-room]').map((el) => el.getAttribute('data-room')), [longest, longest]);
   allow('b').focus(); await strike('Enter');
   assert.equal(document.documentElement.querySelector('[role="alert"]')!.parentElement!.getAttribute('data-room'), longest);
+});
+
+// ---- One button by itself, which is not off when what it stands for changes ----
+async function plain(name = 'one', more: object = {}) {
+  const taken: string[] = [], not: string[] = [];
+  let rename!: (name: string) => void;
+  const Plain = () => {
+    const [n, setName] = React.useState(name);
+    rename = setName;
+    return React.createElement('div', { 'data-focus-place': true, 'data-testid': 'plain' }, React.createElement('button', { type: 'button', ...more, ...agreesTo(n, () => taken.push(n), (why: string) => not.push(why)) }, '允许执行'));
+  };
+  await show(React.createElement(Plain));
+  seen();
+  const el = document.documentElement.querySelectorAll('button')[0];
+  return { taken, not, el, rename: async (n: string) => { rename(n); await settle(); }, x: 63, y: 172 };
+}
+
+test('the focus was moved to what the button stood for then', async () => {
+  const p = await plain();
+  tabTo(p.el);
+  await p.rename('two'); seen();
+  assert.equal(document.activeElement === p.el, true);
+  await strike('Enter');
+  assert.deepEqual([p.taken, p.not], [[], ['focus']]);
+});
+
+test('a text that is to be read first and is not there cannot have been read', async () => {
+  const p = await plain('one', readFirst);
+  await press(p.x, p.y, 'touch');
+  assert.deepEqual([p.taken, p.not], [[], ['unread']]);
+});
+
+test('between the key going down and coming up it becomes another button', async () => {
+  const p = await plain();
+  tabTo(p.el);
+  keyDown(' '); await p.rename('two'); keyUp(' ');
+  p.el.dispatchEvent(new PageEvent('click', { detail: 0 }));
+  assert.deepEqual([p.taken, p.not], [[], ['just-changed-key']]);
+});
+
+test('anything of the place changes or covers the button: seen anew', async () => {
+  const p = await plain();
+  const note = document.createElement('i'); note.textContent = 'x';
+  p.el.parentNode!.insertBefore(note, p.el); seen(100);
+  await press(p.x, p.y, 'touch');
+  cover = document.createElement('div'); document.body.appendChild(cover); seen();
+  document.body.removeChild(cover); cover = null; seen(100);
+  await press(p.x, p.y, 'touch');
+  assert.deepEqual([p.taken, p.not], [[], ['just-changed', 'just-changed']]);
+  seen(); await press(p.x, p.y, 'touch');
+  assert.deepEqual(p.taken, ['one']);
+});
+
+test('a press the browser called off is none, and leaves no focus behind', async () => {
+  const p = await plain();
+  move(300, 300); move(p.x, p.y); down(p.x, p.y);
+  assert.equal(document.activeElement === p.el, true);
+  pointer('pointercancel', p.x, p.y, 'mouse');
+  assert.equal(focusOn(), 'plain');
+  p.el.dispatchEvent(new PageEvent('click', { detail: 1 }));
+  assert.deepEqual(p.taken, []);
+});
+
+test('a key that is still down is no new press, also where the browser does not say that it repeats', async () => {
+  await sets('a', 'b');
+  tabTo(button('a', '不执行')); keyDown('Enter');
+  keyDown('Tab'); allow('b').focus(); keyDown('Enter');
+  assert.equal(focusOn(), 'workspace-command-set');
+  keyUp('Tab'); keyUp('Enter'); await settle();
+  assert.deepEqual(sent, NOTHING);
+});
+
+test('the mouse went to a button that was off at the time', async () => {
+  await sets('a', 'b');
+  held = [];
+  const [x, y] = spot('b');
+  refresh().dispatchEvent(new PageEvent('click', { detail: 1 })); await settle();
+  assert.equal(allow('b').hasAttribute('disabled'), true);
+  move(300, 300); move(x, y);
+  const all = held; held = null; for (const go of all) go();
+  await settle(); seen();
+  await press(x, y);
+  assert.deepEqual(sent, ['approve b h-b']);
+});
+
+test('a finger is as large as the browser says: beside the button by less than that is on it', async () => {
+  const p = await plain();
+  const at_ = { pointerType: 'touch', clientX: 96 + 6, clientY: p.y, screenX: 102, screenY: p.y, width: 20, height: 20 };
+  p.el.dispatchEvent(new PageEvent('pointerdown', { ...at_, buttons: 1 }));
+  p.el.dispatchEvent(new PageEvent('pointerup', { ...at_, buttons: 0 }));
+  p.el.dispatchEvent(new PageEvent('click', { detail: 1 }));
+  assert.deepEqual([p.taken, p.not], [['one'], []]);
 });
 
 // ---- The panel with the files of other tools ----
