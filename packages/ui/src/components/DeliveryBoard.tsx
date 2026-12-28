@@ -112,34 +112,38 @@ function Evidence({item:d}:{item:DeliveryReceipt}) {
 }
 
 /** What a write-back did to the user's folder, and the way back. */
-function WriteBackResult({item:d}:{item:DeliveryReceipt}) {
-  const [asking,setAsking] = useState(false);
+export function WriteBackResult({item:d}:{item:DeliveryReceipt}) {
+  const [asking,setAsking] = useState<''|'undo'|'leave'>('');
   const [busy,setBusy] = useState(false);
   const [note,setNote] = useState('');
   const connected = useOfficeStore(s=>s.wsStatus === 'connected');
   const w = d.writeBack;
   if (!w?.message) return null;
-  const undo = async () => {
+  const act = async (leaveUndo?:string) => {
     if (busy || !connected || !w.id) return;
     setBusy(true);
     setNote('');
     try {
-      await apiClient.undoWriteBack(d.sessionId, d.runId, {revision:d.revision, writeBackId:w.id});
-    } catch(e) { setNote(e instanceof Error ? e.message : '没有撤销，请刷新后再试。'); }
+      await apiClient.undoWriteBack(d.sessionId, d.runId, {revision:d.revision, writeBackId:w.id, ...(leaveUndo ? {leaveUndo} : {})});
+    } catch(e) { setNote(e instanceof Error ? e.message : leaveUndo ? '没有记下你的决定，请刷新后再试。' : '没有撤销，请刷新后再试。'); }
     const state = useOfficeStore.getState();
     if (state.activeSession?.id === d.sessionId) await state.refreshRecoveries();
     setBusy(false);
-    setAsking(false);
+    setAsking('');
   };
   return <section aria-label="写回结果" className="rounded-md bg-ao-subtle p-2 space-y-1">
     <p className="whitespace-pre-line text-ao-primary">{w.message}</p>
-    {w.undo?.message && <p>{w.undo.message}</p>}
+    {w.undo?.message && <p className="select-text">{w.undo.message}</p>}
     {note && <p role="alert" className="text-amber-700 dark:text-amber-400">{note}</p>}
-    {w.undoAvailable && (asking
+    {asking==='leave' && w.undo?.mayLeave && <p>上次撤销没有做完，上面写着每个文件现在的样子。确认以后，程序不改这些文件，新的任务就从现在的样子开始；以后仍然可以再撤销一次。
+      <button className={button} disabled={busy} onClick={()=>setAsking('')}>取消</button>
+      <button className={primary} disabled={busy || !connected} onClick={()=>void act(w.undo?.id)}>{busy?'正在记下…':'我看过了，就这样继续'}</button></p>}
+    {w.undoAvailable && asking!=='leave' && (asking==='undo'
       ? <p>把这些文件恢复成写回之前的内容？你写回以后又改过的文件不会动。
-          <button className={button} disabled={busy} onClick={()=>setAsking(false)}>取消</button>
-          <button className={primary} disabled={busy || !connected} onClick={()=>void undo()}>{busy?'正在撤销…':'确认撤销'}</button></p>
-      : <button className={button} disabled={!connected} onClick={()=>setAsking(true)}>撤销这次写回</button>)}
+          <button className={button} disabled={busy} onClick={()=>setAsking('')}>取消</button>
+          <button className={primary} disabled={busy || !connected} onClick={()=>void act()}>{busy?'正在撤销…':'确认撤销'}</button></p>
+      : <button className={button} disabled={!connected} onClick={()=>setAsking('undo')}>{w.undo?.mayLeave || w.undo?.left ? '再撤销一次' : '撤销这次写回'}</button>)}
+    {w.undo?.mayLeave && !asking && <button className={button} disabled={!connected} onClick={()=>setAsking('leave')}>就按现在的样子继续</button>}
   </section>;
 }
 

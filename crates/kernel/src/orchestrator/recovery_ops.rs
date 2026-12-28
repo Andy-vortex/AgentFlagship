@@ -20,7 +20,7 @@ use super::{runs, shown};
 use crate::error::ApiError;
 use crate::local::publish::{self, Landing};
 use crate::local::work::LOCAL_FOLDER;
-use crate::local::{settle, undo};
+use crate::local::{lost, settle, undo};
 use crate::org::effective::{Way, stamp_ways};
 use crate::repo;
 use crate::server::Shared;
@@ -168,6 +168,11 @@ async fn carry_out(state: &Shared, session_id: &str, run_id: &str, value: &Value
     let publishing = action == "publish" || action == "overwrite";
     if publishing && !has_review(&run) {
         return Err(conflict("验收依据不完整，请重新核对"));
+    }
+    // It goes on from the copy as it is; that something is wrong with the folder is not to be found out at its end.
+    if matches!(action.as_str(), "prepare" | "resume") && run["targetKind"] == LOCAL_FOLDER {
+        let known = crate::local::work::nothing_unknown(state, s(&run, "workspaceKey")).await;
+        known.map_err(|why| conflict(format!("{why}这一轮还停着的时候不能撤销，要撤销的话请先结束这一轮。")))?;
     }
     if (publishing || matches!(action.as_str(), "prepare" | "resume"))
         && let Some(i) = &integration
@@ -404,10 +409,13 @@ async fn reconcile_local(state: &Shared, run: &Value) -> Result<(), String> {
     Ok(())
 }
 
-/// `POST /api/sessions/{id}/deliveries/{runId}/undo`: the user takes a write-back back.
+/// `POST /api/sessions/{id}/deliveries/{runId}/undo`: the user takes a write-back back. With `leaveUndo`, the id of
+/// an undo that could not be done, they decide instead that the folder stays as they were told it is.
 pub async fn undo_write_back(state: &Shared, session_id: &str, run_id: &str, input: &Value) -> Result<Value, String> {
     let fields = input.as_object();
-    if !fields.is_some_and(|m| m.len() == 2 && m.contains_key("revision") && m.contains_key("writeBackId")) {
+    let leaving = input["leaveUndo"].as_str();
+    let known = if leaving.is_some() { 3 } else { 2 };
+    if !fields.is_some_and(|m| m.len() == known && m.contains_key("revision") && m.contains_key("writeBackId")) {
         return Err("撤销参数不完整".into());
     }
     // What cannot be undone is refused at once. A click that counts may have to wait until the end of the
@@ -424,6 +432,15 @@ pub async fn undo_write_back(state: &Shared, session_id: &str, run_id: &str, inp
     let record = &run["writeBack"];
     if record["undo"]["state"] == "undone" {
         return Ok(json!({"ok": true, "duplicate": true, "writeBack": publish::shown(record)}));
+    }
+    if let Some(undo_id) = leaving {
+        // They decide on what they were shown, and on nothing newer.
+        if !runs::shows_write_back(&run, &input["revision"]) {
+            return Err("状态已变化，请刷新后再看一遍".into());
+        }
+        let record = lost::leave(state, &run, undo_id).await?;
+        undo::tell(state, &run, &record).await;
+        return Ok(json!({"ok": true, "duplicate": false, "writeBack": publish::shown(&record)}));
     }
     let record = undo::undo(state, &run).await?;
     undo::tell(state, &run, &record).await;

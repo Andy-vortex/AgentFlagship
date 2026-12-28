@@ -590,7 +590,7 @@ pub(super) fn discard_dir(jdir: &Path) -> io::Result<()> {
 /// (nothing in it but `journal.json.tmp` and empty `pre/` and `new/`; once there is a `journal.json`
 /// it is only ever replaced or turned into the mark). Anything else may hold the only copy of the
 /// user's old files.
-pub(super) fn is_leftover_journal_dir(jdir: &Path) -> bool {
+pub(crate) fn is_leftover_journal_dir(jdir: &Path) -> bool {
     match fs::symlink_metadata(jdir.join(JOURNAL_FILE)) {
         Err(e) if e.kind() == io::ErrorKind::NotFound => {}
         _ => return false,

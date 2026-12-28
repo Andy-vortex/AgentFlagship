@@ -195,6 +195,15 @@ pub async fn hold(state: &Shared, folder: &str) -> Result<Option<Hold>, String> 
     }
 }
 
+/// Whether everything is known that an undo did to the folder of this local folder project (`lost::nothing_unknown`):
+/// for a run that goes on without a sync.
+pub async fn nothing_unknown(state: &Shared, folder: &str) -> Result<(), String> {
+    match registered(state, folder).await? {
+        Some(project) => super::lost::nothing_unknown(state, &project, &HashMap::new()).await,
+        None => Ok(()),
+    }
+}
+
 /// Whether `folder` is a registered local folder project, whatever state it is in.
 pub async fn is_local(state: &Shared, folder: &str) -> bool {
     matches!(registered(state, folder).await, Ok(Some(_)))

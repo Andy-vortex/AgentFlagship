@@ -16,6 +16,7 @@ use serde_json::{Value, json};
 
 use super::journal::{self, Journal, JournalState};
 use super::publish::{AGAIN, EARLIER, Fate, HISTORY, Place, Theirs, UNDO, every, forward, half, text, waiting};
+use super::writeback::{is_leftover_journal_dir, is_sound};
 use crate::logging;
 
 /// Where a record has it that the write-back is not known to have stopped halfway: "in" or "out" of the
@@ -43,18 +44,23 @@ impl Place {
         if fs::symlink_metadata(&open).is_ok() { open } else { self.history(id) }
     }
 
-    /// The journal of `id`, filed or not; `None`: there is none. An error is not that.
+    /// The journal of `id`, filed or not; `None`: there is none. An error is not that: with `InvalidData` nobody will
+    /// ever read it, with any other one that may pass.
     pub fn record_of(&self, id: &str) -> io::Result<Option<Journal>> {
         if id.is_empty() || !id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-') {
             return Ok(None);
         }
+        let damaged = |why: &str| Err(io::Error::new(io::ErrorKind::InvalidData, why));
+        let mut bare = false;
         for dir in [self.journal().join(id), self.history(id)] {
             match journal::read(&dir) {
-                Err(e) if journal::is_absent(&e) => {}
+                Err(e) if journal::is_absent(&e) => bare |= dir.is_dir() && !is_leftover_journal_dir(&dir),
+                Ok(journal) if !is_sound(&journal) => return damaged("a name in the journal is not one of ours"),
                 read => return read.map(Some),
             }
         }
-        Ok(None)
+        // Everything else of it is there: something was begun, and nobody can say what came of it.
+        if bare { damaged("the journal is gone from its folder") } else { Ok(None) }
     }
 
     /// What `journal`, which is over, came to. `sure`: its end was written just now, and the disk refused

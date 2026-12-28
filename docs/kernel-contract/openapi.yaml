@@ -3245,7 +3245,7 @@ paths:
       operationId: "postApiSessionsIdDeliveriesRunIdUndo"
       x-kernel: "rust-only"
       x-source: "packages/shared/src/delivery.ts"
-      description: "Takes a write-back out of the user's local folder again. Only the UI sends it, on the user's click; no MCP tool does. A file the user changed since the write-back is left alone and named in writeBack.undo.kept. The internal copy gets a commit of its own on top; its branch never goes back. Asking again after it is done answers duplicate: true. Asked for before the end of the run is recorded, it waits for that, half a minute at most. The revision may be that of any receipt that showed the write-back as it is now."
+      description: "Takes a write-back out of the user's local folder again. Only the UI sends it, on the user's click; no MCP tool does. A file the user changed since the write-back is left alone and named in writeBack.undo.kept. The internal copy gets a commit of its own on top; its branch never goes back. Asking again after it is done answers duplicate: true. Asked for before the end of the run is recorded, it waits for that, half a minute at most. The revision may be that of any receipt that showed the write-back as it is now. With leaveUndo nothing is undone: the user keeps the folder as an undo left it whose record cannot be read."
       parameters:
         - name: "id"
           in: "path"
@@ -11020,6 +11020,9 @@ components:
           type: "number"
         writeBackId:
           type: "string"
+        leaveUndo:
+          type: "string"
+          description: "Undo nothing: keep the folder as it is. The id of the undo with mayLeave that the user was shown."
       required:
         - "revision"
         - "writeBackId"
@@ -11819,6 +11822,12 @@ components:
                   type: "array"
                   items:
                     type: "string"
+                mayLeave:
+                  type: "boolean"
+                  description: "It stopped in the middle, its record cannot be read and it could not be done again; the message says what every file is now, and the user may keep the folder like that (leaveUndo)."
+                left:
+                  type: "boolean"
+                  description: "The user keeps the folder as this undo left it. It can still be undone."
               required:
                 - "id"
                 - "state"

@@ -26,8 +26,15 @@ const EVER: usize = usize::MAX;
 
 /// What is refused, once or for as long as it lasts. All the steps, one by one and in pairs, are for `small_model_fault_tests`: a
 /// whole run takes seconds.
-const REFUSED: [&[(&str, usize)]; 6] =
-    [&[(SYNC, 1)], &[(SYNC, EVER)], &[(FILE, EVER)], &[(SYNC, EVER), (FILE, EVER)], &[(READ, 1)], &[(READ, EVER)]];
+const REFUSED: [&[(&str, usize)]; 7] = [
+    &[(SYNC, 1)],
+    &[(SYNC, EVER)],
+    &[(FILE, EVER)],
+    &[(SYNC, 1), (FILE, EVER)],
+    &[(SYNC, EVER), (FILE, EVER)],
+    &[(READ, 1)],
+    &[(READ, EVER)],
+];
 
 /// When it is refused.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -49,7 +56,7 @@ impl When {
 }
 
 impl Fixture {
-    fn base(&self) -> PathBuf {
+    pub(super) fn base(&self) -> PathBuf {
         self.mirror.parent().unwrap().to_path_buf()
     }
 
