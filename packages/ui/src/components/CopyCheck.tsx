@@ -2,7 +2,7 @@
 // project uses any more (LeftoverCopies): what the kernel found in it, and a yes to exactly that.
 //
 // The yes counts only for who had the time to see it and went there: nothing does in the first half second, and a click
-// only once the pointer has moved since the question came up, away from where it was then and where it pressed last.
+// only once the pointer has moved since the question came up, away from where it was then (a finger: at another place than last).
 // Whoever was on the way to another button, or clicks twice at one place, however slowly, has not read what came up in
 // between. The focus is on the no.
 import { useEffect, useRef, useState, type MouseEvent, type ReactNode } from 'react';
@@ -47,9 +47,8 @@ function useMeant(showing: string) {
   useEffect(() => {
     since.current = { at: performance.now(), press: lastPress, place: lastPlace, moved: false };
     const onMove = (e: PointerEvent) => {
-      const { press, place } = since.current;
-      const now = { x: e.clientX, y: e.clientY };
-      if ((!press || far(press, now)) && (!place || far(place, now))) since.current.moved = true;
+      const { place } = since.current;
+      if (!place || far(place, { x: e.clientX, y: e.clientY })) since.current.moved = true;
     };
     window.addEventListener('pointermove', onMove, true);
     return () => window.removeEventListener('pointermove', onMove, true);

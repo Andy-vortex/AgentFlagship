@@ -6,7 +6,7 @@ import { after, test } from 'node:test';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import React from 'react';
 import type { LocalCopyCheck, LocalLeftover, LocalLeftovers } from '@agent-office/shared';
-import { User, openMiniPage, settle } from './fixtures/miniPage.ts';
+import { PageEvent, User, openMiniPage, settle } from './fixtures/miniPage.ts';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 const { createServer } = await import(pathToFileURL(join(root, 'node_modules/vite/dist/node/index.js')).href);
@@ -115,12 +115,12 @@ test('deleting first tells what is in it, with the focus on the no, and then del
     assert.equal(by(at, 'leftover-remove-yes')!.textContent, '里面的东西不要了，删除');
     assert.doesNotMatch(by(at, 'leftover-remove-yes')!.getAttribute('class') ?? '', /btn-primary/);
     await go(at, 'leftover-keep');
-    assert.deepEqual([by(at, 'leftover-remove-yes'), asked.length], [null, 1]);
+    assert.deepEqual([!!by(at, 'leftover-remove-yes'), asked.length], [false, 1]);
     // The next time it is asked from the beginning.
     await go(at, 'leftover-remove');
     await goLater(at, 'leftover-remove-yes');
     assert.deepEqual(asked, [undefined, undefined, 'd1']);
-    assert.deepEqual([at.textContent, by(at, 'leftover-question')], ['', null]);
+    assert.deepEqual([at.textContent, !!by(at, 'leftover-question')], ['', false]);
   });
 });
 
@@ -199,7 +199,7 @@ test('nothing found is said as that, and one whose deletion was stopped goes on 
   await shown({ ...NONE, copies: [{ ...KEPT, state: 'half' }] }, async (_, seen) => { asked.push(seen); return { ok: true }; }, async at => {
     assert.equal(by(at, 'leftover-remove')!.textContent, '接着删完');
     await go(at, 'leftover-remove');
-    assert.deepEqual([asked, by(at, 'leftover-question')], [[undefined], null]);
+    assert.deepEqual([asked, !!by(at, 'leftover-question')], [[undefined], false]);
   });
 });
 
@@ -216,7 +216,7 @@ test('a copy that cannot be deleted now says why in words, what the system said 
     assert.ok(by(at, 'leftover-question')!.textContent!.includes('os error 32'));
     await go(at, 'leftover-keep');
     await go(at, 'leftover-remove');
-    assert.deepEqual([asked, by(at, 'leftover-remove-yes')], [[undefined, undefined], null], 'there is nothing to say yes to');
+    assert.deepEqual([asked, !!by(at, 'leftover-remove-yes')], [[undefined, undefined], false], 'there is nothing to say yes to');
   });
 });
 
@@ -248,7 +248,7 @@ test('one question at a time, in a box of its own: a click beside it is a no, an
     assert.ok(by(at, 'leftover-remove-yes'));
     await read();
     await user.mouse(by(at, 'leftover-question-backdrop') as never);
-    assert.deepEqual([by(at, 'leftover-remove-yes'), asked, first.hasAttribute('disabled')], [null, [undefined], false]);
+    assert.deepEqual([!!by(at, 'leftover-remove-yes'), asked, first.hasAttribute('disabled')], [false, [undefined], false]);
   });
 });
 
@@ -257,6 +257,7 @@ test('the yes counts only after half a second, for the mouse and for a key', asy
   await shown({ ...NONE, copies: [KEPT] }, remove, async at => {
     await go(at, 'leftover-remove');
     await go(at, 'leftover-remove-yes');
+    assert.deepEqual([asked, !!by(at, 'leftover-remove-yes')], [[undefined], true], 'the mouse was too early');
     by(at, 'leftover-remove-yes')!.focus();
     await user.tap('Enter');
     assert.deepEqual([asked, by(at, 'copy-not-moved')!.textContent], [[undefined], NOT_MOVED]);
@@ -280,13 +281,41 @@ test('the hand has to go to the yes: where it was when the question came up is n
   });
 });
 
+test('a hand that only trembles has not gone to the yes', async () => {
+  const { asked, remove } = kernel([{}]);
+  await shown({ ...NONE, copies: [KEPT] }, remove, async at => {
+    await go(at, 'leftover-remove');
+    await read();
+    for (const [x, y] of [[3, 0], [-2, 4], [0, 20]]) await user.move(place + x, y);
+    await press(at, 'leftover-remove-yes');
+    assert.deepEqual([asked, !!by(at, 'copy-not-moved')], [[undefined], true]);
+  });
+});
+
+test('a finger that taps where it tapped last says no yes; at another place it does', async () => {
+  const { asked, remove } = kernel([{}]);
+  const tap = async (at: Element, id: string, clientX: number) => {
+    const where = { pointerType: 'touch', button: 0, clientX, clientY: 300 };
+    for (const event of [new PageEvent('pointerdown', where), new PageEvent('click', { ...where, detail: 1 })]) by(at, id)!.dispatchEvent(event as never);
+    await settle();
+  };
+  await shown({ ...NONE, copies: [KEPT] }, remove, async at => {
+    await tap(at, 'leftover-remove', 40);
+    await read();
+    await tap(at, 'leftover-remove-yes', 50);
+    assert.deepEqual([asked, !!by(at, 'copy-not-moved')], [[undefined], true]);
+    await tap(at, 'leftover-remove-yes', 200);
+    assert.deepEqual(asked, [undefined, 'd1']);
+  });
+});
+
 test('the look tells how far it is and can be stopped, and what came of that is told', async () => {
   const { asked, remove, refuse } = slow();
   const stopped: string[] = [];
   await shown({ ...NONE, copies: [KEPT] }, remove, async at => {
     await go(at, 'leftover-remove');
     assert.ok(by(at, 'copy-progress')!.textContent!.includes(LOOKING_TEXT));
-    assert.deepEqual([by(at, 'copy-progress-files'), by(at, 'leftover-remove-yes'), by(at, 'leftover-keep')!.textContent, focused()], [null, null, '取消', 'leftover-keep']);
+    assert.deepEqual([!!by(at, 'copy-progress-files'), !!by(at, 'leftover-remove-yes'), by(at, 'leftover-keep')!.textContent, focused()], [false, false, '取消', 'leftover-keep']);
     await progress('looking', 12_345);
     assert.equal(by(at, 'copy-progress-files')!.textContent, '已经看了 12,345 个文件。');
     await go(at, 'leftover-keep');
@@ -295,7 +324,7 @@ test('the look tells how far it is and can be stopped, and what came of that is 
     await progress('looking', 12_400);
     assert.deepEqual(stopped, [KEPT.name, KEPT.name]);
     await refuse(kernelHttpError(409, { error: '已取消，这一份什么都没有动', code: 'LOCAL_PROJECT_CANCELLED' }, ''));
-    assert.deepEqual([by(at, 'leftover-remove-yes'), by(at, 'leftover-said')!.textContent, asked.length], [null, STOPPED_TEXT, 1]);
+    assert.deepEqual([!!by(at, 'leftover-remove-yes'), by(at, 'leftover-said')?.textContent, asked.length], [false, STOPPED_TEXT, 1]);
     assert.ok(!by(at, 'leftover-remove')!.hasAttribute('disabled'));
   }, async id => { stopped.push(id); throw new Error('nothing to stop yet'); });
 });
@@ -308,16 +337,16 @@ test('a deletion tells how far it is and that it cannot be stopped, and there is
     await refuse(asks());
     await goLater(at, 'leftover-remove-yes');
     assert.deepEqual(asked, [[KEPT.name, undefined], [KEPT.name, 'd1']]);
-    assert.equal(by(at, 'leftover-remove-yes'), null, 'one yes');
+    assert.equal(!!by(at, 'leftover-remove-yes'), false, 'one yes');
     await progress('looking', 2, 3);
     assert.ok(by(at, 'copy-progress')!.textContent!.includes(LAST_LOOK_TEXT + '已经看了 2 个文件，一共 3 个。'), by(at, 'copy-progress')!.textContent!);
     await progress('deleting', 1, 3);
     assert.equal(by(at, 'copy-progress')!.textContent, DELETING_TEXT + '已经删掉 1 个文件，一共 3 个。');
-    assert.deepEqual([by(at, 'leftover-keep')!.textContent, by(at, 'leftover-keep')!.hasAttribute('disabled'), by(at, 'leftover-remove-yes')], ['不能中断', true, null]);
+    assert.deepEqual([by(at, 'leftover-keep')!.textContent, by(at, 'leftover-keep')!.hasAttribute('disabled'), !!by(at, 'leftover-remove-yes')], ['不能中断', true, false]);
     assert.ok(by(at, 'leftover-remove')!.hasAttribute('disabled'));
     left = [];
     await answer();
-    assert.deepEqual([at.textContent, by(at, 'leftover-question')], ['', null]);
+    assert.deepEqual([at.textContent, !!by(at, 'leftover-question')], ['', false]);
   });
 });
 
@@ -330,7 +359,7 @@ test('each answer says what it does, and does it', async () => {
       await read();
       await user.move(place += 100, 0);
       await user.mouse(named('先不删'));
-      assert.deepEqual([asked, by(at, 'leftover-remove-yes')], [[undefined], null]);
+      assert.deepEqual([asked, !!by(at, 'leftover-remove-yes')], [[undefined], false]);
       await go(at, 'leftover-remove');
       await read();
       await user.move(place += 100, 0);
