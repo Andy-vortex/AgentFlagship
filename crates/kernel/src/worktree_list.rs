@@ -220,7 +220,7 @@ impl List {
         };
     }
 
-    #[cfg(test)]
+    /// What is on it, whether or not this start has looked already. `Err`: it cannot be read, which is not empty.
     pub fn entries(&self) -> Result<Vec<Leftover>, String> {
         self.load().map(Option::unwrap_or_default).map_err(Unread::why)
     }

@@ -3031,8 +3031,12 @@ paths:
                 properties:
                   session:
                     $ref: "#/components/schemas/SessionDetail"
+                  deleting:
+                    type: "boolean"
+                    description: "A request deletes this conversation right now; it may still be refused"
                 required:
                   - "session"
+                  - "deleting"
         "401":
           $ref: "#/components/responses/Unauthorized"
         "403":
@@ -3167,7 +3171,7 @@ paths:
                 x-codes:
                   - "SESSION_NOT_FOUND"
         "409":
-          description: "The conversation was not deleted. `SESSION_AT_WORK`: a member is at work or a run is not over. `SESSION_FOLDERS_STAY`: a work tree that should have gone could not be deleted; `error` says which, why, and how many others are gone. `SESSION_HAS_WORK`: work trees of the members have something nothing else has, or git cannot tell; `members` names it, and only `?discard=<seen>` deletes it. `changed` is true when `discard` was for another list"
+          description: "The conversation was not deleted. `SESSION_AT_WORK`: a member is at work or a run is not over. `SESSION_BEING_DELETED`: another request deletes it and has not come to its end. `SESSION_FOLDERS_STAY`: nobody can tell what work trees there are, or one that should go cannot (a program uses it, it changed); `error` says which, why, and how many others are gone. That is asked of all of them before the first one goes, so mostly none is. `SESSION_HAS_WORK`: work trees of the members have something nothing else has, or git cannot tell; `members` names it, and only `?discard=<seen>` deletes it. `changed` is true when `discard` was for another list"
           content:
             "application/json":
               schema:
@@ -3177,6 +3181,7 @@ paths:
                     x-codes:
                       - "SESSION_AT_WORK"
                       - "SESSION_FOLDERS_STAY"
+                      - "SESSION_BEING_DELETED"
                   - $ref: "#/components/schemas/SessionHasWork"
         "500":
           $ref: "#/components/responses/InternalError"
@@ -5980,6 +5985,7 @@ components:
               - "goes"
               - "unclear"
               - "stays"
+              - "whole"
             properties:
               thread:
                 type: "string"
@@ -5992,7 +5998,7 @@ components:
                 type: "string"
               goes:
                 type: "array"
-                description: "Lost with the work tree"
+                description: "Lost with the work tree. When `whole` is false: what was seen of it that is nowhere else; the work tree stays"
                 items:
                   type: "string"
               unclear:
@@ -6005,6 +6011,9 @@ components:
                 description: "Still there afterwards, and where: the branch of the member, and a folder that could not be seen as a whole, which is not deleted"
                 items:
                   type: "string"
+              whole:
+                type: "boolean"
+                description: "false: not all of it was seen (or it is quarantined and was not looked into), so there may be more that is nowhere else; it is not deleted"
     AgentInfo:
       type: "object"
       properties:

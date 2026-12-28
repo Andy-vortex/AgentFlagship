@@ -882,12 +882,14 @@ export interface LeftByMember {
   name: string;
   title: string;
   path: string;
-  /** Lost with the folder. */
+  /** Lost with the folder. When not all of it was seen (`whole`), what was seen that is nowhere else; the folder stays. */
   goes: string[];
   /** What the kernel could not tell; goes with the folder too, so there may be more to lose. */
   unclear: string[];
   /** Still there afterwards; the words say where. The member's branch is always among it when the project is known. */
   stays: string[];
+  /** false: not all of it was seen, so there may be more that is nowhere else, and the folder is not deleted. */
+  whole: boolean;
 }
 
 /** `409 SESSION_HAS_WORK` of `DELETE /api/sessions/{id}`: nothing was deleted; `?discard=<seen>` agrees to losing exactly this. */

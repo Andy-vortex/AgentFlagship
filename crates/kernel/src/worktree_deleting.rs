@@ -9,6 +9,10 @@
 //! stays, and the user is told so. What stays is put on the list of leftovers (`worktree_list.rs`). The branches of the
 //! members are never deleted.
 //!
+//! When it cannot be told what folders there are, or one that should go cannot, the conversation stays. All of them are
+//! asked for that before the first one goes, so that a refusal leaves everything as it was: no folder is gone, none is
+//! quarantined for it, and the list says what it said before.
+//!
 //! The folders go before the conversation, so the answer of the route says what became of each. Who did not get that
 //! answer asks for the conversation again, and is told what the list has of it ([`Worktrees::left_of`]).
 
@@ -29,7 +33,7 @@ use super::{Answers, Cleaned, Worktrees, valid_id};
 use crate::logging;
 use crate::routes::confirmed::Confirmed;
 use crate::util;
-use crate::worktree_quarantine::{Target, linked, owning_repository};
+use crate::worktree_quarantine::{Occupancy, linked, occupancy, owning_repository, path_key};
 
 /// The user waits for the answer, and the window gives up after 2 min (`DELETE_REQUEST_TIMEOUT_MS`). A folder that takes
 /// longer was not seen as a whole. Measured on Windows with all processors busy: 20 members took up to 14.3 s, 40 took
@@ -37,6 +41,7 @@ use crate::worktree_quarantine::{Target, linked, owning_repository};
 /// The tests are about what is seen, not about how fast; for them it is only against hanging.
 const PATIENCE: Duration = Duration::from_secs(if cfg!(test) { 600 } else { 30 });
 const AT_ONCE: usize = 4;
+const NEW: &str = "确认删除以后才有的，没有给你看过";
 const SLOW: &str = "没能及时看完，东西太多或者电脑正忙";
 
 /// Whether a folder can go with a yes.
@@ -46,15 +51,15 @@ pub enum Fate {
     Seen(String),
     /// It stays: why not all of it was seen.
     Unseen(String),
-    /// It stays: its member did not end cleanly.
-    Quarantined,
+    /// It stays, and was not looked into: it is on the quarantine list, for this reason.
+    Quarantined(String),
 }
 
 /// What is in one entry of a conversation's folder.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Left {
     pub path: PathBuf,
-    /// Gone for good with the folder, in words.
+    /// Gone for good with the folder, in words. Of one that stays because not all of it was seen: what was.
     pub goes: Vec<String>,
     /// What could not be told, which goes with the folder too.
     pub unclear: Vec<String>,
@@ -70,15 +75,16 @@ impl Left {
         let Report { lost, stays, unclear, seen } = report;
         match seen {
             Some(seen) => Left { path, goes: lost, unclear, stays, branch, fate: Fate::Seen(seen) },
-            None => Left::that_stays(path, Fate::Unseen(unclear.join("；")), branch),
+            None => Left { goes: lost, ..Left::that_stays(path, Fate::Unseen(unclear.join("；")), branch) },
         }
     }
 
     /// Nothing in it is lost, whatever it is.
     fn that_stays(path: PathBuf, fate: Fate, branch: Option<(String, PathBuf)>) -> Left {
         let why = match &fate {
+            Fate::Seen(_) => String::new(),
             Fate::Unseen(why) => format!("里面没能看全（{why}）"),
-            _ => "它没有停干净".into(),
+            Fate::Quarantined(reason) => format!("它在隔离清单里（{reason}），没有去看里面"),
         };
         let stays = vec![format!("成员的文件夹 {}：{why}，会留着不删", path.display())];
         Left { path, goes: vec![], unclear: vec![], stays, branch, fate }
@@ -91,7 +97,12 @@ impl Left {
 
     /// Whether the user has to know of it before it goes. That a branch stays is no reason to ask.
     pub fn asks(&self) -> bool {
-        self.fate != Fate::Quarantined && !(self.goes.is_empty() && self.unclear.is_empty() && self.stays.is_empty())
+        !(self.goes.is_empty() && self.unclear.is_empty() && self.stays.is_empty())
+    }
+
+    /// Whether all of it was seen. What was not may have something nothing else has.
+    pub fn whole(&self) -> bool {
+        matches!(self.fate, Fate::Seen(_))
     }
 
     /// `stays`, and that the branch does.
@@ -110,6 +121,14 @@ pub struct Given {
     pub told: Vec<PathBuf>,
     /// The list of leftovers has not all of `cleaned.stay`: why.
     pub unlisted: Option<String>,
+    /// The list of leftovers could not be read, so what is registered still of an earlier deletion is not known: why.
+    pub unread: Option<String>,
+    /// Nobody could tell what folders there are, so none was touched: that, in words for the user.
+    pub blind: Option<String>,
+    /// So many were not touched after one could not go.
+    pub spared: usize,
+    /// The branches of those that are gone.
+    pub branches: Vec<String>,
 }
 
 impl Given {
@@ -120,6 +139,9 @@ impl Given {
 
     /// Why the conversation is not deleted, and what is gone all the same.
     pub fn refusal(&self) -> Option<String> {
+        if self.blind.is_some() {
+            return self.blind.clone();
+        }
         let failed = self.failed();
         if failed.is_empty() {
             return None;
@@ -127,7 +149,12 @@ impl Given {
         let why: Vec<String> = failed.iter().map(|one| format!("{}（{}）", plain_name(&name_of(&one.path)), one.why)).collect();
         let gone = match self.gone.len() {
             0 => "别的文件夹也都没有删".to_string(),
-            many => format!("另外 {many} 个文件夹已经删掉了，它们的分支留着"),
+            many => {
+                let branches =
+                    if self.branches.is_empty() { String::new() } else { format!("，分支 {} 留着", self.branches.join("、")) };
+                let spared = if self.spared > 0 { format!("；还有 {} 个没有动", self.spared) } else { String::new() };
+                format!("另外 {many} 个文件夹已经删掉了{branches}{spared}")
+            }
         };
         let rest = self.still_registered().into_iter().chain(self.not_listed()).map(|line| format!("。{line}")).collect::<String>();
         Some(format!("对话没有删：有成员的工作文件夹没能删掉：{}。{gone}{rest}", why.join("、")))
@@ -150,8 +177,18 @@ impl Given {
         if self.cleaned != Cleaned::default() {
             said.push(self.not_listed().unwrap_or_else(|| where_to(list)));
         }
+        let unread = |why| format!("残留清单 {} 读不了（{why}），不知道以前删掉的文件夹在项目仓库里还有没有登记", list.display());
+        said.extend(self.unread.as_ref().map(unread));
         said
     }
+}
+
+/// Why a conversation stays of which nobody can tell what its members left, and what to do about it.
+pub fn cannot_tell(dir: &Path, why: &str) -> String {
+    let dir = dir.display();
+    format!(
+        "对话没有删，什么都没有动：放成员文件夹的地方看不了，不知道里面有没有别处没有的成果。位置：{dir}。原因：{why}。可以稍后再删一次；还是这样，就打开这个位置看看是不是权限不够、磁盘没接上，处理好再删"
+    )
 }
 
 fn where_to(list: &Path) -> String {
@@ -177,7 +214,7 @@ pub fn still_there(left: &[Left]) -> Vec<String> {
     let mut said = Vec::new();
     let mut branches: Vec<(&PathBuf, Vec<&String>)> = Vec::new();
     for one in left {
-        let whose = if matches!(one.fate, Fate::Seen(_)) { format!("{}：", one.name()) } else { String::new() };
+        let whose = if one.whole() { format!("{}：", one.name()) } else { String::new() };
         said.extend(one.stays.iter().map(|line| format!("{whose}{line}")));
         let Some((name, repository)) = &one.branch else { continue };
         match branches.iter_mut().find(|(of, _)| *of == repository) {
@@ -209,24 +246,22 @@ fn item(path: &Path) -> Item {
 }
 
 impl Worktrees {
-    /// What is in the folder of a conversation, entry by entry. Changes nothing.
-    pub async fn left_by(&self, session_id: &str) -> Vec<Left> {
+    /// What is in the folder of a conversation, entry by entry. Changes nothing. `Err`: nobody can tell what there is.
+    pub async fn left_by(&self, session_id: &str) -> Result<Vec<Left>, String> {
         self.left_by_within(session_id, PATIENCE).await
     }
 
-    async fn left_by_within(&self, session_id: &str, patience: Duration) -> Vec<Left> {
+    async fn left_by_within(&self, session_id: &str, patience: Duration) -> Result<Vec<Left>, String> {
         let (until, places) = (Instant::now() + patience, Arc::new(Semaphore::new(AT_ONCE)));
         let mut looking = JoinSet::new();
-        let entries = match self.entries_of(session_id) {
-            Ok(entries) => entries,
-            Err(why) => return vec![Left::that_stays(self.base.join(session_id), Fate::Unseen(why), None)],
-        };
-        for path in entries {
-            let quarantined = self.is_quarantined(&plain(&path)).await;
+        for path in self.entries_of(session_id)? {
+            let quarantined = self.why_quarantined(&plain(&path)).await;
             let places = places.clone();
             looking.spawn(async move {
-                if quarantined {
-                    return Left::that_stays(path, Fate::Quarantined, None);
+                match quarantined {
+                    Ok(None) => {}
+                    Ok(Some(reason)) => return Left::that_stays(path, Fate::Quarantined(reason), None),
+                    Err(why) => return Left::that_stays(path, Fate::Unseen(why), None),
                 }
                 let work = async {
                     let _place = places.acquire_owned().await;
@@ -245,7 +280,33 @@ impl Worktrees {
         }
         let mut all = looking.join_all().await;
         all.sort_by(|a, b| a.path.cmp(&b.path));
-        all
+        Ok(all)
+    }
+
+    /// The reason that the quarantine list has for `path`. A list that cannot be read is not an empty one.
+    async fn why_quarantined(&self, path: &Path) -> Result<Option<String>, String> {
+        let (all, key) = (self.quarantine_list().list().await, path_key(path));
+        if let Some(one) = all.iter().find(|one| path_key(Path::new(one.path())) == key) {
+            return Ok(Some(one.reason().to_string()));
+        }
+        self.quarantine_list().problem().map_or(Ok(None), |why| Err(format!("隔离清单读不全，没法确认它能不能动：{why}")))
+    }
+
+    /// Why the folder must not go now, whatever the user said. Asks only: who is refused because of it is not worse off.
+    async fn held(&self, path: &Path) -> Result<(), String> {
+        if let Some(reason) = self.why_quarantined(&plain(path)).await? {
+            return Err(format!("在隔离清单里（{reason}）"));
+        }
+        match fs::symlink_metadata(path) {
+            Ok(meta) if !meta.is_dir() => return Ok(()),
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(format!("有的内容读不了：{e}")),
+            _ => {}
+        }
+        match occupancy(path).await {
+            Occupancy::Missing | Occupancy::Idle => Ok(()),
+            Occupancy::InUse(_) => Err("有程序正在用它".into()),
+            Occupancy::Unknown(why) => Err(format!("没能确认有没有程序在用它：{why}")),
+        }
     }
 
     /// What a stop left half deleted comes first: its folder cannot go before it. `Err` says why nobody can tell what
@@ -271,49 +332,74 @@ impl Worktrees {
     }
 
     /// `cleanupSessionWorktrees`: the user wants the conversation deleted, with a yes for each folder of `told`. They go
-    /// one by one. One without a yes stays, and so does what is not as it was seen, or in use. The answer says why; the
-    /// log and the list do too.
+    /// one by one, when none of them has to stay that the user was not told of. One that is not as it was seen in the last
+    /// moment stays, and so do those after it. The answer and the log say why; the list has what stays of a conversation
+    /// that goes.
     pub async fn give_up(&self, session_id: &str, told: &[(Left, Option<Confirmed>)]) -> Given {
         let mut given = Given::default();
         let dir = self.base.join(session_id);
-        let entries = self.entries_of(session_id);
-        if let Err(why) = &entries {
-            // As it is: on Windows even a link in its place would go with `remove_dir`.
-            if told.iter().any(|(left, yes)| left.path == dir && yes.is_none()) {
-                given.told.push(dir.clone());
+        let entries = match self.entries_of(session_id) {
+            Ok(entries) => entries,
+            Err(why) => {
+                logging::warn("WORKTREE", "对话没有删，成员的文件夹看不了", json!({ "path": dir.to_string_lossy(), "why": why }));
+                return Given { blind: Some(cannot_tell(&dir, &why)), ..given };
             }
-            given.cleaned.stay.push(Kept { path: dir.clone(), why: why.clone() });
-        }
-        let looked_into = valid_id(session_id) && entries.is_ok();
-        for path in entries.unwrap_or_default() {
+        };
+        let mut going = Vec::new();
+        for path in entries {
             let known = told.iter().find(|(left, _)| left.path == path);
-            let gone = match known {
-                Some((_, Some(yes))) => self.give_up_one(&path, yes).await,
-                Some((Left { fate: Fate::Unseen(why), .. }, _)) => Err(format!("里面没能看全（{why}）")),
-                Some((Left { fate: Fate::Quarantined, .. }, _)) => Err("在隔离清单里".into()),
-                Some(_) => Err("没有你对它的确认".into()),
-                None => Err("确认删除以后才有的，没有给你看过".into()),
-            };
-            match gone {
-                Ok(rest) => {
-                    given.cleaned.still_registered.extend(rest.map(|why| Kept { path: path.clone(), why }));
-                    given.gone.push(path);
-                }
-                Err(why) => {
-                    if matches!(known, Some((Left { fate: Fate::Unseen(_) | Fate::Quarantined, .. }, None))) {
-                        given.told.push(path.clone());
+            let stays = match known {
+                Some((left, Some(yes))) => match self.held(&path).await {
+                    Ok(()) => {
+                        going.push((path, left, yes));
+                        continue;
                     }
-                    given.cleaned.stay.push(Kept { path, why });
+                    Err(why) => why,
+                },
+                Some((Left { fate: Fate::Unseen(why), .. }, _)) => format!("里面没能看全（{why}）"),
+                Some((Left { fate: Fate::Quarantined(reason), .. }, _)) => format!("在隔离清单里（{reason}）"),
+                Some(_) => "没有你对它的确认".into(),
+                None => NEW.into(),
+            };
+            if known.is_some_and(|(left, yes)| yes.is_none() && !left.whole()) {
+                given.told.push(path.clone());
+            }
+            given.cleaned.stay.push(Kept { path, why: stays });
+        }
+        if given.refusal().is_none() {
+            // What a refusal has to leave as it was.
+            let before = self.list_of_leftovers().entries().ok();
+            let many = going.len();
+            for (at, (path, left, yes)) in going.into_iter().enumerate() {
+                match self.give_up_one(&path, yes).await {
+                    Ok(rest) => {
+                        given.cleaned.still_registered.extend(rest.map(|why| Kept { path: path.clone(), why }));
+                        given.branches.extend(left.branch.as_ref().map(|(name, _)| name.clone()));
+                        given.gone.push(path);
+                    }
+                    Err(why) => {
+                        given.cleaned.stay.push(Kept { path, why });
+                        given.spared = many - at - 1;
+                        break;
+                    }
                 }
             }
-        }
-        if looked_into {
-            // Only when it is empty.
-            let _ = fs::remove_dir(&dir);
+            if given.refusal().is_none() {
+                self.look_again(session_id, &mut given);
+            }
+            if let Some(before) = before.filter(|_| given.refusal().is_some()) {
+                self.as_before(&given, before);
+            }
         }
         for Kept { path, why } in &given.cleaned.stay {
             logging::warn("WORKTREE", "删对话时，成员的工作树留着没删", json!({ "path": path.to_string_lossy(), "why": why }));
         }
+        if given.refusal().is_some() {
+            return given;
+        }
+        // Only when it is empty.
+        let _ = fs::remove_dir(&dir);
+        self.registered_before(session_id, &mut given);
         if let Err(why) = self.put_down_kept(session_id, &given.cleaned.stay) {
             logging::warn("WORKTREE", "留着没删的工作树没能记进残留清单", json!({ "why": why }));
             // From now on the list has less than there is, and must say so.
@@ -323,19 +409,60 @@ impl Worktrees {
         given
     }
 
-    async fn give_up_one(&self, path: &Path, yes: &Confirmed) -> Result<Option<String>, String> {
-        let item = item(path);
-        let name = plain_name(&name_of(path)).to_string();
-        let target = Target {
-            path: path.to_path_buf(),
-            workspace_path: item.repository.clone().unwrap_or_else(|| path.to_path_buf()),
-            branch_name: item.repository.is_some().then(|| format!("agentoffice/{name}")),
-            thread_id: None,
+    /// The conversation goes next: what came into its folder meanwhile would be left without a word.
+    fn look_again(&self, session_id: &str, given: &mut Given) {
+        let entries = match self.entries_of(session_id) {
+            Ok(entries) => entries,
+            Err(why) => return given.cleaned.stay.push(Kept { path: self.base.join(session_id), why }),
         };
-        if path.is_dir() && (self.is_quarantined(&plain(path)).await || self.guard(&target, "清理").await) {
-            return Err("在隔离清单里，或者有程序正在用它".into());
+        for path in entries {
+            if !given.cleaned.stay.iter().any(|one| one.path == path) {
+                given.cleaned.stay.push(Kept { path, why: NEW.into() });
+            }
         }
-        self.remove(&item, yes).await
+    }
+
+    /// A folder that is all there still, under its own name, is on the list as it was `before`.
+    fn as_before(&self, given: &Given, before: Vec<Leftover>) {
+        let list = self.list_of_leftovers();
+        let undone = list.change(|all| {
+            for one in &given.cleaned.stay {
+                let key = own_key(&one.path);
+                let Some(at) = all.iter().position(|now| own_key(&now.path) == key) else { continue };
+                if all[at].touched || all[at].now_at.is_some() || list.under_way(&all[at]) {
+                    continue;
+                }
+                match before.iter().find(|then| own_key(&then.path) == key) {
+                    Some(then) => all[at] = then.clone(),
+                    None => drop(all.remove(at)),
+                }
+            }
+        });
+        if let Err(why) = undone {
+            logging::warn("WORKTREE", "没删成的工作树还记在残留清单里", json!({ "why": why }));
+        }
+    }
+
+    /// Folders of this conversation that were gone before, with a registration that is there still.
+    fn registered_before(&self, session_id: &str, given: &mut Given) {
+        let entries = match self.list_of_leftovers().entries() {
+            Ok(entries) => entries,
+            Err(why) => return given.unread = Some(why),
+        };
+        for one in entries {
+            let ours = one.session.as_deref() == Some(session_id) && one.still_registered && !given.gone.contains(&one.path);
+            if ours && matches!(one.state, State::Gone | State::Removed) {
+                given.cleaned.still_registered.push(Kept { path: one.path, why: one.note.unwrap_or(one.why) });
+            }
+        }
+    }
+
+    async fn give_up_one(&self, path: &Path, yes: &Confirmed) -> Result<Option<String>, String> {
+        // It may be quarantined since; whether it is in use is asked again when it has its last name.
+        if let Some(reason) = self.why_quarantined(&plain(path)).await? {
+            return Err(format!("在隔离清单里（{reason}）"));
+        }
+        self.remove(&item(path), yes).await
     }
 
     /// What a deletion was tried of is on the list already, with what came of it. The rest would only be found by the
@@ -402,13 +529,24 @@ impl Worktrees {
         (said, unsure)
     }
 
-    /// With one yes for whatever is there.
+    /// With one yes for whatever is there, each by itself.
     #[cfg(test)]
     pub async fn cleanup_session(&self, session_id: &str, yes: &Confirmed) -> Cleaned {
-        let whatever =
-            |path: PathBuf| (Left::new(path, Report { seen: Some(String::new()), ..Report::default() }, None), Some(yes.clone()));
-        let told: Vec<_> = self.entries_of(session_id).unwrap_or_default().into_iter().map(whatever).collect();
-        self.give_up(session_id, &told).await.cleaned
+        let (dir, mut cleaned) = (self.base.join(session_id), Cleaned::default());
+        match self.entries_of(session_id) {
+            Err(why) => cleaned.stay.push(Kept { path: dir, why }),
+            Ok(entries) => {
+                for path in entries {
+                    match self.give_up_one(&path, yes).await {
+                        Ok(rest) => cleaned.still_registered.extend(rest.map(|why| Kept { path, why })),
+                        Err(why) => cleaned.stay.push(Kept { path, why }),
+                    }
+                }
+                let _ = fs::remove_dir(&dir);
+            }
+        }
+        let _ = self.put_down_kept(session_id, &cleaned.stay);
+        cleaned
     }
 }
 

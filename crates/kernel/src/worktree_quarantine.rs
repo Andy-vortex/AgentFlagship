@@ -219,6 +219,12 @@ impl Quarantine {
         Quarantine::memory_with(None)
     }
 
+    /// From now on what is stored cannot be read.
+    #[cfg(test)]
+    pub fn broken_for_test(&self) {
+        *lock(&self.0.backend) = Backend::Memory(Some("{ no list".into()));
+    }
+
     /// A memory list that starts from `text` as stored (tests: what the TS kernel wrote, or junk).
     pub fn memory_with(text: Option<&str>) -> Quarantine {
         Quarantine(Arc::new(Inner {

@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { execFileSync, spawn } from 'node:child_process';
+import { once } from 'node:events';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { describe, it, type TestContext } from 'node:test';
@@ -112,6 +113,61 @@ describe('deleting a conversation', () => {
     assert.equal(gone.body.stays.length, 1);
     assert.match(gone.body.stays[0], /^分支 agentoffice\/thr_untouched 留着/);
     await until(() => !existsSync(dir), 'the work tree is gone');
+  });
+
+  it('stays when nobody can tell what its members left', { skip: process.getuid?.() === 0 && 'root reads every folder' }, async t => {
+    const kernel = await startKernel(t);
+    const chat = await conversation(kernel, project(kernel.root));
+    const file = path.join(chat.member('thr_hidden'), 'w.txt');
+    writeFileSync(file, 'not recorded\n');
+    const dir = path.join(kernel.home, '.agenthub', 'worktrees', chat.id);
+    const closed = (yes: boolean) => {
+      if (process.platform === 'win32') execFileSync('icacls', [dir, ...(yes ? ['/deny', '*S-1-1-0:(RD)'] : ['/remove:d', '*S-1-1-0'])], { stdio: 'ignore', windowsHide: true });
+      else chmodSync(dir, yes ? 0o300 : 0o700);
+    };
+    closed(true);
+    try {
+      for (const discard of [undefined, '0'.repeat(64)]) {
+        const refused = await chat.remove(discard);
+        assert.deepEqual([refused.status, refused.body.code], [409, 'SESSION_FOLDERS_STAY'], JSON.stringify(refused.body));
+        assert.ok(refused.body.error.includes(dir) && /原因：.*可以稍后再删一次/.test(refused.body.error), refused.body.error);
+        assert.ok(await chat.there());
+      }
+    } finally {
+      closed(false);
+    }
+    const asked = await chat.remove();
+    assert.match(asked.body.members[0].goes.join(), /w\.txt/);
+    assert.equal(asked.body.members[0].whole, true);
+    assert.equal((await chat.remove(asked.body.seen)).status, 200);
+    assert.ok(!existsSync(file));
+  });
+
+  it('is refused while a program is in a folder, and asks again from the start afterwards', async t => {
+    const kernel = await startKernel(t);
+    const chat = await conversation(kernel, project(kernel.root));
+    const dirs = ['thr_a', 'thr_b'].map(chat.member);
+    for (const dir of dirs) writeFileSync(path.join(dir, 'w.txt'), 'not recorded\n');
+    const asked = await chat.remove();
+    const program = spawn(process.execPath, ['-e', 'console.log(1); setInterval(() => {}, 1000)'], { cwd: dirs[1], stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true });
+    t.after(() => { program.kill(); });
+    await once(program.stdout, 'data');
+    const refused = await chat.remove(asked.body.seen);
+    assert.deepEqual([refused.status, refused.body.code], [409, 'SESSION_FOLDERS_STAY'], JSON.stringify(refused.body));
+    assert.match(refused.body.error, /thr_b（有程序正在用它）/);
+    assert.ok(dirs.every(dir => existsSync(path.join(dir, 'w.txt'))), 'none of them is gone');
+    assert.deepEqual(leftovers(kernel), []);
+    program.kill();
+    await once(program, 'exit');
+    // Not quarantined for it: it is asked for as before, and goes.
+    const again = await until(async () => {
+      const answer = await chat.remove();
+      return answer.body.code === 'SESSION_HAS_WORK' ? answer : undefined;
+    }, 'the user is asked again');
+    assert.equal(again.body.seen, asked.body.seen);
+    const gone = await chat.remove(again.body.seen);
+    assert.equal(gone.status, 200, JSON.stringify(gone.body));
+    assert.ok(dirs.every(dir => !existsSync(dir)));
   });
 
   it('is refused while a member is at work, and its work tree stays', { timeout: 180_000 }, async t => {

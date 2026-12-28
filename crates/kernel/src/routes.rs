@@ -229,7 +229,8 @@ pub(crate) async fn get_session(State(state): State<Shared>, Path(id): Path<Stri
         .await?;
     let Some(mut detail) = found else { return not_there(&state, id).await };
     crate::orchestrator::exit_confirm::overlay_session(&state, &mut detail);
-    ok(json!({ "session": detail }))
+    // Whoever deleted it and did not get the answer must not be told that it was not deleted.
+    ok(json!({ "session": detail, "deleting": state.orchestrator.registry().being_deleted(&id) }))
 }
 
 /// The conversation is not there (any more). Whoever deleted it and did not get the answer is told here what of its
@@ -298,14 +299,23 @@ async fn update_session(State(state): State<Shared>, Path(id): Path<String>, hea
 /// Goes at once and for good, with the work trees of its members; the window waits before it asks for this. Refused
 /// while a member is at work, and when a work tree has something nothing else has: that is told, and it takes the
 /// digest of what was told (`?discard=`) to delete it. The work trees go first, one by one: when one that should go does
-/// not, the conversation stays too, and the answer says which it was and what is gone.
+/// not, the conversation stays too, and the answer says which it was and what is gone. One request at a time: whoever
+/// asks meanwhile is told that it is being deleted, not what is there still.
 pub(crate) async fn delete_session(State(state): State<Shared>, Path(id): Path<String>, Query(query): Q) -> ApiResult<Response> {
     let sid = id.clone();
     let threads = state.db.call(move |conn| repo::get_session(conn, &sid)?.map(|_| repo::members_of(conn, &sid)).transpose()).await?;
     let threads = threads.ok_or_else(ApiError::session_not_found)?;
+    let Some(alone) = state.orchestrator.registry().begin_deleting(&id) else {
+        return Err(ApiError::conflict("这段对话正在删，上一次还没有做完", Some("SESSION_BEING_DELETED")));
+    };
     nobody_at_work(&state, &id)?;
     let worktrees = Worktrees::new(&state.data_dir);
-    let left = worktrees.left_by(&id).await;
+    let blind = |why: String| {
+        let dir = worktrees.base().join(&id);
+        logging::warn("WORKTREE", "对话没有删，成员的文件夹看不了", json!({ "path": dir.to_string_lossy(), "why": why }));
+        ApiError::conflict(deleting::cannot_tell(&dir, &why), Some("SESSION_FOLDERS_STAY"))
+    };
+    let left = worktrees.left_by(&id).await.map_err(blind)?;
     let (seen, discard) = (deleting::seen(&left), query.get("discard"));
     if left.iter().any(|l| l.asks()) && discard != Some(&seen) {
         return Ok(json_response(StatusCode::CONFLICT, has_work(&left, &threads, &seen, discard.is_some())));
@@ -318,6 +328,8 @@ pub(crate) async fn delete_session(State(state): State<Shared>, Path(id): Path<S
     };
     let agreed: Vec<_> = left.into_iter().map(yes).collect();
     to_the_end(async move {
+        let _alone = alone;
+        // One may have begun while the folders were looked through.
         nobody_at_work(&state, &id)?;
         let given = worktrees.give_up(&id, &agreed).await;
         if let Some(why) = given.refusal() {
@@ -325,7 +337,12 @@ pub(crate) async fn delete_session(State(state): State<Shared>, Path(id): Path<S
         }
         stays.extend(given.stays(worktrees.list_of_leftovers().path()));
         // A run may have begun meanwhile.
-        nobody_at_work(&state, &id)?;
+        nobody_at_work(&state, &id).map_err(|mut busy| {
+            if !given.gone.is_empty() {
+                busy.message.push_str(&format!("；但有 {} 个成员的工作文件夹在这之前已经删掉了", given.gone.len()));
+            }
+            busy
+        })?;
         let target = id.clone();
         let deleted = state
             .db
@@ -376,11 +393,13 @@ fn has_work(left: &[deleting::Left], threads: &[Value], seen: &str, changed: boo
             let thread = threads.iter().find(of).unwrap_or(&Value::Null);
             let word = |key: &str| thread[key].as_str().unwrap_or_default();
             json!({ "thread": name, "name": word("agentName"), "title": word("title"), "path": l.path.to_string_lossy(),
-                "goes": l.goes, "unclear": l.unclear, "stays": l.staying() })
+                "goes": l.goes, "unclear": l.unclear, "stays": l.staying(), "whole": l.whole() })
         })
         .collect();
     let error = if changed {
         "你看过以后，成员留下的东西又变了，没有删"
+    } else if left.iter().any(|l| !l.whole()) {
+        "有的成员文件夹没能看全，里面可能有别处没有的成果，没有删"
     } else {
         "成员的工作树里有别处没有的成果，没有删"
     };
