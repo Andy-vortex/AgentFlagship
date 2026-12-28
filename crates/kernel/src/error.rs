@@ -3,7 +3,7 @@
 
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
-use serde_json::json;
+use serde_json::{Value, json};
 
 use crate::logging;
 
@@ -13,7 +13,7 @@ pub struct ApiError {
     pub message: String,
     pub code: Option<&'static str>,
     /// One more field of the answer.
-    more: Option<Box<(&'static str, String)>>,
+    more: Option<Box<(&'static str, Value)>>,
     /// Never sent to the client.
     detail: Option<String>,
 }
@@ -23,7 +23,7 @@ impl ApiError {
         ApiError { status, message: message.into(), code, more: None, detail: None }
     }
     /// Also says `value` as `name`.
-    pub fn with(mut self, name: &'static str, value: impl Into<String>) -> Self {
+    pub fn with(mut self, name: &'static str, value: impl Into<Value>) -> Self {
         self.more = Some(Box::new((name, value.into())));
         self
     }
@@ -52,6 +52,14 @@ impl ApiError {
     pub fn retold(self, message: impl Into<String>, code: &'static str) -> Self {
         let detail = self.detail.or(Some(self.message));
         ApiError { status: self.status, message: message.into(), code: Some(code), more: self.more, detail }
+    }
+    /// What the user is told when this came of `doing`: what it says itself, except that an internal failure says nothing
+    /// anybody can use. That one is told as what failed, and what it was goes into the log.
+    pub fn told_of(self, doing: &str) -> String {
+        let Some(detail) = self.detail else { return self.message };
+        logging::error("KERNEL", "内部步骤出错", json!({ "step": doing, "detail": detail }));
+        // `retold` has words for the user, whatever is behind them.
+        if self.status == StatusCode::INTERNAL_SERVER_ERROR { format!("{doing}时出错") } else { self.message }
     }
     pub fn unavailable() -> Self {
         Self::internal("database thread is not running")
@@ -83,7 +91,7 @@ impl IntoResponse for ApiError {
             None => json!({ "error": self.message }),
         };
         if let Some((name, value)) = self.more.map(|more| *more) {
-            body[name] = json!(value);
+            body[name] = value;
         }
         (self.status, axum::Json(body)).into_response()
     }
@@ -101,5 +109,10 @@ mod tests {
         assert_eq!(error.message, "内核内部错误");
         assert_eq!(error.code, Some("INTERNAL_ERROR"));
         assert!(!error.message.contains("history.db"));
+        assert_eq!(error.told_of("保存任务"), "保存任务时出错");
+        assert_eq!(ApiError::conflict("方案版本已变化", None).told_of("保存任务"), "方案版本已变化");
+        let mut retold = ApiError::internal("no such column").retold("组织架构读不出来", "ORG_UNREADABLE");
+        retold.status = StatusCode::CONFLICT;
+        assert_eq!(retold.told_of("读取派工设置"), "组织架构读不出来");
     }
 }

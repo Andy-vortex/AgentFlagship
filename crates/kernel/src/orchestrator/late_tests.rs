@@ -46,6 +46,7 @@ impl Fixture {
 
     async fn on(data: Arc<util::TestDir>) -> Fixture {
         let state = crate::orchestrator::exit_confirm::test_state_in(&data, crate::pty::PtyManager::new);
+        matrix::closed_after(&state);
         let events = state.hub.tap_for_test();
         let workspace = data.to_string_lossy().into_owned();
         let session = state
@@ -99,6 +100,8 @@ impl Fixture {
             abort,
             candidate_sha: String::new(),
             disable_prerequisites: false,
+            not_begun: None,
+            unstarted: vec![],
             stops: Default::default(),
         };
         let run: RunRef = Arc::new(Mutex::new(run));
@@ -648,7 +651,12 @@ async fn a_session_works_as_long_as_one_of_its_runs() {
 async fn what_a_session_is_asked_after_the_end_of_its_run_stays() {
     use crate::orchestrator::finish::recompute;
     for (phase, rests) in ENDS {
-        for (asked, stays) in [("PLANNING", "PLANNING"), ("AWAITING_PLAN_APPROVAL", "AWAITING_PLAN_APPROVAL"), (rests, rests)] {
+        for (asked, stays) in [
+            ("PLANNING", "PLANNING"),
+            ("AWAITING_PLAN_APPROVAL", "AWAITING_PLAN_APPROVAL"),
+            ("AWAITING_TURN_START", "AWAITING_TURN_START"),
+            (rests, rests),
+        ] {
             let f = Fixture::new("late-asked-again").await;
             f.set_status("EXECUTING").await;
             f.ends_as(&f.at_work(), phase).await.unwrap();
@@ -746,4 +754,27 @@ async fn a_planning_beside_a_run_leaves_the_session_where_the_run_does() {
             assert_eq!(f.status().await, rests, "{what}");
         }
     }
+}
+
+/// The next start stores the answer the last one put down, beside a due sentence that waits for the user.
+#[tokio::test(start_paused = true)]
+async fn a_start_with_an_answer_put_down_leaves_the_due_sentence_waiting() {
+    let f = Fixture::new("late-held").await;
+    let sid = f.session.clone();
+    let set_up = f.state.db.call(move |conn| {
+        let mut answer = repo::message_value(tables::text_message(&sid, ("claude", "主控"), "EXECUTION_FEEDBACK", ""));
+        answer["id"] = json!("msg_answer");
+        repo::insert_message(conn, &answer)?;
+        let card = tables::add_message(conn, &sid, ("codex", "小码"), "PLAN_APPROVAL_CARD", "")?;
+        let plan = json!({ "planId": "h", "status": "PENDING", "proposedTasks": [], "heldTurn": { "supervisorId": "codex" } });
+        let patch = tables::MessagePatch { plan_payload: Some(plan), ..Default::default() };
+        tables::update_message(conn, card["id"].as_str().unwrap(), patch)?;
+        tables::set_status(conn, &sid, "PLANNING", None)?;
+        Ok(())
+    });
+    set_up.await.unwrap();
+    let record = Record::Answer { message_id: "msg_answer".into(), content: "迟到".into(), at: util::now_ms() };
+    put_down(&f.data, record).1.unwrap();
+    at_start(&f.data, &f.state.db).await.unwrap();
+    assert_eq!(f.status().await, "AWAITING_TURN_START");
 }

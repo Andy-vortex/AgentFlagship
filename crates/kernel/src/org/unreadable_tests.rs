@@ -59,9 +59,9 @@ fn asked(conn: &Connection) -> ApiError {
 /// The answer of the page's own question.
 fn shown(conn: &Connection) -> (String, String) {
     let detail = format!("{:?}", load(conn, true).map(drop).unwrap_err());
-    let limits = if detail.contains("(\"limits\", \"on\")") {
+    let limits = if detail.contains("(\"limits\", String(\"on\"))") {
         "on"
-    } else if detail.contains("(\"limits\", \"off\")") {
+    } else if detail.contains("(\"limits\", String(\"off\"))") {
         "off"
     } else {
         ""

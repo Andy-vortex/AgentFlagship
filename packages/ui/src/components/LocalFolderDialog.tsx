@@ -1,10 +1,10 @@
 import React, { useEffect, useId, useLayoutEffect, useRef, useState, type RefObject } from 'react';
-import { CircleCheck, CircleHelp, Folder, Loader2, TriangleAlert } from 'lucide-react';
+import { ArrowDown, CircleCheck, CircleHelp, Folder, Loader2, TriangleAlert } from 'lucide-react';
 import type { LocalProject, LocalProjectDetail, LocalProjectReport, UpdateLocalProjectRequest } from '@agent-office/shared';
 import { explainAny } from '../api/errors.ts';
 import { useLocalFolders } from '../localFolder';
 import {
-  ASK_TITLE, CONSENT_TITLE, OLD_CONTENT_HINT, OLD_CONTENT_LINES, OLD_CONTENT_TITLE, SINGLE_FILE_CEILING, askLines, awayLabel, awayState, awayText, canRaiseLimit, consentLines, countText, folderName, folderStep, ignoreRuleFor, ignoredSection, leftAfter, leftOutSections,
+  ASK_TITLE, CONSENT_BELOW, CONSENT_TITLE, CONSENT_UNREAD, OLD_CONTENT_HINT, OLD_CONTENT_LINES, OLD_CONTENT_TITLE, SINGLE_FILE_CEILING, askLines, awayLabel, awayState, awayText, canRaiseLimit, consentLines, countText, folderName, folderStep, ignoreRuleFor, ignoredSection, leftAfter, leftOutSections,
   listNote, mayHaveOldContent, noteLines, phaseText, problemText, progressShare, progressText, remainingText, reportChange, ruleText, shownPath, sizeText, skippedNames, summaryText, tooLargeText, volumeWarnings, wholePath,
   type FolderStep,
 } from '../localFolder/model.ts';
@@ -14,6 +14,7 @@ import { Dialog } from './Dialog';
 import { FormFailure } from './FormFailure';
 import { GitInstallGuide } from './GitInstallGuide';
 import { gitGuideSystem, gitInstallGuide } from './gitGuideText.ts';
+import { useSeenToEnd } from './useSeenToEnd.ts';
 import { usePressGate } from './world/usePressGate.ts';
 
 const PRIMARY = 'h-8 px-3 rounded-md text-ao-body font-medium ao-btn-primary cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed';
@@ -187,6 +188,11 @@ function FolderPanel({ titleId, title }: { titleId: string; title: RefObject<HTM
     const active = document.activeElement;
     if (!active || active === document.body || active === title.current?.closest('[role="dialog"]')) title.current?.focus({ preventScroll: true });
   }, [step, title]);
+  const body = useRef<HTMLDivElement>(null);
+  const whyOff = useId();
+  const consent = step === 'consent' && flow?.inspection ? consentLines(flow.path, flow.inspection.dataDir, flow.inspection.volume) : null;
+  // Only the consent asks to be read to its end: nobody agrees to lines that were never in sight.
+  const { below, seen } = useSeenToEnd(body, consent && consent.join('\n'), flow?.error);
   if (!flow) return null;
   const report = flow.report;
   const share = project ? progressShare(project) : null;
@@ -209,14 +215,16 @@ function FolderPanel({ titleId, title }: { titleId: string; title: RefObject<HTM
         <Folder className="w-4 h-4 shrink-0 text-ao-muted" aria-hidden="true" />
         <h2 id={titleId} ref={title} tabIndex={-1} className="min-w-0 truncate rounded-sm text-ao-title font-semibold text-ao-primary">{deleting ? '正在删除' : step === 'checking' && failure ? '没能读取这个文件夹' : step === 'noGit' ? gitInstallGuide(system, gitVersion).title : TITLES[step]}</h2>
       </header>
-      <div className="min-h-0 flex-1 overflow-y-auto px-4 py-3 space-y-3" data-step={step} data-testid="local-folder-body">
+      {/* The consent can be reached by Tab, so that the keyboard scrolls it. */}
+      <div ref={body} className="min-h-0 flex-1 overflow-y-auto px-4 py-3 space-y-3 focus-visible:-outline-offset-2" data-step={step} data-testid="local-folder-body"
+        {...(consent && { tabIndex: 0, role: 'group', 'aria-label': '要同意的内容', 'aria-describedby': seen ? undefined : whyOff })}>
         {step !== 'consent' && step !== 'ask' && <p className="text-ao-body text-ao-muted break-all">{project?.path ?? flow.path}</p>}
         {step === 'checking' && !failure && <Loader2 className="w-4 h-4 animate-spin text-ao-muted" aria-label="正在读取" />}
         {step === 'unsupported' && <p className="text-ao-body text-ao-secondary">{flow.inspection?.reason}</p>}
         {step === 'noGit' && (
           <GitInstallGuide system={system} foundVersion={gitVersion} checking={busy} onRecheck={() => void act().recheck()} />
         )}
-        {step === 'consent' && flow.inspection && <Lines lines={consentLines(flow.path, flow.inspection.dataDir, flow.inspection.volume)} />}
+        {consent && <Lines lines={consent} />}
         {step === 'running' && project && (
           <div className="space-y-2">
             <p role="status" className="sr-only">{phaseText(project)}</p>
@@ -248,13 +256,19 @@ function FolderPanel({ titleId, title }: { titleId: string; title: RefObject<HTM
         {failure && <FormFailure testId="local-folder-error" detail={failure} headline={`${failure.reason}。`} hint={failure.hint} />}
       </div>
       <footer className="px-4 py-3 border-t border-ao-hairline flex flex-wrap items-center justify-end gap-2">
+        {/* It takes the room that is left and no line of its own: coming and going, it does not change what fits above. */}
+        {consent && (
+          <p id={whyOff} role="status" data-testid="local-folder-below" className="min-w-0 flex-1 flex items-center gap-1.5 text-ao-caption text-ao-secondary">
+            {below && <><ArrowDown className="w-4 h-4 shrink-0" aria-hidden="true" /><span>{CONSENT_BELOW}{!seen && CONSENT_UNREAD}</span></>}
+          </p>
+        )}
         {/* What says no comes first: the Tab key passes it on the way to anything that agrees. */}
         <button type="button" data-testid="local-folder-close" className={PLAIN} onClick={() => act().close()}>{step === 'running' ? '收起' : step === 'consent' ? '取消' : '关闭'}</button>
         {project && !project.hasCopy && ['ask', 'tooLarge', 'failed'].includes(step) &&
           <button type="button" data-testid="local-folder-give-up" className={PLAIN} disabled={busy} onClick={() => void act().giveUp()}>先不导入</button>}
         {project?.hasCopy && step === 'ask' && <button type="button" className={PLAIN} disabled={busy} onClick={() => void act().keepOld()}>先不刷新</button>}
         {step === 'checking' && failure && <button type="button" className={PRIMARY} disabled={busy} onClick={() => void act().recheck()}>再试一次</button>}
-        {step === 'consent' && <button type="button" data-testid="local-folder-agree" className={PRIMARY} disabled={busy} onClick={() => void act().agree()}>开始导入</button>}
+        {step === 'consent' && <button type="button" data-testid="local-folder-agree" className={PRIMARY} disabled={busy || !seen} aria-describedby={seen ? undefined : whyOff} onClick={() => void act().agree()}>开始导入</button>}
         {step === 'running' && !deleting && <button type="button" data-testid="local-folder-cancel" className={PLAIN} disabled={busy} onClick={() => void act().cancel()}>{project?.hasCopy ? '取消这次读取' : '取消导入'}</button>}
         {step === 'ask' && (skipChange
           ? <button key="skip" type="button" className={PRIMARY} disabled={busy} onClick={() => void act().again(skipChange)}>去掉勾选的，重新导入</button>

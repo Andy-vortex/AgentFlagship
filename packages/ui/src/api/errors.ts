@@ -122,6 +122,8 @@ export const ERROR_COPY: Readonly<Record<string, ErrorCopy>> = {
   WRITEBACK_UNDO_FAILED: { reason: '没有撤销', withServer: true, hint: REFRESH },
   LOCAL_FOLDER_IS_GIT: { reason: '这个文件夹在一个 Git 仓库里', hint: '关掉这个窗口再打开它一次，会按 Git 项目处理。' },
   GIT_MISSING: { reason: '本机没有可用的 Git（需要 2.31 或更新）', hint: '安装或更新 Git 后再试。' },
+  // Not known to be missing: the kernel's sentence says what happened and that nothing started.
+  GIT_NOT_RESPONDING: { hint: '稍等一下再试；一直这样的话，重启电脑后再试。' },
   // Small world (packages/shared/src/world.ts WORLD_ERROR_CODES).
   WORLD_LEDGER_CORRUPT: { reason: '小世界的账本和余额对不上，暂时停用', hint: '其他功能不受影响；重启应用后再看。', report: true },
   INVALID_WORLD_PROFILE: { reason: '办公室名字不符合要求', withServer: true, hint: '名字要 1 到 24 个字，不能换行。' },
@@ -305,8 +307,10 @@ export const ACTION_LABELS = {
   sendMessage: '发送消息',
   upload: '上传附件',
   approvePlan: '确认方案',
+  startHeldTurn: '开始这句话',
   revisePlan: '提交修改意见',
   cancelPlan: '取消方案',
+  dropHeldTurn: '收起这句话',
   stopAll: '停止全部任务',
   intervene: '操作任务',
   pauseMember: '暂停成员',

@@ -84,10 +84,16 @@ fn once_settled(phase: impl Fn() -> LinkPhase, wanted: &dyn Fn() -> bool, rounds
 impl Contained {
     /// Stops the whole tree from running until [`Contained::resume`] (platforms.md 16): Windows
     /// suspends every member of the Job, POSIX sends `SIGSTOP`. Not twice in a row without a resume.
-    /// A worker that is just being started is waited for, while `wanted`.
+    /// A worker that is just being started is waited for, while `wanted`. A degraded one is not paused, and on
+    /// Linux gets no signal either: whoever left its group and session without the token would go on unseen.
+    /// macOS has no degraded terminal (its record of descent names everyone or fails).
     pub(crate) fn pause(&self, wanted: &dyn Fn() -> bool) -> Halt {
         if self.released.load(Ordering::SeqCst) || self.leader_left() {
             return Halt::LeaderGone;
+        }
+        #[cfg(target_os = "linux")]
+        if self.containment == contain::common::Containment::Degraded {
+            return Halt::Failed("它是降级启动的，没有收容垫片管着，没法保证全部停住".into());
         }
         #[cfg(target_os = "linux")]
         if self.uses_shim() {
@@ -167,20 +173,17 @@ impl Contained {
         }
     }
 
-    /// Linux through the shim; without one whatever is in the leader's group or session or carries the token.
-    #[cfg(unix)]
+    /// Only through the shim: nobody else can say of all of it that it stands (`pause` refuses without one).
+    #[cfg(target_os = "linux")]
     fn stop_everyone(&self) -> Result<(), String> {
-        #[cfg(target_os = "linux")]
-        if self.uses_shim() {
-            return self.through_shim(TreeSignal::Pause);
-        }
+        self.through_shim(TreeSignal::Pause)
+    }
+
+    #[cfg(target_os = "macos")]
+    fn stop_everyone(&self) -> Result<(), String> {
         // The group at once, then everyone, until nobody new turns up and all of them stand.
         self.leader.signal_group(contain::posix::Signal::Stop).map_err(|e| e.to_string())?;
-        #[cfg(target_os = "macos")]
-        let stopped = contain::posix::stop_members_with(&self.claim(), &self.lineage, &mut lock(&self.stopped))?;
-        #[cfg(not(target_os = "macos"))]
-        let stopped = contain::posix::stop_members(&self.claim(), &mut lock(&self.stopped))?;
-        match stopped {
+        match contain::posix::stop_members_with(&self.claim(), &self.lineage, &mut lock(&self.stopped))? {
             0 => Err("没有找到它的进程".into()),
             _ => Ok(()),
         }

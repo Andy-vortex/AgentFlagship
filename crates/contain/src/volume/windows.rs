@@ -11,7 +11,8 @@ use std::ptr::null_mut;
 
 use windows_sys::Win32::Foundation::{ERROR_INVALID_FUNCTION, ERROR_NOT_SUPPORTED};
 use windows_sys::Win32::Storage::FileSystem::{
-    FILE_FLAG_BACKUP_SEMANTICS, GetDiskFreeSpaceExW, GetVolumeInformationByHandleW, MOVEFILE_WRITE_THROUGH, MoveFileExW,
+    FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_ID_INFO, FileIdInfo, GetDiskFreeSpaceExW, GetFileInformationByHandleEx,
+    GetVolumeInformationByHandleW, MOVEFILE_WRITE_THROUGH, MoveFileExW,
 };
 
 use crate::windows::check;
@@ -48,8 +49,7 @@ fn open(dir: &Path) -> io::Result<File> {
     OpenOptions::new().access_mode(0).custom_flags(FILE_FLAG_BACKUP_SEMANTICS).open(dir)
 }
 
-fn type_name(dir: &Path) -> io::Result<String> {
-    let folder = open(dir)?;
+fn type_name(folder: &File) -> io::Result<String> {
     // MAX_PATH + 1, the size the documentation asks for.
     let mut name = [0u16; 261];
     // SAFETY: `folder` keeps the handle open during the call; `name` is writable for the length
@@ -71,7 +71,22 @@ fn type_name(dir: &Path) -> io::Result<String> {
 }
 
 pub(super) fn query(dir: &Path) -> io::Result<(u64, String)> {
-    Ok((space(dir)?.0, type_name(dir)?))
+    Ok((space(dir)?.0, type_name(&open(dir)?)?))
+}
+
+/// The file ID, on the volumes that keep one and do not give it again: the one of FAT is a place on the disk.
+pub(super) fn folder_number(path: &Path) -> io::Result<u128> {
+    let folder = OpenOptions::new().access_mode(0).custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT).open(path)?;
+    if !["NTFS", "ReFS"].contains(&type_name(&folder)?.as_str()) {
+        return Err(io::ErrorKind::Unsupported.into());
+    }
+    let mut info = FILE_ID_INFO::default();
+    // SAFETY: `folder` keeps the handle open during the call; `info` is what `FileIdInfo` asks for, writable for the
+    // size passed with it.
+    check(unsafe {
+        GetFileInformationByHandleEx(folder.as_raw_handle(), FileIdInfo, (&raw mut info).cast(), size_of::<FILE_ID_INFO>() as u32)
+    })?;
+    Ok(u128::from_le_bytes(info.FileId.Identifier))
 }
 
 pub(super) const NO_SUCH_RENAME: [i32; 2] = [ERROR_INVALID_FUNCTION as i32, ERROR_NOT_SUPPORTED as i32];

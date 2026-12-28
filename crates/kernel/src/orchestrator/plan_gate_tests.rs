@@ -790,6 +790,20 @@ async fn a_plan_without_anybody_to_do_it_is_not_begun() {
     o.end().await;
 }
 
+// The same beside a due sentence that waits: the session goes back to that, not to a plan.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_refusal_beside_a_due_sentence_leaves_it_waiting() {
+    let nobody = [("codex", NAMED, None), ("gemini", IDLE, None), ("api_boss", NAMED, None)];
+    let o = Office::new("claude", vec![answer("好")]).await;
+    o.organize(true, false, &nobody).await;
+    o.card(json!({ "heldTurn": { "supervisorId": "claude" } })).await;
+    assert_eq!(o.say("你好").await, Err(NO_WORKERS.to_string()));
+    assert_eq!(o.session().await["planStatus"], "AWAITING_TURN_START");
+    assert_eq!(o.cards().await[0]["planPayload"]["status"], "PENDING");
+    assert!(o.state.orchestrator.registry().all().is_empty());
+    o.end().await;
+}
+
 // The answer did not come, so the local template would have planned: with the placeholder the direct
 // answer left, and with the supervisor himself for the task.
 #[tokio::test(flavor = "multi_thread")]
@@ -948,7 +962,8 @@ async fn a_card_waits_when_the_organization_lets_no_run_begin() {
         assert_eq!(o.state.db.call(move |conn| Ok(conn.query_row(count, [], |r| r.get::<_, i64>(0))?)).await.unwrap(), 0);
     };
     spoil(&o).await;
-    assert_eq!(approve().await, (409, json!({"error": UNREADABLE, "code": "ORG_UNREADABLE"})));
+    let error = format!("没有派工，方案还在等你批准。“b”：{UNREADABLE}");
+    assert_eq!(approve().await, (409, json!({"error": error, "code": "ORG_UNREADABLE", "refusals": []})));
     waits().await;
     mend(&o).await;
     let lose =
@@ -1018,6 +1033,36 @@ async fn the_conversation_is_folded_whoever_leads() {
     o.end().await;
 }
 
+// ---- what a click on a card is answered ----
+
+// The answer to the click names every task and which limit it was, for the page.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_approval_against_a_position_is_answered_with_every_refusal() {
+    let o = Office::new("claude", vec![answer("好")]).await;
+    o.organize(true, false, &[("claude", LEAD, None), ("codex", IDLE, None)]).await;
+    let task = |id: &str, agent: &str| {
+        json!({"id": id, "agentId": agent, "agentName": agent, "title": id, "executionSpec": "做", "role": "implement",
+        "targetFiles": [format!("src/{id}.ts")], "writeScope": [format!("src/{id}.ts")], "dependsOn": [], "acceptanceCriteria": ["有"]})
+    };
+    let card = o.card(json!({"proposedTasks": [task("a", "gemini"), task("b", "gemini")]})).await;
+    let chosen = json!({"editedTasks": [task("a", "codex"), task("b", "codex")]});
+    let sid = o.session.clone();
+    let shown =
+        super::shown::plan_card(&o.state, &sid, "plan_aaaa1111", card["id"].as_str(), &chosen).await.map_err(|e| e.message).unwrap();
+    let mut request = json!({"planId": "plan_aaaa1111", "messageId": card["id"], "revisionCount": 0, "shown": shown["digest"]});
+    request["editedTasks"] = chosen["editedTasks"].clone();
+    let (status, body) = o.ask("POST", &format!("/api/sessions/{sid}/plan/approve"), request).await;
+    assert_eq!((status, &body["code"]), (409, &json!("ORG_ASSIGNMENT_REFUSED")), "{body}");
+    assert_eq!(body["refusals"], shown["limits"]["refused"]);
+    let refusals = body["refusals"].as_array().unwrap();
+    assert_eq!(
+        refusals.iter().map(|r| (&r["taskId"], &r["agentId"], &r["rule"])).collect::<Vec<_>>(),
+        [(&json!("a"), &json!("codex"), &json!("P4")), (&json!("b"), &json!("codex"), &json!("P4"))]
+    );
+    assert_eq!(o.cards().await[0]["planPayload"]["status"], "PENDING");
+    o.end().await;
+}
+
 // ---- the end of a planning that comes to nothing ----
 
 /// Waits until everybody is told that the session stands at `status`; before that it has to be stored.
@@ -1036,12 +1081,19 @@ async fn until_told(o: &mut Office, status: &str) {
 /// A card of an earlier plan still waits for the user.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_planning_that_is_cancelled_puts_its_session_back() {
-    for (asked_for, left) in ["a plan", "a plan beside a card", "another version"].into_iter().flat_map(|a| [(a, false), (a, true)]) {
-        let rests = if asked_for == "a plan beside a card" { "AWAITING_PLAN_APPROVAL" } else { "IDLE" };
+    for (asked_for, left) in
+        ["a plan", "a plan beside a card", "a plan beside a sentence", "another version"].into_iter().flat_map(|a| [(a, false), (a, true)])
+    {
+        let rests = match asked_for {
+            "a plan beside a card" => "AWAITING_PLAN_APPROVAL",
+            "a plan beside a sentence" => "AWAITING_TURN_START",
+            _ => "IDLE",
+        };
+        let held = if asked_for == "a plan beside a sentence" { json!({ "heldTurn": { "supervisorId": "codex" } }) } else { json!({}) };
         let mut reply = plan("codex");
         reply.gate = Some(std::sync::Arc::new(tokio::sync::Semaphore::new(0)));
         let mut o = Office::new("api_boss", vec![reply]).await;
-        let old = if asked_for == "a plan" { None } else { Some(o.card(json!({})).await) };
+        let old = if asked_for == "a plan" { None } else { Some(o.card(held).await) };
         let again = old.as_ref().filter(|_| asked_for == "another version");
         {
             let request = |card: &Value| super::plan_revise::CardRequest {

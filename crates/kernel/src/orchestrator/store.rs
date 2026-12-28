@@ -98,12 +98,31 @@ pub fn text_message(session_id: &str, sender: (&str, &str), kind: &'static str, 
     }
 }
 
+/// A card that waits for the user: a plan, or a due sentence to be started (`is_held_turn`).
 pub fn is_pending_card(m: &Value) -> bool {
     m["type"] == "PLAN_APPROVAL_CARD" && m["planPayload"]["status"] == "PENDING"
 }
 
-pub fn has_pending_plan(conn: &Connection, session_id: &str) -> ApiResult<bool> {
-    Ok(repo::list_messages(conn, session_id)?.iter().any(is_pending_card))
+/// Whether this card is a sentence that waits to be started (`unattended::hold`). It is no plan, and nothing
+/// that counts or names plans may count or name it.
+pub fn is_held_turn(card: &Value) -> bool {
+    card["planPayload"]["heldTurn"].is_object()
+}
+
+/// What a session, and whoever leads it, waits for: a plan to be approved, or only a due sentence to be started.
+pub const AWAITING_PLAN: &str = "AWAITING_PLAN_APPROVAL";
+pub const AWAITING_START: &str = "AWAITING_TURN_START";
+
+/// Which of the two its cards wait for; a plan is named before a sentence. `None`: no card waits.
+pub fn waits_for(messages: &[Value]) -> Option<&'static str> {
+    let mut cards = messages.iter().filter(|m| is_pending_card(m)).peekable();
+    cards.peek()?;
+    Some(if cards.all(is_held_turn) { AWAITING_START } else { AWAITING_PLAN })
+}
+
+/// [`waits_for`] of a stored session.
+pub fn session_waits_for(conn: &Connection, session_id: &str) -> ApiResult<Option<&'static str>> {
+    Ok(waits_for(&repo::list_messages(conn, session_id)?))
 }
 
 /// `getPlanCard`: the approval card of `plan_id`, by message id when one is given.
@@ -171,7 +190,7 @@ mod tests {
         assert_eq!(updated["timestamp"], m["timestamp"]);
         let stored = repo::get_message(&conn, m["id"].as_str().unwrap()).unwrap().unwrap();
         assert_eq!(stored, updated);
-        assert!(has_pending_plan(&conn, sid).unwrap());
+        assert_eq!(session_waits_for(&conn, sid).unwrap(), Some(AWAITING_PLAN));
         assert!(plan_card(&conn, sid, "plan_1", None).is_ok());
         assert!(plan_card(&conn, sid, "plan_2", None).is_err());
         let s = set_status(&conn, sid, "PLANNING", Some(10.4)).unwrap().unwrap();

@@ -15,6 +15,7 @@ use super::batch_review::{Outcome, review_candidate};
 use super::delivery::{self, Reason};
 use super::managed::{Run, RunCtl, RunRef, emit, get_thread, persist_logged, update_thread};
 use super::stopping;
+use super::take_back::CARD_BEFORE;
 use super::text::js_head;
 use crate::error::ApiResult;
 use crate::server::Shared;
@@ -77,7 +78,8 @@ pub(crate) async fn recompute(state: &Shared, session_id: &str, completed: Optio
             // With a newer run, which has told its own end, this one says only that nobody works any more.
             let newest = at + 1 == runs.len();
             // The session is at rest since the end was stored, and may have been asked for something new since.
-            let went_on = ["PLANNING", "AWAITING_PLAN_APPROVAL"].contains(&session["planStatus"].as_str().unwrap_or_default());
+            let went_on = ["PLANNING", super::store::AWAITING_PLAN, super::store::AWAITING_START]
+                .contains(&session["planStatus"].as_str().unwrap_or_default());
             if went_on || !newest && session["planStatus"] != "EXECUTING" {
                 return Ok((!newest).then_some(session));
             }
@@ -183,12 +185,28 @@ fn release(state: &Shared, run_id: &str) {
 
 /// `finishManagedRun`.
 pub async fn finish(state: &Shared, run_ref: RunRef) {
-    let mut run = run_ref.lock().await;
+    // A run that goes back to its card needs the turn for that, and whoever has the turn may wait for the run's lock.
+    let mut turn = None;
+    let mut run = loop {
+        let run = run_ref.lock().await;
+        if turn.is_some() || !run.may_go_back() {
+            break run;
+        }
+        let run_id = run.run_id.clone();
+        drop(run);
+        turn = Some(super::take_back::alone(state, &run_id).await);
+    };
     if run.finalizing || run.feedback_emitted || state.orchestrator.shutting_down() {
         return;
     }
     run.finalizing = true;
     set_finalizing(state, &run.run_id, true);
+    if let Some(turn) = turn.filter(|_| run.may_go_back()) {
+        return never_began(state, &mut run, &turn).await;
+    }
+    if run.evidence.contains_key(CARD_BEFORE) {
+        run.evidence.insert(CARD_BEFORE.into(), Value::Null);
+    }
     let candidate = run.integration.clone();
     let sha = match &candidate {
         Some(c) => c.source_ref().await,
@@ -225,14 +243,27 @@ pub async fn finish(state: &Shared, run_ref: RunRef) {
         })
         .cloned()
         .collect();
+    let line_of = |id: &str| threads.iter().find(|t| Some(s(t, "id")) == run.thread_of(id)).map_or("", |t| s(t, "latestLine"));
     // Not started, as it could not be read who may work: nothing of theirs is lost, and nothing of the yes is used up.
     let unread: Vec<String> = failed
         .iter()
-        .filter(|id| threads.iter().any(|t| Some(s(t, "id")) == run.thread_of(id) && t["latestLine"] == super::dispatch::UNREAD))
+        .filter(|id| line_of(id) == super::dispatch::UNREAD)
         .filter(|id| !attempts.iter().any(|a| a["threadId"].as_str() == run.thread_of(id)))
         .cloned()
         .collect();
-    let open = [exits.clone(), unread.clone()].concat();
+    // The same for one that positions keep everybody from. Why, by task.
+    let barred: Vec<(String, String)> =
+        failed.iter().filter_map(|id| Some((id.clone(), line_of(id).strip_prefix(super::dispatch::BARRED)?.to_string()))).collect();
+    let held: Vec<String> = barred
+        .iter()
+        .map(|(id, _)| id.clone())
+        .filter(|id| !attempts.iter().any(|a| a["threadId"].as_str() == run.thread_of(id)))
+        .collect();
+    let barred_for: String = {
+        let title = |id: &str| run.tasks.iter().find(|t| t["id"] == id).map_or(id, |t| s(t, "title")).to_string();
+        barred.iter().map(|(id, why)| format!("“{}”：{why}", title(id))).collect()
+    };
+    let open = [exits.clone(), unread.clone(), held.clone()].concat();
     let downstream = delivery::affected_tasks(&run.tasks, &open);
     let ended = run.stops.ended_tasks();
     let relay = ended.is_empty()
@@ -243,6 +274,10 @@ pub async fn finish(state: &Shared, run_ref: RunRef) {
     persist_logged(state, &run, "REVIEWING").await;
     let outcome: Result<Outcome, String> = if run.cancelled || run.aborted() {
         Ok(Outcome::Done { phase: "INTERRUPTED", result: CANCELLED.into(), reviewed: false, keep: changed })
+    } else if let Some(why) = run.not_begun.clone().filter(|_| attempts.is_empty()) {
+        run.evidence.remove("blockReason");
+        let result = format!("{why}。这一轮还没有开始，项目的文件没有任何改动。请在恢复区点“继续剩余任务”，会重新核对后再开始。");
+        Ok(Outcome::Done { phase: "INTERRUPTED", result, reviewed: false, keep: false })
     } else if candidate.is_some() && !sha.is_empty() && relay {
         run.evidence.insert("blockReason".into(), json!("WORK_INCOMPLETE"));
         let mut exhausted = false;
@@ -258,15 +293,19 @@ pub async fn finish(state: &Shared, run_ref: RunRef) {
             exits.len(),
             if exhausted { "有任务已用尽尝试预算，请人工核对。" } else { "请在断点接力中核对后再续做。" }
         );
-        let result = match (exits.is_empty(), unread.is_empty()) {
-            (true, _) => not_begun,
-            (false, true) => exited,
-            (false, false) => format!("{exited}{not_begun}"),
-        };
+        let kept_from = format!(
+            "按组织架构不能派工，有 {} 项没有开始，未合入。{barred_for}能派工以后，可以在恢复区点“继续剩余任务”接着做，或结束这一轮。",
+            held.len()
+        );
+        let told = [(!exits.is_empty(), exited), (!unread.is_empty(), not_begun), (!held.is_empty(), kept_from)];
+        let result: String = told.into_iter().filter(|(is_so, _)| *is_so).map(|(_, text)| text).collect();
         Ok(Outcome::Done { phase: "INTERRUPTED", result, reviewed: false, keep: changed })
     } else if candidate.is_none() || sha.is_empty() || !failed.is_empty() {
         run.evidence.insert("blockReason".into(), json!(if ended.is_empty() { "WORK_INCOMPLETE" } else { stopping::TASK_ENDED }));
         let mut limits = Vec::new();
+        if !barred_for.is_empty() {
+            limits.push(format!("按组织架构不能派工：{barred_for}"));
+        }
         if !ended.is_empty() {
             let titles = run.tasks.iter().filter(|t| ended.iter().any(|e| t["id"] == e.as_str())).map(|t| format!("“{}”", s(t, "title")));
             limits.push(format!("你中止了{}，所以这一轮不会合入。", titles.collect::<Vec<_>>().join("、")));
@@ -330,6 +369,32 @@ pub async fn finish(state: &Shared, run_ref: RunRef) {
         }
     }
     report(state, &mut run, &threads, &sha, relay, Ended { phase, result, reviewed, keep }).await;
+}
+
+/// The end of a run that was approved on a card and of which no member was started: the card waits again.
+async fn never_began(state: &Shared, run: &mut Run, turn: &super::take_back::Turn) {
+    run.stops.close();
+    run.feedback_emitted = true;
+    let why = run.why_unstarted().unwrap_or_else(|| "没有成员能启动".into());
+    if let Some(candidate) = run.integration.take()
+        && let Err(e) = candidate.close(false).await
+    {
+        logging::warn("RUN", "没有用上的候选工作树未清理", json!({"runId": run.run_id, "error": e.to_string()}));
+    }
+    // Out of the way first: once the card waits, the next click on it registers a run of the same id.
+    let registry = state.orchestrator.registry();
+    let ctl = registry.run(&run.run_id).map(|(_, ctl)| ctl);
+    registry.remove(&run.run_id);
+    #[cfg(test)]
+    super::take_back::reach(state, super::wrap_up::At::Ending).await;
+    let told = super::take_back::take_back(state, turn, &run.workspace_key, &why).await;
+    let Some(ctl) = ctl else { return };
+    let first = ctl.answer(Err(told.clone()));
+    ctl.reported();
+    // The click was answered long ago.
+    if !first {
+        state.hub.broadcast(&json!({"type": "ERROR", "message": told, "sessionId": run.session_id}));
+    }
 }
 
 /// What the review of a run came to. `keep`: its candidate branch stays.

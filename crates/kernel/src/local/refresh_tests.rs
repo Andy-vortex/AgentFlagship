@@ -117,7 +117,7 @@ async fn a_name_that_changes_only_its_case_reaches_the_copy() {
         assert_eq!(fs::read(mirror.join("b.txt")).unwrap(), b"changed too");
         let names: Vec<_> = fs::read_dir(&mirror).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect();
         assert!(names.contains(&to.to_string()) && !names.contains(&from.to_string()), "{names:?}");
-        let listed = worktree::git_limited(&mirror, &["ls-files"], GIT_CHECK_LIMIT).await.stdout;
+        let listed = crate::worktree::git_limited(&mirror, &["ls-files"], GIT_CHECK_LIMIT).await.stdout;
         assert_eq!(listed.lines().filter(|l| l.starts_with(to)).count(), if to == "case" { 2 } else { 1 }, "{listed}");
         assert_eq!(listed.lines().count(), 4, "{listed}");
     }
@@ -308,8 +308,7 @@ async fn a_deletion_takes_back_first_what_is_half_written() {
     let f = Fixture::new("l6-delete-half").await;
     let before = contents(&f.user);
     f.delivered(three).await;
-    f.faults(TestHooks { crash: Some(CrashPoint::AfterOp(1)), ..Default::default() });
-    f.click("publish").await.unwrap_err();
+    f.cut_off(TestHooks { crash: Some(CrashPoint::AfterOp(1)), ..Default::default() }).await;
     assert_ne!(contents(&f.user), before, "nothing was half written");
     let project = work::find(&f.state, &f.user.to_string_lossy()).await.unwrap().unwrap();
     f.faults(TestHooks { fail_attempt: Some(std::sync::Arc::new(|_, _| Some(std::io::Error::other("held")))), ..Default::default() });

@@ -748,17 +748,22 @@ fn sources(dir: &Path, found: &mut Vec<(String, String)>) {
 // table (R2) and what starts a run, which writes it into the run's record and decides nothing by it (R3b:
 // `orchestrator/org_stamp_tests.rs`). So with or without positions, enforced or not, the kernel does what
 // it did. Payroll (R10) reads one column, the pay multiplier: it changes coins only, and none while nobody
-// holds a position (`world/payroll_multiplier_tests.rs`). A block that wires a caller (R5, R8 …) adds its
-// file here and brings the test that "not enforced" still changes nothing.
+// holds a position (`world/payroll_multiplier_tests.rs`). Dispatch (R5a) does decide by it, and only while
+// it is enforced (`while_nothing_is_enforced_…` in `orchestrator/lineup_limits_tests.rs` and in
+// `limits_flow_tests.rs`). A block that wires a caller (R5b, R8 …) adds its file here and brings the test
+// that "not enforced" still changes nothing.
 #[test]
 fn nothing_else_reads_the_organization_yet() {
-    const READERS: [&str; 26] = [
+    const READERS: [&str; 30] = [
         "db.rs",
         "mcp/tools.rs",                 // R3b: how a task came to its member; R9: P15
         "orchestrator/approve.rs",      // R3b
         "orchestrator/batch_review.rs", // R6: P1, P2 and G2 before the review and before the merge
         "orchestrator/dispatch.rs",     // R3b
-        "orchestrator/mention.rs",      // R3b
+        "orchestrator/limits_flow_tests.rs",
+        "orchestrator/lineup.rs", // R5a: whom positions let take a task, for every list
+        "orchestrator/lineup_limits_tests.rs",
+        "orchestrator/mention.rs", // R3b
         "orchestrator/org_stamp_tests.rs",
         "orchestrator/plan_gate.rs", // R4: P1 before and during planning, the preview's list
         "orchestrator/plan_gate_fixture_tests.rs",
@@ -769,6 +774,7 @@ fn nothing_else_reads_the_organization_yet() {
         "orchestrator/recovery_matrix_tests.rs",
         "orchestrator/recovery_ops.rs", // R3b
         "orchestrator/review_gate_tests.rs",
+        "orchestrator/shown.rs", // R5a: what of them a yes is for, and the refusal
         "orchestrator/skill_gate_tests.rs",
         "orchestrator/skill_use.rs",     // R9: P14
         "orchestrator/stages.rs",        // R4: P1 before the next stage's card
