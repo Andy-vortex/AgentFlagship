@@ -493,6 +493,7 @@ const Flow2DInner: React.FC = () => {
     supervisorQuota?.usedTokens,
     visibleThreads,
     runBatches,
+    threads,
     past,
     connected,
     agents,
