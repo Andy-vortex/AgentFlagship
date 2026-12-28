@@ -308,8 +308,7 @@ async fn a_deletion_takes_back_first_what_is_half_written() {
     let f = Fixture::new("l6-delete-half").await;
     let before = contents(&f.user);
     f.delivered(three).await;
-    f.faults(TestHooks { crash: Some(CrashPoint::AfterOp(1)), ..Default::default() });
-    f.click("publish").await.unwrap_err();
+    f.cut_off(TestHooks { crash: Some(CrashPoint::AfterOp(1)), ..Default::default() }).await;
     assert_ne!(contents(&f.user), before, "nothing was half written");
     let project = work::find(&f.state, &f.user.to_string_lossy()).await.unwrap().unwrap();
     f.faults(TestHooks { fail_attempt: Some(std::sync::Arc::new(|_, _| Some(std::io::Error::other("held")))), ..Default::default() });
@@ -321,4 +320,46 @@ async fn a_deletion_takes_back_first_what_is_half_written() {
     assert!(!f.mirror.exists());
     assert_eq!(contents(&f.user), before);
     f.finished().await;
+}
+
+// Trying again alone never helps here: the words name the folder in the way and say what to do with it.
+#[tokio::test]
+async fn a_refresh_says_what_is_in_the_way_of_a_file_of_the_copy() {
+    let mut w = world("refresh-blocked").await;
+    let user = util::test_dir("refresh-blocked-user");
+    put(&user, "a.txt", b"a");
+    let project = w.import(&user, json!({})).await;
+    let file = mirror_of(&w, &project).join(".git").join("agentoffice-no-ignores");
+    fs::remove_file(&file).unwrap();
+    put(&file, "inside", b"x");
+    let project = done(&mut w, &project, "/refresh", Value::Null).await;
+    assert_eq!(project["problem"]["code"], "LOCAL_PROJECT_COPY_FAILED", "{project}");
+    let message = project["problem"]["message"].as_str().unwrap();
+    assert!(message.contains(&*file.to_string_lossy()) && message.contains("移走或删掉") && !message.contains("请重试"), "{message}");
+    assert!(file.join("inside").is_file(), "the folder was removed");
+    fs::remove_dir_all(&file).unwrap();
+    let project = done(&mut w, &project, "/refresh", Value::Null).await;
+    assert!(project["problem"].is_null(), "{project}");
+}
+
+// The link goes, what it leads to stays as it is, and the copy has its own empty file again.
+#[tokio::test]
+async fn a_link_in_the_place_of_a_file_of_the_copy_is_taken_out() {
+    let mut w = world("refresh-own-link").await;
+    let (user, other) = (util::test_dir("refresh-own-link-user"), util::test_dir("refresh-own-link-other"));
+    put(&user, "a.txt", b"a");
+    put(&other, "folder/theirs.txt", b"theirs");
+    put(&other, "list", b"*.log\n");
+    let project = w.import(&user, json!({})).await;
+    let file = mirror_of(&w, &project).join(".git").join("agentoffice-no-ignores");
+    // A link to a file needs a right on Windows that this user may not have.
+    for target in if cfg!(windows) { &["folder"][..] } else { &["folder", "list"] } {
+        fs::remove_file(&file).unwrap();
+        link_dir(&file, &other.join(target));
+        let before = snapshot(&other);
+        let project = done(&mut w, &project, "/refresh", Value::Null).await;
+        assert!(project["problem"].is_null(), "{target}: {project}");
+        assert_eq!(snapshot(&other), before, "{target}: written through the link");
+        assert!(fs::symlink_metadata(&file).unwrap().is_file() && fs::read(&file).unwrap().is_empty(), "{target}");
+    }
 }

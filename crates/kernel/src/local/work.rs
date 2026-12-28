@@ -16,10 +16,10 @@ use tokio::sync::{Mutex, OwnedMutexGuard};
 
 use super::jobs;
 use super::lock::{self, FileLock};
-use super::mirror::MirrorError;
+use super::mirror::{self, MirrorError};
 use super::registry::{self, LocalProject, Status};
 use super::scan::Native;
-use super::{ProjectKind, classify, undo};
+use super::{ProjectKind, classify, files, undo};
 use crate::error::{ApiError, ApiResult};
 use crate::orchestrator::managed::{approval_facts, approval_workspace, not_checked};
 use crate::orchestrator::recovery;
@@ -168,11 +168,25 @@ pub async fn claim(state: &Shared, project: &LocalProject, deleting: bool) -> Ap
     }
 }
 
-/// Marks a run as working on the project for every other process, until the lock is dropped.
+/// Marks a run as working on the project for every other process, until the lock is dropped. Every run
+/// on a local folder passes here before a member starts, also one that goes on after an interruption and
+/// is not synced: its copy may be from a version that let the user's global git settings lose results.
 pub async fn mark(state: &Shared, project: &LocalProject, run_id: &str) -> Result<FileLock, String> {
+    own_lists(state, project).await.map_err(|e| {
+        let what = "没法让程序里保存的那一份不受你电脑上的全局 git 忽略清单和属性文件影响";
+        match e {
+            MirrorError::Blocked(why) => format!("{what}：{why}为免漏收成果，没有开始；你的文件夹没有改动。"),
+            e => format!("{what}：{e}。为免漏收成果，没有开始；你的文件夹没有改动，请重试。"),
+        }
+    })?;
     let (data_dir, id, run_id) = (state.data_dir.clone(), project.id.clone(), run_id.to_string());
     let marked = tokio::task::spawn_blocking(move || lock::run(&data_dir, &id, &run_id)).await.map_err(|e| e.to_string())?;
     marked.map_err(|e| no_lock(&e))?.ok_or_else(|| "这一轮任务正在另一个进程里执行，没有重复开始。".into())
+}
+
+async fn own_lists(state: &Shared, project: &LocalProject) -> Result<(), MirrorError> {
+    let base = files::base(&state.data_dir, &project.id).ok_or_else(|| MirrorError::Io("not a project id".into()))?;
+    mirror::only_own_lists(&mirror::Area::new(&base, &project.root_path)?).await
 }
 
 /// A local folder project held for one approval: nothing else syncs or writes it back meanwhile.
@@ -497,6 +511,7 @@ fn told(error: &MirrorError) -> String {
             format!("你的文件夹现在有 {} 个文件，超出了你同意过的大小，需要你先在项目里刷新并重新确认。", r.total_files)
         }
         MirrorError::HalfWritten(why) => why.clone(),
+        MirrorError::Blocked(why) => format!("更新程序里保存的那一份没有成功：{why}你的文件夹没有改动。"),
         MirrorError::Refused(_) => "你的文件夹现在太大，不能派工；请先把不需要的大文件夹加入忽略。".into(),
         e => format!("更新程序里保存的那一份没有成功：{e}。你的文件夹没有改动，请重试。"),
     }

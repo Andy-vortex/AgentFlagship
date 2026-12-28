@@ -13,6 +13,8 @@ export type AgentStatus =
   | 'IDLE'
   | 'PLANNING'
   | 'AWAITING_PLAN_APPROVAL'
+  /** No plan waits, only a due sentence nobody began (planPayload.heldTurn). */
+  | 'AWAITING_TURN_START'
   | 'RUNNING'
   | 'REWORKING'
   | 'OFFLINE';
@@ -282,6 +284,8 @@ export type PlanStatus =
   | 'IDLE'
   | 'PLANNING'
   | 'AWAITING_PLAN_APPROVAL'
+  /** No plan waits, only a due sentence nobody began (planPayload.heldTurn). */
+  | 'AWAITING_TURN_START'
   | 'EXECUTING'
   | 'COMPLETED';
 

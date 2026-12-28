@@ -94,7 +94,7 @@ async fn a_git_that_did_not_answer_a_test_is_named_as_that() {
 
 /// Everything known about the last git command of this thread. Its stderr alone may be empty, as when the
 /// time limit ended it. Of its environment only the `GIT_*` variables.
-fn how_it_ended() -> String {
+pub(crate) fn how_it_ended() -> String {
     let Some(worktree::ended::Ended { spec, took, result }) = worktree::ended::last() else { return "nothing noted".into() };
     let mut vars = process::child_env(&spec.env);
     vars.retain(|(name, _)| name.to_string_lossy().to_ascii_uppercase().starts_with("GIT_"));

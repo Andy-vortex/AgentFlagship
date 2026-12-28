@@ -44,7 +44,7 @@ test('the UI, the kernel and the contract name the same version', () => {
     PROTOCOL_VERSION,
     read('crates/kernel/src/server.rs', /pub const PROTOCOL_VERSION: i64 = (\d+);/),
     read('docs/kernel-contract/openapi.yaml', /^info:\r?\n(?: {2}.*\r?\n)*? {2}version: "(\d+)"/m),
-  ], [2, 2, 2]);
+  ], [3, 3, 3]);
 });
 
 test('a kernel of the same version is asked once, then everything is sent', async () => {
