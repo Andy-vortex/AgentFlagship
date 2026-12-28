@@ -253,9 +253,9 @@ with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_
                     page.wait_for_timeout(gap if count == 1 else 300)
             expect(dialog).to_contain_text(f'「{other}」')
             expect(toast.get_by_test_id('undo-delete')).to_have_count(1)
-            toast.get_by_test_id('undo-delete').click()
-            page.keyboard.press('Escape')
+            page.keyboard.press('Escape')  # the toast is behind the dialog
             expect(dialog).to_have_count(0)
+            toast.get_by_test_id('undo-delete').click()
             expect(toast).to_have_count(0)
         assert all((dir / 'draft.txt').exists() for dir in pair)
         print('PASS a double click, or a key that is held, answers one question only', flush=True)
