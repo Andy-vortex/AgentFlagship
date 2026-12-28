@@ -7,6 +7,12 @@ import type { CameraCommand, CameraMove } from './cameraControl.ts';
 export interface CameraTurns {
   /** The number for something asked for now. */
   next: () => number;
+  /** Takes the number for looking at somebody ('': nobody any more). It is kept for them: the page looks at them only later. */
+  ask: (who: string) => void;
+  /** The number kept for them; a new one when nobody asked. */
+  askedFor: (who: string) => number;
+  /** The page looks at them now: what was kept for them, and before that, is over. */
+  shown: (who: string) => void;
   /** Where the hand stands that takes hold of the picture now: after all that was asked for, before all that will be. */
   hand: () => number;
   /** Nothing has been asked for since `turn`, and the hand has not moved the camera since. */
@@ -21,8 +27,15 @@ export interface CameraTurns {
 export function cameraTurns(from = 0): CameraTurns {
   let last = from;
   let done = from;
+  const asks = new Map<string, number>();
   return {
     next: () => ++last,
+    ask: who => { asks.set(who, ++last); },
+    askedFor: who => asks.get(who) ?? ++last,
+    shown: who => {
+      const turn = asks.get(who) ?? 0;
+      for (const [other, asked] of asks) if (asked <= turn) asks.delete(other);
+    },
     hand: () => last + 0.5,
     isLast: turn => turn === last && done <= turn,
     carriedOut: turn => {

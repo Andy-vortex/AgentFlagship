@@ -23,11 +23,10 @@ export interface CameraOrders {
   resetTurn: number;
   /**
    * Somebody is asked to be looked at, or ('') nobody any more: called where the button is pressed, since the page shows it only
-   * later. `who`: as `watching` of useCameraOrder begins then. Nothing when that is so already.
+   * later. `who`: what `watching` of useCameraOrder is then. Nothing when that is so already.
    */
   lookAt: (who: string) => void;
   /** For useCameraOrder. */
-  asked: { who: string; turn: number };
   watchedRef: { current: string };
 }
 
@@ -48,21 +47,23 @@ export function useCameraOrders(): CameraOrders {
     setReset(r => ({ token: r.token + 1, turn }));
     return turn;
   }, [turns]);
-  const [asked, setAsked] = useState({ who: '', turn: 0 });
   const watchedRef = useRef('');
   const lookAt = useCallback((who: string) => {
-    if (who ? !watchedRef.current.startsWith(who) : watchedRef.current !== '') setAsked({ who, turn: turns.next() });
+    if (watchedRef.current !== who) turns.ask(who);
   }, [turns]);
-  return { lookAt, asked, watchedRef, turns, command, resetToken: reset.token, resetTurn: reset.turn, moveCamera, goHome };
+  return { lookAt, watchedRef, turns, command, resetToken: reset.token, resetTurn: reset.turn, moveCamera, goHome };
 }
 
+/** `watching` for somebody who tries on or changes clothes; `atDesk`: things that stand at the desk, which nobody comes to the mirror for. */
+export const dressingLook = (where: 'wardrobe' | 'try', id: string, atDesk: boolean) => `${where} ${id} ${atDesk ? 'desk' : 'mirror'}`;
+
 /** `watching`: who the camera looks at and how; '': nobody. Somebody `lookAt` was not called for is asked for with the change. */
-export function useCameraOrder({ turns, resetTurn: reset, asked, watchedRef }: CameraOrders, watching: string): CameraOrder {
-  const [focus, setFocus] = useState({ watching: '', turn: 0 });
-  if (focus.watching !== watching) {
-    const pressed = asked.turn > focus.turn && (asked.who ? watching.startsWith(asked.who) : watching === '');
-    setFocus({ watching, turn: pressed ? asked.turn : turns.next() });
-  }
-  useEffect(() => { watchedRef.current = watching; }, [watchedRef, watching]);
-  return useMemo(() => ({ turns, reset, focus: focus.turn }), [turns, reset, focus.turn]);
+export function useCameraOrder({ turns, resetTurn: reset, watchedRef }: CameraOrders, watching: string): CameraOrder {
+  // Not a state set while drawing: with that, React 18 misses the next change of a store the view reads (useSyncExternalStore).
+  const focus = useMemo(() => turns.askedFor(watching), [turns, watching]);
+  useEffect(() => {
+    watchedRef.current = watching;
+    turns.shown(watching);
+  }, [turns, watchedRef, watching]);
+  return useMemo(() => ({ turns, reset, focus }), [turns, reset, focus]);
 }

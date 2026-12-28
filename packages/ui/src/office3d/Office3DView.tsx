@@ -45,7 +45,7 @@ import { PET_REGISTRY, petsMayMove } from './logic/pets.ts';
 import { strokePet } from './logic/petStroke.ts';
 import { PetKeys, type PetKeysHandle } from './ui/PetKeys';
 import type { PetAnchor, PetsProps } from './scene/Pets';
-import { useCameraOrder, useCameraOrders } from './hooks/useCameraOrders.ts';
+import { dressingLook, useCameraOrder, useCameraOrders } from './hooks/useCameraOrders.ts';
 import { useRoomDecor } from './hooks/useRoomDecor';
 import { useWorldLooks } from './hooks/useWorldLooks';
 import { useArrangement } from './hooks/useArrangement';
@@ -339,7 +339,7 @@ export function Office3DView({ onEditProfile }: Office3DViewProps = {}) {
   const [gearPage, setGearPage] = useState(false);
   const tryingGear = useTryingGear();
   const mirrorId = tryingGear || (wardrobeMember && gearPage) ? null : wardrobeMember ?? tryMember;
-  const cameraOrder = useCameraOrder(cameraOrders, openId ? `card ${openId}` : wardrobeMember ?? tryMember ? `${wardrobeMember ? 'wardrobe' : 'try'} ${wardrobeMember ?? tryMember} ${mirrorId ?? ''}` : '');
+  const cameraOrder = useCameraOrder(cameraOrders, openId ? `card ${openId}` : wardrobeMember ? dressingLook('wardrobe', wardrobeMember, !mirrorId) : tryMember ? dressingLook('try', tryMember, !mirrorId) : '');
   // Whoever tries something on stands there awake.
   const asleep = useMemo(() => new Set(scenePeople.filter(p => p.id !== mirrorId && asleepInPicture(p, p.spot.pose, stirring.has(p.id))).map(p => p.id)), [scenePeople, stirring, mirrorId]);
   // Work that comes in while they are being dressed is said in the panel; they go back to it when it closes.
@@ -348,9 +348,9 @@ export function Office3DView({ onEditProfile }: Office3DViewProps = {}) {
   if (dressingNow !== dressing) setDressing(dressingNow);
   const [outfitNote, setOutfitNote] = useState('');
   const showWardrobe = useCallback((id: string | null) => {
-    lookAt(id ? `wardrobe ${id} ` : '');
+    lookAt(id ? dressingLook('wardrobe', id, gearPage) : '');
     setWardrobeId(id);
-  }, [lookAt]);
+  }, [lookAt, gearPage]);
   const openWardrobe = useCallback((id: string | null) => {
     setOutfitNote('');
     setSelectedId(null);
@@ -358,7 +358,8 @@ export function Office3DView({ onEditProfile }: Office3DViewProps = {}) {
     closeShop();
     showWardrobe(id);
   }, [setOutfitNote, showWardrobe]);
-  // Each request for the shop (toolbar, wallet popover, a panel's link) closes the other panels.
+  // Each request for the shop (toolbar, wallet popover, a panel's link) closes the other panels: from then on nobody is looked at.
+  useEffect(() => useShopEntry.subscribe((now, before) => { if (now.seq !== before.seq) lookAt(''); }), [lookAt]);
   const [shopSeen, setShopSeen] = useState(shopSeq);
   if (shopOpen && shopSeen !== shopSeq) {
     setShopSeen(shopSeq);
@@ -457,13 +458,14 @@ export function Office3DView({ onEditProfile }: Office3DViewProps = {}) {
         const at = pet && (petAnchorsRef.current.find(a => a.id === pet.id)?.place ?? petsNow.goals.get(pet.id));
         if (!pet || !at) return;
         const how = shopMakesRoom(rootRef.current?.clientWidth ?? 0);
+        if (how === 'closed') lookAt('');
         setCameraNote('');
         setShopGaveWay(how && { how, pet: PET_REGISTRY[pet.kind].label });
         petTour.go(pet.id, at);
         window.setTimeout(() => strokePet(pet.id), reducedMotion ? 0 : 900);
       },
     };
-  }, [petsNow, broken, petTour, reducedMotion]);
+  }, [petsNow, broken, petTour, reducedMotion, lookAt]);
 
   // Milestones: jump, confetti, a short visit to a new part of the office (block U17).
   usePlaceCamera(placing, {
@@ -666,7 +668,7 @@ export function Office3DView({ onEditProfile }: Office3DViewProps = {}) {
             )}
             {worldReady && (
               <button ref={shopBtnRef} type="button" className="o3d-btn o3d-toolbar__action" data-testid="office3d-shop-btn" aria-label="商店" title="商店" aria-pressed={shopOpen} aria-haspopup="dialog"
-                onClick={() => { lookAt(''); if (shopOpen) closeShop(); else openShop({ memberId: openId }); }}>
+                onClick={() => { if (!shopOpen) return openShop({ memberId: openId }); lookAt(''); closeShop(); }}>
                 <ShoppingBag size={13} aria-hidden="true" /><span className="o3d-toolbar__label">商店</span>
               </button>
             )}
@@ -752,7 +754,7 @@ export function Office3DView({ onEditProfile }: Office3DViewProps = {}) {
       )}
       {wardrobeMember && !broken && (
         <WardrobePanel memberId={wardrobeMember} memberIds={shown.map(m => m.id)} onPickMember={showWardrobe} onClose={() => showWardrobe(null)}
-          returnTo={wardrobeBtnRef} onOpenShop={id => { lookAt(''); openShop({ tab: 'apparel', memberId: id }); }} workCame={dressingNow.came} onLateResult={setOutfitNote} onGearPage={setGearPage} />
+          returnTo={wardrobeBtnRef} onOpenShop={id => openShop({ tab: 'apparel', memberId: id })} onDress={atDesk => lookAt(dressingLook('wardrobe', wardrobeMember, atDesk))} workCame={dressingNow.came} onLateResult={setOutfitNote} onGearPage={setGearPage} />
       )}
       <OutfitNotice text={outfitNote} onDismiss={() => setOutfitNote('')} />
       <DeskInbox actions={signals.actions} connected={connected} batches={data.batches} />

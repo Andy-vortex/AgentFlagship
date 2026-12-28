@@ -154,6 +154,7 @@ export async function openRoom(t: TestContext, drawing: Drawing, { quality, redu
     /** What there may be. */
     find: (selector: string) => container.querySelector(selector),
     all: (selector: string) => container.querySelectorAll(selector),
+    write: (what: PageElement, text: string) => user.write(what, text),
     /** The shop shows this tab. */
     tab: async (name: string) => { await click(must(`[data-testid="shop-tab-${name}"]`)); await rest(); },
     /** Which piece is looked at in its place. */

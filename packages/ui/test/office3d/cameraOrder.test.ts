@@ -14,6 +14,7 @@ import type { CameraReport } from '../../src/office3d/scene/CameraRig.tsx';
 
 const { CameraRig } = await import('../../src/office3d/scene/CameraRig.tsx');
 const { SceneContext, SceneRuntime } = await import('../../src/office3d/scene/sceneContext.ts');
+const { goToShop } = await import('../../src/components/world/shopEntry.ts');
 
 // ---- The numbers ------------------------------------------------------------------------------------------------
 
@@ -271,6 +272,16 @@ test('the rig: what was asked for while there was no canvas yet is carried out w
   assert.deepEqual(await mount(WAYS['the usual view'](again, turns.next())), home, 'home was asked for after the zone');
 });
 
+test('the number for looking at somebody is kept until the page shows them, and no longer', () => {
+  const turns = cameraTurns();
+  turns.ask('one');
+  turns.ask('two');
+  const later = turns.next();
+  assert.ok(turns.askedFor('one') < turns.askedFor('two') && turns.askedFor('two') < later);
+  turns.shown('two');
+  assert.ok(turns.askedFor('one') > later && turns.askedFor('two') > later, 'they come back by themselves: that is now, not when they were asked for');
+});
+
 // ---- The buttons of the page --------------------------------------------------------------------------------------
 
 const PIECE = 'furniture.teddy-bear';
@@ -359,6 +370,69 @@ for (const [first, second, open] of [
         assert.ok(v.camera.position.distanceTo(there) < 0.02, `${when}, the canvas draws ${canvas}: it ends ${v.camera.position.distanceTo(there).toFixed(2)} away from there`);
       }
     }
+  });
+}
+
+// Every other way to stop looking at somebody, or to have them stand somewhere else (all of them: cameraEntries.test.ts). `start`:
+// what is done before, each when the last has come to rest. The whiteboard is pressed right after it, before the page is drawn anew.
+type Step = (v: Room) => Promise<void> | void;
+const at = (...selectors: string[]): Step => v => { click(selectors.slice(1).reduce((from, s) => from.querySelector(s)!, v.must(selectors[0]))); };
+const byId = (id: string) => at(`[data-testid="${id}"]`);
+const labelled = (label: string): Step => v => { click(v.all('button').find(b => b.textContent === label)!); };
+const pick = (id: string, value: string): Step => v => { const select = v.must(`[data-testid="${id}"]`); select.value = value; select.dispatchEvent(new PageEvent('change')); };
+const find = (what: string): Step => async v => { await v.write(v.must('[data-testid="wardrobe-search"]'), what); };
+const buy = (item: string): Step[] => [at(`[data-item-id="${item}"]`, '[data-testid="shop-buy"]'), byId('shop-confirm-buy')];
+const card = [PEOPLE['点人']], wardrobe = [PEOPLE['换装']], tryOn = [byId('shop-tab-apparel'), PEOPLE['试穿']];
+const wholeSet = [byId('shop-view-sets'), at('[data-set-id="new-year"]', '[data-testid="shop-set-open"]'), byId('shop-set-try')];
+const SHIRT = '[data-item-id="apparel.top.shirt-red"]';
+const chair = [find('人体工学椅'), at('[data-testid="wardrobe-try"]')];
+const LEAVING: Array<[string, Step[], Step]> = [
+  ['布置办公室, from a card', card, byId('office3d-arrange-btn')],
+  ['the shop, from a card', card, byId('office3d-shop-btn')],
+  ['the shop asked for from outside the office, from a card', card, () => { goToShop('apparel'); }],
+  ['商店 again, while something is tried on', tryOn, byId('office3d-shop-btn')],
+  ['关闭商店, while something is tried on', tryOn, at('[aria-label="关闭商店"]')],
+  ['去布置, while a set is tried on', [...wholeSet, ...buy('decor.window.fireworks')], labelled('去布置')],
+  ['去商店买, from the wardrobe', wardrobe, byId('wardrobe-shop')],
+  ['不看了 of clothes', tryOn, byId('shop-looking-stop')],
+  ['another tab of the shop, while something is tried on', tryOn, byId('shop-tab-pet')],
+  ['套装, while something is tried on', tryOn, byId('shop-view-sets')],
+  ['the set of what is tried on', tryOn, byId('shop-item-set')],
+  ['分类, while a set is tried on', wholeSet, byId('shop-view-tabs')],
+  ['another set, while one is tried on', wholeSet, at('[data-set-id="commute"]', '[data-testid="shop-set-open"]')],
+  ['clothes for somebody else, while something is tried on', tryOn, pick('shop-member-select', 'codex')],
+  ['现在换上, while it is tried on', [byId('shop-tab-apparel'), at(SHIRT, '[data-testid="shop-try"]'), at(SHIRT, '[data-testid="shop-buy"]'), byId('shop-confirm-buy')], byId('shop-equip-now')],
+  ['somebody else in the wardrobe', wardrobe, pick('wardrobe-member-select', 'codex')],
+  ['the chairs in the wardrobe', wardrobe, byId('wardrobe-tab-chair')],
+  ['a chair that was looked for in the wardrobe', [...wardrobe, chair[0]], chair[1]],
+  ['不试了 of a chair in the wardrobe', [...wardrobe, ...chair], labelled('不试了')],
+];
+for (const [name, start, first] of LEAVING) {
+  test(`${name}, then the whiteboard: the camera ends at the whiteboard`, async t => {
+    const ends = async (says: string, slowly: boolean) => {
+      let end: { x: number; y: number; z: number } | null = null;
+      await t.test(says, async t2 => {
+        const v = await openRoom(t2, 'only what is asked for');
+        const one = async (step: Step) => { await v.quickly([() => { void step(v); }], () => {}, 'all of it'); await v.rest(); };
+        if (start === card || start === wardrobe || start.includes(wardrobe[0])) await one(byId('office3d-shop-btn'));
+        for (const step of start) await one(step);
+        const before = v.given().cameraOrder!.focus;
+        if (slowly) {
+          await one(first);
+          assert.notEqual(v.given().cameraOrder!.focus, before, 'nobody else is looked at after this: it says nothing');
+          await one(PEOPLE['白板']);
+        } else {
+          await v.quickly([() => { void first(v); }, () => PEOPLE['白板'](v)], () => {}, 'all of it');
+          await v.rest();
+        }
+        end = v.camera.position.clone();
+      });
+      return end!;
+    };
+    const there = await ends('one after the other', true);
+    const { x, y, z } = await ends('in one breath', false);
+    const off = Math.hypot(x - there.x, y - there.y, z - there.z);
+    assert.ok(off < 0.02, `it ends ${off.toFixed(2)} away from the whiteboard`);
   });
 }
 

@@ -96,7 +96,9 @@ export function setLookPreview(next: LookPreview | readonly LookPreview[] | null
   for (const l of listeners) l();
 }
 
-const gearOnly = (): boolean => !!preview && preview.every(p => (GEAR_SLOTS as readonly string[]).includes(p.place));
+/** All of it stands at the desk (a chair, screens, a desk). */
+export const standsAtDesk = (looks: readonly Pick<LookPreview, 'place'>[]): boolean => looks.length > 0 && looks.every(p => (GEAR_SLOTS as readonly string[]).includes(p.place));
+const gearOnly = (): boolean => !!preview && standsAtDesk(preview);
 /** What is tried on now stands at the desk (a chair, screens, a desk): nobody has to come to the mirror for it. */
 export function useTryingGear(): boolean {
   return useSyncExternalStore(subscribe, gearOnly, gearOnly);
