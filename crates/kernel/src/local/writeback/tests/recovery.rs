@@ -456,7 +456,7 @@ fn busy_on_m3_and_putback_keeps_old_file_for_recover() {
     // L5-R3 ruling A: non-final journal (RollingBack) must return Err(WritebackError::Unfinished).
     let err = writer(hooks).apply(&data, &req).unwrap_err();
     match err {
-        WritebackError::Unfinished { conflicts, cause, not_restored } => {
+        WritebackError::Unfinished { conflicts, cause, not_restored, .. } => {
             assert!(conflicts.is_empty(), "unexpected conflicts: {conflicts:?}");
             assert!(cause.as_deref().is_some_and(|c| c.contains("busy: b.txt")), "expected busy: b.txt in cause, got {cause:?}");
             assert_eq!(not_restored, vec!["b.txt".to_string()]);
@@ -635,4 +635,47 @@ fn a_folder_that_goes_away_while_a_write_back_gives_way_is_waited_for() {
     assert_eq!(fs::read(root.join("a.txt")).unwrap(), b"old0", "taken for deleted by the user");
     assert_eq!(fs::read(root.join("b.txt")).unwrap(), b"the user's");
     assert_no_tmp(&root);
+}
+
+// Something of the second file could not be put in order, only once, while nobody knows yet whether the write-back goes
+// on or back: it stops there. Going on would write the third one beside a file of which it is not known what it is.
+#[test]
+fn a_file_that_could_not_be_put_in_order_stops_it_before_the_direction_is_chosen() {
+    // As a file in use, and as a disk that fails.
+    for code in if cfg!(windows) { [5, 1117] } else { [16, 5] } {
+        let (root, data, src_dir) = (test_dir("w65-root"), test_dir("w65-data"), test_dir("w65-src"));
+        let changes = ["a.txt", "b.txt", "c.txt"].map(|rel| {
+            let old = write_file(&root, rel, format!("old {rel}").as_bytes());
+            let (src, new) = write_src(&src_dir, rel, format!("new {rel}").as_bytes());
+            mk_modify(rel, old, src, new)
+        });
+        let req = mk_req("wb_w65", &root, changes.to_vec());
+        let hooks = TestHooks { crash: Some(CrashPoint::AfterMovedAside(1)), ..Default::default() };
+        writer(hooks).apply(&data, &req).unwrap_err();
+        // The user has the old one back from somewhere, and the one that was set aside is still there.
+        fs::write(root.join("b.txt"), "old b.txt").unwrap();
+
+        let tries = AtomicU32::new(0);
+        let hooks = TestHooks {
+            // The first removal, however often it is tried.
+            fail_attempt: Some(Arc::new(move |k, attempt| {
+                let first = k == 1 && tries.fetch_add(1, Ordering::SeqCst) == attempt;
+                first.then(|| io::Error::from_raw_os_error(code))
+            })),
+            ..Default::default()
+        };
+        let each = writer(hooks).recover_each(&data, |_| true).unwrap();
+        assert!(!matches!(&each[0].1, Ok(done) if done.not_restored != ["b.txt"]), "{code}: {each:?}");
+        let now = ["a.txt", "b.txt", "c.txt"].map(|rel| fs::read_to_string(root.join(rel)).unwrap());
+        assert_eq!(now, ["new a.txt", "old b.txt", "old c.txt"], "{code}: went on");
+        let journal = journal::read(&data.join("wb_w65")).unwrap();
+        assert_eq!(journal.state, journal::JournalState::Prepared, "{code}");
+        assert!(journal.ops[2].status == journal::OpStatus::Pending && root.join(&journal.ops[1].old).is_file(), "{code}");
+
+        let recs = plain_writer().recover(&data).unwrap();
+        assert!(recs[0].forward, "{code}: {recs:?}");
+        let now = ["a.txt", "b.txt", "c.txt"].map(|rel| fs::read_to_string(root.join(rel)).unwrap());
+        assert_eq!(now, ["new a.txt", "new b.txt", "new c.txt"], "{code}");
+        assert_no_tmp(&root);
+    }
 }

@@ -654,3 +654,7 @@ pub(super) fn after(place: &Place, record_id: &str, undo: &Value, fate: Option<&
     let told = text(&now, "message").to_string();
     (now, told)
 }
+
+#[cfg(test)]
+#[path = "undo_tests.rs"]
+mod tests;
