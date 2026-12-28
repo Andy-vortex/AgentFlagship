@@ -311,7 +311,9 @@ test('a kernel that never answers: said after ten seconds, and what comes then i
     const pass = async (ms: number) => { t.mock.timers.tick(ms); for (let i = 0; i < 20; i++) await Promise.resolve(); };
     const place = () => useOfficeStore.getState().threads.map((x: Task & { runPlace?: string }) => x.runPlace);
     told(bare('活', 'RUNNING'));
-    await pass(250);
+    await pass(249);
+    assert.equal(readings.length, 0, 'the tasks of a plan come one after the other');
+    await pass(1);
     await pass(9_999);
     assert.deepEqual([readings.length, place()], [1, ['asked']]);
     await pass(1);
