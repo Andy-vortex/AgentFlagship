@@ -736,6 +736,12 @@ async fn an_entry_is_for_one_thing() {
         assert_eq!(states, then.map(|(name, state)| (name.to_string(), state)), "{all:?}");
         after_a_start(&place.trees, &[]).await;
     }
+    // Nor is one put down by the halfway name when it was not on the list at all.
+    let new = place.dir("t3").await;
+    let going = new.with_file_name("t3.deleting");
+    fs::rename(&new, &going).unwrap();
+    assert_eq!(place.trees.remove(&place.item(&going), &yes()).await, Ok(None));
+    assert_eq!(entry(&place, &new).state, State::Removed);
 }
 
 /// The user who deleted the conversation is told what is there still.

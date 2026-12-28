@@ -146,10 +146,11 @@ pub(super) fn name_of(dir: &Path) -> String {
     dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
 }
 
-/// [`path_key`] of the thing at `path` itself: of a link not of what it leads to, which may be another member's folder.
+/// [`path_key`] of the thing at `path` itself: of a link not of what it leads to, which may be another member's folder,
+/// and of a folder by the name asked for. Windows tells the name a folder has by then, and somebody may be renaming it.
 pub(super) fn own_key(path: &Path) -> Vec<String> {
     match (path.parent(), path.file_name()) {
-        (Some(parent), Some(name)) if fs::symlink_metadata(literal(path)).is_ok_and(|meta| meta.is_symlink()) => {
+        (Some(parent), Some(name)) => {
             let name = name.to_string_lossy();
             let mut key = path_key(parent);
             key.push(if cfg!(windows) { name.to_lowercase() } else { name.into_owned() });
