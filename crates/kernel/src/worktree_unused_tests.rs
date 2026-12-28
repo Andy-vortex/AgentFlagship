@@ -465,8 +465,20 @@ async fn what_is_not_on_a_whole_list_is_in_the_log_one_by_one() {
     let state = test_state(&at.data);
     state.db.call(|conn| Ok(conn.execute_batch("ALTER TABLE elsewhere RENAME TO sessions")?)).await.unwrap();
     state.db.close();
-    // It cannot be locked.
+    // A start that is ending looks for nothing and names none. The next one looks, and says so.
     let list = at.trees.list_of_leftovers();
+    fs::remove_file(list.path()).unwrap();
+    let state = test_state(&at.data);
+    state.orchestrator.shut_down();
+    let lines = listed_by(&state, &at.data, candidates.clone()).await;
+    assert!(each(&lines).is_empty() && matches!(list.read(), Listed::NotYet { entries } if entries.is_empty()), "{lines:?}");
+    let lines = listed_by(&test_state(&at.data), &at.data, vec![]).await;
+    assert!(summary(&lines).contains("发现 1 个"), "{lines:?}");
+    assert!(matches!(list.read(), Listed::Done { entries, .. } if entries.len() == 1 && path_key(&entries[0].path) == path_key(&dir)));
+    let state = test_state(&at.data);
+    state.orchestrator.shut_down();
+    listed_by(&state, &at.data, candidates.clone()).await;
+    // It cannot be locked: the start after the one that was ending names each.
     let lock = list.path().with_extension("lock");
     fs::remove_file(&lock).unwrap();
     fs::create_dir(&lock).unwrap();
