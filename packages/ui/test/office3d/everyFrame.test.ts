@@ -55,8 +55,8 @@ for (let quiet = 0, last = 0; quiet < 25;) {
   last = geometries;
 }
 
-test('the camera moves first, then it is decided what is drawn in full, then the rest', () => {
-  assert.ok(FRAME_ORDER.camera < FRAME_ORDER.detail && FRAME_ORDER.detail < 0);
+test('the camera moves first, then who is somewhere else at once, then it is decided what is drawn in full, then the rest', () => {
+  assert.ok(FRAME_ORDER.camera < FRAME_ORDER.placed && FRAME_ORDER.placed < FRAME_ORDER.detail && FRAME_ORDER.detail < 0);
 });
 
 test('who is near is worked out while the camera moves, and not once more when it has come to rest', async () => {

@@ -8,6 +8,7 @@ import { onStroke, strokePet } from '../logic/petStroke.ts';
 import type { Vec2 } from '../logic/layout.ts';
 import type { Rect } from '../logic/tags.ts';
 import { PET_REGISTRY, petAt, stepPets, strokesOfLovers, type PetDemo, type PetFloor, type PetGoal, type PetHome, type PetMotion, type PetPerson } from '../logic/pets.ts';
+import { FRAME_ORDER } from './frameOrder.ts';
 import { PetHerd } from './petHerd.ts';
 import { GLAD_SECONDS } from './petPose.ts';
 import { headOf, keepsClear, petBox } from './petScreen.ts';
@@ -84,6 +85,15 @@ export function Pets({ pets, goals, homes, floor, people, lovers, still, onHover
     fresh.current = true;
     invalidate();
   }), [pets, runtime, invalidate]);
+
+  // Who is new, or goes to their place at once, is there before it is decided who is near: they walk only after that.
+  useFrame(() => {
+    for (const p of pets) {
+      const goal = goals.get(p.id);
+      const place = runtime.ornaments.get('pet:' + p.id);
+      if (goal && place && (still || !motions.current.has(p.id))) Object.assign(place, { x: goal.x, y: goal.y, z: goal.z });
+    }
+  }, FRAME_ORDER.placed);
 
   useFrame(({ camera, size }, rawDelta) => {
     const dt = Math.min(rawDelta, 0.1);
