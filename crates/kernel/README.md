@@ -221,9 +221,10 @@ branch `agentoffice/<thread>`, ported from the former TypeScript `worktree-manag
 - A folder that is not a git repository with a commit is used as it is.
 - `cleanup` removes a work tree its own run is done with. Everything else that deletes one takes a
   `routes::confirmed::Confirmed`, which only a route can make: the user said so. `removing` puts it down on the list
-  of leftovers first. The branches stay. Nothing here touches a path outside `<data>/worktrees`.
+  of leftovers first, takes one folder at a time, and says when the registration stays. The branches stay. Nothing here touches a path outside `<data>/worktrees`.
 - At a start, `unused::list_on_start` puts the folders no conversation uses on that list (`list`,
-  `<data>/worktree-leftovers.json`) and touches none; a test reads its source for calls that could.
+  `<data>/worktree-leftovers.json`) and touches none; a test reads its source for calls that could, and
+  `flow-leftovers.test.ts` starts the whole kernel with one leftover of every kind.
 - `leftovers::look` tells what a folder has that nothing else has. The folder is walked (`worktree_disk.rs`) and its own
   git asked. It changes nothing, and stops when nobody waits for it.
 - All git calls go through `worktree::git` (fixed argv, 15 s, `core.fsmonitor=false`); `worktree`
