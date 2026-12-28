@@ -11,10 +11,13 @@ check_arrange_endings(browser, url, tmp, out), on a page of its own, checks what
 always read where it is in sight at the foot of the panel, with the list at its head and scrolled to its end:
   - refused, overtaken by another page, without an answer: never called done, the reason or "not known", and in the end the word of the world;
   - a double click on 收起 puts one piece away; a search that leaves the selected piece out keeps its row on top.
-Where things are in the picture comes from the page (window.__AO_OFFICE3D_STATS__: arrangeSpots, personBox).
+check_arrange_turned(browser, url, tmp, out), on a page of its own: a long piece turned a quarter is found by a click on either
+of the ends it has turned to, and the marks stand around those cells; another piece clicked, the marks go to that one.
+Where things are in the picture comes from the page (window.__AO_OFFICE3D_STATS__: arrangeSpots, arrangePoint, arrangeMarks, personBox).
 """
 import json
 import re
+from urllib.error import HTTPError
 
 from browser_session import connect
 from playwright.sync_api import expect
@@ -217,7 +220,10 @@ def check_arrange_by_clicks(browser, url, tmp, out):
 FOOT = """() => {
   const foot = document.querySelector('.o3d-arrange-foot'), panel = document.querySelector('[data-testid=office3d-arrange]');
   const f = foot.getBoundingClientRect(), p = panel.getBoundingClientRect(), on = document.elementFromPoint(f.left + f.width / 2, f.bottom - 3);
-  return { text: foot.innerText, sight: f.height > 10 && f.top >= p.top && f.bottom <= p.bottom + 1 && foot.contains(on) };
+  // The parts with something to tell apart, by the sign drawn before their words.
+  const signs = Object.fromEntries(['refused', 'unsaved'].map(k => [k, [...foot.querySelectorAll(`[data-testid=office3d-arrange-${k}] > svg`)]
+    .filter(s => s.getBoundingClientRect().width > 8 && getComputedStyle(s).visibility === 'visible').map(s => s.innerHTML).join()]));
+  return { signs, text: foot.innerText, sight: f.height > 10 && f.top >= p.top && f.bottom <= p.bottom + 1 && foot.contains(on) };
 }"""
 SCROLL = "(end) => { const p = document.querySelector('[data-testid=office3d-arrange]'); p.scrollTop = end ? p.scrollHeight : 0; }"
 # The frame of the selected row and the rows that are not laid out while out of sight, as the browser has them.
@@ -263,6 +269,7 @@ def check_arrange_endings(browser, url, tmp, out):
                     page.wait_for_timeout(100)
                 assert now['sight'] and all(w in now['text'] for w in words), (words, 'at the end' if end else 'at the head', now)
                 assert not any(w in now['text'] for w in never), ('said too much', never, now)
+            return now['signs']
 
         a.row(piece).locator('.o3d-grid-item__pick').click()
         a.selected(piece)
@@ -272,14 +279,15 @@ def check_arrange_endings(browser, url, tmp, out):
         was = placements(world)[piece]
         line.write = refused
         turn.click()
-        foot('没挪成', '已经摆满了', never=('转了 90°。',))
+        not_moved = foot('没挪成', '已经摆满了', never=('转了 90°。',))['refused']
         assert placements(world)[piece] == was
         a.selected(piece)
 
         # Without an answer: not known; read again it is not there; then it goes through.
         line.write = line.read = lost
         turn.click()
-        foot('不知道', '有没有转成', '没收到本地服务的回答', never=('转了 90°。',))
+        not_known = foot('不知道', '有没有转成', '没收到本地服务的回答', never=('转了 90°。',))['unsaved']
+        assert not_moved and not_known and not_moved != not_known, ('each with a sign of its own, not by colour alone', not_moved, not_known)
         expect(a.row(piece)).to_contain_text('不知道存没存上')
         line.write = line.read = None
         s.tid('office3d-arrange-unsaved').get_by_role('button', name='再试一次').click()
@@ -333,6 +341,78 @@ def check_arrange_endings(browser, url, tmp, out):
     except BaseException:
         if s:
             s.page.screenshot(path=str(out / 'arrange-endings-failed.png'))
+        raise
+    finally:
+        if s:
+            s.page.close()
+        world.close()
+
+
+CELL = 0.4  # metres, packages/ui/src/office3d/logic/furnitureGrid.ts
+
+
+def put_out(world, owned, col, row, rotation):
+    """Whether the world takes the piece there."""
+    revision = world.call('GET', '/api/world')['layout']['revision']
+    try:
+        world.call('PUT', f'/api/world/layout/placements/{owned}', {'col': col, 'row': row, 'rotation': rotation, 'revision': revision})
+        return True
+    except HTTPError as e:
+        assert e.code == 409, e
+        return False
+
+
+def check_arrange_turned(browser, url, tmp, out):
+    world, (sofa, plant) = furnished_world(('furniture.lounge-sofa-long', 'furniture.plant-small'), more=('room.open-plan', 'room.lounge'))
+    s = None
+    try:
+        # Three cells by one, turned a quarter: with free floor on every side, so that nothing stands before it.
+        free = lambda col, row: all(put_out(world, sofa, col + dc, row + dr, 90) for dr in (-1, 0, 2) for dc in (-1, 0, 1, 2))
+        col, row = next((c, r) for r in range(1, 40) for c in range(1, 40) if free(c, r))
+        assert put_out(world, plant, col + 2, row, 0) and put_out(world, sofa, col, row, 90)
+        s = Shop(browser, url, tmp, world, team=4, script=SAME_HALF_MINUTE)
+        page = s.page
+        s.tid('view-tab-3d').click()
+        expect(s.tid('office3d-arrange-btn')).to_be_visible(timeout=20000)
+        a = Arranging(s)
+        a.open()
+        expect(a.row(sofa)).to_have_attribute('data-state', 'placed')
+        whole_room(s)
+        a.piece(plant)
+        # The room's grid, from the small plant alone: what is asked of the sofa does not come from its own box.
+        px, pz = next(x['room'] for x in page.evaluate('() => window.__AO_OFFICE3D_STATS__.arrangeSpots()') if x.get('ownedId') == plant)
+        x, z = px - 2 * CELL, pz
+        marks = lambda: page.evaluate('() => window.__AO_OFFICE3D_STATS__.arrangeMarks()')
+
+        def click(at_x, at_z):
+            """A press on that point of the room, a little above the floor, once nobody stands there."""
+            for _ in range(60):
+                spot = page.evaluate("""([x, z]) => {
+                  const canvas = document.querySelector('[data-testid=office3d] canvas'), at = canvas.getBoundingClientRect(), stats = window.__AO_OFFICE3D_STATS__, s = stats.arrangePoint(x, 0.12, z);
+                  const near = [...document.querySelectorAll('[data-testid=office3d-member-key]')].map(k => stats.personBox(k.dataset.member)).filter(Boolean)
+                    .some(b => s.x > b.left - 12 && s.x < b.right + 12 && s.y > b.top - 12 && s.y < b.bottom + 12);
+                  return !near && document.elementFromPoint(at.left + s.x, at.top + s.y) === canvas ? [at.left + s.x, at.top + s.y] : null; }""", [at_x, at_z])
+                if spot:
+                    return page.mouse.click(*spot)
+                page.wait_for_timeout(250)
+            raise AssertionError(('cannot be clicked in the picture', at_x, at_z))
+
+        for end in (0, 2):
+            click(x, z + end * CELL)
+            a.selected(sofa)
+            *corners, arrow = marks()
+            assert len(corners) == 4 and all(abs(cx - x) < CELL / 2 and -CELL / 2 < cz - z < 2.5 * CELL for cx, cz in corners), ('around the turned cells', x, z, corners)
+            assert max(cz for _, cz in corners) - min(cz for _, cz in corners) > 2 * CELL, corners
+            assert abs(arrow[0] - x) < 0.01 and abs(arrow[1] - z - CELL) < 0.01, arrow
+            page.mouse.click(*a.piece(plant))
+            a.selected(plant)
+            assert all(abs(mx - px) < CELL / 2 and abs(mz - pz) < CELL / 2 for mx, mz in marks()), ('the marks go along', px, pz, marks())
+        assert not s.errors, s.errors
+        print('PASS arrange turned: a long piece turned a quarter is found at both the ends it turned to, with the marks around it; '
+              'another one clicked, they go there', flush=True)
+    except BaseException:
+        if s:
+            s.page.screenshot(path=str(out / 'arrange-turned-failed.png'))
         raise
     finally:
         if s:

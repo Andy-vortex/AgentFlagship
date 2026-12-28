@@ -72,30 +72,37 @@ function PickSurface({ session }: { session: ArrangeSession }) {
     if (what) document.body.style.cursor = what.kind === 'piece' ? 'pointer' : '';
   };
   useEffect(() => () => { document.body.style.cursor = ''; }, []);
-  useSpotsForChecks(boxes);
+  useSpotsForChecks(session);
   return <mesh name="arrange-pick" visible={false} raycast={raycast} onClick={click} onPointerMove={hover} />;
 }
 
 /**
  * For the browser checks (scripts/world_arrange_checks.py), like `personBox` in OfficeCanvas.tsx: where each box is in the picture,
- * in view pixels, and whether a click right there would find it.
+ * in view pixels, and whether a click right there would find it; where any point of the room is in the picture; and where the marks stand.
  */
-function useSpotsForChecks(boxes: ArrangeSession['boxes']): void {
+function useSpotsForChecks({ boxes, marks }: ArrangeSession): void {
   const get = useThree(s => s.get);
   useEffect(() => {
     const w = window as unknown as { __AO_OFFICE3D_STATS__?: Record<string, unknown> };
-    const publish = (arrangeSpots: unknown) => { w.__AO_OFFICE3D_STATS__ = { ...(w.__AO_OFFICE3D_STATS__ ?? {}), arrangeSpots }; };
-    publish(() => {
-      const { camera, size, raycaster } = get();
+    const publish = (more: Record<string, unknown>) => { w.__AO_OFFICE3D_STATS__ = { ...(w.__AO_OFFICE3D_STATS__ ?? {}), ...more }; };
+    const seen = (x: number, y: number, z: number) => {
+      const { camera, size } = get();
       camera.updateMatrixWorld();
-      return boxes.map(b => {
-        const at = new THREE.Vector3(b.x, (b.bottom + b.top) / 2, b.z).project(camera);
+      const at = new THREE.Vector3(x, y, z).project(camera);
+      return { at, x: ((at.x + 1) / 2) * size.width, y: ((1 - at.y) / 2) * size.height };
+    };
+    publish({
+      arrangeSpots: () => boxes.map(b => {
+        const { at, x, y } = seen(b.x, (b.bottom + b.top) / 2, b.z);
+        const { camera, raycaster } = get();
         raycaster.setFromCamera(new THREE.Vector2(at.x, at.y), camera);
-        return { ...b.what, x: ((at.x + 1) / 2) * size.width, y: ((1 - at.y) / 2) * size.height, found: pickAlong(raycaster.ray, boxes).what === b.what };
-      });
+        return { ...b.what, x, y, room: [b.x, b.z], found: pickAlong(raycaster.ray, boxes).what === b.what };
+      }),
+      arrangePoint: (x: number, y: number, z: number) => { const s = seen(x, y, z); return { x: s.x, y: s.y }; },
+      arrangeMarks: () => marks.map(m => [m.at.x, m.at.z]),
     });
-    return () => publish(undefined);
-  }, [boxes, get]);
+    return () => publish({ arrangeSpots: undefined, arrangePoint: undefined, arrangeMarks: undefined });
+  }, [boxes, marks, get]);
 }
 
 /** The marks as one geometry with the furniture's own material: no shader, no shadow, one draw call. */
