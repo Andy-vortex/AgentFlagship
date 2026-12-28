@@ -1,23 +1,33 @@
 use super::*;
+use crate::util::seed::Seed;
 use crate::util::{NoEntry, test_dir};
 use serde_json::json;
 use std::time::SystemTime;
 
 pub(super) async fn repo(label: &str) -> crate::util::TestDir {
+    static SEED: Seed = Seed::new();
     let dir = test_dir(label);
-    for args in [
-        vec!["init", "-q", "-b", "main"],
-        vec!["config", "user.email", "test@example.invalid"],
-        vec!["config", "user.name", "Test"],
-        vec!["config", "commit.gpgsign", "false"],
-    ] {
-        assert!(git(&dir, &args).await.ok);
-    }
-    std::fs::write(dir.join("a.txt"), "a\n").unwrap();
-    assert!(git(&dir, &["add", "a.txt"]).await.ok);
-    let c = git(&dir, &["commit", "-q", "-m", "first"]).await;
-    assert!(c.ok, "{c:?}");
+    let make = async |dir: &Path| {
+        for args in [
+            vec!["init", "-q", "-b", "main"],
+            vec!["config", "user.email", "test@example.invalid"],
+            vec!["config", "user.name", "Test"],
+            vec!["config", "commit.gpgsign", "false"],
+        ] {
+            scene(dir, &args).await;
+        }
+        std::fs::write(dir.join("a.txt"), "a\n").unwrap();
+        scene(dir, &["add", "a.txt"]).await;
+        scene(dir, &["commit", "-q", "-m", "first"]).await;
+    };
+    SEED.copy_to(&dir, make).await;
     dir
+}
+
+/// A git command that only sets the scene.
+async fn scene(dir: &Path, args: &[&str]) {
+    let done = git(dir, args).await;
+    assert!(done.ok, "git {args:?}: {}\n{}", done.stderr, process::git::tests::how_it_ended());
 }
 
 /// The database thread and the folder it lives in (removed when the test ends).
@@ -710,20 +720,20 @@ async fn queue_fixture(label: &str) -> (crate::util::TestDir, PathBuf, PathBuf, 
     let main_repo = root.join("repo");
     let linked = root.join("linked");
     let other = root.join("other");
-    std::fs::create_dir_all(&main_repo).unwrap();
-    std::fs::create_dir_all(&other).unwrap();
-    for r in [&main_repo, &other] {
+    static SEED: Seed = Seed::new();
+    let make = async |dir: &Path| {
         for args in [
             vec!["init", "-q", "-b", "main"],
             vec!["config", "user.email", "fixture@example.invalid"],
             vec!["config", "user.name", "fixture"],
             vec!["config", "commit.gpgsign", "false"],
+            vec!["commit", "-q", "--allow-empty", "-m", "init"],
         ] {
-            assert!(git(r, &args).await.ok);
+            scene(dir, &args).await;
         }
-    }
-    assert!(git(&main_repo, &["commit", "-q", "--allow-empty", "-m", "init"]).await.ok);
-    assert!(git(&other, &["commit", "-q", "--allow-empty", "-m", "init"]).await.ok);
+    };
+    SEED.copy_to(&main_repo, make).await;
+    SEED.copy_to(&other, make).await;
     let linked_str = linked.to_string_lossy().to_string();
     assert!(git(&main_repo, &["worktree", "add", "--detach", &linked_str]).await.ok);
     (root, main_repo, linked, other)

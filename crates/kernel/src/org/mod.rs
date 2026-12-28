@@ -5,7 +5,7 @@
 //! The types with their checks (`model`), the stored data with its revision (`store`), the shape on
 //! each position's badge (`badge_shape`), what would go wrong if positions were enforced
 //! (`diagnose`), the export file and what an import would change (`transfer`), the salary multipliers
-//! in it, each accepted on its own (`pay`), and the `/api/org` routes (`routes`). What a member may do
+//! in it, each accepted on its own (`pay`), one id for one member (`known`), and the `/api/org` routes (`routes`). What a member may do
 //! at this moment, with the snapshot a run keeps (`effective`), and the duty text for prompts
 //! (`duty_block`) are worked out here too. A run that begins writes down that snapshot and how its tasks
 //! came to their members, which decides nothing. Who may lead a session and whom a plan is drafted for is
@@ -26,15 +26,18 @@
 pub mod badge_shape;
 pub mod diagnose;
 pub mod duty_block;
-// Called from the orchestrator: what starts a run (R3b), then R4 to R7 and R9; R9 removes the `allow`.
+// Called from the orchestrator; the `allow` is for what R5b and R7 still have to ask (`refused_assignments`,
+// `for_task`, `delivery_scope`, the time and attempt limits, `good_at`), and goes with the last of them.
 #[allow(dead_code)]
 pub mod effective;
+pub mod known;
 pub mod model;
 pub mod pay;
 pub mod routes;
 pub mod store;
 pub mod supervise;
 pub mod transfer;
+pub mod unreadable;
 
 #[cfg(test)]
 mod badge_shape_tests;
@@ -45,6 +48,8 @@ mod effective_tests;
 #[cfg(test)]
 mod effective_way_tests;
 #[cfg(test)]
+mod known_tests;
+#[cfg(test)]
 mod pay_tests;
 #[cfg(test)]
 mod routes_tests;
@@ -52,3 +57,5 @@ mod routes_tests;
 mod tests;
 #[cfg(test)]
 mod transfer_tests;
+#[cfg(test)]
+pub(crate) mod unreadable_tests;

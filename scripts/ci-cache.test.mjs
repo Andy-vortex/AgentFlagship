@@ -100,10 +100,10 @@ test('whether a build cache is saved depends on what was compiled, never on a te
 });
 
 test('the debug cache is saved with every test binary built', () => {
-  // A shard of the kernel tests is that same command with a filter.
+  // A shard of the kernel tests is that same command with a filter, and so is a step that runs a few of them again.
   const unit = readFileSync(new URL('./kernel-unit.mjs', import.meta.url), 'utf8');
   assert.match(unit, /^const CARGO_TEST = \['test', '--locked', '-p', 'agentflagship-kernel'\];$/m);
-  const tests = s => commands(s).map(c => c.replace(/^node scripts\/kernel-unit\.mjs --shard .+$/, 'cargo test --locked -p agentflagship-kernel')).filter(c => /^cargo test /.test(c) && !/ --no-run$/.test(c));
+  const tests = s => commands(s).map(c => c.replace(/^node scripts\/kernel-unit\.mjs --shard .+$/, 'cargo test --locked -p agentflagship-kernel').replace(/ -- --nocapture --exact [\w: ]+$/, '')).filter(c => /^cargo test /.test(c) && !/ --no-run$/.test(c));
   for (const [name, last] of [['rust-kernel', 'clippy-fault'], ['macos', 'kernel-clippy-fault']]) {
     const all = steps(jobs.get(name));
     const isBuild = s => /^name: '?(\[2\/4 rust-kernel\] )?Build the tests'?\n/.test(s);

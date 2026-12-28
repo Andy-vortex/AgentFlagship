@@ -7,8 +7,14 @@ use std::path::Path;
 use std::sync::LazyLock;
 
 use regex::Regex;
+use rusqlite::Connection;
+use serde_json::json;
 
 use super::text::{js_head, js_trim, re};
+use crate::error::ApiResult;
+use crate::logging;
+use crate::org::effective::Applied;
+use crate::org::supervise;
 use crate::server::Shared;
 use crate::skills::{Library, Skill};
 
@@ -23,6 +29,68 @@ pub async fn project_skills(state: &Shared, workspace: &str) -> Vec<Skill> {
     let skills = tokio::task::spawn_blocking(move || worker.skills.list(Some(Path::new(&ws)))).await.unwrap_or_default();
     let ws = workspace.to_string();
     state.db.call(move |conn| super::plugins::granted_skills(conn, &ws, skills)).await.unwrap_or_default()
+}
+
+/// [`project_skills`], less what the position of `agent` does not allow (P14). The project's grant comes
+/// first, so what the user took back stays away from everybody. `run`: held to the rules it began under as
+/// well; one without a record is given no skill, nor is anybody while the organization cannot be read.
+pub async fn member_skills(state: &Shared, workspace: &str, agent: &str, run: Option<String>) -> Vec<Skill> {
+    let granted = project_skills(state, workspace).await;
+    let (worker, agent) = (state.clone(), agent.to_string());
+    let narrowed = state.db.call(move |conn| within_position(&worker, conn, granted, &agent, run.as_deref())).await;
+    narrowed.unwrap_or_else(|error| {
+        logging::error("ORG", "核对不了职位能用哪些技能，这次一个都没给", json!({"error": error.message}));
+        Vec::new()
+    })
+}
+
+fn within_position(state: &Shared, conn: &Connection, mut granted: Vec<Skill>, agent: &str, run: Option<&str>) -> ApiResult<Vec<Skill>> {
+    let mut org = Applied::now(conn)?;
+    if !org.in_force() {
+        return Ok(granted);
+    }
+    if let Some(run) = run {
+        org = Applied::for_run(conn, &super::runs::get_run(conn, run)?.unwrap_or_default())?;
+    }
+    let allowed = org.effective(supervise::member(&state.agents_in(conn, None)?, agent));
+    for skill in &mut granted {
+        skill.enabled &= allowed.allows_skill(&super::plugins::skill_key(skill));
+    }
+    Ok(granted)
+}
+
+/// Why the skill the user named cannot be used by `agent`: its position, an organization nobody can read, or
+/// else the project.
+pub async fn why_not(state: &Shared, workspace: &str, agent: &str, name: &str) -> String {
+    const PLAIN: &str = "技能不可用，已停止本次点名。";
+    let Some(skill) = match_skill(&project_skills(state, workspace).await, "", Some(name)) else { return PLAIN.into() };
+    let (worker, agent) = (state.clone(), agent.to_string());
+    let refusal = state.db.call(move |conn| {
+        let agents = worker.agents_in(conn, None)?;
+        let id = supervise::member(&agents, &agent);
+        let called = super::plans::display_name(&agents, id);
+        Ok(Applied::now(conn)?.skill_refusal(id, &called, (&super::plugins::skill_key(&skill), &skill.name)))
+    });
+    match refusal.await {
+        Ok(refusal) => refusal.unwrap_or_else(|| PLAIN.into()),
+        Err(error) if supervise::is_refusal(&error) => format!("没有用技能“{name}”，这次点名没有开始。{}", error.message),
+        Err(_) => PLAIN.into(),
+    }
+}
+
+/// The skill a revised card names. Under positions only one that was read for it: the name on the old card
+/// may be of a skill the member may not use any more.
+pub async fn named_again(state: &Shared, read: Option<&Skill>, before: Option<&str>) -> Option<String> {
+    if let Some(skill) = read {
+        return Some(skill.name.clone());
+    }
+    let free = state.db.call(|conn| Ok(!Applied::now(conn)?.in_force())).await.unwrap_or(false);
+    before.filter(|_| free).map(str::to_string)
+}
+
+/// The keys of the skills a plan is made with.
+pub fn keys<'a>(skills: impl IntoIterator<Item = &'a Skill>) -> Vec<String> {
+    skills.into_iter().map(super::plugins::skill_key).collect()
 }
 
 /// `recordSkill`: counts the use of skills a session loaded into a prompt.

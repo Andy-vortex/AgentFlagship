@@ -125,7 +125,7 @@ fn no_text_leaves_a_note() {
             "positions": [manager], "departments": [], "members": [{ "agentId": member, "positionId": "pos.manager", "departmentId": null,
             "reportsTo": "boss", "personalDuty": attack, "limits": {} }] }))
         .unwrap();
-        let text = note(&org, member, &[("boss".to_string(), attack.clone())].into()).unwrap();
+        let text = note(&org, member, &[("boss".to_string(), attack.clone())].into(), &[]).unwrap();
         assert!(safe(&text), "{attack:?}: {text:?}");
         let (name, rest) = text.split_once("，擅长：实现/文档，职责：").unwrap();
         let (summary, boss) = rest.rsplit_once("，汇报给 ").unwrap();

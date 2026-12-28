@@ -18,6 +18,7 @@ use serde::Serialize;
 use serde::de::{DeserializeOwned, DeserializeSeed, Deserializer, Error, MapAccess, SeqAccess, Visitor};
 use serde_json::{Map, Value, json};
 
+use super::known::{self, Renamed};
 use super::model::{self, Department, Draft, Member, Position, Problem, Rules, USER_NODE};
 use super::pay::USUAL_PCT;
 
@@ -182,6 +183,11 @@ pub fn read(text: &str) -> Result<Document, Problem> {
 }
 
 impl Document {
+    /// Gives the file's members the ids `known` has for them (`known::recognize`).
+    pub fn recognize(&mut self, known: &[&str]) -> Vec<Renamed> {
+        self.members.as_mut().map(|members| known::recognize(members, known)).unwrap_or_default()
+    }
+
     /// The organization the import would store in place of `current`: checked, in stored order and
     /// never enforced. A file without assignments keeps the current ones, less the positions and
     /// departments that go (as a template does). Refused with everything that is wrong.
@@ -227,6 +233,15 @@ fn flat(row: &impl Serialize) -> Map<String, Value> {
     fields
 }
 
+/// [`flat`], with the two lists a position leaves out when they do not limit it.
+fn position_fields(position: &Position) -> Map<String, Value> {
+    let mut fields = flat(position);
+    for list in ["grants.skills", "grants.mcpTools"] {
+        fields.entry(list).or_insert(Value::Null);
+    }
+    fields
+}
+
 fn strings(value: &Value) -> Vec<&str> {
     value.as_array().into_iter().flatten().filter_map(Value::as_str).collect()
 }
@@ -239,6 +254,10 @@ fn allows_more(field: &str, before: &Value, after: &Value) -> bool {
             // No folder named: every folder.
             let (before, after) = (strings(before), strings(after));
             !before.is_empty() && (after.is_empty() || after.iter().any(|folder| !before.iter().any(|b| folder.starts_with(b))))
+        }
+        // `null`: no limit; an empty list allows nothing.
+        "skills" | "mcpTools" => {
+            before.is_array() && (after.is_null() || strings(after).iter().any(|entry| !strings(before).contains(entry)))
         }
         "timeLimitSecs" | "maxTasksPerRun" | "maxAttempts" => before.as_i64().is_some_and(|b| after.as_i64().is_none_or(|a| a > b)),
         "payMultiplierPct" => after.as_i64() > before.as_i64(),
@@ -340,7 +359,7 @@ pub fn changes(old: &Draft, new: &Draft) -> Vec<Value> {
         "position",
         (&old.positions, &new.positions),
         |p| &p.id,
-        |p, _| flat(p),
+        |p, _| position_fields(p),
         |id, name, before, after| position(name, before, after, !old.positions.iter().any(|p| p.id == id)),
     ));
     found.extend(rows("department", (&old.departments, &new.departments), |d| &d.id, |d, _| flat(d), |_, _, _, _| false));
@@ -423,13 +442,13 @@ pub(super) fn moves_up(old: &Draft, new: &Draft, id: &str) -> bool {
     if ranked && rank_gives(rank(before), rank(after), outranks) {
         return true;
     }
-    let Some(before) = before.map(flat) else { return false };
-    let after = after.map(flat);
+    let Some(before) = before.map(position_fields) else { return false };
+    let after = after.map(position_fields);
     let nothing = json!({
         "grants.canSupervise": true, "grants.canReview": true, "grants.canWrite": true, "grants.roles": ["design", "implement", "verify", "docs"],
         "grants.autoDispatch": true, "grants.advisable": true, "grants.mentionable": true, "grants.mcpDispatchable": true,
         "grants.recoveryPickable": true, "grants.writeScope": [], "grants.timeLimitSecs": null, "grants.maxTasksPerRun": null,
-        "grants.maxAttempts": null
+        "grants.maxAttempts": null, "grants.skills": null, "grants.mcpTools": null
     });
     let after = after.unwrap_or_else(|| nothing.as_object().cloned().unwrap_or_default());
     before.iter().any(|(name, value)| name.starts_with("grants.") && allows_more(name, value, &after[name]))

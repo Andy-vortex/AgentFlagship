@@ -5,7 +5,7 @@ import type {
 } from '@agent-office/shared';
 import { ORG_ROUTES } from '@agent-office/shared/org';
 import { kernelHttpError, kernelTransportError, type KernelError } from '../api/errors.ts';
-import { kernelFetch } from '../api/session.ts';
+import { VERSION_LIMIT_MS, kernelFetch } from '../api/session.ts';
 import { createFakeOrg, type FakeOrgMode } from './fakeServer.ts';
 
 /**
@@ -27,7 +27,7 @@ export type OrgApiError =
   /** No organization routes: ORG_SERVED is false, or a kernel without them (404 without a code, 501). */
   | { kind: 'unavailable' }
   /** Anything else, ready for describeFailure(). `code`, `path` and `problems` (400 INVALID_ORG: which field of what was sent, and every fault) are the kernel's. */
-  | { kind: 'failed'; code: string | null; error: KernelError; path?: string; problems?: OrgProblem[]; diagnostics?: OrgDiagnostic[]; payDifferences?: OrgPayDifference[] };
+  | { kind: 'failed'; code: string | null; error: KernelError; path?: string; problems?: OrgProblem[]; limits?: 'on' | 'off'; diagnostics?: OrgDiagnostic[]; payDifferences?: OrgPayDifference[] };
 
 export type OrgResult<T> = { ok: true; value: T } | { ok: false; error: OrgApiError };
 
@@ -40,17 +40,46 @@ export interface OrgAdapter {
   /** What importing this file would change; stores nothing. `file` is its text. */
   checkOrg(file: string): Promise<OrgResult<OrgCheckResponse>>;
   importOrg(body: OrgImportRequest): Promise<OrgResult<OrgSnapshot>>;
+  /** Turns the limits of an organization that cannot be read off; sent by the user's click only. */
+  switchOff(repair?: boolean): Promise<OrgResult<null>>;
   /** Whether turning enforcement on would do anything. */
   enforceable: boolean;
 }
 
 export type OrgFetch = (path: string, init?: RequestInit) => Promise<Response>;
 
-const failed = (error: KernelError, more: { path?: string; problems?: OrgProblem[]; diagnostics?: OrgDiagnostic[]; payDifferences?: OrgPayDifference[] } = {}): OrgApiError =>
+/** How long a request may take, down to the last word of its answer: as long as the question for the version before it (api/session.ts). */
+export const ORG_LIMIT_MS = VERSION_LIMIT_MS;
+
+/** The clock, so that a test need not wait for it. */
+export const orgClock: { after: (ms: number, run: () => void) => unknown; cancel: (timer: unknown) => void } = {
+  after: (ms, run) => setTimeout(run, ms),
+  cancel: (timer) => clearTimeout(timer as Parameters<typeof clearTimeout>[0]),
+};
+
+/** `work`, or a TimeoutError when it takes too long. Its signal stops what was not sent yet; what was may be done all the same. */
+async function inTime<T>(work: (signal: AbortSignal) => Promise<T>): Promise<T> {
+  const over = new AbortController();
+  let timer: unknown;
+  const late = new Promise<never>((_, reject) => {
+    timer = orgClock.after(ORG_LIMIT_MS, () => {
+      const why = new DOMException('no answer in time', 'TimeoutError');
+      over.abort(why);
+      reject(why);
+    });
+  });
+  try {
+    return await Promise.race([work(over.signal), late]);
+  } finally {
+    orgClock.cancel(timer);
+  }
+}
+
+const failed = (error: KernelError, more: { path?: string; problems?: OrgProblem[]; limits?: 'on' | 'off'; diagnostics?: OrgDiagnostic[]; payDifferences?: OrgPayDifference[] } = {}): OrgApiError =>
   ({ kind: 'failed', code: error.code ?? null, error, ...more });
 
 async function readError(res: Response): Promise<OrgApiError> {
-  let body: (Partial<ApiErrorResponse> & { path?: unknown; problems?: unknown; diagnostics?: unknown; payDifferences?: unknown }) | undefined;
+  let body: (Partial<ApiErrorResponse> & { path?: unknown; problems?: unknown; limits?: unknown; diagnostics?: unknown; payDifferences?: unknown }) | undefined;
   try {
     body = (await res.json()) as typeof body;
   } catch {
@@ -61,6 +90,8 @@ async function readError(res: Response): Promise<OrgApiError> {
   if (res.status === 501 || (res.status === 404 && (code === undefined || code === 'NOT_FOUND'))) return { kind: 'unavailable' };
   return failed(kernelHttpError(res.status, body, ''), {
     ...(typeof body?.path === 'string' ? { path: body.path } : {}),
+    // What is not said is taken for the worse: then the way out is offered.
+    ...(code === 'ORG_UNREADABLE' ? { limits: body?.limits === 'off' ? 'off' : 'on' } : {}),
     ...(Array.isArray(body?.problems) ? { problems: (body.problems as OrgProblem[]).filter((p) => typeof p?.path === 'string' && typeof p.message === 'string') } : {}),
     ...(Array.isArray(body?.diagnostics) ? { diagnostics: body.diagnostics as OrgDiagnostic[] } : {}),
     ...(Array.isArray(body?.payDifferences) ? { payDifferences: body.payDifferences as OrgPayDifference[] } : {}),
@@ -68,17 +99,26 @@ async function readError(res: Response): Promise<OrgApiError> {
 }
 
 export function createHttpOrgAdapter(fetchImpl: OrgFetch = kernelFetch, enforceable: boolean = ORG_ENFORCEABLE): OrgAdapter {
+  /** Always comes to an end: without an answer in time, or without one at all, it is a failure of that kind. */
   async function call<T>(route: { method: string; path: string }, body?: unknown): Promise<OrgResult<T>> {
+    try {
+      return await inTime((signal) => ask<T>(route, body, signal));
+    } catch (err) {
+      return { ok: false, error: failed(kernelTransportError(err)) };
+    }
+  }
+  async function ask<T>(route: { method: string; path: string }, body: unknown, signal: AbortSignal): Promise<OrgResult<T>> {
     let res: Response;
     try {
       res = await fetchImpl(route.path, {
-        method: route.method,
+        method: route.method, signal,
         ...(body === undefined ? {} : { body: JSON.stringify(body), headers: { 'Content-Type': 'application/json' } }),
       });
     } catch (err) {
       return { ok: false, error: failed(kernelTransportError(err)) };
     }
     if (!res.ok) return { ok: false, error: await readError(res) };
+    if (res.status === 204) return { ok: true, value: null as T };
     try {
       return { ok: true, value: (await res.json()) as T };
     } catch {
@@ -92,6 +132,7 @@ export function createHttpOrgAdapter(fetchImpl: OrgFetch = kernelFetch, enforcea
     exportOrg: (members) => call({ ...ORG_ROUTES.exportOrg, path: ORG_ROUTES.exportOrg.path + (members ? '' : '?members=false') }),
     checkOrg: (file) => call(ORG_ROUTES.checkOrg, { file }),
     importOrg: (body) => call(ORG_ROUTES.importOrg, body),
+    switchOff: (repair) => call({ ...ORG_ROUTES.switchOffOrg, path: ORG_ROUTES.switchOffOrg.path + (repair ? '?repair=true' : '') }),
     enforceable,
   };
 }
@@ -99,7 +140,7 @@ export function createHttpOrgAdapter(fetchImpl: OrgFetch = kernelFetch, enforcea
 /** For a kernel without the routes: answers without sending anything. */
 export function createUnservedOrgAdapter(): OrgAdapter {
   const no = () => Promise.resolve({ ok: false as const, error: { kind: 'unavailable' as const } });
-  return { getOrg: no, putOrg: no, getPresets: no, exportOrg: no, checkOrg: no, importOrg: no, enforceable: false };
+  return { getOrg: no, putOrg: no, getPresets: no, exportOrg: no, checkOrg: no, importOrg: no, switchOff: no, enforceable: false };
 }
 
 /**
