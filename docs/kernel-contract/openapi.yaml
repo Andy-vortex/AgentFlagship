@@ -553,7 +553,7 @@ paths:
       x-source: "packages/shared/src/local-projects.ts"
       x-events:
         - "LOCAL_COPY_PROGRESS"
-      description: "Deletes one copy no project uses, by the user's own decision. The first request never does: it is refused with what is in the copy (LOCAL_PROJECT_UNMERGED, `check`), and only its digest, sent back as `seen`, deletes. One whose deletion stopped in the middle (state half) goes on without it. Refused for the copy of a project. Refused as well (LOCAL_PROJECT_IN_USE, the message names what and where) while anything in it cannot be read, since then nobody can tell whether it changed. The look can be stopped with POST /api/local-projects/{id}/cancel (LOCAL_PROJECT_CANCELLED: nothing was deleted)."
+      description: "Deletes one copy no project uses, by the user's own decision. The first request never does: it is refused with what is in the copy (LOCAL_PROJECT_UNMERGED, `check`), and only its digest, sent back as `seen`, deletes. The same for one whose deletion stopped in the middle (state half): what was agreed to then is over, and the check is of what is left. Refused for the copy of a project. Refused as well (LOCAL_PROJECT_IN_USE, the message names what and where) while anything in it cannot be read, since then nobody can tell whether it changed. The look can be stopped with POST /api/local-projects/{id}/cancel (LOCAL_PROJECT_CANCELLED: nothing was deleted)."
       parameters:
         - name: "name"
           in: "path"

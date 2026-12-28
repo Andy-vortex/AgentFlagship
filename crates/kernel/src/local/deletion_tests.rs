@@ -10,11 +10,12 @@ use serde_json::{Value, json};
 
 use super::cleanup::moment::{self, Stage};
 use super::cleanup::{self, Name};
-use super::removal::{Job, Outcome};
+use super::registry::{self, Status};
+use super::removal::{self, Job, Outcome, Why};
 use super::removal_tests::{LIST, One, put, text, tree};
 use super::routes::tests::code;
 use super::watch::{self, Watch};
-use super::{lock, notes, registry, strays};
+use super::{lock, notes, settle, strays, tidy, work};
 use crate::orchestrator::local_run_tests::git as g;
 use crate::orchestrator::orphans;
 use crate::util::{NoRight, TestDir, dir_link, now_ms, test_dir};
@@ -53,13 +54,35 @@ async fn member(one: &One) -> (TestDir, PathBuf) {
     (temp, at.join("成员没提交的.txt"))
 }
 
-/// What a start does about members' folders and copies, in its order.
-async fn start_again(one: &One, temp: &Path) -> orphans::Swept {
+/// What a start and the work after it that nobody asks for do about members' folders and copies, in its order.
+async fn start_again(one: &One, temp: &Path) -> Vec<PathBuf> {
     let state = &one.w.state;
     let named = state.db.call(|conn| orphans::referenced(conn)).await.map_err(|e| e.message).unwrap();
-    let swept = orphans::sweep(temp, orphans::owner_of(&state.data_dir), &named);
-    cleanup::sweep(&state.data_dir, &state.db, now_ms(), cleanup::delete).await.unwrap();
-    swept
+    settle::recover_all(&state.data_dir, &state.db).await.unwrap();
+    let mut told: Vec<PathBuf> =
+        orphans::unaccounted(temp, orphans::owner_of(&state.data_dir), &named).into_iter().map(|one| one.path).collect();
+    cleanup::sweep(&state.data_dir, &state.db, now_ms()).await.unwrap();
+    if let Some(project) = one.project().await {
+        let renamed = going(one).exists() && notes::read(&state.data_dir).unwrap().moved.contains(&one.id);
+        let _ = tidy::tidy(state, &project, 1_000_000).await;
+        // A run that is wrapped up, and one that is planned by the clock.
+        let ending = work::lock_for(state, &project.mirror_path).await;
+        assert_eq!(ending.is_err(), renamed);
+        drop(ending);
+        let planned = work::hold(state, &one.user.to_string_lossy()).await;
+        if renamed && project.status == Status::Ready {
+            assert!(planned.err().unwrap().contains(&format!("{}.deleting", one.id)));
+        }
+    }
+    told.sort();
+    told
+}
+
+/// Everything in the folder of all copies but the notes about them.
+fn copies(one: &One) -> Vec<(PathBuf, Vec<u8>)> {
+    let mut all = tree(&one.w.data.join("local"));
+    all.retain(|(path, _)| path != Path::new("leftovers.json"));
+    all
 }
 
 fn half_way(dir: &Path) -> io::Result<()> {
@@ -67,31 +90,44 @@ fn half_way(dir: &Path) -> io::Result<()> {
     Err(io::ErrorKind::PermissionDenied.into())
 }
 
-// M1
+// Wherever a deletion was stopped: starts leave every file and every name as they were, and only the user goes on.
 #[tokio::test]
-async fn killed_at_any_step_the_next_start_leaves_what_a_member_had_not_committed() {
+async fn killed_at_any_step_no_start_takes_or_renames_anything() {
     let steps = [Stage::Marked, Stage::Asked, Stage::Renamed, Stage::Looked, Stage::Told, Stage::Noted];
     for step in steps.map(Some).into_iter().chain([None]) {
         for one in both("killed").await {
-            let (temp, file) = member(&one).await;
+            let (temp, _) = member(&one).await;
+            // The folder of a member of an ordinary project whose drive is away.
+            let away = temp.join("gone/.git/worktrees/checkout");
+            put(&temp, "agentoffice-run-0002/checkout/.git", &format!("gitdir: {}\n", away.display()));
+            put(&temp, "agentoffice-run-0002/checkout/成果.txt", "只在这里");
+            let trap = test_dir("deletion-trap");
+            put(&trap, "用户的.txt", "x");
+            dir_link(&one.mirror().join("链接"), &trap);
+            let outside = (tree(&temp), tree(&trap));
             let check = one.told().await;
             assert!(text(&check, "workTree").contains("程序自己不会删它"), "{check}");
-            let before = tree(&one.copy);
             let state = one.w.state.clone();
             let (id, seen) = (one.id.clone(), check["digest"].as_str().unwrap().to_string());
-            let find = id.clone();
-            let project = state.db.call(move |conn| Ok(registry::get(conn, &find)?)).await.map_err(|e| e.message).unwrap();
+            let project = one.project().await;
             assert_eq!(project.is_none(), is_leftover(&one));
             let (told, stopped) = tokio::sync::oneshot::channel();
             if let Some(step) = step {
                 moment::at(&one.w.data, step, move || told.send(()).is_ok());
             }
+            let first = seen.clone();
             let work = tokio::spawn(async move {
                 let (name, watch) = (Name::of(&id).unwrap(), Watch::alone());
                 let remove = if step.is_none() { half_way } else { cleanup::delete };
                 let job =
                     Job { data_dir: &state.data_dir, db: &state.db, name: &name, project: project.as_ref(), now: 1, watch: &watch, remove };
-                job.carry_out(&seen, async || Ok(())).await
+                // As the route tells it by the project.
+                let begins = async || {
+                    let (id, detail) = (id.clone(), format!(r#"{{"code":"{}","message":"x"}}"#, removal::FAILED));
+                    let told = state.db.call(move |conn| Ok(registry::set_status(conn, &id, Status::Failed, &detail)?)).await;
+                    told.map(|_| ()).map_err(|e| Why::new("x", e.message))
+                };
+                job.carry_out(&seen, begins).await
             });
             if step.is_some() {
                 tokio::time::timeout(HUNG, stopped).await.unwrap_or_else(|_| panic!("{step:?} was not reached")).unwrap();
@@ -100,35 +136,46 @@ async fn killed_at_any_step_the_next_start_leaves_what_a_member_had_not_committe
             } else {
                 assert!(matches!(work.await.unwrap(), Outcome::Half(_)));
             }
-            let is_gone = matches!(step, Some(Stage::Noted) | None);
+            let is_half = matches!(step, Some(Stage::Noted) | None);
+            let (left, row) = (copies(&one), one.project().await);
+            assert_eq!(going(&one).exists(), step != Some(Stage::Marked), "{step:?}");
 
             for start in 0..2 {
-                let swept = start_again(&one, &temp).await;
-                assert_eq!(fs::read_to_string(&file).unwrap(), "只在这里", "{step:?}, start {start}");
-                assert_eq!(swept.removed, Vec::<PathBuf>::new(), "{step:?}");
-                assert!(!going(&one).exists(), "{step:?}");
-                if is_gone {
-                    assert!(!one.copy.exists(), "{step:?}: the user had agreed, and it was not ended");
-                    assert_eq!(swept.kept, [temp.join("agentoffice-run-0001")], "{step:?}, start {start}: not told");
-                } else {
-                    assert!(tree(&one.copy) == before, "{step:?}: the copy is not what it was");
-                }
+                let told = start_again(&one, &temp).await;
+                assert!(copies(&one) == left, "{step:?}, start {start}: a copy is not what it was");
+                assert!((tree(&temp), tree(&trap)) == outside, "{step:?}, start {start}: a member's folder is not what it was");
+                assert_eq!(one.project().await, row, "{step:?}, start {start}");
+                let mut lost = vec![temp.join("agentoffice-run-0001"), temp.join("agentoffice-run-0002")];
+                lost.drain(..usize::from(step == Some(Stage::Marked)));
+                assert_eq!(told, lost, "{step:?}, start {start}: not told");
             }
-        }
-    }
-}
+            let listed = one.w.send("GET", LIST, Value::Null).await.1["copies"].clone();
+            if is_leftover(&one) {
+                let state = if is_half {
+                    "half"
+                } else if step == Some(Stage::Marked) {
+                    "checked"
+                } else {
+                    "renamed"
+                };
+                assert_eq!((listed.as_array().unwrap().len(), listed[0]["state"].as_str()), (1, Some(state)), "{step:?}: {listed}");
+            } else {
+                assert_eq!(listed, json!([]), "{step:?}");
+            }
 
-#[test]
-fn what_is_the_repository_of_a_copy_is_told_by_its_place() {
-    for (path, ours) in [
-        ("d/local/0123456789ab/mirror/.git", true),
-        ("d/local/0123456789ab.deleting/mirror/.git", true),
-        ("d/local/0123456789ab/.git", false),
-        ("d/local/my-project/mirror/.git", false),
-        ("d/work/0123456789ab/mirror/.git", false),
-        ("mirror/.git", false),
-    ] {
-        assert_eq!(super::is_git_of_a_copy(Path::new(path)), ours, "{path}");
+            // The yes from before is over, and what is there now goes by a new one only.
+            let url = if step == Some(Stage::Marked) { one.url.clone() } else { renamed(&one) };
+            for seen in ["", first.as_str()].iter().take(1 + usize::from(is_half)) {
+                let asked = ask(&one, &url, seen).await;
+                assert_eq!(code(&asked), (409, "LOCAL_PROJECT_UNMERGED"), "{step:?}: {asked:?}");
+                assert_eq!(asked.1["check"]["about"].to_string().contains("没删完就停下了"), is_half, "{step:?}: {asked:?}");
+                assert!(!is_half || copies(&one) == left, "{step:?}: went on without a yes");
+            }
+            let check = ask(&one, &url, "").await.1["check"].clone();
+            assert_eq!(ask(&one, &url, check["digest"].as_str().unwrap()).await, (200, json!({ "ok": true })), "{step:?}");
+            assert!(copies(&one).is_empty() && one.project().await.is_none(), "{step:?}");
+            assert!((tree(&temp), tree(&trap)) == outside, "{step:?}: more went than the copy");
+        }
     }
 }
 
@@ -192,7 +239,7 @@ async fn a_project_is_not_read_again_next_to_a_copy_that_has_another_name() {
     assert!(refused.1["error"].as_str().unwrap().contains(".deleting"), "{refused:?}");
     assert!(!one.copy.exists() && going(&one).exists());
     let folder = one.user.to_string_lossy().into_owned();
-    assert!(super::work::planning(&one.w.state, &folder).await.is_err());
+    assert!(work::planning(&one.w.state, &folder).await.is_err());
     assert!(!one.copy.exists());
 
     moment::give_it_back(&one.w.data);
@@ -587,23 +634,33 @@ async fn an_older_yes_is_none_to_a_copy_that_came_since() {
     notes::change(&one.w.data, |notes| notes.begin(old)).unwrap();
     put(&going(&one), "rest.txt", "x");
     let before = tree(&one.copy);
-    assert_eq!(code(&one.ask("").await), (409, "LOCAL_PROJECT_UNMERGED"));
-    assert!(tree(&one.copy) == before);
+    let check = one.told().await;
+    // The rest is in the way, is shown, and goes by a click of its own.
+    let refused = one.agree(&check).await;
+    assert!(code(&refused) == (409, "LOCAL_PROJECT_IN_USE") && refused.1["error"].as_str().unwrap().contains(".deleting"), "{refused:?}");
+    assert!(tree(&one.copy) == before && going(&one).exists());
+    let (_, seen) = one.w.send("GET", LIST, Value::Null).await;
+    assert_eq!((seen["copies"].as_array().unwrap().len(), seen["copies"][0]["state"].as_str()), (1, Some("half")), "{seen}");
+    let rest = format!("{LIST}/{}.deleting", one.id);
+    let told = ask(&one, &rest, "").await;
+    assert_eq!(ask(&one, &rest, told.1["check"]["digest"].as_str().unwrap()).await.0, 200);
+    assert!(tree(&one.copy) == before && !going(&one).exists());
+    assert_eq!(one.agree(&one.told().await).await.0, 200);
 }
 
-// The next start does not go on while somebody has the copy.
+// Another kernel on the same data folder may be deleting it right now.
 #[tokio::test]
-async fn a_start_waits_for_whoever_has_a_copy_that_was_half_deleted() {
+async fn half_a_copy_that_somebody_has_is_not_called_stopped() {
     let one = One::left_over("held").await;
     let old = notes::Cleared { id: one.id.clone(), path: "x".into(), bytes: None, why: "x".into(), at: 1, project: false, done: false };
     fs::rename(&one.copy, going(&one)).unwrap();
     notes::change(&one.w.data, |notes| notes.begin(old)).unwrap();
     let state = &one.w.state;
     let held = lock::project(&state.data_dir, &one.id).unwrap().unwrap();
-    let fates = cleanup::sweep(&state.data_dir, &state.db, now_ms(), cleanup::delete).await.unwrap();
-    assert!(matches!(fates.values().next(), Some(cleanup::Fate::Half(_))), "{fates:?}");
-    assert!(going(&one).join("mirror/说明.txt").exists());
+    let fates = cleanup::sweep(&state.data_dir, &state.db, now_ms()).await.unwrap();
+    assert!(matches!(fates.values().next(), Some(cleanup::Fate::Held(_))), "{fates:?}");
     drop(held);
-    cleanup::sweep(&state.data_dir, &state.db, now_ms(), cleanup::delete).await.unwrap();
-    assert!(!going(&one).exists());
+    let fates = cleanup::sweep(&state.data_dir, &state.db, now_ms()).await.unwrap();
+    assert_eq!(fates.values().next(), Some(&cleanup::Fate::Stopped));
+    assert!(going(&one).join("mirror/说明.txt").exists());
 }

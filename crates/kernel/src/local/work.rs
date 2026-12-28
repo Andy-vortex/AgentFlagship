@@ -122,8 +122,23 @@ pub struct Turn {
     _here: OwnedMutexGuard<()>,
 }
 
-/// A copy that did not get its name back from a deletion that was not carried out gets it now, before anyone takes it for
-/// missing and makes another one. `Err`: it still does not. For the holder of the lock.
+/// A copy that did not get its name back from a deletion that was not carried out keeps others from taking it for missing
+/// and making another one. Nobody asked for its name here, so it is left as it is: that takes a click of the user
+/// (`with_its_name`). For the holder of the lock.
+async fn has_its_name(state: &Shared, project: &LocalProject) -> Result<(), String> {
+    let (data, Some(name)) = (state.data_dir.clone(), Name::of(&project.id)) else { return Ok(()) };
+    let (at, this) = (data.clone(), name.clone());
+    match blocking(move || removal::is_renamed(&at, &this)).await? {
+        Ok(false) => Ok(()),
+        Ok(true) => Err(format!(
+            "程序里保存的那一份上次{}。里面的文件都还在。请先在这个项目里点「重新读取文件夹」，它会改回原来的名字；不要它的话，再点一次移除。",
+            removal::renamed(&data, &name)
+        )),
+        Err(error) => Err(format!("读不到程序里保存的那一份以前的删除记录：{error}。请重试。")),
+    }
+}
+
+/// The user wants the copy read again: then it gets its name back first. `Err`: it still does not.
 async fn with_its_name(state: &Shared, project: &LocalProject) -> Result<(), String> {
     let (data, Some(name)) = (state.data_dir.clone(), Name::of(&project.id)) else { return Ok(()) };
     let back = blocking(move || removal::take_back(&data, &name)).await?;
@@ -142,7 +157,7 @@ async fn take(state: &Shared, project: &LocalProject) -> Result<Turn, String> {
     loop {
         if let Some(file) = lock::project(&state.data_dir, &project.id).map_err(|e| no_lock(&e))? {
             let turn = Turn { _file: file, _here: here };
-            with_its_name(state, project).await?;
+            has_its_name(state, project).await?;
             return Ok(turn);
         }
         if state.orchestrator.shutting_down() {
@@ -175,20 +190,32 @@ pub async fn lock_for(state: &Shared, mirror: &Path) -> Result<Option<(LocalProj
 /// else has it or a run of the project works, in this process or another. A run that waits for the
 /// user's decision keeps a refresh out too; a deletion asks the user about it first (`undecided`).
 pub async fn claim(state: &Shared, project: &LocalProject, deleting: bool) -> ApiResult<Turn> {
+    let (turn, busy) = idle(state, project).await?;
+    // Who deletes it looks for it under both names. A run that waits for the user needs it under its own as well.
+    if !deleting {
+        with_its_name(state, project).await.map_err(|why| ApiError::conflict(why, Some("LOCAL_PROJECT_IN_USE")))?;
+    }
+    match busy {
+        Some(goals) if !deleting => Err(jobs::undecided(&goals)),
+        _ => Ok(turn),
+    }
+}
+
+/// The same for work the user did not ask for: refused as for a refresh, and the copy keeps the name it has.
+pub async fn claim_unasked(state: &Shared, project: &LocalProject) -> ApiResult<Turn> {
+    let (turn, busy) = idle(state, project).await?;
+    busy.map_or(Ok(turn), |goals| Err(jobs::undecided(&goals)))
+}
+
+/// The lock of a project nobody works on, and the goals of the runs that wait for the user.
+async fn idle(state: &Shared, project: &LocalProject) -> ApiResult<(Turn, Option<Vec<String>>)> {
     let here = turn(&project.mirror_path).try_lock_owned().map_err(|_| jobs::in_use())?;
     let file = lock::project(&state.data_dir, &project.id).map_err(|e| ApiError::internal(no_lock(&e)))?;
     let turn = Turn { _file: file.ok_or_else(jobs::in_use)?, _here: here };
     match busy(state, project).await.map_err(ApiError::internal)? {
-        None => {
-            // Who deletes it looks for it under both names.
-            if !deleting {
-                with_its_name(state, project).await.map_err(|why| ApiError::conflict(why, Some("LOCAL_PROJECT_IN_USE")))?;
-            }
-            Ok(turn)
-        }
+        None => Ok((turn, None)),
         Some(Busy::Working) => Err(jobs::in_use()),
-        Some(Busy::Undecided(_)) if deleting => Ok(turn),
-        Some(Busy::Undecided(goals)) => Err(jobs::undecided(&goals)),
+        Some(Busy::Undecided(goals)) => Ok((turn, Some(goals))),
     }
 }
 

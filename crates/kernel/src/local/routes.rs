@@ -357,7 +357,7 @@ async fn remove(
 }
 
 fn held(why: Why) -> ApiError {
-    let error = ApiError::conflict(format!("现在不能移除：{}。一个文件都没删。", why.said), Some("LOCAL_PROJECT_IN_USE"));
+    let error = ApiError::conflict(format!("现在不能移除：{}。这次一个文件都没删。", why.said), Some("LOCAL_PROJECT_IN_USE"));
     if why.detail.is_empty() { error } else { error.with("details", why.detail) }
 }
 
@@ -369,14 +369,17 @@ fn alone(state: &Shared, id: &str) -> ApiResult<FileLock> {
 
 /// Looks through the copy of `row` and refuses unless this is what the user agreed to. Changes nothing, but that a
 /// write-back that stopped half way is put right first. The answer is the name the copy has: its own, unless it did not
-/// get that back from a deletion that was not carried out.
+/// get that back from a deletion that was not carried out, or is what one that was stopped in the middle has left.
 async fn ask(state: &Shared, row: &LocalProject, seen: &str, watch: &Arc<Watch>) -> ApiResult<Name> {
     let _turn = work::claim(state, row, true).await?;
     drop(alone(state, &row.id)?);
     let (name, data) = (Name::of(&row.id).ok_or_else(not_found)?, state.data_dir.clone());
-    let name = blocking(move || match removal::take_back(&data, &name) {
-        Err(_) if removal::is_renamed(&data, &name).unwrap_or(false) => Ok(name.as_going()),
-        back => back.map(|()| name),
+    let name = blocking(move || {
+        if let Err(why) = removal::take_back(&data, &name) {
+            return if removal::is_renamed(&data, &name).unwrap_or(false) { Ok(name.as_going()) } else { Err(why) };
+        }
+        let is_rest = std::fs::symlink_metadata(name.path(&data)).is_err() && removal::begun(&data, &name.id)?.is_some();
+        Ok(if is_rest { name.as_going() } else { name })
     });
     let name = name.await.map_err(ApiError::internal)?.map_err(held)?;
     let (at, root) = (name.path(&state.data_dir), row.root_path.clone());
@@ -397,22 +400,13 @@ async fn ask(state: &Shared, row: &LocalProject, seen: &str, watch: &Arc<Watch>)
 /// `seen`: the digest of what the user was told and agreed to.
 async fn delete(state: Shared, id: String, seen: String) -> ApiResult<Response> {
     let row = load(&state, &id).await?;
-    let (data, target) = (state.data_dir.clone(), id.clone());
-    // Notes nobody can read are no proof that the user agreed: then they are asked, and told why it cannot be done (`ask`).
-    let begun = blocking(move || removal::is_begun(&data, &target)).await.map_err(ApiError::internal)?.unwrap_or(false);
-    let mut name = Name::of(&id).ok_or_else(not_found)?;
-    let whole = name.path(&state.data_dir);
-    // The user agreed before, and part of it is gone already. Another copy that came since is another question.
-    let resumes = begun && !whole.exists();
     if jobs::live(&id).running.is_some() {
         return Err(jobs::busy());
     }
     // One for both looks and what is between them: a stop at any moment before the first file goes is one.
     let watch = watch::open(&state, &id).ok_or_else(jobs::in_use)?;
-    if !resumes {
-        // Asked before the turn, which would drop an open question.
-        name = ask(&state, &row, &seen, &watch).await?;
-    }
+    // Asked before the turn, which would drop an open question.
+    let name = ask(&state, &row, &seen, &watch).await?;
     let (row, turn) = take(&state, &id, "DELETING").await?;
     let reading = alone(&state, &id)?;
     jobs::announce(&state, &row);
@@ -432,16 +426,7 @@ async fn delete(state: Shared, id: String, seen: String) -> ApiResult<Response> 
         watch: &watch,
         remove: cleanup::delete,
     };
-    let outcome = if begun && !resumes {
-        match job.finish().await {
-            Outcome::Gone => job.carry_out(&seen, begins).await,
-            other => other,
-        }
-    } else if resumes {
-        job.finish().await
-    } else {
-        job.carry_out(&seen, begins).await
-    };
+    let outcome = job.carry_out(&seen, begins).await;
     if matches!(outcome, Outcome::Held(_) | Outcome::Differs(_) | Outcome::Cancelled) {
         // Nothing was deleted: the project is what it was, whatever was said about it in between.
         let (target, status, detail) = (id.clone(), row.status, row.status_detail.clone());

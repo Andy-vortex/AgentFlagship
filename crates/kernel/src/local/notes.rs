@@ -3,8 +3,8 @@
 //! database that is lost or put back is what makes such copies. The settings show it.
 //!
 //! A deletion has two marks. `moved`: the copy has its other name and is looked through for the last time; not one file
-//! is gone, so a stop there is taken back. `cleared` that is not `done`: the user agreed to what was found, and it is
-//! being deleted; this is the only proof for it, and what the next start goes on by.
+//! is gone, so a stop there can be taken back. `cleared` that is not `done`: the user agreed to what was found, and it is
+//! being deleted; after a stop it says that what is there is half a copy. It is no yes to delete the rest.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -84,14 +84,16 @@ impl Notes {
     /// Writes down that `now` is deleted from here on.
     pub fn begin(&mut self, now: Cleared) {
         self.moved.remove(&now.id);
-        if self.begun(&now.id).is_none() {
-            self.cleared.push(now);
+        match self.cleared.iter_mut().find(|one| one.id == now.id && !one.done) {
+            // The rest of one that was stopped: what the whole of it took is still so.
+            Some(one) => (one.at, one.why) = (now.at, now.why),
+            None => self.cleared.push(now),
         }
     }
 
     pub fn finish(&mut self, id: &str) {
         self.cleared.iter_mut().filter(|one| one.id == id).for_each(|one| one.done = true);
-        // One that is not done is never dropped: it is needed to go on.
+        // One that is not done is never dropped: it says that what is there is half a copy.
         let mut too_many = self.cleared.iter().filter(|one| one.done).count().saturating_sub(LISTED);
         self.cleared.retain(|one| {
             let goes = one.done && too_many > 0;

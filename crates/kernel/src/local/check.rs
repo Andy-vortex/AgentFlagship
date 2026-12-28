@@ -23,7 +23,7 @@ use super::away::{self, Whereabouts};
 use super::cleanup::{self, Name};
 use super::publish::{HISTORY, JOURNAL, REPLACED, blocking};
 use super::registry::LocalProject;
-use super::removal::Why;
+use super::removal::{self, Why};
 use super::strays::{self, Seen, Tree};
 use super::watch::Watch;
 use super::{mirror, unmerged, work};
@@ -98,6 +98,8 @@ pub(super) struct Check {
     pub whole: u64,
     /// There is not even the beginning of a copy.
     pub is_nothing: bool,
+    /// What a deletion that was stopped in the middle has left.
+    pub is_rest: bool,
 }
 
 /// Something that could not be looked at: what it is, for the user, where, and what the system said.
@@ -148,6 +150,9 @@ impl Check {
     /// The sentences that go with the list.
     pub fn about(&self) -> Vec<String> {
         let mut said = Vec::new();
+        if self.is_rest {
+            said.push("这一份你以前确认过删除，但没删完就停下了，有一部分已经删掉。这里说的是剩下的，要删得重新确认。".to_string());
+        }
         if self.found.is_empty() {
             said.push("没有查到只在这一份里才有的东西。".to_string());
         }
@@ -208,6 +213,8 @@ async fn look_through(db: &Db, place: Place<'_>, project: Option<&LocalProject>,
     #[cfg(test)]
     cleanup::moment::reached(place.data_dir, cleanup::moment::Stage::Asked).await;
     let base = place.now.path(place.data_dir);
+    let (data, now) = (place.data_dir.to_path_buf(), place.now.clone());
+    let is_rest = now.is_going() && matches!(blocking(move || removal::begun(&data, &now.id)).await, Ok(Ok(Some(_))));
     let (mut found, mut stuck) = (Vec::new(), Vec::new());
     let mut no_answer = |found: &mut Vec<Found>, what: &'static str, at: &str, error: String| {
         found.push(Found::unknown(what, error.clone()));
@@ -308,6 +315,7 @@ async fn look_through(db: &Db, place: Place<'_>, project: Option<&LocalProject>,
         blocked: stuck,
         whole: everything.files.len() as u64,
         is_nothing: kept.is_nothing,
+        is_rest,
     };
     check.sum(place.asked, &strays::digest(&everything.files))
 }

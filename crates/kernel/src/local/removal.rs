@@ -4,7 +4,8 @@
 //! The copy gets another name first (`<id>.deleting`), in one step, so that there is never half a copy under the
 //! name of a project. There it is looked through once more, where nobody who knows its first name gets at it: found
 //! to be another one than the user agreed to, it gets its name back and stays. Then it is written down that it is being
-//! deleted, and only then the first file goes. What a stop in the middle leaves goes at the next start by that note.
+//! deleted, and only then the first file goes. What a stop in the middle leaves stays, until the user was asked about
+//! that as about a whole copy: the yes was for that one time. No start and no other work goes on with it.
 //!
 //! Until then the user can stop it as well (`watch`). A copy that does not get its name back is still all there: it is
 //! shown under the name it has, and can be deleted under it.
@@ -55,7 +56,7 @@ pub(super) enum Outcome {
     Held(Why),
     /// The user stopped it before the first file went. It is where it was.
     Cancelled,
-    /// Some of it is still there; the next start goes on.
+    /// Some of it is still there, until the user agrees once more.
     Half(String),
 }
 
@@ -69,11 +70,12 @@ pub(super) struct Job<'a> {
     pub remove: fn(&Path) -> io::Result<()>,
 }
 
-/// Whether the user agreed to the deletion of `id` before, and some of it is still there.
-pub(super) fn is_begun(data_dir: &Path, id: &str) -> Result<bool, Why> {
-    let begun = notes::read(data_dir).map_err(|e| Why::new("读不到以前的删除记录", e))?.begun(id).is_some();
-    let Some(name) = Name::of(id).filter(|_| begun) else { return Ok(false) };
-    files::stands(&name.as_going().path(data_dir)).map_err(|e| Why::new("它的位置不对", e))
+/// The deletion of `id` that was stopped in the middle, when some of the copy is still there.
+pub(super) fn begun(data_dir: &Path, id: &str) -> Result<Option<Cleared>, Why> {
+    let begun = notes::read(data_dir).map_err(|e| Why::new("读不到以前的删除记录", e))?.begun(id).cloned();
+    let (Some(name), Some(begun)) = (Name::of(id), begun) else { return Ok(None) };
+    let there = files::stands(&name.as_going().path(data_dir)).map_err(|e| Why::new("它的位置不对", e))?;
+    Ok(there.then_some(begun))
 }
 
 #[cfg(test)]
@@ -189,10 +191,8 @@ impl Job<'_> {
         noted.and_then(|noted| noted.map_err(|e| e.to_string())).map_err(|e| Why::new("没法记下要删它", e))
     }
 
-    /// Deletes what the user agreed to before. What of it is there by now says little, so it is not looked through again.
-    pub async fn finish(&self) -> Outcome {
-        // Nothing to stop any more, also where the user agreed at an earlier start.
-        self.watch.begins(self.watch.total());
+    /// Deletes what the user agreed to a moment ago.
+    async fn finish(&self) -> Outcome {
         let counting = tokio::spawn(count_down(self.watch.clone(), self.name.as_going().path(self.data_dir)));
         let done = self.to_the_end().await;
         counting.abort();
@@ -282,7 +282,7 @@ pub(super) fn is_renamed(data_dir: &Path, name: &Name) -> io::Result<bool> {
     Ok(!there(name.as_whole()) && there(name.as_going()) && notes::read(data_dir)?.moved.contains(&name.id))
 }
 
-/// Takes [`set_aside`] back. When that fails, the mark stays, and whoever has the copy next does it.
+/// Takes [`set_aside`] back. When that fails, the mark stays, and the user can try again (`take_back`).
 pub(super) fn put_back(data_dir: &Path, name: &Name) -> Result<(), Why> {
     let (whole, going) = (name.as_whole(), name.as_going());
     let stuck = |error: io::Error| Why::new(format!("{}。里面的文件都还在，可以再点一次移除", renamed(data_dir, name)), error);
@@ -300,7 +300,8 @@ pub(super) fn put_back(data_dir: &Path, name: &Name) -> Result<(), Why> {
     Ok(())
 }
 
-/// A copy that was only renamed, by a kernel that was stopped then, gets its name back before anyone asks about it.
+/// A copy that was only renamed, by a kernel that was stopped then, gets its name back before the user is asked about it
+/// or has it read again. By their click only: a start, a plan or a run leaves the name as it is.
 pub(super) fn take_back(data_dir: &Path, name: &Name) -> Result<(), Why> {
     let renamed = is_renamed(data_dir, name).map_err(|e| Why::new("读不到以前的删除记录", e))?;
     if renamed { put_back(data_dir, name) } else { Ok(()) }

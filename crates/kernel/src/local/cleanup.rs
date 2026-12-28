@@ -6,9 +6,10 @@
 //! listed: where they are, since when they have no project, and what was found in them (`check`). Only the user decides
 //! (`leftovers`), after they were told. How long a copy has been here changes nothing.
 //!
-//! A start goes on with one thing only: a deletion the user agreed to and that was stopped in the middle, by the note
-//! that was written before its first file went (`removal`). A folder of the name `<id>.deleting` without that note is a copy
-//! like any other, and neither of the two names says anything about the other.
+//! So a start deletes nothing and renames nothing, also not what is left of a deletion the user agreed to and that was
+//! stopped in the middle (`removal`): that yes was for that time. It is written down as half deleted, and the user is
+//! asked about what is left of it. A folder of the name `<id>.deleting` without the note of such a deletion is a copy like
+//! any other, and neither of the two names says anything about the other.
 //!
 //! No path is taken from the database or from inside a copy, and no link is followed.
 
@@ -24,8 +25,8 @@ use serde_json::json;
 use super::check;
 use super::notes::{self, Copy, State};
 use super::publish::blocking;
-use super::registry::{self, LocalProject, Status};
-use super::removal::{self, Job, Outcome, Why};
+use super::registry::{self, LocalProject};
+use super::removal::Why;
 use super::watch::Watch;
 use super::{files, lock, tidy};
 use crate::db::Db;
@@ -76,26 +77,24 @@ impl Name {
     }
 }
 
-/// What a start did about a copy.
+/// What a start found of a copy. It did nothing about it.
 #[derive(Debug, Clone, PartialEq)]
 pub(super) enum Fate {
     /// It is there, and the user is told of it.
     Listed,
     /// So is this one, but nobody could look into it, for this reason.
     Held(String),
-    /// A deletion that was still being checked was taken back: it has its first name again.
-    Back,
-    /// The user had agreed to it, and now it is gone.
-    Deleted,
-    /// Some of it is still there; the next start goes on.
-    Half(String),
+    /// A deletion that was stopped before the first file went: all of it is there, under its other name.
+    Renamed,
+    /// A deletion that was stopped in the middle: this is what is left.
+    Stopped,
 }
 
 /// In the background, once at a start.
 pub fn start(state: &Shared) {
     let state = state.clone();
     tokio::spawn(async move {
-        if let Err(error) = sweep(&state.data_dir, &state.db, util::now_ms(), delete).await {
+        if let Err(error) = sweep(&state.data_dir, &state.db, util::now_ms()).await {
             logging::warn("LOCAL", "没法确认哪些内部副本没有项目在用", json!({ "error": error }));
             let data = state.data_dir.clone();
             let _ = blocking(move || notes::change(&data, |notes| notes.problem = Some(error))).await;
@@ -104,15 +103,10 @@ pub fn start(state: &Shared) {
     });
 }
 
-/// Writes down which copies have no project and what is in those nobody looked into before, and goes on with the
-/// deletions the user agreed to. Nothing else is deleted. `Err`: nobody can say which ones have no project, and nothing
-/// was done. The answer is by the names the folders had.
-pub(super) async fn sweep(
-    data_dir: &Path,
-    db: &Db,
-    now: i64,
-    remove: fn(&Path) -> io::Result<()>,
-) -> Result<BTreeMap<String, Fate>, String> {
+/// Writes down which copies have no project, what is in those nobody looked into before, and which are half deleted.
+/// Every one of them stays as it is. `Err`: nobody can say which ones have no project. The answer is by the names of the
+/// folders.
+pub(super) async fn sweep(data_dir: &Path, db: &Db, now: i64) -> Result<BTreeMap<String, Fate>, String> {
     let data = data_dir.to_path_buf();
     // The folders first and the rows after: a project has its row before it has a folder.
     let found = blocking(move || look(&data)).await?.map_err(|e| e.to_string())?;
@@ -129,7 +123,11 @@ pub(super) async fn sweep(
             let still = |id: &str| here.iter().any(|name| name.going && name.id == id);
             over.iter().filter(|id| !still(id)).for_each(|id| notes.finish(id));
             notes.moved.retain(|id| still(id));
-            notes.copies.retain(|text, _| here.iter().any(|name| name.text() == *text && (name.going || !theirs.contains(name))));
+            // What was found in a copy is still so while it has its other name.
+            let moved = |text: &str| notes.moved.contains(text);
+            notes
+                .copies
+                .retain(|text, _| moved(text) || here.iter().any(|name| name.text() == *text && (name.going || !theirs.contains(name))));
             notes.clone()
         })
     });
@@ -139,14 +137,10 @@ pub(super) async fn sweep(
         let (begun, moved) = (before.begun(&name.id), before.moved.contains(&name.id));
         let known = before.copies.get(&name.text()).is_some_and(|copy| copy.state == State::Checked);
         let fate = if name.going && moved && !found.contains(&name.as_whole()) {
-            put_back(data_dir, name).await
-        } else if let Some(begun) = begun.filter(|_| name.going) {
-            // An older database may have brought the project back since the user deleted what looked like nobody's.
-            if owned.contains(name) && !begun.project {
-                Fate::Held("删到一半的时候，这个编号又有项目登记着了，程序没有接着删".into())
-            } else {
-                go_on(data_dir, db, name, now, remove).await
-            }
+            Fate::Renamed
+        } else if name.going && begun.is_some() {
+            // Another kernel may be deleting it right now.
+            hold(data_dir, &name.id).map_or_else(|why| Fate::Held(why.said), |_| Fate::Stopped)
         } else if owned.contains(name) && !name.going {
             continue;
         } else if known {
@@ -158,14 +152,16 @@ pub(super) async fn sweep(
         match &fate {
             Fate::Listed => {}
             Fate::Held(why) => logging::info("LOCAL", "没有项目在用的内部副本，现在没法查里面有什么", fields(why)),
-            Fate::Back => logging::info("LOCAL", "内部副本上次没有删成，已经改回原来的名字", fields("")),
-            Fate::Deleted => logging::info("LOCAL", "用户上次确认删除的内部副本，已经接着删完", fields("")),
-            Fate::Half(why) => logging::warn("LOCAL", "内部副本没有删干净，下次启动接着删", fields(why)),
+            Fate::Renamed => logging::warn("LOCAL", "内部副本上次没有删成，名字还没改回去，文件都还在", fields("")),
+            Fate::Stopped => logging::warn("LOCAL", "内部副本上次删到一半停下了，没有接着删，等用户再确认", fields("")),
         }
         match &fate {
             Fate::Held(why) => write_down(data_dir, name, now, State::Unchecked, Some(why)).await,
-            Fate::Half(why) => write_down(data_dir, name, now, State::Half, Some(why)).await,
-            Fate::Listed | Fate::Back | Fate::Deleted => {}
+            Fate::Stopped => {
+                let why = before.copies.get(&name.text()).filter(|copy| copy.state == State::Half).and_then(|copy| copy.why.as_deref());
+                write_down(data_dir, name, now, State::Half, Some(why.unwrap_or("程序在删完之前停了"))).await;
+            }
+            Fate::Listed | Fate::Renamed => {}
         }
         fates.insert(name.text(), fate);
     }
@@ -205,44 +201,6 @@ async fn first_look(data_dir: &Path, db: &Db, name: &Name, now: i64) -> Fate {
         record(data_dir, name, now, &check).await;
     }
     Fate::Listed
-}
-
-async fn put_back(data_dir: &Path, name: &Name) -> Fate {
-    let (_held, data, name) = match hold(data_dir, &name.id) {
-        Ok(held) => (held, data_dir.to_path_buf(), name.clone()),
-        Err(why) => return Fate::Held(why.said),
-    };
-    match blocking(move || removal::put_back(&data, &name)).await {
-        Ok(Ok(())) => Fate::Back,
-        Ok(Err(why)) => Fate::Held(why.said),
-        Err(error) => Fate::Held(error),
-    }
-}
-
-async fn go_on(data_dir: &Path, db: &Db, name: &Name, now: i64, remove: fn(&Path) -> io::Result<()>) -> Fate {
-    let _held = match hold(data_dir, &name.id) {
-        Ok(held) => held,
-        Err(why) => return Fate::Half(why.said),
-    };
-    match (Job { data_dir, db, name, project: None, now, watch: &Watch::alone(), remove }).finish().await {
-        Outcome::Gone => {}
-        Outcome::Half(why) | Outcome::Held(Why { said: why, .. }) => return Fate::Half(why),
-        Outcome::Differs(_) | Outcome::Cancelled => return Fate::Half("a deletion that was begun is not looked through again".into()),
-    }
-    // The project goes with it, unless it has got a new copy since.
-    let (id, whole) = (name.id.clone(), name.as_whole().path(data_dir));
-    let removed = db.call(move |conn| {
-        let stopped =
-            registry::get(conn, &id)?.is_some_and(|row| row.status == Status::Failed && row.status_detail.contains(removal::FAILED));
-        if stopped && !whole.exists() {
-            registry::remove(conn, &id)?;
-        }
-        Ok(())
-    });
-    if let Err(error) = removed.await {
-        logging::warn("LOCAL", "内部副本已经删完，但没能去掉项目登记", json!({ "copy": name.id, "error": error.message }));
-    }
-    Fate::Deleted
 }
 
 /// Writes down what was found in a copy without a project.

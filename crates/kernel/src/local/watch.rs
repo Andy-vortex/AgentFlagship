@@ -196,10 +196,6 @@ impl Watch {
         true
     }
 
-    pub fn total(&self) -> Option<u64> {
-        self.now().total
-    }
-
     /// So many files are still there, of a deletion.
     pub fn left(&self, left: u64) {
         let total = *self.now().total.get_or_insert(left);

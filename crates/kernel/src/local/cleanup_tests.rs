@@ -10,6 +10,7 @@ use crate::local::check::Check;
 use crate::local::journal::{self, Journal, JournalState};
 use crate::local::notes::{Cleared, Notes};
 use crate::local::registry::Consent;
+use crate::local::removal::{self, Job, Outcome};
 use crate::local::unmerged;
 use crate::orchestrator::local_run_tests::{Fixture, git as g};
 use crate::util::{TestDir, dir_link, test_dir};
@@ -128,7 +129,7 @@ impl Place {
     }
 
     async fn sweep(&self, now: i64) -> Result<BTreeMap<String, Fate>, String> {
-        sweep(&self.data, &self.db, now, delete).await
+        sweep(&self.data, &self.db, now).await
     }
 
     async fn look(&self, name: &str) -> Check {
@@ -213,7 +214,8 @@ async fn no_link_leads_out_of_the_data_folder() {
         dir_link(&half.join(at), &trap);
     }
     place.begun(ID, false);
-    assert_eq!(place.sweep(1).await.unwrap()[GONE_NAME], Fate::Deleted);
+    assert_eq!(place.sweep(1).await.unwrap()[GONE_NAME], Fate::Stopped);
+    assert!(matches!(place.agree(GONE_NAME, delete).await, Outcome::Gone));
     assert!(!there(&half));
     assert!(tree(&trap) == before, "a link inside the half deleted copy was followed");
     // The files or the repository of the copy are somewhere else: nobody can say what is in it.
@@ -238,8 +240,7 @@ async fn no_link_leads_out_of_the_data_folder() {
             if begun {
                 place.begun(ID, false);
             }
-            let fate = place.sweep(1).await.unwrap().remove(name).unwrap();
-            assert_ne!(fate, Fate::Deleted, "{name}");
+            assert!(place.sweep(1).await.unwrap().contains_key(name));
             assert!(!matches!(place.agree(name, delete).await, Outcome::Gone), "{name}");
             assert!(there(&link), "{name}: not ours to remove");
             assert!(tree(&trap) == before, "{name}");
@@ -254,7 +255,7 @@ async fn no_link_leads_out_of_the_data_folder() {
 }
 
 #[tokio::test]
-async fn nothing_goes_on_unless_the_registry_can_be_read_in_full() {
+async fn nothing_is_said_of_any_copy_unless_the_registry_can_be_read_in_full() {
     let user = test_dir("cleanup-registry-user");
     let place = Place::new("damaged");
     let half = place.copy(GONE_NAME).await;
@@ -277,7 +278,9 @@ async fn nothing_goes_on_unless_the_registry_can_be_read_in_full() {
     assert!(half.join("mirror/a.txt").exists());
     other.execute_batch("ROLLBACK").unwrap();
     drop(other);
-    assert_eq!(place.sweep(1).await.unwrap()[GONE_NAME], Fate::Deleted, "the same copy, once the database answers");
+    assert!(!place.notes().copies.contains_key(GONE_NAME));
+    assert_eq!(place.sweep(1).await.unwrap()[GONE_NAME], Fate::Stopped, "the same copy, once the database answers");
+    assert!(place.notes().copies.contains_key(GONE_NAME));
 
     // The registry can be read, but its index does not agree with it.
     let mut place = Place::new("index");
@@ -322,9 +325,9 @@ async fn a_copy_with_an_owner_is_not_left_over() {
     assert!(copy.join("mirror/a.txt").exists());
 }
 
-// What was nobody's when the user gave it up, and has a project again now.
+// Whether it was nobody's when the user gave it up and has a project again now, or went with its project.
 #[tokio::test]
-async fn a_begun_deletion_stops_for_a_project_that_came_back_and_ends_the_one_it_was_for() {
+async fn half_a_deletion_leaves_the_rest_of_the_copy_and_the_project() {
     for project in [false, true] {
         let place = Place::new("half-owned");
         let user = test_dir("cleanup-half-owned-user");
@@ -337,12 +340,7 @@ async fn a_begun_deletion_stops_for_a_project_that_came_back_and_ends_the_one_it
         }
         let fate = place.sweep(1).await.unwrap().remove(&going).unwrap();
         let rows = place.db.call(|conn| Ok(registry::list(conn)?.len())).await.map_err(|e| e.message).unwrap();
-        if project {
-            assert_eq!((fate, there(&half), rows), (Fate::Deleted, false, 0));
-        } else {
-            assert!(matches!(&fate, Fate::Held(why) if why.contains("有项目")), "{fate:?}");
-            assert!(half.join("mirror/a.txt").exists() && rows == 1);
-        }
+        assert_eq!((fate, half.join("mirror/a.txt").exists(), rows), (Fate::Stopped, true, 1), "{project}");
     }
 }
 
@@ -466,9 +464,9 @@ fn only_says_so(_dir: &Path) -> io::Result<()> {
     Ok(())
 }
 
-// The one thing a start deletes: what the user agreed to and what was stopped in the middle.
+// The yes was for that one time: no start goes on with it, and the rest is asked about like any other copy.
 #[tokio::test]
-async fn a_deletion_that_stops_half_way_is_told_and_goes_on_at_the_next_start() {
+async fn a_deletion_that_stops_half_way_is_told_and_waits_for_another_yes() {
     let place = Place::new("half");
     let copy = place.copy(ID).await;
     only_here(&copy, "a branch").await;
@@ -477,13 +475,21 @@ async fn a_deletion_that_stops_half_way_is_told_and_goes_on_at_the_next_start() 
     // Half a copy never has the name of a project.
     assert!(!copy.exists());
     assert!(going.join("report.json").exists() && !going.join("mirror/a.txt").exists());
+    let rest = tree(&going);
+    for start in 1..4 {
+        assert_eq!(place.sweep(start).await.unwrap()[GONE_NAME], Fate::Stopped);
+        assert!(tree(&going) == rest, "start {start}");
+        let notes = place.notes();
+        let note = &notes.copies[GONE_NAME];
+        assert!(note.state == State::Half && note.why.is_some() && note.since == 1);
+        assert!(!notes.cleared[0].done && notes.moved.is_empty());
+    }
+    let check = place.look(GONE_NAME).await;
+    assert!(check.is_rest && check.about()[0].contains("没删完就停下了"), "{check:?}");
     // "Done" is not believed while the folder is there.
-    let fates = sweep(&place.data, &place.db, 1, only_says_so).await.unwrap();
-    assert!(matches!(fates[GONE_NAME], Fate::Half(_)), "{fates:?}");
-    let notes = place.notes();
-    assert!(notes.copies[GONE_NAME].state == State::Half && !notes.cleared[0].done && notes.moved.is_empty());
-    place.setting("something_else", json!(ID).to_string()).await;
-    assert_eq!(place.sweep(2).await.unwrap()[GONE_NAME], Fate::Deleted);
+    assert!(matches!(place.agree(GONE_NAME, only_says_so).await, Outcome::Half(_)));
+    assert!(tree(&going) == rest);
+    assert!(matches!(place.agree(GONE_NAME, delete).await, Outcome::Gone));
     assert!(!going.exists());
     assert_eq!(place.sweep(3).await.unwrap(), BTreeMap::new());
     let notes = place.notes();
@@ -492,24 +498,36 @@ async fn a_deletion_that_stops_half_way_is_told_and_goes_on_at_the_next_start() 
     );
 }
 
-// Renamed for the last look, and stopped there: not one file is gone, so it is taken back.
+// Renamed for the last look, and stopped there: not one file is gone. Its name is not given back unasked either.
 #[tokio::test]
-async fn a_copy_that_was_only_renamed_gets_its_name_back() {
+async fn a_copy_that_was_only_renamed_is_left_as_it_is() {
     let place = Place::new("renamed");
     let copy = place.copy(ID).await;
-    let before = tree(&copy);
-    fs::rename(&copy, place.local().join(GONE_NAME)).unwrap();
+    place.sweep(1).await.unwrap();
+    let going = place.local().join(GONE_NAME);
+    fs::rename(&copy, &going).unwrap();
     notes::change(&place.data, |notes| notes.moved.insert(ID.into())).unwrap();
-    assert_eq!(place.sweep(1).await.unwrap()[GONE_NAME], Fate::Back);
-    assert!(tree(&copy) == before && !there(&place.local().join(GONE_NAME)));
-    assert!(place.notes().moved.is_empty() && place.notes().cleared.is_empty());
-    // Not over another copy.
-    fs::rename(&copy, place.local().join(GONE_NAME)).unwrap();
+    let before = tree(&going);
+    for start in 2..4 {
+        assert_eq!(place.sweep(start).await.unwrap(), BTreeMap::from([(GONE_NAME.to_string(), Fate::Renamed)]));
+        assert!(tree(&going) == before && !there(&copy), "start {start}");
+        let notes = place.notes();
+        assert!(notes.moved.contains(ID) && notes.cleared.is_empty());
+        // What was found in it is not forgotten.
+        assert_eq!((notes.copies[ID].since, notes.copies[ID].state), (1, State::Checked));
+    }
+    // By the user's click it is; and not over another copy.
+    let name = Name::parse(ID).unwrap();
+    removal::take_back(&place.data, &name).unwrap();
+    assert!(there(&copy) && !there(&going) && place.notes().moved.is_empty());
+    fs::rename(&copy, &going).unwrap();
     notes::change(&place.data, |notes| notes.moved.insert(ID.into())).unwrap();
     let other = place.copy(ID).await;
-    let fates = place.sweep(2).await.unwrap();
+    let whole = tree(&other);
+    removal::take_back(&place.data, &name).unwrap();
+    let fates = place.sweep(4).await.unwrap();
     assert_eq!((&fates[ID], &fates[GONE_NAME]), (&Fate::Listed, &Fate::Listed));
-    assert!(tree(&other) == before);
+    assert!(tree(&other) == whole && tree(&going) == before);
 }
 
 // Windows refuses to rename a folder with an open file in it; the copy stays whole.
@@ -703,7 +721,7 @@ async fn a_result_that_was_never_written_back_is_told_after_the_database_is_lost
     let before = tree(&copy);
     let elsewhere = test_dir("cleanup-new-db");
     let db = Db::start(crate::db::open_database(&elsewhere).unwrap().conn);
-    assert_eq!(sweep(&f.data, &db, 1, delete).await.unwrap()[&id], Fate::Listed);
+    assert_eq!(sweep(&f.data, &db, 1).await.unwrap()[&id], Fate::Listed);
     let note = notes::read(&f.data).unwrap().copies[&id].clone();
     assert!(note.found.iter().any(|one| one.kind == "branches" && one.text.contains(&run.candidate_branch)), "{note:?}");
     assert!(tree(&copy) == before);
@@ -732,21 +750,19 @@ async fn half_a_copy_and_a_whole_one_are_told_apart() {
             assert!(tree(&copy) == whole && tree(&half) == other);
             let fates = place.sweep(1).await.unwrap();
             assert_eq!(fates[ID], Fate::Listed);
-            assert_eq!(fates[GONE_NAME], if begun { Fate::Deleted } else { Fate::Listed }, "broken: {broken}");
-            assert_eq!(there(&half), !begun);
+            assert_eq!(fates[GONE_NAME], if begun { Fate::Stopped } else { Fate::Listed }, "broken: {broken}");
+            assert!(tree(&half) == other);
             assert!(tree(&copy) == whole);
-            if !begun {
-                // By a click of its own.
-                assert!(matches!(place.agree(GONE_NAME, delete).await, Outcome::Gone));
-                assert!(!there(&half) && tree(&copy) == whole);
-            }
+            // By a click of its own.
+            assert!(matches!(place.agree(GONE_NAME, delete).await, Outcome::Gone));
+            assert!(!there(&half) && tree(&copy) == whole);
         }
     }
 }
 
-// Wherever a deletion stops, the next start finishes it; and never takes what is left for a result.
+// Wherever a deletion stops, a start leaves what is left; and the user can have it deleted.
 #[tokio::test]
-async fn a_deletion_goes_on_from_every_file_it_can_stop_at() {
+async fn what_is_left_stays_from_every_file_a_deletion_can_stop_at() {
     let place = Place::new("every-file");
     let files: Vec<PathBuf> = {
         let copy = place.copy(ID).await;
@@ -765,8 +781,15 @@ async fn a_deletion_goes_on_from_every_file_it_can_stop_at() {
                 order.reverse();
             }
             order.iter().take(gone).for_each(|rel| fs::remove_file(half.join(rel)).unwrap());
+            let rest = tree(&half);
             let fates = place.sweep(1).await.unwrap();
-            assert_eq!(fates[GONE_NAME], Fate::Deleted, "{gone} files gone, backwards: {backwards}");
+            assert_eq!(fates[GONE_NAME], Fate::Stopped, "{gone} files gone, backwards: {backwards}");
+            assert!(tree(&half) == rest, "{gone} files gone, backwards: {backwards}");
+            if gone % 6 == 0 || gone == files.len() {
+                assert!(matches!(place.agree(GONE_NAME, delete).await, Outcome::Gone), "{gone} files gone, backwards: {backwards}");
+            } else {
+                fs::remove_dir_all(&half).unwrap();
+            }
             assert!(!half.exists());
         }
     }
@@ -797,6 +820,11 @@ fn only_the_last_deletions_are_kept() {
         notes.finish(&format!("{n:012}"));
     }
     assert!(notes.begun("000000000000").is_some());
+    // Another yes to the rest of it: one deletion still, and told as that of the last yes.
+    notes.begin(one(0));
+    notes.begin(Cleared { at: 7, why: "y".into(), ..one(0) });
+    let begun: Vec<_> = notes.cleared.iter().filter(|one| !one.done).map(|one| (one.at, one.why.as_str())).collect();
+    assert_eq!(begun, [(7, "y")]);
     let done: Vec<i64> = notes.cleared.iter().filter(|one| one.done).map(|one| one.at).collect();
     assert_eq!(done, (11..=60).collect::<Vec<i64>>());
 }

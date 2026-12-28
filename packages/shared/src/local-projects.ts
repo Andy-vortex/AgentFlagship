@@ -244,7 +244,7 @@ export interface LocalLeftover {
   path: string;
   /**
    * `unchecked`: nobody could look into it yet. `checked`: `found` is what was in it at `checkedAt`. `half`: a deletion
-   * the user agreed to stopped in the middle; the next start goes on, or the user does, without being asked again.
+   * the user agreed to stopped in the middle; what is left stays until they are asked about it and agree once more.
    * `renamed`: it was not deleted, but did not get its name back; all of it is there, and it can be deleted like any other.
    */
   state: 'unchecked' | 'checked' | 'half' | 'renamed';

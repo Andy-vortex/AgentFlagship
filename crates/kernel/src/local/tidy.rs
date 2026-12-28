@@ -69,7 +69,7 @@ async fn round(state: &Shared, failed: &mut HashSet<String>) {
 /// Packs the copy of `project` if it has at least `many` loose objects, or too many packs.
 pub(super) async fn tidy(state: &Shared, project: &LocalProject, many: u64) -> Result<Tidied, String> {
     // Refused while anyone has it, a run of it works, or one waits for the user.
-    let Ok(_turn) = work::claim(state, project, false).await else { return Ok(Tidied::InUse) };
+    let Ok(_turn) = work::claim_unasked(state, project).await else { return Ok(Tidied::InUse) };
     let Some(base) = files::base(&state.data_dir, &project.id) else { return Err("not a project id".into()) };
     let mirror = base.join(super::mirror::MIRROR_DIR);
     for dir in [&base, &mirror, &mirror.join(".git")] {

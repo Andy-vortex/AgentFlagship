@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
 
+use super::registry::{self, LocalProject};
 use super::routes::tests::{World, code, world};
 use super::work;
 use super::{cleanup, lock, notes};
@@ -69,6 +70,11 @@ impl One {
 
     pub async fn sql(&self, sql: &'static str) {
         self.w.state.db.call(move |conn| Ok(conn.execute_batch(sql)?)).await.map_err(|e| e.message).unwrap();
+    }
+
+    pub async fn project(&self) -> Option<LocalProject> {
+        let id = self.id.clone();
+        self.w.state.db.call(move |conn| Ok(registry::get(conn, &id)?)).await.map_err(|e| e.message).unwrap()
     }
 
     pub fn mirror(&self) -> PathBuf {
@@ -305,7 +311,7 @@ async fn a_copy_that_is_still_there_is_not_among_the_deleted_ones() {
     leftover.sql("INSERT INTO local_projects SELECT * FROM saved").await;
     let state = &leftover.w.state;
     cleanup::moment::works_again(&state.data_dir);
-    cleanup::sweep(&state.data_dir, &state.db, now_ms(), cleanup::delete).await.unwrap();
+    cleanup::sweep(&state.data_dir, &state.db, now_ms()).await.unwrap();
     let (_, seen) = leftover.w.send("GET", LIST, Value::Null).await;
     assert_eq!(seen["cleared"], json!([]), "{seen}");
     assert_eq!(seen["copies"].as_array().unwrap().len(), 1, "{seen}");
@@ -412,10 +418,11 @@ async fn the_first_request_deletes_nothing_whatever_it_carries() {
     }
 }
 
-// Of a project whose deletion was stopped: it tells that, a click ends it, and so does the next start.
+// Of a project whose deletion was stopped: it tells that, also after the next start, and a click ends it, once the user was
+// told what is left.
 #[tokio::test]
-async fn a_project_that_was_half_deleted_is_ended_by_a_click_or_by_the_next_start() {
-    for by_a_click in [true, false] {
+async fn a_project_that_was_half_deleted_waits_for_another_yes() {
+    for after_a_start in [false, true] {
         let one = One::new("half-project").await;
         let state = &one.w.state;
         put(&one.copy, "replaced/w1/说明.txt", "x");
@@ -432,11 +439,24 @@ async fn a_project_that_was_half_deleted_is_ended_by_a_click_or_by_the_next_star
             (Some("FAILED"), Some("LOCAL_PROJECT_DELETE_FAILED"))
         );
         cleanup::moment::works_again(&state.data_dir);
-        if by_a_click {
-            assert_eq!(one.ask("").await.0, 200);
-        } else {
-            cleanup::sweep(&state.data_dir, &state.db, now_ms(), cleanup::delete).await.unwrap();
+        let rest = tree(&half);
+        if after_a_start {
+            cleanup::sweep(&state.data_dir, &state.db, now_ms()).await.unwrap();
         }
+        // It is the rest of a project, and goes with that one only.
+        assert_eq!(one.w.send("GET", LIST, Value::Null).await.1["copies"], json!([]));
+        let there = one.w.send("DELETE", &format!("{LIST}/{}.deleting", one.id), Value::Null).await;
+        assert_eq!(code(&there), (409, "LOCAL_PROJECT_IN_USE"), "{there:?}");
+        // The first yes is none to the rest.
+        for query in [String::new(), format!("?seen={}", check["digest"].as_str().unwrap())] {
+            let again = one.ask(&query).await;
+            assert_eq!(code(&again), (409, "LOCAL_PROJECT_UNMERGED"), "{again:?}");
+            assert_eq!(again.1["check"]["path"].as_str().unwrap(), half.to_string_lossy());
+            assert!(again.1["check"]["about"][0].as_str().unwrap().contains("没删完就停下了"), "{again:?}");
+            assert!(tree(&half) == rest);
+        }
+        let digest = one.ask("").await.1["check"]["digest"].as_str().unwrap().to_string();
+        assert_eq!(one.ask(&format!("?seen={digest}")).await.0, 200);
         assert!(!half.exists());
         assert_eq!(one.w.send("GET", &one.url, Value::Null).await.0, 404);
         let (_, seen) = one.w.send("GET", LIST, Value::Null).await;

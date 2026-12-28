@@ -52,18 +52,25 @@ async fn list(State(state): State<Shared>) -> ApiResult<Response> {
             // It was to be deleted and was not, and is all there under this name.
             let renamed = name.is_going() && notes.moved.contains(&name.id) && notes.begun(&name.id).is_none();
             let note = notes.copies.get(&name.text()).or_else(|| notes.copies.get(&name.as_whole().text()).filter(|_| renamed));
-            // Of a project that has no other copy it is still the copy.
-            let of_a_project = owned.contains(name) && (!name.is_going() || renamed && !whole);
+            let begun = notes.begun(&name.id).filter(|_| name.is_going());
+            // Of a project that has no other copy it is still the copy, or the rest of it.
+            let of_a_project = owned.contains(name) && (!name.is_going() || !whole && (renamed || begun.is_some_and(|one| one.project)));
             // One that is being looked through for the last time is not left over.
             let being_deleted = renamed && watch::is_open(&state.data_dir, &name.id);
             if of_a_project || being_deleted || unsure && note.is_none() {
                 return None;
             }
             let why = if renamed { Some(removal::renamed(&state.data_dir, name)) } else { note.and_then(|note| note.why.clone()) };
+            let now = match note.map_or(Now::Unchecked, |note| note.state) {
+                _ if renamed => Now::Renamed,
+                // Also after the user had a look at what is left.
+                _ if begun.is_some() => Now::Half,
+                now => now,
+            };
             Some(json!({
                 "name": name.text(),
                 "path": name.path(&state.data_dir).to_string_lossy(),
-                "state": if renamed { Now::Renamed } else { note.map_or(Now::Unchecked, |note| note.state) },
+                "state": now,
                 "since": note.map(|note| note.since),
                 "why": why,
                 "found": note.map(|note| note.found.as_slice()).unwrap_or_default(),
@@ -113,11 +120,11 @@ async fn remove(
 
 /// The user stopped the look before anything was deleted.
 pub(super) fn stopped() -> ApiError {
-    ApiError::conflict("已取消，这一份什么都没有动", Some("LOCAL_PROJECT_CANCELLED"))
+    ApiError::conflict("已取消，这次什么都没有动", Some("LOCAL_PROJECT_CANCELLED"))
 }
 
 fn held(why: Why) -> ApiError {
-    let error = ApiError::conflict(format!("这一份现在不能删：{}。一个文件都没删。", why.said), Some("LOCAL_PROJECT_IN_USE"));
+    let error = ApiError::conflict(format!("这一份现在不能删：{}。这次一个文件都没删。", why.said), Some("LOCAL_PROJECT_IN_USE"));
     if why.detail.is_empty() { error } else { error.with("details", why.detail) }
 }
 
@@ -130,10 +137,13 @@ async fn let_go(state: Shared, name: String, seen: String) -> ApiResult<Response
         return Err(busy());
     }
     let (data, id) = (state.data_dir.clone(), name.id.clone());
-    let (found, begun) = blocking(move || (cleanup::look(&data), removal::is_begun(&data, &id))).await.map_err(ApiError::internal)?;
-    if !found.map_err(|e| ApiError::internal(e.to_string()))?.contains(&name) {
+    let (found, begun) = blocking(move || (cleanup::look(&data), removal::begun(&data, &id))).await.map_err(ApiError::internal)?;
+    let found = found.map_err(|e| ApiError::internal(e.to_string()))?;
+    if !found.contains(&name) {
         return Err(gone());
     }
+    let begun = if name.is_going() { begun.map_err(held)? } else { None };
+    let is_rest = begun.is_some_and(|one| one.project) && !found.contains(&name.as_whole());
     let watch = watch::open(&state, &name.id).ok_or_else(busy)?;
     let _held = cleanup::hold(&state.data_dir, &name.id).map_err(held)?;
     let reader = lock::no_readers(&state.data_dir, &name.id).map_err(|e| held(Why::new("没法确认有没有人在读它", e)))?;
@@ -144,26 +154,21 @@ async fn let_go(state: Shared, name: String, seen: String) -> ApiResult<Response
     let (data, this) = (state.data_dir.clone(), name.clone());
     let renamed = blocking(move || removal::is_renamed(&data, &this)).await.map_err(ApiError::internal)?;
     let renamed = renamed.map_err(|e| held(Why::new("读不到以前的删除记录", e)))?;
-    if owned && (!name.is_going() || renamed) {
+    if owned && (!name.is_going() || renamed || is_rest) {
         return Err(held(Why::new("它有项目在用，请在那个项目里移除", "")));
     }
     let now = util::now_ms();
     let job = Job { data_dir: &state.data_dir, db: &state.db, name: &name, project: None, now, watch: &watch, remove: cleanup::delete };
-    let outcome = if name.is_going() && begun.map_err(held)? {
-        // The user agreed before, and part of it is gone already.
-        job.finish().await
-    } else {
-        let check = check::look(&state.db, Place::of(&state.data_dir, &name), None, &watch).await.ok_or_else(stopped)?;
-        cleanup::record(&state.data_dir, &name, now, &check).await;
-        if let Some(why) = check.blocked() {
-            return Err(held(why));
-        }
-        if check.digest() != seen {
-            return Err(to_agree(&check, &seen));
-        }
-        job.carry_out(&seen, async || Ok(())).await
-    };
-    match outcome {
+    // What is left of one the user agreed to before is asked about like any other.
+    let check = check::look(&state.db, Place::of(&state.data_dir, &name), None, &watch).await.ok_or_else(stopped)?;
+    cleanup::record(&state.data_dir, &name, now, &check).await;
+    if let Some(why) = check.blocked() {
+        return Err(held(why));
+    }
+    if check.digest() != seen {
+        return Err(to_agree(&check, &seen));
+    }
+    match job.carry_out(&seen, async || Ok(())).await {
         Outcome::Gone => {
             logging::info("LOCAL", "用户删除了没有项目在用的内部副本", json!({ "copy": name.text() }));
             if !owned {
@@ -177,7 +182,7 @@ async fn let_go(state: Shared, name: String, seen: String) -> ApiResult<Response
         }
         Outcome::Half(why) => {
             cleanup::write_down(&state.data_dir, &name.as_going(), now, Now::Half, Some(&why)).await;
-            let said = "这一份没有删干净。下次启动程序时会接着删，你也可以再点一次删除";
+            let said = "这一份没有删干净，还剩下一部分。程序不会自己接着删，要删请再点一次删除，看过剩下的再确认";
             Err(ApiError::conflict(said, Some("LOCAL_PROJECT_DELETE_FAILED")).with("details", why))
         }
         Outcome::Held(why) => Err(held(why)),
