@@ -59,6 +59,30 @@ test('the camera moves first, then it is decided what is drawn in full, then the
   assert.ok(FRAME_ORDER.camera < FRAME_ORDER.detail && FRAME_ORDER.detail < 0);
 });
 
+test('who is near is worked out while the camera moves, and not once more when it has come to rest', async () => {
+  // The driver looks at everybody as at a ball of this size; nothing else in the room is one.
+  const { intersectsSphere } = THREE.Frustum.prototype;
+  let looks = 0;
+  THREE.Frustum.prototype.intersectsSphere = function (ball) {
+    if (ball.radius === 0.3) looks += 1;
+    return intersectsSphere.call(this, ball);
+  };
+  try {
+    await show({ cameraCommand: { seq: (props.cameraCommand?.seq ?? 0) + 1, move: { kind: 'zone', zone: 'desks', bounds: zoneBounds(base.plan, 'desks')! } } });
+    await frame(100);
+    await frame(100);
+    assert.ok(looks >= 20, `${looks} looks on the way`);
+    await settle();
+    looks = 0;
+    const { frame: number } = gl.info.render;
+    for (let i = 0; i < 5; i++) await frame(33);
+    assert.equal(gl.info.render.frame, number + 5, 'drawn all the same');
+    assert.equal(looks, 0);
+  } finally {
+    THREE.Frustum.prototype.intersectsSphere = intersectsSphere;
+  }
+});
+
 for (const ms of [16, 33, 66, 100, 250]) test(`no frame of ${ms} ms is drawn with what was decided for the one before`, async () => {
   let token = props.resetToken;
   let turns = 0;

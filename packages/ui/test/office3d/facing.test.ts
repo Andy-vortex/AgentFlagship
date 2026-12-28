@@ -119,6 +119,43 @@ test('glass, whose far side shows through, is drawn whole', () => {
   }
 });
 
+test('a new order is sent to the graphics card, or it would draw the old one cut as if it were the new one', () => {
+  const batch = bakedBatch(thing(), 1, true);
+  const [mesh] = batch.meshes;
+  const index = mesh.geometry.index!;
+  batch.setMatrices([at(0, 0, 0)]);
+  const [sent, order] = [index.version, [...index.array]];
+  batch.setMatrices([at(1, 2, 0)]);
+  assert.equal(index.version, sent, 'only moved along: the same order, nothing to send');
+  batch.setMatrices([at(1, 2, 90)]);
+  assert.notDeepEqual([...index.array], order);
+  assert.ok(index.version > sent, 'the turned one has its new order sent');
+});
+
+test('one put down as its own mirror image is drawn whole, and what stands beside it with it', () => {
+  const mirrored = at(2, 1, 40).multiply(new THREE.Matrix4().makeScale(-1, 1, 1));
+  for (const where of [[mirrored], [at(0, 0, 0), mirrored]]) {
+    const mesh = batchOf(...where);
+    const all = mesh.geometry.drawRange.count;
+    for (const c of CAMERAS) {
+      before(mesh, c);
+      assert.equal(mesh.geometry.drawRange.count, all, `from ${c.position.toArray().map(v => v.toFixed(1))}`);
+    }
+  }
+});
+
+test('what shows both its sides is drawn whole', () => {
+  const batch = bakedBatch(thing(), 1, true);
+  for (const m of batch.owned.materials) m.side = THREE.DoubleSide;
+  batch.setMatrices([at(0, 0, 0)]);
+  const [mesh] = batch.meshes;
+  const all = drawn(mesh);
+  for (const c of CAMERAS) {
+    before(mesh, c);
+    assert.equal(drawn(mesh), all);
+  }
+});
+
 test('things turned after they were put down, or moved corner by corner, are never cut by where they were', () => {
   const batch = bakedBatch(thing(), 1, true);
   const [mesh] = batch.meshes;
