@@ -431,3 +431,83 @@ async fn a_late_answer_leaves_the_sentence_waiting() {
     assert!(office.state.orchestrator.registry().all().is_empty());
     office.end().await;
 }
+
+/// A card in another conversation that nobody can read: whoever asks which cards still wait gets an error.
+async fn a_card_nobody_can_read(office: &Office) {
+    let (other, card) = waits_elsewhere(office).await;
+    let id = str_of(&card, "id");
+    let spoil = office.state.db.call(move |c| Ok(c.execute("UPDATE messages SET plan_payload_json = '{' WHERE id = ?", [id])?));
+    assert_eq!(spoil.await.unwrap(), 1);
+    assert!(office.state.db.call(|c| Ok(named(c, None)?)).await.is_err(), "{other}");
+}
+
+/// The status of `codex` in the last list of members the page was sent since the last call; `None` without one.
+fn told_of_codex(events: &[Value]) -> Option<Value> {
+    let last = events.iter().rfind(|e| e["type"] == "AGENTS_UPDATED")?;
+    Some(find_agent(last["agents"].as_array().unwrap(), "codex").unwrap()["status"].clone())
+}
+
+// Once it is stored that the sentence has begun, it begins: who else still waits is only told, and a failure there
+// stops nothing. The card has no second click.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_sentence_that_is_stored_as_begun_begins() {
+    let mut office = Office::new("codex", vec![]).await;
+    let said = falls_due(&office, LIGHT).await;
+    let card = office.cards().await[0].clone();
+    a_card_nobody_can_read(&office).await;
+    office.events();
+    approve(&office.state, &office.session, &yes(&card)).await.unwrap();
+    approve(&office.state, &office.session, &yes(&card)).await.unwrap();
+    ends(&office).await;
+    let cards = office.cards().await;
+    assert_eq!(cards.len(), 2, "started, and once: {cards:?}");
+    assert_eq!((&cards[0]["planPayload"]["status"], &cards[1]["planPayload"]["originMessageId"]), (&json!("APPROVED"), &json!(said)));
+    let events = office.events();
+    let shown = events.iter().find(|e| e["type"] == "MESSAGE_UPDATED" && e["message"]["id"] == card["id"]);
+    assert_eq!(shown.unwrap()["message"]["planPayload"]["status"], "APPROVED");
+    let states: Vec<&Value> = events.iter().filter(|e| e["type"] == "SESSION_UPDATED").map(|e| &e["session"]["planStatus"]).collect();
+    assert_eq!(states.last(), Some(&&json!("AWAITING_PLAN_APPROVAL")), "{states:?}");
+    assert_eq!(told_of_codex(&events), Some(json!("AWAITING_PLAN_APPROVAL")));
+    office.end().await;
+}
+
+// The page is told what became of the card, the conversation and the member, also where the cards cannot be read.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_page_is_told_that_nobody_waits_any_more() {
+    for unreadable in [false, true] {
+        for how in ["put away", "deleted"] {
+            let what = format!("{how}, unreadable: {unreadable}");
+            let mut office = Office::new("codex", vec![]).await;
+            falls_due(&office, LIGHT).await;
+            let card = office.cards().await[0].clone();
+            assert_eq!(stands_as(&office, "codex").await, "AWAITING_TURN_START", "{what}");
+            if unreadable {
+                a_card_nobody_can_read(&office).await;
+            }
+            office.events();
+            let session = format!("/api/sessions/{}", office.session);
+            if how == "deleted" {
+                let files = office.state.data_dir.join("uploads").join(&office.session);
+                std::fs::create_dir_all(&files).unwrap();
+                assert_eq!(office.ask("DELETE", &session, Value::Null).await.0, 200, "{what}");
+                let gone = async {
+                    while files.exists() {
+                        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+                    }
+                };
+                // Hang guard only.
+                tokio::time::timeout(std::time::Duration::from_secs(60), gone).await.expect("its files go with it");
+            } else {
+                let which = json!({ "planId": card["planPayload"]["planId"], "messageId": card["id"] });
+                assert_eq!(office.ask("POST", &format!("{session}/plan/cancel"), which).await.0, 200, "{what}");
+            }
+            let events = office.events();
+            assert_eq!(told_of_codex(&events), Some(json!("IDLE")), "{what}");
+            if how == "put away" {
+                let state = events.iter().rfind(|e| e["type"] == "SESSION_UPDATED").map(|e| &e["session"]["planStatus"]);
+                assert_eq!(state, Some(&json!("IDLE")), "{what}");
+            }
+            office.end().await;
+        }
+    }
+}

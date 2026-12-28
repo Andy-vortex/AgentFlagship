@@ -277,13 +277,15 @@ async fn update_session(State(state): State<Shared>, Path(id): Path<String>, hea
 }
 
 async fn delete_session(State(state): State<Shared>, Path(id): Path<String>) -> ApiResult<Response> {
-    let target = id.clone();
+    let (st, target) = (state.clone(), id.clone());
     let (deleted, waited) = state
         .db
         .call(move |conn| {
             let waited = unattended::named(conn, Some(&target))?;
             let deleted = repo::delete_session(conn, &target)?;
             if deleted {
+                // The due sentences that waited in it are gone with it, and nobody waits with them any more.
+                unattended::stand(&st, conn, &waited);
                 repo::forget_draft(conn, &target)?;
             }
             Ok((deleted, waited))
@@ -292,10 +294,9 @@ async fn delete_session(State(state): State<Shared>, Path(id): Path<String>) -> 
     if !deleted {
         return Err(ApiError::session_not_found());
     }
-    // The due sentences that waited in it are gone with it, and nobody waits with them any more.
-    if let Some(one) = waited.first().cloned() {
-        unattended::stands(&state, waited).await?;
-        state.announce_agents(Some(one)).await?;
+    if let Some(one) = waited.into_iter().next() {
+        // It is deleted, told or not: its files go as well.
+        let _ = state.announce_agents(Some(one)).await;
     }
     if !id.is_empty() && !id.contains('/') && !id.contains('\\') && !id.contains("..") {
         let dir = state.data_dir.join("uploads").join(&id);

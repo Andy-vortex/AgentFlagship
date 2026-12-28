@@ -14,8 +14,8 @@ use super::plans::{StepResult, UserRequest, agents_updated, emit, msg, new_plan_
 use super::scheduled_turn;
 use super::store::{self, MessagePatch};
 use crate::error::{ApiError, ApiResult};
-use crate::repo;
 use crate::server::Shared;
+use crate::{logging, repo};
 
 /// The CLIs `cli_args` knows arguments for. The same list is `SCHEDULE_READ_ONLY_CLIS` of packages/shared.
 pub const READ_ONLY_CLIS: [&str; 1] = ["claude"];
@@ -104,7 +104,7 @@ pub(super) async fn hold(state: &Shared, session_id: &str, supervisor: (&str, &s
                 None => None,
             };
             tx.commit()?;
-            // With the card in one step: a conversation that is deleted now takes this along as well (`stands`).
+            // With the card in one step: a conversation that is deleted now takes this along as well (`stand`).
             st.orchestrator.set_waits_to_start(&sup, true);
             Ok((message, session))
         })
@@ -132,17 +132,17 @@ pub(crate) fn named(conn: &Connection, session: Option<&str>) -> rusqlite::Resul
 }
 
 /// How `agents` stand once such a card is started, put away or deleted with its conversation: one waits on as long as a
-/// card names him, in whatever conversation. In one step with the cards, so that none comes in between.
-pub(crate) async fn stands(state: &Shared, agents: Vec<String>) -> ApiResult<()> {
-    let st = state.clone();
-    let settle = move |conn: &mut Connection| {
-        let named = named(conn, None)?;
-        for agent in &agents {
-            st.orchestrator.set_waits_to_start(agent, named.contains(agent));
-        }
-        Ok(())
-    };
-    state.db.call(settle).await
+/// card names him, in whatever conversation. In the job that changed the cards, so that none comes in between, and after
+/// its commit: it cannot fail, as what is stored by then has to go on. Where the cards cannot be read, nobody is said
+/// to wait.
+pub(crate) fn stand(state: &Shared, conn: &Connection, agents: &[String]) {
+    let named = named(conn, None).unwrap_or_else(|error| {
+        logging::warn("SCHEDULE", "没能核对还有谁在等你开始", json!({ "error": error.to_string() }));
+        Vec::new()
+    });
+    for agent in agents {
+        state.orchestrator.set_waits_to_start(agent, named.contains(agent));
+    }
 }
 
 /// The user's click on that card (`plan/approve`): the sentence starts once, as if they had typed it now. A plan that
@@ -168,6 +168,7 @@ pub(super) async fn start(state: &Shared, session_id: &str, card: &Value, req: &
             let origin = plan["originMessageId"].as_str().unwrap_or_default().to_string();
             let said = repo::get_message(&tx, &origin)?.filter(|m| m["sessionId"] == sid.as_str() && m["type"] == "USER_TEXT");
             let said = said.ok_or_else(|| ApiError::conflict("那句话已经不在了，请重新发一次。", None))?;
+            let supervisor = plan["heldTurn"]["supervisorId"].as_str().unwrap_or_default().to_string();
             plan["status"] = json!("APPROVED");
             let patch = MessagePatch { plan_payload: Some(plan), ..MessagePatch::default() };
             let message = store::update_message(&tx, &card_id, patch)?;
@@ -175,21 +176,22 @@ pub(super) async fn start(state: &Shared, session_id: &str, card: &Value, req: &
             let (status, progress) = super::planning::without_planning(&st, &tx, &sid)?;
             let session = store::set_status(&tx, &sid, status, progress)?;
             tx.commit()?;
-            Ok(Some((message, session, origin, str_of(&said, "content"))))
+            stand(&st, conn, std::slice::from_ref(&supervisor));
+            Ok(Some((message, session, origin, str_of(&said, "content"), supervisor)))
         })
         .await?;
-    // Another click was first.
-    let Some((message, session, origin, content)) = started else { return Ok(()) };
+    // From here to `spawn_directive` nothing may fail or wait: the card says that the sentence has begun, and no other
+    // click begins it. The route carries this to its end when the page goes away (`to_the_end`).
+    // `None`: another click was first.
+    let Some((message, session, origin, content, supervisor)) = started else { return Ok(()) };
     for (kind, key, value) in [("MESSAGE_UPDATED", "message", message), ("SESSION_UPDATED", "session", session)] {
         if let Some(value) = value {
             emit(state, kind, key, value);
         }
     }
-    let supervisor = plan["heldTurn"]["supervisorId"].as_str().unwrap_or_default();
-    stands(state, vec![supervisor.to_string()]).await?;
-    agents_updated(state, supervisor).await;
     let request = UserRequest { content, scheduled: true, started_by_user: true, ..UserRequest::default() };
     spawn_directive(state.clone(), session_id.to_string(), request, Vec::new(), origin);
+    agents_updated(state, &supervisor).await;
     Ok(())
 }
 
