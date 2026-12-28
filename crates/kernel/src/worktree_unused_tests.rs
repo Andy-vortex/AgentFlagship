@@ -385,6 +385,35 @@ async fn what_another_kernel_deletes_meanwhile_is_no_second_entry() {
     assert!(all.iter().filter(|one| dirs.contains(&one.path)).all(|one| one.state == State::Removed), "{all:?}");
 }
 
+/// Which entry a folder has does not go by the name the system resolves it to in the moment another kernel renames it.
+#[tokio::test]
+async fn a_folder_that_is_renamed_in_that_moment_has_the_same_entry() {
+    use crate::worktree_quarantine::tests::by_then::{over, renamed};
+    let at = started("wu-moment").await;
+    let dir = at.member("gone", "m1").await;
+    let none = HashSet::new();
+    let list_of = at.trees.list_of_leftovers();
+    let look = |moment: Option<&Path>| {
+        let scan = at.trees.unused(Some(&none), vec![]);
+        if let Some(now) = moment {
+            renamed(&dir, now);
+        }
+        list_of.change(|all| enter(all, scan.found, Some(&none), &at.trees)).unwrap();
+    };
+    look(None);
+    let before = list(&at.data);
+    let going = dir.with_file_name("m1.deleting");
+    fs::rename(&dir, &going).unwrap();
+    renamed(&dir, &going);
+    assert_eq!(path_key(&dir).last().unwrap(), "m1.deleting", "this is how the system tells it");
+    // The entry is asked for in that moment, and what was found is not.
+    look(Some(&going));
+    over();
+    let after = list(&at.data);
+    assert_eq!(after.len(), before.len(), "{after:?}");
+    assert_eq!(entry(&at.data, &dir).now_at.as_deref(), Some(&*going));
+}
+
 /// Nobody may take "not looked yet" or "could not be put down" for "nothing left over".
 #[tokio::test]
 async fn that_nothing_is_left_over_is_only_said_after_a_whole_look() {
@@ -427,6 +456,15 @@ async fn that_nothing_is_left_over_is_only_said_after_a_whole_look() {
     fs::remove_dir(&lock).unwrap();
     fs::write(list.path(), "{").unwrap();
     assert!(matches!(list.read(), Listed::NotUpdated { why, .. } if why.contains("读不了")));
+    // What was on it is not known any more, a registration that is there still for one, until somebody saw to it.
+    for _ in 0..2 {
+        at.again().await;
+        assert!(matches!(list.read(), Listed::NotUpdated { why, entries } if why.contains("坏了") && entries.len() == 1));
+    }
+    let broken = |entry: &fs::DirEntry| entry.file_name().to_string_lossy().contains(".broken-");
+    let aside: Vec<_> = fs::read_dir(&*at.data).unwrap().map(Result::unwrap).filter(broken).collect();
+    assert_eq!(aside.len(), 1);
+    fs::remove_file(aside[0].path()).unwrap();
     // As the window gets it.
     at.again().await;
     let told = serde_json::to_value(list.read()).unwrap();

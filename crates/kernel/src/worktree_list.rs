@@ -18,13 +18,17 @@ use std::{fs, io, thread};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use super::leftovers::{Whereabouts, is_there, whereabouts};
+use super::leftovers::{Whereabouts, has_registration, is_there, whereabouts};
 use crate::{fsutil, logging, util};
 
 pub const FILE: &str = "worktree-leftovers.json";
 const VERSION: i64 = 1;
 /// After so long a wait for another program the log says what is waited for.
 const PATIENCE: Duration = Duration::from_secs(10);
+/// Why something is on the list that is no folder. It has no registration.
+pub(super) const STRAY: &str = "不是程序放在这里的文件，没法确认是谁的、还要不要";
+/// How a note begins that is true only for as long as the folder cannot be seen.
+pub(super) const UNSEEN: &str = "现在看不到它：";
 /// How the look of this start ended, by list: when it was done, or why the list is not up to date.
 static CHECKED: Mutex<BTreeMap<PathBuf, Result<i64, String>>> = Mutex::new(BTreeMap::new());
 
@@ -96,7 +100,7 @@ pub enum Listed {
 }
 
 impl Listed {
-    /// Whether it is sure that nothing is left over: no folder, and no registration of one.
+    /// Whether it was sure at that look that nothing is left over: no folder, and no registration of one.
     #[cfg_attr(not(test), allow(dead_code))] // For the window that offers to delete leftovers (WP1-UI).
     pub fn nothing(&self) -> bool {
         let over = |one: &Leftover| one.still_registered || !matches!(one.state, State::Gone | State::Used | State::Removed);
@@ -108,6 +112,15 @@ impl Leftover {
     /// Where the folder is now.
     pub fn place(&self) -> &Path {
         self.now_at.as_deref().unwrap_or(&self.path)
+    }
+
+    /// When the folder is gone: whether the project has a registration of it still, or `Err` when that cannot be told.
+    /// After a deletion that saw to it there is none.
+    pub(super) fn has_registration(&self) -> Result<bool, String> {
+        if self.why == STRAY || self.state == State::Removed && !self.still_registered {
+            return Ok(false);
+        }
+        has_registration(&self.path, self.repository.as_deref(), self.registration.as_deref())
     }
 
     /// For [`super::leftovers::look`] and [`super::Worktrees::remove`]. The list knows since the last start only where it
@@ -318,6 +331,20 @@ impl List {
             self.save(&all).map_err(|e| format!("写不进去：{e}"))?;
         }
         Ok(answer)
+    }
+
+    /// The lists that were put aside. What was on them, like a registration that is there still, may be on no other.
+    pub(super) fn aside(&self) -> io::Result<Vec<PathBuf>> {
+        let begin = format!("{}.broken-", self.0.file_stem().unwrap_or_default().to_string_lossy());
+        let mut found = Vec::new();
+        for entry in fs::read_dir(self.0.parent().unwrap_or(Path::new(".")))? {
+            let entry = entry?;
+            if entry.file_name().to_string_lossy().starts_with(&begin) {
+                found.push(entry.path());
+            }
+        }
+        found.sort();
+        Ok(found)
     }
 
     /// A file that is no list is put aside under another name, which is returned, so that there can be one again.

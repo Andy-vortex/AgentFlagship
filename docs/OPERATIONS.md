@@ -24,7 +24,7 @@
 | Skill 文件 | `skills/*.md`（项目里还可以有 `.agenthub/skills/*.md`） |
 | 主控的 MCP 配置 | `mcp/supervisor-mcp.json` |
 | 执行成员的 Git 工作树 | `worktrees/<会话ID>/…` |
-| 不再使用的工作树清单 | `worktree-leftovers.json`（坏了会另存成 `worktree-leftovers.broken-<时间>.json` 再重建）；旁边的 `worktree-leftovers.lock`、`worktree-leftovers.<编号>.lock` 是写清单和删除时用的锁，不用备份 |
+| 不再使用的工作树清单 | `worktree-leftovers.json`（坏了会另存成 `worktree-leftovers.broken-<时间>.json` 再重建；这个文件还在时，程序不会说“没有残留”，看过以后删掉或移走）；旁边的 `worktree-leftovers.lock`、`worktree-leftovers.<编号>.lock` 是写清单和删除时用的锁，不用备份 |
 | 本地文件夹项目的内部副本和写回备份 | `local/<项目编号>/`：`mirror/` 是副本，`journal/` 是没写完的那次写回，`history/` 是撤销要用的备份，`replaced/` 是选择覆盖时被换下的你的版本 |
 | 本地文件夹项目的锁 | `local-locks/`（空文件，不用备份） |
 

@@ -536,12 +536,16 @@ pub(crate) fn lexical(path: &Path) -> PathBuf {
 /// The form paths are stored and compared in: absolute, real (links and Windows short names
 /// resolved as far as the path exists), without the `\\?\` prefix (as `git_run::realpath`).
 pub fn resolve(path: &Path) -> PathBuf {
+    #[cfg(not(test))]
+    use std::fs::canonicalize;
+    #[cfg(test)]
+    use tests::by_then::canonicalize;
     let path = lexical(path);
     // The deepest part that exists is resolved; the missing rest is appended as written.
     let mut rest = Vec::new();
     let mut existing = path.as_path();
     loop {
-        if let Ok(real) = std::fs::canonicalize(existing) {
+        if let Ok(real) = canonicalize(existing) {
             let mut out = plain(&real);
             out.extend(rest.iter().rev());
             return out;

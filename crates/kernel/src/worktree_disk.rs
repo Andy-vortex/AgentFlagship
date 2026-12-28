@@ -426,6 +426,26 @@ pub(super) fn registrations(common: &Path, dir: &Path) -> Result<Vec<PathBuf>, S
     Ok(found)
 }
 
+/// The git folder that the work trees of `repository` have in common, as far as the disk tells it.
+pub(super) fn common_of(repository: &Path) -> Option<PathBuf> {
+    if repository.join("objects").is_dir() && repository.join("HEAD").is_file() {
+        return Some(repository.to_path_buf());
+    }
+    let git = repository.ancestors().map(|at| at.join(".git")).find(|git| fs::symlink_metadata(git).is_ok())?;
+    if git.is_dir() {
+        return Some(git);
+    }
+    // A submodule or a linked work tree.
+    let text = fs::read_to_string(&git).ok()?;
+    let own = git.parent()?.join(text.lines().next()?.strip_prefix("gitdir:")?.trim());
+    let common = match fs::read_to_string(own.join("commondir")) {
+        Ok(to) => own.join(to.trim()),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => own,
+        Err(_) => return None,
+    };
+    common.is_dir().then_some(common)
+}
+
 /// The work tree the registration `own` is for; `None` when it names none (git removes such a one by itself).
 pub(super) fn registered(own: &Path) -> Result<Option<PathBuf>, String> {
     let text = match fs::read_to_string(own.join("gitdir")) {
