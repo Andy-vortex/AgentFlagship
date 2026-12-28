@@ -2,7 +2,7 @@
 openapi: "3.1.0"
 info:
   title: "AgentFlagship kernel HTTP interface"
-  version: "2"
+  version: "3"
   description: "Normative HTTP interface specification, frozen from baseline commit 5cd67ea and maintained by hand since the TypeScript kernel was removed. Routes are implemented by the Rust kernel and verified by CONTRACT_OPERATIONS in crates/kernel/src/server.rs and packages/kernel-conformance. info.version is the protocolVersion. Prose: docs/kernel-contract/README.md."
 servers:
   - url: "http://127.0.0.1:{port}"
@@ -2838,7 +2838,7 @@ paths:
         - "SCHEDULE_RUN_ADDED"
         - "SCHEDULE_UPDATED"
         - "MESSAGE_ADDED"
-      description: "Posts the sentence now, also for a task that is switched off, after the same checks as a due slot. The answer is the run row: posted, or skipped with the reason (never an error, never queued). What follows is a turn like any the user starts by typing: a plan waits for the user's approval. The task's own slots do not move."
+      description: "Posts the sentence now, also for a task that is switched off, after the same checks as a due slot. The answer is the run row: posted, or skipped with the reason (never an error, never queued). What follows is the turn of a due slot: only what the kernel holds to reading is called, and a plan or a sentence that was not begun waits for the user. The task's own slots do not move."
       parameters:
         - name: "id"
           in: "path"
@@ -3968,9 +3968,18 @@ paths:
               schema:
                 allOf:
                   - $ref: "#/components/schemas/ApiErrorResponse"
+                  - type: "object"
+                    properties:
+                      refusals:
+                        description: "With `ORG_ASSIGNMENT_REFUSED`: every task that a position keeps the chosen member from."
+                        type: "array"
+                        items:
+                          $ref: "#/components/schemas/OrgAssignmentRefusal"
                 x-codes:
                   - "SHOWN_CHANGED"
                   - "SHOWN_MISSING"
+                  - "ORG_ASSIGNMENT_REFUSED"
+                  - "ORG_NO_WORKERS"
         "500":
           $ref: "#/components/responses/InternalError"
   "/api/sessions/{id}/plan/cancel":
@@ -6047,6 +6056,7 @@ components:
             - "IDLE"
             - "PLANNING"
             - "AWAITING_PLAN_APPROVAL"
+            - "AWAITING_TURN_START"
             - "RUNNING"
             - "REWORKING"
             - "OFFLINE"
@@ -8939,7 +8949,10 @@ components:
                   $ref: "#/components/schemas/LineupEntry"
             - type: "null"
         limits:
-          type: "null"
+          description: "What positions keep from being done as the card is now. `null` while the organization is not enforced."
+          anyOf:
+            - $ref: "#/components/schemas/PlanLimits"
+            - type: "null"
       required:
         - "digest"
         - "kind"
@@ -8948,6 +8961,66 @@ components:
         - "cost"
         - "routes"
         - "limits"
+    PlanLimits:
+      type: "object"
+      properties:
+        refused:
+          description: "The tasks given to a member who may not take them."
+          type: "array"
+          items:
+            $ref: "#/components/schemas/OrgAssignmentRefusal"
+        nobody:
+          description: "The tasks given to nobody, which no member may take. The supervisor does not step in."
+          type: "array"
+          items:
+            type: "object"
+            properties:
+              taskId:
+                type: "string"
+              message:
+                type: "string"
+            required:
+              - "taskId"
+              - "message"
+      required:
+        - "refused"
+        - "nobody"
+    OrgAssignmentRefusal:
+      type: "object"
+      properties:
+        taskId:
+          type: "string"
+        agentId:
+          type: "string"
+        rule:
+          enum:
+            - "P1"
+            - "P2"
+            - "P3"
+            - "P4"
+            - "P5"
+            - "P6"
+            - "P7"
+            - "P8"
+            - "P9"
+            - "P10"
+            - "P11"
+            - "P12"
+            - "P13"
+            - "G1"
+            - "G2"
+        positionId:
+          anyOf:
+            - type: "string"
+            - type: "null"
+        message:
+          type: "string"
+      required:
+        - "taskId"
+        - "agentId"
+        - "rule"
+        - "positionId"
+        - "message"
     PlanApproveRequest:
       type: "object"
       properties:
@@ -9109,6 +9182,26 @@ components:
         targetPath:
           type: "string"
           description: "Its full path."
+        heldTurn:
+          type: "object"
+          description: "No plan but a scheduled sentence that was not begun: its supervisor cannot be held to reading while the user is away. proposedTasks is empty and originalGoal is the sentence. plan/approve with messageId and revisionCount starts it, plan/cancel puts it away, plan/revise refuses it."
+          properties:
+            reason:
+              const: "supervisor_not_read_only"
+            trigger:
+              enum:
+                - "scheduled"
+                - "manual"
+              description: "Whether the sentence fell due, or the user pressed 立即运行."
+            supervisorId:
+              type: "string"
+            supervisorName:
+              type: "string"
+          required:
+            - "reason"
+            - "trigger"
+            - "supervisorId"
+            - "supervisorName"
         planMarkdown:
           type: "string"
         proposedTasks:
@@ -9291,6 +9384,10 @@ components:
                 type: "string"
               messageId:
                 type: "string"
+              held:
+                type: "boolean"
+                const: true
+                description: "No plan, but a due sentence that waits to be started (planPayload.heldTurn)"
             required:
               - "sessionId"
               - "planId"
@@ -10525,6 +10622,7 @@ components:
             - "IDLE"
             - "PLANNING"
             - "AWAITING_PLAN_APPROVAL"
+            - "AWAITING_TURN_START"
             - "EXECUTING"
             - "COMPLETED"
         progress:

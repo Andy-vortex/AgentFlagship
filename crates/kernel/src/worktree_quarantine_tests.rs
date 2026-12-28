@@ -491,3 +491,29 @@ async fn non_array_and_read_failure_degrade_and_deduplicate_warnings() {
     assert!(db_list.list().await.is_empty());
     assert_eq!(db_list.warn_count_for_test(), 1, "repeated identical read failure is deduplicated");
 }
+
+/// Windows resolves a path to the name the folder has when it is asked for, which is after it was found. This is how a test
+/// has somebody rename it in between.
+pub(crate) mod by_then {
+    use std::cell::RefCell;
+    use std::path::{Path, PathBuf};
+
+    thread_local! {
+        static RENAMED: RefCell<Option<(PathBuf, PathBuf)>> = const { RefCell::new(None) };
+    }
+
+    /// The next time that `path` is resolved on this thread, its name is that of `now`.
+    pub(crate) fn renamed(path: &Path, now: &Path) {
+        RENAMED.set(Some((path.to_path_buf(), now.to_path_buf())));
+    }
+
+    /// Nobody asked in that moment.
+    pub(crate) fn over() {
+        RENAMED.set(None);
+    }
+
+    pub(crate) fn canonicalize(path: &Path) -> std::io::Result<PathBuf> {
+        let now = RENAMED.with_borrow_mut(|how| how.take_if(|(from, _)| from == path));
+        std::fs::canonicalize(now.as_ref().map_or(path, |(_, now)| now))
+    }
+}

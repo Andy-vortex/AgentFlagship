@@ -27,7 +27,7 @@ use tokio::sync::Semaphore;
 use tokio::task::JoinSet;
 use tokio::time::Instant;
 
-use super::leftovers::{self, GOING, Item, Kept, Report, Whereabouts, name_of, own_key, plain_name};
+use super::leftovers::{self, GOING, Item, Kept, Report, Whereabouts, name_of, own_key, plain_name, whereabouts};
 use super::list::{Leftover, Listed, State};
 use super::{Answers, Cleaned, Worktrees, valid_id};
 use crate::logging;
@@ -119,7 +119,8 @@ pub struct Given {
     pub cleaned: Cleaned,
     /// Of `cleaned.stay`, those the user was told of before: they are no failure.
     pub told: Vec<PathBuf>,
-    /// The list of leftovers could not be read, so what is registered still of an earlier deletion is not known: why.
+    /// The list of leftovers could not be read, or has not all there is, so what is registered still of folders that went
+    /// before is not known: why.
     pub unread: Option<String>,
     /// None was touched, for nobody could tell what folders there are, or those that stay could not be put on the list of
     /// leftovers: that, in words for the user.
@@ -161,7 +162,7 @@ impl Given {
 
     /// Of which one the registration did not go with the folder, a line each.
     pub fn still_registered(&self) -> Vec<String> {
-        let line = |one: &Kept| format!("{}：文件夹删掉了；{}", plain_name(&name_of(&one.path)), one.why);
+        let line = |one: &Kept| format!("{}：文件夹不在了；{}", plain_name(&name_of(&one.path)), one.why);
         self.cleaned.still_registered.iter().map(line).collect()
     }
 
@@ -172,7 +173,7 @@ impl Given {
         if self.cleaned != Cleaned::default() {
             said.push(where_to(list));
         }
-        let unread = |why| format!("残留清单 {} 读不了（{why}），不知道以前删掉的文件夹在项目仓库里还有没有登记", list.display());
+        let unread = |why| format!("残留清单 {} 读不了或者不全（{why}），不知道以前删掉的文件夹在项目仓库里还有没有登记", list.display());
         said.extend(self.unread.as_ref().map(unread));
         said
     }
@@ -320,7 +321,7 @@ impl Worktrees {
             return Ok(Vec::new());
         }
         let dir = self.base.join(session_id);
-        match leftovers::whereabouts(&dir) {
+        match whereabouts(&dir) {
             Whereabouts::Here => {}
             Whereabouts::Gone | Whereabouts::As(_) => return Ok(Vec::new()),
             Whereabouts::Unknown(why) => return Err(why),
@@ -374,7 +375,9 @@ impl Worktrees {
             // What a refusal has to leave as it was.
             let before = self.list_of_leftovers().entries().ok();
             // First: once the conversation is gone, only the list leads to what stays.
-            if let Err(why) = self.put_down_kept(session_id, &given.cleaned.stay) {
+            // A list that lost what was on it is none to rely on.
+            let lost = self.list_of_leftovers().lost().filter(|_| !given.cleaned.stay.is_empty());
+            if let Err(why) = lost.map_or(Ok(()), Err).and_then(|()| self.put_down_kept(session_id, &given.cleaned.stay)) {
                 given.blind = Some(cannot_list(&given.cleaned.stay, &why));
                 going.clear();
             }
@@ -446,18 +449,43 @@ impl Worktrees {
         }
     }
 
-    /// Folders of this conversation that were gone before, with a registration that is there still.
+    /// Folders of this conversation that were gone before, whoever deleted them, and that their project has registered
+    /// still, or may have.
     fn registered_before(&self, session_id: &str, given: &mut Given) {
-        let entries = match self.list_of_leftovers().entries() {
+        let list = self.list_of_leftovers();
+        given.unread = list.lost();
+        let entries = match list.entries() {
             Ok(entries) => entries,
             Err(why) => return given.unread = Some(why),
         };
+        let mut before = Vec::new();
         for one in entries {
-            let ours = one.session.as_deref() == Some(session_id) && one.still_registered && !given.gone.contains(&one.path);
-            if ours && matches!(one.state, State::Gone | State::Removed) {
-                given.cleaned.still_registered.push(Kept { path: one.path, why: one.note.unwrap_or(one.why) });
+            let known = given.gone.contains(&one.path) || given.cleaned.stay.iter().any(|kept| kept.path == one.path);
+            // The list knows how it was at the last start.
+            if one.session.as_deref() != Some(session_id) || known || whereabouts(&one.path) != Whereabouts::Gone {
+                continue;
             }
+            let why = match one.has_registration() {
+                Ok(false) => continue,
+                Ok(true) => "它在项目仓库里的登记还留着".to_string(),
+                Err(why) => format!("它在项目仓库里的登记可能还留着（{why}）"),
+            };
+            before.push(Kept { path: one.path, why });
         }
+        if before.is_empty() {
+            return;
+        }
+        // For who asks later, and does not get this answer.
+        let noted = list.change(|all| {
+            for one in all.iter_mut() {
+                if let Some(kept) = before.iter().find(|kept| kept.path == one.path) {
+                    (one.state, one.still_registered) = (if one.state == State::Removed { one.state } else { State::Gone }, true);
+                    one.note = Some(kept.why.clone());
+                }
+            }
+        });
+        given.unread = given.unread.take().or(noted.err());
+        given.cleaned.still_registered.extend(before);
     }
 
     async fn give_up_one(&self, path: &Path, yes: &Confirmed) -> Result<Option<String>, String> {

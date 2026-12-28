@@ -247,6 +247,23 @@ fn the_tables_refuse_bad_rows() {
     assert!(skipped.is_err(), "a skipped run says why");
 }
 
+// O4h: earlier kernels stored the supervisor alone, for words that were not true. That agreement no longer holds:
+// the task stays as it is, runs nothing, and asks again.
+#[test]
+fn an_agreement_to_the_earlier_words_does_not_hold() {
+    let conn = library();
+    store::insert(&conn, &task("sch_1")).unwrap();
+    assert!(store::get(&conn, "sch_1").unwrap().unwrap().cost_confirmed());
+    for stored in ["claude", "1:claude", ""] {
+        conn.execute("UPDATE schedules SET cost_ack_agent = ?", [stored]).unwrap();
+        let found = store::get(&conn, "sch_1").unwrap().unwrap();
+        assert!(!found.cost_confirmed() && found.enabled, "{stored}");
+        assert!(found.view()["costAckAt"].is_null(), "{stored}");
+    }
+    store::save(&conn, &task("sch_1")).unwrap();
+    assert!(store::get(&conn, "sch_1").unwrap().unwrap().cost_confirmed());
+}
+
 // O4c: what is stored is read back; the answer hides an agreement given for another supervisor.
 #[test]
 fn a_task_is_stored_and_read_back() {
@@ -409,4 +426,7 @@ fn codes_and_limits_equal_the_shared_ones() {
     ] {
         assert!(limits.contains(&format!("{name}: {value},")), "{name}");
     }
+    // The page says of a run that it made up for a missed slot from the same moment on as the kernel.
+    let late = source.split("SCHEDULE_LATE_TOLERANCE_MS = ").nth(1).unwrap().split(';').next().unwrap();
+    assert_eq!(late.replace('_', "").parse::<i64>().unwrap(), super::due::LATE_TOLERANCE_MS);
 }

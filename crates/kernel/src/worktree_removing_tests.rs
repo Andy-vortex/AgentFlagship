@@ -527,8 +527,124 @@ async fn what_is_behind_a_link_that_leads_nowhere_is_not_said_to_be_gone() {
         assert!(cleaned.stay.len() == 1 && cleaned.stay[0].path.ends_with("s1"), "{cleaned:?}");
         fs::rename(drive.join("unplugged"), drive.join("d")).unwrap();
         assert!(dir.join("new.txt").exists() && place.registered("t1").await);
-        assert_eq!(find(&after_a_start(&place.trees, &[]).await).state, State::Left);
+        let one = find(&after_a_start(&place.trees, &[]).await);
+        assert_eq!((one.state, one.note), (State::Left, None));
+        // Nor is it struck off as one that its conversation uses again.
+        assert_eq!(find(&after_a_start(&place.trees, &["s1"]).await).state, if level == "s1" { State::Left } else { State::Used });
+        fs::rename(drive.join("d"), drive.join("unplugged")).unwrap();
+        assert!(place.trees.strike_out(&dir, &yes()).await.unwrap_err().contains("看不到文件夹还在不在"));
+        fs::rename(drive.join("unplugged"), drive.join("d")).unwrap();
     }
+}
+
+/// The same for a member that was put into quarantine: that list has the place a link led to at that time, which says
+/// nothing of the link.
+#[tokio::test]
+async fn a_quarantined_folder_behind_a_link_that_leads_nowhere_stays_quarantined() {
+    for known in [false, true] {
+        let place = Place::new("wr-mount").await;
+        let volumes = test_dir("wr-mount-volumes");
+        let base = place.trees.base().to_path_buf();
+        fs::create_dir(volumes.join("usb")).unwrap();
+        dir_link(&base, &volumes.join("usb"));
+        let member = place.member("s1", "t1").await;
+        place.quarantine(&member).await;
+        let dir = member.execution_path;
+        fs::write(dir.join("new.txt"), "work\n").unwrap();
+        let sessions: &[&str] = if known { &["s1"] } else { &[] };
+        // Put down once by the place the link led to.
+        let one = json!({ "path": volumes.join("usb/s1/t1"), "session": "s1", "repository": *place.ws, "why": "x", "foundAt": 1, "state": "left" });
+        place.trees.list_of_leftovers().change(|all| all.push(serde_json::from_value(one).unwrap())).unwrap();
+        let only = |all: Vec<Leftover>| {
+            assert_eq!(all.len(), 1, "{all:?}");
+            all.into_iter().next().unwrap()
+        };
+        let one = only(after_a_start(&place.trees, sessions).await);
+        assert_eq!((one.state, &one.path), (State::Left, &dir), "{one:?}");
+        fs::rename(volumes.join("usb"), volumes.join("unplugged")).unwrap();
+        let one = only(after_a_start(&place.trees, sessions).await);
+        assert!(one.state == State::Left && one.note.as_ref().unwrap().contains("现在看不到它"), "{one:?}");
+        let report = look(&one.item()).await;
+        assert!(report.seen.is_none() && report.unclear.iter().any(|why| why.contains("够不着")), "{report:?}");
+        assert!(place.trees.remove(&one.item(), &yes()).await.is_err() && place.trees.remove(&place.item(&dir), &yes()).await.is_err());
+        let kept = place.trees.strike_out(&one.path, &yes()).await.unwrap_err();
+        assert!(kept.contains("看不到文件夹还在不在"), "{kept}");
+        fs::rename(volumes.join("unplugged"), volumes.join("usb")).unwrap();
+        // It is as it was, and what was said while it was away is said no more.
+        let one = only(after_a_start(&place.trees, sessions).await);
+        assert_eq!((one.state, one.note), (State::Left, None));
+        assert!(place.trees.is_quarantined(&dir).await);
+        let cleaned = place.trees.cleanup_session("s1", &yes()).await;
+        assert!(cleaned.stay.len() == 1 && dir.join("new.txt").exists(), "{cleaned:?}");
+    }
+}
+
+/// A folder that somebody took away, and its registration did not go with it: that is something left over.
+#[tokio::test]
+async fn a_registration_without_its_folder_is_left_over() {
+    let place = Place::new("wr-gonereg").await;
+    let dir = place.dir("t1").await;
+    run(&dir, &["checkout", "-q", "--detach"]).await;
+    commit(&dir, "only-here.txt").await;
+    after_a_start(&place.trees, &[]).await;
+    fs::remove_dir_all(&dir).unwrap();
+    let list = place.trees.list_of_leftovers();
+    let nothing = || {
+        list.checked(Some(Ok(1)));
+        list.read().nothing()
+    };
+    let twice = |all: Vec<Leftover>| all.into_iter().next().unwrap();
+    for _ in 0..2 {
+        let one = twice(after_a_start(&place.trees, &[]).await);
+        assert_eq!((one.state, one.still_registered), (State::Gone, true));
+        assert_eq!(one.note.unwrap(), "文件夹已经不在了，不是程序删完的；它在项目仓库里的登记还留着");
+        assert!(!nothing());
+    }
+    // It cannot be told while the project is away.
+    let elsewhere = test_dir("wr-gonereg-away");
+    let away = elsewhere.join("ws");
+    fs::rename(&*place.ws, &away).unwrap();
+    let one = twice(after_a_start(&place.trees, &[]).await);
+    assert!(one.still_registered && one.note.as_ref().unwrap().contains("登记可能还留着（"), "{one:?}");
+    assert!(!nothing());
+    fs::rename(&away, &*place.ws).unwrap();
+    let rest = place.trees.strike_out(&dir, &yes()).await.unwrap().unwrap();
+    assert!(rest.contains("登记还留着") && rest.contains("不再提醒"), "{rest}");
+    assert!(place.registered("t1").await);
+    // The user took it away: nothing is left, and nothing has to be told.
+    let dir = place.dir("t2").await;
+    after_a_start(&place.trees, &[]).await;
+    fs::remove_dir_all(&dir).unwrap();
+    assert!(twice(after_a_start(&place.trees, &[]).await).still_registered);
+    run(&place.ws, &["worktree", "prune", "--expire", "now"]).await;
+    let one = twice(after_a_start(&place.trees, &[]).await);
+    assert_eq!((one.state, one.still_registered), (State::Gone, false), "{one:?}");
+    assert!(one.note.unwrap().ends_with("不是程序删完的") && nothing());
+    assert_eq!(place.trees.strike_out(&dir, &yes()).await, Ok(None));
+    // It went since the last start, and then its registration did.
+    for pruned in [false, true] {
+        let dir = place.dir("t4").await;
+        after_a_start(&place.trees, &[]).await;
+        fs::remove_dir_all(&dir).unwrap();
+        if pruned {
+            run(&place.ws, &["worktree", "prune", "--expire", "now"]).await;
+        }
+        let rest = place.trees.strike_out(&dir, &yes()).await.unwrap();
+        assert_eq!(rest.is_some_and(|rest| rest.contains("登记还留着")), !pruned);
+        run(&place.ws, &["worktree", "prune", "--expire", "now"]).await;
+        run(&place.ws, &["branch", "-D", "agentoffice/t4"]).await;
+    }
+    // The same when it was the program that deleted the folder.
+    let dir = place.dir("t3").await;
+    let own = place.ws.join(".git/worktrees/t3");
+    fs::write(own.join("gitdir"), "/somewhere/else/.git\n").unwrap();
+    let rest = place.trees.remove(&place.item(&dir), &yes()).await.unwrap().unwrap();
+    let one = twice(after_a_start(&place.trees, &[]).await);
+    assert!(one.still_registered && one.note == Some(format!("文件夹删掉了；{rest}")) && !nothing(), "{one:?}");
+    fs::remove_dir_all(&own).unwrap();
+    let one = twice(after_a_start(&place.trees, &[]).await);
+    assert_eq!((one.state, one.still_registered), (State::Removed, false));
+    assert!(one.note.unwrap().ends_with("登记后来也没了") && nothing());
 }
 
 /// Of a deletion that fails it is told whether something is gone.
@@ -710,7 +826,8 @@ async fn striking_out_says_what_stays() {
     let rest = place.trees.strike_out(&two, &yes()).await.unwrap().unwrap();
     assert!(rest.contains("登记还留着") && rest.contains("不再提醒") && place.registered("t2").await, "{rest}");
     // The quarantine list would bring it back.
-    assert_eq!(place.trees.strike_out(&quarantined, &yes()).await, Ok(None));
+    let rest = place.trees.strike_out(&quarantined, &yes()).await.unwrap().unwrap();
+    assert!(rest.contains("登记还留着") && !rest.contains("隔离清单"), "{rest}");
     assert!(!place.trees.is_quarantined(&quarantined).await && place.registered("t1").await);
     assert_eq!(after_a_start(&place.trees, &[]).await, vec![]);
 }

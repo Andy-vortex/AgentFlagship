@@ -398,6 +398,19 @@ async fn run_claude_metered(
     probe: &CliProbe,
     meter: Option<&CliMeter>,
 ) -> Result<String, String> {
+    run_claude_with(cli, &[], prompt, limit, out, probe, meter).await
+}
+
+/// `more`: arguments after the others (`unattended::NO_MCP`).
+async fn run_claude_with(
+    cli: Cli<'_>,
+    more: &[&str],
+    prompt: &str,
+    limit: Duration,
+    out: &mpsc::Sender<Stream>,
+    probe: &CliProbe,
+    meter: Option<&CliMeter>,
+) -> Result<String, String> {
     let Cli { executable, cwd, level, model, system } = cli;
     let via_stdin = system.is_some() || prompt.starts_with('-') || prompt.len() > 16_384;
     let mut args: Vec<String> = vec!["-p".into()];
@@ -429,6 +442,7 @@ async fn run_claude_metered(
         ]
         .map(String::from),
     );
+    args.extend(more.iter().map(|arg| arg.to_string()));
     let (stdout_tx, mut stdout_rx) = mpsc::channel::<String>(64);
     let (stderr_tx, mut stderr_rx) = mpsc::channel::<String>(16);
     let env = vec![
@@ -650,13 +664,16 @@ pub async fn build_draft(
     let planner_name = s(planner, "displayName").to_string();
     let meter = budget.meter.clone().map(|plan| CliMeter { plan, agent: planner_id.clone() });
     let prefix = budget.prefix.clone();
+    // Said by a scheduled task: nobody watches.
+    let more: &[&str] = if input.said_by.is_some() { &super::unattended::NO_MCP } else { &[] };
     let generate = |text: String, limit: Duration| {
         let (probe, executable, model, out) = (probe.clone(), executable.clone(), model.clone(), out.clone());
         let (cwd, level) = (input.workspace.clone(), level.as_str());
         let (meter, prefix, planner_id, planner_name) = (meter.clone(), prefix.clone(), planner_id.clone(), planner_name.clone());
         async move {
-            match run_claude_metered(
+            match run_claude_with(
                 Cli { executable: &executable, cwd: &cwd, level, model: model.as_deref(), system: None },
+                more,
                 &text,
                 limit,
                 &out,

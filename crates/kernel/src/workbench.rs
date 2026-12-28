@@ -66,22 +66,23 @@ pub fn overview(conn: &Connection) -> ApiResult<(Value, Vec<Value>)> {
         }
     }
     let mut stmt = conn.prepare_cached(
-        "SELECT id,session_id,json_extract(plan_payload_json,'$.planId') AS plan_id FROM messages WHERE type IN \
+        "SELECT id,session_id,json_extract(plan_payload_json,'$.planId') AS plan_id, \
+         json_extract(plan_payload_json,'$.heldTurn') IS NOT NULL FROM messages WHERE type IN \
          ('PLAN_APPROVAL_CARD','SUPERVISOR_PLAN') AND CASE WHEN json_valid(plan_payload_json) THEN \
          json_extract(plan_payload_json,'$.status')='PENDING' ELSE 0 END ORDER BY timestamp DESC,rowid DESC",
     )?;
-    let pending: Vec<(String, String, Option<String>)> = stmt
+    let pending: Vec<(String, String, Option<String>, bool)> = stmt
         .query_map([], |r| {
             let plan: rusqlite::types::Value = r.get(2)?;
             let plan = match plan {
                 rusqlite::types::Value::Text(t) => Some(t),
                 _ => None,
             };
-            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, plan))
+            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, plan, r.get(3)?))
         })?
         .collect::<Result<_, _>>()?;
     let mut seen: Vec<(String, String)> = Vec::new();
-    for (message, session, plan) in pending {
+    for (message, session, plan, held) in pending {
         let (Some(s), Some(plan)) = (by_id(&session), plan.filter(|p| !p.is_empty())) else { continue };
         let id = (s["id"].as_str().unwrap_or_default().to_string(), plan.clone());
         if seen.contains(&id) {
@@ -89,7 +90,10 @@ pub fn overview(conn: &Connection) -> ApiResult<(Value, Vec<Value>)> {
         }
         seen.push(id);
         if let Some(i) = card_for(&mut cards, &workspace(s)) {
-            let approval = json!({"sessionId": s["id"], "planId": plan, "messageId": message});
+            let mut approval = json!({"sessionId": s["id"], "planId": plan, "messageId": message});
+            if held {
+                approval["held"] = json!(true);
+            }
             cards[i].1["approvals"].as_array_mut().expect("approvals").push(approval);
         }
     }
@@ -298,6 +302,7 @@ mod tests {
             "feedbackHistory": []
         })
         .to_string();
+        let held = json!({"planId": "held", "status": "PENDING", "proposedTasks": [], "heldTurn": {"supervisorId": "codex"}}).to_string();
         for sid in [sid_a, sid_b] {
             for kind in ["PLAN_APPROVAL_CARD", "SUPERVISOR_PLAN"] {
                 let msg = repo::add_message(
@@ -318,6 +323,9 @@ mod tests {
                 conn.execute("UPDATE messages SET plan_payload_json = ? WHERE id = ?", rusqlite::params![&plan_payload, mid]).unwrap();
             }
         }
+        let card = "INSERT INTO messages (id, session_id, sender_id, type, content, plan_payload_json, timestamp)
+                    VALUES ('held_card', ?, 'codex', 'PLAN_APPROVAL_CARD', '', ?, 1)";
+        conn.execute(card, rusqlite::params![sid_b, &held]).unwrap();
 
         let (board, _) = overview(&conn).unwrap();
         let projects = board["projects"].as_array().unwrap();
@@ -333,6 +341,9 @@ mod tests {
         assert_eq!(right["usage"]["missing"], json!(1));
         assert_eq!(left["approvals"].as_array().unwrap().len(), 1);
         assert_eq!(right["approvals"][0]["sessionId"], json!(sid_b));
+        // A due sentence that waits to be started is told apart from a plan.
+        assert_eq!([&left["approvals"][0], &right["approvals"][0]].map(|a| a.get("held")), [None, None]);
+        assert_eq!(right["approvals"][1], json!({"sessionId": sid_b, "planId": "held", "messageId": "held_card", "held": true}));
         assert!(!board.to_string().contains("unique-body-must-not-leak"), "plan body leaked: {board}");
     }
 }

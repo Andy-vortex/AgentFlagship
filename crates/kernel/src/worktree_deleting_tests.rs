@@ -337,7 +337,7 @@ async fn a_registration_that_did_not_go_is_told() {
     assert!(!dir.exists() && place.registered("t1").await);
     assert_eq!((given.gone.len(), given.refusal()), (1, None));
     let said = given.still_registered();
-    assert!(said.len() == 1 && said[0].starts_with("t1：文件夹删掉了；它在项目仓库里的登记可能还留着"), "{said:?}");
+    assert!(said.len() == 1 && said[0].starts_with("t1：文件夹不在了；它在项目仓库里的登记可能还留着"), "{said:?}");
     let one = listed(&place.trees, &dir);
     assert!(one.state == State::Removed && one.still_registered, "{one:?}");
     // When another one could not go, this is told with it.
@@ -459,17 +459,56 @@ async fn a_quarantine_list_that_cannot_be_read_keeps_the_folder() {
     assert!(kept.len() == 1 && kept[0].why.contains("隔离清单读不全") && dir.exists(), "{kept:?}");
 }
 
-/// The registration of a folder that went before, when a stop came in between.
+/// A folder that went before, by whomever, and is registered still: that is something left, whatever the list said of it at
+/// the last start. When the registration is gone as well, nothing is.
 #[tokio::test]
 async fn a_registration_from_before_is_told_with_the_conversation() {
     let place = Place::new("wd-before").await;
     let gone = place.dir("t1").await;
+    let list = place.trees.list_of_leftovers();
     place.trees.put_down_kept("s1", &[Kept { path: gone.clone(), why: "x".into() }]).unwrap();
     fs::remove_dir_all(&gone).unwrap();
-    place.trees.list_of_leftovers().change(|all| (all[0].state, all[0].still_registered) = (State::Gone, true)).unwrap();
-    let given = place.trees.give_up("s1", &[]).await;
-    assert_eq!(given.refusal(), None);
-    assert!(given.still_registered().len() == 1 && given.still_registered()[0].starts_with("t1："), "{given:?}");
+    for state in [State::Left, State::Gone, State::Used] {
+        list.change(|all| (all[0].state, all[0].still_registered) = (state, false)).unwrap();
+        let given = place.trees.give_up("s1", &[]).await;
+        assert_eq!(given.refusal(), None);
+        let said = given.stays(list.path());
+        assert!(said.len() == 2 && said[0].starts_with("t1：") && said[0].contains("登记还留着"), "{said:?}");
+        let one = listed(&place.trees, &gone);
+        assert!(one.state == State::Gone && one.still_registered && place.trees.left_of("s1").0.len() == 2, "{one:?}");
+    }
+    // Its project cannot be asked: it may be.
+    let away = place.ws.with_extension("away");
+    fs::rename(&*place.ws, &away).unwrap();
+    let said = place.trees.give_up("s1", &[]).await.stays(list.path());
+    fs::rename(&away, &*place.ws).unwrap();
+    assert!(said.len() == 2 && said[0].contains("可能还留着"), "{said:?}");
+
+    run(&place.ws, &["worktree", "prune"]).await;
+    assert_eq!(place.trees.give_up("s1", &[]).await.stays(list.path()), Vec::<String>::new());
+}
+
+/// A list that broke was put aside, and what was on it is on no other. What stays is not on a list to rely on then: nothing
+/// goes until the user has seen to it. When nothing stays, that something may be missing is told.
+#[tokio::test]
+async fn a_list_that_was_put_aside_keeps_what_has_to_be_on_one() {
+    let place = Place::new("wd-aside").await;
+    let (idle, member) = (place.dir("t2").await, place.member("s1", "t1").await);
+    place.quarantine(&member).await;
+    let left = place.trees.left_by("s1").await.unwrap();
+    let list = place.trees.list_of_leftovers();
+    let aside = list.path().with_file_name("worktree-leftovers.broken-1.json");
+    fs::write(&aside, "{ no list").unwrap();
+    let told = || left.iter().map(|one| (one.clone(), yes(one))).collect::<Vec<_>>();
+    let said = place.trees.give_up("s1", &told()).await.refusal().unwrap();
+    assert!(said.contains("什么都没有动") && said.contains("以前的清单坏了") && said.contains(&aside.display().to_string()), "{said}");
+    assert!(idle.exists() && member.execution_path.exists() && nothing_listed(&place.trees));
+    let said = place.trees.give_up("s2", &[]).await.stays(list.path());
+    assert!(said.len() == 1 && said[0].contains("以前的清单坏了"), "{said:?}");
+    fs::remove_file(&aside).unwrap();
+    let given = place.trees.give_up("s1", &told()).await;
+    assert!(given.refusal().is_none() && !idle.exists() && member.execution_path.exists(), "{given:?}");
+    assert_eq!(listed(&place.trees, &member.execution_path).state, State::Left);
 }
 
 /// A list that cannot be read is not one with nothing on it.
@@ -650,7 +689,7 @@ async fn the_route_asks_before_it_deletes() {
     let (status, gone) = delete(Some(now["seen"].as_str().unwrap().into())).await;
     let stays = gone["stays"].as_array().unwrap();
     assert!(status == 200 && stays.len() == 3 && stays[0].as_str().unwrap().contains("分支 agentoffice/t1 留着"), "{gone}");
-    assert!(stays[1].as_str().unwrap().starts_with("t3：文件夹删掉了；"), "{gone}");
+    assert!(stays[1].as_str().unwrap().starts_with("t3：文件夹不在了；"), "{gone}");
     assert!(stays[2].as_str().unwrap().contains(list::FILE), "{gone}");
     // Who did not get that answer is told by the next one; this start has not looked for others, so it may not be all.
     let answer = crate::routes::get_session(State(state.clone()), At(id.clone()), Query(Default::default())).await.unwrap();
