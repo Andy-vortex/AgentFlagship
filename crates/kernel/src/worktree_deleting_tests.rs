@@ -770,8 +770,13 @@ async fn one_request_at_a_time_deletes_a_conversation() {
         assert_eq!(at.shown().await["deleting"], true);
     };
     assert_eq!(at.shown().await["deleting"], false);
+    // Also when the look is over and the folders go.
+    let (going, seen_going) = (registry.clone(), std::rc::Rc::new(std::cell::Cell::new(false)));
+    let (id, told) = (at.id.clone(), seen_going.clone());
+    meanwhile::set_last(move |_, _| told.set(going.being_deleted(&id)));
     let (first, ()) = tokio::join!(at.delete(None), second);
     assert_eq!(first.unwrap(), 200);
+    assert!(seen_going.get());
     assert!(!registry.being_deleted(&at.id) && !at.there().await && !dir.exists());
 }
 
