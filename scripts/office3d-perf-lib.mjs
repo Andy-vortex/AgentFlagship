@@ -311,9 +311,37 @@ function smallThingProblems({ small }) {
     : [`small things: ${drops} drops of sweat and ${folders} folders, ${drawn} drawn at once, meant to be ${MAX_SWEATING} and ${MAX_HANDOFFS}`];
 }
 
+/** A picture seen from the usual side reaches this far around its middle (degrees): half the diagonal of 30° of view. */
+const PICTURE_REACH = 21;
+/**
+ * How many of these triangles (`points`: nine numbers each) face the camera at the least, wherever in the usual picture
+ * they stand and however they are turned about their foot. Only what looks away may be left out of a picture
+ * (scene/facing.ts), so with the thing in it a picture has at least these. `from`: the direction the camera stands in.
+ */
+export function fewestFacing(points, from) {
+  const normals = [];
+  for (let i = 0; i < points.length; i += 9) {
+    const [ax, ay, az, bx, by, bz, cx, cy, cz] = points.slice(i, i + 9);
+    const n = [(by - ay) * (cz - az) - (bz - az) * (cy - ay), (bz - az) * (cx - ax) - (bx - ax) * (cz - az), (bx - ax) * (cy - ay) - (by - ay) * (cx - ax)];
+    const long = Math.hypot(...n);
+    if (long > 0) normals.push(n.map(v => v / long));
+  }
+  const rad = Math.PI / 180;
+  const usual = Math.atan2(from.y, Math.hypot(from.x, from.z)) / rad;
+  let least = Infinity;
+  for (let up = usual - PICTURE_REACH; up <= usual + PICTURE_REACH; up += 3) {
+    for (let turn = 0; turn < 360; turn += 3) {
+      const [x, y, z] = [Math.cos(up * rad) * Math.sin(turn * rad), Math.sin(up * rad), Math.cos(up * rad) * Math.cos(turn * rad)];
+      // What is seen exactly from its edge counts for neither side.
+      least = Math.min(least, normals.filter(n => n[0] * x + n[1] * y + n[2] * z > 1e-3).length);
+    }
+  }
+  return least;
+}
+
 /**
  * The piece that is looked at is really in the picture: in every frame while coming closer the view says it shows it, and
- * from the usual place the picture has at least the triangles of the piece and its marks (`far`) more than just before (`added`).
+ * from the usual place the picture has at least the triangles of the piece and its marks that face it (`far`, fewestFacing) more than just before (`added`).
  */
 function lookingProblems({ name, looking, frames }) {
   if (!looking?.id) return ['looking: at nothing'];

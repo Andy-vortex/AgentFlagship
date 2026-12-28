@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { FRAME_MS, PATHS, stepClock } from './office3d-perf-lib.mjs';
+import { FRAME_MS, PATHS, fewestFacing, stepClock } from './office3d-perf-lib.mjs';
 import { settled } from '../packages/ui/src/office3d/logic/frameStats.ts';
 import { SCENES, STEADY_FRAMES, STEADY_KEYS, STEADY_MS, STEADY_RULE, cheapPicture, compareScenes, judgeReport, quietFrames, reportScenes, sceneTimes, watchQuiet } from './office3d-perf-lib.mjs';
 
@@ -381,6 +381,24 @@ test('office3d perf: the scene with every small thing fails with one drop of swe
     wrong({ drops: 6, folders: 2, drawn: 6 }, '6 drops of sweat and 2 folders, 6 drawn at once');
     wrong(undefined, 'undefined drops of sweat and undefined folders, undefined drawn at once');
   }
+});
+
+test('office3d perf: of a thing in the picture at least those triangles are counted that face the camera however it is turned', () => {
+  const from = { x: 6, y: 7, z: 8 };
+  /** Two triangles of a square around `n`, seen from where `n` points to. */
+  const side = (n, u, v) => {
+    const at = (a, b) => [0, 1, 2].map(k => n[k] + a * u[k] + b * v[k]);
+    return [at(-1, -1), at(1, -1), at(1, 1), at(-1, -1), at(1, 1), at(-1, 1)].flat();
+  };
+  const [x, y, z] = [[1, 0, 0], [0, 1, 0], [0, 0, 1]];
+  const less = a => a.map(v => -v);
+  const [top, bottom] = [side(y, z, x), side(less(y), x, z)];
+  const walls = [side(x, y, z), side(less(x), z, y), side(z, x, y), side(less(z), y, x)];
+  assert.equal(fewestFacing(top, from), 2, 'the top is always seen');
+  assert.equal(fewestFacing(bottom, from), 0, 'the bottom never');
+  assert.equal(fewestFacing(walls[0], from), 0, 'one wall may be on the other side');
+  assert.equal(fewestFacing([...top, ...bottom, ...walls.flat()], from), 4, 'of a box the top and one wall');
+  assert.equal(fewestFacing([...top, 0, 0, 0, 0, 0, 0, 0, 0, 0], from), 2, 'a triangle without a size counts for nothing');
 });
 
 test('office3d perf: the scene with the shop open at a place fails when the piece is not shown, not in every frame, or not in the picture', () => {

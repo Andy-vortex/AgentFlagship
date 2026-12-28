@@ -81,7 +81,8 @@ import { farIndex } from '../packages/ui/src/office3d/scene/farFurniture.ts';
 import { leanGeometry } from '../packages/ui/src/office3d/scene/leanMesh.ts';
 import { madeScene } from '../packages/ui/src/office3d/scene/madeFurniture.ts';
 import { handParts, ornamentParts, wearableParts } from '../packages/ui/src/office3d/scene/accessoryShapes.ts';
-import { FRAME_MS, PATHS, stepClock } from './office3d-perf-lib.mjs';
+import { DEFAULT_DIR } from '../packages/ui/src/office3d/logic/cameraControl.ts';
+import { FRAME_MS, PATHS, fewestFacing, stepClock } from './office3d-perf-lib.mjs';
 import { gearGeometry } from '../packages/ui/src/office3d/scene/gearShapes.ts';
 import { petGeometry } from '../packages/ui/src/office3d/scene/petShapes.ts';
 import { BADGE_SHAPES, badgeLook } from '../packages/ui/src/org/badgeShapes.ts';
@@ -510,7 +511,7 @@ async function furnishedWorld(level, looks, { pieces: wanted = 0, facilities, pe
 const EVERY_SMALL_THING = `window.__AO_OFFICE3D_IDLE_CLOCK__=${CROWDED_AT};
   window.__AO_OFFICE3D_CUES__=${JSON.stringify(TEAM_IDS.slice(0, MAX_SWEATING).map(id => ({ id, cue: 'sweat', afterMs: 0 })))};
   window.__AO_OFFICE3D_EPISODES__=${JSON.stringify(Array.from({ length: MAX_HANDOFFS }, (_, i) => ({ kind: 'handoff', id: TEAM_IDS[MAX_SWEATING + i], to: TEAM_IDS[i], afterMs: 0 })))};`;
-/** Triangles of a model of furniture: `near`, as drawn close by, and `far`, in the simple version (scene/farFurniture.ts). */
+/** Triangles of a model of furniture: `near`, as drawn close by, and `far`, those of the simple version (scene/farFurniture.ts) that face the usual camera at the least. */
 async function furnitureTriangles(model) {
   let scene;
   if (isMadeModel(model)) scene = madeScene(model);
@@ -520,11 +521,12 @@ async function furnitureTriangles(model) {
   }
   scene.updateMatrixWorld(true);
   const g = leanGeometry(bakeModel(scene, scene.position.clone().set(0, 0, 0)), model);
-  return { near: Math.min(g.index?.count ?? g.getAttribute('position').count, g.drawRange.count) / 3, far: farIndex(g).length / 3 };
+  const at = g.getAttribute('position');
+  return { near: Math.min(g.index?.count ?? at.count, g.drawRange.count) / 3, far: fewestFacing([...farIndex(g)].flatMap(c => [at.getX(c), at.getY(c), at.getZ(c)]), DEFAULT_DIR) };
 }
 /**
  * The heaviest piece the shop can show in its place when the company has every kind already: one that can be bought
- * again, with the cabinet it brings. `far`: what the picture has more from the usual place, its brackets and its arrow included.
+ * again, with the cabinet it brings. `far`: what the picture has more from the usual place at the least, its brackets and its arrow included.
  */
 async function heaviestToLookAt() {
   const { items } = JSON.parse(readFileSync(path.join(root, 'packages/ui/test/fixtures/world-catalog.json'), 'utf8'));
