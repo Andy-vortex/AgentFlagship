@@ -30,6 +30,10 @@ export interface AgentTaskNodeData {
   thread: ThreadNode;
   /** What the task says, its receipt with it: threadNow(thread, signals). */
   now: MemberNow;
+  /** Whether the kernel is there: without it nothing is known to go on, so nothing turns. */
+  live: boolean;
+  /** Before the word: that it is from before the disconnect, or of a run that is not the newest. */
+  asOf: string;
   agentKind?: 'cli' | 'api';
   displayName?: string;
   selected: boolean;
@@ -44,7 +48,8 @@ export type AgentTaskFlowNode = Node<AgentTaskNodeData, 'threadNode'>;
  * - 悬停右上角提供 [终端][Diff][重新规划] 快捷操作，点击节点查看右侧详情
  */
 export const AgentTaskNode: React.FC<NodeProps<AgentTaskFlowNode>> = ({ data }) => {
-  const { thread, agentKind, selected, now: { why, tone, action } } = data;
+  const { thread, agentKind, selected, live, asOf, now: { why, action } } = data;
+  const tone = live ? data.now.tone : 'idle';
   const worldDisplayName = useMemberDisplayName(thread.agentId);
   const memberDisplayName = data.displayName || worldDisplayName || thread.agentName;
   const isExitUnconfirmed = thread.exitConfirmation?.state === 'unconfirmed';
@@ -53,7 +58,7 @@ export const AgentTaskNode: React.FC<NodeProps<AgentTaskFlowNode>> = ({ data }) 
   const nodeHeight = getTaskNodeHeight(thread);
   const shown = shownStatus(thread);
   // Done, but its receipt waits for the user: that is what everybody else says of it.
-  const statusShortLabel = why === 'receipt' ? TONE_NAMES.waiting : flowThreadStatusLabel(shown);
+  const statusShortLabel = asOf + (why === 'receipt' ? TONE_NAMES.waiting : flowThreadStatusLabel(shown));
   const remedy = why === 'receipt' ? action?.label : stateNamed(shown).remedy;
   const isRunningActive = tone === 'working';
   const impacted = useOfficeStore(s=>s.impactFocus?.threads.includes(thread.id));

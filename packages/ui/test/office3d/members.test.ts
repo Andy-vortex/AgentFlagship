@@ -228,6 +228,7 @@ test('every state has one word, one icon, one area and one screen colour', () =>
   const rows: Array<[Activity, Phase | undefined, string, string, string, string]> = [
     ['working', undefined, '在做', 'keyboard', 'desks', 'brand'],
     ['working', 'reviewing', '验收中', 'search', 'meeting', 'blue'],
+    ['working', 'accepting', '在验收', 'checks', 'meeting', 'blue'],
     ['working', 'reworking', '返工中', 'repeat', 'desks', 'amber'],
     ['waitingUser', undefined, '等你', 'hourglass', 'board', 'dim'],
     ['waitingUser', 'failed', '出错了', 'alert', 'board', 'red'],
@@ -336,13 +337,13 @@ test('the supervisor waits for the team whenever others still have work and it h
   const [lead] = deriveMembers(input({ agents, supervisorAgentId: 'claude', planStatus: 'IDLE', threads }));
   assert.equal(lead.id, 'claude');
   assert.deepEqual([lead.activity, lead.line], ['waitingColleague', '等大家做完']);
-  const roster = memberPresence({ agent: agents[0], isLeader: true, latestThreads: threads });
+  const roster = memberPresence({ agent: agents[0], isLeader: true, latestThreads: threads, officeMember: undefined });
   assert.equal(roster.sentence, '活分下去了，我在等大家交差');
   // Everyone done: both say the supervisor is free.
   const done = [thread('d', 'codex', 'DONE')];
   const [free] = deriveMembers(input({ agents, supervisorAgentId: 'claude', planStatus: 'EXECUTING', threads: done }));
   assert.equal(free.activity, 'resting');
-  assert.notEqual(memberPresence({ agent: agents[0], isLeader: true, latestThreads: done }).sentence, '活分下去了，我在等大家交差');
+  assert.notEqual(memberPresence({ agent: agents[0], isLeader: true, latestThreads: done, officeMember: undefined }).sentence, '活分下去了，我在等大家交差');
 });
 
 test('left rail memberPresence follows deriveMembers for pending approval, attention receipt and planning', () => {
@@ -359,7 +360,7 @@ test('left rail memberPresence follows deriveMembers for pending approval, atten
     agents,
     supervisorAgentId: 'claude',
     planStatus: 'IDLE',
-    signals: { actions: [approvalAction], byThread: new Map() },
+    signals: { actions: [approvalAction], byThread: new Map(), accepting: new Set<string>() },
   }));
   assert.equal(lead.activity, 'waitingUser');
   const leadPresence = memberPresence({ agent: agents[0], isLeader: true, latestThreads: [], officeMember: lead });
@@ -379,7 +380,7 @@ test('left rail memberPresence follows deriveMembers for pending approval, atten
     agents,
     supervisorAgentId: 'claude',
     threads: [doneThread],
-    signals: { actions: [receiptAction], byThread: new Map([['t1', { label: '待合入', action: receiptAction }]]) },
+    signals: { actions: [receiptAction], byThread: new Map([['t1', { label: '待合入', action: receiptAction }]]), accepting: new Set<string>() },
   }));
   assert.equal(worker.activity, 'waitingUser');
   const workerPresence = memberPresence({ agent: agents[1], isLeader: false, latestThreads: [doneThread], officeMember: worker });

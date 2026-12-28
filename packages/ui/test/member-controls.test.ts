@@ -99,7 +99,7 @@ const session = { id: 's', title: '对话', workspacePath: '/w', supervisorAgent
 const told = async (more: object = {}) => { useOfficeStore.getState().handleWsEvent({ type: 'THREAD_UPDATED', thread: { ...thread, ...more } }); await settle(); };
 let opened = 0;
 async function inspector(more: object = {}) {
-  useOfficeStore.setState({ activeSession: session, agents: [], threads: [{ ...thread, ...more }], selectedThreadId: 't1', inspectorTab: 'terminal', inspectorOpen: true });
+  useOfficeStore.setState({ activeSession: session, agents: [], threads: [{ ...thread, ...more }], selectedThreadId: 't1', inspectorTab: 'terminal', inspectorOpen: true, wsStatus: 'connected' });
   app.render(h(InspectorPane, { key: opened++ }));
   await settle();
   sent = [];
@@ -257,7 +257,7 @@ test('every list that names the state of a thread says 已暂停 for a paused on
     app.render(h(CommandPaletteModal, { key: opened++ }));
     await settle();
     assert.match(document.body.textContent, new RegExp(`的终端：任务.*${word}`));
-    app.render(h(ReactFlowProvider, { key: opened++, children: h(AgentTaskNode as React.FC<any>, { data: { thread: own, now: threadNow(own), agentKind: 'cli', selected: false } }) }));
+    app.render(h(ReactFlowProvider, { key: opened++, children: h(AgentTaskNode as React.FC<any>, { data: { thread: own, now: threadNow(own, null), live: true, asOf: '', agentKind: 'cli', selected: false } }) }));
     await settle();
     assert.equal(tid('node-status-t1').textContent, paused ? '已暂停' : '在做');
     assert.match(tid('agent-task-node-t1').getAttribute('title') ?? '', paused ? /已暂停/ : /在做/);
@@ -343,7 +343,7 @@ test('the same moment has the same sign in the left rail, over the composer, in 
     await settle();
     assert.equal(document.body.textContent, icon === '验收中' ? icon : sign[1], `${what}: the office`);
     if (own.agentId !== who) continue;
-    app.render(h(ReactFlowProvider, { key: opened++, children: h(AgentTaskNode as React.FC<any>, { data: { thread: own, now: threadNow(own), agentKind: 'cli', selected: false } }) }));
+    app.render(h(ReactFlowProvider, { key: opened++, children: h(AgentTaskNode as React.FC<any>, { data: { thread: own, now: threadNow(own, null), live: true, asOf: '', agentKind: 'cli', selected: false } }) }));
     await settle();
     const node = tid(`node-status-${own.id}`).querySelector('[data-node-mark]');
     assert.deepEqual([node?.getAttribute('data-node-mark'), node?.querySelector('path')?.getAttribute('d')], [sign[0], outline], `${what}: the chart`);
@@ -527,7 +527,7 @@ for (const [name, partlyPaused, word, stuck] of [
   useOfficeStore.setState({ commandPaletteOpen: true });
   await show(h(CommandPaletteModal, { key: opened++ }));
   assert.match(document.body.textContent, new RegExp(`的终端：任务[^，]*${word}`), 'the command palette');
-  await show(h(ReactFlowProvider, { key: opened++, children: h(AgentTaskNode as React.FC<any>, { data: { thread: own, now: threadNow(own), agentKind: 'cli', selected: false } }) }));
+  await show(h(ReactFlowProvider, { key: opened++, children: h(AgentTaskNode as React.FC<any>, { data: { thread: own, now: threadNow(own, null), live: true, asOf: '', agentKind: 'cli', selected: false } }) }));
   useOfficeStore.setState({ commandPaletteOpen: false });
   look(tid('node-status-t1'), word, 'the chart');
   look(tid('agent-task-node-t1'), word, 'its node');
@@ -546,7 +546,7 @@ for (const [name, partlyPaused, word, stuck] of [
   look(tid('chat-live-task-bar'), stuck, 'the bar, of a member who is not in the list');
   const item = { sessionId: 's', runId: 'r', revision: 1, reason: 'ACTIVE', execution: 'working', review: 'waiting', integration: 'none', completed: 0, total: 1, authorized: [], verified: [], canCheck: false, attention: false };
   await show(h(DeliveryCard, { key: opened++, item }));
-  look(tid('delivery-card'), new RegExp(`有成员${stuck}.*执行${word}.*点「再恢复一次」`), 'the receipt of the run', false);
+  look(tid('delivery-card'), new RegExp(`有成员${word}.*执行${word}.*点「再恢复一次」`), 'the receipt of the run', false);
   const batch = { runId: 'r', startedAt: 1, threads: [own] };
   for (const [where, what] of [['the conversation', h(DispatchEvent, { key: opened++, batch })], ['the end of the run', h(RunSummary, { key: opened++, batch, leaderName: '主控' })]] as const) {
     await show(what);
@@ -611,7 +611,7 @@ test('a task that the user ended is nowhere called failed', async () => {
     assert.equal(!!find('directory-thread-row-t1'), !ended, 'among the failed ones');
     check(await page(h(DispatchEvent, { batch })), /已中止/, 'the conversation');
     check(await page(h(RunSummary, { batch, leaderName: '主控' })), /做完 0 件，你中止了 1 件。/, 'the end of the run');
-    await page(h(ReactFlowProvider, { key: opened++, children: h(AgentTaskNode as React.FC<any>, { data: { thread: own, now: threadNow(own), agentKind: 'cli', selected: false } }) }));
+    await page(h(ReactFlowProvider, { key: opened++, children: h(AgentTaskNode as React.FC<any>, { data: { thread: own, now: threadNow(own, null), live: true, asOf: '', agentKind: 'cli', selected: false } }) }));
     check(tid('node-status-t1').textContent, /中止/, 'the chart');
   }
   useOfficeStore.setState({ agents: [], sessions: [] });

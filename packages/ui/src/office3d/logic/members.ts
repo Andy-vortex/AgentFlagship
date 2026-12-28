@@ -3,7 +3,7 @@
 // so a person is never shown doing something that is not happening.
 import type { AgentInfo, PlanStatus, ThreadNode } from '@agent-office/shared';
 import type { DeskAction } from '../../utils/deskSignals.ts';
-import { TONE_NAMES, isLiveThread, memberNow, type MemberNow } from '../../utils/memberState.ts';
+import { ACCEPTING, TONE_NAMES, isLiveThread, memberNow, type MemberNow } from '../../utils/memberState.ts';
 import { stateNamed, stateOf, type HaltShape } from '../../utils/shownStatus.ts';
 import type { ZoneId } from './officePlan.ts';
 
@@ -24,23 +24,25 @@ export type Activity = 'working' | Halt | 'waitingUser' | 'waitingColleague' | '
  * |-------------|--------------|-----------------------------------------------------------------------------------|
  * | `reviewing` | working      | the member's primary thread has `status === 'REVIEWING'` and no desk action        |
  * | `reworking` | working      | the member's primary thread has `status === 'REWORKING'` and no desk action        |
+ * | `accepting` | working      | `memberNow` says `accepting`: the supervisor checks what a whole batch handed in    |
  * | `failed`    | waitingUser  | `memberNow` says `failed`: nothing waits for the user, and one of its tasks failed |
  *
  * Not refined (no phase): a REVIEWING/REWORKING thread that also carries a receipt action (the receipt
  * waits for the user and wins, as before); the kernel overlay `agent.status === 'REWORKING'` without a
- * thread in view; the supervisor while a batch is being accepted. The thread carries no rework count
+ * thread in view. The thread carries no rework count
  * (world rulings §26), so the label never says how many times.
  */
-export type Phase = 'reviewing' | 'reworking' | 'failed';
+export type Phase = 'reviewing' | 'accepting' | 'reworking' | 'failed';
 
 export interface DeskSignalsLike {
   actions: DeskAction[];
   byThread: Map<string, { label: string; action?: DeskAction }>;
+  accepting: ReadonlySet<string>;
 }
 
 export interface MemberInput {
   agents: AgentInfo[];
-  /** Threads of the active session, already narrowed to the run the user is looking at. */
+  /** Threads of the newest run of the active session, whichever run the user has chosen to look at. */
   threads: ThreadNode[];
   supervisorAgentId?: string;
   planStatus: PlanStatus;
@@ -101,18 +103,18 @@ export const ACTIVITY_LABEL: Record<Activity, string> = {
 
 /** Label of a phase; replaces the activity label wherever a member's state is named. */
 export const PHASE_LABEL: Record<Phase, string> = {
-  reviewing: '验收中', reworking: '返工中', failed: TONE_NAMES.failed,
+  reviewing: '验收中', accepting: ACCEPTING, reworking: '返工中', failed: TONE_NAMES.failed,
 };
 
 /** One state key per member: the phase when there is one, else the activity. */
 export type StatusKey = Activity | Phase;
 
 /** Icon of a state, named after what it shows; the DOM maps it to a drawn icon. Never the only signal. */
-export type StatusIcon = 'keyboard' | 'hourglass' | 'ellipsis' | 'coffee' | 'door' | 'unplugged' | 'search' | 'repeat' | 'alert' | HaltShape;
+export type StatusIcon = 'keyboard' | 'hourglass' | 'ellipsis' | 'coffee' | 'door' | 'unplugged' | 'search' | 'checks' | 'repeat' | 'alert' | HaltShape;
 
 export const STATUS_ICON: Record<StatusKey, StatusIcon> = {
   working: 'keyboard', paused: 'pause', partly: 'partly', waitingUser: 'hourglass', waitingColleague: 'ellipsis', resting: 'coffee', absent: 'door',
-  offline: 'unplugged', reviewing: 'search', reworking: 'repeat', failed: 'alert',
+  offline: 'unplugged', reviewing: 'search', accepting: 'checks', reworking: 'repeat', failed: 'alert',
 };
 
 export interface MemberStatus {
@@ -145,7 +147,7 @@ export type OfficeZone = ZoneId | 'none';
 export function zoneFor(m: Pick<OfficeMember, 'activity' | 'phase' | 'joinsReview'>): OfficeZone {
   if (m.activity === 'absent') return 'none';
   if (m.activity === 'waitingUser') return 'board'; // includes `failed`
-  if (m.phase === 'reviewing' || m.joinsReview) return 'meeting';
+  if (m.phase === 'reviewing' || m.phase === 'accepting' || m.joinsReview) return 'meeting';
   if (m.activity === 'resting') return 'lounge';
   return 'desks'; // working, reworking, waitingColleague, offline (offline people stay where they sat)
 }
@@ -171,7 +173,7 @@ export function screenToneFor(m: Pick<OfficeMember, 'activity' | 'phase'>): Scre
   // says 验收中 / 返工中 / 出错了).
   if (m.activity === 'offline' || m.activity === 'absent') return 'off';
   if (m.phase === 'failed') return 'red';
-  if (m.phase === 'reviewing') return 'blue';
+  if (m.phase === 'reviewing' || m.phase === 'accepting') return 'blue';
   if (m.phase === 'reworking') return 'amber';
   if (m.activity === 'working') return 'brand';
   if (isHalted(m.activity) || m.activity === 'waitingUser' || m.activity === 'waitingColleague') return 'dim';
@@ -260,6 +262,8 @@ export function deriveMembers(input: MemberInput): OfficeMember[] {
         detail: trimmed(thread!.latestLine), ...titled });
     } else if (why === 'planning') {
       say({ activity: 'working', line: '在想方案', doing: '正在想方案', planning: true });
+    } else if (why === 'accepting') {
+      say({ activity: 'working', phase: 'accepting', line: '活都交回来了', doing: '活都交回来了，在验收' });
     } else if (why === 'elsewhere') {
       // Runtime overlay from the kernel for work outside the threads in view.
       say({ activity: 'working', line: taskTitle, doing: taskTitle ? `正在做${quote(taskTitle)}` : '在忙别的对话里的事', ...titled });

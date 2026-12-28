@@ -12,12 +12,13 @@ import {
   X,
 } from 'lucide-react';
 import { type ViewMode, useOfficeStore } from '../store/useOfficeStore';
-import { groupThreadsIntoRuns } from '../utils/threadBatches';
+import { groupThreadsIntoRuns, newestRun } from '../utils/threadBatches';
 import { deferredPanel } from './DeferredPanel';
 import { cornerSizeForKey, separatorWidthForKey, type SeparatorRange } from './separatorKeys.ts';
 import { tabList } from './tabList.ts';
 import { VIEW_NAMES, VIEW_ORDER, workspaceActiveBadge } from './uiNames.ts';
 import { countAtWork } from '../utils/memberState.ts';
+import { useSignals } from './useSignals';
 import { isPaused, partlyAmong } from '../utils/shownStatus.ts';
 import {
   FLOAT_MIN_HEIGHT,
@@ -119,6 +120,7 @@ const floatLimits = (playfield: Rect) => {
   };
 };
 
+/** What the chart shows. */
 function useCurrentRunThreads() {
   const threads = useOfficeStore((s) => s.threads);
   const selectedRunId = useOfficeStore((s) => s.selectedRunId);
@@ -132,12 +134,14 @@ function useCurrentRunThreads() {
   }, [selectedRunId, threads]);
 }
 
+/** What is being done now, so of the newest run, whichever one the chart shows. */
 function useActiveThreadCount(): { active: number; paused: number; partly: ReturnType<typeof partlyAmong> } {
-  const currentThreads = useCurrentRunThreads();
-  return useMemo(
-    () => ({ active: countAtWork(currentThreads), paused: currentThreads.filter(isPaused).length, partly: partlyAmong(currentThreads) }),
-    [currentThreads],
-  );
+  const threads = useOfficeStore((s) => s.threads);
+  const signals = useSignals();
+  return useMemo(() => {
+    const now = newestRun(threads);
+    return { active: countAtWork(now, signals), paused: now.filter(isPaused).length, partly: partlyAmong(now) };
+  }, [threads, signals]);
 }
 
 const SplitStageContent: React.FC = () => {

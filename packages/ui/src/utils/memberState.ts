@@ -17,18 +17,21 @@ export const TONE_NAMES = {
   paused: stateNamed('PAUSED').list, partly: stateNamed('PARTLY').list, done: null, idle: null, absent: null,
 } as const satisfies Record<MemberTone, string | null>;
 
+/** What the leader is called while it checks what the others handed in: at work, and not on a task. */
+export const ACCEPTING = '在验收';
+
 /** Why somebody is shown like that; `tone` follows from it. */
 export type Why =
   /** Waits for the user: a task that cannot start without them, a receipt, a plan. */
   | 'ask' | 'receipt' | 'approval'
-  | 'failed' | 'partly' | 'paused' | 'working' | 'planning' | 'elsewhere'
+  | 'failed' | 'partly' | 'paused' | 'working' | 'planning' | 'accepting' | 'elsewhere'
   /** Waits for others: for the review, for its turn, for the team. */
   | 'reviewing' | 'queued' | 'team'
   | 'done' | 'ended' | 'idle' | 'absent';
 
 const TONE_OF: Readonly<Record<Why, MemberTone>> = {
   ask: 'waiting', receipt: 'waiting', approval: 'waiting', failed: 'failed', partly: 'partly', paused: 'paused',
-  working: 'working', planning: 'working', elsewhere: 'working', reviewing: 'waitingOthers', queued: 'waitingOthers',
+  working: 'working', planning: 'working', accepting: 'working', elsewhere: 'working', reviewing: 'waitingOthers', queued: 'waitingOthers',
   // The leader of a team at work: it does nothing itself and needs nobody but them.
   team: 'waitingOthers',
   done: 'done', ended: 'idle', idle: 'idle', absent: 'absent',
@@ -58,12 +61,21 @@ export const isLiveThread = (t: ThreadNode) => LIVE.has(t.status);
 export interface Signals {
   actions: readonly DeskAction[];
   byThread: ReadonlyMap<string, { action?: DeskAction }>;
+  /** The runs whose work is all handed in and is being checked by the leader: {@link beingAccepted}. */
+  accepting: ReadonlySet<string>;
 }
+
+/** All of the run is handed in and it is not over: the kernel prepares the check, checks, or merges. */
+export const beingAccepted = (receipt: Pick<DeliveryReceipt, 'review' | 'execution'>): boolean =>
+  receipt.review === 'waiting' && receipt.execution === 'returned';
 
 const now = (why: Why, more: Partial<MemberNow> = {}): MemberNow => ({ why, tone: TONE_OF[why], name: TONE_NAMES[TONE_OF[why]], ...more });
 
-/** What one task says about whoever has it. */
-export function threadNow(thread: ThreadNode, signals?: Signals): MemberNow {
+/**
+ * What one task says about whoever has it. `signals` has to be given: a task whose receipt waits for the user is 等你, and
+ * whoever forgets that says 做完了 beside it. null, written out: only the task itself is asked for.
+ */
+export function threadNow(thread: ThreadNode, signals: Signals | null): MemberNow {
   const { kind, list } = stateOf(thread);
   const action = signals?.byThread.get(thread.id)?.action;
   const why = action?.type === 'receipt' ? 'receipt' : WHY_OF[kind];
@@ -71,10 +83,10 @@ export function threadNow(thread: ThreadNode, signals?: Signals): MemberNow {
 }
 
 /** How many of them somebody is doing right now: not queued, not handed in, not halted. */
-export const countAtWork = (threads: readonly ThreadNode[]): number => threads.filter((t) => threadNow(t).tone === 'working').length;
+export const countAtWork = (threads: readonly ThreadNode[], signals: Signals | null): number => threads.filter((t) => threadNow(t, signals).tone === 'working').length;
 
 /** The task that has to be told first. */
-export function foremost(threads: readonly ThreadNode[], signals?: Signals): MemberNow | undefined {
+export function foremost(threads: readonly ThreadNode[], signals: Signals | null): MemberNow | undefined {
   return threads.map((t) => threadNow(t, signals)).sort((a, b) => ORDER.indexOf(a.why) - ORDER.indexOf(b.why)
     || b.thread!.updatedAt - a.thread!.updatedAt || a.thread!.id.localeCompare(b.thread!.id))[0];
 }
@@ -82,21 +94,24 @@ export function foremost(threads: readonly ThreadNode[], signals?: Signals): Mem
 type Known = Pick<AgentInfo, 'id' | 'installed' | 'status'>;
 export const isThere = (agent: Pick<AgentInfo, 'installed' | 'status'> | undefined): boolean => !!agent?.installed && agent.status !== 'OFFLINE';
 
-const awaitsApproval = (leader: Pick<AgentInfo, 'status'> | undefined, planStatus?: PlanStatus) =>
-  planStatus === 'AWAITING_PLAN_APPROVAL' || leader?.status === 'AWAITING_PLAN_APPROVAL';
-const plans = (leader: Pick<AgentInfo, 'status'> | undefined, planStatus?: PlanStatus) => planStatus === 'PLANNING' || leader?.status === 'PLANNING';
+// Where the conversation is: its own status says so. The kernel puts the same words on the leader and does not take them back
+// when the plan is approved and carried out, so there they are asked for only while the conversation's status is not known.
+const awaitsApproval = (leader: Pick<AgentInfo, 'status'> | undefined, planStatus: PlanStatus | undefined) =>
+  (planStatus ?? leader?.status) === 'AWAITING_PLAN_APPROVAL';
+const plans = (leader: Pick<AgentInfo, 'status'> | undefined, planStatus: PlanStatus | undefined) => (planStatus ?? leader?.status) === 'PLANNING';
 
 export interface MemberQuestion {
   agent: AgentInfo | undefined;
   isLeader: boolean;
-  /** Of everybody, already narrowed to the run that is looked at. */
+  /** Of everybody, in the newest run: what somebody is at now is never told by an older one ({@link memberThen}). */
   threads: readonly ThreadNode[];
   /** The member's own of these, when the id is not the agent's. */
   own?: readonly ThreadNode[];
   /** Everybody who is known: a task that waits for the user and is nobody's here is told by the leader. */
   agents?: readonly Known[];
-  planStatus?: PlanStatus;
-  signals?: Signals;
+  /** Of the conversation; undefined, written out: not known. */
+  planStatus: PlanStatus | undefined;
+  signals: Signals | null;
 }
 
 export function memberNow({ agent, isLeader, threads, agents, planStatus, signals, ...q }: MemberQuestion): MemberNow {
@@ -113,10 +128,12 @@ export function memberNow({ agent, isLeader, threads, agents, planStatus, signal
   }
   if (first && ORDER.indexOf(first.why) <= ORDER.indexOf('paused')) return first;
   if (isLeader && plans(agent, planStatus)) return now('planning', { thread: first?.thread });
+  if (isLeader && threads.some((t) => t.runId && signals?.accepting.has(t.runId))) return now('accepting', { thread: first?.thread, name: ACCEPTING });
   const title = (agent.currentTaskTitle ?? '').replace(/\s+/g, ' ').trim();
   const waits = isLeader && threads.some((t) => t.agentId !== agent.id && isLiveThread(t));
   // The kernel tells of work outside the threads in view. Without its name it says less than that the team is waited for.
-  if (!first && ['RUNNING', 'REWORKING', 'PLANNING'].includes(agent.status) && (title || !waits)) {
+  // PLANNING does not tell of any: it stays on whoever has planned, long after that.
+  if (!first && ['RUNNING', 'REWORKING'].includes(agent.status) && (title || !waits)) {
     const state = stateOfAgent(agent);
     const why = state?.shape ? WHY_OF[state.kind] : 'elsewhere';
     return now(why, { away: { title, state }, ...(state?.kind === 'MAYBE_PARTLY' ? { name: state.list } : {}) });
@@ -126,25 +143,36 @@ export function memberNow({ agent, isLeader, threads, agents, planStatus, signal
   return first ?? now('idle');
 }
 
+/**
+ * What became of a member in a run that is not the newest: only by the tasks of that run and by its receipt, never by where
+ * the conversation or the member is now. Whoever shows it says that it was then (components/PastRound.tsx).
+ */
+export function memberThen(agentId: string | undefined, threads: readonly ThreadNode[], signals: Signals | null): MemberNow {
+  return foremost(threads.filter((t) => t.agentId === agentId), signals)
+    ?? threads.map((t) => threadNow(t, signals)).find((n) => n.why === 'receipt') ?? now('idle');
+}
+
 export interface RunNow extends Omit<MemberNow, 'why'> {
   why: Why | 'wrapUp';
 }
 
 /** What is told first about the whole run (the line over the composer): the same order. null: nothing goes on and nobody waits. */
-export function runNow({ threads, leader, planStatus, receipt }: {
+export function runNow({ threads, leader, planStatus, receipt, signals }: {
   threads: readonly ThreadNode[];
   leader?: Pick<AgentInfo, 'status'>;
-  planStatus?: PlanStatus;
-  receipt?: Pick<DeliveryReceipt, 'attention' | 'review' | 'execution'>;
+  planStatus: PlanStatus | undefined;
+  receipt: Pick<DeliveryReceipt, 'attention' | 'review' | 'execution'> | undefined;
+  signals: Pick<Signals, 'actions'> | null;
 }): RunNow | null {
-  const first = foremost(threads);
+  // The receipt is told of the run and not of one of its tasks, so it is not asked for there.
+  const first = foremost(threads, null);
   if (first?.why === 'ask') return first;
-  if (awaitsApproval(leader, planStatus)) return now('approval');
+  if (awaitsApproval(leader, planStatus) || signals?.actions.some((a) => a.type === 'approval')) return now('approval');
   if (receipt?.attention) return now('receipt');
   if (first && threads.some(isLiveThread)) return first;
+  if (receipt && beingAccepted(receipt)) return now('reviewing');
   // The run is not closed yet: a step that failed is told until it is. Else somebody will go on, but nobody is at anything: no sign says that better.
   if (planStatus === 'EXECUTING') return first?.why === 'failed' ? first : { ...now('idle'), why: 'wrapUp' };
   if (plans(leader, planStatus)) return now('planning');
-  if (receipt?.review === 'waiting' && receipt.execution === 'returned') return now('reviewing');
   return null;
 }

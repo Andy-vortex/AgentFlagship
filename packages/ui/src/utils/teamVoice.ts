@@ -4,7 +4,7 @@ import type {
   PlanPayload,
   ThreadNode,
 } from '@agent-office/shared';
-import { UI_TERMS, joinWithName } from '../components/uiNames.ts';
+import { BEFORE, UI_TERMS, joinWithName } from '../components/uiNames.ts';
 import { plainGitStart } from './gitStartText.ts';
 import type { OfficeMember } from '../office3d/logic/members.ts';
 import { foremost, isLiveThread, memberNow, threadNow, type MemberTone, type Why } from './memberState.ts';
@@ -141,18 +141,18 @@ function threadSentence(t: ThreadNode, queued: number, title: string, reasonWidt
 /**
  * 一位成员此刻的状态句。是什么状态由 memberNow（utils/memberState.ts）说，这里只把它说成人话。
  * latestThreads 只传当前会话最新一轮的线程，旧轮次的结果不再代表「现在」。
- * officeMember 是 deriveMembers（3D / 花名册）算过的同一位，带着同一个答案；没有时自己问一次。
+ * officeMember 是 deriveMembers（3D / 花名册）算过的同一位，带着同一个答案；那里没有的（没配置好、手上也没有任务的在线模型）自己问一次。
  */
 export function memberPresence(params: {
   agent: AgentInfo;
   isLeader: boolean;
   latestThreads: ThreadNode[];
   plan?: PlanPayload;
-  officeMember?: Pick<OfficeMember, 'now'>;
+  officeMember: Pick<OfficeMember, 'now'> | undefined;
 }): MemberPresence {
   const { agent, isLeader, latestThreads, plan, officeMember } = params;
   const words = memberRoleWords(agent, isLeader, plan);
-  const now = officeMember?.now ?? memberNow({ agent, isLeader, threads: latestThreads });
+  const now = officeMember?.now ?? memberNow({ agent, isLeader, threads: latestThreads, planStatus: undefined, signals: null });
   const { why, thread, action, away } = now;
   const say = (sentence: string, brief: string = sentence, threadId?: string): MemberPresence =>
     ({ role: memberRole(agent, isLeader, plan), roleFull: words.join('、'), sentence, brief, tone: now.tone, mark: now.name, ...(threadId ? { threadId } : {}) });
@@ -174,6 +174,8 @@ export function memberPresence(params: {
     }
     case 'planning':
       return say('我在想怎么拆这件事');
+    case 'accepting':
+      return say('活都交回来了，我在验收');
     case 'team':
       return say('活分下去了，我在等大家交差');
     case 'idle':
@@ -221,10 +223,11 @@ export function fullTime(ts: number): string {
  * nameOf: the member's display name by agent id (world/hooks useMemberNames); without it the thread's own agentName.
  */
 export function workLine(threads: ThreadNode[], plan?: PlanPayload, nameOf?: (agentId: string) => string, open = false): { who: string; progress: string; tone: MemberTone; mark: string | null; thread: ThreadNode } | null {
-  const first = foremost(threads);
+  // 回执说的是整轮，不是其中一件：输入框上方另有一句（runNow），这里只看任务自己。
+  const first = foremost(threads, null);
   if (!first || !(threads.some(isLiveThread) || (open && first.why === 'failed'))) return null;
   const nameFor = (t: ThreadNode) => (nameOf ? nameOf(t.agentId) : t.agentName);
-  const all = threads.map((t) => threadNow(t));
+  const all = threads.map((t) => threadNow(t, null));
   const of = (why: Why) => all.filter((n) => n.why === why).map((n) => n.thread!);
   const lead = of(first.why);
   const [t] = lead;
@@ -320,7 +323,7 @@ export function systemEventText(content: string): string {
 /** 和本机内核断开时的状态句：写明是断开前的，名单上的头像也不再显示成在做或在等（不呼吸、不亮色）。 */
 export function presenceBeforeDisconnect(p: MemberPresence): MemberPresence {
   if (p.tone === 'absent') return p;
-  return { ...p, sentence: '断开前：' + p.sentence, brief: '断开前：' + p.brief, tone: 'idle', mark: null };
+  return { ...p, sentence: BEFORE + p.sentence, brief: BEFORE + p.brief, tone: 'idle', mark: null };
 }
 
 /**

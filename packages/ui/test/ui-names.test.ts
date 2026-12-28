@@ -245,11 +245,11 @@ test('flowchart nodes (U-P5c #3): member display name from shared source, model 
     ['EXECUTING', UI_TERMS.flowStatusIdle],
     ['COMPLETED', UI_TERMS.flowStatusDone],
   ] as const) {
-    const label = flowLeaderLabel(memberNow({ agent: leader, isLeader: true, threads: [], planStatus: status }), status);
+    const label = flowLeaderLabel(memberNow({ agent: leader, isLeader: true, threads: [], planStatus: status, signals: null }), status);
     assert.equal(label, expected);
     assert.equal([...label].length, 2, `plan status ${status} label "${label}" must be 2 Chinese chars`);
   }
-  assert.equal(flowLeaderLabel(memberNow({ agent: { ...leader, installed: false }, isLeader: true, threads: [], planStatus: 'COMPLETED' }), 'COMPLETED'), '不在');
+  assert.equal(flowLeaderLabel(memberNow({ agent: { ...leader, installed: false }, isLeader: true, threads: [], planStatus: 'COMPLETED', signals: null }), 'COMPLETED'), '不在');
   for (const [status, expected] of [
     ['PENDING', UI_TERMS.flowStatusPending],
     ['DISPATCHING', UI_TERMS.flowStatusDispatching],

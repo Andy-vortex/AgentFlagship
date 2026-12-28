@@ -357,7 +357,7 @@ test('a Git project that cannot be started on says so in plain words; everything
   assert.ok(outer && inner, 'the kernel writes this somewhere else now');
   const agent = { id: 'codex', kind: 'cli', name: 'Codex', installed: true, status: 'IDLE' } as unknown as AgentInfo;
   const says = (why: string) => memberPresence({
-    agent, isLeader: false, latestThreads: [{ id: 't', agentId: 'codex', title: '接口', status: 'FAILED', updatedAt: 1, latestLine: outer.replace('{err}', why) } as unknown as ThreadNode],
+    agent, isLeader: false, officeMember: undefined, latestThreads: [{ id: 't', agentId: 'codex', title: '接口', status: 'FAILED', updatedAt: 1, latestLine: outer.replace('{err}', why) } as unknown as ThreadNode],
   }).sentence;
   assert.equal(says(inner + 'git symbolic-ref failed'), '我这步没做成：未启动：项目没有停在分支上，先切回一个分支再派工');
   assert.equal(says('fatal: Needed a single revision'), '我这步没做成：未启动：项目还没有任何提交，先提交一次再派工');

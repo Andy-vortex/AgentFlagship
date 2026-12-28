@@ -1,5 +1,5 @@
 import type { ThreadNode, WsServerEvent } from '@agent-office/shared';
-import { threadNow } from './memberState.ts';
+import { threadNow, type Signals } from './memberState.ts';
 import { isPaused, partlyAmong, shownStatus, stateNamed, type ShownStatus } from './shownStatus.ts';
 
 export type FlowEvent = Extract<WsServerEvent, {type: 'THREAD_HANDOFF' | 'BATCH_REVIEW_UPDATED'}>;
@@ -18,7 +18,7 @@ export function flowEdge(t: ThreadNode): { status: ShownStatus; label: string | 
   return { status, label: t.status === 'PENDING' ? t.latestLine || '等待派发' : stateNamed(status).edge };
 }
 
-export function flowSummary(threads: ThreadNode[], events: FlowEvent[]) {
+export function flowSummary(threads: ThreadNode[], events: FlowEvent[], signals: Signals | null) {
   const nodes = new Map(threads.map(t => [t.id, t]));
   const reviews: Extract<FlowEvent, {type: 'BATCH_REVIEW_UPDATED'}>[] = [];
   const handoffs: Extract<FlowEvent, {type: 'THREAD_HANDOFF'}>[] = [];
@@ -30,7 +30,7 @@ export function flowSummary(threads: ThreadNode[], events: FlowEvent[]) {
       handoffs.push(event);
     }
   }
-  const running = threads.filter(t => threadNow(t).tone === 'working');
+  const running = threads.filter(t => threadNow(t, signals).tone === 'working');
   return {
     total: threads.length,
     members: new Set(running.map(t => t.agentId).filter(Boolean)).size,

@@ -2,13 +2,16 @@ import { QualityMatrix, qualitySummary } from './QualityMatrix';
 import { UsageCard } from './RunEconomics';
 import { useEffect, useState } from 'react';
 import { ArrowUpRight, Download, GitBranch, Inbox } from 'lucide-react';
-import { usageBreakdown, type DeliveryReason, type DeliveryReceipt } from '@agent-office/shared';
+import { usageBreakdown, type DeliveryReason, type DeliveryReceipt, type ThreadNode } from '@agent-office/shared';
 import { apiClient } from '../api/client';
 import { useOfficeStore } from '../store/useOfficeStore';
-import { runHalt } from '../utils/shownStatus';
+import { openRunWords } from '../utils/deliveryWords';
+import { groupThreadsIntoRuns, pastRun } from '../utils/threadBatches';
+import { PastRound } from './PastRound';
+import { BEFORE } from './uiNames';
 
-const copy: Record<DeliveryReason, [string,string]> = {
-  ACTIVE: ['成员正在工作','结果回传后再验收。'],
+/** Of a run that is over, or stands until the user does something. While it goes on: openRunWords. */
+const copy: Record<Exclude<DeliveryReason,'ACTIVE'>, [string,string]> = {
   RETURNED: ['已回传，等待验收','正在核对同一提交的差异和检查。'],
   WORK_INCOMPLETE: ['还有任务未交付','回看任务回执，再决定是否调整方案。'],
   CHECK_PERMISSION: ['等待验证授权','只在可信项目上授权验证脚本。修改授权不会自动运行检查。'],
@@ -55,10 +58,16 @@ export async function replanFromRun(runId?: string, fallback = '') {
   });
 }
 
+const wordsOf = (d: DeliveryReceipt, threads: ThreadNode[]): [string,string] => {
+  if (d.reason!=='ACTIVE') return copy[d.reason];
+  const {title,hint} = openRunWords(d,threads);
+  return [title,hint];
+};
+
 function exportReceipt(d: DeliveryReceipt) {
   const {sessionId,runId,revision,reason,execution,review,integration,completed,total,baseline,candidate,
     branch,target,authorized,verified} = d;
-  const data = {version:1,sessionId,runId,revision,reason,summary:copy[reason],execution,review,integration,
+  const data = {version:1,sessionId,runId,revision,reason,summary:wordsOf(d,useOfficeStore.getState().threads),execution,review,integration,
     completed,total,baseline,candidate,branch,target,authorized,verified,
     ...(d.quality ? {quality:qualitySummary(d.quality)} : {}),
     ...(d.usage ? {usage:{...d.usage,...usageBreakdown(d.usage.rows),rows:d.usage.rows.map(({role,attempt,channel,source,status,input,output,rate,amount,elapsedMs})=>
@@ -149,8 +158,10 @@ export function DeliveryCard({item:d}:{item:DeliveryReceipt}) {
   const connected = useOfficeStore(s=>s.wsStatus === 'connected');
   const openSettings = useOfficeStore(s=>s.openSettings);
   const threads = useOfficeStore(s=>s.threads);
-  const halt = d.execution==='working' ? runHalt(d,threads) : null;
-  const [title,hint] = d.quality?.state==='conflict' ? ['需要独立复核',''] : halt && d.reason==='ACTIVE' ? (halt.remedy ? [`有成员${halt.stuck}`,`打开它的过程，${halt.remedy}；结果回传后再验收。`] : [`成员${halt.list}`,'恢复后接着做，结果回传后再验收。']) : copy[d.reason];
+  const [title,hint] = d.quality?.state==='conflict' ? ['需要独立复核',''] : wordsOf(d,threads);
+  const past = pastRun(groupThreadsIntoRuns(threads),d.runId);
+  const chosen = useOfficeStore(s=>s.selectedRunId===d.runId);
+  const goesOn = ['ACTIVE','RETURNED'].includes(d.reason);
   const configure = d.quality?.state!=='conflict' && ['CHECK_PERMISSION','REVIEW_UNAVAILABLE'].includes(d.reason);
   const organize = d.quality?.state!=='conflict' && ['REVIEW_NOT_PERMITTED','REVIEW_RANK'].includes(d.reason);
   const replan = d.quality?.state==='conflict' || ['WORK_INCOMPLETE','REWORK','INCOMPLETE_DIFF','TARGET_CHANGED','TASK_ENDED'].includes(d.reason) || organize;
@@ -166,7 +177,7 @@ export function DeliveryCard({item:d}:{item:DeliveryReceipt}) {
     finally { setChecking(false); }
   };
   const values = [
-    ['执行', {working:halt?.list ?? '进行中',returned:'已回传',incomplete:'未全部交付',unknown:'待核对'}[d.execution]],
+    ['执行', {working:d.reason==='ACTIVE' ? openRunWords(d,threads).word : '进行中',returned:'已回传',incomplete:'未全部交付',unknown:'待核对'}[d.execution]],
     ['验收', {waiting:'待验收',passed:'通过',rework:'需返工',blocked:'受阻',none:'不适用'}[d.review]],
     ['合入', {pending:'待合入',merged:'已合入',none:'未合入'}[d.integration]],
   ];
@@ -175,9 +186,10 @@ export function DeliveryCard({item:d}:{item:DeliveryReceipt}) {
       className="rounded-xl border border-ao-hairline bg-ao-surface text-ao-secondary p-3 space-y-2 text-ao-body leading-5 [overflow-wrap:anywhere]">
       <header className="flex items-center flex-wrap gap-x-2">
         <GitBranch size={14} className={d.attention?'text-amber-600':'text-ao-secondary'}/>
-        <h3 className="font-semibold text-ao-body text-ao-primary">{title}</h3>
+        <h3 data-testid="delivery-title" className="font-semibold text-ao-body text-ao-primary">{!connected && goesOn && BEFORE}{title}</h3>
         <code className="ml-auto text-ao-caption select-text">{d.candidate?.slice(0,12) || d.runId}</code>
       </header>
+      {past && <PastRound index={past.index} back={chosen}/>}
       <div className="grid grid-cols-3 rounded-lg bg-ao-subtle py-2 divide-x divide-ao-hairline">
         {values.map(([label,value],i)=>(
           <div key={label} className="px-2"><div className="text-ao-caption flex items-center gap-1">
@@ -259,7 +271,7 @@ export function PendingList() {
     {pending.map(d=><div key={d.runId} className="border border-ao-hairline rounded-lg p-2">
       <button className="text-left w-full hover:underline" onClick={()=>void switchSession(d.sessionId,d.runId)}>
         <span className="block truncate">{sessions.find(s=>s.id===d.sessionId)?.title || '查看会话'}</span>
-        <span className="text-ao-primary">{copy[d.reason][0]} <ArrowUpRight className="inline" size={13}/></span>
+        <span className="text-ao-primary">{wordsOf(d,[])[0]} <ArrowUpRight className="inline" size={13}/></span>
       </button>
       <div className="flex items-center flex-wrap gap-1 mt-1">
         <code>{d.candidate?.slice(0,12)}</code>

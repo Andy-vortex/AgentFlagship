@@ -5,6 +5,7 @@ import { useOfficeStore } from '../store/useOfficeStore';
 import { MOTION_BASE } from '../utils/motion';
 import { runNow, type RunNow } from '../utils/memberState';
 import { workLine } from '../utils/teamVoice';
+import { BEFORE } from './uiNames';
 import { MemberAvatar } from './MemberAvatar';
 import { MemberToneMark } from './MemberToneMark';
 import { useTeam } from './useTeam';
@@ -29,7 +30,7 @@ export const RunningWorkLine: React.FC<{ onShowPendingPlan: () => void; onShowDe
   const stopAll = useOfficeStore((s) => s.stopAll);
   const connected = useOfficeStore((s) => s.wsStatus === 'connected');
   const nameOf = useMemberNames();
-  const { leader, latestThreads, plan } = useTeam();
+  const { leader, latestThreads, signals, plan } = useTeam();
   const receipt = useOfficeStore((s) => s.deliveries.find((d) => d.runId === latestThreads[0]?.runId));
 
   const running = latestThreads.filter((t) => ACTIVE.has(t.status)).length;
@@ -38,7 +39,7 @@ export const RunningWorkLine: React.FC<{ onShowPendingPlan: () => void; onShowDe
   const leaderName = leader?.displayName ?? '带队的成员';
 
   // Which of all this comes first, and with which sign, is decided where the state of a member is. Here it gets its words.
-  const now = runNow({ threads: latestThreads, leader, planStatus: session?.planStatus, receipt });
+  const now = runNow({ threads: latestThreads, leader, planStatus: session?.planStatus, receipt, signals });
   const texts: Partial<Record<RunNow['why'], { key: string; text: string; who?: string }>> = {
     approval: { key: 'approve', who: leader?.id, text: `${leaderName} 拿出了方案，等你点头` },
     receipt: { key: 'receipt', text: receipt?.integration === 'pending' ? '改动做好了，要不要合进代码由你决定' : '有一步需要你处理一下' },
@@ -50,7 +51,7 @@ export const RunningWorkLine: React.FC<{ onShowPendingPlan: () => void; onShowDe
   let content: { key: string; who?: string; text: string; sub?: string } | null = null;
   if (now?.thread && line) content = { key: 'work', who: line.thread.agentId, text: line.who, sub: line.progress };
   else if (now) content = { ...texts[now.why]!, sub: line?.progress };
-  if (content && !connected) content = { ...content, text: '断开前：' + content.text };
+  if (content && !connected) content = { ...content, text: BEFORE + content.text };
   const tone = connected && now ? now.tone : 'idle';
   const whoAgent = useOfficeStore((s) => s.agents.find((a) => a.id === content?.who));
 

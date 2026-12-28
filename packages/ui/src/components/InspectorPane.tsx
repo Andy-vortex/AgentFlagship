@@ -39,7 +39,9 @@ import {
 import { apiClient } from '../api/client';
 import { getPtyBuffer, useOfficeStore, type InspectorTab } from '../store/useOfficeStore';
 import { tabList, type TabList } from './tabList.ts';
-import { UI_TERMS } from './uiNames';
+import { BEFORE, UI_TERMS, inspectorOutput } from './uiNames';
+import { PastRound, THEN } from './PastRound';
+import { useSignals } from './useSignals';
 import { planDiffView } from './diff/diffHighlightPlan';
 import {
   formatDuration,
@@ -51,7 +53,8 @@ import {
 } from '../utils/exitConfirmation';
 import { useSharedSecondClock } from '../utils/useSharedClock';
 import { ENDED_WORD, endedByUser, stateOf } from '../utils/shownStatus';
-import { threadNow } from '../utils/memberState';
+import { TONE_NAMES, threadNow } from '../utils/memberState';
+import { groupThreadsIntoRuns, pastRun } from '../utils/threadBatches';
 import { ToneSign } from './MemberToneMark';
 import { CliBrandIcon, getCliTheme } from '../utils/cliTheme';
 import {
@@ -1139,6 +1142,8 @@ export const InspectorPane: React.FC = () => {
   const twoTabs = tabList({ keys: TWO_TABS, active: twoTabActive, onSelect: setInspectorTab, idPrefix: 'inspector', label: '过程栏视图' });
   const threeTabs = tabList({ keys: THREE_TABS, active: activeTab, onSelect: setInspectorTab, idPrefix: 'inspector', label: '过程栏视图' });
   const [interveneOpen, setInterveneOpen] = useState(false);
+  const connected = useOfficeStore((s) => s.wsStatus === 'connected');
+  const signals = useSignals();
 
   const hasSupervisorStream = Boolean(supervisorBuffer || supervisorStreaming);
   const supervisorAgent = useMemo(() => {
@@ -1303,7 +1308,10 @@ export const InspectorPane: React.FC = () => {
 
   const state = stateOf(activeThread);
   const meta = getThreadStatusMeta(state.kind);
-  const outputTone = threadNow(activeThread).tone;
+  const now = threadNow(activeThread, signals);
+  const batches = groupThreadsIntoRuns(threads);
+  const older = pastRun(batches, batches.find((b) => b.threads.includes(activeThread))?.runId);
+  const outputTone = connected ? now.tone : 'idle';
   const exitView = describeExitConfirmation(activeThread.exitConfirmation, exitNowMs);
   const activeAgentObj = agents.find((a) => a.id === activeThread.agentId);
   const activeQuota = resolveAgentQuota({
@@ -1393,8 +1401,9 @@ export const InspectorPane: React.FC = () => {
               <span>{activeThread.agentName}</span>
             </span>
             <span className="font-medium whitespace-nowrap shrink-0" style={{ color: meta.color }}>
-              {meta.label}
+              {!connected && BEFORE}{older && THEN}{now.why === 'receipt' ? TONE_NAMES.waiting : meta.label}
             </span>
+            {older && <PastRound index={older.index} />}
             <span className="text-ao-muted font-mono-tabular whitespace-nowrap shrink-0">
               #{activeThread.attempt}/{activeThread.maxAttempts}
             </span>
@@ -1613,7 +1622,7 @@ export const InspectorPane: React.FC = () => {
                 <div className="flex items-center gap-2 min-w-0">
                   <ToneSign tone={outputTone} />
                   <span className={outputTone === 'working' ? 'text-emerald-500 font-medium shrink-0' : 'shrink-0'}>
-                    {state.output}
+                    {inspectorOutput(now, state, connected)}
                   </span>
                   <span className="shrink-0">· {lineCount} 行</span>
                   <span className="truncate hidden sm:inline">

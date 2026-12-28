@@ -233,7 +233,8 @@ test('moods: one icon per mood; status moods reuse the status icons and draw no 
   };
   assert.deepEqual(MOOD, expected);
 
-  const statusMatch: Array<[Phase, string, string]> = [
+  // Nothing is said in the room when the supervisor starts to check: it has no bubble, so no mood.
+  const statusMatch: Array<[Exclude<Phase, 'accepting'>, string, string]> = [
     ['reviewing', 'search', 'Search'],
     ['reworking', 'repeat', 'Repeat'],
     ['failed', 'alert', 'TriangleAlert'],

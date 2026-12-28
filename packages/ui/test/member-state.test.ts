@@ -36,7 +36,7 @@ function look({ lead, codex, threads = [], planStatus = 'EXECUTING', receipts = 
 /** The sign of the rail that belongs to what the office calls a member. The office is finer: it has two words more. */
 const RAIL_OF: Record<string, MemberTone[]> = {
   working: ['working'], reworking: ['working'], reviewing: ['waitingOthers'], waitingColleague: ['waitingOthers'], waitingUser: ['waiting'], failed: ['failed'],
-  paused: ['paused'], partly: ['partly'], resting: ['done', 'idle'], absent: ['absent'],
+  accepting: ['working'], paused: ['paused'], partly: ['partly'], resting: ['done', 'idle'], absent: ['absent'],
 };
 
 const PART = { pids: [7], reason: 'x' };
@@ -69,7 +69,18 @@ const STATES: [string, Scene, MemberTone, string | null, RegExp, string?][] = [
   ['the leader thinks', { planStatus: 'PLANNING' }, 'working', '在做', /在想怎么拆/, 'claude'],
   ['a plan waits', { planStatus: 'AWAITING_PLAN_APPROVAL', messages: [card] }, 'waiting', '等你', /等你点头/, 'claude'],
   ['a plan waits, by the state of the conversation alone', { planStatus: 'AWAITING_PLAN_APPROVAL' }, 'waiting', '等你', /等你点头/, 'claude'],
-  ['a plan waits, by the state of the leader alone', { lead: { status: 'AWAITING_PLAN_APPROVAL' }, planStatus: 'IDLE' }, 'waiting', '等你', /等你点头/, 'claude'],
+  // The kernel leaves both on the leader when it gives out the work: where the conversation is, only its own status says.
+  ...(['EXECUTING', 'IDLE', 'COMPLETED'] as const).flatMap((planStatus) => (['AWAITING_PLAN_APPROVAL', 'PLANNING'] as const).flatMap((status): (typeof STATES)[number][] => {
+    const lead = { status, currentTaskTitle: '等待方案确认' };
+    return [
+      [`${planStatus}, ${status} still on the leader, others work`, { ...own('RUNNING'), lead, planStatus }, 'waitingOthers', '等同事', /在等大家交差/, 'claude'],
+      [`${planStatus}, ${status} still on the leader, all is handed in`, { ...own('DONE'), lead, planStatus }, 'idle', null, /^空着/, 'claude'],
+      [`${planStatus}, ${status} still on the leader, who has a task`, { threads: [thread('claude', 'RUNNING')], lead, planStatus }, 'working', '在做', /^我在做「接口」/, 'claude'],
+      [`${planStatus}, ${status} still on the leader, whose receipt waits`, { threads: [thread('claude', 'DONE')], lead, planStatus, receipts: [receipt('CHECK_PERMISSION')] }, 'waiting', '等你', /^「接口」待授权验证/, 'claude'],
+      [`${planStatus}, ${status} still on a member who led another conversation`, { codex: lead, planStatus }, 'idle', null, /^空着/],
+    ];
+  })),
+  ['all is handed in, and the leader checks it', { ...own('DONE'), receipts: [receipt('RETURNED', { attention: false, review: 'waiting', execution: 'returned' })], lead: { status: 'PLANNING' } }, 'working', '在验收', /^活都交回来了，我在验收$/, 'claude'],
   ['the team is at it', own('RUNNING'), 'waitingOthers', '等同事', /在等大家交差/, 'claude'],
   // What comes first.
   ['the leader: its own step failed, others go on', { threads: [thread('claude', 'FAILED'), thread('codex', 'RUNNING')] }, 'failed', '出错了', /没做成/, 'claude'],
@@ -103,7 +114,7 @@ test('every receipt that the kernel wants looked at: 等你, whatever the task i
     const { rail, office } = look({ ...own(status), receipts, planStatus: 'COMPLETED' }).codex;
     assert.deepEqual([rail.tone, memberStatus(office).key], ['waiting', 'waitingUser'], `${reason} ${status}`);
     assert.match(rail.sentence, /^「接口」.*需要你处理$/);
-    assert.equal(runNow({ threads: own(status).threads!, planStatus: 'COMPLETED', receipt: receipts[0] })?.tone, 'waiting');
+    assert.equal(runNow({ threads: own(status).threads!, planStatus: 'COMPLETED', receipt: receipts[0], signals: null })?.tone, 'waiting');
   }
   for (const reason of ['ACTIVE', 'RETURNED', 'MERGED', 'NO_CODE', 'CANCELLED', 'TASK_ENDED'] as const) {
     assert.equal(look({ ...own('DONE'), receipts: [receipt(reason, { attention: false })] }).codex.rail.tone, 'done', reason);
@@ -115,7 +126,7 @@ test('the lines that a queued task can have, as the kernel writes them, and whic
   const pump = kernel.slice(kernel.indexOf('async fn pump('), kernel.indexOf('#[cfg(test)]'));
   const wait = pump.match(/let wait_line = \|reason: &str\| format!\("([^"]+)"/)?.[1] ?? '';
   const said = [...pump.matchAll(/say\(state, &tid, (.+?)\)\.await;/g)].map(([, what]) => (what.startsWith('wait_line(') ? wait : what.match(/"([^"]+)"/)?.[1] ?? what));
-  const asks = (latestLine: string) => threadNow(thread('codex', 'PENDING', { latestLine })).why === 'ask';
+  const asks = (latestLine: string) => threadNow(thread('codex', 'PENDING', { latestLine }), null).why === 'ask';
   assert.deepEqual(said.map((line) => [line.slice(0, 7), asks(line)]), [['没有开始：读不', false], ['等待指定成员 ', true], ['等待指定成员 ', true], ['没有开始，等你', true]]);
   for (const start of ASKING_LINES) assert.ok(said.some((line) => line.startsWith(start)), start);
   // The three that are not of the pump, from where they are written.
@@ -161,15 +172,15 @@ test('every place of the kernel that writes the line of a task that is queued, o
 
 test('a step that failed is told until the run is closed, with the sign of the member, and not after', () => {
   const threads = [thread('codex', 'FAILED', { updatedAt: 1 }), thread('gemini', 'DONE', { updatedAt: 2 })];
-  const run = runNow({ threads, planStatus: 'EXECUTING' })!;
+  const run = runNow({ threads, planStatus: 'EXECUTING', receipt: undefined, signals: null })!;
   const line = workLine(threads, undefined, undefined, true)!;
   assert.deepEqual([run.tone, run.thread?.id, line.tone, line.thread.id], ['failed', threads[0].id, 'failed', threads[0].id]);
   assert.match(line.who, /^CODEX 的「接口」没做成/);
   assert.equal(look({ threads }).codex.rail.tone, 'failed');
-  assert.deepEqual([runNow({ threads, planStatus: 'COMPLETED' }), workLine(threads)], [null, null]);
+  assert.deepEqual([runNow({ threads, planStatus: 'COMPLETED', receipt: undefined, signals: null }), workLine(threads)], [null, null]);
   // Nothing failed: nobody is at anything, and no line of a task is told.
   const done = [thread('codex', 'DONE'), thread('gemini', 'FAILED', { reworkReason: '用户手动终止' })];
-  assert.deepEqual([runNow({ threads: done, planStatus: 'EXECUTING' })?.why, workLine(done, undefined, undefined, true)], ['wrapUp', null]);
+  assert.deepEqual([runNow({ threads: done, planStatus: 'EXECUTING', receipt: undefined, signals: null })?.why, workLine(done, undefined, undefined, true)], ['wrapUp', null]);
 });
 
 test('the line over the composer: the sign belongs to what the words begin with', () => {
@@ -190,11 +201,11 @@ test('the line over the composer: the sign belongs to what the words begin with'
   for (const [threads, tone, words] of LINES) {
     const line = workLine(threads)!;
     assert.match(line.who, words);
-    const run = runNow({ threads, planStatus: 'EXECUTING' })!;
+    const run = runNow({ threads, planStatus: 'EXECUTING', receipt: undefined, signals: null })!;
     assert.deepEqual([line.tone, line.mark, run.tone, run.name, run.thread], [tone, TONE_NAMES[tone], tone, TONE_NAMES[tone], line.thread], line.who);
   }
   const over = [thread('codex', 'DONE')];
-  const run = (more: Partial<Parameters<typeof runNow>[0]>) => { const n = runNow({ threads: over, ...more }); return n && [n.why, n.tone]; };
+  const run = (more: Partial<Parameters<typeof runNow>[0]>) => { const n = runNow({ threads: over, planStatus: undefined, receipt: undefined, signals: null, ...more }); return n && [n.why, n.tone]; };
   assert.deepEqual(run({ planStatus: 'EXECUTING' }), ['wrapUp', 'idle'], 'nobody is at work: no sign that says so');
   assert.deepEqual(run({ receipt: { attention: false, review: 'waiting', execution: 'returned' } }), ['reviewing', 'waitingOthers']);
   assert.deepEqual(run({ planStatus: 'PLANNING' }), ['planning', 'working']);
@@ -209,5 +220,5 @@ test('what the kernel waits for is in the list of what waits for the user, once,
   const { actions, byThread } = deskSignals('s', [], [ask, thread('codex', 'PENDING')], [], true);
   assert.deepEqual(actions.map((a) => [a.type, a.type === 'thread' && a.threadId, a.label]), [['thread', ask.id, '等你决定']]);
   assert.equal(byThread.get(ask.id)?.action, actions[0]);
-  assert.equal(memberNow({ agent: agent('codex'), isLeader: false, threads: [ask] }).tone, 'waiting', 'also where nobody made that list');
+  assert.equal(memberNow({ agent: agent('codex'), isLeader: false, threads: [ask], planStatus: undefined, signals: null }).tone, 'waiting', 'also where nobody made that list');
 });

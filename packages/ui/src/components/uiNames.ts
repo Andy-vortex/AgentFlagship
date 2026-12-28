@@ -4,7 +4,7 @@
 import type { PlanStatus } from '@agent-office/shared';
 import type { ViewMode, WsConnectionStatus } from '../store/useOfficeStore';
 import { TONE_NAMES, type MemberNow } from '../utils/memberState.ts';
-import { stateNamed, type MemberState, type ShownStatus } from '../utils/shownStatus.ts';
+import { shownStatus, stateNamed, type MemberState, type ShownStatus } from '../utils/shownStatus.ts';
 
 /** The four ways to look at a conversation. The conversation header's buttons set these names. */
 export const VIEW_NAMES: Readonly<Record<ViewMode, string>> = { '2d': '流程', '3d': '办公室', list: '名单', split: '分屏' };
@@ -70,6 +70,20 @@ export function flowLeaderLabel({ why, tone, name }: Pick<MemberNow, 'why' | 'to
   return name ?? (tone === 'done' || planStatus === 'COMPLETED' ? UI_TERMS.flowStatusDone : UI_TERMS.flowStatusIdle);
 }
 
+/** The leader in the chart of a run that is not the newest: what its own task there came to, or that it led it. */
+export function flowLeaderThen({ name, thread, why }: Pick<MemberNow, 'name' | 'thread' | 'why'>): string {
+  return name ?? (thread && why !== 'idle' ? flowThreadStatusLabel(shownStatus(thread)) : '带队');
+}
+
+/** Before whatever was so when the kernel was last there. */
+export const BEFORE = '断开前：';
+
+/** Over the output of a task: what comes, or why nothing does. Without the kernel nothing does, so it is only what the task was at. */
+export function inspectorOutput({ why, action }: Pick<MemberNow, 'why' | 'action'>, state: MemberState, connected: boolean): string {
+  const words = why === 'receipt' ? `等你处理：${action!.label}` : connected ? state.output : state.chat;
+  return connected ? words : BEFORE + words;
+}
+
 /** Two-character Chinese status label for a task node in the 2D flowchart. */
 export function flowThreadStatusLabel(status: ShownStatus): string {
   return stateNamed(status).node;
@@ -116,7 +130,7 @@ export function teamUsageSummary(
     };
   }
   return {
-    text: busyCount > 0 ? `断开前：${busyCount} 人在忙` : `断开前：${readyCount} 人可用`,
+    text: busyCount > 0 ? `${BEFORE}${busyCount} 人在忙` : `${BEFORE}${readyCount} 人可用`,
     live: false,
   };
 }

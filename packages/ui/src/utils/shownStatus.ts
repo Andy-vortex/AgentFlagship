@@ -116,13 +116,6 @@ export function partlyAmong(threads: readonly Told[]): (MemberState & { count: n
   return found.length ? { ...stateNamed(found.includes('MAYBE_PARTLY') ? 'MAYBE_PARTLY' : 'PARTLY'), count: found.length } : null;
 }
 
-/** How a run is halted: in part when a member of it is, else paused when nobody goes on because whoever is at it is paused. */
-export function runHalt({ sessionId, runId }: { sessionId: string; runId: string }, threads: readonly ThreadNode[]): MemberState | null {
-  // The kernel does not name the run of a thread: then nobody of the whole conversation may go on.
-  const own = threads.filter((t) => (t.runId ? t.runId === runId : t.sessionId === sessionId));
-  return partlyAmong(own) ?? (own.some(isPaused) && !own.some(isAtWork) ? stateNamed('PAUSED') : null);
-}
-
 /** 「03:07」, 「1:02:07」: how long since `since`. */
 export function clockSince(since: number, now: number): string {
   const s = Math.max(0, Math.floor((now - since) / 1000));

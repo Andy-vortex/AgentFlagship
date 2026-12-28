@@ -15,7 +15,7 @@ const agents = ['claude', 'codex', 'gemini'].map(id => ({ id, name: id, displayN
 const thread = (id: string, agentId: string, status: ThreadNode['status'], updatedAt = 1) =>
   ({ id, sessionId: 's', runId: 'r', agentId, agentName: agentId, title: `任务 ${id}`, status, updatedAt, progress: 0, latestLine: '' }) as unknown as ThreadNode;
 const team = (threads: ThreadNode[], connected = true): OfficeMember[] =>
-  deriveMembers({ agents, threads, supervisorAgentId: 'claude', planStatus: 'EXECUTING', signals: { actions: [], byThread: new Map() }, connected });
+  deriveMembers({ agents, threads, supervisorAgentId: 'claude', planStatus: 'EXECUTING', signals: { actions: [], byThread: new Map(), accepting: new Set<string>() }, connected });
 
 test('done: the very task a member was on turned DONE; not an old one, not on opening, not around a dropped connection', () => {
   const working = team([thread('t1', 'codex', 'RUNNING'), thread('old', 'gemini', 'DONE')]);

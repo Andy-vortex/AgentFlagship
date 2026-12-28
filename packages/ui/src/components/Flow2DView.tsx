@@ -27,16 +27,17 @@ import {
   getUsageVisualTone,
   resolveAgentQuota,
 } from '../utils/modelQuota';
-import { deskSignals } from '../utils/deskSignals';
-import { memberNow, threadNow, type MemberTone } from '../utils/memberState';
+import { memberNow, memberThen, threadNow, type MemberTone } from '../utils/memberState';
+import { PastRound, THEN } from './PastRound';
+import { useSignals } from './useSignals';
 import { flowEdge, flowSummary } from '../utils/flowEvents';
 import { stateNamed, type ShownStatus } from '../utils/shownStatus';
 import { computeFlow2DLayout } from '../utils/flowLayout';
-import { groupThreadsIntoRuns } from '../utils/threadBatches';
+import { groupThreadsIntoRuns, pastRun } from '../utils/threadBatches';
 import { ToneSign } from './MemberToneMark';
 import { AgentTaskNode, type AgentTaskFlowNode } from './AgentTaskNode';
 import { RecoveryPanel } from './RecoveryPanel';
-import { flowLeaderLabel, UI_TERMS } from './uiNames';
+import { BEFORE, flowLeaderLabel, flowLeaderThen, UI_TERMS } from './uiNames';
 import { useMemberNames } from '../world/hooks';
 
 interface SupervisorNodeData {
@@ -122,6 +123,8 @@ interface DispatchEdgeData {
   status?: ShownStatus;
   attempt?: number;
   reworkReason?: string;
+  /** Without the kernel nothing is known to run: nothing moves. */
+  live?: boolean;
   brandColor: string;
   theme: ResolvedTheme;
   [key: string]: unknown;
@@ -159,8 +162,9 @@ const DispatchEdgeComponent: React.FC<EdgeProps<DispatchFlowEdge>> = ({
   const brandColor = data?.brandColor ?? '#10B981';
   const isLight = data?.theme === 'light';
 
-  const isForwardStreaming = !data?.handoff && (status === 'DISPATCHING' || status === 'RUNNING');
-  const isReverseReturn = !data?.handoff && status === 'REVIEWING';
+  const moves = !data?.handoff && data?.live !== false;
+  const isForwardStreaming = moves && (status === 'DISPATCHING' || status === 'RUNNING');
+  const isReverseReturn = moves && status === 'REVIEWING';
   const isReworking = !data?.handoff && status === 'REWORKING';
   const showReworkDetail =
     isReworking || (!data?.handoff && attempt > 1 && status === 'FAILED' && Boolean(reworkReason));
@@ -343,7 +347,6 @@ const Flow2DInner: React.FC = () => {
   const ptyBuffers = useOfficeStore((s) => s.ptyBuffers);
   const selectedThreadId = useOfficeStore((s) => s.selectedThreadId);
   const deliveries = useOfficeStore(s => s.deliveries);
-  const messages = useOfficeStore((s) => s.messages);
   const selectedRunId = useOfficeStore((s) => s.selectedRunId);
   const resolvedTheme = useOfficeStore((s) => s.resolvedTheme);
   const selectThread = useOfficeStore((s) => s.selectThread);
@@ -364,7 +367,11 @@ const Flow2DInner: React.FC = () => {
   }, [runBatches, selectedRunId, threads]);
 
   const events = useOfficeStore(s => s.flowEvents);
-  const summary = useMemo(() => flowSummary(visibleThreads, events), [visibleThreads, events]);
+  // One older run is looked at: everything in the chart is what it came to then. Of all of them, only the newest is now.
+  const past = pastRun(runBatches, selectedRunId);
+  const connected = useOfficeStore((s) => s.wsStatus === 'connected');
+  const signals = useSignals();
+  const summary = useMemo(() => flowSummary(visibleThreads, events, signals), [visibleThreads, events, signals]);
   const agentMap = useMemo(() => {
     const map = new Map<string, AgentInfo>();
     agents.forEach((a) => map.set(a.id, a));
@@ -394,15 +401,14 @@ const Flow2DInner: React.FC = () => {
     [customAgents, providers, ptyBuffers, supervisor, threads],
   );
 
-  // Without the kernel the chart stays as it was before: `true`.
-  const signals = useMemo(() => deskSignals(activeSession?.id, messages, threads, deliveries, true), [activeSession?.id, messages, threads, deliveries]);
-
   const { nodes, edges } = useMemo(() => {
     const planStatus = activeSession?.planStatus ?? 'IDLE';
     const planMeta = getPlanStatusMeta(planStatus);
     const supUsedTokens = supervisorQuota?.usedTokens;
-    const now = memberNow({ agent: supervisor, isLeader: true, threads: visibleThreads, agents, planStatus, signals });
-    const supTone = getUsageVisualTone(supUsedTokens, now.tone === 'working');
+    const now = past ? memberThen(supervisor?.id, past.threads, signals)
+      : memberNow({ agent: supervisor, isLeader: true, threads: runBatches[0]?.threads ?? [], agents, planStatus, signals });
+    const before = connected ? '' : BEFORE;
+    const supTone = getUsageVisualTone(supUsedTokens, connected && now.tone === 'working');
 
     const supNode: SupervisorFlowNode = {
       id: 'supervisor-hub',
@@ -418,13 +424,14 @@ const Flow2DInner: React.FC = () => {
         usedTokensText: supUsedTokens === undefined ? '暂无用量' : `${supervisor?.quota ? '已用' : '约'} ${formatUsedTokensLabel(supUsedTokens)}`,
         usageColor: supTone.color,
         planStatusLabel: planMeta.label,
-        tone: now.tone === 'idle' && planStatus === 'COMPLETED' ? 'done' : now.tone,
-        statusShort: flowLeaderLabel(now, planStatus),
+        tone: !connected ? 'idle' : !past && now.tone === 'idle' && planStatus === 'COMPLETED' ? 'done' : now.tone,
+        statusShort: before + (past ? THEN + flowLeaderThen(now) : flowLeaderLabel(now, planStatus)),
       },
     };
 
     const taskNodes: AgentTaskFlowNode[] = visibleThreads.map((thread) => {
       const agentObj = agentMap.get(thread.agentId);
+      const older = past ?? pastRun(runBatches, runBatches.find((b) => b.threads.includes(thread))?.runId);
       return {
         id: thread.id,
         type: 'threadNode',
@@ -432,6 +439,9 @@ const Flow2DInner: React.FC = () => {
         data: {
           thread,
           now: threadNow(thread, signals),
+          live: connected,
+          // Among all runs it says which one.
+          asOf: before + (past ? THEN : older ? `第 ${older.index} 轮：` : ''),
           agentKind: agentObj?.kind,
           displayName: nameOf(thread.agentId).name || thread.agentName,
           selected: thread.id === selectedThreadId,
@@ -450,6 +460,7 @@ const Flow2DInner: React.FC = () => {
         data: {
           threadId: thread.id,
           ...flowEdge(thread),
+          live: connected,
           attempt: thread.attempt,
           reworkReason: thread.reworkReason,
           brandColor: cliTheme.brandColor,
@@ -481,6 +492,9 @@ const Flow2DInner: React.FC = () => {
     supervisorQuota?.modelId,
     supervisorQuota?.usedTokens,
     visibleThreads,
+    runBatches,
+    past,
+    connected,
     agents,
     signals,
     selectedThreadId,
@@ -532,9 +546,10 @@ const Flow2DInner: React.FC = () => {
       <RecoveryPanel flow runId={selectedRunId === 'latest' ? runBatches[0]?.runId : selectedRunId} />
       {/* 仅在存在多轮历史任务时展示轻量轮次切换控件 */}
       {runBatches.length > 1 && (
+        <div className="absolute left-3 top-3 z-10 flex flex-col items-start gap-1">
         <div
           data-testid="flow-run-selector"
-          className="pointer-events-auto absolute left-3 top-3 z-10 px-2 py-1 rounded-md ao-glass flex items-center gap-1 text-ao-caption font-mono-tabular text-ao-secondary"
+          className="pointer-events-auto px-2 py-1 rounded-md ao-glass flex items-center gap-1 text-ao-caption font-mono-tabular text-ao-secondary"
         >
           <button
             type="button"
@@ -583,11 +598,13 @@ const Flow2DInner: React.FC = () => {
             全部 ({threads.length})
           </button>
         </div>
+        {past && <PastRound index={past.index} back className="px-2 py-1 rounded-md ao-glass" />}
+        </div>
       )}
 
       {visibleThreads.length > 0 && (
         <div data-testid="flow-run-summary" role="status" className="absolute bottom-2 left-3 right-3 z-10 flex gap-3 items-center overflow-x-auto whitespace-nowrap text-ao-caption text-ao-secondary ao-glass rounded-md px-2 py-1 w-fit max-w-[94%]">
-          <span>任务 {summary.total} · 运行实例 {summary.running} · 执行成员 {summary.members}{summary.paused > 0 && ` · ${stateNamed('PAUSED').list} ${summary.paused}`}{summary.partly && ` · ${summary.partly.list} ${summary.partly.count}`} · 等待 {summary.waiting}{summary.handoffs.length > 0 && ` · 交接链路 ${summary.handoffs.length}`}</span>
+          <span>{!connected && BEFORE}任务 {summary.total} · 运行实例 {summary.running} · 执行成员 {summary.members}{summary.paused > 0 && ` · ${stateNamed('PAUSED').list} ${summary.paused}`}{summary.partly && ` · ${summary.partly.list} ${summary.partly.count}`} · 等待 {summary.waiting}{summary.handoffs.length > 0 && ` · 交接链路 ${summary.handoffs.length}`}</span>
           {deliveries.filter(d => visibleThreads.some(t => t.runId === d.runId)).map(d =>
             <span key={d.runId}>回传 {d.completed}/{d.total} · {d.integration === 'pending' ? '验收通过，待合入' :
               d.integration === 'merged' ? '已合入' : d.review === 'rework' ? '需返工' :

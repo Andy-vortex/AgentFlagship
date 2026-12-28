@@ -74,6 +74,15 @@ export function groupThreadsIntoRuns(threads: ThreadNode[]): ThreadRunBatch[] {
     .reverse();
 }
 
+/** The newest run: what somebody is at now is told by it alone, whichever run is chosen to look at. */
+export const newestRun = (threads: ThreadNode[]): ThreadNode[] => groupThreadsIntoRuns(threads)[0]?.threads ?? [];
+
+/** The run of that id when there is a newer one; null for the newest, for 'latest' and 'all', and for one that is not known. */
+export function pastRun(batches: readonly ThreadRunBatch[], runId: string | undefined): ThreadRunBatch | null {
+  const at = batches.findIndex((b) => b.runId === runId);
+  return at > 0 ? batches[at] : null;
+}
+
 /**
  * 清洗终端日志中的 ANSI 控制码与系统启动前缀，提取最新若干行可读输出
  */

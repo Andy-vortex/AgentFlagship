@@ -1,3 +1,4 @@
+import { beingAccepted } from './memberState.ts';
 import { endedByUser, stateOf } from './shownStatus.ts';
 import type { ChatMessage, DeliveryReason, DeliveryReceipt, ThreadNode } from '@agent-office/shared';
 
@@ -20,11 +21,17 @@ export function deskSignals(sessionId: string | undefined, messages: ChatMessage
   deliveries: DeliveryReceipt[], connected: boolean) {
   const actions: DeskAction[] = [];
   const byThread = new Map<string, Signal>();
-  if (!sessionId) return {actions, byThread};
+  const accepting = new Set<string>();
+  if (!sessionId) return {actions, byThread, accepting};
   const own = threads.filter(t=>t.sessionId === sessionId);
+  const latest = new Map<string, DeliveryReceipt>();
+  for (const d of deliveries) {
+    if (d.sessionId === sessionId && (latest.get(d.runId)?.revision ?? -1) <= d.revision) latest.set(d.runId,d);
+  }
+  for (const d of latest.values()) if (beingAccepted(d)) accepting.add(d.runId);
   if (!connected) {
     for (const t of own) byThread.set(t.id, {label:'离线快照'});
-    return {actions, byThread};
+    return {actions, byThread, accepting};
   }
   const plans = new Map<string, ChatMessage>();
   for (const m of messages) {
@@ -37,10 +44,6 @@ export function deskSignals(sessionId: string | undefined, messages: ChatMessage
     if (plan?.status !== 'PENDING') continue;
     actions.push({type:'approval', sessionId, messageId:m.id, key:'plan:'+m.id+':'+plan.revisionCount,
       label:'待审批', detail:plan.proposedTasks[0]?.title || '主控方案'});
-  }
-  const latest = new Map<string, DeliveryReceipt>();
-  for (const d of deliveries) {
-    if (d.sessionId === sessionId && (latest.get(d.runId)?.revision ?? -1) <= d.revision) latest.set(d.runId,d);
   }
   const receipts = new Map<string, DeskAction>();
   for (const d of latest.values()) {
@@ -73,5 +76,5 @@ export function deskSignals(sessionId: string | undefined, messages: ChatMessage
       byThread.set(t.id, {label:settled ? reasons[d.reason] : stateOf(t).desk});
     }
   }
-  return {actions, byThread};
+  return {actions, byThread, accepting};
 }
