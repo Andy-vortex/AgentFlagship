@@ -21,7 +21,7 @@ export interface LocalFolderApi {
 /** The copies no project uses any more: the two other routes. */
 export interface LeftoversApi {
   list(): Promise<LocalLeftovers>;
-  /** As for a project. One whose deletion stopped in the middle needs no `seen`: the user agreed before. */
+  /** As for a project. One whose deletion stopped in the middle is asked about again. */
   remove(name: string, seen?: string): Promise<{ ok: true }>;
   /** Stops the look into the copy `id`; a deletion that has begun goes on. */
   cancel(id: string): Promise<unknown>;

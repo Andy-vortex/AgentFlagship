@@ -7464,6 +7464,7 @@ components:
                     - "LOCAL_PROJECT_RULES_INVALID"
                     - "LOCAL_PROJECT_COPY_FAILED"
                     - "LOCAL_PROJECT_DELETE_FAILED"
+                    - "LOCAL_PROJECT_REMOVAL_STOPPED"
                     - "LOCAL_FOLDER_MISSING"
                     - "LOCAL_FOLDER_IS_GIT"
                     - "LOCAL_FOLDER_UNREADABLE"
@@ -7552,12 +7553,33 @@ components:
               - "locked"
         folder:
           $ref: "#/components/schemas/LocalProjectFolder"
+        setAside:
+          type: "array"
+          description: "What only the internal copy had when it was brought up to date, moved out of it whole. The latest first."
+          items:
+            type: "object"
+            properties:
+              path:
+                type: "string"
+                description: "The folder it is in now; everything has the place below it that it had in the copy."
+              files:
+                type: "number"
+              names:
+                type: "array"
+                description: "The first few, with `/`."
+                items:
+                  type: "string"
+            required:
+              - "path"
+              - "files"
+              - "names"
       required:
         - "project"
         - "report"
         - "volume"
         - "defaultRules"
         - "folder"
+        - "setAside"
     LocalCopyCheck:
       type: "object"
       description: "What a refused deletion tells, looked up on the disk right then."

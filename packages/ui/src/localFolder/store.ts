@@ -19,6 +19,8 @@ export interface FolderFlow {
   defaultRules: LocalProjectDetail['defaultRules'];
   /** Where the folder itself is, read together with the report. */
   folder: LocalProjectDetail['folder'] | null;
+  /** What was moved out of the copy because it may be nowhere else. */
+  setAside: LocalProjectDetail['setAside'];
   /** What is in the copy, while the question whether to remove the project is open. */
   check: LocalCopyCheck | null;
   /** The look into the copy was stopped by the user, and nothing came of the removal. */
@@ -112,7 +114,7 @@ export function createLocalFolderStore(api: LocalFolderApi, openProject: (path: 
       const before = count(id);
       const detail = await api.detail(id);
       if (count(id) === before) put(detail.project);
-      if (get().flow?.projectId === id) patch({ report: detail.report, volume: detail.volume, defaultRules: detail.defaultRules, folder: detail.folder ?? null });
+      if (get().flow?.projectId === id) patch({ report: detail.report, volume: detail.volume, defaultRules: detail.defaultRules, folder: detail.folder ?? null, setAside: detail.setAside ?? [] });
     };
     /** Removes it, or shows why it is not: what is in the copy is a question and no failure. */
     const removed = async (id: string, seen?: string): Promise<LocalCopyCheck | null> => {
@@ -156,7 +158,7 @@ export function createLocalFolderStore(api: LocalFolderApi, openProject: (path: 
       }
     };
     const fresh = (path: string): FolderFlow =>
-      ({ path, inspection: null, projectId: null, report: null, volume: null, defaultRules: [], folder: null, check: null, stopped: false, busy: false, error: null });
+      ({ path, inspection: null, projectId: null, report: null, volume: null, defaultRules: [], folder: null, setAside: [], check: null, stopped: false, busy: false, error: null });
     const current = () => {
       const id = get().flow?.projectId;
       return id ? get().projects[id] : undefined;

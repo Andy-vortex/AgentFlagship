@@ -24,7 +24,7 @@
 | Skill 文件 | `skills/*.md`（项目里还可以有 `.agenthub/skills/*.md`） |
 | 主控的 MCP 配置 | `mcp/supervisor-mcp.json` |
 | 执行成员的 Git 工作树 | `worktrees/<会话ID>/…` |
-| 本地文件夹项目的内部副本和写回备份 | `local/<项目编号>/`：`mirror/` 是副本，`journal/` 是没写完的那次写回，`history/` 是撤销要用的备份，`replaced/` 是选择覆盖时被换下的你的版本 |
+| 本地文件夹项目的内部副本和写回备份 | `local/<项目编号>/`：`mirror/` 是副本，`journal/` 是没写完的那次写回，`history/` 是撤销要用的备份，`replaced/` 是选择覆盖时被换下的你的版本，`set-aside/` 是更新副本前从里面挪出来的、别处可能没有的文件（要留的从这里拿走，不要的可以自己删） |
 | 本地文件夹项目的锁 | `local-locks/`（空文件，不用备份） |
 
 macOS 和 Linux 上，内核每次启动会把数据目录及 `logs`、`uploads`、`mcp` 里的文件设为仅本人可读写（目录 0700、文件 0600）。Windows 上不设置权限位，依靠用户目录本身的权限。完整说明见 [`process.md` 的数据目录一节](./kernel-contract/process.md#data-directory)。

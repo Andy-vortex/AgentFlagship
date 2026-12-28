@@ -389,7 +389,7 @@ function harness(over: Partial<LocalFolderApi> = {}) {
     inspect: async () => inspection(),
     list: async () => ({ projects: [] }),
     create: async () => ({ project: running() }),
-    detail: async () => ({ project: project(), report: report(), volume: inspection().volume, defaultRules: [], folder: HERE }),
+    detail: async () => ({ project: project(), report: report(), volume: inspection().volume, defaultRules: [], folder: HERE, setAside: [] }),
     update: async (_id, change) => ({ project: project(change as Partial<LocalProject>) }),
     remove: async () => ({ ok: true }),
     answer: async () => ({ project: running() }),
@@ -456,7 +456,7 @@ test('an event that overtakes the answer of the request wins', async () => {
 
 test('the yes to a large folder is sent only by answer(), for the question shown', async () => {
   const asking = project({ status: 'NEEDS_APPROVAL', hasCopy: false, ask: { id: 'q1', files: 15000, bytes: MIB } });
-  const h = harness({ create: async () => ({ project: asking }), detail: async () => ({ project: asking, report: report(), volume: inspection().volume, defaultRules: [], folder: HERE }) });
+  const h = harness({ create: async () => ({ project: asking }), detail: async () => ({ project: asking, report: report(), volume: inspection().volume, defaultRules: [], folder: HERE, setAside: [] }) });
   await h.store.getState().pick('D:\\资料');
   await h.store.getState().agree();
   assert.equal(folderStep(null, h.store.getState().projects[asking.id]), 'ask');
@@ -513,7 +513,7 @@ const refusal = (more: object = {}) => Object.assign(new Error('还没有删'), 
 test('a project is removed only with the digest of what the user was shown', async () => {
   const away = { state: 'notThere', message: '找不到了。' } as const;
   const h = harness({
-    detail: async () => ({ project: project(), report: report(), volume: inspection().volume, defaultRules: [], folder: away }),
+    detail: async () => ({ project: project(), report: report(), volume: inspection().volume, defaultRules: [], folder: away, setAside: [] }),
     remove: async (_id, seen) => { if (seen !== 'd1') throw refusal(); return { ok: true }; },
   });
   const s = h.store.getState;

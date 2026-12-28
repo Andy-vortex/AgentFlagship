@@ -100,7 +100,7 @@ export const CheckBody = ({ check }: { check: LocalCopyCheck }) => (
   <div className="space-y-2" data-testid="copy-check">
     {check.changed && (
       <p role="alert" data-testid="copy-changed" className="flex items-start gap-1.5 text-ao-body font-medium text-ao-primary">
-        <TriangleAlert className="mt-0.5 w-4 h-4 shrink-0" aria-hidden="true" />这一份和你刚才看到的不一样了，所以没有删。请按现在的内容重新看一遍。
+        <TriangleAlert className="mt-0.5 w-4 h-4 shrink-0" aria-hidden="true" />你刚才确认的不能用了，所以没有删：这一份和你那时看到的不一样了，或者本软件重新启动过。请按现在的内容重新看一遍。
       </p>
     )}
     {check.found.length > 0 && <>

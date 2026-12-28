@@ -2,7 +2,7 @@
 // to. Pure; the state lives in store.ts, the panel in components/LocalFolderDialog.tsx.
 import type {
   LocalCopyCheck,
-  LocalFolderInspection, LocalLeftOutList, LocalProject, LocalProjectDetail, LocalProjectReport, LocalProjectVolume, UpdateLocalProjectRequest,
+  LocalFolderInspection, LocalLeftOutList, LocalProject, LocalProjectDetail, LocalProjectReport, LocalProjectVolume, LocalSetAside, UpdateLocalProjectRequest,
 } from '@agent-office/shared';
 import { revealInvisibleCommandCharacters } from '@agent-office/shared/consent';
 
@@ -247,12 +247,28 @@ export function problemText(problem: NonNullable<LocalProject['problem']>): stri
     case 'LOCAL_PROJECT_INTERRUPTED': return '上次导入没有做完就停下了，需要重新导入。';
     case 'LOCAL_PROJECT_CHANGED': return '你改了要导入的内容，需要重新读取一次。';
     case 'LOCAL_PROJECT_COPY_FAILED': return '文件没有另存成功。请再试一次；如果总是这样，重启本软件后再试。';
-    case 'LOCAL_PROJECT_DELETE_FAILED': return '给成员用的那一份没有删完，软件不会自己接着删。要删的话，关掉可能正在用它的程序，再点一次「移除这个项目」，看过剩下的内容再确认。';
+    case 'LOCAL_PROJECT_DELETE_FAILED': return `${problem.message}。软件不会自己接着删。要删的话，关掉可能正在用它的程序，再点一次「移除这个项目」，看过现在有的内容再确认；还要用的话，重新读取一次。`;
+    case 'LOCAL_PROJECT_REMOVAL_STOPPED': return `${problem.message}。要接着用，点「重新读取文件夹」，会改回原来的名字；不要它的话，点「移除这个项目」，看过里面的内容再确认。`;
     case 'LOCAL_FOLDER_MISSING': return '文件夹找不到了：可能被移动、改名或删除，也可能是它所在的磁盘没接上。' + MOVED_TEXT;
     case 'LOCAL_FOLDER_IS_GIT': return '这个文件夹现在在一个 Git 仓库里，不再按普通文件夹读取。';
     case 'LOCAL_FOLDER_UNREADABLE': return '读不了这个文件夹，请检查权限。';
     default: return problem.message;
   }
+}
+
+/** A removal that stopped on its way, for the card of the project; '' for every other project. */
+export function removalStoppedText(project: LocalProject): string {
+  switch (project.problem?.code) {
+    case 'LOCAL_PROJECT_REMOVAL_STOPPED': return '上次移除停在了半路，里面的文件都还在，现在不能派工';
+    case 'LOCAL_PROJECT_DELETE_FAILED': return '上次移除没有做完，现在不能派工';
+    default: return '';
+  }
+}
+
+/** What was moved out of the copy because it may be nowhere else. */
+export function setAsideText(one: LocalSetAside): string {
+  const names = one.names.map(shownPath).join('、');
+  return `有 ${countText(one.files)} 个文件只在给成员用的那一份里有，更新时怕弄丢，原样挪了出来：${names}${one.files > one.names.length ? ' 等' : ''}。要留的请从下面这个文件夹拿走，不要的可以自己删掉。`;
 }
 
 /** What the kernel measured about the disk, when it means trouble; nothing while it is unknown. */

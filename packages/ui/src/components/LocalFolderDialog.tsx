@@ -5,7 +5,7 @@ import { explainAny } from '../api/errors.ts';
 import { useLocalFolders } from '../localFolder';
 import {
   ASK_TITLE, CONSENT_TITLE, FOLDER_BACK_TEXT, OLD_CONTENT_HINT, OLD_CONTENT_LINES, OLD_CONTENT_TITLE, REMOVE_LINES, REMOVE_TITLE, SINGLE_FILE_CEILING, STOPPED_TEXT, askLines, awayLabel, awayState, awayText, canRaiseLimit, consentLines, countText, folderAwayText, folderName, folderStep, ignoreRuleFor, ignoredSection, leftAfter, leftOutSections,
-  listNote, mayHaveOldContent, noteLines, phaseText, problemText, progressShare, progressText, remainingText, reportChange, ruleText, shownPath, sizeText, skippedNames, summaryText, tooLargeText, volumeWarnings, wholePath,
+  listNote, mayHaveOldContent, noteLines, phaseText, problemText, progressShare, progressText, remainingText, reportChange, ruleText, setAsideText, shownPath, sizeText, skippedNames, summaryText, tooLargeText, volumeWarnings, wholePath,
   type FolderStep,
 } from '../localFolder/model.ts';
 import { useOfficeStore } from '../store/useOfficeStore';
@@ -206,7 +206,8 @@ function FolderPanel({ titleId, title }: { titleId: string; title: RefObject<HTM
   const deleting = project?.status === 'DELETING';
   const settled = step === 'failed' || step === 'report';
   const goneText = settled ? folderAwayText(flow.folder) : '';
-  const halfDeleted = project?.problem?.code === 'LOCAL_PROJECT_DELETE_FAILED';
+  // Both are a removal that stopped on its way: before the first file went, or after.
+  const halfDeleted = project?.problem?.code === 'LOCAL_PROJECT_DELETE_FAILED' || project?.problem?.code === 'LOCAL_PROJECT_REMOVAL_STOPPED';
   const missing = project?.problem?.code === 'LOCAL_FOLDER_MISSING';
   // Told by the last reading, and no longer so.
   const back = missing && flow.folder?.state === 'there';
@@ -272,8 +273,17 @@ function FolderPanel({ titleId, title }: { titleId: string; title: RefObject<HTM
         {/* What was wrong the last time is told by the line above already, when it is about the same. */}
         {!asksRemoval && step === 'failed' && project?.problem && !(missing && goneText) && <p className="text-ao-body text-ao-secondary">{back ? FOLDER_BACK_TEXT : problemText(project.problem)}</p>}
         {!asksRemoval && step === 'report' && project?.problem && !(missing && goneText) && (
-          <p role="alert" className={WARNING}>{back ? FOLDER_BACK_TEXT : problemText(project.problem)}{!halfDeleted && !goneText && '成员看到的还是之前的内容。'}</p>
+          <p role="alert" data-testid="local-folder-problem" className={WARNING + ' flex items-start gap-2'}>
+            <TriangleAlert className="mt-0.5 w-4 h-4 shrink-0" aria-hidden="true" />
+            <span className="min-w-0 break-words">{back ? FOLDER_BACK_TEXT : problemText(project.problem)}{!halfDeleted && !goneText && '成员看到的还是之前的内容。'}</span>
+          </p>
         )}
+        {!asksRemoval && settled && (flow.setAside ?? []).map(one => (
+          <div key={one.path} data-testid="local-set-aside" className={WARNING + ' flex items-start gap-2'}>
+            <TriangleAlert className="mt-0.5 w-4 h-4 shrink-0" aria-hidden="true" />
+            <div className="min-w-0 break-words">{setAsideText(one)}<p className="mt-0.5 break-all font-mono text-ao-caption text-ao-secondary select-text">{one.path}</p></div>
+          </div>
+        ))}
         {warnings.map(line => <p key={line} role="alert" className={WARNING}>{line}</p>)}
         {(step === 'ask' || step === 'tooLarge') && report && <LargestFolders report={report} picked={skip} onPick={pickDir} />}
         {(step === 'ask' || step === 'tooLarge') && project?.hasCopy && <OldContent />}

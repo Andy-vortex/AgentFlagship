@@ -51,6 +51,8 @@ export const LOCAL_PROJECT_PROBLEM_CODES = [
   'LOCAL_PROJECT_RULES_INVALID',
   'LOCAL_PROJECT_COPY_FAILED',
   'LOCAL_PROJECT_DELETE_FAILED',
+  /** A removal stopped before the first file went: the whole copy is there under another name, which `message` says. */
+  'LOCAL_PROJECT_REMOVAL_STOPPED',
   'LOCAL_FOLDER_MISSING',
   'LOCAL_FOLDER_IS_GIT',
   'LOCAL_FOLDER_UNREADABLE',
@@ -209,6 +211,19 @@ export interface LocalProjectDetail {
   /** The default ignore list; `locked` rules cannot be switched off. */
   defaultRules: Array<{ rule: string; locked: boolean }>;
   folder: LocalProjectFolder;
+  /**
+   * What was in the internal copy and nowhere else when it was brought up to date, or put back after an update that failed:
+   * moved out, whole, to a folder of its own. The latest first.
+   */
+  setAside: LocalSetAside[];
+}
+
+export interface LocalSetAside {
+  /** The folder it is in now; everything has the place below it that it had in the copy. */
+  path: string;
+  files: number;
+  /** The first few, with `/`. */
+  names: string[];
 }
 
 /** One thing in an internal copy that may be nowhere else, or that could not be found out (`kind` `unknown`). */
