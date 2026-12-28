@@ -764,7 +764,7 @@ test('the place under the buttons is kept for the longest of the words, and they
   await sets('a', 'b');
   assert.deepEqual(document.documentElement.querySelectorAll('[data-room]').map((el) => el.getAttribute('data-room')), [longest, longest]);
   allow('b').focus(); await strike('Enter');
-  assert.equal(document.documentElement.querySelector('[role="alert"]')!.parentElement!.getAttribute('data-room'), longest);
+  assert.equal((document.documentElement.querySelector('[role="alert"]')!.parentNode as PageElement).getAttribute('data-room'), longest);
 });
 
 // ---- One button by itself, which is not off when what it stands for changes ----
@@ -808,7 +808,7 @@ test('between the key going down and coming up it becomes another button', async
 test('anything of the place changes or covers the button: seen anew', async () => {
   const p = await plain();
   const note = document.createElement('i'); note.textContent = 'x';
-  p.el.parentNode!.insertBefore(note, p.el); seen(100);
+  (p.el.parentNode as PageElement).insertBefore(note, p.el); seen(100);
   await press(p.x, p.y, 'touch');
   cover = document.createElement('div'); document.body.appendChild(cover); seen();
   document.body.removeChild(cover); cover = null; seen(100);
