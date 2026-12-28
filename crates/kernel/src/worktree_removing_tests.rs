@@ -327,7 +327,16 @@ async fn a_folder_under_another_name_is_not_said_to_be_deleted() {
         assert_eq!(one.item().path, aside);
         fs::rename(&aside, dir).unwrap();
         assert_eq!(one.item().path, *dir);
+        // Whoever still has the other name is told the same.
+        let kept = place.trees.remove(&place.item(&aside), &yes()).await.unwrap_err();
+        assert!(kept.contains(&format!("它现在叫 {thread}；")) && place.registered(&thread).await, "{kept}");
+        assert!(place.look(&aside).await.unclear[0].contains(&format!("现在叫 {thread}")));
     }
+    // One that had the name before goes by itself: that the folder is quarantined is said of the one that has it.
+    let old = member.execution_path.with_file_name("t2.deleting");
+    fs::create_dir(&old).unwrap();
+    place.trees.remove(&place.item(&old), &yes()).await.unwrap();
+    assert!(!old.exists() && place.trees.is_quarantined(&member.execution_path).await);
     // Neither does git forget one whose folder goes while the same one is there under another name.
     let (common, dir) = (place.ws.join(".git"), sub);
     let aside = dir.with_file_name("t1.af-probe-1234-0");
@@ -478,7 +487,7 @@ async fn a_whole_conversation_is_not_one_thing_to_delete() {
     fs::create_dir(&stray).unwrap();
     let list = place.trees.list_of_leftovers();
     let failed = delete(&place.item(&stray), &yes(), true, &list).await.unwrap_err();
-    assert!(matches!(failed, Failed::Untouched(..)) && stray.is_dir());
+    assert!(matches!(&failed, Failed::Untouched(why, None) if why.contains("变成了整个对话的目录")) && stray.is_dir(), "{failed:?}");
     fs::remove_dir(&stray).unwrap();
     fs::write(&stray, "work\n").unwrap();
     assert_eq!(place.trees.remove(&place.item(&stray), &to(&place.look(&stray).await)).await, Ok(None));
