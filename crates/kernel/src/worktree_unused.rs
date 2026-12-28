@@ -288,21 +288,22 @@ pub fn list_on_start(state: &Shared, worktrees: Worktrees, elsewhere: JoinHandle
         }
         let sessions: Option<HashSet<String>> = sessions.ok().map(|ids| in_use(ids, &before, worktrees.session_names()));
         let elsewhere = elsewhere.await.unwrap_or_else(|e| Err(e.to_string()));
-        let done = tokio::task::spawn_blocking(move || {
-            let mut scan = worktrees.unused(sessions.as_ref(), quarantined);
-            scan.unread.extend(unread.map(|why| format!("隔离清单：{why}")));
-            if sessions.is_none() {
-                scan.unread.push("读不到对话列表".into());
-            }
-            match elsewhere {
-                Ok(all) => scan.found.extend(all.into_iter().map(|k| Found { path: k.path, now_at: None, repository: None, why: k.why })),
-                Err(why) => scan.unread.push(format!("候选目录：{why}")),
-            }
-            put_down(&worktrees, scan, sessions.as_ref())
-        });
+        let (trees, ids) = (worktrees.clone(), sessions.clone());
+        let looked = tokio::task::spawn_blocking(move || trees.unused(ids.as_ref(), quarantined)).await;
+        let mut scan = looked.unwrap_or_else(|e| Scan { unread: vec![format!("没有查完：{e}")], ..Scan::default() });
+        scan.unread.extend(unread.map(|why| format!("隔离清单：{why}")));
+        if sessions.is_none() {
+            scan.unread.push("读不到对话列表".into());
+        }
+        match elsewhere {
+            Ok(all) => scan.found.extend(all.into_iter().map(|k| Found { path: k.path, now_at: None, repository: None, why: k.why })),
+            Err(why) => scan.unread.push(format!("候选目录：{why}")),
+        }
+        let found = scan.found.clone();
+        let done = tokio::task::spawn_blocking(move || put_down(&worktrees, scan, sessions.as_ref()));
         let lines = done.await.unwrap_or_else(|e| {
             list.checked(Some(Err(format!("没有查完：{e}"))));
-            Vec::new()
+            one_by_one(&found)
         });
         for (warns, said, fields) in lines {
             if warns { logging::warn("WORKTREE", &said, fields) } else { logging::info("WORKTREE", &said, fields) }
@@ -312,6 +313,15 @@ pub fn list_on_start(state: &Shared, worktrees: Worktrees, elsewhere: JoinHandle
 
 /// A line for the log: whether it warns, what it says, and its fields.
 type Line = (bool, String, Value);
+
+/// When the list has not all there is, or could not be written: then only the log can say which they are, so none is left out.
+fn one_by_one(found: &[Found]) -> Vec<Line> {
+    let line = |one: &Found| {
+        let fields = json!({ "path": one.now_at.as_ref().unwrap_or(&one.path).to_string_lossy(), "why": one.why });
+        (true, "残留清单这次不全，这个文件夹留着没动".to_string(), fields)
+    };
+    found.iter().map(line).collect()
+}
 
 fn put_down(worktrees: &Worktrees, scan: Scan, sessions: Option<&HashSet<String>>) -> Vec<Line> {
     let (list, many, mut said) = (worktrees.list_of_leftovers(), scan.found.len(), Vec::new());
@@ -323,12 +333,16 @@ fn put_down(worktrees: &Worktrees, scan: Scan, sessions: Option<&HashSet<String>
     if !scan.unread.is_empty() {
         said.push((true, "有的成员工作目录看不进去，没有列进清单".into(), json!({ "why": &scan.unread })));
     }
+    let each = one_by_one(&scan.found);
     let entered = list.change(|all| enter(all, scan.found, sessions, worktrees));
     list.checked(Some(match &entered {
         Err(why) => Err(why.clone()),
         Ok(_) if !scan.unread.is_empty() => Err(format!("有的没能查看：{}", scan.unread.join("；"))),
         Ok(_) => Ok(now_ms()),
     }));
+    if entered.is_err() || !scan.unread.is_empty() {
+        said.extend(each);
+    }
     match entered {
         // What is gone is only on the list.
         Ok(now) if now.left + now.half == 0 => {}

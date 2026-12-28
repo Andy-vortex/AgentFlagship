@@ -6,7 +6,8 @@
 //! And that no managed run record names the folder says nothing either: the database may have been lost
 //! or replaced. The commits of the candidate are in the repository, so without it nobody can tell
 //! whether its files are the only copy. So a start only puts such a folder on the list of leftovers
-//! (`worktree_unused.rs`), like the folder of a member that no conversation uses; the log says how many are on it.
+//! (`worktree_unused.rs`), like the folder of a member that no conversation uses; the log says how many are on it,
+//! and names each when the list could not be written or may not be whole.
 //!
 //! It is one when all of these hold: it is a real folder (not a link) directly in the temp folder,
 //! named `agentoffice-run-…`, owned by the kernel's user; the Git folder of the repository that its

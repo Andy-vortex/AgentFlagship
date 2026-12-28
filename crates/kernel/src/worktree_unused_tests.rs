@@ -434,6 +434,50 @@ async fn that_nothing_is_left_over_is_only_said_after_a_whole_look() {
     assert!(dir.exists());
 }
 
+/// Then only the log can say which folders there are, and why: each, a candidate as well as a member's.
+#[tokio::test]
+async fn what_is_not_on_a_whole_list_is_in_the_log_one_by_one() {
+    const EACH: &str = "残留清单这次不全，这个文件夹留着没动";
+    let at = started("wu-each").await;
+    let dir = at.member("gone", "t1").await;
+    let candidates: Vec<Kept> =
+        (0..60).map(|i| Kept { path: at.data.join(format!("agentoffice-run-{i}/checkout")), why: format!("reason {i}") }).collect();
+    let each = |lines: &[Value]| -> Vec<(String, String)> {
+        let of = |line: &Value, name: &str| line["fields"][name].as_str().unwrap().to_string();
+        let all = lines.iter().filter(|line| line["message"] == EACH);
+        all.map(|line| (of(line, "path"), of(line, "why"))).collect()
+    };
+    let whole = |lines: &[Value]| {
+        let told = each(lines);
+        assert_eq!(told.len(), 61, "{lines:?}");
+        assert!(told.iter().any(|(path, why)| path_key(Path::new(path)) == path_key(&dir) && why.contains("没有它的对话")), "{told:?}");
+        for one in &candidates {
+            assert!(told.contains(&(one.path.to_string_lossy().into_owned(), one.why.clone())), "{one:?}");
+        }
+    };
+    // All of it is on the list: the log has the number only.
+    assert!(each(&listed_by(&test_state(&at.data), &at.data, candidates.clone()).await).is_empty());
+    // Not everything could be asked.
+    let state = test_state(&at.data);
+    state.db.call(|conn| Ok(conn.execute_batch("ALTER TABLE sessions RENAME TO elsewhere")?)).await.unwrap();
+    let told = each(&listed_by(&state, &at.data, candidates.clone()).await);
+    assert_eq!(told.len(), 60, "whose the member's is cannot be told, the candidates are named: {told:?}");
+    let state = test_state(&at.data);
+    state.db.call(|conn| Ok(conn.execute_batch("ALTER TABLE elsewhere RENAME TO sessions")?)).await.unwrap();
+    state.db.close();
+    // It cannot be locked.
+    let list = at.trees.list_of_leftovers();
+    let lock = list.path().with_extension("lock");
+    fs::remove_file(&lock).unwrap();
+    fs::create_dir(&lock).unwrap();
+    whole(&listed_by(&test_state(&at.data), &at.data, candidates.clone()).await);
+    fs::remove_dir(&lock).unwrap();
+    // It cannot be written.
+    fs::remove_file(list.path()).unwrap();
+    fs::create_dir(list.path()).unwrap();
+    whole(&listed_by(&test_state(&at.data), &at.data, candidates.clone()).await);
+}
+
 /// A deletion that a stop came into is told as what it is, and nothing goes on with it.
 #[tokio::test]
 async fn a_deletion_that_stopped_in_the_middle_is_told_and_left() {
