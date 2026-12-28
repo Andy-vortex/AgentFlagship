@@ -13,7 +13,7 @@ import {
   type CommandListState,
 } from './consentPanelState';
 import { oneClickPerBurst } from './oneClick.ts';
-import { agreesTo, type NotMeant } from './pressOrigin.ts';
+import { agreesTo, readFirst, type NotMeant } from './pressOrigin.ts';
 
 const STATUS_LABEL: Record<WorkspaceCommandRequest['status'], { text: string; cls: string }> = {
   pending: { text: '等你确认', cls: 'text-amber-700 dark:text-amber-300 border-amber-500/25 bg-amber-500/10' },
@@ -117,6 +117,7 @@ export const WorkspaceCommandsView: React.FC<WorkspaceCommandsViewProps> = ({ st
                 </div>
               )}
               <pre
+                data-agreed-text
                 aria-label={`来自 ${request.origin} 的命令原文`}
                 // 字符一律按先后从左到右排：希伯来文、阿拉伯文不用控制符也会把旁边的 && 和 ; 换到别处去显示。
                 // break-spaces：一长串空格照样占地方，不会缩成一个看着像换行的断口。
@@ -136,6 +137,7 @@ export const WorkspaceCommandsView: React.FC<WorkspaceCommandsViewProps> = ({ st
                     <button
                       type="button"
                       disabled={waiting || hidden.length > 0}
+                      {...readFirst}
                       {...agreesTo(`${request.id} ${request.contentHash}`, () => onAct(request, 'approve'), (why) => onNotMeant(request, 'approve', why))}
                       className="h-6 px-2.5 rounded-md border border-emerald-500/30 bg-emerald-500/10 text-ao-caption text-emerald-700 dark:text-emerald-300 cursor-pointer disabled:opacity-50 disabled:pointer-events-none"
                     >

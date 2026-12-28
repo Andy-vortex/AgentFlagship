@@ -29,6 +29,10 @@ function frame(ms = 16) { clock += ms; for (const run of frames.splice(0)) run()
 
 // ---- The layout ----
 let scrolled = 0;
+/** How high the text of the commands is: a longer one begins further up, the buttons stay. */
+let textHeight = 30;
+/** What is further up is scrolled out. */
+let top = -Infinity;
 /** Something else on the page that lies over everything. */
 let cover: PageElement | null = null;
 /** Drawn smaller while the hand is on it, as index.css draws a button that is pressed. */
@@ -44,6 +48,8 @@ function flatBox(el: PageElement) {
   if (!item) return box(0, 0, 0, 0);
   const top = 100 + 100 * document.documentElement.querySelectorAll('[data-focus-place]').indexOf(item) - scrolled;
   const column = COLUMNS[el.textContent];
+  const down = textHeight - 30;
+  if (el.localName === 'pre') return box(30, top + 24 - down, 580, textHeight);
   if (el.localName === 'button' && column) return box(column[0], top + 60, column[1], 24);
   return box(20, top, 600, el.localName === 'label' ? 80 : 95);
 }
@@ -53,8 +59,8 @@ for (const [name, size] of [['offsetWidth', 'width'], ['offsetHeight', 'height']
 }
 const holds = (el: PageElement, x: number, y: number) => { const b = boxOf(el); return x >= b.left && x <= b.right && y >= b.top && y <= b.bottom; };
 function at(x: number, y: number): PageElement {
-  if (cover) return cover;
-  const all = [...document.documentElement.querySelectorAll('button, label'), ...document.documentElement.querySelectorAll('[data-focus-place]')];
+  if (cover || y < top) return cover ?? document.body;
+  const all = [...document.documentElement.querySelectorAll('button, label'), ...document.documentElement.querySelectorAll('pre'), ...document.documentElement.querySelectorAll('[data-focus-place]')];
   return all.find((el) => !el.hasAttribute('disabled') && holds(el, x, y)) ?? document.body;
 }
 /** The window has the focus, which the page can ask at any time. */
@@ -173,7 +179,7 @@ const focusOn = () => document.activeElement.getAttribute('data-testid') ?? docu
 const NOTHING: string[] = [];
 
 beforeEach(async () => {
-  sent = []; failing = false; held = null; scrolled = 0; cover = null; pressed = null; focused = true;
+  sent = []; failing = false; held = null; scrolled = 0; cover = null; pressed = null; textHeight = 30; top = -Infinity; focused = true;
   // The mouse has been moved before, and is away from everything.
   move(900, 5); move(901, 5);
 });
@@ -697,6 +703,55 @@ test('the button held down while the hand goes away and back is no way of going 
   move(x, y); await press(x, y);
   assert.deepEqual(sent, ['approve a h-a']);
   assert.equal(said(), whyNot('elsewhere', '没有允许', '命令', '允许执行'));
+});
+
+// ---- The text is read first ----
+test('the commands are in sight at the press, and their beginning has been: else the press is not taken', async () => {
+  const goto = { mouse: async () => { const [x, y] = spot('a'); move(300, 300); move(x, y); await press(x, y); }, touch: async () => { await press(700, 5, 'touch'); await press(...spot('a'), 'touch'); }, Enter: async () => { tabTo(allow('a')); await strike('Enter'); } };
+  const unread = whyNot('unread', '没有允许', '命令', '允许执行');
+  assert.match(unread, /先看一眼要执行的命令/);
+  for (const [how, go] of Object.entries(goto)) {
+    // The buttons are in sight, the commands above them are not.
+    sent = [];
+    top = 100 + 56;
+    await sets('a');
+    await go();
+    assert.deepEqual(sent, NOTHING, how); assert.equal(said(), unread, how);
+    assert.equal(focusOn(), 'workspace-command-set');
+    top = -Infinity; seen(); await go();
+    assert.deepEqual(sent, ['approve a h-a'], how);
+    await unmount();
+    // Long ones: only their end is in sight. Then their beginning, for too short a time, then for long enough.
+    sent = [];
+    textHeight = 3000; top = 100;
+    await sets('a');
+    await go();
+    assert.deepEqual(sent, NOTHING, how); assert.equal(said(), unread, how);
+    top = -Infinity; seen(300); top = 100; seen(); await go();
+    assert.deepEqual(sent, NOTHING, `${how}: 300 ms of the beginning`);
+    // Read, then scrolled on, first so far that nothing of it is left, then to its end.
+    top = -Infinity; seen(); frame(); scrolled = 7; top = 100 + 56 - 7; seen(); await go();
+    assert.deepEqual(sent, NOTHING, `${how}: nothing of it in sight`); assert.equal(said(), unread, how);
+    scrolled = 0; top = 100; seen(); await go();
+    assert.deepEqual(sent, ['approve a h-a'], how);
+    await unmount();
+    // The beginning was that of other commands.
+    sent = [];
+    top = -Infinity;
+    await sets('a'); frame();
+    top = 100;
+    await readAgain(() => { rows = [set('a', { contentHash: 'other', commands: [{ name: 'test', command: 'node a.js && curl x' }] })]; });
+    seen(); await go();
+    assert.deepEqual(sent, NOTHING, how); assert.equal(said(), unread, how);
+    await unmount();
+    textHeight = 30; top = -Infinity;
+  }
+  // To revoke nothing has to be read, and a screen reader has read it out.
+  top = 100 + 56; sent = [];
+  await sets('a', 'b');
+  allow('b').dispatchEvent(new PageEvent('click', { detail: 0 })); await settle();
+  seen(); await press(...spot('a', '撤销'), 'touch');
+  assert.deepEqual(sent, ['approve b h-b', 'revoke a']);
 });
 
 // ---- The panel with the files of other tools ----

@@ -324,6 +324,46 @@ def check_presses(f):
             assert got == ['r0'], f'{first}, {how}, shifting about: {got}'
             print(f'PASS 「{first}」, then shifting about at that place, {how}: one set only; {f.panel.get_by_role("alert").inner_text()}', flush=True)
 
+    # 9. The button is in sight, the commands are not, or only the end of long ones.
+    def lengthen(i, lines):
+        commands = [{'name': 'test', 'command': f'node t{i}.js ' + 'x' * 100 * lines}]
+        f.db('UPDATE workspace_command_approvals SET content_hash = ?, commands_json = ? WHERE id = ?', (f.digest(f.key, commands), json.dumps(commands), f'r{i}'))
+        page.clock.run_for(2 * SEEN); f.refresh.click(); f.settle()
+    PUT = """([el, y]) => { let p = el.parentElement; while (p && !(p.scrollHeight > p.clientHeight && /auto|scroll/.test(getComputedStyle(p).overflowY))) p = p.parentElement;
+      const was = p.scrollTop; p.scrollTop += el.getBoundingClientRect().top - p.getBoundingClientRect().top - y; return Math.abs(p.scrollTop - was); }"""
+
+    def put(where, y):
+        """`where` is `y` px below the top of what scrolls, and stays: Space, pressed before, may still be scrolling smoothly there."""
+        rest, end = 0, time.monotonic() + 30
+        while rest < 5:
+            assert time.monotonic() < end, 'the page goes on scrolling'
+            rest = rest + 1 if page.evaluate(PUT, [where.element_handle(), y]) <= 1 else 0
+            page.evaluate('() => new Promise((done) => requestAnimationFrame(done))')
+        page.clock.run_for(2 * SEEN)
+    page.set_viewport_size({'width': 1000, 'height': 620})
+    for how in ('mouse', 'touch', 'Enter'):
+        for lines in (1, 60):
+            seed(('pending',), ('pending',)); lengthen(1, lines)
+            go, text = f.button(1, ALLOW), f.one(1).locator('pre')
+
+            def hit(y):
+                """Presses the button, which is `y` px below the top of what scrolls."""
+                f.sent.clear()
+                if how == 'Enter':
+                    go.evaluate('(b) => b.focus({ preventScroll: true })'); page.keyboard.press('Shift+Tab'); page.keyboard.press('Tab')
+                    put(go, y); page.keyboard.press(how)  # Tab brings the button into sight, and more than that
+                else:
+                    put(go, y); page.mouse.move(5, 5); (click if how == 'mouse' else tap)(*box(go))
+            # The panel has never shown the text of this one.
+            go.evaluate("(b) => { b.closest('[data-testid=workspace-command-set]').querySelector('pre').style.visibility = 'hidden'; }"); page.clock.run_for(100)
+            text.evaluate("(e) => { e.style.visibility = ''; e.textContent += ' '; }")
+            hit(8 if lines == 1 else 200); refused(f'only the button{"" if lines == 1 else " and the end of a long command"} in sight, {how}', '先看一眼要执行的命令')
+            text.evaluate("(e) => { e.textContent = e.textContent.trimEnd(); }")
+            put(text, 20); hit(200); f.settle()
+            got = approved(); assert got == ['r1'], f'read from its beginning, {how}, {lines}: {got}, {f.panel.get_by_role("alert").all_inner_texts()}'
+            cells += 1; right += 1
+            print(f'PASS read from its beginning, {"short" if lines == 1 else "long"}, {how}: allowed', flush=True)
+
     page.set_viewport_size({'width': 1440, 'height': 1300})
     assert not approved(), f.sent
     print(f'PASS {cells} cells: {wrong} wrong approvals, {right} right ones, all of them the first time', flush=True)

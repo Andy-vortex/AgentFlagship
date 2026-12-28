@@ -12,6 +12,9 @@
 // - The window has been in front for SEEN. While it was behind another one nobody saw it, and the click that closed the other
 //   one may be the first of two: what was seen is seen anew, the hand has to come anew, and a key or a button that was down
 //   when the window went presses nothing. Where no event tells of it, the page is asked whether it has the focus.
+// - What it agrees to can be read (readFirst, for a button that is not itself the text): some of the text is in sight at
+//   the press, and its beginning, about three lines, has been in sight for SEEN at a stretch since the text is this one and
+//   the window in front. So a long text may be scrolled through; its middle is not asked for.
 // - The focus went to it by a key that moves the focus (Tab, the arrows), for a press of Enter or Space.
 // - Between the press and the release none of this changed, and the release was on the button.
 // - Assistive technology that presses it without a key (a click with `detail` 0 and no key down) needs only that what it
@@ -21,7 +24,8 @@
 // first. This file only has to hear the keys before heldKeys.ts takes them away, so main.tsx loads it before all else.
 //
 // To use it elsewhere: spread agreesTo(...) on the button (or the label of a checkbox), put `data-focus-place` on what it is
-// about (the card, the row: its text is what the user agrees to), and show whyNot(...) there, below the button, so that the
+// about (the card, the row: its text is what the user agrees to), `...readFirst` on the button and `data-agreed-text` on the
+// text when that can be out of sight, and show whyNot(...) there, below the button, so that the
 // words do not push it away. While it is pressed it may shrink or grow around its middle (index.css), but not move: then it would take no press.
 import type { MouseEvent as ReactMouseEvent } from 'react';
 import { focusOrPlace, placeOf } from './disabledFocus.ts';
@@ -39,12 +43,20 @@ export const SEEN = 500;
 
 /** Put on a button that agrees, with a name for what it agrees to. */
 const NAME = 'data-agrees-to';
+/** Put on such a button whose text must be read first, and on that text. */
+const READ = 'data-agrees-read', TEXT = 'data-agreed-text';
+/** In CSS pixels: how far inside its edges a text is looked at, and how far down its beginning goes. */
+const EDGE = 12, BEGINNING = 48;
 
 /** Why a press was not taken. */
-export type NotMeant = 'elsewhere' | 'came-under' | 'just-changed' | 'just-changed-key' | 'focus' | 'away' | 'away-key';
+export type NotMeant = 'elsewhere' | 'came-under' | 'just-changed' | 'just-changed-key' | 'focus' | 'away' | 'away-key' | 'unread';
 
 /** What there is to see of a button, from when on; another object as soon as any of it changes. `told`: since when it says the same, in sight or not. */
-interface Sight { name: string; text: string; at: number[]; open: boolean; frames: number; since: number | null; told: number | null }
+interface Sight {
+  name: string; text: string; at: number[]; open: boolean; frames: number; since: number | null; told: number | null;
+  /** The text to be read first, whether any of it is in sight, since when its beginning is, and whether that has been for SEEN. */
+  words: string; shown: boolean; begun: number | null; read: boolean;
+}
 
 const watched = new Map<HTMLElement, Sight>();
 /** Where the mouse was when it last moved by itself, on the screen, and the button it pointed at. */
@@ -76,6 +88,22 @@ function isOpen(el: HTMLElement, box: DOMRect): boolean {
   });
 }
 
+/** The text that is to be read before the button counts, null: it is not there. */
+const textFor = (el: HTMLElement) => placeOf(el)?.querySelector<HTMLElement>(`[${TEXT}]`) ?? null;
+
+/** Whether the beginning of the text, or any of it, can be seen: at its left, middle and right, not scrolled out, not under anything. */
+function textInSight(text: HTMLElement | null): { beginning: boolean; any: boolean } {
+  if (!text) return { beginning: false, any: false };
+  const box = text.getBoundingClientRect();
+  const row = (y: number) => [box.left + EDGE, box.left + box.width / 2, box.right - EDGE].map((x) => {
+    const hit = document.elementFromPoint(x, y);
+    return !!hit && text.contains(hit);
+  });
+  const first = row(box.top + EDGE), third = row(Math.min(box.top + BEGINNING, box.bottom - EDGE)), end = row(box.bottom - EDGE);
+  // The button is below the text: what is in sight of a long one is its end.
+  return { beginning: [...first, ...third].every(Boolean), any: [...first, ...end].some(Boolean) };
+}
+
 /** Notes what every button shows and where it is. In a frame that is drawn now, what has been drawn before can be seen. */
 function look(drawing = false): void {
   for (const [el, was] of watched) {
@@ -85,11 +113,21 @@ function look(drawing = false): void {
     // Its middle and its size without a transform: index.css draws every button a little smaller while it is pressed.
     const at = [box.left + box.width / 2, box.top + box.height / 2, el.offsetWidth, el.offsetHeight, around.left, around.top];
     const text = (place ?? el).textContent ?? '', open = isOpen(el, box);
+    const readsFirst = el.hasAttribute(READ), toRead = readsFirst ? textFor(el) : null, words = toRead?.textContent ?? '';
+    const { beginning, any: shown } = readsFirst ? textInSight(toRead) : { beginning: true, any: true };
     let sight = was;
     // Measured from where it was first seen, so that something that creeps is not at rest.
-    if (was.name !== name || was.text !== text || was.open !== open || was.at.length !== at.length || at.some((n, i) => Math.abs(n - was.at[i]) > 1)) {
-      sight = { name, text, at, open, frames: 0, since: null, told: was.name === name && was.text === text ? was.told : null };
+    if (was.name !== name || was.text !== text || was.open !== open || was.shown !== shown || was.words !== words || was.at.length !== at.length || at.some((n, i) => Math.abs(n - was.at[i]) > 1)) {
+      const same = was.name === name && was.words === words;
+      sight = {
+        name, text, at, open, frames: 0, since: null, told: was.name === name && was.text === text ? was.told : null,
+        words, shown, begun: same ? was.begun : null, read: same && was.read,
+      };
       watched.set(el, sight);
+    }
+    if (drawing) {
+      sight.begun = beginning ? sight.begun ?? performance.now() : null;
+      sight.read ||= longEnough(sight.begun);
     }
     if (!drawing || sight.since !== null || ++sight.frames < 2) continue;
     sight.told ??= performance.now();
@@ -101,7 +139,7 @@ const inFront = () => document.hasFocus() && document.visibilityState !== 'hidde
 
 /** What is in sight has to be seen anew: the window is another one, or was away. */
 function startAnew(): void {
-  for (const [el, was] of watched) watched.set(el, { ...was, frames: 0, since: null, told: null });
+  for (const [el, was] of watched) watched.set(el, { ...was, frames: 0, since: null, told: null, begun: null });
 }
 
 /** The window is in front again. Where the hand was before says nothing: it did something else meanwhile. */
@@ -125,12 +163,13 @@ function everyFrame(): void {
 
 function watch(el: HTMLElement | null): void {
   if (!el || watched.has(el)) return;
-  watched.set(el, { name: '', text: '', at: [], open: false, frames: 0, since: null, told: null });
+  watched.set(el, { name: '', text: '', at: [], open: false, frames: 0, since: null, told: null, words: '', shown: false, begun: null, read: false });
   if (!frame) frame = requestAnimationFrame(everyFrame);
 }
 
 const longEnough = (since: number | null | undefined) => typeof since === 'number' && performance.now() - since >= SEEN;
 const hasBeenSeen = (sight: Sight | undefined) => longEnough(sight?.since);
+const canBeRead = (sight: Sight | undefined) => !!sight?.shown && (sight.read || longEnough(sight.begun));
 
 const near = (e: { clientX: number; clientY: number }) => !!last && Math.hypot(e.clientX - last.x, e.clientY - last.y) <= AWAY;
 
@@ -174,7 +213,8 @@ function onDown(e: PointerEvent): void {
     if (!longEnough(front)) return 'away';
     if (before) return 'elsewhere';
     if (hovers && hand?.on !== on) return 'came-under';
-    return hasBeenSeen(sight) ? null : 'just-changed';
+    if (!hasBeenSeen(sight)) return 'just-changed';
+    return canBeRead(sight) ? null : 'unread';
   };
   press = el && { el, sight, why: why() };
   // One place of the mouse is known now: the next move is one.
@@ -217,7 +257,8 @@ function onKeyDown(e: KeyboardEvent): void {
   const why = (): NotMeant | null => {
     if (!longEnough(front)) return 'away-key';
     if (!el || focus?.el !== el || focus.name !== nameOf(el)) return 'focus';
-    return hasBeenSeen(sight) ? null : 'just-changed-key';
+    if (!hasBeenSeen(sight)) return 'just-changed-key';
+    return canBeRead(sight) ? null : 'unread';
   };
   key = { key: e.key, down: true, el, sight, why: why(), heard: performance.now() };
 }
@@ -297,6 +338,9 @@ function judge(el: HTMLElement, detail: number): NotMeant | null {
   return longEnough(sight?.told) ? null : 'just-changed';
 }
 
+/** Also on a button that stands apart from what it agrees to: some of that text must be in sight, and its beginning have been. */
+export const readFirst = { [READ]: '' };
+
 /** For a button that agrees to `name`: `agree` runs only on a press that was meant for it, `notMeant` on any other. */
 export function agreesTo(name: string, agree: () => void, notMeant: (why: NotMeant) => void) {
   const heard = (e: ReactMouseEvent<HTMLElement>) => {
@@ -324,6 +368,7 @@ export function whyNot(why: NotMeant, not: string, what: string, button: string)
     focus: `焦点不是用 Tab 键移到「${button}」上的，这一下不算。看清${what}，按 Tab 移过去再按。`,
     away: `这个窗口刚刚才回到前面，这一下不算。请再看一眼${what}，动一下指针，再点「${button}」。`,
     'away-key': `这个窗口刚刚才回到前面，这一下不算。请再看一眼${what}，然后按 Tab 移到「${button}」上重新按。`,
+    unread: `先看一眼要执行的${what}，这一下不算。滚动到${what}的开头看过，再点「${button}」（键盘按 Tab 移过去再按）。`,
   };
   return `${not}：${said[why]}`;
 }
