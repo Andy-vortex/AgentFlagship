@@ -946,6 +946,14 @@ async fn the_next_stage_does_not_come_while_the_organization_cannot_be_read() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_card_waits_when_the_organization_lets_no_run_begin() {
     let o = Office::new("claude", vec![answer("好")]).await;
+    // A project a run can start on: where none can, the approval is told that first.
+    let sid = o.session.clone();
+    let session = o.state.db.call(move |conn| crate::repo::get_session(conn, &sid)).await.unwrap().unwrap();
+    let project = Path::new(session["workspacePath"].as_str().unwrap());
+    let own = ["-c", "user.name=T", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false", "commit", "-q", "-m", "first"];
+    for args in [&["init", "-q", "-b", "main"][..], &["add", "."], &own] {
+        super::local_run_tests::git(project, args).await;
+    }
     o.organize(true, false, &EVERYBODY).await;
     let task =
         json!({"id": "b", "agentId": "codex", "agentName": "小码", "title": "b", "executionSpec": "写入", "targetFiles": ["src/b.ts"]});
