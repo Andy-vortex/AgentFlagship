@@ -65,6 +65,8 @@ pub const CONFIRM_QUICK: Duration = Duration::from_secs(1);
 const CHECK_EVERY: Duration = Duration::from_millis(100);
 /// Reason while members of an exited leader survive the kills (design 3.2).
 pub const EXIT_UNCONFIRMED: &str = "执行器已退出，但仍有子进程未结束";
+/// The same when nobody is seen to survive, and it cannot be said either that nobody does.
+pub const EXIT_UNSURE: &str = "执行器已退出，但还没能确认它启动的进程都结束了";
 /// Reason while a stopped leader does not exit (design 3.3).
 pub const STOP_UNCONFIRMED: &str = "请求停止后执行器仍未退出";
 
@@ -1292,10 +1294,11 @@ async fn confirm(
     }
     let since = Instant::now();
     let since_ms = crate::util::now_ms();
-    confirm.send_replace(Confirmation::Unconfirmed { since_ms, reason: EXIT_UNCONFIRMED.into(), pids: last.pids.clone() });
+    let reason = |pids: &[u32]| if pids.is_empty() { EXIT_UNSURE } else { EXIT_UNCONFIRMED }.to_string();
+    confirm.send_replace(Confirmation::Unconfirmed { since_ms, reason: reason(&last.pids), pids: last.pids.clone() });
     loop {
         if since.elapsed() >= timing.limit || *abandon.borrow() {
-            confirm.send_replace(Confirmation::Abandoned { reason: EXIT_UNCONFIRMED.into(), pids: last.pids.clone() });
+            confirm.send_replace(Confirmation::Abandoned { reason: reason(&last.pids), pids: last.pids.clone() });
             return (true, last.pids);
         }
         tokio::select! {
@@ -1307,7 +1310,7 @@ async fn confirm(
         if last.confirmed {
             return (false, Vec::new());
         }
-        confirm.send_replace(Confirmation::Unconfirmed { since_ms, reason: EXIT_UNCONFIRMED.into(), pids: last.pids.clone() });
+        confirm.send_replace(Confirmation::Unconfirmed { since_ms, reason: reason(&last.pids), pids: last.pids.clone() });
     }
 }
 

@@ -15,8 +15,9 @@ use nix::errno::Errno;
 use nix::sys::wait::{Id, WaitPidFlag, WaitStatus, waitid};
 use nix::unistd::Pid as NixPid;
 
+use crate::common::closing::Row;
 use crate::common::{Pid, StartTime, Token};
-use crate::posix::{ExitInfo, ProcEntry, ProcTable};
+use crate::posix::{ExitInfo, ProcEntry, process_table};
 
 /// The fields of `/proc/<pid>/stat` containment uses.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -72,41 +73,46 @@ pub(crate) fn start_time(pid: Pid) -> io::Result<Option<StartTime>> {
     Ok(stat(pid)?.map(|s| s.start))
 }
 
-/// Reads every `/proc/<pid>` entry. Processes that exit during the scan are skipped silently.
-pub(crate) fn process_table() -> io::Result<ProcTable> {
-    let mut table = ProcTable::default();
-    let me = nix::unistd::geteuid().as_raw();
+/// Every pid in `/proc`, in the order of their numbers. The list is not of one moment, but nobody's child is missing
+/// unless its parent is there: numbers are given out in order, so a child behind the reader was started, while the list was
+/// made, by somebody whom the reader had met.
+pub(crate) fn listed() -> io::Result<Vec<Pid>> {
+    let mut pids = Vec::new();
     for dirent in fs::read_dir("/proc")? {
-        let Ok(dirent) = dirent else { continue };
-        let Some(pid) = dirent.file_name().to_str().and_then(|n| n.parse::<Pid>().ok()) else { continue };
-        let dir = dirent.path();
-        let uid = match fs::metadata(&dir) {
-            // A process that made itself non-dumpable has `/proc/<pid>` owned by root; its real
-            // owner is in `status` (H3).
-            Ok(m) if m.uid() == 0 && me != 0 => status_uid(pid).unwrap_or(0),
-            Ok(m) => m.uid(),
-            Err(e) if gone(&e) => continue,
-            Err(_) => {
-                table.unreadable += 1;
-                continue;
-            }
-        };
-        match stat(pid) {
-            Ok(Some(s)) => table.entries.push(ProcEntry {
-                pid,
-                ppid: s.ppid,
-                pgid: s.pgid,
-                sid: Some(s.sid),
-                uid,
-                start: s.start,
-                zombie: s.state == 'Z' || s.state == 'X',
-                stopped: s.state == 'T' || s.state == 't',
-            }),
-            Ok(None) => {}
-            Err(_) => table.unreadable += 1,
-        }
+        pids.extend(dirent?.file_name().to_str().and_then(|n| n.parse::<Pid>().ok()));
     }
-    Ok(table)
+    Ok(pids)
+}
+
+/// The row of `pid` in the process table.
+pub(crate) fn row(pid: Pid) -> Row<ProcEntry> {
+    let uid = match fs::metadata(proc_path(pid)) {
+        // A process that made itself non-dumpable has `/proc/<pid>` owned by root; its real
+        // owner is in `status` (H3).
+        Ok(m) if m.uid() == 0 && !nix::unistd::geteuid().is_root() => status_uid(pid).unwrap_or(0),
+        Ok(m) => m.uid(),
+        Err(e) if gone(&e) => return Row::Exited,
+        Err(_) => return Row::Unreadable,
+    };
+    match stat(pid) {
+        Ok(Some(s)) => Row::Runs(ProcEntry {
+            pid,
+            ppid: s.ppid,
+            pgid: s.pgid,
+            sid: Some(s.sid),
+            uid,
+            start: s.start,
+            zombie: s.state == 'Z' || s.state == 'X',
+            stopped: s.state == 'T' || s.state == 't',
+        }),
+        Ok(None) => Row::Exited,
+        Err(_) => Row::Unreadable,
+    }
+}
+
+/// The parent `pid` has now, also when it is a zombie.
+pub(crate) fn parent_of(pid: Pid) -> Option<Pid> {
+    stat(pid).ok().flatten().map(|s| s.ppid)
 }
 
 /// Whether every thread of `pid` is stopped, gone, or (`for_child`) waits inside the system. `false` when that could not be read, unless the process is gone.

@@ -14,6 +14,7 @@
 //!   [`Containment`], [`IdentityStrength`], [`Stop`], [`DirUse`]).
 //! - [`tree`]: descendants of a root in a process snapshot.
 //! - [`stop`]: how a whole tree is stopped with signals.
+//! - [`closing`]: whether somebody slipped through a reading of the process table.
 //! - [`lineage`]: descent by the numbers the macOS kernel gives every process, for programs whose
 //!   environment it withholds.
 //! - [`shim_args`]: the hidden `--contain-shim` command line, built by the kernel and parsed by the
@@ -21,6 +22,7 @@
 //! - [`protocol`]: the line-delimited JSON messages between the kernel and the Linux shim (2.2.1),
 //!   with size-limited framing.
 
+pub mod closing;
 pub mod identity;
 pub mod lineage;
 pub mod member;

@@ -6,6 +6,9 @@ use std::io;
 
 use super::{Identity, Pid};
 
+/// Why a pause is given up when no reading was closed.
+const SLIPPED: &str = "不断有新的进程出现，没能确认全部停住，可以再暂停一次";
+
 /// What one reading of the process table says about the tree.
 #[derive(Debug, Clone, Default)]
 pub struct Reading {
@@ -13,13 +16,27 @@ pub struct Reading {
     pub members: Vec<(Identity, bool)>,
     /// Every process was read, and none could be a member without that being known.
     pub complete: bool,
+    /// Nobody slipped through while it was made ([`super::closing::nobody_slipped`]). Only looked at when the reading would
+    /// count otherwise, and `false` when it was not.
+    pub closed: bool,
+}
+
+impl Reading {
+    /// `closed` is asked last, and only when everybody who was read stands (or nobody is there).
+    pub fn new(members: Vec<(Identity, bool)>, complete: bool, closed: impl FnOnce() -> bool) -> Self {
+        let closed = complete && members.iter().all(|(_, stands)| *stands) && closed();
+        Self { members, complete, closed }
+    }
 }
 
 /// Stops every member; `Ok` says how many there are.
 ///
 /// A member goes on, and may start others, until its signal has arrived. So the table is read until two readings on end
-/// were complete, named nobody new and showed every member standing: what was started before the last member stood was
-/// there before the second of them began, and a process that stands starts nothing.
+/// were complete, named nobody new, showed every member standing and were closed: nobody was there at the end of one who
+/// had not been read and could be a member. Without that a member that starts another one and exits, instead of being
+/// stopped, takes both out of the reading. A process that stands starts nothing, so one such reading would do if a process
+/// were shown as standing only once it does. On macOS nothing proves that (it may still finish a call that starts
+/// another), and the second one finds whoever turned up since.
 ///
 /// `stop` signals the members it is given and says how many it could not. `again` is asked before each further reading
 /// with whether anything was new in the last one (it may wait then if not); `false`: the time is up. On an error a part
@@ -32,6 +49,7 @@ pub fn stop_tree(
     let mut known: HashSet<Identity> = HashSet::new();
     let mut standing = 0;
     loop {
+        let mut slipped = false;
         let (new, why) = match read() {
             Err(error) => (Vec::new(), format!("读不出进程表（{error}）")),
             Ok(reading) => {
@@ -43,6 +61,9 @@ pub fn stop_tree(
                     (new, "它一直在生新的进程".to_string())
                 } else if running > 0 {
                     (new, format!("有 {running} 个进程没有停下"))
+                } else if !reading.closed {
+                    slipped = true;
+                    (new, SLIPPED.to_string())
                 } else if standing == 1 {
                     return Ok(reading.members.len());
                 } else {
@@ -56,7 +77,7 @@ pub fn stop_tree(
         if missed > 0 {
             return Err(format!("有 {missed} 个进程没有收到信号"));
         }
-        if !again(!new.is_empty()) {
+        if !again(!new.is_empty() || slipped) {
             return Err(why);
         }
     }
@@ -119,6 +140,8 @@ mod tests {
         /// How many each reading starts, by members that still run.
         births: Vec<usize>,
         incomplete: Vec<bool>,
+        /// Whether somebody slipped through each reading.
+        slipped: Vec<bool>,
         /// Never reached by a signal / signalled and never standing.
         deaf: Option<Pid>,
         slow: Option<Pid>,
@@ -157,7 +180,7 @@ mod tests {
                     .for_each(|(_, state)| *state = STANDS);
                 let shown =
                     t.members.iter().filter(|(pid, _)| there.contains(pid)).map(|&(pid, state)| (id(pid), state == STANDS)).collect();
-                Ok(Reading { members: shown, complete: !t.incomplete.get(at).copied().unwrap_or(false) })
+                Ok(Reading::new(shown, !t.incomplete.get(at).copied().unwrap_or(false), || !t.slipped.get(at).copied().unwrap_or(false)))
             },
             |ids| {
                 let mut t = tree.borrow_mut();
@@ -229,6 +252,11 @@ mod tests {
         assert_eq!(done, Err("有进程看不出是不是它的".into()));
         // Known a moment later: it counts from there on, and the clean reading before that does not.
         let (done, tree) = run(Tree { members: two(), incomplete: vec![false, false, true], ..Tree::default() }, 20);
+        assert_eq!((done, tree.readings), (Ok(2), 5));
+        let (done, _) = run(Tree { members: two(), slipped: vec![true; 100], ..Tree::default() }, 20);
+        assert_eq!(done, Err(SLIPPED.into()));
+        // The clean reading before one that was not closed does not count.
+        let (done, tree) = run(Tree { members: two(), slipped: vec![false, false, true], ..Tree::default() }, 20);
         assert_eq!((done, tree.readings), (Ok(2), 5));
         let mut asked = 2;
         let unread = stop_tree(

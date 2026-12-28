@@ -16,9 +16,10 @@ use std::mem::{size_of, zeroed};
 use std::os::unix::ffi::OsStrExt;
 use std::path::PathBuf;
 
+use crate::common::closing::Row;
 use crate::common::lineage::answered;
 use crate::common::{Pid, StartTime, Token};
-use crate::posix::{ExitInfo, ProcEntry, ProcTable};
+use crate::posix::{ExitInfo, ProcEntry};
 
 fn raw_pid(pid: Pid) -> io::Result<libc::pid_t> {
     libc::pid_t::try_from(pid).map_err(|_| io::Error::from(io::ErrorKind::InvalidInput))
@@ -35,17 +36,27 @@ fn all_pids() -> io::Result<Vec<libc::pid_t>> {
     if n <= 0 {
         return Err(io::Error::last_os_error());
     }
-    // Room for processes started between the two calls.
+    // Room for processes started between the two calls; a list that fills all of it may have been cut off.
     let mut pids = vec![0 as libc::pid_t; n as usize + 256];
-    let bytes = libc::c_int::try_from(pids.len() * size_of::<libc::pid_t>()).map_err(io::Error::other)?;
-    // SAFETY: `pids` is writable for `bytes` bytes and outlives the call.
-    let got = unsafe { libc::proc_listallpids(pids.as_mut_ptr().cast(), bytes) };
-    if got <= 0 {
-        return Err(io::Error::last_os_error());
+    loop {
+        let bytes = libc::c_int::try_from(pids.len() * size_of::<libc::pid_t>()).map_err(io::Error::other)?;
+        // SAFETY: `pids` is writable for `bytes` bytes and outlives the call.
+        let got = unsafe { libc::proc_listallpids(pids.as_mut_ptr().cast(), bytes) };
+        if got <= 0 {
+            return Err(io::Error::last_os_error());
+        }
+        if (got as usize) < pids.len() {
+            pids.truncate(got as usize);
+            pids.retain(|&p| p > 0);
+            return Ok(pids);
+        }
+        pids.resize(pids.len() * 2, 0);
     }
-    pids.truncate(got as usize);
-    pids.retain(|&p| p > 0);
-    Ok(pids)
+}
+
+/// Every pid, for the process table. The system makes the list in one go; it names those that nobody has reaped too.
+pub(crate) fn listed() -> io::Result<Vec<Pid>> {
+    Ok(all_pids()?.into_iter().map(|pid| pid as Pid).collect())
 }
 
 /// `proc_pidinfo` into a structure of integers and byte arrays ([`answered`]).
@@ -91,42 +102,36 @@ pub(crate) fn start_time(pid: Pid) -> io::Result<Option<StartTime>> {
     }
 }
 
-pub(crate) fn process_table() -> io::Result<ProcTable> {
-    let mut table = ProcTable::default();
-    for pid in all_pids()? {
-        let entry = match bsdinfo(pid) {
-            Ok(info) => ProcEntry {
-                pid: pid as Pid,
-                ppid: info.pbi_ppid,
-                pgid: info.pbi_pgid,
-                sid: sid_of(pid),
-                uid: info.pbi_uid,
-                start: start_of(&info),
-                zombie: info.pbi_status == libc::SZOMB,
-                stopped: info.pbi_status == libc::SSTOP,
-            },
-            Err(e) if gone(&e) => continue,
-            Err(_) => match shortinfo(pid) {
-                Ok(info) => ProcEntry {
-                    pid: pid as Pid,
-                    ppid: info.pbsi_ppid,
-                    pgid: info.pbsi_pgid,
-                    sid: sid_of(pid),
-                    uid: info.pbsi_uid,
-                    start: StartTime(0),
-                    zombie: info.pbsi_status == libc::SZOMB,
-                    stopped: info.pbsi_status == libc::SSTOP,
-                },
-                Err(e) if gone(&e) => continue,
-                Err(_) => {
-                    table.unreadable += 1;
-                    continue;
-                }
-            },
-        };
-        table.entries.push(entry);
+/// The row of `pid` in the process table. One that has exited has none, whether it is reaped or not.
+pub(crate) fn row(pid: Pid) -> Row<ProcEntry> {
+    let Ok(raw) = raw_pid(pid) else { return Row::Unreadable };
+    match bsdinfo(raw) {
+        Ok(info) => Row::Runs(ProcEntry {
+            pid,
+            ppid: info.pbi_ppid,
+            pgid: info.pbi_pgid,
+            sid: sid_of(raw),
+            uid: info.pbi_uid,
+            start: start_of(&info),
+            zombie: info.pbi_status == libc::SZOMB,
+            stopped: info.pbi_status == libc::SSTOP,
+        }),
+        Err(e) if gone(&e) => Row::Exited,
+        Err(_) => match shortinfo(raw) {
+            Ok(info) => Row::Runs(ProcEntry {
+                pid,
+                ppid: info.pbsi_ppid,
+                pgid: info.pbsi_pgid,
+                sid: sid_of(raw),
+                uid: info.pbsi_uid,
+                start: StartTime(0),
+                zombie: info.pbsi_status == libc::SZOMB,
+                stopped: info.pbsi_status == libc::SSTOP,
+            }),
+            Err(e) if gone(&e) => Row::Exited,
+            Err(_) => Row::Unreadable,
+        },
     }
-    Ok(table)
 }
 
 fn argmax() -> io::Result<usize> {
@@ -215,6 +220,7 @@ pub(crate) fn peek_exit(pid: Pid, block: bool) -> io::Result<Option<ExitInfo>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::posix::process_table;
 
     #[test]
     fn own_row_is_in_the_table() {

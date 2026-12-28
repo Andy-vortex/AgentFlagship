@@ -100,6 +100,17 @@ pub fn attribute(read: Option<TokenRead>, ours: impl Fn(&Token) -> bool, kin: im
     }
 }
 
+/// Whether a process that turned up while the others were judged is proven to be somebody else's. Stricter than
+/// [`attribute`]: one that has exited, or that another user runs, is not proven to be anybody's by that. Nobody is
+/// signalled for the answer; without proof the scan does not count.
+pub fn proven_stranger(read: Option<TokenRead>, ours: impl Fn(&Token) -> bool, kin: impl FnOnce() -> Kin) -> bool {
+    match read {
+        Some(TokenRead::Token(t)) if ours(&t) => false,
+        Some(TokenRead::Token(_)) => matches!(kin(), Kin::Stranger | Kin::Unknown | Kin::NoRecord),
+        _ => kin() == Kin::Stranger,
+    }
+}
+
 /// What a token read says about the descent of the process, for its children.
 pub fn kin_by_token(read: TokenRead, ours: impl Fn(&Token) -> bool) -> Option<Kin> {
     match read {
@@ -125,9 +136,9 @@ pub struct SubtreeScan {
 
 impl SubtreeScan {
     /// For [`super::stop::stop_tree`]; `stopped` are the processes that stand. Only members are ever signalled; with
-    /// anybody about whom nothing is known the tree is not called stopped.
-    pub fn reading(self, stopped: &HashSet<Pid>) -> Reading {
-        Reading { members: self.members.into_iter().map(|id| (id, stopped.contains(&id.pid))).collect(), complete: self.complete }
+    /// anybody about whom nothing is known the tree is not called stopped. `closed` as in [`Reading::new`].
+    pub fn reading(self, stopped: &HashSet<Pid>, closed: impl FnOnce() -> bool) -> Reading {
+        Reading::new(self.members.into_iter().map(|id| (id, stopped.contains(&id.pid))).collect(), self.complete, closed)
     }
 }
 
@@ -237,6 +248,22 @@ impl DrainConfirm {
     }
 }
 
+/// Whether a tree is gone, and who is left. `look` says who is there and whether that is everybody; that nobody is takes
+/// two looks on end, like the end of a drain: a process that was just starting another one when it was killed may show it
+/// only after the first.
+pub fn confirmed_gone(mut look: impl FnMut() -> (Vec<Pid>, bool)) -> (bool, Vec<Pid>) {
+    let mut confirm = DrainConfirm::default();
+    loop {
+        let (left, complete) = look();
+        if !left.is_empty() || !complete {
+            return (false, left);
+        }
+        if confirm.record(true, true) {
+            return (true, left);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::collections::HashMap;
@@ -328,7 +355,7 @@ mod tests {
                 let stopped = std::cell::RefCell::new(HashSet::new());
                 let mut looks = 5;
                 let ended = crate::common::stop::stop_tree(
-                    || Ok(scan().reading(&stopped.borrow())),
+                    || Ok(scan().reading(&stopped.borrow(), || true)),
                     |ids| {
                         stopped.borrow_mut().extend(ids.iter().map(|id| id.pid));
                         0
@@ -441,6 +468,23 @@ mod tests {
         assert_eq!(confirm.streak(), 1);
         assert!(confirm.record(true, true));
         assert_eq!(confirm.streak(), 2);
+    }
+
+    #[test]
+    fn a_tree_is_gone_after_two_looks_on_end_that_found_nobody() {
+        type Looks = &'static [(&'static [Pid], bool)];
+        let cases: [(Looks, (bool, Vec<Pid>), usize); 5] = [
+            (&[(&[], true), (&[], true)], (true, vec![]), 2),
+            (&[(&[], true), (&[7], true)], (false, vec![7]), 2),
+            (&[(&[], true), (&[], false)], (false, vec![]), 2),
+            (&[(&[], false)], (false, vec![]), 1),
+            (&[(&[7, 8], true)], (false, vec![7, 8]), 1),
+        ];
+        for (looks, said, taken) in cases {
+            let mut left = looks.iter();
+            let got = confirmed_gone(|| left.next().map(|(pids, complete)| (pids.to_vec(), *complete)).expect("no more looks than that"));
+            assert_eq!((got, looks.len() - left.len()), (said, taken), "{looks:?}");
+        }
     }
 
     /// A made-up Mac: the process table, what `KERN_PROCARGS2` gives for each process, and the

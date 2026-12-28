@@ -27,6 +27,7 @@ use nix::errno::Errno;
 use nix::sys::signal::{self as nsig, Signal as NixSignal};
 use nix::unistd::Pid as NixPid;
 
+use crate::common::closing::{Row, Seen, nobody_slipped};
 use crate::common::lineage::{Kin, Kinship, NoKinship};
 use crate::common::protocol::TreeSignal;
 use crate::common::scan::{Attribution, TokenRead, attribute, kin_by_token};
@@ -497,7 +498,8 @@ pub fn stop_members(claim: &Claim, stopped: &mut Vec<Identity>) -> Result<usize,
     stop_within_limit(stopped, || {
         let table = process_table()?;
         let found = collect_claims(&table.entries, claim, read_token);
-        Ok(standing(&table, found, stands))
+        // Nothing here proves that somebody is a stranger (the shim can), so anybody new keeps the reading open.
+        Ok(standing(&table, found, stands, || nobody_new(table.seen(|_| true), |_| false)))
     })
 }
 
@@ -506,18 +508,36 @@ pub fn stop_members(claim: &Claim, stopped: &mut Vec<Identity>) -> Result<usize,
 pub fn stop_members_with(claim: &Claim, lineage: &crate::macos::Lineage, stopped: &mut Vec<Identity>) -> Result<usize, String> {
     stop_within_limit(stopped, || {
         let table = process_table()?;
-        let found = collect_claims_with(&table.entries, claim, read_token, &mut lineage.after_table());
-        Ok(standing(&table, found, stands))
+        let mut descent = lineage.after_table();
+        let found = collect_claims_with(&table.entries, claim, read_token, &mut descent);
+        Ok(standing(&table, found, stands, || closed_by_descent(&table, &claim.tokens, claim.uid, &mut descent)))
     })
 }
 
 /// Only members are stopped; whoever cannot be attributed is not, and then the tree is not called stopped either.
-fn standing(table: &ProcTable, found: Claims, stands: impl Fn(&ProcEntry, &[ProcEntry]) -> bool) -> Reading {
+fn standing(table: &ProcTable, found: Claims, stands: impl Fn(&ProcEntry, &[ProcEntry]) -> bool, closed: impl FnOnce() -> bool) -> Reading {
     let stopped: HashSet<Pid> = table.entries.iter().filter(|e| stands(e, &table.entries)).map(|e| e.pid).collect();
-    Reading {
-        members: found.members.iter().map(|m| (m.id, stopped.contains(&m.id.pid))).collect(),
-        complete: table.unreadable == 0 && found.unattributed.is_empty(),
-    }
+    let members = found.members.iter().map(|m| (m.id, stopped.contains(&m.id.pid))).collect();
+    Reading::new(members, table.unreadable == 0 && found.unattributed.is_empty(), closed)
+}
+
+/// [`nobody_slipped`] on the live system.
+pub(crate) fn nobody_new(seen: Seen, stranger: impl FnMut(&ProcEntry) -> bool) -> bool {
+    let row = |pid| match sys::row(pid) {
+        Row::Runs(e) if e.zombie => Row::Exited,
+        row => row,
+    };
+    nobody_slipped(seen, sys::listed, row, |e: &ProcEntry| e.start, stranger)
+}
+
+/// Whether nobody who may be a member turned up since `table` was read and before now: everybody who did carries the
+/// token of another containment or is known to descend from somebody else. Take it when all in the table are judged.
+#[cfg(target_os = "macos")]
+pub(crate) fn closed_by_descent(table: &ProcTable, tokens: &[Token], uid: Option<u32>, descent: &mut dyn Kinship) -> bool {
+    nobody_new(table.seen(|_| true), |e| {
+        let read = uid.is_none_or(|u| u == e.uid).then(|| TokenRead::from_result(read_token(e.pid)));
+        crate::common::scan::proven_stranger(read, |t| tokens.contains(t), || descent.kin(&e.identity()))
+    })
 }
 
 /// Lets go whoever is a member `now` or was `stopped` as one ([`crate::common::stop::let_go`]).
@@ -593,11 +613,29 @@ impl ProcEntry {
 pub struct ProcTable {
     pub entries: Vec<ProcEntry>,
     pub unreadable: usize,
+    /// Those that were listed and had exited when they were read (on macOS also whoever nobody has reaped).
+    pub exited: Vec<Pid>,
+}
+
+impl ProcTable {
+    /// For [`nobody_slipped`]; whoever is not `placed` is looked at once more there.
+    pub(crate) fn seen(&self, placed: impl Fn(Pid) -> bool) -> Seen {
+        let there = self.entries.iter().filter(|e| e.zombie || placed(e.pid)).map(|e| (e.pid, (!e.zombie).then_some(e.start)));
+        self.exited.iter().map(|&pid| (pid, None)).chain(there).collect()
+    }
 }
 
 /// Reads the process table (Linux `/proc/<pid>/stat`; macOS libproc).
 pub fn process_table() -> io::Result<ProcTable> {
-    sys::process_table()
+    let mut table = ProcTable::default();
+    for pid in sys::listed()? {
+        match sys::row(pid) {
+            Row::Runs(entry) => table.entries.push(entry),
+            Row::Exited => table.exited.push(pid),
+            Row::Unreadable => table.unreadable += 1,
+        }
+    }
+    Ok(table)
 }
 
 /// The start time of `pid` now; `Ok(None)` when no such process exists.
@@ -817,12 +855,16 @@ pub fn members(claim: &Claim) -> io::Result<(Vec<Member>, bool)> {
 }
 
 /// `members` with the evidence of descent that `lineage` has gathered since before the leader
-/// started.
+/// started. An empty list is not complete either when somebody turned up meanwhile who may be a member.
 #[cfg(target_os = "macos")]
 pub fn members_with(claim: &Claim, lineage: &crate::macos::Lineage) -> io::Result<(Vec<Member>, bool)> {
     let table = process_table()?;
-    let found = collect_claims_with(&table.entries, claim, read_token, &mut lineage.after_table());
-    Ok(judge_claims(&table, claim, found))
+    let mut descent = lineage.after_table();
+    let found = collect_claims_with(&table.entries, claim, read_token, &mut descent);
+    let (members, complete) = judge_claims(&table, claim, found);
+    // Of a list that names somebody it says nothing new: the tree is not gone.
+    let closed = !complete || !members.is_empty() || closed_by_descent(&table, &claim.tokens, claim.uid, &mut descent);
+    Ok((members, complete && closed))
 }
 
 /// The live processes below `root` while it runs. Parents alone say so: no environment is read, and nobody else is judged.
@@ -1022,7 +1064,7 @@ mod tests {
                 entry(415, 1, 415, 415, 55),                         // a descendant with another token
                 entry(416, 1, 416, 416, 56),                         // another worker's
             ],
-            unreadable: 0,
+            ..ProcTable::default()
         };
         let claim = Claim { group: Some(300), tokens: vec![token], not_before: Some(StartTime(10)), uid: Some(1000), ..Claim::default() };
         // Withheld, and read but without a token: the same.
@@ -1070,10 +1112,10 @@ mod tests {
             ..Claim::default()
         };
         for (entries, complete) in [(known, true), (unknown, false)] {
-            let table = ProcTable { entries, unreadable: 0 };
+            let table = ProcTable { entries, ..ProcTable::default() };
             let withheld = |_| Err(io::Error::from(io::ErrorKind::PermissionDenied));
             let found = collect_claims_with(&table.entries, &claim, withheld, &mut Descent);
-            let reading = standing(&table, found, |e, _| e.stopped);
+            let reading = standing(&table, found, |e, _| e.stopped, || true);
             assert_eq!(reading.members.iter().map(|(id, stands)| (id.pid, *stands)).collect::<Vec<_>>(), [(300, true), (410, false)]);
             assert_eq!(reading.complete, complete);
         }
@@ -1144,9 +1186,9 @@ mod tests {
             || {
                 scan += 1;
                 if scan == 1 {
-                    Ok(ProcTable { entries: vec![entry(502, kernel, 502, 502, 52)], unreadable: 0 })
+                    Ok(ProcTable { entries: vec![entry(502, kernel, 502, 502, 52)], ..ProcTable::default() })
                 } else {
-                    Ok(ProcTable { entries: Vec::new(), unreadable: 0 })
+                    Ok(ProcTable::default())
                 }
             },
             |_| Err(io::Error::from(io::ErrorKind::PermissionDenied)),

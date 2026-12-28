@@ -88,6 +88,8 @@ mod unix {
 
     use super::{SHIM_ADDR_ENV, SHIM_KEY_ENV, TOKEN_ENV, say};
     #[cfg(target_os = "linux")]
+    use crate::common::closing::Parents;
+    #[cfg(target_os = "linux")]
     use crate::common::descendants;
     use crate::common::protocol::{KernelMessage, MAX_MESSAGE, PROTOCOL_VERSION, ShimMessage, TreeSignal, decode_line, write_message};
     use crate::common::scan::DrainConfirm;
@@ -103,10 +105,12 @@ mod unix {
     #[cfg(target_os = "macos")]
     use crate::macos::Lineage;
     use crate::posix::control::Address;
+    #[cfg(target_os = "linux")]
+    use crate::posix::nobody_new;
     use crate::posix::process_table;
     use crate::posix::{ExitInfo, Signal, children_first, signal_all, stands, stop_within_limit};
     #[cfg(target_os = "macos")]
-    use crate::posix::{own_pid, own_uid, read_token, start_time};
+    use crate::posix::{closed_by_descent, own_pid, own_uid, read_token, start_time};
 
     /// The four signals the shim ignores for itself and resets for the CLI (2.2, K1v V12).
     const SHIELDED: [libc::c_int; 4] = [libc::SIGHUP, libc::SIGTERM, libc::SIGINT, libc::SIGQUIT];
@@ -357,15 +361,20 @@ mod unix {
 
     impl Shim {
         /// The live members of the subtree (the shim itself excluded), parents first, each with whether it is
-        /// stopped, and whether the table was read completely.
+        /// stopped, and whether the table was read completely and nobody slipped through: whoever is new, or has a parent
+        /// that the table lacks, is proven to be below somebody else.
         #[cfg(target_os = "linux")]
         fn read_subtree(&self) -> io::Result<Reading> {
             let table = process_table()?;
             let records: Vec<_> = table.entries.iter().map(|e| e.record()).collect();
             let live: std::collections::HashMap<Pid, _> = table.entries.iter().filter(|e| !e.zombie).map(|e| (e.pid, e)).collect();
-            let tree = descendants(std::process::id(), &records);
+            let me = std::process::id();
+            let tree = descendants(me, &records);
             let members = tree.iter().filter_map(|r| live.get(&r.pid)).map(|e| (e.identity(), stands(e, &table.entries))).collect();
-            Ok(Reading { members, complete: table.unreadable == 0 })
+            Ok(Reading::new(members, table.unreadable == 0, || {
+                let mut parents = Parents::new(me, &records);
+                nobody_new(table.seen(|pid| parents.placed(pid)), |e| parents.stranger(e.pid, e.ppid, crate::linux::parent_of))
+            }))
         }
 
         /// The live members belonging to this shim on macOS (the shim itself excluded): live
@@ -388,6 +397,7 @@ mod unix {
                 .iter()
                 .map(|e| ScanEntry { pid: e.pid, ppid: e.ppid, pgid: e.pgid, sid: e.sid, uid: e.uid, start: e.start, zombie: e.zombie })
                 .collect();
+            let mut descent = self.lineage.after_table();
             let scan = scan_macos_subtree(
                 &entries,
                 table.unreadable,
@@ -396,17 +406,21 @@ mod unix {
                 self.token,
                 self.not_before,
                 |pid| TokenRead::from_result(read_token(pid)),
-                &mut self.lineage.after_table(),
+                &mut descent,
             );
             let stopped: std::collections::HashSet<Pid> =
                 table.entries.iter().filter(|e| stands(e, &table.entries)).map(|e| e.pid).collect();
-            Ok(scan.reading(&stopped))
+            Ok(scan.reading(&stopped, || closed_by_descent(&table, &[self.token], Some(uid), &mut descent)))
         }
 
-        /// The live members of the subtree and whether they are all of it.
+        /// The live members of the subtree and whether they are all of it. That nobody is there is only said by a reading
+        /// that nobody slipped through.
         fn subtree(&self) -> (Vec<Identity>, bool) {
             match self.read_subtree() {
-                Ok(reading) => (reading.members.into_iter().map(|(id, _)| id).collect(), reading.complete),
+                Ok(Reading { members, complete, closed }) => {
+                    let all = complete && (closed || !members.is_empty());
+                    (members.into_iter().map(|(id, _)| id).collect(), all)
+                }
                 Err(_) => (Vec::new(), false),
             }
         }
