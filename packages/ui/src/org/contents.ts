@@ -30,3 +30,49 @@ export function isImported(check: OrgCheckResponse, acceptPay: readonly OrgPayRo
     c.subject === 'position' ? staying.some((row) => row.from?.id === c.id)
       : c.subject === 'member' && staying.some((row) => row.id === c.id) && c.fields.every((f) => (f.before ?? '') === '')));
 }
+
+/** How much of what a write was to change is stored. One that was to change nothing cannot be told so. */
+export type Part = 'all' | 'some' | 'none';
+const partOf = (wanted: number, stored: number): Part | null => (!wanted ? null : stored === wanted ? 'all' : stored ? 'some' : 'none');
+
+/** Every single thing an organization says, by where it says it. What is not there says nothing. */
+function pieces(of: Contents): Map<string, string> {
+  const [rules, positions, departments, members] = JSON.parse(contentsOf(of)) as [object, { id: string }[], { id: string }[], { agentId: string }[]];
+  const all = new Map<string, string>();
+  const put = (at: string, value: unknown) => { if (value !== null && value !== '' && value !== undefined) all.set(at, JSON.stringify(value)); };
+  const each = (at: string, row: object) => Object.entries(row).forEach(([key, value]) => {
+    if (value && typeof value === 'object' && !Array.isArray(value)) Object.entries(value).forEach(([inner, v]) => put(`${at}.${key}.${inner}`, v));
+    else put(`${at}.${key}`, value);
+  });
+  each('rules', rules);
+  positions.forEach((p) => each(`position ${p.id}`, p));
+  departments.forEach((d) => each(`department ${d.id}`, d));
+  members.forEach((m) => each(`member ${m.agentId}`, m));
+  return all;
+}
+
+/** The ids of the positions and of the departments, each in the order they stand in. */
+const rowsOf = (of: Contents): string[][] => (JSON.parse(contentsOf(of)) as [object, ...{ id: string }[][]]).slice(1, 3).map((rows) => (rows as { id: string }[]).map((row) => row.id));
+const inOneOrder = (a: string[], b: string[]): boolean => a.filter((id) => b.includes(id)).join('\n') === b.filter((id) => a.includes(id)).join('\n');
+
+/** Of what `wanted` was to change in `before`, how much `now` has. Somebody else may have saved over it, or beside it. */
+export function storedPart(before: Contents, wanted: Contents, now: Contents): Part | null {
+  const [old, mine, is] = [pieces(before), pieces(wanted), pieces(now)];
+  const changed = [...new Set([...old.keys(), ...mine.keys()])].filter((at) => old.get(at) !== mine.get(at));
+  const kept = changed.filter((at) => is.get(at) === mine.get(at)).length;
+  // The order is a change of its own. Rows added or removed on one side alone say nothing of it.
+  const [was, meant, found] = [rowsOf(before), rowsOf(wanted), rowsOf(now)];
+  const moved = [0, 1].filter((i) => !inOneOrder(was[i], meant[i]));
+  return partOf(changed.length + moved.length, kept + moved.filter((i) => inOneOrder(found[i], meant[i])).length);
+}
+
+/** The same of an import: of what the check it was sent after was to change, how much a check has no more. */
+export function importedPart(before: OrgCheckResponse, now: OrgCheckResponse, acceptPay: readonly OrgPayRow[]): Part | null {
+  const left = (check: OrgCheckResponse) => new Set([
+    ...check.changes.flatMap((c) => [`${c.subject} ${c.id} ${c.change === 'changed' ? '' : c.change}`, ...c.fields.map((f) => `${c.subject} ${c.id} ${f.field}`)]),
+    ...check.pay.filter((row) => acceptPay.some((yes) => yes.subject === row.subject && yes.id === row.id)).map((row) => `pay ${row.subject} ${row.id}`),
+  ]);
+  const still = left(now);
+  const wanted = [...left(before)].filter((at) => !at.endsWith(' '));
+  return partOf(wanted.length, wanted.filter((at) => !still.has(at)).length);
+}

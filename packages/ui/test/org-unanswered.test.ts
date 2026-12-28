@@ -10,7 +10,7 @@ import React from 'react';
 import type { OrgCheckResponse, OrgDiagnostic, OrgImportChange, OrgSnapshot } from '@agent-office/shared';
 import { PageEvent, User, openMiniPage, settle, type PageElement } from './fixtures/miniPage.ts';
 import { VERSION_LIMIT_MS } from '../src/api/session.ts';
-import { contentsOf, isImported } from '../src/org/contents.ts';
+import { contentsOf, importedPart, isImported, storedPart } from '../src/org/contents.ts';
 import { draftOf, patchPosition, requestOf } from '../src/components/org/orgDraft.ts';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
@@ -182,6 +182,109 @@ test('somebody else saved meanwhile: it says that this is not what is stored, an
   assert.match(words('org-doubt'), /^你的这一版现在不在里面：.*已经在别处被改过。.*请在页面上方选一个办法。$/);
   assert.ok(shown('org-elsewhere'));
   assert.doesNotMatch(words('org-doubt'), /没有保存|不知道/);
+});
+
+test('it was stored, and somebody else saved after it: the page says what of it is there', async () => {
+  const ghost = { agentId: 'ghost', positionId: null, departmentId: null, reportsTo: 'claude', personalDuty: '', limits: {} };
+  for (const [name, other, says] of [
+    ['beside it', (o: OrgSnapshot) => ({ positions: o.positions.map((p, i) => (i ? p : { ...p, name: '别处改的' })) }), /^你这次的改动在里面，别的地方又被别处改了：刚刚重新读过。原因：连不上本地服务。在页面上方选「看最新的，放弃我的改动」就行，这次存上的不会丢。$/],
+    ['a member', (o: OrgSnapshot) => ({ members: [...o.members, { ...ghost, positionName: null, rank: null, badge: null, badgeShape: null, departmentName: null, known: false, createdAt: 1, updatedAt: 1 }] }), /^你这次的改动在里面/],
+    ['over half of it', (o: OrgSnapshot) => ({ rules: { ...o.rules, reviewerOutranks: !o.rules.reviewerOutranks } }), /^你这次的改动只有一部分在里面：.*你的改动还在。请在页面上方选一个办法。$/],
+    ['over all of it', (o: OrgSnapshot) => ({ rules: { reviewerOutranks: !o.rules.reviewerOutranks, subtreeDispatch: !o.rules.subtreeDispatch } }), /^你的这一版现在不在里面：/],
+  ] as const) {
+    await open();
+    await edit();
+    await press('org-rule-subtreeDispatch');
+    const box = at('org-rule-subtreeDispatch') as PageElement & { checked?: boolean; type?: string };
+    Object.assign(box, { type: 'checkbox', checked: !service.snapshot().rules.subtreeDispatch });
+    box.dispatchEvent(new PageEvent('click'));
+    await calm();
+    answer = lost('TypeError');
+    read = () => { const o = service.snapshot(); return Promise.resolve(json(200, { ...o, ...other(o), revision: o.revision + 1 })); };
+    await press('org-save');
+    assert.match(words('org-doubt'), says, name);
+    assert.ok(shown('org-elsewhere'));
+    assert.equal(sent.length, 1);
+  }
+});
+
+test('an import was stored, and somebody else saved after it: the same', async () => {
+  const field = (name: string, id = 'dept_1'): OrgImportChange => ({ subject: 'department', change: 'added', id, name: '一部', fields: [{ field: name as 'name', before: null, after: '一部', wider: false }] });
+  for (const [first, left, says] of [
+    [[field('name')], [field('name', 'dept_2')], /^文件要改的都在里面，别的地方又被别处改了：刚刚重新读过。原因：连不上本地服务。不用再导入一次/],
+    [[field('name'), field('name', 'dept_2')], [field('name', 'dept_2')], /^文件要改的只有一部分在里面：.*请再核对一遍再导入。$/],
+    [[field('name')], [field('name')], /^文件里的内容现在不在里面：/],
+  ] as const) {
+    await open();
+    check = { ...check, changes: [...first] };
+    await choose();
+    answer = () => { check = { ...check, changes: [...left] }; shift = { revision: now().revision + 1 }; return lost('TypeError')(); };
+    await press('org-import-confirm');
+    assert.match(words('org-import-problem'), says);
+    assert.equal(sent.length, 1);
+  }
+});
+
+test('an import that cannot be checked is not known, neither when it is read nor when the kernel tells of a change', async () => {
+  await open();
+  await choose();
+  const over = adapter((path) => (path === '/api/org/check' && sent.length ? lost('TypeError')() : null));
+  setOrgAdapter(over);
+  answer = lost('TypeError');
+  await press('org-import-confirm');
+  assert.match(words('org-import-problem'), /^不知道有没有导入：/);
+  assert.equal(shown('org-import-confirm'), false, 'not again before it is known');
+  useOrgStore.getState().receive({ ...now(), revision: now().revision + 1 });
+  await calm();
+  assert.match(words('org-import-problem'), /^不知道有没有导入：/);
+  setOrgAdapter(adapter());
+  await press('org-import-read');
+  assert.match(words('org-save-bar'), /^已导入。/);
+  assert.equal(sent.length, 1);
+});
+
+/** Reads that left before a write, `count` one after the other, and answer when they are let go: with what was so then. */
+function oldReads(count: number, fresh: () => Response) {
+  const held: ((res: Response) => void)[] = [];
+  let left = count;
+  const get = () => (left-- > 0 ? new Promise<Response>((done) => { held.push(done); }) : Promise.resolve(fresh()));
+  return { get, release: async (res: () => Response) => { for (let i = 0; i < count; i++) { held[i](res()); await calm(); } } };
+}
+const DAMAGED = () => json(409, { error: '读不出来', code: 'ORG_UNREADABLE', limits: 'on' });
+
+test('a read that left before the write never has the last word', async () => {
+  for (const count of [1, 2]) {
+    // Whoever asked first asks once more as soon as that is over.
+    const ask = () => { const first = useOrgStore.getState().load(); if (count > 1) void first.then(() => useOrgStore.getState().load()); };
+    await open();
+    await edit();
+    const save = oldReads(count, () => json(200, now()));
+    read = save.get;
+    ask();
+    answer = lost('TypeError');
+    await press('org-save');
+    await save.release(DAMAGED);
+    assert.equal(shown('org-unreadable'), false, `a save, ${count}`);
+    assert.match(words('org-save-bar'), /^已保存。刚才没有收到答复/);
+
+    await open({ on: true });
+    let limits = 'on';
+    const off = oldReads(count, () => json(409, { error: '读不出来', code: 'ORG_UNREADABLE', limits }));
+    let old = false;
+    setOrgAdapter(adapter((_path, init) => {
+      if (init?.method === 'POST') { limits = 'off'; return Promise.resolve(new Response(null, { status: 204 })); }
+      return old ? off.get() : Promise.resolve(DAMAGED());
+    }));
+    await useOrgStore.getState().load();
+    await calm();
+    old = true;
+    ask();
+    await press('org-unreadable-off');
+    await press('org-enforce-confirm');
+    await off.release(DAMAGED);
+    assert.match(words('org-unreadable-limits'), /^限制没有生效/, `switched off, ${count}`);
+    assert.equal(shown('org-switch-problem'), false);
+  }
 });
 
 test('it comes through late: the page follows, also from "not saved", and what was typed since stays', async () => {
@@ -497,4 +600,32 @@ test('a file is imported when only the rows that were not ticked are left, with 
   assert.equal(isImported({ ...base, pay: [member], changes: [gone('position', 'pos_a', null), gone('member', 'ghost', null)] }, []), true);
   assert.equal(isImported({ ...base, pay: [member], changes: [gone('member', 'ghost', 'claude')] }, []), false);
   assert.equal(isImported({ ...base, changes: [gone('position', 'pos_a', null)] }, []), false);
+});
+
+test('what of a write is stored is told piece by piece, whatever else changed beside it', () => {
+  const org: OrgSnapshot = createFakeOrg({ mode: 'demo' }).snapshot();
+  const [first, second] = org.positions;
+  const mine = requestOf(patchPosition(draftOf(org), first.id, { name: '甲' }), false);
+  const named = (names: Record<string, string>) => ({ ...org, positions: org.positions.map((p) => ({ ...p, name: names[p.id] ?? p.name })) });
+  assert.equal(storedPart(org, mine, named({ [first.id]: '甲', [second.id]: '乙' })), 'all');
+  assert.equal(storedPart(org, mine, named({ [second.id]: '乙' })), 'none');
+  assert.equal(storedPart(org, mine, { ...named({ [first.id]: '甲' }), positions: named({ [first.id]: '甲' }).positions.filter((p) => p.id !== second.id) }), 'all', 'a row gone elsewhere is no order of mine');
+  // One permission of a position, and somebody else another one of it.
+  const grant = requestOf(patchPosition(draftOf(org), first.id, { grants: { ...first.grants, canWrite: !first.grants.canWrite } }), false);
+  const other = { ...org, positions: org.positions.map((p) => (p.id === first.id ? { ...p, grants: { ...p.grants, canWrite: !p.grants.canWrite, advisable: !p.grants.advisable } } : p)) };
+  assert.equal(storedPart(org, grant, other), 'all');
+  // Nothing but the order.
+  const turned = { ...mine, positions: org.positions.map((p, i) => ({ ...p, sortOrder: -i })) };
+  assert.equal(storedPart(org, turned, org), 'none');
+  // Rows added on both sides, and an order of mine that somebody else undid while the name stayed.
+  const dept = (id: string, sortOrder: number) => ({ id, name: id, sortOrder });
+  const added = { ...mine, departments: [...mine.departments, dept('dept_mine', 50)] };
+  assert.equal(storedPart(org, added, { ...named({ [first.id]: '甲' }), departments: [dept('dept_other', -1), ...org.departments, dept('dept_mine', 50)] } as OrgSnapshot), 'all');
+  assert.equal(storedPart(org, requestOf(draftOf(org), false), named({ [second.id]: '乙' })), null, 'nothing of mine to tell of');
+  const both = { ...turned, positions: turned.positions.map((p) => (p.id === first.id ? { ...p, name: '甲' } : p)) };
+  assert.equal(storedPart(org, both, named({ [first.id]: '甲' })), 'some');
+  const pay = { subject: 'position', change: 'changed', id: 'pos_a', name: '甲', before: 100, after: 200 } as unknown as OrgCheckResponse['pay'][number];
+  const base: OrgCheckResponse = { revision: 2, diagnostics: [], changes: [], pay: [pay] };
+  assert.equal(importedPart(base, { ...base, pay: [] }, [{ subject: 'position', id: 'pos_a' }]), 'all');
+  assert.equal(importedPart(base, base, [{ subject: 'position', id: 'pos_a' }]), 'none');
 });

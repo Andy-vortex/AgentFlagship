@@ -5,7 +5,7 @@ import { create } from 'zustand';
 import type { OrgCheckResponse, OrgDiagnostic, OrgPayDifference, OrgPayRow, OrgPreset, OrgProblem, OrgSnapshot, PutOrgRequest } from '@agent-office/shared';
 import { explainAny, kernelHttpError, type KernelError } from '../api/errors.ts';
 import { getOrgAdapter, type OrgApiError, type OrgResult } from './api.ts';
-import { contentsOf, isImported } from './contents.ts';
+import { contentsOf, importedPart, isImported, storedPart, type Part } from './contents.ts';
 
 /** idle: never asked. unavailable: no organization routes (see api.ts). error: the first load failed. */
 export type OrgStatus = 'idle' | 'loading' | 'ready' | 'unavailable' | 'error';
@@ -40,11 +40,13 @@ export interface OrgSwitchProblem {
 
 /**
  * What became of a save or an import that got no answer, by what was read afterwards. moved: something else is stored,
- * neither this nor what was there before. unknown: nothing could be read either.
+ * neither this as a whole nor what was there before. unknown: nothing could be read either.
  */
 export interface OrgDoubt {
   kind: 'save' | 'import';
   now: 'stored' | 'not' | 'moved' | 'unknown';
+  /** With 'moved': how much of what this was to change is stored all the same; null when that cannot be told. */
+  part: Part | null;
   /** The revision it was to replace. */
   revision: number;
   /** Why there was no answer. */
@@ -100,15 +102,21 @@ export interface OrgStoreState {
 
 let inFlight: Promise<void> | null = null;
 
-/** The write a `doubt` is about. `isStored` reads and writes nothing; null: that could not be told. */
-interface Unanswered { kind: OrgDoubt['kind']; revision: number; error: KernelError; isStored(org: OrgSnapshot): boolean | Promise<boolean | null> }
+/** What of a write is stored. Null: that could not be told. */
+interface Found { isStored: boolean; part: Part | null }
+/** The write a `doubt` is about. `look` only reads. */
+interface Unanswered { kind: OrgDoubt['kind']; revision: number; error: KernelError; look(org: OrgSnapshot): Found | Promise<Found | null> }
 let unanswered: Unanswered | null = null;
+/** The last file that was checked, and what importing it would have changed then. */
+let checked: { file: string; answer: OrgCheckResponse } | null = null;
 
 /** No answer, or a yes that broke off: it may have been stored all the same. A refusal is an answer. */
 const isAnswered = (error: KernelError): boolean => !explainAny(error).unsure && !(error.status !== undefined && error.status < 300);
 
-const verdict = (about: Unanswered, org: OrgSnapshot, isStored: boolean | null): OrgDoubt['now'] =>
-  isStored === null ? 'unknown' : isStored ? 'stored' : org.revision === about.revision ? 'not' : 'moved';
+const verdict = (about: Unanswered, org: OrgSnapshot, found: Found | null): Pick<OrgDoubt, 'now' | 'part' | 'org'> => {
+  const now = found === null ? 'unknown' : found.isStored ? 'stored' : org.revision === about.revision ? 'not' : 'moved';
+  return { now, part: now === 'moved' ? found!.part : null, org: now === 'unknown' ? null : org };
+};
 
 const initial = { status: 'idle' as OrgStatus, org: null, error: null, unreadable: null, switchProblem: null, doubt: null, writing: null, presets: null, enforceable: false };
 
@@ -189,8 +197,9 @@ export const useOrgStore = create<OrgStoreState>((set, get) => {
     // it is, a newer revision settles ours: it is this one, or it was refused.
     const last = get().org;
     const org = known || (last && last.revision > about.revision) ? last : null;
-    const now = org ? verdict(about, org, await about.isStored(org)) : 'unknown';
-    set({ doubt: { kind: about.kind, revision: about.revision, now, error: about.error, org: now === 'unknown' ? null : org, again: again && now === 'unknown' } });
+    const found = org ? verdict(about, org, await about.look(org)) : { now: 'unknown' as const, part: null, org: null };
+    const { now } = found;
+    set({ doubt: { kind: about.kind, revision: about.revision, error: about.error, again: again && now === 'unknown', ...found } });
     if (now === 'stored') return { ok: true, org: org!, reread: true };
     return { ok: false, reason: 'failed', error: about.error, unanswered: true };
   };
@@ -213,18 +222,31 @@ export const useOrgStore = create<OrgStoreState>((set, get) => {
     },
 
     save: (request, switching = false) => alone(BUSY, async () => {
+      const before = get().org;
       const result = await getOrgAdapter().putOrg(request);
-      return switching ? stored(result) : written(result, { kind: 'save', revision: request.revision, isStored: (org) => contentsOf(org) === contentsOf(request) });
+      return switching ? stored(result) : written(result, { kind: 'save', revision: request.revision, look: (org) => ({
+        isStored: contentsOf(org) === contentsOf(request),
+        // Only what was there at the revision it was to replace can be told from what it was to change.
+        part: before?.revision === request.revision ? storedPart(before, request, org) : null,
+      }) });
     }),
-    check: (file) => getOrgAdapter().checkOrg(file),
-    importFile: (revision, file, acceptPay) => alone(BUSY, async () => written(await getOrgAdapter().importOrg({ revision, file, acceptPay }), {
-      kind: 'import', revision,
-      // An import always switches the limits off: where nothing changed and they are on, there was none.
-      isStored: async (org) => {
-        const left = await getOrgAdapter().checkOrg(file);
-        return left.ok ? isImported(left.value, acceptPay) && !(org.enforced && org.revision === revision) : null;
-      },
-    })),
+    async check(file) {
+      const answer = await getOrgAdapter().checkOrg(file);
+      if (answer.ok) checked = { file, answer: answer.value };
+      return answer;
+    },
+    importFile: (revision, file, acceptPay) => alone(BUSY, async () => {
+      const before = checked?.file === file && checked.answer.revision === revision ? checked.answer : null;
+      return written(await getOrgAdapter().importOrg({ revision, file, acceptPay }), {
+        kind: 'import', revision,
+        // An import always switches the limits off: where nothing changed and they are on, there was none.
+        look: async (org) => {
+          const left = await getOrgAdapter().checkOrg(file);
+          if (!left.ok) return null;
+          return { isStored: isImported(left.value, acceptPay) && !(org.enforced && org.revision === revision), part: before && importedPart(before, left.value, acceptPay) };
+        },
+      });
+    }),
 
     async reread() {
       const about = unanswered;
@@ -270,15 +292,15 @@ export const useOrgStore = create<OrgStoreState>((set, get) => {
       const doubt = get().doubt;
       if (!doubt || !unanswered || get().writing || doubt.now === 'stored') return;
       // The write may have come through late. Of an import only the service can tell: then nobody knows until it is asked.
-      const isStored = doubt.kind === 'save' ? unanswered.isStored(org) : null;
-      if (isStored === null && org.revision === doubt.org?.revision) return;
-      const now = verdict(unanswered, org, isStored as boolean | null);
-      set({ doubt: { ...doubt, now, org: now === 'unknown' ? null : org } });
+      const found = doubt.kind === 'save' ? unanswered.look(org) as Found : null;
+      if (found === null && org.revision === doubt.org?.revision) return;
+      set({ doubt: { ...doubt, ...verdict(unanswered, org, found) } });
     },
 
     reset() {
       inFlight = null;
       unanswered = null;
+      checked = null;
       set({ ...initial });
     },
   };
