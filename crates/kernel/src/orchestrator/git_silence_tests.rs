@@ -434,7 +434,8 @@ async fn a_review_git_gave_no_difference_for_does_not_call_the_difference_too_la
         result
     };
     // The list of the files, their sizes, and the difference itself.
-    let steps: [(&str, fn(&Spec) -> bool); 3] = [
+    type Asked = fn(&Spec) -> bool;
+    let steps: [(&str, Asked); 3] = [
         ("files", |s| s.args.iter().any(|a| a == "--numstat")),
         ("sizes", |s| s.args.iter().any(|a| a == "-rlz")),
         ("text", |s| s.args.iter().any(|a| a == "--find-renames") && !s.args.iter().any(|a| a == "--numstat")),
