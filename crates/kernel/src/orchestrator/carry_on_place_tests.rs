@@ -296,6 +296,48 @@ async fn work_that_git_did_not_answer_about_is_named_and_nothing_is_called_chang
     merges(&mut f, &state, &seen, &before).await;
 }
 
+/// The kernel was gone during a go, and what waited was removed, changed or replaced: nobody has looked yet when the user
+/// reads the message, so it says that, and the recovery list says the same.
+#[tokio::test(flavor = "multi_thread")]
+async fn after_a_restart_nobody_says_the_delivery_is_there_before_looking() {
+    for touched in ["branch gone", "branch moved", "folder replaced", "folder gone", "nothing"] {
+        let (mut f, state, before) = waiting("PASS", "REVIEWED").await;
+        let seen = f.preview(&state).await;
+        rules(&f, json!({"write": {"api.txt": "half of it"}, "hang": true}), json!({}));
+        click(&f, &state, &seen, "resume").await.unwrap();
+        until("api is not at work", async || f.stub_calls().iter().any(|c| c["event"] == "hang")).await;
+        f.shutdown_current().await;
+        let (tree, branch) = (PathBuf::from(s(&before, "candidatePath")), s(&before, "candidateBranch"));
+        match touched {
+            "branch gone" => drop(git(&f.workspace, &["update-ref", "-d", &format!("refs/heads/{branch}")])),
+            "branch moved" => drop(git(&tree, &["commit", "--allow-empty", "-m", "of somebody else"])),
+            "folder gone" => std::fs::remove_dir_all(&tree).unwrap(),
+            "folder replaced" => {
+                std::fs::remove_dir_all(&tree).unwrap();
+                std::fs::create_dir(&tree).unwrap();
+            }
+            _ => {}
+        }
+        let state = f.restart().await;
+        let run = f.snapshot().await;
+        let told = s(&run, "summary");
+        assert_eq!(run["phase"], "REVIEWED", "{touched}: {told}");
+        assert!(told.contains("因重启而中断") && told.contains("现场需核对"), "{touched}: {told}");
+        assert!(!told.contains("原样还在") && !told.contains("可以再决定") && !told.contains("点“续做”"), "{touched}: {told}");
+        assert!(told.contains("还没有核对过") != (touched == "folder gone"), "{touched}: {told}");
+        assert!(told.contains(&format!("工作树 `{}`", folder(&run, "api").display())), "{touched}: {told}");
+        let seen = f.preview(&state).await;
+        if touched == "nothing" {
+            let (_, seen) = is_back(&f, &state, &before, 1).await;
+            merges(&mut f, &state, &seen, &before).await;
+            continue;
+        }
+        assert_eq!(seen["actions"], json!(["end"]), "{touched}: {seen}");
+        assert!(s(&seen, "reason").contains("现场需核对"), "{touched}: {seen}");
+        f.shutdown_current().await;
+    }
+}
+
 /// The user's stop was stored, and the kernel was gone before the run had ended: it is not offered again as if nobody had
 /// stopped it, and both are named as well.
 #[tokio::test(flavor = "multi_thread")]
@@ -315,6 +357,7 @@ async fn a_go_that_was_stopped_is_not_put_back_by_a_restart() {
         let now = f.snapshot().await;
         assert!(now["phase"] == "INTERRUPTED" && !open(&now), "{key}: {now}");
         names_both(&f, s(&now, "summary"), &before, s(&run, "candidateBranch"), &folder(&now, "docs"));
+        assert!(s(&now, "summary").contains("还没有核对过") && !s(&now, "summary").contains("没有动"), "{key}: {}", now["summary"]);
         let mut again = seen.clone();
         again["revision"] = now["revision"].clone();
         again["expectedSha"] = now["candidateSha"].clone();

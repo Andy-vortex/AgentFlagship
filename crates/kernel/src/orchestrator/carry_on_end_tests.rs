@@ -266,7 +266,7 @@ async fn a_restart_after_a_new_delivery_leaves_what_could_be_merged_and_names_th
     for told in [s(&run, "summary"), s(&seen, "reason")] {
         assert!(told.contains(&format!("分支 `{branch}`")), "{told}");
     }
-    assert!(s(&run, "summary").contains("因重启而中断") && s(&run, "summary").contains("点“续做”"), "{}", run["summary"]);
+    assert!(s(&run, "summary").contains("因重启而中断") && s(&run, "summary").contains("请到恢复区看"), "{}", run["summary"]);
     assert_eq!(git(&f.workspace, &["cat-file", "-s", &format!("{branch}:api.txt")]), "14", "with its line end");
     assert_eq!((started(&f, "api"), started(&f, "docs")), (1, docs + 1));
 
@@ -276,7 +276,9 @@ async fn a_restart_after_a_new_delivery_leaves_what_could_be_merged_and_names_th
     until("api did not start", async || started(&f, "api") == 2).await;
     let state = f.restart().await;
     let (run, seen) = is_back(&f, &state, &before, 0).await;
-    assert!(!s(&run, "summary").contains("点“续做”") && s(&run, "summary").contains("“合入候选提交”"), "{}", run["summary"]);
+    // What can be done is for the recovery list to say, once it has looked.
+    assert!(!s(&run, "summary").contains("点“续做”") && s(&run, "summary").contains("请到恢复区看"), "{}", run["summary"]);
+    assert!(!s(&seen, "reason").contains("可以在恢复区点“续做”"), "{seen}");
     merges(&mut f, &state, &seen, &before).await;
 }
 

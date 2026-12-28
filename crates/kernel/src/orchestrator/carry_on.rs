@@ -205,6 +205,11 @@ fn on_branch(branch: &str, sha: &str, found: &Found) -> Value {
     json!({"branch": branch, "sha": sha, "gone": gone})
 }
 
+/// After a restart nobody has asked Git yet.
+fn not_asked() -> Found {
+    Found::Unchecked("重启后还没有核对过".into())
+}
+
 /// Why `candidate` did not take a delivery, for the user. Ends no sentence.
 pub async fn why_refused(candidate: &RunIntegration, error: &GitError) -> String {
     // A look of its own: a folder that is gone is no silent Git, and a silent Git is no candidate that is gone.
@@ -326,7 +331,7 @@ fn of_its_own(run: &Value) -> Option<(Value, String)> {
     let before = &run[CONTINUED];
     let more = |a: &Value| taken_in(a) && a["before"] != a["after"];
     let forked = run["candidateBranch"] != before["candidateBranch"] && since(run, before).any(more);
-    forked.then(|| (on_branch(s(run, "candidateBranch"), s(run, "candidateSha"), &Found::There), s(run, "candidatePath").to_string()))
+    forked.then(|| (on_branch(s(run, "candidateBranch"), s(run, "candidateSha"), &not_asked()), s(run, "candidatePath").to_string()))
 }
 
 /// `restore` for a stored run that did not come to its end (a restart, a start that failed). The user's own stop ends it.
@@ -418,7 +423,7 @@ pub fn after_stop(run: &Value) -> Option<String> {
     }
     let (branch, path) = of_its_own(run).unzip();
     let attempts: Vec<Value> = since(run, before).cloned().collect();
-    let was = on_branch(s(before, "candidateBranch"), s(before, "candidateSha"), &Found::There);
+    let was = on_branch(s(before, "candidateBranch"), s(before, "candidateSha"), &not_asked());
     Some(both(run, &was, &made(&attempts, branch, path.as_deref())))
 }
 
@@ -428,7 +433,8 @@ fn both(run: &Value, was: &Value, made: &Value) -> String {
         None => "这次续做还没有做出新的东西。".into(),
     };
     let use_it = if run["targetKind"] == LOCAL_FOLDER { "写回" } else { "合入" };
-    let kept = if was["gone"].is_string() { "" } else { "没有动，" };
+    // Only where that was looked at: somebody else may have touched it while the kernel was gone.
+    let kept = if was["gone"] == false { "没有动，" } else { "" };
     format!("原来那份交付{kept}在{}。{new}都没有{use_it}。这一轮到此结束，不能再续做；要用的话，请从上面说的地方取。", branch_at(run, was))
 }
 
@@ -484,7 +490,7 @@ pub fn tries_left(attempts: &[Value], again: &[String], saved: impl Fn(&str) -> 
 /// What is known of the delivery of a stored run after a restart: no more than can be seen without Git.
 pub fn after_restart(run: &Value) -> Found {
     let there = run["candidatePath"].as_str().is_none_or(|p| p.is_empty() || Path::new(p).is_dir());
-    if there { Found::There } else { Found::Changed }
+    if there { not_asked() } else { Found::Changed }
 }
 
 /// What a run that is back is said to be. `found`: what waited, looked at now.
