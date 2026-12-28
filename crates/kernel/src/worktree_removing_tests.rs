@@ -553,7 +553,7 @@ async fn a_quarantined_folder_behind_a_link_that_leads_nowhere_stays_quarantined
         fs::write(dir.join("new.txt"), "work\n").unwrap();
         let sessions: &[&str] = if known { &["s1"] } else { &[] };
         // Put down once by the place the link led to.
-        let one = json!({ "path": volumes.join("usb/s1/t1"), "repository": *place.ws, "why": "x", "foundAt": 1, "state": "left" });
+        let one = json!({ "path": volumes.join("usb/s1/t1"), "session": "s1", "repository": *place.ws, "why": "x", "foundAt": 1, "state": "left" });
         place.trees.list_of_leftovers().change(|all| all.push(serde_json::from_value(one).unwrap())).unwrap();
         let only = |all: Vec<Leftover>| {
             assert_eq!(all.len(), 1, "{all:?}");
@@ -621,6 +621,19 @@ async fn a_registration_without_its_folder_is_left_over() {
     assert_eq!((one.state, one.still_registered), (State::Gone, false), "{one:?}");
     assert!(one.note.unwrap().ends_with("不是程序删完的") && nothing());
     assert_eq!(place.trees.strike_out(&dir, &yes()).await, Ok(None));
+    // It went since the last start, and then its registration did.
+    for pruned in [false, true] {
+        let dir = place.dir("t4").await;
+        after_a_start(&place.trees, &[]).await;
+        fs::remove_dir_all(&dir).unwrap();
+        if pruned {
+            run(&place.ws, &["worktree", "prune", "--expire", "now"]).await;
+        }
+        let rest = place.trees.strike_out(&dir, &yes()).await.unwrap();
+        assert_eq!(rest.is_some_and(|rest| rest.contains("登记还留着")), !pruned);
+        run(&place.ws, &["worktree", "prune", "--expire", "now"]).await;
+        run(&place.ws, &["branch", "-D", "agentoffice/t4"]).await;
+    }
     // The same when it was the program that deleted the folder.
     let dir = place.dir("t3").await;
     let own = place.ws.join(".git/worktrees/t3");
