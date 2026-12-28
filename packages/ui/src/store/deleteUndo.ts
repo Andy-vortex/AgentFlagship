@@ -17,6 +17,8 @@ import type { OfficeStoreState } from './useOfficeStore';
  * - Never let the user believe it is gone when it is not: if the request fails, the row comes back and the
  *   error says so. If the outcome is unknown (no response), the kernel is asked once more before deciding, and goes on
  *   being asked for a while: it may be deleting still. What of the members stays is told whenever it is known to be gone.
+ *   While the kernel says that it is deleting, the row stays away and the toast says so: there is nothing to undo, and
+ *   nobody is asked whether to delete.
  * - Never delete work of the members without a word: the kernel refuses and tells what they left (SESSION_HAS_WORK).
  *   The row comes back and a dialog asks (DeleteConversationDialog.tsx). A yes deletes again, undoable as before, with
  *   the digest of what was shown; if that changed meanwhile, the kernel refuses again and the dialog shows the new list.
@@ -33,6 +35,8 @@ export const DELETE_REQUEST_TIMEOUT_MS = 120_000;
 /** After an unknown outcome the kernel is asked again so often, and so many times. */
 export const RECHECK_DELETE_MS = 10_000;
 export const RECHECK_DELETE_TIMES = 30;
+/** So often in a row without an answer, while it was deleting, and nobody knows any more. */
+const SILENT_TIMES = 3;
 export const PENDING_DELETES_KEY = 'ao.pendingDeletes';
 
 export interface PendingDelete {
@@ -45,6 +49,8 @@ export interface PendingDelete {
   pausedLeft?: number;
   /** The request is in flight; too late to undo. */
   committing?: boolean;
+  /** No answer came, or another request was first, and the kernel says that it is deleting. */
+  following?: boolean;
   wasActive: boolean;
   /** The conversation the screen moved to when the deleted one was open. */
   fallbackId?: string;
@@ -71,6 +77,14 @@ export interface InterruptedDelete {
   title: string;
 }
 
+/** `sent`: the request went out, and no answer had come when the window closed. */
+interface Stored extends InterruptedDelete {
+  sent?: true;
+}
+
+/** What the kernel says of a conversation that was to go; `gone`: what of its members stays. */
+type Known = { gone: string[] } | 'deleting' | 'kept' | 'unknown';
+
 export interface DeleteUndoSlice {
   pendingDeletes: PendingDelete[];
   /** Deletes that were waiting when the window closed last time; the conversations still exist. */
@@ -94,8 +108,6 @@ export interface DeleteUndoSlice {
   keepInterruptedDeletes: () => void;
 }
 
-type Stored = InterruptedDelete[];
-
 function storage(): Storage | null {
   try {
     return (globalThis as { localStorage?: Storage }).localStorage ?? null;
@@ -104,19 +116,19 @@ function storage(): Storage | null {
   }
 }
 
-function readStored(): Stored {
+function readStored(): Stored[] {
   try {
     const raw = storage()?.getItem(PENDING_DELETES_KEY);
     const parsed: unknown = raw ? JSON.parse(raw) : [];
     if (!Array.isArray(parsed)) return [];
     return parsed.flatMap((item) => item && typeof item === 'object' && typeof (item as InterruptedDelete).id === 'string'
-      ? [{ id: (item as InterruptedDelete).id, title: String((item as InterruptedDelete).title ?? '') }] : []);
+      ? [{ id: (item as Stored).id, title: String((item as Stored).title ?? ''), ...((item as Stored).sent === true ? { sent: true as const } : {}) }] : []);
   } catch {
     return [];
   }
 }
 
-function writeStored(items: Stored) {
+function writeStored(items: Stored[]) {
   try {
     const s = storage();
     if (!s) return;
@@ -127,7 +139,7 @@ function writeStored(items: Stored) {
   }
 }
 
-function remember(entry: InterruptedDelete) {
+function remember(entry: Stored) {
   writeStored([...readStored().filter((i) => i.id !== entry.id), entry]);
 }
 
@@ -193,13 +205,13 @@ export const createDeleteUndoSlice: StateCreator<OfficeStoreState, [], [], Delet
     else await get().createSession({});
   };
 
-  /** No answer: ask the kernel for the conversation. When it is gone: what stays. `null`: still there, or no answer. */
-  const askIfGone = async (id: string): Promise<string[] | null> => {
+  /** No answer: ask the kernel what became of the conversation. */
+  const ask = async (id: string): Promise<Known> => {
     try {
-      await apiClient.getSession(id);
-      return null;
+      const deleting = await apiClient.isBeingDeleted(id);
+      return deleting === undefined ? 'unknown' : deleting ? 'deleting' : 'kept';
     } catch (err) {
-      return err instanceof KernelError && err.code === 'SESSION_NOT_FOUND' ? whatStays(err) : null;
+      return err instanceof KernelError && err.code === 'SESSION_NOT_FOUND' ? { gone: whatStays(err) } : 'unknown';
     }
   };
 
@@ -207,24 +219,90 @@ export const createDeleteUndoSlice: StateCreator<OfficeStoreState, [], [], Delet
     if (stays.length) set((s) => ({ deletedLeft: [...s.deletedLeft.filter((d) => d.id !== id), { id, title, stays }] }));
   };
 
-  /** The kernel may be deleting still. When the conversation goes after all, its row goes and what stays is told. */
-  const recheck = (id: string, title: string, times = RECHECK_DELETE_TIMES) => {
-    const handle = globalThis.setTimeout(async () => {
-      if (get().pendingDeletes.some((p) => p.session.id === id)) return;
-      const stays = await askIfGone(id);
-      if (get().pendingDeletes.some((p) => p.session.id === id)) return;
-      if (!stays) {
-        if (times > 1) recheck(id, title, times - 1);
-        return;
-      }
-      set((s) => ({ sessions: s.sessions.filter((x) => x.id !== id) }));
-      tellLeft(id, title, stays);
-      forgetDraft(id);
-      refreshBoardSoon();
-      await leaveIfOpen(id);
-    }, RECHECK_DELETE_MS);
+  /** The conversation is gone: so are its row and its question, and what stays is told. */
+  const finish = async (id: string, title: string, stays: string[]) => {
+    drop(id);
+    forget(id);
+    set((s) => ({ sessions: s.sessions.filter((x) => x.id !== id), deleteQuestions: s.deleteQuestions.filter((q) => q.id !== id) }));
+    tellLeft(id, title, stays);
+    forgetDraft(id);
+    refreshBoardSoon();
+    await leaveIfOpen(id);
+  };
+
+  const later = (run: () => void) => {
     // A test must not wait for it.
-    (handle as { unref?: () => void }).unref?.();
+    (globalThis.setTimeout(run, RECHECK_DELETE_MS) as { unref?: () => void }).unref?.();
+  };
+
+  /** Its row is back, and it may go after all. */
+  const recheck = (id: string, title: string, times = RECHECK_DELETE_TIMES) => later(async () => {
+    const waiting = () => get().pendingDeletes.some((p) => p.session.id === id);
+    if (waiting()) return;
+    const known = await ask(id);
+    if (waiting()) return;
+    if (typeof known === 'object') await finish(id, title, known.gone);
+    else if (known === 'deleting') {
+      const index = get().sessions.findIndex((s) => s.id === id);
+      if (index >= 0) follow({ session: get().sessions[index], index, deadline: 0, wasActive: false });
+    } else if (times > 1) recheck(id, title, times - 1);
+  });
+
+  /** The kernel deletes it: nothing to undo or to ask, until it says what came of it. */
+  const follow = (entry: PendingDelete) => {
+    const id = entry.session.id;
+    const following = { ...entry, committing: true, following: true };
+    set((s) => ({
+      sessions: s.sessions.filter((x) => x.id !== id),
+      pendingDeletes: s.pendingDeletes.some((p) => p.session.id === id) ? s.pendingDeletes.map((p) => (p.session.id === id ? following : p)) : [...s.pendingDeletes, following],
+      deleteQuestions: s.deleteQuestions.filter((q) => q.id !== id),
+    }));
+    const look = (silent: number) => later(async () => {
+      const current = () => get().pendingDeletes.find((p) => p.session.id === id && p.following);
+      if (!current()) return;
+      const known = await ask(id);
+      const now = current();
+      if (!now) return;
+      if (typeof known === 'object') return void await finish(id, titleOf(now.session), known.gone);
+      if (known === 'deleting') return look(0);
+      if (known === 'unknown' && silent + 1 < SILENT_TIMES) return look(silent + 1);
+      drop(id);
+      forget(id);
+      restore(now);
+      if (known === 'unknown') return unanswered(now, undefined);
+      fail({
+        headline: '删除对话失败：内核没有删掉它',
+        hint: '对话还在，已放回列表。有的成员文件夹可能已经删了；是哪些、为什么没删完，在日志里（搜 WORKTREE）。可以再删一次，会从头看一遍再问你。',
+        raw: 'GET /api/sessions/{id} · deleting: false',
+        known: true, report: false, unsure: false,
+      });
+    });
+    look(0);
+  };
+
+  /** The window closed before the answer came. */
+  const resume = async ({ id, title }: Stored, session?: SessionSummary) => {
+    const known = await ask(id);
+    if (get().pendingDeletes.some((p) => p.session.id === id)) return;
+    if (typeof known === 'object') return finish(id, title || '未命名对话', known.gone);
+    if (!session) return;
+    if (known === 'deleting') {
+      remember({ id, title, sent: true });
+      return follow({ session, index: Math.max(get().sessions.findIndex((s) => s.id === id), 0), deadline: 0, wasActive: false });
+    }
+    if (known === 'unknown') return recheck(id, titleOf(session));
+    remember({ id, title });
+    set((s) => ({ interruptedDeletes: [...s.interruptedDeletes.filter((i) => i.id !== id), { id, title: titleOf(session) }] }));
+  };
+
+  /** Nobody knows whether it was deleted: the row is back, and the kernel is asked again. */
+  const unanswered = (entry: PendingDelete, failure: unknown) => {
+    recheck(entry.session.id, titleOf(entry.session));
+    const error = describeFailure('deleteSession', failure ?? new Error('no answer'));
+    fail({
+      ...error,
+      hint: `没能确认是否已经删除，对话先放回列表；连接恢复后刷新页面，以列表为准。要是它后来删掉了，成员留下的文件夹记在残留清单（数据目录里的 worktree-leftovers.json）。${error.hint}`,
+    });
   };
 
   return {
@@ -284,38 +362,31 @@ export const createDeleteUndoSlice: StateCreator<OfficeStoreState, [], [], Delet
       if (!entry || entry.committing) return;
       cancel(id);
       patch(id, { committing: true });
-      let gone: boolean | null;
+      const title = titleOf(entry.session);
+      remember({ id, title, sent: true });
+      let known: Known;
       let failure: unknown;
-      let stays: string[] = [];
+      let answered = true;
       try {
         const signal = typeof AbortSignal.timeout === 'function' ? AbortSignal.timeout(DELETE_REQUEST_TIMEOUT_MS) : undefined;
-        stays = (await apiClient.deleteSession(id, signal, entry.discard)).stays ?? [];
-        gone = true;
+        known = { gone: (await apiClient.deleteSession(id, signal, entry.discard)).stays ?? [] };
       } catch (err) {
         failure = err;
-        if (err instanceof KernelError && err.code === 'SESSION_NOT_FOUND') {
-          gone = true;
-          stays = await askIfGone(id) ?? [];
-        }
+        const code = err instanceof KernelError && err.kind === 'http' ? err.code : null;
+        if (code === 'SESSION_BEING_DELETED') known = 'deleting';
         // An HTTP answer means the kernel decided; no answer means we do not know what happened.
-        else if (err instanceof KernelError && err.kind === 'http') gone = false;
-        // Still there without an answer says nothing: the kernel may be deleting the members' folders right now.
+        else if (code !== 'SESSION_NOT_FOUND' && err instanceof KernelError && err.kind === 'http') known = 'kept';
         else {
-          const left = await askIfGone(id);
-          gone = left ? true : null;
-          stays = left ?? [];
+          answered = code === 'SESSION_NOT_FOUND';
+          known = await ask(id);
+          if (answered && typeof known !== 'object') known = { gone: [] };
         }
       }
       const current = get().pendingDeletes.find((p) => p.session.id === id) ?? entry;
+      if (known === 'deleting') return follow(current);
+      if (typeof known === 'object') return finish(id, titleOf(current.session), known.gone);
       drop(id);
       forget(id);
-      if (gone) {
-        tellLeft(id, titleOf(current.session), stays);
-        forgetDraft(id);
-        refreshBoardSoon();
-        await leaveIfOpen(id);
-        return;
-      }
       restore(current);
       if (failure instanceof KernelError && failure.hasWork) {
         const left = failure.hasWork;
@@ -323,13 +394,15 @@ export const createDeleteUndoSlice: StateCreator<OfficeStoreState, [], [], Delet
         backTo(current);
         return;
       }
-      if (gone === null) recheck(id, titleOf(current.session));
+      if (known === 'unknown') return unanswered(current, failure);
+      // It may only just be on its way.
+      if (!answered) recheck(id, titleOf(current.session));
       const error = describeFailure('deleteSession', failure);
       fail({
         ...error,
-        hint: gone === null
-          ? `没能确认是否已经删除，对话先放回列表；连接恢复后刷新页面，以列表为准。要是它后来删掉了，成员留下的文件夹记在残留清单（数据目录里的 worktree-leftovers.json）。${error.hint}`
-          : `对话没有删除，已放回列表。${error.hint}`,
+        hint: answered
+          ? `对话没有删除，已放回列表。${error.hint}`
+          : `没有等到回话。刚才又问过内核：对话还在，现在没有在删，已放回列表。${error.hint}`,
       });
     },
 
@@ -356,8 +429,10 @@ export const createDeleteUndoSlice: StateCreator<OfficeStoreState, [], [], Delet
       const waiting = new Set(get().pendingDeletes.map((p) => p.session.id));
       const ids = new Map(existing.map((s) => [s.id, s]));
       const stored = readStored();
-      // Gone already (the request made it before the window closed): nothing to say, forget it.
-      const left = stored.filter((i) => ids.has(i.id) || waiting.has(i.id));
+      // Asked for when the window closed: the kernel may be deleting it still, or have done so.
+      for (const item of stored.filter((i) => i.sent && !waiting.has(i.id))) void resume(item, ids.get(item.id));
+      // Gone already (deleted somewhere else): nothing to say, forget it.
+      const left = stored.filter((i) => !i.sent && ids.has(i.id) || waiting.has(i.id));
       if (left.length !== stored.length) writeStored(left);
       set({
         interruptedDeletes: left.filter((i) => !waiting.has(i.id)).map((i) => ({ id: i.id, title: titleOf(ids.get(i.id)!) })),

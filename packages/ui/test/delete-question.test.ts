@@ -23,7 +23,7 @@ const { document } = openMiniPage();
 Object.assign(globalThis, { CSS: { escape: (s: string) => s } });
 const { createRoot } = await import('react-dom/client');
 await vite.ssrLoadModule('/src/components/heldKeys.ts');
-const { DeleteConversationDialog } = await vite.ssrLoadModule('/src/components/DeleteConversationDialog.tsx');
+const { DeleteConversationDialog, READ_FIRST_MS } = await vite.ssrLoadModule('/src/components/DeleteConversationDialog.tsx');
 const { UndoDeleteToast } = await vite.ssrLoadModule('/src/components/UndoDeleteToast.tsx');
 
 const h = React.createElement;
@@ -39,8 +39,8 @@ const session = (id: string, title: string) => ({ id, title, workspacePath: '/wo
 const left = (more: Partial<SessionHasWork> = {}): SessionHasWork => ({
   error: '没有删', code: 'SESSION_HAS_WORK', seen: 's1', changed: false,
   members: [
-    { thread: 'thr_1', name: '小林', title: '写登录页', path: '/w/thr_1', goes: ['有改过但没提交，或者没有记录过的文件：a.txt 等 3 个'], unclear: [], stays: ['分支 agentoffice/thr_1 留着（仓库：/work）'] },
-    { thread: 'thr_2', name: '阿远', title: '', path: '/w/thr_2', goes: [], unclear: ['git 答不出里面有没有别处没有的成果（status）'], stays: ['有提交还没有合入：0a1b2c3d4e5f（在项目仓库的分支上，分支会留着）', '分支 agentoffice/thr_2 留着（仓库：/work）'] },
+    { thread: 'thr_1', name: '小林', title: '写登录页', path: '/w/thr_1', goes: ['有改过但没提交，或者没有记录过的文件：a.txt 等 3 个'], unclear: [], stays: ['分支 agentoffice/thr_1 留着（仓库：/work）'], whole: true },
+    { thread: 'thr_2', name: '阿远', title: '', path: '/w/thr_2', goes: [], unclear: ['git 答不出里面有没有别处没有的成果（status）'], stays: ['有提交还没有合入：0a1b2c3d4e5f（在项目仓库的分支上，分支会留着）', '分支 agentoffice/thr_2 留着（仓库：/work）'], whole: true },
   ],
   ...more,
 });
@@ -50,10 +50,14 @@ const focused = () => document.activeElement.getAttribute('data-testid') ?? docu
 /** Agreed to by the user: [conversation, digest]. */
 const agreed = () => store.getState().pendingDeletes.map((p: any) => [p.session.id, p.discard]);
 const waiting = () => store.getState().deleteQuestions.length;
+const pause = async (ms: number) => { await new Promise((r) => setTimeout(r, ms)); await settle(); };
+/** Until its buttons take a press. */
+const read = () => pause(READ_FIRST_MS + 50);
 async function ask(...questions: { id: string; title: string; left: SessionHasWork }[]) {
   document.querySelector('[id="opener"]')!.focus();
   store.setState({ deleteQuestions: questions });
   await settle();
+  await read();
 }
 
 beforeEach(async () => {
@@ -135,6 +139,62 @@ test('Enter deletes only on the button itself: nowhere else in the dialog does i
   assert.deepEqual([waiting(), agreed()], [1, []]);
 });
 
+/** Two conversations wait for an answer, and their dialogs have the same shape. */
+const two = () => [{ id: 'a', title: '甲', left: left({ seen: 's1' }) }, { id: 'b', title: '乙', left: left({ seen: 's2' }) }];
+
+for (const gap of [0, 60, 200, 450, 600]) {
+  test(`the second click of a double click, ${gap} ms later, does not agree to the next question`, async () => {
+    await ask(...two());
+    await user.mouse(must('delete-confirm'));
+    await pause(gap);
+    assert.deepEqual([waiting(), agreed(), focused()], [1, [['a', 's1']], 'delete-keep']);
+    await user.mouse(must('delete-confirm'));
+    if (!gap) for (const id of ['delete-confirm', 'delete-keep']) await user.mouse(must(id));
+    assert.deepEqual([waiting(), agreed()], [1, [['a', 's1']]]);
+    // Read, and then answered.
+    await read();
+    await user.mouse(must('delete-confirm'));
+    assert.deepEqual([waiting(), agreed()], [0, [['a', 's1'], ['b', 's2']]]);
+  });
+}
+
+test('a new list for the same conversation is read first too, by the keyboard as well', async () => {
+  await ask({ id: 'b', title: '乙', left: left() });
+  store.setState({ deleteQuestions: [{ id: 'b', title: '乙', left: left({ seen: 's2', changed: true }) }] });
+  await settle();
+  must('delete-confirm').focus();
+  for (const key of ['Enter', ' ']) await user.tap(key);
+  // Pressed too early and let go in time is too early.
+  await user.down(' ');
+  await read();
+  await user.up(' ');
+  assert.deepEqual([waiting(), agreed(), must('delete-confirm').getAttribute('aria-disabled')], [1, [], 'false']);
+  await user.tap('Enter');
+  assert.deepEqual(agreed(), [['b', 's2']]);
+});
+
+test('a folder that was not seen as a whole is not said to be empty, nor to go', async () => {
+  const [first, second] = left().members;
+  const blind = { ...second, goes: ['有改过但没提交，或者没有记录过的文件：b.txt'], unclear: [], stays: ['成员的文件夹 /w/thr_2：里面没能看全（x），会留着不删'], whole: false };
+  await ask({ id: 'b', title: '乙', left: left({ members: [blind] }) });
+  let said = must('delete-conversation-dialog').textContent;
+  for (const words of ['「乙」没能看全，里面可能有没保存的成果', '文件夹里可能有别处没有的东西', '阿远（没能看全）', '已经看到这些别处没有，可能还有别的：', 'b.txt', '会留着不删']) assert.ok(said.includes(words), words);
+  assert.ok(!said.includes('会一起删，里面没有别处没有的东西') && !said.includes('找不回来'), said);
+  assert.equal(focused(), 'delete-keep');
+  // With one that goes.
+  await ask({ id: 'b', title: '乙', left: left({ seen: 's3', members: [first, blind] }) });
+  said = must('delete-conversation-dialog').textContent;
+  assert.ok(said.includes('看全了的工作文件夹会一起删') && part('delete-unseen') !== null && said.includes('不要这些成果'), said);
+});
+
+test('while the kernel deletes, the toast says so and offers no way back', async () => {
+  store.setState({ pendingDeletes: [{ session: session('b', '乙'), index: 0, deadline: 0, wasActive: false, committing: true, following: true }] });
+  await settle();
+  assert.match(must('undo-delete-toast').textContent, /正在删除「乙」.*内核还在删，没有做完，现在拦不住了/);
+  assert.equal(part('undo-delete') === null, true);
+  store.setState({ pendingDeletes: [] });
+});
+
 test('Escape and a click beside it keep the conversation', async () => {
   await ask({ id: 'b', title: '乙', left: left() });
   await user.tap('Escape');
@@ -158,7 +218,7 @@ test('the yes goes with what was shown; a list that changed is said to have, wit
 test('the toast says what 撤销 can do while it can, and where the work is afterwards', async () => {
   await store.getState().deleteSession('b');
   await settle();
-  assert.match(must('undo-delete-toast').textContent, /已删除「乙」/);
+  assert.match(must('undo-delete-toast').textContent, /将删除「乙」/);
   assert.match(must('undo-delete-truth').textContent, /5 秒后才真的删，现在撤销什么都不会少；删掉以后不能撤销/);
   store.setState({ pendingDeletes: store.getState().pendingDeletes.map((p: any) => ({ ...p, committing: true })) });
   await settle();

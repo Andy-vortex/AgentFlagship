@@ -243,6 +243,12 @@ export const apiClient = {
     return res as { session: SessionSummary };
   },
 
+  /** 内核是不是正在删这段对话；undefined：内核没说。对话没了抛 SESSION_NOT_FOUND。 */
+  async isBeingDeleted(sessionId: string): Promise<boolean | undefined> {
+    const res = await requestJson<{ deleting?: unknown }>('/api/sessions/' + encodeURIComponent(sessionId) + '?timeline=1', { cache: 'no-store' });
+    return typeof res?.deleting === 'boolean' ? res.deleting : undefined;
+  },
+
   /** 获取单个会话完整详情（含消息、线程与工作区记忆） */
   async getSession(sessionId: string): Promise<SessionDetail> {
     const res = await requestJson<SessionDetail | { session: SessionDetail }>(

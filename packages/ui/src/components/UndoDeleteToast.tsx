@@ -12,7 +12,7 @@ const UNDO_TEXT = {
 };
 
 /**
- * 「已删除 · 撤销」: one row per conversation waiting to be deleted (store/deleteUndo.ts).
+ * 「将删除 · 撤销」: one row per conversation waiting to be deleted (store/deleteUndo.ts).
  * The clock stops while the pointer or keyboard focus is on the toast.
  * Also tells the user about deletes the last window closed before sending, and where work of the members of a deleted
  * conversation still is.
@@ -100,11 +100,14 @@ export const UndoDeleteToast: React.FC = () => {
           >
             <Trash2 className="w-3.5 h-3.5 shrink-0 text-ao-muted" aria-hidden="true" />
             <span className="min-w-0 flex-1">
-              <span className="block truncate" title={p.session.title || '未命名对话'}>已删除「{p.session.title || '未命名对话'}」</span>
+              <span className="block truncate" title={p.session.title || '未命名对话'}>{p.committing ? '正在删除' : '将删除'}「{p.session.title || '未命名对话'}」</span>
               {!p.committing && (
                 <span data-testid="undo-delete-truth" className="block text-ao-caption text-ao-muted">
                   {p.discard ? UNDO_TEXT.discard : UNDO_TEXT.plain}
                 </span>
+              )}
+              {p.following && (
+                <span data-testid="undo-delete-following" className="block text-ao-caption text-ao-muted">内核还在删，没有做完，现在拦不住了。做完以后这里会说留下了什么。</span>
               )}
             </span>
             {p.committing ? (
