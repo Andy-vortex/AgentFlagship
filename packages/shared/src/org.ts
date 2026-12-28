@@ -186,7 +186,7 @@ export interface OrgPosition {
   badge: OrgBadge;
   grants: OrgGrants;
   duties: OrgDuties;
-  /** Salary multiplier (工资系数) in percent, 50..300, default 100; taken at payout time (ruling Q5). */
+  /** Salary multiplier (工资系数) in percent, 50..300, default 100; taken at payout time, for back pay that of the moment it is paid (ruling Q5). */
   payMultiplierPct: number;
   sortOrder: number;
   /**
@@ -324,7 +324,9 @@ export interface PutOrgRequest {
   /**
    * Turning enforcement on with error-level diagnostics needs each of their codes here; otherwise 409
    * ORG_NOT_READY. It must be the only change of its request (400 INVALID_ORG, path `enforced`), so a
-   * template or an import never brings it along. While nothing applies positions it is always 409 ORG_NOT_READY.
+   * template or an import never brings it along. While it is on, a write needs the codes of the error-level
+   * diagnostics it adds (one about other members than before counts as added), otherwise the same 409; its
+   * `diagnostics` are all there would be, also those there were before. While nothing applies positions it is always 409 ORG_NOT_READY.
    */
   acknowledge?: OrgDiagnosticCode[];
   /**
@@ -354,9 +356,17 @@ export interface OrgExportDocument {
 }
 
 /**
+ * One fault of 400 INVALID_ORG, whose body lists them in `problems`; its `path` is the first one's and its `error` all their
+ * messages in one text. An import finds every fault at once (more than 50: a last one says how many are left out), a PUT and
+ * a file that cannot be read the first only. A message about names or numbers of rows says them itself.
+ * `members`: the members a message is about, each with the name it has there, which is the tool's (AgentInfo.displayName, else
+ * the id); a client that knows another name for one adds it.
+ */
+export interface OrgProblem { path: string; message: string; members?: { id: string; name: string }[] }
+/**
  * POST /api/org/check: what importing `file` would change; nothing is written. `file` is the export file's
  * text, not a parsed value, so the kernel itself sees its size, nesting and repeated fields. A refused file is
- * 400 INVALID_ORG with `path`, the place in the file.
+ * 400 INVALID_ORG with `path`, the place in the file, and `problems` (OrgProblem[]).
  */
 export interface OrgCheckRequest { file: string }
 export type OrgImportValue = string | number | boolean | string[] | null;
@@ -433,8 +443,8 @@ export interface OrgPayChange extends OrgPayRow {
  * POST /api/org/import, after the user has seen the check: replaces the organization at `revision` (409
  * REVISION_CONFLICT when it is another by now) and answers with the OrgSnapshot. `enforced` is false afterwards.
  * `acceptPay`: the rows of the check's `pay` the user accepted one by one; absent = none. One the kernel did not find
- * itself, or named twice, is 400 INVALID_ORG with path `acceptPay[i]`; `acceptPay` alone when a position that has to
- * stay for a member does not fit beside those of the file.
+ * itself, or named twice, is 400 INVALID_ORG with path `acceptPay[i]`; `acceptPay` alone when a position or member that has to
+ * stay does not fit beside those of the file; the message names the members to tick and the position.
  */
 export interface OrgImportRequest { revision: number; file: string; acceptPay?: OrgPayRow[] }
 

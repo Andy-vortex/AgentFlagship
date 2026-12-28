@@ -3,6 +3,7 @@
 //! ops-planning.ts). The supervisor CLI runs through the process layer with every tool, MCP server,
 //! hook and slash command switched off; its stream-json answer is parsed as it arrives.
 
+use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -19,8 +20,9 @@ use super::routing::DEFAULT_SUPERVISOR_SYSTEM_PROMPT;
 use super::text::{js_head, js_trim};
 use super::usage::{CliMeter, PromptPrefix};
 use crate::org::effective::Applied;
-use crate::org::supervise;
+use crate::org::{duty_block, supervise};
 use crate::process::{self, Env, Output, Spec};
+use crate::server::Shared;
 
 /// Live output of a planner run.
 #[derive(Debug)]
@@ -87,15 +89,23 @@ fn s<'a>(v: &'a Value, key: &str) -> &'a str {
     v[key].as_str().unwrap_or_default()
 }
 
+/// What the planning prompt says of a member with a position in place of its `roleTag`, by member id.
+/// Empty while nothing is enforced, and when the organization cannot be read.
+pub async fn member_notes(state: &Shared, agents: &[Value]) -> HashMap<String, String> {
+    let names = agents.iter().map(|a| (s(a, "id").to_string(), s(a, "displayName").to_string())).collect();
+    state.db.call(move |conn| Ok(duty_block::plan_notes(conn, &names))).await.unwrap_or_default()
+}
+
 /// `buildSupervisorPlanningPromptParts(...).prompt`. Skills, the project blueprint, the repo map and
 /// the session memory block are not built by the Rust kernel yet, so those sections are empty.
 #[cfg(test)]
 pub fn planning_prompt(input: &PlanInput, workers: &[Value]) -> String {
-    planning_prompt_parts(input, workers).0
+    planning_prompt_parts(input, workers, &HashMap::new()).0
 }
 
-/// The planning prompt and its stable prefix (`promptParts.staticPrefix`).
-pub fn planning_prompt_parts(input: &PlanInput, workers: &[Value]) -> (String, String) {
+/// The planning prompt and its stable prefix (`promptParts.staticPrefix`). `notes`: [`member_notes`],
+/// which go in as they are.
+pub fn planning_prompt_parts(input: &PlanInput, workers: &[Value], notes: &HashMap<String, String>) -> (String, String) {
     let attachments = if input.attachments.is_empty() {
         String::new()
     } else {
@@ -112,11 +122,18 @@ pub fn planning_prompt_parts(input: &PlanInput, workers: &[Value]) -> (String, S
     } else {
         input.memories.iter().take(5).map(|m| format!("- {}", s(m, "ruleSummary"))).collect::<Vec<_>>().join("\n")
     };
-    let worker_list = workers
+    let note = |w: &Value| notes.get(s(w, "id")).map(String::as_str);
+    let mut worker_list = workers
         .iter()
-        .map(|w| format!("- {} ({}, {})", s(w, "id"), s(w, "displayName"), w["roleTag"].as_str().unwrap_or(s(w, "kind"))))
-        .collect::<Vec<_>>()
-        .join("\n");
+        .map(|w| {
+            let about = note(w).unwrap_or_else(|| w["roleTag"].as_str().unwrap_or(s(w, "kind")));
+            format!("- {} ({}, {about})", s(w, "id"), s(w, "displayName"))
+        })
+        .collect::<Vec<_>>();
+    if workers.iter().any(|w| note(w).is_some()) {
+        worker_list.push(duty_block::PLAN_RULE.into());
+    }
+    let worker_list = worker_list.join("\n");
     let feedback = if input.feedback.is_empty() {
         String::new()
     } else {
@@ -425,8 +442,14 @@ async fn run_claude_metered(
     let mut used_model = model.unwrap_or("default-model").to_string();
     let est_prompt = meter.map_or(0, |m| m.plan.prompt(&m.agent, prompt, Some(&used_model)));
     let mut est_completion = 0;
-    let running = process::spawn_async(spec).await.map_err(|_| start_failure.to_string())?;
+    let running = process::spawn_async(spec).await.map_err(|e| match e.no_open_files() {
+        Some(reason) => format!("Claude CLI 没有启动：{reason}"),
+        None => start_failure.to_string(),
+    })?;
     let guard = StopOnDrop(running.clone());
+    if running.is_degraded() {
+        let _ = out.send(Stream::Terminal(super::degraded::started())).await;
+    }
     if via_stdin {
         running.write(prompt.as_bytes()).await;
         running.close_input().await;
@@ -439,7 +462,9 @@ async fn run_claude_metered(
             chunk = stdout_rx.recv(), if stdout_open => match chunk {
                 Some(chunk) => {
                     if raw.len() + chunk.len() > MAX_PLANNER_STDOUT_BYTES {
-                        running.stop().await;
+                        if running.stop().await.degraded {
+                            let _ = out.send(Stream::Terminal(super::degraded::ended())).await;
+                        }
                         drop(guard);
                         return Err(PLANNER_OVERFLOW.into());
                     }
@@ -465,12 +490,16 @@ async fn run_claude_metered(
     }
     let finished = running.wait().await;
     drop(guard);
-    if finished.timed_out {
-        return Err("规划超时，已丢弃未完成的输出。".into());
-    }
-    let flushed = parser.flush();
+    // Whatever the parser still held comes before the line about the end.
+    let flushed = if finished.timed_out { Default::default() } else { parser.flush() };
     if !flushed.terminal.is_empty() {
         let _ = out.send(Stream::Terminal(flushed.terminal)).await;
+    }
+    if finished.degraded {
+        let _ = out.send(Stream::Terminal(super::degraded::ended())).await;
+    }
+    if finished.timed_out {
+        return Err("规划超时，已丢弃未完成的输出。".into());
     }
     if !flushed.delta.is_empty() {
         let _ = out.send(Stream::Answer(flushed.delta)).await;
@@ -551,8 +580,14 @@ impl From<TotalLimitReached> for DraftError {
     }
 }
 
-/// `buildPlanDraft`.
-pub async fn build_draft(input: &PlanInput, org: &Applied, budget: &mut Budget, out: &mpsc::Sender<Stream>) -> Result<Planned, DraftError> {
+/// `buildPlanDraft`. `notes`: [`member_notes`].
+pub async fn build_draft(
+    input: &PlanInput,
+    org: &Applied,
+    notes: &HashMap<String, String>,
+    budget: &mut Budget,
+    out: &mpsc::Sender<Stream>,
+) -> Result<Planned, DraftError> {
     let workers = candidate_workers(&input.agents, &input.supervisor_id);
     let workers = supervise::roster(org, &input.agents, &input.supervisor_id, workers).map_err(|e| DraftError::Refused(e.message))?;
     let level = input.assessment.level;
@@ -561,7 +596,7 @@ pub async fn build_draft(input: &PlanInput, org: &Applied, budget: &mut Budget, 
         draft.plan_markdown = format!("**本地模板方案**\n\n{}", draft.plan_markdown);
         return Ok(budget.finish(draft, "template", None));
     }
-    let (prompt, static_prefix) = planning_prompt_parts(input, &workers);
+    let (prompt, static_prefix) = planning_prompt_parts(input, &workers, notes);
     budget.prefix = PromptPrefix::of(&static_prefix);
     let supervisor = find_agent(&input.agents, &input.supervisor_id);
     let route = input.supervisor_route.as_ref();

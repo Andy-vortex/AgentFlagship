@@ -4,16 +4,17 @@
 
 ## 每道检查做什么
 
-表里前四行（`verify`、`rust-kernel`、`rust-kernel-conformance`、`desktop-package`）在 Linux 和 Windows 上是各自的任务；在 macOS 上是同一个任务 `macos` 的四个阶段，见“macOS：四项检查合成一个任务”。`macos` 任务不是每次推送都跑，见那一节的“什么时候跑”。
+表里前四行（`verify`、`rust-kernel`、`rust-kernel-conformance`、`desktop-package`）在 Linux 和 Windows 上是各自的任务；在 macOS 上是同一个任务 `macos` 的四个阶段，见“macOS：四项检查合成一个任务”。`macos` 任务不是每次推送都跑，见那一节的“什么时候跑”。表里 `ci.yml` 各行的“每次推送”，在块分支上，和改动无关的任务不跑检查、直接显示绿，见“块分支的推送：和改动无关的任务不跑检查”。
 
 | 检查 | 文件 | 什么时候跑 | 做什么 |
 | --- | --- | --- | --- |
-| 主流程 | `.github/workflows/ci.yml`（`verify`） | 每次推送、每个 PR、手动 | 在 Linux、macOS、Windows 三台机器上依次跑 `pnpm lint`、`pnpm typecheck`、`cargo build --release --locked -p agentflagship-kernel`（`pnpm test` 中有脚本测试依赖该二进制）、`pnpm test`、`pnpm build`。macOS 额外跑一次磁盘镜像安装演练（只有 macOS 有这一步）。 |
-| Rust 内核 | `ci.yml` 里的 `rust-kernel` | 同上 | 在同样三台机器上安装 `rust-toolchain.toml` 固定的 Rust 版本，依次跑 `cargo fmt --all --check`（格式）、`cargo clippy --locked --all-targets -- -D warnings`、`cargo clippy --locked -p agentflagship-kernel --all-targets --features fault-injection -- -D warnings`（任何告警都算失败）、`cargo test --locked -p agentflagship-kernel`、`cargo test --locked -p agentflagship-kernel --features fault-injection --test fatal_exit`、`cargo test --locked -p contain`（时限 30 分钟）。Windows 上内核测试太慢，拆成 `core`、`core-runs`、`local`、`local-crash`、`local-states`、`local-runs` 六个任务（任务名如 `rust-kernel (windows-2025, local)`），其余几步只在 `core` 里跑；分片见下文。黑盒接口测试在单独的 `rust-kernel-conformance` job 运行。 |
-| Rust 内核接口测试 | `ci.yml` 里的 `rust-kernel-conformance` | 同上 | 在 Linux、macOS、Windows 上编译 Rust 内核发布版并按分片跑 `pnpm test:kernel-rs --shard`（Ubuntu/macOS 为 `1/1`，Windows 拆为 `1/7`–`7/7`；时限 45 分钟，见下文）。 |
-| 桌面打包与冒烟 | `ci.yml` 里的 `desktop-package` | 同上 | 在 Linux、macOS、Windows 上构建解包态桌面产物（`package:dir`），运行 `verify-packaged-kernel` 校验随包 Rust 内核，再运行 `verify-packaged-app` 做解包后启动冒烟（时限 30 分钟）；冒烟结尾会打印启动用时和目录大小，只供参考，不影响结论。 |
-| 3D 办公桌与浏览器校验 | `ci.yml` 里的 `verify-desk-browser` | 同上 | 在 Ubuntu 上先编译 Rust 内核发布版与界面、运行 `scripts/delivery-fixture.test.mjs` 夹具自检，再以真实 Chrome 对隔离 Rust 夹具内核运行 9 项浏览器校验：3D 办公桌（`verify-desk-browser.py`）、错误页（`verify-errors-browser.py`）、组织架构导入（`verify-org-browser.py`），以及交付 / 团队 / 历史 / 重连恢复 / 工作台 / 插件流程（`verify-delivery-browser.py`、`verify-team-browser.py`、`verify-history-browser.py`、`verify-rc-browser.py`、`verify-workbench-browser.py`、`verify-plugins-browser.py`）（时限 30 分钟）。 |
-| 小世界与重命名 | `ci.yml` 里的 `verify-world-browser` | 同上 | 环境同上一行，另起一个任务并行跑 `verify-world-browser.py`：小世界的商店、换装、钱包、弹窗，以及从四个入口给会话改名。单独一个任务是因为它一项就要 10–18 分钟，而且小世界每加一块内容它就更长；原来和上一行同在一个任务里，2026-12-24 撞上了 30 分钟时限。时限 30 分钟。 |
+| 主流程 | `.github/workflows/ci.yml`（`verify`） | 每次推送（名字以 `wip/` 开头的分支除外）、每个 PR、手动 | 在 Linux、Windows 两台机器上依次跑 `pnpm lint`、`pnpm typecheck`、`cargo build --release --locked -p agentflagship-kernel`（`pnpm test` 中有脚本测试依赖该二进制）、`cargo fetch --locked`（`pnpm test` 里的许可检查要离线读各平台的 crate）、`pnpm test`、`pnpm build`（时限 40 分钟）。macOS 上的同一套见下文 `macos` 任务，那里多一步磁盘镜像安装演练。 |
+| Rust 内核 | `ci.yml` 里的 `rust-kernel` | 同上 | 在同样两台机器上安装 `rust-toolchain.toml` 固定的 Rust 版本，依次跑 `cargo fmt --all --check`（格式）、编译全部测试程序（`cargo test --no-run`）、`cargo clippy --locked --all-targets -- -D warnings`、`cargo clippy --locked -p agentflagship-kernel --all-targets --features fault-injection -- -D warnings`（任何告警都算失败）、`cargo test --locked -p agentflagship-kernel`、`cargo test --locked -p agentflagship-kernel --features fault-injection --test fatal_exit`、`cargo test --locked -p contain`（时限 30 分钟）。Windows 上内核测试太慢，拆成 `core`、`core-runs`、`core-git`、`local`、`local-crash`、`local-states`、`local-runs` 七个任务（任务名如 `rust-kernel (windows-2025, local)`），其余几步只在 `core` 里跑；分片见下文。黑盒接口测试在单独的 `rust-kernel-conformance` job 运行。 |
+| Rust 内核接口测试 | `ci.yml` 里的 `rust-kernel-conformance` | 同上 | 在 Linux、Windows 上编译 Rust 内核发布版并按分片跑 `pnpm test:kernel-rs --shard`（Ubuntu 为 `1/1`，Windows 拆为 `1/7`–`7/7`；时限 45 分钟）。每个系统的第 1 片另外跑桌面启动器冒烟和升级演练，都用刚编好的内核。 |
+| 桌面打包与冒烟 | `ci.yml` 里的 `desktop-package` | 同上 | 在 Linux、Windows 上构建解包态桌面产物（`package:dir`），运行 `verify-packaged-kernel` 校验随包 Rust 内核，核对随包的 npm、crate 和 Electron 许可文件，再运行 `verify-packaged-app` 做解包后启动冒烟（时限 30 分钟）；冒烟结尾会打印启动用时和目录大小，只供参考，不影响结论。 |
+| 3D 办公桌与浏览器校验 | `ci.yml` 里的 `verify-desk-browser` | 同上 | 在 Ubuntu 上先编译 Rust 内核发布版与界面、运行 `scripts/delivery-fixture.test.mjs` 夹具自检，再以真实 Chrome 对隔离 Rust 夹具内核运行 10 项浏览器校验：3D 办公桌（`verify-desk-browser.py`）、错误页（`verify-errors-browser.py`）、组织架构导入（`verify-org-browser.py`），以及交付 / 团队 / 历史 / 重连恢复 / 工作台 / 插件 / 定时任务流程（`verify-delivery-browser.py`、`verify-team-browser.py`、`verify-history-browser.py`、`verify-rc-browser.py`、`verify-workbench-browser.py`、`verify-plugins-browser.py`、`verify-schedule-browser.py`）（时限 30 分钟）。 |
+| 小世界与重命名 | `ci.yml` 里的 `verify-world-browser` | 同上 | 环境同上一行，另起一个任务并行跑 `verify-world-browser.py`：小世界的换装、钱包、弹窗和商店检查的前半，以及从四个入口给会话改名。小世界每加一块内容它就更长：2026-12-24 和上一行同在一个任务里时撞上了 30 分钟时限，单独成任务后 2026-12-26 又在慢机器上用到 24 分钟，所以把商店的后半分到下一行。时限 30 分钟。 |
+| 商店（后半） | `ci.yml` 里的 `verify-shop-browser` | 同上 | 环境同“3D 办公桌与浏览器校验”，另起一个任务并行跑 `verify-shop-browser.py`：一串连点剩下的几下落在哪里、商店旁边的镜头、“去看看”、找东西。商店的哪一部分归哪个脚本只写在 `scripts/world_shop_checks.py` 的 `SHOP_PARTS` 里；漏掉一部分或两边都跑，`scripts/ci-browser-steps.test.mjs` 和两个脚本自己都会失败。时限 30 分钟。 |
 | 办公室气泡与代码改动着色 | `ci.yml` 里的 `verify-view-browser` | 同上 | 环境同“3D 办公桌与浏览器校验”，另起一个任务并行跑：`verify-office3d-bubbles.py`（3D 办公室的气泡、心情和午休标记）和 `verify-diff-highlight.py`（检查器里带颜色的代码改动，在内核真实的内容安全策略下）。时限 30 分钟。 |
 | 打开本地文件夹 | `ci.yml` 里的 `verify-local-folder-browser` | 同上 | 环境同“3D 办公桌与浏览器校验”，另起一个任务并行跑 `verify-local-folder-browser.py`：选普通文件夹、看过说明再同意、导入、询问、报告，以及窗口的每种状态。时限 30 分钟。 |
 | 3D 办公室渲染预算 | `ci.yml` 里的 `verify-office3d-perf` | 同上 | 在 Ubuntu 上编译 Rust 内核发布版与界面，用真实 Chrome 跑 `verify-office3d-perf.mjs`：绘制次数、三角形、几何体、贴图、着色器程序和贴图字节数不得超过 `scripts/office3d-budget.json` 的上限，只计数、不看帧率。时限 45 分钟：2026-12-22 实测脚本约 19.5 分钟，加准备共约 22 分钟，留一倍余量。 |
@@ -22,7 +23,8 @@
 | 密钥扫描 | `security.yml` 里的 `secret-scan` | 同上 | 用 gitleaks 扫描本次推送或 PR 的提交（定时和手动时扫全部历史），发现疑似密钥就失败。 |
 | 静态安全扫描 | `.github/workflows/codeql.yml` | 推送到 main、每个 PR、每周三、手动 | 用 CodeQL（`security-extended` 查询集）分析 JavaScript / TypeScript 代码，结果显示在仓库的 Security 页面。 |
 | 性能取数（不是检查） | `.github/workflows/baseline.yml` | 只在推送名字以 `baseline/` 开头的分支时、或手动 | 在三台机器上把解包后的桌面应用启动三次，打印启动各段用时、空闲一分钟后的内存和安装目录大小，再跑一遍内核 bench，结果存成构建产物。只量数，不设门槛，别的检查不依赖它。 |
-| 依赖更新 | `.github/dependabot.yml` | 每周 | 为 npm 依赖和 GitHub Actions 自动开更新 PR，小版本合并成一组。每个生态最多同时开 2 个（每个 PR 都会跑完整 CI，包括最紧张的 macOS）。 |
+| 界面截图（不是检查） | `.github/workflows/ui-screenshots.yml` | 推送到 `ui/world` 且改了界面、共享类型或截图脚本时 | 在 Ubuntu 上用真实 Chrome 拍主界面、3D 办公室和小世界面板，拍之前先核对每个场景；有一项不对任务就失败。图片存成构建产物，留 14 天。时限 30 分钟。文件里也写了手动触发，但 GitHub 只给默认分支上有的工作流提供手动运行。 |
+| 依赖更新 | `.github/dependabot.yml` | 每周 | 为 npm 依赖、GitHub Actions 和 cargo 依赖自动开更新 PR；npm 和 cargo 的小版本各合并成一组，Actions 合成一组。npm 和 Actions 最多各同时开 2 个，cargo 最多 5 个（每个 PR 都会跑推送那一套 CI，不含 macOS）。 |
 
 所有工作流默认只有读权限，只有 CodeQL 额外拿到“写入安全结果”的权限。
 
@@ -48,7 +50,7 @@
 ## Rust 内核的接口测试
 
 - `pnpm test:kernel-rs` 不在 `pnpm test` 里，单独运行。它先编译 Rust 内核发布版，再逐个运行 `packages/kernel-conformance/test/` 下的所有接口测试文件（每文件均有超时保护，CI 用 `--shard` 分片并行）。
-- Rust 内核自己的测试在 Windows 上的分片只写在 `scripts/kernel-unit.mjs` 的 `SHARDS` 里，`ci.yml` 只写分片的名字。Linux 任务用 `node scripts/kernel-unit.mjs --check`、每个 Windows 分片在开跑前，都会拿 `cargo test -- --list` 的结果核对：每条测试恰好属于一片，`ci.yml` 里每片恰好一个任务，否则失败。macOS 用同样的六片，每片一步（见下文）。新加顶层模块时，把它写进 `SHARDS` 里的一片；没写时测试仍会在 `core` 里跑，但这道检查会失败。`orchestrator::` 里新加的模块默认归 `core`，检查不会提醒；跑得慢的要自己写进 `ORCHESTRATOR_RUNS`（`core-runs` 片）。
+- Rust 内核自己的测试在 Windows 上的分片只写在 `scripts/kernel-unit.mjs` 的 `SHARDS` 里，`ci.yml` 只写分片的名字。Linux 任务用 `node scripts/kernel-unit.mjs --check`、每个 Windows 分片在开跑前，都会拿 `cargo test -- --list` 的结果核对：每条测试恰好属于一片，`ci.yml` 里每片恰好一个任务，否则失败。macOS 用同样的七片，每片一步，只有 `core-runs` 和 `core-git` 合成一步（见下文）。新加顶层模块时，把它写进 `SHARDS` 里的一片；没写时测试仍会在 `core` 里跑，但这道检查会失败。`orchestrator::` 里新加的模块也一样：必须写进 `ORCHESTRATOR_RUNS`（整轮运行、跑得慢的，归 `core-runs` 片）、`ORCHESTRATOR_GIT`（专测 git 出错、变慢、不在的，归 `core-git`）或 `ORCHESTRATOR_CORE`（归 `core`），否则这道检查和 `scripts/kernel-unit.test.mjs` 都会失败；名字以三个名单里某一项或 `local_` 开头的算已经写了。已有模块里新加的慢测试，检查看不出来。
 - 所有测试文件必须全部通过（平台专属用例按平台规则跳过）。
 - 本地运行需要先装好 Rust（版本见 `rust-toolchain.toml`）。
 
@@ -59,6 +61,46 @@
 - 装字体这一步的时限是 5 分钟。它超时说明 Ubuntu 镜像慢或缓存取不下来，不是代码出错，后面的校验也还没有跑。
 - 缓存按分支存：一个分支第一次运行，或缓存被挤掉之后（整个仓库上限 10 GB，最久没用的先删），仍要下载一次。
 - 每项校验结束时在日志里打印自己的秒数；任务最后一步 `Step times` 把它们列成表，放在运行的摘要页。被时限切断的那一项写作 `cut off`。
+
+## 块分支的推送：和改动无关的任务不跑检查
+
+推送到块分支时，`ci.yml` 的每个任务（`macos` 除外）在 checkout 之后先问一句：这个分支从 `integration/stage1-merged` 分出来（`git merge-base`）以后的改动，和本任务有没有关系？没有关系，后面的步骤全部跳过，任务马上结束。
+
+**并入门槛不变：预备分支（`integration/next`）和正式分支（`integration/stage1-merged`、`main`）的推送永远全量，含 macOS 的手动轮永远全量，PR 也永远全量。**
+
+**块分支上的绿不等于“全部检查都过了”。** 没跑检查的任务也显示成绿。块分支的一轮只说明跑了检查的那些任务通过，不能当并入或发布的依据；全量结果只看预备分支、正式分支和手动轮。
+
+| 只改了 | 跑检查 | 不跑检查 |
+| --- | --- | --- |
+| 界面（`packages/ui/**`、浏览器校验脚本） | `verify`、`desktop-package`、六个浏览器任务 | `rust-kernel`、`rust-kernel-conformance` |
+| 内核、内核接口测试、契约文档、`packages/shared/**` | 全部（浏览器任务和打包都要起真内核） | 无 |
+| 桌面端（`packages/desktop/**`、`scripts/verify-packaged-*`） | `verify`、`rust-kernel-conformance`（它的第 1 片跑桌面启动器）、`desktop-package` | `rust-kernel`、六个浏览器任务 |
+| `README.md`、`CHANGELOG.md`、`docs/releases/**` | `verify`、`desktop-package`（打包时核对版本说明） | 其余全部 |
+| 其他文档（`docs/**`、根目录的说明文件、`examples/**`、`promo-video/**`） | `verify` | 其余全部 |
+| `.github/**`、根目录的包清单和配置、公共脚本、任何没有归类的路径 | 全部 | 无 |
+
+- 改了几类就取并集。路径归哪组、任务看哪几组，只写在 `scripts/ci-changes.json`；判断逻辑在 `scripts/ci-changes.mjs`；`scripts/ci-changes.test.mjs` 拿它们和 `ci.yml` 核对。
+- **拿不准就跑全部检查**：取不到历史、找不到基底、和基底没有差别、有没归类的路径、脚本自己出错或超过 100 秒，都算有关。只有脚本正常结束、并且一字不差地只回答了 `skip=true`，才不跑检查。
+- **怎么看哪些任务没跑检查**：打开运行的摘要页。没跑的任务各写一行“本任务这一轮没有跑检查”，并各有一条提示；`verify`（Linux）那一段是整轮的汇总：基底、命中的组、哪些任务没有跑检查。`verify` 自己从不省略。
+- **裁剪过的一轮长什么样**（以只改界面为例）：
+  - `rust-kernel` 和 `rust-kernel-conformance` 的各个任务里，判断那一步成功，它后面的步骤全是 skipped。
+  - `verify`（Linux）的汇总写明 10 种任务里有 2 种没有跑检查，并列出名字。
+  - 任务列表和整轮结论仍然显示绿，光看 success 分不出来。所以并入只认 `integration/next` 那一轮或手动轮。
+- 为什么不用一个单独的任务来判断、把无关的显示成“已跳过”：其余任务都得等它，队长的时候每个任务等于排两次队，而多数块本来就要全量。
+- **新加任务**：写进 `ci-changes.json` 的 `jobs`，照别的任务在 checkout 后面放上 `id: scope` 那一步。**新加步骤**：带上 `if: steps.scope.outputs.skip != 'true'`；本来有条件的写成 `steps.scope.outputs.skip != 'true' && (原条件)`。只认这几种写法，漏了或写成别的，测试失败。
+- **新加顶层目录或文件**：归进一组，否则测试失败（在那之前它按全量算）。
+- **内核或黑盒测试新读了自己目录以外的文件，要人工确认它归进了 `kernel`。** 守卫是搜文字的，只认这几种写法，认出来而没归组才会失败：
+  - Rust：字面量里的 `"../../…"`（`include_str!`、`concat!`、`.join`），以及用到 `CARGO_MANIFEST_DIR` 的文件里 `.join("..")`、`.parent()`、`.join("目录/文件")` 连成的一串。
+  - 黑盒测试：`path.join(repoRoot, '…', …)`、`${repoRoot}/…`、`'../../…'` 这样的相对路径。
+  - 别的写法（路径放在变量或常量里、`format!`、循环拼出来、只写一个顶层目录名）守卫看不见，不会失败。漏了的话，块分支上可能少跑任务，要到预备分支的全量轮才红。
+- 要在块分支上看全量结果，手动运行一次 CI（它会同时跑 `macos`）。
+- 从旧提交开出的块分支，用的是它自己那份 `ci.yml`，合入这条规则之前仍跑全量。
+
+## 哪些推送不跑、哪些会被取消
+
+- **只想把分支存到 GitHub 上、不想跑 CI**：推到名字以 `wip/` 开头的分支。`ci.yml` 不在那里跑，所以那里没有绿也没有红，不能当任何结论。要全量结论时，对任何分支手动运行，或看 `integration/next`、`integration/stage1-merged`、`main` 上的那一轮。推到别的名字（包括其他 `integration/…`）只算块分支，得到的可能是裁剪过的一轮，见上一节。从 `wip/` 分支开的 PR 照常跑。
+- **同一个块分支或 PR 又有新推送时，旧的那轮自动取消**，只有最新的提交有结论。
+- **不会被取消的**：手动运行，以及 `main`、`integration/stage1-merged`、`integration/next` 的每一次推送。
 
 ## 构建缓存：谁写、写什么
 
@@ -84,7 +126,7 @@ macOS 只有一个任务 `macos (机型)`，只由手动运行触发，在一台
 | 阶段 | 内容 | 时限 |
 | --- | --- | --- |
 | `1/4 verify` | lint、类型检查、内核发布版、`pnpm test`、`pnpm build`、磁盘镜像演练 | 40 分钟 |
-| `2/4 rust-kernel` | 格式、两次 clippy、内核测试（和 Windows 一样的六片，每片一步）、`fatal_exit`、`contain` | 每片各按 30 分钟算，见“怎么看结果” |
+| `2/4 rust-kernel` | 格式、两次 clippy、内核测试（和 Windows 一样的七片，六步）、`fatal_exit`、`contain` | 每步各按 30 分钟算，见“怎么看结果” |
 | `3/4 rust-kernel-conformance` | 全部黑盒接口测试（`1/1`）、桌面启动器、升级演练、磁盘镜像 | 45 分钟 |
 | `4/4 desktop-package` | 打包解包态桌面程序，核对内核和许可文件，启动一次 | 30 分钟 |
 
@@ -99,7 +141,7 @@ macOS 只有一个任务 `macos (机型)`，只由手动运行触发，在一台
 
 | 触发 | macOS |
 | --- | --- |
-| 推送（任何分支）、PR | 不跑，任务 `macos (none)` 显示为“已跳过”（skipped）；Linux 和 Windows 各项照常 |
+| 推送（`wip/` 以外的任何分支）、PR | 不跑，任务 `macos (none)` 显示为“已跳过”（skipped）；Linux 和 Windows 各项照常（块分支上和改动无关的不跑检查） |
 | 手动运行（任何分支） | 由输入 `macos` 决定，默认 `self-hosted`（自己的 Mac），可选 `macos-15-intel`、`macos-15` |
 
 **推送的 CI 全绿不包括 macOS。** 要 macOS 的结论，就在同一个提交上手动运行一次，并看到 `macos` 任务真的跑完并通过；“已跳过”不算。发布脚本 `scripts/release.mjs` 也按这条查，缺了就拒绝。推送不要 Mac 的原因：
@@ -122,7 +164,13 @@ macOS 只有一个任务 `macos (机型)`，只由手动运行触发，在一台
 - 因为产物共用，后面的阶段可以用前面编好的东西，这一点和 GitHub 的机器不同。
 - **本仓库自己的包每轮重新编译**：时钟往回跳过之后，cargo 会把上一轮编的程序当成新的。所以装好工具链后先用 `cargo clean -p` 清掉 `agentflagship-kernel` 和 `contain`，依赖留着。代价是每轮多编译约 2.5 分钟（12 核虚拟机上发布版 45 秒、测试 62 秒、两次 clippy 40 秒）。
 - **上一轮或前一阶段留下的进程**：任务开头和第 2–4 阶段开头各清一次（只清命令行里带本任务工作区或编译目录的），先 TERM 再 KILL；还有剩的就失败，并写出 pid。测试自己起的进程由测试自己收尾（`packages/kernel-conformance/src/leftovers.ts`），包括用 sudo 起的；收不干净，那条测试就失败。
-- **同一分支、同一机型再手动运行一次，会取消还没跑完的前一轮**，被取消的那轮不能当证据。要连跑两轮，等前一轮结束再触发。
+- **手动运行谁也不取消**：同一分支再手动运行一次，两轮都跑完，自己的 Mac 一次接一个。不要的那轮要自己取消；被取消的那轮不能当证据。
+- **任务前后各清一次场**（`scripts/own-mac-clean.mjs`，只在自己的 Mac 上）：任务被取消或超时后，临时文件夹里的测试文件夹和没结束的程序会留到下一轮。
+  - 只删临时文件夹里属于本账户、名字和本仓库测试或 CI 脚本起的完全一样的文件夹（名单 `TEMP_NAMES`，连后缀的形状也要对）。产品自己起的名字不在名单里：`agentoffice-run-…` 这类可能是用户的工作树。
+  - 只结束程序文件在本次检出目录或编译目录里的进程，先 TERM 再 KILL。进程名、命令行里的路径都不算数，所以用 `node` 跑本仓库脚本的进程只列出来、不动。
+  - 认不准的打印 `left alone`，不影响结论。认得出却清不掉的（结束不了、删不掉、文件夹正被认不准的进程使用），列出来并让这一步失败。
+  - 开头那步失败，说明机器不干净，后面什么都不跑：按日志列出的 pid 和文件夹到机器上处理，再重新手动运行。结尾那步失败，说明这一轮留下了清不掉的东西。
+  - 新加一种临时文件夹名时写进 `TEMP_NAMES`；没写的不会被删，结尾会打印出来。
 - **离线的 `ci-mac` 也登记了同样的标签**，它一上线就会和 `ci-vm` 一样接单。只想用其中一台时，另一台不要启动运行器，或在仓库设置里去掉它的 `af-ci` 标签。
 - 编译最多用 16 个并行任务（`CARGO_BUILD_JOBS`）。代理和镜像站在运行器的环境里设，工作流不设也不改。
 - 运行日志是公开的。主目录的路径在日志里换成 `***`，但运行器自己会打印电脑名，文件属主名也可能出现，所以账户名和电脑名不要用真名。
@@ -136,19 +184,20 @@ macOS 只有一个任务 `macos (机型)`，只由手动运行触发，在一台
 - 一个阶段失败，后面的阶段照样跑，各自给出结论；任何一个阶段失败，整个任务就失败。四个阶段的结论列在运行的摘要页；日志里搜 `=====` 能找到每个阶段的开头和结论。
 - 除内核测试的各片外，阶段内部是一步接一步：前一步失败，同阶段后面的步骤跳过（和原来的单独任务一样）。
 - 日志里“Time left”一步写着下一步最多能跑几分钟：一个阶段的总时间不会超过上表的时限，内核测试例外：
-  - 六片一片接一片跑，一片失败不影响后面的片，也不影响 `fatal_exit` 和 `contain`；任何一片失败，这个阶段就失败。
-  - 每片能用的分钟数，都等于内核测试还是一整步时能得到的分钟数：阶段的 30 分钟减去之前用掉的，再减 6 分钟预留。每片开始时，时钟拨回第一片开始的时候。这和 Windows 上六个任务各有 30 分钟是同一条规则，任何一步的时限都没有调高。
-  - 所以整个任务的时限是 40 + 6 × 30 + 45 + 30 = 295 分钟（片数 × 30，其余三项各一次）。
+  - 六步一步接一步跑（`core-runs` 和 `core-git` 是一步），一步失败不影响后面的步，也不影响 `fatal_exit` 和 `contain`；任何一步失败，这个阶段就失败。
+  - 每步能用的分钟数，都等于内核测试还是一整步时能得到的分钟数：阶段的 30 分钟减去之前用掉的，再减 6 分钟预留。每步开始时，时钟拨回第一步开始的时候。这和 Windows 上每个任务各有 30 分钟是同一条规则，任何一步的时限都没有调高。
+  - 所以整个任务的时限是 40 + 6 × 30 + 45 + 30 = 295 分钟（步数 × 30，其余三项各一次）。Windows 多了 `core-git` 这个任务，这里没有跟着加时间：它和 `core-runs` 在自己的 Mac 上合起来不到两分钟。
 - 在 GitHub 的机器上，第 2–4 阶段开始前会清空工作区、cargo 下载目录和 Electron 下载目录，重新检出、重新安装依赖，所以前一阶段留下的东西不会掩盖后一阶段的问题。共用的只有 Node、pnpm 和它的下载仓库、Rust 工具链，以及按锁文件保存的构建缓存。
 
 **改步骤时**：改了 `verify` 等四个任务里 macOS 也要跑的步骤，要在 `macos` 任务里一起改；`scripts/ci-macos.test.mjs` 会逐步核对，漏改就失败。这四个任务里带 `if: runner.os == 'macOS'` 的步骤不再执行，只用来做这个核对。
 
-**怎么手动运行**：Actions → CI → Run workflow，选分支，`macos` 选机型。其余任务也会一起跑；它和同一分支的推送互不取消。桌面产物的架构跟着机器走：Intel 机器打出 `release/mac`（x64），Apple 芯片机器打出 `release/mac-arm64`。
+**怎么手动运行**：Actions → CI → Run workflow，选分支，`macos` 选机型。其余任务也会一起跑；它和同一分支的推送、别的手动运行都互不取消。桌面产物的架构跟着机器走：Intel 机器打出 `release/mac`（x64），Apple 芯片机器打出 `release/mac-arm64`。
 
-**Mac 上最近的结果**（截至 2026-12-24，合并之前；有新结果后请更新）：
+**Mac 上最近的结果**（截至 2026-12-26；有新结果后请更新）：
 
-- Intel 四项最近一次全过：运行 51236190878，提交 `9cdc7012`。之后各项最后一次在 Intel 上通过：`verify` 和 `rust-kernel-conformance` 仍是 `9cdc7012`；`rust-kernel` 是 `41f416df`（运行 51354421457）；`desktop-package` 是 `22dba99d`（运行 51429756123）。所以 L6（写回本地文件夹）、DM1、CI4 并入后，只有打包和启动在 Mac 上验证过，它们的测试没有在任何 Mac 上跑过；SW-A、SW-G（小世界设施和商店）的内核测试在 Intel 上跑过，界面测试和黑盒测试没有。
-- Apple 芯片：这四项没有一起跑成过；只有 `verify` 在 2026-12-18 跑成过一次（运行 50394821884，提交 `eb39162f`）。
+- 自己的 Mac（Apple 芯片，`self-hosted`）：运行 51967621449，提交 `699ab725`，四个阶段全部通过，`macos` 任务用时约 43 分钟；同一轮的 Linux 和 Windows 各项也全部通过。
+- GitHub 的 Intel 机器：最后一次四个阶段全过是运行 51879331083（2026-12-26，提交 `6300481e`）；之后的 51904818746（`467542bd`）撞上时限失败。改成只由手动触发以后，还没有在 Intel 上跑过。
+- GitHub 的 Apple 芯片机器（`macos-15`）：12-25 和 12-26 的三次手动运行都没有等到机器，被取消。
 
 ## 依赖审计与白名单
 
@@ -179,7 +228,7 @@ macOS 只有一个任务 `macos (机型)`，只由手动运行触发，在一台
 - 到期日当天仍然放行，第二天起这一条失效，所有 PR 和每周定时运行都会失败。日期按日历日比较（UTC），不是按字符串比较。
 - 到期前 30 天起，每次运行都会在输出里打出 `WARNING: allowlist entry expiring soon: ...`，并在 GitHub 运行摘要页上显示一条警告（`::warning::`），但不失败。看到警告就该处理：升级修掉，或者重新评估后把到期日往后改，并在 `reason` 里写明新的判断。
 - 漏洞修好、不再出现时，检查会提示 `allowlist entry no longer reported, remove it`，把这一条删掉。
-- 目前只有一条：zod 3 的高危问题（GHSA-mrhx-c7xc-m3w5），修复只在 zod 4，需要和 ai SDK 一起升级，单独处理，到期日 2027-03-31（2027-03-01 起开始警告）。
+- 目前只有一条：zod 3 的高危问题（GHSA-mrhx-c7xc-m3w5），修复只在 zod 4；现在只有 `eslint-plugin-react-hooks` 间接用到它（只在跑 lint 时用，不随应用分发），等升级那个插件时一起处理，到期日 2027-03-31（2027-03-01 起开始警告）。
 
 ### 本机怎么跑
 

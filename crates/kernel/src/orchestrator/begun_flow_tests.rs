@@ -156,7 +156,7 @@ async fn a_member_that_was_not_started_leaves_the_card_to_be_approved_again() {
             name: "rows not stored",
             breaks: "CREATE TRIGGER no_row BEFORE INSERT ON thread_nodes BEGIN SELECT RAISE(ABORT, 'storage failed'); END;",
             mends: "DROP TRIGGER no_row;",
-            why: "",
+            why: "保存任务时出错",
         },
         Scene {
             name: "start not stored",
@@ -165,7 +165,7 @@ async fn a_member_that_was_not_started_leaves_the_card_to_be_approved_again() {
                      CREATE TRIGGER no_start_u BEFORE UPDATE ON app_settings WHEN {RUNNING} AND json_array_length(NEW.value_json, '$.attempts') > 0
                        BEGIN SELECT RAISE(ABORT, 'storage failed'); END;",
             mends: "DROP TRIGGER no_start_i; DROP TRIGGER no_start_u;",
-            why: "没能记下这一轮已经开始",
+            why: "没能记下这一轮已经开始（保存时出错），成员没有启动",
         },
     ];
     let mut w = world().await;
@@ -176,6 +176,7 @@ async fn a_member_that_was_not_started_leaves_the_card_to_be_approved_again() {
         w.sql(scene.breaks.replace("{RUNNING}", RUNNING)).await;
         let told = click(&mut w, round).await.unwrap_err();
         assert!(told.contains("这次批准没有用掉，方案回到了待批准"), "{}: {told}", scene.name);
+        assert!(!told.contains("内部错误"), "{}: nobody can use that: {told}", scene.name);
         w.sql(scene.mends.into()).await;
         waits_again(&mut w, round, scene.name).await;
         let why = plan(&w, round).await["notBegun"]["why"].as_str().unwrap().to_string();

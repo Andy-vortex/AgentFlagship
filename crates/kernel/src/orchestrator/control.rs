@@ -909,6 +909,29 @@ mod tests {
         super::super::exit_confirm::clear_for_test(&state);
     }
 
+    /// The same with a real member that was started without containment. macOS has no degraded terminal.
+    #[cfg(not(target_os = "macos"))]
+    #[tokio::test]
+    async fn a_degraded_member_is_never_called_paused() {
+        let (_dir, state) = super::super::exit_confirm::test_state("control-pause-degraded");
+        let (tid, mut events) = stored_thread(&state, "pause-degraded", "RUNNING").await;
+        working(&state, &tid);
+        {
+            let _denied = crate::containment::denied::deny();
+            state.pty.create(node(&tid, STAYS)).unwrap();
+        }
+        let (http, code, why) = act(&state, &tid, "pause").await.unwrap_err();
+        assert_eq!((http, code), (409, Some("THREAD_NOT_PAUSABLE")));
+        assert!(why.ends_with("没法保证全部停住"), "{why}");
+        // Nor is there anything to resume: it runs, as the page says of it.
+        for thread in [act(&state, &tid, "resume").await.unwrap(), get_thread(&state, &tid).await.unwrap()] {
+            assert_eq!((thread.get("paused"), thread.get("pausedAt"), thread.get("partlyPaused")), (None, None, None));
+        }
+        assert_eq!(told(&mut events), (vec![], String::new()));
+        state.pty.abandon_all(Duration::from_secs(10)).await;
+        super::super::exit_confirm::clear_for_test(&state);
+    }
+
     /// Done in part: that is what everybody is told, neither paused nor running, until it is done whole.
     #[tokio::test]
     async fn a_member_of_whom_a_part_stands_is_called_so_until_all_of_it_goes_on() {

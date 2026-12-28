@@ -683,7 +683,7 @@ fn sources(dir: &Path, found: &mut Vec<(String, String)>) {
 // that "not enforced" still changes nothing.
 #[test]
 fn nothing_else_reads_the_organization_yet() {
-    const READERS: [&str; 24] = [
+    const READERS: [&str; 27] = [
         "db.rs",
         "mcp/tools.rs",                 // R3b: how a task came to its member
         "orchestrator/approve.rs",      // R3b
@@ -697,16 +697,19 @@ fn nothing_else_reads_the_organization_yet() {
         "orchestrator/plan_gate.rs", // R4: P1 before and during planning, the preview's list
         "orchestrator/plan_gate_fixture_tests.rs",
         "orchestrator/plan_gate_tests.rs",
-        "orchestrator/planner.rs", // R4: the list a plan may use, who stands in as its planner
-        "orchestrator/plans.rs",   // R3b; R4: who may be routed to as the planner
+        "orchestrator/planner.rs", // R4: the list a plan may use, who stands in as its planner; R8b: the notes in it
+        "orchestrator/planner_tests.rs",
+        "orchestrator/plans.rs", // R3b; R4: who may be routed to as the planner
         "orchestrator/recovery_matrix_tests.rs",
         "orchestrator/recovery_ops.rs", // R3b
         "orchestrator/review_gate_tests.rs",
-        "orchestrator/shown.rs",  // R5a: what of them a yes is for, and the refusal
-        "orchestrator/stages.rs", // R4: P1 before the next stage's card
-        "plan_routes.rs",         // R4: the pool and the rehearsal
-        "routes.rs",              // the route table; R4: P1 of a session's supervisor
-        "world/payroll.rs",       // R10: the pay multiplier
+        "orchestrator/shown.rs",         // R5a: what of them a yes is for, and the refusal
+        "orchestrator/stages.rs",        // R4: P1 before the next stage's card
+        "orchestrator/worker_prompt.rs", // R8b: a member's own duties
+        "orchestrator/worker_prompt_duty_tests.rs",
+        "plan_routes.rs",   // R4: the pool and the rehearsal
+        "routes.rs",        // the route table; R4: P1 of a session's supervisor
+        "world/payroll.rs", // R10: the pay multiplier
         "world/payroll_multiplier_tests.rs",
     ];
     let mut files = Vec::new();

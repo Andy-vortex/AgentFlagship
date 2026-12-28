@@ -660,7 +660,7 @@ const ProvidersTab: React.FC = () => {
                     type="button"
                     disabled={testing || !provBaseUrl.trim()}
                     onClick={() => void handleTestProvider()}
-                    className="h-7 px-2 rounded-md text-ao-body text-ao-primary flex items-center gap-1 disabled:opacity-40 cursor-pointer ao-btn"
+                    className="h-7 px-2 rounded-md text-ao-body text-ao-primary flex items-center gap-1 disabled:opacity-50 cursor-pointer ao-btn"
                   >
                     <Wifi className={`w-3 h-3 ${testing ? 'animate-pulse text-amber-500' : ''}`} />
                     <span>{testing ? '测速中…' : '测试并拉取模型'}</span>
@@ -744,7 +744,7 @@ const ProvidersTab: React.FC = () => {
                 setAgentFormOpen(true);
               }}
               title={providers.length === 0 ? '请先添加上方 API 服务商' : '新建虚拟成员'}
-              className="h-6 px-2 rounded-md text-ao-body text-ao-primary flex items-center gap-1 disabled:opacity-40 cursor-pointer shrink-0 ao-btn"
+              className="h-6 px-2 rounded-md text-ao-body text-ao-primary flex items-center gap-1 disabled:opacity-50 cursor-pointer shrink-0 ao-btn"
             >
               <Plus className="w-3 h-3 text-ao-accent" />
               <span>新建成员</span>

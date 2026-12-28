@@ -73,7 +73,7 @@ async fn registered(state: &Shared, folder: &str) -> Result<Option<LocalProject>
     if registry::in_place(&path) && registry::git_marker(&path).is_some() {
         return Ok(None);
     }
-    let kind = state.db.call(move |conn| Ok(classify(conn, &path)?)).await.map_err(|e| e.message)?;
+    let kind = state.db.call(move |conn| Ok(classify(conn, &path)?)).await.map_err(|e| e.told_of("读取项目记录"))?;
     Ok(match kind {
         ProjectKind::LocalFolder(project) => Some(*project),
         ProjectKind::Git { .. } | ProjectKind::Unregistered => None,

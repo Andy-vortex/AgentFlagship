@@ -9,15 +9,17 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { withoutScope } from './ci-changes.mjs';
 import { DOWNLOAD_SECONDS, fontPackage, installFonts, missingFamilies } from './ci-cjk-fonts.mjs';
 
 const root = new URL('../', import.meta.url);
 const read = name => readFileSync(new URL(name, root), 'utf8').replaceAll('\r\n', '\n');
-const workflow = read('.github/workflows/ci.yml');
+const workflow = withoutScope(read('.github/workflows/ci.yml'));
 const jobs = new Map(workflow.split(/^jobs:\n/m)[1].split(/^(?= {2}[\w-]+:\n)/m).map(text => [/^ {2}([\w-]+):\n/.exec(text)?.[1], text]));
 
 // job: its time limit in minutes, and its checks in order as [name, output folder under $RUNNER_TEMP].
-// Until 2026-12-24 verify-world-browser was the fourth step of the job verify-desk-browser.
+// Until 2026-12-24 verify-world-browser was the fourth step of the job verify-desk-browser, and until 2026-12-26
+// verify-shop-browser was a part of that script.
 const CHECKS = {
   'verify-desk-browser': [30, [
     ['verify-desk-browser', 'verify-desk/rust'],
@@ -29,8 +31,10 @@ const CHECKS = {
     ['verify-rc-browser', 'verify-flow/rc'],
     ['verify-workbench-browser', 'verify-flow/workbench'],
     ['verify-plugins-browser', 'verify-flow/plugins'],
+    ['verify-schedule-browser', 'verify-flow/schedule'],
   ]],
   'verify-world-browser': [30, [['verify-world-browser', 'verify-world/rust']]],
+  'verify-shop-browser': [30, [['verify-shop-browser', 'verify-shop/rust']]],
   'verify-view-browser': [30, [
     ['verify-office3d-bubbles', 'verify-view/office3d-bubbles'],
     ['verify-diff-highlight', 'verify-view/diff-highlight'],
@@ -57,6 +61,26 @@ test('each browser check runs once, in its job, in order, with its own command',
   // examples/last-seat and has never been a CI step.
   const scripts = readdirSync(new URL('scripts/', root)).filter(name => /^verify-.*\.py$/.test(name) && name !== 'verify-last-seat.py').map(name => name.slice(0, -3)).sort();
   assert.deepEqual(Object.values(CHECKS).flatMap(([, list]) => list.map(([name]) => name)).filter(name => name !== PERF).sort(), scripts);
+});
+
+// The small world and the shop are one set of checks in two scripts. What neither of them calls would never be red.
+test('each check of the small world and each part of the shop is run by one of the two scripts, once', () => {
+  const scripts = { 'verify-world-browser': read('scripts/verify-world-browser.py'), 'verify-shop-browser': read('scripts/verify-shop-browser.py') };
+  const shop = read('scripts/world_shop_checks.py');
+  const uses = pattern => Object.values(scripts).reduce((n, text) => n + (text.match(pattern)?.length ?? 0), 0);
+  const checks = Object.values(scripts).flatMap(text => [...text.matchAll(/^def (check_\w+)\(/gm)].map(m => m[1]));
+  assert.ok(checks.length >= 17, String(checks.length));
+  for (const name of checks) assert.equal(uses(new RegExp(`^ {8}${name}\\(`, 'gm')), 1, name);
+
+  const shares = new Map([.../^SHOP_PARTS = \{\n([\s\S]*?)^\}$/m.exec(shop)[1].matchAll(/^ {4}'([\w-]+)': \((.*)\),$/gm)]
+    .map(([, script, names]) => [script, [...names.matchAll(/'([^']+)'/g)].map(m => m[1])]));
+  const parts = [.../^ {8}parts = \{\n([\s\S]*?)^ {8}\}$/m.exec(shop)[1].matchAll(/^ {12}'([^']+)': \(/gm)].map(m => m[1]);
+  assert.ok(parts.length >= 12, String(parts.length));
+  assert.deepEqual([...shares.values()].flat().sort(), parts.sort());
+  assert.deepEqual([...shares.keys()], Object.keys(scripts));
+  for (const [script, text] of Object.entries(scripts)) {
+    assert.deepEqual(text.match(/^ {8}check_shop_money\(.*$/gm), [`        check_shop_money(browser, url, tmp, out, SHOP_PARTS['${script}'])`], script);
+  }
 });
 
 test('no check is skipped, tolerated, or given more time', () => {

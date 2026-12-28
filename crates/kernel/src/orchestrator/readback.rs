@@ -77,9 +77,15 @@ fn keep(thread_id: &str, blobs: Option<Blobs>) {
 /// Reads back what the attempt wrote; an error message makes the delivery check fail. On success
 /// the blobs are kept for `take_blobs`. As in ops-receipts.ts, a task that only reads (`verify`,
 /// or an empty write scope), a thread with no assigned task and a work tree without a base commit
-/// are not read back.
+/// are not read back. Whoever delivers, nothing out of another work tree inside of its own is accepted.
 pub async fn readback(input: &ReceiptInput<'_>, ctx: &Context, files: &[Value]) -> Result<(), String> {
     let thread_id = input.thread["id"].as_str().unwrap_or_default().to_string();
+    if ctx.is_git_worktree
+        && let Err(inner) = super::nested::none_in(&ctx.execution_path, files.iter().filter_map(|f| f["path"].as_str()))
+    {
+        keep(&thread_id, None);
+        return Err(inner);
+    }
     let task = input.task;
     let read_only = task["role"] == "verify" || task["writeScope"].as_array().is_some_and(Vec::is_empty);
     let base = ctx.base_commit.clone().filter(|b| !b.is_empty());

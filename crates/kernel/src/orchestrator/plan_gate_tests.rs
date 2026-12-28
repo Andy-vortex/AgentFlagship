@@ -67,7 +67,7 @@ async fn draft(input: &PlanInput, org: &Applied) -> Result<super::budget::Planne
     let (tx, mut rx) = tokio::sync::mpsc::channel(64);
     let drain = tokio::spawn(async move { while rx.recv().await.is_some() {} });
     let mut budget = Budget::new(Limits::from_json(&json!({})), input.assessment.level);
-    let drafted = build_draft(input, org, &mut budget, &tx).await;
+    let drafted = build_draft(input, org, &Default::default(), &mut budget, &tx).await;
     drop(tx);
     drain.await.unwrap();
     drafted
@@ -95,10 +95,51 @@ async fn with_nothing_enforced_every_entrance_does_what_it_did() {
     as_before(&every_entrance(false, true, &NOBODY).await);
 }
 
-// Enforced, but with a position for everybody that allows everything: the same again.
+/// `line` with the member lists of its planning requests as they are without positions: exactly the three
+/// notes, the rule after them and the bytes they add to the length of the request are taken back.
+fn without_notes(line: &mut Value) -> usize {
+    const NOTE: &str = "经理，职责：职责";
+    let rule = format!("\\\\n{}", crate::org::duty_block::PLAN_RULE);
+    let text = line[1].as_str().unwrap().to_string();
+    let mut parts = text.split("content-length: ");
+    let (mut out, mut lists) = (parts.next().unwrap().to_string(), 0);
+    for part in parts {
+        let digits = part.find(|c: char| !c.is_ascii_digit()).unwrap();
+        let (mut length, mut rest) = (part[..digits].parse::<usize>().unwrap(), part[digits..].to_string());
+        if rest.contains(&rule) {
+            lists += 1;
+            for (name, role) in [("克劳德", "全栈架构师"), ("小码", "核心编码工程师"), ("小双", "长上下文分析专家")]
+            {
+                let noted = format!("({name}, {NOTE})");
+                assert_eq!(rest.matches(&noted).count(), 1, "{rest}");
+                rest = rest.replace(&noted, &format!("({name}, {role})"));
+                length = length + role.len() - NOTE.len();
+            }
+            assert_eq!(rest.matches(&rule).count(), 1);
+            rest = rest.replace(&rule, "");
+            // A line break is two bytes in the request.
+            length -= 2 + crate::org::duty_block::PLAN_RULE.len();
+        }
+        out.push_str(&format!("content-length: {length}{rest}"));
+    }
+    // What the prompts are estimated at grew by the same: 80 tokens for a list without `claude`,
+    // who leads there, and 77.5 for the lists without `api_boss`.
+    for (noted, before) in [(1458, 1378), (1823, 1745), (1945, 1868)] {
+        out = out.replace(&format!("\"input\":{noted},"), &format!("\"input\":{before},"));
+    }
+    line[1] = json!(out);
+    lists
+}
+
+// Enforced, but with a position for everybody that allows everything: the same again, but that a planner is
+// told of the positions.
 #[tokio::test(flavor = "multi_thread")]
 async fn who_may_everything_goes_on_as_before() {
-    as_before(&every_entrance(true, false, &EVERYBODY).await);
+    let mut now = every_entrance(true, false, &EVERYBODY).await;
+    // The plan, and with its revision the plan's request again.
+    let lists: Vec<usize> = now.iter_mut().map(without_notes).collect();
+    assert_eq!(lists, [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 2, 0]);
+    as_before(&now);
 }
 
 // What the members did for a plan is told before the plan is: told later it would be missed, or show them
@@ -927,4 +968,82 @@ async fn an_approval_against_a_position_is_answered_with_every_refusal() {
     );
     assert_eq!(o.cards().await[0]["planPayload"]["status"], "PENDING");
     o.end().await;
+}
+
+// ---- the end of a planning that comes to nothing ----
+
+/// Waits until everybody is told that the session stands at `status`; before that it has to be stored.
+async fn until_told(o: &mut Office, status: &str) {
+    let there = async {
+        while !o.events().iter().any(|e| e["type"] == "SESSION_UPDATED" && e["session"]["planStatus"] == status) {
+            tokio::task::yield_now().await;
+        }
+    };
+    let told = tokio::time::timeout(std::time::Duration::from_secs(60), there).await;
+    assert!(told.is_ok(), "nobody is told that the session stands at {status}");
+    assert_eq!(o.session().await["planStatus"], status);
+}
+
+/// The planning alone is cancelled, or whoever waits for it goes away: nobody else says what becomes of the session.
+/// A card of an earlier plan still waits for the user.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_planning_that_is_cancelled_puts_its_session_back() {
+    for (asked_for, left) in ["a plan", "a plan beside a card", "another version"].into_iter().flat_map(|a| [(a, false), (a, true)]) {
+        let rests = if asked_for == "a plan beside a card" { "AWAITING_PLAN_APPROVAL" } else { "IDLE" };
+        let mut reply = plan("codex");
+        reply.gate = Some(std::sync::Arc::new(tokio::sync::Semaphore::new(0)));
+        let mut o = Office::new("api_boss", vec![reply]).await;
+        let old = if asked_for == "a plan" { None } else { Some(o.card(json!({})).await) };
+        let again = old.as_ref().filter(|_| asked_for == "another version");
+        {
+            let request = |card: &Value| super::plan_revise::CardRequest {
+                plan_id: card["planPayload"]["planId"].as_str().unwrap().into(),
+                message_id: card["id"].as_str().map(str::to_string),
+                text: Some("换个文件名".into()),
+            };
+            let asking = async {
+                match again {
+                    Some(card) => super::plan_revise::revise(&o.state, &o.session, request(card)).await.map_err(|e| e.message),
+                    None => o.say(GOAL).await,
+                }
+            };
+            let mut asking = Box::pin(asking);
+            let asked = async {
+                while o.asked().is_empty() {
+                    tokio::task::yield_now().await;
+                }
+            };
+            tokio::select! {
+                got = &mut asking => panic!("over already: {got:?}"),
+                () = asked => {}
+            }
+            assert_eq!(o.session().await["planStatus"], "PLANNING");
+            if !left {
+                assert!(o.state.orchestrator.cancel_planner(&o.session));
+                assert_eq!(asking.await, Ok(()));
+                assert_eq!(o.session().await["planStatus"], rests, "{asked_for}");
+            }
+        }
+        until_told(&mut o, rests).await;
+        o.end().await;
+    }
+}
+
+/// The organization cannot be read any more when the session has just begun to be planned.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_planning_that_fails_puts_its_session_back() {
+    for again in [false, true] {
+        let o = Office::new("api_boss", vec![plan("codex")]).await;
+        o.organize(true, false, &EVERYBODY).await;
+        let old = if again { Some(o.card(json!({})).await) } else { None };
+        let sql = "CREATE TRIGGER spoil AFTER UPDATE OF plan_status ON sessions WHEN NEW.plan_status = 'PLANNING'
+                   BEGIN UPDATE org_positions SET grants_json = json_object('was', json(grants_json)); END";
+        o.state.db.call(move |conn| Ok(conn.execute_batch(sql)?)).await.unwrap();
+        match &old {
+            Some(card) => assert_eq!(o.revise(card).await.0, 404),
+            None => assert!(o.say(GOAL).await.is_err()),
+        }
+        assert_eq!((o.session().await["planStatus"].clone(), o.asked().len()), (json!("IDLE"), 0), "again: {again}");
+        o.end().await;
+    }
 }

@@ -463,7 +463,8 @@ pub async fn run_trusted_checks(
                 out.push(record(name, "候选检查脚本缺失，或与可信基础提交不一致。"));
                 continue;
             }
-            let check = Spec::new("npm", ["--offline", "--ignore-scripts", "--no-workspaces", "run", name]).env(env.clone());
+            let check =
+                Spec::new("npm", ["--offline", "--ignore-scripts", "--no-workspaces", "run", name]).env(env.clone()).contain_subtree();
             let result = run(check, &cwd, limit).await;
             // Without an answer the result is not known to be the candidate's: it does not count.
             let after = if result.code.is_some() { matches_candidate().await } else { Ok(false) };

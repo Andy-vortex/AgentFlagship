@@ -154,8 +154,10 @@ export interface LocalProjectReport {
   /** The scan stopped early; the totals are a lower bound. */
   truncated: boolean;
   largestDirs: Array<{ path: string; files: number; bytes: number }>;
-  /** Entries left out by an ignore rule, not listed. */
+  /** Entries left out by an ignore rule: folders, listed in `ignoredFolders`, and files, only counted. */
   ignored: number;
+  /** The folders among `ignored`, left out whole. Not there in a report stored by a version that only counted them. */
+  ignoredFolders?: LocalLeftOutList;
   leftOut: {
     sensitive: LocalLeftOutList;
     tooLarge: LocalLeftOutList;

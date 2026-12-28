@@ -9,6 +9,7 @@ import {
 import { PAY_TEXT, payMoved, payMovedText, type PayOrg } from './orgPay.ts';
 import { GRANT_TEXT, ORG_TEXT, ROLE_TEXT, orgText } from './orgText.ts';
 import { BadgeMark } from './BadgeMark';
+import { REMOVED_WHILE_HELD } from './enforceText.ts';
 import { BADGE_SHAPES, OWN_SHAPES, badgeLook } from '../../org/badgeShapes.ts';
 
 const inputClass =
@@ -163,7 +164,7 @@ export const PositionEditor: React.FC<PositionEditorProps> = ({ draft, position,
       <Problem id={`${uid}-name-bad`} text={problem('name')} />
       {removing && holders.length > 0 && (
         <div role="alert" data-testid="org-position-remove-confirm" className="p-3 rounded-lg border border-amber-500/60 bg-amber-500/10 space-y-2">
-          <p className="text-ao-body text-ao-primary">{holders.map(nameOf).join('、')} 正担任这个职位，删掉后会变成没有职位{words.afterRemoval}</p>
+          <p className="text-ao-body text-ao-primary">{holders.map(nameOf).join('、')} 正担任这个职位，删掉后会变成没有职位{words.afterRemoval}{enforced && REMOVED_WHILE_HELD}</p>
           {payMoved(stored, settled(removePosition(draft, id))).filter((row) => holders.includes(row.id)).map((row) => (
             <p key={row.id} data-testid={`org-position-remove-pay-${row.id}`} className="text-ao-body text-ao-primary break-words">{nameOf(row.id)}：{payMovedText(row)}</p>
           ))}

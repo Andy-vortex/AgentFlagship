@@ -23,7 +23,13 @@ use crate::worktree_quarantine::{Quarantine, Target};
 pub mod answers;
 #[path = "worktree_gate.rs"]
 mod gate;
-pub use answers::{Answers, NoAnswer, Place};
+pub use answers::{Answers, NoAnswer, Place, WorkTree};
+pub use gate::{Registered, before, registered_below};
+
+/// [`gate::registers`].
+pub fn registers(root: &Path) -> bool {
+    gate::registers(root)
+}
 
 pub(crate) const GIT_TIME_LIMIT: Duration = Duration::from_secs(15);
 const GIT_OUTPUT_BYTES: usize = 10 * 1024 * 1024;
@@ -188,7 +194,9 @@ fn git_env(vars: &[(&str, &str)]) -> Env {
 fn git_spec(cwd: &Path, args: &[&str], limit: Duration, env: Env) -> Spec {
     #[cfg(test)]
     started::note(cwd, args);
-    let mut argv = vec!["-c", "core.fsmonitor=false"];
+    // After a commit or a merge Git tidies up by itself. That takes away the registration of any work tree whose
+    // `gitdir` cannot be read at that moment, and with it what another member has done there; and packs others read.
+    let mut argv = vec!["-c", "core.fsmonitor=false", "-c", "gc.auto=0", "-c", "maintenance.auto=false"];
     argv.extend_from_slice(args);
     process::git::spec(argv, env).cwd(cwd).time_limit(limit).output(Output::Capture(GIT_OUTPUT_BYTES))
 }
@@ -217,6 +225,33 @@ pub(crate) mod started {
     }
 }
 
+/// How the last git command of a test's own thread ended, with what [`Git`] leaves out, so that a test
+/// that fails on it can say why.
+#[cfg(test)]
+pub(crate) mod ended {
+    use std::cell::RefCell;
+    use std::time::{Duration, Instant};
+
+    use crate::process::{Finished, SpawnError, Spec};
+
+    pub(crate) struct Ended {
+        pub(crate) spec: Spec,
+        pub(crate) took: Duration,
+        pub(crate) result: Result<Finished, String>,
+    }
+
+    thread_local!(static LAST: RefCell<Option<Ended>> = const { RefCell::new(None) });
+
+    pub(super) fn note((spec, start): (Spec, Instant), result: &Result<std::sync::Arc<Finished>, SpawnError>) {
+        let result = result.as_ref().map(|done| Finished::clone(done)).map_err(|error| error.to_string());
+        LAST.set(Some(Ended { spec, took: start.elapsed(), result }));
+    }
+
+    pub(crate) fn last() -> Option<Ended> {
+        LAST.take()
+    }
+}
+
 /// One git command; with `input`, it reads that to its end.
 async fn run_git(cwd: &Path, args: &[&str], limit: Duration, env: Env, input: Option<&[u8]>) -> Git {
     #[cfg(test)]
@@ -226,7 +261,14 @@ async fn run_git(cwd: &Path, args: &[&str], limit: Duration, env: Env, input: Op
     let spec = git_spec(cwd, args, limit, env);
     let done = match input {
         Some(input) => feed(spec.with_stdin(), input).await,
-        None => process::run(spec).await.map_or_else(|error| Git::not_started(&error), |done| Git::of(&done)),
+        None => {
+            #[cfg(test)]
+            let noted = (spec.clone(), std::time::Instant::now());
+            let ended = process::run(spec).await;
+            #[cfg(test)]
+            ended::note(noted, &ended);
+            ended.map_or_else(|error| Git::not_started(&error), |done| Git::of(&done))
+        }
     };
     #[cfg(test)]
     let done = answers::staged::complaining(cwd, args, done);
@@ -234,15 +276,22 @@ async fn run_git(cwd: &Path, args: &[&str], limit: Duration, env: Env, input: Op
 }
 
 async fn feed(spec: Spec, input: &[u8]) -> Git {
-    let running = match process::spawn_async(spec).await {
-        Ok(running) => running,
-        Err(error) => return Git::not_started(&error),
+    // Without its sink: kept in the note, that would hold back whoever waits for the end of the output.
+    #[cfg(test)]
+    let noted = (spec.clone().output(Output::Capture(GIT_OUTPUT_BYTES)), std::time::Instant::now());
+    let mut fed = false;
+    let ended = match process::spawn_async(spec).await {
+        Ok(running) => {
+            // The output is read meanwhile, so neither side waits for the other.
+            fed = running.write(input).await;
+            running.close_input().await;
+            Ok(running.wait().await)
+        }
+        Err(error) => Err(error),
     };
-    // The output is read meanwhile, so neither side waits for the other.
-    let fed = running.write(input).await;
-    running.close_input().await;
-    let done = running.wait().await;
-    let done = Git::of(&done);
+    #[cfg(test)]
+    ended::note(noted, &ended);
+    let done = ended.map_or_else(|error| Git::not_started(&error), |done| Git::of(&done));
     Git { ok: fed && done.ok, ..done }
 }
 
@@ -609,8 +658,10 @@ impl Worktrees {
                 return Err(WorktreeError::Exists);
             }
             let _ = std::fs::create_dir_all(self.base.join(session_id));
+            let before = before(workspace, &dir);
             let added = git(workspace, &["worktree", "add", "-b", &branch, &dir_text, &commit]).await;
             added.done().map_err(|why| WorktreeError::Create(why.told()))?;
+            before.keep(&dir);
             return Ok(Context {
                 is_git_worktree: true,
                 workspace_path: workspace.into(),
@@ -633,13 +684,14 @@ impl Worktrees {
         // A missing branch is fine here.
         let _ = delete_branch(workspace, &branch, None, GIT_TIME_LIMIT).await;
         let _ = std::fs::create_dir_all(self.base.join(session_id));
+        let before = before(workspace, &dir);
         let added = git(workspace, &["worktree", "add", "-b", &branch, &dir_text, "HEAD"]).await;
         // Never the workspace itself instead: a member would work among the user's own files.
         match added.done() {
             Err(why) if why.ended != Ended::Exited => return Err(why.into()),
             Err(why) => return Err(WorktreeError::Create(why.told())),
             Ok(()) if !dir.exists() => return Err(WorktreeError::Create("目录没有出现".into())),
-            Ok(()) => {}
+            Ok(()) => before.keep(&dir),
         }
         let mut context = Context {
             is_git_worktree: true,
@@ -872,7 +924,8 @@ pub(crate) async fn run_setup_commands(dir: &Path, commands: &[Command]) -> Vec<
             .cwd(dir)
             .env(process::git::without_local_vars(Env::Worker(Vec::new())))
             .time_limit(SETUP_TIME_LIMIT)
-            .output(Output::Capture(1024 * 1024));
+            .output(Output::Capture(1024 * 1024))
+            .contain_subtree();
         let note = match process::run(spec).await {
             Ok(done) if done.success() => format!("setup OK: {}", clip(command, 60)),
             Ok(done) if done.timed_out => format!("setup failed ({}): {}", clip(command, 40), "timed out"),

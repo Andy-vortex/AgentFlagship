@@ -34,7 +34,7 @@
 //! | `are_commits` | not all are commits | b | another id or another type; never `missing` | the object itself, of which Git printed the type |
 //! | `commit_of` | no such commit | c | `<name>^{commit} missing`, and no ref of that name; of an id another type, never `missing` | `HEAD`; of an id the object itself |
 //! | `between` | no commit between | a | nothing at all | both commits are walked from, or it fails |
-//! | `work_trees` | not registered | a | a list that begins with the main work tree, without it | the main work tree |
+//! | `work_tree` | not registered | a | a list that begins with the main work tree, without it | the main work tree |
 //! | `status` | nothing to commit | a | the line of the branch, and nothing after it | the commit is compared with, or it fails |
 //! | `changed` | no such file | a | nothing at all | both commits are compared, or it fails |
 //! | `gone` | no such file | a | nothing at all | both commits are compared, or it fails |
@@ -337,11 +337,6 @@ impl Answers {
         Answers { env: git_env(&[("GIT_CONFIG_NOSYSTEM", "1"), ("GIT_CONFIG_GLOBAL", &settings)]), ..self }
     }
 
-    /// Whether an answer may be an earlier one.
-    pub fn keeps(&self) -> bool {
-        self.given.is_some()
-    }
-
     fn earlier(&self, cwd: &Path, args: &[&str]) -> Option<Heard> {
         let given = self.given.as_ref()?.lock().unwrap_or_else(|p| p.into_inner());
         given.get(&(cwd.to_path_buf(), args.iter().map(|a| a.to_string()).collect())).cloned()
@@ -470,7 +465,7 @@ impl Answers {
         // in the logs.
         let any = self.anew(cwd, &["rev-list", "--all", "--reflog", "--max-count=1"]).await?;
         match line(&any.text) {
-            "" => self.no(cwd, &any, Some(Place::Unborn)).await,
+            "" => self.no_about(cwd, &any, About::AnyCommit, Some(Place::Unborn)).await,
             sha if is_id(sha) => Ok(Some(Place::Adrift)),
             _ => Err(garbled(&any.text)),
         }
@@ -702,31 +697,39 @@ impl Answers {
         if out.lines().all(is_id) { Ok(out.lines().map(str::to_string).collect()) } else { Err(garbled(&out)) }
     }
 
-    /// The registered work trees; of an earlier answer when `again` is not set and there is one.
-    pub async fn work_trees(&self, cwd: &Path, again: bool) -> Said<Vec<WorkTree>> {
-        let list = match self.earlier(cwd, &WORK_TREES).filter(|_| !again) {
-            Some(list) => list.text,
-            None => {
-                // While one is being made it would name half of it.
-                let turn = turn(cwd, self.limit).await.map_err(|silent| silent.heard().unwrap_err())?;
-                let list = run_git(cwd, &WORK_TREES, self.limit, self.env.clone(), None).await.heard()?;
-                // What it leaves out counts too.
-                self.no_about(cwd, &list, About::Trees, ()).await?;
-                drop(turn);
-                self.keep(cwd, &WORK_TREES, &list);
-                list.text
-            }
-        };
+    /// The registered work tree that is the one looked for. That it is in the list needs nothing of the others; that
+    /// it is not, all of them. An earlier list can confirm, for it told of every work tree; only a new one can refuse,
+    /// for this one may have moved since.
+    pub async fn work_tree(&self, cwd: &Path, is_it: &(dyn Fn(&WorkTree) -> bool + Send + Sync)) -> Said<Option<WorkTree>> {
+        if let Some(list) = self.earlier(cwd, &WORK_TREES)
+            && let Some(found) = Self::listed_trees(&list.text)?.into_iter().find(is_it)
+        {
+            return Ok(Some(found));
+        }
+        // While one is being made it would name half of it.
+        let turn = turn(cwd, self.limit).await.map_err(|silent| silent.heard().unwrap_err())?;
+        let list = run_git(cwd, &WORK_TREES, self.limit, self.env.clone(), None).await.heard()?;
+        let found = Self::listed_trees(&list.text)?.into_iter().find(is_it);
+        if found.is_none() {
+            // What it leaves out counts too.
+            self.no_about(cwd, &list, About::Trees, ()).await?;
+        }
+        drop(turn);
+        self.keep(cwd, &WORK_TREES, &list);
+        Ok(found)
+    }
+
+    fn listed_trees(list: &str) -> Said<Vec<WorkTree>> {
         let mut found = Vec::new();
         for block in list.split("\0\0").filter(|b| !b.trim_matches('\0').is_empty()) {
             let fields = names(block);
             let after = |key: &str| fields.iter().find_map(|f| f.strip_prefix(key)).map(str::to_string);
             // One of a bare repository has no HEAD.
-            let path = after("worktree ").ok_or_else(|| garbled(&list))?;
+            let path = after("worktree ").ok_or_else(|| garbled(list))?;
             found.push(WorkTree { path, head: after("HEAD ").unwrap_or_default(), branch: after("branch ") });
         }
         // The one that was asked in is always in it.
-        if found.is_empty() { Err(garbled(&list)) } else { Ok(found) }
+        if found.is_empty() { Err(garbled(list)) } else { Ok(found) }
     }
 
     /// What is not committed in the work tree, new files too.

@@ -51,12 +51,15 @@ fn spawn_error_line(e: &impl std::fmt::Display) -> String {
 /// Classification of a PTY spawn error, evaluated on the raw error text before truncation.
 enum SpawnFailure {
     TooLong(TooLong),
+    /// No file could be opened any more; the words for the user.
+    NoOpenFiles(String),
     Other(String),
 }
 
 fn classify_spawn_error(e: &PtyError, windows: bool) -> SpawnFailure {
     match e {
         PtyError::CommandLineTooLong(too_long) => SpawnFailure::TooLong(*too_long),
+        PtyError::NoOpenFiles(reason) => SpawnFailure::NoOpenFiles(reason.clone()),
         other => {
             let raw = other.to_string();
             if super::receipt::spawn_too_long(&raw, windows) {
@@ -257,32 +260,11 @@ async fn execute(
     spec.env = env;
     let watched = match state.pty.create_watched(spec) {
         Ok((_, watched)) => Arc::new(watched),
-        Err(e) => match classify_spawn_error(&e, cfg!(windows)) {
-            SpawnFailure::TooLong(too_long) => {
-                let msg = prompt_too_long_message(prompt_chars);
-                rt.append(state, &format!("\r\n\x1b[33m[任务说明太长]\x1b[0m {msg}\r\n"));
-                rt.refuse(msg);
-                return RunOutcome {
-                    exit: Exit { code: Some(1), timed_out: false, started: false },
-                    abandoned: None,
-                    setup_failed: None,
-                    prompt_chars,
-                    too_long: Some(too_long),
-                };
-            }
-            SpawnFailure::Other(line) => {
-                rt.append(state, &format!("\r\n\x1b[31m[执行异常]\x1b[0m {line}\r\n"));
-                rt.refuse(format!("{display} 启动不起来（{line}）"));
-                return RunOutcome {
-                    exit: Exit { code: Some(1), timed_out: false, started: false },
-                    abandoned: None,
-                    setup_failed: None,
-                    prompt_chars,
-                    too_long: None,
-                };
-            }
-        },
+        Err(e) => return not_started(state, rt, display, classify_spawn_error(&e, cfg!(windows)), prompt_chars),
     };
+    if watched.is_degraded() {
+        rt.append(state, &super::degraded::started());
+    }
     // Whoever wants to say something to the member has to know this run of it (say.rs). Nothing waits for that here.
     tokio::spawn({
         let (state, tid) = (state.clone(), rt.thread_id.clone());
@@ -438,6 +420,10 @@ async fn execute(
     let shown = code.map(|c| c.to_string()).unwrap_or_else(|| "null".into());
     if !exit_confirm::is_shutdown_abandoned(state) {
         rt.append(state, &format!("\r\n\x1b[90m[进程退出 code={shown}]\x1b[0m\r\n"));
+        // Of one that was given up the lines about that say more.
+        if watched.is_degraded() && !pty_exit.abandoned {
+            rt.append(state, &super::degraded::ended());
+        }
     }
     if let Some(why) = &pty_exit.setup_failed {
         rt.refuse(format!("{display} 启动不起来（{why}）"));
@@ -448,6 +434,30 @@ async fn execute(
         setup_failed: pty_exit.setup_failed.clone(),
         prompt_chars,
         too_long: None,
+    }
+}
+
+/// Says in the member's log why its CLI did not start.
+fn not_started(state: &Shared, rt: &Runtime, display: &str, failure: SpawnFailure, prompt_chars: usize) -> RunOutcome {
+    let mut too_long = None;
+    let (line, why) = match failure {
+        SpawnFailure::NoOpenFiles(reason) => (super::receipt::no_open_files_line(&reason), reason),
+        SpawnFailure::TooLong(units) => {
+            too_long = Some(units);
+            let msg = prompt_too_long_message(prompt_chars);
+            (format!("\r\n\x1b[33m[任务说明太长]\x1b[0m {msg}\r\n"), msg)
+        }
+        SpawnFailure::Other(line) => (format!("\r\n\x1b[31m[执行异常]\x1b[0m {line}\r\n"), format!("{display} 启动不起来（{line}）")),
+    };
+    // What its card says when the whole run came to nothing by this.
+    rt.refuse(why);
+    rt.append(state, &line);
+    RunOutcome {
+        exit: Exit { code: Some(1), timed_out: false, started: false },
+        abandoned: None,
+        setup_failed: None,
+        prompt_chars,
+        too_long,
     }
 }
 
@@ -737,7 +747,7 @@ where
             }
             drop(run);
             worktrees.cleanup(&ctx).await;
-            return Err(format!("没能记下这一轮已经开始（{}），成员没有启动", e.message));
+            return Err(format!("没能记下这一轮已经开始（{}），成员没有启动", e.told_of("保存")));
         }
         if let Some((_, ctl)) = state.orchestrator.registry().run(&run.run_id) {
             ctl.answer(Ok(()));
@@ -1000,6 +1010,13 @@ mod spawn_error_tests {
         let cut = spawn_error_line(&long);
         assert!(js_len(&cut) <= 540, "expected js_len <= 540, got {}", js_len(&cut));
         assert!(cut.ends_with("原文共 40000 字）"), "unexpected suffix: {cut}");
+    }
+
+    #[test]
+    fn a_start_without_an_open_file_keeps_its_own_words() {
+        let err = PtyError::NoOpenFiles("到了上限".into());
+        assert!(matches!(classify_spawn_error(&err, false), SpawnFailure::NoOpenFiles(reason) if reason == "到了上限"));
+        assert!(matches!(classify_spawn_error(&PtyError::Spawn("x".into()), false), SpawnFailure::Other(_)));
     }
 
     #[test]

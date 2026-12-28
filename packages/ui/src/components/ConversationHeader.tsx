@@ -11,6 +11,7 @@ import { stateOf } from '../utils/shownStatus';
 import { isLiveThread } from '../utils/teamVoice';
 import { composing } from './heldKeys.ts';
 import { MemberAvatar } from './MemberAvatar';
+import { ScheduleEntry } from './schedule/ScheduleEntry';
 import { useTeam } from './useTeam';
 import { VIEW_HINTS, VIEW_NAMES, VIEW_ORDER, showInspectorLiveDot } from './uiNames.ts';
 import { shortcutLabel } from '../utils/shortcutLabel.ts';
@@ -286,21 +287,24 @@ export const ConversationHeader: React.FC = () => {
 
       <span className="w-px h-4 bg-ao-hairline shrink-0" aria-hidden="true" />
 
-      <button
-        type="button"
-        data-testid="topbar-inspector-toggle"
-        aria-label="看过程：终端输出和改动的代码"
-        aria-expanded={inspectorOpen}
-        onClick={toggleInspector}
-        title={`${inspectorOpen ? '收起过程' : '看过程：终端输出和改动的代码'}（${shortcutLabel('Mod+J', isMacPlatform())}）`}
-        className={`h-8 px-2 rounded-lg flex items-center gap-1 text-ao-body cursor-pointer shrink-0 ao-btn-quiet ${
-          inspectorOpen ? 'bg-ao-active text-ao-primary' : 'text-ao-secondary hover:text-ao-primary'
-        }`}
-      >
-        {inspectorOpen ? <PanelRightClose className="w-4 h-4" aria-hidden="true" /> : <PanelRightOpen className="w-4 h-4" aria-hidden="true" />}
-        {layout.labels && <span>过程</span>}
-        {busy && <span className="w-1.5 h-1.5 rounded-full bg-ao-accent-dot ao-breathe" aria-hidden="true" />}
-      </button>
+      <div className="flex items-center gap-1 shrink-0">
+        <ScheduleEntry />
+        <button
+          type="button"
+          data-testid="topbar-inspector-toggle"
+          aria-label="看过程：终端输出和改动的代码"
+          aria-expanded={inspectorOpen}
+          onClick={toggleInspector}
+          title={`${inspectorOpen ? '收起过程' : '看过程：终端输出和改动的代码'}（${shortcutLabel('Mod+J', isMacPlatform())}）`}
+          className={`h-8 px-2 rounded-lg flex items-center gap-1 text-ao-body cursor-pointer shrink-0 ao-btn-quiet ${
+            inspectorOpen ? 'bg-ao-active text-ao-primary' : 'text-ao-secondary hover:text-ao-primary'
+          }`}
+        >
+          {inspectorOpen ? <PanelRightClose className="w-4 h-4" aria-hidden="true" /> : <PanelRightOpen className="w-4 h-4" aria-hidden="true" />}
+          {layout.labels && <span>过程</span>}
+          {busy && <span className="w-1.5 h-1.5 rounded-full bg-ao-accent-dot ao-breathe" aria-hidden="true" />}
+        </button>
+      </div>
     </div>
   );
 };
