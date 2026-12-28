@@ -2,18 +2,18 @@
 // shell of the room, the window panes, the board and the screens. A batch is rebuilt only when the
 // number of its instances changes; otherwise its matrices, colours and glow are written in place.
 // Every batch frees what it made when it is replaced or unmounted (the model cache frees the models).
-import { useEffect, useLayoutEffect, useMemo, useRef } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef } from 'react';
 import { useFrame, useThree } from '@react-three/fiber';
 import type * as THREE from 'three';
 import type { DeskGear, GearShape } from '../logic/gear.ts';
-import type { DeskPlace, DeskSlot, RoomPlan } from '../logic/layout.ts';
+import type { DeskPlace, DeskSlot, RoomPlan, Vec2 } from '../logic/layout.ts';
 import { mixHex, type LightState, type SkyState } from '../logic/lighting.ts';
 import type { Bounds } from '../logic/officePlan.ts';
 import { defaultView } from './CameraRig';
 import {
-  bakeModel, bakedBatch, boardFrameParts, bulbIntensity, bulbParts, C, chairParts, DOOR_OPEN_ANGLE, doorLeafMatrix, doorLeafParts, gearRoomGeometry, glassParts, IDENTITY, MAX_PINS,
-  modelBatch, mugParts, partsBatch, pinMatrices, pinParts, roomInstances, screenBatch, shellParts, smallPropsVisible, SmallThings, stepDoorAngle,
-  type GearPlace, type InstanceBatch, type ModelBatchSpec, type OfficeGear, type PieceView, type ScreenLook,
+  bakeModel, bakedBatch, boardFrameParts, bulbIntensity, bulbParts, C, chairParts, DOOR_OPEN_ANGLE, doorLeafMatrix, doorLeafParts, GearChairs, gearRoomGeometry, glassParts, IDENTITY, MAX_PINS,
+  modelBatch, mugParts, partsBatch, pinMatrices, inChairsWay, pinParts, rollChairs, roomInstances, screenBatch, shellParts, smallPropsVisible, SmallThings, stepDoorAngle, chairPlace,
+  type ChairPlace, type GearPlace, type InstanceBatch, type ModelBatchSpec, type OfficeGear, type PieceView, type ScreenLook,
 } from './instancing.ts';
 import { gearGeometry } from './gearShapes.ts';
 import { makePicture } from './materials.ts';
@@ -23,6 +23,7 @@ import type { LoadedModel } from './modelCache';
 import { mergePieces, quarterBatch } from './placedFurniture.ts';
 import { useWindowView } from './DecorLayer';
 import { sharePanorama } from './decorParts.ts';
+import { noteGesture } from './gestures.ts';
 import type { WindowScene } from '../logic/decor.ts';
 import { useSceneRuntime } from './sceneContext';
 import { isPlant } from '../logic/plants.ts';
@@ -57,9 +58,9 @@ function ModelInstances({ spec, small, sway }: { spec: ModelBatchSpec; small: Sm
   return batch ? <primitive object={batch.object} /> : null;
 }
 
-const TEMPLATES = { chair: chairParts, mug: mugParts, bulb: bulbParts } as const;
+const TEMPLATES = { mug: mugParts, bulb: bulbParts } as const;
 
-/** Instances of one simple template (chair, mug or bulb); `lamps` sets the glow of bulbs. */
+/** Instances of one simple template (mug or bulb); `lamps` sets the glow of bulbs. */
 function SimpleInstances({ kind, matrices, small, lamps }: { kind: keyof typeof TEMPLATES; matrices: readonly THREE.Matrix4[]; small?: SmallThings; lamps?: number }) {
   const count = matrices.length;
   const batch = useMemo(() => (count > 0 ? partsBatch(TEMPLATES[kind](), count) : null), [kind, count]);
@@ -70,6 +71,55 @@ function SimpleInstances({ kind, matrices, small, lamps }: { kind: keyof typeof 
     batch.setLook({ emissiveIntensity: bulbIntensity(lamps) });
     invalidate();
   }, [batch, lamps, invalidate]);
+  return batch ? <primitive object={batch.object} /> : null;
+}
+
+/**
+ * Chairs that roll to where they belong (pushed in, sat on, rolled back); with reduced motion they are just there.
+ * `owners`: whose desk each one belongs to, where it is somebody's; `draw` puts them where they are now. A chair is not
+ * pushed in while its owner is still in its way: they walk by the frames drawn, and few of those make them late.
+ */
+function useRollingChairs(name: string, matrices: readonly THREE.Matrix4[], owners: readonly (DeskPlace | null)[], draw: ((shown: readonly THREE.Matrix4[]) => void) | null): void {
+  const runtime = useSceneRuntime();
+  const invalidate = useThree(s => s.invalidate);
+  const shown = useRef<THREE.Matrix4[]>([]);
+  const rolling = useRef(false);
+  /** Where each desk's chair last came to rest, for the test log (scene/gestures.ts noteGesture). */
+  const rested = useRef(new Map<string, ChairPlace>());
+  const roll = useCallback((dt: number) => {
+    if (!draw) return;
+    if (runtime.reducedMotion) shown.current.length = 0;
+    rolling.current = rollChairs(shown.current, matrices, dt, i => {
+      const at = owners[i] && !owners[i].occupied && !owners[i].chairBack ? runtime.people.get(owners[i].memberId)?.group.position : undefined;
+      return !!at && inChairsWay(at, owners[i]!);
+    });
+    draw(shown.current);
+    runtime.setMoving(name, rolling.current);
+    if (rolling.current) return;
+    owners.forEach((d, i) => {
+      const place = d && chairPlace(shown.current[i], d);
+      if (!place || rested.current.get(d.memberId) === place) return;
+      rested.current.set(d.memberId, place);
+      noteGesture('chair:' + d.memberId, place);
+    });
+  }, [name, matrices, owners, draw, runtime]);
+  useLayoutEffect(() => {
+    // Room for the new ones at once; what moved starts rolling with the next frame.
+    roll(0);
+    invalidate();
+  }, [roll, invalidate]);
+  useEffect(() => () => runtime.setMoving(name, false), [name, runtime]);
+  useFrame((_, dt) => {
+    if (rolling.current) roll(Math.min(dt, 0.1));
+  });
+}
+
+/** The usual chairs. */
+function Chairs({ matrices, owners }: { matrices: readonly THREE.Matrix4[]; owners: readonly (DeskPlace | null)[] }) {
+  const count = matrices.length;
+  const batch = useMemo(() => (count > 0 ? partsBatch(chairParts(), count) : null), [count]);
+  useEffect(() => () => batch?.dispose(), [batch]);
+  useRollingChairs('chairs', matrices, owners, useMemo(() => (batch ? shown => batch.setMatrices(shown) : null), [batch]));
   return batch ? <primitive object={batch.object} /> : null;
 }
 
@@ -114,12 +164,16 @@ function gearShapeOf(shape: GearShape): THREE.BufferGeometry {
   return hit;
 }
 
+/** All of it is one mesh; a chair in it rolls by moving its own corners. */
 function GearInstances({ places }: { places: readonly GearPlace[] }) {
-  const batch = useMemo(() => {
+  const [batch, chairs] = useMemo(() => {
     const geometry = gearRoomGeometry(places, gearShapeOf);
-    return geometry ? bakedBatch(geometry, 1, true) : null;
+    return geometry ? [bakedBatch(geometry, 1, true), new GearChairs(geometry, places, gearShapeOf)] as const : [null, null] as const;
   }, [places]);
   useBatch(batch, IDENTITY);
+  const own = useMemo(() => places.filter(p => p.chairOf), [places]);
+  useRollingChairs('own-chairs', useMemo(() => own.map(p => p.matrix), [own]), useMemo(() => own.map(p => p.chairOf!), [own]),
+    useMemo(() => (chairs ? shown => chairs.moveTo(shown) : null), [chairs]));
   return batch ? <primitive object={batch.object} /> : null;
 }
 
@@ -142,7 +196,7 @@ export function InstancedFurniture({ plan, desks, screens, pieces, lamps, emptyD
   return (
     <>
       {inst.models.map(spec => <ModelInstances key={spec.key} spec={spec} small={small} sway={sway} />)}
-      <SimpleInstances kind="chair" matrices={inst.chairs} />
+      <Chairs matrices={inst.chairs} owners={inst.chairOf} />
       <SimpleInstances kind="mug" matrices={inst.deskMugs} small={small} />
       <SimpleInstances kind="mug" matrices={inst.roomMugs} />
       <SimpleInstances kind="bulb" matrices={inst.bulbs} lamps={lamps} />
@@ -179,8 +233,8 @@ function PlacedQuarter({ geometry, sway }: { geometry: THREE.BufferGeometry; swa
 }
 
 /** Slab, walls, window frames, door, board, sofa, low table, stools, coffee machine: a few merged meshes. */
-export function RoomShell({ plan, footprint }: { plan: RoomPlan; footprint?: readonly Bounds[] }) {
-  const batch = useMemo(() => partsBatch(shellParts(plan, footprint), 1), [plan, footprint]);
+export function RoomShell({ plan, footprint, taken }: { plan: RoomPlan; footprint?: readonly Bounds[]; taken?: readonly Vec2[] }) {
+  const batch = useMemo(() => partsBatch(shellParts(plan, footprint, taken), 1), [plan, footprint, taken]);
   useBatch(batch, IDENTITY);
   return <primitive object={batch.object} />;
 }

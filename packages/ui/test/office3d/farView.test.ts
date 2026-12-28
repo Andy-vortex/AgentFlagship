@@ -13,7 +13,7 @@ import { CHARACTER_MODELS } from '../../src/office3d/logic/profile.ts';
 import { handParts, mergeParts, ornamentParts, wearableParts, type Part } from '../../src/office3d/scene/accessoryShapes.ts';
 import { accessoryResourceCount, dressPerson, holdInHand, holdOrnament } from '../../src/office3d/scene/dress.ts';
 import { FAR_LIMIT, farHandParts, farOrnamentParts, farWearableParts } from '../../src/office3d/scene/farShapes.ts';
-import { cutMesh } from '../../src/office3d/scene/meshCuts.ts';
+import { cutMesh, farKeep } from '../../src/office3d/scene/meshCuts.ts';
 import { shareSkeletons } from '../../src/office3d/scene/personMotion.ts';
 import { sharedGeometryCount } from '../../src/office3d/scene/sharedGeometry.ts';
 import { coveredTriangles, simplifiedIndex } from '../../src/office3d/scene/simplify.ts';
@@ -108,8 +108,9 @@ test('every character is drawn with at most 56% of its triangles from far away, 
       }
       return n;
     };
-    // male-a wears glasses of his own, male-b and male-c a moustache: what is wholly behind them is left out until they are taken off.
-    assert.ok(face(head.geometry) >= (model.endsWith('-male-a.glb') ? 8 : /-male-[bc]\.glb$/.test(model) ? 18 : 20), `${model}: ${face(head.geometry)} triangles of eyes and mouth`);
+    // male-a and male-e wear glasses of their own, male-g an eye patch, male-b, male-c and male-g a moustache: what is wholly behind
+    // them is left out until they are taken off. male-f has simpler eyes (15 is all of his).
+    assert.ok(face(head.geometry) >= (/-male-[ae]\.glb$/.test(model) ? 8 : /-male-g\.glb$/.test(model) ? 12 : /-male-f\.glb$/.test(model) ? 15 : /-male-[bc]\.glb$/.test(model) ? 18 : 20), `${model}: ${face(head.geometry)} triangles of eyes and mouth`);
     undo();
   }
   assert.ok(left <= all * 0.54, `${all} -> ${left}`);
@@ -121,7 +122,7 @@ test('no skin shows through the hair from far away: nothing under the hair stick
   for (const model of CHARACTER_MODELS) {
     const full = (scenes.get(model)!.getObjectByName('head-mesh') as THREE.SkinnedMesh).geometry;
     const simple = full.clone();
-    simple.setIndex(new THREE.BufferAttribute(simplifiedIndex(full, 0.55)!, 1));
+    simple.setIndex(new THREE.BufferAttribute(simplifiedIndex(full, farKeep('head', triangles(full))), 1));
     const cell = (g: THREE.BufferGeometry, ray: THREE.Raycaster) => {
       const hit = ray.intersectObject(new THREE.Mesh(g, new THREE.MeshBasicMaterial()))[0];
       return hit ? Math.floor(hit.uv!.x * 16) : null;
@@ -141,6 +142,63 @@ test('no skin shows through the hair from far away: nothing under the hair stick
     }
     assert.ok(same / seen > 0.93, `${model}: ${(100 * same / seen).toFixed(1)}% as before`);
   }
+});
+
+test('from the front the simple head of every character has the same colour in the same place: beard, fringe and eye patch are still there', () => {
+  const ahead = new THREE.Vector3(0, 0, -1);
+  for (const model of CHARACTER_MODELS) {
+    const full = (scenes.get(model)!.getObjectByName('head-mesh') as THREE.SkinnedMesh).geometry;
+    const simple = full.clone().setIndex(new THREE.BufferAttribute(simplifiedIndex(full, farKeep('head', triangles(full))), 1));
+    const heads = [full, simple].map(g => new THREE.Mesh(g, new THREE.MeshBasicMaterial()));
+    let [seen, same] = [0, 0];
+    for (let x = -0.16; x <= 0.16; x += 0.01) {
+      for (let y = 0.34; y <= 0.66; y += 0.01) {
+        const ray = new THREE.Raycaster(new THREE.Vector3(x, y, 2), ahead);
+        const [a, b] = heads.map(h => ray.intersectObject(h)[0]?.uv).map(uv => uv && Math.floor(uv.x * 8) + 8 * Math.floor(uv.y * 4));
+        if (a === undefined) continue;
+        seen++;
+        if (a === b) same++;
+      }
+    }
+    assert.ok(seen > 300 && same / seen >= 0.9, `${model}: ${same} of ${seen}`);
+  }
+});
+
+test('from all four sides the simple body has nearly the same outline and colours: sleeves, belt, hands and shoes keep their size', () => {
+  const sides = [[0, 0, 1], [1, 0, 0], [-1, 0, 0], [0, 0, -1]].map(d => new THREE.Vector3(...(d as [number, number, number])));
+  for (const model of CHARACTER_MODELS) {
+    const { body } = person(model);
+    const full = body.geometry;
+    const undo = cutMesh(body, { far: true });
+    const both = [full, body.geometry].map(g => new THREE.Mesh(g, new THREE.MeshBasicMaterial()));
+    let [seen, same] = [0, 0];
+    for (const d of sides) {
+      const right = new THREE.Vector3(0, 1, 0).cross(d);
+      for (let i = -25; i <= 25; i++) for (let y = 0.01; y < 0.4; y += 0.015) {
+        const ray = new THREE.Raycaster(new THREE.Vector3(0, y, 0).addScaledVector(d, 2).addScaledVector(right, i * 0.012), d.clone().negate());
+        const [a, b] = both.map(m => ray.intersectObject(m)[0]?.uv).map(uv => (uv ? Math.floor(uv.x * 8) + 8 * Math.floor(uv.y * 4) : -1));
+        if (a < 0 && b < 0) continue;
+        seen++;
+        if (a === b) same++;
+      }
+    }
+    // female-a, with two crutches, has the most corners to lose; everybody else is above 88%.
+    assert.ok(seen > 800 && same / seen >= (model.endsWith('-female-a.glb') ? 0.84 : 0.88), `${model}: ${(100 * same / seen).toFixed(1)}% as before`);
+    undo();
+  }
+});
+
+test('nobody costs more than about 180 triangles of head and 225 of body from far away, however finely they were made', () => {
+  const most = { head: 0, body: 0 };
+  for (const model of CHARACTER_MODELS) {
+    const { head, body } = person(model);
+    const undo = [head, body].map(mesh => cutMesh(mesh, { far: true }));
+    assert.ok(triangles(head.geometry) <= 183 && triangles(body.geometry) <= 226, `${model}: ${triangles(head.geometry)} and ${triangles(body.geometry)}`);
+    most.head = Math.max(most.head, triangles(head.geometry));
+    most.body = Math.max(most.body, triangles(body.geometry));
+    undo.forEach(u => u());
+  }
+  assert.ok(most.head > 170 && most.body > 220, `and the finest ones use what they may: ${JSON.stringify(most)}`);
 });
 
 test('the skull under the hair is found, the hair and the face are not', () => {

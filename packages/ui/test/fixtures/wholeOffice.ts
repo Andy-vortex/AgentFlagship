@@ -6,9 +6,12 @@ import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { createElement } from 'react';
 import * as THREE from 'three';
+import type { MemberAid } from '@agent-office/shared';
+import { MEMBER_AIDS } from '@agent-office/shared/world';
 import { mountScene, type MountedScene } from './mountScene.ts';
 import { notingContext } from '../office3d/notingContext.ts';
 import * as assets from '../../../../scripts/assets-notices.mjs';
+import { isWheeled } from '../../src/office3d/logic/aids.ts';
 import { APPEARANCE_REGISTRY } from '../../src/office3d/logic/appearance.ts';
 import { decorLight, officeDecorOf, type DecorChoice } from '../../src/office3d/logic/decor.ts';
 import { demoTeam } from '../../src/office3d/logic/demoTeam.ts';
@@ -24,6 +27,7 @@ import { officePositionsOf } from '../../src/office3d/logic/positions.ts';
 import { CHARACTER_MODELS } from '../../src/office3d/logic/profile.ts';
 import { initialQuality, type Quality } from '../../src/office3d/logic/quality.ts';
 import type { RoutineProp } from '../../src/office3d/logic/routine.ts';
+import { roomForWheels } from '../../src/office3d/logic/wheelRoom.ts';
 import type { OfficeCanvasProps } from '../../src/office3d/scene/OfficeCanvas.tsx';
 import { createFixtureOrgSnapshot } from '../../src/org/fixture.ts';
 
@@ -129,13 +133,16 @@ export function officeProps({ level = 6, minutes = NOON, dark = false, quality =
   }));
   const models = [...new Set([FURNITURE_MODELS, MADE_MODELS, SEASON_MODELS, CUSHION_MODELS].flatMap(group => Object.values(group)).map(drawnModel))];
   const org = createFixtureOrgSnapshot().positions;
+  // Everybody who sits in a wheelchair, with the room it needs.
+  const wheeled = new Set(full ? ids.filter(id => isWheeled(aidOf(id))) : []);
+  const { spots: roomy, taken } = roomForWheels(ids.map(id => ({ id, spot: spots.get(id)! })), wheeled, plan);
   return {
     people: ids.slice(0, there).map((id, i) => ({
-      id, model: CHARACTER_MODELS[(i + others) % CHARACTER_MODELS.length], spot: spots.get(id)!, working: i % 2 === 0,
-      ...(full ? { carrying: i === 1, prop: PROPS[i - 2], act: i === 2 ? 'sip' as const : undefined } : {}),
+      id, model: CHARACTER_MODELS[(i + others) % CHARACTER_MODELS.length], spot: roomy.get(id) ?? spots.get(id)!, working: i % 2 === 0, ...(wheeled.has(id) ? { seatFixed: true } : {}),
+      ...(full ? { carrying: i === 1 || i === 9, ...(i > 9 && i < 16 ? { sweating: true, worried: true } : {}), prop: PROPS[i - 2], act: i === 2 ? 'sip' as const : undefined } : {}),
     })),
-    plan,
-    desks: desks.map((d, i) => ({ ...d, screen: (['brand', 'blue', 'amber', 'red', 'dim', 'off'] as const)[i % 6], color: '#4f8cff' })),
+    plan, taken,
+    desks: desks.map((d, i) => ({ ...d, ownSeat: wheeled.has(d.memberId), screen: (['brand', 'blue', 'amber', 'red', 'dim', 'off'] as const)[i % 6], color: '#4f8cff' })),
     pieces: full ? models.map((model, i) => ({ id: 'piece-' + i, model, at: { x: (i % 10) * 0.8 - 4, y: 0, z: Math.floor(i / 10) * 0.6 - 2, rotationY: 0 }, scale: 1 })) : [],
     light: decorLight(lightAt(minutes, 'auto', dark ? 'dark' : 'light'), 'auto', chosen.light),
     habits: new Map(full ? ids.map((id, i) => [id, HABITS[i % HABITS.length].id]) : []),
@@ -159,10 +166,15 @@ export function officeProps({ level = 6, minutes = NOON, dark = false, quality =
 const SEATS = new Map();
 const planner = createOfficePlanner(memberZoneOf);
 
+/** Each aid with somebody. */
+function aidOf(id: string): MemberAid | undefined {
+  return MEMBER_AIDS[demoTeam(TEAM).findIndex(m => m.id === id) - 9];
+}
+
 /** Everybody in something else, but nothing of their own in the hands that hold a cup or a book now. */
 function dressEverybody(full: boolean): void {
   (globalThis.window as unknown as Record<string, unknown>).__AO_OFFICE3D_LOOKS__ = full ? demoTeam(TEAM).map(({ id }, i) => ({
-    agentId: id, equipment: Object.fromEntries(['head', 'face', ...(PROPS[i - 2] ? [] : ['hand']), 'desk', 'top', 'bottom'].map(place => [place, keysOf(place)[i % keysOf(place).length]])),
+    agentId: id, ...(aidOf(id) ? { aid: aidOf(id) } : {}), equipment: Object.fromEntries(['head', 'face', ...(PROPS[i - 2] ? [] : ['hand']), 'desk', 'top', 'bottom'].map(place => [place, keysOf(place)[i % keysOf(place).length]])),
   })) : undefined;
   rereadDemoLooks();
 }

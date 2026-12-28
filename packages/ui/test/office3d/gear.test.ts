@@ -88,6 +88,19 @@ test('only the member who has it gets it, in place of the usual chair, screen an
   assert.equal(own.screenOf.length, own.screens.length);
 });
 
+test('who sits in a wheelchair has no chair of their own drawn in it, at a desk or in an office; the screens and the desk stay', () => {
+  const all: DeskGear = { chair: 'chair-gaming', monitor: 'monitor-triple', deskset: 'desk-standing' };
+  const desks = layout.desks.map(d => ({ ...d, ownSeat: d.memberId === 'm2' }));
+  assert.deepEqual(roomInstances(layout.plan, desks, [], { gear: new Map([['m2', all]]) }).gear.map(g => g.shape).sort(), ['desk-standing', 'monitor-triple']);
+  const l6 = planOffice({ level: 6 }, [{ id: 'boss', activity: 'working' as const, isSupervisor: true }], { zoneOf: () => 'desks' });
+  const dressing = dressRoom(l6.plan);
+  const seat = dressing.items.find(i => i.kind === 'chair' && i.office === 0)!;
+  const shapes = (taken: Array<{ x: number; z: number }>) =>
+    roomInstances(l6.plan, [], [], { offices: gearInOffices(l6.plan, dressing, new Map([['boss', 0]]), new Map([['boss', all]]), taken) }).gear.map(g => g.shape).sort();
+  assert.deepEqual(shapes([]), ['chair-gaming', 'desk-standing', 'monitor-triple']);
+  assert.deepEqual(shapes([{ x: seat.x, z: seat.z }]), ['desk-standing', 'monitor-triple']);
+});
+
 test('all of it is one geometry, whoever has what; nobody has any: nothing is drawn', () => {
   const shapes = new Map(ENTRIES.map(e => [e.shape, gearGeometry(e.shape)]));
   const places = ENTRIES.map((e, i) => ({ shape: e.shape, matrix: placeMatrix(i, 0, 0, Math.PI) }));

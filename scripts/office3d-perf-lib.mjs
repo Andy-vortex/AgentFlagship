@@ -2,6 +2,8 @@
 // `quietFrames`, `watchQuiet` and `cheapPicture` run in the page (their source is sent there), so they use nothing
 // from outside themselves. The last part decides pass or fail from the finished report alone (`judgeReport`).
 import { checkBudget, measuredValues } from '../packages/ui/src/office3d/logic/frameStats.ts';
+import { MAX_SWEATING } from '../packages/ui/src/office3d/logic/gestureCues.ts';
+import { MAX_HANDOFFS } from '../packages/ui/src/office3d/logic/handoff.ts';
 
 /** The numbers that have to stand still: the ones `settled` in logic/frameStats.ts compares (the test holds the two together). */
 export const STEADY_KEYS = ['mainCalls', 'shadowCalls', 'mainTriangles', 'shadowTriangles', 'geometries', 'textures', 'programs'];
@@ -140,6 +142,10 @@ const ZONES = {
   5: ['zone-desks', 'zone-board', 'zone-meeting', 'zone-lounge', 'zone-shop', 'zone-terrace', 'zone-lobby'],
   6: ['zone-desks', 'zone-board', 'zone-meeting', 'zone-lounge', 'zone-shop', 'zone-terrace', 'zone-lobby', 'zone-executive'],
 };
+/** The most small things that hang on people at once: a drop of sweat on as many as can have one, and every folder that can be on its way. */
+export const SMALL_THINGS = `, ${MAX_SWEATING} drops of sweat and ${MAX_HANDOFFS} folders`;
+/** The shop is open at 「看看摆哪」: one more piece in the picture, where it would stand, with its brackets and its arrow. */
+export const LOOKING = ', looking where the heaviest piece would stand';
 const placesOf = (level, party) => ['room', 'far out', ...(party ? ['room, celebrating', 'far out, celebrating'] : []), ...ZONES[level]];
 const closer = (level, name, party) => [name, ...placesOf(level, party).map(place => `${name}: ${place}`)];
 
@@ -240,11 +246,18 @@ export const SCENES = [
     `L${level} full dress and decor`,
   ]),
   ...[0, 6].flatMap(level => closer(level, `L${level} full dress and decor, coming closer`, false)),
+  ...[0, 6].flatMap(level => [`L${level} everybody in a wheelchair`, ...closer(level, `L${level} everybody in a wheelchair, coming closer`, false)]),
   ...['', ', all with badges'].flatMap(more => [0, 3, 5, 6].flatMap(level => [
     `L${level} N pieces, full dress and decor${more}`,
     ...closer(level, `L${level} N pieces, full dress and decor${more}, coming closer`, true),
     `L${level} N pieces, full dress and decor${more}, one person selected`,
   ])),
+  ...[5, 6].flatMap(level => [
+    `L${level} N pieces, full dress and decor, all with badges${SMALL_THINGS}`,
+    ...closer(level, `L${level} N pieces, full dress and decor, all with badges${SMALL_THINGS}, coming closer`, true),
+    `L${level} N pieces, full dress and decor, all with badges${SMALL_THINGS}${LOOKING}`,
+    ...closer(level, `L${level} N pieces, full dress and decor, all with badges${SMALL_THINGS}${LOOKING}, coming closer`, true),
+  ]),
   ...closer(6, `${FULLEST}, coming closer`, true),
   FULLEST,
   ...['noon', 'night', 'noon again', 'simplest picture', 'best picture again', 'after 20 times round'].map(state => `switching: ${state}`),
@@ -252,7 +265,7 @@ export const SCENES = [
   'page (every frame)',
   'baseline after 30 outfits',
   'baseline after 30 decors',
-  ...['stand-in team', 'CROWD', 'worst cases', 'L0 furnished', 'L3 furnished', 'L5 furnished', 'L6 furnished', 'L0 badges', 'L3 badges', 'L5 badges', 'L6 badges', 'fullest', 'switching'].map(page => `page (${page})`),
+  ...['stand-in team', 'CROWD', 'worst cases', 'L0 furnished', 'L3 furnished', 'L5 furnished', 'L6 furnished', 'L0 badges', 'L3 badges', 'L5 badges', 'L6 badges', 'L5 looking', 'L6 looking', 'L5 small things', 'L6 small things', 'fullest', 'switching'].map(page => `page (${page})`),
 ];
 
 /** The office left open: the first state, those it goes through, and how often it goes round all of them before the last look. */
@@ -282,6 +295,26 @@ function badgeProblems({ name, values, badges }, team, cases) {
   const more = values.mainTriangles - without.values.mainTriangles;
   // A card and one bar are the least a badge is.
   return more >= worn * Math.max(4, trianglesEach) ? [] : [`badges not in the picture: ${more} triangles more than without, ${worn} badges of ${trianglesEach}`];
+}
+
+/**
+ * All of them hang on people in every single frame (`drops`, `folders`: the fewest of any frame), and together they were
+ * really drawn, in one and the same frame (`drawn`): with one missing it is not the worst case.
+ */
+function smallThingProblems({ small }) {
+  const { drops, folders, drawn } = small ?? {};
+  return drops === MAX_SWEATING && folders === MAX_HANDOFFS && drawn === MAX_SWEATING + MAX_HANDOFFS ? []
+    : [`small things: ${drops} drops of sweat and ${folders} folders, ${drawn} drawn at once, meant to be ${MAX_SWEATING} and ${MAX_HANDOFFS}`];
+}
+
+/**
+ * The piece that is looked at is really in the picture: in every frame while coming closer the view says it shows it, and
+ * from the usual place the picture has at least the triangles of the piece and its marks (`far`) more than just before (`added`).
+ */
+function lookingProblems({ name, looking, frames }) {
+  if (!looking?.id) return ['looking: at nothing'];
+  if (name.endsWith('coming closer')) return looking.frames > 0 && looking.frames === frames ? [] : [`looking: at ${looking.id} in ${looking.frames} of ${frames} frames`];
+  return looking.far > 0 && looking.added >= looking.far ? [] : [`looking: ${looking.id} is not in the picture: ${looking.added} triangles more than before, it has ${looking.far}`];
 }
 
 /** Every scene of a report with what is wrong in it, worked out anew from the numbers in the report. */
@@ -318,6 +351,8 @@ export function reportScenes(report, budget) {
       problems.push(`no furniture in the picture: mainTriangles ${c.values.mainTriangles}, without furniture ${bare.values.mainTriangles}`);
     }
     if (c.name.includes(', all with badges') || c.name.startsWith('L6 at its fullest, ')) problems.push(...badgeProblems(c, report.team, worst.cases));
+    if (c.name.includes(SMALL_THINGS)) problems.push(...smallThingProblems(c));
+    if (c.name.includes(LOOKING)) problems.push(...lookingProblems(c));
     note(c.name, problems);
     for (const place of c.places ?? []) note(`${c.name}: ${place}`, []);
   }

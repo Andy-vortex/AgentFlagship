@@ -1,26 +1,29 @@
 // The WebGL part of the office: a transparent canvas, rendered on demand, only while the view is visible.
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { Canvas, useFrame, useThree } from '@react-three/fiber';
 import * as THREE from 'three';
 import { benchOverride } from '../logic/demoTeam.ts';
 import { combinePasses, renderTargetBytes, textureBytes, type GpuBytesEstimate } from '../logic/frameStats.ts';
-import type { RoomPlan, Spot } from '../logic/layout.ts';
+import type { RoomPlan, Spot, Vec2 } from '../logic/layout.ts';
 import type { Bounds, OfficePlan } from '../logic/officePlan.ts';
+import { floorOf } from '../logic/wheelRoute.ts';
 import type { LightState, SkyState } from '../logic/lighting.ts';
 import type { OfficeDecor } from '../logic/decor.ts';
 import type { Placement } from '../logic/furniture.ts';
 import type { DeskGear } from '../logic/gear.ts';
 import type { MemberPosition } from '../logic/positions.ts';
 import type { Quality } from '../logic/quality.ts';
-import type { Rect, TagInput } from '../logic/tags.ts';
+import { headBox, type Rect, type TagInput } from '../logic/tags.ts';
 import type { CameraCommand } from '../logic/cameraControl.ts';
 import type { HabitId } from '../logic/habits.ts';
 import type { RoutineAct, RoutineProp } from '../logic/routine.ts';
 import { CameraRig, type CameraReport } from './CameraRig';
 import { Confetti } from './Confetti';
+import { dressingSpot } from '../logic/wardrobe.ts';
 import { ChestBadges } from './ChestBadges';
 import { DetailDriver } from './DetailDriver';
 import { Lights } from './Lights';
+import { hangingIn } from './hanging.ts';
 import { ModelCache, disposeObject } from './modelCache';
 import { Person } from './Person';
 import { Pets, type PetsProps } from './Pets';
@@ -39,9 +42,21 @@ export interface ScenePerson {
   working: boolean;
   /** Carries a folder to a colleague (logic/handoff.ts, block WU6). */
   carrying?: boolean;
-  /** What the body does where it is, and what is in the right hand for it (logic/routine.ts, block U8). */
+  /** What the body does where it is (scene/acts.ts), and what is in the right hand for it (logic/routine.ts, block U8). */
   act?: RoutineAct;
   prop?: RoutineProp;
+  /** A drop of sweat (`failed`), and where they keep looking (block SW-F). */
+  sweating?: boolean;
+  /** A worried face (`failed`, everybody; the drops are only for the first few). */
+  worried?: boolean;
+  /**
+   * Their seat goes nowhere and they never leave it for a gesture (a wheelchair, block SW-C): they celebrate and roll up
+   * their sleeves where they sit, no chair rolls back, nothing lifts them off the floor.
+   */
+  seatFixed?: boolean;
+  /** Their task is halted (logic/members.ts isHalted): nothing looks like work. */
+  halted?: boolean;
+  gaze?: { x: number; z: number };
 }
 
 export interface OfficeCanvasProps {
@@ -49,6 +64,8 @@ export interface OfficeCanvasProps {
   plan: OfficePlan;
   desks: readonly DeskView[];
   pieces: ReadonlyArray<{ id: string; model: string; at: Placement; scale: number }>;
+  /** Chairs and stools a wheelchair stands in the place of (logic/wheelRoom.ts). */
+  taken: readonly Vec2[];
   light: LightState;
   /** The little habit of each member (logic/habits.ts): one small thing on their desk. */
   habits: ReadonlyMap<string, HabitId>;
@@ -62,6 +79,8 @@ export interface OfficeCanvasProps {
   visible: boolean;
   reducedMotion: boolean;
   selectedId: string | null;
+  /** Who is being dressed or tries something on: they come to where they can be seen (logic/wardrobe.ts dressingSpot). */
+  shownId?: string | null;
   resetToken: number;
   /** Width covered by the card or panel on the right, in CSS pixels. */
   insetRight: number;
@@ -79,6 +98,8 @@ export interface OfficeCanvasProps {
   confetti?: { seed: number; area: Bounds } | null;
   onConfettiDone?: () => void;
   onPick: (id: string) => void;
+  /** Who of those that would be asleep is up or moves at this moment (scene/acts.ts asleepInPicture). */
+  onStirring?: (ids: ReadonlySet<string>) => void;
   onAnchors: (anchors: TagInput[], view: { width: number; height: number }) => void;
   /** Optional ref populated with a cached reader that projects the room's 8 corners to view CSS pixels. */
   roomBoundsReaderRef?: { current: (() => Rect | null) | null };
@@ -102,6 +123,8 @@ function setExposure(gl: THREE.WebGLRenderer, exposure: number) {
   gl.toneMappingExposure = exposure;
 }
 const IDLE_FPS = 20;
+/** Waves and looks round of people who wait come again and again: they are drawn at this rate, not at the screen's. */
+const GENTLE_FPS = 30;
 
 interface StatsWindow { __AO_OFFICE3D_STATS__?: Record<string, unknown> }
 
@@ -215,8 +238,9 @@ function FrameProbe() {
       shadow.current,
       { geometries: info.memory.geometries, textures: info.memory.textures, programs: (info.programs ?? []).length },
     );
+    const [drops, folders] = [hangingIn(scene, 'ao-sweat'), hangingIn(scene, 'ao-folder')];
     publishStats({
-      frame: { ...frame, people: runtime.people.size, frame: info.render.frame, renderer: renderer.current, at: Date.now() },
+      frame: { ...frame, small: { drops: drops.count, folders: folders.count, drawn: drops.drawn + folders.drawn }, people: runtime.people.size, frame: info.render.frame, renderer: renderer.current, at: Date.now() },
       gpuBytesEstimate: gpu.current,
     });
   });
@@ -252,12 +276,12 @@ function FrameDriver({ visible, activityToken, onFrameTiming, bench }: {
     let samples: number[] = [];
     const loop = (now: number) => {
       raf = requestAnimationFrame(loop);
-      runtime.setAnimate(!runtime.reducedMotion && (bench || now < animateUntil.current));
+      if (runtime.setAnimate(!runtime.reducedMotion && (bench || now < animateUntil.current))) invalidate();
       if (bench) {
         invalidate();
         return;
       }
-      if (runtime.busy) {
+      if (runtime.busy && !runtime.gentle) {
         if (last > 0) samples.push(now - last);
         last = now;
         if (samples.length >= 45) {
@@ -267,7 +291,9 @@ function FrameDriver({ visible, activityToken, onFrameTiming, bench }: {
         invalidate();
       } else {
         last = 0;
-        if (runtime.animate && now - lastIdle >= 1000 / IDLE_FPS) {
+        // A little early is fine: two frames of a 60 Hz screen are not always quite 1/30 s.
+        const wait = runtime.gentle ? 1000 / GENTLE_FPS - 2 : runtime.animate ? 1000 / IDLE_FPS : Infinity;
+        if (now - lastIdle >= wait) {
           lastIdle = now;
           invalidate();
         }
@@ -278,6 +304,27 @@ function FrameDriver({ visible, activityToken, onFrameTiming, bench }: {
     return () => cancelAnimationFrame(raf);
   }, [visible, runtime, invalidate, bench]);
   return null;
+}
+
+/** The box in view pixels around everything drawn of a person: body in its pose, clothes, aid (not the ring on the floor). */
+function pictureBox(group: THREE.Object3D, camera: THREE.Camera, size: { width: number; height: number }): Rect {
+  const box = { left: Infinity, top: Infinity, right: -Infinity, bottom: -Infinity };
+  const v = new THREE.Vector3();
+  group.updateWorldMatrix(true, true);
+  camera.updateMatrixWorld();
+  group.traverseVisible(o => {
+    const mesh = o as THREE.Mesh;
+    if (!mesh.isMesh || mesh.geometry.type === 'RingGeometry') return;
+    const drawn = mesh.geometry.index;
+    const count = drawn?.count ?? mesh.geometry.getAttribute('position').count;
+    for (let k = 0; k < count; k++) {
+      mesh.getVertexPosition(drawn ? drawn.getX(k) : k, v).applyMatrix4(mesh.matrixWorld).project(camera);
+      const [x, y] = [((v.x + 1) / 2) * size.width, ((1 - v.y) / 2) * size.height];
+      box.left = Math.min(box.left, x); box.right = Math.max(box.right, x);
+      box.top = Math.min(box.top, y); box.bottom = Math.max(box.bottom, y);
+    }
+  });
+  return box;
 }
 
 /** Projects each person's head to view pixels after every rendered frame, for the DOM name tags. */
@@ -392,6 +439,15 @@ function TagProjector({
     };
   }, [roomBoundsReaderRef]);
 
+  // For the browser checks: where a person is in the picture, to the pixel (scripts/world_wardrobe_checks.py).
+  useEffect(() => {
+    publishStats({ personBox: (id: string) => {
+      const group = runtime.people.get(id)?.group;
+      return group ? pictureBox(group, stateRef.current.camera, stateRef.current.size) : null;
+    } });
+    return () => publishStats({ personBox: undefined });
+  }, [runtime]);
+
   useFrame(({ camera, size }) => {
     stateRef.current.camera = camera;
     stateRef.current.size = size;
@@ -400,9 +456,13 @@ function TagProjector({
     for (const [id, handle] of runtime.people) {
       handle.group.getWorldPosition(v);
       v.y += handle.anchorHeight();
-      v.project(camera);
+      // Pixels to the unit at this distance, for the place the head takes in the picture.
+      const scale = (camera.projectionMatrix.elements[5] * size.height) / 2 / Math.max(0.1, -v.applyMatrix4(camera.matrixWorldInverse).z);
+      v.applyMatrix4(camera.projectionMatrix);
       const visible = v.z > -1 && v.z < 1 && Math.abs(v.x) <= 1.1 && Math.abs(v.y) <= 1.1;
-      list.push({ id, x: ((v.x + 1) / 2) * size.width, y: ((1 - v.y) / 2) * size.height, width: 0, height: 0, visible });
+      const x = ((v.x + 1) / 2) * size.width;
+      const y = ((1 - v.y) / 2) * size.height;
+      list.push({ id, x, y, width: 0, height: 0, visible, face: headBox(x, y, scale) });
     }
     onAnchors(list, { width: size.width, height: size.height });
   });
@@ -414,8 +474,10 @@ export function SceneRoot(props: OfficeCanvasProps) {
   const gl = useThree(s => s.gl);
   const scene = useThree(s => s.scene);
   // One runtime per mounted canvas; reduced motion is updated in place so a change never rebuilds the scene.
-  const [runtime] = useState(() => new SceneRuntime(new ModelCache(window.location.origin), props.reducedMotion));
+  const [runtime] = useState(() => new SceneRuntime(new ModelCache(window.location.origin), props.reducedMotion, benchOverride(window)));
   useEffect(() => runtime.setReducedMotion(props.reducedMotion), [runtime, props.reducedMotion]);
+  const { onStirring } = props;
+  useEffect(() => (onStirring ? runtime.listenStirring(onStirring) : undefined), [runtime, onStirring]);
   const invalidate = useThree(s => s.invalidate);
   const theme: RoomTheme = props.dark ? 'dark' : 'light';
   const exposure = roomPalette(theme).exposure;
@@ -458,21 +520,30 @@ export function SceneRoot(props: OfficeCanvasProps) {
     }
   });
 
+  const { people, plan, shownId, pieces, taken } = props;
+  useEffect(() => {
+    runtime.traffic.setFloor(floorOf(plan, pieces.filter(p => p.at.y < 0.05).map(p => p.at), taken));
+  }, [runtime, plan, pieces, taken]);
+  const shownSpot = people.find(p => p.id === shownId)?.spot;
+  const shown = useMemo(() => (shownId && shownSpot ? { id: shownId, spot: dressingSpot(shownSpot, plan) } : null), [shownId, shownSpot, plan]);
+  const focusSpot = shown?.id === props.selectedId ? shown?.spot : people.find(p => p.id === props.selectedId)?.spot;
+
   return (
     <SceneContext.Provider value={runtime}>
       <Lights light={props.light} shadowMapSize={props.quality.shadowMapSize} plan={props.plan} theme={theme} lampColor={props.decor.light?.lamp} />
-      <Room plan={props.plan} decor={props.decor} sky={props.sky} particles={props.quality.shadowMapSize > 0} desks={props.desks} light={props.light} waitingCount={props.waitingCount} pieces={props.pieces} gear={props.gear} offices={props.offices} theme={theme}
+      <Room plan={props.plan} decor={props.decor} sky={props.sky} particles={props.quality.shadowMapSize > 0} desks={props.desks} light={props.light} waitingCount={props.waitingCount} pieces={props.pieces} taken={props.taken} gear={props.gear} offices={props.offices} theme={theme}
         doorOpen={!!props.doorOpen} doorStill={props.reducedMotion} />
       {props.people.map(p => (
-        <Person key={p.id} id={p.id} model={p.model} spot={p.spot} working={p.working} carrying={!!p.carrying} selected={p.id === props.selectedId} onPick={props.onPick} />
+        <Person key={p.id} id={p.id} model={p.model} spot={p.id === shown?.id ? shown.spot : p.spot} shown={p.id === shown?.id} working={p.working && p.id !== shown?.id} carrying={!!p.carrying} sweating={p.sweating} worried={p.worried} seatFixed={p.seatFixed} halted={p.halted}
+          act={p.id === shown?.id ? undefined : p.act} gaze={p.id === shown?.id ? undefined : p.gaze} selected={p.id === props.selectedId} onPick={props.onPick} />
       ))}
       {props.pets && <Pets {...props.pets} />}
       <ChestBadges people={props.people} positions={props.positions} />
-      <RoutineProps people={props.people} />
+      <RoutineProps people={shown ? props.people.filter(p => p.id !== shown.id) : props.people} />
       <SwingRide places={props.plan.facilities} />
       <HabitTokens desks={props.desks} habits={props.habits} evening={props.light.lamps > 0.5} />
       {props.confetti && props.onConfettiDone && <Confetti key={props.confetti.seed} seed={props.confetti.seed} area={props.confetti.area} onDone={props.onConfettiDone} />}
-      <CameraRig focusId={props.selectedId} resetToken={props.resetToken} insetRight={props.insetRight} insetTop={props.insetTop ?? 0} room={props.plan}
+      <CameraRig focusId={props.selectedId} focusAt={focusSpot ? { x: focusSpot.x, z: focusSpot.z, dressed: shown?.id === props.selectedId } : null} resetToken={props.resetToken} insetRight={props.insetRight} insetTop={props.insetTop ?? 0} room={props.plan}
         command={props.cameraCommand} onReport={props.onCameraReport} />
       <DetailDriver plan={props.plan} insetTop={props.insetTop ?? 0} />
       <FrameDriver visible={props.visible} activityToken={props.activityToken} onFrameTiming={props.onFrameTiming} bench={bench} />
