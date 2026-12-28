@@ -1,6 +1,7 @@
 //! What the user is told before a copy is deleted, the same for a project they remove and for a copy no project uses any
 //! more. It is found on the disk at that moment. Whatever cannot be found out counts as something and is said to be
-//! that; nothing found is said as "nothing was found", never as "there is nothing".
+//! that; nothing found is said as "nothing was found", never as "there is nothing". Where git cannot say what is on
+//! `main`, the files that are there are still named.
 //!
 //! The digest is of all of it, with complete lists and what tells one state of a file from the next, so that a yes holds
 //! for what was shown and for nothing else: the copy it was asked about, by its name and its place, is part of it, so
@@ -35,6 +36,8 @@ use crate::util;
 /// Names in a sentence; the digest and the count are of all.
 const NAMED: usize = 5;
 /// For asking the user's folder about every file; a network drive can take minutes to say that it is gone.
+/// Names in the detail of a finding that nothing else can tell more of.
+const LISTED: usize = 200;
 const PATIENCE: Duration = Duration::from_secs(20);
 /// What an import that never began leaves, and what the system itself puts into folders.
 const NOTHING: [&str; 5] = ["report.json", "report.json.tmp", ".DS_Store", "Thumbs.db", "desktop.ini"];
@@ -326,9 +329,17 @@ fn unread(error: &str) -> Found {
 
 fn said_of(strays: strays::Strays, known: bool) -> Vec<Found> {
     let mut found = Vec::new();
-    if !strays.files.is_empty() && known {
-        let text = format!("有 {} 个文件和主线上记录的不一样，或者没有记录过：{}", strays.files.len(), some(&strays.files));
-        found.push(Found::of("files", text, strays.files));
+    if !strays.files.is_empty() {
+        let (many, names) = (strays.files.len(), some(&strays.files));
+        found.push(if known {
+            Found::of("files", format!("有 {many} 个文件和主线上记录的不一样，或者没有记录过：{names}"), strays.files)
+        } else {
+            let mut all: Vec<&str> = strays.files.iter().take(LISTED).map(|one| one.name.as_str()).collect();
+            let more = format!("……还有 {} 个没有列出", many.saturating_sub(LISTED));
+            all.extend((many > LISTED).then_some(more.as_str()));
+            let detail = all.join("\n");
+            Found::of("files", format!("没法和主线比，里面现在有这些文件：{names}"), strays.files).with(detail)
+        });
     }
     if !strays.repositories.is_empty() {
         let text = format!(
