@@ -26,14 +26,14 @@ fn latest_batch(threads: &[Value]) -> Vec<&Value> {
 
 /// `buildDeterministicTaskStatusReport`.
 pub fn status_report(threads: &[Value], messages: &[Value]) -> String {
-    let pending = pending_cards(messages);
+    let (pending, held) = pending_cards(messages);
     let running: Vec<&Value> = threads.iter().filter(|t| active(t)).collect();
     let batch = latest_batch(threads);
     let failed: Vec<&&Value> = batch.iter().filter(|t| s(t, "status") == "FAILED").collect();
-    if threads.is_empty() && pending.is_empty() {
+    if threads.is_empty() && pending.is_empty() && held.is_empty() {
         return "当前会话还没有派发过任务或待确认方案；如果你需要我处理某项工作，请直接说明具体目标。".into();
     }
-    let unfinished = running.len() + pending.len() + failed.len();
+    let unfinished = running.len() + pending.len() + held.len() + failed.len();
     let mut sections: Vec<String> = Vec::new();
     if unfinished > 0 {
         let mut parts = Vec::new();
@@ -42,6 +42,9 @@ pub fn status_report(threads: &[Value], messages: &[Value]) -> String {
         }
         if !pending.is_empty() {
             parts.push(format!("{} 项待确认方案", pending.len()));
+        }
+        if !held.is_empty() {
+            parts.push(format!("{} 句定时的话等你开始", held.len()));
         }
         if !failed.is_empty() {
             parts.push(format!("{} 项失败/中断", failed.len()));
@@ -75,6 +78,11 @@ pub fn status_report(threads: &[Value], messages: &[Value]) -> String {
                 .map(|(i, t)| format!("{}. **{}** → 拟委派 {}", i + 1, s(t, "title"), s(t, "agentName")))
                 .collect();
             sections.push(format!("### ⏳ 待确认执行方案\n{}", rows.join("\n")));
+        }
+        if !held.is_empty() {
+            let rows: Vec<String> =
+                held.iter().map(|m| format!("- 「{}」", truncate_compact(s(&m["planPayload"], "originalGoal"), 120))).collect();
+            sections.push(format!("### ⏳ 还没开始的定时的话（在那张卡上点“现在开始”或“不用了”）\n{}", rows.join("\n")));
         }
         if !failed.is_empty() {
             let rows: Vec<String> = failed

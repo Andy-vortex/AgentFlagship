@@ -202,7 +202,7 @@ const TaskCard: React.FC<{
           ? <button type="button" data-testid="schedule-disable" {...off} onClick={() => onAsk('disable')} className={small}>停用</button>
           : <button type="button" data-testid="schedule-enable" {...off} onClick={() => void enable()} className={small}>{busy === 'enable' ? '正在启用…' : '启用'}</button>}
         <button type="button" data-testid="schedule-edit" {...off} onClick={onEdit} className={small}>编辑</button>
-        <button type="button" data-testid="schedule-run-now" title="现在就发一次，会调用一次主控" {...off} onClick={() => void runNow()} className={small}>{busy === 'run' ? '正在发送…' : '立即运行'}</button>
+        <button type="button" data-testid="schedule-run-now" title="现在就发一次；和到点一样会调用模型，可能不止一次" {...off} onClick={() => void runNow()} className={small}>{busy === 'run' ? '正在发送…' : '立即运行'}</button>
         <button type="button" data-testid="schedule-delete" {...off} onClick={() => onAsk('delete')} className={small}>删除</button>
         <button type="button" data-testid="schedule-history" aria-expanded={open} aria-controls={open ? runsId : undefined} onClick={() => setOpen(!open)}
           className="ml-auto h-7 px-2 rounded-md flex items-center gap-1 text-ao-body text-ao-primary ao-btn-quiet cursor-pointer">

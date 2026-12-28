@@ -88,6 +88,8 @@ pub struct UserRequest {
     /// A scheduled task says it for the user: it is planned like `/plan`, so the plan waits for the
     /// user whatever the session's setting becomes meanwhile (`scheduled_turn`).
     pub scheduled: bool,
+    /// The user clicked that such a sentence may start (`unattended::start`): they are there now.
+    pub started_by_user: bool,
 }
 
 /// `emitSupervisorTerminal`.

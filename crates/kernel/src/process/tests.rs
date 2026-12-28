@@ -11,7 +11,7 @@ use super::*;
 use std::path::Path;
 use std::time::Instant;
 
-pub(super) mod killed_parent;
+pub(crate) mod killed_parent;
 mod spawn_lock;
 
 /// Only against a test that hangs; not an assertion on how fast the product is.

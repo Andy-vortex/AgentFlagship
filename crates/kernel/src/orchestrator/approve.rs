@@ -83,6 +83,10 @@ async fn approve_card(state: &Shared, session_id: &str, req: &Value, asked_for: 
         .await
         .map_err(|e| e.message)?;
     let plan = card["planPayload"].clone();
+    // Not a plan: a due sentence that waits for the user's click.
+    if super::store::is_held_turn(&card) {
+        return super::unattended::start(state, session_id, &card, req).await;
+    }
     let workspace = session["workspacePath"].as_str().unwrap_or_default().to_string();
     // This approval lets the results into the user's own files: it must say which version they saw.
     if req.get("revisionCount").is_none_or(Value::is_null) && work::needs_card(state, &workspace).await {

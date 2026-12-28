@@ -78,7 +78,8 @@ pub(crate) async fn recompute(state: &Shared, session_id: &str, completed: Optio
             // With a newer run, which has told its own end, this one says only that nobody works any more.
             let newest = at + 1 == runs.len();
             // The session is at rest since the end was stored, and may have been asked for something new since.
-            let went_on = ["PLANNING", "AWAITING_PLAN_APPROVAL"].contains(&session["planStatus"].as_str().unwrap_or_default());
+            let went_on = ["PLANNING", super::store::AWAITING_PLAN, super::store::AWAITING_START]
+                .contains(&session["planStatus"].as_str().unwrap_or_default());
             if went_on || !newest && session["planStatus"] != "EXECUTING" {
                 return Ok((!newest).then_some(session));
             }
