@@ -187,7 +187,14 @@ test('重连拉取快照，合并加载期间的更新，忽略旧连接的迟�
   const stale = Promise.withResolvers();
   const current = { ...preview, revision: 4 };
   let reads = 0;
-  globalThis.fetch = async () => ++reads === 1 ? stale.promise : Response.json([current]);
+  // 推送来的任务没带轮次：另外整读一次会话去核对（store/runPlaces.ts），和恢复记录的次数分开数。
+  let whole = 0;
+  globalThis.fetch = async (path) => {
+    if (String(path).endsWith('/recoveries')) return ++reads === 1 ? stale.promise : Response.json([current]);
+    assert.equal(path, '/api/sessions/s%2F1?timeline=1');
+    whole++;
+    return Response.json({ session: { session, messages: [], memories: [], threads: [{ id: 'tid', sessionId: session.id, status: 'RUNNING', runId: 'r#1' }] } });
+  };
   state().connectWs();
   ws.onopen();
   assert.equal(reads, 1);
@@ -207,6 +214,8 @@ test('重连拉取快照，合并加载期间的更新，忽略旧连接的迟�
   await new Promise(resolve => setTimeout(resolve, 500));
   assert.equal(reads, 3);
   assert.equal(state().recoveryLoading, false);
+  assert.equal(whole, 1);
+  assert.deepEqual(state().threads.map(t => [t.id, t.runId, t.status]), [['tid', 'r#1', 'DONE']]);
 });
 
 test('续做确认展示复用提交、重试成员和预算，改派确认展示原成员和拟派成员', async () => {
