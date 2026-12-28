@@ -122,6 +122,7 @@ ones in [`process.md`](../../docs/kernel-contract/process.md). The crate forbids
 | `repair.rs` | `repair.ts` `repairReasons` | a failed check that names one delivered file goes back to that file's task |
 | `cleaner.rs` | `cli-output-cleaner.ts` | the answer a receipt keeps: Claude stream-json, Codex final section, the noise filter |
 | `control.rs` | `ops-lifecycle.ts` | `interveneThread`, `stopAll`, shutdown of runs and workers |
+| `nested.rs` | (Rust only) | refuses what lies in another work tree or repository inside of a member's own |
 | `git_run.rs` | `pty/run-integration.ts` | the candidate branch and work tree, staging an attempt, publishing (fast-forward only), target checks, recovery reconnection |
 | `orphans.rs` | (none; open-questions.md item 26) | at start, removes `agentoffice-run-*` candidate folders whose repository was deleted and that no run names |
 | `late.rs` | (none) | paid results (run ends, deliveries, reviews, plans, answers, usage): each is put down in a file under `<data>/late-verdicts` before the database is waited for, stored by a task no caller can cancel (retried with growing pauses while the write lock is taken, and at the next start), and the file goes once it is stored; stored once and never over something newer, however often a file is read and by whichever kernel: what is stored is noted in the same transaction (`app_settings`, `late_marks:<run>`); the user's stop, which goes the same way and before any plan of its session; why a run at rest cannot go on (`held_up`); the order of a start's clean-up |
@@ -144,7 +145,8 @@ Session `planStatus` while planning: `IDLE`/… ─message─▶ `PLANNING` (pro
 `AWAITING_PLAN_APPROVAL`; revise: `AWAITING_PLAN_APPROVAL` ─▶ `PLANNING` ─▶
 `AWAITING_PLAN_APPROVAL`; cancel of the last pending plan with no active thread ─▶ `IDLE`
 (progress 0); stop-all ─▶ `IDLE`. The supervisor's overlay follows: `PLANNING` 15 (20 when
-revising) ─▶ `AWAITING_PLAN_APPROVAL` 25 ─▶ none.
+revising) ─▶ `AWAITING_PLAN_APPROVAL` 25 ─▶ none. While only due sentences wait to be started
+(`planPayload.heldTurn`, no plan) both are `AWAITING_TURN_START` instead (`store::waits_for`).
 
 Each transition's database steps (card, messages, session status) run in one transaction on the
 database thread; events go out after the commit. A planner run is cancelled by a newer message in

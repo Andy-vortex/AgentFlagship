@@ -16,14 +16,15 @@ use tokio::sync::{Mutex, OwnedMutexGuard};
 
 use super::jobs;
 use super::lock::{self, FileLock};
-use super::mirror::MirrorError;
+use super::mirror::{self, MirrorError};
 use super::registry::{self, LocalProject, Status};
 use super::scan::Native;
-use super::{ProjectKind, classify, undo};
+use super::{ProjectKind, classify, files, undo};
 use crate::error::{ApiError, ApiResult};
-use crate::orchestrator::managed::approval_workspace;
+use crate::orchestrator::managed::{approval_facts, approval_workspace, not_checked};
 use crate::orchestrator::recovery;
 use crate::server::Shared;
+use crate::worktree::{Answers, NoAnswer};
 use crate::{logging, repo};
 
 /// `targetKind` of a run on a local folder project; a Git run has no such key.
@@ -72,7 +73,7 @@ async fn registered(state: &Shared, folder: &str) -> Result<Option<LocalProject>
     if registry::in_place(&path) && registry::git_marker(&path).is_some() {
         return Ok(None);
     }
-    let kind = state.db.call(move |conn| Ok(classify(conn, &path)?)).await.map_err(|e| e.message)?;
+    let kind = state.db.call(move |conn| Ok(classify(conn, &path)?)).await.map_err(|e| e.told_of("读取项目记录"))?;
     Ok(match kind {
         ProjectKind::LocalFolder(project) => Some(*project),
         ProjectKind::Git { .. } | ProjectKind::Unregistered => None,
@@ -167,11 +168,25 @@ pub async fn claim(state: &Shared, project: &LocalProject, deleting: bool) -> Ap
     }
 }
 
-/// Marks a run as working on the project for every other process, until the lock is dropped.
+/// Marks a run as working on the project for every other process, until the lock is dropped. Every run
+/// on a local folder passes here before a member starts, also one that goes on after an interruption and
+/// is not synced: its copy may be from a version that let the user's global git settings lose results.
 pub async fn mark(state: &Shared, project: &LocalProject, run_id: &str) -> Result<FileLock, String> {
+    own_lists(state, project).await.map_err(|e| {
+        let what = "没法让程序里保存的那一份不受你电脑上的全局 git 忽略清单和属性文件影响";
+        match e {
+            MirrorError::Blocked(why) => format!("{what}：{why}为免漏收成果，没有开始；你的文件夹没有改动。"),
+            e => format!("{what}：{e}。为免漏收成果，没有开始；你的文件夹没有改动，请重试。"),
+        }
+    })?;
     let (data_dir, id, run_id) = (state.data_dir.clone(), project.id.clone(), run_id.to_string());
     let marked = tokio::task::spawn_blocking(move || lock::run(&data_dir, &id, &run_id)).await.map_err(|e| e.to_string())?;
     marked.map_err(|e| no_lock(&e))?.ok_or_else(|| "这一轮任务正在另一个进程里执行，没有重复开始。".into())
+}
+
+async fn own_lists(state: &Shared, project: &LocalProject) -> Result<(), MirrorError> {
+    let base = files::base(&state.data_dir, &project.id).ok_or_else(|| MirrorError::Io("not a project id".into()))?;
+    mirror::only_own_lists(&mirror::Area::new(&base, &project.root_path)?).await
 }
 
 /// A local folder project held for one approval: nothing else syncs or writes it back meanwhile.
@@ -267,7 +282,7 @@ pub async fn planning(state: &Shared, folder: &str) -> Result<Planning, String> 
     };
     let copy = copy_of(&project)?;
     let synced = match taken {
-        Ok(Ok(turn)) => Hold { project: project.clone(), turn: Arc::new(turn) }.sync(state).await.map(|_| ()),
+        Ok(Ok(turn)) => Hold { project: project.clone(), turn: Arc::new(turn) }.update(state).await.map(|_| ()),
         Ok(Err(why)) => Err(why),
         Err(_) => Err("这个文件夹正在导入、刷新或派工。".into()),
     };
@@ -279,11 +294,12 @@ pub async fn planning(state: &Shared, folder: &str) -> Result<Planning, String> 
     Ok(Planning { folder: copy, note })
 }
 
-/// `hold` and `sync` in one step, for a plan that needs no card.
-pub async fn approve_now(state: &Shared, folder: &str) -> Result<Option<(Hold, Map<String, Value>)>, String> {
-    let Some(hold) = hold(state, folder).await? else { return Ok(None) };
+/// The facts to record for a plan that needs no card, with the hold of a local folder project; a Git
+/// project has none. `Err` when it cannot start now.
+pub async fn approve_now(state: &Shared, folder: &str) -> Result<(Option<Hold>, Map<String, Value>), String> {
+    let Some(hold) = hold(state, folder).await? else { return Ok((None, approval_facts(folder).await?)) };
     let facts = hold.sync(state).await?;
-    Ok(Some((hold, facts)))
+    Ok((Some(hold), facts))
 }
 
 impl Hold {
@@ -324,30 +340,44 @@ impl Hold {
         if undo::took_back(state, &self.project, previous).await? {
             return Ok(false);
         }
-        let git = async |args: &[&str]| crate::worktree::git_limited(&self.project.mirror_path, args, GIT_LIMIT).await;
-        let head = git(&["rev-parse", "--verify", "HEAD"]).await;
-        let head = head.stdout.trim();
+        let (answers, copy) = (Answers::within(GIT_LIMIT), self.project.mirror_path.as_path());
+        // No answer is not a "no": the plan stays as it is and can be approved again.
+        let silent = |silent: NoAnswer| not_checked(&silent);
+        let head = answers.head(copy).await.map_err(silent)?;
         if head == previous {
             return Ok(true);
         }
-        if !git(&["merge-base", "--is-ancestor", previous, "HEAD"]).await.ok {
+        if !answers.are_commits(copy, &[previous]).await.map_err(silent)?
+            || !answers.contains(copy, &head, previous).await.map_err(silent)?
+        {
             return Ok(false);
         }
-        let (most, range) = (format!("--max-count={}", MAX_SYNCS + 1), format!("{previous}..{head}"));
-        let between = git(&["rev-list", &most, &range]).await;
-        let shas: Vec<String> = between.stdout.lines().map(str::to_string).collect();
-        if !between.ok || shas.is_empty() || shas.len() > MAX_SYNCS {
+        let shas = answers.between(copy, previous, &head, MAX_SYNCS + 1).await.map_err(silent)?;
+        if shas.is_empty() || shas.len() > MAX_SYNCS {
             return Ok(false);
         }
         let id = self.project.id.clone();
         state.db.call(move |conn| Ok(registry::all_syncs(conn, &id, &shas)?)).await.map_err(|e| e.message)
     }
 
-    /// Brings the mirror up to date with the user's folder and returns the facts an approval
-    /// records: those of `approval_workspace` for the mirror, and what kind of target this is.
-    /// Refused while a run of this project still works or waits for the user's decision, because its
-    /// merge needs `main` unmoved.
+    /// Brings the mirror up to date with the user's folder (`update`) and returns the facts an
+    /// approval records: those of `approval_workspace` for the mirror, and what kind of target this is.
     pub async fn sync(&self, state: &Shared) -> Result<Map<String, Value>, String> {
+        let head = self.update(state).await?;
+        let mut facts = approval_workspace(&self.git_folder()).await?;
+        let found = facts.get("originalSha").and_then(Value::as_str);
+        if found != Some(head.as_str()) {
+            // Git did answer: a silent one is refused above, in its own words.
+            logging::warn("LOCAL", "内部副本核对不上", json!({ "project": self.project.id, "expected": head, "found": found }));
+            return Err("程序里保存的那一份核对不上，请重试；你的文件夹没有改动。".into());
+        }
+        facts.insert("targetKind".into(), json!(LOCAL_FOLDER));
+        Ok(facts)
+    }
+
+    /// Brings the mirror up to date with the user's folder; its commit. Refused while a run of this
+    /// project still works or waits for the user's decision, because its merge needs `main` unmoved.
+    async fn update(&self, state: &Shared) -> Result<String, String> {
         match busy(state, &self.project).await? {
             None => {}
             Some(Busy::Working) => return Err("这个文件夹还有一轮任务没结束，请等它结束或取消后再批准新的方案。".into()),
@@ -369,19 +399,7 @@ impl Hold {
             let _turn = turn;
             runtime.block_on(bring_up_to_date(&st, &project, &cancel))
         });
-        let head = synced.await.map_err(|e| format!("更新程序里保存的那一份时中断了: {e}"))??;
-        let asked = std::time::Instant::now();
-        let mut facts = approval_workspace(&self.git_folder()).await;
-        let found = facts.get("originalSha").and_then(Value::as_str);
-        if found != Some(head.as_str()) {
-            // `found` of nothing with some five seconds gone is a `git` that did not answer in time.
-            let elapsed = u64::try_from(asked.elapsed().as_millis()).unwrap_or(u64::MAX);
-            let fields = json!({ "project": self.project.id, "expected": head, "found": found, "elapsedMs": elapsed });
-            logging::warn("LOCAL", "内部副本核对不上", fields);
-            return Err("程序里保存的那一份核对不上，请重试；你的文件夹没有改动。".into());
-        }
-        facts.insert("targetKind".into(), json!(LOCAL_FOLDER));
-        Ok(facts)
+        synced.await.map_err(|e| format!("更新程序里保存的那一份时中断了: {e}"))?
     }
 }
 
@@ -493,6 +511,7 @@ fn told(error: &MirrorError) -> String {
             format!("你的文件夹现在有 {} 个文件，超出了你同意过的大小，需要你先在项目里刷新并重新确认。", r.total_files)
         }
         MirrorError::HalfWritten(why) => why.clone(),
+        MirrorError::Blocked(why) => format!("更新程序里保存的那一份没有成功：{why}你的文件夹没有改动。"),
         MirrorError::Refused(_) => "你的文件夹现在太大，不能派工；请先把不需要的大文件夹加入忽略。".into(),
         e => format!("更新程序里保存的那一份没有成功：{e}。你的文件夹没有改动，请重试。"),
     }

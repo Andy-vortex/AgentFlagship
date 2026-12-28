@@ -264,7 +264,8 @@ test('wording: the page always shows the state and the two standing facts, also 
   assert.match(tab, /org\.enforced \? ORG_TEXT\.active : ORG_TEXT\.inactive\b/);
   assert.equal(tab.match(/<AlwaysTrue \/>/g)?.length, 2);
   // Saving never switches enforcement on by itself.
-  assert.match(tab, /await send\(org\.enforced\)/);
+  assert.match(tab, /await send\(org\.enforced, acknowledge\)/);
+  assert.equal(tab.match(/\bsend\(/g)?.length, 2, 'an ordinary save and the switch, no other');
 });
 
 test('wording: a salary factor is typed in one place and ticked in three, and no page calls a position a mere title', () => {

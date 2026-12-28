@@ -74,8 +74,7 @@ async fn x3_callers_that_go_away_leave_no_lock_and_a_usable_mirror() {
         std::fs::write(f.user.join("别的.txt"), format!("{i}\n")).unwrap();
         let _ = tokio::time::timeout(Duration::from_millis(ms), work::approve_now(&f.state, &folder)).await;
     }
-    let held =
-        tokio::time::timeout(Duration::from_secs(60), work::approve_now(&f.state, &folder)).await.expect("deadlock").unwrap().unwrap();
+    let held = tokio::time::timeout(Duration::from_secs(60), work::approve_now(&f.state, &folder)).await.expect("deadlock").unwrap();
     assert_eq!(held.1["originalSha"], json!(f.head().await));
     assert_eq!(git(&f.mirror, &["show", "HEAD:别的.txt"]).await, "5");
     assert_eq!(git(&f.mirror, &["status", "--porcelain"]).await, "");
@@ -229,7 +228,7 @@ async fn a_run_in_another_process_keeps_the_copy_where_it_is() {
 async fn an_approved_run_starts_only_under_the_hold_of_its_approval() {
     let f = Fixture::new("l4b-handover").await;
     let folder = f.user.to_string_lossy().into_owned();
-    let (hold, facts) = work::approve_now(&f.state, &folder).await.unwrap().unwrap();
+    let (hold, facts) = work::approve_now(&f.state, &folder).await.unwrap();
     let (sid, mut record) = (f.session.clone(), facts);
     record.insert("sessionId".into(), json!(sid));
     record.insert("phase".into(), json!("PREPARING"));
@@ -239,7 +238,7 @@ async fn an_approved_run_starts_only_under_the_hold_of_its_approval() {
     let refused = dispatch(&f.state, &f.session, &[task()], "改说明", options(None)).await.unwrap_err();
     assert!(refused.contains("没有继续占住"), "{refused}");
     assert!(f.state.orchestrator.registry().all().is_empty());
-    dispatch(&f.state, &f.session, &[task()], "改说明", options(Some(hold))).await.unwrap();
+    dispatch(&f.state, &f.session, &[task()], "改说明", options(hold)).await.unwrap();
     assert_eq!(f.state.orchestrator.registry().all().len(), 1);
     assert!(lock::project(&f.data, &project(&f).await.id).unwrap().is_some(), "given back once the run is registered");
     f.end().await;
@@ -292,6 +291,49 @@ async fn a_resumed_run_waits_for_its_turn_too() {
     assert!(waited.is_err(), "{waited:?}");
     assert!(f.state.orchestrator.registry().all().is_empty());
     drop(foreign);
+    f.end().await;
+}
+
+// A run that goes on after an update is not synced first; its copy is from a version that let the user's
+// global ignore list hide what members write. It gets its own list before anybody works, or nobody does.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_resumed_run_on_an_old_copy_works_with_the_copys_own_ignore_list() {
+    let f = Fixture::new("dlv3-resumed").await;
+    let (file, lock) = (f.mirror.join(".git/agentoffice-no-ignores"), f.mirror.join(".git/config.lock"));
+    git(&f.mirror, &["config", "--local", "--unset", "core.excludesFile"]).await;
+    std::fs::remove_file(&file).unwrap();
+    // With a record of its own a run is a resumed one: it is not synced.
+    let record = json!({"sessionId": f.session.clone(), "phase": "INTERRUPTED"});
+    f.state.db.call(move |conn| crate::orchestrator::runs::save_run(conn, "run_resumed", &record)).await.unwrap();
+    let resume = || DispatchOptions { run_id: "run_resumed".into(), recovery: Some((None, vec![])), ..Default::default() };
+    std::fs::write(&lock, "").unwrap();
+    let refused = dispatch(&f.state, &f.session, &[task()], "改说明", resume()).await.unwrap_err();
+    assert!(refused.contains("忽略清单") && refused.contains("没有开始"), "{refused}");
+    assert!(refused.contains("config.lock") && refused.contains("删掉这个锁文件") && !refused.contains("请重试"), "{refused}");
+    let refused = work::approve_now(&f.state, &f.user.to_string_lossy()).await.map(|_| ()).unwrap_err();
+    assert!(refused.contains("config.lock") && refused.contains("删掉这个锁文件") && !refused.contains("请重试"), "{refused}");
+    assert!(f.state.orchestrator.registry().all().is_empty());
+    std::fs::remove_file(&lock).unwrap();
+    // How far this made-up run gets does not matter here: the copy is right before any member starts.
+    let _ = dispatch(&f.state, &f.session, &[task()], "改说明", resume()).await;
+    let set = git(&f.mirror, &["config", "--local", "--get-all", "core.excludesFile"]).await;
+    assert_eq!((std::path::PathBuf::from(set), std::fs::read(&file).unwrap()), (file, vec![]));
+    f.end().await;
+}
+
+// The settings are right and lead git to our own files, but somebody wrote rules into them.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_run_that_is_not_synced_starts_with_empty_lists() {
+    let f = Fixture::new("dlv3-mark").await;
+    let project = work::find(&f.state, &f.user.to_string_lossy()).await.unwrap().unwrap();
+    let files = ["agentoffice-no-ignores", "agentoffice-no-attributes"].map(|name| f.mirror.join(".git").join(name));
+    for file in &files {
+        std::fs::write(file, "*.log merge=ours\n").unwrap();
+    }
+    drop(work::mark(&f.state, &project, "run_marked").await.unwrap());
+    for file in &files {
+        assert_eq!(std::fs::read_to_string(file).unwrap(), "", "{}", file.display());
+    }
     f.end().await;
 }
 
@@ -394,9 +436,13 @@ async fn a_mention_refused_in_a_git_project_leaves_nobody_working() {
     let f = Fixture::new("lf2-mention-git").await;
     let repo = crate::util::test_dir("lf2-mention-repo");
     git(&repo, &["init", "-q", "-b", "main"]).await;
-    for (before, after) in
-        [("COMPLETED", "COMPLETED"), ("AWAITING_PLAN_APPROVAL", "AWAITING_PLAN_APPROVAL"), ("PLANNING", "IDLE"), ("EXECUTING", "IDLE")]
-    {
+    for (before, after) in [
+        ("COMPLETED", "COMPLETED"),
+        ("AWAITING_PLAN_APPROVAL", "AWAITING_PLAN_APPROVAL"),
+        ("AWAITING_TURN_START", "AWAITING_TURN_START"),
+        ("PLANNING", "IDLE"),
+        ("EXECUTING", "IDLE"),
+    ] {
         let (sid, path) = (f.session.clone(), repo.to_string_lossy().into_owned());
         let sql = "UPDATE sessions SET workspace_path = ?2, plan_status = ?3 WHERE id = ?1";
         f.state.db.call(move |conn| Ok(conn.execute(sql, [&sid, &path, before])?)).await.unwrap();

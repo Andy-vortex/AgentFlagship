@@ -194,6 +194,8 @@ pub enum Confirmation {
     Unconfirmed { since_ms: i64, reason: String, pids: Vec<u32> },
     /// The tree is gone.
     Confirmed,
+    /// The leader is gone. The start was degraded, so nobody can tell whether whatever it started is.
+    LeaderOnly,
     /// Given up after [`contain::common::EXIT_CONFIRM_LIMIT`] or on request; `pids` survived.
     Abandoned { reason: String, pids: Vec<u32> },
 }
@@ -224,7 +226,23 @@ pub type PtyEvents = Arc<dyn Fn(PtyEvent) + Send + Sync>;
 pub enum PtyError {
     Exists,
     CommandLineTooLong(crate::process::cmdline::TooLong),
+    /// No file could be opened any more; the words for the user.
+    NoOpenFiles(String),
     Spawn(String),
+}
+
+impl PtyError {
+    /// `what` did not work. The alternate form of an `anyhow` error has the system's own error at its end.
+    fn failed(what: &str, error: impl std::fmt::Display) -> PtyError {
+        let text = format!("{what}: {error:#}");
+        match crate::open_files::reason(&text) {
+            Some(reason) => {
+                logging::warn("PTY", "打开的文件到了上限，执行器没有启动", json!({ "error": text }));
+                PtyError::NoOpenFiles(reason)
+            }
+            None => PtyError::Spawn(format!("{what}: {error}")),
+        }
+    }
 }
 
 impl std::fmt::Display for PtyError {
@@ -232,7 +250,7 @@ impl std::fmt::Display for PtyError {
         match self {
             PtyError::Exists => write!(f, "这个终端已经在运行"),
             PtyError::CommandLineTooLong(t) => write!(f, "命令行太长（{} / 上限 {}）", t.units, t.limit),
-            PtyError::Spawn(message) => write!(f, "{message}"),
+            PtyError::Spawn(message) | PtyError::NoOpenFiles(message) => write!(f, "{message}"),
         }
     }
 }
@@ -530,7 +548,7 @@ impl PtyManager {
                 }
             };
         args.extend(spec.args.iter().map(OsString::from));
-        let plan = containment::begin(program.clone(), args.clone()).map_err(|e| PtyError::Spawn(format!("无法准备进程收容: {e}")))?;
+        let plan = containment::begin(program.clone(), args.clone()).map_err(|e| PtyError::failed("无法准备进程收容", e))?;
         #[cfg(windows)]
         {
             let check = |p: &OsString, a: &[OsString]| -> Result<(), crate::process::cmdline::TooLong> {
@@ -581,14 +599,14 @@ impl PtyManager {
             Ok(pair) => pair,
             Err(e) => {
                 plan.abandon();
-                return Err(PtyError::Spawn(format!("无法创建终端: {e}")));
+                return Err(PtyError::failed("无法创建终端", e));
             }
         };
         let child = match pair.slave.spawn_command(command) {
             Ok(child) => child,
             Err(e) => {
                 plan.abandon();
-                return Err(PtyError::Spawn(format!("无法启动进程: {e}")));
+                return Err(PtyError::failed("无法启动进程", e));
             }
         };
         // Pinned before anything else: from here on nothing reaps the child but `release`.
@@ -596,7 +614,7 @@ impl PtyManager {
             Ok(contained) => Arc::new(contained),
             Err(e) => {
                 logging::warn("PTY", "无法收容终端进程", json!({ "id": spec.id, "error": e.to_string() }));
-                return Err(PtyError::Spawn(format!("无法收容执行器进程: {e}")));
+                return Err(PtyError::failed("无法收容执行器进程", e));
             }
         };
         // The kernel keeps no handle to the terminal's child side, so its reader ends when the
@@ -616,7 +634,7 @@ impl PtyManager {
                     fallback.kill_tree();
                     let _ = fallback.release();
                 }
-                return Err(PtyError::Spawn(format!("无法读取终端: {error}")));
+                return Err(PtyError::failed("无法读取终端", error));
             }
         };
         let writer = pair.master.take_writer().ok();
@@ -1155,6 +1173,11 @@ impl Watched {
         self.0.abandon.send_replace(true);
     }
 
+    /// Whether it runs without the containment that knows every process of its tree.
+    pub fn is_degraded(&self) -> bool {
+        self.0.contained.containment() == Containment::Degraded
+    }
+
     /// The pid of the started process (the shim on Windows and Linux, the CLI on macOS).
     pub fn pid(&self) -> Option<u32> {
         self.0.pid
@@ -1302,6 +1325,10 @@ fn finalize_confirmation(
     }
     if release.confirmed {
         confirm.send_replace(Confirmation::Confirmed);
+        false
+    } else if release.leader_only {
+        // No sign of a survivor, and nobody will ever know more: that is said, and the work is kept.
+        confirm.send_replace(Confirmation::LeaderOnly);
         false
     } else {
         let reason = match release.remaining {

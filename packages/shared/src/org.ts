@@ -324,7 +324,9 @@ export interface PutOrgRequest {
   /**
    * Turning enforcement on with error-level diagnostics needs each of their codes here; otherwise 409
    * ORG_NOT_READY. It must be the only change of its request (400 INVALID_ORG, path `enforced`), so a
-   * template or an import never brings it along. While nothing applies positions it is always 409 ORG_NOT_READY.
+   * template or an import never brings it along. While it is on, a write needs the codes of the error-level
+   * diagnostics it adds (one about other members than before counts as added), otherwise the same 409; its
+   * `diagnostics` are all there would be, also those there were before. While nothing applies positions it is always 409 ORG_NOT_READY.
    */
   acknowledge?: OrgDiagnosticCode[];
   /**
@@ -492,14 +494,14 @@ export const ORG_ERROR_CODES = [
   'ORG_PAY_NOT_CONFIRMED',     // 409, with `payDifferences`: a stored salary multiplier would change without its row in `payChanges`
   'MEMBER_NOT_FOUND',          // 404, GET effective for an unknown id
   'SUPERVISOR_NOT_PERMITTED',  // 409, a member without P1 would lead a session: create it, take it over, plan again
-  'ORG_NO_WORKERS',            // 409, plan/revise when no member may be given a task of the plan
-  'ORG_ASSIGNMENT_REFUSED',    // 409, plan approval assigns a task against a position
+  'ORG_NO_WORKERS',            // 409, plan/revise when no member may be given a task of the plan; plan approval when nobody may do one of its tasks
+  'ORG_ASSIGNMENT_REFUSED',    // 409, with `refusals`: plan approval assigns a task against a position
 ] as const;
 export type OrgErrorCode = (typeof ORG_ERROR_CODES)[number];
 
 /** Which rule refused (ruling Q9: tell the user which limit stopped it and where to change it). */
 export type OrgRefusalRule = OrgGrantCode | 'G1' | 'G2';
-/** Body detail of 409 ORG_ASSIGNMENT_REFUSED, one per refused task. */
+/** One of `refusals` in the body of 409 ORG_ASSIGNMENT_REFUSED, and of `PlanLimits.refused`: one per refused task. */
 export interface OrgAssignmentRefusal {
   taskId: string;
   agentId: string;

@@ -4,8 +4,8 @@
 //! Two ways to stand in front of a CLI ([`crate::common::ShimStdio`]): on Linux, either on a
 //! pseudoterminal for executor terminals (the kernel starts it through portable-pty, so it is the
 //! session leader), or with plain pipes for the process layer (the caller starts it as the leader
-//! of a new process group); on macOS, plain pipes only (executor terminals start directly without
-//! a shim). In order it:
+//! of a new process group); on macOS, plain pipes only (executor terminals start directly, with
+//! a [guard](../macos/guard/index.html) beside them that acts only once the kernel is dead). In order it:
 //!
 //! 1. reads [`SHIM_ADDR_ENV`] and [`SHIM_KEY_ENV`] (both are kept out of the CLI's environment);
 //! 2. ignores `SIGHUP`, `SIGTERM`, `SIGINT` and `SIGQUIT` for itself (K1v V12: a Ctrl+C on the
@@ -44,6 +44,10 @@ fn say(text: &str) {
 /// The shim entry for `main`: `None` when `argv` (arguments without the program name) is not a
 /// shim command line; otherwise runs the shim and returns its exit code.
 pub fn divert(argv: &[OsString]) -> Option<i32> {
+    #[cfg(target_os = "macos")]
+    if let Some(code) = crate::macos::guard::divert(argv) {
+        return Some(code);
+    }
     match ShimLine::parse(argv)? {
         Ok(args) => Some(run(args)),
         Err(reason) => {
@@ -66,6 +70,9 @@ pub fn run(args: ShimLine) -> i32 {
     say("the containment shim only exists on Linux and macOS");
     SHIM_SETUP_FAILED
 }
+
+#[cfg(target_os = "macos")]
+pub(crate) use unix::ignore_shielded;
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod unix {
@@ -104,7 +111,7 @@ mod unix {
     /// The four signals the shim ignores for itself and resets for the CLI (2.2, K1v V12).
     const SHIELDED: [libc::c_int; 4] = [libc::SIGHUP, libc::SIGTERM, libc::SIGINT, libc::SIGQUIT];
 
-    fn ignore_shielded() {
+    pub(crate) fn ignore_shielded() {
         for sig in SHIELDED {
             // SAFETY: installing SIG_IGN for a catchable signal has no memory effects and is
             // always valid; no handler function is involved.

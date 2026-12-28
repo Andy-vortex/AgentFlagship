@@ -29,7 +29,7 @@ use crate::{logging, routes};
 use rusqlite::Connection;
 
 /// Protocol version of the contract this kernel implements (`info.version` of openapi.yaml).
-pub const PROTOCOL_VERSION: i64 = 2;
+pub const PROTOCOL_VERSION: i64 = 3;
 /// Largest JSON request body.
 pub const JSON_BODY_LIMIT: usize = 2 * 1024 * 1024;
 

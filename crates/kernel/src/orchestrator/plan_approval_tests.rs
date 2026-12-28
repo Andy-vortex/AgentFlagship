@@ -18,7 +18,7 @@ use crate::secret::SecretBox;
 use crate::server::{AppState, Hub, Shared};
 use crate::{code_index, install, quota, relays, repo, skills};
 
-use super::recovery_matrix_tests::{SEQ, TempRoot};
+use super::recovery_matrix_tests::{SEQ, TempRoot, git};
 
 struct ApprovalFixture {
     _guard: TempRoot,
@@ -31,11 +31,16 @@ impl ApprovalFixture {
     async fn new() -> Self {
         let n = SEQ.fetch_add(1, Ordering::Relaxed);
         let root = std::env::temp_dir().join(format!("af-approve-{}-{n}", std::process::id()));
+        std::fs::create_dir(&root).expect("a temp folder of its own");
         let home = root.join("home");
         let data_dir = home.join(".agenthub");
         let workspace = root.join("ws");
         std::fs::create_dir_all(&data_dir).unwrap();
         std::fs::create_dir_all(&workspace).unwrap();
+        // Only a project a run can start on takes an approval.
+        git(&workspace, &["init", "-q", "-b", "main"]);
+        let who = ["-c", "user.name=T", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false"];
+        git(&workspace, &[&who[..], &["commit", "-q", "--allow-empty", "-m", "first"]].concat());
         let guard = TempRoot(root);
 
         let opened = db::open_database(&data_dir).unwrap();
@@ -267,7 +272,9 @@ async fn approval_copies_stage_one_planning_attempts_into_run_calls() {
     approve::as_shown(&f.state, &f.session_id, &json!({"planId": "plan_calls"})).await.unwrap();
     let run = f.state.db.call(|conn| runs::get_run(conn, "run_plan_calls")).await.unwrap().unwrap();
     let calls = run["calls"].as_array().unwrap();
-    assert_eq!(calls.len(), 2, "calls={calls:?}");
+    // The approval is answered when a member was started, whose own call comes after these.
+    assert_eq!(calls.iter().filter(|c| c["kind"] == "plan").count(), 2, "calls={calls:?}");
+    assert!(calls[2..].iter().all(|c| c["role"] == "worker"), "calls={calls:?}");
     assert_eq!(calls[0]["status"], "failed");
     assert_eq!(calls[1]["status"], "completed");
     f.shutdown().await;

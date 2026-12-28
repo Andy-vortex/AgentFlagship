@@ -95,6 +95,8 @@ test('facts: each change of state gives its own fact', () => {
     factsBetween([member('a', 'working')], [member('a', 'waitingUser', { action: approvalAction })]),
     [{ memberId: 'a', fact: { kind: 'approval' } }],
   );
+  // A due sentence that was not begun is no plan, and nobody says so.
+  assert.deepEqual(factsBetween([member('a', 'working')], [member('a', 'waitingUser', { action: { ...approvalAction, held: true as const } })]), []);
   assert.deepEqual(
     factsBetween([member('a', 'working')], [member('a', 'waitingUser', { action: receiptAction, taskTitle: '支付接口' })]),
     [{ memberId: 'a', fact: { kind: 'receipt', title: '支付接口' } }],

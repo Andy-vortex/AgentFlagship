@@ -269,10 +269,18 @@ with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_
             steps = [x.removeprefix('step ') for x in log if x.startswith('step ')]
             assert steps == ['running', 'report'], f'the panel went through {steps}, not through the reading and back to the report'
 
+        def to_the_end():
+            """「开始导入」 waits for the last line of a consent that does not fit; whether this one fits depends on the fonts."""
+            step('consent')
+            body.evaluate('e => { e.scrollTop = e.scrollHeight; }')
+            expect(page.get_by_test_id('local-folder-agree')).to_be_enabled()
+
         def agree(button):
             """Clicks it; the hash that is sent is of the very text on the screen."""
             seen = '\n'.join([dialog.locator('h2').inner_text(), *body.locator('ul').first.locator('li').all_inner_texts()])
             count = len(agreed)
+            if button == 'local-folder-agree':
+                to_the_end()
             page.get_by_test_id(button).click()
             for _ in range(100):
                 if len(agreed) > count:
@@ -297,7 +305,7 @@ with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_
         expect(dialog).to_have_count(0)
         assert page.kernel_get(url + 'api/local-projects').json() == {'projects': []}
         pick(small)
-        step('consent')
+        to_the_end()
         page.get_by_test_id('local-folder-agree').click()
         step('report')
         expect(body).to_contain_text('已纳入 2 个文件')
@@ -323,6 +331,7 @@ with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_
         pick(large)
         step('consent')
         # One press agrees once; held down until the question is there, it does not answer that as well.
+        to_the_end()
         writes.clear()
         page.get_by_test_id('local-folder-agree').focus()
         page.keyboard.down('Enter')
@@ -352,7 +361,7 @@ with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_
         print('PASS: a large folder asks, and asks again only once it is larger')
 
         pick(huge)
-        step('consent')
+        to_the_end()
         page.get_by_test_id('local-folder-agree').click()
         step('tooLarge')
         expect(page.get_by_test_id('local-folder-answer')).to_have_count(0)
@@ -461,7 +470,7 @@ with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_
         plain = dict(scannedAt=1, tier='direct', totalFiles=1284, totalBytes=812 << 20, truncated=False, largestDirs=dirs, ignored=5310,
                      leftOut={k: none for k in ('sensitive', 'tooLarge', 'cloudOnly', 'unreadable', 'links', 'unsupportedNames')},
                      notes={k: none for k in ('nestedRepos', 'readOnly', 'hardLinks', 'longPaths', 'kept')})
-        full = {**plain, 'leftOut': dict(
+        full = {**plain, 'ignoredFolders': listed('网站旧版/node_modules/', '策划/旧稿\u202e/', '一层很深的文件夹/' * 30, total=1204), 'leftOut': dict(
             sensitive=listed('.env', '网站旧版/config/credentials.json', '策划/客户 secret 清单（第三版，含各地分公司联系人的完整名单）.xlsx', include='tick'),
             tooLarge=listed(dict(path='视频素材/开场.mp4', bytes=180 << 20), dict(path='视频素材/全程.mp4', bytes=3 * gib), include='raiseLimit'),
             cloudOnly=listed('历年照片/2019/'), unreadable=listed(dict(path='预算.xlsx', reason='正被别的程序占用')),
@@ -562,9 +571,20 @@ with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_
                     if name == 'consent':
                         expect(body).to_contain_text('exFAT 或 FAT32 格式的 U 盘、移动硬盘一般能写回')
                         expect(body).to_contain_text('就会接着写完，或者恢复原样')
+                    if state[0] == 'consent':
+                        expect(body.locator('li', has_text='默认不会另存：').locator('+ li')).to_have_text(re.compile('^导入过的内容会留在这个项目的内部历史里。.*现在没有办法单独清掉。'))
                     if name == 'consent-usb':
                         expect(body).to_contain_text('（exFAT 格式）不支持安全写回：可以导入，但成员的改动写不回去')
                         expect(body).not_to_contain_text('一般能写回')
+                    if state[0] == 'noGit':
+                        expect(page.get_by_test_id('git-install-guide')).to_be_visible()
+                        expect(page.get_by_test_id('git-recheck')).to_be_enabled()
+                    if name == 'report-full':
+                        named = page.get_by_test_id('local-ignored-folders')
+                        named.locator('summary').click()
+                        expect(named.locator('li').nth(1)).to_have_text('策划/旧稿\\u202E/')
+                        expect(named).to_contain_text('还有 1,201 个没有列出')
+                        assert body.evaluate('e => e.scrollWidth <= e.clientWidth'), 'a long name widens the panel'
                     if name == 'report-clean':
                         page.get_by_test_id('local-skipped-names').locator('summary').click()
                     if name == 'too-large':
@@ -575,6 +595,10 @@ with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_
                         if name in ('consent', 'ask', 'too-large', 'failed-disk', 'report-full'):
                             no_comes_first(name)
                         held_down(name)
+                        if state[0] == 'consent':
+                            to_the_end()
+                            held_down(name + ', read to its end')
+                            body.evaluate('e => { e.scrollTop = 0; }')
                         if name == 'ask':
                             box('历年照片/').check()
                             expect(dialog.get_by_role('button', name='去掉勾选的，重新导入')).to_be_visible()
@@ -598,6 +622,101 @@ with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_
                     page.keyboard.press('Escape')
                     expect(dialog).to_have_count(0)
         assert not errors, errors
+        # A consent that does not fit says so, and is agreed to only after its last line was in sight: by the wheel, by keys
+        # alone, or in a window made larger. 1440 x 900 shows all of it.
+        now['state'] = states['consent']
+        yes, below = page.get_by_test_id('local-folder-agree'), page.get_by_test_id('local-folder-below')
+        unread = '下面还有内容，请往下看。看到最后一项，才能点「开始导入」。'
+        last = body.locator('li').last
+        last_in_sight = lambda: last.evaluate("e => e.getBoundingClientRect().bottom <= e.closest('[data-testid=local-folder-body]').getBoundingClientRect().bottom + 1")
+        top = lambda: body.evaluate('e => e.scrollTop')
+
+        def looks(name):
+            for theme in ('light', 'dark'):
+                page.evaluate("""t => { const d = document.documentElement; d.dataset.theme = t; d.classList.toggle('dark', t === 'dark'); }""", theme)
+                still()
+                assert not dialog.evaluate(LUMA), name + ': contrast below 4.5'
+                page.screenshot(path=out / f'more-{name}-{theme}.png')
+
+        def is_unread(name):
+            expect(below).to_have_text(unread)
+            expect(below).to_be_in_viewport(ratio=1)
+            expect(below.locator('svg')).to_be_visible()
+            expect(yes).to_be_disabled()
+            assert yes.evaluate('e => document.getElementById(e.getAttribute("aria-describedby")).textContent') == unread
+            expect(page.get_by_test_id('local-folder-close')).to_be_enabled()
+            assert not last_in_sight(), name + ': the last line is in sight and the button is still off'
+
+        def is_read(name, said=''):
+            expect(yes).to_be_enabled()
+            expect(below).to_have_text(said)
+            assert yes.evaluate('e => e !== document.activeElement'), name + ': the focus went to the button that agrees'
+
+        for width in (1024, 1440):
+            page.set_viewport_size({'width': width, 'height': 720})
+            pick(where)
+            step('consent')
+            still()
+            expect(dialog.locator('h2')).to_be_focused()
+            is_unread(f'{width}')
+            foot = dialog.locator('footer').bounding_box()
+            looks(f'unread-{width}x720')
+            body.hover()
+            for _ in range(60):
+                if last_in_sight():
+                    break
+                expect(yes).to_be_disabled()
+                page.mouse.wheel(0, 10)
+                still()
+            is_read('wheel')
+            expect(dialog.locator('h2')).to_be_focused()
+            assert dialog.locator('footer').bounding_box() == foot, 'the line beside the buttons moves them'
+            looks(f'read-{width}x720')
+            page.mouse.wheel(0, -2000)
+            still()
+            assert top() == 0
+            is_read('back at the top', '下面还有内容，请往下看。')
+            looks(f'back-{width}x720')
+            page.keyboard.press('Escape')
+            expect(dialog).to_have_count(0)
+        page.set_viewport_size({'width': 1024, 'height': 720})
+        count = len(agreed)
+        for key in ('ArrowDown', 'PageDown', 'Space', 'End'):
+            pick(where)
+            step('consent')
+            still()
+            page.keyboard.press('Tab')
+            expect(body).to_be_focused()
+            is_unread(key)
+            for _ in range(60):
+                if last_in_sight():
+                    break
+                page.keyboard.press(key)
+                still()
+            is_read(key)
+            expect(body).to_be_focused()
+            page.keyboard.press('Enter')
+            page.keyboard.press('Tab')
+            expect(page.get_by_test_id('local-folder-close')).to_be_focused()
+            page.keyboard.press('Tab')
+            expect(yes).to_be_focused()
+            page.keyboard.press('Escape')
+            expect(dialog).to_have_count(0)
+        pick(where)
+        step('consent')
+        still()
+        is_unread('before the window grows')
+        page.set_viewport_size({'width': 1440, 'height': 900})
+        still()
+        assert last_in_sight(), 'the consent does not fit 1440 x 900'
+        is_read('the window grew')
+        looks('fits-1440x900')
+        page.keyboard.press('Escape')
+        expect(dialog).to_have_count(0)
+        settled()
+        assert len(agreed) == count, 'reading agreed for the user'
+        assert not errors, errors
+        print('PASS: a consent that does not fit says so in words, and is agreed to only once its last line was in sight')
         # Closed by a key that stays down, the panel gives the focus back to a button of the title bar: that one does nothing.
         page.set_viewport_size({'width': 1024, 'height': 720})
         opener = page.get_by_test_id('topbar-open-workspace-button')

@@ -52,8 +52,7 @@ fn dir(f: &Fixture, place: &str) -> PathBuf {
 async fn gave_way(label: &str, by_start: bool) -> (Fixture, PathBuf) {
     let f = Fixture::new(label).await;
     f.delivered(two).await;
-    f.faults(cut(CrashPoint::AfterMovedAside(1)));
-    f.click("publish").await.unwrap_err();
+    f.cut_off(cut(CrashPoint::AfterMovedAside(1))).await;
     f.faults(TestHooks::default());
     let open = std::fs::read_dir(dir(&f, "journal")).unwrap().next().unwrap().unwrap().path();
     let aside = journal::read(&open).unwrap().ops[1].old.clone();
@@ -143,8 +142,7 @@ async fn every_further_try_still_names_them() {
     let Landing::Waiting(stopped) = publish::land(&f.state, &candidate, &run, false, || true).await else { panic!("written") };
     names(&stopped, "stopped", &[FIRST], &at);
     // Cut off in the middle, and not to be ended at the next click either.
-    f.faults(cut(CrashPoint::BeforeFinish));
-    f.click("publish").await.unwrap_err();
+    f.cut_off(cut(CrashPoint::BeforeFinish)).await;
     named(&f, "unfinished", &[FIRST], &at).await;
     f.faults(TestHooks::default());
     let held = Unreadable::new(&f.user.join(SECOND));
@@ -170,8 +168,7 @@ async fn every_further_try_still_names_them() {
 async fn every_start_still_names_them() {
     let (f, at) = gave_way("l6-left-starts", true).await;
     write(&f, FIRST, "别的\n");
-    f.faults(cut(CrashPoint::BeforeFinish));
-    f.click("publish").await.unwrap_err();
+    f.cut_off(cut(CrashPoint::BeforeFinish)).await;
     f.faults(TestHooks::default());
     let id = record(&f).await["id"].as_str().unwrap().to_string();
     let start = async |id: &str| {
@@ -215,8 +212,7 @@ async fn a_run_given_up_later_still_names_them() {
     let (f, at) = gave_way("l6-left-given-up", false).await;
     names(&settle::cancelled(record(&f).await), "stopped", &[FIRST], &at);
     write(&f, FIRST, "别的\n");
-    f.faults(cut(CrashPoint::BeforeFinish));
-    f.click("publish").await.unwrap_err();
+    f.cut_off(cut(CrashPoint::BeforeFinish)).await;
     f.faults(TestHooks::default());
     let mut half = record(&f).await;
     half["notRestored"] = json!([SECOND]);
@@ -282,8 +278,7 @@ async fn a_run_ended_right_away_says_them_in_the_session() {
 async fn a_run_ended_while_its_folder_is_away_still_names_them() {
     let (f, at) = gave_way("l6-left-end-away", false).await;
     write(&f, FIRST, "别的\n");
-    f.faults(cut(CrashPoint::BeforeFinish));
-    f.click("publish").await.unwrap_err();
+    f.cut_off(cut(CrashPoint::BeforeFinish)).await;
     f.faults(TestHooks::default());
     forget(&f).await;
     let away = PathBuf::from(format!("{}-away", f.user.display()));
@@ -307,8 +302,7 @@ async fn a_later_success_names_what_is_still_true() {
         }
         forget(&f).await;
         if how == "start" {
-            f.faults(cut(CrashPoint::AfterOp(0)));
-            f.click("publish").await.unwrap_err();
+            f.cut_off(cut(CrashPoint::AfterOp(0))).await;
             f.store(at_work).await;
             f.restart().await;
         } else {
@@ -427,8 +421,7 @@ async fn what_a_cut_off_undo_left_to_the_user_is_told_by_the_next_click() {
 async fn a_half_written_run_that_cannot_be_begun_again_stays_half_written() {
     let f = Fixture::new("l6-left-half").await;
     let run = f.delivered(two).await;
-    f.faults(cut(CrashPoint::AfterOp(0)));
-    f.click("publish").await.unwrap_err();
+    f.cut_off(cut(CrashPoint::AfterOp(0))).await;
     f.faults(TestHooks::default());
     let before = record(&f).await;
     let mut run = run;
@@ -466,8 +459,7 @@ async fn every_file_that_cannot_be_read_is_named_however_many() {
         }
     };
     let hold = || (0..12).map(|n| Unreadable::new(&f.user.join(name(n)))).collect::<Vec<_>>();
-    f.faults(cut(CrashPoint::BeforeFinish));
-    f.click("publish").await.unwrap_err();
+    f.cut_off(cut(CrashPoint::BeforeFinish)).await;
     f.faults(TestHooks::default());
     all("half", record(&f).await["message"].as_str().unwrap());
     let held = hold();
@@ -494,8 +486,7 @@ async fn a_recovery_that_fails_otherwise_does_not_blame_other_programs() {
         std::fs::write(c.join("页/里/新.txt"), "新\n").unwrap();
     })
     .await;
-    f.faults(cut(CrashPoint::AfterDirRecorded));
-    f.click("publish").await.unwrap_err();
+    f.cut_off(cut(CrashPoint::AfterDirRecorded)).await;
     f.faults(TestHooks::default());
     std::fs::write(f.user.join("页"), "用户的文件\n").unwrap();
     f.store(at_work).await;
@@ -517,8 +508,7 @@ async fn a_file_the_power_took_is_named_for_what_it_is() {
     for backup in [true, false] {
         let f = Fixture::new(&format!("l5b-took-{backup}")).await;
         f.delivered(two).await;
-        f.faults(TestHooks { no_hard_links: true, ..cut(CrashPoint::AfterMovedAside(0)) });
-        f.click("publish").await.unwrap_err();
+        f.cut_off(TestHooks { no_hard_links: true, ..cut(CrashPoint::AfterMovedAside(0)) }).await;
         let open = std::fs::read_dir(dir(&f, "journal")).unwrap().next().unwrap().unwrap().path();
         std::fs::remove_file(f.user.join(&journal::read(&open).unwrap().ops[0].old)).unwrap();
         if !backup {

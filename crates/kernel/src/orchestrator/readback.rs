@@ -23,7 +23,7 @@ use super::js_syntax;
 use super::managed::Run;
 use super::receipt::ReceiptInput;
 use super::text::{js_trim, re};
-use crate::worktree::{self, Context};
+use crate::worktree::{Answers, Context};
 
 /// Git blob id of each file a task delivered, or `deleted` (`Map<string,string>` of readback.ts).
 pub type Blobs = BTreeMap<String, String>;
@@ -77,9 +77,15 @@ fn keep(thread_id: &str, blobs: Option<Blobs>) {
 /// Reads back what the attempt wrote; an error message makes the delivery check fail. On success
 /// the blobs are kept for `take_blobs`. As in ops-receipts.ts, a task that only reads (`verify`,
 /// or an empty write scope), a thread with no assigned task and a work tree without a base commit
-/// are not read back.
+/// are not read back. Whoever delivers, nothing out of another work tree inside of its own is accepted.
 pub async fn readback(input: &ReceiptInput<'_>, ctx: &Context, files: &[Value]) -> Result<(), String> {
     let thread_id = input.thread["id"].as_str().unwrap_or_default().to_string();
+    if ctx.is_git_worktree
+        && let Err(inner) = super::nested::none_in(&ctx.execution_path, files.iter().filter_map(|f| f["path"].as_str()))
+    {
+        keep(&thread_id, None);
+        return Err(inner);
+    }
     let task = input.task;
     let read_only = task["role"] == "verify" || task["writeScope"].as_array().is_some_and(Vec::is_empty);
     let base = ctx.base_commit.clone().filter(|b| !b.is_empty());
@@ -156,12 +162,15 @@ pub fn read_back(root: &Path, task: &Value, files: &[(String, bool)], base: &str
     if files.is_empty() && scope.as_ref().is_some_and(|s| !s.is_empty()) && (role == "implement" || role == "docs") {
         return Err("未检测到本次写入，请在授权范围内提交实际文件变更".into());
     }
+    // What is inherited lies within a target, and so within the scope.
+    let outside: Vec<&str> =
+        writes.iter().copied().filter(|name| scope.as_ref().is_some_and(|s| !s.iter().any(|dir| within(name, dir)))).collect();
+    if !outside.is_empty() {
+        return Err(out_of_scope(&outside));
+    }
     let dir = super::git_run::realpath(root).map_err(|_| "执行工作树无法回读".to_string())?;
     let mut total = 0u64;
     for name in writes.iter().map(|w| w.to_string()).chain(inherited.iter().cloned()) {
-        if scope.as_ref().is_some_and(|s| !s.iter().any(|dir| within(&name, dir))) {
-            return Err("文件超出本次授权写入范围".into());
-        }
         if name.split('/').any(|p| p.is_empty() || p == "." || p == ".." || p == ".git") || name.chars().any(|c| c == '\\' || c < '\u{20}')
         {
             return Err("文件名不可核对".into());
@@ -176,6 +185,29 @@ pub fn read_back(root: &Path, task: &Value, files: &[(String, bool)], base: &str
         }
     }
     Ok(blobs)
+}
+
+/// Names the files outside of the write scope: the member reads this before the next attempt, which is
+/// paid for, and can only do better when it knows which files are meant. They may be files a tool made.
+fn out_of_scope(names: &[&str]) -> String {
+    const SHOWN: usize = 5;
+    const NAME_CHARS: usize = 160;
+    let shown: Vec<String> = names
+        .iter()
+        .take(SHOWN)
+        .map(|name| {
+            // On one line, whatever is in it.
+            let plain: String = name.chars().map(|c| if c.is_control() { '\u{fffd}' } else { c }).collect();
+            let from = plain.chars().count().saturating_sub(NAME_CHARS);
+            // The end of a long path tells more than its beginning.
+            if from == 0 { format!("「{plain}」") } else { format!("「…{}」", plain.chars().skip(from).collect::<String>()) }
+        })
+        .collect();
+    let count = if names.len() > SHOWN { format!("等 {} 个", names.len()) } else { String::new() };
+    format!(
+        "{}{count}文件超出本次授权写入范围。请只写授权范围内的文件；范围外新生成的文件（包括工具自动生成的）请在结束前删掉，改动过的原有文件请恢复原样",
+        shown.join("、")
+    )
 }
 
 /// Reads one delivered file: a regular file at its own real path (no link on the way), within the
@@ -467,35 +499,19 @@ fn json_line_column(text: &str, offset: usize) -> (usize, usize) {
 /// The staged commit `snapshot` must change exactly the files that were read back, with the same
 /// content (`DeliveryChangedError` otherwise). Read-only Git calls in `cwd`.
 pub async fn verify_staged(cwd: &Path, expected_base: &str, snapshot: &str, blobs: &Blobs) -> Result<(), GitError> {
-    let git = |args: Vec<String>| async move {
-        let args: Vec<&str> = args.iter().map(String::as_str).collect();
-        let out = worktree::git_limited(cwd, &args, GIT_TIME_LIMIT).await;
-        if out.ok {
-            Ok(out.stdout)
-        } else {
-            let detail = out.stderr.trim();
-            Err(GitError::Failed(if detail.is_empty() {
-                format!("git {} failed", args.first().unwrap_or(&""))
-            } else {
-                detail.to_string()
-            }))
-        }
-    };
-    let owned = |list: &[&str]| list.iter().map(|s| s.to_string()).collect::<Vec<_>>();
-    let changed = git(owned(&["diff", "--no-renames", "--name-only", "-z", expected_base, snapshot, "--"])).await?;
-    let actual: Vec<String> = changed.split('\0').filter(|p| !p.is_empty()).map(str::to_string).collect();
+    let answers = Answers::within(GIT_TIME_LIMIT);
+    let actual = answers.changed(cwd, expected_base, snapshot).await?;
     if actual.len() != blobs.len() {
         return Err(GitError::DeliveryChanged(actual));
     }
-    static ENTRY: LazyLock<Regex> = LazyLock::new(|| re(r"^100(?:644|755) blob ([a-f0-9]+)\t"));
     for file in actual {
-        let entry = git(owned(&["--literal-pathspecs", "ls-tree", "-z", snapshot, "--", &file])).await?;
-        let expected = blobs.get(&file).map(String::as_str);
-        if entry.is_empty() && expected == Some("deleted") {
-            continue;
-        }
-        let blob = ENTRY.captures(&entry).map(|c| c[1].to_string());
-        if blob.is_none() || blob.as_deref() != expected {
+        let entry = answers.entry(cwd, snapshot, &file).await?;
+        let same = match (&entry, blobs.get(&file).map(String::as_str)) {
+            (None, Some("deleted")) => true,
+            (Some(entry), Some(blob)) => matches!(entry.mode.as_str(), "100644" | "100755") && entry.kind == "blob" && entry.id == blob,
+            _ => false,
+        };
+        if !same {
             return Err(GitError::DeliveryChanged(vec![file]));
         }
     }
@@ -622,6 +638,15 @@ mod tests {
         list.iter().map(|(p, d)| (p.to_string(), *d)).collect()
     }
 
+    // Five are all there; from the sixth on the reader has to know that there are more.
+    #[test]
+    fn names_that_are_left_out_are_counted_from_the_first_on() {
+        let names = ["a", "b", "c", "d", "e", "f"];
+        let five = "「a」、「b」、「c」、「d」、「e」";
+        assert!(out_of_scope(&names[..5]).starts_with(&format!("{five}文件超出")), "{}", out_of_scope(&names[..5]));
+        assert!(out_of_scope(&names).starts_with(&format!("{five}等 6 个文件超出")), "{}", out_of_scope(&names));
+    }
+
     #[test]
     fn the_read_back_follows_readback_ts() {
         let dir = crate::util::test_dir("readback");
@@ -653,7 +678,20 @@ mod tests {
         assert_eq!(read(&no_targets, &[], &[]).unwrap_err(), "未检测到本次写入，请在授权范围内提交实际文件变更");
         assert_eq!(read(&task("other", Some(&["src"]), &[]), &[], &[]).unwrap(), Blobs::new());
         // Outside the scope, unreadable names, broken content.
-        assert_eq!(read(&no_targets, &[("notes.md", false)], &[]).unwrap_err(), "文件超出本次授权写入范围");
+        let outside = |files: &[(&str, bool)]| read(&no_targets, files, &[]).unwrap_err();
+        let told = "文件超出本次授权写入范围。请只写授权范围内的文件；范围外新生成的文件（包括工具自动生成的）请在结束前删掉，改动过的原有文件请恢复原样";
+        assert_eq!(outside(&[("notes.md", false)]), format!("「notes.md」{told}"));
+        // All of them at once, also behind one that is broken: each attempt is paid for.
+        assert_eq!(
+            outside(&[("src/b.json", false), (".vscode/a.json", false), ("src/a.ts", false), ("x\ny.log", false)]),
+            format!("「.vscode/a.json」、「x\u{fffd}y.log」{told}")
+        );
+        let many: Vec<String> = (0..7).map(|i| format!("junk/{i}.log")).collect();
+        let many: Vec<(&str, bool)> = many.iter().map(|name| (name.as_str(), false)).collect();
+        assert_eq!(outside(&many), format!("「junk/0.log」、「junk/1.log」、「junk/2.log」、「junk/3.log」、「junk/4.log」等 7 个{told}"));
+        let long = format!("{}/end.log", "d".repeat(400));
+        let said = outside(&[(&long, false)]);
+        assert!(said.starts_with("「…d") && said.contains("d/end.log」") && said.chars().count() < 300, "{said}");
         let anywhere = task("implement", None, &[]);
         for bad in ["src//a.ts", "./a.ts", "src/../a.ts", ".git/config", "a\\b.ts", "a\u{1}.ts"] {
             assert_eq!(read(&anywhere, &[(bad, false)], &[]).unwrap_err(), "文件名不可核对", "{bad:?}");

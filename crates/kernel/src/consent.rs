@@ -370,7 +370,8 @@ pub async fn run_package_scripts(
             .cwd(cwd)
             .env(Env::Exact(checks_env(&scratch)))
             .time_limit(limit)
-            .output(Output::Capture(CHECK_OUTPUT_BYTES));
+            .output(Output::Capture(CHECK_OUTPUT_BYTES))
+            .contain_subtree();
         let outcome = match process::run(spec).await {
             Ok(finished) => ScriptRun::Finished(finished),
             Err(error) => ScriptRun::Failed(error.to_string()),

@@ -283,3 +283,54 @@ fn the_codes_for_unsupported_are_known() {
     let kind = |code: &i32| io::Error::from_raw_os_error(*code).kind();
     assert!(sys::NO_SUCH_RENAME.iter().all(|code| !matches!(kind(code), io::ErrorKind::AlreadyExists | io::ErrorKind::NotFound)));
 }
+
+#[test]
+fn a_folder_is_the_same_one_until_it_is_made_again() {
+    let scratch = Scratch::new();
+    let folder = scratch.0.join("entry");
+    let mut seen = std::collections::HashSet::new();
+    for n in 0..30 {
+        fs::create_dir(&folder).unwrap();
+        let is = match folder_identity(&folder) {
+            // A disk that keeps no such thing says so, and never gives a number that is good for two.
+            Err(e) if e.kind() == io::ErrorKind::Unsupported => return eprintln!("SKIPPED: {e}"),
+            is => is.unwrap(),
+        };
+        fs::write(folder.join("gitdir"), "x").unwrap();
+        fs::write(folder.join("locked"), "x").unwrap();
+        fs::remove_file(folder.join("locked")).unwrap();
+        fs::rename(&folder, scratch.0.join("away")).unwrap();
+        fs::rename(scratch.0.join("away"), &folder).unwrap();
+        assert_eq!(folder_identity(&folder).unwrap(), is, "{n}");
+        // The number may come again at once, and so may the name; together with the time they do not, once the clock of
+        // the disk has gone on.
+        let probe = scratch.0.join("probe");
+        let made = fs::metadata(&folder).unwrap().created().unwrap();
+        loop {
+            fs::create_dir(&probe).unwrap();
+            let now = fs::metadata(&probe).unwrap().created().unwrap();
+            fs::remove_dir(&probe).unwrap();
+            if now != made {
+                break;
+            }
+        }
+        fs::remove_dir_all(&folder).unwrap();
+        assert!(seen.insert(is), "{n}");
+    }
+}
+
+#[test]
+fn only_a_folder_has_an_identity() {
+    let scratch = Scratch::new();
+    let (file, link) = (scratch.0.join("file"), scratch.0.join("link"));
+    fs::write(&file, "x").unwrap();
+    assert_eq!(folder_identity(&file).unwrap_err().kind(), io::ErrorKind::NotADirectory);
+    assert_eq!(folder_identity(&scratch.0.join("gone")).unwrap_err().kind(), io::ErrorKind::NotFound);
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(&scratch.0, &link).unwrap();
+    #[cfg(windows)]
+    if std::os::windows::fs::symlink_dir(&scratch.0, &link).is_err() {
+        return eprintln!("SKIPPED links: no right to make one");
+    }
+    assert_eq!(folder_identity(&link).unwrap_err().kind(), io::ErrorKind::NotADirectory);
+}

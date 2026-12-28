@@ -2,11 +2,12 @@ import type {
   AgentInfo,
   ChatMessage,
   PlanPayload,
+  PlanStatus,
   ThreadNode,
   ThreadStatus,
 } from '@agent-office/shared';
 import { UI_TERMS, joinWithName } from '../components/uiNames.ts';
-import { plainGitStart } from './gitStartText.ts';
+import { plainGitStart, tellsNextStep } from './gitStartText.ts';
 import type { OfficeMember } from '../office3d/logic/members.ts';
 import { isAtWork, isPartlyPaused, isPaused, partlyAmong, stateNamed, stateOf, stateOfAgent } from './shownStatus.ts';
 
@@ -119,7 +120,7 @@ function pickThread(own: ThreadNode[]): ThreadNode | undefined {
 
 function shortReason(text: string | undefined): string {
   const line = plainGitStart((text ?? '').replace(/\s+/g, ' ').trim());
-  return line.length > 40 ? line.slice(0, 39) + '…' : line;
+  return line.length > 40 && !tellsNextStep(line) ? line.slice(0, 39) + '…' : line;
 }
 
 function threadSentence(t: ThreadNode, queued: number, title: string, reasonWidth?: number): Pick<MemberPresence, 'sentence' | 'tone'> {
@@ -177,7 +178,7 @@ export function memberPresence(params: {
     return say('absent', agent.kind === 'api' ? '还没配置好，暂时叫不到我' : '还没装好，暂时叫不到我');
   }
   if (officeMember?.activity === 'waitingUser') {
-    if (officeMember.action?.type === 'approval') return say('waiting', '方案写好了，等你点头');
+    if (officeMember.action?.type === 'approval') return say('waiting', officeMember.action.held ? '有句定时的话等你开始' : '方案写好了，等你点头');
     if (officeMember.action?.type === 'receipt') {
       const sentence = officeMember.doing || `${officeMember.action.label}，需要你处理`;
       return {
@@ -191,6 +192,8 @@ export function memberPresence(params: {
       return say('working', '我在想怎么拆这件事');
     }
     if (agent.status === 'AWAITING_PLAN_APPROVAL') return say('waiting', '方案写好了，等你点头');
+    // This conversation has no such card, or the branch above had said so.
+    if (agent.status === 'AWAITING_TURN_START') return say('waiting', '别的对话里有句定时的话等你开始');
     if (leaderAwaitsTeam(agent.id, latestThreads)) return say('working', '活分下去了，我在等大家交差');
   }
   const own = latestThreads.filter((t) => t.agentId === agent.id);
@@ -212,6 +215,18 @@ export function memberPresence(params: {
   }
   if (agent.status === 'OFFLINE') return say('absent', '暂时联系不上我');
   return say('idle', '空着，可以叫我');
+}
+
+/** The line above the composer while something waits for the user, or null. A due sentence waits in its own conversation only. */
+export function waitingLine(planStatus: PlanStatus | undefined, leader: Pick<AgentInfo, 'status' | 'displayName'> | undefined): string | null {
+  if (planStatus === 'AWAITING_TURN_START') return '有句定时的话没有自动开始，等你点';
+  if (planStatus === 'AWAITING_PLAN_APPROVAL' || leader?.status === 'AWAITING_PLAN_APPROVAL') return `${leader?.displayName ?? '带队的成员'} 拿出了方案，等你点头`;
+  return null;
+}
+
+/** The button in the history that leads to what waits: plans, or cards when a due sentence, which is no plan, is among them. */
+export function pendingCards(count: number, messages: readonly Pick<ChatMessage, 'planPayload'>[]): string {
+  return messages.some((m) => m.planPayload?.status === 'PENDING' && m.planPayload.heldTurn) ? `${count} 张卡在等你处理` : `${count} 份方案在等你点头`;
 }
 
 /** 人类习惯的时间：刚刚 / 5 分钟前 / 下午 3:05 / 昨天 上午 9:12 / 3月2日 */
