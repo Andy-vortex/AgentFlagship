@@ -164,7 +164,7 @@ export function Office3DView({ onEditProfile }: Office3DViewProps = {}) {
   const [pokes, setPokes] = useState(0);
   // Everything that sends the camera somewhere goes through this: whoever asked last has it.
   const cameraOrders = useCameraOrders();
-  const { turns, command: cameraCommand, resetToken, moveCamera, goHome } = cameraOrders;
+  const { turns, command: cameraCommand, resetToken, moveCamera, goHome, lookAt } = cameraOrders;
   // Shop and wardrobe (B15): only with a ready world; at most one panel at a time.
   const worldReady = useWorldStore(s => s.status === 'ready');
   const shopOpen = useShopEntry(s => s.shopOpen) && worldReady;
@@ -299,7 +299,7 @@ export function Office3DView({ onEditProfile }: Office3DViewProps = {}) {
   const lightingMode = arrangement.config.lightingMode;
   const light = useMemo(() => decorLight(lightAt(minutes, lightingMode, dark ? 'dark' : 'light'), lightingMode, decor.light), [minutes, lightingMode, dark, decor]);
   const sky = useMemo(() => skyAt(minutes), [minutes]);
-  const arrangeNow = useCallback(() => { setSelectedId(null); closeShop(); setWardrobeId(null); setArrangePage('furniture'); setArranging(true); }, []);
+  const arrangeNow = useCallback(() => { lookAt(''); setSelectedId(null); closeShop(); setWardrobeId(null); setArrangePage('furniture'); setArranging(true); }, [lookAt]);
   const waitingCount = members.filter(m => m.activity === 'waitingUser').length;
 
   // Any change of what people do, of the room or a touch of the user wakes the looping animations for a while.
@@ -317,19 +317,21 @@ export function Office3DView({ onEditProfile }: Office3DViewProps = {}) {
 
   const openCard = useCallback((id: string, opener?: HTMLElement) => {
     openerRef.current = opener ?? (document.activeElement instanceof HTMLElement ? document.activeElement : null);
+    lookAt(`card ${id}`);
     setArranging(false);
     closeShop();
     setWardrobeId(null);
     setSelectedId(id);
-  }, []);
+  }, [lookAt]);
 
   const closeCard = useCallback(() => {
+    lookAt('');
     setSelectedId(null);
     const opener = openerRef.current;
     openerRef.current = null;
     if (opener && opener.isConnected) opener.focus({ preventScroll: true });
     else rootRef.current?.querySelector<HTMLElement>('[data-testid="office3d-member-key"]')?.focus({ preventScroll: true });
-  }, []);
+  }, [lookAt]);
 
   // Like the shop: only with a ready world (a world that becomes unavailable closes it, review fix 9).
   const wardrobeMember = worldReady && wardrobeId && shown.some(m => m.id === wardrobeId) ? wardrobeId : null;
@@ -345,13 +347,17 @@ export function Office3DView({ onEditProfile }: Office3DViewProps = {}) {
   const dressingNow = dressingWork(dressing, wardrobeMember, members.some(m => m.id === wardrobeMember && m.activity === 'working'));
   if (dressingNow !== dressing) setDressing(dressingNow);
   const [outfitNote, setOutfitNote] = useState('');
+  const showWardrobe = useCallback((id: string | null) => {
+    lookAt(id ? `wardrobe ${id} ` : '');
+    setWardrobeId(id);
+  }, [lookAt]);
   const openWardrobe = useCallback((id: string | null) => {
     setOutfitNote('');
     setSelectedId(null);
     setArranging(false);
     closeShop();
-    setWardrobeId(id);
-  }, [setOutfitNote]);
+    showWardrobe(id);
+  }, [setOutfitNote, showWardrobe]);
   // Each request for the shop (toolbar, wallet popover, a panel's link) closes the other panels.
   const [shopSeen, setShopSeen] = useState(shopSeq);
   if (shopOpen && shopSeen !== shopSeq) {
@@ -653,14 +659,14 @@ export function Office3DView({ onEditProfile }: Office3DViewProps = {}) {
                 aria-label="布置办公室"
                 title="布置办公室"
                 aria-pressed={arranging}
-                onClick={() => { setSelectedId(null); closeShop(); setWardrobeId(null); setArrangePage('furniture'); setArranging(v => !v); }}
+                onClick={() => { lookAt(''); setSelectedId(null); closeShop(); setWardrobeId(null); setArrangePage('furniture'); setArranging(v => !v); }}
               >
                 <LayoutGrid size={13} aria-hidden="true" /><span className="o3d-toolbar__label">布置办公室</span>
               </button>
             )}
             {worldReady && (
               <button ref={shopBtnRef} type="button" className="o3d-btn o3d-toolbar__action" data-testid="office3d-shop-btn" aria-label="商店" title="商店" aria-pressed={shopOpen} aria-haspopup="dialog"
-                onClick={() => (shopOpen ? closeShop() : openShop({ memberId: openId }))}>
+                onClick={() => { lookAt(''); if (shopOpen) closeShop(); else openShop({ memberId: openId }); }}>
                 <ShoppingBag size={13} aria-hidden="true" /><span className="o3d-toolbar__label">商店</span>
               </button>
             )}
@@ -741,11 +747,11 @@ export function Office3DView({ onEditProfile }: Office3DViewProps = {}) {
           onOpenShop={tab => openShop({ tab })} />
       )}
       {shopOpen && (
-        <ShopPanel onClose={closeShop} returnTo={shopBtnRef} defaultMemberId={openId}
+        <ShopPanel onClose={() => { lookAt(''); closeShop(); }} lookAt={lookAt} returnTo={shopBtnRef} defaultMemberId={openId}
           onOpenWardrobe={id => openWardrobe(id)} onOpenArrange={page => { closeShop(); setArrangePage(page); setArranging(true); }} visibleIds={shown.map(m => m.id)} seePet={seePet} place={broken ? undefined : placeControl} viewWidth={viewWidth} />
       )}
       {wardrobeMember && !broken && (
-        <WardrobePanel memberId={wardrobeMember} memberIds={shown.map(m => m.id)} onPickMember={setWardrobeId} onClose={() => setWardrobeId(null)}
+        <WardrobePanel memberId={wardrobeMember} memberIds={shown.map(m => m.id)} onPickMember={showWardrobe} onClose={() => showWardrobe(null)}
           returnTo={wardrobeBtnRef} onOpenShop={id => openShop({ tab: 'apparel', memberId: id })} workCame={dressingNow.came} onLateResult={setOutfitNote} onGearPage={setGearPage} />
       )}
       <OutfitNotice text={outfitNote} onDismiss={() => setOutfitNote('')} />

@@ -320,6 +320,48 @@ for (const [first, second, tab] of [
   }
 }
 
+// Who is looked at the page knows only once it is drawn anew. The number is that of the press all the same.
+const PEOPLE = {
+  ...BUTTONS,
+  '点人': (v: Room) => { click(v.all('[data-testid="office3d-member-key"]')[0]); },
+  '点另一个人': (v: Room) => { click(v.all('[data-testid="office3d-member-key"]')[3]); },
+  '关名片': (v: Room) => { click(v.must('[aria-label="关闭名片"]')); },
+  '换装': (v: Room) => { click(v.must('[data-testid="office3d-wardrobe-btn"]')); },
+  '试穿': (v: Room) => { click(v.all('[data-testid="shop-try"]').find(b => !b.hasAttribute('aria-disabled'))!); },
+};
+for (const [first, second, open] of [
+  ['点人', '重置镜头'], ['重置镜头', '点人'], ['点人', '白板'], ['点人', '点另一个人'], ['关名片', '白板', '点人'], ['白板', '关名片', '点人'],
+  ['换装', '重置镜头'], ['试穿', '重置镜头', 'apparel'], ['重置镜头', '试穿', 'apparel'],
+] as Array<[keyof typeof PEOPLE, keyof typeof PEOPLE, ('点人' | 'apparel')?]>) {
+  test(`${first}, then ${second}: the camera ends where ${second} goes`, async t => {
+    const v = await openRoom(t, 'only what is asked for');
+    const start = async () => {
+      if (v.find('[data-testid="office3d-card"]')) PEOPLE['关名片'](v);
+      if (v.find('[data-testid="wardrobe-panel"]')) PEOPLE['换装'](v);
+      if (v.find('[data-testid="shop-trying"]')) PEOPLE['试穿'](v);
+      await v.again();
+      if (open === 'apparel') await v.tab(open);
+      else if (open) { await v.quickly([() => PEOPLE[open](v)], () => {}, 'all of it'); await v.rest(); }
+    };
+    await start();
+    const from = v.camera.position.clone();
+    await v.quickly([() => PEOPLE[first](v)], () => {}, 'all of it');
+    await v.rest();
+    assert.ok(first === '重置镜头' || v.camera.position.distanceTo(from) > 0.5, 'the first goes nowhere: this says nothing');
+    await v.quickly([() => PEOPLE[second](v)], () => {}, 'all of it');
+    await v.rest();
+    const there = v.camera.position.clone();
+    for (const canvas of ['all of it', 'the last of it'] as const) {
+      for (const [when, between] of BETWEEN) {
+        await start();
+        await v.quickly([() => PEOPLE[first](v), () => PEOPLE[second](v)], between, canvas);
+        await v.rest();
+        assert.ok(v.camera.position.distanceTo(there) < 0.02, `${when}, the canvas draws ${canvas}: it ends ${v.camera.position.distanceTo(there).toFixed(2)} away from there`);
+      }
+    }
+  });
+}
+
 test('不看了 after somebody else has the camera leaves it there, and else brings it back', async t => {
   const v = await openRoom(t, 'only what is asked for');
   await v.tab('furniture');

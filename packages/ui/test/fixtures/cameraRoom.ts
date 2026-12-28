@@ -96,10 +96,14 @@ export async function openRoom(t: TestContext, drawing: Drawing, { quality, redu
 
   const camera = new THREE.PerspectiveCamera(30, VIEW.width / VIEW.height, 0.1, 80);
   const runtime = new SceneRuntime(null as never, reduced);
+  const spotOf = (p: OfficeCanvasProps) => {
+    const spot = p.people.find(who => who.id === p.selectedId)?.spot;
+    return spot ? { x: spot.x, z: spot.z, dressed: p.shownId === p.selectedId } : null;
+  };
   /** Of the canvas (scene/OfficeCanvas.tsx SceneRoot), in its order: what a pet and the camera need. */
   const scene = (p: OfficeCanvasProps) => createElement(SceneContext.Provider, { value: runtime },
     createElement(Pets, p.pets!),
-    createElement(CameraRig, { focusId: p.selectedId, resetToken: p.resetToken, insetRight: p.insetRight, insetTop: p.insetTop ?? 0, room: p.plan, command: p.cameraCommand, order: p.cameraOrder, onReport: p.onCameraReport }));
+    createElement(CameraRig, { focusId: p.selectedId, focusAt: spotOf(p), resetToken: p.resetToken, insetRight: p.insetRight, insetTop: p.insetTop ?? 0, room: p.plan, command: p.cameraCommand, order: p.cameraOrder, onReport: p.onCameraReport }));
   let drawn = given!;
   runtime.setAnimate(drawing === 'all the time');
   /** Where the camera was in the last picture that was drawn: the one on the screen. */
@@ -147,6 +151,9 @@ export async function openRoom(t: TestContext, drawing: Drawing, { quality, redu
   const room = {
     given: () => given!,
     must,
+    /** What there may be. */
+    find: (selector: string) => container.querySelector(selector),
+    all: (selector: string) => container.querySelectorAll(selector),
     /** The shop shows this tab. */
     tab: async (name: string) => { await click(must(`[data-testid="shop-tab-${name}"]`)); await rest(); },
     /** Which piece is looked at in its place. */
@@ -165,7 +172,9 @@ export async function openRoom(t: TestContext, drawing: Drawing, { quality, redu
       Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: false });
       try {
         for (const [n, thing] of things.entries()) {
-          if (n > 0) await between();
+          // Nothing to wait for: not even the turn an `await` takes, in which the page would be drawn anew.
+          const wait = n > 0 ? between() : undefined;
+          if (wait) await wait;
           thing();
         }
         await turns();

@@ -1,5 +1,5 @@
 // What the 3D office asks of its camera, each with its number (logic/cameraTurns.ts), for scene/CameraRig.tsx to carry out.
-import { useCallback, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { CameraCommand, CameraMove } from '../logic/cameraControl.ts';
 import { cameraTurns, commandAfter, type CameraTurns } from '../logic/cameraTurns.ts';
 
@@ -21,6 +21,14 @@ export interface CameraOrders {
   /** To the usual view. Returns the number. */
   goHome: () => number;
   resetTurn: number;
+  /**
+   * Somebody is asked to be looked at, or ('') nobody any more: called where the button is pressed, since the page shows it only
+   * later. `who`: as `watching` of useCameraOrder begins then. Nothing when that is so already.
+   */
+  lookAt: (who: string) => void;
+  /** For useCameraOrder. */
+  asked: { who: string; turn: number };
+  watchedRef: { current: string };
 }
 
 export function useCameraOrders(): CameraOrders {
@@ -40,12 +48,21 @@ export function useCameraOrders(): CameraOrders {
     setReset(r => ({ token: r.token + 1, turn }));
     return turn;
   }, [turns]);
-  return { turns, command, resetToken: reset.token, resetTurn: reset.turn, moveCamera, goHome };
+  const [asked, setAsked] = useState({ who: '', turn: 0 });
+  const watchedRef = useRef('');
+  const lookAt = useCallback((who: string) => {
+    if (who ? !watchedRef.current.startsWith(who) : watchedRef.current !== '') setAsked({ who, turn: turns.next() });
+  }, [turns]);
+  return { lookAt, asked, watchedRef, turns, command, resetToken: reset.token, resetTurn: reset.turn, moveCamera, goHome };
 }
 
-/** `watching`: who the camera looks at and how; '': nobody. Another one is asked for with the change. */
-export function useCameraOrder({ turns, resetTurn: reset }: CameraOrders, watching: string): CameraOrder {
+/** `watching`: who the camera looks at and how; '': nobody. Somebody `lookAt` was not called for is asked for with the change. */
+export function useCameraOrder({ turns, resetTurn: reset, asked, watchedRef }: CameraOrders, watching: string): CameraOrder {
   const [focus, setFocus] = useState({ watching: '', turn: 0 });
-  if (focus.watching !== watching) setFocus({ watching, turn: turns.next() });
+  if (focus.watching !== watching) {
+    const pressed = asked.turn > focus.turn && (asked.who ? watching.startsWith(asked.who) : watching === '');
+    setFocus({ watching, turn: pressed ? asked.turn : turns.next() });
+  }
+  useEffect(() => { watchedRef.current = watching; }, [watchedRef, watching]);
   return useMemo(() => ({ turns, reset, focus: focus.turn }), [turns, reset, focus.turn]);
 }

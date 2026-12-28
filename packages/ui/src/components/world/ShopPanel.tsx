@@ -50,6 +50,8 @@ export interface ShopPanelProps {
   seePet?: { can: (assetKey: string) => boolean; go: (assetKey: string) => void };
   /** Shows a piece of furniture where it would stand (看看摆哪); absent: there is no picture to show it in. */
   place?: PlacePreviewControl;
+  /** Told at once who the camera is to look at (office3d/hooks/useCameraOrders.ts); '': nobody any more. */
+  lookAt?: (who: string) => void;
   /** Width of the view the panel lies in: what 「展开」 can do there. Without it, all of it. */
   viewWidth?: number;
 }
@@ -71,7 +73,7 @@ function useToday(): LocalDay {
   return today;
 }
 
-export function ShopPanel({ onClose, returnTo, defaultMemberId = null, onOpenWardrobe, onOpenArrange, visibleIds, seePet, place, viewWidth = Infinity }: ShopPanelProps) {
+export function ShopPanel({ onClose, returnTo, defaultMemberId = null, onOpenWardrobe, onOpenArrange, visibleIds, seePet, place, lookAt, viewWidth = Infinity }: ShopPanelProps) {
   const world = useWorldStore();
   const agents = useOfficeStore((s) => s.agents);
   const entry = useShopEntry();
@@ -191,6 +193,11 @@ export function ShopPanel({ onClose, returnTo, defaultMemberId = null, onOpenWar
     setTrying(null);
   }
   if (!connected && trying) setTrying(null);
+  /** `worn`: on somebody, whom the camera goes to. */
+  const tryOn = (worn: boolean, id: string | null) => {
+    lookAt?.(worn && memberId ? `try ${memberId}` : '');
+    setTrying(id);
+  };
   const sets = useMemo(() => shopSets(world.catalog, world.inventory, memberId), [world.catalog, world.inventory, memberId]);
   const looking = useMemo(() => {
     if (!trying) return NOTHING_SHOWN;
@@ -421,7 +428,7 @@ export function ShopPanel({ onClose, returnTo, defaultMemberId = null, onOpenWar
       note: status.kind === 'owned' ? `已经买到，还没${worn ? '穿' : '换'}上；现在看到的还是试看。`
         : worn ? joinWithName(['正在给', memberName, '试穿：只是看看，不会保存。']) : '办公室里正在看这件：只是看看，不会保存。',
       blocked: cannotShow(worn),
-      toggle: () => setTrying(on ? null : item.id),
+      toggle: () => tryOn(worn && !on, on ? null : item.id),
     };
   };
 
@@ -438,7 +445,7 @@ export function ShopPanel({ onClose, returnTo, defaultMemberId = null, onOpenWar
       note: (worn ? joinWithName(['正在给', memberName, '试穿整套：只是看看，不会保存。']) : '办公室里正在看整套：只是看看，不会保存。')
         + (unseen.length ? `没一起显示的：${unseen.join('、')}。` : ''),
       blocked: cannotShow(worn),
-      toggle: () => setTrying(trying === id ? null : id),
+      toggle: () => tryOn(worn && trying !== id, trying === id ? null : id),
     };
   };
 
