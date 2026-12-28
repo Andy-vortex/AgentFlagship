@@ -56,8 +56,11 @@ export interface RecoverySuggestion {
   taskId?: string;
   affected: string[];
   preserved: string[];
-  /** `routes`：改派给这个成员以后会用的模型。`shown`：点了改派要带回的摘要 */
-  alternatives: {id: string; name: string; routes: LineupEntry[]; shown: string}[];
+  /**
+   * `routes`：改派给这个成员以后会用的模型。`shown`：点了改派要带回的摘要。
+   * `remaining`：这个成员还能做几次；没有这一项就是任务自己的 `remaining`
+   */
+  alternatives: {id: string; name: string; routes: LineupEntry[]; shown: string; remaining?: number}[];
 }
 export interface RecoveryPreview {
   sessionId: string;

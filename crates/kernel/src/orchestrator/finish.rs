@@ -14,6 +14,7 @@ use serde_json::{Value, json};
 use super::batch_review::{Outcome, review_candidate};
 use super::delivery::{self, Reason};
 use super::managed::{Run, RunCtl, RunRef, emit, get_thread, persist_logged, update_thread};
+use super::position_limits::{self, HELD};
 use super::stopping;
 use super::take_back::CARD_BEFORE;
 use super::text::js_head;
@@ -124,7 +125,11 @@ pub(super) async fn requeue(state: &Shared, run: &mut Run, reasons: &[Reason], s
     let mut threads = Vec::new();
     for id in &affected {
         let thread = get_thread(state, run.thread_of(id).unwrap_or_default()).await;
-        match thread {
+        let kept = match &thread {
+            Some(t) => position_limits::before_rework(state, &run.run_id, id, t).await,
+            None => None,
+        };
+        match kept.map(|k| k.thread) {
             Some(t) if t["attempt"].as_i64().unwrap_or(1) < t["maxAttempts"].as_i64().unwrap_or(3) => threads.push((id.clone(), t)),
             _ => return false,
         }
@@ -312,8 +317,12 @@ pub async fn finish(state: &Shared, run_ref: RunRef) {
         }
         for id in failed.iter().filter(|id| !ended.contains(id)) {
             if let Some(t) = get_thread(state, run.thread_of(id).unwrap_or_default()).await
-                && t["attempt"].as_i64() >= t["maxAttempts"].as_i64()
+                && (position_limits::told(&t).is_some() || t["attempt"].as_i64() >= t["maxAttempts"].as_i64())
             {
+                if let Some(why) = position_limits::told(&t) {
+                    limits.push(format!("{id} {HELD}{why}"));
+                    continue;
+                }
                 let summary = t["receipt"]["summary"].as_str().unwrap_or("未交付");
                 limits.push(format!("{id} 已用尽 {}/{} 次尝试：{}", t["attempt"], t["maxAttempts"], js_head(summary, 180)));
             }

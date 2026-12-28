@@ -648,9 +648,22 @@ fn a_refusal_says_what_stopped_whom_and_where_to_change_it() {
     for code in [Code::SupervisorNotPermitted, Code::AssignmentRefused] {
         assert!(copy.contains(&format!("\n  {}: {{", code.as_str())), "{} has no copy", code.as_str());
     }
-    for rule in
-        [Rule::P1, Rule::P2, Rule::P3, Rule::P4, Rule::P5, Rule::P6, Rule::P7, Rule::P8, Rule::P9, Rule::P10, Rule::P12, Rule::G1, Rule::G2]
-    {
+    for rule in [
+        Rule::P1,
+        Rule::P2,
+        Rule::P3,
+        Rule::P4,
+        Rule::P5,
+        Rule::P6,
+        Rule::P7,
+        Rule::P8,
+        Rule::P9,
+        Rule::P10,
+        Rule::P12,
+        Rule::P13,
+        Rule::G1,
+        Rule::G2,
+    ] {
         assert!(shared.contains(&format!("'{}'", rule.as_str())), "{}", rule.as_str());
     }
 }

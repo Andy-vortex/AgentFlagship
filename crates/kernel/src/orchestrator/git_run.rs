@@ -28,6 +28,12 @@ pub enum GitError {
     NoStart(NoStart),
     /// `DeliveryChangedError`: a later integration changed files a task delivered.
     DeliveryChanged(Vec<String>),
+    /// All the files that lie outside of the write scope. `merging`: the member's branch, when that showed only as its
+    /// work was merged.
+    OutOfScope {
+        files: Vec<String>,
+        merging: Option<String>,
+    },
     /// The original branch is at `head` and its work tree has uncommitted changes.
     Unclean {
         head: String,
@@ -41,6 +47,12 @@ impl std::fmt::Display for GitError {
             GitError::NoAnswer(silent) => write!(f, "{silent}，没能核对"),
             GitError::NoStart(why) => f.write_str(why.what()),
             GitError::DeliveryChanged(_) => f.write_str("交付的文件后来又被改动了"),
+            GitError::OutOfScope { files, merging } => {
+                if let Some(branch) = merging {
+                    write!(f, "{branch} 的成果没能收进来：")?;
+                }
+                write!(f, "改动超出了写入范围：{}", serde_json::to_string(files.first().map_or("", String::as_str)).unwrap_or_default())
+            }
             GitError::Unclean { .. } => f.write_str("项目文件夹里有没提交的改动"),
         }
     }
@@ -159,13 +171,22 @@ pub fn normalize_scope(entries: Option<&[String]>) -> R<Option<Vec<String>>> {
     Ok(Some(out))
 }
 
+/// Those of `changed` that a scope as [`normalize_scope`] gives it does not have, each once.
+pub fn outside(changed: &[String], scope: Option<&[String]>) -> Vec<String> {
+    let Some(scope) = scope else { return vec![] };
+    let mut files: Vec<String> = Vec::new();
+    for file in changed.iter().filter(|f| !scope.iter().any(|e| *f == e || f.starts_with(&format!("{e}/")))) {
+        if !files.contains(file) {
+            files.push(file.clone());
+        }
+    }
+    files
+}
+
 /// `assertScope`.
 pub fn assert_scope(changed: &[String], scope: Option<&[String]>) -> R<()> {
-    let Some(scope) = scope else { return Ok(()) };
-    match changed.iter().find(|f| !scope.iter().any(|e| *f == e || f.starts_with(&format!("{e}/")))) {
-        Some(outside) => fail(format!("改动超出了写入范围：{}", serde_json::to_string(outside).unwrap_or_default())),
-        None => Ok(()),
-    }
+    let files = outside(changed, scope);
+    if files.is_empty() { Ok(()) } else { Err(GitError::OutOfScope { files, merging: None }) }
 }
 
 async fn assert_history_scope(cwd: &Path, base: &str, tip: &str, scope: Option<&[String]>) -> R<()> {
@@ -607,6 +628,7 @@ impl RunIntegration {
             let _ = act(exec, &["merge", "--abort"]).await;
             return Err(match e {
                 e @ GitError::NoAnswer(_) => e,
+                GitError::OutOfScope { files, .. } => GitError::OutOfScope { files, merging: Some(branch) },
                 e => GitError::Failed(format!("{branch} 的成果没能收进来：{e}")),
             });
         }

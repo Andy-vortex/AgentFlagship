@@ -9901,6 +9901,9 @@ components:
               shown:
                 type: "string"
                 description: "The digest a `reassign` to this member brings back."
+              remaining:
+                type: "number"
+                description: "Attempts this member has left at the task, where positions make that another number than the task's own `remaining`."
             required:
               - "id"
               - "name"

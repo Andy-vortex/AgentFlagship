@@ -110,6 +110,7 @@ ones in [`process.md`](../../docs/kernel-contract/process.md). The crate forbids
 | `managed.rs` | `run-batch.ts`, `execution-slots.ts` | the in-memory run (`Run`, `RunCtl`), the registry of runs, threads, runtimes and slots, snapshots |
 | `runs.rs` | `queries-runs.ts` | threads and managed run rows, the snapshot merge, start-up recovery marking, recovery claims |
 | `dispatch.rs` | `ops-scheduling.ts` `dispatchProposedTasks`, `pumpManagedRun` | threads of a run, the candidate work tree, scheduling by dependencies and free slots |
+| `position_limits.rs` | (Rust only) | what a member's position says of the work itself: the files a delivery may change, the time of an attempt and the number of attempts; asked before and after an attempt, when a delivery is collected, before a rework and in recovery |
 | `worker.rs`, `worker_tap.rs` | `ops-lifecycle.ts` `runThreadLifecycle`, `executeCliWorker` | one attempt in a thread work tree through `pty.rs`: prompt, time limit, progress, live output tap, exit confirmation, receipt, staging into the candidate |
 | `exit_confirm.rs` | (process containment) | exit confirmation state machine (2 s retry, 60 s abandon/quarantine), `exitConfirmation` & usage thread overlay, shutdown `abandon_all` |
 | `readback.rs`, `js_syntax.rs` | `readback.ts` | mandatory work-tree read-back, git blob verification at staging, `oxc_parser` JS/TS syntax check |

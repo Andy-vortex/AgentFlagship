@@ -19,9 +19,9 @@ use rusqlite::Connection;
 use serde_json::{Map, Value, json};
 
 use super::complexity::{self, Level};
-use super::managed::{needs_workspace, role_matches};
+use super::managed::{MAX_ATTEMPTS, needs_workspace, role_matches};
 use super::planner::find_agent;
-use super::{api_model, routing, runs};
+use super::{api_model, position_limits, routing, runs};
 use crate::error::{ApiError, ApiResult};
 use crate::logging;
 use crate::org::effective::{Applied, Refusal, Way, tasks_taken};
@@ -142,11 +142,19 @@ pub struct Positions {
     unread: Option<String>,
     /// How each task comes to its member, where no run has it on record yet.
     ways: Vec<(String, Way)>,
-    /// What the members of the run have worked on (P12).
+    /// What the members of the run have worked on (P12, P13).
     attempts: Vec<Value>,
+    /// How often each task of the run may be tried whatever the position of who does it, as far as that is known.
+    tries: Vec<(String, i64)>,
 }
 
 const UNREAD: &str = "读不到组织架构里的职位限制，不知道谁能接这些任务。请到“设置 → 团队 → 组织架构”里检查，或稍后再试。";
+
+/// Why nobody knows what positions allow. A record that cannot be read says so itself; anything else is a failure of
+/// the database.
+pub(super) fn told_unread(error: &ApiError) -> String {
+    if error.status == axum::http::StatusCode::CONFLICT { error.message.clone() } else { UNREAD.into() }
+}
 
 impl Positions {
     /// As they are now, for what has no run yet: a card, its approval, a run that is about to begin.
@@ -163,19 +171,31 @@ impl Positions {
         let read = || {
             let now = Applied::now(conn)?;
             // Not even looked at while nothing is enforced.
-            if now.in_force() { Applied::for_run(conn, &runs::get_run(conn, run_id)?.unwrap_or(Value::Null)) } else { Ok(now) }
+            if !now.in_force() {
+                return Ok((now, vec![]));
+            }
+            let run = runs::get_run(conn, run_id)?.unwrap_or(Value::Null);
+            Ok((Applied::for_run(conn, &run)?, position_limits::limits_of(conn, &run)?))
         };
         match read() {
-            Ok(org) => Positions { org, attempts: attempts.to_vec(), ..Positions::default() },
+            Ok((org, tries)) => Positions { org, attempts: attempts.to_vec(), tries, ..Positions::default() },
             Err(e) => Positions::unread(&e),
         }
     }
 
     fn unread(error: &ApiError) -> Positions {
         logging::error("DISPATCH", "读不到职位限制，没有派工", json!({"error": format!("{error:?}")}));
-        // A record that cannot be read says so itself; anything else is a failure of the database.
-        let own = error.status == axum::http::StatusCode::CONFLICT;
-        Positions { unread: Some(if own { error.message.clone() } else { UNREAD.into() }), ..Positions::default() }
+        Positions { unread: Some(told_unread(error)), ..Positions::default() }
+    }
+
+    /// What they allow; `Err`: that cannot be read, and why.
+    pub fn read(&self) -> Result<&Applied, String> {
+        self.unread.as_ref().map_or(Ok(&self.org), |why| Err(why.clone()))
+    }
+
+    /// How often `task` of the run may be tried, whoever does it.
+    pub(super) fn tries_of(&self, task: &str) -> Option<i64> {
+        self.tries.iter().find(|(id, _)| id == task).map(|(_, n)| *n)
     }
 
     /// Whether anything is asked of them.
@@ -336,11 +356,32 @@ impl Crew {
         self.positions.org.may_take(member, task, way, self.lead(), taken).err()
     }
 
-    fn may(&self, task: &Value, member: &str, way: Way) -> bool {
-        self.positions.unread.is_none() && self.refusal(task, member, way).is_none()
+    /// Why positions keep `member` from `task`: a limit on who may take it, or that the task was tried as often as the
+    /// position of the member lets it be (P13).
+    fn kept_from(&self, task: &Value, member: &str, way: Way) -> Option<String> {
+        let name = self.name_of(member);
+        self.refusal(task, member, way).map(|refusal| refusal.message(name)).or_else(|| {
+            let last = self.positions.attempts.iter().rfind(|a| a["taskId"] == task["id"])?;
+            // Delivered: nobody is asked for it again, as long as that stands.
+            if last["after"].is_string() && last["invalidated"] != true {
+                return None;
+            }
+            self.tried_out(task, member)
+        })
     }
 
-    fn name_of<'a>(&'a self, member: &'a str) -> &'a str {
+    /// Why `member` may not try `task` once more, when only its position says so (P13).
+    pub(super) fn tried_out(&self, task: &Value, member: &str) -> Option<String> {
+        let limit = self.positions.tries_of(s(task, "id")).unwrap_or(MAX_ATTEMPTS);
+        let made = self.positions.attempts.iter().filter(|a| a["taskId"] == task["id"]).count() as i64;
+        self.positions.org.tries_used_up(member, self.name_of(member), limit, made)
+    }
+
+    fn may(&self, task: &Value, member: &str, way: Way) -> bool {
+        self.positions.unread.is_none() && self.kept_from(task, member, way).is_none()
+    }
+
+    pub(super) fn name_of<'a>(&'a self, member: &'a str) -> &'a str {
         self.agents.iter().find(|a| a["id"] == member).and_then(|a| a["displayName"].as_str()).unwrap_or(member)
     }
 
@@ -355,12 +396,12 @@ impl Crew {
         }
         let way = self.positions.way(s(task, "id"));
         if let Some(lock) = lock {
-            return self.refusal(task, lock, way).map(|refusal| refusal.message(self.name_of(lock)));
+            return self.kept_from(task, lock, way);
         }
         let (lead, others): (Vec<&Value>, Vec<&Value>) = self.able(task).into_iter().partition(|a| a["id"] == self.lead());
         let steps_back = !others.is_empty() && !lead.is_empty();
         let asked = if others.is_empty() { lead } else { others };
-        let refused = |a: &&Value| self.refusal(task, s(a, "id"), way).map(|refusal| refusal.message(self.name_of(s(a, "id"))));
+        let refused = |a: &&Value| self.kept_from(task, s(a, "id"), way);
         let refusals: Vec<String> = asked.iter().map(refused).collect::<Option<_>>()?;
         if refusals.is_empty() {
             return None;
@@ -378,8 +419,7 @@ impl Crew {
                 members.push(member);
             }
         }
-        let refused = |m: &str| self.refusal(task, m, way).map(|refusal| refusal.message(self.name_of(m)));
-        sentences(&members.into_iter().filter_map(refused).collect::<Vec<_>>())
+        sentences(&members.into_iter().filter_map(|m| self.kept_from(task, m, way)).collect::<Vec<_>>())
     }
 
     /// What positions keep a plan of `tasks` from, all of it at once; `locks`: whom the user named.

@@ -93,7 +93,7 @@ pub fn update_thread(conn: &Connection, id: &str, patch: &Value) -> ApiResult<Op
     };
     conn.execute(
         "UPDATE thread_nodes SET agent_id = ?, agent_name = ?, status = ?, progress = ?, execution_spec = ?,
-            target_files_json = ?, latest_line = ?, log_snapshot = ?, receipt_json = ?, attempt = ?,
+            target_files_json = ?, latest_line = ?, log_snapshot = ?, receipt_json = ?, attempt = ?, max_attempts = ?,
             rework_reason = ?, worktree_path = ?, updated_at = ? WHERE id = ?",
         params![
             text("agentId"),
@@ -106,6 +106,7 @@ pub fn update_thread(conn: &Connection, id: &str, patch: &Value) -> ApiResult<Op
             log,
             receipt,
             pick("attempt").as_i64().unwrap_or(1),
+            pick("maxAttempts").as_i64().unwrap_or(3),
             optional("reworkReason"),
             optional("worktreePath"),
             util::now_ms(),

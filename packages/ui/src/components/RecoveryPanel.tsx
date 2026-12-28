@@ -144,7 +144,7 @@ export function RecoveryConfirmation({ preview, action, agentId, onCancel, disab
       {action === 'end' && <p>保留现有提交和工作树，结束此批次。结束后无法继续剩余任务。{preview.writeBack?.state === 'unfinished' && '写到一半的文件会先恢复原样。'}</p>}
       {action === 'reassign' && target && member && (
         <p>
-          {target.id} · {target.title} 将从 {who(target.agentId)} 改派给 {memberName?.tool ? memberNameText(memberName) : `${member.name}（${member.id}）`}，剩余 {target.remaining} 次。
+          {target.id} · {target.title} 将从 {who(target.agentId)} 改派给 {memberName?.tool ? memberNameText(memberName) : `${member.name}（${member.id}）`}，剩余 {member.remaining ?? target.remaining} 次。
           {preview.phase === 'RUNNING' ? '确认后将按原授权立即继续调度。' : '改派后仍需另行确认续做。'}
         </p>
       )}

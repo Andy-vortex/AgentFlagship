@@ -15,6 +15,7 @@ use super::git_run::{self, Answers, Base, GitError, Held, RunIntegration};
 use super::graph::{self, GraphOptions};
 use super::lineup::{self, Crew, Positions};
 use super::managed::{MAX_ATTEMPTS, attempt_limit};
+use super::position_limits::{self, Held as ByPosition};
 use super::runs;
 use super::stopping::has_ended_task;
 use super::take_back;
@@ -270,10 +271,12 @@ pub(super) async fn inspect_with(state: &Shared, run: &Value, agents: &[Value], 
             } else {
                 "pending"
             };
+            let saved = th.and_then(|t| t["maxAttempts"].as_i64());
+            let limit = position_limits::limit_for(&facts.crew, run, task, saved, lineup::lock_of(&locks, id), last);
             let agent = locks.get(id).cloned().or_else(|| last.map(|l| l["agentId"].clone())).unwrap_or_else(|| task["agentId"].clone());
             let reason = if active { th.and_then(|t| t["latestLine"].as_str()).unwrap_or("等待派发") } else { "尚未启动" };
             json!({"id": id, "title": task["title"], "status": status, "agentId": agent, "attempts": attempts.len(),
-                "remaining": retries_left(&attempts, th.and_then(|t| t["maxAttempts"].as_i64())), "files": [], "reason": reason})
+                "remaining": retries_left(&attempts, limit), "files": [], "reason": reason})
         })
         .collect();
     let expected = run["candidateSha"].as_str().or(run["originalSha"].as_str()).unwrap_or_default();
@@ -328,6 +331,8 @@ pub(super) async fn inspect_with(state: &Shared, run: &Value, agents: &[Value], 
         }
     }
     let mut invalidated: Vec<String> = vec![];
+    // Tasks their member's position holds, those another member has by now, and what only has to be said.
+    let (mut held, mut moved, mut to_tell): (Vec<ByPosition>, Vec<String>, Vec<ByPosition>) = (vec![], vec![], vec![]);
     let mut exit_models: HashMap<String, String> = HashMap::new();
     if active {
         for row in &rows {
@@ -463,12 +468,24 @@ pub(super) async fn inspect_with(state: &Shared, run: &Value, agents: &[Value], 
                     && th["receipt"]["status"] == "PASSED"
                     && attempt["exitCode"] == 0
                 {
-                    let scope: Option<Vec<String>> =
-                        task["writeScope"].as_array().map(|a| a.iter().filter_map(|v| v.as_str().map(str::to_string)).collect());
-                    let files = integ
-                        .verify_delivery(answers, s(&attempt, "input"), s(&attempt, "before"), s(&attempt, "after"), scope.as_deref())
-                        .await
-                        .map_err(|e| e.to_string())?;
+                    let merging = phase == "REVIEWED" || run["interruptedPhase"] == "PUBLISHING";
+                    let (files, refused) = position_limits::verify(&facts.crew, &integ, answers, &attempt, &task, merging).await?;
+                    match refused {
+                        Some(refused) if merging => to_tell.push(refused),
+                        Some(refused) => {
+                            let lock = lineup::lock_of(&locks, &id).filter(|lock| attempt["agentId"] != *lock);
+                            if lock.is_some_and(|lock| position_limits::takes_on(&facts.crew, &task, &refused, lock)) {
+                                moved.push(id.clone());
+                                invalidated.push(id);
+                            } else {
+                                set(row, "blocked", &refused.reason());
+                                row["files"] = json!(files);
+                                held.push(refused);
+                            }
+                            continue;
+                        }
+                        None => {}
+                    }
                     let stale = arr(&task["dependsOn"]).iter().any(|dep| {
                         let dep = dep.as_str().unwrap_or_default();
                         last_attempt(run, dep).is_none_or(|src| {
@@ -537,11 +554,21 @@ pub(super) async fn inspect_with(state: &Shared, run: &Value, agents: &[Value], 
                 }
                 if hit.contains(&id) && !row["checkpoint"].is_object() {
                     let status = if row["attempts"].as_i64().unwrap_or(0) > 0 { "retry" } else { "waiting" };
-                    set(row, status, "前置或验收输入已变化，需重新执行");
+                    let changed = "前置或验收输入已变化，需重新执行";
+                    set(row, status, if moved.contains(&id) { "已改派，由新的成员在现有内容上重做" } else { changed });
                     row.as_object_mut().map(|m| m.remove("sha"));
                 }
                 if row["status"] != "reuse" && row["remaining"].as_i64().unwrap_or(0) == 0 {
-                    let reason = format!("已用尽 {} 次尝试", row["attempts"]);
+                    let task = tasks.iter().find(|t| t["id"] == id.as_str()).unwrap_or(&Value::Null);
+                    let last = last_attempt(run, &id);
+                    let reason = match ByPosition::spent(&facts.crew, task, lineup::lock_of(&locks, &id), last.as_ref()) {
+                        Some(spent) => {
+                            let reason = spent.reason();
+                            held.push(spent);
+                            reason
+                        }
+                        None => format!("已用尽 {} 次尝试", row["attempts"]),
+                    };
                     set(row, "blocked", &reason);
                 }
                 let task = tasks.iter().find(|t| t["id"] == id.as_str());
@@ -555,7 +582,27 @@ pub(super) async fn inspect_with(state: &Shared, run: &Value, agents: &[Value], 
                 statuses.insert(id, s(row, "status").to_string());
             }
             let all_reuse = rows.iter().all(|r| r["status"] == "reuse");
-            if rows.iter().any(|r| r["status"] == "blocked") {
+            if let Some(first) = held.first() {
+                // Its own reason and its own way out. With another task in the way nobody can go on after that either.
+                let alone = rows.iter().all(|r| r["status"] != "blocked" || held.iter().any(|h| r["id"] == h.task.as_str()));
+                let suggestion = position_limits::way_out(&facts.crew, run, agents, &rows, &exit_models, first, alone && !prepare);
+                if !actions.contains(&"end") {
+                    actions.push("end");
+                }
+                if !arr(&suggestion["alternatives"]).is_empty() {
+                    actions.push("reassign");
+                }
+                // A task that waits for these and that nobody may take either is told as it is without them.
+                let waits = |id: &str| rows.iter().any(|r| r["id"] == id && r["status"] != "reuse" && r["status"] != "blocked");
+                let next = lineup::resumed(&facts.crew, run).into_iter().find(|(id, next)| next.entries.is_empty() && waits(id));
+                let barred = next.and_then(|(id, _)| {
+                    let task = tasks.iter().find(|t| t["id"] == id.as_str())?;
+                    let why = facts.crew.barred(task, lineup::lock_of(&locks, &id))?;
+                    Some(format!("现在继续不了：“{}”按组织架构不能派工。{why}", s(task, "title")))
+                });
+                preview["reason"] = json!(format!("{}{}", barred.unwrap_or_default(), s(&suggestion, "reason")));
+                preview["suggestion"] = suggestion;
+            } else if rows.iter().any(|r| r["status"] == "blocked") {
                 preview["reason"] = json!("有任务无法安全续做，请核对现场");
             } else if tasks.iter().any(|t| {
                 exit_models.get(s(t, "id")).is_some_and(|m| {
@@ -584,6 +631,10 @@ pub(super) async fn inspect_with(state: &Shared, run: &Value, agents: &[Value], 
                     if record["state"] == "conflict" && record["canOverwrite"] == true {
                         actions.push("overwrite");
                     }
+                }
+                if !to_tell.is_empty() {
+                    preview["reason"] =
+                        json!(format!("{}。{}", s(&preview, "reason").trim_end_matches('。'), position_limits::notice(&to_tell)));
                 }
             } else {
                 // Who would go on, and with what: agreed to with the click.

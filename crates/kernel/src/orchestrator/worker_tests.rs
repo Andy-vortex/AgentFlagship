@@ -1178,3 +1178,6 @@ async fn a_member_told_to_rework_may_use_the_folder_where_its_last_try_made_a_wo
         assert_eq!((shown.ok, shown.stdout.trim()), (true, content), "{file}: {shown:?}");
     }
 }
+
+#[path = "worker_limits_tests.rs"]
+mod limits;

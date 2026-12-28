@@ -10,6 +10,7 @@ use serde_json::{Value, json};
 use super::delivery::{self, Reason, Verdict};
 use super::git_run::{Merge, RunIntegration};
 use super::managed::{Run, get_thread, persist_logged};
+use super::position_limits;
 use super::preflight::Unprepared;
 use super::review::{self, ReviewInput};
 use super::stopping::{self, Late};
@@ -705,7 +706,9 @@ pub(super) async fn review_candidate(state: &Shared, run: &mut Run, sha: &str) -
             if let Some(th) = get_thread(state, run.thread_of(s(t, "id")).unwrap_or_default()).await
                 && th["attempt"].as_i64() >= th["maxAttempts"].as_i64()
             {
-                exhausted.push(format!("{} {}/{}", s(t, "id"), th["attempt"], th["maxAttempts"]));
+                let spent = position_limits::before_rework(state, &run.run_id, s(t, "id"), &th).await.and_then(|k| k.spent);
+                let why = spent.map_or(String::new(), |why| format!("（{why}）"));
+                exhausted.push(format!("{} {}/{}{why}", s(t, "id"), th["attempt"], th["maxAttempts"]));
             }
         }
         result = if verdict.verdict == "NEEDS_REWORK" {

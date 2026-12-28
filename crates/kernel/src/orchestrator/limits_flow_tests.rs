@@ -536,3 +536,6 @@ async fn while_nothing_is_enforced_a_card_is_what_it_was() {
     w.over().await;
     w.f.shutdown_current().await;
 }
+
+#[path = "position_flow_tests.rs"]
+mod position;

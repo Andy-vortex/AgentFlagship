@@ -76,7 +76,8 @@ fn conflict(message: impl Into<String>) -> ApiError {
 }
 
 /// The lists of `run` after "go on" or "give it to somebody else", once the click was given to exactly them.
-fn agreed_routes(crew: &Crew, run: &Value, request: &Value, roster: &[Value]) -> Result<Option<Value>, ApiError> {
+/// `held`: the task is on the card because a position holds it, and the member was offered for that.
+fn agreed_routes(crew: &Crew, run: &Value, request: &Value, roster: &[Value], held: bool) -> Result<Option<Value>, ApiError> {
     let sent = request["shown"].as_str();
     let mut routes = run["routes"].as_object().cloned().unwrap_or_default();
     if request["action"] == "resume" {
@@ -89,10 +90,14 @@ fn agreed_routes(crew: &Crew, run: &Value, request: &Value, roster: &[Value]) ->
         let task = arr(&run["tasks"]).into_iter().find(|t| t["id"] == task_id).filter(|t| {
             let others = alternatives(roster, locked, t, last_model(run, task_id).as_deref());
             (!locked.is_empty() && others.iter().any(|a| a["id"] == member))
+                || held
                 || lineup::stuck(crew, run, t).is_some_and(|m| m.iter().any(|id| id == member))
         });
         let Some(task) = task else { return Err(ApiError::conflict("改派成员或任务状态已变化", None)) };
         let entries = lineup::shown(&crew.takeover(&task, Some(member)));
+        if held && entries.is_empty() {
+            return Err(ApiError::conflict("改派成员或任务状态已变化", None));
+        }
         shown::check_reassign(run, task_id, member, &entries, sent)?;
         routes.insert(task_id.into(), json!(entries));
     }
@@ -190,6 +195,8 @@ async fn carry_out(state: &Shared, session_id: &str, run_id: &str, value: &Value
     let (tid, aid, roster_tx) = (task_id.clone(), agent_id.clone(), roster.clone());
     let expected_tx = s(&request, "expectedSha").to_string();
     let asked = stopping::asked();
+    // Offered for a task that is blocked: only a position does that.
+    let held = arr(&preview["tasks"]).iter().any(|t| t["id"] == task_id.as_str() && t["status"] == "blocked");
     let (claimed, said, routes) = state
         .db
         .call(move |conn: &mut Connection| {
@@ -213,7 +220,7 @@ async fn carry_out(state: &Shared, session_id: &str, run_id: &str, value: &Value
                     let positions = Positions::of_run(&tx, &rid, &arr(&before["attempts"]));
                     let asked = lineup::asked_of(&before);
                     let crew = Crew::read(&st, &tx, s(&before, "supervisorId"), Some(&before["policy"]), asked, positions)?;
-                    agreed_routes(&crew, &before, &req, &roster_tx)?
+                    agreed_routes(&crew, &before, &req, &roster_tx, held)?
                 }
                 _ => None,
             };
