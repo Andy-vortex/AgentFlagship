@@ -8,8 +8,9 @@ use std::time::Duration;
 use serde_json::{Value, json};
 
 use super::delivery::{self, Reason, Verdict};
-use super::git_run::RunIntegration;
+use super::git_run::{Merge, RunIntegration};
 use super::managed::{Run, get_thread, persist_logged};
+use super::preflight::Unprepared;
 use super::review::{self, ReviewInput};
 use super::stopping::{self, Late};
 use super::text::js_head;
@@ -106,22 +107,24 @@ pub(super) async fn merge(state: &Shared, run: &mut Run, integration: &RunIntegr
         run.cancelled = true;
         return ("INTERRUPTED", true, "本轮已取消，未合入。".into());
     }
-    let (merged, note) = integration.publish(sha).await;
-    // A merge that was carried out and could not be confirmed is not "stopped" either.
-    let landed = if merged { Some(true) } else { integration.target_is_at(sha).await };
-    let Some(landed) = landed else {
-        landing.unsure();
-        return ("REVIEWED", true, format!("主控验收通过，但没能确认有没有合入，请看一下项目里的文件。{}", note.unwrap_or_default()));
+    let merge = integration.merge(sha).await;
+    match merge.leaves() {
+        Some(true) => drop(run.evidence.insert(MERGE_LEFT.into(), json!(true))),
+        Some(false) => drop(run.evidence.insert(MERGE_LEFT.into(), Value::Null)),
+        None => {}
+    }
+    let (cut, aside) = match merge {
+        Merge::Merged { cut, aside } => (cut, aside),
+        // Not "stopped" either: it may well have been carried out.
+        Merge::Unknown { why, .. } => {
+            landing.unsure();
+            return ("REVIEWED", true, format!("主控验收通过，但{}", unconfirmed(&why)));
+        }
+        Merge::Refused { why, .. } | Merge::Half(why) => return not_merged(run, landing, &why),
     };
-    if landing.done(landed) {
-        run.cancelled = true;
-        return ("INTERRUPTED", true, format!("本轮已取消，未合入。{}", note.unwrap_or_default()));
-    }
-    if !landed {
-        return ("REVIEWED", true, format!("主控验收通过，尚未合入。{}", note.unwrap_or_default()));
-    }
+    landing.done(true);
     // In the project, whatever failed after it (a hook of the project that takes too long, say).
-    let mut told = if merged {
+    let mut told = if cut.is_none() {
         "主控验收通过，已合入目标工作区。"
     } else {
         "主控验收通过，已合入目标工作区，但合并之后的步骤没有做完。"
@@ -130,8 +133,29 @@ pub(super) async fn merge(state: &Shared, run: &mut Run, integration: &RunIntegr
     if stop_missed(state, run) {
         told.push_str(&format!("你点停止的时候，{}", Late::Merged.told()));
     }
-    told.push_str(&note.unwrap_or_default());
+    told.push_str(&aside);
+    told.push_str(&cut.unwrap_or_default());
     ("PUBLISHED", false, told)
+}
+
+/// Of a stored run: a merge of it was begun and has not come to an end anybody knows of, so the project's files may
+/// be between two versions. Kept until a merge is carried out or a look at the folder finds nothing of it; saving a run with `null` here takes it away.
+pub(super) const MERGE_LEFT: &str = "mergeLeft";
+
+/// Of a stored run: Git gave no answer, so its checks have no result.
+pub(super) const NO_ANSWER: &str = "noAnswer";
+
+/// A merge Git gave no answer about.
+pub(super) fn unconfirmed(why: &str) -> String {
+    format!("没能确认有没有合入，请看一下项目里的文件，或者稍后再核对一次。{why}")
+}
+
+fn not_merged(run: &mut Run, landing: stopping::Landing, why: &str) -> (&'static str, bool, String) {
+    if landing.done(false) {
+        run.cancelled = true;
+        return ("INTERRUPTED", true, format!("本轮已取消，未合入。{why}"));
+    }
+    ("REVIEWED", true, format!("主控验收通过，尚未合入。{why}"))
 }
 
 /// Who gives the supervisor's verdict.
@@ -304,7 +328,11 @@ pub(super) async fn review_candidate(state: &Shared, run: &mut Run, sha: &str) -
     run.evidence.insert("coverage".into(), coverage);
     let approved = checks_of(&run.policy, &run.workspace_key);
     let key = run.workspace_key.clone();
-    let commands = if approved.is_empty() { vec![] } else { review::trusted_commands(&cwd, &base, &approved).await };
+    let read = if approved.is_empty() { Ok(vec![]) } else { review::trusted_commands(&cwd, &base, &approved).await };
+    let (commands, unread) = match read {
+        Ok(commands) => (commands, None),
+        Err(silent) => (vec![], Some(silent)),
+    };
     let set = (!commands.is_empty()).then(|| consent::CommandSet {
         workspace_key: key.clone(),
         source: consent::PACKAGE_SCRIPTS_SOURCE.into(),
@@ -361,6 +389,14 @@ pub(super) async fn review_candidate(state: &Shared, run: &mut Run, sha: &str) -
         };
         return Ok(Outcome::Done { phase: "BLOCKED", result: result.into(), reviewed: false, keep: true });
     }
+    // Not "there are no commands": what the user would have to agree to is not known.
+    run.evidence.remove(NO_ANSWER);
+    if let Some(silent) = unread {
+        run.evidence.insert(NO_ANSWER.into(), json!(true));
+        run.evidence.insert("blockReason".into(), json!("INSUFFICIENT_EVIDENCE"));
+        let result = format!("候选已保留；{silent}，没能读到这个项目的检查命令，检查没有运行，也没有合入。请稍后重新发起。");
+        return Ok(Outcome::Done { phase: "BLOCKED", result, reviewed: false, keep: true });
+    }
     if let Some(reason) = unsafe_commands {
         run.evidence.insert("blockReason".into(), json!("CHECK_PERMISSION"));
         let result = format!("候选已保留；{reason}本轮没有执行，也没有合入。");
@@ -391,9 +427,25 @@ pub(super) async fn review_candidate(state: &Shared, run: &mut Run, sha: &str) -
         )
         .await;
         prepared.unwrap_or_else(|e| {
-            crate::logging::warn("REVIEW", "离线准备未完成", json!({"error": e}));
-            preflight["note"] = json!(super::preflight::NOTE_UNPREPARED);
-            vec![]
+            crate::logging::warn("REVIEW", "离线准备未完成", json!({"error": format!("{e:?}")}));
+            match e {
+                Unprepared::Failed(_) => {
+                    preflight["note"] = json!(super::preflight::NOTE_UNPREPARED);
+                    vec![]
+                }
+                // Says nothing about the dependencies: every check is without a result, and why.
+                Unprepared::NoAnswer(reason) => {
+                    preflight["note"] = json!(reason);
+                    let silent = |n: &String| review::Check {
+                        name: n.clone(),
+                        sha: sha.into(),
+                        output: reason.clone(),
+                        no_answer: Some(reason.clone()),
+                        ..Default::default()
+                    };
+                    approved.iter().map(silent).collect()
+                }
+            }
         })
     } else {
         review::run_trusted_checks(
@@ -407,6 +459,9 @@ pub(super) async fn review_candidate(state: &Shared, run: &mut Run, sha: &str) -
         )
         .await
     };
+    if checks.iter().any(|c| c.no_answer.is_some()) {
+        run.evidence.insert(NO_ANSWER.into(), json!(true));
+    }
     preflight["results"] = json!(checks
         .iter()
         .map(|c| json!({"name": c.name, "exitCode": c.observed_exit_code.or(c.exit_code), "status": if c.environment_missing { "missing" } else { match c.exit_code { None => "unknown", Some(0) => "passed", _ => "failed" } }}))
@@ -763,6 +818,8 @@ mod tests {
             candidate_sha: String::new(),
             disable_prerequisites: false,
             stops: Arc::default(),
+            not_begun: None,
+            unstarted: vec![],
         }
     }
 

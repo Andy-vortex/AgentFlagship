@@ -5,6 +5,7 @@ import { ArrowUpRight, Download, GitBranch, Inbox } from 'lucide-react';
 import { usageBreakdown, type DeliveryReason, type DeliveryReceipt } from '@agent-office/shared';
 import { apiClient } from '../api/client';
 import { useOfficeStore } from '../store/useOfficeStore';
+import { preflightWords } from './uiNames';
 import { runHalt } from '../utils/shownStatus';
 
 const copy: Record<DeliveryReason, [string,string]> = {
@@ -16,10 +17,11 @@ const copy: Record<DeliveryReason, [string,string]> = {
   REVIEW_NOT_PERMITTED: ['主控的职位不允许复核','候选已保留，没有合入。到“设置 → 团队 → 组织架构”里允许他当主控和复核，或换一位主控，再重新发起这一轮。'],
   REVIEW_RANK: ['主控的职级不够复核','候选已保留，没有合入。主控的职级要高过这一轮所有干活的人。到“设置 → 团队 → 组织架构”里改职级或这条规则，或换一位主控，再重新发起这一轮。'],
   MISSING_DEPENDENCY: ['隔离环境缺少依赖','工作成果已保留。请在独立环境准备依赖，不能据此判定代码有误。'],
-  INCOMPLETE_DIFF: ['差异未完整覆盖','差异超限、包含二进制或读取不完整。请人工检查或拆成更小阶段。'],
+  INCOMPLETE_DIFF: ['差异未完整覆盖','差异超限、包含二进制，或者 git 没有及时给出全部差异。项目不大时请稍后重新验收；否则请人工检查，或拆成更小阶段。'],
   INSUFFICIENT_EVIDENCE: ['验收证据不足','请核对原始提交和检查结果；不能仅凭成员回传判定通过。'],
   REWORK: ['验收要求返工','先看未通过的标准，再调整任务范围。'],
   TARGET_CHANGED: ['目标已变或无法核对','原候选已保留，请核对分支和提交后重新规划。'],
+  TARGET_UNKNOWN: ['没能核对目标','git 没有给出结果，现在不知道这次的成果有没有合入、目标分支有没有变。候选还在，没有丢，请稍后刷新，或者再核对一次。'],
   AWAITING_MERGE: ['验收通过，待合入','先保存草稿。手动快进后可核对目标；只读 Git，不调模型，不运行脚本。'],
   MERGED: ['已合入，未发布','合入记录不代表已推送、打包或发布。下一阶段仍需确认。'],
   NO_CODE: ['已回传，无代码变更','本次没有要合入的代码。'],
@@ -27,6 +29,10 @@ const copy: Record<DeliveryReason, [string,string]> = {
   CANCELLED: ['本轮已结束','保留原有记录，不再自动接续。'],
   TASK_ENDED: ['你中止了其中的任务','其他任务照常做完了，但这一轮不会合入。被中止的任务不会自己重做，需要的话请重新规划。'],
 };
+
+/** 上次合入可能停在一半时，不能再说“先保存草稿”：那些文件也许是只写了一半的成果。 */
+const HALF_MERGED: [string,string] = ['上次合入没有做完','项目文件夹里可能留着只写了一半的内容，先不要提交，也不要当成草稿保存。点「只核对目标」或到恢复核对里看具体是哪些文件、怎么恢复。'];
+const summaryOf = (d: DeliveryReceipt) => d.mergeLeft && ['AWAITING_MERGE','TARGET_UNKNOWN','TARGET_CHANGED'].includes(d.reason) ? HALF_MERGED : copy[d.reason];
 
 export async function replanFromRun(runId?: string, fallback = '') {
   const state = useOfficeStore.getState();
@@ -58,7 +64,7 @@ export async function replanFromRun(runId?: string, fallback = '') {
 function exportReceipt(d: DeliveryReceipt) {
   const {sessionId,runId,revision,reason,execution,review,integration,completed,total,baseline,candidate,
     branch,target,authorized,verified} = d;
-  const data = {version:1,sessionId,runId,revision,reason,summary:copy[reason],execution,review,integration,
+  const data = {version:1,sessionId,runId,revision,reason,summary:summaryOf(d),execution,review,integration,
     completed,total,baseline,candidate,branch,target,authorized,verified,
     ...(d.unfinished?.length ? {unfinished:d.unfinished} : {}),
     ...(d.quality ? {quality:qualitySummary(d.quality)} : {}),
@@ -80,8 +86,8 @@ function Evidence({item:d}:{item:DeliveryReceipt}) {
   const statuses = {passed:'通过',missing:'缺依赖',unknown:'未确认',failed:'失败'};
   return <>
     {p && <details className="break-words">
-      <summary className="cursor-pointer text-ao-primary">验收环境 · {p.manager} · {p.locks.join('、') || '无锁文件'}</summary>
-      <p>基线脚本：{p.scripts.join('、') || '无可用脚本'} · {p.note}</p>
+      <summary className="cursor-pointer text-ao-primary">验收环境 · {p.manager} · {preflightWords(p).locks}</summary>
+      <p>基线脚本：{preflightWords(p).scripts} · {p.note}</p>
       {p.lockHash && <code className="select-text">锁 SHA256 · {p.lockHash.slice(0,16)}</code>}
       {p.results?.map(r=><p key={r.name}>{r.name} · {statuses[r.status]} · 退出码 {r.exitCode ?? '—'}</p>)}
     </details>}
@@ -151,7 +157,7 @@ export function DeliveryCard({item:d}:{item:DeliveryReceipt}) {
   const openSettings = useOfficeStore(s=>s.openSettings);
   const threads = useOfficeStore(s=>s.threads);
   const halt = d.execution==='working' ? runHalt(d,threads) : null;
-  const [title,hint] = d.quality?.state==='conflict' ? ['需要独立复核',''] : halt && d.reason==='ACTIVE' ? (halt.remedy ? [`有成员${halt.stuck}`,`打开它的过程，${halt.remedy}；结果回传后再验收。`] : [`成员${halt.list}`,'恢复后接着做，结果回传后再验收。']) : copy[d.reason];
+  const [title,hint] = d.quality?.state==='conflict' ? ['需要独立复核',''] : halt && d.reason==='ACTIVE' ? (halt.remedy ? [`有成员${halt.stuck}`,`打开它的过程，${halt.remedy}；结果回传后再验收。`] : [`成员${halt.list}`,'恢复后接着做，结果回传后再验收。']) : summaryOf(d);
   const configure = d.quality?.state!=='conflict' && ['CHECK_PERMISSION','REVIEW_UNAVAILABLE'].includes(d.reason);
   const organize = d.quality?.state!=='conflict' && ['REVIEW_NOT_PERMITTED','REVIEW_RANK'].includes(d.reason);
   const replan = d.quality?.state==='conflict' || ['WORK_INCOMPLETE','REWORK','INCOMPLETE_DIFF','TARGET_CHANGED','TASK_ENDED'].includes(d.reason) || organize;
@@ -169,7 +175,7 @@ export function DeliveryCard({item:d}:{item:DeliveryReceipt}) {
   const values = [
     ['执行', {working:halt?.list ?? '进行中',returned:'已回传',incomplete:'未全部交付',unknown:'待核对'}[d.execution]],
     ['验收', {waiting:'待验收',passed:'通过',rework:'需返工',blocked:'受阻',none:'不适用'}[d.review]],
-    ['合入', {pending:'待合入',merged:'已合入',none:'未合入'}[d.integration]],
+    ['合入', {pending:'待合入',merged:'已合入',none:'未合入',unknown:'不确定'}[d.integration]],
   ];
   return (
     <article tabIndex={-1} data-delivery-run={d.runId} data-testid="delivery-card" data-reason={d.reason}
@@ -203,7 +209,7 @@ export function DeliveryCard({item:d}:{item:DeliveryReceipt}) {
           {d.branch && d.integration !== 'merged' && <p>候选分支 · <code>{d.branch}</code></p>}
           <p>审批时允许 · {d.authorized.join('、') || '无记录'}</p>
           <p>同一 SHA 的本地检查通过 · {d.verified.join('、') || '无记录'}</p>
-          {d.canCheck && <p>目标精确匹配才补记，最多生成一张下一阶段待确认卡，不自动开工。</p>}
+          {d.canCheck && <p>目标分支里有验收过的提交才补记，最多生成一张下一阶段待确认卡，不自动开工。</p>}
         </div>
       </details>
       {note && <p role="alert" className="text-amber-700 dark:text-amber-400">{note}</p>}
@@ -261,7 +267,7 @@ export function PendingList() {
     {pending.map(d=><div key={d.runId} className="border border-ao-hairline rounded-lg p-2">
       <button className="text-left w-full hover:underline" onClick={()=>void switchSession(d.sessionId,d.runId)}>
         <span className="block truncate">{sessions.find(s=>s.id===d.sessionId)?.title || '查看会话'}</span>
-        <span className="text-ao-primary">{copy[d.reason][0]} <ArrowUpRight className="inline" size={13}/></span>
+        <span className="text-ao-primary">{summaryOf(d)[0]} <ArrowUpRight className="inline" size={13}/></span>
       </button>
       <div className="flex items-center flex-wrap gap-1 mt-1">
         <code>{d.candidate?.slice(0,12)}</code>

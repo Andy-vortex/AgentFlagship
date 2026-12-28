@@ -66,6 +66,16 @@ pub(crate) enum At {
     Forked,
     /// The run is stored as one at work, and nobody is asked yet.
     Begun,
+    /// Of `take_back`: an approval is stored and its run is not registered yet.
+    Approved,
+    /// The same of a click on "go on".
+    GoingOn,
+    /// A run that never began is about to be given back to its card, by a click that found it.
+    PuttingBack,
+    /// The same by its own end, and it is not registered any more.
+    Ending,
+    /// What was at work when the kernel stopped is about to be called interrupted, later than at the start.
+    Interrupting,
 }
 
 #[cfg(test)]

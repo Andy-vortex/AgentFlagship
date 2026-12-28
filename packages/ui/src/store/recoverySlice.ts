@@ -10,6 +10,8 @@ export interface RecoverySlice {
   deliveryFocus: string | null;
   recoveries: RecoveryPreview[];
   recoveryLoading: boolean;
+  /** The kernel has answered for this session: only then does an empty list mean that there is nothing. */
+  recoveriesKnown: boolean;
   recoveryPending: RecoveryPreview | null;
   recoveryError: string | null;
   /** The kernel did not take the last click: what the user agreed to had changed. */
@@ -28,7 +30,7 @@ export function shownFor(preview: RecoveryPreview, action: RecoveryAction, agent
   return shown ? { shown } : {};
 }
 
-const empty = { impactFocus:null, deliveryFocus:null, deliveries: [], recoveries: [], recoveryLoading: false, recoveryPending: null, recoveryError: null, recoveryAskedAgain: false };
+const empty = { impactFocus:null, deliveryFocus:null, deliveries: [], recoveries: [], recoveryLoading: false, recoveriesKnown: false, recoveryPending: null, recoveryError: null, recoveryAskedAgain: false };
 
 export const createRecoverySlice: StateCreator<OfficeStoreState, [], [], RecoverySlice> = (set, get) => {
   let generation = 0;
@@ -83,7 +85,7 @@ export const createRecoverySlice: StateCreator<OfficeStoreState, [], [], Recover
             const prior = previous.get(item.runId);
             return prior && JSON.stringify(prior) === JSON.stringify(item) ? prior : item;
           });
-        set({ deliveries:[...latest.values()], recoveries, recoveryLoading: false });
+        set({ deliveries:[...latest.values()], recoveries, recoveryLoading: false, recoveriesKnown: true });
       } catch (error) {
         if (current()) set({ ...empty, recoveryError: error instanceof Error ? error.message : '读取恢复记录失败' });
       }

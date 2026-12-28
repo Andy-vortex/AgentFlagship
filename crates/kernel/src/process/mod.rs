@@ -25,6 +25,8 @@ pub mod env;
 pub mod git;
 pub mod group;
 pub mod output;
+#[cfg(test)]
+pub mod pretend;
 pub mod resolve;
 pub mod windows_cmd;
 
@@ -107,10 +109,15 @@ pub struct Spec {
     pub time_limit: Option<Duration>,
     pub grace: Duration,
     pub output: Output,
-    /// Whether this child is an AI CLI whose whole subtree must be contained on Unix (Linux and
-    /// macOS) through the pipe-mode containment shim (design `stage1-process-containment.md` 2.2,
-    /// ruling M2, MSH). Defaults to `false` (git, checks, setup and probes stay on process-group
-    /// containment).
+    /// Whether this child starts through the pipe-mode containment shim on Unix (Linux and macOS;
+    /// design `stage1-process-containment.md` 2.2, ruling M2, MSH). The shim ends the whole subtree
+    /// when this kernel dies, also by `SIGKILL`; without it the child then runs on until it ends by
+    /// itself, and nobody enforces its time limit any more (PK2).
+    ///
+    /// So: `true` for everything that runs somebody else's program for as long as it likes (AI CLIs,
+    /// checks, setup commands, package installs). `false`, the default, only for git, whose single
+    /// commands end by themselves and leave half-written files and locks when they are cut off, and
+    /// for the read-only `--version` probes. `tests/killed_parent.rs` holds every caller to this.
     pub contain_subtree: bool,
 }
 
@@ -201,9 +208,9 @@ pub(crate) enum PipeShimFallback {
 impl PipeShimFallback {
     pub(crate) fn warn_message(self) -> &'static str {
         match self {
-            PipeShimFallback::NoControlServer => "收容垫片控制服务不可用，进程层 AI CLI 改为降级启动（进程组方式）",
-            PipeShimFallback::PrepareFailed => "准备收容垫片失败，进程层 AI CLI 改为降级启动（进程组方式）",
-            PipeShimFallback::AuthFailed => "收容垫片认证失败，进程层 AI CLI 改为降级启动（进程组方式）",
+            PipeShimFallback::NoControlServer => "收容垫片控制服务不可用，子进程改为降级启动（进程组方式），内核被强行结束时它可能继续运行",
+            PipeShimFallback::PrepareFailed => "准备收容垫片失败，子进程改为降级启动（进程组方式），内核被强行结束时它可能继续运行",
+            PipeShimFallback::AuthFailed => "收容垫片认证失败，子进程改为降级启动（进程组方式），内核被强行结束时它可能继续运行",
         }
     }
 }
@@ -222,7 +229,20 @@ impl std::fmt::Display for SpawnError {
             SpawnError::Resolve(e) => e.fmt(f),
             SpawnError::Quote(e) => e.fmt(f),
             SpawnError::CommandLineTooLong(t) => f.write_str(&t.measured()),
-            SpawnError::Start(e) => write!(f, "无法启动进程: {e}"),
+            SpawnError::Start(e) => match self.no_open_files() {
+                Some(reason) => write!(f, "无法启动进程：{reason}"),
+                None => write!(f, "无法启动进程: {e}"),
+            },
+        }
+    }
+}
+
+impl SpawnError {
+    /// The words for the user when it did not start because no file could be opened any more.
+    pub fn no_open_files(&self) -> Option<String> {
+        match self {
+            SpawnError::Start(e) => crate::open_files::reason(&e.to_string()),
+            _ => None,
         }
     }
 }
@@ -242,6 +262,9 @@ pub struct Finished {
     pub stderr: String,
     /// Some output was cut to the capture limit.
     pub truncated: bool,
+    /// It was started without the containment that knows every descendant: the child has ended, whether
+    /// everything it started has cannot be told.
+    pub degraded: bool,
 }
 
 impl Finished {
@@ -333,6 +356,11 @@ impl Running {
     #[cfg(test)]
     pub(crate) fn containment(&self) -> contain::common::Containment {
         self.control.tree.containment()
+    }
+
+    /// Whether it runs without the containment that knows every descendant ([`Finished::degraded`]).
+    pub fn is_degraded(&self) -> bool {
+        self.control.tree.containment() == contain::common::Containment::Degraded
     }
 
     /// Writes to the child's input. `false` when there is no input pipe or it is closed; the
@@ -685,6 +713,18 @@ pub fn child_pids() -> Vec<u32> {
     crate::containment::known_children()
 }
 
+/// Creates the child under the kernel-wide spawn lock and registers it. The lock is free again when this
+/// returns, also with an error: whoever then starts something else instead takes it again, and a thread
+/// that still held it would wait for itself, and every later start for that thread.
+pub(crate) fn create(command: &mut std::process::Command) -> std::io::Result<(std::process::Child, crate::containment::KnownChildGuard)> {
+    let _spawning = crate::containment::spawn_lock();
+    let child = command.spawn()?;
+    #[cfg(test)]
+    tests::killed_parent::hold_after_creation(child.id());
+    let guard = crate::containment::KnownChildGuard::register(child.id());
+    Ok((child, guard))
+}
+
 /// Starts the command contained (see `group.rs`): Windows suspended, into its own Job, resumed;
 /// POSIX as the pinned leader of its own process group.
 ///
@@ -698,7 +738,7 @@ fn start_contained(mut command: std::process::Command) -> Result<(std::process::
     // `init_process` did this already and `containment::start` logs a failure; asked here because the
     // suspended child below depends on it. Without it the child is as safe as its own Job makes it.
     let _ = contain::windows::tie_children();
-    let job = match contain::windows::Job::new() {
+    let job = match crate::containment::new_job() {
         Ok(job) => Some(job),
         Err(error) => {
             logging::warn("PROC", "无法创建作业对象，子进程退回快照方式收容", json!({ "error": error.to_string() }));
@@ -711,14 +751,7 @@ fn start_contained(mut command: std::process::Command) -> Result<(std::process::
         flags |= contain::windows::CREATE_SUSPENDED;
     }
     command.creation_flags(flags);
-    let (mut child, known_guard) = {
-        let _spawning = crate::containment::spawn_lock();
-        let child = command.spawn().map_err(SpawnError::Start)?;
-        #[cfg(test)]
-        tests::killed_parent::hold_after_creation(child.id());
-        let guard = crate::containment::KnownChildGuard::register(child.id());
-        (child, guard)
-    };
+    let (mut child, known_guard) = create(&mut command).map_err(SpawnError::Start)?;
     match Tree::adopt(&child, job, known_guard) {
         Ok(tree) => Ok((child, tree)),
         Err((error, known_guard)) => {
@@ -754,14 +787,7 @@ fn start_contained_direct(
 ) -> Result<(std::process::Child, Tree), SpawnError> {
     use std::os::unix::process::CommandExt;
     command.process_group(0);
-    let (mut child, known_guard) = {
-        let _spawning = crate::containment::spawn_lock();
-        let child = command.spawn().map_err(start_error)?;
-        #[cfg(test)]
-        tests::killed_parent::hold_after_creation(child.id());
-        let guard = crate::containment::KnownChildGuard::register(child.id());
-        (child, guard)
-    };
+    let (mut child, known_guard) = create(&mut command).map_err(start_error)?;
     let pid = child.id();
     match contain::posix::Pinned::group_leader(pid) {
         Ok(pinned) => Ok((child, Tree::from_pinned(pinned, containment, known_guard))),
@@ -810,7 +836,7 @@ fn wait_pipe_shim_auth(
     }
 }
 
-/// Starts a process-layer AI CLI on Unix (Linux and macOS) through the pipe-mode containment shim,
+/// Starts a process-layer child on Unix (Linux and macOS) through the pipe-mode containment shim,
 /// degrading to process-group containment with a warning if the control service is unavailable or
 /// the shim cannot authenticate (design 2.2, ruling M2, MSH).
 #[cfg(unix)]
@@ -853,18 +879,12 @@ fn start_pipe_shim_or_degrade(
     shim_cmd.envs(prepared.env.iter().map(|(k, v)| (k, v)));
     shim_cmd.process_group(0);
 
-    let (mut child, known_guard) = {
-        let _spawning = crate::containment::spawn_lock();
-        match shim_cmd.spawn() {
-            Ok(child) => {
-                let guard = crate::containment::KnownChildGuard::register(child.id());
-                (child, guard)
-            }
-            Err(error) => {
-                prepared.server.gate().revoke(&prepared.key);
-                crate::containment::attempt_ended(&prepared.token);
-                return fallback(PipeShimFallback::PrepareFailed, Some(error.to_string()), launch);
-            }
+    let (mut child, known_guard) = match create(&mut shim_cmd) {
+        Ok(created) => created,
+        Err(error) => {
+            prepared.server.gate().revoke(&prepared.key);
+            crate::containment::attempt_ended(&prepared.token);
+            return fallback(PipeShimFallback::PrepareFailed, Some(error.to_string()), launch);
         }
     };
 
@@ -1054,7 +1074,11 @@ where
     let spec_for_start = spec.clone();
     let cancelled = Arc::new(AtomicBool::new(false));
     let mut cancel_guard = CancelOnDrop::new(cancelled.clone());
+    #[cfg(test)]
+    let denied = crate::containment::denied::is_denied();
     let mut started = tokio::task::spawn_blocking(move || {
+        #[cfg(test)]
+        let _denied = denied.then(crate::containment::denied::deny);
         let (child, tree) = starter(&spec_for_start)?;
         let started = StartedChild::new(child, tree);
         if cancelled.load(Ordering::SeqCst) {
@@ -1172,9 +1196,14 @@ fn spawn_from_started(mut child: std::process::Child, tree: Tree, spec: Spec, re
                 json!({ "pid": pid, "containment": tree.containment() }),
             );
         }
+        let degraded = tree.containment() == contain::common::Containment::Degraded;
         let release_tree = tree.clone();
-        if tokio::task::spawn_blocking(move || release_tree.release()).await.is_err() {
-            let _ = tree.release();
+        let released = match tokio::task::spawn_blocking(move || release_tree.release()).await {
+            Ok(released) => released,
+            Err(_) => tree.release(),
+        };
+        if degraded && released.leader_only {
+            logging::warn("PROC", crate::containment::LEADER_ONLY, json!({ "pid": pid, "containment": tree.containment() }));
         }
         guard.disarm();
         // Never waits for a writer: one that is still at it may only go on once this run is reported.
@@ -1184,7 +1213,8 @@ fn spawn_from_started(mut child: std::process::Child, tree: Tree, spec: Spec, re
         }
         let (stdout, cut_out) = collect(stdout).await;
         let (stderr, cut_err) = collect(stderr).await;
-        let finished = Finished { code: exit.code, signal: exit.signal, timed_out, stopped, stdout, stderr, truncated: cut_out || cut_err };
+        let finished =
+            Finished { code: exit.code, signal: exit.signal, timed_out, stopped, stdout, stderr, truncated: cut_out || cut_err, degraded };
         registry.remove(id);
         let _ = done_sender.send(Some(Arc::new(finished)));
     });
@@ -1193,6 +1223,10 @@ fn spawn_from_started(mut child: std::process::Child, tree: Tree, spec: Spec, re
 
 /// Starts a child and waits for it.
 pub async fn run(spec: Spec) -> Result<Arc<Finished>, SpawnError> {
+    #[cfg(test)]
+    if let Some(end) = pretend::ending(&spec) {
+        return end;
+    }
     Ok(spawn_async(spec).await?.wait().await)
 }
 

@@ -9,11 +9,12 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { withoutScope } from './ci-changes.mjs';
 import { DOWNLOAD_SECONDS, fontPackage, installFonts, missingFamilies } from './ci-cjk-fonts.mjs';
 
 const root = new URL('../', import.meta.url);
 const read = name => readFileSync(new URL(name, root), 'utf8').replaceAll('\r\n', '\n');
-const workflow = read('.github/workflows/ci.yml');
+const workflow = withoutScope(read('.github/workflows/ci.yml'));
 const jobs = new Map(workflow.split(/^jobs:\n/m)[1].split(/^(?= {2}[\w-]+:\n)/m).map(text => [/^ {2}([\w-]+):\n/.exec(text)?.[1], text]));
 
 // job: its time limit in minutes, and its checks in order as [name, output folder under $RUNNER_TEMP].
@@ -30,6 +31,7 @@ const CHECKS = {
     ['verify-rc-browser', 'verify-flow/rc'],
     ['verify-workbench-browser', 'verify-flow/workbench'],
     ['verify-plugins-browser', 'verify-flow/plugins'],
+    ['verify-schedule-browser', 'verify-flow/schedule'],
   ]],
   'verify-world-browser': [30, [['verify-world-browser', 'verify-world/rust']]],
   'verify-shop-browser': [30, [['verify-shop-browser', 'verify-shop/rust']]],

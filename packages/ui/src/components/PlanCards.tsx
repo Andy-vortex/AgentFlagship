@@ -21,6 +21,7 @@ import { Lineup } from './Lineup';
 import { CardUpdated, useCardNews } from './CardUpdated';
 import { costBasis } from '../store/costBasis';
 import { oneClickPerBurst, useSamePress } from './oneClick';
+import { ScheduledPlanMark } from './schedule/ScheduledMark';
 import { planLead } from '../utils/teamVoice';
 
 /** 方案流式编排中占位卡片（默认仅显示精简状态，按需展开中间思考文本） */
@@ -130,7 +131,8 @@ export const PlanApprovalCard: React.FC<{
   const statusWord = isPending ? (
     <span className="text-ao-caption text-amber-700 dark:text-amber-300">{count ? '等你点头' : '没拆出来'}</span>
   ) : null;
-  const author = { senderId: message.senderId, name: message.senderName || '带队的成员', timestamp: message.timestamp, mouse: oneClickPerBurst };
+  const author = { senderId: message.senderId, name: message.senderName || '带队的成员', timestamp: message.timestamp, mouse: oneClickPerBurst,
+    status: <><ScheduledPlanMark originMessageId={plan.originMessageId} />{statusWord}</> };
 
   // 已经处理过的方案收成一段话，不和后面的回答抢位置
   if (!isPending && !cardExpanded) {
@@ -207,7 +209,6 @@ export const PlanApprovalCard: React.FC<{
     <MemberMessage
       {...author}
       pendingPlan={isPending}
-      status={statusWord}
       actions={
         <>
           {!isPending && (
@@ -387,6 +388,11 @@ export const PlanApprovalCard: React.FC<{
             <div role="group" aria-label="确认这个方案" aria-describedby={asksForYes && folder.state !== 'other' ? noticeId : undefined} data-focus-place data-read-first={asksForYes || undefined} tabIndex={-1} {...samePress}
               className="rounded-lg outline-none focus-visible:ring-2 focus-visible:ring-[color:var(--ao-focus-ring)]">
             {askedAgain && <AskedAgain key={askedAgain.n} headline={askedAgain.headline} why={askedAgain.why} />}
+            {asksForYes && plan.notBegun && <p role="status" data-testid="plan-not-begun" className="mb-2 text-ao-body text-amber-700 dark:text-amber-300 break-words">
+              上次批准没有开始，方案回到了待批准。{plan.notBegun.why}
+              {plan.notBegun.branch && plan.notBegun.commit && `项目现在在分支 ${plan.notBegun.branch}（提交 ${plan.notBegun.commit.slice(0, 7)}）。`}
+              点批准会按项目那时的样子重新开始。
+            </p>}
             {asksForYes && <FolderNotice id={noticeId} folder={folder} onRetry={key ? () => void folderLookup.ask(key) : undefined} />}
             <div className="flex flex-wrap items-center gap-2">
               {version === 'other' && <KernelGate id={gateId} version={version} />}

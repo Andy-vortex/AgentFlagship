@@ -489,6 +489,7 @@ paths:
                   - "LOCAL_PROJECT_EXISTS"
                   - "LOCAL_FOLDER_IS_GIT"
                   - "GIT_MISSING"
+                  - "GIT_NOT_RESPONDING"
                   - "LOCAL_PROJECT_BUSY"
                   - "LOCAL_PROJECT_IN_USE"
         "500":
@@ -738,6 +739,7 @@ paths:
                   - "LOCAL_PROJECT_BUSY"
                   - "LOCAL_PROJECT_IN_USE"
                   - "GIT_MISSING"
+                  - "GIT_NOT_RESPONDING"
                   - "LOCAL_PROJECT_ASK_GONE"
         "500":
           $ref: "#/components/responses/InternalError"
@@ -822,6 +824,7 @@ paths:
                   - "LOCAL_PROJECT_BUSY"
                   - "LOCAL_PROJECT_IN_USE"
                   - "GIT_MISSING"
+                  - "GIT_NOT_RESPONDING"
         "500":
           $ref: "#/components/responses/InternalError"
   "/api/local-relays":
@@ -1348,7 +1351,7 @@ paths:
       operationId: "putApiOrg"
       x-kernel: "rust-only"
       x-source: "packages/shared/src/org.ts"
-      description: "Replaces the whole organization in one transaction, or changes nothing. Checks in this order: the request (400 INVALID_ORG with path, the refused field; unknown and missing fields are refused, and position and department names must differ after trimming and Unicode composition (NFC), and are stored that way); the revision (409 REVISION_CONFLICT, also when nothing would change); then enforced: true. While the kernel does not apply positions that is always 409 ORG_NOT_READY, and enforced reads false whatever the file says. Once it does, switching it on must be the only change of the request (400 INVALID_ORG, path enforced), so a template or an import never brings it along, and every error-level finding must be named in acknowledge (otherwise 409 ORG_NOT_READY with diagnostics); then the salary multipliers. payChanges must name exactly the stored positions whose payMultiplierPct this request changes, each with what is stored now (from) and what it becomes (to); a row that is missing, too many or not true is 409 ORG_PAY_NOT_CONFIRMED with payDifferences, the real ones. A stored position is the one of the same id or, when that id is gone, the new one of its name; any other new position may have any multiplier. A write that changes nothing keeps the revision and sends no event. Only the user edits the organization: no MCP tool does, and members never get the session token."
+      description: "Replaces the whole organization in one transaction, or changes nothing. Checks in this order: the request (400 INVALID_ORG with path, the refused field; unknown and missing fields are refused, and position and department names must differ after trimming and Unicode composition (NFC), and are stored that way); the revision (409 REVISION_CONFLICT, also when nothing would change); then enforced: true. While the kernel does not apply positions that is always 409 ORG_NOT_READY, and enforced reads false whatever the file says. Once it does, switching it on must be the only change of the request (400 INVALID_ORG, path enforced), so a template or an import never brings it along, and every error-level finding must be named in acknowledge (otherwise 409 ORG_NOT_READY with diagnostics); while it is on, a write must name in acknowledge every error-level finding it adds, also one that now concerns other members (otherwise the same 409, whose diagnostics are all there would be); then the salary multipliers. payChanges must name exactly the stored positions whose payMultiplierPct this request changes, each with what is stored now (from) and what it becomes (to); a row that is missing, too many or not true is 409 ORG_PAY_NOT_CONFIRMED with payDifferences, the real ones. A stored position is the one of the same id or, when that id is gone, the new one of its name; any other new position may have any multiplier. A write that changes nothing keeps the revision and sends no event. Only the user edits the organization: no MCP tool does, and members never get the session token."
       requestBody:
         required: true
         content:
@@ -1373,8 +1376,33 @@ paths:
                     properties:
                       path:
                         type: "string"
+                      problems:
+                        type: "array"
+                        items:
+                          type: "object"
+                          properties:
+                            path:
+                              type: "string"
+                            message:
+                              type: "string"
+                            members:
+                              type: "array"
+                              items:
+                                type: "object"
+                                properties:
+                                  id:
+                                    type: "string"
+                                  name:
+                                    type: "string"
+                                required:
+                                  - "id"
+                                  - "name"
+                          required:
+                            - "path"
+                            - "message"
                     required:
                       - "path"
+                      - "problems"
                 x-codes:
                   - "INVALID_ORG"
         "401":
@@ -1436,8 +1464,33 @@ paths:
                     properties:
                       path:
                         type: "string"
+                      problems:
+                        type: "array"
+                        items:
+                          type: "object"
+                          properties:
+                            path:
+                              type: "string"
+                            message:
+                              type: "string"
+                            members:
+                              type: "array"
+                              items:
+                                type: "object"
+                                properties:
+                                  id:
+                                    type: "string"
+                                  name:
+                                    type: "string"
+                                required:
+                                  - "id"
+                                  - "name"
+                          required:
+                            - "path"
+                            - "message"
                     required:
                       - "path"
+                      - "problems"
                 x-codes:
                   - "INVALID_ORG"
         "401":
@@ -1488,7 +1541,7 @@ paths:
       operationId: "postApiOrgImport"
       x-kernel: "rust-only"
       x-source: "packages/shared/src/org.ts"
-      description: "Second step of an import, sent only after the user has seen the changes of POST /api/org/check and confirmed them: replaces the organization with the same file in one transaction. revision is the one the check answered with; when the organization is at another by now it is 409 REVISION_CONFLICT and nothing changes. The file is read and refused as by the check. acceptPay names the rows of the check's pay the user accepted one by one, none when it is absent; the kernel compares them with the rows it finds itself, and one that is not among them or is named twice is 400 INVALID_ORG with path acceptPay[i]. A row that is not accepted keeps the multiplier it has now (a new one the default, 100) while everything else comes from the file: a position keeps its number, and a member moves only if the position it goes to pays the same afterwards; otherwise it stays on the one it has, which then stays too when the file does not have it, and a new member gets none. When such a position does not fit beside those of the file (the same name, or too many), it is 400 INVALID_ORG with path acceptPay. Afterwards enforced is false, whatever it was before. A file without members keeps the current assignments, less the positions and departments that go. An import that changes nothing keeps the revision and sends no event."
+      description: "Second step of an import, sent only after the user has seen the changes of POST /api/org/check and confirmed them: replaces the organization with the same file in one transaction. revision is the one the check answered with; when the organization is at another by now it is 409 REVISION_CONFLICT and nothing changes. The file is read and refused as by the check. acceptPay names the rows of the check's pay the user accepted one by one, none when it is absent; the kernel compares them with the rows it finds itself, and one that is not among them or is named twice is 400 INVALID_ORG with path acceptPay[i]. A row that is not accepted keeps the multiplier it has now (a new one the default, 100) while everything else comes from the file: a position keeps its number, and a member moves only if the position it goes to pays the same afterwards; otherwise it stays on the one it has, which then stays too when the file does not have it, and a new member gets none. When such a position or member does not fit beside those of the file (a position of the same name, or too many), it is 400 INVALID_ORG with path acceptPay; the message names the members to accept and the position. Afterwards enforced is false, whatever it was before. A file without members keeps the current assignments, less the positions and departments that go. An import that changes nothing keeps the revision and sends no event."
       requestBody:
         required: true
         content:
@@ -1513,8 +1566,33 @@ paths:
                     properties:
                       path:
                         type: "string"
+                      problems:
+                        type: "array"
+                        items:
+                          type: "object"
+                          properties:
+                            path:
+                              type: "string"
+                            message:
+                              type: "string"
+                            members:
+                              type: "array"
+                              items:
+                                type: "object"
+                                properties:
+                                  id:
+                                    type: "string"
+                                  name:
+                                    type: "string"
+                                required:
+                                  - "id"
+                                  - "name"
+                          required:
+                            - "path"
+                            - "message"
                     required:
                       - "path"
+                      - "problems"
                 x-codes:
                   - "INVALID_ORG"
         "401":
@@ -6517,6 +6595,7 @@ components:
             - "INSUFFICIENT_EVIDENCE"
             - "REWORK"
             - "TARGET_CHANGED"
+            - "TARGET_UNKNOWN"
             - "AWAITING_MERGE"
             - "MERGED"
             - "NO_CODE"
@@ -6540,6 +6619,7 @@ components:
             - "pending"
             - "none"
             - "merged"
+            - "unknown"
         completed:
           type: "number"
         total:
@@ -6569,6 +6649,8 @@ components:
           items:
             type: "string"
           description: "Tasks whose member stopped at its account's usage limit: their delivery may be half of it."
+        mergeLeft:
+          const: true
         targetKind:
           const: "localFolder"
         writeBack:
@@ -7224,6 +7306,12 @@ components:
             - type: "string"
         gitAvailable:
           type: "boolean"
+        gitState:
+          enum:
+            - "ready"
+            - "tooOld"
+            - "missing"
+            - "noAnswer"
         gitVersion:
           anyOf:
             - type: "null"
@@ -7240,6 +7328,7 @@ components:
         - "kind"
         - "reason"
         - "gitAvailable"
+        - "gitState"
         - "gitVersion"
         - "project"
         - "dataDir"
@@ -7452,6 +7541,8 @@ components:
               - "bytes"
         ignored:
           type: "number"
+        ignoredFolders:
+          $ref: "#/components/schemas/LocalLeftOutList"
         leftOut:
           type: "object"
           properties:
@@ -8818,6 +8909,17 @@ components:
             - "APPROVED"
             - "REVISION_REQUESTED"
             - "CANCELLED"
+        notBegun:
+          type: "object"
+          properties:
+            why:
+              type: "string"
+            branch:
+              type: "string"
+            commit:
+              type: "string"
+          required:
+            - "why"
         originMessageId:
           type: "string"
         originalGoal:
@@ -9112,6 +9214,8 @@ components:
                 type: "string"
               candidate:
                 type: "string"
+              unknown:
+                type: "boolean"
             required:
               - "sessionId"
               - "runId"
@@ -11189,6 +11293,8 @@ components:
           type: "boolean"
         note:
           type: "string"
+        unread:
+          type: "boolean"
         results:
           type: "array"
           items:

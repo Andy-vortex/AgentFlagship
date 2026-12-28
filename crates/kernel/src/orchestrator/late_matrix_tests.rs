@@ -54,7 +54,24 @@ const ANSWER: &str = "答案在这里。";
 pub fn kernel<T>(work: impl Future<Output = T>) -> T {
     PLAYED.with(|p| *p.borrow_mut() = Some(util::uuid_prefix(12)));
     let runtime = tokio::runtime::Builder::new_current_thread().enable_all().start_paused(true).build().unwrap();
-    runtime.block_on(work)
+    LEFT.with(|l| *l.borrow_mut() = Some(vec![]));
+    let done = runtime.block_on(work);
+    // Its tasks go first, as when it is killed; then its database is let go of before anybody opens it
+    // again: a process that ended has no lock any more.
+    drop(runtime);
+    for state in LEFT.with(|l| l.borrow_mut().take()).unwrap() {
+        state.db.close();
+    }
+    done
+}
+
+thread_local! {
+    /// The states opened by the kernel that runs on this thread.
+    static LEFT: std::cell::RefCell<Option<Vec<Shared>>> = const { std::cell::RefCell::new(None) };
+}
+
+pub fn closed_after(state: &Shared) {
+    LEFT.with(|l| l.borrow_mut().iter_mut().for_each(|all| all.push(state.clone())));
 }
 
 pub fn receipt() -> Value {
@@ -101,6 +118,7 @@ impl Fixture {
     pub async fn again(data: Arc<util::TestDir>, session: String) -> Fixture {
         let state = crate::orchestrator::exit_confirm::test_state_in(&data, crate::pty::PtyManager::new);
         state.db.call(|conn| Ok(conn.busy_timeout(Duration::ZERO)?)).await.unwrap();
+        closed_after(&state);
         let events = state.hub.tap_for_test();
         Fixture { data, state, events, session }
     }

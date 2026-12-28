@@ -4,10 +4,11 @@
 import assert from 'node:assert/strict';
 import { readdirSync, readFileSync } from 'node:fs';
 import test from 'node:test';
+import { withoutScope } from './ci-changes.mjs';
 
 const root = new URL('../', import.meta.url);
 const read = name => readFileSync(new URL(name, root), 'utf8').replaceAll('\r\n', '\n').replace(/^ *#.*\n/gm, '');
-const workflow = read('.github/workflows/ci.yml');
+const workflow = withoutScope(read('.github/workflows/ci.yml'));
 const jobs = new Map(workflow.split(/^jobs:\n/m)[1].split(/^(?= {2}[\w-]+:\n)/m).map(text => [/^ {2}([\w-]+):\n/.exec(text)?.[1], text]).filter(([name]) => name));
 const steps = text => text.split(/^ {4}steps:\n/m)[1].split(/^ {6}- /m).slice(1);
 const debugCache = step => /key: rust-debug-/.test(step);
@@ -122,7 +123,8 @@ test('the debug cache is saved with every test binary built', () => {
 
 test('every step that writes it names the same branches', () => {
   const lists = [...workflow.matchAll(/fromJSON\('(\["refs[^']+)'\)/g)].map(([, list]) => JSON.parse(list));
-  assert.equal(lists.length, 2);
+  // The two steps, and the group of the workflow: the branches whose runs no other run cancels are the same ones.
+  assert.equal(lists.length, 3);
   for (const list of lists) assert.deepEqual(list, WRITERS.map(b => 'refs/heads/' + b));
 });
 

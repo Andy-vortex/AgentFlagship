@@ -555,18 +555,39 @@ fn write(conn: &Connection, record: &Record) -> ApiResult<Put> {
     Ok(put)
 }
 
-/// Stores the end of a run that no kernel works for any more. The kernel that would have told its session
-/// so is gone: as at a start for an interrupted run, the session does not count as working any longer.
-fn put_left_alone(conn: &Connection, record: &Record) -> ApiResult<Put> {
+/// Stores `record`; with the end of a run also, in the same transaction, that its session does not count as
+/// working any longer. Nobody reads the one without the other, and a kernel killed right after it leaves no
+/// session that works for ever: a start looks only at runs that have no end.
+fn put_with_rest(conn: &Connection, record: &Record) -> ApiResult<Put> {
     let done = put(conn, record)?;
-    if let (Record::Run { .. }, Some((message, true))) = (record, &done.message) {
-        let session = message["sessionId"].as_str().unwrap_or_default();
-        let working = repo::get_session(conn, session)?.is_some_and(|s| s["planStatus"] == "EXECUTING");
-        if working && !works_on(conn, session, &[])? {
-            tables::set_status(conn, session, "IDLE", None)?;
-        }
+    if let Record::Run { snapshot, .. } = record
+        && let Some(session) = to_rest(conn, &done)?
+    {
+        let threads: Vec<String> =
+            snapshot["threadIds"].as_array().into_iter().flatten().filter_map(|t| t.as_str().map(str::to_string)).collect();
+        let success = ["PUBLISHED", "NO_CHANGES"].contains(&snapshot["phase"].as_str().unwrap_or_default());
+        let (progress, status) = super::finish::at_rest(conn, &threads, success)?;
+        tables::set_status(conn, &session, status, Some(progress))?;
     }
     Ok(done)
+}
+
+/// The same for a run that no kernel works for any more. Its session is idle, as at a start for an interrupted
+/// run: whether it is completed is told when the result is wrapped up (`recovery_ops::settle`).
+fn put_left_alone(conn: &Connection, record: &Record) -> ApiResult<Put> {
+    let done = put(conn, record)?;
+    if let (Record::Run { .. }, Some(session)) = (record, to_rest(conn, &done)?) {
+        tables::set_status(conn, &session, "IDLE", None)?;
+    }
+    Ok(done)
+}
+
+/// The session that still counts as working though the end that was stored just now is that of its last run at work.
+fn to_rest(conn: &Connection, done: &Put) -> ApiResult<Option<String>> {
+    let Some((message, true)) = &done.message else { return Ok(None) };
+    let session = message["sessionId"].as_str().unwrap_or_default();
+    let working = repo::get_session(conn, session)?.is_some_and(|s| s["planStatus"] == "EXECUTING");
+    Ok((working && !works_on(conn, session, &[])?).then(|| session.to_string()))
 }
 
 /// Whether a run of the session is at work that is not one of the `stopped`.
@@ -576,7 +597,7 @@ fn works_on(conn: &Connection, session_id: &str, stopped: &[String]) -> ApiResul
         .any(|run| at_work(run) && !runs::truthy(&run["cancelled"]) && !stopped.iter().any(|id| run["runId"] == id.as_str())))
 }
 
-fn at_work(run: &Value) -> bool {
+pub(super) fn at_work(run: &Value) -> bool {
     ["PREPARING", "RUNNING", "REVIEWING", "PUBLISHING"].contains(&run["phase"].as_str().unwrap_or_default())
 }
 
@@ -772,6 +793,29 @@ pub async fn held_up(state: &Shared, run_id: &str, way_out: &str) -> Option<Stri
     Some(format!(
         "这一轮（{run_id}）还有做完的结果在等着存进数据库，多半是数据库正被别的程序占着；程序会自己接着试。存好之前不能继续，免得重做一遍。{way_out}"
     ))
+}
+
+/// Whether nothing that was put down for `run_id` can still reach it: a card whose run never began is approved
+/// again under the same id, and what is left of the run before is not meant for the next one. A file that is stored
+/// already goes. `false`: the database or the disk has to let go first.
+pub async fn is_free(state: &Shared, run_id: &str, session_id: &str) -> bool {
+    for path in [file_named(&state.data_dir, run_id), stop_file(&state.data_dir, session_id)] {
+        let Some(record) = read(&path) else {
+            if path.exists() {
+                return false;
+            }
+            continue;
+        };
+        if !runs_of(&record).iter().any(|id| id == run_id) {
+            continue;
+        }
+        let asked = record.clone();
+        let settled = matches!(state.db.call(move |conn| check(conn, &asked)).await, Ok(Check::Stored | Check::Outdated(_)));
+        if !settled || !remove(&path, &record) || path.exists() {
+            return false;
+        }
+    }
+    true
 }
 
 /// The receipt of a delivery that still waits for the database.
@@ -1034,7 +1078,7 @@ async fn later(state: Shared, kept: Kept, mut written: Written) {
         let Some(record) = kept.read() else { return };
         let (to_store, dir) = (record.clone(), state.data_dir.clone());
         let left_alone = matches!(&record, Record::Run { run_id, .. } if state.orchestrator.registry().run(run_id).is_none());
-        let put = if left_alone { put_left_alone } else { put };
+        let put = if left_alone { put_left_alone } else { put_with_rest };
         let (stop, done) = match state.db.write_soon(move |tx| in_order(tx, &dir, &to_store, || put(tx, &to_store))).await {
             Ok(done) => done,
             Err(why) => {
@@ -1063,14 +1107,24 @@ async fn later(state: Shared, kept: Kept, mut written: Written) {
             continue;
         }
         // Left alone at the start, and nobody works for it. One that waits for another record goes with that.
-        let mut left = runs_of(&record);
-        left.retain(|id| state.orchestrator.registry().run(id).is_none() && !file_named(&state.data_dir, id).exists());
-        if !left.is_empty()
-            && let Err(e) = state.db.call(move |conn| runs::recover_where(conn, |id| left.iter().any(|l| l == id))).await
-        {
-            logging::error("RUN", "中断的运行没有标记", json!({ "error": e.message }));
+        for left in runs_of(&record) {
+            interrupt(&state, left).await;
         }
         return;
+    }
+}
+
+/// What a start does with a run that was at work, for one it had to leave alone. Clicks come meanwhile: one of them may
+/// have begun it, or may be about to.
+pub(super) async fn interrupt(state: &Shared, run_id: String) {
+    let _turn = super::take_back::alone(state, &run_id).await;
+    if state.orchestrator.registry().run(&run_id).is_some() || file_named(&state.data_dir, &run_id).exists() {
+        return;
+    }
+    #[cfg(test)]
+    super::take_back::reach(state, super::wrap_up::At::Interrupting).await;
+    if let Err(e) = state.db.call(move |conn| runs::recover_where(conn, |id| id == run_id)).await {
+        logging::error("RUN", "中断的运行没有标记", json!({ "error": e.message }));
     }
 }
 
@@ -1231,7 +1285,7 @@ pub async fn keep(state: &Shared, run: &Run, phase: &str, result: &str, sender: 
     snapshot["feedbackId"] = message["id"].clone();
     let planned = runs::truthy(&snapshot["planId"]);
     let record = Record::Run { run_id: run.run_id.clone(), snapshot, message: Some(message.clone()), threads: Vec::new() };
-    match store(state, record.clone(), |tx, record| put(tx, record)).await {
+    match store(state, record.clone(), |tx, record| put_with_rest(tx, record)).await {
         Ok(Put { dropped: None, .. }) => {
             let id = run.run_id.clone();
             let run = state.db.call(move |conn| runs::get_run(conn, &id)).await.ok().flatten();

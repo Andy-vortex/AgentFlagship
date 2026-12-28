@@ -12,6 +12,7 @@ use std::path::Path;
 use std::time::Instant;
 
 pub(super) mod killed_parent;
+mod spawn_lock;
 
 /// Only against a test that hangs; not an assertion on how fast the product is.
 const HANG_GUARD: Duration = Duration::from_secs(60);
@@ -1175,4 +1176,65 @@ async fn a_run_tells_its_writers_that_its_child_has_exited() {
     assert!(running.write(b"x").await);
     tokio::time::timeout(HANG_GUARD, over.wait_for(|over| *over)).await.expect("the writers were never told").unwrap();
     tokio::time::timeout(HANG_GUARD, running.wait()).await.expect("the run is reported");
+}
+
+/// Without a Job (Windows) or a control socket (Linux, macOS).
+#[tokio::test]
+async fn a_degraded_run_says_that_it_was_one() {
+    let start = |denied: bool| async move {
+        let _denied = denied.then(crate::containment::denied::deny);
+        let quick = spawn_async(node("0", &[]).contain_subtree()).await.unwrap();
+        let mut spec = node("setInterval(()=>{},1000)", &[]).contain_subtree();
+        spec.time_limit = Some(Duration::from_millis(300));
+        (quick, spawn_async(spec).await.unwrap())
+    };
+    for denied in [true, false] {
+        crate::logging::taken_for_test();
+        let (quick, limited) = start(denied).await;
+        for running in [quick, limited] {
+            assert_eq!(running.is_degraded(), denied);
+            assert_eq!(running.wait().await.degraded, denied);
+            let again = running.control.tree.release();
+            assert!(!(again.confirmed && denied), "{again:?}");
+        }
+        // For whoever has no terminal to say it in: checks, setup commands, installs. Counted at
+        // the end: the quick one may be gone before the other has started.
+        let said = |line: &serde_json::Value| line["message"] == crate::containment::LEADER_ONLY;
+        let logged = crate::logging::taken_for_test().iter().filter(|line| said(line)).count();
+        assert_eq!(logged, if denied { 2 } else { 0 });
+    }
+}
+
+/// What the release of a tree says, by what held it.
+#[test]
+fn only_a_tree_that_was_held_is_confirmed() {
+    let quick = || {
+        let mut command = std::process::Command::new(node_path());
+        command.args(["-e", "0"]).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+        command
+    };
+    let released = |denied: bool| {
+        let _denied = denied.then(crate::containment::denied::deny);
+        let (_child, tree) = start_contained(quick()).unwrap();
+        tree.wait_exit();
+        // The Job counts its last process a moment longer than the process itself runs.
+        let start = Instant::now();
+        while !tree.is_empty() && start.elapsed() < HANG_GUARD {
+            std::thread::yield_now();
+        }
+        tree.release()
+    };
+    assert_eq!(released(true), crate::containment::ReleaseOutcome::leader_only());
+    // Outside Windows a plain child has only its group, which whoever wants to can leave.
+    let whole =
+        if cfg!(windows) { crate::containment::ReleaseOutcome::confirmed() } else { crate::containment::ReleaseOutcome::leader_only() };
+    assert_eq!(released(false), whole);
+    #[cfg(windows)]
+    {
+        // Its Job still has somebody in it, whom the end of the tree ends.
+        let mut command = std::process::Command::new(node_path());
+        command.args(["-e", "setInterval(()=>{},1000)"]).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+        let (_child, tree) = start_contained(command).unwrap();
+        assert_eq!(tree.release(), crate::containment::ReleaseOutcome::unconfirmed(None));
+    }
 }

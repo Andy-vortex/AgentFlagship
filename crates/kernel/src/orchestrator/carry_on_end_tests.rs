@@ -121,6 +121,31 @@ async fn a_go_that_cannot_be_started_is_as_if_nobody_had_clicked() {
     merges(&mut f, &state, &seen, &before).await;
 }
 
+/// The member's program does not come up: nobody worked for the click. It is told as that, the run is what it was, no try
+/// is used, and there is no card that would go back.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_go_whose_member_does_not_come_up_uses_no_try() {
+    let (mut f, state, before) = waiting("PASS", "REVIEWED").await;
+    let seen = f.preview(&state).await;
+    assert!(before[super::super::take_back::CARD_BEFORE].is_null(), "{before}");
+    let set = |path: Value| {
+        for cli in state.cli_store.write().unwrap().iter_mut() {
+            cli["executablePath"] = path.clone();
+        }
+    };
+    let good: Vec<Value> = state.cli_store.read().unwrap().clone();
+    set(json!(f.root.join("gone.exe").to_string_lossy()));
+    click(&f, &state, &seen, "resume").await.unwrap();
+    let run = ended(&f, "REVIEWED").await;
+    let told = s(&run, "summary");
+    assert!(told.contains("续做没有做成") && told.contains("没有启动任何成员，次数没有少") && told.contains("启动不起来"), "{told}");
+    assert!(!told.contains("批准"), "{told}");
+    *state.cli_store.write().unwrap() = good;
+    assert_eq!(started(&f, "api"), 0);
+    let (_, seen) = is_back(&f, &state, &before, 2).await;
+    merges(&mut f, &state, &seen, &before).await;
+}
+
 /// B4: a member whose tries are used up is not asked again, and nobody is told to ask.
 #[tokio::test(flavor = "multi_thread")]
 async fn when_the_tries_are_used_up_the_message_says_what_is_left() {

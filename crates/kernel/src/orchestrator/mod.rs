@@ -17,6 +17,7 @@ pub mod compact;
 pub mod complexity;
 pub mod control;
 pub mod coverage;
+mod degraded;
 pub mod delivery;
 pub mod delivery_check;
 pub mod direct;
@@ -34,12 +35,14 @@ pub mod live;
 pub mod managed;
 pub mod memory;
 pub mod mention;
+mod nested;
 pub mod orphans;
 pub mod parse;
 mod plan_gate;
 pub mod plan_json;
 pub mod plan_revise;
 pub mod planner;
+mod planning;
 pub mod plans;
 pub mod plugins;
 pub mod preflight;
@@ -59,6 +62,7 @@ pub mod skill_use;
 pub mod stages;
 pub mod stopping;
 pub mod store;
+pub mod take_back;
 pub mod teams;
 pub mod text;
 pub mod usage;
@@ -69,6 +73,14 @@ pub mod wrap_up;
 
 #[cfg(test)]
 mod abort_tests;
+#[cfg(test)]
+mod git_held_tests;
+#[cfg(test)]
+pub(crate) mod git_landing_tests;
+#[cfg(test)]
+mod git_others_tests;
+#[cfg(test)]
+mod git_silence_tests;
 #[cfg(test)]
 mod lineup_flow_tests;
 #[cfg(test)]
@@ -112,6 +124,8 @@ mod recovery_questions_tests;
 #[cfg(test)]
 mod shown_tests;
 #[cfg(test)]
+mod take_back_tests;
+#[cfg(test)]
 mod unfinished_tests;
 
 use std::collections::HashMap;
@@ -151,6 +165,8 @@ pub struct Orchestrator {
     paused: Mutex<HashMap<String, Standing>>,
     planners: Mutex<HashMap<String, (u64, watch::Sender<bool>)>>,
     next_planner: AtomicU64,
+    /// How many plannings of a session are under way (`planning`).
+    plannings: Mutex<HashMap<String, usize>>,
     shutting_down: AtomicBool,
     registry: std::sync::Arc<managed::Registry>,
 }
@@ -231,11 +247,27 @@ impl Orchestrator {
         planner.is_some_and(|(_, tx)| tx.send(true).is_ok())
     }
 
+    fn count_planning(&self, session: &str, begins: bool) {
+        let mut all = self.plannings.lock().unwrap_or_else(|p| p.into_inner());
+        let count = all.entry(session.to_string()).or_default();
+        *count = if begins { *count + 1 } else { count.saturating_sub(1) };
+        if *count == 0 {
+            all.remove(session);
+        }
+    }
+
+    fn is_planning(&self, session: &str) -> bool {
+        self.plannings.lock().unwrap_or_else(|p| p.into_inner()).contains_key(session)
+    }
+
     /// Cancels every planner on shutdown; cancelled placeholders are then left as they are.
     pub fn shut_down(&self) {
         self.shutting_down.store(true, Ordering::SeqCst);
         for (_, (_, tx)) in self.planners.lock().unwrap_or_else(|p| p.into_inner()).drain() {
             let _ = tx.send(true);
+        }
+        for (_, run) in self.registry.all() {
+            run.answer(Err(take_back::CLOSING.into()));
         }
     }
 

@@ -191,6 +191,7 @@ pub(super) async fn generate(state: &Shared, session: &str, input: PlanInput, me
     let routed = input.supervisor_route.as_ref().and_then(|r| r["agentId"].as_str()).filter(|a| !a.is_empty());
     let leads: Vec<&str> = std::iter::once(input.supervisor_id.as_str()).chain(routed).collect();
     let org = plan_gate::may_go_on(state, session, &leads, &input.agents, message.as_deref()).await?;
+    let notes = planner::member_notes(state, &input.agents).await;
     let mut budget = Budget::new(Limits::from_json(&input.policy["planningTimeoutSeconds"]), input.assessment.level);
     let meter = super::usage::PlanMeter::new(state, session);
     // `setAgentThinkingLevel` before planning (ops-directives.ts, ops-approval.ts): the planner
@@ -204,7 +205,7 @@ pub(super) async fn generate(state: &Shared, session: &str, input: PlanInput, me
     let (tx, rx) = mpsc::channel(256);
     let forwarder = forward_stream(state.clone(), session.to_string(), message.clone(), rx);
     let outcome = {
-        let work = tokio::time::timeout(total, planner::build_draft(&input, &org, &mut budget, &tx));
+        let work = tokio::time::timeout(total, planner::build_draft(&input, &org, &notes, &mut budget, &tx));
         tokio::select! {
             result = work => Some(result),
             // A closed channel means the planner was replaced or stopped as well.
@@ -343,9 +344,8 @@ pub(super) async fn propose(state: &Shared, p: Proposal) -> StepResult<()> {
         (Some(session), false) => {
             let workspace = session["workspacePath"].as_str().unwrap_or_default();
             match crate::local::work::approve_now(state, workspace).await {
-                Ok(None) => (Some(super::managed::approval_workspace(workspace).await), None),
-                Ok(Some((hold, facts))) => (Some(facts), Some(hold)),
-                // A local folder that cannot start now: the plan is kept as a card to approve later.
+                Ok((hold, facts)) => (Some(facts), hold),
+                // A project that cannot start now: the plan is kept as a card to approve later.
                 Err(message) => {
                     state.hub.broadcast(&json!({"type": "ERROR", "message": message, "sessionId": p.session_id}));
                     (None, None)
@@ -397,6 +397,8 @@ pub(super) async fn propose(state: &Shared, p: Proposal) -> StepResult<()> {
     // The plan was paid for: it waits for a database that is busy, and is kept beside one that stays so.
     let new_id = repo::new_message_id();
     let record = super::late::plan(&sid, (&sup, &sup_name), existing.as_deref(), &new_id, &plan, p.skill_name.as_deref());
+    // One that starts by itself: nobody finds its record before it is registered.
+    let turn = if awaiting { None } else { Some(super::take_back::alone(state, &format!("run_{plan_id}")).await) };
     let stored = super::late::store(state, record, move |tx, record| {
         if super::late::after_a_stop(tx, record)? {
             let done = super::late::put(tx, record)?;
@@ -481,6 +483,7 @@ pub(super) async fn propose(state: &Shared, p: Proposal) -> StepResult<()> {
             level: Some(p.assessment.level),
             allow_auto_publish: true,
             hold,
+            turn: turn.clone(),
             ..Default::default()
         };
         let tasks = plan_for_dispatch["proposedTasks"].as_array().cloned().unwrap_or_default();

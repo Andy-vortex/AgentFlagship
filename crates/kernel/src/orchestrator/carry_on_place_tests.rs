@@ -11,6 +11,7 @@
 //! | Another limit                            | `flow-unfinished.test.ts`, "a go that is cut short once more …" |
 //! | A member broke off, the review sent it back | `what_a_go_made_is_still_there_where_the_user_is_told`        |
 //! | The user stopped it, or one of its tasks | `after_a_stop_both_are_there_and_named`                          |
+//! | Git did not answer                       | `work_that_git_did_not_answer_about_is_named_and_nothing_is_called_changed` |
 //! | The kernel was gone                      | `a_restart_after_a_new_delivery_…`, `gone_before_anybody_was_asked_…` |
 //! | Stopped, and then the kernel was gone    | `a_go_that_was_stopped_is_not_put_back_by_a_restart`             |
 
@@ -26,6 +27,7 @@ use super::super::{control, recovery_ops, store};
 use super::end_tests::{is_back, merges, until};
 use super::tests::{WHY, click, ended, has, request, script, started, waiting};
 use super::*;
+use crate::process::pretend::{End, in_dir, pretend};
 use crate::server::Shared;
 
 const NEW: &str = "api verified\r\n";
@@ -266,6 +268,34 @@ async fn a_stop_before_anything_new_leaves_only_what_was_there() {
     }
 }
 
+/// Git gives no answer when the work is to be taken in, or when the delivery that waits is looked at: neither the work nor
+/// the delivery nor the candidate is said to have changed, and none is said to be as it was.
+#[tokio::test(flavor = "multi_thread")]
+async fn work_that_git_did_not_answer_about_is_named_and_nothing_is_called_changed() {
+    let (mut f, state, before) = waiting("PASS", "REVIEWED").await;
+    let seen = f.preview(&state).await;
+    rules(&f, json!({"write": {"api.txt": NEW}, "waitForFile": "go"}), json!({}));
+    click(&f, &state, &seen, "resume").await.unwrap();
+    until("api did not start", async || started(&f, "api") == 1).await;
+    let at_work = f.snapshot().await;
+    let own = pretend(End::TimedOut, in_dir(Path::new(s(&at_work, "candidatePath")), &[]));
+    let old = pretend(End::TimedOut, in_dir(Path::new(s(&before, "candidatePath")), &[]));
+    std::fs::write(f.root.join("go"), "").unwrap();
+    let run = ended(&f, "REVIEWED").await;
+    assert!(own.hits() > 0 && old.hits() > 0);
+    let (at, told) = (folder(&run, "api"), s(&run, "summary"));
+    assert_eq!(read(&at, "api.txt"), NEW);
+    assert!(told.contains(&format!("工作树 `{}`", at.display())) && told.contains("git 没有及时回应"), "{told}");
+    assert!(told.contains("现场需核对") && told.contains("不是交付本身的问题"), "{told}");
+    for no in ["对不上", "删掉", "改过", "原样还在", "点“续做”"] {
+        assert!(!told.contains(no), "{no}: {told}");
+    }
+    drop((own, old));
+    wrapped_up(&state).await;
+    let (_, seen) = is_back(&f, &state, &before, 1).await;
+    merges(&mut f, &state, &seen, &before).await;
+}
+
 /// The user's stop was stored, and the kernel was gone before the run had ended: it is not offered again as if nobody had
 /// stopped it, and both are named as well.
 #[tokio::test(flavor = "multi_thread")]
@@ -405,6 +435,15 @@ async fn after_a_merge_that_was_cut_off_a_go_that_fails_leaves_a_delivery_that_w
     ended(&f, "REVIEWED").await;
     let seen = f.preview(&state).await;
     assert!(has(&seen, "publish") && has(&seen, "resume"), "{seen}");
+    let mark = |key: &str, run: &Value| {
+        let mut run = run.clone();
+        run[key] = json!(true);
+        run
+    };
+    assert_eq!(as_interrupted(&mark(MERGE_LEFT, &before))[MERGE_LEFT], true, "what is half done is looked for");
+    assert_eq!(as_interrupted(&run)[MERGE_LEFT], true, "also when nobody could note it");
+    assert!(as_interrupted(&before)[MERGE_LEFT].is_null());
+    assert!(f.snapshot().await[MERGE_LEFT].is_null(), "the click found nothing of it");
     merges(&mut f, &state, &seen, &before).await;
 }
 

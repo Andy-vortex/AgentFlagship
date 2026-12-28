@@ -12,6 +12,7 @@ import { MemberAvatar } from './MemberAvatar';
 import { MemberMessage, messageAction } from './MemberMessage';
 import { PlanApprovalCard, StreamingPlanCard } from './PlanCards';
 import { RecoveryPanel } from './RecoveryPanel';
+import { ScheduledMessage } from './schedule/ScheduledMark';
 
 export type TimelineItem = { kind: 'message'; msg: ChatMessage } | { kind: 'dispatch'; batch: ThreadRunBatch };
 
@@ -138,7 +139,7 @@ export const RunSummary: React.FC<{ batch: ThreadRunBatch; leaderId?: string; le
 
 /** 一条消息 */
 export const TimelineMessage: React.FC<{ msg: ChatMessage }> = ({ msg }) => {
-  if (msg.type === 'USER_TEXT') return <UserMessage msg={msg} />;
+  if (msg.type === 'USER_TEXT') return msg.source?.kind === 'schedule' ? <ScheduledMessage msg={msg} /> : <UserMessage msg={msg} />;
   if (msg.type === 'SUPERVISOR_PLAN' && !msg.planPayload) return <StreamingPlanCard message={msg} />;
   if ((msg.type === 'PLAN_APPROVAL_CARD' || msg.type === 'SUPERVISOR_PLAN') && msg.planPayload) {
     return (

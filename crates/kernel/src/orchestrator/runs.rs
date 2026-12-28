@@ -6,6 +6,9 @@
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 use serde_json::{Map, Value, json};
 
+use super::batch_review::MERGE_LEFT;
+use super::git_run::Found;
+use super::take_back::{CARD_BEFORE, never_began, put_back};
 use super::text::js_tail;
 use super::{carry_on, delivery};
 use crate::error::{ApiError, ApiResult};
@@ -15,7 +18,7 @@ use crate::{repo, util};
 /// `MAX_PERSISTED_LOG_SNAPSHOT_CHARS`.
 pub const LOG_SNAPSHOT_CHARS: usize = 16_000;
 
-fn run_key(run_id: &str) -> String {
+pub(super) fn run_key(run_id: &str) -> String {
     format!("orchestration_run:{run_id}")
 }
 
@@ -144,6 +147,10 @@ fn save_run_in(conn: &Connection, run_id: &str, state: &Value) -> ApiResult<Valu
             snapshot.insert(k.clone(), v.clone());
         }
     }
+    // A half done merge that was put right leaves nothing behind, nor another order of the rest.
+    if snapshot.get(MERGE_LEFT).is_some_and(Value::is_null) {
+        snapshot.shift_remove(MERGE_LEFT);
+    }
     super::late::note_stored(conn, run_id, state)?;
     let prev = previous.as_ref();
     let mut set = |key: &str, value: Option<Value>| match value {
@@ -267,18 +274,19 @@ fn what_now(conn: &Connection, run: &Value) -> ApiResult<String> {
     Ok(carry_on::what_now(run, tries))
 }
 
-/// What is told of a stored run that is back where it was: how it stands, and then what the user can do.
-fn back_told(conn: &Connection, run: &Value, between: &str) -> ApiResult<String> {
-    let stands = carry_on::seems_there(run);
-    let now = if stands { format!("{between}{}", what_now(conn, run)?) } else { String::new() };
-    Ok(format!("{}{now}", carry_on::back_again(run, stands)))
+/// What is told of a stored run that is back where it was: how it stands, and then what the user can do. That is for
+/// the recovery list to say as long as nobody has looked at it.
+fn back_told(conn: &Connection, run: &Value, found: &Found) -> ApiResult<String> {
+    let now = if *found == Found::There { what_now(conn, run)? } else { String::new() };
+    Ok(format!("{}{now}", carry_on::back_again(run, found)))
 }
 
-/// A run whose dispatch failed before anything of it was started.
+/// A run whose dispatch failed before anything of it was started. The delivery that a "go on" started from was looked at
+/// for the click.
 pub fn mark_unstarted(conn: &Connection, run_id: &str, why: &str) -> ApiResult<()> {
     if let Some(mut run) = get_run(conn, run_id)? {
         if carry_on::put_back_stored(&mut run) {
-            run["summary"] = json!(format!("{why}{}", back_told(conn, &run, "")?));
+            run["summary"] = json!(format!("{why}{}", back_told(conn, &run, &Found::There)?));
         } else {
             run["interruptedPhase"] = run["phase"].clone();
             run["phase"] = json!("INTERRUPTED");
@@ -330,6 +338,14 @@ pub fn recover_where(conn: &mut Connection, wanted: impl Fn(&str) -> bool) -> Ap
                 update_thread(&tx, id, &json!({"status": "FAILED", "latestLine": line}))?;
             }
         }
+        // One an earlier version stored has no card to go back to; it can be gone on with as before.
+        if run[CARD_BEFORE].is_object() && put_back(&tx, &run_id, "这一轮还没有开始，程序就关闭了，没有做任何改动。")?.is_some()
+        {
+            let note = "有一轮刚批准、还没有开始，程序就关闭了。批准没有用掉，方案回到了待批准，请在方案卡片上重新批准。";
+            super::store::add_message(&tx, &session_id, ("system", "恢复检查"), "SYSTEM_EVENT", note)?;
+            count += 1;
+            continue;
+        }
         let mut note = String::from(if cancelled {
             "本轮执行已取消，已保留现场。"
         } else {
@@ -359,11 +375,14 @@ pub fn recover_where(conn: &mut Connection, wanted: impl Fn(&str) -> bool) -> Ap
             next["phase"] = json!("REVIEWED");
             next["settled"] = json!(true);
         }
+        if run[CARD_BEFORE].is_object() {
+            next[CARD_BEFORE] = Value::Null; // a member was at work
+        }
         next["interruptedPhase"] = json!(phase);
         // A "go on" that did not come to its end is as if nobody had clicked.
         let mut before = run.clone();
         if carry_on::put_back_stored(&mut before) {
-            note = format!("续做因重启而中断，没有自动重跑，{}", back_told(&tx, &before, "\n")?);
+            note = format!("续做因重启而中断，没有自动重跑，{}", back_told(&tx, &before, &carry_on::after_restart(&before))?);
             next = before;
         }
         next["summary"] = json!(note);
@@ -382,7 +401,9 @@ pub fn recover_where(conn: &mut Connection, wanted: impl Fn(&str) -> bool) -> Ap
 fn interrupted(conn: &Connection, wanted: impl Fn(&str) -> bool) -> ApiResult<Vec<Value>> {
     let mut found = Vec::new();
     for run in repo::list_managed_runs(conn, None)? {
-        let at_work = ["PREPARING", "RUNNING", "REVIEWING", "PUBLISHING"].contains(&run["phase"].as_str().unwrap_or_default());
+        // One that keeps its card has not begun, whatever else could still be stored of it.
+        let at_work = ["PREPARING", "RUNNING", "REVIEWING", "PUBLISHING"].contains(&run["phase"].as_str().unwrap_or_default())
+            || (run[CARD_BEFORE].is_object() && never_began(&run));
         if at_work
             && wanted(run["runId"].as_str().unwrap_or_default())
             && repo::get_session(conn, run["sessionId"].as_str().unwrap_or_default())?.is_some()
@@ -651,7 +672,7 @@ mod tests {
         .unwrap();
         let sid = session["id"].as_str().unwrap().to_string();
 
-        let approval = super::super::managed::approval_workspace(&ws_key).await;
+        let approval = super::super::managed::approval_workspace(&ws_key).await.unwrap();
         let mut locked = Map::new();
         locked.insert("task".into(), json!("worker"));
         let record = super::super::approve::run_record(
@@ -969,7 +990,7 @@ mod tests {
         )
         .unwrap();
         let sid = session["id"].as_str().unwrap().to_string();
-        let approval = super::super::managed::approval_workspace(&ws_key).await;
+        let approval = super::super::managed::approval_workspace(&ws_key).await.unwrap();
         let record = super::super::approve::run_record(
             &session,
             "supervisor",

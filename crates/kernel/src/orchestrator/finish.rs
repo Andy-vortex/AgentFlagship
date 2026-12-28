@@ -15,9 +15,10 @@ use super::batch_review::{Outcome, review_candidate};
 use super::carry_on;
 use super::claude_quota::QuotaStop;
 use super::delivery::{self, Reason};
-use super::git_run::RunIntegration;
-use super::managed::{Run, RunRef, emit, get_thread, persist_logged, update_thread};
+use super::git_run::{Found, RunIntegration};
+use super::managed::{Run, RunCtl, RunRef, emit, get_thread, persist_logged, update_thread};
 use super::stopping;
+use super::take_back::CARD_BEFORE;
 use super::text::js_head;
 use crate::error::ApiResult;
 use crate::server::Shared;
@@ -50,44 +51,46 @@ pub async fn recompute_completion(state: &Shared, session_id: &str) {
     recompute(state, session_id, None).await
 }
 
+/// The newest run of the session that is at work. Asked in the job of the database that stores what follows from it:
+/// there it takes turns with the ends of runs, and is not out of date when one has ended meanwhile. A run whose end
+/// is stored is over, though it is given back a moment later.
+pub(super) fn working(state: &Shared, conn: &Connection, session_id: &str) -> ApiResult<Option<Arc<RunCtl>>> {
+    for (_, ctl) in state.orchestrator.registry().runs_of_session(session_id).into_iter().rev() {
+        let ended = ctl.feedback.load(Ordering::SeqCst)
+            || ctl.is_finalizing() && super::runs::get_run(conn, &ctl.run_id)?.is_some_and(|run| !super::late::at_work(&run));
+        if !ended {
+            return Ok(Some(ctl));
+        }
+    }
+    Ok(None)
+}
+
 pub(crate) async fn recompute(state: &Shared, session_id: &str, completed: Option<(&str, bool)>) {
-    let runs = state.orchestrator.registry().runs_of_session(session_id);
-    let active = runs.iter().rev().find(|(_, c)| !c.feedback.load(Ordering::SeqCst)).map(|(_, c)| c.clone());
-    let last = runs.last().map(|(_, c)| c.run_id.clone());
-    let current = match (&active, completed) {
-        (Some(a), _) => a.clone(),
-        (None, Some((id, _))) if last.as_deref() == Some(id) => match runs.last() {
-            Some((_, c)) => c.clone(),
-            None => return,
-        },
-        _ => return,
-    };
-    let success = completed.is_some_and(|(_, s)| s);
-    let threads = current.thread_ids();
-    let (sid, is_active) = (session_id.to_string(), active.is_some());
+    let (sid, completed, st) = (session_id.to_string(), completed.map(|(id, success)| (id.to_string(), success)), state.clone());
     let updated = state
         .db
         .call(move |conn| {
+            let runs = st.orchestrator.registry().runs_of_session(&sid);
             let Some(session) = repo::get_session(conn, &sid)? else { return Ok(None) };
-            if !is_active && session["planStatus"] == "AWAITING_PLAN_APPROVAL" {
-                return Ok(None);
+            if let Some(active) = working(&st, conn, &sid)? {
+                let progress = progress_of(conn, &active.thread_ids())?;
+                return super::store::set_status(conn, &sid, "EXECUTING", Some(progress));
             }
-            let mut sum = 0.0;
-            let mut n = 0.0;
-            for id in &threads {
-                if let Some(t) = super::runs::get_thread(conn, id)? {
-                    sum += t["progress"].as_f64().unwrap_or(0.0);
-                    n += 1.0;
-                }
+            let Some((id, success)) = completed else { return Ok(None) };
+            let Some(at) = runs.iter().position(|(_, c)| c.run_id == id) else { return Ok(None) };
+            // With a newer run, which has told its own end, this one says only that nobody works any more.
+            let newest = at + 1 == runs.len();
+            // The session is at rest since the end was stored, and may have been asked for something new since.
+            let went_on = ["PLANNING", "AWAITING_PLAN_APPROVAL"].contains(&session["planStatus"].as_str().unwrap_or_default());
+            if went_on || !newest && session["planStatus"] != "EXECUTING" {
+                return Ok((!newest).then_some(session));
             }
-            let avg = (sum / f64::max(n, 1.0)).round();
-            let (progress, status) = if is_active {
-                (avg.min(99.0), "EXECUTING")
-            } else if success {
-                (100.0, "COMPLETED")
-            } else {
-                (avg.min(99.0), "IDLE")
-            };
+            let (progress, status) = at_rest(conn, &runs[at].1.thread_ids(), success)?;
+            // Stored with the end already: only told. Written again it would count as the last thing the user's
+            // projects saw, and move this one before what was touched while the candidate was put away.
+            if session["planStatus"] == status && session["progress"].as_f64() == Some(progress) {
+                return Ok(Some(session));
+            }
             super::store::set_status(conn, &sid, status, Some(progress))
         })
         .await;
@@ -114,6 +117,23 @@ fn feedback_for(id: &str, reasons: &[Reason], criteria: &[(String, String, Strin
         })
         .collect();
     feedback.join("；")
+}
+
+/// The progress of a run that is not completed.
+pub(super) fn progress_of(conn: &Connection, threads: &[String]) -> ApiResult<f64> {
+    let (mut sum, mut n) = (0.0, 0.0);
+    for id in threads {
+        if let Some(t) = super::runs::get_thread(conn, id)? {
+            sum += t["progress"].as_f64().unwrap_or(0.0);
+            n += 1.0;
+        }
+    }
+    Ok((sum / f64::max(n, 1.0)).round().min(99.0))
+}
+
+/// The progress and status of a session whose last run at work, with these threads, has ended.
+pub(super) fn at_rest(conn: &Connection, threads: &[String], success: bool) -> ApiResult<(f64, &'static str)> {
+    Ok(if success { (100.0, "COMPLETED") } else { (progress_of(conn, threads)?, "IDLE") })
 }
 
 /// `requeueReviewedTasks`.
@@ -184,12 +204,28 @@ fn release(state: &Shared, run_id: &str) {
 
 /// `finishManagedRun`.
 pub async fn finish(state: &Shared, run_ref: RunRef) {
-    let mut run = run_ref.lock().await;
+    // A run that goes back to its card needs the turn for that, and whoever has the turn may wait for the run's lock.
+    let mut turn = None;
+    let mut run = loop {
+        let run = run_ref.lock().await;
+        if turn.is_some() || !run.may_go_back() {
+            break run;
+        }
+        let run_id = run.run_id.clone();
+        drop(run);
+        turn = Some(super::take_back::alone(state, &run_id).await);
+    };
     if run.finalizing || run.feedback_emitted || state.orchestrator.shutting_down() {
         return;
     }
     run.finalizing = true;
     set_finalizing(state, &run.run_id, true);
+    if let Some(turn) = turn.filter(|_| run.may_go_back()) {
+        return never_began(state, &mut run, &turn).await;
+    }
+    if run.evidence.contains_key(CARD_BEFORE) {
+        run.evidence.insert(CARD_BEFORE.into(), Value::Null);
+    }
     let candidate = run.integration.clone();
     let mut sha = match &candidate {
         Some(c) => c.source_ref().await,
@@ -245,12 +281,20 @@ pub async fn finish(state: &Shared, run_ref: RunRef) {
     let outcome: Result<Outcome, String> = if run.cancelled || run.aborted() {
         Ok(Outcome::Done { phase: "INTERRUPTED", result: CANCELLED.into(), reviewed: false, keep: changed })
     } else if carry_on::going_on(&run) && ended.is_empty() && (candidate.is_none() || !failed.is_empty()) {
-        let result = match carry_on::any_refused(&run) {
-            true => "有任务做完了，但做出来的没能收进候选（原因和位置在上面），没有再复核。",
-            false => "有任务没有交回可以用的结果，没有再复核。",
-        }
-        .to_string();
+        // Before `not_begun`: members have worked for this run, and what it goes back to is its delivery, not its card.
+        let result = if carry_on::unbegun(&run) {
+            let why = run.why_unstarted().unwrap_or_else(|| "没有成员能启动".into());
+            format!("{why}。没有启动任何成员，次数没有少。")
+        } else if carry_on::any_refused(&run) {
+            "有任务做完了，但做出来的没能收进候选（原因和位置在上面），没有再复核。".into()
+        } else {
+            "有任务没有交回可以用的结果，没有再复核。".into()
+        };
         Ok(Outcome::Done { phase: "BLOCKED", result, reviewed: false, keep: true })
+    } else if let Some(why) = run.not_begun.clone().filter(|_| attempts.is_empty()) {
+        run.evidence.remove("blockReason");
+        let result = format!("{why}。这一轮还没有开始，项目的文件没有任何改动。请在恢复区点“继续剩余任务”，会重新核对后再开始。");
+        Ok(Outcome::Done { phase: "INTERRUPTED", result, reviewed: false, keep: false })
     } else if candidate.is_some() && !sha.is_empty() && relay {
         run.evidence.insert("blockReason".into(), json!("WORK_INCOMPLETE"));
         let mut exhausted = false;
@@ -349,8 +393,8 @@ pub async fn finish(state: &Shared, run_ref: RunRef) {
         } else if !(reviewed && phase == "REVIEWED") {
             if let Some(before) = carry_on::put_back(&mut run).await {
                 let now = run.snapshot(before.phase, None);
-                result = format!("续做没有做成，{}\n\n这一次：{result}", carry_on::back_again(&now, before.stands));
-                placed = !before.stands;
+                result = format!("续做没有做成，{}\n\n这一次：{result}", carry_on::back_again(&now, &before.stands));
+                placed = before.stands != Found::There;
                 (phase, reviewed, keep, back) = (before.phase, false, true, true);
                 (sha, beside) = (before.sha, before.fork);
             }
@@ -360,6 +404,32 @@ pub async fn finish(state: &Shared, run_ref: RunRef) {
         }
     }
     report(state, &mut run, &threads, &sha, relay && !back, Ended { phase, result, reviewed, keep, back, placed, beside }).await;
+}
+
+/// The end of a run that was approved on a card and of which no member was started: the card waits again.
+async fn never_began(state: &Shared, run: &mut Run, turn: &super::take_back::Turn) {
+    run.stops.close();
+    run.feedback_emitted = true;
+    let why = run.why_unstarted().unwrap_or_else(|| "没有成员能启动".into());
+    if let Some(candidate) = run.integration.take()
+        && let Err(e) = candidate.close(false).await
+    {
+        logging::warn("RUN", "没有用上的候选工作树未清理", json!({"runId": run.run_id, "error": e.to_string()}));
+    }
+    // Out of the way first: once the card waits, the next click on it registers a run of the same id.
+    let registry = state.orchestrator.registry();
+    let ctl = registry.run(&run.run_id).map(|(_, ctl)| ctl);
+    registry.remove(&run.run_id);
+    #[cfg(test)]
+    super::take_back::reach(state, super::wrap_up::At::Ending).await;
+    let told = super::take_back::take_back(state, turn, &run.workspace_key, &why).await;
+    let Some(ctl) = ctl else { return };
+    let first = ctl.answer(Err(told.clone()));
+    ctl.reported();
+    // The click was answered long ago.
+    if !first {
+        state.hub.broadcast(&json!({"type": "ERROR", "message": told, "sessionId": run.session_id}));
+    }
 }
 
 /// What the review of a run came to. `keep`: its candidate branch stays.

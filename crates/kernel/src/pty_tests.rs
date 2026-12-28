@@ -473,16 +473,10 @@ async fn a_child_started_while_terminals_open_inherits_no_terminal() {
         std::thread::spawn(move || {
             let (mut runs, mut leaks) = (0, Vec::new());
             while !stop.load(Ordering::SeqCst) || runs < 20 {
-                let child = {
-                    let _spawning = containment::spawn_lock();
-                    Command::new("/bin/ls")
-                        .args(["-l", "/proc/self/fd/"])
-                        .stdin(Stdio::null())
-                        .stdout(Stdio::piped())
-                        .stderr(Stdio::null())
-                        .spawn()
-                        .unwrap()
-                };
+                // The product's own way, which takes the lock.
+                let mut ls = Command::new("/bin/ls");
+                ls.args(["-l", "/proc/self/fd/"]).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
+                let (child, _known) = crate::process::create(&mut ls).unwrap();
                 let listing = String::from_utf8_lossy(&child.wait_with_output().unwrap().stdout).into_owned();
                 if listing.contains("/dev/ptmx") || listing.contains("/dev/pts/") {
                     leaks.push(listing);
@@ -1325,3 +1319,99 @@ async fn a_process_that_is_being_stopped_is_no_longer_at_work_although_it_has_no
 
 #[path = "pty_pause_tests.rs"]
 mod pause;
+
+#[test]
+fn an_end_that_nobody_can_confirm_is_not_called_confirmed() {
+    let (tx, rx) = watch::channel(Confirmation::Confirming);
+    assert!(!finalize_confirmation(false, &[], containment::ReleaseOutcome::leader_only(), &tx), "nothing was given up");
+    assert_eq!(*rx.borrow(), Confirmation::LeaderOnly);
+    let (tx, rx) = watch::channel(Confirmation::Running);
+    assert!(finalize_confirmation(true, &[7], containment::ReleaseOutcome::leader_only(), &tx));
+    assert_eq!(*rx.borrow(), Confirmation::Running, "what was said when it was given up stands");
+}
+
+/// Without a Job (Windows) or a control socket (Linux). macOS has no degraded terminal.
+#[cfg(not(target_os = "macos"))]
+#[tokio::test]
+async fn a_degraded_terminal_ends_without_a_confirmation() {
+    let (manager, seen, _, _) = manager();
+    let start = |id: &str, script: &str| {
+        let _denied = containment::denied::deny();
+        manager.create_watched(node(id, script, &[])).unwrap().1
+    };
+    let ends = start("ends", "process.exit(3)");
+    let exit = tokio::time::timeout(Duration::from_secs(60), ends.wait()).await.expect("it ends").0;
+    assert_eq!((exit.code, exit.containment, exit.abandoned), (Some(3), Some(Containment::Degraded), false));
+    assert_eq!(*ends.confirmation().borrow(), Confirmation::LeaderOnly);
+    assert!(ends.is_degraded());
+
+    let stopped = start("stopped", "console.log('ready');setInterval(()=>{},1000)");
+    assert!(wait_for_output(&seen, "stopped", "ready").await);
+    let exit = manager.stop("stopped").await.unwrap();
+    assert!(exit.stopped && !exit.abandoned, "{exit:?}");
+    assert_eq!(*stopped.confirmation().borrow(), Confirmation::LeaderOnly);
+    assert_eq!(stopped.0.contained.release(), containment::ReleaseOutcome::unconfirmed(None), "asked again it confirms nothing");
+
+    let contained = manager.create_watched(node("contained", "0", &[])).unwrap().1;
+    contained.wait().await;
+    assert!(!contained.is_degraded());
+    assert_eq!(*contained.confirmation().borrow(), Confirmation::Confirmed);
+
+    // `kernel.log` has it too. Released from here, since what is logged is seen on its own thread only.
+    let logged = start("logged", "console.log('ready');setInterval(()=>{},1000)");
+    assert!(wait_for_output(&seen, "logged", "ready").await);
+    crate::logging::taken_for_test();
+    logged.0.contained.kill_tree();
+    assert_eq!(logged.0.contained.release(), containment::ReleaseOutcome::leader_only());
+    assert!(crate::logging::taken_for_test().iter().any(|line| line["message"] == containment::LEADER_ONLY));
+    tokio::time::timeout(Duration::from_secs(60), logged.wait()).await.expect("it ends");
+}
+
+/// The other half of what the sweep of adopted processes relies on (`containment::children::being_created`): once
+/// the lock is free the child is registered. Windows has no such sweep and registers no terminal.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_terminal_is_registered_before_the_spawn_lock_is_free() {
+    let (manager, _, _, _) = manager();
+    for denied in [false, true] {
+        let _denied = denied.then(containment::denied::deny);
+        containment::held::when_registered();
+        let watched = manager.create_watched(node("registered", "0", &[])).unwrap().1;
+        assert_eq!(containment::held::when_registered(), Some(true), "the lock was given back before");
+        assert!(!containment::held::here(), "still held");
+        tokio::time::timeout(Duration::from_secs(60), watched.wait()).await.expect("it ends");
+    }
+}
+
+/// Why nothing more may be said: somebody who is not found any more, and runs on. Its parent is gone, and
+/// with that the only way from the member to it.
+#[cfg(windows)]
+#[tokio::test]
+async fn a_degraded_end_may_leave_somebody_behind() {
+    let dir = crate::util::test_dir("pty-left");
+    let file = dir.join("pid");
+    let leaf = "setInterval(()=>{},1000)";
+    let middle = format!(
+        "const c=require('child_process').spawn(process.execPath,['-e',{leaf:?}],{{detached:true,windowsHide:true,stdio:'ignore'}});\
+         c.unref();require('fs').writeFileSync({:?},String(c.pid))",
+        file.to_string_lossy()
+    );
+    let root = format!(
+        "require('child_process').spawnSync(process.execPath,['-e',{middle:?}],{{windowsHide:true,stdio:'ignore'}});\
+         console.log('ready');process.stdin.once('data',()=>process.exit(0))"
+    );
+    let (manager, seen, _, _) = manager();
+    let watched = {
+        let _denied = containment::denied::deny();
+        manager.create_watched(node("left", &root, &[])).unwrap().1
+    };
+    let ready = wait_for_output(&seen, "left", "ready").await;
+    let tracked = Tracked::take(&[std::fs::read_to_string(&file).unwrap().parse().unwrap()]);
+    let asked = manager.write("left", "go\n");
+    let exit = tokio::time::timeout(Duration::from_secs(60), watched.wait()).await;
+    let left = tracked.alive();
+    tracked.end();
+    assert!(ready && asked && exit.is_ok_and(|(exit, _)| !exit.abandoned));
+    assert_eq!(left.len(), 1, "the case this is about");
+    assert_eq!(*watched.confirmation().borrow(), Confirmation::LeaderOnly);
+}

@@ -21,11 +21,13 @@ use std::sync::Arc;
 
 use serde_json::{Map, Value, json};
 
+use super::batch_review::MERGE_LEFT;
 use super::delivery::{ASIDE, affected_tasks, held};
-use super::git_run::{GitError, RunIntegration};
+use super::git_run::{Found, GitError, RunIntegration};
 use super::managed::Run;
 use super::recovery::retries_left;
 use super::stopping::has_ended_task;
+use super::take_back::launched;
 use super::text::js_head;
 use crate::local::publish::said_of_theirs;
 use crate::local::work::LOCAL_FOLDER;
@@ -109,6 +111,10 @@ pub fn open(run: &Value) -> bool {
 pub fn as_interrupted(run: &Value) -> Value {
     let mut other = run.clone();
     other["phase"] = json!("INTERRUPTED");
+    // A merge that was cut off may have left the project's files half done, whatever else the run is read as.
+    if run["interruptedPhase"] == "PUBLISHING" {
+        other[MERGE_LEFT] = json!(true);
+    }
     other["interruptedPhase"] = json!("RUNNING");
     other["publishIntent"] = json!("");
     other
@@ -137,7 +143,9 @@ pub fn claim(run: &mut Value, routes: Value) {
     let attempts = arr(&run["attempts"]).to_vec();
     let of_run: Vec<&Value> = again.iter().filter_map(|id| last(&attempts, id)).filter(|a| a["invalidated"] != true).collect();
     let deliveries: Vec<&Value> = of_run.into_iter().filter(|a| a["after"].is_string()).collect();
-    // A merge that was cut off has not landed, or there would be nothing to go on with.
+    // A merge that was cut off has not landed, or there would be nothing to go on with. Nor is anything of it left in the
+    // project: that was looked at for this click.
+    run[MERGE_LEFT] = Value::Null;
     let merging = run["phase"] == "INTERRUPTED";
     let mut before = json!({"phase": if merging { json!("REVIEWED") } else { run["phase"].clone() }, "routes": routes});
     for key in OF_CLICK {
@@ -187,29 +195,40 @@ fn made(attempts: &[Value], branch: Option<Value>, path: Option<&str>) -> Value 
     json!({"branch": branch["branch"], "sha": branch["sha"], "gone": branch["gone"], "path": path, "paths": paths, "refused": refused})
 }
 
-fn on_branch(branch: &str, sha: &str, gone: bool) -> Value {
+/// `gone`: whether the branch does not have the commit any more, or why that is not known.
+fn on_branch(branch: &str, sha: &str, found: &Found) -> Value {
+    let gone = match found {
+        Found::There => json!(false),
+        Found::Changed => json!(true),
+        Found::Unchecked(why) => json!(why),
+    };
     json!({"branch": branch, "sha": sha, "gone": gone})
 }
 
 /// Why `candidate` did not take a delivery, for the user. Ends no sentence.
 pub async fn why_refused(candidate: &RunIntegration, error: &GitError) -> String {
-    if !candidate.stands().await {
+    // A look of its own: a folder that is gone is no silent Git, and a silent Git is no candidate that is gone.
+    if candidate.is_there().await == Found::Changed {
         return "续做另开的候选分支或它的工作树对不上了，可能被别的操作删掉或改过".into();
     }
     match error {
+        // Nothing is known then of the candidate, and nothing is wrong with the delivery.
+        GitError::NoAnswer(_) => format!("{error}它收进去了没有，这不是交付本身的问题"),
         GitError::DeliveryChanged(_) => {
             "提交进去的内容和成员写下的不一样，可能是仓库的提交检查改动了文件；先处理好它，不然下次也收不进来".into()
         }
-        GitError::Failed(said) => {
-            let said = said.split_whitespace().collect::<Vec<_>>().join(" ").replace('`', "'");
-            format!("Git 没有放行，说的是“{}”；先处理好它，不然下次也收不进来", js_head(&said, 200))
+        // Git refused it, or a check of ours before that: the words say which.
+        _ => {
+            let said = error.to_string().split_whitespace().collect::<Vec<_>>().join(" ").replace('`', "'");
+            format!("没有放行，原因是“{}”；先处理好它，不然下次也收不进来", js_head(&said, 200))
         }
     }
 }
 
-/// `attempts` of goes that came to nothing, as they stay on record.
+/// `attempts` of goes that came to nothing, as they stay on record: each is a try that was used. One whose member was
+/// never started is none.
 fn aside<'a>(attempts: impl Iterator<Item = &'a Value>) -> Vec<Value> {
-    let mut all: Vec<Value> = attempts.cloned().collect();
+    let mut all: Vec<Value> = attempts.filter(|a| a["launched"] != false).cloned().collect();
     for a in &mut all {
         a["invalidated"] = json!(true);
         a[ASIDE] = json!(true);
@@ -234,9 +253,10 @@ fn restore(record: &mut Map<String, Value>, branch: Option<Value>, path: Option<
     let before = record.get(CONTINUED).filter(|b| b.is_object())?.clone();
     let earlier = arr(&before["attempts"]);
     let now = record.get("attempts").map(arr).unwrap_or_default();
-    let mut attempts = aside(now.iter().filter(|a| !earlier.iter().any(|e| e["id"] == a["id"])));
+    let new: Vec<Value> = now.iter().filter(|a| !earlier.iter().any(|e| e["id"] == a["id"])).cloned().collect();
     let mut left = record.get(LEFT).map(arr).unwrap_or_default().to_vec();
-    left.push(made(&attempts, branch, path));
+    left.push(made(&new, branch, path));
+    let mut attempts = aside(new.iter());
     record.insert(LEFT.into(), json!(left));
     attempts.extend(earlier.iter().cloned());
     for key in OF_CANDIDATE.into_iter().chain(["feedbackId", "resumed", "dismissed", "routes"]) {
@@ -292,13 +312,21 @@ fn since<'a>(run: &'a Value, before: &'a Value) -> impl Iterator<Item = &'a Valu
     arr(&run["attempts"]).iter().filter(|a| !arr(&before["attempts"]).iter().any(|e| e["id"] == a["id"]))
 }
 
+/// Whether the run works on a "go on" for which no member was started yet, as far as is known: the fact that uses up an
+/// approval ([`launched`]).
+pub fn unbegun(run: &Run) -> bool {
+    let Some(before) = run.evidence.get(CONTINUED).filter(|b| b.is_object()) else { return false };
+    let attempts = json!({"attempts": run.attempts()});
+    !launched(&json!(since(&attempts, before).collect::<Vec<_>>()))
+}
+
 /// Of a stored run whose go is not over: the branch of the go and its work tree, when anything was taken in there. They
 /// are still there: nobody closed them.
 fn of_its_own(run: &Value) -> Option<(Value, String)> {
     let before = &run[CONTINUED];
     let more = |a: &Value| taken_in(a) && a["before"] != a["after"];
     let forked = run["candidateBranch"] != before["candidateBranch"] && since(run, before).any(more);
-    forked.then(|| (on_branch(s(run, "candidateBranch"), s(run, "candidateSha"), false), s(run, "candidatePath").to_string()))
+    forked.then(|| (on_branch(s(run, "candidateBranch"), s(run, "candidateSha"), &Found::There), s(run, "candidatePath").to_string()))
 }
 
 /// `restore` for a stored run that did not come to its end (a restart, a start that failed). The user's own stop ends it.
@@ -323,7 +351,7 @@ pub struct Back {
     pub phase: &'static str,
     pub sha: String,
     /// Whether what waited is there as it was: the user can have removed it meanwhile.
-    pub stands: bool,
+    pub stands: Found,
     /// The candidate of the go, and whether anything is on it.
     pub fork: Option<(Arc<RunIntegration>, bool)>,
 }
@@ -332,13 +360,13 @@ pub struct Back {
 pub async fn put_back(run: &mut Run) -> Option<Back> {
     let before = run.evidence.get(CONTINUED).filter(|b| b.is_object())?.clone();
     let sha = s(&before, "candidateSha").to_string();
-    let (mut fork, mut stands, mut branch) = (None, true, None);
+    let (mut fork, mut stands, mut branch) = (None, Found::There, None);
     if let Some((own, origin)) = run.integration.clone().and_then(|own| Some((own.clone(), own.origin()?))) {
         let made = own.source_ref().await;
         if made != sha {
-            branch = Some(on_branch(&own.candidate_branch, &made, !own.on_its_branch().await));
+            branch = Some(on_branch(&own.candidate_branch, &made, &own.on_its_branch().await));
         }
-        stands = origin.stands().await;
+        stands = origin.is_there().await;
         run.integration = Some(origin);
         fork = Some((own, branch.is_some()));
     }
@@ -369,9 +397,9 @@ pub async fn stopped(run: &mut Run) -> Option<Stopped> {
     let origin = own.origin()?;
     let (sha, new) = (s(&before, "candidateSha").to_string(), own.source_ref().await);
     let more = new != sha;
-    let branch = if more { Some(on_branch(&own.candidate_branch, &new, !own.on_its_branch().await)) } else { None };
+    let branch = if more { Some(on_branch(&own.candidate_branch, &new, &own.on_its_branch().await)) } else { None };
     let attempts: Vec<Value> = since(&json!({"attempts": run.attempts()}), &before).cloned().collect();
-    let was = on_branch(&origin.candidate_branch, &sha, !origin.on_its_branch().await);
+    let was = on_branch(&origin.candidate_branch, &sha, &origin.on_its_branch().await);
     let told = both(&run.snapshot("INTERRUPTED", None), &was, &made(&attempts, branch, None));
     run.evidence.insert(CONTINUED.into(), Value::Null);
     if more {
@@ -390,7 +418,7 @@ pub fn after_stop(run: &Value) -> Option<String> {
     }
     let (branch, path) = of_its_own(run).unzip();
     let attempts: Vec<Value> = since(run, before).cloned().collect();
-    let was = on_branch(s(before, "candidateBranch"), s(before, "candidateSha"), false);
+    let was = on_branch(s(before, "candidateBranch"), s(before, "candidateSha"), &Found::There);
     Some(both(run, &was, &made(&attempts, branch, path.as_deref())))
 }
 
@@ -400,19 +428,18 @@ fn both(run: &Value, was: &Value, made: &Value) -> String {
         None => "这次续做还没有做出新的东西。".into(),
     };
     let use_it = if run["targetKind"] == LOCAL_FOLDER { "写回" } else { "合入" };
-    format!(
-        "原来那份交付没有动，在{}。{new}都没有{use_it}。这一轮到此结束，不能再续做；要用的话，请从上面说的地方取。",
-        branch_at(run, was)
-    )
+    let kept = if was["gone"].is_string() { "" } else { "没有动，" };
+    format!("原来那份交付{kept}在{}。{new}都没有{use_it}。这一轮到此结束，不能再续做；要用的话，请从上面说的地方取。", branch_at(run, was))
 }
 
 /// Where the commit of a candidate is.
 fn branch_at(run: &Value, branch: &Value) -> String {
     let copy = if run["targetKind"] == LOCAL_FOLDER { format!("内部副本 `{}` 的", s(run, "workspace")) } else { String::new() };
     let (name, sha) = (s(branch, "branch"), s(branch, "sha"));
-    match branch["gone"] == true {
-        true => format!("{copy}提交 `{sha}`（它的分支 `{name}` 已经不在了，或者被改过）"),
-        false => format!("{copy}分支 `{name}`（提交 `{}`）", js_head(sha, 12)),
+    match &branch["gone"] {
+        Value::Bool(true) => format!("{copy}提交 `{sha}`（它的分支 `{name}` 已经不在了，或者被改过）"),
+        Value::String(why) => format!("{copy}分支 `{name}`（提交 `{}`；{why}）", js_head(sha, 12)),
+        _ => format!("{copy}分支 `{name}`（提交 `{}`）", js_head(sha, 12)),
     }
 }
 
@@ -454,22 +481,26 @@ pub fn tries_left(attempts: &[Value], again: &[String], saved: impl Fn(&str) -> 
     again.iter().map(|id| retries_left(&of(id), saved(id))).min().unwrap_or(0)
 }
 
-/// Whether the delivery of a stored run that is back can still be there: as much as can be seen without Git.
-pub fn seems_there(run: &Value) -> bool {
-    run["candidatePath"].as_str().is_none_or(|p| p.is_empty() || Path::new(p).is_dir())
+/// What is known of the delivery of a stored run after a restart: no more than can be seen without Git.
+pub fn after_restart(run: &Value) -> Found {
+    let there = run["candidatePath"].as_str().is_none_or(|p| p.is_empty() || Path::new(p).is_dir());
+    if there { Found::There } else { Found::Changed }
 }
 
-/// What a run that is back is said to be. `stands`: what waited is there as it was.
-pub fn back_again(run: &Value, stands: bool) -> String {
+/// What a run that is back is said to be. `found`: what waited, looked at now.
+pub fn back_again(run: &Value, found: &Found) -> String {
     let use_it = if run["targetKind"] == LOCAL_FOLDER { "写回" } else { "合入" };
-    let is = if stands {
-        format!("已经回到续做之前：那份交付原样还在，没有{use_it}，可以再决定。")
-    } else {
-        let was = on_branch(s(run, "candidateBranch"), s(run, "candidateSha"), false);
-        format!(
-            "已经回到续做之前，但是那份交付对不上了：{}或者它的工作树，续做期间可能被删掉或改过。没有{use_it}，请到恢复区核对。",
-            branch_at(run, &was)
-        )
+    let at = |found: &Found| branch_at(run, &on_branch(s(run, "candidateBranch"), s(run, "candidateSha"), found));
+    let is = match found {
+        Found::There => format!("已经回到续做之前：那份交付原样还在，没有{use_it}，可以再决定。"),
+        Found::Changed => format!(
+            "已经回到续做之前，但是那份交付对不上了：{}或者它的工作树，续做期间可能被删掉或改过。没有{use_it}，现场需核对，请到恢复区看。",
+            at(&Found::There)
+        ),
+        Found::Unchecked(_) => format!(
+            "已经回到续做之前，没有{use_it}。那份交付在{}，现场需核对：请到恢复区看，核对的结果和现在能做什么以那里写的为准。",
+            at(found)
+        ),
     };
     format!("{is}{}", left_behind(run, true).map(|left| format!("\n{left}")).unwrap_or_default())
 }

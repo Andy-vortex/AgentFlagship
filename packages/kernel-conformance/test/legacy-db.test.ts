@@ -9,6 +9,7 @@ import { describe, it } from 'node:test';
 import { pathToFileURL } from 'node:url';
 import { packageDir, repoRoot } from '../src/contract.js';
 import { approveAsShown, kernelLogTail, killLeftoverStubs, seenOn, until, type Script, type StubCall } from '../src/flow.js';
+import { readJsonLines } from '../src/json-lines.mjs';
 import { kernelFeatures, kernelStartedIn, startKernel, type Kernel, type StartOptions } from '../src/kernel.js';
 import { dbPath, LATEST_SCHEMA_VERSION, LOCAL_OBJECTS, LOCAL_TABLES, ORG_OBJECTS, ORG_TABLES, RUST_ONLY_STEPS, SCHEDULE_OBJECTS, SCHEDULE_TABLES, schema, splitV7, userVersion, V7_OBJECTS, V7_TABLES, WORLD_V9_OBJECTS, WORLD_V9_TABLES } from '../src/world-db.js';
 
@@ -574,7 +575,7 @@ async function startRunKernel(t: { after(fn: () => unknown): void }, folders: Te
   const log = path.join(folders.root, 'stub-calls.log');
   return Object.assign(kernel, {
     setScript(name: RunAgent, script: Script) { writeFileSync(path.join(folders.root, `script-${name}.json`), JSON.stringify(script)); },
-    calls() { return existsSync(log) ? readFileSync(log, 'utf8').split('\n').filter(Boolean).map(line => JSON.parse(line) as StubCall) : []; },
+    calls: () => readJsonLines<StubCall>(log),
   });
 }
 

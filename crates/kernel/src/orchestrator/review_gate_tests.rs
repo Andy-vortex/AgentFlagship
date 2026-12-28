@@ -275,6 +275,8 @@ impl Gate {
             locks: Map::new(),
             levels: Default::default(),
             cancelled: false,
+            not_begun: None,
+            unstarted: vec![],
             finalizing: false,
             evidence: evidence.as_object().cloned().unwrap(),
             integration: Some(Arc::new(integration)),
@@ -876,6 +878,25 @@ async fn a_position_that_allows_everything_opens_no_other_gate() {
         ]
     );
     assert_as_before(&now);
+}
+
+// What the user wrote about the reviewer and those who worked is no part of what a review is asked.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_reviewer_is_told_nobodys_duties() {
+    let mut draft = led_by(json!({}));
+    for position in &mut draft.positions {
+        (position.name, position.duties.summary) = (format!("秘书{}", position.rank), "看管账本".into());
+    }
+    for member in &mut draft.members {
+        member.personal_duty = "只写测试".into();
+    }
+    let g = Gate::new(BOSS).await;
+    g.change(stored(draft)).await;
+    let ended = g.finish().await;
+    ended.assert_merged();
+    for text in ["秘书", "看管账本", "只写测试", "岗位职责"] {
+        assert!(!ended.asked[0].contains(text), "the review was told {text}");
+    }
 }
 
 // Who worked on the run is told so, not to change a position; a consent withdrawn during the review is

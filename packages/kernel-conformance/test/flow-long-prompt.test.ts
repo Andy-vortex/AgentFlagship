@@ -9,7 +9,7 @@
 // - re-checks on every attempt so a rework that grows a prompt past the budget is refused on
 //   attempt 2 without launching the CLI a second time.
 import assert from 'node:assert/strict';
-import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, rmSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { describe, it, type TestContext } from 'node:test';
@@ -22,6 +22,7 @@ import {
   WORKER,
   type FlowKernel,
 } from '../src/flow.js';
+import { readJsonLines } from '../src/json-lines.mjs';
 import type { EventSocket } from '../src/kernel.js';
 
 type AgentKind = typeof SUPERVISOR | typeof WORKER;
@@ -118,13 +119,7 @@ interface PromptLogEntry {
   args?: string[];
 }
 
-function readPromptLog(file: string): PromptLogEntry[] {
-  if (!existsSync(file)) return [];
-  return readFileSync(file, 'utf8')
-    .split(/\r?\n/)
-    .filter(Boolean)
-    .map(line => JSON.parse(line) as PromptLogEntry);
-}
+const readPromptLog = (file: string) => readJsonLines<PromptLogEntry>(file);
 
 interface SessionRun {
   thread: Record<string, any>;

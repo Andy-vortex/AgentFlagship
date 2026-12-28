@@ -532,12 +532,12 @@ impl Fixture {
         Click { message, idle: true }
     }
 
-    async fn status(&self) -> Value {
+    pub(super) async fn status(&self) -> Value {
         let session = self.session.clone();
         self.state.db.call(move |conn| repo::get_session(conn, &session)).await.unwrap().unwrap()["planStatus"].clone()
     }
 
-    async fn set_status(&self, status: &'static str) {
+    pub(super) async fn set_status(&self, status: &'static str) {
         let session = self.session.clone();
         self.state.db.call(move |conn| tables::set_status(conn, &session, status, None)).await.unwrap();
     }

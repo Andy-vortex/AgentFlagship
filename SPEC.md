@@ -8,7 +8,7 @@
 
 - **名称**：界面和安装包叫 AgentFlagship；代码里的包名仍是 `agent-office`（根包）和 `@agent-office/*`（子包）。是否改名尚未决定。
 - **形态**：本机单用户桌面应用。Electron 外壳启动一个本地内核进程，界面通过回环地址上的 HTTP 和 WebSocket 与内核通信。
-- **平台**：CI 在 Linux 和 Windows 上对每次推送跑 lint、类型检查、测试和构建（`.github/workflows/ci.yml`）；macOS 上的同一套只在手动运行 CI 时跑（见 [`docs/CI-GATES.md`](./docs/CI-GATES.md)）。CI 还会在这些系统上打出未封装的桌面程序，核对随包的内核和许可文件，并启动一次（`scripts/verify-packaged-kernel.mjs`、`scripts/verify-packaged-app.mjs`）。安装包的打包与验收脚本只有 macOS Apple Silicon 的（`pnpm package:mac`、`pnpm verify:mac`）；`packages/desktop/package.json` 里配置了 Windows（nsis）和 Linux（AppImage）打包目标，仓库里没有这两种安装包的验收步骤。
+- **平台**：CI 在 Linux 和 Windows 上对每次推送跑 lint、类型检查、测试和构建（`.github/workflows/ci.yml`）；macOS 上的同一套只在手动运行 CI 时跑（见 [`docs/CI-GATES.md`](./docs/CI-GATES.md)）。CI 还会在这些系统上（块分支只在改动和它有关时）打出未封装的桌面程序，核对随包的内核和许可文件，并启动一次（`scripts/verify-packaged-kernel.mjs`、`scripts/verify-packaged-app.mjs`）。安装包的打包与验收脚本只有 macOS Apple Silicon 的（`pnpm package:mac`、`pnpm verify:mac`）；`packages/desktop/package.json` 里配置了 Windows（nsis）和 Linux（AppImage）打包目标，仓库里没有这两种安装包的验收步骤。
 - **做什么**：用户在会话里给“主控”成员发指令。主控整理方案；需要时等用户确认；再把子任务派给“执行成员”（本机 AI CLI 或配置的 API 模型）。每个执行成员在独立的 Git 工作树里改代码。内核回读改动、运行经用户同意的检查，写出交付回执，并把“已回传”“已验收”“已合入”分开记录。
 
 ### 设计意图（不是行为说明）
@@ -43,7 +43,7 @@ crates/
 │       ├── mcp/                           # --mcp-stdio 换行分隔 JSON-RPC 服务与插件授权
 │       ├── orchestrator/                  # 规划、派工、回读、验收、回执、退出确认、恢复
 │       ├── code_index/, world/, org/      # 代码索引与上下文包、小世界、组织架构
-│       ├── local/, schedule/              # 本地文件夹项目（副本、写回、撤销）、定时任务（目前没有界面）
+│       ├── local/, schedule/              # 本地文件夹项目（副本、写回、撤销）、定时任务
 │       └── providers/, relays/, ui.rs, logging.rs # 模型调用、本地中转、静态界面 CSP、日志轮换与打码
 └── contain/             # 跨平台进程树收容库（隔离 OS FFI 与 unsafe 代码）
 ```

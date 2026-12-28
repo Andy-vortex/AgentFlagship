@@ -3,7 +3,7 @@
 //! touches the original work tree, and only as a fast-forward of a verified commit. Every
 //! operation of one candidate runs alone (the TypeScript promise queue is a mutex here).
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
@@ -12,24 +12,37 @@ use tokio::sync::Mutex;
 
 use super::readback::Blobs;
 use crate::util;
-use crate::worktree::{self, Context};
+pub use crate::worktree::Answers;
+use crate::worktree::{self, Context, Ended, NoAnswer, NoStart, Place, WorkTree};
 
-const GIT_TIME_LIMIT: Duration = Duration::from_secs(30);
+pub(super) const GIT_TIME_LIMIT: Duration = Duration::from_secs(30);
 const PREVIEW_BYTES: usize = 8192;
 
 /// Why an integration step was refused.
 #[derive(Debug, Clone, PartialEq)]
 pub enum GitError {
     Failed(String),
+    /// Git gave no answer, so nothing is known about what was asked. Never to be told as a mismatch.
+    NoAnswer(NoAnswer),
+    /// The folder is not one work can start from. As a refusal of a check it only says which case it is; what to
+    /// do next is for the caller that wanted to start (`NoStart` itself tells it).
+    NoStart(NoStart),
     /// `DeliveryChangedError`: a later integration changed files a task delivered.
     DeliveryChanged(Vec<String>),
+    /// The original branch is at `head` and its work tree has uncommitted changes.
+    Unclean {
+        head: String,
+    },
 }
 
 impl std::fmt::Display for GitError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             GitError::Failed(m) => f.write_str(m),
-            GitError::DeliveryChanged(_) => f.write_str("Delivered files changed in a subsequent Git integration"),
+            GitError::NoAnswer(silent) => write!(f, "{silent}，没能核对"),
+            GitError::NoStart(why) => f.write_str(why.what()),
+            GitError::DeliveryChanged(_) => f.write_str("交付的文件后来又被改动了"),
+            GitError::Unclean { .. } => f.write_str("项目文件夹里有没提交的改动"),
         }
     }
 }
@@ -40,28 +53,28 @@ impl From<String> for GitError {
     }
 }
 
+impl From<NoAnswer> for GitError {
+    fn from(silent: NoAnswer) -> Self {
+        GitError::NoAnswer(silent)
+    }
+}
+
 type R<T> = Result<T, GitError>;
 
 fn fail<T>(m: impl Into<String>) -> R<T> {
     Err(GitError::Failed(m.into()))
 }
 
-async fn git(cwd: &Path, args: &[&str]) -> R<String> {
-    let out = worktree::git_limited(cwd, args, GIT_TIME_LIMIT).await;
-    if out.ok {
-        Ok(out.stdout)
-    } else {
-        let detail = out.stderr.trim();
-        fail(if detail.is_empty() { format!("git {} failed", args.first().unwrap_or(&"")) } else { detail.to_string() })
-    }
+/// Has Git do something. That it failed says nothing about the repository: some of it may have been done.
+async fn act(cwd: &Path, args: &[&str]) -> R<()> {
+    act_within(cwd, args, GIT_TIME_LIMIT).await
 }
 
-fn paths(output: &str) -> Vec<String> {
-    output.split('\0').filter(|p| !p.is_empty()).map(str::to_string).collect()
-}
-
-fn line(output: &str) -> &str {
-    output.strip_suffix('\n').map(|s| s.strip_suffix('\r').unwrap_or(s)).unwrap_or(output)
+async fn act_within(cwd: &Path, args: &[&str], limit: Duration) -> R<()> {
+    worktree::git_limited(cwd, args, limit).await.done().map_err(|why| match why.ended {
+        Ended::Exited => GitError::Failed(format!("git {} 没有做成：{why}", args.first().unwrap_or(&""))),
+        _ => GitError::NoAnswer(why),
+    })
 }
 
 /// `realpath`, without the `\\?\` prefix Windows adds to canonical paths.
@@ -105,25 +118,17 @@ fn same_path(printed: &str, path: &Path) -> bool {
     realpath(Path::new(printed)).is_ok_and(|p| p == path)
 }
 
-async fn head(cwd: &Path) -> R<String> {
-    Ok(git(cwd, &["rev-parse", "--verify", "HEAD"]).await?.trim().to_string())
+fn anew() -> Answers {
+    Answers::within(GIT_TIME_LIMIT)
 }
 
-async fn checked_out_branch(cwd: &Path) -> R<String> {
-    Ok(git(cwd, &["symbolic-ref", "--quiet", "HEAD"]).await?.trim().to_string())
+async fn assert_ancestor(answers: &Answers, cwd: &Path, base: &str, tip: &str) -> R<()> {
+    if answers.contains(cwd, tip, base).await? { Ok(()) } else { fail(NOT_BELOW) }
 }
 
-async fn is_clean(cwd: &Path) -> R<bool> {
-    Answers::never_reused().is_clean(cwd).await
-}
-
-async fn common_dir(cwd: &Path) -> R<String> {
-    let out = git(cwd, &["rev-parse", "--path-format=absolute", "--git-common-dir"]).await?;
-    Ok(text(&realpath(Path::new(line(&out)))?))
-}
-
-async fn assert_ancestor(cwd: &Path, base: &str, tip: &str) -> R<()> {
-    Answers::never_reused().assert_ancestor(cwd, base, tip).await
+/// Every one names a commit object by its full SHA.
+async fn assert_commits(answers: &Answers, cwd: &Path, shas: &[&str]) -> R<()> {
+    if answers.are_commits(cwd, shas).await? { Ok(()) } else { fail("提交记录对不上：仓库里没有这样一个提交") }
 }
 
 /// A full 40- or 64-digit lower-case SHA.
@@ -148,7 +153,7 @@ pub fn normalize_scope(entries: Option<&[String]>) -> R<Option<Vec<String>>> {
             || drive
             || n.split('/').any(|s| ["", ".", "..", ".git"].contains(&s.to_lowercase().as_str()))
         {
-            return fail(format!("Invalid write scope: {}", serde_json::to_string(entry).unwrap_or_default()));
+            return fail(format!("写入范围不对：{}", serde_json::to_string(entry).unwrap_or_default()));
         }
         out.push(n);
     }
@@ -159,18 +164,16 @@ pub fn normalize_scope(entries: Option<&[String]>) -> R<Option<Vec<String>>> {
 pub fn assert_scope(changed: &[String], scope: Option<&[String]>) -> R<()> {
     let Some(scope) = scope else { return Ok(()) };
     match changed.iter().find(|f| !scope.iter().any(|e| *f == e || f.starts_with(&format!("{e}/")))) {
-        Some(outside) => fail(format!("Path outside write scope: {}", serde_json::to_string(outside).unwrap_or_default())),
+        Some(outside) => fail(format!("改动超出了写入范围：{}", serde_json::to_string(outside).unwrap_or_default())),
         None => Ok(()),
     }
 }
 
 async fn assert_history_scope(cwd: &Path, base: &str, tip: &str, scope: Option<&[String]>) -> R<()> {
-    if scope.is_none() || base == tip {
+    if scope.is_none() {
         return Ok(());
     }
-    let range = format!("{base}..{tip}");
-    let changed = git(cwd, &["log", "--format=", "--name-only", "-z", "--no-renames", "-m", &range, "--"]).await?;
-    assert_scope(&paths(&changed), scope)
+    assert_scope(&anew().touched(cwd, base, tip).await?, scope)
 }
 
 /// The approval facts a recovery checks the Git state against (`RecoveryGitBase`).
@@ -182,9 +185,8 @@ pub struct Base {
     pub original_sha: String,
 }
 
-/// `rev-parse` for all [`Answers::standing`] needs; the branch is printed as `HEAD` when it is detached.
-const STANDING: [&str; 6] = ["rev-parse", "--path-format=absolute", "--git-common-dir", "HEAD", "--symbolic-full-name", "HEAD"];
-const STATUS: [&str; 6] = ["--no-optional-locks", "status", "--porcelain=v1", "-z", "--untracked-files=all", "--ignore-submodules=none"];
+const NOT_BELOW: &str = "提交历史对不上：原来的起点不在它的历史里";
+const MISMATCH: &str = "仓库、工作树或分支和恢复记录对不上";
 
 /// The common Git folder, branch and commit of a work tree.
 struct Standing {
@@ -193,239 +195,71 @@ struct Standing {
     sha: String,
 }
 
-/// What Git printed for a command, by the folder it ran in and its arguments.
-type Given = HashMap<(PathBuf, Vec<String>), String>;
+/// Where the folder is, refused unless that is on a branch with a commit.
+async fn standing(answers: &Answers, cwd: &Path) -> R<Standing> {
+    match answers.place(cwd).await? {
+        Place::Branch { common, branch, sha } => Ok(Standing { repository: text(&realpath(&common)?), branch, sha }),
+        Place::Nowhere => Err(GitError::NoStart(NoStart::NotGit)),
+        Place::Unborn => Err(GitError::NoStart(NoStart::NoCommit)),
+        Place::Adrift => Err(GitError::NoStart(NoStart::Adrift)),
+        Place::Detached { .. } => fail("项目没有停在分支上"),
+    }
+}
 
-/// The questions one read-only check puts to Git, and what Git answered. A check of a run looks at the
-/// same folder from several sides, and starting Git is nearly all of its time, so within one check the
-/// same command in the same folder is started once; what is concluded from the answer is still checked
-/// every time.
-///
-/// An answer is a fact only of that moment. `recovery::inspect` makes one of these and drops it before it
-/// returns: it changes no repository meanwhile, and nothing that goes on from there (another run, another
-/// request, `assert_ready` before a merge) sees it. A command that failed or ran out of time gave no answer.
-pub struct Answers {
-    /// `None`: every question is asked each time.
-    given: Option<std::sync::Mutex<Given>>,
-    /// The checks as they were before answers were reused, to compare with.
+/// Whether `cwd` is a registered work tree root. Git gives no list at all while one registration of the many cannot be
+/// read (its `commondir`); this one's own says the same then. The caller knows its repository, branch and commit from
+/// Git, which came to them through that registration.
+async fn has_its_entry(answers: &Answers, workspace: &Path, cwd: &Path, is_it: &(dyn Fn(&WorkTree) -> bool + Send + Sync)) -> R<bool> {
+    match answers.work_tree(workspace, is_it).await {
+        Ok(found) => Ok(found.is_some()),
+        Err(silent) if silent.ended == Ended::Exited && worktree::registers(cwd) => Ok(true),
+        Err(silent) => Err(silent.into()),
+    }
+}
+
+/// `registeredHead`: only a work tree root the original repository registered counts.
+async fn registered_head(answers: &Answers, base: &Base, cwd: &Path, reference: &str) -> R<String> {
+    let at = standing(answers, cwd).await?;
+    let workspace = Path::new(&base.workspace);
+    let is_it = |t: &WorkTree| t.branch.as_deref() == Some(reference) && t.head == at.sha && same_path(&t.path, cwd);
+    let registered = has_its_entry(answers, workspace, cwd, &is_it).await?;
+    if at.repository != base.repository || !registered || at.branch != reference || !reference.starts_with("refs/heads/") {
+        return fail(MISMATCH);
+    }
+    Ok(at.sha)
+}
+
+/// `checkTarget`: the original branch's head, refused when its work tree is not clean.
+pub async fn check_target_in(answers: &Answers, base: &Base) -> R<String> {
     #[cfg(test)]
-    before: bool,
-}
-
-impl Answers {
-    pub fn never_reused() -> Answers {
-        Answers::kept_in(None)
+    if answers.before {
+        return before::check_target(base).await;
     }
-
-    pub fn of_one_check() -> Answers {
-        Answers::kept_in(Some(Default::default()))
+    let workspace = realpath(Path::new(&base.workspace))?;
+    let current = registered_head(answers, base, &workspace, &base.original_branch).await?;
+    if !answers.status(&workspace).await?.is_clean() {
+        return Err(GitError::Unclean { head: current });
     }
-
-    fn kept_in(given: Option<std::sync::Mutex<Given>>) -> Answers {
-        Answers {
-            given,
-            #[cfg(test)]
-            before: false,
-        }
-    }
-
-    fn earlier(&self, cwd: &Path, args: &[&str]) -> Option<String> {
-        let given = self.given.as_ref()?.lock().unwrap_or_else(|p| p.into_inner());
-        given.get(&(cwd.to_path_buf(), args.iter().map(|a| a.to_string()).collect())).cloned()
-    }
-
-    fn keep(&self, cwd: &Path, args: &[&str], answer: &str) {
-        if let Some(given) = &self.given {
-            let question = (cwd.to_path_buf(), args.iter().map(|a| a.to_string()).collect());
-            given.lock().unwrap_or_else(|p| p.into_inner()).insert(question, answer.to_string());
-        }
-    }
-
-    async fn ask(&self, cwd: &Path, args: &[&str]) -> R<String> {
-        if let Some(answer) = self.earlier(cwd, args) {
-            return Ok(answer);
-        }
-        let answer = git(cwd, args).await?;
-        self.keep(cwd, args, &answer);
-        Ok(answer)
-    }
-
-    async fn is_clean(&self, cwd: &Path) -> R<bool> {
-        Ok(self.ask(cwd, &STATUS).await?.is_empty())
-    }
-
-    async fn assert_ancestor(&self, cwd: &Path, base: &str, tip: &str) -> R<()> {
-        self.ask(cwd, &["merge-base", "--is-ancestor", base, tip])
-            .await
-            .map(|_| ())
-            .map_err(|e| GitError::Failed(format!("Git history does not descend from the expected base: {e}")))
-    }
-
-    /// Every one names a commit object by its full SHA. One command for all that were not confirmed yet.
-    async fn assert_commits(&self, cwd: &Path, shas: &[&str]) -> R<()> {
-        let refused = || fail("Expected an exact Git commit SHA");
-        let unique: BTreeSet<&str> = shas.iter().copied().collect();
-        // Also keeps anything `rev-parse` could take for an option away from it.
-        if !unique.iter().all(|sha| is_full_sha(sha)) {
-            return refused();
-        }
-        let mut open: Vec<(&str, String)> = unique.into_iter().map(|sha| (sha, format!("{sha}^{{commit}}"))).collect();
-        open.retain(|(sha, spec)| self.earlier(cwd, &["rev-parse", spec]).as_deref() != Some(*sha));
-        if open.is_empty() {
-            return Ok(());
-        }
-        let args: Vec<&str> = std::iter::once("rev-parse").chain(open.iter().map(|(_, spec)| spec.as_str())).collect();
-        // One line each, in order: a tag, a tree or a file of that name answers with something else.
-        if !git(cwd, &args).await.is_ok_and(|out| out.lines().eq(open.iter().map(|(sha, _)| *sha))) {
-            return refused();
-        }
-        for (sha, spec) in &open {
-            self.keep(cwd, &["rev-parse", spec], sha);
-        }
-        Ok(())
-    }
-
-    async fn standing(&self, cwd: &Path) -> R<Standing> {
-        match self.ask(cwd, &STANDING).await {
-            Ok(out) => {
-                // From the end: only the folder can hold a line break of its own.
-                let mut from_end = line(&out).rsplitn(3, '\n').map(|l| l.strip_suffix('\r').unwrap_or(l));
-                if let (Some(branch), Some(sha), Some(common)) = (from_end.next(), from_end.next(), from_end.next())
-                    && branch.starts_with("refs/heads/")
-                    && is_full_sha(sha)
-                {
-                    let repository = text(&realpath(Path::new(common))?);
-                    return Ok(Standing { repository, branch: branch.into(), sha: sha.into() });
-                }
-            }
-            Err(e) if unexplained(&e) => return Err(e),
-            Err(_) => {}
-        }
-        // Detached, no commit yet, no repository: one at a time, for the exact refusal of the first that fails.
-        let repository = common_dir(cwd).await?;
-        let branch = checked_out_branch(cwd).await?;
-        Ok(Standing { repository, branch, sha: head(cwd).await? })
-    }
-
-    /// `registeredHead`: only a work tree root the original repository registered counts.
-    async fn registered_head(&self, base: &Base, cwd: &Path, reference: &str) -> R<String> {
-        const LIST: [&str; 4] = ["worktree", "list", "--porcelain", "-z"];
-        let at = self.standing(cwd).await?;
-        let workspace = Path::new(&base.workspace);
-        let names_it = |list: &str| {
-            list.split("\0\0").any(|block| {
-                let fields = paths(block);
-                fields.first().and_then(|f| f.strip_prefix("worktree ")).is_some_and(|p| same_path(p, cwd))
-                    && fields.iter().any(|f| *f == format!("branch {reference}"))
-                    && fields.iter().any(|f| *f == format!("HEAD {}", at.sha))
-            })
-        };
-        // The list tells of every work tree, and this one may have moved since it was printed for another:
-        // an earlier list can confirm, only a new one can refuse.
-        let registered = self.earlier(workspace, &LIST).is_some_and(|list| names_it(&list)) || {
-            let list = git(workspace, &LIST).await?;
-            self.keep(workspace, &LIST, &list);
-            names_it(&list)
-        };
-        if at.repository != base.repository || !registered || at.branch != reference || !reference.starts_with("refs/heads/") {
-            return fail("Git repository, worktree or branch does not match the recovery record");
-        }
-        Ok(at.sha)
-    }
-
-    /// `checkTarget`: the original branch's head, refused when its work tree is not clean.
-    pub async fn check_target(&self, base: &Base) -> R<String> {
-        #[cfg(test)]
-        if self.before {
-            return before::check_target(base).await;
-        }
-        let workspace = realpath(Path::new(&base.workspace))?;
-        let current = self.registered_head(base, &workspace, &base.original_branch).await?;
-        if !self.is_clean(&workspace).await? {
-            return fail("Original Git worktree has uncommitted changes");
-        }
-        Ok(current)
-    }
-}
-
-/// Git ended without a word why: stopped by the time limit, not a refusal. Asked again it would only be
-/// waited for again.
-fn unexplained(e: &GitError) -> bool {
-    *e == GitError::Failed("git rev-parse failed".into())
-}
-
-async fn changed_paths(cwd: &Path, from: &str, to: &str) -> R<Vec<String>> {
-    if from == to {
-        return Ok(vec![]);
-    }
-    let args = ["diff", "--no-ext-diff", "--no-textconv", "--name-only", "-z", "--no-renames", "--ignore-submodules=none", from, to, "--"];
-    Ok(paths(&git(cwd, &args).await?))
-}
-
-async fn history_paths(cwd: &Path, from: &str, to: &str) -> R<Vec<String>> {
-    if from == to {
-        return Ok(vec![]);
-    }
-    let range = format!("{from}..{to}");
-    let args = ["log", "--format=", "--name-only", "-z", "--no-renames", "--diff-merges=first-parent", &range, "--"];
-    Ok(paths(&git(cwd, &args).await?))
+    Ok(current)
 }
 
 async fn attempt_preview(cwd: &Path, base: &str, untracked: &[String]) -> R<String> {
     let too_large = "差异超过 8 KiB，请在本地工作树查看。".to_string();
-    let out = worktree::git_limited(
-        cwd,
-        &["--no-optional-locks", "diff", "--no-ext-diff", "--no-textconv", "--no-color", base, "--"],
-        GIT_TIME_LIMIT,
-    )
-    .await;
-    if !out.ok {
-        return if out.stdout.len() > PREVIEW_BYTES { Ok(too_large) } else { fail(out.stderr.trim().to_string()) };
-    }
-    let mut preview = out.stdout;
+    let Some(mut preview) = anew().patch(cwd, base, PREVIEW_BYTES).await? else { return Ok(too_large) };
     for file in untracked {
         preview.push_str(&format!("?? {}\n", serde_json::to_string(file).unwrap_or_default()));
     }
     Ok(if preview.len() > PREVIEW_BYTES { too_large } else { preview })
 }
 
-/// [`Answers::check_target`], asked anew.
+/// [`check_target_in`], asked anew.
 pub async fn check_target(base: &Base) -> R<String> {
-    Answers::never_reused().check_target(base).await
+    check_target_in(&anew(), base).await
 }
 
 /// `targetHead`.
 pub async fn target_head(base: &Base) -> R<String> {
-    Answers::never_reused().registered_head(base, &realpath(Path::new(&base.workspace))?, &base.original_branch).await
-}
-
-/// `verifyLanding`: the target branch must sit exactly on `expected`.
-pub async fn verify_landing(base: &Base, expected: &str) -> R<()> {
-    let inner = async {
-        let ws = Path::new(&base.workspace);
-        Answers::never_reused().assert_commits(ws, &[&base.original_sha, expected]).await?;
-        assert_ancestor(ws, &base.original_sha, expected).await?;
-        let head = check_target(base).await?;
-        if head == expected && head != base.original_sha {
-            return Ok(());
-        }
-        if head == base.original_sha {
-            return fail("目标仍在基线，请先手动快进到候选提交。");
-        }
-        fail("目标提交已变化，压缩合并或其他提交不能沿用验收，请重新验证。")
-    };
-    match inner.await {
-        Err(GitError::Failed(m)) if m.starts_with("目标") => fail(m),
-        Err(e) => {
-            let m = e.to_string();
-            fail(if m.contains("uncommitted") {
-                "原目录有草稿，请先自行保存并清理。"
-            } else {
-                "仓库、分支或提交链不匹配，请重新核对。"
-            })
-        }
-        Ok(()) => Ok(()),
-    }
+    registered_head(&anew(), base, &realpath(Path::new(&base.workspace))?, &base.original_branch).await
 }
 
 /// `inspectAttempt`: the files one attempt's work tree changed since `base`, committed or not.
@@ -437,21 +271,19 @@ pub async fn inspect_attempt(answers: &Answers, base: &Base, attempt_path: &Path
     let cwd = realpath(attempt_path)?;
     let workspace = realpath(Path::new(&base.workspace))?;
     if cwd == workspace || attempt_path.symlink_metadata().map(|m| m.file_type().is_symlink()).unwrap_or(true) {
-        return fail("Invalid Git attempt worktree");
+        return fail("成员的工作目录不对");
     }
-    answers.registered_head(base, &workspace, &base.original_branch).await?;
-    let tip = answers.registered_head(base, &cwd, &format!("refs/heads/{branch}")).await?;
-    answers.assert_commits(&cwd, &[&base.original_sha, from]).await?;
-    answers.assert_ancestor(&cwd, &base.original_sha, from).await?;
-    answers.assert_ancestor(&cwd, from, &tip).await?;
-    let diff =
-        ["--no-optional-locks", "diff", "--no-ext-diff", "--no-textconv", "--name-only", "-z", "--no-renames", "--ignore-submodules=none"];
-    let committed = history_paths(&cwd, from, &tip).await?;
-    let indexed = git(&cwd, &[&diff[..], &["--cached", &tip, "--"]].concat()).await?;
-    let unstaged = git(&cwd, &[&diff[..], &["--"]].concat()).await?;
-    let untracked = paths(&git(&cwd, &["ls-files", "--others", "--exclude-standard", "-z", "--"]).await?);
+    registered_head(answers, base, &workspace, &base.original_branch).await?;
+    let tip = registered_head(answers, base, &cwd, &format!("refs/heads/{branch}")).await?;
+    assert_commits(answers, &cwd, &[&base.original_sha, from]).await?;
+    assert_ancestor(answers, &cwd, &base.original_sha, from).await?;
+    assert_ancestor(answers, &cwd, from, &tip).await?;
+    let committed = answers.changed_on_the_way(&cwd, from, &tip).await?;
+    let indexed = answers.indexed(&cwd, &tip).await?;
+    let unstaged = answers.unstaged(&cwd).await?;
+    let untracked = answers.untracked(&cwd).await?;
     let preview = attempt_preview(&cwd, from, &untracked).await?;
-    let all: BTreeSet<String> = committed.into_iter().chain(paths(&indexed)).chain(paths(&unstaged)).chain(untracked).collect();
+    let all: BTreeSet<String> = committed.into_iter().chain(indexed).chain(unstaged).chain(untracked).collect();
     Ok((all.into_iter().collect(), preview))
 }
 
@@ -459,6 +291,16 @@ struct State {
     integrated: String,
     removed: bool,
     closed: bool,
+}
+
+/// What was found of something that a run left in Git.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Found {
+    There,
+    /// It is gone, or something else was made of it.
+    Changed,
+    /// Nobody knows, and why: never to be told as one of the others.
+    Unchecked(String),
 }
 
 /// What `stage` merged into the candidate.
@@ -480,13 +322,15 @@ pub struct RunIntegration {
     state: Mutex<State>,
     /// The candidate this one was forked from.
     origin: Option<Arc<RunIntegration>>,
+    /// How long the merge into the project may take; other than [`GIT_TIME_LIMIT`] in tests only.
+    merge_limit: Duration,
 }
 
 /// A new branch at `from`, in a work tree of its own in a fresh folder of the temp folder: branch, work tree, folder.
 async fn new_candidate(workspace: &Path, run_id: &str, from: &str) -> R<(String, PathBuf, PathBuf)> {
     let name = format!("agentoffice-run-{}", util::hex(&util::random_bytes::<4>()));
     let made = std::env::temp_dir().join(&name);
-    std::fs::create_dir(&made).map_err(|e| GitError::Failed(format!("Cannot create Git candidate worktree: {e}")))?;
+    std::fs::create_dir(&made).map_err(|e| GitError::Failed(format!("没能建好存放成果的工作目录：{e}")))?;
     let scratch = realpath(&made)?;
     let execution_path = scratch.join("checkout");
     let mut safe: String =
@@ -495,9 +339,9 @@ async fn new_candidate(workspace: &Path, run_id: &str, from: &str) -> R<(String,
         safe = "run".into();
     }
     let branch = format!("agentoffice/run-{safe}-{}", &name[name.len() - 6..]);
-    if let Err(e) = git(workspace, &["worktree", "add", "-b", &branch, &text(&execution_path), from]).await {
+    if let Err(e) = act(workspace, &["worktree", "add", "-b", &branch, &text(&execution_path), from]).await {
         let _ = std::fs::remove_dir(&scratch);
-        return fail(format!("Cannot create Git candidate worktree: {e}"));
+        return Err(e);
     }
     Ok((branch, execution_path, scratch))
 }
@@ -512,15 +356,29 @@ impl RunIntegration {
         }
     }
 
-    /// `RunIntegration.open`.
+    /// The project a run can start on, or why it cannot; changes nothing.
+    pub async fn target(workspace_path: &Path) -> R<Base> {
+        worktree::can_look(workspace_path).map_err(GitError::NoStart)?;
+        let answers = anew();
+        let at = standing(&answers, &realpath(workspace_path)?).await?;
+        // There is no top to ask for in the storage of a repository.
+        if !answers.in_work_tree(workspace_path).await? {
+            return Err(GitError::NoStart(NoStart::Storage));
+        }
+        let workspace = realpath(&answers.top(workspace_path).await?)?;
+        Ok(Base { workspace: text(&workspace), repository: at.repository, original_branch: at.branch, original_sha: at.sha })
+    }
+
+    /// `RunIntegration.open`: [`RunIntegration::target`] and [`RunIntegration::open_at`].
+    #[cfg(test)]
     pub async fn open(workspace_path: &Path, run_id: &str) -> R<RunIntegration> {
-        let workdir = realpath(workspace_path)?;
-        let top = git(&workdir, &["rev-parse", "--show-toplevel"]).await?;
-        let workspace = realpath(Path::new(line(&top)))?;
-        let repository = common_dir(&workspace).await?;
-        let original_branch =
-            checked_out_branch(&workspace).await.map_err(|e| GitError::Failed(format!("Cannot start on a detached Git HEAD: {e}")))?;
-        let original_head = head(&workspace).await?;
+        Self::open_at(Self::target(workspace_path).await?, run_id).await
+    }
+
+    /// The second half of [`RunIntegration::open`]: only here something is made in the repository.
+    pub async fn open_at(target: Base, run_id: &str) -> R<RunIntegration> {
+        let Base { workspace, repository, original_branch, original_sha: original_head } = target;
+        let workspace = PathBuf::from(workspace);
         let (candidate_branch, execution_path, scratch) = new_candidate(&workspace, run_id, &original_head).await?;
         Ok(RunIntegration {
             workspace,
@@ -532,6 +390,7 @@ impl RunIntegration {
             scratch,
             state: Mutex::new(State { integrated: original_head, removed: false, closed: false }),
             origin: None,
+            merge_limit: GIT_TIME_LIMIT,
         })
     }
 
@@ -549,6 +408,7 @@ impl RunIntegration {
             scratch,
             state: Mutex::new(State { integrated: from, removed: false, closed: false }),
             origin: Some(self.clone()),
+            merge_limit: self.merge_limit,
         })
     }
 
@@ -584,10 +444,10 @@ impl RunIntegration {
             || !candidate_branch.starts_with("agentoffice/run-")
             || !candidate_branch.ends_with(&format!("-{tail}"))
         {
-            return fail("Unexpected Git candidate worktree path or branch");
+            return fail("存放成果的工作目录或分支不是程序建的那个");
         }
         let fixed = Base { workspace: text(&workspace), ..base.clone() };
-        answers.check_target(&fixed).await?;
+        check_target_in(answers, &fixed).await?;
         let run = RunIntegration {
             workspace,
             repository: base.repository.clone(),
@@ -598,6 +458,7 @@ impl RunIntegration {
             scratch,
             state: Mutex::new(State { integrated: candidate_sha.into(), removed: false, closed: false }),
             origin: None,
+            merge_limit: GIT_TIME_LIMIT,
         };
         {
             let state = run.state.lock().await;
@@ -608,39 +469,58 @@ impl RunIntegration {
 
     async fn check_recovery_candidate(&self, answers: &Answers, state: &State) -> R<()> {
         if state.closed || state.removed {
-            return fail("Git candidate worktree is closed");
+            return fail("存放成果的工作目录已经收掉了");
         }
         if realpath(&self.execution_path)? != self.execution_path {
-            return fail("Git candidate worktree path changed");
+            return fail("存放成果的工作目录换了位置");
         }
         let reference = format!("refs/heads/{}", self.candidate_branch);
-        let candidate = answers.registered_head(&self.base(), &self.execution_path, &reference).await?;
-        if candidate != state.integrated || !answers.is_clean(&self.execution_path).await? {
-            return fail("Git candidate HEAD or worktree changed since the last integration");
+        let candidate = registered_head(answers, &self.base(), &self.execution_path, &reference).await?;
+        if candidate != state.integrated || !answers.status(&self.execution_path).await?.is_clean() {
+            return fail("存放成果的工作目录在上次收进成果以后又变过了");
         }
-        answers.assert_commits(&self.execution_path, &[&self.original_head]).await?;
-        answers.assert_ancestor(&self.execution_path, &self.original_head, &candidate).await
+        assert_commits(answers, &self.execution_path, &[&self.original_head]).await?;
+        assert_ancestor(answers, &self.execution_path, &self.original_head, &candidate).await
     }
 
     /// `assertReady`: asked anew every time, whatever a check found a moment ago.
     pub async fn assert_ready(&self) -> R<()> {
         let state = self.state.lock().await;
         if check_target(&self.base()).await? != self.original_head {
-            return fail("Original Git HEAD changed since the run started");
+            return fail("开工以后，项目分支又有了新的提交");
         }
-        self.check_recovery_candidate(&Answers::never_reused(), &state).await
+        self.check_recovery_candidate(&anew(), &state).await
     }
 
-    /// Whether the candidate is there as this run left it: work tree, branch and commit. `false` also when Git does not say.
-    pub async fn stands(&self) -> bool {
-        self.assert_candidate(&*self.state.lock().await).await.is_ok()
+    /// Whether the candidate is there as this run left it: work tree, branch and commit.
+    pub async fn is_there(&self) -> Found {
+        let state = self.state.lock().await;
+        // Git cannot be asked in a folder that is not there, and says nothing then.
+        if std::fs::symlink_metadata(&self.execution_path).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound) {
+            return Found::Changed;
+        }
+        match self.assert_candidate(&state).await {
+            Ok(()) => Found::There,
+            Err(e @ (GitError::NoAnswer(_) | GitError::NoStart(NoStart::Unread))) => Found::Unchecked(e.to_string()),
+            Err(_) => Found::Changed,
+        }
     }
 
     /// Whether the candidate's commit is on its branch, whatever became of the work tree.
-    pub async fn on_its_branch(&self) -> bool {
+    pub async fn on_its_branch(&self) -> Found {
         let state = self.state.lock().await;
-        let reference = format!("refs/heads/{}", self.candidate_branch);
-        assert_ancestor(&self.workspace, &state.integrated, &reference).await.is_ok()
+        let answers = anew();
+        let on_it = async {
+            let Some(tip) = answers.tip(&self.workspace, &format!("refs/heads/{}", self.candidate_branch)).await? else {
+                return Ok(false);
+            };
+            Ok(tip == state.integrated || answers.contains(&self.workspace, &tip, &state.integrated).await?)
+        };
+        match on_it.await {
+            Ok(true) => Found::There,
+            Ok(false) => Found::Changed,
+            Err(silent) => Found::Unchecked(GitError::NoAnswer(silent).to_string()),
+        }
     }
 
     /// `sourceRef`: the candidate's current commit.
@@ -666,21 +546,21 @@ impl RunIntegration {
         let cwd = &self.execution_path;
         let allowed = normalize_scope(scope)?;
         self.check_recovery_candidate(answers, &state).await?;
-        answers.assert_commits(cwd, &[base, before, after]).await?;
-        answers.assert_ancestor(cwd, &self.original_head, base).await?;
-        answers.assert_ancestor(cwd, base, before).await?;
-        answers.assert_ancestor(cwd, before, after).await?;
-        answers.assert_ancestor(cwd, after, &state.integrated).await?;
+        assert_commits(answers, cwd, &[base, before, after]).await?;
+        assert_ancestor(answers, cwd, &self.original_head, base).await?;
+        assert_ancestor(answers, cwd, base, before).await?;
+        assert_ancestor(answers, cwd, before, after).await?;
+        assert_ancestor(answers, cwd, after, &state.integrated).await?;
         if before == after {
             return Ok(vec![]);
         }
-        let changed = changed_paths(cwd, before, after).await?;
+        let changed = answers.changed(cwd, before, after).await?;
         assert_scope(&changed, allowed.as_deref())?;
         if allowed.is_some() {
-            assert_scope(&history_paths(cwd, before, after).await?, allowed.as_deref())?;
+            assert_scope(&answers.changed_on_the_way(cwd, before, after).await?, allowed.as_deref())?;
         }
-        let mut subsequent: BTreeSet<String> = changed_paths(cwd, after, &state.integrated).await?.into_iter().collect();
-        subsequent.extend(history_paths(cwd, after, &state.integrated).await?);
+        let mut subsequent: BTreeSet<String> = answers.changed(cwd, after, &state.integrated).await?.into_iter().collect();
+        subsequent.extend(answers.changed_on_the_way(cwd, after, &state.integrated).await?);
         let overwritten: Vec<String> = changed.iter().filter(|f| subsequent.contains(*f)).cloned().collect();
         if !overwritten.is_empty() {
             return Err(GitError::DeliveryChanged(overwritten));
@@ -690,27 +570,26 @@ impl RunIntegration {
 
     async fn assert_candidate(&self, state: &State) -> R<()> {
         if state.closed || state.removed {
-            return fail("Git candidate worktree is closed");
+            return fail("存放成果的工作目录已经收掉了");
         }
-        let branch = checked_out_branch(&self.execution_path).await?;
-        let sha = head(&self.execution_path).await?;
-        if branch != format!("refs/heads/{}", self.candidate_branch) || sha != state.integrated || !is_clean(&self.execution_path).await? {
-            return fail("Git candidate worktree, branch, or HEAD changed outside this run");
+        let answers = anew();
+        let at = answers.place(&self.execution_path).await?;
+        let ours = matches!(&at, Place::Branch { branch, sha, .. }
+            if branch.strip_prefix("refs/heads/") == Some(self.candidate_branch.as_str()) && *sha == state.integrated);
+        if !ours || !answers.status(&self.execution_path).await?.is_clean() {
+            return fail("存放成果的工作目录、分支或提交被这一轮以外的操作改过");
         }
         Ok(())
     }
 
     async fn child_head(&self, ctx: &Context, cwd: &Path) -> R<String> {
-        let branch = checked_out_branch(cwd).await?;
-        let sha = head(cwd).await?;
-        let list = git(&self.workspace, &["worktree", "list", "--porcelain", "-z"]).await?;
-        let registered = list.split("\0\0").any(|block| {
-            let fields = paths(block);
-            fields.first().and_then(|f| f.strip_prefix("worktree ")).is_some_and(|p| same_path(p, cwd))
-                && fields.iter().any(|f| *f == format!("branch {branch}"))
-        });
+        const OTHER: &str = "成员的工作目录或分支不是派给它的那个";
+        let answers = anew();
+        let Place::Branch { branch, sha, .. } = answers.place(cwd).await? else { return fail(OTHER) };
+        let is_it = |t: &WorkTree| t.branch.as_ref() == Some(&branch) && same_path(&t.path, cwd);
+        let registered = has_its_entry(&answers, &self.workspace, cwd, &is_it).await?;
         if !registered || Some(branch.as_str()) != ctx.branch_name.as_ref().map(|b| format!("refs/heads/{b}")).as_deref() {
-            return fail("Git child worktree or branch does not match the assigned context");
+            return fail(OTHER);
         }
         Ok(sha)
     }
@@ -721,127 +600,99 @@ impl RunIntegration {
         let mut state = self.state.lock().await;
         let branch = ctx.branch_name.clone().unwrap_or_default();
         if !ctx.is_git_worktree || branch.is_empty() {
-            return fail("A Git child worktree and branch are required");
+            return fail("成员没有自己的 git 工作目录和分支");
         }
         if !is_full_sha(expected_base) || ctx.base_commit.as_deref() != Some(expected_base) {
-            return fail("The Git child worktree does not match the expected base");
+            return fail("成员工作目录的起点和派工时不一样");
         }
         let scope = normalize_scope(write_scope)?;
         let scope = scope.as_deref();
         self.assert_candidate(&state).await?;
         let cwd = realpath(&ctx.execution_path)?;
-        let source = realpath(Path::new(line(&git(&ctx.workspace_path, &["rev-parse", "--show-toplevel"]).await?)))?;
-        let child_repository = common_dir(&cwd).await?;
+        let answers = anew();
+        let source = realpath(&answers.top(&ctx.workspace_path).await?)?;
+        let child_repository = match answers.common_dir(&cwd).await? {
+            Some(common) => text(&realpath(Path::new(&common))?),
+            None => String::new(),
+        };
         if cwd == self.workspace || cwd == self.execution_path || source != self.workspace || child_repository != self.repository {
-            return fail("Git child worktree does not belong to this run workspace");
+            return fail("成员的工作目录不属于这个项目");
         }
         let child = self.child_head(ctx, &cwd).await?;
-        assert_ancestor(&cwd, expected_base, &child).await?;
-        assert_ancestor(&self.execution_path, expected_base, &state.integrated).await?;
+        assert_ancestor(&answers, &cwd, expected_base, &child).await?;
+        assert_ancestor(&answers, &self.execution_path, expected_base, &state.integrated).await?;
         assert_history_scope(&cwd, expected_base, &child, scope).await?;
-        let tracked = git(&cwd, &["diff", "--name-only", "-z", "--no-renames", "HEAD", "--"]).await?;
-        let indexed = git(&cwd, &["diff", "--cached", "--name-only", "-z", "--no-renames", "HEAD", "--"]).await?;
-        let other = git(&cwd, &["ls-files", "--others", "--exclude-standard", "-z", "--"]).await?;
-        let untracked: Vec<String> = paths(&other)
+        let tracked = answers.edited(&cwd).await?;
+        let indexed = answers.indexed(&cwd, "HEAD").await?;
+        let untracked: Vec<String> = answers
+            .untracked(&cwd)
+            .await?
             .into_iter()
             .filter(|f| !(ctx.shared_links.contains(f) && cwd.join(f).symlink_metadata().is_ok_and(|m| m.file_type().is_symlink())))
             .collect();
-        let modified: Vec<String> = paths(&tracked).into_iter().chain(paths(&indexed)).collect();
+        let modified: Vec<String> = tracked.into_iter().chain(indexed).collect();
+        let own = |files: &[String]| super::nested::none_in(&cwd, files.iter().map(String::as_str)).map_err(GitError::Failed);
+        own(&untracked)?;
+        own(&modified)?;
         assert_scope(&[modified.clone(), untracked.clone()].concat(), scope)?;
         if !modified.is_empty() {
-            git(&cwd, &["add", "-u", "--"]).await?;
+            act(&cwd, &["add", "-u", "--"]).await?;
         }
         for chunk in untracked.chunks(64) {
             let mut args = vec!["--literal-pathspecs", "add", "--"];
             args.extend(chunk.iter().map(String::as_str));
-            git(&cwd, &args).await?;
+            act(&cwd, &args).await?;
         }
-        let staged = paths(&git(&cwd, &["diff", "--cached", "--name-only", "-z", "--no-renames", "HEAD", "--"]).await?);
+        let staged = answers.indexed(&cwd, "HEAD").await?;
         assert_scope(&staged, scope)?;
         if !staged.is_empty() {
-            git(&cwd, &["commit", "-m", &format!("chore(agentoffice): stage {branch}")]).await?;
+            act(&cwd, &["commit", "-m", &format!("chore(agentoffice): stage {branch}")]).await?;
         }
         let snapshot = self.child_head(ctx, &cwd).await?;
-        assert_ancestor(&cwd, &child, &snapshot).await?;
+        assert_ancestor(&answers, &cwd, &child, &snapshot).await?;
         assert_history_scope(&cwd, &child, &snapshot, scope).await?;
         // Compare the immutable commit, not another read of a mutable working tree.
         if let Some(blobs) = &blobs {
             super::readback::verify_staged(&cwd, expected_base, &snapshot, blobs).await?;
         }
         let previous = state.integrated.clone();
-        if git(&cwd, &["diff", "--name-only", "-z", expected_base, &snapshot, "--"]).await?.is_empty() {
+        let delivered = answers.changed(&cwd, expected_base, &snapshot).await?;
+        // The member may have committed such files itself.
+        own(&delivered)?;
+        if delivered.is_empty() {
             return Ok(Staged { sha: previous.clone(), before: previous, files: vec![] });
         }
         self.assert_candidate(&state).await?;
         let exec = &self.execution_path;
-        let merge_base = git(exec, &["merge-base", &previous, &snapshot]).await?.trim().to_string();
+        let merge_base = answers.common_ancestor(exec, &previous, &snapshot).await?;
         let merged: R<()> = async {
             if merge_base == previous {
-                assert_scope(&paths(&git(exec, &["diff", "--name-only", "-z", "--no-renames", &previous, &snapshot, "--"]).await?), scope)?;
-                git(exec, &["merge", "--ff-only", "--no-autostash", "--no-overwrite-ignore", &snapshot]).await?;
+                assert_scope(&answers.changed(exec, &previous, &snapshot).await?, scope)?;
+                act(exec, &["merge", "--ff-only", "--no-autostash", "--no-overwrite-ignore", &snapshot]).await?;
             } else if merge_base != snapshot {
-                git(exec, &["merge", "--no-ff", "--no-commit", "--no-autostash", "--no-overwrite-ignore", &snapshot]).await?;
-                let result = git(exec, &["diff", "--cached", "--name-only", "-z", "--no-renames", &previous, "--"]).await?;
-                assert_scope(&paths(&result), scope)?;
-                git(exec, &["commit", "--no-edit"]).await?;
+                act(exec, &["merge", "--no-ff", "--no-commit", "--no-autostash", "--no-overwrite-ignore", &snapshot]).await?;
+                assert_scope(&answers.indexed(exec, &previous).await?, scope)?;
+                act(exec, &["commit", "--no-edit"]).await?;
             }
             Ok(())
         }
         .await;
         if let Err(e) = merged {
-            if git(exec, &["rev-parse", "--verify", "MERGE_HEAD"]).await.is_ok_and(|o| !o.trim().is_empty()) {
-                let _ = git(exec, &["merge", "--abort"]).await;
-            }
-            return fail(format!("Git candidate merge failed for {branch}: {e}"));
+            // Git refuses this by itself when no merge was begun.
+            let _ = act(exec, &["merge", "--abort"]).await;
+            return Err(match e {
+                e @ GitError::NoAnswer(_) => e,
+                e => GitError::Failed(format!("{branch} 的成果没能收进来：{e}")),
+            });
         }
-        state.integrated = head(exec).await?;
-        let files = paths(&git(exec, &["diff", "--name-only", "-z", "--no-renames", &previous, &state.integrated, "--"]).await?);
+        state.integrated = answers.head(exec).await?;
+        let files = answers.changed(exec, &previous, &state.integrated).await?;
         Ok(Staged { sha: state.integrated.clone(), before: previous, files })
     }
 
-    /// `publish`: fast-forward the original branch to the verified candidate. Never an error:
-    /// a refusal comes back as the note.
-    pub async fn publish(&self, expected: &str) -> (bool, Option<String>) {
-        let state = self.state.lock().await;
-        let result: R<bool> = async {
-            if expected != state.integrated {
-                return fail("Verified SHA does not match the Git candidate");
-            }
-            self.assert_candidate(&state).await?;
-            let branch = checked_out_branch(&self.workspace).await?;
-            let sha = head(&self.workspace).await?;
-            if branch != self.original_branch || sha != self.original_head {
-                return fail("Original Git branch or HEAD changed since the run started");
-            }
-            if !is_clean(&self.workspace).await? {
-                return fail("Original Git worktree has uncommitted changes");
-            }
-            if sha == expected {
-                return Ok(false);
-            }
-            git(&self.workspace, &["merge", "--ff-only", "--no-autostash", "--no-overwrite-ignore", expected]).await?;
-            if checked_out_branch(&self.workspace).await? != self.original_branch || head(&self.workspace).await? != expected {
-                return fail("Published Git branch or HEAD does not match the verified candidate");
-            }
-            Ok(true)
-        }
-        .await;
-        match result {
-            Ok(true) => (true, None),
-            Ok(false) => (false, Some("Git candidate has no commits to publish".into())),
-            Err(e) => (false, Some(format!("{e} ({})", self.candidate_branch))),
-        }
-    }
-
-    /// Whether the original branch is at `sha` by now, whatever `publish` could confirm; `None` when Git
-    /// does not say.
-    pub async fn target_is_at(&self, sha: &str) -> Option<bool> {
-        if sha == self.original_head {
-            return Some(false);
-        }
-        // The branch itself: HEAD may be at `sha` on another one, or on none.
-        let now = git(&self.workspace, &["rev-parse", "--verify", &self.original_branch]).await;
-        now.ok().map(|now| now.trim() == sha)
+    #[cfg(test)]
+    pub(super) fn merge_within(&mut self, limit: Duration) {
+        self.merge_limit = limit;
     }
 
     /// Keeps `stage` and `publish` waiting while the answer is held.
@@ -861,38 +712,44 @@ impl RunIntegration {
         }
         if !state.removed {
             if let Err(e) = self.assert_candidate(&state).await {
-                return fail(format!("Git candidate worktree not removed ({}): {e}", self.execution_path.display()));
+                return fail(format!("存放成果的工作目录没有收掉（{}）：{e}", self.execution_path.display()));
             }
             if crate::worktree_quarantine::guard_candidate(&self.execution_path, &self.workspace).await {
                 state.closed = true;
                 return fail(format!(
-                    "Git candidate worktree quarantined, not removed: processes remain inside ({}); branch {} kept",
+                    "存放成果的工作目录里还有程序在运行，先留着没有收掉（{}），分支 {} 也保留",
                     self.execution_path.display(),
                     self.candidate_branch
                 ));
             }
-            if let Err(e) = git(&self.workspace, &["worktree", "remove", &text(&self.execution_path)]).await {
-                return fail(format!("Git candidate worktree not removed ({}): {e}", self.execution_path.display()));
+            if let Err(e) = act(&self.workspace, &["worktree", "remove", &text(&self.execution_path)]).await {
+                return fail(format!("存放成果的工作目录没有收掉（{}）：{e}", self.execution_path.display()));
             }
             state.removed = true;
             let _ = std::fs::remove_dir(&self.scratch);
         }
         if !keep_candidate {
             let reference = format!("refs/heads/{}", self.candidate_branch);
-            let sha = git(&self.workspace, &["rev-parse", "--verify", &reference]).await?.trim().to_string();
+            let Some(sha) = anew().tip(&self.workspace, &reference).await? else {
+                return fail(format!("存放成果的分支 {} 已经不在了", self.candidate_branch));
+            };
             if sha != state.integrated {
-                return fail(format!("Git candidate branch changed; not deleting {}", self.candidate_branch));
+                return fail(format!("存放成果的分支 {} 又变过了，没有删除", self.candidate_branch));
             }
             // git compares again, so a branch moved after the check above is not deleted either.
             let deleted = worktree::delete_branch(&self.workspace, &self.candidate_branch, Some(&sha), GIT_TIME_LIMIT).await;
-            if !deleted.ok {
-                return fail(format!("Git candidate branch not deleted ({}): {}", self.candidate_branch, deleted.stderr.trim()));
+            if let Err(why) = deleted.done() {
+                return fail(format!("存放成果的分支 {} 没有删掉：{why}", self.candidate_branch));
             }
         }
         state.closed = true;
         Ok(())
     }
 }
+
+#[path = "git_landing.rs"]
+mod landing;
+pub use landing::{Held, Merge, holds, left_half, verify_landing};
 
 #[cfg(test)]
 #[path = "git_run_before.rs"]

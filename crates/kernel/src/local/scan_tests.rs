@@ -709,6 +709,55 @@ fn the_default_list_matches_the_design() {
     assert_eq!(snapshot(&root, true), before);
 }
 
+// LK2: the folders an ignore rule left out are named, whichever rule it was; files are only counted.
+#[test]
+fn folders_left_out_by_a_rule_are_listed_by_name() {
+    let root = folder("local-scan-ignored-names");
+    for rel in [
+        "build/a/b.js",
+        "网站/node_modules/x/y.js",
+        "子 项目/.git/HEAD",
+        "旧素材/1.psd",
+        "记录/临时/x",
+        "记录/a.log",
+        "记录/b.txt",
+        "scratch.tmp",
+        ".env",
+    ] {
+        put(&root, rel, b"x");
+    }
+    put(&root, "记录/.gitignore", "临时/\n*.log\n".as_bytes());
+    let user = ["/旧素材/".to_string()];
+    let report = run(&root, &ScanOptions { user_rules: &user, ..ScanOptions::v1() }).unwrap();
+    // Not what lies inside them, not the sensitive file (listed on its own), and none of the files.
+    assert_eq!(report.ignored_dirs, ["build/", "子 项目/.git/", "旧素材/", "网站/node_modules/", "记录/临时/"]);
+    assert_eq!(report.ignored, 7, "five folders, scratch.tmp and a.log");
+    assert_eq!(report.sensitive, [".env"]);
+    let told = super::super::view::report(&report, None);
+    assert_eq!(told["ignoredFolders"]["total"], 5);
+    assert_eq!(told["ignoredFolders"]["items"][3], serde_json::json!({ "path": "网站/node_modules/" }));
+
+    let nothing = folder("local-scan-ignored-none");
+    put(&nothing, "a.txt", b"x");
+    let told = super::super::view::report(&run(&nothing, &ScanOptions::v1()).unwrap(), None);
+    assert_eq!((&told["ignored"], &told["ignoredFolders"]["total"]), (&0.into(), &0.into()));
+}
+
+// LK2: at most `LIST_CAP` names go out, the first in order, with the full count.
+#[test]
+fn the_list_of_ignored_folders_is_capped_and_says_how_many_there_are() {
+    use super::super::view::{LIST_CAP, report};
+    let root = folder("local-scan-ignored-many");
+    for i in 0..LIST_CAP + 3 {
+        fs::create_dir_all(root.join(format!("p{i:04}")).join("dist")).unwrap();
+    }
+    let told = report(&run(&root, &ScanOptions::v1()).unwrap(), None);
+    let list = &told["ignoredFolders"];
+    let items = list["items"].as_array().unwrap();
+    assert_eq!((list["total"].as_u64(), items.len()), (Some(LIST_CAP as u64 + 3), LIST_CAP));
+    assert_eq!((&items[0]["path"], &items[LIST_CAP - 1]["path"]), (&"p0000/dist/".into(), &"p0499/dist/".into()));
+}
+
 // L2: real scan counts feed into tier thresholds and top-10 largest top-level folders.
 #[test]
 fn counts_and_largest_folders_with_small_limits() {
