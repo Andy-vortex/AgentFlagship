@@ -308,8 +308,7 @@ async fn a_deletion_takes_back_first_what_is_half_written() {
     let f = Fixture::new("l6-delete-half").await;
     let before = contents(&f.user);
     f.delivered(three).await;
-    f.faults(TestHooks { crash: Some(CrashPoint::AfterOp(1)), ..Default::default() });
-    f.click("publish").await.unwrap_err();
+    f.cut_off(TestHooks { crash: Some(CrashPoint::AfterOp(1)), ..Default::default() }).await;
     assert_ne!(contents(&f.user), before, "nothing was half written");
     let project = work::find(&f.state, &f.user.to_string_lossy()).await.unwrap().unwrap();
     f.faults(TestHooks { fail_attempt: Some(std::sync::Arc::new(|_, _| Some(std::io::Error::other("held")))), ..Default::default() });

@@ -50,7 +50,7 @@ fn git_raw(dir: &Path, args: &[&str], env: &[(&str, &OsStr)]) -> std::process::O
         cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
     }
     let out = cmd.output().unwrap();
-    assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+    assert!(out.status.success(), "git {args:?}: {out:?}");
     out
 }
 
