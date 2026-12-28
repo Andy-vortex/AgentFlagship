@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use super::super::tests::{db, repo};
 use super::*;
 use crate::util::{TestDir, dir_link, test_dir};
-use crate::worktree::{Context, Worktrees, git};
+use crate::worktree::{Context, Ended, Worktrees, git};
 use crate::worktree_quarantine::{Kind, Quarantine, Target};
 
 /// Every file below `dir` with its bytes, and every folder.
@@ -408,7 +408,7 @@ async fn what_cannot_be_looked_at_is_not_taken_for_missing() {
 
 #[test]
 fn an_answer_that_takes_too_long_is_told_as_such() {
-    let stopped = || Git { ok: false, stdout: String::new(), stderr: String::new() };
+    let stopped = || Git { ok: false, ended: Ended::Stopped, code: None, stdout: String::new(), stderr: String::new() };
     let late = answer("status", stopped(), Instant::now(), Duration::ZERO).unwrap_err();
     assert!(late.contains("status：超时，0 秒里没有答完"), "{late}");
     let failed = answer("status", stopped(), Instant::now(), LIMIT).unwrap_err();

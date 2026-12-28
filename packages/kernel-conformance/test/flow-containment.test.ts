@@ -30,7 +30,7 @@ import { kernelFeatures, type EventSocket } from '../src/kernel.js';
 import { dbPath } from '../src/world-db.js';
 
 // Cross-platform process containment black-box cases (design stage1-process-containment.md 7.1, 7.2):
-// X1, X2, S1, S2, S3, Q1, Q2, Q3, D1, D2 (macOS skipped), E1.
+// X1, X2, S1, S2, S3, Q1, Q2, Q3, D1, D2, E1.
 // Only kernels advertising `process-containment` in AO_KERNEL_FEATURES run this suite; the
 // TypeScript kernel does not implement process tree containment and skips cleanly.
 const features = kernelFeatures();
@@ -605,10 +605,7 @@ describe('process containment (cross-platform: X1, X2, S1-S3, Q1-Q3, D1, D2, E1)
 
   it(
     'D2: hard-killing the kernel terminates the worker tree within 10 s',
-    {
-      timeout: 60_000,
-      skip: process.platform === 'darwin' ? 'macOS has no subreaper or Job kill-on-close after SIGKILL' : false,
-    },
+    { timeout: 60_000 },
     async t => {
       const k = await startFlowKernel(t);
       const ev = await k.ws<any>();
@@ -653,7 +650,7 @@ describe('process containment (cross-platform: X1, X2, S1-S3, Q1-Q3, D1, D2, E1)
           : undefined;
       allInvalid.push(...ev.invalid);
 
-      // Hard-kill the kernel: SIGKILL on Linux, TerminateProcess on Windows.
+      // Hard-kill the kernel: SIGKILL on Linux and macOS, TerminateProcess on Windows.
       process.kill(k.pid, 'SIGKILL');
       await k.exited;
 

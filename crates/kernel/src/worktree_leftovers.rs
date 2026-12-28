@@ -16,8 +16,9 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
+use super::Git;
 use super::disk::{self, Walked, literal};
-use super::{Git, git_fed, git_with_env};
+use crate::worktree;
 use crate::worktree_quarantine::{linked, path_key};
 
 const LIMIT: Duration = Duration::from_secs(60);
@@ -31,8 +32,20 @@ const CANDIDATES: &str = "--glob=refs/heads/agentoffice/run-*";
 const PLAIN: &[(&str, &str)] = &[("LC_ALL", "C"), ("LANGUAGE", "C")];
 /// What git keeps in the registration while something is only half done.
 const HALF_DONE: [&str; 7] = ["MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "BISECT_LOG", "rebase-merge", "rebase-apply", "sequencer"];
-/// What else git keeps there of every work tree. Refs and logs are asked for; the commits in the last two are looked up.
-const USUAL: [&str; 10] = ["HEAD", "index", "logs", "refs", "reftable", "commondir", "gitdir", "COMMIT_EDITMSG", "ORIG_HEAD", "FETCH_HEAD"];
+/// What else is there of every work tree; the first is the kernel's own (`worktree_birth.rs`). Refs and logs are asked for; the commits in the last two are looked up.
+const USUAL: [&str; 11] = [
+    "agentoffice-registered-before.json",
+    "HEAD",
+    "index",
+    "logs",
+    "refs",
+    "reftable",
+    "commondir",
+    "gitdir",
+    "COMMIT_EDITMSG",
+    "ORIG_HEAD",
+    "FETCH_HEAD",
+];
 
 /// A folder that is still there, and why.
 #[derive(Debug, Clone, PartialEq)]
@@ -99,7 +112,7 @@ pub(super) async fn ask(dir: &Path, git_dir: &Path, args: &[&str]) -> Result<Str
     let mut argv = vec!["--no-optional-locks", "--no-replace-objects", git_dir.as_str(), work_tree.as_str()];
     argv.extend_from_slice(args);
     let began = Instant::now();
-    answer(args[0], git_with_env(dir, &argv, LIMIT, PLAIN).await, began, LIMIT)
+    answer(args[0], worktree::git_with_env(dir, &argv, LIMIT, PLAIN).await, began, LIMIT)
 }
 
 /// [`ask`] with something to read.
@@ -109,7 +122,7 @@ pub(super) async fn fed(dir: &Path, git_dir: &Path, args: &[&str], input: &str, 
     let mut argv = vec!["--no-optional-locks", "--no-replace-objects", git_dir.as_str(), work_tree.as_str()];
     argv.extend_from_slice(args);
     let began = Instant::now();
-    answer(args[0], git_fed(dir, &argv, limit, PLAIN, input.as_bytes(), None).await, began, limit)
+    answer(args[0], worktree::git_fed(dir, &argv, limit, PLAIN, input.as_bytes(), None).await, began, limit)
 }
 
 /// The name a folder has when nobody is deleting or probing it.
@@ -245,7 +258,7 @@ fn commits(all: &[&str]) -> String {
 pub(super) async fn common_of(workspace: &Path) -> Result<PathBuf, String> {
     let args = ["rev-parse", "--path-format=absolute", "--git-common-dir"];
     let began = Instant::now();
-    let common = git_with_env(workspace, &args, LIMIT, PLAIN).await;
+    let common = worktree::git_with_env(workspace, &args, LIMIT, PLAIN).await;
     // A warning is no reason to doubt this one.
     let common = Git { stderr: if common.ok { String::new() } else { common.stderr }, ..common };
     answer("rev-parse", common, began, LIMIT).map(|common| PathBuf::from(common.trim_end_matches(['\r', '\n'])))
@@ -430,7 +443,7 @@ async fn unmerged(at: &Place<'_>, mut from: Vec<String>, loose: &[&str], report:
     if from.is_empty() {
         return Ok(());
     }
-    let on = match ask(at.dir, at.common, &["symbolic-ref", "HEAD"]).await {
+    let on = match ask(at.dir, at.common, &["rev-parse", "--symbolic-full-name", "HEAD"]).await {
         Ok(on) if on.starts_with("refs/heads/") => on.trim().to_string(),
         _ => return Err("项目的 git 仓库没有停在分支上，没法确认它的提交合入了没有（分支会留着）".into()),
     };

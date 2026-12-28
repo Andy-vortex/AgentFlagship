@@ -28,6 +28,10 @@ Importing an organization (settings, 组织架构): what the yes is bound to. In
  15. A member who gets another multiplier because the position is deleted or changed is told so, from what to what.
  16. A file that is refused lists every fault by row and name; ticks that do not work out name whom to tick, and doing so is
      enough; an import that comes to what is stored says that nothing changed, not that it was imported.
+ 17. While limits hold, a save the service refuses for new serious findings asks for them one by one and is sent again with
+     exactly those; no key says yes by itself; closed, nothing is stored and no tick is left. This kernel never switches the
+     limits on (first checked here, with what the page says then), so the rest is on the page's own stand-in service.
+     What cannot be pressed has a dashed edge, also in greys.
 """
 import json, os, re, shutil, socket, subprocess, sys, tempfile
 from pathlib import Path
@@ -835,9 +839,141 @@ with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_
         both_themes('org-import-nothing', tid('org-save-bar'))
         print('PASS an import says every fault by name, and that nothing changed when nothing did', flush=True)
 
+        # 17. New serious findings while the limits hold.
+        now = kernel('GET', '')
+        assert now['enforced'] is False
+        res = page.request.fetch(url + 'api/org', method='PUT', headers=auth, data=json.dumps({
+            **{k: now[k] for k in ('revision', 'rules')}, 'enforced': True, 'departments': [], 'members': [],
+            'acknowledge': ['NO_SUPERVISOR_ELIGIBLE', 'NO_REVIEWER_PATH', 'REVIEWER_RANK_UNSATISFIABLE', 'CURRENT_SUPERVISOR_NOT_ELIGIBLE'],
+            'positions': [{k: p[k] for k in ('id', 'name', 'rank', 'badge', 'grants', 'duties', 'payMultiplierPct', 'sortOrder')} for p in now['positions']]}))
+        assert (res.status, res.json()['code']) == (409, 'ORG_NOT_READY'), res.text()
+        open_org()
+        expect(tid('org-enforcement')).to_contain_text('职位限制：未生效')
+        expect(tid('org-enforcement')).to_contain_text('这一版还不能让职位限制生效')
+        expect(tid('org-enforce-toggle')).to_be_disabled()
+        page.screenshot(path=str(out / 'org-not-in-effect.png'))
+
+        held = browser.new_page(viewport={'width': 1440, 'height': 900}, locale='zh-CN')
+        held.set_default_timeout(12000)
+        held.on('pageerror', lambda e: errors.append(str(e)))
+        held.route('**/*', lambda r: r.continue_() if r.request.url.startswith(url) else r.abort())
+        # The stand-in answers inside the page, so what it is asked is read where the page writes it.
+        held.add_init_script("""window.__AO_ORG_FIXTURE__ = 'demo'; window.__puts = [];
+          const text = JSON.stringify;
+          JSON.stringify = (value, ...more) => { if (value && value.revision !== undefined && value.positions && 'enforced' in value && value.revision > 0) window.__puts.push(value.acknowledge ?? null); return text(value, ...more); };""")
+        held.goto(url, wait_until='domcontentloaded'); connect(held, tmp)
+        held.locator('[data-kernel-status=connected]').wait_for()
+        held.keyboard.press('Control+,')
+        at = held.get_by_test_id
+        at('settings-tab-org').click()
+
+        def sent():
+            return held.evaluate('window.__puts.length')
+
+        def edge(name):
+            return at(name).evaluate('e => getComputedStyle(e).borderTopStyle')
+
+        def shots(name):
+            for scheme in ('light', 'dark'):
+                held.emulate_media(color_scheme=scheme)
+                expect(held.locator('html')).to_have_css('color-scheme', scheme)
+                held.wait_for_function("() => document.getAnimations().every((a) => a.playState !== 'running')")  # the colours fade over
+                held.screenshot(path=str(out / f'{name}-{scheme}.png'))
+                held.evaluate("document.documentElement.style.filter = 'grayscale(1)'")
+                held.screenshot(path=str(out / f'{name}-{scheme}-grey.png'))
+                held.evaluate("document.documentElement.style.filter = ''")
+            held.emulate_media(color_scheme='light')
+            expect(held.locator('html')).to_have_css('color-scheme', 'light')
+
+        ask, yes, back = at('org-enforce-dialog'), at('org-enforce-confirm'), at('org-enforce-cancel')
+        at('org-enforce-toggle').click()
+        expect(ask).to_contain_text('正在做的任务从下一步起也受限制')
+        expect(at('org-enforce-unplaced')).to_contain_text('没有职位的成员不受职位权限限制')
+        expect(back).to_be_focused()
+        shots('org-switch-on')
+        for box in held.locator('[data-testid^=org-ack-]').all():
+            box.check()
+        yes.click()
+        expect(at('org-enforcement')).to_contain_text('职位限制：已生效')
+        expect(ask).to_have_count(0)
+        for member in ('claude', 'codex', 'gemini'):
+            at(f'org-member-{member}').select_option('pos.staff')
+        expect(at('org-enforce-toggle')).to_be_disabled()
+        assert (edge('org-enforce-toggle'), edge('org-discard'), edge('org-save')) == ('dashed', 'solid', 'solid')
+        at('org-enforcement').scroll_into_view_if_needed()
+        shots('org-buttons')
+        codes = ('NO_SUPERVISOR_ELIGIBLE', 'NO_REVIEWER_PATH')
+        at('org-save').focus()
+        first = sent()
+        held.keyboard.down('Enter')
+        expect(ask).to_contain_text('现在还没有保存')
+        held.keyboard.down('Enter')  # held: a repeat
+        held.keyboard.down('Enter')
+        expect(back).to_be_focused()
+        held.keyboard.up('Enter')
+        expect(yes).to_be_disabled()
+        assert (edge('org-enforce-confirm'), edge('org-enforce-cancel')) == ('dashed', 'solid')
+        shots('org-save-findings')
+        at('org-ack-' + codes[0]).check()
+        expect(yes).to_be_disabled()
+        at('org-ack-' + codes[1]).check()
+        expect(yes).to_be_enabled()
+        assert edge('org-enforce-confirm') == 'solid'
+        held.keyboard.press('Enter')  # on a tick
+        expect(ask).to_have_count(1)
+        shots('org-save-ticked')
+        back.focus()
+        held.keyboard.press('Enter')
+        expect(ask).to_have_count(0)
+        expect(at('org-save')).to_be_focused()
+        expect(at('org-save-bar')).to_contain_text('没有保存')
+        expect(at('org-member-claude')).to_have_value('pos.staff')
+        shots('org-save-gone-back')
+        at('org-save').click()
+        expect(ask).to_have_count(1)
+        expect(yes).to_be_disabled()
+        for code in codes:
+            expect(at('org-ack-' + code)).not_to_be_checked()
+            at('org-ack-' + code).check()
+        # Asked again while the last question is still fading out: the same panel comes back, with nothing ticked.
+        same = held.evaluate('''async () => {
+          const at = id => document.querySelector(`[data-testid=${id}]`), panel = at('org-enforce-dialog');
+          at('org-enforce-cancel').click();
+          await new Promise(requestAnimationFrame);
+          at('org-save').click();
+          while (panel.isConnected && panel.inert) await new Promise(requestAnimationFrame);
+          return panel.isConnected;
+        }''')
+        assert same, 'the last question was gone already: this did not test the moment it fades out'
+        expect(yes).to_be_disabled()
+        for code in codes:
+            expect(at('org-ack-' + code)).not_to_be_checked()
+            at('org-ack-' + code).check()
+        assert not any(held.evaluate('window.__puts')[first:]), 'something was accepted before the yes'
+        yes.focus()
+        held.keyboard.press('Enter')
+        expect(ask).to_have_count(0)
+        expect(at('org-save-bar')).to_contain_text('已保存')
+        assert [codes_ for codes_ in held.evaluate('window.__puts')[first:] if codes_] == [list(codes)]
+        expect(at('org-enforcement')).to_contain_text('职位限制：已生效')
+        at('org-position-pos.staff').click()
+        at('org-position-remove').click()
+        expect(at('org-position-remove-confirm')).to_contain_text('也就不受职位权限限制。单独给他们设的上限和全公司规则照样有效')
+        at('org-position-remove-confirm').scroll_into_view_if_needed()
+        shots('org-remove-held')
+        at('org-position-remove-confirm').get_by_text('不删了').click()
+        at('org-enforce-toggle').click()
+        expect(ask).to_contain_text('正在做的任务也立刻不受限制')
+        expect(back).to_be_focused()
+        shots('org-switch-off')
+        held.close()
+        print('PASS new findings while the limits hold are ticked one by one, no key says yes, and what is off has a dashed edge', flush=True)
+
         assert not errors, errors
     except Exception:
         page.screenshot(path=str(out / 'failed.png'))
+        for i, other in enumerate(p for c in browser.contexts for p in c.pages if p is not page):
+            other.screenshot(path=str(out / f'failed-{i}.png'))
         raise
     finally:
         page.close()

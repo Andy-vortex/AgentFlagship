@@ -68,7 +68,7 @@ impl Started {
         let member =
             |id: &str| json!({ "id": id, "name": id, "displayName": id, "installed": true, "executablePath": format!("/fixture/{id}") });
         *f.state.cli_store.write().unwrap() = ["claude", "gemini", "qwen", "kimi"].map(member).to_vec();
-        let facts = managed::approval_workspace(&repo.to_string_lossy()).await;
+        let facts = managed::approval_workspace(&repo.to_string_lossy()).await.unwrap();
         let place = facts["repository"].as_str().unwrap();
         let full = ["x1", "x2", "x3"].map(|x| f.state.orchestrator.registry().try_acquire(place, x, 6, None).unwrap()).into();
         let (sid, folder) = (f.session.clone(), repo.to_string_lossy().into_owned());
@@ -227,7 +227,7 @@ impl Started {
             .as_object()
             .unwrap()
             .iter()
-            .filter(|(k, _)| !["taskWays", "routes", "thinking"].contains(&k.as_str()))
+            .filter(|(k, _)| !["taskWays", "routes", "thinking", "cardBefore"].contains(&k.as_str()))
             .map(|(k, v)| (k.clone(), v.clone()))
             .collect();
         let mut text = Value::Object(kept).to_string();
@@ -285,8 +285,13 @@ impl Started {
         assert!(finish::requeue(&self.f.state, &mut *run.lock().await, &[reason], &"0".repeat(40)).await);
     }
 
-    /// The kernel stops and starts again: nothing of the run is in memory.
+    /// The kernel stops and starts again: nothing of the run is in memory. Nobody was started here, so with its card
+    /// the run would give the approval back (`take_back`); this is about one that goes on.
     async fn restart(&self, run_id: &str) {
+        let id = run_id.to_string();
+        let drop_card =
+            "UPDATE app_settings SET value_json = json_remove(value_json, '$.cardBefore') WHERE key = 'orchestration_run:' || ?1";
+        self.f.state.db.call(move |conn| Ok(conn.execute(drop_card, [id])?)).await.unwrap();
         self.f.state.orchestrator.registry().remove(run_id);
         assert_eq!(self.f.state.db.call(runs::recover).await.unwrap(), 1);
         assert_eq!(self.stored(run_id).await["phase"], "INTERRUPTED");
@@ -354,6 +359,10 @@ async fn starts(how: Start, ways: Value) {
         _ => Value::Null,
     };
     assert_eq!(run.get("thinking"), Some(&thinking), "{how:?}: {run}");
+    // The card as it was, for as long as nobody was started; a start without a card has none.
+    let card = &run["cardBefore"]["status"];
+    let no_card = matches!(how, Start::Mention | Start::Unasked | Start::Mcp);
+    assert_eq!(card, &if no_card { Value::Null } else { json!("PENDING") }, "{how:?}: {run}");
     assert_eq!(s.text(&id).await, baseline[format!("{how:?}")].as_str().unwrap(), "{how:?}");
     s.f.end().await;
 
@@ -552,7 +561,10 @@ async fn a_task_of_an_old_record_given_away_is_the_only_one_named() {
 async fn a_start_adds_nothing_to_a_record() {
     let s = Started::new("stamp-given").await;
     s.organize(organization("员工", 5)).await;
-    let record = json!({ "sessionId": s.f.session, "phase": "PREPARING", "threadIds": [] });
+    // The state it was approved against, as every approval stores it: no run starts without.
+    let mut record = managed::approval_workspace(&s.folder()).await.unwrap();
+    record.extend(json!({ "sessionId": s.f.session, "phase": "PREPARING", "threadIds": [] }).as_object().unwrap().clone());
+    let record = Value::Object(record);
     s.f.state.db.call(move |conn| runs::save_run(conn, "run_given", &record)).await.unwrap();
     let options = DispatchOptions { run_id: "run_given".into(), way: Some(org::effective::Way::Mention), ..Default::default() };
     dispatch(&s.f.state, &s.f.session, &three(), "改说明", options).await.unwrap();

@@ -611,7 +611,7 @@ async fn a_whole_conversation_is_not_one_thing_to_delete() {
     fs::remove_file(&stray).unwrap();
     fs::create_dir(&stray).unwrap();
     let list = place.trees.list_of_leftovers();
-    let failed = delete(&place.item(&stray), &yes(), true, &list).await.unwrap_err();
+    let failed = delete_one(&place.item(&stray), &yes(), true, &list).await.unwrap_err();
     assert!(matches!(&failed, Failed::Untouched(why, None) if why.contains("变成了整个对话的目录")) && stray.is_dir(), "{failed:?}");
     fs::remove_dir(&stray).unwrap();
     fs::write(&stray, "work\n").unwrap();

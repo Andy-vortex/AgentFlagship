@@ -46,6 +46,7 @@ impl Fixture {
 
     async fn on(data: Arc<util::TestDir>) -> Fixture {
         let state = crate::orchestrator::exit_confirm::test_state_in(&data, crate::pty::PtyManager::new);
+        matrix::closed_after(&state);
         let events = state.hub.tap_for_test();
         let workspace = data.to_string_lossy().into_owned();
         let session = state
@@ -99,6 +100,8 @@ impl Fixture {
             abort,
             candidate_sha: String::new(),
             disable_prerequisites: false,
+            not_begun: None,
+            unstarted: vec![],
             stops: Default::default(),
         };
         let run: RunRef = Arc::new(Mutex::new(run));

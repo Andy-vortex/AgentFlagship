@@ -10,7 +10,7 @@ use super::*;
 use crate::repo as store;
 use crate::routes::confirmed::Confirmed;
 use crate::util::{TestDir, dir_link, test_dir};
-use crate::worktree_quarantine::{Kind, Quarantine, Target, tests::test_state};
+use crate::worktree_quarantine::{Kind, Quarantine, Target, path_key, tests::test_state};
 
 /// What `main` does with the work trees at a start, on the database as it is in `data`; the lines it logged about them.
 async fn start(data: &Path, ws: &Path) -> Vec<Value> {

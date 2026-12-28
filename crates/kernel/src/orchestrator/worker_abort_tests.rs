@@ -314,7 +314,7 @@ async fn a_stop_during_a_merge_that_fails_holds() {
     drop(steps);
     let (phase, _, told) = soon("the merge", work).await.unwrap();
     // With Git's own words: it may have left something in the folder.
-    let why = format!("本轮已取消，未合入。Original Git worktree has uncommitted changes ({})", candidate.candidate_branch);
+    let why = format!("本轮已取消，未合入。项目文件夹里有没提交的改动 ({})", candidate.candidate_branch);
     assert_eq!((phase, told), ("INTERRUPTED", why));
     let halted = soon("the answer", click).await.unwrap().unwrap();
     assert_eq!((halted.stopped, halted.late), (true, vec![]));
@@ -710,7 +710,7 @@ async fn merged_and_then_failed(tag: &str, stop: bool) -> (Bench, String, Option
     assert_eq!((phase, keep, b.merged()), ("PUBLISHED", false, true), "{told}");
     assert_eq!(candidate.target_is_at(&sha).await, Some(true));
     assert!(told.contains("已合入目标工作区，但合并之后的步骤没有做完。") && !told.contains("未合入"), "{told}");
-    assert!(told.ends_with(&format!("git symbolic-ref failed ({})", candidate.candidate_branch)), "{told}");
+    assert!(told.ends_with(&format!("项目现在在另一个分支上 ({})", candidate.candidate_branch)), "{told}");
     assert_eq!(b.ctl.stops.phase(), Phase::Landed);
     assert!(!b.run.lock().await.cancelled && b.stored().await.get("cancelled").is_none());
     (b, told, halted)
@@ -791,6 +791,100 @@ async fn a_stop_while_the_scheduler_holds_a_merged_run_says_that_it_came_too_lat
     assert_eq!(b.ctl.stops.phase(), Phase::Landed);
     let stored = b.stored().await;
     assert!(stored["phase"] == "PUBLISHED" && stored.get("cancelled").is_none(), "{stored}");
+}
+
+fn hook(b: &Bench, script: &str) {
+    let hook = b.ws.join(".git").join("hooks").join("post-merge");
+    std::fs::create_dir_all(hook.parent().unwrap()).unwrap();
+    std::fs::write(&hook, format!("#!/bin/sh\n{script}\n")).unwrap();
+    #[cfg(unix)]
+    std::fs::set_permissions(&hook, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+}
+
+// The project's hook commits on top of the merge: the branch is not at the result any more, and has it.
+#[tokio::test]
+async fn a_stop_during_a_merge_whose_hook_commits_again_came_too_late() {
+    let mut b = Bench::new("ab-hook").await;
+    let sha = b.deliver().await;
+    hook(&b, "echo 1 > version.txt; git add version.txt; git commit -q -m version");
+    let candidate = b.candidate().await;
+    let steps = candidate.hold_steps().await;
+    let work = merging(&b, &sha).await;
+    let click = stopping_all(&b).await;
+    drop(steps);
+    let (phase, keep, told) = soon("the merge", work).await.unwrap();
+    assert!(b.merged() && b.ws.join("version.txt").exists(), "the hook did not run");
+    assert_eq!((phase, keep), ("PUBLISHED", false), "{told}");
+    assert!(told.contains("你点停止的时候，已经合入，来不及中止。") && told.contains("又有了新的提交"), "{told}");
+    assert!(!told.contains("没有做完") && !told.contains("未合入"), "{told}");
+    let halted = soon("the answer", click).await.unwrap().unwrap();
+    assert_eq!((halted.stopped, halted.late), (false, vec![Late::Merged]));
+    assert_eq!(b.abort().await.unwrap_err().code, Some("ALREADY_MERGED"));
+}
+
+// The same, and Git then ends in every way there is without an answer: whether the branch has it is not known,
+// and that is what is said and stored. Never "stopped", never "not merged".
+#[tokio::test]
+async fn a_stop_during_a_merge_git_says_nothing_about_is_never_told_as_not_merged() {
+    use crate::worktree::answers::staged::{self, ENDS, asked_in, stage};
+    for (i, (end, ..)) in ENDS.into_iter().enumerate() {
+        // The whole session, one member, or nobody.
+        for stop in ["all", "one", "none"] {
+            let mut b = Bench::new(&format!("ab-silent-{i}-{stop}")).await;
+            let sha = b.deliver().await;
+            hook(&b, "echo 1 > version.txt; git add version.txt; git commit -q -m version");
+            let _silence = stage(staged::end(end), asked_in(&b.ws, &["rev-list"]));
+            let candidate = b.candidate().await;
+            let steps = candidate.hold_steps().await;
+            let work = merging(&b, &sha).await;
+            let click = if stop == "all" { Some(stopping_all(&b).await) } else { None };
+            drop(steps);
+            let (phase, keep, told) = soon("the merge", work).await.unwrap();
+            assert!(b.merged() && b.ws.join("version.txt").exists(), "{end}: the hook did not run");
+            assert_eq!((phase, keep), ("REVIEWED", true), "{end}, {stop}: {told}");
+            assert!(told.contains("没能确认有没有合入"), "{end}, {stop}: {told}");
+            assert!(["未合入", "尚未合入", "没有合入。", "已取消"].iter().all(|w| !told.contains(w)), "{end}, {stop}: {told}");
+            if let Some(click) = click {
+                let halted = soon("the answer", click).await.unwrap().unwrap();
+                assert_eq!((halted.stopped, halted.late), (false, vec![Late::Unsure]), "{end}");
+            }
+            if stop == "one" {
+                let said = b.abort().await.unwrap_err();
+                assert_eq!((said.code, said.message.as_str()), (Some("ALREADY_MERGED"), Late::Unsure.told()), "{end}");
+            }
+            let snapshot = b.run.lock().await.snapshot(phase, None);
+            assert!(snapshot.get("cancelled").is_none() && snapshot["mergeLeft"] == true, "{end}, {stop}: {snapshot}");
+        }
+    }
+}
+
+// The merge a run does by itself, cut off in the middle of the files.
+#[tokio::test]
+async fn a_merge_that_stops_half_way_is_recorded_and_told_as_that() {
+    use crate::process::pretend::{End, in_dir, pretend};
+    for stop in [false, true] {
+        let mut b = Bench::new(&format!("ab-cut-{stop}")).await;
+        let sha = b.deliver().await;
+        let candidate = b.candidate().await;
+        let (here, at) = (in_dir(&b.ws, &["merge", "--ff-only"]), b.ws.join("b.txt"));
+        let silence = pretend(End::TimedOut, move |s: &crate::process::Spec| here(s) && std::fs::write(&at, "hel").is_ok());
+        let steps = candidate.hold_steps().await;
+        let work = merging(&b, &sha).await;
+        let click = if stop { Some(stopping_all(&b).await) } else { None };
+        drop(steps);
+        let (phase, keep, told) = soon("the merge", work).await.unwrap();
+        assert_eq!((silence.hits(), keep), (1, true));
+        drop(silence);
+        assert_eq!(phase, if stop { "INTERRUPTED" } else { "REVIEWED" }, "{told}");
+        assert!(told.starts_with(if stop { "本轮已取消，未合入。" } else { "主控验收通过，尚未合入。" }), "{told}");
+        for part in ["合入做到一半停下了", "b.txt", "原来的内容都在 git 里", &candidate.candidate_branch] {
+            assert!(told.contains(part), "{part}: {told}");
+        }
+        assert_eq!(b.run.lock().await.snapshot(phase, None)["mergeLeft"], true);
+        if let Some(click) = click {
+            assert!(soon("the answer", click).await.unwrap().unwrap().stopped);
+        }
+    }
 }
 
 // The user looks at the candidate's commit in their folder: their branch does not have it.

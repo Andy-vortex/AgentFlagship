@@ -8,12 +8,13 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, 
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
+import { withoutScope } from './ci-changes.mjs';
 import { SHARDS, matrixRows } from './kernel-unit.mjs';
 
-const workflow = readFileSync(new URL('../.github/workflows/ci.yml', import.meta.url), 'utf8').replaceAll('\r\n', '\n');
+const workflow = withoutScope(readFileSync(new URL('../.github/workflows/ci.yml', import.meta.url), 'utf8').replaceAll('\r\n', '\n'));
 const [head, body] = workflow.split(/^jobs:\n/m);
 const jobs = new Map(body.split(/^(?= {2}[\w-]+:\n)/m).map(text => [/^ {2}([\w-]+):\n/.exec(text)?.[1], text]).filter(([name]) => name));
-// What names the machine: in the job's name, its concurrency group and its artifact.
+// What names the machine: in the job's name and its artifact.
 const MAC = "${{ inputs.macos || 'none' }}";
 // Our own Mac, for a run that was started by hand and asked for it; else one of GitHub's, by its literal name.
 const OWN_MAC = ['self-hosted', 'macOS', 'ARM64', 'af-ci'];
@@ -52,6 +53,9 @@ const ON_HOSTED = "runner.environment == 'github-hosted'";
 // The shards of the kernel tests on Windows, one job each; here one step each, `core` as the last.
 const WINDOWS_SHARDS = matrixRows(workflow).filter(r => r.os === 'windows-2025').map(r => r.shard);
 const shardOf = s => /^kernel-test-(.+?)(?:-time)?$/.exec(s.id ?? '')?.[1];
+// What one step runs. core-runs and core-git are one: they take less than two minutes there together, and the job
+// gets no longer because Windows has one job more.
+const TURNS = WINDOWS_SHARDS.filter(n => n !== 'core-git').map(n => (n === 'core-runs' ? 'core-runs core-git' : n));
 const isDynamic = s => s['timeout-minutes'].startsWith('$');
 const action = s => s.uses?.split('@')[0];
 
@@ -62,19 +66,18 @@ test('macOS has one job, and no other job asks for a Mac', () => {
     if (name !== 'macos') assert.doesNotMatch(text.replace(/^ *#.*\n/gm, ''), /macos-15|inputs\.macos/, name);
   }
   assert.ok(head.includes(`\n        default: ${CHOICES[0]}\n        options:\n${CHOICES.map(c => `          - ${c}\n`).join('')}\n`));
-  assert.ok(head.includes('group: ci-${{ github.workflow }}-${{ github.ref }}-' + MAC + '\n'));
   assert.doesNotMatch(jobs.get('macos'), /continue-on-error:/);
 });
 
 /** The value of a ${{ }} expression of the workflow for one event. */
-function evaluate(expression, { event, ref, macos }) {
+function evaluate(expression, { event, ref, macos, id }) {
   const code = /^\$\{\{ (.+) \}\}$/.exec(expression ?? '')?.[1];
   assert.ok(code, `not one expression: ${expression}`);
   const contains = (list, item) => {
     assert.ok(Array.isArray(list), 'contains() on a string would also match a part of a branch name');
     return list.includes(item);
   };
-  return new Function('github', 'inputs', 'contains', 'fromJSON', `return (${code});`)({ event_name: event, ref }, { macos }, contains, JSON.parse);
+  return new Function('github', 'inputs', 'contains', 'fromJSON', `return (${code});`)({ event_name: event, ref, run_id: id }, { macos }, contains, JSON.parse);
 }
 
 test('only a run started by hand gets a Mac, by default our own', () => {
@@ -89,13 +92,28 @@ test('only a run started by hand gets a Mac, by default our own', () => {
     assert.deepEqual(machine({ event: 'workflow_dispatch', ref, macos: byDefault }), OWN_MAC);
     assert.deepEqual(CHOICES.map(macos => machine({ event: 'workflow_dispatch', ref, macos })), [OWN_MAC, 'macos-15-intel', 'macos-15']);
   }
-  // Such a run and a push to the same branch do not cancel each other; two of the same kind do.
-  const group = macos => {
-    const names = /^ {2}group: ci-\$\{\{ github\.workflow \}\}-\$\{\{ github\.ref \}\}-(.+)$/m.exec(head)[1];
-    return evaluate(names, { event: '', ref: '', macos });
-  };
-  assert.equal(new Set([undefined, ...CHOICES].map(group)).size, CHOICES.length + 1);
+});
+
+test('a newer push cancels the run of an older one only on a block branch, and nothing cancels a run started by hand', () => {
   assert.match(head, /^ {2}cancel-in-progress: true$/m);
+  const last = /^ {2}group: ci-\$\{\{ github\.workflow \}\}-\$\{\{ github\.ref \}\}-(.+)$/m.exec(head)[1];
+  let id = 100;
+  const group = (event, ref) => `${ref}-${evaluate(last, { event, ref, id: ++id })}`;
+  // A second one of the same kind on the same branch, and a push after a run by hand.
+  const cancels = (one, two, ref) => group(one, ref) === group(two, ref);
+  for (const ref of ['refs/heads/integration/some-block', 'refs/heads/integration/next-2', 'refs/heads/ui/world']) {
+    assert.deepEqual([cancels('push', 'push', ref), cancels('workflow_dispatch', 'push', ref), cancels('workflow_dispatch', 'workflow_dispatch', ref)], [true, false, false], ref);
+  }
+  assert.ok(cancels('pull_request', 'pull_request', 'refs/pull/1/merge'));
+  // Two pushes in one group would not only cancel: GitHub also drops the one that waits when a third comes.
+  for (const branch of ['main', 'integration/stage1-merged', 'integration/next']) {
+    for (const event of ['push', 'workflow_dispatch']) assert.ok(!cancels(event, 'push', 'refs/heads/' + branch), branch);
+  }
+});
+
+test('every push runs the checks, except on a branch that is only for keeping work', () => {
+  assert.match(head, /^on:\n {2}push:\n(?: {4}#.*\n)* {4}branches: \['\*\*', '!wip\/\*\*'\]\n {2}pull_request:\n {2}workflow_dispatch:\n/m);
+  // No job may be told to skip by the name of its branch either, see "no other job looks at the branch or the event".
 });
 
 // The repository is public and that Mac is somebody's own.
@@ -152,13 +170,28 @@ test('no other job and no other workflow can ask for our own Mac', () => {
 });
 
 test('our own Mac has other work, and the log does not name it', () => {
-  assert.deepEqual(ownMac.map(s => [s.id, s.if]), ['own-before', 'own-build', 'own-node', 'own-clean'].map(id => [id, "${{ runner.environment != 'github-hosted' }}"]));
+  assert.deepEqual(ownMac.map(s => [s.id, s.if]), [...['own-before', 'own-build', 'own-node', 'own-clear', 'own-clean'].map(id => [id, "${{ runner.environment != 'github-hosted' }}"]),
+    ['own-clear-end', "${{ always() && runner.environment != 'github-hosted' && steps.own-node.outcome == 'success' }}"]]);
   const [before] = ownMac;
   assert.deepEqual([all[1], all[2].id], [before, 'checkout']);
   // The first thing it does: every later line of the log has *** in place of the home folder.
   assert.match(before.run, /^\|\n(#.*\n)*echo "::add-mask::\$HOME"\n/);
   assert.equal(workflow.match(/CARGO_BUILD_JOBS=/g).length, 1);
   for (const s of all) assert.doesNotMatch(s.run ?? '', /\bsudo\b|\bwhoami\b|\bhostname\b|\bprintenv\b|\bscutil\b|^ *(env|set|id)$/m, s.name);
+});
+
+test('our own Mac is cleared before the first step that builds, and again as the last thing', () => {
+  const [start, end] = ['own-clear', 'own-clear-end'].map(id => all.find(s => s.id === id));
+  // scripts/own-mac-clean.mjs has its own test. It needs Node, and the steps after it have no condition that would
+  // let them run when it fails; without "toolchain" no phase starts.
+  assert.deepEqual([start.run, end.run], ['node scripts/own-mac-clean.mjs start', 'node scripts/own-mac-clean.mjs end']);
+  const from = all.indexOf(start);
+  assert.equal(all[from - 1].id, 'own-node');
+  const until = all.findIndex(s => s.id === 'toolchain');
+  assert.ok(until > from);
+  for (const s of all.slice(from + 1, until + 1)) assert.ok(s.if === undefined || !/always|cancelled|failure/.test(s.if), s.name);
+  for (const n of [1, 2, 3, 4]) assert.ok(phase(n).filter(s => /-(install|start)$/.test(s.id ?? '')).some(s => s.if === "${{ !cancelled() && steps.toolchain.outcome == 'success' }}"), String(n));
+  assert.equal(all.at(-1), end);
 });
 
 test('every Mac runs the same tests', () => {
@@ -300,8 +333,7 @@ test('what an earlier run or phase left running is ended, or the job is red and 
 
 test('our own Mac compiles our own packages anew in every run, and keeps the dependencies', { skip: noBash }, t => {
   const { at, put, run } = machine(t);
-  const clean = ownMac.at(-1);
-  assert.equal(clean.id, 'own-clean');
+  const clean = ownMac.find(s => s.id === 'own-clean');
   // Right after the toolchain is there, and before anything is compiled.
   assert.equal(all[all.indexOf(clean) - 1].id, 'toolchain');
   assert.ok(all.slice(0, all.indexOf(clean)).every(s => !/\bcargo (build|test|clippy|run)\b/.test(s.run ?? '')));
@@ -353,7 +385,7 @@ test('no other job looks at the branch or the event, and what the job macos does
   // The whole job, byte for byte, without its condition and the comment above it. Its result is the
   // acceptance record for macOS: change this value only with a deliberate change of the job.
   const text = jobs.get('macos').replace(/^(?: {4}#.*\n)+ {4}if: .+\n/m, '').replace(/\n+(?: {2}#.*\n)*\n*$/, '\n');
-  assert.equal(createHash('sha256').update(text).digest('hex'), 'cc4b1652a343c6fc05b5dd1b8183e4f50e0a251ca62e3f2d31d92cb4c2387c17');
+  assert.equal(createHash('sha256').update(text).digest('hex'), 'b925c9f8f4dbf680a472fb182fd052742072b6888cb58dee8980fd818f138a0a');
 });
 
 test('each phase runs every step that the job of its name has for macOS, in the same order', () => {
@@ -376,7 +408,7 @@ test('each phase runs every step that the job of its name has for macOS, in the 
       assert.ok(String(s.if) in runsOnMac, `${job}: does a step with this condition run on macOS? ${s.if}`);
       return runsOnMac[s.if] && !shared.includes(action(s)) && !s.run?.includes('rustup toolchain install');
     }).flatMap(s => (s.if !== '${{ matrix.shard }}' ? [s]
-      : [...WINDOWS_SHARDS.filter(n => n !== 'core'), 'core'].map(n => ({ ...s, run: s.run.replace('${{ matrix.shard }}', n) }))));
+      : [...TURNS.filter(n => n !== 'core'), 'core'].map(n => ({ ...s, run: s.run.replace('${{ matrix.shard }}', n) }))));
     const got = phase(i + 1).filter(s => !/\] (Start.*|Check out|Time left|Save the build cache|Result)$/.test(s.name));
     assert.ok(wanted.length >= 6, job);
     assert.deepEqual(got.map(what), wanted.map(what), job);
@@ -425,7 +457,7 @@ test('a phase needs only its own steps, and always gives its result', () => {
     assert.equal(result.if, '${{ !cancelled() }}');
     // Fails unless the last check of the phase passed, so a check that never ran cannot look green.
     const shards = mine.filter(s => shardOf(s) && !s.id.endsWith('-time')).map(s => `steps.${s.id}.outcome == 'success' && `);
-    assert.equal(shards.length, id === 'kernel' ? WINDOWS_SHARDS.length : 0);
+    assert.equal(shards.length, id === 'kernel' ? TURNS.length : 0);
     assert.equal(/^OUTCOME: (.+)$/m.exec(result.env)[1], `\${{ ${shards.join('')}steps.${last}.outcome${shards.length ? " || 'failure'" : ''} }}`);
     assert.match(result.run, /if \[ "\$OUTCOME" = success \]; then[^]*else[^]*exit 1\nfi/);
     assert.equal(mine.filter(s => action(s) === 'actions/cache/save').length, 1, job);
@@ -456,9 +488,12 @@ test('no phase can take longer than the job of its name', () => {
 
 test('the kernel tests run once, in the shards of Windows, and each shard gets the time that all had as one step', { skip: noBash }, t => {
   const runs = all.filter(s => shardOf(s) && !s.id.endsWith('-time'));
-  assert.deepEqual(runs.map(shardOf).sort(), [...WINDOWS_SHARDS].sort());
+  // A step has the name of its first shard, and TURNS has every shard once.
+  const first = turn => turn.split(' ')[0];
+  assert.deepEqual(runs.map(shardOf).sort(), TURNS.map(first).sort());
+  assert.deepEqual(TURNS.flatMap(turn => turn.split(' ')).sort(), [...WINDOWS_SHARDS].sort());
   assert.deepEqual([...WINDOWS_SHARDS].sort(), SHARDS.map(s => s.name).sort());
-  for (const s of runs) assert.equal(s.run, 'node scripts/kernel-unit.mjs --shard ' + shardOf(s));
+  for (const s of runs) assert.equal(s.run, 'node scripts/kernel-unit.mjs --shard ' + TURNS.find(turn => first(turn) === shardOf(s)));
   // As the job of that shard on Windows, the last one goes on with fatal_exit and contain.
   assert.equal(shardOf(runs.at(-1)), 'core');
   assert.ok(all.every(s => s.run !== 'cargo test --locked -p agentflagship-kernel'));
@@ -495,14 +530,22 @@ test('the kernel tests run once, in the shards of Windows, and each shard gets t
 
 function checkTimes(runsHere) {
   const limits = PHASES.map(([job]) => Number(own(job, 'timeout-minutes')));
-  // rust-kernel counts once for each shard, as on Windows, where each shard is a job of its own.
-  const repeated = (WINDOWS_SHARDS.length - 1) * limits[1];
+  // rust-kernel counts once for each step with tests; on Windows each shard is a job of its own.
+  const repeated = (TURNS.length - 1) * limits[1];
   assert.equal(Number(own('macos', 'timeout-minutes')), limits.reduce((a, b) => a + b) + repeated);
   assert.match(all[0].run, new RegExp(`\\+ ${limits[0]} \\* 60 `));
-  // The phase rust-kernel is looked at once for each shard, without the others: that is what its job on Windows is.
-  const looks = PHASES.flatMap(([job], i) => (i === 1 ? WINDOWS_SHARDS : [undefined]).map(shard => [job, i, shard]));
-  looks.forEach(([job, i, shard]) => {
-    const mine = (i ? phase(i + 1) : all.slice(0, all.indexOf(phase(1).at(-1)) + 1)).filter(s => runsHere(s) && (!shardOf(s) || shardOf(s) === shard));
+  // Runs only when the installation failed, and then neither the lint nor what follows it does: no time on top.
+  const instead = all.find(s => s.name === '[1/4 verify] Native build diagnostics');
+  assert.equal(instead.if, "${{ !cancelled() && (steps.verify-install.outcome == 'failure' || steps.verify-native.outcome == 'failure') }}");
+  const lint = all.find(s => s.id === 'verify-lint');
+  assert.match(lint.if, /&& steps\.verify-native\.outcome == 'success' &&/);
+  assert.ok(Number(instead['timeout-minutes']) <= Number(lint['timeout-minutes']));
+  // The phase rust-kernel is looked at once for each of these steps, without the others: that is what a job on Windows is.
+  const looks = PHASES.flatMap(([job], i) => (i === 1 ? TURNS : [undefined]).map(turn => [job, i, turn]));
+  looks.forEach(([job, i, turn]) => {
+    const mine = (i ? phase(i + 1) : all.slice(0, all.indexOf(phase(1).at(-1)) + 1)).filter(s => runsHere(s) && s !== instead && (!shardOf(s) || turn.split(' ')[0] === shardOf(s)));
+    // What clears our own Mac at the end is paid by the last phase.
+    if (i === PHASES.length - 1) mine.push(...all.slice(all.indexOf(mine.at(-1)) + 1).filter(runsHere));
     if (i) assert.ok(mine[0].env.includes(`LIMIT: ${limits[i]}`), job);
     const fixed = list => list.filter(s => !isDynamic(s)).reduce((n, s) => {
       assert.match(s['timeout-minutes'], /^\d+$/, s.name);

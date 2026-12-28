@@ -517,7 +517,7 @@ fn plain(path: &Path) -> PathBuf {
 }
 
 /// Absolute, `.` and `..` folded by text, separators made native.
-fn lexical(path: &Path) -> PathBuf {
+pub(crate) fn lexical(path: &Path) -> PathBuf {
     let path = plain(path);
     let absolute = if path.is_absolute() { path } else { std::env::current_dir().map(|d| d.join(&path)).unwrap_or(path) };
     let mut out = PathBuf::new();

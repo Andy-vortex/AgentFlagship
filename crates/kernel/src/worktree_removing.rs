@@ -20,10 +20,11 @@ use super::disk::{self, literal};
 use super::leftovers::{GOING, Item, Whereabouts, by_the_project, is_there, left_behind, name_of, now_at, own_key};
 use super::leftovers::{plain_name, registered_as, same_place, whereabouts, without_place};
 use super::list::{Leftover, List, State};
-use super::{Worktrees, git, is_inside};
+use super::{Worktrees, is_inside};
 use crate::logging;
 use crate::routes::confirmed::{Confirmed, To};
 use crate::util::now_ms;
+use crate::worktree;
 use crate::worktree_quarantine::{Managed, Occupancy, linked, occupancy};
 
 /// How a deletion ended that did not succeed.
@@ -123,7 +124,7 @@ impl Worktrees {
         item.registration = item.registration.or(registration);
         logging::info("WORKTREE", "正在删成员的工作目录，用户确认过", json!({ "path": shown, "confirmedAt": yes.at() }));
 
-        let ended = delete(&item, &yes, below == 1, &list).await;
+        let ended = delete_one(&item, &yes, below == 1, &list).await;
         let ended_in_words = match &ended {
             Ok(None) => "删掉了".to_string(),
             Ok(Some(rest)) => format!("文件夹删掉了；{rest}"),
@@ -252,7 +253,7 @@ async fn touch(list: &List, dir: &Path) -> Result<(), String> {
 }
 
 /// `lone`: there may be anything but a folder.
-async fn delete(item: &Item, yes: &Confirmed, lone: bool, list: &List) -> Result<Rest, Failed> {
+async fn delete_one(item: &Item, yes: &Confirmed, lone: bool, list: &List) -> Result<Rest, Failed> {
     let dir = item.path.as_path();
     match fs::symlink_metadata(literal(dir)) {
         Ok(meta) if meta.is_dir() && lone => Err(untouched("它变成了整个对话的目录，里面的要一个一个删".into())),
@@ -392,9 +393,9 @@ async fn unregister(common: &Path, dir: &Path, _yes: &Confirmed) -> Result<(), S
         let Some(at) = disk::registered(own)?.filter(|at| same_place(at, dir)) else { continue };
         let at = at.to_string_lossy();
         if is_there(&own.join("locked"))? {
-            let _ = git(common, &["worktree", "unlock", &at]).await;
+            let _ = worktree::git(common, &["worktree", "unlock", &at]).await;
         }
-        let gone = git(common, &["worktree", "remove", &at]).await;
+        let gone = worktree::git(common, &["worktree", "remove", &at]).await;
         if !gone.ok {
             said = gone.stderr.trim().to_string();
         }
