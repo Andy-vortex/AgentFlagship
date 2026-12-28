@@ -25,6 +25,7 @@ use serde_json::{Value, json};
 
 use super::drift::{self, Now};
 use super::journal::{self, Journal, JournalOp, OpKind};
+use super::over::undone_files;
 use super::publish::{Fate, HISTORY, Place, blocking, every, names, store, text};
 use super::registry::LocalProject;
 use super::settle::{self, By};
@@ -39,6 +40,10 @@ pub(super) const MAY_LEAVE: &str = "mayLeave";
 pub(super) const LEFT: &str = "left";
 /// The undos before this one that nobody could read, the oldest first. Until this one is done, they are not over.
 pub(super) const INSTEAD_OF: &str = "insteadOf";
+
+fn quoted(files: &[String]) -> String {
+    files.iter().map(|rel| format!("“{rel}”")).collect::<Vec<_>>().join("、")
+}
 
 /// The ids of `undo` and of all that it stands for.
 pub(super) fn ids(undo: &Value) -> Vec<String> {
@@ -273,7 +278,8 @@ impl Traces {
     }
 
     /// The files of the program that are still next to those of the user, in words, but for those that `said` has.
-    pub fn strays(&self, said: &str) -> String {
+    /// `open`: the undo they are of is not over, and may need them yet.
+    pub fn strays(&self, said: &str, open: bool) -> String {
         let (mut spare, mut only) = (Vec::new(), Vec::new());
         let mut dirs: Vec<&str> = Vec::new();
         for op in &self.ops {
@@ -293,13 +299,15 @@ impl Traces {
         }
         let mut out = String::new();
         if !spare.is_empty() {
-            out.push_str(&format!(
-                "文件旁边还留着程序的临时文件，里面的内容程序都另有一份，可以自己删掉：{}。断电或拔过盘的，请先给这个磁盘做一次“检查错误”再删。",
-                every(&spare)
-            ));
+            let (what, all) = ("文件旁边还留着程序的临时文件，里面的内容程序都另有一份", quoted(&spare));
+            out.push_str(&if open {
+                format!("{what}，但撤销还没有做完，先别删：{all}。")
+            } else {
+                format!("{what}，可以自己删掉：{all}。断电或拔过盘的，请先给这个磁盘做一次“检查错误”再删。")
+            });
         }
         if !only.is_empty() {
-            out.push_str(&format!("这些也是程序的临时文件，但没能确认里面的内容有没有另一份，请先看一眼再决定删不删：{}。", every(&only)));
+            out.push_str(&format!("这些也是程序的临时文件，但没能确认里面的内容有没有另一份，请先看一眼再决定删不删：{}。", quoted(&only)));
         }
         out
     }
@@ -365,7 +373,7 @@ pub(super) fn seen_without_journal(place: &Place, record_id: &str, undo_id: &str
     if !matches!(place.record_of(undo_id), Ok(None)) {
         return String::new();
     }
-    Traces::of(place, record_id, &[]).map(|traces| [traces.words(), traces.strays("")].concat()).unwrap_or_default()
+    Traces::of(place, record_id, &[]).map(|traces| [traces.words(), traces.strays("", true)].concat()).unwrap_or_default()
 }
 
 /// Takes the journals of `ids` out of the way of whoever carries journals on: were one of them readable some day,
@@ -394,8 +402,11 @@ pub(super) fn set_aside(place: &Place, ids: &[String]) -> Result<(), String> {
 pub(super) async fn not_yet(state: &Shared, place: &Place, run_id: &str, record: &mut Value, mut undo: Value, why: &str) -> String {
     let (p, of, all, files) = (place.clone(), text(record, "id").to_string(), ids(&undo), record.clone());
     let look = move || {
+        let about: Vec<String> = p.carried_out(&of).into_iter().flat_map(|record| record.ops).map(|op| op.path).collect();
+        let about = undone_files(&about, &[]);
         if let Some(traces) = Traces::of(&p, &of, &all) {
-            return [traces.words(), traces.strays("")].concat();
+            let beside = traces.strays("", true);
+            return ([traces.words(), beside.clone()].concat(), about + &beside);
         }
         let dirs = all.iter().map(|id| p.dir_of(id)).filter(|dir| dir.is_dir());
         let dirs: Vec<String> = dirs.map(|dir| format!("“{}”", dir.display())).collect();
@@ -404,9 +415,11 @@ pub(super) async fn not_yet(state: &Shared, place: &Place, run_id: &str, record:
         } else {
             format!("撤销动手之前存的两份内容可能还在这里：{}，里面“new”是写回之前的，“pre”是成员写的，名字是编号。", dirs.join("、"))
         };
-        format!("这次写回的记录读不出来或者不在了，列不全每个文件现在的样子，请自己看一眼文件夹里的内容。{}{backups}", by_hand(&p, &files))
+        let beside = by_hand(&p, &files);
+        let seen = format!("这次写回的记录读不出来或者不在了，列不全每个文件现在的样子，请自己看一眼文件夹里的内容。{beside}{backups}");
+        (seen, about + &beside)
     };
-    let seen = blocking(look).await.unwrap_or_default();
+    let (seen, named) = blocking(look).await.unwrap_or_default();
     let next = if undo[LEFT] == true {
         "可以再撤销一次。"
     } else {
@@ -418,7 +431,7 @@ pub(super) async fn not_yet(state: &Shared, place: &Place, run_id: &str, record:
     undo["message"] = json!(said);
     record["undo"] = undo;
     match store(&state.db, run_id, record).await {
-        Ok(_) => format!("{why}每个文件现在的样子、两份内容在哪，都写在这次写回的结果里。"),
+        Ok(_) => format!("{why}{named}每个文件现在的样子、两份内容在哪，都写在这次写回的结果里。"),
         Err(error) => {
             logging::error("LOCAL", "没做完的撤销没有记下来", json!({ "run": run_id, "error": error }));
             said

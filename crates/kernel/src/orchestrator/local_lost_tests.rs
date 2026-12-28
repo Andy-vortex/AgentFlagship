@@ -9,6 +9,7 @@ use serde_json::{Value, json};
 use super::complexity::{Assessment, Level};
 use super::dispatch::{DispatchOptions, dispatch};
 use super::local_publish_tests::{RUN, contents, three};
+use super::local_reasons_tests::ReadOnly;
 use super::local_run_tests::{Fixture, proposal, task};
 use super::local_settle_tests::cut;
 use super::plans::propose;
@@ -1226,7 +1227,7 @@ async fn a_file_of_unknown_content_next_to_the_users_proves_nothing_and_is_not_s
     let said = f.undo_message().await;
     assert_eq!(folder(&f), (before[..1].to_vec(), vec![(foreign.clone(), b"only here".to_vec())]), "{said}");
     assert!(said.contains("这些文件你后来又改过，没有动：说明.txt。") && !said.contains("放回来了"), "{said}");
-    assert!(said.contains(&format!("请先看一眼再决定删不删：{foreign}。")) && !said.contains("可以自己删掉"), "{said}");
+    assert!(said.contains(&format!("请先看一眼再决定删不删：“{foreign}”。")) && !said.contains("可以自己删掉"), "{said}");
     f.finished().await;
 }
 
@@ -1310,4 +1311,55 @@ async fn a_file_that_is_put_back_has_the_name_the_user_gave_it() {
     let (now, _) = folder(&f);
     assert!(now.contains(&("NOTES.TXT".to_string(), b"old".to_vec())), "{now:?}");
     f.finished().await;
+}
+
+// ---- an undo that stops for a read-only file, and one that nobody can read ----
+
+const READ_ONLY: &str = "“说明.txt”是只读的，请先去掉只读，然后再撤销一次。";
+
+// First the one that nobody can read, then the file: each is told when it is what is in the way, and neither uses the
+// undo up.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_read_only_file_is_told_once_nothing_else_has_to_be_undone_first() {
+    let (f, before, after, _) = two("lm3r2-first", Harm::Half).await;
+    let read_only = ReadOnly::new(f.user.join("说明.txt"));
+    let was = contents(&f.user);
+    let said = f.undo().await.unwrap_err();
+    assert!(said.contains(OTHERS) && !said.contains("只读"), "{said}");
+    assert_eq!((contents(&f.user), &f.write_back().await["undo"]), (was, &Value::Null));
+    f.undo_of(LATER).await.unwrap();
+    let said = f.undo().await.unwrap_err();
+    assert!(said.contains(READ_ONLY) && said.contains("没有撤销，你的文件夹保持原样。"), "{said}");
+    assert_eq!((folder(&f).0, &f.write_back().await["undo"]), (after, &Value::Null));
+    drop(read_only);
+    f.undo().await.unwrap();
+    assert_eq!(folder(&f).0, before);
+    f.finished().await;
+}
+
+// The undo that nobody can read is of the same write-back: a file that is read-only does not end it, and nothing starts
+// from the folder meanwhile.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_undo_that_nobody_can_read_stays_open_when_a_file_is_read_only() {
+    for harm in [Harm::Half, Harm::NoFolder] {
+        let bench = Bench::new("lm3r2-read-only").await;
+        let Bench { f, before, after, .. } = &bench;
+        let id = f.undo_stops(CrashPoint::AfterMovedAside(0)).await;
+        f.harm(&id, harm);
+        let read_only = ReadOnly::new(f.user.join("说明.txt"));
+        let was = folder(f).0;
+        for again in 0..2 {
+            let said = f.undo().await.unwrap_err();
+            assert!(said.contains(READ_ONLY) && !said.contains("你后来"), "{harm:?} {again}: {said}");
+            let undo = f.write_back().await["undo"].clone();
+            assert_eq!((&undo["state"], &undo["mayLeave"]), (&json!("writing"), &json!(true)), "{harm:?} {again}: {undo}");
+            assert_eq!(untrue(f, before, after, undo["message"].as_str().unwrap(), &["别的.txt"]), Vec::<String>::new());
+            assert_eq!(folder(f).0, was, "{harm:?} {again}");
+            assert!(f.new_plan(&format!("plan_{again}")).await.unwrap_err().contains(UNKNOWN));
+        }
+        drop(read_only);
+        f.undo().await.unwrap();
+        assert_eq!(folder(f).0, *before, "{harm:?}: {}", f.undo_message().await);
+        bench.f.finished().await;
+    }
 }

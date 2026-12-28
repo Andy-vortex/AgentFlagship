@@ -68,7 +68,7 @@ static IMAGE_EXT: LazyLock<Regex> = LazyLock::new(|| re(r"(?i)\.(png|jpe?g|webp|
 static SVG_EXT: LazyLock<Regex> = LazyLock::new(|| re(r"(?i)\.svg$"));
 static HTML_EXT: LazyLock<Regex> = LazyLock::new(|| re(r"(?i)\.html?$"));
 static CODE_BLOCK: LazyLock<Regex> = LazyLock::new(|| re(r"```[\s\S]*?```"));
-static CHROME: LazyLock<Regex> = LazyLock::new(|| re(r"(?i)\[(?:AgentOffice[^\]]*|进程退出[^\]]*|超时保护|成本路由)\]"));
+static CHROME: LazyLock<Regex> = LazyLock::new(|| re(r"(?i)\[(?:AgentOffice[^\]]*|进程退出[^\]]*|超时保护|成本路由)\]|\[降级启动\][^\n]*"));
 static PUNCT: LazyLock<Regex> = LazyLock::new(|| re(r"[\s`*#>\-_|:：。，、！？!?,.;()\[\]{}]+"));
 static SVG_OPEN: LazyLock<Regex> = LazyLock::new(|| re(r"<svg\b"));
 static HTML_OPEN: LazyLock<Regex> = LazyLock::new(|| re(r"<html\b|<body\b"));
@@ -261,7 +261,7 @@ fn clean_url(raw: &str) -> Option<String> {
     Some(parsed.to_string())
 }
 
-fn substantive(output: &str) -> bool {
+pub(super) fn substantive(output: &str) -> bool {
     let blocks = CODE_BLOCK.replace_all(output, |c: &regex::Captures| if js_len(&c[0]) > 20 { " codeblock " } else { "" });
     let chrome = CHROME.replace_all(&blocks, "");
     let stripped = PUNCT.replace_all(&chrome, "");
@@ -582,7 +582,9 @@ pub fn add_readback_failure(check: &mut Value, error: &str) {
     } else {
         ""
     };
-    let error = &format!("{error}{more}");
+    // `a.` is looked for as `a`, which is not there or is another file.
+    let name = [" 无法回读，请确认文件在本次工作树内且可读取", " 不是工作树内的普通文件"].iter().find_map(|end| error.strip_suffix(end));
+    let error = &name.and_then(crate::local::names::not_taken).unwrap_or_else(|| format!("{error}{more}"));
     check["passed"] = json!(false);
     check["summary"] = json!(format!("强制回读：{error}"));
     if !check["missingLabels"].is_array() {

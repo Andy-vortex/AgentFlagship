@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { describe, it, type TestContext } from 'node:test';
 import { kernelLogTail, waitForDelivery } from '../src/flow.js';
@@ -45,6 +45,18 @@ async function imports(t: TestContext, cases: Record<string, string[]>): Promise
 const cameIn = (left: string[], more: Record<string, string> = {}) =>
   ({ status: 'READY', said: null, copy: { '说明.txt': bytes('正文\n'), ...more }, left: left.sort() });
 
+/** Makes Windows tell names in this folder apart by case. fsutil can be refused that and still exit with 0. */
+function tellCaseApart(folder: string): void {
+  const asked = spawnSync('fsutil', ['file', 'setCaseSensitiveInfo', folder, 'enable'], { encoding: 'utf8', windowsHide: true });
+  writeFileSync(path.join(folder, 'Case'), '');
+  const apart = !existsSync(path.join(folder, 'case'));
+  rmSync(path.join(folder, 'Case'));
+  const answer = `${asked.error?.message ?? ''}${asked.stdout ?? ''}${asked.stderr ?? ''}`.trim();
+  assert.ok(apart, 'This is the machine, not the program under test: Windows does not let this test have a folder that tells names '
+    + `apart by case on the disk of ${folder}, so two such files cannot be made. Run it with TEMP on another disk, or with the right `
+    + `to do that. fsutil (exit ${asked.status}): ${answer}`);
+}
+
 describe('local folder projects on Windows: names', { skip: skipSuite }, () => {
   it('a file with a device name (aux.txt, NUL, CON, com1.log) is left out by name and does not keep the rest from coming in', { timeout: 120_000 }, async t => {
     const names = ['NUL', 'aux.txt', 'CON', 'com1.log'];
@@ -65,13 +77,21 @@ describe('local folder projects on Windows: names', { skip: skipSuite }, () => {
   it('a member\'s file with a device name or a dot at the end reaches the user as words, not as a file', { timeout: 170_000 }, traced(async t => {
     const p = await openForWork(t, { '说明.txt': '一\n' });
     const before = tree(p.folder);
-    for (const name of ['aux.txt', '尾点.']) {
+    const send = async (name: string) => {
       const run = await deliverWhile(p, { 'src/k.txt': name + '\n' }, async () => put(memberIn(p), 'src/' + name, '成员写的\n'));
-      const receipt = await waitForDelivery(p.kernel, p.sessionId, run, ended) as any;
-      assert.notEqual(receipt.reason, 'MERGED', state(p, receipt));
-      assert.ok((await told(p)).includes('src/' + name), 'it is not said which file: ' + state(p, receipt));
-      assert.deepEqual(tree(p.folder), before);
-    }
+      return await waitForDelivery(p.kernel, p.sessionId, run, ended) as any;
+    };
+    const refused = await send('aux.txt');
+    assert.notEqual(refused.reason, 'MERGED', state(p, refused));
+    assert.ok((await told(p)).includes('src/aux.txt'), 'it is not said which file: ' + state(p, refused));
+    assert.deepEqual(tree(p.folder), before);
+    // Git does not take this one at all, so the member is told, and does its work again: this time without that file.
+    const again = await send('尾点.');
+    assert.equal(again.reason, 'MERGED', state(p, again));
+    assert.match(await told(p), /"reworkReason":"[^"]*src\/尾点\.[^"]*请换个名字再做/u);
+    assert.equal(again.quality.tasks[0].attempts, 2, state(p, again));
+    Object.assign(before, { 'src/': 'folder', 'src/k.txt': bytes('尾点.\n') });
+    assert.deepEqual(tree(p.folder), before);
     // And the folder is not stuck with it.
     const next = await deliver(p, { '说明.txt': '二\n' });
     const receipt = await waitForDelivery(p.kernel, p.sessionId, next, ended) as any;
@@ -83,7 +103,7 @@ describe('local folder projects on Windows: names', { skip: skipSuite }, () => {
     const w = await open(t, { '说明.txt': '正文\n' });
     const pair = path.join(w.folder, '一对');
     mkdirSync(pair);
-    execFileSync('fsutil', ['file', 'setCaseSensitiveInfo', pair, 'enable'], { stdio: 'pipe', windowsHide: true });
+    tellCaseApart(pair);
     writeFileSync(path.join(pair, 'A.txt'), '大写\n');
     writeFileSync(path.join(pair, 'a.txt'), '小写\n');
     const before = tree(w.folder);

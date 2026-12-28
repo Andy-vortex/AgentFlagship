@@ -113,7 +113,7 @@ fn what_is_not_back_with_the_content_is_said() {
     let all = [
         (theirs.taken_back_by_name(), "已经写进去的，内容都恢复成写回之前的了：a.txt、b.txt（"),
         (but.taken_back_by_name(), "除了下面点名的文件，已经写进去的，内容都恢复成写回之前的了：a.txt、b.txt（"),
-        (put_back_words(&theirs.back, "上次写回"), "上次写回动过这些文件，内容都已经恢复：a.txt、b.txt（"),
+        (put_back_words(&theirs.back, "上次写回"), "上次写回动过这些文件，又都退回到写回之前的状态了：a.txt、b.txt（"),
         (super::super::over::unsure_undo(false, &theirs), "没有撤销：已经换回去的，内容都恢复成撤销之前的了：a.txt、b.txt（"),
     ];
     for (said, begins) in all {
@@ -269,7 +269,8 @@ fn what_is_in_the_way_and_what_broke_are_not_mixed_up() {
     let end = json!({"now": Now::New, "untouched": false, "aside": null, "copy": null});
     let seen = vec![Seen { path: "a".into(), was: true, end: serde_json::from_value(end).unwrap() }];
     for undo in [false, true] {
-        let left = Held { files: vec!["a".into()], seen: seen.clone(), error: Some("full".into()), undo, ..Held::default() };
+        let left =
+            Held { files: vec!["a".into()], seen: seen.clone(), error: Some("磁盘报错：full。".into()), undo, ..Held::default() };
         for (fate, helps) in [(Fate::Stuck(left.clone()), true), (Fate::Broken(left.clone()), false)] {
             let said = if undo {
                 crate::local::undo::after(&place, "wb-1", &json!({"id": "un-1"}), Some(&fate), true).1
@@ -316,4 +317,12 @@ fn a_program_stays_one_when_the_member_only_wrote_in_it() {
         let request = request("wb-1", &place, &plan);
         assert_eq!((request.changes[0].old_mode, request.changes[0].new_mode), (Some(now), Some(becomes)));
     }
+}
+
+/// Whatever has no file of the user's to it, such as the folder of the journal that cannot be made.
+#[test]
+fn an_error_without_a_file_is_of_the_disk_with_the_programs_data() {
+    let full = io::Error::from_raw_os_error(if cfg!(windows) { 112 } else { 28 });
+    let said = disk_error(Path::new("nowhere"), &["a.txt".into()], None, full);
+    assert!(said.starts_with("程序数据所在的磁盘报错：") && !said.contains("a.txt"), "{said}");
 }

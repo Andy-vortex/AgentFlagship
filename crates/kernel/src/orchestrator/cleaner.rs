@@ -40,6 +40,7 @@ const NOISE_PREFIXES: &[&str] = &[
     "[claude-code:",
     "[进程退出 code=",
     "[超时保护]",
+    super::degraded::MARK,
     "[工具]",
     "工作目录:",
     "尝试轮次:",

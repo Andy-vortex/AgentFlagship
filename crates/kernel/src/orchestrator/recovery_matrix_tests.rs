@@ -203,7 +203,7 @@ impl Fixture {
         let n = SEQ.fetch_add(1, Ordering::Relaxed);
         let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
         let raw_root = std::env::temp_dir().join(format!("af-rmatrix-{}-{n}-{nanos}", std::process::id()));
-        std::fs::create_dir_all(&raw_root).unwrap();
+        std::fs::create_dir(&raw_root).expect("a temp folder of its own");
         let guard = TempRoot(raw_root.clone());
         let root = git_run::realpath(&raw_root).unwrap();
         let home = root.join("home");
@@ -1009,6 +1009,8 @@ async fn run_invalid_evidence(variant: &str) {
             git(&f.workspace, &["switch", "-c", "other"]);
         }
         "advanced" => {
+            // Another history than the merge: with the result below it, it still has the result (next test).
+            git(&f.workspace, &["reset", "--hard", &f.baseline]);
             git(&f.workspace, &["commit", "--allow-empty", "-m", "new target"]);
         }
         "squash" => {
@@ -1060,6 +1062,23 @@ async fn invalid_evidence_branch() {
 #[tokio::test(flavor = "multi_thread")]
 async fn invalid_evidence_advanced() {
     run_invalid_evidence("advanced").await;
+}
+
+/// The user, or a hook of the project, committed on top of the merge before the kernel came back.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_target_that_went_on_from_the_result_still_has_it() {
+    let mut f = Fixture::setup(Point::PublishedUnsettled, true).await;
+    git(&f.workspace, &["commit", "--allow-empty", "-m", "new target"]);
+    let (head, before) = (f.head(), f.reflog());
+    let _ = f.restart().await;
+    let run = f.snapshot().await;
+    assert_eq!((&run["phase"], &run["settled"]), (&json!("PUBLISHED"), &json!(true)), "{run}");
+    let told = run["summary"].as_str().unwrap();
+    assert!(told.contains("已核对提交并补记") && told.contains("又有了新的提交"), "{told}");
+    assert_eq!((f.head(), f.reflog()), (head, before));
+    assert_eq!(f.next_stage_cards().await.len(), 1);
+    assert!(f.worker_calls().is_empty() && f.review_calls().is_empty());
+    f.shutdown_current().await;
 }
 
 #[tokio::test(flavor = "multi_thread")]

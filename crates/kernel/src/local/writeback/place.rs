@@ -9,6 +9,7 @@ use crate::{fsutil, workspace_files};
 
 use super::guard::{Act, exists};
 use super::helpers::{check_parents_live, classify_target, io_err, is_begun, is_busy_error, join_rel, parent_rels, stage_file};
+use super::look::Run;
 use super::{JournalCtx, TargetClass, WritebackError, Writer};
 
 impl Writer {
@@ -208,13 +209,14 @@ impl Writer {
 
     /// Before the journal is closed: the new names are on the disk. Volumes without hard links have
     /// no journal of their own to see to it.
-    pub(super) fn sync_renamed(&self, journal: &Journal, not_restored: &mut Vec<String>) {
+    pub(super) fn sync_renamed(&self, journal: &Journal, run: &mut Run) {
         for op in journal.ops.iter().filter(|op| op.by_rename) {
             let target = join_rel(&journal.root, op.place());
             // A folder that is not there (any more) has no names to keep.
-            let failed = target.parent().is_some_and(|p| p.is_dir() && self.sync_dir_checked(p).is_err());
-            if failed && !not_restored.contains(&op.path) {
-                not_restored.push(op.path.clone());
+            let synced = target.parent().filter(|p| p.is_dir()).map_or(Ok(()), |p| self.sync_dir_checked(p));
+            if let Err(error) = synced {
+                run.stuck.insert(op.path.clone());
+                run.kept_from(error);
             }
         }
     }
@@ -256,7 +258,7 @@ impl Writer {
         let hash = blob_id_file(path).map_err(|e| io_err("hash probe file", e))?;
         if hash.as_deref() != Some(blob_id_bytes(b"").as_str()) {
             let rescued_dir = jdir.join("rescued");
-            fsutil::ensure_private_dir(&rescued_dir).map_err(|e| io_err("create rescued dir", e))?;
+            fsutil::ensure_private_dir(&rescued_dir).map_err(|e| io_err("create rescued dir", journal::own(e)))?;
             let base = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "probe".into());
             let mut dst = rescued_dir.join(format!("probe-{base}"));
             let mut seq = 1u32;
@@ -271,7 +273,7 @@ impl Writer {
             if verify_hash.as_deref() != Some(copied_hash.as_str()) {
                 return Err(WritebackError::Journal("rescued probe hash verification failed".into()));
             }
-            sync_dir(&rescued_dir).map_err(|e| io_err("sync rescued dir", e))?;
+            sync_dir(&rescued_dir).map_err(|e| io_err("sync rescued dir", journal::own(e)))?;
         }
         self.retry_io_raw(|| fs::remove_file(path)).map_err(|e| io_err("remove probe file", e))?;
         Ok(true)
@@ -326,7 +328,7 @@ impl Writer {
         held: Option<&mut Held>,
     ) -> Result<String, WritebackError> {
         let rescued_dir = ctx.jdir.join("rescued");
-        fsutil::ensure_private_dir(&rescued_dir).map_err(|e| io_err("create rescued dir", e))?;
+        fsutil::ensure_private_dir(&rescued_dir).map_err(|e| io_err("create rescued dir", journal::own(e)))?;
         let base = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "file".into());
         let mut rel = format!("rescued/{op_idx}-{base}");
         let mut dst = ctx.jdir.join(&rel);
@@ -345,11 +347,11 @@ impl Writer {
             }
         }
         .map_err(|e| io_err("copy rescued file", e))?;
-        let verify_hash = blob_id_file(&dst).map_err(|e| io_err("verify rescued file", e))?;
+        let verify_hash = blob_id_file(&dst).map_err(|e| io_err("verify rescued file", journal::own(e)))?;
         if verify_hash.as_deref() != Some(copied_hash.as_str()) {
             return Err(WritebackError::Journal("rescued file hash verification failed".into()));
         }
-        sync_dir(&rescued_dir).map_err(|e| io_err("sync rescued dir", e))?;
+        sync_dir(&rescued_dir).map_err(|e| io_err("sync rescued dir", journal::own(e)))?;
         ctx.journal.ops[op_idx].rescued.push(rel.clone());
         journal::write(ctx.jdir, ctx.journal).map_err(|e| io_err("write journal after rescue", e))?;
         Ok(rel)

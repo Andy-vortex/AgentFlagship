@@ -224,3 +224,17 @@ fn a_name_that_leads_to_another_one_is_told_with_both_reasons() {
     assert!(said.contains("src/Readme.md") && said.contains("链接") && said.contains("大小写"), "{said}");
     assert_eq!(check["checks"][0]["detail"], json!(said.strip_prefix("强制回读：").unwrap()));
 }
+
+// The member works on after this: it has to be told what to do otherwise, not to look for the file.
+#[cfg(windows)]
+#[test]
+fn a_name_that_windows_changes_is_told_as_that_to_the_member() {
+    for why in ["无法回读，请确认文件在本次工作树内且可读取", "不是工作树内的普通文件"] {
+        for (name, usable) in [("src/尾点.", false), ("src /a.txt", false), ("src/a.txt", true)] {
+            let mut check = json!({});
+            add_readback_failure(&mut check, &format!("{name} {why}"));
+            let said = check["summary"].as_str().unwrap();
+            assert!(said.contains(name) && said.contains(why) == usable && said.contains("请换个名字再做") != usable, "{said}");
+        }
+    }
+}

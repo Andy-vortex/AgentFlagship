@@ -8,8 +8,9 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use super::journal::{End, Now, is_absent};
+use super::journal::{End, Now, is_absent, is_own, own};
 use super::publish::{AWAY, every, half, half_undone, parents, target};
+use super::writeback::is_in_the_way;
 
 /// A file of an open journal, as the last look found it.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -31,9 +32,10 @@ pub(super) struct Held {
     pub seen: Vec<Seen>,
     /// There are others, and they are as they were.
     pub rest: bool,
-    /// What keeps some of `files` from being seen to, as far as it is known.
+    /// What keeps some of `files` from being seen to, as far as it is known; and copies of other files that cannot be
+    /// read, which can be what everything waits for.
     pub causes: Vec<Cause>,
-    /// What the disk said, if it was not that a file is in use.
+    /// What the disk said, if it was not that a file is in use: whole sentences of [`disk_said`].
     pub error: Option<String>,
     pub undo: bool,
 }
@@ -54,12 +56,14 @@ enum Why {
 
 /// What is in the way of the file `rel`, for which the program has its own `copies`.
 pub(super) fn cause(root: &Path, rel: &str, copies: impl Iterator<Item = PathBuf>) -> Option<Cause> {
+    locked_copy(rel, copies).or_else(|| Some(Cause { path: rel.to_string(), why: Why::Denied(denial(root, rel)?) }))
+}
+
+/// One of the program's own `copies` for the file `rel` that is there and cannot be read now.
+pub(super) fn locked_copy(rel: &str, copies: impl Iterator<Item = PathBuf>) -> Option<Cause> {
     let locked = |copy: &PathBuf| crate::workspace_files::try_open_regular(copy).is_err_and(|e| !is_absent(&e));
-    let why = match copies.filter(locked).last() {
-        Some(copy) => Why::Copy(copy.to_string_lossy().into_owned()),
-        None => Why::Denied(denial(root, rel)?),
-    };
-    Some(Cause { path: rel.to_string(), why })
+    let copy = copies.filter(locked).last()?;
+    Some(Cause { path: rel.to_string(), why: Why::Copy(copy.to_string_lossy().into_owned()) })
 }
 
 impl Held {
@@ -100,7 +104,20 @@ impl Held {
         } else {
             not_back(&unread)
         };
-        format!("{unread}{}{beside}{free}{}{}{}", self.known(&held), self.others(&self.files), self.place(&inside), self.originals())
+        format!(
+            "{unread}{}{beside}{free}{}{}{}",
+            self.known(&held),
+            self.others(&self.files),
+            self.place(&inside),
+            self.originals(|rel| held.contains(rel))
+        )
+    }
+
+    /// `error` stopped it. That a copy of the program's own is in use is no error of the disk: then which one is told.
+    pub fn broken(self, error: Option<&io::Error>) -> Held {
+        let in_use = self.causes.iter().any(|cause| matches!(cause.why, Why::Copy(_)));
+        let error = error.filter(|error| !(in_use && is_in_the_way(error))).map(disk_said);
+        Held { error, ..self }
     }
 
     /// The same when something else than a program that has the files open is in the way.
@@ -116,13 +133,27 @@ impl Held {
         } else {
             format!("这些新文件要放在它里面，还没有写进去：{}。", every(&new))
         };
-        let error = self.error.as_ref().map_or(String::new(), |error| format!("磁盘报错：{error}。"));
+        let error = self.error.as_deref().unwrap_or_default();
+        let copies = self.copies(|_| true);
         let begun = if self.undo { half_undone(&files) } else { half(&files) };
-        format!("{begun}{error}{}{}{}{}", self.known(&files), self.others(&files), self.place(&new), self.originals())
+        format!("{begun}{error}{}{copies}{}{}{}", self.known(&files), self.others(&files), self.place(&new), self.originals(|_| true))
     }
 
     fn cause(&self, rel: &str) -> Option<&Why> {
         self.causes.iter().find(|cause| cause.path == rel).map(|cause| &cause.why)
+    }
+
+    /// Which copies of the program's own cannot be read now, for `which` files.
+    pub fn copies(&self, which: impl Fn(&String) -> bool) -> String {
+        let mut out = String::new();
+        for Cause { path: rel, why } in self.causes.iter().filter(|cause| which(&cause.path)) {
+            if let Why::Copy(at) = why {
+                out.push_str(&format!(
+                    "收拾“{rel}”要用程序自己存的那一份，它在“{at}”，现在读不了，多半是正被别的程序占用：请关掉用着它的程序。"
+                ));
+            }
+        }
+        out
     }
 
     /// What the user can do about each of `files`.
@@ -131,14 +162,7 @@ impl Held {
             Some(Why::Denied(why)) => Some((rel.clone(), Some(why.clone()))),
             _ => None,
         };
-        let mut out = String::new();
-        for rel in files {
-            if let Some(Why::Copy(at)) = self.cause(rel) {
-                out.push_str(&format!(
-                    "收拾“{rel}”要用程序自己存的那一份，它在“{at}”，现在读不了，多半是正被别的程序占用：请关掉用着它的程序。"
-                ));
-            }
-        }
+        let mut out = self.copies(|rel| files.contains(rel));
         out.push_str(&in_words(&files.iter().filter_map(denied).collect::<Vec<_>>()));
         if files.iter().any(|rel| self.cause(rel).is_none()) {
             out.push_str(FREE);
@@ -193,15 +217,19 @@ impl Held {
         out
     }
 
-    /// Where the version from before is of every file that is not that one now.
-    fn originals(&self) -> String {
-        let (mut there, mut lost) = (Vec::new(), Vec::new());
+    /// Where the version from before is of every file that is not that one now. `told`: [`Self::copies`] is said of
+    /// them.
+    fn originals(&self, told: impl Fn(&String) -> bool) -> String {
+        let (mut there, mut locked, mut lost) = (Vec::new(), Vec::new(), Vec::new());
         for seen in self.seen.iter().filter(|seen| seen.was && seen.end.now != Now::Old) {
             match (&seen.end.aside, &seen.end.copy) {
                 (Some(rel), _) => there.push(format!("“{}”的是你的文件夹里的“{rel}”", seen.path)),
                 (None, Some(at)) => there.push(format!("“{}”的在“{at}”", seen.path)),
                 // Said with what helps.
-                (None, None) if matches!(self.cause(&seen.path), Some(Why::Copy(_))) => {}
+                (None, None) if told(&seen.path) && matches!(self.cause(&seen.path), Some(Why::Copy(_))) => {}
+                (None, None) if seen.end.locked.is_some() => {
+                    locked.push(format!("“{}”的在“{}”", seen.path, seen.end.locked.as_deref().unwrap_or_default()));
+                }
                 (None, None) => lost.push(seen.path.clone()),
             }
         }
@@ -209,6 +237,9 @@ impl Held {
         let mut out = String::new();
         if !there.is_empty() {
             out.push_str(&format!("{which}还在：{}。", there.join("，")));
+        }
+        if !locked.is_empty() {
+            out.push_str(&format!("{which}现在读不了，多半是正被别的程序占用，请关掉用着它的程序：{}。", locked.join("，")));
         }
         if !lost.is_empty() {
             out.push_str(&format!("这些文件{which}找不到了，备份也坏了或不在了：{}。", every(&lost)));
@@ -349,25 +380,37 @@ pub(super) fn in_a_sentence(error: &io::Error) -> String {
     error.to_string().replace("。 (", " (").replace(". (", " (")
 }
 
+/// What the disk said, and of which disk: the one of the program's data is not the one of the user's folder, and no
+/// file of theirs has anything to do with it.
+pub(super) fn disk_said(error: &io::Error) -> String {
+    let said = in_a_sentence(error);
+    if is_own(error) {
+        format!("程序数据所在的磁盘报错：{said}。请先看看那个磁盘满没满、有没有别的问题。")
+    } else {
+        format!("磁盘报错：{said}。")
+    }
+}
+
 /// What the disk said while the program was at work on `at` (a folder ends with `/`), one of `files` or beside it.
-pub(super) fn disk_error(root: &Path, files: &[String], at: Option<&str>, error: &io::Error) -> String {
-    if is_denied(error) {
+/// Without `at` it was at work on what it stores itself.
+pub(super) fn disk_error(root: &Path, files: &[String], at: Option<&str>, error: io::Error) -> String {
+    let Some(at) = at else { return disk_said(&own(error)) };
+    if is_denied(&error) {
         let folders: BTreeSet<String> = files.iter().filter_map(|rel| closed_folder(root, rel)).collect();
         if !folders.is_empty() {
             return no_new_files(&folders.into_iter().collect::<Vec<_>>());
         }
-        if let Some(rel) = at.filter(|rel| !rel.ends_with('/')) {
-            let (why, _) = denied(root, &[rel.to_string()], "");
+        if !at.ends_with('/') {
+            let (why, _) = denied(root, &[at.to_string()], "");
             if !why.is_empty() {
                 return why;
             }
         }
     }
-    let error = in_a_sentence(error);
+    let error = in_a_sentence(&error);
     match at {
-        None => format!("磁盘报错：{error}。"),
-        Some("/") => format!("在你的文件夹里试着新建临时文件时，磁盘报错：{error}。"),
-        Some(at) => match at.strip_suffix('/') {
+        "/" => format!("在你的文件夹里试着新建临时文件时，磁盘报错：{error}。"),
+        at => match at.strip_suffix('/') {
             Some(dir) => format!("在子文件夹“{dir}”里试着新建临时文件时，磁盘报错：{error}。"),
             None => format!("处理“{at}”和它旁边的临时文件时，磁盘报错：{error}。"),
         },

@@ -1,7 +1,10 @@
 /** 交接单允许离线保存。禁止添加工作区、目标原文、命令输出或模型消息。 */
 export type DeliveryReason = 'ACTIVE' | 'RETURNED' | 'WORK_INCOMPLETE' | 'CHECK_PERMISSION'
   | 'REVIEW_UNAVAILABLE' | 'REVIEW_NOT_PERMITTED' | 'REVIEW_RANK' | 'MISSING_DEPENDENCY' | 'INCOMPLETE_DIFF' | 'INSUFFICIENT_EVIDENCE'
-  | 'REWORK' | 'TARGET_CHANGED' | 'AWAITING_MERGE' | 'MERGED' | 'NO_CODE' | 'INTERRUPTED' | 'CANCELLED'
+  | 'REWORK' | 'TARGET_CHANGED'
+  /** Git gave no answer: the result may be in the project or not. Never to be shown as not merged. */
+  | 'TARGET_UNKNOWN'
+  | 'AWAITING_MERGE' | 'MERGED' | 'NO_CODE' | 'INTERRUPTED' | 'CANCELLED'
   /** The user ended one of its tasks; the others went on, and nothing of the run is merged. */
   | 'TASK_ENDED';
 export interface DeliveryReceipt {
@@ -16,7 +19,8 @@ export interface DeliveryReceipt {
   reason: DeliveryReason;
   execution: 'working' | 'returned' | 'incomplete' | 'unknown';
   review: 'waiting' | 'passed' | 'rework' | 'blocked' | 'none';
-  integration: 'pending' | 'merged' | 'none';
+  /** `unknown`: Git did not say; the reason is `TARGET_UNKNOWN`. */
+  integration: 'pending' | 'merged' | 'none' | 'unknown';
   completed: number;
   total: number;
   baseline?: string;
@@ -27,6 +31,11 @@ export interface DeliveryReceipt {
   verified: string[];
   canCheck: boolean;
   attention: boolean;
+  /**
+   * A merge of it was begun and nobody knows that it came to an end: files in the project's folder may be half
+   * done. Never to be shown with advice to save or commit what is there. Only while the result is not merged.
+   */
+  mergeLeft?: true;
   /** Local folder projects: files of this delivery that the user has changed since the plan was approved. */
   userChanged?: string[];
   /** Only on a run of a local folder project. */
@@ -112,6 +121,8 @@ export interface VerificationPlan {
   lockHash?: string;
   eligible: boolean;
   note: string;
+  /** Git gave no answer: the lists hold only what was read before that, and an empty one means nothing. */
+  unread?: boolean;
   results?: { name: string; status: 'passed'|'failed'|'missing'|'unknown'; exitCode: number|null }[];
 }
 export interface DiffBlock { sha: string; index: number; bytes: number; digest: string; files?: number[] }

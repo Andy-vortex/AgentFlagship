@@ -33,7 +33,8 @@ thread_local! {
 pub(super) fn step<T>(what: &'static str, at: &Path, run: impl FnOnce() -> io::Result<T>) -> io::Result<T> {
     let refuse = refused_everywhere(what, at) || REFUSE.with_borrow_mut(|refuse| refuse.as_mut().is_some_and(|refuse| refuse(what, at)));
     // 5: `EIO`, and on Windows "access denied".
-    let done = if refuse { Err(io::Error::from_raw_os_error(5)) } else { run() };
+    let code = refused_write(what, at).or(refuse.then_some(5));
+    let done = code.map_or_else(run, |code| Err(io::Error::from_raw_os_error(code)));
     if let Err(error) = &done {
         REFUSED.with_borrow_mut(|all| {
             if all.len() == REFUSED_KEPT {
@@ -72,6 +73,32 @@ pub(crate) fn refuse_everywhere(project: &str, steps: &[Refusal]) {
 pub(super) fn end_written(at: &Path) -> bool {
     let raw = fs::read(at.join(JOURNAL_FILE)).ok();
     raw.and_then(|raw| serde_json::from_slice::<Journal>(&raw).ok()).is_some_and(|journal| !journal.is_open())
+}
+
+/// How many of the next journals are still written, how many after them are not, and what the system says then: by the
+/// same name as [`EVERYWHERE`].
+static WRITES: Mutex<BTreeMap<String, (usize, usize, i32)>> = Mutex::new(BTreeMap::new());
+
+/// Has the journals of the project with this name not written, `times` times from the next one but `skip`.
+pub(crate) fn refuse_writes(project: &str, skip: usize, times: usize, code: i32) {
+    WRITES.lock().unwrap().insert(project.into(), (skip, times, code));
+}
+
+fn refused_write(what: &str, at: &Path) -> Option<i32> {
+    if what != "write the new journal" {
+        return None;
+    }
+    let mut all = WRITES.lock().unwrap();
+    let of = at.ancestors().filter_map(|dir| dir.file_name()).find(|name| all.contains_key(&*name.to_string_lossy()))?;
+    let (skip, times, code) = all.get_mut(&*of.to_string_lossy())?;
+    if *skip > 0 {
+        *skip -= 1;
+        return None;
+    }
+    (*times > 0).then(|| {
+        *times -= 1;
+        *code
+    })
 }
 
 fn refused_everywhere(what: &str, at: &Path) -> bool {

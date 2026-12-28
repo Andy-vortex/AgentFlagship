@@ -346,10 +346,9 @@ fn main() {
     logging::init(&data_dir);
     fsutil::tighten_data_dir(&data_dir, &mut |message| logging::warn("FS", &message, json!({})));
 
-    // Before the runtime and the database, the first to need more than a few. The MCP process starts nothing.
-    if !args.mcp_stdio {
-        open_files::raise_at_start();
-    }
+    // Before the runtime and the database, the first to need more than a few. Also with `--mcp-stdio`: that process
+    // opens the same database, looks for the CLIs, and `dispatch_worker` starts members in it, which inherit the limit.
+    open_files::raise_at_start();
 
     let runtime = match tokio::runtime::Builder::new_multi_thread().enable_all().build() {
         Ok(runtime) => runtime,
@@ -492,6 +491,7 @@ async fn run(args: Args, home: PathBuf, data_dir: PathBuf) -> i32 {
     tokio::spawn(quota::refresh_providers_logged(state.clone()));
     // Results that already landed get their missing feedback; nothing is started or merged.
     orchestrator::recovery_ops::reconcile(&state).await;
+    tokio::spawn(orchestrator::take_back::note_places(state.clone()));
     // Scheduled tasks: what was missed is noted, then due sentences are said for the user.
     schedule::tick::start(&state).await;
     let app = server::router(state.clone());

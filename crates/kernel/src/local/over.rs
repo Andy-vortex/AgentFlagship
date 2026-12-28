@@ -23,6 +23,9 @@ use crate::logging;
 /// folder, but not sure to stay so, or "unknown".
 pub(super) const ENDED: &str = "endedAs";
 
+/// Where the record of one that is "unknown" has [`Place::set_aside`].
+pub(super) const SET_ASIDE: &str = "setAside";
+
 /// After places that are named while the journal is not filed yet: they are right now, and stay right.
 pub(super) const UNFILED: &str =
     "这些是现在的位置：程序还没能把这次的记录归档，归档以后，“journal”文件夹里的这一份会整个挪到它旁边的“history”文件夹里，名字不变。";
@@ -220,34 +223,51 @@ pub(super) fn unsure_undo(back: bool, theirs: &Theirs) -> String {
     )
 }
 
-/// Nobody can tell how far the write-back came. `files`: those it may have written.
-pub(super) fn unknown_write(files: &[String], given_up: bool) -> Value {
+/// `aside`: what [`Place::set_aside`] found. Whose they are is not known, and that they may be all there is, is.
+pub(super) fn aside_words(aside: &[String]) -> String {
+    if aside.is_empty() {
+        return String::new();
+    }
+    let all: Vec<String> = aside.iter().map(|rel| format!("“{rel}”")).collect();
+    format!("你的文件夹里还有程序动手时挪开的文件，原来的内容可能只在它们里面，先别删：{}。", all.join("、"))
+}
+
+/// Nobody can tell how far the write-back came. `files`: those it may have written. `aside`: see [`aside_words`].
+pub(super) fn unknown_write(files: &[String], aside: &[String], given_up: bool) -> Value {
     let next = if given_up {
         "。"
     } else {
         "；过一会儿可以在恢复区点“写回文件夹”再试一次。一直这样的话，确认内容没问题就结束这一轮。"
     };
-    let mut record =
-        waiting("unfinished", format!("写回的记录读不出来了，没法确认写到了哪一步。{}请自己看一眼文件夹里的内容{next}", half(files)));
+    let mut record = waiting(
+        "unfinished",
+        format!("写回的记录读不出来了，没法确认写到了哪一步。{}{}请自己看一眼文件夹里的内容{next}", half(files), aside_words(aside)),
+    );
     record["notRestored"] = json!(files);
+    record[SET_ASIDE] = json!(aside);
     record[ENDED] = json!("unknown");
     record
 }
 
-/// The same of the undo that was asked for just now.
-pub(super) fn unknown_undo(files: &[String]) -> String {
+/// Which files an undo is about whose record cannot be read, with those beside them ([`aside_words`]).
+pub(super) fn undone_files(files: &[String], aside: &[String]) -> String {
     let which = if files.is_empty() { String::new() } else { format!("要恢复的文件是：{}。", every(files)) };
+    format!("{which}{}", aside_words(aside))
+}
+
+/// The same of the undo that was asked for just now.
+pub(super) fn unknown_undo(files: &[String], aside: &[String]) -> String {
+    let which = undone_files(files, aside);
     format!("撤销的记录读不出来了，没法确认撤到了哪一步。{which}请看一眼文件夹里的内容，过一会儿再撤销一次。")
 }
 
 /// What `record`, of [`unsure_write`] or [`unknown_write`], says once its run is cancelled.
 pub(super) fn given_up(record: &Value) -> Option<Value> {
-    let files: Vec<String> =
-        record["notRestored"].as_array().into_iter().flatten().filter_map(|f| f.as_str().map(str::to_string)).collect();
+    let all = |key: &str| record[key].as_array().into_iter().flatten().filter_map(|f| f.as_str().map(str::to_string)).collect::<Vec<_>>();
     let theirs = Theirs::of(record);
     let (now, more) = match text(record, ENDED) {
         "" => return None,
-        "unknown" => (unknown_write(&files, true), theirs.words(EARLIER)),
+        "unknown" => (unknown_write(&all("notRestored"), &all(SET_ASIDE), true), theirs.words(EARLIER)),
         what => (unsure_write(text(record, "id"), what == "in", &theirs, true), String::new()),
     };
     let mut record = record.clone();

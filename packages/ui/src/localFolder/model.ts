@@ -96,6 +96,8 @@ export function consentLines(path: string, dataDir: string, volume?: LocalProjec
     '写回的那一瞬间，文件旁边会短暂出现一个以点开头的隐藏临时文件，正常写完就没有了；如果中途断电或拔掉磁盘，它可能会留下，下次打开本软件时会接着处理。除此之外，本软件不会在你的文件夹里放自己的东西。',
     '默认不会另存：名叫 node_modules、build、dist、out、target 等的文件夹（一般是程序自动生成的），.env 等可能含密码的文件，超过 ' +
       `${sizeText(SINGLE_FILE_DEFAULT)} 的文件，只在云端的文件，以及指向别处的链接。桌面快捷方式这类小文件会照常另存。导入后会分类列给你看，疑似敏感的可以逐个勾选纳入。`,
+    // So today, and the same as OLD_CONTENT_LINES below: change them together.
+    '导入过的内容会留在这个项目的内部历史里。以后把它加入忽略、取消勾选或从文件夹里删掉，只是不再同步新的，成员仍然能翻到以前那份；现在没有办法单独清掉。不想让成员看到的，请在导入前先移出文件夹。',
     // Each sentence is what the kernel does now (local/writeback, local/publish.rs, local/settle.rs): change them together.
     ...(volume?.writeBack === 'no'
       ? [`这个文件夹所在的磁盘${volume.fileSystem ? `（${volume.fileSystem} 格式）` : ''}不支持安全写回：可以导入，但成员的改动写不回去。建议换成电脑自带磁盘上的文件夹。`]
@@ -106,6 +108,10 @@ export function consentLines(path: string, dataDir: string, volume?: LocalProjec
     '如果这是搬过家或改过名的旧项目：这是一个新位置，需要重新导入。旧对话没有丢，还在原来的路径下。',
   ];
 }
+
+/** Beside 「开始导入」 while the consent does not fit: that it goes on, and why the button is off until its last line was in sight. */
+export const CONSENT_BELOW = '下面还有内容，请往下看。';
+export const CONSENT_UNREAD = '看到最后一项，才能点「开始导入」。';
 
 export const ASK_TITLE = '这个文件夹比较大，仍然导入？';
 

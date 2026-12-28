@@ -523,7 +523,10 @@ async fn an_undo_that_was_taken_back_says_what_it_had_done() {
     });
     let refused = f.undo().await.unwrap_err();
     f.faults(TestHooks::default());
-    assert!(refused.contains("没有撤销。已经换回去的，内容又都恢复了：别的.txt（") && !refused.contains("保持原样"), "{refused}");
+    assert!(
+        refused.contains("没有撤销。已经换回去的，又都退回到撤销之前的状态了：别的.txt（") && !refused.contains("保持原样"),
+        "{refused}"
+    );
     assert_eq!((read(f.user.join(FIRST)), read(f.user.join(SECOND))), ("成员写的一\n".into(), "成员写的二\r\n".into()));
     f.undo().await.unwrap();
     f.finished().await;

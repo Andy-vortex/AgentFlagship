@@ -104,6 +104,16 @@ pub(super) fn is_busy_error(error: &io::Error) -> bool {
     }
 }
 
+/// Another program has the file open, or the user has no right to it.
+pub(crate) fn is_in_the_way(error: &io::Error) -> bool {
+    is_busy_error(error) || error.kind() == io::ErrorKind::PermissionDenied
+}
+
+/// `error`, if it is one of the disk: nobody can make way for that.
+pub(super) fn of_the_disk(error: io::Error) -> Option<io::Error> {
+    if is_in_the_way(&error) { None } else { Some(error) }
+}
+
 /// Another program keeps a part of a file, which can be opened, from being read. Unix has no such locks.
 pub(super) fn is_locked(error: &io::Error) -> bool {
     cfg!(windows) && error.raw_os_error() == Some(33)
