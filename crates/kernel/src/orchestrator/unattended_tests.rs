@@ -511,3 +511,39 @@ async fn the_page_is_told_that_nobody_waits_any_more() {
         }
     }
 }
+
+// The app ends after the click: the conversation says that the sentence was cut off, once, unless its answer is there.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_begun_sentence_that_was_cut_off_is_told() {
+    // What the last kernel left: nothing yet, a session that plans with half an answer, a whole answer.
+    for (left, answer, state, tells, after) in [
+        ("nothing", None, "IDLE", true, "IDLE"),
+        ("half an answer", Some("在的，今"), "PLANNING", true, "IDLE"),
+        ("an answer that is stored, not yet noted", Some("在的。"), "COMPLETED", false, "COMPLETED"),
+    ] {
+        let office = Office::new("codex", vec![]).await;
+        let said = falls_due(&office, LIGHT).await;
+        let (sid, id) = (office.session.clone(), str_of(&office.cards().await[0], "id"));
+        let cut = office.state.db.call(move |conn| {
+            conn.execute(
+                "UPDATE messages SET plan_payload_json = json_set(plan_payload_json, '$.status', 'APPROVED') WHERE id = ?",
+                [&id],
+            )?;
+            scheduled_turn::open(conn, &said)?;
+            if let Some(answer) = answer {
+                store::add_message(conn, &sid, ("codex", "小码"), "EXECUTION_FEEDBACK", answer)?;
+            }
+            store::set_status(conn, &sid, state, None)?;
+            // No run is left to say it, and a second start has nothing more to tell.
+            Ok((settle_cut_off(conn)?, settle_cut_off(conn)?))
+        });
+        assert_eq!(cut.await.unwrap(), (0, 0), "{left}");
+        let messages = office.messages().await;
+        let told: Vec<&str> = messages.iter().filter(|m| m["type"] == "SYSTEM_EVENT").map(|m| m["content"].as_str().unwrap()).collect();
+        assert_eq!(told.len(), usize::from(tells), "{left}: {told:?}");
+        assert!(told.iter().all(|t| t.contains("没有做完") && t.contains(&format!("> {LIGHT}")) && t.contains("重新发一次")), "{told:?}");
+        assert_eq!(office.session().await["planStatus"], after, "{left}");
+        assert_eq!(office.cards().await[0]["planPayload"]["status"], "APPROVED", "{left}");
+        office.end().await;
+    }
+}

@@ -5,7 +5,7 @@
 //!
 //! What holds a program to reading is taken from its maker's documentation (docs/THREAT-MODEL.md), not tried out.
 
-use rusqlite::Connection;
+use rusqlite::{Connection, OptionalExtension};
 use serde_json::{Value, json};
 
 use super::approve::Refusal;
@@ -181,7 +181,8 @@ pub(super) async fn start(state: &Shared, session_id: &str, card: &Value, req: &
         })
         .await?;
     // From here to `spawn_directive` nothing may fail or wait: the card says that the sentence has begun, and no other
-    // click begins it. The route carries this to its end when the page goes away (`to_the_end`).
+    // click begins it. The route carries this to its end when the page goes away (`to_the_end`), and what the end of
+    // the app cuts off is told by the next start (`tell_cut_off`).
     // `None`: another click was first.
     let Some((message, session, origin, content, supervisor)) = started else { return Ok(()) };
     for (kind, key, value) in [("MESSAGE_UPDATED", "message", message), ("SESSION_UPDATED", "session", session)] {
@@ -192,6 +193,43 @@ pub(super) async fn start(state: &Shared, session_id: &str, card: &Value, req: &
     let request = UserRequest { content, scheduled: true, started_by_user: true, ..UserRequest::default() };
     spawn_directive(state.clone(), session_id.to_string(), request, Vec::new(), origin);
     agents_updated(state, &supervisor).await;
+    Ok(())
+}
+
+/// At start: the conversation is told when the sentence of `message_id`, begun by a click, was cut off by the end of the
+/// app. Its card says 你点了开始 and does not begin it again; without this nothing would follow, and the run that says so
+/// may be gone with its task. An answer that was stored to its end is one.
+pub(super) fn tell_cut_off(conn: &Connection, message_id: &str) -> ApiResult<()> {
+    let card: Option<(i64, String, String)> = conn
+        .query_row(
+            "SELECT rowid, session_id, json_extract(plan_payload_json, '$.originalGoal') FROM messages
+             WHERE session_id = (SELECT session_id FROM messages WHERE id = ?1) AND plan_payload_json IS NOT NULL
+               AND json_extract(plan_payload_json, '$.originMessageId') = ?1
+               AND json_extract(plan_payload_json, '$.heldTurn') IS NOT NULL
+               AND json_extract(plan_payload_json, '$.status') = 'APPROVED'",
+            [message_id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .optional()?;
+    let Some((card, sid, goal)) = card else { return Ok(()) };
+    let planning = repo::get_session(conn, &sid)?.is_some_and(|s| s["planStatus"] == "PLANNING");
+    let answered: bool = conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM messages WHERE session_id = ? AND rowid > ? AND type = 'EXECUTION_FEEDBACK' AND content <> '')",
+        rusqlite::params![sid, card],
+        |r| r.get(0),
+    )?;
+    if answered && !planning {
+        return Ok(());
+    }
+    let quoted = goal.lines().map(|l| format!("> {l}")).collect::<Vec<_>>().join("\n");
+    let content = format!(
+        "你点了“现在开始”的这句话没有做完，应用中途退出了：\n\n{quoted}\n\n\
+         它不会自己再开始。上面要是有写了一半的回答，不能算数。还要做的话，请把这句话重新发一次。"
+    );
+    store::add_message(conn, &sid, ("system", "系统"), "SYSTEM_EVENT", &content)?;
+    if planning {
+        store::set_status(conn, &sid, store::session_waits_for(conn, &sid)?.unwrap_or("IDLE"), Some(0.0))?;
+    }
     Ok(())
 }
 

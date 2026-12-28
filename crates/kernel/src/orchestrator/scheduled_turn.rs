@@ -159,6 +159,7 @@ pub fn settle_cut_off(conn: &mut Connection) -> ApiResult<usize> {
     let mut noted = 0;
     for id in &open {
         noted += usize::from(crate::schedule::store::mark_turn_failed(&tx, id, CUT_OFF)?.is_some());
+        super::unattended::tell_cut_off(&tx, id)?;
     }
     tx.execute("UPDATE messages SET planning_open = 0 WHERE planning_open > 0", [])?;
     tx.commit()?;

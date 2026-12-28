@@ -276,6 +276,49 @@ describe('a scheduled task that falls due while the user is away', { skip }, () 
     assert.deepEqual(called(kernel).filter(c => c.name === 'codex'), []);
   });
 
+  it('a sentence that was started and cut off by the death of the kernel says so, and is not started again', { timeout: 300_000 }, async t => {
+    // An answer that takes longer than this test; it dies with the kernel.
+    let kernel = await start(t, { script: { ...SCRIPT, supervisorCli: { text: ANSWER, delayMs: 600_000 } } });
+    const asked = () => called(kernel).filter(c => c.name === 'codex').length;
+    for (const when of ['at once', 'while it is answered']) {
+      const id = await open(kernel, 'codex');
+      const { schedule } = (await save(kernel, id, LIGHT)).body;
+      assert.equal((await kernel.api<any>('POST /api/schedules/{id}/run', { params: { id: schedule.id } })).body.run.status, 'posted');
+      const card = await settled(kernel, id);
+      // The run cannot tell it: it goes with its task.
+      assert.equal((await kernel.api('DELETE /api/schedules/{id}', { params: { id: schedule.id } })).status, 200);
+      const before = asked();
+      const yes = { planId: card.planPayload.planId, messageId: card.id, revisionCount: 0 };
+      assert.equal((await kernel.api('POST /api/sessions/{id}/plan/approve', { params: { id }, body: yes })).status, 200);
+      if (when !== 'at once') await until(() => asked() > before || undefined, 'the call');
+      process.kill(kernel.pid, 'SIGKILL');
+      await kernel.exited;
+      const calls = asked();
+      const again = async () => { kernel = await start(t, { script: SCRIPT, reuse: { root: kernel.root, home: kernel.home, workspace: kernel.workspace } }); };
+      const told = async () => (await detail(kernel, id)).messages.filter((m: any) => m.type === 'SYSTEM_EVENT').map((m: any) => m.content);
+      await again();
+      const { session, messages } = await detail(kernel, id);
+      assert.equal(messages.find((m: any) => m.id === card.id).planPayload.status, 'APPROVED', when);
+      const [note, ...more] = await told();
+      assert.ok(note?.includes(`> ${LIGHT}`) && note.includes('没有做完') && note.includes('重新发一次'), `${when}: ${JSON.stringify(messages)}`);
+      assert.deepEqual([session.planStatus, more, messages.at(-1).content], ['IDLE', [], note], when);
+      // A click on the old card begins nothing, nor does another start, which has nothing more to tell.
+      assert.equal((await kernel.api('POST /api/sessions/{id}/plan/approve', { params: { id }, body: yes })).status, 200);
+      await kernel.stop();
+      await again();
+      assert.deepEqual([await told(), asked()], [[note], calls], when);
+      // What the note says to do.
+      assert.equal((await kernel.api('POST /api/sessions/{id}/messages', { params: { id }, body: { content: LIGHT } })).status, 201);
+      // Below the note: what the call that was cut off had written stands above it.
+      await until(async () => {
+        const now = (await detail(kernel, id)).messages;
+        return now.slice(now.findIndex((m: any) => m.content === note)).find((m: any) => m.content === ANSWER && !m.streaming);
+      }, 'the answer');
+      assert.equal(asked(), calls + 1, when);
+      kernel.setScript({ ...SCRIPT, supervisorCli: { text: ANSWER, delayMs: 600_000 } });
+    }
+  });
+
   it('with an API model as supervisor asks it without any tool', { timeout: 300_000 }, async t => {
     let provider: FakeProvider | undefined;
     const { kernel, supervisor, sessions } = await due(t, async first => {
