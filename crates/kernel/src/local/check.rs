@@ -5,14 +5,15 @@
 //!
 //! The digest is of all of it, with complete lists and what tells one state of a file from the next, so that a yes holds
 //! for what was shown and for nothing else: the copy it was asked about, by its name and its place, is part of it, so
-//! that the yes to one copy is none to another with the same files.
+//! that the yes to one copy is none to another with the same files. So is the start of this kernel: a yes to a deletion
+//! that a kernel did not live to begin is none to the next one, which asks again.
 //!
 //! A yes holds because nothing changed since. Where that cannot be told, because something cannot be read, there is
 //! none (`Check::blocked`). What only git cannot answer is another thing: it is told, and the user may agree, since
 //! every file was looked at all the same.
 
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 use std::time::Duration;
 
 use rusqlite::Connection;
@@ -37,6 +38,9 @@ use crate::util;
 const NAMED: usize = 5;
 /// For asking the user's folder about every file; a network drive can take minutes to say that it is gone.
 /// Names in the detail of a finding that nothing else can tell more of.
+/// Of this start alone.
+static THIS_START: LazyLock<[u8; 16]> = LazyLock::new(util::random_bytes);
+/// For asking the user's folder about every file; a network drive can take minutes to say that it is gone.
 const LISTED: usize = 200;
 const PATIENCE: Duration = Duration::from_secs(20);
 /// What an import that never began leaves, and what the system itself puts into folders.
@@ -188,6 +192,7 @@ impl Check {
         let mut add = |text: &str| {
             hash.update((text.len() as u64).to_le_bytes());
             hash.update(text.as_bytes());
+        add(&util::hex(&*THIS_START));
         };
         add(&asked.text());
         add(&self.path.to_string_lossy());
