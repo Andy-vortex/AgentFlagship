@@ -121,7 +121,11 @@ export function WriteBackResult({item:d}:{item:DeliveryReceipt}) {
   // The question that was open last: its buttons go away with it, and the focus with them.
   const closed = useRef<''|'undo'|'leave'>('');
   useEffect(() => {
-    if (asking) { closed.current = asking; return; }
+    if (asking) {
+      closed.current = asking;
+      box.current?.querySelector<HTMLElement>('[data-cancel]')?.focus();
+      return;
+    }
     const was = closed.current;
     closed.current = '';
     const at = document.activeElement;
@@ -149,11 +153,11 @@ export function WriteBackResult({item:d}:{item:DeliveryReceipt}) {
     {w.undo?.message && <p className="select-text">{w.undo.message}</p>}
     {note && <p role="alert" className="text-amber-700 dark:text-amber-400">{note}</p>}
     {asking==='leave' && w.undo?.mayLeave && <p>上次撤销没有做完，上面写着每个文件现在的样子。确认以后，程序不改这些文件，新的任务就从现在的样子开始；以后仍然可以再撤销一次。
-      <button autoFocus className={button} disabled={busy} onClick={()=>setAsking('')}>取消</button>
+      <button data-cancel className={button} disabled={busy} onClick={()=>setAsking('')}>取消</button>
       <button className={primary} disabled={busy || !connected} onClick={()=>void act(w.undo?.id)}>{busy?'正在记下…':'我看过了，就这样继续'}</button></p>}
     {w.undoAvailable && asking!=='leave' && (asking==='undo'
       ? <p>把这些文件恢复成写回之前的内容？你写回以后又改过的文件不会动。
-          <button autoFocus className={button} disabled={busy} onClick={()=>setAsking('')}>取消</button>
+          <button data-cancel className={button} disabled={busy} onClick={()=>setAsking('')}>取消</button>
           <button className={primary} disabled={busy || !connected} onClick={()=>void act()}>{busy?'正在撤销…':'确认撤销'}</button></p>
       : <button data-asks="undo" className={button} disabled={!connected} onClick={()=>setAsking('undo')}>{w.undo?.mayLeave || w.undo?.left ? '再撤销一次' : '撤销这次写回'}</button>)}
     {w.undo?.mayLeave && !asking && <button data-asks="leave" className={button} disabled={!connected} onClick={()=>setAsking('leave')}>就按现在的样子继续</button>}
