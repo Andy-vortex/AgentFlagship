@@ -406,7 +406,7 @@ const Flow2DInner: React.FC = () => {
     const planMeta = getPlanStatusMeta(planStatus);
     const supUsedTokens = supervisorQuota?.usedTokens;
     const now = past ? memberThen(supervisor?.id, past.threads, signals)
-      : memberNow({ agent: supervisor, isLeader: true, threads: runBatches[0]?.threads ?? [], agents, planStatus, signals });
+      : memberNow({ agent: supervisor, isLeader: true, threads: newestRun(threads), agents, planStatus, signals });
     const before = connected ? '' : BEFORE;
     const supTone = getUsageVisualTone(supUsedTokens, connected && now.tone === 'working');
 

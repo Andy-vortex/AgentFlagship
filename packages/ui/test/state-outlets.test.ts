@@ -342,6 +342,10 @@ test('an older run stays an older one while the run of a new task is not known, 
   useOfficeStore.setState({ selectedRunId: 'one' });
   await settle();
   assert.match(text(find('past-round'))!, /^第 1 轮/);
+  // What came without its run is over, and others are still at work: the leader waits for them, in the chart too.
+  set({ threads: [task('接口', 'gemini', 'RUNNING'), { ...bare('活', 'DONE'), runPlace: 'asked' } as Task] });
+  const o = await outlets();
+  assert.deepEqual([leaderOf(o), o.busy, o.title], [['等同事', '等同事', '等同事', '等同事'], '执行中 (1)', '1 件在做']);
 });
 
 test('a queued task whose run is not known names nobody it waits for', async () => {
