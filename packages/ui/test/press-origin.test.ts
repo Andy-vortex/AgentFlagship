@@ -92,7 +92,7 @@ Object.defineProperty(proto, 'parentElement', { configurable: true, get(this: Pa
 
 const { createRoot } = await import('react-dom/client');
 // In the order of main.tsx: this file hears the keys first.
-const { AWAY, SEEN, whyNot } = await vite.ssrLoadModule('/src/components/pressOrigin.ts');
+const { AWAY, SEEN, longestWhyNot, whyNot } = await vite.ssrLoadModule('/src/components/pressOrigin.ts');
 await vite.ssrLoadModule('/src/components/heldKeys.ts');
 (await vite.ssrLoadModule('/src/components/disabledFocus.ts')).followDisabledButtons();
 const { WorkspaceCommandsPanel } = await vite.ssrLoadModule('/src/components/WorkspaceCommandsPanel.tsx');
@@ -755,8 +755,16 @@ test('the commands are in sight at the press, and their beginning has been: else
 });
 
 // ---- The words ----
-test('the words say how far to go away', () => {
+test('the place under the buttons is kept for the longest of the words, and they say how far to go', async () => {
+  const longest = longestWhyNot('没有允许', '命令', '允许执行');
+  for (const why of ['elsewhere', 'came-under', 'not-seen-moving', 'just-changed', 'just-changed-key', 'focus', 'away', 'away-key', 'unread']) {
+    assert.equal(whyNot(why, '没有允许', '命令', '允许执行').length <= longest.length, true, why);
+  }
   assert.match(whyNot('elsewhere', '没有允许', '命令', '允许执行'), /移开一个按钮那么远/);
+  await sets('a', 'b');
+  assert.deepEqual(document.documentElement.querySelectorAll('[data-room]').map((el) => el.getAttribute('data-room')), [longest, longest]);
+  allow('b').focus(); await strike('Enter');
+  assert.equal(document.documentElement.querySelector('[role="alert"]')!.parentElement!.getAttribute('data-room'), longest);
 });
 
 // ---- The panel with the files of other tools ----

@@ -364,6 +364,22 @@ def check_presses(f):
             cells += 1; right += 1
             print(f'PASS read from its beginning, {"short" if lines == 1 else "long"}, {how}: allowed', flush=True)
 
+    # 10. What is said comes and goes, and no button moves for it, at any width; the place is large enough for the longest words.
+    where = lambda: [round(b.bounding_box()['y'], 1) for b in f.panel.get_by_role('button').all()]
+    for width in (1440, 1000, 700):
+        page.set_viewport_size({'width': width, 'height': 1300}); seed(('pending',), ('pending',), ('pending',))
+        f.refresh.evaluate("(e) => e.scrollIntoView({ block: 'start' })"); still = where()
+        for i in (0, 1):
+            f.button(i, ALLOW).evaluate('(b) => b.focus({ preventScroll: true })'); page.keyboard.press('Enter')
+            said = f.one(i).get_by_role('alert'); expect(said).to_be_visible(); expect(f.panel.get_by_role('alert')).to_have_count(1)
+            assert where() == still, f'{width}: the words under r{i} moved the buttons: {still} {where()}'
+            said.evaluate("(e) => { window.__was = e.textContent; e.textContent = e.parentElement.dataset.room; }")
+            assert where() == still, f'{width}: the longest words move the buttons: {still} {where()}'
+            said.evaluate('(e) => { e.textContent = window.__was; }')
+        page.screenshot(path=str(f.out / f'said-{width}.png'))
+        f.button(2, '不执行').evaluate('(b) => b.click()'); f.settle()  # not by the mouse: that scrolls; expect(f.panel.get_by_role('alert')).to_have_count(0)
+        assert [y for y in where() if y in still] == where(), f'{width}: the buttons moved when the words went: {still} {where()}'
+        print(f'PASS at {width} px no button moves when words come under a set, change, or go', flush=True)
     page.set_viewport_size({'width': 1440, 'height': 1300})
     assert not approved(), f.sent
     print(f'PASS {cells} cells: {wrong} wrong approvals, {right} right ones, all of them the first time', flush=True)

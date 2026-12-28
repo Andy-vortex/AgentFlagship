@@ -13,13 +13,16 @@ import {
   type CommandListState,
 } from './consentPanelState';
 import { oneClickPerBurst } from './oneClick.ts';
-import { agreesTo, readFirst, type NotMeant } from './pressOrigin.ts';
+import { agreesTo, longestWhyNot, readFirst, type NotMeant } from './pressOrigin.ts';
 
 const STATUS_LABEL: Record<WorkspaceCommandRequest['status'], { text: string; cls: string }> = {
   pending: { text: '等你确认', cls: 'text-amber-700 dark:text-amber-300 border-amber-500/25 bg-amber-500/10' },
   approved: { text: '已允许执行', cls: 'text-emerald-700 dark:text-emerald-400 border-emerald-500/25 bg-emerald-500/10' },
   refused: { text: '已选择不执行', cls: 'text-ao-secondary border-ao-hairline bg-ao-elevated' },
 };
+
+/** 按钮下面留给说明的地方，按最长的那一句留：说明出现、消失，都不会推动别组的按钮。 */
+const ROOM = longestWhyNot('没有允许', '命令', '允许执行');
 
 const defaultApi: CommandListApi = {
   list: (workspacePath) => apiClient.listWorkspaceCommands(workspacePath),
@@ -60,7 +63,7 @@ export interface WorkspaceCommandsViewProps {
 
 export const WorkspaceCommandsView: React.FC<WorkspaceCommandsViewProps> = ({ state, onRefresh, onAct, onNotMeant }) => {
   const { requests, loading, loadError, actionError, busy } = state;
-  // 说在按钮下面：点的人看得到，也不会把按钮推走。那一组已经没有了，才说在上面。
+  // 说在按钮下面留好的地方（ROOM）：点的人看得到，也不会推动任何按钮。那一组已经没有了，才说在上面。
   const failed = actionError && <div role="alert" className="text-ao-caption text-red-600 dark:text-red-400">{actionError}</div>;
   const failedOn = requests.find((request) => request.id === state.actionOn)?.id;
   // 处理或重新读取时都不能点：读回来的列表可能换了位置。
@@ -167,7 +170,13 @@ export const WorkspaceCommandsView: React.FC<WorkspaceCommandsViewProps> = ({ st
                   </button>
                 </div>
               </div>
-              {failedOn === request.id && failed}
+              {/* 占满整行，不放在两边按钮中间：那里的宽度随按钮多少变，留的地方就会变高变矮，推动下面各组。 */}
+              <div
+                data-room={ROOM}
+                className="grid text-ao-caption [&>*]:[grid-area:1/1] before:[grid-area:1/1] before:invisible before:content-[attr(data-room)]"
+              >
+                {failedOn === request.id && failed}
+              </div>
             </div>
           );
         })

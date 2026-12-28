@@ -25,8 +25,9 @@
 //
 // To use it elsewhere: spread agreesTo(...) on the button (or the label of a checkbox), put `data-focus-place` on what it is
 // about (the card, the row: its text is what the user agrees to), `...readFirst` on the button and `data-agreed-text` on the
-// text when that can be out of sight, and show whyNot(...) there, below the button, so that the
-// words do not push it away. While it is pressed it may shrink or grow around its middle (index.css), but not move: then it would take no press.
+// text when that can be out of sight, and show whyNot(...) there, below the button, in a place that is kept free for it
+// (longestWhyNot): words that come or go must not move another button. While it is pressed it may shrink or grow around its
+// middle (index.css), but not move: then it would take no press.
 import type { MouseEvent as ReactMouseEvent } from 'react';
 import { focusOrPlace, placeOf } from './disabledFocus.ts';
 import { pressesButtons } from './world/pressGate.ts';
@@ -372,4 +373,10 @@ export function whyNot(why: NotMeant, not: string, what: string, button: string)
     unread: `先看一眼要执行的${what}，这一下不算。滚动到${what}的开头看过，再点「${button}」（键盘按 Tab 移过去再按）。`,
   };
   return `${not}：${said[why]}`;
+}
+
+/** The longest of these words, to keep the place free where they come. */
+export function longestWhyNot(not: string, what: string, button: string): string {
+  const all = (['elsewhere', 'came-under', 'not-seen-moving', 'just-changed', 'just-changed-key', 'focus', 'away', 'away-key', 'unread'] as const).map((why) => whyNot(why, not, what, button));
+  return all.reduce((a, b) => (b.length > a.length ? b : a));
 }
