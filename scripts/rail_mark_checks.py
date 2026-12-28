@@ -41,7 +41,10 @@ def check_rail_marks(browser, url, tmp, out):
         order = [agents[lead]] + [a for i, a in enumerate(agents) if i != lead]
         for agent, state in zip(order, [states[1], states[0], states[2]]):
             agent.update(installed=True, **state)
-        assert page.evaluate('(e) => window.__tell(e)', {'type': 'AGENTS_UPDATED', 'agents': agents}), 'no open socket to tell it on'
+        # A plan waits when the conversation says so; the state of the leader alone may be left over from an earlier one.
+        session = page.kernel_get(url.rstrip('/') + '/api/bootstrap').json()['activeSession']['session']
+        for event in ({'type': 'AGENTS_UPDATED', 'agents': agents}, {'type': 'SESSION_UPDATED', 'session': {**session, 'planStatus': 'AWAITING_PLAN_APPROVAL'}}):
+            assert page.evaluate('(e) => window.__tell(e)', event), 'no open socket to tell it on'
         rail, toggle = page.get_by_test_id('left-space-rail'), page.get_by_test_id('rail-expand-toggle')
         for open_ in ('true', 'false'):
             if rail.get_attribute('data-expanded') != open_:
