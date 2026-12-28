@@ -9,6 +9,8 @@ import { BEFORE } from './uiNames';
 import { MemberAvatar } from './MemberAvatar';
 import { MemberToneMark } from './MemberToneMark';
 import { useTeam } from './useTeam';
+import { NOT_KNOWN, ReadRunsAgain } from './PastRound';
+import { unplacedAmong } from '../utils/threadBatches';
 import { useMemberNames } from '../world/hooks';
 
 const ACTIVE = new Set(['DISPATCHING', 'RUNNING', 'REVIEWING', 'REWORKING']);
@@ -51,6 +53,10 @@ export const RunningWorkLine: React.FC<{ onShowPendingPlan: () => void; onShowDe
   let content: { key: string; who?: string; text: string; sub?: string } | null = null;
   if (now?.thread && line) content = { key: 'work', who: line.thread.agentId, text: line.who, sub: line.progress };
   else if (now) content = { ...texts[now.why]!, sub: line?.progress };
+  // Which run it is is not known: then neither how many of it are done, nor whether its receipt waits for somebody.
+  const place = unplacedAmong(latestThreads);
+  if (place && content?.key === 'work') content.sub = NOT_KNOWN[place];
+  else if (place && (!content || content.key === 'wrap')) content = { key: 'place', text: `眼下没有人在做；刚才的活${NOT_KNOWN[place]}${place === 'unread' ? '，还不知道要不要你处理' : ''}` };
   if (content && !connected) content = { ...content, text: BEFORE + content.text };
   const tone = connected && now ? now.tone : 'idle';
   const whoAgent = useOfficeStore((s) => s.agents.find((a) => a.id === content?.who));
@@ -108,6 +114,7 @@ export const RunningWorkLine: React.FC<{ onShowPendingPlan: () => void; onShowDe
                 </button>
               </>
             )}
+            <ReadRunsAgain place={place} />
             {canStop && (
               <button
                 type="button"

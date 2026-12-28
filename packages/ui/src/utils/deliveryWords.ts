@@ -1,6 +1,7 @@
 import type { DeliveryReceipt, ThreadNode } from '@agent-office/shared';
-import { beingAccepted, foremost, type Why } from './memberState.ts';
+import { beingAccepted, foremost, isLiveThread, type Why } from './memberState.ts';
 import { stateOf } from './shownStatus.ts';
+import { unplaced } from './threadBatches.ts';
 
 export interface RunWords {
   title: string;
@@ -11,6 +12,8 @@ export interface RunWords {
 
 const LATER = '结果回传后再验收。';
 const OPEN: RunWords = { title: '这一轮还没结束', hint: `眼下没有人在做具体的事；${LATER}`, word: '未结束' };
+/** Something is done of which it is not known whether it belongs here. */
+const NOT_KNOWN: RunWords = { title: '这一轮还没结束', hint: `还有活没核对到是不是这一轮的；${LATER}`, word: '未结束' };
 const WORDS: Partial<Record<Why, RunWords>> = {
   ask: { title: '有任务等你决定', hint: '它还没有开始：到流程图里点「恢复」或「取消任务」。', word: '等你决定' },
   failed: { title: '有任务没做成', hint: '打开它的过程看原因；其余的收尾后，这里会更新。', word: '有没做成的' },
@@ -25,11 +28,11 @@ const WORDS: Partial<Record<Why, RunWords>> = {
  */
 export function openRunWords(d: Pick<DeliveryReceipt, 'sessionId' | 'runId' | 'execution' | 'review'>, threads: readonly ThreadNode[]): RunWords {
   if (beingAccepted(d)) return { title: '已回传，等待验收', hint: '正在核对同一提交的差异和检查。', word: '已回传' };
-  // The kernel does not name the run of a thread: then it is one of the whole conversation.
-  const first = foremost(threads.filter((t) => (t.runId ? t.runId === d.runId : t.sessionId === d.sessionId)), null);
+  // An old record has no run: then it is one of the whole conversation. One whose run is not known yet is not told of here.
+  const first = foremost(threads.filter((t) => (t.runId ? t.runId === d.runId : !unplaced(t) && t.sessionId === d.sessionId)), null);
   if (first?.why === 'partly' || first?.why === 'paused') {
     const { list, remedy } = stateOf(first.thread!);
     return remedy ? { title: `有成员${list}`, hint: `打开它的过程，${remedy}；${LATER}`, word: list } : { title: `成员${list}`, hint: `恢复后接着做，${LATER}`, word: list };
   }
-  return (first && WORDS[first.why]) ?? OPEN;
+  return (first && WORDS[first.why]) ?? (threads.some((t) => unplaced(t) && isLiveThread(t)) ? NOT_KNOWN : OPEN);
 }

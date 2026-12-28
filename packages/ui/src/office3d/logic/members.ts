@@ -3,6 +3,7 @@
 // so a person is never shown doing something that is not happening.
 import type { AgentInfo, PlanStatus, ThreadNode } from '@agent-office/shared';
 import type { DeskAction } from '../../utils/deskSignals.ts';
+import { unplaced } from '../../utils/threadBatches.ts';
 import { ACCEPTING, TONE_NAMES, isLiveThread, memberNow, type MemberNow } from '../../utils/memberState.ts';
 import { stateNamed, stateOf, type HaltShape } from '../../utils/shownStatus.ts';
 import type { ZoneId } from './officePlan.ts';
@@ -268,7 +269,8 @@ export function deriveMembers(input: MemberInput): OfficeMember[] {
       // Runtime overlay from the kernel for work outside the threads in view.
       say({ activity: 'working', line: taskTitle, doing: taskTitle ? `正在做${quote(taskTitle)}` : '在忙别的对话里的事', ...titled });
     } else if (why === 'queued') {
-      const busy = threads.filter(t => t.agentId !== id && t.runId === thread!.runId && t.status !== 'PENDING' && isLiveThread(t));
+      // Whom it waits for is told by its run: while that is not known, nobody is named.
+      const busy = unplaced(thread!) ? [] : threads.filter(t => t.agentId !== id && t.runId === thread!.runId && t.status !== 'PENDING' && isLiveThread(t));
       const others = [...new Set(busy.map(t => known.get(t.agentId)?.displayName ?? t.agentName))];
       const busyIds = [...new Set(busy.map(t => t.agentId))];
       const line = others.length === 1 ? `等 ${others[0]} 做完` : '排队中';

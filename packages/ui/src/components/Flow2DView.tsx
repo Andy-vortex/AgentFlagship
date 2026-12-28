@@ -28,12 +28,12 @@ import {
   resolveAgentQuota,
 } from '../utils/modelQuota';
 import { memberNow, memberThen, threadNow, type MemberTone } from '../utils/memberState';
-import { PastRound, THEN } from './PastRound';
+import { PastRound, RunNotKnown, THEN } from './PastRound';
 import { useSignals } from './useSignals';
 import { flowEdge, flowSummary } from '../utils/flowEvents';
 import { stateNamed, type ShownStatus } from '../utils/shownStatus';
 import { computeFlow2DLayout } from '../utils/flowLayout';
-import { groupThreadsIntoRuns, pastRun } from '../utils/threadBatches';
+import { groupThreadsIntoRuns, newestRun, pastRun, unplacedAmong } from '../utils/threadBatches';
 import { ToneSign } from './MemberToneMark';
 import { AgentTaskNode, type AgentTaskFlowNode } from './AgentTaskNode';
 import { RecoveryPanel } from './RecoveryPanel';
@@ -360,15 +360,15 @@ const Flow2DInner: React.FC = () => {
   const visibleThreads = useMemo(() => {
     if (threads.length === 0) return [];
     if (selectedRunId === 'all') return threads;
-    if (selectedRunId === 'latest') {
-      return runBatches[0]?.threads ?? [];
-    }
-    return runBatches.find((b) => b.runId === selectedRunId)?.threads ?? runBatches[0]?.threads ?? [];
+    return (selectedRunId !== 'latest' && runBatches.find((b) => b.runId === selectedRunId)?.threads) || newestRun(threads);
   }, [runBatches, selectedRunId, threads]);
 
   const events = useOfficeStore(s => s.flowEvents);
   // One older run is looked at: everything in the chart is what it came to then. Of all of them, only the newest is now.
   const past = pastRun(runBatches, selectedRunId);
+  // What can be chosen: a task whose run is not known yet is in none of them.
+  const known = runBatches.filter((b) => b.index !== null);
+  const place = unplacedAmong(threads);
   const connected = useOfficeStore((s) => s.wsStatus === 'connected');
   const signals = useSignals();
   const summary = useMemo(() => flowSummary(visibleThreads, events, signals), [visibleThreads, events, signals]);
@@ -543,11 +543,11 @@ const Flow2DInner: React.FC = () => {
 
   return (
     <div ref={containerRef} className="w-full h-full relative bg-ao-canvas">
-      <RecoveryPanel flow runId={selectedRunId === 'latest' ? runBatches[0]?.runId : selectedRunId} />
+      <RecoveryPanel flow runId={selectedRunId === 'latest' ? known[0]?.runId : selectedRunId} />
       {/* 仅在存在多轮历史任务时展示轻量轮次切换控件 */}
-      {runBatches.length > 1 && (
+      {(known.length > 1 || place) && (
         <div className="absolute left-3 top-3 z-10 flex flex-col items-start gap-1">
-        <div
+        {known.length > 0 && <div
           data-testid="flow-run-selector"
           className="pointer-events-auto px-2 py-1 rounded-md ao-glass flex items-center gap-1 text-ao-caption font-mono-tabular text-ao-secondary"
         >
@@ -561,7 +561,7 @@ const Flow2DInner: React.FC = () => {
                 : 'text-ao-secondary hover:text-ao-primary hover:bg-ao-hover'
             }`}
           >
-            当前轮次 ({runBatches[0]?.threads.length ?? 0})
+            {place ? '眼下' : '当前轮次'} ({newestRun(threads).length})
           </button>
 
           <select
@@ -576,9 +576,9 @@ const Flow2DInner: React.FC = () => {
             className="h-6 px-1 rounded-md bg-ao-surface border border-ao-hairline text-ao-caption text-ao-secondary outline-none cursor-pointer max-w-[130px]"
           >
             <option value="" disabled>
-              历史轮次 ({runBatches.length})
+              历史轮次 ({known.length})
             </option>
-            {runBatches.map((b) => (
+            {known.map((b) => (
               <option key={b.runId} value={b.runId}>
                 {b.label} · {b.threads.length} 项
               </option>
@@ -597,7 +597,8 @@ const Flow2DInner: React.FC = () => {
           >
             全部 ({threads.length})
           </button>
-        </div>
+        </div>}
+        {place && <RunNotKnown place={place} className="px-2 py-1 rounded-md ao-glass" />}
         {past && <PastRound index={past.index} back className="px-2 py-1 rounded-md ao-glass" />}
         </div>
       )}

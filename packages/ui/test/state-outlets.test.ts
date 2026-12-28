@@ -23,6 +23,7 @@ const vite = await createServer({
 });
 const load = (path: string) => vite.ssrLoadModule(path);
 const { useOfficeStore } = await load('/src/store/useOfficeStore.ts');
+const { apiClient } = await load('/src/api/client.ts');
 const { window, document } = openMiniPage();
 Object.assign(window, { setInterval, clearInterval, setTimeout, clearTimeout });
 Object.assign(document.documentElement, { dataset: {}, classList: { toggle() {}, add() {}, remove() {}, contains: () => false } });
@@ -194,23 +195,178 @@ test('all is handed in and the leader checks it: 在等验收 over the composer,
   }
 });
 
-test('what the kernel tells of a task while it runs does not name the run: its receipt and its round are found all the same', async () => {
-  const plan = (id: string, titles: string[], timestamp: number, more: object = {}) => ({ id, sessionId: 's', type: 'PLAN_APPROVAL_CARD', content: '', timestamp,
-    planPayload: { planId: id, status: 'APPROVED', runId: `run_${id}`, revisionCount: 0, proposedTasks: titles.map((title) => ({ id: title, title })), ...more } });
-  const told = (thread: Task) => useOfficeStore.getState().handleWsEvent({ type: 'THREAD_UPDATED', thread });
-  const bare = (id: string, status: string, more: object = {}) => ({ ...task(id, 'codex', status, { runId: undefined, createdAt: 50, ...more }) });
-  const runs = () => useOfficeStore.getState().threads.map((t: Task) => t.runId);
-  const messages = [plan('one', ['接口'], 5), plan('two', ['接口', '文档'], 40), plan('three', ['接口'], 60), plan('wait', ['别的'], 45, { status: 'PENDING', runId: undefined }), { ...plan('else', ['接口'], 49), sessionId: 'x' }];
-  set({ threads: [], deliveries: [{ ...RETURNED, runId: 'run_two' }], more: { messages, scheduleRecoveryRefresh() {} } });
-  told(bare('接口', 'RUNNING'));
-  told(bare('别的', 'RUNNING'));
-  assert.deepEqual(runs(), ['run_two', undefined], 'the last approved plan before it that has the task; for no plan, nothing is guessed');
-  // What the conversation said when it was read stays, whatever the plans in view say.
-  set({ threads: [task('接口', 'codex', 'RUNNING')], deliveries: [RETURNED], more: { messages: messages.slice(0, 3) } });
-  told(bare('接口', 'DONE'));
-  assert.deepEqual(runs(), ['r']);
-  const said = await outlets();
-  assert.deepEqual([(said.line as string[])[1], said.leaderChip], ['活都交回来了，在等验收', '在验收']);
+/** The conversation as the kernel tells it when it is read as a whole: the only place that names the run of a task. */
+const plan = (id: string, titles: string[], timestamp: number) => ({ id, sessionId: 's', type: 'PLAN_APPROVAL_CARD', content: '', timestamp,
+  planPayload: { planId: id, status: 'APPROVED', runId: `run_${id}`, revisionCount: 0, proposedTasks: titles.map((title) => ({ id: title, title })) } });
+const told = (thread: Task) => { useOfficeStore.getState().handleWsEvent({ type: 'THREAD_UPDATED', thread }); };
+const bare = (id: string, status: string, more: object = {}) => task(id, 'codex', status, { runId: undefined, title: '接口', createdAt: 100, updatedAt: 100, ...more });
+const runOf = (id: string) => useOfficeStore.getState().threads.find((t: Task) => t.id === id)?.runId;
+type Reading = { answer: (threads: Task[]) => Promise<void>; fail: () => Promise<void> };
+async function withKernel(what: (readings: Reading[], next: (n: number) => Promise<Reading>) => Promise<void>) {
+  const before = apiClient.getSession;
+  const readings: Reading[] = [];
+  apiClient.getSession = () => new Promise((done, broken) => {
+    const later = async (then: () => void) => { then(); await new Promise((ok) => setTimeout(ok, 20)); await settle(); };
+    readings.push({ answer: (threads) => later(() => done({ threads })), fail: () => later(() => broken(new Error('没读到'))) });
+  });
+  const next = async (n: number) => { for (let i = 0; i < 100 && readings.length < n; i++) await new Promise((ok) => setTimeout(ok, 20)); assert.equal(readings.length, n); return readings[n - 1]; };
+  try { await what(readings, next); } finally { apiClient.getSession = before; }
+}
+const quietly = { scheduleRecoveryRefresh() {} };
+
+for (const [what, messages, threads, truth] of [
+  ['a member is asked by name for what an older plan has a task of', [plan('one', ['接口'], 5), plan('two', ['帮助页'], 40)],
+    [task('旧', 'codex', 'FAILED', { runId: 'run_one', title: '接口', createdAt: 6 }), task('帮助页', 'codex', 'FAILED', { runId: 'run_two', createdAt: 41 })], 'run_direct'],
+  ['two cards with the same task, and the older one is approved last', [plan('one', ['接口'], 5), plan('two', ['接口'], 40)],
+    [task('新', 'codex', 'DONE', { runId: 'run_two', title: '接口', createdAt: 60 })], 'run_one'],
+  ['an older run is taken up again with a new task, and a newer one has the same', [plan('one', ['接口'], 5), plan('two', ['接口'], 40)],
+    [task('旧', 'codex', 'FAILED', { runId: 'run_one', title: '接口', createdAt: 6 }), task('新', 'codex', 'DONE', { runId: 'run_two', title: '接口', createdAt: 41 })], 'run_one'],
+] as [string, object[], Task[], string][]) test(`the run of a task is never told by its title: ${what}`, () => withKernel(async (readings, next) => {
+  const merge = { ...MERGE, runId: 'run_two' };
+  set({ threads, deliveries: [merge, receipt({ runId: truth })], more: { messages, ...quietly } });
+  told(bare('活', 'RUNNING'));
+  // It is worked on, and that is said. Which run it is nobody says.
+  assert.equal(runOf('活'), undefined);
+  const o = await outlets();
+  assert.deepEqual([o.rail, o.node, o.busy, o.chip, o.office, o.title], ['在做', '在做', '执行中 (1)', '在做', '在做', '1 件在做']);
+  assert.deepEqual(o.line, ['在做', 'codex 在做「接口」正在核对属于哪一轮']);
+  assert.match(String(o.row), /还不知道是哪一轮/);
+  assert.match(String(o.footer), /运行实例 1/);
+  await show(Flow2DView);
+  assert.equal(text(find('run-not-known')), '有的活正在核对属于哪一轮');
+  assert.doesNotMatch(document.body.textContent, /当前(轮次|第)/);
+  await show(DeliveryCard, { item: receipt({ runId: truth }) });
+  assert.match(document.body.textContent, threads[0].runId === truth ? /有任务没做成/ : /还有活没核对到是不是这一轮的/);
+  assert.doesNotMatch(document.body.textContent, /眼下没有人在做|成员正在工作/);
+  await (await next(1)).answer([...threads, { ...bare('活', 'PENDING'), runId: truth }]);
+  assert.equal(runOf('活'), truth);
+  assert.equal(useOfficeStore.getState().threads.find((t: Task) => t.id === '活').status, 'RUNNING', 'of what is read only the run is taken');
+  // From then on it stays, whatever is told of the task.
+  told(bare('活', 'REVIEWING'));
+  assert.equal(runOf('活'), truth);
+  await show(Flow2DView);
+  assert.equal(find('run-not-known') === null, true);
+  await new Promise((ok) => setTimeout(ok, 300));
+  assert.equal(readings.length, 1, 'read once');
+}));
+
+test('its run is read once for all that come together, once more for what comes while it is read, and not with every line', () => withKernel(async (readings, next) => {
+  set({ threads: [], more: quietly });
+  told(bare('一', 'PENDING'));
+  told(bare('二', 'PENDING'));
+  told(bare('二', 'RUNNING'));
+  const first = await next(1);
+  told(bare('三', 'RUNNING'));
+  await new Promise((ok) => setTimeout(ok, 300));
+  assert.equal(readings.length, 1, 'never two at a time');
+  await first.answer([{ ...bare('一', 'PENDING'), runId: 'a' }, { ...bare('二', 'RUNNING'), runId: 'a' }]);
+  assert.deepEqual(['一', '二', '三'].map(runOf), ['a', 'a', undefined]);
+  await show(Flow2DView);
+  assert.equal(text(find('run-not-known')), '有的活正在核对属于哪一轮', 'asked for once more, not given up');
+  // What still goes on in the newest known run is now too.
+  assert.deepEqual(['node-status-一', 'node-status-二', 'node-status-三'].map((id) => text(find(id))), ['排队', '在做', '在做']);
+  const second = await next(2);
+  // The kernel has the task and does not know its run yet: that is said, and it is asked for when the task gets further.
+  await second.answer([bare('三', 'RUNNING')]);
+  assert.equal(text(find('run-not-known')), '有的活没读到属于哪一轮再读一次');
+  told(bare('三', 'RUNNING', { latestLine: '又一行' }));
+  await new Promise((ok) => setTimeout(ok, 300));
+  assert.equal(readings.length, 2);
+  told(bare('三', 'DONE'));
+  await (await next(3)).answer([bare('三', 'DONE')]);
+  assert.equal(runOf('三'), undefined);
+  assert.equal(find('run-not-known') === null, true, 'over, and the kernel has it in no run: it belongs to none');
+}));
+
+test('its run cannot be read: that is said, with a way to read it again, and nothing about whether it waits for the user', () => withKernel(async (_, next) => {
+  set({ threads: [], deliveries: [RETURNED], more: quietly });
+  told(bare('活', 'RUNNING'));
+  await (await next(1)).fail();
+  const line = async () => { await show(RunningWorkLine, { onShowPendingPlan() {}, onShowDelivery() {} }); return text(all('p')[0]); };
+  assert.equal(await line(), 'codex 在做「接口」没读到属于哪一轮');
+  told(bare('活', 'DONE'));
+  assert.equal(await line(), '眼下没有人在做；刚才的活正在核对属于哪一轮');
+  await (await next(2)).fail();
+  assert.equal(await line(), '眼下没有人在做；刚才的活没读到属于哪一轮，还不知道要不要你处理');
+  assert.equal(useOfficeStore.getState().errorBanner ?? null, null);
+  await user.mouse(find('read-runs-again')!);
+  assert.equal(text(all('p')[0]), '眼下没有人在做；刚才的活正在核对属于哪一轮');
+  await (await next(3)).answer([{ ...bare('活', 'DONE'), runId: 'r' }]);
+  // All handed in, and being checked; then it waits for the user: as for a page that was opened just now.
+  let o = await outlets();
+  assert.deepEqual([o.line, o.leaderRail, o.leaderChip], [['等同事', '活都交回来了，在等验收'], '在验收', '在验收']);
+  useOfficeStore.setState({ deliveries: [MERGE] });
+  o = await outlets();
+  assert.deepEqual([o.line, o.rail, o.node], [['等你', '改动做好了，要不要合进代码由你决定'], '等你', '等你']);
+  // Without the kernel there is nothing to press; when it is back, everything is read.
+  useOfficeStore.setState({ threads: [{ ...bare('活', 'DONE'), runPlace: 'unread' }], deliveries: [], wsStatus: 'disconnected' });
+  assert.equal(await line(), '断开前：眼下没有人在做；刚才的活没读到属于哪一轮，还不知道要不要你处理');
+  assert.equal(find('read-runs-again') === null, true);
+}));
+
+test('a kernel that never answers: said after ten seconds, and what comes then is asked for all the same', (t) => withKernel(async (readings) => {
+  set({ threads: [], more: quietly });
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const pass = async (ms: number) => { t.mock.timers.tick(ms); for (let i = 0; i < 20; i++) await Promise.resolve(); };
+  const place = () => useOfficeStore.getState().threads.map((x: Task & { runPlace?: string }) => x.runPlace);
+  told(bare('活', 'RUNNING'));
+  await pass(250);
+  await pass(9_999);
+  assert.deepEqual([readings.length, place()], [1, ['asked']]);
+  await pass(1);
+  assert.deepEqual(place(), ['unread']);
+  told(bare('又', 'RUNNING'));
+  await pass(250);
+  assert.equal(readings.length, 2);
+  await pass(10_000);
+  t.mock.timers.reset();
+}));
+
+test('what is read for one conversation is not put into another', () => withKernel(async (_, next) => {
+  set({ threads: [], more: quietly });
+  told(bare('活', 'RUNNING'));
+  const reading = await next(1);
+  const other = { ...useOfficeStore.getState().activeSession, id: 'x' };
+  useOfficeStore.setState({ activeSession: other, threads: [{ ...bare('活', 'RUNNING'), sessionId: 'x', runPlace: 'asked' }] });
+  await reading.answer([{ ...bare('活', 'RUNNING'), runId: 'r' }]);
+  assert.equal(runOf('活'), undefined);
+}));
+
+test('an older run stays an older one while the run of a new task is not known, and the newest known one is not called old', async () => {
+  const at = (runId: string, createdAt: number) => ({ runId, createdAt, updatedAt: createdAt });
+  set({ threads: [task('旧活', 'codex', 'DONE', at('one', 1)), task('新活', 'codex', 'FAILED', at('two', 5)), { ...bare('活', 'RUNNING'), runPlace: 'asked' } as Task], more: { selectedRunId: 'two' } });
+  assert.equal((await outlets()).rail, '在做', 'what is over in the newest known one says nothing about now');
+  await show(Flow2DView);
+  assert.equal(find('past-round') === null, true);
+  assert.deepEqual(find('flow-run-history-select')!.querySelectorAll('option').map(text), ['历史轮次 (2)', '第 2 轮 · 1 项', '第 1 轮 · 1 项']);
+  useOfficeStore.setState({ selectedRunId: 'one' });
+  await settle();
+  assert.match(text(find('past-round'))!, /^第 1 轮/);
+});
+
+test('a queued task whose run is not known names nobody it waits for', async () => {
+  const two = (more: object) => [task('接口', 'codex', 'RUNNING', more), task('文档', 'gemini', 'PENDING', more)];
+  const doing = async () => { let said = ''; await show(() => { said = useOfficeData().members.find((m: { id: string }) => m.id === 'gemini').doing; return null; }); return said; };
+  set({ threads: two({}) });
+  assert.match(await doing(), /等 codex 做完再开始/);
+  set({ threads: two({ runId: undefined, runPlace: 'asked' }) });
+  assert.match(await doing(), /等前面的做完再开始/);
+});
+
+test('a receipt is what its newest revision says, whichever comes first', async () => {
+  for (const [old, now] of [[RETURNED, receipt({ revision: 2 })], [receipt({ revision: 2 }), RETURNED]]) {
+    set({ threads: [task('接口', 'codex', 'DONE')], deliveries: [old, now] });
+    assert.deepEqual([(await outlets()).leaderRail], [null]);
+  }
+  set({ threads: [task('接口', 'codex', 'DONE')], deliveries: [receipt(), { ...RETURNED, revision: 2 }] });
+  assert.deepEqual([(await outlets()).leaderRail], ['在验收']);
+});
+
+test('the leader has a task that is paused and a plan that waits: the plan is told first', async () => {
+  for (const status of ['RUNNING', 'FAILED']) {
+    set({ plan: 'AWAITING_PLAN_APPROVAL', threads: [task('接口', 'claude', status, { paused: status === 'RUNNING' })] });
+    assert.deepEqual(leaderOf(await outlets()), ['等你', '等你', '等你', '等你'], status);
+  }
 });
 
 test('without the kernel nothing turns, and what is shown is called from before', async () => {
@@ -228,6 +384,12 @@ test('without the kernel nothing turns, and what is shown is called from before'
   // Its receipt waits: also then.
   set({ plan: 'COMPLETED', threads: [task('接口', 'codex', 'DONE')], deliveries: [MERGE], more: { wsStatus: 'disconnected' } });
   assert.equal((await outlets()).output, '断开前：等你处理：待合入');
+  // The state in the head of the pane as well.
+  for (const [status, word] of [['RUNNING', '执行中'], ['DONE', '已落地']]) {
+    set({ threads: [task('接口', 'codex', status)], more: { wsStatus: 'disconnected' } });
+    await show(InspectorPane);
+    assert.match(document.body.textContent, new RegExp(`断开前：${word}#1/3`));
+  }
 });
 
 test('a task whose receipt waits for the user: 等你 over its output too', async () => {

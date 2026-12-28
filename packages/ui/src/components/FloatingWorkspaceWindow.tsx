@@ -125,12 +125,8 @@ function useCurrentRunThreads() {
   const threads = useOfficeStore((s) => s.threads);
   const selectedRunId = useOfficeStore((s) => s.selectedRunId);
   return useMemo(() => {
-    const runBatches = groupThreadsIntoRuns(threads);
-    return selectedRunId === 'all'
-      ? threads
-      : selectedRunId === 'latest'
-        ? runBatches[0]?.threads ?? []
-        : runBatches.find((b) => b.runId === selectedRunId)?.threads ?? runBatches[0]?.threads ?? [];
+    if (selectedRunId === 'all') return threads;
+    return (selectedRunId !== 'latest' && groupThreadsIntoRuns(threads).find((b) => b.runId === selectedRunId)?.threads) || newestRun(threads);
   }, [selectedRunId, threads]);
 }
 

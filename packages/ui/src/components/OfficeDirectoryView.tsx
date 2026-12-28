@@ -34,7 +34,7 @@ import {
   resolveAgentQuota,
 } from '../utils/modelQuota';
 import { plainGitStart } from '../utils/gitStartText.ts';
-import { groupThreadsIntoRuns } from '../utils/threadBatches';
+import { groupThreadsIntoRuns, newestRun, unplacedAmong } from '../utils/threadBatches';
 import { EditProfileButton } from './world/EditProfileButton';
 import { MemberTitle } from './org/MemberTitle';
 import { orgText } from './org/orgText.ts';
@@ -121,7 +121,7 @@ export const OfficeDirectoryView: React.FC = () => {
     const map = new Map<string, string>();
     for (const batch of runBatches) {
       for (const thr of batch.threads) {
-        map.set(thr.id, `第 ${batch.index} 轮`);
+        map.set(thr.id, batch.index === null ? batch.label : `第 ${batch.index} 轮`);
       }
     }
     return map;
@@ -188,7 +188,7 @@ export const OfficeDirectoryView: React.FC = () => {
   const scopedThreads = useMemo<ThreadNode[]>(() => {
     const base =
       ledgerScope === 'latest'
-        ? (runBatches[0]?.threads ?? [])
+        ? newestRun(threads)
         : [...threads].sort((a, b) => b.createdAt - a.createdAt);
 
     if (ledgerStatus === 'active') {
@@ -201,7 +201,7 @@ export const OfficeDirectoryView: React.FC = () => {
       return base.filter((t) => shownStatus(t) === 'FAILED');
     }
     return base;
-  }, [ledgerScope, ledgerStatus, runBatches, threads]);
+  }, [ledgerScope, ledgerStatus, threads]);
 
   const handleSetSupervisor = async (agent: AgentInfo) => {
     if (!agent.installed) return;
@@ -539,7 +539,7 @@ export const OfficeDirectoryView: React.FC = () => {
                     : 'text-ao-muted hover:text-ao-primary'
                 }`}
               >
-                当前轮次 ({runBatches[0]?.threads.length ?? 0})
+                {unplacedAmong(threads) ? '眼下' : '当前轮次'} ({newestRun(threads).length})
               </button>
               <button
                 {...scopeTabs.tab('all')}

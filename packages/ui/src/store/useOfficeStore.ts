@@ -2,7 +2,7 @@ import { refreshBoardSoon, updateBoard } from './workbench';
 import { carryStreams, liveWindow, restoreWindow, viewingPast } from '../utils/timeline';
 import { recordFlowEvent, type FlowEvent } from '../utils/flowEvents';
 import { applyThreadUpdated } from '../utils/exitConfirmation';
-import { withRun } from '../utils/threadBatches';
+import { withRun, unplaced } from '../utils/threadBatches';
 import { hearAnswer, hearThreads } from './memberRuns.ts';
 import { create } from 'zustand';
 import {
@@ -46,6 +46,7 @@ import {
 import { apiClient } from '../api/client';
 import { connectKernelSocket, kernelVersion } from '../api/session';
 import { createRecoverySlice, type RecoverySlice } from './recoverySlice';
+import { createRunPlacesSlice, type RunPlacesSlice } from './runPlaces';
 import { createSessionRenameSlice, type SessionRenameSlice } from './sessionRename';
 import { createDeleteUndoSlice, withoutPending, type DeleteUndoSlice } from './deleteUndo';
 import { KernelError, asksAgain, describeFailure, type ActionId, type UiError } from '../api/errors';
@@ -283,7 +284,7 @@ function extractLatestLine(chunk: string): string | null {
   return lines.length > 0 ? lines[lines.length - 1] : null;
 }
 
-export interface OfficeStoreState extends RecoverySlice, DeleteUndoSlice, SessionRenameSlice {
+export interface OfficeStoreState extends RecoverySlice, RunPlacesSlice, DeleteUndoSlice, SessionRenameSlice {
   bootstrapped: boolean;
   loading: boolean;
   wsStatus: WsConnectionStatus;
@@ -505,6 +506,7 @@ async function skillsWith(saved: SkillItem, known: SkillItem[]): Promise<SkillIt
 
 export const useOfficeStore = create<OfficeStoreState>((set, get, store) => ({
   ...createRecoverySlice(set, get, store),
+  ...createRunPlacesSlice(set, get, store),
   ...createSessionRenameSlice<OfficeStoreState>(apiClient)(set, get, store),
   ...createDeleteUndoSlice(set, get, store),
   bootstrapped: false,
@@ -838,8 +840,11 @@ export const useOfficeStore = create<OfficeStoreState>((set, get, store) => ({
       case 'THREAD_UPDATED': {
         if (event.thread.sessionId !== state.activeSession?.id) break;
         const prevThread = state.threads.find((t) => t.id === event.thread.id);
-        const incoming = withRun(event.thread, prevThread, state.messages);
-        if (prevThread?.status !== incoming.status) state.scheduleRecoveryRefresh();
+        const incoming = withRun(event.thread, prevThread);
+        if (prevThread?.status !== incoming.status) {
+          state.scheduleRecoveryRefresh();
+          if (unplaced(incoming)) state.askForRuns();
+        }
         const exists = Boolean(prevThread);
         const threads = applyThreadUpdated(state.threads, incoming);
 

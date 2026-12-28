@@ -142,7 +142,7 @@ export const GroupChat: React.FC = () => {
 
   // 旧记录兜底：最新一轮都结束了却没有总结消息时，补一段结果
   const showRunSummary = useMemo(() => {
-    if (browsing || !latest || latest.threads.length === 0 || liveCount > 0) return false;
+    if (browsing || !latest || latest.index === null || latest.threads.length === 0 || liveCount > 0) return false;
     if (latest.threads.some((t) => t.runId?.startsWith('run_plan_'))) return false;
     const ids = new Set(latest.threads.map((t) => t.id));
     return !visibleMessages.some(

@@ -195,7 +195,6 @@ const RAW: Record<string, [number, string]> = {
   'utils/deskSignals.ts': [3, 'which tasks and plans have something to press; memberState asks here for it'],
   'utils/historyWindow.ts': [2, 'a plan that nobody has answered stays in view'],
   'utils/localFolderProject.ts': [2, 'the states of a folder, not of a task'],
-  'utils/threadBatches.ts': [5, 'whether a run is over'],
   'utils/timeline.ts': [1, 'a plan that nobody has answered is not folded'],
   'components/uiNames.ts': [8, 'the words of the flowchart, by name; whether the plan is done'],
   'components/AgentTaskNode.tsx': [7, 'the frame and the bar of the task; its sign and its word are asked for'],
@@ -232,7 +231,8 @@ const ASKS: Record<string, [string, string]> = {
   'components/MemberControls.tsx': ['.atWork:1 stateOf:1', 'what can be pressed for one task'],
   'components/OfficeDirectoryView.tsx': ['getThreadStatusMeta:2 isLiveThread:3 shownStatus:2', 'the list of tasks and its filters; the line of a card is about the task of its chip'],
   'components/uiNames.ts': ['shownStatus:1', 'the words of the chart, for the leader of an older run'],
-  'utils/deliveryWords.ts': ['stateOf:1', 'the words of a halt'],
+  'utils/deliveryWords.ts': ['isLiveThread:1 stateOf:1', 'whether something goes on of which the run is not known; the words of a halt'],
+  'utils/threadBatches.ts': ['isLiveThread:2', 'what goes on beside a task whose run is not known; one that is over and in no run'],
   'components/rosterCard.ts': ['stateOf:1', 'the line about a task'],
 };
 /** The words of the signs. Whoever wants one takes the name that comes with the state. */
@@ -251,7 +251,7 @@ const STATUS_READS: Record<string, number> = {
   'components/AgentTaskNode.tsx': 4, 'components/ChatTimeline.tsx': 1, 'components/Flow2DView.tsx': 1, 'components/GroupChat.tsx': 1,
   'components/InspectorPane.tsx': 6, 'components/OfficeDirectoryView.tsx': 1, 'components/RecoveryPanel.tsx': 5, 'components/RunningWorkLine.tsx': 1, 'components/TeamUsage.tsx': 1,
   'components/schedule/useConversation.ts': 1,
-  'office3d/logic/members.ts': 2, 'store/useOfficeStore.ts': 8, 'utils/deskSignals.ts': 1, 'utils/flowEvents.ts': 2, 'utils/memberState.ts': 1, 'utils/shownStatus.ts': 5, 'utils/teamVoice.ts': 6, 'utils/threadBatches.ts': 1,
+  'office3d/logic/members.ts': 2, 'store/useOfficeStore.ts': 8, 'utils/deskSignals.ts': 1, 'utils/flowEvents.ts': 2, 'utils/memberState.ts': 1, 'utils/shownStatus.ts': 5, 'utils/teamVoice.ts': 6,
 };
 /** Who takes the status out of something, or asks for it by its name in brackets: `({ status }) =>`. */
 const STATUS_TAKEN: Record<string, [number, string]> = {
@@ -304,6 +304,42 @@ const WITHOUT_RECEIPTS: Record<string, [number, string]> = {
   'utils/teamVoice.ts': [3, 'the words of that line; an online model that is not set up and has no task'],
   'utils/deliveryWords.ts': [1, 'the receipt itself'],
 };
+/** Who asks why a member or a task is shown as it is: the answer of memberState.ts taken apart again. */
+const WHY_READS: Record<string, [number, string]> = {
+  'utils/memberState.ts': [7, 'the one place'],
+  'utils/teamVoice.ts': [4, 'the words of the line over the composer'],
+  'utils/deliveryWords.ts': [3, 'the words of a receipt whose run goes on'],
+  'components/RunningWorkLine.tsx': [1, 'the words that belong to the answer'],
+  'components/InspectorPane.tsx': [1, 'a task whose receipt waits, in the head of the pane'],
+  'office3d/logic/pets.ts': [4, 'why a pet goes somewhere'],
+};
+/** Who reads the title that the kernel puts on a member: it stays there after the work. */
+const TITLE_READS: Record<string, [number, string]> = {
+  'utils/memberState.ts': [1, 'work outside the conversation'],
+};
+/** Who asks a receipt how far its run is: it says nothing of a member. */
+const RECEIPT_READS: Record<string, [number, string]> = {
+  'utils/memberState.ts': [2, 'whether a run is being checked'],
+  'components/DeliveryBoard.tsx': [4, 'the receipt itself'],
+  'components/Flow2DView.tsx': [4, 'the receipt, under the chart'],
+  'components/RunningWorkLine.tsx': [1, 'the receipt that waits for the user'],
+  'components/RoutingPolicyTab.tsx': [1, 'the members for a review'],
+};
+/** Who asks the state of one of several tasks under any name, or takes the word itself apart. */
+const ANY_STATUS: Record<string, [number, string]> = {
+  'components/ChatTimeline.tsx': [1, 'how many are done, for old records'],
+  'components/RunningWorkLine.tsx': [1, 'whether there is something to stop'],
+  'components/schedule/useConversation.ts': [1, 'whether a scheduled run has to wait'],
+  'office3d/logic/members.ts': [1, 'who else of the run is not done'],
+  'utils/flowEvents.ts': [1, 'the queue under the chart'],
+  'utils/teamVoice.ts': [1, 'what else the member has'],
+};
+/** Who asks what a sign is called instead of what it stands for. */
+const NAME_READS: Record<string, [number, string]> = {
+  'components/schedule/scheduleDraft.ts': [1, 'the name of a schedule'],
+};
+/** A run does not say whether somebody is at it. */
+const RUN_READS: Record<string, [number, string]> = {};
 /** The words of a halt: in the one table; as the name of the button in what the kernel's refusal is told as; and about something else. */
 const OWN_WORDS: Record<string, number> = { 'api/errors.ts': 1, 'components/BenchmarkTab.tsx': 1, 'utils/shownStatus.ts': 13 };
 const files = (dir: string): string[] => readdirSync(dir, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? files(join(dir, e.name)) : /\.tsx?$/.test(e.name) ? [join(dir, e.name)] : []));
@@ -320,6 +356,12 @@ test('the known ways to look at a state beside memberState.ts are counted: a new
     [PROGRESS_READS, new RegExp(`\\.progress\\b|${taken('progress')}`, 'g'), 'reads how far it is'],
     [TONE_READS, /\b(?:\w*T|t)one\s*[=!]==?\s*['"`](working|paused|partly|waiting|waitingOthers|failed|done|idle|absent)['"`]|\bTONE_NAMES\[\w+\]|\b\w+\[[\w.]*\btone\]|switch \([\w.]*\btone\)/g, 'asks for the tone'],
     [WITHOUT_RECEIPTS, /^(?!.*Signals \| null).*\b(?:threadNow|foremost|countAtWork|memberNow|flowSummary)\(.*\bnull\b.*$/gm, 'does not give the receipts'],
+    [WHY_READS, /\.why\b(?=\s*[=!]==|\s*\)|\]|\.\w+\()/g, 'asks why'],
+    [TITLE_READS, /\.currentTaskTitle\b/g, 'reads the title on a member'],
+    [RECEIPT_READS, /\.(?:execution|review|integration)\b(?=\s*[=!]==|\s*\)|\]|\??\.\w+\()/g, 'asks a receipt'],
+    [ANY_STATUS, /[tT]hreads\)?\??\.\w+\(\(?(\w+)\)?\s*=>[^\n]*?\b\1\??\.status\b|\.status\??\.(?:length\b|\w+\()/g, 'asks for the status of one of several tasks'],
+    [NAME_READS, /\b(?:now|presence|sign)\??\.(?:name|mark)\b(?:\s*[=!]==|\??\.\w+\()/g, 'asks for the name of a sign'],
+    [RUN_READS, /\.has(?:Active|Busy|Running|Live|Working)\b/g, 'asks a run whether somebody is at it'],
     [SAYS, /['"`>](在做|等你|等同事|出错了|在忙|执行中)['"`<]|人在忙|件在做/g, 'writes the word of a sign'],
   ] as const) {
     const seen = files(src).map((path) => [path.slice(src.length).replaceAll('\\', '/'), [...code(path).matchAll(what)].map(([name]) => name)] as const).filter(([, names]) => names.length);
