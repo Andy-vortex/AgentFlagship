@@ -20,6 +20,7 @@ use super::known::{self, Renamed};
 use super::model::{self, Draft, Problem};
 use super::pay;
 use super::store::{self, Org, OrgError, Times};
+use super::switched_off::told_with;
 use super::transfer;
 use super::unreadable;
 use crate::error::{ApiError, ApiResult};
@@ -64,7 +65,7 @@ pub(super) async fn current(state: &Shared, enforceable: bool) -> ApiResult<Valu
             one["agentIds"] = json!([id]);
             shown["diagnostics"].as_array_mut().expect("a list").push(one);
         }
-        Ok(shown)
+        Ok(told_with(conn, shown))
     };
     state.db.call(read).await
 }
@@ -109,7 +110,12 @@ pub(super) async fn edit(state: &Shared, bytes: &[u8], enforceable: bool) -> Api
         Ok(request) => request,
         Err(problem) => return Ok(invalid(vec![problem])),
     };
-    let agents = agents(state).await?;
+    let off = enforceable && !request.draft.enforced;
+    let agents = match agents(state).await {
+        // The switch can go off without the list of members, which is the only thing missing here.
+        Err(error) if off => return Err(state.db.call(|conn| Ok(unreadable::without_members(conn))).await?.unwrap_or(error)),
+        agents => agents?,
+    };
     let renamed = known::recognize(&mut request.draft.members, &ids(&agents));
     let outcome = state
         .db
@@ -121,11 +127,10 @@ pub(super) async fn edit(state: &Shared, bytes: &[u8], enforceable: bool) -> Api
                 may_enforce(old, new, &acknowledge, enforceable, |draft| diagnose::diagnose(draft, &agents, &sessions))?;
                 pay::confirmed(old, new, &pay_changes).map_err(OrgError::PayNotConfirmed)
             };
-            let off = enforceable && !draft.enforced;
             let done = store::replace(conn, revision, draft, allow);
             let done = unreadable::explained(conn, enforceable, done)?;
             let done = if off { unreadable::or_still_on(conn, done)? } else { done };
-            Ok(done.map(|(org, changed)| (snapshot(&org, &agents, &sessions, enforceable), changed)))
+            Ok(done.map(|(org, changed)| (told_with(conn, snapshot(&org, &agents, &sessions, enforceable)), changed)))
         })
         .await?;
     answer(outcome, renamed)
@@ -285,7 +290,7 @@ pub(super) async fn bring_in(state: &Shared, bytes: &[u8], enforceable: bool) ->
             };
             let done = store::replace_with(conn, revision, next);
             Ok(unreadable::explained(conn, enforceable, done)?
-                .map(|(org, changed)| (snapshot(&org, &agents, &sessions, enforceable), changed)))
+                .map(|(org, changed)| (told_with(conn, snapshot(&org, &agents, &sessions, enforceable)), changed)))
         })
         .await?;
     answer(outcome, renamed)

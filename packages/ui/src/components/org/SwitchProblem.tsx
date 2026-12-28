@@ -2,7 +2,7 @@ import React, { useState } from 'react';
 import { AlertTriangle, Info } from 'lucide-react';
 import { useOrgStore } from '../../org/store.ts';
 import { EnforceDialog } from './EnforceDialog';
-import { needsRepair, switchText } from './enforceText.ts';
+import { REPAIR_BUTTON, needsRepair, switchText } from './enforceText.ts';
 
 const button = 'h-7 px-3 rounded-md text-ao-body text-ao-primary ao-btn cursor-pointer disabled:cursor-not-allowed disabled:opacity-50';
 
@@ -17,6 +17,7 @@ export const SwitchProblem: React.FC<{ onOff?: () => void }> = ({ onOff }) => {
   const switchOff = useOrgStore((s) => s.switchOff);
   const writing = useOrgStore((s) => s.writing !== null);
   const [asking, setAsking] = useState(false);
+  const way = needsRepair(problem);
   if (!problem) return null;
   const onRepair = async () => {
     const error = await switchOff(true);
@@ -37,15 +38,13 @@ export const SwitchProblem: React.FC<{ onOff?: () => void }> = ({ onOff }) => {
         <Mark className="mt-0.5 w-3.5 h-3.5 shrink-0" aria-hidden="true" /><span className="min-w-0 break-words">{switchText(problem)}</span>
       </p>
       {problem.now === 'unknown' && again === problem && <p className="text-ao-body text-ao-secondary">又读了一次，还是没有读到。</p>}
-      {problem.now === 'unknown'
-        ? <button type="button" data-testid="org-switch-read" disabled={reading} onClick={() => void onRead()} className={button}>{reading ? '正在读…' : '重新读一次'}</button>
-        : (
-          <div className="flex flex-wrap gap-2">
-            {needsRepair(problem) && <button type="button" data-testid="org-switch-repair" disabled={writing} onClick={() => setAsking(true)} className={button}>修好开关并关掉限制…</button>}
-            <button type="button" data-testid="org-switch-seen" onClick={dismiss} className={button}>知道了</button>
-          </div>
-        )}
-      <EnforceDialog open={asking} mode="repair" diagnostics={[]} nameOf={(id) => id} busy={writing} problem={null} onClose={() => setAsking(false)} onConfirm={() => void onRepair()} />
+      <div className="flex flex-wrap gap-2">
+        {way && <button type="button" data-testid="org-switch-repair" disabled={writing} onClick={() => setAsking(true)} className={button}>{REPAIR_BUTTON[way]}</button>}
+        {problem.now === 'unknown'
+          ? <button type="button" data-testid="org-switch-read" disabled={reading} onClick={() => void onRead()} className={button}>{reading ? '正在读…' : '重新读一次'}</button>
+          : <button type="button" data-testid="org-switch-seen" onClick={dismiss} className={button}>知道了</button>}
+      </div>
+      <EnforceDialog open={asking} mode={way ?? 'repair'} diagnostics={[]} nameOf={(id) => id} busy={writing} problem={null} onClose={() => setAsking(false)} onConfirm={() => void onRepair()} />
     </div>
   );
 };

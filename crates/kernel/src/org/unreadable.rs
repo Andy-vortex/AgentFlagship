@@ -8,17 +8,24 @@ use std::cell::Cell;
 use axum::http::StatusCode;
 use rusqlite::{Connection, Transaction, TransactionBehavior, params};
 use serde::de::DeserializeOwned;
+use serde_json::{Value, json};
 
-use super::duty_block::clean;
+use super::duty_block::{clean, hidden};
+use super::known;
 use super::model::{self, Duties, Grants, Limits};
 use super::store::{self, Org, OrgError};
+use super::switched_off::{self, Note, Rule};
 use crate::error::{ApiError, ApiResult};
 use crate::util;
+use crate::world::validate::{is_allowed_at, is_emoji};
 
 /// 409 of everything that needs the organization and cannot read it.
 pub const CODE: &str = "ORG_UNREADABLE";
 /// What a session is told.
 pub const REFUSED: &str = "组织架构的数据读不出来，所以没有放行。在“设置 → 团队 → 组织架构”里能看到坏在哪里，也能关掉限制。";
+/// What a session is told when the organization can be read, but not the list of the members the user added: the
+/// settings do not open then either, so they are not named as the place where it can be seen.
+pub const REFUSED_WITHOUT_MEMBERS: &str = "自建成员的名单读不出来，分不清谁是谁，所以没有放行。要先把数据库文件修好，或者换回完好的一份；组织架构页还开着的话，也可以在那里点“关掉限制…”。";
 /// 409 of the same when the data was not reached this time, which says nothing about the data.
 pub const NOT_READ_CODE: &str = "ORG_NOT_READ";
 /// What a session is told then. Nothing is allowed either.
@@ -33,6 +40,11 @@ const SWITCH_DAMAGED: &str =
     "限制没有关掉，仍在生效：存总开关的那张表坏了，写不进去。可以在“设置 → 团队 → 组织架构”里点“修好开关并关掉限制”。";
 /// 409 when the user had the switch mended and that did not work, though the file as a whole can be written.
 pub const NOT_MENDED_CODE: &str = "ORG_SWITCH_NOT_MENDED";
+/// 409 when the switch stays on because of something else than itself: [`repair_switch`] asks for the switch alone.
+pub const SWITCH_NOT_REACHED_CODE: &str = "ORG_SWITCH_NOT_REACHED";
+const WITHOUT_MEMBERS: &str = "限制没有关掉，仍在生效：自建成员的名单读不出来，分不清谁是谁，所以限制现在对谁都不放行；组织架构本身读得出来。关总开关用不着这份名单，可以在组织架构页上方点“单独关掉限制…”。";
+const NOT_SAVED: &str =
+    "限制没有关掉，仍在生效：组织架构没有存上，坏的不是总开关那张表。可以在组织架构页上方点“单独关掉限制…”，那只写总开关。";
 /// How many places are named; the rest is counted.
 const NAMED: usize = 5;
 
@@ -56,6 +68,15 @@ enum Missed {
 
 /// The error of a question to the organization, in the user's words. The cause goes to the log only.
 pub fn refused(error: rusqlite::Error) -> ApiError {
+    refused_as(error, REFUSED)
+}
+
+/// The same of a question to the list of the members the user added.
+pub fn refused_without_members(error: rusqlite::Error) -> ApiError {
+    refused_as(error, REFUSED_WITHOUT_MEMBERS)
+}
+
+fn refused_as(error: rusqlite::Error, refused: &'static str) -> ApiError {
     let gone = match missed(&error) {
         Some(Missed::Busy) => false,
         Some(Missed::Disk) => DISK_FAILED.with(|failed| {
@@ -64,7 +85,7 @@ pub fn refused(error: rusqlite::Error) -> ApiError {
         }),
         None => true,
     };
-    let (told, code) = if gone { (REFUSED, CODE) } else { (NOT_READ, NOT_READ_CODE) };
+    let (told, code) = if gone { (refused, CODE) } else { (NOT_READ, NOT_READ_CODE) };
     let mut error = ApiError::from(error).retold(told, code);
     error.status = StatusCode::CONFLICT;
     error
@@ -97,7 +118,7 @@ pub(super) fn limits_hold(conn: &Connection) -> rusqlite::Result<bool> {
 }
 
 /// The stored organization, or 409 with what is damaged and, in `limits`, whether it holds everybody up
-/// now (`on`) or not (`off`).
+/// now (`on`) or not (`off`). With `on` goes which parts can be read, for the question before they go off.
 pub fn load(conn: &Connection, enforceable: bool) -> ApiResult<Org> {
     let org = store::load(conn).inspect(|_| was_read());
     org.map_err(|error| {
@@ -111,7 +132,23 @@ pub fn load(conn: &Connection, enforceable: bool) -> ApiResult<Org> {
         told.message = format!("组织架构的数据读不出来：{what}。");
         // A switch that cannot be read counts as on, as it does for whoever asks for permission.
         let on = limits_hold(conn).unwrap_or(true);
-        told.with("limits", if on && enforceable { "on" } else { "off" })
+        let told = told.with("limits", if on && enforceable { "on" } else { "off" });
+        let told = if on && enforceable { told.with("readable", readable(conn)) } else { told };
+        match switched_off::read(conn) {
+            Some(note) => told.with("switchedOff", json!(note)),
+            None => told,
+        }
+    })
+}
+
+/// `OrgReadable`: each part, read by itself.
+fn readable(conn: &Connection) -> Value {
+    json!({
+        "switch": limits_hold(conn).is_ok(),
+        "rules": kept(conn).lost().is_empty(),
+        "positions": store::positions(conn).is_ok(),
+        "departments": store::departments(conn).is_ok(),
+        "members": store::members(conn).is_ok(),
     })
 }
 
@@ -162,6 +199,9 @@ pub fn switch_off(conn: &mut Connection) -> ApiResult<()> {
     match store::load(&tx) {
         Ok(org) if !org.draft.members.iter().any(|m| org.draft.is_lost(m)) => {
             was_read();
+            if let Some(told) = without_members(&tx) {
+                return Err(told);
+            }
             let why = "组织架构现在读得出来，也没有人的职位找不到，这次没有改动。请刷新后在页面里开关限制。";
             return Err(ApiError::conflict(why, Some("REVISION_CONFLICT")));
         }
@@ -171,12 +211,21 @@ pub fn switch_off(conn: &mut Connection) -> ApiResult<()> {
     }
     // A page that could not be read spoils the transaction it was read in: nothing could be written there any more.
     drop(tx);
-    let tx = begin(conn).map_err(still_on)?;
-    match write_off(&tx).and_then(|()| tx.commit()) {
+    match apply(conn, |tx| Ok(write_off(tx)?.then(|| Note::new(false, RULES.to_vec())))) {
         // They are off already, though nothing could be written.
         Err(_) if limits_hold(conn).is_ok_and(|on| !on) => Ok(()),
         done => done.map_err(still_on),
     }
+}
+
+/// While limits hold, the organization can be read and the list of the members the user added cannot, nobody is let
+/// through: what the user is told who wants the limits off and did not ask for the switch alone.
+pub fn without_members(conn: &Connection) -> Option<ApiError> {
+    if !limits_hold(conn).is_ok_and(|on| on) || store::load(conn).is_err() {
+        return None;
+    }
+    let error = known::twins(conn).err()?;
+    Some(if is_busy(&error) { refused(error) } else { conflict(error, WITHOUT_MEMBERS, SWITCH_NOT_REACHED_CODE) })
 }
 
 /// The other half of the way out, for a switch that takes no writing. The user confirms it apart from
@@ -191,22 +240,45 @@ pub fn repair_switch(conn: &mut Connection) -> ApiResult<()> {
         _ => (),
     }
     let kept = kept(conn);
-    let tx = begin(conn).map_err(not_mended)?;
-    match write_off(&tx).and_then(|()| tx.commit()) {
+    match apply(conn, |tx| Ok(Some(Note::new(true, if write_off(tx)? { RULES.to_vec() } else { Vec::new() })))) {
         Ok(()) => return Ok(()),
         Err(error) if is_busy(&error) => return Err(refused(error)),
         Err(_) => (),
     }
-    let tx = begin(conn).map_err(not_mended)?;
-    rebuild(&tx, kept).and_then(|()| tx.commit()).map_err(not_mended)
+    let rebuilt = apply(conn, |tx| rebuild(tx, &kept).map(|()| Some(Note::new(true, kept.lost()))));
+    rebuilt.map_err(|error| not_mended(conn, error))
+}
+
+/// Does `work`, which switches the limits off, and writes the note it gives in the same transaction. A file that
+/// takes the one and not the other still gets the switch: the way out does not hang on what is told of it.
+fn apply(conn: &mut Connection, work: impl Fn(&Connection) -> rusqlite::Result<Option<Note>>) -> rusqlite::Result<()> {
+    let tx = begin(conn)?;
+    let Some(note) = work(&tx)? else { return tx.commit() };
+    if switched_off::write(&tx, &note).and_then(|()| tx.commit()).is_ok() {
+        return Ok(());
+    }
+    let tx = begin(conn)?;
+    work(&tx)?;
+    tx.commit()
 }
 
 /// A save that was to switch the limits off and failed: while they hold, the way out is told with it.
 pub fn or_still_on<T>(conn: &Connection, done: Result<T, OrgError>) -> ApiResult<Result<T, OrgError>> {
     match done {
-        Err(OrgError::Sql(error)) if !is_busy(&error) && limits_hold(conn).is_ok_and(|on| on) => Err(still_on(error)),
+        Err(OrgError::Sql(error)) if !is_busy(&error) && limits_hold(conn).is_ok_and(|on| on) => {
+            Err(if !takes_nothing(&error) && takes_the_switch(conn) {
+                conflict(error, NOT_SAVED, SWITCH_NOT_REACHED_CODE)
+            } else {
+                still_on(error)
+            })
+        }
         done => Ok(done),
     }
+}
+
+/// Whether the switch alone could be written. Nothing stays written.
+fn takes_the_switch(conn: &Connection) -> bool {
+    conn.unchecked_transaction().is_ok_and(|tx| write_off(&tx).is_ok())
 }
 
 fn is_busy(error: &rusqlite::Error) -> bool {
@@ -217,13 +289,15 @@ fn begin(conn: &mut Connection) -> rusqlite::Result<Transaction<'_>> {
     conn.transaction_with_behavior(TransactionBehavior::Immediate)
 }
 
-fn write_off(tx: &Connection) -> rusqlite::Result<()> {
+/// Whether the row was not there and is another one now, with both rules off.
+fn write_off(tx: &Connection) -> rusqlite::Result<bool> {
     let now = util::now_ms();
-    if tx.execute("UPDATE org_settings SET enforced = 0, revision = revision + 1, updated_at = ?1 WHERE id = 1", [now])? == 0 {
+    let anew = tx.execute("UPDATE org_settings SET enforced = 0, revision = revision + 1, updated_at = ?1 WHERE id = 1", [now])? == 0;
+    if anew {
         // The revision that was lost is not known; the time is above any that was reached by saving.
         tx.execute("INSERT INTO org_settings (id, enforced, revision, updated_at) VALUES (1, 0, ?1, ?1)", [now])?;
     }
-    reads_off(tx)
+    reads_off(tx).map(|()| anew)
 }
 
 /// What was written is what counts: a write that took no hold is none.
@@ -231,27 +305,36 @@ fn reads_off(tx: &Connection) -> rusqlite::Result<()> {
     if limits_hold(tx)? { Err(rusqlite::Error::StatementChangedRows(0)) } else { Ok(()) }
 }
 
+const RULES: [Rule; 2] = [Rule::SubtreeDispatch, Rule::ReviewerOutranks];
+
 /// What a new table takes over from the one that is set aside: each where it can be read.
 struct Kept {
-    subtree: bool,
-    outranks: bool,
+    /// In the order of [`RULES`].
+    rules: [Option<bool>; 2],
     revision: Option<i64>,
+}
+
+impl Kept {
+    /// The rules that could not be read.
+    fn lost(&self) -> Vec<Rule> {
+        RULES.into_iter().zip(self.rules).filter(|(_, kept)| kept.is_none()).map(|(rule, _)| rule).collect()
+    }
 }
 
 fn kept(conn: &Connection) -> Kept {
     let read = |column: &str| conn.query_row(&format!("SELECT {column} FROM org_settings WHERE id = 1"), [], |r| r.get::<_, i64>(0)).ok();
+    let rule = |column: &str| read(column).filter(|value| (0..=1).contains(value)).map(|value| value == 1);
     Kept {
-        subtree: read("rule_subtree_dispatch") == Some(1),
-        outranks: read("rule_reviewer_outranks") == Some(1),
+        rules: [rule("rule_subtree_dispatch"), rule("rule_reviewer_outranks")],
         revision: read("revision").filter(|r| (1..i64::MAX).contains(r)),
     }
 }
 
 /// Reads nothing of the old table.
-fn rebuild(tx: &Connection, kept: Kept) -> rusqlite::Result<()> {
+fn rebuild(tx: &Connection, kept: &Kept) -> rusqlite::Result<()> {
     let now = util::now_ms();
-    let Kept { subtree, outranks, revision } = kept;
-    let revision = revision.map_or(now, |r| r + 1);
+    let [subtree, outranks] = kept.rules.map(|rule| rule.unwrap_or(false));
+    let revision = kept.revision.map_or(now, |r| r + 1);
     let there = "SELECT count(*) FROM sqlite_schema WHERE type = 'table' AND name = 'org_settings'";
     if tx.query_row(there, [], |r| r.get::<_, i64>(0))? > 0 {
         tx.execute_batch(&format!("ALTER TABLE org_settings RENAME TO org_settings_damaged_{now}"))?;
@@ -283,7 +366,7 @@ fn takes_nothing(error: &rusqlite::Error) -> bool {
 }
 
 /// Mending did not work, and nothing was changed. The disk is to blame only where it is.
-fn not_mended(error: rusqlite::Error) -> ApiError {
+pub(super) fn not_mended(conn: &Connection, error: rusqlite::Error) -> ApiError {
     use rusqlite::ErrorCode::*;
     if is_busy(&error) || takes_nothing(&error) {
         return still_on(error);
@@ -293,7 +376,7 @@ fn not_mended(error: rusqlite::Error) -> ApiError {
         Some(DatabaseCorrupt | NotADatabase) => {
             "数据库文件坏得不止存总开关的那张表，新的表写不进去。再点一次也没有用，要换回一份完好的数据库文件".into()
         }
-        _ => match in_the_way(&error.to_string()) {
+        _ => match in_the_way(conn, &error.to_string()) {
             Some(what) => format!("数据库里的{what}本身有错，数据库因此不让换掉存总开关的那张表。要先改好或删掉它，再点一次"),
             None => "数据库不接受这一步，具体原因写在内核日志里。再点一次多半也一样".into(),
         },
@@ -301,17 +384,34 @@ fn not_mended(error: rusqlite::Error) -> ApiError {
     conflict(error, format!("限制没有关掉，仍在生效：开关没有修好，什么都没有改。{why}。"), NOT_MENDED_CODE)
 }
 
-/// The view or trigger for which SQLite refused to rename a table, by its message `error in view x: …`.
-fn in_the_way(error: &str) -> Option<String> {
+/// The view or trigger for which SQLite refused to rename a table, by its message `error in view x: …`. A name can
+/// hold anything, a colon too, so it is one of those there are and is not cut out of the message.
+fn in_the_way(conn: &Connection, error: &str) -> Option<String> {
     let (_, rest) = error.split_once("error in ")?;
     let (kind, rest) = rest.split_once(' ')?;
-    let kind = match kind {
+    let told = match kind {
         "view" => "视图",
         "trigger" => "触发器",
         _ => return None,
     };
-    let name = rest.split(" after rename").next()?.split(": ").next()?;
-    Some(format!("{kind}“{}”", clean(name, model::POSITION_NAME.1)))
+    let mut there = conn.prepare("SELECT name FROM sqlite_schema WHERE type = ?1").ok()?;
+    let names: Vec<String> = there.query_map([kind], |r| r.get(0)).ok()?.filter_map(Result::ok).collect();
+    let is_named =
+        |name: &String| rest.strip_prefix(name.as_str()).is_some_and(|after| after.starts_with(": ") || after.starts_with(" after "));
+    let name = names.iter().filter(|name| is_named(name)).max_by_key(|name| name.len())?;
+    Some(format!("{told}“{}”", whole(name)))
+}
+
+/// `name` as it is, to the last character, since the user has to find it. What shows nothing or turns the text around
+/// it is written out (`\u{202e}`).
+fn whole(name: &str) -> String {
+    let chars: Vec<char> = name.chars().collect();
+    let shows = |at: usize| {
+        let after_emoji = chars[at] == '\u{FE0F}' && at > 0 && is_emoji(chars[at - 1]);
+        is_allowed_at(&chars, at) && (after_emoji || !hidden(chars[at]))
+    };
+    let one = |at: usize| if shows(at) { chars[at].to_string() } else { chars[at].escape_unicode().to_string() };
+    (0..chars.len()).map(one).collect()
 }
 
 fn conflict(error: rusqlite::Error, told: impl Into<String>, code: &'static str) -> ApiError {

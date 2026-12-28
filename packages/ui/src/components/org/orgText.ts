@@ -15,8 +15,9 @@ export const ORG_TEXT = {
   active: '职位限制：已生效',
   unreadable: '组织架构的数据坏了，读不出来',
   unreadableOn: '限制正开着，读不出来就一律不放行：现在不能新建对话，主控不能规划也不能复核。你可以先关掉限制。',
+  unreadableUnsure: '总开关也读不出来，不知道限制原来是开是关，一律按开着算：现在不能新建对话，主控不能规划也不能复核。你可以先关掉限制。',
   unreadableOff: '限制没有生效，成员照常干活。只是这一页打不开，也不能保存、导入或导出。',
-  unreadableKept: '坏掉的数据没有动过；限制只会由你来关，不会自己关掉。数据修好以后，这一页才能用。',
+  unreadableKept: '坏掉的数据不会自己改动；限制也只会由你来关，不会自己关掉。数据修好以后，这一页才能用。',
   notEnforceable: '这一版还不能让职位限制生效，权限和分工说明可以先写好。',
   inactiveTag: '未生效',
   onlyYou: '任何职位都不能替你点头，头衔是「董事长」也一样：等你确认的方案、命令和插件的授权，都只认你自己的操作。',
@@ -40,6 +41,9 @@ export const ORG_TEXT = {
   imported: '已导入。职位限制：未生效。',
   importedNothing: '没有变化：按你的勾选，导入的结果和现在的组织架构一样，所以什么都没有保存。',
 } as const;
+
+/** The two rules of the company, as the page calls them. */
+export const RULE_NAME = { subtreeDispatch: '主控只能把活派给自己的下属', reviewerOutranks: '复核人的职级要高过所有干活的人' } as const;
 
 /** What depends on whether the restrictions are in effect (OrgSnapshot.enforced). Each page shows what is true now. */
 export interface OrgStateText {

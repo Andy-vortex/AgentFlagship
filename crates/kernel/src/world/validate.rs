@@ -101,12 +101,12 @@ fn never_allowed(c: char) -> bool {
 }
 
 /// The emoji ranges a zero width joiner may join.
-fn is_emoji(c: char) -> bool {
+pub fn is_emoji(c: char) -> bool {
     matches!(c, '\u{2190}'..='\u{2BFF}' | '\u{1F000}'..='\u{1FAFF}')
 }
 
 /// Whether `chars[i]` is allowed where it stands (see the module comment).
-fn is_allowed_at(chars: &[char], i: usize) -> bool {
+pub fn is_allowed_at(chars: &[char], i: usize) -> bool {
     let c = chars[i];
     if c == ZWJ {
         let before = i.checked_sub(1).map(|j| chars[j]);

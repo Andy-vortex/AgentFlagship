@@ -175,7 +175,10 @@ async fn damaged_data_is_shown_and_its_limits_can_be_switched_off() {
     };
     let sentence = "组织架构的数据读不出来：职位“员工”的权限读不懂；成员“codex”的个人限制读不懂。";
     for (enforceable, limits) in [(true, "on"), (false, "off")] {
-        let expected = json!({ "error": sentence, "code": "ORG_UNREADABLE", "limits": limits });
+        let mut expected = json!({ "error": sentence, "code": "ORG_UNREADABLE", "limits": limits });
+        if enforceable {
+            expected["readable"] = json!({ "switch": true, "rules": true, "positions": false, "departments": true, "members": false });
+        }
         assert_eq!(told(current(&state, enforceable).await.unwrap_err()).await, expected);
         assert_eq!(told(edit(&state, body.to_string().as_bytes(), enforceable).await.unwrap_err()).await, expected);
         assert_eq!(told(bring_in(&state, import.to_string().as_bytes(), enforceable).await.unwrap_err()).await, expected);
@@ -781,6 +784,58 @@ async fn a_switch_that_takes_no_writing_is_told_by_the_save_and_mended_only_when
     assert!(stored(&state).await.draft.enforced);
     assert_eq!(click(&state, Some("true")).await, None);
     assert!(!stored(&state).await.draft.enforced);
+}
+
+// Without the list of members no save goes through, also not the one that is to switch the limits off: that one is told
+// that they still hold, why, and that the switch alone can go off. Any other is told as before.
+#[tokio::test]
+async fn switching_off_without_the_list_of_members_says_what_helps() {
+    let (_dir, state) = test_state("org-routes-no-list");
+    sql(&state, "UPDATE org_settings SET enforced = 1").await;
+    let mut body = request(&state).await;
+    state
+        .db
+        .call(|conn| Ok(conn.execute_batch("PRAGMA foreign_keys = OFF; ALTER TABLE custom_agents RENAME TO elsewhere")?))
+        .await
+        .unwrap();
+    body["enforced"] = json!(true);
+    assert_eq!(edit(&state, body.to_string().as_bytes(), true).await.unwrap_err().code, Some("INTERNAL_ERROR"));
+    body["enforced"] = json!(false);
+    assert_eq!(edit(&state, body.to_string().as_bytes(), false).await.unwrap_err().code, Some("INTERNAL_ERROR"));
+    let error = edit(&state, body.to_string().as_bytes(), true).await.unwrap_err();
+    assert_eq!((error.status, error.code), (StatusCode::CONFLICT, Some("ORG_SWITCH_NOT_REACHED")));
+    assert!(error.message.contains("自建成员的名单读不出来") && error.message.contains("单独关掉限制"), "{}", error.message);
+    assert_eq!(click(&state, None).await, Some("ORG_SWITCH_NOT_REACHED"));
+    assert!(stored(&state).await.draft.enforced);
+    assert_eq!(click(&state, Some("true")).await, None);
+    assert!(!stored(&state).await.draft.enforced);
+}
+
+// Every answer that carries the organization tells it for as long as the limits are off, and the save that turns them on
+// ends it.
+#[tokio::test]
+async fn that_the_limits_went_off_with_a_rule_lost_stays_told() {
+    let (_dir, state) = test_state("org-routes-told");
+    assert_eq!(current(&state, true).await.unwrap().get("switchedOff"), None);
+    sql(&state, "UPDATE org_settings SET enforced = 1, rule_subtree_dispatch = 1").await;
+    sql(&state, "DELETE FROM org_settings").await;
+    state.db.call(switch_off).await.unwrap();
+    let told = current(&state, true).await.unwrap()["switchedOff"].clone();
+    assert_eq!((&told["repaired"], &told["rulesLost"]), (&json!(false), &json!(["subtreeDispatch", "reviewerOutranks"])));
+    let mut body = request(&state).await;
+    body["rules"]["subtreeDispatch"] = json!(true);
+    let (status, answer, event) = put(&state, &body, true).await;
+    assert_eq!((status, &answer["switchedOff"]), (StatusCode::OK, &told));
+    assert_eq!(event.unwrap()["org"]["switchedOff"], told);
+    let mut body = request(&state).await;
+    body["enforced"] = json!(true);
+    body["acknowledge"] = json!(super::diagnose::SEVERITY.map(|(code, _)| code));
+    let (status, answer, _) = put(&state, &body, true).await;
+    assert_eq!((status, answer.get("switchedOff")), (StatusCode::OK, None), "{answer}");
+    let mut body = request(&state).await;
+    body["enforced"] = json!(false);
+    let (status, answer, _) = put(&state, &body, true).await;
+    assert_eq!((status, answer.get("switchedOff")), (StatusCode::OK, None), "that was another time");
 }
 
 // Who could be another member may do nothing, so the check counts on neither of them.

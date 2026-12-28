@@ -2,7 +2,7 @@
 // (components/org) and the 3D office (office3d/logic/positions.ts). Never optimistic: a change shows as
 // saved only after the local service answered.
 import { create } from 'zustand';
-import type { OrgCheckResponse, OrgDiagnostic, OrgPayDifference, OrgPayRow, OrgPreset, OrgProblem, OrgSnapshot, PutOrgRequest } from '@agent-office/shared';
+import type { OrgCheckResponse, OrgDiagnostic, OrgPayDifference, OrgPayRow, OrgPreset, OrgProblem, OrgReadable, OrgSnapshot, OrgSwitchedOff, PutOrgRequest } from '@agent-office/shared';
 import { explainAny, kernelHttpError, type KernelError } from '../api/errors.ts';
 import { getOrgAdapter, type OrgApiError, type OrgResult } from './api.ts';
 import { contentsOf, importedPart, isImported, storedPart, type Part } from './contents.ts';
@@ -63,6 +63,10 @@ export interface OrgStoreState {
   error: KernelError | null;
   /** The stored data is damaged (then `org` is null): whether its limits hold everybody up now. */
   unreadable: 'on' | 'off' | null;
+  /** Of the damaged data while its limits hold: which parts can be read. Null: nobody said. */
+  readable: OrgReadable | null;
+  /** The limits went off in spite of damage; the kernel tells it until they are on again. */
+  switchedOff: OrgSwitchedOff | null;
   /** Stays until the next try, a read that says otherwise changes `now`, or the user has seen it. */
   switchProblem: OrgSwitchProblem | null;
   /** Stays until it is known and seen, or something else is written. Follows what is read later. */
@@ -92,7 +96,7 @@ export interface OrgStoreState {
   dismissSwitch(): void;
   /**
    * Turns the limits off while the organization cannot be read, or not saved because a position is gone; null as in
-   * settleSwitch. `repair`: also when the switch takes no writing (ORG_SWITCH_DAMAGED), which the user confirms apart.
+   * settleSwitch. `repair`: the switch alone, also when it takes no writing (ORG_SWITCH_DAMAGED, ORG_SWITCH_NOT_REACHED), which the user confirms apart.
    */
   switchOff(repair?: boolean): Promise<KernelError | null>;
   /** A snapshot from anywhere (answer or ORG_UPDATED): kept unless it is older than the one held. */
@@ -118,7 +122,7 @@ const verdict = (about: Unanswered, org: OrgSnapshot, found: Found | null): Pick
   return { now, part: now === 'moved' ? found!.part : null, org: now === 'unknown' ? null : org };
 };
 
-const initial = { status: 'idle' as OrgStatus, org: null, error: null, unreadable: null, switchProblem: null, doubt: null, writing: null, presets: null, enforceable: false };
+const initial = { status: 'idle' as OrgStatus, org: null, error: null, unreadable: null, readable: null, switchedOff: null, switchProblem: null, doubt: null, writing: null, presets: null, enforceable: false };
 
 export const useOrgStore = create<OrgStoreState>((set, get) => {
   const unavailable = () => set({ ...initial, status: 'unavailable' });
@@ -129,7 +133,7 @@ export const useOrgStore = create<OrgStoreState>((set, get) => {
     // What is on screen is not what is stored any more, and its switch would not work.
     if (error.limits) {
       nowThey(error.limits);
-      return set({ org: null, error: error.error, status: 'error', unreadable: error.limits });
+      return set({ org: null, error: error.error, status: 'error', unreadable: error.limits, readable: error.readable ?? null, switchedOff: error.switchedOff ?? null });
     }
     // A failed refresh keeps what is on screen; only a failed first load is an error page.
     set((s) => ({ error: error.error, status: s.org ? 'ready' : 'error' }));
@@ -287,7 +291,7 @@ export const useOrgStore = create<OrgStoreState>((set, get) => {
     receive(org) {
       const held = get().org;
       if (held && org.revision < held.revision) return;
-      set({ org, status: 'ready', error: null, unreadable: null });
+      set({ org, status: 'ready', error: null, unreadable: null, readable: null, switchedOff: org.switchedOff ?? null });
       nowThey(org.enforced ? 'on' : 'off');
       const doubt = get().doubt;
       if (!doubt || !unanswered || get().writing || doubt.now === 'stored') return;

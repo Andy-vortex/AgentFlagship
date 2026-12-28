@@ -1175,6 +1175,25 @@ with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_
         assert (kept, db.execute('SELECT enforced FROM org_settings').fetchone()[0]) == (1, 0)
         db.close()
         page.unroute('**/api/org')
+        # What went off stays told: over a reload, on a narrow window, and until it is seen.
+        told = tid('org-switched-off')
+        expect(told).to_contain_text('全公司的两条规则没有因此改变')
+        by_hand("DROP TRIGGER IF EXISTS stuck; UPDATE org_settings SET enforced = 1; DELETE FROM org_settings")
+        assert page.request.fetch(url + 'api/org/switch-off', method='POST', headers=auth).status == 204
+        open_org()
+        expect(told).to_contain_text('职位限制现在是关着的')
+        expect(told).to_contain_text('当时读不出来，已经记成关着；原来是开是关，不知道')
+        expect(told.locator('svg.lucide-triangle-alert')).to_have_count(1)
+        expect(tid('org-switched-off-seen')).not_to_be_focused()
+        shots_of('org-switched-off', told)
+        page.set_viewport_size({'width': 390, 'height': 844})
+        box = told.bounding_box()
+        assert box['x'] >= 0 and box['x'] + box['width'] <= 390, box
+        page.set_viewport_size({'width': 1440, 'height': 900})
+        tid('org-switched-off-seen').click()
+        expect(told).to_have_count(0)
+        open_org()
+        expect(told).to_have_count(0)
         print('PASS a switch that takes no writing is told as still on, and goes off once its repair is confirmed', flush=True)
 
         assert not errors, errors

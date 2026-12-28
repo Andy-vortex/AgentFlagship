@@ -423,6 +423,8 @@ describe('the organization', { skip }, () => {
     const mended = await get(kernel);
     assert.equal(mended.enforced, false);
     assert.deepEqual(mended.members, whole.members);
+    assert.equal('switchedOff' in whole, false);
+    assert.deepEqual([mended.switchedOff.repaired, mended.switchedOff.rulesLost], [false, ['subtreeDispatch', 'reviewerOutranks']]);
     const late = await switchOff(kernel);
     assert.deepEqual([late.status, late.body.code], [409, 'REVISION_CONFLICT']);
     assert.deepEqual(await get(kernel), mended);
@@ -497,6 +499,7 @@ describe('the organization', { skip }, () => {
     const mended = await get(kernel);
     assert.equal(mended.enforced, false);
     assert.deepEqual([mended.rules, mended.positions, mended.members], [before.rules, before.positions, before.members]);
+    assert.deepEqual([mended.switchedOff.repaired, mended.switchedOff.rulesLost], [true, []], 'both could be read');
     assert.equal((await put(kernel, requestOf(mended))).status, 200, 'and it can be saved again');
     await kernel.stop();
     assert.deepEqual(rows(kernel.home), { ...held, enforced: 0 });
@@ -530,6 +533,7 @@ describe('the organization', { skip }, () => {
     for (const time of ['at once', 'after a start']) {
       const org = await get(kernel);
       assert.deepEqual([org.enforced, org.positions], [false, before.positions], time);
+      assert.deepEqual([org.switchedOff.repaired, org.switchedOff.rulesLost], [true, ['subtreeDispatch', 'reviewerOutranks']], time);
       await kernel.stop();
       await again();
     }

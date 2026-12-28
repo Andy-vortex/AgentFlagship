@@ -1,7 +1,7 @@
 // Client for the organization routes (packages/shared/src/org.ts ORG_ROUTES). The only place that
 // decides between the real local service, "not served yet" and the fake one in fakeServer.ts.
 import type {
-  ApiErrorResponse, OrgCheckResponse, OrgDiagnostic, OrgExportDocument, OrgImportRequest, OrgPayDifference, OrgPresetCatalog, OrgProblem, OrgSnapshot, PutOrgRequest,
+  ApiErrorResponse, OrgCheckResponse, OrgDiagnostic, OrgExportDocument, OrgImportRequest, OrgPayDifference, OrgPresetCatalog, OrgProblem, OrgReadable, OrgSnapshot, OrgSwitchedOff, PutOrgRequest,
 } from '@agent-office/shared';
 import { ORG_ROUTES } from '@agent-office/shared/org';
 import { kernelHttpError, kernelTransportError, type KernelError } from '../api/errors.ts';
@@ -27,7 +27,18 @@ export type OrgApiError =
   /** No organization routes: ORG_SERVED is false, or a kernel without them (404 without a code, 501). */
   | { kind: 'unavailable' }
   /** Anything else, ready for describeFailure(). `code`, `path` and `problems` (400 INVALID_ORG: which field of what was sent, and every fault) are the kernel's. */
-  | { kind: 'failed'; code: string | null; error: KernelError; path?: string; problems?: OrgProblem[]; limits?: 'on' | 'off'; diagnostics?: OrgDiagnostic[]; payDifferences?: OrgPayDifference[] };
+  | { kind: 'failed'; code: string | null; error: KernelError } & OrgFailureMore;
+
+interface OrgFailureMore {
+  path?: string;
+  problems?: OrgProblem[];
+  /** The stored data is damaged: whether its limits hold; with 'on', which parts can be read. */
+  limits?: 'on' | 'off';
+  readable?: OrgReadable;
+  switchedOff?: OrgSwitchedOff;
+  diagnostics?: OrgDiagnostic[];
+  payDifferences?: OrgPayDifference[];
+}
 
 export type OrgResult<T> = { ok: true; value: T } | { ok: false; error: OrgApiError };
 
@@ -75,11 +86,11 @@ async function inTime<T>(work: (signal: AbortSignal) => Promise<T>): Promise<T> 
   }
 }
 
-const failed = (error: KernelError, more: { path?: string; problems?: OrgProblem[]; limits?: 'on' | 'off'; diagnostics?: OrgDiagnostic[]; payDifferences?: OrgPayDifference[] } = {}): OrgApiError =>
+const failed = (error: KernelError, more: OrgFailureMore = {}): OrgApiError =>
   ({ kind: 'failed', code: error.code ?? null, error, ...more });
 
 async function readError(res: Response): Promise<OrgApiError> {
-  let body: (Partial<ApiErrorResponse> & { path?: unknown; problems?: unknown; limits?: unknown; diagnostics?: unknown; payDifferences?: unknown }) | undefined;
+  let body: (Partial<ApiErrorResponse> & { path?: unknown; problems?: unknown; limits?: unknown; readable?: unknown; switchedOff?: unknown; diagnostics?: unknown; payDifferences?: unknown }) | undefined;
   try {
     body = (await res.json()) as typeof body;
   } catch {
@@ -92,6 +103,8 @@ async function readError(res: Response): Promise<OrgApiError> {
     ...(typeof body?.path === 'string' ? { path: body.path } : {}),
     // What is not said is taken for the worse: then the way out is offered.
     ...(code === 'ORG_UNREADABLE' ? { limits: body?.limits === 'off' ? 'off' : 'on' } : {}),
+    ...(body?.readable && typeof body.readable === 'object' ? { readable: body.readable as OrgReadable } : {}),
+    ...(body?.switchedOff && typeof body.switchedOff === 'object' ? { switchedOff: body.switchedOff as OrgSwitchedOff } : {}),
     ...(Array.isArray(body?.problems) ? { problems: (body.problems as OrgProblem[]).filter((p) => typeof p?.path === 'string' && typeof p.message === 'string') } : {}),
     ...(Array.isArray(body?.diagnostics) ? { diagnostics: body.diagnostics as OrgDiagnostic[] } : {}),
     ...(Array.isArray(body?.payDifferences) ? { payDifferences: body.payDifferences as OrgPayDifference[] } : {}),
