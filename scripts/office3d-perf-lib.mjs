@@ -311,42 +311,66 @@ function smallThingProblems({ small }) {
     : [`small things: ${drops} drops of sweat and ${folders} folders, ${drawn} drawn at once, meant to be ${MAX_SWEATING} and ${MAX_HANDOFFS}`];
 }
 
-/** A picture seen from the usual side reaches this far around its middle (degrees): half the diagonal of 30° of view. */
-const PICTURE_REACH = 21;
-/**
- * How many of these triangles (`points`: nine numbers each) face the camera at the least, wherever in the usual picture
- * they stand and however they are turned about their foot. Only what looks away may be left out of a picture
- * (scene/facing.ts), so with the thing in it a picture has at least these. `from`: the direction the camera stands in.
- */
-export function fewestFacing(points, from) {
-  const normals = [];
+/** How many of these triangles (`points`: nine numbers each, counter-clockwise from the front) look at a camera that stands at `eye`; one without a size looks nowhere. */
+export function facing(points, eye) {
+  let n = 0;
   for (let i = 0; i < points.length; i += 9) {
     const [ax, ay, az, bx, by, bz, cx, cy, cz] = points.slice(i, i + 9);
-    const n = [(by - ay) * (cz - az) - (bz - az) * (cy - ay), (bz - az) * (cx - ax) - (bx - ax) * (cz - az), (bx - ax) * (cy - ay) - (by - ay) * (cx - ax)];
-    const long = Math.hypot(...n);
-    if (long > 0) normals.push(n.map(v => v / long));
+    const normal = [(by - ay) * (cz - az) - (bz - az) * (cy - ay), (bz - az) * (cx - ax) - (bx - ax) * (cz - az), (bx - ax) * (cy - ay) - (by - ay) * (cx - ax)];
+    if (normal[0] * (eye[0] - ax) + normal[1] * (eye[1] - ay) + normal[2] * (eye[2] - az) > 0) n += 1;
   }
-  const rad = Math.PI / 180;
-  const usual = Math.atan2(from.y, Math.hypot(from.x, from.z)) / rad;
-  let least = Infinity;
-  for (let up = usual - PICTURE_REACH; up <= usual + PICTURE_REACH; up += 3) {
-    for (let turn = 0; turn < 360; turn += 3) {
-      const [x, y, z] = [Math.cos(up * rad) * Math.sin(turn * rad), Math.sin(up * rad), Math.cos(up * rad) * Math.cos(turn * rad)];
-      // What is seen exactly from its edge counts for neither side.
-      least = Math.min(least, normals.filter(n => n[0] * x + n[1] * y + n[2] * z > 1e-3).length);
-    }
-  }
-  return least;
+  return n;
 }
 
 /**
- * The piece that is looked at is really in the picture: in every frame while coming closer the view says it shows it, and
- * from the usual place the picture has at least the triangles of the piece and its marks that face it (`far`, fewestFacing) more than just before (`added`).
+ * The pixels of a picture these triangles cover, as `y * width + x` of the whole page: by plain geometry, whatever stands
+ * in front of them. `camera`: at `eye`, looking against `from` (a direction of length 1) with `fovDeg` from top to bottom,
+ * its canvas at `left`, `top` of a page `page` pixels wide.
+ */
+export function covered(points, { eye, from, fovDeg, left, top, width, height, page }) {
+  const flat = Math.hypot(from.x, from.z);
+  const right = [from.z / flat, 0, -from.x / flat];
+  const up = [from.y * right[2], from.z * right[0] - from.x * right[2], -from.y * right[0]];
+  const scale = height / 2 / Math.tan((fovDeg * Math.PI) / 360);
+  const dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+  const pixels = new Set();
+  for (let i = 0; i < points.length; i += 9) {
+    const [a, b, c] = [0, 3, 6].map(k => {
+      const to = eye.map((v, j) => points[i + k + j] - v);
+      const depth = -dot(to, [from.x, from.y, from.z]);
+      return [left + width / 2 + (dot(to, right) / depth) * scale, top + height / 2 - (dot(to, up) / depth) * scale];
+    });
+    const side = (p, q, x, y) => (q[0] - p[0]) * (y - p[1]) - (q[1] - p[1]) * (x - p[0]);
+    const [xs, ys] = [0, 1].map(k => [a, b, c].map(p => p[k]));
+    for (let y = Math.max(top, Math.floor(Math.min(...ys))); y <= Math.min(top + height - 1, Math.max(...ys)); y++) {
+      for (let x = Math.max(left, Math.floor(Math.min(...xs))); x <= Math.min(left + width - 1, Math.max(...xs)); x++) {
+        const s = [side(a, b, x + 0.5, y + 0.5), side(b, c, x + 0.5, y + 0.5), side(c, a, x + 0.5, y + 0.5)];
+        if (s.every(v => v > 0) || s.every(v => v < 0)) pixels.add(y * page + x);
+      }
+    }
+  }
+  return pixels;
+}
+
+/**
+ * The piece that is looked at is really in the picture. In every frame while coming closer the view says it shows it. The
+ * scene itself is seen from the usual view (`zone`), and a step beside that, held against the same picture without the
+ * piece (`moved`: how far apart the two cameras are):
+ *   - `added` triangles more were drawn, exactly the `faces` of the piece and its marks that look at this very camera and
+ *     `left` that look away and are sent all the same (scene/facing.ts cuts its list at both ends, not in between);
+ *   - of the `pixels` where the piece itself is by geometry more than half have `changed`: with nothing in front of it
+ *     nearly all do, behind something none. What is counted above is counted hidden or not.
  */
 function lookingProblems({ name, looking, frames }) {
   if (!looking?.id) return ['looking: at nothing'];
-  if (name.endsWith('coming closer')) return looking.frames > 0 && looking.frames === frames ? [] : [`looking: at ${looking.id} in ${looking.frames} of ${frames} frames`];
-  return looking.far > 0 && looking.added >= looking.far ? [] : [`looking: ${looking.id} is not in the picture: ${looking.added} triangles more than before, it has ${looking.far}`];
+  const { id, zone, moved, added, faces, left, pixels, changed } = looking;
+  if (name.endsWith('coming closer')) return looking.frames > 0 && looking.frames === frames ? [] : [`looking: at ${id} in ${looking.frames} of ${frames} frames`];
+  const problems = [];
+  if (zone !== 'home') problems.push(`looking: the camera is at ${zone}, not at home`);
+  if (moved !== 0) problems.push(`looking: the camera is ${moved} m from where it was without ${id}`);
+  if (!(faces > 0 && left >= 0 && added === faces + left)) problems.push(`looking: ${id} is not in the picture as it is: ${added} triangles more than without it, not the ${faces} that face the camera and ${left} between them`);
+  if (!(pixels > 0 && changed > pixels / 2)) problems.push(`looking: ${id} is not to be seen: ${changed} of its ${pixels} pixels are other than without it`);
+  return problems;
 }
 
 /** Every scene of a report with what is wrong in it, worked out anew from the numbers in the report. */

@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { FRAME_MS, PATHS, fewestFacing, stepClock } from './office3d-perf-lib.mjs';
+import { FRAME_MS, PATHS, covered, facing, stepClock } from './office3d-perf-lib.mjs';
 import { settled } from '../packages/ui/src/office3d/logic/frameStats.ts';
 import { SCENES, STEADY_FRAMES, STEADY_KEYS, STEADY_MS, STEADY_RULE, cheapPicture, compareScenes, judgeReport, quietFrames, reportScenes, sceneTimes, watchQuiet } from './office3d-perf-lib.mjs';
 
@@ -183,7 +183,7 @@ function reportWithoutWays(pieces = 65) {
     const more = { badges: { placed: 20, worn: 20, trianglesEach: 8 }, small: { drops: 6, folders: 2, drawn: 8 } };
     cases.push({ name, values: values(30700), ...more }, { name: `${name}, coming closer`, values: values(40000), places: [...near, ...party, ...zones[level].map(z => 'zone-' + z)], ...structuredClone(more) });
     const shop = `L${level} ${pieces} pieces, full dress and decor, all with badges, 6 drops of sweat and 2 folders, looking where the heaviest piece would stand`;
-    const looking = { id: 'furniture.teddy-bear', near: 900, far: 600, added: 610 };
+    const looking = { id: 'furniture.teddy-bear', near: 900, zone: 'home', moved: 0, added: 331, faces: 294, left: 37, pixels: 400, changed: 390 };
     cases.push({ name: shop, values: values(30760), ...structuredClone(more), looking: { ...looking } }, { name: `${shop}, coming closer`, values: values(40000), frames: 900, places: [...near, ...party, ...zones[level].map(z => 'zone-' + z)], ...structuredClone(more), looking: { ...looking, frames: 900 } });
   }
   // More triangles than any other scene may have.
@@ -383,22 +383,42 @@ test('office3d perf: the scene with every small thing fails with one drop of swe
   }
 });
 
-test('office3d perf: of a thing in the picture at least those triangles are counted that face the camera however it is turned', () => {
-  const from = { x: 6, y: 7, z: 8 };
-  /** Two triangles of a square around `n`, seen from where `n` points to. */
-  const side = (n, u, v) => {
-    const at = (a, b) => [0, 1, 2].map(k => n[k] + a * u[k] + b * v[k]);
-    return [at(-1, -1), at(1, -1), at(1, 1), at(-1, -1), at(1, 1), at(-1, 1)].flat();
-  };
+/** Two triangles of a square around `n`, two wide, seen from where `n` points to. */
+function sideOf(n, u, v) {
+  const at = (a, b) => [0, 1, 2].map(k => n[k] + a * u[k] + b * v[k]);
+  return [at(-1, -1), at(1, -1), at(1, 1), at(-1, -1), at(1, 1), at(-1, 1)].flat();
+}
+
+test('office3d perf: of a thing exactly those triangles are counted that look at the camera where it stands', () => {
   const [x, y, z] = [[1, 0, 0], [0, 1, 0], [0, 0, 1]];
   const less = a => a.map(v => -v);
-  const [top, bottom] = [side(y, z, x), side(less(y), x, z)];
-  const walls = [side(x, y, z), side(less(x), z, y), side(z, x, y), side(less(z), y, x)];
-  assert.equal(fewestFacing(top, from), 2, 'the top is always seen');
-  assert.equal(fewestFacing(bottom, from), 0, 'the bottom never');
-  assert.equal(fewestFacing(walls[0], from), 0, 'one wall may be on the other side');
-  assert.equal(fewestFacing([...top, ...bottom, ...walls.flat()], from), 4, 'of a box the top and one wall');
-  assert.equal(fewestFacing([...top, 0, 0, 0, 0, 0, 0, 0, 0, 0], from), 2, 'a triangle without a size counts for nothing');
+  const box = [sideOf(y, z, x), sideOf(less(y), x, z), sideOf(x, y, z), sideOf(less(x), z, y), sideOf(z, x, y), sideOf(less(z), y, x)];
+  const sides = eye => box.map(points => facing(points, eye));
+  assert.deepEqual(sides([6, 7, 8]), [2, 0, 2, 0, 2, 0], 'the top and two walls');
+  assert.deepEqual(sides([-6, 7, 0.5]), [2, 0, 0, 2, 0, 0], 'from in front of one wall not the walls beside it, though the camera is off its middle');
+  assert.deepEqual(sides([1, 7, 0]), [2, 0, 0, 0, 0, 0], 'a wall seen from its edge does not look at the camera');
+  assert.equal(facing(box.flat(), [6, 7, 8]), 6);
+  assert.equal(facing([...box[0], 0, 0, 0, 0, 0, 0, 0, 0, 0], [6, 7, 8]), 2, 'a triangle without a size looks nowhere');
+});
+
+test('office3d perf: a thing covers the pixels where the camera sees it, and only those of the canvas', () => {
+  const front = sideOf([0, 0, 1], [1, 0, 0], [0, 1, 0]);
+  // Eleven from the middle, ten from the square: at 90 degrees and a hundred pixels, five pixels are one across.
+  const camera = { eye: [0, 0, 11], from: { x: 0, y: 0, z: 1 }, fovDeg: 90, left: 20, top: 10, width: 200, height: 100, page: 300 };
+  const box = pixels => {
+    const [xs, ys] = [[...pixels].map(i => i % 300), [...pixels].map(i => Math.floor(i / 300))];
+    return [Math.min(...xs), Math.max(...xs), Math.min(...ys), Math.max(...ys), pixels.size];
+  };
+  assert.deepEqual(box(covered(front, { ...camera, eye: [0, 0.01, 11] })), [115, 124, 55, 64, 100], 'ten by ten around the middle of the canvas');
+  assert.deepEqual(box(covered(front, { ...camera, eye: [-4, 2.01, 11] })), [135, 144, 65, 74, 100], 'the camera to the left and higher: further right and down');
+  assert.deepEqual(box(covered(front, { ...camera, eye: [-19.5, 0.01, 11] })), [213, 219, 55, 64, 70], 'cut off where the canvas ends');
+  assert.equal(covered(front, { ...camera, eye: [0, 40, 11] }).size, 0);
+  // From aslant, the way the view does it: what the camera looks at is in the middle.
+  const long = Math.hypot(0.5, 0.56, 0.66);
+  const from = { x: 0.5 / long, y: 0.56 / long, z: 0.66 / long };
+  const small = sideOf([0, 0, 0], [0.1, 0, 0], [0, 0.1, 0]);
+  const [left, right, top, bottom] = box(covered(small, { ...camera, from, eye: [from.x * 2, from.y * 2, from.z * 2] }));
+  assert.ok(Math.abs((left + right + 1) / 2 - 120) <= 1 && Math.abs((top + bottom + 1) / 2 - 60) <= 1, `${left}..${right}, ${top}..${bottom}`);
 });
 
 test('office3d perf: the scene with the shop open at a place fails when the piece is not shown, not in every frame, or not in the picture', () => {
@@ -411,9 +431,18 @@ test('office3d perf: the scene with the shop open at a place fails when the piec
       wrong(c => { c.looking.frames = 899; }, 'at furniture.teddy-bear in 899 of 900 frames');
       wrong(c => { c.looking.frames = c.frames = 0; }, 'at furniture.teddy-bear in 0 of 0 frames');
     } else {
-      wrong(c => { c.looking.added = 599; }, 'furniture.teddy-bear is not in the picture: 599 triangles more than before, it has 600');
-      wrong(c => { c.looking.added = undefined; }, 'furniture.teddy-bear is not in the picture: undefined triangles more than before, it has 600');
-      wrong(c => { c.looking.far = 0; }, 'furniture.teddy-bear is not in the picture: 610 triangles more than before, it has 0');
+      const count = (added, faces, left) => `furniture.teddy-bear is not in the picture as it is: ${added} triangles more than without it, not the ${faces} that face the camera and ${left} between them`;
+      for (const added of [0, 165, 330, 332, undefined]) wrong(c => { c.looking.added = added; }, count(added, 294, 37));
+      wrong(c => { c.looking.faces = 293; }, count(331, 293, 37));
+      wrong(c => { c.looking.faces = undefined; }, count(331, undefined, 37));
+      wrong(c => { Object.assign(c.looking, { added: 0, faces: 0, left: 0 }); }, count(0, 0, 0));
+      // The view left out some that do look at the camera, and so does what is reckoned with its own list.
+      wrong(c => { Object.assign(c.looking, { added: 290, left: -4 }); }, count(290, 294, -4));
+      const hidden = (changed, pixels) => `furniture.teddy-bear is not to be seen: ${changed} of its ${pixels} pixels are other than without it`;
+      for (const changed of [0, 200, undefined]) wrong(c => { c.looking.changed = changed; }, hidden(changed, 400));
+      wrong(c => { Object.assign(c.looking, { pixels: 0, changed: 0 }); }, hidden(0, 0));
+      for (const zone of ['free', undefined]) wrong(c => { c.looking.zone = zone; }, `the camera is at ${zone}, not at home`);
+      for (const moved of [0.01, undefined]) wrong(c => { c.looking.moved = moved; }, `the camera is ${moved} m from where it was without furniture.teddy-bear`);
     }
   }
 });
@@ -515,6 +544,14 @@ test('office3d perf: the script waits by the shared rule, judges by the budget f
     // The same with the shop open at the place of its heaviest piece.
     "  for (const level of [5, 6]) await furnishedCase(level, { placed: everybodyPlaced(), more: `, all with badges${SMALL_THINGS}${LOOKING}`, shot: 'looking', small: true, looking: toLookAt });\n",
     'const toLookAt = await heaviestToLookAt();',
+    // What is pressed next, and what is measured, waits until the camera is there: at the piece, and home again; at the person, and home again.
+    "async function goHome(p) {\n  await p.evaluate(`document.querySelector('[data-testid=office3d-reset-view]').click()`);\n  await cameraAt(p, 'home');\n}\n",
+    "  await goHome(p);\n  await tryOut(p, item, true);\n  await cameraAt(p, 'free');\n  await goHome(p);\n}\n",
+    "    await cameraAt(p, 'person');\n    await goHome(p);\n",
+    "dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', shiftKey: true, bubbles: true, cancelable: true }))`);\n    await cameraAt(p, 'free');\n",
+    'performance.now() < start + ms || view.dataset.cameraZone !== zone;',
+    "const arrive = zone => until('the camera at ' + zone, () => view.dataset.cameraZone === zone, 8);",
+    "            home();\n            await arrive('home');\n            put();\n            await until('the piece gone', () => !view.dataset.placing);\n            put();\n            await arrive('free');\n",
     '{ world: crowded, org: placed.org }',
     '{ world: furnished, org: placed?.org }',
     "  if (failures.length) {\n    console.error('office3d perf: FAIL\\n  ' + failures.join('\\n  '));\n  } else {\n    console.log('office3d perf: PASS');\n    failed = false;\n  }\n",
