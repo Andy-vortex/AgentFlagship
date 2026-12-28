@@ -26,6 +26,9 @@ export function PastRound({ index, back = false, className = '' }: { index: numb
 /** Of a task whose run is not known (utils/threadBatches.ts): that, and nothing about which one it may be. */
 export const NOT_KNOWN = { asked: '正在核对属于哪一轮', unread: '没读到属于哪一轮' } as const satisfies Record<Unplaced, string>;
 
+/** The same of the receipts (store/recoverySlice.ts, receiptsUnread): what waits for the user is told by them alone. */
+export const RECEIPTS_UNREAD = { asked: '正在核对有没有要你处理的', unread: '没读到有没有要你处理的' } as const;
+
 /** To read it again. Without the kernel there is nothing to press: when it is back, the whole conversation is read. */
 export function ReadRunsAgain({ place }: { place: Unplaced | undefined }) {
   const again = useOfficeStore((s) => s.askForRunsAgain);

@@ -1,6 +1,6 @@
-import React from 'react';
+import React, { useEffect, useState } from 'react';
 import { AnimatePresence, motion } from 'framer-motion';
-import { Network, Square, SquareTerminal } from 'lucide-react';
+import { Network, RotateCw, Square, SquareTerminal } from 'lucide-react';
 import { useOfficeStore } from '../store/useOfficeStore';
 import { MOTION_BASE } from '../utils/motion';
 import { runNow, type RunNow } from '../utils/memberState';
@@ -9,11 +9,14 @@ import { BEFORE } from './uiNames';
 import { MemberAvatar } from './MemberAvatar';
 import { MemberToneMark } from './MemberToneMark';
 import { useTeam } from './useTeam';
-import { NOT_KNOWN, ReadRunsAgain } from './PastRound';
+import { NOT_KNOWN, ReadRunsAgain, RECEIPTS_UNREAD } from './PastRound';
+import { receiptsUnread } from '../store/recoverySlice';
 import { unplacedAmong } from '../utils/threadBatches';
 import { useMemberNames } from '../world/hooks';
 
 const ACTIVE = new Set(['DISPATCHING', 'RUNNING', 'REVIEWING', 'REWORKING']);
+/** A quick answer needs no words: they would push the page about each time a conversation is opened. */
+const SAY_AFTER_MS = 1000;
 const quiet =
   'h-7 px-2 rounded-md flex items-center gap-1 text-ao-caption text-ao-secondary hover:text-ao-primary ao-btn-quiet cursor-pointer whitespace-nowrap';
 
@@ -34,6 +37,15 @@ export const RunningWorkLine: React.FC<{ onShowPendingPlan: () => void; onShowDe
   const nameOf = useMemberNames();
   const { leader, latestThreads, signals, plan } = useTeam();
   const receipt = useOfficeStore((s) => s.deliveries.find((d) => d.runId === latestThreads[0]?.runId));
+
+  const unread = useOfficeStore(receiptsUnread);
+  const readAgain = useOfficeStore((s) => s.refreshRecoveries);
+  const [long, setLong] = useState(false);
+  useEffect(() => {
+    if (unread !== 'asked') return;
+    const id = window.setTimeout(() => setLong(true), SAY_AFTER_MS);
+    return () => { window.clearTimeout(id); setLong(false); };
+  }, [unread, session?.id]);
 
   const running = latestThreads.filter((t) => ACTIVE.has(t.status)).length;
   const canStop = connected && (running > 0 || session?.planStatus === 'EXECUTING');
@@ -57,6 +69,10 @@ export const RunningWorkLine: React.FC<{ onShowPendingPlan: () => void; onShowDe
   const place = unplacedAmong(latestThreads);
   if (place && content?.key === 'work') content.sub = NOT_KNOWN[place];
   else if (place && (!content || content.key === 'wrap')) content = { key: 'place', text: `眼下没有人在做；刚才的活${NOT_KNOWN[place]}${place === 'unread' ? '，还不知道要不要你处理' : ''}` };
+  // The receipts tell what waits for the user, and that a run is being checked: without them nobody at work is all that is known.
+  else if (latestThreads.length > 0 && (unread === 'unread' || (unread && long)) && (!content || content.key === 'wrap')) {
+    content = { key: 'receipts', text: `眼下没有人在做；${RECEIPTS_UNREAD[unread]}` };
+  }
   if (content && !connected) content = { ...content, text: BEFORE + content.text };
   const tone = connected && now ? now.tone : 'idle';
   const whoAgent = useOfficeStore((s) => s.agents.find((a) => a.id === content?.who));
@@ -115,6 +131,12 @@ export const RunningWorkLine: React.FC<{ onShowPendingPlan: () => void; onShowDe
               </>
             )}
             <ReadRunsAgain place={place} />
+            {content.key === 'receipts' && unread === 'unread' && (
+              <button type="button" data-testid="read-receipts-again" onClick={() => void readAgain()} className={`${quiet} text-ao-primary`}>
+                <RotateCw className="w-3.5 h-3.5" aria-hidden="true" />
+                再读一次
+              </button>
+            )}
             {canStop && (
               <button
                 type="button"

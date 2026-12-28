@@ -328,7 +328,7 @@ test('the same moment has the same sign in the left rail, over the composer, in 
     ['the step of the leader failed', step('接口', 'claude', 'FAILED'), 'claude', FAILED, FAILED, /^claude 的「接口」没做成/, 'alert'],
   ] as [string, ReturnType<typeof step>, string, readonly string[], readonly string[], RegExp, string, true?][]) {
     const threads = what.endsWith('nobody at work') ? [own] : [own, work];
-    useOfficeStore.setState({ activeSession: { ...session, planStatus: 'EXECUTING', supervisorAgentId: 'claude' }, sessions: [session], agents, threads, deliveries: [], messages: [], skills: [], wsStatus: 'connected', leftRailExpanded: true });
+    useOfficeStore.setState({ activeSession: { ...session, planStatus: 'EXECUTING', supervisorAgentId: 'claude' }, sessions: [session], agents, threads, deliveries: [], recoveriesKnown: true, messages: [], skills: [], wsStatus: 'connected', leftRailExpanded: true });
     app.render(h(LeftRail, { key: opened++ }));
     await settle();
     const signOf = (el: PageElement) => el.querySelectorAll('[role="img"]').map((m) => [m.getAttribute('data-mark'), m.getAttribute('aria-label')]);

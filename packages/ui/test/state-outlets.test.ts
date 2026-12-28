@@ -76,7 +76,7 @@ function set({ plan = 'EXECUTING', lead = {}, threads, deliveries = [], more = {
   const session = { id: 's', title: '对话', workspacePath: '/w', supervisorAgentId: 'claude', requirePlanApproval: true, createdAt: 1, updatedAt: 1, status: 'IDLE', planStatus: plan };
   useOfficeStore.setState({
     activeSession: session, sessions: [session], agents: [{ ...crew[0], ...lead }, crew[1], crew[2]], threads, deliveries, messages: [], skills: [], wsStatus: 'connected', leftRailExpanded: true, selectedRunId: 'latest',
-    selectedThreadId: threads.at(-1)?.id ?? null, inspectorTab: 'terminal', inspectorOpen: true, stageFloatOpen: true, stageDisplayMode: 'docked', viewMode: 'list', impactFocus: null, deliveryFocus: null, ...more,
+    selectedThreadId: threads.at(-1)?.id ?? null, inspectorTab: 'terminal', inspectorOpen: true, stageFloatOpen: true, stageDisplayMode: 'docked', viewMode: 'list', impactFocus: null, deliveryFocus: null, recoveriesKnown: true, recoveryError: null, ...more,
   });
 }
 
@@ -374,6 +374,38 @@ test('an older run that is taken up again is the current one, and the attempt th
   await show(Flow2DView);
   assert.deepEqual(find('flow-run-history-select')!.querySelectorAll('option').map(text), ['历史轮次 (3)', '当前第 3 轮 · 3 项', '第 2 轮 · 1 项', '第 1 轮 · 1 项']);
 }));
+
+test('the receipts are not read yet: that is said, and never that nothing waits; they cannot be read: with a way to read them again', async () => {
+  const before = apiClient.listRecoveries;
+  const done = [task('接口', 'codex', 'DONE')];
+  const waits = receipt({ reason: 'CHECK_PERMISSION', review: 'blocked', attention: true });
+  const asked: { ok: (x: object) => void; no: (e: Error) => void }[] = [];
+  apiClient.listRecoveries = () => new Promise((ok, no) => { asked.push({ ok, no }); });
+  const said = async () => { await show(Flow2DView); const footer = text(find('receipts-unread')) ?? null; await show(RunningWorkLine, { onShowPendingPlan() {}, onShowDelivery() {} }); await new Promise((r) => setTimeout(r, 1100)); await settle(); return [footer, text(all('p')[0]) ?? null]; };
+  try {
+    for (const plan of ['IDLE', 'EXECUTING']) {
+      set({ plan, threads: done, more: { recoveriesKnown: false } });
+      void useOfficeStore.getState().refreshRecoveries();
+      assert.deepEqual(await said(), ['正在核对有没有要你处理的', '眼下没有人在做；正在核对有没有要你处理的'], plan);
+      assert.equal(find('read-receipts-again') === null, true, 'it is being read');
+      asked.at(-1)!.no(new Error('没读到'));
+      await settle();
+      assert.deepEqual(await said(), ['没读到有没有要你处理的', '眼下没有人在做；没读到有没有要你处理的'], plan);
+      const n = asked.length;
+      await user.mouse(find('read-receipts-again')!);
+      await settle();
+      assert.equal(asked.length, n + 1, 'read once more');
+      asked.at(-1)!.ok({ recoveries: [], deliveries: [waits] });
+      await settle();
+      assert.deepEqual(await said(), [null, '有一步需要你处理一下'], plan);
+    }
+    // Who is at work is known without them, and without the kernel all of it is from before.
+    set({ threads: [task('接口', 'codex', 'RUNNING')], more: { recoveriesKnown: false } });
+    assert.match(String((await said())[1]), /^codex 在做/);
+    set({ plan: 'IDLE', threads: done, more: { recoveriesKnown: false, wsStatus: 'disconnected' } });
+    assert.deepEqual(await said(), [null, null]);
+  } finally { apiClient.listRecoveries = before; }
+});
 
 test('a queued task whose run is not known names nobody it waits for', async () => {
   const two = (more: object) => [task('接口', 'codex', 'RUNNING', more), task('文档', 'gemini', 'PENDING', more)];

@@ -28,7 +28,8 @@ import {
   resolveAgentQuota,
 } from '../utils/modelQuota';
 import { memberNow, memberThen, threadNow, type MemberTone } from '../utils/memberState';
-import { PastRound, RunNotKnown, THEN } from './PastRound';
+import { PastRound, RECEIPTS_UNREAD, RunNotKnown, THEN } from './PastRound';
+import { receiptsUnread } from '../store/recoverySlice';
 import { useSignals } from './useSignals';
 import { flowEdge, flowSummary } from '../utils/flowEvents';
 import { stateNamed, type ShownStatus } from '../utils/shownStatus';
@@ -347,6 +348,7 @@ const Flow2DInner: React.FC = () => {
   const ptyBuffers = useOfficeStore((s) => s.ptyBuffers);
   const selectedThreadId = useOfficeStore((s) => s.selectedThreadId);
   const deliveries = useOfficeStore(s => s.deliveries);
+  const unread = useOfficeStore(receiptsUnread);
   const selectedRunId = useOfficeStore((s) => s.selectedRunId);
   const resolvedTheme = useOfficeStore((s) => s.resolvedTheme);
   const selectThread = useOfficeStore((s) => s.selectThread);
@@ -607,6 +609,7 @@ const Flow2DInner: React.FC = () => {
       {visibleThreads.length > 0 && (
         <div data-testid="flow-run-summary" role="status" className="absolute bottom-2 left-3 right-3 z-10 flex gap-3 items-center overflow-x-auto whitespace-nowrap text-ao-caption text-ao-secondary ao-glass rounded-md px-2 py-1 w-fit max-w-[94%]">
           <span>{!connected && BEFORE}任务 {summary.total} · 运行实例 {summary.running} · 执行成员 {summary.members}{summary.paused > 0 && ` · ${stateNamed('PAUSED').list} ${summary.paused}`}{summary.partly && ` · ${summary.partly.list} ${summary.partly.count}`} · 等待 {summary.waiting}{summary.handoffs.length > 0 && ` · 交接链路 ${summary.handoffs.length}`}</span>
+          {unread && <span data-testid="receipts-unread">{RECEIPTS_UNREAD[unread]}</span>}
           {deliveries.filter(d => visibleThreads.some(t => t.runId === d.runId)).map(d =>
             <span key={d.runId}>回传 {d.completed}/{d.total} · {d.integration === 'pending' ? '验收通过，待合入' :
               d.integration === 'merged' ? '已合入' : d.review === 'rework' ? '需返工' :
