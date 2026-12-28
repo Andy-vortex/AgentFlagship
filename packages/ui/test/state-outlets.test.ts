@@ -323,6 +323,10 @@ test('a kernel that never answers: said after ten seconds, and what comes then i
     told(bare('又', 'RUNNING'));
     await pass(250);
     assert.equal(readings.length, 2);
+    // Every line of output is told as well: nothing new to ask about.
+    for (const latestLine of ['一', '二', '三']) told(bare('又', 'RUNNING', { latestLine }));
+    await pass(250);
+    assert.equal(readings.length, 2);
     await pass(10_000);
   } finally { t.mock.timers.reset(); }
 }));
@@ -404,6 +408,41 @@ test('the receipts are not read yet: that is said, and never that nothing waits;
     assert.match(String((await said())[1]), /^codex 在做/);
     set({ plan: 'IDLE', threads: done, more: { recoveriesKnown: false, wsStatus: 'disconnected' } });
     assert.deepEqual(await said(), [null, null]);
+  } finally { apiClient.listRecoveries = before; }
+});
+
+test('the receipts are not read yet: a quick answer is not talked about, and the own press is answered at once, with the focus on the line and on no button', async () => {
+  const before = apiClient.listRecoveries;
+  const asked: { ok: (x: object) => void; no: (e: Error) => void }[] = [];
+  apiClient.listRecoveries = () => new Promise((ok, no) => { asked.push({ ok, no }); });
+  const said = () => text(all('p')[0]) ?? null;
+  const onLine = () => { const at = document.activeElement as unknown as PageElement; return at.localName === 'div' && at.getAttribute('aria-label') === '此刻的进展'; };
+  const waits = receipt({ reason: 'AWAITING_MERGE', execution: 'returned', review: 'passed', integration: 'pending', attention: true });
+  try {
+    for (const key of ['Enter', ' ']) for (const deliveries of [[waits], []]) {
+      set({ plan: 'IDLE', threads: [task('接口', 'codex', 'DONE')], more: { recoveriesKnown: false } });
+      void useOfficeStore.getState().refreshRecoveries();
+      await show(RunningWorkLine, { onShowPendingPlan() {}, onShowDelivery() {} });
+      assert.equal(said(), null, 'nothing yet');
+      asked.at(-1)!.no(new Error('没读到'));
+      await settle();
+      assert.equal(said(), '眼下没有人在做；没读到有没有要你处理的');
+      assert.equal(document.activeElement === (find('read-receipts-again') as unknown), false, 'it does not take the focus itself');
+      find('read-receipts-again')!.focus();
+      const n = asked.length;
+      await user.tap(key);
+      assert.equal(asked.length, n + 1);
+      assert.equal(said(), '眼下没有人在做；正在核对有没有要你处理的', 'at once');
+      assert.equal(onLine(), true, 'the button is gone');
+      asked.at(-1)!.ok({ recoveries: [], deliveries });
+      await settle();
+      assert.equal(onLine(), true, 'the line has changed, or is gone');
+      await user.tap(key);
+      assert.equal(asked.length, n + 1, 'the same key again presses nothing');
+      // Drawn anew: a line that is not needed any more leaves slowly.
+      await show(RunningWorkLine, { onShowPendingPlan() {}, onShowDelivery() {} });
+      assert.equal(said(), deliveries.length ? '改动做好了，要不要合进代码由你决定' : null);
+    }
   } finally { apiClient.listRecoveries = before; }
 });
 

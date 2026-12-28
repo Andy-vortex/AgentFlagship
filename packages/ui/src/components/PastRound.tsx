@@ -1,5 +1,6 @@
 import { CircleHelp, History, RotateCw, Undo2 } from 'lucide-react';
 import { useOfficeStore } from '../store/useOfficeStore';
+import { leaveForPlace } from './disabledFocus';
 import type { Unplaced } from '../utils/threadBatches';
 
 /** Before the state of a task of a run that is over: it was that then. */
@@ -35,7 +36,7 @@ export function ReadRunsAgain({ place }: { place: Unplaced | undefined }) {
   const connected = useOfficeStore((s) => s.wsStatus === 'connected');
   if (place !== 'unread' || !connected) return null;
   return (
-    <button type="button" data-testid="read-runs-again" onClick={again}
+    <button type="button" data-testid="read-runs-again" onClick={(e) => { leaveForPlace(e.currentTarget); again(); }}
       className="min-h-6 px-2 rounded-md ao-btn text-ao-caption text-ao-primary inline-flex items-center gap-1 whitespace-nowrap cursor-pointer">
       <RotateCw className="w-3 h-3" aria-hidden="true" />
       再读一次

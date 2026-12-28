@@ -1,11 +1,12 @@
 import React, { useEffect, useState } from 'react';
 import { AnimatePresence, motion } from 'framer-motion';
-import { Network, RotateCw, Square, SquareTerminal } from 'lucide-react';
+import { CircleHelp, Network, RotateCw, Square, SquareTerminal } from 'lucide-react';
 import { useOfficeStore } from '../store/useOfficeStore';
 import { MOTION_BASE } from '../utils/motion';
 import { runNow, type RunNow } from '../utils/memberState';
 import { workLine } from '../utils/teamVoice';
 import { BEFORE } from './uiNames';
+import { leaveForPlace } from './disabledFocus';
 import { MemberAvatar } from './MemberAvatar';
 import { MemberToneMark } from './MemberToneMark';
 import { useTeam } from './useTeam';
@@ -46,6 +47,12 @@ export const RunningWorkLine: React.FC<{ onShowPendingPlan: () => void; onShowDe
     const id = window.setTimeout(() => setLong(true), SAY_AFTER_MS);
     return () => { window.clearTimeout(id); setLong(false); };
   }, [unread, session?.id]);
+  // The user's own press is answered at once.
+  const readReceiptsAgain = (e: React.MouseEvent<HTMLButtonElement>) => {
+    leaveForPlace(e.currentTarget);
+    setLong(true);
+    void readAgain();
+  };
 
   const running = latestThreads.filter((t) => ACTIVE.has(t.status)).length;
   const canStop = connected && (running > 0 || session?.planStatus === 'EXECUTING');
@@ -83,6 +90,8 @@ export const RunningWorkLine: React.FC<{ onShowPendingPlan: () => void; onShowDe
   const whoAgent = useOfficeStore((s) => s.agents.find((a) => a.id === content?.who));
 
   return (
+    // Always there: whatever becomes of the line after a press, the focus stays here, on no button.
+    <div role="group" aria-label="此刻的进展" data-focus-place tabIndex={-1} className="rounded-xl outline-none focus-visible:ring-2 focus-visible:ring-[color:var(--ao-focus-ring)]">
     <AnimatePresence initial={false}>
       {content && (
         <motion.div
@@ -99,6 +108,8 @@ export const RunningWorkLine: React.FC<{ onShowPendingPlan: () => void; onShowDe
             <MemberAvatar agent={whoAgent} size="sm" tone={tone} mark={now?.name} />
           ) : tone !== 'idle' ? (
             <MemberToneMark tone={tone} name={now?.name} className="mx-1" />
+          ) : content.key === 'place' || content.key === 'receipts' ? (
+            <CircleHelp className="w-3.5 h-3.5 mx-1 shrink-0 text-ao-primary" aria-hidden="true" />
           ) : (
             <span className="w-2 h-2 mx-1.5 rounded-full shrink-0 bg-ao-muted" aria-hidden="true" />
           )}
@@ -137,7 +148,7 @@ export const RunningWorkLine: React.FC<{ onShowPendingPlan: () => void; onShowDe
             )}
             <ReadRunsAgain place={place} />
             {content.key === 'receipts' && unread === 'unread' && (
-              <button type="button" data-testid="read-receipts-again" onClick={() => void readAgain()} className={`${quiet} text-ao-primary`}>
+              <button type="button" data-testid="read-receipts-again" onClick={readReceiptsAgain} className={`${quiet} text-ao-primary`}>
                 <RotateCw className="w-3.5 h-3.5" aria-hidden="true" />
                 再读一次
               </button>
@@ -158,5 +169,6 @@ export const RunningWorkLine: React.FC<{ onShowPendingPlan: () => void; onShowDe
         </motion.div>
       )}
     </AnimatePresence>
+    </div>
   );
 };
