@@ -250,3 +250,17 @@ fn while_nothing_is_enforced_every_list_is_what_it_was() {
         assert!(!is.positions.in_force() && is.limits(&[task("a")], &Map::new()).is_empty());
     }
 }
+
+// Nor is a supervisor known by another name while nothing is enforced: he is one more member then, as he was before there
+// were positions.
+#[test]
+fn while_nothing_is_enforced_a_supervisor_by_another_name_is_who_he_was() {
+    let shut = json!({"canWrite": false, "autoDispatch": false});
+    for org in [Applied::default(), now(&draft(false, true, &[("codex", shut.clone(), None), ("claude", shut, None)]))] {
+        let mut c = crew(&["codex"], org, Way::Auto);
+        assert_eq!(who(&c.usable(&task("a"), None)), ["codex"], "by his id");
+        c.supervisor = "Claude".into();
+        assert_eq!(who(&c.usable(&task("a"), None)), ["claude", "codex"]);
+        assert!(c.entries(&task("a"), None).iter().all(|e| e.shown["onlyAlone"].is_null()));
+    }
+}

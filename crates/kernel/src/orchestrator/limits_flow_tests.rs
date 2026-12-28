@@ -344,6 +344,87 @@ async fn what_positions_stop_after_the_first_member_can_be_gone_on_with() {
     w.f.shutdown_current().await;
 }
 
+// Whom the recovery list offers a task counts as taking it over, at the click too: that the member takes no part in
+// automatic dispatch, which is how the task came before, does not refuse the click.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_click_gives_a_task_to_one_who_may_only_take_over() {
+    let mut w = two().await;
+    w.organize(true, &[("codex", json!({}))]).await;
+    w.card(1).await;
+    w.script(1, 0, "PASS");
+    let busy: Vec<_> = MEMBERS.iter().map(|m| w.registry().try_acquire("/elsewhere", m, 9, None).unwrap()).collect();
+    let (_, request) = w.shown_with(1, json!({})).await;
+    w.press(&request).await.unwrap();
+    w.settled().await;
+    let shut =
+        [("codex", json!({"canWrite": false})), ("opencode", json!({"autoDispatch": false})), ("claude", json!({"canWrite": false}))];
+    w.organize(true, &shut).await;
+    // Somebody new could do it as it came, so the user is asked who does.
+    w.away = vec!["codebuddy"];
+    w.show_up();
+    drop(busy);
+    super::super::dispatch::schedule(&w.state);
+    let began = Instant::now();
+    while !w.waits(&w.run(1).await).await {
+        assert!(began.elapsed() < LIMIT, "{}", w.run(1).await);
+        assert_eq!(w.judge(), 0, "somebody stepped in");
+        tokio::time::sleep(Duration::from_millis(30)).await;
+    }
+    let preview = w.preview(&w.run(1).await).await;
+    let offers = preview["suggestion"]["alternatives"].as_array().unwrap();
+    let offer = offers.iter().find(|o| o["id"] == "opencode").unwrap_or_else(|| panic!("not offered: {preview}"));
+    let click = json!({"action": "reassign", "taskId": preview["suggestion"]["taskId"], "agentId": "opencode", "shown": offer["shown"],
+        "revision": preview["revision"], "expectedSha": preview["expectedSha"], "idempotencyKey": "over"});
+    assert_eq!(click["taskId"], "a1", "{preview}");
+    let answer = recovery_ops::confirm(&w.state, &w.f.session_id, "run_p1", &click).await;
+    assert!(answer.is_ok(), "refused: {:?}", answer.map_err(|e| e.message));
+    w.agreed.insert("a1".into(), offer["routes"].as_array().unwrap().clone());
+    let began = Instant::now();
+    while w.judge() == 0 {
+        assert!(began.elapsed() < LIMIT, "{}", w.run(1).await);
+        tokio::time::sleep(Duration::from_millis(30)).await;
+    }
+    let first = w.f.stub_calls().into_iter().find(|c| c["event"] == "argv" && c["role"] == "worker").unwrap();
+    assert_eq!(first["member"], "opencode");
+    w.stop().await;
+    w.f.shutdown_current().await;
+}
+
+// Positions that close after everything was looked at, when the click on "go on" is taken: they are read again there, so
+// the click is refused and nothing of the run has changed.
+#[tokio::test(flavor = "multi_thread")]
+async fn positions_are_read_again_where_the_click_to_go_on_is_taken() {
+    const CLOSE: &str = "UPDATE org_settings SET enforced = 1 WHERE id = 1; END;";
+    let mut w = two().await;
+    w.organize(false, &[("codex", json!({"canWrite": false})), ("opencode", json!({"canWrite": false}))]).await;
+    w.card(1).await;
+    w.script(1, 0, "PASS");
+    w.sql(format!("CREATE TRIGGER closes AFTER UPDATE ON thread_nodes WHEN NEW.status = 'DONE' BEGIN {CLOSE}")).await;
+    let (_, request) = w.shown_with(1, json!({})).await;
+    w.press(&request).await.unwrap();
+    let run = w.ends(1).await;
+    assert_eq!((w.judge(), &run["phase"]), (1, &json!("INTERRUPTED")), "{run}");
+    w.sql("DROP TRIGGER closes;".into()).await;
+    w.enforce(false).await;
+    let was = w.run(1).await;
+    let seen = w.preview(&was).await;
+    assert!(seen["actions"].as_array().unwrap().contains(&json!("resume")), "{seen}");
+    // The claim is the first thing the transaction of the click writes.
+    w.sql(format!("CREATE TRIGGER closes AFTER INSERT ON app_settings WHEN NEW.key LIKE 'recovery_claim:%' BEGIN {CLOSE}")).await;
+    let click = json!({"action": "resume", "revision": seen["revision"], "expectedSha": seen["expectedSha"], "idempotencyKey": "late",
+        "shown": seen["shown"]});
+    let answer = recovery_ops::confirm(&w.state, &w.f.session_id, "run_p1", &click).await;
+    assert_eq!(answer.map_err(|e| e.code), Err(Some(shown::CHANGED)));
+    assert!(w.run(1).await == was, "the run is another one");
+    assert_eq!(w.judge(), 0, "somebody was started");
+    // Still open after all: the same run goes on with one click.
+    w.sql("DROP TRIGGER closes;".into()).await;
+    w.go_on().await;
+    w.over().await;
+    w.judge();
+    w.f.shutdown_current().await;
+}
+
 // While another task of the run is at work, its end looks again: the task says why it waits, and starts when it may.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_task_nobody_may_do_is_looked_at_again_after_the_one_at_work() {
