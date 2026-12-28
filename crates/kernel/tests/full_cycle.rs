@@ -45,7 +45,7 @@ fn find_on_path(name: &str) -> PathBuf {
 
 fn git(cwd: &Path, args: &[&str]) -> String {
     let out = Command::new(find_on_path("git")).args(args).current_dir(cwd).output().unwrap();
-    assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+    assert!(out.status.success(), "git {args:?}: {out:?}");
     String::from_utf8_lossy(&out.stdout).trim().to_string()
 }
 

@@ -105,8 +105,7 @@ async fn a_run_is_not_ended_while_a_written_file_cannot_be_read() {
     let f = Fixture::new("l6-unread-end").await;
     let before = contents(&f.user);
     f.delivered(two).await;
-    f.faults(cut(CrashPoint::BeforeFinish));
-    f.click("publish").await.unwrap_err();
+    f.cut_off(cut(CrashPoint::BeforeFinish)).await;
     f.faults(TestHooks::default());
     let held = Unreadable::new(&f.user.join(FIRST));
     let refused = f.click("end").await.unwrap_err();
@@ -139,8 +138,7 @@ async fn a_run_is_not_ended_while_a_written_file_cannot_be_read() {
 async fn a_written_file_that_is_gone_comes_back_and_is_named() {
     let f = Fixture::new("l6-deleted").await;
     f.delivered(two).await;
-    f.faults(cut(CrashPoint::BeforeFinish));
-    f.click("publish").await.unwrap_err();
+    f.cut_off(cut(CrashPoint::BeforeFinish)).await;
     f.faults(TestHooks::default());
     std::fs::remove_file(f.user.join(FIRST)).unwrap();
     f.click("end").await.unwrap();
@@ -207,8 +205,7 @@ async fn names_are_not_lost_between_the_journal_and_the_run() {
             let label = format!("{filed}-{cancelled}");
             let f = Fixture::new(&format!("l6-names-{label}")).await;
             f.delivered(two).await;
-            f.faults(cut(CrashPoint::BeforeFinish));
-            f.click("publish").await.unwrap_err();
+            f.cut_off(cut(CrashPoint::BeforeFinish)).await;
             f.store(|run| {
                 unsaid(run);
                 run["cancelled"] = json!(cancelled);
@@ -264,8 +261,7 @@ async fn what_was_set_aside_is_told_when_the_write_back_is_carried_through() {
     for (label, again) in [("start", false), ("filed", true), ("click", false)] {
         let f = Fixture::new(&format!("l6-rescued-{label}")).await;
         f.delivered(two).await;
-        f.faults(cut(CrashPoint::AfterMovedAside(1)));
-        f.click("publish").await.unwrap_err();
+        f.cut_off(cut(CrashPoint::AfterMovedAside(1))).await;
         f.faults(TestHooks::default());
         let id = set_aside(&f).await;
         if label == "click" {
@@ -324,8 +320,7 @@ async fn every_kept_file_is_named_however_many() {
         }
     })
     .await;
-    f.faults(cut(CrashPoint::BeforeFinish));
-    f.click("publish").await.unwrap_err();
+    f.cut_off(cut(CrashPoint::BeforeFinish)).await;
     f.faults(TestHooks::default());
     for n in 0..12 {
         std::fs::write(f.user.join(name(n)), "用户\n").unwrap();
@@ -356,8 +351,7 @@ async fn a_plain_write_back_names_nothing_as_kept() {
 async fn a_start_does_not_give_up_a_write_back_for_a_file_that_cannot_be_read() {
     let f = Fixture::new("l6-unread-start").await;
     f.delivered(two).await;
-    f.faults(cut(CrashPoint::AfterOp(0)));
-    f.click("publish").await.unwrap_err();
+    f.cut_off(cut(CrashPoint::AfterOp(0))).await;
     f.store(unsaid).await;
     let held = Unreadable::new(&f.user.join(SECOND));
     f.restart().await;
@@ -470,8 +464,7 @@ async fn a_file_the_user_may_not_read_is_told_as_that() {
 async fn the_next_click_tells_what_the_last_try_kept() {
     let f = Fixture::new("l6-kept-again").await;
     f.delivered(two).await;
-    f.faults(cut(CrashPoint::BeforeFinish));
-    f.click("publish").await.unwrap_err();
+    f.cut_off(cut(CrashPoint::BeforeFinish)).await;
     f.faults(TestHooks::default());
     std::fs::write(f.user.join(FIRST), "用户写的\n").unwrap();
     let refused = f.click("publish").await.unwrap_err();
@@ -538,8 +531,7 @@ async fn an_undo_that_was_taken_back_says_what_it_had_done() {
 async fn what_the_own_journal_came_to_is_told_when_another_one_is_stuck() {
     let f = Fixture::new("l5b-other-stuck").await;
     f.delivered(two).await;
-    f.faults(cut(CrashPoint::BeforeFinish));
-    f.click("publish").await.unwrap_err();
+    f.cut_off(cut(CrashPoint::BeforeFinish)).await;
     f.faults(TestHooks::default());
     // One file for each: the other journal is of a run that nobody wants any more.
     let (dir, mut own) = f.journal();

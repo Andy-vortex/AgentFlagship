@@ -2,7 +2,8 @@ import { endedByUser, stateOf } from './shownStatus.ts';
 import type { ChatMessage, DeliveryReason, DeliveryReceipt, ThreadNode } from '@agent-office/shared';
 
 type Destination =
-  | { type: 'approval'; messageId: string }
+  /** `held`: a due sentence that waits to be started, not a plan. */
+  | { type: 'approval'; messageId: string; held?: true }
   | { type: 'thread'; threadId: string }
   | { type: 'receipt'; runId: string };
 export type DeskAction = Destination & { sessionId: string; key: string; label: string; detail: string };
@@ -36,7 +37,7 @@ export function deskSignals(sessionId: string | undefined, messages: ChatMessage
     const plan = m.planPayload;
     if (plan?.status !== 'PENDING') continue;
     actions.push({type:'approval', sessionId, messageId:m.id, key:'plan:'+m.id+':'+plan.revisionCount,
-      label:'待审批', detail:plan.proposedTasks[0]?.title || '主控方案'});
+      ...(plan.heldTurn ? {held:true as const, label:'等你开始', detail:plan.originalGoal || '定时任务'} : {label:'待审批', detail:plan.proposedTasks[0]?.title || '主控方案'})});
   }
   const latest = new Map<string, DeliveryReceipt>();
   for (const d of deliveries) {

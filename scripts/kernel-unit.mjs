@@ -37,7 +37,7 @@ const ORCHESTRATOR_CORE = [
   'plan_gate_fixture_tests::', 'plan_gate_tests::', 'plan_json::', 'plan_revise::', 'planner::', 'planning::',
   'plans::', 'plugins::', 'preflight::', 'readback::', 'receipt::', 'recovery::', 'repair::', 'review::', 'route_sim::',
   'routing::', 'runs::', 'say::', 'scheduled_turn::', 'shown::', 'shown_tests::', 'skill_use::', 'stages::',
-  'stopping::', 'store::', 'teams::', 'tests::', 'text::', 'usage::', 'wrap_up::',
+  'stopping::', 'store::', 'teams::', 'tests::', 'text::', 'unattended::', 'usage::', 'wrap_up::',
 ].map(m => 'orchestrator::' + m);
 
 /**

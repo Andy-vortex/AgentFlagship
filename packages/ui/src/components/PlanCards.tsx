@@ -21,6 +21,7 @@ import { Lineup } from './Lineup';
 import { CardUpdated, useCardNews } from './CardUpdated';
 import { costBasis } from '../store/costBasis';
 import { oneClickPerBurst, useSamePress } from './oneClick';
+import { HeldTurnCard } from './schedule/HeldTurnCard';
 import { ScheduledPlanMark } from './schedule/ScheduledMark';
 import { planLead } from '../utils/teamVoice';
 
@@ -61,6 +62,11 @@ export const StreamingPlanCard: React.FC<{ message: ChatMessage }> = ({ message 
 
 /** 方案确认单精密卡片子组件（默认突出展示当前任务拆解，思考与方案详情按需展开） */
 export const PlanApprovalCard: React.FC<{
+  message: ChatMessage;
+  plan: PlanPayload;
+}> = (props) => (props.plan.heldTurn ? <HeldTurnCard {...props} /> : <PlanCard {...props} />);
+
+const PlanCard: React.FC<{
   message: ChatMessage;
   plan: PlanPayload;
 }> = ({ message, plan }) => {

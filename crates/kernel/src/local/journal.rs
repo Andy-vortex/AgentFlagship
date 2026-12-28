@@ -569,7 +569,7 @@ mod tests {
                 cmd.creation_flags(0x0800_0000);
             }
             let out = cmd.output().expect("git hash-object must run");
-            assert!(out.status.success(), "git hash-object failed: {}", String::from_utf8_lossy(&out.stderr));
+            assert!(out.status.success(), "git hash-object failed: {out:?}");
             let expected = String::from_utf8(out.stdout).unwrap().trim().to_string();
             let actual = blob_id_file(file).unwrap().expect("file exists");
             assert_eq!(actual, expected, "mismatch for {}", file.display());
