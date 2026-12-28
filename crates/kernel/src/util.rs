@@ -213,7 +213,10 @@ impl NoRight {
 #[cfg(all(test, windows))]
 impl Drop for NoRight {
     fn drop(&mut self) {
-        NoRight::icacls(&self.path, &["/remove:d", "*S-1-1-0"]);
+        // In a test that failed it may be gone, and a second panic would hide what the first one said.
+        if !std::thread::panicking() {
+            NoRight::icacls(&self.path, &["/remove:d", "*S-1-1-0"]);
+        }
     }
 }
 

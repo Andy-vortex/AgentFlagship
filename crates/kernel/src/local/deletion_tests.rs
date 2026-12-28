@@ -333,6 +333,23 @@ async fn what_cannot_be_compared_at_the_last_look_is_not_deleted_either() {
     }
 }
 
+// M4: whether the user still has a file is one of the things that are compared.
+#[tokio::test]
+async fn without_an_answer_of_the_users_folder_nothing_is_deleted() {
+    let one = One::new("blocked-folder").await;
+    let check = one.told().await;
+    let sub = one.user.join("sub");
+    fs::rename(&sub, one.user.join("away")).unwrap();
+    dir_link(&sub, &sub);
+    for seen in ["", check["digest"].as_str().unwrap()] {
+        let refused = ask(&one, &one.url, seen).await;
+        assert_eq!(code(&refused), (409, "LOCAL_PROJECT_IN_USE"), "{refused:?}");
+        let said = refused.1["error"].as_str().unwrap();
+        assert!(said.contains("你自己的文件夹里是不是还有这些文件") && said.contains(&*sub.to_string_lossy()), "{said}");
+        assert!(one.mirror().join("sub/b.txt").exists());
+    }
+}
+
 // M4: the records of this program are one of the things that are compared.
 #[tokio::test]
 async fn without_an_answer_of_the_database_nothing_is_deleted() {
@@ -410,7 +427,8 @@ async fn a_look_can_be_stopped_and_nothing_was_done() {
                     assert_eq!((stopped.0, stopped.1["project"].is_null()), (200, is_leftover(&one)), "{stopped:?}");
                 }
             };
-            let (answer, ()) = tokio::join!(ask(&one, &one.url, &seen), stop);
+            let answered = async { tokio::join!(ask(&one, &one.url, &seen), stop) };
+            let (answer, ()) = tokio::time::timeout(HUNG, answered).await.unwrap();
             assert_eq!(code(&answer), (409, "LOCAL_PROJECT_CANCELLED"), "{label}: {answer:?}");
             assert!(tree(&one.copy) == before && !going(&one).exists(), "{label}");
             assert!(notes::read(&one.w.data).unwrap().moved.is_empty());

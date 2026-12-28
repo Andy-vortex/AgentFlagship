@@ -150,9 +150,8 @@ fn walk(path: &Path, watch: Option<&Watch>, counts: impl Fn(&str) -> bool, conte
             Ok(Some(meta))
         };
         let inside = look().and_then(|meta| match meta {
-            Some(meta) if meta.is_dir() && !files::is_link(&path)? => {
-                fs::read_dir(&path)?.collect::<io::Result<Vec<_>>>().map(|entries| (None, entries))
-            }
+            // A link is no folder, whatever it leads to.
+            Some(meta) if meta.is_dir() => fs::read_dir(&path)?.collect::<io::Result<Vec<_>>>().map(|entries| (None, entries)),
             meta => Ok((meta, Vec::new())),
         });
         let (meta, entries) = match inside {
