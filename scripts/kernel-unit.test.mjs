@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { withoutScope } from './ci-changes.mjs';
 import {
   SHARDS,
   matrixProblems,
@@ -20,7 +21,7 @@ import {
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const script = path.join(root, 'scripts', 'kernel-unit.mjs');
-const workflow = readFileSync(path.join(root, '.github', 'workflows', 'ci.yml'), 'utf8').replaceAll('\r\n', '\n');
+const workflow = withoutScope(readFileSync(path.join(root, '.github', 'workflows', 'ci.yml'), 'utf8').replaceAll('\r\n', '\n'));
 
 // One test of every claimed prefix, and one integration test.
 const NAMES = [...SHARDS.flatMap(s => s.owns.map(p => p + (p.endsWith('_') ? 'x_tests::' : 'tests::') + 'works')), 'full_cycle'];
@@ -196,4 +197,45 @@ test('the command: exit 0 on a good list, exit 1 on a bad one and on bad argumen
     assert.equal(r.status, 1, args.join(' '));
     assert.match(r.output, /^usage: /);
   }
+});
+
+/** What is wrong with the shards of the jobs of ci.yml: a job with the parts i/n runs each of 1/n ... n/n once on each system. */
+function partProblems(text) {
+  const problems = [], parted = [];
+  for (const job of text.split(/^jobs:\n/m)[1].split(/^(?= {2}[\w-]+:\n)/m)) {
+    const name = /^ {2}([\w-]+):\n/.exec(job)?.[1];
+    const matrix = /^ {6}matrix:\n((?: {8,}.*\n)+)/m.exec(job)?.[1].replace(/^ *#.*\n/gm, '') ?? '';
+    if (!/matrix\.shard|^ +(- )?shard:/m.test(job)) continue;
+    // The named shards: matrixProblems.
+    if (name === 'rust-kernel') continue;
+    parted.push(name);
+    const rows = [...matrix.matchAll(/^ {10}- os: (\S+)\n {12}shard: (\d+)\/(\d+)\n/gm)];
+    if (!rows.length || '        include:\n' + rows.map(r => r[0]).join('') !== matrix) { problems.push(`${name}: cannot read the matrix`); continue; }
+    for (const os of new Set(rows.map(r => r[1]))) {
+      const own = rows.filter(r => r[1] === os);
+      const n = Math.max(...own.map(r => Number(r[3])));
+      const got = own.map(r => `${r[2]}/${r[3]}`).sort().join(' ');
+      const wanted = Array.from({ length: n }, (_, i) => `${i + 1}/${n}`).sort().join(' ');
+      if (got !== wanted) problems.push(`${name}: ${os} runs the parts "${got}", expected "${wanted}"`);
+    }
+  }
+  return { problems, parted };
+}
+
+test('every job in parts runs each part exactly once', () => {
+  assert.deepEqual(partProblems(workflow), { problems: [], parted: ['rust-kernel-conformance'] });
+  // On the same systems as the unit tests, so that no system is missing as a whole.
+  const systems = text => [...new Set([...text.matchAll(/^ {10}- os: (\S+)$/gm)].map(m => m[1]))].sort();
+  assert.deepEqual(systems(/^ {2}rust-kernel-conformance:\n(?:(?: {3,}.*)?\n)+/m.exec(workflow)[0]), systems(rustKernelJob(workflow)));
+  assert.match(workflow, /^ {6}- run: pnpm test:kernel-rs --shard \$\{\{ matrix\.shard \}\}\n/m);
+  for (const [from, to, problem] of [
+    ['shard: 2/7', 'shard: 1/7', /"1\/7 1\/7 3\/7 .*expected "1\/7 2\/7/], ['shard: 7/7', 'shard: 7/8', /expected "1\/8 /], ['shard: 1/1', 'shard: 1/2', /expected "1\/2 2\/2"/],
+    ['shard: 3/7', 'shard: three', /cannot read/],
+  ]) {
+    assert.equal(workflow.split(from + '\n').length, 2, from);
+    assertProblem(partProblems(workflow.replace(from + '\n', to + '\n')).problems, problem);
+  }
+  const last = /^ {10}- os: \S+\n {12}shard: 7\/7\n/m.exec(workflow)[0];
+  assertProblem(partProblems(workflow.replace(last, '')).problems, /expected "1\/7 .* 7\/7"/);
+  assertProblem(partProblems(workflow.replace(last, last + last)).problems, /7\/7 7\/7"/);
 });

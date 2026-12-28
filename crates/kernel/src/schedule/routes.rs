@@ -227,7 +227,7 @@ pub(super) async fn add(state: &Shared, session_id: &str, bytes: &[u8], now: i64
     let Some(content) = edit.content else { return missing("content") };
     let Some(spec) = edit.spec else { return missing("spec") };
     if edit.cost_ack != Some(true) {
-        return Ok(Problem::new("costAck", "请先确认：每次运行都会调用一次主控").answer());
+        return Ok(Problem::new("costAck", "请先确认：到点后会调用模型，可能不止一次，可能产生费用").answer());
     }
     let sid = session_id.to_string();
     let session = state.db.call(move |conn| repo::require_session(conn, &sid)).await?;

@@ -106,7 +106,8 @@ function reviewAnswer(input, script) {
 }
 
 async function supervisor(script) {
-  const toolFree = flag('--tools');
+  // `--tools Read,Grep,Glob` is an answer that may only read (orchestrator/unattended.rs), no planning.
+  const toolFree = args.includes('--tools') && !args[args.indexOf('--tools') + 1];
   if (toolFree && flag('--system-prompt')) {
     // Batch review: the prompt is JSON on stdin.
     const input = await readStdin();

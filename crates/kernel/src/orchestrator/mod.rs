@@ -33,6 +33,7 @@ pub mod live;
 pub mod managed;
 pub mod memory;
 pub mod mention;
+mod nested;
 pub mod orphans;
 pub mod parse;
 mod plan_gate;
@@ -59,8 +60,10 @@ pub mod skill_use;
 pub mod stages;
 pub mod stopping;
 pub mod store;
+pub mod take_back;
 pub mod teams;
 pub mod text;
+pub mod unattended;
 pub mod usage;
 pub mod worker;
 pub mod worker_prompt;
@@ -69,6 +72,14 @@ pub mod wrap_up;
 
 #[cfg(test)]
 mod abort_tests;
+#[cfg(test)]
+mod git_held_tests;
+#[cfg(test)]
+pub(crate) mod git_landing_tests;
+#[cfg(test)]
+mod git_others_tests;
+#[cfg(test)]
+mod git_silence_tests;
 #[cfg(test)]
 mod lineup_flow_tests;
 #[cfg(test)]
@@ -111,6 +122,8 @@ mod recovery_matrix_tests;
 mod recovery_questions_tests;
 #[cfg(test)]
 mod shown_tests;
+#[cfg(test)]
+mod take_back_tests;
 
 use std::collections::HashMap;
 use std::sync::Mutex;
@@ -163,6 +176,22 @@ impl Orchestrator {
             Some(o) => map.insert(agent.to_string(), o),
             None => map.remove(agent),
         };
+    }
+
+    /// Whether a due sentence waits for the user on a card with this member's name. What else he is at stays said: only
+    /// "ready" and this status are changed.
+    pub fn set_waits_to_start(&self, agent: &str, waits: bool) {
+        let mut map = self.overlays.lock().unwrap_or_else(|p| p.into_inner());
+        match map.get(agent).map(|o| o.status) {
+            None if waits => {
+                let title = Some("有句定时的话等你开始".into());
+                map.insert(agent.to_string(), Overlay { status: store::AWAITING_START, progress: 25, title });
+            }
+            Some(store::AWAITING_START) if !waits => {
+                map.remove(agent);
+            }
+            _ => {}
+        }
     }
 
     /// Whether the task of a member is paused, for the list of members.
@@ -249,6 +278,9 @@ impl Orchestrator {
         self.shutting_down.store(true, Ordering::SeqCst);
         for (_, (_, tx)) in self.planners.lock().unwrap_or_else(|p| p.into_inner()).drain() {
             let _ = tx.send(true);
+        }
+        for (_, run) in self.registry.all() {
+            run.answer(Err(take_back::CLOSING.into()));
         }
     }
 

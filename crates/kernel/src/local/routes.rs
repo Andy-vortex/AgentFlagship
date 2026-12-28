@@ -24,7 +24,8 @@ use super::view::Problem;
 use super::{ProjectKind, files, settle, view, volume, work};
 use crate::error::{ApiError, ApiResult};
 use crate::server::{JSON_BODY_LIMIT, Shared, json_response, parse_json, read_body, to_the_end};
-use crate::{logging, util, worktree};
+use crate::worktree::{Answers, Ended, NoAnswer};
+use crate::{logging, util};
 
 const GIT_CHECK_LIMIT: Duration = Duration::from_secs(8);
 /// `--path-format=absolute` needs 2.31 (design 1.3).
@@ -100,25 +101,49 @@ fn body_of(row: &LocalProject) -> Value {
     json!({ "project": view::project(row, &jobs::live(&row.id)) })
 }
 
-/// `git version 2.47.0.windows.1` → the version text and whether it is new enough.
+/// `2.47.0.windows.1` → the version text and whether it is new enough.
 fn git_version(output: &str) -> Option<(String, bool)> {
-    let version = output.trim().strip_prefix("git version ")?.split_whitespace().next()?.to_string();
+    let version = output.split_whitespace().next()?.to_string();
     let mut parts = version.split('.').map_while(|p| p.parse::<u32>().ok());
     let enough = (parts.next()?, parts.next().unwrap_or(0)) >= MIN_GIT;
     Some((version, enough))
 }
 
-async fn git(state: &Shared) -> Option<(String, bool)> {
-    let out = worktree::git_limited(&state.data_dir, &["--version"], GIT_CHECK_LIMIT).await;
-    if out.ok { git_version(&out.stdout) } else { None }
+/// What is known about the Git of this computer (`gitState`).
+enum Installed {
+    Ready(String),
+    TooOld(String),
+    Missing,
+    /// It gave no answer: there may well be a good one.
+    NoAnswer(NoAnswer),
 }
 
-/// Refuses, before anything is started, when Git is missing or too old.
-async fn need_git(state: &Shared) -> ApiResult<()> {
-    if git(state).await.is_some_and(|(_, enough)| enough) {
-        return Ok(());
+async fn git(state: &Shared) -> Installed {
+    let version = match Answers::within(GIT_CHECK_LIMIT).version(&state.data_dir).await {
+        Ok(version) => version,
+        // The system has no such program: that is not said by a Git.
+        Err(silent) if silent.ended == Ended::Missing => return Installed::Missing,
+        Err(silent) => return Installed::NoAnswer(silent),
+    };
+    match git_version(&version) {
+        Some((version, true)) => Installed::Ready(version),
+        Some((version, false)) => Installed::TooOld(version),
+        None => Installed::NoAnswer(NoAnswer { ended: Ended::Exited, words: version }),
     }
-    Err(ApiError::conflict("需要先安装 Git（2.31 或更新）才能导入或刷新本地文件夹", Some("GIT_MISSING")))
+}
+
+/// Refuses, before anything is started, when Git is missing or too old, or cannot be asked.
+async fn need_git(state: &Shared) -> ApiResult<()> {
+    match git(state).await {
+        Installed::Ready(_) => Ok(()),
+        Installed::NoAnswer(silent) => {
+            let message = format!("{silent}，这次没有开始，你的文件夹没有改动，请再试一次");
+            Err(ApiError::conflict(message, Some("GIT_NOT_RESPONDING")))
+        }
+        Installed::TooOld(_) | Installed::Missing => {
+            Err(ApiError::conflict("需要先安装 Git（2.31 或更新）才能导入或刷新本地文件夹", Some("GIT_MISSING")))
+        }
+    }
 }
 
 /// Why `path` cannot be a project at all; reads the disk, so it runs on a blocking thread (a dead
@@ -165,7 +190,12 @@ async fn inspect(State(state): State<Shared>, headers: HeaderMap, body: Body) ->
             project = Some(view::project(row, &jobs::live(&row.id)));
         }
     }
-    let git = git(&state).await;
+    let (git_state, version) = match git(&state).await {
+        Installed::Ready(version) => ("ready", Some(version)),
+        Installed::TooOld(version) => ("tooOld", Some(version)),
+        Installed::Missing => ("missing", None),
+        Installed::NoAnswer(_) => ("noAnswer", None),
+    };
     // A network drive that does not answer must not hold up the other requests.
     let data_dir = state.data_dir.clone();
     let volume =
@@ -175,8 +205,9 @@ async fn inspect(State(state): State<Shared>, headers: HeaderMap, body: Body) ->
         json!({
             "kind": kind,
             "reason": reason,
-            "gitAvailable": git.as_ref().is_some_and(|(_, enough)| *enough),
-            "gitVersion": git.map(|(version, _)| version),
+            "gitAvailable": git_state == "ready",
+            "gitState": git_state,
+            "gitVersion": version,
             "project": project,
             "dataDir": state.data_dir.to_string_lossy(),
             "volume": volume::json(&volume, None),

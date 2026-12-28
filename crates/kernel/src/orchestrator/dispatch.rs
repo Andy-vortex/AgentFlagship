@@ -10,14 +10,14 @@ use serde_json::{Map, Value, json};
 use tokio::sync::{Mutex, watch};
 
 use super::complexity::Level;
-use super::git_run::RunIntegration;
+use super::git_run::{GitError, RunIntegration};
 use super::graph::{self, GraphOptions};
-use super::lineup::{self, Crew};
+use super::lineup::{self, Crew, Positions};
 use super::managed::{
     Run, RunCtl, RunRef, TaskState, attempt_limit, emit, end_unstarted, get_thread, persist_logged, role_matches, update_thread,
 };
 use super::planner::find_agent;
-use super::{runs, stopping, worker};
+use super::{runs, stopping, take_back, worker};
 use crate::local::work;
 use crate::org::effective::{self, Way};
 use crate::server::Shared;
@@ -48,6 +48,8 @@ pub struct DispatchOptions {
     /// How the tasks came to their members, for a run nobody approved (a direct mention, the MCP tool),
     /// which has no record yet. With a record it is ignored: what the record says stands.
     pub way: Option<Way>,
+    /// The turn of whoever decided that this run starts (`take_back::alone`). Without one it is taken here.
+    pub turn: Option<take_back::Turn>,
 }
 
 fn s<'a>(v: &'a Value, key: &str) -> &'a str {
@@ -65,8 +67,12 @@ fn sort_tasks(tasks: &[Value]) -> Vec<Value> {
 
 /// `dispatchProposedTasks`: creates the run's threads and candidate, then schedules them.
 pub async fn dispatch(state: &Shared, session_id: &str, tasks: &[Value], goal: &str, mut opts: DispatchOptions) -> Result<(), String> {
+    let _turn = match opts.turn.take() {
+        Some(turn) => turn,
+        None => take_back::alone(state, &opts.run_id).await,
+    };
     let sid = session_id.to_string();
-    let session = state.db.call(move |conn| repo::get_session(conn, &sid)).await.map_err(|e| e.message)?;
+    let session = state.db.call(move |conn| repo::get_session(conn, &sid)).await.map_err(|e| e.told_of("读取会话"))?;
     let Some(session) = session.filter(|_| !state.orchestrator.shutting_down()) else {
         return Err("会话不存在或调度已关闭".into());
     };
@@ -82,8 +88,11 @@ pub async fn dispatch(state: &Shared, session_id: &str, tasks: &[Value], goal: &
         .map(|p| p.to_string_lossy().into_owned())
         .unwrap_or_else(|_| git_folder.clone());
     let rid = opts.run_id.clone();
-    let (snapshot, policy_now) =
-        state.db.call(move |conn| Ok((runs::get_run(conn, &rid)?, super::store::read_policy(conn)?))).await.map_err(|e| e.message)?;
+    let (snapshot, policy_now) = state
+        .db
+        .call(move |conn| Ok((runs::get_run(conn, &rid)?, super::store::read_policy(conn)?)))
+        .await
+        .map_err(|e| e.told_of("读取这一轮的记录"))?;
     let snapshot = snapshot.unwrap_or(Value::Null);
     // The project stays held until this returns: by then its run is registered and marked, so nobody
     // moves the baseline in between. An approved run brings the hold its baseline was synced under. A
@@ -143,7 +152,7 @@ pub async fn dispatch(state: &Shared, session_id: &str, tasks: &[Value], goal: &
     if snapshot.is_null() {
         let ids = sorted.iter().map(|t| t["id"].as_str().unwrap_or_default().to_string());
         let ways: Vec<(String, Way)> = opts.way.map(|way| ids.map(|id| (id, way)).collect()).unwrap_or_default();
-        evidence.extend(state.db.call(move |conn| effective::start_facts(conn, &ways)).await.map_err(|e| e.message)?);
+        evidence.extend(state.db.call(move |conn| effective::start_facts(conn, &ways)).await.map_err(|e| e.told_of("读取派工设置"))?);
     }
     // The thinking level has a say in the model: what was agreed to with one goes on with it.
     let asked = opts.level.or_else(|| lineup::asked_of(&snapshot));
@@ -153,12 +162,21 @@ pub async fn dispatch(state: &Shared, session_id: &str, tasks: &[Value], goal: &
     // Who may do what: as it was agreed to, or as it is now for a run nobody was asked about.
     let routes = if snapshot.is_null() {
         let (st, sup, tasks, locks) = (state.clone(), supervisor.clone(), sorted.clone(), opts.locked.clone());
-        let read = move |conn: &mut Connection| Ok(Crew::read(&st, conn, &sup, None, asked)?.routes(&tasks, &locks));
-        state.db.call(read).await.map_err(|e| e.message)?
+        let ways: Vec<(String, Way)> =
+            tasks.iter().filter_map(|t| Some((t["id"].as_str().unwrap_or_default().to_string(), opts.way?))).collect();
+        let read = move |conn: &mut Connection| {
+            let positions = Positions::now(conn, &ways);
+            Ok(Crew::read(&st, conn, &sup, None, asked, positions)?.routes(&tasks, &locks))
+        };
+        state.db.call(read).await.map_err(|e| e.told_of("读取成员和路由设置"))?
     } else {
         snapshot["routes"].as_object().map_or_else(|| json!({}), |r| json!(r))
     };
     evidence.insert("routes".into(), routes);
+    // The approval is used up by the first member that is started (`worker.rs`), not before.
+    if snapshot[take_back::CARD_BEFORE].is_object() {
+        evidence.insert(take_back::CARD_BEFORE.into(), snapshot[take_back::CARD_BEFORE].clone());
+    }
     let run = Run {
         run_id: opts.run_id.clone(),
         session_id: session_id.into(),
@@ -184,6 +202,8 @@ pub async fn dispatch(state: &Shared, session_id: &str, tasks: &[Value], goal: &
         candidate_sha: String::new(),
         disable_prerequisites: snapshot["disablePrerequisites"].as_bool().unwrap_or(opts.disable_prerequisites),
         stops: Arc::default(),
+        not_begun: None,
+        unstarted: vec![],
     };
     let run_ref: RunRef = Arc::new(Mutex::new(run));
     let Some(ctl) = registry.insert(run_ref.clone(), |order| RunCtl::new(&opts.run_id, session_id, abort_tx, order).marked(mark)) else {
@@ -273,9 +293,17 @@ pub async fn dispatch(state: &Shared, session_id: &str, tasks: &[Value], goal: &
                 {
                     logging::error("RUN", "没有开始的运行未能记为中断", json!({"runId": opts.run_id, "error": e.message}));
                 }
+                // Those stored before it do not wait for a place: nobody works, and nobody will by himself. A run that goes
+                // back to its card says so of its tasks there.
+                if !run.may_go_back() {
+                    let left = run.threads.iter().filter(|(task, _)| run.states.get(task) == Some(&TaskState::Pending));
+                    for (_, tid) in left {
+                        update_thread(state, tid, json!({"status": "FAILED", "latestLine": LEFT})).await;
+                    }
+                }
                 ctl.reported();
                 registry.remove(&opts.run_id);
-                return Err(e.message);
+                return Err(e.told_of("保存任务"));
             }
         };
         effective::leave_to_record(&mut run.evidence);
@@ -303,17 +331,36 @@ pub async fn dispatch(state: &Shared, session_id: &str, tasks: &[Value], goal: &
     }
     run.evidence.insert("creatingCandidate".into(), json!(!opts.recovery.as_ref().is_some_and(|(i, _)| i.is_some())));
     persist_logged(state, &run, "PREPARING").await;
+    // A run with an approval on record starts only against the state that was approved.
+    let unchecked = !snapshot.is_null() && snapshot["originalSha"].as_str().is_none_or(str::is_empty);
+    // Why nothing was made of an approval, where that can be put right and tried again.
+    let mut not_begun = None;
     let opened = match opts.recovery {
+        // A folder no run can start on (not on a Git branch) has no such state to record; that is the reason then.
+        _ if unchecked => Err(match RunIntegration::target(std::path::Path::new(&run.workspace)).await {
+            Err(e) => refused(&e),
+            Ok(_) => not_isolated("批准时没有记下项目的状态，没法核对，请重新规划"),
+        }),
         Some((Some(integration), _)) => Ok(integration),
-        _ => RunIntegration::open(std::path::Path::new(&run.workspace), &run.run_id).await.map(Arc::new).map_err(|e| e.to_string()),
+        _ => match RunIntegration::target(std::path::Path::new(&run.workspace)).await {
+            // Compared before anything is made: what is made comes from the very commit that was approved.
+            Ok(target) if moved(&snapshot, &target.repository, &target.original_branch, &target.original_sha) => Err(not_isolated(MOVED)),
+            Ok(target) => RunIntegration::open_at(target, &run.run_id).await.map(Arc::new).map_err(|e| {
+                not_begun = Some(format!("没能建好存放成果的工作目录（{e}），可能留下了一个空的候选分支，不影响再开始"));
+                refused(&e)
+            }),
+            Err(e) => {
+                not_begun = Some(match &e {
+                    GitError::NoAnswer(silent) => format!("{silent}，没能核对项目的当前状态"),
+                    e => e.to_string(),
+                });
+                Err(refused(&e))
+            }
+        },
     };
     let checked = opened.and_then(|integration| {
-        if snapshot["originalSha"].as_str().is_some_and(|sha| {
-            sha != integration.original_head
-                || snapshot["originalBranch"] != integration.original_branch.as_str()
-                || snapshot["repository"] != integration.repository.as_str()
-        }) {
-            return Err("审批后的仓库或基线已变化".to_string());
+        if moved(&snapshot, &integration.repository, &integration.original_branch, &integration.original_head) {
+            return Err(not_isolated(MOVED));
         }
         Ok(integration)
     });
@@ -329,9 +376,22 @@ pub async fn dispatch(state: &Shared, session_id: &str, tasks: &[Value], goal: &
             schedule(state);
         }
         Err(err) => {
+            // No member was given anything and the project is as it was. The approval is not used up for that: the run
+            // can still be begun, after all the checks a recovery makes, with a candidate of another name.
+            if let Some(why) = not_begun.filter(|_| snapshot["planId"].is_string() && !run.may_go_back()) {
+                run.evidence.insert("creatingCandidate".into(), json!(false));
+                run.evidence.insert("interruptedPhase".into(), json!("PREPARING"));
+                run.not_begun = Some(why);
+            }
+            let goes_back = run.may_go_back();
             for task in &sorted {
                 let id = task["id"].as_str().unwrap_or_default();
-                end_unstarted(state, &mut run, id, &format!("未启动：无法建立隔离 Git 工作树（{err}）")).await;
+                end_unstarted(state, &mut run, id, &err).await;
+            }
+            if goes_back {
+                ctl.reported();
+                registry.remove(&opts.run_id);
+                return Err(err);
             }
             drop(run);
             let state = state.clone();
@@ -339,6 +399,26 @@ pub async fn dispatch(state: &Shared, session_id: &str, tasks: &[Value], goal: &
         }
     }
     Ok(())
+}
+
+const MOVED: &str = "审批后的仓库或基线已变化";
+
+/// Whether the project is no longer where it was approved. Nothing to compare with is no move.
+fn moved(approved: &Value, repository: &str, branch: &str, commit: &str) -> bool {
+    approved["originalSha"].is_string()
+        && (approved["originalSha"] != commit || approved["originalBranch"] != branch || approved["repository"] != repository)
+}
+
+fn not_isolated(err: &str) -> String {
+    format!("未启动：无法建立隔离 Git 工作树（{err}）")
+}
+
+/// Why no task of a run was started. A folder no run can start on tells what to do about it.
+fn refused(e: &GitError) -> String {
+    match e {
+        GitError::NoStart(why) => format!("未启动：{why}"),
+        e => not_isolated(&e.to_string()),
+    }
 }
 
 /// The session was stopped after this run was asked for and before it was registered: its record says
@@ -393,7 +473,13 @@ pub(super) async fn worker_ended(state: &Shared, run: &RunRef, task: String) {
 /// The last line of a task that was not started because it could not be read who may work. The run goes on with it by a click.
 pub(super) const UNREAD: &str = "没有开始：读不到成员和路由设置，没有派工";
 
-/// A run whose plan is stored as started could not be registered: its record must not stay one that seems to prepare for ever. It
+/// How the last line of a task begins that positions keep everybody from, in a run its user can go on with. The reason follows.
+pub(super) const BARRED: &str = "没有开始：按组织架构不能派工。";
+
+/// The last line of a task that was stored when the next one of its run could not be.
+const LEFT: &str = "没有开始：保存任务时出错，没有派工";
+
+/// A run without a card, whose plan is stored as started, could not be registered (with one: `take_back`): its record must not stay one that seems to prepare for ever. It
 /// becomes one its user can go on with or end, and the session no longer counts as working. What is told.
 pub(super) async fn left_unstarted(state: &Shared, session_id: &str, run_id: &str, why: &str) -> String {
     let told = format!("方案没有开始，也没有派工：{why}");
@@ -567,7 +653,11 @@ async fn pump(state: &Shared, run_ref: RunRef) {
     let registry = state.orchestrator.registry();
     let (st, sup, approved) = (state.clone(), run.supervisor_id.clone(), run.policy.clone());
     let asked = run.evidence.get("thinking").and_then(Value::as_str).and_then(Level::parse);
-    let read = move |conn: &mut Connection| Ok((super::store::read_policy(conn)?, Crew::read(&st, conn, &sup, Some(&approved), asked)?));
+    let (rid, attempts) = (run.run_id.clone(), run.attempts());
+    let read = move |conn: &mut Connection| {
+        let positions = Positions::of_run(conn, &rid, &attempts);
+        Ok((super::store::read_policy(conn)?, Crew::read(&st, conn, &sup, Some(&approved), asked, positions)?))
+    };
     let mut unstarted = false;
     let (policy_now, crew) = match state.db.call(read).await {
         Ok(read) => read,
@@ -589,15 +679,25 @@ async fn pump(state: &Shared, run_ref: RunRef) {
                     unstarted = true;
                 }
             }
-            (Value::Null, Crew { supervisor: String::new(), agents: vec![], providers: vec![], policy: Value::Null, asked: None })
+            let positions = Positions::default();
+            (
+                Value::Null,
+                Crew { supervisor: String::new(), agents: vec![], providers: vec![], policy: Value::Null, asked: None, positions },
+            )
         }
     };
+    // The tasks positions keep everybody from, with the reason.
+    let mut barred: Vec<(String, String)> = Vec::new();
     for id in next {
         let Some(task) = run.tasks.iter().find(|t| t["id"] == id.as_str()).cloned() else { continue };
         let locked = run.locks.get(&id).and_then(Value::as_str).map(str::to_string);
         let tid = run.thread_of(&id).unwrap_or_default().to_string();
         let wait_line = |reason: &str| format!("等待指定成员 {}（{reason}），请检查设置后恢复或取消", locked.clone().unwrap_or_default());
         let agreed: Vec<Value> = run.evidence.get("routes").and_then(|r| r[&id].as_array()).cloned().unwrap_or_default();
+        if let Some(why) = crew.barred(&task, locked.as_deref()) {
+            barred.push((id, why));
+            continue;
+        }
         let unable = locked.as_deref().and_then(|l| {
             if !role_matches(&task, l) {
                 Some("未适配所需的写入或检查角色，请确认改派或取消")
@@ -625,19 +725,24 @@ async fn pump(state: &Shared, run_ref: RunRef) {
                 say(state, &tid, wait_line("模型配置或额度不可用")).await;
                 continue;
             }
+            let limits = crew.against(&task, &agreed);
             if now.is_empty() {
                 let nobody = "没有符合当前配置的可用执行成员";
                 let spent = "当前路由暂无可用模型，请检查成员配置或模型额度";
-                end_unstarted(state, &mut run, &id, if crew.anybody(&task) { spent } else { nobody }).await;
+                let why = if crew.anybody(&task) { spent } else { nobody };
+                let why = if limits.is_empty() { why.to_string() } else { format!("{why}。{limits}") };
+                end_unstarted(state, &mut run, &id, &why).await;
                 unstarted = true;
                 continue;
             }
             // Somebody could do it, but nobody the user agreed to: never done without asking.
             let (was, instead) = (lineup::labels(&agreed), lineup::labels(&lineup::shown(&now)));
             let was = if was.is_empty() { "没有记下来".into() } else { was };
+            let instead = if limits.is_empty() { instead } else { format!("{instead}。{limits}") };
             if planned(state, &run.run_id).await {
                 say(state, &tid, format!("没有开始，等你确认：你同意的是 {was}，现在用不了；现在可以用的是 {instead}")).await;
             } else {
+                let instead = instead.trim_end_matches('。');
                 let why = format!("没有开始：发出时定的是 {was}，现在用不了；现在可以用的是 {instead}。要用的话请重新发一次");
                 end_unstarted(state, &mut run, &id, &why).await;
                 unstarted = true;
@@ -735,6 +840,23 @@ async fn pump(state: &Shared, run_ref: RunRef) {
         });
         registry.track_thread(tracked_tid, handle);
     }
+    if !barred.is_empty() {
+        if run.states.values().any(|s| *s == TaskState::Running) {
+            // As above: the end of the task at work looks again, and the user may have changed a position by then.
+            for (id, why) in &barred {
+                let tid = run.thread_of(id).unwrap_or_default().to_string();
+                say(state, &tid, format!("还没有开始：按组织架构不能派工。{why}正在做的任务结束后会再看一次")).await;
+            }
+        } else {
+            // Nothing would look again. With a plan its user can approve it again or go on with it; without one there is
+            // nothing to go on with.
+            let begins = if planned(state, &run.run_id).await { BARRED } else { "没有派工：" };
+            for (id, why) in &barred {
+                end_unstarted(state, &mut run, id, &format!("{begins}{why}")).await;
+            }
+            unstarted = true;
+        }
+    }
     if unstarted {
         let (mut more, mut blocked) = ready(&run);
         while !blocked.is_empty() {
@@ -754,6 +876,11 @@ async fn pump(state: &Shared, run_ref: RunRef) {
         drop(run);
         let state = state.clone();
         tokio::spawn(async move { super::finish::finish(&state, run_ref).await });
+    } else if run.states.values().all(|s| *s != TaskState::Running)
+        && let Some((_, ctl)) = registry.run(&run.run_id)
+    {
+        // It waits for a member, or for a word of its user: that can be long, and the recovery list tells of it.
+        ctl.answer(Ok(()));
     }
     registry.prune();
 }
@@ -789,6 +916,8 @@ mod tests {
             candidate_sha: String::new(),
             disable_prerequisites: false,
             stops: Arc::default(),
+            not_begun: None,
+            unstarted: vec![],
         }
     }
 

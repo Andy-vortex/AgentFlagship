@@ -17,7 +17,7 @@ use super::claude_stream::partial_plan_markdown;
 use super::complexity::{Assessment, Level};
 use super::graph::{self, GraphOptions};
 use super::intent::{is_exact_plan_approval, is_revision_note};
-use super::lineup::Crew;
+use super::lineup::{Crew, Positions};
 use super::planner::{self, DraftError, PlanInput, Stream, find_agent, total_limit_draft};
 use super::store::{self, MessagePatch};
 use super::{ACTIVE_THREAD_STATUSES, Overlay, SUPERVISOR_STREAM_THREAD_ID, plan_gate, routing, scheduled_turn};
@@ -25,7 +25,7 @@ use crate::error::ApiError;
 use crate::org::effective::{Way, start_facts};
 use crate::org::supervise::planners;
 use crate::server::Shared;
-use crate::{repo, util};
+use crate::{logging, repo, util};
 
 /// What a failed step reports; the routes and the `ERROR` event carry it as the message.
 pub type StepResult<T> = Result<T, String>;
@@ -88,6 +88,8 @@ pub struct UserRequest {
     /// A scheduled task says it for the user: it is planned like `/plan`, so the plan waits for the
     /// user whatever the session's setting becomes meanwhile (`scheduled_turn`).
     pub scheduled: bool,
+    /// The user clicked that such a sentence may start (`unattended::start`): they are there now.
+    pub started_by_user: bool,
 }
 
 /// `emitSupervisorTerminal`.
@@ -340,13 +342,17 @@ pub(super) async fn propose(state: &Shared, p: Proposal) -> StepResult<()> {
         // Said by the stored message itself, whoever called.
         || scheduled
         || tasks.is_empty();
-    let (approval, hold) = match (&current, awaiting) {
+    // One that would start by itself with a task positions keep everybody from waits for its user instead.
+    let barred = match (&current, awaiting) {
+        (Some(_), false) => barred_now(state, &p.supervisor, &tasks, p.assessment.level).await,
+        _ => None,
+    };
+    let (approval, hold) = match (&current, awaiting || barred.is_some()) {
         (Some(session), false) => {
             let workspace = session["workspacePath"].as_str().unwrap_or_default();
             match crate::local::work::approve_now(state, workspace).await {
-                Ok(None) => (Some(super::managed::approval_workspace(workspace).await), None),
-                Ok(Some((hold, facts))) => (Some(facts), Some(hold)),
-                // A local folder that cannot start now: the plan is kept as a card to approve later.
+                Ok((hold, facts)) => (Some(facts), hold),
+                // A project that cannot start now: the plan is kept as a card to approve later.
                 Err(message) => {
                     state.hub.broadcast(&json!({"type": "ERROR", "message": message, "sessionId": p.session_id}));
                     (None, None)
@@ -398,6 +404,8 @@ pub(super) async fn propose(state: &Shared, p: Proposal) -> StepResult<()> {
     // The plan was paid for: it waits for a database that is busy, and is kept beside one that stays so.
     let new_id = repo::new_message_id();
     let record = super::late::plan(&sid, (&sup, &sup_name), existing.as_deref(), &new_id, &plan, p.skill_name.as_deref());
+    // One that starts by itself: nobody finds its record before it is registered.
+    let turn = if awaiting { None } else { Some(super::take_back::alone(state, &format!("run_{plan_id}")).await) };
     let stored = super::late::store(state, record, move |tx, record| {
         if super::late::after_a_stop(tx, record)? {
             let done = super::late::put(tx, record)?;
@@ -453,7 +461,8 @@ pub(super) async fn propose(state: &Shared, p: Proposal) -> StepResult<()> {
                     record[key] = value;
                 }
                 let tasks = plan["proposedTasks"].as_array().cloned().unwrap_or_default();
-                record["routes"] = Crew::read(&st, tx, &sup, Some(&record["policy"]), Some(level))?.routes(&tasks, &Map::new());
+                let positions = Positions::now(tx, &ways);
+                record["routes"] = Crew::read(&st, tx, &sup, Some(&record["policy"]), Some(level), positions)?.routes(&tasks, &Map::new());
                 record["thinking"] = json!(level.as_str());
                 super::runs::save_run(tx, run_id, &record)?;
                 None
@@ -482,6 +491,7 @@ pub(super) async fn propose(state: &Shared, p: Proposal) -> StepResult<()> {
             level: Some(p.assessment.level),
             allow_auto_publish: true,
             hold,
+            turn: turn.clone(),
             ..Default::default()
         };
         let tasks = plan_for_dispatch["proposedTasks"].as_array().cloned().unwrap_or_default();
@@ -499,8 +509,36 @@ pub(super) async fn propose(state: &Shared, p: Proposal) -> StepResult<()> {
     if let Some(session) = session {
         emit(state, "SESSION_UPDATED", "session", session);
     }
+    if let Some(why) = barred {
+        // Stays in the session, unlike an event: without it nobody could tell later why the plan did not start.
+        let told = format!("方案没有自动开始，改成了等你批准。{why}");
+        let sid = p.session_id.clone();
+        match state.db.call(move |conn| store::add_message(conn, &sid, ("system", "派工"), "SYSTEM_EVENT", &told)).await {
+            Ok(message) => emit(state, "MESSAGE_ADDED", "message", message),
+            Err(e) => logging::error("DISPATCH", "没能写下方案没有自动开始的原因", json!({"error": e.message})),
+        }
+    }
     agents_updated(state, &p.supervisor).await;
     Ok(())
+}
+
+/// Why a plan of `tasks` cannot start by itself: what positions keep it from. When that cannot be asked, the lists
+/// made with its run are empty and `pump` says so.
+async fn barred_now(state: &Shared, supervisor: &str, tasks: &[Value], level: Level) -> Option<String> {
+    let (st, sup, tasks) = (state.clone(), supervisor.to_string(), tasks.to_vec());
+    let ask = move |conn: &mut Connection| {
+        let ways: Vec<(String, Way)> = tasks.iter().map(|t| (str_of(t, "id"), Way::Auto)).collect();
+        let positions = Positions::now(conn, &ways);
+        if !positions.in_force() {
+            return Ok(None);
+        }
+        let limits = Crew::read(&st, conn, &sup, None, Some(level), positions)?.limits(&tasks, &Map::new());
+        Ok((!limits.is_empty()).then(|| limits.message(&tasks)))
+    };
+    state.db.call(ask).await.unwrap_or_else(|e| {
+        logging::error("DISPATCH", "没能核对职位限制", json!({"error": e.message}));
+        None
+    })
 }
 
 /// `getPlanOrigin`: the goal, attachments and source message of a plan card.

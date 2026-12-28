@@ -138,8 +138,7 @@ async fn a_start_never_follows_a_link_to_another_folder() {
             let (f, _outer) = nested(&format!("l6-away-{label}")).await;
             let before = contents(&f.user);
             f.delivered(three).await;
-            f.faults(cut(CrashPoint::AfterOp(1)));
-            f.click("publish").await.unwrap_err();
+            f.cut_off(cut(CrashPoint::AfterOp(1))).await;
             f.store(|run| {
                 as_if_killed(run);
                 run["cancelled"] = json!(cancelled);
@@ -183,8 +182,7 @@ async fn nothing_else_touches_a_folder_in_the_place_of_the_users() {
         let label = format!("{now:?}");
         let (f, _outer) = nested(&format!("l6-away-any-{label}")).await;
         f.delivered(three).await;
-        f.faults(cut(CrashPoint::AfterOp(1)));
-        f.click("publish").await.unwrap_err();
+        f.cut_off(cut(CrashPoint::AfterOp(1))).await;
         f.faults(TestHooks::default());
         let id = f.run(RUN).await.unwrap()["writeBack"]["id"].clone();
         let project = f.state.db.call(|conn| Ok(crate::local::registry::list(conn)?.remove(0))).await.unwrap();
@@ -220,8 +218,7 @@ async fn a_run_whose_folder_is_away_can_be_ended_and_names_the_files() {
         let (f, _outer) = nested(&format!("l6-away-end-{label}")).await;
         let before = contents(&f.user);
         f.delivered(three).await;
-        f.faults(cut(CrashPoint::AfterOp(1)));
-        f.click("publish").await.unwrap_err();
+        f.cut_off(cut(CrashPoint::AfterOp(1))).await;
         f.faults(TestHooks::default());
         let Some(moved) = Moved::new(&f, now) else { continue };
         f.click("end").await.unwrap_or_else(|e| panic!("{label}: {}", e.message));
