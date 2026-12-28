@@ -205,6 +205,11 @@ pub async fn nothing_unknown(state: &Shared, folder: &str) -> Result<(), String>
     }
 }
 
+/// Before the conversation `session` is deleted: refused while an undo in it is not over (`lost::keeps_the_session`).
+pub fn free_to_delete(conn: &rusqlite::Connection, session: &str) -> ApiResult<()> {
+    super::lost::keeps_the_session(conn, session)?.map_or(Ok(()), |why| Err(ApiError::conflict(why, Some("SESSION_UNDO_OPEN"))))
+}
+
 /// Whether `folder` is a registered local folder project, whatever state it is in.
 pub async fn is_local(state: &Shared, folder: &str) -> bool {
     matches!(registered(state, folder).await, Ok(Some(_)))

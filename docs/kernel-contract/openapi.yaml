@@ -3142,6 +3142,15 @@ paths:
                   - $ref: "#/components/schemas/ApiErrorResponse"
                 x-codes:
                   - "SESSION_NOT_FOUND"
+        "409":
+          description: "The conversation was not deleted. `SESSION_UNDO_OPEN`: an undo of a write-back in it is not over, and only its result has the way on; `error` names it, and the way out when the folder will not come back."
+          content:
+            "application/json":
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/ApiErrorResponse"
+                x-codes:
+                  - "SESSION_UNDO_OPEN"
         "500":
           $ref: "#/components/responses/InternalError"
   "/api/sessions/{id}/compact":

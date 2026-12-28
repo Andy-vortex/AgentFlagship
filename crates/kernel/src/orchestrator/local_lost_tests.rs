@@ -19,6 +19,9 @@ use crate::local::writeback::{CrashPoint, TestHooks};
 use crate::local::{routes, work};
 use crate::repo;
 
+#[path = "local_unseen_tests.rs"]
+mod unseen;
+
 type Files = Vec<(String, Vec<u8>)>;
 
 const MEMBER: &str = "成员写的\n";

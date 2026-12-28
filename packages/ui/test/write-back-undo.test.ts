@@ -135,6 +135,66 @@ test('the focus stays in the result, on a button that changes nothing', async ()
   });
 });
 
+// What was asked about is not what is there any more: no yes to that, and always one button that only closes.
+test('a question that is overtaken by what happens can only be closed', async () => {
+  const sent: object[] = [];
+  let come = () => {};
+  apiClient.undoWriteBack = (_s: string, _r: string, payload: object) => { sent.push(payload); return new Promise((done) => { come = () => done({ ok: true }); }); };
+  useOfficeStore.setState({ wsStatus: 'connected', activeSession: { id: 'other' } });
+  const user = new User();
+  const at = () => document.activeElement.getAttribute('aria-label') ?? document.activeElement.textContent;
+  const enter = async () => { await user.tap('Enter'); await settle(); };
+  const button = (label: string) => document.body.querySelectorAll('button').find((b) => b.textContent === label)!;
+  const writeBack = { id: 'wb-1', state: 'written', message: '已写回', undoAvailable: true };
+  const lost = { id: 'un-2', state: 'writing', message: '不在原处：甲.txt', mayLeave: true };
+  const item = (writeBack?: object) => ({ sessionId: 's', runId: 'r', revision: 7, writeBack });
+  const open = item({ ...writeBack, undo: lost });
+  const overtaken = [
+    item({ ...writeBack, undo: { ...lost, mayLeave: undefined } }),
+    item({ ...writeBack, undo: { ...lost, message: '不在原处：甲.txt、乙.txt' } }),
+    item({ ...writeBack, undo: { ...lost, id: 'un-3' } }),
+    item({ ...writeBack, undoAvailable: false, undo: { id: 'un-2', state: 'undone', message: '已撤销' } }),
+    item(undefined),
+  ];
+  const off = (b: { getAttribute(name: string): string | null }) => b.getAttribute('disabled') !== null;
+  let show = (_: object) => {};
+  const Shown = () => { const [now, set] = React.useState<object>(open); show = set; return React.createElement(WriteBackResult, { item: now }); };
+  for (const [opens, does] of [['再撤销一次', '确认撤销'], ['就按现在的样子继续', '我看过了，就这样继续']]) {
+    for (const then of overtaken) {
+      await mounted(React.createElement(Shown), async () => {
+        button(opens).focus();
+        await enter();
+        const yes = button(does);
+        yes.focus();
+        show(then);
+        await settle();
+        assert.deepEqual([labels(), at()], [['好的'], '好的'], JSON.stringify(then));
+        assert.match(document.body.textContent, /情况变了，请重新看/);
+        await enter();
+        assert.equal(labels().includes('好的') || labels().includes(does), false);
+        // Without a result there is nothing left to have it.
+        if (then.writeBack) assert.notEqual(document.activeElement, document.body, 'the focus is on the page');
+      });
+    }
+    // While the answer is awaited nothing can be asked twice, and the question can be closed all the same.
+    await mounted(React.createElement(Shown), async () => {
+      button(opens).focus();
+      await enter();
+      button(does).focus();
+      await enter();
+      assert.equal(at(), '关闭');
+      assert.equal(off(button('关闭')), false);
+      await enter();
+      assert.deepEqual([at(), labels()], ['写回结果', ['再撤销一次', '就按现在的样子继续']]);
+      assert.deepEqual(document.body.querySelectorAll('button').map(off), [true, true]);
+      come();
+      await settle();
+      assert.deepEqual(document.body.querySelectorAll('button').map(off), [false, false]);
+    });
+    assert.equal(sent.splice(0).length, 1);
+  }
+});
+
 test('结束 promises to put half-written files back only where there may be some', async () => {
   const preview = (writeBack?: object) => ({ sessionId: 's', workspace: '/w', runId: 'r', goal: 'g', phase: 'REVIEWED', revision: 1, expectedSha: '', reason: '',
     actions: ['end'], tasks: [], targetKind: 'localFolder', writeBack });

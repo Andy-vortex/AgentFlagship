@@ -156,7 +156,7 @@ pub(super) async fn settle(place: &Place, db: &Db, by: By<'_>) -> Result<Settled
                     let before = &run["writeBack"];
                     // Without any journal, only what the files say of an undo is new.
                     let lost = || lost::known(&place, before, place.filed(text(&before["undo"], "id")));
-                    if only_lost && lost() != Some(Fate::Unreadable) {
+                    if only_lost && !undo::is_unseen(&before["undo"]) && lost() != Some(Fate::Unreadable) {
                         continue;
                     }
                     // A journal that is filed by now has taken the places with it that were named in it.

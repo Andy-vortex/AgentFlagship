@@ -120,30 +120,39 @@ function Evidence({item:d}:{item:DeliveryReceipt}) {
 /** What a write-back did to the user's folder, and the way back. */
 export function WriteBackResult({item:d}:{item:DeliveryReceipt}) {
   const [asking,setAsking] = useState<''|'undo'|'leave'>('');
+  // What the question that is open was asked about: with anything else there, a yes would be to something not read.
+  const [about,setAbout] = useState('');
   const [busy,setBusy] = useState(false);
   const [note,setNote] = useState('');
   const connected = useOfficeStore(s=>s.wsStatus === 'connected');
   const box = useRef<HTMLElement>(null);
   // The question that was open last: its buttons go away with it, and the focus with them.
   const closed = useRef<''|'undo'|'leave'>('');
+  const w = d.writeBack;
+  const now = JSON.stringify([d.runId,w?.id,w?.state,w?.message,w?.undoAvailable,w?.undo?.id,w?.undo?.state,w?.undo?.message,w?.undo?.mayLeave,w?.undo?.left]);
+  // While the answer to a yes is awaited it is that one which changes it.
+  const changed = !!asking && !busy && about !== now;
   useEffect(() => {
+    const at = document.activeElement;
+    // Not from wherever the user has gone meanwhile.
+    const away = !box.current || (!!at && at !== document.body && !box.current.contains(at));
     if (asking) {
       closed.current = asking;
-      box.current?.querySelector<HTMLElement>('[data-cancel]')?.focus();
+      if (!away) box.current?.querySelector<HTMLElement>('[data-cancel]')?.focus();
       return;
     }
     const was = closed.current;
     closed.current = '';
-    const at = document.activeElement;
-    // Not from wherever the user has gone meanwhile.
-    if (!was || !box.current || (at && at !== document.body && !box.current.contains(at))) return;
+    if (!was || away || !box.current) return;
+    // Closed while the answer is awaited: until it is there no button of it can be used.
+    if (busy) { box.current.focus(); return; }
     // Back to a button that only asks; never to one that does something.
     (box.current.querySelector<HTMLElement>(`[data-asks="${was}"]`) ?? box.current.querySelector<HTMLElement>('[data-asks]') ?? box.current).focus();
-  }, [asking]);
-  const w = d.writeBack;
-  if (!w?.message) return null;
+  }, [asking,busy,changed]);
+  const ask = (what:'undo'|'leave') => { setNote(''); setAbout(now); setAsking(what); };
+  if (!w?.message && !asking) return null;
   const act = async (leaveUndo?:string) => {
-    if (busy || !connected || !w.id) return;
+    if (busy || changed || !connected || !w?.id) return;
     setBusy(true);
     setNote('');
     try {
@@ -155,18 +164,19 @@ export function WriteBackResult({item:d}:{item:DeliveryReceipt}) {
     setAsking('');
   };
   return <section ref={box} tabIndex={-1} aria-label="写回结果" className="rounded-md bg-ao-subtle p-2 space-y-1">
-    <p className="whitespace-pre-line text-ao-primary">{w.message}</p>
-    {w.undo?.message && <p className="select-text">{w.undo.message}</p>}
+    <p className="whitespace-pre-line text-ao-primary">{w?.message}</p>
+    {w?.undo?.message && <p className="select-text">{w.undo.message}</p>}
     {note && <p role="alert" className="text-amber-700 dark:text-amber-400">{note}</p>}
-    {asking==='leave' && w.undo?.mayLeave && <p>上次撤销没有做完，上面写着每个文件现在的样子。确认以后，程序不改这些文件，新的任务就从现在的样子开始；以后仍然可以再撤销一次。
-      <button data-cancel className={button} disabled={busy} onClick={()=>setAsking('')}>取消</button>
-      <button className={primary} disabled={busy || !connected} onClick={()=>void act(w.undo?.id)}>{busy?'正在记下…':'我看过了，就这样继续'}</button></p>}
-    {w.undoAvailable && asking!=='leave' && (asking==='undo'
-      ? <p>把这些文件恢复成写回之前的内容？你写回以后又改过的文件不会动。
-          <button data-cancel className={button} disabled={busy} onClick={()=>setAsking('')}>取消</button>
-          <button className={primary} disabled={busy || !connected} onClick={()=>void act()}>{busy?'正在撤销…':'确认撤销'}</button></p>
-      : <button data-asks="undo" className={button} disabled={!connected} onClick={()=>setAsking('undo')}>{w.undo?.mayLeave || w.undo?.left ? '再撤销一次' : '撤销这次写回'}</button>)}
-    {w.undo?.mayLeave && !asking && <button data-asks="leave" className={button} disabled={!connected} onClick={()=>setAsking('leave')}>就按现在的样子继续</button>}
+    {changed && <p role="alert">情况变了，请重新看上面写的，再决定要不要做。
+      <button data-cancel className={button} onClick={()=>setAsking('')}>好的</button></p>}
+    {asking==='leave' && !changed && <p>上次撤销没有做完，上面写着每个文件现在的样子。确认以后，程序不改这些文件，新的任务就从现在的样子开始；以后仍然可以再撤销一次。
+      <button data-cancel className={button} onClick={()=>setAsking('')}>{busy?'关闭':'取消'}</button>
+      <button className={primary} disabled={busy || !connected} onClick={()=>void act(w?.undo?.id)}>{busy?'正在记下…':'我看过了，就这样继续'}</button></p>}
+    {asking==='undo' && !changed && <p>把这些文件恢复成写回之前的内容？你写回以后又改过的文件不会动。
+          <button data-cancel className={button} onClick={()=>setAsking('')}>{busy?'关闭':'取消'}</button>
+          <button className={primary} disabled={busy || !connected} onClick={()=>void act()}>{busy?'正在撤销…':'确认撤销'}</button></p>}
+    {w?.undoAvailable && !asking && <button data-asks="undo" className={button} disabled={busy || !connected} onClick={()=>ask('undo')}>{w.undo?.mayLeave || w.undo?.left ? '再撤销一次' : '撤销这次写回'}</button>}
+    {w?.undo?.mayLeave && !asking && <button data-asks="leave" className={button} disabled={busy || !connected} onClick={()=>ask('leave')}>就按现在的样子继续</button>}
   </section>;
 }
 

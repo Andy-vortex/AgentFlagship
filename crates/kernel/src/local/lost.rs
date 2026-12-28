@@ -14,6 +14,9 @@
 //! ([`Traces::begun`]): that is no less unknown. Another write-back of the project is not undone either as long as
 //! there is one like that ([`others_first`]): the file it had moved away would pass for one the user took away.
 //!
+//! What cannot be seen now is no answer. While the folder is away, or a file, its folder or the record cannot be read,
+//! an undo that may have begun stays open; it is looked at again once they are there ([`Traces::begun`], [`known`]).
+//!
 //! Nothing of the user's folder is deleted here: what is still there under a name of the program is only named.
 
 use std::collections::HashMap;
@@ -21,18 +24,20 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
+use rusqlite::Connection;
 use serde_json::{Value, json};
 
 use super::drift::{self, Now};
 use super::journal::{self, Journal, JournalOp, OpKind};
 use super::over::undone_files;
-use super::publish::{Fate, HISTORY, Place, blocking, every, names, store, text};
-use super::registry::LocalProject;
+use super::publish::{Fate, HISTORY, Place, blocking, every, files_of, names, store, text};
+use super::registry::{self, LocalProject};
 use super::settle::{self, By};
-use super::undo::{hold_for, runs_of};
+use super::undo::{hold_for, is_of, runs_of};
 use super::writeback::{Change, is_our_name};
+use crate::error::ApiResult;
 use crate::server::Shared;
-use crate::{logging, util};
+use crate::{logging, repo, util};
 
 /// On an undo nobody can read: the user has been told of every file, and may keep the folder as it is.
 pub(super) const MAY_LEAVE: &str = "mayLeave";
@@ -93,18 +98,24 @@ struct Beside {
 }
 
 fn beside(root: &Path, rel: &str) -> Vec<Beside> {
+    listed(root, rel).unwrap_or_default()
+}
+
+/// The same; `None`: the folder of `rel` is not there, or cannot be looked through now.
+fn listed(root: &Path, rel: &str) -> Option<Vec<Beside>> {
     if drift::behind_a_link(root, rel) {
-        return Vec::new();
+        return None;
     }
     let dir = below(root, above(rel));
-    let names = fs::read_dir(&dir).into_iter().flatten().flatten().map(|entry| entry.file_name().to_string_lossy().into_owned());
+    let entries = fs::read_dir(&dir).and_then(|entries| entries.collect::<io::Result<Vec<_>>>()).ok()?;
+    let names = entries.into_iter().map(|entry| entry.file_name().to_string_lossy().into_owned());
     let mut names: Vec<String> = names.filter(|name| is_our_name(name)).collect();
     names.sort_unstable();
     let one = |name: String| {
         let path = dir.join(&name);
         Beside { rel: if above(rel).is_empty() { name } else { format!("{}/{name}", above(rel)) }, blob: blob(&path), path }
     };
-    names.into_iter().map(one).collect()
+    Some(names.into_iter().map(one).collect())
 }
 
 /// Whether what `change` is to write is there and whole.
@@ -187,12 +198,23 @@ impl Traces {
         beside(&self.root, rel).iter().any(|one| one.blob.is_some() && one.blob == op.new_hash)
     }
 
-    /// The folder has something of an undo in it, though there is no journal of one.
-    fn begun(&self) -> bool {
-        self.ops
-            .iter()
-            .filter(|op| op.old_hash != op.new_hash)
-            .any(|op| matches!(drift::look(&self.root, &op.path), Now::Is(blob) if blob == op.old_hash) || self.moved_aside(&op.path))
+    /// Whether the folder has something of an undo in it, though there is no journal of one. `None`: a part of it
+    /// cannot be seen now, and the rest has nothing.
+    fn begun(&self) -> Option<bool> {
+        let mut unseen = false;
+        for op in self.ops.iter().filter(|op| op.old_hash != op.new_hash) {
+            let now = drift::look(&self.root, &op.path);
+            if matches!(&now, Now::Is(blob) if *blob == op.old_hash) || self.moved_aside(&op.path) {
+                return Some(true);
+            }
+            unseen |= match now {
+                Now::Is(Some(_)) => false,
+                // It may lie next to its place, where nobody can look, or in a file that cannot be read or is damaged.
+                Now::Is(None) => listed(&self.root, &op.path).is_none_or(|all| !all.is_empty()),
+                Now::NoFile | Now::Unreadable => true,
+            };
+        }
+        if unseen { None } else { Some(false) }
     }
 
     /// Whose doing it is that the file of `change`, which an undo is to replace, is not there. `None`: the user's.
@@ -314,7 +336,7 @@ impl Traces {
 }
 
 /// What is known of the undo in `record`, a write-back. `found`: by its journal; without one the folder itself is
-/// asked. `None`: nothing of it was begun.
+/// asked. `None`: nothing of it was begun, and all of its files were there to be asked.
 pub(super) fn known(place: &Place, record: &Value, found: Option<Fate>) -> Option<Fate> {
     let undo = &record["undo"];
     // The user has kept the folder as it was then: whatever its journal says one day, it is not carried on.
@@ -325,11 +347,90 @@ pub(super) fn known(place: &Place, record: &Value, found: Option<Fate>) -> Optio
     if found.is_some() || undo["state"] != "writing" || undo[INSTEAD_OF].is_array() {
         return found;
     }
-    let begun = || match Traces::of(place, text(record, "id"), &[]) {
-        Some(traces) => traces.begun(),
-        None => without_record(place, record).is_some_and(|left| !left.gone.is_empty()),
-    };
-    (is_told(undo) || begun()).then_some(Fate::Unreadable)
+    // Without the record of the write-back nobody knows what the files were before it.
+    let nothing = || Traces::of(place, text(record, "id"), &[]).is_some_and(|traces| traces.begun() == Some(false));
+    (is_told(undo) || !place.folder_there() || !nothing()).then_some(Fate::Unreadable)
+}
+
+/// The files of other write-backs since that of `run` whose record nobody can read, or whose undo was not brought to
+/// its end: what they have now may be the program's doing. `runs`: those of the project.
+pub(super) fn in_doubt(place: &Place, runs: &[Value], run: &Value) -> Vec<String> {
+    let own = run["writeBack"]["at"].as_i64().unwrap_or_default();
+    let mut all = Vec::new();
+    for other in runs.iter().filter(|other| other["runId"] != run["runId"]) {
+        let record = &other["writeBack"];
+        let wrote = ["written", "unfinished", "writing"].contains(&text(record, "state"));
+        if !wrote || record["at"].as_i64().unwrap_or_default() < own {
+            continue;
+        }
+        let undone = record["undo"]["state"] == "undone";
+        if record["undo"]["state"] == "writing" || !undone && place.carried_out(text(record, "id")).is_none() {
+            all.extend(files_of(record));
+        }
+    }
+    all
+}
+
+/// Whose doing it is that these files, which an undo leaves alone, are neither as before the write-back nor as it
+/// left them.
+#[derive(Default)]
+pub(super) struct Whose {
+    user: Vec<String>,
+    another: Vec<String>,
+    /// Nobody can tell.
+    unsure: Vec<String>,
+}
+
+impl Whose {
+    /// `doubt`: see [`in_doubt`].
+    pub fn of(place: &Place, record_id: &str, files: &[String], doubt: &[String]) -> Whose {
+        let mut out = Whose::default();
+        if files.is_empty() {
+            return out;
+        }
+        let since = place.carried_out(record_id).map_or(0, |record| record.created_at_ms);
+        let all = place.all_carried_out();
+        // Without the others nobody can say that it was none of them.
+        let blind = all.is_err();
+        let others: Vec<Journal> = all.unwrap_or_default().into_iter().filter(|j| j.id != record_id && j.created_at_ms >= since).collect();
+        let root = &place.project.root_path;
+        for rel in files {
+            let ops = || others.iter().flat_map(|journal| &journal.ops).filter(|op| op.path == *rel);
+            let now = drift::look(root, rel);
+            let into = if matches!(&now, Now::Is(blob) if ops().any(|op| op.new_hash == *blob)) {
+                &mut out.another
+            } else if blind
+                || doubt.contains(rel)
+                || matches!(now, Now::Unreadable)
+                || matches!(now, Now::Is(None)) && left_by(root, rel, ops)
+            {
+                &mut out.unsure
+            } else {
+                &mut out.user
+            };
+            into.push(rel.clone());
+        }
+        out
+    }
+
+    pub fn only_the_user(&self) -> bool {
+        self.another.is_empty() && self.unsure.is_empty()
+    }
+
+    pub fn words(&self) -> String {
+        let all = [
+            ("这些文件你后来又改过，没有动", &self.user),
+            ("这些文件在这次写回以后又被别的写回写过，没有动", &self.another),
+            ("这些文件现在和这次写回时不一样，没法确认是你改的，还是程序另一次写回或撤销留下的，没有动", &self.unsure),
+        ];
+        let said = all.into_iter().filter(|(_, files)| !files.is_empty());
+        said.map(|(what, files)| format!("{what}：{}。", names(files.iter().map(String::as_str)))).collect()
+    }
+}
+
+/// Next to where `rel` was there is a file of the program that nobody can read, or that has what `ops` put there.
+fn left_by<'a, I: Iterator<Item = &'a JournalOp>>(root: &Path, rel: &str, ops: impl Fn() -> I) -> bool {
+    beside(root, rel).iter().any(|one| one.blob.is_none() || ops().any(|op| op.new_hash == one.blob || op.old_hash == one.blob))
 }
 
 /// What can still be said of a write-back whose record is gone.
@@ -445,12 +546,46 @@ struct Unknown {
     at: i64,
     /// For the user, who may have given the same task twice.
     which: String,
+    session: String,
+    /// Its conversation was deleted: nobody can open the result any more.
+    out_of_reach: bool,
+}
+
+/// The write-back of `run`, for the user to find it.
+fn which(run: &Value) -> String {
+    let goal = text(run, "goal").trim();
+    let goal = crate::orchestrator::text::js_head(if goal.is_empty() { "任务批次" } else { goal }, 40);
+    let files: Vec<&str> = run["writeBack"]["files"].as_array().into_iter().flatten().map(|file| text(file, "path")).collect();
+    format!("“{goal}”（写了 {}）", names(files))
+}
+
+/// Whether the undo in `record`, a write-back, has still to come to an end: by itself, or by the user.
+fn is_open(record: &Value) -> bool {
+    record["undo"]["state"] == "writing" && record["undo"][LEFT] != true
+}
+
+/// Why the conversation `session` cannot be deleted: it has the only way to an undo that is not over, and nothing
+/// starts from that folder until it is. Once the project is deleted there is nothing left to wait for.
+pub fn keeps_the_session(conn: &Connection, session: &str) -> ApiResult<Option<String>> {
+    let mut open = repo::list_managed_runs(conn, Some(session))?;
+    open.retain(|run| is_open(&run["writeBack"]));
+    if open.is_empty() {
+        return Ok(None);
+    }
+    let projects = registry::list(conn)?;
+    let one = open.iter().find(|run| projects.iter().any(|project| is_of(run, project)));
+    Ok(one.map(|run| {
+        format!(
+            "这段对话没有删：{}那次写回的撤销还没有做完，只能在这段对话里处理。请先到那次写回的结果里再撤销一次；还是撤不了的话，那里会列出每个文件现在的样子，由你决定要不要就这样继续。如果那个文件夹不会再回来了，请先删除这个本地文件夹项目，再删这段对话。",
+            which(run)
+        )
+    }))
 }
 
 /// All of them, the latest first. `found`: what became of the journals just now.
 async fn unknown(state: &Shared, project: &LocalProject, found: &HashMap<String, Fate>) -> Result<Vec<Unknown>, String> {
     let mut open = runs_of(state, project).await?;
-    open.retain(|run| run["writeBack"]["undo"]["state"] == "writing" && run["writeBack"]["undo"][LEFT] != true);
+    open.retain(|run| is_open(&run["writeBack"]));
     if open.is_empty() {
         return Ok(Vec::new());
     }
@@ -468,19 +603,32 @@ async fn unknown(state: &Shared, project: &LocalProject, found: &HashMap<String,
         });
         open
     };
-    let one = |run: Value| {
-        let goal = text(&run, "goal").trim();
-        let goal = crate::orchestrator::text::js_head(if goal.is_empty() { "任务批次" } else { goal }, 40);
-        let files: Vec<&str> = run["writeBack"]["files"].as_array().into_iter().flatten().map(|file| text(file, "path")).collect();
-        let which = format!("“{goal}”（写了 {}）", names(files));
-        Unknown { run_id: text(&run, "runId").to_string(), at: run["writeBack"]["at"].as_i64().unwrap_or_default(), which }
+    let one = |run: Value| Unknown {
+        run_id: text(&run, "runId").to_string(),
+        at: run["writeBack"]["at"].as_i64().unwrap_or_default(),
+        which: which(&run),
+        session: text(&run, "sessionId").to_string(),
+        out_of_reach: false,
     };
     let mut all: Vec<Unknown> = blocking(unknown).await?.into_iter().map(one).collect();
     all.sort_by_key(|one| std::cmp::Reverse(one.at));
-    Ok(all)
+    let look = move |conn: &mut Connection| {
+        for one in &mut all {
+            one.out_of_reach = repo::get_session(conn, &one.session)?.is_none();
+        }
+        Ok(all)
+    };
+    state.db.call(look).await.map_err(|e| e.message)
 }
 
 fn go_there(one: &Unknown, so: &str) -> String {
+    if one.out_of_reach {
+        // From before a conversation like that was kept.
+        return format!(
+            "上次撤销的记录现在读不出来，没法确认撤到了哪一步，所以{so}。{}那次写回所在的对话已经删掉了，它的结果打不开了。请先看一眼文件夹里的内容，再删除这个本地文件夹项目、重新导入这个文件夹，就能接着用；删除的时候会告诉你，被换下来的原来的文件在哪里。",
+            one.which
+        );
+    }
     format!(
         "上次撤销的记录现在读不出来，没法确认撤到了哪一步，所以{so}。请先到{}那次写回的结果里再撤销一次；还是撤不了的话，那里会列出每个文件现在的样子，由你决定要不要就这样继续。",
         one.which
