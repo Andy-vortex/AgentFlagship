@@ -18,7 +18,7 @@ use contain::volume::Held;
 
 use crate::local::journal::{self, JournalOp, JournalState, OpKind, blob_id_file, blob_id_reader, is_absent};
 
-use super::helpers::{check_parents_live, fresh_temp_names, io_err, is_busy_error, join_rel, links_unsupported, rel_beside};
+use super::helpers::{check_parents_live, fresh_temp_names, io_err, is_busy_error, is_in_the_way, join_rel, links_unsupported, rel_beside};
 use super::{Change, JournalCtx, Request, WritebackError, Writer};
 
 /// What is to happen to a file.
@@ -294,6 +294,12 @@ impl Writer {
     /// Where in the folder of the journal the file from before the write-back is, compared now: the backup,
     /// or a copy that was set aside.
     pub(super) fn original(&self, ctx: &JournalCtx<'_>, k: usize) -> io::Result<Option<String>> {
+        let of_the_disk = |e: io::Error| if is_in_the_way(&e) { e } else { journal::own(e) };
+        self.find_original(ctx, k).map_err(|(_, e)| of_the_disk(e))
+    }
+
+    /// The same. With an error: which copy is there and cannot be read now.
+    pub(super) fn find_original(&self, ctx: &JournalCtx<'_>, k: usize) -> Result<Option<String>, (String, io::Error)> {
         let op = &ctx.journal.ops[k];
         if op.old_hash.is_none() {
             return Ok(None);
@@ -303,7 +309,7 @@ impl Writer {
             match content(&ctx.jdir.join(rel)) {
                 Ok(found) if found == op.old_hash => return Ok(Some(rel.clone())),
                 Ok(_) => {}
-                Err(e) => unread = Some(e),
+                Err(e) => unread = Some((rel.clone(), e)),
             }
         }
         unread.map_or(Ok(None), Err)

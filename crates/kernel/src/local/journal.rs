@@ -76,6 +76,10 @@ pub(crate) struct End {
     /// The same, in the folder of the journal: the backup, compared just now, or a copy set aside.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub copy: Option<String>,
+    /// There is no such copy that could be compared, but this one is there and cannot be read now: whether it is as it
+    /// was is not known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub locked: Option<String>,
     /// It was set aside, and is not there: whoever took the folder away took it along, under this name.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub taken_along: Option<String>,
@@ -361,9 +365,36 @@ pub(crate) fn sync_dir(dir: &Path) -> io::Result<()> {
     }
 }
 
+/// An error of the disk that has the data of the program. It has no number any more that could be taken for one of the
+/// user's files: none of them is in use, or closed to the user, because the program cannot write its own.
+#[derive(Debug)]
+struct Own(io::Error);
+
+impl std::fmt::Display for Own {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.0.fmt(f)
+    }
+}
+
+impl std::error::Error for Own {}
+
+/// `error`, of a file or a folder of the program's own.
+pub(crate) fn own(error: io::Error) -> io::Error {
+    if is_own(&error) { error } else { io::Error::other(Own(error)) }
+}
+
+pub(crate) fn is_own(error: &io::Error) -> bool {
+    error.get_ref().is_some_and(|error| error.is::<Own>())
+}
+
 /// Atomically replace `<dir>/journal.json`: write `<dir>/journal.json.tmp` (0600 on POSIX via
 /// `fsutil::owner_only_create`), `sync_all`, rename over, then sync the directory on POSIX.
+/// The error is [`own`].
 pub(crate) fn write(dir: &Path, journal: &Journal) -> io::Result<()> {
+    replace(dir, journal).map_err(own)
+}
+
+fn replace(dir: &Path, journal: &Journal) -> io::Result<()> {
     fsutil::ensure_private_dir(dir)?;
     let data = serde_json::to_vec_pretty(journal).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
     let tmp = dir.join(format!("{JOURNAL_FILE}.tmp"));
@@ -437,12 +468,12 @@ pub(crate) fn archive(journal_root: &Path, id: &str, dest_root: &Path) -> io::Re
 }
 
 /// Copy `src` to a new file `dst` (create_new, 0600 on POSIX), hashing what is written; sync_all.
-/// Returns the blob id of the bytes copied.
+/// Returns the blob id of the bytes copied. `dst` is a file of the program's: an error of it is [`own`].
 pub(crate) fn copy_hashed(src: &mut File, len: u64, dst: &Path) -> io::Result<String> {
     let mut opts = OpenOptions::new();
     opts.write(true).create_new(true);
     fsutil::owner_only_create(&mut opts);
-    let mut out = opts.open(dst)?;
+    let mut out = opts.open(dst).map_err(own)?;
     let result = (|| -> io::Result<String> {
         let mut hasher = Sha1::new();
         hasher.update(format!("blob {len}\0").as_bytes());
@@ -458,12 +489,12 @@ pub(crate) fn copy_hashed(src: &mut File, len: u64, dst: &Path) -> io::Result<St
                 return Err(io::Error::new(io::ErrorKind::InvalidData, "source grew while copying"));
             }
             hasher.update(&buf[..n]);
-            out.write_all(&buf[..n])?;
+            out.write_all(&buf[..n]).map_err(own)?;
         }
         if total != len {
             return Err(io::Error::new(io::ErrorKind::InvalidData, "source shrank while copying"));
         }
-        sync_file(&out)?;
+        sync_file(&out).map_err(own)?;
         Ok(util::hex(&hasher.finalize()))
     })();
     if result.is_err() {

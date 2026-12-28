@@ -3,24 +3,26 @@
 //! left alone and named. The internal copy gets a commit of its own on top; its `main` never goes back.
 
 use std::collections::{BTreeSet, HashSet};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
 
 use super::drift::Now;
 use super::held::{Held, denied, disk_error};
-use super::journal::{Journal, JournalOp, OpKind};
+use super::journal::{Journal, JournalOp, OpKind, is_absent};
 use super::mirror::out::{self, Back};
 use super::names::twins;
-use super::over::{Disk, unknown_undo, unsure_undo};
+use super::over::{Disk, undone_files, unknown_undo, unsure_undo};
 use super::publish::{
-    AWAY, COPY_BEHIND, Fate, Place, Theirs, UNDO, UNTOLD, WRITE, also, blocking, every, forward, half_undone, names, new_id, store, text,
-    writer,
+    AWAY, COPY_BEHIND, Fate, Place, Theirs, UNDO, UNTOLD, WRITE, also, blocking, every, forward, half_undone, names, new_id, refusal_text,
+    store, text, writer,
 };
 use super::receipt::{NOT_KEPT, put_back_words};
 use super::registry::{self, LocalProject};
 use super::settle::{self, By};
-use super::writeback::{Conflict, Outcome, RefusalReason, Request, WritebackError, prune, undo_request, volume_ignores_case};
+use super::writeback::{
+    Conflict, ConflictReason, Outcome, Refusal, RefusalReason, Request, WritebackError, prune, undo_request, volume_ignores_case,
+};
 use super::{drift, work};
 use crate::orchestrator::runs;
 use crate::server::Shared;
@@ -66,9 +68,9 @@ fn not_undone(theirs: &Theirs) -> String {
     if theirs.nothing_done() {
         AS_IT_IS.into()
     } else if theirs.is_empty() {
-        format!("没有撤销。已经换回去的，内容又都恢复了：{}{NOT_KEPT}。", every(&theirs.back))
+        format!("没有撤销。已经换回去的，又都退回到撤销之前的状态了：{}{NOT_KEPT}。", every(&theirs.back))
     } else {
-        format!("没有撤销。除了下面点名的文件，已经换回去的，内容又都恢复了{NOT_KEPT}。{}", theirs.words("撤销"))
+        format!("没有撤销。除了下面点名的文件，已经换回去的，又都退回到撤销之前的状态了{NOT_KEPT}。{}", theirs.words("撤销"))
     }
 }
 
@@ -81,6 +83,32 @@ fn held_up(root: &Path, files: &[String], not_undone: &str) -> String {
         format!("“{}”现在读不了，或者正被其他程序打开，请关掉用着它的程序，然后再撤销一次。", every(&open))
     };
     format!("{not_undone}{denied}{open}")
+}
+
+/// Why the undo was refused, for each file: the backup of one that is only in use now can be read later, one that is
+/// gone or damaged cannot.
+fn refused(request: &Request, found: &[Refusal]) -> String {
+    let mut out = String::new();
+    for refusal in found.iter().take(20) {
+        let source = request.changes.iter().find(|c| c.path == refusal.path).and_then(|c| c.new_source.as_ref());
+        let (RefusalReason::SourceMismatch, Some(source)) = (&refusal.reason, source) else {
+            let of = if refusal.path.is_empty() { String::new() } else { format!("“{}”：", refusal.path) };
+            let why = refusal_text(&refusal.path, &refusal.reason).replacen("写回前", "撤销前", 1);
+            out.push_str(&format!("{of}{why}。"));
+            continue;
+        };
+        // As the system writes it.
+        let at: PathBuf = source.components().collect();
+        let (rel, at) = (&refusal.path, at.display());
+        out.push_str(&match crate::workspace_files::try_open_regular(source) {
+            Err(e) if !is_absent(&e) => {
+                format!("恢复“{rel}”要用的备份在“{at}”，现在读不了，多半是正被别的程序占用：请关掉用着它的程序，然后再撤销一次。")
+            }
+            Err(_) => format!("“{rel}”写回之前的备份不在了，它本来在“{at}”。没有它，程序撤不了这次写回，请自己改回去。"),
+            Ok(_) => format!("“{rel}”写回之前的备份坏了，它在“{at}”。没有它，程序撤不了这次写回，请自己改回去。"),
+        });
+    }
+    out
 }
 
 /// Blocking: puts the old contents back.
@@ -145,7 +173,7 @@ fn put_back(place: &Place, record_id: &str, id: &str) -> Took {
                     "撤销被拒绝",
                     json!({ "refusals": found.iter().take(20).map(|r| format!("{r:?}")).collect::<Vec<_>>() }),
                 );
-                return Took::Not(format!("撤销前的核对没有通过，{}", not_undone(&theirs)));
+                return Took::Not(format!("{}{}", not_undone(&theirs), refused(&request, &found)));
             }
             Ok(Outcome::Busy { not_restored, .. }) => {
                 return Took::Open(format!("{}{}", halfway(&held_by(not_restored), true), theirs.words("撤销")));
@@ -166,10 +194,11 @@ fn put_back(place: &Place, record_id: &str, id: &str) -> Took {
                     (Disk::Over(_), WritebackError::Unfinished { conflicts, .. }) if !conflicts.is_empty() => conflicts,
                     (Disk::Unreadable, _) => {
                         let files: Vec<String> = request.changes.iter().map(|c| c.path.clone()).collect();
-                        return Took::Open(format!("{}{}", unknown_undo(&files), theirs.words("撤销")));
+                        return Took::Open(format!("{}{}", unknown_undo(&files, &place.set_aside(&files)), theirs.words("撤销")));
                     }
-                    (Disk::Open | Disk::Nothing, WritebackError::Unfinished { not_restored, .. }) => {
-                        return Took::Open(format!("{}{}", halfway(&held_by(not_restored), true), theirs.words("撤销")));
+                    (Disk::Open | Disk::Nothing, WritebackError::Unfinished { not_restored, error, .. }) => {
+                        let left = held_by(not_restored).broken(error.as_ref());
+                        return Took::Open(format!("{}{}", halfway(&left, error.is_none()), theirs.words("撤销")));
                     }
                     (Disk::Open, _) => {
                         return Took::Open(format!("{}{}", halfway(&place.half_done(id), false), theirs.words("撤销")));
@@ -178,7 +207,7 @@ fn put_back(place: &Place, record_id: &str, id: &str) -> Took {
                         theirs.add(place.theirs(id));
                         let why = if let WritebackError::Io { error, at, .. } = error {
                             let files: Vec<String> = request.changes.iter().map(|c| c.path.clone()).collect();
-                            disk_error(root, &files, at.as_deref(), &error)
+                            disk_error(root, &files, at.as_deref(), error)
                         } else {
                             HALF_BACK.into()
                         };
@@ -190,6 +219,12 @@ fn put_back(place: &Place, record_id: &str, id: &str) -> Took {
         // Rolled back whole: out of the way before the next try uses the same id.
         place.put_away(id);
         theirs.add(place.theirs(id));
+        // As with a write-back: that is for the user to change, and the undo is there to be asked for again. Without
+        // these files it would be done, and they would stay as they are for good.
+        let read_only: Vec<String> = changed.iter().filter(|c| c.reason == ConflictReason::ReadOnly).map(|c| c.path.clone()).collect();
+        if !read_only.is_empty() {
+            return Took::Not(format!("{}“{}”是只读的，请先去掉只读，然后再撤销一次。", not_undone(&theirs), every(&read_only)));
+        }
         for conflict in changed {
             request.changes.retain(|c| c.path != conflict.path);
             kept.push(conflict.path);
@@ -202,7 +237,12 @@ fn put_back(place: &Place, record_id: &str, id: &str) -> Took {
     Took::Not(format!("你正在改这些文件：{editing}，{}请停下来以后再撤销一次。", not_undone(&theirs)))
 }
 
-const UNREADABLE: &str = "上次撤销的记录读不出来了，没法确认撤到了哪一步。请看一眼文件夹里的内容，需要的话再撤销一次。";
+/// The files that the undo of `record_id` is about, whose own record cannot be read: they are those of the write-back.
+fn named(place: &Place, record_id: &str) -> String {
+    let files: Vec<String> = place.carried_out(record_id).into_iter().flat_map(|record| record.ops).map(|op| op.path).collect();
+    undone_files(&files, &place.set_aside(&files))
+}
+
 const HALF_BACK: &str = "撤销中途出了问题。";
 const HALF: &str = "撤销中途出了问题，没有做完，过程都记下来了。";
 
@@ -463,7 +503,10 @@ pub async fn undo(state: &Shared, run: &Value) -> Result<Value, String> {
     let damaged = |read: &std::io::Result<Option<Journal>>| matches!(read, Err(e) if e.kind() == std::io::ErrorKind::InvalidData);
     let last = place.record_of(&earlier);
     if !damaged(&last) && (last.is_err() || fates.get(&earlier) == Some(&Fate::Unreadable)) {
-        return Err("上次撤销的记录现在读不出来，没法确认撤到了哪一步，所以这次点击没有动你的文件夹。请过一会儿再撤销一次。".into());
+        return Err(format!(
+            "上次撤销的记录现在读不出来，没法确认撤到了哪一步，所以这次点击没有动你的文件夹。{}请过一会儿再撤销一次。",
+            named(&place, &record_id)
+        ));
     }
     match place.record_of(&record_id) {
         Ok(Some(journal)) if forward(&journal) => {}
@@ -598,7 +641,10 @@ pub(super) fn after(place: &Place, record_id: &str, undo: &Value, fate: Option<&
             half_undone(left)
         )),
         Some(Fate::Unsure { forward, theirs }) => open(unsure_undo(*forward, theirs)),
-        Some(Fate::Unreadable) => open(UNREADABLE.into()),
+        Some(Fate::Unreadable) => open(format!(
+            "上次撤销的记录读不出来了，没法确认撤到了哪一步。{}请看一眼文件夹里的内容，需要的话再撤销一次。",
+            named(place, record_id)
+        )),
         // Nothing of it is in the folder: it can be asked for again.
         Some(Fate::Back(theirs)) => {
             return (Value::Null, format!("上次撤销被中断，{}需要的话请再撤销一次。", not_undone(theirs)));

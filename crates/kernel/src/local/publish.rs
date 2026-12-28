@@ -14,13 +14,13 @@ use std::sync::atomic::AtomicBool;
 
 use serde_json::{Value, json};
 
-use super::held::{CAUSES, ERROR, GONE, REST, SEEN, cause, denied, disk_error};
+use super::held::{CAUSES, ERROR, GONE, REST, SEEN, cause, denied, disk_error, locked_copy};
 pub(super) use super::held::{Held, Seen};
 use super::journal::{self, End, JournalState, Mark, Now, OpKind, OpStatus, Phase};
 use super::mirror::out::{self, Recorded};
 use super::mirror::{Area, MirrorError};
 use super::names::twins;
-use super::over::{Disk, ENDED, unknown_write, unsure_write};
+use super::over::{Disk, ENDED, SET_ASIDE, unknown_write, unsure_write};
 use super::receipt::{About, NOTES, Note, PUT_BACK, put_back_words};
 pub(super) use super::receipt::{EARLIER, Theirs, still};
 use super::registry::{self, LocalProject};
@@ -28,7 +28,7 @@ use super::scan::Native;
 use super::settle::{self, By};
 use super::work;
 use super::writeback::{
-    Change, Conflict, ConflictReason, MODE_EXEC, MODE_FILE, MODE_LINK, MODE_SUBMODULE, Outcome, Refusal, RefusalReason, Request,
+    Change, Conflict, ConflictReason, MODE_EXEC, MODE_FILE, MODE_LINK, MODE_SUBMODULE, Outcome, Refusal, RefusalReason, Request, TMP_PREFIX,
 };
 use super::writeback::{WritebackError, Writer, half_written, is_unsafe_path, prune as prune_folders, volume_ignores_case};
 use super::{drift, files, jobs};
@@ -150,6 +150,7 @@ impl Place {
             let Some(end) = end else { continue };
             let gone = op.old_hash.is_some() && matches!(end.now, Now::Absent | Now::Unseen);
             let old = end.copy.as_deref().map(mine).or_else(|| end.aside.as_deref().map(PathBuf::from));
+            let locked = end.locked.as_deref().map(mine);
             let note = |about: About, at: Option<PathBuf>| Note { about, rel: rel(), at };
             let mut named = true;
             match end.now {
@@ -157,7 +158,7 @@ impl Place {
                     theirs.notes.push(note(About::Member, None));
                     named = false;
                 }
-                Now::Absent if gone && old.is_none() => {
+                Now::Absent if gone && old.is_none() && locked.is_none() => {
                     theirs.lost.push(rel());
                     named = false;
                 }
@@ -175,7 +176,11 @@ impl Place {
             }
             if named && op.old_hash.is_some() {
                 let without = if end.now == Now::Unseen { About::OnlyThere } else { About::NoBackup };
-                theirs.notes.push(if old.is_some() { note(About::Backup, old) } else { note(without, None) });
+                theirs.notes.push(match (old, locked) {
+                    (Some(old), _) => note(About::Backup, Some(old)),
+                    (None, Some(locked)) => note(About::Locked, Some(locked)),
+                    (None, None) => note(without, None),
+                });
             }
         }
         if forward {
@@ -197,13 +202,18 @@ impl Place {
         let Ok(mut journal) = journal::read(&dir) else { return Held { files, ..Held::default() } };
         let ends = writer(&self.project.root_path).look_again(&dir, &mut journal);
         let seen = journal.ops.iter().zip(ends).map(|(op, mut end)| {
-            end.copy = end.copy.map(|rel| rel.split('/').fold(dir.clone(), |p, part| p.join(part)).to_string_lossy().into_owned());
+            for copy in [&mut end.copy, &mut end.locked].into_iter().flatten() {
+                *copy = copy.split('/').fold(dir.clone(), |p, part| p.join(part)).to_string_lossy().into_owned();
+            }
             Seen { path: op.path.clone(), was: op.old_hash.is_some(), end }
         });
         let gone = gone(&journal);
         let copies = |op: &journal::JournalOp| [&op.post, &op.pre].into_iter().flatten().map(|rel| target(&dir, rel)).collect::<Vec<_>>();
-        let causes = journal.ops.iter().filter(|op| files.contains(&op.path));
-        let causes = causes.filter_map(|op| cause(&journal.root, &op.path, copies(op).into_iter())).collect();
+        let why = |op: &journal::JournalOp| {
+            let copies = copies(op).into_iter();
+            if files.contains(&op.path) { cause(&journal.root, &op.path, copies) } else { locked_copy(&op.path, copies) }
+        };
+        let causes = journal.ops.iter().filter_map(why).collect();
         let new_there = |seen: &Seen| !seen.was && parents(&seen.path).any(|above| gone.iter().any(|dir| dir == above));
         let changed = |seen: &Seen| seen.end.now != Now::Old && (seen.was || matches!(seen.end.now, Now::New | Now::Other));
         let (seen, as_before): (Vec<Seen>, Vec<Seen>) =
@@ -216,6 +226,32 @@ impl Place {
     pub fn half_done(&self, id: &str) -> Held {
         let half = journal::read(&self.journal().join(id)).map(|journal| half_written(&journal)).unwrap_or_default();
         self.held(id, half)
+    }
+
+    /// What lies beside `files` in the user's folder under the name that a file has while it is replaced: for when no
+    /// journal says whose they are.
+    pub fn set_aside(&self, files: &[String]) -> Vec<String> {
+        if !self.folder_there() {
+            return Vec::new();
+        }
+        let dirs: BTreeSet<&str> = files.iter().map(|rel| parents(rel).last().unwrap_or_default()).collect();
+        let mut all = Vec::new();
+        for dir in dirs {
+            let at = if dir.is_empty() { self.project.root_path.clone() } else { target(&self.project.root_path, dir) };
+            for entry in fs::read_dir(at).into_iter().flatten().flatten() {
+                let name = entry.file_name().to_string_lossy().into_owned();
+                if name.starts_with(TMP_PREFIX) && name.ends_with(".old") {
+                    all.push(if dir.is_empty() { name } else { format!("{dir}/{name}") });
+                }
+            }
+        }
+        all
+    }
+
+    /// [`unknown_write`] of the write-back on `record`.
+    pub fn unknown(&self, record: &Value, given_up: bool) -> Value {
+        let files = files_of(record);
+        unknown_write(&files, &self.set_aside(&files), given_up)
     }
 
     /// What the user did to the files of `id` while it was carried out, once it is over.
@@ -341,7 +377,13 @@ pub(super) fn settle_journals(place: &Place, wanted: &HashSet<String>) -> Result
     let each = writer(&place.project.root_path).recover_each(&root, goes_on).map_err(|e| unseen(format!("{e:?}")))?;
     for (id, result) in each {
         let fate = match result {
-            Ok(done) if !done.not_restored.is_empty() => Fate::Stuck(place.held(&id, done.not_restored)),
+            Ok(done) if !done.not_restored.is_empty() => {
+                let left = place.held(&id, done.not_restored);
+                match done.error {
+                    Some(error) => Fate::Broken(left.broken(Some(&error))),
+                    None => Fate::Stuck(left),
+                }
+            }
             // Over: what it came to is in its journal, see below. This is for one that cannot be read there.
             Ok(_) => {
                 sure.insert(id.clone());
@@ -360,9 +402,8 @@ pub(super) fn settle_journals(place: &Place, wanted: &HashSet<String>) -> Result
                 let unreadable = matches!(&error, WritebackError::Journal(why) if why == super::writeback::UNREADABLE);
                 match journal::read(&root.join(&id)) {
                     Ok(journal) if journal.is_open() && !unreadable => {
-                        let error =
-                            if let WritebackError::Io { error, .. } = &error { Some(super::held::in_a_sentence(error)) } else { None };
-                        Fate::Broken(Held { error, ..place.half_done(&id) })
+                        let error = if let WritebackError::Io { error, .. } = &error { Some(error) } else { None };
+                        Fate::Broken(place.half_done(&id).broken(error))
                     }
                     // Its end was on the disk before that went wrong: it is over like the others. Or nobody knows.
                     _ => Fate::Unreadable,
@@ -449,7 +490,7 @@ fn conflict_text(reason: &ConflictReason) -> String {
     }
 }
 
-fn refusal_text(path: &str, reason: &RefusalReason) -> String {
+pub(super) fn refusal_text(path: &str, reason: &RefusalReason) -> String {
     match reason {
         RefusalReason::SymlinkMode => "成员新建的是链接，链接不写回".into(),
         RefusalReason::Submodule => "成员放进来的是另一个 Git 仓库，不写回".into(),
@@ -532,7 +573,7 @@ pub fn shown(record: &Value) -> Value {
             out.insert("unconfirmed".into(), json!(true));
         }
         // In the words of the message.
-        for key in ["rescuedFiles", "lost", "fromBackup", "leftFiles", PUT_BACK, GONE, SEEN, REST, CAUSES, ERROR, ENDED, NOTES] {
+        for key in ["rescuedFiles", "lost", "fromBackup", "leftFiles", PUT_BACK, GONE, SEEN, REST, CAUSES, ERROR, ENDED, NOTES, SET_ASIDE] {
             out.remove(key);
         }
     }
@@ -710,6 +751,11 @@ fn request(id: &str, place: &Place, plan: &Plan) -> Request {
         replaced_dir: Some(place.replaced()),
         prune_dirs,
     }
+}
+
+/// The files of the write-back on `record`, see [`listed`].
+pub(super) fn files_of(record: &Value) -> Vec<String> {
+    record["files"].as_array().into_iter().flatten().map(|file| text(file, "path").to_string()).collect()
 }
 
 fn listed(changes: &[Recorded]) -> Value {
@@ -952,18 +998,22 @@ fn carry_out(id: &str, place: &Place, plan: &Plan) -> Result<(), Stopped> {
                 }
                 (Disk::Unreadable, _) => {
                     let files: Vec<String> = request.changes.iter().map(|c| c.path.clone()).collect();
-                    Err(Stopped::at(unknown_write(&files, false)))
+                    Err(Stopped::at(unknown_write(&files, &place.set_aside(&files), false)))
                 }
                 // A journal that is still open may be carried out later: nobody may say nothing is written.
-                (Disk::Open | Disk::Nothing, WritebackError::Unfinished { not_restored, .. }) => {
-                    Err(Stopped::at(unfinished_stuck(id, &place.held(id, not_restored))))
+                (Disk::Open | Disk::Nothing, WritebackError::Unfinished { not_restored, error, .. }) => {
+                    let left = place.held(id, not_restored);
+                    Err(Stopped::at(match error {
+                        Some(error) => unfinished_half(id, &left.broken(Some(&error))),
+                        None => unfinished_stuck(id, &left),
+                    }))
                 }
                 (Disk::Open, _) => Err(Stopped::at(unfinished_half(id, &place.half_done(id)))),
                 (_, WritebackError::Io { error, at, .. }) => {
                     let files: Vec<String> = request.changes.iter().map(|c| c.path.clone()).collect();
                     // A file taken away in the middle: looked at again from the start, it is a conflict.
                     let gone = error.kind() == io::ErrorKind::NotFound;
-                    let stopped = given_way(place, id, failed(format!("{}{AGAIN}", disk_error(root, &files, at.as_deref(), &error))));
+                    let stopped = given_way(place, id, failed(format!("{}{AGAIN}", disk_error(root, &files, at.as_deref(), error))));
                     // What the user has to look at first, the next try could write over.
                     let again = gone && !stopped.theirs.has_to_be_seen();
                     Err(Stopped { again, ..stopped })
@@ -1043,7 +1093,7 @@ async fn landed(state: &Shared, place: &Place, integration: &RunIntegration, run
             Some(Fate::Broken(left)) => Some(unfinished_half(id, &left)),
             Some(Fate::Away(left)) => Some(unfinished_away(id, &left, false)),
             Some(Fate::Unsure { forward, theirs }) => Some(unsure_write(id, forward, &theirs, false)),
-            Some(Fate::Unreadable) => Some(unknown_write(&[], false)),
+            Some(Fate::Unreadable) => Some(place.unknown(&earlier, false)),
             Some(Fate::Forward(_) | Fate::Back(_)) | None => None,
         };
         if let Some(now) = now {
@@ -1092,6 +1142,7 @@ pub(super) fn written(mut record: Value, later: bool) -> Value {
         record.remove(CAUSES);
         record.remove(ERROR);
         record.remove(ENDED);
+        record.remove(SET_ASIDE);
     }
     if later {
         record["completedAfterRestart"] = json!(true);
@@ -1131,7 +1182,7 @@ impl Tries {
     }
 
     /// What the try `id` came to; `None`: there is to be another one.
-    fn end(&mut self, came: Result<Result<(), Stopped>, String>) -> Option<Result<(), Value>> {
+    fn end(&mut self, place: &Place, came: Result<Result<(), Stopped>, String>) -> Option<Result<(), Value>> {
         let said = match came {
             Ok(Ok(())) => return Some(Ok(())),
             Ok(Err(stopped)) if stopped.again && self.count < 3 => {
@@ -1140,7 +1191,7 @@ impl Tries {
             }
             Ok(Err(stopped)) if stopped.record["state"] == "unfinished" => onto(self.record.clone(), stopped.record),
             Ok(Err(stopped)) => stopped.record,
-            Err(_) => onto(self.record.clone(), unknown_write(&[], false)),
+            Err(_) => onto(self.record.clone(), place.unknown(&self.record, false)),
         };
         Some(Err(still(&self.before, EARLIER, said)))
     }
@@ -1215,7 +1266,7 @@ async fn write(state: &Shared, place: &Place, run: &Value, overwrite: bool, befo
         }
         let (at, p, now) = (id.clone(), place.clone(), plan.clone());
         let came = blocking(move || carry_out(&at, &p, &now)).await;
-        if let Some(end) = tries.end(came) {
+        if let Some(end) = tries.end(place, came) {
             break end.map(|()| id);
         }
     };

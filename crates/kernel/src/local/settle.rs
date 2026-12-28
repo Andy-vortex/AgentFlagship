@@ -13,10 +13,10 @@ use std::path::Path;
 use rusqlite::{Connection, TransactionBehavior};
 use serde_json::{Value, json};
 
-use super::over::{self, unknown_write, unsure_write};
+use super::over::{self, SET_ASIDE, unknown_write, unsure_write};
 use super::publish::{
-    AGAIN, AWAY, EARLIER, Fate, Held, Place, TAKE_BACK, Theirs, also, blocking, failed, half, onto, settle_journals, still, tell, text,
-    unfinished_away, unfinished_half, unfinished_stuck, waiting, written,
+    AGAIN, AWAY, EARLIER, Fate, Held, Place, TAKE_BACK, Theirs, also, blocking, failed, files_of, half, onto, settle_journals, still, tell,
+    text, unfinished_away, unfinished_half, unfinished_stuck, waiting, written,
 };
 use super::registry::{self, LocalProject};
 use super::work::{self, Turn};
@@ -157,7 +157,8 @@ pub(super) async fn settle(place: &Place, db: &Db, by: By<'_>) -> Result<Settled
                     let (told, silent) = if ["writing", "unfinished"].contains(&text(before, "state")) {
                         let id = text(before, "id");
                         let given_up = !wanted.contains(id);
-                        record = after(refiled.clone(), fate(id).as_ref(), given_up);
+                        let came = fate(id);
+                        record = after(place.beside(refiled.clone(), came.as_ref()), came.as_ref(), given_up);
                         // At a start, `runs::recover` or the reconciliation says it, but for a run that is over.
                         let recovered = ["PREPARING", "RUNNING", "REVIEWING", "PUBLISHING"].contains(&text(&run, "phase"));
                         (text(&record, "message").to_string(), start && (!given_up || recovered))
@@ -207,6 +208,17 @@ pub(super) async fn settle(place: &Place, db: &Db, by: By<'_>) -> Result<Settled
     Ok(Settled { fates, messages })
 }
 
+impl Place {
+    /// `record` with what [`after`] cannot find out by itself: nothing but the disk tells it once the journal cannot be
+    /// read.
+    fn beside(&self, mut record: Value, fate: Option<&Fate>) -> Value {
+        if let Some(Fate::Unreadable) = fate {
+            record[SET_ASIDE] = json!(self.set_aside(&files_of(&record)));
+        }
+        record
+    }
+}
+
 /// What a write-back that stopped in the middle came to. `given_up`: its run was cancelled or ended.
 pub(super) fn after(record: Value, fate: Option<&Fate>, given_up: bool) -> Value {
     still(&Theirs::of(&record), EARLIER, came_to(record, fate, given_up))
@@ -245,7 +257,11 @@ fn came_to(record: Value, fate: Option<&Fate>, given_up: bool) -> Value {
         Some(Fate::Broken(left)) => onto(record, unfinished_half(&id, left)),
         Some(Fate::Away(left)) => onto(record, unfinished_away(&id, left, given_up)),
         Some(Fate::Unsure { forward, theirs }) => onto(record, unsure_write(&id, *forward, theirs, given_up)),
-        Some(Fate::Unreadable) => onto(record, unknown_write(&[], given_up)),
+        Some(Fate::Unreadable) => {
+            let aside: Vec<String> = serde_json::from_value(record[SET_ASIDE].clone()).unwrap_or_default();
+            let unknown = unknown_write(&files_of(&record), &aside, given_up);
+            onto(record, unknown)
+        }
     }
 }
 
@@ -253,7 +269,10 @@ fn came_to(record: Value, fate: Option<&Fate>, given_up: bool) -> Value {
 fn given_up_halfway(record: Value, left: &Held, held: bool) -> Value {
     let id = text(&record, "id").to_string();
     let which = match (left.files.is_empty(), held) {
-        (true, _) => format!("有的文件可能已经写进去了。{}", left.place("")),
+        (true, _) => {
+            let error = left.error.as_deref().unwrap_or_default();
+            format!("有的文件可能已经写进去了。{error}{}{}", left.copies(|_| true), left.place(""))
+        }
         (false, true) => left.words(),
         (false, false) => left.half_words(),
     };
@@ -281,7 +300,8 @@ pub fn cancelled(record: Value) -> Value {
                 return record;
             }
             let left = Held::of(&record);
-            still(&Theirs::of(&record), EARLIER, given_up_halfway(record, &left, true))
+            let held = left.error.is_none();
+            still(&Theirs::of(&record), EARLIER, given_up_halfway(record, &left, held))
         }
         "stopped" => record,
         // Where the user came first in the middle of it, that is still to be told.
@@ -358,7 +378,7 @@ pub async fn before_end(state: &Shared, run: &Value) -> Result<Option<PutAway>, 
         return Err(format!("现在还不能结束这一轮：{why}收拾完之前结束，文件夹里会留下写到一半的内容。"));
     }
     if half {
-        return said(after(record.clone(), fate.as_ref(), true), Some(turn));
+        return said(after(place.beside(record.clone(), fate.as_ref()), fate.as_ref(), true), Some(turn));
     }
     match text(record, "state") {
         "written" => said(over(record.clone()), Some(turn)),

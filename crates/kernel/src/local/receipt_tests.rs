@@ -248,7 +248,7 @@ impl Scene {
             let id = tries.begin(&self.place);
             let came = carry_out(&id, &self.place, &plan);
             self.user.lock().unwrap().look();
-            let Some(end) = tries.end(Ok(came)) else { continue };
+            let Some(end) = tries.end(&self.place, Ok(came)) else { continue };
             return match end {
                 Ok(()) => {
                     let mut record = tries.record;
@@ -299,7 +299,8 @@ impl Scene {
             if written && *last == wants {
                 continue;
             }
-            let back = theirs.back.contains(rel) && (said.contains("内容都恢复成写回之前的了") || said.contains("内容都已经恢复："));
+            let back =
+                theirs.back.contains(rel) && (said.contains("内容都恢复成写回之前的了") || said.contains("又都退回到写回之前的状态了："));
             if !named.contains(rel) || !said.contains(rel.as_str()) && !back {
                 wrong.push(format!("{rel} was touched, and is not named"));
             }

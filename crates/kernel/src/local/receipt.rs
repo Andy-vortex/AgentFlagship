@@ -61,6 +61,8 @@ pub(super) enum About {
     Member,
     /// `at` has the version from before.
     Backup,
+    /// `at` was to have it, and could not be read.
+    Locked,
     /// Nothing has it any more.
     NoBackup,
     /// The backup is gone, and the file itself cannot be looked at.
@@ -123,7 +125,7 @@ impl Theirs {
     pub fn has_to_be_seen(&self) -> bool {
         let never = |note: &Note| {
             let of = |about| self.notes.iter().any(|other| other.about == about && other.rel == note.rel);
-            note.about == About::Untouched || note.about == About::Backup && of(About::Untouched)
+            note.about == About::Untouched || matches!(note.about, About::Backup | About::Locked) && of(About::Untouched)
         };
         !(self.notes.iter().all(never) && Theirs { notes: Vec::new(), ..self.clone() }.is_empty())
     }
@@ -185,9 +187,12 @@ impl Theirs {
             let each = about(which).filter_map(|note| note.at.as_ref().map(|at| (note, at.to_string_lossy())));
             each.map(|(note, at)| format!("“{}”的在“{at}”", note.rel)).collect::<Vec<_>>().join("，")
         };
-        let (backup, lost) = (at(About::Backup), named(About::NoBackup));
+        let (backup, locked, lost) = (at(About::Backup), at(About::Locked), named(About::NoBackup));
         if !backup.is_empty() {
             out.push_str(&format!("它们{act}之前的那份还在备份里，需要时可以拷回来：{backup}。"));
+        }
+        if !locked.is_empty() {
+            out.push_str(&format!("它们{act}之前的那份在备份里，但当时读不了，多半是正被别的程序占用，没能核对：{locked}。"));
         }
         if !lost.is_empty() {
             out.push_str(&format!("这些文件{act}之前的那份已经丢了，备份坏了或不在了：{}。", every(&lost)));
@@ -221,7 +226,10 @@ impl Theirs {
                 .collect();
             out.push_str(&format!("过程中被挪开的内容另外存了一份，需要时可以拷回来：{}。", each.join("，")));
         }
-        let mut places = about(About::Backup).filter_map(|note| note.at.as_ref()).chain(self.rescued.iter().map(|(_, at)| at));
+        let mut places = about(About::Backup)
+            .chain(about(About::Locked))
+            .filter_map(|note| note.at.as_ref())
+            .chain(self.rescued.iter().map(|(_, at)| at));
         if places.any(|at| is_unfiled(at)) {
             out.push_str(UNFILED);
         }
@@ -314,11 +322,13 @@ pub(super) fn still(earlier: &Theirs, during: &str, mut now: Value) -> Value {
     now
 }
 
-/// What was done and undone again by a try that is not the one the rest is about.
+/// What was done and undone again by a try that is not the one the rest is about. Not that they have their content
+/// again: one that the undo of a deletion had put there is gone again.
 pub(super) fn put_back_words(back: &[String], during: &str) -> String {
     if back.is_empty() {
         String::new()
     } else {
-        format!("{during}动过这些文件，内容都已经恢复：{}{NOT_KEPT}。", every(back))
+        let act = if during.ends_with("撤销") { "撤销" } else { "写回" };
+        format!("{during}动过这些文件，又都退回到{act}之前的状态了：{}{NOT_KEPT}。", every(back))
     }
 }

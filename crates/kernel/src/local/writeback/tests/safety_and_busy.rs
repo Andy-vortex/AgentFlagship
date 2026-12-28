@@ -147,7 +147,7 @@ fn busy_during_rollback_leaves_the_journal_for_recover() {
     // L5-R3 ruling A: non-final journal (RollingBack) must return Err(WritebackError::Unfinished).
     let err = writer(hooks).apply(&data, &req).unwrap_err();
     match err {
-        WritebackError::Unfinished { conflicts, cause, not_restored } => {
+        WritebackError::Unfinished { conflicts, cause, not_restored, .. } => {
             assert!(conflicts.is_empty(), "unexpected conflicts: {conflicts:?}");
             assert!(cause.as_deref().is_some_and(|c| c.contains("busy: c.txt")), "expected busy: c.txt in cause, got {cause:?}");
             assert_eq!(not_restored, vec!["a.txt".to_string()]);
