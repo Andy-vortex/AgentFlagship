@@ -1329,7 +1329,7 @@ pub(crate) fn is_our_name(name: &str) -> bool {
     [".tmp", ".old"].iter().any(|ext| is_valid_tmp_name(name, ext))
 }
 
-/// Whether every name in `journal` is one that this program writes. Nobody goes by any other.
+/// Whether every name in `journal` is one that this program writes, and nothing is missing. Nobody goes by any other.
 pub(crate) fn is_sound(journal: &Journal) -> bool {
     validate_journal_names(journal)
 }

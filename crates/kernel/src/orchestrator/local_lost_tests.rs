@@ -64,9 +64,18 @@ enum Harm {
     Zeros,
     NoJournal,
     NoFolder,
+    /// A file where the folder was.
+    File,
+    /// It cannot be read now, and may be later (`heal`).
+    Held,
 }
 
-const HARMS: [Harm; 6] = [Harm::Half, Harm::Empty, Harm::Newer, Harm::Zeros, Harm::NoJournal, Harm::NoFolder];
+const HARMS: [Harm; 7] = [Harm::Half, Harm::Empty, Harm::Newer, Harm::Zeros, Harm::NoJournal, Harm::NoFolder, Harm::File];
+
+/// Nothing is left of the journal.
+fn is_gone(harm: Harm) -> bool {
+    matches!(harm, Harm::NoFolder | Harm::File)
+}
 
 impl Fixture {
     fn journal_dir(&self, id: &str) -> PathBuf {
@@ -113,7 +122,44 @@ impl Fixture {
             Harm::Zeros => std::fs::write(&at, vec![0; whole.len()]).unwrap(),
             Harm::NoJournal => std::fs::remove_file(&at).unwrap(),
             Harm::NoFolder => std::fs::remove_dir_all(&dir).unwrap(),
+            Harm::File => {
+                std::fs::remove_dir_all(&dir).unwrap();
+                std::fs::write(&dir, b"x").unwrap();
+            }
+            Harm::Held => {
+                std::fs::rename(&at, dir.join("aside.json")).unwrap();
+                std::fs::create_dir(&at).unwrap();
+            }
         }
+    }
+
+    fn heal(&self, id: &str) {
+        let dir = self.journal_dir(id);
+        std::fs::remove_dir(dir.join("journal.json")).unwrap();
+        std::fs::rename(dir.join("aside.json"), dir.join("journal.json")).unwrap();
+    }
+
+    async fn write_back_of(&self, run: &str) -> Value {
+        self.run(run).await.unwrap()["writeBack"].clone()
+    }
+
+    async fn undo_of(&self, run: &str) -> Result<Value, String> {
+        let now = self.run(run).await.unwrap();
+        let input = json!({"revision": now["revision"], "writeBackId": now["writeBack"]["id"]});
+        recovery_ops::undo_write_back(&self.state, &self.session, run, &input).await
+    }
+
+    async fn keep_of(&self, run: &str) -> Result<Value, String> {
+        let now = self.run(run).await.unwrap();
+        let input =
+            json!({"revision": now["revision"], "writeBackId": now["writeBack"]["id"], "leaveUndo": now["writeBack"]["undo"]["id"]});
+        recovery_ops::undo_write_back(&self.state, &self.session, run, &input).await
+    }
+
+    async fn store_of(&self, run: &'static str, write_back: Value) {
+        let mut now = self.run(run).await.unwrap();
+        now["writeBack"] = write_back;
+        self.state.db.call(move |conn| super::runs::save_run(conn, run, &now)).await.unwrap();
     }
 
     /// The user keeps the folder as it is, as the UI has them do it.
@@ -175,6 +221,43 @@ enum Then {
     Plan,
 }
 
+/// Two files written back. `again` puts the folder, the journals and the run back as that left them.
+struct Bench {
+    f: Fixture,
+    before: Files,
+    after: Files,
+    run: Value,
+    saved: crate::util::TestDir,
+}
+
+impl Bench {
+    async fn new(label: &str) -> Bench {
+        let f = Fixture::new(label).await;
+        let before = contents(&f.user);
+        f.delivered(both).await;
+        f.click("publish").await.unwrap();
+        let (after, run) = (contents(&f.user), f.run(RUN).await.unwrap());
+        let saved = crate::util::test_dir("lm3r-saved");
+        copy(&f.base().join("history"), &saved.join("history"));
+        Bench { f, before, after, run, saved }
+    }
+
+    async fn again(&self) {
+        let (f, base) = (&self.f, self.f.base());
+        for (rel, _) in contents(&f.user) {
+            std::fs::remove_file(f.user.join(rel)).unwrap();
+        }
+        for (rel, bytes) in &self.after {
+            std::fs::write(f.user.join(rel), bytes).unwrap();
+        }
+        for dir in ["journal", "history"] {
+            let _ = std::fs::remove_dir_all(base.join(dir));
+        }
+        copy(&self.saved.join("history"), &base.join("history"));
+        f.store(|now| now["writeBack"] = self.run["writeBack"].clone()).await;
+    }
+}
+
 /// Both files, every point an undo of them goes past, and every way on, with one fixture: a cell begins with the
 /// folder, the journals and the run as the write-back left them.
 async fn every_stop_with(harm: Harm) {
@@ -190,32 +273,18 @@ async fn every_stop_with(harm: Harm) {
         CrashPoint::AfterOp(1),
         CrashPoint::BeforeFinish,
     ];
-    let f = Fixture::new(&format!("lm3r-{harm:?}")).await;
-    let before = contents(&f.user);
-    f.delivered(both).await;
-    f.click("publish").await.unwrap();
-    let (after, run) = (contents(&f.user), f.run(RUN).await.unwrap());
-    let saved = crate::util::test_dir("lm3r-saved");
-    copy(&f.base().join("history"), &saved.join("history"));
+    let bench = Bench::new(&format!("lm3r-{harm:?}")).await;
+    let Bench { f, before, after, .. } = &bench;
     let (mut wrong, mut cells, mut aside) = (Vec::new(), 0, 0);
     for point in points {
         for then in [Then::Click, Then::Start, Then::Plan] {
             let label = format!("{harm:?} {point:?} {then:?}");
-            for (rel, _) in contents(&f.user) {
-                std::fs::remove_file(f.user.join(rel)).unwrap();
-            }
-            for (rel, bytes) in &after {
-                std::fs::write(f.user.join(rel), bytes).unwrap();
-            }
-            for dir in ["journal", "history"] {
-                let _ = std::fs::remove_dir_all(f.base().join(dir));
-            }
-            copy(&saved.join("history"), &f.base().join("history"));
-            f.store(|now| now["writeBack"] = run["writeBack"].clone()).await;
-
+            bench.again().await;
             let id = f.undo_stops(point).await;
             f.harm(&id, harm);
-            let (files, _) = folder(&f);
+            let (files, beside) = folder(f);
+            // Without its journal the undo is only known by what it did to the files.
+            let unknown = !is_gone(harm) || files != *after;
             aside += usize::from(files.len() < before.len());
             let mut bad = Vec::new();
             match then {
@@ -223,33 +292,41 @@ async fn every_stop_with(harm: Harm) {
                 Then::Start => f.restart().await,
                 Then::Plan => {
                     let answer = f.new_plan(&format!("plan_{point:?}")).await;
-                    match (&answer, harm) {
-                        // Without a trace of the undo there is nothing to go by but the folder itself.
-                        (_, Harm::NoFolder) => {}
-                        (Err(why), _) if why.contains(UNKNOWN) && why.contains(GOAL) => {}
+                    match &answer {
+                        Err(why) if unknown && why.contains(UNKNOWN) && why.contains(GOAL) => {}
+                        Ok(()) if !unknown => {}
                         _ => bad.push(format!("a plan came to {answer:?}")),
                     }
-                    if harm == Harm::NoFolder && answer.is_ok() {
+                    if answer.is_ok() {
                         // Its run would keep the next cells from an undo.
                         f.leave(&format!("plan_{point:?}"), json!({"phase": "ENDED", "settled": true})).await;
                     }
                 }
             }
-            if folder(&f).0 != files {
+            if folder(f).0 != files {
                 bad.push("the folder was changed by a look at it".into());
             }
-            if harm != Harm::NoFolder {
-                let undo = f.write_back().await["undo"].clone();
-                if undo["state"] != "writing" || undo["id"] != json!(id) {
-                    bad.push(format!("the undo is not open any more: {undo}"));
+            let undo = f.write_back().await["undo"].clone();
+            if unknown && (undo["state"] != "writing" || undo["id"] != json!(id)) {
+                bad.push(format!("the undo is not open any more: {undo}"));
+            }
+            if unknown && is_gone(harm) && then != Then::Click {
+                let said = undo["message"].as_str().unwrap_or_default();
+                // Away by the doing of the undo, and named with what is next to it.
+                let away = before.iter().map(|(rel, _)| rel.as_str()).filter(|rel| !files.iter().any(|(there, _)| there == rel));
+                bad.extend(untrue(f, before, after, said, &away.collect::<Vec<_>>()));
+                let unnamed = beside.iter().filter(|(rel, _)| !said.contains(rel));
+                bad.extend(unnamed.map(|(rel, _)| format!("{rel} is there, and is not named: {said}")));
+                if !f.said(said).await {
+                    bad.push("the session has no word of it".into());
                 }
             }
             let answer = f.undo().await;
             let undo = f.write_back().await["undo"].clone();
             let said = format!("{} {}", undo["message"].as_str().unwrap_or_default(), answer.as_ref().err().map_or("", |e| e));
-            bad.extend(untrue(&f, &before, &after, &said, &[]));
-            let (now, ours) = folder(&f);
-            if now != before || undo["state"] != "undone" || answer.is_err() {
+            bad.extend(untrue(f, before, after, &said, &[]));
+            let (now, ours) = folder(f);
+            if now != *before || undo["state"] != "undone" || answer.is_err() {
                 bad.push(format!("it was not undone: {answer:?} {undo}"));
             }
             for (rel, _) in ours {
@@ -275,7 +352,7 @@ async fn every_stop_with(harm: Harm) {
     assert_eq!((cells, aside), (30, 6), "the stops are not where they were");
     // Undone, it is known again what the folder has.
     f.new_plan("plan_after").await.unwrap();
-    f.finished().await;
+    bench.f.finished().await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -306,6 +383,11 @@ async fn a_record_of_an_undo_without_its_journal_loses_no_file() {
 #[tokio::test(flavor = "multi_thread")]
 async fn an_undo_that_left_no_record_at_all_loses_no_file() {
     every_stop_with(HARMS[5]).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_undo_with_a_file_for_its_record_loses_no_file() {
+    every_stop_with(HARMS[6]).await;
 }
 
 /// `three` or `both` written back, an undo of it cut off at `point`, and its journal harmed. With the files before
@@ -476,7 +558,13 @@ async fn what_cannot_be_put_back_stays_open_until_the_user_decides() {
     // Of another undo than the one they were shown.
     let run = f.run(RUN).await.unwrap();
     let input = json!({"revision": run["revision"], "writeBackId": run["writeBack"]["id"], "leaveUndo": "un-other"});
-    recovery_ops::undo_write_back(&f.state, &f.session, RUN, &input).await.unwrap_err();
+    let said = recovery_ops::undo_write_back(&f.state, &f.session, RUN, &input).await.unwrap_err();
+    assert!(said.contains("状态已变化"), "{said}");
+    // And on something older than what is shown now.
+    let input = json!({"revision": 0, "writeBackId": run["writeBack"]["id"], "leaveUndo": run["writeBack"]["undo"]["id"]});
+    let said = recovery_ops::undo_write_back(&f.state, &f.session, RUN, &input).await.unwrap_err();
+    assert!(said.contains("请刷新后再看一遍"), "{said}");
+    assert_eq!(f.write_back().await["undo"], run["writeBack"]["undo"]);
     f.keep().await.unwrap();
     let undo = f.write_back().await["undo"].clone();
     assert_eq!((&undo["left"], undo.get("mayLeave"), &undo["state"]), (&json!(true), None, &json!("writing")), "{undo}");
@@ -498,6 +586,7 @@ async fn what_cannot_be_put_back_stays_open_until_the_user_decides() {
 #[tokio::test(flavor = "multi_thread")]
 async fn an_undo_that_was_left_is_never_carried_on() {
     let f = Fixture::new("lm3r-left").await;
+    let before = contents(&f.user);
     f.delivered(both).await;
     f.click("publish").await.unwrap();
     let id = f.undo_stops(CrashPoint::AfterOp(0)).await;
@@ -509,12 +598,25 @@ async fn an_undo_that_was_left_is_never_carried_on() {
     std::fs::remove_dir_all(f.journal_dir(&id).join("new")).unwrap();
     f.undo().await.unwrap_err();
     f.keep().await.unwrap();
-    std::fs::write(f.journal_dir(&id).join("journal.json"), whole).unwrap();
+    std::fs::write(f.journal_dir(&id).join("journal.json"), &whole).unwrap();
     let was = contents(&f.user);
     f.restart().await;
     f.new_plan("plan_b").await.unwrap();
     assert_eq!(contents(&f.user), was);
     assert_eq!(f.write_back().await["undo"]["left"], true);
+    f.leave("plan_b", json!({"phase": "ENDED", "settled": true})).await;
+    // Nor does it count as done, should its journal say so one day.
+    let at = f.journal_dir(&id).join("journal.json");
+    let mut journal: Value = serde_json::from_slice(&whole).unwrap();
+    journal["state"] = json!("applied");
+    std::fs::write(at, serde_json::to_vec_pretty(&journal).unwrap()).unwrap();
+    f.restart().await;
+    assert_eq!(f.write_back().await["undo"]["left"], true);
+    for (name, bytes) in &before {
+        std::fs::write(f.backup(name).await, bytes).unwrap();
+    }
+    f.undo().await.unwrap();
+    assert_eq!(folder(&f).0, before, "{}", f.undo_message().await);
     f.finished().await;
 }
 
@@ -688,6 +790,12 @@ async fn a_run_does_not_go_on_while_an_undo_is_unknown() {
     assert_eq!(f.run("run_plan_b").await.unwrap()["phase"], "INTERRUPTED");
     // What they were told to do works.
     assert!(f.undo().await.is_err(), "undone under a run that waits");
+    // Nor is the folder kept as it is while a run waits that was planned on what it had been.
+    f.store(|run| run["writeBack"]["undo"]["mayLeave"] = json!(true)).await;
+    let said = f.keep().await.unwrap_err();
+    assert!(said.contains("还有一轮任务在等你决定"), "{said}");
+    assert_eq!(f.write_back().await["undo"].get("left"), None);
+    f.store(|run| run["writeBack"]["undo"] = lost.clone()).await;
     f.click_on("run_plan_b", "end").await.unwrap();
     f.undo().await.unwrap();
     f.finished().await;
@@ -829,4 +937,377 @@ async fn with_a_file_for_the_history_everything_still_goes() {
             f.finished().await;
         }
     }
+}
+
+// ---- LM3-R2: what else the undo that nobody can read comes in the way of ----
+
+const LATER: &str = "run_plan_b";
+const OTHERS: &str = "先不撤销别的写回，这次点击没有动你的文件夹";
+
+/// Two write-backs, both into the same file, and an undo of the later one that stops with that file moved away. With
+/// the files before the first one, after it, and the id of the undo.
+async fn two(label: &str, harm: Harm) -> (Fixture, Files, Files, String) {
+    let f = Fixture::new(label).await;
+    let before = contents(&f.user);
+    f.delivered(both).await;
+    f.click("publish").await.unwrap();
+    let after = contents(&f.user);
+    f.delivered_as("plan_b", |candidate| std::fs::write(candidate.join("别的.txt"), "第二轮\n").unwrap()).await;
+    f.click_on(LATER, "publish").await.unwrap();
+    f.faults(cut(CrashPoint::AfterMovedAside(0)));
+    f.undo_of(LATER).await.unwrap_err();
+    f.faults(TestHooks::default());
+    let id = f.write_back_of(LATER).await["undo"]["id"].as_str().unwrap().to_string();
+    f.harm(&id, harm);
+    assert_eq!(folder(&f).0, after[1..], "the file was not moved away");
+    (f, before, after, id)
+}
+
+// The file is away by the doing of the program: the other one, which wrote it too, may not take that for the user's.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_earlier_write_back_waits_for_the_undo_that_nobody_can_read() {
+    for harm in [Harm::Half, Harm::Held, Harm::NoFolder, Harm::File] {
+        for start in [false, true] {
+            let label = format!("{harm:?} {start}");
+            let (f, before, after, id) = two("lm3r2-two", harm).await;
+            if start {
+                f.restart().await;
+            }
+            let was = contents(&f.user);
+            for _ in 0..2 {
+                let said = f.undo().await.expect_err(&label);
+                assert!(said.contains(UNKNOWN) && said.contains(OTHERS), "{label}: {said}");
+                assert!(said.contains("“改说明”（写了 别的.txt）那次写回") && !said.contains("你后来"), "{label}: {said}");
+            }
+            assert_eq!((contents(&f.user), &f.write_back().await["undo"]), (was, &Value::Null), "{label}");
+            if harm == Harm::Held {
+                f.heal(&id);
+            }
+            f.undo_of(LATER).await.unwrap();
+            let said = f.write_back_of(LATER).await["undo"]["message"].as_str().unwrap().to_string();
+            assert_eq!(folder(&f).0, after, "{label}: {said}");
+            f.undo().await.unwrap();
+            let said = f.undo_message().await;
+            assert_eq!(folder(&f).0, before, "{label}: {said}");
+            assert_eq!(untrue(&f, &before, &after, &said, &[]), Vec::<String>::new(), "{label}");
+            f.finished().await;
+        }
+    }
+}
+
+// The user has the folder stay without the file. It is still the program that had moved it away.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_file_that_a_later_undo_had_moved_away_is_not_said_to_be_changed() {
+    let (f, before, after, _) = two("lm3r2-left", Harm::Held).await;
+    f.undo_of(LATER).await.unwrap_err();
+    f.keep_of(LATER).await.unwrap();
+    f.undo().await.unwrap();
+    let said = f.undo_message().await;
+    assert_eq!(folder(&f).0, before, "{said}");
+    assert_eq!(untrue(&f, &before, &after, &said, &[]), Vec::<String>::new());
+    assert!(said.contains("已经用备份放回来了：别的.txt。"), "{said}");
+    f.finished().await;
+}
+
+// Nobody can read either of them: neither waits for the other for ever, and the later one goes first.
+#[tokio::test(flavor = "multi_thread")]
+async fn of_two_undos_that_nobody_can_read_the_later_goes_first() {
+    let (f, before, after, id) = two("lm3r2-both", Harm::Half).await;
+    // As if the later one were not there, for as long as the earlier one takes to stop.
+    let (journal, aside) = (f.journal_dir(&id), f.base().join("aside"));
+    std::fs::rename(&journal, &aside).unwrap();
+    let open = f.write_back_of(LATER).await;
+    let mut not_open = open.clone();
+    not_open["undo"] = Value::Null;
+    f.store_of(LATER, not_open).await;
+    let first = f.undo_stops(CrashPoint::AfterJournal).await;
+    f.harm(&first, Harm::Half);
+    std::fs::rename(&aside, &journal).unwrap();
+    f.store_of(LATER, open).await;
+
+    let said = f.undo().await.unwrap_err();
+    assert!(said.contains(OTHERS) && said.contains("（写了 别的.txt）"), "{said}");
+    f.undo_of(LATER).await.unwrap();
+    assert_eq!(folder(&f).0, after);
+    f.undo().await.unwrap();
+    let said = f.undo_message().await;
+    assert_eq!(folder(&f).0, before, "{said}");
+    assert_eq!(untrue(&f, &before, &after, &said, &[]), Vec::<String>::new());
+    f.finished().await;
+}
+
+// Nothing is left of the journal, and the user has changed what the undo had not come to: what it did is told all the
+// same, and what it left next to the files.
+#[tokio::test(flavor = "multi_thread")]
+async fn what_an_undo_without_any_record_did_is_told() {
+    let points = [
+        CrashPoint::AfterStaged(0),
+        CrashPoint::AfterMovedAside(0),
+        CrashPoint::AfterPlaced(0),
+        CrashPoint::AfterOp(0),
+        CrashPoint::AfterStaged(1),
+        CrashPoint::AfterMovedAside(1),
+        CrashPoint::AfterPlaced(1),
+    ];
+    let bench = Bench::new("lm3r2-did").await;
+    let Bench { f, before, after, .. } = &bench;
+    let (mut wrong, mut cells) = (Vec::new(), 0);
+    for harm in [Harm::NoFolder, Harm::File] {
+        for point in points {
+            for (theirs, start) in [(&["说明.txt"][..], false), (&["说明.txt"][..], true), (&["别的.txt", "说明.txt"][..], true)] {
+                bench.again().await;
+                let id = f.undo_stops(point).await;
+                f.harm(&id, harm);
+                let done = theirs.len() == 1 && folder(f).0[0] == before[0];
+                for name in theirs {
+                    std::fs::write(f.user.join(name), THEIRS).unwrap();
+                }
+                if start {
+                    f.restart().await;
+                }
+                let answer = f.undo().await;
+                let undo = f.write_back().await["undo"].clone();
+                let said = format!("{} {}", undo["message"].as_str().unwrap_or_default(), answer.as_ref().err().map_or("", |e| e));
+                let mut bad = untrue(f, before, after, &said, theirs);
+                let (now, beside) = folder(f);
+                bad.extend(
+                    theirs.iter().filter(|name| !now.contains(&(name.to_string(), THEIRS.into()))).map(|name| format!("{name} is gone")),
+                );
+                bad.extend(beside.iter().filter(|(rel, _)| !said.contains(rel)).map(|(rel, _)| format!("{rel} is not named: {said}")));
+                if theirs.len() == 1 && now[0] != before[0] {
+                    bad.push(format!("the other one was not put back: {said}"));
+                }
+                if done && (said.contains("保持原样") || undo["state"] != "undone" || !said.contains("其余的文件已经是写回之前的内容。"))
+                {
+                    bad.push(format!("it had done one: {undo} {said}"));
+                }
+                cells += 1;
+                wrong.extend(bad.into_iter().map(|one| format!("{harm:?} {point:?} {theirs:?} {start}: {one}")));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{} wrong in {cells} cells:\n{}", wrong.len(), wrong.join("\n"));
+    bench.f.finished().await;
+}
+
+// The record of the write-back is gone as well, as after thirty days: what is next to the files is all there is.
+#[tokio::test(flavor = "multi_thread")]
+async fn without_any_record_what_lies_beside_the_files_is_named() {
+    for known in [false, true] {
+        let bench = Bench::new("lm3r2-expired").await;
+        let f = &bench.f;
+        let id = f.undo_stops(CrashPoint::AfterMovedAside(0)).await;
+        f.harm(&id, Harm::NoFolder);
+        std::fs::remove_dir_all(f.base().join("history")).unwrap();
+        if !known {
+            // As a kernel before this one left it.
+            f.store(|now| now["writeBack"]["undo"] = Value::Null).await;
+        }
+        f.restart().await;
+        let answer = f.undo().await.unwrap_err();
+        let said = format!("{answer} {}", f.undo_message().await);
+        assert!(said.contains("已经过期") && said.contains("这些文件现在不在原处：别的.txt。"), "{known}: {said}");
+        let beside = folder(f).1;
+        assert_eq!(beside.len(), 2);
+        for (rel, _) in beside {
+            assert!(said.contains(&rel), "{known}: {rel} is not named: {said}");
+        }
+        if known {
+            // That is the way out of it: it can be asked for again.
+            assert_eq!(delivery::live(&f.run(RUN).await.unwrap()).await["writeBack"]["undoAvailable"], true);
+            assert!(f.new_plan("plan_b").await.unwrap_err().contains(UNKNOWN));
+            f.keep().await.unwrap();
+        }
+        f.new_plan("plan_c").await.unwrap();
+        bench.f.finished().await;
+    }
+}
+
+// A journal that is whole JSON and lacks what a step needs can neither be carried on nor taken back.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_step_without_one_of_its_parts_makes_the_record_a_damaged_one() {
+    let bench = Bench::new("lm3r2-part").await;
+    let Bench { f, before, after, .. } = &bench;
+    let (mut wrong, mut cells) = (Vec::new(), 0);
+    for point in [CrashPoint::AfterMovedAside(0), CrashPoint::AfterMovedAside(1), CrashPoint::BeforeFinish] {
+        // The last one is there, and leads out of the record.
+        for part in ["oldHash", "newHash", "oldMode", "newMode", "pre", "post", "../pre"] {
+            for k in 0..2 {
+                bench.again().await;
+                let id = f.undo_stops(point).await;
+                let at = f.journal_dir(&id).join("journal.json");
+                let mut journal: Value = serde_json::from_slice(&std::fs::read(&at).unwrap()).unwrap();
+                if part == "../pre" {
+                    journal["ops"][k]["pre"] = json!("../../pre/0");
+                } else {
+                    assert!(!journal["ops"][k][part].is_null(), "{part} is not there");
+                    journal["ops"][k].as_object_mut().unwrap().remove(part);
+                }
+                std::fs::write(&at, serde_json::to_vec_pretty(&journal).unwrap()).unwrap();
+                let was = contents(&f.user);
+                f.restart().await;
+                let mut bad = Vec::new();
+                if contents(&f.user) != was || f.write_back().await["undo"]["state"] != "writing" {
+                    bad.push(format!("it was carried on: {}", f.write_back().await["undo"]));
+                }
+                let answer = f.undo().await;
+                let undo = f.write_back().await["undo"].clone();
+                if folder(f).0 != *before || undo["state"] != "undone" {
+                    bad.push(format!("it was not undone: {answer:?} {undo}"));
+                }
+                bad.extend(untrue(f, before, after, undo["message"].as_str().unwrap_or_default(), &[]));
+                cells += 1;
+                wrong.extend(bad.into_iter().map(|one| format!("{point:?} {part} {k}: {one}")));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{} wrong in {cells} cells:\n{}", wrong.len(), wrong.join("\n"));
+    bench.f.finished().await;
+}
+
+// The same of a write-back that a restart carried through: without its outcome nobody knows that it was, and that is
+// no reason to say that it has expired.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_record_without_its_outcome_has_not_expired() {
+    let f = Fixture::new("lm3r2-outcome").await;
+    f.delivered(both).await;
+    f.faults(cut(CrashPoint::AfterOp(0)));
+    let _ = f.click("publish").await;
+    f.restart().await;
+    let at = f.journal_dir(f.write_back().await["id"].as_str().unwrap()).join("journal.json");
+    let mut journal: Value = serde_json::from_slice(&std::fs::read(&at).unwrap()).unwrap();
+    assert_eq!((&journal["state"], &journal["outcome"]), (&json!("recovered"), &json!("forward")));
+    journal["outcome"] = Value::Null;
+    std::fs::write(&at, serde_json::to_vec_pretty(&journal).unwrap()).unwrap();
+    let was = contents(&f.user);
+    let said = f.undo().await.unwrap_err();
+    assert!(said.contains("撤销要用的记录现在读不出来") && !said.contains("已经过期"), "{said}");
+    assert_eq!(contents(&f.user), was);
+    f.finished().await;
+}
+
+// ---- the checks that the acceptance of LM3-R could take out without a test going red ----
+
+// The other action that goes on with a run from the copy as it is.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_run_is_not_made_ready_while_an_undo_is_unknown() {
+    let (f, _, _) = lost("lm3r2-prepare", both, CrashPoint::AfterMovedAside(0)).await;
+    let undo = f.write_back().await["undo"].clone();
+    f.store(|run| run["writeBack"]["undo"] = Value::Null).await;
+    f.delivered_as("plan_b", |candidate| std::fs::write(candidate.join("新.txt"), "x").unwrap()).await;
+    let sha = f.run(LATER).await.unwrap()["candidateSha"].clone();
+    let ready = json!({"phase": "BLOCKED", "settled": true, "blockReason": "MISSING_DEPENDENCY",
+        "preflight": {"eligible": true, "sha": sha, "lockHash": "h"}});
+    let mut run = f.run(LATER).await.unwrap();
+    for (key, value) in ready.as_object().unwrap() {
+        run[key] = value.clone();
+    }
+    run["review"]["passed"] = json!(false);
+    f.state.db.call(move |conn| super::runs::save_run(conn, LATER, &run)).await.unwrap();
+    f.store(|run| run["writeBack"]["undo"] = undo.clone()).await;
+    let why = f.click_on(LATER, "prepare").await.unwrap_err().message;
+    assert!(why.contains(UNKNOWN) && why.contains("请先结束这一轮"), "{why}");
+    assert_eq!(f.run(LATER).await.unwrap()["phase"], "BLOCKED");
+    f.finished().await;
+}
+
+// A name of the program is no proof: only the member's version next to a file says that an undo moved it away. And
+// what nobody has another copy of is not called spare.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_file_of_unknown_content_next_to_the_users_proves_nothing_and_is_not_spare() {
+    let f = Fixture::new("lm3r2-foreign").await;
+    let before = contents(&f.user);
+    f.delivered(both).await;
+    f.click("publish").await.unwrap();
+    let foreign = format!(".agentoffice-{}.old", "0a".repeat(16));
+    std::fs::write(f.user.join(&foreign), "only here").unwrap();
+    std::fs::remove_file(f.user.join("说明.txt")).unwrap();
+    f.undo().await.unwrap();
+    let said = f.undo_message().await;
+    assert_eq!(folder(&f), (before[..1].to_vec(), vec![(foreign.clone(), b"only here".to_vec())]), "{said}");
+    assert!(said.contains("这些文件你后来又改过，没有动：说明.txt。") && !said.contains("放回来了"), "{said}");
+    assert!(said.contains(&format!("请先看一眼再决定删不删：{foreign}。")) && !said.contains("可以自己删掉"), "{said}");
+    f.finished().await;
+}
+
+// The folder of a file is gone, and what the undo had put next to it with it: it is not made anew behind the back of
+// the user, and nothing says that the file is back.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_file_is_not_put_back_into_a_folder_that_is_gone() {
+    let user = crate::util::test_dir("lm3r2-sub-user");
+    std::fs::create_dir(user.join("sub")).unwrap();
+    std::fs::write(user.join("sub/a.txt"), "old a").unwrap();
+    let f = Fixture::of("lm3r2-sub", user).await;
+    let before = contents(&f.user);
+    f.delivered(|candidate| std::fs::write(candidate.join("sub/a.txt"), "new a").unwrap()).await;
+    f.click("publish").await.unwrap();
+    let id = f.undo_stops(CrashPoint::AfterMovedAside(0)).await;
+    f.harm(&id, Harm::Half);
+    std::fs::remove_dir_all(f.user.join("sub")).unwrap();
+    let was = contents(&f.user);
+    let said = f.undo().await.unwrap_err();
+    assert!(said.contains("这些文件现在没法恢复，所以这次没有动你的文件夹：sub/a.txt。"), "{said}");
+    assert!(contents(&f.user) == was && !f.user.join("sub").exists());
+    // With the folder there again it works.
+    std::fs::create_dir(f.user.join("sub")).unwrap();
+    f.undo().await.unwrap();
+    assert_eq!(folder(&f).0, before);
+    f.finished().await;
+}
+
+// The copy that a backup is made from can change between the look at it and the copying.
+#[test]
+fn a_backup_is_only_made_anew_from_the_very_same_content() {
+    use crate::local::{journal::blob_id_file, lost::make_again};
+    let dir = crate::util::test_dir("lm3r2-again");
+    let (from, pre) = (dir.join("from"), dir.join("pre").join("0"));
+    std::fs::write(&from, "whole").unwrap();
+    let hash = blob_id_file(&from).unwrap().unwrap();
+    std::fs::write(&from, "changed").unwrap();
+    std::fs::create_dir(dir.join("pre")).unwrap();
+    std::fs::write(&pre, "broken").unwrap();
+    make_again(&from, &pre, &hash).unwrap_err();
+    assert_eq!(std::fs::read(&pre).unwrap(), b"broken");
+    std::fs::write(&from, "whole").unwrap();
+    make_again(&from, &pre, &hash).unwrap();
+    assert_eq!(std::fs::read(&pre).unwrap(), b"whole");
+}
+
+// An undo that put a file back as a new one, and that no run knows of: it was undone all the same, and the member's
+// version that is there now came by another hand.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_undo_that_put_a_file_back_counts_as_one_when_nobody_was_told() {
+    let edit = |candidate: &Path| std::fs::write(candidate.join("别的.txt"), MEMBER).unwrap();
+    let (f, before, _) = lost("lm3r2-untold", edit, CrashPoint::AfterMovedAside(0)).await;
+    f.undo().await.unwrap();
+    assert_eq!(folder(&f).0, before);
+    f.store(|run| run["writeBack"]["undo"] = Value::Null).await;
+    std::fs::write(f.user.join("别的.txt"), MEMBER).unwrap();
+    let was = contents(&f.user);
+    let said = f.undo().await.unwrap_err();
+    assert!(said.contains("分不清这些文件现在的内容是不是这一次写回的：别的.txt。"), "{said}");
+    assert_eq!(contents(&f.user), was);
+    f.finished().await;
+}
+
+// Where `NOTES.TXT` is `notes.txt`, a file that is put back has the name the user gave it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_file_that_is_put_back_has_the_name_the_user_gave_it() {
+    let user = crate::util::test_dir("lm3r2-name-user");
+    if !crate::local::writeback::volume_ignores_case(&user) {
+        return;
+    }
+    std::fs::write(user.join("notes.txt"), "old").unwrap();
+    let f = Fixture::of("lm3r2-name", user).await;
+    f.delivered(|candidate| std::fs::write(candidate.join("notes.txt"), "new").unwrap()).await;
+    // After the copy was made: it has the other name.
+    std::fs::rename(f.user.join("notes.txt"), f.user.join("NOTES.TXT")).unwrap();
+    f.click("publish").await.unwrap();
+    let id = f.undo_stops(CrashPoint::AfterMovedAside(0)).await;
+    f.harm(&id, Harm::Half);
+    assert!(!folder(&f).0.iter().any(|(rel, _)| rel.eq_ignore_ascii_case("notes.txt")), "it was not moved away");
+    f.undo().await.unwrap();
+    let (now, _) = folder(&f);
+    assert!(now.contains(&("NOTES.TXT".to_string(), b"old".to_vec())), "{now:?}");
+    f.finished().await;
 }

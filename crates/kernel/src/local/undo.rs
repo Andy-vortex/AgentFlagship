@@ -511,12 +511,15 @@ pub async fn undo(state: &Shared, run: &Value) -> Result<Value, String> {
     // One that is damaged stays so, and says nothing for ever. Any other may be read again, and carried on, later:
     // what is done now would then be done again, or the other way round.
     let last = place.record_of(&earlier);
-    let damaged = lost::is_damaged(&last);
+    let (p, of) = (place.clone(), record.clone());
+    let vanished = matches!(last, Ok(None)) && blocking(move || lost::known(&p, &of, None)).await?.is_some();
+    let damaged = vanished || lost::is_damaged(&last);
     let undo_then = record["undo"].clone();
     if !left && !damaged && (last.is_err() || fates.get(&earlier) == Some(&Fate::Unreadable)) {
         let why = "上次撤销的记录现在读不出来，没法确认撤到了哪一步，所以这次点击没有动你的文件夹。请过一会儿再撤销一次。";
         return Err(lost::not_yet(state, &place, &run_id, &mut record, undo_then, why).await);
     }
+    lost::others_first(state, hold.project(), &fates, run, damaged).await?;
     let last_lost = left || damaged;
     match place.record_of(&record_id) {
         Ok(Some(journal)) if forward(&journal) => {}
@@ -525,7 +528,8 @@ pub async fn undo(state: &Shared, run: &Value) -> Result<Value, String> {
             if last_lost {
                 return Err(lost::not_yet(state, &place, &run_id, &mut record, undo_then, why).await);
             }
-            return Err(why.into());
+            let (p, of) = (place.clone(), record.clone());
+            return Err(format!("{why}{}", blocking(move || lost::by_hand(&p, &of)).await?));
         }
         Err(error) => {
             logging::error(
@@ -626,8 +630,8 @@ pub async fn undo(state: &Shared, run: &Value) -> Result<Value, String> {
         also(&mut record, &theirs);
         let _ = store(&state.db, &run_id, &record).await;
         let all = names(kept.iter().map(String::as_str));
-        let more = if last_lost { format!("{places}{strays}") } else { String::new() };
-        return Err(said(format!("这次写回的文件你后来都改过：{all}。{}{more}", not_undone(&theirs))));
+        let more = if last_lost { places } else { String::new() };
+        return Err(said(format!("这次写回的文件你后来都改过：{all}。{}{more}{strays}", not_undone(&theirs))));
     }
     let recorded = record_in_copy(&place, &record_id, &id).await;
     // What the last try did is told too, but for the files that this one wrote.
@@ -715,7 +719,12 @@ pub(super) fn after(place: &Place, record_id: &str, undo: &Value, fate: Option<&
         Some(Fate::Unsure { forward, theirs }) => open(unsure_undo(*forward, theirs)),
         // What was said of it names every file: there is nothing to add.
         Some(Fate::Unreadable) | None if lost::is_told(undo) => undo.clone(),
-        Some(Fate::Unreadable) => open(UNREADABLE.into()),
+        Some(Fate::Unreadable) => {
+            let now = open(format!("{UNREADABLE}{}", lost::seen_without_journal(place, record_id, id)));
+            // Said once; what the user does to the files after that is only kept on the record.
+            let said = if text(undo, "message").starts_with(UNREADABLE) { String::new() } else { text(&now, "message").to_string() };
+            return (now, said);
+        }
         // As unknown as before.
         Some(Fate::Back(_)) | None if undo[INSTEAD_OF].is_array() => {
             let theirs = if let Some(Fate::Back(theirs)) = fate { theirs.clone() } else { Theirs::default() };

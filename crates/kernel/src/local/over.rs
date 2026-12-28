@@ -55,7 +55,7 @@ impl Place {
         for dir in [self.journal().join(id), self.history(id)] {
             match journal::read(&dir) {
                 Err(e) if journal::is_absent(&e) => bare |= dir.is_dir() && !is_leftover_journal_dir(&dir),
-                Ok(journal) if !is_sound(&journal) => return damaged("a name in the journal is not one of ours"),
+                Ok(journal) if !is_sound(&journal) => return damaged("a name in the journal is not one of ours, or a part is missing"),
                 read => return read.map(Some),
             }
         }
@@ -112,7 +112,7 @@ impl Place {
             let dir = self.journal().join(id);
             // One that cannot be read is not touched by anybody.
             let Ok(mut journal) = journal::read(&dir) else { continue };
-            if !journal.is_open() {
+            if !journal.is_open() || !is_sound(&journal) {
                 continue;
             }
             logging::warn("LOCAL", "写回日志的结尾丢了，按已经记下的结果补上", json!({ "project": self.project.id, "id": id }));

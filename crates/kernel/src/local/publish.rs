@@ -379,6 +379,9 @@ pub(super) fn settle_journals(place: &Place, wanted: &HashSet<String>) -> Result
     for entry in entries {
         let id = entry.file_name().to_string_lossy().into_owned();
         match journal::read(&entry.path()) {
+            Ok(journal) if !super::writeback::is_sound(&journal) => {
+                fates.entry(id).or_insert(Fate::Unreadable);
+            }
             // The disk has the last word, whatever went wrong on the way there.
             Ok(journal) if !journal.is_open() => {
                 let fate = place.over(&id, &journal, sure.contains(&id));

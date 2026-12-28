@@ -76,6 +76,65 @@ test('an undo that cannot be done can be tried again, or left after a second cli
   }
 });
 
+// The buttons of the question and those that open it take each other's place: without a word of it the focus falls to
+// the page. Here only the first button gets it by hand; from there on the keys go where the component leaves the focus.
+test('the focus stays in the result, on a button that changes nothing', async () => {
+  const sent: object[] = [];
+  let answer: () => Promise<object> = async () => ({ ok: true });
+  apiClient.undoWriteBack = async (_s: string, _r: string, payload: object) => { sent.push(payload); return answer(); };
+  useOfficeStore.setState({ wsStatus: 'connected', activeSession: { id: 'other' } });
+  const user = new User();
+  const at = () => document.activeElement === document.body ? '(page)' : document.activeElement.getAttribute('aria-label') ?? document.activeElement.textContent;
+  const enter = async () => { await user.tap('Enter'); await settle(); };
+  const button = (label: string) => document.body.querySelectorAll('button').find((b) => b.textContent === label)!;
+  const item = { sessionId: 's', runId: 'r', revision: 7, writeBack: { id: 'wb-1', state: 'written', message: '已写回', undoAvailable: true,
+    undo: { id: 'un-2', state: 'writing', message: '不在原处', mayLeave: true } } };
+  await mounted(React.createElement(WriteBackResult, { item }), async () => {
+    assert.equal(at(), '(page)', 'it takes the focus without being asked');
+    for (const [opens, does] of [['再撤销一次', '确认撤销'], ['就按现在的样子继续', '我看过了，就这样继续']]) {
+      button(opens).focus();
+      await enter();
+      assert.equal(at(), '取消', opens);
+      await enter();
+      assert.deepEqual([at(), sent], [opens, []], 'after 取消');
+      // Done, and refused: the question is over, and the button that asked it is there again.
+      for (const outcome of [async () => ({ ok: true }), async () => { throw new Error('状态已变化'); }]) {
+        answer = outcome;
+        await enter();
+        button(does).focus();
+        await enter();
+        assert.equal(at(), opens, does);
+      }
+      assert.equal(sent.splice(0).length, 2);
+    }
+    // The user goes somewhere else before the answer is there.
+    let come = () => {};
+    answer = () => new Promise((done) => { come = () => done({ ok: true }); });
+    const elsewhere = document.createElement('button');
+    elsewhere.textContent = '别处';
+    document.body.appendChild(elsewhere);
+    await enter();
+    button('我看过了，就这样继续').focus();
+    await enter();
+    elsewhere.focus();
+    come();
+    await settle();
+    assert.deepEqual([labels().includes('取消'), at()], [false, '别处']);
+    document.body.removeChild(elsewhere);
+  });
+  // Undone, there is nothing left to click: the result itself has it, for what it says now.
+  let show = (_: object) => {};
+  const Shown = () => { const [now, set] = React.useState<object>(item); show = set; return React.createElement(WriteBackResult, { item: now }); };
+  await mounted(React.createElement(Shown), async () => {
+    answer = async () => { show({ ...item, writeBack: { ...item.writeBack, undoAvailable: false, undo: { id: 'un-3', state: 'undone', message: '已撤销' } } }); return { ok: true }; };
+    button('再撤销一次').focus();
+    await enter();
+    button('确认撤销').focus();
+    await enter();
+    assert.deepEqual([labels(), at()], [[], '写回结果']);
+  });
+});
+
 test('结束 promises to put half-written files back only where there may be some', async () => {
   const preview = (writeBack?: object) => ({ sessionId: 's', workspace: '/w', runId: 'r', goal: 'g', phase: 'REVIEWED', revision: 1, expectedSha: '', reason: '',
     actions: ['end'], tasks: [], targetKind: 'localFolder', writeBack });

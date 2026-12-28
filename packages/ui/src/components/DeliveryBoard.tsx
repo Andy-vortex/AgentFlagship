@@ -1,6 +1,6 @@
 import { QualityMatrix, qualitySummary } from './QualityMatrix';
 import { UsageCard } from './RunEconomics';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { ArrowUpRight, Download, GitBranch, Inbox } from 'lucide-react';
 import { usageBreakdown, type DeliveryReason, type DeliveryReceipt } from '@agent-office/shared';
 import { apiClient } from '../api/client';
@@ -117,6 +117,19 @@ export function WriteBackResult({item:d}:{item:DeliveryReceipt}) {
   const [busy,setBusy] = useState(false);
   const [note,setNote] = useState('');
   const connected = useOfficeStore(s=>s.wsStatus === 'connected');
+  const box = useRef<HTMLElement>(null);
+  // The question that was open last: its buttons go away with it, and the focus with them.
+  const closed = useRef<''|'undo'|'leave'>('');
+  useEffect(() => {
+    if (asking) { closed.current = asking; return; }
+    const was = closed.current;
+    closed.current = '';
+    const at = document.activeElement;
+    // Not from wherever the user has gone meanwhile.
+    if (!was || !box.current || (at && at !== document.body && !box.current.contains(at))) return;
+    // Back to a button that only asks; never to one that does something.
+    (box.current.querySelector<HTMLElement>(`[data-asks="${was}"]`) ?? box.current.querySelector<HTMLElement>('[data-asks]') ?? box.current).focus();
+  }, [asking]);
   const w = d.writeBack;
   if (!w?.message) return null;
   const act = async (leaveUndo?:string) => {
@@ -131,19 +144,19 @@ export function WriteBackResult({item:d}:{item:DeliveryReceipt}) {
     setBusy(false);
     setAsking('');
   };
-  return <section aria-label="写回结果" className="rounded-md bg-ao-subtle p-2 space-y-1">
+  return <section ref={box} tabIndex={-1} aria-label="写回结果" className="rounded-md bg-ao-subtle p-2 space-y-1">
     <p className="whitespace-pre-line text-ao-primary">{w.message}</p>
     {w.undo?.message && <p className="select-text">{w.undo.message}</p>}
     {note && <p role="alert" className="text-amber-700 dark:text-amber-400">{note}</p>}
     {asking==='leave' && w.undo?.mayLeave && <p>上次撤销没有做完，上面写着每个文件现在的样子。确认以后，程序不改这些文件，新的任务就从现在的样子开始；以后仍然可以再撤销一次。
-      <button className={button} disabled={busy} onClick={()=>setAsking('')}>取消</button>
+      <button autoFocus className={button} disabled={busy} onClick={()=>setAsking('')}>取消</button>
       <button className={primary} disabled={busy || !connected} onClick={()=>void act(w.undo?.id)}>{busy?'正在记下…':'我看过了，就这样继续'}</button></p>}
     {w.undoAvailable && asking!=='leave' && (asking==='undo'
       ? <p>把这些文件恢复成写回之前的内容？你写回以后又改过的文件不会动。
-          <button className={button} disabled={busy} onClick={()=>setAsking('')}>取消</button>
+          <button autoFocus className={button} disabled={busy} onClick={()=>setAsking('')}>取消</button>
           <button className={primary} disabled={busy || !connected} onClick={()=>void act()}>{busy?'正在撤销…':'确认撤销'}</button></p>
-      : <button className={button} disabled={!connected} onClick={()=>setAsking('undo')}>{w.undo?.mayLeave || w.undo?.left ? '再撤销一次' : '撤销这次写回'}</button>)}
-    {w.undo?.mayLeave && !asking && <button className={button} disabled={!connected} onClick={()=>setAsking('leave')}>就按现在的样子继续</button>}
+      : <button data-asks="undo" className={button} disabled={!connected} onClick={()=>setAsking('undo')}>{w.undo?.mayLeave || w.undo?.left ? '再撤销一次' : '撤销这次写回'}</button>)}
+    {w.undo?.mayLeave && !asking && <button data-asks="leave" className={button} disabled={!connected} onClick={()=>setAsking('leave')}>就按现在的样子继续</button>}
   </section>;
 }
 

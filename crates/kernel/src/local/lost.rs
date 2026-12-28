@@ -10,6 +10,10 @@
 //!   every file what it is now and where both versions are. Nothing starts from a folder like that
 //!   ([`nothing_unknown`]) until an undo is done, or the user says that the folder is to stay as it is ([`leave`]).
 //!
+//! The journal may be gone with its folder, and then only what is next to the files tells of the undo
+//! ([`Traces::begun`]): that is no less unknown. Another write-back of the project is not undone either as long as
+//! there is one like that ([`others_first`]): the file it had moved away would pass for one the user took away.
+//!
 //! Nothing of the user's folder is deleted here: what is still there under a name of the program is only named.
 
 use std::collections::HashMap;
@@ -21,7 +25,7 @@ use serde_json::{Value, json};
 
 use super::drift::{self, Now};
 use super::journal::{self, Journal, JournalOp, OpKind};
-use super::publish::{Fate, HISTORY, Place, blocking, every, store, text};
+use super::publish::{Fate, HISTORY, Place, blocking, every, names, store, text};
 use super::registry::LocalProject;
 use super::settle::{self, By};
 use super::undo::{hold_for, runs_of};
@@ -103,6 +107,19 @@ fn has_source(change: &Change) -> bool {
     change.new_source.as_ref().is_none_or(|from| blob(from) == change.new_hash)
 }
 
+/// The backup `pre` anew from `from`, which had the content `hash` a moment ago and may have changed since.
+pub(crate) fn make_again(from: &Path, pre: &Path, hash: &str) -> io::Result<()> {
+    let again = pre.with_extension("again");
+    let _ = fs::remove_file(&again);
+    crate::fsutil::ensure_private_dir(pre.parent().unwrap_or(pre))?;
+    let mut file = fs::File::open(from)?;
+    let len = file.metadata()?.len();
+    if journal::copy_hashed(&mut file, len, &again)? != hash {
+        return Err(io::Error::other("changed while it was copied"));
+    }
+    fs::rename(&again, pre)
+}
+
 /// What is left to go by: the record of the write-back, and what the undos that nobody can read had staged.
 pub(super) struct Traces {
     root: PathBuf,
@@ -152,28 +169,25 @@ impl Traces {
                 continue;
             }
             let Some(from) = self.original(op) else { continue };
-            let make = || -> io::Result<()> {
-                let again = pre.with_extension("again");
-                let _ = fs::remove_file(&again);
-                crate::fsutil::ensure_private_dir(pre.parent().unwrap_or(&self.dir))?;
-                let mut file = fs::File::open(&from)?;
-                let len = file.metadata()?.len();
-                if journal::copy_hashed(&mut file, len, &again)? != *hash {
-                    return Err(io::Error::other("changed while it was copied"));
-                }
-                fs::rename(&again, &pre)
-            };
-            if let Err(error) = make() {
+            if let Err(error) = make_again(&from, &pre, hash) {
                 logging::warn("LOCAL", "备份没有补好", json!({ "error": error.to_string() }));
             }
         }
     }
 
     /// The program itself has moved the file away that is not in its place: the member's version is still next to
-    /// it, under a name of the program.
+    /// it, under a name of the program. Or an undo of a later write-back did, and was about to put that version there.
     fn moved_aside(&self, rel: &str) -> bool {
         let Some(op) = self.ops.iter().find(|op| op.path == rel) else { return false };
-        beside(&self.root, rel).iter().any(|one| one.rel.ends_with(".old") && one.blob.is_some() && one.blob == op.new_hash)
+        beside(&self.root, rel).iter().any(|one| one.blob.is_some() && one.blob == op.new_hash)
+    }
+
+    /// The folder has something of an undo in it, though there is no journal of one.
+    fn begun(&self) -> bool {
+        self.ops
+            .iter()
+            .filter(|op| op.old_hash != op.new_hash)
+            .any(|op| matches!(drift::look(&self.root, &op.path), Now::Is(blob) if blob == op.old_hash) || self.moved_aside(&op.path))
     }
 
     /// Whose doing it is that the file of `change`, which an undo is to replace, is not there. `None`: the user's.
@@ -291,6 +305,69 @@ impl Traces {
     }
 }
 
+/// What is known of the undo in `record`, a write-back. `found`: by its journal; without one the folder itself is
+/// asked. `None`: nothing of it was begun.
+pub(super) fn known(place: &Place, record: &Value, found: Option<Fate>) -> Option<Fate> {
+    let undo = &record["undo"];
+    // The user has kept the folder as it was then: whatever its journal says one day, it is not carried on.
+    if undo[LEFT] == true {
+        return Some(Fate::Unreadable);
+    }
+    // One in place of another is as unknown as that one, whatever it did.
+    if found.is_some() || undo["state"] != "writing" || undo[INSTEAD_OF].is_array() {
+        return found;
+    }
+    let begun = || match Traces::of(place, text(record, "id"), &[]) {
+        Some(traces) => traces.begun(),
+        None => without_record(place, record).is_some_and(|left| !left.gone.is_empty()),
+    };
+    (is_told(undo) || begun()).then_some(Fate::Unreadable)
+}
+
+/// What can still be said of a write-back whose record is gone.
+struct Left {
+    /// Files of it that are not there.
+    gone: Vec<String>,
+    /// Those of the program next to its files.
+    ours: Vec<String>,
+}
+
+/// `None`: the program left nothing next to the files of `record`.
+fn without_record(place: &Place, record: &Value) -> Option<Left> {
+    let root = &place.project.root_path;
+    let files = record["files"].as_array().into_iter().flatten().filter(|file| file["path"].is_string());
+    let (mut gone, mut ours, mut dirs) = (Vec::new(), Vec::new(), Vec::new());
+    for file in files {
+        let rel = text(file, "path");
+        if file["kind"] != "deleted" && matches!(drift::look(root, rel), Now::Is(None)) {
+            gone.push(rel.to_string());
+        }
+        if !dirs.contains(&above(rel)) {
+            dirs.push(above(rel));
+            ours.extend(beside(root, rel).into_iter().map(|one| one.rel));
+        }
+    }
+    (!ours.is_empty()).then_some(Left { gone, ours })
+}
+
+/// The same in words, for the user to look after themself.
+pub(super) fn by_hand(place: &Place, record: &Value) -> String {
+    let Some(Left { gone, ours }) = without_record(place, record) else { return String::new() };
+    let gone = if gone.is_empty() { String::new() } else { format!("这些文件现在不在原处：{}。", every(&gone)) };
+    format!(
+        "{gone}文件旁边还留着程序的临时文件，写回之前的内容和成员写的版本可能就在里面，请先看一眼，需要的改回原来的名字，再决定删不删：{}。",
+        every(&ours)
+    )
+}
+
+/// What there is to see of an undo whose journal is gone altogether; empty when there still is something of it.
+pub(super) fn seen_without_journal(place: &Place, record_id: &str, undo_id: &str) -> String {
+    if !matches!(place.record_of(undo_id), Ok(None)) {
+        return String::new();
+    }
+    Traces::of(place, record_id, &[]).map(|traces| [traces.words(), traces.strays("")].concat()).unwrap_or_default()
+}
+
 /// Takes the journals of `ids` out of the way of whoever carries journals on: were one of them readable some day,
 /// it would do again what has been done since, or the other way round.
 pub(super) fn set_aside(place: &Place, ids: &[String]) -> Result<(), String> {
@@ -315,7 +392,7 @@ pub(super) fn set_aside(place: &Place, ids: &[String]) -> Result<(), String> {
 /// That `undo` is still not done, `why`, and every file as it is now. It goes on the record as it is there, and the
 /// user may decide that the folder is to stay like this. Returns what to answer.
 pub(super) async fn not_yet(state: &Shared, place: &Place, run_id: &str, record: &mut Value, mut undo: Value, why: &str) -> String {
-    let (p, of, all) = (place.clone(), text(record, "id").to_string(), ids(&undo));
+    let (p, of, all, files) = (place.clone(), text(record, "id").to_string(), ids(&undo), record.clone());
     let look = move || {
         if let Some(traces) = Traces::of(&p, &of, &all) {
             return [traces.words(), traces.strays("")].concat();
@@ -327,7 +404,7 @@ pub(super) async fn not_yet(state: &Shared, place: &Place, run_id: &str, record:
         } else {
             format!("撤销动手之前存的两份内容可能还在这里：{}，里面“new”是写回之前的，“pre”是成员写的，名字是编号。", dirs.join("、"))
         };
-        format!("这次写回的记录读不出来或者不在了，列不出是哪些文件，请自己看一眼文件夹里的内容。{backups}")
+        format!("这次写回的记录读不出来或者不在了，列不全每个文件现在的样子，请自己看一眼文件夹里的内容。{}{backups}", by_hand(&p, &files))
     };
     let seen = blocking(look).await.unwrap_or_default();
     let next = if undo[LEFT] == true {
@@ -349,33 +426,74 @@ pub(super) async fn not_yet(state: &Shared, place: &Place, run_id: &str, record:
     }
 }
 
-/// Before anything starts from what the user's folder has: refused while an undo of the project stopped in the
-/// middle and nobody can say how far it came. `found`: what became of the journals just now. The error is for the
-/// user.
-pub(super) async fn nothing_unknown(state: &Shared, project: &LocalProject, found: &HashMap<String, Fate>) -> Result<(), String> {
-    let runs = runs_of(state, project).await?;
-    let open = runs.iter().filter(|run| run["writeBack"]["undo"]["state"] == "writing" && run["writeBack"]["undo"][LEFT] != true);
-    let open: Vec<(Value, String)> = open.map(|run| (run["writeBack"]["undo"].clone(), text(run, "goal").trim().to_string())).collect();
+/// A write-back whose undo stopped in the middle, and nobody can say how far it came.
+struct Unknown {
+    run_id: String,
+    at: i64,
+    /// For the user, who may have given the same task twice.
+    which: String,
+}
+
+/// All of them, the latest first. `found`: what became of the journals just now.
+async fn unknown(state: &Shared, project: &LocalProject, found: &HashMap<String, Fate>) -> Result<Vec<Unknown>, String> {
+    let mut open = runs_of(state, project).await?;
+    open.retain(|run| run["writeBack"]["undo"]["state"] == "writing" && run["writeBack"]["undo"][LEFT] != true);
     if open.is_empty() {
-        return Ok(());
+        return Ok(Vec::new());
     }
     let (place, found) = (Place::new(&state.data_dir, project)?, found.clone());
     let unknown = move || {
-        open.into_iter().find(|(undo, _)| {
+        open.retain(|run| {
+            let undo = &run["writeBack"]["undo"];
             let id = text(undo, "id");
-            match found.get(id).cloned().or_else(|| place.filed(id)) {
+            match known(&place, &run["writeBack"], found.get(id).cloned().or_else(|| place.filed(id))) {
                 Some(Fate::Unreadable) => true,
                 Some(Fate::Forward(_)) => false,
                 // Nothing came of it, and what it was to take the place of is as unknown as before.
                 _ => undo[INSTEAD_OF].is_array(),
             }
-        })
+        });
+        open
     };
-    let Some((_, goal)) = blocking(unknown).await? else { return Ok(()) };
-    let goal = crate::orchestrator::text::js_head(if goal.is_empty() { "任务批次" } else { &goal }, 40).to_string();
-    Err(format!(
-        "上次撤销的记录现在读不出来，没法确认撤到了哪一步，所以先不从这个文件夹开始别的。请到“{goal}”那次写回的结果里再撤销一次；还是撤不了的话，那里会列出每个文件现在的样子，由你决定要不要就这样继续。"
-    ))
+    let one = |run: Value| {
+        let goal = text(&run, "goal").trim();
+        let goal = crate::orchestrator::text::js_head(if goal.is_empty() { "任务批次" } else { goal }, 40);
+        let files: Vec<&str> = run["writeBack"]["files"].as_array().into_iter().flatten().map(|file| text(file, "path")).collect();
+        let which = format!("“{goal}”（写了 {}）", names(files));
+        Unknown { run_id: text(&run, "runId").to_string(), at: run["writeBack"]["at"].as_i64().unwrap_or_default(), which }
+    };
+    let mut all: Vec<Unknown> = blocking(unknown).await?.into_iter().map(one).collect();
+    all.sort_by_key(|one| std::cmp::Reverse(one.at));
+    Ok(all)
+}
+
+fn go_there(one: &Unknown, so: &str) -> String {
+    format!(
+        "上次撤销的记录现在读不出来，没法确认撤到了哪一步，所以{so}。请先到{}那次写回的结果里再撤销一次；还是撤不了的话，那里会列出每个文件现在的样子，由你决定要不要就这样继续。",
+        one.which
+    )
+}
+
+/// Before anything starts from what the user's folder has: refused while an undo of the project stopped in the
+/// middle and nobody can say how far it came. The error is for the user.
+pub(super) async fn nothing_unknown(state: &Shared, project: &LocalProject, found: &HashMap<String, Fate>) -> Result<(), String> {
+    let all = unknown(state, project, found).await?;
+    all.first().map_or(Ok(()), |one| Err(go_there(one, "先不从这个文件夹开始别的")))
+}
+
+/// Before the write-back of `run` is undone: refused while the undo of another one is unknown, which may have moved a
+/// file of this one away. Where this one is unknown itself (`damaged`), only the later ones go first.
+pub(super) async fn others_first(
+    state: &Shared,
+    project: &LocalProject,
+    found: &HashMap<String, Fate>,
+    run: &Value,
+    damaged: bool,
+) -> Result<(), String> {
+    let own = run["writeBack"]["at"].as_i64().unwrap_or_default();
+    let all = unknown(state, project, found).await?;
+    let first = all.iter().find(|one| one.run_id != text(run, "runId") && (!damaged || one.at > own));
+    first.map_or(Ok(()), |one| Err(go_there(one, "先不撤销别的写回，这次点击没有动你的文件夹")))
 }
 
 const NOT_KEPT: &str = "这次没有记下你的决定，也没有动你的文件夹。";
@@ -393,8 +511,8 @@ pub async fn leave(state: &Shared, run: &Value, undo_id: &str) -> Result<Value, 
     if undo["state"] != "writing" || undo["id"] != undo_id || undo[MAY_LEAVE] != true {
         return Err(format!("状态已变化，请刷新。{NOT_KEPT}"));
     }
-    let (p, id) = (place.clone(), undo_id.to_string());
-    if blocking(move || fates.get(&id).cloned().or_else(|| p.filed(&id))).await? != Some(Fate::Unreadable) {
+    let (p, id, of) = (place.clone(), undo_id.to_string(), record.clone());
+    if blocking(move || known(&p, &of, fates.get(&id).cloned().or_else(|| p.filed(&id)))).await? != Some(Fate::Unreadable) {
         return Err(format!("上次撤销的记录现在又读得出来了，请再撤销一次，程序会接着做完。{NOT_KEPT}"));
     }
     let (p, all) = (place.clone(), ids(&undo));
