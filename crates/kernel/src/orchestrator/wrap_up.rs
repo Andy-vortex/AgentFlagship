@@ -62,6 +62,8 @@ pub(crate) enum At {
     Checked,
     /// The click is stored, and nothing else is done.
     Claimed,
+    /// A member's delivery was read, and it is about to be decided whether it still counts.
+    HandedIn,
     /// Its candidate is there, and no run is at work.
     Forked,
     /// The run is stored as one at work, and nobody is asked yet.

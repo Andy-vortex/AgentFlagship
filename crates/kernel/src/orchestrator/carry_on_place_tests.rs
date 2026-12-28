@@ -11,6 +11,7 @@
 //! | Another limit                            | `flow-unfinished.test.ts`, "a go that is cut short once more …" |
 //! | A member broke off, the review sent it back | `what_a_go_made_is_still_there_where_the_user_is_told`        |
 //! | The user stopped it, or one of its tasks | `after_a_stop_both_are_there_and_named`                          |
+//! | Stopped when the work had just been read | `a_stop_that_comes_as_the_work_is_handed_in_leaves_what_was_written` |
 //! | Git did not answer                       | `work_that_git_did_not_answer_about_is_named_and_nothing_is_called_changed` |
 //! | The kernel was gone                      | `a_restart_after_a_new_delivery_…`, `gone_before_anybody_was_asked_…` |
 //! | Stopped, and then the kernel was gone    | `a_go_that_was_stopped_is_not_put_back_by_a_restart`             |
@@ -264,6 +265,46 @@ async fn a_stop_before_anything_new_leaves_only_what_was_there() {
         let told = s(&run, "summary");
         assert!(told.contains(&format!("分支 `{old}`")) && told.contains("没有做出新的") && !told.contains("工作树 `"), "{whole}: {told}");
         assert!(!folder(&run, "api").exists(), "{whole}: an empty folder is not kept");
+        f.shutdown_current().await;
+    }
+}
+
+/// The member is done and its work was read when the stop comes: it does not count any more, and what it wrote stays. One
+/// that wrote nothing leaves no folder.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stop_that_comes_as_the_work_is_handed_in_leaves_what_was_written() {
+    for (whole, writes) in [(true, true), (false, true), (true, false), (false, false)] {
+        let (mut f, state, before) = waiting("PASS", "REVIEWED").await;
+        let seen = f.preview(&state).await;
+        rules(&f, if writes { json!({"write": {"api.txt": NEW}}) } else { json!({}) }, json!({}));
+        let pause = paused(&state, At::HandedIn);
+        click(&f, &state, &seen, "resume").await.unwrap();
+        tokio::time::timeout(Duration::from_secs(60), pause.reached.notified()).await.expect("the member handed nothing in");
+        let (run, ctl) = state.orchestrator.registry().run(RUN_ID).unwrap();
+        drop(run);
+        let (st, session) = (state.clone(), f.session_id.clone());
+        let thread = s(&f.snapshot().await["taskThreads"], "api").to_string();
+        let stopping = tokio::spawn(async move {
+            if whole {
+                control::stop_session(&st, &session).await.map(|_| ()).map_err(|e| e.message)
+            } else {
+                control::intervene(&st, &thread, "abort", None).await.map(|_| ()).map_err(|e| e.message)
+            }
+        });
+        until("the stop did not arrive", async || ctl.stops.stopped() || !ctl.stops.ended_tasks().is_empty()).await;
+        pause.go.notify_one();
+        stopping.await.unwrap().unwrap();
+        until("it is still at work", async || f.snapshot().await["settled"] == true).await;
+        wrapped_up(&state).await;
+        let run = f.snapshot().await;
+        assert!(!open(&run) && run["phase"] != "REVIEWED", "{whole}: {run}");
+        let (at, told) = (folder(&run, "api"), s(&run, "summary"));
+        assert_eq!(at.exists(), writes, "{whole}: {told}");
+        assert_eq!(told.contains(&format!("工作树 `{}`", at.display())), writes, "{whole}: {told}");
+        if writes {
+            assert_eq!(read(&at, "api.txt"), NEW, "{whole}");
+        }
+        assert_eq!((f.head(), started(&f, "docs")), (f.baseline.clone(), 1), "{whole}");
         f.shutdown_current().await;
     }
 }

@@ -889,6 +889,8 @@ where
     if state.orchestrator.shutting_down() || exit_confirm::is_shutdown_abandoned(state) {
         return Ok(None);
     }
+    #[cfg(test)]
+    state.orchestrator.registry().wrap_ups.reach(super::wrap_up::At::HandedIn).await;
     let attempts_max = current["maxAttempts"].as_i64().unwrap_or(3);
     // One click on "go on" is one start.
     let again = rec["status"] == "NEEDS_REWORK" && attempt_no < attempts_max && !going_on;
