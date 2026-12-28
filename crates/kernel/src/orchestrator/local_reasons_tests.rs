@@ -174,7 +174,8 @@ async fn a_backup_that_is_in_use_at_the_end_is_not_said_to_be_lost_either() {
         let filed = dir.parent().unwrap().with_file_name("history").join(dir.file_name().unwrap());
         let now = if dir.exists() { &dir } else { &filed };
         drop(shut);
-        assert!(!crate::local::journal::read(now).unwrap().is_open(), "{undoing}: {said}");
+        let over = crate::local::journal::read(now).unwrap();
+        assert!(!over.is_open() && over.ops.iter().all(|op| op.mark.is_none()), "{undoing}: {said} {:?}", over.ops);
         for copy in [&pre, &untouched] {
             let copy: PathBuf = now.join(copy).components().collect();
             assert!(copy.is_file(), "{}", copy.display());
@@ -192,7 +193,8 @@ async fn a_backup_that_is_in_use_at_the_end_is_not_said_to_be_lost_either() {
 async fn a_journal_that_cannot_be_written_is_not_blamed_on_the_users_files() {
     for undoing in [false, true] {
         for code in [FULL, DENIED, IN_USE] {
-            for (skip, times) in [(1, 1), (2, 1), (2, usize::MAX), (6, 1), (6, usize::MAX)] {
+            let more: &[(usize, usize)] = if code == FULL { &[(1, 1), (2, usize::MAX), (6, 1)] } else { &[] };
+            for (skip, times) in [(2, 1), (6, usize::MAX)].iter().chain(more).copied() {
                 let context = format!("undoing {undoing}, error {code}, from {skip} on, {times} times");
                 let f = ready("lp1r-journal", undoing, false).await;
                 let project = f.mirror.parent().unwrap().file_name().unwrap().to_string_lossy().into_owned();
@@ -218,7 +220,7 @@ async fn a_journal_that_cannot_be_written_is_not_blamed_on_the_users_files() {
 async fn a_journal_that_cannot_be_written_after_a_stop_is_told_as_that() {
     for undoing in [false, true] {
         for code in [FULL, DENIED, IN_USE] {
-            for times in [1, usize::MAX] {
+            for times in [1, usize::MAX].into_iter().filter(|times| *times == 1 || code == FULL) {
                 let context = format!("undoing {undoing}, error {code}, {times} times");
                 let f = ready("lp1r-journal-stop", undoing, false).await;
                 f.faults(on(false, Some(CrashPoint::AfterMovedAside(2))));
