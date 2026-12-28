@@ -5,6 +5,7 @@ import { useEffect, useRef } from 'react';
 import { useFrame, useThree } from '@react-three/fiber';
 import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
+import { FRAME_ORDER } from './frameOrder.ts';
 import { easeInOutCubic } from '../logic/motion.ts';
 import {
   DEFAULT_DIR as DIR, DEFAULT_TARGET, ORBIT_LIMITS, ORBIT_STEP, PAN_STEP,
@@ -390,7 +391,7 @@ export function CameraRig({ focusId, resetToken, insetRight, insetTop = 0, room,
       }
     }
     runtime.setMoving('camera', Boolean(tween.current) || dragging.current || changed);
-  });
+  }, FRAME_ORDER.camera);
 
   return null;
 }
