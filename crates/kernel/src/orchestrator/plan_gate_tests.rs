@@ -954,6 +954,36 @@ async fn the_conversation_is_folded_whoever_leads() {
     o.end().await;
 }
 
+// ---- what a click on a card is answered ----
+
+// The answer to the click names every task and which limit it was, for the page.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_approval_against_a_position_is_answered_with_every_refusal() {
+    let o = Office::new("claude", vec![answer("好")]).await;
+    o.organize(true, false, &[("claude", LEAD, None), ("codex", IDLE, None)]).await;
+    let task = |id: &str, agent: &str| {
+        json!({"id": id, "agentId": agent, "agentName": agent, "title": id, "executionSpec": "做", "role": "implement",
+        "targetFiles": [format!("src/{id}.ts")], "writeScope": [format!("src/{id}.ts")], "dependsOn": [], "acceptanceCriteria": ["有"]})
+    };
+    let card = o.card(json!({"proposedTasks": [task("a", "gemini"), task("b", "gemini")]})).await;
+    let chosen = json!({"editedTasks": [task("a", "codex"), task("b", "codex")]});
+    let sid = o.session.clone();
+    let shown =
+        super::shown::plan_card(&o.state, &sid, "plan_aaaa1111", card["id"].as_str(), &chosen).await.map_err(|e| e.message).unwrap();
+    let mut request = json!({"planId": "plan_aaaa1111", "messageId": card["id"], "revisionCount": 0, "shown": shown["digest"]});
+    request["editedTasks"] = chosen["editedTasks"].clone();
+    let (status, body) = o.ask("POST", &format!("/api/sessions/{sid}/plan/approve"), request).await;
+    assert_eq!((status, &body["code"]), (409, &json!("ORG_ASSIGNMENT_REFUSED")), "{body}");
+    assert_eq!(body["refusals"], shown["limits"]["refused"]);
+    let refusals = body["refusals"].as_array().unwrap();
+    assert_eq!(
+        refusals.iter().map(|r| (&r["taskId"], &r["agentId"], &r["rule"])).collect::<Vec<_>>(),
+        [(&json!("a"), &json!("codex"), &json!("P4")), (&json!("b"), &json!("codex"), &json!("P4"))]
+    );
+    assert_eq!(o.cards().await[0]["planPayload"]["status"], "PENDING");
+    o.end().await;
+}
+
 // ---- the end of a planning that comes to nothing ----
 
 /// Waits until everybody is told that the session stands at `status`; before that it has to be stored.

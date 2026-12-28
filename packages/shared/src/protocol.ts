@@ -657,8 +657,16 @@ export interface PlanCardShown {
    * 内核不会派给清单以外的成员或模型；清单里的都不可用时，任务停下来等用户再点头。卡片上选的已经不成立时是 null
    */
   routes: Record<string, import('./recovery.js').LineupEntry[]> | null;
-  /** 职位限制的提示，留位：现在总是 null */
-  limits: null;
+  /** 现在的职位限制不让派的任务，点头之前就说。限制没有生效时是 null，两个清单都空是没有拦住的 */
+  limits: PlanLimits | null;
+}
+
+/** 方案里被职位限制拦下的任务。有任何一条，批准就会被 409 拒绝（ORG_ASSIGNMENT_REFUSED / ORG_NO_WORKERS），什么也不做 */
+export interface PlanLimits {
+  /** 用户指定的成员不能接的任务，每个任务一条 */
+  refused: import('./org.js').OrgAssignmentRefusal[];
+  /** 没有指定成员，而谁都不能接的任务（包括组织架构读不出来）。主控不会自己顶上 */
+  nobody: { taskId: string; message: string }[];
 }
 
 /**

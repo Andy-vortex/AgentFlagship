@@ -3927,9 +3927,18 @@ paths:
               schema:
                 allOf:
                   - $ref: "#/components/schemas/ApiErrorResponse"
+                  - type: "object"
+                    properties:
+                      refusals:
+                        description: "With `ORG_ASSIGNMENT_REFUSED`: every task that a position keeps the chosen member from."
+                        type: "array"
+                        items:
+                          $ref: "#/components/schemas/OrgAssignmentRefusal"
                 x-codes:
                   - "SHOWN_CHANGED"
                   - "SHOWN_MISSING"
+                  - "ORG_ASSIGNMENT_REFUSED"
+                  - "ORG_NO_WORKERS"
         "500":
           $ref: "#/components/responses/InternalError"
   "/api/sessions/{id}/plan/cancel":
@@ -8840,7 +8849,10 @@ components:
                   $ref: "#/components/schemas/LineupEntry"
             - type: "null"
         limits:
-          type: "null"
+          description: "What positions keep from being done as the card is now. `null` while the organization is not enforced."
+          anyOf:
+            - $ref: "#/components/schemas/PlanLimits"
+            - type: "null"
       required:
         - "digest"
         - "kind"
@@ -8849,6 +8861,66 @@ components:
         - "cost"
         - "routes"
         - "limits"
+    PlanLimits:
+      type: "object"
+      properties:
+        refused:
+          description: "The tasks given to a member who may not take them."
+          type: "array"
+          items:
+            $ref: "#/components/schemas/OrgAssignmentRefusal"
+        nobody:
+          description: "The tasks given to nobody, which no member may take. The supervisor does not step in."
+          type: "array"
+          items:
+            type: "object"
+            properties:
+              taskId:
+                type: "string"
+              message:
+                type: "string"
+            required:
+              - "taskId"
+              - "message"
+      required:
+        - "refused"
+        - "nobody"
+    OrgAssignmentRefusal:
+      type: "object"
+      properties:
+        taskId:
+          type: "string"
+        agentId:
+          type: "string"
+        rule:
+          enum:
+            - "P1"
+            - "P2"
+            - "P3"
+            - "P4"
+            - "P5"
+            - "P6"
+            - "P7"
+            - "P8"
+            - "P9"
+            - "P10"
+            - "P11"
+            - "P12"
+            - "P13"
+            - "G1"
+            - "G2"
+        positionId:
+          anyOf:
+            - type: "string"
+            - type: "null"
+        message:
+          type: "string"
+      required:
+        - "taskId"
+        - "agentId"
+        - "rule"
+        - "positionId"
+        - "message"
     PlanApproveRequest:
       type: "object"
       properties:
