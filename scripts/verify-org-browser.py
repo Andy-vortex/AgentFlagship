@@ -1103,6 +1103,80 @@ with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_
         page.unroute('**/api/org')
         print('PASS a save whose answer is lost is told by what is read afterwards, and never sent twice', flush=True)
 
+        # 20. It was stored, its answer is lost, and another window changed something else before the page read again.
+        def beside(route):
+            if route.request.method == 'GET':
+                return route.fallback()
+            assert route.fetch().ok
+            other = kernel('GET', '')
+            row = lambda what, keys: {key: what[key] for key in keys}
+            kernel('PUT', '', {
+                'revision': other['revision'], 'enforced': False, 'rules': {**other['rules'], 'subtreeDispatch': not other['rules']['subtreeDispatch']},
+                'positions': [row(p, ('id', 'name', 'rank', 'badge', 'grants', 'duties', 'payMultiplierPct', 'sortOrder')) for p in other['positions']],
+                'departments': [row(d, ('id', 'name', 'sortOrder')) for d in other['departments']],
+                'members': [row(m, ('agentId', 'positionId', 'departmentId', 'reportsTo', 'personalDuty', 'limits')) for m in other['members']],
+            })
+            route.abort('connectionreset')
+        page.route('**/api/org', beside)
+        rule.click()
+        tid('org-save').click()
+        expect(doubt).to_contain_text('你这次的改动在里面，别的地方又被别处改了')
+        expect(doubt).to_contain_text('这次存上的不会丢')
+        shots_of('org-unanswered-beside', doubt)
+        page.unroute('**/api/org')
+        mine = outranks()
+        tid('org-take-latest').click()
+        assert outranks() == mine
+        expect(rule).to_be_checked(checked=mine)
+        print('PASS a save that is stored beside a change from elsewhere is told as stored', flush=True)
+
+        # 21. The switch reads on and takes no writing, and members whose ids differ in case.
+        def by_hand(sql):
+            db = sqlite3.connect(next(Path(tmp).rglob('history.db')), timeout=10)
+            db.executescript(sql)
+            db.close()
+        by_hand("""
+            DELETE FROM org_members;
+            INSERT INTO org_members (agent_id, position_id, limits_json, created_at, updated_at) VALUES
+              ('codex', 'pos.gone', '{}', 1, 1), ('CLAUDE', 'pos.staff', '{}', 1, 1), ('claude', NULL, '{}', 1, 1);
+            UPDATE org_positions SET pay_multiplier_pct = 300 WHERE id = 'pos.staff';
+            INSERT INTO providers (id, name, type, base_url, api_key, updated_at) VALUES ('p-org', 'P', 'openai-compatible', 'http://127.0.0.1:9', '', 1);
+            INSERT INTO custom_agents (id, name, display_name, provider_id, model_id, created_at) VALUES ('Codex', 'mine', '我的成员', 'p-org', 'm', 1);
+            UPDATE org_settings SET enforced = 1;
+            CREATE TRIGGER stuck BEFORE UPDATE ON org_settings BEGIN SELECT RAISE(ABORT, 'x'); END;
+        """)
+        page.route('**/api/org', as_stored)
+        open_org()
+        findings = tid('org-diagnostics')
+        expect(findings).to_contain_text('请改“Codex”：把这位成员删掉，再重新添加一次，就会有新的编号')
+        expect(findings).to_contain_text('“codex”是 Codex CLI，“Codex”是 我的成员。')
+        expect(findings).to_contain_text('认的是“CLAUDE”那一行（职位“员工”）')
+        expect(findings).to_contain_text('以前按 100% 发，从这一版起按 300% 发')
+        both_themes('org-old-rows', findings)
+        tid('org-enforce-toggle').click()
+        with page.expect_response(lambda r: r.url.endswith('/api/org/switch-off'), timeout=30000) as refused:
+            tid('org-enforce-confirm').click()
+        assert (refused.value.status, refused.value.json()['code']) == (409, 'ORG_SWITCH_DAMAGED'), refused.value.text()
+        expect(tid('org-enforce-dialog')).to_have_count(0)
+        stuck = tid('org-switch-problem')
+        expect(stuck).to_contain_text('没有关掉：刚刚重新读过，职位限制现在仍然开着。原因：存总开关的那张表坏了，写不进去')
+        expect(tid('org-enforcement')).to_have_attribute('data-enforced', 'true')
+        shots_of('org-switch-stuck', stuck)
+        tid('org-switch-repair').click()
+        expect(tid('org-enforce-cancel')).to_be_focused()
+        expect(tid('org-enforce-dialog')).to_contain_text('坏的那张表会改个名字留着')
+        shots_of('org-switch-repair', tid('org-enforce-dialog'))
+        tid('org-enforce-confirm').click()
+        expect(stuck).to_have_count(0)
+        expect(tid('org-enforcement')).to_have_attribute('data-enforced', 'false')
+        expect(tid('org-save-bar')).to_contain_text('职位限制已经关掉。')
+        db = sqlite3.connect(next(Path(tmp).rglob('history.db')), timeout=10)
+        kept = db.execute("SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name LIKE 'org_settings_damaged_%'").fetchone()[0]
+        assert (kept, db.execute('SELECT enforced FROM org_settings').fetchone()[0]) == (1, 0)
+        db.close()
+        page.unroute('**/api/org')
+        print('PASS a switch that takes no writing is told as still on, and goes off once its repair is confirmed', flush=True)
+
         assert not errors, errors
     except Exception:
         page.screenshot(path=str(out / 'failed.png'))

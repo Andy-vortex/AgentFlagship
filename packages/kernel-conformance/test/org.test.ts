@@ -464,4 +464,74 @@ describe('the organization', { skip }, () => {
     await kernel.stop();
     assert.deepEqual(rows(kernel.home), { ...before, enforced: 0 }, 'the switch and nothing else');
   });
+
+  it('never says that its limits are off while the switch still says on, and mends the switch only when that is asked for', async t => {
+    let kernel = await startFlowKernel(t);
+    const again = async (): Promise<FlowKernel> => kernel = await startFlowKernel(t, { reuse: { root: kernel.root, home: kernel.home, workspace: kernel.workspace } });
+    const before = await get(kernel);
+    await kernel.stop();
+    const held = rows(kernel.home);
+    const enforced = (): unknown => {
+      const db = new DatabaseSync(dbPath(kernel.home), { readOnly: true });
+      try { return db.prepare('SELECT enforced FROM org_settings').get()!.enforced; } finally { db.close(); }
+    };
+    damage(kernel.home, 'UPDATE org_settings SET enforced = 1; ALTER TABLE org_settings DROP COLUMN revision');
+    await again();
+    assert.equal((await kernel.api<any>('GET /api/org')).body.code, 'ORG_UNREADABLE');
+    for (const time of ['first', 'again']) {
+      const answer = await switchOff(kernel);
+      assert.deepEqual([answer.status, answer.body.code], [409, 'ORG_SWITCH_DAMAGED'], time);
+      assert.match(answer.body.error, /^限制没有关掉，仍在生效：/);
+    }
+    const repair = (options: { token?: string | null; repair?: string } = {}) =>
+      kernel.api<any>('POST /api/org/switch-off', { query: { repair: options.repair ?? 'true' }, ...('token' in options ? { token: options.token } : {}) });
+    for (const token of [null, 'not-the-token']) assert.equal((await repair({ token })).status, 401);
+    assert.equal((await repair({ repair: 'yes' })).status, 400);
+    assert.equal((await repair({ repair: 'false' })).body.code, 'ORG_SWITCH_DAMAGED');
+    await kernel.stop();
+    assert.equal(enforced(), 1, 'none of them did, and neither did a start');
+
+    await again();
+    assert.equal((await repair()).status, 204);
+    const mended = await get(kernel);
+    assert.equal(mended.enforced, false);
+    assert.deepEqual([mended.rules, mended.positions, mended.members], [before.rules, before.positions, before.members]);
+    assert.equal((await put(kernel, requestOf(mended))).status, 200, 'and it can be saved again');
+    await kernel.stop();
+    assert.deepEqual(rows(kernel.home), { ...held, enforced: 0 });
+
+    // The switch is gone again later: that click is over, and there is a way out as before.
+    damage(kernel.home, 'DROP TABLE org_settings');
+    await again();
+    assert.equal((await kernel.api<any>('GET /api/org')).body.code, 'ORG_UNREADABLE');
+    assert.equal((await switchOff(kernel)).body.code, 'ORG_SWITCH_DAMAGED');
+    assert.equal((await repair()).status, 204);
+    assert.equal((await get(kernel)).enforced, false);
+  });
+
+  it('never takes two members for one whose ids differ in case, and says which one to change', async t => {
+    const w = await open(t);
+    const made = await w.kernel.api<any>('POST /api/providers', { body: { name: 'P', type: 'openai-compatible', baseUrl: 'http://127.0.0.1:9', apiKey: 'sk-stub-not-a-real-key', models: ['m'], selectedModel: 'm' } });
+    assert.equal(made.status, 200, JSON.stringify(made.body));
+    const own = MEMBER.toUpperCase();
+    const agent = await w.kernel.api<any>('POST /api/custom-agents', { body: { id: own, name: 'api member', displayName: 'API', providerId: made.body.provider.id, modelId: 'm' } });
+    assert.deepEqual([agent.status, agent.body.customAgent?.id], [200, own], JSON.stringify(agent.body));
+    const body = requestOf(await get(w.kernel));
+    const seat = (agentId: string, positionId: string | null, reportsTo: string | null = null) => ({ agentId, positionId, departmentId: null, reportsTo, personalDuty: '', limits: {} });
+    body.members = [seat(own, 'pos.staff'), seat('claude', null, own)];
+    const saved = await put(w.kernel, body);
+    assert.deepEqual([saved.status, saved.body.renamedMembers], [200, undefined]);
+    assert.deepEqual(saved.body.members.map((m: any) => [m.agentId, m.positionId, m.reportsTo, m.known]), [[own, 'pos.staff', null, true], ['claude', null, own, true]]);
+    const clash = saved.body.diagnostics.find((d: any) => d.code === 'MEMBER_ID_CLASH');
+    assert.deepEqual([clash?.severity, clash?.agentIds], ['error', [MEMBER, own]]);
+    assert.ok(clash.message.includes(`请改“${own}”`), clash.message);
+    // A file keeps them apart too, and brings nothing else along.
+    const { body: file } = await w.kernel.api<any>('GET /api/org/export');
+    const checked = await w.kernel.api<any>('POST /api/org/check', { body: { file: JSON.stringify(file) } });
+    assert.deepEqual([checked.status, checked.body.changes, checked.body.renamedMembers], [200, [], undefined]);
+    // Without the other one, there is one member again.
+    assert.equal((await w.kernel.api('DELETE /api/custom-agents/{id}', { params: { id: own } })).status, 200);
+    const after = await get(w.kernel);
+    assert.deepEqual([after.diagnostics.some((d: any) => d.code === 'MEMBER_ID_CLASH'), after.members.map((m: any) => m.agentId).sort()], [false, ['claude', MEMBER].sort()]);
+  });
 });
