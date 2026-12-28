@@ -207,6 +207,13 @@ async fn an_old_delivery_outside_of_todays_position_has_a_way_out() {
     let seen = w.preview(&w.run(1).await).await;
     assert!(has(&seen, "resume"), "{seen}");
     assert_eq!((&row(&seen, "a1")["status"], &row(&seen, "a1")["agentId"]), (&json!("retry"), &json!("opencode")), "{seen}");
+    // Narrowed after he got it, he cannot answer for those files either: it is held as it was before.
+    w.organize(true, &[narrowed.clone(), ("opencode", json!({"writeScope": ["docs/"]}))]).await;
+    let shut = w.preview(&w.run(1).await).await;
+    assert_eq!((&shut["actions"], &row(&shut, "a1")["status"]), (&json!(["end"]), &json!("blocked")), "{shut}");
+    assert!(shut["reason"].as_str().unwrap().contains("“a1”以前交回的改动，现在的职位不许改了：a1.txt"), "{shut}");
+    w.organize(true, &[narrowed.clone(), ("opencode", json!({}))]).await;
+    assert_eq!(w.preview(&w.run(1).await).await.to_string(), seen.to_string());
     // He writes something else into the same file.
     write(&w, &[("a1", &["a1.txt"], 0), ("b1", &["b1.txt"], 0)], "PASS");
     std::fs::write(

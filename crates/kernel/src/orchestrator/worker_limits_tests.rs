@@ -332,6 +332,8 @@ async fn what_cannot_be_read_is_no_permission() {
     let thread = f.thread().await;
     let told = thread["receipt"]["summary"].as_str().unwrap();
     assert!(thread["status"] == "FAILED" && told.contains("读不到组织架构") && told.contains("没有再重试"), "{thread}");
+    // It ends with this attempt: no other one was begun and then refused.
+    assert_eq!((&thread["latestLine"], &thread["attempt"]), (&thread["receipt"]["summary"], &json!(1)), "{thread}");
     exit_confirm::clear_for_test(&f.state);
     // Damaged rows are nobody's business while nothing is enforced.
     let f = Fix::new("limits-unread-off").await;
