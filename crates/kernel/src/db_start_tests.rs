@@ -1,0 +1,445 @@
+//! Several processes open one `history.db` at once, or one is ended on the way. The processes are this
+//! test program again (`one_start`): they say each place they reach in `open_database`, and can be held
+//! or killed there. What they leave is compared with what one undisturbed process leaves.
+
+use std::io::{BufRead, BufReader, Write};
+use std::process::{Child, ChildStdin, Command, Stdio};
+
+use super::*;
+
+/// Only against a hanging test; says nothing about how fast a start is.
+const HANG_GUARD: Duration = Duration::from_secs(120);
+const DIR: &str = "AF_DB_START_DIR";
+const STOP_AT: &str = "AF_DB_START_STOP_AT";
+
+/// One line of a process to the test: `db: <what>`.
+fn say(what: &str) {
+    println!("\ndb: {what}");
+}
+
+/// Waits for the test's next line; none any more means: end.
+fn next_line() -> bool {
+    std::io::stdin().read_line(&mut String::new()).unwrap() > 0
+}
+
+pub(super) fn reached(place: &str) {
+    if std::env::var_os(DIR).is_some() {
+        say(&format!("at {place}"));
+        if std::env::var(STOP_AT).is_ok_and(|at| at == place) {
+            next_line();
+        }
+    }
+}
+
+/// Not a test of its own: with a folder in the environment it is one start, held at `ready` first.
+#[test]
+fn one_start() {
+    let Some(dir) = std::env::var_os(DIR) else { return };
+    say("at ready");
+    next_line();
+    match open_database(Path::new(&dir)) {
+        Ok(opened) => {
+            say(&format!("opened {:?}", opened.applied));
+            next_line();
+        }
+        Err(error) => say(&format!("refused {error}")),
+    }
+}
+
+struct Start {
+    child: Child,
+    input: Option<ChildStdin>,
+    lines: mpsc::Receiver<String>,
+}
+
+impl Start {
+    /// A process that is at `ready`.
+    fn new(dir: &Path, stop_at: &str) -> Start {
+        let mut child = Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "db::start_tests::one_start", "--nocapture"])
+            .env(DIR, dir)
+            .env(STOP_AT, stop_at)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let (input, output) = (child.stdin.take(), child.stdout.take().unwrap());
+        let (sender, lines) = mpsc::channel();
+        std::thread::spawn(move || {
+            for line in BufReader::new(output).lines().map_while(Result::ok) {
+                if let Some(what) = line.strip_prefix("db: ") {
+                    let _ = sender.send(what.to_string());
+                }
+            }
+        });
+        let start = Start { child, input, lines };
+        start.until("at ready");
+        start
+    }
+
+    fn go(&mut self) {
+        self.input.as_mut().unwrap().write_all(b"go\n").unwrap();
+    }
+
+    /// Reads on until the line that starts with `wanted`.
+    fn until(&self, wanted: &str) -> String {
+        let mut seen = Vec::new();
+        loop {
+            match self.lines.recv_timeout(HANG_GUARD) {
+                Ok(line) if line.starts_with(wanted) => return line,
+                Ok(line) if line.starts_with("refused") => panic!("waited for `{wanted}`: {line}"),
+                Ok(line) => seen.push(line),
+                Err(error) => panic!("no `{wanted}` ({error}) after {seen:?}"),
+            }
+        }
+    }
+
+    /// The steps this process applied, once it has the database open.
+    fn opened(&self) -> String {
+        self.until("opened").split_off("opened ".len())
+    }
+
+    fn kill(mut self) {
+        self.child.kill().unwrap();
+        self.child.wait().unwrap();
+    }
+
+    fn end(mut self) {
+        drop(self.input.take());
+        assert!(self.child.wait().unwrap().success());
+    }
+}
+
+impl Drop for Start {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+/// `history.db` as a kernel of `version` left it, with a session and a message; at 0 there is none.
+fn older(name: &str, version: usize) -> (util::TestDir, PathBuf) {
+    let dir = util::test_dir(name);
+    let path = dir.join("history.db");
+    if version > 0 {
+        let conn = Connection::open(&path).unwrap();
+        configure(&conn).unwrap();
+        run_migrations(&conn, &MIGRATIONS[..version]).unwrap();
+        conn.execute_batch(
+            "INSERT INTO sessions (id, title, workspace_path, supervisor_agent_id, created_at, updated_at) VALUES ('s1', '旧', '/w', 'claude', 1, 1);
+             INSERT INTO messages (id, session_id, sender_id, type, content, timestamp) VALUES ('m1', 's1', 'user', 'USER_TEXT', '迁移前的消息', 2);",
+        )
+        .unwrap();
+    }
+    (dir, path)
+}
+
+/// All that a start leaves behind: the version, every object, every row but for the times of this
+/// start, and the backups with their versions.
+fn left_in(dir: &Path) -> Vec<String> {
+    let conn = Connection::open(dir.join("history.db")).unwrap();
+    let check: String = conn.query_row("PRAGMA integrity_check", [], |r| r.get(0)).unwrap();
+    let mut left = vec![format!("version {} {check}", user_version(&conn).unwrap())];
+    let read = |sql: &str| -> Vec<String> {
+        let mut stmt = conn.prepare(sql).unwrap();
+        stmt.query_map([], |r| r.get(0)).unwrap().map(Result::unwrap).collect()
+    };
+    // Which tables of the planner there are depends on what else runs.
+    left.extend(read(
+        "SELECT type || ' ' || name || ' ' || coalesce(sql, '') FROM sqlite_master WHERE name NOT LIKE 'sqlite_stat%' ORDER BY type, name",
+    ));
+    for table in read("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_stat%' ORDER BY name") {
+        let columns = read(&format!(
+            "SELECT name FROM pragma_table_info('{table}') WHERE name NOT IN ('applied_at', 'economy_started_at', 'updated_at', 'created_at')"
+        ));
+        let row = columns.iter().map(|c| format!("quote(\"{c}\")")).collect::<Vec<_>>().join(" || ',' || ");
+        left.extend(read(&format!("SELECT {row} FROM \"{table}\"")).into_iter().map(|row| format!("{table}: {row}")));
+    }
+    for name in fs::read_dir(dir).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).filter(|n| n.ends_with(".bak")) {
+        left.push(format!("backup {name} {:?}", header_version(&dir.join(&name)).unwrap()));
+    }
+    left.sort();
+    left
+}
+
+/// What one start alone leaves.
+fn alone(version: usize) -> Vec<String> {
+    let (dir, _) = older(&format!("start-alone-{version}"), version);
+    let mut only = Start::new(&dir, "");
+    only.go();
+    assert_eq!(only.opened(), every_step(version));
+    only.end();
+    left_in(&dir)
+}
+
+fn every_step(from: usize) -> String {
+    format!("{:?}", MIGRATIONS[from..].iter().map(|m| m.version).collect::<Vec<_>>())
+}
+
+/// The places a start of `version` comes by, and whether it has the write lock there.
+fn places(version: usize) -> Vec<(String, bool)> {
+    let mut places = vec![("file".to_string(), false), ("wal".into(), false), ("begin".into(), false), ("locked".into(), true)];
+    if version > 0 {
+        places.push(("copied".into(), true));
+    }
+    places.push(("backed-up".into(), true));
+    places.extend(MIGRATIONS[version..].iter().map(|m| (format!("step-{}", m.version), true)));
+    places.extend([("migrated".into(), true), ("committed".into(), false)]);
+    places
+}
+
+/// New, the oldest with data, the oldest release, the last of the TypeScript kernel, one step behind.
+const FROM: [usize; 5] = [0, 1, 4, 6, 11];
+
+#[test]
+fn a_start_killed_anywhere_is_made_good_by_the_next() {
+    for version in FROM {
+        let whole = alone(version);
+        for (place, locked) in places(version) {
+            let (dir, path) = older("start-killed", version);
+            let mut killed = Start::new(&dir, &place);
+            killed.go();
+            killed.until(&format!("at {place}"));
+            if locked {
+                // Nobody writes from the backup to the last step: it would be missing in the backup.
+                let other = Connection::open(&path).unwrap();
+                other.busy_timeout(Duration::ZERO).unwrap();
+                let error = other.execute_batch("BEGIN IMMEDIATE;").expect_err(&place);
+                assert_eq!(error.sqlite_error_code(), Some(rusqlite::ErrorCode::DatabaseBusy), "{version}, {place}");
+            }
+            killed.kill();
+            let mut next = Start::new(&dir, "");
+            next.go();
+            assert_eq!(next.opened(), if place == "committed" { "[]".into() } else { every_step(version) }, "{version}, {place}");
+            next.end();
+            assert_eq!(left_in(&dir), whole, "from {version}, killed at {place}");
+        }
+    }
+}
+
+#[test]
+fn a_start_that_meets_another_anywhere_is_as_good_as_alone() {
+    for version in FROM {
+        let whole = alone(version);
+        for (place, locked) in places(version) {
+            for killed in [false, true] {
+                let what = format!("from {version}, the first at {place}, killed: {killed}");
+                let (dir, _) = older("start-met", version);
+                let (mut first, mut second) = (Start::new(&dir, &place), Start::new(&dir, ""));
+                first.go();
+                first.until(&format!("at {place}"));
+                second.go();
+                let mut applied = Vec::new();
+                if locked {
+                    // It is about to wait for the first one.
+                    second.until("at begin");
+                } else {
+                    applied.push(second.opened());
+                }
+                if killed {
+                    first.kill();
+                } else {
+                    first.go();
+                    applied.push(first.opened());
+                    first.end();
+                }
+                if locked {
+                    applied.push(second.opened());
+                }
+                second.end();
+                applied.retain(|steps| steps != "[]");
+                let expected = if killed && place == "committed" { vec![] } else { vec![every_step(version)] };
+                assert_eq!(applied, expected, "one of them does every step: {what}");
+                assert_eq!(left_in(&dir), whole, "{what}");
+            }
+        }
+    }
+}
+
+#[test]
+fn starts_let_go_together_do_every_step_once() {
+    for version in [0, 1, 4, 11, 12] {
+        let whole = alone(version);
+        for round in 0..4 {
+            let (dir, _) = older("start-together", version);
+            let mut starts: Vec<Start> = (0..8).map(|_| Start::new(&dir, "")).collect();
+            starts.iter_mut().for_each(Start::go);
+            let mut applied: Vec<String> = starts.iter().map(Start::opened).collect();
+            starts.into_iter().for_each(Start::end);
+            applied.retain(|steps| steps != "[]");
+            assert_eq!(applied, if version == 12 { vec![] } else { vec![every_step(version)] }, "from {version}, round {round}");
+            assert_eq!(left_in(&dir), whole, "from {version}, round {round}");
+        }
+    }
+}
+
+const TAKEN: &str = "历史数据库正被另一个程序占用（通常是另一个 AgentFlagship 内核正在准备数据），等了 5 秒还没有轮到，已停止启动；本次启动没有改动数据，请稍后再试";
+
+#[test]
+fn a_start_that_waited_in_vain_says_who_has_the_database() {
+    let (dir, path) = older("start-taken", 11);
+    let holder = Connection::open(&path).unwrap();
+    holder.execute_batch("BEGIN IMMEDIATE;").unwrap();
+    let asked = Instant::now();
+    let error = open_database(&dir).err().expect("nobody lets it in");
+    // Not about speed: the sentence says how long it waited.
+    assert!(asked.elapsed() >= busy::DEFAULT_BUSY_TIMEOUT, "it did not wait as long as it says");
+    assert_eq!(error.to_string(), TAKEN);
+    holder.execute_batch("ROLLBACK;").unwrap();
+    assert_eq!(user_version(&holder).unwrap(), 11);
+    assert!(!backup_path(&path, 11).exists());
+    drop(holder);
+    assert_eq!(open_database(&dir).unwrap().applied, [12]);
+}
+
+/// At the latest version a start needs no lock, so a long write of another process does not stop it.
+#[test]
+fn a_database_at_the_latest_version_opens_while_another_process_writes() {
+    let (dir, path) = older("start-written", 12);
+    let holder = Connection::open(&path).unwrap();
+    holder.execute_batch("BEGIN IMMEDIATE;").unwrap();
+    let mut start = Start::new(&dir, "");
+    start.go();
+    let lines = std::iter::from_fn(|| start.lines.recv_timeout(HANG_GUARD).ok());
+    let seen: Vec<_> = lines.take_while(|line| !line.starts_with("opened")).collect();
+    assert_eq!(seen, ["at file", "at wal", "at committed"], "it does not ask for the write lock (`begin`)");
+}
+
+#[test]
+fn a_step_that_fails_takes_the_whole_upgrade_back() {
+    let (dir, path) = older("start-fails", 6);
+    // Step 9 refuses to rebuild a table that something it does not know refers to.
+    Connection::open(&path).unwrap().execute_batch("CREATE VIEW mine AS SELECT 'world_ledger' AS x;").unwrap();
+    let error = open_database(&dir).err().expect("step 9 refuses").to_string();
+    assert!(error.starts_with("迁移到版本 9 失败") && error.contains("view mine"), "{error}");
+    let conn = Connection::open(&path).unwrap();
+    assert_eq!(user_version(&conn).unwrap(), 6);
+    let world: i64 = conn
+        .query_row("SELECT count(*) FROM sqlite_master WHERE name LIKE 'world_%' OR name = 'local_projects'", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(world, 0, "steps 7 and 8 are gone too");
+    conn.execute_batch("DROP VIEW mine;").unwrap();
+    drop(conn);
+    assert_eq!(open_database(&dir).unwrap().applied, [7, 8, 9, 10, 11, 12]);
+}
+
+const DISK: &str = "请检查磁盘和权限";
+
+#[test]
+fn a_damaged_file_a_disk_and_another_kernel_are_told_apart() {
+    // Not a database, and one whose pages are overwritten.
+    let dir = util::test_dir("start-no-db");
+    let path = dir.join("history.db");
+    fs::write(&path, vec![b'x'; 8192]).unwrap();
+    let error = open_database(&dir).err().unwrap().to_string();
+    assert!(error.starts_with("历史数据库已损坏，或者不是数据库文件，已停止启动。请不要删除它") && !error.contains(DISK), "{error}");
+    assert_eq!(fs::read(&path).unwrap(), vec![b'x'; 8192], "left as it is");
+    let (dir, path) = older("start-damaged", 11);
+    let mut bytes = fs::read(&path).unwrap();
+    bytes[100..].fill(0xff);
+    fs::write(&path, &bytes).unwrap();
+    let error = open_database(&dir).err().unwrap().to_string();
+    assert!(error.starts_with("历史数据库已损坏") && !error.contains(DISK), "{error}");
+    assert_eq!(fs::read(&path).unwrap(), bytes, "left as it is");
+    // Something that cannot be opened as a file.
+    let dir = util::test_dir("start-no-file");
+    fs::create_dir(dir.join("history.db")).unwrap();
+    let error = open_database(&dir).err().unwrap().to_string();
+    assert!(error.starts_with("无法读写历史数据库，已停止启动，请检查磁盘和权限"), "{error}");
+    // A file in the place of the backup.
+    let (dir, path) = older("start-no-backup", 11);
+    fs::write(backup_path(&path, 11), "mine").unwrap();
+    let error = open_database(&dir).err().unwrap().to_string();
+    assert!(error.contains("不是有效的备份文件") && error.contains("数据没有被改动") && !error.contains(DISK), "{error}");
+    assert_eq!(user_version(&Connection::open(&path).unwrap()).unwrap(), 11);
+    // What cannot be brought about here: the codes, in the steps as well as before them.
+    for (code, sentence) in [
+        (rusqlite::ffi::SQLITE_FULL, DISK),
+        (rusqlite::ffi::SQLITE_IOERR, DISK),
+        (rusqlite::ffi::SQLITE_READONLY, DISK),
+        (rusqlite::ffi::SQLITE_BUSY, TAKEN),
+        (rusqlite::ffi::SQLITE_PROTOCOL, TAKEN),
+        (rusqlite::ffi::SQLITE_CORRUPT, "历史数据库已损坏"),
+    ] {
+        let error = || rusqlite::Error::SqliteFailure(rusqlite::ffi::Error::new(code), None);
+        for told in [OpenError::Sql(error()), OpenError::Migration(MigrationError::Sql { version: 9, error: error() })] {
+            let told = told.to_string();
+            assert!(told.contains(sentence), "{code}: {told}");
+            assert_eq!(told.contains(DISK), sentence == DISK, "{code}: {told}");
+        }
+    }
+}
+
+/// A program that opens the file and lets nobody else at it, as a virus scanner may for a moment.
+#[cfg(windows)]
+#[test]
+fn a_file_another_program_keeps_to_itself_is_no_matter_of_the_disk() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let (dir, path) = older("start-held", 11);
+    let hold = || fs::OpenOptions::new().read(true).share_mode(0).open(&path).unwrap();
+    let held = hold();
+    let error = open_database(&dir).err().unwrap().to_string();
+    assert!(error.starts_with("历史数据库的文件正被别的程序打开着") && !error.contains(DISK), "{error}");
+    drop(held);
+    // The same for the backup of an earlier start.
+    let backup = backup_path(&path, 11);
+    fs::write(&backup, "whatever").unwrap();
+    let held = fs::OpenOptions::new().read(true).share_mode(0).open(&backup).unwrap();
+    assert_eq!(open_database(&dir).err().unwrap().to_string(), error);
+    drop(held);
+    fs::remove_file(&backup).unwrap();
+    // For a moment only: SQLite tries again by itself.
+    let held = hold();
+    let opened = std::thread::scope(|scope| {
+        let opening = scope.spawn(|| open_database(&dir).map(|opened| opened.applied).map_err(|e| e.to_string()));
+        std::thread::sleep(Duration::from_millis(100));
+        drop(held);
+        opening.join().unwrap()
+    });
+    assert_eq!(opened.unwrap(), [12]);
+}
+
+/// A process killed while it wrote without the WAL (the change to WAL mode is such a write) leaves a
+/// journal, which only a connection that may write can take back.
+#[test]
+fn a_journal_left_by_a_killed_process_is_taken_back() {
+    let (dir, path) = older("start-journal", 11);
+    let conn = Connection::open(&path).unwrap();
+    conn.execute_batch(
+        "PRAGMA journal_mode = DELETE; PRAGMA cache_size = 5; BEGIN;
+         WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 400)
+         INSERT INTO messages (id, session_id, sender_id, type, content, timestamp) SELECT 'x' || i, 's1', 'user', 'USER_TEXT', hex(randomblob(500)), 3 FROM n;",
+    )
+    .unwrap();
+    let after = util::test_dir("start-journal-after");
+    for name in ["history.db", "history.db-journal"] {
+        fs::copy(dir.join(name), after.join(name)).unwrap();
+    }
+    drop(conn);
+    assert!(existing_version(&after.join("history.db")).is_err(), "the journal has something to take back");
+    let opened = open_database(&after).unwrap();
+    assert_eq!((opened.previous_version, opened.applied), (Some(11), vec![12]));
+    let messages: i64 = opened.conn.query_row("SELECT count(*) FROM messages", [], |r| r.get(0)).unwrap();
+    assert_eq!(messages, 1);
+}
+
+/// Two kernels that start on a new folder both find no session.
+#[test]
+fn two_kernels_make_one_default_session() {
+    let (dir, _) = older("start-session", 0);
+    let mut first = open_database(&dir).unwrap().conn;
+    let second = open_database(&dir).unwrap().conn;
+    let tx = first.transaction().unwrap();
+    let made = crate::repo::ensure_default_session(&tx, "/w", "claude").unwrap();
+    let found = std::thread::scope(|scope| {
+        let finding = scope.spawn(move || crate::repo::ensure_default_session(&second, "/w", "claude").unwrap());
+        // For its first look; without it the test only sees less.
+        std::thread::sleep(Duration::from_millis(200));
+        tx.commit().unwrap();
+        finding.join().unwrap()
+    });
+    assert_eq!(found["id"], made["id"]);
+    let sessions: i64 = first.query_row("SELECT count(*) FROM sessions", [], |r| r.get(0)).unwrap();
+    assert_eq!(sessions, 1);
+}

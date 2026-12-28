@@ -252,6 +252,8 @@ fn is_schema_backup_name(name: &str) -> bool {
 }
 
 fn is_stale_backup_temp_name(name: &str) -> bool {
+    // A process killed while SQLite wrote the copy also leaves that copy's journal.
+    let name = name.strip_suffix("-journal").unwrap_or(name);
     let Some(rest) = name.strip_prefix("history.db.schema-v") else { return false };
     let Some(rest) = rest.strip_suffix(".tmp") else { return false };
     let Some((digits, tag)) = rest.split_once(".bak.") else { return false };
@@ -976,6 +978,8 @@ mod tests {
         assert!(fs::symlink_metadata(&matching_dir).unwrap().is_dir(), "matching-name directory must remain untouched");
         assert!(is_stale_backup_temp_name("history.db.schema-v6.bak.0123abcd.tmp"));
         assert!(is_stale_backup_temp_name("history.db.schema-v12.bak.deadbeef.tmp"));
+        assert!(is_stale_backup_temp_name("history.db.schema-v12.bak.deadbeef.tmp-journal"));
+        assert!(!is_stale_backup_temp_name("history.db.schema-v12.bak-journal"));
         for name in file_names {
             assert!(!is_stale_backup_temp_name(name), "must not match lookalike: {name}");
         }

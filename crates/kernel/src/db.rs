@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::sync::mpsc;
 use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
 
 use rusqlite::functions::FunctionFlags;
 use rusqlite::{Connection, OpenFlags, TransactionBehavior, params};
@@ -115,33 +116,40 @@ impl std::fmt::Display for MigrationError {
     }
 }
 
-/// Applies every step above the current `user_version`, each in its own transaction that also
-/// records the step in `schema_migrations` and sets `user_version`. A failing step is rolled back
-/// and stops the run; earlier steps stay committed, as in the TypeScript kernel.
+/// `migrate` without anything before the steps.
+#[cfg(test)]
 pub fn run_migrations(conn: &Connection, steps: &[Migration]) -> Result<Vec<i64>, MigrationError> {
     migrate(conn, steps, &mut |_| {})
 }
 
-/// `run_migrations` with a call before each step's transaction (tests use it to let a second
-/// connection upgrade the same file at that moment).
+/// Applies every step above the current `user_version`. Each step also records itself in
+/// `schema_migrations` and sets `user_version`, all of it or nothing: in a transaction of its own, or,
+/// when the caller has one open (`upgrade` does), in a savepoint of that one. A failing step is taken
+/// back and stops the run; what becomes of the steps before it is up to the caller's transaction.
+/// `before_step` is called before each step (tests let a second connection upgrade the file there).
 fn migrate(conn: &Connection, steps: &[Migration], before_step: &mut dyn FnMut(i64)) -> Result<Vec<i64>, MigrationError> {
     let wrap = |version| move |error| MigrationError::Sql { version, error };
     conn.execute_batch(SCHEMA_MIGRATIONS_TABLE).map_err(wrap(0))?;
     let current = user_version(conn).map_err(wrap(0))?;
+    let (begin, commit, rollback) = if conn.is_autocommit() {
+        ("BEGIN IMMEDIATE;", "COMMIT;", "ROLLBACK;")
+    } else {
+        ("SAVEPOINT step;", "RELEASE step;", "ROLLBACK TO step; RELEASE step;")
+    };
     let mut applied = Vec::new();
     for step in steps.iter().filter(|s| s.version > current) {
         before_step(step.version);
-        conn.execute_batch("BEGIN IMMEDIATE;").map_err(wrap(step.version))?;
+        conn.execute_batch(begin).map_err(wrap(step.version))?;
         // Another process (the kernel and `--mcp-stdio` open the same file) may have applied this
         // step since `current` was read; under the write lock the version is final.
         match user_version(conn) {
             Ok(now) if now >= step.version => {
-                conn.execute_batch("COMMIT;").map_err(wrap(step.version))?;
+                conn.execute_batch(commit).map_err(wrap(step.version))?;
                 continue;
             }
             Ok(_) => {}
             Err(error) => {
-                let _ = conn.execute_batch("ROLLBACK;");
+                let _ = conn.execute_batch(rollback);
                 return Err(MigrationError::Sql { version: step.version, error });
             }
         }
@@ -153,9 +161,9 @@ fn migrate(conn: &Connection, steps: &[Migration], before_step: &mut dyn FnMut(i
                 )
             })
             .and_then(|_| conn.execute_batch(&format!("PRAGMA user_version = {};", step.version)))
-            .and_then(|_| conn.execute_batch("COMMIT;"));
+            .and_then(|_| conn.execute_batch(commit));
         if let Err(error) = result {
-            let _ = conn.execute_batch("ROLLBACK;");
+            let _ = conn.execute_batch(rollback);
             return Err(MigrationError::Sql { version: step.version, error });
         }
         applied.push(step.version);
@@ -188,19 +196,90 @@ pub enum OpenError {
     Newer {
         found: i64,
     },
+    /// The copy before the upgrade could not be written.
     Backup(String),
+    /// A file that is no backup has the backup's name.
+    NoBackup(PathBuf),
+    /// Another program has the file open and lets nobody else at it (Windows).
+    Held,
     Migration(MigrationError),
     Io(String),
     Sql(rusqlite::Error),
 }
 
+/// What an error of SQLite means for somebody who wants to start the kernel.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Cause {
+    /// Another process has the lock.
+    Taken,
+    /// The disk is full, or the system does not let the file be read or written.
+    Disk,
+    /// What is in the file is not a sound database.
+    Damaged,
+    Other,
+}
+
+fn cause(error: &rusqlite::Error) -> Cause {
+    use rusqlite::ErrorCode as Code;
+    let rusqlite::Error::SqliteFailure(error, _) = error else { return Cause::Other };
+    match error.code {
+        Code::DatabaseBusy | Code::DatabaseLocked | Code::FileLockingProtocolFailed => Cause::Taken,
+        Code::DiskFull | Code::SystemIoFailure | Code::CannotOpen | Code::ReadOnly | Code::PermissionDenied => Cause::Disk,
+        Code::DatabaseCorrupt | Code::NotADatabase => Cause::Damaged,
+        _ => Cause::Other,
+    }
+}
+
+impl OpenError {
+    fn cause(&self) -> Cause {
+        match self {
+            OpenError::Sql(error) | OpenError::Migration(MigrationError::Sql { error, .. }) => cause(error),
+            _ => Cause::Other,
+        }
+    }
+}
+
 impl std::fmt::Display for OpenError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let detail = match self {
+            OpenError::Sql(error) => error.to_string(),
+            OpenError::Migration(error) => error.to_string(),
+            _ => String::new(),
+        };
+        match self.cause() {
+            Cause::Taken => {
+                let seconds = busy::DEFAULT_BUSY_TIMEOUT.as_secs();
+                return write!(
+                    f,
+                    "历史数据库正被另一个程序占用（通常是另一个 AgentFlagship 内核正在准备数据），等了 {seconds} 秒还没有轮到，\
+                     已停止启动；本次启动没有改动数据，请稍后再试"
+                );
+            }
+            Cause::Disk => return write!(f, "无法读写历史数据库，已停止启动，请检查磁盘和权限: {detail}"),
+            Cause::Damaged => {
+                return write!(
+                    f,
+                    "历史数据库已损坏，或者不是数据库文件，已停止启动。请不要删除它：先把整个数据目录复制一份留存，\
+                     再从备份恢复: {detail}"
+                );
+            }
+            Cause::Other => {}
+        }
         match self {
             OpenError::Newer { found } => {
                 write!(f, "数据库版本 {found} 高于本内核支持的版本 {LATEST_SCHEMA_VERSION}，请使用更新的内核；数据库未被改动")
             }
             OpenError::Backup(text) => write!(f, "升级前备份失败，已停止启动，请检查磁盘和权限: {text}"),
+            OpenError::NoBackup(path) => write!(
+                f,
+                "升级没有开始，已停止启动：{} 不是有效的备份文件，却占着升级前备份的名字。数据没有被改动；请把这个文件移到别处再启动",
+                path.display()
+            ),
+            OpenError::Held => write!(
+                f,
+                "历史数据库的文件正被别的程序打开着，不让本程序读写（常见的是杀毒、备份或同步软件），已停止启动；\
+                 本次启动没有改动数据，请稍后再试"
+            ),
             OpenError::Migration(error) => write!(f, "{error}"),
             OpenError::Io(text) => write!(f, "无法打开数据目录: {text}"),
             OpenError::Sql(error) => write!(f, "无法打开数据库: {error}"),
@@ -250,19 +329,19 @@ fn header_version(path: &Path) -> std::io::Result<Option<i64>> {
 
 /// Reads `user_version` without changing the file and without creating any file next to it.
 /// `None` when the file is missing or empty. Only when a `-wal` or `-journal` file is already there
-/// (the header may then be older than the committed state) or the header is not SQLite's does it
-/// ask SQLite, read-only.
+/// (the header may then be older than the committed state) or the header cannot be read or is not
+/// SQLite's does it ask SQLite, read-only and without waiting for anybody.
 fn existing_version(db_path: &Path) -> Result<Option<i64>, OpenError> {
     match fs::metadata(db_path) {
         Ok(meta) if meta.len() > 0 => {}
         _ => return Ok(None),
     }
     let pending = ["-wal", "-journal"].iter().any(|suffix| fs::symlink_metadata(sibling(db_path, suffix)).is_ok());
-    if !pending && let Some(version) = header_version(db_path).map_err(|e| OpenError::Io(e.to_string()))? {
+    if !pending && let Ok(Some(version)) = header_version(db_path) {
         return Ok(Some(version));
     }
     let conn = Connection::open_with_flags(db_path, OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX)?;
-    conn.busy_timeout(std::time::Duration::from_secs(5))?;
+    conn.busy_timeout(Duration::ZERO)?;
     let version = user_version(&conn)?;
     Ok(Some(version))
 }
@@ -283,6 +362,10 @@ pub(crate) fn sync_file(path: &Path) -> std::io::Result<()> {
 const REAL_PUBLISH: Publish =
     Publish { link: |from, to| fs::hard_link(from, to), rename: |from, to| fs::rename(from, to), sync: sync_file };
 
+fn backup_error(error: std::io::Error) -> OpenError {
+    if kept_by_another(&error) { OpenError::Held } else { OpenError::Backup(error.to_string()) }
+}
+
 /// An existing file under the backup's name counts when it is a SQLite file of `version`; then it
 /// is a backup this or another kernel process finished (only finished, checked copies ever get
 /// that name).
@@ -290,17 +373,18 @@ fn existing_backup(target: &Path, version: i64) -> Result<bool, OpenError> {
     let meta = match fs::symlink_metadata(target) {
         Ok(meta) => meta,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
-        Err(error) => return Err(OpenError::Backup(format!("{}: {error}", target.display()))),
+        Err(error) => return Err(backup_error(error)),
     };
-    let valid = meta.is_file() && matches!(header_version(target), Ok(Some(found)) if found == version);
-    if valid { Ok(true) } else { Err(OpenError::Backup(format!("{} 不是有效的备份文件", target.display()))) }
+    let found = if meta.is_file() { header_version(target).map_err(backup_error)? } else { None };
+    if found == Some(version) { Ok(true) } else { Err(OpenError::NoBackup(target.to_path_buf())) }
 }
 
 /// One complete, checked copy (`VACUUM INTO`, which includes what is still in the WAL), flushed to
 /// disk under a temporary name and then published under its final name in one step: with a hard
 /// link, so an existing backup is never replaced, or, where the volume has no hard links (FAT32,
 /// exFAT, some network shares), with a rename. A backup that another process published first
-/// (two kernels starting at once) counts as done. Any other failure stops the start with its
+/// counts as done. `upgrade` calls this with the write lock held, so `version` stays what it is
+/// meanwhile and only one process copies. Any other failure stops the start with its
 /// reason, and no partial file is ever left under the final name.
 fn take_backup(db_path: &Path, version: i64) -> Result<Option<PathBuf>, OpenError> {
     take_backup_with(db_path, version, &REAL_PUBLISH)
@@ -313,7 +397,6 @@ fn take_backup_with(db_path: &Path, version: i64, publish: &Publish) -> Result<O
     }
     let temp = sibling(&target, &format!(".{}.tmp", util::uuid_prefix(8)));
     let result = (|| -> Result<bool, OpenError> {
-        let backup_error = |e: std::io::Error| OpenError::Backup(e.to_string());
         let source = Connection::open_with_flags(db_path, OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX)?;
         source.busy_timeout(std::time::Duration::from_secs(5))?;
         source.execute("VACUUM INTO ?", [temp.to_string_lossy().as_ref()])?;
@@ -327,14 +410,15 @@ fn take_backup_with(db_path: &Path, version: i64, publish: &Publish) -> Result<O
             return Err(OpenError::Backup("备份校验未通过".into()));
         }
         if copied != version {
-            // Another process upgraded the file between the version check and the copy; it took
-            // the backup of `version` before it did.
+            // Only without the write lock: another process upgraded the file between the version check
+            // and the copy.
             return if existing_backup(&target, version)? {
                 Ok(false)
             } else {
-                Err(OpenError::Backup(format!("数据库在备份期间被升级到版本 {copied}，未找到版本 {version} 的备份")))
+                Err(OpenError::Sql(rusqlite::Error::SqliteFailure(rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_BUSY), None)))
             };
         }
+        reached("copied");
         (publish.sync)(&temp).map_err(backup_error)?;
         match (publish.link)(&temp, &target) {
             Ok(()) => return Ok(true),
@@ -359,17 +443,38 @@ fn take_backup_with(db_path: &Path, version: i64, publish: &Publish) -> Result<O
     match result {
         Ok(true) => Ok(Some(target)),
         Ok(false) => Ok(None),
-        Err(OpenError::Sql(e)) => Err(OpenError::Backup(e.to_string())),
+        Err(OpenError::Sql(e)) if cause(&e) == Cause::Disk => Err(OpenError::Backup(e.to_string())),
         Err(other) => Err(other),
     }
 }
 
+/// Runs `attempt` until it does not find the file locked by another process, or until `until` has come.
+/// SQLite waits by itself (`busy_timeout`) for most locks; for some it fails at once, among them the
+/// change to WAL mode, for which nobody else may be reading, and two that wait for each other.
+fn patiently<T>(conn: &Connection, until: Instant, mut attempt: impl FnMut() -> rusqlite::Result<T>) -> rusqlite::Result<T> {
+    loop {
+        conn.busy_timeout(until.saturating_duration_since(Instant::now()))?;
+        match attempt() {
+            // Not all after the same pause: they would only meet again.
+            Err(error) if cause(&error) == Cause::Taken && Instant::now() < until => {
+                std::thread::sleep(Duration::from_millis(1 + u64::from(util::random_bytes::<1>()[0] % 16)));
+            }
+            done => return done,
+        }
+    }
+}
+
 /// Pragmas of process.md "SQLite database".
+#[cfg(test)]
 fn configure(conn: &Connection) -> rusqlite::Result<()> {
-    conn.busy_timeout(std::time::Duration::from_secs(5))?;
+    configure_until(conn, Instant::now() + busy::DEFAULT_BUSY_TIMEOUT)
+}
+
+fn configure_until(conn: &Connection, until: Instant) -> rusqlite::Result<()> {
+    patiently(conn, until, || conn.execute_batch("PRAGMA journal_mode = WAL;"))?;
+    conn.busy_timeout(busy::DEFAULT_BUSY_TIMEOUT)?;
     conn.execute_batch(
-        "PRAGMA journal_mode = WAL;
-         PRAGMA foreign_keys = ON;
+        "PRAGMA foreign_keys = ON;
          PRAGMA wal_autocheckpoint = 200;
          PRAGMA journal_size_limit = 2097152;
          PRAGMA temp_store = MEMORY;",
@@ -380,6 +485,12 @@ fn configure(conn: &Connection) -> rusqlite::Result<()> {
     })
 }
 
+/// A place in `open_database` where a test can stop the process.
+#[cfg(not(test))]
+fn reached(_place: &str) {}
+#[cfg(test)]
+use start_tests::reached;
+
 pub struct Opened {
     pub conn: Connection,
     pub previous_version: Option<i64>,
@@ -387,36 +498,101 @@ pub struct Opened {
     pub backup: Option<PathBuf>,
 }
 
-/// Opens `<data>/history.db` the way the kernel does on start-up. The data folder must exist.
-pub fn open_database(data_dir: &Path) -> Result<Opened, OpenError> {
-    let path = data_dir.join("history.db");
-    let previous_version = existing_version(&path)?;
-    if let Some(found) = previous_version
-        && found > LATEST_SCHEMA_VERSION
-    {
+/// The version found (`None`: a new database), the steps applied and the backup taken.
+type Upgrade = (Option<i64>, Vec<i64>, Option<PathBuf>);
+
+/// Brings the file to the latest version: the backup and every step under one write lock, in one
+/// transaction. So of any number of processes that start at once one does it all, and the others find it
+/// done; nobody ever sees a version in between, also not after a process was killed on the way.
+fn upgrade(conn: &Connection, path: &Path, until: Instant) -> Result<Upgrade, OpenError> {
+    // The version only ever grows, and only by whole upgrades: at the latest one there is nothing to lock for.
+    let done = |version| version == LATEST_SCHEMA_VERSION;
+    if done(user_version(conn)?) {
+        return Ok((Some(LATEST_SCHEMA_VERSION), Vec::new(), None));
+    }
+    reached("begin");
+    if let Err(error) = patiently(conn, until, || conn.execute_batch("BEGIN IMMEDIATE;")) {
+        // Whoever has the lock may be past the upgrade.
+        return if done(user_version(conn)?) { Ok((Some(LATEST_SCHEMA_VERSION), Vec::new(), None)) } else { Err(error.into()) };
+    }
+    conn.busy_timeout(busy::DEFAULT_BUSY_TIMEOUT)?;
+    reached("locked");
+    let result = upgrade_locked(conn, path).and_then(|upgrade| {
+        reached("migrated");
+        conn.execute_batch("COMMIT;")?;
+        Ok(upgrade)
+    });
+    if result.is_err() {
+        let _ = conn.execute_batch("ROLLBACK;");
+    }
+    result
+}
+
+fn upgrade_locked(conn: &Connection, path: &Path) -> Result<Upgrade, OpenError> {
+    // Read again: only now nobody else can change it.
+    let found = user_version(conn)?;
+    if found > LATEST_SCHEMA_VERSION {
         return Err(OpenError::Newer { found });
     }
-    let backup = match previous_version {
-        Some(version) if version < LATEST_SCHEMA_VERSION => take_backup(&path, version)?,
-        _ => None,
-    };
-    if !path.exists() {
-        // Owner-only before SQLite opens it; -wal and -shm inherit its mode.
-        fsutil::write_new_private_file(&path, b"").map_err(|e| OpenError::Io(e.to_string()))?;
+    // A new file, or one whose first start was cut off before its commit: there is nothing to save.
+    let new = found == 0 && conn.query_row("SELECT count(*) FROM sqlite_master", [], |row| row.get::<_, i64>(0))? == 0;
+    let backup = if new || found == LATEST_SCHEMA_VERSION { None } else { take_backup(path, found)? };
+    reached("backed-up");
+    let applied = migrate(conn, MIGRATIONS, &mut |version| reached(&format!("step-{version}"))).map_err(OpenError::Migration)?;
+    Ok(((!new).then_some(found), applied, backup))
+}
+
+/// Whether a file could not be used because another program keeps it to itself. Windows only
+/// (`ERROR_SHARING_VIOLATION`, `ERROR_LOCK_VIOLATION`): elsewhere no program can.
+fn kept_by_another(error: &std::io::Error) -> bool {
+    cfg!(windows) && matches!(error.raw_os_error(), Some(32 | 33))
+}
+
+/// SQLite only says that it could not open or read the file.
+fn held_by_another(path: &Path) -> bool {
+    // Elsewhere closing the file would also end the locks this process has on it.
+    cfg!(windows)
+        && ["", "-wal", "-shm"].iter().any(|suffix| {
+            let opened = fs::OpenOptions::new().read(true).write(true).open(sibling(path, suffix));
+            opened.is_err_and(|error| kept_by_another(&error))
+        })
+}
+
+/// Opens `<data>/history.db` the way the kernel does on start-up. The data folder must exist.
+///
+/// Any number of processes may do this at once, at any distance: all wait their turn, for
+/// `DEFAULT_BUSY_TIMEOUT` in all, and find the same database. See `upgrade`.
+pub fn open_database(data_dir: &Path) -> Result<Opened, OpenError> {
+    let path = data_dir.join("history.db");
+    open(&path).map_err(|error| if error.cause() == Cause::Disk && held_by_another(&path) { OpenError::Held } else { error })
+}
+
+fn open(path: &Path) -> Result<Opened, OpenError> {
+    let until = Instant::now() + busy::DEFAULT_BUSY_TIMEOUT;
+    let refuse_newer = |found| if found > LATEST_SCHEMA_VERSION { Err(OpenError::Newer { found }) } else { Ok(()) };
+    // Only to refuse a newer database without a trace. What this look cannot tell (another process is
+    // writing, or a cut-off transaction has to be taken back first) the next one can.
+    if let Ok(Some(found)) = existing_version(path) {
+        refuse_newer(found)?;
     }
-    let mut conn = Connection::open(&path)?;
-    configure(&conn)?;
+    // Owner-only before SQLite opens it; -wal and -shm inherit its mode. Mostly it is there already, or
+    // another process makes it at this moment.
+    match fsutil::write_new_private_file(path, b"") {
+        Err(error) if error.kind() != std::io::ErrorKind::AlreadyExists => return Err(OpenError::Io(error.to_string())),
+        _ => {}
+    }
+    reached("file");
+    let mut conn = Connection::open(path)?;
+    refuse_newer(patiently(&conn, until, || user_version(&conn))?)?;
+    configure_until(&conn, until)?;
+    reached("wal");
     // `transaction()` takes the write lock at its start, where SQLite waits (`busy_timeout`) while
     // another process writes. A deferred one that reads first asks for that lock in the middle, and
     // there SQLite does not wait: it fails at once with "database is locked". Transactions that only
     // read ask for `Deferred` themselves.
     conn.set_transaction_behavior(TransactionBehavior::Immediate);
-    // A newer kernel may have upgraded the file since the first look.
-    let found = user_version(&conn)?;
-    if found > LATEST_SCHEMA_VERSION {
-        return Err(OpenError::Newer { found });
-    }
-    let applied = run_migrations(&conn, MIGRATIONS).map_err(OpenError::Migration)?;
+    let (previous_version, applied, backup) = upgrade(&conn, path, until)?;
+    reached("committed");
     // Housekeeping as in the TypeScript kernel; failures never block start-up.
     if let Err(error) = conn.execute_batch(
         "UPDATE thread_nodes SET log_snapshot = substr(log_snapshot, -16000) WHERE length(log_snapshot) > 16000;
@@ -425,7 +601,7 @@ pub fn open_database(data_dir: &Path) -> Result<Opened, OpenError> {
         logging::warn("DB", "启动维护语句失败", json!({ "error": error.to_string() }));
     }
     for suffix in ["", "-wal", "-shm"] {
-        fsutil::make_file_private(&sibling(&path, suffix), &mut |m| logging::warn("DB", &m, json!({})));
+        fsutil::make_file_private(&sibling(path, suffix), &mut |m| logging::warn("DB", &m, json!({})));
     }
     Ok(Opened { conn, previous_version, applied, backup })
 }
@@ -517,6 +693,9 @@ impl Db {
     }
 }
 
+#[cfg(test)]
+#[path = "db_start_tests.rs"]
+mod start_tests;
 #[cfg(test)]
 #[path = "db_tests.rs"]
 mod tests;

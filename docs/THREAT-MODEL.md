@@ -45,7 +45,7 @@
 | 工作区命令（检查脚本、初始化命令） | 每组命令按内容哈希征得同意，内容一变就重新询问；未同意不运行，排队、恢复和经 MCP 派发的任务走同一道关；运行时用临时 HOME、精简环境变量、离线 npm | `crates/kernel/src/consent.rs`、`crates/kernel/src/orchestrator/batch_review.rs` | `c/consent-runs.test.ts`、`c/flow-run.test.ts` |
 | 其他工具的配置文件 | 按来源逐个同意；同意前不打开；撤回后立即丢掉缓存的结果和密钥；读到的密钥不经接口返回 | `crates/kernel/src/sources.rs`、`crates/kernel/src/external_read.rs` | `c/consent.test.ts` |
 | 插件授权（Skill / MCP） | 按项目，初始关闭，每次调用重新检查；文件内容或范围变了授权失效；撤销对已连接的客户端立即生效 | `crates/kernel/src/orchestrator/plugins.rs` | `orchestrator/plugins.rs` 单测；`c/parity.test.ts` |
-| MCP stdio（`--mcp-stdio`） | 由主控 CLI 作为子进程启动，直接打开同一个数据库，不经 HTTP，没有令牌；工具调用受上面的插件授权约束 | `crates/kernel/src/mcp/` | `c/mcp-stdio.test.ts`、`crates/kernel/tests/mcp_stdio.rs` |
+| MCP stdio（`--mcp-stdio`） | 由主控 CLI 作为子进程启动，直接打开同一个数据库，不经 HTTP，没有令牌；几个内核同时启动时，只有一个做升级（一把写锁、一个事务），别的等它；工具调用受上面的插件授权约束 | `crates/kernel/src/mcp/` | `c/mcp-stdio.test.ts`、`crates/kernel/tests/mcp_stdio.rs`、`crates/kernel/tests/db_start.rs` |
 | API Key | AES-256-GCM 加密存储；接口和事件只返回打码后的值；连接测试只把已存的 Key 发回它原来的地址，且只允许 https 或回环 http | `crates/kernel/src/secret.rs`、`crates/kernel/src/net.rs` | `secret.rs` 单测、`repo/providers.rs` 单测 |
 | 数据目录文件 | macOS/Linux 上目录 0700、文件 0600，每次启动收紧一遍 | `crates/kernel/src/fsutil.rs` | `fsutil.rs` 单测；`c/lifecycle.test.ts`（POSIX） |
 | CLI 安装 | 只运行普通包管理器安装，需用户确认，不经 shell，10 分钟超时；下载脚本或 sudo 类命令只展示不运行 | `crates/kernel/src/install.rs` | `install.rs` 单测 |
