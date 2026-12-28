@@ -75,8 +75,7 @@ async fn a_folder_that_is_gone_is_named_and_either_way_out_ends_it() {
             for new in [false, true] {
                 let label = format!("no links {no_hard_links}, {point:?}, {way}, new {new}");
                 let f = fixture("r4-gone").await;
-                f.faults(TestHooks { crash: Some(point), ..on(no_hard_links) });
-                f.click("publish").await.unwrap_err();
+                f.cut_off(TestHooks { crash: Some(point), ..on(no_hard_links) }).await;
                 f.faults(on(no_hard_links));
                 let away = take(&f);
                 // Whatever is tried meanwhile, it stays open and says why.
@@ -133,8 +132,7 @@ async fn a_folder_that_is_gone_is_named_and_either_way_out_ends_it() {
 async fn a_folder_that_went_before_its_turn_keeps_nothing_open() {
     for no_hard_links in [false, true] {
         let f = fixture("r5-gone-before").await;
-        f.faults(TestHooks { crash: Some(CrashPoint::AfterStaged(0)), ..on(no_hard_links) });
-        f.click("publish").await.unwrap_err();
+        f.cut_off(TestHooks { crash: Some(CrashPoint::AfterStaged(0)), ..on(no_hard_links) }).await;
         f.faults(on(no_hard_links));
         let _away = take(&f);
         f.restart().await;
@@ -189,8 +187,7 @@ async fn a_folder_that_goes_during_the_write_back_is_named_at_once() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_file_in_use_is_not_a_missing_folder() {
     let f = fixture("r4-gone-held").await;
-    f.faults(TestHooks { crash: Some(CrashPoint::AfterOp(1)), ..Default::default() });
-    f.click("publish").await.unwrap_err();
+    f.cut_off(TestHooks { crash: Some(CrashPoint::AfterOp(1)), ..Default::default() }).await;
     f.faults(held());
     let said = f.click("publish").await.unwrap_err().message;
     assert!(!said.contains("子文件夹") && !said.contains("同名"), "{said}");
@@ -206,8 +203,7 @@ async fn a_file_in_use_is_not_a_missing_folder() {
 async fn only_what_goes_on_with_it_is_promised() {
     for away in [false, true] {
         let f = fixture("r4-promise").await;
-        f.faults(TestHooks { crash: Some(CrashPoint::AfterOp(0)), ..Default::default() });
-        let mut said = f.click("publish").await.unwrap_err().message;
+        let mut said = f.cut_off(TestHooks { crash: Some(CrashPoint::AfterOp(0)), ..Default::default() }).await.message;
         f.faults(TestHooks::default());
         let elsewhere = std::path::PathBuf::from(format!("{}-away", f.user.display()));
         if away {
