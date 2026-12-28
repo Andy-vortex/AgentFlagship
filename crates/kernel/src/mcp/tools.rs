@@ -12,6 +12,7 @@ use serde_json::{Map, Value, json};
 use crate::code_index::{blueprint, query, readable_root};
 use crate::error::{ApiError, ApiResult};
 use crate::orchestrator::dispatch::{self, DispatchOptions};
+use crate::orchestrator::given;
 use crate::orchestrator::planner::find_agent;
 use crate::orchestrator::plugins::{self, Call};
 use crate::orchestrator::skill_use;
@@ -211,10 +212,20 @@ pub(crate) async fn dispatch_worker(state: &Shared, args: &Value, session: &str)
         "executionSpec": s(args, "execution_spec").unwrap_or_default(),
         "targetFiles": args["target_files"].as_array().cloned().unwrap_or_default(),
     });
+    let way = Way::Mcp;
+    // A tool's answer has no place for a code, so the text carries it.
+    let (st, sup) = (state.clone(), found["supervisorAgentId"].as_str().unwrap_or("claude").to_string());
+    let (member, asked_for) = (agent.to_string(), task.clone());
+    if let Err(mut refused) = state.db.call(move |conn| given::check(&st, conn, &sup, &member, &asked_for, way)).await {
+        if let Some(code) = refused.code {
+            refused.message.push_str(&format!("（{code}）"));
+        }
+        return Err(refused);
+    }
     let mut locked = Map::new();
     locked.insert("task_1".into(), json!(agent));
     let run_id = format!("run_{}", util::uuid_prefix(36));
-    let opts = DispatchOptions { run_id: run_id.clone(), locked, allow_auto_publish: false, way: Some(Way::Mcp), ..Default::default() };
+    let opts = DispatchOptions { run_id: run_id.clone(), locked, allow_auto_publish: false, way: Some(way), ..Default::default() };
     let task = [task];
     stopping::on_behalf(asked, dispatch::dispatch(state, session, &task, title, opts)).await.map_err(|e| ApiError::conflict(e, None))?;
     let thread_id = state.orchestrator.registry().run(&run_id).and_then(|(_, ctl)| ctl.thread_ids().into_iter().next());

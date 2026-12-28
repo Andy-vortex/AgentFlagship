@@ -27,6 +27,11 @@ impl ApiError {
         self.more = Some(Box::new((name, value.into())));
         self
     }
+    /// What `with` added.
+    #[cfg(test)]
+    pub fn also(&self) -> Option<&Value> {
+        self.more.as_ref().map(|more| &more.1)
+    }
     pub fn bad_request(message: impl Into<String>, code: &'static str) -> Self {
         Self::new(StatusCode::BAD_REQUEST, message, Some(code))
     }

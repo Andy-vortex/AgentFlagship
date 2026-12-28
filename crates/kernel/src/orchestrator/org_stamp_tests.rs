@@ -795,6 +795,9 @@ async fn somebody_who_takes_no_part_does_not_hold_a_run_up() {
     }
 }
 
+#[path = "entry_limits_tests.rs"]
+mod entry_limits;
+
 /// `organization`, in which `change` is laid over what the only position allows, and `members` hold it.
 fn limited(change: Value, members: &[&str]) -> Value {
     let mut org = organization("员工", 5);

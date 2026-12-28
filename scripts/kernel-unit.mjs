@@ -32,7 +32,7 @@ const ORCHESTRATOR_CORE = [
   'abort_tests::', 'adjustment::', 'api_model::', 'api_worker::', 'approve::', 'budget::', 'chat::',
   'claude_stream::', 'cleaner::', 'compact::', 'complexity::', 'control::', 'coverage::', 'degraded::', 'delivery::',
   'delivery_check::', 'direct::', 'dispatch::', 'exit_confirm::', 'finish::', 'graph::', 'insights::',
-  'intent::', 'js_syntax::', 'lineup::', 'live::', 'managed::', 'member_fixture_tests::', 'memory::',
+  'given::', 'intent::', 'js_syntax::', 'lineup::', 'live::', 'managed::', 'member_fixture_tests::', 'memory::',
   'mention::', 'nested::', 'org_stamp_tests::', 'orphans::', 'parse::', 'plan_approval_tests::', 'plan_gate::',
   'plan_gate_fixture_tests::', 'plan_gate_tests::', 'plan_json::', 'plan_revise::', 'planner::', 'planning::',
   'plans::', 'plugins::', 'preflight::', 'readback::', 'receipt::', 'recovery::', 'repair::', 'review::', 'route_sim::',

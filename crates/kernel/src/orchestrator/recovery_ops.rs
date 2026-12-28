@@ -75,14 +75,22 @@ fn conflict(message: impl Into<String>) -> ApiError {
     ApiError::conflict(message, Some("RECOVERY_CONFLICT"))
 }
 
+/// Who may do each task of a run from a click on, and the tasks that are taken over by it (P9).
+struct Agreed {
+    routes: Value,
+    handed_over: Vec<String>,
+}
+
 /// The lists of `run` after "go on" or "give it to somebody else", once the click was given to exactly them.
-fn agreed_routes(crew: &Crew, run: &Value, request: &Value, roster: &[Value]) -> Result<Option<Value>, ApiError> {
+fn agreed_routes(crew: &Crew, run: &Value, request: &Value, roster: &[Value]) -> Result<Agreed, ApiError> {
     let sent = request["shown"].as_str();
     let mut routes = run["routes"].as_object().cloned().unwrap_or_default();
     if request["action"] == "resume" {
         let lists = lineup::resumed(crew, run);
         shown::check_resume(run, &lists, sent)?;
+        let handed_over = lineup::handed_over(crew, run, &lists);
         routes.extend(lists.into_iter().map(|(id, next)| (id, json!(next.entries))));
+        Ok(Agreed { routes: Value::Object(routes), handed_over })
     } else {
         let (task_id, member) = (s(request, "taskId"), s(request, "agentId"));
         let locked = s(&run["lockedAgentIds"], task_id);
@@ -92,11 +100,19 @@ fn agreed_routes(crew: &Crew, run: &Value, request: &Value, roster: &[Value]) ->
                 || lineup::stuck(crew, run, t).is_some_and(|m| m.iter().any(|id| id == member))
         });
         let Some(task) = task else { return Err(ApiError::conflict("改派成员或任务状态已变化", None)) };
+        // On its own: a yes to nobody at all has a digest too.
+        if let Some(why) = crew.against_member(&task, member, Way::Recovery) {
+            return Err(ApiError::conflict(not_reassigned(&why), None));
+        }
         let entries = lineup::shown(&crew.takeover(&task, Some(member)));
         shown::check_reassign(run, task_id, member, &entries, sent)?;
         routes.insert(task_id.into(), json!(entries));
+        Ok(Agreed { routes: Value::Object(routes), handed_over: vec![task_id.into()] })
     }
-    Ok(Some(Value::Object(routes)))
+}
+
+fn not_reassigned(why: &str) -> String {
+    format!("没有改派。{why}")
 }
 
 /// The model the last attempt of `task` broke off with.
@@ -160,7 +176,9 @@ async fn carry_out(state: &Shared, session_id: &str, run_id: &str, value: &Value
             || !arr(&suggestion["alternatives"]).iter().any(|a| a["id"] == agent_id.as_str())
             || (active && !live_pending(&task_id).await)
         {
-            return Err(conflict("该改派不符合当前任务或成员限制"));
+            let refused =
+                arr(&suggestion["refused"]).into_iter().find(|r| suggestion["taskId"] == task_id.as_str() && r["id"] == agent_id.as_str());
+            return Err(conflict(refused.map_or("该改派不符合当前任务或成员限制".into(), |r| not_reassigned(s(&r, "message")))));
         }
         if active {
             let candidate = match &live {
@@ -208,18 +226,21 @@ async fn carry_out(state: &Shared, session_id: &str, run_id: &str, value: &Value
             }
             let run = runs::get_run(&tx, &rid)?.unwrap_or(Value::Null);
             // Who may go on is made again here, and only that is kept.
-            let routes = match act.as_str() {
+            let agreed = match act.as_str() {
                 "resume" | "reassign" => {
                     let positions = Positions::of_run(&tx, &rid, &arr(&before["attempts"]));
                     let asked = lineup::asked_of(&before);
                     let crew = Crew::read(&st, &tx, s(&before, "supervisorId"), Some(&before["policy"]), asked, positions)?;
-                    agreed_routes(&crew, &before, &req, &roster_tx)?
+                    Some(agreed_routes(&crew, &before, &req, &roster_tx)?)
                 }
                 _ => None,
             };
             let mut run = run;
-            if let Some(routes) = &routes {
+            if let Some(Agreed { routes, handed_over }) = &agreed {
                 run["routes"] = routes.clone();
+                if let Some(run) = run.as_object_mut().filter(|_| !handed_over.is_empty()) {
+                    stamp_ways(run, handed_over.iter().map(|id| (id.as_str(), Way::Recovery)));
+                }
             }
             let result = claim_change(&st, &tx, &run, &act, &tid, &aid, &roster_tx, still_pending, &expected_tx);
             let mut said = None;
@@ -239,7 +260,7 @@ async fn carry_out(state: &Shared, session_id: &str, run_id: &str, value: &Value
             if result.is_ok() {
                 tx.commit()?;
             }
-            Ok(result.map(|_| (true, said, routes)))
+            Ok(result.map(|_| (true, said, agreed.map(|a| a.routes))))
         })
         .await
         .map_err(|e| if shown::is_refusal(&e) { e } else { conflict(e.message) })?
@@ -519,9 +540,6 @@ fn claim_change(
                 return Err("改派成员或任务状态已变化".into());
             }
             next["lockedAgentIds"][task_id] = json!(agent_id);
-            if let Some(next) = next.as_object_mut() {
-                stamp_ways(next, [(task_id, Way::Recovery)]);
-            }
         }
         "end" => {
             next["cancelled"] = json!(true);

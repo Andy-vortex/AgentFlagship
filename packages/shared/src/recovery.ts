@@ -58,6 +58,8 @@ export interface RecoverySuggestion {
   preserved: string[];
   /** `routes`：改派给这个成员以后会用的模型。`shown`：点了改派要带回的摘要 */
   alternatives: {id: string; name: string; routes: LineupEntry[]; shown: string}[];
+  /** 能做、但职位不让接手的成员，和要给用户看的原因。只在职位限制生效、而且真有这样的成员时才有 */
+  refused?: {id: string; name: string; message: string}[];
 }
 export interface RecoveryPreview {
   sessionId: string;

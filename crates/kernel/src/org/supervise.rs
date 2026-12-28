@@ -81,23 +81,29 @@ pub fn start_facts(state: &AppState, conn: &Connection, ways: &[(String, Way)], 
             listed.or_else(|| t["agentId"].as_str())
         });
         let named = locked.values().filter_map(Value::as_str);
-        let ids: Vec<&str> = [supervisor].into_iter().chain(named).chain(first).filter(|id| lost(id)).collect();
-        let gone = names(&agents, ids.iter().copied());
-        if !gone.is_empty() {
-            let twin = ids.iter().any(|id| org.is_twin(member(&agents, id)));
-            let mend = if twin { "看体检里说的要改哪一个" } else { "重新选一个职位" };
-            let why = format!(
-                "这一轮没有开始：{}的{}，不知道允许做什么。请在“设置 → 团队 → 组织架构”里{mend}，或者关掉职位限制，然后再试一次。",
-                effective::quoted(&gone),
-                effective::lost_words(twin)
-            );
-            return Err(ApiError::conflict(why, Some(POSITION_LOST_CODE)));
-        }
+        found(&org, &agents, &[supervisor].into_iter().chain(named).chain(first).collect::<Vec<_>>())?;
         for list in routes.as_object_mut().into_iter().flat_map(Map::values_mut).filter_map(Value::as_array_mut) {
             list.retain(|entry| !entry["agentId"].as_str().is_some_and(lost));
         }
     }
     Ok((effective::facts_of(&org, ways), routes))
+}
+
+/// 409 `ORG_POSITION_LOST` when the position of one of `ids`, whom a run that is about to begin needs, cannot be found.
+pub fn found(org: &Applied, agents: &[Value], ids: &[&str]) -> ApiResult<()> {
+    let ids: Vec<&str> = ids.iter().copied().filter(|id| org.is_lost(member(agents, id))).collect();
+    let gone = names(agents, ids.iter().copied());
+    if gone.is_empty() {
+        return Ok(());
+    }
+    let twin = ids.iter().any(|id| org.is_twin(member(agents, id)));
+    let mend = if twin { "看体检里说的要改哪一个" } else { "重新选一个职位" };
+    let why = format!(
+        "这一轮没有开始：{}的{}，不知道允许做什么。请在“设置 → 团队 → 组织架构”里{mend}，或者关掉职位限制，然后再试一次。",
+        effective::quoted(&gone),
+        effective::lost_words(twin)
+    );
+    Err(ApiError::conflict(why, Some(POSITION_LOST_CODE)))
 }
 
 /// Why a run goes no further that began while the position of one of `members` (who worked on it, or

@@ -120,7 +120,7 @@ async fn team_preview(
     let bad = |m: String| ApiError::new(StatusCode::BAD_REQUEST, m, None);
     let value: Value = serde_json::from_slice(&raw).map_err(|e| bad(json_error(&e)))?;
     let ctx = teams::context(&state, &id, &plan_id).await.map_err(bad)?;
-    ok(teams::preview_team(&ctx, &value).map_err(bad)?)
+    ok(teams::team_shown(&ctx, &value)?)
 }
 
 /// The text of a JSON parse failure (the TypeScript kernel shows the parser's own message).

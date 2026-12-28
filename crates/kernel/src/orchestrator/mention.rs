@@ -5,6 +5,7 @@
 use serde_json::{Map, Value, json};
 
 use super::complexity::{Assessment, Level};
+use super::given;
 use super::intent::{self, Directive};
 use super::memory::{self, BlockOptions};
 use super::plans::{StepResult, agents_updated, emit, msg};
@@ -12,6 +13,7 @@ use super::skill_use::{self, Role};
 use super::store;
 use super::text::{js_head, js_len};
 use crate::org::effective::Way;
+use crate::org::unreadable;
 use crate::server::Shared;
 use crate::{logging, repo};
 
@@ -88,6 +90,16 @@ async fn put_back(state: &Shared, before: &Value) {
     }
 }
 
+/// Leaves the reason in the session, where it is found again after the page was loaded anew, and gives it back.
+async fn tell(state: &Shared, session_id: &str, why: String) -> String {
+    let (sid, text) = (session_id.to_string(), why.clone());
+    match state.db.call(move |conn| store::add_message(conn, &sid, ("system", "组织架构"), "SYSTEM_EVENT", &text)).await {
+        Ok(message) => emit(state, "MESSAGE_ADDED", "message", message),
+        Err(error) => logging::error("SESSION", "点名没有开始，原因没能写进对话", json!({"error": error.message})),
+    }
+    why
+}
+
 async fn start(
     state: &Shared,
     session: &Value,
@@ -100,6 +112,25 @@ async fn start(
     let session_id = session["id"].as_str().unwrap_or_default().to_string();
     let workspace = session["workspacePath"].as_str().unwrap_or_default().to_string();
     let supervisor = session["supervisorAgentId"].as_str().unwrap_or_default().to_string();
+    let title = js_head(&directive.clean_content, 60);
+    let title = if title.is_empty() { "直通执行任务" } else { title };
+    let files = intent::file_paths(&directive.clean_content);
+    let task = |spec: &str| json!({"id": "direct", "agentId": target, "title": title, "executionSpec": spec, "targetFiles": files});
+    let way = Way::Mention;
+    // Before anything of the session or of the member is touched.
+    let (st, sup, member, asked) = (state.clone(), supervisor.clone(), target.clone(), task(&directive.clean_content));
+    if let Err(refused) = state.db.call(move |conn| given::check(&st, conn, &sup, &member, &asked, way)).await {
+        let unread = [unreadable::CODE, unreadable::NOT_READ_CODE].map(Some).contains(&refused.code);
+        let why = match &directive.explicit_skill_name {
+            // The skill it was asked for is not there either then, which has a sentence of its own.
+            Some(name) if unread => skill_use::why_not(state, &workspace, &target, name).await,
+            _ if refused.code.is_none() => return Err(refused.told_of("读取职位限制")),
+            _ => refused.message,
+        };
+        return Err(tell(state, &session_id, why).await);
+    }
+    // `setAgentThinkingLevel` of the named member, which the list of members then shows.
+    state.quotas.set_thinking_level(&target, assessment.level.as_str(), None);
     agents_updated(state, &supervisor).await;
     let sid = session_id.clone();
     if let Some(s) = state.db.call(move |conn| store::set_status(conn, &sid, "EXECUTING", Some(10.0))).await.map_err(msg)? {
@@ -145,10 +176,7 @@ async fn start(
     .filter(|p| !p.is_empty())
     .collect::<Vec<_>>()
     .join("\n\n");
-    let title = js_head(&directive.clean_content, 60);
-    let title = if title.is_empty() { "直通执行任务" } else { title };
-    let files = intent::file_paths(&directive.clean_content);
-    let task = json!({"id": "direct", "agentId": target, "title": title, "executionSpec": spec, "targetFiles": files});
+    let task = task(&spec);
     let mut locked = Map::new();
     locked.insert("direct".into(), json!(target));
     let opts = super::dispatch::DispatchOptions {
@@ -158,7 +186,7 @@ async fn start(
         allow_auto_publish: false,
         level: Some(assessment.level),
         disable_prerequisites: directive.disable_prerequisites,
-        way: Some(Way::Mention),
+        way: Some(way),
         ..Default::default()
     };
     super::dispatch::dispatch(state, &session_id, &[task], &directive.clean_content, opts).await

@@ -7,6 +7,7 @@ import { focusOrPlace } from './disabledFocus';
 import { KernelGate, useKernelVersion } from './OtherKernel';
 import { Lineup, modelText, useEntryText } from './Lineup';
 import { oneClickPerBurst } from './oneClick';
+import { PositionRefusals } from './PositionRefusals';
 import { useMemberNames } from '../world/hooks';
 import { memberNameText, type MemberName } from '../world/model.ts';
 
@@ -211,6 +212,7 @@ export function RecoveryCard({ preview }: { preview: RecoveryPreview }) {
               {suggestion.alternatives.map(a => <option key={a.id} value={a.id}>{alternativeLabel(a, nameOf(a.id))}{a.routes[0] && ` · ${modelText(a.routes[0])}`}</option>)}
             </select>
           )}
+          <PositionRefusals heading="被职位挡住，不能接手" reasons={suggestion.refused?.map(r => r.message)} />
         </section>
       )}
       {pending === preview ? <p role="status">正在提交确认…</p> : decision?.preview === preview ? (
