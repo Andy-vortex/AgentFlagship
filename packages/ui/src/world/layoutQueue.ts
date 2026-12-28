@@ -3,7 +3,8 @@
 // - one request at a time, in order: every placement names the layout revision it was decided on
 //   (WorldLayout.revision), and that is the one the previous answer brought;
 // - a newer change of the same piece or decor place replaces one that has not been sent yet, so pressing an
-//   arrow ten times does not send ten requests;
+//   arrow ten times does not send ten requests. One that was sent and got no answer stays: it may have been stored, so
+//   its own end is found out first, and the newer one goes after it;
 // - what the page shows is the kernel's layout with the waiting changes on top (replayLayout);
 // - an unknown result (no answer, a 5xx) keeps the change and tries again after growing pauses, a few times
 //   only, then retry() (「再试一次」) tries again. Sending a placement twice is safe: the kernel answers 200
@@ -217,7 +218,7 @@ export function createLayoutQueue(io: LayoutIo, options: { retryMs?: readonly nu
     commit(change, { quiet = false } = {}) {
       return new Promise((done) => {
         const target = layoutTarget(change);
-        const replaced = entries.filter((e) => e !== sending && layoutTarget(e.change) === target);
+        const replaced = entries.filter((e) => e !== sending && e.asked === undefined && layoutTarget(e.change) === target);
         entries = [...entries.filter((e) => !replaced.includes(e)), { change, quiet, stood: 'ownedId' in change && io.stands(change.ownedId), done }];
         if (!quiet) refused = [];
         publish();

@@ -15,7 +15,7 @@ import {
 import type { Arrangement } from '../hooks/useArrangement';
 import type { LayoutOutcome } from '../../world/layoutQueue.ts';
 import { useWorldStore } from '../../world/store.ts';
-import { NOTHING, NOT_COUNTED, SAVING_STATE, saidText, savingOf, settledSaid, targetOf, type Said, type Saving } from '../logic/arrangeSaid.ts';
+import { NOTHING, NOT_COUNTED, SAVING_STATE, earlierSaid, saidText, savingOf, settledSaid, targetOf, type Done, type Said, type Saving } from '../logic/arrangeSaid.ts';
 import { SEARCH_FROM, filterRows, groupRows, zonesToOffer } from '../logic/storageFilter.ts';
 import { ArrangeFoot, refusalReason } from './ArrangeFoot';
 import { DecorSection } from './DecorSection';
@@ -91,16 +91,19 @@ export function ArrangePanel({ arrangement, onClose, plan, furniture, onOpenShop
   // Which piece is selected, here because a click in the picture selects too, whichever page is open.
   const [activeId, setActiveId] = useState<string | null>(null);
   const [said, setSaid] = useState<Said>(NOTHING);
-  const setNote = useCallback((text: string) => setSaid({ kind: 'text', text }), []);
+  const setNote = useCallback((note: string | Said) => setSaid(typeof note === 'string' ? { kind: 'text', text: note } : note), []);
   const layoutSave = useWorldStore(s => s.layoutSave);
   const saving = useMemo(() => savingOf(layoutSave), [layoutSave]);
-  // The answer to what was done last decides the line; an older one says nothing any more, and neither does one after closing.
+  // The answer to what was done last decides the line; an older one only adds that it was stored or refused, and after closing none speaks.
   const latest = useRef(0);
   const act = useCallback((a: Act) => {
     const seq = ++latest.current;
     setSaid({ kind: 'act', target: a.target, doing: a.doing, done: a.done, state: 'sending' });
     void a.saved.then(outcome => {
-      if (seq !== latest.current) return;
+      if (seq !== latest.current) {
+        setSaid(now => earlierSaid(now, a.target, outcome));
+        return;
+      }
       const listed = useWorldStore.getState().layoutSave.refused.some(r => targetOf(r.change) === a.target);
       setSaid(now => settledSaid(now, outcome, !outcome.ok && outcome.reason === 'refused' && !listed ? `${a.lost}：${refusalReason(outcome.error)}` : ''));
       if (!outcome.ok) a.undone?.();
@@ -247,7 +250,7 @@ export function ArrangePanel({ arrangement, onClose, plan, furniture, onOpenShop
 }
 
 /** A change on its way: what to say meanwhile and once it is stored, and `lost` when it was not; `undone` puts back what only the panel keeps. */
-export interface Act { target: string; doing: string; done: string; lost: string; saved: Promise<LayoutOutcome>; undone?: () => void }
+export interface Act { target: string; doing: string; done: Done; lost: string; saved: Promise<LayoutOutcome>; undone?: () => void }
 
 interface Reveal { ownedId: string | null; seq: number }
 
@@ -260,7 +263,7 @@ const MOVES: Array<{ dc: number; dr: number; label: string; Icon: typeof ArrowLe
 
 function GridSection({ arrangement, plan, rows, locked, onOpenShop, onTouch, activeId, setActiveId, setNote, act, notCounted, saving, reveal }: {
   arrangement: Arrangement; plan: OfficePlan; rows: readonly FurnitureRow[]; locked: boolean; onOpenShop?: ArrangePanelProps['onOpenShop']; onTouch: (ownedId: string) => void;
-  activeId: string | null; setActiveId: (ownedId: string | null) => void; setNote: (text: string) => void;
+  activeId: string | null; setActiveId: (ownedId: string | null) => void; setNote: (note: string | Said) => void;
   act: (a: Act) => void; notCounted: () => void; saving: ReadonlyMap<string, Saving>; reveal: Reveal;
 }) {
   const blocked = useMemo(() => blockedCells(plan), [plan]);
@@ -292,7 +295,7 @@ function GridSection({ arrangement, plan, rows, locked, onOpenShop, onTouch, act
   const placed = rows.filter(r => r.placement && r.model && !r.problem)
     .map(r => ({ placement: r.placement as GridPlacement, footprint: r.footprint }));
 
-  const put = (row: FurnitureRow, next: GridPlacement | null, doing: string, done: string) => {
+  const put = (row: FurnitureRow, next: GridPlacement | null, doing: string, done: Done) => {
     if (!row.model) return;
     onTouch(row.ownedId);
     if (next) {
@@ -321,7 +324,7 @@ function GridSection({ arrangement, plan, rows, locked, onOpenShop, onTouch, act
       setNote(`房间里没有空地方放${row.item.name}了，先收起别的家具。`);
       return;
     }
-    put(row, spot, `正在把${row.item.name}摆上…`, `${row.item.name}摆在${cellText(spot)}。`);
+    put(row, spot, `正在把${row.item.name}摆上…`, at => `${row.item.name}${at ? `摆在${at}` : '摆上了'}。`);
   };
 
   // A press that was not meant for what has just slid under it does not count (logic/onePress.ts); of a key held down components/heldKeys.ts takes care.
@@ -371,7 +374,7 @@ function GridSection({ arrangement, plan, rows, locked, onOpenShop, onTouch, act
           )}
           {row.placement && (
             <button type="button" className="o3d-btn" data-press={`away ${row.ownedId}`} disabled={locked} aria-label={`把${row.item.name}收回仓库`}
-              onClick={() => put(row, null, `正在把${row.item.name}收回仓库…`, `${row.item.name}收回仓库了。`)}>收起</button>
+              onClick={() => put(row, null, `正在把${row.item.name}收回仓库…`, at => `${row.item.name}收回仓库了${at ? `，后来又在别处摆了出来，现在${at}` : ''}。`)}>收起</button>
           )}
         </div>
         <div id={whereId} className="o3d-grid-item__where">
@@ -382,12 +385,12 @@ function GridSection({ arrangement, plan, rows, locked, onOpenShop, onTouch, act
           <div className="o3d-row" role="group" aria-label={`挪动${row.item.name}`}>
             {MOVES.map(({ dc, dr, label, Icon }) => (
               <button key={label} type="button" className="o3d-btn o3d-btn--icon" disabled={locked} aria-label={`把${row.item.name}${label}`} title={label}
-                onClick={() => put(row, movedBy(row.placement as GridPlacement, dc, dr), `正在把${row.item.name}${label}…`, `${row.item.name}${label}，现在${cellText(movedBy(row.placement as GridPlacement, dc, dr))}。`)}>
+                onClick={() => put(row, movedBy(row.placement as GridPlacement, dc, dr), `正在把${row.item.name}${label}…`, at => `${row.item.name}${label}${at ? `，现在${at}` : ''}。`)}>
                 <Icon size={13} aria-hidden="true" />
               </button>
             ))}
             <button type="button" className="o3d-btn" disabled={locked} aria-label={`把${row.item.name}转 90 度`}
-              onClick={() => put(row, turned(row.placement as GridPlacement), `正在把${row.item.name}转 90°…`, `${row.item.name}转了 90°。`)}>
+              onClick={() => put(row, turned(row.placement as GridPlacement), `正在把${row.item.name}转 90°…`, () => `${row.item.name}转了 90°。`)}>
               <RotateCw size={13} aria-hidden="true" />转向
             </button>
           </div>
@@ -409,10 +412,10 @@ function GridSection({ arrangement, plan, rows, locked, onOpenShop, onTouch, act
         onCursor={setCursor} onPick={(row, at) => {
           const p = row.placement as GridPlacement;
           if (at.col === p.col && at.row === p.row) {
-            setNote(saving.has(row.ownedId) ? `${row.item.name}摆到${cellText(at)}还没存好，等一下。` : `${row.item.name}已经在${cellText(at)}了。`);
+            setNote({ kind: 'act', target: row.ownedId, doing: '', done: now => (now ? `${row.item.name}已经在${now}了。` : `${row.item.name}还没存好，等一下。`), state: 'stored' });
             return;
           }
-          put(row, { ...p, col: at.col, row: at.row }, `正在把${row.item.name}摆到${cellText(at)}…`, `${row.item.name}摆到了${cellText(at)}。`);
+          put(row, { ...p, col: at.col, row: at.row }, `正在把${row.item.name}摆到${cellText(at)}…`, now => `${row.item.name}摆好了${now ? `，现在${now}` : ''}。`);
         }} />
       {rows.length === 0 ? (
         <div className="o3d-row">

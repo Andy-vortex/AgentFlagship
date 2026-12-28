@@ -93,5 +93,6 @@ export function refusalLines(refused: readonly LayoutRefusal[], nameOf: (itemId:
     const what = r.change.kind === 'place' ? (r.moving ? '没挪成' : '没摆上') : r.change.kind === 'putAway' ? '没收回' : '没换上';
     lines.push(`「${name(r)}」${what}：${reasonOf(r)}`);
   }
-  return lines;
+  // Two presses on one piece refused for the same reason: said once.
+  return [...new Set(lines)];
 }

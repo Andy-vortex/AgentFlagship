@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import type { FurnitureRow } from '../../src/office3d/logic/companyFurniture.ts';
-import { NOT_COUNTED, saidText, savingOf, settledSaid, unknownText, verbOf, type Said } from '../../src/office3d/logic/arrangeSaid.ts';
+import { NOT_COUNTED, earlierSaid, saidText, savingOf, settledSaid, unknownText, verbOf, type Said } from '../../src/office3d/logic/arrangeSaid.ts';
 import { OnePress } from '../../src/office3d/logic/onePress.ts';
 import { refusalLines } from '../../src/office3d/logic/layoutShown.ts';
 import type { LayoutChange, LayoutRefusal } from '../../src/world/layoutQueue.ts';
@@ -11,7 +11,7 @@ const place = (ownedId: string, col = 1, rotation: 0 | 90 = 0): LayoutChange => 
 const away = (ownedId: string): LayoutChange => ({ kind: 'putAway', ownedId, itemId: 'i.' + ownedId } as LayoutChange);
 const wall: LayoutChange = { kind: 'chooseDecor', slot: 'wall', ownedId: 'w', itemId: 'i.w', assetKey: 'k' };
 const stored = { placements: [{ ownedId: 'a', itemId: 'i.a', col: 1, row: 2, rotation: 0 as const }] };
-const act: Said = { kind: 'act', target: 'a', doing: '正在挪…', done: '挪好了。', state: 'sending' };
+const act: Said & { kind: 'act' } = { kind: 'act', target: 'a', doing: '正在挪…', done: at => `挪好了${at ? `，现在${at}` : ''}。`, state: 'sending' };
 
 test('the line claims it only when stored; refused, unanswered or let go of, it claims nothing', () => {
   const text = (said: Said, save = { changes: [] as LayoutChange[], failed: false }) => saidText(said, [], savingOf(save));
@@ -27,6 +27,30 @@ test('the line claims it only when stored; refused, unanswered or let go of, it 
   assert.equal(text(settledSaid(act, { ok: false, reason: 'replaced' }, '')), '');
   const other: Said = { kind: 'text', text: '工位' };
   assert.equal(settledSaid(other, { ok: true }, ''), other, 'something else has been said since');
+});
+
+test('where it stands is read when it is said: moved again elsewhere, the line follows; on its way, no place is claimed', () => {
+  const row = (col: number) => ({ ownedId: 'a', item: { name: '圆桌' }, placement: { ownedId: 'a', col, row: 2, turns: 0 } }) as unknown as FurnitureRow;
+  const done = settledSaid(act, { ok: true }, '');
+  assert.deepEqual([4, 9].map(col => saidText(done, [row(col)], new Map())), ['挪好了，现在第 5 列第 3 排。', '挪好了，现在第 10 列第 3 排。']);
+  assert.equal(saidText(done, [row(4)], new Map([['a', 'sending']])), '挪好了。');
+  assert.equal(saidText(done, [], new Map()), '挪好了。');
+});
+
+test('two presses on one piece: how the first ended is said where the second one alone would mislead', () => {
+  const row = { ownedId: 'a', item: { name: '圆桌' }, placement: { ownedId: 'a', col: 4, row: 2, turns: 0 } } as unknown as FurnitureRow;
+  const error = { kind: 'network', message: '' } as const;
+  const ok = { ok: true } as const, no = { ok: false, reason: 'refused', error, conflict: false } as const;
+  const say = (said: Said, save: 'sending' | 'unknown' | null = null) => saidText(said, [row], new Map(save ? [['a', save]] : []));
+  const [kept, lost] = [earlierSaid(act, 'a', ok), earlierSaid(act, 'a', no)];
+  assert.equal(say(kept, 'sending'), '正在挪…');
+  assert.equal(say(kept, 'unknown'), '前一下存上了。');
+  assert.equal(say(settledSaid(kept, no, '')), '前一下存上了。');
+  assert.equal(say(settledSaid(kept, ok, '')), '挪好了，现在第 5 列第 3 排。');
+  assert.equal(say(lost, 'unknown'), '');
+  assert.equal(say(settledSaid(lost, no, '')), '');
+  assert.equal(say(settledSaid(lost, ok, '')), '后一下存上了：按最后的样子摆好了，现在第 5 列第 3 排。');
+  for (const [target, outcome] of [['b', ok], ['a', { ok: false, reason: 'replaced' }]] as const) assert.equal(earlierSaid(act, target, outcome), act);
 });
 
 test('a picked piece: its place is read when it is said, and left out while it is on its way', () => {

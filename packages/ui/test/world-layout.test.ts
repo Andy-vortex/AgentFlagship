@@ -129,6 +129,25 @@ test('layout queue: no answer: the world is read again and what it says counts',
   }
 });
 
+test('layout queue: a change without an answer is not replaced by a newer one of the same piece: its own end is found out first', async () => {
+  const lost = { kind: 'network', message: 'down' } as const;
+  for (const stored of [true, false]) {
+    const k = queue();
+    k.kernel.standing = ['p'];
+    const first = k.q.commit(place('p', 1));
+    await k.refuse(lost);
+    const [second, third] = [k.q.commit(place('p', 2)), k.q.commit(place('p', 3))];
+    assert.deepEqual(k.state().changes, [place('p', 1), place('p', 3)], 'one that was never sent is replaced as before');
+    assert.deepEqual([k.sent.length, k.sent[1].change], [2, place('p', 1)]);
+    if (stored) await k.ok(); else await k.refuse({ kind: 'world', status: 409, code: 'PLACEMENT_LIMIT', message: '' });
+    await k.ok();
+    const revision = stored ? 1 : 0;
+    assert.deepEqual([k.sent.length, k.sent[2]], [3, { change: place('p', 3), revision }], 'with the revision the first one left');
+    assert.deepEqual([(await first).ok, await second, await third], [stored, { ok: false, reason: 'replaced' }, { ok: true }]);
+    assert.equal(k.state().refused.length, stored ? 0 : 1);
+  }
+});
+
 test('layout queue: 「再试一次」 starts a fresh round of automatic tries', async () => {
   const k = queue([1]);
   const outcome = k.q.commit(place('p', 1));

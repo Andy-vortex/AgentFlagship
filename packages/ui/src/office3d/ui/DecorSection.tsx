@@ -25,7 +25,7 @@ export function DecorSection({ act, saving, onOpenShop }: { act: (a: Act) => voi
       {places.map(place => {
         const unsure = saving.get(place.slot);
         const Icon = unsure && SAVING_STATE[unsure].Icon;
-        const use = (name: string, saved: Act['saved']) => act({ target: place.slot, doing: `正在换上${name}…`, done: `${place.label}换成${name}了。`, lost: `「${name}」没换上`, saved });
+        const use = (name: string, saved: Act['saved']) => act({ target: place.slot, doing: `正在换上${name}…`, done: () => `${place.label}换成${name}了。`, lost: `「${name}」没换上`, saved });
         return (
         <div key={place.slot} data-testid={`office3d-decor-${place.slot}`}>
           <div className="o3d-panel__title">{place.label}{unsure && Icon && <span className="o3d-grid-item__state o3d-decor-saving"><Icon size={12} aria-hidden="true" />{SAVING_STATE[unsure].label}</span>}</div>

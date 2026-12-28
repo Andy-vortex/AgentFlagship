@@ -57,8 +57,8 @@ async function arranging(t: TestContext) {
   const fx = createFixtureWorld({ catalog: CATALOG, agents: ['claude', 'codex'], now: () => 1000 });
   for (let i = 0; i < 60; i++) fx.paySalaries('r' + i, [{ taskId: 't' + i, agentId: 'claude', baseTier: 3 }]);
   /** The line to the kernel: `on` may answer a write in its place, hold it back or lose it; `deaf`: no news of what others do. */
-  const line: { deaf: boolean; on: null | ((method: string, go: () => Promise<Response>) => Promise<Response>) } = { deaf: false, on: null };
-  const fetch: typeof fx.fetch = (path, init) => (line.on ? line.on(init?.method ?? 'GET', () => fx.fetch(path, init)) : fx.fetch(path, init));
+  const line: { deaf: boolean; on: null | ((method: string, go: () => Promise<Response>, body?: unknown) => Promise<Response>) } = { deaf: false, on: null };
+  const fetch: typeof fx.fetch = (path, init) => (line.on ? line.on(init?.method ?? 'GET', () => fx.fetch(path, init), init?.body) : fx.fetch(path, init));
   setWorldAdapter({ ...createHttpWorldAdapter(fetch), subscribe: hear => fx.subscribe(e => { if (!line.deaf) hear(e); }) });
   useWorldStore.getState().reset();
   await useWorldStore.getState().load();
@@ -313,6 +313,11 @@ async function goes(v: Arranging, way: Way) {
   }
 }
 const foot = (v: Arranging) => ['office3d-arrange-refused', 'office3d-arrange-unsaved', 'office3d-arrange-note'].map(id => v.find(id)?.textContent ?? '').join('|');
+/** Told apart without colour: the sign beside the words, by its shape. */
+const icon = (at: PageElement, name: string) => {
+  const signs = at.querySelectorAll('svg').map(s => s.getAttribute('class') ?? '');
+  assert.ok(signs.length === 1 && signs[0].split(' ').includes('lucide-' + name), `the sign ${name}, not ${JSON.stringify(signs)}`);
+};
 const stored = (v: Arranging) => useWorldStore.getState().layout!.placements.find(p => p.ownedId === v.owned[1]);
 
 for (const way of WAYS) {
@@ -344,6 +349,7 @@ for (const way of WAYS) {
     const told = v.must('office3d-arrange-refused');
     assert.ok(told.textContent.includes(way.not) && told.textContent.includes('已经摆满了'), told.textContent);
     assert.equal(told.getAttribute('role'), 'alert');
+    icon(told, 'triangle-alert');
     assert.ok(told.parentNode === v.must('office3d-arrange-note').parentNode, 'at the foot, not at the head of the list');
     assert.equal(v.said(), '');
     assert.deepEqual(stored(v), before);
@@ -362,6 +368,7 @@ for (const way of WAYS) {
     const unsure = () => v.must('office3d-arrange-unsaved').textContent;
     assert.ok(unsure().includes(way.unknown) && unsure().includes('没收到本地服务的回答') && unsure().includes('读不到最新的布置'), unsure());
     assert.doesNotMatch(foot(v), way.done);
+    icon(v.must('office3d-arrange-unsaved'), 'circle-help');
     assert.equal(v.row(way.i).getAttribute('data-saving'), 'unknown');
     assert.ok(v.row(way.i).textContent.includes('不知道存没存上'));
     // Reading works again, writing does not: it is not there.
@@ -454,6 +461,84 @@ test('the selected piece is put away by another page: said, and let go of', asyn
   await act(async () => { await elsewhere(v, 'DELETE', 1); await useWorldStore.getState().load(); await settle(); });
   assert.match(v.said(), /已经不在办公室里了，刚在别处被收回了仓库/);
   assert.deepEqual([v.active(), arrangeSession()!.marks.length], [[], 0]);
+});
+
+// Two presses on one piece, the first without an answer. What becomes of it (stored late, refused late, never there: then the
+// queue's own second try is the first the kernel hears of it) times how the second one ends.
+for (const first of ['late, stored', 'late, refused', 'never there'] as const) {
+  for (const second of ['stored', 'refused', 'no answer'] as const) {
+    test(`pressed again without an answer: the first ${first}, the second ${second}: each is called what it was`, async t => {
+      const v = await arranging(t);
+      await v.pick(v.piece(1));
+      v.line.deaf = true;
+      const was = stored(v)!.rotation;
+      const turns = (n: number) => (was + n * 90) % 360;
+      let late: null | (() => Promise<Response>) = null;
+      let tries = 0;
+      v.line.on = async (method, go, body) => {
+        if (!isWrite(method)) return go();
+        const { rotation } = JSON.parse(String(body)) as { rotation: number };
+        if (rotation === turns(2)) return second === 'stored' ? go() : second === 'refused' ? refusal() : lost();
+        if (++tries === 1) { late = go; return lost(); }
+        if (first === 'late, refused') return refusal();
+        if (first === 'late, stored') assert.equal((await late!()).status, 200, 'it gets there just before the second try');
+        return go();
+      };
+      const turn = async () => { await v.press(v.button(v.row(1), '转 90 度')); await act(async () => { await settle(); await settle(); }); };
+      await turn();
+      assert.ok(v.must('office3d-arrange-unsaved').textContent.includes('有没有转成'));
+      await turn();
+      const kept = first !== 'late, refused';
+      assert.equal(stored(v)!.rotation, second === 'stored' ? turns(2) : turns(kept ? 1 : 0), 'what the page holds');
+      assert.equal(v.fx.snapshot().layout.placements.find(p => p.ownedId === v.owned[1])!.rotation, stored(v)!.rotation, 'and the kernel');
+      const refused = v.find('office3d-arrange-refused')?.textContent ?? '';
+      const unsure = v.find('office3d-arrange-unsaved')?.textContent ?? '';
+      assert.ok(!refused.includes('别处'), refused);
+      assert.equal(refused.includes('没挪成'), !kept || second === 'refused');
+      assert.equal(refused.split('没挪成').length, refused ? 2 : 1, 'said once');
+      assert.equal(unsure.includes('有没有转成'), second === 'no answer');
+      if (second === 'stored') assert.match(v.said(), kept ? /^[^：]+转了 90°。$/ : /^后一下存上了：按最后的样子摆好了，现在第 \d+ 列第 \d+ 排。$/);
+      else assert.equal(v.said(), kept ? '前一下存上了。' : '');
+      // The first one, turning up when all is over, changes nothing any more.
+      if (first === 'never there') {
+        const now = v.fx.snapshot().layout;
+        await late!();
+        assert.deepEqual(v.fx.snapshot().layout, now);
+      }
+    });
+  }
+}
+
+test('stored, then moved again by another page: the line says where it stands now', async t => {
+  for (const way of [WAYS[0], WAYS[3]]) {
+    const v = await arranging(t);
+    await goes(v, way);
+    assert.match(v.said(), way.done);
+    const mine = () => useWorldStore.getState().layout!.placements.find(p => p.ownedId === v.owned[way.i])!;
+    const said = () => v.said().match(/第 (\d+) 列第 (\d+) 排/)!.slice(1).map(Number);
+    assert.deepEqual(said(), [mine().col + 1, mine().row + 1]);
+    const { col, row, rotation } = mine();
+    let to = 0;
+    for (const free of [1, 2, 3, -1, -2, -3]) {
+      const { layout } = v.fx.snapshot();
+      const got = await v.fx.fetch('/api/world/layout/placements/' + v.owned[way.i], { method: 'PUT', body: JSON.stringify({ col: col + free, row, rotation, revision: layout.revision }) });
+      if (got.ok) { to = free; break; }
+    }
+    assert.notEqual(to, 0);
+    await act(settle);
+    assert.equal(mine().col, col + to, 'heard of');
+    assert.deepEqual(said(), [mine().col + 1, mine().row + 1]);
+    await v.unmount();
+  }
+});
+
+test('put away, then put out again by another page: said too', async t => {
+  const v = await arranging(t);
+  const at = stored(v)!;
+  await goes(v, WAYS[2]);
+  assert.match(v.said(), /收回仓库了。$/);
+  await act(async () => { await v.fx.fetch('/api/world/layout/placements/' + v.owned[1], { method: 'PUT', body: JSON.stringify({ col: at.col, row: at.row, rotation: at.rotation, revision: v.fx.snapshot().layout.revision }) }); await settle(); });
+  assert.match(v.said(), /收回仓库了，后来又在别处摆了出来，现在第 \d+ 列第 \d+ 排。$/);
 });
 
 test('two moves in a row: only the answer to the last one speaks', async t => {
