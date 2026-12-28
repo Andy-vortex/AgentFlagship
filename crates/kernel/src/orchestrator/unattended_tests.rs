@@ -1,6 +1,8 @@
+use super::super::Overlay;
 use super::super::approve::approve;
 use super::super::chat;
 use super::super::direct;
+use super::super::late;
 use super::super::memory;
 use super::super::plan_gate_fixture_tests::Office;
 use super::super::scheduled_turn::{settle_cut_off, waits_for_user};
@@ -36,8 +38,12 @@ async fn waits(office: &Office) -> bool {
 async fn ends(office: &Office) {
     let ended = async {
         loop {
-            let open: i64 =
-                office.state.db.call(|c| Ok(c.query_row("SELECT sum(planning_open) FROM messages", [], |r| r.get(0))?)).await.unwrap();
+            let open: i64 = office
+                .state
+                .db
+                .call(|c| Ok(c.query_row("SELECT coalesce(sum(planning_open), 0) FROM messages", [], |r| r.get(0))?))
+                .await
+                .unwrap();
             if open == 0 {
                 break;
             }
@@ -115,7 +121,10 @@ async fn a_due_sentence_waits_on_a_card_until_the_user_clicks_that_card() {
     let [card] = &cards[..] else { panic!("{cards:?}") };
     let plan = &card["planPayload"];
     assert_eq!((&plan["status"], &plan["originMessageId"], &plan["originalGoal"]), (&json!("PENDING"), &json!(said), &json!(LIGHT)));
-    assert_eq!(plan["heldTurn"], json!({ "reason": NOT_READ_ONLY, "supervisorId": "codex", "supervisorName": card["senderName"] }));
+    assert_eq!(
+        plan["heldTurn"],
+        json!({ "reason": NOT_READ_ONLY, "supervisorId": "codex", "supervisorName": card["senderName"] })
+    );
     let content = card["content"].as_str().unwrap();
     assert!(content.contains(LIGHT) && content.contains("没法保证") && content.contains("现在开始"), "{content}");
     assert_eq!(office.session().await["planStatus"], "AWAITING_TURN_START", "no plan waits");
@@ -255,6 +264,7 @@ async fn nothing_calls_the_sentence_a_plan() {
     };
     let [report, ledger, summary] = said(&office.messages().await);
     assert!(report.contains("1 句到点的话等你开始") && report.contains(LIGHT) && !report.contains("方案"), "{report}");
+    assert!(ledger.contains("还没开始") && ledger.contains("等用户点") && !ledger.contains("同意"), "nobody said yes: {ledger}");
     assert!(ledger.contains("没有方案") && ledger.contains(LIGHT) && !ledger.contains("确认方案"), "{ledger}");
     assert!(summary.contains("还没开始，等用户点") && !summary.contains("方案"), "{summary}");
 
@@ -280,6 +290,9 @@ async fn nothing_calls_the_sentence_a_plan() {
     assert!(report.contains("1 项待确认方案，1 句到点的话等你开始"), "{report}");
     let cancel = format!("/api/sessions/{}/plan/cancel", office.session);
     let put_away = |plan: Value, id: Value| office.ask("POST", &cancel, json!({ "planId": plan, "messageId": id }));
+    // A plan is what the supervisor waited with until now.
+    let plan_waits = Overlay { status: store::AWAITING_PLAN, progress: 25, title: None };
+    office.state.orchestrator.set_overlay("codex", Some(plan_waits));
     assert_eq!(put_away(json!("p"), json!(id)).await.0, 200);
     assert_eq!(office.messages().await.last().unwrap()["content"], "执行方案已取消。");
     assert_eq!((&office.session().await["planStatus"], supervisor().await), (&json!("AWAITING_TURN_START"), json!("AWAITING_TURN_START")));
@@ -291,5 +304,99 @@ async fn nothing_calls_the_sentence_a_plan() {
     assert!(said(&messages)[2].contains("用户收起了，没有开始"));
     assert_eq!((&office.session().await["planStatus"], supervisor().await), (&json!("IDLE"), json!("IDLE")));
     assert!(approve(&office.state, &office.session, &yes(&held)).await.is_err(), "put away, it does not start");
+    office.end().await;
+}
+
+/// How a member is said to stand, in every conversation.
+async fn stands_as(office: &Office, id: &str) -> Value {
+    find_agent(&office.state.agents(None).await.unwrap(), id).unwrap()["status"].clone()
+}
+
+/// Another conversation of the same office with a sentence that fell due and waits for `codex`: its id and the card.
+async fn waits_elsewhere(office: &Office) -> (String, Value) {
+    let lead = json!({ "title": "别处", "supervisorAgentId": "codex", "workspacePath": office.session().await["workspacePath"] });
+    let (code, made) = office.ask("POST", "/api/sessions", lead).await;
+    assert_eq!(code, 201, "{made}");
+    let id = made["session"]["session"]["id"].as_str().unwrap().to_string();
+    let sid = id.clone();
+    let said = office.state.db.call(move |conn| store::add_message(conn, &sid, ("user", "定时任务·别处"), "USER_TEXT", LIGHT));
+    let said = said.await.unwrap()["id"].as_str().unwrap().to_string();
+    hold(&office.state, &id, ("codex", "小码"), LIGHT, &said).await.unwrap();
+    let sid = id.clone();
+    let messages = office.state.db.call(move |conn| repo::list_messages(conn, &sid)).await.unwrap();
+    (id, messages.last().unwrap().clone())
+}
+
+// The member says that a sentence waits exactly as long as a card with his name does, whoever leads the conversation by
+// then and however the card goes. A member who does something else is not taken from it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_member_waits_as_long_as_a_card_names_him() {
+    for how in ["put away", "started", "the conversation is deleted"] {
+        for another_leads in [false, true] {
+            let what = format!("{how}, another leads: {another_leads}");
+            let office = Office::new("codex", vec![]).await;
+            falls_due(&office, LIGHT).await;
+            let card = office.cards().await[0].clone();
+            let (other, other_card) = waits_elsewhere(&office).await;
+            let session = format!("/api/sessions/{}", office.session);
+            if another_leads {
+                assert_eq!(office.ask("PATCH", &session, json!({ "supervisorAgentId": "claude" })).await.0, 200, "{what}");
+                assert_eq!(stands_as(&office, "claude").await, "IDLE", "{what}: nothing waits for the new one");
+            }
+            // A new name is only a name.
+            assert_eq!(office.ask("PATCH", "/api/world/members/codex", json!({ "displayName": "小林" })).await.0, 200, "{what}");
+            assert_eq!(stands_as(&office, "codex").await, "AWAITING_TURN_START", "{what}");
+            let gone = async |session: &str, card: &Value| match how {
+                "put away" => {
+                    let which = json!({ "planId": card["planPayload"]["planId"], "messageId": card["id"] });
+                    assert_eq!(office.ask("POST", &format!("/api/sessions/{session}/plan/cancel"), which).await.0, 200, "{what}");
+                }
+                "started" => approve(&office.state, session, &yes(card)).await.unwrap(),
+                _ => assert_eq!(office.ask("DELETE", &format!("/api/sessions/{session}"), Value::Null).await.0, 200, "{what}"),
+            };
+            if how == "started" {
+                // Begun, it is his turn or that of whoever leads now, and he does something else for a moment.
+                assert_eq!(office.ask("DELETE", &format!("/api/sessions/{other}"), Value::Null).await.0, 200, "{what}");
+            } else {
+                gone(&other, &other_card).await;
+            }
+            assert_eq!(stands_as(&office, "codex").await, "AWAITING_TURN_START", "{what}: the first card still names him");
+            gone(&office.session, &card).await;
+            ends(&office).await;
+            if how != "started" || another_leads {
+                assert_eq!(stands_as(&office, "codex").await, "IDLE", "{what}");
+            }
+            assert_ne!(stands_as(&office, "codex").await, "AWAITING_TURN_START", "{what}");
+            assert_ne!(stands_as(&office, "claude").await, "AWAITING_TURN_START", "{what}");
+            office.end().await;
+        }
+    }
+
+    let office = Office::new("codex", vec![]).await;
+    let runs = Overlay { status: "RUNNING", progress: 40, title: None };
+    office.state.orchestrator.set_overlay("codex", Some(runs));
+    let (other, _) = waits_elsewhere(&office).await;
+    assert_eq!(stands_as(&office, "codex").await, "RUNNING", "at work");
+    assert_eq!(office.ask("DELETE", &format!("/api/sessions/{other}"), Value::Null).await.0, 200);
+    assert_eq!(stands_as(&office, "codex").await, "RUNNING", "still at work");
+    office.end().await;
+}
+
+// An answer that comes late, beside a sentence that waits: the state goes back to the sentence, and nothing starts.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_late_answer_leaves_the_sentence_waiting() {
+    let office = Office::new("codex", vec![]).await;
+    falls_due(&office, LIGHT).await;
+    let sid = office.session.clone();
+    let id = office.state.db.call(move |conn| {
+        let answer = store::add_message(conn, &sid, ("codex", "小码"), "EXECUTION_FEEDBACK", "")?;
+        store::set_status(conn, &sid, "PLANNING", None)?;
+        Ok(str_of(&answer, "id"))
+    });
+    let record = late::Record::Answer { message_id: id.await.unwrap(), content: "迟到的回答".into(), at: crate::util::now_ms() };
+    office.state.db.call(move |conn| late::put(conn, &record).map(|_| ())).await.unwrap();
+    assert_eq!(office.session().await["planStatus"], "AWAITING_TURN_START");
+    assert_eq!(office.cards().await[0]["planPayload"]["status"], "PENDING");
+    assert!(office.state.orchestrator.registry().all().is_empty());
     office.end().await;
 }

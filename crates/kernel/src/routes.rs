@@ -14,7 +14,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::error::{ApiError, ApiResult};
-use crate::orchestrator::skill_use;
+use crate::orchestrator::{skill_use, unattended};
 use crate::org::effective::Applied;
 use crate::org::supervise;
 use crate::server::{JSON_BODY_LIMIT, PROTOCOL_VERSION, Shared, json_response, parse_json, read_body, to_the_end};
@@ -278,18 +278,24 @@ async fn update_session(State(state): State<Shared>, Path(id): Path<String>, hea
 
 async fn delete_session(State(state): State<Shared>, Path(id): Path<String>) -> ApiResult<Response> {
     let target = id.clone();
-    let deleted = state
+    let (deleted, waited) = state
         .db
         .call(move |conn| {
+            let waited = unattended::named(conn, Some(&target))?;
             let deleted = repo::delete_session(conn, &target)?;
             if deleted {
                 repo::forget_draft(conn, &target)?;
             }
-            Ok(deleted)
+            Ok((deleted, waited))
         })
         .await?;
     if !deleted {
         return Err(ApiError::session_not_found());
+    }
+    // The due sentences that waited in it are gone with it, and nobody waits with them any more.
+    if let Some(one) = waited.first().cloned() {
+        unattended::stands(&state, waited).await?;
+        state.announce_agents(Some(one)).await?;
     }
     if !id.is_empty() && !id.contains('/') && !id.contains('\\') && !id.contains("..") {
         let dir = state.data_dir.join("uploads").join(&id);

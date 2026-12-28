@@ -5,15 +5,15 @@
 //!
 //! What holds a program to reading is taken from its maker's documentation (docs/THREAT-MODEL.md), not tried out.
 
+use rusqlite::Connection;
 use serde_json::{Value, json};
 
-use super::Overlay;
 use super::approve::Refusal;
 use super::planner::find_agent;
 use super::plans::{StepResult, UserRequest, agents_updated, emit, msg, new_plan_id, spawn_directive, str_of};
 use super::scheduled_turn;
 use super::store::{self, MessagePatch};
-use crate::error::ApiError;
+use crate::error::{ApiError, ApiResult};
 use crate::repo;
 use crate::server::Shared;
 
@@ -72,21 +72,22 @@ pub(super) fn must_wait(agents: &[Value], supervisor: &str) -> bool {
 /// next due task away as one does.
 pub(super) async fn hold(state: &Shared, session_id: &str, supervisor: (&str, &str), goal: &str, message_id: &str) -> StepResult<()> {
     let (id, name) = supervisor;
-    let quoted = goal.lines().map(|l| format!("> {l}")).collect::<Vec<_>>().join("\n");
-    let content = format!(
-        "到点了，这句话没有自动开始：\n\n{quoted}\n\n应用没法保证「{name}」只读不改，所以在你亲自点之前没有调用它，什么都没有做。\n\n\
-         要开始的话，点这张卡上的“现在开始”。这张卡没处理之前，这段对话后面到点的定时任务都会跳过。"
-    );
-    let plan = json!({
-        "planId": new_plan_id(), "status": "PENDING", "originMessageId": message_id, "originalGoal": goal, "attachmentIds": [],
-        "planMarkdown": content, "proposedTasks": [], "revisionCount": 0, "feedbackHistory": [],
-        "heldTurn": { "reason": NOT_READ_ONLY, "supervisorId": id, "supervisorName": name },
-    });
-    let (sid, sup, sup_name) = (session_id.to_string(), id.to_string(), name.to_string());
+    let (st, sid, sup, sup_name) = (state.clone(), session_id.to_string(), id.to_string(), name.to_string());
+    let (goal, origin) = (goal.to_string(), message_id.to_string());
     let (message, session) = state
         .db
         .call(move |conn| {
             let tx = conn.transaction()?;
+            let quoted = goal.lines().map(|l| format!("> {l}")).collect::<Vec<_>>().join("\n");
+            let content = format!(
+                "到点了，这句话没有自动开始：\n\n{quoted}\n\n应用没法保证「{sup_name}」只读不改，所以在你亲自点之前没有调用它，什么都没有做。\n\n\
+                 要开始的话，点这张卡上的“现在开始”。这张卡没处理之前，这段对话后面到点的定时任务都会跳过。"
+            );
+            let plan = json!({
+                "planId": new_plan_id(), "status": "PENDING", "originMessageId": origin, "originalGoal": goal, "attachmentIds": [],
+                "planMarkdown": content, "proposedTasks": [], "revisionCount": 0, "feedbackHistory": [],
+                "heldTurn": { "reason": NOT_READ_ONLY, "supervisorId": sup, "supervisorName": sup_name },
+            });
             let added = store::add_message(&tx, &sid, (&sup, &sup_name), "PLAN_APPROVAL_CARD", &content)?;
             let patch = MessagePatch { plan_payload: Some(plan), ..MessagePatch::default() };
             let message = store::update_message(&tx, added["id"].as_str().unwrap_or_default(), patch)?
@@ -96,12 +97,13 @@ pub(super) async fn hold(state: &Shared, session_id: &str, supervisor: (&str, &s
                 None => None,
             };
             tx.commit()?;
+            // With the card in one step: a conversation that is deleted now takes this along as well (`stands`).
+            st.orchestrator.set_waits_to_start(&sup, true);
             Ok((message, session))
         })
         .await
         .map_err(msg)?;
     emit(state, "MESSAGE_ADDED", "message", message);
-    state.orchestrator.set_overlay(id, Some(waits_overlay()));
     if let Some(session) = session {
         emit(state, "SESSION_UPDATED", "session", session);
     }
@@ -109,9 +111,31 @@ pub(super) async fn hold(state: &Shared, session_id: &str, supervisor: (&str, &s
     Ok(())
 }
 
-/// How the supervisor stands while such a card waits.
-pub(super) fn waits_overlay() -> Overlay {
-    Overlay { status: store::AWAITING_START, progress: 25, title: Some("有句定时的话等你开始".into()) }
+/// The supervisors named by the cards that wait to be started, of one session or of all. Whoever leads the session by
+/// now may be another: the card keeps the one it waited for.
+pub(crate) fn named(conn: &Connection, session: Option<&str>) -> rusqlite::Result<Vec<String>> {
+    conn.prepare(
+        "SELECT DISTINCT json_extract(plan_payload_json, '$.heldTurn.supervisorId') FROM messages
+         WHERE type = 'PLAN_APPROVAL_CARD' AND (?1 IS NULL OR session_id = ?1)
+           AND json_extract(plan_payload_json, '$.status') = 'PENDING'
+           AND json_extract(plan_payload_json, '$.heldTurn.supervisorId') IS NOT NULL",
+    )?
+    .query_map([session], |r| r.get(0))?
+    .collect()
+}
+
+/// How `agents` stand once such a card is started, put away or deleted with its conversation: one waits on as long as a
+/// card names him, in whatever conversation. In one step with the cards, so that none comes in between.
+pub(crate) async fn stands(state: &Shared, agents: Vec<String>) -> ApiResult<()> {
+    let st = state.clone();
+    let settle = move |conn: &mut Connection| {
+        let named = named(conn, None)?;
+        for agent in &agents {
+            st.orchestrator.set_waits_to_start(agent, named.contains(agent));
+        }
+        Ok(())
+    };
+    state.db.call(settle).await
 }
 
 /// The user's click on that card (`plan/approve`): the sentence starts once, as if they had typed it now. A plan that
@@ -155,7 +179,7 @@ pub(super) async fn start(state: &Shared, session_id: &str, card: &Value, req: &
         }
     }
     let supervisor = plan["heldTurn"]["supervisorId"].as_str().unwrap_or_default();
-    state.orchestrator.set_overlay(supervisor, None);
+    stands(state, vec![supervisor.to_string()]).await?;
     agents_updated(state, supervisor).await;
     let request = UserRequest { content, scheduled: true, started_by_user: true, ..UserRequest::default() };
     spawn_directive(state.clone(), session_id.to_string(), request, Vec::new(), origin);

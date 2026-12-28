@@ -166,6 +166,22 @@ impl Orchestrator {
         };
     }
 
+    /// Whether a due sentence waits for the user on a card with this member's name. What else he is at stays said: only
+    /// "ready" and this status are changed.
+    pub fn set_waits_to_start(&self, agent: &str, waits: bool) {
+        let mut map = self.overlays.lock().unwrap_or_else(|p| p.into_inner());
+        match map.get(agent).map(|o| o.status) {
+            None if waits => {
+                let title = Some("有句定时的话等你开始".into());
+                map.insert(agent.to_string(), Overlay { status: store::AWAITING_START, progress: 25, title });
+            }
+            Some(store::AWAITING_START) if !waits => {
+                map.remove(agent);
+            }
+            _ => {}
+        }
+    }
+
     /// Whether the task of a member is paused, for the list of members.
     pub fn set_paused(&self, agent: &str, standing: Option<Standing>) {
         let mut paused = self.paused.lock().unwrap_or_else(|p| p.into_inner());

@@ -277,6 +277,8 @@ pub async fn cancel(state: &Shared, session_id: &str, req: CardRequest) -> StepR
                 _ if store::is_held_turn(&card) => return Err(ApiError::conflict("这句话已经开始了，不能再收起。", None)),
                 _ => return Err(ApiError::conflict("只能取消待确认的方案。", None)),
             }
+            // Whoever this card or another of them waits for: not always the one who leads the session now.
+            let named = super::unattended::named(&tx, Some(&sid))?;
             let mut plan = card["planPayload"].clone();
             plan["status"] = json!("CANCELLED");
             let patch = MessagePatch { plan_payload: Some(plan), ..MessagePatch::default() };
@@ -301,23 +303,24 @@ pub async fn cancel(state: &Shared, session_id: &str, req: CardRequest) -> StepR
                 Some(left) if rests && session["planStatus"] != left => store::set_status(&tx, &sid, left, None)?,
                 _ => None,
             };
-            let left = left.filter(|_| rests);
+            // A plan was what the supervisor waited with, and no other one is left.
+            let free = rests && !store::is_held_turn(&card) && left != Some(store::AWAITING_PLAN);
             tx.commit()?;
-            Ok(Some((session, updated, note, (idle, left), reset)))
+            Ok(Some((session, updated, note, (free, named), reset)))
         })
         .await
         .map_err(msg)?;
-    let Some((session, updated, note, (idle, left), reset)) = done else { return Ok(()) };
+    let Some((session, updated, note, (free, mut named), reset)) = done else { return Ok(()) };
     if let Some(m) = updated {
         emit(state, "MESSAGE_UPDATED", "message", m);
     }
     emit(state, "MESSAGE_ADDED", "message", note);
     let supervisor = str_of(&session, "supervisorAgentId");
-    if idle {
+    if free {
         state.orchestrator.set_overlay(&supervisor, None);
-    } else if left == Some(store::AWAITING_START) {
-        state.orchestrator.set_overlay(&supervisor, Some(super::unattended::waits_overlay()));
+        named.push(supervisor.clone());
     }
+    super::unattended::stands(state, named).await.map_err(msg)?;
     if let Some(s) = reset {
         emit(state, "SESSION_UPDATED", "session", s);
     }
