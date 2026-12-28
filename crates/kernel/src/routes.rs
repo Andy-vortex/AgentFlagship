@@ -297,7 +297,7 @@ async fn delete_session(State(state): State<Shared>, Path(id): Path<String>) -> 
         let worktrees = crate::worktree::Worktrees::new(&state.data_dir);
         let session = id.clone();
         // The user asked for this one to be deleted, with all that is in it.
-        let yes = confirmed::Confirmed::by_the_user(None);
+        let yes = confirmed::Confirmed::to_whatever_is_there();
         tokio::spawn(async move { worktrees.cleanup_session(&session, &yes).await });
         tokio::spawn(async move {
             if let Err(error) = tokio::fs::remove_dir_all(&dir).await

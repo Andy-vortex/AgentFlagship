@@ -80,13 +80,18 @@ pub(super) struct Stamp {
     is: Is,
     len: u64,
     written: Option<SystemTime>,
-    /// Device, inode and time of the last change (POSIX); the creation time (Windows).
+    /// Device, inode and time of the last change (POSIX); times of the creation and of the last change, and attributes
+    /// (Windows).
     id: [i128; 3],
 }
 
 impl Stamp {
     pub(super) fn is_folder(&self) -> bool {
         self.is == Is::Folder
+    }
+
+    pub(super) fn is_link(&self) -> bool {
+        self.is == Is::Link
     }
 }
 
@@ -104,15 +109,15 @@ pub(super) struct Walked {
 }
 
 #[cfg(unix)]
-fn id(meta: &fs::Metadata) -> [i128; 3] {
+fn id(meta: &fs::Metadata, _: i64) -> [i128; 3] {
     use std::os::unix::fs::MetadataExt;
     [meta.dev().into(), meta.ino().into(), i128::from(meta.ctime()) * 1_000_000_000 + i128::from(meta.ctime_nsec())]
 }
 
 #[cfg(windows)]
-fn id(meta: &fs::Metadata) -> [i128; 3] {
+fn id(meta: &fs::Metadata, changed: i64) -> [i128; 3] {
     use std::os::windows::fs::MetadataExt;
-    [meta.creation_time().into(), meta.file_attributes().into(), 0]
+    [meta.creation_time().into(), meta.file_attributes().into(), changed.into()]
 }
 
 fn kind(kind: fs::FileType) -> Is {
@@ -124,7 +129,18 @@ fn kind(kind: fs::FileType) -> Is {
     }
 }
 
-pub(super) fn stamp(meta: &fs::Metadata) -> Stamp {
+/// The stamp of what is at `path` itself, not of what a link leads to.
+pub(super) fn stamped(path: &Path) -> io::Result<Stamp> {
+    // What cannot be opened like that has no time of its last change here, and may still tell the rest.
+    #[cfg(windows)]
+    if let Ok((meta, changed)) = contain::windows::metadata_and_change(path) {
+        return Ok(stamp(&meta, changed));
+    }
+    fs::symlink_metadata(path).map(|meta| stamp(&meta, 0))
+}
+
+/// `changed` is the time of the last change on Windows; elsewhere `meta` has it.
+fn stamp(meta: &fs::Metadata, changed: i64) -> Stamp {
     let is = match kind(meta.file_type()) {
         #[cfg(unix)]
         Is::File { .. } => Is::File { runs: std::os::unix::fs::PermissionsExt::mode(&meta.permissions()) & 0o100 != 0 },
@@ -134,7 +150,7 @@ pub(super) fn stamp(meta: &fs::Metadata) -> Stamp {
     if is == Is::Folder {
         return Stamp { is, len: 0, written: None, id: [0; 3] };
     }
-    Stamp { is, len: meta.len(), written: meta.modified().ok(), id: id(meta) }
+    Stamp { is, len: meta.len(), written: meta.modified().ok(), id: id(meta, changed) }
 }
 
 /// Lists all of `dir`; links are not followed. What cannot be read or named is told, never left out. `stop` ends it.
@@ -181,8 +197,8 @@ fn walk_within(dir: &Path, stop: &AtomicBool, limit: Duration) -> Walked {
                 unclear.push(format!("有名字认不出来的文件：{name}"));
             }
             let path = folder.join(entry.file_name());
-            let seen = match fs::symlink_metadata(&path) {
-                Ok(meta) => stamp(&meta),
+            let seen = match stamped(&path) {
+                Ok(stamp) => stamp,
                 Err(e) => {
                     unclear.push(unread(&name, e));
                     nothing()
@@ -216,6 +232,15 @@ pub(super) async fn aside<T: Send + 'static>(work: impl FnOnce(&AtomicBool) -> T
     let stop = Stop(Arc::new(AtomicBool::new(false)));
     let told = stop.0.clone();
     tokio::task::spawn_blocking(move || work(&told)).await.map_err(|e| format!("逐个查看文件没有完成：{e}"))
+}
+
+/// [`Walked`] of something that is no folder: a file, or a link itself and where it leads.
+pub(super) fn alone(path: &Path) -> Result<Walked, String> {
+    let path = literal(path);
+    let stamp = stamped(&path).map_err(|e| format!("有的内容读不了：{e}"))?;
+    let to = if stamp.is_link() { fs::read_link(&path).map_err(|e| format!("有的内容读不了：{e}"))? } else { PathBuf::new() };
+    let all = Entries::from([(to.to_string_lossy().into_owned(), stamp)]);
+    Ok(Walked { all: Arc::new(all), unclear: Vec::new(), whole: true })
 }
 
 /// [`walk`] off the runtime threads.
@@ -397,6 +422,7 @@ pub(super) fn registrations(common: &Path, dir: &Path) -> Result<Vec<PathBuf>, S
             found.push(own);
         }
     }
+    found.sort();
     Ok(found)
 }
 

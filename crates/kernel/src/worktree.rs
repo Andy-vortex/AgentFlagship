@@ -567,7 +567,9 @@ impl Worktrees {
                 branch_name: repository.is_some().then(|| format!("agentoffice/{name}")),
                 thread_id: None,
             };
-            if path.is_dir() && self.guard(&target, "清理").await {
+            // One that a stop left under another name is on that list by its own.
+            let plain = path.with_file_name(leftovers::plain_name(&name));
+            if path.is_dir() && (self.is_quarantined(&plain).await || self.guard(&target, "清理").await) {
                 continue;
             }
             // Why one stays is in the log and on the list.

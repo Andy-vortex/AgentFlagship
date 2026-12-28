@@ -87,19 +87,37 @@ async fn what_cannot_be_put_down_is_not_deleted() {
     place.trees.remove(&place.item(&dir), &confirmed).await.unwrap();
     assert!(!dir.exists());
 
-    // What came of it cannot be put down: it is still down that it was begun.
+    // That it goes now cannot be put down: it has its name back.
     let dir = place.dir("t2").await;
-    let blocked = file.clone();
-    meanwhile::set(move |_, _| {
-        fs::rename(&blocked, blocked.with_extension("kept")).unwrap();
-        fs::create_dir(&blocked).unwrap();
-    });
-    place.trees.remove(&place.item(&dir), &yes()).await.unwrap();
-    fs::remove_dir(&file).unwrap();
-    fs::rename(file.with_extension("kept"), &file).unwrap();
-    assert_eq!(entry(&place, &dir).state, State::Removing);
-    let again = place.trees.remove(&place.item(&dir), &yes()).await.unwrap_err();
-    assert!(again.contains("已经在删它了"), "{again}");
+    let block = |file: &Path| {
+        let file = file.to_path_buf();
+        move |_: &Path, _: &Path| {
+            fs::rename(&file, file.with_extension("kept")).unwrap();
+            fs::create_dir(&file).unwrap();
+        }
+    };
+    let free = || {
+        fs::remove_dir(&file).unwrap();
+        fs::rename(file.with_extension("kept"), &file).unwrap();
+    };
+    let before = contents(&dir);
+    meanwhile::set(block(&file));
+    let kept = place.trees.remove(&place.item(&dir), &yes()).await.unwrap_err();
+    free();
+    assert!(kept.contains("没有删：要先记下来才能动它"), "{kept}");
+    assert!(contents(&dir) == before && place.registered("t2").await);
+    let one = entry(&place, &dir);
+    assert_eq!((one.state, one.touched), (State::Removing, false));
+
+    // What came of it cannot be put down: it is still down that something of it is gone. Nobody is at it any more, so
+    // the user can have it looked for again.
+    meanwhile::set_last(block(&file));
+    assert_eq!(place.trees.remove(&place.item(&dir), &yes()).await, Ok(None));
+    free();
+    let one = entry(&place, &dir);
+    assert_eq!((one.state, one.touched), (State::Removing, true));
+    assert_eq!(place.trees.remove(&place.item(&dir), &yes()).await, Ok(None));
+    assert_eq!(entry(&place, &dir).state, State::Removed);
 }
 
 #[tokio::test]
@@ -269,4 +287,300 @@ async fn a_name_that_windows_shortens_is_looked_into_and_goes_whole() {
     assert!(!report.nothing(), "{report:?}");
     place.trees.remove(&place.item(&dir), &to(&report)).await.unwrap();
     assert!(!dir.exists() && dir.parent().unwrap().exists());
+}
+
+/// A project with the submodule `vendor/lib`, and a member's folder with a commit in it that is nowhere else.
+async fn with_a_submodule(place: &Place, label: &str, thread: &str) -> PathBuf {
+    let lib = crate::worktree::tests::repo(label).await;
+    run(&place.ws, &["submodule", "--quiet", "add", &lib.to_string_lossy().replace('\\', "/"), "vendor/lib"]).await;
+    run(&place.ws, &["commit", "-q", "-m", "sub"]).await;
+    let dir = place.dir(thread).await;
+    let sub = dir.join("vendor/lib");
+    run(&dir, &["submodule", "--quiet", "update", "--init"]).await;
+    for (key, value) in [("user.email", "test@example.invalid"), ("user.name", "Test")] {
+        run(&sub, &["config", key, value]).await;
+    }
+    commit(&sub, "only-here.c").await;
+    dir
+}
+
+/// A folder that is there under another name is not deleted, so that is not said, and its registration, with what only
+/// that has, stays.
+#[tokio::test]
+async fn a_folder_under_another_name_is_not_said_to_be_deleted() {
+    let place = Place::new("wr-aside").await;
+    let sub = with_a_submodule(&place, "wr-aside-lib", "t1").await;
+    let member = place.member("s1", "t2").await;
+    place.quarantine(&member).await;
+    for (dir, name) in [(&sub, "t1.af-probe-1234-0"), (&member.execution_path, "t2.deleting"), (&sub, "t1.deleting.af-probe-1-1")] {
+        let thread = name_of(dir);
+        let aside = dir.with_file_name(name);
+        fs::rename(dir, &aside).unwrap();
+        let before = (contents(&aside), contents(&place.ws.join(".git/worktrees")));
+        let kept = place.trees.remove(&place.item(dir), &yes()).await.unwrap_err();
+        assert!(kept.contains(&format!("没有删：文件夹还在，它现在叫 {name}")), "{kept}");
+        assert!((contents(&aside), contents(&place.ws.join(".git/worktrees"))) == before, "{name}");
+        let one = entry(&place, dir);
+        assert_eq!((one.state, one.now_at.as_ref(), one.still_registered), (State::Left, Some(&aside), false));
+        assert_eq!(place.trees.is_quarantined(dir).await, thread == "t2");
+        // And from there the list leads to it, also when it has its name back.
+        assert_eq!(one.item().path, aside);
+        fs::rename(&aside, dir).unwrap();
+        assert_eq!(one.item().path, *dir);
+    }
+    // Neither does git forget one whose folder goes while the same one is there under another name.
+    let (common, dir) = (place.ws.join(".git"), sub);
+    let aside = dir.with_file_name("t1.af-probe-1234-0");
+    fs::rename(&dir, &aside).unwrap();
+    let why = unregister(&common, &dir, &yes()).await.unwrap_err();
+    assert!(why.contains("同名的文件夹还在，现在叫 t1.af-probe-1234-0"), "{why}");
+    assert!(common.join("worktrees/t1/modules/vendor/lib/HEAD").exists());
+}
+
+/// Each of the two is told: the folder, and what the project has of it.
+#[tokio::test]
+async fn what_is_still_registered_is_told_when_the_folder_goes() {
+    let place = Place::new("wr-rest").await;
+    let detached = |dir: PathBuf| async move {
+        run(&dir, &["checkout", "-q", "--detach"]).await;
+        commit(&dir, "only-here.txt").await;
+        dir
+    };
+    // A deletion stopped after `.git` went: the project still has a commit that nothing else has.
+    let dir = detached(place.dir("t1").await).await;
+    fs::remove_file(dir.join(".git")).unwrap();
+    let report = place.look(&dir).await;
+    assert!(report.lost.iter().any(|said| said.contains("有提交不在任何分支上")), "{report:?}");
+    // What changes there after the look counts as well.
+    run(&place.ws, &["worktree", "lock", &dir.to_string_lossy()]).await;
+    assert!(place.trees.remove(&place.item(&dir), &to(&report)).await.unwrap_err().contains("又变了"));
+    let report = place.look(&dir).await;
+    assert_eq!(place.trees.remove(&place.item(&dir), &to(&report)).await, Ok(None));
+    assert!(!dir.exists() && !place.registered("t1").await);
+    assert!(!entry(&place, &dir).still_registered);
+
+    // The project is not there: its drive is not plugged in.
+    let dir = detached(place.dir("t2").await).await;
+    let away = place.ws.with_extension("away");
+    fs::rename(&*place.ws, &away).unwrap();
+    let report = place.look(&dir).await;
+    assert!(report.unclear.iter().any(|why| why.contains("项目现在也够不着")), "{report:?}");
+    crate::logging::taken_for_test();
+    let rest = place.trees.remove(&place.item(&dir), &yes()).await.unwrap().unwrap();
+    assert!(rest.contains("登记可能还留着") && rest.contains("够不着") && rest.contains("接上以后可以再看一遍"), "{rest}");
+    assert!(crate::logging::taken_for_test().iter().any(|line| line["message"].as_str().unwrap().contains("登记可能还在")));
+    let one = entry(&place, &dir);
+    assert_eq!((one.state, one.still_registered), (State::Removed, true));
+    assert_eq!(one.note, Some(format!("文件夹删掉了；{rest}")));
+    // Once more while it is away: there is nothing to delete, and that is said.
+    let kept = place.trees.remove(&one.item(), &yes()).await.unwrap_err();
+    assert!(kept.contains("没有删：文件夹已经不在了；它的项目现在也够不着"), "{kept}");
+    assert_eq!((entry(&place, &dir).state, entry(&place, &dir).still_registered), (State::Gone, true));
+    // Plugged in again.
+    fs::rename(&away, &*place.ws).unwrap();
+    let report = look(&entry(&place, &dir).item()).await;
+    assert!(report.lost.iter().any(|said| said.contains("有提交不在任何分支上")), "{report:?}");
+    // Whose registration changed since is not dropped either.
+    let own = place.ws.join(".git/worktrees/t2");
+    fs::write(own.join("ORIG_HEAD"), "x\n").unwrap();
+    let kept = place.trees.remove(&place.item(&dir), &to(&report)).await.unwrap_err();
+    assert!(kept.contains("又变了") && own.exists(), "{kept}");
+    let report = place.look(&dir).await;
+    assert_eq!(place.trees.remove(&place.item(&dir), &to(&report)).await, Ok(None));
+    assert!(!own.exists());
+    assert_eq!((entry(&place, &dir).state, entry(&place, &dir).still_registered), (State::Removed, false));
+
+    // Nobody knows whose it is.
+    let dir = place.dir("t3").await;
+    fs::remove_file(dir.join(".git")).unwrap();
+    let rest = place.trees.remove(&Item { path: dir.clone(), repository: None }, &yes()).await.unwrap().unwrap();
+    assert!(rest.contains("不知道它属于哪个项目") && place.registered("t3").await, "{rest}");
+}
+
+/// Of a deletion that fails it is told whether something is gone.
+#[tokio::test]
+async fn a_deletion_that_fails_says_how_far_it_came() {
+    /// Lets nobody delete what is in the folder, or everybody again. `false`: this user can all the same (root).
+    fn fixed(dir: &Path, yes: bool) -> bool {
+        #[cfg(unix)]
+        fs::set_permissions(dir, std::os::unix::fs::PermissionsExt::from_mode(if yes { 0o500 } else { 0o700 })).unwrap();
+        #[cfg(windows)]
+        for (at, right) in [(dir.join("stuck.txt"), "DE"), (dir.to_path_buf(), "DC")] {
+            let deny = format!("*S-1-1-0:({right})");
+            let how: &[&str] = if yes { &["/deny", &deny] } else { &["/remove:d", "*S-1-1-0"] };
+            assert!(std::process::Command::new("icacls").arg(at).args(how).output().unwrap().status.success());
+        }
+        !yes || cfg!(windows) || fs::write(dir.join("probe"), "x").is_err()
+    }
+    let place = Place::new("wr-half").await;
+    let dir = place.dir("t1").await;
+    let going = dir.with_file_name("t1.deleting");
+    fs::create_dir(dir.join("z")).unwrap();
+    fs::write(dir.join("z/stuck.txt"), "work\n").unwrap();
+    // Something of it went first.
+    meanwhile::set_last(|_, going| fs::remove_file(going.join("a.txt")).unwrap());
+    if !fixed(&dir.join("z"), true) {
+        return;
+    }
+    let kept = place.trees.remove(&place.item(&dir), &yes()).await.unwrap_err();
+    assert!(kept.contains("没有删干净，剩下的在 t1.deleting"), "{kept}");
+    assert!(going.join("z/stuck.txt").exists() && place.registered("t1").await);
+    for again in [false, true] {
+        let one = entry(&place, &dir);
+        assert_eq!((one.state, one.now_at.as_ref(), one.touched), (State::Half, Some(&going), true));
+        if !again {
+            // It fails once more, and is what it was.
+            let held = Outsider::start(&going);
+            let kept = place.trees.remove(&one.item(), &yes()).await.unwrap_err();
+            assert!(kept.contains("没有删：有程序正在用它"), "{kept}");
+            drop(held);
+        }
+    }
+    fixed(&going.join("z"), false);
+    assert_eq!(place.trees.remove(&entry(&place, &dir).item(), &yes()).await, Ok(None));
+    assert!(!going.exists() && !place.registered("t1").await);
+
+    // Nothing of it went: that is no half of it.
+    let dir = place.dir("t2").await;
+    for file in fs::read_dir(&dir).unwrap().flatten().filter(|file| file.file_name() != ".git") {
+        let path = file.path();
+        if path.is_dir() { fs::remove_dir_all(path).unwrap() } else { fs::remove_file(path).unwrap() }
+    }
+    fs::write(dir.join("stuck.txt"), "work\n").unwrap();
+    fs::remove_file(dir.join(".git")).unwrap();
+    fixed(&dir, true);
+    let before = contents(&dir);
+    let kept = place.trees.remove(&place.item(&dir), &yes()).await.unwrap_err();
+    let at = if dir.exists() { dir.clone() } else { dir.with_file_name("t2.deleting") };
+    assert!(contents(&at).len() == before.len() && place.registered("t2").await, "{kept}");
+    fixed(&at, false);
+    assert!(!kept.contains("没有删干净"), "{kept}");
+    let one = entry(&place, &dir);
+    assert_eq!((one.state, one.touched, one.place()), (State::Left, false, at.as_path()));
+}
+
+/// One at a time: each is put down, deleted and told by itself.
+#[tokio::test]
+async fn a_whole_conversation_is_not_one_thing_to_delete() {
+    let place = Place::new("wr-whole").await;
+    let dir = place.dir("t1").await;
+    let session = dir.parent().unwrap().to_path_buf();
+    let kept = place.trees.remove(&place.item(&session), &yes()).await.unwrap_err();
+    assert!(kept.contains("要一个一个删") && dir.join("a.txt").exists(), "{kept}");
+    assert_eq!(place.trees.list_of_leftovers().read().unwrap(), vec![], "nothing was begun");
+    // A file or a link there instead is one thing.
+    let stray = place.trees.base().join("notes.md");
+    fs::write(&stray, "work\n").unwrap();
+    let report = place.look(&stray).await;
+    assert!(!report.nothing() && report.seen.is_some(), "{report:?}");
+    // But not when it is a folder by the time it goes.
+    fs::remove_file(&stray).unwrap();
+    fs::create_dir(&stray).unwrap();
+    let list = place.trees.list_of_leftovers();
+    let failed = delete(&place.item(&stray), &yes(), true, &list).await.unwrap_err();
+    assert!(matches!(failed, Failed::Untouched(..)) && stray.is_dir());
+    fs::remove_dir(&stray).unwrap();
+    fs::write(&stray, "work\n").unwrap();
+    assert_eq!(place.trees.remove(&place.item(&stray), &to(&place.look(&stray).await)).await, Ok(None));
+    assert!(!stray.exists());
+}
+
+/// What the user looked at is not there any more, though something of the same name is.
+#[tokio::test]
+async fn another_thing_of_the_same_name_stays() {
+    let place = Place::new("wr-swap").await;
+    let outside = test_dir("wr-swap-outside");
+    fs::write(outside.join("precious.txt"), "work\n").unwrap();
+    let dir = place.dir("t1").await;
+    let report = place.look(&dir).await;
+    let kept_aside = place.data.join("aside");
+    fs::rename(&dir, &kept_aside).unwrap();
+    for link in [true, false] {
+        if link {
+            dir_link(&dir, &outside)
+        } else {
+            fs::write(&dir, "work\n").unwrap()
+        }
+        let kept = place.trees.remove(&place.item(&dir), &to(&report)).await.unwrap_err();
+        assert!(kept.contains("变成了别的东西") && dir.symlink_metadata().is_ok(), "{kept}");
+        // Itself, when that is what the user looked at. The registration is not a part of it.
+        let now = place.look(&dir).await;
+        assert!(now.stays.iter().any(|said| said.contains("登记会留着")), "{now:?}");
+        let rest = place.trees.remove(&place.item(&dir), &to(&now)).await.unwrap().unwrap();
+        assert!(rest.contains("登记还留着") && place.registered("t1").await, "{rest}");
+        assert!(dir.symlink_metadata().is_err() && outside.join("precious.txt").exists());
+    }
+
+    // The same size, and the time of the last write set back.
+    let dir = place.dir("t2").await;
+    let file = dir.join("a.txt");
+    let old = fs::metadata(&file).unwrap();
+    let report = place.look(&dir).await;
+    std::thread::sleep(std::time::Duration::from_millis(30));
+    fs::write(&file, "z".repeat(old.len() as usize)).unwrap();
+    fs::File::options().write(true).open(&file).unwrap().set_modified(old.modified().unwrap()).unwrap();
+    let kept = place.trees.remove(&place.item(&dir), &to(&report)).await.unwrap_err();
+    assert!(kept.contains("又变了") && file.exists(), "{kept}");
+}
+
+#[tokio::test]
+async fn an_entry_is_struck_out_only_when_nothing_is_there() {
+    let place = Place::new("wr-strike").await;
+    let (dir, other) = (place.dir("t1").await, place.dir("t2").await);
+    let one = |place: &Place| place.trees.list_of_leftovers().read().unwrap().len();
+    // One that is there: a deletion that did not succeed put it on the list.
+    let held = Outsider::start(&dir);
+    place.trees.remove(&place.item(&dir), &yes()).await.unwrap_err();
+    drop(held);
+    assert!(place.trees.strike_out(&dir, &yes()).await.unwrap_err().contains("文件夹还在"));
+    let aside = dir.with_file_name("t1.af-probe-1-0");
+    fs::rename(&dir, &aside).unwrap();
+    assert!(place.trees.strike_out(&dir, &yes()).await.unwrap_err().contains("现在叫 t1.af-probe-1-0"));
+    fs::rename(&aside, &dir).unwrap();
+    place.trees.remove(&place.item(&other), &yes()).await.unwrap();
+    assert_eq!(one(&place), 2);
+    // One that goes just now.
+    let list = place.trees.list_of_leftovers();
+    let (run, at_it) = list.begin_run().unwrap();
+    let of = other.clone();
+    let busy = move |all: &mut Vec<Leftover>| {
+        let one = all.iter_mut().find(|one| one.path == of).unwrap();
+        (one.state, one.run) = (State::Removing, Some(run));
+    };
+    list.change(busy).unwrap();
+    assert!(place.trees.strike_out(&other, &yes()).await.unwrap_err().contains("正在删它"));
+    drop(at_it);
+    let before = contents(place.trees.base());
+    crate::logging::taken_for_test();
+    place.trees.strike_out(&other, &yes()).await.unwrap();
+    assert!(crate::logging::taken_for_test().iter().any(|line| line["message"].as_str().unwrap().contains("划掉了一条")));
+    assert!(one(&place) == 1 && contents(place.trees.base()) == before);
+    assert!(place.trees.strike_out(&other, &yes()).await.unwrap_err().contains("没有这一条"));
+    // One whose conversation is there again is no leftover, though its folder is there.
+    list.change(|all| all[0].state = State::Used).unwrap();
+    place.trees.strike_out(&dir, &yes()).await.unwrap();
+    assert!(one(&place) == 0 && dir.exists());
+}
+
+/// When the user deletes a conversation: one after the other, and nothing behind a link.
+#[tokio::test]
+async fn a_conversation_goes_folder_by_folder() {
+    let place = Place::new("wr-session").await;
+    let outside = test_dir("wr-session-outside");
+    let theirs = place.member("s2", "t0").await.execution_path;
+    fs::rename(theirs.parent().unwrap(), outside.join("s2")).unwrap();
+    dir_link(&place.trees.base().join("s2"), &outside.join("s2"));
+    place.trees.cleanup_session("s2", &yes()).await;
+    assert!(outside.join("s2/t0/a.txt").exists(), "a conversation that is a link is not looked behind");
+
+    let (one, two) = (place.dir("t1").await, place.dir("t2").await);
+    let quarantined = place.member("s1", "t3").await;
+    place.quarantine(&quarantined).await;
+    let aside = quarantined.execution_path.with_file_name("t3.af-probe-1-0");
+    fs::rename(&quarantined.execution_path, &aside).unwrap();
+    place.trees.cleanup_session("s1", &yes()).await;
+    assert!(!one.exists() && !two.exists());
+    assert!(aside.join("a.txt").exists() && place.registered("t3").await, "quarantined under whichever name");
+    let all = place.trees.list_of_leftovers().read().unwrap();
+    assert_eq!(all.iter().map(|one| one.state).collect::<Vec<_>>(), [State::Removed; 2], "{all:?}");
 }

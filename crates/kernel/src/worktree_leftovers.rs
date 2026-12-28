@@ -179,7 +179,24 @@ pub(super) fn whereabouts(dir: &Path) -> Whereabouts {
             Err(e) => return Whereabouts::Unknown(format!("有的内容读不了：{e}")),
         }
     }
-    Whereabouts::Gone
+    // It may have got its name back while the others were read.
+    match is_there(dir) {
+        Ok(true) => Whereabouts::Here,
+        Ok(false) => Whereabouts::Gone,
+        Err(why) => Whereabouts::Unknown(why),
+    }
+}
+
+/// [`whereabouts`] of the folder that has or had the name `dir`, also when that is one a stop left it under.
+pub(super) fn now_at(dir: &Path) -> Whereabouts {
+    let plain = dir.with_file_name(plain_name(&name_of(dir)));
+    match whereabouts(dir) {
+        Whereabouts::Gone if plain != dir => match whereabouts(&plain) {
+            Whereabouts::Here => Whereabouts::As(plain),
+            other => other,
+        },
+        other => other,
+    }
 }
 
 pub(super) fn some<T: AsRef<str>>(names: &[T]) -> String {
@@ -216,6 +233,31 @@ pub(super) async fn registration(dir: &Path) -> Result<(PathBuf, PathBuf), Strin
             Err(format!("它的 .git 指向的登记属于别的文件夹（{at}），没法确认有没有别处没有的成果"))
         }
     }
+}
+
+/// The git folder of the project of `item`, and what is registered there for the folder. This is for when the folder
+/// cannot say it itself.
+pub(super) async fn by_the_project(item: &Item) -> Result<(PathBuf, Vec<PathBuf>), String> {
+    let Some(repository) = &item.repository else {
+        return Err("不知道它属于哪个项目，没法确认项目仓库里还有没有它的登记和成果".into());
+    };
+    if !repository.is_dir() {
+        let place = repository.display();
+        return Err(format!("它的项目现在也够不着（{place}），没法确认项目仓库里还有没有它的登记和成果；接上以后可以再看一遍"));
+    }
+    let common = common_of(repository).await?;
+    let all = disk::registrations(&common, &item.path)?;
+    Ok((common, all))
+}
+
+/// What goes in the project's repository when `item` is deleted, as [`by_the_project`].
+pub(super) async fn registered_as(item: &Item) -> Result<(PathBuf, Vec<PathBuf>), String> {
+    if is_there(&item.path.join(".git"))?
+        && let Ok((own, common)) = registration(&item.path).await
+    {
+        return Ok((common, vec![own]));
+    }
+    by_the_project(item).await
 }
 
 /// The repositories of submodules that git keeps in the registration `own`: a member's commits there are nowhere else.
@@ -375,7 +417,18 @@ pub async fn look(item: &Item) -> Report {
     match fs::symlink_metadata(literal(dir)) {
         Ok(meta) if meta.is_dir() => {}
         Ok(_) => {
-            report.unclear.push("它不是普通的文件夹".into());
+            report.unclear.push("它不是普通的文件夹，是一个文件或联接：删的只是它自己，联接指向的地方不动".into());
+            match disk::alone(dir) {
+                Ok(it) => report.seen = disk::print(vec![it]).await,
+                Err(why) => report.unclear.push(why),
+            }
+            if item.repository.is_some() {
+                match by_the_project(item).await {
+                    Ok((_, own)) if own.is_empty() => {}
+                    Ok(_) => report.stays.push("它在项目仓库里的登记会留着；它自己没了以后可以再看、再删一次".into()),
+                    Err(why) => report.unclear.push(why),
+                }
+            }
             return report;
         }
         Err(e) if e.kind() == io::ErrorKind::NotFound => return look_for(item).await,
@@ -388,6 +441,7 @@ pub async fn look(item: &Item) -> Report {
     let files = disk::walked(dir).await;
     report.unclear.extend(files.unclear.iter().cloned());
     let mut seen = vec![files.clone()];
+    let mut asked = false;
     match is_there(&dir.join(".git")) {
         Err(why) => report.unclear.push(why),
         Ok(false) => {
@@ -399,6 +453,7 @@ pub async fn look(item: &Item) -> Report {
         Ok(true) => match registration(dir).await {
             Err(why) => report.unclear.push(why),
             Ok((own, common)) => {
+                asked = true;
                 let git_dir = dir.join(".git");
                 let records = disk::walked(&own).await;
                 let at = Place { dir, git_dir: &git_dir, own: &own, common: &common, branch: own_branch(dir) };
@@ -415,6 +470,10 @@ pub async fn look(item: &Item) -> Report {
             }
         },
     }
+    if !asked {
+        // What a deletion that stopped has left, for one: `.git` may go first.
+        seen.extend(registered_still(item, &mut report).await);
+    }
     report.seen = disk::print(seen).await;
     report
 }
@@ -428,7 +487,7 @@ pub(super) fn without_place(mut records: Walked) -> Walked {
 /// [`look`] when the folder is not there any more: what the project still has registered for it.
 async fn look_for(item: &Item) -> Report {
     let mut report = Report::default();
-    match whereabouts(&item.path) {
+    match now_at(&item.path) {
         Whereabouts::Gone => {}
         Whereabouts::As(at) => {
             report.unclear.push(format!("它没有不在：上次停在半路，它现在叫 {}", name_of(&at)));
@@ -443,45 +502,49 @@ async fn look_for(item: &Item) -> Report {
             return report;
         }
     }
-    let Some(repository) = &item.repository else {
-        report.unclear.push("文件夹已经不在了，也不知道它属于哪个项目，没法确认项目仓库里还有没有它的成果".into());
-        return report;
-    };
-    if !repository.is_dir() {
-        let place = repository.display();
-        report.unclear.push(format!("文件夹已经不在了，它的项目现在也够不着（{place}），没法确认项目仓库里还有没有它的成果"));
-        return report;
+    let told = report.unclear.len();
+    let seen = registered_still(item, &mut report).await;
+    // Without the project there is nothing to say yes to.
+    if !seen.is_empty() || report.unclear.len() == told {
+        report.seen = disk::print(seen).await;
     }
-    let told = registered_still(repository, &item.path, &mut report).await;
-    report.note(told);
     report
 }
 
-async fn registered_still(repository: &Path, dir: &Path, report: &mut Report) -> Result<(), String> {
-    let common = common_of(repository).await?;
+/// What the project has registered for `item`, asked without the folder.
+async fn registered_still(item: &Item, report: &mut Report) -> Vec<Walked> {
     let mut seen = Vec::new();
-    for own in disk::registrations(&common, dir)? {
-        let records = disk::walked(&own).await;
-        let at = Place { dir: repository, git_dir: &own, own: &own, common: &common, branch: own_branch(dir) };
+    let (common, all) = match by_the_project(item).await {
+        Ok(found) => found,
+        Err(why) => {
+            report.unclear.push(why);
+            return seen;
+        }
+    };
+    // It is there: by_the_project has asked it.
+    let repository = item.repository.as_deref().unwrap_or(&common);
+    for own in &all {
+        let records = disk::walked(own).await;
+        let at = Place { dir: repository, git_dir: own, own, common: &common, branch: own_branch(&item.path) };
         recorded(&at, &records, report).await;
         // What was added and not committed is only in the index of the work tree.
-        let added = ask(repository, &own, &["diff-index", "--cached", "--name-only", "-z", "HEAD"]).await;
+        let added = ask(repository, own, &["diff-index", "--cached", "--name-only", "-z", "HEAD"]).await;
         match added {
             Ok(added) if added.is_empty() => {}
             Ok(added) => {
                 let added: Vec<&str> = added.split_terminator('\0').collect();
-                report.lost.push(format!("文件夹已经不在了，但它的登记里有 git add 过、没提交的文件：{}", some(&added)));
+                report.lost.push(format!("它在项目仓库里的登记有 git add 过、没提交的文件：{}", some(&added)));
             }
             Err(why) => report.unclear.push(why),
         }
         seen.push(without_place(records));
     }
-    if seen.is_empty() {
-        let at = Place { dir: repository, git_dir: &common, own: &common, common: &common, branch: own_branch(dir) };
-        unmerged(&at, Vec::new(), &[], report).await?;
+    if all.is_empty() {
+        let at = Place { dir: repository, git_dir: &common, own: &common, common: &common, branch: own_branch(&item.path) };
+        let told = unmerged(&at, Vec::new(), &[], report).await;
+        report.note(told);
     }
-    report.seen = disk::print(seen).await;
-    Ok(())
+    seen
 }
 
 #[cfg(test)]

@@ -7,26 +7,59 @@ use crate::util::now_ms;
 #[derive(Debug, Clone)]
 pub struct Confirmed {
     at: i64,
-    seen: Option<String>,
+    to: To,
+}
+
+/// What the user said yes to.
+#[derive(Debug, Clone, PartialEq)]
+pub enum To {
+    /// What a [`crate::worktree::leftovers::Report`] showed; its `seen`. What changed since stays.
+    Seen(String),
+    /// All of it, whatever that is.
+    Whatever,
 }
 
 impl Confirmed {
-    /// `seen` is that of the [`crate::worktree::leftovers::Report`] the user said yes to: what changed since stays.
-    /// `None`: the user said yes to whatever is there.
-    pub(super) fn by_the_user(seen: Option<String>) -> Confirmed {
-        Confirmed { at: now_ms(), seen }
+    /// The user read a report and said yes to that. `seen` is the one of the report; `None` for anything else: a report
+    /// without one did not see everything, and nobody can say yes to it.
+    #[cfg_attr(not(test), allow(dead_code))] // For the window that offers to delete leftovers (WP1-UI).
+    pub(super) fn to_what_was_seen(seen: &str) -> Option<Confirmed> {
+        let whole = seen.len() == 64 && seen.bytes().all(|b| b.is_ascii_hexdigit());
+        whole.then(|| Confirmed { at: now_ms(), to: To::Seen(seen.to_string()) })
     }
 
+    /// The user deletes the whole of something, and was told that all that is in it goes.
+    pub(super) fn to_whatever_is_there() -> Confirmed {
+        Confirmed { at: now_ms(), to: To::Whatever }
+    }
+
+    /// To `seen` of a report, or to whatever is there.
     #[cfg(test)]
     pub(crate) fn in_a_test(seen: Option<String>) -> Confirmed {
-        Confirmed::by_the_user(seen)
+        seen.map_or_else(Confirmed::to_whatever_is_there, |seen| Confirmed::to_what_was_seen(&seen).unwrap())
     }
 
     pub fn at(&self) -> i64 {
         self.at
     }
 
-    pub fn seen(&self) -> Option<&str> {
-        self.seen.as_deref()
+    pub fn to(&self) -> &To {
+        &self.to
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A look that did not see everything must not end up as a yes to everything.
+    #[test]
+    fn what_was_not_seen_whole_is_no_yes() {
+        for seen in ["", "null", "undefined", &"0".repeat(63), &"x".repeat(64)] {
+            assert!(Confirmed::to_what_was_seen(seen).is_none(), "{seen}");
+        }
+        let seen = "0a".repeat(32);
+        assert_eq!(Confirmed::to_what_was_seen(&seen).unwrap().to(), &To::Seen(seen));
+        assert_eq!(Confirmed::to_whatever_is_there().to(), &To::Whatever);
     }
 }

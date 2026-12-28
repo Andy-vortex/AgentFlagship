@@ -18,7 +18,7 @@ use tokio::task::JoinHandle;
 
 use super::Worktrees;
 use super::leftovers::{Kept, Whereabouts, being_probed, name_of, plain_name, whereabouts};
-use super::list::{Leftover, List, State, this_run};
+use super::list::{Leftover, List, State};
 use crate::logging;
 use crate::server::Shared;
 use crate::util::now_ms;
@@ -143,10 +143,16 @@ fn settle(one: &mut Leftover) {
         _ => None,
     };
     one.run = None;
+    // What it was before a deletion that stopped, or is after it.
+    let left = if one.touched { State::Half } else { State::Left };
     match place {
+        Whereabouts::Gone if stopped && one.touched => {
+            (one.state, one.still_registered) = (State::Gone, true);
+            one.note = Some("删的时候程序停了；文件夹已经不在了，项目仓库里可能还有它的登记".into());
+        }
         Whereabouts::Gone if stopped => {
             one.state = State::Gone;
-            one.note = Some("删的时候程序停了；文件夹已经不在了，项目仓库里可能还有它的登记".into());
+            one.note = Some("用户确认过要删，还没动它程序就停了；现在文件夹已经不在了，不是程序删的".into());
         }
         Whereabouts::Gone if matches!(one.state, State::Left | State::Half | State::Used) => {
             one.state = State::Gone;
@@ -154,33 +160,43 @@ fn settle(one: &mut Leftover) {
         }
         Whereabouts::Gone => {}
         Whereabouts::Unknown(why) => {
-            one.state = if stopped { State::Half } else { one.state };
+            one.state = if stopped { left } else { one.state };
             one.note = Some(format!("现在看不到它：{why}"));
         }
+        Whereabouts::Here | Whereabouts::As(_) if stopped && !one.touched => {
+            one.state = left;
+            let name = name_of(one.place());
+            one.note = Some(format!("用户确认过要删，还没动它程序就停了；东西都在 {name}，不会自动接着删"));
+        }
         Whereabouts::Here | Whereabouts::As(_) if stopped => {
-            one.state = State::Half;
+            one.state = left;
             one.note = Some(format!("上次删到一半停了，剩下的在 {}；不会自动接着删", name_of(one.place())));
         }
         Whereabouts::Here | Whereabouts::As(_) => {
             if matches!(one.state, State::Gone | State::Removed) {
-                one.state = State::Left;
-                one.note = None;
+                (one.state, one.note, one.still_registered) = (left, None, false);
             }
         }
     }
 }
 
 /// Puts `found` on the list and says of what is there already how it is now.
-pub(super) fn enter(all: &mut Vec<Leftover>, found: Vec<Found>, sessions: Option<&HashSet<String>>, worktrees: &Path) -> Counted {
-    let ours = |one: &Leftover| one.state == State::Removing && one.run.as_deref() == Some(this_run());
+pub(super) fn enter(all: &mut Vec<Leftover>, found: Vec<Found>, sessions: Option<&HashSet<String>>, worktrees: &Worktrees) -> Counted {
+    // Those that somebody deletes right now, this program or another with the same data folder, are not touched.
+    let list = worktrees.list_of_leftovers();
+    let busy: Vec<bool> = all.iter().map(|one| list.under_way(one)).collect();
+    let busy = |at: usize| busy.get(at) == Some(&true);
     let mut by_key: HashMap<Vec<String>, usize> = all.iter().enumerate().map(|(at, one)| (path_key(&one.path), at)).collect();
     let mut again = HashSet::new();
     for one in found {
         let key = path_key(&one.path);
         let at = *by_key.entry(key).or_insert_with(|| {
             // `<worktrees>/<session>/<thread>`; a candidate has neither.
-            let inside: Vec<String> =
-                one.path.strip_prefix(worktrees).map(|p| p.iter().map(|n| n.to_string_lossy().into_owned()).collect()).unwrap_or_default();
+            let inside: Vec<String> = one
+                .path
+                .strip_prefix(worktrees.base())
+                .map(|p| p.iter().map(|n| n.to_string_lossy().into_owned()).collect())
+                .unwrap_or_default();
             let (session, thread) = if inside.len() == 2 { (Some(&inside[0]), Some(&inside[1])) } else { (None, None) };
             all.push(Leftover {
                 path: one.path.clone(),
@@ -194,12 +210,14 @@ pub(super) fn enter(all: &mut Vec<Leftover>, found: Vec<Found>, sessions: Option
                 note: None,
                 confirmed_at: None,
                 run: None,
+                touched: false,
+                still_registered: false,
             });
             all.len() - 1
         });
         again.insert(at);
         let entry = &mut all[at];
-        if ours(entry) {
+        if busy(at) {
             continue;
         }
         entry.why = one.why;
@@ -210,7 +228,7 @@ pub(super) fn enter(all: &mut Vec<Leftover>, found: Vec<Found>, sessions: Option
     }
     let mut counted = Counted::default();
     for (at, one) in all.iter_mut().enumerate() {
-        if !ours(one) {
+        if !busy(at) {
             settle(one);
             let known = sessions.zip(one.session.as_ref()).is_some_and(|(ids, id)| ids.contains(id));
             if !again.contains(&at) && known && one.state == State::Left {
@@ -225,6 +243,12 @@ pub(super) fn enter(all: &mut Vec<Leftover>, found: Vec<Found>, sessions: Option
         }
     }
     counted
+}
+
+/// The conversations `ids` of the database, and those whose folder came after `before`, the names there were when the
+/// database was asked: they have just begun, and it is not asked twice.
+fn in_use(ids: Vec<String>, before: &HashSet<String>, now: HashSet<String>) -> HashSet<String> {
+    ids.into_iter().chain(now.into_iter().filter(|name| !before.contains(name))).collect()
 }
 
 /// Called once by `main` after the app state exists. The quarantine list is pointed at the database first; the rest
@@ -246,11 +270,7 @@ pub fn list_on_start(state: &Shared, worktrees: Worktrees, elsewhere: JoinHandle
         if let Err(error) = &sessions {
             logging::warn("WORKTREE", "读不到对话列表，没法认出不再使用的成员工作目录", json!({ "error": error.message }));
         }
-        let sessions: Option<HashSet<String>> = sessions.ok().map(|ids| {
-            // The conversations are not asked for twice: whose folder came after the first look has just begun.
-            let new = worktrees.session_names().into_iter().filter(|name| !before.contains(name));
-            ids.into_iter().chain(new.collect::<Vec<_>>()).collect()
-        });
+        let sessions: Option<HashSet<String>> = sessions.ok().map(|ids| in_use(ids, &before, worktrees.session_names()));
         let elsewhere = elsewhere.await.unwrap_or_default();
         let done = tokio::task::spawn_blocking(move || {
             let mut scan = worktrees.unused(sessions.as_ref(), quarantined);
@@ -276,8 +296,9 @@ fn put_down(worktrees: &Worktrees, scan: Scan, sessions: Option<&HashSet<String>
     if !scan.unread.is_empty() {
         said.push((true, "有的成员工作目录看不进去，没有列进清单".into(), json!({ "why": scan.unread })));
     }
-    match list.change(|all| enter(all, scan.found, sessions, worktrees.base())) {
-        Ok(now) if now == Counted::default() => {}
+    match list.change(|all| enter(all, scan.found, sessions, worktrees)) {
+        // What is gone is only on the list.
+        Ok(now) if now.left + now.half == 0 => {}
         Ok(now) => {
             let half = if now.half > 0 { format!("（其中 {} 个上次删到一半）", now.half) } else { String::new() };
             let many = now.left + now.half;
