@@ -1,0 +1,400 @@
+//! What a start does with the folders of members: real repositories, real folders, a real database.
+
+use std::time::{Duration, Instant};
+
+use super::super::leftovers::tests::{commit, contents, run, shut};
+use super::super::tests::repo;
+use super::*;
+use crate::repo as store;
+use crate::routes::confirmed::Confirmed;
+use crate::util::{TestDir, dir_link, test_dir};
+use crate::worktree_quarantine::{Kind, Quarantine, Target, tests::test_state};
+
+/// What `main` does with the work trees at a start, on the database as it is in `data`; the lines it logged about them.
+async fn start(data: &Path, ws: &Path) -> Vec<Value> {
+    let state: Shared = test_state(data);
+    let workspace = ws.to_string_lossy().into_owned();
+    state.db.call(move |conn| store::ensure_default_session(conn, &workspace, "claude")).await.unwrap();
+    listed_by(&state, data, vec![]).await
+}
+
+async fn listed_by(state: &Shared, data: &Path, elsewhere: Vec<Kept>) -> Vec<Value> {
+    let trees = Worktrees::new(data);
+    crate::logging::taken_for_test();
+    list_on_start(state, trees, tokio::spawn(async move { elsewhere })).await.unwrap();
+    state.db.close();
+    crate::logging::taken_for_test().into_iter().filter(|line| line["component"] == "WORKTREE").collect()
+}
+
+fn list(data: &Path) -> Vec<Leftover> {
+    List::of(data).read().unwrap()
+}
+
+fn entry(data: &Path, dir: &Path) -> Leftover {
+    let all = list(data);
+    let same: Vec<&Leftover> = all.iter().filter(|one| path_key(&one.path) == path_key(dir)).collect();
+    assert_eq!(same.len(), 1, "{}: {all:?}", dir.display());
+    same[0].clone()
+}
+
+fn summary(lines: &[Value]) -> String {
+    let said: Vec<&str> = lines.iter().filter_map(|line| line["message"].as_str()).filter(|said| said.contains("没有动它们")).collect();
+    assert_eq!(said.len(), 1, "{lines:?}");
+    said[0].to_string()
+}
+
+/// All of the data folder but the list and the log, and what git has.
+fn everything(data: &Path, ws: &Path) -> Vec<std::collections::BTreeMap<PathBuf, Option<Vec<u8>>>> {
+    let trees = data.join("worktrees");
+    let refs = ["refs", "worktrees"].map(|name| contents(&ws.join(".git").join(name)));
+    [contents(&trees)].into_iter().chain(refs).collect()
+}
+
+fn lose_the_database(data: &Path) {
+    for file in fs::read_dir(data).unwrap().flatten() {
+        if file.file_name().to_string_lossy().starts_with("history.db") {
+            fs::remove_file(file.path()).unwrap();
+        }
+    }
+}
+
+struct Started {
+    ws: TestDir,
+    data: TestDir,
+    trees: Worktrees,
+    known: String,
+}
+
+/// A data folder with one conversation, which has the member `t0`.
+async fn started(label: &str) -> Started {
+    let (ws, data) = (repo(label).await, test_dir(&format!("{label}-data")));
+    let state = test_state(&data);
+    let workspace = ws.to_string_lossy().into_owned();
+    let session = state.db.call(move |conn| store::ensure_default_session(conn, &workspace, "claude")).await.unwrap();
+    let known = session["id"].as_str().unwrap().to_string();
+    let trees = Worktrees::new(&data);
+    trees.prepare(&state.db, &ws, &known, "t0", Some("HEAD")).await.unwrap();
+    state.db.close();
+    Started { ws, data, trees, known }
+}
+
+impl Started {
+    async fn member(&self, session: &str, thread: &str) -> PathBuf {
+        let (db, _dir) = super::super::tests::db("wu-member");
+        let made = self.trees.prepare(&db, &self.ws, session, thread, Some("HEAD")).await.unwrap().execution_path;
+        db.close();
+        made
+    }
+
+    async fn again(&self) -> Vec<Value> {
+        start(&self.data, &self.ws).await
+    }
+}
+
+/// This file may not have anything in it that deletes, renames, or runs git: see the head of `worktree_unused.rs`. What
+/// deletes takes a `Confirmed` besides, which cannot be made here.
+#[test]
+fn a_start_has_no_way_to_delete() {
+    let sources = [
+        ("worktree_unused.rs", include_str!("worktree_unused.rs")),
+        ("orphans.rs", include_str!("orchestrator/orphans.rs").split("#[cfg(test)]\nmod tests").next().unwrap()),
+    ];
+    for (name, source) in sources {
+        for (at, line) in source.lines().enumerate().filter(|(_, line)| !line.trim_start().starts_with("//")) {
+            for word in ["remove", "delete", "rename", "git(", "guard", "occupancy", "probe_", "Confirmed", "cleanup", "write(", "Command"]
+            {
+                // The word for how a deletion is told of.
+                assert!(!line.replace("State::Remove", "").contains(word), "{name}:{}: {word}: {line}", at + 1);
+            }
+        }
+    }
+    // And `main` has nothing to do with work trees but this.
+    let main = include_str!("main.rs");
+    let calls: Vec<&str> = main.lines().filter(|line| line.contains("worktree::")).map(str::trim).collect();
+    assert_eq!(calls, ["worktree::unused::list_on_start(&state, worktree::Worktrees::new(&data_dir), candidates);"]);
+    assert!(!main.contains("Confirmed"));
+}
+
+#[tokio::test]
+async fn a_result_outlives_the_database() {
+    let at = started("wu-lost").await;
+    let files = at.member(&at.known, "t1").await;
+    let commits = at.member(&at.known, "t2").await;
+    fs::write(files.join("a.txt"), "hours of work\n").unwrap();
+    fs::write(files.join("new.txt"), "more of it\n").unwrap();
+    commit(&commits, "committed.txt").await;
+    let before = everything(&at.data, &at.ws);
+
+    assert_eq!(at.again().await, Vec::<Value>::new(), "a known session is left alone");
+    assert!(everything(&at.data, &at.ws) == before && list(&at.data).is_empty());
+
+    lose_the_database(&at.data);
+    let lines = at.again().await;
+    assert!(everything(&at.data, &at.ws) == before, "nothing is lost with the database");
+    let said = summary(&lines);
+    assert!(said.contains("发现 3 个不再使用的成员工作目录") && said.contains(super::super::list::FILE), "{said}");
+    for dir in [&files, &commits] {
+        let one = entry(&at.data, dir);
+        assert_eq!((one.state, one.session.as_deref()), (State::Left, Some(at.known.as_str())));
+        assert!(one.why.contains("数据库可能丢了或换过"), "{one:?}");
+        assert_eq!(one.repository.map(|place| path_key(&place)), Some(path_key(&at.ws)));
+    }
+
+    // By the next start the new database knows a session with a work tree of its own: the others are on the list still.
+    let state = test_state(&at.data);
+    let new = state.db.call(|conn| store::list_sessions(conn)).await.unwrap()[0]["id"].as_str().unwrap().to_string();
+    at.trees.prepare(&state.db, &at.ws, &new, "t3", Some("HEAD")).await.unwrap();
+    let (before, was) = (everything(&at.data, &at.ws), entry(&at.data, &files));
+    listed_by(&state, &at.data, vec![]).await;
+    assert!(everything(&at.data, &at.ws) == before, "nor later");
+    let now = entry(&at.data, &files);
+    assert_eq!(now.why, "数据库里没有它的对话");
+    assert_eq!((now.found_at, list(&at.data).len()), (was.found_at, 3), "once, and since when");
+}
+
+/// Untouched folders too: a start does not look, and nobody said that they may go.
+#[tokio::test]
+async fn a_start_puts_down_what_nobody_uses_and_touches_nothing() {
+    let at = started("wu-start").await;
+    let (gone, listed) = (at.member("gone", "t1").await, at.member("gone", "t2").await);
+    let state = test_state(&at.data);
+    bind_database(&state);
+    let target = Target { path: listed.clone(), workspace_path: at.ws.to_path_buf(), branch_name: None, thread_id: None };
+    assert!(at.trees.quarantine(&target, Kind::Shutdown, "关机时退出仍未确认", &[]).await);
+    fs::create_dir(at.trees.base().join("empty")).unwrap();
+    let stray = at.trees.base().join("notes.md");
+    fs::write(&stray, "work\n").unwrap();
+    let before = everything(&at.data, &at.ws);
+    let candidate = Kept { path: std::env::temp_dir().join("agentoffice-run-none/checkout"), why: "它的项目现在够不着".into() };
+    let lines = listed_by(&state, &at.data, vec![candidate.clone()]).await;
+    assert!(everything(&at.data, &at.ws) == before, "no folder, no registration, no branch");
+    assert!(summary(&lines).contains("发现 3 个"), "{lines:?}");
+    assert_eq!(entry(&at.data, &gone).why, "数据库里没有它的对话");
+    assert_eq!(entry(&at.data, &listed).why, "在隔离清单里：关机时退出仍未确认");
+    assert!(entry(&at.data, &stray).why.contains("不是程序放在这里的文件"));
+    assert_eq!(entry(&at.data, &candidate.path).state, State::Gone);
+    assert_eq!(list(&at.data).len(), 4, "a session folder with nothing in it is none");
+
+    // The next one finds the same, and does not even write it down again.
+    let file = at.trees.list_of_leftovers().path().to_path_buf();
+    let written = fs::metadata(&file).unwrap().modified().unwrap();
+    std::thread::sleep(Duration::from_millis(30));
+    assert!(summary(&at.again().await).contains("发现 3 个"));
+    assert_eq!(fs::metadata(&file).unwrap().modified().unwrap(), written);
+
+    // One that went meanwhile is said to be gone, not left out; one whose conversation is back is no leftover.
+    run(&at.ws, &["worktree", "remove", "--force", &gone.to_string_lossy()]).await;
+    let state = test_state(&at.data);
+    state.db.call(|conn| Ok(conn.execute_batch("UPDATE sessions SET id = 'gone'")?)).await.unwrap();
+    listed_by(&state, &at.data, vec![]).await;
+    let one = entry(&at.data, &gone);
+    assert_eq!(one.state, State::Gone);
+    assert!(one.note.unwrap().contains("已经不在了"));
+    assert_eq!(entry(&at.data, &listed).state, State::Left, "quarantined is quarantined");
+    assert_eq!(entry(&at.data, &at.trees.base().join(&at.known).join("t0")).state, State::Left);
+    let state = test_state(&at.data);
+    let known = at.known.clone();
+    state.db.call(move |conn| Ok(conn.execute("UPDATE sessions SET id = ?1", [known])?)).await.unwrap();
+    listed_by(&state, &at.data, vec![]).await;
+    assert_eq!(entry(&at.data, &at.trees.base().join(&at.known).join("t0")).state, State::Used);
+}
+
+#[tokio::test]
+async fn sessions_that_cannot_be_read_make_no_folder_a_leftover() {
+    let at = started("wu-unread").await;
+    let dir = at.member("gone", "t1").await;
+    let half = at.member(&at.known, "t2").await;
+    fs::rename(&half, half.with_file_name("t2.deleting")).unwrap();
+    let state = test_state(&at.data);
+    state.db.call(|conn| Ok(conn.execute_batch("ALTER TABLE sessions RENAME TO elsewhere")?)).await.unwrap();
+    let lines = listed_by(&state, &at.data, vec![]).await;
+    assert!(dir.join("a.txt").exists());
+    assert!(lines.iter().any(|line| line["message"].as_str().unwrap().contains("读不到对话列表")), "{lines:?}");
+    // Whatever stopped in the middle says so itself.
+    assert_eq!(list(&at.data).len(), 1);
+    assert_eq!(entry(&at.data, &half).now_at, Some(half.with_file_name("t2.deleting")));
+}
+
+#[tokio::test]
+async fn one_session_that_cannot_be_read_is_not_left_out() {
+    let at = started("wu-one").await;
+    let state = test_state(&at.data);
+    state.db.call(|conn| Ok(conn.execute("UPDATE sessions SET id = CAST(id AS BLOB)", [])?)).await.unwrap();
+    let lines = listed_by(&state, &at.data, vec![]).await;
+    assert!(lines.iter().any(|line| line["message"].as_str().unwrap().contains("读不到对话列表")), "{lines:?}");
+    assert!(list(&at.data).is_empty());
+}
+
+/// A stop in the middle of a deletion or of a look whether a folder is in use, also in a conversation that is there.
+#[tokio::test]
+async fn a_folder_left_under_another_name_is_found_and_not_said_to_be_gone() {
+    let at = started("wu-half").await;
+    let mut dirs = Vec::new();
+    for (session, thread, ending) in
+        [("gone", "t1", ".af-probe-4321-0"), (at.known.as_str(), "t2", ".af-probe-4321-1"), (at.known.as_str(), "t3", ".deleting")]
+    {
+        let dir = at.member(session, thread).await;
+        let target = Target { path: dir.clone(), workspace_path: at.ws.to_path_buf(), branch_name: None, thread_id: None };
+        let state = test_state(&at.data);
+        bind_database(&state);
+        assert!(thread != "t1" || at.trees.quarantine(&target, Kind::Shutdown, "x", &[]).await);
+        state.db.close();
+        let aside = dir.with_file_name(format!("{thread}{ending}"));
+        fs::rename(&dir, &aside).unwrap();
+        dirs.push((dir, aside));
+    }
+    // One that this very program looks at just now.
+    let mine = at.member(&at.known, "t4").await;
+    fs::rename(&mine, mine.with_file_name(format!("t4.af-probe-{}-0", std::process::id()))).unwrap();
+    let before = everything(&at.data, &at.ws);
+    let lines = at.again().await;
+    assert!(summary(&lines).contains("发现 3 个"), "{lines:?}");
+    assert!(everything(&at.data, &at.ws) == before, "neither renamed nor unregistered");
+    for (dir, aside) in &dirs {
+        let one = entry(&at.data, dir);
+        assert_eq!((one.state, one.now_at.as_ref()), (State::Left, Some(aside)), "{one:?}");
+        assert!(super::super::leftovers::look(&one.item()).await.nothing());
+    }
+    // Its own name was taken again: they are two.
+    fs::create_dir(&dirs[2].0).unwrap();
+    at.again().await;
+    assert_eq!(entry(&at.data, &dirs[2].1).state, State::Left);
+}
+
+#[tokio::test]
+async fn a_list_that_cannot_be_read_holds_up_nothing_and_is_not_thrown_away() {
+    let at = started("wu-list").await;
+    let dir = at.member("gone", "t1").await;
+    let file = at.trees.list_of_leftovers().path().to_path_buf();
+    fs::write(&file, "{ no list").unwrap();
+    let lines = at.again().await;
+    assert!(summary(&lines).contains("发现 1 个"), "{lines:?}");
+    assert_eq!(entry(&at.data, &dir).state, State::Left);
+    let aside = lines.iter().find(|line| line["message"].as_str().unwrap().contains("残留清单坏了")).unwrap();
+    assert_eq!(fs::read_to_string(aside["fields"]["path"].as_str().unwrap()).unwrap(), "{ no list");
+
+    // One of a newer version is left as it is.
+    let newer = r#"{"version":2,"entries":{}}"#;
+    fs::write(&file, newer).unwrap();
+    let lines = at.again().await;
+    assert!(summary(&lines).contains("没能更新"), "{lines:?}");
+    assert_eq!(fs::read_to_string(&file).unwrap(), newer);
+    // And one that is a folder.
+    fs::remove_file(&file).unwrap();
+    fs::create_dir(&file).unwrap();
+    assert!(summary(&at.again().await).contains("没能更新"));
+    assert!(dir.join("a.txt").exists() && file.is_dir());
+}
+
+#[tokio::test]
+async fn folders_that_lead_elsewhere_are_not_looked_behind() {
+    let (data, outside) = (test_dir("wu-link"), test_dir("wu-link-outside"));
+    fs::create_dir_all(outside.join("t1")).unwrap();
+    let trees = Worktrees::with_quarantine(&data, Quarantine::memory());
+    fs::create_dir_all(trees.base().join("gone")).unwrap();
+    dir_link(&trees.base().join("gone/t2"), &outside);
+    dir_link(&trees.base().join("linked"), &outside);
+    let scan = trees.unused(Some(&HashSet::new()), vec![]);
+    let mut found: Vec<&PathBuf> = scan.found.iter().map(|one| &one.path).collect();
+    found.sort();
+    assert_eq!(found, [&trees.base().join("gone").join("t2"), &trees.base().join("linked")], "{scan:?}");
+}
+
+#[tokio::test]
+async fn a_folder_that_cannot_be_looked_into_is_told() {
+    let at = started("wu-shut").await;
+    let dir = at.member("gone", "t1").await;
+    let closed = shut(dir.parent().unwrap(), true);
+    let lines = at.again().await;
+    shut(dir.parent().unwrap(), false);
+    if closed {
+        let line = lines.iter().find(|line| line["message"].as_str().unwrap().contains("看不进去")).unwrap();
+        assert!(line["fields"]["why"][0].as_str().unwrap().contains("gone"), "{line}");
+        assert!(list(&at.data).is_empty());
+    }
+}
+
+/// A deletion that a stop came into is told as what it is, and nothing goes on with it.
+#[tokio::test]
+async fn a_deletion_that_stopped_in_the_middle_is_told_and_left() {
+    let at = started("wu-stop").await;
+    let mut dirs = Vec::new();
+    for thread in ["begun", "renamed", "partly", "gone"] {
+        dirs.push(at.member("gone", thread).await);
+    }
+    at.again().await;
+    // As the list and the folders are when the program is killed there.
+    let list_of = at.trees.list_of_leftovers();
+    let put_down = |all: &mut Vec<Leftover>| {
+        for one in all.iter_mut() {
+            (one.state, one.run, one.confirmed_at) = (State::Removing, Some("another run".into()), Some(7));
+        }
+    };
+    list_of.change(put_down).unwrap();
+    let going = |dir: &Path| dir.with_file_name(format!("{}.deleting", name_of(dir)));
+    for dir in &dirs[1..3] {
+        fs::rename(dir, going(dir)).unwrap();
+    }
+    fs::remove_file(going(&dirs[2]).join(".git")).unwrap();
+    fs::remove_dir_all(&dirs[3]).unwrap();
+    let before = everything(&at.data, &at.ws);
+    for _ in 0..2 {
+        let lines = at.again().await;
+        assert!(summary(&lines).contains("发现 3 个不再使用的成员工作目录（其中 3 个上次删到一半）"), "{lines:?}");
+        assert!(everything(&at.data, &at.ws) == before, "nothing goes on by itself");
+        for dir in &dirs[..3] {
+            let one = entry(&at.data, dir);
+            assert_eq!((one.state, one.confirmed_at), (State::Half, Some(7)), "{one:?}");
+            assert!(one.note.as_ref().unwrap().contains("删到一半停了"), "{one:?}");
+        }
+        assert_eq!(entry(&at.data, &dirs[1]).now_at, Some(going(&dirs[1])));
+        let last = entry(&at.data, &dirs[3]);
+        assert_eq!(last.state, State::Gone);
+        assert!(last.note.unwrap().contains("删的时候程序停了"));
+    }
+    // One that is being deleted right now is not touched by it.
+    let mine = |all: &mut Vec<Leftover>| {
+        let one = all.iter_mut().find(|one| one.path == dirs[0]).unwrap();
+        (one.state, one.run) = (State::Removing, Some(this_run().into()));
+    };
+    list_of.change(mine).unwrap();
+    at.again().await;
+    assert_eq!(entry(&at.data, &dirs[0]).state, State::Removing);
+    // The user may go on with it.
+    let one = entry(&at.data, &dirs[2]);
+    at.trees.remove(&one.item(), &Confirmed::in_a_test(None)).await.unwrap();
+    assert!(!going(&dirs[2]).exists());
+    assert_eq!(entry(&at.data, &dirs[2]).state, State::Removed);
+}
+
+#[tokio::test]
+async fn nothing_is_done_once_the_program_is_ending() {
+    let at = started("wu-end").await;
+    at.member("gone", "t1").await;
+    let state = test_state(&at.data);
+    state.orchestrator.shut_down();
+    let lines = listed_by(&state, &at.data, vec![]).await;
+    assert_eq!(lines, Vec::<Value>::new());
+    assert!(list(&at.data).is_empty());
+    assert_eq!(state.db.closed_call_count(), 0);
+}
+
+/// How long a start takes with many of them: `cargo test … -- --ignored a_start_with_many --nocapture`.
+#[tokio::test]
+#[ignore]
+async fn a_start_with_many() {
+    let at = started("wu-many").await;
+    for i in 0..500 {
+        fs::write(at.ws.join(format!("f{i}.txt")), format!("line {i}\n").repeat(200)).unwrap();
+    }
+    commit(&at.ws, "many.txt").await;
+    for i in 0..40 {
+        let dir = at.member("gone", &format!("m{i}")).await;
+        fs::write(dir.join("new.txt"), "work\n").unwrap();
+    }
+    for _ in 0..3 {
+        let began = Instant::now();
+        let lines = at.again().await;
+        println!("MANY 40 folders of 500 files: {:?}, {} lines", began.elapsed(), lines.len());
+    }
+}

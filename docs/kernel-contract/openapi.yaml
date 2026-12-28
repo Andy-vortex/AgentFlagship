@@ -3122,7 +3122,7 @@ paths:
             type: "string"
       responses:
         "200":
-          description: "Deleted for good. The work trees of the members are removed after the answer; one that changed meanwhile, or is in use or quarantined, is left where it is and the log (component `WORKTREE`) says why. The branches `agentoffice/<thread>` are never deleted here"
+          description: "Deleted for good. The work trees of the members are removed after the answer; one that changed meanwhile, could not be seen as a whole, or is in use or quarantined, is left where it is; the log (component `WORKTREE`) and the list `<data>/worktree-leftovers.json` say why. The branches `agentoffice/<thread>` are never deleted here"
           content:
             "application/json":
               schema:
@@ -3132,7 +3132,7 @@ paths:
                     const: true
                   stays:
                     type: "array"
-                    description: "What of the members is still there and where, one line of text each"
+                    description: "What of the members is still there and where, one line of text each; always names the branches"
                     items:
                       type: "string"
                 required:
@@ -5962,6 +5962,7 @@ components:
               - "title"
               - "path"
               - "goes"
+              - "unclear"
               - "stays"
             properties:
               thread:
@@ -5978,9 +5979,14 @@ components:
                 description: "Lost with the work tree"
                 items:
                   type: "string"
+              unclear:
+                type: "array"
+                description: "What could not be told. It goes with the work tree too, so there may be more to lose"
+                items:
+                  type: "string"
               stays:
                 type: "array"
-                description: "Still there afterwards, and where"
+                description: "Still there afterwards, and where: the branch of the member, and a folder that could not be seen as a whole, which is not deleted"
                 items:
                   type: "string"
     AgentInfo:

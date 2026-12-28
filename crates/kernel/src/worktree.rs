@@ -7,26 +7,33 @@
 //! at a time per common git folder. Setup commands from `.agentoffice.json` run only after the user
 //! approved their exact text (consent.rs), without a shell. Nothing outside the worktrees folder is
 //! ever removed.
+//!
+//! A run removes the work trees it made itself when it is through with them ([`Worktrees::cleanup`]). What is left over
+//! of others goes only when the user says so (`worktree_removing.rs`).
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
-use serde_json::{Value, json};
+use serde_json::Value;
 
 use crate::consent::{self, Command, CommandSet};
-use crate::logging;
 use crate::process::{self, Env, Output, Spec};
 use crate::worktree_quarantine::{Quarantine, Target};
 
+#[path = "worktree_deleting.rs"]
+pub(crate) mod deleting;
 #[path = "worktree_disk.rs"]
 mod disk;
 #[path = "worktree_leftovers.rs"]
 pub(crate) mod leftovers;
-
-#[path = "worktree_deleting.rs"]
-pub(crate) mod deleting;
+#[path = "worktree_list.rs"]
+pub(crate) mod list;
+#[path = "worktree_removing.rs"]
+pub(crate) mod removing;
+#[path = "worktree_unused.rs"]
+pub(crate) mod unused;
 
 pub(crate) const GIT_TIME_LIMIT: Duration = Duration::from_secs(15);
 const GIT_OUTPUT_BYTES: usize = 10 * 1024 * 1024;
@@ -199,8 +206,6 @@ pub enum WorktreeError {
     CommandCheck(String),
     /// Every folder of the thread is quarantined or in use.
     NoSlot,
-    /// A folder or a branch of the same name is there, with something nothing else has.
-    Leftover(String),
 }
 
 impl std::fmt::Display for WorktreeError {
@@ -215,7 +220,6 @@ impl std::fmt::Display for WorktreeError {
             WorktreeError::NotApproved { refused: false, .. } => write!(f, "这个工作区的初始化命令需要你确认后才会执行，本次没有执行"),
             WorktreeError::CommandCheck(reason) => write!(f, "{reason}"),
             WorktreeError::NoSlot => write!(f, "同一线程的工作树目录均处于隔离中"),
-            WorktreeError::Leftover(why) => write!(f, "同名的旧工作树或分支里有别处没有的成果，没有覆盖它：{why}"),
         }
     }
 }
@@ -346,8 +350,15 @@ impl Worktrees {
     }
 
     /// TS `pickSlot`: the first of `<thread>`, `<thread>-r2` … `<thread>-r50` that is neither
-    /// quarantined nor in use (a folder found in use is quarantined on the way).
-    async fn pick_slot(&self, workspace: &Path, session_id: &str, thread_id: &str) -> Result<(PathBuf, String), WorktreeError> {
+    /// quarantined nor in use (a folder found in use is quarantined on the way). With `empty` it is also one that
+    /// nothing is left of, neither folder nor branch: nobody said that it may go.
+    async fn pick_slot(
+        &self,
+        workspace: &Path,
+        session_id: &str,
+        thread_id: &str,
+        empty: bool,
+    ) -> Result<(PathBuf, String), WorktreeError> {
         for slot in 1..=MAX_SLOTS {
             let id = if slot == 1 { thread_id.to_string() } else { format!("{thread_id}-r{slot}") };
             let dir = self.base.join(session_id).join(&id);
@@ -362,9 +373,12 @@ impl Worktrees {
                     branch_name: Some(branch.clone()),
                     thread_id: Some(thread_id.into()),
                 };
-                if self.guard(&target, "准备").await {
+                if self.guard(&target, "准备").await || empty {
                     continue;
                 }
+            }
+            if empty && git(workspace, &["show-ref", "--verify", "--quiet", &format!("refs/heads/{branch}")]).await.ok {
+                continue;
             }
             return Ok((dir, branch));
         }
@@ -403,7 +417,7 @@ impl Worktrees {
                 return Err(WorktreeError::BadBase(base.stderr.trim().to_string()));
             }
             let commit = base.stdout.trim().to_string();
-            let (dir, branch) = self.pick_slot(workspace, session_id, thread_id).await?;
+            let (dir, branch) = self.pick_slot(workspace, session_id, thread_id, false).await?;
             let dir_text = dir.to_string_lossy().to_string();
             if dir.exists() {
                 return Err(WorktreeError::Exists);
@@ -427,31 +441,15 @@ impl Worktrees {
             let execution_path = if workspace.exists() {
                 workspace.to_path_buf()
             } else {
-                let (dir, _) = self.pick_slot(workspace, session_id, thread_id).await?;
+                let (dir, _) = self.pick_slot(workspace, session_id, thread_id, false).await?;
                 let _ = std::fs::create_dir_all(&dir);
                 dir
             };
             return Ok(Context { workspace_path: workspace.into(), execution_path, ..Context::default() });
         }
 
-        let (dir, branch) = self.pick_slot(workspace, session_id, thread_id).await?;
+        let (dir, branch) = self.pick_slot(workspace, session_id, thread_id, true).await?;
         let dir_text = dir.to_string_lossy().to_string();
-        let id = branch.trim_start_matches("agentoffice/");
-        // A leftover from an earlier run (idle: pick_slot checked) makes room, unless something in it would be lost.
-        if dir.symlink_metadata().is_ok() {
-            // The shared folders are the workspace's own.
-            let custom = &read_config(workspace)["worktree"]["sharedDirs"];
-            let shared_links = shared_dir_candidates(workspace, custom);
-            unlink_shared_dirs(&Context { execution_path: dir.clone(), shared_links, ..Context::default() });
-            match leftovers::clear_away(&dir).await {
-                Ok(why) => logging::info("WORKTREE", "同名的旧工作树删掉了", json!({ "path": dir_text, "why": why })),
-                Err(why) => {
-                    self.link_shared_dirs(workspace, &dir, custom).await;
-                    return Err(WorktreeError::Leftover(why));
-                }
-            }
-        }
-        leftovers::drop_branch(workspace, id).await.map_err(WorktreeError::Leftover)?;
         let _ = std::fs::create_dir_all(self.base.join(session_id));
         let added = git(workspace, &["worktree", "add", "-b", &branch, &dir_text, "HEAD"]).await;
         if !added.ok || !dir.exists() {

@@ -1,82 +1,121 @@
 //! What goes with a conversation: real repositories, real folders.
 
-use super::super::leftovers::meanwhile;
 use super::super::leftovers::tests::{Place, commit, contents, leave, run};
-use super::super::{WorktreeError, git, tests::repo};
+use super::super::removing::meanwhile;
+use super::super::{git, tests::repo};
 use super::*;
 use crate::util::test_dir;
-use crate::worktree_quarantine::{Kind, Quarantine};
 
 fn of<'a>(left: &'a [Left], name: &str) -> &'a Left {
     left.iter().find(|l| l.name() == name).unwrap_or_else(|| panic!("{name}: {left:?}"))
+}
+
+/// As the route does it: a yes to what was seen.
+async fn give_up(trees: &Worktrees, told: &[Left]) -> Vec<Kept> {
+    let yes = |l: &Left| match &l.fate {
+        Fate::Seen(seen) => Some(Confirmed::in_a_test(Some(seen.clone()))),
+        _ => None,
+    };
+    let told: Vec<_> = told.iter().map(|l| (l.clone(), yes(l))).collect();
+    trees.give_up("s1", &told).await
+}
+
+fn listed(trees: &Worktrees, path: &Path) -> Leftover {
+    let all = trees.list_of_leftovers().read().unwrap();
+    all.iter().find(|one| path_key(&one.path) == path_key(path)).cloned().unwrap_or_else(|| panic!("{path:?} is not in {all:?}"))
 }
 
 #[tokio::test]
 async fn everything_only_a_member_has_is_named_and_goes_only_with_a_yes() {
     let place = Place::new("wd-any").await;
     fs::write(place.ws.join(".git/info/exclude"), "*.log\n").unwrap();
-    // What is gone with the folder, and what is still there without it.
+    // The stash last: every work tree of the project tells of that one.
     let cases = [
-        ("changed", "a.txt", ""),
-        ("untracked", "deep/new.txt", ""),
-        ("ignored", "out.log", ""),
-        ("committed", "", "还没有合入的提交 1 个"),
-        ("own branch", "", "还没有合入的提交 1 个"),
-        ("reset away", "1 个没有合入的提交不在分支", ""),
-        ("detached", "1 个没有合入的提交不在分支", ""),
-        ("stashed", "", "git stash 列表"),
-        ("half done", "做到一半的合并", ""),
-        ("locked", "git worktree lock", ""),
-        ("skipped", "让 git 不要检查的文件", ""),
-        ("broken index", "看不出里面有没有没保存的成果：git 答不出", ""),
-        ("no repository", "看不出里面有没有没保存的成果：git 答不出", ""),
-        ("no git", "不是 git 工作树，但里面有文件：a.txt", ""),
+        "changed",
+        "untracked",
+        "ignored",
+        "committed",
+        "own branch",
+        "reset away",
+        "detached",
+        "half done",
+        "locked",
+        "skipped",
+        "broken index",
+        "no repository",
+        "no git",
     ];
-    for (i, (case, _, _)) in cases.iter().enumerate() {
-        let dir = place.member("s1", &format!("t{i}")).await.execution_path;
-        leave(case, &place.ws, &dir).await;
+    let untouched = place.dir("untouched").await;
+    let mut told = Vec::new();
+    for (i, case) in cases.iter().enumerate() {
+        let dir = place.dir(&format!("t{i}")).await;
+        told.push(leave(case, &place.ws, &dir).await);
     }
-    let untouched = place.member("s1", "untouched").await.execution_path;
     let before = contents(place.trees.base());
 
     let left = place.trees.left_by("s1").await;
     assert_eq!(left.len(), cases.len() + 1);
-    assert!(!of(&left, "untouched").asks());
-    for (i, (case, goes, stays)) in cases.iter().enumerate() {
+    let nothing = of(&left, "untouched");
+    assert!(!nothing.asks(), "{nothing:?}");
+    let stays = nothing.staying();
+    assert!(stays.len() == 1 && stays[0].starts_with("分支 agentoffice/untouched 留着（仓库："), "{stays:?}");
+    for (i, (case, (kind, words))) in cases.iter().zip(&told).enumerate() {
         let one = of(&left, &format!("t{i}"));
-        assert!(one.asks(), "{case}: {one:?}");
-        for (said, expected) in [(&one.goes, goes), (&one.stays, stays)] {
-            assert_eq!(said.is_empty(), expected.is_empty(), "{case}: {one:?}");
-            assert!(said.join("").contains(expected), "{case}: {one:?}");
+        assert!(one.asks() && matches!(one.fate, Fate::Seen(_)), "{case}: {one:?}");
+        for (name, said) in [("lost", &one.goes), ("unclear", &one.unclear), ("stays", &one.stays)] {
+            assert_eq!(said.iter().any(|line| line.contains(words)), name == *kind, "{case}, {name}: {one:?}");
         }
+        // Whose project cannot be told, of that one the branch cannot be either.
+        let known = !matches!(*case, "no repository" | "no git");
+        assert_eq!(one.branch.as_ref().map(|(name, _)| name.clone()), known.then(|| format!("agentoffice/t{i}")), "{case}");
+        assert_eq!(one.staying().iter().any(|line| line.contains(&format!("分支 agentoffice/t{i} 留着"))), known, "{case}");
     }
     assert_eq!(contents(place.trees.base()), before, "looking changes nothing");
     assert_eq!(seen(&left), seen(&place.trees.left_by("s1").await), "and says the same twice");
+    let there = still_there(&left);
+    let branches: Vec<&String> = there.iter().filter(|line| line.starts_with("分支 ")).collect();
+    assert!(branches.len() == 1 && branches[0].contains("agentoffice/t0、") && branches[0].contains("agentoffice/untouched"), "{there:?}");
+    assert!(there.iter().any(|line| line.starts_with("t3：有提交还没有合入")), "{there:?}");
 
-    // Nobody was told of any of it: only the one with nothing in it goes, and the log says why it could.
+    // Without a yes nothing goes, not even the one with nothing in it; the log and the list say so.
     crate::logging::taken_for_test();
     let kept = place.trees.give_up("s1", &[]).await;
+    assert_eq!(kept.len(), cases.len() + 1, "{kept:?}");
+    assert_eq!(contents(place.trees.base()), before);
     let lines = crate::logging::taken_for_test();
     let line = lines.iter().find(|line| line["fields"]["path"] == *untouched.to_string_lossy()).expect("it is in the log");
-    assert!(line["fields"]["why"].as_str().unwrap().contains("都和提交"), "{line}");
-    assert_eq!(kept.len(), cases.len(), "{kept:?}");
-    assert!(!untouched.exists());
+    assert!(line["fields"]["why"].as_str().unwrap().contains("没有给你看过"), "{line}");
+    let one = listed(&place.trees, &untouched);
+    assert_eq!((one.state, one.session.as_deref(), one.thread.as_deref()), (State::Left, Some("s1"), Some("untouched")));
+    assert!(one.why.contains("对话删掉了") && one.repository.is_some(), "{one:?}");
 
     let left = place.trees.left_by("s1").await;
-    assert_eq!(place.trees.give_up("s1", &left).await, vec![]);
+    assert_eq!(give_up(&place.trees, &left).await, vec![]);
     assert!(!place.trees.base().join("s1").exists());
-    for (i, (case, _, _)) in cases.iter().enumerate() {
+    assert_eq!(listed(&place.trees, &untouched).state, State::Removed);
+    for (i, case) in cases.iter().enumerate() {
         assert!(place.branch(&format!("agentoffice/t{i}")).await, "{case}: the branch stays");
     }
-    assert!(!git(&place.ws, &["stash", "list"]).await.stdout.is_empty(), "so does what was stashed");
-    let registered = git(&place.ws, &["worktree", "list", "--porcelain"]).await.stdout;
-    assert!(!registered.contains("/t0") && !registered.contains("/t9"), "the locked one neither: {registered}");
+    assert!(place.branch("agentoffice/untouched").await);
+    assert!(!place.registered("t0").await && !place.registered("t8").await, "the locked one neither");
 }
 
-/// The list is made by the same look a start goes by, and goes on where that one stops.
+/// Every work tree of a project tells of its stash: it is no loss.
+#[tokio::test]
+async fn what_was_stashed_stays() {
+    let place = Place::new("wd-stash").await;
+    let dir = place.dir("t1").await;
+    leave("stashed", &place.ws, &dir).await;
+    let left = place.trees.left_by("s1").await;
+    let one = of(&left, "t1");
+    assert!(one.asks() && one.goes.is_empty() && one.unclear.is_empty() && one.stays[0].contains("git stash 列表"), "{one:?}");
+    assert_eq!(give_up(&place.trees, &left).await, vec![]);
+    assert!(!git(&place.ws, &["stash", "list"]).await.stdout.is_empty());
+}
+
+/// The disk is gone through whatever git found: what git does not see would go with the yes to the rest.
 #[tokio::test]
 async fn what_git_does_not_see_is_on_the_list_whatever_else_is() {
-    const FIRST: &str = "可能不止这些";
     let place = Place::new("wd-unseen").await;
     let lib = repo("wd-unseen-lib").await;
     let from = lib.to_string_lossy().replace('\\', "/");
@@ -90,7 +129,6 @@ async fn what_git_does_not_see_is_on_the_list_whatever_else_is() {
         assert_eq!(status.stdout, "", "git does not see it");
         dirs.push(dir);
     }
-    let start = leftovers::take_away(&dirs[0]).await.unwrap_err();
     commit(&dirs[1], "done.txt").await;
     fs::write(dirs[2].join("a.txt"), "work\n").unwrap();
     fs::write(place.ws.join(".git/info/exclude"), "*.log\nout/\n").unwrap();
@@ -99,13 +137,12 @@ async fn what_git_does_not_see_is_on_the_list_whatever_else_is() {
 
     let left = place.trees.left_by("s1").await;
     let alone = of(&left, "alone");
-    assert!(alone.goes.len() == 1 && alone.goes[0].starts_with(&start) && alone.goes[0].contains("unseen.c"), "{start}: {alone:?}");
+    assert!(alone.goes.len() == 1 && alone.goes[0].contains("unseen.c"), "{alone:?}");
     let committed = of(&left, "committed");
     assert!(committed.stays.len() == 1 && committed.goes.len() == 1 && committed.goes[0].contains("unseen.c"), "{committed:?}");
     for (thread, named) in [("changed", "a.txt"), ("ignored", "out/")] {
         let one = of(&left, thread);
         assert!(one.goes.len() == 2 && one.goes[0].contains(named) && one.goes[1].contains("unseen.c"), "{one:?}");
-        assert!(one.goes[1].contains(FIRST), "{one:?}");
     }
 
     // That the disk could not be gone through is told as well: a name no text comes back the same from.
@@ -113,7 +150,7 @@ async fn what_git_does_not_see_is_on_the_list_whatever_else_is() {
     commit(&odd, "odd\u{fffd}.txt").await;
     let left = place.trees.left_by("s1").await;
     let odd = of(&left, "odd");
-    assert!(odd.goes.len() == 1 && odd.goes[0].starts_with("看不出里面有没有没保存的成果"), "{odd:?}");
+    assert!(odd.asks() && !odd.unclear.is_empty(), "{odd:?}");
 
     // What git named is not told a second time.
     for dir in &dirs {
@@ -141,8 +178,8 @@ async fn what_was_written_over_with_its_old_time_is_not_what_was_told() {
     let times = std::os::windows::fs::FileTimesExt::set_created(times, at + Duration::from_secs(1));
     fs::File::options().write(true).open(&file).unwrap().set_times(times).unwrap();
     assert_ne!(seen(&told), seen(&place.trees.left_by("s1").await));
-    let kept = place.trees.give_up("s1", &told).await;
-    assert!(kept.len() == 1 && kept[0].why.contains("里面的内容又变了"), "{kept:?}");
+    let kept = give_up(&place.trees, &told).await;
+    assert!(kept.len() == 1 && kept[0].why.contains("里面又变了"), "{kept:?}");
     assert_eq!(fs::read_to_string(&file).unwrap(), "WORK\n");
 }
 
@@ -161,10 +198,10 @@ async fn a_folder_half_deleted_is_told_under_the_name_of_its_thread() {
     let one = left.iter().find(|l| l.path == half).unwrap();
     assert_eq!(one.name(), "t1");
     assert!(one.goes.len() == 1 && one.goes[0].contains("new.txt"), "{one:?}");
-    assert!(one.stays.len() == 1 && one.stays[0].contains("分支 agentoffice/t1 上"), "{one:?}");
-    assert_eq!(place.trees.give_up("s1", &[]).await.len(), 1);
+    assert!(one.stays.len() == 1 && one.staying()[1].contains("分支 agentoffice/t1 留着"), "{one:?}");
+    assert_eq!(place.trees.give_up("s1", &[]).await.len(), 2);
     assert!(half.join("new.txt").exists());
-    assert_eq!(place.trees.give_up("s1", &left).await, vec![]);
+    assert_eq!(give_up(&place.trees, &left).await, vec![]);
     assert!(!half.exists() && place.branch("agentoffice/t1").await);
 }
 
@@ -188,106 +225,73 @@ async fn a_yes_does_not_cover_what_came_after_it() {
     digests.push(seen(&place.trees.left_by("s1").await));
     assert!(!digests.contains(&was) && digests[1] != digests[2], "{digests:?}");
 
-    let kept = place.trees.give_up("s1", &told).await;
+    let kept = give_up(&place.trees, &told).await;
     assert_eq!(kept.len(), 1, "the folder stays, and it is told");
-    assert!(kept[0].why.contains("确认删除以后，里面的内容又变了"), "{kept:?}");
+    assert!(kept[0].why.contains("里面又变了"), "{kept:?}");
     assert_eq!(fs::read_to_string(dir.join("new.txt")).unwrap(), "work, and more\n", "under its own name");
 
     // In the last moment, by somebody who had a file open there.
     let told = place.trees.left_by("s1").await;
     meanwhile::set(|_, going| fs::write(going.join("late.txt"), "work\n").unwrap());
-    let kept = place.trees.give_up("s1", &told).await;
+    let kept = give_up(&place.trees, &told).await;
     assert_eq!(kept.len(), 1, "the folder stays, and it is told");
-    assert!(kept[0].why.contains("里面的内容又变了"), "{kept:?}");
+    assert!(kept[0].why.contains("里面又变了"), "{kept:?}");
     assert!(dir.join("late.txt").exists());
 
     // A member that began after the user was asked.
     let another = place.member("s1", "t2").await.execution_path;
     fs::write(another.join("new.txt"), "work\n").unwrap();
     let told = vec![of(&place.trees.left_by("s1").await, "t1").clone()];
-    let kept = place.trees.give_up("s1", &told).await;
+    let kept = give_up(&place.trees, &told).await;
     assert_eq!(kept.iter().map(|k| &k.path).collect::<Vec<_>>(), [&another]);
     assert!(!dir.exists() && another.join("new.txt").exists());
 }
 
+/// Whether it changed after the yes could not be told, so the yes is not for it.
 #[tokio::test]
-async fn a_folder_there_was_no_time_for_counts_as_one_with_something_in_it() {
+async fn a_folder_that_was_not_seen_as_a_whole_stays_and_that_is_told() {
     let place = Place::new("wd-slow").await;
-    let dir = place.member("s1", "t1").await.execution_path;
+    let dir = place.dir("t1").await;
     let left = place.trees.left_by_within("s1", Duration::ZERO).await;
-    assert!(left[0].asks() && left[0].goes[0].contains("没能及时看完"), "{left:?}");
-    assert!(dir.join("a.txt").exists());
-    // The user can say yes to that too.
-    assert_eq!(place.trees.give_up("s1", &left).await, vec![]);
+    let one = &left[0];
+    assert!(one.asks() && one.goes.is_empty() && one.unclear.is_empty(), "nothing of it is lost: {one:?}");
+    assert!(one.stays[0].contains("没能及时看完") && one.stays[0].contains("会留着不删"), "{one:?}");
+    let kept = give_up(&place.trees, &left).await;
+    assert!(kept.len() == 1 && kept[0].why.contains("没能看全"), "{kept:?}");
+    assert!(dir.join("a.txt").exists() && listed(&place.trees, &dir).why.contains("没能看全"));
+    // There was time for it now.
+    assert_eq!(give_up(&place.trees, &place.trees.left_by("s1").await).await, vec![]);
     assert!(!dir.exists());
 }
 
 #[tokio::test]
-async fn a_quarantined_folder_and_what_the_kernel_did_not_put_there_are_told_apart() {
+async fn a_quarantined_folder_and_what_the_kernel_did_not_put_there_stay() {
     let place = Place::new("wd-quarantine").await;
     let member = place.member("s1", "t1").await;
-    fs::write(member.execution_path.join("new.txt"), "work\n").unwrap();
-    let target = Target {
-        path: member.execution_path.clone(),
-        workspace_path: place.ws.to_path_buf(),
-        branch_name: member.branch_name,
-        thread_id: None,
-    };
-    assert!(place.trees.quarantine(&target, Kind::Unconfirmed, "退出未确认", &[]).await);
-    let note = place.trees.base().join("s1/note.txt");
-    fs::write(&note, "mine\n").unwrap();
-
+    let dir = member.execution_path.clone();
+    fs::write(dir.join("new.txt"), "work\n").unwrap();
+    place.quarantine(&member).await;
     let left = place.trees.left_by("s1").await;
     assert!(!of(&left, "t1").asks() && of(&left, "t1").stays[0].contains("会留着不删"), "{left:?}");
-    assert_eq!(of(&left, "note.txt").goes, [STRANGE]);
-    assert_eq!(place.trees.give_up("s1", &[]).await.len(), 2);
-    assert!(note.exists());
-    fs::write(&note, "mine, and more\n").unwrap();
-    assert_eq!(place.trees.give_up("s1", &left).await.len(), 2);
-    assert!(note.exists());
+    let note = place.trees.base().join("s1/note.txt");
+    fs::write(&note, "mine\n").unwrap();
+    let left = place.trees.left_by("s1").await;
+    let one = of(&left, "note.txt");
+    assert!(one.asks() && one.goes.is_empty() && one.stays[0].contains("不是普通的文件夹"), "{one:?}");
+    assert!(still_there(&left).iter().filter(|line| line.contains("会留着不删")).count() == 2);
 
-    let kept = place.trees.give_up("s1", &place.trees.left_by("s1").await).await;
-    assert!(kept.len() == 1 && kept[0].why.contains("隔离清单"), "{kept:?}");
-    assert!(!note.exists() && member.execution_path.join("new.txt").exists());
-}
+    let kept = give_up(&place.trees, &left).await;
+    assert!(kept.len() == 2 && kept.iter().any(|k| k.path == dir && k.why.contains("隔离清单")), "{kept:?}");
+    assert!(note.exists() && dir.join("new.txt").exists());
+    assert!([&note, &dir].iter().all(|path| listed(&place.trees, path).state == State::Left));
 
-#[tokio::test]
-async fn nothing_is_made_anew_over_a_result() {
-    let place = Place::new("wd-anew").await;
-    let anew = |thread: &'static str| place.trees.prepare(&place.db.0, &place.ws, "s1", thread, None);
-    let dir = anew("t1").await.unwrap().execution_path;
-    fs::write(dir.join("new.txt"), "work\n").unwrap();
-    let refused = anew("t1").await;
-    assert!(matches!(&refused, Err(WorktreeError::Leftover(why)) if why.contains("new.txt")), "{refused:?}");
-    assert_eq!(fs::read_to_string(dir.join("new.txt")).unwrap(), "work\n");
-    // Only the branch is left of it.
-    commit(&dir, "new.txt").await;
-    fs::remove_dir_all(&dir).unwrap();
-    run(&place.ws, &["worktree", "prune"]).await;
-    let refused = anew("t1").await;
-    assert!(matches!(&refused, Err(WorktreeError::Leftover(why)) if why.contains("分支 agentoffice/t1")), "{refused:?}");
-    assert!(place.branch("agentoffice/t1").await);
-    run(&place.ws, &["merge", "-q", "agentoffice/t1"]).await;
-    assert!(anew("t1").await.unwrap().is_git_worktree, "taken over: it makes room");
-}
-
-#[tokio::test]
-async fn what_git_notes_of_a_missing_folder_is_looked_at_too() {
-    let place = Place::new("wd-missing").await;
-    let member = place.member("s1", "t1").await;
-    let dir = member.execution_path;
-    // Its branch has nothing: the commit is on none.
-    run(&dir, &["checkout", "-q", "--detach"]).await;
-    commit(&dir, "new.txt").await;
-    let target = Target { path: dir.clone(), workspace_path: place.ws.to_path_buf(), branch_name: member.branch_name, thread_id: None };
-    assert!(place.trees.quarantine(&target, Kind::Shutdown, "关机时退出仍未确认", &[]).await);
-    fs::remove_dir_all(&dir).unwrap();
-    assert_eq!(place.trees.reclaim_quarantined().await.kept.len(), 1);
-    let registered = git(&place.ws, &["worktree", "list", "--porcelain"]).await.stdout;
-    assert!(registered.contains("/t1") && registered.contains("detached"), "{registered}");
-    let commit = registered.lines().filter_map(|l| l.strip_prefix("HEAD ")).next_back().unwrap().to_string();
-    run(&place.ws, &["merge", "-q", &commit]).await;
-    assert_eq!(place.trees.reclaim_quarantined().await.reclaimed.len(), 1);
+    // Quarantined after the look: the yes was for one whose member had ended.
+    let member = place.member("s1", "t2").await;
+    let left = place.trees.left_by("s1").await;
+    assert!(matches!(of(&left, "t2").fate, Fate::Seen(_)));
+    place.quarantine(&member).await;
+    assert_eq!(give_up(&place.trees, &left).await.len(), 3);
+    assert!(member.execution_path.join("a.txt").exists());
 }
 
 #[tokio::test]
@@ -308,6 +312,7 @@ async fn a_repository_is_found_by_a_relative_path_too() {
 /// The route: nothing goes while a member is at work, nor before a yes to what is there now.
 #[tokio::test]
 async fn the_route_asks_before_it_deletes() {
+    use super::super::list;
     use crate::orchestrator::managed::{RunCtl, sample_run};
     use axum::extract::{Path as At, Query, State};
     let ws = repo("wd-route").await;
@@ -350,8 +355,25 @@ async fn the_route_asks_before_it_deletes() {
     assert_eq!(fs::read_to_string(&file).unwrap(), "work, and more\n");
     let there = id.clone();
     assert!(state.db.call(move |conn| crate::repo::get_session(conn, &there)).await.unwrap().is_some());
+    // The yes is for this. In the last moment another file comes, by a program that had the folder open: it stays.
+    meanwhile::set(|_, going| fs::write(going.join("late.txt"), "work\n").unwrap());
     let (status, gone) = delete(Some(again["seen"].as_str().unwrap().into())).await;
-    assert_eq!((status, gone), (200, json!({ "ok": true, "stays": [] })));
+    let stays = gone["stays"].as_array().unwrap();
+    assert!(status == 200 && stays.len() == 1 && stays[0].as_str().unwrap().contains("分支 agentoffice/t1 留着"), "{gone}");
+    let trees = Worktrees::new(&data);
+    let until = std::time::Instant::now() + Duration::from_secs(60);
+    // Only against hanging; the deletion goes on after the answer.
+    let one = loop {
+        let all = trees.list_of_leftovers().read().unwrap();
+        match all.into_iter().find(|one| one.state != list::State::Removing) {
+            Some(one) => break one,
+            None => assert!(std::time::Instant::now() < until, "nothing came of it"),
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    };
+    assert!(one.state == list::State::Left && one.note.as_ref().is_some_and(|why| why.contains("里面又变了")), "{one:?}");
+    assert_eq!(fs::read_to_string(member.execution_path.join("late.txt")).unwrap(), "work\n");
+    assert_eq!(fs::read_to_string(&file).unwrap(), "work, and more\n");
     state.db.close();
 }
 
@@ -368,7 +390,7 @@ async fn what_stays_after_a_conversation_is_in_the_log() {
     let member = trees.prepare(&state.db, &ws, &id, "t1", Some("HEAD")).await.unwrap();
     let target =
         Target { path: member.execution_path.clone(), workspace_path: ws.to_path_buf(), branch_name: member.branch_name, thread_id: None };
-    assert!(trees.quarantine(&target, Kind::Unconfirmed, "退出未确认", &[]).await);
+    assert!(trees.quarantine(&target, crate::worktree_quarantine::Kind::Unconfirmed, "退出未确认", &[]).await);
     crate::logging::taken_for_test();
     let answer = crate::routes::delete_session(State(state.clone()), At(id), Query(Default::default())).await.unwrap();
     assert_eq!(answer.status(), 200);
@@ -388,16 +410,4 @@ async fn what_stays_after_a_conversation_is_in_the_log() {
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
     panic!("the log says nothing about it: {lines:?}");
-}
-
-#[tokio::test]
-async fn a_file_beside_the_folders_of_the_conversations_is_none_of_the_kernels() {
-    let data = test_dir("wd-stray");
-    let trees = Worktrees::with_quarantine(&data, Quarantine::memory());
-    fs::create_dir_all(trees.base().join("empty")).unwrap();
-    let stray = trees.base().join("notes.txt");
-    fs::write(&stray, "mine\n").unwrap();
-    let done = trees.prune(trees.entries(), Some(&[])).await;
-    assert_eq!((done.removed, done.kept), (1, vec![Kept { path: stray.clone(), why: STRANGE.into() }]));
-    assert_eq!(fs::read_to_string(&stray).unwrap(), "mine\n");
 }

@@ -312,7 +312,7 @@ test('delete: holding the clock with nothing waiting does not pause a later dele
 /** What the kernel answers when the members left something. */
 const hasWork = (seen: string, changed = false) => Response.json({
   error: '成员的工作树里有别处没有的成果，没有删', code: 'SESSION_HAS_WORK', seen, changed,
-  members: [{ thread: 'thr_1', name: '小林', title: '写登录页', path: '/w/thr_1', goes: ['有改过但没提交，或者没有记录过的文件：a.txt'], stays: [] }],
+  members: [{ thread: 'thr_1', name: '小林', title: '写登录页', path: '/w/thr_1', goes: ['有改过但没提交，或者没有记录过的文件：a.txt'], unclear: [], stays: ['分支 agentoffice/thr_1 留着（仓库：/work）'] }],
 }, { status: 409 });
 
 test('delete: the members left something → nothing is lost, the row is back, the user is asked; no is final', async () => {
@@ -337,7 +337,7 @@ test('delete: a yes takes back exactly what was shown; what changed since is ask
     if (method !== 'DELETE') return undefined as unknown as Response;
     const discard = new URL(path, 'http://x').searchParams.get('discard');
     asked.push(String(discard));
-    return discard === now ? Response.json({ ok: true, stays: ['分支 agentoffice/thr_1 上还没有合入的提交 1 个'] }) : hasWork(now, discard !== null);
+    return discard === now ? Response.json({ ok: true, stays: ['分支 agentoffice/thr_1 留着（仓库：/work）'] }) : hasWork(now, discard !== null);
   });
   const pass = async () => { mock.timers.tick(UNDO_DELETE_MS); await settle(); };
   await state().deleteSession('b');
@@ -365,7 +365,7 @@ test('delete: a yes takes back exactly what was shown; what changed since is ask
   await pass();
   assert.deepEqual(asked, ['null', 's1', 'null', 's2']);
   assert.deepEqual(ids(), ['a', 'c']);
-  assert.deepEqual(state().deletedLeft, [{ id: 'b', title: '对话 b', stays: ['分支 agentoffice/thr_1 上还没有合入的提交 1 个'] }]);
+  assert.deepEqual(state().deletedLeft, [{ id: 'b', title: '对话 b', stays: ['分支 agentoffice/thr_1 留着（仓库：/work）'] }]);
   state().dismissDeletedLeft('b');
   assert.deepEqual(state().deletedLeft, []);
 });

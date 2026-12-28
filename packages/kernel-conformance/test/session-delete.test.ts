@@ -39,8 +39,10 @@ async function conversation(kernel: Kernel, repo: string) {
 
 const branches = (repo: string) => git(repo, 'branch', '--list', 'agentoffice/*', '--format=%(refname:short)').trim().split('\n');
 
-async function lines(kernel: Kernel): Promise<any[]> {
-  return (await kernel.api<any>('GET /api/logs/recent')).body.lines.map((line: string) => JSON.parse(line));
+/** The kernel's list of folders no conversation uses. */
+function leftovers(kernel: Kernel): any[] {
+  const file = path.join(kernel.home, '.agenthub', 'worktree-leftovers.json');
+  return existsSync(file) ? JSON.parse(readFileSync(file, 'utf8')).entries : [];
 }
 
 describe('deleting a conversation', () => {
@@ -64,7 +66,9 @@ describe('deleting a conversation', () => {
     assert.match(of(asked.body, 'thr_changed').goes.join(), /a\.txt/);
     assert.match(of(asked.body, 'thr_new').goes.join(), /new\.txt/);
     assert.deepEqual(of(asked.body, 'thr_committed').goes, [], 'a commit on the branch of the member stays');
-    assert.match(of(asked.body, 'thr_committed').stays.join(), /agentoffice\/thr_committed.*1 个/);
+    assert.match(of(asked.body, 'thr_committed').stays.join(), /有提交还没有合入.*分支 agentoffice\/thr_committed 留着/);
+    assert.match(of(asked.body, 'thr_new').stays.join(), /分支 agentoffice\/thr_new 留着/);
+    assert.deepEqual(asked.body.members.flatMap((m: any) => m.unclear), []);
     assert.ok(await chat.there());
     assert.equal(readFileSync(path.join(changed, 'a.txt'), 'utf8'), 'hours of work\n');
 
@@ -85,11 +89,18 @@ describe('deleting a conversation', () => {
 
     const gone = await chat.remove(again.body.seen);
     assert.equal(gone.status, 200, JSON.stringify(gone.body));
-    assert.match(gone.body.stays.join(), /agentoffice\/thr_committed/);
+    assert.match(gone.body.stays.join(), /分支 agentoffice\/thr_changed、agentoffice\/thr_committed、agentoffice\/thr_new、agentoffice\/thr_untouched 留着/);
     assert.equal(await chat.there(), false);
     await until(() => [changed, fresh, committed, untouched].every(dir => !existsSync(dir)), 'the work trees are gone');
     assert.deepEqual(branches(repo), ['agentoffice/thr_changed', 'agentoffice/thr_committed', 'agentoffice/thr_new', 'agentoffice/thr_untouched']);
     assert.equal(git(repo, 'show', 'agentoffice/thr_committed:done.txt'), 'committed\n');
+    // Each was put down before it went.
+    const list = await until(() => {
+      const all = leftovers(kernel);
+      return all.every(one => one.state === 'removed') ? all : undefined;
+    }, 'the list says that they are gone');
+    assert.deepEqual(list.map(one => one.thread).sort(), ['thr_changed', 'thr_committed', 'thr_new', 'thr_untouched']);
+    assert.ok(list.every(one => one.confirmedAt), JSON.stringify(list));
   });
 
   it('asks nothing when the members left nothing', async t => {
@@ -98,7 +109,8 @@ describe('deleting a conversation', () => {
     const dir = chat.member('thr_untouched');
     const gone = await chat.remove();
     assert.equal(gone.status, 200, JSON.stringify(gone.body));
-    assert.deepEqual(gone.body.stays, []);
+    assert.equal(gone.body.stays.length, 1);
+    assert.match(gone.body.stays[0], /^分支 agentoffice\/thr_untouched 留着/);
     await until(() => !existsSync(dir), 'the work tree is gone');
   });
 
@@ -152,15 +164,16 @@ describe('the candidate of a run at a start', () => {
     return { temp, dir };
   }
 
-  it('stays when its project is out of reach and the database does not know it, and the log says why', async t => {
+  it('stays when its project is out of reach and the database does not know it, and is on the list of leftovers', async t => {
     // A drive that is not plugged in, and a database that was lost: nothing names the folder any more.
     const { temp, dir } = candidate(t, path.join(os.tmpdir(), 'af-no-such-drive', 'project', '.git', 'worktrees', 'checkout'));
     const kernel = await startKernel(t, { env: { TMP: temp, TEMP: temp, TMPDIR: temp } });
-    const line = await until(async () => {
-      if (!existsSync(dir)) return { fields: { why: 'it was deleted' } };
-      return (await lines(kernel)).find(l => l.component === 'WORKTREE' && l.fields?.path === dir);
+    const one = await until(() => {
+      if (!existsSync(dir)) return { why: 'it was deleted' };
+      return leftovers(kernel).find(entry => entry.path === path.join(dir, 'checkout'));
     }, 'the kernel has been through the temp folder');
-    assert.match(line.fields.why, /够不着/);
+    assert.match(one.why, /够不着/);
+    assert.equal(one.state, 'left');
     assert.equal(readFileSync(path.join(dir, 'checkout', 'accepted.txt'), 'utf8'), 'accepted, not merged yet\n');
   });
 });

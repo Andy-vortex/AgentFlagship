@@ -335,7 +335,7 @@ where
     });
     orchestrator::worker_tap::bind(&state);
     // Start containment (degrades on failure, never blocks start) and bind the quarantine list to
-    // the shared database without running start-up reclaim or pruning (owned by the HTTP kernel).
+    // the shared database without listing left-over work trees (owned by the HTTP kernel).
     start_containment(state.clone()).await;
     crate::worktree_quarantine::bind_database(&state);
     logging::info("MCP", "MCP stdio 服务已启动", json!({}));
@@ -453,7 +453,7 @@ mod tests {
             std::fs::create_dir_all(dir).unwrap();
         }
 
-        // Seed an idle quarantined entry before serve starts to verify serve never reclaims it.
+        // Seed an idle quarantined entry before serve starts to verify serve leaves it alone.
         {
             let conn = db::open_database(&data_dir).unwrap().conn;
             let pre = json!([{

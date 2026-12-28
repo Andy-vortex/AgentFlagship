@@ -21,7 +21,10 @@ use crate::server::{JSON_BODY_LIMIT, PROTOCOL_VERSION, Shared, json_response, pa
 use crate::worktree::{Worktrees, deleting};
 use crate::{history, logging, repo, uploads, util};
 
+pub mod confirmed;
 mod memories;
+
+use confirmed::Confirmed;
 
 type Q = Query<HashMap<String, String>>;
 
@@ -291,6 +294,13 @@ pub(crate) async fn delete_session(State(state): State<Shared>, Path(id): Path<S
     if left.iter().any(|l| l.asks()) && discard != Some(&seen) {
         return Ok(json_response(StatusCode::CONFLICT, has_work(&left, &threads, &seen, discard.is_some())));
     }
+    let stays = deleting::still_there(&left);
+    // The user said yes just now: to what was seen in each folder, and to nothing else.
+    let yes = |l: deleting::Left| {
+        let seen = if let deleting::Fate::Seen(seen) = &l.fate { Some(seen.clone()) } else { None };
+        (l, seen.map(|seen| Confirmed::by_the_user(Some(seen))))
+    };
+    let agreed: Vec<_> = left.into_iter().map(yes).collect();
     to_the_end(async move {
         nobody_at_work(&state, &id)?;
         let target = id.clone();
@@ -307,14 +317,10 @@ pub(crate) async fn delete_session(State(state): State<Shared>, Path(id): Path<S
         if !deleted {
             return Err(ApiError::session_not_found());
         }
-        let stays: Vec<String> = left.iter().flat_map(|l| l.stays.clone()).collect();
         if !id.is_empty() && !id.contains('/') && !id.contains('\\') && !id.contains("..") {
             let dir = state.data_dir.join("uploads").join(&id);
             tokio::spawn(async move {
-                for kept in worktrees.give_up(&id, &left).await {
-                    let path = kept.path.to_string_lossy();
-                    logging::warn("WORKTREE", "对话已删除，成员的工作树留着没删", json!({ "path": path, "why": kept.why }));
-                }
+                worktrees.give_up(&id, &agreed).await;
             });
             tokio::spawn(async move {
                 if let Err(error) = tokio::fs::remove_dir_all(&dir).await
@@ -350,7 +356,7 @@ fn has_work(left: &[deleting::Left], threads: &[Value], seen: &str, changed: boo
             let thread = threads.iter().find(of).unwrap_or(&Value::Null);
             let word = |key: &str| thread[key].as_str().unwrap_or_default();
             json!({ "thread": name, "name": word("agentName"), "title": word("title"), "path": l.path.to_string_lossy(),
-                "goes": l.goes, "stays": l.stays })
+                "goes": l.goes, "unclear": l.unclear, "stays": l.staying() })
         })
         .collect();
     let error = if changed {

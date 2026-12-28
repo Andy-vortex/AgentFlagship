@@ -161,7 +161,9 @@ with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_
         expect(dialog).to_contain_text('「有成果的对话」里有没保存的成果，还要删吗？')
         expect(dialog.get_by_test_id('delete-member')).to_have_count(2)
         expect(dialog).to_contain_text('a.txt')
-        expect(dialog).to_contain_text('分支 agentoffice/thr_done 上还没有合入的提交 1 个')
+        expect(dialog).to_contain_text('有提交还没有合入')
+        for thread in ('thr_draft', 'thr_done'):
+            expect(dialog).to_contain_text(f'分支 agentoffice/{thread} 留着')
         cdp = page.context.new_cdp_session(page)
         for scheme in ('light', 'dark'):
             page.emulate_media(color_scheme=scheme)
@@ -191,7 +193,7 @@ with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_
         dialog.get_by_test_id('delete-confirm').click()
         page.mouse.move(5, 5)
         left = page.get_by_test_id('deleted-left')
-        expect(left).to_contain_text('agentoffice/thr_done', timeout=wait)
+        expect(left).to_contain_text('分支 agentoffice/thr_done、agentoffice/thr_draft 留着', timeout=wait)
         page.screenshot(path=str(out / 'deleted-left.png'))
         assert '有成果的对话' not in kernel_titles()
         for _ in range(100):

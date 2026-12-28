@@ -1,6 +1,6 @@
-//! What git does not say about a work tree: real repositories, taken to `take_away` as a start does.
+//! What git does not say about a work tree: real repositories, looked at as for the user.
 
-use super::super::leftovers::take_away;
+use super::super::leftovers::{Item, Report, look, tests::shut};
 use super::super::tests::{db, repo};
 use super::*;
 use crate::util::TestDir;
@@ -45,10 +45,27 @@ impl Place {
     }
 }
 
-async fn stays(dir: &Path, why: &str) {
-    let kept = take_away(dir).await;
-    assert!(kept.as_ref().is_err_and(|kept| kept.contains(why)), "{why}: {kept:?}");
-    assert!(dir.exists(), "{why}");
+async fn looked(dir: &Path) -> Report {
+    look(&Item { path: dir.to_path_buf(), repository: None }).await
+}
+
+/// That it is told, as something that would be lost or that cannot be told.
+async fn told(dir: &Path, why: &str) {
+    let report = looked(dir).await;
+    assert!(report.lost.iter().chain(&report.unclear).any(|said| said.contains(why)), "{why}: {report:?}");
+}
+
+async fn nothing(dir: &Path) {
+    let report = looked(dir).await;
+    assert!(report.nothing() && report.seen.is_some(), "{report:?}");
+}
+
+fn all(dir: &Path) -> Walked {
+    walk(dir, &AtomicBool::new(false))
+}
+
+fn lacks(commit: &Commit, dir: &Path) -> Vec<String> {
+    commit.lacks(&all(dir).all, &HashSet::new()).0
 }
 
 /// What `status` says of it, so that a test is about what git does not see.
@@ -70,18 +87,18 @@ async fn work_below_a_submodule_stays() {
     let dir = place.member("files").await;
     put(dir.join("vendor/lib/new.c"), "work\n");
     silent(&dir);
-    stays(&dir, WHY).await;
+    told(&dir, WHY).await;
     assert!(dir.join("vendor/lib/new.c").exists());
 
     let dir = place.member("folder").await;
     fs::create_dir(dir.join("vendor/lib/new")).unwrap();
     silent(&dir);
-    stays(&dir, WHY).await;
+    told(&dir, WHY).await;
 
     let dir = place.member("initialised").await;
     sh(&dir, &["submodule", "--quiet", "update", "--init"]);
     silent(&dir);
-    stays(&dir, WHY).await;
+    told(&dir, WHY).await;
 
     let dir = place.member("nested").await;
     put(dir.join("tool/t.c"), "work\n");
@@ -92,12 +109,12 @@ async fn work_below_a_submodule_stays() {
     commit(&dir);
     place.taken_over("nested");
     silent(&dir);
-    stays(&dir, WHY).await;
+    told(&dir, WHY).await;
     assert!(dir.join("tool/t.c").exists());
 
     // The empty folder git makes for a submodule is nothing.
     let dir = place.member("untouched").await;
-    assert_eq!(take_away(&dir).await, Ok(()));
+    nothing(&dir).await;
 }
 
 #[tokio::test]
@@ -115,9 +132,9 @@ async fn what_git_calls_clean_is_read() {
     // Where the time of the last change counts too (POSIX) git does look.
     if cfg!(windows) {
         silent(&dir);
-        stays(&dir, "内容和提交里的不一样：a.txt").await;
+        told(&dir, "内容和提交里的不一样：a.txt").await;
     } else {
-        stays(&dir, "a.txt").await;
+        told(&dir, "a.txt").await;
     }
 
     // A filter that drops the result of the work.
@@ -131,7 +148,7 @@ async fn what_git_calls_clean_is_read() {
         commit(&dir);
         place.taken_over(thread);
         silent(&dir);
-        stays(&dir, "没法确认它的内容别处也有：r.nb").await;
+        told(&dir, "没法确认它的内容别处也有：r.nb").await;
         assert_eq!(fs::read_to_string(dir.join("r.nb")).unwrap(), text);
     }
 
@@ -139,11 +156,11 @@ async fn what_git_calls_clean_is_read() {
     let dir = place.member("folder").await;
     fs::create_dir_all(dir.join("e/f")).unwrap();
     let commit = Commit::head(&dir, &dir.join(".git")).await.unwrap();
-    assert_eq!(commit.lacks(&walk(&dir).unwrap()), None);
+    assert_eq!(lacks(&commit, &dir), Vec::<String>::new());
     fs::write(dir.join("e/f/new.txt"), "work\n").unwrap();
-    assert!(commit.lacks(&walk(&dir).unwrap()).unwrap().contains("e/f/new.txt"));
+    assert!(lacks(&commit, &dir)[0].contains("e/f/new.txt"));
     fs::remove_file(dir.join("e/f/new.txt")).unwrap();
-    assert_eq!(take_away(&dir).await, Ok(()));
+    nothing(&dir).await;
 }
 
 #[tokio::test]
@@ -158,7 +175,7 @@ async fn what_only_differs_in_line_ends_is_the_same() {
         sh(&place.ws, &["config", "core.autocrlf", setting]);
         let dir = place.member(&format!("t-{setting}")).await;
         assert_eq!(fs::read(dir.join("lf.txt")).unwrap().contains(&b'\r'), setting == "true");
-        assert_eq!(take_away(&dir).await, Ok(()), "{setting}");
+        nothing(&dir).await;
     }
 }
 
@@ -173,15 +190,14 @@ async fn a_link_the_commit_has_is_compared_by_where_it_leads() {
     sh(&place.ws, &["reset", "-q", "--hard"]);
     let dir = place.member("t1").await;
     assert!(dir.join("link").symlink_metadata().is_ok());
-    assert_eq!(take_away(&dir).await, Ok(()));
+    nothing(&dir).await;
 
-    let entries = |dir: &Path| walk(dir).unwrap();
     let dir = place.member("t2").await;
     let commit = Commit::head(&dir, &dir.join(".git")).await.unwrap();
-    assert_eq!(commit.lacks(&entries(&dir)), None);
+    assert_eq!(lacks(&commit, &dir), Vec::<String>::new());
     fs::remove_file(dir.join("a.txt")).unwrap();
     crate::util::dir_link(&dir.join("a.txt"), &place.ws);
-    assert!(commit.lacks(&entries(&dir)).unwrap().contains("a.txt"), "a link where the commit has a file");
+    assert!(lacks(&commit, &dir)[0].contains("a.txt"), "a link where the commit has a file");
 }
 
 #[tokio::test]
@@ -194,41 +210,178 @@ async fn what_belongs_to_another_work_tree_or_only_to_this_one_stays() {
     fs::remove_file(dir.join("a.tmp")).unwrap();
     sh(&dir, &["update-ref", "refs/worktree/x", &blob]);
     silent(&dir);
-    stays(&dir, "有只属于这个工作树的 git 引用：refs/worktree/x").await;
+    told(&dir, "有只属于这个工作树的 git 引用：refs/worktree/x").await;
     sh(&dir, &["update-ref", "-d", "refs/worktree/x"]);
     sh(&dir, &["update-ref", "refs/worktree/y", "HEAD"]);
-    stays(&dir, "refs/worktree/y").await;
+    told(&dir, "refs/worktree/y").await;
     sh(&dir, &["update-ref", "-d", "refs/worktree/y"]);
     sh(&dir, &["update-ref", "refs/bisect/bad", "HEAD"]);
-    stays(&dir, "refs/bisect/bad").await;
+    told(&dir, "refs/bisect/bad").await;
 
     // A `.git` that leads to another member's.
     let (dir, other) = (place.member("t1").await, place.member("t2").await);
     let own = fs::read(dir.join(".git")).unwrap();
     fs::copy(other.join(".git"), dir.join(".git")).unwrap();
-    stays(&dir, "登记属于别的文件夹").await;
+    told(&dir, "登记属于别的文件夹").await;
     fs::write(dir.join(".git"), own).unwrap();
-    assert_eq!(take_away(&dir).await, Ok(()));
+    nothing(&dir).await;
     assert!(git(&other, &["status"]).await.ok, "the other one is still registered");
 
     // Registered by a relative path.
     sh(&place.ws, &["config", "worktree.useRelativePaths", "true"]);
     let dir = place.member("relative").await;
-    assert_eq!(take_away(&dir).await, Ok(()));
+    nothing(&dir).await;
+}
+
+#[tokio::test]
+async fn a_link_that_leads_elsewhere_now_is_told() {
+    let place = Place::new("wd-relink").await;
+    fs::write(place.ws.join("to"), "a.txt").unwrap();
+    let blob = sh(&place.ws, &["hash-object", "-w", "to"]);
+    fs::remove_file(place.ws.join("to")).unwrap();
+    sh(&place.ws, &["update-index", "--add", "--cacheinfo", &format!("120000,{blob},link")]);
+    sh(&place.ws, &["commit", "-q", "-m", "link"]);
+    sh(&place.ws, &["reset", "-q", "--hard"]);
+    let dir = place.member("t1").await;
+    let commit = Commit::head(&dir, &dir.join(".git")).await.unwrap();
+    let differs = async || commit.differs(&dir, &dir.join(".git"), &["link".to_string()]).await.unwrap();
+    assert_eq!(differs().await, Vec::<String>::new());
+    // Asked by itself, for `status` sees this one too.
+    fs::remove_file(dir.join("link")).unwrap();
+    #[cfg(unix)]
+    std::os::unix::fs::symlink("b.txt", dir.join("link")).unwrap();
+    #[cfg(windows)]
+    fs::write(dir.join("link"), "b.txt").unwrap();
+    assert_eq!(differs().await, ["内容和提交里的不一样：link"]);
 }
 
 #[tokio::test]
 async fn a_walk_that_does_not_end_is_no_answer() {
     let place = Place::new("wd-late").await;
     let dir = place.member("t1").await;
-    let late = walk_within(&dir, Duration::ZERO).unwrap_err();
-    assert!(late.contains("逐个查看文件超时"), "{late}");
-    assert!(walk(&dir.join("missing")).unwrap_err().contains("读不了"));
-    let before = walk(&dir).unwrap();
-    assert_eq!(difference(&before, &before), None);
+    let go_on = AtomicBool::new(false);
+    let late = walk_within(&dir, &go_on, Duration::ZERO);
+    assert!(!late.whole && late.unclear[0].contains("逐个查看文件超时"), "{late:?}");
+    assert_eq!(print(vec![late]).await, None);
+    // Nobody waits any more.
+    let left = walk(&dir, &AtomicBool::new(true));
+    assert!(!left.whole && left.all.is_empty(), "{left:?}");
+    assert!(all(&dir.join("missing")).unclear[0].contains("读不了"));
+    let before = print(vec![all(&dir)]).await;
+    assert!(before.is_some());
+    assert_eq!(print(vec![all(&dir)]).await, before);
     fs::write(dir.join("new.txt"), "x").unwrap();
-    assert_eq!(difference(&before, &walk(&dir).unwrap()), Some("new.txt"));
-    assert_eq!(difference(&walk(&dir).unwrap(), &before), Some("new.txt"));
+    assert_ne!(print(vec![all(&dir)]).await, before);
+}
+
+/// Whoever stops waiting for a look ends the walk too.
+#[tokio::test]
+async fn a_walk_stops_when_nobody_waits_for_it() {
+    let (began, begun) = std::sync::mpsc::channel();
+    let (ended, end) = std::sync::mpsc::channel();
+    let work = aside(move |stop| {
+        began.send(()).unwrap();
+        let until = Instant::now() + Duration::from_secs(60);
+        while !stop.load(Ordering::Relaxed) && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        ended.send(stop.load(Ordering::Relaxed)).unwrap();
+    });
+    // Begun, and others are answered meanwhile.
+    assert!(tokio::time::timeout(Duration::from_millis(200), work).await.is_err());
+    begun.recv_timeout(Duration::from_secs(30)).unwrap();
+    assert!(end.recv_timeout(Duration::from_secs(30)).unwrap());
+}
+
+/// By the walk alone: with git before it `status` would have said something first.
+#[tokio::test]
+async fn what_the_walk_cannot_read_is_told_and_links_are_not_followed() {
+    let dir = crate::util::test_dir("wd-shut");
+    let outside = crate::util::test_dir("wd-shut-outside");
+    put(outside.join("deep/precious.txt"), "x");
+    put(dir.join("open/a.txt"), "x");
+    crate::util::dir_link(&dir.join("link"), &outside);
+    let seen = all(&dir);
+    assert_eq!(seen.all.keys().collect::<Vec<_>>(), ["link", "open", "open/a.txt"]);
+    assert!(seen.unclear.is_empty() && seen.whole, "{seen:?}");
+
+    put(dir.join("shut/work.txt"), "x");
+    let closed = shut(&dir.join("shut"), true);
+    let seen = all(&dir);
+    // A folder without `.git`, too: that there is nothing in it was not seen.
+    let report = looked(&dir.join("shut")).await;
+    shut(&dir.join("shut"), false);
+    if closed {
+        assert!(seen.unclear.iter().any(|why| why.contains("shut")), "{seen:?}");
+        assert!(!report.nothing() && report.unclear[0].contains("读不了"), "{report:?}");
+    }
+
+    // Listed, but nothing more can be told of what is in it.
+    #[cfg(unix)]
+    if closed {
+        let mode = |bits| fs::set_permissions(dir.join("shut"), std::os::unix::fs::PermissionsExt::from_mode(bits)).unwrap();
+        mode(0o600);
+        let seen = all(&dir);
+        mode(0o700);
+        assert!(seen.all.contains_key("shut/work.txt") && seen.unclear.iter().any(|why| why.contains("shut/work.txt")), "{seen:?}");
+    }
+
+    // The registrations of a repository that cannot be listed.
+    fs::write(dir.join("worktrees"), "no folder").unwrap();
+    assert!(registrations(&dir, &dir.join("t1")).is_err());
+    assert_eq!(registrations(&dir.join("open"), &dir.join("t1")), Ok(vec![]));
+}
+
+/// A repository inside is looked into like everything else, its `.git` as well.
+#[tokio::test]
+async fn a_git_folder_below_is_no_exception() {
+    let place = Place::new("wd-below").await;
+    let dir = place.member("t1").await;
+    let commit = Commit::head(&dir, &dir.join(".git")).await.unwrap();
+    put(dir.join("tool/.git/hooks/work.sh"), "work\n");
+    assert!(lacks(&commit, &dir)[0].contains("tool/.git/hooks/work.sh"));
+    // A file of the commit that is not on the disk.
+    fs::remove_dir_all(dir.join("tool")).unwrap();
+    fs::remove_file(dir.join("a.txt")).unwrap();
+    assert_eq!(lacks(&commit, &dir), ["提交里有的文件，磁盘上没有了：a.txt"]);
+    // What git named already is not told twice.
+    let named = HashSet::from(["a.txt".to_string()]);
+    assert_eq!(commit.lacks(&all(&dir).all, &named).0, Vec::<String>::new());
+}
+
+/// Windows takes `sub.` for `sub`, unless told otherwise. Elsewhere they are two names like any others.
+#[tokio::test]
+async fn a_name_is_read_as_it_is_written() {
+    let place = Place::new("wd-dot").await;
+    for (thread, name) in [("dot", "sub."), ("space", "sub "), ("deep", "e/sub.")] {
+        let dir = place.member(thread).await;
+        let raw = |name: &str| literal(&dir.join(name.replace('/', std::path::MAIN_SEPARATOR_STR)));
+        fs::create_dir_all(raw(name.trim_end_matches(['.', ' ']))).unwrap();
+        fs::create_dir_all(raw(name)).unwrap();
+        fs::write(raw(name).join("work.txt"), "hours\n").unwrap();
+        let seen = all(&dir);
+        assert!(seen.all.contains_key(&format!("{name}/work.txt")), "{seen:?}");
+        let commit = Commit::head(&dir, &dir.join(".git")).await.unwrap();
+        assert!(lacks(&commit, &dir)[0].contains(&format!("{name}/work.txt")));
+        assert!(!looked(&dir).await.nothing(), "{name}");
+    }
+    // Git would read another file than the one there is.
+    for (name, other) in [("a.", true), ("b /c", true), ("NUL", true), ("d/con.txt", true), ("com1", true), ("a.txt", false), (".x", false)]
+    {
+        assert_eq!(misread(name), other, "{name}");
+    }
+    #[cfg(windows)]
+    {
+        // Also when the commit has such a name: git would read `a.txt` for it, and find what it looks for.
+        let dir = place.member("both").await;
+        let mut commit = Commit::head(&dir, &dir.join(".git")).await.unwrap();
+        commit.0.insert("a.txt.".into(), commit.0["a.txt"].clone());
+        fs::write(literal(&dir).join("a.txt."), "hours\n").unwrap();
+        assert_eq!(lacks(&commit, &dir), ["有提交里没有的文件，或者类型和提交里的不一样：a.txt."]);
+        assert_eq!(literal(Path::new(r"C:\a/b.\c")), Path::new(r"\\?\C:\a\b.\c"));
+        assert_eq!(literal(Path::new(r"\\host\share\a.")), Path::new(r"\\?\UNC\host\share\a."));
+        assert_eq!(literal(Path::new(r"\\?\C:\a.")), Path::new(r"\\?\C:\a."));
+    }
 }
 
 /// How long a large one takes: `cargo test … -- --ignored a_large_work_tree --nocapture`.
@@ -242,12 +395,14 @@ async fn a_large_work_tree() {
     commit(&place.ws);
     let dir = place.member("t1").await;
     let began = Instant::now();
-    let looked = super::super::leftovers::look(&dir).await.unwrap();
-    println!("LARGE looked for {:?}: {:?}", began.elapsed(), looked.found);
+    let report = looked(&dir).await;
+    println!("LARGE looked for {:?}: {report:?}", began.elapsed());
     let began = Instant::now();
-    walk(&dir).unwrap();
+    all(&dir);
     println!("LARGE one walk {:?}", began.elapsed());
+    let trees = Worktrees::with_quarantine(&place.data, Quarantine::memory());
+    let yes = crate::routes::confirmed::Confirmed::in_a_test(report.seen);
     let began = Instant::now();
-    assert_eq!(take_away(&dir).await, Ok(()));
-    println!("LARGE looked and removed {:?}", began.elapsed());
+    trees.remove(&Item { path: dir, repository: None }, &yes).await.unwrap();
+    println!("LARGE removed {:?}", began.elapsed());
 }

@@ -39,8 +39,8 @@ const session = (id: string, title: string) => ({ id, title, workspacePath: '/wo
 const left = (more: Partial<SessionHasWork> = {}): SessionHasWork => ({
   error: '没有删', code: 'SESSION_HAS_WORK', seen: 's1', changed: false,
   members: [
-    { thread: 'thr_1', name: '小林', title: '写登录页', path: '/w/thr_1', goes: ['有改过但没提交，或者没有记录过的文件：a.txt 等 3 个'], stays: [] },
-    { thread: 'thr_2', name: '阿远', title: '', path: '/w/thr_2', goes: ['看不出里面有没有没保存的成果：git 答不出'], stays: ['分支 agentoffice/thr_2 上还没有合入的提交 2 个（仓库：/work）'] },
+    { thread: 'thr_1', name: '小林', title: '写登录页', path: '/w/thr_1', goes: ['有改过但没提交，或者没有记录过的文件：a.txt 等 3 个'], unclear: [], stays: ['分支 agentoffice/thr_1 留着（仓库：/work）'] },
+    { thread: 'thr_2', name: '阿远', title: '', path: '/w/thr_2', goes: [], unclear: ['git 答不出里面有没有别处没有的成果（status）'], stays: ['有提交还没有合入：0a1b2c3d4e5f（在项目仓库的分支上，分支会留着）', '分支 agentoffice/thr_2 留着（仓库：/work）'] },
   ],
   ...more,
 });
@@ -67,7 +67,7 @@ test('it names each member, what is lost and what stays, in words, with an icon 
   await ask({ id: 'b', title: '乙', left: left() });
   const said = must('delete-conversation-dialog').textContent;
   for (const words of ['「乙」里有没保存的成果，还要删吗？', '小林：写登录页', '/w/thr_1', '删掉就找不回来：', 'a.txt 等 3 个', '阿远',
-    '看不出里面有没有没保存的成果', '删掉对话也会留下：', '分支 agentoffice/thr_2 上还没有合入的提交 2 个']) assert.ok(said.includes(words), words);
+    '看不清还有没有别的，也会一起删：', 'git 答不出里面有没有', '删掉对话也会留下：', '有提交还没有合入', '分支 agentoffice/thr_1 留着', '分支 agentoffice/thr_2 留着']) assert.ok(said.includes(words), words);
   assert.equal(part('delete-changed') === null, true);
   const classes = must('delete-members').querySelectorAll('[class]').map((el) => el.getAttribute('class')).join(' ');
   assert.doesNotMatch(classes, /red|green|amber|emerald/);
@@ -75,10 +75,17 @@ test('it names each member, what is lost and what stays, in words, with an icon 
 
 test('only what stays: nothing is called lost', async () => {
   const [, second] = left().members;
-  await ask({ id: 'b', title: '乙', left: left({ members: [{ ...second, goes: [] }] }) });
+  await ask({ id: 'b', title: '乙', left: left({ members: [{ ...second, unclear: [] }] }) });
   const said = must('delete-conversation-dialog').textContent;
-  assert.ok(said.includes('「乙」里有还没合入的成果') && said.includes('删除对话，留下这些分支'));
-  assert.ok(!said.includes('找不回来'), said);
+  assert.ok(said.includes('「乙」的成员留下了东西') && said.includes('删除对话，留下这些'));
+  assert.ok(!said.includes('找不回来') && !said.includes('看不清'), said);
+});
+
+test('what could not be told is not taken for nothing', async () => {
+  const [, second] = left().members;
+  await ask({ id: 'b', title: '乙', left: left({ members: [second] }) });
+  const said = must('delete-conversation-dialog').textContent;
+  assert.ok(said.includes('「乙」里有没保存的成果') && said.includes('不要这些成果，删除对话'), said);
 });
 
 for (const key of ['Enter', ' ']) {
@@ -156,9 +163,9 @@ test('the toast says what 撤销 can do while it can, and where the work is afte
   store.setState({ pendingDeletes: store.getState().pendingDeletes.map((p: any) => ({ ...p, committing: true })) });
   await settle();
   assert.equal(part('undo-delete-truth') === null && part('undo-delete') === null, true, 'too late: no promise any more');
-  store.setState({ pendingDeletes: [], deletedLeft: [{ id: 'b', title: '乙', stays: ['分支 agentoffice/thr_2 上还没有合入的提交 2 个（仓库：/work）'] }] });
+  store.setState({ pendingDeletes: [], deletedLeft: [{ id: 'b', title: '乙', stays: ['分支 agentoffice/thr_1、agentoffice/thr_2 留着（仓库：/work）'] }] });
   await settle();
-  assert.match(must('deleted-left').textContent, /「乙」已经删掉，成员的这些成果还在：.*agentoffice\/thr_2/);
+  assert.match(must('deleted-left').textContent, /「乙」已经删掉，成员的这些还留着：.*agentoffice\/thr_2 留着/);
   await user.mouse(must('deleted-left-ok'));
   assert.equal(part('deleted-left') === null, true);
 });

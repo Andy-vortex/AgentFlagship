@@ -1,14 +1,13 @@
 //! What goes with a conversation that the user deletes: the work trees of its members (`<data>/worktrees/<session>/…`).
 //!
-//! They are looked through first ([`Worktrees::left_by`]). What nothing else has is told to the user, and goes only with
-//! a yes to exactly that: [`seen`] is the digest of what was told, made again when the yes comes. Whatever changes
-//! after the kernel took the yes, in the moment before a folder goes, keeps the folder ([`Worktrees::give_up`]).
+//! They are looked through first ([`Worktrees::left_by`], with [`leftovers::look`]). What nothing else has is told to
+//! the user, and goes only with a yes to exactly that: [`seen`] is the digest of what was told, made again when the yes
+//! comes. The route makes a [`Confirmed`] for each folder of what was seen in it; a folder that changed after that
+//! stays ([`super::removing`]).
 //!
-//! What there is, the same look says that a start goes by (`worktree_leftovers.rs`, `worktree_disk.rs`), with one
-//! difference: a start stops at the first thing that keeps a folder, and here the disk is walked even if git named
-//! something. The user would say yes to that, and lose what git does not see with it.
-//!
-//! What cannot be told counts as something. The branches of the members are never deleted here.
+//! A folder that was not seen as a whole has no such digest. Nobody could tell whether it changed after the yes, so it
+//! stays, and the user is told so. What stays is put on the list of leftovers (`worktree_list.rs`). The branches of the
+//! members are never deleted.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -21,16 +20,30 @@ use tokio::sync::Semaphore;
 use tokio::task::JoinSet;
 use tokio::time::Instant;
 
-use super::leftovers::{self, GOING, Kept, Leave, STRANGE, What};
-use super::{Worktrees, disk, valid_id};
+use super::leftovers::{self, GOING, Item, Kept, Report, name_of, plain_name};
+use super::list::{Leftover, State};
+use super::{Worktrees, git, valid_id};
 use crate::logging;
+use crate::routes::confirmed::Confirmed;
 use crate::util;
-use crate::worktree_quarantine::{Target, linked, owning_repository};
+use crate::worktree_quarantine::{Target, owning_repository, path_key};
 
 /// The user waits for the answer, and the window gives up after 15 s (`DELETE_REQUEST_TIMEOUT_MS`). A folder that takes
-/// longer is one nothing is known of: the user can still say yes to that.
+/// longer was not seen as a whole.
 const PATIENCE: Duration = Duration::from_secs(10);
 const AT_ONCE: usize = 4;
+const SLOW: &str = "东西太多，没能及时看完";
+
+/// Whether a folder can go with a yes.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Fate {
+    /// Its [`Report::seen`].
+    Seen(String),
+    /// It stays: why not all of it was seen.
+    Unseen(String),
+    /// It stays: its member did not end cleanly.
+    Quarantined,
+}
 
 /// What is in one entry of a conversation's folder.
 #[derive(Debug, Clone, PartialEq)]
@@ -38,142 +51,92 @@ pub struct Left {
     pub path: PathBuf,
     /// Gone for good with the folder, in words.
     pub goes: Vec<String>,
+    /// What could not be told, which goes with the folder too.
+    pub unclear: Vec<String>,
     /// Still there afterwards, in words that say where.
     pub stays: Vec<String>,
-    /// Not deleted anyway: its member did not end cleanly.
-    pub quarantined: bool,
-    /// [`print`] of the folder; `None` when there was no time to look.
-    print: Option<String>,
+    /// The member's own branch and the project it is in.
+    pub branch: Option<(String, PathBuf)>,
+    pub fate: Fate,
 }
 
 impl Left {
-    /// That of its thread, also when a stop left it half deleted.
-    pub fn name(&self) -> String {
-        name_of(&self.path)
+    fn new(path: PathBuf, report: Report, branch: Option<(String, PathBuf)>) -> Left {
+        let Report { lost, stays, unclear, seen } = report;
+        match seen {
+            Some(seen) => Left { path, goes: lost, unclear, stays, branch, fate: Fate::Seen(seen) },
+            None => Left::that_stays(path, Fate::Unseen(unclear.join("；")), branch),
+        }
     }
 
-    /// Whether the user has to know of it before it goes.
+    /// Nothing in it is lost, whatever it is.
+    fn that_stays(path: PathBuf, fate: Fate, branch: Option<(String, PathBuf)>) -> Left {
+        let why = match &fate {
+            Fate::Unseen(why) => format!("里面没能看全（{why}）"),
+            _ => "它没有停干净".into(),
+        };
+        let stays = vec![format!("成员的文件夹 {}：{why}，会留着不删", path.display())];
+        Left { path, goes: vec![], unclear: vec![], stays, branch, fate }
+    }
+
+    /// That of its thread, also when a stop left it half deleted.
+    pub fn name(&self) -> String {
+        plain_name(&name_of(&self.path)).to_string()
+    }
+
+    /// Whether the user has to know of it before it goes. That a branch stays is no reason to ask.
     pub fn asks(&self) -> bool {
-        !self.quarantined && !(self.goes.is_empty() && self.stays.is_empty())
+        self.fate != Fate::Quarantined && !(self.goes.is_empty() && self.unclear.is_empty() && self.stays.is_empty())
+    }
+
+    /// `stays`, and that the branch does.
+    pub fn staying(&self) -> Vec<String> {
+        let branch = self.branch.as_ref().map(|(name, repository)| branches_stay(&[name], repository));
+        self.stays.iter().cloned().chain(branch).collect()
     }
 }
 
-fn name_of(path: &Path) -> String {
-    let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-    leftovers::plain_name(&name).to_string()
+fn branches_stay(names: &[&String], repository: &Path) -> String {
+    let names: Vec<&str> = names.iter().map(|name| name.as_str()).collect();
+    format!("分支 {} 留着（仓库：{}）", names.join("、"), repository.display())
 }
 
 /// What the user was told, as a digest; the window sends it back with the yes.
 pub fn seen(left: &[Left]) -> String {
-    let told: Vec<Value> = left.iter().filter(|l| l.asks()).map(|l| json!([l.path.to_string_lossy(), l.goes, l.stays, l.print])).collect();
-    util::hex(&Sha256::digest(Value::Array(told).to_string().as_bytes()))
+    let told = left.iter().filter(|l| l.asks()).map(|l| {
+        let whole = if let Fate::Seen(seen) = &l.fate { Some(seen) } else { None };
+        json!([l.path.to_string_lossy(), l.goes, l.unclear, l.staying(), whole])
+    });
+    util::hex(&Sha256::digest(Value::Array(told.collect()).to_string().as_bytes()))
 }
 
-/// Every file below `dir` with its [`disk::Stamp`]; links are not followed. What cannot be read is said to be so.
-fn files(dir: &Path, at: &str, into: &mut Vec<String>) {
-    let entries = match fs::read_dir(dir) {
-        Ok(entries) => entries,
-        Err(e) => return into.push(format!("{at}\0unread {:?}", e.kind())),
-    };
-    for entry in entries {
-        let Ok(entry) = entry else {
-            into.push(format!("{at}\0unread"));
-            continue;
-        };
-        let name = format!("{at}/{}", entry.file_name().to_string_lossy());
-        match entry.metadata() {
-            Ok(meta) if meta.is_dir() => {
-                into.push(format!("{name}\0folder"));
-                files(&entry.path(), &name, into);
-            }
-            Ok(meta) => into.push(format!("{name}\0{}", stamp(&entry.path(), &meta))),
-            Err(e) => into.push(format!("{name}\0unread {:?}", e.kind())),
+/// What of the members is there when the conversation is gone, a line each.
+pub fn still_there(left: &[Left]) -> Vec<String> {
+    let mut said = Vec::new();
+    let mut branches: Vec<(&PathBuf, Vec<&String>)> = Vec::new();
+    for one in left {
+        let whose = if matches!(one.fate, Fate::Seen(_)) { format!("{}：", one.name()) } else { String::new() };
+        said.extend(one.stays.iter().map(|line| format!("{whose}{line}")));
+        let Some((name, repository)) = &one.branch else { continue };
+        match branches.iter_mut().find(|(of, _)| *of == repository) {
+            Some((_, names)) if names.contains(&name) => {}
+            Some((_, names)) => names.push(name),
+            None => branches.push((repository, vec![name])),
         }
     }
+    said.extend(branches.into_iter().map(|(repository, names)| branches_stay(&names, repository)));
+    said
 }
 
-fn stamp(path: &Path, meta: &fs::Metadata) -> String {
-    let leads = fs::read_link(path).map(|to| to.to_string_lossy().into_owned()).unwrap_or_default();
-    format!("{:?} {leads}", disk::stamp(meta))
+/// The branch the kernel made for the folder `path` of `repository`, if it is there.
+async fn branch_of(path: &Path, repository: Option<&Path>) -> Option<(String, PathBuf)> {
+    let (repository, branch) = (repository?, format!("agentoffice/{}", plain_name(&name_of(path))));
+    let there = git(repository, &["show-ref", "--verify", "--quiet", &format!("refs/heads/{branch}")]).await.ok;
+    there.then(|| (branch, repository.to_path_buf()))
 }
 
-/// What is in the entry `path` now, as a digest: its files and git's own notes of it, whatever its name is. Not what they
-/// say: their stamps tell that a file was written to. It judges nothing, so what cannot be read is part of it too.
-pub(super) async fn print(path: &Path) -> String {
-    let path = path.to_path_buf();
-    let read = move || {
-        let mut all = Vec::new();
-        match fs::symlink_metadata(&path) {
-            Ok(meta) if meta.is_dir() => files(&path, "", &mut all),
-            Ok(meta) => all.push(stamp(&path, &meta)),
-            Err(e) => all.push(format!("unread {:?}", e.kind())),
-        }
-        if let Some(own) = linked(&path) {
-            files(&own, "own", &mut all);
-            // Git writes this one anew now and then, whoever asks it something.
-            all.retain(|line| !line.starts_with("own/gitdir\0"));
-        }
-        all.sort();
-        util::hex(&Sha256::digest(all.join("\n").as_bytes()))
-    };
-    tokio::task::spawn_blocking(read).await.unwrap_or_default()
-}
-
-/// The commits only the kernel's branch of the folder has, in words that say where they are.
-async fn on_branch(dir: &Path, name: &str) -> (Vec<String>, Option<String>) {
-    let Some(repository) = owning_repository(dir) else { return (vec![], None) };
-    match leftovers::on_branch(&repository, name).await {
-        Ok(Some((_, commits))) if !commits.is_empty() => {
-            let place = repository.to_string_lossy();
-            let told = format!("分支 agentoffice/{name} 上还没有合入的提交 {} 个（仓库：{place}）", commits.len());
-            (commits, Some(told))
-        }
-        _ => (vec![], None),
-    }
-}
-
-const SLOW: &str = "看不出里面有没有没保存的成果：东西太多，没能及时看完";
-
-/// Fills in `goes` and `stays` of an entry. What it found stays there when it is stopped in the middle.
-async fn look(left: &mut Left) {
-    let unknown = |why: String| format!("看不出里面有没有没保存的成果：{why}");
-    let path = left.path.clone();
-    match fs::symlink_metadata(&path) {
-        Ok(meta) if meta.is_dir() => {}
-        Ok(_) => return left.goes.push(STRANGE.into()),
-        Err(e) => return left.goes.push(unknown(e.to_string())),
-    }
-    if leftovers::is_there(&path.join(".git")) == Ok(false) {
-        return match leftovers::any_file(&path) {
-            Ok(None) => {}
-            Ok(Some(file)) => left.goes.push(format!("它不是 git 工作树，但里面有文件：{file}")),
-            Err(e) => left.goes.push(unknown(e.to_string())),
-        };
-    }
-    let name = left.name();
-    let asked = leftovers::asked(&path).await;
-    let (branch, told) = on_branch(&path, &name).await;
-    left.stays.extend(told);
-    let mut looked = match asked {
-        Ok(looked) => looked,
-        Err(why) => return left.goes.push(unknown(why)),
-    };
-    for (what, said) in std::mem::take(&mut looked.found) {
-        match what {
-            What::Here => left.goes.push(said),
-            What::Stash => left.stays.push(format!("{said}，在项目仓库的 git stash 列表里")),
-            What::Commits => {
-                let loose = looked.commits.iter().filter(|commit| !branch.contains(commit)).count();
-                if loose > 0 {
-                    left.goes.push(format!("有 {loose} 个没有合入的提交不在分支 agentoffice/{name} 上"));
-                }
-            }
-        }
-    }
-    match looked.walk(&path).await {
-        Ok(()) => left.goes.extend(looked.found.into_iter().map(|(_, said)| format!("{said}（逐个核对时遇到的第一处，可能不止这些）"))),
-        Err(why) => left.goes.push(unknown(why)),
-    }
+fn item(path: &Path) -> Item {
+    Item { path: path.to_path_buf(), repository: owning_repository(path) }
 }
 
 impl Worktrees {
@@ -189,21 +152,17 @@ impl Worktrees {
             let quarantined = self.is_quarantined(&path).await;
             let places = places.clone();
             looking.spawn(async move {
-                let mut left = Left { path, goes: vec![], stays: vec![], quarantined, print: None };
                 if quarantined {
-                    left.stays.push(format!("成员的文件夹 {}：它没有停干净，会留着不删", left.path.display()));
-                    return left;
+                    return Left::that_stays(path, Fate::Quarantined, None);
                 }
                 let work = async {
                     let _place = places.acquire_owned().await;
-                    // First: what comes in while it is looked through is no part of it.
-                    left.print = Some(print(&left.path).await);
-                    look(&mut left).await;
+                    let item = item(&path);
+                    let branch = branch_of(&path, item.repository.as_deref()).await;
+                    Left::new(path.clone(), leftovers::look(&item).await, branch)
                 };
-                if tokio::time::timeout_at(until, work).await.is_err() {
-                    left.goes.push(SLOW.into());
-                }
-                left
+                let looked = tokio::time::timeout_at(until, work).await;
+                looked.unwrap_or_else(|_| Left::that_stays(path, Fate::Unseen(SLOW.into()), None))
             });
         }
         let mut all = looking.join_all().await;
@@ -223,13 +182,19 @@ impl Worktrees {
         all
     }
 
-    /// `cleanupSessionWorktrees`: the user deleted the conversation and said yes to losing what `left` tells. What is
-    /// not as it was told, or in use, stays; the answer says why.
-    pub async fn give_up(&self, session_id: &str, left: &[Left]) -> Vec<Kept> {
+    /// `cleanupSessionWorktrees`: the user deleted the conversation, with a yes for each folder of `told`. One without a
+    /// yes stays, and so does what is not as it was seen, or in use. The answer says why; the log and the list do too.
+    pub async fn give_up(&self, session_id: &str, told: &[(Left, Option<Confirmed>)]) -> Vec<Kept> {
         let mut kept = Vec::new();
         for path in self.entries_of(session_id) {
-            let told = left.iter().find(|l| l.path == path && l.asks());
-            if let Err(why) = self.give_up_one(&path, told).await {
+            let known = told.iter().find(|(left, _)| left.path == path);
+            let gone = match known {
+                Some((_, Some(yes))) => self.give_up_one(&path, yes).await,
+                Some((Left { fate: Fate::Unseen(why), .. }, _)) => Err(format!("里面没能看全（{why}）")),
+                Some(_) => Err("在隔离清单里".into()),
+                None => Err("确认删除以后才有的，没有给你看过".into()),
+            };
+            if let Err(why) = gone {
                 kept.push(Kept { path, why });
             }
         }
@@ -237,45 +202,68 @@ impl Worktrees {
             // Only when it is empty.
             let _ = fs::remove_dir(self.base.join(session_id));
         }
+        for Kept { path, why } in &kept {
+            logging::warn("WORKTREE", "对话已删除，成员的工作树留着没删", json!({ "path": path.to_string_lossy(), "why": why }));
+        }
+        if let Err(why) = self.put_down_kept(session_id, &kept) {
+            logging::warn("WORKTREE", "留着没删的工作树没能记进残留清单", json!({ "why": why }));
+        }
         kept
     }
 
-    async fn give_up_one(&self, path: &Path, told: Option<&Left>) -> Result<(), String> {
-        let folder = fs::symlink_metadata(path).is_ok_and(|m| m.is_dir());
-        if !folder {
-            let as_told = match told {
-                Some(Left { print: Some(was), .. }) => print(path).await == *was,
-                told => told.is_some(),
-            };
-            if !as_told {
-                return Err(STRANGE.into());
-            }
-            // A link to a folder is one on Windows.
-            return fs::remove_file(path).or_else(|_| fs::remove_dir(path)).map_err(|e| format!("没能删掉：{e}"));
-        }
+    async fn give_up_one(&self, path: &Path, yes: &Confirmed) -> Result<(), String> {
+        let item = item(path);
+        let name = plain_name(&name_of(path)).to_string();
         let target = Target {
             path: path.to_path_buf(),
-            workspace_path: owning_repository(path).unwrap_or_else(|| path.to_path_buf()),
-            branch_name: path.join(".git").exists().then(|| format!("agentoffice/{}", name_of(path))),
+            workspace_path: item.repository.clone().unwrap_or_else(|| path.to_path_buf()),
+            branch_name: item.repository.is_some().then(|| format!("agentoffice/{name}")),
             thread_id: None,
         };
-        if self.guard(&target, "清理").await {
+        if path.is_dir() && self.guard(&target, "清理").await {
             return Err("在隔离清单里，或者有程序正在用它".into());
         }
-        let Some(told) = told else {
-            let why = leftovers::clear_away(path).await?;
-            logging::info("WORKTREE", "对话已删除，成员的工作树也删掉了", json!({ "path": path.to_string_lossy(), "why": why }));
-            return Ok(());
-        };
-        let common = linked(path).and_then(|own| own.ancestors().nth(2).map(Path::to_path_buf)).filter(|dir| dir.is_dir());
-        leftovers::go(path, common.as_deref(), Leave::Given(told.print.as_deref())).await
+        self.remove(&item, yes).await
     }
 
-    /// The user said yes to whatever is there.
+    /// What a deletion was tried of is on the list already, with what came of it. The rest would only be found by the
+    /// next start.
+    fn put_down_kept(&self, session_id: &str, kept: &[Kept]) -> Result<(), String> {
+        if kept.is_empty() {
+            return Ok(());
+        }
+        self.list_of_leftovers().change(|all| {
+            for one in kept {
+                let key = path_key(&one.path);
+                if all.iter().any(|known| path_key(&known.path) == key || path_key(known.place()) == key) {
+                    continue;
+                }
+                all.push(Leftover {
+                    path: one.path.clone(),
+                    now_at: None,
+                    session: Some(session_id.to_string()),
+                    thread: Some(plain_name(&name_of(&one.path)).to_string()),
+                    repository: owning_repository(&one.path),
+                    why: format!("对话删掉了，它留着：{}", one.why),
+                    found_at: util::now_ms(),
+                    state: State::Left,
+                    note: None,
+                    confirmed_at: None,
+                    run: None,
+                });
+            }
+        })
+    }
+
+    /// With one yes for whatever is there.
     #[cfg(test)]
-    pub async fn cleanup_session(&self, session_id: &str) {
-        let left = self.left_by(session_id).await;
-        self.give_up(session_id, &left).await;
+    pub async fn cleanup_session(&self, session_id: &str, yes: &Confirmed) {
+        for path in self.entries_of(session_id) {
+            let _ = self.give_up_one(&path, yes).await;
+        }
+        if valid_id(session_id) {
+            let _ = fs::remove_dir(self.base.join(session_id));
+        }
     }
 }
 

@@ -882,7 +882,9 @@ export interface LeftByMember {
   path: string;
   /** Lost with the folder. */
   goes: string[];
-  /** Still there afterwards; the words say where. */
+  /** What the kernel could not tell; goes with the folder too, so there may be more to lose. */
+  unclear: string[];
+  /** Still there afterwards; the words say where. The member's branch is always among it when the project is known. */
   stays: string[];
 }
 
@@ -899,7 +901,7 @@ export interface SessionHasWork {
 
 export interface DeleteSessionResponse {
   ok: true;
-  /** What of the members is still there, and where. */
+  /** What of the members is still there, and where: their branches always, and the folders that are not deleted. */
   stays: string[];
 }
 
