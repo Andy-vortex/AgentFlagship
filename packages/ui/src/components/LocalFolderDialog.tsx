@@ -213,8 +213,8 @@ function FolderPanel({ titleId, title }: { titleId: string; title: RefObject<HTM
   const canRemove = settled && (halfDeleted || (step === 'report' && ((missing && !back) || goneText !== '')));
   // A folder that was never imported has none to remove, unless something of it was found after all.
   const asksRemoval = ((settled || deleting) && removing) || Boolean(flow.check);
-  /** What an earlier yes left of the copy goes without another question. */
-  const askRemoval = () => { if (!halfDeleted) setRemoving(true); void act().remove(); };
+  /** Also of what an earlier yes left of the copy: that one is over. */
+  const askRemoval = () => { setRemoving(true); void act().remove(); };
   if (removing && flow.stopped) setRemoving(false);
   const pickNew = async () => {
     const dir = await pickWorkspaceDirectory();
@@ -315,7 +315,7 @@ function FolderPanel({ titleId, title }: { titleId: string; title: RefObject<HTM
           <button type="button" data-testid="local-folder-open" className={change ? PLAIN : PRIMARY} disabled={busy} onClick={() => void act().open()}>打开项目</button>
         </>}
         {/* At the end where the question has its no: its yes comes up at the other one. */}
-        {canRemove && <button type="button" data-testid="local-folder-remove" className={PLAIN} disabled={busy} onClick={askRemoval}>{halfDeleted ? '接着删完' : '移除这个项目'}</button>}
+        {canRemove && <button type="button" data-testid="local-folder-remove" className={PLAIN} disabled={busy} onClick={askRemoval}>移除这个项目</button>}
       </footer>
       )}
     </>

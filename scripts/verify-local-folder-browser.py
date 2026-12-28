@@ -611,8 +611,14 @@ with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_
                     if name == 'report-unplugged':
                         expect(body).not_to_contain_text('删除')
                     if name == 'report-half-deleted':
-                        # The user agreed to it before: it goes on, and is not asked about again.
-                        expect(page.get_by_test_id('local-folder-remove')).to_have_text('接着删完')
+                        # The user agreed to it before: nothing goes on by that, they are asked about what is left.
+                        expect(body).to_contain_text('软件不会自己接着删')
+                        page.get_by_test_id('local-folder-remove').click()
+                        expect(dialog.locator('h2')).to_have_text('移除这个项目？')
+                        expect(page.get_by_test_id('local-folder-keep')).to_be_focused()
+                        expect(page.get_by_test_id('local-folder-remove-lines')).to_contain_text(branch['text'])
+                        page.get_by_test_id('local-folder-keep').click()
+                        expect(page.get_by_test_id('local-folder-remove')).to_be_visible()
                     elif name in ('report-gone', 'report-unplugged'):
                         # What is in the copy is told before the yes, and it is left without one.
                         page.get_by_test_id('local-folder-remove').click()

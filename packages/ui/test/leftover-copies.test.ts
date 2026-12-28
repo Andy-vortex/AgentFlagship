@@ -84,7 +84,7 @@ test('each copy tells its place, its size, since when it has no project and what
   await shown({ ...NONE, copies: [KEPT, unchecked, nothing, half], cleared }, no, async at => {
     const text = at.textContent ?? '';
     const parts = [KEPT.path, BRANCH.text, TREE.text, TREE.detail, '2 KB', '3 个文件', '查过里面有什么', '还没能查里面有什么', '没能查的原因：有程序正在用它', '大小还没算过',
-      '没删干净，下次启动接着删', '停下的原因：还有内容没删掉', HALF_TEXT, WAY_OUT, '已经删掉的（1）', CLEARED_NOTE, cleared[0].path, cleared[0].why, '1 KB', '上次检查：', '起没有项目在用', NOTHING_FOUND];
+      '删到一半停下了，还剩一部分', '停下的原因：还有内容没删掉', HALF_TEXT, WAY_OUT, '已经删掉的（1）', CLEARED_NOTE, cleared[0].path, cleared[0].why, '1 KB', '上次检查：', '起没有项目在用', NOTHING_FOUND];
     for (const part of parts) assert.ok(text.includes(part), `${part} in ${text}`);
     // Told by words and by a sign, not by a colour.
     for (const copy of at.querySelectorAll('[data-testid="leftover-copy"]')) assert.ok(copy.querySelector('svg'), copy.textContent ?? '');
@@ -189,17 +189,20 @@ test('a copy that changed meanwhile is told anew, and the yes is for the new lis
   });
 });
 
-test('nothing found is said as that, and one whose deletion was stopped goes on without another question', async () => {
+test('nothing found is said as that, and one whose deletion was stopped is asked about again', async () => {
   const about = [NOTHING_FOUND, LAST];
   await shown({ ...NONE, copies: [KEPT] }, kernel([{ found: [], about }]).remove, async at => {
     await go(at, 'leftover-remove');
     assert.ok(by(at, 'leftover-question')!.textContent!.includes(NOTHING_FOUND));
   });
-  const asked: unknown[] = [];
-  await shown({ ...NONE, copies: [{ ...KEPT, state: 'half' }] }, async (_, seen) => { asked.push(seen); return { ok: true }; }, async at => {
-    assert.equal(by(at, 'leftover-remove')!.textContent, '接着删完');
+  const { asked, remove } = kernel([{}]);
+  await shown({ ...NONE, copies: [{ ...KEPT, state: 'half' }] }, remove, async at => {
+    assert.equal(by(at, 'leftover-remove')!.textContent, '删除…');
+    assert.ok(at.textContent!.includes(HALF_TEXT) && HALF_TEXT.includes('不会自己接着删'));
     await go(at, 'leftover-remove');
-    assert.deepEqual([asked, !!by(at, 'leftover-question')], [[undefined], false]);
+    assert.deepEqual([asked, !!by(at, 'leftover-question')], [[undefined], true]);
+    await goLater(at, 'leftover-remove-yes');
+    assert.deepEqual(asked, [undefined, 'd1']);
   });
 });
 

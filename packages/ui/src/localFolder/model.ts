@@ -247,7 +247,7 @@ export function problemText(problem: NonNullable<LocalProject['problem']>): stri
     case 'LOCAL_PROJECT_INTERRUPTED': return '上次导入没有做完就停下了，需要重新导入。';
     case 'LOCAL_PROJECT_CHANGED': return '你改了要导入的内容，需要重新读取一次。';
     case 'LOCAL_PROJECT_COPY_FAILED': return '文件没有另存成功。请再试一次；如果总是这样，重启本软件后再试。';
-    case 'LOCAL_PROJECT_DELETE_FAILED': return '给成员用的那一份没有删干净。关掉可能正在用它的程序，再试一次。';
+    case 'LOCAL_PROJECT_DELETE_FAILED': return '给成员用的那一份没有删完，软件不会自己接着删。要删的话，关掉可能正在用它的程序，再点一次「移除这个项目」，看过剩下的内容再确认。';
     case 'LOCAL_FOLDER_MISSING': return '文件夹找不到了：可能被移动、改名或删除，也可能是它所在的磁盘没接上。' + MOVED_TEXT;
     case 'LOCAL_FOLDER_IS_GIT': return '这个文件夹现在在一个 Git 仓库里，不再按普通文件夹读取。';
     case 'LOCAL_FOLDER_UNREADABLE': return '读不了这个文件夹，请检查权限。';

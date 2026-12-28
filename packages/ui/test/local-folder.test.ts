@@ -621,6 +621,8 @@ test('only the 「仍然导入」 button answers, and every way to pick a folder
   // One button agrees, and to the digest of the list that is on the screen (CopyCheck.tsx, leftover-copies.test.ts).
   assert.equal(dialog.match(/\.remove\([^)]/g)?.length, 1);
   assert.match(dialog, /<CopyAnswers check=\{flow\.check\}[^>]*yesId="local-folder-remove-yes"\s*onNo=\{[^\n]*\} onYes=\{digest => void act\(\)\.remove\(digest\)\}/);
+  // The first click asks, also about what an earlier deletion has left.
+  assert.match(dialog, /const askRemoval = \(\) => \{ setRemoving\(true\); void act\(\)\.remove\(\); \};/);
   // Another place for the folder goes through the same check as every other folder.
   assert.match(dialog, /await pickWorkspaceDirectory\(\);\s*if \(dir\) await act\(\)\.pick\(dir\)/);
   for (const file of ['App.tsx', 'components/TopBar.tsx']) {

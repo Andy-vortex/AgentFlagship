@@ -18,12 +18,12 @@ export const LEFTOVER_TITLE = '没有项目在用的内部副本';
 export const LEFTOVER_INTRO =
   '用本地文件夹做项目时，软件会另存一份内部副本给成员改。软件自己的记录丢过，或者换回过旧的，就会剩下没有项目在用的副本。'
   + '软件不会自己删它们：放多久都留着，等你决定。你点了删除，也会先告诉你里面查到了什么，再问一次。';
-export const HALF_TEXT = '这一份你已经确认过删除，删到一半停下了。下次启动软件时会接着删完，也可以现在接着删。';
+export const HALF_TEXT = '这一份你以前确认过删除，但没删完就停下了，有一部分已经删掉。软件不会自己接着删：要删就再点一次，看过剩下的内容再确认。';
 export const CLEARED_NOTE = '这里只留最近 50 份的记录，更早的不再列出。';
 const STATES = {
   unchecked: { label: '还没能查里面有什么', Icon: CircleHelp },
   checked: { label: '查过里面有什么', Icon: Search },
-  half: { label: '没删干净，下次启动接着删', Icon: TriangleAlert },
+  half: { label: '删到一半停下了，还剩一部分', Icon: TriangleAlert },
   renamed: { label: '没删成，全部内容都还在', Icon: TriangleAlert },
 } as const;
 
@@ -61,7 +61,7 @@ function Copy({ copy, said, busy, onRemove }: { copy: LocalLeftover; said: strin
       <div className="flex flex-wrap items-center gap-2">
         <button type="button" data-testid="leftover-copy-path" className={PLAIN}
           onClick={() => void navigator.clipboard?.writeText(copy.path).then(() => setCopied(true), () => undefined)}>{copied ? '已复制路径' : '复制路径'}</button>
-        <button type="button" data-testid="leftover-remove" className={PLAIN + ' ml-auto'} disabled={busy} onClick={onRemove}>{copy.state === 'half' ? '接着删完' : '删除…'}</button>
+        <button type="button" data-testid="leftover-remove" className={PLAIN + ' ml-auto'} disabled={busy} onClick={onRemove}>删除…</button>
       </div>
     </li>
   );
@@ -107,7 +107,7 @@ export function LeftoverCopies({ api = apiClient.leftovers }: { api?: LeftoversA
     setTimeout(() => setFresh(false), 500);
     void remove(copy);
   };
-  /** Without `seen` nothing is deleted, but what the user agreed to before (`half`): the answer is what is in it. */
+  /** Without `seen` nothing is deleted, whatever the user agreed to before: the answer is what is in it. */
   const remove = async (copy: LocalLeftover, seen?: string) => {
     useCopyProgress.getState().forget(copyId(copy.name));
     setSaid({ name: '', text: '' });
