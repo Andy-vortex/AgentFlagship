@@ -161,6 +161,27 @@ async fn what_was_on_a_branch_that_is_gone_is_named_by_its_commit() {
     merges(&mut f, &state, &seen, &before).await;
 }
 
+/// The branch of the go is there, but somebody moved it to where the commit of the go is not: it is not named as being on it.
+#[tokio::test(flavor = "multi_thread")]
+async fn what_was_on_a_branch_that_was_moved_away_is_named_by_its_commit() {
+    let (mut f, state, before) = waiting("PASS", "REVIEWED").await;
+    let seen = f.preview(&state).await;
+    rules(&f, json!({"write": {"api.txt": NEW}}), json!({"write": {"docs.txt": "docs again\n"}, "waitForFile": "go"}));
+    click(&f, &state, &seen, "resume").await.unwrap();
+    until("docs did not start", async || started(&f, "docs") == 2).await;
+    let at_work = f.snapshot().await;
+    let (branch, sha) = (s(&at_work, "candidateBranch"), s(&at_work, "candidateSha"));
+    git(&f.workspace, &["update-ref", &format!("refs/heads/{branch}"), s(&before, "candidateSha")]);
+    std::fs::write(f.root.join("go"), "").unwrap();
+    let run = ended(&f, "REVIEWED").await;
+    assert_eq!(git(&f.workspace, &["cat-file", "-s", &format!("{sha}:api.txt")]), "14", "with its line end");
+    let (_, seen) = is_back(&f, &state, &before, 1).await;
+    for told in [s(&run, "summary"), s(&seen, "reason")] {
+        assert!(told.contains(&format!("提交 `{sha}`（它的分支 `{branch}` 已经不在了，或者被改过）")), "{told}");
+    }
+    merges(&mut f, &state, &seen, &before).await;
+}
+
 /// The user removed the delivery that waited, and then the go came to nothing: nobody is told that it is as it was.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_delivery_that_is_gone_is_not_said_to_be_there() {
@@ -227,11 +248,36 @@ async fn after_a_stop_both_are_there_and_named() {
         wrapped_up(&state).await;
         let run = f.snapshot().await;
         assert!(!open(&run) && run["phase"] != "REVIEWED", "{whole}: {run}");
+        assert!(run[CONTINUED].is_null(), "{whole}: the go is over: {run}");
         names_both(&f, s(&run, "summary"), &before, s(&at_work, "candidateBranch"), &folder(&run, "docs"));
         assert_eq!(s(&run, "summary").matches(s(&at_work, "candidateBranch")).count(), 1, "said once: {}", run["summary"]);
         assert_eq!((f.head(), started(&f, "docs")), (f.baseline.clone(), 2), "{whole}");
         f.shutdown_current().await;
     }
+}
+
+/// Somebody removed the branches of both before the stop: each is named by its commit, and neither as untouched.
+#[tokio::test(flavor = "multi_thread")]
+async fn after_a_stop_what_is_gone_is_named_by_its_commit() {
+    let (mut f, state, before) = waiting("PASS", "REVIEWED").await;
+    let seen = f.preview(&state).await;
+    rules(&f, json!({"write": {"api.txt": NEW}}), json!({"write": {"docs.txt": "half of it"}, "hang": true}));
+    click(&f, &state, &seen, "resume").await.unwrap();
+    until("docs is not at work", async || f.stub_calls().iter().any(|c| c["event"] == "hang")).await;
+    let at_work = f.snapshot().await;
+    remove(&f, &at_work);
+    remove(&f, &before);
+    stop(&f, &state, true, "docs").await;
+    wrapped_up(&state).await;
+    let run = f.snapshot().await;
+    let told = s(&run, "summary");
+    for gone in [&before, &at_work] {
+        let (branch, sha) = (s(gone, "candidateBranch"), s(gone, "candidateSha"));
+        assert!(told.contains(&format!("提交 `{sha}`（它的分支 `{branch}` 已经不在了，或者被改过）")), "{told}");
+    }
+    assert!(!told.contains("没有动"), "{told}");
+    assert!(told.contains(&format!("工作树 `{}`", folder(&run, "docs").display())), "{told}");
+    f.shutdown_current().await;
 }
 
 async fn stop(f: &Fixture, state: &Shared, whole: bool, task: &str) {
@@ -269,11 +315,21 @@ async fn a_stop_before_anything_new_leaves_only_what_was_there() {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Wrote {
+    Files,
+    /// And committed them itself: its folder looks clean.
+    ACommit,
+    Nothing,
+}
+
 /// The member is done and its work was read when the stop comes: it does not count any more, and what it wrote stays. One
 /// that wrote nothing leaves no folder.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_stop_that_comes_as_the_work_is_handed_in_leaves_what_was_written() {
-    for (whole, writes) in [(true, true), (false, true), (true, false), (false, false)] {
+    use Wrote::*;
+    for (whole, wrote) in [(true, Files), (false, Files), (true, ACommit), (false, ACommit), (true, Nothing), (false, Nothing)] {
+        let writes = wrote != Nothing;
         let (mut f, state, before) = waiting("PASS", "REVIEWED").await;
         let seen = f.preview(&state).await;
         rules(&f, if writes { json!({"write": {"api.txt": NEW}}) } else { json!({}) }, json!({}));
@@ -283,7 +339,14 @@ async fn a_stop_that_comes_as_the_work_is_handed_in_leaves_what_was_written() {
         let (run, ctl) = state.orchestrator.registry().run(RUN_ID).unwrap();
         drop(run);
         let (st, session) = (state.clone(), f.session_id.clone());
-        let thread = s(&f.snapshot().await["taskThreads"], "api").to_string();
+        let now = f.snapshot().await;
+        let thread = s(&now["taskThreads"], "api").to_string();
+        if wrote == ACommit {
+            let its = PathBuf::from(s(last(arr(&now["attempts"]), "api").unwrap(), "path"));
+            git(&its, &["add", "-A"]);
+            git(&its, &["commit", "-m", "by the member itself"]);
+            assert_eq!(git(&its, &["status", "--porcelain"]), "", "nothing is open in it");
+        }
         let stopping = tokio::spawn(async move {
             if whole {
                 control::stop_session(&st, &session).await.map(|_| ()).map_err(|e| e.message)
@@ -297,15 +360,15 @@ async fn a_stop_that_comes_as_the_work_is_handed_in_leaves_what_was_written() {
         until("it is still at work", async || f.snapshot().await["settled"] == true).await;
         wrapped_up(&state).await;
         let run = f.snapshot().await;
-        assert!(!open(&run) && run["phase"] != "REVIEWED", "{whole}: {run}");
+        assert!(!open(&run) && run["phase"] != "REVIEWED", "{whole} {wrote:?}: {run}");
         let (at, told) = (folder(&run, "api"), s(&run, "summary"));
-        assert_eq!(at.exists(), writes, "{whole}: {told}");
-        assert!(told.contains(&format!("分支 `{}`", s(&before, "candidateBranch"))), "{whole}: {told}");
-        assert_eq!(told.contains(&format!("工作树 `{}`", at.display())), writes, "{whole}: {told}");
+        assert_eq!(at.exists(), writes, "{whole} {wrote:?}: {told}");
+        assert!(told.contains(&format!("分支 `{}`", s(&before, "candidateBranch"))), "{whole} {wrote:?}: {told}");
+        assert_eq!(told.contains(&format!("工作树 `{}`", at.display())), writes, "{whole} {wrote:?}: {told}");
         if writes {
-            assert_eq!(read(&at, "api.txt"), NEW, "{whole}");
+            assert_eq!(read(&at, "api.txt"), NEW, "{whole} {wrote:?}");
         }
-        assert_eq!((f.head(), started(&f, "docs")), (f.baseline.clone(), 1), "{whole}");
+        assert_eq!((f.head(), started(&f, "docs")), (f.baseline.clone(), 1), "{whole} {wrote:?}");
         f.shutdown_current().await;
     }
 }
@@ -573,6 +636,10 @@ fn what_was_made_is_sorted_by_whether_it_was_taken_in() {
     assert_eq!(made(one(json!("FAILED"), Value::Null))["paths"], json!([here]));
     assert_eq!(made(one(Value::Null, Value::Null))["paths"], json!([here]), "the kernel was gone");
     assert_eq!(made(json!({"path": format!("{here}/no-such-folder"), "receipt": "PASSED"})), Value::Null, "nothing is there");
+    // The work tree of the go itself.
+    let tree = |path: &str| super::made(&[], None, Some(path));
+    assert_eq!(tree(&here)["path"], json!(here));
+    assert_eq!(tree(&format!("{here}/no-such-folder")), Value::Null, "nobody is sent to a folder that is gone");
 }
 
 /// On a local folder the branches are in the copy that the software keeps: it is named with them.
@@ -597,4 +664,10 @@ fn after_a_stop_the_copy_of_a_local_folder_is_named() {
     for name in ["of-before", "of-the-go"] {
         assert!(told.contains(&format!("内部副本 `the-copy` 的分支 `{name}`")), "{told}");
     }
+    // Taken in as it was: the branch of the go holds nothing that is not in the one before.
+    run["candidateSha"] = json!("c");
+    let same = run["attempts"].as_array_mut().unwrap().last_mut().unwrap();
+    same["after"] = json!("c");
+    let told = after_stop(&run).unwrap();
+    assert!(!told.contains("of-the-go") && told.contains("没有做出新的"), "{told}");
 }
