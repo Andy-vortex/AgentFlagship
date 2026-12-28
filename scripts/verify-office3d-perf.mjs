@@ -781,10 +781,11 @@ try {
       await cdp.send('Target.closeTarget', { targetId: p.targetId });
       return;
     }
-    // One person clicked: their ring is drawn on top of all that, and must not need a program of its own.
+    // One person clicked: their ring is drawn on top of all that, and must not need a program of its own. The usual view is
+    // asked for after them: the camera is with whoever asked last, and close to one person not all the others are in the picture.
     await p.evaluate(`(() => {
-      document.querySelector('[data-testid=office3d-reset-view]').click();
       document.querySelector('[data-testid=desk-tag][data-member=${TEAM_IDS[0]}]').click();
+      document.querySelector('[data-testid=office3d-reset-view]').click();
     })()`);
     await waitFor('the card of the person clicked', () => p.evaluate(`!!document.querySelector('[data-testid=office3d-card]') && !!document.querySelector('[data-testid=desk-tag][data-member=${TEAM_IDS[0]}][data-selected]')`), 30000);
     const one = await steady(p, TEAM, `${name}, one person selected`);
