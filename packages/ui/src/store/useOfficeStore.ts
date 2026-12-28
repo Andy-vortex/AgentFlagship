@@ -2,6 +2,7 @@ import { refreshBoardSoon, updateBoard } from './workbench';
 import { carryStreams, liveWindow, restoreWindow, viewingPast } from '../utils/timeline';
 import { recordFlowEvent, type FlowEvent } from '../utils/flowEvents';
 import { applyThreadUpdated } from '../utils/exitConfirmation';
+import { withRun } from '../utils/threadBatches';
 import { hearAnswer, hearThreads } from './memberRuns.ts';
 import { create } from 'zustand';
 import {
@@ -835,9 +836,9 @@ export const useOfficeStore = create<OfficeStoreState>((set, get, store) => ({
         break;
 
       case 'THREAD_UPDATED': {
-        const incoming = event.thread;
-        if (incoming.sessionId !== state.activeSession?.id) break;
-        const prevThread = state.threads.find((t) => t.id === incoming.id);
+        if (event.thread.sessionId !== state.activeSession?.id) break;
+        const prevThread = state.threads.find((t) => t.id === event.thread.id);
+        const incoming = withRun(event.thread, prevThread, state.messages);
         if (prevThread?.status !== incoming.status) state.scheduleRecoveryRefresh();
         const exists = Boolean(prevThread);
         const threads = applyThreadUpdated(state.threads, incoming);

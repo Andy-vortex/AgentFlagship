@@ -194,6 +194,25 @@ test('all is handed in and the leader checks it: 在等验收 over the composer,
   }
 });
 
+test('what the kernel tells of a task while it runs does not name the run: its receipt and its round are found all the same', async () => {
+  const plan = (id: string, titles: string[], timestamp: number, more: object = {}) => ({ id, sessionId: 's', type: 'PLAN_APPROVAL_CARD', content: '', timestamp,
+    planPayload: { planId: id, status: 'APPROVED', runId: `run_${id}`, revisionCount: 0, proposedTasks: titles.map((title) => ({ id: title, title })), ...more } });
+  const told = (thread: Task) => useOfficeStore.getState().handleWsEvent({ type: 'THREAD_UPDATED', thread });
+  const bare = (id: string, status: string, more: object = {}) => ({ ...task(id, 'codex', status, { runId: undefined, createdAt: 50, ...more }) });
+  const runs = () => useOfficeStore.getState().threads.map((t: Task) => t.runId);
+  const messages = [plan('one', ['接口'], 5), plan('two', ['接口', '文档'], 40), plan('three', ['接口'], 60), plan('wait', ['别的'], 45, { status: 'PENDING', runId: undefined }), { ...plan('else', ['接口'], 49), sessionId: 'x' }];
+  set({ threads: [], deliveries: [{ ...RETURNED, runId: 'run_two' }], more: { messages, scheduleRecoveryRefresh() {} } });
+  told(bare('接口', 'RUNNING'));
+  told(bare('别的', 'RUNNING'));
+  assert.deepEqual(runs(), ['run_two', undefined], 'the last approved plan before it that has the task; for no plan, nothing is guessed');
+  // What the conversation said when it was read stays, whatever the plans in view say.
+  set({ threads: [task('接口', 'codex', 'RUNNING')], deliveries: [RETURNED], more: { messages: messages.slice(0, 3) } });
+  told(bare('接口', 'DONE'));
+  assert.deepEqual(runs(), ['r']);
+  const said = await outlets();
+  assert.deepEqual([(said.line as string[])[1], said.leaderChip], ['活都交回来了，在等验收', '在验收']);
+});
+
 test('without the kernel nothing turns, and what is shown is called from before', async () => {
   set({ threads: [task('接口', 'codex', 'RUNNING')], deliveries: [receipt()], more: { wsStatus: 'disconnected' } });
   const o = await outlets();

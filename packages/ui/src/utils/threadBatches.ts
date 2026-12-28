@@ -1,4 +1,4 @@
-import type { ThreadNode } from '@agent-office/shared';
+import type { ChatMessage, ThreadNode } from '@agent-office/shared';
 
 export interface ThreadRunBatch {
   runId: string;
@@ -72,6 +72,20 @@ export function groupThreadsIntoRuns(threads: ThreadNode[]): ThreadRunBatch[] {
       primaryTitle: g.threads[0]?.title ?? '工作流执行',
     }))
     .reverse();
+}
+
+/**
+ * A thread as an event tells of it, with the run it belongs to. The kernel adds the run only when the conversation is read
+ * as a whole, so what an event brings has none, and its receipt and its round would not be found until the page is loaded
+ * again. What is known already stays; else it is the last approved plan before it that has this task. Nothing is guessed
+ * for a task that is in no plan.
+ */
+export function withRun(incoming: ThreadNode, known: ThreadNode | undefined, messages: readonly ChatMessage[]): ThreadNode {
+  if (incoming.runId) return incoming;
+  const plans = messages.filter(({ sessionId, timestamp, planPayload: plan }) => plan?.runId && sessionId === incoming.sessionId
+    && timestamp <= incoming.createdAt && plan.proposedTasks.some((task) => task.title === incoming.title));
+  const runId = known?.runId ?? plans.sort((a, b) => b.timestamp - a.timestamp)[0]?.planPayload?.runId;
+  return runId ? { ...incoming, runId } : incoming;
 }
 
 /** The newest run: what somebody is at now is told by it alone, whichever run is chosen to look at. */
