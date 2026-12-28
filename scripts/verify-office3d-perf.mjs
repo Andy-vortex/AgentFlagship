@@ -735,9 +735,9 @@ try {
   };
   /**
    * Goes `ways` (of PATHS) on a page that has stepClock, at every length of a frame, and notes every single frame of them.
-   * `pet`: the item id of the one that is gone to see.
+   * `item`: the id of the pet that is gone to see, or of the piece that stands there tried out.
    */
-  const everyFrameOf = async (p, ways, pet) => {
+  const everyFrameOf = async (p, ways, item) => {
     if (!(await p.evaluate('__AO_PERF_PIXELS__(false)'))) throw new Error('every frame: no WebGL 2 canvas');
     worst.paths ??= [];
     for (const { path: way, ms } of ways) await scene(`every frame, ${way}`, async () => {
@@ -757,7 +757,7 @@ try {
           await frames(8);
           wheel(${ZOOM_TICKS});
         };
-        const see = () => document.querySelector('[data-testid=shop-item][data-item-id="${pet}"] [data-testid=shop-see]');
+        const see = () => document.querySelector('[data-testid=shop-item][data-item-id="${item}"] [data-testid=shop-see]');
         const out = [];
         for (const frameMs of ${JSON.stringify(FRAME_MS)}) {
           const seen = [];
@@ -792,7 +792,15 @@ try {
             await closeTo('zone-desks');
             go = () => { home(); quality(3); };
             each = i => { if (i === Math.floor(ms / 2 / frameMs)) quality(0); };
+          } else if (way === 'home from the piece tried out') {
+            // The same button takes the piece away again; putting it up is what brings the camera there.
+            const put = () => document.querySelector('[data-testid=shop-item][data-item-id="${item}"] [data-testid=shop-try]').click();
+            put();
+            await frames(2);
+            put();
+            await frames(8);
           } else await closeTo(way.replace('home from ', '').replace(/,.*/, ''));
+          if (way.includes('tried out') && view.dataset.placing !== ${JSON.stringify(item)}) throw new Error('the piece is not in its place');
           await frames(6);
           const slow = way.endsWith('a slow start');
           if (slow) go();
@@ -853,7 +861,7 @@ try {
   // ── The same with every piece of furniture in the catalog standing in the room (a world of its own) ──
   const furnishedCase = async (level, { placed = null, more = '', shot = 'furnished', small = false, looking = null } = {}) => {
     const furnished = await furnishedWorld(level, allIn(worst.heaviest.near));
-    const p = await openPage(cdp, kernel, `${CELEBRATE}${PROGRAM_PROBE}window.__AO_OFFICE3D_TEAM__=${TEAM};window.__AO_OFFICE3D_CLOCK__=${CLOCK};window.__AO_OFFICE3D_BENCH__=true;window.__AO_OFFICE3D_LEVEL__=${level};${small ? EVERY_SMALL_THING : ''}`, { world: furnished, org: placed?.org });
+    const p = await openPage(cdp, kernel, `${looking ? `(${stepClock})(window);` : ''}${CELEBRATE}${PROGRAM_PROBE}window.__AO_OFFICE3D_TEAM__=${TEAM};window.__AO_OFFICE3D_CLOCK__=${CLOCK};window.__AO_OFFICE3D_BENCH__=true;window.__AO_OFFICE3D_LEVEL__=${level};${small ? EVERY_SMALL_THING : ''}`, { world: furnished, org: placed?.org });
     await clickTab(p, '3d');
     const name = `L${level} ${furnished.pieces} pieces, full dress and decor${more}`;
     if (small) await waitFor('everybody who sweats or carries', () => p.evaluate(`(s => !!s && s.drops === ${MAX_SWEATING} && s.folders === ${MAX_HANDOFFS})(window.__AO_OFFICE3D_STATS__?.frame?.small)`), 30000);
@@ -869,6 +877,7 @@ try {
     await comeCloser(p, `${name}, coming closer`, { party: true, placed, small, looking });
     await picture(p, `office3d-worst-L${level}-${shot}-close.png`);
     if (small) {
+      if (looking && level === 6) await everyFrameOf(p, PATHS.filter(w => w.tried), looking.id);
       donePage(`L${level} ${shot}`, p);
       await cdp.send('Target.closeTarget', { targetId: p.targetId });
       return;
@@ -962,11 +971,11 @@ try {
     const placed = everybodyPlaced();
     const furnished = await furnishedWorld(6, allIn(worst.heaviest.near), { facilities: new Set(['facility.pet-corner']), pets: [pet] });
     const p = await openPage(cdp, kernel, `(${stepClock})(window);${PROGRAM_PROBE}window.__AO_OFFICE3D_TEAM__=${TEAM};window.__AO_OFFICE3D_CLOCK__=${CLOCK};window.__AO_OFFICE3D_QUALITY__=0;window.__AO_OFFICE3D_BENCH__=true;`
-      + `window.__AO_OFFICE3D_LEVEL__=6;window.__AO_OFFICE3D_IDLE_CLOCK__=${CROWDED_AT};`, { world: furnished, org: placed.org });
+      + `window.__AO_OFFICE3D_LEVEL__=6;${EVERY_SMALL_THING}`, { world: furnished, org: placed.org });
     await clickTab(p, '3d');
     await steady(p, TEAM, 'every frame: before');
     await picture(p, 'office3d-every-frame.png');
-    await everyFrameOf(p, PATHS, pet);
+    await everyFrameOf(p, PATHS.filter(w => !w.tried), pet);
     donePage('every frame', p);
     await cdp.send('Target.closeTarget', { targetId: p.targetId });
   }

@@ -208,6 +208,7 @@ function reportWithoutWays(pieces = 65) {
 const WAYS = [
   ...['room', 'zone-desks', 'zone-board', 'zone-meeting', 'zone-lounge', 'zone-shop', 'zone-terrace', 'zone-lobby', 'zone-executive'].map(place => [`home from ${place}`, 1100]),
   ['home from room, after a slow start', 1100], ['closer to zone-desks', 2200], ['zone-board over to zone-desks', 2200], ['to see a pet', 1100], ['dragged round', 1600], ['dragged round, closer', 1600], ['home in another quality', 1100],
+  ['home from room, a piece tried out', 1100], ['home from room, a piece tried out, after a slow start', 1100], ['home from the piece tried out', 1100],
 ];
 function goodReport(pieces) {
   const report = reportWithoutWays(pieces);
@@ -314,7 +315,7 @@ test('office3d perf: on the way from one view to another every single frame is h
 });
 
 test('office3d perf: every way at every length of a frame has to be there, and their page', () => {
-  assert.equal(goodReport().worst.paths.length, 16 * 5);
+  assert.equal(goodReport().worst.paths.length, 19 * 5);
   for (const [i, { path, frameMs }] of goodReport().worst.paths.entries()) {
     assert.deepEqual(judged(r => { r.worst.paths.splice(i, 1); }), [`scene not measured: every frame, ${path}, ${frameMs} ms`]);
   }

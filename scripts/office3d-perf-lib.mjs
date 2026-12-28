@@ -197,6 +197,10 @@ export const PATHS = [
   { path: 'dragged round', ms: 1600 },
   { path: 'dragged round, closer', ms: 1600 },
   { path: 'home in another quality', ms: 1100 },
+  // On the page of the heaviest piece looked at with 看看摆哪: from as close as it goes, and from the piece itself.
+  { path: 'home from room, a piece tried out', ms: 1100, tried: true },
+  { path: 'home from room, a piece tried out, after a slow start', ms: 1100, tried: true },
+  { path: 'home from the piece tried out', ms: 1100, tried: true },
 ];
 const everyFrame = (path, frameMs) => `every frame, ${path}, ${frameMs} ms`;
 
