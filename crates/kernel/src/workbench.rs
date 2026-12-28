@@ -164,24 +164,29 @@ pub fn change(conn: &Connection, action: &Action) -> ApiResult<()> {
     repo::write_setting(conn, repo::LAYOUT_KEY, &json!({"active": selected, "tabs": layout.tabs, "last": last}))
 }
 
-/// `withPluginUsage`: merges stay listed only while their target still allows them, and each
+/// `withPluginUsage`: merges stay listed only while their target still allows them, or nobody can say
+/// whether it does (`unknown`), and each
 /// card gets its plugin usage totals.
 async fn finish(state: &Shared, (mut board, merging): (Value, Vec<Value>)) -> ApiResult<Response> {
     let live = delivery::live_all(&merging).await;
-    let allowed: Vec<Value> = live.into_iter().filter(|r| r["integration"] == "pending").map(|r| r["runId"].clone()).collect();
+    let listed = |state: &str| live.iter().filter(|r| r["integration"] == state).map(|r| r["runId"].clone()).collect::<Vec<Value>>();
+    let (allowed, unknown) = (listed("pending"), listed("unknown"));
     let paths: Vec<String> =
         board["projects"].as_array().into_iter().flatten().map(|c| c["path"].as_str().unwrap_or_default().to_string()).collect();
     let usage = state.db.call(move |conn| paths.iter().map(|p| plugins::usage(conn, p)).collect::<ApiResult<Vec<Value>>>()).await?;
     for (card, usage) in board["projects"].as_array_mut().into_iter().flatten().zip(usage) {
         card["pluginUsage"] = usage;
         if let Some(merges) = card["merges"].as_array_mut() {
-            merges.retain(|m| allowed.contains(&m["runId"]));
+            merges.retain(|m| allowed.contains(&m["runId"]) || unknown.contains(&m["runId"]));
+            for merge in merges.iter_mut().filter(|m| unknown.contains(&m["runId"])) {
+                merge["unknown"] = json!(true);
+            }
         }
     }
     Ok(([(header::CACHE_CONTROL, "no-store")], axum::Json(board)).into_response())
 }
 
-async fn overview_route(State(state): State<Shared>) -> ApiResult<Response> {
+pub(crate) async fn overview_route(State(state): State<Shared>) -> ApiResult<Response> {
     let board = state.db.call(|conn| overview(conn)).await?;
     finish(&state, board).await
 }

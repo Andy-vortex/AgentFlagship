@@ -23,6 +23,7 @@ const KERNEL_CODES: Array<[string, number, string]> = [
   ['INTERNAL_ERROR', 500, 'SQLITE_BUSY: database is locked'],
   ['API_KEY_REQUIRED', 400, '请先填写 API Key'], ['DELIVERY_CONFLICT', 409, '候选提交已变化，请重新核对'],
   ['RECOVERY_CONFLICT', 409, '请重新核对现场'],
+  ['GIT_NOT_RESPONDING', 409, 'git 没有及时回应，这次没有开始，你的文件夹没有改动，请再试一次'],
   ['ALREADY_MERGED', 409, '已经合入，来不及中止。'], ['TASK_NOT_STOPPABLE', 409, '这个任务已经做完，这一轮也结束了，没有可以中止的。'],
   ['LOCAL_PROJECT_NOT_FOUND', 404, '没有这个本地文件夹项目'], ['LOCAL_PROJECT_EXISTS', 409, '这个文件夹已经登记过了'],
   ['LOCAL_PROJECT_BUSY', 409, '这个文件夹正在导入或刷新，等它做完或先取消'], ['LOCAL_PROJECT_ASK_GONE', 409, '这个确认已经用过或过期了，请重新导入'],
@@ -66,6 +67,15 @@ test('errors: specific kernel copy', () => {
   assert.deepEqual(asksAgain(kernelHttpError(409, { error: '变了（文件夹）', code: 'SHOWN_CHANGED' }, '')), { headline: '内容变了，请重新确认', why: '变了（文件夹）' });
   assert.ok(asksAgain(kernelHttpError(409, { error: '没带', code: 'SHOWN_MISSING' }, '')));
   assert.equal(asksAgain(kernelHttpError(409, { error: '恢复版本已变化', code: 'RECOVERY_CONFLICT' }, '')), undefined);
+});
+
+test('errors: a Git that did not answer is not told as a missing one', () => {
+  const error = 'git 没有及时回应，这次没有开始，你的文件夹没有改动，请再试一次';
+  const silent = describeFailure('createSession', kernelHttpError(409, { error, code: 'GIT_NOT_RESPONDING' }, ''));
+  assert.equal(silent.headline, '新建对话失败：' + error);
+  assert.doesNotMatch(silent.headline + silent.hint, /安装/);
+  const missing = describeFailure('createSession', kernelHttpError(409, { error: 'x', code: 'GIT_MISSING' }, ''));
+  assert.match(missing.headline + missing.hint, /没有可用的 Git.*安装/);
 });
 
 test('errors: a revised plan that is kept and comes later is not asked for again', () => {

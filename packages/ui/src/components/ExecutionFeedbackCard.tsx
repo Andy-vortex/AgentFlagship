@@ -133,7 +133,7 @@ export const ExecutionFeedbackCard: React.FC<{
   const hasWarning =
     !isStreaming &&
     (Boolean(deliveryCheck && !deliveryCheck.passed) ||
-      /未合入|未授权|未确认合入|未生成可验收|候选已保留/.test(message.content) ||
+      /未合入|没有合入|没能确认有没有合入|停在一半|做到一半|未授权|未确认合入|未生成可验收|候选已保留/.test(message.content) ||
       message.content.includes('❌') ||
       message.content.includes('未能完成') ||
       message.content.includes('未能通过') ||

@@ -15,6 +15,7 @@ use super::batch_review::{Outcome, review_candidate};
 use super::delivery::{self, Reason};
 use super::managed::{Run, RunCtl, RunRef, emit, get_thread, persist_logged, update_thread};
 use super::stopping;
+use super::take_back::CARD_BEFORE;
 use super::text::js_head;
 use crate::error::ApiResult;
 use crate::server::Shared;
@@ -183,12 +184,28 @@ fn release(state: &Shared, run_id: &str) {
 
 /// `finishManagedRun`.
 pub async fn finish(state: &Shared, run_ref: RunRef) {
-    let mut run = run_ref.lock().await;
+    // A run that goes back to its card needs the turn for that, and whoever has the turn may wait for the run's lock.
+    let mut turn = None;
+    let mut run = loop {
+        let run = run_ref.lock().await;
+        if turn.is_some() || !run.may_go_back() {
+            break run;
+        }
+        let run_id = run.run_id.clone();
+        drop(run);
+        turn = Some(super::take_back::alone(state, &run_id).await);
+    };
     if run.finalizing || run.feedback_emitted || state.orchestrator.shutting_down() {
         return;
     }
     run.finalizing = true;
     set_finalizing(state, &run.run_id, true);
+    if let Some(turn) = turn.filter(|_| run.may_go_back()) {
+        return never_began(state, &mut run, &turn).await;
+    }
+    if run.evidence.contains_key(CARD_BEFORE) {
+        run.evidence.insert(CARD_BEFORE.into(), Value::Null);
+    }
     let candidate = run.integration.clone();
     let sha = match &candidate {
         Some(c) => c.source_ref().await,
@@ -243,6 +260,10 @@ pub async fn finish(state: &Shared, run_ref: RunRef) {
     persist_logged(state, &run, "REVIEWING").await;
     let outcome: Result<Outcome, String> = if run.cancelled || run.aborted() {
         Ok(Outcome::Done { phase: "INTERRUPTED", result: CANCELLED.into(), reviewed: false, keep: changed })
+    } else if let Some(why) = run.not_begun.clone().filter(|_| attempts.is_empty()) {
+        run.evidence.remove("blockReason");
+        let result = format!("{why}。这一轮还没有开始，项目的文件没有任何改动。请在恢复区点“继续剩余任务”，会重新核对后再开始。");
+        Ok(Outcome::Done { phase: "INTERRUPTED", result, reviewed: false, keep: false })
     } else if candidate.is_some() && !sha.is_empty() && relay {
         run.evidence.insert("blockReason".into(), json!("WORK_INCOMPLETE"));
         let mut exhausted = false;
@@ -330,6 +351,32 @@ pub async fn finish(state: &Shared, run_ref: RunRef) {
         }
     }
     report(state, &mut run, &threads, &sha, relay, Ended { phase, result, reviewed, keep }).await;
+}
+
+/// The end of a run that was approved on a card and of which no member was started: the card waits again.
+async fn never_began(state: &Shared, run: &mut Run, turn: &super::take_back::Turn) {
+    run.stops.close();
+    run.feedback_emitted = true;
+    let why = run.why_unstarted().unwrap_or_else(|| "没有成员能启动".into());
+    if let Some(candidate) = run.integration.take()
+        && let Err(e) = candidate.close(false).await
+    {
+        logging::warn("RUN", "没有用上的候选工作树未清理", json!({"runId": run.run_id, "error": e.to_string()}));
+    }
+    // Out of the way first: once the card waits, the next click on it registers a run of the same id.
+    let registry = state.orchestrator.registry();
+    let ctl = registry.run(&run.run_id).map(|(_, ctl)| ctl);
+    registry.remove(&run.run_id);
+    #[cfg(test)]
+    super::take_back::reach(state, super::wrap_up::At::Ending).await;
+    let told = super::take_back::take_back(state, turn, &run.workspace_key, &why).await;
+    let Some(ctl) = ctl else { return };
+    let first = ctl.answer(Err(told.clone()));
+    ctl.reported();
+    // The click was answered long ago.
+    if !first {
+        state.hub.broadcast(&json!({"type": "ERROR", "message": told, "sessionId": run.session_id}));
+    }
 }
 
 /// What the review of a run came to. `keep`: its candidate branch stays.

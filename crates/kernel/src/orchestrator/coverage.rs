@@ -12,6 +12,7 @@ use sha2::{Digest, Sha256};
 use super::review::MAX_REVIEW_DIFF_BYTES;
 use crate::process::{self, Env, Output};
 use crate::util;
+use crate::worktree::Answers;
 
 /// Bytes per integrity block.
 pub const CHUNK: usize = 32 * 1024;
@@ -152,14 +153,14 @@ async fn inventory(cwd: &Path, base: &str, sha: &str, coverage: &mut Map<String,
     let mut numstat: Vec<&str> = DIFF_ARGS.to_vec();
     numstat.extend(["--numstat", "-z", base, sha, "--"]);
     let raw = diff_bytes(cwd, &numstat).await?;
-    let tree = crate::worktree::git_limited(cwd, &["ls-tree", "-rlz", sha], GIT_LIMIT).await;
-    if !tree.ok || tree.stdout.len() > LIMIT {
+    let tree = Answers::within(GIT_LIMIT).sizes(cwd, sha).await.ok()?;
+    if tree.len() > LIMIT {
         return None;
     }
     // Path → size; a submodule has no size.
     let mut sizes: HashMap<String, Option<u64>> = HashMap::new();
     let blob = regex::Regex::new(r"^\d+ blob \w+ +(\d+)\t([\s\S]+)$").expect("valid pattern");
-    for line in tree.stdout.split('\0') {
+    for line in tree.split('\0') {
         if let Some(c) = blob.captures(line) {
             sizes.insert(c[2].to_string(), c[1].parse().ok());
         } else if line.contains(" commit ") {

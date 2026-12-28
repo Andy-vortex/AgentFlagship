@@ -100,6 +100,8 @@ impl Fixture {
             abort,
             candidate_sha: String::new(),
             disable_prerequisites: false,
+            not_begun: None,
+            unstarted: vec![],
             stops: Default::default(),
         };
         let run: RunRef = Arc::new(Mutex::new(run));

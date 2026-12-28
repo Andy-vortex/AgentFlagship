@@ -27,7 +27,13 @@ pub enum Launch {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ResolveError {
+    /// Every folder where it could be was looked at.
     NotFound(String),
+    /// It was not found, and `folder` could not be looked at.
+    Unreadable {
+        name: String,
+        folder: PathBuf,
+    },
     Unsupported(PathBuf),
 }
 
@@ -35,6 +41,7 @@ impl std::fmt::Display for ResolveError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             ResolveError::NotFound(name) => write!(f, "找不到程序 {name}"),
+            ResolveError::Unreadable { name, folder } => write!(f, "没能确认程序 {name} 在不在：读不了文件夹 {}", folder.display()),
             ResolveError::Unsupported(path) => write!(f, "无法直接启动这类文件: {}", path.display()),
         }
     }
@@ -42,8 +49,9 @@ impl std::fmt::Display for ResolveError {
 
 /// What the resolver may ask about the file system.
 pub trait Files {
-    /// An existing regular file that may be run (POSIX: an execute bit is set).
-    fn is_runnable(&self, path: &Path) -> bool;
+    /// An existing regular file that may be run (POSIX: an execute bit is set). An error: the system did
+    /// not say.
+    fn is_runnable(&self, path: &Path) -> std::io::Result<bool>;
     fn read_text(&self, path: &Path) -> Option<String>;
 }
 
@@ -51,18 +59,24 @@ pub trait Files {
 pub struct RealFiles;
 
 impl Files for RealFiles {
-    fn is_runnable(&self, path: &Path) -> bool {
-        let Ok(meta) = std::fs::metadata(path) else { return false };
+    fn is_runnable(&self, path: &Path) -> std::io::Result<bool> {
+        use std::io::ErrorKind::{InvalidFilename, NotADirectory, NotFound};
+        let meta = match std::fs::metadata(path) {
+            Ok(meta) => meta,
+            // Nothing can be under such a name.
+            Err(e) if matches!(e.kind(), NotFound | NotADirectory | InvalidFilename) => return Ok(false),
+            Err(e) => return Err(e),
+        };
         if !meta.is_file() {
-            return false;
+            return Ok(false);
         }
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            meta.permissions().mode() & 0o111 != 0
+            Ok(meta.permissions().mode() & 0o111 != 0)
         }
         #[cfg(not(unix))]
-        true
+        Ok(true)
     }
 
     fn read_text(&self, path: &Path) -> Option<String> {
@@ -134,15 +148,25 @@ pub fn find(program: &str, rules: &Rules, files: &dyn Files) -> Result<PathBuf, 
         return Err(ResolveError::NotFound(program.to_string()));
     }
     let path = Path::new(program);
-    if has_folder(program, rules.windows) || path.is_absolute() {
-        return candidates(path, rules).into_iter().find(|c| files.is_runnable(c)).ok_or_else(|| ResolveError::NotFound(program.into()));
-    }
-    for dir in &rules.path {
-        if let Some(found) = candidates(&dir.join(program), rules).into_iter().find(|c| files.is_runnable(c)) {
-            return Ok(found);
+    let places = if has_folder(program, rules.windows) || path.is_absolute() {
+        vec![path.to_path_buf()]
+    } else {
+        rules.path.iter().map(|dir| dir.join(program)).collect()
+    };
+    let mut unread = None;
+    for place in places {
+        for candidate in candidates(&place, rules) {
+            match files.is_runnable(&candidate) {
+                Ok(true) => return Ok(candidate),
+                Ok(false) => {}
+                Err(_) => unread = unread.or(place.parent().map(Path::to_path_buf)),
+            }
         }
     }
-    Err(ResolveError::NotFound(program.to_string()))
+    Err(match unread {
+        Some(folder) => ResolveError::Unreadable { name: program.into(), folder },
+        None => ResolveError::NotFound(program.into()),
+    })
 }
 
 /// The script an npm `.cmd` shim runs with node, relative to the shim's folder, when the shim
@@ -198,9 +222,9 @@ pub fn launch_for(found: PathBuf, rules: &Rules, files: &dyn Files) -> Result<La
             let folder = found.parent().map(Path::to_path_buf).unwrap_or_default();
             if let Some(relative) = files.read_text(&found).as_deref().and_then(npm_shim_script) {
                 let script = relative.split('\\').filter(|p| !p.is_empty()).fold(folder.clone(), |p, part| p.join(part));
-                if files.read_text(&script).is_some() || files.is_runnable(&script) {
+                if files.read_text(&script).is_some() || files.is_runnable(&script).unwrap_or(false) {
                     let own_node = folder.join("node.exe");
-                    let node = if files.is_runnable(&own_node) { Ok(own_node) } else { find("node", rules, files) };
+                    let node = if files.is_runnable(&own_node).unwrap_or(false) { Ok(own_node) } else { find("node", rules, files) };
                     if let Ok(node) = node {
                         return Ok(Launch::Node { node, script });
                     }
@@ -238,8 +262,8 @@ mod tests {
     }
 
     impl Files for Fake {
-        fn is_runnable(&self, path: &Path) -> bool {
-            self.0.contains_key(&norm(path))
+        fn is_runnable(&self, path: &Path) -> std::io::Result<bool> {
+            Ok(self.0.contains_key(&norm(path)))
         }
         fn read_text(&self, path: &Path) -> Option<String> {
             self.0.get(&norm(path)).cloned()
@@ -310,6 +334,39 @@ mod tests {
         for (rules, name, expected) in cases {
             assert_eq!(found(find(name, &rules, &files)), expected.map(str::to_string), "{name} with {:?}", rules.path);
         }
+    }
+
+    // A program that is there, in a folder nobody may read: "not found" would send the user to install it again.
+    #[test]
+    fn a_folder_that_cannot_be_read_is_not_a_missing_program() {
+        let (open, shut) = (crate::util::test_dir("resolve-open"), crate::util::test_dir("resolve-shut"));
+        let name = if cfg!(windows) { "tool.exe" } else { "tool" };
+        let rules = |dirs: &[&Path]| {
+            let path = std::env::join_paths(dirs).unwrap();
+            Rules::from_env(Some(&path), None)
+        };
+        let put = |dir: &Path| {
+            std::fs::write(dir.join(name), "").unwrap();
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                std::fs::set_permissions(dir.join(name), std::fs::Permissions::from_mode(0o755)).unwrap();
+            }
+        };
+        put(&shut);
+        assert_eq!(find("tool", &rules(&[&open]), &RealFiles), Err(ResolveError::NotFound("tool".into())));
+        let denied = crate::util::NoEntry::new(&shut);
+        let unsure = ResolveError::Unreadable { name: "tool".into(), folder: shut.to_path_buf() };
+        assert_eq!(find("tool", &rules(&[&shut, &open]), &RealFiles), Err(unsure.clone()));
+        let whole = shut.join("tool").to_string_lossy().into_owned();
+        assert!(matches!(find(&whole, &rules(&[]), &RealFiles), Err(ResolveError::Unreadable { folder, .. }) if folder == *shut));
+        // Another one that can be read is taken.
+        put(&open);
+        assert_eq!(find("tool", &rules(&[&shut, &open]), &RealFiles), Ok(open.join(name)));
+        drop(denied);
+        assert_eq!(find("tool", &rules(&[&shut, &open]), &RealFiles), Ok(shut.join(name)));
+        let told = crate::worktree::Ended::of_start(&crate::process::SpawnError::Resolve(unsure));
+        assert_eq!(told, crate::worktree::Ended::Unsure);
     }
 
     #[test]

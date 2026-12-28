@@ -9,14 +9,15 @@ use rusqlite::Connection;
 use serde_json::{Value, json};
 
 use super::adjustment::alternatives;
+use super::batch_review::MERGE_LEFT;
 use super::delivery::has_review;
 use super::dispatch::{DispatchOptions, ResumeRow, dispatch};
-use super::git_run::{self, Base};
+use super::git_run::{self, Base, Merge};
 use super::lineup::{self, Crew};
 use super::managed::{TaskState, emit};
 use super::recovery::{agents, assert_approved, assert_policy, inspect, verify_landed, visible};
 use super::stopping::{self, Asked};
-use super::{runs, shown};
+use super::{runs, shown, take_back};
 use crate::error::ApiError;
 use crate::local::publish::{self, Landing};
 use crate::local::work::LOCAL_FOLDER;
@@ -116,6 +117,11 @@ pub async fn confirm(state: &Shared, session_id: &str, run_id: &str, value: &Val
 async fn carry_out(state: &Shared, session_id: &str, run_id: &str, value: &Value) -> Result<Value, ApiError> {
     let request = read_request(value).map_err(conflict)?;
     let duplicate = json!({"ok": true, "duplicate": true});
+    // Before anything is read of the run. A merge or a write-back neither begins it nor gives it back, and can take long.
+    let turn = match s(&request, "action") {
+        "publish" | "overwrite" => None,
+        _ => Some(take_back::alone(state, run_id).await),
+    };
     let (sid, rid, req) = (session_id.to_string(), run_id.to_string(), request.clone());
     let (dup, run, session) = state
         .db
@@ -258,13 +264,15 @@ async fn carry_out(state: &Shared, session_id: &str, run_id: &str, value: &Value
     if action == "reassign" && active {
         super::dispatch::schedule(state);
     }
-    if action == "resume" || action == "prepare" {
+    if let Some(turn) = turn.as_ref().filter(|_| action == "resume" || action == "prepare") {
+        #[cfg(test)]
+        take_back::reach(state, super::wrap_up::At::GoingOn).await;
         // `prepareLock`: only the `prepare` dispatch installs the locked packages for its review.
         match s(&run["preflight"], "lockHash") {
             lock if action == "prepare" => super::preflight::set_prepare_lock(run_id, lock),
             _ => super::preflight::clear_prepare_lock(run_id),
         }
-        if let Err(e) = resume(state, session_id, run_id, &run, preview, integration.clone()).await {
+        if let Err(e) = resume(state, turn, &run, preview, integration.clone()).await {
             super::preflight::clear_prepare_lock(run_id);
             return Err(conflict(e));
         }
@@ -274,15 +282,28 @@ async fn carry_out(state: &Shared, session_id: &str, run_id: &str, value: &Value
     } else if publishing {
         let Some(integration) = integration else { return Err(conflict("未合入，请重新核对目标工作区")) };
         let expected = s(&request, "expectedSha").to_string();
-        let (merged, note) = integration.publish(&expected).await;
+        let merge = integration.merge(&expected).await;
+        let left = merge.leaves();
+        let (refused, note) = match merge {
+            Merge::Merged { cut, aside } => {
+                let cut = cut.map_or(String::new(), |why| format!("合并之后的步骤没有做完：{why}"));
+                (None, format!("{aside}{cut}"))
+            }
+            Merge::Refused { why, .. } => (Some(format!("没有合入。{why}")), String::new()),
+            Merge::Half(why) => (Some(why), String::new()),
+            Merge::Unknown { why, .. } => (Some(super::batch_review::unconfirmed(&why)), String::new()),
+        };
         let rid = run_id.to_string();
-        if !merged {
+        if let Some(why) = refused {
             let mut back = run.clone();
+            if let Some(left) = left {
+                back[MERGE_LEFT] = if left { json!(true) } else { Value::Null };
+            }
             back["phase"] = json!("REVIEWED");
             back["publishIntent"] = json!(expected);
             back["settled"] = json!(true);
             let _ = state.db.call(move |conn| runs::save_run(conn, &rid, &back)).await;
-            return Err(conflict(note.unwrap_or_else(|| "未合入，请重新核对目标工作区".into())));
+            return Err(conflict(why));
         }
         let saved = state
             .db
@@ -293,7 +314,7 @@ async fn carry_out(state: &Shared, session_id: &str, run_id: &str, value: &Value
             })
             .await
             .map_err(|e| conflict(e.message))?;
-        settle(state, &saved, "主控验收通过，已确认合入目标工作区。").await;
+        settle(state, &saved, &format!("主控验收通过，已确认合入目标工作区。{note}")).await;
         if let Err(e) = integration.close(false).await {
             crate::logging::warn("REVIEW", "候选工作树未清理", serde_json::json!({"error": e.to_string()}));
         }
@@ -527,12 +548,12 @@ fn claim_change(
 /// Dispatches a resumed run again from the inspected rows.
 async fn resume(
     state: &Shared,
-    session_id: &str,
-    run_id: &str,
+    turn: &take_back::Turn,
     run: &Value,
     preview: &Value,
     integration: Option<Arc<git_run::RunIntegration>>,
 ) -> Result<(), String> {
+    let (session_id, run_id) = (s(run, "sessionId"), s(run, "runId"));
     let registry = state.orchestrator.registry();
     if registry.run(run_id).is_some_and(|(_, c)| c.feedback.load(Ordering::SeqCst)) {
         registry.remove(run_id);
@@ -560,8 +581,16 @@ async fn resume(
         disable_prerequisites: false,
         hold: None,
         way: None, // the record's
+        turn: Some(turn.clone()),
     };
-    dispatch(state, session_id, &tasks, s(run, "goal"), options).await
+    let done = dispatch(state, session_id, &tasks, s(run, "goal"), options).await;
+    match done {
+        // No member was started, and the record still has the card: it could not be put back before.
+        Err(why) if run[take_back::CARD_BEFORE].is_object() && take_back::never_began(run) => {
+            Err(take_back::take_back(state, turn, s(run, "workspaceKey"), &why).await)
+        }
+        done => done,
+    }
 }
 
 /// `settleRecoveredRun`: records the feedback of a run whose result already landed.
@@ -597,6 +626,7 @@ pub async fn settle(state: &Shared, run: &Value, content: &str) -> bool {
             next["summary"] = json!(text);
             if phase == "PUBLISHED" {
                 next["publishIntent"] = current["candidateSha"].clone();
+                next[MERGE_LEFT] = Value::Null;
             }
             if let Some(m) = &message {
                 next["feedbackId"] = m["id"].clone();
@@ -722,8 +752,8 @@ pub async fn reconcile(state: &Shared) {
                 || (phase == "REVIEWED" && runs::truthy(&run["publishIntent"]))
                 || (phase == "INTERRUPTED" && run["interruptedPhase"] == "PUBLISHING")
             {
-                verify_landed(state, &run).await?;
-                settle(state, &run, "原目标已包含验收结果，已核对提交并补记。").await;
+                let held = verify_landed(state, &run).await?;
+                settle(state, &run, &format!("原目标已包含验收结果，已核对提交并补记。{}", held.told())).await;
             }
             Ok(())
         }
@@ -734,7 +764,7 @@ pub async fn reconcile(state: &Shared) {
     }
 }
 
-/// `checkDelivery`: a read-only check that the target sits exactly on the reviewed commit.
+/// `checkDelivery`: a read-only check that the target has the reviewed commit.
 pub async fn check_delivery(state: &Shared, session_id: &str, run_id: &str, input: &Value) -> Result<Value, String> {
     let fields = input.as_object();
     if !fields.is_some_and(|m| m.len() == 2 && m.contains_key("revision") && m.contains_key("candidate")) {
@@ -758,8 +788,9 @@ pub async fn check_delivery(state: &Shared, session_id: &str, run_id: &str, inpu
     {
         return Err("状态已变化，请刷新".into());
     }
-    verify_landed(state, &run).await?;
-    let settled = settle(state, &run, "已核对：目标分支与验收提交完全一致，未执行合入或发布。").await;
+    let held = verify_landed(state, &run).await?;
+    let found = if held.ahead { "目标分支里有验收过的提交" } else { "目标分支与验收提交完全一致" };
+    let settled = settle(state, &run, &format!("已核对：{found}，未执行合入或发布。{}", held.told())).await;
     let rid = run_id.to_string();
     let latest = state.db.call(move |conn| runs::get_run(conn, &rid)).await.map_err(|e| e.message)?.unwrap_or(Value::Null);
     if latest["phase"] != "PUBLISHED" || latest["candidateSha"] != run["candidateSha"] {
