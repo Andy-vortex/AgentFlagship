@@ -18,6 +18,8 @@ export interface KernelErrorInit {
   path?: string;
   reasonCode?: string;
   hasWork?: SessionHasWork;
+  left?: string[];
+  leftUnsure?: string;
 }
 
 /** A failed kernel request. `message` is already a short Chinese reason. */
@@ -34,6 +36,9 @@ export class KernelError extends Error {
   reasonCode?: string;
   /** With `SESSION_HAS_WORK`: what the members left. */
   hasWork?: SessionHasWork;
+  /** With `SESSION_NOT_FOUND`: what of its members is there still, a line each, and why that may not be all. */
+  left?: string[];
+  leftUnsure?: string;
 
   constructor(init: KernelErrorInit) {
     super(explain(init).reason);
@@ -47,6 +52,8 @@ export class KernelError extends Error {
     this.path = init.path;
     this.reasonCode = init.reasonCode;
     this.hasWork = init.hasWork;
+    this.left = init.left;
+    this.leftUnsure = init.leftUnsure;
   }
 }
 
@@ -132,6 +139,8 @@ export const ERROR_COPY: Readonly<Record<string, ErrorCopy>> = {
   WRITEBACK_UNDO_FAILED: { reason: '没有撤销', withServer: true, hint: REFRESH },
   LOCAL_FOLDER_IS_GIT: { reason: '这个文件夹在一个 Git 仓库里', hint: '关掉这个窗口再打开它一次，会按 Git 项目处理。' },
   GIT_MISSING: { reason: '本机没有可用的 Git（需要 2.31 或更新）', hint: '安装或更新 Git 后再试。' },
+  // Not known to be missing: the kernel's sentence says what happened and that nothing started.
+  GIT_NOT_RESPONDING: { hint: '稍等一下再试；一直这样的话，重启电脑后再试。' },
   // Small world (packages/shared/src/world.ts WORLD_ERROR_CODES).
   WORLD_LEDGER_CORRUPT: { reason: '小世界的账本和余额对不上，暂时停用', hint: '其他功能不受影响；重启应用后再看。', report: true },
   INVALID_WORLD_PROFILE: { reason: '办公室名字不符合要求', withServer: true, hint: '名字要 1 到 24 个字，不能换行。' },
@@ -276,8 +285,9 @@ export function kernelHttpError(status: number, body: unknown, text: string): Ke
   const serverMessage = error ?? (body === undefined && text ? text.trim() : undefined);
   const hasWork = code === 'SESSION_HAS_WORK' && typeof fields.seen === 'string' && Array.isArray(fields.members)
     ? (body as SessionHasWork) : undefined;
+  const left = Array.isArray(fields.left) ? fields.left.filter((line): line is string => typeof line === 'string') : undefined;
   return new KernelError({
-    kind: 'http', status, code, hasWork, serverMessage, memberRun: typeof fields.memberRun === 'string' ? fields.memberRun : undefined,
+    kind: 'http', status, code, hasWork, left, leftUnsure: typeof fields.leftUnsure === 'string' ? fields.leftUnsure : undefined, serverMessage, memberRun: typeof fields.memberRun === 'string' ? fields.memberRun : undefined,
     path: typeof fields.path === 'string' ? fields.path : undefined, reasonCode: typeof fields.reasonCode === 'string' ? fields.reasonCode : undefined,
     raw: rawLine([`HTTP ${status}`, code, serverMessage, details]),
   });

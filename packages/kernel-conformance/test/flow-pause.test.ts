@@ -234,10 +234,7 @@ describe('pausing a worker', () => {
     assert.deepEqual(w.sizes(), standing, 'what it started ran again before it was ended' + kernelLogTail(w.k));
   });
 
-  it('hard-killing the kernel ends a paused worker and what it started', {
-    timeout: 180_000,
-    skip: process.platform === 'darwin' ? 'macOS has no subreaper or Job kill-on-close after SIGKILL' : false,
-  }, async t => {
+  it('hard-killing the kernel ends a paused worker and what it started', { timeout: 180_000 }, async t => {
     const w = await working(t, 'killed');
     assert.equal((await w.act('pause')).body.thread.paused, true);
     process.kill(w.k.pid, 'SIGKILL');

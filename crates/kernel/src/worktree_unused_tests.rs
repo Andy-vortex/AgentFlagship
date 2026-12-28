@@ -4,12 +4,13 @@ use std::time::{Duration, Instant};
 
 use super::super::leftovers::look;
 use super::super::leftovers::tests::{commit, contents, run, shut};
+use super::super::list::Listed;
 use super::super::tests::repo;
 use super::*;
 use crate::repo as store;
 use crate::routes::confirmed::Confirmed;
 use crate::util::{TestDir, dir_link, test_dir};
-use crate::worktree_quarantine::{Kind, Quarantine, Target, tests::test_state};
+use crate::worktree_quarantine::{Kind, Quarantine, Target, path_key, tests::test_state};
 
 /// What `main` does with the work trees at a start, on the database as it is in `data`; the lines it logged about them.
 async fn start(data: &Path, ws: &Path) -> Vec<Value> {
@@ -22,13 +23,13 @@ async fn start(data: &Path, ws: &Path) -> Vec<Value> {
 async fn listed_by(state: &Shared, data: &Path, elsewhere: Vec<Kept>) -> Vec<Value> {
     let trees = Worktrees::new(data);
     crate::logging::taken_for_test();
-    list_on_start(state, trees, tokio::spawn(async move { elsewhere })).await.unwrap();
+    list_on_start(state, trees, tokio::spawn(async move { Ok(elsewhere) })).await.unwrap();
     state.db.close();
     crate::logging::taken_for_test().into_iter().filter(|line| line["component"] == "WORKTREE").collect()
 }
 
 fn list(data: &Path) -> Vec<Leftover> {
-    List::of(data).read().unwrap()
+    List::of(data).entries().unwrap()
 }
 
 fn entry(data: &Path, dir: &Path) -> Leftover {
@@ -321,6 +322,116 @@ async fn a_folder_that_cannot_be_looked_into_is_told() {
         assert!(line["fields"]["why"][0].as_str().unwrap().contains("gone"), "{line}");
         assert!(list(&at.data).is_empty());
     }
+}
+
+/// Another kernel deletes them while this one starts: each is on the list once, as deleted by the program.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn what_another_kernel_deletes_meanwhile_is_no_second_entry() {
+    let at = started("wu-race").await;
+    let mut dirs = Vec::new();
+    for i in 0..6 {
+        dirs.push(at.member("gone", &format!("m{i}")).await);
+    }
+    let look_and_list = |trees: &Worktrees| {
+        let none = HashSet::new();
+        let scan = trees.unused(Some(&none), vec![]);
+        trees.list_of_leftovers().change(|all| enter(all, scan.found, Some(&none), trees)).unwrap();
+    };
+    // Between its name and the question where it is.
+    for (thread, back) in [("m0", false), ("m1", true)] {
+        let dir = at.trees.base().join("gone").join(thread);
+        let going = dir.with_file_name(format!("{thread}.deleting"));
+        fs::rename(&dir, &going).unwrap();
+        super::super::removing::meanwhile::set(
+            move |plain, aside| {
+                if back { fs::rename(aside, plain).unwrap() } else { fs::remove_dir_all(aside).unwrap() }
+            },
+        );
+        let found = at.trees.unused(Some(&HashSet::new()), vec![]).found;
+        let names: Vec<String> = found.iter().map(|one| name_of(&one.path)).collect();
+        assert!(!names.contains(&name_of(&going)), "{thread}: {names:?}");
+        assert_eq!(names.contains(&thread.to_string()), back, "{names:?}");
+    }
+    // And as it comes: two that work on one data folder.
+    let ends = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let starts = {
+        let (trees, ends) = (at.trees.clone(), ends.clone());
+        std::thread::spawn(move || {
+            while !ends.load(std::sync::atomic::Ordering::Relaxed) {
+                look_and_list(&trees);
+            }
+        })
+    };
+    for dir in &dirs[1..] {
+        let item = super::super::leftovers::Item { path: dir.clone(), repository: Some(at.ws.to_path_buf()), registration: None };
+        // Windows does not rename a folder while the other one reads its `.git`: then it is untouched, and asked for again.
+        let mut done = at.trees.remove(&item, &Confirmed::in_a_test(None)).await;
+        for _ in 0..200 {
+            if done == Ok(None) {
+                break;
+            }
+            assert!(dir.join("a.txt").exists(), "{done:?}");
+            done = at.trees.remove(&item, &Confirmed::in_a_test(None)).await;
+        }
+        assert_eq!(done, Ok(None));
+    }
+    ends.store(true, std::sync::atomic::Ordering::Relaxed);
+    starts.join().unwrap();
+    look_and_list(&at.trees);
+    let all = list(&at.data);
+    let mut names: Vec<String> = all.iter().filter(|one| one.session.as_deref() == Some("gone")).map(|one| name_of(&one.path)).collect();
+    names.sort();
+    assert_eq!(names, ["m1", "m2", "m3", "m4", "m5"], "{all:?}");
+    assert!(all.iter().filter(|one| dirs.contains(&one.path)).all(|one| one.state == State::Removed), "{all:?}");
+}
+
+/// Nobody may take "not looked yet" or "could not be put down" for "nothing left over".
+#[tokio::test]
+async fn that_nothing_is_left_over_is_only_said_after_a_whole_look() {
+    let at = started("wu-listed").await;
+    let list = at.trees.list_of_leftovers();
+    assert!(matches!(list.read(), Listed::NotYet { entries } if entries.is_empty()));
+    assert!(!list.read().nothing());
+    let began = now_ms();
+    at.again().await;
+    assert!(matches!(list.read(), Listed::Done { at, entries } if at >= began && entries.is_empty()));
+    assert!(list.read().nothing());
+    // The list is gone since.
+    fs::remove_file(list.path()).unwrap();
+    assert!(matches!(list.read(), Listed::NotUpdated { why, .. } if why.contains("不见了")));
+
+    let dir = at.member("gone", "t1").await;
+    at.again().await;
+    assert!(matches!(list.read(), Listed::Done { entries, .. } if entries.len() == 1) && !list.read().nothing());
+    // A start that is ending has not looked, and those of before are there still.
+    let state = test_state(&at.data);
+    state.orchestrator.shut_down();
+    listed_by(&state, &at.data, vec![]).await;
+    assert!(matches!(list.read(), Listed::NotYet { entries } if entries.len() == 1));
+    // Not all could be asked: the conversations, the candidates.
+    let state = test_state(&at.data);
+    state.db.call(|conn| Ok(conn.execute_batch("ALTER TABLE sessions RENAME TO elsewhere")?)).await.unwrap();
+    listed_by(&state, &at.data, vec![]).await;
+    assert!(matches!(list.read(), Listed::NotUpdated { why, entries } if why.contains("读不到对话列表") && entries.len() == 1));
+    let state = test_state(&at.data);
+    state.db.call(|conn| Ok(conn.execute_batch("ALTER TABLE elsewhere RENAME TO sessions")?)).await.unwrap();
+    list_on_start(&state, at.trees.clone(), tokio::spawn(async { Err("no temp folder".into()) })).await.unwrap();
+    state.db.close();
+    assert!(matches!(list.read(), Listed::NotUpdated { why, .. } if why.contains("no temp folder")));
+    // It cannot be locked, or not read.
+    let lock = list.path().with_extension("lock");
+    fs::remove_file(&lock).unwrap();
+    fs::create_dir(&lock).unwrap();
+    at.again().await;
+    assert!(matches!(list.read(), Listed::NotUpdated { why, entries } if why.contains("锁不上") && entries.len() == 1));
+    fs::remove_dir(&lock).unwrap();
+    fs::write(list.path(), "{").unwrap();
+    assert!(matches!(list.read(), Listed::NotUpdated { why, .. } if why.contains("读不了")));
+    // As the window gets it.
+    at.again().await;
+    let told = serde_json::to_value(list.read()).unwrap();
+    assert!(told["checked"] == "done" && told["at"].is_i64() && told["entries"][0]["state"] == "left", "{told}");
+    assert!(dir.exists());
 }
 
 /// A deletion that a stop came into is told as what it is, and nothing goes on with it.

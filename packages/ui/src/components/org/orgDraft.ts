@@ -394,6 +394,11 @@ export function canEnforce(diagnostics: readonly OrgDiagnostic[], ticked: Readon
   return findingsToAcknowledge(diagnostics).every((d) => ticked.has(d.code));
 }
 
+/** Whether a refusal with these findings can be answered with a yes: an error-level one is not among the codes the request accepted. */
+export function needsYes(diagnostics: readonly OrgDiagnostic[], accepted: readonly OrgDiagnosticCode[] = []): boolean {
+  return findingsToAcknowledge(diagnostics).some((d) => !accepted.includes(d.code));
+}
+
 /** How many of the thirteen limits differ from "no limit", for the position list. */
 export function restrictionCount(grants: OrgGrants): number {
   return ORG_GRANT_INFO.filter(({ key }) => {

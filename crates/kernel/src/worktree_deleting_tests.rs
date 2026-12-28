@@ -18,12 +18,12 @@ async fn give_up(trees: &Worktrees, told: &[Left]) -> Vec<Kept> {
     };
     let told: Vec<_> = told.iter().map(|l| (l.clone(), yes(l))).collect();
     let given = trees.give_up("s1", &told).await;
-    given.kept.into_iter().chain(given.failed).collect()
+    given.cleaned.stay
 }
 
 fn listed(trees: &Worktrees, path: &Path) -> Leftover {
-    let all = trees.list_of_leftovers().read().unwrap();
-    all.iter().find(|one| path_key(&one.path) == path_key(path)).cloned().unwrap_or_else(|| panic!("{path:?} is not in {all:?}"))
+    let all = trees.list_of_leftovers().entries().unwrap();
+    all.iter().find(|one| own_key(&one.path) == own_key(path)).cloned().unwrap_or_else(|| panic!("{path:?} is not in {all:?}"))
 }
 
 #[tokio::test]
@@ -80,8 +80,8 @@ async fn everything_only_a_member_has_is_named_and_goes_only_with_a_yes() {
 
     // Without a yes nothing goes, not even the one with nothing in it; the log and the list say so.
     crate::logging::taken_for_test();
-    let kept = place.trees.give_up("s1", &[]).await.failed;
-    assert_eq!(kept.len(), cases.len() + 1, "{kept:?}");
+    let given = place.trees.give_up("s1", &[]).await;
+    assert_eq!(given.failed().len(), cases.len() + 1, "{given:?}");
     assert_eq!(contents(place.trees.base()), before);
     let lines = crate::logging::taken_for_test();
     let line = lines.iter().find(|line| line["fields"]["path"] == *untouched.to_string_lossy()).expect("it is in the log");
@@ -200,7 +200,7 @@ async fn a_folder_half_deleted_is_told_under_the_name_of_its_thread() {
     assert_eq!(one.name(), "t1");
     assert!(one.goes.len() == 1 && one.goes[0].contains("new.txt"), "{one:?}");
     assert!(one.stays.len() == 1 && one.staying()[1].contains("分支 agentoffice/t1 留着"), "{one:?}");
-    assert_eq!(place.trees.give_up("s1", &[]).await.failed.len(), 2);
+    assert_eq!(place.trees.give_up("s1", &[]).await.failed().len(), 2);
     assert!(half.join("new.txt").exists());
     assert_eq!(give_up(&place.trees, &left).await, vec![]);
     assert!(!half.exists() && place.branch("agentoffice/t1").await);
@@ -314,7 +314,7 @@ async fn seen_but_without_a_yes_is_a_failure() {
     let dir = place.dir("t1").await;
     let told = place.trees.left_by("s1").await.into_iter().map(|l| (l, None)).collect::<Vec<_>>();
     let given = place.trees.give_up("s1", &told).await;
-    assert!(given.kept.is_empty() && given.failed.len() == 1 && dir.exists(), "{given:?}");
+    assert!(given.told.is_empty() && given.failed().len() == 1 && dir.exists(), "{given:?}");
     assert!(given.refusal().unwrap().contains("没有你对它的确认"));
 }
 
@@ -337,7 +337,60 @@ async fn a_registration_that_did_not_go_is_told() {
     assert!(one.state == State::Removed && one.still_registered, "{one:?}");
     // When another one could not go, this is told with it.
     let failed = vec![Kept { path: dir.with_file_name("t2"), why: "x".into() }];
-    assert!(Given { failed, ..given }.refusal().unwrap().contains(&said[0]));
+    let cleaned = Cleaned { stay: failed, ..given.cleaned };
+    assert!(Given { cleaned, ..given }.refusal().unwrap().contains(&said[0]));
+}
+
+/// What is in the folder of the conversation cannot be told: that is not nothing. It stays, and the user is told so.
+#[tokio::test]
+async fn a_conversation_that_cannot_be_looked_into_is_told_and_stays() {
+    let place = Place::new("wd-no-look").await;
+    let dir = place.trees.base().join("s1");
+    fs::create_dir_all(place.trees.base()).unwrap();
+    fs::write(&dir, "not a folder\n").unwrap();
+    let left = place.trees.left_by("s1").await;
+    assert!(left.len() == 1 && left[0].asks() && left[0].stays[0].contains("是一个文件或联接"), "{left:?}");
+    // Not told before: a failure. Told before: none, and then the answer and the list have it.
+    let given = place.trees.give_up("s1", &[]).await;
+    assert!(given.refusal().is_some_and(|why| why.contains("是一个文件或联接")), "{given:?}");
+    let given = place.trees.give_up("s1", &[(left[0].clone(), None)]).await;
+    assert_eq!((given.refusal(), given.cleaned.stay.len(), given.stays(Path::new("the list")).len()), (None, 1, 1), "{given:?}");
+    let one = listed(&place.trees, &dir);
+    assert!(one.state == State::Left && one.session.as_deref() == Some("s1") && one.thread.is_none(), "{one:?}");
+    assert_eq!(fs::read_to_string(&dir).unwrap(), "not a folder\n");
+}
+
+/// For who did not get the answer: what stays, and whether that is all. Only a list that is up to date can say nothing.
+#[tokio::test]
+async fn what_stays_is_told_again_and_whether_that_is_all() {
+    let place = Place::new("wd-told-again").await;
+    let (trees, list) = (&place.trees, place.trees.list_of_leftovers());
+    let (said, unsure) = trees.left_of("s1");
+    assert!(said.is_empty() && unsure.is_some_and(|why| why.contains("还没有查完")), "nobody has looked yet");
+    list.checked(Some(Ok(1)));
+    assert!(trees.left_of("s1").1.is_some_and(|why| why.contains("不见了")), "there is no list");
+    list.change(|_| ()).unwrap();
+    assert_eq!(trees.left_of("s1"), (vec![], None));
+
+    let member = place.member("s1", "t1").await;
+    place.quarantine(&member).await;
+    let left = trees.left_by("s1").await;
+    assert_eq!(give_up(trees, &left).await.len(), 1);
+    let (said, unsure) = trees.left_of("s1");
+    assert!(said.len() == 2 && said[0].starts_with("t1：成员的文件夹") && said[0].contains("隔离清单"), "{said:?}");
+    assert!(said[1].contains(&list.path().display().to_string()) && unsure.is_none(), "{said:?}, {unsure:?}");
+    assert_eq!(trees.left_of("s2"), (vec![], None), "of another conversation");
+
+    // When it cannot be put down, both the answer and the list say so.
+    let lock = list.path().with_extension("lock");
+    fs::remove_file(&lock).unwrap();
+    fs::create_dir(&lock).unwrap();
+    let told: Vec<_> = left.into_iter().map(|one| (one, None)).collect();
+    let given = trees.give_up("s1", &told).await;
+    let said = given.stays(list.path());
+    assert!(said.len() == 1 && said[0].contains("没能都记进残留清单") && said[0].contains("锁不上"), "{said:?}");
+    assert!(trees.left_of("s1").1.is_some_and(|why| why.contains("没能记进来")));
+    assert!(!list.read().nothing());
 }
 
 /// A start marks an entry whose conversation is there. When that is deleted and the folder stays, it is left over again.
@@ -345,7 +398,7 @@ async fn a_registration_that_did_not_go_is_told() {
 async fn what_stays_is_left_over_whatever_the_list_said() {
     let place = Place::new("wd-again").await;
     let dir = place.dir("t1").await;
-    assert_eq!(place.trees.give_up("s1", &[]).await.failed.len(), 1);
+    assert_eq!(place.trees.give_up("s1", &[]).await.failed().len(), 1);
     for state in [State::Used, State::Gone, State::Removed] {
         place.trees.list_of_leftovers().change(|all| all[0].state = state).unwrap();
         assert_eq!(give_up(&place.trees, &place.trees.left_by_within("s1", Duration::ZERO).await).await.len(), 1);
@@ -441,8 +494,18 @@ async fn the_route_asks_before_it_deletes() {
     assert!(status == 409 && now["members"][0]["goes"][0].as_str().unwrap().contains("late.txt"), "{now}");
     let (status, gone) = delete(Some(now["seen"].as_str().unwrap().into())).await;
     let stays = gone["stays"].as_array().unwrap();
-    assert!(status == 200 && stays.len() == 2 && stays[0].as_str().unwrap().contains("分支 agentoffice/t1 留着"), "{gone}");
+    assert!(status == 200 && stays.len() == 3 && stays[0].as_str().unwrap().contains("分支 agentoffice/t1 留着"), "{gone}");
     assert!(stays[1].as_str().unwrap().starts_with("t3：文件夹删掉了；"), "{gone}");
+    assert!(stays[2].as_str().unwrap().contains(list::FILE), "{gone}");
+    // Who did not get that answer is told by the next one; this start has not looked for others, so it may not be all.
+    let answer = crate::routes::get_session(State(state.clone()), At(id.clone()), Query(Default::default())).await.unwrap();
+    assert_eq!(answer.status(), 404);
+    let body = axum::body::to_bytes(answer.into_body(), usize::MAX).await.unwrap();
+    let body: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(body["code"], "SESSION_NOT_FOUND");
+    let left = body["left"].as_array().unwrap();
+    assert!(left.len() == 2 && left[0].as_str().unwrap().starts_with("t3：它在项目仓库里的登记"), "{body}");
+    assert!(body["leftUnsure"].as_str().unwrap().contains("还没有查完"), "{body}");
     assert!(!member.execution_path.exists(), "gone when the answer says so");
     let there = id.clone();
     assert!(state.db.call(move |conn| crate::repo::get_session(conn, &there)).await.unwrap().is_none());
@@ -502,10 +565,10 @@ async fn a_start_lists_a_candidate_and_leaves_it() {
     fs::write(checkout.join(".git"), format!("gitdir: {}\n", temp.join("gone/.git/worktrees/checkout").display())).unwrap();
     fs::write(checkout.join("accepted.txt"), "not merged yet\n").unwrap();
     let before = contents(&temp);
-    let mut found = crate::orchestrator::orphans::unaccounted(&temp, crate::orchestrator::orphans::owner_of(&temp), &[]);
+    let mut found = crate::orchestrator::orphans::unaccounted(&temp, crate::orchestrator::orphans::owner_of(&temp), &[]).unwrap();
     found.iter_mut().for_each(|kept| kept.path.push("checkout"));
     let trees = Worktrees::new(&data);
-    super::super::unused::list_on_start(&state, trees.clone(), tokio::spawn(async { found })).await.unwrap();
+    super::super::unused::list_on_start(&state, trees.clone(), tokio::spawn(async { Ok(found) })).await.unwrap();
     let one = listed(&trees, &checkout);
     assert!(one.state == State::Left && one.why.contains("够不着"), "{one:?}");
     assert_eq!(contents(&temp), before);

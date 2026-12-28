@@ -26,6 +26,7 @@ mod logging;
 mod mcp;
 mod net;
 mod numbers;
+mod open_files;
 mod orchestrator;
 mod plan_routes;
 mod provider_retry;
@@ -150,9 +151,18 @@ fn parse_args(argv: &[String]) -> Args {
 }
 
 fn fail_start(message: &str) -> ! {
+    let message = &start_failure(message);
     logging::error("KERNEL", "内核启动失败", json!({ "error": message }));
     eprintln!("[AgentFlagship Kernel] 启动失败: {message}");
     std::process::exit(1);
+}
+
+/// Why the kernel does not start; SQLite only says that it could not open the database when no file could be opened.
+fn start_failure(message: &str) -> String {
+    match open_files::reason_now(message) {
+        Some(reason) => format!("{message}。{reason}"),
+        None => message.to_string(),
+    }
 }
 
 /// `PORT`: unset or empty is 3001, `0` picks a free port.
@@ -336,6 +346,10 @@ fn main() {
     logging::init(&data_dir);
     fsutil::tighten_data_dir(&data_dir, &mut |message| logging::warn("FS", &message, json!({})));
 
+    // Before the runtime and the database, the first to need more than a few. Also with `--mcp-stdio`: that process
+    // opens the same database, looks for the CLIs, and `dispatch_worker` starts members in it, which inherit the limit.
+    open_files::raise_at_start();
+
     let runtime = match tokio::runtime::Builder::new_multi_thread().enable_all().build() {
         Ok(runtime) => runtime,
         Err(error) => fail_start(&format!("无法启动异步运行时: {error}")),
@@ -427,11 +441,11 @@ async fn run(args: Args, home: PathBuf, data_dir: PathBuf) -> i32 {
     let references = database.call(|conn| orchestrator::orphans::referenced(conn)).await;
     let owner = orchestrator::orphans::owner_of(&data_dir);
     let candidates = tokio::task::spawn_blocking(move || {
-        let Ok(references) = references else { return Vec::new() };
+        let references = references.map_err(|e| e.message)?;
         let temp = std::env::temp_dir();
-        let mut all = orchestrator::orphans::unaccounted(&temp, owner, &references);
+        let mut all = orchestrator::orphans::unaccounted(&temp, owner, &references).map_err(|e| e.to_string())?;
         all.iter_mut().for_each(|kept| kept.path.push("checkout"));
-        all
+        Ok(all)
     });
     let ui = std::env::var_os("AGENT_OFFICE_UI_DIST").filter(|v| !v.is_empty()).and_then(|dir| ui::Ui::load(Path::new(&dir)));
 
@@ -473,6 +487,7 @@ async fn run(args: Args, home: PathBuf, data_dir: PathBuf) -> i32 {
     tokio::spawn(quota::refresh_providers_logged(state.clone()));
     // Results that already landed get their missing feedback; nothing is started or merged.
     orchestrator::recovery_ops::reconcile(&state).await;
+    tokio::spawn(orchestrator::take_back::note_places(state.clone()));
     // Scheduled tasks: what was missed is noted, then due sentences are said for the user.
     schedule::tick::start(&state).await;
     let app = server::router(state.clone());

@@ -1,6 +1,6 @@
 use super::*;
 use crate::routes::confirmed::Confirmed;
-use crate::util::test_dir;
+use crate::util::{NoEntry, test_dir};
 use serde_json::json;
 use std::time::SystemTime;
 
@@ -67,7 +67,9 @@ async fn a_thread_gets_its_own_branch_and_folder_and_cleanup_removes_both() {
     assert_eq!(context.execution_path, worktrees.base().join("s1").join("t1"));
     assert_eq!(context.branch_name.as_deref(), Some("agentoffice/t1"));
     assert!(context.execution_path.join("a.txt").exists());
-    assert_eq!(context.shared_links, ["node_modules"]);
+    // Without the right to make such a link, which is up to the computer, the folder is not shared.
+    let may_link = symlink_dir(&ws, &data_dir.join("probe")).is_ok();
+    assert_eq!(context.shared_links, if may_link { vec!["node_modules"] } else { vec![] });
     assert_eq!(worktrees.list("s1"), std::slice::from_ref(&context.execution_path));
     // The shared link is excluded, so the work tree looks clean to git.
     assert_eq!(git(&context.execution_path, &["status", "--porcelain"]).await.stdout, "");
@@ -99,6 +101,25 @@ async fn a_leftover_is_not_replaced_when_a_thread_prepares_again() {
     assert!(branch_exists(&ws, "agentoffice/t1").await && branch_exists(&ws, "agentoffice/t1-r2").await);
     worktrees.cleanup(&again).await;
     assert!(!again.execution_path.exists() && first.execution_path.exists());
+    db.close();
+}
+
+#[tokio::test]
+async fn a_work_tree_git_did_not_make_is_never_the_users_folder_instead() {
+    use answers::staged::{self, ENDS, asked_in, stage};
+    let ws = repo("wt-not-made").await;
+    let data = test_dir("wt-not-made-data");
+    let worktrees = private(&data);
+    let (db, _db_dir) = db("wt-not-made-db");
+    for (end, ended, ..) in ENDS {
+        for base in [None, Some("HEAD")] {
+            let _silence = stage(staged::end(end), asked_in(&ws, &["worktree", "add"]));
+            let got = worktrees.prepare(&db, &ws, "s1", "t1", base).await;
+            let why = got.expect_err("a folder was handed out");
+            let silent = matches!(&why, WorktreeError::NoAnswer(no) if no.ended == ended);
+            assert!(silent || matches!(why, WorktreeError::Create(_)), "{end}: {why:?}");
+        }
+    }
     db.close();
 }
 
@@ -288,17 +309,17 @@ fn private(data: &Path) -> Worktrees {
 }
 
 /// What a start puts on the list, when the database has these sessions.
-async fn after_a_start(worktrees: &Worktrees, sessions: &[&str]) -> Vec<list::Leftover> {
+pub(super) async fn after_a_start(worktrees: &Worktrees, sessions: &[&str]) -> Vec<list::Leftover> {
     let sessions = sessions.iter().map(|id| id.to_string()).collect();
     let scan = worktrees.unused(Some(&sessions), worktrees.quarantined_folders().await);
     let list = worktrees.list_of_leftovers();
     list.change(|all| unused::enter(all, scan.found, Some(&sessions), worktrees)).unwrap();
-    list.read().unwrap()
+    list.entries().unwrap()
 }
 
 /// The user deletes it, whatever is in it.
 async fn give_up(worktrees: &Worktrees, dir: &Path, workspace: &Path) -> Result<(), String> {
-    let item = leftovers::Item { path: dir.to_path_buf(), repository: Some(workspace.to_path_buf()) };
+    let item = leftovers::Item { path: dir.to_path_buf(), repository: Some(workspace.to_path_buf()), registration: None };
     worktrees.remove(&item, &Confirmed::in_a_test(None)).await.map(drop)
 }
 
@@ -658,7 +679,7 @@ async fn a_candidate_in_use_is_quarantined_and_kept_on_close() {
     let path = run.execution_path.clone();
     let outsider = Outsider::start(&path);
     let err = run.close(false).await.unwrap_err().to_string();
-    assert!(err.contains("quarantined") && err.contains(&run.candidate_branch), "{err}");
+    assert!(err.contains("还有程序在运行") && err.contains(&run.candidate_branch), "{err}");
     assert!(path.exists(), "the candidate stays");
     assert!(branch_exists(&ws, &run.candidate_branch).await, "with its branch");
     let global = Quarantine::global();
@@ -714,8 +735,8 @@ async fn metadata_queue_serializes_same_repo_worktrees_and_recovers_from_errors(
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     let (_root, main_repo, linked, _other) = queue_fixture("queue-ser").await;
-    let lock_main = metadata_lock(&main_repo, GIT_TIME_LIMIT).await.expect("main repo lock");
-    let lock_linked = metadata_lock(&linked, GIT_TIME_LIMIT).await.expect("linked worktree lock");
+    let lock_main = metadata_lock(&main_repo, GIT_TIME_LIMIT).await.expect("main repo lock").expect("a repository");
+    let lock_linked = metadata_lock(&linked, GIT_TIME_LIMIT).await.expect("linked worktree lock").expect("a repository");
     assert!(Arc::ptr_eq(&lock_main, &lock_linked), "main repo and linked worktree share one metadata lock");
 
     let busy = Arc::new(AtomicUsize::new(0));
@@ -726,7 +747,7 @@ async fn metadata_queue_serializes_same_repo_worktrees_and_recovers_from_errors(
         let busy = busy.clone();
         let peak = peak.clone();
         handles.push(tokio::spawn(async move {
-            let lock = metadata_lock(&cwd, GIT_TIME_LIMIT).await.expect("lock");
+            let lock = metadata_lock(&cwd, GIT_TIME_LIMIT).await.expect("lock").expect("a repository");
             let _guard = lock.lock().await;
             let now = busy.fetch_add(1, Ordering::SeqCst) + 1;
             peak.fetch_max(now, Ordering::SeqCst);
@@ -768,8 +789,8 @@ async fn metadata_queue_serializes_same_repo_worktrees_and_recovers_from_errors(
 #[tokio::test]
 async fn metadata_queue_does_not_block_other_repos_or_plain_commands() {
     let (_root, main_repo, linked, other) = queue_fixture("queue-noblock").await;
-    let lock_main = metadata_lock(&main_repo, GIT_TIME_LIMIT).await.expect("main lock");
-    let lock_other = metadata_lock(&other, GIT_TIME_LIMIT).await.expect("other lock");
+    let lock_main = metadata_lock(&main_repo, GIT_TIME_LIMIT).await.expect("main lock").expect("a repository");
+    let lock_other = metadata_lock(&other, GIT_TIME_LIMIT).await.expect("other lock").expect("a repository");
     assert!(!Arc::ptr_eq(&lock_main, &lock_other), "distinct repositories have distinct metadata locks");
 
     // Hold main_repo's metadata lock while running metadata on `other` and plain `status` on `linked`.
@@ -793,22 +814,37 @@ async fn prepare_handles_non_git_workspaces_explicit_base_and_invalid_list_ids()
     let worktrees = private(&data);
     let (db, _db_dir) = db("wt-nongit-db");
 
-    // Existing non-git workspace: falls back to workspace itself without creating a worktree.
+    // Nothing to start from: no folder is handed out, neither the user's own nor an empty one.
     let plain = test_dir("wt-plain");
-    let ctx = worktrees.prepare(&db, &plain, "s1", "t1", None).await.unwrap();
-    assert!(!ctx.is_git_worktree);
-    assert_eq!(ctx.execution_path, plain.to_path_buf());
-    assert_eq!(ctx.branch_name, None);
-
-    // Non-existent workspace: creates a thread folder under worktrees base.
+    let unborn = test_dir("wt-unborn");
+    assert!(git(&unborn, &["init", "-q"]).await.ok);
     let missing = data.join("does-not-exist");
-    let created = worktrees.prepare(&db, &missing, "s1", "t_missing", None).await.unwrap();
-    assert!(!created.is_git_worktree);
-    assert_eq!(created.execution_path, worktrees.base().join("s1").join("t_missing"));
-    assert!(created.execution_path.is_dir());
-
-    // Explicit base ref on non-git workspace returns NotGit.
-    assert_eq!(worktrees.prepare(&db, &plain, "s1", "t2", Some("HEAD")).await, Err(WorktreeError::NotGit));
+    let (adrift, shut) = (repo("wt-adrift").await, repo("wt-shut").await);
+    assert!(git(&adrift, &["checkout", "-q", "--orphan", "own"]).await.ok);
+    let _denied = NoEntry::new(&shut);
+    let storage = test_dir("wt-storage");
+    assert!(git(&storage, &["clone", "-q", "--bare", &repo("wt-stored").await.to_string_lossy(), "."]).await.ok);
+    // Each is told as what it is, with what to do next, and none as another one.
+    let cases = [
+        (plain.to_path_buf(), NoStart::NotGit, "不是 git 项目", "当作本地文件夹项目打开"),
+        (unborn.to_path_buf(), NoStart::NoCommit, "还没有任何提交", "先在这个文件夹里提交一次"),
+        (missing, NoStart::Gone, "找不到这个文件夹", "放回原处"),
+        (shut.to_path_buf(), NoStart::Unread, "读不了这个文件夹", "请检查它的权限"),
+        (adrift.to_path_buf(), NoStart::Adrift, "这个项目里有历史", "先不要在这里提交"),
+        (storage.to_path_buf(), NoStart::Storage, "没有项目文件", "打开放着项目文件的那个文件夹"),
+    ];
+    for (workspace, why, case, next) in &cases {
+        for base in [None, Some("HEAD")] {
+            let refused = worktrees.prepare(&db, workspace, "s1", "t1", base).await.unwrap_err();
+            assert_eq!(refused, WorktreeError::NoStart(*why), "{}", workspace.display());
+            let told = refused.to_string();
+            for part in [case, next, "再派工", "没有动你的文件夹"] {
+                assert!(told.contains(part), "{part} missing: {told}");
+            }
+            assert!(cases.iter().all(|(_, other, words, _)| other == why || !told.contains(words)), "{told}");
+        }
+    }
+    assert!(!worktrees.base().join("s1").exists());
 
     // Invalid session id and non-existent base ref on a real git repo.
     let ws = repo("wt-explicit-base").await;
@@ -1074,4 +1110,14 @@ async fn setup_commands_from_agentoffice_json_reask_on_change_and_format_refusal
     assert!(refused_err.to_string().contains("不执行"), "refused error text: {refused_err}");
     assert!(matches!(refused_err, WorktreeError::NotApproved { refused: true, .. }));
     db.close();
+}
+
+// A killed program has an exit code too on Windows, 1 of all things: git's "no".
+#[test]
+fn the_exit_code_of_a_git_that_was_ended_is_not_its_answer() {
+    let done = |timed_out, stopped| process::Finished { code: Some(1), timed_out, stopped, ..Default::default() };
+    assert_eq!(Git::of(&done(false, false)).code, Some(1));
+    for ended in [done(true, false), done(false, true)] {
+        assert_eq!(Git::of(&ended).code, None);
+    }
 }

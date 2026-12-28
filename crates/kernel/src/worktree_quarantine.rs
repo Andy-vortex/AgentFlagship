@@ -316,6 +316,11 @@ impl Quarantine {
         }
     }
 
+    /// Why the list could not be read as a whole the last time.
+    pub fn problem(&self) -> Option<String> {
+        lock(&self.0.last_problem).clone()
+    }
+
     /// Reads the list without taking a SQLite write lock.
     async fn read_only<T, F>(&self, inspect: F) -> Result<T, String>
     where
@@ -512,7 +517,7 @@ fn plain(path: &Path) -> PathBuf {
 }
 
 /// Absolute, `.` and `..` folded by text, separators made native.
-fn lexical(path: &Path) -> PathBuf {
+pub(crate) fn lexical(path: &Path) -> PathBuf {
     let path = plain(path);
     let absolute = if path.is_absolute() { path } else { std::env::current_dir().map(|d| d.join(&path)).unwrap_or(path) };
     let mut out = PathBuf::new();

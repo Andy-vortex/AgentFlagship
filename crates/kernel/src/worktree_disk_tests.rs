@@ -46,7 +46,7 @@ impl Place {
 }
 
 async fn looked(dir: &Path) -> Report {
-    look(&Item { path: dir.to_path_buf(), repository: None }).await
+    look(&Item { path: dir.to_path_buf(), repository: None, registration: None }).await
 }
 
 /// That it is told, as something that would be lost or that cannot be told.
@@ -403,6 +403,6 @@ async fn a_large_work_tree() {
     let trees = Worktrees::with_quarantine(&place.data, Quarantine::memory());
     let yes = crate::routes::confirmed::Confirmed::in_a_test(report.seen);
     let began = Instant::now();
-    trees.remove(&Item { path: dir, repository: None }, &yes).await.unwrap();
+    trees.remove(&Item { path: dir, repository: None, registration: None }, &yes).await.unwrap();
     println!("LARGE removed {:?}", began.elapsed());
 }

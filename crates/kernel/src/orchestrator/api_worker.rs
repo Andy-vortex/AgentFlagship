@@ -200,6 +200,7 @@ async fn run(state: &Shared, rt: &Arc<Runtime>, job: &Job, thread: &Value, timeo
     let resolved = state.db.call(move |conn| resolve(conn, &secrets, &agent, &pinned)).await.ok().flatten();
     let (Some(service), Some(model)) = (resolved, Told::by(&job.pinned)) else {
         rt.append(state, "\x1b[31m[配置缺失]\x1b[0m 未找到有效第三方服务商或 API Key，请在右上角 ⚙️ 设置中配置。\r\n");
+        rt.refuse(format!("{} 缺少有效的 API Key 或服务商配置，请在设置中补上", job.agent["displayName"].as_str().unwrap_or("这个成员")));
         return Exit { code: Some(1), timed_out: false, started: false };
     };
     let level = job.level;

@@ -426,6 +426,18 @@ test('what was not done is said below the buttons, and nothing is called paused 
     assert.equal(tid('member-halt').textContent, paused ? '恢复' : '暂停');
     assert.equal(useOfficeStore.getState().errorBanner, null, 'said once');
   }
+  // Started degraded (kernel: `Contained::pause`): what is said is why, that it goes on, and what to do.
+  for (const why of ['它的进程没有收进 Windows 作业，没法保证全部停住', '它是降级启动的，没有收容垫片管着，没法保证全部停住']) {
+    await inspector();
+    reply = { status: 409, body: { error: why, code: 'THREAD_NOT_PAUSABLE' } };
+    await user.mouse(tid('member-halt'));
+    assert.equal(tid('refusal').textContent.startsWith(`暂停成员失败：这个成员暂停不了：${why}`), true, tid('refusal').textContent);
+    assert.match(tid('refusal').textContent, /它没有停下，还在继续。不想让它继续，就中止它。/);
+    none('member-paused');
+    none('member-partly-paused');
+    assert.doesNotMatch(document.body.textContent, /都停着|已暂停/);
+    assert.equal(tid('member-halt').textContent, '暂停');
+  }
   // No answer: neither done nor not done.
   await inspector();
   reply = 'broken';

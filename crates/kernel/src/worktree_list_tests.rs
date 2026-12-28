@@ -72,10 +72,10 @@ fn two_programs_that_write_lose_nothing_of_each_other() {
     fs::write(data.join("go"), "").unwrap();
     // Whoever reads meanwhile sees a whole one.
     while both.iter_mut().any(|child| child.try_wait().unwrap().is_none()) {
-        list.read().unwrap();
+        list.entries().unwrap();
     }
     assert!(both.iter_mut().all(|child| child.wait().unwrap().success()));
-    assert_eq!(list.read().unwrap().len(), 400);
+    assert_eq!(list.entries().unwrap().len(), 400);
 }
 
 #[test]
@@ -89,11 +89,11 @@ fn that_something_is_being_deleted_outlives_a_start_elsewhere() {
     for i in 0..200 {
         list.change(|all| all[i].state = State::Removing).unwrap();
         // It is there when the first file goes, and later.
-        let all = list.read().unwrap();
+        let all = list.entries().unwrap();
         assert!(all[..=i].iter().all(|one| one.state == State::Removing), "{i}");
     }
     assert!(other.wait().unwrap().success());
-    let all = list.read().unwrap();
+    let all = list.entries().unwrap();
     assert!(all.iter().all(|one| one.state == State::Removing && one.found_at == 199));
 }
 
@@ -105,7 +105,7 @@ fn a_deletion_is_under_way_until_its_program_ends() {
     let mut other = another(&data, "deletes");
     fs::write(data.join("go"), "").unwrap();
     wait_for(&data.join("deleting"));
-    let one = list.read().unwrap().remove(0);
+    let one = list.entries().unwrap().remove(0);
     assert!(list.under_way(&one));
     other.kill().unwrap();
     other.wait().unwrap();
@@ -128,6 +128,36 @@ fn a_deletion_is_under_way_until_its_program_ends() {
     assert!(!list.under_way(&mine) && !list.of_run(&run).exists());
 }
 
+/// Another program that has the lock and does nothing: the log says so, once it is long, and the wait goes on.
+#[test]
+fn a_long_wait_for_the_lock_is_told() {
+    let data = test_dir("wt-list-wait");
+    let list = List::of(&data);
+    let held = list.turn().unwrap();
+    let (said, told) = mpsc::channel();
+    let waits = {
+        let (list, said) = (list.clone(), said.clone());
+        thread::spawn(move || {
+            let turn = list.turn_or_tell(Duration::from_millis(20), move |lock| said.send(lock.to_path_buf()).unwrap());
+            turn.map(drop)
+        })
+    };
+    assert_eq!(told.recv_timeout(Duration::from_secs(30)), Ok(data.join("worktree-leftovers.lock")));
+    assert!(!waits.is_finished());
+    drop(held);
+    waits.join().unwrap().unwrap();
+    // Not of a short one: whoever would tell is gone with the lock.
+    let held = list.turn().unwrap();
+    let waits = {
+        let list = list.clone();
+        thread::spawn(move || list.turn_or_tell(Duration::from_secs(3600), move |_| said.send(PathBuf::new()).unwrap()).map(drop))
+    };
+    thread::sleep(Duration::from_millis(50));
+    drop(held);
+    waits.join().unwrap().unwrap();
+    assert_eq!(told.recv_timeout(Duration::from_secs(30)), Err(mpsc::RecvTimeoutError::Disconnected));
+}
+
 /// Written beside it and put in its place: whoever reads it has the old one or the new one, also when a stop comes.
 #[test]
 fn the_list_is_never_half_written() {
@@ -143,5 +173,5 @@ fn the_list_is_never_half_written() {
     let mut read = String::new();
     open.read_to_string(&mut read).unwrap();
     assert_eq!(read, old);
-    assert!(list.read().unwrap().len() == 2 && !next.exists());
+    assert!(list.entries().unwrap().len() == 2 && !next.exists());
 }

@@ -8,6 +8,9 @@
 //! A folder that was not seen as a whole has no such digest. Nobody could tell whether it changed after the yes, so it
 //! stays, and the user is told so. What stays is put on the list of leftovers (`worktree_list.rs`). The branches of the
 //! members are never deleted.
+//!
+//! The folders go before the conversation, so the answer of the route says what became of each. Who did not get that
+//! answer asks for the conversation again, and is told what the list has of it ([`Worktrees::left_of`]).
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -20,13 +23,13 @@ use tokio::sync::Semaphore;
 use tokio::task::JoinSet;
 use tokio::time::Instant;
 
-use super::leftovers::{self, GOING, Item, Kept, Report, name_of, plain_name};
-use super::list::{Leftover, State};
-use super::{Worktrees, git, valid_id};
+use super::leftovers::{self, GOING, Item, Kept, Report, Whereabouts, name_of, own_key, plain_name};
+use super::list::{Leftover, Listed, State};
+use super::{Answers, Cleaned, Worktrees, valid_id};
 use crate::logging;
 use crate::routes::confirmed::Confirmed;
 use crate::util;
-use crate::worktree_quarantine::{Target, owning_repository, path_key};
+use crate::worktree_quarantine::{Target, linked, owning_repository};
 
 /// The user waits for the answer, and the window gives up after 2 min (`DELETE_REQUEST_TIMEOUT_MS`). A folder that takes
 /// longer was not seen as a whole. Measured on Windows with all processors busy: 20 members took up to 14.3 s, 40 took
@@ -102,34 +105,57 @@ impl Left {
 #[derive(Debug, Default, PartialEq)]
 pub struct Given {
     pub gone: Vec<PathBuf>,
-    /// Of these the folder is gone, and the registration in the project is there still, or may be.
-    pub registered: Vec<Kept>,
-    /// The user was told before that these stay.
-    pub kept: Vec<Kept>,
-    /// These should have gone, or nobody was told of them. The conversation is not deleted then.
-    pub failed: Vec<Kept>,
+    pub cleaned: Cleaned,
+    /// Of `cleaned.stay`, those the user was told of before: they are no failure.
+    pub told: Vec<PathBuf>,
+    /// The list of leftovers has not all of `cleaned.stay`: why.
+    pub unlisted: Option<String>,
 }
 
 impl Given {
+    /// These should have gone, or nobody was told of them. The conversation is not deleted then.
+    pub fn failed(&self) -> Vec<&Kept> {
+        self.cleaned.stay.iter().filter(|one| !self.told.contains(&one.path)).collect()
+    }
+
     /// Why the conversation is not deleted, and what is gone all the same.
     pub fn refusal(&self) -> Option<String> {
-        if self.failed.is_empty() {
+        let failed = self.failed();
+        if failed.is_empty() {
             return None;
         }
-        let why: Vec<String> = self.failed.iter().map(|one| format!("{}（{}）", plain_name(&name_of(&one.path)), one.why)).collect();
+        let why: Vec<String> = failed.iter().map(|one| format!("{}（{}）", plain_name(&name_of(&one.path)), one.why)).collect();
         let gone = match self.gone.len() {
             0 => "别的文件夹也都没有删".to_string(),
             many => format!("另外 {many} 个文件夹已经删掉了，它们的分支留着"),
         };
-        let rest = if self.registered.is_empty() { String::new() } else { format!("。{}", self.still_registered().join("；")) };
+        let rest = self.still_registered().into_iter().chain(self.not_listed()).map(|line| format!("。{line}")).collect::<String>();
         Some(format!("对话没有删：有成员的工作文件夹没能删掉：{}。{gone}{rest}", why.join("、")))
     }
 
     /// Of which one the registration did not go with the folder, a line each.
     pub fn still_registered(&self) -> Vec<String> {
         let line = |one: &Kept| format!("{}：文件夹删掉了；{}", plain_name(&name_of(&one.path)), one.why);
-        self.registered.iter().map(line).collect()
+        self.cleaned.still_registered.iter().map(line).collect()
     }
+
+    fn not_listed(&self) -> Option<String> {
+        self.unlisted.as_ref().map(|why| format!("留下的这些没能都记进残留清单（{why}），请记下上面写的位置"))
+    }
+
+    /// What the user is told besides `still_there`: what else stays, and where it can be found again. With `list`, the
+    /// file of the list of leftovers.
+    pub fn stays(&self, list: &Path) -> Vec<String> {
+        let mut said = self.still_registered();
+        if self.cleaned != Cleaned::default() {
+            said.push(self.not_listed().unwrap_or_else(|| where_to(list)));
+        }
+        said
+    }
+}
+
+fn where_to(list: &Path) -> String {
+    format!("留下的文件夹和登记都记在残留清单里：{}。文件夹可以自己打开来看", list.display())
 }
 
 fn branches_stay(names: &[&String], repository: &Path) -> String {
@@ -164,11 +190,13 @@ pub fn still_there(left: &[Left]) -> Vec<String> {
     said
 }
 
-/// The branch the kernel made for the folder `path` of `repository`, if it is there.
-async fn branch_of(path: &Path, repository: Option<&Path>) -> Option<(String, PathBuf)> {
-    let (repository, branch) = (repository?, format!("agentoffice/{}", plain_name(&name_of(path))));
-    let there = git(repository, &["show-ref", "--verify", "--quiet", &format!("refs/heads/{branch}")]).await.ok;
-    there.then(|| (branch, repository.to_path_buf()))
+/// The branch the kernel made for the folder `path` of `repository`, if it is there; `Err` when git did not say.
+async fn branch_of(path: &Path, repository: Option<&Path>) -> Result<Option<(String, PathBuf)>, String> {
+    let Some(repository) = repository else { return Ok(None) };
+    let branch = format!("agentoffice/{}", plain_name(&name_of(path)));
+    let tip = Answers::never_reused().tip(repository, &format!("refs/heads/{branch}")).await;
+    let there = tip.map_err(|why| format!("没能确认分支 {branch} 还在不在：{}", why.told()))?.is_some();
+    Ok(there.then(|| (branch, repository.to_path_buf())))
 }
 
 /// The name that is in the list of the quarantine, also when a stop left the folder under another one.
@@ -177,7 +205,7 @@ fn plain(path: &Path) -> PathBuf {
 }
 
 fn item(path: &Path) -> Item {
-    Item { path: path.to_path_buf(), repository: owning_repository(path) }
+    Item { path: path.to_path_buf(), repository: owning_repository(path), registration: linked(path) }
 }
 
 impl Worktrees {
@@ -189,7 +217,11 @@ impl Worktrees {
     async fn left_by_within(&self, session_id: &str, patience: Duration) -> Vec<Left> {
         let (until, places) = (Instant::now() + patience, Arc::new(Semaphore::new(AT_ONCE)));
         let mut looking = JoinSet::new();
-        for path in self.entries_of(session_id) {
+        let entries = match self.entries_of(session_id) {
+            Ok(entries) => entries,
+            Err(why) => return vec![Left::that_stays(self.base.join(session_id), Fate::Unseen(why), None)],
+        };
+        for path in entries {
             let quarantined = self.is_quarantined(&plain(&path)).await;
             let places = places.clone();
             looking.spawn(async move {
@@ -200,7 +232,12 @@ impl Worktrees {
                     let _place = places.acquire_owned().await;
                     let item = item(&path);
                     let branch = branch_of(&path, item.repository.as_deref()).await;
-                    Left::new(path.clone(), leftovers::look(&item).await, branch)
+                    let mut report = leftovers::look(&item).await;
+                    let branch = branch.unwrap_or_else(|why| {
+                        report.unclear.push(why);
+                        None
+                    });
+                    Left::new(path.clone(), report, branch)
                 };
                 let looked = tokio::time::timeout_at(until, work).await;
                 looked.unwrap_or_else(|_| Left::that_stays(path, Fate::Unseen(SLOW.into()), None))
@@ -211,16 +248,26 @@ impl Worktrees {
         all
     }
 
-    /// What a stop left half deleted comes first: its folder cannot go before it.
-    fn entries_of(&self, session_id: &str) -> Vec<PathBuf> {
-        let dir = self.base.join(session_id);
-        // A link in its place is not looked behind.
-        if !valid_id(session_id) || !fs::symlink_metadata(&dir).is_ok_and(|m| m.is_dir()) {
-            return Vec::new();
+    /// What a stop left half deleted comes first: its folder cannot go before it. `Err` says why nobody can tell what
+    /// there is: that is not nothing.
+    fn entries_of(&self, session_id: &str) -> Result<Vec<PathBuf>, String> {
+        if !valid_id(session_id) {
+            return Ok(Vec::new());
         }
-        let mut all: Vec<PathBuf> = fs::read_dir(&dir).map(|all| all.flatten().map(|e| e.path()).collect()).unwrap_or_default();
+        let dir = self.base.join(session_id);
+        match leftovers::whereabouts(&dir) {
+            Whereabouts::Here => {}
+            Whereabouts::Gone | Whereabouts::As(_) => return Ok(Vec::new()),
+            Whereabouts::Unknown(why) => return Err(why),
+        }
+        // A link in its place is not looked behind.
+        if !fs::symlink_metadata(&dir).is_ok_and(|m| m.is_dir()) {
+            return Err("它是一个文件或联接，没有动它".into());
+        }
+        let all = fs::read_dir(&dir).and_then(|all| all.map(|entry| entry.map(|entry| entry.path())).collect::<Result<Vec<_>, _>>());
+        let mut all = all.map_err(|e| format!("有的内容读不了：{e}"))?;
         all.sort_by_key(|path| !path.to_string_lossy().ends_with(GOING));
-        all
+        Ok(all)
     }
 
     /// `cleanupSessionWorktrees`: the user wants the conversation deleted, with a yes for each folder of `told`. They go
@@ -228,7 +275,17 @@ impl Worktrees {
     /// log and the list do too.
     pub async fn give_up(&self, session_id: &str, told: &[(Left, Option<Confirmed>)]) -> Given {
         let mut given = Given::default();
-        for path in self.entries_of(session_id) {
+        let dir = self.base.join(session_id);
+        let entries = self.entries_of(session_id);
+        if let Err(why) = &entries {
+            // As it is: on Windows even a link in its place would go with `remove_dir`.
+            if told.iter().any(|(left, yes)| left.path == dir && yes.is_none()) {
+                given.told.push(dir.clone());
+            }
+            given.cleaned.stay.push(Kept { path: dir.clone(), why: why.clone() });
+        }
+        let looked_into = valid_id(session_id) && entries.is_ok();
+        for path in entries.unwrap_or_default() {
             let known = told.iter().find(|(left, _)| left.path == path);
             let gone = match known {
                 Some((_, Some(yes))) => self.give_up_one(&path, yes).await,
@@ -239,25 +296,29 @@ impl Worktrees {
             };
             match gone {
                 Ok(rest) => {
-                    given.registered.extend(rest.map(|why| Kept { path: path.clone(), why }));
+                    given.cleaned.still_registered.extend(rest.map(|why| Kept { path: path.clone(), why }));
                     given.gone.push(path);
                 }
-                Err(why) if matches!(known, Some((Left { fate: Fate::Unseen(_) | Fate::Quarantined, .. }, None))) => {
-                    given.kept.push(Kept { path, why })
+                Err(why) => {
+                    if matches!(known, Some((Left { fate: Fate::Unseen(_) | Fate::Quarantined, .. }, None))) {
+                        given.told.push(path.clone());
+                    }
+                    given.cleaned.stay.push(Kept { path, why });
                 }
-                Err(why) => given.failed.push(Kept { path, why }),
             }
         }
-        if valid_id(session_id) {
+        if looked_into {
             // Only when it is empty.
-            let _ = fs::remove_dir(self.base.join(session_id));
+            let _ = fs::remove_dir(&dir);
         }
-        let kept: Vec<Kept> = given.kept.iter().chain(&given.failed).cloned().collect();
-        for Kept { path, why } in &kept {
+        for Kept { path, why } in &given.cleaned.stay {
             logging::warn("WORKTREE", "删对话时，成员的工作树留着没删", json!({ "path": path.to_string_lossy(), "why": why }));
         }
-        if let Err(why) = self.put_down_kept(session_id, &kept) {
+        if let Err(why) = self.put_down_kept(session_id, &given.cleaned.stay) {
             logging::warn("WORKTREE", "留着没删的工作树没能记进残留清单", json!({ "why": why }));
+            // From now on the list has less than there is, and must say so.
+            self.list_of_leftovers().checked(Some(Err(format!("删对话时留下的没能记进来：{why}"))));
+            given.unlisted = Some(why);
         }
         given
     }
@@ -283,10 +344,11 @@ impl Worktrees {
         if kept.is_empty() {
             return Ok(());
         }
+        let whole = self.base.join(session_id);
         self.list_of_leftovers().change(|all| {
             for one in kept {
-                let key = path_key(&one.path);
-                let known = all.iter_mut().find(|known| path_key(&known.path) == key || path_key(known.place()) == key);
+                let key = own_key(&one.path);
+                let known = all.iter_mut().find(|known| own_key(&known.path) == key || own_key(known.place()) == key);
                 if let Some(known) = known {
                     // It is there, and the conversation that a start may have found for it is what is being deleted.
                     if matches!(known.state, State::Gone | State::Used | State::Removed) {
@@ -299,7 +361,7 @@ impl Worktrees {
                     path: one.path.clone(),
                     now_at: None,
                     session: Some(session_id.to_string()),
-                    thread: Some(plain_name(&name_of(&one.path)).to_string()),
+                    thread: Some(plain_name(&name_of(&one.path)).to_string()).filter(|_| one.path != whole),
                     repository: owning_repository(&one.path),
                     why: format!("删对话时它留着：{}", one.why),
                     found_at: util::now_ms(),
@@ -309,20 +371,44 @@ impl Worktrees {
                     run: None,
                     touched: false,
                     still_registered: false,
+                    registration: linked(&one.path),
                 });
             }
         })
     }
 
+    /// What is there still of the members of a conversation that is deleted, a line each, for who did not get the answer
+    /// to that; and, when that may not be all, why.
+    pub fn left_of(&self, session_id: &str) -> (Vec<String>, Option<String>) {
+        let list = self.list_of_leftovers();
+        let (entries, unsure) = match list.read() {
+            Listed::Done { entries, .. } => (entries, None),
+            Listed::NotYet { entries } => (entries, Some("这次启动还没有查完".to_string())),
+            Listed::NotUpdated { why, entries } => (entries, Some(why)),
+        };
+        let mut said = Vec::new();
+        for one in entries.iter().filter(|one| one.session.as_deref() == Some(session_id)) {
+            let whose = one.thread.as_deref().map(|name| format!("{name}：")).unwrap_or_default();
+            let why = one.note.as_deref().unwrap_or(&one.why);
+            if one.still_registered {
+                said.push(format!("{whose}它在项目仓库里的登记还留着，或者可能还留着：{why}"));
+            } else if !matches!(one.state, State::Gone | State::Used | State::Removed) {
+                said.push(format!("{whose}成员的文件夹 {} 还在：{why}", one.place().display()));
+            }
+        }
+        if !said.is_empty() {
+            said.push(where_to(list.path()));
+        }
+        (said, unsure)
+    }
+
     /// With one yes for whatever is there.
     #[cfg(test)]
-    pub async fn cleanup_session(&self, session_id: &str, yes: &Confirmed) {
-        for path in self.entries_of(session_id) {
-            let _ = self.give_up_one(&path, yes).await;
-        }
-        if valid_id(session_id) {
-            let _ = fs::remove_dir(self.base.join(session_id));
-        }
+    pub async fn cleanup_session(&self, session_id: &str, yes: &Confirmed) -> Cleaned {
+        let whatever =
+            |path: PathBuf| (Left::new(path, Report { seen: Some(String::new()), ..Report::default() }, None), Some(yes.clone()));
+        let told: Vec<_> = self.entries_of(session_id).unwrap_or_default().into_iter().map(whatever).collect();
+        self.give_up(session_id, &told).await.cleaned
     }
 }
 

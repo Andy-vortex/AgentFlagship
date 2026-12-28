@@ -16,9 +16,10 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
+use super::Git;
 use super::disk::{self, Walked, literal};
-use super::{Git, git_fed, git_with_env};
-use crate::worktree_quarantine::path_key;
+use crate::worktree;
+use crate::worktree_quarantine::{linked, path_key};
 
 const LIMIT: Duration = Duration::from_secs(60);
 const NAMED: usize = 5;
@@ -31,8 +32,20 @@ const CANDIDATES: &str = "--glob=refs/heads/agentoffice/run-*";
 const PLAIN: &[(&str, &str)] = &[("LC_ALL", "C"), ("LANGUAGE", "C")];
 /// What git keeps in the registration while something is only half done.
 const HALF_DONE: [&str; 7] = ["MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "BISECT_LOG", "rebase-merge", "rebase-apply", "sequencer"];
-/// What else git keeps there of every work tree. Refs and logs are asked for; the commits in the last two are looked up.
-const USUAL: [&str; 10] = ["HEAD", "index", "logs", "refs", "reftable", "commondir", "gitdir", "COMMIT_EDITMSG", "ORIG_HEAD", "FETCH_HEAD"];
+/// What else is there of every work tree; the first is the kernel's own (`worktree_birth.rs`). Refs and logs are asked for; the commits in the last two are looked up.
+const USUAL: [&str; 11] = [
+    "agentoffice-registered-before.json",
+    "HEAD",
+    "index",
+    "logs",
+    "refs",
+    "reftable",
+    "commondir",
+    "gitdir",
+    "COMMIT_EDITMSG",
+    "ORIG_HEAD",
+    "FETCH_HEAD",
+];
 
 /// A folder that is still there, and why.
 #[derive(Debug, Clone, PartialEq)]
@@ -47,6 +60,8 @@ pub struct Item {
     pub path: PathBuf,
     /// The project it belongs to, if that is known. Its registration is found there once the folder is gone.
     pub repository: Option<PathBuf>,
+    /// The registration its `.git` named when that was last seen, for when it does not name this folder (any more).
+    pub registration: Option<PathBuf>,
 }
 
 /// What [`look`] saw, in words for the user.
@@ -97,7 +112,7 @@ pub(super) async fn ask(dir: &Path, git_dir: &Path, args: &[&str]) -> Result<Str
     let mut argv = vec!["--no-optional-locks", "--no-replace-objects", git_dir.as_str(), work_tree.as_str()];
     argv.extend_from_slice(args);
     let began = Instant::now();
-    answer(args[0], git_with_env(dir, &argv, LIMIT, PLAIN).await, began, LIMIT)
+    answer(args[0], worktree::git_with_env(dir, &argv, LIMIT, PLAIN).await, began, LIMIT)
 }
 
 /// [`ask`] with something to read.
@@ -107,7 +122,7 @@ pub(super) async fn fed(dir: &Path, git_dir: &Path, args: &[&str], input: &str, 
     let mut argv = vec!["--no-optional-locks", "--no-replace-objects", git_dir.as_str(), work_tree.as_str()];
     argv.extend_from_slice(args);
     let began = Instant::now();
-    answer(args[0], git_fed(dir, &argv, limit, PLAIN, input.as_bytes(), None).await, began, limit)
+    answer(args[0], worktree::git_fed(dir, &argv, limit, PLAIN, input.as_bytes(), None).await, began, limit)
 }
 
 /// The name a folder has when nobody is deleting or probing it.
@@ -131,9 +146,23 @@ pub(super) fn name_of(dir: &Path) -> String {
     dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
 }
 
+/// [`path_key`] of the thing at `path` itself: of a link not of what it leads to, which may be another member's folder,
+/// and of a folder by the name asked for. Windows tells the name a folder has by then, and somebody may be renaming it.
+pub(super) fn own_key(path: &Path) -> Vec<String> {
+    match (path.parent(), path.file_name()) {
+        (Some(parent), Some(name)) => {
+            let name = name.to_string_lossy();
+            let mut key = path_key(parent);
+            key.push(if cfg!(windows) { name.to_lowercase() } else { name.into_owned() });
+            key
+        }
+        _ => path_key(path),
+    }
+}
+
 /// Whether both are the folder of the same member, under whichever of its names.
 pub(super) fn same_place(a: &Path, b: &Path) -> bool {
-    let key = |dir: &Path| path_key(&dir.with_file_name(plain_name(&name_of(dir))));
+    let key = |dir: &Path| own_key(&dir.with_file_name(plain_name(&name_of(dir))));
     key(a) == key(b)
 }
 
@@ -166,7 +195,9 @@ pub(super) fn whereabouts(dir: &Path) -> Whereabouts {
     let Some(parent) = dir.parent() else { return Whereabouts::Gone };
     let all = match fs::read_dir(literal(parent)) {
         Ok(all) => all,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return Whereabouts::Gone,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {
+            return cut_off(parent).map_or(Whereabouts::Gone, Whereabouts::Unknown);
+        }
         Err(e) => return Whereabouts::Unknown(format!("有的内容读不了：{e}")),
     };
     let name = name_of(dir);
@@ -185,6 +216,22 @@ pub(super) fn whereabouts(dir: &Path) -> Whereabouts {
         Ok(false) => Whereabouts::Gone,
         Err(why) => Whereabouts::Unknown(why),
     }
+}
+
+/// Why nobody can tell whether there is something in `dir`, which is not found: it is behind a link that leads nowhere for
+/// now, or on a drive that is not there. `None`: it really is not there.
+fn cut_off(dir: &Path) -> Option<String> {
+    for at in dir.ancestors() {
+        match fs::symlink_metadata(literal(at)) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+            Err(e) => return Some(format!("有的内容读不了：{e}")),
+            Ok(meta) if meta.is_symlink() && fs::metadata(literal(at)).is_err() => {
+                return Some(format!("{} 是个联接，它指向的地方现在够不着", at.display()));
+            }
+            Ok(_) => return None,
+        }
+    }
+    Some(format!("{} 所在的盘现在够不着", dir.display()))
 }
 
 /// [`whereabouts`] of the folder that has or had the name `dir`, also when that is one a stop left it under.
@@ -212,7 +259,7 @@ fn commits(all: &[&str]) -> String {
 pub(super) async fn common_of(workspace: &Path) -> Result<PathBuf, String> {
     let args = ["rev-parse", "--path-format=absolute", "--git-common-dir"];
     let began = Instant::now();
-    let common = git_with_env(workspace, &args, LIMIT, PLAIN).await;
+    let common = worktree::git_with_env(workspace, &args, LIMIT, PLAIN).await;
     // A warning is no reason to doubt this one.
     let common = Git { stderr: if common.ok { String::new() } else { common.stderr }, ..common };
     answer("rev-parse", common, began, LIMIT).map(|common| PathBuf::from(common.trim_end_matches(['\r', '\n'])))
@@ -252,12 +299,34 @@ pub(super) async fn by_the_project(item: &Item) -> Result<(PathBuf, Vec<PathBuf>
 
 /// What goes in the project's repository when `item` is deleted, as [`by_the_project`].
 pub(super) async fn registered_as(item: &Item) -> Result<(PathBuf, Vec<PathBuf>), String> {
-    if is_there(&item.path.join(".git"))?
-        && let Ok((own, common)) = registration(&item.path).await
-    {
-        return Ok((common, vec![own]));
+    if !is_there(&item.path.join(".git"))? {
+        return by_the_project(item).await;
     }
-    by_the_project(item).await
+    let why = match registration(&item.path).await {
+        Ok((own, common)) => return Ok((common, vec![own])),
+        Err(why) => why,
+    };
+    let found = by_the_project(item).await?;
+    match linked(&item.path) {
+        _ if !found.1.is_empty() => Ok(found),
+        Some(own) => left_behind(&own)?.map_or(Ok(found), Err),
+        None => Err(why),
+    }
+}
+
+/// What is to be said of the registration `own` that a folder's `.git` names, when it does not name that folder: that it
+/// is there still, for the data folder was moved, or part of it is gone. `None` when it is not there, or when it serves
+/// another folder, which is there and says so too.
+pub(super) fn left_behind(own: &Path) -> Result<Option<String>, String> {
+    if !is_there(own)? {
+        return Ok(None);
+    }
+    let at = disk::registered(own)?;
+    if at.as_deref().and_then(linked).is_some_and(|its| path_key(&its) == path_key(own)) {
+        return Ok(None);
+    }
+    let at = at.map_or("没有写位置".to_string(), |at| format!("写着别的位置 {}", at.display()));
+    Ok(Some(format!("它的登记 {} 还在，{at}，程序不替你拆；里面可能有别处没有的提交", own.display())))
 }
 
 /// The repositories of submodules that git keeps in the registration `own`: a member's commits there are nowhere else.
@@ -375,7 +444,7 @@ async fn unmerged(at: &Place<'_>, mut from: Vec<String>, loose: &[&str], report:
     if from.is_empty() {
         return Ok(());
     }
-    let on = match ask(at.dir, at.common, &["symbolic-ref", "HEAD"]).await {
+    let on = match ask(at.dir, at.common, &["rev-parse", "--symbolic-full-name", "HEAD"]).await {
         Ok(on) if on.starts_with("refs/heads/") => on.trim().to_string(),
         _ => return Err("项目的 git 仓库没有停在分支上，没法确认它的提交合入了没有（分支会留着）".into()),
     };
@@ -504,6 +573,11 @@ async fn look_for(item: &Item) -> Report {
     }
     let told = report.unclear.len();
     let seen = registered_still(item, &mut report).await;
+    if seen.is_empty()
+        && let Some(own) = &item.registration
+    {
+        report.unclear.extend(left_behind(own).unwrap_or_else(Some));
+    }
     // Without the project there is nothing to say yes to.
     if !seen.is_empty() || report.unclear.len() == told {
         report.seen = disk::print(seen).await;

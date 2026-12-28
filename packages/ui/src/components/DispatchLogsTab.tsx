@@ -145,7 +145,7 @@ export const DispatchLogsTab: React.FC = () => {
             aria-disabled={clearing}
             onClick={() => void handleClear()}
             title="清空已持久化的派单记录（不包含历史任务台账回填）"
-            className="h-6 px-2 rounded-md hover:bg-red-500/10 hover:border-red-500/30 text-ao-caption text-ao-secondary hover:text-red-500 flex items-center gap-1 cursor-pointer disabled:opacity-40 aria-disabled:opacity-40 ao-btn"
+            className="h-6 px-2 rounded-md hover:bg-red-500/10 hover:border-red-500/30 text-ao-caption text-ao-secondary hover:text-red-500 flex items-center gap-1 cursor-pointer disabled:opacity-50 aria-disabled:opacity-50 ao-btn"
           >
             <Trash2 className="w-2.5 h-2.5" />
             <span>{clearing ? '清空中…' : '清空记录'}</span>

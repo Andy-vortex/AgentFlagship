@@ -165,7 +165,7 @@ test('the toast says what 撤销 can do while it can, and where the work is afte
   assert.equal(part('undo-delete-truth') === null && part('undo-delete') === null, true, 'too late: no promise any more');
   store.setState({ pendingDeletes: [], deletedLeft: [{ id: 'b', title: '乙', stays: ['分支 agentoffice/thr_1、agentoffice/thr_2 留着（仓库：/work）'] }] });
   await settle();
-  assert.match(must('deleted-left').textContent, /「乙」已经删掉，成员的这些还留着：.*agentoffice\/thr_2 留着/);
+  assert.match(must('deleted-left').textContent, /「乙」已经删掉。成员留下的：.*agentoffice\/thr_2 留着/);
   await user.mouse(must('deleted-left-ok'));
   assert.equal(part('deleted-left') === null, true);
 });

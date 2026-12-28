@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use super::super::tests::{db, repo};
 use super::*;
 use crate::util::{TestDir, dir_link, test_dir};
-use crate::worktree::{Context, Worktrees, git};
+use crate::worktree::{Context, Ended, Worktrees, git};
 use crate::worktree_quarantine::{Kind, Quarantine, Target};
 
 /// Every file below `dir` with its bytes, and every folder.
@@ -90,7 +90,7 @@ impl Place {
     }
 
     pub fn item(&self, dir: &Path) -> Item {
-        Item { path: dir.to_path_buf(), repository: Some(self.ws.to_path_buf()) }
+        Item { path: dir.to_path_buf(), repository: Some(self.ws.to_path_buf()), registration: None }
     }
 
     pub async fn look(&self, dir: &Path) -> Report {
@@ -359,7 +359,7 @@ async fn a_folder_that_is_gone_is_looked_for_in_its_project() {
     assert!(place.look(&dirs[2]).await.stays[0].contains(UNMERGED));
 
     // The project is not there, or not known: that is not nothing.
-    let away = Item { path: dirs[0].clone(), repository: Some(place.ws.join("not-plugged-in")) };
+    let away = Item { path: dirs[0].clone(), repository: Some(place.ws.join("not-plugged-in")), registration: None };
     let report = look(&away).await;
     assert!(!report.nothing() && report.unclear[0].contains("项目现在也够不着"), "{report:?}");
     let report = look(&Item { repository: None, ..away }).await;
@@ -403,12 +403,12 @@ async fn what_cannot_be_looked_at_is_not_taken_for_missing() {
     // A name the system does not take: neither there nor missing.
     let odd = place.data.join("a\0b");
     assert!(is_there(&odd).is_err() && matches!(whereabouts(&odd), Whereabouts::Unknown(_)));
-    assert!(!look(&Item { path: odd, repository: Some(place.ws.to_path_buf()) }).await.nothing());
+    assert!(!look(&Item { path: odd, repository: Some(place.ws.to_path_buf()), registration: None }).await.nothing());
 }
 
 #[test]
 fn an_answer_that_takes_too_long_is_told_as_such() {
-    let stopped = || Git { ok: false, stdout: String::new(), stderr: String::new() };
+    let stopped = || Git { ok: false, ended: Ended::Stopped, code: None, stdout: String::new(), stderr: String::new() };
     let late = answer("status", stopped(), Instant::now(), Duration::ZERO).unwrap_err();
     assert!(late.contains("status：超时，0 秒里没有答完"), "{late}");
     let failed = answer("status", stopped(), Instant::now(), LIMIT).unwrap_err();

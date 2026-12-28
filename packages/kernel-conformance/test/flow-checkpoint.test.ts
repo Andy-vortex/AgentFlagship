@@ -16,6 +16,7 @@ import {
   type FlowKernel,
   type PlanTask,
 } from '../src/flow.js';
+import { readJsonLines } from '../src/json-lines.mjs';
 import type { EventSocket } from '../src/kernel.js';
 import { removeFolder, StepTrace, trackFolder } from '../src/steps.js';
 
@@ -66,13 +67,7 @@ interface PromptLogLine {
   args?: string[];
 }
 
-function readPromptLog(file: string): PromptLogLine[] {
-  if (!existsSync(file)) return [];
-  return readFileSync(file, 'utf8')
-    .split('\n')
-    .filter(Boolean)
-    .map(line => JSON.parse(line) as PromptLogLine);
-}
+const readPromptLog = (file: string) => readJsonLines<PromptLogLine>(file);
 
 describe('exit checkpoint: restart, reassign, duplicate resume, unverified draft excluded, publish', () => {
   let first: FlowKernel;

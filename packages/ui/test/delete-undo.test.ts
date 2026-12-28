@@ -31,7 +31,7 @@ const { useOfficeStore: store } = await vite.ssrLoadModule('/src/store/useOffice
 const { PROTOCOL_VERSION } = await vite.ssrLoadModule('@agent-office/shared');
 const { setKernelSession } = await vite.ssrLoadModule('/src/api/session.ts');
 const undo = await vite.ssrLoadModule('/src/store/deleteUndo.ts');
-const { UNDO_DELETE_MS, UNDO_RESUME_MIN_MS, PENDING_DELETES_KEY } = undo;
+const { UNDO_DELETE_MS, RECHECK_DELETE_MS, UNDO_RESUME_MIN_MS, PENDING_DELETES_KEY } = undo;
 setKernelSession('x'.repeat(43));
 
 type Session = { id: string; title: string; workspacePath: string; supervisorAgentId: string; requirePlanApproval: boolean;
@@ -191,6 +191,55 @@ test('delete: no answer but the kernel did delete it → re-checked, treated as 
   assert.deepEqual(ids(), ['a', 'c']);
   assert.equal(state().errorBanner, null);
   assert.deepEqual(state().pendingDeletes, []);
+});
+
+/** The answer is lost; from the `after`-th time it is asked for, the conversation is gone and this of its members stays. */
+const lost = (after: number, body: object) => {
+  let asked = 0;
+  serve((method, path) => {
+    if (method === 'DELETE') throw new TypeError('Failed to fetch');
+    if (method === 'GET' && path.startsWith('/api/sessions/b?')) {
+      asked += 1;
+      return asked < after ? Response.json({ session: detail(B) })
+        : Response.json({ error: '会话不存在', code: 'SESSION_NOT_FOUND', ...body }, { status: 404 });
+    }
+    return undefined as unknown as Response;
+  });
+};
+
+test('delete: the answer is lost → what the members left is told all the same, and that it may not be all', async () => {
+  lost(1, { left: ['t1：成员的文件夹 D:/w/t1 还在：有程序正在用它'], leftUnsure: '这次启动还没有查完' });
+  await state().deleteSession('b');
+  mock.timers.tick(UNDO_DELETE_MS);
+  await settle();
+  const [left] = state().deletedLeft;
+  assert.equal(left.stays[0], 't1：成员的文件夹 D:/w/t1 还在：有程序正在用它');
+  assert.match(left.stays[1], /没能确认成员的文件夹是不是都删掉了：这次启动还没有查完/);
+  // Nothing known to be left, but nobody has looked: that is not nothing.
+  state().dismissDeletedLeft('b');
+  store.setState({ sessions: [A, B, C] });
+  lost(1, { left: [], leftUnsure: '清单读不了' });
+  await state().deleteSession('b');
+  mock.timers.tick(UNDO_DELETE_MS);
+  await settle();
+  assert.match(state().deletedLeft[0].stays.join(), /没能确认.*清单读不了/);
+});
+
+test('delete: no answer and still there → asked again; when it goes after all, so does the row, and what stays is told', async () => {
+  lost(3, { left: ['t1：成员的文件夹 D:/w/t1 还在：x'] });
+  await state().deleteSession('b');
+  mock.timers.tick(UNDO_DELETE_MS);
+  await settle();
+  assert.deepEqual(ids(), ['a', 'b', 'c']);
+  assert.match(state().errorDetail.hint, /没能确认是否已经删除.*残留清单/);
+  mock.timers.tick(RECHECK_DELETE_MS);
+  await settle();
+  assert.deepEqual([ids(), state().deletedLeft], [['a', 'b', 'c'], []]);
+  mock.timers.tick(RECHECK_DELETE_MS);
+  await settle();
+  assert.deepEqual(ids(), ['a', 'c']);
+  assert.deepEqual(state().deletedLeft[0].stays, ['t1：成员的文件夹 D:/w/t1 还在：x']);
+  assert.equal(deletes().length, 1, 'asked for, never deleted again');
 });
 
 test('delete: already deleted elsewhere (404) counts as done', async () => {

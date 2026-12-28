@@ -18,6 +18,7 @@ import { randomUUID } from 'node:crypto';
 import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { readCompleteLines } from '../src/json-lines.mjs';
 
 const args = process.argv.slice(2);
 const name = path.basename(process.argv[1] ?? 'stub', path.extname(process.argv[1] ?? ''));
@@ -313,8 +314,8 @@ async function supervisorCli(script) {
 //              as written. Calls are counted per rule `match` (a rule without match counts as one rule), so a
 //              later script reuses a match only for the same task. Logs { event: "attempt", match, index }.
 function loggedCalls(test) {
-  if (!process.env.AF_STUB_LOG || !existsSync(process.env.AF_STUB_LOG)) return 0;
-  return readFileSync(process.env.AF_STUB_LOG, 'utf8').split('\n').filter(Boolean)
+  if (!process.env.AF_STUB_LOG) return 0;
+  return readCompleteLines(process.env.AF_STUB_LOG)
     .map((line) => { try { return JSON.parse(line); } catch { return {}; } }).filter(test).length;
 }
 

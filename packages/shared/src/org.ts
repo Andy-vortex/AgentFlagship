@@ -324,7 +324,9 @@ export interface PutOrgRequest {
   /**
    * Turning enforcement on with error-level diagnostics needs each of their codes here; otherwise 409
    * ORG_NOT_READY. It must be the only change of its request (400 INVALID_ORG, path `enforced`), so a
-   * template or an import never brings it along. While nothing applies positions it is always 409 ORG_NOT_READY.
+   * template or an import never brings it along. While it is on, a write needs the codes of the error-level
+   * diagnostics it adds (one about other members than before counts as added), otherwise the same 409; its
+   * `diagnostics` are all there would be, also those there were before. While nothing applies positions it is always 409 ORG_NOT_READY.
    */
   acknowledge?: OrgDiagnosticCode[];
   /**

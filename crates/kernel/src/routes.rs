@@ -217,18 +217,33 @@ fn checked_title(raw: &str) -> ApiResult<String> {
     repo::check_session_title(raw).map_err(|message| ApiError::bad_request(message, "INVALID_SESSION"))
 }
 
-async fn get_session(State(state): State<Shared>, Path(id): Path<String>, Query(query): Q) -> ApiResult<Response> {
+pub(crate) async fn get_session(State(state): State<Shared>, Path(id): Path<String>, Query(query): Q) -> ApiResult<Response> {
     let windowed = query.get("timeline").is_some_and(|t| t == "1");
-    let mut detail = state
+    let sid = id.clone();
+    let found = state
         .db
         .call(move |conn| {
             let cursor = repo::Cursor::default();
-            repo::session_detail(conn, &id, windowed.then_some(&cursor))
+            repo::session_detail(conn, &sid, windowed.then_some(&cursor))
         })
-        .await?
-        .ok_or_else(ApiError::session_not_found)?;
+        .await?;
+    let Some(mut detail) = found else { return not_there(&state, id).await };
     crate::orchestrator::exit_confirm::overlay_session(&state, &mut detail);
     ok(json!({ "session": detail }))
+}
+
+/// The conversation is not there (any more). Whoever deleted it and did not get the answer is told here what of its
+/// members is there still; `leftUnsure` says why that may not be all.
+async fn not_there(state: &Shared, id: String) -> ApiResult<Response> {
+    let worktrees = Worktrees::new(&state.data_dir);
+    let looked = tokio::task::spawn_blocking(move || worktrees.left_of(&id)).await;
+    let (left, unsure) = looked.unwrap_or_else(|e| (Vec::new(), Some(e.to_string())));
+    let gone = ApiError::session_not_found();
+    let mut body = json!({ "error": gone.message, "code": gone.code, "left": left });
+    if let Some(why) = unsure {
+        body["leftUnsure"] = json!(why);
+    }
+    Ok(json_response(StatusCode::NOT_FOUND, body))
 }
 
 #[derive(Deserialize)]
@@ -308,7 +323,7 @@ pub(crate) async fn delete_session(State(state): State<Shared>, Path(id): Path<S
         if let Some(why) = given.refusal() {
             return Err(ApiError::conflict(why, Some("SESSION_FOLDERS_STAY")));
         }
-        stays.extend(given.still_registered());
+        stays.extend(given.stays(worktrees.list_of_leftovers().path()));
         // A run may have begun meanwhile.
         nobody_at_work(&state, &id)?;
         let target = id.clone();

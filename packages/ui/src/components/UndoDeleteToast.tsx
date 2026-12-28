@@ -135,7 +135,7 @@ export const UndoDeleteToast: React.FC = () => {
         >
           <p className="flex items-start gap-1.5">
             <GitBranch className="mt-0.5 w-3.5 h-3.5 shrink-0 text-ao-muted" aria-hidden="true" />
-            <span className="min-w-0 break-words">「{d.title}」已经删掉，成员的这些还留着：</span>
+            <span className="min-w-0 break-words">「{d.title}」已经删掉。成员留下的：</span>
           </p>
           <ul className="mt-1 pl-9 max-h-32 overflow-y-auto list-disc text-ao-caption text-ao-secondary select-text">
             {d.stays.map((line) => <li key={line} className="break-all">{line}</li>)}

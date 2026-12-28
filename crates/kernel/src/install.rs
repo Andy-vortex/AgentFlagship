@@ -183,7 +183,7 @@ pub async fn run_install(
             progress(state.progress, line.chars().take(LOG_LINE_CHARS).collect());
         }
     });
-    let spec = Spec::new(program, args.iter().cloned()).cwd(cwd).time_limit(limit).output(Output::Stream(sink));
+    let spec = Spec::new(program, args.iter().cloned()).cwd(cwd).time_limit(limit).output(Output::Stream(sink)).contain_subtree();
     let finished = match process::run(spec).await {
         Ok(finished) => finished,
         Err(error) => return Ended::NotStarted(error.to_string()),

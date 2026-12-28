@@ -16,10 +16,12 @@ use tokio::sync::{Mutex, watch};
 use super::complexity::Level;
 use super::git_run::RunIntegration;
 use super::stopping::{self, Epochs, Stops};
+use super::take_back::{CARD_BEFORE, launched};
 use super::{runs, worker};
 use crate::error::ApiError;
 use crate::logging;
 use crate::server::Shared;
+use crate::worktree::{Answers, Ended, NoAnswer, NoStart, Place, can_look};
 
 /// `MAX_DELIVERY_ATTEMPTS`.
 pub const MAX_ATTEMPTS: i64 = 6;
@@ -104,9 +106,45 @@ pub struct Run {
     pub disable_prerequisites: bool,
     /// Whether it was stopped or has landed, and the tasks the user ended; shared with its `RunCtl`.
     pub stops: Arc<Stops>,
+    /// Why nothing was begun of a run that keeps no card: no candidate could be made.
+    pub not_begun: Option<String>,
+    /// Task id and why it was not started, while no member has been: what the card tells ([`Run::why_unstarted`]).
+    pub unstarted: Vec<(String, String)>,
 }
 
 impl Run {
+    /// Whether its approval is not used up: it came from a card, and no member has been started (`take_back`). A user
+    /// who ended one of its tasks has decided about the run: it did not fail to begin.
+    pub fn may_go_back(&self) -> bool {
+        self.stops.ended_tasks().is_empty()
+            && self.evidence.get(CARD_BEFORE).is_some_and(Value::is_object)
+            && !launched(self.evidence.get("attempts").unwrap_or(&Value::Null))
+    }
+
+    /// Notes why `task` was not started. The last word on a task counts, as for one that was tried again.
+    pub fn note_unstarted(&mut self, task: &str, why: &str) {
+        if self.may_go_back() {
+            self.unstarted.retain(|(id, _)| id != task);
+            self.unstarted.push((task.into(), why.into()));
+        }
+    }
+
+    /// Why no member was started. A task that only waited for one of these is no reason. When several that did not wait
+    /// for each other could not be started, each is told once, in the order of the plan; what they have in common alone.
+    pub fn why_unstarted(&self) -> Option<String> {
+        let why = |task: &str| self.unstarted.iter().find(|(id, _)| id == task).map(|(_, why)| why.trim_end_matches('。'));
+        let id = |task: &Value| task["id"].as_str().unwrap_or_default().to_string();
+        let waited =
+            |task: &Value| task["dependsOn"].as_array().into_iter().flatten().filter_map(Value::as_str).any(|dep| why(dep).is_some());
+        let first: Vec<(&Value, &str)> = self.tasks.iter().filter(|t| !waited(t)).filter_map(|t| Some((t, why(&id(t))?))).collect();
+        let (_, one) = first.first()?;
+        if first.iter().all(|(_, why)| why == one) {
+            return Some(one.to_string());
+        }
+        let told: Vec<String> = first.iter().map(|(t, why)| format!("“{}”：{why}", t["title"].as_str().unwrap_or_default())).collect();
+        Some(told.join("；"))
+    }
+
     pub fn thread_of(&self, task: &str) -> Option<&str> {
         self.threads.iter().find(|(t, _)| t == task).map(|(_, th)| th.as_str())
     }
@@ -196,6 +234,8 @@ pub struct RunCtl {
     threads: StdMutex<Vec<String>>,
     /// A run on a local folder project: what tells other processes that it works (`local::lock`).
     mark: StdMutex<Option<crate::local::lock::FileLock>>,
+    /// What the click that approved it came to, once that is known.
+    answer: watch::Sender<Option<Result<(), String>>>,
 }
 
 impl RunCtl {
@@ -210,6 +250,7 @@ impl RunCtl {
             stops: Arc::default(),
             threads: StdMutex::new(vec![]),
             mark: StdMutex::new(None),
+            answer: watch::channel(None).0,
         }
     }
 
@@ -218,8 +259,27 @@ impl RunCtl {
         self
     }
 
+    /// Tells whoever approved the run what that came to: work, or waiting for a member (`Ok`), or nothing. The first
+    /// answer counts; `false` when there was one.
+    pub fn answer(&self, what: Result<(), String>) -> bool {
+        self.answer.send_if_modified(|told| {
+            let first = told.is_none();
+            if first {
+                *told = Some(what);
+            }
+            first
+        })
+    }
+
+    pub async fn answered(&self) -> Result<(), String> {
+        let mut told = self.answer.subscribe();
+        // The sender is this very `self`.
+        told.wait_for(Option::is_some).await.ok().and_then(|told| told.clone()).unwrap_or(Ok(()))
+    }
+
     /// The run's result is posted: it no longer works.
     pub fn reported(&self) {
+        self.answer(Ok(()));
         self.feedback.store(true, std::sync::atomic::Ordering::SeqCst);
         *lock(&self.mark) = None;
     }
@@ -296,6 +356,8 @@ pub struct Registry {
     next: AtomicU64,
     /// The ends of runs and the undos of their write-backs take turns.
     pub(crate) wrap_ups: super::wrap_up::WrapUps,
+    /// Who decides whether a run is begun, gone on with or given back (`take_back::alone`).
+    pub(crate) verdicts: super::wrap_up::WrapUps,
     /// How often each session was stopped (`stopping::Asked`).
     pub stops: Epochs,
 }
@@ -505,37 +567,89 @@ pub(crate) async fn persist_logged(state: &Shared, run: &Run, phase: &str) {
 pub(crate) async fn end_unstarted(state: &Shared, run: &mut Run, task: &str, reason: &str) {
     let Some(tid) = run.thread_of(task).map(str::to_string) else { return };
     run.states.insert(task.into(), TaskState::Failed);
+    run.note_unstarted(task, reason);
     update_thread(state, &tid, json!({"status": "FAILED", "latestLine": reason})).await;
 }
 
-/// `approvalWorkspace`: the facts an approval records about the target branch, when Git has them.
-pub async fn approval_workspace(workspace_key: &str) -> Map<String, Value> {
+/// Why an approval did not start anything: git gave no answer about the project. The plan stays on
+/// its card, so the way on is always to approve it again.
+pub fn not_checked(silent: &NoAnswer) -> String {
+    let (why, first) = match silent.ended {
+        Ended::Exited if !silent.words.is_empty() => {
+            return format!("{silent}，没法核对项目的当前状态，这次没有开始，项目没有任何改动。方案还在，请在方案卡片上点批准。");
+        }
+        Ended::TimedOut => ("没能在时限内核对项目的当前状态", "方案还在"),
+        Ended::Stopped => ("程序正在退出，没来得及核对项目的当前状态", "方案还在，重新打开程序后"),
+        Ended::Unsure | Ended::Lost | Ended::Unsound => {
+            return format!("{silent}，没法核对项目的当前状态，这次没有开始，项目没有任何改动。方案还在，请在方案卡片上点批准。");
+        }
+        Ended::Missing => ("电脑上没有找到 git，没法核对项目的当前状态", "方案还在，装好 git 后"),
+        Ended::Broken | Ended::Exited => ("git 没能正常运行，没法核对项目的当前状态", "方案还在"),
+    };
+    format!("{why}，这次没有开始，项目没有任何改动。{first}，请在方案卡片上点批准。")
+}
+
+/// `approvalWorkspace`: the facts an approval records about the target branch. A folder that is not
+/// a Git work tree on a branch gives its path only, as git says so itself; `Err` when git gave no
+/// answer: without the facts nothing may be approved or start, because the check of the baseline
+/// at the start (`dispatch`) has nothing to compare with.
+pub async fn approval_workspace(workspace_key: &str) -> Result<Map<String, Value>, String> {
     let mut out = Map::new();
     let real = super::git_run::realpath(std::path::Path::new(workspace_key)).map(|p| p.to_string_lossy().into_owned());
     let workspace = real.clone().unwrap_or_else(|_| workspace_key.to_string());
     out.insert("workspace".into(), json!(workspace));
-    let Ok(path) = real else { return out };
-    let git = crate::worktree::git_limited(
-        std::path::Path::new(&path),
-        &["rev-parse", "--path-format=absolute", "--git-common-dir", "HEAD", "--symbolic-full-name", "HEAD"],
-        std::time::Duration::from_secs(5),
-    )
-    .await;
-    if !git.ok {
-        return out;
-    }
-    let lines: Vec<&str> = git.stdout.trim_end().lines().map(|l| l.trim_end_matches('\r')).collect();
-    if let [common, sha, branch, ..] = lines[..]
-        && std::path::Path::new(common).is_absolute()
-        && super::git_run::is_full_sha(sha)
-        && branch.starts_with("refs/heads/")
-        && let Ok(repository) = super::git_run::realpath(std::path::Path::new(common))
+    let Ok(path) = real else { return Ok(out) };
+    let (answers, folder) = (Answers::within(std::time::Duration::from_secs(5)), std::path::Path::new(&path));
+    let place = async {
+        let place = answers.place(folder).await?;
+        // Where the branch is, is written in its file. Whether that commit can still be read is asked here, before
+        // the approval is used up.
+        if matches!(place, Place::Branch { .. }) {
+            answers.head(folder).await?;
+        }
+        Ok(place)
+    };
+    let place = place.await.map_err(|silent: NoAnswer| {
+        logging::warn("PLAN", "没能核对项目的当前状态，没有批准", json!({"ended": format!("{:?}", silent.ended)}));
+        not_checked(&silent)
+    })?;
+    if let Place::Branch { common, branch, sha } = place
+        && let Ok(repository) = super::git_run::realpath(&common)
     {
         out.insert("repository".into(), json!(repository.to_string_lossy()));
         out.insert("originalBranch".into(), json!(branch));
         out.insert("originalSha".into(), json!(sha));
     }
-    out
+    Ok(out)
+}
+
+/// [`approval_workspace`] for an approval that starts a run right away: `Err` too when no run can start there, so that
+/// the plan stays to be approved once that is put right.
+pub async fn approval_facts(workspace_key: &str) -> Result<Map<String, Value>, String> {
+    use super::git_run::GitError;
+    let folder = std::path::Path::new(workspace_key);
+    can_look(folder).map_err(not_startable)?;
+    let facts = approval_workspace(workspace_key).await?;
+    if facts.contains_key("originalSha") {
+        let answers = Answers::within(std::time::Duration::from_secs(5));
+        if !answers.in_work_tree(folder).await.map_err(|silent| not_checked(&silent))? {
+            return Err(not_startable(NoStart::Storage));
+        }
+        // The run asks for a "no" at every step. Where none can be had, it would begin and get stuck.
+        answers.can_say_no(folder).await.map_err(|silent| not_checked(&silent))?;
+        return Ok(facts);
+    }
+    Err(match RunIntegration::target(folder).await {
+        Err(GitError::NoAnswer(silent)) => not_checked(&silent),
+        Err(GitError::NoStart(why)) => not_startable(why),
+        Err(why) => not_startable(format!("{why}。")),
+        Ok(_) => not_startable("没能记下项目的状态。"),
+    })
+}
+
+/// Why an approval did not start anything: no run can start on the project as it is. The plan stays on its card.
+pub fn not_startable(why: impl std::fmt::Display) -> String {
+    format!("这次没有开始：{why}方案还在，处理好以后请在方案卡片上点批准。")
 }
 
 #[cfg(test)]
@@ -566,6 +680,8 @@ pub(crate) fn sample_run(run_id: &str, session_id: &str) -> (Run, watch::Sender<
         candidate_sha: "a".repeat(40),
         disable_prerequisites: false,
         stops: Arc::default(),
+        not_begun: None,
+        unstarted: vec![],
     };
     (run, tx)
 }
@@ -684,6 +800,47 @@ mod tests {
         drop(next);
         assert!(!r.busy_with("api_d", Some("prov_1")));
         drop(b);
+    }
+
+    // However long the chain, whichever task of it cannot be started, and in whatever order that is noted: the reason
+    // is that task's, not that those behind it waited.
+    #[test]
+    fn the_reason_on_the_card_is_that_of_the_first_task_that_could_not_be_started() {
+        let (mut run, _abort) = sample_run("run_1", "s");
+        run.evidence.insert(CARD_BEFORE.into(), json!({}));
+        for n in 1..=5 {
+            for k in 0..n {
+                let id = |i: usize| format!("t{i}");
+                run.tasks = (0..n)
+                    .map(|i| json!({"id": id(i), "title": id(i), "dependsOn": if i == 0 { vec![] } else { vec![id(i - 1)] }}))
+                    .collect();
+                for first in k..n {
+                    run.unstarted.clear();
+                    for i in (first..n).chain(k..first) {
+                        run.note_unstarted(&id(i), &if i == k { format!("原因{k}。") } else { "前置任务未交付，本任务未派发".into() });
+                    }
+                    assert_eq!(run.why_unstarted(), Some(format!("原因{k}")), "{k} of {n}, noted from {first}");
+                }
+            }
+        }
+        // Several that do not wait for each other: each with its own, in the order of the plan; the same one once.
+        run.tasks = vec![
+            json!({"id": "a", "title": "甲"}),
+            json!({"id": "b", "title": "乙", "dependsOn": []}),
+            json!({"id": "c", "title": "丙", "dependsOn": ["a", "b"]}),
+        ];
+        run.unstarted.clear();
+        assert_eq!(run.why_unstarted(), None);
+        for (task, why) in [("c", "前置"), ("b", "没有额度"), ("a", "旧的"), ("a", "没有密钥。")] {
+            run.note_unstarted(task, why);
+        }
+        assert_eq!(run.why_unstarted().unwrap(), "“甲”：没有密钥；“乙”：没有额度");
+        run.note_unstarted("b", "没有密钥");
+        assert_eq!(run.why_unstarted().unwrap(), "没有密钥");
+        // Once a member was started nothing is noted any more.
+        run.evidence.insert("attempts".into(), json!([{"id": "x"}]));
+        run.note_unstarted("a", "别的");
+        assert_eq!(run.why_unstarted().unwrap(), "没有密钥");
     }
 
     #[test]
@@ -851,7 +1008,7 @@ mod tests {
 
         // approval_workspace: non-git folder has only workspace; git repo has repo/branch/sha; detached HEAD omits them.
         let plain = crate::util::test_dir("managed-plain");
-        let plain_info = approval_workspace(&plain.to_string_lossy()).await;
+        let plain_info = approval_workspace(&plain.to_string_lossy()).await.unwrap();
         assert!(plain_info.contains_key("workspace"));
         assert!(!plain_info.contains_key("repository"));
         assert!(!plain_info.contains_key("originalBranch"));
@@ -871,14 +1028,14 @@ mod tests {
         assert!(crate::worktree::git(&git_dir, &["commit", "-q", "-m", "init"]).await.ok);
         let head = crate::worktree::git(&git_dir, &["rev-parse", "HEAD"]).await.stdout.trim().to_string();
 
-        let git_info = approval_workspace(&git_dir.to_string_lossy()).await;
+        let git_info = approval_workspace(&git_dir.to_string_lossy()).await.unwrap();
         assert_eq!(git_info["originalBranch"], "refs/heads/main");
         assert_eq!(git_info["originalSha"], head);
         assert!(git_info["repository"].as_str().is_some_and(|s| !s.is_empty()));
 
         // Detached HEAD does not start with refs/heads/, so branch/sha/repository are omitted.
         assert!(crate::worktree::git(&git_dir, &["checkout", "-q", "--detach", "HEAD"]).await.ok);
-        let detached = approval_workspace(&git_dir.to_string_lossy()).await;
+        let detached = approval_workspace(&git_dir.to_string_lossy()).await.unwrap();
         assert!(detached.contains_key("workspace"));
         assert!(!detached.contains_key("originalBranch"));
         assert!(!detached.contains_key("repository"));

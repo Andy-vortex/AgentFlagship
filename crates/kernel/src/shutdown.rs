@@ -301,6 +301,12 @@ impl ShutdownBudget {
     }
 }
 
+/// What to say after the stop step. Both numbers count who has not ended; `finish` ends those later.
+fn not_stopped(terminals: usize, processes: usize) -> Option<(&'static str, serde_json::Value)> {
+    (terminals + processes > 0)
+        .then(|| ("关机时仍有子进程没有停下，稍后再结束一次", json!({ "terminals": terminals, "processes": processes })))
+}
+
 /// Executes the HTTP kernel shutdown sequence under [`TOTAL_SHUTDOWN_BUDGET`].
 pub async fn run_http_shutdown(state: &Shared, shutdown_sender: oneshot::Sender<()>, serve: JoinHandle<std::io::Result<()>>) {
     let budget = ShutdownBudget::start();
@@ -312,8 +318,8 @@ pub async fn run_http_shutdown(state: &Shared, shutdown_sender: oneshot::Sender<
         },
         |stop_limit| async move {
             let (terminals, processes) = tokio::join!(state.pty.stop_all(stop_limit), process::Registry::global().stop_all(stop_limit));
-            if terminals + processes > 0 {
-                logging::info("KERNEL", "已停止子进程", json!({ "terminals": terminals, "processes": processes }));
+            if let Some((what, fields)) = not_stopped(terminals, processes) {
+                logging::warn("KERNEL", what, fields);
             }
         },
         |http_limit| async move {
@@ -910,6 +916,16 @@ mod tests {
         assert_eq!(arr[0]["pids"], json!([33373]));
 
         exit_confirm::clear_for_test(&state);
+    }
+
+    #[test]
+    fn whoever_still_runs_after_the_stop_step_is_not_called_stopped() {
+        assert_eq!(not_stopped(0, 0), None);
+        for (terminals, processes) in [(1, 0), (0, 2)] {
+            let (what, fields) = not_stopped(terminals, processes).unwrap();
+            assert!(what.contains("没有停下") && !what.contains("已停止"), "{what}");
+            assert_eq!(fields, json!({ "terminals": terminals, "processes": processes }));
+        }
     }
 
     /// Normal case (real clock): descendant exits within 1 s. Shutdown waits for confirmation,

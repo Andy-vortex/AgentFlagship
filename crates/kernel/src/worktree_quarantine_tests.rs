@@ -397,9 +397,9 @@ async fn a_start_stops_quietly_without_touching_db_or_logging_warn_when_shutting
     state.orchestrator.shut_down();
     state.db.close();
 
-    let elsewhere = tokio::spawn(async { Vec::new() });
+    let elsewhere = tokio::spawn(async { Ok(Vec::new()) });
     crate::worktree::unused::list_on_start(&state, worktrees.clone(), elsewhere).await.unwrap();
-    assert!(worktrees.list_of_leftovers().read().unwrap().is_empty(), "a start must stop immediately when shutting down");
+    assert!(worktrees.list_of_leftovers().entries().unwrap().is_empty(), "a start must stop immediately when shutting down");
     assert_eq!(state.db.closed_call_count(), 0, "a start must not call Db::call after shutdown starts");
     assert_eq!(list.warn_count_for_test(), 0, "a start must exit quietly without WARN logs on shutdown");
     assert!(folder.is_dir(), "folder must not be removed once shutdown has started");
