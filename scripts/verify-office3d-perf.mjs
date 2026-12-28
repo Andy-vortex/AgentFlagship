@@ -889,7 +889,7 @@ try {
     const open = async (name, init, more) => {
       const p = await openPage(cdp, kernel, `(${countPictures})(window);window.__AO_OFFICE3D_CLOCK__=${CLOCK};${init}`, more);
       await clickTab(p, '3d');
-      const watch = (modes, ms) => p.evaluate(`(${watchAlone})(window, ${JSON.stringify(modes)}, ${ms})`);
+      const watch = (modes, ms, never = []) => p.evaluate(`(${watchAlone})(window, ${JSON.stringify(modes)}, ${ms}, ${JSON.stringify(never)})`);
       const close = async () => {
         donePage(name, p);
         await cdp.send('Target.closeTarget', { targetId: p.targetId });
@@ -901,9 +901,9 @@ try {
       const { p, watch, close } = await open('left alone', FORCED + PETS_AND_RAIN, { world: false });
       await p.page('Performance.enable');
       const busy = async () => Object.fromEntries((await p.page('Performance.getMetrics')).metrics.map(m => [m.name, m.value]));
-      await scene('left alone, until the low rate', () => watch(['quiet'], 500));
+      await scene('left alone, until the low rate', () => watch(['quiet'], 500, ['rest']));
       const before = await busy();
-      alone.seen = await scene('left alone', () => watch(['quiet'], 10000));
+      alone.seen = await scene('left alone', () => watch(['quiet'], 10000, ['rest']));
       const after = await busy();
       alone.mainThreadShare = Number(((after.TaskDuration - before.TaskDuration) / (after.Timestamp - before.Timestamp)).toFixed(3));
       await picture(p, 'office3d-left-alone.png');
@@ -917,7 +917,7 @@ try {
       });
       const { watch, close } = await open('left alone at its fullest', `${FORCED}window.__AO_OFFICE3D_TEAM__=${TEAM};window.__AO_OFFICE3D_LEVEL__=6;window.__AO_OFFICE3D_FACILITIES__=true;window.__AO_OFFICE3D_IDLE_CLOCK__=${CROWDED_AT};`,
         { world: crowded, org: everybodyPlaced().org });
-      alone.fullest = await scene('left alone at its fullest', () => watch(['quiet'], 10000));
+      alone.fullest = await scene('left alone at its fullest', () => watch(['quiet'], 10000, ['rest']));
       await close();
     }
     {

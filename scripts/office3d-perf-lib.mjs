@@ -109,26 +109,40 @@ export function countPictures(page) {
 /**
  * Page: what an office that is left alone draws in `ms` milliseconds at one of the `modes` of logic/framePace.ts. Somebody
  * may walk or wave in between: that time is not counted, and neither is the first picture after it, which was asked for
- * before. Going over from one of the modes to another begins again. The rate is worked out from frames of the page, so a slow machine only makes it lower.
+ * before. The rate is worked out from frames of the page, so a slow machine only makes it lower.
+ * `never`: a mode the office may not be in at all, not even for a moment: seen, it is the answer, and nobody waits for the rest.
+ * And one that draws a burst and then nothing for a quarter of the time is told as the mode `stands still`, whatever it says of itself.
  */
-export function watchAlone(page, modes, ms) {
+export function watchAlone(page, modes, ms, never = []) {
   return new Promise(done => {
     const got = { mode: null, ms: 0, frames: 0, pictures: 0, calls: 0 };
     let before = null;
+    let without = 0;
+    let still = 0;
     let steady = 0;
     const look = now => {
       const mode = (page.__AO_OFFICE3D_STATS__ || {}).pace;
       const { calls, pictures } = page.__AO_PERF_DRAWN__;
-      if (modes.includes(mode) && mode !== got.mode) Object.assign(got, { mode, ms: 0, frames: 0, pictures: 0, calls: 0 });
+      if (mode !== got.mode) {
+        Object.assign(got, { mode, ms: 0, frames: 0, pictures: 0, calls: 0 });
+        without = 0;
+        still = 0;
+      }
+      if (never.includes(mode)) {
+        done(got);
+        return;
+      }
       steady = modes.includes(mode) && before && before.mode === mode ? steady + 1 : 0;
       if (steady > 2) {
         got.ms += now - before.now;
         got.frames += 1;
         got.pictures += pictures - before.pictures;
         got.calls += calls - before.calls;
+        without = pictures === before.pictures ? without + 1 : 0;
+        still = Math.max(still, without);
       }
       before = { mode, now, calls, pictures };
-      if (got.ms >= ms) done(got);
+      if (got.ms >= ms) done(got.mode === 'quiet' && still * 4 > got.frames ? { ...got, mode: 'stands still' } : got);
       else page.requestAnimationFrame(look);
     };
     page.requestAnimationFrame(look);

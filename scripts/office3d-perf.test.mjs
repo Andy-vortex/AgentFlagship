@@ -131,16 +131,49 @@ test('office3d perf: an office left alone is counted by the frames of the page, 
   void sent(watchAlone)(page, ['quiet', 'rest'], 2000).then(r => { got = r; });
   for (let i = 0; i < 200; i++) frame('full', 1);
   for (let i = 0; i < 50; i++) frame('quiet', 4);
-  // Somebody walks by: that is not counted, what was before it is.
+  // Somebody walks by: what was counted before does not do.
   for (let i = 0; i < 30; i++) frame('gentle', 1);
   n = 0;
-  for (let i = 0; i < 55; i++) { frame('quiet', 4); await null; }
+  for (let i = 0; i < 102; i++) { frame('quiet', 4); await null; }
   assert.equal(got, null);
   frame('quiet', 4);
   await null;
   assert.deepEqual(got, { mode: 'quiet', ms: 2000, frames: 100, pictures: 25, calls: 75 });
   assert.deepEqual(drawn[0], ['drawElements', 4, 6]);
   assert.equal(page.__AO_PERF_DRAWN__.calls, drawn.length);
+});
+
+test('office3d perf: an office that stands still at any time while it is watched is red, and nobody waits for it', async () => {
+  /** Watched by the page for up to ten minutes; what `modeAt` says is what the office does, a picture in every fourth frame at the low rate. */
+  const watched = async (modeAt, draws = () => true) => {
+    let due = [];
+    let now = 0;
+    let got = null;
+    const page = { __AO_PERF_DRAWN__: { calls: 0, pictures: 0 }, requestAnimationFrame: f => due.push(f) };
+    void sent(watchAlone)(page, ['quiet'], 10000, ['rest']).then(r => { got = r; });
+    for (let i = 0; i < 36000 && !got; i++) {
+      now = i * 1000 / 60;
+      page.__AO_OFFICE3D_STATS__ = { pace: modeAt(now) };
+      if (modeAt(now) === 'quiet' && draws(now) && i % 4 === 0) { page.__AO_PERF_DRAWN__.pictures++; page.__AO_PERF_DRAWN__.calls += 75; }
+      const all = due;
+      due = [];
+      for (const f of all) f(now);
+      await null;
+    }
+    return { got, seconds: now / 1000, problems: got && judged(r => { r.alone.seen = got; }) };
+  };
+  const lives = await watched(t => (t < 15000 ? 'awake' : 'quiet'));
+  assert.deepEqual(lives.problems, []);
+  const frozen = await watched(t => (t < 15000 ? 'awake' : 'rest'));
+  assert.ok(frozen.got && frozen.seconds < 16, 'at once, not at the end of the job');
+  assert.match(frozen.problems.join(), /^left alone: nothing measured: 0 pictures .*\(rest\)$/);
+  const now = await watched(t => (t % 10000 < 1000 ? 'quiet' : 'rest'));
+  assert.ok(now.got && now.seconds < 11);
+  assert.match(now.problems.join(), /^left alone: nothing measured: .*\(rest\)$/);
+  // The same with an office that does not even say so.
+  const lies = await watched(() => 'quiet', t => t % 10000 < 1000);
+  assert.match(lies.problems.join(), /^left alone: nothing measured: .*\(stands still\)$/);
+  assert.match((await watched(() => 'quiet', () => false)).problems.join(), /^left alone: nothing measured: 0 pictures .*\(stands still\)$/);
 });
 
 test('office3d perf: every scene prints its start and its time, also when it fails, and passes the result on', async () => {
