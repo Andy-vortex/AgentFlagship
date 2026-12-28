@@ -293,6 +293,7 @@ test('its run cannot be read: that is said, with a way to read it again, and not
   assert.equal(useOfficeStore.getState().errorBanner ?? null, null);
   await user.mouse(find('read-runs-again')!);
   assert.equal(text(all('p')[0]), '眼下没有人在做；刚才的活正在核对属于哪一轮');
+  assert.equal((document.activeElement as unknown as PageElement).getAttribute('aria-label'), '此刻的进展', 'the button is gone, and the focus stays on the line');
   await (await next(3)).answer([{ ...bare('活', 'DONE'), runId: 'r' }]);
   // All handed in, and being checked; then it waits for the user: as for a page that was opened just now.
   let o = await outlets();
