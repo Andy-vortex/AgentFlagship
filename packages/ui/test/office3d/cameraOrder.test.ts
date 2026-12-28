@@ -402,6 +402,7 @@ const LEAVING: Array<[string, Step[], Step]> = [
   ['another set, while one is tried on', wholeSet, at('[data-set-id="commute"]', '[data-testid="shop-set-open"]')],
   ['clothes for somebody else, while something is tried on', tryOn, pick('shop-member-select', 'codex')],
   ['现在换上, while it is tried on', [byId('shop-tab-apparel'), at(SHIRT, '[data-testid="shop-try"]'), at(SHIRT, '[data-testid="shop-buy"]'), byId('shop-confirm-buy')], byId('shop-equip-now')],
+  ['现在换上 of a decor, while a set is tried on', [...wholeSet, ...buy('decor.window.fireworks')], byId('shop-equip-now')],
   ['somebody else in the wardrobe', wardrobe, pick('wardrobe-member-select', 'codex')],
   ['the chairs in the wardrobe', wardrobe, byId('wardrobe-tab-chair')],
   ['a chair that was looked for in the wardrobe', [...wardrobe, chair[0]], chair[1]],
