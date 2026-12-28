@@ -300,6 +300,7 @@ async fn a_stop_that_comes_as_the_work_is_handed_in_leaves_what_was_written() {
         assert!(!open(&run) && run["phase"] != "REVIEWED", "{whole}: {run}");
         let (at, told) = (folder(&run, "api"), s(&run, "summary"));
         assert_eq!(at.exists(), writes, "{whole}: {told}");
+        assert!(told.contains(&format!("分支 `{}`", s(&before, "candidateBranch"))), "{whole}: {told}");
         assert_eq!(told.contains(&format!("工作树 `{}`", at.display())), writes, "{whole}: {told}");
         if writes {
             assert_eq!(read(&at, "api.txt"), NEW, "{whole}");
