@@ -252,6 +252,7 @@ with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_
                     page.mouse.down(click_count=count); page.mouse.up(click_count=count)
                     page.wait_for_timeout(gap if count == 1 else 300)
             expect(dialog).to_contain_text(f'「{other}」')
+            expect(dialog.get_by_test_id('delete-keep')).to_be_focused()
             expect(toast.get_by_test_id('undo-delete')).to_have_count(1)
             page.keyboard.press('Escape')  # the toast is behind the dialog
             expect(dialog).to_have_count(0)

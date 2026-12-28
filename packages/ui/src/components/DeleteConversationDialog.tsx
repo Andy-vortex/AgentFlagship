@@ -30,7 +30,8 @@ function useReadFirst() {
   const answers = (act: () => void) => ({
     'aria-disabled': !ready,
     onPointerDown: pressed,
-    onMouseDown: pressed,
+    // The focus stays on 先不删 as well.
+    onMouseDown: (e: React.MouseEvent) => { pressed(); if (!ready) e.preventDefault(); },
     onKeyDown: (e: React.KeyboardEvent) => { if (e.repeat) early.current = true; else pressed(); },
     onClick: () => { if (ready && !early.current) act(); },
   });

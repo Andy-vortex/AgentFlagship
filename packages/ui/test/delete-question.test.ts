@@ -150,7 +150,7 @@ for (const gap of [0, 60, 200, 450, 600]) {
     assert.deepEqual([waiting(), agreed(), focused()], [1, [['a', 's1']], 'delete-keep']);
     await user.mouse(must('delete-confirm'));
     if (!gap) for (const id of ['delete-confirm', 'delete-keep']) await user.mouse(must(id));
-    assert.deepEqual([waiting(), agreed()], [1, [['a', 's1']]]);
+    assert.deepEqual([waiting(), agreed(), focused()], [1, [['a', 's1']], 'delete-keep']);
     // Read, and then answered.
     await read();
     await user.mouse(must('delete-confirm'));
