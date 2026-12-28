@@ -7,7 +7,8 @@
 //   free again: the time starts anew. That it was off for a moment does not count: what the user saw stayed.
 // - The mouse went to it: when it last moved by itself, it pointed at this button. (A pen and a finger do not hover.)
 // - The last press at this place was on this button too, or it stood here already at that press, or the pointer has been
-//   away since: a hand that rests, and trembles, means what it pressed before.
+//   away since (AWAY): a hand that rests, and trembles, means what it pressed before. Once a hand has pressed two things
+//   at one place, no further press there makes it a new one: only going away does.
 // - The window has been in front for SEEN. While it was behind another one nobody saw it, and the click that closed the other
 //   one may be the first of two: what was seen is seen anew, the hand has to come anew, and a key or a button that was down
 //   when the window went presses nothing. Where no event tells of it, the page is asked whether it has the focus.
@@ -50,7 +51,10 @@ const watched = new Map<HTMLElement, Sight>();
 let hand: { x: number; y: number; on: string | null } | null = null;
 /** Since when the window is in front; null: it is not. */
 let front: number | null = null;
-/** The last press, until the pointer has been away. `on`: the button that every press at this place was on; null when one was on anything else. */
+/**
+ * The last press, until the pointer has been away. `on`: the button that every press at this place was on; null when one
+ * was on anything else. `at`: the last time before a press there was on something else than the ones before it.
+ */
 let last: { x: number; y: number; at: number; on: string | null } | null = null;
 let press: { el: HTMLElement; sight: Sight | undefined; why: NotMeant | null } | null = null;
 /** `gone`: the window went while it was down, so that nobody may hear it come up; `heard`: the last time it was. */
@@ -177,7 +181,7 @@ function onDown(e: PointerEvent): void {
   if (hovers) hand ??= { x: e.screenX, y: e.screenY, on: null };
   if (!last || !near(e)) last = { x: e.clientX, y: e.clientY, at: now, on };
   else if (last.on !== on) last.on = null;
-  else last.at = now;
+  else if (on !== null) last.at = now;
 }
 
 /** A press that was drawn to somewhere else (a selection of text) leaves the pointer there. */

@@ -650,6 +650,55 @@ test('the window has another size: what is in sight is seen anew', async () => {
   assert.deepEqual(sent, ['approve a h-a']);
 });
 
+// ---- One hand, one set ----
+test('after one set is allowed and has gone, a hand that shifts about and goes on pressing allows no second one', async () => {
+  const shifts: [number, number][][] = [
+    [[0, 0], [6, 0], [0, 20], [-20, 0]],
+    [[0, 20], [0, 20], [0, 21], [-20, 0], [0, 0]],
+    [[0, -20], [6, 0], [0, -20], [0, -20], [6, 0]],
+  ];
+  for (const name of ['允许执行', '撤销']) {
+    for (const kind of ['mouse', 'touch'] as const) {
+      for (const by of shifts) {
+        sent = [];
+        await sets('a', 'b', 'c');
+        const [x, y] = spot('a', name);
+        move(300, 300); move(x, y);
+        await press(x, y, kind);
+        const first = [...sent];
+        assert.equal(first.length, 1);
+        await readAgain(() => { rows = rows.filter((r) => r.id !== 'a'); });
+        for (const [dx, dy] of by) {
+          seen(700);
+          if (kind === 'mouse') move(x + dx, y + dy);
+          await press(x + dx, y + dy, kind);
+          assert.deepEqual(sent, first, `${name}, ${kind}, ${JSON.stringify(by)} at ${dx},${dy}`);
+        }
+        // Away by as much as a button is high (24 px), and back, as it says.
+        seen();
+        if (kind === 'mouse') { move(x, y + 26); move(x, y); } else await press(x + 200, y, kind);
+        seen();
+        await press(x, y, kind);
+        assert.deepEqual(sent, [...first, name === '撤销' ? 'revoke b' : 'approve b h-b']);
+        await unmount();
+      }
+    }
+  }
+});
+
+test('the button held down while the hand goes away and back is no way of going away', async () => {
+  await sets('a', 'b', 'c');
+  const [x, y] = spot('a');
+  move(300, 300); move(x, y); await press(x, y);
+  await readAgain(() => { rows = rows.filter((r) => r.id !== 'a'); });
+  seen();
+  move(x, y + 20); down(x, y + 20); move(x + 3 * AWAY, y + 20, 1); move(x, y + 18, 1); await up(x, y + 18);
+  seen();
+  move(x, y); await press(x, y);
+  assert.deepEqual(sent, ['approve a h-a']);
+  assert.equal(said(), whyNot('elsewhere', '没有允许', '命令', '允许执行'));
+});
+
 // ---- The panel with the files of other tools ----
 test('a source is ticked only by a press that was meant for it; to untick it is no consent', async () => {
   const source = (id: string, granted = false): ExternalSourceInfo => ({ id, name: `工具 ${id}`, paths: [`~/${id}`], reads: '模型名称', includesSecrets: false, granted }) as unknown as ExternalSourceInfo;

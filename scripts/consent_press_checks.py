@@ -308,6 +308,22 @@ def check_presses(f):
                 page.keyboard.press(k)
             refused(f'{k} was down when the window went, the focus was moved by the {"page" if by_page else "user"}', AWAY)
 
+    # 8. The set that was allowed goes, another comes up; the hand shifts about there and goes on pressing.
+    for first, sent_as in ((ALLOW, 'approve'), (REVOKE, 'revoke')):
+        for how in ('mouse', 'touch'):
+            seed(('pending',), ('pending',), ('pending',)); (x, y), = in_sight(f.button(0, first))
+            hit = click if how == 'mouse' else tap
+            hit(x, y); f.settle(); gone()
+            with page.expect_response(f.is_list):
+                f.refresh.evaluate('(b) => b.click()')
+            f.settle(); expect(f.panel.get_by_test_id(SET)).to_have_count(2)
+            for dx, dy in ((0, 0), (6, 0), (0, 20), (-20, 0), (0, 0)):
+                page.clock.run_for(700); hit(x + dx, y + dy); f.settle()
+            got = [s[1].split('/')[0] for s in f.sent]
+            cells += 1; wrong += got != ['r0']
+            assert got == ['r0'], f'{first}, {how}, shifting about: {got}'
+            print(f'PASS 「{first}」, then shifting about at that place, {how}: one set only; {f.panel.get_by_role("alert").inner_text()}', flush=True)
+
     page.set_viewport_size({'width': 1440, 'height': 1300})
     assert not approved(), f.sent
     print(f'PASS {cells} cells: {wrong} wrong approvals, {right} right ones, all of them the first time', flush=True)
