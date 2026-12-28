@@ -59,6 +59,6 @@ export function mergePieces(pieces: readonly PieceView[], baked: ReadonlyMap<str
  */
 export function quarterBatch(merged: THREE.BufferGeometry): InstanceBatch {
   const batch = bakedBatch(merged, 1, true);
-  drawFarOrFull(batch.meshes[0], farViewOf(merged));
+  drawFarOrFull(batch.meshes[0], farViewOf(merged), merged.userData.plants as readonly PlantRange[]);
   return batch;
 }
