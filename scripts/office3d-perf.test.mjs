@@ -1,6 +1,11 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
 import test from 'node:test';
+import { fileURLToPath } from 'node:url';
+import { FRAME_MS, PATHS, stepClock } from './office3d-perf-lib.mjs';
 import { settled } from '../packages/ui/src/office3d/logic/frameStats.ts';
 import { SCENES, STEADY_FRAMES, STEADY_KEYS, STEADY_MS, STEADY_RULE, cheapPicture, compareScenes, judgeReport, quietFrames, reportScenes, sceneTimes, watchQuiet } from './office3d-perf-lib.mjs';
 
@@ -148,7 +153,7 @@ const FULLEST = "L6 at its fullest, 80 pieces, 6 pets, everybody's own desk";
 const capOf = (name, key) => (name.startsWith(FULLEST) && HIGHEST_CROWDED[key]) || HIGHEST_CAPS[key];
 const held = (over = {}) => ({ geometries: 40, textures: 20, programs: 12, glPrograms: 12, leftoverPrograms: 2, shadowsOn: true, ...over });
 /** A report as the script writes it, every number well within its cap; the scenes are written out here a second time on purpose. */
-function goodReport(pieces = 65) {
+function reportWithoutWays(pieces = 65) {
   const values = mainTriangles => ({ mainCalls: 90, shadowCalls: 50, mainTriangles, geometries: 40, textures: 20, programs: 12, textureBytes: 1000 });
   const cases = [];
   const near = ['room', 'far out'];
@@ -188,6 +193,21 @@ function goodReport(pieces = 65) {
     pages: ['CROWD', 'L0 furnished', 'L3 furnished', 'L5 furnished', 'L6 furnished', 'L0 badges', 'L3 badges', 'L5 badges', 'L6 badges', 'fullest', 'switching', 'worst cases', 'stand-in team'].map(name => ({ name, errors: [], blocked: [] })),
   };
 }
+// Written out a second time as well: the ways, how long each takes, and how long a frame takes on them.
+const WAYS = [
+  ...['room', 'zone-desks', 'zone-board', 'zone-meeting', 'zone-lounge', 'zone-shop', 'zone-terrace', 'zone-lobby', 'zone-executive'].map(place => [`home from ${place}`, 1100]),
+  ['home from room, after a slow start', 1100], ['closer to zone-desks', 2200], ['zone-board over to zone-desks', 2200], ['to see a pet', 1100], ['dragged round', 1600], ['dragged round, closer', 1600], ['home in another quality', 1100],
+];
+function goodReport(pieces) {
+  const report = reportWithoutWays(pieces);
+  const { values } = report.worst.cases[0];
+  report.worst.paths = WAYS.flatMap(([path, ms]) => [16, 33, 66, 100, 250].map(frameMs => ({
+    path, frameMs, values: { ...values },
+    frames: Array.from({ length: Math.ceil(ms / frameMs) + 3 }, (_, i) => ({ ...values, frame: 500 + i, now: 9000 + i * frameMs, eye: [i, 5, 5], shadowTriangles: i < 2 ? 0 : 90 })),
+  })));
+  report.pages.push({ name: 'every frame', errors: [], blocked: [] });
+  return report;
+}
 const judged = (change, report = goodReport()) => { change(report); return judgeReport(report, caps); };
 const caseOf = (report, name) => report.worst.cases.find(c => c.name === name);
 
@@ -203,6 +223,7 @@ test('office3d perf: any one scene left out fails and is named, whatever kind it
   const scenesOf = r => reportScenes(r, caps).map(s => s.name);
   let left = 0;
   for (const [i, list] of lists(goodReport()).entries()) for (let n = 0; n < list.length; n++) {
+    if (list[n].name === 'every frame') continue; // below, with the ways
     const report = goodReport();
     lists(report)[i].splice(n, 1);
     const now = scenesOf(report);
@@ -233,6 +254,88 @@ test('office3d perf: no furniture fails, none standing as well as none in the pi
       `${name}: no furniture in the picture: mainTriangles 20000, without furniture 20000`,
       ...(more ? [`${name}: badges not in the picture: -10000 triangles more than without, 20 badges of 8`] : []),
     ]);
+  }
+});
+
+test('office3d perf: the clock the script sets stands still within a frame, takes the same step in each, and goes on as the real one', () => {
+  let real = 1000;
+  let callbacks = [];
+  const page = { performance: { now: () => real }, requestAnimationFrame: f => callbacks.push(f) };
+  /** One animation frame that takes `took` ms on this machine; what the page's own callback reads in it. */
+  const frame = took => {
+    let read;
+    page.requestAnimationFrame(() => { read = page.performance.now(); });
+    const now = callbacks;
+    callbacks = [];
+    for (const f of now) f();
+    real += took;
+    return read;
+  };
+  stepClock(page);
+  assert.equal(frame(5), 1000);
+  assert.equal(page.performance.now(), 1005, 'the real clock until told otherwise');
+  page.__AO_PERF_STEP__(250);
+  assert.deepEqual([frame(5), frame(900), frame(1)], [1255, 1505, 1755]);
+  page.__AO_PERF_STEP__(16);
+  assert.equal(page.performance.now(), 1755, 'still until the next frame');
+  assert.deepEqual([frame(400), frame(400)], [1771, 1787]);
+  page.__AO_PERF_STEP__(0);
+  real += 7;
+  assert.equal(page.performance.now(), 1794, 'on from where it was');
+});
+
+test('office3d perf: on the way from one view to another every single frame is held against the caps', () => {
+  assert.deepEqual(PATHS.map(p => [p.path, p.ms]), WAYS);
+  assert.deepEqual(FRAME_MS, [16, 33, 66, 100, 250]);
+  const ways = goodReport().worst.paths;
+  for (const [i, { path, frameMs, frames }] of ways.entries()) {
+    const name = `every frame, ${path}, ${frameMs} ms`;
+    const wrong = change => judged(r => change(r.worst.paths[i]));
+    for (const at of [0, 1, frames.length >> 1, frames.length - 1]) {
+      // Whatever the script itself says was the most.
+      assert.deepEqual(wrong(w => { w.frames[at].mainTriangles = 45001; }), [`${name}: mainTriangles 45001 > 45000`]);
+      assert.deepEqual(wrong(w => { w.frames[at].mainCalls = 161; }), [`${name}: mainCalls 161 > 160`]);
+    }
+    assert.deepEqual(wrong(w => { w.frames[1].mainTriangles = 45000; w.frames[1].mainCalls = 160; }), []);
+    assert.deepEqual(wrong(w => { w.values.geometries = 121; }), [`${name}: geometries 121 > 120`]);
+    assert.match(wrong(w => { delete w.frames[1].mainTriangles; }).join(), /mainTriangles not measured/);
+  }
+});
+
+test('office3d perf: every way at every length of a frame has to be there, and their page', () => {
+  assert.equal(goodReport().worst.paths.length, 16 * 5);
+  for (const [i, { path, frameMs }] of goodReport().worst.paths.entries()) {
+    assert.deepEqual(judged(r => { r.worst.paths.splice(i, 1); }), [`scene not measured: every frame, ${path}, ${frameMs} ms`]);
+  }
+  assert.deepEqual(judged(r => { r.pages = r.pages.filter(p => p.name !== 'every frame'); }), ['scene not measured: page (every frame)']);
+});
+
+test('office3d perf: a way of which frames are missing, of other lengths, or on which nothing moves fails', () => {
+  for (const [i, { path, frameMs }] of goodReport().worst.paths.entries()) {
+    const name = `every frame, ${path}, ${frameMs} ms`;
+    const wrong = change => judged(r => change(r.worst.paths[i])).join('\n');
+    assert.match(wrong(w => { w.frames = w.frames.slice(-2); }), /2 frames of \d+ ms are not the whole way/);
+    assert.match(wrong(w => { w.frames.splice(2, 1); }), /a frame was drawn and not looked at/);
+    // A frame of the page without a picture: only where the camera stands.
+    const twice = (w, stands) => w.frames.forEach((f, n) => { if (n > 2) f.frame -= 1; if (stands && n > 1) f.eye = [2, 5, 5]; });
+    assert.equal(wrong(w => twice(w, false)), `${name}: no picture for a frame on the way`);
+    assert.equal(wrong(w => twice(w, true)), '');
+    assert.match(wrong(w => { w.frames.forEach((f, n) => { f.now = 9000 + n * 17; }); }), new RegExp(`a frame took other than ${frameMs} ms`));
+    assert.equal(wrong(w => { for (const f of w.frames) f.eye = [1, 5, 5]; }), `${name}: the camera went 0 m, so this is no way`);
+    assert.equal(wrong(w => { for (const f of w.frames) f.shadowTriangles = 90; }), path === 'home in another quality' ? `${name}: the quality did not change` : '');
+  }
+});
+
+test("office3d perf: on somebody's own machine the script starts no browser it was not told of", () => {
+  const out = mkdtempSync(path.join(tmpdir(), 'ao-perf-'));
+  try {
+    const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !['CI', 'CHROME'].includes(key.toUpperCase())));
+    const run = spawnSync(process.execPath, [fileURLToPath(new URL('./verify-office3d-perf.mjs', import.meta.url)), out], { env, encoding: 'utf8', windowsHide: true });
+    assert.equal(run.status, 1);
+    assert.match(run.stderr, /set CHROME to the browser to use/);
+    assert.deepEqual(readdirSync(out), [], 'nor the kernel');
+  } finally {
+    rmSync(out, { recursive: true, force: true });
   }
 });
 

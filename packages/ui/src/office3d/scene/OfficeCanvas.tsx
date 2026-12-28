@@ -163,7 +163,7 @@ function estimateGpuBytes(scene: THREE.Scene): GpuBytesEstimate {
 
 /**
  * Benchmark mode only (test only; mounted when `window.__AO_OFFICE3D_BENCH__ === true`): publishes the
- * numbers of the last rendered frame as `__AO_OFFICE3D_STATS__.frame` and a memory estimate as
+ * numbers of the last rendered frame as `__AO_OFFICE3D_STATS__.frame`, where the camera was in it as `.eye` and a memory estimate as
  * `__AO_OFFICE3D_STATS__.gpuBytesEstimate`. three resets `renderer.info.render` after the shadow pass, so
  * the shadow pass is counted around `shadowMap.render` and what `info.render` holds afterwards is the main
  * pass. Without the switch this component is not mounted and the renderer is not touched.
@@ -177,6 +177,8 @@ function FrameProbe() {
   const rendered = useRef(0);
   const estimatedAt = useRef('');
   const renderer = useRef('');
+  /** Where the camera was in the last frame, the one the renderer holds the numbers of. */
+  const eye = useRef<readonly number[]>([]);
 
   useEffect(() => {
     renderer.current = rendererName(gl);
@@ -194,9 +196,11 @@ function FrameProbe() {
     };
   }, [gl]);
 
-  useFrame(() => {
+  useFrame(({ camera }) => {
     // Runs before this frame is rendered: renderer.info still holds the previous frame.
     const info = gl.info;
+    publishStats({ eye: eye.current });
+    eye.current = camera.position.toArray();
     if (info.render.frame === 0) return;
     rendered.current += 1;
     // The scene walk is the costly part: redo it when the renderer's counts change (models arriving,

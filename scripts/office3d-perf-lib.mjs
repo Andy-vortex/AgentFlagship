@@ -144,6 +144,80 @@ const placesOf = (level, party) => ['room', 'far out', ...(party ? ['room, celeb
 const closer = (level, name, party) => [name, ...placesOf(level, party).map(place => `${name}: ${place}`)];
 
 /**
+ * Page: lets the script say how long a frame takes. `__AO_PERF_STEP__(ms)`: from now on performance.now(), which
+ * everything that moves in the 3D view goes by, stands still within a frame and is `ms` further in the next one, however
+ * long the machine needs; 0: the real clock again, going on from there. So a path is drawn in the very same frames on
+ * every machine, and in those of a slow one on a fast one. Sent to the page as source like the ones above, before the
+ * page's own scripts: its callback is then the first of every frame.
+ */
+export function stepClock(page) {
+  const real = page.performance.now.bind(page.performance);
+  let ahead = 0;
+  let now = null;
+  let step = 0;
+  page.performance.now = () => now ?? real() + ahead;
+  const tick = () => {
+    page.requestAnimationFrame(tick);
+    if (now !== null) now += step;
+  };
+  page.requestAnimationFrame(tick);
+  page.__AO_PERF_STEP__ = ms => {
+    if (ms) {
+      now ??= real() + ahead;
+      step = ms;
+    } else if (now !== null) {
+      ahead = now - real();
+      now = null;
+    }
+  };
+}
+
+/** How long a frame takes on the paths below, in milliseconds: from a quick machine to a very slow one. */
+export const FRAME_MS = [16, 33, 66, 100, 250];
+/**
+ * The ways through the office of which every single frame is held against the caps, at each of FRAME_MS: `ms` is how long
+ * the way takes at least. Home from as close as the camera goes to each place, closer: from the whole room to the desks
+ * and on with the wheel, from close by one place over to another, over to a pet with 去看看, dragged from one
+ * side round to the other and back (as a whole, and with the nearest people in full), and with the picture's quality
+ * changing on the way home.
+ */
+export const PATHS = [
+  ...['room', ...ZONES[6]].map(place => ({ path: `home from ${place}`, ms: 1100 })),
+  // The first frame after a press is a long one on every machine (the panels change too): the camera counts 100 ms of it.
+  { path: 'home from room, after a slow start', ms: 1100 },
+  { path: 'closer to zone-desks', ms: 2200 },
+  { path: 'zone-board over to zone-desks', ms: 2200 },
+  { path: 'to see a pet', ms: 1100 },
+  { path: 'dragged round', ms: 1600 },
+  { path: 'dragged round, closer', ms: 1600 },
+  { path: 'home in another quality', ms: 1100 },
+];
+const everyFrame = (path, frameMs) => `every frame, ${path}, ${frameMs} ms`;
+
+const between = (a, b) => Math.hypot(...a.eye.map((v, i) => v - b.eye[i]));
+
+/** What is wrong with one way: a frame over a cap, wherever on the way it is, or frames that are not those of the whole way. */
+function pathProblems({ path, frameMs, frames, values }, budget) {
+  const problems = [];
+  const most = key => Math.max(...frames.map(f => f[key]));
+  // Not the script's word for it: the two that matter are looked up in every frame again.
+  problems.push(...checkBudget({ ...values, mainTriangles: most('mainTriangles'), mainCalls: most('mainCalls') }, budget).failures);
+  const { ms } = PATHS.find(p => p.path === path) ?? { ms: NaN };
+  if (!(frames.length * frameMs >= ms)) problems.push(`${frames.length} frames of ${frameMs} ms are not the whole way (${ms} ms)`);
+  const next = frames.slice(1).map((f, i) => [frames[i], f]);
+  if (!next.every(([a, b]) => b.frame === a.frame || b.frame === a.frame + 1)) problems.push('a frame was drawn and not looked at');
+  // Once the camera has arrived the view may leave a frame of the page out; before that it would take a longer step than meant.
+  const later = frames.filter((f, i) => i === 0 || f.frame !== frames[i - 1].frame);
+  const left = later.slice(1).some((f, i) => frames.filter(g => g.frame === later[i].frame).length > 1 && between(f, later[i]) > 1e-3);
+  if (left) problems.push('no picture for a frame on the way');
+  if (!next.every(([a, b]) => Math.abs(b.now - a.now - frameMs) < 1e-3)) problems.push(`a frame took other than ${frameMs} ms`);
+  const far = Math.max(...frames.map(f => between(f, frames[0])));
+  if (!(far > 1)) problems.push(`the camera went ${far} m, so this is no way`);
+  if (path.endsWith('another quality') && !(most('shadowTriangles') > 0 && frames.some(f => f.shadowTriangles === 0))) problems.push('the quality did not change');
+  return problems;
+}
+
+/**
  * Every scene the script has to measure, by the names `judgeReport` gives them. Written down here and not taken from the
  * script, so a scene that is left out there fails; whoever adds or removes one changes this list too.
  */
@@ -174,6 +248,8 @@ export const SCENES = [
   ...closer(6, `${FULLEST}, coming closer`, true),
   FULLEST,
   ...['noon', 'night', 'noon again', 'simplest picture', 'best picture again', 'after 20 times round'].map(state => `switching: ${state}`),
+  ...PATHS.flatMap(({ path }) => FRAME_MS.map(ms => everyFrame(path, ms))),
+  'page (every frame)',
   'baseline after 30 outfits',
   'baseline after 30 decors',
   ...['stand-in team', 'CROWD', 'worst cases', 'L0 furnished', 'L3 furnished', 'L5 furnished', 'L6 furnished', 'L0 badges', 'L3 badges', 'L5 badges', 'L6 badges', 'fullest', 'switching'].map(page => `page (${page})`),
@@ -259,6 +335,8 @@ export function reportScenes(report, budget) {
     if (counts.shadowsOn !== shadows) problems.push(`shadows ${counts.shadowsOn ? 'on' : 'off'}, meant to be ${shadows ? 'on' : 'off'}`);
     note(`switching: ${state}`, [...new Set(problems)]);
   }
+
+  for (const way of worst.paths) note(everyFrame(way.path, way.frameMs), pathProblems(way, budget));
 
   for (const { what, turns, before, after } of worst.changes) {
     const problems = differs(before, after);

@@ -4,7 +4,7 @@
 //
 //   node scripts/verify-office3d-perf.mjs <output folder>
 //
-// Needs `pnpm --filter "@agent-office/ui..." build` first. Chrome is taken from $CHROME, else
+// Needs `pnpm --filter "@agent-office/ui..." build` first. Chrome is taken from $CHROME; only on CI ($CI is set) else
 // `google-chrome` / `chromium` on PATH (Linux, macOS) or the default install folder (Windows). It is
 // driven over the DevTools protocol with Node's built-in WebSocket, so nothing is installed for it.
 //
@@ -67,6 +67,7 @@ import { blockedCells, checkPlacement } from '../packages/ui/src/office3d/logic/
 import { memberZoneOf } from '../packages/ui/src/office3d/logic/members.ts';
 import { createOfficePlanner, zoneBounds } from '../packages/ui/src/office3d/logic/officePlan.ts';
 import { handParts, ornamentParts, wearableParts } from '../packages/ui/src/office3d/scene/accessoryShapes.ts';
+import { FRAME_MS, PATHS, stepClock } from './office3d-perf-lib.mjs';
 import { gearGeometry } from '../packages/ui/src/office3d/scene/gearShapes.ts';
 import { petGeometry } from '../packages/ui/src/office3d/scene/petShapes.ts';
 import { BADGE_SHAPES, badgeLook } from '../packages/ui/src/org/badgeShapes.ts';
@@ -97,6 +98,8 @@ const budget = JSON.parse(readFileSync(path.join(root, 'scripts', 'office3d-budg
 
 function findChrome() {
   if (process.env.CHROME) return process.env.CHROME;
+  // Somebody's own machine: the browser installed there is theirs, and is started only when they say so.
+  if (!process.env.CI) throw new Error('set CHROME to the browser to use; only on CI the installed one is looked for');
   if (process.platform === 'win32') {
     for (const base of [process.env.PROGRAMFILES, process.env['PROGRAMFILES(X86)'], process.env.LOCALAPPDATA]) {
       const exe = base && path.join(base, 'Google', 'Chrome', 'Application', 'chrome.exe');
@@ -125,6 +128,8 @@ function freePort() {
   });
 }
 
+/** Known before anything is started. */
+const browser = findChrome();
 const scene = sceneTimes(line => console.log('office3d perf: ' + line));
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 
@@ -515,7 +520,7 @@ let cdp;
 let failed = true;
 try {
   await kernel.ready;
-  chrome = spawn(findChrome(), chromeArgs, { stdio: 'ignore', windowsHide: true });
+  chrome = spawn(browser, chromeArgs, { stdio: 'ignore', windowsHide: true });
   const portFile = path.join(profile, 'DevToolsActivePort');
   const [devPort, devPath] = await waitFor('Chrome DevTools port', () =>
     existsSync(portFile) && readFileSync(portFile, 'utf8').trim().split('\n').length === 2 ? readFileSync(portFile, 'utf8').trim().split('\n') : null, 30000);
@@ -653,6 +658,93 @@ try {
     }
     note(name, most, { frames: seen.length, at, places, badges: await badgesOn(p, placed) });
   };
+  /**
+   * Goes `ways` (of PATHS) on a page that has stepClock, at every length of a frame, and notes every single frame of them.
+   * `pet`: the item id of the one that is gone to see.
+   */
+  const everyFrameOf = async (p, ways, pet) => {
+    if (!(await p.evaluate('__AO_PERF_PIXELS__(false)'))) throw new Error('every frame: no WebGL 2 canvas');
+    worst.paths ??= [];
+    for (const { path: way, ms } of ways) await scene(`every frame, ${way}`, async () => {
+      const seen = await p.evaluate(`(async () => {
+        const way = ${JSON.stringify(way)}, ms = ${ms};
+        const find = id => document.querySelector('[data-testid=' + id + ']'), view = find('office3d'), canvas = view.querySelector('canvas'), r = canvas.getBoundingClientRect();
+        const frames = async (n, each = () => {}) => { for (let i = 0; i < n; i++) { await new Promise(done => requestAnimationFrame(() => done())); each(i); } };
+        const mouse = (kind, type, x, y, more) => canvas.dispatchEvent(new kind(type, { clientX: r.x + r.width / 2 + x, clientY: r.y + r.height / 2 + y, bubbles: true, cancelable: true, ...more }));
+        const wheel = turns => { for (let i = 0; i < turns; i++) mouse(WheelEvent, 'wheel', 0, 0, { deltaY: -120 }); };
+        const pointer = (type, x, y) => mouse(PointerEvent, type, x, y, { pointerId: 1, pointerType: 'mouse', button: type === 'pointermove' ? -1 : 0, buttons: type === 'pointerup' ? 0 : 1 });
+        // The pointer is made up here, and the browser captures only real ones.
+        canvas.setPointerCapture = canvas.releasePointerCapture = () => {};
+        const home = () => find('office3d-reset-view').click();
+        const quality = level => { window.__AO_OFFICE3D_QUALITY__ = level; window.dispatchEvent(new Event(${JSON.stringify(BENCH_CHANGE_EVENT)})); };
+        const closeTo = async place => {
+          if (place === 'room') home(); else find('office3d-' + place).click();
+          await frames(8);
+          wheel(${ZOOM_TICKS});
+        };
+        const see = () => document.querySelector('[data-testid=shop-item][data-item-id="${pet}"] [data-testid=shop-see]');
+        const out = [];
+        for (const frameMs of ${JSON.stringify(FRAME_MS)}) {
+          const seen = [];
+          let go = home, each = () => {};
+          __AO_PERF_STEP__(250);
+          if (way === 'to see a pet') {
+            await closeTo('zone-desks');
+            if (!find('shop-panel')) find('office3d-shop-btn').click();
+            for (let i = 0; i < 60 && !see(); i++) { await frames(1); find('shop-tab-pet')?.click(); }
+            go = () => see().click();
+          } else if (way.endsWith('to zone-desks')) {
+            if (way.startsWith('closer')) { home(); await frames(8); } else await closeTo('zone-board');
+            go = () => find('office3d-zone-desks').click();
+            // Just before it is there, on with the wheel as far as it goes, in every frame, so the camera never stands still in between.
+            let left = ${ZOOM_TICKS};
+            each = i => {
+              if (i * frameMs < 700) return;
+              const now = Math.min(left, Math.ceil(${ZOOM_TICKS} * frameMs / 1000));
+              wheel(now);
+              left -= now;
+            };
+          } else if (way.startsWith('dragged round')) {
+            home();
+            await frames(8);
+            if (way.endsWith('closer')) wheel(12);
+            go = () => pointer('pointerdown', 0, 0);
+            each = i => {
+              const at = Math.min(1, (i + 1) * frameMs / ms) * 2 * Math.PI;
+              pointer(at < 2 * Math.PI ? 'pointermove' : 'pointerup', 600 * Math.sin(at), 120 * Math.sin(2 * at));
+            };
+          } else if (way.endsWith('another quality')) {
+            await closeTo('zone-desks');
+            go = () => { home(); quality(3); };
+            each = i => { if (i === Math.floor(ms / 2 / frameMs)) quality(0); };
+          } else await closeTo(way.replace('home from ', '').replace(/,.*/, ''));
+          await frames(6);
+          const slow = way.endsWith('a slow start');
+          if (slow) go();
+          else __AO_PERF_STEP__(frameMs);
+          await frames(1);
+          if (slow) __AO_PERF_STEP__(frameMs);
+          else go();
+          // Three more: what is read is the frame before, and the first of a way may be drawn before it sets out.
+          await frames(Math.ceil(ms / frameMs) + 3, i => {
+            const s = window.__AO_OFFICE3D_STATS__;
+            seen.push({ now: performance.now(), eye: s.eye, frame: s.frame, gpu: s.gpuBytesEstimate });
+            each(i);
+          });
+          out.push({ frameMs, seen });
+        }
+        __AO_PERF_STEP__(0);
+        return out;
+      })()`);
+      for (const { frameMs, seen: all } of seen) {
+        const frames = all.map(({ now, eye, frame, gpu }) => ({ now, eye, frame: frame.frame, people: frame.people, shadowTriangles: frame.shadowTriangles, ...measuredValues(frame, gpu) }));
+        if (frames.some(f => f.people !== TEAM)) throw new Error(`every frame, ${way}: not everybody is there`);
+        const values = Object.fromEntries(Object.keys(budget.limits).map(k => [k, Math.max(...frames.map(f => f[k]))]));
+        worst.paths.push({ path: way, frameMs, values, frames });
+      }
+    });
+    await p.evaluate('__AO_PERF_PIXELS__(true)');
+  };
   const heavy = allIn(worst.heaviest.far);
   for (const level of [0, 3, 5, 6]) {
     await put(null, null);
@@ -760,6 +852,25 @@ try {
     await cdp.send('Target.closeTarget', { targetId: p.targetId });
   }
 
+  // ── Every single frame on the way from one view to another ──
+  // The largest office with every piece of furniture, badges and a pet, seen on the ways of PATHS in office3d-perf-lib.mjs
+  // (`worst.paths` in the report). Here the script says how long a frame takes (stepClock), 16 to 250 ms, so a fast machine
+  // draws the very frames of a slow one: which people and things are drawn in full has to fit the camera of the same
+  // frame, not of the one before.
+  {
+    const pet = heaviestOf(petsOf(true), e => petGeometry(e.kind, 'near').geometry, 1)[0].key.replace(/\.default$/, '');
+    const placed = everybodyPlaced();
+    const furnished = await furnishedWorld(6, allIn(worst.heaviest.near), { facilities: new Set(['facility.pet-corner']), pets: [pet] });
+    const p = await openPage(cdp, kernel, `(${stepClock})(window);${PROGRAM_PROBE}window.__AO_OFFICE3D_TEAM__=${TEAM};window.__AO_OFFICE3D_CLOCK__=${CLOCK};window.__AO_OFFICE3D_QUALITY__=0;window.__AO_OFFICE3D_BENCH__=true;`
+      + `window.__AO_OFFICE3D_LEVEL__=6;window.__AO_OFFICE3D_IDLE_CLOCK__=${CROWDED_AT};`, { world: furnished, org: placed.org });
+    await clickTab(p, '3d');
+    await steady(p, TEAM, 'every frame: before');
+    await picture(p, 'office3d-every-frame.png');
+    await everyFrameOf(p, PATHS, pet);
+    donePage('every frame', p);
+    await cdp.send('Target.closeTarget', { targetId: p.targetId });
+  }
+
   // ── Resource baseline 3: 30 new outfits for everybody, 30 new decors, then back to the first ──
   await put(allMixed(0), HEAVY_DECOR);
   await openLevel(0);
@@ -804,6 +915,11 @@ try {
   for (const c of worst.cases) {
     const v = c.values;
     console.log(`    ${c.name.padEnd(56)}${pad(v.mainCalls, 5)}${pad(v.mainTriangles, 8)}${pad(v.geometries, 5)}${pad(v.textures, 4)}${pad(v.programs, 4)}${pad(v.textureBytes, 10)}${c.at ? '  most triangles: ' + c.at.mainTriangles : ''}${mark(c.name, 'WRONG')}`);
+  }
+  console.log(`  every frame (the most triangles / main draw calls on the way, by the length of a frame: ${FRAME_MS.join(', ')} ms)`);
+  for (const { path: way } of PATHS) {
+    const of = worst.paths.filter(w => w.path === way);
+    console.log(`    ${way.padEnd(28)}${of.map(w => pad(`${w.values.mainTriangles} / ${w.values.mainCalls}`, 14)).join('')}${of.map(w => mark(`every frame, ${way}, ${w.frameMs} ms`, 'WRONG')).join('')}`);
   }
   for (const s of worst.switching) console.log(`  switching, ${s.state}: ${fmt(s.counts)}${mark(`switching: ${s.state}`, 'WRONG')}`);
   for (const c of worst.changes) console.log(`  resource baseline (tolerance 0), ${c.turns} ${c.what}: ${fmt(c.before)}; after: ${fmt(c.after)}${mark(`baseline after ${c.turns} ${c.what}`, 'DIFFERS')}`);
