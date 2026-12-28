@@ -287,17 +287,17 @@ fn private(data: &Path) -> Worktrees {
 }
 
 /// What a start puts on the list, when the database has these sessions.
-async fn after_a_start(worktrees: &Worktrees, sessions: &[&str]) -> Vec<list::Leftover> {
+pub(super) async fn after_a_start(worktrees: &Worktrees, sessions: &[&str]) -> Vec<list::Leftover> {
     let sessions = sessions.iter().map(|id| id.to_string()).collect();
     let scan = worktrees.unused(Some(&sessions), worktrees.quarantined_folders().await);
     let list = worktrees.list_of_leftovers();
     list.change(|all| unused::enter(all, scan.found, Some(&sessions), worktrees)).unwrap();
-    list.read().unwrap()
+    list.entries().unwrap()
 }
 
 /// The user deletes it, whatever is in it.
 async fn give_up(worktrees: &Worktrees, dir: &Path, workspace: &Path) -> Result<(), String> {
-    let item = leftovers::Item { path: dir.to_path_buf(), repository: Some(workspace.to_path_buf()) };
+    let item = leftovers::Item { path: dir.to_path_buf(), repository: Some(workspace.to_path_buf()), registration: None };
     worktrees.remove(&item, &Confirmed::in_a_test(None)).await.map(drop)
 }
 

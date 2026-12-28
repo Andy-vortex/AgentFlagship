@@ -108,8 +108,8 @@ pub fn told(temp: &Path, mut all: Vec<Kept>) -> Vec<Kept> {
 }
 
 /// The candidate folders in `temp` whose repository is out of reach and that nothing accounts for. They stay.
-pub fn unaccounted(temp: &Path, owner: Option<u32>, references: &[String]) -> Vec<Kept> {
-    let Ok(entries) = std::fs::read_dir(temp) else { return Vec::new() };
+pub fn unaccounted(temp: &Path, owner: Option<u32>, references: &[String]) -> std::io::Result<Vec<Kept>> {
+    let entries = std::fs::read_dir(temp)?;
     let mut kept = Vec::new();
     for path in entries.flatten().map(|entry| entry.path()) {
         if let Some(git) = out_of_reach(&path, owner, references) {
@@ -117,7 +117,7 @@ pub fn unaccounted(temp: &Path, owner: Option<u32>, references: &[String]) -> Ve
             kept.push(Kept { path, why: format!("它的项目现在够不着（{}）：{why}", git.display()) });
         }
     }
-    kept
+    Ok(kept)
 }
 
 #[cfg(test)]
@@ -150,7 +150,7 @@ mod tests {
         std::fs::create_dir(&empty).unwrap();
         let references = vec![format!("{{\"candidatePath\":\"{}\"}}", named.join("checkout").to_string_lossy())];
 
-        let told = unaccounted(&temp, owner, &references);
+        let told = unaccounted(&temp, owner, &references).unwrap();
         assert_eq!(told.iter().map(|k| &k.path).collect::<Vec<_>>(), [&orphaned]);
         assert!(told[0].why.contains("够不着") && told[0].why.contains("deleted"), "{told:?}");
         assert_eq!(std::fs::read_to_string(orphaned.join("checkout/src/a.ts")).unwrap(), "x");
@@ -160,7 +160,7 @@ mod tests {
         // A folder owned by someone else is not told of.
         let foreign = candidate(&temp, "agentoffice-run-aaaa0007", &gone.to_string_lossy());
         if cfg!(unix) {
-            assert!(unaccounted(&temp, owner.map(|u| u + 1), &references).is_empty());
+            assert!(unaccounted(&temp, owner.map(|u| u + 1), &references).unwrap().is_empty());
             assert!(foreign.exists());
         }
         let _ = std::fs::remove_dir_all(&temp);
@@ -173,12 +173,12 @@ mod tests {
         for i in 0..TOLD {
             candidate(&temp, &format!("agentoffice-run-b{i:07}"), &gone.to_string_lossy());
         }
-        let all = unaccounted(&temp, owner_of(&temp), &[]);
+        let all = unaccounted(&temp, owner_of(&temp), &[]).unwrap();
         assert_eq!(told(&temp, all.clone()).len(), TOLD);
         std::thread::sleep(std::time::Duration::from_millis(50));
         let newest = candidate(&temp, "agentoffice-run-a0000000", &gone.to_string_lossy());
         candidate(&temp, "agentoffice-run-c0000000", &gone.to_string_lossy());
-        let said = told(&temp, unaccounted(&temp, owner_of(&temp), &[]));
+        let said = told(&temp, unaccounted(&temp, owner_of(&temp), &[]).unwrap());
         assert_eq!(said.len(), TOLD + 1);
         assert!(said[..2].iter().any(|kept| kept.path == newest), "{said:?}");
         let last = said.last().unwrap();
@@ -193,7 +193,7 @@ mod tests {
         let outside = temp.join("outside");
         std::fs::create_dir(&outside).unwrap();
         std::os::unix::fs::symlink(&target, outside.join("agentoffice-run-bbbb0001")).unwrap();
-        assert!(unaccounted(&outside, owner_of(&temp), &[]).is_empty());
+        assert!(unaccounted(&outside, owner_of(&temp), &[]).unwrap().is_empty());
         assert!(target.join("checkout/src/a.ts").exists());
         let _ = std::fs::remove_dir_all(&temp);
     }
@@ -229,7 +229,7 @@ mod tests {
         .unwrap();
         let references = referenced(&conn).unwrap();
         assert_eq!(references.len(), 1);
-        let told = unaccounted(&temp, owner_of(&temp), &references);
+        let told = unaccounted(&temp, owner_of(&temp), &references).unwrap();
         assert_eq!(told.iter().map(|k| &k.path).collect::<Vec<_>>(), [&other]);
         assert!(kept.join("checkout/src/a.ts").exists() && other.join("checkout/src/a.ts").exists());
         drop(conn);

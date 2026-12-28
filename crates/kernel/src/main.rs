@@ -426,14 +426,14 @@ async fn run(args: Args, home: PathBuf, data_dir: PathBuf) -> i32 {
     let references = database.call(|conn| orchestrator::orphans::referenced(conn)).await;
     let owner = orchestrator::orphans::owner_of(&data_dir);
     let candidates = tokio::task::spawn_blocking(move || {
-        let Ok(references) = references else { return Vec::new() };
+        let references = references.map_err(|e| e.message)?;
         let temp = std::env::temp_dir();
-        let mut all = orchestrator::orphans::unaccounted(&temp, owner, &references);
+        let mut all = orchestrator::orphans::unaccounted(&temp, owner, &references).map_err(|e| e.to_string())?;
         for kept in orchestrator::orphans::told(&temp, all.clone()) {
             logging::warn("WORKTREE", "遗留的候选目录留着没删", json!({ "path": kept.path.to_string_lossy(), "why": kept.why }));
         }
         all.iter_mut().for_each(|kept| kept.path.push("checkout"));
-        all
+        Ok(all)
     });
     let ui = std::env::var_os("AGENT_OFFICE_UI_DIST").filter(|v| !v.is_empty()).and_then(|dir| ui::Ui::load(Path::new(&dir)));
 

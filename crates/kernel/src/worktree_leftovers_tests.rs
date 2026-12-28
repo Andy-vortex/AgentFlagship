@@ -90,7 +90,7 @@ impl Place {
     }
 
     pub fn item(&self, dir: &Path) -> Item {
-        Item { path: dir.to_path_buf(), repository: Some(self.ws.to_path_buf()) }
+        Item { path: dir.to_path_buf(), repository: Some(self.ws.to_path_buf()), registration: None }
     }
 
     pub async fn look(&self, dir: &Path) -> Report {
@@ -359,7 +359,7 @@ async fn a_folder_that_is_gone_is_looked_for_in_its_project() {
     assert!(place.look(&dirs[2]).await.stays[0].contains(UNMERGED));
 
     // The project is not there, or not known: that is not nothing.
-    let away = Item { path: dirs[0].clone(), repository: Some(place.ws.join("not-plugged-in")) };
+    let away = Item { path: dirs[0].clone(), repository: Some(place.ws.join("not-plugged-in")), registration: None };
     let report = look(&away).await;
     assert!(!report.nothing() && report.unclear[0].contains("项目现在也够不着"), "{report:?}");
     let report = look(&Item { repository: None, ..away }).await;
@@ -403,7 +403,7 @@ async fn what_cannot_be_looked_at_is_not_taken_for_missing() {
     // A name the system does not take: neither there nor missing.
     let odd = place.data.join("a\0b");
     assert!(is_there(&odd).is_err() && matches!(whereabouts(&odd), Whereabouts::Unknown(_)));
-    assert!(!look(&Item { path: odd, repository: Some(place.ws.to_path_buf()) }).await.nothing());
+    assert!(!look(&Item { path: odd, repository: Some(place.ws.to_path_buf()), registration: None }).await.nothing());
 }
 
 #[test]

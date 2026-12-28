@@ -316,6 +316,11 @@ impl Quarantine {
         }
     }
 
+    /// Why the list could not be read as a whole the last time.
+    pub fn problem(&self) -> Option<String> {
+        lock(&self.0.last_problem).clone()
+    }
+
     /// Reads the list without taking a SQLite write lock.
     async fn read_only<T, F>(&self, inspect: F) -> Result<T, String>
     where

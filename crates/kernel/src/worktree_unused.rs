@@ -17,12 +17,12 @@ use serde_json::{Value, json};
 use tokio::task::JoinHandle;
 
 use super::Worktrees;
-use super::leftovers::{Kept, Whereabouts, being_probed, name_of, plain_name, whereabouts};
+use super::leftovers::{Kept, Whereabouts, being_probed, is_there, name_of, own_key, plain_name, whereabouts};
 use super::list::{Leftover, List, State};
 use crate::logging;
 use crate::server::Shared;
 use crate::util::now_ms;
-use crate::worktree_quarantine::{bind_database, owning_repository, path_key};
+use crate::worktree_quarantine::{bind_database, linked, owning_repository};
 
 /// A folder nobody uses, or something else where only such folders should be.
 #[derive(Debug, Clone)]
@@ -37,7 +37,7 @@ pub(super) struct Found {
 #[derive(Debug, Default)]
 pub(super) struct Scan {
     pub found: Vec<Found>,
-    /// Folders that could not be looked into.
+    /// What could not be looked into, or asked: there may be more than `found`.
     pub unread: Vec<String>,
 }
 
@@ -75,11 +75,16 @@ impl Worktrees {
             if let Whereabouts::As(at) = whereabouts(&found.path) {
                 found.now_at = Some(at);
             }
-            taken.insert(path_key(found.now_at.as_deref().unwrap_or(&found.path)));
+            taken.insert(own_key(found.now_at.as_deref().unwrap_or(&found.path)));
         }
         let all = match entries(self.base()) {
             Ok(all) => all,
-            Err(e) if e.kind() == io::ErrorKind::NotFound => return scan,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                if let Whereabouts::Unknown(why) = whereabouts(&self.base().join("any")) {
+                    scan.unread.push(format!("{}：{why}", self.base().display()));
+                }
+                return scan;
+            }
             Err(e) => {
                 scan.unread.push(format!("{}：{e}", self.base().display()));
                 return scan;
@@ -104,17 +109,23 @@ impl Worktrees {
             for thread in threads {
                 let (path, name) = (thread.path(), thread.file_name().to_string_lossy().into_owned());
                 let half = plain_name(&name) != name;
-                if (known != Some(false) && !half) || being_probed(&name) || taken.contains(&path_key(&path)) {
+                if (known != Some(false) && !half) || being_probed(&name) || taken.contains(&own_key(&path)) {
                     continue;
                 }
                 let repository = owning_repository(&path);
                 let mut one = Found { path: path.clone(), now_at: None, repository, why: String::new() };
                 if half {
                     one.why = format!("上次清理或检查停在半路，它本来叫 {}", plain_name(&name));
-                    // Both may be there: then they are two.
                     let plain = path.with_file_name(plain_name(&name));
-                    if matches!(whereabouts(&plain), Whereabouts::As(at) if at == path) {
-                        one = Found { path: plain, now_at: Some(path), ..one };
+                    #[cfg(test)]
+                    super::removing::meanwhile::happen(false, &plain, &path);
+                    match (whereabouts(&plain), is_there(&path)) {
+                        (Whereabouts::As(at), _) if at == path => one = Found { path: plain, now_at: Some(path), ..one },
+                        // Another kernel is at it: it is gone since its name was read, or has its own name back.
+                        (Whereabouts::Here, Ok(false)) if known == Some(false) => one = Found { path: plain, ..one },
+                        (_, Ok(false)) => continue,
+                        // Both are there: then they are two.
+                        _ => {}
                     }
                 } else if !is_folder(&thread) {
                     one.why = STRAY.into();
@@ -143,6 +154,7 @@ fn settle(one: &mut Leftover) {
         _ => None,
     };
     one.run = None;
+    one.registration = linked(one.place()).or(one.registration.take());
     // What it was before a deletion that stopped, or is after it.
     let left = if one.touched { State::Half } else { State::Left };
     match place {
@@ -186,10 +198,10 @@ pub(super) fn enter(all: &mut Vec<Leftover>, found: Vec<Found>, sessions: Option
     let list = worktrees.list_of_leftovers();
     let busy: Vec<bool> = all.iter().map(|one| list.under_way(one)).collect();
     let busy = |at: usize| busy.get(at) == Some(&true);
-    let mut by_key: HashMap<Vec<String>, usize> = all.iter().enumerate().map(|(at, one)| (path_key(&one.path), at)).collect();
+    let mut by_key: HashMap<Vec<String>, usize> = all.iter().enumerate().map(|(at, one)| (own_key(&one.path), at)).collect();
     let mut again = HashSet::new();
     for one in found {
-        let key = path_key(&one.path);
+        let key = own_key(&one.path);
         let at = *by_key.entry(key).or_insert_with(|| {
             // `<worktrees>/<session>/<thread>`; a candidate has neither.
             let inside: Vec<String> = one
@@ -212,6 +224,7 @@ pub(super) fn enter(all: &mut Vec<Leftover>, found: Vec<Found>, sessions: Option
                 run: None,
                 touched: false,
                 still_registered: false,
+                registration: None,
             });
             all.len() - 1
         });
@@ -253,8 +266,10 @@ fn in_use(ids: Vec<String>, before: &HashSet<String>, now: HashSet<String>) -> H
 
 /// Called once by `main` after the app state exists. The quarantine list is pointed at the database first; the rest
 /// happens in the background and holds up nobody. `elsewhere` finds folders outside of the worktrees folder.
-pub fn list_on_start(state: &Shared, worktrees: Worktrees, elsewhere: JoinHandle<Vec<Kept>>) -> JoinHandle<()> {
+pub fn list_on_start(state: &Shared, worktrees: Worktrees, elsewhere: JoinHandle<Result<Vec<Kept>, String>>) -> JoinHandle<()> {
     bind_database(state);
+    let list = worktrees.list_of_leftovers();
+    list.checked(None);
     let state = Arc::downgrade(state);
     tokio::spawn(async move {
         let ending = || state.upgrade().is_none_or(|s| s.orchestrator.shutting_down());
@@ -262,6 +277,7 @@ pub fn list_on_start(state: &Shared, worktrees: Worktrees, elsewhere: JoinHandle
             return;
         }
         let quarantined = worktrees.quarantined_folders().await;
+        let unread = worktrees.quarantine_list().problem();
         let before = worktrees.session_names();
         let sessions = match state.upgrade() {
             Some(state) if !ending() => state.db.call(|conn| session_ids(conn)).await,
@@ -271,13 +287,24 @@ pub fn list_on_start(state: &Shared, worktrees: Worktrees, elsewhere: JoinHandle
             logging::warn("WORKTREE", "读不到对话列表，没法认出不再使用的成员工作目录", json!({ "error": error.message }));
         }
         let sessions: Option<HashSet<String>> = sessions.ok().map(|ids| in_use(ids, &before, worktrees.session_names()));
-        let elsewhere = elsewhere.await.unwrap_or_default();
+        let elsewhere = elsewhere.await.unwrap_or_else(|e| Err(e.to_string()));
         let done = tokio::task::spawn_blocking(move || {
             let mut scan = worktrees.unused(sessions.as_ref(), quarantined);
-            scan.found.extend(elsewhere.into_iter().map(|k| Found { path: k.path, now_at: None, repository: None, why: k.why }));
+            scan.unread.extend(unread.map(|why| format!("隔离清单：{why}")));
+            if sessions.is_none() {
+                scan.unread.push("读不到对话列表".into());
+            }
+            match elsewhere {
+                Ok(all) => scan.found.extend(all.into_iter().map(|k| Found { path: k.path, now_at: None, repository: None, why: k.why })),
+                Err(why) => scan.unread.push(format!("候选目录：{why}")),
+            }
             put_down(&worktrees, scan, sessions.as_ref())
         });
-        for (warns, said, fields) in done.await.unwrap_or_default() {
+        let lines = done.await.unwrap_or_else(|e| {
+            list.checked(Some(Err(format!("没有查完：{e}"))));
+            Vec::new()
+        });
+        for (warns, said, fields) in lines {
             if warns { logging::warn("WORKTREE", &said, fields) } else { logging::info("WORKTREE", &said, fields) }
         }
     })
@@ -294,9 +321,15 @@ fn put_down(worktrees: &Worktrees, scan: Scan, sessions: Option<&HashSet<String>
         said.push((true, "成员工作目录的残留清单坏了，另起一份，原来的留着".into(), fields));
     }
     if !scan.unread.is_empty() {
-        said.push((true, "有的成员工作目录看不进去，没有列进清单".into(), json!({ "why": scan.unread })));
+        said.push((true, "有的成员工作目录看不进去，没有列进清单".into(), json!({ "why": &scan.unread })));
     }
-    match list.change(|all| enter(all, scan.found, sessions, worktrees)) {
+    let entered = list.change(|all| enter(all, scan.found, sessions, worktrees));
+    list.checked(Some(match &entered {
+        Err(why) => Err(why.clone()),
+        Ok(_) if !scan.unread.is_empty() => Err(format!("有的没能查看：{}", scan.unread.join("；"))),
+        Ok(_) => Ok(now_ms()),
+    }));
+    match entered {
         // What is gone is only on the list.
         Ok(now) if now.left + now.half == 0 => {}
         Ok(now) => {
