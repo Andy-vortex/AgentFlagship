@@ -317,3 +317,11 @@ fn a_program_stays_one_when_the_member_only_wrote_in_it() {
         assert_eq!((request.changes[0].old_mode, request.changes[0].new_mode), (Some(now), Some(becomes)));
     }
 }
+
+/// Whatever has no file of the user's to it, such as the folder of the journal that cannot be made.
+#[test]
+fn an_error_without_a_file_is_of_the_disk_with_the_programs_data() {
+    let full = io::Error::from_raw_os_error(if cfg!(windows) { 112 } else { 28 });
+    let said = disk_error(Path::new("nowhere"), &["a.txt".into()], None, full);
+    assert!(said.starts_with("程序数据所在的磁盘报错：") && !said.contains("a.txt"), "{said}");
+}
