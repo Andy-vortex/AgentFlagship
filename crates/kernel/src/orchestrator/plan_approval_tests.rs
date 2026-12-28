@@ -31,6 +31,7 @@ impl ApprovalFixture {
     async fn new() -> Self {
         let n = SEQ.fetch_add(1, Ordering::Relaxed);
         let root = std::env::temp_dir().join(format!("af-approve-{}-{n}", std::process::id()));
+        std::fs::create_dir(&root).expect("a temp folder of its own");
         let home = root.join("home");
         let data_dir = home.join(".agenthub");
         let workspace = root.join("ws");

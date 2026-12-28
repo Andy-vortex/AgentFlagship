@@ -203,7 +203,7 @@ impl Fixture {
         let n = SEQ.fetch_add(1, Ordering::Relaxed);
         let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
         let raw_root = std::env::temp_dir().join(format!("af-rmatrix-{}-{n}-{nanos}", std::process::id()));
-        std::fs::create_dir_all(&raw_root).unwrap();
+        std::fs::create_dir(&raw_root).expect("a temp folder of its own");
         let guard = TempRoot(raw_root.clone());
         let root = git_run::realpath(&raw_root).unwrap();
         let home = root.join("home");
