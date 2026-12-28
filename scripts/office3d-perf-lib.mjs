@@ -382,8 +382,9 @@ export function reportScenes(report, budget) {
     if (counts.leftoverPrograms !== 0) problems.push(`${counts.leftoverPrograms} programs of another state are still held`);
     // Without the first state the scene is reported as missing, and there is nothing to compare with.
     if (start && /again$|times round$/.test(state)) problems.push(...differs(start.counts, counts));
-    // The two ends of the switch are in the picture: with shadows, and without.
-    const shadows = !['night', 'simplest picture'].includes(state);
+    // The two ends of the switch are in the picture: with shadows, and without, which is only at night. The simplest
+    // picture has them, too: people and furniture would float.
+    const shadows = state !== 'night';
     if (counts.shadowsOn !== shadows) problems.push(`shadows ${counts.shadowsOn ? 'on' : 'off'}, meant to be ${shadows ? 'on' : 'off'}`);
     note(`switching: ${state}`, [...new Set(problems)]);
   }

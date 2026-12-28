@@ -258,7 +258,7 @@ function goodReport(pieces = 65) {
   const badges = { placed: 20, worn: 20, trianglesEach: 8 };
   cases.push({ name: FULLEST, values: values(60000), badges }, { name: `${FULLEST}, coming closer`, values: values(80000), places: [...near, ...party, ...zones[6].map(z => 'zone-' + z)], badges });
   const { textureBytes, ...frame } = values(20000);
-  const switching = [['noon', true], ['night', false], ['noon again', true], ['simplest picture', false], ['best picture again', true], ['after 20 times round', true]]
+  const switching = [['noon', true], ['night', false], ['noon again', true], ['simplest picture', true], ['best picture again', true], ['after 20 times round', true]]
     .map(([state, shadowsOn]) => ({ state, values: values(60000), counts: held({ leftoverPrograms: 0, shadowsOn, geometries: shadowsOn ? 40 : 38 }) }));
   return {
     team: 20,
