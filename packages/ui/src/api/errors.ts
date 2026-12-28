@@ -123,6 +123,7 @@ export const ERROR_COPY: Readonly<Record<string, ErrorCopy>> = {
   LOCAL_PROJECT_IN_USE: { hint: '等它结束，或按上面说的处理好，再试一次。' },
   LOCAL_PROJECT_ASK_GONE: { reason: '这个确认已经用过或过期了', hint: '重新导入，再按新的内容确认。' },
   LOCAL_PROJECT_DELETE_FAILED: { reason: '给成员用的那一份没有删干净，你的文件夹没有动过', hint: '关掉可能正在用它的程序，再删一次。' },
+  LOCAL_PROJECT_CANCELLED: { reason: '已取消，什么都没有动', hint: '要移除的话，再点一次。' },
   LOCAL_PROJECT_UNMERGED: { hint: '看过列出来的内容，确定不要了再确认一次。' },
   WRITEBACK_CONFLICT: { reason: '有文件你也改过，没有写回', hint: '看下面恢复卡片里列出的文件，再决定用谁的版本。' },
   WRITEBACK_FILE_BUSY: { reason: '文件正被其他程序打开，没有写回', withServer: true, hint: '关掉占用文件的程序，再点「写回文件夹」。' },
