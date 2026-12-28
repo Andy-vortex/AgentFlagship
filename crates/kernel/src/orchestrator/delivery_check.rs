@@ -582,7 +582,9 @@ pub fn add_readback_failure(check: &mut Value, error: &str) {
     } else {
         ""
     };
-    let error = &format!("{error}{more}");
+    // `a.` is looked for as `a`, which is not there or is another file.
+    let name = [" 无法回读，请确认文件在本次工作树内且可读取", " 不是工作树内的普通文件"].iter().find_map(|end| error.strip_suffix(end));
+    let error = &name.and_then(crate::local::names::not_taken).unwrap_or_else(|| format!("{error}{more}"));
     check["passed"] = json!(false);
     check["summary"] = json!(format!("强制回读：{error}"));
     if !check["missingLabels"].is_array() {

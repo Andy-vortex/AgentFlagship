@@ -77,13 +77,21 @@ describe('local folder projects on Windows: names', { skip: skipSuite }, () => {
   it('a member\'s file with a device name or a dot at the end reaches the user as words, not as a file', { timeout: 170_000 }, traced(async t => {
     const p = await openForWork(t, { '说明.txt': '一\n' });
     const before = tree(p.folder);
-    for (const name of ['aux.txt', '尾点.']) {
+    const send = async (name: string) => {
       const run = await deliverWhile(p, { 'src/k.txt': name + '\n' }, async () => put(memberIn(p), 'src/' + name, '成员写的\n'));
-      const receipt = await waitForDelivery(p.kernel, p.sessionId, run, ended) as any;
-      assert.notEqual(receipt.reason, 'MERGED', state(p, receipt));
-      assert.ok((await told(p)).includes('src/' + name), 'it is not said which file: ' + state(p, receipt));
-      assert.deepEqual(tree(p.folder), before);
-    }
+      return await waitForDelivery(p.kernel, p.sessionId, run, ended) as any;
+    };
+    const refused = await send('aux.txt');
+    assert.notEqual(refused.reason, 'MERGED', state(p, refused));
+    assert.ok((await told(p)).includes('src/aux.txt'), 'it is not said which file: ' + state(p, refused));
+    assert.deepEqual(tree(p.folder), before);
+    // Git does not take this one at all, so the member is told, and does its work again: this time without that file.
+    const again = await send('尾点.');
+    assert.equal(again.reason, 'MERGED', state(p, again));
+    assert.match(await told(p), /"reworkReason":"[^"]*src\/尾点\.[^"]*请换个名字再做/u);
+    assert.equal(again.quality.tasks[0].attempts, 2, state(p, again));
+    Object.assign(before, { 'src/': 'folder', 'src/k.txt': bytes('尾点.\n') });
+    assert.deepEqual(tree(p.folder), before);
     // And the folder is not stuck with it.
     const next = await deliver(p, { '说明.txt': '二\n' });
     const receipt = await waitForDelivery(p.kernel, p.sessionId, next, ended) as any;

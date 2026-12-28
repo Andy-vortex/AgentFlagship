@@ -113,6 +113,16 @@ pub(crate) fn unusable_on_windows(name: &str) -> Option<&'static str> {
         .then_some("名字以点或空格结尾，Windows 的程序会把它认成去掉结尾的另一个名字，未纳入；你文件夹里的原件不会改动")
 }
 
+/// Why the result of a member who made this file is not taken, on Windows.
+pub(crate) fn not_taken(file: &str) -> Option<String> {
+    let unusable = cfg!(windows) && file.split('/').any(|part| unusable_on_windows(part).is_some());
+    unusable.then(|| {
+        format!(
+            "成员新建的“{file}”用了 Windows 上不能当普通文件名用的名字（aux、con 这类设备名，或者以点、空格结尾），这次的成果没有收进来，你的文件夹没有改动。请换个名字再做"
+        )
+    })
+}
+
 /// A name that Windows keeps for a device, alone or before a dot, in any case:
 /// <https://learn.microsoft.com/windows/win32/fileio/naming-a-file>. The digits are 1 to 9 and the superscript
 /// ¹, ² and ³, which it names too. Not in that list are `CONIN$` and `CONOUT$`, which the console has, and `LPT0`:
