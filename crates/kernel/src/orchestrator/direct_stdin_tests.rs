@@ -146,6 +146,51 @@ async fn other_clis_are_not_started_with_a_prompt_that_does_not_fit() {
     assert!(!dir.join("grok.cjs.ran").exists());
 }
 
+/// Nobody watches a turn that a scheduled task began: however long its prompt is, whatever is started for it is held to
+/// reading by its arguments. The two that take a prompt this way, the answer and the summary, against the user's own turn.
+#[tokio::test]
+async fn with_nobody_there_a_prompt_that_does_not_fit_starts_nobody_who_is_not_held_to_reading() {
+    let (dir, state) = test_state("stdin-alone");
+    let script = format!("{TELL}fs.appendFileSync(__dirname+'/runs',JSON.stringify(process.argv.slice(2))+'\\n');say('答');");
+    let exe = stand_in(&dir, "claude", &script);
+    let cli = json!({"id": "claude", "name": "claude", "displayName": "Claude", "kind": "cli", "installed": true, "executablePath": exe});
+    *state.cli_store.write().unwrap() = vec![cli.clone()];
+    let (agents, policy, cwd) = ([cli], json!({}), dir.to_string_lossy().into_owned());
+    let held = crate::orchestrator::unattended::cli_args("claude", "").unwrap()[2..].to_vec();
+    let long = long_prompt();
+    for (unattended, goal) in [(false, "短的"), (true, "短的"), (false, &long), (true, &long)] {
+        let ask = Ask {
+            session_id: "s",
+            workspace: &cwd,
+            supervisor: "claude",
+            agents: &agents,
+            goal,
+            said_by: None,
+            unattended,
+            session_memory: "",
+            status_inquiry: false,
+            policy: &policy,
+        };
+        let mut live = Live::quiet(&state, "s");
+        let both = async {
+            let answer = generate(&state, &ask, &mut live).await;
+            crate::orchestrator::compact::fast_inference(&state, "s", &cwd, "claude", ("总结", goal), unattended).await;
+            answer
+        };
+        let answer = tokio::time::timeout(HANG_GUARD * 2, both).await.expect("the supervisor's run never ended");
+        let runs = std::fs::read_to_string(dir.join("runs")).unwrap_or_default();
+        let _ = std::fs::remove_file(dir.join("runs"));
+        let runs: Vec<Vec<String>> = runs.lines().map(|l| serde_json::from_str(l).unwrap()).collect();
+        let fits = goal.len() < 100;
+        if !unattended || fits {
+            assert_eq!((answer.as_deref(), runs.len()), (Some("答"), 2), "unattended {unattended}, fits {fits}");
+        }
+        for args in &runs {
+            assert_eq!(args.ends_with(&held), unattended, "fits {fits}: {:?}", &args[args.len().saturating_sub(held.len())..]);
+        }
+    }
+}
+
 /// A batch file that is no npm shim: no prompt of several lines goes through cmd.exe.
 #[cfg(windows)]
 #[tokio::test]
