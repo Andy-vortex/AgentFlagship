@@ -486,7 +486,28 @@ async fn a_file_that_cannot_be_had_is_told_with_the_number_of_the_error() {
     }
 }
 
-// The same of one that stopped in the middle and could not be taken back: by the click itself, by the next one, and by
+// It stops at the third file, and from then on nothing can be done to any of them: the same click says so already.
+#[tokio::test(flavor = "multi_thread")]
+async fn one_that_cannot_be_taken_back_at_once_is_told_with_the_number_of_the_error() {
+    for undoing in [false, true] {
+        let f = ready("lp1r-live", undoing, false).await;
+        let stopped = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let fail = move |k: usize, _| {
+            stopped.fetch_or(k == 2, std::sync::atomic::Ordering::SeqCst);
+            stopped.load(std::sync::atomic::Ordering::SeqCst).then(|| std::io::Error::from_raw_os_error(IN_USE))
+        };
+        f.faults(TestHooks { fail_attempt: Some(Arc::new(fail)), ..on(false, None) });
+        let said = refused(&f, undoing).await;
+        assert_eq!(f.open_journals(), 1, "undoing {undoing}: {said}");
+        says(&said, &["请关掉正在用这些文件的程序", told(IN_USE)], &["磁盘报错", "os error"], &format!("undoing {undoing}"));
+        f.faults(on(false, None));
+        again(&f, undoing).await;
+        assert_eq!((state(&f).as_str(), f.open_journals()), (if undoing { "oooo" } else { "nnnn" }, 0), "{undoing}");
+        f.finished().await;
+    }
+}
+
+// The same of one that was cut off in the middle and cannot be ended: by the next click, by the one after it, and by
 // a record that was stored.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_file_that_cannot_be_put_back_is_told_with_the_number_of_the_error() {

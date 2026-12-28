@@ -219,7 +219,9 @@ fn a_file_without_rights_is_read_only_only_when_it_can_be_read() {
         let (root, data, src) = (test_dir("r6-mode"), test_dir("r6-mode-data"), test_dir("r6-mode-src"));
         let req = two("wb_mode", &root, &src);
         set(&root.join("b.txt"), mode);
-        let told = plain_writer().apply(&data, &req).unwrap();
+        let writer = plain_writer();
+        let told = writer.apply(&data, &req).unwrap();
+        assert_eq!(writer.refused(), (mode != 0o444).then_some(13), "{mode:o}: EACCES");
         let expected = if mode == 0o444 {
             Outcome::Conflicts(vec![Conflict { path: "b.txt".into(), reason: ConflictReason::ReadOnly }])
         } else {

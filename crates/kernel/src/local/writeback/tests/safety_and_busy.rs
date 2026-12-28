@@ -98,8 +98,10 @@ fn windows_real_handle_without_share_delete_is_busy() {
 
     {
         let _lock = fs::OpenOptions::new().read(true).share_mode(0x1 | 0x2).open(root.join("b.txt")).unwrap();
-        let out = plain_writer().apply(&data, &req1).unwrap();
+        let writer = plain_writer();
+        let out = writer.apply(&data, &req1).unwrap();
         assert_eq!(out, Outcome::Busy { busy: vec!["b.txt".into()], not_restored: vec![] });
+        assert_eq!(writer.refused(), Some(32), "a sharing violation");
         assert_eq!(fs::read(root.join("a.txt")).unwrap(), b"old0");
         assert_eq!(fs::read(root.join("b.txt")).unwrap(), b"old1");
         assert_no_tmp(&root);
