@@ -357,6 +357,11 @@ pub fn mark_started(conn: &Connection, run_id: &str, now: i64) -> rusqlite::Resu
     run(conn, run_id)
 }
 
+/// What began the run that posted this message, `scheduled` or `manual`; `None` once its task is deleted.
+pub fn trigger_of(conn: &Connection, message_id: &str) -> rusqlite::Result<Option<String>> {
+    conn.query_row("SELECT trigger FROM schedule_runs WHERE message_id = ?", [message_id], |r| r.get(0)).optional()
+}
+
 /// The turn of a posted run ended without a plan or an answer. The run row, when the task still
 /// exists and nothing was noted before.
 pub fn mark_turn_failed(conn: &Connection, message_id: &str, detail: &str) -> rusqlite::Result<Option<Value>> {

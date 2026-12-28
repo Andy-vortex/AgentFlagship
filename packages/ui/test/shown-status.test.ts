@@ -233,9 +233,9 @@ test('a due sentence that waits to be started is nowhere called a plan', () => {
     const line = waitingLine(planStatus, lead);
     return [memberPresence({ agent: lead, isLeader: true, latestThreads: [], officeMember: m }).sentence, line, getPlanStatusMeta(planStatus).label, getAgentStatusMeta(status).label, isAgentBusy(lead, [])];
   };
-  assert.deepEqual(says('AWAITING_TURN_START', true), ['有句到点的话等你开始', '有句到点的话没有自动开始，等你点', '有句到点的话等你开始', '等你开始', false]);
+  assert.deepEqual(says('AWAITING_TURN_START', true), ['有句定时的话等你开始', '有句定时的话没有自动开始，等你点', '有句定时的话等你开始', '等你开始', false]);
   // The same member leads another conversation: it says where, and that one has no line of it.
-  assert.deepEqual(says('AWAITING_TURN_START', false), ['别的对话里有句到点的话等你开始', null, '就绪', '等你开始', false]);
+  assert.deepEqual(says('AWAITING_TURN_START', false), ['别的对话里有句定时的话等你开始', null, '就绪', '等你开始', false]);
   assert.deepEqual(says('AWAITING_PLAN_APPROVAL', true).slice(0, 4), ['方案写好了，等你点头', `${agent.displayName} 拿出了方案，等你点头`, '方案待确认', '待确认']);
   const waits = { sessionId: 's', planId: 'plan_12345678', messageId: 'm' };
   assert.deepEqual([approvalLabel({ ...waits, held: true }, '周报'), approvalLabel(waits, '周报')], ['等你点开始 → 周报', '待确认 → 周报 · 12345678']);

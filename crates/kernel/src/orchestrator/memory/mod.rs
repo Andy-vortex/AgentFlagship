@@ -109,7 +109,7 @@ pub(super) fn conversation_line(m: &Value, user_max: usize, reply_max: usize) ->
                     _ => "还没开始，等用户点",
                 };
                 let said = truncate_compact(s(plan, "originalGoal"), reply_max);
-                return Some(format!("- {ts}{} (到点的话 · {stands}): {said}", sender_or(m, "主控")));
+                return Some(format!("- {ts}{} (定时的话 · {stands}): {said}", sender_or(m, "主控")));
             }
             let status = plan["status"].as_str().unwrap_or("PENDING");
             let names: Vec<&str> = plan["proposedTasks"].as_array().into_iter().flatten().map(|t| s(t, "title")).take(4).collect();
@@ -258,7 +258,7 @@ pub fn task_ledger(threads: &[Value], messages: &[Value], max_threads: usize) ->
     }
     for card in held {
         let said = truncate_compact(s(&card["planPayload"], "originalGoal"), 120);
-        lines.push(format!("- ⏳ **[还没开始]** 定时任务到点的一句话，等用户点“现在开始”，没有方案，也没有人在做：「{said}」"));
+        lines.push(format!("- ⏳ **[还没开始]** 定时任务的一句话，等用户点“现在开始”，没有方案，也没有人在做：「{said}」"));
     }
     let mut selected: Vec<&Value> = threads.iter().filter(|t| active(t)).collect();
     let mut finished: Vec<&Value> =

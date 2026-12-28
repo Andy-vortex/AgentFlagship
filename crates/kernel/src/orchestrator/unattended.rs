@@ -78,15 +78,22 @@ pub(super) async fn hold(state: &Shared, session_id: &str, supervisor: (&str, &s
         .db
         .call(move |conn| {
             let tx = conn.transaction()?;
+            // The user may have pressed 立即运行: then nothing fell due.
+            let trigger = crate::schedule::store::trigger_of(&tx, &origin)?.unwrap_or_else(|| "scheduled".into());
+            let why = if trigger == "manual" {
+                "你点了“立即运行”，这句话还没有开始："
+            } else {
+                "到点了，这句话没有自动开始："
+            };
             let quoted = goal.lines().map(|l| format!("> {l}")).collect::<Vec<_>>().join("\n");
             let content = format!(
-                "到点了，这句话没有自动开始：\n\n{quoted}\n\n应用没法保证「{sup_name}」只读不改，所以在你亲自点之前没有调用它，什么都没有做。\n\n\
+                "{why}\n\n{quoted}\n\n应用没法保证「{sup_name}」只读不改，所以在你点“现在开始”之前没有调用它，什么都没有做。\n\n\
                  要开始的话，点这张卡上的“现在开始”。这张卡没处理之前，这段对话后面到点的定时任务都会跳过。"
             );
             let plan = json!({
                 "planId": new_plan_id(), "status": "PENDING", "originMessageId": origin, "originalGoal": goal, "attachmentIds": [],
                 "planMarkdown": content, "proposedTasks": [], "revisionCount": 0, "feedbackHistory": [],
-                "heldTurn": { "reason": NOT_READ_ONLY, "supervisorId": sup, "supervisorName": sup_name },
+                "heldTurn": { "reason": NOT_READ_ONLY, "trigger": trigger, "supervisorId": sup, "supervisorName": sup_name },
             });
             let added = store::add_message(&tx, &sid, (&sup, &sup_name), "PLAN_APPROVAL_CARD", &content)?;
             let patch = MessagePatch { plan_payload: Some(plan), ..MessagePatch::default() };

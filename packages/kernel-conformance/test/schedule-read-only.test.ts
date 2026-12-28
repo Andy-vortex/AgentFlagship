@@ -158,7 +158,7 @@ describe('a scheduled task that falls due while the user is away', { skip }, () 
       const said = messages.find((m: any) => m.source);
       assert.deepEqual([card.type, card.planPayload.status, card.planPayload.originMessageId, card.planPayload.originalGoal, card.planPayload.proposedTasks],
         ['PLAN_APPROVAL_CARD', 'PENDING', said.id, content, []]);
-      assert.deepEqual(card.planPayload.heldTurn, { reason: 'supervisor_not_read_only', supervisorId: 'codex', supervisorName: card.senderName });
+      assert.deepEqual(card.planPayload.heldTurn, { reason: 'supervisor_not_read_only', trigger: 'scheduled', supervisorId: 'codex', supervisorName: card.senderName });
       assert.ok(card.content.includes(content) && card.content.includes('只读'), card.content);
       assert.equal(session.planStatus, 'AWAITING_TURN_START', 'no plan waits');
       // It keeps the next run away, as a plan that waits does.
@@ -202,6 +202,57 @@ describe('a scheduled task that falls due while the user is away', { skip }, () 
 
     const [said, asked] = await typed(kernel, supervisor);
     assert.deepEqual([asCodex(said), asCodex(asked)].map(list => list.map(a => a.slice(0, 5))), [[exact], [exact]]);
+  });
+
+  it('the member says that a sentence waits as long as its card does, however the card goes', { timeout: 300_000 }, async t => {
+    let kernel = await startFlowKernel(t, { script: SCRIPT });
+    const codex = async () => (await kernel.api<any>('GET /api/agents')).body.agents.find((a: any) => a.id === 'codex').status;
+    const held = async () => {
+      const id = await open(kernel, 'codex');
+      const { schedule } = (await save(kernel, id, LIGHT)).body;
+      const { run } = (await kernel.api<any>('POST /api/schedules/{id}/run', { params: { id: schedule.id } })).body;
+      assert.equal(run.status, 'posted', JSON.stringify(run));
+      const card = await settled(kernel, id);
+      assert.deepEqual([card.planPayload.status, card.planPayload.heldTurn.trigger], ['PENDING', 'manual']);
+      assert.ok(card.content.startsWith('你点了“立即运行”') && !card.content.includes('到点了'), card.content);
+      assert.equal(await codex(), 'AWAITING_TURN_START');
+      return { id, card };
+    };
+    const lead = async (id: string, supervisorAgentId: string) =>
+      assert.equal((await kernel.api('PATCH /api/sessions/{id}', { params: { id }, body: { supervisorAgentId } })).status, 200);
+    const putAway = async (id: string, card: any) =>
+      assert.equal((await kernel.api('POST /api/sessions/{id}/plan/cancel', { params: { id }, body: { planId: card.planPayload.planId, messageId: card.id } })).status, 200);
+    const remove = async (id: string) => assert.equal((await kernel.api('DELETE /api/sessions/{id}', { params: { id } })).status, 200);
+
+    // Two conversations: he waits until neither has a card of his.
+    const [one, two] = [await held(), await held()];
+    await putAway(one.id, one.card);
+    assert.equal(await codex(), 'AWAITING_TURN_START', 'the other card');
+    await remove(two.id);
+    assert.equal(await codex(), 'IDLE', 'deleted');
+
+    const passed = await held();
+    await lead(passed.id, 'claude');
+    assert.equal(await codex(), 'AWAITING_TURN_START', 'the card still names him');
+    await putAway(passed.id, passed.card);
+    assert.equal(await codex(), 'IDLE', 'put away under another supervisor');
+
+    const started = await held();
+    await lead(started.id, 'claude');
+    const { planId } = started.card.planPayload;
+    assert.equal((await kernel.api('POST /api/sessions/{id}/plan/approve', { params: { id: started.id }, body: { planId, messageId: started.card.id, revisionCount: 0 } })).status, 200);
+    assert.equal(await codex(), 'IDLE', 'started: the one who leads now is asked');
+    await until(async () => (await detail(kernel, started.id)).messages.find((m: any) => m.content === ANSWER && m.senderId === 'claude' && !m.streaming), 'the answer');
+    assert.deepEqual(called(kernel).filter(c => c.name === 'codex'), []);
+
+    // After a restart the conversation still says it, the member does not, and putting it away goes as before.
+    const kept = await held();
+    await kernel.stop();
+    kernel = await startFlowKernel(t, { reuse: { root: kernel.root, home: kernel.home, workspace: kernel.workspace } });
+    assert.deepEqual([(await detail(kernel, kept.id)).session.planStatus, await codex()], ['AWAITING_TURN_START', 'IDLE']);
+    await putAway(kept.id, kept.card);
+    assert.deepEqual([(await detail(kernel, kept.id)).session.planStatus, await codex()], ['IDLE', 'IDLE']);
+    assert.deepEqual(called(kernel).filter(c => c.name === 'codex'), []);
   });
 
   it('with an API model as supervisor asks it without any tool', { timeout: 300_000 }, async t => {

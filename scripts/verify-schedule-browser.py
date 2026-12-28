@@ -283,14 +283,14 @@ with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_
         expect(card).to_have_count(1)
         expect(card.get_by_test_id('plan-scheduled')).to_have_text('定时发起 · 早安')
         expect(card.get_by_test_id('held-turn-state')).to_have_text('没有自动开始，等你点')
-        for words in ('你好，今天怎么样', '只读不改', '没有调用它'):
+        for words in ('你好，今天怎么样', '只读不改', '没有调用它', '你点了“立即运行”，这句话还没有开始'):
             expect(card).to_contain_text(words)
         assert [m['senderId'] for m in detail()['messages']][1:] == ['codex'] and pending()[0]['planPayload']['heldTurn']['supervisorId'] == 'codex', detail()['messages']
         expect(at('held-turn-start')).to_be_enabled()
         expect(at('held-turn-start')).not_to_be_focused()
         # Nowhere on the page is it called a plan; the panel is gone before the pictures.
         expect(page.get_by_text('等你点头')).to_have_count(0)
-        expect(page.get_by_text('有句到点的话').first).to_be_visible()
+        expect(page.get_by_text('有句定时的话').first).to_be_visible()
         expect(panel).to_have_count(0)
         assert len(approvals) == 1
         for scheme in ('light', 'dark'):
@@ -306,7 +306,7 @@ with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_
         page.keyboard.press('Escape')
         kernel('POST', '/api/sessions', {'title': '别处', 'workspacePath': detail()['session']['workspacePath'], 'supervisorAgentId': 'codex'}, 201)
         page.get_by_role('button', name=re.compile('^别处 ')).click()
-        expect(page.get_by_text('别的对话里有句到点的话等你开始').first).to_be_visible()
+        expect(page.get_by_text('别的对话里有句定时的话等你开始').first).to_be_visible()
         expect(page.get_by_text('等你点头')).to_have_count(0)
         expect(page.get_by_test_id('chat-status-line')).to_have_count(0)
         page.get_by_role('button', name=re.compile('^早会 ')).click()

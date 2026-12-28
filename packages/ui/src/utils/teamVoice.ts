@@ -178,7 +178,7 @@ export function memberPresence(params: {
     return say('absent', agent.kind === 'api' ? '还没配置好，暂时叫不到我' : '还没装好，暂时叫不到我');
   }
   if (officeMember?.activity === 'waitingUser') {
-    if (officeMember.action?.type === 'approval') return say('waiting', officeMember.action.held ? '有句到点的话等你开始' : '方案写好了，等你点头');
+    if (officeMember.action?.type === 'approval') return say('waiting', officeMember.action.held ? '有句定时的话等你开始' : '方案写好了，等你点头');
     if (officeMember.action?.type === 'receipt') {
       const sentence = officeMember.doing || `${officeMember.action.label}，需要你处理`;
       return {
@@ -193,7 +193,7 @@ export function memberPresence(params: {
     }
     if (agent.status === 'AWAITING_PLAN_APPROVAL') return say('waiting', '方案写好了，等你点头');
     // This conversation has no such card, or the branch above had said so.
-    if (agent.status === 'AWAITING_TURN_START') return say('waiting', '别的对话里有句到点的话等你开始');
+    if (agent.status === 'AWAITING_TURN_START') return say('waiting', '别的对话里有句定时的话等你开始');
     if (leaderAwaitsTeam(agent.id, latestThreads)) return say('working', '活分下去了，我在等大家交差');
   }
   const own = latestThreads.filter((t) => t.agentId === agent.id);
@@ -219,7 +219,7 @@ export function memberPresence(params: {
 
 /** The line above the composer while something waits for the user, or null. A due sentence waits in its own conversation only. */
 export function waitingLine(planStatus: PlanStatus | undefined, leader: Pick<AgentInfo, 'status' | 'displayName'> | undefined): string | null {
-  if (planStatus === 'AWAITING_TURN_START') return '有句到点的话没有自动开始，等你点';
+  if (planStatus === 'AWAITING_TURN_START') return '有句定时的话没有自动开始，等你点';
   if (planStatus === 'AWAITING_PLAN_APPROVAL' || leader?.status === 'AWAITING_PLAN_APPROVAL') return `${leader?.displayName ?? '带队的成员'} 拿出了方案，等你点头`;
   return null;
 }

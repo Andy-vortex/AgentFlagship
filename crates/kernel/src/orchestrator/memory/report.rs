@@ -44,7 +44,7 @@ pub fn status_report(threads: &[Value], messages: &[Value]) -> String {
             parts.push(format!("{} 项待确认方案", pending.len()));
         }
         if !held.is_empty() {
-            parts.push(format!("{} 句到点的话等你开始", held.len()));
+            parts.push(format!("{} 句定时的话等你开始", held.len()));
         }
         if !failed.is_empty() {
             parts.push(format!("{} 项失败/中断", failed.len()));
@@ -82,7 +82,7 @@ pub fn status_report(threads: &[Value], messages: &[Value]) -> String {
         if !held.is_empty() {
             let rows: Vec<String> =
                 held.iter().map(|m| format!("- 「{}」", truncate_compact(s(&m["planPayload"], "originalGoal"), 120))).collect();
-            sections.push(format!("### ⏳ 到点了还没开始的话（在那张卡上点“现在开始”或“不用了”）\n{}", rows.join("\n")));
+            sections.push(format!("### ⏳ 还没开始的定时的话（在那张卡上点“现在开始”或“不用了”）\n{}", rows.join("\n")));
         }
         if !failed.is_empty() {
             let rows: Vec<String> = failed

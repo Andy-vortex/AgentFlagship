@@ -2,7 +2,7 @@
 openapi: "3.1.0"
 info:
   title: "AgentFlagship kernel HTTP interface"
-  version: "2"
+  version: "3"
   description: "Normative HTTP interface specification, frozen from baseline commit 5cd67ea and maintained by hand since the TypeScript kernel was removed. Routes are implemented by the Rust kernel and verified by CONTRACT_OPERATIONS in crates/kernel/src/server.rs and packages/kernel-conformance. info.version is the protocolVersion. Prose: docs/kernel-contract/README.md."
 servers:
   - url: "http://127.0.0.1:{port}"
@@ -8991,12 +8991,18 @@ components:
           properties:
             reason:
               const: "supervisor_not_read_only"
+            trigger:
+              enum:
+                - "scheduled"
+                - "manual"
+              description: "Whether the sentence fell due, or the user pressed 立即运行."
             supervisorId:
               type: "string"
             supervisorName:
               type: "string"
           required:
             - "reason"
+            - "trigger"
             - "supervisorId"
             - "supervisorName"
         planMarkdown:

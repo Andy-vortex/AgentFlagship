@@ -1014,8 +1014,8 @@
         },
         "installMode": {
           "enum": [
-            "in-app",
-            "manual"
+            "manual",
+            "in-app"
           ]
         },
         "installNote": {
@@ -2664,6 +2664,12 @@
             "reason": {
               "const": "supervisor_not_read_only"
             },
+            "trigger": {
+              "enum": [
+                "scheduled",
+                "manual"
+              ]
+            },
             "supervisorId": {
               "type": "string"
             },
@@ -2673,6 +2679,7 @@
           },
           "required": [
             "reason",
+            "trigger",
             "supervisorId",
             "supervisorName"
           ]
@@ -3099,8 +3106,8 @@
         },
         "trigger": {
           "enum": [
-            "manual",
-            "scheduled"
+            "scheduled",
+            "manual"
           ]
         },
         "scheduledFor": {

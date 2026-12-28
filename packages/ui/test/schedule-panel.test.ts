@@ -385,12 +385,12 @@ test('line 5: a question the kernel does not follow stays open and says what sti
 });
 
 // ---- a sentence that was not begun (O4h)
-const held = (status = 'PENDING') => {
-  const plan = { planId: 'p', planMarkdown: '', revisionCount: 0, status, originMessageId: 'm_origin', originalGoal: '今天怎么样', proposedTasks: [], heldTurn: { reason: 'supervisor_not_read_only', supervisorId: 'codex', supervisorName: 'Codex' } };
+const held = (status = 'PENDING', trigger = 'scheduled') => {
+  const plan = { planId: 'p', planMarkdown: '', revisionCount: 0, status, originMessageId: 'm_origin', originalGoal: '今天怎么样', proposedTasks: [], heldTurn: { reason: 'supervisor_not_read_only', trigger, supervisorId: 'codex', supervisorName: 'Codex' } };
   return { id: 'm_card', sessionId: 's', senderId: 'codex', senderName: 'Codex', type: 'PLAN_APPROVAL_CARD', content: '', timestamp: 2, planPayload: plan };
 };
-const showHeld = async (status?: string) => {
-  const message = held(status);
+const showHeld = async (status?: string, trigger?: string) => {
+  const message = held(status, trigger);
   const origin = { id: 'm_origin', sessionId: 's', senderId: 'user', senderName: '定时任务·早会', type: 'USER_TEXT', content: '今天怎么样', timestamp: 1, source: { kind: 'schedule', scheduleId: ID, name: '早会' } };
   useOfficeStore.setState({ messages: [origin, message] });
   app.render(h('div', null, h(ScheduleEntry), h(PlanApprovalCard, { plan: message.planPayload, message })));
@@ -420,6 +420,14 @@ test('held: the card says what fell due, why nothing began and where to begin; o
   await press('held-turn-start');
   await press('held-turn-start');
   assert.deepEqual(sent(), [['POST', '/api/sessions/s/plan/approve', { planId: 'p', messageId: 'm_card', revisionCount: 0 }]]);
+});
+
+test('held: 立即运行 is told as the click of the user, not as a time that came', async () => {
+  await start();
+  await showHeld('PENDING', 'manual');
+  const { textContent } = tid('held-turn');
+  assert.match(textContent, /你点了“立即运行”，这句话还没有开始.*今天怎么样.*你点“现在开始”之前没有调用它/);
+  assert.equal(textContent.includes('到点了'), false, textContent);
 });
 
 test('held: it can be put away; what became of it is told by a sign and words, without buttons', async () => {

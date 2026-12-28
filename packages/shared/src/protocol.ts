@@ -43,7 +43,7 @@ export const DEFAULT_KERNEL_PORT = 3001 as const;
  * or field, a changed type or meaning, or a field that becomes required. See docs/kernel-contract.
  * 2: an approval brings back what the card showed. The UI sends no change to a kernel of another version (session.ts).
  */
-export const PROTOCOL_VERSION: number = 2;
+export const PROTOCOL_VERSION: number = 3;
 
 /**
  * 皇冠主控在右侧实时终端中使用的虚拟流式线程 ID
@@ -137,10 +137,11 @@ export interface PlanPayload {
   targetName?: string;
   targetPath?: string;
   /**
-   * 不是方案，而是一句到点了但没有自动开始的话：带队的工具没法由内核强制只读，所以在用户亲自点之前没有调用它。
-   * proposedTasks 是空的，originalGoal 是那句话。批准（plan/approve，要带 messageId 和 revisionCount）就是用户亲自点了开始；不能修订，可以取消
+   * 不是方案，而是一句定时任务的、没有自动开始的话：带队的工具没法由内核强制只读，所以在用户亲自点之前没有调用它。
+   * proposedTasks 是空的，originalGoal 是那句话。批准（plan/approve，要带 messageId 和 revisionCount）就是用户亲自点了开始；不能修订，可以取消。
+   * trigger：到点（scheduled），还是用户点了立即运行（manual），那时什么都没有到点
    */
-  heldTurn?: { reason: 'supervisor_not_read_only'; supervisorId: string; supervisorName: string };
+  heldTurn?: { reason: 'supervisor_not_read_only'; trigger: 'scheduled' | 'manual'; supervisorId: string; supervisorName: string };
   /** 完善后的 Markdown 技术执行方案书 */
   planMarkdown: string;
   /** 拆解后的子任务清单 */

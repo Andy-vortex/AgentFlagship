@@ -9,7 +9,7 @@ import { ScheduledPlanMark } from './ScheduledMark';
 import { useSupervisor } from './useSupervisor.ts';
 
 /**
- * A due sentence that was not begun: nobody was called, as the supervisor cannot be held to reading while the user is
+ * A sentence of a scheduled task that was not begun: nobody was called, as the supervisor cannot be held to reading while the user is
  * away (orchestrator/unattended.rs). The click is the user's yes in person. The button is never focused by itself and
  * stands in no form, so Enter does not reach it; heldKeys.ts stops a key that is held, oneClick.ts a double click.
  */
@@ -33,6 +33,8 @@ export const HeldTurnCard: React.FC<{ message: ChatMessage; plan: PlanPayload }>
     }
   };
   const Sign = plan.status === 'APPROVED' ? CirclePlay : CirclePause;
+  // 立即运行 is the user's own click: then nothing fell due.
+  const manual = plan.heldTurn?.trigger === 'manual';
   const word = pending ? '没有自动开始，等你点' : plan.status === 'APPROVED' ? '你点了开始' : '没有开始，你收起了';
   return (
     <MemberMessage
@@ -52,11 +54,11 @@ export const HeldTurnCard: React.FC<{ message: ChatMessage; plan: PlanPayload }>
       )}
     >
       <div className={`mt-1 rounded-2xl rounded-tl-md bg-ao-surface border px-4 py-3 space-y-2 text-ao-body text-ao-primary ${pending ? 'border-ao-strong' : 'border-ao-hairline'}`}>
-        {pending && <p className="text-ao-title leading-relaxed">到点了，这句话还没有开始：</p>}
+        {pending && <p className="text-ao-title leading-relaxed">{manual ? '你点了“立即运行”，这句话还没有开始：' : '到点了，这句话还没有开始：'}</p>}
         <blockquote className="pl-2 border-l-2 border-ao-strong text-ao-secondary whitespace-pre-wrap [overflow-wrap:anywhere]">{plan.originalGoal}</blockquote>
         {pending && (
           <>
-            <p>应用没法保证「{held}」只读不改，所以在你亲自点之前没有调用它，什么都没有做。</p>
+            <p>应用没法保证「{held}」只读不改，所以在你点“现在开始”之前没有调用它，什么都没有做。</p>
             <div role="group" aria-label="要不要开始这句话" aria-describedby={version !== 'same' ? gateId : undefined} data-focus-place tabIndex={-1}
               className="space-y-2 rounded-lg outline-none focus-visible:ring-2 focus-visible:ring-[color:var(--ao-focus-ring)]">
               <p className="text-ao-secondary">点“现在开始”，就和你自己现在发这句话一样，由「{supervisor.name || held}」处理，会调用模型，可能产生费用。</p>

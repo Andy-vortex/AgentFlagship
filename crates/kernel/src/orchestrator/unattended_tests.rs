@@ -123,7 +123,7 @@ async fn a_due_sentence_waits_on_a_card_until_the_user_clicks_that_card() {
     assert_eq!((&plan["status"], &plan["originMessageId"], &plan["originalGoal"]), (&json!("PENDING"), &json!(said), &json!(LIGHT)));
     assert_eq!(
         plan["heldTurn"],
-        json!({ "reason": NOT_READ_ONLY, "supervisorId": "codex", "supervisorName": card["senderName"] })
+        json!({ "reason": NOT_READ_ONLY, "trigger": "scheduled", "supervisorId": "codex", "supervisorName": card["senderName"] })
     );
     let content = card["content"].as_str().unwrap();
     assert!(content.contains(LIGHT) && content.contains("没法保证") && content.contains("现在开始"), "{content}");
@@ -263,7 +263,7 @@ async fn nothing_calls_the_sentence_a_plan() {
         [memory::status_report(&[], messages), memory::task_ledger(&[], messages, 5), memory::rolling_summary(None, &[card], 4000)]
     };
     let [report, ledger, summary] = said(&office.messages().await);
-    assert!(report.contains("1 句到点的话等你开始") && report.contains(LIGHT) && !report.contains("方案"), "{report}");
+    assert!(report.contains("1 句定时的话等你开始") && report.contains(LIGHT) && !report.contains("方案"), "{report}");
     assert!(ledger.contains("还没开始") && ledger.contains("等用户点") && !ledger.contains("同意"), "nobody said yes: {ledger}");
     assert!(ledger.contains("没有方案") && ledger.contains(LIGHT) && !ledger.contains("确认方案"), "{ledger}");
     assert!(summary.contains("还没开始，等用户点") && !summary.contains("方案"), "{summary}");
@@ -287,7 +287,7 @@ async fn nothing_calls_the_sentence_a_plan() {
     let id = id.await.unwrap();
     assert_eq!(office.session().await["planStatus"], "AWAITING_PLAN_APPROVAL");
     let [report, ..] = said(&office.messages().await);
-    assert!(report.contains("1 项待确认方案，1 句到点的话等你开始"), "{report}");
+    assert!(report.contains("1 项待确认方案，1 句定时的话等你开始"), "{report}");
     let cancel = format!("/api/sessions/{}/plan/cancel", office.session);
     let put_away = |plan: Value, id: Value| office.ask("POST", &cancel, json!({ "planId": plan, "messageId": id }));
     // A plan is what the supervisor waited with until now.
@@ -379,6 +379,37 @@ async fn a_member_waits_as_long_as_a_card_names_him() {
     assert_eq!(stands_as(&office, "codex").await, "RUNNING", "at work");
     assert_eq!(office.ask("DELETE", &format!("/api/sessions/{other}"), Value::Null).await.0, 200);
     assert_eq!(stands_as(&office, "codex").await, "RUNNING", "still at work");
+    office.end().await;
+}
+
+// 立即运行 is the user's own click: the card does not say that a time came.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_card_says_who_began_it() {
+    let office = Office::new("codex", vec![]).await;
+    for (trigger, says, not) in [
+        (crate::schedule::model::Trigger::Manual, "你点了“立即运行”", "到点了"),
+        (crate::schedule::model::Trigger::Scheduled, "到点了", "立即运行"),
+    ] {
+        let sid = office.session.clone();
+        let said = office.state.db.call(move |conn| {
+            let said = store::add_message(conn, &sid, ("user", "定时任务·早会"), "USER_TEXT", LIGHT)?;
+            let id = said["id"].as_str().unwrap().to_string();
+            conn.execute(
+                "INSERT OR IGNORE INTO schedules (id, session_id, name, content, spec_json, enabled, missed_policy, grace_minutes, next_run_at, created_at, updated_at)
+                 VALUES ('sch_1', ?, '早会', '你好', '{\"kind\":\"daily\",\"time\":\"09:00\"}', 1, 'skip', 0, 1, 1, 1)",
+                [&sid],
+            )?;
+            let posted = crate::schedule::store::Outcome::Posted { message_id: id.clone() };
+            crate::schedule::store::record(conn, "sch_1", trigger, 1, &posted, 1)?;
+            Ok(id)
+        });
+        let said = said.await.unwrap();
+        hold(&office.state, &office.session, ("codex", "小码"), LIGHT, &said).await.unwrap();
+        let card = office.cards().await.last().unwrap().clone();
+        assert_eq!(card["planPayload"]["heldTurn"]["trigger"], trigger.code());
+        let content = card["content"].as_str().unwrap();
+        assert!(content.starts_with(says) && !content.contains(not), "{content}");
+    }
     office.end().await;
 }
 
