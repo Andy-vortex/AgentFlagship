@@ -10,6 +10,7 @@ use serde_json::{Value, json};
 
 use super::over::{UNFILED, is_unfiled};
 use super::publish::{every, text};
+use super::said;
 
 /// Where a record has [`Theirs::notes`].
 pub(super) const NOTES: &str = "fileNotes";
@@ -46,6 +47,15 @@ pub(super) struct Note {
     pub rel: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub at: Option<PathBuf>,
+    /// The number of the error with which `at` could not be read.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub code: Option<i32>,
+}
+
+impl Note {
+    pub fn of(about: About, rel: String, at: Option<PathBuf>) -> Note {
+        Note { about, rel, at, code: None }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
@@ -185,7 +195,7 @@ impl Theirs {
         }
         let at = |which: About| {
             let each = about(which).filter_map(|note| note.at.as_ref().map(|at| (note, at.to_string_lossy())));
-            each.map(|(note, at)| format!("“{}”的在“{at}”", note.rel)).collect::<Vec<_>>().join("，")
+            each.map(|(note, at)| format!("“{}”的在“{at}”{}", note.rel, said::aside(note.code))).collect::<Vec<_>>().join("，")
         };
         let (backup, locked, lost) = (at(About::Backup), at(About::Locked), named(About::NoBackup));
         if !backup.is_empty() {

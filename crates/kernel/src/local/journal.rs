@@ -80,6 +80,9 @@ pub(crate) struct End {
     /// was is not known.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub locked: Option<String>,
+    /// The number of the error with which it cannot.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub locked_code: Option<i32>,
     /// It was set aside, and is not there: whoever took the folder away took it along, under this name.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub taken_along: Option<String>,
@@ -384,7 +387,12 @@ pub(crate) fn own(error: io::Error) -> io::Error {
 }
 
 pub(crate) fn is_own(error: &io::Error) -> bool {
-    error.get_ref().is_some_and(|error| error.is::<Own>())
+    inside_own(error).is_some()
+}
+
+/// What the system said of a file of the program's own.
+pub(crate) fn inside_own(error: &io::Error) -> Option<&io::Error> {
+    error.get_ref()?.downcast_ref::<Own>().map(|Own(error)| error)
 }
 
 /// Atomically replace `<dir>/journal.json`: write `<dir>/journal.json.tmp` (0600 on POSIX via

@@ -207,8 +207,14 @@ impl Writer {
         let mut held: Vec<&Change> = changes.iter().filter(|ch| matches!(ch.kind, OpKind::Modify | OpKind::Delete)).collect();
         let mut attempt = 0u32;
         loop {
-            held.retain(|ch| contain::volume::hold(&join_rel(root, ch.place())).is_err_and(|e| is_busy_error(&e)));
+            let mut first = None;
+            held.retain(|ch| {
+                let refused = contain::volume::hold(&join_rel(root, ch.place())).err().filter(is_busy_error);
+                first = first.take().or_else(|| refused.as_ref().and_then(io::Error::raw_os_error));
+                refused.is_some()
+            });
             if held.is_empty() || attempt >= self.tuning.busy_retries {
+                self.refused.set(self.refused.get().or(first));
                 return held.into_iter().map(|ch| ch.path.clone()).collect();
             }
             self.fire_wait(attempt as usize, root);
@@ -221,7 +227,10 @@ impl Writer {
     /// them. One that was in use for a moment only is left out, unless that goes for all of them.
     pub(crate) fn all_in_the_way(&self, req: &Request, unread: &[String]) -> Vec<String> {
         let held = self.not_free(&req.root, &req.changes);
-        let still = |ch: &Change| unread.contains(&ch.path) && content(&join_rel(&req.root, ch.place())).is_err();
+        let still = |ch: &Change| {
+            let unread = unread.contains(&ch.path).then(|| content(&join_rel(&req.root, ch.place())).err()).flatten();
+            unread.inspect(|error| self.note(error)).is_some()
+        };
         let all: Vec<String> = req.changes.iter().filter(|ch| held.contains(&ch.path) || still(ch)).map(|ch| ch.path.clone()).collect();
         if all.is_empty() { unread.to_vec() } else { all }
     }

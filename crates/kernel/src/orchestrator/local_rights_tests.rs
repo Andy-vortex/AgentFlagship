@@ -9,7 +9,11 @@ use super::local_run_tests::Fixture;
 use crate::local::writeback::{CrashPoint, TestHooks};
 use crate::util::{NoRight, Unreadable, test_dir};
 
-const CLOSED: &str = "系统不让程序在子文件夹“sub”里新建文件。多半是没有权限：请检查这个位置的权限，设了“拒绝”的要去掉；属于别的用户时，请那个用户或管理员来改。权限没问题的话，可能是被安全软件拦住了。";
+const CLOSED: &str = if cfg!(windows) {
+    "系统不让程序在子文件夹“sub”里新建文件。多半是没有权限（错误码 ERROR_ACCESS_DENIED(5)）：请检查这个位置的权限，设了“拒绝”的要去掉；属于别的用户时，请那个用户或管理员来改。权限没问题的话，可能是被安全软件拦住了。"
+} else {
+    "系统不让程序在子文件夹“sub”里新建文件。多半是没有权限（错误码 EACCES(13)）：请检查这个位置的权限，设了“拒绝”的要去掉；属于别的用户时，请那个用户或管理员来改。权限没问题的话，可能是被安全软件拦住了。"
+};
 /// By their ops: the member changed the first and the third, deleted the second, and made the fourth.
 const FILES: [&str; 4] = ["0.txt", "sub/a.txt", "sub/b.txt", "z.txt"];
 

@@ -19,6 +19,7 @@ mod receipt;
 pub mod registry;
 pub mod routes;
 mod rules;
+mod said;
 pub mod scan;
 pub mod settle;
 pub mod undo;

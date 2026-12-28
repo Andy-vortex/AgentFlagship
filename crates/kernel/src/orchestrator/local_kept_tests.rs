@@ -415,8 +415,9 @@ fn told_as_no_right(record: &Value, early: bool) {
     } else {
         "没有写回。已经写进去的，内容都恢复成写回之前的了：别的.txt（内容以外的，如修改时间、单独设的访问规则、附加数据流或扩展属性、压缩标记，不一定还在）。"
     };
+    let code = if cfg!(windows) { "ERROR_ACCESS_DENIED(5)" } else { "EACCES(13)" };
     assert!(
-        said.starts_with(&format!("{begins}系统不让程序读取“说明.txt”。多半是没有权限：请检查它和所在文件夹的权限")),
+        said.starts_with(&format!("{begins}系统不让程序读取“说明.txt”。多半是没有权限（错误码 {code}）：请检查它和所在文件夹的权限")),
         "{early}: {said}"
     );
     assert!(said.contains("设了“拒绝”的要去掉；属于别的用户时，请那个用户或管理员来改。"), "{early}: {said}");
@@ -522,6 +523,34 @@ async fn an_undo_that_was_taken_back_says_what_it_had_done() {
     );
     assert_eq!((read(f.user.join(FIRST)), read(f.user.join(SECOND))), ("成员写的一\n".into(), "成员写的二\r\n".into()));
     f.undo().await.unwrap();
+    f.finished().await;
+}
+
+// The user wrote in the first file while the undo was at the second one, which cannot be had. Where the old version is,
+// is told of the place where it stays: the next undo files what is left of this one.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_copy_that_an_undo_without_result_names_is_still_there_after_the_next_one() {
+    let f = Fixture::new("lp1r-undo-copy").await;
+    f.delivered(two).await;
+    f.click("publish").await.unwrap();
+    let first = f.user.join(FIRST);
+    f.faults(TestHooks {
+        fail_attempt: Some(Arc::new(move |k, _| {
+            (k == 1).then(|| {
+                std::fs::write(&first, "用户写的\n").unwrap();
+                std::io::Error::from_raw_os_error(if cfg!(windows) { 32 } else { 16 })
+            })
+        })),
+        ..Default::default()
+    });
+    let refused = f.undo().await.unwrap_err();
+    f.faults(TestHooks::default());
+    let (_, named) = refused.split_once(&format!("“{FIRST}”的在“")).unwrap_or_else(|| panic!("{refused}"));
+    let copy = PathBuf::from(named.split_once('”').unwrap().0);
+    assert_eq!(read(copy.clone()), "成员写的一\n", "{refused}");
+    f.undo().await.unwrap();
+    assert!(copy.is_file(), "moved since it was named: {refused}");
+    assert_eq!((read(f.user.join(FIRST)), read(copy)), ("用户写的\n".into(), "成员写的一\n".into()));
     f.finished().await;
 }
 

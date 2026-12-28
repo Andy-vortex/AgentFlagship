@@ -22,6 +22,23 @@ const FULL: i32 = if cfg!(windows) { 112 } else { 28 };
 const DENIED: i32 = if cfg!(windows) { 5 } else { 13 };
 const BROKEN: i32 = if cfg!(windows) { 1117 } else { 5 };
 const IN_USE: i32 = if cfg!(windows) { 32 } else { 16 };
+/// What the system says of a file that is [`Unreadable`].
+const SHUT: i32 = if cfg!(windows) { IN_USE } else { DENIED };
+
+/// How each of them is told: of which kind it is, and its number and name, by which its reason can be looked for.
+fn told(code: i32) -> &'static str {
+    match code {
+        FULL if cfg!(windows) => "空间不够，错误码 ERROR_DISK_FULL(112)",
+        FULL => "空间不够，错误码 ENOSPC(28)",
+        DENIED if cfg!(windows) => "没有权限，错误码 ERROR_ACCESS_DENIED(5)",
+        DENIED => "没有权限，错误码 EACCES(13)",
+        IN_USE if cfg!(windows) => "被占用，错误码 ERROR_SHARING_VIOLATION(32)",
+        IN_USE => "被占用，错误码 EBUSY(16)",
+        BROKEN if cfg!(windows) => "读写出错，错误码 ERROR_IO_DEVICE(1117)",
+        BROKEN => "读写出错，错误码 EIO(5)",
+        other => panic!("{other}"),
+    }
+}
 
 async fn fixture(label: &str) -> Fixture {
     let user = test_dir(&format!("{label}-user"));
@@ -125,8 +142,8 @@ async fn a_backup_that_is_in_use_is_named_and_not_said_to_be_lost() {
                     let at = backup.to_string_lossy();
                     says(
                         &said,
-                        &[&at, "现在读不了", "请关掉用着它的程序"],
-                        &["找不到了", "坏了", "不在了："],
+                        &[&at, "现在读不了", "请关掉用着它的程序", told(SHUT)],
+                        &["找不到了", "坏了", "不在了：", "磁盘报错"],
                         &format!("{context} {time}"),
                     );
                 }
@@ -179,7 +196,7 @@ async fn a_backup_that_is_in_use_at_the_end_is_not_said_to_be_lost_either() {
         for copy in [&pre, &untouched] {
             let copy: PathBuf = now.join(copy).components().collect();
             assert!(copy.is_file(), "{}", copy.display());
-            says(&said, &[&copy.to_string_lossy(), "没能核对"], &["丢了", "坏了", "找不到了"], &format!("{undoing}"));
+            says(&said, &[&copy.to_string_lossy(), "没能核对", told(SHUT)], &["丢了", "坏了", "找不到了"], &format!("{undoing}"));
         }
         assert_eq!(std::fs::read(&path).unwrap(), b"the user's");
         assert!(!f.user.join("sub/b.txt").exists());
@@ -201,8 +218,9 @@ async fn a_journal_that_cannot_be_written_is_not_blamed_on_the_users_files() {
                 refuse_writes(&project, skip, times, code);
                 let said = refused(&f, undoing).await;
                 refuse_writes(&project, 0, 0, code);
-                let number = format!("(os error {code})");
-                says(&said, &[OURS, &number, "满没满"], &["处理“", "请关掉", "权限", "占用", "其他程序打开"], &context);
+                let why = format!("{OURS}{}", told(code));
+                says(&said, &[&why, "满没满"], &["处理“"], &context);
+                says(&said.replace(&why, ""), &[], &["请关掉", "权限", "占用", "其他程序打开", "错误码"], &context);
                 if skip < 6 && times == 1 {
                     // Nothing was done to any of them.
                     says(&said, &[], &FILES, &context);
@@ -230,7 +248,9 @@ async fn a_journal_that_cannot_be_written_after_a_stop_is_told_as_that() {
                 refuse_writes(&project, 0, times, code);
                 let said = refused(&f, undoing).await;
                 refuse_writes(&project, 0, 0, code);
-                says(&said, &[OURS, &format!("(os error {code})")], &["请关掉", "权限", "占用"], &context);
+                let why = format!("{OURS}{}", told(code));
+                says(&said, &[&why], &[], &context);
+                says(&said.replace(&why, ""), &[], &["请关掉", "权限", "占用", "错误码"], &context);
                 again(&f, undoing).await;
                 assert_eq!((state(&f).as_str(), f.open_journals()), (if undoing { "oooo" } else { "nnnn" }, 0), "{context}");
                 f.finished().await;
@@ -292,7 +312,7 @@ async fn an_undo_stops_for_a_file_that_is_read_only_and_can_be_done_after_that()
 }
 
 // What a run that is cancelled says of a write-back that stopped in the middle: a program that has a file open is told
-// as that, and a disk that fails as that, with the number of the error.
+// as that, and a disk that fails as that, both with the number of the error.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_cancelled_run_says_what_really_stopped_it() {
     const CLOSE: &str = "请关掉正在用这些文件的程序";
@@ -316,12 +336,12 @@ async fn a_cancelled_run_says_what_really_stopped_it() {
             settle::recover_all(&f.state.data_dir, &f.state.db).await.unwrap();
             let later = f.run(RUN).await.unwrap()["writeBack"]["message"].as_str().unwrap().to_string();
             for (when, said) in [("live", live), ("later", later)] {
-                let (context, number) = (format!("{context}, {when}"), format!("(os error {code})"));
+                let context = format!("{context}, {when}");
                 says(&said, &["写回停在了半路", "0.txt"], &[], &context);
                 if code == IN_USE {
-                    says(&said, &[CLOSE], &[&number, "磁盘报错"], &context);
+                    says(&said, &[CLOSE, told(code)], &["磁盘报错"], &context);
                 } else {
-                    says(&said, &["磁盘报错：", &number], &[CLOSE, "占用", OURS], &context);
+                    says(&said, &[&format!("磁盘报错：{}", told(code))], &[CLOSE, "占用", OURS], &context);
                 }
             }
             f.faults(on(no_hard_links, None));
@@ -341,7 +361,7 @@ async fn a_folder_that_cannot_be_synced_is_told_with_the_error() {
     let sync = |_: &Path| Some(std::io::Error::from_raw_os_error(BROKEN));
     f.faults(TestHooks { fail_sync_dir: Some(Arc::new(sync)), ..on(true, None) });
     let said = f.click("publish").await.unwrap_err().message;
-    says(&said, &["磁盘报错：", &format!("(os error {BROKEN})")], &["请关掉", "权限", "占用"], "sync");
+    says(&said, &[&format!("磁盘报错：{}", told(BROKEN))], &["请关掉", "权限", "占用"], "sync");
     f.faults(on(true, None));
     f.click("publish").await.unwrap();
     assert_eq!((state(&f).as_str(), f.open_journals()), ("nnnn", 0));
@@ -408,6 +428,7 @@ async fn an_undo_without_a_backup_says_why_and_what_to_do() {
         let said = f.undo().await.unwrap_err();
         let at = format!("“{}”", backup.display());
         says(&said, &["没有撤销，你的文件夹保持原样。", "“sub/b.txt”", &at, reason, next], &["核对没有通过", "0.txt"], what);
+        assert_eq!(said.contains(told(SHUT)), what == "in use", "{what}: {said}");
         assert_eq!((state(&f).as_str(), f.open_journals()), ("nnnn", 0), "{what}");
         assert_eq!(f.run(RUN).await.unwrap()["writeBack"]["undo"], Value::Null, "{what}");
         drop(shut);
@@ -432,4 +453,59 @@ async fn a_file_that_an_undo_put_back_and_took_away_again_is_not_said_to_be_ther
     f.undo().await.unwrap();
     assert_eq!(state(&f), "oooo");
     f.finished().await;
+}
+
+// Nothing was done because of one of the user's files: another program has it, or the system does not let the program
+// have it, found before anything is touched or in the middle. Whoever has to find out why gets the number.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_file_that_cannot_be_had_is_told_with_the_number_of_the_error() {
+    for undoing in [false, true] {
+        for (code, late) in [(SHUT, false), (IN_USE, true), (DENIED, true)] {
+            let context = format!("undoing {undoing}, error {code}, late {late}");
+            let f = ready("lp1r-number", undoing, false).await;
+            let before = contents(&f.user);
+            let shut = if late {
+                let fail = move |k: usize, _| (k == 2).then(|| std::io::Error::from_raw_os_error(code));
+                f.faults(TestHooks { fail_attempt: Some(Arc::new(fail)), ..on(false, None) });
+                None
+            } else {
+                Some(Unreadable::new(&f.user.join("sub/b.txt")))
+            };
+            let said = refused(&f, undoing).await;
+            says(&said, &["sub/b.txt", told(code).split_once('，').unwrap().1], &["os error"], &context);
+            if late {
+                says(&said, &[told(code)], &[], &context);
+            }
+            drop(shut);
+            f.faults(on(false, None));
+            assert_eq!((contents(&f.user), f.open_journals()), (before, 0), "{context}: {said}");
+            again(&f, undoing).await;
+            assert_eq!(state(&f), if undoing { "oooo" } else { "nnnn" }, "{context}");
+            f.finished().await;
+        }
+    }
+}
+
+// The same of one that stopped in the middle and could not be taken back: by the click itself, by the next one, and by
+// a record that was stored.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_file_that_cannot_be_put_back_is_told_with_the_number_of_the_error() {
+    for undoing in [false, true] {
+        let f = ready("lp1r-stuck", undoing, false).await;
+        f.faults(on(false, Some(CrashPoint::AfterMovedAside(2))));
+        refused(&f, undoing).await;
+        let fail = |_: usize, _| Some(std::io::Error::from_raw_os_error(IN_USE));
+        f.faults(TestHooks { fail_attempt: Some(Arc::new(fail)), ..on(false, None) });
+        for time in 1..=2 {
+            let said = refused(&f, undoing).await;
+            says(&said, &["请关掉正在用这些文件的程序", told(IN_USE)], &["磁盘报错", "os error"], &format!("undoing {undoing} {time}"));
+        }
+        let record = f.run(RUN).await.unwrap()["writeBack"].clone();
+        let stored = if undoing { &record["undo"]["message"] } else { &record["message"] };
+        says(stored.as_str().unwrap(), &[told(IN_USE)], &[], "stored");
+        f.faults(on(false, None));
+        again(&f, undoing).await;
+        assert_eq!((state(&f).as_str(), f.open_journals()), (if undoing { "oooo" } else { "nnnn" }, 0), "{undoing}");
+        f.finished().await;
+    }
 }
