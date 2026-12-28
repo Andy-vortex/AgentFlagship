@@ -166,6 +166,40 @@ async fn a_file_moved_away_out_of_sight_is_not_forgotten() {
     }
 }
 
+// Another folder is where the one of the user was, with the same files as after the write-back: it says nothing of the
+// undo, which did its part elsewhere.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_link_in_place_of_the_folder_says_nothing_of_the_undo() {
+    let (f, _, _, id) = two("lm3r3-link", Harm::NoFolder).await;
+    let (aside, other) = (f.user.with_extension("unplugged"), crate::util::test_dir("lm3r3-other"));
+    std::fs::rename(&*f.user, &aside).unwrap();
+    std::fs::write(other.join("别的.txt"), "第二轮\n").unwrap();
+    crate::util::dir_link(&f.user, &other);
+    f.restart().await;
+    let undo = f.write_back_of(LATER).await["undo"].clone();
+    assert_eq!((&undo["id"], &undo["state"]), (&json!(id), &json!("writing")), "{undo}");
+    assert!(undo["message"].as_str().unwrap().contains(UNSEEN), "{undo}");
+    std::fs::remove_dir(&*f.user).or_else(|_| std::fs::remove_file(&*f.user)).unwrap();
+    std::fs::rename(&aside, &*f.user).unwrap();
+    assert!(f.new_plan("plan_c").await.unwrap_err().contains(UNKNOWN));
+    f.finished().await;
+}
+
+// A file is there again by the user's hand, and the one that was moved away still lies next to it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_new_file_in_its_place_does_not_hide_the_one_moved_away() {
+    let (f, _, _, id) = two("lm3r3-anew", Harm::NoFolder).await;
+    std::fs::write(f.user.join("别的.txt"), THEIRS).unwrap();
+    f.restart().await;
+    let undo = f.write_back_of(LATER).await["undo"].clone();
+    assert_eq!((&undo["id"], &undo["state"]), (&json!(id), &json!("writing")), "{undo}");
+    for (rel, _) in folder(&f).1 {
+        assert!(undo["message"].as_str().unwrap().contains(&rel), "{undo}");
+    }
+    assert!(f.new_plan("plan_c").await.unwrap_err().contains(UNKNOWN));
+    f.finished().await;
+}
+
 // The conversation has the only way on: it stays until the undo is over, one way or the other, or the project is gone.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_conversation_with_an_open_undo_is_not_deleted() {

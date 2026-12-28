@@ -791,9 +791,7 @@ pub(super) fn after(place: &Place, record_id: &str, undo: &Value, fate: Option<&
         // What was said of it names every file: there is nothing to add.
         Some(Fate::Unreadable) | None if lost::is_told(undo) => undo.clone(),
         Some(Fate::Unreadable) if !place.folder_there() => {
-            let now = open(format!("{UNSEEN}{}请把文件夹接回来，程序会重新核对。", named(place, record_id)));
-            let said = if is_unseen(undo) { String::new() } else { text(&now, "message").to_string() };
-            return (now, said);
+            open(format!("{UNSEEN}{}请把文件夹接回来，程序会重新核对。", named(place, record_id)))
         }
         Some(Fate::Unreadable) => {
             let seen = lost::seen_without_journal(place, record_id, id);

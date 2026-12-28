@@ -11,11 +11,11 @@
 //!   ([`nothing_unknown`]) until an undo is done, or the user says that the folder is to stay as it is ([`leave`]).
 //!
 //! The journal may be gone with its folder, and then only what is next to the files tells of the undo
-//! ([`Traces::begun`]): that is no less unknown. Another write-back of the project is not undone either as long as
+//! ([`Traces::untouched`]): that is no less unknown. Another write-back of the project is not undone either as long as
 //! there is one like that ([`others_first`]): the file it had moved away would pass for one the user took away.
 //!
 //! What cannot be seen now is no answer. While the folder is away, or a file, its folder or the record cannot be read,
-//! an undo that may have begun stays open; it is looked at again once they are there ([`Traces::begun`], [`known`]).
+//! an undo that may have begun stays open; it is looked at again once they are there ([`known`]).
 //!
 //! Nothing of the user's folder is deleted here: what is still there under a name of the program is only named.
 
@@ -98,24 +98,18 @@ struct Beside {
 }
 
 fn beside(root: &Path, rel: &str) -> Vec<Beside> {
-    listed(root, rel).unwrap_or_default()
-}
-
-/// The same; `None`: the folder of `rel` is not there, or cannot be looked through now.
-fn listed(root: &Path, rel: &str) -> Option<Vec<Beside>> {
     if drift::behind_a_link(root, rel) {
-        return None;
+        return Vec::new();
     }
     let dir = below(root, above(rel));
-    let entries = fs::read_dir(&dir).and_then(|entries| entries.collect::<io::Result<Vec<_>>>()).ok()?;
-    let names = entries.into_iter().map(|entry| entry.file_name().to_string_lossy().into_owned());
+    let names = fs::read_dir(&dir).into_iter().flatten().flatten().map(|entry| entry.file_name().to_string_lossy().into_owned());
     let mut names: Vec<String> = names.filter(|name| is_our_name(name)).collect();
     names.sort_unstable();
     let one = |name: String| {
         let path = dir.join(&name);
         Beside { rel: if above(rel).is_empty() { name } else { format!("{}/{name}", above(rel)) }, blob: blob(&path), path }
     };
-    Some(names.into_iter().map(one).collect())
+    names.into_iter().map(one).collect()
 }
 
 /// Whether what `change` is to write is there and whole.
@@ -198,23 +192,13 @@ impl Traces {
         beside(&self.root, rel).iter().any(|one| one.blob.is_some() && one.blob == op.new_hash)
     }
 
-    /// Whether the folder has something of an undo in it, though there is no journal of one. `None`: a part of it
-    /// cannot be seen now, and the rest has nothing.
-    fn begun(&self) -> Option<bool> {
-        let mut unseen = false;
-        for op in self.ops.iter().filter(|op| op.old_hash != op.new_hash) {
-            let now = drift::look(&self.root, &op.path);
-            if matches!(&now, Now::Is(blob) if *blob == op.old_hash) || self.moved_aside(&op.path) {
-                return Some(true);
-            }
-            unseen |= match now {
-                Now::Is(Some(_)) => false,
-                // It may lie next to its place, where nobody can look, or in a file that cannot be read or is damaged.
-                Now::Is(None) => listed(&self.root, &op.path).is_none_or(|all| !all.is_empty()),
-                Now::NoFile | Now::Unreadable => true,
-            };
-        }
-        if unseen { None } else { Some(false) }
+    /// Every file was there to be seen, and none has anything of an undo: it has what the write-back or the user put
+    /// there. One that is not there may have been moved away, and what it was moved to be out of sight, damaged or gone.
+    fn untouched(&self) -> bool {
+        self.ops.iter().filter(|op| op.old_hash != op.new_hash).all(|op| match drift::look(&self.root, &op.path) {
+            Now::Is(blob) if blob == op.new_hash || blob.is_some() && blob != op.old_hash => !self.moved_aside(&op.path),
+            _ => false,
+        })
     }
 
     /// Whose doing it is that the file of `change`, which an undo is to replace, is not there. `None`: the user's.
@@ -348,8 +332,8 @@ pub(super) fn known(place: &Place, record: &Value, found: Option<Fate>) -> Optio
         return found;
     }
     // Without the record of the write-back nobody knows what the files were before it.
-    let nothing = || Traces::of(place, text(record, "id"), &[]).is_some_and(|traces| traces.begun() == Some(false));
-    (is_told(undo) || !place.folder_there() || !nothing()).then_some(Fate::Unreadable)
+    let untouched = || Traces::of(place, text(record, "id"), &[]).is_some_and(|traces| traces.untouched());
+    (is_told(undo) || !place.folder_there() || !untouched()).then_some(Fate::Unreadable)
 }
 
 /// The files of other write-backs since that of `run` whose record nobody can read, or whose undo was not brought to
