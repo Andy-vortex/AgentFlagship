@@ -83,7 +83,7 @@ async fn write(State(state): State<Shared>, headers: HeaderMap, body: Body) -> A
 /// position that is gone, go off (`unreadable::switch_off`). `?repair=true`: also when the switch takes no
 /// writing (`unreadable::repair_switch`). Only a click of the user sends either. No event: there may be no
 /// organization to send.
-async fn switch_off(State(state): State<Shared>, Query(query): Query<SwitchOffQuery>) -> ApiResult<StatusCode> {
+pub(super) async fn switch_off(State(state): State<Shared>, Query(query): Query<SwitchOffQuery>) -> ApiResult<StatusCode> {
     match query.repair.as_deref() {
         None | Some("false") => state.db.call(unreadable::switch_off).await?,
         Some("true") => state.db.call(unreadable::repair_switch).await?,
@@ -93,8 +93,8 @@ async fn switch_off(State(state): State<Shared>, Query(query): Query<SwitchOffQu
 }
 
 #[derive(Deserialize)]
-struct SwitchOffQuery {
-    repair: Option<String>,
+pub(super) struct SwitchOffQuery {
+    pub(super) repair: Option<String>,
 }
 
 /// `GET /api/org/presets` → `OrgPresetCatalog`.

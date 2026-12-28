@@ -4,7 +4,7 @@ use serde_json::{Value, json};
 use super::diagnose::{Agent, Supervised, diagnose, error_codes};
 use super::effective::Applied;
 use super::model::Draft;
-use super::routes::{ENFORCEABLE, bring_in, current, edit, preview};
+use super::routes::{self, ENFORCEABLE, SwitchOffQuery, bring_in, current, edit, preview};
 use super::store::{self, OrgError};
 use super::unreadable::switch_off;
 use crate::orchestrator::exit_confirm::test_state;
@@ -750,4 +750,52 @@ async fn no_request_without_a_list_changes_a_stored_multiplier() {
         assert_eq!(status, StatusCode::OK, "round {round}: {answer}");
     }
     assert!(refused > 100 && saved > 100 && anew > 50, "{refused} {saved} {anew}");
+}
+
+/// The code of the click on `关掉限制`, or of the one on `修好开关并关掉限制`.
+async fn click(state: &Shared, repair: Option<&str>) -> Option<&'static str> {
+    let query = SwitchOffQuery { repair: repair.map(str::to_string) };
+    routes::switch_off(axum::extract::State(state.clone()), axum::extract::Query(query)).await.err().map(|error| error.code.unwrap())
+}
+
+// A save that could not switch the limits off tells the way out, and only the question for it sets anything aside.
+#[tokio::test]
+async fn a_switch_that_takes_no_writing_is_told_by_the_save_and_mended_only_when_asked_for() {
+    let (_dir, state) = test_state("org-switch-routes");
+    sql(&state, "UPDATE org_settings SET enforced = 1").await;
+    sql(&state, "CREATE TRIGGER t BEFORE UPDATE ON org_settings BEGIN SELECT RAISE(ABORT, 'x'); END").await;
+    let mut body = request(&state).await;
+    body["enforced"] = json!(false);
+    let error = edit(&state, body.to_string().as_bytes(), true).await.unwrap_err();
+    assert_eq!((error.status, error.code), (StatusCode::CONFLICT, Some("ORG_SWITCH_DAMAGED")), "{}", error.message);
+
+    // As the page finds it, it is a position that is gone.
+    let gone = "PRAGMA foreign_keys = OFF;
+        INSERT INTO org_members (agent_id, position_id, limits_json, created_at, updated_at) VALUES ('codex', 'pos.gone', '{}', 1, 1)";
+    state.db.call(move |conn| Ok(conn.execute_batch(gone)?)).await.unwrap();
+    for repair in [None, Some("false")] {
+        assert_eq!(click(&state, repair).await, Some("ORG_SWITCH_DAMAGED"), "{repair:?}");
+        assert!(stored(&state).await.draft.enforced);
+    }
+    assert_eq!(click(&state, Some("yes")).await, Some("INVALID_ORG"));
+    assert!(stored(&state).await.draft.enforced);
+    assert_eq!(click(&state, Some("true")).await, None);
+    assert!(!stored(&state).await.draft.enforced);
+}
+
+// Who could be another member may do nothing, so the check counts on neither of them.
+#[test]
+fn nobody_counts_on_members_who_cannot_be_told_apart() {
+    let org = store::load(&crate::util::test_conn("org-check-twins")).unwrap().draft;
+    let codes = |ids: &[&str]| -> Vec<String> {
+        let agents: Vec<Agent> = ids.iter().map(|id| agent(id)).collect();
+        let sessions = [Supervised { session_id: "s".into(), agent_id: ids[0].into() }];
+        diagnose(&org, &agents, &sessions).iter().map(|d| d["code"].as_str().unwrap().to_string()).collect()
+    };
+    assert_eq!(codes(&["qwen", "codex"]), [""; 0]);
+    let twins = codes(&["qwen", "Qwen"]);
+    for code in ["NO_SUPERVISOR_ELIGIBLE", "CURRENT_SUPERVISOR_NOT_ELIGIBLE", "NO_REVIEWER_PATH", "NO_EXECUTOR_FOR_ROLE", "MEMBER_ID_CLASH"]
+    {
+        assert!(twins.iter().any(|c| c == code), "{code}: {twins:?}");
+    }
 }

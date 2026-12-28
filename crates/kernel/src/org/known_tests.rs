@@ -378,3 +378,27 @@ async fn an_import_compares_with_the_old_rows_as_the_page_shows_them() {
         "{org}"
     );
 }
+
+// Limits nobody can read are limits: the row that has them counts, for a salary too.
+#[test]
+fn a_row_whose_limits_cannot_be_read_restricts() {
+    let conn = crate::util::test_conn("org-known-odd-limits");
+    conn.execute_batch(
+        "INSERT INTO org_members (agent_id, limits_json, created_at, updated_at) VALUES ('Qwen', '{\"maxTasksPerRun\":\"x\"}', 1, 1), ('qwen', '{}', 1, 1)",
+    )
+    .unwrap();
+    assert_eq!(stored_id(&conn, "qwen").unwrap().as_deref(), Some("Qwen"));
+    conn.execute("UPDATE org_members SET limits_json = '{}'", []).unwrap();
+    assert_eq!(stored_id(&conn, "qwen").unwrap().as_deref(), Some("qwen"));
+}
+
+// While nobody can say who the members are, nobody can say that no two look alike.
+#[test]
+fn without_the_list_of_members_nobody_is_let_through() {
+    let conn = crate::util::test_conn("org-known-no-list");
+    conn.execute_batch("PRAGMA foreign_keys = OFF; UPDATE org_settings SET enforced = 1; ALTER TABLE custom_agents RENAME TO elsewhere")
+        .unwrap();
+    assert_eq!(Applied::now(&conn).map(drop).unwrap_err().code, Some("ORG_UNREADABLE"));
+    conn.execute("UPDATE org_settings SET enforced = 0", []).unwrap();
+    assert!(!Applied::now(&conn).unwrap().in_force(), "off is off");
+}
