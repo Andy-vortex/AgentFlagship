@@ -56,8 +56,15 @@ async fn read(State(state): State<Shared>) -> ApiResult<Response> {
 pub(super) async fn current(state: &Shared, enforceable: bool) -> ApiResult<Value> {
     let agents = agents(state).await?;
     let read = move |conn: &mut Connection| {
-        let org = known::settled_org(unreadable::load(conn, enforceable)?, &ids(&agents));
-        Ok(snapshot(&org, &agents, &supervised(conn)?, enforceable))
+        let stored = unreadable::load(conn, enforceable)?;
+        let old = known::old_rows(&stored.draft, &ids(&agents));
+        let mut shown = snapshot(&known::settled_org(stored, &ids(&agents)), &agents, &supervised(conn)?, enforceable);
+        for (id, message) in old {
+            let mut one = diagnose::finding("MEMBER_OLD_ROWS", message);
+            one["agentIds"] = json!([id]);
+            shown["diagnostics"].as_array_mut().expect("a list").push(one);
+        }
+        Ok(shown)
     };
     state.db.call(read).await
 }
@@ -85,6 +92,11 @@ async fn switch_off(State(state): State<Shared>, Query(query): Query<SwitchOffQu
     Ok(StatusCode::NO_CONTENT)
 }
 
+#[derive(Deserialize)]
+struct SwitchOffQuery {
+    repair: Option<String>,
+}
+
 /// `GET /api/org/presets` → `OrgPresetCatalog`.
 async fn presets() -> Response {
     ([(header::CONTENT_TYPE, "application/json")], PRESETS).into_response()
@@ -92,11 +104,6 @@ async fn presets() -> Response {
 
 /// `PUT /api/org` without the socket side: the status and body of the answer, and the event to
 /// send (only after a real change, once it is committed).
-#[derive(Deserialize)]
-struct SwitchOffQuery {
-    repair: Option<String>,
-}
-
 pub(super) async fn edit(state: &Shared, bytes: &[u8], enforceable: bool) -> ApiResult<(StatusCode, Value, Option<Value>)> {
     let mut request = match parse_json(bytes, "组织架构参数无效", "INVALID_ORG").map_err(|_| shape("")).and_then(parse) {
         Ok(request) => request,
@@ -114,6 +121,7 @@ pub(super) async fn edit(state: &Shared, bytes: &[u8], enforceable: bool) -> Api
                 may_enforce(old, new, &acknowledge, enforceable, |draft| diagnose::diagnose(draft, &agents, &sessions))?;
                 pay::confirmed(old, new, &pay_changes).map_err(OrgError::PayNotConfirmed)
             };
+            let off = enforceable && !draft.enforced;
             let done = store::replace(conn, revision, draft, allow);
             let done = unreadable::explained(conn, enforceable, done)?;
             let done = if off { unreadable::or_still_on(conn, done)? } else { done };
@@ -122,7 +130,6 @@ pub(super) async fn edit(state: &Shared, bytes: &[u8], enforceable: bool) -> Api
         .await?;
     answer(outcome, renamed)
 }
-            let off = enforceable && !draft.enforced;
 
 /// The status and body for what `store::replace` did, and the event after a real change. The answer
 /// alone says which ids of the request were stored under the member's own (`renamedMembers`).
@@ -165,8 +172,16 @@ async fn export(State(state): State<Shared>, Query(query): Query<ExportQuery>) -
         Some("false") => false,
         Some(_) => return Err(ApiError::bad_request("members 应是 true 或 false", "INVALID_ORG")),
     };
-    let document = state.db.call(move |conn| Ok(transfer::export(&unreadable::load(conn, ENFORCEABLE)?.draft, members))).await?;
-    Ok(json_response(StatusCode::OK, document))
+    Ok(json_response(StatusCode::OK, export_file(&state, members).await?))
+}
+
+/// One row for each member, as the page shows them: a file with two could not be brought in again.
+pub(super) async fn export_file(state: &Shared, members: bool) -> ApiResult<Value> {
+    let agents = agents(state).await?;
+    let file = move |conn: &mut Connection| {
+        Ok(transfer::export(&known::settled(&unreadable::load(conn, ENFORCEABLE)?.draft, &ids(&agents)), members))
+    };
+    state.db.call(file).await
 }
 
 /// A request that carries an export file as text: at worst every byte of it is escaped to two. The

@@ -79,7 +79,7 @@ test('S4: ORG_ROUTES defines the eight organization endpoints with unique method
 
 test('S5: ORG_DIAGNOSTIC_SEVERITY covers every ORG_DIAGNOSTIC_CODES entry with expected severity', () => {
   assert.deepEqual(Object.keys(ORG_DIAGNOSTIC_SEVERITY).sort(), [...ORG_DIAGNOSTIC_CODES].sort());
-  const warnCodes = new Set(['NO_EXECUTOR_FOR_ROLE', 'SUBTREE_EMPTY', 'UNKNOWN_MEMBER', 'UNKNOWN_MCP_TOOL']);
+  const warnCodes = new Set(['NO_EXECUTOR_FOR_ROLE', 'SUBTREE_EMPTY', 'UNKNOWN_MEMBER', 'UNKNOWN_MCP_TOOL', 'MEMBER_OLD_ROWS']);
   for (const code of ORG_DIAGNOSTIC_CODES) {
     assert.equal(ORG_DIAGNOSTIC_SEVERITY[code], warnCodes.has(code) ? 'warn' : 'error');
   }

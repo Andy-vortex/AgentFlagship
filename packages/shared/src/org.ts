@@ -279,10 +279,16 @@ export const ORG_DIAGNOSTIC_CODES = [
   'UNKNOWN_MEMBER',
   'UNKNOWN_MCP_TOOL',
   'POSITION_LOST',
+  'MEMBER_ID_CLASH',
+  'MEMBER_OLD_ROWS',
 ] as const;
 export type OrgDiagnosticCode = (typeof ORG_DIAGNOSTIC_CODES)[number];
 export type OrgDiagnosticSeverity = 'error' | 'warn';
-/** ext-roles.md 5.4. REPORTS_CYCLE is never found: a write, a check and an import refuse a cycle with 400 INVALID_ORG. */
+/**
+ * ext-roles.md 5.4. REPORTS_CYCLE is never found: a write, a check and an import refuse a cycle with 400 INVALID_ORG.
+ * MEMBER_ID_CLASH: members there really are whose ids are the same but for case; neither may do anything while limits hold.
+ * MEMBER_OLD_ROWS (GET /api/org alone): what is stored for a member was written otherwise than under its own id.
+ */
 export const ORG_DIAGNOSTIC_SEVERITY: Readonly<Record<OrgDiagnosticCode, OrgDiagnosticSeverity>> = {
   NO_SUPERVISOR_ELIGIBLE: 'error',
   CURRENT_SUPERVISOR_NOT_ELIGIBLE: 'error',
@@ -294,6 +300,8 @@ export const ORG_DIAGNOSTIC_SEVERITY: Readonly<Record<OrgDiagnosticCode, OrgDiag
   UNKNOWN_MEMBER: 'warn',
   UNKNOWN_MCP_TOOL: 'warn',
   POSITION_LOST: 'error',
+  MEMBER_ID_CLASH: 'error',
+  MEMBER_OLD_ROWS: 'warn',
 };
 
 export interface OrgDiagnostic {

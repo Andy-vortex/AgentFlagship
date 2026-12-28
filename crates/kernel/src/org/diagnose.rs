@@ -11,7 +11,7 @@ use super::model::{Draft, Grants, Member, Position, TaskRole, USER_NODE};
 
 /// `ORG_DIAGNOSTIC_SEVERITY`, in the order the findings are listed. `REPORTS_CYCLE` is never found
 /// in a stored organization: a write with a circle is refused.
-pub const SEVERITY: [(&str, &str); 10] = [
+pub const SEVERITY: [(&str, &str); 12] = [
     ("NO_SUPERVISOR_ELIGIBLE", "error"),
     ("CURRENT_SUPERVISOR_NOT_ELIGIBLE", "error"),
     ("NO_REVIEWER_PATH", "error"),
@@ -22,6 +22,8 @@ pub const SEVERITY: [(&str, &str); 10] = [
     ("UNKNOWN_MEMBER", "warn"),
     ("UNKNOWN_MCP_TOOL", "warn"),
     ("POSITION_LOST", "error"),
+    ("MEMBER_ID_CLASH", "error"),
+    ("MEMBER_OLD_ROWS", "warn"),
 ];
 
 /// A member of the current list, as far as the findings need it.
@@ -41,7 +43,7 @@ pub struct Supervised {
     pub agent_id: String,
 }
 
-fn finding(code: &str, message: String) -> Value {
+pub(super) fn finding(code: &str, message: String) -> Value {
     let severity = SEVERITY.iter().find(|(known, _)| *known == code).expect("listed").1;
     json!({ "code": code, "severity": severity, "message": message })
 }
@@ -54,15 +56,19 @@ pub fn error_codes(diagnostics: &[Value]) -> Vec<&str> {
 }
 
 pub fn diagnose(org: &Draft, agents: &[Agent], sessions: &[Supervised]) -> Vec<Value> {
-    let row = |id: &str| -> Option<&Member> { known::row(&org.members, id) };
+    let ids: Vec<&str> = agents.iter().map(|a| a.id.as_str()).collect();
+    let twins = known::twins_among(&ids);
+    let row = |id: &str| -> Option<&Member> { known::row(&org.members, id, &twins) };
     let position = |id: &str| -> Option<&Position> {
         let held = row(id)?.position_id.as_deref()?;
         org.positions.iter().find(|p| p.id == held)
     };
     // A position that is not there (only after an edit by hand) allows nothing, as in `effective`.
     let is_lost = |id: &str| row(id).is_some_and(|m| m.position_id.is_some()) && position(id).is_none();
+    // Neither may a member who could be another one.
+    let is_out = |id: &str| known::is_twin(&twins, id) || is_lost(id);
     // No position, no restriction.
-    let allows = |id: &str, permission: fn(&Grants) -> bool| !is_lost(id) && position(id).is_none_or(|p| permission(&p.grants));
+    let allows = |id: &str, permission: fn(&Grants) -> bool| !is_out(id) && position(id).is_none_or(|p| permission(&p.grants));
     let mut found = Vec::new();
 
     let present: Vec<&Agent> = agents.iter().filter(|a| a.installed).collect();
@@ -101,7 +107,7 @@ pub fn diagnose(org: &Draft, agents: &[Agent], sessions: &[Supervised]) -> Vec<V
         let writes = matches!(role, TaskRole::Implement | TaskRole::Docs);
         let takes = |a: &&&Agent| {
             a.workspace
-                && !is_lost(&a.id)
+                && !is_out(&a.id)
                 && position(&a.id).is_none_or(|p| p.grants.roles.contains(&role) && (p.grants.can_write || !writes))
         };
         if present.iter().find(takes).is_none() {
@@ -118,7 +124,7 @@ pub fn diagnose(org: &Draft, agents: &[Agent], sessions: &[Supervised]) -> Vec<V
         let is_reviewer = |a: &Agent| reviewers.iter().any(|r| r.id == a.id);
         let mut doers = present
             .iter()
-            .filter(|a| a.workspace && !is_reviewer(a) && !is_lost(&a.id) && position(&a.id).is_none_or(|p| !p.grants.roles.is_empty()));
+            .filter(|a| a.workspace && !is_reviewer(a) && !is_out(&a.id) && position(&a.id).is_none_or(|p| !p.grants.roles.is_empty()));
         if doers.any(|a| rank(a) <= highest) {
             found.push(finding("REVIEWER_RANK_UNSATISFIABLE", "没有一位能复核的成员职级高过所有干活的人，复核会一直受阻。".into()));
         }
@@ -163,6 +169,19 @@ pub fn diagnose(org: &Draft, agents: &[Agent], sessions: &[Supervised]) -> Vec<V
         lost.sort_unstable();
         let mut one = finding("POSITION_LOST", "有成员的职位在组织架构里找不到了。限制生效时他们什么都不能做，请重新给他们选职位。".into());
         one["agentIds"] = json!(lost);
+        found.push(one);
+    }
+
+    if !twins.is_empty() {
+        // The list has the members the user added last, and only those can be given another id.
+        let mut told = Vec::new();
+        for (at, id) in twins.iter().enumerate().filter(|(at, id)| !twins[at + 1..].iter().any(|later| known::same(later, id))) {
+            let others: Vec<String> = twins[..at].iter().filter(|o| known::same(o, id)).map(|o| format!("“{o}”")).collect();
+            told.push(format!("{}和“{id}”是不同的成员，请改“{id}”：把这位成员删掉，再重新添加一次，就会有新的编号", others.join("、")));
+        }
+        let message = format!("有成员的编号一样，或者只差大小写，程序分不清谁是谁，限制生效时他们什么都不能做。{}。", told.join("；"));
+        let mut one = finding("MEMBER_ID_CLASH", message);
+        one["agentIds"] = json!(twins);
         found.push(one);
     }
     found

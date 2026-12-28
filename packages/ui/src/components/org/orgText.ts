@@ -100,7 +100,9 @@ const IN_EFFECT: OrgStateText = {
 
 /** A finding as it is told on the page: the kernel knows the members by id only, so who it is about is added here. */
 export function findingText(finding: Pick<OrgDiagnostic, 'code' | 'message' | 'agentIds'>, nameOf: (agentId: string) => string): string {
-  const who = finding.code === 'POSITION_LOST' ? finding.agentIds ?? [] : [];
+  const who = finding.code === 'POSITION_LOST' || finding.code === 'MEMBER_ID_CLASH' ? finding.agentIds ?? [] : [];
+  // Two ids that look alike: which of them is who.
+  if (who.length && finding.code === 'MEMBER_ID_CLASH') return `${finding.message}${who.map((id) => `“${id}”是 ${nameOf(id)}`).join('，')}。`;
   return who.length ? `${finding.message}找不到职位的是：${who.map(nameOf).join('、')}。` : finding.message;
 }
 

@@ -49,6 +49,9 @@ pub struct Company {
     positions: Vec<Held>,
     /// The members about whom something is said.
     members: Vec<Seat>,
+    /// The members whose ids are the same, or differ in case alone ([`known::twins`]): nobody can say which of them is meant.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    twins: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -348,6 +351,8 @@ pub struct Refusal {
     position_name: Option<String>,
     /// The position of the member is not there any more; with G2, the one of somebody who worked on the run.
     lost: bool,
+    /// So `lost`, but because its id is another member's too but for case; with G2 likewise.
+    twin: bool,
     /// With G2 and `lost`: who they are.
     whose: Vec<String>,
     /// Today's organization would allow it; the one the run began under does not.
@@ -370,9 +375,9 @@ impl Refusal {
         let what = match &self.position_name {
             _ if self.lost && self.rule == Rule::G2 => {
                 let whose = if self.whose.is_empty() { String::new() } else { format!("（{}）", quoted(&self.whose)) };
-                format!("这一轮干活的人里，有人的职位在组织架构里找不到了{whose}，比不出职级，不能由“{name}”复核")
+                format!("这一轮干活的人里，有人的{}{whose}，比不出职级，不能由“{name}”复核", lost_words(self.twin))
             }
-            _ if self.lost => format!("“{name}”的职位在组织架构里找不到了，不知道它允许什么，所以没有放行"),
+            _ if self.lost => format!("“{name}”的{}，不知道它允许什么，所以没有放行", lost_words(self.twin)),
             _ if matches!(self.rule, Rule::G1 | Rule::G2) => format!("“{name}”{words}"),
             Some(position) => {
                 let own = if matches!(self.rule, Rule::P10 | Rule::P12) { "或个人限制" } else { "" };
@@ -395,6 +400,11 @@ impl Refusal {
         json!({ "taskId": task_id, "agentId": self.agent_id, "rule": self.rule.as_str(), "positionId": self.position_id,
                 "message": self.message(name) })
     }
+}
+
+/// Why it is not known what a member may do.
+pub(super) fn lost_words(twin: bool) -> &'static str {
+    if twin { "编号和另一位成员一样，或者只差大小写，分不清是谁" } else { "职位在组织架构里找不到了" }
 }
 
 /// Names as a sentence lists them.
@@ -557,13 +567,16 @@ impl Company {
                 }
             })
             .collect();
-        Some(Company { rules: draft.rules, positions, members })
+        Some(Company { rules: draft.rules, positions, members, twins: Vec::new() })
     }
 
     /// The member's row however its id was written in it (`known::row`): in data from before a write put it right,
     /// or in the record of a run from then.
     fn seat(&self, agent_id: &str) -> Option<&Seat> {
         let own = self.members.iter().find(|m| m.agent_id == agent_id);
+        if self.is_twin(agent_id) {
+            return own;
+        }
         own.or_else(|| self.members.iter().find(|m| known::same(&m.agent_id, agent_id)))
     }
 
@@ -573,10 +586,14 @@ impl Company {
         self.positions.iter().find(|p| p.id == held)
     }
 
+    fn is_twin(&self, agent_id: &str) -> bool {
+        known::is_twin(&self.twins, agent_id)
+    }
+
     /// The member holds a position that is not there (only after an edit by hand: deleting one clears it
-    /// from its members). What it forbade is not known, so it allows nothing.
+    /// from its members), or could be either of two. What is forbidden is not known, so nothing is allowed.
     fn is_lost(&self, agent_id: &str) -> bool {
-        self.seat(agent_id).is_some_and(|s| s.position_id.is_some()) && self.position(agent_id).is_none()
+        self.is_twin(agent_id) || self.seat(agent_id).is_some_and(|s| s.position_id.is_some()) && self.position(agent_id).is_none()
     }
 
     /// The position's grants narrowed by the member's own limits (P10 to P12, ruling Q7).
@@ -610,6 +627,9 @@ impl Company {
     /// G1: `agent_id` reports to `leader`, directly or through others. Nobody is below itself. Takes
     /// one step per row at most, so a circle (a write refuses it) ends too.
     fn is_below(&self, leader: &str, agent_id: &str) -> bool {
+        if self.is_twin(leader) || self.is_twin(agent_id) {
+            return false;
+        }
         let mut at = agent_id;
         for _ in 0..self.members.len() {
             match self.seat(at).and_then(|s| s.reports_to.as_deref()) {
@@ -630,6 +650,7 @@ impl Company {
             position_id: position.map(|p| p.id.clone()),
             position_name: position.map(|p| p.name.clone()),
             lost: self.is_lost(agent_id),
+            twin: self.is_twin(agent_id),
             whose: Vec::new(),
             since_start: false,
             way_unknown: false,
@@ -736,8 +757,11 @@ fn is_stored(run: &Value) -> bool {
 impl Applied {
     /// For what does not belong to a run: choosing a supervisor, planning, advice, approving.
     pub fn now(conn: &Connection) -> ApiResult<Applied> {
-        let draft = draft_now(conn).map_err(unreadable::refused)?;
-        Ok(Applied { now: draft.as_ref().and_then(Company::of), ..Applied::default() })
+        let mut now = draft_now(conn).map_err(unreadable::refused)?.as_ref().and_then(Company::of);
+        if let Some(company) = &mut now {
+            company.twins = known::twins(conn).map_err(unreadable::refused)?;
+        }
+        Ok(Applied { now, ..Applied::default() })
     }
 
     /// For a run: `run` is its stored record, just read with `runs::get_run`, and is looked at only while
@@ -772,6 +796,11 @@ impl Applied {
     /// Whether the member holds a position that cannot be found now.
     pub(super) fn is_lost(&self, agent_id: &str) -> bool {
         self.now.as_ref().is_some_and(|c| c.is_lost(agent_id))
+    }
+
+    /// Whether that is because its id is another member's too but for case, now or when the run began.
+    pub(super) fn is_twin(&self, agent_id: &str) -> bool {
+        self.each().any(|c| c.is_twin(agent_id))
     }
 
     /// Whether it could not be found when the run began, which stays so whatever is changed since.
@@ -814,7 +843,7 @@ impl Applied {
         let name = clean(name, 40);
         let why = match company.position(agent_id) {
             Some(position) => format!("“{name}”的职位“{}”不允许用{what}", clean(&position.name, model::POSITION_NAME.1)),
-            None => format!("“{name}”的职位在组织架构里找不到了，不知道它允不允许用{what}，所以没有放行"),
+            None => format!("“{name}”的{}，不知道它允不允许用{what}，所以没有放行", lost_words(company.is_twin(agent_id))),
         };
         Some(format!("{why}。可以在“设置 → 团队 → 组织架构”里改。"))
     }
@@ -849,7 +878,8 @@ impl Applied {
                     whose.push(e.to_string());
                 }
             }
-            Refusal { lost: refusal.lost || !whose.is_empty(), whose, ..refusal }
+            let twin = whose.iter().any(|e| self.is_twin(e));
+            Refusal { lost: refusal.lost || !whose.is_empty(), twin, whose, ..refusal }
         })
     }
 

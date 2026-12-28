@@ -81,11 +81,15 @@ pub fn start_facts(state: &AppState, conn: &Connection, ways: &[(String, Way)], 
             listed.or_else(|| t["agentId"].as_str())
         });
         let named = locked.values().filter_map(Value::as_str);
-        let gone = names(&agents, [supervisor].into_iter().chain(named).chain(first).filter(|id| lost(id)));
+        let ids: Vec<&str> = [supervisor].into_iter().chain(named).chain(first).filter(|id| lost(id)).collect();
+        let gone = names(&agents, ids.iter().copied());
         if !gone.is_empty() {
+            let twin = ids.iter().any(|id| org.is_twin(member(&agents, id)));
+            let mend = if twin { "看体检里说的要改哪一个" } else { "重新选一个职位" };
             let why = format!(
-                "这一轮没有开始：{}的职位在组织架构里找不到了，不知道允许做什么。请在“设置 → 团队 → 组织架构”里重新选一个职位，或者关掉职位限制，然后再试一次。",
-                effective::quoted(&gone)
+                "这一轮没有开始：{}的{}，不知道允许做什么。请在“设置 → 团队 → 组织架构”里{mend}，或者关掉职位限制，然后再试一次。",
+                effective::quoted(&gone),
+                effective::lost_words(twin)
             );
             return Err(ApiError::conflict(why, Some(POSITION_LOST_CODE)));
         }
@@ -100,7 +104,15 @@ pub fn start_facts(state: &AppState, conn: &Connection, ways: &[(String, Way)], 
 /// reviews it) could not be found already. Mending the position does not change what the run began under,
 /// so the sentence says what does help.
 pub fn held_up(org: &Applied, agents: &[Value], members: &[&str]) -> Option<String> {
-    let gone = names(agents, members.iter().copied().filter(|id| org.began_lost(id)));
+    let ids: Vec<&str> = members.iter().copied().filter(|id| org.began_lost(id)).collect();
+    let gone = names(agents, ids.iter().copied());
+    if ids.iter().any(|id| org.is_twin(id)) {
+        return Some(format!(
+            "这一轮开始时，{}的{}，不知道允许做什么，所以没有放行。这一轮只认开始时的规定，现在改编号也不会放开它。可以在“设置 → 团队 → 组织架构”里关掉职位限制；或者按体检说的改好，再重新规划，开新的一轮。",
+            effective::quoted(&gone),
+            effective::lost_words(true)
+        ));
+    }
     (!gone.is_empty()).then(|| {
         format!(
             "这一轮开始时，{}的职位就已经在组织架构里找不到了，不知道允许做什么，所以没有放行。这一轮只认开始时的规定，现在重新选职位也不会放开它。可以在“设置 → 团队 → 组织架构”里关掉职位限制；或者重新选好职位，再重新规划，开新的一轮。",

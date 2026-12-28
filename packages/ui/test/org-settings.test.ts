@@ -391,6 +391,7 @@ test('a position that is gone: it is no "no position", the finding says who, and
   const names: Record<string, string> = { a: '小码', b: '小双' };
   const finding = { message: '有人的职位在组织架构里找不到了。', agentIds: ['a', 'b'] };
   assert.equal(findingText({ ...finding, code: 'POSITION_LOST' }, (id) => names[id]), '有人的职位在组织架构里找不到了。找不到职位的是：小码、小双。');
+  assert.equal(findingText({ code: 'MEMBER_ID_CLASH', message: '分不清。', agentIds: ['a', 'b'] }, (id) => names[id]), '分不清。“a”是 小码，“b”是 小双。');
   assert.equal(findingText({ ...finding, code: 'UNKNOWN_MEMBER' }, (id) => names[id]), finding.message);
   assert.equal(findingText({ message: '甲', code: 'POSITION_LOST' }, (id) => id), '甲', 'an answer without the ids');
 

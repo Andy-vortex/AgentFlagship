@@ -8261,6 +8261,8 @@ components:
             - "UNKNOWN_MEMBER"
             - "UNKNOWN_MCP_TOOL"
             - "POSITION_LOST"
+            - "MEMBER_ID_CLASH"
+            - "MEMBER_OLD_ROWS"
         severity:
           enum:
             - "error"
@@ -9682,6 +9684,8 @@ components:
               - "UNKNOWN_MEMBER"
               - "UNKNOWN_MCP_TOOL"
               - "POSITION_LOST"
+              - "MEMBER_ID_CLASH"
+              - "MEMBER_OLD_ROWS"
         payChanges:
           type: "array"
           items:

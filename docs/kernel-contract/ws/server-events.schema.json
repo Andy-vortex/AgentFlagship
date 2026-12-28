@@ -1984,7 +1984,9 @@
             "REPORTS_CYCLE",
             "UNKNOWN_MEMBER",
             "UNKNOWN_MCP_TOOL",
-            "POSITION_LOST"
+            "POSITION_LOST",
+            "MEMBER_ID_CLASH",
+            "MEMBER_OLD_ROWS"
           ]
         },
         "severity": {
@@ -3300,10 +3302,10 @@
                     1,
                     2,
                     3,
+                    12,
                     4,
                     6,
-                    8,
-                    12
+                    8
                   ]
                 },
                 "minute": {
