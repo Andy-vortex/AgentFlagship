@@ -478,7 +478,11 @@ with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_
         trouble = lambda code, message='': dict(code=code, message=message)
         gone = dict(state='notThere', message='原来的位置找不到这个文件夹了：可能被移动、改名或删除，也可能是它所在的磁盘没挂上，或者换了盘符。')
         unplugged = dict(state='diskAway', message='文件夹所在的磁盘或网络位置（E:）现在没连上：可能没插好、没挂上，或者换了盘符。文件夹不一定有问题，接好后再重新读取就行。')
-        # name: (step, inspection, project, report, volume[, folder])
+        place = 'D:\\资料\\.agenthub\\local\\0123456789ab'
+        renamed = f'上次移除这个项目停在了半路：程序里保存的那一份现在叫 0123456789ab.deleting，在 {place}.deleting，里面的文件都还在'
+        half = f'上次移除这个项目时删到一半停下了：程序里保存的那一份只剩一部分，现在叫 0123456789ab.deleting，在 {place}.deleting'
+        aside = dict(path=place + '\\set-aside\\20261228-070000-1a2b', files=7, names=['草稿.txt', '章节/一.md', '说明.txt'])
+        # name: (step, inspection, project, report, volume[, folder[, set aside]])
         states = {
             'no-git': ('noGit', dict(gitAvailable=False, gitVersion=None), None, None, None),
             'old-git': ('noGit', dict(gitAvailable=False, gitVersion='2.17.1'), None, None, None),
@@ -501,7 +505,9 @@ with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_
             'report-stale': ('report', {}, project(problem=trouble('LOCAL_FOLDER_UNREADABLE')), full, {**volume, 'writeBack': 'no', 'fileSystem': 'exFAT'}),
             'report-gone': ('report', {}, project(problem=trouble('LOCAL_FOLDER_MISSING')), plain, None, gone),
             'report-unplugged': ('report', {}, project(), plain, None, unplugged),
-            'report-half-deleted': ('report', {}, project(status='FAILED', problem=trouble('LOCAL_PROJECT_DELETE_FAILED')), None, None),
+            'report-half-deleted': ('report', {}, project(status='FAILED', problem=trouble('LOCAL_PROJECT_DELETE_FAILED', half)), None, None),
+            'report-renamed': ('report', {}, project(problem=trouble('LOCAL_PROJECT_REMOVAL_STOPPED', renamed)), plain, None),
+            'report-aside': ('report', {}, project(), plain, None, dict(state='there', message=None), [aside]),
             'offline': ('checking', None, None, None, None),
         }
         now = {}
@@ -535,7 +541,8 @@ with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_
                 return route.fulfill(json={**look, **inspection, 'project': shown if shown and not shown['hasCopy'] else None})
             if route.request.url.endswith('/api/local-projects') and route.request.method == 'POST':
                 return route.fulfill(status=202, json=dict(project=shown))
-            return route.fulfill(json=dict(project=shown, report=shown_report, volume=disk or volume, defaultRules=skipped, folder=folder))
+            return route.fulfill(json=dict(project=shown, report=shown_report, volume=disk or volume, defaultRules=skipped, folder=folder,
+                                           setAside=now['state'][6] if len(now['state']) > 6 else []))
 
         page.route(re.compile(r'/api/local-projects(/inspect|/0123456789ab)?$'), answer)
         LUMA = """el => {
@@ -610,6 +617,17 @@ with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_
                         expect(page.get_by_test_id('local-folder-refresh')).to_be_enabled()
                     if name == 'report-unplugged':
                         expect(body).not_to_contain_text('删除')
+                    if name == 'report-aside':
+                        told = page.get_by_test_id('local-set-aside')
+                        expect(told).to_contain_text(aside['path'])
+                        expect(told.locator('svg')).to_have_count(1)
+                    if name in ('report-half-deleted', 'report-renamed'):
+                        told = page.get_by_test_id('local-folder-problem')
+                        expect(told).to_contain_text(state[2]['problem']['message'])
+                        expect(told.locator('svg')).to_have_count(1)
+                        expect(page.get_by_test_id('local-folder-refresh')).to_have_text('重新读取文件夹')
+                        expect(page.get_by_test_id('local-folder-remove')).to_have_text('移除这个项目')
+                        expect(body).not_to_contain_text('成员看到的还是之前的内容')
                     if name == 'report-half-deleted':
                         # The user agreed to it before: nothing goes on by that, they are asked about what is left.
                         expect(body).to_contain_text('软件不会自己接着删')
