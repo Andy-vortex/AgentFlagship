@@ -332,7 +332,11 @@ impl Worktrees {
         }
         let all = fs::read_dir(&dir).and_then(|all| all.map(|entry| entry.map(|entry| entry.path())).collect::<Result<Vec<_>, _>>());
         let mut all = all.map_err(|e| format!("有的内容读不了：{e}"))?;
-        all.sort_by_key(|path| !path.to_string_lossy().ends_with(GOING));
+        // The worst there can be: Windows lists by name and other systems do not, which no test here would show.
+        #[cfg(test)]
+        all.sort_by(|a, b| b.cmp(a));
+        // The others in the order in which the user is told of them: not every file system has one of its own.
+        all.sort_by_cached_key(|path| (!path.to_string_lossy().ends_with(GOING), path.clone()));
         Ok(all)
     }
 

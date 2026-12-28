@@ -409,6 +409,28 @@ async fn a_refusal_in_the_last_moment_leaves_the_list_as_it_was() {
     assert_eq!(serde_json::to_value(list.entries().unwrap()).unwrap(), serde_json::to_value(before).unwrap());
 }
 
+/// They go in the order in which the user is told of them, whatever order the folder lists them in (`entries_of` turns it
+/// round in tests); what a stop left half deleted goes before them.
+#[tokio::test]
+async fn they_go_by_name_whatever_order_they_are_listed_in() {
+    let place = Place::new("wd-order").await;
+    let mut names = Vec::new();
+    for name in ["t3", "t1", "t2", "t9"] {
+        names.push(place.dir(name).await);
+    }
+    names.sort();
+    let left = place.trees.left_by("s1").await.unwrap();
+    assert_eq!(left.iter().map(|one| one.path.clone()).collect::<Vec<_>>(), names);
+    let half = names[3].with_file_name(format!("t9{GOING}"));
+    fs::rename(&names[3], &half).unwrap();
+    let listed = [&half, &names[0], &names[1], &names[2]].map(|path| path.clone());
+    assert_eq!(place.trees.entries_of("s1").unwrap(), listed);
+    fs::rename(&half, &names[3]).unwrap();
+    let told: Vec<_> = left.into_iter().map(|one| (one.clone(), yes(&one))).collect();
+    let given = place.trees.give_up("s1", &told).await;
+    assert!(given.refusal().is_none() && given.gone == names, "{given:?}");
+}
+
 /// After the first one that cannot go no other one goes, and how many were not touched is said.
 #[tokio::test]
 async fn after_one_that_cannot_go_the_others_are_left_alone() {
@@ -420,7 +442,8 @@ async fn after_one_that_cannot_go_the_others_are_left_alone() {
     let told: Vec<_> = left.into_iter().map(|one| (one.clone(), yes(&one))).collect();
     let given = place.trees.give_up("s1", &told).await;
     assert!(dirs.iter().all(|dir| dir.exists()) && given.gone.is_empty() && given.spared == 2, "{given:?}");
-    assert!(dirs[0].join("late.txt").exists() && given.refusal().is_some_and(|said| said.contains("里面又变了")));
+    assert!(dirs[0].join("late.txt").exists(), "the first by name is the first to go: {given:?}");
+    assert!(given.refusal().is_some_and(|said| said.contains("里面又变了")), "{given:?}");
 }
 
 /// Not all of it was seen: what was is told, and that there may be more.
