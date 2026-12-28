@@ -154,6 +154,38 @@ test('a job matrix that misses, repeats or misspells a shard is refused', () => 
   assert.throws(() => rustKernelJob('jobs:\n'), /no rust-kernel job/);
 });
 
+// The two steps that only look at the machine (scripts/ci-sample.ps1), whole: nothing else may hide in them.
+const sampleStep = (name, when, mode) => `      - name: ${name}
+        if: ${when}
+        continue-on-error: true
+        timeout-minutes: 2
+        shell: pwsh
+        run: scripts/ci-sample.ps1 ${mode} "$env:RUNNER_TEMP/ci-sample"
+`;
+const SAMPLING = [
+  sampleStep('Start to sample the machine', "runner.os == 'Windows'", 'start'),
+  sampleStep('Print the samples of the machine', "always() && runner.os == 'Windows'", 'stop'),
+];
+const unsampled = text => SAMPLING.reduce((rest, step) => rest.replace(step, ''), text);
+
+test('nothing of ci.yml may fail unnoticed but the two steps that sample the machine, before and after all tests', () => {
+  const text = workflow.replace(/^ *#.*\n/gm, '');
+  let sampled = 0;
+  for (const job of text.split(/^jobs:\n/m)[1].split(/^(?= {2}[\w-]+:\n)/m)) {
+    const name = /^ {2}([\w-]+):\n/.exec(job)?.[1];
+    assert.doesNotMatch(unsampled(job), /continue-on-error|ci-sample/, name);
+    if (!job.includes('ci-sample')) continue;
+    sampled++;
+    const [before, during, after, ...more] = job.split(new RegExp(SAMPLING.map(s => s.replace(/[\\^$.|?+()[\]{}]/g, '\\$&')).join('|')));
+    assert.ok(after !== undefined && more.length === 0, name);
+    // Everything that builds or tests lies between them, and no later step may ask how they ended: they have no id.
+    const tests = /cargo (build|test|clippy|fmt)|kernel-unit\.mjs|test:kernel-rs|--test /;
+    assert.doesNotMatch(before.split(/^ {4}steps:\n/m)[1] + after, tests, name);
+    assert.match(during, tests, name);
+  }
+  assert.equal(sampled, 2);
+});
+
 test('the steps of rust-kernel run once for each system: unsplit, or in the core shard', () => {
   const job = rustKernelJob(workflow);
   const conditionOf = command => {
@@ -171,7 +203,7 @@ test('the steps of rust-kernel run once for each system: unsplit, or in the core
   assert.equal(conditionOf('cargo test --locked -p agentflagship-kernel'), '${{ !matrix.shard }}');
   assert.equal(conditionOf('node scripts/kernel-unit.mjs --shard ${{ matrix.shard }}'), '${{ matrix.shard }}');
   assert.equal(conditionOf('node scripts/kernel-unit.mjs --check'), "runner.os == 'Linux'");
-  assert.doesNotMatch(job, /continue-on-error/);
+  assert.doesNotMatch(unsampled(job), /continue-on-error/);
 });
 
 test('the command: exit 0 on a good list, exit 1 on a bad one and on bad arguments', t => {

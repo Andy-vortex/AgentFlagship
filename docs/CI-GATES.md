@@ -51,6 +51,7 @@
 
 - `pnpm test:kernel-rs` 不在 `pnpm test` 里，单独运行。它先编译 Rust 内核发布版，再逐个运行 `packages/kernel-conformance/test/` 下的所有接口测试文件（每文件均有超时保护，CI 用 `--shard` 分片并行）。
 - Rust 内核自己的测试在 Windows 上的分片只写在 `scripts/kernel-unit.mjs` 的 `SHARDS` 里，`ci.yml` 只写分片的名字。Linux 任务用 `node scripts/kernel-unit.mjs --check`、每个 Windows 分片在开跑前，都会拿 `cargo test -- --list` 的结果核对：每条测试恰好属于一片，`ci.yml` 里每片恰好一个任务，否则失败。macOS 用同样的七片，每片一步，只有 `core-runs` 和 `core-git` 合成一步（见下文）。新加顶层模块时，把它写进 `SHARDS` 里的一片；没写时测试仍会在 `core` 里跑，但这道检查会失败。`orchestrator::` 里新加的模块也一样：必须写进 `ORCHESTRATOR_RUNS`（整轮运行、跑得慢的，归 `core-runs` 片）、`ORCHESTRATOR_GIT`（专测 git 出错、变慢、不在的，归 `core-git`）或 `ORCHESTRATOR_CORE`（归 `core`），否则这道检查和 `scripts/kernel-unit.test.mjs` 都会失败；名字以三个名单里某一项或 `local_` 开头的算已经写了。已有模块里新加的慢测试，检查看不出来。
+- `rust-kernel` 和 `rust-kernel-conformance` 的 Windows 任务从编译前到测试结束，后台每 3 秒记一行机器状态：CPU、等待运行的线程数、可用内存、还没写盘的缓存、各盘的队列和读写量、Defender（`MsMpEng`）用掉的 CPU、最忙的几个进程；结束后打印在“Print the samples of the machine”这一步的日志里。它是给“整台机器停住几十秒，正在跑的命令撞上时限”留证据的：测试失败时，拿失败的时刻去对这份记录（时间都是 UTC）。`gap_s` 明显大于 3，说明采样器自己也停住了。记录由 `scripts/ci-sample.ps1` 完成，只看不改；全部 `ci.yml` 里只有它的两步可以带 `continue-on-error`，`scripts/kernel-unit.test.mjs` 看着这一条。
 - 所有测试文件必须全部通过（平台专属用例按平台规则跳过）。
 - 本地运行需要先装好 Rust（版本见 `rust-toolchain.toml`）。
 

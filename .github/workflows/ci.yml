@@ -223,6 +223,15 @@ jobs:
             ~/.cargo/registry/cache
             target
           key: rust-debug-v2-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}
+      # What the machine is busy with from here to the end of the tests, for the days on which it stands still for a
+      # minute and a test meets its time limit (scripts/ci-sample.ps1). It decides nothing: only these two steps of
+      # the job may fail without it, and nothing about the tests or their limits depends on them.
+      - name: Start to sample the machine
+        if: steps.scope.outputs.skip != 'true' && (runner.os == 'Windows')
+        continue-on-error: true
+        timeout-minutes: 2
+        shell: pwsh
+        run: scripts/ci-sample.ps1 start "$env:RUNNER_TEMP/ci-sample"
       - if: ${{ steps.scope.outputs.skip != 'true' && (!matrix.shard || matrix.shard == 'core') }}
         run: cargo fmt --all --check
       # Every test binary that the steps below run, so that they only have to run it. Apart from them, because
@@ -252,6 +261,12 @@ jobs:
         run: cargo test --locked -p agentflagship-kernel --features fault-injection --test fatal_exit
       - if: ${{ steps.scope.outputs.skip != 'true' && (!matrix.shard || matrix.shard == 'core') }}
         run: cargo test --locked -p contain
+      - name: Print the samples of the machine
+        if: steps.scope.outputs.skip != 'true' && (always() && runner.os == 'Windows')
+        continue-on-error: true
+        timeout-minutes: 2
+        shell: pwsh
+        run: scripts/ci-sample.ps1 stop "$env:RUNNER_TEMP/ci-sample"
       # Only the integration branches write this cache, by far the largest one: another branch cannot read
       # what a block branch saved, a block branch seldom ran twice before it was gone, and the 1.6 GB of each
       # pushed the caches of the integration branches out of the repository's 10 GB (docs/CI-GATES.md).
@@ -350,6 +365,13 @@ jobs:
             ~/.cargo/registry/cache
             target
           key: rust-release-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}
+      # As in rust-kernel.
+      - name: Start to sample the machine
+        if: steps.scope.outputs.skip != 'true' && (runner.os == 'Windows')
+        continue-on-error: true
+        timeout-minutes: 2
+        shell: pwsh
+        run: scripts/ci-sample.ps1 start "$env:RUNNER_TEMP/ci-sample"
       # Apart from the suite, so that the phase of `macos` can save its cache before the first case runs.
       - name: Build the Rust kernel (release)
         if: steps.scope.outputs.skip != 'true'
@@ -368,6 +390,12 @@ jobs:
       - name: Isolated macOS disk image with the real Rust kernel
         if: steps.scope.outputs.skip != 'true' && (runner.os == 'macOS' && startsWith(matrix.shard, '1/'))
         run: pnpm --filter @agent-office/desktop test:mac-image
+      - name: Print the samples of the machine
+        if: steps.scope.outputs.skip != 'true' && (always() && runner.os == 'Windows')
+        continue-on-error: true
+        timeout-minutes: 2
+        shell: pwsh
+        run: scripts/ci-sample.ps1 stop "$env:RUNNER_TEMP/ci-sample"
 
   # Builds the unpacked desktop app (no installer) with the Rust kernel inside and starts that
   # kernel from the packaged layout: binary present and executable, health, UI with CSP, token
