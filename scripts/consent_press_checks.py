@@ -274,6 +274,42 @@ def check_presses(f):
     seed(('pending',)); (x, y), = in_sight(f.button(0, ALLOW))
     click(x, y - 20); click(x, y)
     taken('pressed on the text 20 px above, then on the button', 'r0')
+    # 7. The window was behind another one: it is seen anew, and the hand comes anew. The mouse was over the other window.
+    AWAY = '这个窗口刚刚才回到前面'
+    tell = lambda name: page.evaluate("(name) => window.dispatchEvent(new Event(name))", name)
+    asked = lambda yes: page.evaluate("(yes) => { if (yes) delete document.hasFocus; else document.hasFocus = () => false; }", yes)
+    for told in (True, False):
+        for how in ('mouse', 'touch') if told else ('mouse',):
+            for gap in (0, 100, 300):
+                seed(('pending',), ('pending',)); (x, y), = in_sight(f.button(1, ALLOW))
+                if told:
+                    tell('blur')
+                asked(False); page.clock.run_for(1500); freeze(); asked(True)
+                if told:
+                    tell('focus')
+                drawn(gap); (click if how == 'mouse' else tap)(x, y)
+                refused(f'the window came back, {"" if told else "no event told of it, "}{how}, {gap} ms after', AWAY)
+                page.clock.resume()
+                if gap == 300:
+                    f.settle(); page.clock.run_for(2 * SEEN); x, y = box(f.button(1, ALLOW)); page.mouse.move(x + 3, y)
+                    click(x, y); taken('the same, looked at again and moved', 'r1')
+    seed(('pending',), ('pending',)); (x, y), = in_sight(f.button(1, ALLOW))
+    page.mouse.move(x, y, steps=3); asked(False); click(x, y)
+    refused('the window does not have the focus at the press, mouse', AWAY); asked(True)
+    for k in ('Enter', 'Space'):
+        for by_page in (True, False):
+            seed(('pending',), ('pending',)); in_sight()
+            f.button(1, ALLOW).focus() if by_page else f.tab_to(f.button(1, ALLOW))
+            page.clock.run_for(2 * SEEN)
+            page.keyboard.down(k) if k == 'Space' else page.evaluate("() => window.addEventListener('keydown', () => window.dispatchEvent(new Event('blur')), { once: true })")
+            if k == 'Space':
+                tell('blur'); page.keyboard.up(k)
+            else:
+                page.keyboard.press(k)
+            refused(f'{k} was down when the window went, the focus was moved by the {"page" if by_page else "user"}', AWAY)
+
+    page.set_viewport_size({'width': 1440, 'height': 1300})
+    assert not approved(), f.sent
     print(f'PASS {cells} cells: {wrong} wrong approvals, {right} right ones, all of them the first time', flush=True)
 
 

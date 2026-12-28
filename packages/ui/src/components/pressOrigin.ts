@@ -8,6 +8,9 @@
 // - The mouse went to it: when it last moved by itself, it pointed at this button. (A pen and a finger do not hover.)
 // - The last press at this place was on this button too, or it stood here already at that press, or the pointer has been
 //   away since: a hand that rests, and trembles, means what it pressed before.
+// - The window has been in front for SEEN. While it was behind another one nobody saw it, and the click that closed the other
+//   one may be the first of two: what was seen is seen anew, the hand has to come anew, and a key or a button that was down
+//   when the window went presses nothing. Where no event tells of it, the page is asked whether it has the focus.
 // - The focus went to it by a key that moves the focus (Tab, the arrows), for a press of Enter or Space.
 // - Between the press and the release none of this changed, and the release was on the button.
 // - Assistive technology that presses it without a key (a click with `detail` 0 and no key down) needs only that what it
@@ -37,7 +40,7 @@ export const SEEN = 500;
 const NAME = 'data-agrees-to';
 
 /** Why a press was not taken. */
-export type NotMeant = 'elsewhere' | 'came-under' | 'just-changed' | 'just-changed-key' | 'focus';
+export type NotMeant = 'elsewhere' | 'came-under' | 'just-changed' | 'just-changed-key' | 'focus' | 'away' | 'away-key';
 
 /** What there is to see of a button, from when on; another object as soon as any of it changes. `told`: since when it says the same, in sight or not. */
 interface Sight { name: string; text: string; at: number[]; open: boolean; frames: number; since: number | null; told: number | null }
@@ -45,10 +48,13 @@ interface Sight { name: string; text: string; at: number[]; open: boolean; frame
 const watched = new Map<HTMLElement, Sight>();
 /** Where the mouse was when it last moved by itself, on the screen, and the button it pointed at. */
 let hand: { x: number; y: number; on: string | null } | null = null;
+/** Since when the window is in front; null: it is not. */
+let front: number | null = null;
 /** The last press, until the pointer has been away. `on`: the button that every press at this place was on; null when one was on anything else. */
 let last: { x: number; y: number; at: number; on: string | null } | null = null;
 let press: { el: HTMLElement; sight: Sight | undefined; why: NotMeant | null } | null = null;
-let key: { key: string; down: boolean; el: HTMLElement | null; sight?: Sight; why: NotMeant | null } | null = null;
+/** `gone`: the window went while it was down, so that nobody may hear it come up; `heard`: the last time it was. */
+let key: { key: string; down: boolean; el: HTMLElement | null; sight?: Sight; why: NotMeant | null; gone?: boolean; heard: number } | null = null;
 /** What the focus is on, and what that stood for when the user moved it there; null: it came another way. */
 let focus: { el: HTMLElement; name: string | null } | null = null;
 let movesFocus = false;
@@ -87,8 +93,29 @@ function look(drawing = false): void {
   }
 }
 
+const inFront = () => document.hasFocus() && document.visibilityState !== 'hidden';
+
+/** What is in sight has to be seen anew: the window is another one, or was away. */
+function startAnew(): void {
+  for (const [el, was] of watched) watched.set(el, { ...was, frames: 0, since: null, told: null });
+}
+
+/** The window is in front again. Where the hand was before says nothing: it did something else meanwhile. */
+function comeBack(): void {
+  hand = null;
+  front = performance.now();
+  startAnew();
+}
+
+/** Some ways to the front and back tell of no event. */
+function checkFront(): void {
+  if (!inFront()) front = null;
+  else if (front === null) comeBack();
+}
+
 function everyFrame(): void {
-  look(true);
+  checkFront();
+  look(front !== null);
   frame = watched.size ? requestAnimationFrame(everyFrame) : 0;
 }
 
@@ -125,6 +152,7 @@ function leave(el: HTMLElement): void {
 
 function onMove(e: PointerEvent): void {
   if (e.pointerType !== 'touch' && e.pointerType !== 'pen') {
+    checkFront();
     // A browser also tells of a move when the page moved under a mouse that rests. Of the first one nobody can say.
     if (!hand || e.screenX !== hand.x || e.screenY !== hand.y) hand = { x: e.screenX, y: e.screenY, on: hand && pointedAt(e) };
   }
@@ -133,11 +161,20 @@ function onMove(e: PointerEvent): void {
 
 function onDown(e: PointerEvent): void {
   const el = agreeing(e.target), on = nameOf(el);
+  checkFront();
   look();
   const sight = el ? watched.get(el) : undefined, now = performance.now();
   const hovers = e.pointerType !== 'touch' && e.pointerType !== 'pen';
   const before = near(e) && last!.on !== on && !(sight && sight.since !== null && last!.at >= sight.since);
-  press = el && { el, sight, why: before ? 'elsewhere' : hovers && hand?.on !== on ? 'came-under' : hasBeenSeen(sight) ? null : 'just-changed' };
+  const why = (): NotMeant | null => {
+    if (!longEnough(front)) return 'away';
+    if (before) return 'elsewhere';
+    if (hovers && hand?.on !== on) return 'came-under';
+    return hasBeenSeen(sight) ? null : 'just-changed';
+  };
+  press = el && { el, sight, why: why() };
+  // One place of the mouse is known now: the next move is one.
+  if (hovers) hand ??= { x: e.screenX, y: e.screenY, on: null };
   if (!last || !near(e)) last = { x: e.clientX, y: e.clientY, at: now, on };
   else if (last.on !== on) last.on = null;
   else last.at = now;
@@ -162,15 +199,23 @@ function onKeyDown(e: KeyboardEvent): void {
   if (movesTheFocus(e)) movesFocus = true;
   if (!pressesButtons(e.key)) return;
   const el = agreeing(e.target);
-  if (e.repeat || (key?.down && key.key === e.key)) {
+  // One that was down when the window went may have come up elsewhere: only the browser's own word makes it a repeat.
+  if (e.repeat || (key?.down && !key.gone && key.key === e.key)) {
     // A key that was pressed elsewhere is still down: heldKeys.ts lets it do nothing here, and the next one should not either.
     if (el && key?.el !== el) leave(el);
-    key ??= { key: e.key, down: true, el: null, why: null };
+    key ??= { key: e.key, down: true, el: null, why: null, heard: 0 };
+    key.heard = performance.now();
     return;
   }
+  checkFront();
   look();
   const sight = el ? watched.get(el) : undefined;
-  key = { key: e.key, down: true, el, sight, why: !el || focus?.el !== el || focus.name !== nameOf(el) ? 'focus' : hasBeenSeen(sight) ? null : 'just-changed-key' };
+  const why = (): NotMeant | null => {
+    if (!longEnough(front)) return 'away-key';
+    if (!el || focus?.el !== el || focus.name !== nameOf(el)) return 'focus';
+    return hasBeenSeen(sight) ? null : 'just-changed-key';
+  };
+  key = { key: e.key, down: true, el, sight, why: why(), heard: performance.now() };
 }
 
 function onKeyUp(e: KeyboardEvent): void {
@@ -194,9 +239,17 @@ function onFocusGone(): void {
   if (document.hasFocus()) focus = null;
 }
 
+/** Whatever was down when the window went presses nothing, also when it is let go here later. */
 function onWindowGone(): void {
-  key = null;
+  front = null;
   movesFocus = false;
+  if (press) press.why = 'away';
+  if (key) Object.assign(key, { gone: true, why: 'away-key', heard: performance.now() });
+}
+
+function onWindowBack(): void {
+  if (inFront()) comeBack();
+  else onWindowGone();
 }
 
 let followedIn: Window | null = null;
@@ -214,6 +267,12 @@ export function followPresses(): void {
   window.addEventListener('focusout', onFocusGone, true);
   window.addEventListener('focusin', onFocus, true);
   window.addEventListener('blur', onWindowGone);
+  window.addEventListener('focus', onWindowBack);
+  window.addEventListener('pageshow', onWindowBack);
+  document.addEventListener('visibilitychange', onWindowBack);
+  document.addEventListener('fullscreenchange', onWindowBack);
+  // Also from and to the whole screen by the window's own button.
+  window.addEventListener('resize', startAnew);
 }
 
 followPresses();
@@ -228,6 +287,8 @@ function judge(el: HTMLElement, detail: number): NotMeant | null {
     if (!mine) return 'elsewhere';
     return mine.why ?? (mine.sight === sight ? null : 'just-changed');
   }
+  // A key that nobody heard come up elsewhere must not stand in the way of a screen reader for ever.
+  if (key?.gone && key.down && longEnough(key.heard)) key = null;
   if (key) return key.el !== el ? 'focus' : key.why ?? (key.sight === sight ? null : 'just-changed-key');
   return longEnough(sight?.told) ? null : 'just-changed';
 }
@@ -257,6 +318,8 @@ export function whyNot(why: NotMeant, not: string, what: string, button: string)
     'just-changed': `这里刚刚变了或移动过，这一下不算。请再看一眼${what}，然后重新点「${button}」。`,
     'just-changed-key': `这里刚刚变了或移动过，这一下不算。请再看一眼${what}，然后按 Tab 移到「${button}」上重新按。`,
     focus: `焦点不是用 Tab 键移到「${button}」上的，这一下不算。看清${what}，按 Tab 移过去再按。`,
+    away: `这个窗口刚刚才回到前面，这一下不算。请再看一眼${what}，动一下指针，再点「${button}」。`,
+    'away-key': `这个窗口刚刚才回到前面，这一下不算。请再看一眼${what}，然后按 Tab 移到「${button}」上重新按。`,
   };
   return `${not}：${said[why]}`;
 }

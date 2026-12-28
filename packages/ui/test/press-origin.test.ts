@@ -57,7 +57,9 @@ function at(x: number, y: number): PageElement {
   const all = [...document.documentElement.querySelectorAll('button, label'), ...document.documentElement.querySelectorAll('[data-focus-place]')];
   return all.find((el) => !el.hasAttribute('disabled') && holds(el, x, y)) ?? document.body;
 }
-Object.assign(document, { elementFromPoint: at, hasFocus: () => true });
+/** The window has the focus, which the page can ask at any time. */
+let focused = true;
+Object.assign(document, { elementFromPoint: at, hasFocus: () => focused, visibilityState: 'visible' });
 
 // ---- What a browser tells of the focus and of `disabled` ----
 const focusQuietly = proto.focus;
@@ -171,7 +173,7 @@ const focusOn = () => document.activeElement.getAttribute('data-testid') ?? docu
 const NOTHING: string[] = [];
 
 beforeEach(async () => {
-  sent = []; failing = false; held = null; scrolled = 0; cover = null; pressed = null;
+  sent = []; failing = false; held = null; scrolled = 0; cover = null; pressed = null; focused = true;
   // The mouse has been moved before, and is away from everything.
   move(900, 5); move(901, 5);
 });
@@ -503,6 +505,149 @@ test('「撤销」 is kept the same way, 「不执行」 is not: that can be tak
   button('b', '不执行').dispatchEvent(new PageEvent('click', { detail: 1 }));
   await settle();
   assert.deepEqual(sent, ['refuse b h-b']);
+});
+
+// ---- The window goes and comes back ----
+const tell = (type: string) => { window.dispatchEvent(new PageEvent(type)); };
+/** Another window is in front for a while, over this one. */
+function goes() { focused = false; tell('blur'); }
+function comes(ms = 0) { focused = true; tell('focus'); seen(ms); }
+const allow = (id: string) => button(id, '允许执行');
+
+test('a window that comes back to the front is seen anew: the second click of the hand that closed the other one allows nothing', async () => {
+  // How it comes back: told by an event of the window or of the page, or by none at all.
+  const ways: Record<string, () => void> = {
+    'blur and focus': () => { goes(); clock += 1500; focused = true; tell('focus'); },
+    'hidden and shown': () => {
+      Object.assign(document, { visibilityState: 'hidden' }); document.dispatchEvent(new PageEvent('visibilitychange')); clock += 1500;
+      Object.assign(document, { visibilityState: 'visible' }); document.dispatchEvent(new PageEvent('visibilitychange'));
+    },
+    'from the whole screen': () => { document.dispatchEvent(new PageEvent('fullscreenchange')); },
+    'pageshow': () => tell('pageshow'),
+    'only that it came was told': () => tell('focus'),
+    'the page was only asked': () => { focused = false; frame(); clock += 1500; focused = true; frame(); },
+    'asked at the press only': () => { focused = false; pointer('pointerdown', 900, 5, 'mouse'); focused = true; },
+  };
+  for (const [name, back] of Object.entries(ways)) {
+    for (const kind of ['mouse', 'touch'] as const) {
+      for (const ms of [0, 100, 300]) {
+        sent = [];
+        await sets('a', 'b');
+        const [x, y] = spot('a');
+        move(300, 300); move(x, y); clock += 5000;
+        back(); seen(ms);
+        if (kind === 'mouse') { move(x + 1, y); move(x, y); }
+        await press(x, y, kind);
+        assert.deepEqual(sent, NOTHING, `${name}, ${kind}, ${ms} ms after`);
+        assert.equal(said(), whyNot('away', '没有允许', '命令', '允许执行'), name);
+        assert.equal(focusOn(), 'workspace-command-set');
+        // What it says works.
+        seen(); move(x + 3, y); await press(x + 3, y, kind);
+        assert.deepEqual(sent, ['approve a h-a'], `${name}, ${kind}, then again`);
+        await unmount();
+      }
+    }
+  }
+});
+
+test('the mouse that rested on the button while the window was away did not go to it; nor is one move enough to say', async () => {
+  for (const moves of [0, 1]) {
+    sent = [];
+    await sets('a');
+    const [x, y] = spot('a');
+    move(300, 300); move(x, y);
+    goes(); clock += 1500; comes(2 * SEEN);
+    if (moves) move(x + 1, y);
+    await press(x + moves, y);
+    assert.deepEqual(sent, NOTHING);
+    assert.equal(said(), whyNot('came-under', '没有允许', '命令', '允许执行'));
+    // One move is enough now: two places of it are known.
+    seen(); move(x + 3, y); await press(x + 3, y);
+    assert.deepEqual(sent, ['approve a h-a']);
+    await unmount();
+  }
+});
+
+test('without the focus of the window nothing is taken, though no event told of it', async () => {
+  await sets('a');
+  const [x, y] = spot('a');
+  move(300, 300); move(x, y);
+  focused = false;
+  await press(x, y);
+  assert.deepEqual(sent, NOTHING);
+  focused = true; seen();
+  tabTo(allow('a')); focused = false; await strike('Enter');
+  assert.deepEqual(sent, NOTHING);
+  assert.equal(said(), whyNot('away-key', '没有允许', '命令', '允许执行'));
+});
+
+test('a key or a button that was down when the window went presses nothing, however it is let go', async () => {
+  const click = async (detail = 0) => { allow('a').dispatchEvent(new PageEvent('click', { detail, button: 0 })); await settle(); };
+  const ways: Record<string, () => Promise<void>> = {
+    'Space, let go here': async () => { keyDown(' '); tell('blur'); allow('a').dispatchEvent(new PageEvent('keyup', { key: ' ' })); await click(); },
+    'Space, let go after the window came back': async () => { keyDown(' '); goes(); comes(4 * SEEN); allow('a').dispatchEvent(new PageEvent('keyup', { key: ' ' })); await click(); },
+    'Enter, the window goes while it is pressed': async () => { keyDown('Enter'); goes(); await click(); },
+    'Space, the window goes and comes while it is pressed': async () => { keyDown(' '); goes(); comes(); await click(); },
+    'Enter, still held long after': async () => { keyDown('Enter'); goes(); comes(4 * SEEN); allow('a').dispatchEvent(new PageEvent('keydown', { key: 'Enter', repeat: true })); await click(); },
+    'the mouse': async () => { const [x, y] = spot('a'); move(300, 300); move(x, y); down(x, y); tell('blur'); await up(x, y); },
+  };
+  for (const [name, go] of Object.entries(ways)) {
+    sent = [];
+    await sets('a');
+    tabTo(allow('a'));
+    await go();
+    assert.deepEqual(sent, NOTHING, name);
+    assert.match(said(), /这个窗口刚刚才回到前面/, name);
+    keyUp('Enter'); keyUp(' '); await settle();
+    await unmount();
+  }
+  // Space put there by the page: the focus was not moved by the user, and the window does not make up for it.
+  await sets('a');
+  allow('a').focus(); keyDown(' '); tell('blur'); keyUp(' '); await click();
+  assert.deepEqual(sent, NOTHING);
+  await unmount();
+  // Let go in the other window: nobody hears it here. A screen reader is not in its way for ever, nor is the same key.
+  await sets('a', 'b');
+  tabTo(allow('a')); keyDown('Enter'); goes(); comes(2 * SEEN);
+  await click();
+  assert.deepEqual(sent, ['approve a h-a']);
+  seen(); tabTo(allow('b')); keyDown('Enter'); goes(); comes(2 * SEEN); await strike('Enter');
+  assert.deepEqual(sent, ['approve a h-a', 'approve b h-b']);
+});
+
+test('a screen reader too presses what has been there since the window came back', async () => {
+  const click = async () => { allow('a').dispatchEvent(new PageEvent('click', { detail: 0 })); await settle(); };
+  await sets('a');
+  goes(); clock += 1500; comes(300); await click();
+  assert.deepEqual(sent, NOTHING);
+  seen(); await click();
+  assert.deepEqual(sent, ['approve a h-a']);
+});
+
+test('Tab that took the user to another window moves no focus here; a focus the user had moved is still his', async () => {
+  await sets('a', 'b');
+  keyDown('Tab'); goes(); comes();
+  allow('b').focus(); seen();
+  await strike('Enter');
+  assert.deepEqual(sent, NOTHING);
+  assert.equal(said(), whyNot('focus', '没有允许', '命令', '允许执行'));
+  seen();
+  tabTo(allow('b'));
+  focused = false; allow('b').dispatchEvent(new PageEvent('focusout')); tell('blur');
+  focused = true; allow('b').dispatchEvent(new PageEvent('focusin')); tell('focus');
+  seen();
+  await strike('Enter');
+  assert.deepEqual(sent, ['approve b h-b']);
+});
+
+test('the window has another size: what is in sight is seen anew', async () => {
+  await sets('a');
+  tell('resize'); seen(SEEN - 1);
+  await press(...spot('a'), 'touch');
+  assert.deepEqual(sent, NOTHING);
+  seen();
+  await press(...spot('a'), 'touch');
+  assert.deepEqual(sent, ['approve a h-a']);
 });
 
 // ---- The panel with the files of other tools ----
