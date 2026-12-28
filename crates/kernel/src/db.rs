@@ -534,8 +534,10 @@ fn upgrade_locked(conn: &Connection, path: &Path) -> Result<Upgrade, OpenError> 
     if found > LATEST_SCHEMA_VERSION {
         return Err(OpenError::Newer { found });
     }
-    // A new file, or one whose first start was cut off before its commit: there is nothing to save.
-    let new = found == 0 && conn.query_row("SELECT count(*) FROM sqlite_master", [], |row| row.get::<_, i64>(0))? == 0;
+    // A new file, or one whose first start was cut off before its commit: nothing was ever made in it
+    // (`schema_version` counts that), so there is nothing to save. Any other database gets its backup.
+    let number = |sql| conn.query_row(sql, [], |row| row.get::<_, i64>(0));
+    let new = found == 0 && number("PRAGMA schema_version")? == 0 && number("SELECT count(*) FROM sqlite_master")? == 0;
     let backup = if new || found == LATEST_SCHEMA_VERSION { None } else { take_backup(path, found)? };
     reached("backed-up");
     let applied = migrate(conn, MIGRATIONS, &mut |version| reached(&format!("step-{version}"))).map_err(OpenError::Migration)?;
@@ -578,7 +580,8 @@ fn open(path: &Path) -> Result<Opened, OpenError> {
     // Owner-only before SQLite opens it; -wal and -shm inherit its mode. Mostly it is there already, or
     // another process makes it at this moment.
     match fsutil::write_new_private_file(path, b"") {
-        Err(error) if error.kind() != std::io::ErrorKind::AlreadyExists => return Err(OpenError::Io(error.to_string())),
+        // Not every Windows says "already exists" of a folder of that name. SQLite tells what it is.
+        Err(error) if error.kind() != std::io::ErrorKind::AlreadyExists && !path.exists() => return Err(OpenError::Io(error.to_string())),
         _ => {}
     }
     reached("file");

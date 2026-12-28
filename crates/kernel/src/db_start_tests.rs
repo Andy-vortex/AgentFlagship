@@ -324,6 +324,16 @@ fn a_step_that_fails_takes_the_whole_upgrade_back() {
     assert_eq!(open_database(&dir).unwrap().applied, [7, 8, 9, 10, 11, 12]);
 }
 
+#[test]
+fn a_database_somebody_made_gets_its_backup_even_without_a_table() {
+    let dir = util::test_dir("start-empty");
+    let path = dir.join("history.db");
+    Connection::open(&path).unwrap().execute_batch("CREATE TABLE t (id INTEGER); DROP TABLE t;").unwrap();
+    let opened = open_database(&dir).unwrap();
+    assert_eq!((opened.previous_version, opened.applied.len()), (Some(0), LATEST_SCHEMA_VERSION as usize));
+    assert_eq!(header_version(&backup_path(&path, 0)).unwrap(), Some(0));
+}
+
 const DISK: &str = "请检查磁盘和权限";
 
 #[test]
