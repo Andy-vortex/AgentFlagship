@@ -410,6 +410,62 @@ async fn a_review_that_cannot_read_the_commands_is_blocked_and_merges_nothing() 
     f.end().await;
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn a_review_git_gave_no_difference_for_does_not_call_the_difference_too_large() {
+    let (f, dir) = on_git("silent-diff").await;
+    let head = git(&dir, &["rev-parse", "HEAD"]).await;
+    f.state.cli_store.write().unwrap().push(
+        json!({"id": "claude", "name": "claude", "displayName": "Claude", "kind": "cli", "installed": true, "executablePath": "/fixture/claude"}),
+    );
+    f.card("plan_a", json!({})).await;
+    f.approve("plan_a").await.unwrap();
+    let (run_ref, _) = f.state.orchestrator.registry().all().remove(0);
+    let mut run = run_ref.lock().await;
+    let candidate = run.integration.as_ref().unwrap().execution_path.clone();
+    let key = run.workspace_key.clone();
+    run.policy = allow_review(&f, &key).await;
+    run.supervisor_id = "claude".into();
+    run.evidence.insert("attempts".into(), json!([{"id": "a", "taskId": "t1", "agentId": "codex", "exitCode": 0, "receipt": "PASSED"}]));
+    let blocked = async |run: &mut super::managed::Run| {
+        run.evidence.remove("blockReason");
+        let outcome = review_candidate(&f.state, run, &head).await.unwrap();
+        let Outcome::Done { phase, result, reviewed, keep } = outcome else { panic!("sent back to the members") };
+        assert_eq!((phase, reviewed, keep), ("BLOCKED", false, true), "{result}");
+        result
+    };
+    // The list of the files, their sizes, and the difference itself.
+    let steps: [(&str, fn(&Spec) -> bool); 3] = [
+        ("files", |s| s.args.iter().any(|a| a == "--numstat")),
+        ("sizes", |s| s.args.iter().any(|a| a == "-rlz")),
+        ("text", |s| s.args.iter().any(|a| a == "--find-renames") && !s.args.iter().any(|a| a == "--numstat")),
+    ];
+    for (step, asked) in steps {
+        for (end, ended) in [(End::TimedOut, SILENT), (End::NotStarted, "git 没能正常运行")] {
+            let here = in_dir(&candidate, &[]);
+            let silence = pretend(end, move |s: &Spec| here(s) && asked(s));
+            let result = blocked(&mut run).await;
+            assert_eq!(silence.hits(), 1, "{step}");
+            for part in [ended, "没能读到候选改了什么", "没有合入", "请稍后重新发起"] {
+                assert!(result.contains(part), "{step}: {part}: {result}");
+            }
+            assert!(!result.contains("上限") && !result.contains("不完整"), "{step}: {result}");
+            assert_eq!(
+                (&run.evidence["blockReason"], &run.evidence["noAnswer"]),
+                (&json!("INSUFFICIENT_EVIDENCE"), &json!(true)),
+                "{step}"
+            );
+        }
+    }
+    // Git answered, and there is no difference: that is still what the user is told.
+    let result = blocked(&mut run).await;
+    assert!(result.contains("候选 Git diff 缺失、不完整或超过审核上限"), "{result}");
+    assert_eq!((&run.evidence["blockReason"], run.evidence.get("noAnswer")), (&json!("INCOMPLETE_DIFF"), None));
+    drop(run);
+    drop(run_ref);
+    assert_eq!(git(&dir, &["rev-parse", "HEAD"]).await, head);
+    f.end().await;
+}
+
 #[tokio::test]
 async fn commands_that_could_not_be_read_are_not_no_commands() {
     let dir = git_project("silent-commands").await;
@@ -656,6 +712,14 @@ async fn a_write_back_that_could_not_be_checked_is_not_called_a_changed_copy() {
     assert!(silence.hits() > 0);
     let told = record["message"].as_str().unwrap();
     assert!(told.contains(SILENT) && told.contains("你的文件夹保持原样") && !told.contains("不一样了"), "{told}");
+    drop(silence);
+    // Silent a step later, when the result is read from the copy: nothing is known to be wrong with it.
+    let silence = pretend(End::TimedOut, in_dir(&f.mirror, &["--raw"]));
+    let Landing::Waiting(record) = publish::land(&f.state, &integration, &stored, false, || false).await else { panic!("written") };
+    assert!(silence.hits() > 0);
+    let told = record["message"].as_str().unwrap();
+    assert!(told.contains(SILENT) && told.contains("你的文件夹保持原样") && told.contains("再试一次"), "{told}");
+    assert!(!told.contains("出了问题") && !told.contains("git 失败"), "{told}");
     drop(silence);
     assert_eq!(std::fs::read_to_string(f.user.join("说明.txt")).unwrap(), "第一版\r\n");
     git(&f.mirror, &["-c", "user.name=T", "-c", "user.email=t@example.invalid", "commit", "-q", "--allow-empty", "-m", "x"]).await;

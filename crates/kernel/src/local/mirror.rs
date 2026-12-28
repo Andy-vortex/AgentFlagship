@@ -17,7 +17,7 @@ use std::time::{Duration, SystemTime};
 
 use super::scan::{self, Admission, CLOUD_ATTRIBUTES, Entry, Probe, ScanError, ScanOptions, ScanReport, Skipped, UserApproval};
 use super::{files, mirror_config, registry};
-use crate::worktree;
+use crate::worktree::{self, Ended, NoAnswer};
 
 /// The mirror's folder name inside the project's data folder.
 pub const MIRROR_DIR: &str = "mirror";
@@ -107,6 +107,12 @@ pub enum MirrorError {
     DiskFull,
     Io(String),
     Git(String),
+    /// Git gave no answer (it ran out of time, could not be started): nothing is known to be wrong with the copy.
+    GitSilent {
+        /// Which command, and how it ended.
+        said: String,
+        silent: NoAnswer,
+    },
     /// After recording, the mirror still had uncommitted differences.
     Unclean(String),
     /// A write-back or an undo stopped in the middle and could not be ended; the words for the user.
@@ -128,6 +134,7 @@ impl std::fmt::Display for MirrorError {
             MirrorError::DiskFull => write!(f, "磁盘空间不够，已撤销这次导入"),
             MirrorError::Io(e) => write!(f, "保存文件失败: {e}"),
             MirrorError::Git(e) => write!(f, "git 失败: {e}"),
+            MirrorError::GitSilent { said, .. } => f.write_str(said),
             MirrorError::HalfWritten(why) => write!(f, "{why}"),
             MirrorError::Unclean(e) => write!(f, "程序里保存的那一份记录后仍有差异: {e}"),
         }
@@ -135,6 +142,16 @@ impl std::fmt::Display for MirrorError {
 }
 
 impl std::error::Error for MirrorError {}
+
+impl MirrorError {
+    /// Of a git `command` that did not end well. An error Git reported itself is something it said.
+    fn of_git(command: &str, why: NoAnswer) -> MirrorError {
+        match why.ended {
+            Ended::Exited => MirrorError::Git(format!("git {command}: {}", why.in_full())),
+            _ => MirrorError::GitSilent { said: format!("git {command}: {why}"), silent: why },
+        }
+    }
+}
 
 fn io_error(what: &str, e: io::Error) -> MirrorError {
     if e.kind() == io::ErrorKind::StorageFull { MirrorError::DiskFull } else { MirrorError::Io(format!("{what}: {e}")) }
@@ -635,7 +652,7 @@ async fn run_git(cwd: &Path, args: &[&str], limit: Duration) -> Result<String, M
     config_tests::git_ended(cwd, args);
     out.printed().map_err(|why| {
         let name = args.iter().find(|a| !a.starts_with("--")).copied().unwrap_or("");
-        MirrorError::Git(format!("git {name}: {}", why.in_full()))
+        MirrorError::of_git(name, why)
     })
 }
 

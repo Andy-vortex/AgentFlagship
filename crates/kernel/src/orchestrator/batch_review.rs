@@ -324,7 +324,8 @@ pub(super) async fn review_candidate(state: &Shared, run: &mut Run, sha: &str) -
                 .map(|d| format!("{} → {}", describe(d.as_str().unwrap_or_default()), describe(s(t, "id"))))
         })
         .collect();
-    let (coverage, diff, truncated) = review::collect_diff(&cwd, &base, sha, constraints).await;
+    let super::coverage::Collected { coverage, text: diff, truncated, silent: undiffed } =
+        review::collect_diff(&cwd, &base, sha, constraints).await;
     run.evidence.insert("coverage".into(), coverage);
     let approved = checks_of(&run.policy, &run.workspace_key);
     let key = run.workspace_key.clone();
@@ -395,6 +396,13 @@ pub(super) async fn review_candidate(state: &Shared, run: &mut Run, sha: &str) -
         run.evidence.insert(NO_ANSWER.into(), json!(true));
         run.evidence.insert("blockReason".into(), json!("INSUFFICIENT_EVIDENCE"));
         let result = format!("候选已保留；{silent}，没能读到这个项目的检查命令，检查没有运行，也没有合入。请稍后重新发起。");
+        return Ok(Outcome::Done { phase: "BLOCKED", result, reviewed: false, keep: true });
+    }
+    // Not "missing or too large": what the members changed is not known.
+    if let Some(silent) = undiffed {
+        run.evidence.insert(NO_ANSWER.into(), json!(true));
+        run.evidence.insert("blockReason".into(), json!("INSUFFICIENT_EVIDENCE"));
+        let result = format!("候选已保留；{silent}，没能读到候选改了什么，检查没有运行，也没有合入。请稍后重新发起。");
         return Ok(Outcome::Done { phase: "BLOCKED", result, reviewed: false, keep: true });
     }
     if let Some(reason) = unsafe_commands {

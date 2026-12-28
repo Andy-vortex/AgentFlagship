@@ -52,6 +52,8 @@ export const LOCAL_PROJECT_PROBLEM_CODES = [
   'LOCAL_FOLDER_MISSING',
   'LOCAL_FOLDER_IS_GIT',
   'LOCAL_FOLDER_UNREADABLE',
+  /** Git did not answer in time or could not be run: nothing is known to be wrong with the copy; trying again is the way on. */
+  'GIT_NOT_RESPONDING',
 ] as const;
 export type LocalProjectProblemCode = (typeof LOCAL_PROJECT_PROBLEM_CODES)[number];
 
@@ -132,6 +134,8 @@ export interface LocalFolderInspection {
   /** `noAnswer`: Git did not answer in time or could not be run; that is not `missing`. */
   gitState: 'ready' | 'tooOld' | 'missing' | 'noAnswer';
   gitVersion: string | null;
+  /** Why Git gave no answer, for the user; null unless `gitState` is `noAnswer`. */
+  gitReason: string | null;
   /** The project already registered for exactly this folder. */
   project: LocalProject | null;
   dataDir: string;

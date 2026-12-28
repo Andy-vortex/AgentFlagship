@@ -7318,6 +7318,10 @@ components:
           anyOf:
             - type: "null"
             - type: "string"
+        gitReason:
+          anyOf:
+            - type: "null"
+            - type: "string"
         project:
           anyOf:
             - type: "null"
@@ -7332,6 +7336,7 @@ components:
         - "gitAvailable"
         - "gitState"
         - "gitVersion"
+        - "gitReason"
         - "project"
         - "dataDir"
         - "volume"
@@ -7399,6 +7404,7 @@ components:
                     - "LOCAL_FOLDER_MISSING"
                     - "LOCAL_FOLDER_IS_GIT"
                     - "LOCAL_FOLDER_UNREADABLE"
+                    - "GIT_NOT_RESPONDING"
                 message:
                   type: "string"
               required:

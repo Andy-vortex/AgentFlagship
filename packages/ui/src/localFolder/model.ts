@@ -18,7 +18,7 @@ const NEED_TIMES = 3;
 const NEED_EXTRA = 2 * GIB;
 export const neededBytes = (content: number) => content * NEED_TIMES + NEED_EXTRA;
 
-export type FolderStep = 'checking' | 'unsupported' | 'noGit' | 'consent' | 'running' | 'ask' | 'tooLarge' | 'failed' | 'report';
+export type FolderStep = 'checking' | 'unsupported' | 'noGit' | 'gitSilent' | 'consent' | 'running' | 'ask' | 'tooLarge' | 'failed' | 'report';
 
 /** What the panel shows for the folder being opened (or, with a copy already there, for its report). */
 export function folderStep(inspection: LocalFolderInspection | null, project: LocalProject | null): FolderStep {
@@ -30,7 +30,24 @@ export function folderStep(inspection: LocalFolderInspection | null, project: Lo
   }
   if (!inspection) return 'checking';
   if (inspection.kind === 'unsupported') return 'unsupported';
-  return inspection.gitAvailable ? 'consent' : 'noGit';
+  switch (inspection.gitState) {
+    case 'ready': return 'consent';
+    // Both are known: the guide says which one it is.
+    case 'missing':
+    case 'tooOld': return 'noGit';
+    // Nothing is known, so nobody is told to install what may well be there.
+    default: return 'gitSilent';
+  }
+}
+
+/** Git was asked and gave no answer; the first line says why. */
+export const GIT_SILENT_TITLE = '这次没有等到 Git 的结果';
+export function gitSilentLines(inspection: LocalFolderInspection): string[] {
+  return [
+    `${inspection.gitReason ?? 'Git 没有给出结果'}。`,
+    '这不等于这台电脑没有装 Git，只是这一次没有问到，所以先停在这里。你的文件夹没有动过。',
+    '过一会儿点「再试一次」。一直这样的话，重启电脑后再试。',
+  ];
 }
 
 export function sizeText(bytes: number): string {
@@ -222,6 +239,8 @@ export function problemText(problem: NonNullable<LocalProject['problem']>): stri
     case 'LOCAL_PROJECT_INTERRUPTED': return '上次导入没有做完就停下了，需要重新导入。';
     case 'LOCAL_PROJECT_CHANGED': return '你改了要导入的内容，需要重新读取一次。';
     case 'LOCAL_PROJECT_COPY_FAILED': return '文件没有另存成功。请再试一次；如果总是这样，重启本软件后再试。';
+    // The kernel's own sentence: how Git ended, and that nothing was touched.
+    case 'GIT_NOT_RESPONDING': return `${problem.message}。`;
     case 'LOCAL_PROJECT_DELETE_FAILED': return '给成员用的那一份没有删干净。关掉可能正在用它的程序，再试一次。';
     case 'LOCAL_FOLDER_MISSING': return '文件夹找不到了，可能被移动、改名或删除。如果是搬走了，请打开新位置：那是一个新位置，需要重新导入；旧对话没有丢，还在原来的路径下。';
     case 'LOCAL_FOLDER_IS_GIT': return '这个文件夹现在在一个 Git 仓库里，不再按普通文件夹读取。';

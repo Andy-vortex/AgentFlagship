@@ -114,7 +114,7 @@ test('every sensitive file can be told from the others before it is ticked, and 
 });
 
 const inspection = (over: Partial<LocalFolderInspection>): LocalFolderInspection => ({
-  kind: 'localFolder', reason: null, gitAvailable: false, gitState: over.gitAvailable ? 'ready' : over.gitVersion ? 'tooOld' : 'missing', gitVersion: null, project: null, dataDir: 'C:\\data',
+  kind: 'localFolder', reason: null, gitAvailable: false, gitState: over.gitAvailable ? 'ready' : over.gitVersion ? 'tooOld' : 'missing', gitVersion: null, gitReason: null, project: null, dataDir: 'C:\\data',
   volume: { fileSystem: null, writeBack: 'unknown', freeBytes: null, neededBytes: null, enough: null }, ...over,
 });
 
@@ -173,6 +173,69 @@ test('without Git, or with one too old, the panel is the install guide for this 
   await user.up('Enter');
   assert.deepEqual(asked, ['D:\\资料']);
   useLocalFolders.getState().close();
+  await settle();
+});
+
+test('a Git that did not answer is told as that: why, that it may well be there, and a way to ask again; nothing about installing', async t => {
+  const asked: string[] = [];
+  const reason = 'Git 没有在 8 秒内回应，可能是电脑正忙';
+  let answer = inspection({ gitState: 'noAnswer', gitReason: reason });
+  const { inspect, create } = apiClient.localProjects;
+  t.after(() => { Object.assign(apiClient.localProjects, { inspect, create }); });
+  Object.assign(apiClient.localProjects, {
+    inspect: async (path: string) => { asked.push(path); return answer; },
+    create: async () => { asked.push('agreed'); throw new Error('nobody agreed'); },
+  });
+  app.render(null);
+  await settle();
+  app.render(React.createElement(LocalFolderDialog));
+  await useLocalFolders.getState().pick('D:\\资料');
+  await settle();
+  const body = () => find('[data-testid="local-folder-body"]');
+  assert.equal(body().getAttribute('data-step'), 'gitSilent');
+  assert.equal(find('header').textContent, '这次没有等到 Git 的结果');
+  assert.ok(body().textContent.includes(`${reason}。`), body().textContent);
+  assert.match(body().textContent, /不等于这台电脑没有装 Git/);
+  // A shape beside the words, not a colour alone; and the reason is in sight, not in a tooltip.
+  assert.equal(find('[data-testid="git-silent"]').querySelectorAll('svg').length, 1);
+  const dialog = find('[role="dialog"]').textContent;
+  assert.doesNotMatch(dialog, /没有找到|太旧|下载|winget|brew|安装程序/);
+  assert.equal(document.querySelector('[data-testid="git-install-guide"]') === null, true, 'the install guide is not shown');
+  assert.deepEqual(find('[role="dialog"]').querySelectorAll('button').map((b: PageElement) => b.textContent), ['关闭', '再试一次']);
+  assert.equal(document.activeElement.localName, 'h2');
+
+  // Asked again with one press, it is silent once more; then it answers, and that press agrees to nothing.
+  const user = new User();
+  const press = async () => {
+    find('[data-testid="git-ask-again"]').focus();
+    await user.down('Enter');
+    await user.keep('Enter', true);
+    await user.up('Enter');
+    await settle();
+  };
+  await press();
+  assert.deepEqual([asked.length, body().getAttribute('data-step')], [2, 'gitSilent']);
+  answer = inspection({ gitAvailable: true, gitVersion: '2.47.0' });
+  await press();
+  assert.equal(body().getAttribute('data-step'), 'consent');
+  assert.notEqual(document.activeElement.getAttribute('data-testid'), 'local-folder-agree');
+  assert.deepEqual(asked, ['D:\\资料', 'D:\\资料', 'D:\\资料']);
+  useLocalFolders.getState().close();
+  await settle();
+});
+
+test('an import Git did not answer for says so, and to try again later', async () => {
+  const message = 'git 没有及时回应，程序里保存的那一份这次没有更新成功，你的文件夹没有动过。请稍后再试一次';
+  const problem = { code: 'GIT_NOT_RESPONDING' as const, message };
+  app.render(React.createElement(LocalFolderDialog));
+  for (const hasCopy of [false, true]) {
+    useLocalFolders.setState({ projects: { [project.id]: { ...project, hasCopy, status: hasCopy ? 'READY' : 'FAILED', problem } }, flow: { ...flow, report: report({}) } });
+    await settle();
+    const body = find('[data-testid="local-folder-body"]').textContent;
+    assert.ok(body.includes(`${message}。${hasCopy ? '成员看到的还是之前的内容。' : ''}`), body);
+    assert.doesNotMatch(body, /没有另存成功|重启本软件/);
+  }
+  useLocalFolders.setState({ flow: null });
   await settle();
 });
 

@@ -15,7 +15,7 @@ use super::review::{self, Check};
 use crate::consent::Command;
 use crate::process::{self, Env, Output, Spec};
 use crate::util;
-use crate::worktree::{Answers, NoAnswer};
+use crate::worktree::{Answers, Ended, NoAnswer};
 
 /// Lock file → package manager (`managers`), in the TypeScript kernel's key order.
 const MANAGERS: [(&str, &str); 6] = [
@@ -258,7 +258,9 @@ async fn step(spec: Spec, cwd: &Path) -> Result<(), Unprepared> {
         Ok(done) if done.timed_out => Err(Unprepared::NoAnswer(format!("离线准备没有在时限内完成（{name}），检查没有运行，请重试。"))),
         Ok(done) if done.stopped => Err(Unprepared::NoAnswer("程序正在退出，离线准备没有做完，检查没有运行。".into())),
         Ok(done) => Err(Unprepared::Failed(format!("{name}: {}", done.stderr.trim()))),
-        Err(e) => Err(Unprepared::Failed(e.to_string())),
+        Err(e) if Ended::of_start(&e) == Ended::Missing => Err(Unprepared::Failed(e.to_string())),
+        // It may well be there: nothing is known about the dependencies.
+        Err(e) => Err(Unprepared::NoAnswer(format!("离线准备没能开始（{name}：{e}），检查没有运行，请重试。"))),
     }
 }
 
@@ -604,6 +606,18 @@ mod tests {
             assert_eq!(silence.hits(), 1, "{step}");
             let Err(Unprepared::NoAnswer(told)) = got else { panic!("{step}: {got:?}") };
             assert!(told.contains(step) && told.contains("检查没有运行，请重试"), "{step}: {told}");
+        }
+        // A Git that could not be started, or not be looked for, says nothing of the dependencies; one that is not there does.
+        for (end, known) in [(End::NotStarted, false), (End::Unreadable, false), (End::NotFound, true)] {
+            let source = dir.to_string_lossy().to_string();
+            let silence = pretend(end, move |s: &Spec| s.args.iter().any(|a| a == "clone") && s.args.contains(&source));
+            let got = prepared().await;
+            assert_eq!(silence.hits(), 1, "{end:?}");
+            match got {
+                Err(Unprepared::Failed(_)) if known => {}
+                Err(Unprepared::NoAnswer(told)) if !known => assert!(told.contains("检查没有运行，请重试"), "{told}"),
+                got => panic!("{end:?}: {got:?}"),
+            }
         }
     }
 

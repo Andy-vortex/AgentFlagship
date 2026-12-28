@@ -1561,7 +1561,8 @@
                     "LOCAL_PROJECT_DELETE_FAILED",
                     "LOCAL_FOLDER_MISSING",
                     "LOCAL_FOLDER_IS_GIT",
-                    "LOCAL_FOLDER_UNREADABLE"
+                    "LOCAL_FOLDER_UNREADABLE",
+                    "GIT_NOT_RESPONDING"
                   ]
                 },
                 "message": {
@@ -3316,10 +3317,10 @@
                     1,
                     2,
                     3,
+                    12,
                     8,
                     4,
-                    6,
-                    12
+                    6
                   ]
                 },
                 "minute": {

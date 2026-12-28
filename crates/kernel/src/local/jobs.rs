@@ -451,6 +451,12 @@ fn explain(id: &str, error: MirrorError) -> Problem {
     match &error {
         MirrorError::Cancelled | MirrorError::Scan(ScanError::Cancelled) => cancelled(),
         MirrorError::HalfWritten(why) => Problem::new("LOCAL_PROJECT_IN_USE", why.clone()),
+        // Trying again is the way on: the copy is not known to be damaged, so nobody is told to delete it.
+        MirrorError::GitSilent { silent, .. } => {
+            logging::warn("LOCAL", "git 没有给出结果，内部副本没有更新", json!({ "project": id, "error": error.to_string() }));
+            let message = format!("{silent}，程序里保存的那一份这次没有更新成功，你的文件夹没有动过。请稍后再试一次");
+            Problem::new("GIT_NOT_RESPONDING", message)
+        }
         MirrorError::DiskFull => Problem::new("LOCAL_PROJECT_DISK_FULL", "磁盘空间不够，这次导入已撤销，你的文件夹没有动过"),
         MirrorError::Scan(ScanError::GitRepository { .. }) => Problem::new("LOCAL_FOLDER_IS_GIT", error.to_string()),
         MirrorError::Scan(ScanError::NotADirectory | ScanError::NotAbsolute) => {

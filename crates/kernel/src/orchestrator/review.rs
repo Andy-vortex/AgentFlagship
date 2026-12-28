@@ -522,9 +522,9 @@ pub async fn run_trusted_checks(
     results
 }
 
-/// `collectDiff`: `(coverage, text, truncated)`. An unreadable diff gets integrity blocks unless
+/// `collectDiff`. An unreadable diff gets integrity blocks unless
 /// `AF_SHADOW_DIFF` is `0` (see coverage.rs).
-pub async fn collect_diff(cwd: &Path, base: &str, sha: &str, constraints: Vec<String>) -> (Value, String, bool) {
+pub async fn collect_diff(cwd: &Path, base: &str, sha: &str, constraints: Vec<String>) -> super::coverage::Collected {
     super::coverage::collect(cwd, base, sha, constraints, super::coverage::shadow_enabled()).await
 }
 

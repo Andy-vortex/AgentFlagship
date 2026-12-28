@@ -132,17 +132,31 @@ async fn git(state: &Shared) -> Installed {
     }
 }
 
+/// `gitReason` of an inspection: why Git gave no answer, for the user.
+fn why_silent(silent: &NoAnswer) -> String {
+    match silent.ended {
+        Ended::TimedOut => format!("Git 没有在 {} 秒内回应，可能是电脑正忙", GIT_CHECK_LIMIT.as_secs()),
+        _ => silent.told(),
+    }
+}
+
 /// Refuses, before anything is started, when Git is missing or too old, or cannot be asked.
 async fn need_git(state: &Shared) -> ApiResult<()> {
-    match git(state).await {
+    usable(git(state).await)
+}
+
+fn usable(found: Installed) -> ApiResult<()> {
+    match found {
         Installed::Ready(_) => Ok(()),
         Installed::NoAnswer(silent) => {
             let message = format!("{silent}，这次没有开始，你的文件夹没有改动，请再试一次");
             Err(ApiError::conflict(message, Some("GIT_NOT_RESPONDING")))
         }
-        Installed::TooOld(_) | Installed::Missing => {
-            Err(ApiError::conflict("需要先安装 Git（2.31 或更新）才能导入或刷新本地文件夹", Some("GIT_MISSING")))
+        Installed::TooOld(version) => {
+            let message = format!("这台电脑上的 Git 是 {version}，太旧了，需要先更新到 2.31 或更新的版本才能导入或刷新本地文件夹");
+            Err(ApiError::conflict(message, Some("GIT_MISSING")))
         }
+        Installed::Missing => Err(ApiError::conflict("需要先安装 Git（2.31 或更新）才能导入或刷新本地文件夹", Some("GIT_MISSING"))),
     }
 }
 
@@ -190,11 +204,11 @@ async fn inspect(State(state): State<Shared>, headers: HeaderMap, body: Body) ->
             project = Some(view::project(row, &jobs::live(&row.id)));
         }
     }
-    let (git_state, version) = match git(&state).await {
-        Installed::Ready(version) => ("ready", Some(version)),
-        Installed::TooOld(version) => ("tooOld", Some(version)),
-        Installed::Missing => ("missing", None),
-        Installed::NoAnswer(_) => ("noAnswer", None),
+    let (git_state, version, git_reason) = match git(&state).await {
+        Installed::Ready(version) => ("ready", Some(version), None),
+        Installed::TooOld(version) => ("tooOld", Some(version), None),
+        Installed::Missing => ("missing", None, None),
+        Installed::NoAnswer(silent) => ("noAnswer", None, Some(why_silent(&silent))),
     };
     // A network drive that does not answer must not hold up the other requests.
     let data_dir = state.data_dir.clone();
@@ -208,6 +222,7 @@ async fn inspect(State(state): State<Shared>, headers: HeaderMap, body: Body) ->
             "gitAvailable": git_state == "ready",
             "gitState": git_state,
             "gitVersion": version,
+            "gitReason": git_reason,
             "project": project,
             "dataDir": state.data_dir.to_string_lossy(),
             "volume": volume::json(&volume, None),
