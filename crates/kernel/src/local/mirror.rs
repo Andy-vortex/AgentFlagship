@@ -217,6 +217,9 @@ pub struct Outcome {
     pub report: ScanReport,
 }
 
+/// The size and the time of a file.
+type Stamped = (u64, Option<SystemTime>);
+
 /// One project's data folder `<data>/local/<id>` and the user's folder it mirrors. The only place
 /// this module writes is inside `base`.
 #[derive(Debug, Clone)]
@@ -224,7 +227,7 @@ pub struct Area {
     base: PathBuf,
     root: PathBuf,
     /// The files `place` has put into the mirror, as they were then: size and time.
-    placed: Arc<Mutex<BTreeMap<PathBuf, (u64, Option<SystemTime>)>>>,
+    placed: Arc<Mutex<BTreeMap<PathBuf, Stamped>>>,
 }
 
 /// `path` with its real spelling: the longest existing ancestor through `registry::normalize`, the

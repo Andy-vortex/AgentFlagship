@@ -3,9 +3,9 @@ import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { describe, it } from 'node:test';
-import { GOAL, approveAsShown, requestPlan, startFlowKernel, task, until, waitForDelivery, WORKING_REASONS } from '../src/flow.js';
+import { GOAL, approveAsShown, approveNextPlan, requestPlan, startFlowKernel, task, until } from '../src/flow.js';
 import { kernelFeatures, startKernel } from '../src/kernel.js';
-import { type Work, type World, copyOf, deliver, id, importFolder, open, openForWork, recoveryOf, snapshot } from './local.js';
+import { type Work, type World, copyOf, id, importFolder, open, openForWork, recoveryOf, snapshot } from './local.js';
 import { begin, planOf, session as openSession, workers } from './schedule.js';
 
 // Nothing of a copy is deleted before the user was told what is in it, and only what they were told of.
@@ -102,10 +102,9 @@ describe('local folder projects: removing one', () => {
     assert.equal(told.body.code, 'LOCAL_PROJECT_UNMERGED', JSON.stringify(told.body));
     assert.equal((await remove(w, project, { seen: told.body.check.digest })).status, 200);
     const approved = await approveAsShown(kernel, sessionId, { planId, messageId: card.message.id });
-    // The card can still be approved; the run then finds no repository to work in and ends without a member.
-    assert.equal(approved.status, 200, JSON.stringify(approved.body));
-    const receipt = await waitForDelivery(kernel, sessionId, 'run_' + planId, d => !WORKING_REASONS.includes(d.reason));
-    assert.notEqual(receipt.reason, 'MERGED', JSON.stringify(receipt));
+    // There is no project and no repository to work in any more: nothing starts, and the card says so and stays.
+    assert.equal(approved.status, 404, JSON.stringify(approved.body));
+    assert.match(approved.body.error, /没有开始.*没有动你的文件夹.*方案还在/);
     assert.deepEqual([workers(kernel), snapshot(folder)], [0, before]);
     await begin(kernel, sessionId);
     const next = await planOf(kernel, sessionId, [planId]);
@@ -188,17 +187,23 @@ describe('local folder projects: removing one', () => {
   it('a run that is taken up again says that the removal stopped, and goes on once the copy has its name back', { timeout: 600_000 }, async t => {
     const p = await openForWork(t, { '说明.txt': '第一版\n' });
     const project = path.basename(path.dirname(p.mirror));
-    const run = await deliver(p, { 'one.txt': '一\n' }, async () => {
-      process.kill(p.kernel.pid, 'SIGKILL');
-      await p.kernel.exited;
-    });
+    const match = '任务标题: 写入 one.txt';
+    // The member has ended before the kernel is killed: one that may still be at work is not taken up again.
+    p.kernel.setScript({ plan: { tasks: [task('one', 'one.txt')] }, review: { verdict: 'PASS' }, workers: [{ match, exit: 17, lines: ['没做完'] }] });
+    const run = await approveNextPlan(p.kernel, p.events, p.sessionId);
+    await until(async () => {
+      const list = await p.kernel.api<any>('GET /api/sessions/{id}/recoveries', { params: { id: p.sessionId } });
+      return (list.body as any[]).some(one => one.runId === run && one.actions.includes('resume')) || undefined;
+    }, 'the run to stop', 150_000);
+    process.kill(p.kernel.pid, 'SIGKILL');
+    await p.kernel.exited;
     const copy = path.dirname(p.mirror);
     const going = copy + '.deleting';
     mark(path.join(path.dirname(copy), 'leftovers.json'), [project]);
     renameSync(copy, going);
     const kernel = await startFlowKernel(t, { reuse: { root: p.kernel.root, home: p.kernel.home, workspace: p.kernel.workspace } });
     const now: Work = { ...p, kernel, events: await kernel.ws<any>() };
-    kernel.setScript({ review: { verdict: 'PASS' }, workers: [{ match: '任务标题: 写入 one.txt', write: { 'one.txt': '一\n' }, lines: ['已写入'] }] });
+    kernel.setScript({ review: { verdict: 'PASS' }, workers: [{ match, write: { 'one.txt': '一\n' }, lines: ['已写入'] }] });
     const before = snapshot(going);
     const resume = (seen: any, key: string) => kernel.api<any>('POST /api/sessions/{id}/recoveries/{runId}', { params: { id: p.sessionId, runId: run },
       body: { action: 'resume', revision: seen.revision, expectedSha: seen.expectedSha, idempotencyKey: key, ...(seen.shown ? { shown: seen.shown } : {}) } });

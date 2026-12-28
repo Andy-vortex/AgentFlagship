@@ -94,13 +94,13 @@ pub(super) async fn clear_the_way<S: Source + ?Sized>(
         let rel = name.trim_end_matches('/');
         // A name that is no text is not the name on the disk.
         if rel.contains(char::REPLACEMENT_CHARACTER) {
-            return Err(stuck(&[name.clone()], "名字不是能识别的文字", None));
+            return Err(stuck(std::slice::from_ref(&name), "名字不是能识别的文字", None));
         }
         match fs::symlink_metadata(under(mirror, rel)) {
             Ok(meta) => there.push((rel.to_string(), meta.is_dir())),
             // Git has it, and puts it back.
             Err(e) if journal::is_absent(&e) => {}
-            Err(e) => return Err(stuck(&[name.clone()], &e.to_string(), None)),
+            Err(e) => return Err(stuck(std::slice::from_ref(&name), &e.to_string(), None)),
         }
     }
     if there.is_empty() {
