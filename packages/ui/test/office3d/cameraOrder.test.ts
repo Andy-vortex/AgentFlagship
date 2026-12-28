@@ -437,6 +437,72 @@ for (const [name, start, first] of LEAVING) {
   });
 }
 
+// A chair, screens or a desk are seen where they stand, everything else at the mirror: whoever is looked at after one was tried on is
+// looked at as if none had been. Nobody but the press takes a number for it, or what is pressed next could lose to that.
+const shopChair = [byId('shop-tab-gear'), at('[data-item-id="gear.chair.gaming"]', '[data-testid="shop-try"]')];
+for (const [name, start, chosen, end] of [
+  ['a chair that was looked for in the wardrobe, then somebody else there', wardrobe, chair, pick('wardrobe-member-select', 'codex')],
+  ['a chair of the shop, then the wardrobe', [shopChair[0]], [shopChair[1]], byId('office3d-wardrobe-btn')],
+  ['a chair of the shop, then a shirt', [], shopChair, async v => { click(v.must('[data-testid="shop-tab-apparel"]')); await new Promise(done => { setImmediate(done); }); PEOPLE['试穿'](v); }],
+] as Array<[string, Step[], Step[], Step]>) {
+  test(`${name}: the camera ends as if no chair had been tried on`, async t => {
+    for (const canvas of ['all of it', 'the last of it'] as const) {
+      const ends: Array<{ x: number; y: number; z: number }> = [], taken: number[] = [];
+      for (const tried of [false, true]) {
+        await t.test(`${tried ? 'with' : 'without'} the chair, the canvas draws ${canvas}`, async t2 => {
+          const v = await openRoom(t2, 'only what is asked for');
+          const one = async (step: Step) => { await v.quickly([() => { void step(v); }], () => {}, canvas); await v.rest(); };
+          for (const step of [...start, ...(tried ? chosen : [])]) await one(step);
+          const { turns } = v.given().cameraOrder!;
+          const before = turns.next();
+          await one(end);
+          taken.push(turns.next() - before);
+          ends.push(v.camera.position.clone());
+        });
+      }
+      const off = Math.hypot(ends[0].x - ends[1].x, ends[0].y - ends[1].y, ends[0].z - ends[1].z);
+      assert.ok(off < 0.02, `the canvas draws ${canvas}: it ends ${off.toFixed(2)} away`);
+      // Leaving the chair for the shirt is one more: its tab ends the try-on.
+      assert.deepEqual(taken, name.endsWith('shirt') ? [2, 3] : [2, 2], 'something nobody pressed took a number');
+    }
+  });
+}
+
+test('somebody else in the shop, while something is tried on: back to the whole office, and what is pressed next wins', async t => {
+  const v = await openRoom(t, 'only what is asked for');
+  const one = async (...steps: Step[]) => { await v.quickly(steps.map(step => () => { void step(v); }), () => {}, 'all of it'); await v.rest(); return v.camera.position.clone(); };
+  await one(byId('shop-tab-apparel'));
+  const home = v.camera.position.clone();
+  const board = await one(PEOPLE['白板']);
+  await one(byId('office3d-reset-view'));
+  const mirror = await one(PEOPLE['试穿']);
+  assert.ok(mirror.distanceTo(home) > 0.5 && board.distanceTo(home) > 0.5, 'they go nowhere: this says nothing');
+  assert.ok((await one(pick('shop-member-select', 'codex'))).distanceTo(home) < 0.02, 'it stays with somebody who tries nothing on any more');
+  await one(PEOPLE['试穿']);
+  assert.ok((await one(pick('shop-member-select', 'claude'), PEOPLE['白板'])).distanceTo(board) < 0.02, 'the whiteboard was pressed last');
+  await one(PEOPLE['试穿']);
+  assert.ok((await one(PEOPLE['白板'], pick('shop-member-select', 'codex'))).distanceTo(home) < 0.02, 'the member was picked last');
+});
+
+test('看看摆哪 while clothes are tried on: the camera ends at the piece, and what is pressed next wins', async t => {
+  const v = await openRoom(t, 'only what is asked for');
+  const one = async (...steps: Step[]) => { await v.quickly(steps.map(step => () => { void step(v); }), () => {}, 'all of it'); await v.rest(); return v.camera.position.clone(); };
+  const piece = at('[data-item-id="furniture.kumquat"]', '[data-testid="shop-try"]');
+  const board = await one(PEOPLE['白板']);
+  await one(byId('office3d-reset-view'));
+  for (const step of wholeSet.slice(0, 2)) await one(step);
+  const there = await one(piece);
+  assert.equal(v.placing(), 'furniture.kumquat');
+  await one(piece);
+  const mirror = await one(wholeSet[2]);
+  assert.ok(mirror.distanceTo(there) > 0.5 && board.distanceTo(there) > 0.5, 'they go nowhere: this says nothing');
+  const off = (await one(piece)).distanceTo(there);
+  assert.equal(v.placing(), 'furniture.kumquat');
+  assert.ok(off < 0.02, `it ends ${off.toFixed(2)} away from the piece`);
+  await one(wholeSet[2]);
+  assert.ok((await one(piece, PEOPLE['白板'])).distanceTo(board) < 0.02, 'the whiteboard was pressed last');
+});
+
 test('不看了 after somebody else has the camera leaves it there, and else brings it back', async t => {
   const v = await openRoom(t, 'only what is asked for');
   await v.tab('furniture');

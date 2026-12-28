@@ -37,7 +37,7 @@ import { initialQuality, nextQuality, qualityOverride, type Quality } from './lo
 import type { Rect, TagInput } from './logic/tags.ts';
 import { useOfficeData } from './hooks/useOfficeData';
 import { useOfficePositions } from './hooks/useOfficePositions';
-import { rereadDemoLooks, useDeskGear, useMemberProfiles, useTryingGear, useWheeled } from './hooks/useMemberProfile';
+import { rereadDemoLooks, setLookPreview, useDeskGear, useMemberProfiles, useTryingGear, useWheeled } from './hooks/useMemberProfile';
 import { usePets } from './hooks/usePets';
 import { usePetTour, type PetTour } from './hooks/usePetTour.ts';
 import { petLovers, petLoversOverride } from './logic/petLovers.ts';
@@ -66,7 +66,7 @@ import { WardrobePanel } from './ui/WardrobePanel';
 import { OutfitNotice } from './ui/OutfitNotice';
 import { dressingWork, type DressingWork } from './logic/wardrobe.ts';
 import { ShopPanel } from '../components/world/ShopPanel';
-import { closeShop, openShop, useShopEntry, useShopHost } from '../components/world/shopEntry.ts';
+import { closeShop, openShop, tellEquipFailure, useShopEntry, useShopHost } from '../components/world/shopEntry.ts';
 import { ROOM_BESIDE_WIDE, SHOP_WIDE } from '../components/world/shopFilter.ts';
 import { useWorldStore } from '../world/store.ts';
 import { useCompanyFurniture } from './hooks/useCompanyFurniture';
@@ -337,7 +337,7 @@ export function Office3DView({ onEditProfile }: Office3DViewProps = {}) {
   const wardrobeMember = worldReady && wardrobeId && shown.some(m => m.id === wardrobeId) ? wardrobeId : null;
   // Who comes to the mirror: whoever tries on or changes clothes. A chair, screens or a desk are seen where they stand.
   const [gearPage, setGearPage] = useState(false);
-  const tryingGear = useTryingGear();
+  const tryingGear = useTryingGear(wardrobeMember ?? tryMember);
   const mirrorId = tryingGear || (wardrobeMember && gearPage) ? null : wardrobeMember ?? tryMember;
   const cameraOrder = useCameraOrder(cameraOrders, openId ? `card ${openId}` : wardrobeMember ? dressingLook('wardrobe', wardrobeMember, !mirrorId) : tryMember ? dressingLook('try', tryMember, !mirrorId) : '');
   // Whoever tries something on stands there awake.
@@ -347,6 +347,7 @@ export function Office3DView({ onEditProfile }: Office3DViewProps = {}) {
   const dressingNow = dressingWork(dressing, wardrobeMember, members.some(m => m.id === wardrobeMember && m.activity === 'working'));
   if (dressingNow !== dressing) setDressing(dressingNow);
   const [outfitNote, setOutfitNote] = useState('');
+  const equipFailure = useShopEntry(s => s.equipFailure);
   const showWardrobe = useCallback((id: string | null) => {
     lookAt(id ? dressingLook('wardrobe', id, gearPage) : '');
     setWardrobeId(id);
@@ -355,6 +356,8 @@ export function Office3DView({ onEditProfile }: Office3DViewProps = {}) {
     setOutfitNote('');
     setSelectedId(null);
     setArranging(false);
+    // What the shop had tried on is over now, not only when it is gone: a chair among it would keep them at the desk until then.
+    if (useShopEntry.getState().shopOpen) setLookPreview(null);
     closeShop();
     showWardrobe(id);
   }, [setOutfitNote, showWardrobe]);
@@ -757,6 +760,7 @@ export function Office3DView({ onEditProfile }: Office3DViewProps = {}) {
           returnTo={wardrobeBtnRef} onOpenShop={id => openShop({ tab: 'apparel', memberId: id })} onDress={atDesk => lookAt(dressingLook('wardrobe', wardrobeMember, atDesk))} workCame={dressingNow.came} onLateResult={setOutfitNote} onGearPage={setGearPage} />
       )}
       <OutfitNotice text={outfitNote} onDismiss={() => setOutfitNote('')} />
+      <OutfitNotice text={equipFailure} failed onDismiss={() => tellEquipFailure('')} />
       <DeskInbox actions={signals.actions} connected={connected} batches={data.batches} />
       {helpOpen && <ShortcutHelp onClose={closeHelp} lockedZones={lockedZones} />}
     </div>

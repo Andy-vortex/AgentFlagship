@@ -9,6 +9,7 @@ import { isEquipmentSlot, type WorldCatalogItem } from '@agent-office/shared/wor
 import { Eye, Loader2, Maximize2, Minimize2, X } from 'lucide-react';
 import { useOfficeStore } from '../../store/useOfficeStore';
 import { purchaseIntentKey, useWorldStore, type PurchaseOutcome, type PurchasePayer } from '../../world/store.ts';
+import type { UiError } from '../../api/errors.ts';
 import { describeWorldFailure } from '../../world/api.ts';
 import { joinWithName } from '../uiNames.ts';
 import { currencyName, formatCoinAmount } from './walletFormat.ts';
@@ -20,7 +21,7 @@ import {
 } from './shopModel.ts';
 import { NO_FILTER, filterShelf, filterWords, hitsElsewhere, isFiltering, pastLeftOut, priceBandsOf, setMatches, shopSpread, type ShelfRow, type ShopFilter } from './shopFilter.ts';
 import { localDay, type LocalDay } from './shopSeason.ts';
-import { useShopEntry } from './shopEntry.ts';
+import { tellEquipFailure, useShopEntry } from './shopEntry.ts';
 import { boughtText, mayConfirm, mayMove, type PurchaseFlow } from './shopFlow.ts';
 import { usePressGate } from './usePressGate.ts';
 import { useClickBurst } from './useClickBurst.ts';
@@ -460,13 +461,25 @@ export function ShopPanel({ onClose, returnTo, defaultMemberId = null, onOpenWar
     };
   };
 
+  // Whether the result can still be read where 「现在换上」 was pressed: not once the shop, or that step of it, is gone.
+  const shownStep = useRef(flow);
+  useEffect(() => { shownStep.current = flow; }, [flow]);
+  const failedLate = (item: WorldCatalogItem, { unsure, cause }: UiError, who = '') => {
+    const step = shownStep.current;
+    if (alive.current && step?.stage === 'done' && step.itemId === item.id) return;
+    tellEquipFailure(`${joinWithName([who, `${unsure ? '不确定有没有换上' : '没换上'}「${item.name}」`])}：${cause}。`);
+  };
+
   // The try-on ends once it is done, but the camera is asked for now: whatever is pressed meanwhile is pressed after this.
   const equipNow = async (item: WorldCatalogItem) => {
     const payer = flowPayer;
     if (flow?.stage === 'done' && item.category === 'decor' && item.decorSlot && payer?.kind === 'treasury') {
       lookAt?.('');
+      tellEquipFailure('');
       setFlow({ ...flow, equip: 'busy' });
       const outcome = await useWorldStore.getState().chooseDecor(item.decorSlot, flow.ownedId);
+      // Something else chosen meanwhile is no failure, it is what was pressed last.
+      if (!outcome.ok && outcome.reason === 'refused') failedLate(item, describeWorldFailure('arrangeOffice', outcome.error));
       if (!alive.current) return;
       setTrying(null);
       const failed = outcome.ok ? null : outcome.reason === 'refused' ? describeWorldFailure('arrangeOffice', outcome.error).headline : '没换上：又选了别的装修。';
@@ -477,8 +490,10 @@ export function ShopPanel({ onClose, returnTo, defaultMemberId = null, onOpenWar
     if (!flow || flow.stage !== 'done' || equipRoute(item) !== 'now' || !isEquipmentSlot(item.slot) || payer?.kind !== 'member') return;
     const ownedId = flow.ownedId;
     lookAt?.('');
+    tellEquipFailure('');
     setFlow({ ...flow, equip: 'busy' });
     const outcome = await useWorldStore.getState().equip(payer.agentId, item.slot, ownedId);
+    if (!outcome.ok) failedLate(item, describeWorldFailure('equipItem', outcome.error), members.find((m) => m.agentId === payer.agentId)?.name);
     if (!alive.current) return;
     setTrying(null);
     setFlow((f) => (f && f.stage === 'done' && f.itemId === item.id

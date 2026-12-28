@@ -26,7 +26,7 @@ export interface Entries {
   met: string[];
 }
 
-/** `edit` changes a file before it is read. `still`: what not to follow, by name: nobody presses that. */
+/** `edit` changes a file before it is read. `still`: what not to follow, since nobody presses that: each by its file and by what it is declared in there, `file in.what.name`. */
 export function cameraEntries(still: readonly string[], edit: (file: string, text: string) => string = (_, text) => text): Entries {
   const options: ts.CompilerOptions = { target: ts.ScriptTarget.ESNext, module: ts.ModuleKind.ESNext, moduleResolution: ts.ModuleResolutionKind.Bundler, jsx: ts.JsxEmit.ReactJSX, allowImportingTsExtensions: true, noEmit: true, types: [], strict: true, skipLibCheck: true };
   const host = ts.createCompilerHost(options);
@@ -90,6 +90,68 @@ export function cameraEntries(still: readonly string[], edit: (file: string, tex
     return out;
   };
 
+  // What is given to setState from elsewhere, not written out in the call: `const next = { … }; setState(next)`.
+  const handedOver = new Map<ts.Declaration, Array<{ call: ts.CallExpression; value: ts.Node }>>();
+  for (const file of files) {
+    each(file, call => {
+      if (!ts.isCallExpression(call) || calls(call) !== 'setState' || !call.arguments[0]) return;
+      const param = checker.getResolvedSignature(call)?.parameters[0];
+      const taken = param ? checker.getTypeOfSymbolAtLocation(param, call) : undefined;
+      const kept = (taken?.isUnion() ? taken.types : taken ? [taken] : []).filter(t => !t.getCallSignatures().length);
+      const sets = (name: string, value: ts.Node) => { for (const d of new Set(kept.map(t => field(t.getProperty(name))))) push(handedOver, d, { call, value }); };
+      /** `direct`: still in the call itself, where `written` has it. */
+      const given = (e: ts.Expression, direct: boolean, seen: ts.Node[]): void => {
+        if (seen.includes(e)) return;
+        const on = [...seen, e];
+        if (ts.isAsExpression(e) && ts.isCallExpression(e.expression)) return unknown(e);
+        if (ts.isParenthesizedExpression(e) || ts.isAsExpression(e) || ts.isSatisfiesExpression(e) || ts.isNonNullExpression(e)) return given(e.expression, direct, on);
+        if (ts.isConditionalExpression(e)) { given(e.whenTrue, direct, on); given(e.whenFalse, direct, on); return; }
+        if (ts.isBinaryExpression(e) && [ts.SyntaxKind.AmpersandAmpersandToken, ts.SyntaxKind.BarBarToken, ts.SyntaxKind.QuestionQuestionToken].includes(e.operatorToken.kind)) { given(e.left, direct, on); given(e.right, direct, on); return; }
+        if (e.kind === ts.SyntaxKind.NullKeyword || ts.isLiteralExpression(e)) return;
+        if (ts.isObjectLiteralExpression(e)) {
+          for (const p of e.properties) {
+            if (ts.isSpreadAssignment(p)) given(p.expression, false, on);
+            else if (!direct && p.name && (ts.isIdentifier(p.name) || ts.isStringLiteral(p.name))) sets(p.name.text, ts.isPropertyAssignment(p) ? p.initializer : p);
+            else if (p.name && ts.isStringLiteral(p.name)) sets(p.name.text, p);
+          }
+          return;
+        }
+        if (isFn(e)) {
+          if (e.body && !ts.isBlock(e.body)) given(e.body as ts.Expression, direct, on);
+          else if (e.body) each(e.body, n => { if (ts.isReturnStatement(n) && n.expression && around(n)[0] === e) given(n.expression, direct, on); });
+          return;
+        }
+        if (ts.isIdentifier(e)) {
+          const d = field(symbolOf(e));
+          // The state itself, as setState gives it to a function: `...s` keeps what it was.
+          if (d && ts.isParameter(d) && isFn(d.parent) && calls(d.parent.parent) === 'setState') return;
+          if (d && ts.isFunctionDeclaration(d)) return given(d as unknown as ts.Expression, false, on);
+          if (d && ts.isVariableDeclaration(d) && d.initializer) {
+            given(d.initializer, false, on);
+            for (const u of uses.get(d) ?? []) {
+              const p = u.parent;
+              if (ts.isBinaryExpression(p) && p.left === u && p.operatorToken.kind === ts.SyntaxKind.EqualsToken) given(p.right, false, on);
+              else if (ts.isPropertyAccessExpression(p) && p.expression === u && ts.isBinaryExpression(p.parent) && p.parent.left === p) sets(p.name.text, p.parent.right);
+              else if (ts.isElementAccessExpression(p) && p.expression === u && ts.isBinaryExpression(p.parent) && p.parent.left === p) unknown(e);
+            }
+            return;
+          }
+        }
+        if (ts.isCallExpression(e)) {
+          const f = checker.getResolvedSignature(e)?.declaration;
+          if (f && isFn(f) && inSrc(f.getSourceFile().fileName) && f.body) return given(f as unknown as ts.Expression, false, on);
+        }
+        unknown(e);
+      };
+      /** It cannot be seen what is in it: all that its type says there may be. */
+      const unknown = (e: ts.Expression) => {
+        const type = checker.getTypeAtLocation(e);
+        for (const t of type.isUnion() ? type.types : [type]) for (const p of (t.flags & ts.TypeFlags.Any ? kept : [t]).flatMap(k => k.getProperties())) sets(p.name, e);
+      };
+      given(call.arguments[0], true, []);
+    });
+  }
+
   // ---- What takes a number: `lookAt`, what calls it, and what it is passed on as.
   const numbered = new Set<ts.Declaration>();
   for (const f of files) each(f, n => { if (ts.isPropertySignature(n) && n.name.getText() === 'lookAt' && ts.isInterfaceDeclaration(n.parent) && n.parent.name.text === 'CameraOrders') numbered.add(n); });
@@ -122,14 +184,34 @@ export function cameraEntries(still: readonly string[], edit: (file: string, tex
   const where = (n: ts.Node) => { const f = n.getSourceFile(); return `${own(f.fileName)}:${f.getLineAndCharacterOfPosition(n.getStart()).line + 1} ${n.getText().replace(/\s+/g, ' ').slice(0, 80)}`; };
   const from = (node: ts.Node | undefined) => { if (node) each(node, n => { if (ts.isIdentifier(n)) state(field(symbolOf(n))); }); };
 
+  /** Where it is declared: another of the same name, in another file, function or type, is another one. */
+  const placeOf = (d: ts.Declaration): string => {
+    const names = [(d as ts.NamedDeclaration).name?.getText() ?? ''];
+    for (let p: ts.Node = d.parent; p && !ts.isSourceFile(p); p = p.parent) {
+      if (isFn(p)) names.unshift((nameOf(p) as ts.NamedDeclaration | null)?.name?.getText() ?? '()');
+      else if (ts.isInterfaceDeclaration(p) || ts.isTypeAliasDeclaration(p)) names.unshift(p.name.text);
+    }
+    return `${own(d.getSourceFile().fileName)} ${names.join('.')}`;
+  };
+  /** Nobody presses it. A second one declared at the same place (in a block of its own) is not excepted with the first. */
+  const excepted = new Map<string, ts.Declaration>();
+  const isStill = (d: ts.Declaration): boolean => {
+    const place = placeOf(d);
+    if (!still.includes(place)) return false;
+    if (!excepted.has(place)) excepted.set(place, d);
+    if (excepted.get(place) !== d) return false;
+    met.add(place);
+    return true;
+  };
+
   const storeOf = (init: ts.Node): boolean => ts.isCallExpression(init) && (ts.isCallExpression(init.expression) ? storeOf(init.expression) : calls(init) === 'create');
 
   /** The camera goes by this value. */
   function state(d: ts.Declaration | undefined): void {
     if (!d || followed.has(d)) return;
     followed.add(d);
+    if (isStill(d)) return;
     const name = (d as ts.NamedDeclaration).name;
-    if (name && still.includes(name.getText())) { met.add(name.getText()); return; }
     if (ts.isBindingElement(d) || ts.isVariableDeclaration(d)) {
       let root: ts.Node = d;
       while (ts.isBindingElement(root)) root = root.parent.parent;
@@ -155,14 +237,14 @@ export function cameraEntries(still: readonly string[], edit: (file: string, tex
         for (let fields = 0; p.parent && calls(p) !== 'setState'; p = p.parent) if (((ts.isPropertyAssignment(p) || ts.isShorthandPropertyAssignment(p)) && ++fields > 1) || (ts.isStatement(p) && !ts.isReturnStatement(p) && !ts.isBlock(p))) break;
         if (calls(p) === 'setState') { states.add(d.name.getText()); site(p, w); }
       }
+      for (const { call, value } of handedOver.get(d) ?? []) { states.add(d.name.getText()); site(call, value); }
     }
   }
   /** Calling this changes it. */
   function sink(d: ts.Declaration): void {
     if (followed.has(d)) return;
     followed.add(d);
-    const name = (d as ts.NamedDeclaration).name?.getText() ?? '';
-    if (still.includes(name)) { met.add(name); return; }
+    if (isStill(d)) return;
     for (const e of takenApart.get(d) ?? []) sink(e);
     for (const u of uses.get(d) ?? []) {
       const p = u.parent;

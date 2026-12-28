@@ -98,9 +98,9 @@ export function setLookPreview(next: LookPreview | readonly LookPreview[] | null
 
 /** All of it stands at the desk (a chair, screens, a desk). */
 export const standsAtDesk = (looks: readonly Pick<LookPreview, 'place'>[]): boolean => looks.length > 0 && looks.every(p => (GEAR_SLOTS as readonly string[]).includes(p.place));
-const gearOnly = (): boolean => !!preview && standsAtDesk(preview);
-/** What is tried on now stands at the desk (a chair, screens, a desk): nobody has to come to the mirror for it. */
-export function useTryingGear(): boolean {
+/** What `who` tries on now stands at the desk (a chair, screens, a desk): they do not have to come to the mirror for it. Not what the one before them tried on. */
+export function useTryingGear(who: string | null): boolean {
+  const gearOnly = () => !!preview && preview.every(p => p.agentId === who) && standsAtDesk(preview);
   return useSyncExternalStore(subscribe, gearOnly, gearOnly);
 }
 
