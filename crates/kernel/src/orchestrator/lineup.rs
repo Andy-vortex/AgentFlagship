@@ -138,8 +138,9 @@ pub struct Crew {
 #[derive(Debug, Clone, Default)]
 pub struct Positions {
     org: Applied,
-    /// They are enforced, or that cannot be read, and what they allow is not known: nobody may take anything. Why.
-    unread: Option<String>,
+    /// They are enforced, or that cannot be read, and what they allow is not known: nobody may take anything. Why, and
+    /// the code of that.
+    unread: Option<(String, Option<&'static str>)>,
     /// How each task comes to its member, where no run has it on record yet.
     ways: Vec<(String, Way)>,
     /// What the members of the run have worked on (P12).
@@ -175,7 +176,8 @@ impl Positions {
         logging::error("DISPATCH", "读不到职位限制，没有派工", json!({"error": format!("{error:?}")}));
         // A record that cannot be read says so itself; anything else is a failure of the database.
         let own = error.status == axum::http::StatusCode::CONFLICT;
-        Positions { unread: Some(if own { error.message.clone() } else { UNREAD.into() }), ..Positions::default() }
+        let unread = if own { (error.message.clone(), error.code) } else { (UNREAD.into(), None) };
+        Positions { unread: Some(unread), ..Positions::default() }
     }
 
     /// Whether anything is asked of them.
@@ -186,7 +188,7 @@ impl Positions {
     /// What of them the user agrees to with a plan, for its digest; `null` while nothing is enforced.
     pub fn agreed(&self) -> Value {
         match &self.unread {
-            Some(why) => json!(why),
+            Some((why, _)) => json!(why),
             None => json!(self.org.company()),
         }
     }
@@ -204,6 +206,8 @@ pub struct Limits {
     pub refused: Vec<Value>,
     /// The other tasks nobody may take: task id and why.
     pub nobody: Vec<(String, String)>,
+    /// Nobody may, because it cannot be read what positions allow: the code of that, where it has one.
+    pub unread: Option<&'static str>,
 }
 
 impl Limits {
@@ -350,7 +354,7 @@ impl Crew {
         if !self.positions.in_force() {
             return None;
         }
-        if let Some(why) = &self.positions.unread {
+        if let Some((why, _)) = &self.positions.unread {
             return Some(why.clone());
         }
         let way = self.positions.way(s(task, "id"));
@@ -395,7 +399,7 @@ impl Crew {
         let refused: Vec<Value> = refused.iter().map(|(id, r)| r.for_task(id, self.name_of(&r.agent_id))).collect();
         let open = tasks.iter().filter(|t| !refused.iter().any(|r| r["taskId"] == t["id"]));
         let nobody = open.filter_map(|t| Some((s(t, "id").to_string(), self.barred(t, lock_of(locks, s(t, "id")))?))).collect();
-        Limits { refused, nobody }
+        Limits { refused, nobody, unread: self.positions.unread.as_ref().and_then(|(_, code)| *code) }
     }
 
     /// Whoever could do `task` at all, the supervisor included.

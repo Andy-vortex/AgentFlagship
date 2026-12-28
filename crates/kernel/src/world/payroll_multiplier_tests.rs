@@ -99,6 +99,38 @@ const TABLE: [(i64, i64, i64, i64, i64); 21] = [
     (300, 3, 900, 720, 180),
 ];
 
+// The number a user sees beside a member is the one that is paid, however the member's id was written in the row, and
+// it stays the same when a save puts the row right. Of two rows it is the one the page shows.
+#[test]
+fn an_old_row_is_paid_as_the_page_shows_it() {
+    let multiplier = |rows: &[(&str, Option<&str>)], id: &str| {
+        let conn = util::test_conn("world-multiplier-old-row");
+        conn.execute_batch(
+            "UPDATE org_positions SET pay_multiplier_pct = 300 WHERE id = 'pos.staff'; UPDATE org_positions SET pay_multiplier_pct = 150 WHERE id = 'pos.gm'",
+        )
+        .unwrap();
+        for (agent, position) in rows {
+            let sql = "INSERT INTO org_members (agent_id, position_id, limits_json, created_at, updated_at) VALUES (?1, ?2, '{}', 1, 1)";
+            conn.execute(sql, rusqlite::params![agent, position]).unwrap();
+        }
+        let shown = crate::org::known::settled(&store::load(&conn).unwrap().draft, &[id]);
+        let held = shown.members.iter().find(|m| m.agent_id == id).and_then(|m| m.position_id.clone());
+        let page = shown.positions.iter().find(|p| Some(&p.id) == held.as_ref()).map_or(100, |p| p.pay_multiplier_pct);
+        let session = session(&conn);
+        save(&conn, "run_o", &three_tiers(&session, id));
+        let paid: Vec<i64> = paid(&conn).into_iter().map(|p| p.4).collect();
+        assert_eq!(paid, [page; 3], "{rows:?}");
+        page
+    };
+    let (staff, gm) = (Some("pos.staff"), Some("pos.gm"));
+    for spelled in ["qwen", "Qwen", "QWEN", " qwen "] {
+        assert_eq!(multiplier(&[(spelled, staff)], "qwen"), 300, "{spelled}");
+    }
+    assert_eq!(multiplier(&[("Qwen", staff), ("qwen", None)], "qwen"), 300);
+    assert_eq!(multiplier(&[("Qwen", staff), ("qwen", gm)], "qwen"), 150);
+    assert_eq!(multiplier(&[("codex", staff)], "qwen"), 100);
+}
+
 #[test]
 fn every_multiplier_pays_its_amounts_and_loses_no_coin() {
     for (pct, tier, gross, member, treasury) in TABLE {
@@ -384,10 +416,10 @@ fn the_multiplier_is_read_by_payroll_alone_and_no_coin_reaches_dispatch_or_revie
     }
     assert_eq!(
         readers,
-        [(
-            "payroll.rs".to_string(),
-            "\"SELECT p.pay_multiplier_pct FROM org_members m JOIN org_positions p ON p.id = m.position_id WHERE m.agent_id = ?\","
-                .to_string()
-        )]
+        [
+            "let Some(row) = crate::org::known::stored_id(conn, agent_id)? else { return Ok(NO_MULTIPLIER) };",
+            "\"SELECT p.pay_multiplier_pct FROM org_members m JOIN org_positions p ON p.id = m.position_id WHERE m.agent_id = ?\",",
+        ]
+        .map(|line| ("payroll.rs".to_string(), line.to_string()))
     );
 }

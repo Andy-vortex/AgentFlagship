@@ -27,6 +27,11 @@ test('every permission has words for its value, and no limit reads as no limit',
   const strict = { ...ORG_UNRESTRICTED_GRANTS, canWrite: false, roles: [], writeScope: ['src/ui/', 'docs/'], timeLimitSecs: 600, maxTasksPerRun: 0, maxAttempts: 2 };
   assert.deepEqual((['canWrite', 'roles', 'writeScope', 'timeLimitSecs', 'maxTasksPerRun', 'maxAttempts'] as const).map((k) => grantValue(k, strict)),
     ['不可以', '都不接', 'src/ui/、docs/', '600 秒', '0 个', '2 次']);
+  const lists = (skills: string[] | null | undefined, mcpTools: string[] | null | undefined) =>
+    (['skills', 'mcpTools'] as const).map((k) => grantValue(k, { ...ORG_UNRESTRICTED_GRANTS, skills, mcpTools }, undefined, nameOf));
+  assert.deepEqual(lists(null, undefined), ['不限', '不限']);
+  assert.deepEqual(lists([], []), ['一个都不能用', '一个都不能用']);
+  assert.deepEqual(lists(['a', 'b'], ['get_repo_map']), ['只能用：A、B', '只能用：读取项目目录和代码签名（get_repo_map）']);
   assert.deepEqual(ownLimits(memberOrgOf(org, 'gemini')), ['每一轮最多接几个任务 2 个']);
   assert.deepEqual(ownLimits(memberOrgOf(org, 'codex')), []);
 });
@@ -44,7 +49,7 @@ test('a field left empty shows what really holds then, with the numbers the loca
   assert.equal(time(null), '跟随通用设置', 'not known yet: no number is made up');
   assert.equal(time(900, 600), '900 秒；通用设置更短，按 600 秒');
   for (const general of [0, 900, 1200, undefined]) assert.equal(time(900, general), '900 秒');
-  assert.match(read('components/world/MemberPositionTab.tsx'), /grantValue\(key, position\.grants as OrgGrants, timeout\)/);
+  assert.match(read('components/world/MemberPositionTab.tsx'), /grantValue\(key, position\.grants as OrgGrants, timeout, skillName\)/);
   assert.match(read('components/org/PositionEditor.tsx'), /maxAttempts: `默认 \$\{ORG_LIMITS\.maxAttempts\.max\}`, timeLimitSecs: '跟随通用'/);
 });
 

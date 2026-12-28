@@ -160,7 +160,7 @@ let asked = 0;
 let refuse = false;
 const no = () => Promise.resolve({ ok: false as const, error: { kind: 'unavailable' as const } });
 const adapter: OrgAdapter = {
-  getOrg: () => Promise.resolve({ ok: true, value: FIXTURE_ORG_DEMO }), putOrg: no, getPresets: no, exportOrg: no, enforceable: false,
+  getOrg: () => Promise.resolve({ ok: true, value: FIXTURE_ORG_DEMO }), putOrg: no, getPresets: no, exportOrg: no, switchOff: no, enforceable: false,
   checkOrg: () => Promise.resolve({ ok: true, value: answer }),
   importOrg: (body) => {
     sent.push(body);

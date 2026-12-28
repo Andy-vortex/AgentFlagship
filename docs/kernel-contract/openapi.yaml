@@ -1345,13 +1345,24 @@ paths:
           $ref: "#/components/responses/Unauthorized"
         "403":
           $ref: "#/components/responses/Forbidden"
+        "409":
+          description: "The stored organization is damaged and cannot be read. error says where; limits is on while its limits let nobody through, off while nothing is enforced."
+          content:
+            "application/json":
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/ApiErrorResponse"
+                  - $ref: "#/components/schemas/OrgUnreadable"
+                x-codes:
+                  - "ORG_UNREADABLE"
+                  - "ORG_NOT_READ"
         "500":
           $ref: "#/components/responses/InternalError"
     put:
       operationId: "putApiOrg"
       x-kernel: "rust-only"
       x-source: "packages/shared/src/org.ts"
-      description: "Replaces the whole organization in one transaction, or changes nothing. Checks in this order: the request (400 INVALID_ORG with path, the refused field; unknown and missing fields are refused, and position and department names must differ after trimming and Unicode composition (NFC), and are stored that way); the revision (409 REVISION_CONFLICT, also when nothing would change); then enforced: true. While the kernel does not apply positions that is always 409 ORG_NOT_READY, and enforced reads false whatever the file says. Once it does, switching it on must be the only change of the request (400 INVALID_ORG, path enforced), so a template or an import never brings it along, and every error-level finding must be named in acknowledge (otherwise 409 ORG_NOT_READY with diagnostics); while it is on, a write must name in acknowledge every error-level finding it adds, also one that now concerns other members (otherwise the same 409, whose diagnostics are all there would be); then the salary multipliers. payChanges must name exactly the stored positions whose payMultiplierPct this request changes, each with what is stored now (from) and what it becomes (to); a row that is missing, too many or not true is 409 ORG_PAY_NOT_CONFIRMED with payDifferences, the real ones. A stored position is the one of the same id or, when that id is gone, the new one of its name; any other new position may have any multiplier. A write that changes nothing keeps the revision and sends no event. Only the user edits the organization: no MCP tool does, and members never get the session token."
+      description: "Replaces the whole organization in one transaction, or changes nothing. Checks in this order: the request (400 INVALID_ORG with path, the refused field; unknown and missing fields are refused, and position and department names must differ after trimming and Unicode composition (NFC), and are stored that way); the revision (409 REVISION_CONFLICT, also when nothing would change); then enforced: true. While the kernel does not apply positions that is always 409 ORG_NOT_READY, and enforced reads false whatever the file says. Once it does, switching it on must be the only change of the request (400 INVALID_ORG, path enforced), so a template or an import never brings it along, and every error-level finding must be named in acknowledge (otherwise 409 ORG_NOT_READY with diagnostics); while it is on, a write must name in acknowledge every error-level finding it adds, also one that now concerns other members (otherwise the same 409, whose diagnostics are all there would be); then the salary multipliers. payChanges must name exactly the stored positions whose payMultiplierPct this request changes, each with what is stored now (from) and what it becomes (to); a row that is missing, too many or not true is 409 ORG_PAY_NOT_CONFIRMED with payDifferences, the real ones. A stored position is the one of the same id or, when that id is gone, the new one of its name; any other new position may have any multiplier. A write that changes nothing keeps the revision and sends no event. An id of a member (agentId, reportsTo) that differs from one of the member list only in case or in the blanks around it is stored as that member's own; renamedMembers of the answer lists such ids. Only the user edits the organization: no MCP tool does, and members never get the session token."
       requestBody:
         required: true
         content:
@@ -1364,7 +1375,7 @@ paths:
           content:
             "application/json":
               schema:
-                $ref: "#/components/schemas/OrgSnapshot"
+                $ref: "#/components/schemas/OrgSavedSnapshot"
         "400":
           description: "400 Error"
           content:
@@ -1416,6 +1427,7 @@ paths:
               schema:
                 allOf:
                   - $ref: "#/components/schemas/ApiErrorResponse"
+                  - $ref: "#/components/schemas/OrgUnreadable"
                   - type: "object"
                     properties:
                       diagnostics:
@@ -1429,7 +1441,11 @@ paths:
                 x-codes:
                   - "ORG_NOT_READY"
                   - "ORG_PAY_NOT_CONFIRMED"
+                  - "ORG_NOT_SWITCHED_OFF"
+                  - "ORG_SWITCH_DAMAGED"
                   - "REVISION_CONFLICT"
+                  - "ORG_UNREADABLE"
+                  - "ORG_NOT_READ"
         "500":
           $ref: "#/components/responses/InternalError"
       x-events:
@@ -1497,6 +1513,17 @@ paths:
           $ref: "#/components/responses/Unauthorized"
         "403":
           $ref: "#/components/responses/Forbidden"
+        "409":
+          description: "The stored organization is damaged and cannot be read. error says where; limits is on while its limits let nobody through, off while nothing is enforced."
+          content:
+            "application/json":
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/ApiErrorResponse"
+                  - $ref: "#/components/schemas/OrgUnreadable"
+                x-codes:
+                  - "ORG_UNREADABLE"
+                  - "ORG_NOT_READ"
         "500":
           $ref: "#/components/responses/InternalError"
   "/api/org/export":
@@ -1534,6 +1561,17 @@ paths:
           $ref: "#/components/responses/Unauthorized"
         "403":
           $ref: "#/components/responses/Forbidden"
+        "409":
+          description: "The stored organization is damaged and cannot be read. error says where; limits is on while its limits let nobody through, off while nothing is enforced."
+          content:
+            "application/json":
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/ApiErrorResponse"
+                  - $ref: "#/components/schemas/OrgUnreadable"
+                x-codes:
+                  - "ORG_UNREADABLE"
+                  - "ORG_NOT_READ"
         "500":
           $ref: "#/components/responses/InternalError"
   "/api/org/import":
@@ -1554,7 +1592,7 @@ paths:
           content:
             "application/json":
               schema:
-                $ref: "#/components/schemas/OrgSnapshot"
+                $ref: "#/components/schemas/OrgSavedSnapshot"
         "400":
           description: "400 Error"
           content:
@@ -1606,12 +1644,61 @@ paths:
               schema:
                 allOf:
                   - $ref: "#/components/schemas/ApiErrorResponse"
+                  - $ref: "#/components/schemas/OrgUnreadable"
                 x-codes:
                   - "REVISION_CONFLICT"
+                  - "ORG_UNREADABLE"
+                  - "ORG_NOT_READ"
         "500":
           $ref: "#/components/responses/InternalError"
       x-events:
         - "ORG_UPDATED"
+  "/api/org/switch-off":
+    post:
+      operationId: "postApiOrgSwitchOff"
+      x-kernel: "rust-only"
+      x-source: "packages/shared/src/org.ts"
+      description: "The way out of the limits of an organization that cannot be read (409 ORG_UNREADABLE): enforced goes off and nothing else is touched, so the damaged rows stay as they are; a settings row that is missing is written anew with everything off. Takes no body. It also does so for one that can be read while the position of a member is not there any more (POSITION_LOST), as PUT /api/org refuses such an organization whole. Any other is not changed (409 REVISION_CONFLICT) and is switched off by PUT /api/org; while the database is busy (409 ORG_NOT_READ) nothing is written. 204 only when the switch then reads off. Otherwise the limits are as they were: 409 ORG_NOT_SWITCHED_OFF when the database takes no writing at all, 409 ORG_SWITCH_DAMAGED when only the table of the switch takes none. With repair=true, which the user confirms apart, that table is set aside under another name with all that is in it, and a new one says off; where that does not work, nothing is changed and 409 ORG_SWITCH_NOT_MENDED says what is in the way. Sent only when the user confirms it: nothing in the kernel does this by itself, no MCP tool reaches it, and members never get the session token. Sends no event."
+      parameters:
+        - name: "repair"
+          in: "query"
+          required: false
+          schema:
+            type: "string"
+            enum:
+              - "true"
+              - "false"
+      responses:
+        "204":
+          description: "The limits are off"
+        "400":
+          description: "400 Error"
+          content:
+            "application/json":
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/ApiErrorResponse"
+                x-codes:
+                  - "INVALID_ORG"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "409":
+          description: "409 Error"
+          content:
+            "application/json":
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/ApiErrorResponse"
+                x-codes:
+                  - "REVISION_CONFLICT"
+                  - "ORG_NOT_READ"
+                  - "ORG_NOT_SWITCHED_OFF"
+                  - "ORG_SWITCH_DAMAGED"
+                  - "ORG_SWITCH_NOT_MENDED"
+        "500":
+          $ref: "#/components/responses/InternalError"
   "/api/org/presets":
     get:
       operationId: "getApiOrgPresets"
@@ -3937,6 +4024,9 @@ paths:
                 x-codes:
                   - "SHOWN_CHANGED"
                   - "SHOWN_MISSING"
+                  - "ORG_UNREADABLE"
+                  - "ORG_NOT_READ"
+                  - "ORG_POSITION_LOST"
                   - "ORG_ASSIGNMENT_REFUSED"
                   - "ORG_NO_WORKERS"
         "500":
@@ -8132,6 +8222,10 @@ components:
           type: "array"
           items:
             $ref: "#/components/schemas/OrgDiagnostic"
+        renamedMembers:
+          type: "array"
+          items:
+            $ref: "#/components/schemas/OrgRenamedMember"
       required:
         - "revision"
         - "changes"
@@ -8169,6 +8263,14 @@ components:
         - "id"
         - "name"
         - "sortOrder"
+    OrgUnreadable:
+      type: "object"
+      description: "With code ORG_UNREADABLE only."
+      properties:
+        limits:
+          enum:
+            - "on"
+            - "off"
     OrgDiagnostic:
       type: "object"
       properties:
@@ -8182,6 +8284,10 @@ components:
             - "SUBTREE_EMPTY"
             - "REPORTS_CYCLE"
             - "UNKNOWN_MEMBER"
+            - "UNKNOWN_MCP_TOOL"
+            - "POSITION_LOST"
+            - "MEMBER_ID_CLASH"
+            - "MEMBER_OLD_ROWS"
         severity:
           enum:
             - "error"
@@ -8299,6 +8405,18 @@ components:
           anyOf:
             - type: "null"
             - type: "number"
+        skills:
+          anyOf:
+            - type: "null"
+            - type: "array"
+              items:
+                type: "string"
+        mcpTools:
+          anyOf:
+            - type: "null"
+            - type: "array"
+              items:
+                type: "string"
       required:
         - "canSupervise"
         - "canReview"
@@ -8753,6 +8871,25 @@ components:
         - "departments"
         - "members"
         - "diagnostics"
+    OrgRenamedMember:
+      type: "object"
+      properties:
+        from:
+          type: "string"
+        to:
+          type: "string"
+      required:
+        - "from"
+        - "to"
+    OrgSavedSnapshot:
+      allOf:
+        - $ref: "#/components/schemas/OrgSnapshot"
+        - type: "object"
+          properties:
+            renamedMembers:
+              type: "array"
+              items:
+                $ref: "#/components/schemas/OrgRenamedMember"
     OwnedItem:
       type: "object"
       properties:
@@ -9670,6 +9807,10 @@ components:
               - "SUBTREE_EMPTY"
               - "REPORTS_CYCLE"
               - "UNKNOWN_MEMBER"
+              - "UNKNOWN_MCP_TOOL"
+              - "POSITION_LOST"
+              - "MEMBER_ID_CLASH"
+              - "MEMBER_OLD_ROWS"
         payChanges:
           type: "array"
           items:
