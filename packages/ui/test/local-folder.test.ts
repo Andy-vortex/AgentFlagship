@@ -106,6 +106,34 @@ test('the ticks become the smallest change', () => {
 
 const volume = (over: Partial<LocalProjectVolume> = {}): LocalProjectVolume => ({ ...inspection().volume, ...over });
 
+test('the consent says, right after what is not copied, that what was imported once stays readable, as the panel does later', () => {
+  const said = '导入过的内容会留在这个项目的内部历史里。以后把它加入忽略、取消勾选或从文件夹里删掉，只是不再同步新的，成员仍然能翻到以前那份；'
+    + '现在没有办法单独清掉。不想让成员看到的，请在导入前先移出文件夹。';
+  for (const disk of [undefined, volume(), volume({ writeBack: 'no' })]) {
+    const lines = consentLines('D:\\资料', 'C:\\data', disk);
+    // No way out is named that the panel does not have.
+    assert.doesNotMatch(lines.join('\n'), /清掉旧内容|以后会|将来|即将/);
+    assert.equal(lines.filter(line => line === said).length, 1, lines.join('\n'));
+    assert.match(lines[lines.indexOf(said) - 1], /^默认不会另存：/);
+  }
+  // The section of the panel about old content says the same.
+  const later = OLD_CONTENT_LINES.join('\n');
+  for (const same of [/加入忽略、取消勾选或从文件夹里删掉/, /不再同步/, /成员仍然(?:读得到|能翻到)/, /(?:不能把它们从历史里|没有办法)单独清掉/, /移出文件夹/]) {
+    assert.match(said, same);
+    assert.match(later, same);
+  }
+});
+
+test('a folder that was agreed to under an earlier text is not asked again', async () => {
+  for (const old of [project(), project({ hasCopy: false, status: 'FAILED' }), running()]) assert.notEqual(folderStep(inspection(), old), 'consent');
+  const h = harness({ inspect: async () => inspection({ project: project() }) });
+  await h.store.getState().pick('D:\\资料');
+  assert.deepEqual([h.names(), h.opened, h.store.getState().flow], [['inspect'], ['D:\\资料'], null]);
+  await h.store.getState().showReport(project());
+  await h.store.getState().again(null);
+  assert.ok(h.names().includes('refresh') && !h.names().includes('create'), h.names().join());
+});
+
 test('a disk that cannot be written back to, or is too full, is said plainly; an unknown one is not guessed about', () => {
   const plain = consentLines('E:\\x', 'C:\\data', volume()).join('\n');
   // Said word for word; what each sentence rests on is in the kernel, which is held to it below.

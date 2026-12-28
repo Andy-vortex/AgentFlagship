@@ -3,13 +3,14 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { it, type TestContext } from 'node:test';
 import { packageDir } from '../src/contract.js';
 import { captureProcessIdentity, isSameProcessAlive, killByIdentity, type ProcessIdentity } from '../src/process.js';
 import { startKernel } from '../src/kernel.js';
+import { readJsonLines } from '../src/json-lines.mjs';
 import { killLeftoverStubs } from '../src/leftovers.js';
 
 /** Starts a process that names the test folder; whether the cleanup of a log about it killed it. */
@@ -259,7 +260,7 @@ it('a probe child says its pid before it looks up its start time, which takes a 
     await exit;
     rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
   });
-  const said = () => (existsSync(stubLog) ? readFileSync(stubLog, 'utf8') : '').split('\n').slice(0, -1).map(l => JSON.parse(l) as { event: string; pid: number });
+  const said = () => readJsonLines<{ event: string; pid: number }>(stubLog);
   // Only guards against a hang; it is no claim about speed.
   for (const deadline = Date.now() + 60_000; !said().some(l => l.event === 'spawned'); await new Promise(r => setTimeout(r, 20))) {
     assert.ok(Date.now() < deadline && child.exitCode === null, 'the probe child never said that it is there');

@@ -43,7 +43,7 @@ Variables listed in `KERNEL_ONLY_KEYS` (`crates/kernel/src/process/env.rs:20`) â
 
 ### Limit on open files (macOS, Linux)
 
-At its start (not with `--mcp-stdio`) the kernel raises its soft limit on open files (`RLIMIT_NOFILE`) to 1024, or to the hard limit if that is lower (`raise_at_start`, `crates/kernel/src/open_files.rs`); macOS gives a program started from the desktop 256. A higher limit is left alone, and the kernel starts even when the limit cannot be raised. `logs/kernel.log` has the values before and after. Every child process inherits the limit: 1024 is no more than an ordinary Linux session gives, and the largest with which `select()` is safe. When a member, the planner or an API call cannot start because the limit is reached, the message names the limit and what to do. Windows has no such limit.
+At its start the kernel, also with `--mcp-stdio` (that process starts members too, `dispatch_worker`), raises its soft limit on open files (`RLIMIT_NOFILE`) to 1024, or to the hard limit if that is lower (`raise_at_start`, `crates/kernel/src/open_files.rs`); macOS gives a program started from the desktop 256. A higher limit is left alone, and the kernel starts even when the limit cannot be raised. `logs/kernel.log` has the values before and after. Every child process inherits the limit: 1024 is no more than an ordinary Linux session gives, and the largest with which `select()` is safe. When a member, the planner or an API call cannot start because the limit is reached, the message names the limit and what to do. Windows has no such limit.
 
 ## Ready signal
 

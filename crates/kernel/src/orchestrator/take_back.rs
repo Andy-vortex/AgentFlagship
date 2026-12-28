@@ -69,7 +69,7 @@ pub async fn came_to(state: &Shared, session_id: &str, plan_id: &str) -> Result<
         .db
         .call(move |conn| Ok((store::plan_card(conn, &sid, &pid, None)?, runs::get_run(conn, &run_id)?, repo::get_session(conn, &sid)?)))
         .await
-        .map_err(|e| e.message)?;
+        .map_err(|e| format!("{}，不知道这次批准有没有开始。请刷新后看方案卡片。", e.told_of("读取这次批准的结果")))?;
     if card["planPayload"]["status"] != "APPROVED" {
         return if card["planPayload"][NOT_BEGUN].is_object() { Err(words(&card)) } else { Ok(()) };
     }

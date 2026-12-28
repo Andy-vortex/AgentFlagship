@@ -194,6 +194,8 @@ pub enum Confirmation {
     Unconfirmed { since_ms: i64, reason: String, pids: Vec<u32> },
     /// The tree is gone.
     Confirmed,
+    /// The leader is gone. The start was degraded, so nobody can tell whether whatever it started is.
+    LeaderOnly,
     /// Given up after [`contain::common::EXIT_CONFIRM_LIMIT`] or on request; `pids` survived.
     Abandoned { reason: String, pids: Vec<u32> },
 }
@@ -1171,6 +1173,11 @@ impl Watched {
         self.0.abandon.send_replace(true);
     }
 
+    /// Whether it runs without the containment that knows every process of its tree.
+    pub fn is_degraded(&self) -> bool {
+        self.0.contained.containment() == Containment::Degraded
+    }
+
     /// The pid of the started process (the shim on Windows and Linux, the CLI on macOS).
     pub fn pid(&self) -> Option<u32> {
         self.0.pid
@@ -1318,6 +1325,10 @@ fn finalize_confirmation(
     }
     if release.confirmed {
         confirm.send_replace(Confirmation::Confirmed);
+        false
+    } else if release.leader_only {
+        // No sign of a survivor, and nobody will ever know more: that is said, and the work is kept.
+        confirm.send_replace(Confirmation::LeaderOnly);
         false
     } else {
         let reason = match release.remaining {

@@ -556,6 +556,9 @@ impl RunIntegration {
             .filter(|f| !(ctx.shared_links.contains(f) && cwd.join(f).symlink_metadata().is_ok_and(|m| m.file_type().is_symlink())))
             .collect();
         let modified: Vec<String> = tracked.into_iter().chain(indexed).collect();
+        let own = |files: &[String]| super::nested::none_in(&cwd, files.iter().map(String::as_str)).map_err(GitError::Failed);
+        own(&untracked)?;
+        own(&modified)?;
         assert_scope(&[modified.clone(), untracked.clone()].concat(), scope)?;
         if !modified.is_empty() {
             act(&cwd, &["add", "-u", "--"]).await?;
@@ -578,7 +581,10 @@ impl RunIntegration {
             super::readback::verify_staged(&cwd, expected_base, &snapshot, blobs).await?;
         }
         let previous = state.integrated.clone();
-        if answers.changed(&cwd, expected_base, &snapshot).await?.is_empty() {
+        let delivered = answers.changed(&cwd, expected_base, &snapshot).await?;
+        // The member may have committed such files itself.
+        own(&delivered)?;
+        if delivered.is_empty() {
             return Ok(Staged { sha: previous.clone(), before: previous, files: vec![] });
         }
         self.assert_candidate(&state).await?;

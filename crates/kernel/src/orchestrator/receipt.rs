@@ -204,7 +204,13 @@ async fn collect_files(ctx: &Context) -> Result<Vec<Value>, NoAnswer> {
     let shared = |p: &str| ctx.shared_links.iter().any(|l| p == l || p.starts_with(&format!("{l}/")));
     let mut out = Vec::new();
     // Only a file Git was told of is in its lists; one it did not take is still a new file.
+    let mut inside = super::nested::Look::new(dir);
     for file in answers.untracked(dir).await?.into_iter().filter(|f| !shared(f)) {
+        if inside.at(&file).is_err() {
+            // Not named to Git: it would stay in the index. The read-back refuses it by its name.
+            out.push(json!({"path": file, "additions": 0, "deletions": 0, "status": "added", "diff": ""}));
+            continue;
+        }
         match worktree::git(dir, &["--literal-pathspecs", "add", "-N", "--", &file]).await.done() {
             Ok(()) => {}
             Err(why) if why.ended == Ended::Exited => {

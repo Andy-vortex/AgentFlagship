@@ -94,7 +94,8 @@ impl Drop for TestDir {
 #[cfg(test)]
 pub fn test_dir(label: &str) -> TestDir {
     let dir = std::env::temp_dir().join(format!("af-kernel-rs-{label}-{}", uuid_prefix(8)));
-    std::fs::create_dir_all(&dir).unwrap();
+    // Fails on a folder that is there: two tests must never share one.
+    std::fs::create_dir(&dir).unwrap_or_else(|e| panic!("cannot make the test folder {}: {e}", dir.display()));
     // The real path as the kernel's own `realpath` gives it: on Windows without the `\\?\`
     // prefix of `canonicalize`, which git and other programs cannot use.
     TestDir(crate::orchestrator::git_run::realpath(&dir).unwrap())

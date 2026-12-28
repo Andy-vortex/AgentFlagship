@@ -14,6 +14,12 @@ use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
 use super::can_look;
+use crate::worktree_quarantine::lexical as shown;
+
+#[path = "worktree_birth.rs"]
+mod birth;
+pub use birth::before;
+use birth::{Age, Known};
 
 /// What the "no" is about. Every part is looked at for all of them; these need one more.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -31,11 +37,11 @@ pub(super) enum About<'a> {
 type Fit<T = ()> = Result<T, String>;
 
 fn lacks(path: &Path) -> String {
-    format!("项目的 git 数据不完整：缺少 {}", path.display())
+    format!("项目的 git 数据不完整：缺少 {}", shown(path).display())
 }
 
 fn shut(path: &Path, error: &std::io::Error) -> String {
-    format!("项目的 git 数据读不了：{}（{error}）", path.display())
+    format!("项目的 git 数据读不了：{}（{error}）", shown(path).display())
 }
 
 /// The names in a folder that has to be there.
@@ -248,4 +254,99 @@ fn registration(entry: &Path, whole: bool) -> Fit {
         }
     }
     Ok(())
+}
+
+/// The work trees that are registered at a place below a folder, by the disk alone.
+pub struct Registered {
+    /// Their real places, and why it cannot be told whether the registration is older than the work tree at `root`.
+    places: Vec<(PathBuf, Option<String>)>,
+    /// Names of the registrations that do not tell their place just now, and why.
+    unplaced: Vec<(String, String)>,
+}
+
+/// `Err` when the registrations cannot be listed. `root` is the root of a work tree; its own does not count, nor does one
+/// that is known to be older than it.
+pub fn registered_below(root: &Path) -> Fit<Registered> {
+    let (own, _) = storage(root)?.ok_or_else(|| lacks(&root.join(".git")))?;
+    let (root, registry) = (fs::canonicalize(root).map_err(|e| shut(root, &e))?, common(&own)?.join("worktrees"));
+    let mut found = Registered { places: vec![], unplaced: vec![] };
+    if super::answers::absent(&registry) {
+        return Ok(found);
+    }
+    let own = fs::canonicalize(&own).map_err(|e| shut(&own, &e))?;
+    let known = Known::of(&own);
+    for entry in within(&registry)?.iter().map(fs::DirEntry::path) {
+        if fs::canonicalize(&entry).is_ok_and(|entry| entry == own) {
+            continue;
+        }
+        match place(&entry) {
+            Ok(Some(tree)) if tree != root && tree.starts_with(&root) => match known.age(&entry) {
+                Age::Older => {}
+                Age::Newer => found.places.push((tree, None)),
+                Age::Unknown(why) => found.places.push((tree, Some(why))),
+            },
+            Ok(_) => {}
+            // It was listed, and is gone altogether: so is its work tree, which Git takes away before it.
+            Err(_) if super::answers::absent(&entry) => {}
+            Err(why) => found.unplaced.push((entry.file_name().unwrap_or_default().to_string_lossy().into_owned(), why)),
+        }
+    }
+    Ok(found)
+}
+
+/// Where the work tree of a registration really is; `None` when nothing is there.
+fn place(entry: &Path) -> Fit<Option<PathBuf>> {
+    let tree = written_place(entry, &text(&entry.join("gitdir"))?)?;
+    match fs::canonicalize(&tree) {
+        Ok(real) => Ok(Some(real)),
+        Err(e) if matches!(e.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => Ok(None),
+        Err(e) => Err(shut(&tree, &e)),
+    }
+}
+
+/// The work tree a registration names in its `gitdir`.
+fn written_place(entry: &Path, written: &str) -> Fit<PathBuf> {
+    // Git writes `/`, which Windows does not take for a separator behind `\\?\`.
+    let written = if cfg!(windows) { written.replace('/', "\\") } else { written.into() };
+    let file = entry.join(written.trim());
+    // What is not UTF-8 was replaced when it was read.
+    let tree =
+        file.parent().filter(|_| file.file_name().is_some_and(|name| name.eq_ignore_ascii_case(".git")) && !written.contains('\u{fffd}'));
+    tree.map(Path::to_path_buf).ok_or_else(|| format!("{} 里写的不是一个工作树的位置", shown(&entry.join("gitdir")).display()))
+}
+
+impl Registered {
+    /// Whether `folder` is one of them. `Err` when it can be the one of a registration that does not tell its place.
+    /// Such a registration does not speak against every folder there is: another member's is in that state each time
+    /// its work tree is taken away, and this one's work would not count for it. Git names a registration after the
+    /// folder it makes, so it can only be one of that name.
+    pub fn has(&self, folder: &Path) -> Fit<bool> {
+        let name = folder.file_name().unwrap_or_default().to_string_lossy();
+        if let Some((_, why)) = self.unplaced.iter().find(|(entry, _)| named_after(entry, &name)) {
+            return Err(why.clone());
+        }
+        if self.places.is_empty() {
+            return Ok(false);
+        }
+        match fs::canonicalize(folder) {
+            Ok(real) => Ok(self.places.iter().any(|(place, _)| *place == real)),
+            Err(e) if matches!(e.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => Ok(false),
+            Err(e) => Err(shut(folder, &e)),
+        }
+    }
+
+    /// Of a folder that is one of them: why it may as well be a plain one, with a registration that was left behind.
+    pub fn may_be_old(&self, folder: &Path) -> Option<&str> {
+        let real = fs::canonicalize(folder).ok()?;
+        // One that is there for sure is enough.
+        let mut of_it = self.places.iter().filter(|(place, _)| *place == real).map(|(_, why)| why.as_deref());
+        of_it.try_fold("", |_, why| why).filter(|why| !why.is_empty())
+    }
+}
+
+/// Whether Git may have given a registration the name `entry` for a folder `name`: it puts `-` for what a ref may not
+/// have, leaves `.lock` at its end out (in small letters only), and adds a number when the name is taken. Rather once too often than not.
+pub(super) fn named_after(entry: &str, name: &str) -> bool {
+    let plain = |text: &str| text.to_lowercase().chars().filter(|c| c.is_alphanumeric()).collect::<String>();
+    plain(entry).strip_prefix(&plain(name.trim_end_matches(".lock"))).is_some_and(|rest| rest.chars().all(|c| c.is_ascii_digit()))
 }

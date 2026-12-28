@@ -346,3 +346,77 @@ async fn a_member_that_was_started_and_failed_uses_the_yes_up() {
     }
     w.f.shutdown_current().await;
 }
+
+/// A click on "go on" for the run of a card that waits again, by somebody who has all that the record says: the list
+/// does not have it.
+async fn behind_the_list(w: &World, round: usize) -> Asked {
+    let run = w.run(round).await;
+    let preview = w.preview(&run).await;
+    let request = json!({"action": "resume", "revision": run["revision"], "expectedSha": preview["expectedSha"].as_str().unwrap_or_default(),
+        "idempotencyKey": format!("behind{round}"), "shown": preview["shown"].as_str().unwrap_or_default()});
+    Asked { who: Who::GoOn, state: w.state.clone(), session: w.f.session_id.clone(), run: format!("run_p{round}"), request }
+}
+
+/// Which of the two clicks comes first.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum First {
+    Card,
+    List,
+    Neither,
+}
+
+// There is one way to start a card that waits again: its own. Twenty times one after the other, in both orders, and
+// twenty times at once, "go on" for the run that never began starts nothing, and the card starts it one time.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_card_that_waits_again_is_started_by_its_own_click_only() {
+    let mut worlds = tokio::task::JoinSet::new();
+    for first in [First::Card, First::List, First::Neither, First::Neither] {
+        worlds.spawn(async move {
+            let mut w = world().await;
+            for round in 1..=10 {
+                let scene = format!("{first:?} {round}");
+                w.card(round).await;
+                w.script(round, 0, "PASS");
+                w.sql("CREATE TRIGGER no_row BEFORE INSERT ON thread_nodes BEGIN SELECT RAISE(ABORT, 'x'); END;".into()).await;
+                click(&mut w, round).await.unwrap_err();
+                w.sql("DROP TRIGGER no_row;".into()).await;
+                assert_eq!(listed(&w, round).await, None, "{scene}: the list offers a second way");
+                let go_on = behind_the_list(&w, round).await;
+                let card = Who::Approve.asks(&mut w, round).await;
+                let (card, go_on) = match first {
+                    First::Card => {
+                        let card = told(card.go()).await;
+                        (card, told(go_on.go()).await)
+                    }
+                    First::List => {
+                        let go_on = told(go_on.go()).await;
+                        assert_eq!(
+                            (super::plan(&w, round).await["status"].clone(), w.judge()),
+                            (json!("PENDING"), 0),
+                            "{scene}: {go_on:?}"
+                        );
+                        (told(card.go()).await, go_on)
+                    }
+                    First::Neither => {
+                        let (card, go_on) = (card.go(), go_on.go());
+                        (told(card).await, told(go_on).await)
+                    }
+                };
+                assert!(card.is_ok() && go_on.is_err(), "{scene}: {card:?} / {go_on:?}");
+                w.started().await;
+                w.over().await;
+                w.judge();
+                let run = w.run(round).await;
+                let tries = run["attempts"].as_array().unwrap().iter().filter(|a| a["taskId"] == format!("a{round}")).count();
+                assert_eq!((starts(&w, &format!("a{round}")), tries), (1, 1), "{scene}: {run}");
+                assert!(starts(&w, &format!("b{round}")) <= 1, "{scene}");
+            }
+            w.f.shutdown_current().await;
+        });
+    }
+    let mut wrong = vec![];
+    while let Some(done) = worlds.join_next().await {
+        wrong.extend(done.err().map(|e| e.to_string()));
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}

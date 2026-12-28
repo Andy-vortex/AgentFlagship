@@ -72,7 +72,7 @@ pub async fn dispatch(state: &Shared, session_id: &str, tasks: &[Value], goal: &
         None => take_back::alone(state, &opts.run_id).await,
     };
     let sid = session_id.to_string();
-    let session = state.db.call(move |conn| repo::get_session(conn, &sid)).await.map_err(|e| e.message)?;
+    let session = state.db.call(move |conn| repo::get_session(conn, &sid)).await.map_err(|e| e.told_of("读取会话"))?;
     let Some(session) = session.filter(|_| !state.orchestrator.shutting_down()) else {
         return Err("会话不存在或调度已关闭".into());
     };
@@ -88,8 +88,11 @@ pub async fn dispatch(state: &Shared, session_id: &str, tasks: &[Value], goal: &
         .map(|p| p.to_string_lossy().into_owned())
         .unwrap_or_else(|_| git_folder.clone());
     let rid = opts.run_id.clone();
-    let (snapshot, policy_now) =
-        state.db.call(move |conn| Ok((runs::get_run(conn, &rid)?, super::store::read_policy(conn)?))).await.map_err(|e| e.message)?;
+    let (snapshot, policy_now) = state
+        .db
+        .call(move |conn| Ok((runs::get_run(conn, &rid)?, super::store::read_policy(conn)?)))
+        .await
+        .map_err(|e| e.told_of("读取这一轮的记录"))?;
     let snapshot = snapshot.unwrap_or(Value::Null);
     // The project stays held until this returns: by then its run is registered and marked, so nobody
     // moves the baseline in between. An approved run brings the hold its baseline was synced under. A
@@ -149,7 +152,7 @@ pub async fn dispatch(state: &Shared, session_id: &str, tasks: &[Value], goal: &
     if snapshot.is_null() {
         let ids = sorted.iter().map(|t| t["id"].as_str().unwrap_or_default().to_string());
         let ways: Vec<(String, Way)> = opts.way.map(|way| ids.map(|id| (id, way)).collect()).unwrap_or_default();
-        evidence.extend(state.db.call(move |conn| effective::start_facts(conn, &ways)).await.map_err(|e| e.message)?);
+        evidence.extend(state.db.call(move |conn| effective::start_facts(conn, &ways)).await.map_err(|e| e.told_of("读取派工设置"))?);
     }
     // The thinking level has a say in the model: what was agreed to with one goes on with it.
     let asked = opts.level.or_else(|| lineup::asked_of(&snapshot));
@@ -160,7 +163,7 @@ pub async fn dispatch(state: &Shared, session_id: &str, tasks: &[Value], goal: &
     let routes = if snapshot.is_null() {
         let (st, sup, tasks, locks) = (state.clone(), supervisor.clone(), sorted.clone(), opts.locked.clone());
         let read = move |conn: &mut Connection| Ok(Crew::read(&st, conn, &sup, None, asked)?.routes(&tasks, &locks));
-        state.db.call(read).await.map_err(|e| e.message)?
+        state.db.call(read).await.map_err(|e| e.told_of("读取成员和路由设置"))?
     } else {
         snapshot["routes"].as_object().map_or_else(|| json!({}), |r| json!(r))
     };
@@ -285,9 +288,17 @@ pub async fn dispatch(state: &Shared, session_id: &str, tasks: &[Value], goal: &
                 {
                     logging::error("RUN", "没有开始的运行未能记为中断", json!({"runId": opts.run_id, "error": e.message}));
                 }
+                // Those stored before it do not wait for a place: nobody works, and nobody will by himself. A run that goes
+                // back to its card says so of its tasks there.
+                if !run.may_go_back() {
+                    let left = run.threads.iter().filter(|(task, _)| run.states.get(task) == Some(&TaskState::Pending));
+                    for (_, tid) in left {
+                        update_thread(state, tid, json!({"status": "FAILED", "latestLine": LEFT})).await;
+                    }
+                }
                 ctl.reported();
                 registry.remove(&opts.run_id);
-                return Err(e.message);
+                return Err(e.told_of("保存任务"));
             }
         };
         effective::leave_to_record(&mut run.evidence);
@@ -456,6 +467,9 @@ pub(super) async fn worker_ended(state: &Shared, run: &RunRef, task: String) {
 
 /// The last line of a task that was not started because it could not be read who may work. The run goes on with it by a click.
 pub(super) const UNREAD: &str = "没有开始：读不到成员和路由设置，没有派工";
+
+/// The last line of a task that was stored when the next one of its run could not be.
+const LEFT: &str = "没有开始：保存任务时出错，没有派工";
 
 /// A run without a card, whose plan is stored as started, could not be registered (with one: `take_back`): its record must not stay one that seems to prepare for ever. It
 /// becomes one its user can go on with or end, and the session no longer counts as working. What is told.
