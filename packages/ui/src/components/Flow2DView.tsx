@@ -612,7 +612,7 @@ const Flow2DInner: React.FC = () => {
           {unread && <span data-testid="receipts-unread">{RECEIPTS_UNREAD[unread]}</span>}
           {deliveries.filter(d => visibleThreads.some(t => t.runId === d.runId)).map(d =>
             <span key={d.runId}>回传 {d.completed}/{d.total} · {d.integration === 'pending' ? '验收通过，待合入' :
-              d.integration === 'merged' ? '已合入' : d.review === 'rework' ? '需返工' :
+              d.integration === 'merged' ? '已合入' : d.integration === 'unknown' ? '没能核对有没有合入' : d.review === 'rework' ? '需返工' :
               d.review === 'none' ? '无代码变更' : d.attention ? '等你处理' : '待验收'}</span>)}
           {summary.reviews.filter(r => !deliveries.some(d => d.runId === r.runId)).map(review => (
             <span key={review.runId} title={review.reason}>

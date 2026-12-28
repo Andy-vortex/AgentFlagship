@@ -56,7 +56,12 @@ export const RunningWorkLine: React.FC<{ onShowPendingPlan: () => void; onShowDe
   const now = runNow({ threads: latestThreads, leader, planStatus: session?.planStatus, receipt, signals });
   const texts: Partial<Record<RunNow['why'], { key: string; text: string; who?: string }>> = {
     approval: { key: 'approve', who: leader?.id, text: `${leaderName} 拿出了方案，等你点头` },
-    receipt: { key: 'receipt', text: receipt?.integration === 'pending' ? '改动做好了，要不要合进代码由你决定' : '有一步需要你处理一下' },
+    held: { key: 'approve', who: leader?.id, text: '有句定时的话没有自动开始，等你点' },
+    receipt: {
+      key: 'receipt',
+      text: receipt?.integration === 'pending' ? '改动做好了，要不要合进代码由你决定'
+        : receipt?.integration === 'unknown' ? '改动做好了，但没能核对有没有合进代码' : '有一步需要你处理一下',
+    },
     // 会话还在执行，但这一轮没有人手上有事：只说这个，不猜带队的在干什么
     wrapUp: { key: 'wrap', text: '这一轮还没结束，眼下没有人在做具体的事' },
     planning: { key: 'plan', who: leader?.id, text: `${leaderName} 在想怎么拆这件事` },

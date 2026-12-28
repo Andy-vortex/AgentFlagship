@@ -12,14 +12,8 @@ use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
-/// A temp folder removed when the test ends, also when it fails.
-struct TempRoot(PathBuf);
-
-impl Drop for TempRoot {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
+mod support;
+use support::temp_root;
 
 /// The real path as the kernel's own `realpath` gives it: on Windows without the `\\?\` prefix
 /// of `canonicalize`, which git cannot use and the desktop app never passes.
@@ -51,7 +45,7 @@ fn find_on_path(name: &str) -> PathBuf {
 
 fn git(cwd: &Path, args: &[&str]) -> String {
     let out = Command::new(find_on_path("git")).args(args).current_dir(cwd).output().unwrap();
-    assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+    assert!(out.status.success(), "git {args:?}: {out:?}");
     String::from_utf8_lossy(&out.stdout).trim().to_string()
 }
 
@@ -300,9 +294,7 @@ const GOAL: &str = "请在 src/feature.ts 与 docs/notes.md 中实现完整的�
 
 #[tokio::test(flavor = "multi_thread")]
 async fn message_to_merged_result_with_a_restart_in_between() {
-    let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
-    let root = TempRoot(std::env::temp_dir().join(format!("af-kernel-rs-cycle-{}-{nanos}", std::process::id())));
-    std::fs::create_dir_all(&root.0).unwrap();
+    let root = temp_root("af-kernel-rs-cycle-");
     let root_path = real(&root.0).unwrap();
     let folders = prepare(&root_path);
     let workspace = real(&folders.workspace).unwrap();

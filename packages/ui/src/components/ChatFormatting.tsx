@@ -128,6 +128,7 @@ export function sanitizeSupervisorReport(rawContent: string, isStreaming = false
       t.startsWith('[AgentFlagship]') ||
       t.startsWith('[成本路由]') ||
       t.startsWith('[进程退出') ||
+      t.startsWith('[降级启动]') ||
       t.startsWith('[API 推理]') ||
       t.startsWith('[思考调度]') ||
       t.startsWith('[模型自适应切换]') ||

@@ -43,7 +43,7 @@ export const DEFAULT_KERNEL_PORT = 3001 as const;
  * or field, a changed type or meaning, or a field that becomes required. See docs/kernel-contract.
  * 2: an approval brings back what the card showed. The UI sends no change to a kernel of another version (session.ts).
  */
-export const PROTOCOL_VERSION: number = 2;
+export const PROTOCOL_VERSION: number = 3;
 
 /**
  * 皇冠主控在右侧实时终端中使用的虚拟流式线程 ID
@@ -103,6 +103,8 @@ export interface PlanPayload {
   planId: string;
   /** 方案当前审批状态 */
   status: 'PENDING' | 'APPROVED' | 'REVISION_REQUESTED' | 'CANCELLED';
+  /** 上一次批准没能开始，方案回到了待批准：原因，以及那之后项目在哪个分支、哪次提交（问不到时没有） */
+  notBegun?: { why: string; branch?: string; commit?: string };
   /** 发起规划的用户消息，而非确认或修订消息 */
   originMessageId?: string;
   /** 原始指令和本轮附件的持久化快照 */
@@ -136,6 +138,12 @@ export interface PlanPayload {
   /** 这个文件夹的名字和完整路径 */
   targetName?: string;
   targetPath?: string;
+  /**
+   * 不是方案，而是一句定时任务的、没有自动开始的话：带队的工具没法由内核强制只读，所以在用户亲自点之前没有调用它。
+   * proposedTasks 是空的，originalGoal 是那句话。批准（plan/approve，要带 messageId 和 revisionCount）就是用户亲自点了开始；不能修订，可以取消。
+   * trigger：到点（scheduled），还是用户点了立即运行（manual），那时什么都没有到点
+   */
+  heldTurn?: { reason: 'supervisor_not_read_only'; trigger: 'scheduled' | 'manual'; supervisorId: string; supervisorName: string };
   /** 完善后的 Markdown 技术执行方案书 */
   planMarkdown: string;
   /** 拆解后的子任务清单 */
@@ -649,8 +657,16 @@ export interface PlanCardShown {
    * 内核不会派给清单以外的成员或模型；清单里的都不可用时，任务停下来等用户再点头。卡片上选的已经不成立时是 null
    */
   routes: Record<string, import('./recovery.js').LineupEntry[]> | null;
-  /** 职位限制的提示，留位：现在总是 null */
-  limits: null;
+  /** 现在的职位限制不让派的任务，点头之前就说。限制没有生效时是 null，两个清单都空是没有拦住的 */
+  limits: PlanLimits | null;
+}
+
+/** 方案里被职位限制拦下的任务。有任何一条，批准就会被 409 拒绝（ORG_ASSIGNMENT_REFUSED / ORG_NO_WORKERS），什么也不做 */
+export interface PlanLimits {
+  /** 用户指定的成员不能接的任务，每个任务一条 */
+  refused: import('./org.js').OrgAssignmentRefusal[];
+  /** 没有指定成员，而谁都不能接的任务（包括组织架构读不出来）。主控不会自己顶上 */
+  nobody: { taskId: string; message: string }[];
 }
 
 /**

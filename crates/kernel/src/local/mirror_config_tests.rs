@@ -50,7 +50,7 @@ fn listed(repo: &Path) -> Vec<Vec<u8>> {
         cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
     }
     let out = cmd.output().unwrap();
-    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    assert!(out.status.success(), "{out:?}");
     let mut entries: Vec<Vec<u8>> = out.stdout.split(|b| *b == 0).filter(|e| !e.is_empty()).map(<[u8]>::to_vec).collect();
     entries.sort();
     entries

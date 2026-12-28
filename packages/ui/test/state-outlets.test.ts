@@ -407,6 +407,40 @@ test('the receipts are not read yet: that is said, and never that nothing waits;
   } finally { apiClient.listRecoveries = before; }
 });
 
+test('a due sentence that waits is told in every place as what it is, before and after the receipts are read', async () => {
+  const card = { id: 'm', sessionId: 's', senderId: 'claude', type: 'PLAN_APPROVAL_CARD', timestamp: 1, content: '', planPayload: { planId: 'p', status: 'PENDING', revisionCount: 0, originalGoal: '今天怎么样', proposedTasks: [], heldTurn: { reason: 'supervisor_not_read_only', trigger: 'scheduled', supervisorId: 'claude', supervisorName: 'claude' } } };
+  for (const messages of [[card], []]) for (const recoveriesKnown of [false, true]) {
+    set({ plan: 'AWAITING_TURN_START', lead: { status: 'AWAITING_TURN_START' }, threads: [task('接口', 'codex', 'DONE')], more: { messages, recoveriesKnown } });
+    const o = await outlets();
+    assert.deepEqual([leaderOf(o), o.line], [['等你', '等你', '等你', '等你'], ['等你', '有句定时的话没有自动开始，等你点']]);
+  }
+  // Of another conversation: the member says it, and the line over the composer of this one does not.
+  set({ plan: 'IDLE', lead: { status: 'AWAITING_TURN_START' }, threads: [] });
+  const o = await outlets();
+  assert.deepEqual([leaderOf(o), o.line], [['等你', '等你', '等你', '等你'], [null, null]]);
+});
+
+test('a run that was approved and could not begin: the plan waits again, in every place, whatever its tasks were left at', async () => {
+  const card = { id: 'm', sessionId: 's', senderId: 'claude', type: 'PLAN_APPROVAL_CARD', timestamp: 1, content: '', planPayload: { planId: 'p', status: 'PENDING', revisionCount: 0, proposedTasks: [{ id: 'a', title: '接口' }], notBegun: { why: '项目不在了。' } } };
+  for (const messages of [[card], []]) {
+    set({ plan: 'AWAITING_PLAN_APPROVAL', lead: { status: 'AWAITING_PLAN_APPROVAL' }, threads: [task('接口', 'codex', 'FAILED', { latestLine: '没有开始，方案回到了待批准' })], more: { messages } });
+    const o = await outlets();
+    assert.deepEqual([leaderOf(o), o.line, o.busy, o.title], [['等你', '等你', '等你', '等你'], ['等你', 'claude 拿出了方案，等你点头'], '执行中 (0)', null]);
+  }
+});
+
+test('git did not say whether it is merged, or a merge stopped half way: the card, the line and the member say that, once the receipts are read', async () => {
+  const unsure = receipt({ reason: 'TARGET_UNKNOWN', execution: 'returned', review: 'passed', integration: 'unknown', completed: 1, attention: true });
+  const threads = [task('接口', 'codex', 'DONE')];
+  set({ plan: 'IDLE', threads, deliveries: [unsure] });
+  const o = await outlets();
+  assert.deepEqual([o.line, o.rail, o.card], [['等你', '改动做好了，但没能核对有没有合进代码'], '等你', ['没能核对目标', '已回传']]);
+  assert.match(document.body.textContent, /合入不确定/);
+  set({ plan: 'IDLE', threads, deliveries: [{ ...MERGE, mergeLeft: true }] });
+  assert.deepEqual((await outlets()).card, ['上次合入没有做完', '已回传']);
+  assert.match(document.body.textContent, /先不要提交/);
+});
+
 test('a queued task whose run is not known names nobody it waits for', async () => {
   const two = (more: object) => [task('接口', 'codex', 'RUNNING', more), task('文档', 'gemini', 'PENDING', more)];
   const doing = async () => { let said = ''; await show(() => { said = useOfficeData().members.find((m: { id: string }) => m.id === 'gemini').doing; return null; }); return said; };

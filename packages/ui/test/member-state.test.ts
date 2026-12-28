@@ -23,6 +23,9 @@ const thread = (agentId: string, status: ThreadNode['status'], more: Partial<Thr
 const receipt = (reason: DeliveryReason, more: Partial<DeliveryReceipt> = {}) => ({ sessionId: 's', runId: 'r', revision: 1, reason, attention: true, review: 'blocked', execution: 'incomplete', ...more }) as DeliveryReceipt;
 const card = { id: 'm', sessionId: 's', type: 'PLAN_APPROVAL_CARD', planPayload: { planId: 'p', status: 'PENDING', revisionCount: 0, proposedTasks: [{ id: 'a', title: '接口' }] } } as unknown as ChatMessage;
 
+/** A sentence of a scheduled task that was not begun by itself: it comes as a card like a plan, and is none. */
+const held = { ...card, id: 'h', planPayload: { planId: 'h', status: 'PENDING', revisionCount: 0, originalGoal: '今天怎么样', proposedTasks: [], heldTurn: { reason: 'supervisor_not_read_only' } } } as unknown as ChatMessage;
+
 interface Scene { lead?: Partial<AgentInfo>; codex?: Partial<AgentInfo>; threads?: ThreadNode[]; planStatus?: PlanStatus; receipts?: DeliveryReceipt[]; messages?: ChatMessage[] }
 /** The left rail and the office on the same data, the way useTeam and useOfficeData ask. */
 function look({ lead, codex, threads = [], planStatus = 'EXECUTING', receipts = [], messages = [] }: Scene) {
@@ -44,6 +47,7 @@ const own = (status: ThreadNode['status'], more: Partial<ThreadNode> = {}): Scen
 const STATES: [string, Scene, MemberTone, string | null, RegExp, string?][] = [
   ['queued for a place', own('PENDING', { latestLine: '等待可用工位' }), 'waitingOthers', '等同事', /^排着队，还没开始「接口」$/],
   ['queued behind another', own('PENDING', { latestLine: '等待前置任务交付' }), 'waitingOthers', '等同事', /^排着队/],
+  ['the position does not allow it now, and the kernel looks again by itself', own('PENDING', { latestLine: '还没有开始：按组织架构不能派工。「文档」：职位不允许。正在做的任务结束后会再看一次' }), 'waitingOthers', '等同事', /^排着队/],
   ['the kernel looks again by itself', own('PENDING', { latestLine: '没有开始：读不到成员和路由设置。正在做的任务结束后会再看一次' }), 'waitingOthers', '等同事', /^排着队/],
   ['whom the user chose cannot work', own('PENDING', { latestLine: NAMED }), 'waiting', '等你', /等你决定.*「恢复」或「取消任务」/],
   ['only somebody else could do it', own('PENDING', { latestLine: ANOTHER }), 'waiting', '等你', /等你决定.*「恢复」或「取消任务」/],
@@ -69,6 +73,13 @@ const STATES: [string, Scene, MemberTone, string | null, RegExp, string?][] = [
   ['the leader thinks', { planStatus: 'PLANNING' }, 'working', '在做', /在想怎么拆/, 'claude'],
   ['a plan waits', { planStatus: 'AWAITING_PLAN_APPROVAL', messages: [card] }, 'waiting', '等你', /等你点头/, 'claude'],
   ['a plan waits, by the state of the conversation alone', { planStatus: 'AWAITING_PLAN_APPROVAL' }, 'waiting', '等你', /等你点头/, 'claude'],
+  ['a due sentence waits', { planStatus: 'AWAITING_TURN_START', messages: [held] }, 'waiting', '等你', /^有句定时的话等你开始$/, 'claude'],
+  ['a due sentence waits, by the state of the conversation alone', { planStatus: 'AWAITING_TURN_START' }, 'waiting', '等你', /^有句定时的话等你开始$/, 'claude'],
+  ['a due sentence waits, and a plan', { planStatus: 'AWAITING_PLAN_APPROVAL', messages: [held, card] }, 'waiting', '等你', /等你点头/, 'claude'],
+  ['a due sentence waits while the team is at work', { ...own('RUNNING'), planStatus: 'EXECUTING', messages: [held] }, 'waiting', '等你', /^有句定时的话等你开始$/, 'claude'],
+  ['a due sentence of another conversation', { planStatus: 'IDLE', lead: { status: 'AWAITING_TURN_START' } }, 'waiting', '等你', /^别的对话里有句定时的话等你开始$/, 'claude'],
+  ['a due sentence of another conversation, who has a task here', { threads: [thread('claude', 'RUNNING')], lead: { status: 'AWAITING_TURN_START' } }, 'working', '在做', /^我在做/, 'claude'],
+  ['a member whose card waits where somebody else leads now', { codex: { status: 'AWAITING_TURN_START' } }, 'idle', null, /^空着/],
   // The kernel leaves both on the leader when it gives out the work: where the conversation is, only its own status says.
   ...(['EXECUTING', 'IDLE', 'COMPLETED'] as const).flatMap((planStatus) => (['AWAITING_PLAN_APPROVAL', 'PLANNING'] as const).flatMap((status): (typeof STATES)[number][] => {
     const lead = { status, currentTaskTitle: '等待方案确认' };
@@ -127,7 +138,7 @@ test('the lines that a queued task can have, as the kernel writes them, and whic
   const wait = pump.match(/let wait_line = \|reason: &str\| format!\("([^"]+)"/)?.[1] ?? '';
   const said = [...pump.matchAll(/say\(state, &tid, (.+?)\)\.await;/g)].map(([, what]) => (what.startsWith('wait_line(') ? wait : what.match(/"([^"]+)"/)?.[1] ?? what));
   const asks = (latestLine: string) => threadNow(thread('codex', 'PENDING', { latestLine }), null).why === 'ask';
-  assert.deepEqual(said.map((line) => [line.slice(0, 7), asks(line)]), [['没有开始：读不', false], ['等待指定成员 ', true], ['等待指定成员 ', true], ['没有开始，等你', true]]);
+  assert.deepEqual(said.map((line) => [line.slice(0, 7), asks(line)]), [['没有开始：读不', false], ['等待指定成员 ', true], ['等待指定成员 ', true], ['没有开始，等你', true], ['还没有开始：按', false]]);
   for (const start of ASKING_LINES) assert.ok(said.some((line) => line.startsWith(start)), start);
   // The three that are not of the pump, from where they are written.
   const others = [...(kernel.match(/let pending_line =[^;]+;/)?.[0] ?? '').matchAll(/"([^"]*等待[^"]*)"/g), ...read('orchestrator/finish.rs').matchAll(/"latestLine": "([^"]+)"/g)].map(([, line]) => line);
@@ -167,7 +178,7 @@ test('every place of the kernel that writes the line of a task that is queued, o
     'repo/mod.rs not said: json!(text(row', // what was stored, on its way out
   ]);
   assert.match(kernel, /\nasync fn say\(/, 'its own, not for other files');
-  assert.equal([...kernel.matchAll(/(?<!fn )\bsay\(/g)].length, 4);
+  assert.equal([...kernel.matchAll(/(?<!fn )\bsay\(/g)].length, 5);
 });
 
 test('a step that failed is told until the run is closed, with the sign of the member, and not after', () => {
@@ -212,6 +223,9 @@ test('the line over the composer: the sign belongs to what the words begin with'
   // What waits for the user comes before what goes on or was left queued.
   assert.deepEqual(run({ threads: [works], planStatus: 'AWAITING_PLAN_APPROVAL' }), ['approval', 'waiting']);
   assert.deepEqual(run({ threads: [wait], receipt: { reason: 'CHECK_PERMISSION', attention: true, review: 'blocked', execution: 'incomplete' } }), ['receipt', 'waiting']);
+  // A due sentence is told apart from a plan; that of another conversation is not told over this one.
+  assert.deepEqual(run({ planStatus: 'AWAITING_TURN_START' }), ['held', 'waiting']);
+  assert.equal(run({ planStatus: 'IDLE', leader: { status: 'AWAITING_TURN_START' } }), null);
   assert.equal(run({ planStatus: 'COMPLETED' }), null);
 });
 

@@ -6,7 +6,7 @@ import { KernelError, describeFailure, type UiError } from '../../api/errors.ts'
 import { useScheduleStore } from '../../schedule/store';
 import { FormFailure } from '../FormFailure';
 import { createBody, draftProblems, needsAck, updateBody, type DraftField, type ScheduleDraft } from './scheduleDraft.ts';
-import { STEPS, WEEKDAYS, costText } from './scheduleText.ts';
+import { COST_YES, STEPS, WEEKDAYS, costText } from './scheduleText.ts';
 import type { Supervisor } from './useSupervisor.ts';
 
 const KINDS: ReadonlyArray<[ScheduleKind, string]> = [['daily', '每天'], ['weekdays', '周一到周五'], ['weekly', '每周几'], ['every_hours', '每几小时']];
@@ -156,7 +156,7 @@ export const ScheduleForm: React.FC<{
         {asksCost ? (
           <label className="flex items-start gap-2 text-ao-body text-ao-primary cursor-pointer">
             <input type="checkbox" data-field="costAck" data-testid="schedule-cost-ack" checked={draft.ackFor === supervisor.id} onChange={(e) => set({ ackFor: e.target.checked ? supervisor.id : null })} {...wrong('costAck')} className="mt-0.5 cursor-pointer" />
-            <span>我知道每次运行都会调用一次主控</span>
+            <span>{COST_YES}</span>
           </label>
         ) : <p className="text-ao-caption text-ao-secondary">你已经确认过费用；改内容或时间要重新确认。</p>}
         <Problem id={`${id}-costAck-problem`} text={said('costAck')} />

@@ -3,7 +3,8 @@ import { endedByUser, stateOf } from './shownStatus.ts';
 import type { ChatMessage, DeliveryReason, DeliveryReceipt, ThreadNode } from '@agent-office/shared';
 
 type Destination =
-  | { type: 'approval'; messageId: string }
+  /** `held`: a due sentence that waits to be started, not a plan. */
+  | { type: 'approval'; messageId: string; held?: true }
   | { type: 'thread'; threadId: string }
   | { type: 'receipt'; runId: string };
 export type DeskAction = Destination & { sessionId: string; key: string; label: string; detail: string };
@@ -11,7 +12,7 @@ interface Signal { label: string; action?: DeskAction }
 const reasons: Record<DeliveryReason, string> = {
   ACTIVE: '进行中', RETURNED: '已回传', WORK_INCOMPLETE: '任务未完成', CHECK_PERMISSION: '待授权验证',
   REVIEW_UNAVAILABLE: '复核不可用', REVIEW_NOT_PERMITTED: '职位不允许复核', REVIEW_RANK: '复核职级不够', MISSING_DEPENDENCY: '缺少依赖', INCOMPLETE_DIFF: '差异不完整',
-  INSUFFICIENT_EVIDENCE: '验收证据不足', REWORK: '待返工', TARGET_CHANGED: '目标需重验', AWAITING_MERGE: '待合入',
+  INSUFFICIENT_EVIDENCE: '验收证据不足', REWORK: '待返工', TARGET_CHANGED: '目标需重验', TARGET_UNKNOWN: '没能核对目标', AWAITING_MERGE: '待合入',
   MERGED: '已合入', NO_CODE: '无代码变更', INTERRUPTED: '已中断', CANCELLED: '已取消',
   TASK_ENDED: '有任务被你中止',
 };
@@ -43,7 +44,7 @@ export function deskSignals(sessionId: string | undefined, messages: ChatMessage
     const plan = m.planPayload;
     if (plan?.status !== 'PENDING') continue;
     actions.push({type:'approval', sessionId, messageId:m.id, key:'plan:'+m.id+':'+plan.revisionCount,
-      label:'待审批', detail:plan.proposedTasks[0]?.title || '主控方案'});
+      ...(plan.heldTurn ? {held:true as const, label:'等你开始', detail:plan.originalGoal || '定时任务'} : {label:'待审批', detail:plan.proposedTasks[0]?.title || '主控方案'})});
   }
   const receipts = new Map<string, DeskAction>();
   for (const d of latest.values()) {

@@ -5,7 +5,7 @@ import type {
   ThreadNode,
 } from '@agent-office/shared';
 import { BEFORE, UI_TERMS, joinWithName } from '../components/uiNames.ts';
-import { plainGitStart } from './gitStartText.ts';
+import { plainGitStart, tellsNextStep } from './gitStartText.ts';
 import type { OfficeMember } from '../office3d/logic/members.ts';
 import { foremost, isLiveThread, memberNow, threadNow, type MemberTone, type Why } from './memberState.ts';
 import { partlyAmong, stateNamed, stateOf, type ShownStatus } from './shownStatus.ts';
@@ -96,7 +96,7 @@ export function memberRole(agent: AgentInfo, isLeader: boolean, plan?: PlanPaylo
 
 function shortReason(text: string | undefined): string {
   const line = plainGitStart((text ?? '').replace(/\s+/g, ' ').trim());
-  return line.length > 40 ? line.slice(0, 39) + '…' : line;
+  return line.length > 40 && !tellsNextStep(line) ? line.slice(0, 39) + '…' : line;
 }
 
 /** 流程图上的两个按钮：排着队、要用户决定的任务从那里继续或取消。 */
@@ -168,6 +168,10 @@ export function memberPresence(params: {
       return say(agent.kind === 'api' ? '还没配置好，暂时叫不到我' : '还没装好，暂时叫不到我');
     case 'approval':
       return say('方案写好了，等你点头');
+    case 'held':
+      return say('有句定时的话等你开始');
+    case 'heldAway':
+      return say('别的对话里有句定时的话等你开始');
     case 'receipt': {
       const sentence = `「${thread!.title.replace(/\s+/g, ' ').trim() || '这一步'}」${action!.label}，需要你处理`;
       return say(sentence, clipText(sentence, BRIEF_REASON_WIDTH), thread!.id);
@@ -186,6 +190,11 @@ export function memberPresence(params: {
       return say(threadSentence(t, queued, t.title), threadSentence(t, queued, clipText(t.title, BRIEF_TITLE_WIDTH), BRIEF_REASON_WIDTH), t.id);
     }
   }
+}
+
+/** The button in the history that leads to what waits: plans, or cards when a due sentence, which is no plan, is among them. */
+export function pendingCards(count: number, messages: readonly Pick<ChatMessage, 'planPayload'>[]): string {
+  return messages.some((m) => m.planPayload?.status === 'PENDING' && m.planPayload.heldTurn) ? `${count} 张卡在等你处理` : `${count} 份方案在等你点头`;
 }
 
 /** 人类习惯的时间：刚刚 / 5 分钟前 / 下午 3:05 / 昨天 上午 9:12 / 3月2日 */

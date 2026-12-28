@@ -1,8 +1,9 @@
 import { execFileSync } from 'node:child_process';
-import { cpSync, existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import type { TestContext } from 'node:test';
+import { readJsonLines } from './json-lines.mjs';
 import { endFolder, startKernel, STUB_CLI_NAMES, type EventSocket, type Kernel, type ServerEvent, type StartOptions } from './kernel.js';
 import type { ProcessIdentity } from './process.js';
 import { kernelLogTail, step, stepSync } from './steps.js';
@@ -304,10 +305,7 @@ export async function startFlowKernel(t: TestContext | { after(fn: () => unknown
   return Object.assign(kernel, {
     scriptFile, stubLog,
     setScript(script: Script) { writeFileSync(scriptFile, JSON.stringify(script)); },
-    calls() {
-      if (!existsSync(stubLog)) return [];
-      return readFileSync(stubLog, 'utf8').split('\n').filter(Boolean).map(line => JSON.parse(line) as StubCall);
-    },
+    calls: () => readJsonLines<StubCall>(stubLog),
     git: (...args: string[]) => runGit(kernel.workspace, args),
   });
 }

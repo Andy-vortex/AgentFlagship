@@ -103,6 +103,8 @@ export function factsBetween(before: readonly OfficeMember[] | null, after: read
     if (m.phase === 'failed') {
       if (title) out.push({ memberId: m.id, fact: { kind: 'failed', title } });
     } else if (m.activity === 'waitingUser') {
+      // A due sentence that waits to be started is no plan: the bubble's words are about a plan.
+      if (m.action?.type === 'approval' && m.action.held) continue;
       if (m.action?.type === 'approval') out.push({ memberId: m.id, fact: { kind: 'approval' } });
       else if (title) out.push({ memberId: m.id, fact: { kind: 'receipt', title } });
     } else if (m.phase === 'reviewing') {

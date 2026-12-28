@@ -480,11 +480,14 @@ function applySessionDetail(
 /** Error banner state for a failed action: 「<动作>失败：<原因>」 plus the next step and the original text. */
 /** For a typed 「确认方案」: what the one card that waits shows. With none or more than one the words are about nothing. */
 function cardInFront(session: SessionSummary, messages: ChatMessage[]): { shown?: string } {
-  const [card, another] = messages.filter((m) => m.type === 'PLAN_APPROVAL_CARD' && m.planPayload?.status === 'PENDING');
+  const [card, another] = messages.filter((m) => m.type === 'PLAN_APPROVAL_CARD' && m.planPayload?.status === 'PENDING' && !m.planPayload.heldTurn);
   if (!card?.planPayload || another) return {};
   const { shown } = folderLookup.get(cardKey(session.workspacePath, session.id, card.planPayload, card.id));
   return shown ? { shown } : {};
 }
+
+/** A due sentence that waits to be started comes as a plan card, and is none. */
+const isHeldTurn = (messages: ChatMessage[], planId: string) => messages.some((m) => m.planPayload?.planId === planId && m.planPayload.heldTurn);
 
 function failed(action: ActionId, err: unknown): Pick<OfficeStoreState, 'errorBanner' | 'errorDetail'> {
   const error = describeFailure(action, err);
@@ -1382,7 +1385,7 @@ export const useOfficeStore = create<OfficeStoreState>((set, get, store) => ({
         if (fresh) set((s) => ({ messages: s.messages.map((m) => (m.id === fresh.id ? fresh : m)) }));
         return again;
       }
-      set(failed('approvePlan', err));
+      set(failed(isHeldTurn(get().messages, planId) ? 'startHeldTurn' : 'approvePlan', err));
     }
   },
 
@@ -1404,7 +1407,7 @@ export const useOfficeStore = create<OfficeStoreState>((set, get, store) => ({
     try {
       await apiClient.cancelPlan(active.id, { planId, messageId, reason });
     } catch (err) {
-      set(failed('cancelPlan', err));
+      set(failed(isHeldTurn(get().messages, planId) ? 'dropHeldTurn' : 'cancelPlan', err));
     }
   },
 

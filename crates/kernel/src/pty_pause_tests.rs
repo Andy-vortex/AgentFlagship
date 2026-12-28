@@ -381,6 +381,33 @@ async fn a_member_that_cannot_be_paused_as_a_whole_goes_on_and_is_not_called_pau
     m.over().await;
 }
 
+/// Started without containment: not everyone could be found, so it is not paused, it gets no signal on Linux, and
+/// there is nothing to resume. macOS has no degraded terminal.
+#[cfg(not(target_os = "macos"))]
+#[tokio::test]
+async fn a_degraded_member_is_not_paused_and_not_touched() {
+    const ID: &str = "pause-denied";
+    let script = "process.on('SIGCONT',()=>console.log('woken'));\
+                  process.stdin.on('data',d=>console.log('got:'+String(d).trim()));console.log('ready')";
+    let (manager, seen, _, _) = manager();
+    {
+        let _denied = containment::denied::deny();
+        manager.create_watched(node(ID, script, &[])).unwrap();
+    }
+    assert!(wait_for_output(&seen, ID, "ready").await);
+    let Halted::Failed(why) = manager.pause(ID) else { panic!("it was called paused") };
+    let what = if cfg!(windows) { "没有收进 Windows 作业" } else { "降级启动的，没有收容垫片" };
+    assert!(why.contains(what) && why.ends_with("没法保证全部停住"), "{why}");
+    assert!(!manager.is_paused(ID) && manager.partly_paused(ID).is_none());
+    assert_eq!(manager.resume(ID), Halted::Already, "it runs");
+    for line in ["one", "two"] {
+        assert_eq!(manager.type_line_if(ID, line, &|| true), Typed::HandedOver);
+        assert!(wait_for_output(&seen, ID, &format!("got:{line}")).await, "it runs on: {}", output(&seen, ID));
+    }
+    assert!(!output(&seen, ID).contains("woken"), "it was stopped and let go again");
+    manager.stop(ID).await;
+}
+
 /// A member that takes nothing of what is typed: whoever stops it does not wait for that write, nor is it given time
 /// to go when it cannot be asked to, nor is the write called handed over in the end.
 #[tokio::test]

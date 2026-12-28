@@ -1,6 +1,7 @@
 // Scheduled tasks: a sentence the user wrote, a schedule and a target session; when it falls due
-// the sentence is posted to the session as the user's own message, and everything after that
-// (planning, plan approval, dispatch) works as if the user had typed it. Design
+// the sentence is posted to the session as the user's own message. Until the user in person says yes
+// the kernel then calls only what it holds to reading (SCHEDULE_READ_ONLY_CLIS); after that everything
+// works as if the user had typed it. Design
 // ext-o4-scheduled-tasks.md, rulings ext-rulings.md "12-21 O4". Types, limits and a few pure
 // helpers only. No imports, so node can load `@agent-office/shared/schedule` directly (as world.ts).
 // Times are Unix epoch milliseconds; schedules are read on the host's wall clock. String lengths
@@ -132,7 +133,7 @@ export const SCHEDULE_REASON_CODES = [
   'busy_pending_plan',    // G6: a plan card waits for the user's confirmation
   'busy_active_thread',   // G6: a member thread is still running
   'missed',               // slots passed while the app was closed or the machine asleep
-  'cost_unconfirmed',     // ruling 2: the supervisor changed, the user must confirm again
+  'cost_unconfirmed',     // ruling 2: the agreement to the cost no longer holds, the user must confirm again
   'post_failed',          // the sentence could not be posted
   'stopped_before_start', // the app stopped after posting, before planning started
   'turn_failed',          // posted, but its planning (or the direct answer) broke off with an error
@@ -148,6 +149,16 @@ export const SCHEDULE_LIMITS = {
   runsKept: 100,
   graceMaxMinutes: 720,
 } as const;
+
+/** Later than this after its slot and its spread, a run is no longer on time: missed, or made up for (schedule/due.rs). */
+export const SCHEDULE_LATE_TOLERANCE_MS = 150_000;
+
+/**
+ * The command line tools the kernel can hold to reading while the user is away (orchestrator/unattended.rs).
+ * With any other as the supervisor a due sentence that it would answer itself waits on a card
+ * (`PlanPayload.heldTurn`) until the user starts it. An API model has no tools and needs none of this.
+ */
+export const SCHEDULE_READ_ONLY_CLIS: readonly string[] = ['claude'];
 
 /** The spread: a run whose next slot is at least `minGapMs` away starts up to `maxMs` late, fixed by its id. */
 export const SCHEDULE_SPREAD = { maxMs: 180_000, minGapMs: 900_000 } as const;
@@ -172,7 +183,11 @@ export interface ScheduleView {
   /** How long after a slot this task starts (0–179,999 ms), fixed by its id. */
   spreadMs: number;
   lastRunAt: number | null;
-  /** When the user confirmed that every run calls the supervisor (ruling 2); null: not confirmed, runs are skipped. */
+  /**
+   * When the user agreed that a run calls models and may cost money (ruling 2); null: not agreed, or agreed to
+   * words that no longer hold (another supervisor, sentence or schedule, or an earlier text of the question).
+   * Runs are skipped then.
+   */
   costAckAt: number | null;
   createdBy: 'user';
   createdAt: number;

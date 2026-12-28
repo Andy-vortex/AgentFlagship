@@ -59,7 +59,7 @@ struct Gate {
 
 async fn git(dir: &Path, args: &[&str]) -> String {
     let out = crate::worktree::git(dir, args).await;
-    assert!(out.ok, "git {args:?}: {}", out.stderr);
+    assert!(out.ok, "git {args:?}: {}\n{}", out.stderr, crate::process::git::tests::how_it_ended());
     out.stdout.trim_end().to_string()
 }
 
@@ -275,6 +275,8 @@ impl Gate {
             locks: Map::new(),
             levels: Default::default(),
             cancelled: false,
+            not_begun: None,
+            unstarted: vec![],
             finalizing: false,
             evidence: evidence.as_object().cloned().unwrap(),
             integration: Some(Arc::new(integration)),

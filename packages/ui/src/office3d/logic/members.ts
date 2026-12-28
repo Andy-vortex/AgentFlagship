@@ -189,7 +189,7 @@ function trimmed(text: string | undefined | null): string | null {
 }
 
 function userActionLine(action: DeskAction): string {
-  if (action.type === 'approval') return '方案等你确认';
+  if (action.type === 'approval') return action.held ? '有句话等你开始' : '方案等你确认';
   if (action.type === 'thread') return `${action.label}，等你看看`;
   return `${action.label}，等你处理`;
 }
@@ -250,6 +250,10 @@ export function deriveMembers(input: MemberInput): OfficeMember[] {
     } else if (why === 'receipt' || why === 'failed') {
       say({ activity: 'waitingUser', ...(why === 'failed' ? { phase: 'failed' as const } : {}), line: action ? userActionLine(action) : null,
         doing: `${quote(title!)}${action?.label ?? stateNamed('FAILED').desk}，需要你处理`, action, ...titled });
+    } else if (why === 'held') {
+      say({ activity: 'waitingUser', line: '有句话等你开始', doing: action ? `定时的这句话没有自动开始，等你点：${quote(action.detail)}` : '有句定时的话没有自动开始，等你点', action });
+    } else if (why === 'heldAway') {
+      say({ activity: 'waitingUser', line: '别处有句话等你开始', doing: '别的对话里有句定时的话等你开始' });
     } else if (why === 'approval') {
       say({ activity: 'waitingUser', line: '方案等你确认', doing: action ? `方案写好了，等你确认：${quote(action.detail)}` : '方案写好了，等你确认', action });
     } else if (why === 'partly' || why === 'paused') {

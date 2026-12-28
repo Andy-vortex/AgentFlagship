@@ -22,15 +22,17 @@ export const ACCEPTING = '在验收';
 
 /** Why somebody is shown like that; `tone` follows from it. */
 export type Why =
-  /** Waits for the user: a task that cannot start without them, a receipt, a plan. */
-  | 'ask' | 'receipt' | 'approval'
+  /** Waits for the user: a task that cannot start without them, a receipt, a plan, a due sentence that is not begun by itself. */
+  | 'ask' | 'receipt' | 'approval' | 'held'
+  /** Such a sentence of another conversation that this member leads: nothing here waits for it. */
+  | 'heldAway'
   | 'failed' | 'partly' | 'paused' | 'working' | 'planning' | 'accepting' | 'elsewhere'
   /** Waits for others: for the review, for its turn, for the team. */
   | 'reviewing' | 'queued' | 'team'
   | 'done' | 'ended' | 'idle' | 'absent';
 
 const TONE_OF: Readonly<Record<Why, MemberTone>> = {
-  ask: 'waiting', receipt: 'waiting', approval: 'waiting', failed: 'failed', partly: 'partly', paused: 'paused',
+  ask: 'waiting', receipt: 'waiting', approval: 'waiting', held: 'waiting', heldAway: 'waiting', failed: 'failed', partly: 'partly', paused: 'paused',
   working: 'working', planning: 'working', accepting: 'working', elsewhere: 'working', reviewing: 'waitingOthers', queued: 'waitingOthers',
   // The leader of a team at work: it does nothing itself and needs nobody but them.
   team: 'waitingOthers',
@@ -99,8 +101,14 @@ export const isThere = (agent: Pick<AgentInfo, 'installed' | 'status'> | undefin
 
 // Where the conversation is: its own status says so. The kernel puts the same words on the leader and does not take them back
 // when the plan is approved and carried out, so there they are asked for only while the conversation's status is not known.
-const awaitsApproval = (leader: Pick<AgentInfo, 'status'> | undefined, planStatus: PlanStatus | undefined) =>
-  (planStatus ?? leader?.status) === 'AWAITING_PLAN_APPROVAL';
+/** The card that waits for the user here, or that one does; a plan is told before a due sentence, as the kernel does it (`waits_for`). */
+function cardWaits(leader: Pick<AgentInfo, 'status'> | undefined, planStatus: PlanStatus | undefined, signals: Pick<Signals, 'actions'> | null): Partial<MemberNow> & { why: Why } | null {
+  const cards = (signals?.actions ?? []).filter((a) => a.type === 'approval');
+  const action = cards.find((a) => !a.held) ?? cards[0];
+  if (action) return { why: action.held ? 'held' : 'approval', action };
+  const at = planStatus ?? leader?.status;
+  return at === 'AWAITING_PLAN_APPROVAL' ? { why: 'approval' } : at === 'AWAITING_TURN_START' ? { why: 'held' } : null;
+}
 const plans = (leader: Pick<AgentInfo, 'status'> | undefined, planStatus: PlanStatus | undefined) => (planStatus ?? leader?.status) === 'PLANNING';
 
 export interface MemberQuestion {
@@ -123,8 +131,8 @@ export function memberNow({ agent, isLeader, threads, agents, planStatus, signal
   if (!agent || !isThere(agent)) return now('absent', first && { thread: first.thread });
   if (first?.tone === 'waiting') return first;
   if (isLeader) {
-    const action = signals?.actions.find((a) => a.type === 'approval');
-    if (action || awaitsApproval(agent, planStatus)) return now('approval', { thread: first?.thread, action });
+    const card = cardWaits(agent, planStatus, signals);
+    if (card) return now(card.why, { thread: first?.thread, action: card.action });
     // Whom the user chose is not there, or nobody was found: such a task has no member who could stand for it.
     const orphan = agents && foremost(threads.filter((t) => !isThere(agents.find((a) => a.id === t.agentId))), signals);
     if (orphan?.why === 'ask') return orphan;
@@ -132,6 +140,8 @@ export function memberNow({ agent, isLeader, threads, agents, planStatus, signal
   if (first && ORDER.indexOf(first.why) <= ORDER.indexOf('paused')) return first;
   if (isLeader && plans(agent, planStatus)) return now('planning', { thread: first?.thread });
   if (isLeader && threads.some((t) => t.runId && signals?.accepting.has(t.runId))) return now('accepting', { thread: first?.thread, name: ACCEPTING });
+  // This one the kernel does take back, and it puts it only on whoever has nothing else to do.
+  if (isLeader && agent.status === 'AWAITING_TURN_START') return now('heldAway');
   const title = (agent.currentTaskTitle ?? '').replace(/\s+/g, ' ').trim();
   const waits = isLeader && threads.some((t) => t.agentId !== agent.id && isLiveThread(t));
   // The kernel tells of work outside the threads in view. Without its name it says less than that the team is waited for.
@@ -170,7 +180,8 @@ export function runNow({ threads, leader, planStatus, receipt, signals }: {
   // The receipt is told of the run and not of one of its tasks, so it is not asked for there.
   const first = foremost(threads, null);
   if (first?.why === 'ask') return first;
-  if (awaitsApproval(leader, planStatus) || signals?.actions.some((a) => a.type === 'approval')) return now('approval');
+  const card = cardWaits(leader, planStatus, signals);
+  if (card) return now(card.why);
   if (receipt?.attention) return now('receipt');
   if (first && threads.some(isLiveThread)) return first;
   if (receipt && beingAccepted(receipt)) return now('reviewing');
