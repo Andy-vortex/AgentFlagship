@@ -785,6 +785,19 @@ impl Worktrees {
         Ok(context.base_commit.as_ref() == Some(&head) && !answers.status(dir).await?.files().iter().any(own))
     }
 
+    /// [`Worktrees::cleanup`], but only of a folder that holds nothing of its member's: without an answer it stays.
+    pub async fn cleanup_untouched(&self, context: &Context) {
+        match self.untouched(context).await {
+            Ok(true) => self.cleanup(context).await,
+            Ok(false) => {}
+            Err(silent) => {
+                let path = context.execution_path.to_string_lossy();
+                let detail = serde_json::json!({ "path": path, "error": silent.to_string() });
+                crate::logging::warn("WORKTREE", "没能核对成员有没有改过文件，工作树留着", detail);
+            }
+        }
+    }
+
     /// Thread folders of a session that hold a work tree.
     pub fn list(&self, session_id: &str) -> Vec<PathBuf> {
         if !valid_id(session_id) {

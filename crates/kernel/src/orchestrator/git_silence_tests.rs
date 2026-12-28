@@ -782,9 +782,16 @@ async fn whether_a_candidate_stands_is_not_known_without_an_answer() {
     for words in [&["status"][..], &["rev-parse"]] {
         let _silence = pretend(End::TimedOut, in_dir(&ctx.execution_path, words));
         assert!(trees.untouched(&ctx).await.is_err(), "{words:?}");
+        trees.cleanup_untouched(&ctx).await;
+        assert!(ctx.execution_path.exists(), "{words:?}: cleared without an answer");
     }
     std::fs::write(ctx.execution_path.join("新.txt"), "x\n").unwrap();
     assert_eq!(trees.untouched(&ctx).await, Ok(false));
+    trees.cleanup_untouched(&ctx).await;
+    assert!(ctx.execution_path.join("新.txt").exists());
+    std::fs::remove_file(ctx.execution_path.join("新.txt")).unwrap();
+    trees.cleanup_untouched(&ctx).await;
+    assert!(!ctx.execution_path.exists(), "nothing in it is anybody's");
     db.close();
 
     commit(&candidate.execution_path, "别人.txt", "x\n").await;

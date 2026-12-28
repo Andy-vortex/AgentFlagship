@@ -902,7 +902,9 @@ where
         // A worker whose exit is not confirmed keeps its folder, and its receipt says so.
         if confirmed {
             rec["summary"] = json!("任务已被用户手动终止");
-            if !going_on || worktrees.untouched(&ctx).await == Ok(true) {
+            if going_on {
+                worktrees.cleanup_untouched(&ctx).await;
+            } else {
                 worktrees.cleanup(&ctx).await;
             }
         }

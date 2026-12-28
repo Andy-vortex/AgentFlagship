@@ -502,7 +502,7 @@ impl RunIntegration {
         match self.assert_candidate(&state).await {
             Ok(()) => Found::There,
             Err(e @ (GitError::NoAnswer(_) | GitError::NoStart(NoStart::Unread))) => Found::Unchecked(e.to_string()),
-            Err(_) => Found::Changed,
+            Err(GitError::Failed(_) | GitError::NoStart(_) | GitError::DeliveryChanged(_) | GitError::Unclean { .. }) => Found::Changed,
         }
     }
 

@@ -486,10 +486,10 @@ pub async fn receipt_with(input: ReceiptInput<'_>, worktrees: &Worktrees, meta: 
         return r;
     }
     if fatal {
-        if let Some(ctx) = input.ctx
-            && (!meta.going_on || worktrees.untouched(ctx).await == Ok(true))
-        {
-            worktrees.cleanup(ctx).await;
+        match input.ctx {
+            Some(ctx) if meta.going_on => worktrees.cleanup_untouched(ctx).await,
+            Some(ctx) => worktrees.cleanup(ctx).await,
+            None => {}
         }
         let (summary, detail) = if input.aborted {
             ("任务已被用户手动终止".to_string(), tail.clone())
