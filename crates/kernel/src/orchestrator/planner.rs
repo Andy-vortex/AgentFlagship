@@ -398,6 +398,19 @@ async fn run_claude_metered(
     probe: &CliProbe,
     meter: Option<&CliMeter>,
 ) -> Result<String, String> {
+    run_claude_with(cli, &[], prompt, limit, out, probe, meter).await
+}
+
+/// `more`: arguments after the others (`unattended::NO_MCP`).
+async fn run_claude_with(
+    cli: Cli<'_>,
+    more: &[&str],
+    prompt: &str,
+    limit: Duration,
+    out: &mpsc::Sender<Stream>,
+    probe: &CliProbe,
+    meter: Option<&CliMeter>,
+) -> Result<String, String> {
     let Cli { executable, cwd, level, model, system } = cli;
     let via_stdin = system.is_some() || prompt.starts_with('-') || prompt.len() > 16_384;
     let mut args: Vec<String> = vec!["-p".into()];
@@ -429,6 +442,7 @@ async fn run_claude_metered(
         ]
         .map(String::from),
     );
+    args.extend(more.iter().map(|arg| arg.to_string()));
     let (stdout_tx, mut stdout_rx) = mpsc::channel::<String>(64);
     let (stderr_tx, mut stderr_rx) = mpsc::channel::<String>(16);
     let env = vec![
@@ -618,12 +632,20 @@ pub async fn build_draft(
     let usable = |a: &&Value| {
         a["id"] == "claude" && a["kind"] == "cli" && a["installed"] == true && a["executablePath"].as_str().is_some_and(|p| !p.is_empty())
     };
-    // Claude stands in only if its own position lets it plan (P1).
-    let barred = installed_claude.and_then(|a| supervise::permitted(org, &input.agents, s(a, "id")).err());
-    let stand_in = installed_claude.filter(|_| barred.is_none());
-    let planner = [routed_cli, supervisor, stand_in].into_iter().flatten().find(usable);
-    let Some(planner) = planner else {
-        budget.diagnostics.extend(barred.map(|refused| refused.message));
+    // Claude stands in only if its own position lets it plan (P1). The prompt holds the skills chosen for the
+    // plan, so whoever gets it has to be allowed each of them (P14).
+    let mut barred = installed_claude.and_then(|a| supervise::permitted(org, &input.agents, s(a, "id")).err()).map(|e| e.message);
+    let mut stand_in = installed_claude.filter(|_| barred.is_none());
+    let unread = |a: &Value| {
+        let mut skills = input.skill.iter().chain(&input.prerequisites);
+        skills.find_map(|k| org.skill_refusal(s(a, "id"), s(a, "displayName"), (&super::plugins::skill_key(k), &k.name)))
+    };
+    if let Some(why) = stand_in.and_then(unread) {
+        (barred, stand_in) = (Some(why), None);
+    }
+    let planner = [routed_cli.filter(|a| unread(a).is_none()), supervisor.filter(|a| unread(a).is_none()), stand_in];
+    let Some(planner) = planner.into_iter().flatten().find(usable) else {
+        budget.diagnostics.extend(barred);
         budget.diagnostics.push("CLI 规划已跳过：当前规划路由未配置支持禁用工具和 MCP 的 Claude CLI。".into());
         return Ok(blocked(budget));
     };
@@ -650,13 +672,16 @@ pub async fn build_draft(
     let planner_name = s(planner, "displayName").to_string();
     let meter = budget.meter.clone().map(|plan| CliMeter { plan, agent: planner_id.clone() });
     let prefix = budget.prefix.clone();
+    // Said by a scheduled task: nobody watches.
+    let more: &[&str] = if input.said_by.is_some() { &super::unattended::NO_MCP } else { &[] };
     let generate = |text: String, limit: Duration| {
         let (probe, executable, model, out) = (probe.clone(), executable.clone(), model.clone(), out.clone());
         let (cwd, level) = (input.workspace.clone(), level.as_str());
         let (meter, prefix, planner_id, planner_name) = (meter.clone(), prefix.clone(), planner_id.clone(), planner_name.clone());
         async move {
-            match run_claude_metered(
+            match run_claude_with(
                 Cli { executable: &executable, cwd: &cwd, level, model: model.as_deref(), system: None },
+                more,
                 &text,
                 limit,
                 &out,

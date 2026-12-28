@@ -9,6 +9,9 @@
 //! Which model that is gets decided here too, once, with everything that has a say in it: routing by cost,
 //! the member's own setting, the thinking level, the defaults. Nothing decides about it after that: whatever
 //! starts a member takes a [`Pinned`], which only [`allowed`] makes.
+//!
+//! What positions keep a member from is decided here for all of them ([`Positions`]): a member they refuse a
+//! task is on no list of it. Nobody steps in for such a member unasked, the supervisor neither.
 
 use std::collections::HashSet;
 
@@ -17,8 +20,11 @@ use serde_json::{Map, Value, json};
 
 use super::complexity::{self, Level};
 use super::managed::{needs_workspace, role_matches};
-use super::{api_model, routing};
-use crate::error::ApiResult;
+use super::planner::find_agent;
+use super::{api_model, routing, runs};
+use crate::error::{ApiError, ApiResult};
+use crate::logging;
+use crate::org::effective::{Applied, Refusal, Way, tasks_taken};
 use crate::repo;
 use crate::server::AppState;
 
@@ -123,6 +129,125 @@ pub struct Crew {
     pub policy: Value,
     /// The thinking level asked for all tasks; `None`: each has its own.
     pub asked: Option<Level>,
+    /// Whom positions let take what.
+    pub positions: Positions,
+}
+
+/// What positions say about the tasks of a plan or of a run. While nothing is enforced (the default) they say
+/// nothing, and every list is what it was without them.
+#[derive(Debug, Clone, Default)]
+pub struct Positions {
+    org: Applied,
+    /// They are enforced, or that cannot be read, and what they allow is not known: nobody may take anything. Why, and
+    /// the code of that.
+    unread: Option<(String, Option<&'static str>)>,
+    /// How each task comes to its member, where no run has it on record yet.
+    ways: Vec<(String, Way)>,
+    /// What the members of the run have worked on (P12).
+    attempts: Vec<Value>,
+}
+
+const UNREAD: &str = "读不到组织架构里的职位限制，不知道谁能接这些任务。请到“设置 → 团队 → 组织架构”里检查，或稍后再试。";
+
+impl Positions {
+    /// As they are now, for what has no run yet: a card, its approval, a run that is about to begin.
+    pub fn now(conn: &Connection, ways: &[(String, Way)]) -> Positions {
+        match Applied::now(conn) {
+            Ok(org) => Positions { org, ways: ways.to_vec(), ..Positions::default() },
+            Err(e) => Positions::unread(&e),
+        }
+    }
+
+    /// For the tasks of a run: as they are now and as they were when it began (`Applied::for_run`). `attempts`: of the
+    /// run, as far as they are known here; the record may be behind.
+    pub fn of_run(conn: &Connection, run_id: &str, attempts: &[Value]) -> Positions {
+        let read = || {
+            let now = Applied::now(conn)?;
+            // Not even looked at while nothing is enforced.
+            if now.in_force() { Applied::for_run(conn, &runs::get_run(conn, run_id)?.unwrap_or(Value::Null)) } else { Ok(now) }
+        };
+        match read() {
+            Ok(org) => Positions { org, attempts: attempts.to_vec(), ..Positions::default() },
+            Err(e) => Positions::unread(&e),
+        }
+    }
+
+    fn unread(error: &ApiError) -> Positions {
+        logging::error("DISPATCH", "读不到职位限制，没有派工", json!({"error": format!("{error:?}")}));
+        // A record that cannot be read says so itself; anything else is a failure of the database.
+        let own = error.status == axum::http::StatusCode::CONFLICT;
+        let unread = if own { (error.message.clone(), error.code) } else { (UNREAD.into(), None) };
+        Positions { unread: Some(unread), ..Positions::default() }
+    }
+
+    /// Whether anything is asked of them.
+    pub fn in_force(&self) -> bool {
+        self.unread.is_some() || self.org.in_force()
+    }
+
+    /// What of them the user agrees to with a plan, for its digest; `null` while nothing is enforced.
+    pub fn agreed(&self) -> Value {
+        match &self.unread {
+            Some((why, _)) => json!(why),
+            None => json!(self.org.company()),
+        }
+    }
+
+    fn way(&self, task: &str) -> Way {
+        // Outside a run `Applied` knows of no way.
+        self.ways.iter().find(|(id, _)| id == task).map_or_else(|| self.org.way_of(task), |(_, way)| *way)
+    }
+}
+
+/// What positions keep a plan from: nothing of it is started while there is anything here.
+#[derive(Debug, Clone, Default)]
+pub struct Limits {
+    /// `OrgAssignmentRefusal` of each task the user gave to a member who may not take it.
+    pub refused: Vec<Value>,
+    /// The other tasks nobody may take: task id and why.
+    pub nobody: Vec<(String, String)>,
+    /// Nobody may, because it cannot be read what positions allow: the code of that, where it has one.
+    pub unread: Option<&'static str>,
+}
+
+impl Limits {
+    pub fn is_empty(&self) -> bool {
+        self.refused.is_empty() && self.nobody.is_empty()
+    }
+
+    /// `PlanLimits`.
+    pub fn told(&self) -> Value {
+        let nobody: Vec<Value> = self.nobody.iter().map(|(id, why)| json!({"taskId": id, "message": why})).collect();
+        json!({"refused": self.refused, "nobody": nobody})
+    }
+
+    /// Every one of them, by the titles of `tasks`; what is said of several tasks is said once.
+    pub fn message(&self, tasks: &[Value]) -> String {
+        let title = |id: &str| tasks.iter().find(|t| t["id"] == id).map_or(id, |t| s(t, "title")).to_string();
+        let each = self.refused.iter().map(|r| (s(r, "taskId"), s(r, "message")));
+        let mut by_reason: Vec<(&str, Vec<String>)> = Vec::new();
+        for (id, why) in each.chain(self.nobody.iter().map(|(id, why)| (id.as_str(), why.as_str()))) {
+            match by_reason.iter_mut().find(|(known, _)| *known == why) {
+                Some((_, titles)) => titles.push(format!("“{}”", title(id))),
+                None => by_reason.push((why, vec![format!("“{}”", title(id))])),
+            }
+        }
+        by_reason.into_iter().map(|(why, titles)| format!("{}：{why}", titles.join("、"))).collect()
+    }
+}
+
+/// Several refusals as one text. Where to change it is said once for all it is the same for.
+fn sentences(refusals: &[String]) -> String {
+    let mut by_place: Vec<(&str, Vec<&str>)> = Vec::new();
+    for refusal in refusals {
+        let (what, place) = refusal.trim_end_matches('。').rsplit_once('。').unwrap_or((refusal, ""));
+        match by_place.iter_mut().find(|(known, _)| *known == place) {
+            Some((_, all)) => all.push(what),
+            None => by_place.push((place, vec![what])),
+        }
+    }
+    let one = |(place, all): (&str, Vec<&str>)| format!("{}。{place}{}", all.join("；"), if place.is_empty() { "" } else { "。" });
+    by_place.into_iter().map(one).collect()
 }
 
 /// Whether two places name the same member with the same model. A tool that uses its own default model is
@@ -154,8 +279,9 @@ fn key_of(route: &Value) -> String {
     format!("{}:{}:{}", s(route, "targetKind"), s(route, "agentId"), s(route, "modelId"))
 }
 
-/// The member the role of `task` asks for among `free`, else the one the plan names.
-fn preferred(task: &Value, free: &[&Value]) -> Option<String> {
+/// The member the role of `task` asks for among `free`, else the one the plan names. What a member is good at says
+/// its position, where that says anything, and else its `roleTag`.
+fn preferred(task: &Value, free: &[&Value], org: &Applied) -> Option<String> {
     let specialty = match task["role"].as_str() {
         Some("design") => Some(r"(?i)设计|架构|design|architect"),
         Some("implement") => Some(r"(?i)编码|编程|开发|全栈|implement|developer"),
@@ -165,7 +291,10 @@ fn preferred(task: &Value, free: &[&Value]) -> Option<String> {
     };
     let specialists: Vec<&&Value> = specialty
         .and_then(|p| regex::Regex::new(p).ok())
-        .map(|re| free.iter().filter(|a| re.is_match(s(a, "roleTag"))).collect())
+        .map(|re| {
+            let good = |a: &&&Value| org.good_at(s(a, "id"), s(task, "role")).unwrap_or_else(|| re.is_match(s(a, "roleTag")));
+            free.iter().filter(good).collect()
+        })
         .unwrap_or_default();
     let named = specialists.iter().find(|a| a["id"] == task["agentId"]).or(specialists.first()).and_then(|a| a["id"].as_str());
     named.or(task["agentId"].as_str()).map(str::to_string)
@@ -180,6 +309,7 @@ impl Crew {
         supervisor: &str,
         run_policy: Option<&Value>,
         asked: Option<Level>,
+        positions: Positions,
     ) -> ApiResult<Crew> {
         let now = super::store::read_policy(conn)?;
         let mut policy = run_policy.filter(|p| p.is_object()).cloned().unwrap_or_else(|| now.clone());
@@ -194,7 +324,82 @@ impl Crew {
             }
         }
         let providers = repo::routing_providers(conn, &state.secrets)?;
-        Ok(Crew { supervisor: supervisor.into(), agents, providers, policy, asked })
+        Ok(Crew { supervisor: supervisor.into(), agents, providers, policy, asked, positions })
+    }
+
+    /// The supervisor's id. A session may name him as its user typed it; while positions are enforced that must not
+    /// make another member of him.
+    fn lead(&self) -> &str {
+        let found = if self.positions.in_force() { find_agent(&self.agents, &self.supervisor) } else { None };
+        found.and_then(|a| a["id"].as_str()).unwrap_or(&self.supervisor)
+    }
+
+    /// The limit that keeps `member` from `task` when it comes `way`. The only place that asks for one.
+    fn refusal(&self, task: &Value, member: &str, way: Way) -> Option<Refusal> {
+        let taken = tasks_taken(&self.positions.attempts, member, s(task, "id"));
+        self.positions.org.may_take(member, task, way, self.lead(), taken).err()
+    }
+
+    fn may(&self, task: &Value, member: &str, way: Way) -> bool {
+        self.positions.unread.is_none() && self.refusal(task, member, way).is_none()
+    }
+
+    fn name_of<'a>(&'a self, member: &'a str) -> &'a str {
+        self.agents.iter().find(|a| a["id"] == member).and_then(|a| a["displayName"].as_str()).unwrap_or(member)
+    }
+
+    /// Why positions let nobody do `task`, of those who could: the member the user named for it, every member, or the
+    /// supervisor where no other is there. `None`: somebody may, or it is not for the positions.
+    pub fn barred(&self, task: &Value, lock: Option<&str>) -> Option<String> {
+        if !self.positions.in_force() {
+            return None;
+        }
+        if let Some((why, _)) = &self.positions.unread {
+            return Some(why.clone());
+        }
+        let way = self.positions.way(s(task, "id"));
+        if let Some(lock) = lock {
+            return self.refusal(task, lock, way).map(|refusal| refusal.message(self.name_of(lock)));
+        }
+        let (lead, others): (Vec<&Value>, Vec<&Value>) = self.able(task).into_iter().partition(|a| a["id"] == self.lead());
+        let steps_back = !others.is_empty() && !lead.is_empty();
+        let asked = if others.is_empty() { lead } else { others };
+        let refused = |a: &&Value| self.refusal(task, s(a, "id"), way).map(|refusal| refusal.message(self.name_of(s(a, "id"))));
+        let refusals: Vec<String> = asked.iter().map(refused).collect::<Option<_>>()?;
+        if refusals.is_empty() {
+            return None;
+        }
+        let instead = if steps_back { "主控不会自己顶上，也可以指定别的成员，或换一位主控。" } else { "" };
+        Some(format!("{}{instead}", sentences(&refusals)))
+    }
+
+    /// Which limits keep the members of `agreed` from `task` now; empty where none does.
+    pub fn against(&self, task: &Value, agreed: &[Value]) -> String {
+        let way = self.positions.way(s(task, "id"));
+        let mut members: Vec<&str> = Vec::new();
+        for member in agreed.iter().map(|a| s(a, "agentId")) {
+            if !members.contains(&member) {
+                members.push(member);
+            }
+        }
+        let refused = |m: &str| self.refusal(task, m, way).map(|refusal| refusal.message(self.name_of(m)));
+        sentences(&members.into_iter().filter_map(refused).collect::<Vec<_>>())
+    }
+
+    /// What positions keep a plan of `tasks` from, all of it at once; `locks`: whom the user named.
+    pub fn limits(&self, tasks: &[Value], locks: &Map<String, Value>) -> Limits {
+        if !self.positions.in_force() {
+            return Limits::default();
+        }
+        let given: Vec<(&Value, &str, Way)> = match self.positions.unread {
+            Some(_) => vec![],
+            None => tasks.iter().filter_map(|t| Some((t, lock_of(locks, s(t, "id"))?, self.positions.way(s(t, "id"))))).collect(),
+        };
+        let refused = self.positions.org.refused_assignments(&given, self.lead());
+        let refused: Vec<Value> = refused.iter().map(|(id, r)| r.for_task(id, self.name_of(&r.agent_id))).collect();
+        let open = tasks.iter().filter(|t| !refused.iter().any(|r| r["taskId"] == t["id"]));
+        let nobody = open.filter_map(|t| Some((s(t, "id").to_string(), self.barred(t, lock_of(locks, s(t, "id")))?))).collect();
+        Limits { refused, nobody, unread: self.positions.unread.as_ref().and_then(|(_, code)| *code) }
     }
 
     /// Whoever could do `task` at all, the supervisor included.
@@ -224,14 +429,26 @@ impl Crew {
     /// The list of `task` now; of `lock` alone when the user named who does it. Who is busy is on it too.
     /// The supervisor closes it: it does the task itself only while no other member is there (`onlyAlone`).
     /// A named member who cannot work now is on it all the same (`waits`): the task waits for that member.
+    /// Whom positions do not let take it is not.
     pub fn entries(&self, task: &Value, lock: Option<&str>) -> Vec<Entry> {
+        self.listed(task, lock, self.positions.way(s(task, "id")))
+    }
+
+    fn listed(&self, task: &Value, lock: Option<&str>, way: Way) -> Vec<Entry> {
         let able = self.able(task);
         if let Some(lock) = lock {
+            // Nor is such a member waited for: the task would wait for ever.
+            if !self.may(task, lock, way) {
+                return vec![];
+            }
             let list = self.ranked(task, able.into_iter().filter(|a| a["id"] == lock).collect(), Some(lock), false);
             return if list.is_empty() { self.awaited(task, lock).into_iter().collect() } else { list };
         }
-        let (lead, others): (Vec<&Value>, Vec<&Value>) = able.into_iter().partition(|a| a["id"] == self.supervisor.as_str());
+        let (mut lead, mut others): (Vec<&Value>, Vec<&Value>) = able.into_iter().partition(|a| a["id"] == self.lead());
+        // Asked before the positions are: the supervisor does not step in for members who may not.
         let alone = others.is_empty();
+        others.retain(|a| self.may(task, s(a, "id"), way));
+        lead.retain(|a| self.may(task, s(a, "id"), way));
         let mut list = self.ranked(task, others, None, false);
         // Members are there, but all at their limits: the supervisor does not step in for that.
         if alone || !list.is_empty() {
@@ -255,9 +472,18 @@ impl Crew {
     /// `entries` of those who can work now: without the supervisor's while another member is there, and
     /// without a member that is waited for.
     pub fn usable(&self, task: &Value, lock: Option<&str>) -> Vec<Entry> {
-        let alone = !self.able(task).iter().any(|a| a["id"] != self.supervisor.as_str());
+        self.startable(task, lock, self.positions.way(s(task, "id")))
+    }
+
+    /// `usable` for a task that is about to be given to another member on a recovery card, which is a way of its own (P9).
+    pub fn takeover(&self, task: &Value, lock: Option<&str>) -> Vec<Entry> {
+        self.startable(task, lock, Way::Recovery)
+    }
+
+    fn startable(&self, task: &Value, lock: Option<&str>, way: Way) -> Vec<Entry> {
+        let alone = !self.able(task).iter().any(|a| a["id"] != self.lead());
         let can = |e: &Entry| e.shown["waits"] != true && (alone || e.shown["onlyAlone"] != true);
-        self.entries(task, lock).into_iter().filter(can).collect()
+        self.listed(task, lock, way).into_iter().filter(can).collect()
     }
 
     /// Routes `task` again and again among `pool`, each time without what was already chosen.
@@ -267,11 +493,12 @@ impl Crew {
         while !pool.is_empty() {
             let fresh: Vec<&Value> =
                 pool.iter().filter(|a| !spent.contains(&format!("{}:{}:{}", s(a, "kind"), s(a, "id"), s(a, "modelId")))).copied().collect();
-            let first = lock.map(str::to_string).or_else(|| preferred(task, if fresh.is_empty() { &pool } else { &fresh }));
+            let first =
+                lock.map(str::to_string).or_else(|| preferred(task, if fresh.is_empty() { &pool } else { &fresh }, &self.positions.org));
             let agents: Vec<Value> = pool.iter().map(|a| (*a).clone()).collect();
             let providers: Vec<Value> =
                 self.providers.iter().filter(|p| agents.iter().any(|a| a["providerId"] == p["id"])).cloned().collect();
-            let mut route = routing::worker_route(&self.supervisor, &agents, &providers, &self.policy, first.as_deref(), &spent);
+            let mut route = routing::worker_route(self.lead(), &agents, &providers, &self.policy, first.as_deref(), &spent);
             let key = key_of(&route);
             let Some(agent) = pool.iter().find(|a| a["id"] == route["agentId"] && a["kind"] == route["targetKind"]).copied() else {
                 // A model of a service no member is bound to: nobody could be started with it.
@@ -387,11 +614,15 @@ pub fn next(agreed: Vec<Value>, now: Vec<Value>, ready: &[Value]) -> Next {
     if now.is_empty() { Next { entries: agreed, changed: false } } else { Next { entries: now, changed: true } }
 }
 
-/// The lists `run` would go on with, by task.
+/// The lists `run` would go on with, by task. A task positions keep everybody from has an empty one: what was agreed to
+/// does not wait for that.
 pub fn resumed(crew: &Crew, run: &Value) -> Vec<(String, Next)> {
     let locks = run["lockedAgentIds"].as_object().cloned().unwrap_or_default();
     let one = |t: &Value| {
         let (id, lock) = (s(t, "id"), lock_of(&locks, s(t, "id")));
+        if crew.barred(t, lock).is_some() {
+            return (id.to_string(), Next { entries: vec![], changed: false });
+        }
         (id.to_string(), next(kept(run, id), shown(&crew.entries(t, lock)), &shown(&crew.usable(t, lock))))
     };
     run["tasks"].as_array().into_iter().flatten().map(one).collect()
@@ -412,6 +643,10 @@ pub fn stuck(crew: &Crew, run: &Value, task: &Value) -> Option<Vec<String>> {
     if now.is_empty() || kept(run, id).iter().any(|a| now.iter().any(|n| same(a, n))) {
         return None;
     }
+    let now = shown(&crew.takeover(task, lock_of(&locks, id)));
+    if now.is_empty() {
+        return None;
+    }
     let mut members: Vec<String> = Vec::new();
     for entry in &now {
         if !members.iter().any(|m| m == s(entry, "agentId")) {
@@ -424,3 +659,7 @@ pub fn stuck(crew: &Crew, run: &Value, task: &Value) -> Option<Vec<String>> {
 #[cfg(test)]
 #[path = "lineup_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "lineup_limits_tests.rs"]
+mod limits_tests;

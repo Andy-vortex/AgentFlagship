@@ -71,6 +71,9 @@ async fn plan_again(state: &Shared, session_id: &str, req: CardRequest) -> Resul
             if card["planPayload"]["status"] != "PENDING" {
                 return Err(ApiError::conflict("只能修订待确认的方案。", None));
             }
+            if store::is_held_turn(&card) {
+                return Err(ApiError::conflict("这不是方案，是一句还没有开始的话，不能修订。", None));
+            }
             if feedback.is_empty() {
                 return Err(ApiError::conflict("请输入要修改的内容。", None));
             }
@@ -116,7 +119,7 @@ async fn plan_again(state: &Shared, session_id: &str, req: CardRequest) -> Resul
     let memories = state.db.call(move |conn| repo::list_memories(conn, Some(&ws))).await.map_err(msg)?;
     let agents = state.agents(Some(supervisor.clone())).await.map_err(msg)?;
     let text = format!("{goal}\n{raw_feedback}");
-    let skills = super::skill_use::project_skills(state, &workspace).await;
+    let skills = super::skill_use::member_skills(state, &workspace, &supervisor, None).await;
     let matched = super::skill_use::match_skill(&skills, &text, old_plan["skillName"].as_str());
     super::skill_use::record_use(state, session_id, &workspace, matched.as_slice()).await;
     let assessment = complexity::assess(&complexity::Input {
@@ -137,7 +140,8 @@ async fn plan_again(state: &Shared, session_id: &str, req: CardRequest) -> Resul
     } else {
         Vec::new()
     };
-    let routes = routing_for(state, session_id, &supervisor, &agents, assessment.level, None).await?;
+    let chosen = super::skill_use::keys(matched.iter().chain(&prerequisites));
+    let routes = routing_for(state, session_id, &supervisor, &agents, assessment.level, None, &chosen).await?;
     let session_memory = super::memory::session_block(
         state,
         session_id,
@@ -206,7 +210,7 @@ async fn plan_again(state: &Shared, session_id: &str, req: CardRequest) -> Resul
     if !planned.diagnostics.is_empty() {
         payload.insert("planningDiagnostics".into(), json!(planned.diagnostics));
     }
-    let skill = matched.as_ref().map(|k| k.name.clone()).or_else(|| old_plan["skillName"].as_str().map(str::to_string));
+    let skill = super::skill_use::named_again(state, matched.as_ref(), old_plan["skillName"].as_str()).await;
     if let Some(skill) = &skill {
         payload.insert("skillName".into(), json!(skill));
     }
@@ -237,11 +241,11 @@ async fn plan_again(state: &Shared, session_id: &str, req: CardRequest) -> Resul
         };
         let card = store::update_message(tx, &placeholder_id, patch)?;
         let session = store::set_status(tx, &sid, "AWAITING_PLAN_APPROVAL", None)?;
-        Ok(Stored::InTime(card.unwrap_or_default(), session))
+        Ok(Stored::InTime(card.unwrap_or_default(), session, None))
     });
     let (card, session) =
         match stored.await.map_err(|e| if e.code == Some(STORED_LATER) { Failed::Kept(e.message) } else { Failed::Said(e.message) })? {
-            Stored::InTime(card, session) => (card, session),
+            Stored::InTime(card, session, _) => (card, session),
             Stored::AfterStop(done, session) => {
                 tell_after_stop(state, &done, session, &supervisor).await;
                 return Ok(());
@@ -261,7 +265,7 @@ async fn plan_again(state: &Shared, session_id: &str, req: CardRequest) -> Resul
 
 /// `cancelPlan`.
 pub async fn cancel(state: &Shared, session_id: &str, req: CardRequest) -> StepResult<()> {
-    let sid = session_id.to_string();
+    let (st, sid) = (state.clone(), session_id.to_string());
     let done = state
         .db
         .call(move |conn| {
@@ -271,35 +275,54 @@ pub async fn cancel(state: &Shared, session_id: &str, req: CardRequest) -> StepR
             match card["planPayload"]["status"].as_str() {
                 Some("CANCELLED") => return Ok(None),
                 Some("PENDING") => {}
+                _ if store::is_held_turn(&card) => return Err(ApiError::conflict("这句话已经开始了，不能再收起。", None)),
                 _ => return Err(ApiError::conflict("只能取消待确认的方案。", None)),
             }
+            // Whoever this card or another of them waits for: not always the one who leads the session now.
+            let mut named = super::unattended::named(&tx, Some(&sid))?;
             let mut plan = card["planPayload"].clone();
             plan["status"] = json!("CANCELLED");
             let patch = MessagePatch { plan_payload: Some(plan), ..MessagePatch::default() };
             let updated = store::update_message(&tx, card["id"].as_str().unwrap_or_default(), patch)?;
             let reason = req.text.as_deref().map(str::trim).filter(|r| !r.is_empty());
-            let text = reason.map_or_else(|| "执行方案已取消。".to_string(), |r| format!("方案已取消：{r}"));
+            let (gone, because) = if store::is_held_turn(&card) {
+                ("这句定时的话没有开始，你收起了它。", "这句定时的话没有开始，你收起了它：")
+            } else {
+                ("执行方案已取消。", "方案已取消：")
+            };
+            let text = reason.map_or_else(|| gone.to_string(), |r| format!("{because}{r}"));
             let note = store::add_message(&tx, &sid, ("system", "系统"), "SYSTEM_EVENT", &text)?;
-            let idle = !has_active_threads(&tx, &sid)?
-                && !store::has_pending_plan(&tx, &sid)?
-                && session["planStatus"] == "AWAITING_PLAN_APPROVAL";
+            // What is left waits for the user too, and may be the other of the two.
+            let waited = [store::AWAITING_PLAN, store::AWAITING_START].iter().any(|s| session["planStatus"] == *s);
+            let left = store::session_waits_for(&tx, &sid)?;
+            let rests = waited && !has_active_threads(&tx, &sid)?;
+            let idle = rests && left.is_none();
             // With active threads the TypeScript kernel recomputes the session's completion; the
             // Rust kernel does not run threads yet and leaves the session as it is.
-            let reset = if idle { store::set_status(&tx, &sid, "IDLE", Some(0.0))? } else { None };
+            let reset = match left {
+                None if idle => store::set_status(&tx, &sid, "IDLE", Some(0.0))?,
+                Some(left) if rests && session["planStatus"] != left => store::set_status(&tx, &sid, left, None)?,
+                _ => None,
+            };
+            // A plan was what the supervisor waited with, and no other one is left.
+            let free = rests && !store::is_held_turn(&card) && left != Some(store::AWAITING_PLAN);
             tx.commit()?;
-            Ok(Some((session, updated, note, idle, reset)))
+            // Nothing from here on may fail: the page is still to be told what is stored.
+            let supervisor = str_of(&session, "supervisorAgentId");
+            if free {
+                st.orchestrator.set_overlay(&supervisor, None);
+                named.push(supervisor.clone());
+            }
+            super::unattended::stand(&st, conn, &named);
+            Ok(Some((supervisor, updated, note, reset)))
         })
         .await
         .map_err(msg)?;
-    let Some((session, updated, note, idle, reset)) = done else { return Ok(()) };
+    let Some((supervisor, updated, note, reset)) = done else { return Ok(()) };
     if let Some(m) = updated {
         emit(state, "MESSAGE_UPDATED", "message", m);
     }
     emit(state, "MESSAGE_ADDED", "message", note);
-    let supervisor = str_of(&session, "supervisorAgentId");
-    if idle {
-        state.orchestrator.set_overlay(&supervisor, None);
-    }
     if let Some(s) = reset {
         emit(state, "SESSION_UPDATED", "session", s);
     }

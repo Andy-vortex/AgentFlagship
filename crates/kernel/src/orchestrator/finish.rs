@@ -81,7 +81,8 @@ pub(crate) async fn recompute(state: &Shared, session_id: &str, completed: Optio
             // With a newer run, which has told its own end, this one says only that nobody works any more.
             let newest = at + 1 == runs.len();
             // The session is at rest since the end was stored, and may have been asked for something new since.
-            let went_on = ["PLANNING", "AWAITING_PLAN_APPROVAL"].contains(&session["planStatus"].as_str().unwrap_or_default());
+            let went_on = ["PLANNING", super::store::AWAITING_PLAN, super::store::AWAITING_START]
+                .contains(&session["planStatus"].as_str().unwrap_or_default());
             if went_on || !newest && session["planStatus"] != "EXECUTING" {
                 return Ok((!newest).then_some(session));
             }
@@ -262,14 +263,27 @@ pub async fn finish(state: &Shared, run_ref: RunRef) {
         })
         .cloned()
         .collect();
+    let line_of = |id: &str| threads.iter().find(|t| Some(s(t, "id")) == run.thread_of(id)).map_or("", |t| s(t, "latestLine"));
     // Not started, as it could not be read who may work: nothing of theirs is lost, and nothing of the yes is used up.
     let unread: Vec<String> = failed
         .iter()
-        .filter(|id| threads.iter().any(|t| Some(s(t, "id")) == run.thread_of(id) && t["latestLine"] == super::dispatch::UNREAD))
+        .filter(|id| line_of(id) == super::dispatch::UNREAD)
         .filter(|id| !attempts.iter().any(|a| a["threadId"].as_str() == run.thread_of(id)))
         .cloned()
         .collect();
-    let open = [exits.clone(), unread.clone()].concat();
+    // The same for one that positions keep everybody from. Why, by task.
+    let barred: Vec<(String, String)> =
+        failed.iter().filter_map(|id| Some((id.clone(), line_of(id).strip_prefix(super::dispatch::BARRED)?.to_string()))).collect();
+    let held: Vec<String> = barred
+        .iter()
+        .map(|(id, _)| id.clone())
+        .filter(|id| !attempts.iter().any(|a| a["threadId"].as_str() == run.thread_of(id)))
+        .collect();
+    let barred_for: String = {
+        let title = |id: &str| run.tasks.iter().find(|t| t["id"] == id).map_or(id, |t| s(t, "title")).to_string();
+        barred.iter().map(|(id, why)| format!("“{}”：{why}", title(id))).collect()
+    };
+    let open = [exits.clone(), unread.clone(), held.clone()].concat();
     let downstream = delivery::affected_tasks(&run.tasks, &open);
     let ended = run.stops.ended_tasks();
     let relay = ended.is_empty()
@@ -310,15 +324,19 @@ pub async fn finish(state: &Shared, run_ref: RunRef) {
             exits.len(),
             if exhausted { "有任务已用尽尝试预算，请人工核对。" } else { "请在断点接力中核对后再续做。" }
         );
-        let result = match (exits.is_empty(), unread.is_empty()) {
-            (true, _) => not_begun,
-            (false, true) => exited,
-            (false, false) => format!("{exited}{not_begun}"),
-        };
+        let kept_from = format!(
+            "按组织架构不能派工，有 {} 项没有开始，未合入。{barred_for}能派工以后，可以在恢复区点“继续剩余任务”接着做，或结束这一轮。",
+            held.len()
+        );
+        let told = [(!exits.is_empty(), exited), (!unread.is_empty(), not_begun), (!held.is_empty(), kept_from)];
+        let result: String = told.into_iter().filter(|(is_so, _)| *is_so).map(|(_, text)| text).collect();
         Ok(Outcome::Done { phase: "INTERRUPTED", result, reviewed: false, keep: changed })
     } else if candidate.is_none() || sha.is_empty() || !failed.is_empty() {
         run.evidence.insert("blockReason".into(), json!(if ended.is_empty() { "WORK_INCOMPLETE" } else { stopping::TASK_ENDED }));
         let mut limits = Vec::new();
+        if !barred_for.is_empty() {
+            limits.push(format!("按组织架构不能派工：{barred_for}"));
+        }
         if !ended.is_empty() {
             let titles = run.tasks.iter().filter(|t| ended.iter().any(|e| t["id"] == e.as_str())).map(|t| format!("“{}”", s(t, "title")));
             limits.push(format!("你中止了{}，所以这一轮不会合入。", titles.collect::<Vec<_>>().join("、")));

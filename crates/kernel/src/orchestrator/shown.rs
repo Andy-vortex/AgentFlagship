@@ -11,12 +11,14 @@ use rusqlite::Connection;
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 
-use super::lineup::{self, Crew, Next};
+use super::lineup::{self, Crew, Limits, Next, Positions};
 use super::{approve, store};
 use crate::error::{ApiError, ApiResult};
 use crate::local::volume::{self, Volume};
 use crate::local::work;
 use crate::local::{ProjectKind, classify, kind_name, publish};
+use crate::org::effective::{Code, Way};
+use crate::org::supervise::NO_WORKERS_CODE;
 use crate::server::{AppState, Shared};
 use crate::{repo, util};
 
@@ -78,8 +80,9 @@ fn check(sent: Option<&str>, now: &str, names: &[&str]) -> ApiResult<()> {
     Err(ApiError::conflict(format!("你确认的内容在你看过以后变了{what}，什么都没有做。请看过现在的内容，再确认一次。"), Some(CHANGED)))
 }
 
+/// Whether the user has to look at the card again, which says what is in the way.
 pub fn is_refusal(error: &ApiError) -> bool {
-    error.code.is_some_and(|code| code == CHANGED || code == MISSING)
+    error.code.is_some_and(|code| code == CHANGED || code == MISSING || code == Code::AssignmentRefused.as_str() || code == NO_WORKERS_CODE)
 }
 
 /// The disk of a local folder project; `None` for any other folder. Looked at outside the database
@@ -119,6 +122,8 @@ struct Told {
     cost: Value,
     /// Who may do each task, in order (`lineup.rs`); `null` while what was chosen on the card does not hold.
     routes: Value,
+    /// What positions keep the plan from; `None` while nothing is enforced.
+    limits: Option<Limits>,
 }
 
 /// What the plan card `card` tells as it stands now with `yes` chosen on it.
@@ -129,23 +134,27 @@ fn plan(state: &AppState, conn: &Connection, session: &Value, card: &Value, yes:
     let policy = store::read_policy(conn)?;
     let cost: Vec<&Value> = COST.iter().map(|key| &policy[key]).collect();
     let supervisor = session["supervisorAgentId"].as_str().unwrap_or("claude");
-    let routes = match &yes.tasks {
-        Some((tasks, locked)) => {
-            Crew::read(state, conn, supervisor, Some(&policy), lineup::asked_by(&card["planPayload"]))?.routes(tasks, locked)
+    let positions = Positions::now(conn, yes.tasks.as_ref().map_or(&[], |chosen| &chosen.ways));
+    let (in_force, agreed) = (positions.in_force(), positions.agreed());
+    let (routes, limits) = match &yes.tasks {
+        Some(Chosen { tasks, locked, .. }) => {
+            let asked = lineup::asked_by(&card["planPayload"]);
+            let crew = Crew::read(state, conn, supervisor, Some(&policy), asked, positions)?;
+            (crew.routes(tasks, locked), crew.limits(tasks, locked))
         }
-        None => Value::Null,
+        None => (Value::Null, Limits::default()),
     };
+    let limits = in_force.then_some(limits);
     let parts = [
         json!([session["id"], card["id"], card["senderId"], session["supervisorAgentId"], card["content"], card["planPayload"]]),
         picked.clone(),
         json!([workspace, folder]),
         json!(cost),
-        // What positions keep a member from is not on the card yet. Its place here is for the card that
-        // tells it; while the limits are off it tells nothing and this stays `null`.
-        Value::Null,
+        // What positions allow at this moment, and what that keeps the plan from. `null` while nothing is enforced.
+        limits.as_ref().map_or(Value::Null, |limits| json!([agreed, limits.told()])),
         routes.clone(),
     ];
-    Ok(Told { digest: digest(&parts), folder, cost: json!({"workerConcurrency": policy["workerConcurrency"]}), routes })
+    Ok(Told { digest: digest(&parts), folder, cost: json!({"workerConcurrency": policy["workerConcurrency"]}), routes, limits })
 }
 
 /// The user's yes to a plan: the digest that came with it, what it chooses, and the disk of the folder now.
@@ -153,8 +162,16 @@ pub struct Yes {
     pub sent: Option<String>,
     pub picked: Value,
     pub disk: Option<Volume>,
-    /// The tasks with whom the user named for them, as the choice comes out; `None` when it does not hold.
-    pub tasks: Option<(Vec<Value>, Map<String, Value>)>,
+    /// What the choice comes out as; `None` when it does not hold.
+    pub tasks: Option<Chosen>,
+}
+
+/// The tasks a plan would start with, with whom the user named for them and how each comes to its member.
+#[derive(Clone)]
+pub struct Chosen {
+    pub tasks: Vec<Value>,
+    pub locked: Map<String, Value>,
+    pub ways: Vec<(String, Way)>,
 }
 
 /// Refuses an approval of `card` that was given to anything but what the card says now. Answers who may do
@@ -162,8 +179,15 @@ pub struct Yes {
 pub fn check_plan(state: &AppState, conn: &Connection, session: &Value, card: &Value, yes: &Yes) -> ApiResult<Value> {
     let now = plan(state, conn, session, card, yes)?;
     check(yes.sent.as_deref(), &now.digest, PLAN)?;
+    let tasks = yes.tasks.as_ref().map_or(&[][..], |chosen| chosen.tasks.as_slice());
+    // The user saw it and says yes all the same: positions are changed where they are set, not by a yes.
+    if let Some(limits) = now.limits.filter(|limits| !limits.is_empty()) {
+        // What cannot be read is told as that: another member or position would not help.
+        let code = limits.unread.unwrap_or(if limits.refused.is_empty() { NO_WORKERS_CODE } else { Code::AssignmentRefused.as_str() });
+        let why = format!("没有派工，方案还在等你批准。{}", limits.message(tasks));
+        return Err(ApiError::conflict(why, Some(code)).with("refusals", limits.refused));
+    }
     // A yes to nobody would leave the task waiting for ever.
-    let tasks = yes.tasks.as_ref().map_or(&[][..], |(tasks, _)| tasks.as_slice());
     if let Some(task) = lineup::nobody_for(tasks, &now.routes) {
         let title = task["title"].as_str().unwrap_or_default();
         let why = format!("没有派工：现在没有能做“{title}”的成员和模型。请换一个成员，或检查成员、额度和设置后再确认。");
@@ -196,21 +220,14 @@ pub async fn plan_card(state: &Shared, session_id: &str, plan_id: &str, message_
         .await?;
     let folder = &told.folder;
     Ok(json!({"digest": told.digest, "kind": folder["kind"], "project": folder["project"], "volume": folder["volume"],
-        "cost": told.cost, "limits": null, "routes": told.routes}))
+        "cost": told.cost, "limits": told.limits.map(|limits| limits.told()), "routes": told.routes}))
 }
 
 /// The tasks of the card with what the user chose on it; `None` when that does not hold (any more).
-async fn chosen_tasks(
-    state: &Shared,
-    session_id: &str,
-    plan_id: &str,
-    message_id: Option<&str>,
-    chosen: &Value,
-) -> Option<(Vec<Value>, Map<String, Value>)> {
+async fn chosen_tasks(state: &Shared, session_id: &str, plan_id: &str, message_id: Option<&str>, chosen: &Value) -> Option<Chosen> {
     let (sid, pid, mid) = (session_id.to_string(), plan_id.to_string(), message_id.map(str::to_string));
     let card = state.db.call(move |conn| store::plan_card(conn, &sid, &pid, mid.as_deref())).await.ok()?;
-    let made = approve::choice(state, session_id, &card["planPayload"], chosen, true).await.ok()?;
-    Some((made.tasks, made.locked))
+    approve::choice(state, session_id, &card["planPayload"], chosen, true).await.ok().map(approve::Choice::chosen)
 }
 
 fn resume_parts(run: &Value, lists: &[(String, Next)]) -> [Value; 2] {

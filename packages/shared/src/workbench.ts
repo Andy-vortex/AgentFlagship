@@ -8,7 +8,8 @@ export interface ProjectCard {
   activeRuns: number;
   tasks: number;
   returned: number;
-  approvals: { sessionId: string; planId: string; messageId: string }[];
+  /** What waits for the user; `held`: no plan, but a due sentence to be started (planPayload.heldTurn). */
+  approvals: { sessionId: string; planId: string; messageId: string; held?: true }[];
   /** `unknown`: Git did not say whether the project has it already, or can still take it. */
   merges: { sessionId: string; runId: string; candidate?: string; unknown?: boolean }[];
   pluginUsage?: { calls:number; denied:number; failures:number; elapsedMs:number; outputBytes:number };

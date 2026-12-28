@@ -107,11 +107,19 @@ impl Started {
 
     /// Starts one run and gives its id.
     async fn start(&self, how: Start) -> String {
+        self.begin(how).await.unwrap();
+        let runs = self.f.state.orchestrator.registry().all();
+        assert_eq!(runs.len(), 1, "{how:?}");
+        runs[0].1.run_id.clone()
+    }
+
+    /// Asks for one run; `Err` is what the user is told when none begins.
+    async fn begin(&self, how: Start) -> Result<(), String> {
         let (state, session) = (&self.f.state, self.f.session.clone());
         match how {
             Start::Approved => {
                 self.card(three()).await;
-                self.approve(json!({})).await.unwrap();
+                self.approve(json!({})).await?;
             }
             Start::Edited => {
                 self.card(three()).await;
@@ -149,7 +157,7 @@ impl Started {
             }
             Start::Unasked => {
                 self.unasked().await;
-                propose(state, self.proposal()).await.unwrap();
+                propose(state, self.proposal()).await?;
             }
             Start::Mention => {
                 let request = intent::Request {
@@ -163,7 +171,7 @@ impl Started {
                 let directive = intent::parse(&request, &state.agents(None).await.unwrap());
                 let assessment = Assessment { mode: "auto".into(), level: Level::Low, score: 0, reasons: vec![] };
                 let session = state.db.call(move |conn| repo::get_session(conn, &session)).await.unwrap().unwrap();
-                mention::dispatch(state, &session, &directive, &assessment, vec![], "m_user").await.unwrap();
+                mention::dispatch(state, &session, &directive, &assessment, vec![], "m_user").await?;
             }
             Start::Mcp => {
                 self.unasked().await;
@@ -180,12 +188,39 @@ impl Started {
                     .unwrap();
                 let call = json!({ "session_id": session, "agent_id": "qwen", "task_title": "改说明", "execution_spec": "改 说明.txt",
                     "target_files": ["说明.txt"] });
-                tools::call(state, "dispatch_worker", call).await.unwrap();
+                tools::call(state, "dispatch_worker", call).await.map_err(|e| e.message)?;
             }
         }
-        let runs = state.orchestrator.registry().all();
-        assert_eq!(runs.len(), 1, "{how:?}");
-        runs[0].1.run_id.clone()
+        Ok(())
+    }
+
+    async fn sql(&self, sql: String) {
+        self.f.state.db.call(move |conn| Ok(conn.execute_batch(&sql)?)).await.unwrap();
+    }
+
+    /// The position of `who` is not there any more, as after an edit by hand.
+    async fn lose(&self, who: &str) {
+        let change = format!("UPDATE org_members SET position_id = 'pos.gone' WHERE agent_id = '{who}'");
+        self.sql(format!("PRAGMA foreign_keys = OFF; {change}; PRAGMA foreign_keys = ON;")).await;
+    }
+
+    /// No run is at work or on record, and the session does not say that one is.
+    async fn assert_nothing_began(&self, what: &str) {
+        assert_eq!(self.f.state.orchestrator.registry().all().len(), 0, "{what}");
+        let count = "SELECT count(*) FROM app_settings WHERE key LIKE 'orchestration_run:%'";
+        let records: i64 = self.f.state.db.call(move |conn| Ok(conn.query_row(count, [], |r| r.get(0))?)).await.unwrap();
+        assert_eq!(records, 0, "{what}");
+        assert_ne!(self.session().await["planStatus"], "EXECUTING", "{what}");
+    }
+
+    async fn session(&self) -> Value {
+        let sid = self.f.session.clone();
+        self.f.state.db.call(move |conn| repo::get_session(conn, &sid)).await.unwrap().unwrap()
+    }
+
+    async fn messages(&self) -> Vec<Value> {
+        let sid = self.f.session.clone();
+        self.f.state.db.call(move |conn| repo::list_messages(conn, &sid)).await.unwrap()
     }
 
     fn proposal(&self) -> Proposal {
@@ -314,17 +349,22 @@ impl Started {
     }
 }
 
+/// A member without a position below the supervisor, who may then be given work (G1).
+fn below(id: &str) -> Value {
+    json!({ "agentId": id, "positionId": null, "departmentId": null, "reportsTo": "claude", "personalDuty": "", "limits": {} })
+}
+
 /// An enforced organization in which nobody is refused anything; two of them differ in `name` and `rank`.
 fn organization(name: &str, rank: i64) -> Value {
     let grants = json!({ "canSupervise": true, "canReview": true, "canWrite": true, "roles": ["design", "implement", "verify", "docs"],
         "autoDispatch": true, "advisable": true, "mentionable": true, "mcpDispatchable": true, "recoveryPickable": true,
-        "writeScope": ["a/"], "timeLimitSecs": 600, "maxTasksPerRun": 3, "maxAttempts": 2 });
+        "writeScope": ["a/", "b/", "c/", "d/", "direct/", "mention/", "task_1/"], "timeLimitSecs": 600, "maxTasksPerRun": 3, "maxAttempts": 2 });
     json!({ "enforced": true, "rules": { "subtreeDispatch": true, "reviewerOutranks": false },
         "positions": [{ "id": "pos_0000000000000001", "name": name, "rank": rank, "badge": "teal", "grants": grants,
             "duties": { "summary": "写代码", "items": [], "focusRoles": ["docs"], "tags": [] }, "payMultiplierPct": 100, "sortOrder": 0 }],
         "departments": [],
         "members": [{ "agentId": "gemini", "positionId": "pos_0000000000000001", "departmentId": null, "reportsTo": "claude",
-            "personalDuty": "细心", "limits": { "maxTasksPerRun": 2 } }] })
+            "personalDuty": "细心", "limits": { "maxTasksPerRun": 2 } }, below("kimi"), below("qwen")] })
 }
 
 /// `organization(name, rank)` as a run keeps it: names, ranks and permissions, no duties and no pay.
@@ -333,7 +373,9 @@ fn kept(name: &str, rank: i64) -> Value {
     json!({ "rules": { "subtreeDispatch": true, "reviewerOutranks": false },
         "positions": [{ "id": "pos_0000000000000001", "name": name, "rank": rank, "grants": all["positions"][0]["grants"],
             "focusRoles": ["docs"] }],
-        "members": [{ "agentId": "gemini", "positionId": "pos_0000000000000001", "reportsTo": "claude", "limits": { "maxTasksPerRun": 2 } }] })
+        "members": [{ "agentId": "gemini", "positionId": "pos_0000000000000001", "reportsTo": "claude", "limits": { "maxTasksPerRun": 2 } },
+            { "agentId": "kimi", "positionId": null, "reportsTo": "claude", "limits": {} },
+            { "agentId": "qwen", "positionId": null, "reportsTo": "claude", "limits": {} }] })
 }
 
 /// One start, with the switch off and with it on. Off: the way of each task and, apart from that, the
@@ -583,5 +625,246 @@ async fn a_task_without_a_name_starts_nothing() {
     s.card(vec![blank]).await;
     assert!(s.approve(json!({})).await.unwrap_err().contains("任务 ID 无效"));
     assert!(s.f.run("run_p").await.is_none());
+    s.f.end().await;
+}
+
+// ---- what lets no run begin ----
+
+/// The ways to begin a run that differ in the code: with a card, without one, and by the dispatcher itself.
+const BEGINNINGS: [Start; 4] = [Start::Approved, Start::Unasked, Start::Mention, Start::Mcp];
+
+/// `organization`, with everybody in the position that allows everything.
+fn staffed(enforced: bool) -> Value {
+    let mut all = organization("员工", 5);
+    all["enforced"] = json!(enforced);
+    all["rules"]["subtreeDispatch"] = json!(false);
+    let seat = |id: &str| json!({ "agentId": id, "positionId": "pos_0000000000000001", "departmentId": null, "reportsTo": null, "personalDuty": "", "limits": {} });
+    all["members"] = json!(["claude", "gemini", "kimi", "qwen"].map(seat));
+    all["positions"][0]["grants"]["writeScope"] = json!([]);
+    all
+}
+
+/// After a refused start: `why` was told, and a plan, which was paid for, waits on its card.
+async fn assert_refused(s: &Started, how: Start, begun: Result<(), String>, why: &str, what: &str) {
+    refused_with(s, how, begun, why, ("组织架构", &format!("方案没有自动开始，留在方案卡上等你批准。{why}")), what).await;
+}
+
+/// The same; `event`: who tells it of a plan that was to begin by itself, and how.
+async fn refused_with(s: &Started, how: Start, begun: Result<(), String>, why: &str, event: (&str, &str), what: &str) {
+    s.assert_nothing_began(what).await;
+    let messages = s.messages().await;
+    if let Start::Unasked = how {
+        assert_eq!(begun, Ok(()), "{what}: the plan itself is there");
+        let told = messages.last().unwrap();
+        assert_eq!((&told["senderName"], &told["type"]), (&json!(event.0), &json!("SYSTEM_EVENT")), "{what}");
+        assert_eq!(told["content"], event.1, "{what}");
+    } else {
+        assert!(begun.as_ref().is_err_and(|told| told.contains(why)), "{what}: {begun:?}");
+    }
+    if let Start::Unasked | Start::Approved = how {
+        let cards: Vec<&Value> = messages.iter().filter(|m| m["type"] == "PLAN_APPROVAL_CARD").collect();
+        assert_eq!(cards.len(), 1, "{what}");
+        let plan = &cards[0]["planPayload"];
+        assert_eq!((&plan["status"], plan.get("runId")), (&json!("PENDING"), None), "{what}: {plan}");
+        assert_eq!(plan["proposedTasks"].as_array().unwrap().len(), 3, "{what}");
+    }
+}
+
+// What cannot be read lets nothing begin, by any way; the card stays and can be approved once it can.
+#[tokio::test(flavor = "multi_thread")]
+async fn nothing_begins_while_the_organization_cannot_be_read() {
+    for how in BEGINNINGS {
+        let s = Started::new("start-unread").await;
+        s.organize(staffed(true)).await;
+        s.sql("UPDATE org_positions SET grants_json = json_object('was', json(grants_json))".into()).await;
+        let begun = s.begin(how).await;
+        let why = if let Start::Mcp = how { "读不出来" } else { org::unreadable::REFUSED };
+        // Found before the plan is stored, where the tasks are asked about (`barred_now`).
+        let event = format!("方案没有自动开始，改成了等你批准。“改 a”、“改 b”、“改 c”：{why}");
+        refused_with(&s, how, begun, why, ("派工", &event), &format!("{how:?}")).await;
+        if let Start::Unasked = how {
+            assert_eq!(s.session().await["planStatus"], "AWAITING_PLAN_APPROVAL");
+            s.sql("UPDATE org_positions SET grants_json = json_extract(grants_json, '$.was')".into()).await;
+            let card = s.messages().await.into_iter().find(|m| m["type"] == "PLAN_APPROVAL_CARD").unwrap();
+            let request = json!({ "planId": card["planPayload"]["planId"], "messageId": card["id"], "revisionCount": 0 });
+            approve::as_shown(&s.f.state, &s.f.session, &request).await.unwrap();
+            assert_eq!(s.f.state.orchestrator.registry().all().len(), 1, "approved later, it runs");
+        }
+        s.f.end().await;
+    }
+}
+
+// Whoever leads and reviews the run, or was named by the user for its task, has to have a position that is there. The
+// refusal says who it is, what is wrong, and both ways out. In the place of anybody else others do the task.
+#[tokio::test(flavor = "multi_thread")]
+async fn nothing_begins_with_somebody_whose_position_is_gone() {
+    for how in BEGINNINGS {
+        // Whoever is first on the list of a task does it; the member a card names need not be.
+        let s = Started::new("start-whole").await;
+        s.organize(staffed(true)).await;
+        let run = s.start(how).await;
+        let routes = s.stored(&run).await["routes"].clone();
+        let worker = routes.as_object().unwrap().values().next().unwrap()[0]["agentId"].as_str().unwrap().to_string();
+        s.f.end().await;
+        for who in [worker.as_str(), "claude"] {
+            let s = Started::new("start-lost").await;
+            s.organize(staffed(true)).await;
+            s.lose(who).await;
+            if who != "claude" && !matches!(how, Start::Mention | Start::Mcp) {
+                let run = s.start(how).await;
+                let routes = s.stored(&run).await["routes"].clone();
+                assert!(!routes.to_string().contains(&format!("\"agentId\":\"{who}\"")), "{how:?} {who}: {routes}");
+                s.f.end().await;
+                continue;
+            }
+            let begun = s.begin(how).await;
+            if let (Start::Mcp, "claude") = (how, who) {
+                // Who leads may use no tool then; that is said before the start is asked for.
+                s.assert_nothing_began("mcp").await;
+                assert!(begun.unwrap_err().contains("“claude”的职位在组织架构里找不到了"));
+            } else {
+                let why = format!(
+                    "这一轮没有开始：“{who}”的职位在组织架构里找不到了，不知道允许做什么。请在“设置 → 团队 → 组织架构”里重新选一个职位，或者关掉职位限制，然后再试一次。"
+                );
+                assert_refused(&s, how, begun, &why, &format!("{how:?} {who}")).await;
+            }
+            s.f.end().await;
+        }
+    }
+}
+
+// R9-R5: everybody a run needs is asked by himself: who leads it, whom the user named for a task though the list
+// begins with somebody else, who is first on a list, and whom the card names where the list is empty. Who is on a
+// list only to take over is not, however the leader is spelled.
+#[tokio::test(flavor = "multi_thread")]
+async fn each_one_a_run_needs_is_asked_by_himself() {
+    let s = Started::new("start-needed").await;
+    s.organize(staffed(true)).await;
+    s.lose("kimi").await;
+    let ask = async |supervisor: &'static str, named: Value, card: &'static str, listed: Value| {
+        let state = s.f.state.clone();
+        let begun = s.f.state.db.call(move |conn| {
+            let (tasks, routes) = ([task("a", card)], json!({ "a": listed }));
+            let needed = org::supervise::Needed { supervisor, locked: named.as_object().unwrap(), tasks: &tasks, routes };
+            Ok(org::supervise::start_facts(&state, conn, &[], needed).map(|(_, routes)| routes).map_err(|e| (e.code, e.message)))
+        });
+        begun.await.unwrap()
+    };
+    let on = |ids: &[&str]| ids.iter().map(|id| json!({ "agentId": id })).collect::<Value>();
+    let gone = [
+        ask("kimi", json!({}), "gemini", on(&["gemini"])).await,
+        ask(" KIMI ", json!({}), "gemini", on(&["gemini"])).await,
+        ask("claude", json!({ "a": "kimi" }), "gemini", on(&["gemini"])).await,
+        ask("claude", json!({}), "gemini", on(&["kimi", "gemini"])).await,
+        ask("claude", json!({}), "kimi", on(&[])).await,
+        ask("claude", json!({}), "kimi", Value::Null).await,
+    ];
+    for (i, refused) in gone.into_iter().enumerate() {
+        let (code, why) = refused.unwrap_err();
+        assert!(code == Some(org::supervise::POSITION_LOST_CODE) && why.contains("“kimi”"), "{i}: {why}");
+    }
+    let begun = ask("Claude", json!({ "a": "gemini" }), "kimi", on(&["gemini", "kimi", "qwen"])).await;
+    assert_eq!(begun, Ok(json!({ "a": on(&["gemini", "qwen"]) })));
+    s.f.end().await;
+}
+
+// Somebody who takes no part holds nobody up, and is not on the lists of those who could take over. With the
+// limits off nobody is looked at, and the lists are what they were.
+#[tokio::test(flavor = "multi_thread")]
+async fn somebody_who_takes_no_part_does_not_hold_a_run_up() {
+    let listed =
+        |run: &Value| run["routes"].as_object().unwrap().values().any(|l| l.as_array().unwrap().iter().any(|e| e["agentId"] == "kimi"));
+    for how in BEGINNINGS {
+        let s = Started::new("start-bystander").await;
+        s.organize(staffed(true)).await;
+        s.lose("kimi").await;
+        let run = s.start(how).await;
+        assert!(!listed(&s.stored(&run).await), "{how:?}");
+        s.f.end().await;
+
+        let s = Started::new("start-lost-off").await;
+        s.organize(staffed(false)).await;
+        for who in ["claude", "gemini", "kimi", "qwen"] {
+            s.lose(who).await;
+        }
+        let run = s.start(how).await;
+        let run = s.stored(&run).await;
+        assert!(run.get("org").is_none(), "{how:?}");
+        assert_eq!(listed(&run), matches!(how, Start::Approved | Start::Unasked), "{how:?}");
+        s.f.end().await;
+    }
+}
+
+/// `organization`, in which `change` is laid over what the only position allows, and `members` hold it.
+fn limited(change: Value, members: &[&str]) -> Value {
+    let mut org = organization("员工", 5);
+    org["rules"]["subtreeDispatch"] = json!(false);
+    org["positions"][0]["grants"].as_object_mut().unwrap().extend(change.as_object().unwrap().clone());
+    let seat = |id: &&str| {
+        json!({ "agentId": id, "positionId": "pos_0000000000000001", "departmentId": null, "reportsTo": null,
+        "personalDuty": "", "limits": {} })
+    };
+    org["members"] = members.iter().map(seat).collect();
+    org
+}
+
+// A plan that would start by itself with a task positions keep everybody from becomes a card. The user finds the
+// reason in the session, and nothing has begun.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_plan_nobody_may_do_does_not_start_by_itself() {
+    let s = Started::new("limits-auto").await;
+    s.organize(limited(json!({ "autoDispatch": false }), &["gemini", "qwen", "kimi"])).await;
+    s.unasked().await;
+    propose(&s.f.state, s.proposal()).await.unwrap();
+    assert!(s.f.state.orchestrator.registry().all().is_empty(), "started");
+    let sid = s.f.session.clone();
+    let read = move |conn: &mut rusqlite::Connection| {
+        Ok((repo::list_messages(conn, &sid)?, repo::list_managed_runs(conn, Some(&sid))?, repo::get_session(conn, &sid)?.unwrap()))
+    };
+    let (messages, runs, session) = s.f.state.db.call(read).await.unwrap();
+    assert_eq!((runs.len(), &session["planStatus"]), (0, &json!("AWAITING_PLAN_APPROVAL")));
+    let cards: Vec<&Value> = messages.iter().filter(|m| m["type"] == "PLAN_APPROVAL_CARD").collect();
+    assert_eq!((cards.len(), &cards[0]["planPayload"]["status"]), (1, &json!("PENDING")), "{messages:?}");
+    let told = messages.iter().find(|m| m["type"] == "SYSTEM_EVENT").unwrap_or_else(|| panic!("no reason: {messages:?}"));
+    let told = told["content"].as_str().unwrap();
+    assert!(
+        told.starts_with("方案没有自动开始，改成了等你批准。“改 a”、“改 b”、“改 c”：“gemini”的职位“员工”只接指名派给他的任务"),
+        "{told}"
+    );
+    assert!(told.contains("主控不会自己顶上"), "{told}");
+    s.f.end().await;
+}
+
+// The recovery list offers a task to nobody whose position keeps from taking over (P9), and a click made up for one is
+// refused.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_member_who_may_not_take_over_is_not_offered() {
+    let s = Started::new("limits-takeover").await;
+    s.organize(limited(json!({}), &["qwen"])).await;
+    let id = misnamed(&s).await;
+    s.f.state.cli_store.write().unwrap().iter_mut().filter(|c| c["id"] == "kimi").for_each(|c| c["installed"] = json!(false));
+    let run = s.stored(&id).await;
+    let sid = s.f.session.clone();
+    let session = s.f.state.db.call(move |conn| repo::get_session(conn, &sid)).await.unwrap().unwrap();
+    let offers = async || {
+        let all = recovery::previews(&s.f.state, &session, std::slice::from_ref(&run)).await.unwrap();
+        let offers = all[0]["suggestion"]["alternatives"].as_array().unwrap().clone();
+        (all[0].clone(), offers.iter().map(|a| a["id"].as_str().unwrap().to_string()).collect::<Vec<_>>())
+    };
+    let (seen, names) = offers().await;
+    assert!(names.contains(&"qwen".into()) && names.contains(&"gemini".into()), "{names:?}");
+    let shown = seen["suggestion"]["alternatives"].as_array().unwrap().iter().find(|a| a["id"] == "qwen").unwrap()["shown"].clone();
+    s.organize(limited(json!({ "recoveryPickable": false }), &["qwen"])).await;
+    assert_eq!(offers().await.1, ["gemini"]);
+    let click = async |shown: Value, key: &str| {
+        let request = json!({ "action": "reassign", "taskId": "direct", "agentId": "qwen", "shown": shown, "revision": run["revision"],
+            "expectedSha": run["candidateSha"], "idempotencyKey": key });
+        recovery_ops::confirm(&s.f.state, &s.f.session, &id, &request).await.unwrap_err()
+    };
+    assert_eq!(click(shown, "k1").await.code, Some("RECOVERY_CONFLICT"));
+    // Nor by a yes to nobody at all.
+    let nobody = super::shown::reassign(&run, "direct", "qwen", &[]);
+    assert_eq!(click(json!(nobody), "k2").await.code, Some("RECOVERY_CONFLICT"));
+    assert_eq!(s.stored(&id).await["lockedAgentIds"]["direct"], "kimi");
     s.f.end().await;
 }

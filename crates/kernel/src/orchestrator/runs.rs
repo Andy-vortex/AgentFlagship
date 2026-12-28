@@ -328,6 +328,15 @@ pub fn recover_where(conn: &mut Connection, wanted: impl Fn(&str) -> bool) -> Ap
         let session_id = run["sessionId"].as_str().unwrap_or_default().to_string();
         let Some(session) = repo::get_session(&tx, &session_id)? else { continue };
         let cancelled = run["cancelled"] == true;
+        // First of all, for it tells the members too: of a run that never began there is no candidate to look at.
+        // One an earlier version stored has no card to go back to; it can be gone on with as before.
+        if run[CARD_BEFORE].is_object() && put_back(&tx, &run_id, "这一轮还没有开始，程序就关闭了，没有做任何改动。")?.is_some()
+        {
+            let note = "有一轮刚批准、还没有开始，程序就关闭了。批准没有用掉，方案回到了待批准，请在方案卡片上重新批准。";
+            super::store::add_message(&tx, &session_id, ("system", "恢复检查"), "SYSTEM_EVENT", note)?;
+            count += 1;
+            continue;
+        }
         for id in run["threadIds"].as_array().into_iter().flatten().filter_map(Value::as_str) {
             if let Some(thread) = get_thread(&tx, id)?
                 && thread["sessionId"] == session_id.as_str()
@@ -337,14 +346,6 @@ pub fn recover_where(conn: &mut Connection, wanted: impl Fn(&str) -> bool) -> Ap
                 let line = if cancelled { "已取消，保留现场" } else { "执行中断，需核对候选，未自动重跑" };
                 update_thread(&tx, id, &json!({"status": "FAILED", "latestLine": line}))?;
             }
-        }
-        // One an earlier version stored has no card to go back to; it can be gone on with as before.
-        if run[CARD_BEFORE].is_object() && put_back(&tx, &run_id, "这一轮还没有开始，程序就关闭了，没有做任何改动。")?.is_some()
-        {
-            let note = "有一轮刚批准、还没有开始，程序就关闭了。批准没有用掉，方案回到了待批准，请在方案卡片上重新批准。";
-            super::store::add_message(&tx, &session_id, ("system", "恢复检查"), "SYSTEM_EVENT", note)?;
-            count += 1;
-            continue;
         }
         let mut note = String::from(if cancelled {
             "本轮执行已取消，已保留现场。"
@@ -621,7 +622,7 @@ mod tests {
             async move {
                 let refs: Vec<&str> = args.iter().map(String::as_str).collect();
                 let out = crate::worktree::git_limited(&dir, &refs, std::time::Duration::from_secs(10)).await;
-                assert!(out.ok, "git {:?} failed: {}", refs, out.stderr);
+                assert!(out.ok, "git {refs:?} failed: {}\n{}", out.stderr, crate::process::git::tests::how_it_ended());
                 out.stdout.trim().to_string()
             }
         };

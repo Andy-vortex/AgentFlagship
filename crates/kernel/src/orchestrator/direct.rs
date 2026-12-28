@@ -35,6 +35,8 @@ pub struct Ask<'a> {
     pub goal: &'a str,
     /// Who said it when it was not the user in person (`scheduled_turn::speaker`).
     pub said_by: Option<&'a str>,
+    /// Nobody watches (`unattended.rs`): the supervisor is held to reading, or not called.
+    pub unattended: bool,
     pub session_memory: &'a str,
     pub status_inquiry: bool,
     pub policy: &'a Value,
@@ -168,20 +170,19 @@ pub async fn reply(state: &Shared, ask: Ask<'_>) -> StepResult<Outcome> {
         emit(state, "MESSAGE_UPDATED", "message", streaming(&m, false));
     }
     let sid = ask.session_id.to_string();
-    let (active, pending) = state
+    let (active, waits) = state
         .db
         .call(move |conn| {
             let active =
                 repo::list_threads(conn, &sid)?.iter().any(|t| ACTIVE_THREAD_STATUSES.contains(&t["status"].as_str().unwrap_or_default()));
-            let pending = repo::list_messages(conn, &sid)?.iter().any(store::is_pending_card);
-            Ok((active, pending))
+            Ok((active, store::session_waits_for(conn, &sid)?))
         })
         .await
         .map_err(msg)?;
     if active {
         super::finish::recompute_completion(state, ask.session_id).await;
     } else {
-        let (status, progress) = if pending { ("AWAITING_PLAN_APPROVAL", None) } else { ("COMPLETED", Some(100.0)) };
+        let (status, progress) = waits.map_or(("COMPLETED", Some(100.0)), |waits| (waits, None));
         let sid = ask.session_id.to_string();
         if let Some(s) = state.db.call(move |conn| store::set_status(conn, &sid, status, progress)).await.map_err(msg)? {
             emit(state, "SESSION_UPDATED", "session", s);
@@ -263,7 +264,7 @@ async fn generate(state: &Shared, ask: &Ask<'_>, live: &mut Live<'_>) -> Option<
     let id = str_of(&supervisor, "id");
     let mcp = super::memory::supervisor_mcp_config(state);
     let mcp = mcp.is_file().then_some(mcp.as_path());
-    let args = cli_args(&id, &prompt, ask.workspace, mcp)?;
+    let args = if ask.unattended { super::unattended::cli_args(&id, &prompt)? } else { cli_args(&id, &prompt, ask.workspace, mcp)? };
     let limit = Duration::from_secs(Limits::from_json(&ask.policy["planningTimeoutSeconds"]).low);
     // `effectiveModel` of `tryRunCliPlanner`: the supervisor's quota model, else its configured one.
     let model = supervisor["quota"]["modelId"].as_str().or_else(|| supervisor["modelId"].as_str()).map(str::to_string);
@@ -281,7 +282,9 @@ async fn generate(state: &Shared, ask: &Ask<'_>, live: &mut Live<'_>) -> Option<
             est_prompt,
             model,
             prompt_chars: super::text::js_len(&prompt),
-            by_stdin: by_stdin(&id, &prompt, ask.workspace, mcp),
+            // These arguments are the ordinary ones, which hold nobody to reading: with nobody there, a prompt that is
+            // too long gets no answer.
+            by_stdin: if ask.unattended { None } else { by_stdin(&id, &prompt, ask.workspace, mcp) },
             instead: if ask.status_inquiry { "已改为按任务记录回报进度" } else { "已改为先生成执行方案" },
         },
     )

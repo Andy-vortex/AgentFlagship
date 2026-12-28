@@ -1003,7 +1003,7 @@ mod tests {
 
     fn git_sync(cwd: &Path, args: &[&str]) -> String {
         let out = std::process::Command::new("git").arg("-C").arg(cwd).args(args).output().unwrap();
-        assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+        assert!(out.status.success(), "git {args:?}: {out:?}");
         String::from_utf8_lossy(&out.stdout).trim().to_string()
     }
 
@@ -1164,7 +1164,7 @@ mod tests {
         let dir = std::path::PathBuf::from(dir);
         let git = |args: &[&str]| {
             let out = std::process::Command::new("git").args(args).current_dir(&dir).output().unwrap();
-            assert!(out.status.success(), "git {args:?} failed: {}", String::from_utf8_lossy(&out.stderr));
+            assert!(out.status.success(), "git {args:?} failed: {out:?}");
             String::from_utf8_lossy(&out.stdout).into_owned()
         };
         git(&["init", "-q"]);

@@ -1231,4 +1231,4 @@ pub async fn run(spec: Spec) -> Result<Arc<Finished>, SpawnError> {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

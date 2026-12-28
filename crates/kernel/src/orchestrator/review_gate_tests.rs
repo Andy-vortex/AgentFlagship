@@ -59,7 +59,7 @@ struct Gate {
 
 async fn git(dir: &Path, args: &[&str]) -> String {
     let out = crate::worktree::git(dir, args).await;
-    assert!(out.ok, "git {args:?}: {}", out.stderr);
+    assert!(out.ok, "git {args:?}: {}\n{}", out.stderr, crate::process::git::tests::how_it_ended());
     out.stdout.trim_end().to_string()
 }
 
@@ -757,14 +757,25 @@ async fn a_record_that_cannot_be_read_allows_no_review() {
     g.during(put("org", json!({"rules": "?"})));
     g.finish().await.assert_blocked("INSUFFICIENT_EVIDENCE", damaged, 1);
 
-    // The organization itself, damaged by hand.
+    // The organization itself, damaged by hand. Waiting does not mend it, so the way out is named; once the
+    // user has taken it the same run is reviewed and merged.
+    let spoil = || -> Change {
+        Box::new(|conn| {
+            conn.execute("UPDATE org_positions SET grants_json = '{}'", []).unwrap();
+        })
+    };
+    let unreadable = "候选已保留，未合入。组织架构的数据读不出来，所以没有放行。在“设置 → 团队 → 组织架构”里能看到坏在哪里，也能关掉限制。";
     let g = Gate::new(BOSS).await;
     g.change(stored(led_by(json!({})))).await;
-    g.change(Box::new(|conn| {
-        conn.execute("UPDATE org_positions SET grants_json = '{}'", []).unwrap();
-    }))
-    .await;
-    g.finish().await.assert_blocked("INSUFFICIENT_EVIDENCE", "组织架构的规定读不出来，没有继续。请稍后重新发起。", 0);
+    g.change(spoil()).await;
+    g.finish().await.assert_blocked("INSUFFICIENT_EVIDENCE", unreadable, 0);
+
+    let g = Gate::new(BOSS).await;
+    g.change(stored(led_by(json!({})))).await;
+    g.change(spoil()).await;
+    g.change(Box::new(|conn| crate::org::unreadable::switch_off(conn).unwrap())).await;
+    let ended = g.finish().await;
+    assert!(ended.merged, "{}", ended.told());
 
     // No record at all, or one without its number: `finish` writes both, so the review is asked directly.
     let edits: [Change; 2] = [
@@ -789,6 +800,66 @@ async fn a_record_that_cannot_be_read_allows_no_review() {
         g.run.integration.as_ref().unwrap().close(false).await.unwrap();
         g.server.abort();
     }
+}
+
+// R9-R: a run that began while somebody's position was gone already. One who worked on it, or reviews it, stops
+// it, and the sentence says who, why, and what helps: mending the position does not. Somebody who took no part
+// does not matter.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_run_begun_with_a_position_gone_says_who_and_what_helps() {
+    let began_without = |who: &str| {
+        let mut record = company(&led_by(json!({})));
+        record["members"].as_array_mut().unwrap().iter_mut().filter(|m| m["agentId"] == who).for_each(|m| m["positionId"] = json!("gone"));
+        put("org", record)
+    };
+    for (who, name) in [("codex", "小码"), (BOSS, "接口主控")] {
+        let g = Gate::new(BOSS).await;
+        g.change(stored(led_by(json!({})))).await;
+        g.change(began_without(who)).await;
+        let why = format!(
+            "候选已保留，未合入。这一轮开始时，“{name}”的职位就已经在组织架构里找不到了，不知道允许做什么，所以没有放行。这一轮只认开始时的规定，现在重新选职位也不会放开它。可以在“设置 → 团队 → 组织架构”里关掉职位限制；或者重新选好职位，再重新规划，开新的一轮。"
+        );
+        g.finish().await.assert_blocked("INSUFFICIENT_EVIDENCE", &why, 0);
+        // What it says helps.
+        let g = Gate::new(BOSS).await;
+        g.change(stored(led_by(json!({})))).await;
+        g.change(began_without(who)).await;
+        g.change(Box::new(|conn| {
+            conn.execute("UPDATE org_settings SET enforced = 0", []).unwrap();
+        }))
+        .await;
+        g.finish().await.assert_merged();
+    }
+    let g = Gate::new(BOSS).await;
+    g.change(stored(led_by(json!({})))).await;
+    g.change(began_without("claude")).await;
+    g.finish().await.assert_merged();
+}
+
+// A session that spells its supervisor another way is held to the same position.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_reviewer_spelled_another_way_has_the_same_position() {
+    let mut g = Gate::new(BOSS).await;
+    let mut barred = led_by(json!({}));
+    for position in &mut barred.positions {
+        position.grants.can_review = false;
+    }
+    g.change(stored(barred)).await;
+    g.run.supervisor_id = "API_Boss".into();
+    let ended = g.finish().await;
+    assert_eq!(ended.record["phase"], "BLOCKED", "{}", ended.told());
+    assert!(ended.told().contains("不允许复核") && ended.asked.is_empty() && !ended.merged, "{}", ended.told());
+}
+
+// The same position gone only now: with ranks that count, the one who worked is named.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_review_that_needs_a_rank_nobody_knows_names_whose() {
+    let g = Gate::new(BOSS).await;
+    g.change(stored(ranks(1, 5, 5))).await;
+    g.change(put("org", company(&ranks(1, 5, 5)))).await;
+    let lose = "PRAGMA foreign_keys = OFF; UPDATE org_members SET position_id = 'gone' WHERE agent_id = 'codex'; PRAGMA foreign_keys = ON;";
+    g.change(Box::new(move |conn| conn.execute_batch(lose).unwrap())).await;
+    g.finish().await.assert_blocked("REVIEW_RANK", "有人的职位在组织架构里找不到了（“小码”），比不出职级，不能由“接口主控”复核。", 0);
 }
 
 // ---- every gate that was there ----

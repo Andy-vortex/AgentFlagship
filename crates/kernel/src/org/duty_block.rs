@@ -15,8 +15,8 @@ use std::collections::HashMap;
 
 use rusqlite::Connection;
 
-use super::effective;
 use super::model::{self, Draft, Position, TaskRole, USER_NODE};
+use super::{effective, known};
 use crate::server::Shared;
 use crate::world::validate::sanitize_text;
 
@@ -110,8 +110,8 @@ pub fn render(position: Option<&Position>, personal_duty: &str) -> String {
 }
 
 /// The member's row and its position, if it holds one that is there.
-fn row<'a>(org: &'a Draft, agent_id: &str) -> Option<(Option<&'a Position>, &'a model::Member)> {
-    let member = org.members.iter().find(|m| m.agent_id == agent_id)?;
+fn row<'a>(org: &'a Draft, agent_id: &str, twins: &[String]) -> Option<(Option<&'a Position>, &'a model::Member)> {
+    let member = known::row(&org.members, agent_id, twins)?;
     Some((org.positions.iter().find(|p| Some(&p.id) == member.position_id.as_ref()), member))
 }
 
@@ -119,7 +119,8 @@ fn row<'a>(org: &'a Draft, agent_id: &str) -> Option<(Option<&'a Position>, &'a 
 /// duties of its own, or when the organization cannot be read (it is a hint; the limits are checked elsewhere).
 pub fn block(conn: &Connection, agent_id: &str) -> String {
     let Ok(Some(org)) = effective::draft_now(conn) else { return String::new() };
-    row(&org, agent_id).map(|(position, member)| render(position, &member.personal_duty)).unwrap_or_default()
+    let Ok(twins) = known::twins(conn) else { return String::new() };
+    row(&org, agent_id, &twins).map(|(position, member)| render(position, &member.personal_duty)).unwrap_or_default()
 }
 
 /// [`block`] on the kernel's database; empty when the database cannot be reached.
@@ -131,8 +132,8 @@ pub async fn for_agent(state: &Shared, agent_id: &str) -> String {
 /// What the planning prompt says of a member in place of its `roleTag`, for example
 /// `员工，擅长：实现/文档，职责：按任务要求完成实现和文档`; `None` without a position. With G1 on it
 /// also names the superior.
-pub(super) fn note(org: &Draft, agent_id: &str, names: &HashMap<String, String>) -> Option<String> {
-    let (Some(position), member) = row(org, agent_id)? else { return None };
+pub(super) fn note(org: &Draft, agent_id: &str, names: &HashMap<String, String>, twins: &[String]) -> Option<String> {
+    let (Some(position), member) = row(org, agent_id, twins)? else { return None };
     let mut parts = vec![clean(&position.name, model::POSITION_NAME.1)];
     let focus: Vec<&str> = position
         .duties
@@ -170,5 +171,6 @@ pub(super) fn note(org: &Draft, agent_id: &str, names: &HashMap<String, String>)
 /// were. Otherwise [`PLAN_RULE`] follows the list.
 pub fn plan_notes(conn: &Connection, names: &HashMap<String, String>) -> HashMap<String, String> {
     let Ok(Some(org)) = effective::draft_now(conn) else { return HashMap::new() };
-    names.keys().filter_map(|id| Some((id.clone(), note(&org, id, names)?))).collect()
+    let Ok(twins) = known::twins(conn) else { return HashMap::new() };
+    names.keys().filter_map(|id| Some((id.clone(), note(&org, id, names, &twins)?))).collect()
 }

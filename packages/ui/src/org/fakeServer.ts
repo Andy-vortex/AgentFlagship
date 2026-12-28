@@ -4,6 +4,7 @@
 // findings that follow from positions alone. Everything lives in memory.
 import type { OrgDiagnostic, OrgGrants, OrgMember, OrgPosition, OrgSnapshot, OrgTaskRole, PutOrgRequest } from '@agent-office/shared';
 import { assignBadgeShapes, ORG_DIAGNOSTIC_CODES, ORG_DIAGNOSTIC_SEVERITY, ORG_TASK_ROLES, ORG_UNRESTRICTED_GRANTS } from '@agent-office/shared/org';
+import { contentsOf } from './contents.ts';
 import { FIXTURE_ORG_DEMO, FIXTURE_ORG_PRESETS, createFixtureOrgSnapshot } from './fixture.ts';
 
 /** fresh: as right after the upgrade (five preset positions, nobody assigned). demo: a staffed company, not enforced. */
@@ -45,20 +46,6 @@ function diagnose(org: Pick<OrgSnapshot, 'positions' | 'members' | 'rules'>, age
     }
   }
   return out;
-}
-
-type Contents = Pick<PutOrgRequest, 'rules' | 'positions' | 'departments' | 'members'>;
-/** The same text for the same organization, whatever the order of its keys; without what the page writes anew on each save (`contents` in the kernel). */
-function contentsOf({ rules, positions, departments, members }: Contents): string {
-  const said = (m: Contents['members'][number]) => m.positionId || m.departmentId || m.reportsTo || m.personalDuty || Object.keys(m.limits).length > 0;
-  const byOrder = <T extends { sortOrder: number }>(list: readonly T[]) => [...list].sort((a, b) => a.sortOrder - b.sortOrder);
-  return JSON.stringify([
-    rules,
-    byOrder(positions).map(({ id, name, rank, badge, grants, duties, payMultiplierPct }) => ({ id, name, rank, badge, grants, duties, payMultiplierPct })),
-    byOrder(departments).map(({ id, name }) => ({ id, name })),
-    members.filter(said).map(({ agentId, positionId, departmentId, reportsTo, personalDuty, limits }) => ({ agentId, positionId, departmentId, reportsTo, personalDuty, limits }))
-      .sort((a, b) => (a.agentId < b.agentId ? -1 : 1)),
-  ], (_, value: unknown) => (value && typeof value === 'object' && !Array.isArray(value) ? Object.fromEntries(Object.entries(value).sort(([a], [b]) => (a < b ? -1 : 1))) : value));
 }
 
 /** Whether `finding` was there `before`, about the same members or more. */

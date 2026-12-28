@@ -199,7 +199,7 @@ function primaryThread(own: ThreadNode[], signals: DeskSignalsLike): ThreadNode 
 }
 
 function userActionLine(action: DeskAction): string {
-  if (action.type === 'approval') return '方案等你确认';
+  if (action.type === 'approval') return action.held ? '有句话等你开始' : '方案等你确认';
   if (action.type === 'thread') return `${action.label}，等你看看`;
   return `${action.label}，等你处理`;
 }
@@ -269,7 +269,7 @@ export function deriveMembers(input: MemberInput): OfficeMember[] {
     }
     if (isSupervisor && approval) {
       members.push({ ...base, activity: 'waitingUser', line: userActionLine(approval),
-        doing: `方案写好了，等你确认：${quote(approval.detail)}`, detail: null, threadId: thread?.id, action: approval });
+        doing: approval.held ? `定时的这句话没有自动开始，等你点：${quote(approval.detail)}` : `方案写好了，等你确认：${quote(approval.detail)}`, detail: null, threadId: thread?.id, action: approval });
       continue;
     }
     const halted = thread && haltedAt(stateOf(thread), thread.title);

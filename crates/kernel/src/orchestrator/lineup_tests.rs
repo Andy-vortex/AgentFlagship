@@ -14,7 +14,7 @@ fn crew(agents: Vec<Value>, policy: Value) -> Crew {
     for (key, value) in policy.as_object().unwrap() {
         rules[key] = value.clone();
     }
-    Crew { supervisor: "claude".into(), agents, providers: vec![], policy: rules, asked: None }
+    Crew { supervisor: "claude".into(), agents, providers: vec![], policy: rules, asked: None, positions: Positions::default() }
 }
 
 fn task() -> Value {

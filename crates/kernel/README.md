@@ -145,7 +145,8 @@ Session `planStatus` while planning: `IDLE`/… ─message─▶ `PLANNING` (pro
 `AWAITING_PLAN_APPROVAL`; revise: `AWAITING_PLAN_APPROVAL` ─▶ `PLANNING` ─▶
 `AWAITING_PLAN_APPROVAL`; cancel of the last pending plan with no active thread ─▶ `IDLE`
 (progress 0); stop-all ─▶ `IDLE`. The supervisor's overlay follows: `PLANNING` 15 (20 when
-revising) ─▶ `AWAITING_PLAN_APPROVAL` 25 ─▶ none.
+revising) ─▶ `AWAITING_PLAN_APPROVAL` 25 ─▶ none. While only due sentences wait to be started
+(`planPayload.heldTurn`, no plan) both are `AWAITING_TURN_START` instead (`store::waits_for`).
 
 Each transition's database steps (card, messages, session status) run in one transaction on the
 database thread; events go out after the commit. A planner run is cancelled by a newer message in

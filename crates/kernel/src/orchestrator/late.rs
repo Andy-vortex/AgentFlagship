@@ -500,8 +500,8 @@ fn write(conn: &Connection, record: &Record) -> ApiResult<Put> {
                 && repo::get_session(conn, sid)?.is_some_and(|s| s["planStatus"] == "PLANNING")
                 && !spoke_since(conn, sid, *at)?
             {
-                let pending = tables::has_pending_plan(conn, sid)?;
-                let (status, progress) = if pending { ("AWAITING_PLAN_APPROVAL", None) } else { ("COMPLETED", Some(100.0)) };
+                let waits = tables::session_waits_for(conn, sid)?;
+                let (status, progress) = waits.map_or(("COMPLETED", Some(100.0)), |waits| (waits, None));
                 tables::set_status(conn, sid, status, progress)?;
             }
             put.message = message.map(|m| (m, false));

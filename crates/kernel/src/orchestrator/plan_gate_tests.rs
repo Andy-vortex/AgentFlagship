@@ -25,6 +25,8 @@ fn refused(message: &str) -> Value {
     json!({"error": message, "code": "SUPERVISOR_NOT_PERMITTED"})
 }
 
+use crate::org::unreadable::REFUSED as UNREADABLE;
+
 /// Damages every stored position as an edit by hand can; `mend` puts them back.
 async fn spoil(o: &Office) {
     let sql = "UPDATE org_positions SET grants_json = json_object('was', json(grants_json))";
@@ -40,7 +42,7 @@ async fn org_now(o: &Office) -> Applied {
     o.state.db.call(|conn| Applied::now(conn)).await.unwrap()
 }
 
-fn drafting(agents: &[Value], supervisor: &str, goal: &str) -> PlanInput {
+pub(super) fn drafting(agents: &[Value], supervisor: &str, goal: &str) -> PlanInput {
     PlanInput {
         workspace: "/w".into(),
         supervisor_id: supervisor.into(),
@@ -63,7 +65,7 @@ fn drafting(agents: &[Value], supervisor: &str, goal: &str) -> PlanInput {
     }
 }
 
-async fn draft(input: &PlanInput, org: &Applied) -> Result<super::budget::Planned, DraftError> {
+pub(super) async fn draft(input: &PlanInput, org: &Applied) -> Result<super::budget::Planned, DraftError> {
     let (tx, mut rx) = tokio::sync::mpsc::channel(64);
     let drain = tokio::spawn(async move { while rx.recv().await.is_some() {} });
     let mut budget = Budget::new(Limits::from_json(&json!({})), input.assessment.level);
@@ -455,6 +457,31 @@ async fn a_session_is_handed_only_to_a_member_who_may_lead() {
     o.end().await;
 }
 
+// ORG-K: the switch and the members are read in the write itself, so a name as the user typed it is known
+// for the member's whatever was enforced a moment ago; and the settings row going missing is no switch off.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_session_is_not_handed_over_while_the_switch_is_missing() {
+    let o = Office::new("codex", vec![answer("好")]).await;
+    let path = format!("/api/sessions/{}", o.session);
+    let sql = async |sql: &'static str| o.state.db.call(move |conn| Ok(conn.execute(sql, [])?)).await.unwrap();
+    assert_eq!(o.ask("PATCH", &path, json!({"supervisorAgentId": "gemini"})).await.0, 200, "nothing is enforced");
+    o.organize(true, false, &[("claude", STAFF, None)]).await;
+    for body in [json!({"supervisorAgentId": "Claude"}), json!({})] {
+        let (method, path) = if body.get("supervisorAgentId").is_some() { ("PATCH", path.as_str()) } else { ("POST", "/api/sessions") };
+        let body = if method == "POST" { json!({"supervisorAgentId": "克劳德"}) } else { body };
+        assert_eq!(o.ask(method, path, body).await, (409, refused(CLAUDE)));
+    }
+    assert_eq!(sql("DELETE FROM org_settings").await, 1);
+    let count = async || o.state.db.call(|conn| Ok(crate::repo::list_sessions(conn)?.len())).await.unwrap();
+    let before = count().await;
+    for (method, path) in [("PATCH", path.as_str()), ("POST", "/api/sessions")] {
+        let (status, body) = o.ask(method, path, json!({"supervisorAgentId": "gemini"})).await;
+        assert_eq!((status, &body["code"]), (409, &json!("ORG_UNREADABLE")), "{method}");
+    }
+    assert_eq!(count().await, before);
+    o.end().await;
+}
+
 // The supervisor may not lead any more. The session can still be renamed and set up, also by a request
 // that names him again, and be given to somebody who may.
 #[tokio::test(flavor = "multi_thread")]
@@ -483,16 +510,17 @@ async fn an_organization_that_cannot_be_read_lets_nobody_lead() {
     o.organize(true, false, &EVERYBODY).await;
     spoil(&o).await;
     let path = format!("/api/sessions/{}", o.session);
-    assert_eq!(o.ask("POST", "/api/sessions", json!({})).await.0, 500);
-    assert_eq!(o.ask("PATCH", &path, json!({"supervisorAgentId": "claude"})).await.0, 500);
+    let unreadable = (409, json!({"error": UNREADABLE, "code": "ORG_UNREADABLE"}));
+    assert_eq!(o.ask("POST", "/api/sessions", json!({})).await, unreadable);
+    assert_eq!(o.ask("PATCH", &path, json!({"supervisorAgentId": "claude"})).await, unreadable);
     assert_eq!(o.session().await["supervisorAgentId"], "api_boss");
     assert_eq!(o.ask("PATCH", &path, json!({"title": "改名"})).await.0, 200);
     // Not the plan `finished_stage` goes on from, which would be found here and has no next stage.
     let card = o.card(json!({"planId": "plan_cccc3333"})).await;
-    assert_eq!(o.revise(&card).await.0, 500);
+    assert_eq!(o.revise(&card).await, unreadable);
     assert_eq!(o.cards().await, [card]);
     for goal in ["你好", GOAL] {
-        assert!(o.say(goal).await.is_err());
+        assert_eq!(o.say(goal).await, Err(UNREADABLE.into()));
     }
     o.finished_stage().await;
     assert!(!o.messages().await.iter().any(|m| m["planPayload"]["previousPlanId"].is_string()));
@@ -502,7 +530,7 @@ async fn an_organization_that_cannot_be_read_lets_nobody_lead() {
     assert_eq!((status, &body["pool"]["supervisorBest"]), (200, &Value::Null));
     let (status, body) = o.ask("GET", "/api/bootstrap", Value::Null).await;
     assert_eq!((status, &body["routingPool"]["supervisorBest"]), (200, &Value::Null));
-    assert_eq!(o.ask("POST", "/api/routing-policy/simulate", json!({})).await.0, 500);
+    assert_eq!(o.ask("POST", "/api/routing-policy/simulate", json!({})).await, unreadable);
     o.end().await;
 }
 
@@ -582,7 +610,7 @@ async fn a_planning_under_way_ends_when_its_planner_may_not_lead_any_more() {
     o.organize(true, false, &[("api_boss", STAFF, None), ("claude", STAFF, None)]).await;
 
     let id = under_way(&o).await;
-    let got = plans::routing_for(&o.state, &o.session, "api_boss", &agents, Level::High, Some(&id)).await;
+    let got = plans::routing_for(&o.state, &o.session, "api_boss", &agents, Level::High, Some(&id), &[]).await;
     assert_eq!(got.err().as_deref(), Some(BOSS));
     assert_eq!(o.told().await, [BOSS], "in place of the placeholder");
     assert_eq!(o.session().await["planStatus"], "IDLE");
@@ -610,13 +638,13 @@ async fn a_planning_under_way_does_not_go_on_when_the_organization_cannot_be_rea
     let agents = o.state.agents(None).await.unwrap();
     o.organize(true, false, &EVERYBODY).await;
     let id = under_way(&o).await;
-    let route = async || plans::routing_for(&o.state, &o.session, "api_boss", &agents, Level::High, Some(&id)).await.err();
+    let route = async || plans::routing_for(&o.state, &o.session, "api_boss", &agents, Level::High, Some(&id), &[]).await.err();
     let generate = async || {
         let mut input = drafting(&agents, "api_boss", GOAL);
         input.api = plans::api_planner(&o.state, None, &agents, "api_boss").await.unwrap();
         plans::generate(&o.state, &o.session, input, Some(id.clone())).await.err()
     };
-    let unreadable = Some("内核内部错误".to_string());
+    let unreadable = Some(UNREADABLE.to_string());
     spoil(&o).await;
     assert_eq!(route().await, unreadable);
     assert_eq!(generate().await, unreadable);
@@ -624,6 +652,26 @@ async fn a_planning_under_way_does_not_go_on_when_the_organization_cannot_be_rea
     // Nothing else was in the way.
     mend(&o).await;
     assert_eq!((route().await, generate().await, o.asked().len()), (None, None, 1));
+    o.end().await;
+}
+
+// ORG-K: what the user can do then. The reason names the page that turns the limits off, and after that the
+// session takes the next message, although it was left saying that it plans.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_user_gets_out_of_a_planning_that_the_organization_stopped() {
+    let o = Office::new("api_boss", vec![plan("codex")]).await;
+    let agents = o.state.agents(None).await.unwrap();
+    o.organize(true, false, &EVERYBODY).await;
+    let id = under_way(&o).await;
+    spoil(&o).await;
+    let got = plans::routing_for(&o.state, &o.session, "api_boss", &agents, Level::High, Some(&id), &[]).await;
+    assert_eq!(got.err().as_deref(), Some(UNREADABLE));
+    assert_eq!(o.say(GOAL).await, Err(UNREADABLE.into()), "again as often as he asks, and never let through");
+    assert_eq!(o.asked(), Vec::<String>::new());
+    assert_eq!(o.ask("POST", "/api/org/switch-off", Value::Null).await.0, 204);
+    assert_eq!(o.say(GOAL).await, Ok(()));
+    assert_eq!((o.asked().len(), o.cards().await.len()), (1, 1));
+    assert_eq!(o.session().await["planStatus"], "AWAITING_PLAN_APPROVAL");
     o.end().await;
 }
 
@@ -659,7 +707,7 @@ async fn the_route_and_the_preview_of_a_plan_keep_to_the_positions() {
         |id: &str, model: &str| json!({"id": id, "name": id, "kind": "cli", "displayName": id, "installed": true, "modelId": model});
     let agents = [agent("claude", "x-ultra"), agent("codex", "x-small"), agent("gemini", "x:free")];
     let routes = async || {
-        let r = plans::routing_for(&o.state, &o.session, "codex", &agents, Level::High, None).await.unwrap();
+        let r = plans::routing_for(&o.state, &o.session, "codex", &agents, Level::High, None, &[]).await.unwrap();
         let id = |route: &Option<Value>| route.as_ref().map(|r| r["agentId"].as_str().unwrap().to_string());
         (id(&r.supervisor_route), id(&r.worker_preview))
     };
@@ -739,6 +787,20 @@ async fn a_plan_without_anybody_to_do_it_is_not_begun() {
     assert_eq!((&session["planStatus"], &session["progress"]), (&json!("IDLE"), &json!(0)));
     let agents = o.state.agents(Some("api_boss".into())).await.unwrap();
     assert!(agents.iter().all(|a| a["status"] != "PLANNING"), "{agents:?}");
+    o.end().await;
+}
+
+// The same beside a due sentence that waits: the session goes back to that, not to a plan.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_refusal_beside_a_due_sentence_leaves_it_waiting() {
+    let nobody = [("codex", NAMED, None), ("gemini", IDLE, None), ("api_boss", NAMED, None)];
+    let o = Office::new("claude", vec![answer("好")]).await;
+    o.organize(true, false, &nobody).await;
+    o.card(json!({ "heldTurn": { "supervisorId": "claude" } })).await;
+    assert_eq!(o.say("你好").await, Err(NO_WORKERS.to_string()));
+    assert_eq!(o.session().await["planStatus"], "AWAITING_TURN_START");
+    assert_eq!(o.cards().await[0]["planPayload"]["status"], "PENDING");
+    assert!(o.state.orchestrator.registry().all().is_empty());
     o.end().await;
 }
 
@@ -871,11 +933,54 @@ async fn the_next_stage_does_not_come_while_the_organization_cannot_be_read() {
     spoil(&o).await;
     o.finished_stage().await;
     assert_eq!(o.cards().await.len(), 1, "only the finished stage's own");
+    assert_eq!(o.told().await.last().unwrap(), &format!("下一阶段的方案没有生成：{UNREADABLE}"));
     // It was not offered, so it still can be; the user is asked as always.
     mend(&o).await;
     super::stages::offer_next(&o.state, &o.session, "run_plan_aaaa1111", "abc").await;
     let next = o.cards().await.pop().unwrap();
     assert_eq!((&next["planPayload"]["status"], &next["planPayload"]["previousPlanId"]), (&json!("PENDING"), &json!("plan_aaaa1111")));
+    o.end().await;
+}
+
+// R9-R: the answer of the approval itself. The card stays as it is, and no run is on record.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_card_waits_when_the_organization_lets_no_run_begin() {
+    let o = Office::new("claude", vec![answer("好")]).await;
+    // A project a run can start on: where none can, the approval is told that first.
+    let sid = o.session.clone();
+    let session = o.state.db.call(move |conn| crate::repo::get_session(conn, &sid)).await.unwrap().unwrap();
+    let project = Path::new(session["workspacePath"].as_str().unwrap());
+    let own = ["-c", "user.name=T", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false", "commit", "-q", "-m", "first"];
+    for args in [&["init", "-q", "-b", "main"][..], &["add", "."], &own] {
+        super::local_run_tests::git(project, args).await;
+    }
+    o.organize(true, false, &EVERYBODY).await;
+    let task =
+        json!({"id": "b", "agentId": "codex", "agentName": "小码", "title": "b", "executionSpec": "写入", "targetFiles": ["src/b.ts"]});
+    let card = o.card(json!({"proposedTasks": [task]})).await;
+    let path = format!("/api/sessions/{}/plan", o.session);
+    let approve = async || {
+        let (_, shown) = o.ask("GET", &format!("{path}/plan_aaaa1111/card?messageId={}", card["id"].as_str().unwrap()), json!(null)).await;
+        let body = json!({"planId": "plan_aaaa1111", "messageId": card["id"], "revisionCount": 0, "shown": shown["digest"]});
+        o.ask("POST", &format!("{path}/approve"), body).await
+    };
+    let waits = async || {
+        assert_eq!(o.cards().await, std::slice::from_ref(&card));
+        let count = "SELECT count(*) FROM app_settings WHERE key LIKE 'orchestration_run:%'";
+        assert_eq!(o.state.db.call(move |conn| Ok(conn.query_row(count, [], |r| r.get::<_, i64>(0))?)).await.unwrap(), 0);
+    };
+    spoil(&o).await;
+    let error = format!("没有派工，方案还在等你批准。“b”：{UNREADABLE}");
+    assert_eq!(approve().await, (409, json!({"error": error, "code": "ORG_UNREADABLE", "refusals": []})));
+    waits().await;
+    mend(&o).await;
+    let lose =
+        "PRAGMA foreign_keys = OFF; UPDATE org_members SET position_id = 'pos.gone' WHERE agent_id = 'claude'; PRAGMA foreign_keys = ON;";
+    o.state.db.call(move |conn| Ok(conn.execute_batch(lose)?)).await.unwrap();
+    let (status, body) = approve().await;
+    assert_eq!((status, &body["code"]), (409, &json!("ORG_POSITION_LOST")));
+    assert!(body["error"].as_str().unwrap().contains("“克劳德”的职位在组织架构里找不到了"), "{body}");
+    waits().await;
     o.end().await;
 }
 
@@ -919,14 +1024,10 @@ fn every_place_a_supervisor_acts_is_known() {
     // What each of them asks.
     assert_eq!(
         places(r"\bsupervise::permitted\("),
-        [
-            ("orchestrator/plan_gate.rs", 3),
-            ("orchestrator/planner.rs", 1),
-            ("orchestrator/stages.rs", 1),
-            ("plan_routes.rs", 1),
-            ("routes.rs", 2)
-        ]
+        [("orchestrator/plan_gate.rs", 3), ("orchestrator/planner.rs", 1), ("orchestrator/stages.rs", 1), ("plan_routes.rs", 1)]
     );
+    // The two routes that choose a supervisor ask in their own write.
+    assert_eq!(places(r"\bsupervise::may_take_over\("), [("routes.rs", 2)]);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -937,6 +1038,36 @@ async fn the_conversation_is_folded_whoever_leads() {
     assert!(o.told().await[0].contains("尚无需额外压缩"));
     let (status, _) = o.ask("POST", &format!("/api/sessions/{}/compact", o.session), Value::Null).await;
     assert_eq!(status, 200);
+    o.end().await;
+}
+
+// ---- what a click on a card is answered ----
+
+// The answer to the click names every task and which limit it was, for the page.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_approval_against_a_position_is_answered_with_every_refusal() {
+    let o = Office::new("claude", vec![answer("好")]).await;
+    o.organize(true, false, &[("claude", LEAD, None), ("codex", IDLE, None)]).await;
+    let task = |id: &str, agent: &str| {
+        json!({"id": id, "agentId": agent, "agentName": agent, "title": id, "executionSpec": "做", "role": "implement",
+        "targetFiles": [format!("src/{id}.ts")], "writeScope": [format!("src/{id}.ts")], "dependsOn": [], "acceptanceCriteria": ["有"]})
+    };
+    let card = o.card(json!({"proposedTasks": [task("a", "gemini"), task("b", "gemini")]})).await;
+    let chosen = json!({"editedTasks": [task("a", "codex"), task("b", "codex")]});
+    let sid = o.session.clone();
+    let shown =
+        super::shown::plan_card(&o.state, &sid, "plan_aaaa1111", card["id"].as_str(), &chosen).await.map_err(|e| e.message).unwrap();
+    let mut request = json!({"planId": "plan_aaaa1111", "messageId": card["id"], "revisionCount": 0, "shown": shown["digest"]});
+    request["editedTasks"] = chosen["editedTasks"].clone();
+    let (status, body) = o.ask("POST", &format!("/api/sessions/{sid}/plan/approve"), request).await;
+    assert_eq!((status, &body["code"]), (409, &json!("ORG_ASSIGNMENT_REFUSED")), "{body}");
+    assert_eq!(body["refusals"], shown["limits"]["refused"]);
+    let refusals = body["refusals"].as_array().unwrap();
+    assert_eq!(
+        refusals.iter().map(|r| (&r["taskId"], &r["agentId"], &r["rule"])).collect::<Vec<_>>(),
+        [(&json!("a"), &json!("codex"), &json!("P4")), (&json!("b"), &json!("codex"), &json!("P4"))]
+    );
+    assert_eq!(o.cards().await[0]["planPayload"]["status"], "PENDING");
     o.end().await;
 }
 
@@ -958,12 +1089,19 @@ async fn until_told(o: &mut Office, status: &str) {
 /// A card of an earlier plan still waits for the user.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_planning_that_is_cancelled_puts_its_session_back() {
-    for (asked_for, left) in ["a plan", "a plan beside a card", "another version"].into_iter().flat_map(|a| [(a, false), (a, true)]) {
-        let rests = if asked_for == "a plan beside a card" { "AWAITING_PLAN_APPROVAL" } else { "IDLE" };
+    for (asked_for, left) in
+        ["a plan", "a plan beside a card", "a plan beside a sentence", "another version"].into_iter().flat_map(|a| [(a, false), (a, true)])
+    {
+        let rests = match asked_for {
+            "a plan beside a card" => "AWAITING_PLAN_APPROVAL",
+            "a plan beside a sentence" => "AWAITING_TURN_START",
+            _ => "IDLE",
+        };
+        let held = if asked_for == "a plan beside a sentence" { json!({ "heldTurn": { "supervisorId": "codex" } }) } else { json!({}) };
         let mut reply = plan("codex");
         reply.gate = Some(std::sync::Arc::new(tokio::sync::Semaphore::new(0)));
         let mut o = Office::new("api_boss", vec![reply]).await;
-        let old = if asked_for == "a plan" { None } else { Some(o.card(json!({})).await) };
+        let old = if asked_for == "a plan" { None } else { Some(o.card(held).await) };
         let again = old.as_ref().filter(|_| asked_for == "another version");
         {
             let request = |card: &Value| super::plan_revise::CardRequest {

@@ -663,6 +663,7 @@
             "IDLE",
             "PLANNING",
             "AWAITING_PLAN_APPROVAL",
+            "AWAITING_TURN_START",
             "RUNNING",
             "REWORKING",
             "OFFLINE"
@@ -1013,8 +1014,8 @@
         },
         "installMode": {
           "enum": [
-            "in-app",
-            "manual"
+            "manual",
+            "in-app"
           ]
         },
         "installNote": {
@@ -1985,7 +1986,11 @@
             "REVIEWER_RANK_UNSATISFIABLE",
             "SUBTREE_EMPTY",
             "REPORTS_CYCLE",
-            "UNKNOWN_MEMBER"
+            "UNKNOWN_MEMBER",
+            "UNKNOWN_MCP_TOOL",
+            "POSITION_LOST",
+            "MEMBER_ID_CLASH",
+            "MEMBER_OLD_ROWS"
           ]
         },
         "severity": {
@@ -2132,6 +2137,32 @@
             },
             {
               "type": "number"
+            }
+          ]
+        },
+        "skills": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          ]
+        },
+        "mcpTools": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
             }
           ]
         }
@@ -2677,6 +2708,32 @@
         "targetPath": {
           "type": "string"
         },
+        "heldTurn": {
+          "type": "object",
+          "properties": {
+            "reason": {
+              "const": "supervisor_not_read_only"
+            },
+            "trigger": {
+              "enum": [
+                "scheduled",
+                "manual"
+              ]
+            },
+            "supervisorId": {
+              "type": "string"
+            },
+            "supervisorName": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "reason",
+            "trigger",
+            "supervisorId",
+            "supervisorName"
+          ]
+        },
         "planMarkdown": {
           "type": "string"
         },
@@ -3099,8 +3156,8 @@
         },
         "trigger": {
           "enum": [
-            "manual",
-            "scheduled"
+            "scheduled",
+            "manual"
           ]
         },
         "scheduledFor": {
@@ -3292,10 +3349,10 @@
                     1,
                     2,
                     3,
-                    8,
+                    12,
                     4,
                     6,
-                    12
+                    8
                   ]
                 },
                 "minute": {
@@ -3441,6 +3498,7 @@
             "IDLE",
             "PLANNING",
             "AWAITING_PLAN_APPROVAL",
+            "AWAITING_TURN_START",
             "EXECUTING",
             "COMPLETED"
           ]

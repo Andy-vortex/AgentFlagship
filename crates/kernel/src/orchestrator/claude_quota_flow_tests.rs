@@ -209,6 +209,7 @@ async fn asked(tag: &str, events: &[Value], code: i32, status_inquiry: bool) -> 
         agents: &agents,
         goal: "你好",
         said_by: None,
+        unattended: false,
         session_memory: "",
         status_inquiry,
         policy: &json!({}),

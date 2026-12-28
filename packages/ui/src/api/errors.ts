@@ -169,6 +169,12 @@ export const ERROR_COPY: Readonly<Record<string, ErrorCopy>> = {
   THREAD_PARTLY_PAUSED: { reason: '这个成员只有一部分在跑', withServer: true, hint: '点「再恢复一次」；还是不行，就中止它再重新规划。' },
   // Organization (packages/shared/src/org.ts ORG_ERROR_CODES).
   INVALID_ORG: { reason: '组织架构里有内容不符合要求', withServer: true, hint: '按上面说的改好再保存。' },
+  ORG_UNREADABLE: { reason: '组织架构的数据读不出来', hint: '到“设置 → 团队 → 组织架构”里看坏在哪里；限制开着的话，也在那里关。' },
+  ORG_NOT_READ: { reason: '组织架构的数据这一刻没有读到', hint: '数据库可能正忙，过一会儿再试。' },
+  ORG_NOT_SWITCHED_OFF: { reason: '数据库文件现在写不进去', claim: '限制没有关掉，仍在生效', hint: '看看磁盘是不是满了、坏了，或者这个文件不允许写入，处理好再点一次。' },
+  ORG_SWITCH_DAMAGED: { reason: '存总开关的那张表坏了，写不进去', claim: '限制没有关掉，仍在生效', hint: '再点一次也没有用；请用组织架构页上方的“修好开关并关掉限制…”。' },
+  ORG_SWITCH_NOT_MENDED: { hint: '开关修好以前，限制一直生效。' },
+  ORG_POSITION_LOST: { reason: '有人的职位在组织架构里找不到了', withServer: true, hint: '到“设置 → 团队 → 组织架构”里给他重新选一个职位，或者关掉职位限制，再试一次。' },
   ORG_NOT_READY: { reason: '体检还有没确认的问题', hint: '看过体检结果，逐条确认后再让限制生效。' },
   ORG_PAY_NOT_CONFIRMED: { reason: '有职位的工资系数会变，但没有经过你逐行确认', hint: '看清楚现在的数，再改一次工资系数并保存。' },
   // Positions (ruling Q9): which limit it was is in the service's own sentence; where to change it is here.
@@ -301,8 +307,10 @@ export const ACTION_LABELS = {
   sendMessage: '发送消息',
   upload: '上传附件',
   approvePlan: '确认方案',
+  startHeldTurn: '开始这句话',
   revisePlan: '提交修改意见',
   cancelPlan: '取消方案',
+  dropHeldTurn: '收起这句话',
   stopAll: '停止全部任务',
   intervene: '操作任务',
   pauseMember: '暂停成员',

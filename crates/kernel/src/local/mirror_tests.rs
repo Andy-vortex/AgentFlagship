@@ -50,7 +50,7 @@ fn git_raw(dir: &Path, args: &[&str], env: &[(&str, &OsStr)]) -> std::process::O
         cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
     }
     let out = cmd.output().unwrap();
-    assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+    assert!(out.status.success(), "git {args:?}: {out:?}");
     out
 }
 
@@ -359,6 +359,13 @@ async fn every_mirror_has_the_fixed_settings() {
     let hooks = mirror.join(".git").join(NO_HOOKS);
     assert_eq!(PathBuf::from(git_text(&mirror, &["config", "--local", "--get", "core.hookspath"])), hooks);
     assert!(hooks.is_dir() && names(&hooks).is_empty());
+    // Without them the user's global ignore list hides what members write, and their global attributes
+    // (`merge=ours`) settle the conflicts of members: work is lost without a word.
+    for (key, name) in [("core.excludesfile", "agentoffice-no-ignores"), ("core.attributesfile", "agentoffice-no-attributes")] {
+        let list = mirror.join(".git").join(name);
+        assert_eq!(PathBuf::from(git_text(&mirror, &["config", "--local", "--get", key])), list);
+        assert_eq!(fs::read(&list).unwrap(), b"", "{name}");
+    }
     #[cfg(windows)]
     assert_eq!(git_text(&mirror, &["config", "--local", "--get", "core.filemode"]), "false");
     assert_eq!(fs::read_to_string(mirror.join(".git/info/attributes")).unwrap(), "* -text -eol -filter -ident -working-tree-encoding\n");

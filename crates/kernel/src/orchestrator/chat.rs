@@ -69,7 +69,18 @@ pub(super) async fn orchestrate(
         }
         return super::mention::dispatch(state, &session, &directive, &assessment, attachments, message_id).await;
     }
-    plan_directive(state, &session, &supervisor, agents, directive, attachments, (message_id, request.scheduled)).await
+    let turn = Turn { message_id, scheduled: request.scheduled, unattended: request.scheduled && !request.started_by_user };
+    plan_directive(state, &session, &supervisor, agents, directive, attachments, turn).await
+}
+
+/// The message a turn answers.
+#[derive(Clone, Copy)]
+struct Turn<'a> {
+    message_id: &'a str,
+    /// A scheduled task said it.
+    scheduled: bool,
+    /// And the user has not said yes to anything of it yet (`unattended.rs`).
+    unattended: bool,
 }
 
 fn assess(directive: &Directive, attachments: &[Value], files: usize, skill: Option<&str>) -> complexity::Assessment {
@@ -96,6 +107,9 @@ async fn confirm_plan(state: &Shared, session: &Value, shown: Option<&str>) -> S
     let cards: Vec<&Value> = messages.iter().filter(|m| store::is_pending_card(m)).collect();
     let pending: Vec<&&Value> =
         cards.iter().filter(|c| c["planPayload"]["proposedTasks"].as_array().is_some_and(|t| !t.is_empty())).collect();
+    if pending.is_empty() && !cards.is_empty() && cards.iter().all(|c| store::is_held_turn(c)) {
+        return Err("这里没有方案，只有一句还没有开始的定时的话，请在那张卡片上点“现在开始”。".into());
+    }
     if pending.is_empty() && !cards.is_empty() {
         return Err("方案受阻，请在卡片上点击“重新规划”。".into());
     }
@@ -121,13 +135,13 @@ async fn plan_directive(
     agents: Vec<Value>,
     directive: Directive,
     attachments: Vec<Value>,
-    (message_id, scheduled): (&str, bool),
+    turn: Turn<'_>,
 ) -> StepResult<()> {
     let session_id = str_of(session, "id");
     // Before the supervisor answers himself or plans (P1).
     super::plan_gate::may_begin(state, &session_id, supervisor, &agents).await?;
     let planning = super::planning::UnderWay::begin(state, &session_id);
-    let done = answer_or_plan(state, session, supervisor, agents, directive, attachments, (message_id, scheduled)).await;
+    let done = answer_or_plan(state, session, supervisor, agents, directive, attachments, turn).await;
     planning.over().await;
     done
 }
@@ -139,16 +153,16 @@ async fn answer_or_plan(
     agents: Vec<Value>,
     directive: Directive,
     attachments: Vec<Value>,
-    (message_id, scheduled): (&str, bool),
+    Turn { message_id, scheduled, unattended }: Turn<'_>,
 ) -> StepResult<()> {
     let session_id = str_of(session, "id");
     let workspace = str_of(session, "workspacePath");
     let files = intent::file_paths(&directive.clean_content);
-    let skills = skill_use::project_skills(state, &workspace).await;
+    let skills = skill_use::member_skills(state, &workspace, supervisor, None).await;
     let explicit = directive.explicit_skill_name.as_deref();
     let matched = skill_use::match_skill(&skills, &directive.clean_content, explicit);
-    if explicit.is_some() && matched.is_none() {
-        return Err("技能不可用，已停止本次点名。".into());
+    if let Some(name) = explicit.filter(|_| matched.is_none()) {
+        return Err(skill_use::why_not(state, &workspace, supervisor, name).await);
     }
     skill_use::record_use(state, &session_id, &workspace, matched.as_slice()).await;
     let assessment = assess(&directive, &attachments, files.len(), matched.as_ref().map(|k| k.name.as_str()).or(explicit));
@@ -172,6 +186,9 @@ async fn answer_or_plan(
     let reading = super::plans::planning_folder(state, &session_id, &workspace).await?;
     let mut placeholder = None;
     if !directive.plan_only && (light || (status_inquiry && attachments.is_empty())) {
+        if unattended && super::unattended::must_wait(&agents, supervisor) {
+            return super::unattended::hold(state, &session_id, (supervisor, &name), &directive.clean_content, message_id).await;
+        }
         let sid = session_id.clone();
         let policy = state.db.call(|conn| store::read_policy(conn)).await.map_err(msg)?;
         let ask = super::direct::Ask {
@@ -181,6 +198,7 @@ async fn answer_or_plan(
             agents: &agents,
             goal: &directive.clean_content,
             said_by: said_by.as_deref(),
+            unattended,
             session_memory: &session_memory,
             status_inquiry,
             policy: &policy,
@@ -200,7 +218,8 @@ async fn answer_or_plan(
             Vec::new()
         };
 
-    let routes = routing_for(state, &session_id, supervisor, &agents, assessment.level, placeholder.as_deref()).await?;
+    let chosen = skill_use::keys(matched.iter().chain(&prerequisites));
+    let routes = routing_for(state, &session_id, supervisor, &agents, assessment.level, placeholder.as_deref(), &chosen).await?;
     let sid = session_id.clone();
     let planning = state.db.call(move |conn| store::set_status(conn, &sid, "PLANNING", Some(10.0))).await.map_err(msg)?;
     if let Some(s) = planning {

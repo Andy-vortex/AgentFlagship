@@ -15,7 +15,7 @@ use super::claude_quota::QuotaStop;
 use super::delivery::{has_review, held, may_check_target, returned, unfinished_of};
 use super::git_run::{self, Answers, Base, GitError, Held, RunIntegration};
 use super::graph::{self, GraphOptions};
-use super::lineup::{self, Crew};
+use super::lineup::{self, Crew, Positions};
 use super::managed::{MAX_ATTEMPTS, attempt_limit};
 use super::runs;
 use super::stopping::has_ended_task;
@@ -207,7 +207,8 @@ async fn facts(state: &Shared, run: &Value) -> ApiResult<Facts> {
     state
         .db
         .call(move |conn| {
-            let crew = Crew::read(&st, conn, s(&run, "supervisorId"), Some(&run["policy"]), lineup::asked_of(&run))?;
+            let positions = Positions::of_run(conn, s(&run, "runId"), &arr(&run["attempts"]));
+            let crew = Crew::read(&st, conn, s(&run, "supervisorId"), Some(&run["policy"]), lineup::asked_of(&run), positions)?;
             let mut ids: Vec<String> = run["taskThreads"]
                 .as_object()
                 .map(|m| m.values().filter_map(|v| v.as_str().map(str::to_string)).collect())
@@ -687,7 +688,12 @@ pub(super) async fn inspect_with(state: &Shared, run: &Value, agents: &[Value], 
                         row["routes"] = json!(next.entries);
                     }
                 }
+                let barred = nobody.as_ref().and_then(|id| {
+                    let task = tasks.iter().find(|t| t["id"] == id.as_str())?;
+                    Some((s(task, "title"), facts.crew.barred(task, lineup::lock_of(&locks, id))?))
+                });
                 preview["reason"] = json!(match nobody {
+                    _ if let Some((title, why)) = barred => format!("现在继续不了：“{title}”按组织架构不能派工。{why}"),
                     Some(id) => format!("现在没有能做 {id} 的成员和模型，继续不了。请检查成员、额度和设置后重新核对。"),
                     None if all_reuse => "只重新验收当前候选，不重做实现".into(),
                     None => "继续剩余任务，合入前另行确认".into(),
@@ -724,7 +730,7 @@ pub(super) async fn inspect_with(state: &Shared, run: &Value, agents: &[Value], 
                 // Each offer says with which model, and brings its own digest.
                 if let Some(task) = tasks.iter().find(|t| t["id"] == sg["taskId"]) {
                     let offer = |mut a: Value| {
-                        let entries = lineup::shown(&facts.crew.usable(task, a["id"].as_str()));
+                        let entries = lineup::shown(&facts.crew.takeover(task, a["id"].as_str()));
                         a["shown"] = json!(super::shown::reassign(run, s(task, "id"), s(&a, "id"), &entries));
                         a["routes"] = json!(entries);
                         a

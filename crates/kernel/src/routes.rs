@@ -10,11 +10,12 @@ use axum::extract::{DefaultBodyLimit, Path, Query, Request, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::Response;
 use axum::routing::{get, patch, post, put};
+use rusqlite::TransactionBehavior;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::error::{ApiError, ApiResult};
-use crate::orchestrator::skill_use;
+use crate::orchestrator::{skill_use, unattended};
 use crate::org::effective::Applied;
 use crate::org::supervise;
 use crate::server::{JSON_BODY_LIMIT, PROTOCOL_VERSION, Shared, json_response, parse_json, read_body, to_the_end};
@@ -184,7 +185,7 @@ async fn create_session(State(state): State<Shared>, Query(query): Q, headers: H
     let windowed = query.get("timeline").is_some_and(|t| t == "1");
     let workspace = state.workspace.clone();
     let first = state.first_installed_cli.clone();
-    let members = supervise::members(&state).await?;
+    let worker = state.clone();
     let (summary, mut detail) = state
         .db
         .call(move |conn| {
@@ -194,12 +195,14 @@ async fn create_session(State(state): State<Shared>, Query(query): Q, headers: H
                 supervisor_agent_id: request.supervisor_agent_id,
                 require_plan_approval: request.require_plan_approval,
             };
-            supervise::permitted(&Applied::now(conn)?, &members, &input.supervisor(&first))?;
-            let summary = repo::create_session(conn, input, &workspace, &first)?;
+            let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            supervise::may_take_over(&worker, &tx, None, &input.supervisor(&first))?;
+            let summary = repo::create_session(&tx, input, &workspace, &first)?;
             let id = summary["id"].as_str().unwrap_or_default().to_string();
             let cursor = repo::Cursor::default();
-            let detail = repo::session_detail(conn, &id, windowed.then_some(&cursor))?
+            let detail = repo::session_detail(&tx, &id, windowed.then_some(&cursor))?
                 .ok_or_else(|| ApiError::internal("created session vanished"))?;
+            tx.commit()?;
             Ok((summary, detail))
         })
         .await?;
@@ -241,12 +244,13 @@ async fn update_session(State(state): State<Shared>, Path(id): Path<String>, hea
     let request: UpdateSessionRequest = parse_json(&bytes, "会话参数无效", "INVALID_SESSION")?;
     let title = request.title.as_deref().map(checked_title).transpose()?;
     let supervisor_changed = request.supervisor_agent_id.is_some();
-    let members = if supervisor_changed { supervise::members(&state).await? } else { Vec::new() };
+    let worker = state.clone();
     let updated = state
         .db
         .call(move |conn| {
+            let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
             if let Some(path) = &request.workspace_path {
-                let current = repo::get_session(conn, &id)?;
+                let current = repo::get_session(&tx, &id)?;
                 if current.as_ref().and_then(|s| s["workspacePath"].as_str()) != Some(path.as_str()) {
                     return Err(ApiError::conflict("不可移动原会话，请打开另一个项目或新建会话", None));
                 }
@@ -254,10 +258,9 @@ async fn update_session(State(state): State<Shared>, Path(id): Path<String>, hea
             // Only a change of supervisor is asked about (P1): one who may not lead any more does not keep
             // the user from renaming the session.
             if let Some(new) = &request.supervisor_agent_id
-                && let Some(session) = repo::get_session(conn, &id)?
-                && supervise::is_another(&members, session["supervisorAgentId"].as_str().unwrap_or_default(), new)
+                && let Some(session) = repo::get_session(&tx, &id)?
             {
-                supervise::permitted(&Applied::now(conn)?, &members, new)?;
+                supervise::may_take_over(&worker, &tx, session["supervisorAgentId"].as_str(), new)?;
             }
             let patch = repo::SessionPatch {
                 title,
@@ -265,7 +268,9 @@ async fn update_session(State(state): State<Shared>, Path(id): Path<String>, hea
                 supervisor_agent_id: request.supervisor_agent_id,
                 require_plan_approval: request.require_plan_approval,
             };
-            repo::update_session(conn, &id, patch)
+            let updated = repo::update_session(&tx, &id, patch)?;
+            tx.commit()?;
+            Ok(updated)
         })
         .await?
         .ok_or_else(ApiError::session_not_found)?;
@@ -277,19 +282,26 @@ async fn update_session(State(state): State<Shared>, Path(id): Path<String>, hea
 }
 
 async fn delete_session(State(state): State<Shared>, Path(id): Path<String>) -> ApiResult<Response> {
-    let target = id.clone();
-    let deleted = state
+    let (st, target) = (state.clone(), id.clone());
+    let (deleted, waited) = state
         .db
         .call(move |conn| {
+            let waited = unattended::named(conn, Some(&target))?;
             let deleted = repo::delete_session(conn, &target)?;
             if deleted {
+                // The due sentences that waited in it are gone with it, and nobody waits with them any more.
+                unattended::stand(&st, conn, &waited);
                 repo::forget_draft(conn, &target)?;
             }
-            Ok(deleted)
+            Ok((deleted, waited))
         })
         .await?;
     if !deleted {
         return Err(ApiError::session_not_found());
+    }
+    if let Some(one) = waited.into_iter().next() {
+        // It is deleted, told or not: its files go as well.
+        let _ = state.announce_agents(Some(one)).await;
     }
     if !id.is_empty() && !id.contains('/') && !id.contains('\\') && !id.contains("..") {
         let dir = state.data_dir.join("uploads").join(&id);
@@ -412,6 +424,7 @@ async fn take_message(state: Shared, id: String, request: SendMessageRequest, co
         disable_prerequisites: request.disable_prerequisites.unwrap_or(false),
         shown: request.shown.clone(),
         scheduled: false,
+        started_by_user: false,
     };
     let skill_used = parsed.explicit_skill_name.clone();
     let (message, attachments) = state
@@ -455,9 +468,9 @@ pub(crate) fn begin_turn(
     state.hub.broadcast(&json!({ "type": "MESSAGE_ADDED", "message": message }));
     if refresh_summary {
         // `maybeRefreshSessionRollingSummary`: a background checkpoint refresh.
-        let (state, sid) = (state.clone(), session_id.clone());
+        let (state, sid, unattended) = (state.clone(), session_id.clone(), directive.scheduled);
         tokio::spawn(async move {
-            crate::orchestrator::compact::compact_session(&state, &sid, false).await;
+            crate::orchestrator::compact::compact_session(&state, &sid, false, unattended).await;
         });
     }
     let message_id = message["id"].as_str().unwrap_or_default().to_string();
@@ -584,7 +597,7 @@ async fn compact(State(state): State<Shared>, Path(id): Path<String>) -> ApiResu
 
 async fn forced_compaction(state: Shared, id: String) -> ApiResult<Response> {
     session_or_404(&state, &id, Some("SESSION_NOT_FOUND")).await?;
-    ok(crate::orchestrator::compact::compact_session(&state, &id, true).await.to_json())
+    ok(crate::orchestrator::compact::compact_session(&state, &id, true, false).await.to_json())
 }
 
 /// `stopAll`: cancels the session's planning and runs and stops their workers. The event and the plan

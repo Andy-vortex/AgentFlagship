@@ -109,8 +109,7 @@ async fn a_run_cancelled_while_it_waits_for_the_project_is_not_written() {
 async fn no_write_back_begins_over_an_unfinished_one() {
     let f = Fixture::new("l6-guard-open").await;
     f.delivered(three).await;
-    f.faults(cut(CrashPoint::AfterOp(0)));
-    f.click("publish").await.unwrap_err();
+    f.cut_off(cut(CrashPoint::AfterOp(0))).await;
     let (id, half) = (f.run(RUN).await.unwrap()["writeBack"]["id"].clone(), contents(&f.user));
     f.faults(held());
     let refused = f.click("publish").await.unwrap_err();
@@ -189,16 +188,15 @@ async fn the_run_knows_of_a_write_back_before_a_file_is_touched() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_run_with_other_tasks_than_its_plan_is_never_written() {
     let f = Fixture::new("l6-guard-tasks").await;
-    f.delivered(three).await;
+    let approved = f.delivered(three).await["tasks"][0].clone();
     let before = contents(&f.user);
     f.store(|run| run["tasks"][0]["executionSpec"] = json!("别的事")).await;
     assert!(!f.preview().await["actions"].as_array().unwrap().contains(&json!("publish")));
     f.click("publish").await.unwrap_err();
     assert_eq!(contents(&f.user), before);
     // Half written when that was found: taken back, never carried on.
-    f.store(|run| run["tasks"][0] = task()).await;
-    f.faults(cut(CrashPoint::AfterOp(1)));
-    f.click("publish").await.unwrap_err();
+    f.store(|run| run["tasks"][0] = approved.clone()).await;
+    f.cut_off(cut(CrashPoint::AfterOp(1))).await;
     f.store(|run| run["tasks"][0]["executionSpec"] = json!("别的事")).await;
     f.restart().await;
     assert_eq!((contents(&f.user), f.open_journals()), (before, 0));
