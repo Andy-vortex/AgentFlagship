@@ -248,6 +248,8 @@ test('an older run is looked at: what somebody is at now stays that of the newes
   const newest = await now();
   assert.deepEqual([newest.rail, newest.leaderRail, newest.chip, newest.office, newest.busy, newest.title], ['在做', '等同事', '在做', '在做', '执行中 (1)', '1 件在做'], 'not the task of nobody that an older run left');
   for (const selectedRunId of ['old', 'all', 'r', 'gone']) { useOfficeStore.setState({ selectedRunId }); assert.deepEqual(await now(), newest, selectedRunId); }
+  await show(DockedWorkspacePanel);
+  assert.doesNotMatch(document.body.textContent, /件已暂停/, 'the title over the chart counts the newest run alone');
   // The chart of the older one.
   useOfficeStore.setState({ selectedRunId: 'old' });
   await show(Flow2DView);
