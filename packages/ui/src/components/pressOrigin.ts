@@ -49,7 +49,7 @@ const READ = 'data-agrees-read', TEXT = 'data-agreed-text';
 const EDGE = 12, BEGINNING = 48;
 
 /** Why a press was not taken. */
-export type NotMeant = 'elsewhere' | 'came-under' | 'just-changed' | 'just-changed-key' | 'focus' | 'away' | 'away-key' | 'unread';
+export type NotMeant = 'elsewhere' | 'came-under' | 'not-seen-moving' | 'just-changed' | 'just-changed-key' | 'focus' | 'away' | 'away-key' | 'unread';
 
 /** What there is to see of a button, from when on; another object as soon as any of it changes. `told`: since when it says the same, in sight or not. */
 interface Sight {
@@ -59,8 +59,8 @@ interface Sight {
 }
 
 const watched = new Map<HTMLElement, Sight>();
-/** Where the mouse was when it last moved by itself, on the screen, and the button it pointed at. */
-let hand: { x: number; y: number; on: string | null } | null = null;
+/** Where the mouse was when it last moved by itself, on the screen, and the button it pointed at. `moved`: false while only one place of it is known. */
+let hand: { x: number; y: number; on: string | null; moved: boolean } | null = null;
 /** Since when the window is in front; null: it is not. */
 let front: number | null = null;
 /**
@@ -197,7 +197,7 @@ function onMove(e: PointerEvent): void {
   if (e.pointerType !== 'touch' && e.pointerType !== 'pen') {
     checkFront();
     // A browser also tells of a move when the page moved under a mouse that rests. Of the first one nobody can say.
-    if (!hand || e.screenX !== hand.x || e.screenY !== hand.y) hand = { x: e.screenX, y: e.screenY, on: hand && pointedAt(e) };
+    if (!hand || e.screenX !== hand.x || e.screenY !== hand.y) hand = { x: e.screenX, y: e.screenY, on: hand && pointedAt(e), moved: !!hand };
   }
   if (e.buttons === 0 && !near(e)) last = null;
 }
@@ -212,13 +212,13 @@ function onDown(e: PointerEvent): void {
   const why = (): NotMeant | null => {
     if (!longEnough(front)) return 'away';
     if (before) return 'elsewhere';
-    if (hovers && hand?.on !== on) return 'came-under';
+    if (hovers && hand?.on !== on) return hand?.moved ? 'came-under' : 'not-seen-moving';
     if (!hasBeenSeen(sight)) return 'just-changed';
     return canBeRead(sight) ? null : 'unread';
   };
   press = el && { el, sight, why: why() };
   // One place of the mouse is known now: the next move is one.
-  if (hovers) hand ??= { x: e.screenX, y: e.screenY, on: null };
+  if (hovers) hand ??= { x: e.screenX, y: e.screenY, on: null, moved: false };
   if (!last || !near(e)) last = { x: e.clientX, y: e.clientY, at: now, on };
   else if (last.on !== on) last.on = null;
   else if (on !== null) last.at = now;
@@ -361,8 +361,9 @@ export function labelAgreesTo(name: string, agree: () => void, notMeant: (why: N
 /** What to tell the user about a press that was not taken. `not`: what did not happen; `what` stands there; `button`: its words. */
 export function whyNot(why: NotMeant, not: string, what: string, button: string): string {
   const said: Record<NotMeant, string> = {
-    elsewhere: `指针刚在这里点过别的，这一下不算。把指针移开（触屏先点一下别处），看清${what}再点「${button}」。`,
+    elsewhere: `指针刚在这里点过别的，这一下不算。把指针移开一个按钮那么远再回来（触屏先点一下远处的空白），看清${what}再点「${button}」。`,
     'came-under': `「${button}」是自己来到指针底下的，不是指针移过去的，这一下不算。看清${what}，动一下指针再点。`,
+    'not-seen-moving': `还没看到指针移动过，分不清它是不是冲着「${button}」来的，这一下不算。看清${what}，动一下指针再点。`,
     'just-changed': `这里刚刚变了或移动过，这一下不算。请再看一眼${what}，然后重新点「${button}」。`,
     'just-changed-key': `这里刚刚变了或移动过，这一下不算。请再看一眼${what}，然后按 Tab 移到「${button}」上重新按。`,
     focus: `焦点不是用 Tab 键移到「${button}」上的，这一下不算。看清${what}，按 Tab 移过去再按。`,

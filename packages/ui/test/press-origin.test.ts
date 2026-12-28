@@ -566,7 +566,7 @@ test('the mouse that rested on the button while the window was away did not go t
     if (moves) move(x + 1, y);
     await press(x + moves, y);
     assert.deepEqual(sent, NOTHING);
-    assert.equal(said(), whyNot('came-under', '没有允许', '命令', '允许执行'));
+    assert.equal(said(), whyNot('not-seen-moving', '没有允许', '命令', '允许执行'));
     // One move is enough now: two places of it are known.
     seen(); move(x + 3, y); await press(x + 3, y);
     assert.deepEqual(sent, ['approve a h-a']);
@@ -752,6 +752,11 @@ test('the commands are in sight at the press, and their beginning has been: else
   allow('b').dispatchEvent(new PageEvent('click', { detail: 0 })); await settle();
   seen(); await press(...spot('a', '撤销'), 'touch');
   assert.deepEqual(sent, ['approve b h-b', 'revoke a']);
+});
+
+// ---- The words ----
+test('the words say how far to go away', () => {
+  assert.match(whyNot('elsewhere', '没有允许', '命令', '允许执行'), /移开一个按钮那么远/);
 });
 
 // ---- The panel with the files of other tools ----
