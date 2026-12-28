@@ -29,9 +29,10 @@ use crate::util;
 use crate::worktree_quarantine::{Target, owning_repository, path_key};
 
 /// The user waits for the answer, and the window gives up after 2 min (`DELETE_REQUEST_TIMEOUT_MS`). A folder that takes
-/// longer was not seen as a whole.
+/// longer was not seen as a whole. Measured on Windows with all processors busy: 20 members took up to 14.3 s, 40 took
+/// 27.6 s; hardly busy, 40 took 3.3 s.
 /// The tests are about what is seen, not about how fast; for them it is only against hanging.
-const PATIENCE: Duration = Duration::from_secs(if cfg!(test) { 600 } else { 10 });
+const PATIENCE: Duration = Duration::from_secs(if cfg!(test) { 600 } else { 30 });
 const AT_ONCE: usize = 4;
 const SLOW: &str = "没能及时看完，东西太多或者电脑正忙";
 

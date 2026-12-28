@@ -25,7 +25,8 @@ export const UNDO_DELETE_MS = 5000;
 export const UNDO_RESUME_MIN_MS = 2000;
 /**
  * A delete without an answer within this time is treated as 「unknown」 and re-checked. The kernel answers when the
- * members' folders are gone, and it looks through them for up to 10 s before.
+ * members' folders are gone, and it looks through them for up to 30 s before.
+ * Measured on Windows: 5 members with 10,000 files each took up to 14 s, 20 members up to 26 s, 40 members 51 s.
  */
 export const DELETE_REQUEST_TIMEOUT_MS = 120_000;
 export const PENDING_DELETES_KEY = 'ao.pendingDeletes';
