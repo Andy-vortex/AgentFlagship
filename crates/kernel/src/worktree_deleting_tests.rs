@@ -17,7 +17,8 @@ async fn give_up(trees: &Worktrees, told: &[Left]) -> Vec<Kept> {
         _ => None,
     };
     let told: Vec<_> = told.iter().map(|l| (l.clone(), yes(l))).collect();
-    trees.give_up("s1", &told).await
+    let given = trees.give_up("s1", &told).await;
+    given.kept.into_iter().chain(given.failed).collect()
 }
 
 fn listed(trees: &Worktrees, path: &Path) -> Leftover {
@@ -79,7 +80,7 @@ async fn everything_only_a_member_has_is_named_and_goes_only_with_a_yes() {
 
     // Without a yes nothing goes, not even the one with nothing in it; the log and the list say so.
     crate::logging::taken_for_test();
-    let kept = place.trees.give_up("s1", &[]).await;
+    let kept = place.trees.give_up("s1", &[]).await.failed;
     assert_eq!(kept.len(), cases.len() + 1, "{kept:?}");
     assert_eq!(contents(place.trees.base()), before);
     let lines = crate::logging::taken_for_test();
@@ -87,7 +88,7 @@ async fn everything_only_a_member_has_is_named_and_goes_only_with_a_yes() {
     assert!(line["fields"]["why"].as_str().unwrap().contains("没有给你看过"), "{line}");
     let one = listed(&place.trees, &untouched);
     assert_eq!((one.state, one.session.as_deref(), one.thread.as_deref()), (State::Left, Some("s1"), Some("untouched")));
-    assert!(one.why.contains("对话删掉了") && one.repository.is_some(), "{one:?}");
+    assert!(one.why.contains("删对话时它留着") && one.repository.is_some(), "{one:?}");
 
     let left = place.trees.left_by("s1").await;
     assert_eq!(give_up(&place.trees, &left).await, vec![]);
@@ -199,7 +200,7 @@ async fn a_folder_half_deleted_is_told_under_the_name_of_its_thread() {
     assert_eq!(one.name(), "t1");
     assert!(one.goes.len() == 1 && one.goes[0].contains("new.txt"), "{one:?}");
     assert!(one.stays.len() == 1 && one.staying()[1].contains("分支 agentoffice/t1 留着"), "{one:?}");
-    assert_eq!(place.trees.give_up("s1", &[]).await.len(), 2);
+    assert_eq!(place.trees.give_up("s1", &[]).await.failed.len(), 2);
     assert!(half.join("new.txt").exists());
     assert_eq!(give_up(&place.trees, &left).await, vec![]);
     assert!(!half.exists() && place.branch("agentoffice/t1").await);
@@ -355,26 +356,42 @@ async fn the_route_asks_before_it_deletes() {
     assert_eq!(fs::read_to_string(&file).unwrap(), "work, and more\n");
     let there = id.clone();
     assert!(state.db.call(move |conn| crate::repo::get_session(conn, &there)).await.unwrap().is_some());
-    // The yes is for this. In the last moment another file comes, by a program that had the folder open: it stays.
-    meanwhile::set(|_, going| fs::write(going.join("late.txt"), "work\n").unwrap());
-    let (status, gone) = delete(Some(again["seen"].as_str().unwrap().into())).await;
-    let stays = gone["stays"].as_array().unwrap();
-    assert!(status == 200 && stays.len() == 1 && stays[0].as_str().unwrap().contains("分支 agentoffice/t1 留着"), "{gone}");
-    let trees = Worktrees::new(&data);
-    let until = std::time::Instant::now() + Duration::from_secs(60);
-    // Only against hanging; the deletion goes on after the answer.
-    let one = loop {
-        let all = trees.list_of_leftovers().read().unwrap();
-        match all.into_iter().find(|one| one.state != list::State::Removing) {
-            Some(one) => break one,
-            None => assert!(std::time::Instant::now() < until, "nothing came of it"),
-        }
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    };
-    assert!(one.state == list::State::Left && one.note.as_ref().is_some_and(|why| why.contains("里面又变了")), "{one:?}");
+    // The yes is for this. In the last moment another file comes, by a program that had the folder open: all of it stays,
+    // the conversation too, and nobody says that it is deleted. Another one, with nothing in it, was gone by then.
+    let other = Worktrees::new(&data).prepare(&state.db, &ws, &id, "t0", Some("HEAD")).await.unwrap().execution_path;
+    let changed = member.execution_path.clone();
+    meanwhile::set(move |dir, going| late(dir, going, changed));
+    let mut asked = Query::<std::collections::HashMap<String, String>>::default();
+    asked.0.insert("discard".into(), again["seen"].as_str().unwrap().into());
+    let refused = crate::routes::delete_session(State(state.clone()), At(id.clone()), asked).await.err().unwrap();
+    assert_eq!(refused.code, Some("SESSION_FOLDERS_STAY"));
+    let said = refused.message;
+    assert!(said.starts_with("对话没有删：") && said.contains("t1（") && said.contains("里面又变了"), "{said}");
+    assert!(said.contains("另外 1 个文件夹已经删掉了") && !other.exists(), "{said}");
+    let there = id.clone();
+    assert!(state.db.call(move |conn| crate::repo::get_session(conn, &there)).await.unwrap().is_some());
     assert_eq!(fs::read_to_string(member.execution_path.join("late.txt")).unwrap(), "work\n");
     assert_eq!(fs::read_to_string(&file).unwrap(), "work, and more\n");
+    let one = listed(&Worktrees::new(&data), &member.execution_path);
+    assert!(one.state == list::State::Left && one.note.as_ref().is_some_and(|why| why.contains("里面又变了")), "{one:?}");
+
+    let (status, now) = delete(None).await;
+    assert!(status == 409 && now["members"][0]["goes"][0].as_str().unwrap().contains("late.txt"), "{now}");
+    let (status, gone) = delete(Some(now["seen"].as_str().unwrap().into())).await;
+    let stays = gone["stays"].as_array().unwrap();
+    assert!(status == 200 && stays.len() == 1 && stays[0].as_str().unwrap().contains("分支 agentoffice/t1 留着"), "{gone}");
+    assert!(!member.execution_path.exists(), "gone when the answer says so");
+    let there = id.clone();
+    assert!(state.db.call(move |conn| crate::repo::get_session(conn, &there)).await.unwrap().is_none());
     state.db.close();
+}
+
+/// Writes into `wanted` in the moment before it goes, whichever folder goes first.
+fn late(dir: &Path, going: &Path, wanted: PathBuf) {
+    if dir == wanted {
+        return fs::write(going.join("late.txt"), "work\n").unwrap();
+    }
+    meanwhile::set(move |dir, going| late(dir, going, wanted));
 }
 
 /// The answer of the route, and what the log says of the folder that could not go.

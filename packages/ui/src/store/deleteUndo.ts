@@ -23,8 +23,11 @@ import type { OfficeStoreState } from './useOfficeStore';
 export const UNDO_DELETE_MS = 5000;
 /** After the user leaves the toast, at least this long remains to reach 「撤销」 again. */
 export const UNDO_RESUME_MIN_MS = 2000;
-/** A delete without an answer within this time is treated as 「unknown」 and re-checked. */
-export const DELETE_REQUEST_TIMEOUT_MS = 15000;
+/**
+ * A delete without an answer within this time is treated as 「unknown」 and re-checked. The kernel answers when the
+ * members' folders are gone, and it looks through them for up to 30 s before.
+ */
+export const DELETE_REQUEST_TIMEOUT_MS = 120_000;
 export const PENDING_DELETES_KEY = 'ao.pendingDeletes';
 
 export interface PendingDelete {
@@ -259,7 +262,8 @@ export const createDeleteUndoSlice: StateCreator<OfficeStoreState, [], [], Delet
         if (err instanceof KernelError && err.code === 'SESSION_NOT_FOUND') gone = true;
         // An HTTP answer means the kernel decided; no answer means we do not know what happened.
         else if (err instanceof KernelError && err.kind === 'http') gone = false;
-        else gone = await confirmGone(id);
+        // Still there without an answer says nothing: the kernel may be deleting the members' folders right now.
+        else gone = (await confirmGone(id)) || null;
       }
       const current = get().pendingDeletes.find((p) => p.session.id === id) ?? entry;
       drop(id);

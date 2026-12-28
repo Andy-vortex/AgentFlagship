@@ -3122,7 +3122,7 @@ paths:
             type: "string"
       responses:
         "200":
-          description: "Deleted for good. The work trees of the members are removed after the answer; one that changed meanwhile, could not be seen as a whole, or is in use or quarantined, is left where it is; the log (component `WORKTREE`) and the list `<data>/worktree-leftovers.json` say why. The branches `agentoffice/<thread>` are never deleted here"
+          description: "Deleted for good, after the work trees of the members were removed one by one. One that could not be seen as a whole or is quarantined is left where it is, and `stays` names it; the log (component `WORKTREE`) and the list `<data>/worktree-leftovers.json` say why. The branches `agentoffice/<thread>` are never deleted here"
           content:
             "application/json":
               schema:
@@ -3152,7 +3152,7 @@ paths:
                 x-codes:
                   - "SESSION_NOT_FOUND"
         "409":
-          description: "Nothing was deleted. `SESSION_AT_WORK`: a member is at work or a run is not over. `SESSION_HAS_WORK`: work trees of the members have something nothing else has, or git cannot tell; `members` names it, and only `?discard=<seen>` deletes it. `changed` is true when `discard` was for another list"
+          description: "The conversation was not deleted. `SESSION_AT_WORK`: a member is at work or a run is not over. `SESSION_FOLDERS_STAY`: a work tree that should have gone could not be deleted; `error` says which, why, and how many others are gone. `SESSION_HAS_WORK`: work trees of the members have something nothing else has, or git cannot tell; `members` names it, and only `?discard=<seen>` deletes it. `changed` is true when `discard` was for another list"
           content:
             "application/json":
               schema:
@@ -3161,6 +3161,7 @@ paths:
                       - $ref: "#/components/schemas/ApiErrorResponse"
                     x-codes:
                       - "SESSION_AT_WORK"
+                      - "SESSION_FOLDERS_STAY"
                   - $ref: "#/components/schemas/SessionHasWork"
         "500":
           $ref: "#/components/responses/InternalError"

@@ -282,7 +282,8 @@ async fn update_session(State(state): State<Shared>, Path(id): Path<String>, hea
 
 /// Goes at once and for good, with the work trees of its members; the window waits before it asks for this. Refused
 /// while a member is at work, and when a work tree has something nothing else has: that is told, and it takes the
-/// digest of what was told (`?discard=`) to delete it.
+/// digest of what was told (`?discard=`) to delete it. The work trees go first, one by one: when one that should go does
+/// not, the conversation stays too, and the answer says which it was and what is gone.
 pub(crate) async fn delete_session(State(state): State<Shared>, Path(id): Path<String>, Query(query): Q) -> ApiResult<Response> {
     let sid = id.clone();
     let threads = state.db.call(move |conn| repo::get_session(conn, &sid)?.map(|_| repo::members_of(conn, &sid)).transpose()).await?;
@@ -303,6 +304,12 @@ pub(crate) async fn delete_session(State(state): State<Shared>, Path(id): Path<S
     let agreed: Vec<_> = left.into_iter().map(yes).collect();
     to_the_end(async move {
         nobody_at_work(&state, &id)?;
+        let given = worktrees.give_up(&id, &agreed).await;
+        if let Some(why) = given.refusal() {
+            return Err(ApiError::conflict(why, Some("SESSION_FOLDERS_STAY")));
+        }
+        // A run may have begun meanwhile.
+        nobody_at_work(&state, &id)?;
         let target = id.clone();
         let deleted = state
             .db
@@ -319,9 +326,6 @@ pub(crate) async fn delete_session(State(state): State<Shared>, Path(id): Path<S
         }
         if !id.is_empty() && !id.contains('/') && !id.contains('\\') && !id.contains("..") {
             let dir = state.data_dir.join("uploads").join(&id);
-            tokio::spawn(async move {
-                worktrees.give_up(&id, &agreed).await;
-            });
             tokio::spawn(async move {
                 if let Err(error) = tokio::fs::remove_dir_all(&dir).await
                     && error.kind() != std::io::ErrorKind::NotFound

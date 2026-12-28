@@ -28,10 +28,10 @@ use crate::routes::confirmed::Confirmed;
 use crate::util;
 use crate::worktree_quarantine::{Target, owning_repository, path_key};
 
-/// The user waits for the answer, and the window gives up after 15 s (`DELETE_REQUEST_TIMEOUT_MS`). A folder that takes
+/// The user waits for the answer, and the window gives up after 2 min (`DELETE_REQUEST_TIMEOUT_MS`). A folder that takes
 /// longer was not seen as a whole.
 /// The tests are about what is seen, not about how fast; for them it is only against hanging.
-const PATIENCE: Duration = Duration::from_secs(if cfg!(test) { 600 } else { 10 });
+const PATIENCE: Duration = Duration::from_secs(if cfg!(test) { 600 } else { 30 });
 const AT_ONCE: usize = 4;
 const SLOW: &str = "东西太多，没能及时看完";
 
@@ -94,6 +94,31 @@ impl Left {
     pub fn staying(&self) -> Vec<String> {
         let branch = self.branch.as_ref().map(|(name, repository)| branches_stay(&[name], repository));
         self.stays.iter().cloned().chain(branch).collect()
+    }
+}
+
+/// What came of the folders of a conversation, one by one.
+#[derive(Debug, Default, PartialEq)]
+pub struct Given {
+    pub gone: Vec<PathBuf>,
+    /// The user was told before that these stay.
+    pub kept: Vec<Kept>,
+    /// These should have gone, or nobody was told of them. The conversation is not deleted then.
+    pub failed: Vec<Kept>,
+}
+
+impl Given {
+    /// Why the conversation is not deleted, and what is gone all the same.
+    pub fn refusal(&self) -> Option<String> {
+        if self.failed.is_empty() {
+            return None;
+        }
+        let why: Vec<String> = self.failed.iter().map(|one| format!("{}（{}）", plain_name(&name_of(&one.path)), one.why)).collect();
+        let gone = match self.gone.len() {
+            0 => "别的文件夹也都没有删".to_string(),
+            many => format!("另外 {many} 个文件夹已经删掉了，它们的分支留着"),
+        };
+        Some(format!("对话没有删：有成员的工作文件夹没能删掉：{}。{gone}", why.join("、")))
     }
 }
 
@@ -183,10 +208,11 @@ impl Worktrees {
         all
     }
 
-    /// `cleanupSessionWorktrees`: the user deleted the conversation, with a yes for each folder of `told`. One without a
-    /// yes stays, and so does what is not as it was seen, or in use. The answer says why; the log and the list do too.
-    pub async fn give_up(&self, session_id: &str, told: &[(Left, Option<Confirmed>)]) -> Vec<Kept> {
-        let mut kept = Vec::new();
+    /// `cleanupSessionWorktrees`: the user wants the conversation deleted, with a yes for each folder of `told`. They go
+    /// one by one. One without a yes stays, and so does what is not as it was seen, or in use. The answer says why; the
+    /// log and the list do too.
+    pub async fn give_up(&self, session_id: &str, told: &[(Left, Option<Confirmed>)]) -> Given {
+        let mut given = Given::default();
         for path in self.entries_of(session_id) {
             let known = told.iter().find(|(left, _)| left.path == path);
             let gone = match known {
@@ -195,21 +221,24 @@ impl Worktrees {
                 Some(_) => Err("在隔离清单里".into()),
                 None => Err("确认删除以后才有的，没有给你看过".into()),
             };
-            if let Err(why) = gone {
-                kept.push(Kept { path, why });
+            match gone {
+                Ok(()) => given.gone.push(path),
+                Err(why) if matches!(known, Some((_, None))) => given.kept.push(Kept { path, why }),
+                Err(why) => given.failed.push(Kept { path, why }),
             }
         }
         if valid_id(session_id) {
             // Only when it is empty.
             let _ = fs::remove_dir(self.base.join(session_id));
         }
+        let kept: Vec<Kept> = given.kept.iter().chain(&given.failed).cloned().collect();
         for Kept { path, why } in &kept {
-            logging::warn("WORKTREE", "对话已删除，成员的工作树留着没删", json!({ "path": path.to_string_lossy(), "why": why }));
+            logging::warn("WORKTREE", "删对话时，成员的工作树留着没删", json!({ "path": path.to_string_lossy(), "why": why }));
         }
         if let Err(why) = self.put_down_kept(session_id, &kept) {
             logging::warn("WORKTREE", "留着没删的工作树没能记进残留清单", json!({ "why": why }));
         }
-        kept
+        given
     }
 
     async fn give_up_one(&self, path: &Path, yes: &Confirmed) -> Result<(), String> {
@@ -245,7 +274,7 @@ impl Worktrees {
                     session: Some(session_id.to_string()),
                     thread: Some(plain_name(&name_of(&one.path)).to_string()),
                     repository: owning_repository(&one.path),
-                    why: format!("对话删掉了，它留着：{}", one.why),
+                    why: format!("删对话时它留着：{}", one.why),
                     found_at: util::now_ms(),
                     state: State::Left,
                     note: None,
