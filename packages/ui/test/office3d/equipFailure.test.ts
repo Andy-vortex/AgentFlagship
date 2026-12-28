@@ -1,6 +1,7 @@
 // 「现在换上」 of the shop that fails once nobody can see the step any more where it was pressed: the office says so, with a sign and
 // a sentence, so nobody believes it was put on (components/world/ShopPanel.tsx equipNow, ui/OutfitNotice.tsx).
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { openRoom } from '../fixtures/cameraRoom.ts';
 import { PageEvent, type PageElement } from '../fixtures/miniPage.ts';
@@ -57,3 +58,11 @@ for (const [what, thing, answer, leave, says] of [
     assert.equal(notice(v).textContent, '');
   });
 }
+
+test('no panel lies over it, the shop in a narrow view least of all', async t => {
+  const v = await openRoom(t, 'only what is asked for');
+  assert.match(notice(v).getAttribute('class')!, /\bo3d-notice--failed\b/);
+  const css = readFileSync(new URL('../../src/office3d/office3d.css', import.meta.url), 'utf8');
+  const above = (rule: string) => Number(new RegExp(`^\\${rule} \\{[^}]*z-index: (\\d+)`, 'm').exec(css)![1]);
+  assert.ok(above('.o3d-notice--failed') > above('.o3d-panel'));
+});
