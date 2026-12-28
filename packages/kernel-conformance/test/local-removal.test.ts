@@ -105,6 +105,9 @@ describe('local folder projects: removing one', () => {
     // There is no project and no repository to work in any more: nothing starts, and the card says so and stays.
     assert.equal(approved.status, 404, JSON.stringify(approved.body));
     assert.match(approved.body.error, /没有开始.*没有动你的文件夹.*方案还在/);
+    // A schedule waits for as long as the card does.
+    const cancelled = await kernel.api<any>('POST /api/sessions/{id}/plan/cancel', { params: { id: sessionId }, body: { planId, messageId: card.message.id } });
+    assert.equal(cancelled.status, 200, JSON.stringify(cancelled.body));
     assert.deepEqual([workers(kernel), snapshot(folder)], [0, before]);
     await begin(kernel, sessionId);
     const next = await planOf(kernel, sessionId, [planId]);
