@@ -365,6 +365,42 @@ async fn a_conversation_that_cannot_be_looked_into_stays() {
     assert!(nothing_listed(&place.trees));
 }
 
+/// A place that is behind a link that leads nowhere for now, and a folder that has another name for now, are not empty: not
+/// before anything goes, and not afterwards either.
+#[tokio::test]
+async fn a_place_that_is_out_of_reach_or_renamed_is_not_empty() {
+    let place = Place::new("wd-away").await;
+    let volumes = test_dir("wd-away-volumes");
+    let (usb, unplugged) = (volumes.join("usb"), volumes.join("unplugged"));
+    fs::create_dir(&usb).unwrap();
+    crate::util::dir_link(place.trees.base(), &usb);
+    let dir = place.dir("t1").await;
+    fs::write(dir.join("w.txt"), "work\n").unwrap();
+    let whole = place.trees.base().join("s1");
+    let renamed = place.trees.base().join(format!("s1{GOING}"));
+    for (from, to, why) in [(&usb, &unplugged, "现在够不着"), (&whole, &renamed, "它现在叫 s1.deleting")] {
+        fs::rename(from, to).unwrap();
+        let (left, given) = (place.trees.left_by("s1").await, place.trees.give_up("s1", &[]).await);
+        let mut after = Given::default();
+        place.trees.look_again("s1", &mut after);
+        fs::rename(to, from).unwrap();
+        assert!(left.unwrap_err().contains(why));
+        assert!(given.refusal().is_some_and(|said| said.contains("什么都没有动") && said.contains(why)), "{given:?}");
+        assert!(after.refusal().is_some_and(|said| said.contains(why)), "{after:?}");
+    }
+    assert!(place.trees.left_by("s1").await.unwrap()[0].goes[0].contains("w.txt"));
+}
+
+/// Before the first one goes: what cannot be told is no leave to go on with the others.
+#[test]
+fn what_cannot_be_looked_at_or_asked_is_not_free() {
+    let error = |kind| Err(std::io::Error::from(kind));
+    assert!(is_no_folder(error(std::io::ErrorKind::PermissionDenied)).unwrap_err().contains("有的内容读不了"));
+    assert_eq!(is_no_folder(error(std::io::ErrorKind::NotFound)), Ok(false));
+    assert!(not_in_use(Occupancy::Unknown("x".into())).unwrap_err().contains("没能确认有没有程序在用它：x"));
+    assert!(not_in_use(Occupancy::InUse(vec![])).is_err() && not_in_use(Occupancy::Idle).is_ok());
+}
+
 /// The folder of a member is there and a program is in it: that is said, and it is not quarantined for it. When the
 /// program is gone the user is asked from the start.
 #[tokio::test]
@@ -444,6 +480,21 @@ async fn after_one_that_cannot_go_the_others_are_left_alone() {
     assert!(dirs.iter().all(|dir| dir.exists()) && given.gone.is_empty() && given.spared == 2, "{given:?}");
     assert!(dirs[0].join("late.txt").exists(), "the first by name is the first to go: {given:?}");
     assert!(given.refusal().is_some_and(|said| said.contains("里面又变了")), "{given:?}");
+}
+
+/// A refusal says of a branch that it stays only when it was found.
+#[tokio::test]
+async fn a_branch_that_was_not_there_is_not_said_to_stay() {
+    let place = Place::new("wd-no-branch").await;
+    let (one, two) = (place.dir("t1").await, place.dir("t2").await);
+    run(&one, &["checkout", "-q", "--detach"]).await;
+    run(&place.ws, &["branch", "-D", "agentoffice/t1"]).await;
+    let left = place.trees.left_by("s1").await.unwrap();
+    let late = two.join("late.txt");
+    meanwhile::set(move |_, _| fs::write(late, "work\n").unwrap());
+    let told: Vec<_> = left.into_iter().map(|one| (one.clone(), yes(&one))).collect();
+    let said = place.trees.give_up("s1", &told).await.refusal().unwrap();
+    assert!(!one.exists() && two.exists() && said.contains("另外 1 个文件夹已经删掉了") && !said.contains("分支"), "{said}");
 }
 
 /// Not all of it was seen: what was is told, and that there may be more.
@@ -842,6 +893,80 @@ async fn a_conversation_goes_once_its_folders_can_be_read_again() {
     assert!(!at.there().await && !dir.exists());
 }
 
+/// The project has lost its own git folder for now, and there is a repository above it. That one has no registration and no
+/// branch of a member, which says nothing: both may be there still, the user is told so, and the list keeps it.
+#[tokio::test]
+async fn a_repository_above_the_project_does_not_answer_for_a_conversation() {
+    for (state, known) in [(State::Left, true), (State::Gone, false), (State::Used, false)] {
+        let at = Route::new("wd-above").await;
+        let (app, trees) = (at.ws.join("app"), Worktrees::new(&at.data));
+        fs::create_dir(&app).unwrap();
+        for args in [
+            &["init", "-q", "-b", "main"][..],
+            &["config", "user.email", "test@example.invalid"],
+            &["config", "user.name", "Test"],
+            &["config", "commit.gpgsign", "false"],
+        ] {
+            run(&app, args).await;
+        }
+        commit(&app, "app.txt").await;
+        let member = async |thread| trees.prepare(&at.state.db, &app, &at.id, thread, Some("HEAD")).await.unwrap().execution_path;
+        let (gone, here) = (member("t1").await, member("t2").await);
+        trees.put_down_kept(&at.id, &[Kept { path: gone.clone(), why: "x".into() }]).unwrap();
+        fs::remove_dir_all(&gone).unwrap();
+        let list = trees.list_of_leftovers();
+        let as_it_was = |all: &mut Vec<Leftover>| {
+            all[0].state = state;
+            all[0].registration = all[0].registration.take().filter(|_| known);
+        };
+        list.change(as_it_was).unwrap();
+        let (own, kept) = (app.join(".git"), app.join("kept"));
+        fs::rename(&own, &kept).unwrap();
+
+        assert_eq!(at.delete(None).await.unwrap(), 409);
+        let left = trees.left_by(&at.id).await.unwrap();
+        assert!(left[0].unclear.iter().any(|line| line.contains("没能确认分支 agentoffice/t2 还在不在")), "{left:?}");
+        let (status, answer) = at.answer(Some(seen(&left))).await.unwrap();
+        assert!(status == 200 && !here.exists(), "{answer}");
+        let stays: Vec<&str> = answer["stays"].as_array().unwrap().iter().map(|line| line.as_str().unwrap()).collect();
+        for thread in ["t1", "t2"] {
+            let told = |line: &&str| line.starts_with(&format!("{thread}：文件夹不在了；")) && line.contains("登记可能还留着");
+            assert!(stays.iter().any(told), "{thread}: {stays:?}");
+        }
+        for (dir, state) in [(&gone, State::Gone), (&here, State::Removed)] {
+            let one = listed(&trees, dir);
+            assert!(one.state == state && one.still_registered && one.note.as_ref().unwrap().contains("可能还留着"), "{one:?}");
+        }
+        list.checked(Some(Ok(1)));
+        assert!(!list.read().nothing());
+        // And so it is.
+        fs::rename(&kept, &own).unwrap();
+        let known = git(&app, &["worktree", "list"]).await.stdout;
+        assert!(known.contains("/t1 ") && known.contains("/t2 "), "{known}");
+    }
+}
+
+/// A project that is a folder of a repository has no git folder of its own, and nothing is wrong with that: its members go
+/// with the conversation, and when nothing is registered any more nothing is said to be.
+#[tokio::test]
+async fn a_project_inside_a_repository_loses_its_conversation_as_ever() {
+    let at = Route::new("wd-inside").await;
+    let (sub, trees) = (at.ws.join("sub"), Worktrees::new(&at.data));
+    fs::create_dir(&sub).unwrap();
+    commit(&at.ws, "sub/b.txt").await;
+    let member = async |thread| trees.prepare(&at.state.db, &sub, &at.id, thread, Some("HEAD")).await.unwrap().execution_path;
+    let (gone, here) = (member("t1").await, member("t2").await);
+    trees.put_down_kept(&at.id, &[Kept { path: gone.clone(), why: "x".into() }]).unwrap();
+    fs::remove_dir_all(&gone).unwrap();
+    run(&at.ws, &["worktree", "prune", "--expire", "now"]).await;
+    let (status, answer) = at.answer(None).await.unwrap();
+    assert!(status == 200 && !here.exists() && !at.there().await, "{answer}");
+    let stays = answer["stays"].as_array().unwrap();
+    assert!(stays.len() == 1 && stays[0].as_str().unwrap().starts_with("分支 agentoffice/t2 留着"), "{answer}");
+    let known = git(&at.ws, &["worktree", "list"]).await.stdout;
+    assert!(!known.contains("/t1 ") && !known.contains("/t2 "), "{known}");
+}
+
 /// While one request deletes it, no other one asks or deletes, and whoever looks is told so.
 #[tokio::test]
 async fn one_request_at_a_time_deletes_a_conversation() {
@@ -922,9 +1047,15 @@ impl Route {
     }
 
     async fn delete(&self, discard: Option<String>) -> crate::error::ApiResult<u16> {
+        self.answer(discard).await.map(|(status, _)| status)
+    }
+
+    async fn answer(&self, discard: Option<String>) -> crate::error::ApiResult<(u16, Value)> {
         use axum::extract::{Path as At, Query, State};
         let query = Query(discard.map(|d| ("discard".to_string(), d)).into_iter().collect());
-        crate::routes::delete_session(State(self.state.clone()), At(self.id.clone()), query).await.map(|answer| answer.status().as_u16())
+        let answer = crate::routes::delete_session(State(self.state.clone()), At(self.id.clone()), query).await?;
+        let status = answer.status().as_u16();
+        Ok((status, serde_json::from_slice(&axum::body::to_bytes(answer.into_body(), usize::MAX).await.unwrap()).unwrap()))
     }
 
     async fn shown(&self) -> Value {

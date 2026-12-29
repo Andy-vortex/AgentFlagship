@@ -233,17 +233,38 @@ pub fn still_there(left: &[Left]) -> Vec<String> {
 }
 
 /// The branch the kernel made for the folder `path` of `repository`, if it is there; `Err` when git did not say.
-async fn branch_of(path: &Path, repository: Option<&Path>) -> Result<Option<(String, PathBuf)>, String> {
-    let Some(repository) = repository else { return Ok(None) };
-    let branch = format!("agentoffice/{}", plain_name(&name_of(path)));
+async fn branch_of(item: &Item) -> Result<Option<(String, PathBuf)>, String> {
+    let Some(repository) = &item.repository else { return Ok(None) };
+    let branch = format!("agentoffice/{}", plain_name(&name_of(&item.path)));
+    let unsure = |why: String| format!("没能确认分支 {branch} 还在不在：{why}");
+    // Without its own git folder a repository above the project would answer: that has no such branch.
+    leftovers::common_with(item.registration.as_deref()).map_err(unsure)?;
     let tip = Answers::never_reused().tip(repository, &format!("refs/heads/{branch}")).await;
-    let there = tip.map_err(|why| format!("没能确认分支 {branch} 还在不在：{}", why.told()))?.is_some();
-    Ok(there.then(|| (branch, repository.to_path_buf())))
+    let there = tip.map_err(|why| unsure(why.told()))?.is_some();
+    Ok(there.then(|| (branch, repository.clone())))
 }
 
 /// The name that is in the list of the quarantine, also when a stop left the folder under another one.
 fn plain(path: &Path) -> PathBuf {
     path.with_file_name(plain_name(&name_of(path)))
+}
+
+/// A file or a link is in no program's way. What cannot be looked at is not taken for either.
+fn is_no_folder(meta: std::io::Result<fs::Metadata>) -> Result<bool, String> {
+    match meta {
+        Ok(meta) => Ok(!meta.is_dir()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(format!("有的内容读不了：{e}")),
+    }
+}
+
+/// That nobody could tell is not that nobody uses it.
+fn not_in_use(found: Occupancy) -> Result<(), String> {
+    match found {
+        Occupancy::Missing | Occupancy::Idle => Ok(()),
+        Occupancy::InUse(_) => Err("有程序正在用它".into()),
+        Occupancy::Unknown(why) => Err(format!("没能确认有没有程序在用它：{why}")),
+    }
 }
 
 fn item(path: &Path) -> Item {
@@ -271,7 +292,7 @@ impl Worktrees {
                 let work = async {
                     let _place = places.acquire_owned().await;
                     let item = item(&path);
-                    let branch = branch_of(&path, item.repository.as_deref()).await;
+                    let branch = branch_of(&item).await;
                     let mut report = leftovers::look(&item).await;
                     let branch = branch.unwrap_or_else(|why| {
                         report.unclear.push(why);
@@ -302,16 +323,7 @@ impl Worktrees {
         if let Some(reason) = self.why_quarantined(&plain(path)).await? {
             return Err(format!("在隔离清单里（{reason}）"));
         }
-        match fs::symlink_metadata(path) {
-            Ok(meta) if !meta.is_dir() => return Ok(()),
-            Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(format!("有的内容读不了：{e}")),
-            _ => {}
-        }
-        match occupancy(path).await {
-            Occupancy::Missing | Occupancy::Idle => Ok(()),
-            Occupancy::InUse(_) => Err("有程序正在用它".into()),
-            Occupancy::Unknown(why) => Err(format!("没能确认有没有程序在用它：{why}")),
-        }
+        if is_no_folder(fs::symlink_metadata(path))? { Ok(()) } else { not_in_use(occupancy(path).await) }
     }
 
     /// What a stop left half deleted comes first: its folder cannot go before it. `Err` says why nobody can tell what
@@ -323,7 +335,8 @@ impl Worktrees {
         let dir = self.base.join(session_id);
         match whereabouts(&dir) {
             Whereabouts::Here => {}
-            Whereabouts::Gone | Whereabouts::As(_) => return Ok(Vec::new()),
+            Whereabouts::Gone => return Ok(Vec::new()),
+            Whereabouts::As(at) => return Err(format!("它现在叫 {}，要先把名字改回 {session_id}", name_of(&at))),
             Whereabouts::Unknown(why) => return Err(why),
         }
         // A link in its place is not looked behind.
