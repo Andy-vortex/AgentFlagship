@@ -206,6 +206,8 @@ pub(super) fn whereabouts(dir: &Path) -> Whereabouts {
     let name = name_of(dir);
     for entry in all {
         match entry {
+            // It has got its name back since it was asked for.
+            Ok(entry) if entry.file_name().to_string_lossy() == name => return Whereabouts::Here,
             Ok(entry) if plain_name(&entry.file_name().to_string_lossy()) == name => {
                 return Whereabouts::As(parent.join(entry.file_name()));
             }
@@ -219,6 +221,51 @@ pub(super) fn whereabouts(dir: &Path) -> Whereabouts {
         Ok(false) => Whereabouts::Gone,
         Err(why) => Whereabouts::Unknown(why),
     }
+}
+
+/// What there is under the name `this` beside what has or had the name `other`.
+#[derive(Debug, PartialEq)]
+pub(super) enum Beside {
+    /// Something else: they are two.
+    Two,
+    /// The one there is.
+    One,
+    /// Nothing any more.
+    Gone,
+}
+
+/// One folder can be seen under both names when somebody renames it between two looks, so the names do not tell. The
+/// folder itself does: whichever name it has, it is the same one.
+pub(super) fn beside(other: &Path, this: &Path) -> Result<Beside, String> {
+    let which = |at: &Path| match contain::volume::folder_identity(at) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+        which => which.map(Some),
+    };
+    let (its, this_one) = (which(other), which(this));
+    let (there, here) = match (&its, &this_one) {
+        (_, Ok(None)) => (false, false),
+        (Ok(None), Ok(Some(_))) => (false, true),
+        (Ok(Some(its)), Ok(Some(this_one))) => (its != this_one, true),
+        // A file or a link, or a disk that has no such mark: then what one look at all the names shows.
+        _ => {
+            let (mut there, mut here) = (false, false);
+            let unread = |e: io::Error| format!("有的内容读不了：{e}");
+            for entry in fs::read_dir(literal(this.parent().unwrap_or(this))).map_err(unread)? {
+                let at = this.with_file_name(entry.map_err(unread)?.file_name());
+                there |= own_key(&at) == own_key(other);
+                here |= own_key(&at) == own_key(this);
+            }
+            (there && own_key(other) != own_key(this), here)
+        }
+    };
+    if let Some(why) = this.parent().filter(|_| !here).and_then(cut_off) {
+        return Err(why);
+    }
+    Ok(match (there, here) {
+        (_, false) => Beside::Gone,
+        (true, true) => Beside::Two,
+        (false, true) => Beside::One,
+    })
 }
 
 /// Why nobody can tell whether there is something in `dir`, which is not found: it is behind a link that leads nowhere for
