@@ -7,6 +7,7 @@
 //!
 //! Nobody is signalled for what is found here. Whoever is a member is one in the next table as well.
 
+use std::cmp::Reverse;
 use std::collections::{HashMap, HashSet};
 use std::io;
 
@@ -18,15 +19,33 @@ use super::tree::{ProcessRecord, descendants, descendants_of_any};
 pub enum Row<E> {
     /// It is there.
     Runs(E),
+    /// It has exited, and nobody has reaped it: it still shows whose it was (Linux).
+    Zombie(E),
     /// It has exited since it was listed, or before: a list may name processes that nobody has reaped.
     Exited,
     Unreadable,
 }
 
-/// Who was looked at: when it started, `None` when it had exited by then.
-pub type Seen = HashMap<Pid, Option<StartTime>>;
+/// What is known of a pid that was looked at.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Was {
+    /// It had exited by then.
+    Gone,
+    /// Judged while it was alive; it started then.
+    Judged(StartTime),
+    /// The same, and proven to be somebody else's: whatever it starts is so too.
+    Stranger(StartTime),
+}
 
-/// How often the last look is taken again because somebody exited during it.
+impl Was {
+    fn still(self, now: StartTime) -> bool {
+        matches!(self, Was::Judged(then) | Was::Stranger(then) if then == now)
+    }
+}
+
+pub type Seen = HashMap<Pid, Was>;
+
+/// How often the last look is taken again because somebody exited during it who may have been a member.
 const LOOKS: usize = 5;
 
 /// Whether everybody who is there now is in `seen` or a proven stranger.
@@ -34,7 +53,9 @@ const LOOKS: usize = 5;
 /// `true` stands for one moment, that of the last `list`: whoever ran then either ran when he was `seen` too, so that he
 /// was judged while he was alive, or is a stranger. Whoever had exited had done so before that moment, and what he had
 /// started was there. That is why a look during which somebody exited does not count: he may have started somebody after
-/// the list was made.
+/// the list was made. The exit of a stranger changes nothing, since nobody whom he started is a member; on a busy machine
+/// somebody exits during every look. (That it was the stranger, and not another one with his pid, is not asked: all pids
+/// would have to be used up between the two.)
 pub fn nobody_slipped<E>(
     mut seen: Seen,
     mut list: impl FnMut() -> io::Result<Vec<Pid>>,
@@ -43,15 +64,26 @@ pub fn nobody_slipped<E>(
     mut stranger: impl FnMut(&E) -> bool,
 ) -> bool {
     for _ in 0..LOOKS {
-        let Ok(pids) = list() else { return false };
+        let Ok(mut pids) = list() else { return false };
+        // Whoever is new first, and the youngest before the others: many a process lives for a moment only, and shows
+        // whose it is only while it is there.
+        pids.sort_unstable_by_key(|&pid| (seen.contains_key(&pid), Reverse(pid)));
         let mut exited = false;
         let mut new: Vec<(Pid, E)> = Vec::new();
         for pid in pids {
+            let was = seen.get(&pid).copied();
             match row(pid) {
                 Row::Unreadable => return false,
-                Row::Exited => exited |= seen.insert(pid, None) != Some(None),
-                Row::Runs(entry) if seen.get(&pid) == Some(&Some(start(&entry))) => {}
+                Row::Runs(entry) if was.is_some_and(|w| w.still(start(&entry))) => {}
+                Row::Runs(entry) if stranger(&entry) => {
+                    seen.insert(pid, Was::Stranger(start(&entry)));
+                }
                 Row::Runs(entry) => new.push((pid, entry)),
+                gone => {
+                    let harmless = matches!(was, Some(Was::Gone | Was::Stranger(_))) || matches!(&gone, Row::Zombie(e) if stranger(e));
+                    exited |= !harmless;
+                    seen.insert(pid, Was::Gone);
+                }
             }
         }
         // The list is in no useful order: whose a child is may only be known once its parent is.
@@ -60,12 +92,23 @@ pub fn nobody_slipped<E>(
             new.retain(|(pid, entry)| {
                 let proven = stranger(entry);
                 if proven {
-                    seen.insert(*pid, Some(start(entry)));
+                    seen.insert(*pid, Was::Stranger(start(entry)));
                 }
                 !proven
             });
             if new.len() == before {
-                return false;
+                break;
+            }
+        }
+        // Whoever is still there without any proof is one who slipped through. One who exited before he was placed is not.
+        for (pid, entry) in new {
+            match row(pid) {
+                Row::Runs(now) if start(&now) == start(&entry) => return false,
+                Row::Unreadable => return false,
+                _ => {
+                    seen.insert(pid, Was::Gone);
+                    exited = true;
+                }
             }
         }
         if !exited {
@@ -95,8 +138,9 @@ impl Parents {
         Self { below }
     }
 
-    pub fn placed(&self, pid: Pid) -> bool {
-        self.below.contains_key(&pid)
+    /// Whether `pid` is below the root, if the table places it.
+    pub fn below(&self, pid: Pid) -> Option<bool> {
+        self.below.get(&pid).copied()
     }
 
     /// Whether `pid`, whose parent was `parent` a moment ago, is proven not to be below the root. `parent_of` reads the

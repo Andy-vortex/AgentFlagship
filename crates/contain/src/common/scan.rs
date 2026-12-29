@@ -132,6 +132,8 @@ pub struct SubtreeScan {
     /// environment was not given) and about whose descent nothing is known. Never signalled, but their presence prevents the scan from being
     /// reported as complete.
     pub unreadable: Vec<Identity>,
+    /// Those of the others who are proven to be somebody else's ([`proven_stranger`]), or are older than the containment.
+    pub strangers: HashSet<Pid>,
 }
 
 impl SubtreeScan {
@@ -183,6 +185,7 @@ pub fn scan_macos_subtree(
         Open(Option<TokenRead>),
     }
     let mut found: Vec<(Identity, Found)> = Vec::new();
+    let mut strangers = HashSet::new();
     for e in entries {
         if e.zombie || e.pid == shim_pid {
             continue;
@@ -198,6 +201,8 @@ pub fn scan_macos_subtree(
                 kinship.learn(&e.identity(), kin);
             }
             found.push((e.identity(), Found::Open(Some(read))));
+        } else {
+            strangers.insert(e.pid);
         }
     }
 
@@ -206,7 +211,14 @@ pub fn scan_macos_subtree(
     for (id, found) in found {
         let whose = match found {
             Found::Claimed => Attribution::Ours,
-            Found::Open(read) => attribute(read, ours, || kinship.kin(&id)),
+            Found::Open(read) => {
+                let mut kin = None;
+                let whose = attribute(read, ours, || *kin.insert(kinship.kin(&id)));
+                if whose == Attribution::NotOurs && proven_stranger(read, ours, || kin.unwrap_or(Kin::Unknown)) {
+                    strangers.insert(id.pid);
+                }
+                whose
+            }
         };
         match whose {
             Attribution::Ours => members.push(id),
@@ -216,7 +228,7 @@ pub fn scan_macos_subtree(
     }
 
     let complete = table_unreadable == 0 && unreadable.is_empty();
-    SubtreeScan { members, complete, unreadable }
+    SubtreeScan { members, complete, unreadable, strangers }
 }
 
 /// Tracks consecutive complete empty scans required before confirming a tree is drained (M1).
@@ -740,7 +752,9 @@ mod tests {
         mac.exit(399);
         assert!(!mac.scan().complete, "no root on record, for whatever reason");
         mac.ledger.never_started();
-        assert_eq!(mac.scan(), SubtreeScan { complete: true, ..SubtreeScan::default() });
+        let scan = mac.scan();
+        assert!(scan.strangers.contains(&411), "{scan:?}");
+        assert_eq!(scan, SubtreeScan { complete: true, strangers: scan.strangers.clone(), ..SubtreeScan::default() });
     }
 
     #[test]

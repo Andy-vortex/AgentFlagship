@@ -373,7 +373,9 @@ mod unix {
             let members = tree.iter().filter_map(|r| live.get(&r.pid)).map(|e| (e.identity(), stands(e, &table.entries))).collect();
             Ok(Reading::new(members, table.unreadable == 0, || {
                 let mut parents = Parents::new(me, &records);
-                nobody_new(table.seen(|pid| parents.placed(pid)), |e| parents.stranger(e.pid, e.ppid, crate::linux::parent_of))
+                nobody_new(table.seen(|pid| parents.below(pid).map(|below| !below)), |e| {
+                    parents.stranger(e.pid, e.ppid, crate::linux::parent_of)
+                })
             }))
         }
 
@@ -410,7 +412,8 @@ mod unix {
             );
             let stopped: std::collections::HashSet<Pid> =
                 table.entries.iter().filter(|e| stands(e, &table.entries)).map(|e| e.pid).collect();
-            Ok(scan.reading(&stopped, || closed_by_descent(&table, &[self.token], Some(uid), &mut descent)))
+            let strangers = scan.strangers.clone();
+            Ok(scan.reading(&stopped, || closed_by_descent(&table, &strangers, &[self.token], Some(uid), &mut descent)))
         }
 
         /// The live members of the subtree and whether they are all of it. That nobody is there is only said by a reading

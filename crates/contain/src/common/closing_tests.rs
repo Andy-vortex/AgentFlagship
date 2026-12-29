@@ -56,13 +56,18 @@ struct World {
     evidence: u64,
     /// When a process turns up that nobody who runs has started: somebody who stands was still at it.
     late: Option<u64>,
+    /// How long it takes to look at one process again.
+    slow: u64,
+    /// The order of the list on Linux. macOS names the newest first.
+    oldest_first: bool,
     signalled: HashSet<Pid>,
 }
 
 impl World {
     /// The leader, which stands already if it is there, and a chain for each of `hops`: how long each process of it lives.
     fn new(leader: Option<State>, hops: &[u64], shows: Shows, evidence: u64) -> World {
-        let mut world = World { now: 1_000, all: Vec::new(), evidence, late: None, signalled: HashSet::new() };
+        let mut world =
+            World { now: 1_000, all: Vec::new(), evidence, late: None, slow: 0, oldest_first: false, signalled: HashSet::new() };
         let mut add = |pid, state, shows, hop| world.all.push(Process { pid, born: 1_000, state, shows, hop });
         leader.into_iter().for_each(|state| add(LEAD, state, Shows::Token, None));
         (200..).zip(hops).for_each(|(pid, &hop)| add(pid, State::Runs, shows, Some(hop)));
@@ -99,8 +104,12 @@ impl World {
     }
 
     fn listed(&self) -> Vec<Pid> {
-        // The newest first, as macOS does.
-        self.all.iter().rev().filter(|p| p.state != State::Reaped).map(|p| p.pid).collect()
+        let mut pids: Vec<Pid> = self.all.iter().filter(|p| p.state != State::Reaped).map(|p| p.pid).collect();
+        pids.sort_unstable();
+        if !self.oldest_first {
+            pids.reverse();
+        }
+        pids
     }
 
     fn row(&mut self, pid: Pid) -> Option<ScanEntry> {
@@ -144,12 +153,18 @@ fn read(world: &RefCell<World>) -> Reading {
         (rows, exited, stood)
     };
     let scan: SubtreeScan = scan_macos_subtree(&rows, 0, SHIM, UID, ours(), None, |pid| world.borrow_mut().token(pid), &mut Descent(world));
-    let seen = rows.iter().map(|r| (r.pid, Some(r.start))).chain(exited.into_iter().map(|pid| (pid, None))).collect();
+    let was = |r: &ScanEntry| if scan.strangers.contains(&r.pid) { Was::Stranger(r.start) } else { Was::Judged(r.start) };
+    let seen = rows.iter().map(|r| (r.pid, was(r))).chain(exited.into_iter().map(|pid| (pid, Was::Gone))).collect();
     let list = || {
         world.borrow_mut().passes(1);
         Ok(world.borrow().listed())
     };
-    let row = |pid| world.borrow_mut().row(pid).map_or(Row::Exited, Row::Runs);
+    let row = |pid| {
+        let mut w = world.borrow_mut();
+        let slow = w.slow;
+        w.passes(slow);
+        w.row(pid).map_or(Row::Exited, Row::Runs)
+    };
     let stranger = |e: &ScanEntry| {
         let read = world.borrow_mut().token(e.pid);
         proven_stranger(Some(read), |t| *t == ours(), || Descent(world).kin(&Identity::new(e.pid, e.start)))
@@ -244,6 +259,27 @@ fn somebody_elses_processes_neither_keep_a_tree_from_being_called_stopped_or_gon
     }
 }
 
+/// Somebody builds something meanwhile: strangers exit during every look, some of them right after they were listed.
+#[test]
+fn a_busy_machine_does_not_keep_a_tree_from_being_called_stopped_or_gone() {
+    // Some live for longer than a look takes, so that it finds them gone who were there before; some for a moment.
+    let some: Vec<u64> = (101..=140).collect();
+    let short = vec![5, 7, 33, 37];
+    for (evidence, hops) in [3, HOP, HOP * 3].into_iter().flat_map(|e| [(e, &some), (e, &short)]) {
+        let world = |leader| {
+            let mut world = World::new(leader, hops, Shows::Stranger, evidence);
+            world.all.extend((110..140).map(|pid| Process { pid, born: 1_000, state: State::Runs, shows: Shows::Stranger, hop: None }));
+            world.slow = 1;
+            world.oldest_first = true;
+            RefCell::new(world)
+        };
+        let running = world(Some(State::Runs));
+        assert_eq!(pause(&running, 10), Ok(1), "{evidence} ms, {hops:?}");
+        assert_eq!(running.borrow().signalled, HashSet::from([LEAD]));
+        assert!(confirmed(&world(None), 5), "{evidence} ms, {hops:?}");
+    }
+}
+
 #[test]
 fn somebody_new_about_whom_nothing_is_known_only_keeps_it_from_being_called_stopped() {
     for evidence in [3, HOP, HOP * 3] {
@@ -281,7 +317,12 @@ fn look(seen: &[(Pid, Option<u64>)], lists: &[&[(Pid, Option<u64>)]], strangers:
         Ok(list.iter().map(|&(pid, _)| pid).collect())
     };
     let row = |pid| now.borrow()[&pid].map_or(Row::Exited, |start| Row::Runs((pid, StartTime(start))));
-    let seen = seen.iter().map(|&(pid, start)| (pid, start.map(StartTime))).collect();
+    let was = |pid, start: Option<u64>| match start.map(StartTime) {
+        None => Was::Gone,
+        Some(start) if strangers.contains(&pid) => Was::Stranger(start),
+        Some(start) => Was::Judged(start),
+    };
+    let seen = seen.iter().map(|&(pid, start)| (pid, was(pid, start))).collect();
     let done = nobody_slipped(seen, list, row, |&(_, start)| start, |(pid, _)| strangers.contains(pid));
     (done, taken)
 }
@@ -299,6 +340,9 @@ fn the_last_look_passes_over_nobody_who_is_not_accounted_for() {
     assert_eq!(look(&seen, &[&exits], &[]), (true, 2));
     assert_eq!(look(&seen, &[&exits, &[(1, Some(1)), (5, Some(9))]], &[]), (false, 2));
     assert_eq!(look(&seen, &[&[(1, None)], &[(1, None), (5, Some(9))]], &[]), (false, 2));
+    // Whom a stranger started is none of ours, so his exit asks for nothing.
+    assert_eq!(look(&seen, &[&[(1, None), (2, Some(2))]], &[1]), (true, 1));
+    assert_eq!(look(&seen, &[&[(1, None), (2, None)]], &[1]), (true, 2));
     let endless: Vec<Vec<(Pid, Option<u64>)>> = (10..30).map(|pid| vec![(pid, None)]).collect();
     let endless: Vec<&[(Pid, Option<u64>)]> = endless.iter().map(Vec::as_slice).collect();
     assert_eq!(look(&seen, &endless, &[]), (false, LOOKS), "it ends");
@@ -309,6 +353,45 @@ fn a_list_or_a_row_that_cannot_be_read_closes_nothing() {
     let no = || Err(io::Error::other("no"));
     assert!(!nobody_slipped(Seen::new(), no, |_| Row::<StartTime>::Exited, |&s| s, |_| true));
     assert!(!nobody_slipped(Seen::new(), || Ok(vec![7]), |_| Row::<StartTime>::Unreadable, |&s| s, |_| true));
+}
+
+/// Many a process lives for a moment only, so whoever is new is looked at before all the others.
+#[test]
+fn whoever_is_new_is_looked_at_first_and_may_be_gone_before_he_is_placed() {
+    let asked = RefCell::new(Vec::new());
+    let row = |pid| {
+        asked.borrow_mut().push(pid);
+        Row::Runs(pid)
+    };
+    let seen = || Seen::from([(1, Was::Judged(StartTime(1))), (3, Was::Judged(StartTime(1)))]);
+    assert!(nobody_slipped(seen(), || Ok(vec![1, 2, 3, 4]), row, |_| StartTime(1), |&pid| pid == 2 || pid == 4));
+    assert_eq!(*asked.borrow(), [4, 2, 3, 1]);
+    // There when he was looked at, and gone when it was asked whose he was: asked for once more, and no proof of anything.
+    let (rows, lists) = (RefCell::new(0), RefCell::new(0));
+    let row = |pid| {
+        *rows.borrow_mut() += 1;
+        if *rows.borrow() == 1 { Row::Runs(pid) } else { Row::Exited }
+    };
+    let list = || {
+        *lists.borrow_mut() += 1;
+        Ok(vec![7])
+    };
+    assert!(nobody_slipped(Seen::new(), list, row, |_| StartTime(1), |_| false));
+    assert_eq!(*lists.borrow(), 2);
+}
+
+/// On Linux a process that nobody has reaped still shows whose it was.
+#[test]
+fn a_zombie_that_is_known_to_be_somebody_elses_is_not_asked_for_again() {
+    for (theirs, looks) in [(true, 1), (false, 2)] {
+        let lists = RefCell::new(0);
+        let list = || {
+            *lists.borrow_mut() += 1;
+            Ok(vec![7])
+        };
+        assert!(nobody_slipped(Seen::new(), list, Row::Zombie, |_| StartTime(1), |_: &Pid| theirs));
+        assert_eq!(*lists.borrow(), looks);
+    }
 }
 
 /// The newest come first in the list, and whose they are shows by their parents.
@@ -341,7 +424,8 @@ fn whoever_is_not_below_the_shim_is_known_by_the_parents() {
     // 300 has a parent that had exited when its own row was read.
     let records = [(1, 0), (2, 0), (50, 1), (100, 50), (101, 100), (300, 299)].map(|(pid, ppid)| record(pid, ppid));
     let parents = || Parents::new(100, &records);
-    assert_eq!([1, 2, 50, 100, 101, 300].map(|pid| parents().placed(pid)), [true, true, true, true, true, false]);
+    let placed = [1, 2, 50, 100, 101, 300].map(|pid| parents().below(pid));
+    assert_eq!(placed, [Some(false), Some(false), Some(false), Some(true), Some(true), None]);
     let now = |links: &'static [(Pid, Pid)]| move |pid| links.iter().find(|(p, _)| *p == pid).map(|&(_, up)| up);
     let everybody = now(&[(1, 0), (50, 1), (100, 50), (101, 100)]);
     assert!(parents().stranger(400, 50, everybody));

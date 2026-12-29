@@ -95,7 +95,7 @@ pub(crate) fn row(pid: Pid) -> Row<ProcEntry> {
         Err(_) => return Row::Unreadable,
     };
     match stat(pid) {
-        Ok(Some(s)) => Row::Runs(ProcEntry {
+        Ok(Some(s)) => Row::of(ProcEntry {
             pid,
             ppid: s.ppid,
             pgid: s.pgid,

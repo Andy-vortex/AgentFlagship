@@ -27,7 +27,7 @@ use nix::errno::Errno;
 use nix::sys::signal::{self as nsig, Signal as NixSignal};
 use nix::unistd::Pid as NixPid;
 
-use crate::common::closing::{Row, Seen, nobody_slipped};
+use crate::common::closing::{Row, Seen, Was, nobody_slipped};
 use crate::common::lineage::{Kin, Kinship, NoKinship};
 use crate::common::protocol::TreeSignal;
 use crate::common::scan::{Attribution, TokenRead, attribute, kin_by_token};
@@ -499,7 +499,7 @@ pub fn stop_members(claim: &Claim, stopped: &mut Vec<Identity>) -> Result<usize,
         let table = process_table()?;
         let found = collect_claims(&table.entries, claim, read_token);
         // Nothing here proves that somebody is a stranger (the shim can), so anybody new keeps the reading open.
-        Ok(standing(&table, found, stands, || nobody_new(table.seen(|_| true), |_| false)))
+        Ok(standing(&table, found, stands, || nobody_new(table.seen(|_| Some(false)), |_| false)))
     })
 }
 
@@ -510,7 +510,8 @@ pub fn stop_members_with(claim: &Claim, lineage: &crate::macos::Lineage, stopped
         let table = process_table()?;
         let mut descent = lineage.after_table();
         let found = collect_claims_with(&table.entries, claim, read_token, &mut descent);
-        Ok(standing(&table, found, stands, || closed_by_descent(&table, &claim.tokens, claim.uid, &mut descent)))
+        let strangers = found.strangers.clone();
+        Ok(standing(&table, found, stands, || closed_by_descent(&table, &strangers, &claim.tokens, claim.uid, &mut descent)))
     })
 }
 
@@ -523,18 +524,21 @@ fn standing(table: &ProcTable, found: Claims, stands: impl Fn(&ProcEntry, &[Proc
 
 /// [`nobody_slipped`] on the live system.
 pub(crate) fn nobody_new(seen: Seen, stranger: impl FnMut(&ProcEntry) -> bool) -> bool {
-    let row = |pid| match sys::row(pid) {
-        Row::Runs(e) if e.zombie => Row::Exited,
-        row => row,
-    };
-    nobody_slipped(seen, sys::listed, row, |e: &ProcEntry| e.start, stranger)
+    nobody_slipped(seen, sys::listed, sys::row, |e: &ProcEntry| e.start, stranger)
 }
 
 /// Whether nobody who may be a member turned up since `table` was read and before now: everybody who did carries the
-/// token of another containment or is known to descend from somebody else. Take it when all in the table are judged.
+/// token of another containment or is known to descend from somebody else. Take it when all in the table are judged;
+/// `strangers` are those of them who were proven to be somebody else's.
 #[cfg(target_os = "macos")]
-pub(crate) fn closed_by_descent(table: &ProcTable, tokens: &[Token], uid: Option<u32>, descent: &mut dyn Kinship) -> bool {
-    nobody_new(table.seen(|_| true), |e| {
+pub(crate) fn closed_by_descent(
+    table: &ProcTable,
+    strangers: &HashSet<Pid>,
+    tokens: &[Token],
+    uid: Option<u32>,
+    descent: &mut dyn Kinship,
+) -> bool {
+    nobody_new(table.seen(|pid| Some(strangers.contains(&pid))), |e| {
         let read = uid.is_none_or(|u| u == e.uid).then(|| TokenRead::from_result(read_token(e.pid)));
         crate::common::scan::proven_stranger(read, |t| tokens.contains(t), || descent.kin(&e.identity()))
     })
@@ -618,10 +622,22 @@ pub struct ProcTable {
 }
 
 impl ProcTable {
-    /// For [`nobody_slipped`]; whoever is not `placed` is looked at once more there.
-    pub(crate) fn seen(&self, placed: impl Fn(Pid) -> bool) -> Seen {
-        let there = self.entries.iter().filter(|e| e.zombie || placed(e.pid)).map(|e| (e.pid, (!e.zombie).then_some(e.start)));
-        self.exited.iter().map(|&pid| (pid, None)).chain(there).collect()
+    /// For [`nobody_slipped`]. `stranger` says who is proven to be somebody else's; about whom it says `None` is looked at
+    /// once more there.
+    pub(crate) fn seen(&self, stranger: impl Fn(Pid) -> Option<bool>) -> Seen {
+        let there = self.entries.iter().filter_map(|e| match stranger(e.pid) {
+            _ if e.zombie => Some((e.pid, Was::Gone)),
+            Some(true) => Some((e.pid, Was::Stranger(e.start))),
+            Some(false) => Some((e.pid, Was::Judged(e.start))),
+            None => None,
+        });
+        self.exited.iter().map(|&pid| (pid, Was::Gone)).chain(there).collect()
+    }
+}
+
+impl Row<ProcEntry> {
+    pub(crate) fn of(entry: ProcEntry) -> Self {
+        if entry.zombie { Row::Zombie(entry) } else { Row::Runs(entry) }
     }
 }
 
@@ -630,7 +646,7 @@ pub fn process_table() -> io::Result<ProcTable> {
     let mut table = ProcTable::default();
     for pid in sys::listed()? {
         match sys::row(pid) {
-            Row::Runs(entry) => table.entries.push(entry),
+            Row::Runs(entry) | Row::Zombie(entry) => table.entries.push(entry),
             Row::Exited => table.exited.push(pid),
             Row::Unreadable => table.unreadable += 1,
         }
@@ -731,6 +747,9 @@ pub struct Claims {
     /// readable or not, of unknown descent ([`Kin::Unknown`]). They cannot be attributed, so they are never signalled; while any is
     /// alive the tree is **not** confirmed dead (H3).
     pub unattributed: Vec<Identity>,
+    /// Those of the others who are proven to be somebody else's ([`crate::common::scan::proven_stranger`]), or are older than
+    /// the attempt.
+    pub strangers: HashSet<Pid>,
 }
 
 /// Applies `claim` without evidence of descent. Reports also the processes whose token could not be read
@@ -794,6 +813,8 @@ pub fn collect_claims_with(
         } else {
             if claim.uid.is_some_and(|u| u != e.uid) {
                 open.push((e, None));
+            } else if claim.not_before.is_some_and(|t| e.start != StartTime(0) && e.start < t) {
+                out.strangers.insert(e.pid);
             }
             None
         };
@@ -809,7 +830,9 @@ pub fn collect_claims_with(
     }
     for (e, read) in open {
         let id = e.identity();
-        match attribute(read, ours, || kinship.kin(&id)) {
+        let mut kin = None;
+        let whose = attribute(read, ours, || *kin.insert(kinship.kin(&id)));
+        match whose {
             Attribution::Ours => {
                 claimed.insert(e.pid);
                 if e.start == StartTime(0) {
@@ -817,7 +840,11 @@ pub fn collect_claims_with(
                 }
                 out.members.push(Member { id, how_found: HowFound::Subtree });
             }
-            Attribution::NotOurs => {}
+            Attribution::NotOurs => {
+                if crate::common::scan::proven_stranger(read, ours, || kin.unwrap_or(Kin::Unknown)) {
+                    out.strangers.insert(e.pid);
+                }
+            }
             Attribution::Unknown => {
                 if claim.adopted_by.is_none_or(|k| e.ppid == k) {
                     out.unattributed.push(id);
@@ -838,6 +865,7 @@ pub fn collect_claims_with(
                 }
             }
             out.unattributed.retain(|id| !claimed.contains(&id.pid));
+            out.strangers.retain(|pid| !claimed.contains(pid));
         }
     }
     out
@@ -861,9 +889,10 @@ pub fn members_with(claim: &Claim, lineage: &crate::macos::Lineage) -> io::Resul
     let table = process_table()?;
     let mut descent = lineage.after_table();
     let found = collect_claims_with(&table.entries, claim, read_token, &mut descent);
+    let strangers = found.strangers.clone();
     let (members, complete) = judge_claims(&table, claim, found);
     // Of a list that names somebody it says nothing new: the tree is not gone.
-    let closed = !complete || !members.is_empty() || closed_by_descent(&table, &claim.tokens, claim.uid, &mut descent);
+    let closed = !complete || !members.is_empty() || closed_by_descent(&table, &strangers, &claim.tokens, claim.uid, &mut descent);
     Ok((members, complete && closed))
 }
 

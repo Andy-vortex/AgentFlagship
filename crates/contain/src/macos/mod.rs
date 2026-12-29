@@ -106,7 +106,7 @@ pub(crate) fn start_time(pid: Pid) -> io::Result<Option<StartTime>> {
 pub(crate) fn row(pid: Pid) -> Row<ProcEntry> {
     let Ok(raw) = raw_pid(pid) else { return Row::Unreadable };
     match bsdinfo(raw) {
-        Ok(info) => Row::Runs(ProcEntry {
+        Ok(info) => Row::of(ProcEntry {
             pid,
             ppid: info.pbi_ppid,
             pgid: info.pbi_pgid,
@@ -118,7 +118,7 @@ pub(crate) fn row(pid: Pid) -> Row<ProcEntry> {
         }),
         Err(e) if gone(&e) => Row::Exited,
         Err(_) => match shortinfo(raw) {
-            Ok(info) => Row::Runs(ProcEntry {
+            Ok(info) => Row::of(ProcEntry {
                 pid,
                 ppid: info.pbsi_ppid,
                 pgid: info.pbsi_pgid,
