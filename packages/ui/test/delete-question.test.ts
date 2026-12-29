@@ -6,7 +6,7 @@ import { after, beforeEach, test } from 'node:test';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import React from 'react';
 import type { SessionHasWork, SessionSummary } from '@agent-office/shared';
-import { User, openMiniPage, settle, type PageElement } from './fixtures/miniPage.ts';
+import { PageEvent, User, openMiniPage, settle, type PageElement } from './fixtures/miniPage.ts';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 Object.defineProperty(globalThis, 'localStorage', {
@@ -167,10 +167,31 @@ test('a new list for the same conversation is read first too, by the keyboard as
   // Pressed too early and let go in time is too early.
   await user.down(' ');
   await read();
+  await user.keep(' ', true);
   await user.up(' ');
   assert.deepEqual([waiting(), agreed(), must('delete-confirm').getAttribute('aria-disabled')], [1, [], 'false']);
   await user.tap('Enter');
   assert.deepEqual(agreed(), [['b', 's2']]);
+});
+
+test('in a window that nobody sees the time to read does not pass', async () => {
+  const look = async (state: string) => {
+    Object.defineProperty(document, 'visibilityState', { configurable: true, value: state });
+    document.dispatchEvent(new PageEvent('visibilitychange'));
+    await settle();
+  };
+  await look('hidden');
+  try {
+    await ask({ id: 'b', title: '乙', left: left() });
+    await user.mouse(must('delete-confirm'));
+    assert.deepEqual([waiting(), agreed()], [1, []], 'not shown yet');
+    await look('visible');
+    await user.mouse(must('delete-confirm'));
+    assert.deepEqual([waiting(), agreed()], [1, []], 'only just shown');
+    await read();
+    await user.mouse(must('delete-confirm'));
+    assert.deepEqual([waiting(), agreed()], [0, [['b', 's1']]]);
+  } finally { await look('visible'); }
 });
 
 test('a folder that was not seen as a whole is not said to be empty, nor to go', async () => {
@@ -192,6 +213,11 @@ test('while the kernel deletes, the toast says so and offers no way back', async
   await settle();
   assert.match(must('undo-delete-toast').textContent, /正在删除「乙」.*本地服务还在删，没有做完，现在拦不住了/);
   assert.equal(part('undo-delete') === null, true);
+  // It did not answer when it was asked again: that it still deletes is not known then.
+  store.setState({ pendingDeletes: store.getState().pendingDeletes.map((p: any) => ({ ...p, silent: true })) });
+  await settle();
+  assert.match(must('undo-delete-following').textContent, /现在问不到它，不知道删完没有/);
+  assert.doesNotMatch(must('undo-delete-following').textContent, /还在删，没有做完/);
   store.setState({ pendingDeletes: [] });
 });
 

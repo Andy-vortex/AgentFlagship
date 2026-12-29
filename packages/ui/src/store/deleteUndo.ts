@@ -51,6 +51,8 @@ export interface PendingDelete {
   committing?: boolean;
   /** No answer came, or another request was first, and the kernel says that it is deleting. */
   following?: boolean;
+  /** The last time it was asked, the kernel did not answer. */
+  silent?: boolean;
   wasActive: boolean;
   /** The conversation the screen moved to when the deleted one was open. */
   fallbackId?: string;
@@ -264,6 +266,7 @@ export const createDeleteUndoSlice: StateCreator<OfficeStoreState, [], [], Delet
       const now = current();
       if (!now) return;
       if (typeof known === 'object') return void await finish(id, titleOf(now.session), known.gone);
+      patch(id, { silent: known === 'unknown' });
       if (known === 'deleting') return look(0);
       if (known === 'unknown' && silent + 1 < SILENT_TIMES) return look(silent + 1);
       drop(id);

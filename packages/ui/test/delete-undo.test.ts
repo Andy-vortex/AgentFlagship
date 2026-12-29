@@ -295,8 +295,10 @@ test('delete: it was being deleted and the kernel is silent → nobody says that
   says(null, true, 'silent');
   await state().deleteSession('b');
   await pass(UNDO_DELETE_MS);
+  const silent = () => state().pendingDeletes.map((p: any) => !!p.silent);
+  assert.deepEqual(silent(), [false]);
   for (let n = 0; n < 2; n++) await pass(RECHECK_DELETE_MS);
-  assert.deepEqual([ids(), state().errorBanner], [['a', 'c'], null], 'asked more than once');
+  assert.deepEqual([ids(), state().errorBanner, silent()], [['a', 'c'], null, [true]], 'asked more than once');
   await pass(RECHECK_DELETE_MS);
   assert.deepEqual(ids(), ['a', 'b', 'c']);
   assert.match(state().errorDetail.hint, /没能确认是否已经删除/);
