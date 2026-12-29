@@ -55,7 +55,11 @@ async fn read(State(state): State<Shared>) -> ApiResult<Response> {
 
 /// The stored organization as `OrgSnapshot`.
 pub(super) async fn current(state: &Shared, enforceable: bool) -> ApiResult<Value> {
-    let agents = agents(state).await?;
+    // Reads the sessions too, as they say who leads.
+    let agents = match agents(state).await {
+        Ok(agents) => agents,
+        Err(error) => return state.db.call(move |conn| Err(unreadable::without_needs(conn, enforceable, error))).await,
+    };
     let read = move |conn: &mut Connection| {
         let stored = unreadable::load(conn, enforceable)?;
         let old = known::old_rows(&stored.draft, &ids(&agents));
@@ -112,8 +116,8 @@ pub(super) async fn edit(state: &Shared, bytes: &[u8], enforceable: bool) -> Api
     };
     let off = enforceable && !request.draft.enforced;
     let agents = match agents(state).await {
-        // The switch can go off without the list of members, which is the only thing missing here.
-        Err(error) if off => return Err(state.db.call(|conn| Ok(unreadable::without_members(conn))).await?.unwrap_or(error)),
+        // The switch can go off without what is missing here.
+        Err(error) if off => return state.db.call(move |conn| Err(unreadable::off_without_needs(conn, enforceable, error))).await,
         agents => agents?,
     };
     let renamed = known::recognize(&mut request.draft.members, &ids(&agents));

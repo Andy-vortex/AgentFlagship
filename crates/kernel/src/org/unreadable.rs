@@ -13,6 +13,7 @@ use serde_json::{Value, json};
 use super::duty_block::{clean, hidden};
 use super::known;
 use super::model::{self, Duties, Grants, Limits};
+use super::needs;
 use super::store::{self, Org, OrgError};
 use super::switched_off::{self, Note, Rule};
 use crate::error::{ApiError, ApiResult};
@@ -23,9 +24,11 @@ use crate::world::validate::{is_allowed_at, is_emoji};
 pub const CODE: &str = "ORG_UNREADABLE";
 /// What a session is told.
 pub const REFUSED: &str = "组织架构的数据读不出来，所以没有放行。在“设置 → 团队 → 组织架构”里能看到坏在哪里，也能关掉限制。";
-/// What a session is told when the organization can be read, but not the list of the members the user added: the
-/// settings do not open then either, so they are not named as the place where it can be seen.
-pub const REFUSED_WITHOUT_MEMBERS: &str = "自建成员的名单读不出来，分不清谁是谁，所以没有放行。要先把数据库文件修好，或者换回完好的一份；组织架构页还开着的话，也可以在那里点“关掉限制…”。";
+/// What a session is told when the organization can be read, but not the list of the members the user added.
+pub const REFUSED_WITHOUT_MEMBERS: &str =
+    "自建成员的名单读不出来，分不清谁是谁，所以没有放行。在“设置 → 团队 → 组织架构”里能看到坏在哪里，也能单独关掉限制。";
+/// 409 of the page alone: the organization can be read, and something else the page is made of cannot ([`needs`]).
+pub const NEEDS_CODE: &str = "ORG_NEEDS_UNREADABLE";
 /// 409 of the same when the data was not reached this time, which says nothing about the data.
 pub const NOT_READ_CODE: &str = "ORG_NOT_READ";
 /// What a session is told then. Nothing is allowed either.
@@ -130,15 +133,40 @@ pub fn load(conn: &Connection, enforceable: bool) -> ApiResult<Org> {
         let what =
             if disk { "一连几次都没能从磁盘上读到，可能是磁盘或数据库文件坏了".into() } else { damage(conn) };
         told.message = format!("组织架构的数据读不出来：{what}。");
-        // A switch that cannot be read counts as on, as it does for whoever asks for permission.
-        let on = limits_hold(conn).unwrap_or(true);
-        let told = told.with("limits", if on && enforceable { "on" } else { "off" });
-        let told = if on && enforceable { told.with("readable", readable(conn)) } else { told };
-        match switched_off::read(conn) {
-            Some(note) => told.with("switchedOff", json!(note)),
-            None => told,
-        }
+        with_limits(conn, enforceable, told)
     })
+}
+
+/// `OrgUnreadable`: how the limits are, whatever else cannot be read.
+fn with_limits(conn: &Connection, enforceable: bool, told: ApiError) -> ApiError {
+    // A switch that cannot be read counts as on, as it does for whoever asks for permission.
+    let on = limits_hold(conn).unwrap_or(true) && enforceable;
+    let told = told.with("limits", if on { "on" } else { "off" });
+    let told = if on { told.with("readable", readable(conn)) } else { told };
+    match switched_off::read(conn) {
+        Some(note) => told.with("switchedOff", json!(note)),
+        None => told,
+    }
+}
+
+/// `error` kept the page from being made, and not for the organization. It is told what cannot be read and why, and
+/// how the limits are all the same. An organization that cannot be read either comes first, as [`load`] tells it.
+pub fn without_needs(conn: &Connection, enforceable: bool, error: ApiError) -> ApiError {
+    let missing = needs::missing(conn);
+    match load(conn, enforceable) {
+        Err(told) if is_passing(&told) => told,
+        Err(mut told) => {
+            told.message.push_str(&format!("另外，{missing}。"));
+            told
+        }
+        Ok(org) => {
+            let nobody = org.draft.enforced && enforceable && known::twins(conn).is_err();
+            let nobody = if nobody { "限制开着，又分不清谁是谁，所以现在对谁都不放行。" } else { "" };
+            let mut told = error.retold(format!("组织架构本身读得出来，但这一页还要用到别的数据：{missing}。{nobody}"), NEEDS_CODE);
+            told.status = StatusCode::CONFLICT;
+            with_limits(conn, enforceable, told)
+        }
+    }
 }
 
 /// `OrgReadable`: each part, read by itself.
@@ -199,7 +227,7 @@ pub fn switch_off(conn: &mut Connection) -> ApiResult<()> {
     match store::load(&tx) {
         Ok(org) if !org.draft.members.iter().any(|m| org.draft.is_lost(m)) => {
             was_read();
-            if let Some(told) = without_members(&tx) {
+            if let Some(told) = needs::unread(&tx).and_then(|missing| not_reached(&tx, &missing)) {
                 return Err(told);
             }
             let why = "组织架构现在读得出来，也没有人的职位找不到，这次没有改动。请刷新后在页面里开关限制。";
@@ -218,14 +246,35 @@ pub fn switch_off(conn: &mut Connection) -> ApiResult<()> {
     }
 }
 
-/// While limits hold, the organization can be read and the list of the members the user added cannot, nobody is let
-/// through: what the user is told who wants the limits off and did not ask for the switch alone.
-pub fn without_members(conn: &Connection) -> Option<ApiError> {
+/// While limits hold, the organization can be read and something else the page needs cannot (`missing`): what the user
+/// is told who wants the limits off and did not ask for the switch alone.
+fn not_reached(conn: &Connection, missing: &str) -> Option<ApiError> {
     if !limits_hold(conn).is_ok_and(|on| on) || store::load(conn).is_err() {
         return None;
     }
-    let error = known::twins(conn).err()?;
-    Some(if is_busy(&error) { refused(error) } else { conflict(error, WITHOUT_MEMBERS, SWITCH_NOT_REACHED_CODE) })
+    Some(match known::twins(conn) {
+        Err(error) => without_members(error),
+        Ok(_) => {
+            let told = format!(
+                "限制没有关掉，仍在生效：{missing}，这一页的改动因此存不下；组织架构本身读得出来。关总开关用不着这些，可以在组织架构页上方点“单独关掉限制…”。"
+            );
+            ApiError::conflict(told, Some(SWITCH_NOT_REACHED_CODE))
+        }
+    })
+}
+
+/// The list of members itself: nobody is let through without it. One that is only busy is not told as damaged.
+pub(super) fn without_members(error: rusqlite::Error) -> ApiError {
+    if is_busy(&error) { refused(error) } else { conflict(error, WITHOUT_MEMBERS, SWITCH_NOT_REACHED_CODE) }
+}
+
+/// A save that was to switch the limits off did not come to the organization, for `error`. Off already, it is told as
+/// it is; an organization that cannot be read either has its own way out.
+pub fn off_without_needs(conn: &Connection, enforceable: bool, error: ApiError) -> ApiError {
+    if limits_hold(conn).is_ok_and(|on| !on) {
+        return error;
+    }
+    not_reached(conn, &needs::missing(conn)).unwrap_or_else(|| without_needs(conn, enforceable, error))
 }
 
 /// The other half of the way out, for a switch that takes no writing. The user confirms it apart from

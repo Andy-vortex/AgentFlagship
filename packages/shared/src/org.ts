@@ -554,10 +554,11 @@ export const ORG_ERROR_CODES = [
   'ORG_NOT_READY',             // 409, enforcing with unacknowledged error diagnostics
   'ORG_PAY_NOT_CONFIRMED',     // 409, with `payDifferences`: a stored salary multiplier would change without its row in `payChanges`
   'ORG_UNREADABLE',            // 409, the stored data is damaged; the organization's own routes add `limits`: 'on' (nobody is let through; with `readable`) or 'off', and `switchedOff` as in OrgSnapshot
+  'ORG_NEEDS_UNREADABLE',      // 409 of getOrg and putOrg: the organization can be read, and something else its page is made of cannot (the members, their connections, the sessions); `error` says what and why, and `limits`, `readable` and `switchedOff` are there as with ORG_UNREADABLE
   'ORG_NOT_READ',              // 409, the stored data was not reached this time (locked, or its file does not open): try again; ORG_UNREADABLE once the disk failed several times in a row
   'ORG_NOT_SWITCHED_OFF',      // 409 of switchOffOrg and putOrg: the database takes no writing at all, so the limits are as they were
   'ORG_SWITCH_DAMAGED',        // 409 of the same: only the table of the switch takes none; switchOffOrg with `?repair=true` helps
-  'ORG_SWITCH_NOT_REACHED',    // 409 of the same: the limits still hold because of something else than the switch (the list of members does not read, a save failed elsewhere); `error` says what, and switchOffOrg with `?repair=true` asks for the switch alone
+  'ORG_SWITCH_NOT_REACHED',    // 409 of the same: the limits still hold because of something else than the switch (what the page needs beside the organization does not read, a save failed elsewhere); `error` says what, and switchOffOrg with `?repair=true` asks for the switch alone
   'ORG_SWITCH_NOT_MENDED',     // 409 of `?repair=true`: that did not work, and nothing was changed; `error` says what is in the way
   'ORG_POSITION_LOST',         // 409, a plan is approved whose run needs a member whose position is not there any more; the card still waits
   'MEMBER_NOT_FOUND',          // 404, GET effective for an unknown id

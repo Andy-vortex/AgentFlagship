@@ -539,6 +539,33 @@ describe('the organization', { skip }, () => {
     }
   });
 
+  it('says how the limits are, and lets them go off, while a page of a member cannot be read', async t => {
+    let kernel = await startFlowKernel(t);
+    await kernel.stop();
+    const db = new DatabaseSync(dbPath(kernel.home));
+    const { page_size: size } = db.prepare('PRAGMA page_size').get() as { page_size: number };
+    db.exec(`INSERT INTO providers (id, name, type, base_url, api_key, updated_at) VALUES ('p', 'P', 'openai-compatible', 'http://127.0.0.1:9', '', 1);
+      INSERT INTO custom_agents (id, name, display_name, provider_id, model_id, system_prompt, created_at) VALUES ('mine', 'mine', 'M', 'p', 'm', '${'Q'.repeat(40_000)}', 1);
+      UPDATE org_settings SET enforced = 1; PRAGMA wal_checkpoint(TRUNCATE)`);
+    db.close();
+    // The pages that carry on the long text, and none of a table.
+    const file = readFileSync(dbPath(kernel.home));
+    for (let at = 0; at < file.length; at += size) if (file.subarray(at + 4, at + 64).every(byte => byte === 0x51)) file.fill(0xff, at, at + 4);
+    writeFileSync(dbPath(kernel.home), file);
+    kernel = await startFlowKernel(t, { reuse: { root: kernel.root, home: kernel.home, workspace: kernel.workspace } });
+    const told = async () => {
+      const got = await kernel.api<any>('GET /api/org');
+      assert.deepEqual([got.status, got.body.code], [409, 'ORG_NEEDS_UNREADABLE']);
+      assert.match(got.body.error, /自建成员的资料.*读不出来.*错误码 SQLITE_CORRUPT/);
+      return got.body;
+    };
+    assert.equal('switchedOff' in await told(), false);
+    assert.equal((await switchOff(kernel)).body.code, 'ORG_SWITCH_NOT_REACHED');
+    assert.equal((await kernel.api<any>('POST /api/org/switch-off', { query: { repair: 'true' } })).status, 204);
+    const after = await told();
+    assert.deepEqual([after.limits, after.switchedOff.repaired], ['off', true]);
+  });
+
   it('never takes two members for one whose ids differ in case, and says which one to change', async t => {
     const w = { kernel: await startFlowKernel(t) };
     const made = await w.kernel.api<any>('POST /api/providers', { body: { name: 'P', type: 'openai-compatible', baseUrl: 'http://127.0.0.1:9', apiKey: 'sk-stub-not-a-real-key', models: ['m'], selectedModel: 'm' } });

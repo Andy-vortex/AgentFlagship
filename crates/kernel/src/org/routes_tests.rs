@@ -827,6 +827,10 @@ async fn that_the_limits_went_off_with_a_rule_lost_stays_told() {
     let (status, answer, event) = put(&state, &body, true).await;
     assert_eq!((status, &answer["switchedOff"]), (StatusCode::OK, &told));
     assert_eq!(event.unwrap()["org"]["switchedOff"], told);
+    let file = routes::export_file(&state, true).await.unwrap();
+    let import = json!({ "revision": stored(&state).await.revision, "file": file.to_string() });
+    let (status, answer, _) = bring_in(&state, import.to_string().as_bytes(), true).await.unwrap();
+    assert_eq!((status, &answer["switchedOff"]), (StatusCode::OK, &told), "{answer}");
     let mut body = request(&state).await;
     body["enforced"] = json!(true);
     body["acknowledge"] = json!(super::diagnose::SEVERITY.map(|(code, _)| code));

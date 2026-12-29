@@ -210,14 +210,36 @@ test('the limits went off with rules that could not be read: that stays told, ov
     assert.match(at('org-switched-off').textContent, says);
     assert.doesNotMatch(at('org-switched-off').textContent, not);
   }
+  // Seen, it is folded up and never gone: one line with signs and words, which opens it again.
   await press('org-switched-off-seen');
   assert.equal(shown('org-switched-off'), false);
+  assert.match(at('org-switched-off-again').textContent, /职位限制关着，关掉时有 1 条全公司规则没读出来，要重新核对：看是哪几条/);
+  assert.match(at('org-switched-off-again').querySelectorAll('svg')[0].getAttribute('class')!, /triangle-alert/);
+  assert.equal(document.activeElement === at('org-switched-off-again'), true, 'the focus is not lost with the button');
+  await press('org-switched-off-again');
+  assert.match(at('org-switched-off').textContent, /“复核人的职级要高过所有干活的人”当时读不出来/);
+  await press('org-switched-off-seen');
   useOrgStore.getState().receive({ ...stored, revision: stored.revision + 2 });
   await settle();
-  assert.equal(shown('org-switched-off'), false, 'seen once');
+  assert.deepEqual([shown('org-switched-off'), shown('org-switched-off-again')], [false, true], 'seen once');
   useOrgStore.setState({ switchedOff: { at: 2000, repaired: false, rulesLost: ['subtreeDispatch'] } });
   await settle();
   assert.match(at('org-switched-off').textContent, /你在数据读不出来时关掉的/, 'another time is told anew');
+  await press('org-switched-off-seen');
+  // The clock of the machine was set back in between.
+  useOrgStore.setState({ switchedOff: { at: 1500, repaired: true, rulesLost: [] } });
+  await settle();
+  assert.equal(shown('org-switched-off'), true, 'an earlier time is another one too');
+  // While nobody knows how the limits are, nothing says that they are off, folded or not.
+  for (const seen of [false, true]) {
+    if (seen) await press('org-switched-off-seen');
+    useOrgStore.setState({ switchProblem: { wanted: 'off', now: 'unknown', error: Object.assign(new Error('x'), { code: 'INTERNAL_ERROR' }) } });
+    await settle();
+    assert.deepEqual([shown('org-switched-off'), shown('org-switched-off-again')], [false, false]);
+    useOrgStore.setState({ switchProblem: null });
+    await settle();
+  }
+  assert.match(at('org-switched-off-again').textContent, /职位限制关着：看是什么时候、怎么关掉的/);
 });
 
 test('data that is still damaged once the limits are off: the page for it tells the same', async () => {
@@ -234,6 +256,8 @@ test('before the limits of damaged data go off, the question says what can be re
   for (const [readable, says, not] of [
     [{ ...all5, positions: false }, [/读得出的：总开关、全公司规则、部门、谁担任什么和个人上限。读不出的：职位和它们的权限。/, /两条规则照原样留着/, /设好的权限还在不在、全不全，现在不知道/], /会留着。/],
     [{ ...all5, switch: false, rules: false }, [/读不出的：总开关、全公司规则。/, /原来是开是关不知道；.*两条都记成关着，以后要你重新核对/, /设好的权限读得出来，会留着/], /照原样/],
+    [{ ...all5, members: false }, [/读得出的：总开关、全公司规则、职位和它们的权限、部门。读不出的：谁担任什么和个人上限。/, /现在不知道/], /会留着。/],
+    [{ ...all5, departments: false }, [/读不出的：部门。/], /读不出的：[^。]*谁担任什么/],
     [all5, [/没有查出读不出的是哪一部分/], /读不出的：/],
     [undefined, [/哪些还读得出也不知道/, /两条规则读不出来/, /现在不知道/], /会留着。|照原样/],
   ] as const) {
@@ -249,7 +273,7 @@ test('before the limits of damaged data go off, the question says what can be re
     for (const one of says) assert.match(asked, one);
     assert.doesNotMatch(asked, not);
     assert.match(asked, /正在做的任务也立刻不受限制/);
-    assert.ok(at('org-enforce-cancel').hasAttribute('data-autofocus'));
+    assert.deepEqual(['cancel', 'confirm'].map((id) => at(`org-enforce-${id}`).hasAttribute('data-autofocus')), [true, false]);
     app.render(null);
     await settle();
   }
@@ -283,9 +307,61 @@ test('something else than the switch is in the way: it is said what, and the swi
   }
 });
 
+const NEEDS = (limits: 'on' | 'off', more = {}) => refuse(409, {
+  error: '组织架构本身读得出来，但这一页还要用到别的数据：自建成员的名单读不出来（数据库文件里存它的地方坏了，错误码 SQLITE_CORRUPT）。', code: 'ORG_NEEDS_UNREADABLE', limits, ...more,
+});
+
+test('the list of members stays unreadable all along: switched off alone, the page says that it is off, and tells the note', async () => {
+  for (const reloaded of [false, true]) {
+    await open({ lost: false });
+    let on = true;
+    readBack = () => NEEDS(on ? 'on' : 'off', on ? {} : { switchedOff: { at: reloaded ? 5000 : 4000, repaired: true, rulesLost: [] } });
+    write = (path) => {
+      if (!path.endsWith('?repair=true')) return refuse(409, { error: '限制没有关掉，仍在生效：自建成员的名单读不出来。', code: 'ORG_SWITCH_NOT_REACHED' });
+      on = false;
+      return new Response(null, { status: 204 });
+    };
+    let button = 'org-switch-repair';
+    if (reloaded) {
+      // The page is opened while it cannot be made: what, why and the way out are all there.
+      button = 'org-unreadable-off';
+      const first = readBack;
+      setOrgAdapter(createHttpOrgAdapter(async (path: string, init?: RequestInit) => {
+        if (init?.method && init.method !== 'GET') { sent.push(`${init.method} ${path}`); return write(path, false); }
+        return path === '/api/org' ? first() : refuse(200, { presets: [] });
+      }, true));
+      app.render(null);
+      await settle();
+      useOrgStore.getState().reset();
+      app.render(React.createElement(OrgSettingsTab));
+      await settle();
+    } else {
+      await press('org-enforce-toggle');
+      await press('org-enforce-confirm');
+      assert.match(at('org-switch-problem').textContent, /^没有关掉：刚刚重新读过，职位限制现在仍然开着。原因：/);
+      assert.doesNotMatch(all(), /不知道/);
+      assert.equal(shown('org-unreadable-off'), false, 'the same way out is offered once');
+    }
+    assert.match(at('org-unreadable').textContent, /^有别的数据读不出来，组织架构这一页打不开.*自建成员的名单读不出来（.*错误码 SQLITE_CORRUPT）/);
+    assert.match(at('org-unreadable-limits').textContent, /^限制正开着，仍在生效。/);
+    const before = sent.length;
+    await press(button);
+    assert.equal(at(button).textContent, '单独关掉限制…');
+    assert.match(at('org-enforce-dialog').textContent, /^单独关掉职位限制？/);
+    assert.deepEqual(['cancel', 'confirm'].map((id) => at(`org-enforce-${id}`).hasAttribute('data-autofocus')), [true, false]);
+    assert.equal(sent.length, before, 'nothing is sent before the yes');
+    await press('org-enforce-confirm');
+    assert.deepEqual(sent.slice(before), ['POST /api/org/switch-off?repair=true']);
+    assert.deepEqual([shown('org-enforce-dialog'), shown('org-switch-problem'), shown('org-unreadable-off')], [false, false, false]);
+    assert.match(at('org-switched-off').textContent, /^职位限制现在是关着的：/);
+    assert.match(at('org-unreadable-limits').textContent, /^限制没有生效，/);
+    assert.doesNotMatch(all(), /不知道|没有确认/);
+  }
+});
+
 test('a long name of what is in the way is on the page to its last letter', async () => {
   await open();
-  const name = `${'长'.repeat(199)}尾`;
+  const name = `${'长'.repeat(399)}尾`;
   const why = `限制没有关掉，仍在生效：开关没有修好，什么都没有改。数据库里的视图“${name}”本身有错。`;
   write = (path) => (path.endsWith('?repair=true') ? refuse(409, { error: why, code: 'ORG_SWITCH_NOT_MENDED' }) : STUCK());
   await press('org-enforce-toggle');

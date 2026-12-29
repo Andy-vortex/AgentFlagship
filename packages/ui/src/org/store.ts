@@ -61,7 +61,7 @@ export interface OrgStoreState {
   status: OrgStatus;
   org: OrgSnapshot | null;
   error: KernelError | null;
-  /** The stored data is damaged (then `org` is null): whether its limits hold everybody up now. */
+  /** The stored data, or something else the page needs, is damaged (then `org` is null, and `error` says which): whether the limits hold now. */
   unreadable: 'on' | 'off' | null;
   /** Of the damaged data while its limits hold: which parts can be read. Null: nobody said. */
   readable: OrgReadable | null;

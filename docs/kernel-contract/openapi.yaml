@@ -1346,7 +1346,7 @@ paths:
         "403":
           $ref: "#/components/responses/Forbidden"
         "409":
-          description: "The stored organization is damaged and cannot be read. error says where; limits is on while its limits let nobody through (then readable says which parts can be read), off while nothing is enforced."
+          description: "The stored organization is damaged and cannot be read. error says where; limits is on while its limits let nobody through (then readable says which parts can be read), off while nothing is enforced. With ORG_NEEDS_UNREADABLE the organization itself can be read, and something else the page is made of cannot (the members, their connections, the sessions): error says what and why, with the code of the database, and limits, readable and switchedOff tell the switch all the same."
           content:
             "application/json":
               schema:
@@ -1355,6 +1355,7 @@ paths:
                   - $ref: "#/components/schemas/OrgUnreadable"
                 x-codes:
                   - "ORG_UNREADABLE"
+                  - "ORG_NEEDS_UNREADABLE"
                   - "ORG_NOT_READ"
         "500":
           $ref: "#/components/responses/InternalError"
@@ -1446,6 +1447,7 @@ paths:
                   - "ORG_SWITCH_NOT_REACHED"
                   - "REVISION_CONFLICT"
                   - "ORG_UNREADABLE"
+                  - "ORG_NEEDS_UNREADABLE"
                   - "ORG_NOT_READ"
         "500":
           $ref: "#/components/responses/InternalError"
@@ -8267,7 +8269,7 @@ components:
         - "sortOrder"
     OrgUnreadable:
       type: "object"
-      description: "With code ORG_UNREADABLE only."
+      description: "With code ORG_UNREADABLE or ORG_NEEDS_UNREADABLE only."
       properties:
         limits:
           enum:

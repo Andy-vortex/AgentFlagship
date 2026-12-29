@@ -32,7 +32,7 @@ export type OrgApiError =
 interface OrgFailureMore {
   path?: string;
   problems?: OrgProblem[];
-  /** The stored data is damaged: whether its limits hold; with 'on', which parts can be read. */
+  /** The stored data, or something else the page needs, is damaged: whether the limits hold; with 'on', which parts can be read. */
   limits?: 'on' | 'off';
   readable?: OrgReadable;
   switchedOff?: OrgSwitchedOff;
@@ -102,7 +102,7 @@ async function readError(res: Response): Promise<OrgApiError> {
   return failed(kernelHttpError(res.status, body, ''), {
     ...(typeof body?.path === 'string' ? { path: body.path } : {}),
     // What is not said is taken for the worse: then the way out is offered.
-    ...(code === 'ORG_UNREADABLE' ? { limits: body?.limits === 'off' ? 'off' : 'on' } : {}),
+    ...(code === 'ORG_UNREADABLE' || code === 'ORG_NEEDS_UNREADABLE' ? { limits: body?.limits === 'off' ? 'off' : 'on' } : {}),
     ...(body?.readable && typeof body.readable === 'object' ? { readable: body.readable as OrgReadable } : {}),
     ...(body?.switchedOff && typeof body.switchedOff === 'object' ? { switchedOff: body.switchedOff as OrgSwitchedOff } : {}),
     ...(Array.isArray(body?.problems) ? { problems: (body.problems as OrgProblem[]).filter((p) => typeof p?.path === 'string' && typeof p.message === 'string') } : {}),

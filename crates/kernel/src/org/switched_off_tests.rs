@@ -81,6 +81,15 @@ fn switching_off_tells_only_what_it_lost() {
     assert_eq!(told(&conn), None);
 }
 
+// Mending where the row is gone writes another one, and the rules that went with it are told as lost.
+#[test]
+fn mending_a_switch_whose_row_is_gone_tells_what_was_lost() {
+    let (_dir, mut conn) = enforced("org-told-mended-gone");
+    conn.execute_batch(&format!("{RULES}; DELETE FROM org_settings")).unwrap();
+    repair_switch(&mut conn).unwrap();
+    assert_eq!((rules(&conn), told(&conn)), ((false, false), Some((true, BOTH.to_vec()))));
+}
+
 // Mending tries the plain write first, as its question says: a switch that takes it is written where it is, with nothing
 // set aside and the rules as they were.
 #[test]

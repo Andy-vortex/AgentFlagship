@@ -38,6 +38,9 @@ Importing an organization (settings, 组织架构): what the yes is bound to. In
      that the limits still hold, until the user tries again.
  19. A save whose answer is lost on the way back: the page reads again and says that it is stored, that it is not, or, when
      nothing can be read, that nobody knows; then reading again is offered. The save is sent once each time.
+ 22. A broken page in the file of what the page needs beside the organization (the long text of a member, the members, their
+     connections, the sessions): what cannot be read and why is said, and whether the limits hold; they go off by a button and
+     a yes, never by Enter alone, and then the page says that they are off, also after a reload.
 """
 import json, os, re, shutil, socket, sqlite3, subprocess, sys, tempfile
 from pathlib import Path
@@ -1190,11 +1193,118 @@ with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_
         box = told.bounding_box()
         assert box['x'] >= 0 and box['x'] + box['width'] <= 390, box
         page.set_viewport_size({'width': 1440, 'height': 900})
-        tid('org-switched-off-seen').click()
+        # Seen, it is one line that opens it again, by keyboard too, and it is still there after a reload.
+        again = tid('org-switched-off-again')
+        tid('org-switched-off-seen').focus()
+        page.keyboard.press('Enter')
         expect(told).to_have_count(0)
+        expect(again).to_be_focused()
         open_org()
         expect(told).to_have_count(0)
+        expect(again).to_contain_text('有 2 条全公司规则没读出来，要重新核对')
+        expect(again.locator('svg')).to_have_count(2)
+        shots_of('org-switched-off-again', again)
+        again.click()
+        expect(told).to_contain_text('当时读不出来，已经记成关着')
+        tid('org-switched-off-seen').click()
         print('PASS a switch that takes no writing is told as still on, and goes off once its repair is confirmed', flush=True)
+
+        # 22. Something else the page needs is broken in the file, a page of it each time: the page says what and why, and how
+        # the limits are; they go off by a button and a yes, and then it says that they are off. Open meanwhile, and loaded anew.
+        history = next(Path(tmp).rglob('history.db'))
+        # Nobody's position is gone any more, and no two ids are alike: the page switches the limits by its save.
+        by_hand("DELETE FROM org_members; UPDATE custom_agents SET id = 'mine', system_prompt = '" + 'Q' * 40000 + "' WHERE id = 'Codex'")
+
+        def is_on():
+            db = sqlite3.connect(history, timeout=10)
+            on = db.execute('SELECT enforced FROM org_settings').fetchone()[0] == 1
+            db.close()
+            return on
+
+        def broken(what):
+            by_hand('PRAGMA wal_checkpoint(TRUNCATE)')
+            db = sqlite3.connect(history, timeout=10)
+            size = db.execute('PRAGMA page_size').fetchone()[0]
+            root_page = None if what == 'prompt' else db.execute('SELECT rootpage FROM sqlite_master WHERE name = ?', (what,)).fetchone()[0]
+            db.close()
+            whole = {}
+            with open(history, 'r+b') as file:
+                data = file.read()
+                for at in range(0, len(data), size):
+                    if at == (root_page - 1) * size if root_page else data[at + 4:at + 64] == b'Q' * 60:
+                        whole[at] = data[at:at + size]
+                        file.seek(at)
+                        file.write(b'\xff' * (4 if what == 'prompt' else size))
+            assert whole, what
+            # Another connection writes, so the kernel reads the file anew.
+            by_hand('UPDATE org_settings SET enforced = 1')
+            return whole
+
+        def mended(whole):
+            by_hand('PRAGMA wal_checkpoint(TRUNCATE)')
+            with open(history, 'r+b') as file:
+                for at, data in whole.items():
+                    file.seek(at)
+                    file.write(data)
+            by_hand('UPDATE org_settings SET revision = revision + 1')
+
+        def as_it_would(route):
+            # This build enforces nothing: what the kernel says of what cannot be read is its own, `limits` is that of one that would.
+            if route.request.method == 'PUT':
+                return route.fulfill(status=409, json={'error': '限制没有关掉，仍在生效：自建成员的资料读不出来。', 'code': 'ORG_SWITCH_NOT_REACHED'})
+            answer = route.fetch()
+            body = answer.json()
+            route.fulfill(response=answer, json={**body, 'enforced': is_on()} if answer.ok else {**body, 'limits': 'on' if is_on() else 'off'})
+
+        def look_again():
+            page.goto(url, wait_until='domcontentloaded'); connect(page, tmp)
+            page.wait_for_timeout(1500)
+            page.keyboard.press('Control+,')
+            tid('settings-tab-org').click()
+
+        unread, limits, posts = tid('org-unreadable'), tid('org-unreadable-limits'), []
+        page.on('request', lambda r: posts.append(r.url.split('/api/')[1]) if '/api/org' in r.url and r.method != 'GET' else None)
+        page.route('**/api/org', as_it_would)
+        for what, name, opened in (('prompt', '自建成员的资料', True), ('prompt', '自建成员的资料', False), ('custom_agents', '自建成员的名单', False),
+                                   ('providers', '接入商的设置', False), ('sessions', '对话列表', False)):
+            by_hand('UPDATE org_settings SET enforced = 1')
+            if opened:
+                open_org()
+            whole = broken(what)
+            posts.clear()
+            if opened:
+                tid('org-enforce-toggle').click()
+                tid('org-enforce-confirm').click()
+                expect(stuck).to_contain_text('没有关掉：刚刚重新读过，职位限制现在仍然开着')
+            else:
+                look_again()
+            expect(unread).to_contain_text(name)
+            expect(unread).to_contain_text('错误码 SQLITE_CORRUPT')
+            expect(limits).to_contain_text('限制正开着，仍在生效')
+            way = tid('org-switch-repair' if opened else 'org-unreadable-off')
+            expect(way).to_have_text('单独关掉限制…')
+            if not opened:
+                shots_of(f'org-needs-{what}', unread)
+            way.click()
+            expect(tid('org-enforce-cancel')).to_be_focused()
+            page.keyboard.press('Enter')
+            expect(tid('org-enforce-dialog')).to_have_count(0)
+            assert is_on() and posts == (['org'] if opened else []), (what, posts)
+            way.click()
+            tid('org-enforce-confirm').click()
+            expect(limits).to_contain_text('限制没有生效')
+            expect(told).to_contain_text('职位限制现在是关着的')
+            expect(stuck).to_have_count(0)
+            assert not is_on() and posts[-1] == 'org/switch-off?repair=true', (what, posts)
+            if opened:
+                shots_of('org-needs-off', told)
+            look_again()
+            expect(limits).to_contain_text('限制没有生效')
+            expect(told).to_have_count(1)
+            mended(whole)
+        page.unroute('**/api/org')
+        open_org()
+        print('PASS with a broken page of a member, a connection or a session the page says what, why and how the limits are, and they go off', flush=True)
 
         assert not errors, errors
     except Exception:
