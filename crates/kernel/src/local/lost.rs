@@ -32,6 +32,7 @@ use super::journal::{self, Journal, JournalOp, OpKind};
 use super::over::undone_files;
 use super::publish::{Fate, HISTORY, Place, blocking, every, files_of, names, store, text};
 use super::registry::{self, LocalProject};
+use super::said;
 use super::settle::{self, By};
 use super::undo::{hold_for, is_of, runs_of};
 use super::writeback::{Change, is_our_name};
@@ -277,6 +278,12 @@ impl Traces {
         }
         let said = files.iter().zip(WHAT).filter(|(files, _)| !files.is_empty());
         let mut out: String = said.map(|(files, what)| format!("{what}：{}。", every(files))).collect();
+        // By the number the user can find out what is in the way.
+        out.push_str(&said::sentence(
+            files[5]
+                .iter()
+                .find_map(|rel| crate::workspace_files::try_open_regular(&below(&self.root, rel)).err().as_ref().and_then(said::number_of)),
+        ));
         if !at.is_empty() {
             out.push_str(&format!("{}。", at.join("；")));
         }
@@ -476,7 +483,7 @@ pub(super) fn set_aside(place: &Place, ids: &[String]) -> Result<(), String> {
                 "读不出来的撤销记录没有挪开",
                 json!({ "project": place.project.id, "id": id, "error": error.to_string() }),
             );
-            return Err(format!("上次撤销的记录挪不开：{error}。"));
+            return Err(format!("上次撤销的记录挪不开：{}。", said::error(&error)));
         }
     }
     Ok(())

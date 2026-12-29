@@ -225,6 +225,26 @@ describe('supervisor rework loop: selective redispatch, two-level downstream, mu
     assert.equal(kernel.git('rev-parse', 'HEAD'), head);
     assert.deepEqual(events.invalid.map(e => e.message), []);
   });
+
+  // Last: the verdicts of the cases above count every review of this kernel.
+  it('names the file outside of the write scope, so that the second attempt can leave it out', { timeout: 120_000 }, async () => {
+    const right = { 'src/scoped.ts': 'export const scoped = 1;\n' };
+    kernel.setScript({
+      plan: { tasks: [task('scoped', 'src/scoped.ts')] },
+      review: { verdict: 'PASS' },
+      workers: [
+        // Only a member that is told the name does better.
+        { match: '「.vscode/stray.log」文件超出本次授权写入范围', write: right },
+        { match: '[执行单] scoped ', write: { ...right, '.vscode/stray.log': 'made by a tool\n' } },
+      ],
+    });
+    const calls = () => kernel.calls().filter(c => c.event === 'worker');
+    const before = calls().length;
+    const run = await approveNextPlan(kernel, events, sessionId);
+    const receipt = await waitForDelivery(kernel, sessionId, run, d => d.reason === 'MERGED' || d.execution === 'incomplete');
+    assert.equal(receipt.reason, 'MERGED', JSON.stringify(receipt));
+    assert.equal(calls().length - before, 2, 'one attempt with the stray file, one without');
+  });
 });
 
 describe('contract rename rework: multiple approved checks and consumer compatibility', () => {

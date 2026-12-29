@@ -19,6 +19,8 @@ use crate::repo;
 use crate::util::TestDir;
 
 const RUN: &str = "run_plan_a";
+/// The last line of a member whose run was given back to its card.
+const GIVEN_BACK: &str = "没有开始，方案回到了待批准";
 
 /// A git command of the test itself, from a place that cannot wait.
 fn git_now(dir: &Path, args: &[&str]) {
@@ -150,7 +152,9 @@ async fn works(f: &Fixture, dir: &Path, before: &Value, scene: &str) -> bool {
     let (session, threads) =
         f.state.db.call(move |conn| Ok((repo::get_session(conn, &sid)?.unwrap(), repo::list_threads(conn, &sid)?))).await.unwrap();
     assert_eq!(session["planStatus"], "AWAITING_PLAN_APPROVAL", "{scene}");
-    assert!(threads.iter().all(|t| t["status"] == "FAILED"), "{scene}: {threads:?}");
+    // Why it did not start, or that it did not. There is no candidate to look at.
+    let said = |t: &Value| t["latestLine"].as_str().is_some_and(|line| !line.is_empty() && !line.contains("候选"));
+    assert!(threads.iter().all(|t| t["status"] == "FAILED" && said(t)), "{scene}: {threads:?}");
     assert!(listed(f).await.is_empty(), "{scene}: the recovery list has it too");
     false
 }
@@ -495,5 +499,117 @@ async fn a_click_that_comes_when_the_kernel_was_closed_is_answered_at_once() {
     assert_eq!(click.as_mut().poll(&mut hears), std::task::Poll::Ready(Err(take_back::CLOSING.to_string())));
     assert!(!ctl.answer(Ok(())), "the first answer counts");
     drop(click);
+    f.end().await;
+}
+
+/// The kernel is closed while the run waits for its member, and starts again; places are not noted yet.
+async fn closed_while_waiting(f: &Fixture) -> (String, Vec<Arc<RunIntegration>>) {
+    f.approve("plan_a").await.unwrap();
+    let thread = f.run(RUN).await.unwrap()["threadIds"][0].as_str().unwrap().to_string();
+    let mut left = vec![];
+    for (run, ctl) in f.state.orchestrator.registry().all() {
+        left.extend(run.lock().await.integration.take());
+        f.state.orchestrator.registry().remove(&ctl.run_id);
+    }
+    (thread, left)
+}
+
+// The member of a run that is given back is told that, and nothing else on the way: not even for a moment that there
+// is a candidate to look at. One of which a member was started is told as before.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_member_that_was_not_started_before_the_restart_is_told_what_its_card_says() {
+    for (scene, launched, line) in
+        [("not started", false, GIVEN_BACK), ("started", true, "执行中断，需核对候选，未自动重跑"), ("cancelled", false, GIVEN_BACK)]
+    {
+        let (f, _dir, _) = ready("take-back-line").await;
+        let (thread, left) = closed_while_waiting(&f).await;
+        let id = thread.clone();
+        let lines = f.state.db.call(move |conn| {
+            let mut run = runs::get_run(conn, RUN)?.unwrap();
+            if launched {
+                run["attempts"] = json!([{"threadId": id, "attempt": 1}]);
+            }
+            if scene == "cancelled" {
+                run["cancelled"] = json!(true);
+            }
+            runs::save_run(conn, RUN, &run)?;
+            conn.execute_batch(
+                "CREATE TABLE told (line TEXT);
+                 CREATE TRIGGER tell AFTER UPDATE ON thread_nodes BEGIN INSERT INTO told VALUES (new.latest_line); END;",
+            )?;
+            assert_eq!(runs::recover(conn).map_err(|e| e.message).unwrap(), 1);
+            let mut told = conn.prepare("SELECT line FROM told")?;
+            let lines = told.query_map([], |row| row.get::<_, String>(0))?.collect::<Result<Vec<_>, _>>()?;
+            Ok(lines)
+        });
+        assert_eq!(lines.await.unwrap(), [line], "{scene}");
+        let now = f.state.db.call(move |conn| runs::get_thread(conn, &thread)).await.unwrap().unwrap();
+        assert_eq!((&now["status"], &now["latestLine"]), (&json!("FAILED"), &json!(line)), "{scene}");
+        let status = if launched { "APPROVED" } else { "PENDING" };
+        assert_eq!(f.plan("plan_a").await["status"], status, "{scene}");
+        end(f, left).await;
+    }
+}
+
+// Where the project is gets written on the card that was put back, not on what has become of it while Git was asked.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_card_that_changed_while_git_was_asked_stays_as_it_is_now() {
+    let changes = [
+        ("untouched", ""),
+        ("approved again", "json_remove(json_set(plan_payload_json, '$.status', 'APPROVED'), '$.notBegun')"),
+        ("dismissed", "json_set(plan_payload_json, '$.status', 'REJECTED')"),
+        ("revised", "json_set(plan_payload_json, '$.revisionCount', 1)"),
+    ];
+    for (scene, change) in changes {
+        let (f, dir, _) = ready("take-back-changed").await;
+        let (_, left) = closed_while_waiting(&f).await;
+        f.state.db.call(runs::recover).await.unwrap();
+        assert!(f.plan("plan_a").await[NOT_BEGUN]["commit"].is_null(), "{scene}");
+        let (file, now) = (f.data.join("history.db"), Arc::new(Mutex::new(None::<String>)));
+        let seen = now.clone();
+        let asked = at(
+            &dir,
+            (1, &["--symbolic-full-name"]),
+            move || {
+                let conn = rusqlite::Connection::open(&file).unwrap();
+                if !change.is_empty() {
+                    let set = format!("UPDATE messages SET plan_payload_json = {change} WHERE id = 'msg_plan_a'");
+                    assert_eq!(conn.execute(&set, []).unwrap(), 1);
+                }
+                let read = "SELECT plan_payload_json FROM messages WHERE id = 'msg_plan_a'";
+                *seen.lock().unwrap() = Some(conn.query_row(read, [], |row| row.get(0)).unwrap());
+            },
+            false,
+        );
+        take_back::note_places(f.state.clone()).await;
+        drop(asked);
+        let changed: Value = serde_json::from_str(&now.lock().unwrap().take().expect("Git was not asked")).unwrap();
+        let plan = f.plan("plan_a").await;
+        if change.is_empty() {
+            let place = (&json!("main"), &json!(git(&dir, &["rev-parse", "HEAD"]).await));
+            assert_eq!((&plan[NOT_BEGUN]["branch"], &plan[NOT_BEGUN]["commit"]), place);
+        } else {
+            assert_eq!(plan, changed, "{scene}");
+        }
+        end(f, left).await;
+    }
+}
+
+// The id of a run belongs to the run that has it. Only one that never began makes room, whatever the card says.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_approval_does_not_take_the_id_of_a_run_that_is_there() {
+    let (f, dir, before) = ready("take-back-taken").await;
+    for never in [Value::Null, json!(false)] {
+        let sid = f.session.clone();
+        let there = json!({"sessionId": sid, "phase": "REVIEWED", "planId": "plan_a", "candidateBranch": "agentoffice/theirs",
+            "threadIds": [], "attempts": [], "workspaceKey": "x", NOT_BEGUN: never});
+        f.state.db.call(move |conn| runs::save_run(conn, RUN, &there)).await.unwrap();
+        let was = f.run(RUN).await;
+        let told = f.approve("plan_a").await;
+        assert!(told.as_ref().is_err_and(|told| told.contains("方案运行标识缺失或已占用")), "{told:?}");
+        assert_eq!((f.run(RUN).await, f.plan("plan_a").await), (was, before.clone()));
+        assert!(f.state.orchestrator.registry().all().is_empty());
+        assert_eq!(git(&dir, &["branch", "--list", "agentoffice/*"]).await, "");
+    }
     f.end().await;
 }

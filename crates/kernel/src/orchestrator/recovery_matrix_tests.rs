@@ -68,7 +68,7 @@ pub(super) fn find_on_path(name: &str) -> PathBuf {
 
 fn git_raw(cwd: &Path, args: &[&str]) -> String {
     let out = Command::new(find_on_path("git")).args(args).current_dir(cwd).output().unwrap();
-    assert!(out.status.success(), "git {args:?} in {}: {}", cwd.display(), String::from_utf8_lossy(&out.stderr));
+    assert!(out.status.success(), "git {args:?} in {}: {out:?}", cwd.display());
     String::from_utf8_lossy(&out.stdout).into_owned()
 }
 
@@ -1101,7 +1101,11 @@ async fn nothing_is_merged_when_the_merge_cannot_be_recorded_first() {
     // Approved, so with the lists the user was shown: without them nobody starts.
     let mut run = f.snapshot().await;
     let (st, supervisor) = (state.clone(), run["supervisorId"].as_str().unwrap().to_string());
-    let crew = state.db.call(move |conn| crate::orchestrator::lineup::Crew::read(&st, conn, &supervisor, None, None)).await.unwrap();
+    let crew = state
+        .db
+        .call(move |conn| crate::orchestrator::lineup::Crew::read(&st, conn, &supervisor, None, None, Default::default()))
+        .await
+        .unwrap();
     run["routes"] = crew.routes(&f.tasks, &Default::default());
     f.save_snapshot(&run).await;
     let refuse = |conn: &mut rusqlite::Connection| {

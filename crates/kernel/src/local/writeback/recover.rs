@@ -21,14 +21,15 @@ pub(crate) const UNREADABLE: &str = "unreadable journal";
 impl Writer {
     /// Explicit rollback (never called from Drop). Populates `not_restored` with any path that
     /// could not be restored or still has residual temp files (if non-empty, journal stays
-    /// `RollingBack` for `recover`). Returns the first error of the disk that kept something from being restored.
+    /// `RollingBack` for `recover`). Returns the first error of the disk that kept something from being restored, and
+    /// the number of the first one that was not of the disk.
     pub(super) fn rollback(
         &self,
         ctx: &mut JournalCtx<'_>,
         reason: &str,
         initial_unrestored: Option<String>,
         not_restored: &mut Vec<String>,
-    ) -> Result<Option<io::Error>, WritebackError> {
+    ) -> Result<(Option<io::Error>, Option<i32>), WritebackError> {
         if !validate_journal_names(ctx.journal) {
             return Err(WritebackError::Journal("invalid registered names in journal".into()));
         }
@@ -36,6 +37,7 @@ impl Writer {
         ctx.journal.outcome = Some(reason.to_string());
         self.write_journal_checked(ctx.jdir, ctx.journal).map_err(|e| io_err("write RollingBack", e))?;
 
+        self.refused.set(None);
         let mut run = Run::default();
         run.stuck.extend(initial_unrestored);
         for k in (0..ctx.journal.ops.len()).rev() {
@@ -49,14 +51,14 @@ impl Writer {
                 Err(other) => return Err(other),
             }
         }
-        let error = match self.conclude(ctx, &mut run, true, reason) {
+        let (error, refused) = match self.conclude(ctx, &mut run, true, reason) {
             Ok(told) => {
                 not_restored.extend(told.not_restored);
-                told.error
+                (told.error, told.refused)
             }
             Err(WritebackError::Elsewhere(_)) => {
                 not_restored.extend(ctx.journal.ops.iter().map(|op| op.path.clone()));
-                return Ok(None);
+                return Ok((None, None));
             }
             Err(other) => return Err(other),
         };
@@ -64,7 +66,7 @@ impl Writer {
         if let Some(WritebackError::Io { error, .. }) = run.broke {
             last.kept_from(error);
         }
-        Ok(last.kept_from)
+        Ok((last.kept_from, refused))
     }
 
     fn sticks(ctx: &JournalCtx<'_>, k: usize, why: WritebackError, run: &mut Run) {
@@ -156,6 +158,7 @@ impl Writer {
             }
             Err(e) => return Err(WritebackError::Journal(format!("cannot resolve journal root: {e}"))),
         };
+        self.refused.set(None);
         let mut ctx = JournalCtx { jdir, real_root: &real_root, journal };
         let mut run = Run { found: Some(ctx.journal.state), ..Run::default() };
         // For all of them before anything is written: what is known of one depends on the state the journal was

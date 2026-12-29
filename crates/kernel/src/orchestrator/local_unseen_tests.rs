@@ -302,6 +302,33 @@ async fn whose_doing_it_is_that_a_file_is_left_alone_is_true() {
     }
 }
 
+// An undo that was cut off and is carried on by the next start says the same; the user never sees what that is kept in.
+#[tokio::test(flavor = "multi_thread")]
+async fn whose_doing_it_is_is_still_known_after_a_cut() {
+    let (f, before, _, _) = two("lm3r3-cut", Harm::Half).await;
+    for dir in ["history", "journal"].map(|dir| f.base().join(dir)) {
+        damage(&dir);
+    }
+    for (rel, _) in folder(&f).1 {
+        std::fs::write(f.user.join(rel), "坏了").unwrap();
+    }
+    std::fs::write(f.backup("说明.txt").await, &before.iter().find(|(rel, _)| rel == "说明.txt").unwrap().1).unwrap();
+    f.undo_of(LATER).await.unwrap_err();
+    f.keep_of(LATER).await.unwrap();
+    f.undo_stops(CrashPoint::AfterOp(0)).await;
+    let run = f.run(RUN).await.unwrap();
+    assert_eq!(run["writeBack"]["undo"]["unsure"], json!(["别的.txt"]), "{run}");
+    let live = delivery::live(&run).await;
+    assert!(live["writeBack"]["undo"].is_object() && live["writeBack"]["undo"].get("unsure").is_none(), "{live}");
+    f.restart().await;
+    if f.write_back().await["undo"]["state"] != "undone" {
+        f.undo().await.unwrap();
+    }
+    let said = f.undo_message().await;
+    assert!(said.contains("没法确认是你改的") && !said.contains("你后来"), "{said}");
+    f.finished().await;
+}
+
 // Both ends of the same: the undo can be read for now by nobody, or its record is gone. Every file is told with the
 // places of both versions, and not only by its name.
 #[tokio::test(flavor = "multi_thread")]
@@ -418,4 +445,47 @@ async fn with_a_file_for_the_undo_and_a_damaged_record_the_user_decides() {
     assert!(!said.contains("你后来"), "{said}");
     assert_eq!(folder(&f).0.len(), after.len(), "{said}");
     f.finished().await;
+}
+
+// What the system says of a file that an undo cannot read goes along with its number: of the record of the undo, of
+// the one of the write-back, and of the user's file.
+#[tokio::test(flavor = "multi_thread")]
+async fn what_cannot_be_read_is_told_with_the_number_of_the_error() {
+    const CODE: &str = if cfg!(windows) {
+        "系统报的是：被占用，错误码 ERROR_SHARING_VIOLATION(32)。"
+    } else {
+        "系统报的是：没有权限，错误码 EACCES(13)。"
+    };
+    let f = Fixture::new("lm3r3-code").await;
+    f.delivered(both).await;
+    f.click("publish").await.unwrap();
+    let own = f.journal_dir(f.write_back().await["id"].as_str().unwrap()).join("journal.json");
+    let held = crate::util::Unreadable::new(&own);
+    let said = f.undo().await.unwrap_err();
+    assert!(said.starts_with("撤销要用的记录现在读不出来") && said.contains(CODE), "{said}");
+    drop(held);
+    let id = f.undo_stops(CrashPoint::AfterMovedAside(0)).await;
+    let held = crate::util::Unreadable::new(&f.journal_dir(&id).join("journal.json"));
+    let said = f.undo().await.unwrap_err();
+    assert!(said.starts_with("上次撤销的记录现在读不出来") && said.contains(CODE), "{said}");
+    drop(held);
+    // By a start, which is what tells of it first.
+    let f2 = Fixture::new("lm3r3-code-start").await;
+    f2.delivered(both).await;
+    f2.click("publish").await.unwrap();
+    let id = f2.undo_stops(CrashPoint::AfterMovedAside(0)).await;
+    let held = crate::util::Unreadable::new(&f2.journal_dir(&id).join("journal.json"));
+    f2.restart().await;
+    let said = f2.undo_message().await;
+    assert!(said.contains(CODE), "{said}");
+    drop(held);
+    // Nothing is left of the journal, and one of the files is in use.
+    f2.harm(&id, Harm::NoFolder);
+    let held = crate::util::Unreadable::new(&f2.user.join("说明.txt"));
+    f2.restart().await;
+    let said = f2.undo_message().await;
+    assert!(said.contains(&format!("这些文件现在读不了：说明.txt。{CODE}")), "{said}");
+    drop(held);
+    f.end().await;
+    f2.end().await;
 }

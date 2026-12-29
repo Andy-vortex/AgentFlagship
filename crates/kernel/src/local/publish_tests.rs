@@ -148,8 +148,24 @@ fn every_file_of_an_unfinished_one_is_told_as_what_it_is() {
         assert!(held.half_words().starts_with(&others), "{}", held.half_words());
         assert_eq!(words.contains("其他文件"), rest, "{words}");
     }
-    held.undo = false;
-    assert_eq!(Held::of(&unfinished_stuck("wb-1", &held)), held);
+    (held.undo, held.code) = (false, Some(5));
+    let record = unfinished_stuck("wb-1", &held);
+    assert_eq!(Held::of(&record), held);
+    let keys = shown(&record).as_object().unwrap().keys().cloned().collect::<BTreeSet<_>>();
+    assert_eq!(keys, ["at", "id", "message", "notRestored", "state"].map(str::to_string).into(), "only what is for the user");
+}
+
+// The one that could not be ended is not there at all: that is said of it, as what it is now.
+#[test]
+fn a_file_that_could_not_be_ended_and_is_missing_is_told_as_that() {
+    let end = json!({"now": Now::Absent, "untouched": false, "aside": null, "copy": null});
+    let seen = vec![Seen { path: "a".into(), was: true, end: serde_json::from_value(end).unwrap() }];
+    for (undo, what) in [(false, "这些文件还没恢复：a，"), (true, "这些文件撤销还没做完：a，")] {
+        let held = Held { files: vec!["a".into()], seen: seen.clone(), undo, ..Held::default() };
+        for words in [held.words(), held.half_words()] {
+            assert!(words.contains(&format!("{what}它们现在不在原来的位置。")), "undo {undo}: {words}");
+        }
+    }
 }
 
 // One of those that could not be ended has what the user wrote meanwhile: "the others are as before" may not be all
@@ -269,8 +285,14 @@ fn what_is_in_the_way_and_what_broke_are_not_mixed_up() {
     let end = json!({"now": Now::New, "untouched": false, "aside": null, "copy": null});
     let seen = vec![Seen { path: "a".into(), was: true, end: serde_json::from_value(end).unwrap() }];
     for undo in [false, true] {
-        let left =
-            Held { files: vec!["a".into()], seen: seen.clone(), error: Some("磁盘报错：full。".into()), undo, ..Held::default() };
+        let left = Held {
+            files: vec!["a".into()],
+            seen: seen.clone(),
+            error: Some("磁盘报错：full。".into()),
+            code: Some(5),
+            undo,
+            ..Held::default()
+        };
         for (fate, helps) in [(Fate::Stuck(left.clone()), true), (Fate::Broken(left.clone()), false)] {
             let said = if undo {
                 crate::local::undo::after(&place, "wb-1", &json!({"id": "un-1"}), Some(&fate), true).1
@@ -279,13 +301,6 @@ fn what_is_in_the_way_and_what_broke_are_not_mixed_up() {
             };
             assert_eq!((said.contains(FREE), said.contains("磁盘报错：full。")), (helps, !helps), "undo {undo}: {said}");
         }
-    }
-}
-
-#[test]
-fn an_error_of_the_disk_is_one_sentence() {
-    for text in ["拒绝访问。 (os error 5)", "拒绝访问 (os error 5)"] {
-        assert_eq!(crate::local::held::in_a_sentence(&io::Error::other(text)), "拒绝访问 (os error 5)");
     }
 }
 

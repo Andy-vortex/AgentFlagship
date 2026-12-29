@@ -65,7 +65,7 @@ export function draftProblems(d: ScheduleDraft, was: ScheduleView | null, superv
   const spec = scheduleSpecError(specOf(d));
   if (spec) out.spec = spec === 'bad_days' ? '至少选一天' : spec === 'bad_minute' ? '分钟要在 0 到 59 之间' : '请选一个时间';
   if (d.makeUp && !(whole(d.grace) >= 1 && whole(d.grace) <= SCHEDULE_LIMITS.graceMaxMinutes)) out.graceMinutes = `要在 1 到 ${SCHEDULE_LIMITS.graceMaxMinutes} 分钟之间`;
-  if (needsAck(d, was) && d.ackFor !== supervisor) out.costAck = '请先勾选：每次运行都会调用一次主控';
+  if (needsAck(d, was) && d.ackFor !== supervisor) out.costAck = '请先勾选：到点后会调用模型，可能产生费用';
   return out;
 }
 

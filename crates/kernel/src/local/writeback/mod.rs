@@ -12,6 +12,7 @@ mod recover;
 #[cfg(test)]
 mod tests;
 
+use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File, OpenOptions};
 use std::io;
@@ -31,7 +32,7 @@ use crate::{fsutil, util, workspace_files};
 
 use self::helpers::{
     check_parents_live, cleanup_stage_dirs, collect_residual_temp_ops, create_own_dir, dir_depth, fresh_probe_names, fresh_temp_names,
-    io_err, is_begun, is_hard_linked, is_locked, is_valid_id, is_valid_tmp_name, join_rel, links_unsupported, marks,
+    in_the_way, io_err, is_begun, is_hard_linked, is_locked, is_valid_id, is_valid_tmp_name, join_rel, links_unsupported, marks,
     nearest_existing_parent_rel, of_the_disk, parent_rels, probe_rel, prune_empty_dirs, validate_journal_names,
 };
 pub(crate) use self::helpers::{is_in_the_way, is_leftover_journal_dir, is_unsafe_path, volume_ignores_case};
@@ -172,6 +173,9 @@ pub(crate) struct Writer {
     tuning: Tuning,
     /// The real path every root must have, see [`Writer::only_at`].
     home: Option<PathBuf>,
+    /// The number of the first error, since something new was begun, that a file is in use or not to be had, and that
+    /// did not pass.
+    refused: Cell<Option<i32>>,
     #[cfg(test)]
     hooks: TestHooks,
 }
@@ -258,6 +262,8 @@ pub(crate) struct Recovered {
     pub left: Vec<String>,
     /// What the disk said when something could not be done of which `not_restored` tells.
     pub error: Option<io::Error>,
+    /// The number of the first error that a file is in use, or not to be had, if there was one.
+    pub refused: Option<i32>,
 }
 
 #[derive(Debug)]
@@ -280,6 +286,8 @@ pub(crate) enum WritebackError {
         not_restored: Vec<String>,
         /// What the disk said, if it was that. `None`: a file is in use, or not to be had, or nothing is known.
         error: Option<io::Error>,
+        /// The number of the error in the second case.
+        refused: Option<i32>,
     },
     #[cfg(test)]
     InjectedCrash(CrashPoint),
@@ -295,6 +303,13 @@ impl WritebackError {
             other => other,
         }
     }
+}
+
+/// What the disk said, or the number of an error that a file is in use or not to be had.
+fn told_apart(error: WritebackError) -> (Option<io::Error>, Option<i32>) {
+    let WritebackError::Io { error, .. } = error else { return (None, None) };
+    let refused = in_the_way(&error);
+    (of_the_disk(error), refused)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -323,6 +338,7 @@ impl Writer {
         Writer {
             tuning: Tuning::DEFAULT,
             home: None,
+            refused: Cell::new(None),
             #[cfg(test)]
             hooks: TestHooks::default(),
         }
@@ -330,13 +346,18 @@ impl Writer {
 
     #[cfg(test)]
     pub(crate) fn with_test_tuning(tuning: Tuning, hooks: TestHooks) -> Writer {
-        Writer { tuning, home: None, hooks }
+        Writer { tuning, home: None, refused: Cell::new(None), hooks }
     }
 
     /// For this folder only: whatever a request or a journal names, nothing is touched unless its real
     /// path is `root`. A link that took the place of the folder, or of one above it, is never followed.
     pub(crate) fn only_at(self, root: &Path) -> Writer {
         Writer { home: Some(root.to_path_buf()), ..self }
+    }
+
+    /// Of an [`Outcome::Busy`], or of the files that [`Self::all_in_the_way`] told: what the system said.
+    pub(crate) fn refused(&self) -> Option<i32> {
+        self.refused.get()
     }
 
     fn is_home(&self, real: &Path) -> bool {
@@ -514,6 +535,7 @@ impl Writer {
                 conflicts: Vec::new(),
                 cause: Some(format!("{context}: {err}; cleanup journal dir failed: {clean_err}")),
                 not_restored: Vec::new(),
+                refused: in_the_way(&err).or(in_the_way(&clean_err)),
                 error: of_the_disk(err).or(of_the_disk(clean_err).map(journal::own)),
             },
         }
@@ -539,8 +561,9 @@ impl Writer {
                     }
                     _ => Vec::new(),
                 };
+                let refused = in_the_way(&clean_err);
                 let error = of_the_disk(clean_err).map(journal::own);
-                Err(WritebackError::Unfinished { conflicts, cause: Some(cause), not_restored: Vec::new(), error })
+                Err(WritebackError::Unfinished { conflicts, cause: Some(cause), not_restored: Vec::new(), error, refused })
             }
         }
     }
@@ -593,6 +616,7 @@ impl Writer {
                             conflicts: Vec::new(),
                             cause: Some(format!("refused: {reason:?}; cleanup journal dir failed: {clean_err}")),
                             not_restored: Vec::new(),
+                            refused: in_the_way(&clean_err),
                             error: of_the_disk(clean_err).map(journal::own),
                         });
                     }
@@ -630,14 +654,16 @@ impl Writer {
                                 format!("remove hard-link probe {dst_rel}: {dst_err}; remove hard-link probe {src_rel}: {src_err}")
                             }
                         };
-                        let error = of_the_disk(dst_err);
-                        return Err(WritebackError::Unfinished { conflicts: Vec::new(), cause: Some(cause), not_restored, error });
+                        let refused = in_the_way(&dst_err);
+                        let (conflicts, error) = (Vec::new(), of_the_disk(dst_err));
+                        return Err(WritebackError::Unfinished { conflicts, cause: Some(cause), not_restored, error, refused });
                     }
                     if let Err(src_err) = self.remove_probe_path(&src_path) {
                         return Err(WritebackError::Unfinished {
                             conflicts: Vec::new(),
                             cause: Some(format!("remove hard-link probe {src_rel}: {src_err}")),
                             not_restored: vec![src_rel],
+                            refused: in_the_way(&src_err),
                             error: of_the_disk(src_err),
                         });
                     }
@@ -653,8 +679,8 @@ impl Writer {
                                 not_restored.push(src_rel);
                             }
                             let cause = Some(format!("{e:?}"));
-                            let error = if let WritebackError::Io { error, .. } = e { of_the_disk(error) } else { None };
-                            return Err(WritebackError::Unfinished { conflicts: Vec::new(), cause, not_restored, error });
+                            let (error, refused) = told_apart(e);
+                            return Err(WritebackError::Unfinished { conflicts: Vec::new(), cause, not_restored, error, refused });
                         }
                     };
                     // Only remove `src` which we created via create_new; never remove `dst`
@@ -668,6 +694,7 @@ impl Writer {
                             conflicts: Vec::new(),
                             cause: Some(format!("probe hard link failed ({err}); remove hard-link probe {src_rel}: {rm_err}")),
                             not_restored: vec![src_rel],
+                            refused: in_the_way(&rm_err),
                             error: of_the_disk(rm_err),
                         });
                     }
@@ -684,6 +711,7 @@ impl Writer {
                                 conflicts: Vec::new(),
                                 cause: Some(format!("{message} ({err}); cleanup journal dir failed: {clean_err}")),
                                 not_restored: Vec::new(),
+                                refused: in_the_way(&clean_err),
                                 error: of_the_disk(clean_err).map(journal::own),
                             });
                         }
@@ -817,7 +845,8 @@ impl Writer {
                             continue;
                         }
                         // Not readable is not changed: nobody may ask the user to replace what it has.
-                        Err(_) => {
+                        Err(e) => {
+                            self.note(&e);
                             unread.push(ch.path.clone());
                             continue;
                         }
@@ -831,6 +860,7 @@ impl Writer {
                         Ok(h) => h,
                         // Open to everybody, but another program has locked a part of it.
                         Err(e) if is_locked(&e) => {
+                            self.note(&e);
                             unread.push(ch.path.clone());
                             continue;
                         }
@@ -1015,6 +1045,7 @@ impl Writer {
                 return self.rollback_then_return(&mut ctx, "io", None, Vec::new(), Some(cause), Err(err.at(&path)));
             }
 
+            self.refused.set(None);
             match self.execute_op(&mut ctx, k, Direction::Forward) {
                 Ok(StepResult::Done) => {}
                 Ok(StepResult::Conflict) => {
@@ -1062,6 +1093,7 @@ impl Writer {
                     cause: Some(format!("sync touched parent: {e}")),
                     not_restored,
                     error: Some(e),
+                    refused: None,
                 });
             }
         }
@@ -1077,6 +1109,7 @@ impl Writer {
                 cause: Some(format!("write applied journal: {e}")),
                 not_restored,
                 error: Some(e),
+                refused: None,
             });
         }
 
@@ -1099,11 +1132,16 @@ impl Writer {
         on_clean_rollback: Result<Outcome, WritebackError>,
     ) -> Result<Outcome, WritebackError> {
         let mut not_restored = Vec::new();
+        // Of a file that is in use: why it is not written, and why it is not back if nothing else is known.
+        let busy = if matches!(on_clean_rollback, Ok(Outcome::Busy { .. })) { self.refused.get() } else { None };
         match self.rollback(ctx, reason, initial_unrestored, &mut not_restored) {
-            Ok(_) if not_restored.is_empty() && ctx.journal.state == JournalState::RolledBack => on_clean_rollback,
-            Ok(error) => {
+            Ok(_) if not_restored.is_empty() && ctx.journal.state == JournalState::RolledBack => {
+                self.refused.set(busy);
+                on_clean_rollback
+            }
+            Ok((error, refused)) => {
                 collect_residual_temp_ops(ctx.journal, &mut not_restored);
-                Err(WritebackError::Unfinished { conflicts, cause, not_restored, error })
+                Err(WritebackError::Unfinished { conflicts, cause, not_restored, error, refused: refused.or(busy) })
             }
             #[cfg(test)]
             Err(WritebackError::InjectedCrash(cp)) => Err(WritebackError::InjectedCrash(cp)),
@@ -1118,8 +1156,8 @@ impl Writer {
                     Some(c) => Some(format!("{c}; rollback failed: {rb_err:?}")),
                     None => Some(format!("rollback failed: {rb_err:?}")),
                 };
-                let error = if let WritebackError::Io { error, .. } = rb_err { of_the_disk(error) } else { None };
-                Err(WritebackError::Unfinished { conflicts, cause: combined_cause, not_restored, error })
+                let (error, refused) = told_apart(rb_err);
+                Err(WritebackError::Unfinished { conflicts, cause: combined_cause, not_restored, error, refused })
             }
         }
     }

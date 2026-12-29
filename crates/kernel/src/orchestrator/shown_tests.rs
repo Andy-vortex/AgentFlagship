@@ -171,7 +171,7 @@ async fn what_changes_while_an_approval_waits_is_found_when_it_is_taken() {
     next["runId"] = json!(RUN);
     let looked = shown::disk(&f.state, &f.user.to_string_lossy()).await.unwrap();
     let on = async |sent: Option<String>, disk: Option<Volume>| {
-        let tasks = Some((vec![task()], Default::default()));
+        let tasks = Some(shown::Chosen { tasks: vec![task()], locked: Default::default(), ways: vec![] });
         let yes = shown::Yes { sent, picked: shown::picked(&json!({})), disk, tasks };
         approve::record_approval(&f.state, &f.session, &card, next.clone(), Default::default(), yes).await
     };

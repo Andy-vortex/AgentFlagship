@@ -8,7 +8,7 @@ use crate::local::journal::{self, Journal, Mark, OpKind, OpStatus, Phase, blob_i
 use crate::{fsutil, workspace_files};
 
 use super::guard::{Act, exists};
-use super::helpers::{check_parents_live, classify_target, io_err, is_begun, is_busy_error, join_rel, parent_rels, stage_file};
+use super::helpers::{check_parents_live, classify_target, in_the_way, io_err, is_begun, is_busy_error, join_rel, parent_rels, stage_file};
 use super::look::Run;
 use super::{JournalCtx, TargetClass, WritebackError, Writer};
 
@@ -25,7 +25,10 @@ impl Writer {
                     attempt += 1;
                     std::thread::sleep(self.tuning.busy_delay);
                 }
-                Err(err) => return Err(err),
+                Err(err) => {
+                    self.note(&err);
+                    return Err(err);
+                }
             }
         }
     }
@@ -42,6 +45,7 @@ impl Writer {
                     std::thread::sleep(self.tuning.busy_delay);
                     continue;
                 }
+                self.note(&err);
                 return Err(err);
             }
             match action() {
@@ -50,9 +54,17 @@ impl Writer {
                     attempt += 1;
                     std::thread::sleep(self.tuning.busy_delay);
                 }
-                Err(err) => return Err(err),
+                Err(err) => {
+                    self.note(&err);
+                    return Err(err);
+                }
             }
         }
+    }
+
+    /// `error` stays, however often it was tried: see [`Self::refused`].
+    pub(super) fn note(&self, error: &io::Error) {
+        self.refused.set(self.refused.get().or_else(|| in_the_way(error)));
     }
 
     /// The user's file at `path`, once nobody keeps it from being read any more; `None` when it is no

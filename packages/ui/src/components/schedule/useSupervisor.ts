@@ -9,7 +9,7 @@ export interface Supervisor {
   name: string;
 }
 
-/** Who leads the conversation on screen: every run of its tasks calls that member once. */
+/** Who leads the conversation on screen: a due sentence is answered by that member, or waits for the user (scheduleText.ts `costText`). */
 export function useSupervisor(): Supervisor {
   const id = useOfficeStore((s) => s.activeSession?.supervisorAgentId ?? '');
   const agent = useOfficeStore((s) => s.agents.find((a) => a.id === id));

@@ -109,6 +109,11 @@ pub(crate) fn is_in_the_way(error: &io::Error) -> bool {
     is_busy_error(error) || error.kind() == io::ErrorKind::PermissionDenied
 }
 
+/// The number of `error`, if that is what it is.
+pub(super) fn in_the_way(error: &io::Error) -> Option<i32> {
+    error.raw_os_error().filter(|_| is_in_the_way(error))
+}
+
 /// `error`, if it is one of the disk: nobody can make way for that.
 pub(super) fn of_the_disk(error: io::Error) -> Option<io::Error> {
     if is_in_the_way(&error) { None } else { Some(error) }

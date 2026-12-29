@@ -105,8 +105,7 @@ async fn a_run_is_not_ended_while_a_written_file_cannot_be_read() {
     let f = Fixture::new("l6-unread-end").await;
     let before = contents(&f.user);
     f.delivered(two).await;
-    f.faults(cut(CrashPoint::BeforeFinish));
-    f.click("publish").await.unwrap_err();
+    f.cut_off(cut(CrashPoint::BeforeFinish)).await;
     f.faults(TestHooks::default());
     let held = Unreadable::new(&f.user.join(FIRST));
     let refused = f.click("end").await.unwrap_err();
@@ -139,8 +138,7 @@ async fn a_run_is_not_ended_while_a_written_file_cannot_be_read() {
 async fn a_written_file_that_is_gone_comes_back_and_is_named() {
     let f = Fixture::new("l6-deleted").await;
     f.delivered(two).await;
-    f.faults(cut(CrashPoint::BeforeFinish));
-    f.click("publish").await.unwrap_err();
+    f.cut_off(cut(CrashPoint::BeforeFinish)).await;
     f.faults(TestHooks::default());
     std::fs::remove_file(f.user.join(FIRST)).unwrap();
     f.click("end").await.unwrap();
@@ -207,8 +205,7 @@ async fn names_are_not_lost_between_the_journal_and_the_run() {
             let label = format!("{filed}-{cancelled}");
             let f = Fixture::new(&format!("l6-names-{label}")).await;
             f.delivered(two).await;
-            f.faults(cut(CrashPoint::BeforeFinish));
-            f.click("publish").await.unwrap_err();
+            f.cut_off(cut(CrashPoint::BeforeFinish)).await;
             f.store(|run| {
                 unsaid(run);
                 run["cancelled"] = json!(cancelled);
@@ -264,8 +261,7 @@ async fn what_was_set_aside_is_told_when_the_write_back_is_carried_through() {
     for (label, again) in [("start", false), ("filed", true), ("click", false)] {
         let f = Fixture::new(&format!("l6-rescued-{label}")).await;
         f.delivered(two).await;
-        f.faults(cut(CrashPoint::AfterMovedAside(1)));
-        f.click("publish").await.unwrap_err();
+        f.cut_off(cut(CrashPoint::AfterMovedAside(1))).await;
         f.faults(TestHooks::default());
         let id = set_aside(&f).await;
         if label == "click" {
@@ -324,8 +320,7 @@ async fn every_kept_file_is_named_however_many() {
         }
     })
     .await;
-    f.faults(cut(CrashPoint::BeforeFinish));
-    f.click("publish").await.unwrap_err();
+    f.cut_off(cut(CrashPoint::BeforeFinish)).await;
     f.faults(TestHooks::default());
     for n in 0..12 {
         std::fs::write(f.user.join(name(n)), "用户\n").unwrap();
@@ -356,8 +351,7 @@ async fn a_plain_write_back_names_nothing_as_kept() {
 async fn a_start_does_not_give_up_a_write_back_for_a_file_that_cannot_be_read() {
     let f = Fixture::new("l6-unread-start").await;
     f.delivered(two).await;
-    f.faults(cut(CrashPoint::AfterOp(0)));
-    f.click("publish").await.unwrap_err();
+    f.cut_off(cut(CrashPoint::AfterOp(0))).await;
     f.store(unsaid).await;
     let held = Unreadable::new(&f.user.join(SECOND));
     f.restart().await;
@@ -421,8 +415,9 @@ fn told_as_no_right(record: &Value, early: bool) {
     } else {
         "没有写回。已经写进去的，内容都恢复成写回之前的了：别的.txt（内容以外的，如修改时间、单独设的访问规则、附加数据流或扩展属性、压缩标记，不一定还在）。"
     };
+    let code = if cfg!(windows) { "ERROR_ACCESS_DENIED(5)" } else { "EACCES(13)" };
     assert!(
-        said.starts_with(&format!("{begins}系统不让程序读取“说明.txt”。多半是没有权限：请检查它和所在文件夹的权限")),
+        said.starts_with(&format!("{begins}系统不让程序读取“说明.txt”。多半是没有权限（错误码 {code}）：请检查它和所在文件夹的权限")),
         "{early}: {said}"
     );
     assert!(said.contains("设了“拒绝”的要去掉；属于别的用户时，请那个用户或管理员来改。"), "{early}: {said}");
@@ -470,8 +465,7 @@ async fn a_file_the_user_may_not_read_is_told_as_that() {
 async fn the_next_click_tells_what_the_last_try_kept() {
     let f = Fixture::new("l6-kept-again").await;
     f.delivered(two).await;
-    f.faults(cut(CrashPoint::BeforeFinish));
-    f.click("publish").await.unwrap_err();
+    f.cut_off(cut(CrashPoint::BeforeFinish)).await;
     f.faults(TestHooks::default());
     std::fs::write(f.user.join(FIRST), "用户写的\n").unwrap();
     let refused = f.click("publish").await.unwrap_err();
@@ -532,14 +526,41 @@ async fn an_undo_that_was_taken_back_says_what_it_had_done() {
     f.finished().await;
 }
 
+// The user wrote in the first file while the undo was at the second one, which cannot be had. Where the old version is,
+// is told of the place where it stays: the next undo files what is left of this one.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_copy_that_an_undo_without_result_names_is_still_there_after_the_next_one() {
+    let f = Fixture::new("lp1r-undo-copy").await;
+    f.delivered(two).await;
+    f.click("publish").await.unwrap();
+    let first = f.user.join(FIRST);
+    f.faults(TestHooks {
+        fail_attempt: Some(Arc::new(move |k, _| {
+            (k == 1).then(|| {
+                std::fs::write(&first, "用户写的\n").unwrap();
+                std::io::Error::from_raw_os_error(if cfg!(windows) { 32 } else { 16 })
+            })
+        })),
+        ..Default::default()
+    });
+    let refused = f.undo().await.unwrap_err();
+    f.faults(TestHooks::default());
+    let (_, named) = refused.split_once(&format!("“{FIRST}”的在“")).unwrap_or_else(|| panic!("{refused}"));
+    let copy = PathBuf::from(named.split_once('”').unwrap().0);
+    assert_eq!(read(copy.clone()), "成员写的一\n", "{refused}");
+    f.undo().await.unwrap();
+    assert!(copy.is_file(), "moved since it was named: {refused}");
+    assert_eq!((read(f.user.join(FIRST)), read(copy)), ("用户写的\n".into(), "成员写的一\n".into()));
+    f.finished().await;
+}
+
 // Another journal cannot be ended, and this run's own one was, just now: with the other one it is told what became
 // of this one, which is filed and on no record yet.
 #[tokio::test(flavor = "multi_thread")]
 async fn what_the_own_journal_came_to_is_told_when_another_one_is_stuck() {
     let f = Fixture::new("l5b-other-stuck").await;
     f.delivered(two).await;
-    f.faults(cut(CrashPoint::BeforeFinish));
-    f.click("publish").await.unwrap_err();
+    f.cut_off(cut(CrashPoint::BeforeFinish)).await;
     f.faults(TestHooks::default());
     // One file for each: the other journal is of a run that nobody wants any more.
     let (dir, mut own) = f.journal();

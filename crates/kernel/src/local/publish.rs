@@ -14,7 +14,7 @@ use std::sync::atomic::AtomicBool;
 
 use serde_json::{Value, json};
 
-use super::held::{CAUSES, ERROR, GONE, REST, SEEN, cause, denied, disk_error, locked_copy};
+use super::held::{CAUSES, CODE, ERROR, GONE, REST, SEEN, cause, denied, disk_error, locked_copy};
 pub(super) use super::held::{Held, Seen};
 use super::journal::{self, End, JournalState, Mark, Now, OpKind, OpStatus, Phase};
 use super::lost::INSTEAD_OF;
@@ -25,8 +25,10 @@ use super::over::{Disk, ENDED, SET_ASIDE, unknown_write, unsure_write};
 use super::receipt::{About, NOTES, Note, PUT_BACK, put_back_words};
 pub(super) use super::receipt::{EARLIER, Theirs, still};
 use super::registry::{self, LocalProject};
+use super::said;
 use super::scan::Native;
 use super::settle::{self, By};
+use super::undo::DOUBT;
 use super::work;
 use super::writeback::{
     Change, Conflict, ConflictReason, MODE_EXEC, MODE_FILE, MODE_LINK, MODE_SUBMODULE, Outcome, Refusal, RefusalReason, Request, TMP_PREFIX,
@@ -137,9 +139,9 @@ impl Place {
         for (op, end) in journal.ops.iter().zip(ends) {
             let rel = || op.path.clone();
             let strays = end.iter().flat_map(|end| &end.strays);
-            theirs.notes.extend(strays.map(|name| Note { about: About::Stray, rel: name.clone(), at: None }));
+            theirs.notes.extend(strays.map(|name| Note::of(About::Stray, name.clone(), None)));
             if let Some(name) = end.as_ref().and_then(|end| end.taken_along.as_ref()) {
-                theirs.notes.push(Note { about: About::TakenAlong, rel: rel(), at: Some(PathBuf::from(name)) });
+                theirs.notes.push(Note::of(About::TakenAlong, rel(), Some(PathBuf::from(name))));
             }
             if forward {
                 theirs.wrote.push(rel());
@@ -152,7 +154,7 @@ impl Place {
             let gone = op.old_hash.is_some() && matches!(end.now, Now::Absent | Now::Unseen);
             let old = end.copy.as_deref().map(mine).or_else(|| end.aside.as_deref().map(PathBuf::from));
             let locked = end.locked.as_deref().map(mine);
-            let note = |about: About, at: Option<PathBuf>| Note { about, rel: rel(), at };
+            let note = |about: About, at: Option<PathBuf>| Note::of(about, rel(), at);
             let mut named = true;
             match end.now {
                 Now::New if op.mark == Some(Mark::Lost) => {
@@ -179,7 +181,7 @@ impl Place {
                 let without = if end.now == Now::Unseen { About::OnlyThere } else { About::NoBackup };
                 theirs.notes.push(match (old, locked) {
                     (Some(old), _) => note(About::Backup, Some(old)),
-                    (None, Some(locked)) => note(About::Locked, Some(locked)),
+                    (None, Some(locked)) => Note { code: end.locked_code, ..note(About::Locked, Some(locked)) },
                     (None, None) => note(without, None),
                 });
             }
@@ -190,10 +192,10 @@ impl Place {
         for probe in &journal.probes {
             let names =
                 [&probe.src, &probe.dst].map(|name| if probe.dir.is_empty() { name.clone() } else { format!("{}/{name}", probe.dir) });
-            theirs.notes.extend(names.map(|rel| Note { about: About::Stray, rel, at: None }));
+            theirs.notes.extend(names.map(|rel| Note::of(About::Stray, rel, None)));
         }
         let folders = journal.created_dirs.iter().filter(|dir| target(&self.project.root_path, dir).is_dir());
-        theirs.notes.extend(folders.map(|dir| Note { about: About::Folder, rel: dir.clone(), at: None }));
+        theirs.notes.extend(folders.map(|dir| Note::of(About::Folder, dir.clone(), None)));
         Fate::Back(theirs)
     }
 
@@ -220,7 +222,7 @@ impl Place {
         let (seen, as_before): (Vec<Seen>, Vec<Seen>) =
             seen.partition(|seen| files.contains(&seen.path) || changed(seen) || new_there(seen));
         let rest = as_before.iter().any(|seen| seen.end.now == Now::Old);
-        Held { files, gone, seen, rest, causes, error: None, undo: id.starts_with(UNDO) }
+        Held { files, gone, seen, rest, causes, error: None, code: None, undo: id.starts_with(UNDO) }
     }
 
     /// What the journal `id`, which is open, may have half written.
@@ -260,7 +262,7 @@ impl Place {
         match self.filed(id) {
             Some(Fate::Forward(theirs) | Fate::Back(theirs)) => theirs,
             // Nobody may keep silent about that.
-            Some(_) => Theirs { notes: vec![Note { about: About::Unread, rel: String::new(), at: None }], ..Theirs::default() },
+            Some(_) => Theirs { notes: vec![Note::of(About::Unread, String::new(), None)], ..Theirs::default() },
             None => Theirs::default(),
         }
     }
@@ -382,7 +384,7 @@ pub(super) fn settle_journals(place: &Place, wanted: &HashSet<String>) -> Result
                 let left = place.held(&id, done.not_restored);
                 match done.error {
                     Some(error) => Fate::Broken(left.broken(Some(&error))),
-                    None => Fate::Stuck(left),
+                    None => Fate::Stuck(Held { code: done.refused, ..left }),
                 }
             }
             // Over: what it came to is in its journal, see below. This is for one that cannot be read there.
@@ -549,9 +551,9 @@ const AS_BEFORE: &str = "没有写回，你的文件夹保持原样。";
 pub(super) const AGAIN: &str = "请在恢复区点“写回文件夹”再试。";
 
 /// Nothing was written because of these files, which could not be read or moved.
-fn held_up(root: &Path, busy: Vec<String>) -> Value {
-    let (denied, open) = denied(root, &busy, "处理好以后，再在恢复区点“写回文件夹”。");
-    let close = format!("“{}”正被其他程序打开，请关掉后在恢复区点“写回文件夹”。", every(&open));
+fn held_up(root: &Path, busy: Vec<String>, code: Option<i32>) -> Value {
+    let (denied, open, code) = denied(root, &busy, code, "处理好以后，再在恢复区点“写回文件夹”。");
+    let close = format!("“{}”正被其他程序打开，请关掉后在恢复区点“写回文件夹”。{}", every(&open), said::sentence(code));
     if !denied.is_empty() {
         return failed(if open.is_empty() { denied } else { format!("{denied}{close}") });
     }
@@ -577,7 +579,9 @@ pub fn shown(record: &Value) -> Value {
             out.insert("unconfirmed".into(), json!(true));
         }
         // In the words of the message.
-        for key in ["rescuedFiles", "lost", "fromBackup", "leftFiles", PUT_BACK, GONE, SEEN, REST, CAUSES, ERROR, ENDED, NOTES, SET_ASIDE] {
+        for key in
+            ["rescuedFiles", "lost", "fromBackup", "leftFiles", PUT_BACK, GONE, SEEN, REST, CAUSES, ERROR, CODE, ENDED, NOTES, SET_ASIDE]
+        {
             out.remove(key);
         }
     }
@@ -585,6 +589,7 @@ pub fn shown(record: &Value) -> Value {
         undo.remove(COPY_BEHIND);
         undo.remove(UNTOLD);
         undo.remove(INSTEAD_OF);
+        undo.remove(DOUBT);
     }
     for conflict in out.get_mut("conflicts").and_then(Value::as_array_mut).into_iter().flatten() {
         if let Some(c) = conflict.as_object_mut() {
@@ -867,6 +872,7 @@ fn unfinished(id: &str, which: &str, left: &Held) -> Value {
     record[REST] = json!(left.rest);
     record[CAUSES] = json!(left.causes);
     record[ERROR] = json!(left.error);
+    record[CODE] = json!(left.code);
     // In place of what was said before.
     record[ENDED] = Value::Null;
     record
@@ -980,14 +986,17 @@ fn carry_out(id: &str, place: &Place, plan: &Plan) -> Result<(), Stopped> {
     if request.changes.is_empty() {
         return Ok(());
     }
-    match writer(root).apply(&place.journal(), &request) {
+    let writer = writer(root);
+    match writer.apply(&place.journal(), &request) {
         Ok(Outcome::Applied(_)) => Ok(()),
         Ok(Outcome::Conflicts(found)) => Err(given_way(place, id, conflicts(root, id, &found))),
         Ok(Outcome::Refused(found)) if found.iter().any(|r| r.reason == RefusalReason::Elsewhere) => {
             Err(Stopped::at(failed(format!("{AWAY}。放回去以后，{AGAIN}"))))
         }
         Ok(Outcome::Refused(found)) => Err(Stopped::at(refusals(&found))),
-        Ok(Outcome::Busy { busy, not_restored }) if not_restored.is_empty() => Err(given_way(place, id, held_up(root, busy))),
+        Ok(Outcome::Busy { busy, not_restored }) if not_restored.is_empty() => {
+            Err(given_way(place, id, held_up(root, busy, writer.refused())))
+        }
         Ok(Outcome::Busy { not_restored, .. }) => Err(Stopped::at(unfinished_stuck(id, &place.held(id, not_restored)))),
         Err(error) => {
             logging::error("LOCAL", "写回出错", json!({ "project": place.project.id, "id": id, "error": format!("{error:?}") }));
@@ -1007,8 +1016,8 @@ fn carry_out(id: &str, place: &Place, plan: &Plan) -> Result<(), Stopped> {
                     Err(Stopped::at(unknown_write(&files, &place.set_aside(&files), false)))
                 }
                 // A journal that is still open may be carried out later: nobody may say nothing is written.
-                (Disk::Open | Disk::Nothing, WritebackError::Unfinished { not_restored, error, .. }) => {
-                    let left = place.held(id, not_restored);
+                (Disk::Open | Disk::Nothing, WritebackError::Unfinished { not_restored, error, refused, .. }) => {
+                    let left = Held { code: refused, ..place.held(id, not_restored) };
                     Err(Stopped::at(match error {
                         Some(error) => unfinished_half(id, &left.broken(Some(&error))),
                         None => unfinished_stuck(id, &left),
