@@ -227,7 +227,12 @@ async fn a_delivery_outside_of_the_position_stays_out_of_the_project() {
         assert_eq!(f.run.lock().await.attempts()[0]["receipt"], "FAILED", "{scene}");
         f.nothing_came_in(scene).await;
         // The work is not lost.
-        assert!(std::path::Path::new(thread["worktreePath"].as_str().unwrap()).join("src").exists() || scene == "through ..", "{scene}");
+        let left = match scene {
+            "renamed into it" => "src/a.txt",
+            "committed by the member" => "src/ok.txt",
+            _ => outside,
+        };
+        assert!(std::path::Path::new(thread["worktreePath"].as_str().unwrap()).join(left).is_file(), "{scene}: {left}");
         exit_confirm::clear_for_test(&f.state);
     }
 }
