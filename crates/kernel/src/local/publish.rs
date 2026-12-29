@@ -17,6 +17,7 @@ use serde_json::{Value, json};
 use super::held::{CAUSES, CODE, ERROR, GONE, REST, SEEN, cause, denied, disk_error, locked_copy};
 pub(super) use super::held::{Held, Seen};
 use super::journal::{self, End, JournalState, Mark, Now, OpKind, OpStatus, Phase};
+use super::lost::INSTEAD_OF;
 use super::mirror::out::{self, Recorded};
 use super::mirror::{Area, MirrorError};
 use super::names::twins;
@@ -27,6 +28,7 @@ use super::registry::{self, LocalProject};
 use super::said;
 use super::scan::Native;
 use super::settle::{self, By};
+use super::undo::DOUBT;
 use super::work;
 use super::writeback::{
     Change, Conflict, ConflictReason, MODE_EXEC, MODE_FILE, MODE_LINK, MODE_SUBMODULE, Outcome, Refusal, RefusalReason, Request, TMP_PREFIX,
@@ -270,7 +272,7 @@ impl Place {
         let mut ids = BTreeSet::new();
         for dir in [self.base.join(HISTORY), self.journal()] {
             let entries = match std::fs::read_dir(dir) {
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(e) if journal::is_absent(&e) => continue,
                 entries => entries.map_err(|e| e.to_string())?,
             };
             for entry in entries {
@@ -420,6 +422,9 @@ pub(super) fn settle_journals(place: &Place, wanted: &HashSet<String>) -> Result
     for entry in entries {
         let id = entry.file_name().to_string_lossy().into_owned();
         match journal::read(&entry.path()) {
+            Ok(journal) if !super::writeback::is_sound(&journal) => {
+                fates.entry(id).or_insert(Fate::Unreadable);
+            }
             // The disk has the last word, whatever went wrong on the way there.
             Ok(journal) if !journal.is_open() => {
                 let fate = place.over(&id, &journal, sure.contains(&id));
@@ -583,6 +588,8 @@ pub fn shown(record: &Value) -> Value {
     if let Some(undo) = out.get_mut("undo").and_then(Value::as_object_mut) {
         undo.remove(COPY_BEHIND);
         undo.remove(UNTOLD);
+        undo.remove(INSTEAD_OF);
+        undo.remove(DOUBT);
     }
     for conflict in out.get_mut("conflicts").and_then(Value::as_array_mut).into_iter().flatten() {
         if let Some(c) = conflict.as_object_mut() {
@@ -605,9 +612,10 @@ pub fn can_undo(run: &Value) -> bool {
     let mirror = Path::new(text(run, "workspace"));
     let known = is_over(run) && record["undo"]["state"] != "undone" && !text(record, "id").is_empty();
     // A journal that could not be filed is still among the others.
-    let there =
-        |dir: &str| mirror.parent().is_some_and(|base| base.join(dir).join(text(record, "id")).join(journal::JOURNAL_FILE).is_file());
-    known && (there(HISTORY) || there(JOURNAL))
+    // One whose journal is gone or damaged is there as well: the click says what is the matter with it.
+    let there = |dir: &str| mirror.parent().is_some_and(|base| base.join(dir).join(text(record, "id")).is_dir());
+    // An undo that is not over can always be tried again: that is the way out of it.
+    known && (there(HISTORY) || there(JOURNAL) || record["undo"]["state"] == "writing")
 }
 
 /// Stores the record on the run, before or after something happened in the folder.

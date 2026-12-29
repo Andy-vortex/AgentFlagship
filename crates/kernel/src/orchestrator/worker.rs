@@ -14,6 +14,7 @@ use serde_json::{Value, json};
 use tokio::sync::watch;
 
 use super::Overlay;
+use super::carry_on;
 use super::complexity::Level;
 use super::exit_confirm::{self, AbandonTransition, AbandonedInfo};
 use super::lineup::Pinned;
@@ -854,7 +855,10 @@ where
     let checkpoint = crashed && plan_id.is_some_and(|p| p.as_str().is_some_and(|p| !p.is_empty()));
     let log = rt.log();
     let current = get_thread(state, tid).await.unwrap_or_else(|| thread.clone());
-    let prior = super::readback::prior_files(&*run_ref.lock().await, &task_id);
+    let (prior, kept, going_on) = {
+        let run = run_ref.lock().await;
+        (super::readback::prior_files(&run, &task_id), carry_on::kept(&run, &job.task), carry_on::going_on(&run))
+    };
     let assistant = super::live::assistant_text(tid);
     let input = ReceiptInput {
         thread: &current,
@@ -878,13 +882,18 @@ where
         setup_failed: run_outcome.setup_failed,
         prompt_chars: run_outcome.prompt_chars,
         too_long: run_outcome.too_long,
+        kept,
+        going_on,
     };
     let mut rec = receipt_with(input, &worktrees, meta).await;
     if state.orchestrator.shutting_down() || exit_confirm::is_shutdown_abandoned(state) {
         return Ok(None);
     }
+    #[cfg(test)]
+    state.orchestrator.registry().wrap_ups.reach(super::wrap_up::At::HandedIn).await;
     let attempts_max = current["maxAttempts"].as_i64().unwrap_or(3);
-    let again = rec["status"] == "NEEDS_REWORK" && attempt_no < attempts_max;
+    // One click on "go on" is one start.
+    let again = rec["status"] == "NEEDS_REWORK" && attempt_no < attempts_max && !going_on;
     // The result was collected meanwhile. Whether it counts is decided here, once: a task the user ended by
     // now delivers nothing and is not tried again; one that is settled can no longer be ended alone.
     if !aborted && (if again { rt.ended() } else { !rt.settle() }) {
@@ -893,7 +902,11 @@ where
         // A worker whose exit is not confirmed keeps its folder, and its receipt says so.
         if confirmed {
             rec["summary"] = json!("任务已被用户手动终止");
-            worktrees.cleanup(&ctx).await;
+            if going_on {
+                worktrees.cleanup_untouched(&ctx).await;
+            } else {
+                worktrees.cleanup(&ctx).await;
+            }
         }
     }
     let status = rec["status"].as_str().unwrap_or_default().to_string();
@@ -903,6 +916,9 @@ where
         let mark = checkpoint && status == "FAILED" && !aborted && !run.cancelled;
         if let Some(a) = run.attempts_mut().iter_mut().find(|a| a["id"] == attempt_id.as_str()) {
             a["receipt"] = json!(status);
+            if status == "PASSED" && rec["unfinished"].is_string() {
+                a["unfinished"] = rec["unfinished"].clone();
+            }
             if mark {
                 a["checkpoint"] = json!({"kind": "cli-exit", "model": model});
             }
@@ -933,8 +949,19 @@ where
     if status == "PASSED" && !aborted {
         let scope: Option<Vec<String>> =
             job.task["writeScope"].as_array().map(|w| w.iter().filter_map(Value::as_str).map(str::to_string).collect());
-        let staged =
-            integration.stage(&ctx, &job.base, scope.as_deref(), super::readback::take_blobs(tid)).await.map_err(|e| e.to_string())?;
+        let staged = match integration.stage(&ctx, &job.base, scope.as_deref(), super::readback::take_blobs(tid)).await {
+            Ok(staged) => staged,
+            Err(e) => {
+                if going_on {
+                    let why = carry_on::why_refused(&integration, &e).await;
+                    let mut run = run_ref.lock().await;
+                    if let Some(a) = run.attempts_mut().iter_mut().find(|a| a["id"] == attempt_id.as_str()) {
+                        a[carry_on::REFUSED] = json!(why);
+                    }
+                }
+                return Err(e.to_string());
+            }
+        };
         if state.orchestrator.shutting_down() || exit_confirm::is_shutdown_abandoned(state) {
             return Ok(None);
         }

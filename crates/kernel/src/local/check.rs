@@ -28,11 +28,11 @@ use super::registry::LocalProject;
 use super::removal::{self, Why};
 use super::strays::{self, Seen, Tree};
 use super::watch::Watch;
-use super::{mirror, unmerged, work};
+use super::{lost, mirror, registry, unmerged, work};
 use crate::db::Db;
 use crate::error::ApiResult;
 use crate::orchestrator::recovery;
-use crate::util;
+use crate::{repo, util};
 
 /// Names in a sentence; the digest and the count are of all.
 const NAMED: usize = 5;
@@ -124,6 +124,7 @@ fn blocked(what: &'static str, at: &Path, unsure: &[Seen]) -> Vec<Blocked> {
 const FILES: &str = "这一份里的每个文件";
 const OWN_FOLDER: &str = "你自己的文件夹里是不是还有这些文件";
 const UNDECIDED: &str = "有没有任务的成果还没写回";
+const UNFINISHED_UNDO: &str = "有没有没做完的撤销";
 const RECORDS: &str = "程序里还有没有记录提到它";
 
 /// The copy that is looked through: under the name the user was asked about it, and under the one it has now.
@@ -227,7 +228,7 @@ async fn look_through(db: &Db, place: Place<'_>, project: Option<&LocalProject>,
         found.push(Found::unknown(what, error.clone()));
         stuck.push(Blocked { what, at: at.into(), error });
     };
-    let folder = match project {
+    let (folder, open_undos) = match project {
         Some(project) => {
             match work::undecided_in(db, project).await {
                 Ok(goals) if goals.is_empty() => {}
@@ -238,7 +239,14 @@ async fn look_through(db: &Db, place: Place<'_>, project: Option<&LocalProject>,
                 }
                 Err(error) => no_answer(&mut found, UNDECIDED, "程序的数据库", error),
             }
-            Some(away::look(&project.root_path).await)
+            let open_undos = match open_undos_in(db, project).await {
+                Ok(undos) => undos,
+                Err(error) => {
+                    no_answer(&mut found, UNFINISHED_UNDO, "程序的数据库", error);
+                    Vec::new()
+                }
+            };
+            (Some(away::look(&project.root_path).await), open_undos)
         }
         None => {
             let id = place.now.id.clone();
@@ -246,7 +254,7 @@ async fn look_through(db: &Db, place: Place<'_>, project: Option<&LocalProject>,
                 Ok(more) => found.extend(more),
                 Err(error) => no_answer(&mut found, RECORDS, "程序的数据库", error.message),
             }
-            None
+            (None, Vec::new())
         }
     };
     let mirror = base.join(mirror::MIRROR_DIR);
@@ -258,6 +266,15 @@ async fn look_through(db: &Db, place: Place<'_>, project: Option<&LocalProject>,
         mirror: true,
     });
     found.extend(kept.found);
+    // The journal of an undo that nobody can read may be out of the way already, and the undo not done all the same.
+    if !open_undos.is_empty() && !found.iter().any(|one| one.kind == "halfway") {
+        let history = place.asked.path(place.data_dir).join(HISTORY);
+        let text = format!(
+            "上一次写回或撤销停在了半路，现在没法收拾。被换下来的原来的文件还在“{}”里，请先看一眼，需要的拷出来",
+            history.display()
+        );
+        found.push(Found::of("halfway", text, open_undos).with(history.to_string_lossy()));
+    }
     let mut unread_files = kept.unsure;
     let mut files = 0;
     if kept.mirror {
@@ -518,6 +535,27 @@ fn wanted(conn: &mut Connection, id: &str) -> ApiResult<Vec<Found>> {
         found.push(Found::new("wanted", "还有等你批准的方案提到它".into()));
     }
     Ok(found)
+}
+
+/// Undos of `project` that stopped in the middle and have not been settled or left as-is (`lost::LEFT`).
+async fn open_undos_in(db: &Db, project: &LocalProject) -> Result<Vec<Seen>, String> {
+    let mirror = registry::normalize(&project.mirror_path);
+    db.call(move |conn| {
+        let mut undos = Vec::new();
+        for run in repo::list_managed_runs(conn, None)? {
+            let here = run["workspace"].as_str().is_some_and(|w| registry::normalize(Path::new(w)) == mirror);
+            let undo = &run["writeBack"]["undo"];
+            if run["targetKind"] == work::LOCAL_FOLDER && here && undo["state"] == "writing" && undo[lost::LEFT] != true {
+                let name = run["runId"].as_str().unwrap_or_default().to_string();
+                let stamp = undo["id"].as_str().unwrap_or_default().to_string();
+                undos.push(Seen { name, stamp });
+            }
+        }
+        undos.sort_by(|a, b| a.name.cmp(&b.name).then_with(|| a.stamp.cmp(&b.stamp)));
+        Ok(undos)
+    })
+    .await
+    .map_err(|e| e.message)
 }
 
 /// A run that nobody works on or waits for, and that has nothing half written.

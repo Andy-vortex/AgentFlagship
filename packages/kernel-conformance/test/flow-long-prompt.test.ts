@@ -290,8 +290,8 @@ function assertRefusedReceipt(
     String(receipt.summary ?? ''),
     /^这个任务的说明太长（约 \d+ 字），成员启动不了。请把任务拆小，或减少附件和前置说明。$/,
   );
-  assert.doesNotMatch(String(receipt.summary ?? ''), /os error|CreateProcessW|206/);
-  assert.doesNotMatch(String(receipt.testOutput ?? ''), /os error|CreateProcessW|206/);
+  // The whole of it, so nothing of the system's own words is in it.
+  assert.match(String(receipt.testOutput ?? ''), /^命令行长度 \d+ \/ 上限 \d+（UTF-16 码元）；提示词 \d+ 字$/);
   assert.equal(res.delivery.reason, 'WORK_INCOMPLETE');
 
   const lines = res.strippedLog.split(/\r?\n/);
@@ -355,13 +355,17 @@ describe('windows long worker prompt pre-flight and refusal (O3-F1)', { skip: sk
   it('claude ascii just over the budget is refused once', { timeout: 70_000 }, async (t) => {
     const { kernel, events, promptLog, kernelBin } = await setupCaseKernel(t, DEFAULT_PASS_WORKERS);
     const cal = await calibrate(kernel, events, promptLog, kernelBin, SUPERVISOR, 'ascii', 'cal-bb');
-    // Offset by -60 to absorb the ~110-unit cross-session recall drift so the measured full
-    // shim command line lands around ~32,050 (strictly inside (32,000, 32,000 + shim_prefix)),
-    // ensuring omitting the ~118-unit shim prefix would falsely allow the spawn.
-    const { payloadLen, predictedUnits } = cal.solvePayloadLen(BUDGET - 60, 'run-yy');
-    const res = await dispatchAndWait(kernel, events, promptLog, SUPERVISOR, 'run-yy', makePayload('ascii', payloadLen, 'run-yy'));
-    const { measuredUnits } = assertRefusedReceipt(res, events, 1, 0, 'tight');
-    t.diagnostic(`measured=${measuredUnits} predicted=${predictedUnits} drift=${measuredUnits - predictedUnits} promptChars=${res.promptLenLogged[0]}`);
+    // The full shim command line has to land inside (32,000, 32,000 + shim prefix], so that leaving
+    // out the prefix would falsely allow the spawn. The prefix has the length of this kernel's path:
+    // aim at its middle. In a kernel of its own, as the calibration was: a second session of the same
+    // kernel also recalls the first, which adds more than the prefix leaves room for.
+    const prefix = shimCommandLineUnits(kernelBin, cal.execPath, cal.script, []) - commandLineUnits(cal.execPath, [cal.script]);
+    const { payloadLen, predictedUnits } = cal.solvePayloadLen(BUDGET + Math.round(prefix / 2), 'run-yy');
+    const fresh = await setupCaseKernel(t, DEFAULT_PASS_WORKERS);
+    const res = await dispatchAndWait(fresh.kernel, fresh.events, fresh.promptLog, SUPERVISOR, 'run-yy', makePayload('ascii', payloadLen, 'run-yy'));
+    const { measuredUnits } = assertRefusedReceipt(res, fresh.events, 1, 0, 'tight');
+    assert.ok(measuredUnits - prefix <= BUDGET, `measured ${measuredUnits} is over the budget even without the shim prefix (${prefix})`);
+    t.diagnostic(`measured=${measuredUnits} prefix=${prefix} predicted=${predictedUnits} drift=${measuredUnits - predictedUnits} promptChars=${res.promptLenLogged[0]}`);
   });
 
   it('codex ascii just over the budget is refused once', { timeout: 70_000 }, async (t) => {

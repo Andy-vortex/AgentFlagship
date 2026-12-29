@@ -17,7 +17,7 @@ use serde_json::{Value, json};
 use tokio::task::JoinHandle;
 
 use super::Worktrees;
-use super::leftovers::{Kept, Whereabouts, being_probed, is_there, name_of, own_key, plain_name, whereabouts};
+use super::leftovers::{Beside, Kept, Whereabouts, being_probed, beside, name_of, own_key, plain_name, whereabouts};
 use super::list::{Leftover, List, STRAY, State, UNSEEN};
 use crate::logging;
 use crate::server::Shared;
@@ -118,13 +118,30 @@ impl Worktrees {
                     let plain = path.with_file_name(plain_name(&name));
                     #[cfg(test)]
                     super::removing::meanwhile::happen(false, &plain, &path);
-                    match (whereabouts(&plain), is_there(&path)) {
-                        (Whereabouts::As(at), _) if at == path => one = Found { path: plain, now_at: Some(path), ..one },
-                        // Another kernel is at it: it is gone since its name was read, or has its own name back.
-                        (Whereabouts::Here, Ok(false)) if known == Some(false) => one = Found { path: plain, ..one },
-                        (_, Ok(false)) => continue,
-                        // Both are there: then they are two.
-                        _ => {}
+                    let at = whereabouts(&plain);
+                    #[cfg(test)]
+                    super::removing::meanwhile::happen(true, &plain, &path);
+                    let now = match &at {
+                        Whereabouts::Here => beside(&plain, &path),
+                        Whereabouts::As(other) => beside(other, &path),
+                        Whereabouts::Gone => beside(&path, &path),
+                        Whereabouts::Unknown(why) => Err(why.clone()),
+                    };
+                    match (now, at) {
+                        (Ok(Beside::Two), _) => {}
+                        (Ok(Beside::One), _) => one = Found { path: plain, now_at: Some(path), ..one },
+                        // Another kernel is at it: it is gone since its name was read, or has another name again. One
+                        // that has its own back in a conversation that is there is in use.
+                        (Ok(Beside::Gone), Whereabouts::Gone) => continue,
+                        (Ok(Beside::Gone), Whereabouts::As(other)) if other != path => {
+                            one = Found { path: plain, now_at: Some(other), ..one };
+                        }
+                        (Ok(Beside::Gone), _) if known != Some(false) => continue,
+                        (Ok(Beside::Gone), _) => one = Found { path: plain, ..one },
+                        (Err(why), _) => {
+                            scan.unread.push(format!("{}：{why}", path.display()));
+                            one = Found { path: plain, ..one };
+                        }
                     }
                 } else if !is_folder(&thread) {
                     one.why = STRAY.into();

@@ -4,7 +4,8 @@ use std::io;
 use std::path::{Component, Path, PathBuf};
 
 use crate::local::journal::{
-    Back, Direction, JOURNAL_FILE, Journal, JournalOp, OpKind, OpStatus, Phase, Traits, blob_id_file, is_absent, sync_dir, sync_file,
+    Back, Direction, JOURNAL_FILE, Journal, JournalOp, JournalState, OpKind, OpStatus, Phase, Traits, blob_id_file, is_absent, sync_dir,
+    sync_file,
 };
 use crate::local::names;
 use crate::orchestrator::git_run;
@@ -446,6 +447,25 @@ pub(super) fn is_valid_tmp_name(name: &str, ext: &str) -> bool {
     hex.len() == 32 && hex.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
 
+/// Whether every file in `journal` has all that its kind of change needs. Without that it can neither be carried on
+/// nor taken back, and never will be: the journal is as good as damaged.
+fn is_whole(journal: &Journal) -> bool {
+    use JournalState::{Applied, Prepared, Recovered};
+    let forward = journal.outcome.as_deref() == Some("forward");
+    // One that never got as far as `Prepared` has nothing staged, on its way back either.
+    let staged = matches!(journal.state, Prepared | Applied) || journal.state == Recovered && forward;
+    (journal.state != Recovered || journal.outcome.is_some())
+        && journal.ops.iter().all(|op| {
+            let (had, has) = (op.kind != OpKind::Add, op.kind != OpKind::Delete);
+            let is = |hash: &Option<String>, mode: Option<u32>, there: bool| hash.is_some() == there && mode.is_some() == there;
+            is(&op.old_hash, op.old_mode, had)
+                && is(&op.new_hash, op.new_mode, has)
+                && (op.pre.is_some() || !matches!(op.kind, OpKind::Modify | OpKind::Delete))
+                && (op.post.is_some() || !staged || !matches!(op.kind, OpKind::Modify | OpKind::Add))
+        })
+}
+
+/// Whether `journal` is one of this program: its names, and [`is_whole`].
 pub(super) fn validate_journal_names(journal: &Journal) -> bool {
     for probe in &journal.probes {
         if !probe.dir.is_empty() && is_unsafe_path(&probe.dir) {
@@ -482,7 +502,7 @@ pub(super) fn validate_journal_names(journal: &Journal) -> bool {
             return false;
         }
     }
-    true
+    is_whole(journal)
 }
 
 pub(super) fn collect_residual_temp_ops(journal: &Journal, not_restored: &mut Vec<String>) {
@@ -605,7 +625,7 @@ pub(super) fn discard_dir(jdir: &Path) -> io::Result<()> {
 /// (nothing in it but `journal.json.tmp` and empty `pre/` and `new/`; once there is a `journal.json`
 /// it is only ever replaced or turned into the mark). Anything else may hold the only copy of the
 /// user's old files.
-pub(super) fn is_leftover_journal_dir(jdir: &Path) -> bool {
+pub(crate) fn is_leftover_journal_dir(jdir: &Path) -> bool {
     match fs::symlink_metadata(jdir.join(JOURNAL_FILE)) {
         Err(e) if e.kind() == io::ErrorKind::NotFound => {}
         _ => return false,

@@ -14,6 +14,7 @@ pub mod jobs;
 pub(crate) mod journal;
 mod leftovers;
 pub mod lock;
+pub mod lost;
 pub mod mirror;
 mod mirror_config;
 pub(crate) mod names;

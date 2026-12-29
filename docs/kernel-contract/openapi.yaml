@@ -1438,7 +1438,7 @@ paths:
         "403":
           $ref: "#/components/responses/Forbidden"
         "409":
-          description: "The stored organization is damaged and cannot be read. error says where; limits is on while its limits let nobody through, off while nothing is enforced."
+          description: "The stored organization is damaged and cannot be read. error says where; limits is on while its limits let nobody through (then readable says which parts can be read), off while nothing is enforced. With ORG_NEEDS_UNREADABLE the organization itself can be read, and something else the page is made of cannot (the members, their connections, the sessions): error says what and why, with the code of the database, and limits, readable and switchedOff tell the switch all the same."
           content:
             "application/json":
               schema:
@@ -1447,6 +1447,7 @@ paths:
                   - $ref: "#/components/schemas/OrgUnreadable"
                 x-codes:
                   - "ORG_UNREADABLE"
+                  - "ORG_NEEDS_UNREADABLE"
                   - "ORG_NOT_READ"
         "500":
           $ref: "#/components/responses/InternalError"
@@ -1535,8 +1536,10 @@ paths:
                   - "ORG_PAY_NOT_CONFIRMED"
                   - "ORG_NOT_SWITCHED_OFF"
                   - "ORG_SWITCH_DAMAGED"
+                  - "ORG_SWITCH_NOT_REACHED"
                   - "REVISION_CONFLICT"
                   - "ORG_UNREADABLE"
+                  - "ORG_NEEDS_UNREADABLE"
                   - "ORG_NOT_READ"
         "500":
           $ref: "#/components/responses/InternalError"
@@ -1606,7 +1609,7 @@ paths:
         "403":
           $ref: "#/components/responses/Forbidden"
         "409":
-          description: "The stored organization is damaged and cannot be read. error says where; limits is on while its limits let nobody through, off while nothing is enforced."
+          description: "The stored organization is damaged and cannot be read. error says where; limits is on while its limits let nobody through (then readable says which parts can be read), off while nothing is enforced."
           content:
             "application/json":
               schema:
@@ -1654,7 +1657,7 @@ paths:
         "403":
           $ref: "#/components/responses/Forbidden"
         "409":
-          description: "The stored organization is damaged and cannot be read. error says where; limits is on while its limits let nobody through, off while nothing is enforced."
+          description: "The stored organization is damaged and cannot be read. error says where; limits is on while its limits let nobody through (then readable says which parts can be read), off while nothing is enforced."
           content:
             "application/json":
               schema:
@@ -1750,7 +1753,7 @@ paths:
       operationId: "postApiOrgSwitchOff"
       x-kernel: "rust-only"
       x-source: "packages/shared/src/org.ts"
-      description: "The way out of the limits of an organization that cannot be read (409 ORG_UNREADABLE): enforced goes off and nothing else is touched, so the damaged rows stay as they are; a settings row that is missing is written anew with everything off. Takes no body. It also does so for one that can be read while the position of a member is not there any more (POSITION_LOST), as PUT /api/org refuses such an organization whole. Any other is not changed (409 REVISION_CONFLICT) and is switched off by PUT /api/org; while the database is busy (409 ORG_NOT_READ) nothing is written. 204 only when the switch then reads off. Otherwise the limits are as they were: 409 ORG_NOT_SWITCHED_OFF when the database takes no writing at all, 409 ORG_SWITCH_DAMAGED when only the table of the switch takes none. With repair=true, which the user confirms apart, that table is set aside under another name with all that is in it, and a new one says off; where that does not work, nothing is changed and 409 ORG_SWITCH_NOT_MENDED says what is in the way. Sent only when the user confirms it: nothing in the kernel does this by itself, no MCP tool reaches it, and members never get the session token. Sends no event."
+      description: "The way out of the limits of an organization that cannot be read (409 ORG_UNREADABLE): enforced goes off and nothing else is touched, so the damaged rows stay as they are; a settings row that is missing is written anew with everything off. Takes no body. It also does so for one that can be read while the position of a member is not there any more (POSITION_LOST), as PUT /api/org refuses such an organization whole. Any other is not changed (409 REVISION_CONFLICT) and is switched off by PUT /api/org; while the database is busy (409 ORG_NOT_READ) nothing is written. 204 only when the switch then reads off. Otherwise the limits are as they were: 409 ORG_NOT_SWITCHED_OFF when the database takes no writing at all, 409 ORG_SWITCH_DAMAGED when only the table of the switch takes none, 409 ORG_SWITCH_NOT_REACHED when the organization can be read but the list of the members the user added cannot (error says so; repair=true asks for the switch alone). With repair=true, which the user confirms apart, that table is set aside under another name with all that is in it, and a new one says off; where that does not work, nothing is changed and 409 ORG_SWITCH_NOT_MENDED says what is in the way. Sent only when the user confirms it: nothing in the kernel does this by itself, no MCP tool reaches it, and members never get the session token. Sends no event. After repair=true, and when a missing settings row was written anew, switchedOff of the organization tells it until the limits are on again, with the rules that were lost."
       parameters:
         - name: "repair"
           in: "query"
@@ -1788,6 +1791,7 @@ paths:
                   - "ORG_NOT_READ"
                   - "ORG_NOT_SWITCHED_OFF"
                   - "ORG_SWITCH_DAMAGED"
+                  - "ORG_SWITCH_NOT_REACHED"
                   - "ORG_SWITCH_NOT_MENDED"
         "500":
           $ref: "#/components/responses/InternalError"
@@ -3321,6 +3325,15 @@ paths:
                   - $ref: "#/components/schemas/ApiErrorResponse"
                 x-codes:
                   - "SESSION_NOT_FOUND"
+        "409":
+          description: "The conversation was not deleted. `SESSION_UNDO_OPEN`: an undo of a write-back in it is not over, and only its result has the way on; `error` names it, and the way out when the folder will not come back."
+          content:
+            "application/json":
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/ApiErrorResponse"
+                x-codes:
+                  - "SESSION_UNDO_OPEN"
         "500":
           $ref: "#/components/responses/InternalError"
   "/api/sessions/{id}/compact":
@@ -3427,7 +3440,7 @@ paths:
       operationId: "postApiSessionsIdDeliveriesRunIdUndo"
       x-kernel: "rust-only"
       x-source: "packages/shared/src/delivery.ts"
-      description: "Takes a write-back out of the user's local folder again. Only the UI sends it, on the user's click; no MCP tool does. A file the user changed since the write-back is left alone and named in writeBack.undo.kept. The internal copy gets a commit of its own on top; its branch never goes back. Asking again after it is done answers duplicate: true. Asked for before the end of the run is recorded, it waits for that, half a minute at most. The revision may be that of any receipt that showed the write-back as it is now."
+      description: "Takes a write-back out of the user's local folder again. Only the UI sends it, on the user's click; no MCP tool does. A file the user changed since the write-back is left alone and named in writeBack.undo.kept. The internal copy gets a commit of its own on top; its branch never goes back. Asking again after it is done answers duplicate: true. Asked for before the end of the run is recorded, it waits for that, half a minute at most. The revision may be that of any receipt that showed the write-back as it is now. With leaveUndo nothing is undone: the user keeps the folder as an undo left it whose record cannot be read."
       parameters:
         - name: "id"
           in: "path"
@@ -6836,6 +6849,11 @@ components:
           type: "boolean"
         attention:
           type: "boolean"
+        unfinished:
+          type: "array"
+          items:
+            type: "string"
+          description: "Tasks whose member stopped at its account's usage limit: their delivery may be half of it."
         mergeLeft:
           const: true
         targetKind:
@@ -7174,6 +7192,9 @@ components:
         failureCode:
           enum:
             - "PROMPT_TOO_LONG"
+        unfinished:
+          type: "string"
+          description: "Only with `PASSED`: the member stopped at its account's usage limit and what it delivered may be half of it. The sentence for the user; such a result is merged or written back by the user's click only."
         verifiedAt:
           type: "number"
       required:
@@ -8552,12 +8573,54 @@ components:
         - "sortOrder"
     OrgUnreadable:
       type: "object"
-      description: "With code ORG_UNREADABLE only."
+      description: "With code ORG_UNREADABLE or ORG_NEEDS_UNREADABLE only."
       properties:
         limits:
           enum:
             - "on"
             - "off"
+        readable:
+          $ref: "#/components/schemas/OrgReadable"
+        switchedOff:
+          $ref: "#/components/schemas/OrgSwitchedOff"
+    OrgReadable:
+      type: "object"
+      description: "With limits on only: which parts can be read, each by itself."
+      properties:
+        switch:
+          type: "boolean"
+        rules:
+          type: "boolean"
+        positions:
+          type: "boolean"
+        departments:
+          type: "boolean"
+        members:
+          type: "boolean"
+      required:
+        - "switch"
+        - "rules"
+        - "positions"
+        - "departments"
+        - "members"
+    OrgSwitchedOff:
+      type: "object"
+      description: "The limits are off because the user switched them off while the stored organization was damaged. rulesLost: the rules that could not be read then and were stored as off."
+      properties:
+        at:
+          type: "number"
+        repaired:
+          type: "boolean"
+        rulesLost:
+          type: "array"
+          items:
+            enum:
+              - "subtreeDispatch"
+              - "reviewerOutranks"
+      required:
+        - "at"
+        - "repaired"
+        - "rulesLost"
     OrgDiagnostic:
       type: "object"
       properties:
@@ -9149,6 +9212,8 @@ components:
           type: "array"
           items:
             $ref: "#/components/schemas/OrgDiagnostic"
+        switchedOff:
+          $ref: "#/components/schemas/OrgSwitchedOff"
       required:
         - "enforced"
         - "rules"
@@ -10251,6 +10316,22 @@ components:
         shown:
           type: "string"
           description: "Only for a result that can be written into the user's folder or a run that can go on: the digest a `publish`, `overwrite` or `resume` brings back."
+        unfinished:
+          type: "string"
+          description: "Only when a member stopped at its account's usage limit: what the user has to read before `publish` or `overwrite`, as the result may be half of it. Also part of `reason`."
+        continues:
+          type: "object"
+          description: "Only while `resume` would go on from a delivery that a usage limit cut short: the tasks it does again from the candidate as it is (the others are kept), and the digest that `resume` then brings back in place of the outer `shown`. Each of them is started at most once and the result is reviewed once; nothing is started again by itself. It ends with a new delivery that passed its review, or the run is what it was before (`expectedSha`, the review, the actions) but for the tries used, and the entry's `reason` names where the new changes are, and why when the candidate could not take them; only the user's own stop, of the run or of one of its tasks, ends the run, and its message names where the delivery of before and the new changes are. A member that ends well and changes nothing leaves the delivery as it was, and `unfinished` then says that. Absent when a task has no tries left."
+          properties:
+            tasks:
+              type: "array"
+              items:
+                type: "string"
+            shown:
+              type: "string"
+          required:
+            - "tasks"
+            - "shown"
       required:
         - "sessionId"
         - "workspace"
@@ -10286,7 +10367,7 @@ components:
           type: "string"
         shown:
           type: "string"
-          description: "Required with `resume`, and with `publish` and `overwrite` when the project is a local folder: `RecoveryPreview.shown`, brought back untouched. Required with `reassign`: `shown` of the alternative the user chose."
+          description: "Required with `resume`, and with `publish` and `overwrite` when the project is a local folder: `RecoveryPreview.shown` (`continues.shown` for a `resume` where there is one), brought back untouched. Required with `reassign`: `shown` of the alternative the user chose."
       required:
         - "action"
         - "revision"
@@ -10363,6 +10444,13 @@ components:
           type: "number"
         remaining:
           type: "number"
+        remainingRange:
+          type: "array"
+          items:
+            type: "number"
+          minItems: 2
+          maxItems: 2
+          description: "Only where it is not known how often the task can still be started: how often when every member breaks off, and when none does. Without it `remaining` is the number."
         sha:
           type: "string"
         files:
@@ -11573,6 +11661,9 @@ components:
           type: "number"
         writeBackId:
           type: "string"
+        leaveUndo:
+          type: "string"
+          description: "Undo nothing: keep the folder as it is. The id of the undo with mayLeave that the user was shown."
       required:
         - "revision"
         - "writeBackId"
@@ -12393,6 +12484,12 @@ components:
                   type: "array"
                   items:
                     type: "string"
+                mayLeave:
+                  type: "boolean"
+                  description: "It stopped in the middle, its record cannot be read and it could not be done again; the message says what every file is now, and the user may keep the folder like that (leaveUndo)."
+                left:
+                  type: "boolean"
+                  description: "The user keeps the folder as this undo left it. It can still be undone."
               required:
                 - "id"
                 - "state"

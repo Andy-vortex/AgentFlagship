@@ -17,7 +17,7 @@ use super::complexity::Level;
 use super::git_run::RunIntegration;
 use super::stopping::{self, Epochs, Stops};
 use super::take_back::{CARD_BEFORE, launched};
-use super::{runs, worker};
+use super::{carry_on, runs, worker};
 use crate::error::ApiError;
 use crate::logging;
 use crate::server::Shared;
@@ -121,9 +121,10 @@ impl Run {
             && !launched(self.evidence.get("attempts").unwrap_or(&Value::Null))
     }
 
-    /// Notes why `task` was not started. The last word on a task counts, as for one that was tried again.
+    /// Notes why `task` was not started, as long as nobody was for the click that this works on. The last word on a task
+    /// counts, as for one that was tried again.
     pub fn note_unstarted(&mut self, task: &str, why: &str) {
-        if self.may_go_back() {
+        if self.may_go_back() || carry_on::unbegun(self) {
             self.unstarted.retain(|(id, _)| id != task);
             self.unstarted.push((task.into(), why.into()));
         }

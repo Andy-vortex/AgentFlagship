@@ -10,6 +10,8 @@ interface EnforceDialogProps {
   open: boolean;
   /** Turning the limits on or off, or saving a change that brings new serious findings while they are on. */
   mode: EnforceMode;
+  /** In place of the mode's own words, where they would not be true. */
+  told?: string;
   diagnostics: readonly OrgDiagnostic[];
   busy: boolean;
   /** Why the last try did not go through. */
@@ -47,14 +49,14 @@ export const EnforceDialog: React.FC<EnforceDialogProps> = ({ open, ...body }) =
 /** A tick is for the finding as it was read: the same code about other members, or in other words, has none. */
 const asRead = (d: OrgDiagnostic) => JSON.stringify([d.code, d.message, d.agentIds ?? []]);
 
-const EnforceBody: React.FC<Omit<EnforceDialogProps, 'open'>> = ({ mode, diagnostics, busy, problem, unplaced = [], nameOf, onClose, onConfirm }) => {
+const EnforceBody: React.FC<Omit<EnforceDialogProps, 'open'>> = ({ mode, told, diagnostics, busy, problem, unplaced = [], nameOf, onClose, onConfirm }) => {
   const [ticked, setTicked] = useState<ReadonlySet<string>>(new Set());
   const words = ENFORCE_WORDS[mode];
   const errors = findingsToAcknowledge(diagnostics);
   const warnings = diagnostics.filter((d) => d.severity === 'warn');
   const accepted = errors.filter((d) => ticked.has(asRead(d))).map((d) => d.code);
   /** Nothing to acknowledge: the limits go off. */
-  const isOff = mode === 'off' || mode === 'repair';
+  const isOff = mode === 'off' || mode === 'repair' || mode === 'apart';
   const allowed = isOff || canEnforce(diagnostics, new Set(accepted));
   const toggle = (finding: string) => setTicked((old) => {
     const next = new Set(old);
@@ -66,7 +68,7 @@ const EnforceBody: React.FC<Omit<EnforceDialogProps, 'open'>> = ({ mode, diagnos
 
   return (
     <>
-      <p className="mt-1 text-ao-body text-ao-secondary">{words.body}</p>
+      <p className="mt-1 text-ao-body text-ao-secondary">{told ?? words.body}</p>
       {!isOff && (
         <div className="mt-3 space-y-2">
           {mode === 'on' && <p data-testid="org-enforce-unplaced" className="text-ao-body text-ao-secondary break-words">{withoutPosition(unplaced)}</p>}

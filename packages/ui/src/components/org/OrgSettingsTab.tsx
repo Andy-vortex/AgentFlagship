@@ -22,9 +22,10 @@ import {
   placeOf, problemsOf, requestOf, restrictionCount, settled, type DraftProblem, type OrgDraft,
 } from './orgDraft.ts';
 import { CLASH_WORDS, NOTHING_ACCEPTED, PAY_TEXT, payMoved, payMovedText, payUnconfirmed, storedRow, withPay } from './orgPay.ts';
-import { ORG_TEXT, findingText, orgText } from './orgText.ts';
+import { ORG_TEXT, RULE_NAME, findingText, orgText } from './orgText.ts';
 import { PaySection } from './PaySection';
 import { SwitchProblem } from './SwitchProblem';
+import { SwitchedOff } from './SwitchedOff';
 import { UnreadableOrg } from './UnreadableOrg';
 import { WriteDoubt } from './WriteDoubt';
 
@@ -50,7 +51,7 @@ const button = 'h-7 px-3 rounded-md text-ao-body text-ao-primary ao-btn cursor-p
 const saidOff = () => { if (useOrgStore.getState().org) setNotice({ tone: 'ok', text: LIMITS_OFF }); };
 
 /** 设置 → 团队 → 组织架构：职位、职责、权限、谁担任什么，以及要不要让限制生效。 */
-export const OrgSettingsTab: React.FC = () => <><SwitchProblem onOff={saidOff} /><DoubtAlone /><OrgTab /></>;
+export const OrgSettingsTab: React.FC = () => <><SwitchProblem onOff={saidOff} /><SwitchedOff /><DoubtAlone /><OrgTab /></>;
 
 /** While there is no page with its save bar to tell it. */
 const DoubtAlone: React.FC = () => (useOrgStore((s) => s.org !== null) ? null : <WriteDoubt kept={useDraftStore.getState().draft !== null} className="mb-5" />);
@@ -431,7 +432,7 @@ const OrgPage: React.FC<{ org: OrgSnapshot }> = ({ org }) => {
 
       <section aria-label="全公司规则" className="pt-4 border-t border-ao-hairline">
         <h3 className="text-ao-body font-medium text-ao-primary">全公司规则</h3>
-        {([['subtreeDispatch', '主控只能把活派给自己的下属', '按架构图里的连线往下算'], ['reviewerOutranks', '复核人的职级要高过所有干活的人', '不满足就停在“受阻，未合入”']] as const).map(([key, label, note]) => (
+        {([['subtreeDispatch', RULE_NAME.subtreeDispatch, '按架构图里的连线往下算'], ['reviewerOutranks', RULE_NAME.reviewerOutranks, '不满足就停在“受阻，未合入”']] as const).map(([key, label, note]) => (
           <label key={key} className="flex items-start gap-2 py-1.5 cursor-pointer">
             <input
               type="checkbox" data-testid={`org-rule-${key}`} checked={draft.rules[key]} onChange={(e) => edit({ ...draft, rules: { ...draft.rules, [key]: e.target.checked } })}

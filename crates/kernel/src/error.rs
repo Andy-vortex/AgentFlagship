@@ -1,4 +1,4 @@
-//! Error answers: `{"error": string, "code"?: string}` (ApiErrorResponse), some with one more field. Internal failures are
+//! Error answers: `{"error": string, "code"?: string}` (ApiErrorResponse), some with more fields. Internal failures are
 //! answered with a generic message and `INTERNAL_ERROR`; their details go to the log only.
 
 use axum::http::StatusCode;
@@ -12,25 +12,25 @@ pub struct ApiError {
     pub status: StatusCode,
     pub message: String,
     pub code: Option<&'static str>,
-    /// One more field of the answer.
-    more: Option<Box<(&'static str, Value)>>,
+    /// More fields of the answer.
+    more: Vec<(&'static str, Value)>,
     /// Never sent to the client.
     detail: Option<String>,
 }
 
 impl ApiError {
     pub fn new(status: StatusCode, message: impl Into<String>, code: Option<&'static str>) -> Self {
-        ApiError { status, message: message.into(), code, more: None, detail: None }
+        ApiError { status, message: message.into(), code, more: Vec::new(), detail: None }
     }
     /// Also says `value` as `name`.
     pub fn with(mut self, name: &'static str, value: impl Into<Value>) -> Self {
-        self.more = Some(Box::new((name, value.into())));
+        self.more.push((name, value.into()));
         self
     }
     /// What [`ApiError::with`] put into it as `name`.
     #[cfg(test)]
     pub fn also(&self, name: &str) -> Option<&Value> {
-        self.more.as_deref().filter(|more| more.0 == name).map(|more| &more.1)
+        self.more.iter().rfind(|more| more.0 == name).map(|more| &more.1)
     }
     pub fn bad_request(message: impl Into<String>, code: &'static str) -> Self {
         Self::new(StatusCode::BAD_REQUEST, message, Some(code))
@@ -49,7 +49,7 @@ impl ApiError {
             status: StatusCode::INTERNAL_SERVER_ERROR,
             message: "内核内部错误".into(),
             code: Some("INTERNAL_ERROR"),
-            more: None,
+            more: Vec::new(),
             detail: Some(detail.into()),
         }
     }
@@ -95,7 +95,7 @@ impl IntoResponse for ApiError {
             Some(code) => json!({ "error": self.message, "code": code }),
             None => json!({ "error": self.message }),
         };
-        if let Some((name, value)) = self.more.map(|more| *more) {
+        for (name, value) in self.more {
             body[name] = value;
         }
         (self.status, axum::Json(body)).into_response()

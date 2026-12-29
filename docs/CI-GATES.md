@@ -9,7 +9,7 @@
 | 检查 | 文件 | 什么时候跑 | 做什么 |
 | --- | --- | --- | --- |
 | 主流程 | `.github/workflows/ci.yml`（`verify`） | 每次推送（名字以 `wip/` 开头的分支除外）、每个 PR、手动 | 在 Linux、Windows 两台机器上依次跑 `pnpm lint`、`pnpm typecheck`、`cargo build --release --locked -p agentflagship-kernel`（`pnpm test` 中有脚本测试依赖该二进制）、`cargo fetch --locked`（`pnpm test` 里的许可检查要离线读各平台的 crate）、`pnpm test`、`pnpm build`（时限 40 分钟）。macOS 上的同一套见下文 `macos` 任务，那里多一步磁盘镜像安装演练。 |
-| Rust 内核 | `ci.yml` 里的 `rust-kernel` | 同上 | 在同样两台机器上安装 `rust-toolchain.toml` 固定的 Rust 版本，依次跑 `cargo fmt --all --check`（格式）、编译全部测试程序（`cargo test --no-run`）、`cargo clippy --locked --all-targets -- -D warnings`、`cargo clippy --locked -p agentflagship-kernel --all-targets --features fault-injection -- -D warnings`（任何告警都算失败）、`cargo test --locked -p agentflagship-kernel`、`cargo test --locked -p agentflagship-kernel --features fault-injection --test fatal_exit`、`cargo test --locked -p contain`（时限 30 分钟）。Windows 上内核测试太慢，拆成 `core`、`core-runs`、`core-git`、`local`、`local-crash`、`local-states`、`local-runs` 七个任务（任务名如 `rust-kernel (windows-2025, local)`），其余几步只在 `core` 里跑；分片见下文。黑盒接口测试在单独的 `rust-kernel-conformance` job 运行。 |
+| Rust 内核 | `ci.yml` 里的 `rust-kernel` | 同上 | 在同样两台机器上安装 `rust-toolchain.toml` 固定的 Rust 版本，依次跑 `cargo fmt --all --check`（格式）、编译全部测试程序（`cargo test --no-run`）、`cargo clippy --locked --all-targets -- -D warnings`、`cargo clippy --locked -p agentflagship-kernel --all-targets --features fault-injection -- -D warnings`（任何告警都算失败）、`cargo test --locked -p agentflagship-kernel`、`cargo test --locked -p agentflagship-kernel --features fault-injection --test fatal_exit`、`cargo test --locked -p contain`（时限 30 分钟）。Windows 上内核测试太慢，拆成 `core`、`core-runs`、`core-git`、`local`、`local-crash`、`local-states`、`local-runs`、`local-undo` 八个任务（任务名如 `rust-kernel (windows-2025, local)`），其余几步只在 `core` 里跑；分片见下文。黑盒接口测试在单独的 `rust-kernel-conformance` job 运行。 |
 | Rust 内核接口测试 | `ci.yml` 里的 `rust-kernel-conformance` | 同上 | 在 Linux、Windows 上编译 Rust 内核发布版并按分片跑 `pnpm test:kernel-rs --shard`（Ubuntu 为 `1/1`，Windows 拆为 `1/7`–`7/7`；时限 45 分钟）。每个系统的第 1 片另外跑桌面启动器冒烟和升级演练，都用刚编好的内核。 |
 | 桌面打包与冒烟 | `ci.yml` 里的 `desktop-package` | 同上 | 在 Linux、Windows 上构建解包态桌面产物（`package:dir`），运行 `verify-packaged-kernel` 校验随包 Rust 内核，核对随包的 npm、crate 和 Electron 许可文件，再运行 `verify-packaged-app` 做解包后启动冒烟（时限 30 分钟）；冒烟结尾会打印启动用时和目录大小，只供参考，不影响结论。 |
 | 3D 办公桌与浏览器校验 | `ci.yml` 里的 `verify-desk-browser` | 同上 | 在 Ubuntu 上先编译 Rust 内核发布版与界面、运行 `scripts/delivery-fixture.test.mjs` 夹具自检，再以真实 Chrome 对隔离 Rust 夹具内核运行 10 项浏览器校验：3D 办公桌（`verify-desk-browser.py`）、错误页（`verify-errors-browser.py`）、组织架构导入（`verify-org-browser.py`），以及交付 / 团队 / 历史 / 重连恢复 / 工作台 / 插件 / 定时任务流程（`verify-delivery-browser.py`、`verify-team-browser.py`、`verify-history-browser.py`、`verify-rc-browser.py`、`verify-workbench-browser.py`、`verify-plugins-browser.py`、`verify-schedule-browser.py`）（时限 30 分钟）。 |
@@ -50,7 +50,7 @@
 ## Rust 内核的接口测试
 
 - `pnpm test:kernel-rs` 不在 `pnpm test` 里，单独运行。它先编译 Rust 内核发布版，再逐个运行 `packages/kernel-conformance/test/` 下的所有接口测试文件（每文件均有超时保护，CI 用 `--shard` 分片并行）。
-- Rust 内核自己的测试在 Windows 上的分片只写在 `scripts/kernel-unit.mjs` 的 `SHARDS` 里，`ci.yml` 只写分片的名字。Linux 任务用 `node scripts/kernel-unit.mjs --check`、每个 Windows 分片在开跑前，都会拿 `cargo test -- --list` 的结果核对：每条测试恰好属于一片，`ci.yml` 里每片恰好一个任务，否则失败。macOS 用同样的七片，每片一步，只有 `core-runs` 和 `core-git` 合成一步（见下文）。新加顶层模块时，把它写进 `SHARDS` 里的一片；没写时测试仍会在 `core` 里跑，但这道检查会失败。`orchestrator::` 里新加的模块也一样：必须写进 `ORCHESTRATOR_RUNS`（整轮运行、跑得慢的，归 `core-runs` 片）、`ORCHESTRATOR_GIT`（专测 git 出错、变慢、不在的，归 `core-git`）或 `ORCHESTRATOR_CORE`（归 `core`），否则这道检查和 `scripts/kernel-unit.test.mjs` 都会失败；名字以三个名单里某一项或 `local_` 开头的算已经写了。已有模块里新加的慢测试，检查看不出来。
+- Rust 内核自己的测试在 Windows 上的分片只写在 `scripts/kernel-unit.mjs` 的 `SHARDS` 里，`ci.yml` 只写分片的名字。Linux 任务用 `node scripts/kernel-unit.mjs --check`、每个 Windows 分片在开跑前，都会拿 `cargo test -- --list` 的结果核对：每条测试恰好属于一片，`ci.yml` 里每片恰好一个任务，否则失败。macOS 用同样的八片，每片一步，只有 `core-runs`、`core-git` 和 `local-undo` 合成一步（见下文）。新加顶层模块时，把它写进 `SHARDS` 里的一片；没写时测试仍会在 `core` 里跑，但这道检查会失败。`orchestrator::` 里新加的模块也一样：必须写进 `ORCHESTRATOR_RUNS`（整轮运行、跑得慢的，归 `core-runs` 片）、`ORCHESTRATOR_GIT`（专测 git 出错、变慢、不在的，归 `core-git`）或 `ORCHESTRATOR_CORE`（归 `core`），否则这道检查和 `scripts/kernel-unit.test.mjs` 都会失败；名字以三个名单里某一项或 `local_` 开头的算已经写了。已有模块里新加的慢测试，检查看不出来。
 - `rust-kernel` 和 `rust-kernel-conformance` 的 Windows 任务从编译前到测试结束，后台每 3 秒记一行机器状态：CPU、等待运行的线程数、可用内存、还没写盘的缓存、各盘的队列和读写量、Defender（`MsMpEng`）用掉的 CPU、最忙的几个进程；结束后打印在“Print the samples of the machine”这一步的日志里。它是给“整台机器停住几十秒，正在跑的命令撞上时限”留证据的：测试失败时，拿失败的时刻去对这份记录（时间都是 UTC）。`gap_s` 明显大于 3，说明采样器自己也停住了。记录由 `scripts/ci-sample.ps1` 完成，只看不改；全部 `ci.yml` 里只有它的两步可以带 `continue-on-error`，`scripts/kernel-unit.test.mjs` 看着这一条。
 - 这两种任务在 Windows 上把 `TEMP`、`TMP` 指到工作盘上每轮新建的文件夹（“Put temporary folders on the work disk”），因为测试的小文件原先都落在系统盘，而系统盘时常让所有人等上几十秒。这个文件夹的权限设成和原来的临时文件夹一样、能往下继承：工作盘本身不给继承，那里“不许看这个文件夹”的测试挡不住文件夹里面的东西。有几条测试在工作盘上通过了也不说明什么，所以在系统盘上再跑一次：三条查 8.3 短文件名的和一条要有第二个盘的（`core` 分片），以及一个临时目录路径里带短名（`RUNNER~1`）的黑盒文件（第 1 份）。新写的测试如果要短文件名、第二个盘或系统盘，加进那两步。位置和名单都由 `scripts/kernel-unit.test.mjs` 逐字看着。
 - 所有测试文件必须全部通过（平台专属用例按平台规则跳过）。
@@ -128,7 +128,7 @@ macOS 只有一个任务 `macos (机型)`，只由手动运行触发，在一台
 | 阶段 | 内容 | 时限 |
 | --- | --- | --- |
 | `1/4 verify` | lint、类型检查、内核发布版、`pnpm test`、`pnpm build`、磁盘镜像演练 | 40 分钟 |
-| `2/4 rust-kernel` | 格式、两次 clippy、内核测试（和 Windows 一样的七片，六步）、`fatal_exit`、`contain` | 每步各按 30 分钟算，见“怎么看结果” |
+| `2/4 rust-kernel` | 格式、两次 clippy、内核测试（和 Windows 一样的八片，六步）、`fatal_exit`、`contain` | 每步各按 30 分钟算，见“怎么看结果” |
 | `3/4 rust-kernel-conformance` | 全部黑盒接口测试（`1/1`）、桌面启动器、升级演练、磁盘镜像 | 45 分钟 |
 | `4/4 desktop-package` | 打包解包态桌面程序，核对内核和许可文件，启动一次 | 30 分钟 |
 
@@ -186,9 +186,9 @@ macOS 只有一个任务 `macos (机型)`，只由手动运行触发，在一台
 - 一个阶段失败，后面的阶段照样跑，各自给出结论；任何一个阶段失败，整个任务就失败。四个阶段的结论列在运行的摘要页；日志里搜 `=====` 能找到每个阶段的开头和结论。
 - 除内核测试的各片外，阶段内部是一步接一步：前一步失败，同阶段后面的步骤跳过（和原来的单独任务一样）。
 - 日志里“Time left”一步写着下一步最多能跑几分钟：一个阶段的总时间不会超过上表的时限，内核测试例外：
-  - 六步一步接一步跑（`core-runs` 和 `core-git` 是一步），一步失败不影响后面的步，也不影响 `fatal_exit` 和 `contain`；任何一步失败，这个阶段就失败。
+  - 六步一步接一步跑（`core-runs`、`core-git` 和 `local-undo` 是一步），一步失败不影响后面的步，也不影响 `fatal_exit` 和 `contain`；任何一步失败，这个阶段就失败。
   - 每步能用的分钟数，都等于内核测试还是一整步时能得到的分钟数：阶段的 30 分钟减去之前用掉的，再减 6 分钟预留。每步开始时，时钟拨回第一步开始的时候。这和 Windows 上每个任务各有 30 分钟是同一条规则，任何一步的时限都没有调高。
-  - 所以整个任务的时限是 40 + 6 × 30 + 45 + 30 = 295 分钟（步数 × 30，其余三项各一次）。Windows 多了 `core-git` 这个任务，这里没有跟着加时间：它和 `core-runs` 在自己的 Mac 上合起来不到两分钟。
+  - 所以整个任务的时限是 40 + 6 × 30 + 45 + 30 = 295 分钟（步数 × 30，其余三项各一次）。Windows 多了 `core-git` 和 `local-undo` 两个任务，这里没有跟着加时间：它们和 `core-runs` 在自己的 Mac 上是一步，估计合起来几分钟。
 - 在 GitHub 的机器上，第 2–4 阶段开始前会清空工作区、cargo 下载目录和 Electron 下载目录，重新检出、重新安装依赖，所以前一阶段留下的东西不会掩盖后一阶段的问题。共用的只有 Node、pnpm 和它的下载仓库、Rust 工具链，以及按锁文件保存的构建缓存。
 
 **改步骤时**：改了 `verify` 等四个任务里 macOS 也要跑的步骤，要在 `macos` 任务里一起改；`scripts/ci-macos.test.mjs` 会逐步核对，漏改就失败。这四个任务里带 `if: runner.os == 'macOS'` 的步骤不再执行，只用来做这个核对。

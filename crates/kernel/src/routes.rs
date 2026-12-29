@@ -282,11 +282,12 @@ async fn update_session(State(state): State<Shared>, Path(id): Path<String>, hea
     ok(json!({ "session": updated }))
 }
 
-async fn delete_session(State(state): State<Shared>, Path(id): Path<String>) -> ApiResult<Response> {
+pub(crate) async fn delete_session(State(state): State<Shared>, Path(id): Path<String>) -> ApiResult<Response> {
     let (st, target) = (state.clone(), id.clone());
     let (deleted, waited) = state
         .db
         .call(move |conn| {
+            crate::local::work::free_to_delete(conn, &target)?;
             let waited = unattended::named(conn, Some(&target))?;
             let deleted = repo::delete_session(conn, &target)?;
             if deleted {
