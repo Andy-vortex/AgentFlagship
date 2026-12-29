@@ -41,13 +41,13 @@ export function isWorldErrorCode(code: unknown): code is WorldErrorCode {
  * Why a world call failed. Never thrown: every adapter call resolves to a WorldResult.
  * - world: the kernel answered with one of the contract's codes (status as sent).
  * - unavailable: the kernel has no world routes (old kernel: 404 without a world code, or 501).
- * - network: no answer at all (fetch rejected, kernel not connected). Safe to retry.
+ * - network: no answer at all (fetch rejected, kernel not connected). Safe to retry. `timedOut`: nobody waited longer.
  * - http: any other answer (401, 403, 500, a 4xx with an unknown code, a body that is not JSON).
  */
 export type WorldApiError =
   | { kind: 'world'; status: number; code: WorldErrorCode; message: string }
   | { kind: 'unavailable'; status: number; message: string }
-  | { kind: 'network'; message: string }
+  | { kind: 'network'; message: string; timedOut?: boolean }
   | { kind: 'http'; status: number; code?: string; message: string };
 
 export type WorldResult<T> = { ok: true; value: T } | { ok: false; error: WorldApiError };
@@ -65,7 +65,7 @@ export function worldKernelError(error: WorldApiError): KernelError {
     case 'unavailable':
       return kernelHttpError(error.status, { error: '当前本地服务没有小世界功能' }, '');
     default:
-      return kernelTransportError(new Error(error.message));
+      return kernelTransportError(Object.assign(new Error(error.message), error.timedOut ? { name: 'TimeoutError' } : {}));
   }
 }
 
@@ -80,12 +80,13 @@ export function worldErrorCode(error: WorldApiError | null | undefined): WorldEr
 
 /** The thirteen operations; the HTTP client and the fake kernel both implement it. */
 export interface WorldAdapter {
-  getWorld(): Promise<WorldResult<WorldSnapshot>>;
+  /** `signal` (here and below) gives a request up: it answers as a failed one. */
+  getWorld(signal?: AbortSignal): Promise<WorldResult<WorldSnapshot>>;
   updateWorldProfile(body: UpdateWorldProfileRequest): Promise<WorldResult<WorldProfileResponse>>;
   getCatalog(): Promise<WorldResult<WorldCatalog>>;
   updateMemberProfile(agentId: string, body: UpdateMemberProfileRequest): Promise<WorldResult<MemberProfileResponse>>;
-  equip(agentId: string, slot: EquipmentSlot, ownedId: string): Promise<WorldResult<MemberProfileResponse>>;
-  unequip(agentId: string, slot: EquipmentSlot): Promise<WorldResult<MemberProfileResponse>>;
+  equip(agentId: string, slot: EquipmentSlot, ownedId: string, signal?: AbortSignal): Promise<WorldResult<MemberProfileResponse>>;
+  unequip(agentId: string, slot: EquipmentSlot, signal?: AbortSignal): Promise<WorldResult<MemberProfileResponse>>;
   getLedger(query: LedgerQuery): Promise<WorldResult<LedgerPage>>;
   purchase(body: PurchaseRequest): Promise<WorldResult<PurchaseResponse>>;
   placeFurniture(ownedId: string, body: PlaceFurnitureRequest): Promise<WorldResult<WorldLayoutResponse>>;
@@ -131,10 +132,10 @@ async function readError(res: Response): Promise<WorldApiError> {
 }
 
 export function createHttpWorldAdapter(fetchImpl: WorldFetch = kernelFetch): WorldAdapter {
-  async function call<T>(path: string, method: string, body?: unknown): Promise<WorldResult<T>> {
+  async function call<T>(path: string, method: string, body?: unknown, signal?: AbortSignal): Promise<WorldResult<T>> {
     let res: Response;
     try {
-      const init: RequestInit = { method };
+      const init: RequestInit = signal ? { method, signal } : { method };
       if (body !== undefined) {
         init.body = JSON.stringify(body);
         init.headers = { 'Content-Type': 'application/json' };
@@ -152,14 +153,14 @@ export function createHttpWorldAdapter(fetchImpl: WorldFetch = kernelFetch): Wor
   }
   const R = WORLD_ROUTES;
   return {
-    getWorld: () => call(R.getWorld.path, R.getWorld.method),
+    getWorld: (signal) => call(R.getWorld.path, R.getWorld.method, undefined, signal),
     updateWorldProfile: (body) => call(R.updateWorldProfile.path, R.updateWorldProfile.method, body),
     getCatalog: () => call(R.getCatalog.path, R.getCatalog.method),
     updateMemberProfile: (agentId, body) =>
       call(fillPath(R.updateMemberProfile.path, { agentId }), R.updateMemberProfile.method, body),
-    equip: (agentId, slot, ownedId) =>
-      call(fillPath(R.equip.path, { agentId, slot }), R.equip.method, { ownedId }),
-    unequip: (agentId, slot) => call(fillPath(R.unequip.path, { agentId, slot }), R.unequip.method),
+    equip: (agentId, slot, ownedId, signal) =>
+      call(fillPath(R.equip.path, { agentId, slot }), R.equip.method, { ownedId }, signal),
+    unequip: (agentId, slot, signal) => call(fillPath(R.unequip.path, { agentId, slot }), R.unequip.method, undefined, signal),
     getLedger: (query) => call(R.getLedger.path + ledgerSearch(query), R.getLedger.method),
     purchase: (body) => call(R.purchase.path, R.purchase.method, body),
     placeFurniture: (ownedId, body) => call(fillPath(R.placeFurniture.path, { ownedId }), R.placeFurniture.method, body),

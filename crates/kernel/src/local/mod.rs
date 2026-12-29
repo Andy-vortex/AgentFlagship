@@ -6,16 +6,20 @@
 
 pub mod drift;
 mod files;
+mod held;
 pub mod jobs;
 pub(crate) mod journal;
 pub mod lock;
 pub mod mirror;
 mod mirror_config;
+pub(crate) mod names;
+mod over;
 pub mod publish;
 mod receipt;
 pub mod registry;
 pub mod routes;
 mod rules;
+mod said;
 pub mod scan;
 pub mod settle;
 pub mod undo;
@@ -24,6 +28,8 @@ pub mod volume;
 pub mod work;
 pub(crate) mod writeback;
 
+#[cfg(test)]
+pub(crate) mod evidence_tests;
 #[cfg(test)]
 mod small_model_tests;
 #[cfg(test)]

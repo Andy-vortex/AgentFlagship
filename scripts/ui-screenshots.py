@@ -31,7 +31,7 @@ from browser_session import STOP_ON_STDIN, connect, stop_fixture
 from held_form_checks import IN_SIGHT
 from held_key_checks import Keyboard
 from world_shop_checks import COUNTS, fixed_day
-from playwright.sync_api import expect, sync_playwright
+from playwright.sync_api import TimeoutError, expect, sync_playwright
 
 root = Path(__file__).resolve().parents[1]
 out = Path(sys.argv[1]).resolve()
@@ -998,9 +998,11 @@ def scene_shop_tabs(s):
         tid(s, 'office3d-wardrobe-btn').click()
         tid(s, 'wardrobe-member-select').select_option(member)
         for slot in ('hand', 'chair'):
+            tid(s, 'wardrobe-tab-' + slot).click()
             expect(tid(s, 'wardrobe-slot-' + slot).get_by_test_id('wardrobe-owned')).to_have_attribute('aria-pressed', 'true')
+        tid(s, 'wardrobe-tab-monitor').click()
         expect(tid(s, 'wardrobe-slot-monitor').get_by_test_id('wardrobe-owned')).to_have_count(0)
-        tid(s, 'wardrobe-slot-chair').scroll_into_view_if_needed()
+        tid(s, 'wardrobe-tab-chair').click()
         each_theme(s, lambda theme: s.shot(scene, f'wardrobe-hand-chair-{theme}-1440'))
         tid(s, 'wardrobe-slot-chair').get_by_test_id('wardrobe-owned').click()
         expect(tid(s, 'wardrobe-slot-chair').get_by_test_id('wardrobe-owned')).to_have_attribute('aria-pressed', 'false')
@@ -1263,6 +1265,109 @@ def scene_wardrobe(s):
         open_3d(s)
         panel_matrix(s, scene, 'wardrobe', open_, close)
     run_scene(s, 'wardrobe', body)
+
+
+def scene_wardrobe_grid(s):
+    """U15 and SW-C: the tabs and the grid by keyboard, search and filter, a whole outfit tried on and put on piece by
+    piece, a new character and a wheelchair; Esc gives the focus back to the button that opened it."""
+    def body(scene):
+        open_3d(s)
+        for i in range(12):
+            s.world.call('POST', '/__fixture/pay', {'runId': f'run-wardrobe-{i}', 'salaries': [
+                {'taskId': f'w{i}-{j}', 'agentId': 'claude', 'baseTier': 3, 'taskTitle': '整理衣柜', 'sessionId': 'session-history'} for j in range(4)]})
+        catalog = s.world.call('GET', '/api/world/catalog')
+        pieces = [x['id'] for x in catalog['items'] if 'seaside' in x.get('sets', [])]
+        for i, item in enumerate(pieces[:-1] + ['apparel.top.hoodie-blue', 'apparel.top.dot-pink']):
+            s.world.call('POST', '/api/world/purchases', {'itemId': item, 'payer': {'kind': 'member', 'agentId': 'claude'}, 'requestId': f'wardrobe-buy-{i:04d}'})
+        s.pump()
+        opener = tid(s, 'office3d-wardrobe-btn')
+        opener.click()
+        panel = tid(s, 'wardrobe-panel')
+        expect(tid(s, 'wardrobe-member-select')).to_be_focused()
+        tid(s, 'wardrobe-member-select').select_option('claude')
+        tid(s, 'wardrobe-tab-top').click()
+        # The arrow keys: along the tabs, into the grid, across it. One tab stop each.
+        s.page.keyboard.press('ArrowDown')
+        expect(tid(s, 'wardrobe-tab-bottom')).to_have_attribute('aria-selected', 'true')
+        s.page.keyboard.press('ArrowUp')
+        s.page.keyboard.press('Tab')
+        expect(tid(s, 'wardrobe-default')).to_be_focused()
+        s.page.keyboard.press('ArrowRight')
+        expect(tid(s, 'wardrobe-owned').first).to_be_focused()
+        # The grid is the last stop here: Tab goes round to the top of the panel, Shift+Tab back into the grid.
+        while s.page.evaluate("document.activeElement.getAttribute('aria-label') !== '关闭换装'"):
+            assert s.page.evaluate("!!document.activeElement.closest('[data-testid=wardrobe-panel]')"), 'Tab left the panel'
+            s.page.keyboard.press('Tab')
+        for _ in range(3):
+            s.page.keyboard.press('Shift+Tab')
+            if s.page.evaluate("document.activeElement.dataset.testid === 'wardrobe-owned'"):
+                break
+        expect(tid(s, 'wardrobe-owned').first).to_be_focused()
+        s.page.keyboard.press('Enter')
+        expect(tid(s, 'wardrobe-message')).to_contain_text('穿上了')
+        s.pump()
+        s.page.wait_for_timeout(700)
+        each_theme(s, lambda theme: s.shot(scene, f'wardrobe-top-{theme}-1440'))
+        s.size(1024, 700)
+        s.shot(scene, 'wardrobe-top-light-1024')
+        s.size(1440, 900)
+        tid(s, 'wardrobe-search').fill('条纹')
+        expect(tid(s, 'wardrobe-count')).to_contain_text('找到')
+        s.shot(scene, 'wardrobe-search-light-1440')
+        tid(s, 'wardrobe-filter-owned').click()
+        expect(panel.get_by_test_id('wardrobe-try')).to_have_count(0)
+        tid(s, 'wardrobe-filter-all').click()
+        tid(s, 'wardrobe-tab-sets').click()
+        outfit = s.page.locator('[data-testid=wardrobe-set][data-set-id=seaside]')
+        outfit.scroll_into_view_if_needed()
+        outfit.get_by_test_id('wardrobe-set-try').click()
+        expect(tid(s, 'wardrobe-trying')).to_contain_text('1 件还没买')
+        s.page.wait_for_timeout(700)
+        each_theme(s, lambda theme: s.shot(scene, f'wardrobe-set-trying-{theme}-1440'))
+        # Esc while the second piece is on its way: nothing of the outfit stays, and that is said outside the panel.
+        worn = lambda: next(m for m in s.world.call('GET', '/api/world')['members'] if m['agentId'] == 'claude')['equipment']
+        before, held = worn(), []
+        hold = lambda route: held.append(route) if route.request.method == 'PUT' and len(held) == 0 and worn() != before else route.fallback()
+        s.page.route('**/api/world/members/**', hold)
+        outfit.get_by_test_id('wardrobe-set-wear').click()
+        for _ in range(100):
+            if held:
+                break
+            s.page.wait_for_timeout(50)
+        assert held and worn() != before, 'one piece is on, the next is on its way'
+        s.page.keyboard.press('Escape')
+        expect(panel).to_have_count(0)
+        held[0].fallback()
+        expect(tid(s, 'office3d-outfit-notice')).to_contain_text('已换回原来的样子')
+        s.page.unroute('**/api/world/members/**', hold)
+        assert worn() == before, (before, worn())
+        s.pump()
+        s.page.wait_for_timeout(700)
+        s.shot(scene, 'wardrobe-set-called-off-light-1440')
+        opener.click()
+        tid(s, 'wardrobe-member-select').select_option('claude')
+        tid(s, 'wardrobe-tab-sets').click()
+        outfit.scroll_into_view_if_needed()
+        outfit.get_by_test_id('wardrobe-set-wear').click()
+        expect(tid(s, 'wardrobe-message')).to_contain_text('买了才能穿')
+        s.pump()
+        s.page.wait_for_timeout(700)
+        s.shot(scene, 'wardrobe-set-worn-light-1440')
+        tid(s, 'wardrobe-tab-character').click()
+        tid(s, 'wardrobe-character-character.female-e').click()
+        expect(tid(s, 'wardrobe-message')).to_contain_text('换成了')
+        s.page.wait_for_timeout(700)
+        each_theme(s, lambda theme: s.shot(scene, f'wardrobe-character-{theme}-1440'))
+        tid(s, 'wardrobe-tab-aid').click()
+        tid(s, 'wardrobe-aid-wheelchair-coral').click()
+        expect(tid(s, 'wardrobe-message')).to_contain_text('用上了')
+        s.page.wait_for_timeout(700)
+        each_theme(s, lambda theme: s.shot(scene, f'wardrobe-aid-{theme}-1440'))
+        s.page.keyboard.press('Escape')
+        expect(panel).to_have_count(0)
+        expect(opener).to_be_focused()
+        assert not [w for w in s.writes if w.startswith('POST')], s.writes  # nothing is ever bought from here
+    run_scene(s, 'wardrobe-grid', body, allow=[('PUT', '/api/world/members/'), ('PATCH', '/api/world/members/'), ('DELETE', '/api/world/members/')])
 
 
 def scene_arrange(s):
@@ -1824,6 +1929,7 @@ def scene_states(s):
         s.kernel.stop()
         expect(s.page.locator('[data-kernel-status=connected]')).to_have_count(0, timeout=20000)
         s.page.wait_for_timeout(1500)
+        expect(s.page.locator('[data-testid=office3d-mood][data-mood=offline]').first).to_be_attached()  # SW-F: 「…」
         each_theme(s, lambda theme: s.shot(scene, f'office3d-states-offline-{theme}-1440'))
 
     def ok(c):
@@ -2375,6 +2481,87 @@ def wings_open(s, level):
     expect(tid(s, 'office3d-fallback')).to_have_count(0)
 
 
+def scene_gestures(s):
+    """SW-F: real news on the STATES team, told as the kernel tells it (THREAD_UPDATED). For each piece the bubble comes up
+    and the person really does the gesture (window.__AO_OFFICE3D_GESTURE_LOG__, written by the body as it begins).
+    Later, qwen, whose task has failed from the start, looks sorry and never waves."""
+    def body(scene):
+        session = s.page.kernel_get(s.kernel.url + 'api/sessions').json()['sessions'][0]['id']
+        detail = s.page.kernel_get(s.kernel.url + 'api/sessions/' + session).json()['session']
+        threads = {t['id']: t for t in detail['threads']}
+        s.page.evaluate('() => { window.__AO_OFFICE3D_GESTURE_LOG__ = []; }')
+
+        def tell(member, status, line):
+            # The kernel's own thread, only further on: same createdAt, so nothing looks older or newer than it is.
+            thread = {**threads['thr_state_' + member], 'status': status, 'latestLine': line, 'updatedAt': int(time.time() * 1000)}
+            assert s.page.evaluate('e => window.__AO_SHOT_WS__(e)', {'type': 'THREAD_UPDATED', 'thread': thread}), 'no open office WebSocket'
+
+        def did(member, *what):
+            try:
+                s.page.wait_for_function("([id, what]) => window.__AO_OFFICE3D_GESTURE_LOG__.some(g => g.id === id && what.includes(g.what))",
+                                         arg=[member, list(what)], timeout=20000)
+            except TimeoutError:
+                seen = s.page.evaluate("id => window.__AO_OFFICE3D_GESTURE_LOG__.filter(g => g.id === id).map(g => g.what)", member)
+                raise AssertionError(f'{member} never did {what}, only {seen}') from None
+
+        open_view(s, '3d')
+        wait_3d(s, 4500)  # the bubbles' quiet time after opening
+        tell('codex', 'DONE', '已回传')
+        bubble = s.page.locator('[data-testid=office3d-bubble][data-kind=done]')
+        expect(bubble).to_have_attribute('data-member', 'codex')
+        expect(bubble).to_contain_text('「实现预约接口」')
+        did('codex', 'pump', 'cheer')
+        did('chair:codex', 'back')  # it rolled out from under them, all the way
+        s.page.wait_for_timeout(500)
+        s.shot(scene, 'office3d-gesture-done-light-1440')
+        s.page.wait_for_timeout(5000)
+        chair = [g['what'] for g in s.page.evaluate('() => window.__AO_OFFICE3D_GESTURE_LOG__') if g['id'] == 'chair:codex']
+        assert chair[-2:] == ['back', 'in'], f'the chair rolls back, and in again when codex has gone: {chair}'
+        tell('kimi', 'REWORKING', '按验收意见修改')
+        did('kimi', 'sleeves')
+        s.page.wait_for_timeout(700)
+        s.shot(scene, 'office3d-gesture-rework-light-1440')
+        s.page.wait_for_timeout(5000)
+        tell('kimi', 'FAILED', '未成功退出')
+        did('kimi', 'sweat')
+        did('kimi', 'worried')
+        s.page.wait_for_timeout(1500)
+        s.shot(scene, 'office3d-gesture-failed-light-1440')
+        # The next time those who wait show it: at most a minute after the last.
+        s.page.wait_for_function("() => window.__AO_OFFICE3D_GESTURE_LOG__.some(g => g.what === 'sorry')", timeout=75000)
+        log = s.page.evaluate('() => window.__AO_OFFICE3D_GESTURE_LOG__')
+        assert not [g for g in log if g['what'] == 'wave' and g['id'] in ('qwen', 'kimi')], log
+        s.page.evaluate('() => { delete window.__AO_OFFICE3D_GESTURE_LOG__; }')
+    run_scene(s, 'office3d-gestures', body, console_ok=world_404)
+
+
+def scene_nap(s):
+    """SW-F-R2: the lunch break of a whole team at rest (CROWD, clock 12:30, the day's schedule from a fixed moment). Some doze
+    in their seats with their eyes shut, the others are up to something with open eyes, and the Zz are over people with
+    their eyes shut and over nobody else (six at most)."""
+    def body(scene):
+        s.page.evaluate('() => { window.__AO_OFFICE3D_GESTURE_LOG__ = []; window.__AO_OFFICE3D_IDLE_CLOCK__ = 1800003030000; }')
+        open_view(s, '3d')
+        wait_3d(s, 9000)
+        s.page.get_by_role('button', name='把镜头转到休息').click()
+        s.page.wait_for_timeout(1500)
+        # Only who sits in the lounge may doze (logic/idle.ts canIdle): at this moment of the schedule four or more of them do.
+        # At one moment: who has a Zz, whose eyes are shut by what the scene did last with them, and who is there.
+        seen = s.page.evaluate("""() => {
+          const eyes = {};
+          for (const g of window.__AO_OFFICE3D_GESTURE_LOG__) if (g.what.startsWith('eyes-')) eyes[g.id] = g.what;
+          return { shut: Object.keys(eyes).filter(id => eyes[id] === 'eyes-shut'),
+            zz: [...document.querySelectorAll('[data-testid=office3d-mood][data-mood=lunch]')].map(e => e.dataset.member),
+            all: [...document.querySelectorAll('[data-testid=desk-tag]')].map(e => e.dataset.member) };
+        }""")
+        assert set(seen['zz']) <= set(seen['shut']), f'a Zz over open eyes: {seen}'
+        assert len(seen['zz']) == min(6, len(seen['shut'])), f'a sleeper without a Zz: {seen}'
+        assert 3 <= len(seen['shut']) < len(seen['all']), f'some sleep, some are awake: {seen}'
+        each_theme(s, lambda theme: s.shot(scene, f'office3d-nap-{theme}-1440'))
+        s.page.evaluate('() => { delete window.__AO_OFFICE3D_GESTURE_LOG__; delete window.__AO_OFFICE3D_IDLE_CLOCK__; }')
+    run_scene(s, 'office3d-nap', body, console_ok=world_404)
+
+
 def scene_episodes(s):
     """WU6: a hand-over at L1 (page switch __AO_OFFICE3D_EPISODES__, 20 stand-in people): codex picks up a folder,
     carries it to qwen's desk and hands it over. Pictures only; the walk is timed by the page, not asserted."""
@@ -2554,6 +2741,55 @@ def scene_accessories(s, turn):
         close_stage(s)
         s.page.evaluate('() => { delete window.__AO_OFFICE3D_LEVEL__; }')
     run_scene(s, 'office3d-accessories', body, console_ok=world_404)
+
+
+def outfit_looks():
+    """Looks for the 20 stand-in people: every patterned top, every hoodie and every patterned bottom at least once."""
+    keys = json.loads((root / 'packages/ui/public/models/ASSETS.json').read_text(encoding='utf-8'))['assetKeys']
+    kinds = ('stripe', 'dot', 'plaid', 'gradient')
+    tops = [k for k in keys if k.split('.')[0] == 'top' and k.split('.')[1] in kinds]
+    hoodies = [k for k in keys if k.startswith('top.hoodie.')]
+    bottoms = [k for k in keys if k.split('.')[0] == 'bottom' and k.split('.')[1] in kinds]
+    # Neighbours wear different kinds: a hoodie in every fifth place, the patterned tops in between.
+    order = [hoodies[i // 5 % len(hoodies)] if i % 5 == 4 else tops[(i - i // 5) * 5 % len(tops)] for i in range(len(ACCESSORY_TEAM))]
+    return [{'agentId': who, 'equipment': {'top': order[i], 'bottom': bottoms[i % len(bottoms)]}} for i, who in enumerate(ACCESSORY_TEAM)]
+
+
+def crowd_looks():
+    """All sixteen characters, the eight newest in front, and every aid with somebody."""
+    names = ['female-e', 'male-e', 'female-f', 'male-f', 'worker', 'male-g', 'robot', 'alien', 'male-a', 'female-a', 'male-b', 'female-b', 'male-c', 'female-c', 'male-d', 'female-d']
+    aids = {'gemini': 'wheelchair-blue', 'claude': 'cane', 'codex': 'wheelchair-coral', 'cursor': 'white-cane', 'qwen': 'wheelchair-power', 'grok': 'crutch', 'kimi': 'hearing-aid'}
+    return [{'agentId': who, 'characterKey': f'character.{names[i % len(names)]}.default', **({'aid': aids[who]} if who in aids else {})} for i, who in enumerate(ACCESSORY_TEAM)]
+
+
+def scene_crowd(s):
+    """SW-C: every character and every aid in the office, from the usual view and close by."""
+    def body(scene):
+        wings_open(s, 2)
+        s.shot(scene, 'office3d-crowd-L2-light-1440')
+        for key, zone in (('2', 'board'), ('4', 'lounge'), ('1', 'desks')):
+            wings_key_shot(s, scene, key, zone, f'office3d-crowd-{zone}-light-1440')
+        s.set_theme('dark')
+        wings_key_shot(s, scene, '1', 'desks', 'office3d-crowd-desks-dark-1440')
+        s.set_theme('light')
+        close_stage(s)
+        s.page.evaluate('() => { delete window.__AO_OFFICE3D_LEVEL__; }')
+    run_scene(s, 'office3d-crowd', body, console_ok=world_404)
+
+
+def scene_outfits(s):
+    """U12b: 20 stand-in people in patterned tops and bottoms and in hoodies (page switch __AO_OFFICE3D_LOOKS__)."""
+    def body(scene):
+        wings_open(s, 2)
+        s.shot(scene, 'office3d-outfits-L2-light-1440')
+        for key, zone in (('2', 'board'), ('4', 'lounge'), ('1', 'desks')):
+            wings_key_shot(s, scene, key, zone, f'office3d-outfits-{zone}-light-1440')
+        s.set_theme('dark')
+        wings_key_shot(s, scene, '1', 'desks', 'office3d-outfits-desks-dark-1440')
+        s.set_theme('light')
+        close_stage(s)
+        s.page.evaluate('() => { delete window.__AO_OFFICE3D_LEVEL__; }')
+    run_scene(s, 'office3d-outfits', body, console_ok=world_404)
 
 
 PET_KINDS = (('orange-cat', '橘猫'), ('tuxedo-cat', '黑白猫'), ('shiba', '柴犬'), ('corgi', '柯基'), ('goldfish', '金鱼缸'), ('parrot', '鹦鹉'))
@@ -2855,6 +3091,12 @@ with sync_playwright() as api:
             scene_shop_tabs(shelf)
             shelf.close()
 
+        if not only or 'wardrobe-grid' in only:
+            closet = World(); worlds.append(closet)
+            dressed = Shots(browser, advice, closet, clock + 'window.__AO_OFFICE3D_TEAM__ = 20;', 'wardrobe-grid'); pages.append(dressed)
+            scene_wardrobe_grid(dressed)
+            dressed.close()
+
         if not only or 'shop-try' in only:
             looking = World(); worlds.append(looking)
             tried = Shots(browser, advice, looking, clock + fixed_day() + 'window.__AO_OFFICE3D_TEAM__ = 20;', 'shop-try'); pages.append(tried)
@@ -2992,6 +3234,14 @@ with sync_playwright() as api:
                 pages.append(ac)
                 scene_accessories(ac, turn)
                 ac.close()
+        if not only or 'office3d-outfits' in only:
+            of = Shots(browser, advice, 'off', clock + f'window.__AO_OFFICE3D_TEAM__ = 20;window.__AO_OFFICE3D_LOOKS__ = {json.dumps(outfit_looks())};', 'outfits'); pages.append(of)
+            scene_outfits(of)
+            of.close()
+        if not only or 'office3d-crowd' in only:
+            cr = Shots(browser, advice, 'off', clock + f'window.__AO_OFFICE3D_TEAM__ = 20;window.__AO_OFFICE3D_LOOKS__ = {json.dumps(crowd_looks())};', 'crowd'); pages.append(cr)
+            scene_crowd(cr)
+            cr.close()
         if not only or 'office3d-pets' in only:
             pt = Shots(browser, advice, 'off', clock + f'window.__AO_OFFICE3D_TEAM__ = 20;window.__AO_OFFICE3D_LOOKS__ = {json.dumps(gear_looks())};', 'pets')
             pages.append(pt)
@@ -3011,8 +3261,18 @@ with sync_playwright() as api:
             ex = Shots(browser, advice, boss, clock + "window.__AO_OFFICE3D_TEAM__ = 8;window.__AO_ORG_FIXTURE__ = 'demo';", 'executive-desk'); pages.append(ex)
             scene_executive_desk(ex)
             ex.close()
-        if not only or 'office3d-states' in only:
+        if not only or 'office3d-states' in only or 'office3d-gestures' in only:
             states = Kernel('STATES'); kernels.append(states)
+        if not only or 'office3d-gestures' in only:
+            ge = Shots(browser, states, None, clock, 'gestures'); pages.append(ge)
+            scene_gestures(ge)
+            ge.close()
+        if not only or 'office3d-nap' in only:
+            crowd = Kernel('CROWD'); kernels.append(crowd)
+            np = Shots(browser, crowd, None, 'window.__AO_OFFICE3D_CLOCK__ = 750;', 'nap'); pages.append(np)
+            scene_nap(np)
+            np.close()
+        if not only or 'office3d-states' in only:
             st = Shots(browser, states, None, clock, 'states'); pages.append(st)
             scene_states(st)
             st.close()

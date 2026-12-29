@@ -20,7 +20,7 @@ use crate::local::scan::{Native, ScanOptions};
 use crate::local::work;
 use crate::repo;
 use crate::server::Shared;
-use crate::util::{TestDir, test_dir};
+use crate::util::{TestDir, seed::Seed, test_dir};
 
 pub(crate) struct Fixture {
     pub(crate) data: TestDir,
@@ -36,6 +36,27 @@ pub(crate) async fn git(dir: &Path, args: &[&str]) -> String {
     let out = crate::worktree::git(dir, args).await;
     assert!(out.ok, "git {args:?}: {out:?}");
     out.stdout.trim_end().to_string()
+}
+
+/// A Git project with one commit.
+pub(super) async fn git_repo(label: &str) -> TestDir {
+    static SEED: Seed = Seed::new();
+    let dir = test_dir(label);
+    let make = async |dir: &Path| {
+        std::fs::write(dir.join("说明.txt"), "a\n").unwrap();
+        for args in [
+            &["init", "-q", "-b", "main"][..],
+            &["config", "user.name", "T"],
+            &["config", "user.email", "t@example.invalid"],
+            &["config", "commit.gpgsign", "false"],
+            &["add", "."],
+            &["commit", "-q", "-m", "first"],
+        ] {
+            git(dir, args).await;
+        }
+    };
+    SEED.copy_to(&dir, make).await;
+    dir
 }
 
 /// Every file under `dir`: path, bytes and modification time.
@@ -317,18 +338,7 @@ async fn a_git_project_never_reaches_the_registry() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_git_run_records_what_it_always_did() {
     let f = Fixture::new("l7-gitrun").await;
-    let repo_dir = test_dir("l7-gitrun-repo");
-    std::fs::write(repo_dir.join("说明.txt"), "a\n").unwrap();
-    for args in [
-        &["init", "-q", "-b", "main"][..],
-        &["config", "user.name", "T"],
-        &["config", "user.email", "t@example.invalid"],
-        &["config", "commit.gpgsign", "false"],
-        &["add", "."],
-        &["commit", "-q", "-m", "first"],
-    ] {
-        git(&repo_dir, args).await;
-    }
+    let repo_dir = git_repo("l7-gitrun-repo").await;
     let (sid, folder) = (f.session.clone(), repo_dir.to_string_lossy().into_owned());
     f.state.db.call(move |conn| Ok(conn.execute("UPDATE sessions SET workspace_path = ?2 WHERE id = ?1", [sid, folder])?)).await.unwrap();
     f.card("plan_a", json!({})).await;

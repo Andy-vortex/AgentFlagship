@@ -11,12 +11,12 @@
 //     geometry.
 //   - What of a person is outside the picture is left out as before: each part knows where it is (`balls`), and only the
 //     stretch of the index from the first part in the picture to the last is drawn.
-//   - What the shader has to know about a corner is `aOutfit` (scene/palette.ts REGION). Another attribute of the body, for
-//     another kind of cloth, say, is a line in ATTRIBUTES and is carried along.
+//   - What the shader has to know about a corner is `aOutfit` (scene/palette.ts REGION). Another attribute of the body, as
+//     the place on the cloth for its pattern, is a line in ATTRIBUTES and is carried along.
 //
 // No React; used by scene/Person.tsx. test/office3d/onePerson.test.ts.
 import * as THREE from 'three';
-import { PAINT_ATTRIBUTE, REGION, REGION_ATTRIBUTE, createPersonMaterial, isOutfit, thingViews } from './palette.ts';
+import { CLOTH_ATTRIBUTE, PAINT_ATTRIBUTE, REGION, REGION_ATTRIBUTE, createPersonMaterial, isOutfit, thingViews } from './palette.ts';
 import { acquireGeometry, geometryName, releaseGeometry } from './sharedGeometry.ts';
 
 type Role = 'body' | 'head' | 'worn' | 'held';
@@ -33,6 +33,8 @@ const ATTRIBUTES: readonly Attribute[] = [
   { name: 'skinWeight', size: 4, array: Float32Array },
   { name: REGION_ATTRIBUTE, size: 1, array: Float32Array },
   { name: PAINT_ATTRIBUTE, size: 3, array: Float32Array },
+  // Where on the cloth a corner of the body is, for its pattern; of no meaning on anything else.
+  { name: CLOTH_ATTRIBUTE, size: 3, array: Float32Array },
 ];
 
 /** One part of a person, as it goes into the whole: only the corners its triangles use. */

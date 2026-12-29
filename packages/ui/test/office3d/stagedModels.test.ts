@@ -19,7 +19,8 @@ const EXPECTED_STAGED_FURNITURE = [
   '/models/furniture/deskCorner.glb',
 ] as const;
 
-const EXPECTED_STAGED_CHARACTERS = [
+/** Staged by block WM1, in the shop since block U13: the file checks below still cover them. */
+const WM1_CHARACTERS = [
   '/models/characters/character-female-e.glb',
   '/models/characters/character-female-f.glb',
   '/models/characters/character-male-e.glb',
@@ -36,7 +37,7 @@ const EXPECTED_ACCESSORIES = [
 
 const STAGED_PATHS = [
   ...Object.values(STAGED_FURNITURE_MODELS),
-  ...STAGED_CHARACTER_MODELS,
+  ...WM1_CHARACTERS,
 ];
 /** Shipped with the staged ones (block WM1), worn since block U12a: the file checks below still cover them. */
 const WM1_PATHS = [...STAGED_PATHS, ...ACCESSORY_MODELS];
@@ -62,13 +63,14 @@ const manifest = assets.readManifest() as { files: ManifestFileEntry[] };
 const actualAssets = assets.readAssetFacts();
 const readGlbJson = (assets as unknown as { glbJson(buf: Buffer): GlbJsonLike | null }).glbJson;
 
-test('S1: staged model lists match the 3 furniture and 8 characters, the 1 accessory is in use, with no overlap and all allow-listed', () => {
+test('S1: staged model lists match the 3 furniture, no character is staged any more (all 8 are in use, block U13), the 1 accessory is in use, with no overlap and all allow-listed', () => {
   const stagedFurniture = Object.values(STAGED_FURNITURE_MODELS);
   assert.deepEqual(stagedFurniture, [...EXPECTED_STAGED_FURNITURE]);
-  assert.deepEqual([...STAGED_CHARACTER_MODELS], [...EXPECTED_STAGED_CHARACTERS]);
+  assert.deepEqual([...STAGED_CHARACTER_MODELS], []);
+  for (const p of WM1_CHARACTERS) assert.ok((CHARACTER_MODELS as readonly string[]).includes(p), p);
   assert.deepEqual([...ACCESSORY_MODELS], [...EXPECTED_ACCESSORIES]);
   assert.equal(stagedFurniture.length, 3);
-  assert.equal(STAGED_CHARACTER_MODELS.length, 8);
+  assert.equal(WM1_CHARACTERS.length, 8);
   assert.equal(ACCESSORY_MODELS.length, 1);
 
   const allGroups: ReadonlyArray<readonly string[]> = [
@@ -92,13 +94,13 @@ test('S1: staged model lists match the 3 furniture and 8 characters, the 1 acces
   }
 });
 
-test('S2: rendered views are unchanged (furniture keys, active characters and appearance registry untouched)', () => {
+test('S2: furniture keys are untouched; all 16 characters are in the appearance registry', () => {
   assert.equal(Object.keys(FURNITURE_BY_ASSET_KEY).length, 80);
-  assert.equal(CHARACTER_MODELS.length, 8);
-  for (const modelPath of STAGED_CHARACTER_MODELS) {
+  assert.equal(CHARACTER_MODELS.length, 16);
+  for (const modelPath of WM1_CHARACTERS) {
     const name = modelPath.slice(modelPath.lastIndexOf('/') + 1).replace(/^character-/, '').replace(/\.glb$/, '');
     const key = `character.${name}.default`;
-    assert.equal(Object.hasOwn(APPEARANCE_REGISTRY, key), false, `${key} must not be in APPEARANCE_REGISTRY`);
+    assert.equal(Object.hasOwn(APPEARANCE_REGISTRY, key), true, `${key} must be in APPEARANCE_REGISTRY`);
   }
   assert.equal(furnitureModelOf('furniture.desk-corner.default'), null);
   const worn = Object.values(APPEARANCE_REGISTRY).flatMap((e) => (e.kind === 'accessory-model' ? [e.model] : []));
@@ -168,7 +170,7 @@ test('S5: all 8 staged characters match character-male-a.glb animation names (32
     assert.ok(expectedClips.includes(requiredClip), `baseline missing CLIPS.${requiredClip}`);
   }
 
-  for (const p of STAGED_CHARACTER_MODELS) {
+  for (const p of WM1_CHARACTERS) {
     const rel = toManifestFile(p);
     const glb = readGlb(rel);
     const clips = clipNames(glb);
@@ -182,7 +184,7 @@ test('S5: all 8 staged characters match character-male-a.glb animation names (32
 });
 
 test('S6: staged characters and accessories reference only Textures/colormap.png; staged furniture references no images', () => {
-  for (const p of [...STAGED_CHARACTER_MODELS, ...ACCESSORY_MODELS]) {
+  for (const p of [...WM1_CHARACTERS, ...ACCESSORY_MODELS]) {
     const rel = toManifestFile(p);
     const facts = actualAssets.get(rel);
     assert.ok(facts, `missing facts for ${rel}`);

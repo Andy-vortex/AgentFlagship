@@ -4,6 +4,7 @@
 import * as THREE from 'three';
 import { GLTFLoader, type GLTF } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { isAllowedModelPath, isAllowedResourceUrl, isMadeModel } from '../logic/furniture.ts';
+import { friendlyFace } from './friendlyFaces.ts';
 import { madeScene } from './madeFurniture.ts';
 import { isSharedTexture, releaseTexture, shareTextures, type SharedTexture } from './sharedTextures.ts';
 
@@ -41,6 +42,7 @@ export class ModelCache {
     const file: Promise<Pick<GLTF, 'scene'>> = isMadeModel(path) ? Promise.resolve({ scene: madeScene(path) }) : loader.loadAsync(path);
     const p = file.then(read => {
       const gltf = read as GLTF;
+      friendlyFace(path, gltf.scene);
       const box = new THREE.Box3().setFromObject(gltf.scene);
       const size = box.getSize(new THREE.Vector3());
       const center = box.getCenter(new THREE.Vector3());

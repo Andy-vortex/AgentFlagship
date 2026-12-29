@@ -26,7 +26,7 @@ Rust column names the target status the batch aims for.
 
 ## 1. HTTP routes (85 operations)
 
-Test names: `access`, `lifecycle`, `sessions`, `settings`, `uploads`, `workbench`, `workspace`, `consent`, `consent-runs`, `dev-ui`, `flow-answers`, `flow-api-worker`, `flow-approval`, `flow-checkpoint`, `flow-containment`, `flow-containment-posix`, `flow-containment-windows`, `flow-delivery`, `flow-insights`, `flow-plan`, `flow-review-integrity`, `flow-rework`, `flow-run`, `flow-team`, `flow-usage`, `flow-workers`, `flow-recovery`, `flow-drills`, `flow-long-prompt`, `flow-outcomes`, `flow-quality`, `flow-scheduling`, `parity`, `legacy-db`, `mcp-stdio`, `stdin-exit`, `shutdown-idle-connection` are the
+Test names: `access`, `lifecycle`, `sessions`, `settings`, `uploads`, `workbench`, `workspace`, `consent`, `consent-runs`, `dev-ui`, `flow-answers`, `flow-api-worker`, `flow-approval`, `flow-checkpoint`, `flow-containment`, `flow-containment-posix`, `flow-containment-windows`, `flow-delivery`, `flow-insights`, `flow-leftovers`, `flow-plan`, `flow-review-integrity`, `flow-rework`, `flow-run`, `flow-team`, `flow-usage`, `flow-workers`, `flow-recovery`, `flow-drills`, `flow-long-prompt`, `flow-outcomes`, `flow-quality`, `flow-scheduling`, `parity`, `legacy-db`, `mcp-stdio`, `stdin-exit`, `shutdown-idle-connection` are the
 conformance files of that name. Later files (`flow-abort`, `flow-pause`, `route-edges`, and for what only the
 Rust kernel has `approval-shown`, `local-*`, `org*`, `schedule*` and `world-*`) are named in a row only where it
 needs them. Every operation is called by at least one of them; its answer is
@@ -85,7 +85,7 @@ section 7.
 | R48 | `POST /api/providers` | server.ts:914 | differs: unknown `type` is 400 (TS item 5) | settings |
 | R49 | `DELETE /api/providers/{id}` | server.ts:941 | same | settings |
 | R50 | `POST /api/providers/test` | server.ts:960 | differs: address rule on every request, no redirects (`net.rs`); a stored key that cannot be opened answers `API_KEY_REQUIRED` (TS treats it as no key) | settings, `net.rs` tests, `providers/mod.rs` tests |
-| R51 | `POST /api/custom-agents` | server.ts:972 | differs: a new member with a caller-chosen `id` outside `[A-Za-z0-9._:@-]{1,128}` is 400 `INVALID_CUSTOM_AGENT` (the small world addresses members by that rule; the interface never sends an id, and members stored earlier can still be updated). TS takes any id | settings, `repo/providers.rs` tests |
+| R51 | `POST /api/custom-agents` | server.ts:972 | differs: a new member with a caller-chosen `id` outside `[A-Za-z0-9._:@-]{1,128}` is 400 `INVALID_CUSTOM_AGENT` (the small world addresses members by that rule), and so is one that differs from another member's in case alone (the interface never sends an id, and members stored earlier can still be updated). TS takes any id | settings, `repo/providers.rs` tests |
 | R52 | `DELETE /api/custom-agents/{id}` | server.ts:995 | same | settings |
 | R53 | `GET /api/routing-policy` | server.ts:1017 | same | settings |
 | R54 | `PUT /api/routing-policy` | server.ts:1024 | differs: wrongly typed fields read leniently (TS item 18: 500) | settings |
@@ -164,7 +164,7 @@ section 7.
 | P13 | `AF_UNIT_PRICES` (cost snapshot of a call record; stripped from the worker environment, as in the baseline) | accounting.ts | same | flow-usage, `accounting.rs` tests |
 | P14 | `AF_SHADOW_DIFF` (split diff blocks of the review) | coverage.ts | same | flow-review-integrity, `coverage.rs` tests |
 | P15 | `SIGINT`/`SIGTERM` shutdown, runs aborted, 2 s grace | index.ts, ops-lifecycle.ts | differs: HTTP shutdown grace is 3 s (TS baseline: 2 s; `HTTP_SHUTDOWN_DEADLINE`, `crates/kernel/src/shutdown.rs:45`), bounded by the 8 s total shutdown budget (`TOTAL_SHUTDOWN_BUDGET`, `crates/kernel/src/shutdown.rs:23`) | lifecycle, shutdown-idle-connection |
-| P16 | start: CLI scan, quota refresh, default session, run recovery, stale work tree prune, run reconcile | server.ts:242–292 | same | lifecycle, flow-recovery |
+| P16 | start: CLI scan, quota refresh, default session, run recovery, stale work tree prune, run reconcile | server.ts:242–292 | same, but for the prune (B3) | lifecycle, flow-recovery |
 | P17 | start: database snapshot before the workbench upgrade (`history.db.pre-1.7.0.bak`) | workbench-backup.ts | differs: a checked copy before every schema upgrade (`schema-v<N>.bak`); legacy plaintext provider keys in these backups are sealed at start once the database's own keys are (`repo/providers.rs` `seal_backups`); `history.db.pre-1.7.0.bak` is never touched and may hold plaintext keys | `db.rs` tests |
 | P18 | start: supervisor MCP config `mcp/supervisor-mcp.json` | mcp-server.ts:635 | differs: `command` is the Rust kernel binary; written at every start | none |
 | P19 | fatal exit on an uncaught fault | fatal-exit.ts | same (panic policy) | `tests/fatal_exit.rs` |
@@ -217,11 +217,11 @@ section 7.
 | D40 | teams and dispatch preview | team.ts, dispatch-advice.ts | same | flow-run |
 | D41 | routing policy, supervisor and worker route choice | model-routing.ts | same | settings, `routing.rs` tests |
 | D42 | routes marked exhausted after a runtime failure (`markRouteExhausted`, 10 min circuit breaker) | ops-context.ts:83 | same (nothing called `markRouteExhausted` in the baseline, so it had no runtime-failure trigger; the Rust kernel has none either; usage-limit exhaustion is `isCandidateExhaustedByUsage` / `exhausted_by_usage`, D41) | line-by-line: `grep markRouteExhausted` finds only its definition and wrapper |
-| D43 | candidate folders of a deleted repository | run-integration.ts | differs: removed at start (item 26) | `orphans.rs` tests |
+| D43 | candidate folders of a deleted repository | run-integration.ts | differs: put on the list of leftovers at start, and kept (item 26) | `orphans.rs` tests |
 | D44 | project memory distilled after a run (`distillProjectMemory`) | ops-memory.ts:241 | same: it had no caller in the baseline, and the Rust kernel does not do it | none (code reading) |
 | D45 | exit confirmation: a worker's process tree confirmed gone before receipt, clean-up and slot release; unconfirmed retried every 2 s, abandoned after 60 s; `exitConfirmation` on the thread (platforms.md item 26) | pty-manager.ts on `review/p0-exit-confirm` (not on this branch) | differs: implemented in the Rust kernel (`exit_confirm.rs`); the baseline had no exit confirmation | flow-containment, `exit_confirm.rs` tests |
 | D46 | work tree quarantine (`worktree_quarantine:v1`), `receipt.quarantine`, rework in the next free slot `<thread>-rN` | worktree-manager.ts on `review/p0-exit-confirm` (not on this branch) | differs: implemented in the Rust kernel (`worktree_quarantine.rs`); the baseline had no quarantine; exit-unconfirmed summary text is Rust's “退出未确认，工作区已隔离（存活 PID n）” (`finish_exit_confirmation`, `orchestrator/worker.rs:441`; `receipt_with`, `orchestrator/receipt.rs:365`) rather than TS `review/p0-exit-confirm`'s “仍有进程存活（PID n），工作树已隔离” (intentionally kept as Rust wording) | flow-containment, `worktree_quarantine.rs` tests |
-| D47 | quarantined folders reclaimed at start once no process uses them | worktree-manager.ts on `review/p0-exit-confirm` (not on this branch) | differs: implemented in the Rust kernel (`worktree_quarantine.rs`); the baseline had no quarantine | flow-containment, `worktree_quarantine.rs` tests |
+| D47 | quarantined folders at the next start (the TypeScript kernel removed them once no process used them) | worktree-manager.ts on `review/p0-exit-confirm` (not on this branch) | differs: put on the list of leftovers and kept until the user deletes them (`worktree_unused.rs`, `worktree_list.rs`); the baseline had no quarantine | flow-containment, `worktree_unused.rs` tests |
 | D48 | Windows: a worker's whole process tree ended (job object, kill-on-close) | none: `taskkill /T` only, children may survive (platforms.md item 15) | differs: the Rust kernel contains every worker and one-shot child in a kill-on-close job object (no breakaway) and hardens its own process DACL/privileges; the baseline did not | flow-containment-windows, `crates/contain/tests/` |
 | D49 | descendants that left the process group (`setsid`, double fork, detached) ended | none: process group only (platforms.md item 15) | differs: the Rust kernel contains them via the subreaper shim on Linux (terminals and process-layer AI CLIs), via the pipe-mode shim (process-layer AI CLIs) and process-group/session/token scanning (terminals) on macOS, and via job objects on Windows; the baseline did not | flow-containment-posix, `crates/contain/tests/` |
 | D50 | API worker execution (`executeApiWorker`) | ops-workers.ts:45 | differs: reads the whole answer in one piece without streaming, omits attachments and extended-thinking options, fails on output-limit truncation, enforces `workerTimeoutSeconds`, and truncates/redacts provider error text to 300 chars | flow-api-worker, `api_worker.rs` tests |
@@ -252,7 +252,7 @@ section 7.
 |---|---|---|---|---|
 | B1 | quota usage file `quota-usage.json`, debounced write | model-quota-tracker.ts:249 | same (format) | `quota.rs` tests |
 | B2 | rolling summary (checkpoint) refresh | ops-memory.ts | same | parity, `memory::tests` |
-| B3 | stale work tree prune at start | worktree-manager.ts | same | `worktree.rs` tests |
+| B3 | stale work tree prune at start | worktree-manager.ts | differs: nothing is pruned; they are put on the list of leftovers (platforms.md item 26) | `worktree_unused.rs` tests, lifecycle |
 | B4 | run reconcile at start | orchestrator.ts | same | flow-recovery |
 | B5 | `history.db` (schema v6) | database.ts | differs: the version 6 objects are the same; the Rust kernel upgrades the file in place to version 12 (process.md "SQLite database") | legacy-db |
 | B6 | `secret.key` | secret-box.ts | same | `secret.rs` tests, legacy-db |

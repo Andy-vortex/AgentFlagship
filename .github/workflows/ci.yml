@@ -223,6 +223,28 @@ jobs:
             ~/.cargo/registry/cache
             target
           key: rust-debug-v2-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}
+      # The tests make thousands of small files in TEMP, which is on the system disk. That disk now and then lets
+      # everybody wait for a minute, while the work disk next to it has nothing to do (docs/CI-GATES.md). A new
+      # folder for each run: New-Item fails where there is one already. It gets the rights of the old one, for what is
+      # made in it to inherit: the work disk gives none to inherit, and there a test that takes a right away from a
+      # folder does not take it from what is inside.
+      - name: Put temporary folders on the work disk
+        if: steps.scope.outputs.skip != 'true' && (runner.os == 'Windows')
+        shell: pwsh
+        run: |
+          $folder = "$env:RUNNER_TEMP\tests-$env:GITHUB_RUN_ID"
+          $null = New-Item -ItemType Directory $folder -ErrorAction Stop
+          icacls $folder /inheritance:r /grant "*S-1-5-18:(OI)(CI)F" "*S-1-5-32-544:(OI)(CI)F" "${env:USERNAME}:(OI)(CI)F"
+          "SYSTEM_TEMP=$env:TEMP", "TEMP=$folder", "TMP=$folder" | Tee-Object -Append $env:GITHUB_ENV
+      # What the machine is busy with from here to the end of the tests, for the days on which it stands still for a
+      # minute and a test meets its time limit (scripts/ci-sample.ps1). It decides nothing: only these two steps of
+      # the job may fail without it, and nothing about the tests or their limits depends on them.
+      - name: Start to sample the machine
+        if: steps.scope.outputs.skip != 'true' && (runner.os == 'Windows')
+        continue-on-error: true
+        timeout-minutes: 2
+        shell: pwsh
+        run: scripts/ci-sample.ps1 start "$env:RUNNER_TEMP/ci-sample"
       - if: ${{ steps.scope.outputs.skip != 'true' && (!matrix.shard || matrix.shard == 'core') }}
         run: cargo fmt --all --check
       # Every test binary that the steps below run, so that they only have to run it. Apart from them, because
@@ -252,6 +274,24 @@ jobs:
         run: cargo test --locked -p agentflagship-kernel --features fault-injection --test fatal_exit
       - if: ${{ steps.scope.outputs.skip != 'true' && (!matrix.shard || matrix.shard == 'core') }}
         run: cargo test --locked -p contain
+      # Again where TEMP was: on the work disk these say nothing. Three want the 8.3 names of a file, which only the
+      # system disk gives; the last one wants a disk that is not the one of the build.
+      - name: The tests that need the system disk
+        if: steps.scope.outputs.skip != 'true' && (runner.os == 'Windows' && matrix.shard == 'core')
+        env:
+          TEMP: ${{ env.SYSTEM_TEMP }}
+          TMP: ${{ env.SYSTEM_TEMP }}
+        shell: pwsh
+        run: |
+          cargo test --locked -p agentflagship-kernel -- --nocapture --exact code_index::query::tests::the_symbol_body_source_refuses_short_names_of_credential_files orchestrator::delivery_check::tests::a_short_name_of_a_credential_file_does_not_count workspace_files::tests::windows_aliases_of_sensitive_files_are_refused
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          cargo test --locked -p contain -- --nocapture --exact volume::tests::another_volume_is_an_error_and_not_a_copy
+      - name: Print the samples of the machine
+        if: steps.scope.outputs.skip != 'true' && (always() && runner.os == 'Windows')
+        continue-on-error: true
+        timeout-minutes: 2
+        shell: pwsh
+        run: scripts/ci-sample.ps1 stop "$env:RUNNER_TEMP/ci-sample"
       # Only the integration branches write this cache, by far the largest one: another branch cannot read
       # what a block branch saved, a block branch seldom ran twice before it was gone, and the 1.6 GB of each
       # pushed the caches of the integration branches out of the repository's 10 GB (docs/CI-GATES.md).
@@ -350,6 +390,21 @@ jobs:
             ~/.cargo/registry/cache
             target
           key: rust-release-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}
+      # As in rust-kernel, and so is the next step.
+      - name: Put temporary folders on the work disk
+        if: steps.scope.outputs.skip != 'true' && (runner.os == 'Windows')
+        shell: pwsh
+        run: |
+          $folder = "$env:RUNNER_TEMP\tests-$env:GITHUB_RUN_ID"
+          $null = New-Item -ItemType Directory $folder -ErrorAction Stop
+          icacls $folder /inheritance:r /grant "*S-1-5-18:(OI)(CI)F" "*S-1-5-32-544:(OI)(CI)F" "${env:USERNAME}:(OI)(CI)F"
+          "SYSTEM_TEMP=$env:TEMP", "TEMP=$folder", "TMP=$folder" | Tee-Object -Append $env:GITHUB_ENV
+      - name: Start to sample the machine
+        if: steps.scope.outputs.skip != 'true' && (runner.os == 'Windows')
+        continue-on-error: true
+        timeout-minutes: 2
+        shell: pwsh
+        run: scripts/ci-sample.ps1 start "$env:RUNNER_TEMP/ci-sample"
       # Apart from the suite, so that the phase of `macos` can save its cache before the first case runs.
       - name: Build the Rust kernel (release)
         if: steps.scope.outputs.skip != 'true'
@@ -368,6 +423,20 @@ jobs:
       - name: Isolated macOS disk image with the real Rust kernel
         if: steps.scope.outputs.skip != 'true' && (runner.os == 'macOS' && startsWith(matrix.shard, '1/'))
         run: pnpm --filter @agent-office/desktop test:mac-image
+      # Again where TEMP was, whose path has a short name in it (RUNNER~1): Node names the long one in the stack of a
+      # failed check, and the kernel has to find the file all the same.
+      - name: The run that needs a short name in its path
+        if: steps.scope.outputs.skip != 'true' && (runner.os == 'Windows' && startsWith(matrix.shard, '1/'))
+        env:
+          TEMP: ${{ env.SYSTEM_TEMP }}
+          TMP: ${{ env.SYSTEM_TEMP }}
+        run: node scripts/kernel-rs.mjs --skip-build --only flow-quality.test.ts
+      - name: Print the samples of the machine
+        if: steps.scope.outputs.skip != 'true' && (always() && runner.os == 'Windows')
+        continue-on-error: true
+        timeout-minutes: 2
+        shell: pwsh
+        run: scripts/ci-sample.ps1 stop "$env:RUNNER_TEMP/ci-sample"
 
   # Builds the unpacked desktop app (no installer) with the Rust kernel inside and starts that
   # kernel from the packaged layout: binary present and executable, health, UI with CSP, token

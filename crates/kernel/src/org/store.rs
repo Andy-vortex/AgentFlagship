@@ -143,6 +143,13 @@ pub fn load(conn: &Connection) -> rusqlite::Result<Org> {
     Ok(Org { revision, updated_at, draft, position_times, department_times, member_times, badge_shapes })
 }
 
+/// The statement that makes the table of the switch.
+pub(super) fn settings_table() -> &'static str {
+    let from = SCHEMA.find("CREATE TABLE IF NOT EXISTS org_settings").expect("in the schema");
+    let statement = &SCHEMA[from..];
+    &statement[..statement.find("\n);").expect("its end") + 3]
+}
+
 /// The time a row was added, and `now` as its last change unless `same` (it is stored unchanged).
 fn times(known: Option<&Times>, same: bool, now: i64) -> Times {
     match known {
@@ -241,6 +248,10 @@ pub fn replace_with(
     // From what the last reader saw, so a position without a number written down keeps the one shown.
     badge_shape::write(&tx, &badge_shape::assign(&old.badge_shapes, draft.positions.iter().map(|p| p.id.as_str())))?;
     let new = load(&tx)?;
+    if new.draft.enforced != draft.enforced {
+        // Something in the file kept the switch as it was: nothing of this is a success.
+        return Err(OrgError::Sql(rusqlite::Error::StatementChangedRows(0)));
+    }
     tx.commit()?;
     Ok((new, true))
 }
