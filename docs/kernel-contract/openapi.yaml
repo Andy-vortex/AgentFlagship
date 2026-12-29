@@ -1346,7 +1346,7 @@ paths:
         "403":
           $ref: "#/components/responses/Forbidden"
         "409":
-          description: "The stored organization is damaged and cannot be read. error says where; limits is on while its limits let nobody through, off while nothing is enforced."
+          description: "The stored organization is damaged and cannot be read. error says where; limits is on while its limits let nobody through (then readable says which parts can be read), off while nothing is enforced. With ORG_NEEDS_UNREADABLE the organization itself can be read, and something else the page is made of cannot (the members, their connections, the sessions): error says what and why, with the code of the database, and limits, readable and switchedOff tell the switch all the same."
           content:
             "application/json":
               schema:
@@ -1355,6 +1355,7 @@ paths:
                   - $ref: "#/components/schemas/OrgUnreadable"
                 x-codes:
                   - "ORG_UNREADABLE"
+                  - "ORG_NEEDS_UNREADABLE"
                   - "ORG_NOT_READ"
         "500":
           $ref: "#/components/responses/InternalError"
@@ -1443,8 +1444,10 @@ paths:
                   - "ORG_PAY_NOT_CONFIRMED"
                   - "ORG_NOT_SWITCHED_OFF"
                   - "ORG_SWITCH_DAMAGED"
+                  - "ORG_SWITCH_NOT_REACHED"
                   - "REVISION_CONFLICT"
                   - "ORG_UNREADABLE"
+                  - "ORG_NEEDS_UNREADABLE"
                   - "ORG_NOT_READ"
         "500":
           $ref: "#/components/responses/InternalError"
@@ -1514,7 +1517,7 @@ paths:
         "403":
           $ref: "#/components/responses/Forbidden"
         "409":
-          description: "The stored organization is damaged and cannot be read. error says where; limits is on while its limits let nobody through, off while nothing is enforced."
+          description: "The stored organization is damaged and cannot be read. error says where; limits is on while its limits let nobody through (then readable says which parts can be read), off while nothing is enforced."
           content:
             "application/json":
               schema:
@@ -1562,7 +1565,7 @@ paths:
         "403":
           $ref: "#/components/responses/Forbidden"
         "409":
-          description: "The stored organization is damaged and cannot be read. error says where; limits is on while its limits let nobody through, off while nothing is enforced."
+          description: "The stored organization is damaged and cannot be read. error says where; limits is on while its limits let nobody through (then readable says which parts can be read), off while nothing is enforced."
           content:
             "application/json":
               schema:
@@ -1658,7 +1661,7 @@ paths:
       operationId: "postApiOrgSwitchOff"
       x-kernel: "rust-only"
       x-source: "packages/shared/src/org.ts"
-      description: "The way out of the limits of an organization that cannot be read (409 ORG_UNREADABLE): enforced goes off and nothing else is touched, so the damaged rows stay as they are; a settings row that is missing is written anew with everything off. Takes no body. It also does so for one that can be read while the position of a member is not there any more (POSITION_LOST), as PUT /api/org refuses such an organization whole. Any other is not changed (409 REVISION_CONFLICT) and is switched off by PUT /api/org; while the database is busy (409 ORG_NOT_READ) nothing is written. 204 only when the switch then reads off. Otherwise the limits are as they were: 409 ORG_NOT_SWITCHED_OFF when the database takes no writing at all, 409 ORG_SWITCH_DAMAGED when only the table of the switch takes none. With repair=true, which the user confirms apart, that table is set aside under another name with all that is in it, and a new one says off; where that does not work, nothing is changed and 409 ORG_SWITCH_NOT_MENDED says what is in the way. Sent only when the user confirms it: nothing in the kernel does this by itself, no MCP tool reaches it, and members never get the session token. Sends no event."
+      description: "The way out of the limits of an organization that cannot be read (409 ORG_UNREADABLE): enforced goes off and nothing else is touched, so the damaged rows stay as they are; a settings row that is missing is written anew with everything off. Takes no body. It also does so for one that can be read while the position of a member is not there any more (POSITION_LOST), as PUT /api/org refuses such an organization whole. Any other is not changed (409 REVISION_CONFLICT) and is switched off by PUT /api/org; while the database is busy (409 ORG_NOT_READ) nothing is written. 204 only when the switch then reads off. Otherwise the limits are as they were: 409 ORG_NOT_SWITCHED_OFF when the database takes no writing at all, 409 ORG_SWITCH_DAMAGED when only the table of the switch takes none, 409 ORG_SWITCH_NOT_REACHED when the organization can be read but the list of the members the user added cannot (error says so; repair=true asks for the switch alone). With repair=true, which the user confirms apart, that table is set aside under another name with all that is in it, and a new one says off; where that does not work, nothing is changed and 409 ORG_SWITCH_NOT_MENDED says what is in the way. Sent only when the user confirms it: nothing in the kernel does this by itself, no MCP tool reaches it, and members never get the session token. Sends no event. After repair=true, and when a missing settings row was written anew, switchedOff of the organization tells it until the limits are on again, with the rules that were lost."
       parameters:
         - name: "repair"
           in: "query"
@@ -1696,6 +1699,7 @@ paths:
                   - "ORG_NOT_READ"
                   - "ORG_NOT_SWITCHED_OFF"
                   - "ORG_SWITCH_DAMAGED"
+                  - "ORG_SWITCH_NOT_REACHED"
                   - "ORG_SWITCH_NOT_MENDED"
         "500":
           $ref: "#/components/responses/InternalError"
@@ -8265,12 +8269,54 @@ components:
         - "sortOrder"
     OrgUnreadable:
       type: "object"
-      description: "With code ORG_UNREADABLE only."
+      description: "With code ORG_UNREADABLE or ORG_NEEDS_UNREADABLE only."
       properties:
         limits:
           enum:
             - "on"
             - "off"
+        readable:
+          $ref: "#/components/schemas/OrgReadable"
+        switchedOff:
+          $ref: "#/components/schemas/OrgSwitchedOff"
+    OrgReadable:
+      type: "object"
+      description: "With limits on only: which parts can be read, each by itself."
+      properties:
+        switch:
+          type: "boolean"
+        rules:
+          type: "boolean"
+        positions:
+          type: "boolean"
+        departments:
+          type: "boolean"
+        members:
+          type: "boolean"
+      required:
+        - "switch"
+        - "rules"
+        - "positions"
+        - "departments"
+        - "members"
+    OrgSwitchedOff:
+      type: "object"
+      description: "The limits are off because the user switched them off while the stored organization was damaged. rulesLost: the rules that could not be read then and were stored as off."
+      properties:
+        at:
+          type: "number"
+        repaired:
+          type: "boolean"
+        rulesLost:
+          type: "array"
+          items:
+            enum:
+              - "subtreeDispatch"
+              - "reviewerOutranks"
+      required:
+        - "at"
+        - "repaired"
+        - "rulesLost"
     OrgDiagnostic:
       type: "object"
       properties:
@@ -8862,6 +8908,8 @@ components:
           type: "array"
           items:
             $ref: "#/components/schemas/OrgDiagnostic"
+        switchedOff:
+          $ref: "#/components/schemas/OrgSwitchedOff"
       required:
         - "enforced"
         - "rules"

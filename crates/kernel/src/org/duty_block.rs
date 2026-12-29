@@ -33,7 +33,7 @@ const NAME_MAX: usize = 40;
 
 /// Characters that show nothing and can carry a hidden sentence, besides those `sanitize_text` takes
 /// out: soft hyphen, joiners, fillers, variation selectors, invisible operators, annotation marks, tags.
-fn hidden(c: char) -> bool {
+pub(super) fn hidden(c: char) -> bool {
     matches!(
         c,
         '\u{00AD}'

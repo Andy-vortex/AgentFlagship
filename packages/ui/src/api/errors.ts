@@ -52,6 +52,8 @@ export interface ErrorCopy {
   /** Append the kernel's Chinese text after the reason. */
   withServer?: boolean;
   hint: string;
+  /** The kernel's text is not cut: it names something the user has to find, and a name can be long. */
+  whole?: true;
   /** The original text helps us here: where it can be unfolded, `REPORT_HINT` asks for it. Never put that into `hint`. */
   report?: true;
 }
@@ -170,10 +172,12 @@ export const ERROR_COPY: Readonly<Record<string, ErrorCopy>> = {
   // Organization (packages/shared/src/org.ts ORG_ERROR_CODES).
   INVALID_ORG: { reason: '组织架构里有内容不符合要求', withServer: true, hint: '按上面说的改好再保存。' },
   ORG_UNREADABLE: { reason: '组织架构的数据读不出来', hint: '到“设置 → 团队 → 组织架构”里看坏在哪里；限制开着的话，也在那里关。' },
+  ORG_NEEDS_UNREADABLE: { whole: true, hint: '数据库文件修好以前，组织架构这一页打不开。' },
   ORG_NOT_READ: { reason: '组织架构的数据这一刻没有读到', hint: '数据库可能正忙，过一会儿再试。' },
   ORG_NOT_SWITCHED_OFF: { reason: '数据库文件现在写不进去', claim: '限制没有关掉，仍在生效', hint: '看看磁盘是不是满了、坏了，或者这个文件不允许写入，处理好再点一次。' },
   ORG_SWITCH_DAMAGED: { reason: '存总开关的那张表坏了，写不进去', claim: '限制没有关掉，仍在生效', hint: '再点一次也没有用；请用组织架构页上方的“修好开关并关掉限制…”。' },
-  ORG_SWITCH_NOT_MENDED: { hint: '开关修好以前，限制一直生效。' },
+  ORG_SWITCH_NOT_MENDED: { whole: true, hint: '开关修好以前，限制一直生效。' },
+  ORG_SWITCH_NOT_REACHED: { whole: true, hint: '总开关关掉以前，限制一直生效。' },
   ORG_POSITION_LOST: { reason: '有人的职位在组织架构里找不到了', withServer: true, hint: '到“设置 → 团队 → 组织架构”里给他重新选一个职位，或者关掉职位限制，再试一次。' },
   ORG_NOT_READY: { reason: '体检还有没确认的问题', hint: '看过体检结果，逐条确认后再让限制生效。' },
   ORG_PAY_NOT_CONFIRMED: { reason: '有职位的工资系数会变，但没有经过你逐行确认', hint: '看清楚现在的数，再改一次工资系数并保存。' },
@@ -246,8 +250,8 @@ export function explain(init: KernelErrorInit): Explained {
   const raw = clip(init.raw, MAX_RAW);
   const unsure = mayHaveBeenDone(init);
   if (init.kind !== 'http') return { ...KIND_COPY[init.kind], raw, known: true, report: false, unsure };
-  const server = hasChinese(init.serverMessage) ? clip(init.serverMessage.trim(), MAX_REASON) : undefined;
   const byCode = init.code ? ERROR_COPY[init.code] ?? (INPUT_CODE.test(init.code) ? INPUT_COPY : undefined) : undefined;
+  const server = hasChinese(init.serverMessage) ? clip(init.serverMessage.trim(), byCode?.whole ? MAX_RAW : MAX_REASON) : undefined;
   const status = init.status ?? 0;
   const byStatus = STATUS_COPY[status] ?? (status >= 500 ? SERVER_ERROR_COPY : undefined);
   if (byCode) {

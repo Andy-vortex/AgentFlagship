@@ -2463,6 +2463,9 @@
           "items": {
             "$ref": "#/$defs/OrgDiagnostic"
           }
+        },
+        "switchedOff": {
+          "$ref": "#/$defs/OrgSwitchedOff"
         }
       },
       "required": [
@@ -2474,6 +2477,31 @@
         "departments",
         "members",
         "diagnostics"
+      ]
+    },
+    "OrgSwitchedOff": {
+      "type": "object",
+      "properties": {
+        "at": {
+          "type": "number"
+        },
+        "repaired": {
+          "type": "boolean"
+        },
+        "rulesLost": {
+          "type": "array",
+          "items": {
+            "enum": [
+              "subtreeDispatch",
+              "reviewerOutranks"
+            ]
+          }
+        }
+      },
+      "required": [
+        "at",
+        "repaired",
+        "rulesLost"
       ]
     },
     "OwnedItem": {

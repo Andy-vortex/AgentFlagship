@@ -759,7 +759,7 @@ impl Applied {
     pub fn now(conn: &Connection) -> ApiResult<Applied> {
         let mut now = draft_now(conn).map_err(unreadable::refused)?.as_ref().and_then(Company::of);
         if let Some(company) = &mut now {
-            company.twins = known::twins(conn).map_err(unreadable::refused)?;
+            company.twins = known::twins(conn).map_err(unreadable::refused_without_members)?;
         }
         Ok(Applied { now, ..Applied::default() })
     }
