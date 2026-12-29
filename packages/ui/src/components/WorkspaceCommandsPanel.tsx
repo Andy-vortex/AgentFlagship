@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Ban, Check, Clock, type LucideIcon } from 'lucide-react';
 import {
   invisibleCommandCharacters,
@@ -8,6 +8,7 @@ import {
 import { apiClient } from '../api/client';
 import { CommandCount, oneCommand } from './CommandCount.tsx';
 import {
+  approveAnyway,
   approveWords,
   initialCommandListState,
   visibleCommandListState,
@@ -17,6 +18,7 @@ import {
 } from './consentPanelState';
 import { oneClickPerBurst } from './oneClick.ts';
 import { agreesTo, longestWhyNot, readFirst, type NotMeant } from './pressOrigin.ts';
+import { useSecondPress } from './secondPress.ts';
 
 /** 图标和文字一起说状态，不靠颜色。 */
 const STATUS_LABEL: Record<WorkspaceCommandRequest['status'], { text: string; icon: LucideIcon; cls: string }> = {
@@ -58,16 +60,33 @@ export interface WorkspaceCommandsViewProps {
   onRefresh: () => void;
   onAct: (request: WorkspaceCommandRequest, action: 'approve' | 'refuse' | 'revoke') => void;
   /** 点在「允许执行」或「撤销」上，但那一下不是冲着它去的（pressOrigin.ts） */
-  onNotMeant: (request: WorkspaceCommandRequest, action: 'approve' | 'revoke', why: NotMeant) => void;
+  onNotMeant: (request: WorkspaceCommandRequest, action: 'approve' | 'revoke', why: NotMeant, button?: string) => void;
+  /** 还有没看过的命令，按过一下；等第二下的时候，那一组变了 */
+  onChanged: (was: WorkspaceCommandRequest) => void;
 }
 
-export const WorkspaceCommandsView: React.FC<WorkspaceCommandsViewProps> = ({ state, onRefresh, onAct, onNotMeant }) => {
+/** 按钮的位置按最长的字留好：字变了，或按钮不在了，旁边的都不动。 */
+const Kept: React.FC<{ words: string; children: React.ReactNode }> = ({ words, children }) => (
+  <div
+    data-room={words}
+    className="shrink-0 h-6 grid text-ao-caption [&>*]:[grid-area:1/1] before:[grid-area:1/1] before:invisible before:border before:px-2.5 before:whitespace-nowrap before:content-[attr(data-room)]"
+  >
+    {children}
+  </div>
+);
+
+/** 按下去会同意的全部内容，一字不差、按先后。 */
+const showing = (request: WorkspaceCommandRequest) =>
+  JSON.stringify([request.id, request.contentHash, request.status, request.commands.map((c) => [c.name, c.command])]);
+
+export const WorkspaceCommandsView: React.FC<WorkspaceCommandsViewProps> = ({ state, onRefresh, onAct, onNotMeant, onChanged }) => {
   const { requests, loading, loadError, actionError, busy } = state;
   // 说在按钮下面留好的地方（data-room）：点的人看得到，也不会推动任何按钮。那一组已经没有了，才说在上面。
   const failed = actionError && <div role="alert" className="text-ao-caption text-red-600 dark:text-red-400">{actionError}</div>;
   const failedOn = requests.find((request) => request.id === state.actionOn)?.id;
   // 处理或重新读取时都不能点：读回来的列表可能换了位置。
   const waiting = busy !== null || loading;
+  const second = useSecondPress(requests.map(showing), onChanged);
   return (
     <div className="mt-3 space-y-2" data-testid="workspace-commands-panel">
       <div className="flex items-center justify-between gap-2">
@@ -98,7 +117,14 @@ export const WorkspaceCommandsView: React.FC<WorkspaceCommandsViewProps> = ({ st
       ) : (
         requests.map((request) => {
           const status = STATUS_LABEL[request.status], Icon = status.icon;
-          const lines = commandLines(request), approve = approveWords(request);
+          const lines = commandLines(request), shows = showing(request), anyway = approveAnyway(request);
+          // 还有没看过的：第一下只说出来，第二下才算。按下时再问一次还剩几条。
+          const approve = (unseen: number, button: string) => {
+            const pressed = second.press(shows, request, unseen > 0);
+            if (pressed === 'agree') { onAct(request, 'approve'); return true; }
+            onNotMeant(request, 'approve', pressed === 'asked' ? 'not-all-seen' : 'just-changed', pressed === 'asked' ? anyway : button);
+            return false;
+          };
           const hidden = hiddenCharacters(request);
           return (
             <div
@@ -137,35 +163,47 @@ export const WorkspaceCommandsView: React.FC<WorkspaceCommandsViewProps> = ({ st
                 className="text-ao-caption font-mono text-ao-primary whitespace-break-spaces break-all bg-ao-canvas border border-ao-hairline rounded p-2">
                 {lines.map((line, i) => <React.Fragment key={i}>{i > 0 && '\n'}<span {...oneCommand}>{line}</span></React.Fragment>)}
               </pre>
-              {/* 允许以后也留着：少了这一行，下面各组会往上移。 */}
-              <CommandCount count={lines.length} words={lines.join('\n')} />
               {/* 「允许执行」单独在左边，别的按钮（包括上面的「刷新」）都靠右：列表怎么上下移动，它都不会到别的按钮待过的位置。
                   位置以外的情况由 pressOrigin.ts 挡住。 */}
-              <div className="flex items-center justify-between gap-6">
-                <div className="shrink-0">
-                  {request.status !== 'approved' && (
-                    <button
-                      type="button"
-                      disabled={waiting || hidden.length > 0}
-                      {...readFirst}
-                      {...agreesTo(`${request.id} ${request.contentHash}`, () => onAct(request, 'approve'), (why) => onNotMeant(request, 'approve', why))}
-                      className="h-6 px-2.5 rounded-md border border-emerald-500/30 bg-emerald-500/10 text-ao-caption text-emerald-700 dark:text-emerald-300 cursor-pointer disabled:opacity-50 disabled:pointer-events-none"
-                    >
-                      {approve}
-                    </button>
-                  )}
-                </div>
-                <div className="shrink-0 flex gap-2">
-                  {request.status !== 'refused' && (
-                    <button
-                      type="button"
-                      disabled={waiting}
-                      onClick={() => onAct(request, 'refuse')}
-                      className="h-6 px-2.5 rounded-md border border-ao-hairline text-ao-caption text-ao-secondary cursor-pointer disabled:opacity-50"
-                    >
-                      不执行
-                    </button>
-                  )}
+              {/* 地方不够宽时，右边两个按钮换到下一行，仍靠右：旁边那句话不会被挤成一条。 */}
+              <div className="flex flex-wrap items-center gap-x-6 gap-y-1.5">
+                {/* 允许以后，按钮的位置和旁边那句话都留着：高矮不变，下面各组不会移动。 */}
+                <CommandCount
+                  count={lines.length}
+                  words={lines.join('\n')}
+                  asked={second.isAsked(shows)}
+                  button={(left, leftNow) => {
+                    const says = left && second.isAsked(shows) ? anyway : approveWords(request);
+                    return (
+                      <Kept words={anyway}>
+                        {request.status !== 'approved' && (
+                          <button
+                            type="button"
+                            disabled={waiting || hidden.length > 0}
+                            {...readFirst}
+                            {...agreesTo(`${request.id} ${request.contentHash}`, () => approve(leftNow(), says), (why) => { second.notMeant(); onNotMeant(request, 'approve', why, says); })}
+                            className="h-6 px-2.5 rounded-md border border-emerald-500/30 bg-emerald-500/10 text-ao-caption text-emerald-700 dark:text-emerald-300 cursor-pointer disabled:opacity-50 disabled:pointer-events-none"
+                          >
+                            {says}
+                          </button>
+                        )}
+                      </Kept>
+                    );
+                  }}
+                />
+                <div className="ml-auto shrink-0 flex gap-2">
+                  <Kept words="不执行">
+                    {request.status !== 'refused' && (
+                      <button
+                        type="button"
+                        disabled={waiting}
+                        onClick={() => onAct(request, 'refuse')}
+                        className="h-6 px-2.5 rounded-md border border-ao-hairline text-ao-caption text-ao-secondary cursor-pointer disabled:opacity-50"
+                      >
+                        不执行
+                      </button>
+                    )}
+                  </Kept>
                   <button
                     type="button"
                     disabled={waiting}
@@ -179,7 +217,7 @@ export const WorkspaceCommandsView: React.FC<WorkspaceCommandsViewProps> = ({ st
               </div>
               {/* 按最长的那一句留地方：说明出现、消失，都不会推动别组的按钮。占满整行，不放在两边按钮中间：那里的宽度随按钮多少变，留的地方就会变高变矮，推动下面各组。 */}
               <div
-                data-room={longestWhyNot('没有允许', '命令', approve)}
+                data-room={longestWhyNot('没有允许', '命令', anyway)}
                 className="grid text-ao-caption [&>*]:[grid-area:1/1] before:[grid-area:1/1] before:invisible before:content-[attr(data-room)]"
               >
                 {failedOn === request.id && failed}
@@ -207,12 +245,15 @@ export const WorkspaceCommandsPanel: React.FC<{ workspacePath: string; api?: Com
     return () => current.dispose();
   }, [api, workspacePath]);
 
+  const onChanged = useCallback((was: WorkspaceCommandRequest) => list.current?.changed(was), []);
+
   return (
     <WorkspaceCommandsView
       state={visibleCommandListState(state, workspacePath)}
       onRefresh={() => void list.current?.load()}
       onAct={(request, action) => void list.current?.act(request, action)}
-      onNotMeant={(request, action, why) => list.current?.notMeant(request, action, why)}
+      onNotMeant={(...press) => list.current?.notMeant(...press)}
+      onChanged={onChanged}
     />
   );
 };

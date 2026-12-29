@@ -43,13 +43,16 @@ export function visibleCommandListState(state: CommandListState, workspacePath: 
   return state.workspacePath === workspacePath ? state : initialCommandListState(workspacePath);
 }
 
+/** 允许一组命令的按钮上写什么：几条一起批准时说清是全部，不只是眼前的几条。 */
+export const approveWords = ({ commands }: WorkspaceCommandRequest): string => (commands.length > 1 ? `批准全部 ${commands.length} 条` : '允许执行');
+
+/** 还有没看过的命令，按过一下以后，同一个按钮上写什么（secondPress.ts）：再按一下才算。 */
+export const approveAnyway = ({ commands }: WorkspaceCommandRequest): string => (commands.length > 1 ? `仍然批准全部 ${commands.length} 条` : '没看完也允许执行');
+
 /**
  * 读取和操作工作区命令列表。每次读取带序号，只采用最后一次发出的读取结果，
  * 所以切换工作区后迟到的旧结果不会把旧工作区的记录放回来。
  */
-/** 允许一组命令的按钮上写什么：几条一起批准时说清是全部，不只是眼前的几条。 */
-export const approveWords = ({ commands }: WorkspaceCommandRequest): string => (commands.length > 1 ? `批准全部 ${commands.length} 条` : '允许执行');
-
 /** 已经显示着的各组留在原来的次序，新来的排在后面：新来的排到前面，会把别组的「允许执行」推到指针底下。 */
 function inPlace(shown: WorkspaceCommandRequest[], read: WorkspaceCommandRequest[]): WorkspaceCommandRequest[] {
   const at = new Map(shown.map((request, index) => [request.id, index]));
@@ -75,6 +78,8 @@ export class WorkspaceCommandList {
   private disposed = false;
   /** actionError 说的是一下没有算数的按，不是一次失败：那一组没有了，这句话也就没有意义了。 */
   private notTaken = false;
+  /** 上一次读到的列表里有哪几组 */
+  private before: string[] = [];
 
   private set(next: Partial<CommandListState>): void {
     if (this.disposed) return;
@@ -103,6 +108,7 @@ export class WorkspaceCommandList {
       const { requests } = await this.api.list(workspacePath);
       if (seq !== this.seq) return;
       const over = this.notTaken && !requests.some((request) => request.id === this.current.actionOn);
+      this.before = this.current.requests.map((request) => request.id);
       this.set({ requests: inPlace(this.current.requests, requests), loading: false, loadError: null, ...(over && { actionError: null, actionOn: null }) });
     } catch (err) {
       if (seq === this.seq) this.set({ loading: false, loadError: messageOf(err) });
@@ -110,9 +116,17 @@ export class WorkspaceCommandList {
   }
 
   /** 点到了「允许执行」或「撤销」，但不是冲着它去的（pressOrigin.ts）：什么都不做，说清为什么不算、怎么点才算。 */
-  notMeant(request: WorkspaceCommandRequest, action: 'approve' | 'revoke', why: NotMeant): void {
+  notMeant(request: WorkspaceCommandRequest, action: 'approve' | 'revoke', why: NotMeant, button = action === 'approve' ? approveWords(request) : '撤销'): void {
     this.notTaken = true;
-    this.set({ actionOn: request.id, actionError: action === 'approve' ? whyNot(why, '没有允许', '命令', approveWords(request)) : whyNot(why, '没有撤销', '命令', '撤销') });
+    this.set({ actionOn: request.id, actionError: whyNot(why, action === 'approve' ? '没有允许' : '没有撤销', '命令', button) });
+  }
+
+  /** 按过一下、还在等第二下的那一组，已经不是当时的样子：回到第一步，说在顶替它的那一组下面。 */
+  changed(was: WorkspaceCommandRequest): void {
+    const { requests } = this.current, text = (request: WorkspaceCommandRequest) => JSON.stringify(request.commands);
+    const now = requests.find((request) => request.id === was.id) ?? requests.find((request) => request.source === was.source && !this.before.includes(request.id));
+    if (now && now.status !== 'approved' && text(now) !== text(was)) this.notMeant(now, 'approve', 'changed');
+    else if (this.notTaken) this.set({ actionOn: null, actionError: null });
   }
 
   async act(request: WorkspaceCommandRequest, action: 'approve' | 'refuse' | 'revoke'): Promise<void> {

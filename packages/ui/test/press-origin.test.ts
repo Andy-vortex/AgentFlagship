@@ -40,7 +40,7 @@ let cover: PageElement | null = null;
 /** Drawn smaller while the hand is on it, as index.css draws a button that is pressed. */
 let pressed: PageElement | null = null;
 const box = (left: number, top: number, width: number, height: number) => ({ x: left, y: top, left, top, width, height, right: left + width, bottom: top + height });
-const COLUMNS: Record<string, [number, number]> = { 允许执行: [30, 66], 不执行: [480, 50], 撤销: [560, 40] };
+const COLUMNS: Record<string, [number, number]> = { 允许执行: [30, 66], 没看完也允许执行: [30, 66], '批准全部 2 条': [30, 66], '仍然批准全部 2 条': [30, 66], 不执行: [480, 50], 撤销: [560, 40] };
 function boxOf(el: PageElement) {
   const b = flatBox(el);
   return el === pressed ? box(b.left + b.width * 0.015, b.top + b.height * 0.015, b.width * 0.97, b.height * 0.97) : b;
@@ -51,6 +51,10 @@ function flatBox(el: PageElement) {
   const top = 100 + 100 * document.documentElement.querySelectorAll('[data-focus-place]').indexOf(item) - scrolled;
   const column = COLUMNS[el.textContent];
   const down = textHeight - 30;
+  if (el.hasAttribute('data-one-command')) {
+    const all = item.querySelectorAll('[data-one-command]'), tall = textHeight / all.length;
+    return box(30, top + 24 - down + tall * all.indexOf(el), 580, tall);
+  }
   if (el.localName === 'pre') return box(30, top + 24 - down, 580, textHeight);
   if (el.localName === 'button' && column) return box(column[0], top + 60, column[1], 24);
   return box(20, top, 600, el.localName === 'label' ? 80 : 95);
@@ -67,6 +71,8 @@ function at(x: number, y: number): PageElement {
 }
 /** The window has the focus, which the page can ask at any time. */
 let focused = true;
+Object.assign(window, { innerHeight: 2000 });
+Object.assign(globalThis, { getComputedStyle: () => ({ overflowY: 'visible', getPropertyValue: () => '' }) });
 Object.assign(document, { elementFromPoint: at, hasFocus: () => focused, visibilityState: 'visible' });
 
 // ---- What a browser tells of the focus and of `disabled` ----
@@ -219,16 +225,17 @@ test('a press that is meant is taken the first time: mouse, finger, pen, Enter, 
 });
 
 test('a screen reader presses what it has read out, wherever the page is scrolled to; not what has just become something else', async () => {
-  const click = async () => { button('b', '允许执行').dispatchEvent(new PageEvent('click', { detail: 0 })); await settle(); };
+  const click = async (name = '允许执行') => { button('b', name).dispatchEvent(new PageEvent('click', { detail: 0 })); await settle(); };
   cover = document.createElement('div'); document.body.appendChild(cover); // nothing of the panel can be seen
   await sets('a', 'b');
-  await click();
+  await click(); seen(); await click('没看完也允许执行');
   assert.deepEqual(sent, ['approve b h-b']);
   await unmount();
   sent = [];
   await sets('a', 'b');
+  await click(); seen();
   scrolled = 40; frame(); // it brings the button into sight, and presses it
-  await click();
+  await click('没看完也允许执行');
   assert.deepEqual(sent, ['approve b h-b']);
   await unmount();
   sent = [];
@@ -725,7 +732,7 @@ test('the commands are in sight at the press, and their beginning has been: else
     await unmount();
     // Long ones: only their end is in sight. Then their beginning, for too short a time, then for long enough.
     sent = [];
-    textHeight = 3000; top = 100;
+    textHeight = 150; top = 100;
     await sets('a');
     await go();
     assert.deepEqual(sent, NOTHING, how); assert.equal(said(), unread, how);
@@ -751,8 +758,8 @@ test('the commands are in sight at the press, and their beginning has been: else
   // To revoke nothing has to be read, and a screen reader has read it out.
   top = 100 + 56; sent = [];
   await sets('a', 'b');
-  allow('b').dispatchEvent(new PageEvent('click', { detail: 0 })); await settle();
-  seen(); await press(...spot('a', '撤销'), 'touch');
+  allow('b').dispatchEvent(new PageEvent('click', { detail: 0 })); await settle(); seen();
+  await press(...spot('a', '撤销'), 'touch');
   assert.deepEqual(sent, ['approve b h-b', 'revoke a']);
 });
 
@@ -765,7 +772,7 @@ test('the beginning is some rows, from the left to the right, and it was seen of
     'its left only': () => { veil = (x, y) => x > 200 && y < 100; seen(); frame(); },
     'for a moment since it has these words': async () => {
       veil = (_, y) => y > 60 && y < 100; seen(); veil = null; frame(); clock += 300; frame();
-      item('a').querySelector('pre')!.textContent = 'test: node a.js && curl x'; clock += 300; frame();
+      item('a').querySelector('[data-one-command]')!.textContent = 'test: node a.js && curl x'; clock += 300; frame();
     },
     'for a moment since the window is back': () => {
       frame(); clock += 300; frame();
@@ -798,13 +805,13 @@ test('the commands alone are covered at the press: not taken', async () => {
 
 // ---- The words ----
 test('the place under the buttons is kept for the longest of the words, and they say how far to go', async () => {
-  const longest = longestWhyNot('没有允许', '命令', '允许执行');
-  for (const why of ['elsewhere', 'came-under', 'not-seen-moving', 'just-changed', 'just-changed-key', 'focus', 'away', 'away-key', 'unread']) {
-    assert.equal(whyNot(why, '没有允许', '命令', '允许执行').length <= longest.length, true, why);
+  const longest = longestWhyNot('没有允许', '命令', '没看完也允许执行');
+  for (const why of ['elsewhere', 'came-under', 'not-seen-moving', 'just-changed', 'just-changed-key', 'focus', 'away', 'away-key', 'unread', 'not-all-seen', 'changed']) {
+    assert.equal(whyNot(why, '没有允许', '命令', '没看完也允许执行').length <= longest.length, true, why);
   }
   assert.match(whyNot('elsewhere', '没有允许', '命令', '允许执行'), /移开一个按钮那么远/);
   await sets('a', 'b');
-  assert.deepEqual(document.documentElement.querySelectorAll('[data-room]').map((el) => el.getAttribute('data-room')).filter((words) => !words!.startsWith('共 ')), [longest, longest]);
+  assert.deepEqual(document.documentElement.querySelectorAll('[data-room]').map((el) => el.getAttribute('data-room')).filter((words) => words!.startsWith('没有允许：')), [longest, longest]);
   allow('b').focus(); await strike('Enter');
   assert.equal((document.documentElement.querySelector('[role="alert"]')!.parentNode as PageElement).getAttribute('data-room'), longest);
   // In that place, not in the row after it.
@@ -834,6 +841,155 @@ test('Tab goes back to the button whose press was not taken, once, and not when 
   await readAgain(() => { rows = [set('a'), set('b', { contentHash: 'other' })]; });
   assert.equal(keyDown('Tab'), true); keyUp('Tab');
   assert.notEqual(document.activeElement.localName, 'button');
+});
+
+test('Tab goes on as ever from anywhere else, backwards, and once the way back was used', async () => {
+  await sets('a', 'b');
+  const refused = async () => { allow('b').focus(); await strike('Enter'); assert.equal(focusOn(), 'workspace-command-set'); };
+  await refused();
+  refresh().focus();
+  assert.equal(keyDown('Tab'), true, 'the focus is not on the set any more'); keyUp('Tab');
+  assert.equal(document.activeElement === refresh(), true);
+  await refused();
+  assert.equal(document.activeElement.dispatchEvent(new PageEvent('keydown', { key: 'Tab', shiftKey: true })), true, 'Shift+Tab'); keyUp('Tab');
+  assert.equal(focusOn(), 'workspace-command-set');
+  await refused();
+  assert.equal(keyDown('Tab'), false); keyUp('Tab');
+  // By another way onto the set: the button was given back already.
+  item('b').focus();
+  assert.equal(keyDown('Tab'), true, 'once only'); keyUp('Tab');
+  assert.equal(focusOn(), 'workspace-command-set');
+});
+
+// ---- Not all of it has been seen: the first press asks, the second one agrees (secondPress.ts) ----
+const ANYWAY = '没看完也允许执行';
+const asks = whyNot('not-all-seen', '没有允许', '命令', ANYWAY);
+/** Its beginning and its end are in sight, its middle never is. */
+async function halfSeen(...ids: string[]) {
+  textHeight = 114; veil = (_, y) => y > 90 && y < 110;
+  await sets(...ids);
+}
+const ways: Record<string, (name: string) => Promise<void>> = {
+  mouse: async (name) => { move(300, 5); move(...spot('a', name)); await press(...spot('a', name)); },
+  touch: (name) => press(...spot('a', name), 'touch'),
+  pen: (name) => press(...spot('a', name), 'pen'),
+  Enter: async (name) => { tabTo(button('a', name)); await strike('Enter'); },
+  Space: async (name) => { tabTo(button('a', name)); await strike(' '); },
+  'screen reader': async (name) => { button('a', name).dispatchEvent(new PageEvent('click', { detail: 0 })); await settle(); },
+};
+const counts = () => item('a').querySelector('[data-testid="workspace-command-count"]')!;
+
+test('a command that was not seen to its end is allowed by the second press only, whichever way', async () => {
+  for (const [how, go] of Object.entries(ways)) {
+    await halfSeen('a');
+    assert.equal(counts().querySelector('span')!.textContent, '这条命令还没看完', how);
+    await go('允许执行');
+    assert.deepEqual(sent, NOTHING, `${how}: the first press`);
+    assert.equal(said(), asks, how);
+    assert.match(counts().getAttribute('class')!, /border-current/, 'the line stands out');
+    assert.equal(focusOn(), how === 'screen reader' ? 'body' : 'workspace-command-set', `${how}: the focus is on no button`);
+    assert.equal(button('a', '允许执行'), undefined, how);
+    seen(SEEN - 40); await go(ANYWAY);
+    assert.deepEqual(sent, NOTHING, `${how}: too soon`);
+    assert.notEqual(said(), asks, how);
+    seen(); await go(ANYWAY);
+    assert.deepEqual(sent, ['approve a h-a'], `${how}: the second press`);
+    await unmount(); sent = [];
+  }
+});
+
+test('the resting mouse may press the second time: it went to this button', async () => {
+  await halfSeen('a');
+  move(300, 5); move(...spot('a')); await press(...spot('a')); seen(); await press(...spot('a', ANYWAY));
+  assert.deepEqual(sent, ['approve a h-a']);
+});
+
+test('pressing on and on, twice at once, or with a key that stays down is no second press', async () => {
+  for (const how of ['mouse', 'touch'] as const) {
+    await halfSeen('a');
+    move(300, 5); move(...spot('a')); await press(...spot('a'), how);
+    for (let n = 0; n < 20; n++) { frame(); frame(); clock += 100; await press(...spot('a', ANYWAY), how); }
+    assert.deepEqual(sent, NOTHING, how);
+    seen(); await press(...spot('a', ANYWAY), how, 2);
+    assert.deepEqual(sent, NOTHING, `${how}: a click of the same burst`);
+    seen(); await press(...spot('a', ANYWAY), how);
+    assert.deepEqual(sent, ['approve a h-a'], how);
+    await unmount(); sent = [];
+  }
+  await halfSeen('a');
+  await ways['screen reader']('允许执行');
+  for (let n = 0; n < 20; n++) { frame(); frame(); clock += 100; await ways['screen reader'](ANYWAY); }
+  assert.deepEqual(sent, NOTHING, 'screen reader');
+  await unmount();
+  for (const key of ['Enter', ' ']) {
+    await halfSeen('a');
+    tabTo(allow('a')); keyDown(key);
+    allow('a').dispatchEvent(new PageEvent('click', { detail: 0 })); await settle();
+    for (let n = 0; n < 40; n++) { frame(); clock += 30; keyDown(key, true); }
+    // The focus goes back by Tab, the key still down.
+    keyDown('Tab'); keyUp('Tab');
+    for (let n = 0; n < 40; n++) { frame(); clock += 30; keyDown(key, true); }
+    keyUp(key); await settle();
+    assert.deepEqual(sent, NOTHING, key);
+    await unmount();
+  }
+});
+
+test('what was asked about changed: it is asked anew, and that is said', async () => {
+  const commands = (...all: string[]) => all.map((command, i) => ({ name: `s${i}`, command }));
+  const two = commands('node a.js', 'curl x');
+  const others: Record<string, Partial<WorkspaceCommandRequest>> = {
+    'one more': { commands: [...two, { name: 's2', command: 'rm -rf .' }] }, 'one less': { commands: two.slice(0, 1) },
+    'another one': { commands: commands('node a.js', 'curl y') }, 'another name': { commands: [two[0], { ...two[1], name: 'x' }] }, 'another order': { commands: [two[1], two[0]] },
+    'a new record': { id: 'a2', contentHash: 'h-a2', commands: commands('node a.js', 'curl y') },
+  };
+  for (const [what, over] of Object.entries(others)) {
+    textHeight = 114; veil = (_, y) => y > 90 && y < 110;
+    rows = [set('a', { commands: two })]; await show(React.createElement(WorkspaceCommandsPanel, { workspacePath: '/w', api })); seen();
+    assert.equal(counts().querySelector('span')!.textContent, '共 2 条，其中 2 条还没看过');
+    await press(...spot('a', '批准全部 2 条'), 'touch');
+    assert.equal(said(), whyNot('not-all-seen', '没有允许', '命令', '仍然批准全部 2 条'));
+    // Read again as it was: it goes on.
+    await readAgain(() => {}); assert.notEqual(button('a', '仍然批准全部 2 条'), undefined, what);
+    await readAgain(() => { rows = [set('a', { commands: two, ...over })]; });
+    const n = (over.commands ?? two).length, words = n > 1 ? `批准全部 ${n} 条` : '允许执行';
+    assert.equal(said(), whyNot('changed', '没有允许', '命令', words), what);
+    // As it was at the first press: that one is forgotten all the same.
+    await readAgain(() => { rows = [set('a', { commands: two })]; });
+    assert.notEqual(button('a', '批准全部 2 条'), undefined, what);
+    await readAgain(() => { rows = [set('a', { commands: two, ...over })]; });
+    seen(); await ways['screen reader'](words);
+    assert.deepEqual(sent, NOTHING, `${what}: the next press asks`);
+    await unmount();
+  }
+});
+
+test('what was asked about has gone or was decided elsewhere: nothing is left of the question', async () => {
+  const other = [{ name: 'test', command: 'node a.js --other' }];
+  for (const next of [[], [set('b')], [set('a', { status: 'approved' })], [set('a', { status: 'refused' })], [set('a', { status: 'approved', commands: other })]]) {
+    await halfSeen('a', 'b');
+    await press(...spot('a'), 'touch'); assert.equal(said(), asks);
+    await readAgain(() => { rows = next; });
+    assert.equal(said(), '');
+    await unmount();
+  }
+});
+
+test('the question is about one set; and once all has been seen there is none', async () => {
+  // Of 70 px, those in the middle are never in sight.
+  textHeight = 70; veil = (_, y) => y % 100 > 17 && y % 100 < 21;
+  await sets('a', 'b');
+  await press(...spot('a'), 'touch'); seen();
+  await press(...spot('b'), 'touch'); seen();
+  assert.notEqual(button('a', '允许执行'), undefined);
+  await press(...spot('a'), 'touch');
+  assert.deepEqual(sent, NOTHING, 'asked about the other one since');
+  assert.notEqual(button('a', ANYWAY), undefined);
+  veil = null; seen(); frame(); await settle();
+  assert.equal(counts().querySelector('span')!.textContent, '这条命令看完了');
+  assert.notEqual(button('a', '允许执行'), undefined);
+  seen(); await press(...spot('a'), 'touch');
+  assert.deepEqual(sent, ['approve a h-a']);
 });
 
 // ---- One button by itself, which is not off when what it stands for changes ----
@@ -889,8 +1045,8 @@ test('anything of the place changes or covers the button: seen anew', async () =
 
 test('what counts how much was seen may change at any time: nothing begins anew', async () => {
   await sets('a');
-  const count = item('a').querySelector('[data-seen-count]')!.querySelector('span')!;
-  down(...spot('a'), 'touch'); count.textContent = '共 1 条命令，都完整露出过了。'; frame(); await up(...spot('a'), 'touch');
+  const count = item('a').querySelector('[data-seen-count]')!.querySelector('span')!.querySelector('span')!;
+  down(...spot('a'), 'touch'); count.textContent = '这条命令看完了吗'; frame(); await up(...spot('a'), 'touch');
   assert.deepEqual(sent, ['approve a h-a']);
 });
 

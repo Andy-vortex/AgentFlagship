@@ -12,7 +12,8 @@ The panel 工作区命令 (settings, 模型路由): nothing lets a command run b
      not taken and the panel says why; after the pointer has been elsewhere, it is.
   6. A damaged record: the panel says that it cannot be allowed and the way out, and the way out works.
   7. The state of a set is a word, and every word has a contrast of 4.5 or more, in both themes, printed.
-  8. The page moves, or the commands change, under a hand that was on its way or rests (consent_press_checks.py).
+  8. The page moves, or the commands change, under a hand that was on its way or rests; and where not all of the commands
+     were seen, the first press only asks (consent_press_checks.py).
 The page's clock is Playwright's: how long something has been to be seen before a press is set here, never waited for.
 """
 import hashlib, json, os, shutil, socket, sqlite3, subprocess, sys, tempfile

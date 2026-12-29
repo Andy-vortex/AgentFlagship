@@ -55,7 +55,8 @@ test('a set says how many commands it has, its button that all of them are allow
   const html = renderSets(setOf('package.json', { commands: many }));
   assert.match(html, />批准全部 200 条</);
   assert.match(html, />共 200 条命令</);
-  assert.match(html, /还有 200 条没完整滚到过。<\/span>/, 'nothing has been in sight yet');
+  assert.match(html, /<svg[^>]*aria-hidden="true"(?:(?!<\/div>).)*<span>共 200 条，其中 200 条还没看过<\/span>/, 'nothing has been seen yet: an icon and words');
+  assert.ok(html.indexOf('批准全部 200 条<') < html.indexOf('其中 200 条还没看过<'), 'right after the button');
   assert.match(renderSets(setOf('package.json')), />允许执行</);
   const icons = new Set();
   for (const [status, words] of [['pending', '等你确认'], ['approved', '已允许执行'], ['refused', '已选择不执行']]) {

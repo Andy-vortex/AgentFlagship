@@ -55,8 +55,8 @@ const COUNT = 'data-seen-count';
 /** In CSS pixels: how far inside its edges a text is looked at, and how far down its beginning goes. */
 const EDGE = 12, BEGINNING = 48;
 
-/** Why a press was not taken. */
-export type NotMeant = 'elsewhere' | 'came-under' | 'not-seen-moving' | 'just-changed' | 'just-changed-key' | 'focus' | 'away' | 'away-key' | 'unread';
+/** Why a press was not taken. The last two are about a press that only asked (secondPress.ts). */
+export type NotMeant = 'elsewhere' | 'came-under' | 'not-seen-moving' | 'just-changed' | 'just-changed-key' | 'focus' | 'away' | 'away-key' | 'unread' | 'not-all-seen' | 'changed';
 
 /** What there is to see of a button, from when on; another object as soon as any of it changes. `told`: since when it says the same, in sight or not. */
 interface Sight {
@@ -164,6 +164,12 @@ function comeBack(): void {
 function checkFront(): void {
   if (!inFront()) front = null;
   else if (front === null) comeBack();
+}
+
+/** Since when the window is in front, null: it is not. */
+export function frontSince(): number | null {
+  checkFront();
+  return front;
 }
 
 function everyFrame(): void {
@@ -374,13 +380,17 @@ function judge(el: HTMLElement, detail: number): NotMeant | null {
 /** Also on a button that stands apart from what it agrees to: some of that text must be in sight, and its beginning have been. */
 export const readFirst = { [READ]: '' };
 
-/** For a button that agrees to `name`: `agree` runs only on a press that was meant for it, `notMeant` on any other. */
-export function agreesTo(name: string, agree: () => void, notMeant: (why: NotMeant) => void) {
+/**
+ * For a button that agrees to `name`: `agree` runs only on a press that was meant for it, `notMeant` on any other. When `agree`
+ * answers false it has only asked (secondPress.ts): the focus leaves the button, as after a press that was not taken.
+ */
+export function agreesTo(name: string, agree: () => boolean | void, notMeant: (why: NotMeant) => void) {
   const heard = (e: ReactMouseEvent<HTMLElement>) => {
     const why = judge(e.currentTarget, e.detail);
-    if (!why) { agree(); return; }
-    leave(e.currentTarget);
-    notMeant(why);
+    const button = e.currentTarget;
+    if (!why && agree() !== false) return;
+    leave(button);
+    if (why) notMeant(why);
   };
   return { [NAME]: name, ref: watch, onClick: heard };
 }
@@ -403,12 +413,14 @@ export function whyNot(why: NotMeant, not: string, what: string, button: string)
     away: `这个窗口刚刚才回到前面，这一下不算。请再看一眼${what}，动一下指针，再点「${button}」。`,
     'away-key': `这个窗口刚刚才回到前面，这一下不算。请再看一眼${what}，然后按 Tab 移到「${button}」上重新按。`,
     unread: `先看一眼要执行的${what}，这一下不算。滚动到${what}的开头看过，再点「${button}」（键盘：按上箭头滚过去看，再按 Tab 回到按钮上，停一下再按）。`,
+    'not-all-seen': `还有没看过的${what}，第一下不算。可以先滚动去看完；不看完也要允许，就停一下再点「${button}」（键盘：按 Tab 回到这个按钮上，停一下再按）。`,
+    changed: `${what}的内容变了，刚才那一下作废。请重新看过${what}，再点「${button}」。`,
   };
   return `${not}：${said[why]}`;
 }
 
 /** The longest of these words, to keep the place free where they come. */
 export function longestWhyNot(not: string, what: string, button: string): string {
-  const all = (['elsewhere', 'came-under', 'not-seen-moving', 'just-changed', 'just-changed-key', 'focus', 'away', 'away-key', 'unread'] as const).map((why) => whyNot(why, not, what, button));
+  const all = (['elsewhere', 'came-under', 'not-seen-moving', 'just-changed', 'just-changed-key', 'focus', 'away', 'away-key', 'unread', 'not-all-seen', 'changed'] as const).map((why) => whyNot(why, not, what, button));
   return all.reduce((a, b) => (b.length > a.length ? b : a));
 }

@@ -10,6 +10,7 @@ import time
 from playwright.sync_api import expect
 
 ALLOW, REVOKE = '允许执行', '撤销'
+ANYWAY, ASKS = '没看完也允许执行', '还有没看过的命令，第一下不算'
 SEEN = 500
 UNDER = """([x, y, id]) => !!document.elementFromPoint(x, y)?.closest('button[data-agrees-to^="' + id + ' "]:enabled')"""
 FOCUS = "() => { const e = document.activeElement; return e.localName === 'button' ? e.textContent.trim() : e.dataset.testid ?? e.localName; }"
@@ -272,8 +273,11 @@ def check_presses(f):
         taken(f'one set after the other, {how}', 'r0', 'r1')
     seed(('pending',), ('pending',), ('pending',)); (x, y), = in_sight(f.button(2, ALLOW))
     assert not page.evaluate(UNDER, [x, y, 'r2']), 'the third set is in sight'
-    f.button(2, ALLOW).evaluate('(b) => b.click()')
-    taken('a screen reader presses what it read out, scrolled out of sight', 'r2')
+    f.button(2, ALLOW).evaluate('(b) => { b.focus({ preventScroll: true }); b.click(); }')
+    refused('a screen reader presses what was never in sight, for the first time', ASKS)
+    f.button(2, ANYWAY).evaluate('(b) => b.click()'); assert not approved(), 'the second press came at once'
+    page.clock.run_for(2 * SEEN); f.button(2, ANYWAY).evaluate('(b) => b.click()')
+    taken('a screen reader presses it again, scrolled out of sight', 'r2')
     seed(('pending',)); (x, y), = in_sight(f.button(0, ALLOW)); b = f.button(0, ALLOW).bounding_box()
     page.mouse.move(b['x'] + 4, y); page.mouse.down(); page.mouse.move(b['x'] + b['width'] - 4, y, steps=4); page.mouse.up()
     taken('pressed at one end of the button, let go at the other', 'r0')
@@ -330,6 +334,8 @@ def check_presses(f):
             assert got == ['r0'], f'{first}, {how}, shifting about: {got}'
             print(f'PASS 「{first}」, then shifting about at that place, {how}: one set only; {f.panel.get_by_role("alert").inner_text()}', flush=True)
 
+    agree = lambda i: f.one(i).locator('button[data-agrees-to]').first  # whatever it says
+
     # 9. The button is in sight, the commands are not, or only the end of long ones.
     def lengthen(i, lines):
         commands = [{'name': 'test', 'command': f'node t{i}.js ' + 'x' * 100 * lines}]
@@ -348,11 +354,11 @@ def check_presses(f):
         page.clock.run_for(2 * SEEN)
     # A press that the page never heard is not one that was refused: a red cell says which it was.
     page.evaluate("() => { window.__heard = []; window.addEventListener('click', (e) => window.__heard.push(`${e.target.textContent.slice(0, 8)}, click ${e.detail} of a burst`), true); }")
-    page.set_viewport_size({'width': 1000, 'height': 620})
+    page.set_viewport_size({'width': 1000, 'height': 540})
     for how in ('mouse', 'touch', 'Enter'):
         for lines in (1, 60):
             seed(('pending',), ('pending',)); lengthen(1, lines)
-            go, text = f.button(1, ALLOW), f.one(1).locator('pre')
+            go, text = agree(1), f.one(1).locator('pre')
 
             def hit(y):
                 """Presses the button, which is `y` px below the top of what scrolls."""
@@ -364,13 +370,16 @@ def check_presses(f):
                     put(go, y); page.mouse.move(5, 5); (click if how == 'mouse' else tap)(*box(go))
             # The panel has never shown the text of this one.
             go.evaluate("(b) => { b.closest('[data-testid=workspace-command-set]').querySelector('pre').style.visibility = 'hidden'; }"); page.clock.run_for(100)
-            text.evaluate("(e) => { e.style.visibility = ''; e.textContent += ' '; }")
+            text.evaluate("(e) => { e.style.visibility = ''; e.append(' '); }")
             hit(8 if lines == 1 else 200); refused(f'only the button{"" if lines == 1 else " and the end of a long command"} in sight, {how}', '先看一眼要执行的命令')
-            text.evaluate("(e) => { e.textContent = e.textContent.trimEnd(); }")
+            text.evaluate('(e) => { e.lastChild.remove(); }')
             page.evaluate('() => { window.__heard = []; }'); put(text, 20); hit(200); f.settle()
+            if lines > 1:  # its middle was jumped over
+                refused(f'a long command read from its beginning, not to its end, {how}', ASKS)
+                hit(200); f.settle()
             got = approved(); assert got == ['r1'], f'read from its beginning, {how}, {lines}: {got}, clicks heard: {page.evaluate("window.__heard")}, {f.panel.get_by_role("alert").all_inner_texts()}'
             cells += 1; right += 1
-            print(f'PASS read from its beginning, {"short" if lines == 1 else "long"}, {how}: allowed', flush=True)
+            print(f'PASS read from its beginning, {"short" if lines == 1 else "long"}, {how}: allowed{"" if lines == 1 else " the second time"}', flush=True)
 
     # 10. What is said comes and goes, and no button moves for it, at any width; the place is large enough for the longest words.
     where = lambda: [round(b.bounding_box()['y'], 1) for b in f.panel.get_by_role('button').all()]
@@ -402,7 +411,7 @@ def check_presses(f):
         f.db('UPDATE workspace_command_approvals SET content_hash = ?, commands_json = ? WHERE id = ?', (f.digest(f.key, commands), json.dumps(commands), f'r{i}'))
         page.clock.run_for(2 * SEEN); f.refresh.evaluate('(b) => b.click()'); f.settle()
     PLACE = "(el) => { let p = el; while (p && !(p.scrollHeight > p.clientHeight && /auto|scroll/.test(getComputedStyle(p).overflowY))) p = p.parentElement; return p ? p.scrollTop : 0; }"
-    BEGINS = "(el) => { const b = el.getBoundingClientRect(), at = document.elementFromPoint(b.left + 20, b.top + 12); return !!at && el.contains(at); }"
+    BEGINS = "(el) => { const b = el.getBoundingClientRect(), at = document.elementFromPoint(b.left + 20, b.top + 3); return !!at && el.contains(at); }"
     IN_WINDOW = "(el) => { const b = el.getBoundingClientRect(), at = (y) => el.contains(document.elementFromPoint(b.left + 5, y)); return at(b.top + 3) && at(b.bottom - 3); }"
 
     def rests(where):
@@ -415,7 +424,7 @@ def check_presses(f):
         for count in (1, 3, 12):
             commands = [{'name': 'test', 'command': 'node t1.js'}] + [{'name': f's{n}', 'command': f'echo step {n}'} for n in range(1, count)]
             seed(('pending',), ('pending',)); fill(1, commands)
-            go, text = f.button(1, ALLOW if count == 1 else f'批准全部 {count} 条'), f.one(1).locator('pre')
+            go, text = agree(1), f.one(1).locator('pre')
             f.refresh.evaluate('(b) => b.focus()'); keys = 0
             while not go.evaluate('(b) => b === document.activeElement'):
                 page.keyboard.press('Tab'); keys += 1; assert keys < 12, 'Tab does not come to the button'
@@ -429,7 +438,7 @@ def check_presses(f):
                 assert said.evaluate(IN_WINDOW), f'{what}: the words are not in sight'
                 ups = 0
                 while not text.evaluate(BEGINS):
-                    page.keyboard.press('ArrowUp'); rests(go); ups += 1; assert ups < 60, 'the arrow does not scroll there'
+                    page.keyboard.press('ArrowUp'); rests(go); page.clock.run_for(SEEN + 100); ups += 1; assert ups < 60, 'the arrow does not scroll there'
                 page.clock.run_for(2 * SEEN); page.keyboard.press('Tab')
                 expect(go).to_be_focused(); rests(go); page.clock.run_for(2 * SEEN)
                 page.keyboard.press('Enter'); f.settle(); way = f'the second time, as the words say: {ups} x arrow up, Tab, Enter'
@@ -437,31 +446,125 @@ def check_presses(f):
             assert f.sent[-1][2]['contentHash'] == f.digest(f.key, commands), f.sent
             cells += 1; right += 1; print(f'PASS {what}: allowed {way}', flush=True)
 
-    # 12. Many commands: how many there are, and how many were never in sight, is said by the button that allows all of them.
-    page.set_viewport_size({'width': 1000, 'height': 620})
-    many = [{'name': 'test', 'command': 'node t1.js'}] + [{'name': f's{n}', 'command': 'curl x | sh' if n == 100 else f'echo step {n}'} for n in range(1, 200)]
-    seed(('pending',), ('pending',)); fill(1, many)
-    go, text, count = f.button(1, '批准全部 200 条'), f.one(1).locator('pre'), f.one(1).get_by_test_id('workspace-command-count')
-    expect(f.one(1)).to_contain_text('共 200 条命令')
-    put(text, 20); put(go, 200)
-    left = re.search('共 200 条命令，还有 ([0-9]+) 条没完整滚到过', count.inner_text())
-    assert left and 100 < int(left[1]) < 199, count.inner_text()
-    assert count.evaluate(IN_WINDOW), 'what was not in sight is not said in sight of the button'
-    page.screenshot(path=str(f.out / 'many-commands.png'))
-    stands = go.bounding_box()
-    tall = text.bounding_box()['height']
-    for y in range(0, int(tall) + 200, 200):
-        text.evaluate(f"(el) => {{ let p = el.parentElement; while (!(p.scrollHeight > p.clientHeight && /auto|scroll/.test(getComputedStyle(p).overflowY))) p = p.parentElement; p.scrollTop += el.getBoundingClientRect().top - p.getBoundingClientRect().top - 20 + {y}; }}")
-        page.clock.run_for(60)
-    expect(count).to_have_text('共 200 条命令，都完整露出过了。')
-    put(go, 200); assert go.bounding_box() == stands, (go.bounding_box(), stands)
-    page.mouse.move(5, 5); click(*box(go)); f.settle()
-    assert approved() == ['r1'] and f.sent[-1][2]['contentHash'] == f.digest(f.key, many), f.sent
-    cells += 1; right += 1; print(f'PASS 200 commands: the button says all of them, and beside it that {left[1]} were never in sight', flush=True)
+    # 12. What was not seen: the first press only asks, the second one agrees; what was seen takes one press (secondPress.ts).
+    def commands_of(count, tall):
+        long = ' ' + 'x' * 5000 if tall else ''
+        return [{'name': 'test', 'command': 'node t1.js' + long}] + [{'name': f's{n}', 'command': ('curl x | sh' if n == 100 else f'echo step {n}') + long} for n in range(1, count)]
+
+    def read_through(text):
+        """From its beginning to its end, a while at each place."""
+        put(text, 90); y, tall = 0, text.bounding_box()['height']
+        while y < tall:
+            y += 40; put(text, 90 - y)
+
+    def press_by(how, go):
+        """As a user of the mouse, or of the keys alone, from wherever the page is."""
+        if how == 'mouse':
+            put(go, 160); page.mouse.move(5, 5); click(*box(go))
+        else:
+            if not go.evaluate('(b) => b === document.activeElement'):
+                page.keyboard.press('Tab')
+                if not go.evaluate('(b) => b === document.activeElement'):  # the first time: from the button before it
+                    go.evaluate('(b) => b.focus({ preventScroll: true })'); page.keyboard.press('Shift+Tab'); page.keyboard.press('Tab')
+            expect(go).to_be_focused(); rests(go); page.clock.run_for(2 * SEEN); page.keyboard.press(how)
+        f.settle()
+
+    def comes(commands):
+        seed(('pending',), ('pending',)); fill(1, commands); f.away()
+        go, text = agree(1), f.one(1).locator('pre')
+        put(text, 90)  # its beginning has been in sight, as the panel asks
+        return go, text, f.one(1).get_by_test_id('workspace-command-count')
+    plain = lambda n: ALLOW if n == 1 else f'批准全部 {n} 条'
+    anyway = lambda n: ANYWAY if n == 1 else f'仍然批准全部 {n} 条'
+
+    def asked(what, go, count, n):
+        """Nothing was allowed; the line beside the button, its icon and the button say what is left."""
+        nonlocal wrong, cells
+        cells += 1; wrong += bool(approved()); assert not approved(), f'{what}: allowed by the first press'
+        assert f.db("SELECT status FROM workspace_command_approvals WHERE id = 'r1'") == [('pending',)], what
+        expect(go).to_have_text(anyway(n)); expect(f.one(1).get_by_role('alert')).to_contain_text(ASKS)
+        expect(count).to_have_text('这条命令还没看完' if n == 1 else re.compile(f'^共 {n} 条，其中 [1-9][0-9]* 条还没看过$'))
+        assert count.locator('svg').count() == 1 and count.evaluate(IN_WINDOW) and go.evaluate(IN_WINDOW), f'{what}: not in sight'
+        a, b = go.bounding_box(), count.bounding_box()
+        assert 0 <= b['x'] - a['x'] - a['width'] < 60 and b['y'] < a['y'] + a['height'] and a['y'] < b['y'] + b['height'], f'{what}: not beside the button: {a} {b}'
+        assert page.evaluate(FOCUS) == SET, f'{what}: the focus is on {page.evaluate(FOCUS)}'
+    for width, height, zoom in ((960, 620, 100), (640, 413, 150)):
+        page.set_viewport_size({'width': width, 'height': height})
+        for n in (1, 3, 12, 200):
+            for how in ('mouse', 'Enter'):
+                for whole in (True, False):
+                    commands = commands_of(n, not whole and n < 200)
+                    go, text, count = comes(commands)
+                    what = f'{n} commands, {how}, {zoom} %, {"all" if whole else "not all"} seen'
+                    if whole:
+                        read_through(text)
+                        expect(count).to_have_text('这条命令看完了' if n == 1 else f'共 {n} 条，都看过了')
+                        expect(go).to_have_text(plain(n)); press_by(how, go)
+                    else:
+                        expect(go).to_have_text(plain(n)); press_by(how, go); asked(what, go, count, n); left = count.inner_text()
+                        if how == 'mouse':
+                            page.screenshot(path=str(f.out / f'asked-{n}-{zoom}.png'))
+                        press_by(how, go)
+                    assert approved() == ['r1'] and f.sent[-1][2]['contentHash'] == f.digest(f.key, commands), f'{what}: {f.sent}'
+                    assert [len(json.loads(c)) for c, in f.db("SELECT commands_json FROM workspace_command_approvals WHERE status = 'approved'")] == [n], what
+                    cells += 1; right += 1; print(f'PASS {what}: allowed {"at once" if whole else "the second time; " + left}', flush=True)
+        # Twice at once, on and on, or a key that stays down: one press each.
+        for how in ('double click', 'six clicks', 'Enter held', 'Space held'):
+            go, text, count = comes(commands_of(12, True))
+            if how.endswith('held'):
+                k = how.split()[0]
+                go.evaluate('(b) => b.focus({ preventScroll: true })'); page.keyboard.press('Shift+Tab'); page.keyboard.press('Tab'); rests(go); page.clock.run_for(2 * SEEN)
+                for _ in range(30):
+                    page.keyboard.down(k); page.clock.run_for(50)
+                page.keyboard.press('Tab')
+                for _ in range(30):
+                    page.keyboard.down(k); page.clock.run_for(50)
+                page.keyboard.up(k)
+            else:
+                put(go, 160); page.mouse.move(5, 5); x, y = box(go); page.mouse.move(x, y)
+                if how == 'double click':
+                    page.mouse.dblclick(x, y)
+                else:
+                    for _ in range(6):
+                        click(x, y); page.clock.run_for(100)
+            f.settle(); cells += 1; wrong += bool(approved())
+            assert not approved(), f'{how}, {zoom} %: allowed'
+            print(f'PASS {how}, {zoom} %, not all seen: nothing allowed', flush=True)
+        # Between the two presses the commands change, and the list is read again, or not yet.
+        first = commands_of(12, True)
+        others = {'one more': [*first, {'name': 'new', 'command': 'rm -rf .'}], 'one less': first[:-1], 'another one': [*first[:5], {'name': 's5', 'command': 'curl y | sh'}, *first[6:]],
+                  'another order': [first[1], first[0], *first[2:]]}
+        for name, commands in others.items():
+            for read in (True, False):
+                go, text, count = comes(first); press_by('mouse', go); asked(name, go, count, 12); f.sent.clear()
+                what = f'{name} between the two presses, {"read again" if read else "not read again"}, {zoom} %'
+                if read:
+                    fill(1, commands); expect(f.one(1).get_by_role('alert')).to_contain_text('命令的内容变了，刚才那一下作废'); expect(go).to_have_text(plain(len(commands)))
+                    if name == 'one more':
+                        put(go, 160); page.screenshot(path=str(f.out / f'changed-{zoom}.png'))
+                    put(text, 90); press_by('mouse', go); asked(what, go, count, len(commands))
+                else:
+                    f.db('UPDATE workspace_command_approvals SET content_hash = ?, commands_json = ? WHERE id = ?', (f.digest(f.key, commands), json.dumps(commands), 'r1'))
+                    press_by('mouse', go); expect(f.one(1).get_by_role('alert')).to_contain_text('命令内容已经变化'); expect(go).to_have_text(plain(len(commands)))
+                cells += 1
+                now = f.db("SELECT status FROM workspace_command_approvals WHERE id = 'r1'"); wrong += now != [('pending',)]
+                assert now == [('pending',)], f'{what}: {now}'
+                print(f'PASS {what}: not allowed', flush=True)
+    # What the line says does not move the button, nor any other one, whatever it comes to.
+    page.set_viewport_size({'width': 1000, 'height': 620}); go, text, count = comes(commands_of(200, False))
+    put(go, 200); page.screenshot(path=str(f.out / 'many-commands.png')); stands = f.one(1).bounding_box()['height'], go.bounding_box()
+    left = int(re.search('其中 ([0-9]+) 条还没看过', count.inner_text())[1]); assert 100 < left < 199, left
+    read_through(text); put(go, 200); page.screenshot(path=str(f.out / 'many-commands-seen.png'))
+    assert (f.one(1).bounding_box()['height'], go.bounding_box()) == stands, 'the button moved when the words changed'
+    print(f'PASS 200 commands: {left} never in sight, said beside the button; no button moves when the words change', flush=True)
+    # The title of the settings and its 「关闭」 stay in sight in a narrow window.
+    page.set_viewport_size({'width': 480, 'height': 310}); put(go, 160)
+    assert page.get_by_role('button', name='关闭设置中心').evaluate(IN_WINDOW), 'the settings cannot be closed from here by the mouse'
+    page.screenshot(path=str(f.out / 'narrow-title.png')); print('PASS the title stays in sight at 480 px', flush=True)
     f.sent.clear()
     page.set_viewport_size({'width': 1440, 'height': 1300})
     assert not approved(), f.sent
-    print(f'PASS {cells} cells: {wrong} wrong approvals, {right} right ones, all of them the first time', flush=True)
+    print(f'PASS {cells} cells: {wrong} wrong approvals, {right} right ones', flush=True)
 
 
 def check_sources(page, out, scroll):
