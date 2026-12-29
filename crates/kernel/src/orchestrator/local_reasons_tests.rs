@@ -260,10 +260,10 @@ async fn a_journal_that_cannot_be_written_after_a_stop_is_told_as_that() {
 }
 
 /// Takes from the user the right to write in the file until this is dropped.
-struct ReadOnly(PathBuf, std::fs::Permissions);
+pub(crate) struct ReadOnly(PathBuf, std::fs::Permissions);
 
 impl ReadOnly {
-    fn new(path: PathBuf) -> ReadOnly {
+    pub(crate) fn new(path: PathBuf) -> ReadOnly {
         let before = std::fs::metadata(&path).unwrap().permissions();
         let mut now = before.clone();
         now.set_readonly(true);

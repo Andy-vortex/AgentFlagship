@@ -15,12 +15,12 @@ use serde_json::{Value, json};
 
 use super::over::{self, SET_ASIDE, unknown_write, unsure_write};
 use super::publish::{
-    AGAIN, AWAY, EARLIER, Fate, Held, Place, TAKE_BACK, Theirs, also, blocking, failed, files_of, half, onto, settle_journals, still, tell,
-    text, unfinished_away, unfinished_half, unfinished_stuck, waiting, written,
+    AGAIN, AWAY, EARLIER, Fate, HISTORY, Held, Place, TAKE_BACK, Theirs, also, blocking, failed, files_of, half, onto, settle_journals,
+    still, tell, text, unfinished_away, unfinished_half, unfinished_stuck, waiting, written,
 };
 use super::registry::{self, LocalProject};
 use super::work::{self, Turn};
-use super::{lock, undo};
+use super::{lock, lost, undo};
 use crate::error::{ApiError, ApiResult};
 use crate::orchestrator::{managed, recovery, runs, store};
 use crate::server::Shared;
@@ -96,7 +96,7 @@ pub(super) async fn settle(place: &Place, db: &Db, by: By<'_>) -> Result<Settled
     let ending = if let By::Ending(id) = by { Some(id.to_string()) } else { None };
     let nothing_more = by == By::Deletion;
     let of = mirror.clone();
-    let (wanted, told): (HashSet<String>, HashSet<String>) = db
+    let (wanted, told, undoing): (HashSet<String>, HashSet<String>, bool) = db
         .call(move |conn| {
             let runs = repo::list_managed_runs(conn, None)?;
             // As in `work::undecided`: a run that no longer matches its approval can never be merged.
@@ -111,8 +111,9 @@ pub(super) async fn settle(place: &Place, db: &Db, by: By<'_>) -> Result<Settled
             let written = runs.iter().map(|run| &run["writeBack"]).filter(|record| record["state"] == "written");
             let undone = runs.iter().map(|run| &run["writeBack"]["undo"]).filter(|undo| undo["state"] == "undone");
             let told = written.chain(undone).map(|record| text(record, "id").to_string()).collect();
+            let undoing = runs.iter().any(|run| run["writeBack"]["undo"]["state"] == "writing");
             let wanted = runs.into_iter().filter(wants).map(|run| text(&run["writeBack"], "id").to_string()).collect();
-            Ok((wanted, told))
+            Ok((wanted, told, undoing))
         })
         .await
         .map_err(|e| e.message)?;
@@ -131,7 +132,8 @@ pub(super) async fn settle(place: &Place, db: &Db, by: By<'_>) -> Result<Settled
         Ok::<_, String>(fates)
     };
     let fates = blocking(settled).await??;
-    if by != By::Start && fates.is_empty() {
+    // The journal of an undo may be gone altogether: what is said of it is looked at all the same.
+    if by != By::Start && fates.is_empty() && !undoing {
         return Ok(Settled::default());
     }
     if !fates.is_empty() {
@@ -139,6 +141,7 @@ pub(super) async fn settle(place: &Place, db: &Db, by: By<'_>) -> Result<Settled
     }
     let own = if let By::Run(id) | By::Ending(id) = by { id.to_string() } else { String::new() };
     let (start, place, found) = (by == By::Start, place.clone(), fates.clone());
+    let only_lost = !start && fates.is_empty();
     let messages = db
         .call(move |conn| {
             // The runs to store, each with what its session is told. Only reads.
@@ -151,6 +154,11 @@ pub(super) async fn settle(place: &Place, db: &Db, by: By<'_>) -> Result<Settled
                     // Filed already, but the run was not told any more.
                     let fate = |id: &str| found.get(id).cloned().or_else(|| place.filed(id));
                     let before = &run["writeBack"];
+                    // Without any journal, only what the files say of an undo is new.
+                    let lost = || lost::known(&place, before, place.filed(text(&before["undo"], "id")));
+                    if only_lost && !undo::is_unseen(&before["undo"]) && lost() != Some(Fate::Unreadable) {
+                        continue;
+                    }
                     // A journal that is filed by now has taken the places with it that were named in it.
                     let refiled = place.refiled(before.clone());
                     let mut record = refiled.clone();
@@ -163,7 +171,7 @@ pub(super) async fn settle(place: &Place, db: &Db, by: By<'_>) -> Result<Settled
                         let recovered = ["PREPARING", "RUNNING", "REVIEWING", "PUBLISHING"].contains(&text(&run, "phase"));
                         (text(&record, "message").to_string(), start && (!given_up || recovered))
                     } else if before["undo"]["state"] == "writing" {
-                        let found = fate(text(&before["undo"], "id"));
+                        let found = lost::known(&place, before, fate(text(&before["undo"], "id")));
                         // The reconciliation leaves out the run of a cancelled batch.
                         let later = start && run["cancelled"] != true;
                         let (undo, told) = undo::after(&place, text(before, "id"), &before["undo"], found.as_ref(), later);
@@ -171,8 +179,9 @@ pub(super) async fn settle(place: &Place, db: &Db, by: By<'_>) -> Result<Settled
                         if let Some(Fate::Back(theirs)) = &found {
                             also(&mut record, theirs);
                         }
-                        // Nothing says an undo that gave way later on: there is no record of it left.
-                        (told, later && !record["undo"].is_null())
+                        // Nothing says an undo that gave way later on, there is no record of it left, nor one that is
+                        // still not done: only what is done waits for the copy.
+                        (told, later && record["undo"]["state"] == "undone")
                     } else {
                         (String::new(), true)
                     };
@@ -338,7 +347,8 @@ pub async fn recover_all(data_dir: &Path, db: &Db) -> Result<(), String> {
 pub(super) async fn before_sync(state: &Shared, project: &LocalProject) -> Result<(), String> {
     let Ok(place) = Place::new(&state.data_dir, project) else { return Ok(()) };
     let fates = settle(&place, &state.db, By::Sync).await?.told(state);
-    stuck(&fates).map_or(Ok(()), Err)
+    stuck(&fates).map_or(Ok(()), Err)?;
+    lost::nothing_unknown(state, project, &fates).await
 }
 
 /// What a run may be ended with: the lock to keep until that is stored, and its `writeBack` then.
@@ -402,10 +412,13 @@ pub(super) async fn before_deletion(state: &Shared, project: &LocalProject, aske
     if let Some(why) = why.as_ref().filter(|_| fates.values().any(|fate| matches!(fate, Fate::Stuck(_) | Fate::Broken(_)))) {
         return Err(ApiError::conflict(format!("{why}现在删除这个项目，这些文件原来的内容就找不回来了"), Some("LOCAL_PROJECT_IN_USE")));
     }
-    if !asked && (why.is_some() || fates.values().any(|fate| *fate == Fate::Unreadable)) {
+    let unreadable = fates.values().any(|fate| *fate == Fate::Unreadable);
+    // The journal of an undo that nobody can read may be out of the way already, and the undo not done all the same.
+    let set_aside = !asked && !unreadable && lost::nothing_unknown(state, project, &fates).await.is_err();
+    if !asked && (why.is_some() || unreadable || set_aside) {
         let message = format!(
             "上一次写回或撤销停在了半路，现在没法收拾。被换下来的原来的文件还在“{}”里，请先看一眼，需要的拷出来。确定不要了，请再确认一次",
-            place.journal().display()
+            if set_aside { place.base.join(HISTORY) } else { place.journal() }.display()
         );
         return Err(ApiError::conflict(message, Some("LOCAL_PROJECT_UNMERGED")));
     }

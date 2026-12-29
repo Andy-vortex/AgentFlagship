@@ -1606,7 +1606,7 @@ async function seedScenario(
       sessionId,
       workspace: workspaceKey,
       workspaceKey,
-      repository: realpathSync(path.join(workspace, '.git')),
+      repository: realpathSync.native(path.join(workspace, '.git')),
       originalBranch: 'refs/heads/main',
       goal,
       originMessageId: userMsgId,
@@ -1811,7 +1811,9 @@ export async function runRustFixture(
   options: RunRustFixtureOptions = {},
 ): Promise<void> {
   const exitWhenStdinCloses = Boolean(options.exitWhenStdinCloses);
-  const home = realpathSync(homedir());
+  // `native`: a folder may have a short name on Windows (`ABCDEF~1`, as in many a TEMP). Only this one writes it out, as the
+  // kernel does, which compares the stored repository with what it finds.
+  const home = realpathSync.native(homedir());
   if (!/^af-browser-/.test(path.basename(home)) || !port) {
     throw new Error('仅供隔离的浏览器测试调用');
   }

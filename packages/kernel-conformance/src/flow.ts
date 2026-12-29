@@ -351,8 +351,9 @@ export async function approveAsShown(kernel: Kernel, sessionId: string, body: Re
 
 /** What an entry of the recovery list showed for `action`, as the UI brings it back; nothing where there is nothing to bring. */
 export function seenOn(preview: object, action: string, agentId?: unknown): { shown?: string } {
-  const { shown, suggestion } = preview as { shown?: string; suggestion?: { alternatives?: Array<{ id: string; shown?: string }> } };
+  const { shown, continues, suggestion } = preview as { shown?: string; continues?: { shown: string }; suggestion?: { alternatives?: Array<{ id: string; shown?: string }> } };
   const seen = action === 'reassign' ? suggestion?.alternatives?.find(a => a.id === agentId)?.shown
+    : action === 'resume' && continues ? continues.shown
     : action === 'resume' || action === 'publish' || action === 'overwrite' ? shown : undefined;
   return seen ? { shown: seen } : {};
 }

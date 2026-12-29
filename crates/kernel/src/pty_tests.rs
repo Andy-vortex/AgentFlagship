@@ -1198,6 +1198,19 @@ fn pty_refuses_a_command_line_over_budget() {
     assert_eq!(manager.running(), 0);
 }
 
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn pty_refuses_an_argument_longer_than_linux_takes() {
+    use crate::process::cmdline::{LINUX_ARG_MAX_BYTES, TooLong};
+    let (manager, _, _, _) = manager();
+    // Bytes count, not characters: 43 690 characters and two letters are 131 072 bytes.
+    let over = format!("{}ab", "字".repeat(LINUX_ARG_MAX_BYTES / 3));
+    let err = manager.create(node("t-too-long", "process.exit(0)", &[&over])).expect_err("expected CommandLineTooLong");
+    let PtyError::CommandLineTooLong(too_long) = err else { panic!("expected CommandLineTooLong, got: {err:?}") };
+    assert_eq!(too_long, TooLong { units: LINUX_ARG_MAX_BYTES + 1, limit: LINUX_ARG_MAX_BYTES });
+    assert_eq!(manager.running(), 0);
+}
+
 /// See `in_git_hook`: a kernel started from a hook must not send a terminal's git elsewhere.
 #[tokio::test]
 async fn a_terminal_does_not_get_the_git_variables_of_a_hook() {

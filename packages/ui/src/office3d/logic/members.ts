@@ -325,6 +325,10 @@ export function deriveMembers(input: MemberInput): OfficeMember[] {
       continue;
     }
     const finished = own.some(t => t.status === 'DONE');
+    if (finished && thread?.receipt?.unfinished) {
+      members.push({ ...base, activity: 'resting', line: '可能没做完', doing: `${quote(thread.title)}可能没做完，账号的用量或付款有问题`, detail: null, threadId: thread.id });
+      continue;
+    }
     // The line never repeats the state word next to it (歇着): only what it adds.
     members.push({ ...base, activity: 'resting', line: finished ? '做完了' : null,
       doing: finished && thread ? `${quote(thread.title)}做完了，手上没有别的活` : '手上没有活', detail: null, threadId: thread?.id });

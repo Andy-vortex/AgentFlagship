@@ -302,13 +302,20 @@ async fn update_session(State(state): State<Shared>, Path(id): Path<String>, hea
 }
 
 /// Goes at once and for good, with the work trees of its members; the window waits before it asks for this. Refused
-/// while a member is at work, and when a work tree has something nothing else has: that is told, and it takes the
-/// digest of what was told (`?discard=`) to delete it. The work trees go first, one by one: when one that should go does
-/// not, the conversation stays too, and the answer says which it was and what is gone. One request at a time: whoever
-/// asks meanwhile is told that it is being deleted, not what is there still.
+/// while a member is at work, while an undo of a write-back in it is not over, and when a work tree has something
+/// nothing else has: that is told, and it takes the digest of what was told (`?discard=`) to delete it. The work trees
+/// go first, one by one: when one that should go does not, the conversation stays too, and the answer says which it was
+/// and what is gone. One request at a time: whoever asks meanwhile is told that it is being deleted, not what is there
+/// still.
 pub(crate) async fn delete_session(State(state): State<Shared>, Path(id): Path<String>, Query(query): Q) -> ApiResult<Response> {
     let sid = id.clone();
-    let threads = state.db.call(move |conn| repo::get_session(conn, &sid)?.map(|_| repo::members_of(conn, &sid)).transpose()).await?;
+    let threads = state
+        .db
+        .call(move |conn| {
+            crate::local::work::free_to_delete(conn, &sid)?;
+            repo::get_session(conn, &sid)?.map(|_| repo::members_of(conn, &sid)).transpose()
+        })
+        .await?;
     let threads = threads.ok_or_else(ApiError::session_not_found)?;
     let Some(alone) = state.orchestrator.registry().begin_deleting(&id) else {
         return Err(ApiError::conflict("这段对话正在删，上一次还没有做完", Some("SESSION_BEING_DELETED")));
@@ -336,6 +343,8 @@ pub(crate) async fn delete_session(State(state): State<Shared>, Path(id): Path<S
         let _alone = alone;
         // One may have begun while the folders were looked through.
         nobody_at_work(&state, &id)?;
+        let sid = id.clone();
+        state.db.call(move |conn| crate::local::work::free_to_delete(conn, &sid)).await?;
         let given = worktrees.give_up(&id, &agreed).await;
         if let Some(why) = given.refusal() {
             return Err(ApiError::conflict(why, Some("SESSION_FOLDERS_STAY")));
@@ -349,15 +358,26 @@ pub(crate) async fn delete_session(State(state): State<Shared>, Path(id): Path<S
             busy
         })?;
         let (st, target) = (state.clone(), id.clone());
+        let gone_count = given.gone.len();
         let (deleted, waited) = state
             .db
             .call(move |conn| {
-                let waited = unattended::named(conn, Some(&target))?;
-                let deleted = repo::delete_session(conn, &target)?;
+                let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+                crate::local::work::free_to_delete(&tx, &target).map_err(|mut open| {
+                    if gone_count > 0 {
+                        open.message.push_str(&format!("；但有 {gone_count} 个成员的工作文件夹在这之前已经删掉了"));
+                    }
+                    open
+                })?;
+                let waited = unattended::named(&tx, Some(&target))?;
+                let deleted = repo::delete_session(&tx, &target)?;
+                if deleted {
+                    repo::forget_draft(&tx, &target)?;
+                }
+                tx.commit()?;
                 if deleted {
                     // The due sentences that waited in it are gone with it, and nobody waits with them any more.
                     unattended::stand(&st, conn, &waited);
-                    repo::forget_draft(conn, &target)?;
                 }
                 Ok((deleted, waited))
             })

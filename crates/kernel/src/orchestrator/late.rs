@@ -41,6 +41,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
+use super::carry_on;
 use super::managed::{Run, emit};
 use super::{runs, store as tables};
 use crate::db::Db;
@@ -334,7 +335,14 @@ fn missing(conn: &Connection, run_id: &str, snapshot: &Value, message: Option<&V
         }
         end => end,
     };
-    if behind {
+    if carry_on::undone(&now) > carry_on::undone(snapshot) {
+        // Of a "go on" that came to nothing: the run was made what it was before.
+        let mut paid = snapshot.clone();
+        paid["attempts"] = Value::Null;
+        let mut next = with_paid(&now, &paid);
+        carry_on::add_tries(&mut next, snapshot);
+        out.run = (!held && next != now).then_some(next);
+    } else if behind {
         let next = with_paid(&now, snapshot);
         out.run = (!held && next != now).then_some(next);
     } else if at_work && (end.is_some() || !held) {

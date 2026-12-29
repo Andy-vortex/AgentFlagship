@@ -10,6 +10,7 @@ use serde_json::{Value, json};
 
 use super::adjustment::alternatives;
 use super::batch_review::MERGE_LEFT;
+use super::carry_on;
 use super::delivery::has_review;
 use super::dispatch::{DispatchOptions, ResumeRow, dispatch};
 use super::git_run::{self, Base, Merge};
@@ -21,7 +22,7 @@ use super::{runs, shown, take_back};
 use crate::error::ApiError;
 use crate::local::publish::{self, Landing};
 use crate::local::work::LOCAL_FOLDER;
-use crate::local::{settle, undo};
+use crate::local::{lost, settle, undo};
 use crate::org::effective::{Way, stamp_ways};
 use crate::repo;
 use crate::server::Shared;
@@ -154,6 +155,15 @@ async fn carry_out(state: &Shared, session_id: &str, run_id: &str, value: &Value
         Some((r, _)) => r.lock().await.states.get(task) == Some(&TaskState::Pending),
         None => false,
     };
+    #[cfg(test)]
+    state.orchestrator.registry().wrap_ups.reach(super::wrap_up::At::Checked).await;
+    // The end of the run is stored before its candidate is put in order: the click waits for that.
+    if action == "resume"
+        && !active
+        && let Some((r, _)) = &live
+    {
+        drop(r.lock().await);
+    }
     if action == "reassign" {
         let suggestion = &preview["suggestion"];
         if suggestion["taskId"] != task_id.as_str()
@@ -174,6 +184,11 @@ async fn carry_out(state: &Shared, session_id: &str, run_id: &str, value: &Value
     let publishing = action == "publish" || action == "overwrite";
     if publishing && !has_review(&run) {
         return Err(conflict("验收依据不完整，请重新核对"));
+    }
+    // It goes on from the copy as it is; that something is wrong with the folder is not to be found out at its end.
+    if matches!(action.as_str(), "prepare" | "resume") && run["targetKind"] == LOCAL_FOLDER {
+        let known = crate::local::work::nothing_unknown(state, s(&run, "workspaceKey")).await;
+        known.map_err(|why| conflict(format!("{why}这一轮还停着的时候不能撤销，要撤销的话请先结束这一轮。")))?;
     }
     if (publishing || matches!(action.as_str(), "prepare" | "resume"))
         && let Some(i) = &integration
@@ -268,6 +283,8 @@ async fn carry_out(state: &Shared, session_id: &str, run_id: &str, value: &Value
     }
     if let Some(turn) = turn.as_ref().filter(|_| action == "resume" || action == "prepare") {
         #[cfg(test)]
+        state.orchestrator.registry().wrap_ups.reach(super::wrap_up::At::Claimed).await;
+        #[cfg(test)]
         take_back::reach(state, super::wrap_up::At::GoingOn).await;
         // `prepareLock`: only the `prepare` dispatch installs the locked packages for its review.
         match s(&run["preflight"], "lockHash") {
@@ -276,7 +293,7 @@ async fn carry_out(state: &Shared, session_id: &str, run_id: &str, value: &Value
         }
         if let Err(e) = resume(state, turn, &run, preview, integration.clone()).await {
             super::preflight::clear_prepare_lock(run_id);
-            return Err(conflict(e));
+            return Err(conflict(not_begun(state, &run, e).await));
         }
     }
     if publishing && run["targetKind"] == LOCAL_FOLDER {
@@ -427,10 +444,13 @@ async fn reconcile_local(state: &Shared, run: &Value) -> Result<(), String> {
     Ok(())
 }
 
-/// `POST /api/sessions/{id}/deliveries/{runId}/undo`: the user takes a write-back back.
+/// `POST /api/sessions/{id}/deliveries/{runId}/undo`: the user takes a write-back back. With `leaveUndo`, the id of
+/// an undo that could not be done, they decide instead that the folder stays as they were told it is.
 pub async fn undo_write_back(state: &Shared, session_id: &str, run_id: &str, input: &Value) -> Result<Value, String> {
     let fields = input.as_object();
-    if !fields.is_some_and(|m| m.len() == 2 && m.contains_key("revision") && m.contains_key("writeBackId")) {
+    let leaving = input["leaveUndo"].as_str();
+    let known = if leaving.is_some() { 3 } else { 2 };
+    if !fields.is_some_and(|m| m.len() == known && m.contains_key("revision") && m.contains_key("writeBackId")) {
         return Err("撤销参数不完整".into());
     }
     // What cannot be undone is refused at once. A click that counts may have to wait until the end of the
@@ -447,6 +467,15 @@ pub async fn undo_write_back(state: &Shared, session_id: &str, run_id: &str, inp
     let record = &run["writeBack"];
     if record["undo"]["state"] == "undone" {
         return Ok(json!({"ok": true, "duplicate": true, "writeBack": publish::shown(record)}));
+    }
+    if let Some(undo_id) = leaving {
+        // They decide on what they were shown, and on nothing newer.
+        if !runs::shows_write_back(&run, &input["revision"]) {
+            return Err("状态已变化，请刷新后再看一遍".into());
+        }
+        let record = lost::leave(state, &run, undo_id).await?;
+        undo::tell(state, &run, &record).await;
+        return Ok(json!({"ok": true, "duplicate": false, "writeBack": publish::shown(&record)}));
     }
     let record = undo::undo(state, &run).await?;
     undo::tell(state, &run, &record).await;
@@ -508,6 +537,11 @@ fn claim_change(
                     return Err("接手成员或模型配置已变化，请重新核对".into());
                 }
             }
+            if carry_on::open(run) {
+                // `run` has the lists of this click already.
+                let stored = runs::get_run(conn, s(run, "runId")).map_err(|e| e.message)?;
+                carry_on::claim(&mut next, stored.map_or(Value::Null, |r| r["routes"].clone()));
+            }
             next["phase"] = json!("PREPARING");
             next["resumed"] = json!(true);
             next["settled"] = json!(false);
@@ -547,6 +581,42 @@ fn claim_change(
     Ok(())
 }
 
+/// A click was stored, and then nothing could be started: `run` is again what it was before. What is told.
+async fn not_begun(state: &Shared, run: &Value, why: String) -> String {
+    let (before, rid, told) = (run.clone(), s(run, "runId").to_string(), why.clone());
+    let stored = state
+        .db
+        .call(move |conn: &mut Connection| {
+            let tx = conn.transaction()?;
+            let Some(mut now) = runs::get_run(&tx, &rid)?.filter(|now| ["PREPARING", "RUNNING"].contains(&s(now, "phase"))) else {
+                return Ok(()); // told already
+            };
+            if now[carry_on::CONTINUED].is_object() {
+                runs::mark_unstarted(&tx, &rid, &format!("没有开始：{told}。"))?;
+            } else {
+                for key in ["phase", "settled", "resumed", "feedbackId", "publishIntent"] {
+                    now[key] = before[key].clone();
+                }
+                runs::save_run(&tx, &rid, &now)?;
+            }
+            Ok(tx.commit()?)
+        })
+        .await;
+    match stored {
+        Ok(()) => {
+            let sid = s(run, "sessionId").to_string();
+            if let Ok(Some(session)) = state.db.call(move |conn| repo::get_session(conn, &sid)).await {
+                emit(state, "SESSION_UPDATED", "session", session);
+            }
+            why
+        }
+        Err(e) => {
+            crate::logging::error("RUN", "没有开始的运行未能放回", json!({"runId": run["runId"], "error": e.message}));
+            format!("{why}。没有派工，但记录没能改回来：重启程序以后，它会带着原来的交付回到恢复区")
+        }
+    }
+}
+
 /// Dispatches a resumed run again from the inspected rows.
 async fn resume(
     state: &Shared,
@@ -564,34 +634,55 @@ async fn resume(
     let (tasks, attachments) = state.db.call(move |conn| Ok(assert_approved(conn, &r))).await.map_err(|e| e.message)??;
     let rows: Vec<ResumeRow> = arr(&preview["tasks"])
         .iter()
-        .map(|row| ResumeRow {
-            id: s(row, "id").into(),
-            reuse: row["status"] == "reuse",
-            attempts: row["attempts"].as_i64().unwrap_or(0),
-            checkpoint: row["checkpoint"].is_object(),
-            sha: row["sha"].as_str().map(str::to_string),
+        .map(|row| {
+            let again = arr(&preview["continues"]["tasks"]).contains(&row["id"]);
+            ResumeRow {
+                id: s(row, "id").into(),
+                reuse: row["status"] == "reuse" && !again,
+                attempts: row["attempts"].as_i64().unwrap_or(0),
+                checkpoint: row["checkpoint"].is_object(),
+                sha: row["sha"].as_str().filter(|_| !again).map(str::to_string),
+                why: if again { carry_on::why(run, s(row, "id")) } else { None },
+            }
         })
         .collect();
     let locked = run["lockedAgentIds"].as_object().cloned().unwrap_or_default();
+    // What waits stays as it is: a "go on" works on a candidate of its own.
+    let fork = match &integration {
+        Some(waits) if carry_on::open(run) => {
+            // Nobody was started and what waits is as it was; a click may come again.
+            let made = waits.fork(run_id).await;
+            Some(Arc::new(made.map_err(|e| super::dispatch::no_candidate(&e))?))
+        }
+        _ => None,
+    };
+    #[cfg(test)]
+    registry.wrap_ups.reach(super::wrap_up::At::Forked).await;
     let options = DispatchOptions {
         run_id: run_id.into(),
         attachments,
         locked,
         allow_auto_publish: false,
         level: None,
-        recovery: Some((integration, rows)),
+        recovery: Some((fork.clone().or(integration), rows)),
         disable_prerequisites: false,
         hold: None,
         way: None, // the record's
         turn: Some(turn.clone()),
     };
-    let done = dispatch(state, session_id, &tasks, s(run, "goal"), options).await;
-    match done {
-        // No member was started, and the record still has the card: it could not be put back before.
+    let begun = dispatch(state, session_id, &tasks, s(run, "goal"), options).await;
+    if let (Err(_), Some(fork)) = (&begun, fork)
+        && let Err(e) = fork.close(false).await
+    {
+        crate::logging::warn("REVIEW", "续做的候选工作树未清理", json!({"error": e.to_string()}));
+    }
+    match begun {
+        // No member was started, and the record still has the card: it could not be put back before. A "go on" has none:
+        // somebody worked for its run.
         Err(why) if run[take_back::CARD_BEFORE].is_object() && take_back::never_began(run) => {
             Err(take_back::take_back(state, turn, s(run, "workspaceKey"), &why).await)
         }
-        done => done,
+        begun => begun,
     }
 }
 
@@ -600,7 +691,11 @@ pub async fn settle(state: &Shared, run: &Value, content: &str) -> bool {
     let run_id = s(run, "runId").to_string();
     let session_id = s(run, "sessionId").to_string();
     let phase = if run["phase"] == "NO_CHANGES" { "NO_CHANGES" } else { "PUBLISHED" };
-    let (st, rid, sid, expected, text) = (state.clone(), run_id.clone(), session_id.clone(), run["revision"].clone(), content.to_string());
+    let mut text = content.to_string();
+    if super::delivery::unfinished_of(run).is_some() {
+        text.push_str("\n\n⚠️ 有成员因为账号的用量或付款问题停下了，这个结果可能没做完。");
+    }
+    let (st, rid, sid, expected) = (state.clone(), run_id.clone(), session_id.clone(), run["revision"].clone());
     let recorded = state
         .db
         .call(move |conn: &mut Connection| {

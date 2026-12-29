@@ -9,6 +9,7 @@ use rusqlite::Connection;
 use serde_json::{Map, Value, json};
 use tokio::sync::{Mutex, watch};
 
+use super::carry_on;
 use super::complexity::Level;
 use super::git_run::{GitError, RunIntegration};
 use super::graph::{self, GraphOptions};
@@ -32,6 +33,8 @@ pub struct ResumeRow {
     pub attempts: i64,
     pub checkpoint: bool,
     pub sha: Option<String>,
+    /// Why its member is asked again.
+    pub why: Option<String>,
 }
 
 #[derive(Default)]
@@ -66,6 +69,9 @@ fn sort_tasks(tasks: &[Value]) -> Vec<Value> {
     sorted
 }
 
+/// A run cannot be gone on with while the end of it is still being put in order.
+const WRAPS_UP: &str = "这一轮还在收尾，请过一会儿再点一次";
+
 /// `dispatchProposedTasks`: creates the run's threads and candidate, then schedules them.
 pub async fn dispatch(state: &Shared, session_id: &str, tasks: &[Value], goal: &str, mut opts: DispatchOptions) -> Result<(), String> {
     let _turn = match opts.turn.take() {
@@ -80,7 +86,7 @@ pub async fn dispatch(state: &Shared, session_id: &str, tasks: &[Value], goal: &
     let sorted = graph::validate(&sort_tasks(tasks), GraphOptions { strict: false, full_plan: false })?;
     let registry = state.orchestrator.registry();
     if registry.run(&opts.run_id).is_some() {
-        return Ok(());
+        return if opts.recovery.is_some() { Err(WRAPS_UP.into()) } else { Ok(()) };
     }
     let workspace_key = session["workspacePath"].as_str().unwrap_or_default().to_string();
     let local = work::find(state, &workspace_key).await?;
@@ -140,6 +146,9 @@ pub async fn dispatch(state: &Shared, session_id: &str, tasks: &[Value], goal: &
         }
         evidence.insert("publishIntent".into(), json!(""));
         evidence.insert("feedbackId".into(), json!(""));
+        for key in [carry_on::CONTINUED, carry_on::LEFT] {
+            evidence.insert(key.into(), snapshot[key].clone());
+        }
     } else {
         evidence.insert("attempts".into(), json!([]));
     }
@@ -207,7 +216,7 @@ pub async fn dispatch(state: &Shared, session_id: &str, tasks: &[Value], goal: &
     let run_ref: RunRef = Arc::new(Mutex::new(run));
     let Some(ctl) = registry.insert(run_ref.clone(), |order| RunCtl::new(&opts.run_id, session_id, abort_tx, order).marked(mark)) else {
         if registry.run(&opts.run_id).is_some() {
-            return Ok(());
+            return if opts.recovery.is_some() { Err(WRAPS_UP.into()) } else { Ok(()) };
         }
         return Err(not_started(state, session_id, &opts.run_id, opts.recovery.is_some()).await);
     };
@@ -237,7 +246,7 @@ pub async fn dispatch(state: &Shared, session_id: &str, tasks: &[Value], goal: &
             "agentName": agent_name, "title": task["title"], "status": "PENDING", "progress": 0, "latestLine": pending_line,
             "executionSpec": task["executionSpec"], "targetFiles": task["targetFiles"].as_array().cloned().unwrap_or_default(),
             "attachments": opts.attachments, "logSnapshot": "",
-            "attempt": row.as_ref().map_or(0, |r| r.attempts) + 1,
+            "attempt": row.as_ref().map_or(0, |r| r.attempts) + 1, "reworkReason": row.as_ref().and_then(|r| r.why.clone()),
         });
         let reuse = row.as_ref().is_some_and(|r| r.reuse);
         let fresh = row.as_ref().is_some_and(|r| r.attempts == 0);
@@ -345,7 +354,7 @@ pub async fn dispatch(state: &Shared, session_id: &str, tasks: &[Value], goal: &
             // Compared before anything is made: what is made comes from the very commit that was approved.
             Ok(target) if moved(&snapshot, &target.repository, &target.original_branch, &target.original_sha) => Err(not_isolated(MOVED)),
             Ok(target) => RunIntegration::open_at(target, &run.run_id).await.map(Arc::new).map_err(|e| {
-                not_begun = Some(format!("没能建好存放成果的工作目录（{e}），可能留下了一个空的候选分支，不影响再开始"));
+                not_begun = Some(no_candidate(&e));
                 refused(&e)
             }),
             Err(e) => {
@@ -372,6 +381,8 @@ pub async fn dispatch(state: &Shared, session_id: &str, tasks: &[Value], goal: &
             run.integration = Some(integration);
             persist_logged(state, &run, "RUNNING").await;
             drop(run);
+            #[cfg(test)]
+            state.orchestrator.registry().wrap_ups.reach(super::wrap_up::At::Begun).await;
             schedule(state);
         }
         Err(err) => {
@@ -401,6 +412,11 @@ pub async fn dispatch(state: &Shared, session_id: &str, tasks: &[Value], goal: &
 }
 
 const MOVED: &str = "审批后的仓库或基线已变化";
+
+/// Why there is no candidate to work on: nothing was started.
+pub(super) fn no_candidate(e: &GitError) -> String {
+    format!("没能建好存放成果的工作目录（{e}），可能留下了一个空的候选分支，不影响再开始")
+}
 
 /// Whether the project is no longer where it was approved. Nothing to compare with is no move.
 fn moved(approved: &Value, repository: &str, branch: &str, commit: &str) -> bool {
@@ -462,7 +478,7 @@ pub(super) async fn worker_ended(state: &Shared, run: &RunRef, task: String) {
     if state.orchestrator.shutting_down() || super::exit_confirm::is_shutdown_abandoned(state) {
         return;
     }
-    let done = run.commits.contains_key(&task);
+    let done = run.commits.contains_key(&task) && !carry_on::cut_again(&run, &task);
     run.states.insert(task, if done { TaskState::Done } else { TaskState::Failed });
     if !run.feedback_emitted && !run.finalizing {
         persist_logged(state, &run, "RUNNING").await;
@@ -640,6 +656,13 @@ async fn pump(state: &Shared, run_ref: RunRef) {
         let pending: Vec<String> = run.states.iter().filter(|(_, s)| **s == TaskState::Pending).map(|(id, _)| id.clone()).collect();
         for id in pending {
             end_unstarted(state, &mut run, &id, "已取消，未派发").await;
+        }
+    }
+    // What a "go on" would still do could not be used any more: nobody is asked, or paid, for it.
+    if carry_on::going_on(&run) && run.states.values().any(|s| *s == TaskState::Failed) {
+        let pending: Vec<String> = run.states.iter().filter(|(_, s)| **s == TaskState::Pending).map(|(id, _)| id.clone()).collect();
+        for id in pending {
+            end_unstarted(state, &mut run, &id, "这次续做已经做不成了，没有再派工").await;
         }
     }
     let (mut next, mut blocked) = ready(&run);

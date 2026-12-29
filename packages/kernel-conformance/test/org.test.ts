@@ -423,6 +423,8 @@ describe('the organization', { skip }, () => {
     const mended = await get(kernel);
     assert.equal(mended.enforced, false);
     assert.deepEqual(mended.members, whole.members);
+    assert.equal('switchedOff' in whole, false);
+    assert.deepEqual([mended.switchedOff.repaired, mended.switchedOff.rulesLost], [false, ['subtreeDispatch', 'reviewerOutranks']]);
     const late = await switchOff(kernel);
     assert.deepEqual([late.status, late.body.code], [409, 'REVISION_CONFLICT']);
     assert.deepEqual(await get(kernel), mended);
@@ -497,6 +499,7 @@ describe('the organization', { skip }, () => {
     const mended = await get(kernel);
     assert.equal(mended.enforced, false);
     assert.deepEqual([mended.rules, mended.positions, mended.members], [before.rules, before.positions, before.members]);
+    assert.deepEqual([mended.switchedOff.repaired, mended.switchedOff.rulesLost], [true, []], 'both could be read');
     assert.equal((await put(kernel, requestOf(mended))).status, 200, 'and it can be saved again');
     await kernel.stop();
     assert.deepEqual(rows(kernel.home), { ...held, enforced: 0 });
@@ -530,9 +533,37 @@ describe('the organization', { skip }, () => {
     for (const time of ['at once', 'after a start']) {
       const org = await get(kernel);
       assert.deepEqual([org.enforced, org.positions], [false, before.positions], time);
+      assert.deepEqual([org.switchedOff.repaired, org.switchedOff.rulesLost], [true, ['subtreeDispatch', 'reviewerOutranks']], time);
       await kernel.stop();
       await again();
     }
+  });
+
+  it('says how the limits are, and lets them go off, while a page of a member cannot be read', async t => {
+    let kernel = await startFlowKernel(t);
+    await kernel.stop();
+    const db = new DatabaseSync(dbPath(kernel.home));
+    const { page_size: size } = db.prepare('PRAGMA page_size').get() as { page_size: number };
+    db.exec(`INSERT INTO providers (id, name, type, base_url, api_key, updated_at) VALUES ('p', 'P', 'openai-compatible', 'http://127.0.0.1:9', '', 1);
+      INSERT INTO custom_agents (id, name, display_name, provider_id, model_id, system_prompt, created_at) VALUES ('mine', 'mine', 'M', 'p', 'm', '${'Q'.repeat(40_000)}', 1);
+      UPDATE org_settings SET enforced = 1; PRAGMA wal_checkpoint(TRUNCATE)`);
+    db.close();
+    // The pages that carry on the long text, and none of a table.
+    const file = readFileSync(dbPath(kernel.home));
+    for (let at = 0; at < file.length; at += size) if (file.subarray(at + 4, at + 64).every(byte => byte === 0x51)) file.fill(0xff, at, at + 4);
+    writeFileSync(dbPath(kernel.home), file);
+    kernel = await startFlowKernel(t, { reuse: { root: kernel.root, home: kernel.home, workspace: kernel.workspace } });
+    const told = async () => {
+      const got = await kernel.api<any>('GET /api/org');
+      assert.deepEqual([got.status, got.body.code], [409, 'ORG_NEEDS_UNREADABLE']);
+      assert.match(got.body.error, /自建成员的资料.*读不出来.*错误码 SQLITE_CORRUPT/);
+      return got.body;
+    };
+    assert.equal('switchedOff' in await told(), false);
+    assert.equal((await switchOff(kernel)).body.code, 'ORG_SWITCH_NOT_REACHED');
+    assert.equal((await kernel.api<any>('POST /api/org/switch-off', { query: { repair: 'true' } })).status, 204);
+    const after = await told();
+    assert.deepEqual([after.limits, after.switchedOff.repaired], ['off', true]);
   });
 
   it('never takes two members for one whose ids differ in case, and says which one to change', async t => {
