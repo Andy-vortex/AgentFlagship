@@ -624,6 +624,18 @@ async fn a_folder_struck_off_while_its_registration_may_be_there_stays_quarantin
     }
 }
 
+/// A project with a repository of its own, in a folder of the repository of `place`.
+async fn project_inside(place: &Place) -> PathBuf {
+    let app = place.ws.join("app");
+    fs::create_dir(&app).unwrap();
+    run(&app, &["init", "-q", "-b", "main"]).await;
+    for (key, value) in [("user.email", "test@example.invalid"), ("user.name", "Test"), ("commit.gpgsign", "false")] {
+        run(&app, &["config", key, value]).await;
+    }
+    commit(&app, "app.txt").await;
+    app
+}
+
 /// Git looks for a repository in the folders above, too. One it finds there says nothing of a project that has lost its
 /// own for now.
 #[tokio::test]
@@ -631,13 +643,7 @@ async fn a_repository_above_the_project_does_not_answer_for_it() {
     let list_has = async |app: &Path, thread: &str| git(app, &["worktree", "list"]).await.stdout.contains(&format!("/{thread} "));
     for how in ["away", "empty", "no HEAD"] {
         let place = Place::new("wr-above").await;
-        let app = place.ws.join("app");
-        fs::create_dir(&app).unwrap();
-        run(&app, &["init", "-q", "-b", "main"]).await;
-        for (key, value) in [("user.email", "test@example.invalid"), ("user.name", "Test"), ("commit.gpgsign", "false")] {
-            run(&app, &["config", key, value]).await;
-        }
-        commit(&app, "app.txt").await;
+        let app = project_inside(&place).await;
         let member = async |thread: &str| place.trees.prepare(&place.db.0, &app, "s1", thread, Some("HEAD")).await.unwrap();
         // Of the first the list has its registration; of the second only the quarantine list knows the project.
         let (one, here) = (member("t1").await.execution_path, member("t3").await.execution_path);
@@ -700,6 +706,104 @@ async fn a_repository_above_the_project_does_not_answer_for_it() {
             assert!(entry(&place, dir).still_registered && list_has(&app, thread).await, "{how}: {thread}");
         }
         assert!(entry(&place, &one).note.unwrap().ends_with("登记还留着"), "{how}");
+    }
+}
+
+/// Git also passes over a `.git` in which the disk shows nothing wrong at first sight, and goes on to the repository above.
+/// Whatever it is that git does not like about it, that other repository does not answer for the project.
+#[tokio::test]
+async fn git_is_not_believed_when_it_answers_from_another_repository() {
+    let mut wrong = Vec::new();
+    for how in ["no refs", "empty HEAD", "damaged HEAD", "commondir that leads nowhere"] {
+        let place = Place::new("wr-passed").await;
+        let app = project_inside(&place).await;
+        let git_dir = app.join(".git");
+        let member = async |session: &str, thread: &str| {
+            place.trees.prepare(&place.db.0, &app, session, thread, Some("HEAD")).await.unwrap().execution_path
+        };
+        let (gone, here, deleted) = (member("s1", "t1").await, member("s1", "t2").await, member("s2", "t3").await);
+        after_a_start(&place.trees, &["s2"]).await;
+        let listed = entry(&place, &here).item();
+        fs::remove_dir_all(&gone).unwrap();
+        let head = fs::read(git_dir.join("HEAD")).unwrap();
+        match how {
+            "no refs" => fs::rename(git_dir.join("refs"), git_dir.join("refs.kept")).unwrap(),
+            "empty HEAD" => fs::write(git_dir.join("HEAD"), "").unwrap(),
+            "damaged HEAD" => fs::write(git_dir.join("HEAD"), "?\n").unwrap(),
+            _ => fs::write(git_dir.join("commondir"), "../nowhere\n").unwrap(),
+        }
+        // That is what git does, and why this has to be told apart.
+        let asked = git(&app, &["rev-parse", "--path-format=absolute", "--git-common-dir"]).await;
+        assert!(asked.ok && same_place(Path::new(asked.stdout.trim()), &place.ws.join(".git")), "{how}: {asked:?}");
+        let bare = |dir: &Path| Item { path: dir.to_path_buf(), repository: Some(app.clone()), registration: None };
+        for item in [bare(&gone), entry(&place, &gone).item()] {
+            let report = look(&item).await;
+            let kept = place.trees.remove(&item, &yes()).await;
+            if report.seen.is_some() || !kept.as_ref().is_err_and(|kept| kept.contains("文件夹已经不在了；")) {
+                wrong.push(format!("{how}, gone, {:?}: {kept:?} {report:?}", item.registration));
+            }
+        }
+        for item in [bare(&here), listed] {
+            // Its own `.git` may say it still.
+            if let Ok(found) = registered_as(&item).await
+                && found.1.is_empty()
+            {
+                wrong.push(format!("{how}, there, {:?}: {found:?}", item.registration));
+            }
+        }
+        let rest = place.trees.remove(&bare(&here), &yes()).await.unwrap();
+        if !rest.as_ref().is_some_and(|rest| rest.contains("还留着")) {
+            wrong.push(format!("{how}, deleted: {rest:?}"));
+        }
+        // A conversation that is deleted deletes its members the same way.
+        place.trees.cleanup_session("s2", &yes()).await;
+        assert!(!here.exists() && !deleted.exists(), "{how}");
+        for dir in [&here, &deleted] {
+            let all = place.trees.list_of_leftovers().entries().unwrap();
+            if !all.iter().any(|one| one.path == *dir && one.still_registered) {
+                wrong.push(format!("{how}: nothing is said of {} any more: {all:?}", dir.display()));
+            }
+        }
+        match how {
+            "no refs" => fs::rename(git_dir.join("refs.kept"), git_dir.join("refs")).unwrap(),
+            "commondir that leads nowhere" => fs::remove_file(git_dir.join("commondir")).unwrap(),
+            _ => fs::write(git_dir.join("HEAD"), &head).unwrap(),
+        }
+        for thread in ["t1", "t2", "t3"] {
+            assert!(git(&app, &["worktree", "list"]).await.stdout.contains(&format!("/{thread} ")), "{how}: {thread}");
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// The same repository by another path is no other one: a project behind a link, and one that is itself a linked work
+/// tree, whose `.git` names the repository by `..`.
+#[tokio::test]
+async fn a_project_that_reaches_its_repository_another_way_is_answered_for() {
+    for how in ["link", "link to a folder in it", "linked work tree"] {
+        let place = Place::new("wr-ways").await;
+        let ways = test_dir("wr-ways-to");
+        let project = ways.join("project");
+        fs::create_dir(place.ws.join("sub")).unwrap();
+        commit(&place.ws, "sub/b.txt").await;
+        match how {
+            "link" => dir_link(&project, &place.ws),
+            "linked work tree" => run(&place.ws, &["worktree", "add", "-q", "--detach", project.to_str().unwrap()]).await,
+            _ => dir_link(&project, &place.ws.join("sub")),
+        }
+        let member =
+            async |thread: &str| place.trees.prepare(&place.db.0, &project, "s1", thread, Some("HEAD")).await.unwrap().execution_path;
+        let (gone, here) = (member("t1").await, member("t2").await);
+        fs::remove_dir_all(&gone).unwrap();
+        for dir in [&gone, &here] {
+            let item = Item { path: dir.clone(), repository: Some(project.clone()), registration: None };
+            assert_eq!(by_the_project(&item).await.unwrap().1.len(), 1, "{how}");
+            assert_eq!(super::super::leftovers::has_registration(dir, Some(&project), None), Ok(true), "{how}");
+            assert_eq!(place.trees.remove(&item, &yes()).await, Ok(None), "{how}");
+        }
+        for thread in ["t1", "t2"] {
+            assert!(!place.registered(thread).await, "{how}");
+        }
     }
 }
 

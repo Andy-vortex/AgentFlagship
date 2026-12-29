@@ -19,7 +19,7 @@ use std::time::{Duration, Instant};
 use super::Git;
 use super::disk::{self, Walked, literal};
 use crate::worktree;
-use crate::worktree_quarantine::{linked, path_key};
+use crate::worktree_quarantine::{lexical, linked, path_key};
 
 const LIMIT: Duration = Duration::from_secs(60);
 const NAMED: usize = 5;
@@ -303,7 +303,8 @@ fn not_its_own(repository: &Path) -> String {
 }
 
 /// The git folder of the project of `item`, and what is registered there for the folder. This is for when the folder
-/// cannot say it itself.
+/// cannot say it itself. `Err` when git answers from another repository than the one the disk shows: it goes on to one
+/// above the project when it does not like something about the project's own, whatever that is.
 pub(super) async fn by_the_project(item: &Item) -> Result<(PathBuf, Vec<PathBuf>), String> {
     let Some(repository) = &item.repository else {
         return Err("不知道它属于哪个项目，没法确认项目仓库里还有没有它的登记和成果".into());
@@ -314,8 +315,16 @@ pub(super) async fn by_the_project(item: &Item) -> Result<(PathBuf, Vec<PathBuf>
     }
     let known = common_with(item.registration.as_deref())?;
     let common = common_of(known.as_deref().unwrap_or(repository)).await?;
+    let Some((shown, its_own)) = known.map(|known| (known, true)).or_else(|| disk::common_of(repository)) else {
+        return Err(not_its_own(repository));
+    };
+    if !disk::same_folder(&shown, &common) {
+        let (shown, common) = (lexical(&shown), lexical(&common));
+        let (shown, common) = (shown.display(), common.display());
+        return Err(format!("git 不认它的项目仓库（{shown}），答的是另一个仓库（{common}），说明不了还有没有它的登记"));
+    }
     let all = disk::registrations(&common, &item.path)?;
-    if all.is_empty() && known.is_none() && !disk::common_of(repository).is_some_and(|(_, its_own)| its_own) {
+    if all.is_empty() && !its_own {
         return Err(not_its_own(repository));
     }
     Ok((common, all))
