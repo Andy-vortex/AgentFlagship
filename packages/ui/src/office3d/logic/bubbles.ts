@@ -1,5 +1,6 @@
 // Speech bubble facts, frequency rules, mood icons and test switch for the 3D office.
 // Pure; runs under node --test with injected timestamps.
+import { doneBetween } from './gestureCues.ts';
 import { isHalted, type OfficeMember } from './members.ts';
 import { TEMPLATES, type VoiceFact, type VoiceKind } from './voice.ts';
 
@@ -9,11 +10,11 @@ export const MAX_BUBBLES = 4;          // at most 4 lines in the room at once
 export const MAX_CHIPS = 6;            // at most 6 mood chips without a line
 export const LUNCH = { from: 720, to: 810 } as const; // local minutes, 12:00–13:30
 
-export type MoodKey = 'planning' | 'reviewing' | 'reworking' | 'failed' | 'tea' | 'lunch' | 'asleep' | 'celebrate' | 'hello' | 'handoff';
+export type MoodKey = 'planning' | 'reviewing' | 'reworking' | 'failed' | 'tea' | 'lunch' | 'asleep' | 'celebrate' | 'hello' | 'handoff' | 'done' | 'offline';
 
 export type MoodIconName =
   | 'Lightbulb' | 'Search' | 'Repeat' | 'TriangleAlert'
-  | 'Coffee' | 'Moon' | 'PartyPopper' | 'Hand' | 'FolderOpen';
+  | 'Coffee' | 'Moon' | 'PartyPopper' | 'Hand' | 'FolderOpen' | 'ThumbsUp' | 'Ellipsis';
 
 export interface Bubble {
   key: string;
@@ -56,6 +57,7 @@ const PRIORITY: Readonly<Record<VoiceKind, number>> = {
   milestone: 2,
   salary: 3,
   review: 4,
+  done: 4,
   rework: 5,
   start: 6,
   arrive: 7,
@@ -84,6 +86,8 @@ export function factsBetween(before: readonly OfficeMember[] | null, after: read
 
   const prevById = new Map(before.map(m => [m.id, m]));
   const out: MemberFact[] = [];
+  // A finished task (block SW-F) is said also by a member who goes straight on with the next one.
+  for (const d of doneBetween(before, after)) if (d.title) out.push({ memberId: d.id, fact: { kind: 'done', title: d.title } });
 
   for (const m of after) {
     const prev = prevById.get(m.id);
@@ -210,18 +214,21 @@ export const MOOD: Readonly<Record<MoodKey, { icon: MoodIconName; chip: boolean;
   celebrate: { icon: 'PartyPopper', chip: true, label: '庆祝' },
   hello: { icon: 'Hand', chip: true, label: '打招呼' },
   handoff: { icon: 'FolderOpen', chip: true, label: '交接' },
+  done: { icon: 'ThumbsUp', chip: false, label: '做完了' },
+  offline: { icon: 'Ellipsis', chip: true, label: '离线' },
 };
 
 export function moodOfKind(kind: VoiceKind): MoodKey | null {
   if (kind === 'salary' || kind === 'milestone') return 'celebrate';
   if (kind === 'arrive') return 'hello';
+  if (kind === 'done') return 'done';
   if (kind === 'lunch') return 'lunch';
   return null;
 }
 
 /**
  * Persistent mood chips (planning, asleep) for members without an active speech bubble. At most MAX_CHIPS.
- * The Zz is for those who are asleep in the picture (`asleep`: logic/routine.ts SLEEPING_ACTS), whatever the hour;
+ * The Zz is for those who are asleep in the picture (`asleep`: scene/acts.ts asleepInPicture), whatever the hour;
  * at lunch it is called 午休. Nobody who carries a folder over (`carrying`, block WU6b) gets one.
  */
 export function persistentMoods(
@@ -234,6 +241,11 @@ export function persistentMoods(
   const speaking = new Set([...active.map(b => b.memberId), ...carrying]);
   const isLunch = minutes >= LUNCH.from && minutes < LUNCH.to;
   const out: Array<{ memberId: string; mood: MoodKey }> = [];
+  // The connection is gone (block SW-F, design P18): a grey 「…」 on everybody, and nothing else. Not capped: it is one
+  // state of the whole room, and six dots among twenty people would say that the others are there.
+  if (members.some(m => m.activity === 'offline')) {
+    return members.filter(m => m.activity === 'offline').map(m => ({ memberId: m.id, mood: 'offline' as const })).sort((a, b) => compareCodeUnits(a.memberId, b.memberId));
+  }
 
   for (const m of members) {
     if (speaking.has(m.id)) continue;
@@ -278,7 +290,7 @@ export function sayOverride(
     const kind = rec.kind as VoiceKind;
 
     let fact: VoiceFact | null = null;
-    if (kind === 'start' || kind === 'review' || kind === 'rework' || kind === 'failed' || kind === 'receipt') {
+    if (kind === 'start' || kind === 'review' || kind === 'rework' || kind === 'failed' || kind === 'done' || kind === 'receipt') {
       if (typeof rec.title === 'string' && rec.title.trim()) fact = { kind, title: rec.title };
     } else if (kind === 'waitNamed') {
       if (typeof rec.name === 'string' && rec.name.trim()) fact = { kind, name: rec.name };

@@ -11,7 +11,7 @@ import {
 import type { WorldCatalogItem } from '@agent-office/shared/world';
 
 /** Lucide has no trousers. */
-const Trousers = createLucideIcon('trousers', [
+export const Trousers: LucideIcon = createLucideIcon('trousers', [
   ['path', { d: 'M6.5 3h11L20 21h-5.5L12 10 9.5 21H4L6.5 3Z', key: 'legs' }], ['path', { d: 'M6 7h12', key: 'belt' }],
 ]);
 

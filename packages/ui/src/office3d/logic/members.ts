@@ -80,6 +80,8 @@ export interface OfficeMember {
   waitingFor?: string;
   /** Agent id of that colleague, when exactly one agent is meant (logic/handoff.ts: who brings the folder). */
   waitingForId?: string;
+  /** Ids of the member's finished (DONE) threads in view; absent when there are none (logic/gestureCues.ts). */
+  doneThreads?: readonly string[];
   /** The supervisor sits in on a review (design 2.2): somebody is being reviewed and the supervisor has nothing of its own. */
   joinsReview?: true;
   /** The supervisor is writing the plan (planStatus PLANNING). */
@@ -239,12 +241,14 @@ export function deriveMembers(input: MemberInput): OfficeMember[] {
     const agent = known.get(id);
     const own = byAgent.get(id) ?? [];
     const isSupervisor = id === supervisorId;
+    const done = own.filter(t => t.status === 'DONE').map(t => t.id);
     const base = {
       id,
       mentionName: agent?.name ?? own[0]?.agentName ?? id,
       toolName: agent?.displayName ?? own[0]?.agentName ?? id,
       kind: agent?.kind,
       isSupervisor,
+      ...(done.length > 0 ? { doneThreads: done } : {}),
     };
     const thread = primaryThread(own, signals);
     const available = Boolean(agent?.installed) && agent?.status !== 'OFFLINE';

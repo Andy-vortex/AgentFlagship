@@ -575,6 +575,16 @@ pub async fn check_task(input: &ReceiptInput<'_>, files: &[Value], excerpt: &str
 /// A failed read-back fails the check (ops-receipts.ts): `强制回读：` and the error become the
 /// summary, and the item `工作树回读` is added.
 pub fn add_readback_failure(check: &mut Value, error: &str) {
+    // The path the file is found under is another one: by a link, or as its name was changed in the case alone,
+    // which Git does not see unless it is told.
+    let more = if error.ends_with("不是工作树内的普通文件") {
+        "：在成员的工作副本里，这个名字现在对应的是一个链接，或者是只改了大小写的另一个名字。只改大小写的改名收不进来，请保持原来的名字"
+    } else {
+        ""
+    };
+    // `a.` is looked for as `a`, which is not there or is another file.
+    let name = [" 无法回读，请确认文件在本次工作树内且可读取", " 不是工作树内的普通文件"].iter().find_map(|end| error.strip_suffix(end));
+    let error = &name.and_then(crate::local::names::not_taken).unwrap_or_else(|| format!("{error}{more}"));
     check["passed"] = json!(false);
     check["summary"] = json!(format!("强制回读：{error}"));
     if !check["missingLabels"].is_array() {

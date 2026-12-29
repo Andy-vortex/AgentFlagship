@@ -29,6 +29,7 @@ use crate::orchestrator::{Orchestrator, recovery, recovery_ops, runs, store, wor
 use crate::pty::PtyManager;
 use crate::secret::SecretBox;
 use crate::server::{AppState, Hub, Shared};
+use crate::util::seed::Seed;
 use crate::worktree::Worktrees;
 use crate::{code_index, install, org, quota, relays, repo, skills};
 
@@ -216,7 +217,7 @@ impl Fixture {
         let data_dir = home.join(".agenthub");
         let workspace = root.join("workspace");
         let bin = root.join("bin");
-        for dir in [&home, &data_dir, &workspace, &bin] {
+        for dir in [&home, &data_dir, &bin] {
             std::fs::create_dir_all(dir).unwrap();
         }
 
@@ -249,30 +250,40 @@ impl Fixture {
         let claude_bin = write_stub(&bin, "claude", &node, &stub, &stub_log, &script_json);
         let codex_bin = write_stub(&bin, "codex", &node, &stub, &stub_log, &script_json);
 
-        std::fs::write(workspace.join("package.json"), json!({"name": "matrix", "scripts": {"test": "node check.cjs"}}).to_string())
-            .unwrap();
-        let check_js: String = tasks
-            .iter()
-            .filter(|t| t["writeScope"] != json!([]))
-            .map(|t| {
-                let id = t["id"].as_str().unwrap();
-                format!(
-                    "require('node:assert/strict').equal(require('node:fs').readFileSync('{id}.txt','utf8').replace(/\\r\\n/g, '\\n'), '{id} verified\\n');"
-                )
-            })
-            .collect::<Vec<_>>()
-            .join("\n");
-        std::fs::write(workspace.join("check.cjs"), check_js).unwrap();
+        // The files the check looks at, and so what is in the repository: a task that writes nothing has none.
+        let checked: Vec<&str> = tasks.iter().filter(|t| t["writeScope"] != json!([])).map(|t| t["id"].as_str().unwrap()).collect();
+        static OF_API: Seed<String> = Seed::new();
+        static OF_BOTH: Seed<String> = Seed::new();
+        let make = async |workspace: &Path| {
+            std::fs::write(workspace.join("package.json"), json!({"name": "matrix", "scripts": {"test": "node check.cjs"}}).to_string())
+                .unwrap();
+            let check_js: String = checked
+                .iter()
+                .map(|id| {
+                    format!(
+                        "require('node:assert/strict').equal(require('node:fs').readFileSync('{id}.txt','utf8').replace(/\\r\\n/g, '\\n'), '{id} verified\\n');"
+                    )
+                })
+                .collect::<Vec<_>>()
+                .join("\n");
+            std::fs::write(workspace.join("check.cjs"), check_js).unwrap();
 
-        git(&workspace, &["init", "-q", "-b", "main"]);
-        git(&workspace, &["config", "core.autocrlf", "false"]);
-        git(&workspace, &["config", "core.eol", "lf"]);
-        git(&workspace, &["config", "user.name", "Tester"]);
-        git(&workspace, &["config", "user.email", "test@example.test"]);
-        git(&workspace, &["config", "commit.gpgsign", "false"]);
-        git(&workspace, &["add", "."]);
-        git(&workspace, &["commit", "-qm", "baseline"]);
-        let baseline = git(&workspace, &["rev-parse", "HEAD"]);
+            git(workspace, &["init", "-q", "-b", "main"]);
+            git(workspace, &["config", "core.autocrlf", "false"]);
+            git(workspace, &["config", "core.eol", "lf"]);
+            git(workspace, &["config", "user.name", "Tester"]);
+            git(workspace, &["config", "user.email", "test@example.test"]);
+            git(workspace, &["config", "commit.gpgsign", "false"]);
+            git(workspace, &["add", "."]);
+            git(workspace, &["commit", "-qm", "baseline"]);
+            git(workspace, &["rev-parse", "HEAD"])
+        };
+        let seed = match checked[..] {
+            ["api"] => &OF_API,
+            ["api", "docs"] => &OF_BOTH,
+            _ => panic!("{checked:?} needs a seed of its own"),
+        };
+        let baseline = seed.copy_to(&workspace, make).await;
         let repository = git_run::realpath(Path::new(&git(&workspace, &["rev-parse", "--path-format=absolute", "--git-common-dir"])))
             .unwrap()
             .to_string_lossy()

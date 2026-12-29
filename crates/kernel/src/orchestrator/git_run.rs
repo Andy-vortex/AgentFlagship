@@ -635,6 +635,10 @@ impl RunIntegration {
         own(&untracked)?;
         own(&modified)?;
         assert_scope(&[modified.clone(), untracked.clone()].concat(), scope)?;
+        // Git would tell it in its own English, or take the content of `a` for that of `a.`.
+        if let Some(why) = untracked.iter().find_map(|file| crate::local::names::not_taken(file)) {
+            return fail(why);
+        }
         if !modified.is_empty() {
             act(&cwd, &["add", "-u", "--"]).await?;
         }

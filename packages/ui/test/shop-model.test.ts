@@ -113,9 +113,9 @@ test('words: state text, the confirmation line, never ¥ or $', () => {
 });
 
 test('catalog version changed: the snapshot names another version than the catalog on screen', () => {
-  assert.equal(catalogOutdated({ catalog: CATALOG, catalogVersion: '2027.2' }), false);
-  assert.equal(catalogOutdated({ catalog: CATALOG, catalogVersion: '2027.3' }), true);
-  assert.equal(catalogOutdated({ catalog: null, catalogVersion: '2027.2' }), false);
+  assert.equal(catalogOutdated({ catalog: CATALOG, catalogVersion: '2027.3' }), false);
+  assert.equal(catalogOutdated({ catalog: CATALOG, catalogVersion: '2027.4' }), true);
+  assert.equal(catalogOutdated({ catalog: null, catalogVersion: '2027.3' }), false);
   assert.match(CATALOG_OUTDATED_TEXT, /目录刚更新/);
 });
 

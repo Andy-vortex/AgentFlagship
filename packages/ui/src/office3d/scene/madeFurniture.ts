@@ -3,8 +3,9 @@
 // its corners, without textures or files. Fronts face +z, everything stands on y = 0 around x = z = 0, sizes in room
 // units (FURNITURE_MODEL_SIZE in logic/catalogArt.ts). test/office3d/madeFurniture.test.ts.
 import * as THREE from 'three';
-import { MADE_MODELS, isCushionModel, isSeasonModel, type CushionModel, type MadeModel, type SeasonModel } from '../logic/furniture.ts';
+import { MADE_MODELS, MARKER_MODELS, isCushionModel, isSeasonModel, type CushionModel, type MadeModel, type SeasonModel } from '../logic/furniture.ts';
 import { lighten, mergeParts, part, shade, solidStar, type Part, type Vec3 } from './accessoryShapes.ts';
+import { BRACKET_ARM } from '../logic/placePreview.ts';
 import { cushionParts } from './cushions.ts';
 import { litMaterial } from './materials.ts';
 import { seasonFurnitureParts } from './seasonFurniture.ts';
@@ -164,8 +165,37 @@ function meetingTable(): Part[] {
   ];
 }
 
+/**
+ * One corner of a place that is being looked at: two bars that meet at the back left, dark with a pale stripe painted on top, so they
+ * stand out on any floor. One bent bar and a flat stripe: 20 triangles, and four of them are there when the budget is tightest.
+ */
+function placeCorner(): Part[] {
+  const [half, wide] = [BRACKET_ARM / 2, 0.045];
+  /** The bent bar from above, `inset` smaller all round. */
+  const bent = (inset: number) => {
+    const [out, ends, inner] = [half - inset, half - inset, wide - half - inset];
+    return new THREE.Shape([[-out, out], [-out, -ends], [inner, -ends], [inner, -inner], [ends, -inner], [ends, out]].map(([x, y]) => new THREE.Vector2(x, y)));
+  };
+  const flat: Vec3 = [-Math.PI / 2, 0, 0];
+  return [
+    part(new THREE.ExtrudeGeometry(bent(0), { depth: 0.05, bevelEnabled: false }), INK, [0, 0, 0], flat),
+    part(new THREE.ShapeGeometry(bent(0.009)), CREAM, [0, 0.056, 0], flat),
+  ];
+}
+
+/** The arrow over such a place, pointing down at it: dark with a pale middle. */
+function placeArrow(): Part[] {
+  return [
+    rod(0.13, 0, 0.17, 4, INK, [0, 0.085, 0]),
+    rod(0.05, 0.05, 0.16, 4, INK, [0, 0.25, 0]),
+    rod(0.062, 0.062, 0.05, 4, CREAM, [0, 0.25, 0]),
+    rod(0.136, 0.136, 0.025, 4, CREAM, [0, 0.18, 0]),
+  ];
+}
+
 const BUILD: Record<Exclude<MadeModel, SeasonModel | CushionModel>, () => Part[]> = {
   [MADE_MODELS.teddy]: teddy, [MADE_MODELS.plaque]: plaque, [MADE_MODELS.goldenSign]: goldenSign, [MADE_MODELS.statue]: statue, [MADE_MODELS.meetingTable]: meetingTable,
+  [MARKER_MODELS.corner]: placeCorner, [MARKER_MODELS.arrow]: placeArrow,
 };
 
 /** The geometry of a piece drawn by code: position, normal, color and an index, like a file's. The caller owns it. */

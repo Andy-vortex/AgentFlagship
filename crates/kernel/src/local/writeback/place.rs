@@ -2,11 +2,14 @@ use std::fs::{self, OpenOptions};
 use std::io;
 use std::path::{Path, PathBuf};
 
+use contain::volume::Held;
+
 use crate::local::journal::{self, Journal, Mark, OpKind, OpStatus, Phase, blob_id_bytes, blob_id_file, copy_hashed, is_absent, sync_dir};
 use crate::{fsutil, workspace_files};
 
 use super::guard::{Act, exists};
-use super::helpers::{check_parents_live, classify_target, io_err, is_begun, is_busy_error, join_rel, parent_rels, stage_file};
+use super::helpers::{check_parents_live, classify_target, in_the_way, io_err, is_begun, is_busy_error, join_rel, parent_rels, stage_file};
+use super::look::Run;
 use super::{JournalCtx, TargetClass, WritebackError, Writer};
 
 impl Writer {
@@ -22,7 +25,10 @@ impl Writer {
                     attempt += 1;
                     std::thread::sleep(self.tuning.busy_delay);
                 }
-                Err(err) => return Err(err),
+                Err(err) => {
+                    self.note(&err);
+                    return Err(err);
+                }
             }
         }
     }
@@ -39,6 +45,7 @@ impl Writer {
                     std::thread::sleep(self.tuning.busy_delay);
                     continue;
                 }
+                self.note(&err);
                 return Err(err);
             }
             match action() {
@@ -47,9 +54,17 @@ impl Writer {
                     attempt += 1;
                     std::thread::sleep(self.tuning.busy_delay);
                 }
-                Err(err) => return Err(err),
+                Err(err) => {
+                    self.note(&err);
+                    return Err(err);
+                }
             }
         }
+    }
+
+    /// `error` stays, however often it was tried: see [`Self::refused`].
+    pub(super) fn note(&self, error: &io::Error) {
+        self.refused.set(self.refused.get().or_else(|| in_the_way(error)));
     }
 
     /// The user's file at `path`, once nobody keeps it from being read any more; `None` when it is no
@@ -80,7 +95,7 @@ impl Writer {
 
     /// The folder of the op is where it was: there, and reached through no link.
     pub(super) fn folder_there(ctx: &JournalCtx<'_>, k: usize) -> bool {
-        let (root, rel) = (&ctx.journal.root, &ctx.journal.ops[k].path);
+        let (root, rel) = (&ctx.journal.root, ctx.journal.ops[k].place());
         Writer::still_there(ctx)
             && join_rel(root, rel).parent().is_some_and(Path::is_dir)
             && check_parents_live(root, ctx.real_root, rel).is_ok()
@@ -96,7 +111,7 @@ impl Writer {
         // Nothing of the user's was in a folder that was made for the file, and nothing is left of a file
         // whose deletion is done: whoever deleted the folder since took nothing away.
         let absent = |rel: &String| fs::symlink_metadata(join_rel(&ctx.journal.root, rel)).is_err_and(|e| is_absent(&e));
-        let parents = parent_rels(&op.path);
+        let parents = parent_rels(op.place());
         let ours = op.kind == OpKind::Add && parents.iter().any(|dir| ctx.journal.created_dirs.contains(dir) && absent(dir));
         let deleted = op.kind == OpKind::Delete && op.status == OpStatus::Done && parents.iter().any(absent);
         !(ours || deleted)
@@ -106,7 +121,7 @@ impl Writer {
     /// deleted it: another folder is in the place of the one it is in.
     pub(super) fn is_nowhere(ctx: &JournalCtx<'_>, k: usize) -> bool {
         let op = &ctx.journal.ops[k];
-        let target = join_rel(&ctx.journal.root, &op.path);
+        let target = join_rel(&ctx.journal.root, op.place());
         let absent = |path: &Path| fs::symlink_metadata(path).is_err_and(|e| is_absent(&e));
         op.kind == OpKind::Modify
             && op.status == OpStatus::Pending
@@ -126,11 +141,11 @@ impl Writer {
             return TargetClass::Unreadable;
         }
         let op = &ctx.journal.ops[k];
-        if check_parents_live(&ctx.journal.root, ctx.real_root, &op.path).is_err() {
+        if check_parents_live(&ctx.journal.root, ctx.real_root, op.place()).is_err() {
             // Nothing of ours is there, and nobody looks where a link leads.
             return TargetClass::Other;
         }
-        let target = join_rel(&ctx.journal.root, &op.path);
+        let target = join_rel(&ctx.journal.root, op.place());
         let mut class = TargetClass::Unreadable;
         let read = self.retry_io_raw(|| {
             class = classify_target(op, &target)?;
@@ -143,7 +158,8 @@ impl Writer {
         class
     }
 
-    /// Write the image `img_rel` of an op beside its target. Before a staged file gets the
+    /// Write the image `img_rel` of an op beside its target, with `marks` (see `helpers::marks_to_give`).
+    /// Before a staged file gets the
     /// user's name it is read back and must be `expect`.
     #[allow(clippy::too_many_arguments)]
     pub(super) fn stage_image(
@@ -152,7 +168,7 @@ impl Writer {
         op_idx: usize,
         img_rel: &str,
         staged: &Path,
-        orig_mode: Option<u32>,
+        marks: Option<u32>,
         target_mode: u32,
         expect: Option<&str>,
     ) -> Result<(), WritebackError> {
@@ -160,7 +176,7 @@ impl Writer {
         if !Writer::way_is_clear(ctx, op_idx) {
             return Err(io_err("create staged file", io::Error::other("the way to the file is not the one it was")));
         }
-        stage_file(&ctx.jdir.join(img_rel), staged, orig_mode, target_mode, ctx.journal.ops[op_idx].by_rename)?;
+        stage_file(&ctx.jdir.join(img_rel), staged, marks, target_mode, ctx.journal.ops[op_idx].by_rename)?;
         let found = blob_id_file(staged).map_err(|e| io_err("read back staged file", e))?;
         if found.as_deref() != expect {
             let _ = fs::remove_file(staged);
@@ -199,19 +215,20 @@ impl Writer {
     /// The paths O, S and the other temporary one of the op.
     pub(super) fn names(ctx: &JournalCtx<'_>, k: usize) -> [PathBuf; 3] {
         let op = &ctx.journal.ops[k];
-        let target = join_rel(&ctx.journal.root, &op.path);
+        let target = join_rel(&ctx.journal.root, op.place());
         [&op.old, &op.tmp, &op.rtmp].map(|name| target.with_file_name(name))
     }
 
     /// Before the journal is closed: the new names are on the disk. Volumes without hard links have
     /// no journal of their own to see to it.
-    pub(super) fn sync_renamed(&self, journal: &Journal, not_restored: &mut Vec<String>) {
+    pub(super) fn sync_renamed(&self, journal: &Journal, run: &mut Run) {
         for op in journal.ops.iter().filter(|op| op.by_rename) {
-            let target = join_rel(&journal.root, &op.path);
+            let target = join_rel(&journal.root, op.place());
             // A folder that is not there (any more) has no names to keep.
-            let failed = target.parent().is_some_and(|p| p.is_dir() && self.sync_dir_checked(p).is_err());
-            if failed && !not_restored.contains(&op.path) {
-                not_restored.push(op.path.clone());
+            let synced = target.parent().filter(|p| p.is_dir()).map_or(Ok(()), |p| self.sync_dir_checked(p));
+            if let Err(error) = synced {
+                run.stuck.insert(op.path.clone());
+                run.kept_from(error);
             }
         }
     }
@@ -253,7 +270,7 @@ impl Writer {
         let hash = blob_id_file(path).map_err(|e| io_err("hash probe file", e))?;
         if hash.as_deref() != Some(blob_id_bytes(b"").as_str()) {
             let rescued_dir = jdir.join("rescued");
-            fsutil::ensure_private_dir(&rescued_dir).map_err(|e| io_err("create rescued dir", e))?;
+            fsutil::ensure_private_dir(&rescued_dir).map_err(|e| io_err("create rescued dir", journal::own(e)))?;
             let base = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "probe".into());
             let mut dst = rescued_dir.join(format!("probe-{base}"));
             let mut seq = 1u32;
@@ -268,7 +285,7 @@ impl Writer {
             if verify_hash.as_deref() != Some(copied_hash.as_str()) {
                 return Err(WritebackError::Journal("rescued probe hash verification failed".into()));
             }
-            sync_dir(&rescued_dir).map_err(|e| io_err("sync rescued dir", e))?;
+            sync_dir(&rescued_dir).map_err(|e| io_err("sync rescued dir", journal::own(e)))?;
         }
         self.retry_io_raw(|| fs::remove_file(path)).map_err(|e| io_err("remove probe file", e))?;
         Ok(true)
@@ -313,10 +330,17 @@ impl Writer {
         }
     }
 
-    /// Copy `path` into `<jdir>/rescued/<k>-<name>` (verifying hash and syncing) and record it.
-    pub(super) fn rescue_file(&self, ctx: &mut JournalCtx<'_>, op_idx: usize, path: &Path) -> Result<String, WritebackError> {
+    /// Copy `path` (what is `held`, if it is) into `<jdir>/rescued/<k>-<name>` (verifying hash and syncing) and
+    /// record it.
+    pub(super) fn rescue_file(
+        &self,
+        ctx: &mut JournalCtx<'_>,
+        op_idx: usize,
+        path: &Path,
+        held: Option<&mut Held>,
+    ) -> Result<String, WritebackError> {
         let rescued_dir = ctx.jdir.join("rescued");
-        fsutil::ensure_private_dir(&rescued_dir).map_err(|e| io_err("create rescued dir", e))?;
+        fsutil::ensure_private_dir(&rescued_dir).map_err(|e| io_err("create rescued dir", journal::own(e)))?;
         let base = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "file".into());
         let mut rel = format!("rescued/{op_idx}-{base}");
         let mut dst = ctx.jdir.join(&rel);
@@ -326,14 +350,20 @@ impl Writer {
             dst = ctx.jdir.join(&rel);
             seq += 1;
         }
-        let (mut src, len) = workspace_files::open_regular(path)
-            .ok_or_else(|| io_err("open file to rescue", io::Error::new(io::ErrorKind::InvalidInput, "not regular")))?;
-        let copied_hash = copy_hashed(&mut src, len, &dst).map_err(|e| io_err("copy rescued file", e))?;
-        let verify_hash = blob_id_file(&dst).map_err(|e| io_err("verify rescued file", e))?;
+        let copied_hash = match held {
+            Some(held) => held.content().and_then(|(src, len)| copy_hashed(src, len, &dst)),
+            None => {
+                let (mut src, len) = workspace_files::open_regular(path)
+                    .ok_or_else(|| io_err("open file to rescue", io::Error::new(io::ErrorKind::InvalidInput, "not regular")))?;
+                copy_hashed(&mut src, len, &dst)
+            }
+        }
+        .map_err(|e| io_err("copy rescued file", e))?;
+        let verify_hash = blob_id_file(&dst).map_err(|e| io_err("verify rescued file", journal::own(e)))?;
         if verify_hash.as_deref() != Some(copied_hash.as_str()) {
             return Err(WritebackError::Journal("rescued file hash verification failed".into()));
         }
-        sync_dir(&rescued_dir).map_err(|e| io_err("sync rescued dir", e))?;
+        sync_dir(&rescued_dir).map_err(|e| io_err("sync rescued dir", journal::own(e)))?;
         ctx.journal.ops[op_idx].rescued.push(rel.clone());
         journal::write(ctx.jdir, ctx.journal).map_err(|e| io_err("write journal after rescue", e))?;
         Ok(rel)

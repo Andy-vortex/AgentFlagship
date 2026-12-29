@@ -1,18 +1,20 @@
 //! `GetDiskFreeSpaceExW` for the space, `GetVolumeInformationByHandleW` for the type,
-//! `MoveFileExW` for the rename.
+//! `MoveFileExW` for the rename, `SetFileInformationByHandle` for removing a file that is held.
 
 use std::fs::{File, OpenOptions};
-use std::io;
+use std::io::{self, Seek};
 use std::os::windows::ffi::OsStrExt;
 use std::os::windows::fs::OpenOptionsExt;
 use std::os::windows::io::AsRawHandle;
 use std::path::Path;
 use std::ptr::null_mut;
 
-use windows_sys::Win32::Foundation::{ERROR_INVALID_FUNCTION, ERROR_NOT_SUPPORTED};
+use windows_sys::Win32::Foundation::{ERROR_INVALID_FUNCTION, ERROR_INVALID_PARAMETER, ERROR_NOT_SUPPORTED, GENERIC_READ};
 use windows_sys::Win32::Storage::FileSystem::{
-    FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_ID_INFO, FileIdInfo, GetDiskFreeSpaceExW, GetFileInformationByHandleEx,
-    GetVolumeInformationByHandleW, MOVEFILE_WRITE_THROUGH, MoveFileExW,
+    DELETE, FILE_DISPOSITION_FLAG_DELETE, FILE_DISPOSITION_FLAG_IGNORE_READONLY_ATTRIBUTE, FILE_DISPOSITION_FLAG_POSIX_SEMANTICS,
+    FILE_DISPOSITION_INFO, FILE_DISPOSITION_INFO_EX, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_ID_INFO,
+    FILE_INFO_BY_HANDLE_CLASS, FILE_SHARE_READ, FileDispositionInfo, FileDispositionInfoEx, FileIdInfo, GetDiskFreeSpaceExW,
+    GetFileInformationByHandleEx, GetVolumeInformationByHandleW, MOVEFILE_WRITE_THROUGH, MoveFileExW, SetFileInformationByHandle,
 };
 
 use crate::windows::check;
@@ -109,6 +111,61 @@ pub(super) fn rename_no_replace(from: &Path, to: &Path) -> io::Result<()> {
     let (from, to) = (wide_entry(from)?, wide_entry(to)?);
     // SAFETY: both texts end with a NUL and live past the call, which only reads them.
     check(unsafe { MoveFileExW(from.as_ptr(), to.as_ptr(), MOVEFILE_WRITE_THROUGH) })
+}
+
+/// A file open for reading and deleting that others can only read, see [`super::hold`].
+#[derive(Debug)]
+pub struct Held(File);
+
+pub(super) fn hold(path: &Path) -> io::Result<Held> {
+    let plain = |meta: std::fs::Metadata| {
+        let plain = meta.is_file() && !meta.file_type().is_symlink();
+        if plain { Ok(()) } else { Err(io::Error::new(io::ErrorKind::InvalidInput, "not a regular file")) }
+    };
+    // A folder would be refused by the open itself, but with the error of a file in use.
+    plain(std::fs::symlink_metadata(path)?)?;
+    let file = OpenOptions::new()
+        .access_mode(GENERIC_READ | DELETE)
+        // Not `FILE_SHARE_WRITE`: this is what fails while somebody can write, and keeps everybody from it after.
+        // Not `FILE_SHARE_DELETE`: the file that is removed later is the one that has this name.
+        .share_mode(FILE_SHARE_READ)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(path)?;
+    plain(file.metadata()?)?;
+    Ok(Held(file))
+}
+
+impl Held {
+    /// The file, from its start, and its length.
+    pub fn content(&mut self) -> io::Result<(&mut File, u64)> {
+        self.0.rewind()?;
+        let len = self.0.metadata()?.len();
+        Ok((&mut self.0, len))
+    }
+
+    /// Removes this very file, also a read-only one, as `std::fs::remove_file` does; its name is gone when this
+    /// is dropped. After an error nothing has happened.
+    pub fn remove(&self) -> io::Result<()> {
+        let flags = FILE_DISPOSITION_FLAG_DELETE | FILE_DISPOSITION_FLAG_POSIX_SEMANTICS | FILE_DISPOSITION_FLAG_IGNORE_READONLY_ATTRIBUTE;
+        let removed = self.set(FileDispositionInfoEx, &FILE_DISPOSITION_INFO_EX { Flags: flags });
+        // FAT, exFAT and many shares know the older call only.
+        const OLDER: [u32; 3] = [ERROR_INVALID_FUNCTION, ERROR_NOT_SUPPORTED, ERROR_INVALID_PARAMETER];
+        match removed {
+            Err(e) if e.raw_os_error().is_some_and(|code| OLDER.contains(&(code as u32))) => self.remove_by_the_older_call(),
+            done => done,
+        }
+    }
+
+    pub(super) fn remove_by_the_older_call(&self) -> io::Result<()> {
+        self.set(FileDispositionInfo, &FILE_DISPOSITION_INFO { DeleteFile: true })
+    }
+
+    /// `info` has to be the structure that belongs to `class`.
+    fn set<T>(&self, class: FILE_INFO_BY_HANDLE_CLASS, info: &T) -> io::Result<()> {
+        // SAFETY: the handle is open as long as `self`; `info` is readable for the size passed with it and
+        // lives past the call, which only reads it.
+        check(unsafe { SetFileInformationByHandle(self.0.as_raw_handle(), class, (&raw const *info).cast(), size_of::<T>() as u32) })
+    }
 }
 
 /// A network share is refused without the closing backslash; a local folder is not, so only this

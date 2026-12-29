@@ -6,7 +6,7 @@ import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { clone as cloneSkinned } from 'three/examples/jsm/utils/SkeletonUtils.js';
 import { SEAT_Y, walkPath, type Spot } from '../../src/office3d/logic/layout.ts';
 import { walkDuration } from '../../src/office3d/logic/motion.ts';
-import { CHARACTER_MODELS } from '../../src/office3d/logic/profile.ts';
+import { CHARACTER_MODELS, statureOf } from '../../src/office3d/logic/profile.ts';
 import { CHAIR_BACK, chairParts } from '../../src/office3d/scene/instancing.ts';
 import {
   CLIPS, EMOTES, MAX_STEP_SECONDS, TypingArms, TYPING_AMPLITUDE, WORK_LEAN, baseClip, emoteForPhaseChange, onEmote, personSeed,
@@ -282,6 +282,7 @@ test('nobody comes out through the back of the chair, sitting still or leaning t
     const middle = box.getCenter(new THREE.Vector3());
     const holder = new THREE.Group().add(scene);
     scene.position.set(-middle.x, -box.min.y, -middle.z);
+    scene.scale.set(...statureOf(model));
     const mixer = new THREE.AnimationMixer(scene);
     mixer.clipAction(animations.find(a => a.name === 'sit')!).play();
     for (const lean of [0, WORK_LEAN / 2, WORK_LEAN]) {

@@ -3,7 +3,11 @@
 // look (character, clothes colours, headwear, glasses, desk ornament) comes from logic/appearance.ts.
 import type { Appearance } from './appearance.ts';
 
-/** The 8 character models shipped in public/models/characters (Kenney, CC0). */
+/**
+ * The 16 character models in public/models/characters (Kenney Mini Characters 2.0, CC0). The first
+ * FIRST_CHARACTERS are who members are by default; the others join in when a team has more members than that
+ * (assignCharacterModels), and anybody can be given any of them.
+ */
 export const CHARACTER_MODELS = [
   '/models/characters/character-male-a.glb',
   '/models/characters/character-female-a.glb',
@@ -13,25 +17,47 @@ export const CHARACTER_MODELS = [
   '/models/characters/character-female-c.glb',
   '/models/characters/character-male-d.glb',
   '/models/characters/character-female-d.glb',
+  '/models/characters/character-female-e.glb',
+  '/models/characters/character-male-e.glb',
+  '/models/characters/character-female-f.glb',
+  '/models/characters/character-male-f.glb',
+  '/models/characters/character-worker.glb',
+  '/models/characters/character-male-g.glb',
+  '/models/characters/character-robot.glb',
+  '/models/characters/character-alien.glb',
 ] as const;
+
+/** Members prefer one of these many; it stays 8, so nobody becomes somebody else because there are more characters. */
+export const FIRST_CHARACTERS = 8;
 
 export type CharacterModel = (typeof CHARACTER_MODELS)[number];
 
 /**
- * Character models shipped (block WM1, Kenney Mini Characters 2.0, CC0) that no view uses yet. They are
- * allow-listed for the loader but are not offered, not assigned and have no recolour map; block U13 moves
- * them into CHARACTER_MODELS when it draws them. Must be empty by the final block (Z1).
+ * Character models shipped but not offered yet: allow-listed for the loader, not assigned, without a recolour
+ * map. Empty since block U13 put the last eight of block WM1 into CHARACTER_MODELS.
  */
-export const STAGED_CHARACTER_MODELS = [
-  '/models/characters/character-female-e.glb',
-  '/models/characters/character-female-f.glb',
-  '/models/characters/character-male-e.glb',
-  '/models/characters/character-male-f.glb',
-  '/models/characters/character-male-g.glb',
-  '/models/characters/character-worker.glb',
-  '/models/characters/character-robot.glb',
-  '/models/characters/character-alien.glb',
-] as const;
+export const STAGED_CHARACTER_MODELS: readonly string[] = [];
+
+/**
+ * Build of a character: width, height, depth against the models' own, which all share one body. Small steps,
+ * so that chairs, desks, doors and hats fit everybody. Whoever is not listed is as the model came.
+ */
+const STATURE: Partial<Record<CharacterModel, readonly [number, number, number]>> = {
+  '/models/characters/character-female-e.glb': [0.95, 1.05, 0.88],
+  '/models/characters/character-male-e.glb': [1, 1.06, 1],
+  '/models/characters/character-female-f.glb': [0.95, 0.93, 0.95],
+  '/models/characters/character-male-f.glb': [0.94, 1, 0.94],
+  '/models/characters/character-worker.glb': [1.08, 1.03, 1.06],
+  '/models/characters/character-male-g.glb': [1.1, 0.98, 1.08],
+  '/models/characters/character-robot.glb': [1.04, 0.96, 1.04],
+  '/models/characters/character-alien.glb': [0.9, 0.88, 0.9],
+};
+const AS_MADE = [1, 1, 1] as const;
+
+/** Build of the character drawn from `model`: scale of the whole person, feet on the floor. */
+export function statureOf(model: string): readonly [number, number, number] {
+  return STATURE[model as CharacterModel] ?? AS_MADE;
+}
 
 export interface MemberAvatar {
   /** Agent id or name handed to the brand icon. */
@@ -64,21 +90,23 @@ export function stableHash(text: string): number {
 }
 
 /**
- * Assigns a character model to each member. Each member prefers the model its id hashes to, so a
- * member keeps the same person across sessions. Members are served in hash order; one whose
- * preferred model is taken gets the next free one, so two people on screen only share a model
- * once all 8 are in use.
+ * Assigns a character model to each member. Each member prefers the one of the first FIRST_CHARACTERS its
+ * id hashes to, so a member keeps the same person across sessions. Members are served in hash order; one whose
+ * preferred model is taken gets the next free one of the first, then one of the others, so two people on
+ * screen only share a model once all are in use.
  */
 export function assignCharacterModels(ids: readonly string[]): Map<string, CharacterModel> {
-  const n = CHARACTER_MODELS.length;
+  const [first, all] = [FIRST_CHARACTERS, CHARACTER_MODELS.length];
   const order = [...new Set(ids)].sort((a, b) => stableHash(a) - stableHash(b) || a.localeCompare(b));
   const taken = new Set<number>();
   const out = new Map<string, CharacterModel>();
   for (const id of order) {
-    const preferred = stableHash(id) % n;
+    const preferred = stableHash(id) % first;
     let pick = preferred;
-    if (taken.size < n) {
-      while (taken.has(pick)) pick = (pick + 1) % n;
+    if (taken.size < first) while (taken.has(pick)) pick = (pick + 1) % first;
+    else if (taken.size < all) {
+      pick = first + (stableHash(id) >>> 3) % (all - first);
+      while (taken.has(pick)) pick = first + ((pick - first + 1) % (all - first));
     }
     taken.add(pick);
     out.set(id, CHARACTER_MODELS[pick]);

@@ -7,7 +7,7 @@ import type { Placement } from './layout.ts';
 import type { OfficePlan } from './officePlan.ts';
 import { CABINET_MODEL, FLAT_HEIGHT, FURNITURE_MODEL_SIZE, ON_CABINET, fitScale, furnitureModelOf } from './catalogArt.ts';
 import { isPlant, plantSize } from './plants.ts';
-import { blockedCells, checkPlacement, placementAt, type Blocked, type Footprint, type GridPlacement, type PlaceProblem } from './furnitureGrid.ts';
+import { blockedCells, checkPlacement, firstFreeCell, placementAt, type Blocked, type Footprint, type GridPlacement, type PlaceProblem } from './furnitureGrid.ts';
 
 export interface FurnitureRow {
   ownedId: string;
@@ -53,6 +53,12 @@ export function companyFurniture(
     if (!row.problem) ok.push({ placement: row.placement, footprint: row.footprint });
   }
   return rows;
+}
+
+/** Where 「摆上」 puts a piece that is not out yet, beside what stands in the room; null: there is no free place for it. */
+export function freePlaceFor(plan: OfficePlan, blocked: Blocked, rows: readonly FurnitureRow[], ownedId: string, footprint: Footprint): GridPlacement | null {
+  const standing = rows.flatMap(r => (r.placement && r.model && !r.problem ? [{ placement: r.placement, footprint: r.footprint }] : []));
+  return firstFreeCell(plan, blocked, standing, ownedId, footprint);
 }
 
 type Grid = Pick<OfficePlan, 'origin' | 'cell'> & Partial<Pick<OfficePlan, 'gridCols' | 'gridRows'>>;

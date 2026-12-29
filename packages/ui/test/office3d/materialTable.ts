@@ -72,11 +72,27 @@ export const TABLE: Readonly<Record<string, Row>> = {
       ],
     },
   },
+  'scene/hanging.ts HangingBatch ao-folder': {
+    kind: 'lit', from: 'litMaterial',
+    is: ['rough 0.62 metal 0'],
+  },
+  'scene/hanging.ts HangingBatch ao-sweat': {
+    kind: 'lit', from: 'litMaterial',
+    is: ['rough 0.62 metal 0'],
+  },
   'scene/InstancedFurniture.tsx BoardSigns < scene/instancing.ts': {
     kind: 'lit', from: 'litMaterial',
     is: [
       '#f0a94a, rough 0.7 metal 0, glows #f0a94a x0.25',
       'rough 1 metal 0, glows #f0a94a x0.6',
+    ],
+  },
+  'scene/InstancedFurniture.tsx Chairs < scene/instancing.ts': {
+    kind: 'lit', from: 'litMaterial',
+    is: [
+      'rough 0.6 metal 0, casts',
+      'rough 0.6 metal 0, receives',
+      'rough 0.9 metal 0, casts, receives',
     ],
   },
   'scene/InstancedFurniture.tsx DoorLeaf < scene/instancing.ts': {
@@ -136,30 +152,18 @@ export const TABLE: Readonly<Record<string, Row>> = {
       'noon light': [
         'rough 0.4 metal 0, glows #ffe2b0 x1.25',
         'rough 0.5 metal 0',
-        'rough 0.6 metal 0, casts',
-        'rough 0.6 metal 0, receives',
-        'rough 0.9 metal 0, casts, receives',
       ],
       'noon dark': [
         'rough 0.4 metal 0, glows #ffe2b0 x1.8',
         'rough 0.5 metal 0',
-        'rough 0.6 metal 0, casts',
-        'rough 0.6 metal 0, receives',
-        'rough 0.9 metal 0, casts, receives',
       ],
       'night light': [
         'rough 0.4 metal 0, glows #ffe2b0 x2.35',
         'rough 0.5 metal 0',
-        'rough 0.6 metal 0, casts',
-        'rough 0.6 metal 0, receives',
-        'rough 0.9 metal 0, casts, receives',
       ],
       'night dark': [
         'rough 0.4 metal 0, glows #ffe2b0 x2.35',
         'rough 0.5 metal 0',
-        'rough 0.6 metal 0, casts',
-        'rough 0.6 metal 0, receives',
-        'rough 0.9 metal 0, casts, receives',
       ],
     },
   },
@@ -171,10 +175,6 @@ export const TABLE: Readonly<Record<string, Row>> = {
       'night light': ['#b9c0d6, rough 0.3 metal 0, glows #b9c0d6 x0.55, picture'],
       'night dark': ['#b9c0d6, rough 0.3 metal 0, glows #b9c0d6 x0.55, picture'],
     },
-  },
-  'scene/Person.tsx Folder folder': {
-    kind: 'lit', from: 'litMaterial',
-    is: ['#f2b84b, rough 0.8 metal 0'],
   },
   'scene/Person.tsx SelectionRing': {
     kind: 'light', from: 'lightMaterial',

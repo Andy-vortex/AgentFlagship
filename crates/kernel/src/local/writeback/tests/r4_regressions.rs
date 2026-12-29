@@ -50,7 +50,7 @@ fn x3_probe_remove_failure_leaves_probing_journal_with_plain_error() {
     assert_eq!(j.state, JournalState::Probing);
     let captured_src = src_name.lock().unwrap().clone().expect("probe src captured");
     match out {
-        Err(WritebackError::Unfinished { conflicts, cause, not_restored }) => {
+        Err(WritebackError::Unfinished { conflicts, cause, not_restored, .. }) => {
             assert!(conflicts.is_empty(), "unexpected conflicts: {conflicts:?}");
             assert!(not_restored.contains(&captured_src), "not_restored must contain probe rel path {captured_src}; got {not_restored:?}");
             assert!(
@@ -103,7 +103,7 @@ fn probe_remove_dst_failure_returns_unfinished_and_keeps_probing_journal() {
     let dst_rel = format!("sub/{}", dst_path.file_name().unwrap().to_string_lossy());
 
     match out {
-        Err(WritebackError::Unfinished { conflicts, cause, not_restored }) => {
+        Err(WritebackError::Unfinished { conflicts, cause, not_restored, .. }) => {
             assert!(conflicts.is_empty(), "unexpected conflicts: {conflicts:?}");
             assert_eq!(not_restored, vec![dst_rel.clone()]);
             assert!(cause.as_deref().is_some_and(|c| c.contains(&dst_rel)), "cause must include {dst_rel}; got {cause:?}");
@@ -379,7 +379,7 @@ fn rollback_internal_error_lists_all_unrestored_ops_in_not_restored() {
 
     let err = writer(hooks).apply(&data, &req).unwrap_err();
     match err {
-        WritebackError::Unfinished { conflicts, cause, not_restored } => {
+        WritebackError::Unfinished { conflicts, cause, not_restored, .. } => {
             assert_eq!(conflicts, vec![Conflict { path: "b.txt".to_string(), reason: ConflictReason::ChangedBeforeRename }]);
             assert!(not_restored.contains(&"a.txt".to_string()), "not_restored must list unrestored op a.txt; got {not_restored:?}");
             assert!(cause.as_deref().is_some_and(|c| c.contains("rollback failed")), "cause must mention rollback failure; got {cause:?}");
