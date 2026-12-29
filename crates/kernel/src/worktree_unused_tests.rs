@@ -385,6 +385,107 @@ async fn what_another_kernel_deletes_meanwhile_is_no_second_entry() {
     assert!(all.iter().filter(|one| dirs.contains(&one.path)).all(|one| one.state == State::Removed), "{all:?}");
 }
 
+/// The same, one step at a time. Another kernel gives a folder its name back when somebody uses it, and begins again: it
+/// does that before a start asks where the folder is that it found under the other name, and between that and its next
+/// question. However often it is seen, and under whichever name, it is one folder.
+#[tokio::test]
+async fn one_folder_seen_under_both_of_its_names_is_one_entry() {
+    use super::super::removing::meanwhile::{set, set_last};
+    let mut wrong = Vec::new();
+    for known in [false, true] {
+        for (first, then) in [(false, false), (true, false), (false, true), (true, true)] {
+            let at = started("wu-names").await;
+            let session = if known { at.known.clone() } else { "gone".to_string() };
+            let dir = at.member(&session, "m1").await;
+            let going = dir.with_file_name("m1.deleting");
+            fs::rename(&dir, &going).unwrap();
+            let turn = |plain: &Path, aside: &Path| {
+                let (from, to) = if plain.exists() { (plain, aside) } else { (aside, plain) };
+                fs::rename(from, to).unwrap();
+            };
+            if first {
+                set(turn);
+            }
+            if then {
+                set_last(turn);
+            }
+            let sessions = HashSet::from([at.known.clone()]);
+            let scan = at.trees.unused(Some(&sessions), vec![]);
+            at.trees.list_of_leftovers().change(|all| enter(all, scan.found, Some(&sessions), &at.trees)).unwrap();
+            let (all, back) = (list(&at.data), first != then);
+            let names: Vec<String> = all.iter().map(|one| name_of(&one.path)).collect();
+            // One that is in use again is no leftover.
+            let right = if known && back { names.is_empty() || names == ["m1"] } else { names == ["m1"] };
+            let place = if back { dir } else { going };
+            if !right || !scan.unread.is_empty() || all.iter().any(|one| one.state != State::Left || one.place() != place) {
+                wrong.push(format!("known {known}, moved {first} {then}: {all:?} {:?}", scan.unread));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// What really was left in the middle stays on the list: alone, and beside a folder that has its name by now.
+#[tokio::test]
+async fn what_was_left_in_the_middle_is_listed_beside_a_new_folder_of_its_name() {
+    for new in ["none", "folder", "file"] {
+        let at = started("wu-two").await;
+        let dir = at.member("gone", "m1").await;
+        let going = dir.with_file_name("m1.deleting");
+        fs::rename(&dir, &going).unwrap();
+        match new {
+            "folder" => fs::create_dir(&dir).unwrap(),
+            "file" => fs::write(&dir, "x").unwrap(),
+            _ => {}
+        }
+        for _ in 0..2 {
+            at.again().await;
+            let all = list(&at.data);
+            assert!(all.iter().all(|one| one.state == State::Left), "{new}: {all:?}");
+            assert_eq!(all.len(), if new == "none" { 1 } else { 2 }, "{new}: {all:?}");
+            let half = all.iter().find(|one| one.place() == going).unwrap();
+            assert_eq!(half.path, if new == "none" { dir.clone() } else { going.clone() }, "{new}");
+            assert!(half.why.contains("停在半路，它本来叫 m1"), "{half:?}");
+        }
+        assert!(going.join("a.txt").exists());
+    }
+}
+
+/// That it cannot be told is no "it is not there".
+#[tokio::test]
+async fn a_folder_that_cannot_be_asked_for_any_more_is_told_of() {
+    use super::super::removing::meanwhile::{set, set_last};
+    for last in [false, true] {
+        let at = started("wu-away").await;
+        let drive = test_dir("wu-away-drive");
+        let (here, away) = (drive.join("d"), drive.join("unplugged"));
+        let dir = at.member("gone", "m1").await;
+        fs::rename(&dir, dir.with_file_name("m1.deleting")).unwrap();
+        fs::rename(at.trees.base(), &here).unwrap();
+        dir_link(at.trees.base(), &here);
+        // The drive goes in that moment.
+        let (from, to) = (here.clone(), away.clone());
+        let event = move |_: &Path, _: &Path| fs::rename(&from, &to).unwrap();
+        if last {
+            set_last(event)
+        } else {
+            set(event)
+        }
+        let sessions = HashSet::from([at.known.clone()]);
+        let scan = at.trees.unused(Some(&sessions), vec![]);
+        assert!(scan.unread.iter().any(|why| why.contains("m1.deleting：") && why.contains("够不着")), "{last}: {scan:?}");
+        at.trees.list_of_leftovers().change(|all| enter(all, scan.found, Some(&sessions), &at.trees)).unwrap();
+        let said = |all: Vec<Leftover>| {
+            assert!(all.iter().all(|one| one.state == State::Left && one.path == dir), "{last}: {all:?}");
+            all.len()
+        };
+        assert_eq!(said(list(&at.data)), 1, "{last}");
+        fs::rename(&away, &here).unwrap();
+        at.again().await;
+        assert_eq!(said(list(&at.data)), 1);
+    }
+}
+
 /// Which entry a folder has does not go by the name the system resolves it to in the moment another kernel renames it.
 #[tokio::test]
 async fn a_folder_that_is_renamed_in_that_moment_has_the_same_entry() {

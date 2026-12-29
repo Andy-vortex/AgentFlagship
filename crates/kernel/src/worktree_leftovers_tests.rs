@@ -414,3 +414,24 @@ fn an_answer_that_takes_too_long_is_told_as_such() {
     let failed = answer("status", stopped(), Instant::now(), LIMIT).unwrap_err();
     assert!(failed.contains("status：没有说明"), "{failed}");
 }
+
+/// Folders are told apart by what they are; what has no such mark, by one look at the names.
+#[test]
+fn two_names_are_two_only_when_both_are_there() {
+    let dir = test_dir("wl-beside");
+    let (plain, aside, link) = (dir.join("m1"), dir.join("m1.deleting"), dir.join("m1.af-probe-4321-0"));
+    assert_eq!(beside(&plain, &aside), Ok(Beside::Gone));
+    fs::create_dir(&aside).unwrap();
+    assert_eq!(beside(&plain, &aside), Ok(Beside::One));
+    assert_eq!(beside(&aside, &aside), Ok(Beside::One));
+    assert_eq!(beside(&aside, &plain), Ok(Beside::Gone));
+    fs::create_dir(&plain).unwrap();
+    assert_eq!(beside(&plain, &aside), Ok(Beside::Two));
+    dir_link(&link, &plain);
+    assert_eq!((beside(&plain, &link), beside(&link, &plain)), (Ok(Beside::Two), Ok(Beside::Two)), "not what it leads to");
+    fs::remove_dir(&plain).unwrap();
+    fs::write(&plain, "x").unwrap();
+    assert_eq!((beside(&plain, &aside), beside(&aside, &plain)), (Ok(Beside::Two), Ok(Beside::Two)));
+    fs::remove_dir(&aside).unwrap();
+    assert_eq!((beside(&plain, &aside), beside(&aside, &plain)), (Ok(Beside::Gone), Ok(Beside::One)));
+}
