@@ -98,6 +98,79 @@ async fn what_the_users_folder_has_is_not_put_aside() {
     assert_eq!((aside(&area), news(area.base())), (Vec::new(), None));
 }
 
+// D1: as long as the user's file is not as good: what counts is the content.
+#[tokio::test]
+async fn a_file_as_long_as_the_users_is_put_aside_when_it_differs() {
+    let (user, _data, area, mirror) = imported("aside-as-long").await;
+    put(&user, "a.txt", b"mine");
+    put(&user, "c.txt", b"mine");
+    put(&mirror, "a.txt", b"ours");
+    put(&mirror, "c.txt", b"ours");
+    assert!(sync_plain(&area, &ScanOptions::v1(), &Native).await.unwrap().repaired);
+    assert_eq!(aside(&area), owned(&[("a.txt", "ours"), ("c.txt", "ours")]));
+    assert_eq!((fs::read(mirror.join("a.txt")).unwrap(), fs::read(mirror.join("c.txt")).unwrap()), (b"mine".to_vec(), b"mine".to_vec()));
+}
+
+// D1: some of it was moved when it had to stop: the user is told where that is, and the next sync takes the rest.
+#[tokio::test]
+async fn what_was_moved_before_a_stop_is_told() {
+    let (_user, _data, area, mirror) = imported("aside-part").await;
+    put(&mirror, "1.txt", b"first");
+    put(&mirror, "z/2.txt", b"second");
+    #[cfg(windows)]
+    let held = {
+        use std::os::windows::fs::OpenOptionsExt;
+        fs::OpenOptions::new().read(true).share_mode(0).open(mirror.join("z/2.txt")).unwrap()
+    };
+    #[cfg(unix)]
+    let mode = |mode| fs::set_permissions(mirror.join("z"), std::os::unix::fs::PermissionsExt::from_mode(mode)).unwrap();
+    #[cfg(unix)]
+    {
+        mode(0o500);
+        if fs::write(mirror.join("z/probe"), "x").is_ok() {
+            return; // Root may write anywhere.
+        }
+    }
+    let stopped = sync_plain(&area, &ScanOptions::v1(), &Native).await;
+    #[cfg(windows)]
+    drop(held);
+    #[cfg(unix)]
+    mode(0o700);
+    let Err(MirrorError::OnlyHere(why)) = stopped else { panic!("{stopped:?}") };
+    let place = list(area.base())[0]["path"].as_str().unwrap().to_string();
+    assert!(why.contains("z/2.txt") && !why.contains("1.txt") && why.contains(&place), "{why}");
+    let said = news(area.base()).expect("nobody was told of what was moved");
+    assert!(said.contains("1.txt") && !said.contains("2.txt") && said.contains(&place), "{said}");
+    assert_eq!(fs::read(mirror.join("z/2.txt")).unwrap(), b"second");
+    sync_plain(&area, &ScanOptions::v1(), &Native).await.unwrap();
+    assert_eq!(aside(&area), owned(&[("1.txt", "first"), ("z/2.txt", "second")]));
+}
+
+// D1: what cannot be looked at in a folder may be only there, so the folder is put aside as a whole. Windows has no such
+// folder that a test may make without a change of rights that outlives it.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_folder_that_cannot_be_looked_through_is_put_aside() {
+    use std::os::unix::fs::PermissionsExt;
+    let (user, _data, area, mirror) = imported("aside-closed").await;
+    for root in [&*user, &*mirror] {
+        put(root, "node_modules/known.js", b"same");
+    }
+    let closed = mirror.join("node_modules/closed");
+    put(&mirror, "node_modules/closed/only.js", b"only here");
+    fs::set_permissions(&closed, fs::Permissions::from_mode(0o000)).unwrap();
+    if fs::read_dir(&closed).is_ok() {
+        return; // Root may look anywhere.
+    }
+    let cleared = clear_the_way(&area, &mirror, "HEAD", &Native, Known::Nothing).await;
+    let when = fs::read_dir(area.base().join(SET_ASIDE)).ok().and_then(|mut all| all.next()).map(|one| one.unwrap().path());
+    let now = when.as_ref().map_or(closed.clone(), |when| when.join("node_modules/closed"));
+    fs::set_permissions(&now, fs::Permissions::from_mode(0o700)).unwrap();
+    cleared.unwrap();
+    assert!(when.is_some() && !mirror.join("node_modules").exists(), "it is left for git to clear");
+    assert_eq!(fs::read(now.join("only.js")).unwrap(), b"only here");
+}
+
 #[cfg(windows)]
 fn link_dir(link: &Path, target: &Path) {
     use std::os::windows::process::CommandExt;
