@@ -1646,7 +1646,7 @@ export const SettingsModal: React.FC = () => {
       describedBy="settings-header-title"
       testId="settings-modal"
       // 窗口窄（或放大到 200%）时上下排，分类和标题已经占去大半：整个窗口一起滚，滚轮和方向键才到得了内容。
-      className="w-full max-w-[920px] h-[82vh] max-h-[700px] bg-ao-surface rounded-2xl shadow-ao-modal flex flex-col sm:flex-row overflow-x-hidden overflow-y-auto sm:overflow-hidden"
+      className="w-full max-w-[920px] h-[82vh] max-h-[700px] bg-ao-surface rounded-2xl shadow-ao-modal flex flex-col sm:flex-row overflow-x-hidden overflow-y-auto scroll-pt-12 sm:scroll-pt-0 sm:overflow-hidden"
     >
             {/* 左侧分组导航栏 */}
             <nav aria-label="设置分类" className="w-full sm:w-[206px] shrink-0 border-b sm:border-b-0 sm:border-r border-ao-hairline p-3 flex sm:flex-col justify-between gap-3 bg-ao-rail">
@@ -1736,12 +1736,12 @@ export const SettingsModal: React.FC = () => {
               {...tabs.panel()}
               className="flex-1 min-w-0 flex flex-col bg-ao-surface"
             >
-              <div className="shrink-0 px-5 py-4 border-b border-ao-hairline flex items-start justify-between gap-4">
+              <div className="sticky top-0 z-10 bg-ao-surface sm:static shrink-0 px-5 py-2 sm:py-4 border-b border-ao-hairline flex items-start justify-between gap-4">
                 <div className="min-w-0">
                   <h2 id="settings-header-title" className="text-ao-heading font-semibold tracking-tight text-ao-primary">
                     {headerMeta.title}
                   </h2>
-                  <p className="text-ao-body text-ao-muted mt-0.5">{headerMeta.subtitle}</p>
+                  <p className="hidden sm:block text-ao-body text-ao-muted mt-0.5">{headerMeta.subtitle}</p>
                 </div>
                 <button
                   type="button"
