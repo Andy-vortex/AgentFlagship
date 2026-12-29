@@ -12,6 +12,7 @@ mod recover;
 #[cfg(test)]
 mod tests;
 
+use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File, OpenOptions};
 use std::io;
@@ -21,19 +22,20 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use crate::local::journal::{
-    self, Away, Direction, JOURNAL_VERSION, Journal, JournalOp, JournalProbe, JournalState, OpKind, OpStatus, Phase, blob_id_file,
-    copy_hashed, sync_dir,
+    self, Away, Back, Direction, JOURNAL_VERSION, Journal, JournalOp, JournalProbe, JournalState, OpKind, OpStatus, Phase, Traits,
+    blob_id_file, copy_hashed, sync_dir,
 };
+use crate::local::names::{Names, is_spelling};
 use crate::local::registry;
 use crate::orchestrator::git_run;
 use crate::{fsutil, util, workspace_files};
 
-pub(crate) use self::helpers::volume_ignores_case;
 use self::helpers::{
     check_parents_live, cleanup_stage_dirs, collect_residual_temp_ops, create_own_dir, dir_depth, fresh_probe_names, fresh_temp_names,
-    io_err, is_begun, is_hard_linked, is_unsafe_path, is_valid_id, join_rel, links_unsupported, nearest_existing_parent_rel, parent_rels,
-    probe_rel, prune_empty_dirs, validate_journal_names,
+    in_the_way, io_err, is_begun, is_hard_linked, is_locked, is_valid_id, join_rel, links_unsupported, marks, nearest_existing_parent_rel,
+    of_the_disk, parent_rels, probe_rel, prune_empty_dirs, validate_journal_names,
 };
+pub(crate) use self::helpers::{is_in_the_way, is_unsafe_path, volume_ignores_case};
 pub(crate) use self::recover::UNREADABLE;
 
 pub(crate) const TMP_PREFIX: &str = ".agentoffice-";
@@ -55,6 +57,15 @@ pub(crate) struct Change {
     pub new_mode: Option<u32>,
     pub new_source: Option<PathBuf>,
     pub keep_replaced: bool,
+    /// Of an undo: what the record says the file had. `spelled` only counts for one that is not there.
+    pub traits: Traits,
+}
+
+impl Change {
+    /// See [`JournalOp::place`].
+    fn place(&self) -> &str {
+        self.traits.spelled.as_deref().unwrap_or(&self.path)
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -142,6 +153,10 @@ pub(crate) struct TestHooks {
     pub before_revert_move: Option<PathHook>,
     pub before_verify: Option<PathHook>,
     pub before_place: Option<PathHook>,
+    /// Between the last look at one of our names and its removal.
+    pub before_remove: Option<PathHook>,
+    /// Before the files that are in use are tried once more: how often that was done.
+    pub before_wait: Option<PathHook>,
     pub before_probe_link: Option<ProbeLinkHook>,
     pub no_hard_links: bool,
     pub no_hard_links_for: Option<DirPredHook>,
@@ -158,6 +173,9 @@ pub(crate) struct Writer {
     tuning: Tuning,
     /// The real path every root must have, see [`Writer::only_at`].
     home: Option<PathBuf>,
+    /// The number of the first error, since something new was begun, that a file is in use or not to be had, and that
+    /// did not pass.
+    refused: Cell<Option<i32>>,
     #[cfg(test)]
     hooks: TestHooks,
 }
@@ -224,7 +242,7 @@ pub(crate) enum ConflictReason {
     ChangedBeforeRename,
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug)]
 pub(crate) struct Recovered {
     pub id: String,
     pub forward: bool,
@@ -242,6 +260,10 @@ pub(crate) struct Recovered {
     /// Temporary files left in the user's folder: they may share their content on the disk with the
     /// target, which deleting them would ruin.
     pub left: Vec<String>,
+    /// What the disk said when something could not be done of which `not_restored` tells.
+    pub error: Option<io::Error>,
+    /// The number of the first error that a file is in use, or not to be had, if there was one.
+    pub refused: Option<i32>,
 }
 
 #[derive(Debug)]
@@ -249,6 +271,8 @@ pub(crate) enum WritebackError {
     Io {
         context: String,
         error: io::Error,
+        /// The file of the user's that was worked on, or the folder it is in, with a `/` at the end.
+        at: Option<String>,
     },
     Journal(String),
     /// The folder of the journal is gone, or its place leads to another one now. Nothing in either was
@@ -260,9 +284,32 @@ pub(crate) enum WritebackError {
         /// Paths not guaranteed to be back at their pre-write state, including any temporary
         /// files created by the write-back engine that remain in the user's folder.
         not_restored: Vec<String>,
+        /// What the disk said, if it was that. `None`: a file is in use, or not to be had, or nothing is known.
+        error: Option<io::Error>,
+        /// The number of the error in the second case.
+        refused: Option<i32>,
     },
     #[cfg(test)]
     InjectedCrash(CrashPoint),
+}
+
+impl WritebackError {
+    /// While `rel` was worked on. An error of the program's own files is not about any of the user's.
+    fn at(self, rel: &str) -> WritebackError {
+        match self {
+            WritebackError::Io { context, error, at: None } if !journal::is_own(&error) => {
+                WritebackError::Io { context, error, at: Some(rel.to_string()) }
+            }
+            other => other,
+        }
+    }
+}
+
+/// What the disk said, or the number of an error that a file is in use or not to be had.
+fn told_apart(error: WritebackError) -> (Option<io::Error>, Option<i32>) {
+    let WritebackError::Io { error, .. } = error else { return (None, None) };
+    let refused = in_the_way(&error);
+    (of_the_disk(error), refused)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -291,6 +338,7 @@ impl Writer {
         Writer {
             tuning: Tuning::DEFAULT,
             home: None,
+            refused: Cell::new(None),
             #[cfg(test)]
             hooks: TestHooks::default(),
         }
@@ -298,13 +346,18 @@ impl Writer {
 
     #[cfg(test)]
     pub(crate) fn with_test_tuning(tuning: Tuning, hooks: TestHooks) -> Writer {
-        Writer { tuning, home: None, hooks }
+        Writer { tuning, home: None, refused: Cell::new(None), hooks }
     }
 
     /// For this folder only: whatever a request or a journal names, nothing is touched unless its real
     /// path is `root`. A link that took the place of the folder, or of one above it, is never followed.
     pub(crate) fn only_at(self, root: &Path) -> Writer {
         Writer { home: Some(root.to_path_buf()), ..self }
+    }
+
+    /// Of an [`Outcome::Busy`], or of the files that [`Self::all_in_the_way`] told: what the system said.
+    pub(crate) fn refused(&self) -> Option<i32> {
+        self.refused.get()
     }
 
     fn is_home(&self, real: &Path) -> bool {
@@ -363,6 +416,26 @@ impl Writer {
 
     #[cfg(not(test))]
     fn fire_place(&self, _op: usize, _target: &Path) {}
+
+    #[cfg(test)]
+    fn fire_remove(&self, op: usize, path: &Path) {
+        if let Some(ref f) = self.hooks.before_remove {
+            f(op, path);
+        }
+    }
+
+    #[cfg(not(test))]
+    fn fire_remove(&self, _op: usize, _path: &Path) {}
+
+    #[cfg(test)]
+    fn fire_wait(&self, attempt: usize, root: &Path) {
+        if let Some(ref f) = self.hooks.before_wait {
+            f(attempt, root);
+        }
+    }
+
+    #[cfg(not(test))]
+    fn fire_wait(&self, _attempt: usize, _root: &Path) {}
 
     /// `contain::volume::rename_no_replace`: gives `from` the name `to` unless that is taken.
     fn rename_no_replace(&self, from: &Path, to: &Path) -> io::Result<()> {
@@ -447,7 +520,7 @@ impl Writer {
         if let Some(ref f) = self.hooks.fail_journal_write
             && let Some(err) = f(journal)
         {
-            return Err(err);
+            return Err(journal::own(err));
         }
         journal::write(jdir, journal)
     }
@@ -462,6 +535,8 @@ impl Writer {
                 conflicts: Vec::new(),
                 cause: Some(format!("{context}: {err}; cleanup journal dir failed: {clean_err}")),
                 not_restored: Vec::new(),
+                refused: in_the_way(&err).or(in_the_way(&clean_err)),
+                error: of_the_disk(err).or(of_the_disk(clean_err).map(journal::own)),
             },
         }
     }
@@ -486,7 +561,9 @@ impl Writer {
                     }
                     _ => Vec::new(),
                 };
-                Err(WritebackError::Unfinished { conflicts, cause: Some(cause), not_restored: Vec::new() })
+                let refused = in_the_way(&clean_err);
+                let error = of_the_disk(clean_err).map(journal::own);
+                Err(WritebackError::Unfinished { conflicts, cause: Some(cause), not_restored: Vec::new(), error, refused })
             }
         }
     }
@@ -539,6 +616,8 @@ impl Writer {
                             conflicts: Vec::new(),
                             cause: Some(format!("refused: {reason:?}; cleanup journal dir failed: {clean_err}")),
                             not_restored: Vec::new(),
+                            refused: in_the_way(&clean_err),
+                            error: of_the_disk(clean_err).map(journal::own),
                         });
                     }
                     return Ok(Err(Refusal { path: probe.dir.clone(), reason }));
@@ -550,7 +629,7 @@ impl Writer {
             let src_rel = probe_rel(&probe.dir, &probe.src);
             let dst_rel = probe_rel(&probe.dir, &probe.dst);
             if let Err(e) = OpenOptions::new().write(true).create_new(true).open(&src_path) {
-                return Err(self.fail_before_prepared(jdir, None, "create hard-link probe", e));
+                return Err(self.fail_before_prepared(jdir, None, "create hard-link probe", e).at(&format!("{}/", probe.dir)));
             }
             self.fire_probe_link(&probe.dir, &dst_path);
             let link_res = if self.force_no_hard_links(&probe.dir) {
@@ -575,13 +654,17 @@ impl Writer {
                                 format!("remove hard-link probe {dst_rel}: {dst_err}; remove hard-link probe {src_rel}: {src_err}")
                             }
                         };
-                        return Err(WritebackError::Unfinished { conflicts: Vec::new(), cause: Some(cause), not_restored });
+                        let refused = in_the_way(&dst_err);
+                        let (conflicts, error) = (Vec::new(), of_the_disk(dst_err));
+                        return Err(WritebackError::Unfinished { conflicts, cause: Some(cause), not_restored, error, refused });
                     }
                     if let Err(src_err) = self.remove_probe_path(&src_path) {
                         return Err(WritebackError::Unfinished {
                             conflicts: Vec::new(),
                             cause: Some(format!("remove hard-link probe {src_rel}: {src_err}")),
                             not_restored: vec![src_rel],
+                            refused: in_the_way(&src_err),
+                            error: of_the_disk(src_err),
                         });
                     }
                 }
@@ -595,7 +678,9 @@ impl Writer {
                             if src_path.exists() && self.remove_probe_path(&src_path).is_err() {
                                 not_restored.push(src_rel);
                             }
-                            return Err(WritebackError::Unfinished { conflicts: Vec::new(), cause: Some(format!("{e:?}")), not_restored });
+                            let cause = Some(format!("{e:?}"));
+                            let (error, refused) = told_apart(e);
+                            return Err(WritebackError::Unfinished { conflicts: Vec::new(), cause, not_restored, error, refused });
                         }
                     };
                     // Only remove `src` which we created via create_new; never remove `dst`
@@ -609,6 +694,8 @@ impl Writer {
                             conflicts: Vec::new(),
                             cause: Some(format!("probe hard link failed ({err}); remove hard-link probe {src_rel}: {rm_err}")),
                             not_restored: vec![src_rel],
+                            refused: in_the_way(&rm_err),
+                            error: of_the_disk(rm_err),
                         });
                     }
                     // `sync_renamed` would never let go of a journal with files in such a folder.
@@ -624,6 +711,8 @@ impl Writer {
                                 conflicts: Vec::new(),
                                 cause: Some(format!("{message} ({err}); cleanup journal dir failed: {clean_err}")),
                                 not_restored: Vec::new(),
+                                refused: in_the_way(&clean_err),
+                                error: of_the_disk(clean_err).map(journal::own),
                             });
                         }
                         return Ok(Err(Refusal {
@@ -631,7 +720,7 @@ impl Writer {
                             reason: RefusalReason::HardLinksUnsupported { dir: probe.dir.clone(), message: message.to_string() },
                         }));
                     }
-                    return Err(self.fail_before_prepared(jdir, None, "probe hard link", err));
+                    return Err(self.fail_before_prepared(jdir, None, "probe hard link", err).at(&format!("{}/", probe.dir)));
                 }
             }
         }
@@ -679,9 +768,13 @@ impl Writer {
         let mut planned_set: BTreeSet<String> = BTreeSet::new();
         let mut journal_ops: Vec<JournalOp> = Vec::with_capacity(req.changes.len());
 
+        let mut names = Names::new(&req.root);
+        // Those that cannot be read now. The others are looked at all the same: the user is told of all at once.
+        let mut unread: Vec<String> = Vec::new();
         for (idx, ch) in req.changes.iter().enumerate() {
+            let mut traits = ch.traits.clone();
             let mut op_conflict = false;
-            for pr in parent_rels(&ch.path) {
+            for pr in parent_rels(ch.place()) {
                 let p = join_rel(&req.root, &pr);
                 match fs::symlink_metadata(&p) {
                     Err(e) if journal::is_absent(&e) => {
@@ -694,7 +787,7 @@ impl Writer {
                         }
                     }
                     Err(e) => {
-                        return Err(self.fail_before_prepared(&jdir, replaced_run_dir.as_deref(), "stat parent", e));
+                        return Err(self.fail_before_prepared(&jdir, replaced_run_dir.as_deref(), "stat parent", e).at(&ch.path));
                     }
                     Ok(meta) => {
                         if !meta.is_dir() {
@@ -709,11 +802,11 @@ impl Writer {
                 continue;
             }
 
-            let target = join_rel(&req.root, &ch.path);
+            let target = join_rel(&req.root, ch.place());
             let meta_opt = match fs::symlink_metadata(&target) {
                 Err(e) if journal::is_absent(&e) => None,
                 Err(e) => {
-                    return Err(self.fail_before_prepared(&jdir, replaced_run_dir.as_deref(), "stat target", e));
+                    return Err(self.fail_before_prepared(&jdir, replaced_run_dir.as_deref(), "stat target", e).at(&ch.path));
                 }
                 Ok(m) => Some(m),
             };
@@ -735,7 +828,9 @@ impl Writer {
                     };
                     // What cannot even be read is told as that, below: on Unix a file without any right counts as
                     // read-only too.
-                    if meta.permissions().readonly() && self.open_target(&target).is_ok() {
+                    // The first one that cannot be had is waited for, and all of them together at the end.
+                    let open = || if unread.is_empty() { self.open_target(&target) } else { workspace_files::try_open_regular(&target) };
+                    if meta.permissions().readonly() && open().is_ok() {
                         conflicts.push(Conflict { path: ch.path.clone(), reason: ConflictReason::ReadOnly });
                         continue;
                     }
@@ -743,24 +838,34 @@ impl Writer {
                         conflicts.push(Conflict { path: ch.path.clone(), reason: ConflictReason::HardLinked });
                         continue;
                     }
-                    let (mut file, len) = match self.open_target(&target) {
+                    let (mut file, len) = match open() {
                         Ok(Some(open)) => open,
                         Ok(None) => {
                             conflicts.push(Conflict { path: ch.path.clone(), reason: ConflictReason::Changed });
                             continue;
                         }
                         // Not readable is not changed: nobody may ask the user to replace what it has.
-                        Err(_) => {
-                            let busy = Outcome::Busy { busy: vec![ch.path.clone()], not_restored: Vec::new() };
-                            return self.finish_clean_outcome_before_prepared(&jdir, replaced_run_dir.as_deref(), busy);
+                        Err(e) => {
+                            self.note(&e);
+                            unread.push(ch.path.clone());
+                            continue;
                         }
                     };
+                    // The user's file keeps its own name, whatever the member calls it.
+                    traits.spelled = Some(names.on_disk(&ch.path)).filter(|name| *name != ch.path && is_spelling(name, &ch.path));
+                    traits.before = Some(marks(&meta));
                     let pre_name = format!("pre/{idx}");
                     let pre_path = jdir.join(&pre_name);
                     let actual_hash = match copy_hashed(&mut file, len, &pre_path) {
                         Ok(h) => h,
+                        // Open to everybody, but another program has locked a part of it.
+                        Err(e) if is_locked(&e) => {
+                            self.note(&e);
+                            unread.push(ch.path.clone());
+                            continue;
+                        }
                         Err(e) => {
-                            return Err(self.fail_before_prepared(&jdir, replaced_run_dir.as_deref(), "capture pre-image", e));
+                            return Err(self.fail_before_prepared(&jdir, replaced_run_dir.as_deref(), "capture pre-image", e).at(&ch.path));
                         }
                     };
                     if Some(actual_hash) != ch.old_hash {
@@ -780,7 +885,7 @@ impl Writer {
                                 Err(e) => return Err(self.fail_before_prepared(&jdir, None, "create replaced dir", e)),
                             }
                         }
-                        let dst = join_rel(&base, &ch.path);
+                        let dst = join_rel(&base, traits.spelled.as_deref().unwrap_or(&ch.path));
                         if let Some(parent) = dst.parent()
                             && let Err(e) = fsutil::ensure_private_dir(parent)
                         {
@@ -836,9 +941,14 @@ impl Writer {
                 left: Vec::new(),
                 away: Away::default(),
                 end: None,
+                traits,
             });
         }
 
+        if !unread.is_empty() {
+            let busy = Outcome::Busy { busy: self.all_in_the_way(req, &unread), not_restored: Vec::new() };
+            return self.finish_clean_outcome_before_prepared(&jdir, replaced_run_dir.as_deref(), busy);
+        }
         if !conflicts.is_empty() {
             return self.finish_clean_outcome_before_prepared(&jdir, replaced_run_dir.as_deref(), Outcome::Conflicts(conflicts));
         }
@@ -885,6 +995,15 @@ impl Writer {
             return Err(self.fail_before_prepared(&jdir, replaced_run_dir.as_deref(), "sync new dir", e));
         }
 
+        // The last thing before the first file is touched: with one of them not to be had none is, instead of the
+        // ones before it being written and then taken back from the backup. One that is opened after this is found
+        // in its turn.
+        let busy = self.not_free(&req.root, &req.changes);
+        if !busy.is_empty() {
+            let busy = Outcome::Busy { busy, not_restored: Vec::new() };
+            return self.finish_clean_outcome_before_prepared(&jdir, replaced_run_dir.as_deref(), busy);
+        }
+
         let mut journal = Journal {
             version: JOURNAL_VERSION,
             id: req.id.clone(),
@@ -911,20 +1030,22 @@ impl Writer {
 
         for k in 0..ctx.journal.ops.len() {
             let path = ctx.journal.ops[k].path.clone();
-            if let Some(parent) = join_rel(&ctx.journal.root, &path).parent() {
+            let place = ctx.journal.ops[k].place().to_string();
+            if let Some(parent) = join_rel(&ctx.journal.root, &place).parent() {
                 touched_parents.insert(parent.to_path_buf());
             }
 
             // Create any planned parent directories for this op, shallowest first.
-            if let Err(err) = self.ensure_planned_parents(&mut ctx, &path) {
+            if let Err(err) = self.ensure_planned_parents(&mut ctx, &place) {
                 #[cfg(test)]
                 if matches!(err, WritebackError::InjectedCrash(_)) {
                     return Err(err);
                 }
                 let cause = format!("{err:?}");
-                return self.rollback_then_return(&mut ctx, "io", None, Vec::new(), Some(cause), Err(err));
+                return self.rollback_then_return(&mut ctx, "io", None, Vec::new(), Some(cause), Err(err.at(&path)));
             }
 
+            self.refused.set(None);
             match self.execute_op(&mut ctx, k, Direction::Forward) {
                 Ok(StepResult::Done) => {}
                 Ok(StepResult::Conflict) => {
@@ -950,16 +1071,9 @@ impl Writer {
                         Ok(Outcome::Busy { busy: vec![path], not_restored: Vec::new() }),
                     );
                 }
-                Err(WritebackError::Io { context, error }) => {
-                    let cause = format!("{context}: {error}");
-                    return self.rollback_then_return(
-                        &mut ctx,
-                        "io",
-                        None,
-                        Vec::new(),
-                        Some(cause),
-                        Err(WritebackError::Io { context, error }),
-                    );
+                Err(err @ WritebackError::Io { .. }) => {
+                    let cause = format!("{err:?}");
+                    return self.rollback_then_return(&mut ctx, "io", None, Vec::new(), Some(cause), Err(err.at(&path)));
                 }
                 #[cfg(test)]
                 Err(WritebackError::InjectedCrash(cp)) => return Err(WritebackError::InjectedCrash(cp)),
@@ -978,6 +1092,8 @@ impl Writer {
                     conflicts: Vec::new(),
                     cause: Some(format!("sync touched parent: {e}")),
                     not_restored,
+                    error: Some(e),
+                    refused: None,
                 });
             }
         }
@@ -992,6 +1108,8 @@ impl Writer {
                 conflicts: Vec::new(),
                 cause: Some(format!("write applied journal: {e}")),
                 not_restored,
+                error: Some(e),
+                refused: None,
             });
         }
 
@@ -1014,11 +1132,16 @@ impl Writer {
         on_clean_rollback: Result<Outcome, WritebackError>,
     ) -> Result<Outcome, WritebackError> {
         let mut not_restored = Vec::new();
+        // Of a file that is in use: why it is not written, and why it is not back if nothing else is known.
+        let busy = if matches!(on_clean_rollback, Ok(Outcome::Busy { .. })) { self.refused.get() } else { None };
         match self.rollback(ctx, reason, initial_unrestored, &mut not_restored) {
-            Ok(()) if not_restored.is_empty() && ctx.journal.state == JournalState::RolledBack => on_clean_rollback,
-            Ok(()) => {
+            Ok(_) if not_restored.is_empty() && ctx.journal.state == JournalState::RolledBack => {
+                self.refused.set(busy);
+                on_clean_rollback
+            }
+            Ok((error, refused)) => {
                 collect_residual_temp_ops(ctx.journal, &mut not_restored);
-                Err(WritebackError::Unfinished { conflicts, cause, not_restored })
+                Err(WritebackError::Unfinished { conflicts, cause, not_restored, error, refused: refused.or(busy) })
             }
             #[cfg(test)]
             Err(WritebackError::InjectedCrash(cp)) => Err(WritebackError::InjectedCrash(cp)),
@@ -1033,7 +1156,8 @@ impl Writer {
                     Some(c) => Some(format!("{c}; rollback failed: {rb_err:?}")),
                     None => Some(format!("rollback failed: {rb_err:?}")),
                 };
-                Err(WritebackError::Unfinished { conflicts, cause: combined_cause, not_restored })
+                let (error, refused) = told_apart(rb_err);
+                Err(WritebackError::Unfinished { conflicts, cause: combined_cause, not_restored, error, refused })
             }
         }
     }
@@ -1249,6 +1373,12 @@ impl Writer {
     }
 }
 
+/// The last step of [`Writer::apply`], for a request whose journal turned out to be over after an error: takes away
+/// the folders it leaves empty.
+pub(crate) fn prune(request: &Request) {
+    prune_empty_dirs(&request.root, &request.prune_dirs);
+}
+
 /// The files of an unfinished journal that may have content of the write-back in them.
 pub(crate) fn half_written(journal: &Journal) -> Vec<String> {
     if journal.state == JournalState::Probing {
@@ -1279,6 +1409,7 @@ pub(crate) fn undo_request(record_dir: &Path, new_id: &str) -> Result<Request, W
         if workspace_files::is_sensitive(&op.path) {
             allow_sensitive.insert(op.path.clone());
         }
+        let back = |from: Option<u32>| op.traits.before.map(|to| Back { to, from });
         let change = match op.kind {
             OpKind::Add => Change {
                 path: op.path.clone(),
@@ -1289,9 +1420,10 @@ pub(crate) fn undo_request(record_dir: &Path, new_id: &str) -> Result<Request, W
                 new_mode: None,
                 new_source: None,
                 keep_replaced: false,
+                traits: Traits::default(),
             },
             OpKind::Delete => {
-                for pr in parent_rels(&op.path) {
+                for pr in parent_rels(op.place()) {
                     new_dirs.insert(pr);
                 }
                 let pre = op.pre.as_ref().ok_or_else(|| WritebackError::Journal("missing pre image for Delete".into()))?;
@@ -1304,6 +1436,7 @@ pub(crate) fn undo_request(record_dir: &Path, new_id: &str) -> Result<Request, W
                     new_mode: op.old_mode,
                     new_source: Some(record_dir.join(pre)),
                     keep_replaced: false,
+                    traits: Traits { spelled: op.traits.spelled.clone(), back: back(None), ..Traits::default() },
                 }
             }
             OpKind::Modify => {
@@ -1317,6 +1450,7 @@ pub(crate) fn undo_request(record_dir: &Path, new_id: &str) -> Result<Request, W
                     new_mode: op.old_mode,
                     new_source: Some(record_dir.join(pre)),
                     keep_replaced: false,
+                    traits: Traits { back: back(op.traits.after), ..Traits::default() },
                 }
             }
             OpKind::Chmod => Change {
@@ -1328,6 +1462,7 @@ pub(crate) fn undo_request(record_dir: &Path, new_id: &str) -> Result<Request, W
                 new_mode: op.old_mode,
                 new_source: None,
                 keep_replaced: false,
+                traits: Traits { back: back(op.traits.after), ..Traits::default() },
             },
         };
         changes.push(change);
