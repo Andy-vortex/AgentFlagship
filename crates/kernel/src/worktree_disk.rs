@@ -426,22 +426,29 @@ pub(super) fn registrations(common: &Path, dir: &Path) -> Result<Vec<PathBuf>, S
     Ok(found)
 }
 
-/// Whether `dir` is what git takes for a repository. It passes over a `.git` that is not, and looks further up.
+/// Whether `dir` looks like a git repository. Git passes over a `.git` that is none, and looks further up. It wants more
+/// than this, so whoever asks git has to compare whose answer it was ([`same_folder`]).
 pub(super) fn is_git_folder(dir: &Path) -> bool {
     dir.join("objects").is_dir() && dir.join("HEAD").is_file()
 }
 
 /// The git folder that the work trees of `repository` have in common, as far as the disk tells it, and whether the
 /// project has it itself. Otherwise it is one of a folder above: the project may be a part of that repository, or have
-/// lost its own for now.
+/// lost its own for now. Git, too, looks above the place that a link leads to.
 pub(super) fn common_of(repository: &Path) -> Option<(PathBuf, bool)> {
+    let repository = &*fs::canonicalize(repository).ok()?;
     if is_git_folder(repository) {
         return Some((repository.to_path_buf(), true));
     }
     let above = |at: &&Path| fs::symlink_metadata(at.join(".git")).is_ok();
     let at = repository.ancestors().find(above)?;
-    let common = named_by(&at.join(".git"))?;
+    let common = fs::canonicalize(named_by(&at.join(".git"))?).ok()?;
     is_git_folder(&common).then_some((common, at == repository))
+}
+
+/// Whether both are there and are one folder.
+pub(super) fn same_folder(one: &Path, other: &Path) -> bool {
+    matches!((fs::canonicalize(one), fs::canonicalize(other)), (Ok(one), Ok(other)) if one == other)
 }
 
 /// The common git folder that a `.git` is or names.
