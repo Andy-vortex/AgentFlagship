@@ -426,24 +426,37 @@ pub(super) fn registrations(common: &Path, dir: &Path) -> Result<Vec<PathBuf>, S
     Ok(found)
 }
 
-/// The git folder that the work trees of `repository` have in common, as far as the disk tells it.
-pub(super) fn common_of(repository: &Path) -> Option<PathBuf> {
-    if repository.join("objects").is_dir() && repository.join("HEAD").is_file() {
-        return Some(repository.to_path_buf());
+/// Whether `dir` is what git takes for a repository. It passes over a `.git` that is not, and looks further up.
+pub(super) fn is_git_folder(dir: &Path) -> bool {
+    dir.join("objects").is_dir() && dir.join("HEAD").is_file()
+}
+
+/// The git folder that the work trees of `repository` have in common, as far as the disk tells it, and whether the
+/// project has it itself. Otherwise it is one of a folder above: the project may be a part of that repository, or have
+/// lost its own for now.
+pub(super) fn common_of(repository: &Path) -> Option<(PathBuf, bool)> {
+    if is_git_folder(repository) {
+        return Some((repository.to_path_buf(), true));
     }
-    let git = repository.ancestors().map(|at| at.join(".git")).find(|git| fs::symlink_metadata(git).is_ok())?;
+    let above = |at: &&Path| fs::symlink_metadata(at.join(".git")).is_ok();
+    let at = repository.ancestors().find(above)?;
+    let common = named_by(&at.join(".git"))?;
+    is_git_folder(&common).then_some((common, at == repository))
+}
+
+/// The common git folder that a `.git` is or names.
+fn named_by(git: &Path) -> Option<PathBuf> {
     if git.is_dir() {
-        return Some(git);
+        return Some(git.to_path_buf());
     }
     // A submodule or a linked work tree.
-    let text = fs::read_to_string(&git).ok()?;
+    let text = fs::read_to_string(git).ok()?;
     let own = git.parent()?.join(text.lines().next()?.strip_prefix("gitdir:")?.trim());
-    let common = match fs::read_to_string(own.join("commondir")) {
-        Ok(to) => own.join(to.trim()),
-        Err(e) if e.kind() == io::ErrorKind::NotFound => own,
-        Err(_) => return None,
-    };
-    common.is_dir().then_some(common)
+    match fs::read_to_string(own.join("commondir")) {
+        Ok(to) => Some(own.join(to.trim())),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Some(own),
+        Err(_) => None,
+    }
 }
 
 /// The work tree the registration `own` is for; `None` when it names none (git removes such a one by itself).

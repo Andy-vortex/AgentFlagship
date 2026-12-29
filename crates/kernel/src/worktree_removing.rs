@@ -63,7 +63,9 @@ impl Worktrees {
 
     /// Takes the entry of `path` (its [`Leftover::path`]) off the list. No folder, registration or branch changes; so not
     /// while the folder is there, which the next start would put on the list again. A folder that is gone goes off the
-    /// quarantine list too, for the same reason. `Ok(Some(…))` is what the user has to know about it.
+    /// quarantine list too, for the same reason, but only when its project has no registration of it either: the folder
+    /// may be on a drive that is not there, and a mount folder without its drive looks empty. `Ok(Some(…))` is what the
+    /// user has to know about it.
     #[cfg_attr(not(test), allow(dead_code))] // For the window that offers to delete leftovers (WP1-UI).
     pub async fn strike_out(&self, path: &Path, yes: &Confirmed) -> Result<Rest, String> {
         let (list, key) = (self.list_of_leftovers(), own_key(path));
@@ -77,23 +79,30 @@ impl Worktrees {
             let gone = place == Whereabouts::Gone;
             match place {
                 Whereabouts::Unknown(why) => return Err(format!("现在看不到文件夹还在不在，没有划掉：{why}")),
-                _ if all[at].state == State::Used => {}
                 // It may have gone since the last start, or its registration.
                 Whereabouts::Gone => all[at].still_registered = all[at].has_registration().unwrap_or(true),
+                _ if all[at].state == State::Used => {}
                 Whereabouts::Here => return Err("文件夹还在，没有划掉；不要它了可以删掉它".into()),
                 Whereabouts::As(at) => return Err(format!("文件夹还在，现在叫 {}，没有划掉；不要它了可以删掉它", name_of(&at))),
             }
             Ok((all.remove(at), gone))
         });
         let (one, gone) = struck.await.and_then(|struck| struck)?;
+        let mut kept = None;
+        if self.is_quarantined(&one.path).await {
+            let off = match (gone, one.still_registered) {
+                (false, _) => Err("文件夹还在".into()),
+                (true, true) => Err("登记没了才会移出去，因为文件夹也可能只是所在的盘没有接上".into()),
+                (true, false) => self.quarantine_list().remove(&one.path).await,
+            };
+            kept = off.err().map(|why| format!("它还在隔离清单里，下次启动会再列出来：{why}"));
+        }
         let mut rest = Vec::new();
         if one.still_registered {
-            rest.push("它在项目仓库里的登记还留着，或者可能还留着；划掉以后程序不再提醒".to_string());
+            let more = if kept.is_none() { "；划掉以后程序不再提醒" } else { "" };
+            rest.push(format!("它在项目仓库里的登记还留着，或者可能还留着{more}"));
         }
-        if self.is_quarantined(&one.path).await {
-            let off = if gone { self.quarantine_list().remove(&one.path).await } else { Err("文件夹还在".into()) };
-            rest.extend(off.err().map(|why| format!("它还在隔离清单里，下次启动会再列出来：{why}")));
-        }
+        rest.extend(kept);
         let rest = Some(rest.join("；")).filter(|rest| !rest.is_empty());
         let fields = json!({ "path": path.to_string_lossy(), "confirmedAt": yes.at(), "rest": rest });
         logging::info("WORKTREE", "残留清单里划掉了一条，用户确认过", fields);
@@ -391,6 +400,10 @@ async fn unregister(common: &Path, dir: &Path, _yes: &Confirmed) -> Result<(), S
         Whereabouts::Here => return Err("同名的文件夹还在".into()),
         Whereabouts::As(at) => return Err(format!("同名的文件夹还在，现在叫 {}", name_of(&at))),
         Whereabouts::Unknown(why) => return Err(why),
+    }
+    if !disk::is_git_folder(common) {
+        // Git would go on to a repository above it.
+        return Err(format!("{} 现在不是完整的 git 仓库", common.display()));
     }
     let mut said = String::new();
     for own in &all {

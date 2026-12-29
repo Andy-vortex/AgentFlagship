@@ -1,13 +1,16 @@
 import React, { useId, useState } from 'react';
 import { ArrowDown, ArrowUp, Pencil, Plus, Trash2, X } from 'lucide-react';
 import type { OrgGrantKey, OrgPositionInput } from '@agent-office/shared';
-import { ORG_BADGES, ORG_GRANT_INFO, ORG_LIMITS, ORG_TASK_ROLES } from '@agent-office/shared/org';
+import { ORG_BADGES, ORG_GRANT_INFO, ORG_LIMITS, ORG_MCP_TOOLS, ORG_TASK_ROLES } from '@agent-office/shared/org';
 import { ORG_BADGE_COLOR, ORG_BADGE_NAME } from '../../org/badges.ts';
 import {
   holdersOf, movePosition, patchDuties, patchGrants, patchPosition, payTyped, removePosition, settled, toggleRole, typePay, type DraftProblem, type OrgDraft,
 } from './orgDraft.ts';
 import { PAY_TEXT, payMoved, payMovedText, type PayOrg } from './orgPay.ts';
-import { GRANT_TEXT, ORG_TEXT, ROLE_TEXT, orgText } from './orgText.ts';
+import { GRANT_TEXT, ORG_TEXT, ROLE_TEXT, mcpToolName, orgText } from './orgText.ts';
+import { GrantList } from './GrantList';
+import { skillText } from './allowList.ts';
+import { useSkillOptions } from './skillNames.ts';
 import { BadgeMark } from './BadgeMark';
 import { REMOVED_WHILE_HELD } from './enforceText.ts';
 import { BADGE_SHAPES, OWN_SHAPES, badgeLook } from '../../org/badgeShapes.ts';
@@ -33,6 +36,8 @@ interface PositionEditorProps {
   onChange: (draft: OrgDraft) => void;
 }
 
+const TOOL_OPTIONS = ORG_MCP_TOOLS.map((key) => ({ key, name: mcpToolName(key) }));
+
 /** What an empty number means (see GRANT_TEXT and org/memberOrg.ts grantValue). */
 const EMPTY_NUMBER: Partial<Record<OrgGrantKey, string>> = { maxAttempts: `默认 ${ORG_LIMITS.maxAttempts.max}`, timeLimitSecs: '跟随通用' };
 
@@ -46,6 +51,7 @@ const Problem: React.FC<{ id: string; text: string | undefined }> = ({ id, text 
 export const PositionEditor: React.FC<PositionEditorProps> = ({ draft, position, badgeShape, savedPct, stored, problems, enforced, nameOf, onChange }) => {
   const uid = useId();
   const [removing, setRemoving] = useState(false);
+  const skills = useSkillOptions();
   const { id, grants, duties } = position;
   const problem = (field: string) => problems.find((p) => p.positionId === id && p.field === field)?.text;
   const index = draft.positions.findIndex((p) => p.id === id);
@@ -57,7 +63,7 @@ export const PositionEditor: React.FC<PositionEditorProps> = ({ draft, position,
 
   const grantRow = (key: OrgGrantKey) => {
     const { label, note } = GRANT_TEXT[key];
-    const value = grants[key];
+    const value = grants[key] ?? null;
     const inputId = `${uid}-${key}`;
     const noteId = `${inputId}-note`;
     const bad = problem(key);
@@ -113,12 +119,24 @@ export const PositionEditor: React.FC<PositionEditorProps> = ({ draft, position,
         </div>
       );
     }
+    if (key === 'skills' || key === 'mcpTools') {
+      return (
+        <div key={key} className="py-1.5">
+          <div className="flex items-start gap-2">{text}{!enforced && <NotInEffect />}</div>
+          <GrantList
+            name={key} label={label} noteId={noteId} list={grants[key]} options={key === 'skills' ? skills : TOOL_OPTIONS}
+            nameOf={key === 'skills' ? skillText(skills) : mcpToolName} onChange={(list) => onChange(patchGrants(draft, id, { [key]: list }))}
+          />
+          <Problem id={`${inputId}-bad`} text={bad} />
+        </div>
+      );
+    }
     return (
       <div key={key} className="py-1.5">
         <div className="flex items-start gap-2">
           <label htmlFor={inputId} className="min-w-0 flex-1">{text}</label>
           <input
-            id={inputId} type="text" inputMode="numeric" data-testid={`org-grant-${key}`} placeholder={EMPTY_NUMBER[key] ?? '不限'} value={value === null || Number.isNaN(value) ? '' : String(value)}
+            id={inputId} type="text" inputMode="numeric" data-testid={`org-grant-${key}`} placeholder={EMPTY_NUMBER[key] ?? '不限'} value={typeof value !== 'number' || Number.isNaN(value) ? '' : String(value)}
             aria-invalid={bad ? true : undefined} aria-describedby={bad ? `${inputId}-bad` : noteId}
             onChange={(e) => {
               const digits = e.target.value.replace(/\D/g, '').slice(0, 6);

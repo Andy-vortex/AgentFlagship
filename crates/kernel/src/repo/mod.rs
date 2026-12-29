@@ -4,7 +4,7 @@
 //! the TypeScript field order, so both kernels produce the same bodies for the same rows.
 
 use rusqlite::types::ValueRef;
-use rusqlite::{Connection, OptionalExtension, Row, params};
+use rusqlite::{Connection, OptionalExtension, Row, Transaction, TransactionBehavior, params};
 use serde_json::{Map, Value, json};
 
 use crate::error::{ApiError, ApiResult};
@@ -181,7 +181,12 @@ pub fn ensure_default_session(conn: &Connection, workspace: &str, supervisor: &s
     if let Some(first) = list_sessions(conn)?.into_iter().next() {
         return Ok(first);
     }
-    create_session(
+    // Looked at again with the write lock: two kernels that start on a new folder make one session, not two.
+    let tx = if conn.is_autocommit() { Some(Transaction::new_unchecked(conn, TransactionBehavior::Immediate)?) } else { None };
+    if let Some(first) = list_sessions(conn)?.into_iter().next() {
+        return Ok(first);
+    }
+    let made = create_session(
         conn,
         NewSession {
             title: Some("默认工作区".into()),
@@ -191,7 +196,11 @@ pub fn ensure_default_session(conn: &Connection, workspace: &str, supervisor: &s
         },
         workspace,
         supervisor,
-    )
+    )?;
+    if let Some(tx) = tx {
+        tx.commit()?;
+    }
+    Ok(made)
 }
 
 // ---------------------------------------------------------------------------------------------

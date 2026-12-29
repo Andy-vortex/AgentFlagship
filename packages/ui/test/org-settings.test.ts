@@ -4,14 +4,15 @@ import { readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { ORG_GRANT_INFO, ORG_LIMITS, ORG_NEW_POSITION_GRANTS, ORG_POSITION_ID_PATTERN, ORG_TASK_ROLES } from '@agent-office/shared/org';
+import { ORG_GRANT_INFO, ORG_LIMITS, ORG_MCP_TOOLS, ORG_NEW_POSITION_GRANTS, ORG_POSITION_ID_PATTERN, ORG_TASK_ROLES } from '@agent-office/shared/org';
 import {
-  addPosition, applyPreset, assignPosition, canAddPosition, canEnforce, draftAfterSave, draftOf, findingsToAcknowledge, holdersOf, isDirty, limitsChanged,
+  addPosition, applyPreset, assignPosition, canAddPosition, canEnforce, draftAfterSave, draftOf, findingsToAcknowledge, holdersOf, isDirty, isLost, limitsChanged,
   movePosition, newPositionId, patchDuties, patchGrants, patchPosition, placeOf, presetLosses, problemsOf, removePosition, requestOf, restrictionCount,
   scopeProblem, toggleRole,
 } from '../src/components/org/orgDraft.ts';
+import { allowState, allowWords, choices, skillOptions, skillText, toggled } from '../src/components/org/allowList.ts';
 import { PAY_TEXT } from '../src/components/org/orgPay.ts';
-import { GRANT_TEXT, ORG_TEXT, orgText, ROLE_TEXT, presetWarning } from '../src/components/org/orgText.ts';
+import { GRANT_TEXT, MCP_TOOL_TEXT, ORG_TEXT, findingText, orgText, ROLE_TEXT, presetWarning } from '../src/components/org/orgText.ts';
 import { createHttpOrgAdapter, createUnservedOrgAdapter, setOrgAdapter } from '../src/org/api.ts';
 import { FAKE_REFUSAL, createFakeOrg } from '../src/org/fakeServer.ts';
 import { useOrgStore } from '../src/org/store.ts';
@@ -186,6 +187,48 @@ test('draft: roles keep the contract order; the list counts what is limited', ()
   assert.equal(count('pos.staff'), 4); // no supervising, no reviewing, two roles, four attempts
 });
 
+test('draft: the skills and tools of a position are no limit, some, or none at all, and stay apart', () => {
+  const draft = draftOf(demo);
+  const grants = (patch: Parameters<typeof patchGrants>[2]) => patchGrants(draft, 'pos.chairman', patch);
+  const sent = (d: typeof draft) => requestOf(d, false).positions.find((p) => p.id === 'pos.chairman')!.grants;
+  assert.deepEqual([allowState(undefined), allowState(null), allowState([]), allowState(['a'])], ['any', 'any', 'none', 'some']);
+  assert.deepEqual([allowWords(undefined), allowWords([]), allowWords(['a', 'b'])], ['不限', '一个都不能用', '只能用勾选的 2 个']);
+  for (const key of ['skills', 'mcpTools'] as const) {
+    assert.equal(JSON.stringify(sent(grants({ [key]: undefined }))), JSON.stringify(sent(draft)), 'no limit leaves nothing behind');
+    assert.equal(isDirty(grants({ [key]: undefined }), demo), false);
+    assert.equal(isDirty(grants({ [key]: [] }), demo), true);
+    assert.equal(limitsChanged(grants({ [key]: [] }), demo), true);
+    assert.deepEqual(sent(grants({ [key]: [] }))[key], [], 'none at all is sent as that');
+    assert.equal(restrictionCount(grants({ [key]: [] }).positions.find((p) => p.id === 'pos.chairman')!.grants), 1);
+    assert.equal(restrictionCount(grants({ [key]: null }).positions.find((p) => p.id === 'pos.chairman')!.grants), 0);
+    const over = Array.from({ length: ORG_LIMITS[key].maxCount + 1 }, (_, i) => `x${i}`);
+    assert.deepEqual(problemsOf(grants({ [key]: over })).map((p) => p.field), [key]);
+    assert.deepEqual(problemsOf(grants({ [key]: over.slice(1) })), []);
+    assert.deepEqual(placeOf(draft, `positions[0].grants.${key}[3]`), { positionId: draft.positions[0].id, field: key });
+  }
+  // Off and on again is no change, whatever order it leaves.
+  const saved = { ...demo, positions: demo.positions.map((p) => (p.id === 'pos.chairman' ? { ...p, grants: { ...p.grants, skills: ['b', 'a'] } } : p)) };
+  const again = toggled(toggled(['b', 'a'], 'b'), 'b');
+  assert.deepEqual(again, ['a', 'b']);
+  assert.equal(isDirty(patchGrants(draftOf(saved), 'pos.chairman', { skills: again }), saved), false);
+  assert.equal(isDirty(patchGrants(draftOf(saved), 'pos.chairman', { skills: ['a'] }), saved), true);
+});
+
+test('draft: what a list holds is always there to be unticked, also a skill or tool that is not here', () => {
+  const library = [{ key: 'skill:global:a', name: '审查' }];
+  const options = skillOptions(library, [{ key: 'skill:global:a', name: '审查' }, { key: 'skill:workspace:b', name: '发布' }]);
+  assert.deepEqual(options.map((o) => o.name), ['审查', '发布（当前项目的）']);
+  const nameOf = skillText(options);
+  assert.deepEqual(choices(options, ['skill:global:gone', 'skill:global:a'], nameOf).map((o) => [o.key, o.name]),
+    [['skill:global:a', '审查'], ['skill:workspace:b', '发布（当前项目的）'], ['skill:global:gone', 'skill:global:gone（这里找不到这个技能）']]);
+  assert.deepEqual(Object.keys(MCP_TOOL_TEXT), [...ORG_MCP_TOOLS], 'every tool has a name for people');
+  // The state is said in words beside an icon of its own, and only a click on 「只能用勾选的」 makes a list.
+  const list = readFileSync(new URL('../src/components/org/GrantList.tsx', import.meta.url), 'utf8');
+  assert.match(list, /<Icon [^>]*\/>现在：\{allowWords\(list\)\}/);
+  assert.match(list, /ICON = \{ any: NoLimit, some: ListChecks, none: Ban \}/);
+  assert.match(list, /onChange\(limited \? \[\] : undefined\)/);
+});
+
 test('enforcing: every serious finding needs its own tick, warnings do not', () => {
   const findings = [
     { code: 'NO_REVIEWER_PATH', severity: 'error', message: 'a' }, { code: 'NO_REVIEWER_PATH', severity: 'error', message: 'b' },
@@ -335,4 +378,30 @@ test('wording: a position\'s payMultiplierPct is called 工资系数 wherever it
   assert.ok(files.length > 400, `${files.length} files`);
   const other = files.filter((f) => /职位系数|发薪(比例|系数)|工资比例|薪资系数/.test(readFileSync(f, 'utf8'))).map((f) => f.slice(root.length));
   assert.deepEqual(other, []);
+});
+
+test('a position that is gone: it is no "no position", the finding says who, and the limits have a way off without a save', () => {
+  const saved = draftOf(createFixtureOrgSnapshot());
+  const draft = assignPosition(saved, 'codex', saved.positions[0].id);
+  const holder = draft.members.find((m) => m.positionId)!;
+  assert.equal(isLost(draft, holder.positionId), false);
+  assert.equal(isLost(draft, null), false, 'nobody lost what he never had');
+  assert.equal(isLost({ positions: draft.positions.filter((p) => p.id !== holder.positionId) }, holder.positionId), true);
+
+  const names: Record<string, string> = { a: '小码', b: '小双' };
+  const finding = { message: '有人的职位在组织架构里找不到了。', agentIds: ['a', 'b'] };
+  assert.equal(findingText({ ...finding, code: 'POSITION_LOST' }, (id) => names[id]), '有人的职位在组织架构里找不到了。找不到职位的是：小码、小双。');
+  assert.equal(findingText({ code: 'MEMBER_ID_CLASH', message: '分不清。', agentIds: ['a', 'b'] }, (id) => names[id]), '分不清。“a”是 小码，“b”是 小双。');
+  assert.equal(findingText({ ...finding, code: 'UNKNOWN_MEMBER' }, (id) => names[id]), finding.message);
+  assert.equal(findingText({ message: '甲', code: 'POSITION_LOST' }, (id) => id), '甲', 'an answer without the ids');
+
+  const source = (name: string) => readFileSync(new URL(`../src/components/org/${name}`, import.meta.url), 'utf8');
+  const page = source('OrgSettingsTab.tsx');
+  assert.match(page, /\{lost && <option value=\{heldId \?\? ''\}>\{ORG_TEXT\.positionLost\}<\/option>\}\s+<option value="">没有职位<\/option>/);
+  assert.match(page, /\{lost && \(\s+<p id=\{`org-member-lost-\$\{id\}`\}[^>]*>\s+<AlertTriangle [^>]*\/>\{ORG_TEXT\.positionLostNote\}/, 'an icon and words, not a colour');
+  assert.match(page, /if \(!on && org\.members\.some\(\(m\) => isLost\(org, m\.positionId\)\)\) \{\s+const problem = await turnOffUnsaved\(\);/);
+  for (const text of [page, source('EnforceDialog.tsx')]) {
+    assert.ok(text.includes('findingText(d, nameOf)'));
+    assert.equal(text.includes('{d.message}'), false, 'no finding is shown without who it is about');
+  }
 });

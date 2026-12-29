@@ -1,11 +1,11 @@
 import React, { useEffect, useId, useMemo, useRef, useState } from 'react';
-import { Ban, Check, Plus, UserRound, X } from 'lucide-react';
+import { AlertTriangle, Ban, Check, Plus, UserRound, X } from 'lucide-react';
 import type { AgentInfo } from '@agent-office/shared';
 import { ORG_USER_NODE } from '@agent-office/shared/org';
 import { composing } from '../heldKeys.ts';
 import { MemberAvatar } from '../MemberAvatar';
 import { PositionMark } from './BadgeMark';
-import type { OrgDraft } from './orgDraft.ts';
+import { isLost, type OrgDraft } from './orgDraft.ts';
 import { ORG_TEXT, orgText } from './orgText.ts';
 import {
   CARD, addDepartment, cardAt, departmentProblem, dropHint, layoutTree, moveRefusal, newDepartmentId, removeDepartment, setDepartment, setSuperior, treeOf,
@@ -94,13 +94,14 @@ export const OrgChart: React.FC<OrgChartProps> = ({ enforced, draft, shapes, peo
   const card = (id: string, at?: { x: number; y: number }) => {
     const member = memberOf(id);
     const position = draft.positions.find((p) => p.id === member?.positionId);
+    const lost = isLost(draft, member?.positionId ?? null);
     const unit = draft.departments.find((d) => d.id === member?.departmentId);
     const mine = drag?.id === id && drag.moved ? drag : null;
     const drop = drag?.moved && drag.over === id ? dropHint(draft, drag.id, id) : null;
     return (
       <button
         key={id} type="button" data-testid={`org-chart-${id}`} aria-pressed={selected === id}
-        aria-label={`${label(id)}，${position?.name ?? '没有职位'}${unit ? `，${unit.name}` : ''}`}
+        aria-label={`${label(id)}，${lost ? ORG_TEXT.positionLost : position?.name ?? '没有职位'}${unit ? `，${unit.name}` : ''}`}
         onClick={() => setSelected(id)}
         onPointerDown={(e) => {
           if (e.button !== 0) return;
@@ -126,8 +127,9 @@ export const OrgChart: React.FC<OrgChartProps> = ({ enforced, draft, shapes, peo
         <span className="min-w-0 flex-1">
           <span className="block truncate text-ao-body font-medium text-ao-primary">{label(id)}</span>
           <span className="flex items-center gap-1 text-ao-caption text-ao-secondary">
+            {lost && <AlertTriangle className="w-3 h-3 text-red-600 dark:text-red-400 shrink-0" aria-hidden="true" />}
             {position && <PositionMark position={{ badge: position.badge, badgeShape: shapes.get(position.id)! }} size={12} />}
-            <span className="truncate">{position ? position.name.trim() || '未命名' : '没有职位'}{unit ? ` · ${unit.name}` : ''}</span>
+            <span className="truncate">{lost ? ORG_TEXT.positionLostShort : position ? position.name.trim() || '未命名' : '没有职位'}{unit ? ` · ${unit.name}` : ''}</span>
           </span>
         </span>
         {drop && <DropLabel {...drop} below={false} />}
