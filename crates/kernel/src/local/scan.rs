@@ -14,7 +14,7 @@ use std::time::SystemTime;
 
 use ignore::gitignore::{Gitignore, GitignoreBuilder};
 
-use super::registry;
+use super::{names, registry};
 use crate::workspace_files;
 
 /// 1 GB as the user sees it in the file manager: 1024 × 1024 × 1024 bytes.
@@ -203,7 +203,8 @@ pub struct ScanReport {
     /// Left out: content only in the cloud (Windows attributes, macOS `SF_DATALESS` and `.icloud`
     /// placeholders); a folder ends in `/` and was not entered. A `.gitignore` listed here was not read.
     pub cloud_only: Vec<String>,
-    /// Left out: could not be listed or opened (no permission, in use by another program, not a regular file).
+    /// Left out: could not be listed or opened (no permission, in use by another program, not a regular file), or on
+    /// Windows has a name that programs there cannot use (`names::unusable_on_windows`).
     pub unreadable: Vec<Skipped>,
     /// Left out: names that are not valid Unicode (shown lossily).
     pub unsupported_names: Vec<String>,
@@ -367,7 +368,10 @@ fn reason(error: &io::Error) -> String {
     if error.kind() == io::ErrorKind::PermissionDenied {
         return "没有读取权限".to_string();
     }
-    format!("打不开: {error}")
+    if error.kind() == io::ErrorKind::NotFound {
+        return "列出来以后就不见了，可能刚被删掉或改名".to_string();
+    }
+    format!("打不开，系统给的原因是：{error}")
 }
 
 fn join(prefix: &str, name: &str) -> String {
@@ -503,6 +507,11 @@ pub fn scan(
                     continue;
                 }
                 Decision::Keep => {}
+            }
+            // Never opened, in any way: what Windows makes of such a name can be another file.
+            if let Some(why) = names::unusable_on_windows(name).filter(|_| cfg!(windows)) {
+                report.unreadable.push(Skipped { rel: if is_dir { format!("{rel}/") } else { rel }, reason: why.to_string() });
+                continue;
             }
             if is_dir {
                 // A folder whose listing is only in the cloud (OneDrive "online only", iCloud

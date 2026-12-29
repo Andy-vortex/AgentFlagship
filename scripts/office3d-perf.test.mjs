@@ -1,6 +1,11 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
 import test from 'node:test';
+import { fileURLToPath } from 'node:url';
+import { FRAME_MS, PATHS, covered, facing, stepClock } from './office3d-perf-lib.mjs';
 import { settled } from '../packages/ui/src/office3d/logic/frameStats.ts';
 import { SCENES, STEADY_FRAMES, STEADY_KEYS, STEADY_MS, STEADY_RULE, cheapPicture, compareScenes, judgeReport, quietFrames, reportScenes, sceneTimes, watchQuiet } from './office3d-perf-lib.mjs';
 
@@ -148,7 +153,7 @@ const FULLEST = "L6 at its fullest, 80 pieces, 6 pets, everybody's own desk";
 const capOf = (name, key) => (name.startsWith(FULLEST) && HIGHEST_CROWDED[key]) || HIGHEST_CAPS[key];
 const held = (over = {}) => ({ geometries: 40, textures: 20, programs: 12, glPrograms: 12, leftoverPrograms: 2, shadowsOn: true, ...over });
 /** A report as the script writes it, every number well within its cap; the scenes are written out here a second time on purpose. */
-function goodReport(pieces = 65) {
+function reportWithoutWays(pieces = 65) {
   const values = mainTriangles => ({ mainCalls: 90, shadowCalls: 50, mainTriangles, geometries: 40, textures: 20, programs: 12, textureBytes: 1000 });
   const cases = [];
   const near = ['room', 'far out'];
@@ -162,13 +167,24 @@ function goodReport(pieces = 65) {
   for (const level of [0, 3, 5, 6]) {
     const tiles = zones[level].map(z => 'zone-' + z);
     for (const what of ['as built', 'full dress', 'everybody different', 'decor', 'everybody different and decor', 'full dress and decor']) cases.push({ name: `L${level} ${what}`, values: values(20000) });
-    if (level === 0 || level === 6) cases.push({ name: `L${level} full dress and decor, coming closer`, values: values(30000), places: [...near, ...tiles] });
+    if (level === 0 || level === 6) {
+      cases.push({ name: `L${level} full dress and decor, coming closer`, values: values(30000), places: [...near, ...tiles] });
+      cases.push({ name: `L${level} everybody in a wheelchair`, values: values(20000) }, { name: `L${level} everybody in a wheelchair, coming closer`, values: values(30000), places: [...near, ...tiles] });
+    }
     for (const more of ['', ', all with badges']) {
       const name = `L${level} ${pieces} pieces, full dress and decor${more}`;
       const badges = more ? { placed: 20, worn: 20, trianglesEach: 8 } : null;
       const steady = more ? 30160 : 30000;
       cases.push({ name, values: values(steady), badges }, { name: `${name}, coming closer`, values: values(40000), places: [...near, ...party, ...tiles], badges }, { name: `${name}, one person selected`, values: values(steady), badges });
     }
+  }
+  for (const level of [5, 6]) {
+    const name = `L${level} ${pieces} pieces, full dress and decor, all with badges, 6 drops of sweat and 2 folders`;
+    const more = { badges: { placed: 20, worn: 20, trianglesEach: 8 }, small: { drops: 6, folders: 2, drawn: 8 } };
+    cases.push({ name, values: values(30700), ...more }, { name: `${name}, coming closer`, values: values(40000), places: [...near, ...party, ...zones[level].map(z => 'zone-' + z)], ...structuredClone(more) });
+    const shop = `L${level} ${pieces} pieces, full dress and decor, all with badges, 6 drops of sweat and 2 folders, looking where the heaviest piece would stand`;
+    const looking = { id: 'furniture.teddy-bear', near: 900, zone: 'home', moved: 0, added: 331, faces: 294, left: 37, pixels: 400, changed: 390 };
+    cases.push({ name: shop, values: values(30760), ...structuredClone(more), looking: { ...looking } }, { name: `${shop}, coming closer`, values: values(40000), frames: 900, places: [...near, ...party, ...zones[level].map(z => 'zone-' + z)], ...structuredClone(more), looking: { ...looking, frames: 900 } });
   }
   // More triangles than any other scene may have.
   const badges = { placed: 20, worn: 20, trianglesEach: 8 };
@@ -185,8 +201,24 @@ function goodReport(pieces = 65) {
       people: { base: held(), steps: [1, 2].flatMap(cycle => [{ cycle, people: 5, counts: held({ geometries: 30 }) }, { cycle, people: 20, counts: held() }]) },
     },
     worst: { cases, switching, changes: ['outfits', 'decors'].map(what => ({ what, turns: 30, before: held({ textureBytes: 5 }), after: held({ textureBytes: 5 }) })) },
-    pages: ['CROWD', 'L0 furnished', 'L3 furnished', 'L5 furnished', 'L6 furnished', 'L0 badges', 'L3 badges', 'L5 badges', 'L6 badges', 'fullest', 'switching', 'worst cases', 'stand-in team'].map(name => ({ name, errors: [], blocked: [] })),
+    pages: ['CROWD', 'L0 furnished', 'L3 furnished', 'L5 furnished', 'L6 furnished', 'L0 badges', 'L3 badges', 'L5 badges', 'L6 badges', 'L5 looking', 'L6 looking', 'L5 small things', 'L6 small things', 'fullest', 'switching', 'worst cases', 'stand-in team'].map(name => ({ name, errors: [], blocked: [] })),
   };
+}
+// Written out a second time as well: the ways, how long each takes, and how long a frame takes on them.
+const WAYS = [
+  ...['room', 'zone-desks', 'zone-board', 'zone-meeting', 'zone-lounge', 'zone-shop', 'zone-terrace', 'zone-lobby', 'zone-executive'].map(place => [`home from ${place}`, 1100]),
+  ['home from room, after a slow start', 1100], ['closer to zone-desks', 2200], ['zone-board over to zone-desks', 2200], ['to see a pet', 1100], ['dragged round', 1600], ['dragged round, closer', 1600], ['home in another quality', 1100],
+  ['home from room, a piece tried out', 1100], ['home from room, a piece tried out, after a slow start', 1100], ['home from the piece tried out', 1100],
+];
+function goodReport(pieces) {
+  const report = reportWithoutWays(pieces);
+  const { values } = report.worst.cases[0];
+  report.worst.paths = WAYS.flatMap(([path, ms]) => [16, 33, 66, 100, 250].map(frameMs => ({
+    path, frameMs, values: { ...values },
+    frames: Array.from({ length: Math.ceil(ms / frameMs) + 3 }, (_, i) => ({ ...values, frame: 500 + i, now: 9000 + i * frameMs, eye: [i, 5, 5], shadowTriangles: i < 2 ? 0 : 90 })),
+  })));
+  report.pages.push({ name: 'every frame', errors: [], blocked: [] });
+  return report;
 }
 const judged = (change, report = goodReport()) => { change(report); return judgeReport(report, caps); };
 const caseOf = (report, name) => report.worst.cases.find(c => c.name === name);
@@ -203,6 +235,7 @@ test('office3d perf: any one scene left out fails and is named, whatever kind it
   const scenesOf = r => reportScenes(r, caps).map(s => s.name);
   let left = 0;
   for (const [i, list] of lists(goodReport()).entries()) for (let n = 0; n < list.length; n++) {
+    if (list[n].name === 'every frame') continue; // below, with the ways
     const report = goodReport();
     lists(report)[i].splice(n, 1);
     const now = scenesOf(report);
@@ -211,7 +244,7 @@ test('office3d perf: any one scene left out fails and is named, whatever kind it
     assert.deepEqual(judgeReport(report, caps), gone);
     left += 1;
   }
-  assert.equal(left, 2 + 4 + 52 + 6 + 2 + 13 + (6 + 10) + 2 * (8 + 9 + 11 + 12) + 12);
+  assert.equal(left, 2 + 4 + 64 + 6 + 2 + 17 + 2 * (6 + 10) + 2 * (8 + 9 + 11 + 12) + 2 * (11 + 12) + 12);
   // The three that are no part of a list.
   assert.deepEqual(['20 people', 'baseline before unmounting', 'baseline with 20 members'].filter(name => !SCENES.includes(name)), []);
 });
@@ -236,9 +269,91 @@ test('office3d perf: no furniture fails, none standing as well as none in the pi
   }
 });
 
+test('office3d perf: the clock the script sets stands still within a frame, takes the same step in each, and goes on as the real one', () => {
+  let real = 1000;
+  let callbacks = [];
+  const page = { performance: { now: () => real }, requestAnimationFrame: f => callbacks.push(f) };
+  /** One animation frame that takes `took` ms on this machine; what the page's own callback reads in it. */
+  const frame = took => {
+    let read;
+    page.requestAnimationFrame(() => { read = page.performance.now(); });
+    const now = callbacks;
+    callbacks = [];
+    for (const f of now) f();
+    real += took;
+    return read;
+  };
+  stepClock(page);
+  assert.equal(frame(5), 1000);
+  assert.equal(page.performance.now(), 1005, 'the real clock until told otherwise');
+  page.__AO_PERF_STEP__(250);
+  assert.deepEqual([frame(5), frame(900), frame(1)], [1255, 1505, 1755]);
+  page.__AO_PERF_STEP__(16);
+  assert.equal(page.performance.now(), 1755, 'still until the next frame');
+  assert.deepEqual([frame(400), frame(400)], [1771, 1787]);
+  page.__AO_PERF_STEP__(0);
+  real += 7;
+  assert.equal(page.performance.now(), 1794, 'on from where it was');
+});
+
+test('office3d perf: on the way from one view to another every single frame is held against the caps', () => {
+  assert.deepEqual(PATHS.map(p => [p.path, p.ms]), WAYS);
+  assert.deepEqual(FRAME_MS, [16, 33, 66, 100, 250]);
+  const ways = goodReport().worst.paths;
+  for (const [i, { path, frameMs, frames }] of ways.entries()) {
+    const name = `every frame, ${path}, ${frameMs} ms`;
+    const wrong = change => judged(r => change(r.worst.paths[i]));
+    for (const at of [0, 1, frames.length >> 1, frames.length - 1]) {
+      // Whatever the script itself says was the most.
+      assert.deepEqual(wrong(w => { w.frames[at].mainTriangles = 45001; }), [`${name}: mainTriangles 45001 > 45000`]);
+      assert.deepEqual(wrong(w => { w.frames[at].mainCalls = 161; }), [`${name}: mainCalls 161 > 160`]);
+    }
+    assert.deepEqual(wrong(w => { w.frames[1].mainTriangles = 45000; w.frames[1].mainCalls = 160; }), []);
+    assert.deepEqual(wrong(w => { w.values.geometries = 121; }), [`${name}: geometries 121 > 120`]);
+    assert.match(wrong(w => { delete w.frames[1].mainTriangles; }).join(), /mainTriangles not measured/);
+  }
+});
+
+test('office3d perf: every way at every length of a frame has to be there, and their page', () => {
+  assert.equal(goodReport().worst.paths.length, 19 * 5);
+  for (const [i, { path, frameMs }] of goodReport().worst.paths.entries()) {
+    assert.deepEqual(judged(r => { r.worst.paths.splice(i, 1); }), [`scene not measured: every frame, ${path}, ${frameMs} ms`]);
+  }
+  assert.deepEqual(judged(r => { r.pages = r.pages.filter(p => p.name !== 'every frame'); }), ['scene not measured: page (every frame)']);
+});
+
+test('office3d perf: a way of which frames are missing, of other lengths, or on which nothing moves fails', () => {
+  for (const [i, { path, frameMs }] of goodReport().worst.paths.entries()) {
+    const name = `every frame, ${path}, ${frameMs} ms`;
+    const wrong = change => judged(r => change(r.worst.paths[i])).join('\n');
+    assert.match(wrong(w => { w.frames = w.frames.slice(-2); }), /2 frames of \d+ ms are not the whole way/);
+    assert.match(wrong(w => { w.frames.splice(2, 1); }), /a frame was drawn and not looked at/);
+    // A frame of the page without a picture: only where the camera stands.
+    const twice = (w, stands) => w.frames.forEach((f, n) => { if (n > 2) f.frame -= 1; if (stands && n > 1) f.eye = [2, 5, 5]; });
+    assert.equal(wrong(w => twice(w, false)), `${name}: no picture for a frame on the way`);
+    assert.equal(wrong(w => twice(w, true)), '');
+    assert.match(wrong(w => { w.frames.forEach((f, n) => { f.now = 9000 + n * 17; }); }), new RegExp(`a frame took other than ${frameMs} ms`));
+    assert.equal(wrong(w => { for (const f of w.frames) f.eye = [1, 5, 5]; }), `${name}: the camera went 0 m, so this is no way`);
+    assert.equal(wrong(w => { for (const f of w.frames) f.shadowTriangles = 90; }), path === 'home in another quality' ? `${name}: the quality did not change` : '');
+  }
+});
+
+test("office3d perf: on somebody's own machine the script starts no browser it was not told of", () => {
+  const out = mkdtempSync(path.join(tmpdir(), 'ao-perf-'));
+  try {
+    const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !['CI', 'CHROME'].includes(key.toUpperCase())));
+    const run = spawnSync(process.execPath, [fileURLToPath(new URL('./verify-office3d-perf.mjs', import.meta.url)), out], { env, encoding: 'utf8', windowsHide: true });
+    assert.equal(run.status, 1);
+    assert.match(run.stderr, /set CHROME to the browser to use/);
+    assert.deepEqual(readdirSync(out), [], 'nor the kernel');
+  } finally {
+    rmSync(out, { recursive: true, force: true });
+  }
+});
+
 test('office3d perf: a scene with badges in which nobody, or not everybody, wears one fails', () => {
   const meant = goodReport().worst.cases.filter(c => c.badges).map(c => c.name);
-  assert.equal(meant.length, 4 * 3 + 2);
+  assert.equal(meant.length, 4 * 3 + 4 * 2 + 2);
   for (const name of meant) {
     const wrong = (badges, said) => assert.deepEqual(judged(r => { caseOf(r, name).badges = badges; }), [`${name}: badges: ${said}`]);
     const all = { placed: 20, worn: 20, trianglesEach: 8 };
@@ -247,11 +362,88 @@ test('office3d perf: a scene with badges in which nobody, or not everybody, wear
     wrong({ ...all, placed: 0, worn: 0 }, 'worn by 0, meant for 0, of 20 people');
     wrong({ ...all, placed: 19, worn: 19 }, 'worn by 19, meant for 19, of 20 people');
     wrong(null, 'worn by undefined, meant for undefined, of 20 people');
-    if (name.endsWith('coming closer') || name === FULLEST) continue;
+    if (name.endsWith('coming closer') || name === FULLEST || name.includes('folders')) continue;
     // Marks on the tags alone are not enough: the chests have to be drawn, every one.
     assert.deepEqual(judged(r => { caseOf(r, name).values.mainTriangles -= 160; }), [`${name}: badges not in the picture: 0 triangles more than without, 20 badges of 8`]);
     assert.deepEqual(judged(r => { caseOf(r, name).values.mainTriangles -= 8; }), [`${name}: badges not in the picture: 152 triangles more than without, 20 badges of 8`]);
     assert.deepEqual(judged(r => { caseOf(r, name).values.mainTriangles -= 160; caseOf(r, name).badges.trianglesEach = 0; }), [`${name}: badges not in the picture: 0 triangles more than without, 20 badges of 0`]);
+  }
+});
+
+test('office3d perf: the scene with every small thing fails with one drop of sweat or one folder missing, or never all drawn at once', () => {
+  const meant = goodReport().worst.cases.filter(c => c.small).map(c => c.name);
+  assert.equal(meant.length, 8);
+  for (const name of meant) {
+    const wrong = (small, said) => assert.deepEqual(judged(r => { caseOf(r, name).small = small; }), [`${name}: small things: ${said}, meant to be 6 and 2`]);
+    wrong({ drops: 5, folders: 2, drawn: 7 }, '5 drops of sweat and 2 folders, 7 drawn at once');
+    wrong({ drops: 5, folders: 2, drawn: 8 }, '5 drops of sweat and 2 folders, 8 drawn at once');
+    wrong({ drops: 6, folders: 1, drawn: 8 }, '6 drops of sweat and 1 folders, 8 drawn at once');
+    wrong({ drops: 6, folders: 2, drawn: 6 }, '6 drops of sweat and 2 folders, 6 drawn at once');
+    wrong(undefined, 'undefined drops of sweat and undefined folders, undefined drawn at once');
+  }
+});
+
+/** Two triangles of a square around `n`, two wide, seen from where `n` points to. */
+function sideOf(n, u, v) {
+  const at = (a, b) => [0, 1, 2].map(k => n[k] + a * u[k] + b * v[k]);
+  return [at(-1, -1), at(1, -1), at(1, 1), at(-1, -1), at(1, 1), at(-1, 1)].flat();
+}
+
+test('office3d perf: of a thing exactly those triangles are counted that look at the camera where it stands', () => {
+  const [x, y, z] = [[1, 0, 0], [0, 1, 0], [0, 0, 1]];
+  const less = a => a.map(v => -v);
+  const box = [sideOf(y, z, x), sideOf(less(y), x, z), sideOf(x, y, z), sideOf(less(x), z, y), sideOf(z, x, y), sideOf(less(z), y, x)];
+  const sides = eye => box.map(points => facing(points, eye));
+  assert.deepEqual(sides([6, 7, 8]), [2, 0, 2, 0, 2, 0], 'the top and two walls');
+  assert.deepEqual(sides([-6, 7, 0.5]), [2, 0, 0, 2, 0, 0], 'from in front of one wall not the walls beside it, though the camera is off its middle');
+  assert.deepEqual(sides([1, 7, 0]), [2, 0, 0, 0, 0, 0], 'a wall seen from its edge does not look at the camera');
+  assert.equal(facing(box.flat(), [6, 7, 8]), 6);
+  assert.equal(facing([...box[0], 0, 0, 0, 0, 0, 0, 0, 0, 0], [6, 7, 8]), 2, 'a triangle without a size looks nowhere');
+});
+
+test('office3d perf: a thing covers the pixels where the camera sees it, and only those of the canvas', () => {
+  const front = sideOf([0, 0, 1], [1, 0, 0], [0, 1, 0]);
+  // Eleven from the middle, ten from the square: at 90 degrees and a hundred pixels, five pixels are one across.
+  const camera = { eye: [0, 0, 11], from: { x: 0, y: 0, z: 1 }, fovDeg: 90, left: 20, top: 10, width: 200, height: 100, page: 300 };
+  const box = pixels => {
+    const [xs, ys] = [[...pixels].map(i => i % 300), [...pixels].map(i => Math.floor(i / 300))];
+    return [Math.min(...xs), Math.max(...xs), Math.min(...ys), Math.max(...ys), pixels.size];
+  };
+  assert.deepEqual(box(covered(front, { ...camera, eye: [0, 0.01, 11] })), [115, 124, 55, 64, 100], 'ten by ten around the middle of the canvas');
+  assert.deepEqual(box(covered(front, { ...camera, eye: [-4, 2.01, 11] })), [135, 144, 65, 74, 100], 'the camera to the left and higher: further right and down');
+  assert.deepEqual(box(covered(front, { ...camera, eye: [-19.5, 0.01, 11] })), [213, 219, 55, 64, 70], 'cut off where the canvas ends');
+  assert.equal(covered(front, { ...camera, eye: [0, 40, 11] }).size, 0);
+  // From aslant, the way the view does it: what the camera looks at is in the middle.
+  const long = Math.hypot(0.5, 0.56, 0.66);
+  const from = { x: 0.5 / long, y: 0.56 / long, z: 0.66 / long };
+  const small = sideOf([0, 0, 0], [0.1, 0, 0], [0, 0.1, 0]);
+  const [left, right, top, bottom] = box(covered(small, { ...camera, from, eye: [from.x * 2, from.y * 2, from.z * 2] }));
+  assert.ok(Math.abs((left + right + 1) / 2 - 120) <= 1 && Math.abs((top + bottom + 1) / 2 - 60) <= 1, `${left}..${right}, ${top}..${bottom}`);
+});
+
+test('office3d perf: the scene with the shop open at a place fails when the piece is not shown, not in every frame, or not in the picture', () => {
+  const meant = goodReport().worst.cases.filter(c => c.looking).map(c => c.name);
+  assert.equal(meant.length, 4);
+  for (const name of meant) {
+    const wrong = (change, said) => assert.deepEqual(judged(r => { change(caseOf(r, name)); }), [`${name}: looking: ${said}`]);
+    wrong(c => { c.looking = undefined; }, 'at nothing');
+    if (name.endsWith('coming closer')) {
+      wrong(c => { c.looking.frames = 899; }, 'at furniture.teddy-bear in 899 of 900 frames');
+      wrong(c => { c.looking.frames = c.frames = 0; }, 'at furniture.teddy-bear in 0 of 0 frames');
+    } else {
+      const count = (added, faces, left) => `furniture.teddy-bear is not in the picture as it is: ${added} triangles more than without it, not the ${faces} that face the camera and ${left} between them`;
+      for (const added of [0, 165, 330, 332, undefined]) wrong(c => { c.looking.added = added; }, count(added, 294, 37));
+      wrong(c => { c.looking.faces = 293; }, count(331, 293, 37));
+      wrong(c => { c.looking.faces = undefined; }, count(331, undefined, 37));
+      wrong(c => { Object.assign(c.looking, { added: 0, faces: 0, left: 0 }); }, count(0, 0, 0));
+      // The view left out some that do look at the camera, and so does what is reckoned with its own list.
+      wrong(c => { Object.assign(c.looking, { added: 290, left: -4 }); }, count(290, 294, -4));
+      const hidden = (changed, pixels) => `furniture.teddy-bear is not to be seen: ${changed} of its ${pixels} pixels are other than without it`;
+      for (const changed of [0, 200, undefined]) wrong(c => { c.looking.changed = changed; }, hidden(changed, 400));
+      wrong(c => { Object.assign(c.looking, { pixels: 0, changed: 0 }); }, hidden(0, 0));
+      for (const zone of ['free', undefined]) wrong(c => { c.looking.zone = zone; }, `the camera is at ${zone}, not at home`);
+      for (const moved of [0.01, undefined]) wrong(c => { c.looking.moved = moved; }, `the camera is ${moved} m from where it was without furniture.teddy-bear`);
+    }
   }
 });
 
@@ -346,6 +538,20 @@ test('office3d perf: the script waits by the shared rule, judges by the budget f
     'const failures = judgeReport(report, budget);',
     // The scenes with badges, on the four levels, and the fullest office: the organization in which everybody has a position.
     "  for (const level of [0, 3, 5, 6]) await furnishedCase(level, { placed: everybodyPlaced(), more: ', all with badges', shot: 'badges' });\n",
+    // The scenes with every small thing on people, asked for by the most there can be.
+    "  for (const level of [5, 6]) await furnishedCase(level, { placed: everybodyPlaced(), more: `, all with badges${SMALL_THINGS}`, shot: 'small things', small: true });\n",
+    'TEAM_IDS.slice(0, MAX_SWEATING)', 'Array.from({ length: MAX_HANDOFFS }',
+    // The same with the shop open at the place of its heaviest piece.
+    "  for (const level of [5, 6]) await furnishedCase(level, { placed: everybodyPlaced(), more: `, all with badges${SMALL_THINGS}${LOOKING}`, shot: 'looking', small: true, looking: toLookAt });\n",
+    'const toLookAt = await heaviestToLookAt();',
+    // What is pressed next, and what is measured, waits until the camera is there: at the piece, and home again; at the person, and home again.
+    "async function goHome(p) {\n  await p.evaluate(`document.querySelector('[data-testid=office3d-reset-view]').click()`);\n  await cameraAt(p, 'home');\n}\n",
+    "  await goHome(p);\n  await tryOut(p, item, true);\n  await cameraAt(p, 'free');\n  await goHome(p);\n}\n",
+    "    await cameraAt(p, 'person');\n    await goHome(p);\n",
+    "dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', shiftKey: true, bubbles: true, cancelable: true }))`);\n    await cameraAt(p, 'free');\n",
+    'performance.now() < start + ms || view.dataset.cameraZone !== zone;',
+    "const arrive = zone => until('the camera at ' + zone, () => view.dataset.cameraZone === zone, 8);",
+    "            home();\n            await arrive('home');\n            put();\n            await until('the piece gone', () => !view.dataset.placing);\n            put();\n            await arrive('free');\n",
     '{ world: crowded, org: placed.org }',
     '{ world: furnished, org: placed?.org }',
     "  if (failures.length) {\n    console.error('office3d perf: FAIL\\n  ' + failures.join('\\n  '));\n  } else {\n    console.log('office3d perf: PASS');\n    failed = false;\n  }\n",

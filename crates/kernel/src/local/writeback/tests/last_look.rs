@@ -64,7 +64,7 @@ fn only_what_is_on_the_disk_closes_a_journal() {
                 let before = snapshot(&base);
                 let real_root = crate::orchestrator::git_run::realpath(&root).unwrap();
                 let mut ctx = JournalCtx { jdir: &jdir, real_root: &real_root, journal: &mut journal };
-                let told = plain_writer().conclude(&mut ctx, Run::default(), false, "restored").unwrap();
+                let told = plain_writer().conclude(&mut ctx, &mut Run::default(), false, "restored").unwrap();
 
                 let touched = phase != Phase::M0;
                 let settled = matches!(status, OpStatus::RolledBack | OpStatus::Kept);
@@ -161,13 +161,13 @@ fn what_is_left_beside_a_file_keeps_the_journal_open() {
                     fs::write(&beside, b"something").unwrap();
                     let real_root = crate::orchestrator::git_run::realpath(&root).unwrap();
                     let mut ctx = JournalCtx { jdir: &jdir, real_root: &real_root, journal: &mut journal };
-                    let told = plain_writer().conclude(&mut ctx, Run::default(), false, "restored").unwrap();
+                    let told = plain_writer().conclude(&mut ctx, &mut Run::default(), false, "restored").unwrap();
                     assert_eq!(told.not_restored, ["sub/a.txt"], "{label}");
                     assert!(!told.forward && journal::read(&jdir).unwrap().is_open(), "{label}: closed");
                     // The user has taken care of it: then nothing keeps it open.
                     fs::remove_file(&beside).unwrap();
                     let mut ctx = JournalCtx { jdir: &jdir, real_root: &real_root, journal: &mut journal };
-                    let told = plain_writer().conclude(&mut ctx, Run::default(), false, "restored").unwrap();
+                    let told = plain_writer().conclude(&mut ctx, &mut Run::default(), false, "restored").unwrap();
                     let closes = if state == JournalState::Prepared { there != There::Old } else { there != There::New };
                     assert_eq!(told.not_restored.is_empty(), closes, "{label}: {told:?}");
                 }
@@ -204,7 +204,7 @@ fn a_file_that_cannot_be_read_keeps_the_journal_open() {
                     let held = crate::util::Unreadable::new(&root.join("sub/a.txt"));
                     let real_root = crate::orchestrator::git_run::realpath(&root).unwrap();
                     let mut ctx = JournalCtx { jdir: &jdir, real_root: &real_root, journal: &mut journal };
-                    let told = plain_writer().conclude(&mut ctx, Run::default(), live, "restored").unwrap();
+                    let told = plain_writer().conclude(&mut ctx, &mut Run::default(), live, "restored").unwrap();
                     drop(held);
                     let closes = live && state == JournalState::RollingBack && phase == Phase::M0;
                     assert_eq!(told.not_restored.is_empty(), closes, "{label}: {told:?}");
