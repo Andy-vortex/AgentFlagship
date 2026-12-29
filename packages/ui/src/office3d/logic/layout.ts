@@ -65,6 +65,12 @@ export interface Spot extends Vec2 {
    * desks. A walk leaves along the start's way, follows the corridor and comes in along the target's.
    */
   way: Vec2[];
+  /** A place found for a wheelchair (logic/wheelRoom.ts): it stops exactly here. */
+  parked?: boolean;
+  /** Where a wheelchair stops for this place, when it has no room right there (logic/facilities.ts). */
+  wheels?: Vec2 & { rotationY: number };
+  /** In the aisle behind the chairs, where a wheelchair has room only along it. */
+  aisle?: boolean;
 }
 
 export interface DeskSlot extends Vec2 { row: number; col: number }
@@ -239,6 +245,10 @@ export interface DeskPlace extends DeskSlot {
   memberId: string;
   /** True while the member sits at this desk; otherwise the chair is pushed in. */
   occupied: boolean;
+  /** The member has got up from it for a moment and stands in front of the chair, which is rolled back (block SW-F). */
+  chairBack?: boolean;
+  /** Its member comes in a chair of their own, a wheelchair (logic/aids.ts bringsOwnSeat): no chair is drawn here. */
+  ownSeat?: boolean;
 }
 
 export interface OfficeLayout {

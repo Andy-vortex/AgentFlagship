@@ -2,6 +2,7 @@
 // Rendered inside TagLayer's aria-hidden container; never announces to screen readers.
 import {
   Coffee,
+  Ellipsis,
   FolderOpen,
   Hand,
   Lightbulb,
@@ -9,6 +10,7 @@ import {
   PartyPopper,
   Repeat,
   Search,
+  ThumbsUp,
   TriangleAlert,
   type LucideIcon,
 } from 'lucide-react';
@@ -24,6 +26,8 @@ const ICONS: Readonly<Record<MoodIconName, LucideIcon>> = {
   PartyPopper,
   Hand,
   FolderOpen,
+  ThumbsUp,
+  Ellipsis,
 };
 
 function MoodIcon({ mood, size }: { mood: MoodKey; size: number }) {

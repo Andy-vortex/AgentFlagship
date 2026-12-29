@@ -2,9 +2,11 @@ use axum::http::StatusCode;
 use serde_json::{Value, json};
 
 use super::diagnose::{Agent, Supervised, diagnose, error_codes};
+use super::effective::Applied;
 use super::model::Draft;
-use super::routes::{ENFORCEABLE, current, edit};
+use super::routes::{self, ENFORCEABLE, SwitchOffQuery, bring_in, current, edit, preview};
 use super::store::{self, OrgError};
+use super::unreadable::switch_off;
 use crate::orchestrator::exit_confirm::test_state;
 use crate::server::Shared;
 
@@ -119,6 +121,133 @@ async fn enforcement_cannot_be_switched_on_while_nothing_applies_it() {
     assert!(answer["diagnostics"].is_array() && event.is_none());
     let org = stored(&state).await;
     assert!(!org.draft.enforced && org.revision == 1);
+}
+
+/// Whether a question to the organization is refused.
+async fn refuses(state: &Shared) -> bool {
+    state.db.call(|conn| Ok(Applied::now(conn).is_err())).await.unwrap()
+}
+
+async fn sql(state: &Shared, sql: &'static str) -> usize {
+    state.db.call(move |conn| Ok(conn.execute(sql, [])?)).await.unwrap()
+}
+
+/// The stored rows as they are, damaged or not, but for the switch, the revision and the time.
+async fn raw(state: &Shared) -> Vec<String> {
+    let read = |conn: &mut rusqlite::Connection| {
+        let mut all = Vec::new();
+        for table in ["org_settings", "org_positions", "org_departments", "org_members"] {
+            let mut stmt = conn.prepare(&format!("SELECT * FROM {table}"))?;
+            let names: Vec<String> = stmt.column_names().into_iter().map(String::from).collect();
+            let mut rows = stmt.query([])?;
+            while let Some(row) = rows.next()? {
+                for (i, name) in names.iter().enumerate() {
+                    if table != "org_settings" || !matches!(name.as_str(), "enforced" | "revision" | "updated_at") {
+                        all.push(format!("{table}.{name}={:?}", row.get::<_, rusqlite::types::Value>(i)?));
+                    }
+                }
+            }
+        }
+        Ok(all)
+    };
+    state.db.call(read).await.unwrap()
+}
+
+// ORG-K: damaged data is told of by every route that needs it, with the place and whether it holds everybody
+// up, and nothing is written; the user's switch turns the limits off and leaves the damaged rows alone.
+#[tokio::test]
+async fn damaged_data_is_shown_and_its_limits_can_be_switched_off() {
+    let (_dir, state) = test_state("org-damaged");
+    let body = request(&state).await;
+    let export =
+        json!({ "file": state.db.call(|conn| Ok(super::transfer::export(&store::load(conn)?.draft, true).to_string())).await.unwrap() });
+    let mut import = export.clone();
+    import["revision"] = json!(1);
+    sql(&state, "INSERT INTO org_members (agent_id, limits_json, created_at, updated_at) VALUES ('codex', '{\"maxAttempts\":9}', 1, 1)")
+        .await;
+    sql(&state, "UPDATE org_positions SET grants_json = '{}' WHERE id = 'pos.staff'").await;
+    sql(&state, "UPDATE org_settings SET enforced = 1").await;
+    let before = raw(&state).await;
+    let told = |error: crate::error::ApiError| async move {
+        assert_eq!((error.status, error.code), (StatusCode::CONFLICT, Some("ORG_UNREADABLE")));
+        let body = axum::response::IntoResponse::into_response(error).into_body();
+        serde_json::from_slice::<Value>(&axum::body::to_bytes(body, 1 << 20).await.unwrap()).unwrap()
+    };
+    let sentence = "组织架构的数据读不出来：职位“员工”的权限读不懂；成员“codex”的个人限制读不懂。";
+    for (enforceable, limits) in [(true, "on"), (false, "off")] {
+        let expected = json!({ "error": sentence, "code": "ORG_UNREADABLE", "limits": limits });
+        assert_eq!(told(current(&state, enforceable).await.unwrap_err()).await, expected);
+        assert_eq!(told(edit(&state, body.to_string().as_bytes(), enforceable).await.unwrap_err()).await, expected);
+        assert_eq!(told(bring_in(&state, import.to_string().as_bytes(), enforceable).await.unwrap_err()).await, expected);
+    }
+    assert_eq!(told(preview(&state, export.to_string().as_bytes()).await.unwrap_err()).await["error"], sentence);
+    // Looking turns nothing off.
+    let enforced =
+        async || state.db.call(|conn| Ok(conn.query_row("SELECT enforced FROM org_settings", [], |r| r.get::<_, bool>(0))?)).await.unwrap();
+    assert!(enforced().await && refuses(&state).await);
+
+    state.db.call(switch_off).await.unwrap();
+    assert!(!enforced().await && !refuses(&state).await);
+    assert_eq!(raw(&state).await, before, "nothing else was touched");
+    let after = told(current(&state, true).await.unwrap_err()).await;
+    assert_eq!((&after["error"], &after["limits"]), (&json!(sentence), &json!("off")));
+}
+
+// ORG-K: a lost settings row holds everybody up as damage does, and the switch writes it anew, off.
+#[tokio::test]
+async fn a_missing_settings_row_is_damage_and_comes_back_switched_off() {
+    let (_dir, state) = test_state("org-no-settings");
+    assert_eq!(sql(&state, "UPDATE org_settings SET revision = 7, enforced = 1, rule_subtree_dispatch = 1").await, 1);
+    // What can be read is switched off as it is changed: with its revision, and the page's own switch.
+    let error = state.db.call(switch_off).await.unwrap_err();
+    assert_eq!((error.status, error.code), (StatusCode::CONFLICT, Some("REVISION_CONFLICT")));
+    assert!(stored(&state).await.draft.enforced && stored(&state).await.revision == 7);
+
+    sql(&state, "DELETE FROM org_settings").await;
+    assert!(refuses(&state).await);
+    let error = current(&state, true).await.unwrap_err();
+    assert_eq!((error.code, error.message.as_str()), (Some("ORG_UNREADABLE"), "组织架构的数据读不出来：总开关和规则的那一行不见了。"));
+    // Nobody can say it was off, so the way out is offered.
+    for (enforceable, limits) in [(true, "on"), (false, "off")] {
+        let answer = axum::response::IntoResponse::into_response(current(&state, enforceable).await.unwrap_err());
+        let body = axum::body::to_bytes(answer.into_body(), 1 << 20).await.unwrap();
+        assert_eq!(serde_json::from_slice::<Value>(&body).unwrap()["limits"], limits);
+    }
+    state.db.call(switch_off).await.unwrap();
+    let org = stored(&state).await;
+    assert!(!org.draft.enforced && org.draft.rules == super::model::Rules { subtree_dispatch: false, reviewer_outranks: false });
+    assert!(org.revision > 7 && org.draft.positions.len() == 5, "a page that knows an older one takes it");
+    assert_eq!(current(&state, true).await.unwrap()["enforced"], json!(false));
+}
+
+// R9-R: a position that is gone keeps the organization from being saved, so its limits can be switched off
+// without saving it; the page then has it as it was, with a revision of its own.
+#[tokio::test]
+async fn limits_can_be_switched_off_while_a_position_is_gone() {
+    let (_dir, state) = test_state("org-lost-off");
+    let mut body = request(&state).await;
+    body["members"] = json!([member("claude", Some("pos.gm"), None), member("codex", Some("pos.staff"), None)]);
+    assert_eq!(put(&state, &body, true).await.0, StatusCode::OK);
+    let lose = "PRAGMA foreign_keys = OFF; UPDATE org_settings SET enforced = 1;
+                UPDATE org_members SET position_id = 'pos.gone' WHERE agent_id = 'codex'; PRAGMA foreign_keys = ON;";
+    state.db.call(move |conn| Ok(conn.execute_batch(lose)?)).await.unwrap();
+    let before = raw(&state).await;
+    let mut off = request(&state).await;
+    off["enforced"] = json!(false);
+    let (status, refused, _) = put(&state, &off, true).await;
+    assert_eq!((status, &refused["path"]), (StatusCode::BAD_REQUEST, &json!("members[1].positionId")), "{refused}");
+
+    let revision = stored(&state).await.revision;
+    state.db.call(switch_off).await.unwrap();
+    let org = current(&state, true).await.unwrap();
+    assert_eq!((&org["enforced"], &org["revision"]), (&json!(false), &json!(revision + 1)));
+    assert_eq!(raw(&state).await, before, "nothing else was touched");
+    // Once nobody's is gone, the page's own switch does it.
+    let mut mended = request(&state).await;
+    mended["members"][1]["positionId"] = json!("pos.staff");
+    assert_eq!(put(&state, &mended, true).await.0, StatusCode::OK);
+    let error = state.db.call(switch_off).await.unwrap_err();
+    assert_eq!((error.status, error.code), (StatusCode::CONFLICT, Some("REVISION_CONFLICT")));
 }
 
 // R2 acceptance M1: a file whose switch is on, while nothing applies positions, reads as off, can be
@@ -296,6 +425,12 @@ fn each_finding_has_its_case() {
     let mut level = company(outranks, staffed("claude", "codex"));
     level.positions.iter_mut().find(|p| p.id == "pos.manager").unwrap().rank = 2;
     assert_eq!(codes(&diagnose(&level, &two, &[])), ["REVIEWER_RANK_UNSATISFIABLE"]);
+    // Somebody whose position is gone does no work, so nobody has to outrank him.
+    let mut idle = level.clone();
+    idle.members[0].position_id = None;
+    assert_eq!(codes(&diagnose(&idle, &two, &[])), ["REVIEWER_RANK_UNSATISFIABLE"]);
+    idle.members[1].position_id = Some("pos_0000000000000009".into());
+    assert_eq!(codes(&diagnose(&idle, &two, &[])), ["POSITION_LOST"]);
     level.rules.reviewer_outranks = false;
     assert_eq!(codes(&diagnose(&level, &two, &[])), Vec::<String>::new());
 
@@ -305,6 +440,25 @@ fn each_finding_has_its_case() {
     let lone = company(downwards, json!([member("claude", Some("pos.gm"), None), member("codex", Some("pos.manager"), None)]));
     let found = diagnose(&lone, &two, &[]);
     assert_eq!((codes(&found), &found[0]["agentIds"]), (vec!["SUBTREE_EMPTY".to_string()], &json!(["claude"])));
+
+    // A position that is not there: its holder counts for nothing, and is named.
+    let mut lost = fine.clone();
+    lost.members[1].position_id = Some("pos_0000000000000009".into());
+    let found = diagnose(&lost, &two, &[Supervised { session_id: "s1".into(), agent_id: "codex".into() }]);
+    let nobody = ["CURRENT_SUPERVISOR_NOT_ELIGIBLE", "NO_EXECUTOR_FOR_ROLE", "NO_EXECUTOR_FOR_ROLE", "POSITION_LOST"];
+    assert_eq!(
+        (codes(&found), &found[3]["agentIds"], &found[3]["severity"]),
+        (nobody.map(String::from).to_vec(), &json!(["codex"]), &json!("error"))
+    );
+
+    // A tool this version does not have: only told, by the position's name.
+    let mut tools = fine.clone();
+    tools.positions[0].grants.mcp_tools = Some(vec!["find_symbol".into(), "read_minds".into()]);
+    tools.positions[1].grants.mcp_tools = Some(vec!["find_symbol".into()]);
+    let found = diagnose(&tools, &two, &[]);
+    assert_eq!((codes(&found), &found[0]["severity"]), (vec!["UNKNOWN_MCP_TOOL".to_string()], &json!("warn")));
+    let message = found[0]["message"].as_str().unwrap();
+    assert!(message.contains(&tools.positions[0].name) && !message.contains(&tools.positions[1].name), "{message}");
 
     // A row or a superior nobody knows any more; the user is no member.
     let gone = company(off, json!([member("claude", Some("pos.gm"), Some("~user")), member("old", None, Some("older"))]));
@@ -596,4 +750,52 @@ async fn no_request_without_a_list_changes_a_stored_multiplier() {
         assert_eq!(status, StatusCode::OK, "round {round}: {answer}");
     }
     assert!(refused > 100 && saved > 100 && anew > 50, "{refused} {saved} {anew}");
+}
+
+/// The code of the click on `关掉限制`, or of the one on `修好开关并关掉限制`.
+async fn click(state: &Shared, repair: Option<&str>) -> Option<&'static str> {
+    let query = SwitchOffQuery { repair: repair.map(str::to_string) };
+    routes::switch_off(axum::extract::State(state.clone()), axum::extract::Query(query)).await.err().map(|error| error.code.unwrap())
+}
+
+// A save that could not switch the limits off tells the way out, and only the question for it sets anything aside.
+#[tokio::test]
+async fn a_switch_that_takes_no_writing_is_told_by_the_save_and_mended_only_when_asked_for() {
+    let (_dir, state) = test_state("org-switch-routes");
+    sql(&state, "UPDATE org_settings SET enforced = 1").await;
+    sql(&state, "CREATE TRIGGER t BEFORE UPDATE ON org_settings BEGIN SELECT RAISE(ABORT, 'x'); END").await;
+    let mut body = request(&state).await;
+    body["enforced"] = json!(false);
+    let error = edit(&state, body.to_string().as_bytes(), true).await.unwrap_err();
+    assert_eq!((error.status, error.code), (StatusCode::CONFLICT, Some("ORG_SWITCH_DAMAGED")), "{}", error.message);
+
+    // As the page finds it, it is a position that is gone.
+    let gone = "PRAGMA foreign_keys = OFF;
+        INSERT INTO org_members (agent_id, position_id, limits_json, created_at, updated_at) VALUES ('codex', 'pos.gone', '{}', 1, 1)";
+    state.db.call(move |conn| Ok(conn.execute_batch(gone)?)).await.unwrap();
+    for repair in [None, Some("false")] {
+        assert_eq!(click(&state, repair).await, Some("ORG_SWITCH_DAMAGED"), "{repair:?}");
+        assert!(stored(&state).await.draft.enforced);
+    }
+    assert_eq!(click(&state, Some("yes")).await, Some("INVALID_ORG"));
+    assert!(stored(&state).await.draft.enforced);
+    assert_eq!(click(&state, Some("true")).await, None);
+    assert!(!stored(&state).await.draft.enforced);
+}
+
+// Who could be another member may do nothing, so the check counts on neither of them.
+#[test]
+fn nobody_counts_on_members_who_cannot_be_told_apart() {
+    let org = store::load(&crate::util::test_conn("org-check-twins")).unwrap().draft;
+    let codes = |ids: &[&str]| -> Vec<String> {
+        let agents: Vec<Agent> = ids.iter().map(|id| agent(id)).collect();
+        let sessions = [Supervised { session_id: "s".into(), agent_id: ids[0].into() }];
+        diagnose(&org, &agents, &sessions).iter().map(|d| d["code"].as_str().unwrap().to_string()).collect()
+    };
+    assert_eq!(codes(&["qwen", "codex"]), [""; 0]);
+    let twins = codes(&["qwen", "Qwen"]);
+    for code in ["NO_SUPERVISOR_ELIGIBLE", "CURRENT_SUPERVISOR_NOT_ELIGIBLE", "NO_REVIEWER_PATH", "NO_EXECUTOR_FOR_ROLE", "MEMBER_ID_CLASH"]
+    {
+        assert!(twins.iter().any(|c| c == code), "{code}: {twins:?}");
+    }
 }

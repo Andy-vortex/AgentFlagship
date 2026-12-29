@@ -1,4 +1,5 @@
 use super::*;
+use crate::util::seed::Seed;
 
 /// What a command of a test's own printed.
 async fn git(cwd: &Path, args: &[&str]) -> R<String> {
@@ -14,18 +15,22 @@ async fn head(cwd: &Path) -> R<String> {
 }
 
 async fn repo() -> util::TestDir {
+    static SEED: Seed = Seed::new();
     let dir = util::test_dir("git-run");
-    for args in [
-        vec!["init", "-q", "-b", "main"],
-        vec!["config", "user.email", "test@example.invalid"],
-        vec!["config", "user.name", "test"],
-        vec!["config", "commit.gpgsign", "false"],
-    ] {
-        git(&dir, &args).await.unwrap();
-    }
-    std::fs::write(dir.join("a.txt"), "a\n").unwrap();
-    git(&dir, &["add", "."]).await.unwrap();
-    git(&dir, &["commit", "-qm", "init"]).await.unwrap();
+    let make = async |dir: &Path| {
+        for args in [
+            vec!["init", "-q", "-b", "main"],
+            vec!["config", "user.email", "test@example.invalid"],
+            vec!["config", "user.name", "test"],
+            vec!["config", "commit.gpgsign", "false"],
+        ] {
+            git(dir, &args).await.unwrap();
+        }
+        std::fs::write(dir.join("a.txt"), "a\n").unwrap();
+        git(dir, &["add", "."]).await.unwrap();
+        git(dir, &["commit", "-qm", "init"]).await.unwrap();
+    };
+    SEED.copy_to(&dir, make).await;
     dir
 }
 
@@ -234,18 +239,21 @@ impl GitFixture {
         let root = util::test_dir(label);
         let scratch = root.to_path_buf();
         let workspace = scratch.join("repo");
-        std::fs::create_dir_all(&workspace).unwrap();
-        for args in [
-            vec!["init", "-q", "-b", "main"],
-            vec!["config", "core.autocrlf", "false"],
-            vec!["config", "core.eol", "lf"],
-            vec!["config", "user.name", "AgentOffice Test"],
-            vec!["config", "user.email", "agentoffice@example.test"],
-            vec!["config", "commit.gpgsign", "false"],
-        ] {
-            git(&workspace, &args).await.unwrap();
-        }
-        let initial = commit_file(&workspace, "base.txt", "original\n").await;
+        static SEED: Seed<String> = Seed::new();
+        let make = async |workspace: &Path| {
+            for args in [
+                vec!["init", "-q", "-b", "main"],
+                vec!["config", "core.autocrlf", "false"],
+                vec!["config", "core.eol", "lf"],
+                vec!["config", "user.name", "AgentOffice Test"],
+                vec!["config", "user.email", "agentoffice@example.test"],
+                vec!["config", "commit.gpgsign", "false"],
+            ] {
+                git(workspace, &args).await.unwrap();
+            }
+            commit_file(workspace, "base.txt", "original\n").await
+        };
+        let initial = SEED.copy_to(&workspace, make).await;
         Self { _root: root, scratch, workspace, initial }
     }
 

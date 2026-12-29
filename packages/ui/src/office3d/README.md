@@ -22,7 +22,8 @@
 | `logic/furnitureGrid.ts`、`logic/companyFurniture.ts` | 「布置办公室」的格子版：公司家具按格子摆的校验、旧版存法的读和删、要画的件。 |
 | `logic/layoutShown.ts`、`logic/putAwayTries.ts`、`logic/legacyPlacements.ts` | 内核里的摆放加上还没搬完的旧摆放、没存上时怎么说；被扩建或设施压住的家具收回仓库；把旧版存在 3D 设置里的摆放逐件搬进内核。 |
 | `logic/storageFilter.ts`、`logic/decorChoices.ts` | 布置面板的仓库搜索、分类和分组；装修页每个位置能选什么。 |
-| `logic/wardrobe.ts` | 换装：每个位置已拥有、正穿着、可试穿的东西。 |
+| `logic/wardrobe.ts` | 换装：每个位置已拥有、正穿着、可试穿的东西；查找和筛选、整套、方向键在格子里怎么走、读屏说什么。 |
+| `logic/aids.ts` | 辅具（轮椅、手杖、盲杖、肘拐、助听器）：名字，以及「用辅具的人怎么动」的判断：`isWheeled`、`isHandAid`、`wheeledSpot`；能不能做某个动作只看表 `MOVES`（用 `howTo` 问，`canHop` 也出自它），新动作没有自己的一行就编译不过。 |
 | `logic/idle.ts`、`logic/routine.ts`、`logic/habits.ts` | 歇着的人做什么：短走动的 30 秒时段表；一天的作息（午休、夜里打盹、下班前收拾、久坐伸懒腰）和用设施；八种小习惯。`logic/routineLog.ts` 记着谁在做什么。 |
 | `logic/facilities.ts`、`scene/facilityParts.ts` | 公司设施十组：站在哪、谁能用、怎么走过去；怎么画。 |
 | `logic/demoTeam.ts` | 只给截图用的替身团队（见文末）。 |
@@ -162,17 +163,32 @@
 - 两个模型包各自的 `colormap.png` 全局只留一份，按引用计数释放（`scene/sharedTextures.ts`）。气球每帧跟着手走，但始终朝上（`HeldItem.follow`）。
 - 世界资料加载好以后，`hooks/useWorldLooks.ts` 把所有成员资料和目录交给 `setWorldLooks`，之后每次变化都再交一次；换装是乐观更新，内核拒绝时人会换回原来的样子。
 - 换装（工具栏「换装」）：选一位成员，镜头推近到这个人（借 `CameraRig` 现有的 `focusId`，不改它）；点已拥有的就穿上，再点一次换回默认。没买的可以「试穿」：只改画面（`setLookPreview`），不写进任何数据，关掉面板就没了。
+- 换装面板左边一列图标（人物、整套、各个槽位、辅具），右边三列格子（`ui/WardrobeGrid.tsx`）；每一列、每一块格子只占一个 Tab 位，里面用方向键走。输入文字时在所有槽位里找；「已有 / 还没有」筛选。已有的格子是实线，没买的是虚线加价格，点一下就试穿。整套（目录的 `sets`）可以一次试穿全部；「穿上整套」把已有的一件件换上，逐件报结果，缺的提示去买，不代买、不打折，也不记任何东西。Esc 或关闭后焦点回到打开它的地方。正在给谁换，坐在工位上只看得到背影的人就走到白板和沙发之间的空地、转过来给你看，镜头也跟过去（`dressingSpot`）；关掉面板再走回去。
+- 辅具是免费的外观，存在成员资料的 `aid`，只有这里能选；派工、规划、复核都不读它。别处要知道一个人用不用辅具，读 `memberAid(id)` / `useMemberAid(id)`（`hooks/useMemberProfile.ts`），怎么动问 `logic/aids.ts`。坐轮椅的人一直坐着：用模型自带的 `wheelchair-*` 动作，走路是推轮椅，庆祝举手、点头，不跳，在工位和桌边占椅子的位置，在沙发前停下。拄拐的人站着时左手不离拐、脚不离地：欢呼是举右手挥，加两下点头；不上跑步机和吊椅，在小睡舱里坐着打盹。每种动作配每种辅具都在真模型上量过（`test/office3d/aidMoves.test.ts`）。轮椅、手杖和卫衣都并进身体的几何（`scene/bodyParts.ts`、`scene/aids.ts`、`scene/hoodie.ts`），不多一次绘制，也不多一个着色程序。
+- 花纹上衣和下装（条纹、波点、格子、渐变）和纯色共用一个着色程序，图案和颜色按人写参数（`scene/dress.ts`）。
 - 内核收九个槽位：上面五个，加手持、椅子、显示器、桌面。后四个在换装里只有「有东西可换」（目录在卖，或成员已经有）时才出现；界面还画不出的件照样能换上，写明先显示默认样子。
-- 商店（工具栏「商店」，或顶栏钱包里的「去商店」）是 3D 右侧 360 宽的面板；视图窄于 900 时盖在房间上，镜头不让位（换装、试穿时例外：人站在面板旁边露出来的地方）。没买的衣服可以「试穿」、装修可以「看看效果」（`logic/itemPreview.ts`、`hooks/useRoomDecor.ts`），只改画面；装修买到后能直接「现在换上」。价格、余额、能不能买都以内核为准。
+- 商店（工具栏「商店」，或顶栏钱包里的「去商店」）是 3D 右侧 360 宽的面板；视图窄于 900 时盖在房间上，镜头不让位（换装、试穿、看看摆哪时例外：人和那块地方在面板旁边露出来的地方）。没买的衣服可以「试穿」、装修可以「看看效果」（`logic/itemPreview.ts`、`hooks/useRoomDecor.ts`），家具可以「看看摆哪」（`logic/placePreview.ts`、`hooks/usePlacePreview.ts`：画在现在点「摆上」会先放的格子上，四角有框、头上有箭头，镜头移过去；不看了就回到原来的区或默认视角，自己动过镜头就不动它），只改画面，不买也不存；装修买到后能直接「现在换上」。价格、余额、能不能买都以内核为准。
 - 商店找东西（`components/world/shopFilter.ts`、`ShopFilters.tsx`、`ShopList.tsx`、`ShopSets.tsx`）：顶上一直有搜索（`/` 跳过去，别的分类里也有的会给按钮），「筛选」里有买得起、还没有的、已拥有、应季、往季、套装和排序。「买得起」「已拥有」只看内核给的价格、余额和物品，界面不另算。过季的收在「往季」，灰着写「几月再来」，搜得到、不能买。长列表只画看得见的几行和正在操作的那件；方向键在商品之间走，回车购买。右上角可以展开成 720 宽（一行 3 格，筛选在左边）；视图窄于 1100 时试穿会先收回窄版，免得挡住人。目录里有套装时标题旁出现「套装」：进度、逐件买（没有整套价）、整套试穿。
 - 世界没准备好（内核没有世界接口，或还在加载、加载失败）时，商店和换装两个按钮都不出现，「布置办公室」也只有自带小物件和灯。
 
-测试和截图时可以在页面打开前设 `window.__AO_OFFICE3D_LOOKS__`：一个数组，每项 `{ agentId, characterKey?, equipment?: { top|bottom|head|face|hand|desk: 外观键 或 { assetKey } } }`，例如 `[{ agentId: 'claude', characterKey: 'character.female-b.default', equipment: { head: 'head.cap.blue', desk: 'desk.duck.yellow' } }]`。只在世界资料还没加载时生效（加载后以世界资料为准），最多读 64 项，别的内容忽略；不存、不发、不影响任何设置。
+测试和截图时可以在页面打开前设 `window.__AO_OFFICE3D_LOOKS__`：一个数组，每项 `{ agentId, characterKey?, aid?, equipment?: { top|bottom|head|face|hand|desk: 外观键 或 { assetKey } } }`，例如 `[{ agentId: 'claude', characterKey: 'character.female-b.default', equipment: { head: 'head.cap.blue', desk: 'desk.duck.yellow' } }]`。只在世界资料还没加载时生效（加载后以世界资料为准），最多读 64 项，别的内容忽略；不存、不发、不影响任何设置。
 
 职位（`logic/positions.ts`）只决定坐哪张工位（职级 1–2 坐高管室或第一排，3–4 坐每排最左）、名片和列表里的头衔、工牌的形状和颜色；名牌仍是名字和状态两行，有职位的人名字前多一个小图形（和胸前工牌同一个），没有职位的人和以前一样。0 级办公室不会因为头衔多出工位排。测试时在页面打开前设 `window.__AO_ORG_FIXTURE__ = 'demo'`，用页面自带的假组织架构。
 
+### 小动作（SW-F）
+
+- 什么时候做：`logic/gestureCues.ts`（纯函数，只看成员前后两次的状态和发薪记录，人数和间隔都有上限）；由 `hooks/useGestures.ts` 播放。
+- 还在等的人：`logic/waitingCues.ts`。一阵一阵地来：几个人在 3.4 秒内挥手或看过去，然后停到满 1 分钟，停的时候不请求新帧；2 分钟没有碰鼠标键盘就改成 4 分钟一阵，回来后恢复。这几种动作每秒只画 30 帧。出错的人不挥手，是低头再抬头、手挠头（`sorry`），嘴角朝下、眉毛皱起（`scene/worriedFace.ts`，改在头的几何体里，不多一次 draw call）。
+- 睡着的人闭眼：`scene/closedEyes.ts`，两条中间微微下弯的线，每个人自己的骨架多两根骨头，把眼睛原来的八个角上下挪，头的几何体还是大家共用一份，所以谁睡着都不多三角形、draw call、几何体和着色程序。睡着 = 坐着，而且日程（`logic/routine.ts`）给的 `act` 是 `nap` 或 `doze`；走路、做动作、欢呼时睁眼，减少动态时也闭眼。眼睛和名牌上的 Zz 用同一个判断（`scene/acts.ts` 的 `asleepInPicture`）：站着的人不闭眼，也没有 Zz；睡着的人起身或做动作的那一会儿由场景告诉视图（`SceneRuntime.stirs`），Zz 跟着收起。
+- 做完和返工：人先在工位上站起来、转向镜头做动作，椅子往后滚开（`DeskPlace.chairBack`、`instancing.ts` 的 `rollChairs`），人走开后椅子再推回去；返工的人做完坐回去。人还在椅子的路上时椅子等着（画面很慢时人走得比时钟慢）。成员自己买的椅子也这样滚：它和别的装备是同一个网格，滚的时候只挪它自己的那几个角，不多一次 draw call。`ScenePerson.seatFixed`：座位不能动的人（轮椅）原地做动作，椅子不滚，人不离地，也不弯膝盖；`Office3DView.tsx` 给坐轮椅的人设上。拄拐的人左手在拐杖上，动作和文件夹都用右手。
+- 怎么做：`scene/gestures.ts`（一次性的）、`scene/acts.ts`（持续的，`ScenePerson.act`）、`scene/personBody.ts`（每帧叠在片段上）、`scene/sweat.ts`（汗滴）。汗滴和交接的文件夹各合成一次 draw call，不管有几个（`scene/hanging.ts`：每个是一个实例，画之前按骨头算位置）。模型没有肘关节、头很大，手臂用方向给，`gestures.test.ts` 会量手有没有进到头里。
+- 画面很慢时：动作按时钟走，不按帧数走（`personBody.ts`），所以每秒只有两三帧时动作也在人离开之前做完；停了一阵再画的第一帧最多往前走 0.1 秒，动作不会一上来就在半截。要提前走开的人（`LEAVE_SECONDS`）手在 0.25 秒内放下，不会从一帧到下一帧突然没了。
+- 暂停、只做了一部分的任务（`isHalted`，`ScenePerson.halted`）：不打字、不跟着点头、不挽袖子；正在挽的就放下，人坐回去。继续时不算新的返工，不再摇头、不再挽袖子。
+- 减少动态效果：都不播，汗滴停在脸侧，其余只剩名牌图标、气泡图标和离线的“…”。
+- 截图开关：`window.__AO_OFFICE3D_CUES__ = [{ id, cue, to?, afterMs }]`，`cue` 是 `pump | cheer | stretch | sleeves | wave | sorry | hop | nod | glance | sweat`。
+- 测试开关：页面里先设 `window.__AO_OFFICE3D_GESTURE_LOG__ = []`，谁真的开始做动作就记一条 `{ id, what }`（还有 `worried` / `smiling`、`eyes-shut` / `eyes-open`，以及椅子停下时的位置：`chair:<成员>` 记 `in` / `seat` / `back`）；不设就什么都不记。
 工牌（`scene/chestBadge.ts`、`scene/ChestBadges.tsx`）：有职位的人胸前挂一张，和权限无关。职位靠上面的白色图形认，颜色只是帮衬：内置五级各一种（尖顶、菱形、三道杠、两道杠、一道杠），自己建的职位另有 16 种；每个职位的图形号由内核分配并存着（`OrgPosition.badgeShape`，同一家公司里两两不同，改名、换色、增删别的职位都不变，删掉的职位的号可以再用），自建职位超过 16 个后图形再用一遍、改成白底彩色。号对应什么图形在 `org/badgeShapes.ts`，名牌、名片和各页面的小图形也用它。全屋的工牌是一个实例化网格（一次绘制，不投阴影；近处每人 4–6 个小方片，远处去掉挂绳、牌子放大），没人有职位就不画。衣服前沿按每个人物模型量出来，新人物不用另外对位置；矩阵在渲染器更新场景矩阵时才算，所以跟得上当帧的动作。
 
 名片上的「骨干 · 完成 57 个任务」和别着的徽章在 `components/world/MemberGrowthLine.tsx`，点开是成员资料的「成长」页。
 
-截图脚本还可以在页面打开前设 `window.__AO_OFFICE3D_TEAM__ = 8`（0–20 的整数），让 3D 视图画一组替身成员，用来看 2、8、12、20 人的房间。性能脚本 `scripts/verify-office3d-perf.mjs` 另设 `window.__AO_OFFICE3D_BENCH__ = true`：画布每帧都渲染、不再自动降画质，并在 `window.__AO_OFFICE3D_STATS__.frame` 里写上一帧的 draw call（主通道、阴影通道分开）、三角形、几何体、贴图、program 数，在 `gpuBytesEstimate` 里写显存估算；上限见 `scripts/office3d-budget.json`。不设时这些都不运行。脚本还在同一套上限下量最坏情形（20 人各穿最重的一套、每人都不同、最重的装修、两者一起，L0、L3、L5、L6，再摆满目录里每种家具；外加推近，沿途每一帧取最高值），以及“住满了”的 L6（另加十组设施、80 件家具和几位正在用设施的成员；只有三角形按 `crowded` 一行放到 90,000，其余上限不变），并在全员换装 30 次、换装修 30 次后核对资源数和原来完全一样；还让“住满了”的 L6 一直开着，从中午到夜里再回来、降到最低画质再回来，这样来回 20 圈，每个状态都在同一套上限内，而且不留别的状态的 program（时间用 `window.__AO_OFFICE3D_CLOCK__`，画质用 `window.__AO_OFFICE3D_QUALITY__` = 0–3，后者只在性能模式下读）。它改了这些变量后在 `window` 上发 `ao-office3d-bench-change`，视图就重新读一遍（只在性能模式下监听）。这只是页面上的一个变量：内核、存储、网址里的内容都进不来，也不会写回任何设置；不设时不起作用。
+截图脚本还可以在页面打开前设 `window.__AO_OFFICE3D_TEAM__ = 8`（0–20 的整数），让 3D 视图画一组替身成员，用来看 2、8、12、20 人的房间。性能脚本 `scripts/verify-office3d-perf.mjs` 另设 `window.__AO_OFFICE3D_BENCH__ = true`：画布每帧都渲染、不再自动降画质，并在 `window.__AO_OFFICE3D_STATS__.frame` 里写上一帧的 draw call（主通道、阴影通道分开）、三角形、几何体、贴图、program 数，在 `gpuBytesEstimate` 里写显存估算；上限见 `scripts/office3d-budget.json`。不设时这些都不运行。脚本还在同一套上限下量最坏情形（20 人各穿最重的一套、每人都不同、最重的装修、两者一起，L0、L3、L5、L6，再摆满目录里每种家具；外加推近，沿途每一帧取最高值），以及“住满了”的 L6（另加十组设施、80 件家具和几位正在用设施的成员；只有三角形按 `crowded` 一行放到 90,000，其余上限不变），还有 L5、L6 摆满、人人有工牌时再加上能同时出现的全部小物件：6 滴汗和 2 份文件夹（少一样就不算量过；性能模式下汗滴不停顿，每一帧都在），并在全员换装 30 次、换装修 30 次后核对资源数和原来完全一样；还让“住满了”的 L6 一直开着，从中午到夜里再回来、降到最低画质再回来，这样来回 20 圈，每个状态都在同一套上限内，而且不留别的状态的 program（时间用 `window.__AO_OFFICE3D_CLOCK__`，画质用 `window.__AO_OFFICE3D_QUALITY__` = 0–3，后者只在性能模式下读）。它改了这些变量后在 `window` 上发 `ao-office3d-bench-change`，视图就重新读一遍（只在性能模式下监听）。这只是页面上的一个变量：内核、存储、网址里的内容都进不来，也不会写回任何设置；不设时不起作用。

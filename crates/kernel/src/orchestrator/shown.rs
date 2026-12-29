@@ -182,7 +182,8 @@ pub fn check_plan(state: &AppState, conn: &Connection, session: &Value, card: &V
     let tasks = yes.tasks.as_ref().map_or(&[][..], |chosen| chosen.tasks.as_slice());
     // The user saw it and says yes all the same: positions are changed where they are set, not by a yes.
     if let Some(limits) = now.limits.filter(|limits| !limits.is_empty()) {
-        let code = if limits.refused.is_empty() { NO_WORKERS_CODE } else { Code::AssignmentRefused.as_str() };
+        // What cannot be read is told as that: another member or position would not help.
+        let code = limits.unread.unwrap_or(if limits.refused.is_empty() { NO_WORKERS_CODE } else { Code::AssignmentRefused.as_str() });
         let why = format!("没有派工，方案还在等你批准。{}", limits.message(tasks));
         return Err(ApiError::conflict(why, Some(code)).with("refusals", limits.refused));
     }

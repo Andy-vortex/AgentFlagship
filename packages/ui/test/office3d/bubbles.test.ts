@@ -228,6 +228,8 @@ test('moods: one icon per mood; status moods reuse the status icons and draw no 
     celebrate: { icon: 'PartyPopper', chip: true, label: '庆祝' },
     hello: { icon: 'Hand', chip: true, label: '打招呼' },
     handoff: { icon: 'FolderOpen', chip: true, label: '交接' },
+    done: { icon: 'ThumbsUp', chip: false, label: '做完了' },
+    offline: { icon: 'Ellipsis', chip: true, label: '离线' },
   };
   assert.deepEqual(MOOD, expected);
 
@@ -520,3 +522,4 @@ test('layoutBubbles: when two bubbles would overlap, the earlier one stays and t
   assert.equal(res.has('b1'), true, 'earlier bubble stays');
   assert.equal(res.has('b2'), false, 'later overlapping bubble is dropped');
 });
+

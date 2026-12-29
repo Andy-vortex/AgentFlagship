@@ -5,12 +5,13 @@ import test from 'node:test';
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { FURNITURE_BY_ASSET_KEY } from '../../src/office3d/logic/catalogArt.ts';
-import { isMadeModel, SEASON_MODELS } from '../../src/office3d/logic/furniture.ts';
+import { FURNITURE_MODELS, isMadeModel, SEASON_MODELS } from '../../src/office3d/logic/furniture.ts';
 import { farIndex, FULL_WITHIN } from '../../src/office3d/scene/farFurniture.ts';
 import { bakedBatch, bakeModel, type PieceView } from '../../src/office3d/scene/instancing.ts';
 import { leanGeometry } from '../../src/office3d/scene/leanMesh.ts';
 import { madeScene } from '../../src/office3d/scene/madeFurniture.ts';
 import { farViewOf, mergePieces, quarterBatch } from '../../src/office3d/scene/placedFurniture.ts';
+import { leanRanges, type PlantRange } from '../../src/office3d/scene/sway.ts';
 
 async function lean(model: string): Promise<THREE.BufferGeometry> {
   if (isMadeModel(model)) return leanGeometry(bakeModel(madeScene(model), new THREE.Vector3()), model);
@@ -71,10 +72,10 @@ test('from far away every piece keeps its size and all its colours, and all of t
   assert.ok(after < before * 0.7, `${before} -> ${after}`);
 });
 
-test('a quarter draws the simple version until the camera comes near a piece, stays full a little longer, and throws the whole shadow', async () => {
+test('a square of the floor draws the simple version until the camera comes near a piece, stays full a little longer, and throws the whole shadow', async () => {
   const models = new Map<string, THREE.BufferGeometry>();
   for (const m of [SEASON_MODELS.pool, SEASON_MODELS.christmasTree]) models.set(m, await lean(m));
-  const pieces: PieceView[] = [...models.keys()].map((model, i) => ({ id: 'p' + i, model, at: { x: 1 + i * 3, y: 0, z: 1, rotationY: 90 }, scale: 1 }));
+  const pieces: PieceView[] = [...models.keys()].map((model, i) => ({ id: 'p' + i, model, at: { x: 1 + i * 1.2, y: 0, z: 1, rotationY: 90 }, scale: 1 }));
   const [merged] = mergePieces(pieces, models);
   const view = farViewOf(merged);
   // Each piece's simple version stands where the piece does.
@@ -118,7 +119,42 @@ test('a quarter draws the simple version until the camera comes near a piece, st
   batch.dispose();
 });
 
-test('the room draws every quarter that way: nothing else makes a mesh of placed furniture', () => {
+test('a square with a plant that sways is cut in every picture like one at rest, and the plant is never cut', async () => {
+  const models = new Map<string, THREE.BufferGeometry>();
+  for (const m of [SEASON_MODELS.christmasTree, FURNITURE_MODELS.pottedPlant]) models.set(m, await lean(m));
+  const pieces: PieceView[] = [...models.keys()].map((model, i) => ({ id: 'p' + i, model, at: { x: 1 + i, y: 0, z: 1, rotationY: 90 }, scale: 1 }));
+  const [merged] = mergePieces(pieces, models);
+  const plants = merged.userData.plants as readonly PlantRange[];
+  assert.equal(plants.length, 1);
+  const [{ start, count }] = plants;
+  const batch = quarterBatch(merged);
+  batch.setMatrices([new THREE.Matrix4()]);
+  const [{ geometry: g, material, onBeforeRender }] = batch.meshes;
+  const position = g.getAttribute('position') as THREE.BufferAttribute;
+  const rest = Float32Array.from(position.array);
+  const { length } = farViewOf(merged).index;
+  const camera = new THREE.PerspectiveCamera();
+  for (const [away, from, end] of [[4, length, g.index!.count], [30, 0, length]]) {
+    camera.position.set(1 + away * 0.6, away * 0.5, 1 + away * 0.6);
+    camera.updateMatrixWorld();
+    const ranges = Array.from({ length: 12 }, (_, i) => {
+      leanRanges(position, rest, plants, i / 3);
+      (onBeforeRender as unknown as (...a: unknown[]) => void)(null, null, camera, g, material, null);
+      const { start: first, count: n } = g.drawRange;
+      // The undersides at the end of the list are for the shadow only.
+      if (away > 10) for (let c = from; c < end; c++) {
+        const isPlant = g.index!.getX(c) >= start && g.index!.getX(c) < start + count;
+        assert.ok(!isPlant || (c >= first && c < first + n), 'a leaf is missing');
+      }
+      return `${first} ${n}`;
+    });
+    assert.equal(new Set(ranges).size, 1, `${away} m away: ${[...new Set(ranges)].join(', ')}`);
+    assert.ok(g.drawRange.count < end - from, 'what does not sway is cut');
+  }
+  batch.dispose();
+});
+
+test('the room draws every square that way: nothing else makes a mesh of placed furniture', () => {
   const source = readFileSync(new URL('../../src/office3d/scene/InstancedFurniture.tsx', import.meta.url), 'utf8');
   assert.match(source, /function PlacedQuarter\([^]*?quarterBatch\(geometry\)[^]*?<primitive object=\{batch\.object\} \/>/);
   assert.match(source, /mergePieces\([^]*?geometries\.map\(g => <PlacedQuarter key=\{g\.uuid\} geometry=\{g\} sway=\{sway\} \/>\)/);

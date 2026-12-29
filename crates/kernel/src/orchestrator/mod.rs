@@ -133,6 +133,8 @@ mod recovery_questions_tests;
 #[cfg(test)]
 mod shown_tests;
 #[cfg(test)]
+mod skill_gate_tests;
+#[cfg(test)]
 mod take_back_tests;
 
 use std::collections::HashMap;

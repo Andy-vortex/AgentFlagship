@@ -371,6 +371,10 @@ impl Registry {
         lock(&self.runs).get(run_id).cloned()
     }
 
+    pub fn run_id_of_thread(&self, thread_id: &str) -> Option<String> {
+        lock(&self.thread_runs).get(thread_id).cloned()
+    }
+
     pub fn run_of_thread(&self, thread_id: &str) -> Option<(RunRef, Arc<RunCtl>)> {
         let id = lock(&self.thread_runs).get(thread_id).cloned()?;
         self.run(&id)

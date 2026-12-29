@@ -4,7 +4,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test, { type TestContext } from 'node:test';
-import { createElement } from 'react';
+import { createElement, type ReactNode } from 'react';
 import * as THREE from 'three';
 import type { LedgerEntry, OwnedItem, WorldCatalog } from '@agent-office/shared';
 import { mountScene } from '../fixtures/mountScene.ts';
@@ -14,8 +14,10 @@ import { planOffice } from '../../src/office3d/logic/officePlan.ts';
 import { localDay } from '../../src/office3d/logic/petRoster.ts';
 import { PAYDAY_MS, PET_REGISTRY, onFloor, petCorner, petFloor, petGoals, petHomes, type Pet, type PetGoal, type PetKind, type PetPerson } from '../../src/office3d/logic/pets.ts';
 import { onStroke } from '../../src/office3d/logic/petStroke.ts';
+import { FRAME_ORDER } from '../../src/office3d/scene/frameOrder.ts';
 import type { PetAnchor, PetsProps } from '../../src/office3d/scene/Pets.tsx';
 
+const { useFrame } = await import('@react-three/fiber');
 const { Pets } = await import('../../src/office3d/scene/Pets.tsx');
 const { SceneContext, SceneRuntime } = await import('../../src/office3d/scene/sceneContext.ts');
 const { usePets } = await import('../../src/office3d/hooks/usePets.ts');
@@ -41,7 +43,7 @@ const people: PetPerson[] = [...layout.spots].map(([id, spot]) => ({ id, spot })
 const floor = petFloor(layout.plan);
 
 /** The pets in a scene with these people; `at` is where their bodies are and may be changed between frames. */
-async function scene(t: TestContext, props: Partial<PetsProps> & Pick<PetsProps, 'pets' | 'goals'>) {
+async function scene(t: TestContext, props: Partial<PetsProps> & Pick<PetsProps, 'pets' | 'goals'>, beside: (runtime: InstanceType<typeof SceneRuntime>) => ReactNode = () => null) {
   const runtime = new SceneRuntime(null as never, false);
   const at = new Map(people.map(p => {
     const group = new THREE.Group();
@@ -55,7 +57,7 @@ async function scene(t: TestContext, props: Partial<PetsProps> & Pick<PetsProps,
   camera.updateMatrixWorld();
   let anchors: readonly PetAnchor[] = [];
   const all: PetsProps = { homes: new Map(), floor, people, lovers: new Set(), still: false, onHover: () => {}, onAnchors: a => { anchors = a; }, ...props };
-  const element = (p: PetsProps) => createElement(SceneContext.Provider, { value: runtime }, createElement(Pets, p));
+  const element = (p: PetsProps) => createElement(SceneContext.Provider, { value: runtime }, createElement(Pets, p), beside(runtime));
   const mounted = await mountScene(element(all), { width: 800, height: 600, camera });
   after(t, () => mounted.unmount());
   return {
@@ -84,6 +86,30 @@ test('in the scene a follower goes by where its person is at this moment, not by
   await s.play(12);
   assert.ok(far(s.pet('dog'), s.at.get(person.id)!) < 0.9, `it waits beside them, ${far(s.pet('dog'), s.at.get(person.id)!)}`);
   assert.ok(far(s.pet('dog'), to) > 2, 'and has not run on to their place');
+});
+
+test('a pet that is new or goes home at once is there before it is decided who is near in that frame', async t => {
+  const pets: Pet[] = [{ id: 'dog', kind: 'shiba' }];
+  const { x, fromZ, toZ } = layout.plan.corridor;
+  const goal = (z: number, name: string): PetGoal => ({ x, y: 0, z, heading: 0, act: 'sit', why: 'stroll', name });
+  /** Where it is when it is decided who is near, and where it is drawn. */
+  const seen: Array<{ x: number; z: number }> = [];
+  const Decides = ({ runtime }: { runtime: InstanceType<typeof SceneRuntime> }) => {
+    useFrame(() => { seen.push({ ...runtime.ornaments.get('pet:dog')! }); }, FRAME_ORDER.detail);
+    return null;
+  };
+  const s = await scene(t, { pets, goals: new Map([['dog', goal(fromZ + 0.4, 'here')]]) }, runtime => createElement(Decides, { runtime }));
+  seen.length = 0;
+  await s.play(0.05, 0.05);
+  assert.ok(seen.length > 0 && far(seen[0], s.pet('dog')) < 1e-6, 'new');
+  await s.show({ goals: new Map([['dog', goal(toZ - 0.4, 'there')]]) });
+  await s.play(1);
+  assert.ok(far(s.pet('dog'), { x, z: toZ - 0.4 }) > 0.5, 'still on its way');
+  await s.show({ goals: new Map([['dog', goal(fromZ + 0.4, 'home')]]), still: true });
+  seen.length = 0;
+  await s.play(0.05, 0.05);
+  assert.ok(far(s.pet('dog'), { x, z: fromZ + 0.4 }) < 1e-6, 'home');
+  assert.ok(far(seen[0], s.pet('dog')) < 1e-6, `it is ${far(seen[0], s.pet('dog'))} away from where it is drawn`);
 });
 
 test('in the scene a member who is mad about pets strokes one when it comes, and again only after it was away', async t => {

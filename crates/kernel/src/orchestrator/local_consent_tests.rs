@@ -2,7 +2,7 @@
 
 use serde_json::{Value, json};
 
-use super::local_run_tests::{Fixture, files, git, proposal};
+use super::local_run_tests::{Fixture, files, git, git_repo, proposal};
 use super::plans::{UserRequest, propose};
 use super::{approve, chat, shown, stages};
 use crate::local::work;
@@ -32,18 +32,7 @@ impl Fixture {
 
     /// The session is on a Git project from now on.
     pub(super) async fn on_git(&self, label: &str) -> TestDir {
-        let dir = test_dir(label);
-        std::fs::write(dir.join("说明.txt"), "a\n").unwrap();
-        for args in [
-            &["init", "-q", "-b", "main"][..],
-            &["config", "user.name", "T"],
-            &["config", "user.email", "t@example.invalid"],
-            &["config", "commit.gpgsign", "false"],
-            &["add", "."],
-            &["commit", "-q", "-m", "first"],
-        ] {
-            git(&dir, args).await;
-        }
+        let dir = git_repo(label).await;
         let (sid, folder) = (self.session.clone(), dir.to_string_lossy().into_owned());
         self.state
             .db

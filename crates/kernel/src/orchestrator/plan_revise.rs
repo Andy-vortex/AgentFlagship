@@ -119,7 +119,7 @@ async fn plan_again(state: &Shared, session_id: &str, req: CardRequest) -> Resul
     let memories = state.db.call(move |conn| repo::list_memories(conn, Some(&ws))).await.map_err(msg)?;
     let agents = state.agents(Some(supervisor.clone())).await.map_err(msg)?;
     let text = format!("{goal}\n{raw_feedback}");
-    let skills = super::skill_use::project_skills(state, &workspace).await;
+    let skills = super::skill_use::member_skills(state, &workspace, &supervisor, None).await;
     let matched = super::skill_use::match_skill(&skills, &text, old_plan["skillName"].as_str());
     super::skill_use::record_use(state, session_id, &workspace, matched.as_slice()).await;
     let assessment = complexity::assess(&complexity::Input {
@@ -140,7 +140,8 @@ async fn plan_again(state: &Shared, session_id: &str, req: CardRequest) -> Resul
     } else {
         Vec::new()
     };
-    let routes = routing_for(state, session_id, &supervisor, &agents, assessment.level, None).await?;
+    let chosen = super::skill_use::keys(matched.iter().chain(&prerequisites));
+    let routes = routing_for(state, session_id, &supervisor, &agents, assessment.level, None, &chosen).await?;
     let session_memory = super::memory::session_block(
         state,
         session_id,
@@ -209,7 +210,7 @@ async fn plan_again(state: &Shared, session_id: &str, req: CardRequest) -> Resul
     if !planned.diagnostics.is_empty() {
         payload.insert("planningDiagnostics".into(), json!(planned.diagnostics));
     }
-    let skill = matched.as_ref().map(|k| k.name.clone()).or_else(|| old_plan["skillName"].as_str().map(str::to_string));
+    let skill = super::skill_use::named_again(state, matched.as_ref(), old_plan["skillName"].as_str()).await;
     if let Some(skill) = &skill {
         payload.insert("skillName".into(), json!(skill));
     }
@@ -240,11 +241,11 @@ async fn plan_again(state: &Shared, session_id: &str, req: CardRequest) -> Resul
         };
         let card = store::update_message(tx, &placeholder_id, patch)?;
         let session = store::set_status(tx, &sid, "AWAITING_PLAN_APPROVAL", None)?;
-        Ok(Stored::InTime(card.unwrap_or_default(), session))
+        Ok(Stored::InTime(card.unwrap_or_default(), session, None))
     });
     let (card, session) =
         match stored.await.map_err(|e| if e.code == Some(STORED_LATER) { Failed::Kept(e.message) } else { Failed::Said(e.message) })? {
-            Stored::InTime(card, session) => (card, session),
+            Stored::InTime(card, session, _) => (card, session),
             Stored::AfterStop(done, session) => {
                 tell_after_stop(state, &done, session, &supervisor).await;
                 return Ok(());
