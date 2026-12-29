@@ -11,10 +11,16 @@ import { Dialog } from './Dialog';
  */
 export const READ_FIRST_MS = 1000;
 
-/** Whether a press is an answer: the question has been on the screen for READ_FIRST_MS, and the press began after that. */
+/**
+ * Whether a press is an answer: the question has been on the screen for READ_FIRST_MS, and the press began after that. It
+ * began when the finger, the button or the key went down, and nothing that comes later begins it anew: of a finger that
+ * goes up, a browser tells `mousedown` only then.
+ */
 function useReadFirst() {
   const [ready, setReady] = useState(false);
   const early = useRef(false);
+  /** What is down now, by its pointer or key, and whether it went down too early; `null`: not on one of the buttons. */
+  const down = useRef(new Map<number | string, boolean | null>());
   useEffect(() => {
     let timer: ReturnType<typeof setTimeout> | undefined;
     // In a window that nobody sees it is not shown.
@@ -24,15 +30,34 @@ function useReadFirst() {
     };
     begin();
     document.addEventListener('visibilitychange', begin);
-    return () => { clearTimeout(timer); document.removeEventListener('visibilitychange', begin); };
+    const elsewhere = (e: PointerEvent) => { down.current.set(e.pointerId, null); }; // heard before the button is
+    // The click that follows is that of the pointer that went up. One that was down before the question came is too early.
+    const up = (e: PointerEvent) => {
+      const was = down.current.get(e.pointerId);
+      if (was !== null) early.current = was ?? true;
+      down.current.delete(e.pointerId);
+    };
+    const cancel = (e: PointerEvent) => { down.current.delete(e.pointerId); };
+    window.addEventListener('pointerdown', elsewhere, true);
+    window.addEventListener('pointerup', up, true);
+    window.addEventListener('pointercancel', cancel, true);
+    return () => {
+      clearTimeout(timer);
+      document.removeEventListener('visibilitychange', begin);
+      window.removeEventListener('pointerdown', elsewhere, true);
+      window.removeEventListener('pointerup', up, true);
+      window.removeEventListener('pointercancel', cancel, true);
+    };
   }, []);
-  const pressed = () => { early.current = !ready; };
+  const pressed = (by: number | string) => { early.current = !ready; down.current.set(by, !ready); };
   const answers = (act: () => void) => ({
     'aria-disabled': !ready,
-    onPointerDown: pressed,
+    onPointerDown: (e: React.PointerEvent) => pressed(e.pointerId),
     // The focus stays on 先不删 as well.
-    onMouseDown: (e: React.MouseEvent) => { pressed(); if (!ready) e.preventDefault(); },
-    onKeyDown: (e: React.KeyboardEvent) => { if (e.repeat) early.current = true; else pressed(); },
+    onMouseDown: (e: React.MouseEvent) => { if (!ready) e.preventDefault(); },
+    onKeyDown: (e: React.KeyboardEvent) => { if (e.repeat) early.current = true; else pressed(e.key); },
+    // Of the space bar the click comes after this.
+    onKeyUp: (e: React.KeyboardEvent) => { early.current = down.current.get(e.key) ?? early.current; down.current.delete(e.key); },
     onClick: () => { if (ready && !early.current) act(); },
   });
   return { ready, answers };

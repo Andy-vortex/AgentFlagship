@@ -9,7 +9,8 @@ Checks, in this order (P3 of the small-world UI line):
   5. The members of a conversation left work that is nowhere else: nothing is deleted, a dialog names who left what, the
      focus is on 「先不删」 and Enter keeps it; when a file changes after the list was read, the yes is asked for again;
      then it goes, the branch stays, and the page says which. Of two that wait for an answer, the second click of a
-     double click on the button of the first does not agree to the second.
+     double click on the button of the first does not agree to the second. A finger that comes down on the button before
+     it takes anything, and goes up afterwards, agrees to nothing; one that comes down later does.
   6. Kernel gone (断网, the process is killed) when the window ends: the row comes back and the error bar says, in Chinese, which action
      failed and why; the original text is behind 「详情」; the bar can be closed.
 """
@@ -260,6 +261,44 @@ with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_
             expect(toast).to_have_count(0)
         assert all((dir / 'draft.txt').exists() for dir in pair)
         print('PASS a double click, or a key that is held, answers one question only', flush=True)
+
+        # A finger. The browser makes up the events of a mouse only when it goes up.
+        touch = page.context.new_cdp_session(page)
+        touch.send('Emulation.setTouchEmulationEnabled', {'enabled': True})
+        page.evaluate("addEventListener('click', e => { window.clickedOn = e.target.dataset.testid }, true)")
+        confirm = dialog.get_by_test_id('delete-confirm')
+
+        def finger(box=None):
+            points = [{'x': box['x'] + box['width'] / 2, 'y': box['y'] + box['height'] / 2}] if box else []
+            touch.send('Input.dispatchTouchEvent', {'type': 'touchStart' if box else 'touchEnd', 'touchPoints': points})
+
+        early = 0
+        for _ in range(12):
+            if early == 3:
+                break
+            row('先问的对话').click()
+            page.mouse.move(5, 5)
+            expect(dialog).to_be_visible(timeout=wait)
+            page.wait_for_timeout(500)  # held for long it would be no tap
+            finger(confirm.bounding_box())
+            in_time = confirm.get_attribute('aria-disabled') == 'true'  # else this machine was too slow
+            shown()
+            page.evaluate('window.clickedOn = null')
+            finger()
+            page.wait_for_function("window.clickedOn === 'delete-confirm'")
+            page.wait_for_timeout(200)
+            if in_time:
+                early += 1
+                expect(dialog).to_have_count(1)
+                expect(toast).to_have_count(0)
+                finger(confirm.bounding_box()); finger()  # one of its own is a yes
+            expect(dialog).to_have_count(0)
+            toast.get_by_test_id('undo-delete').click()
+            expect(toast).to_have_count(0)
+        assert early == 3, early
+        touch.send('Emulation.setTouchEmulationEnabled', {'enabled': False})
+        assert all((dir / 'draft.txt').exists() for dir in pair)
+        print('PASS a finger that came down too early agrees to nothing, 3 times', flush=True)
 
         # 6. Kernel gone while the delete waits.
         row('断网时删的对话').click()

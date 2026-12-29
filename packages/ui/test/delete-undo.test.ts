@@ -304,6 +304,19 @@ test('delete: it was being deleted and the kernel is silent → nobody says that
   assert.match(state().errorDetail.hint, /没能确认是否已经删除/);
 });
 
+test('delete: it answers again that it is being deleted → what is said is no longer that nobody knows', async () => {
+  says(null, true, 'silent', true, 'gone');
+  await state().deleteSession('b');
+  await pass(UNDO_DELETE_MS);
+  const silent = () => state().pendingDeletes.map((p: any) => !!p.silent);
+  await pass(RECHECK_DELETE_MS);
+  assert.deepEqual(silent(), [true]);
+  await pass(RECHECK_DELETE_MS);
+  assert.deepEqual(silent(), [false], 'it said that it deletes');
+  await pass(RECHECK_DELETE_MS);
+  assert.deepEqual([ids(), state().pendingDeletes], [['a', 'c'], []]);
+});
+
 test('delete: no answer, and the kernel says that it is not deleting → that is said, and it is asked again', async () => {
   says(null, false, 'gone');
   await state().deleteSession('b');

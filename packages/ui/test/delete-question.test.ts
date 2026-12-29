@@ -188,10 +188,93 @@ test('in a window that nobody sees the time to read does not pass', async () => 
     await look('visible');
     await user.mouse(must('delete-confirm'));
     assert.deepEqual([waiting(), agreed()], [1, []], 'only just shown');
+    // Out of sight again, the time does not go on, and what was shown before does not count.
+    await pause(READ_FIRST_MS / 2);
+    await look('hidden');
+    await read();
+    await user.mouse(must('delete-confirm'));
+    assert.deepEqual([waiting(), agreed()], [1, []], 'hidden again');
+    await look('visible');
+    await pause(READ_FIRST_MS / 2);
+    await user.mouse(must('delete-confirm'));
+    assert.deepEqual([waiting(), agreed()], [1, []], 'shown again for half the time');
     await read();
     await user.mouse(must('delete-confirm'));
     assert.deepEqual([waiting(), agreed()], [0, [['b', 's1']]]);
   } finally { await look('visible'); }
+});
+
+/** What a browser sends for a finger: it makes up the events of a mouse only when the finger goes up. */
+const finger = {
+  async down(at: PageElement, pointerId = 7) {
+    at.dispatchEvent(new PageEvent('pointerdown', { button: 0, pointerType: 'touch', pointerId }));
+    await settle();
+  },
+  async up(at: PageElement, from = at, pointerId = 7) {
+    from.dispatchEvent(new PageEvent('pointerup', { button: 0, pointerType: 'touch', pointerId }));
+    if (at.dispatchEvent(new PageEvent('mousedown', { detail: 1, button: 0 }))) at.focus();
+    at.dispatchEvent(new PageEvent('mouseup', { detail: 1, button: 0 }));
+    await user.mouseUp(at);
+  },
+};
+/** The question comes up now, and its buttons take nothing yet. */
+async function show() {
+  store.setState({ deleteQuestions: [] });
+  await settle();
+  document.querySelector('[id="opener"]')!.focus();
+  store.setState({ deleteQuestions: [{ id: 'b', title: '乙', left: left() }] });
+  await settle();
+}
+
+test('a finger that came down too early is too early, whenever it goes up', async () => {
+  await show();
+  for (const id of ['delete-confirm', 'delete-keep']) {
+    await finger.down(must(id));
+    if (id === 'delete-confirm') await read();
+    await finger.up(must(id));
+    assert.deepEqual([waiting(), agreed()], [1, []], id);
+    if (id === 'delete-confirm') await show();
+  }
+  await read();
+  await finger.down(must('delete-confirm'));
+  await finger.up(must('delete-confirm'));
+  assert.deepEqual([waiting(), agreed()], [0, [['b', 's1']]], 'a touch of its own is a yes');
+});
+
+test('a finger or a button that was down before the question came up does not answer it', async () => {
+  const opener = document.querySelector('[id="opener"]')!;
+  await finger.down(opener);
+  await show();
+  await read();
+  await finger.up(must('delete-confirm'), opener);
+  assert.deepEqual([waiting(), agreed()], [1, []]);
+});
+
+test('a press beside the buttons takes nothing from a click that has no press, as a screen reader makes it', async () => {
+  await show();
+  await finger.down(must('delete-members'));
+  await finger.up(must('delete-members'));
+  await read();
+  await user.mouseUp(must('delete-confirm'));
+  assert.deepEqual([waiting(), agreed()], [0, [['b', 's1']]]);
+});
+
+test('a second press does not make up for the first that came too early', async () => {
+  await show();
+  const confirm = must('delete-confirm');
+  await finger.down(confirm, 1);
+  await read();
+  await finger.down(confirm, 2);
+  await finger.up(confirm, confirm, 1);
+  assert.deepEqual([waiting(), agreed()], [1, []], 'two fingers');
+  document.querySelector('[id="opener"]')!.dispatchEvent(new PageEvent('pointercancel', { pointerType: 'touch', pointerId: 2 }));
+  await show();
+  must('delete-confirm').focus();
+  await user.down(' ');
+  await read();
+  await finger.down(must('delete-confirm'), 3);
+  await user.up(' ');
+  assert.deepEqual([waiting(), agreed()], [1, []], 'the space bar and a finger');
 });
 
 test('a folder that was not seen as a whole is not said to be empty, nor to go', async () => {
