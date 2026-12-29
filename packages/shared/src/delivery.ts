@@ -31,6 +31,8 @@ export interface DeliveryReceipt {
   verified: string[];
   canCheck: boolean;
   attention: boolean;
+  /** Tasks whose member stopped at its account's usage limit: their delivery may be half of it. */
+  unfinished?: string[];
   /**
    * A merge of it was begun and nobody knows that it came to an end: files in the project's folder may be half
    * done. Never to be shown with advice to save or commit what is there. Only while the result is not merged.
@@ -72,6 +74,8 @@ export interface WriteBack {
   kept?: string[];
   /** With `unfinished`: files that may have a member's content and are not put back yet. */
   notRestored?: string[];
+  /** With `unfinished`: not known to have stopped halfway; its end could not be confirmed or read, as the message says. */
+  unconfirmed?: boolean;
   /** Full paths of copies of what had to make room meanwhile. */
   rescued?: string[];
   completedAfterRestart?: boolean;

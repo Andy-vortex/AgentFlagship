@@ -4,6 +4,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
+import type { MemberAid } from '@agent-office/shared';
 import { FACILITY_IDS, facilitySpots } from '../../src/office3d/logic/facilities.ts';
 import {
   ENTER_DOOR_MS, PRINT_MS, WELCOME_MS, doorSpot, episodeEnd, episodeViews, handoffArrival, nextEpisodeChange, walkMs, withStops, type Episode,
@@ -129,17 +130,20 @@ test('facilities: used once they are there, every one of them; without them only
 });
 
 test('in a wheelchair: whatever is climbed on or lain down in is left to others, all the rest is used', () => {
-  const uses = (wheeled: boolean) => {
+  const uses = (aid: MemberAid | null) => {
     const found = new Set<string>();
     for (const hour of [9, 13, 16, 23]) for (const habit of HABITS) {
       const input = office(hour, { habit: habit.id });
-      for (const kind of done({ ...input, members: input.members.map(m => ({ ...m, wheeled })) }, 6).keys()) found.add(kind);
+      for (const kind of done({ ...input, members: input.members.map(m => ({ ...m, aid })) }, 6).keys()) found.add(kind);
     }
     return found;
   };
-  const [onFoot, onWheels] = [uses(false), uses(true)];
+  const [onFoot, onWheels] = [uses(null), uses('wheelchair-blue')];
   assert.deepEqual([...onFoot].filter(use => !onWheels.has(use)).sort(), ['nap', 'run', 'swing']);
   assert.deepEqual([...onWheels].filter(use => !onFoot.has(use)), []);
+  // With a cane neither the treadmill nor the hanging chair, but a rest in the pod.
+  for (const aid of ['cane', 'white-cane', 'crutch'] as const) assert.deepEqual([...onFoot].filter(use => !uses(aid).has(use)).sort(), ['run', 'swing'], aid);
+  assert.deepEqual([...onFoot].filter(use => !uses('hearing-aid').has(use)), []);
 });
 
 test('the hour: lunch and night are for dozing and napping, the day is not; mornings are for a warm cup, evenings for tidying', () => {

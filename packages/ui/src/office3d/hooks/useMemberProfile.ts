@@ -192,6 +192,13 @@ export function useWheeled(ids: readonly string[]): ReadonlySet<string> {
   return useMemo(() => new Set(key ? key.split('\n') : []), [key]);
 }
 
+/** Who of `ids` uses which aid now; the same map while nobody changes. */
+export function useAids(ids: readonly string[]): ReadonlyMap<string, MemberAid> {
+  const looks = useLooks();
+  const key = JSON.stringify(ids.flatMap(id => { const aid = looks.profiles.get(id)?.aid; return aid ? [[id, aid]] : []; }));
+  return useMemo(() => new Map(JSON.parse(key) as Array<[string, MemberAid]>), [key]);
+}
+
 /** memberAid for components. */
 export function useMemberAid(agentId: string): MemberAid | null {
   return useLooks().profiles.get(agentId)?.aid ?? null;

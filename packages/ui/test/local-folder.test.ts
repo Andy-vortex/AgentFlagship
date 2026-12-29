@@ -140,7 +140,7 @@ test('a disk that cannot be written back to, or is too full, is said plainly; an
   assert.ok(plain.includes('\n每次写回前，会先试一下这个磁盘能不能安全写回；不能就一个文件都不写，并告诉你原因。exFAT 或 FAT32 格式的 U 盘、移动硬盘一般能写回，'
     + '接在苹果电脑上时可能不行，部分网络共享也可能不行。遇到不行的，建议把文件夹复制到电脑自带的硬盘上再用。\n'), plain);
   assert.ok(plain.includes('\n文件夹在移动磁盘上时，写回过程中请不要拔盘。途中突然拔掉或断电，可能有的文件已经换成成员的版本、有的还没换，个别文件暂时不见。'
-    + '把磁盘接回原来的位置（盘符和文件夹的位置都不变），再点一次写回或重启本软件，就会接着写完，或者恢复原样；断电时不见了的文件，会尽量用写回之前的备份补回来，'
+    + '把磁盘接回原来的位置（盘符和文件夹的位置都不变），再点一次写回或重启本软件，就会接着写完，或者把内容恢复成写回之前的；断电时不见了的文件，会尽量用写回之前的备份补回来，'
     + '那一刻你刚存的改动可能不在里面。收拾不了的会告诉你是哪几个。\n'), plain);
   assert.doesNotMatch(plain, /目前只能导入|写不回去/, 'a disk without hard links can be written back to');
   // The two reasons the kernel refuses a disk for: both say that nothing was written, and name the same kinds of disk.

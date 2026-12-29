@@ -3,7 +3,9 @@
 // office asks "does this person use an aid, and what does that mean for how they move": hooks/useMemberProfile.ts
 // has memberAid(id) / useMemberAid(id), the functions here answer the rest. Pure; test/office3d/aids.test.ts.
 import type { MemberAid } from '@agent-office/shared';
+import type { Gesture } from '../scene/gestures.ts';
 import { SEAT_Y, type Spot } from './layout.ts';
+import type { RoutineAct, StayUse } from './routine.ts';
 
 export const AID_TEXT: Readonly<Record<MemberAid, { name: string; note: string }>> = {
   'wheelchair-blue': { name: '蓝色轮椅', note: '手推的，靠背软软的' },
@@ -25,9 +27,64 @@ export function isHandAid(aid: MemberAid | null | undefined): aid is 'cane' | 'w
   return aid === 'cane' || aid === 'white-cane' || aid === 'crutch';
 }
 
+/** What carries somebody now: their own two feet, their wheels, a seat with the cane put aside, or the cane in the left hand. */
+export type Footing = 'feet' | 'wheels' | 'seat' | 'cane';
+
+/** `seated`: sitting down, not on the way to a seat. */
+export function footingOf(aid: MemberAid | null | undefined, seated: boolean): Footing {
+  return isWheeled(aid) ? 'wheels' : !isHandAid(aid) ? 'feet' : seated ? 'seat' : 'cane';
+}
+
+/** Everything a person can be seen to do: gestures, acts and stays, a jump for joy, bending down for something, and leaning to and fro at work. */
+export type Move = Gesture | RoutineAct | StayUse | 'jump' | 'pick' | 'lean';
+
+/**
+ * `do`: like everybody. `steady`: the same, but nobody leaves the floor or bends the knees for it, and with a cane the
+ * back stays straight and the left hand on it. `instead`: something else says the same. `not`: never.
+ */
+export type How = 'do' | 'steady' | 'instead' | 'not';
+
+/**
+ * The one answer to "may somebody with this aid do that, and how". Whatever moves a person asks here (howTo) and nowhere
+ * else; a new gesture or act does not compile without its line. test/office3d/aidMoves.test.ts plays all of it on the
+ * real models and measures feet, wheels and canes.
+ */
+export const MOVES: Readonly<Record<Move, Readonly<Record<Exclude<Footing, 'feet'>, How>>>> = {
+  pump: { wheels: 'steady', seat: 'steady', cane: 'steady' },
+  cheer: { wheels: 'steady', seat: 'steady', cane: 'instead' },
+  hop: { wheels: 'steady', seat: 'steady', cane: 'instead' },
+  jump: { wheels: 'instead', seat: 'instead', cane: 'instead' },
+  pick: { wheels: 'do', seat: 'do', cane: 'instead' },
+  stretch: { wheels: 'do', seat: 'do', cane: 'instead' },
+  sleeves: { wheels: 'do', seat: 'do', cane: 'instead' },
+  wave: { wheels: 'do', seat: 'do', cane: 'steady' },
+  sorry: { wheels: 'do', seat: 'do', cane: 'steady' },
+  nod: { wheels: 'do', seat: 'do', cane: 'do' },
+  glance: { wheels: 'do', seat: 'do', cane: 'do' },
+  lean: { wheels: 'not', seat: 'do', cane: 'not' },
+  doze: { wheels: 'do', seat: 'do', cane: 'not' },
+  sip: { wheels: 'do', seat: 'do', cane: 'steady' },
+  read: { wheels: 'do', seat: 'do', cane: 'steady' },
+  play: { wheels: 'do', seat: 'do', cane: 'steady' },
+  game: { wheels: 'do', seat: 'do', cane: 'steady' },
+  sway: { wheels: 'do', seat: 'do', cane: 'steady' },
+  music: { wheels: 'do', seat: 'do', cane: 'steady' },
+  water: { wheels: 'do', seat: 'do', cane: 'steady' },
+  lift: { wheels: 'steady', seat: 'steady', cane: 'steady' },
+  // A wheelchair stops in front of these. Tipped back in the pod the cane beside the knees would tip along, so its owner
+  // dozes sitting up in there; on the band and the hanging chair it has no floor to stand on.
+  nap: { wheels: 'not', seat: 'instead', cane: 'not' },
+  run: { wheels: 'not', seat: 'not', cane: 'not' },
+  swing: { wheels: 'not', seat: 'not', cane: 'not' },
+};
+
+export function howTo(move: Move, footing: Footing): How {
+  return footing === 'feet' ? 'do' : MOVES[move][footing];
+}
+
 /** Whether somebody with this aid jumps for joy; the others raise their arms or wave instead. */
 export function canHop(aid: MemberAid | null | undefined): boolean {
-  return !isWheeled(aid) && !isHandAid(aid);
+  return howTo('jump', footingOf(aid, false)) === 'do';
 }
 
 /**

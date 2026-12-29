@@ -642,8 +642,11 @@ pub fn processes_inside(dir: &Path) -> io::Result<Vec<Identity>> {
 
 /// Whether any process has its current directory in `dir` (design 3.4 occupancy check).
 pub fn dir_use(dir: &Path) -> io::Result<DirUse> {
-    if !dir.exists() {
-        return Ok(DirUse::Missing(dir.to_path_buf()));
+    // Only what is not there is missing: a folder that cannot be looked at is an error, and the caller keeps it.
+    match std::fs::metadata(dir) {
+        Ok(_) => {}
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(DirUse::Missing(dir.to_path_buf())),
+        Err(e) => return Err(e),
     }
     let inside = processes_inside(dir)?;
     if inside.is_empty() { Ok(DirUse::Idle) } else { Ok(DirUse::InUse { pids: inside.iter().map(|i| i.pid).collect() }) }

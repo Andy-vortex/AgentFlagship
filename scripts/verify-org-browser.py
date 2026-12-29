@@ -32,8 +32,17 @@ Importing an organization (settings, 组织架构): what the yes is bound to. In
      exactly those; no key says yes by itself; closed, nothing is stored and no tick is left. This kernel never switches the
      limits on (first checked here, with what the page says then), so the rest is on the page's own stand-in service.
      What cannot be pressed has a dashed edge, also in greys.
+ 18. A position that is gone from the stored data (an edit by hand) is said so beside who held it, in words and with an
+     icon, never as "no position"; the finding names him, and the limits can be switched off although nothing can be saved.
+     The chart tells it from "no position" too. When the kernel refuses to switch off, the page says that it did not, why, and
+     that the limits still hold, until the user tries again.
+ 19. A save whose answer is lost on the way back: the page reads again and says that it is stored, that it is not, or, when
+     nothing can be read, that nobody knows; then reading again is offered. The save is sent once each time.
+ 22. A broken page in the file of what the page needs beside the organization (the long text of a member, the members, their
+     connections, the sessions): what cannot be read and why is said, and whether the limits hold; they go off by a button and
+     a yes, never by Enter alone, and then the page says that they are off, also after a reload.
 """
-import json, os, re, shutil, socket, subprocess, sys, tempfile
+import json, os, re, shutil, socket, sqlite3, subprocess, sys, tempfile
 from pathlib import Path
 from browser_session import STOP_ON_STDIN, connect, stop_fixture
 from playwright.sync_api import expect, sync_playwright
@@ -63,7 +72,7 @@ CONTRAST = """() => {
   const over = (a, b) => [0, 1, 2].map((i) => a[i] * a[3] + b[i] * (1 - a[3]));
   const lum = (v) => { const [r, g, b] = v.map((x) => { x /= 255; return x <= 0.04045 ? x / 12.92 : ((x + 0.055) / 1.055) ** 2.4; }); return 0.2126 * r + 0.7152 * g + 0.0722 * b; };
   const found = {};
-  for (const el of document.querySelectorAll('[data-testid=org-transfer-problem] *, [data-testid=org-import-problem] *, [data-testid=org-import-pay] *, [data-testid=org-import-pay-count], [data-testid=org-import-limits-lost] *, [data-testid=org-import-findings-note], [data-testid=org-preset-confirm] *, [data-testid=org-elsewhere] *, [data-testid=org-save-bar] p, [data-testid^=org-member-pay-], [data-testid^=org-member-pay-] *, [data-testid=org-position-remove-confirm] *, [data-testid=org-position-pay-note], [data-testid=org-position-pay-changed], [data-testid=org-position-pay-changed] *')) {
+  for (const el of document.querySelectorAll('[data-testid=org-transfer-problem] *, [data-testid=org-import-problem] *, [data-testid=org-import-pay] *, [data-testid=org-import-pay-count], [data-testid=org-import-limits-lost] *, [data-testid=org-import-findings-note], [data-testid=org-preset-confirm] *, [data-testid=org-elsewhere] *, [data-testid=org-save-bar] p, [data-testid^=org-member-pay-], [data-testid^=org-member-pay-] *, [data-testid^=org-member-lost-], [data-testid^=org-member-lost-] *, [data-testid=org-position-remove-confirm] *, [data-testid=org-position-pay-note], [data-testid=org-position-pay-changed], [data-testid=org-position-pay-changed] *')) {
     const icon = el.localName === 'svg';
     if (!icon && ![...el.childNodes].some((n) => n.nodeType === 3 && n.textContent.trim())) continue;
     const layers = [];
@@ -968,6 +977,334 @@ with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_
         shots('org-switch-off')
         held.close()
         print('PASS new findings while the limits hold are ticked one by one, no key says yes, and what is off has a dashed edge', flush=True)
+
+        # 18. A position that is gone.
+        def shots_of(name, at):
+            for scheme in ('light', 'dark'):
+                page.emulate_media(color_scheme=scheme)
+                expect(page.locator('html')).to_have_css('color-scheme', scheme)
+                page.wait_for_function("() => document.getAnimations().every((a) => a.playState !== 'running')")
+                at.scroll_into_view_if_needed()
+                page.screenshot(path=str(out / f'{name}-{scheme}.png'))
+                page.evaluate("document.documentElement.style.filter = 'grayscale(1)'")
+                page.screenshot(path=str(out / f'{name}-{scheme}-grey.png'))
+                page.evaluate("document.documentElement.style.filter = ''")
+            page.emulate_media(color_scheme='light')
+
+        db = sqlite3.connect(next(Path(tmp).rglob('history.db')), timeout=10)
+        with db:
+            db.execute("INSERT INTO org_members (agent_id, position_id, limits_json, created_at, updated_at) VALUES ('codex', 'pos.gone', '{}', 1, 1)"
+                       " ON CONFLICT (agent_id) DO UPDATE SET position_id = 'pos.gone'")
+            db.execute('UPDATE org_settings SET enforced = 1')
+        db.close()
+
+        def as_stored(route):
+            # This build enforces nothing and says so; the page is asked about one that would.
+            if route.request.method != 'GET':
+                return route.fallback()
+            answer = route.fetch()
+            db = sqlite3.connect(next(Path(tmp).rglob('history.db')), timeout=10)
+            on = db.execute('SELECT enforced FROM org_settings').fetchone()[0] == 1
+            db.close()
+            route.fulfill(response=answer, json={**answer.json(), 'enforced': on})
+        page.route('**/api/org', as_stored)
+        open_org()
+        held, note = tid('org-member-codex'), tid('org-member-lost-codex')
+        expect(held).to_have_value('pos.gone')
+        expect(held.locator('option:checked')).to_have_text('原来的职位（已找不到）')
+        expect(note).to_contain_text('原来的职位已经找不到了')
+        expect(note.locator('svg')).to_have_count(1)
+        expect(page.get_by_text('找不到职位的是：Codex', exact=False)).to_have_count(1)
+        both_themes('org-position-lost', note)
+        for width, height in ((1280, 900), (390, 844)):
+            page.set_viewport_size({'width': width, 'height': height})
+            note.scroll_into_view_if_needed()
+            box = note.bounding_box()
+            assert box['x'] >= 0 and box['x'] + box['width'] <= width, (width, box)
+            page.screenshot(path=str(out / f'org-position-lost-{width}.png'))
+        page.set_viewport_size({'width': 1440, 'height': 900})
+        card = tid('org-chart-codex')
+        expect(card).to_contain_text('职位已找不到')
+        expect(card.locator('svg.lucide-triangle-alert')).to_have_count(1)
+        expect(card).not_to_contain_text('没有职位')
+        shots_of('org-refused-chart', card)
+        before = kernel('GET', '')
+        # Refused by the kernel itself: somebody else is writing its database. What the page says then is what is stored.
+        writing = sqlite3.connect(next(Path(tmp).rglob('history.db')), timeout=10, isolation_level=None)
+        writing.execute('BEGIN IMMEDIATE')
+        tid('org-enforce-toggle').click()
+        with page.expect_response(lambda r: r.url.endswith('/api/org/switch-off'), timeout=30000) as refused:
+            tid('org-enforce-confirm').click()
+        assert (refused.value.status, refused.value.json()['code']) == (409, 'ORG_NOT_READ'), refused.value.text()
+        why = tid('org-enforce-problem')
+        expect(why).to_contain_text('没有关掉：刚刚重新读过，职位限制现在仍然开着。原因：组织架构的数据这一刻没有读到')
+        expect(tid('org-enforcement')).to_have_attribute('data-enforced', 'true')
+        expect(page.get_by_text('职位限制已经关掉')).to_have_count(0)
+        shots_of('org-refused-dialog', why)
+        tid('org-enforce-cancel').click()
+        expect(tid('org-switch-problem')).to_contain_text('没有关掉')
+        shots_of('org-refused-page', tid('org-switch-problem'))
+        writing.execute('ROLLBACK')
+        writing.close()
+        assert kernel('GET', '')['revision'] == before['revision']
+        print('PASS switching off that the kernel refuses is said to have failed, with why and what holds now', flush=True)
+        tid('org-enforce-toggle').click()
+        tid('org-enforce-confirm').click()
+        expect(tid('org-switch-problem')).to_have_count(0)
+        expect(tid('org-enforcement')).to_have_attribute('data-enforced', 'false')
+        after = kernel('GET', '')
+        assert (after['revision'], after['members']) == (before['revision'] + 1, before['members']), after
+        page.unroute('**/api/org')
+        held.select_option('')
+        expect(note).to_have_count(0)
+        print('PASS a position that is gone is said so, by name, and its limits can be switched off', flush=True)
+
+        # 19. The answer is lost.
+        tid('org-save').click()
+        expect(tid('org-save-bar')).to_have_text('已保存。')
+        rule, bar, doubt = tid('org-rule-reviewerOutranks'), tid('org-save-bar'), tid('org-doubt')
+        lose = {'arrives': True, 'reads': True}
+        unanswered = []
+
+        def lost(route):
+            if route.request.method == 'GET':
+                return route.fallback() if lose['reads'] else route.abort('connectionreset')
+            unanswered.append(route.request.method)
+            if lose['arrives']:
+                assert route.fetch().ok
+            route.abort('connectionreset')
+        page.route('**/api/org', lost)
+
+        def outranks():
+            return kernel('GET', '')['rules']['reviewerOutranks']
+        first = outranks()
+        rule.click()
+        tid('org-save').click()
+        expect(bar).to_have_text('已保存。刚才没有收到答复，重新读过，确实存上了。')
+        assert (outranks(), len(unanswered)) == (not first, 1), (first, outranks(), unanswered)
+        shots_of('org-unanswered-saved', bar)
+        lose['arrives'] = False
+        rule.click()
+        tid('org-save').click()
+        expect(doubt).to_contain_text('没有保存：刚刚重新读过，存着的还是原来的。')
+        assert (outranks(), len(unanswered)) == (not first, 2), (first, outranks(), unanswered)
+        shots_of('org-unanswered-not', doubt)
+        lose['reads'] = False
+        tid('org-save').click()
+        expect(doubt).to_contain_text('不知道有没有存上：没有收到答复，重新读也没有读到。')
+        expect(tid('org-save')).to_be_disabled()
+        shots_of('org-unanswered-unknown', doubt)
+        lose['reads'] = True
+        tid('org-doubt-read').click()
+        expect(doubt).to_contain_text('没有保存：刚刚重新读过，存着的还是原来的。')
+        assert (outranks(), len(unanswered)) == (not first, 3), (first, outranks(), unanswered)
+        # It is stored and nothing can be read, but the kernel told every page of it.
+        lose.update(arrives=True, reads=False)
+        tid('org-save').click()
+        expect(bar).to_contain_text('已保存。')
+        assert (outranks(), len(unanswered)) == (first, 4), (first, outranks(), unanswered)
+        page.unroute('**/api/org')
+        print('PASS a save whose answer is lost is told by what is read afterwards, and never sent twice', flush=True)
+
+        # 20. It was stored, its answer is lost, and another window changed something else before the page read again.
+        def beside(route):
+            if route.request.method == 'GET':
+                return route.fallback()
+            assert route.fetch().ok
+            other = kernel('GET', '')
+            row = lambda what, keys: {key: what[key] for key in keys}
+            kernel('PUT', '', {
+                'revision': other['revision'], 'enforced': False, 'rules': {**other['rules'], 'subtreeDispatch': not other['rules']['subtreeDispatch']},
+                'positions': [row(p, ('id', 'name', 'rank', 'badge', 'grants', 'duties', 'payMultiplierPct', 'sortOrder')) for p in other['positions']],
+                'departments': [row(d, ('id', 'name', 'sortOrder')) for d in other['departments']],
+                'members': [row(m, ('agentId', 'positionId', 'departmentId', 'reportsTo', 'personalDuty', 'limits')) for m in other['members']],
+            })
+            route.abort('connectionreset')
+        page.route('**/api/org', beside)
+        rule.click()
+        tid('org-save').click()
+        expect(doubt).to_contain_text('你这次的改动在里面，别的地方又被别处改了')
+        expect(doubt).to_contain_text('这次存上的不会丢')
+        shots_of('org-unanswered-beside', doubt)
+        page.unroute('**/api/org')
+        mine = outranks()
+        tid('org-take-latest').click()
+        assert outranks() == mine
+        expect(rule).to_be_checked(checked=mine)
+        print('PASS a save that is stored beside a change from elsewhere is told as stored', flush=True)
+
+        # 21. The switch reads on and takes no writing, and members whose ids differ in case.
+        def by_hand(sql):
+            db = sqlite3.connect(next(Path(tmp).rglob('history.db')), timeout=10)
+            db.executescript(sql)
+            db.close()
+        by_hand("""
+            DELETE FROM org_members;
+            INSERT INTO org_members (agent_id, position_id, limits_json, created_at, updated_at) VALUES
+              ('codex', 'pos.gone', '{}', 1, 1), ('CLAUDE', 'pos.staff', '{}', 1, 1), ('claude', NULL, '{}', 1, 1);
+            UPDATE org_positions SET pay_multiplier_pct = 300 WHERE id = 'pos.staff';
+            INSERT INTO providers (id, name, type, base_url, api_key, updated_at) VALUES ('p-org', 'P', 'openai-compatible', 'http://127.0.0.1:9', '', 1);
+            INSERT INTO custom_agents (id, name, display_name, provider_id, model_id, created_at) VALUES ('Codex', 'mine', '我的成员', 'p-org', 'm', 1);
+            UPDATE org_settings SET enforced = 1;
+            CREATE TRIGGER stuck BEFORE UPDATE ON org_settings BEGIN SELECT RAISE(ABORT, 'x'); END;
+        """)
+        page.route('**/api/org', as_stored)
+        open_org()
+        findings = tid('org-diagnostics')
+        expect(findings).to_contain_text('请改“Codex”：把这位成员删掉，再重新添加一次，就会有新的编号')
+        expect(findings).to_contain_text('“codex”是 Codex CLI，“Codex”是 我的成员。')
+        expect(findings).to_contain_text('认的是“CLAUDE”那一行（职位“员工”）')
+        expect(findings).to_contain_text('以前按 100% 发，从这一版起按 300% 发')
+        both_themes('org-old-rows', findings)
+        tid('org-enforce-toggle').click()
+        with page.expect_response(lambda r: r.url.endswith('/api/org/switch-off'), timeout=30000) as refused:
+            tid('org-enforce-confirm').click()
+        assert (refused.value.status, refused.value.json()['code']) == (409, 'ORG_SWITCH_DAMAGED'), refused.value.text()
+        expect(tid('org-enforce-dialog')).to_have_count(0)
+        stuck = tid('org-switch-problem')
+        expect(stuck).to_contain_text('没有关掉：刚刚重新读过，职位限制现在仍然开着。原因：存总开关的那张表坏了，写不进去')
+        expect(tid('org-enforcement')).to_have_attribute('data-enforced', 'true')
+        shots_of('org-switch-stuck', stuck)
+        tid('org-switch-repair').click()
+        expect(tid('org-enforce-cancel')).to_be_focused()
+        expect(tid('org-enforce-dialog')).to_contain_text('还是写不进，才把那张表改个名字留着')
+        shots_of('org-switch-repair', tid('org-enforce-dialog'))
+        tid('org-enforce-confirm').click()
+        expect(stuck).to_have_count(0)
+        expect(tid('org-enforcement')).to_have_attribute('data-enforced', 'false')
+        expect(tid('org-save-bar')).to_contain_text('职位限制已经关掉。')
+        db = sqlite3.connect(next(Path(tmp).rglob('history.db')), timeout=10)
+        kept = db.execute("SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name LIKE 'org_settings_damaged_%'").fetchone()[0]
+        assert (kept, db.execute('SELECT enforced FROM org_settings').fetchone()[0]) == (1, 0)
+        db.close()
+        page.unroute('**/api/org')
+        # What went off stays told: over a reload, on a narrow window, and until it is seen.
+        told = tid('org-switched-off')
+        expect(told).to_contain_text('全公司的两条规则没有因此改变')
+        by_hand("DROP TRIGGER IF EXISTS stuck; UPDATE org_settings SET enforced = 1; DELETE FROM org_settings")
+        assert page.request.fetch(url + 'api/org/switch-off', method='POST', headers=auth).status == 204
+        open_org()
+        expect(told).to_contain_text('职位限制现在是关着的')
+        expect(told).to_contain_text('当时读不出来，已经记成关着；原来是开是关，不知道')
+        expect(told.locator('svg.lucide-triangle-alert')).to_have_count(1)
+        expect(tid('org-switched-off-seen')).not_to_be_focused()
+        shots_of('org-switched-off', told)
+        page.set_viewport_size({'width': 390, 'height': 844})
+        box = told.bounding_box()
+        assert box['x'] >= 0 and box['x'] + box['width'] <= 390, box
+        page.set_viewport_size({'width': 1440, 'height': 900})
+        # Seen, it is one line that opens it again, by keyboard too, and it is still there after a reload.
+        again = tid('org-switched-off-again')
+        tid('org-switched-off-seen').focus()
+        page.keyboard.press('Enter')
+        expect(told).to_have_count(0)
+        expect(again).to_be_focused()
+        open_org()
+        expect(told).to_have_count(0)
+        expect(again).to_contain_text('有 2 条全公司规则没读出来，要重新核对')
+        expect(again.locator('svg')).to_have_count(2)
+        shots_of('org-switched-off-again', again)
+        again.click()
+        expect(told).to_contain_text('当时读不出来，已经记成关着')
+        tid('org-switched-off-seen').click()
+        print('PASS a switch that takes no writing is told as still on, and goes off once its repair is confirmed', flush=True)
+
+        # 22. Something else the page needs is broken in the file, a page of it each time: the page says what and why, and how
+        # the limits are; they go off by a button and a yes, and then it says that they are off. Open meanwhile, and loaded anew.
+        history = next(Path(tmp).rglob('history.db'))
+        # Nobody's position is gone any more, and no two ids are alike: the page switches the limits by its save.
+        by_hand("DELETE FROM org_members; UPDATE custom_agents SET id = 'mine', system_prompt = '" + 'Q' * 40000 + "' WHERE id = 'Codex'")
+
+        def is_on():
+            db = sqlite3.connect(history, timeout=10)
+            on = db.execute('SELECT enforced FROM org_settings').fetchone()[0] == 1
+            db.close()
+            return on
+
+        def broken(what):
+            by_hand('PRAGMA wal_checkpoint(TRUNCATE)')
+            db = sqlite3.connect(history, timeout=10)
+            size = db.execute('PRAGMA page_size').fetchone()[0]
+            root_page = None if what == 'prompt' else db.execute('SELECT rootpage FROM sqlite_master WHERE name = ?', (what,)).fetchone()[0]
+            db.close()
+            whole = {}
+            with open(history, 'r+b') as file:
+                data = file.read()
+                for at in range(0, len(data), size):
+                    if at == (root_page - 1) * size if root_page else data[at + 4:at + 64] == b'Q' * 60:
+                        whole[at] = data[at:at + size]
+                        file.seek(at)
+                        file.write(b'\xff' * (4 if what == 'prompt' else size))
+            assert whole, what
+            # Another connection writes, so the kernel reads the file anew.
+            by_hand('UPDATE org_settings SET enforced = 1')
+            return whole
+
+        def mended(whole):
+            by_hand('PRAGMA wal_checkpoint(TRUNCATE)')
+            with open(history, 'r+b') as file:
+                for at, data in whole.items():
+                    file.seek(at)
+                    file.write(data)
+            by_hand('UPDATE org_settings SET revision = revision + 1')
+
+        def as_it_would(route):
+            # This build enforces nothing: what the kernel says of what cannot be read is its own, `limits` is that of one that would.
+            if route.request.method == 'PUT':
+                return route.fulfill(status=409, json={'error': '限制没有关掉，仍在生效：自建成员的资料读不出来。', 'code': 'ORG_SWITCH_NOT_REACHED'})
+            answer = route.fetch()
+            body = answer.json()
+            route.fulfill(response=answer, json={**body, 'enforced': is_on()} if answer.ok else {**body, 'limits': 'on' if is_on() else 'off'})
+
+        def look_again():
+            page.goto(url, wait_until='domcontentloaded'); connect(page, tmp)
+            page.wait_for_timeout(1500)
+            page.keyboard.press('Control+,')
+            tid('settings-tab-org').click()
+
+        unread, limits, posts = tid('org-unreadable'), tid('org-unreadable-limits'), []
+        page.on('request', lambda r: posts.append(r.url.split('/api/')[1]) if '/api/org' in r.url and r.method != 'GET' else None)
+        page.route('**/api/org', as_it_would)
+        for what, name, opened in (('prompt', '自建成员的资料', True), ('prompt', '自建成员的资料', False), ('custom_agents', '自建成员的名单', False),
+                                   ('providers', '接入商的设置', False), ('sessions', '对话列表', False)):
+            by_hand('UPDATE org_settings SET enforced = 1')
+            if opened:
+                open_org()
+            whole = broken(what)
+            posts.clear()
+            if opened:
+                tid('org-enforce-toggle').click()
+                tid('org-enforce-confirm').click()
+                expect(stuck).to_contain_text('没有关掉：刚刚重新读过，职位限制现在仍然开着')
+            else:
+                look_again()
+            expect(unread).to_contain_text(name)
+            expect(unread).to_contain_text('错误码 SQLITE_CORRUPT')
+            expect(limits).to_contain_text('限制正开着，仍在生效')
+            way = tid('org-switch-repair' if opened else 'org-unreadable-off')
+            expect(way).to_have_text('单独关掉限制…')
+            if not opened:
+                shots_of(f'org-needs-{what}', unread)
+            way.click()
+            expect(tid('org-enforce-cancel')).to_be_focused()
+            page.keyboard.press('Enter')
+            expect(tid('org-enforce-dialog')).to_have_count(0)
+            assert is_on() and posts == (['org'] if opened else []), (what, posts)
+            way.click()
+            tid('org-enforce-confirm').click()
+            expect(limits).to_contain_text('限制没有生效')
+            expect(told).to_contain_text('职位限制现在是关着的')
+            expect(stuck).to_have_count(0)
+            assert not is_on() and posts[-1] == 'org/switch-off?repair=true', (what, posts)
+            if opened:
+                shots_of('org-needs-off', told)
+            look_again()
+            expect(limits).to_contain_text('限制没有生效')
+            expect(told).to_have_count(1)
+            mended(whole)
+        page.unroute('**/api/org')
+        open_org()
+        print('PASS with a broken page of a member, a connection or a session the page says what, why and how the limits are, and they go off', flush=True)
 
         assert not errors, errors
     except Exception:

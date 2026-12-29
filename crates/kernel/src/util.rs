@@ -142,6 +142,9 @@ pub struct Unreadable {
     _open: std::fs::File,
     #[cfg(unix)]
     path: std::path::PathBuf,
+    /// What it has again after this.
+    #[cfg(unix)]
+    mode: u32,
 }
 
 #[cfg(test)]
@@ -156,7 +159,7 @@ impl Unreadable {
         let held = {
             use std::os::unix::fs::PermissionsExt;
             std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o000)).unwrap();
-            Unreadable { path: path.to_path_buf() }
+            Unreadable { path: path.to_path_buf(), mode: 0o644 }
         };
         assert!(std::fs::read(path).is_err(), "can still be read: {}", path.display());
         held
@@ -167,7 +170,7 @@ impl Unreadable {
 impl Drop for Unreadable {
     fn drop(&mut self) {
         use std::os::unix::fs::PermissionsExt;
-        let _ = std::fs::set_permissions(&self.path, std::fs::Permissions::from_mode(0o644));
+        let _ = std::fs::set_permissions(&self.path, std::fs::Permissions::from_mode(self.mode));
     }
 }
 
@@ -192,6 +195,34 @@ impl NoRight {
         };
         assert_eq!(std::fs::read(path).unwrap_err().kind(), std::io::ErrorKind::PermissionDenied, "{}", path.display());
         denied
+    }
+
+    /// The user cannot make a file in the folder at `path`; everything else goes on as before.
+    pub fn to_add(path: &std::path::Path) -> NoRight {
+        #[cfg(unix)]
+        let denied = {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o555)).unwrap();
+            NoRight { _none: Unreadable { path: path.to_path_buf(), mode: 0o755 } }
+        };
+        #[cfg(windows)]
+        let denied = {
+            NoRight::icacls(path, &["/deny", "*S-1-1-0:(WD)"]);
+            NoRight { path: path.to_path_buf() }
+        };
+        let tried = std::fs::write(path.join("tried"), "").unwrap_err();
+        assert_eq!(tried.kind(), std::io::ErrorKind::PermissionDenied, "{}", path.display());
+        denied
+    }
+
+    /// The user can read the file at `path` (in a folder of its own), but neither rename nor delete it.
+    #[cfg(windows)]
+    pub fn to_replace(path: &std::path::Path) -> [NoRight; 2] {
+        let folder = path.parent().unwrap();
+        NoRight::icacls(folder, &["/deny", "*S-1-1-0:(DC)"]);
+        NoRight::icacls(path, &["/deny", "*S-1-1-0:(DE)"]);
+        assert!(std::fs::read(path).is_ok(), "{}", path.display());
+        [path, folder].map(|path| NoRight { path: path.to_path_buf() })
     }
 
     #[cfg(windows)]
@@ -298,6 +329,10 @@ pub fn test_conn(label: &str) -> TestConn {
     let dir = test_dir(label);
     TestConn { conn: crate::db::open_database(&dir).unwrap().conn, _dir: dir }
 }
+
+#[cfg(test)]
+#[path = "util_seed_tests.rs"]
+pub(crate) mod seed;
 
 #[cfg(test)]
 mod tests {

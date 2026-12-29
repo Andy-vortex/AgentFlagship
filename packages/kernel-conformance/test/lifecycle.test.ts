@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -103,6 +104,71 @@ describe('process and data directory', () => {
     const sources = await second.api<any>('GET /api/external-sources');
     assert.equal(sources.body.sources.find((s: { id: string }) => s.id === 'codex').granted, true, 'consent survives a restart');
     assert.notEqual(second.token, first.token, 'every start has a new session token');
+  });
+
+  it('what a member left in its work tree outlives a lost database, and a start deletes no work tree', async t => {
+    const first = await startKernel(t);
+    await first.stop();
+    const reuse = { root: first.root, home: first.home, workspace: first.workspace };
+    const data = path.join(first.home, '.agenthub');
+    const git = (cwd: string, ...args: string[]) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.invalid', '-c', 'commit.gpgsign=false', ...args], { cwd, stdio: 'pipe', windowsHide: true });
+    const repo = path.join(first.root, 'member-project');
+    mkdirSync(repo);
+    git(repo, 'init', '-q', '-b', 'main');
+    writeFileSync(path.join(repo, 'a.txt'), 'a\n');
+    git(repo, 'add', '-A');
+    git(repo, 'commit', '-q', '-m', 'first');
+    const member = (session: string, thread: string) => {
+      const dir = path.join(data, 'worktrees', session, thread);
+      git(repo, 'worktree', 'add', '-q', '-b', 'agentoffice/' + thread, dir, 'HEAD');
+      return dir;
+    };
+    const worked = member('gone', 'thr_worked');
+    const untouched = member('gone', 'thr_untouched');
+    const stopped = member('gone', 'thr_stopped');
+    // As a stop in the middle of a look at it leaves it.
+    renameSync(stopped, stopped + '.af-probe-1-0');
+    writeFileSync(path.join(worked, 'result.txt'), 'not committed\n');
+    type Entry = { path: string; nowAt?: string; state: string; why: string; foundAt: number };
+    const list = path.join(data, 'worktree-leftovers.json');
+    const all = () => (existsSync(list) ? (JSON.parse(readFileSync(list, 'utf8')).entries as Entry[]) : []);
+    const entry = (dir: string) => all().find(e => path.normalize(e.path) === path.normalize(dir));
+    // The line comes last, when the list is written.
+    const told = async (kernel: Awaited<ReturnType<typeof startKernel>>, many: number) => {
+      const deadline = Date.now() + 60_000;
+      while (Date.now() < deadline) {
+        const lines = (await kernel.api<any>('GET /api/logs/recent')).body.lines.map((line: string) => JSON.parse(line));
+        const line = lines.find((l: any) => l.pid === kernel.pid && l.component === 'WORKTREE' && l.message.includes('不再使用的成员工作目录'));
+        if (line) return assert.ok(line.message.startsWith(`发现 ${many} 个不再使用的成员工作目录，没有动它们，清单在 `), line.message);
+        await new Promise(done => setTimeout(done, 100));
+      }
+      return assert.fail('the log says nothing about left-over work trees');
+    };
+    const branches = () => execFileSync('git', ['worktree', 'list', '--porcelain'], { cwd: repo, encoding: 'utf8', windowsHide: true });
+    const before = branches();
+
+    for (const name of readdirSync(data).filter(n => n.startsWith('history.db'))) rmSync(path.join(data, name));
+    const second = await startKernel(t, { reuse });
+    await told(second, 3);
+    for (const dir of [worked, untouched]) assert.match(entry(dir)!.why, /数据库可能丢了或换过/);
+    assert.ok(existsSync(path.join(worked, 'result.txt')) && existsSync(untouched));
+    const found = entry(worked)!.foundAt;
+    const session = (await second.api<any>('GET /api/bootstrap')).body.activeSession.session.id;
+    await second.stop();
+
+    // Now the database knows a session with a work tree: the folders of the others are left over still.
+    const known = member(session, 'thr_known');
+    const third = await startKernel(t, { reuse });
+    await told(third, 3);
+    assert.equal(all().length, 3, 'each of them once');
+    assert.equal(entry(worked)!.why, '数据库里没有它的对话');
+    assert.equal(entry(worked)!.foundAt, found);
+    assert.equal(path.normalize(entry(stopped)!.nowAt!), path.normalize(stopped + '.af-probe-1-0'));
+    assert.ok(existsSync(path.join(worked, 'result.txt')));
+    assert.ok(existsSync(untouched), 'nobody said that it may go');
+    assert.ok(existsSync(stopped + '.af-probe-1-0'));
+    for (const line of before.trim().split(/\r?\n/)) assert.ok(branches().includes(line), line);
+    assert.ok(existsSync(known));
   });
 });
 

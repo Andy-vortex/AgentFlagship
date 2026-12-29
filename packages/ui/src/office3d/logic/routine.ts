@@ -12,6 +12,8 @@
 // - the only thing for people at work: a stretch after 45 minutes at the desk in this view, at most once an hour.
 // Nobody who works, reviews, waits or failed is ever sent anywhere, and nothing here says anything: no bubble, no
 // progress, no "nearly done", and a night with work going on is not called overtime.
+import type { MemberAid } from '@agent-office/shared';
+import { footingOf, howTo } from './aids.ts';
 import type { FacilityUse } from './facilities.ts';
 import { facilitySpots } from './facilities.ts';
 import type { HabitId } from './habits.ts';
@@ -75,9 +77,6 @@ const STAY_PROP: Readonly<Partial<Record<StayUse, RoutineProp>>> = { read: 'book
 const STAY_WEIGHT: Readonly<Record<StayUse, number>> = { nap: 0, read: 3, game: 3, run: 2, lift: 2, swing: 2, music: 2 };
 const STAY_USES = Object.keys(STAY_WEIGHT) as StayUse[];
 
-/** Lain in, run on or hung from: a wheelchair stops in front of these, so there is nothing to do there. The others are used from the chair. */
-const CLIMBED: ReadonlySet<StayUse> = new Set<StayUse>(['nap', 'run', 'swing']);
-
 /** How much each habit cares: the factor on the weights of errands and stays. */
 const LIKES: Readonly<Record<HabitId, Partial<Record<IdleKind | StayUse, number>>>> = {
   coffee: { coffee: 6, tea: 6 },
@@ -96,8 +95,8 @@ export interface RoutineMember extends IdleMember {
   desk?: Spot;
   /** Since when they have been working without a break in this view; absent: not known, no stretch. */
   workingSince?: number;
-  /** Sits in a wheelchair (logic/aids.ts): nothing they would have to climb onto is offered. */
-  wheeled?: boolean;
+  /** The aid they use: a stay it does not go with is not offered (logic/aids.ts MOVES). */
+  aid?: MemberAid | null;
 }
 
 export interface RoutineInput extends Omit<IdleInput, 'members' | 'errands'> {
@@ -168,6 +167,11 @@ export function errandChoices(m: RoutineMember, plan: IdleInput['plan'], slot: n
 const walkMs = (from: Spot, to: Spot) => Math.round(walkDuration(pathLength(walkPath({ x: from.x, z: from.z, way: from.way }, to))) * 1000);
 const byId = (a: { id: string }, b: { id: string }) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
 
+/** Whether somebody with this aid can be at something they do in this pose (logic/aids.ts MOVES). */
+export function goesWith(aid: MemberAid | null | undefined, use: StayUse, pose: Spot['pose'] | undefined): boolean {
+  return howTo(use, footingOf(aid, pose === 'sit')) !== 'not';
+}
+
 /** The stays of the block that contains `slot`, the i-th at index i of the block (missing ones left out). */
 export function staysOf(input: RoutineInput, slot: number): Array<RoutineStay & { lane: number }> {
   if (!input.enabled || input.plan.facilities.length === 0) return [];
@@ -188,7 +192,7 @@ export function staysOf(input: RoutineInput, slot: number): Array<RoutineStay & 
     const who = able.filter(m => !out.some(s => s.id === m.id))
       .sort((a, b) => idleHash(a.id, block, lane) - idleHash(b.id, block, lane) || byId(a, b))[0];
     if (!who) continue;
-    const uses = weightedOrder(STAY_USES.filter(use => !who.wheeled || !CLIMBED.has(use)).map(use => ({
+    const uses = weightedOrder(STAY_USES.filter(use => goesWith(who.aid, use, facilitySpots(input.plan.facilities, use)[0]?.pose)).map(use => ({
       use, weight: (use === 'nap' ? nap : night && use !== 'read' ? 0 : STAY_WEIGHT[use]) * liked(who, use),
     })), who.id, block, 'stay');
     for (const { use } of uses) {

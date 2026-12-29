@@ -76,6 +76,7 @@ function exportReceipt(d: DeliveryReceipt) {
     branch,target,authorized,verified} = d;
   const data = {version:1,sessionId,runId,revision,reason,summary:wordsOf(d,useOfficeStore.getState().threads),execution,review,integration,
     completed,total,baseline,candidate,branch,target,authorized,verified,
+    ...(d.unfinished?.length ? {unfinished:d.unfinished} : {}),
     ...(d.quality ? {quality:qualitySummary(d.quality)} : {}),
     ...(d.usage ? {usage:{...d.usage,...usageBreakdown(d.usage.rows),rows:d.usage.rows.map(({role,attempt,channel,source,status,input,output,rate,amount,elapsedMs})=>
       ({role,attempt,channel,source,status,input,output,rate,amount,elapsedMs}))}} : {})};
@@ -207,6 +208,7 @@ export function DeliveryCard({item:d}:{item:DeliveryReceipt}) {
         ))}
       </div>
       <p>{d.quality?.state==='conflict'?'主控参与过执行，未调用复核模型，也没有合入。':hint}</p>
+      {!!d.unfinished?.length && <p data-testid="unfinished" className="font-medium text-ao-primary">⚠️ 有成员因为账号的用量或付款问题停下了，这些任务可能没做完：{d.unfinished.join('、')}。{d.reason==='AWAITING_MERGE' && '要不要用这个结果，请看过改动再决定。'}</p>}
       <WriteBackResult item={d}/>
       {d.quality && <QualityMatrix key={d.quality.sha} report={d.quality} runId={d.runId} required={d.authorized}/>}
       {d.usage && <UsageCard usage={d.usage}/>}

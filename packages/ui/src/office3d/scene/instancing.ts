@@ -13,6 +13,8 @@ import { mixHex } from '../logic/lighting.ts';
 import { approach } from '../logic/motion.ts';
 import type { ScreenTone } from '../logic/members.ts';
 import type { Bounds } from '../logic/officePlan.ts';
+import { isPlant } from '../logic/plants.ts';
+import { arrangeFacing, drawFacing } from './facing.ts';
 import { screenFaces } from './gearScreens.ts';
 import { leanGeometry } from './leanMesh.ts';
 import { GLOW_ATTRIBUTE, litMaterial, screenMaterial } from './materials.ts';
@@ -590,7 +592,8 @@ class Batch implements InstanceBatch {
 
   // No parameter properties: the unit tests load this file with Node's type stripping.
   // `living`: owned as well, but their corners move, so no face is ever sorted out as looking down.
-  constructor(pieces: readonly Piece[], capacity: number, owned: { geometries: THREE.BufferGeometry[]; materials: THREE.Material[] }, living: THREE.BufferGeometry[] = []) {
+  // `sways`: leans this way and that all the time (a plant), so it is drawn whole: what looks at the camera would change with every picture.
+  constructor(pieces: readonly Piece[], capacity: number, owned: { geometries: THREE.BufferGeometry[]; materials: THREE.Material[] }, living: THREE.BufferGeometry[] = [], sways = false) {
     this.pieces = pieces;
     this.capacity = capacity;
     this.owned = { geometries: [...owned.geometries, ...living], materials: owned.materials };
@@ -607,6 +610,7 @@ class Batch implements InstanceBatch {
       this.object.add(mesh);
       return mesh;
     });
+    for (const m of this.meshes) if (!sways && !living.includes(m.geometry)) drawFacing(m);
     this.object.matrixAutoUpdate = false;
     this.object.visible = false;
   }
@@ -623,6 +627,7 @@ class Batch implements InstanceBatch {
       // Culling uses the bounds of all instances; recomputed when next needed.
       mesh.boundingSphere = null;
       mesh.boundingBox = null;
+      arrangeFacing(mesh);
     });
     this.object.visible = this.shown && this.count > 0;
   }
@@ -648,16 +653,18 @@ class Batch implements InstanceBatch {
  * and frees them; the cached model is left to the model cache. Each instance matrix is the placement itself.
  */
 export function modelBatch(scene: THREE.Object3D, offset: THREE.Vector3, capacity: number, cast: boolean, model?: string): InstanceBatch {
-  return bakedBatch(leanGeometry(bakeModel(scene, offset), model), capacity, cast);
+  return bakedBatch(leanGeometry(bakeModel(scene, offset), model), capacity, cast, model !== undefined && isPlant(model));
 }
 
 /** Instances of a baked geometry, which the batch then owns, with the furniture's material. */
-export function bakedBatch(geometry: THREE.BufferGeometry, capacity: number, cast: boolean): InstanceBatch {
+export function bakedBatch(geometry: THREE.BufferGeometry, capacity: number, cast: boolean, sways = false): InstanceBatch {
   const material = litMaterial();
   return new Batch(
     [{ geometry, material, local: null, cast, receive: true }],
     capacity,
     { geometries: [geometry], materials: [material] },
+    [],
+    sways,
   );
 }
 

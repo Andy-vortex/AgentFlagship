@@ -9,6 +9,7 @@ use std::sync::LazyLock;
 use regex::Regex;
 use serde_json::Value;
 
+use super::claude_quota::{QuotaStop, QuotaWatch, is_retry};
 use super::text::{
     LineBuffer, ThinkingFilter, js_trim, re, strip_ansi_and_control, strip_leading_reasoning_preamble, strip_model_thinking_tags,
 };
@@ -47,6 +48,7 @@ pub struct ClaudeStreamParser {
     agg_output: i64,
     has_tokens: bool,
     filter: ThinkingFilter,
+    quota: QuotaWatch,
 }
 
 fn crlf(text: &str) -> String {
@@ -112,6 +114,11 @@ impl ClaudeStreamParser {
     #[allow(dead_code)] // Used by the direct answer and worker output in the next stage.
     pub fn tokens(&self) -> Option<Tokens> {
         self.has_tokens.then_some(Tokens { input: self.agg_input, output: self.agg_output })
+    }
+
+    /// Set when the run ended because the account had nothing left (`claude_quota.rs`).
+    pub fn quota_stop(&self) -> Option<&QuotaStop> {
+        self.quota.stop()
     }
 
     fn record_usage(&mut self, usage: Option<&Value>) -> Option<Tokens> {
@@ -262,6 +269,7 @@ impl ClaudeStreamParser {
             && let Some(kind) = event["type"].as_str()
         {
             self.saw_json_event = true;
+            self.quota.event(&event);
             return match kind.to_lowercase().as_str() {
                 "stream_event" if event["event"]["type"].is_string() => self.stream_event(&event["event"]),
                 "stream_event" => Feed::default(),
@@ -314,7 +322,8 @@ pub fn read_planning_result(stdout: &str, code: Option<i32>, timed_out: bool, ab
     }
     let mut model: Option<String> = None;
     let mut result: Option<Value> = None;
-    let (mut failed, mut auth) = (false, false);
+    let (mut failed, mut auth, mut auth_retried) = (false, false, false);
+    let mut quota = QuotaWatch::default();
     for line in stdout.split('\n') {
         if js_trim(line).is_empty() {
             continue;
@@ -332,6 +341,13 @@ pub fn read_planning_result(stdout: &str, code: Option<i32>, timed_out: bool, ab
         if event["type"] == "result" {
             result = Some(event.clone());
         }
+        quota.event(&event);
+        // A request the CLI sends again by itself: how that ends is what counts. (The TypeScript kernel took
+        // the word `error` in it for the end and threw away the plan that followed.)
+        if is_retry(&event) {
+            auth_retried = AUTH_FAILURE.is_match(line);
+            continue;
+        }
         if truthy(&event["error"])
             || truthy(&event["is_error"])
             || event["type"] == "error"
@@ -342,11 +358,14 @@ pub fn read_planning_result(stdout: &str, code: Option<i32>, timed_out: bool, ab
             model_warning |= MODEL_FAILURE.is_match(line);
         }
     }
-    if auth {
+    if auth || (failed && auth_retried) {
         return err(model, "Claude CLI 登录验证失败，请检查用户配置或在终端运行 claude auth login 后重试。");
     }
     let complete = result.as_ref().is_some_and(|r| r["is_error"] == Value::Bool(false));
     if failed || code != Some(0) || !complete {
+        if let Some(stop) = quota.stop() {
+            return err(model, &stop.words());
+        }
         if model_warning {
             return err(model, "Claude CLI 无法识别模型，请检查默认模型和网关配置。");
         }

@@ -50,6 +50,12 @@ interface QuarantineEntry {
   threadId?: string;
 }
 
+/** What the kernel put on its list of folders that no conversation uses. */
+function readLeftovers(home: string): { path: string; state: string; why: string }[] {
+  const file = path.join(home, '.agenthub', 'worktree-leftovers.json');
+  return existsSync(file) ? JSON.parse(readFileSync(file, 'utf8')).entries : [];
+}
+
 function readQuarantineList(home: string): QuarantineEntry[] {
   const file = dbPath(home);
   if (!existsSync(file)) return [];
@@ -78,8 +84,11 @@ function checkDbIntegrity(home: string): string {
 
 function samePath(a: string, b: string): boolean {
   const norm = (p: string) => {
-    const clean = p.replace(/^\\\\\?\\/, '');
-    const resolved = existsSync(clean) ? realpathSync.native(clean) : path.resolve(clean);
+    const clean = path.resolve(p.replace(/^\\\\\?\\/, ''));
+    // The deepest folder that exists is resolved (links, Windows short names); a missing rest is appended as written.
+    let existing = clean;
+    while (!existsSync(existing) && path.dirname(existing) !== existing) existing = path.dirname(existing);
+    const resolved = path.join(existsSync(existing) ? realpathSync.native(existing) : existing, path.relative(existing, clean));
     return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
   };
   return norm(a) === norm(b);
@@ -374,7 +383,7 @@ describe('process containment (cross-platform: X1, X2, S1-S3, Q1-Q3, D1, D2, E1)
     }
   });
 
-  it('Q2: restart reclaims idle quarantined worktree and keeps occupied one', { timeout: 120_000 }, async t => {
+  it('Q2: a restart puts quarantined worktrees on the list of leftovers and touches neither, idle or occupied', { timeout: 120_000 }, async t => {
     const k1 = await startFlowKernel(t);
     const ev1 = await k1.ws<any>();
     const sid = (await k1.api<any>('GET /api/bootstrap')).body.activeSession.session.id;
@@ -434,30 +443,25 @@ describe('process containment (cross-platform: X1, X2, S1-S3, Q1-Q3, D1, D2, E1)
       outsiderA = undefined;
 
       const k2 = await startFlowKernel(t, { reuse: { root: k1.root, home: k1.home, workspace: k1.workspace } });
-      // Reclaim runs asynchronously on start: wait up to 60 s for dirA to disappear.
-      await until(() => !existsSync(dirA), 'dirA reclaimed on restart', 60_000);
-      // Reclaim deletes the folder before deleting its branch and removing the entry from the
-      // quarantine list (reversing that order could leave an untracked folder on crash). Wait for
-      // the list update to land before stopping k2, otherwise stopping right after the folder
-      // disappears can close the database before the entry leaves the list.
-      await until(
-        () => !readQuarantineList(k1.home).some(e => samePath(e.path, dirA)),
-        'dirA removed from quarantine list on restart',
-        60_000,
-      );
-      assert.ok(existsSync(dirB), 'dirB must remain while outsiderB still occupies it');
+      // The list is written in the background after a start: wait up to 60 s for both to be on it.
+      const listed = (dir: string) => readLeftovers(k1.home).find(e => samePath(e.path, dir));
+      await until(() => Boolean(listed(dirA) && listed(dirB)), 'dirA and dirB on the list of leftovers after the restart', 60_000);
       await k2.stop();
 
-      const listAfter = readQuarantineList(k1.home);
-      assert.equal(listAfter.some(e => samePath(e.path, dirA)), false, 'dirA must leave quarantine list: ' + JSON.stringify(listAfter));
-      assert.equal(listAfter.some(e => samePath(e.path, dirB)), true, 'dirB must stay in quarantine list: ' + JSON.stringify(listAfter));
+      for (const dir of [dirA, dirB]) {
+        assert.equal(listed(dir)?.state, 'left', JSON.stringify(listed(dir)));
+        assert.match(listed(dir)!.why, /隔离清单/);
+        assert.ok(existsSync(dir), 'nobody said that it may go: ' + dir + kernelLogTail(k1, 60));
+        assert.ok(readQuarantineList(k1.home).some(e => samePath(e.path, dir)), 'it stays quarantined: ' + dir);
+      }
+      assert.match(kernelLogTail(k1, 200), /发现 2 个不再使用的成员工作目录，没有动它们，清单在 /);
     } finally {
       await outsiderA?.stop();
       await outsiderB?.stop();
     }
   });
 
-  it('Q3: deleting a session and restarting prune do not remove quarantined worktree', { timeout: 60_000 }, async t => {
+  it('Q3: deleting a session and restarting do not remove quarantined worktree', { timeout: 60_000 }, async t => {
     const k1 = await startFlowKernel(t);
     const ev1 = await k1.ws<any>();
     const created = await k1.api<any>('POST /api/sessions', { body: { title: 'Q3 隔离会话', workspacePath: k1.workspace } });
@@ -501,14 +505,14 @@ describe('process containment (cross-platform: X1, X2, S1-S3, Q1-Q3, D1, D2, E1)
       const list1 = readQuarantineList(k1.home);
       assert.ok(list1.some(e => samePath(e.path, qDir)), 'quarantine entry must remain after session deletion');
 
-      // Restarting triggers startup reclaim + prune_stale; occupied quarantined dir must still survive.
+      // A restart deletes no folder, occupied or not.
       const k2 = await startFlowKernel(t, { reuse: { root: k1.root, home: k1.home, workspace: k1.workspace } });
       assert.equal((await k2.api<any>('GET /api/health')).status, 200);
       await k2.stop();
 
-      assert.ok(existsSync(qDir), 'quarantined directory must survive startup prune');
+      assert.ok(existsSync(qDir), 'quarantined directory must survive a restart');
       const list2 = readQuarantineList(k1.home);
-      assert.ok(list2.some(e => samePath(e.path, qDir)), 'quarantine entry must survive startup prune');
+      assert.ok(list2.some(e => samePath(e.path, qDir)), 'quarantine entry must survive a restart');
     } finally {
       await outsider.stop();
     }

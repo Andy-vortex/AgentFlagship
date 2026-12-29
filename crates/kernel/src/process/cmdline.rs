@@ -1,14 +1,14 @@
-//! Windows command-line length budget and pre-flight check (O3-F1).
+//! Command-line length budgets and pre-flight checks (O3-F1, O3-F2a).
 //!
 //! Pure functions, compiled and unit-tested on every platform.
 //!
-//! ## Why pre-flight runs only on Windows
+//! ## What each system limits
 //!
 //! On Windows, `CreateProcessW` enforces a fixed UTF-16 code-unit cap on `lpCommandLine`
-//! (32,767 units including the terminating NUL). On Linux the limit is a per-argument byte cap
-//! (`MAX_ARG_STRLEN`, ~128 KiB) plus a stack-dependent total cap; on macOS it is `ARG_MAX` in
-//! bytes. Because Unix limits vary with the environment and cannot be verified locally on this
-//! machine, Unix does not pre-flight and instead relies on recognising `E2BIG` from the OS.
+//! (32,767 units including the terminating NUL). On Linux one argument may have 128 KiB
+//! ([`LINUX_ARG_MAX_BYTES`]), which a prompt reaches first, so that is checked before the start.
+//! The caps on all arguments together (Linux: by the stack limit; macOS: `ARG_MAX`) count the
+//! environment too and vary; they are not pre-checked but recognised as `E2BIG` from the system.
 //!
 //! ## Why the worker terminal path uses the `CreateProcessW` limit (not `cmd.exe`)
 //!
@@ -66,11 +66,41 @@ pub const WINDOWS_COMMAND_LINE_MAX: usize = 32_767;
 ///    otherwise (pinned by `tests::shim_line_is_the_longer_one`).
 pub const WINDOWS_COMMAND_LINE_BUDGET: usize = 32_000;
 
-/// Returned when a Windows command line exceeds [`WINDOWS_COMMAND_LINE_BUDGET`].
+/// The longest argument Linux takes, in bytes without its terminating NUL: `MAX_ARG_STRLEN` of
+/// `include/uapi/linux/binfmts.h` is 32 pages including the NUL (`fs/exec.c`, `valid_arg_len`).
+/// Counted with 4 KiB pages, the smallest there are; pinned against the running system by
+/// `tests::linux_os_limit_of_one_argument`.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+pub const LINUX_ARG_MAX_BYTES: usize = 32 * 4096 - 1;
+
+/// A command line the system does not take. Windows: the whole line in UTF-16 units against
+/// [`WINDOWS_COMMAND_LINE_BUDGET`]. Linux: the longest argument in bytes against
+/// [`LINUX_ARG_MAX_BYTES`]. A `limit` of 0: the system refused it and nothing was measured.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TooLong {
     pub units: usize,
     pub limit: usize,
+}
+
+impl TooLong {
+    /// What was measured, in words.
+    pub fn measured(&self) -> String {
+        match self.limit {
+            0 => "系统拒绝启动：命令行太长".into(),
+            WINDOWS_COMMAND_LINE_BUDGET => format!("命令行长度 {} / 上限 {}（UTF-16 码元）", self.units, self.limit),
+            _ => format!("最长的一个参数 {} / 上限 {}（字节）", self.units, self.limit),
+        }
+    }
+}
+
+/// Returns `Err(TooLong)` when one of the arguments (given by their lengths in bytes) is longer than
+/// Linux takes.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+pub fn check_linux(arg_bytes: impl IntoIterator<Item = usize>) -> Result<(), TooLong> {
+    match arg_bytes.into_iter().max() {
+        Some(units) if units > LINUX_ARG_MAX_BYTES => Err(TooLong { units, limit: LINUX_ARG_MAX_BYTES }),
+        _ => Ok(()),
+    }
 }
 
 /// UTF-16 code-unit length of a single argument when unconditionally wrapped in double quotes
@@ -195,6 +225,43 @@ mod tests {
             check_windows(program, &[over_budget.as_str()]),
             Err(TooLong { units: WINDOWS_COMMAND_LINE_BUDGET + 1, limit: WINDOWS_COMMAND_LINE_BUDGET })
         );
+    }
+
+    #[test]
+    fn linux_takes_one_argument_up_to_128_kib_with_its_nul() {
+        assert_eq!(LINUX_ARG_MAX_BYTES, 131_071);
+        assert_eq!(check_linux([3, LINUX_ARG_MAX_BYTES, 5]), Ok(()));
+        let over = TooLong { units: LINUX_ARG_MAX_BYTES + 1, limit: LINUX_ARG_MAX_BYTES };
+        assert_eq!(check_linux([3, LINUX_ARG_MAX_BYTES + 1, 5]), Err(over));
+        // Many arguments that each fit are another limit.
+        assert_eq!(check_linux([LINUX_ARG_MAX_BYTES; 4]), Ok(()));
+        assert_eq!(check_linux([]), Ok(()));
+    }
+
+    #[test]
+    fn a_length_is_told_in_the_unit_it_was_measured_in() {
+        let told = |units, limit| TooLong { units, limit }.measured();
+        assert_eq!(told(40_250, WINDOWS_COMMAND_LINE_BUDGET), "命令行长度 40250 / 上限 32000（UTF-16 码元）");
+        assert_eq!(told(131_072, LINUX_ARG_MAX_BYTES), "最长的一个参数 131072 / 上限 131071（字节）");
+        assert_eq!(told(0, 0), "系统拒绝启动：命令行太长");
+    }
+
+    /// The limit the check assumes is the one of the running system: at it a program starts, one byte
+    /// more is `E2BIG`. (A system with larger pages takes more; the check is then early, never late.)
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn linux_os_limit_of_one_argument() {
+        let start = |bytes: usize| std::process::Command::new("true").arg("a".repeat(bytes)).status();
+        assert!(start(LINUX_ARG_MAX_BYTES).expect("an argument at the limit starts").success());
+        if nix_page_size() == 4096 {
+            assert_eq!(start(LINUX_ARG_MAX_BYTES + 1).expect_err("one byte more does not").raw_os_error(), Some(7));
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    fn nix_page_size() -> usize {
+        let out = std::process::Command::new("getconf").arg("PAGESIZE").output().expect("getconf");
+        String::from_utf8_lossy(&out.stdout).trim().parse().expect("a number")
     }
 
     #[test]

@@ -5,7 +5,7 @@
 import type { Spot } from '../logic/layout.ts';
 import { clamp01 } from '../logic/motion.ts';
 import { SLEEPING_ACTS, type RoutineAct } from '../logic/routine.ts';
-import { aim, bump, clearPose, hold, type GesturePose } from './gestures.ts';
+import { GESTURE_SECONDS, aim, bump, clearPose, hold, oneHandPose, type GesturePose } from './gestures.ts';
 
 /** The routines say who is at what (block SW-A), here is how it looks. */
 export type Act = RoutineAct;
@@ -21,8 +21,13 @@ const DEG = Math.PI / 180;
 /** Dozing and napping people breathe slowly: one breath in four seconds. */
 const breath = (t: number) => 1.5 * DEG * Math.sin(t * (Math.PI / 2));
 
-/** The pose of `act`, `t` seconds after it began. `seed` keeps two readers from turning the page together. */
-export function actPose(act: Act, t: number, seed: number, out: GesturePose): GesturePose {
+/**
+ * The pose of `act`, `t` seconds after it began. `seed` keeps two readers from turning the page together. `instead`: what
+ * somebody with a cane does in its place (logic/aids.ts MOVES).
+ */
+export function actPose(act: Act, t: number, seed: number, out: GesturePose, instead = false): GesturePose {
+  if (instead && act === 'stretch') return oneHandPose('stretch', t * (GESTURE_SECONDS.stretch / 3.6), out);
+  if (instead && act === 'nap') return actPose('doze', t, seed, out);
   clearPose(out);
   const once = ACT_ONCE[act];
   if (t < 0 || (once !== undefined && t >= once)) return out;
@@ -38,12 +43,15 @@ export function actPose(act: Act, t: number, seed: number, out: GesturePose): Ge
       break;
     }
     case 'doze':
-      out.headPitch = 25 * DEG + breath(t + seed * 4);
-      out.headRoll = (seed < 0.5 ? 8 : -8) * DEG;
-      out.torsoPitch = 6 * DEG + breath(t + seed * 4);
+      // Leaning back, the head sunk to one shoulder and the face up: with the chin on the chest one saw only hair from above.
+      out.headPitch = -12 * DEG + breath(t + seed * 4);
+      out.headRoll = (seed < 0.5 ? 17 : -17) * DEG;
+      out.torsoPitch = -6 * DEG + breath(t + seed * 4);
       break;
     case 'nap':
       out.recline = 50 * DEG;
+      // On the pillow: the face to the room and not to the hood.
+      out.headPitch = 16 * DEG;
       out.torsoPitch = breath(t + seed * 4);
       aim(out.left, -0.35, -0.72, 0.6, 1);
       aim(out.right, 0.35, -0.72, 0.6, 1);

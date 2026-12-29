@@ -18,6 +18,7 @@ use crate::local::publish::{self, Landing};
 use crate::local::settle;
 use crate::local::work::LOCAL_FOLDER;
 use crate::org::effective::Applied;
+use crate::org::supervise;
 use crate::server::Shared;
 use crate::{consent, util};
 
@@ -267,17 +268,29 @@ pub(super) async fn current_checks(state: &Shared, key: &str) -> Vec<String> {
 /// Only ever one more reason to stop: `delivery::independent` and the consents are asked as before.
 async fn org_refusal(state: &Shared, run: &Run, reviewer_name: &str) -> Option<(&'static str, String)> {
     let (run_id, reviewer, attempts) = (run.run_id.clone(), run.supervisor_id.clone(), run.attempts());
+    let (st, name) = (state.clone(), reviewer_name.to_string());
     let asked = state
         .db
         .call(move |conn| {
             let stored = super::runs::get_run(conn, &run_id)?.unwrap_or(Value::Null);
+            let org = Applied::for_run(conn, &stored)?;
+            if !org.in_force() {
+                return Ok(None);
+            }
+            let agents = st.agents_in(conn, None)?;
+            // The session may name its supervisor in another spelling than the seat does.
+            let reviewer = supervise::member(&agents, &reviewer);
             let executors: Vec<&str> = attempts.iter().filter_map(|a| a["agentId"].as_str()).collect();
-            Ok(Applied::for_run(conn, &stored)?.may_review(&reviewer, &executors))
+            let everybody: Vec<&str> = [reviewer].into_iter().chain(executors.iter().copied()).collect();
+            if let Some(why) = supervise::held_up(&org, &agents, &everybody) {
+                return Ok(Some(("INSUFFICIENT_EVIDENCE", why)));
+            }
+            let refused = org.may_review(reviewer, &executors).err();
+            Ok(refused.map(|r| (r.code.as_str(), r.naming(|id| supervise::name_of(&agents, id)).message(&name))))
         })
         .await;
     match asked {
-        Ok(Ok(())) => None,
-        Ok(Err(refusal)) => Some((refusal.code.as_str(), refusal.message(reviewer_name))),
+        Ok(answer) => answer,
         Err(e) => {
             crate::logging::error("REVIEW", "核对不了组织架构的规定", json!({"error": e.message}));
             // Only a conflict's text is meant for the user.
@@ -508,6 +521,7 @@ pub(super) async fn review_candidate(state: &Shared, run: &mut Run, sha: &str) -
         diff_truncated: truncated,
         required: approved.clone(),
         checks: checks.clone(),
+        notes: delivery::reviewer_notes(&run.tasks, &run.attempts()),
     };
     let mut abort = run.abort.clone();
     let reviewer = reviewer.expect("checked above");
@@ -680,6 +694,15 @@ pub(super) async fn review_candidate(state: &Shared, run: &mut Run, sha: &str) -
         // Asked last before the merge, of the record and the organization as they are now.
         run.evidence.insert("blockReason".into(), json!(reason));
         result = format!("主控验收后又核对了一次组织架构，候选已保留，未合入。{why}");
+    } else if reviewed && run.allow_auto_publish && delivery::unfinished(&run.tasks, &run.attempts()).is_some() {
+        // The yes to the plan was not one to half of it. The message says why (`finish::report`).
+        phase = "REVIEWED";
+        result = if is_local(run) {
+            "主控验收通过，但没有写回你的文件夹：有成员的交付可能没做完，要你看过再决定。要用的话，请在恢复区点“写回文件夹”。"
+        } else {
+            "主控验收通过，但没有合入：有成员的交付可能没做完，要你看过再决定。要用的话，请在恢复区点“合入候选提交”。"
+        }
+        .into();
     } else if reviewed && run.allow_auto_publish && is_local(run) {
         run.evidence.insert("publishIntent".into(), json!(sha));
         (phase, result) = write_back(state, run, &integration).await;

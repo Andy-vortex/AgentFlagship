@@ -1,6 +1,11 @@
 import assert from 'node:assert/strict';
+import { readFileSync, writeFileSync } from 'node:fs';
+import { DatabaseSync } from 'node:sqlite';
 import { describe, it, type TestContext } from 'node:test';
+import { startFlowKernel, type FlowKernel } from '../src/flow.js';
 import { kernelFeatures, startKernel, type EventSocket, type Kernel } from '../src/kernel.js';
+import { startMcp } from '../src/mcp.js';
+import { dbPath } from '../src/world-db.js';
 
 // The organization over HTTP: GET and PUT /api/org, GET /api/org/presets, the export file (GET
 // /api/org/export, POST /api/org/check and /api/org/import) and ORG_UPDATED, against
@@ -37,6 +42,24 @@ function requestOf(org: any): any {
 }
 
 const put = (kernel: Kernel, body: unknown, options: { token?: string | null } = {}) => kernel.api<any>('PUT /api/org', { body, ...options });
+
+const switchOff = (kernel: Kernel, options: { token?: string | null; headers?: Record<string, string> } = {}) => kernel.api<any>('POST /api/org/switch-off', options);
+
+/** Damage by hand: only while no kernel runs on the file. */
+function damage(home: string, sql: string): void {
+  const db = new DatabaseSync(dbPath(home));
+  try { db.exec(sql); } finally { db.close(); }
+}
+
+/** The switch, and every other thing stored of the organization. Only while no kernel runs on the file. */
+function rows(home: string): { enforced: unknown; rest: unknown } {
+  const db = new DatabaseSync(dbPath(home), { readOnly: true });
+  try {
+    const all = (table: string) => db.prepare(`SELECT * FROM ${table} ORDER BY 1`).all().map(row => ({ ...row }));
+    const [{ enforced, revision: _, updated_at: __, ...settings }] = all('org_settings') as Array<Record<string, unknown>>;
+    return { enforced, rest: [settings, all('org_positions'), all('org_departments'), all('org_members')] };
+  } finally { db.close(); }
+}
 
 const orgEvents = (w: World) => w.events.events.filter(e => e.type === 'ORG_UPDATED');
 
@@ -344,5 +367,234 @@ describe('the organization', { skip }, () => {
     assert.equal((await w.kernel.api<any>('GET /api/org/export', { query: { members: 'no' } })).status, 400);
     assert.deepEqual(await get(w.kernel), before);
     assert.deepEqual(orgEvents(w), []);
+  });
+
+  it('has its limits switched off, when it cannot be read, by the holder of the session token and by nobody else', async t => {
+    let kernel = await startFlowKernel(t);
+    const restart = async (sql?: string): Promise<FlowKernel> => {
+      await kernel.stop();
+      if (sql) damage(kernel.home, sql);
+      return kernel = await startFlowKernel(t, { reuse: { root: kernel.root, home: kernel.home, workspace: kernel.workspace } });
+    };
+
+    // One that can be read is switched off as every other change is made, with its revision.
+    const body = requestOf(await get(kernel));
+    body.members = [{ agentId: MEMBER, positionId: 'pos.staff', departmentId: null, reportsTo: null, personalDuty: '', limits: { maxTasksPerRun: 2 } }];
+    assert.equal((await put(kernel, body)).status, 200);
+    const whole = await get(kernel);
+    const early = await switchOff(kernel);
+    assert.deepEqual([early.status, early.body.code], [409, 'REVISION_CONFLICT']);
+    assert.deepEqual(await get(kernel), whole);
+
+    await restart("UPDATE org_settings SET enforced = 1; UPDATE org_positions SET grants_json = '{}' WHERE id = 'pos.staff'");
+    const unreadable = await kernel.api<any>('GET /api/org');
+    assert.deepEqual([unreadable.status, unreadable.body.code], [409, 'ORG_UNREADABLE']);
+    assert.match(unreadable.body.error, /职位“员工”的权限读不懂/);
+
+    // The same door as PUT /api/org. A member's process and the MCP server have no session token.
+    for (const token of [null, 'not-the-token']) {
+      for (const refused of [await switchOff(kernel, { token }), await put(kernel, body, { token })]) assert.equal(refused.status, 401);
+    }
+    assert.equal((await switchOff(kernel, { headers: { Origin: 'https://example.invalid' } })).status, 403);
+    const mcp = startMcp(kernel);
+    t.after(() => mcp.kill());
+    const tools = (await mcp.request('tools/list', {})).result?.tools ?? [];
+    assert.ok(tools.length > 0);
+    assert.deepEqual(tools.filter(tool => /org|position|limit|switch|enforce/i.test(tool.name)), []);
+    for (const name of ['switch_off', 'POST /api/org/switch-off']) {
+      const answer = await mcp.request('tools/call', { name, arguments: {} }) as { error?: unknown; result?: { isError?: boolean } };
+      assert.ok(answer.error !== undefined || answer.result?.isError === true, JSON.stringify(answer));
+    }
+    await mcp.kill();
+    await kernel.stop();
+    const before = rows(kernel.home);
+    assert.equal(before.enforced, 1, 'neither a refused request nor a start turns it off');
+
+    await restart();
+    for (const time of ['first', 'again']) assert.equal((await switchOff(kernel)).status, 204, time);
+    const after = await kernel.api<any>('GET /api/org');
+    assert.deepEqual([after.status, after.body.code, after.body.limits], [409, 'ORG_UNREADABLE', 'off'], 'the damage is still there to be seen');
+    await kernel.stop();
+    assert.deepEqual(rows(kernel.home), { ...before, enforced: 0 }, 'the switch and nothing else');
+
+    // A settings row that is gone comes back switched off, and then there is something to read.
+    await restart(`UPDATE org_positions SET grants_json = (SELECT grants_json FROM org_positions WHERE id = 'pos.manager') WHERE id = 'pos.staff'; DELETE FROM org_settings`);
+    assert.deepEqual([(await kernel.api<any>('GET /api/org')).body.code, (await switchOff(kernel)).status], ['ORG_UNREADABLE', 204]);
+    const mended = await get(kernel);
+    assert.equal(mended.enforced, false);
+    assert.deepEqual(mended.members, whole.members);
+    assert.equal('switchedOff' in whole, false);
+    assert.deepEqual([mended.switchedOff.repaired, mended.switchedOff.rulesLost], [false, ['subtreeDispatch', 'reviewerOutranks']]);
+    const late = await switchOff(kernel);
+    assert.deepEqual([late.status, late.body.code], [409, 'REVISION_CONFLICT']);
+    assert.deepEqual(await get(kernel), mended);
+    await kernel.stop();
+    assert.equal(rows(kernel.home).enforced, 0, 'stored as off, not only told so');
+  });
+
+  it('has its limits switched off, while it can be read but not saved because a position is gone, by the user alone', async t => {
+    let kernel = await startFlowKernel(t);
+    const body = requestOf(await get(kernel));
+    body.members = [{ agentId: MEMBER, positionId: 'pos.staff', departmentId: null, reportsTo: null, personalDuty: '', limits: {} }];
+    assert.equal((await put(kernel, body)).status, 200);
+    await kernel.stop();
+    damage(kernel.home, "PRAGMA foreign_keys = OFF; UPDATE org_settings SET enforced = 1; UPDATE org_members SET position_id = 'pos.gone'");
+    const before = rows(kernel.home);
+    kernel = await startFlowKernel(t, { reuse: { root: kernel.root, home: kernel.home, workspace: kernel.workspace } });
+
+    const lost = await get(kernel);
+    assert.equal(lost.members[0].positionId, 'pos.gone');
+    assert.deepEqual(lost.diagnostics.find((d: any) => d.code === 'POSITION_LOST')?.agentIds, [MEMBER]);
+    const unsaved = await put(kernel, { ...requestOf(lost), enforced: false });
+    assert.deepEqual([unsaved.status, unsaved.body.path], [400, 'members[0].positionId']);
+
+    for (const token of [null, 'not-the-token']) assert.equal((await switchOff(kernel, { token })).status, 401);
+    assert.equal((await switchOff(kernel, { headers: { Origin: 'https://example.invalid' } })).status, 403);
+    const mcp = startMcp(kernel);
+    t.after(() => mcp.kill());
+    for (const name of ['switch_off', 'POST /api/org/switch-off']) {
+      const answer = await mcp.request('tools/call', { name, arguments: {} }) as { error?: unknown; result?: { isError?: boolean } };
+      assert.ok(answer.error !== undefined || answer.result?.isError === true, JSON.stringify(answer));
+    }
+    await mcp.kill();
+    await kernel.stop();
+    assert.deepEqual(rows(kernel.home), before, 'none of them did');
+    assert.equal(before.enforced, 1);
+
+    kernel = await startFlowKernel(t, { reuse: { root: kernel.root, home: kernel.home, workspace: kernel.workspace } });
+    assert.equal((await switchOff(kernel)).status, 204);
+    assert.equal((await get(kernel)).revision, lost.revision + 1);
+    await kernel.stop();
+    assert.deepEqual(rows(kernel.home), { ...before, enforced: 0 }, 'the switch and nothing else');
+  });
+
+  it('never says that its limits are off while the switch still says on, and mends the switch only when that is asked for', async t => {
+    let kernel = await startFlowKernel(t);
+    const again = async (): Promise<FlowKernel> => kernel = await startFlowKernel(t, { reuse: { root: kernel.root, home: kernel.home, workspace: kernel.workspace } });
+    const before = await get(kernel);
+    await kernel.stop();
+    const held = rows(kernel.home);
+    const enforced = (): unknown => {
+      const db = new DatabaseSync(dbPath(kernel.home), { readOnly: true });
+      try { return db.prepare('SELECT enforced FROM org_settings').get()!.enforced; } finally { db.close(); }
+    };
+    damage(kernel.home, 'UPDATE org_settings SET enforced = 1; ALTER TABLE org_settings DROP COLUMN revision');
+    await again();
+    assert.equal((await kernel.api<any>('GET /api/org')).body.code, 'ORG_UNREADABLE');
+    for (const time of ['first', 'again']) {
+      const answer = await switchOff(kernel);
+      assert.deepEqual([answer.status, answer.body.code], [409, 'ORG_SWITCH_DAMAGED'], time);
+      assert.match(answer.body.error, /^限制没有关掉，仍在生效：/);
+    }
+    const repair = (options: { token?: string | null; repair?: string } = {}) =>
+      kernel.api<any>('POST /api/org/switch-off', { query: { repair: options.repair ?? 'true' }, ...('token' in options ? { token: options.token } : {}) });
+    for (const token of [null, 'not-the-token']) assert.equal((await repair({ token })).status, 401);
+    assert.equal((await repair({ repair: 'yes' })).status, 400);
+    assert.equal((await repair({ repair: 'false' })).body.code, 'ORG_SWITCH_DAMAGED');
+    await kernel.stop();
+    assert.equal(enforced(), 1, 'none of them did, and neither did a start');
+
+    await again();
+    assert.equal((await repair()).status, 204);
+    const mended = await get(kernel);
+    assert.equal(mended.enforced, false);
+    assert.deepEqual([mended.rules, mended.positions, mended.members], [before.rules, before.positions, before.members]);
+    assert.deepEqual([mended.switchedOff.repaired, mended.switchedOff.rulesLost], [true, []], 'both could be read');
+    assert.equal((await put(kernel, requestOf(mended))).status, 200, 'and it can be saved again');
+    await kernel.stop();
+    assert.deepEqual(rows(kernel.home), { ...held, enforced: 0 });
+
+    // The switch is gone again later: that click is over, and there is a way out as before.
+    damage(kernel.home, 'DROP TABLE org_settings');
+    await again();
+    assert.equal((await kernel.api<any>('GET /api/org')).body.code, 'ORG_UNREADABLE');
+    assert.equal((await switchOff(kernel)).body.code, 'ORG_SWITCH_DAMAGED');
+    assert.equal((await repair()).status, 204);
+    assert.equal((await get(kernel)).enforced, false);
+  });
+
+  it('mends a switch whose page in the file is broken, and it stays off', async t => {
+    let kernel = await startFlowKernel(t);
+    const again = async (): Promise<FlowKernel> => kernel = await startFlowKernel(t, { reuse: { root: kernel.root, home: kernel.home, workspace: kernel.workspace } });
+    const before = await get(kernel);
+    await kernel.stop();
+    damage(kernel.home, 'UPDATE org_settings SET enforced = 1; PRAGMA wal_checkpoint(TRUNCATE)');
+    const db = new DatabaseSync(dbPath(kernel.home), { readOnly: true });
+    const page = Number(db.prepare("SELECT rootpage FROM sqlite_schema WHERE name = 'org_settings'").get()!.rootpage);
+    const size = Number(db.prepare('PRAGMA page_size').get()!.page_size);
+    db.close();
+    const file = readFileSync(dbPath(kernel.home));
+    file.fill(0xff, (page - 1) * size, page * size);
+    writeFileSync(dbPath(kernel.home), file);
+    await again();
+    assert.equal((await kernel.api<any>('GET /api/org')).body.code, 'ORG_UNREADABLE');
+    assert.equal((await switchOff(kernel)).body.code, 'ORG_SWITCH_DAMAGED');
+    assert.equal((await kernel.api<any>('POST /api/org/switch-off', { query: { repair: 'true' } })).status, 204);
+    for (const time of ['at once', 'after a start']) {
+      const org = await get(kernel);
+      assert.deepEqual([org.enforced, org.positions], [false, before.positions], time);
+      assert.deepEqual([org.switchedOff.repaired, org.switchedOff.rulesLost], [true, ['subtreeDispatch', 'reviewerOutranks']], time);
+      await kernel.stop();
+      await again();
+    }
+  });
+
+  it('says how the limits are, and lets them go off, while a page of a member cannot be read', async t => {
+    let kernel = await startFlowKernel(t);
+    await kernel.stop();
+    const db = new DatabaseSync(dbPath(kernel.home));
+    const { page_size: size } = db.prepare('PRAGMA page_size').get() as { page_size: number };
+    db.exec(`INSERT INTO providers (id, name, type, base_url, api_key, updated_at) VALUES ('p', 'P', 'openai-compatible', 'http://127.0.0.1:9', '', 1);
+      INSERT INTO custom_agents (id, name, display_name, provider_id, model_id, system_prompt, created_at) VALUES ('mine', 'mine', 'M', 'p', 'm', '${'Q'.repeat(40_000)}', 1);
+      UPDATE org_settings SET enforced = 1; PRAGMA wal_checkpoint(TRUNCATE)`);
+    db.close();
+    // The pages that carry on the long text, and none of a table.
+    const file = readFileSync(dbPath(kernel.home));
+    for (let at = 0; at < file.length; at += size) if (file.subarray(at + 4, at + 64).every(byte => byte === 0x51)) file.fill(0xff, at, at + 4);
+    writeFileSync(dbPath(kernel.home), file);
+    kernel = await startFlowKernel(t, { reuse: { root: kernel.root, home: kernel.home, workspace: kernel.workspace } });
+    const told = async () => {
+      const got = await kernel.api<any>('GET /api/org');
+      assert.deepEqual([got.status, got.body.code], [409, 'ORG_NEEDS_UNREADABLE']);
+      assert.match(got.body.error, /自建成员的资料.*读不出来.*错误码 SQLITE_CORRUPT/);
+      return got.body;
+    };
+    assert.equal('switchedOff' in await told(), false);
+    assert.equal((await switchOff(kernel)).body.code, 'ORG_SWITCH_NOT_REACHED');
+    assert.equal((await kernel.api<any>('POST /api/org/switch-off', { query: { repair: 'true' } })).status, 204);
+    const after = await told();
+    assert.deepEqual([after.limits, after.switchedOff.repaired], ['off', true]);
+  });
+
+  it('never takes two members for one whose ids differ in case, and says which one to change', async t => {
+    const w = { kernel: await startFlowKernel(t) };
+    const made = await w.kernel.api<any>('POST /api/providers', { body: { name: 'P', type: 'openai-compatible', baseUrl: 'http://127.0.0.1:9', apiKey: 'sk-stub-not-a-real-key', models: ['m'], selectedModel: 'm' } });
+    assert.equal(made.status, 200, JSON.stringify(made.body));
+    const own = MEMBER.toUpperCase();
+    // No such member can be made any more; there may be one from before.
+    for (const id of [own, MEMBER]) {
+      const agent = await w.kernel.api<any>('POST /api/custom-agents', { body: { id, name: 'api member', displayName: 'API', providerId: made.body.provider.id, modelId: 'm' } });
+      assert.deepEqual([agent.status, agent.body.code], [400, 'INVALID_CUSTOM_AGENT'], JSON.stringify(agent.body));
+    }
+    await w.kernel.stop();
+    damage(w.kernel.home, `INSERT INTO custom_agents (id, name, display_name, provider_id, model_id, created_at) VALUES ('${own}', 'api member', 'API', '${made.body.provider.id}', 'm', 1)`);
+    w.kernel = await startFlowKernel(t, { reuse: { root: w.kernel.root, home: w.kernel.home, workspace: w.kernel.workspace } });
+    const body = requestOf(await get(w.kernel));
+    const seat = (agentId: string, positionId: string | null, reportsTo: string | null = null) => ({ agentId, positionId, departmentId: null, reportsTo, personalDuty: '', limits: {} });
+    body.members = [seat(own, 'pos.staff'), seat('claude', null, own)];
+    const saved = await put(w.kernel, body);
+    assert.deepEqual([saved.status, saved.body.renamedMembers], [200, undefined]);
+    assert.deepEqual(saved.body.members.map((m: any) => [m.agentId, m.positionId, m.reportsTo, m.known]), [[own, 'pos.staff', null, true], ['claude', null, own, true]]);
+    const clash = saved.body.diagnostics.find((d: any) => d.code === 'MEMBER_ID_CLASH');
+    assert.deepEqual([clash?.severity, clash?.agentIds], ['error', [MEMBER, own]]);
+    assert.ok(clash.message.includes(`请改“${own}”`), clash.message);
+    // A file keeps them apart too, and brings nothing else along.
+    const { body: file } = await w.kernel.api<any>('GET /api/org/export');
+    const checked = await w.kernel.api<any>('POST /api/org/check', { body: { file: JSON.stringify(file) } });
+    assert.deepEqual([checked.status, checked.body.changes, checked.body.renamedMembers], [200, [], undefined]);
+    // Without the other one, there is one member again.
+    assert.equal((await w.kernel.api('DELETE /api/custom-agents/{id}', { params: { id: own } })).status, 200);
+    const after = await get(w.kernel);
+    assert.deepEqual([after.diagnostics.some((d: any) => d.code === 'MEMBER_ID_CLASH'), after.members.map((m: any) => m.agentId).sort()], [false, ['claude', MEMBER].sort()]);
   });
 });

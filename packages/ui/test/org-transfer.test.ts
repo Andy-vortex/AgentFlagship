@@ -39,7 +39,7 @@ test('transfer: a file is read as UTF-8 text of a bounded size, unchanged; anyth
 test('transfer: every permission and duty has a name, and every value is said in words', () => {
   for (const { key } of ORG_GRANT_INFO) {
     assert.equal(fieldLabel(`grants.${key}`), GRANT_TEXT[key].label);
-    for (const line of valueLines(`grants.${key}`, ORG_UNRESTRICTED_GRANTS[key], nameOf)) assert.match(line, /\p{Script=Han}/u, key);
+    for (const line of valueLines(`grants.${key}`, ORG_UNRESTRICTED_GRANTS[key] ?? null, nameOf)) assert.match(line, /\p{Script=Han}/u, key);
   }
   const { id: _id, grants, duties, ...rest } = requestOf(draftOf(demo), false).positions[0];
   const names = [...Object.keys(rest), ...Object.keys(duties).map((k) => `duties.${k}`), ...Object.keys(grants).map((k) => `grants.${k}`),
@@ -51,6 +51,9 @@ test('transfer: every permission and duty has a name, and every value is said in
   assert.equal(say('grants.writeScope', []), '不限');
   assert.equal(say('grants.roles', []), '一类都不接');
   assert.equal(say('grants.roles', ['implement', 'docs']), '实现、文档');
+  assert.deepEqual([say('grants.skills', null), say('grants.skills', []), say('grants.mcpTools', null), say('grants.mcpTools', [])], ['不限', '一个都不能用', '不限', '一个都不能用']);
+  assert.equal(say('grants.skills', ['skill:global:a', 'skill:workspace:b']), '<skill:global:a>|<skill:workspace:b>', 'named by the page, each on its own line');
+  assert.equal(say('grants.mcpTools', ['find_symbol', 'constructor']), '查找代码符号（find_symbol）|constructor（这一版没有这个工具）');
   assert.equal(say('grants.canReview', true), '允许');
   assert.equal(say('rules.subtreeDispatch', false), '关');
   assert.equal(say('limits.timeLimitSecs', null), '跟职位走');

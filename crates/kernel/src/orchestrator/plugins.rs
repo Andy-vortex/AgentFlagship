@@ -13,7 +13,7 @@ use crate::error::{ApiError, ApiResult};
 use crate::skills::Skill;
 use crate::{repo, util};
 
-const ACTIONS: [(&str, &str); 11] = [
+pub(crate) const ACTIONS: [(&str, &str); 11] = [
     ("match_and_load_skill", "读取本项目已授权的规范与主控前置提示"),
     ("propose_execution_plan", "创建方案；免审批会话可能直接启动执行"),
     ("dispatch_worker", "直接派发执行成员，可能写入工作树并消耗模型额度"),
@@ -26,6 +26,11 @@ const ACTIONS: [(&str, &str); 11] = [
     ("find_references", "查询本项目引用位置"),
     ("get_project_blueprint", "读取或重建本项目架构蓝图缓存"),
 ];
+
+/// Whether this kernel has the MCP tool.
+pub fn is_tool(name: &str) -> bool {
+    ACTIONS.iter().any(|(tool, _)| *tool == name)
+}
 
 /// `hash`: sha256 hex of the value's JSON text.
 fn hash(value: &Value) -> String {

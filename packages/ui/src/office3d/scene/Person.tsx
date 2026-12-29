@@ -5,7 +5,7 @@ import { useFrame, useThree, type ThreeEvent } from '@react-three/fiber';
 import * as THREE from 'three';
 import { clone as cloneSkinned } from 'three/examples/jsm/utils/SkeletonUtils.js';
 import { setDrinking } from '../logic/drinking.ts';
-import { isHandAid, isWheeled, WHEELED_Y, wheeledSpot } from '../logic/aids.ts';
+import { footingOf, howTo, isHandAid, isWheeled, WHEELED_Y, wheeledSpot } from '../logic/aids.ts';
 import { DRESSING_WALK_SECONDS } from '../logic/wardrobe.ts';
 import { SEAT_Y, type Spot } from '../logic/layout.ts';
 import { lookupAsset } from '../logic/appearance.ts';
@@ -64,10 +64,10 @@ interface PersonProps {
   onPick: (id: string) => void;
 }
 
-/** Where the hand is along the arm at bind pose (dress.ts GRIP), a little above it, and turned back so it faces ahead. */
+/** In the fist, which closes around its lower part (dress.ts GRIP is where the hand is along the arm), and turned back so it faces ahead. */
 const folderMatrix = (side: 'left' | 'right') => {
   const s = side === 'left' ? 1 : -1;
-  return new THREE.Matrix4().makeRotationY(1.05 * s).setPosition(0.275 * s, 0.075, 0.03);
+  return new THREE.Matrix4().makeRotationY(1.05 * s).setPosition(0.262 * s, 0.04, 0.01);
 };
 
 /** The ring on the floor around whoever is selected, `y` above their own zero. */
@@ -139,7 +139,7 @@ export function Person({ id, model, spot: given, working, carrying = false, swea
   }, [headKey]);
   const [body] = useState(() => new PersonBody(id, runtime));
   useEffect(() => {
-    body.want({ act, gaze, carrying, headphones, seatFixed, stopped: halted || worried }, held.current !== null, isHandAid(aid));
+    body.want({ act, gaze, carrying, headphones, aid, seatFixed, stopped: halted || worried }, held.current !== null);
     invalidate();
   }, [body, act, gaze, carrying, headphones, seatFixed, halted, worried, aid, invalidate]);
   // The cup over the name tag goes with the sip, and with nothing else (logic/bubbles.ts withDrinking).
@@ -348,7 +348,7 @@ export function Person({ id, model, spot: given, working, carrying = false, swea
     // never with reduced motion; otherwise the person sits upright and still.
     const typing = workingRef.current && !s.walk && target.pose === 'sit' && runtime.animate && !runtime.reducedMotion;
     const seconds = performance.now() / 1000;
-    rig.holder.rotation.set(typing && !wheeled ? workLean(seconds) : 0, 0, 0);
+    rig.holder.rotation.set(typing && howTo('lean', footingOf(aid, true)) === 'do' ? workLean(seconds) : 0, 0, 0);
     // With reduced motion the pose is applied but looping clips do not advance.
     // Last applied, first undone: a thing in the hand (RoutineProps.tsx) and during a cheer several of these turn one arm.
     letGoOfArm(rig.armRight);
@@ -361,7 +361,7 @@ export function Person({ id, model, spot: given, working, carrying = false, swea
     // The typing dip goes on top of the clip's arms (and is undone before the next mixer update).
     if (c.seconds < CHEER_SECONDS) rig.arms.apply(cheerSwing(c.seconds));
     else if (typing) rig.arms.apply(typingSwing(seconds, seed));
-    const hands = body.frame(rig, g, camera, s, target, { dt: rawDelta, seconds, typing, emoting: !!e.action || e.pending !== null, handFull: !!held.current && !(target.kind === 'desk' && target.pose === 'sit'), leftFull: isHandAid(aid) && target.pose !== 'sit' });
+    const hands = body.frame(rig, g, camera, s, target, { dt: rawDelta, seconds, typing, emoting: !!e.action || e.pending !== null, handFull: !!held.current && !(target.kind === 'desk' && target.pose === 'sit') });
     if (rig.eyes(body.asleep)) noteGesture(id, body.asleep ? 'eyes-shut' : 'eyes-open');
     // Something to hold: on the desk while sitting at it, otherwise in the hand (a gesture keeps the arm).
     const item = held.current;

@@ -129,13 +129,14 @@ export function gesturePose(gesture: Gesture, t: number, out: GesturePose): Gest
   if (!(t > 0) || t >= end) return out;
   switch (gesture) {
     case 'pump': {
-      // Yes! Turned to the user, the fist goes up over the head twice, the second time with a jump.
+      // Yes! Turned to the user, the fist goes up over the head and stays there: one short pull down, never below the
+      // shoulder, and up again with a jump. The other hand hangs at the side.
       const w = hold(t, end, 0.2, 0.3);
-      const up = Math.max(ramp(t, 0.12, 0.34) * (1 - ramp(t, 0.6, 0.8)), ramp(t, 0.86, 1.06) * (1 - ramp(t, 1.5, 1.75)));
+      const up = ramp(t, 0.1, 0.32) * (1 - ramp(t, 1.5, 1.75)) * (1 - 0.4 * bump(t, 0.55, 0.98));
       aim(out.right, -0.62 + 0.02 * up, -0.35 + 1.17 * up, 0.62 - 0.38 * up, w);
       out.reach = REACH_UP * w * up;
-      aim(out.left, 0.8, -0.42, 0.42, w * 0.8);
-      out.crouch = Math.max(0.6 * bump(t, 0.62, 0.98), 0.6 * bump(t, 1.28, 1.62));
+      aim(out.left, 0.5, -0.8, 0.3, w * 0.8);
+      out.crouch = 0.25 * Math.max(bump(t, 0.62, 0.98), bump(t, 1.28, 1.62));
       out.lift = jump(t, 0.9, 1.34, CHEER_HOP) - CROUCH_DROP * out.crouch;
       out.headPitch = w * (0.04 - 0.16 * up);
       out.torsoRoll = 0.07 * w * up;
@@ -226,6 +227,57 @@ export function gesturePose(gesture: Gesture, t: number, out: GesturePose): Gest
     case 'glance':
       out.look = hold(t, end, 0.4, 0.5);
       break;
+  }
+  return out;
+}
+
+/**
+ * What says the same as `gesture` with one hand and both feet on the floor: for whoever has the other hand on a cane
+ * (logic/aids.ts MOVES, `instead`). As long as the gesture itself; the left arm and the back are left alone.
+ */
+export function oneHandPose(gesture: Gesture, t: number, out: GesturePose): GesturePose {
+  clearPose(out);
+  const end = GESTURE_SECONDS[gesture];
+  if (!(t > 0) || t >= end) return out;
+  switch (gesture) {
+    case 'cheer': {
+      // The free arm high up, waving wide, and two big nods: yes, yes!
+      const w = hold(t, end, 0.22, 0.3);
+      aim(out.right, -0.62 + 0.24 * Math.sin(t * 12), 0.8, 0.28, w);
+      out.reach = REACH_UP * w;
+      out.headPitch = -0.14 * w + 0.36 * (bump(t, 0.35, 0.85) + bump(t, 0.95, 1.45));
+      out.headRoll = 0.12 * w * Math.sin(t * 5);
+      out.turn = out.look = hold(t, end, 0.25, 0.3);
+      break;
+    }
+    case 'hop': {
+      // The arm goes up and the head with it.
+      const w = hold(t, end, 0.25, 0.35);
+      aim(out.right, -0.7, 0.68, 0.25, w);
+      out.reach = 0.6 * REACH_UP * w;
+      out.headPitch = 0.28 * bump(t, 0, 0.4) - 0.16 * bump(t, 0.3, 1.1);
+      break;
+    }
+    case 'stretch': {
+      // One side at a time: the arm up and out, the head over to the other shoulder.
+      const w = hold(t, end, 0.6, 0.5);
+      aim(out.right, -0.8, 0.6 + 0.06 * Math.sin(t * 5), -0.1, w);
+      out.reach = 0.4 * REACH_UP * w;
+      out.headPitch = -0.18 * w;
+      out.headRoll = -0.2 * w;
+      break;
+    }
+    case 'sleeves': {
+      // Nobody rolls up a sleeve with one hand: a fist in front of the chest, twice, and the firm nod at the end.
+      const w = hold(t, end, 0.2, 0.3);
+      const up = bump(t, 0.2, 0.9) + bump(t, 0.95, 1.65);
+      aim(out.right, -0.6, -0.12 + 0.5 * up, 0.75, w);
+      out.headPitch = w * (0.05 + 0.26 * bump(t, 1.7, 2.15));
+      out.turn = out.look = hold(t, end, 0.3, 0.3);
+      break;
+    }
+    default:
+      return gesturePose(gesture, t, out);
   }
   return out;
 }
@@ -438,6 +490,15 @@ const GESTURE_BONES = ['torso', 'head', 'arm-left', 'arm-right', 'leg-left', 'le
  * Lays gesture poses over the clips. Like TypingArms: `reset` before the mixer moves on, `apply` after it, because the
  * mixer writes a bone only when the clip's own value changes. Allocates nothing per frame.
  */
+/** The pose of an arm that lies along `along` at bind pose, with the hand this much of the arm's length lower. */
+const CARRY_LOWER = 0.4;
+function lowered(pose: THREE.Quaternion | undefined, along: THREE.Vector3): THREE.Quaternion | null {
+  if (!pose) return null;
+  const from = along.clone().applyQuaternion(pose);
+  const to = from.clone().setY(from.y - CARRY_LOWER).normalize();
+  return new THREE.Quaternion().setFromUnitVectors(from, to).multiply(pose);
+}
+
 export class GestureRig {
   private readonly bones: ReadonlyArray<THREE.Object3D | null>;
   private readonly saved = GESTURE_BONES.map(() => new THREE.Quaternion());
@@ -449,7 +510,7 @@ export class GestureRig {
     this.bones = GESTURE_BONES.map(bone);
     const knees = clipPose(clips, 'crouch');
     this.crouch = GESTURE_BONES.map(name => knees.get(name) ?? null);
-    this.carry = { left: clipPose(clips, 'holding-left').get('arm-left') ?? null, right: clipPose(clips, 'holding-right').get('arm-right') ?? null };
+    this.carry = { left: lowered(clipPose(clips, 'holding-left').get('arm-left'), LEFT), right: lowered(clipPose(clips, 'holding-right').get('arm-right'), RIGHT) };
   }
 
   reset(): void {
@@ -459,8 +520,11 @@ export class GestureRig {
     this.touched = false;
   }
 
-  /** Lays `p` over what is there: first what lasts (scene/acts.ts), then the gesture of the moment. */
-  add(p: GesturePose): void {
+  /**
+   * Lays `p` over what is there: first what lasts (scene/acts.ts), then the gesture of the moment. `leftKeeps`: the left
+   * arm stays as long as it is, whatever hangs on it.
+   */
+  add(p: GesturePose, leftKeeps = false): void {
     this.touch();
     const [torso, , left, right] = this.bones;
     if (p.crouch > 0) {
@@ -471,7 +535,7 @@ export class GestureRig {
     }
     if (p.left.w > 0) left?.quaternion.slerp(turnTo.setFromUnitVectors(LEFT, dir.set(p.left.x, p.left.y, p.left.z)), p.left.w);
     if (p.right.w > 0) right?.quaternion.slerp(turnTo.setFromUnitVectors(RIGHT, dir.set(p.right.x, p.right.y, p.right.z)), p.right.w);
-    if (p.reach > 0) this.stretch(p.reach);
+    if (p.reach > 0) this.stretch(p.reach, leftKeeps);
     if (p.torsoPitch !== 0 || p.torsoRoll !== 0) torso?.quaternion.multiply(turnTo.setFromEuler(euler.set(p.torsoPitch, 0, p.torsoRoll)));
     this.look(p.headYaw, p.headPitch, p.headRoll);
   }
@@ -483,7 +547,7 @@ export class GestureRig {
     this.bones[1]?.quaternion.multiply(turnTo.setFromEuler(euler.set(pitch, yaw, roll)));
   }
 
-  /** The arm that holds a folder out, as the `holding-*` clips do; `grip` 0..1. */
+  /** The arm that carries a folder: as the `holding-*` clips hold something out, but down in front of the belly; `grip` 0..1. */
   hold(side: 'left' | 'right', grip: number): void {
     const pose = this.carry[side];
     if (!pose || grip <= 0) return;
@@ -492,8 +556,8 @@ export class GestureRig {
   }
 
   /** The arms lie along x at bind pose. */
-  private stretch(by: number): void {
-    this.bones[2]?.scale.setX(1 + by);
+  private stretch(by: number, leftKeeps = false): void {
+    this.bones[2]?.scale.setX(leftKeeps ? 1 : 1 + by);
     this.bones[3]?.scale.setX(1 + by);
   }
 

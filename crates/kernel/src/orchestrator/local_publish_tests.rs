@@ -341,7 +341,7 @@ async fn a_cut_off_write_back_gives_way_to_the_user() {
     assert_eq!(json!(f.head().await), run["originalSha"]);
     let shown = f.preview().await;
     assert_eq!(shown["phase"], "REVIEWED", "{shown}");
-    assert!(shown["reason"].as_str().unwrap().contains("恢复了原样"), "{shown}");
+    assert!(shown["reason"].as_str().unwrap().contains("内容都恢复成写回之前的了"), "{shown}");
     assert!(shown["actions"].as_array().unwrap().contains(&json!("publish")));
     f.finished().await;
 }

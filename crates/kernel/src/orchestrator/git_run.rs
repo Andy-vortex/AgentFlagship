@@ -5,6 +5,7 @@
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::Duration;
 
 use tokio::sync::Mutex;
@@ -292,6 +293,16 @@ struct State {
     closed: bool,
 }
 
+/// What was found of something that a run left in Git.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Found {
+    There,
+    /// It is gone, or something else was made of it.
+    Changed,
+    /// Nobody knows, and why: never to be told as one of the others.
+    Unchecked(String),
+}
+
 /// What `stage` merged into the candidate.
 #[derive(Debug, Clone)]
 pub struct Staged {
@@ -309,8 +320,30 @@ pub struct RunIntegration {
     pub execution_path: PathBuf,
     scratch: PathBuf,
     state: Mutex<State>,
+    /// The candidate this one was forked from.
+    origin: Option<Arc<RunIntegration>>,
     /// How long the merge into the project may take; other than [`GIT_TIME_LIMIT`] in tests only.
     merge_limit: Duration,
+}
+
+/// A new branch at `from`, in a work tree of its own in a fresh folder of the temp folder: branch, work tree, folder.
+async fn new_candidate(workspace: &Path, run_id: &str, from: &str) -> R<(String, PathBuf, PathBuf)> {
+    let name = format!("agentoffice-run-{}", util::hex(&util::random_bytes::<4>()));
+    let made = std::env::temp_dir().join(&name);
+    std::fs::create_dir(&made).map_err(|e| GitError::Failed(format!("没能建好存放成果的工作目录：{e}")))?;
+    let scratch = realpath(&made)?;
+    let execution_path = scratch.join("checkout");
+    let mut safe: String =
+        run_id.chars().map(|c| if c.is_ascii_alphanumeric() || c == '_' || c == '-' { c } else { '-' }).take(32).collect();
+    if safe.is_empty() {
+        safe = "run".into();
+    }
+    let branch = format!("agentoffice/run-{safe}-{}", &name[name.len() - 6..]);
+    if let Err(e) = act(workspace, &["worktree", "add", "-b", &branch, &text(&execution_path), from]).await {
+        let _ = std::fs::remove_dir(&scratch);
+        return Err(e);
+    }
+    Ok((branch, execution_path, scratch))
 }
 
 impl RunIntegration {
@@ -346,21 +379,7 @@ impl RunIntegration {
     pub async fn open_at(target: Base, run_id: &str) -> R<RunIntegration> {
         let Base { workspace, repository, original_branch, original_sha: original_head } = target;
         let workspace = PathBuf::from(workspace);
-        let name = format!("agentoffice-run-{}", util::hex(&util::random_bytes::<4>()));
-        let made = std::env::temp_dir().join(&name);
-        std::fs::create_dir(&made).map_err(|e| GitError::Failed(format!("没能建好存放成果的工作目录：{e}")))?;
-        let scratch = realpath(&made)?;
-        let execution_path = scratch.join("checkout");
-        let mut safe: String =
-            run_id.chars().map(|c| if c.is_ascii_alphanumeric() || c == '_' || c == '-' { c } else { '-' }).take(32).collect();
-        if safe.is_empty() {
-            safe = "run".into();
-        }
-        let candidate_branch = format!("agentoffice/run-{safe}-{}", &name[name.len() - 6..]);
-        if let Err(e) = act(&workspace, &["worktree", "add", "-b", &candidate_branch, &text(&execution_path), &original_head]).await {
-            let _ = std::fs::remove_dir(&scratch);
-            return Err(e);
-        }
+        let (candidate_branch, execution_path, scratch) = new_candidate(&workspace, run_id, &original_head).await?;
         Ok(RunIntegration {
             workspace,
             repository,
@@ -370,8 +389,32 @@ impl RunIntegration {
             execution_path,
             scratch,
             state: Mutex::new(State { integrated: original_head, removed: false, closed: false }),
+            origin: None,
             merge_limit: GIT_TIME_LIMIT,
         })
+    }
+
+    /// A candidate of its own that goes on from this one as it is now. This one stays as it is, whatever comes of the other.
+    pub async fn fork(self: &Arc<Self>, run_id: &str) -> R<RunIntegration> {
+        let from = self.source_ref().await;
+        let (candidate_branch, execution_path, scratch) = new_candidate(&self.workspace, run_id, &from).await?;
+        Ok(RunIntegration {
+            workspace: self.workspace.clone(),
+            repository: self.repository.clone(),
+            original_branch: self.original_branch.clone(),
+            original_head: self.original_head.clone(),
+            candidate_branch,
+            execution_path,
+            scratch,
+            state: Mutex::new(State { integrated: from, removed: false, closed: false }),
+            origin: Some(self.clone()),
+            merge_limit: self.merge_limit,
+        })
+    }
+
+    /// The candidate this one was forked from.
+    pub fn origin(&self) -> Option<Arc<RunIntegration>> {
+        self.origin.clone()
     }
 
     /// `RunIntegration.reconnect`: take over the candidate a run kept across a restart.
@@ -414,6 +457,7 @@ impl RunIntegration {
             execution_path: candidate_path.into(),
             scratch,
             state: Mutex::new(State { integrated: candidate_sha.into(), removed: false, closed: false }),
+            origin: None,
             merge_limit: GIT_TIME_LIMIT,
         };
         {
@@ -446,6 +490,37 @@ impl RunIntegration {
             return fail("开工以后，项目分支又有了新的提交");
         }
         self.check_recovery_candidate(&anew(), &state).await
+    }
+
+    /// Whether the candidate is there as this run left it: work tree, branch and commit.
+    pub async fn is_there(&self) -> Found {
+        let state = self.state.lock().await;
+        // Git cannot be asked in a folder that is not there, and says nothing then.
+        if std::fs::symlink_metadata(&self.execution_path).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound) {
+            return Found::Changed;
+        }
+        match self.assert_candidate(&state).await {
+            Ok(()) => Found::There,
+            Err(e @ (GitError::NoAnswer(_) | GitError::NoStart(NoStart::Unread))) => Found::Unchecked(e.to_string()),
+            Err(GitError::Failed(_) | GitError::NoStart(_) | GitError::DeliveryChanged(_) | GitError::Unclean { .. }) => Found::Changed,
+        }
+    }
+
+    /// Whether the candidate's commit is on its branch, whatever became of the work tree.
+    pub async fn on_its_branch(&self) -> Found {
+        let state = self.state.lock().await;
+        let answers = anew();
+        let on_it = async {
+            let Some(tip) = answers.tip(&self.workspace, &format!("refs/heads/{}", self.candidate_branch)).await? else {
+                return Ok(false);
+            };
+            Ok(tip == state.integrated || answers.contains(&self.workspace, &tip, &state.integrated).await?)
+        };
+        match on_it.await {
+            Ok(true) => Found::There,
+            Ok(false) => Found::Changed,
+            Err(silent) => Found::Unchecked(GitError::NoAnswer(silent).to_string()),
+        }
     }
 
     /// `sourceRef`: the candidate's current commit.
@@ -560,6 +635,10 @@ impl RunIntegration {
         own(&untracked)?;
         own(&modified)?;
         assert_scope(&[modified.clone(), untracked.clone()].concat(), scope)?;
+        // Git would tell it in its own English, or take the content of `a` for that of `a.`.
+        if let Some(why) = untracked.iter().find_map(|file| crate::local::names::not_taken(file)) {
+            return fail(why);
+        }
         if !modified.is_empty() {
             act(&cwd, &["add", "-u", "--"]).await?;
         }

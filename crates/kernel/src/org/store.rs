@@ -14,6 +14,7 @@ use serde_json::Value;
 
 use super::badge_shape::{self, Shapes};
 use super::model::{self, Department, Draft, Member, Position, Problem, Rules};
+use super::switched_off;
 use crate::util;
 
 const SCHEMA: &str = include_str!("../../sql/010_org.sql");
@@ -83,8 +84,11 @@ fn to_json<T: Serialize>(value: &T) -> String {
     serde_json::to_string(value).expect("plain data")
 }
 
+/// The rows of a table in stored order, and their times by id.
+type Timed<T> = (Vec<T>, HashMap<String, Times>);
+
 /// All rows of `sql`, whose columns 0 to 2 are the id, `created_at` and `updated_at`.
-fn rows<T>(conn: &Connection, sql: &str, read: impl Fn(&Row) -> rusqlite::Result<T>) -> rusqlite::Result<(Vec<T>, HashMap<String, Times>)> {
+fn rows<T>(conn: &Connection, sql: &str, read: impl Fn(&Row) -> rusqlite::Result<T>) -> rusqlite::Result<Timed<T>> {
     let mut stmt = conn.prepare(sql)?;
     let mut found = stmt.query([])?;
     let (mut list, mut times) = (Vec::new(), HashMap::new());
@@ -95,14 +99,8 @@ fn rows<T>(conn: &Connection, sql: &str, read: impl Fn(&Row) -> rusqlite::Result
     Ok((list, times))
 }
 
-/// The stored organization, in the order `Draft::check` leaves.
-pub fn load(conn: &Connection) -> rusqlite::Result<Org> {
-    let (enforced, rules, revision, updated_at) = conn.query_row(
-        "SELECT enforced, rule_subtree_dispatch, rule_reviewer_outranks, revision, updated_at FROM org_settings WHERE id = 1",
-        [],
-        |r| Ok((r.get(0)?, Rules { subtree_dispatch: r.get(1)?, reviewer_outranks: r.get(2)? }, r.get(3)?, r.get(4)?)),
-    )?;
-    let (positions, position_times) = rows(
+pub(super) fn positions(conn: &Connection) -> rusqlite::Result<Timed<Position>> {
+    rows(
         conn,
         "SELECT id, created_at, updated_at, name, rank, badge, grants_json, duties_json, pay_multiplier_pct, sort_order
          FROM org_positions ORDER BY sort_order, id",
@@ -118,12 +116,17 @@ pub fn load(conn: &Connection) -> rusqlite::Result<Org> {
                 sort_order: r.get(9)?,
             })
         },
-    )?;
-    let (departments, department_times) =
-        rows(conn, "SELECT id, created_at, updated_at, name, sort_order FROM org_departments ORDER BY sort_order, id", |r| {
-            Ok(Department { id: r.get(0)?, name: r.get(3)?, sort_order: r.get(4)? })
-        })?;
-    let (members, member_times) = rows(
+    )
+}
+
+pub(super) fn departments(conn: &Connection) -> rusqlite::Result<Timed<Department>> {
+    rows(conn, "SELECT id, created_at, updated_at, name, sort_order FROM org_departments ORDER BY sort_order, id", |r| {
+        Ok(Department { id: r.get(0)?, name: r.get(3)?, sort_order: r.get(4)? })
+    })
+}
+
+pub(super) fn members(conn: &Connection) -> rusqlite::Result<Timed<Member>> {
+    rows(
         conn,
         "SELECT agent_id, created_at, updated_at, position_id, department_id, reports_to, personal_duty, limits_json
          FROM org_members ORDER BY agent_id",
@@ -137,10 +140,29 @@ pub fn load(conn: &Connection) -> rusqlite::Result<Org> {
                 limits: json_column(r, 7)?,
             })
         },
+    )
+}
+
+/// The stored organization, in the order `Draft::check` leaves.
+pub fn load(conn: &Connection) -> rusqlite::Result<Org> {
+    let (enforced, rules, revision, updated_at) = conn.query_row(
+        "SELECT enforced, rule_subtree_dispatch, rule_reviewer_outranks, revision, updated_at FROM org_settings WHERE id = 1",
+        [],
+        |r| Ok((r.get(0)?, Rules { subtree_dispatch: r.get(1)?, reviewer_outranks: r.get(2)? }, r.get(3)?, r.get(4)?)),
     )?;
+    let (positions, position_times) = positions(conn)?;
+    let (departments, department_times) = departments(conn)?;
+    let (members, member_times) = members(conn)?;
     let badge_shapes = badge_shape::assign(&badge_shape::stored(conn)?, positions.iter().map(|p| p.id.as_str()));
     let draft = Draft { enforced, rules, positions, departments, members };
     Ok(Org { revision, updated_at, draft, position_times, department_times, member_times, badge_shapes })
+}
+
+/// The statement that makes the table of the switch.
+pub(super) fn settings_table() -> &'static str {
+    let from = SCHEMA.find("CREATE TABLE IF NOT EXISTS org_settings").expect("in the schema");
+    let statement = &SCHEMA[from..];
+    &statement[..statement.find("\n);").expect("its end") + 3]
 }
 
 /// The time a row was added, and `now` as its last change unless `same` (it is stored unchanged).
@@ -240,7 +262,14 @@ pub fn replace_with(
     )?;
     // From what the last reader saw, so a position without a number written down keeps the one shown.
     badge_shape::write(&tx, &badge_shape::assign(&old.badge_shapes, draft.positions.iter().map(|p| p.id.as_str())))?;
+    if draft.enforced && !old.draft.enforced {
+        switched_off::forget(&tx)?;
+    }
     let new = load(&tx)?;
+    if new.draft.enforced != draft.enforced {
+        // Something in the file kept the switch as it was: nothing of this is a success.
+        return Err(OrgError::Sql(rusqlite::Error::StatementChangedRows(0)));
+    }
     tx.commit()?;
     Ok((new, true))
 }

@@ -62,6 +62,8 @@ interface TagLayerProps {
   getObstacles?: () => Rect[];
   /** Returns the projected 3D room bounding rect in view CSS pixels, or null when unavailable. */
   getRoomRect?: () => Rect | null;
+  /** What the camera said when it last came to rest; a new object, a new rest. */
+  rested?: object | null;
   onOpen: (id: string) => void;
 }
 
@@ -200,7 +202,7 @@ const RaisedTag = forwardRef<RaisedTagHandle, RaisedTagProps>(function RaisedTag
 });
 
 export const TagLayer = forwardRef<TagLayerHandle, TagLayerProps>(function TagLayer(
-  { members, marks = NO_MARKS, carrying = NOBODY, asleep = NOBODY, zones, profiles, connected, selectedId, shownId = null, focusedId, impacted, getObstacles, getRoomRect, onOpen }, ref,
+  { members, marks = NO_MARKS, carrying = NOBODY, asleep = NOBODY, zones, profiles, connected, selectedId, shownId = null, focusedId, impacted, getObstacles, getRoomRect, rested = null, onOpen }, ref,
 ) {
   const bubbles = useBubbles(members, carrying, asleep);
   const carryKey = [...carrying].sort().join(',');
@@ -507,6 +509,16 @@ export const TagLayer = forwardRef<TagLayerHandle, TagLayerProps>(function TagLa
   useEffect(() => {
     triggerRelayout();
   }, [members, selectedId, shownId, focusedId, bubbleKey, carryKey, triggerRelayout]);
+
+  // Where a tag was is worth keeping only in the picture it was in. Once the camera rests they are laid out as if for the first
+  // time: the same view has its tags in the same places, however the camera came there. Forgotten again afterwards, as with
+  // reduced motion the camera says so before the picture is drawn from its new place.
+  useEffect(() => {
+    if (!rested) return;
+    previous.current.clear();
+    triggerRelayout();
+    previous.current.clear();
+  }, [rested, triggerRelayout]);
 
   // The toolbar wrapping to a second row, the strip growing, fonts arriving: lay out again with the last anchors.
   useEffect(() => {

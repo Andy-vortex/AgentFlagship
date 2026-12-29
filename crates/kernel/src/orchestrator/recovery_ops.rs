@@ -10,6 +10,7 @@ use serde_json::{Value, json};
 
 use super::adjustment::alternatives;
 use super::batch_review::MERGE_LEFT;
+use super::carry_on;
 use super::delivery::has_review;
 use super::dispatch::{DispatchOptions, ResumeRow, dispatch};
 use super::git_run::{self, Base, Merge};
@@ -154,6 +155,15 @@ async fn carry_out(state: &Shared, session_id: &str, run_id: &str, value: &Value
         Some((r, _)) => r.lock().await.states.get(task) == Some(&TaskState::Pending),
         None => false,
     };
+    #[cfg(test)]
+    state.orchestrator.registry().wrap_ups.reach(super::wrap_up::At::Checked).await;
+    // The end of the run is stored before its candidate is put in order: the click waits for that.
+    if action == "resume"
+        && !active
+        && let Some((r, _)) = &live
+    {
+        drop(r.lock().await);
+    }
     if action == "reassign" {
         let suggestion = &preview["suggestion"];
         if suggestion["taskId"] != task_id.as_str()
@@ -268,6 +278,8 @@ async fn carry_out(state: &Shared, session_id: &str, run_id: &str, value: &Value
     }
     if let Some(turn) = turn.as_ref().filter(|_| action == "resume" || action == "prepare") {
         #[cfg(test)]
+        state.orchestrator.registry().wrap_ups.reach(super::wrap_up::At::Claimed).await;
+        #[cfg(test)]
         take_back::reach(state, super::wrap_up::At::GoingOn).await;
         // `prepareLock`: only the `prepare` dispatch installs the locked packages for its review.
         match s(&run["preflight"], "lockHash") {
@@ -276,7 +288,7 @@ async fn carry_out(state: &Shared, session_id: &str, run_id: &str, value: &Value
         }
         if let Err(e) = resume(state, turn, &run, preview, integration.clone()).await {
             super::preflight::clear_prepare_lock(run_id);
-            return Err(conflict(e));
+            return Err(conflict(not_begun(state, &run, e).await));
         }
     }
     if publishing && run["targetKind"] == LOCAL_FOLDER {
@@ -508,6 +520,11 @@ fn claim_change(
                     return Err("接手成员或模型配置已变化，请重新核对".into());
                 }
             }
+            if carry_on::open(run) {
+                // `run` has the lists of this click already.
+                let stored = runs::get_run(conn, s(run, "runId")).map_err(|e| e.message)?;
+                carry_on::claim(&mut next, stored.map_or(Value::Null, |r| r["routes"].clone()));
+            }
             next["phase"] = json!("PREPARING");
             next["resumed"] = json!(true);
             next["settled"] = json!(false);
@@ -547,6 +564,42 @@ fn claim_change(
     Ok(())
 }
 
+/// A click was stored, and then nothing could be started: `run` is again what it was before. What is told.
+async fn not_begun(state: &Shared, run: &Value, why: String) -> String {
+    let (before, rid, told) = (run.clone(), s(run, "runId").to_string(), why.clone());
+    let stored = state
+        .db
+        .call(move |conn: &mut Connection| {
+            let tx = conn.transaction()?;
+            let Some(mut now) = runs::get_run(&tx, &rid)?.filter(|now| ["PREPARING", "RUNNING"].contains(&s(now, "phase"))) else {
+                return Ok(()); // told already
+            };
+            if now[carry_on::CONTINUED].is_object() {
+                runs::mark_unstarted(&tx, &rid, &format!("没有开始：{told}。"))?;
+            } else {
+                for key in ["phase", "settled", "resumed", "feedbackId", "publishIntent"] {
+                    now[key] = before[key].clone();
+                }
+                runs::save_run(&tx, &rid, &now)?;
+            }
+            Ok(tx.commit()?)
+        })
+        .await;
+    match stored {
+        Ok(()) => {
+            let sid = s(run, "sessionId").to_string();
+            if let Ok(Some(session)) = state.db.call(move |conn| repo::get_session(conn, &sid)).await {
+                emit(state, "SESSION_UPDATED", "session", session);
+            }
+            why
+        }
+        Err(e) => {
+            crate::logging::error("RUN", "没有开始的运行未能放回", json!({"runId": run["runId"], "error": e.message}));
+            format!("{why}。没有派工，但记录没能改回来：重启程序以后，它会带着原来的交付回到恢复区")
+        }
+    }
+}
+
 /// Dispatches a resumed run again from the inspected rows.
 async fn resume(
     state: &Shared,
@@ -564,34 +617,55 @@ async fn resume(
     let (tasks, attachments) = state.db.call(move |conn| Ok(assert_approved(conn, &r))).await.map_err(|e| e.message)??;
     let rows: Vec<ResumeRow> = arr(&preview["tasks"])
         .iter()
-        .map(|row| ResumeRow {
-            id: s(row, "id").into(),
-            reuse: row["status"] == "reuse",
-            attempts: row["attempts"].as_i64().unwrap_or(0),
-            checkpoint: row["checkpoint"].is_object(),
-            sha: row["sha"].as_str().map(str::to_string),
+        .map(|row| {
+            let again = arr(&preview["continues"]["tasks"]).contains(&row["id"]);
+            ResumeRow {
+                id: s(row, "id").into(),
+                reuse: row["status"] == "reuse" && !again,
+                attempts: row["attempts"].as_i64().unwrap_or(0),
+                checkpoint: row["checkpoint"].is_object(),
+                sha: row["sha"].as_str().filter(|_| !again).map(str::to_string),
+                why: if again { carry_on::why(run, s(row, "id")) } else { None },
+            }
         })
         .collect();
     let locked = run["lockedAgentIds"].as_object().cloned().unwrap_or_default();
+    // What waits stays as it is: a "go on" works on a candidate of its own.
+    let fork = match &integration {
+        Some(waits) if carry_on::open(run) => {
+            // Nobody was started and what waits is as it was; a click may come again.
+            let made = waits.fork(run_id).await;
+            Some(Arc::new(made.map_err(|e| super::dispatch::no_candidate(&e))?))
+        }
+        _ => None,
+    };
+    #[cfg(test)]
+    registry.wrap_ups.reach(super::wrap_up::At::Forked).await;
     let options = DispatchOptions {
         run_id: run_id.into(),
         attachments,
         locked,
         allow_auto_publish: false,
         level: None,
-        recovery: Some((integration, rows)),
+        recovery: Some((fork.clone().or(integration), rows)),
         disable_prerequisites: false,
         hold: None,
         way: None, // the record's
         turn: Some(turn.clone()),
     };
-    let done = dispatch(state, session_id, &tasks, s(run, "goal"), options).await;
-    match done {
-        // No member was started, and the record still has the card: it could not be put back before.
+    let begun = dispatch(state, session_id, &tasks, s(run, "goal"), options).await;
+    if let (Err(_), Some(fork)) = (&begun, fork)
+        && let Err(e) = fork.close(false).await
+    {
+        crate::logging::warn("REVIEW", "续做的候选工作树未清理", json!({"error": e.to_string()}));
+    }
+    match begun {
+        // No member was started, and the record still has the card: it could not be put back before. A "go on" has none:
+        // somebody worked for its run.
         Err(why) if run[take_back::CARD_BEFORE].is_object() && take_back::never_began(run) => {
             Err(take_back::take_back(state, turn, s(run, "workspaceKey"), &why).await)
         }
-        done => done,
+        begun => begun,
     }
 }
 
@@ -600,7 +674,11 @@ pub async fn settle(state: &Shared, run: &Value, content: &str) -> bool {
     let run_id = s(run, "runId").to_string();
     let session_id = s(run, "sessionId").to_string();
     let phase = if run["phase"] == "NO_CHANGES" { "NO_CHANGES" } else { "PUBLISHED" };
-    let (st, rid, sid, expected, text) = (state.clone(), run_id.clone(), session_id.clone(), run["revision"].clone(), content.to_string());
+    let mut text = content.to_string();
+    if super::delivery::unfinished_of(run).is_some() {
+        text.push_str("\n\n⚠️ 有成员因为账号的用量或付款问题停下了，这个结果可能没做完。");
+    }
+    let (st, rid, sid, expected) = (state.clone(), run_id.clone(), session_id.clone(), run["revision"].clone());
     let recorded = state
         .db
         .call(move |conn: &mut Connection| {

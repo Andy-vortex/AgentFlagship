@@ -252,7 +252,7 @@ export function keepHeld(item: HeldItem, arm: HoldingArm, owner: THREE.Object3D,
 export function keepAid(worn: Pick<WornAid, 'place'> | null, aid: MemberAid, arm: Pick<HoldingArm, 'apply'>, spot: Pick<Spot, 'kind' | 'pose'>, { walking, swing, elapsed }: { walking: boolean; swing: boolean; elapsed: number }): void {
   const seated = !walking && spot.pose === 'sit';
   worn?.place(!seated ? 'use' : spot.kind === 'desk' ? 'desk' : 'knees');
-  if (!seated) arm.apply(1, aidSwing(aid, walking && swing, elapsed));
+  if (!seated) arm.apply(1, aidSwing(aid, walking && swing, elapsed), true);
 }
 
 /** Gives a cloned character of `model` the thing `assetKey` to hold; null when it is not one or the model has no arm bone. */

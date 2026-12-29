@@ -70,11 +70,13 @@ async fn fresh(area: &Area, name: &str) -> PathBuf {
     repo
 }
 
-/// The settings of a copy whose hooks folder is `hooks`; `every_mirror_has_the_fixed_settings` holds
-/// `FIXED_CONFIG` itself.
-fn settings(hooks: &str) -> Vec<(&str, &str)> {
+/// The settings of a copy whose hooks folder is `hooks` and whose lists are `lists`;
+/// `every_mirror_has_the_fixed_settings` holds `FIXED_CONFIG` itself.
+fn settings<'a>(hooks: &'a str, lists: [&'a str; 2]) -> Vec<(&'a str, &'a str)> {
     let mut all = FIXED_CONFIG.to_vec();
     all.push(("core.hookspath", hooks));
+    all.push(("core.excludesfile", lists[0]));
+    all.push(("core.attributesfile", lists[1]));
     if cfg!(windows) {
         all.push(("core.filemode", "false"));
     }
@@ -84,15 +86,17 @@ fn settings(hooks: &str) -> Vec<(&str, &str)> {
 /// The way it was done before: a repository in which git itself wrote each setting.
 async fn one_by_one(area: &Area) -> PathBuf {
     let repo = fresh(area, "old").await;
-    for (key, value) in settings("to be replaced") {
+    for (key, value) in settings("to be replaced", ["to be replaced"; 2]) {
         git(&repo, &["config", "--local", key, value], SMALL_GIT_LIMIT).await.unwrap();
     }
     repo
 }
 
-/// What `old`, made by `one_by_one`, holds once git wrote `hooks` too.
-async fn as_git_writes(old: &Path, hooks: &str) -> Vec<Vec<u8>> {
+/// What `old`, made by `one_by_one`, holds once git wrote `hooks` and `lists` too.
+async fn as_git_writes(old: &Path, hooks: &str, lists: [&str; 2]) -> Vec<Vec<u8>> {
     git(old, &["config", "--local", "core.hookspath", hooks], SMALL_GIT_LIMIT).await.unwrap();
+    git(old, &["config", "--local", "core.excludesfile", lists[0]], SMALL_GIT_LIMIT).await.unwrap();
+    git(old, &["config", "--local", "core.attributesfile", lists[1]], SMALL_GIT_LIMIT).await.unwrap();
     listed(old)
 }
 
@@ -132,9 +136,9 @@ async fn settings_written_at_once_read_as_if_git_had_written_each() {
     let old = one_by_one(&area).await;
     let mut compared = 0;
     for (i, hooks) in places.into_iter().enumerate() {
-        let before = as_git_writes(&old, hooks).await;
+        let before = as_git_writes(&old, hooks, ["ignores", "attributes"]).await;
         let repo = fresh(&area, &format!("new{i}")).await;
-        record_settings(&area, &repo, &settings(hooks)).await.unwrap_or_else(|e| panic!("{hooks:?}: {e}"));
+        record_settings(&area, &repo, &settings(hooks, ["ignores", "attributes"])).await.unwrap_or_else(|e| panic!("{hooks:?}: {e}"));
         let after = listed(&repo);
         let given = format!("core.hookspath\n{hooks}").into_bytes();
         assert!(after.contains(&given), "{hooks:?}: {:?}", readable(&after));
@@ -166,7 +170,9 @@ async fn an_import_into_a_folder_with_an_awkward_name_has_the_same_config() {
         let mirror = area.mirror();
         let hooks = mirror.join(".git").join("agentoffice-no-hooks");
         assert!(hooks.is_absolute() && hooks.is_dir(), "{name}");
-        let before = as_git_writes(&old, hooks.to_str().unwrap()).await;
+        let lists = ["agentoffice-no-ignores", "agentoffice-no-attributes"].map(|file| mirror.join(".git").join(file));
+        assert!(lists.iter().all(|file| file.is_file()), "{name}");
+        let before = as_git_writes(&old, hooks.to_str().unwrap(), lists.each_ref().map(|file| file.to_str().unwrap())).await;
         assert_eq!(readable(&listed(&mirror)), readable(&before), "{name}");
     }
 }
@@ -237,6 +243,34 @@ async fn an_import_whose_settings_fail_leaves_nothing_and_can_be_done_again() {
     }
     import_plain(&area).await.unwrap();
     assert_eq!(fs::read(area.mirror().join("a.txt")).unwrap(), b"a");
+}
+
+// A copy in use gets a setting that git then reads otherwise: that is an error, not a copy set right.
+#[tokio::test]
+async fn a_setting_of_a_copy_in_use_is_read_back() {
+    let (user, data) = (util::test_dir("dlv3-read-user"), util::test_dir("dlv3-read-data"));
+    put(&user.join("a.txt"), b"a");
+    let area = Area::new(&data.join("p1"), &user).unwrap();
+    import_plain(&area).await.unwrap();
+    let mirror = area.mirror();
+    for (key, name, short) in [
+        ("core.excludesfile", "agentoffice-no-ignores", "excludesFile"),
+        ("core.attributesfile", "agentoffice-no-attributes", "attributesFile"),
+    ] {
+        git(&mirror, &["config", "--local", "--unset-all", key], SMALL_GIT_LIMIT).await.unwrap();
+        AFTER.set(Some(Box::new(move |repo, command| {
+            let config = repo.join(".git").join("config");
+            let text = fs::read_to_string(&config).unwrap();
+            // As soon as it is written, somebody else writes theirs.
+            if command == "config" && text.contains(name) {
+                fs::write(&config, format!("{text}[core]\n\t{short} = elsewhere\n")).unwrap();
+            }
+        })));
+        let result = only_own_lists(&area).await;
+        AFTER.set(None);
+        assert!(matches!(&result, Err(MirrorError::Git(m)) if m.contains(key)), "{key}: {result:?}");
+        only_own_lists(&area).await.unwrap();
+    }
 }
 
 // Hooks, a filter and a git config of the user's folder are files like any other. And even with the

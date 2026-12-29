@@ -7,10 +7,24 @@ import { hang } from './hanging.ts';
 
 /** One run down the temple, then a short pause before the next drop. */
 export const SWEAT_SECONDS = 2.6;
-const RUN = 1.7;
+const RUN = 2;
 /** Top of the run, relative to the head bone; beside the head, clear of hair and headphones. */
 const AT = { x: 0.25, y: 0.2, z: 0.1 };
 const FALL = 0.13;
+/** Moved by this much when seen from across the room: up and ahead, onto the brow. */
+const FAR = { x: -0.02, y: 0.12, z: 0.26 };
+/**
+ * From across the room a drop of its own size is a few pixels. It grows with the distance, so it is always seen this
+ * large: its height per unit of distance (15 pixels in a picture 700 high). Close by it is never smaller than its shape.
+ */
+const SEEN = 0.0118;
+const DROP_HEIGHT = 0.12;
+const LARGEST = 3;
+
+/** How many times its own size a drop is drawn, seen from `distance`. */
+export function sweatScale(distance: number): number {
+  return Math.min(LARGEST, Math.max(1, (SEEN * distance) / DROP_HEIGHT));
+}
 
 function dropGeometry(): THREE.BufferGeometry {
   // A pointed top on a round belly.
@@ -38,8 +52,8 @@ export function sweatAt(seconds: number): { fall: number; size: number } {
 export const STILL_SWEAT = { fall: 0.25, size: 1 } as const;
 
 export interface SweatDrop {
-  /** `seconds` null: still. `cameraX`: the camera's place in the person's own frame; the drop is on that side. */
-  move(seconds: number | null, cameraX: number): void;
+  /** `seconds` null: still. `cameraX`: the camera's place in the person's own frame; the drop is on that side. `distance`: how far off the camera is. */
+  move(seconds: number | null, cameraX: number, distance?: number): void;
   remove(): void;
 }
 
@@ -49,12 +63,16 @@ const DROP = { name: 'ao-sweat', capacity: MAX_SWEATING, geometry: dropGeometry 
 export function hangSweat(scene: THREE.Object3D, head: THREE.Object3D): SweatDrop {
   const drop = hang(scene, DROP, head);
   let side = 1;
-  const move = (seconds: number | null, cameraX: number) => {
+  const move = (seconds: number | null, cameraX: number, distance = 0) => {
     const { fall, size } = seconds === null ? STILL_SWEAT : sweatAt(seconds);
     // Changes sides only when the camera has clearly gone round, so it never flickers from ear to ear.
     if (Math.abs(cameraX) > 0.6) side = Math.sign(cameraX);
     drop.shown = size > 0;
-    drop.matrix.makeScale(size, size, size).setPosition(side * AT.x, AT.y - FALL * fall, AT.z);
+    const large = sweatScale(distance);
+    const s = size * large;
+    // From across the room it hangs at the front corner of the forehead: at the temple the head hides it, or a neighbour's.
+    const far = Math.min(1, large - 1);
+    drop.matrix.makeScale(s, s, s).setPosition(side * (AT.x + FAR.x * far), AT.y + FAR.y * far - FALL * fall, AT.z + FAR.z * far);
   };
   move(null, 0);
   return { move, remove: drop.remove };

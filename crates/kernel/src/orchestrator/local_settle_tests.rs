@@ -170,7 +170,7 @@ async fn ending_a_half_written_run_takes_it_back_and_no_start_goes_on_with_it() 
         assert_eq!(f.open_journals(), 0, "{n}");
         let run = f.run(RUN).await.unwrap();
         assert_eq!((&run["phase"], &run["writeBack"]["state"]), (&json!("ENDED"), &json!("restored")), "{n}");
-        assert!(run["summary"].as_str().unwrap().contains("恢复了原样"), "{n}: {}", run["summary"]);
+        assert!(run["summary"].as_str().unwrap().contains("内容都恢复成写回之前的了"), "{n}: {}", run["summary"]);
         f.restart().await;
         assert_eq!(contents(&f.user), before, "{n}: a start went on with it");
         f.finished().await;
@@ -268,7 +268,7 @@ async fn a_cancelled_run_that_was_cut_off_while_writing_is_taken_back_by_the_nex
         assert_eq!(f.open_journals(), 0, "{n}");
         let told = f.told().await;
         assert!(
-            told.iter().any(|m| m.contains("已经写进去的都恢复了原样")),
+            told.iter().any(|m| m.contains("已经写进去的，内容都恢复成写回之前的了")),
             "{n}: the user was not told\n  the click: {refused:?}\n  the session: {told:#?}"
         );
         f.finished().await;
@@ -395,7 +395,7 @@ async fn a_half_written_run_that_lost_its_approval_is_taken_back() {
         assert_eq!((contents(&f.user), f.open_journals()), (before, 0), "{restarted}");
         let told = f.told().await;
         assert!(
-            told.iter().any(|m| m.contains("已经写进去的都恢复了原样")),
+            told.iter().any(|m| m.contains("已经写进去的，内容都恢复成写回之前的了")),
             "{restarted}\n  the click: {refused:?}\n  the session: {told:#?}"
         );
         f.finished().await;

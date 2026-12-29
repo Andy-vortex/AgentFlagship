@@ -272,11 +272,12 @@ test('a cane in the left hand: the right one waves, cup or no cup, and takes the
   // Somebody left-handed too.
   for (const id of ['gemini', ...Array.from({ length: 12 }, (_, i) => 'member' + i)]) for (const handFull of [false, true]) {
     const s = stage(id, board);
+    s.body.want({ carrying: false, headphones: false, aid: 'cane' }, handFull);
     let [right, left, longest] = [0, 0, 1];
     for (const gesture of ['wave', 'cheer'] as const) {
       s.body.take({ gesture, at: 'user' });
       for (let t = 0; t < GESTURE_SECONDS[gesture]; t += 0.05) {
-        s.frame(0.05, { leftFull: true, handFull });
+        s.frame(0.05, { handFull });
         longest = Math.max(longest, s.arm());
         if (gesture !== 'wave') continue;
         right = Math.max(right, s.bones.get('arm-right')!.quaternion.angleTo(new THREE.Quaternion()));
@@ -287,7 +288,7 @@ test('a cane in the left hand: the right one waves, cup or no cup, and takes the
     assert.equal(longest, 1);
   }
   const s = stage('gemini', board);
-  s.body.want({ carrying: true, headphones: false }, true, true);
+  s.body.want({ carrying: true, headphones: false, aid: 'cane' }, true);
   assert.deepEqual([s.body.folderHand, s.body.handsOverLeft], ['right', false]);
 });
 

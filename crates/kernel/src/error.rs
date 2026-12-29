@@ -1,4 +1,4 @@
-//! Error answers: `{"error": string, "code"?: string}` (ApiErrorResponse), some with one more field. Internal failures are
+//! Error answers: `{"error": string, "code"?: string}` (ApiErrorResponse), some with more fields. Internal failures are
 //! answered with a generic message and `INTERNAL_ERROR`; their details go to the log only.
 
 use axum::http::StatusCode;
@@ -12,19 +12,19 @@ pub struct ApiError {
     pub status: StatusCode,
     pub message: String,
     pub code: Option<&'static str>,
-    /// One more field of the answer.
-    more: Option<Box<(&'static str, Value)>>,
+    /// More fields of the answer.
+    more: Vec<(&'static str, Value)>,
     /// Never sent to the client.
     detail: Option<String>,
 }
 
 impl ApiError {
     pub fn new(status: StatusCode, message: impl Into<String>, code: Option<&'static str>) -> Self {
-        ApiError { status, message: message.into(), code, more: None, detail: None }
+        ApiError { status, message: message.into(), code, more: Vec::new(), detail: None }
     }
     /// Also says `value` as `name`.
     pub fn with(mut self, name: &'static str, value: impl Into<Value>) -> Self {
-        self.more = Some(Box::new((name, value.into())));
+        self.more.push((name, value.into()));
         self
     }
     pub fn bad_request(message: impl Into<String>, code: &'static str) -> Self {
@@ -44,7 +44,7 @@ impl ApiError {
             status: StatusCode::INTERNAL_SERVER_ERROR,
             message: "内核内部错误".into(),
             code: Some("INTERNAL_ERROR"),
-            more: None,
+            more: Vec::new(),
             detail: Some(detail.into()),
         }
     }
@@ -58,7 +58,8 @@ impl ApiError {
     pub fn told_of(self, doing: &str) -> String {
         let Some(detail) = self.detail else { return self.message };
         logging::error("KERNEL", "内部步骤出错", json!({ "step": doing, "detail": detail }));
-        format!("{doing}时出错")
+        // `retold` has words for the user, whatever is behind them.
+        if self.status == StatusCode::INTERNAL_SERVER_ERROR { format!("{doing}时出错") } else { self.message }
     }
     pub fn unavailable() -> Self {
         Self::internal("database thread is not running")
@@ -89,7 +90,7 @@ impl IntoResponse for ApiError {
             Some(code) => json!({ "error": self.message, "code": code }),
             None => json!({ "error": self.message }),
         };
-        if let Some((name, value)) = self.more.map(|more| *more) {
+        for (name, value) in self.more {
             body[name] = value;
         }
         (self.status, axum::Json(body)).into_response()
@@ -110,5 +111,8 @@ mod tests {
         assert!(!error.message.contains("history.db"));
         assert_eq!(error.told_of("保存任务"), "保存任务时出错");
         assert_eq!(ApiError::conflict("方案版本已变化", None).told_of("保存任务"), "方案版本已变化");
+        let mut retold = ApiError::internal("no such column").retold("组织架构读不出来", "ORG_UNREADABLE");
+        retold.status = StatusCode::CONFLICT;
+        assert_eq!(retold.told_of("读取派工设置"), "组织架构读不出来");
     }
 }

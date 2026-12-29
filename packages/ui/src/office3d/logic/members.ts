@@ -283,6 +283,8 @@ export function deriveMembers(input: MemberInput): OfficeMember[] {
         ...(others.length === 1 ? { waitingFor: others[0], ...(busyIds.length === 1 ? { waitingForId: busyIds[0] } : {}) } : {}) });
     } else if (why === 'team') {
       say({ activity: 'waitingColleague', line: '等大家做完', doing: '方案在执行，等大家做完再验收' });
+    } else if (why === 'done' && thread?.receipt?.unfinished) {
+      say({ activity: 'resting', line: '可能没做完', doing: `${quote(title!)}可能没做完，账号的用量或付款有问题` });
     } else {
       // The line never repeats the state word next to it (歇着): only what it adds.
       say({ activity: 'resting', line: why === 'done' ? '做完了' : null, doing: why === 'done' ? `${quote(title!)}做完了，手上没有别的活` : '手上没有活' });

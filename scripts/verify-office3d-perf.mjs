@@ -4,7 +4,7 @@
 //
 //   node scripts/verify-office3d-perf.mjs <output folder>
 //
-// Needs `pnpm --filter "@agent-office/ui..." build` first. Chrome is taken from $CHROME, else
+// Needs `pnpm --filter "@agent-office/ui..." build` first. Chrome is taken from $CHROME; only on CI ($CI is set) else
 // `google-chrome` / `chromium` on PATH (Linux, macOS) or the default install folder (Windows). It is
 // driven over the DevTools protocol with Node's built-in WebSocket, so nothing is installed for it.
 //
@@ -37,7 +37,8 @@
 // of sweat on six and a folder with two (`small` in the report: there in every frame, and all of them drawn in one).
 //
 // Then the same two once more with the shop's 「看看摆哪」 on top of all that: the heaviest piece that can still be bought
-// stands where it would be put, with its brackets and its arrow (`looking` in the report: in every frame).
+// stands where it would be put, with its brackets and its arrow (`looking` in the report: in every frame; and held against the
+// same picture without it, by the triangles that look at the camera and by the pixels where the piece is).
 //
 // Then the office at its fullest (住满了): the largest one with 80 pieces standing, everybody in full dress with the
 // heaviest desk equipment and a badge, the heaviest pets that can be out at once, every facility and snow outside, seen from
@@ -77,10 +78,14 @@ import { createOfficePlanner, zoneBounds } from '../packages/ui/src/office3d/log
 import { MARKER_MODELS, isMadeModel } from '../packages/ui/src/office3d/logic/furniture.ts';
 import { CABINET_MODEL, ON_CABINET, furnitureModelOf } from '../packages/ui/src/office3d/logic/catalogArt.ts';
 import { bakeModel } from '../packages/ui/src/office3d/scene/instancing.ts';
-import { farIndex } from '../packages/ui/src/office3d/scene/farFurniture.ts';
+import { companyFurniture, gridPieces } from '../packages/ui/src/office3d/logic/companyFurniture.ts';
+import { placeFinder } from '../packages/ui/src/office3d/logic/placePreview.ts';
+import { mergePieces, quarterBatch, squareOf } from '../packages/ui/src/office3d/scene/placedFurniture.ts';
 import { leanGeometry } from '../packages/ui/src/office3d/scene/leanMesh.ts';
 import { madeScene } from '../packages/ui/src/office3d/scene/madeFurniture.ts';
 import { handParts, ornamentParts, wearableParts } from '../packages/ui/src/office3d/scene/accessoryShapes.ts';
+import { DEFAULT_DIR } from '../packages/ui/src/office3d/logic/cameraControl.ts';
+import { FRAME_MS, PATHS, covered, facing, stepClock } from './office3d-perf-lib.mjs';
 import { gearGeometry } from '../packages/ui/src/office3d/scene/gearShapes.ts';
 import { petGeometry } from '../packages/ui/src/office3d/scene/petShapes.ts';
 import { BADGE_SHAPES, badgeLook } from '../packages/ui/src/org/badgeShapes.ts';
@@ -88,11 +93,13 @@ import { createFixtureOrgSnapshot } from '../packages/ui/src/org/fixture.ts';
 import { farHandParts, farOrnamentParts, farWearableParts } from '../packages/ui/src/office3d/scene/farShapes.ts';
 import { hoodieShell } from '../packages/ui/src/office3d/scene/hoodie.ts';
 import { createFixtureWorld } from '../packages/ui/src/world/fixture.ts';
+import { decodePng } from './thumbs/png.mjs';
 import { LOOKING, RESOURCE_KEYS, SMALL_THINGS, STEADY_RULE, SWITCH_ROUNDS, cheapPicture, judgeReport, programCount, quietFrames, reportScenes, sceneTimes, watchQuiet } from './office3d-perf-lib.mjs';
 
 const root = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 const requireFromUi = createRequire(path.join(root, 'packages', 'ui', 'package.json'));
 const { MILESTONES } = await import(pathToFileURL(requireFromUi.resolve('@agent-office/shared/world')).href);
+const THREE = await import(pathToFileURL(path.join(path.dirname(requireFromUi.resolve('three')), 'three.module.js')).href);
 const { GLTFLoader } = await import(pathToFileURL(requireFromUi.resolve('three/examples/jsm/loaders/GLTFLoader.js')).href);
 const TEAM = 20;
 /** Noon: daylight, evening lamps off, so the lights (and the programs they compile) are the same on every run. */
@@ -113,6 +120,8 @@ const budget = JSON.parse(readFileSync(path.join(root, 'scripts', 'office3d-budg
 
 function findChrome() {
   if (process.env.CHROME) return process.env.CHROME;
+  // Somebody's own machine: the browser installed there is theirs, and is started only when they say so.
+  if (!process.env.CI) throw new Error('set CHROME to the browser to use; only on CI the installed one is looked for');
   if (process.platform === 'win32') {
     for (const base of [process.env.PROGRAMFILES, process.env['PROGRAMFILES(X86)'], process.env.LOCALAPPDATA]) {
       const exe = base && path.join(base, 'Google', 'Chrome', 'Application', 'chrome.exe');
@@ -141,6 +150,8 @@ function freePort() {
   });
 }
 
+/** Known before anything is started. */
+const browser = findChrome();
 const scene = sceneTimes(line => console.log('office3d perf: ' + line));
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 
@@ -349,13 +360,20 @@ function steady(p, people, what) {
   });
 }
 
-/** Saves what the page shows, frosted glass and all. */
+/** Resolves when the camera has arrived there: the view says so when a move has ended (scene/CameraRig.tsx). What is measured or pressed before that finds it on its way, or not yet gone. */
+function cameraAt(p, zone) {
+  return waitFor(`the camera at ${zone}`, () => p.evaluate(`document.querySelector('[data-testid=office3d]').dataset.cameraZone === '${zone}'`), 30000);
+}
+
+/** Saves what the page shows, frosted glass and all; the bytes of the PNG. */
 async function picture(p, file) {
   const show = on => p.evaluate(`new Promise(done => { __AO_PERF_BLUR__(${on}); requestAnimationFrame(() => requestAnimationFrame(() => done(true))); })`);
   await show(true);
   const shot = await p.page('Page.captureScreenshot', { format: 'png' });
   await show(false);
-  writeFileSync(path.join(out, file), Buffer.from(shot.data, 'base64'));
+  const png = Buffer.from(shot.data, 'base64');
+  writeFileSync(path.join(out, file), png);
+  return png;
 }
 
 /**
@@ -490,6 +508,12 @@ async function furnishedWorld(level, looks, { pieces: wanted = 0, facilities, pe
   const equipment = new Map(looks.map(l => [l.agentId, Object.fromEntries(Object.entries(l.equipment).map(([slot, assetKey]) => [slot, { ownedId: `own_${slot}`, itemId: `perf.${slot}`, assetKey }]))]));
   return {
     pieces: placed.length,
+    /** Where 「看看摆哪」 shows `itemId` in this room, with its marks, and what stands there: the view's own reckoning (hooks/usePlacePreview.ts). */
+    async placeOf(itemId) {
+      const { inventory: owned } = await (await world.fetch('/api/world', { method: 'GET' })).json();
+      const rows = companyFurniture(owned, catalog, placed.map(p => p.placement), plan);
+      return { shown: placeFinder(rows, plan)(catalog.items.find(i => i.id === itemId)).pieces, standing: gridPieces(rows, plan, Date.now()) };
+    },
     async fetch(url, init) {
       const answer = await world.fetch(url, init);
       if (url.split('?')[0] !== '/api/world' || init.method !== 'GET') return answer;
@@ -505,41 +529,72 @@ async function furnishedWorld(level, looks, { pieces: wanted = 0, facilities, pe
 const EVERY_SMALL_THING = `window.__AO_OFFICE3D_IDLE_CLOCK__=${CROWDED_AT};
   window.__AO_OFFICE3D_CUES__=${JSON.stringify(TEAM_IDS.slice(0, MAX_SWEATING).map(id => ({ id, cue: 'sweat', afterMs: 0 })))};
   window.__AO_OFFICE3D_EPISODES__=${JSON.stringify(Array.from({ length: MAX_HANDOFFS }, (_, i) => ({ kind: 'handoff', id: TEAM_IDS[MAX_SWEATING + i], to: TEAM_IDS[i], afterMs: 0 })))};`;
-/** Triangles of a model of furniture: `near`, as drawn close by, and `far`, in the simple version (scene/farFurniture.ts). */
-async function furnitureTriangles(model) {
+/** A model of furniture as one geometry, as the view makes it (scene/modelCache.ts, scene/InstancedFurniture.tsx). */
+async function furnitureGeometry(model) {
   let scene;
   if (isMadeModel(model)) scene = madeScene(model);
   else {
     const file = readFileSync(path.join(root, 'packages', 'ui', 'public', model));
     ({ scene } = await new GLTFLoader().parseAsync(file.buffer.slice(file.byteOffset, file.byteOffset + file.byteLength), ''));
   }
-  scene.updateMatrixWorld(true);
-  const g = leanGeometry(bakeModel(scene, scene.position.clone().set(0, 0, 0)), model);
-  return { near: Math.min(g.index?.count ?? g.getAttribute('position').count, g.drawRange.count) / 3, far: farIndex(g).length / 3 };
+  const box = new THREE.Box3().setFromObject(scene);
+  const middle = box.getCenter(new THREE.Vector3());
+  return leanGeometry(bakeModel(scene, new THREE.Vector3(-middle.x, -box.min.y, -middle.z)), model);
 }
 /**
  * The heaviest piece the shop can show in its place when the company has every kind already: one that can be bought
- * again, with the cabinet it brings. `far`: what the picture has more from the usual place, its brackets and its arrow included.
+ * again, with the cabinet it brings. `near`: its triangles as drawn close by, its brackets and its arrow included.
  */
 async function heaviestToLookAt() {
   const { items } = JSON.parse(readFileSync(path.join(root, 'packages/ui/test/fixtures/world-catalog.json'), 'utf8'));
   const sum = async models => {
-    const all = await Promise.all(models.map(furnitureTriangles));
-    return { near: all.reduce((n, t) => n + t.near, 0), far: all.reduce((n, t) => n + t.far, 0) };
+    const all = await Promise.all(models.map(furnitureGeometry));
+    return all.reduce((n, g) => n + Math.min(g.index?.count ?? g.getAttribute('position').count, g.drawRange.count) / 3, 0);
   };
   let best = null;
   for (const item of items) {
     const model = item.category === 'furniture' && item.stackable && !item.reward ? furnitureModelOf(item.assetKey) : null;
     if (!model) continue;
-    const t = await sum(ON_CABINET.has(model) ? [model, CABINET_MODEL] : [model]);
-    if (!best || t.near > best.near) best = { id: item.id, name: item.name, ...t };
+    const near = await sum(ON_CABINET.has(model) ? [model, CABINET_MODEL] : [model]);
+    if (!best || near > best.near) best = { id: item.id, name: item.name, near };
   }
   const { corner, arrow } = MARKER_MODELS;
-  const marks = await sum([corner, corner, corner, corner, arrow]);
-  return { ...best, near: best.near + marks.near, far: best.far + marks.far };
+  return { ...best, near: best.near + await sum([corner, corner, corner, corner, arrow]) };
 }
-/** Opens the shop and presses 「看看摆哪」 on one piece; resolves when it stands in the picture. */
-async function lookAt(p, { id, name }) {
+/**
+ * What a picture has of a piece shown in its place (`placeOf` of its room), reckoned from the models and from where
+ * the camera stands: how many triangles of it and its marks look at the camera (`faces`), how many more are sent because
+ * the list is cut at its ends only (`left`: all that is sent of these squares of the floor with it, less all that is sent
+ * without it and `faces`), and the pixels where the piece is and none of its marks. `at`: `eye` and the canvas on the page.
+ */
+async function inThePicture({ shown, standing }, at) {
+  const squares = new Set(shown.map(p => squareOf(p.at)));
+  const there = standing.filter(p => squares.has(squareOf(p.at)));
+  const models = [...new Set([...there, ...shown].map(p => p.model))];
+  const baked = new Map(await Promise.all(models.map(async m => [m, await furnitureGeometry(m)])));
+  const pointsOf = pieces => mergePieces(pieces, baked).flatMap(g => {
+    const corners = g.getAttribute('position');
+    return g.userData.far.index.flatMap(c => [corners.getX(c), corners.getY(c), corners.getZ(c)]);
+  });
+  const camera = new THREE.PerspectiveCamera();
+  camera.position.set(...at.eye);
+  camera.updateMatrixWorld(true);
+  const sent = pieces => mergePieces(pieces, baked).reduce((n, g) => {
+    const batch = quarterBatch(g);
+    batch.setMatrices([new THREE.Matrix4()]);
+    const [mesh] = batch.meshes;
+    mesh.onBeforeRender(null, null, camera);
+    return n + mesh.geometry.drawRange.count / 3;
+  }, 0);
+  const faces = facing(pointsOf(shown), at.eye);
+  const marks = new Set(Object.values(MARKER_MODELS));
+  const view = { ...at, from: DEFAULT_DIR, fovDeg: 30, page: VIEW.width };
+  const over = covered(pointsOf(shown.filter(p => marks.has(p.model))), view);
+  const pixels = [...covered(pointsOf(shown.filter(p => !marks.has(p.model))), view)].filter(i => !over.has(i));
+  return { faces, left: sent([...there, ...shown]) - sent(there) - faces, pixels };
+}
+/** Opens the shop at one piece; resolves when it can be looked at in its place. */
+async function openShopAt(p, { id, name }) {
   const there = selector => p.evaluate(`!!document.querySelector(${JSON.stringify(selector)})`);
   const press = selector => p.evaluate(`document.querySelector(${JSON.stringify(selector)}).click()`);
   await press('[data-testid=office3d-shop-btn]');
@@ -550,11 +605,35 @@ async function lookAt(p, { id, name }) {
     Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(field, ${JSON.stringify(name)});
     field.dispatchEvent(new Event('input', { bubbles: true }));
   })()`);
-  const button = `[data-testid=shop-item][data-item-id="${id}"] [data-testid=shop-try]`;
-  await waitFor(`「看看摆哪」 of ${id}`, () => there(button + ':not([aria-disabled])'), 30000);
-  await press(button);
-  await waitFor(`${id} in its place`, () => there(`[data-testid=office3d][data-placing="${id}"]`), 30000);
-  await press('[data-testid=office3d-reset-view]');
+  await waitFor(`「看看摆哪」 of ${id}`, () => there(`[data-testid=shop-item][data-item-id="${id}"] [data-testid=shop-try]:not([aria-disabled])`), 30000);
+}
+/** Presses 「看看摆哪」 on it, or 「不看了」 when it is there; resolves when it stands in the picture, or is gone. */
+async function tryOut(p, { id }, shown) {
+  await p.evaluate(`document.querySelector('[data-testid=shop-item][data-item-id="${id}"] [data-testid=shop-try]').click()`);
+  await waitFor(`${id} ${shown ? 'in its place' : 'gone'}`, () => p.evaluate(`document.querySelector('[data-testid=office3d]').dataset.placing === ${shown ? JSON.stringify(id) : 'undefined'}`), 30000);
+}
+/** Presses 「回默认视角」; resolves when the camera is there. */
+async function goHome(p) {
+  await p.evaluate(`document.querySelector('[data-testid=office3d-reset-view]').click()`);
+  await cameraAt(p, 'home');
+}
+/**
+ * Shows it in its place, seen from the usual view. The camera sets out for the piece a moment after it is there: pressed
+ * before it has arrived, 「回默认视角」 may be overtaken and the camera stay at the piece. From home, so that `free` can
+ * only mean the piece.
+ */
+async function lookAt(p, item) {
+  await goHome(p);
+  await tryOut(p, item, true);
+  await cameraAt(p, 'free');
+  await goHome(p);
+}
+/** Where the camera stands, what the view says of it, and where on the page its canvas is. */
+function cameraOf(p) {
+  return p.evaluate(`(() => {
+    const view = document.querySelector('[data-testid=office3d]'), { left, top, width, height } = view.querySelector('canvas').getBoundingClientRect();
+    return { eye: window.__AO_OFFICE3D_STATS__.eye, zone: view.dataset.cameraZone, left, top, width, height };
+  })()`);
 }
 
 /** Everybody has the position whose badge takes the most pieces (scene/chestBadge.ts); `badgeTriangles`: what one of them takes from afar, the card and the shape's bars. */
@@ -587,7 +666,7 @@ let cdp;
 let failed = true;
 try {
   await kernel.ready;
-  chrome = spawn(findChrome(), chromeArgs, { stdio: 'ignore', windowsHide: true });
+  chrome = spawn(browser, chromeArgs, { stdio: 'ignore', windowsHide: true });
   const portFile = path.join(profile, 'DevToolsActivePort');
   const [devPort, devPath] = await waitFor('Chrome DevTools port', () =>
     existsSync(portFile) && readFileSync(portFile, 'utf8').trim().split('\n').length === 2 ? readFileSync(portFile, 'utf8').trim().split('\n') : null, 30000);
@@ -694,13 +773,19 @@ try {
       };
       const tiles = [...view.querySelectorAll('[data-testid^=office3d-zone-]')].filter(b => b.getAttribute('aria-disabled') !== 'true');
       const wheel = deltaY => canvas.dispatchEvent(new WheelEvent('wheel', { deltaY, clientX: r.x + r.width / 2, clientY: r.y + r.height / 2, bubbles: true, cancelable: true }));
-      const move = async (where, ms) => { for (const end = performance.now() + ms; performance.now() < end;) await frames(where, 0, 1); };
+      // Every frame of the camera's move, and on until it is there: the wheel would stop it where it is.
+      const move = async (where, zone, ms) => {
+        for (const start = performance.now(); performance.now() < start + ms || view.dataset.cameraZone !== zone;) {
+          if (performance.now() > start + 30000) throw new Error('the camera did not arrive at ' + zone + ' but is at ' + view.dataset.cameraZone);
+          await frames(where, 0, 1);
+        }
+      };
       const celebrating = () => !!document.querySelector('[data-celebrating]');
       const all = [['room'], ['far out', true], ...(${party} ? [['room, celebrating', false, true], ['far out, celebrating', true, true]] : []), ...tiles.map(b => [b.textContent, false, false, b])];
       for (const [where, far, party, tile] of all) {
         if (tile) tile.click();
         else view.querySelector('[data-testid=office3d-reset-view]').click();
-        await move(where, 1100);
+        await move(where, tile ? tile.dataset.testid.replace('office3d-zone-', '') : 'home', 1100);
         if (far) for (let i = 0; i < 20; i++) { wheel(240); await frames(where, 0, 1); }
         if (party) {
           window.__AO_PERF_CELEBRATE__();
@@ -727,6 +812,106 @@ try {
     note(name, most, { frames: seen.length, at, places, badges: await badgesOn(p, placed),
       ...(small ? { small: { drops: Math.min(...things.map(t => t.drops)), folders: Math.min(...things.map(t => t.folders)), drawn: Math.max(...things.map(t => t.drawn)) } } : {}),
       ...(looking ? { looking: { ...looking, frames: seen.filter(f => f.placing === looking.id).length } } : {}) });
+  };
+  /**
+   * Goes `ways` (of PATHS) on a page that has stepClock, at every length of a frame, and notes every single frame of them.
+   * `item`: the id of the pet that is gone to see, or of the piece that stands there tried out.
+   */
+  const everyFrameOf = async (p, ways, item) => {
+    if (!(await p.evaluate('__AO_PERF_PIXELS__(false)'))) throw new Error('every frame: no WebGL 2 canvas');
+    worst.paths ??= [];
+    for (const { path: way, ms } of ways) await scene(`every frame, ${way}`, async () => {
+      const seen = await p.evaluate(`(async () => {
+        const way = ${JSON.stringify(way)}, ms = ${ms};
+        const find = id => document.querySelector('[data-testid=' + id + ']'), view = find('office3d'), canvas = view.querySelector('canvas'), r = canvas.getBoundingClientRect();
+        const frames = async (n, each = () => {}) => { for (let i = 0; i < n; i++) { await new Promise(done => requestAnimationFrame(() => done())); each(i); } };
+        const mouse = (kind, type, x, y, more) => canvas.dispatchEvent(new kind(type, { clientX: r.x + r.width / 2 + x, clientY: r.y + r.height / 2 + y, bubbles: true, cancelable: true, ...more }));
+        const wheel = turns => { for (let i = 0; i < turns; i++) mouse(WheelEvent, 'wheel', 0, 0, { deltaY: -120 }); };
+        const pointer = (type, x, y) => mouse(PointerEvent, type, x, y, { pointerId: 1, pointerType: 'mouse', button: type === 'pointermove' ? -1 : 0, buttons: type === 'pointerup' ? 0 : 1 });
+        // The pointer is made up here, and the browser captures only real ones.
+        canvas.setPointerCapture = canvas.releasePointerCapture = () => {};
+        const home = () => find('office3d-reset-view').click();
+        // As long as a move takes, and on until it is there: what is pressed next must not meet the camera on its way.
+        const until = async (what, there, n = 0) => { for (let i = 0; i < n || !there(); i++) { if (i > 600) throw new Error('not there: ' + what); await frames(1); } };
+        const arrive = zone => until('the camera at ' + zone, () => view.dataset.cameraZone === zone, 8);
+        const quality = level => { window.__AO_OFFICE3D_QUALITY__ = level; window.dispatchEvent(new Event(${JSON.stringify(BENCH_CHANGE_EVENT)})); };
+        const closeTo = async place => {
+          if (place === 'room') home(); else find('office3d-' + place).click();
+          await arrive(place === 'room' ? 'home' : place.replace('zone-', ''));
+          wheel(${ZOOM_TICKS});
+        };
+        const see = () => document.querySelector('[data-testid=shop-item][data-item-id="${item}"] [data-testid=shop-see]');
+        const out = [];
+        for (const frameMs of ${JSON.stringify(FRAME_MS)}) {
+          const seen = [];
+          let go = home, each = () => {};
+          __AO_PERF_STEP__(250);
+          if (way === 'to see a pet') {
+            await closeTo('zone-desks');
+            if (!find('shop-panel')) find('office3d-shop-btn').click();
+            for (let i = 0; i < 60 && !see(); i++) { await frames(1); find('shop-tab-pet')?.click(); }
+            go = () => see().click();
+          } else if (way.endsWith('to zone-desks')) {
+            if (way.startsWith('closer')) { home(); await arrive('home'); } else await closeTo('zone-board');
+            go = () => find('office3d-zone-desks').click();
+            // Just before it is there, on with the wheel as far as it goes, in every frame, so the camera never stands still in between.
+            let left = ${ZOOM_TICKS};
+            each = i => {
+              if (i * frameMs < 700) return;
+              const now = Math.min(left, Math.ceil(${ZOOM_TICKS} * frameMs / 1000));
+              wheel(now);
+              left -= now;
+            };
+          } else if (way.startsWith('dragged round')) {
+            home();
+            await arrive('home');
+            if (way.endsWith('closer')) wheel(12);
+            go = () => pointer('pointerdown', 0, 0);
+            each = i => {
+              const at = Math.min(1, (i + 1) * frameMs / ms) * 2 * Math.PI;
+              pointer(at < 2 * Math.PI ? 'pointermove' : 'pointerup', 600 * Math.sin(at), 120 * Math.sin(2 * at));
+            };
+          } else if (way.endsWith('another quality')) {
+            await closeTo('zone-desks');
+            go = () => { home(); quality(3); };
+            each = i => { if (i === Math.floor(ms / 2 / frameMs)) quality(0); };
+          } else if (way === 'home from the piece tried out') {
+            // The same button takes the piece away again; putting it up is what brings the camera there.
+            const put = () => document.querySelector('[data-testid=shop-item][data-item-id="${item}"] [data-testid=shop-try]').click();
+            home();
+            await arrive('home');
+            put();
+            await until('the piece gone', () => !view.dataset.placing);
+            put();
+            await arrive('free');
+          } else await closeTo(way.replace('home from ', '').replace(/,.*/, ''));
+          if (way.includes('tried out') && view.dataset.placing !== ${JSON.stringify(item)}) throw new Error('the piece is not in its place');
+          await frames(6);
+          const slow = way.endsWith('a slow start');
+          if (slow) go();
+          else __AO_PERF_STEP__(frameMs);
+          await frames(1);
+          if (slow) __AO_PERF_STEP__(frameMs);
+          else go();
+          // Three more: what is read is the frame before, and the first of a way may be drawn before it sets out.
+          await frames(Math.ceil(ms / frameMs) + 3, i => {
+            const s = window.__AO_OFFICE3D_STATS__;
+            seen.push({ now: performance.now(), eye: s.eye, frame: s.frame, gpu: s.gpuBytesEstimate });
+            each(i);
+          });
+          out.push({ frameMs, seen });
+        }
+        __AO_PERF_STEP__(0);
+        return out;
+      })()`);
+      for (const { frameMs, seen: all } of seen) {
+        const frames = all.map(({ now, eye, frame, gpu }) => ({ now, eye, frame: frame.frame, people: frame.people, shadowTriangles: frame.shadowTriangles, ...measuredValues(frame, gpu) }));
+        if (frames.some(f => f.people !== TEAM)) throw new Error(`every frame, ${way}: not everybody is there`);
+        const values = Object.fromEntries(Object.keys(budget.limits).map(k => [k, Math.max(...frames.map(f => f[k]))]));
+        worst.paths.push({ path: way, frameMs, values, frames });
+      }
+    });
+    await p.evaluate('__AO_PERF_PIXELS__(true)');
   };
   const heavy = allIn(worst.heaviest.far);
   for (const level of [0, 3, 5, 6]) {
@@ -758,34 +943,67 @@ try {
     await picture(third, `office3d-worst-L${level}-wheelchairs.png`);
   }
 
+  /**
+   * The picture with the piece that is shown in its place, and the same without it; the piece stands there again afterwards.
+   * One step to the side first (Shift + →): the usual view makes room beside the panel only while a piece is shown, so it
+   * would be another one without it, but a camera the user has moved stays where it is. The pictures are of the canvas
+   * alone: the panel is shorter without the piece, and its shadow falls on the room.
+   */
+  const withAndWithout = async (p, name, item, place, file) => {
+    await p.evaluate(`document.querySelector('[data-testid=office3d]').dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', shiftKey: true, bubbles: true, cancelable: true }))`);
+    await cameraAt(p, 'free');
+    await p.evaluate(`(() => {
+      const bare = window.__AO_PERF_BARE__ = new CSSStyleSheet();
+      bare.replaceSync('* { visibility: hidden !important; } [data-testid=office3d] canvas { visibility: visible !important; }');
+      document.adoptedStyleSheets = [...document.adoptedStyleSheets, bare];
+    })()`);
+    const look = async what => {
+      const { frame } = await steady(p, TEAM, `${name}: ${what} it, from beside`);
+      return { frame, camera: await cameraOf(p), ...decodePng(await picture(p, `${file}-${what}.png`)) };
+    };
+    const is = await look('with');
+    await tryOut(p, item, false);
+    const was = await look('without');
+    await p.evaluate('document.adoptedStyleSheets = document.adoptedStyleSheets.filter(s => s !== window.__AO_PERF_BARE__)');
+    await lookAt(p, item);
+    const { faces, left, pixels } = await inThePicture(place, is.camera);
+    const seen = {
+      moved: Math.hypot(...is.camera.eye.map((v, i) => v - was.camera.eye[i])), added: is.frame.mainTriangles - was.frame.mainTriangles, faces, left,
+      pixels: pixels.length, changed: pixels.filter(i => [0, 1, 2].some(c => is.rgba[i * 4 + c] !== was.rgba[i * 4 + c])).length,
+    };
+    console.log(`office3d perf: ${name}: ${JSON.stringify(seen)}`);
+    return seen;
+  };
+
   // ── The same with every piece of furniture in the catalog standing in the room (a world of its own) ──
   const furnishedCase = async (level, { placed = null, more = '', shot = 'furnished', small = false, looking = null } = {}) => {
     const furnished = await furnishedWorld(level, allIn(worst.heaviest.near));
-    const p = await openPage(cdp, kernel, `${CELEBRATE}${PROGRAM_PROBE}window.__AO_OFFICE3D_TEAM__=${TEAM};window.__AO_OFFICE3D_CLOCK__=${CLOCK};window.__AO_OFFICE3D_BENCH__=true;window.__AO_OFFICE3D_LEVEL__=${level};${small ? EVERY_SMALL_THING : ''}`, { world: furnished, org: placed?.org });
+    const p = await openPage(cdp, kernel, `${looking ? `(${stepClock})(window);` : ''}${CELEBRATE}${PROGRAM_PROBE}window.__AO_OFFICE3D_TEAM__=${TEAM};window.__AO_OFFICE3D_CLOCK__=${CLOCK};window.__AO_OFFICE3D_BENCH__=true;window.__AO_OFFICE3D_LEVEL__=${level};${small ? EVERY_SMALL_THING : ''}`, { world: furnished, org: placed?.org });
     await clickTab(p, '3d');
     const name = `L${level} ${furnished.pieces} pieces, full dress and decor${more}`;
     if (small) await waitFor('everybody who sweats or carries', () => p.evaluate(`(s => !!s && s.drops === ${MAX_SWEATING} && s.folders === ${MAX_HANDOFFS})(window.__AO_OFFICE3D_STATS__?.frame?.small)`), 30000);
-    let before = null;
     if (looking) {
-      before = await steady(p, TEAM, `${name}: the room before`);
+      await openShopAt(p, looking);
       await lookAt(p, looking);
     }
     const at = await steady(p, TEAM, name);
+    const { zone } = await cameraOf(p);
     note(name, measuredValues(at.frame, at.gpu), { badges: await badgesOn(p, placed),
-      ...(small ? { small: at.frame.small } : {}), ...(looking ? { looking: { ...looking, added: at.frame.mainTriangles - before.frame.mainTriangles } } : {}) });
+      ...(small ? { small: at.frame.small } : {}), ...(looking ? { looking: { ...looking, zone, ...await withAndWithout(p, name, looking, await furnished.placeOf(looking.id), `office3d-worst-L${level}-${shot}`) } } : {}) });
     await picture(p, `office3d-worst-L${level}-${shot}.png`);
     await comeCloser(p, `${name}, coming closer`, { party: true, placed, small, looking });
     await picture(p, `office3d-worst-L${level}-${shot}-close.png`);
     if (small) {
+      if (looking && level === 6) await everyFrameOf(p, PATHS.filter(w => w.tried), looking.id);
       donePage(`L${level} ${shot}`, p);
       await cdp.send('Target.closeTarget', { targetId: p.targetId });
       return;
     }
     // One person clicked: their ring is drawn on top of all that, and must not need a program of its own.
-    await p.evaluate(`(() => {
-      document.querySelector('[data-testid=office3d-reset-view]').click();
-      document.querySelector('[data-testid=desk-tag][data-member=${TEAM_IDS[0]}]').click();
-    })()`);
+    // The camera goes to them first; then the whole room again, with the card still open.
+    await p.evaluate(`document.querySelector('[data-testid=desk-tag][data-member=${TEAM_IDS[0]}]').click()`);
+    await cameraAt(p, 'person');
+    await goHome(p);
     await waitFor('the card of the person clicked', () => p.evaluate(`!!document.querySelector('[data-testid=office3d-card]') && !!document.querySelector('[data-testid=desk-tag][data-member=${TEAM_IDS[0]}][data-selected]')`), 30000);
     const one = await steady(p, TEAM, `${name}, one person selected`);
     note(`${name}, one person selected`, measuredValues(one.frame, one.gpu), { badges: await badgesOn(p, placed) });
@@ -860,6 +1078,25 @@ try {
     await cdp.send('Target.closeTarget', { targetId: p.targetId });
   }
 
+  // ── Every single frame on the way from one view to another ──
+  // The largest office with every piece of furniture, badges and a pet, seen on the ways of PATHS in office3d-perf-lib.mjs
+  // (`worst.paths` in the report). Here the script says how long a frame takes (stepClock), 16 to 250 ms, so a fast machine
+  // draws the very frames of a slow one: which people and things are drawn in full has to fit the camera of the same
+  // frame, not of the one before.
+  {
+    const pet = heaviestOf(petsOf(true), e => petGeometry(e.kind, 'near').geometry, 1)[0].key.replace(/\.default$/, '');
+    const placed = everybodyPlaced();
+    const furnished = await furnishedWorld(6, allIn(worst.heaviest.near), { facilities: new Set(['facility.pet-corner']), pets: [pet] });
+    const p = await openPage(cdp, kernel, `(${stepClock})(window);${PROGRAM_PROBE}window.__AO_OFFICE3D_TEAM__=${TEAM};window.__AO_OFFICE3D_CLOCK__=${CLOCK};window.__AO_OFFICE3D_QUALITY__=0;window.__AO_OFFICE3D_BENCH__=true;`
+      + `window.__AO_OFFICE3D_LEVEL__=6;${EVERY_SMALL_THING}`, { world: furnished, org: placed.org });
+    await clickTab(p, '3d');
+    await steady(p, TEAM, 'every frame: before');
+    await picture(p, 'office3d-every-frame.png');
+    await everyFrameOf(p, PATHS.filter(w => !w.tried), pet);
+    donePage('every frame', p);
+    await cdp.send('Target.closeTarget', { targetId: p.targetId });
+  }
+
   // ── Resource baseline 3: 30 new outfits for everybody, 30 new decors, then back to the first ──
   await put(allMixed(0), HEAVY_DECOR);
   await openLevel(0);
@@ -904,6 +1141,11 @@ try {
   for (const c of worst.cases) {
     const v = c.values;
     console.log(`    ${c.name.padEnd(56)}${pad(v.mainCalls, 5)}${pad(v.mainTriangles, 8)}${pad(v.geometries, 5)}${pad(v.textures, 4)}${pad(v.programs, 4)}${pad(v.textureBytes, 10)}${c.at ? '  most triangles: ' + c.at.mainTriangles : ''}${mark(c.name, 'WRONG')}`);
+  }
+  console.log(`  every frame (the most triangles / main draw calls on the way, by the length of a frame: ${FRAME_MS.join(', ')} ms)`);
+  for (const { path: way } of PATHS) {
+    const of = worst.paths.filter(w => w.path === way);
+    console.log(`    ${way.padEnd(28)}${of.map(w => pad(`${w.values.mainTriangles} / ${w.values.mainCalls}`, 14)).join('')}${of.map(w => mark(`every frame, ${way}, ${w.frameMs} ms`, 'WRONG')).join('')}`);
   }
   for (const s of worst.switching) console.log(`  switching, ${s.state}: ${fmt(s.counts)}${mark(`switching: ${s.state}`, 'WRONG')}`);
   for (const c of worst.changes) console.log(`  resource baseline (tolerance 0), ${c.turns} ${c.what}: ${fmt(c.before)}; after: ${fmt(c.after)}${mark(`baseline after ${c.turns} ${c.what}`, 'DIFFERS')}`);

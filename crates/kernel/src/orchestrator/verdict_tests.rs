@@ -268,8 +268,9 @@ async fn a_kernel_killed_between_a_click_and_its_run_does_no_work_twice() {
         let (pause, one) = stopped(&w, one).await;
         let other = between(&w, other).await;
         if there {
-            one.abort();
+            // Both end at once with a kernel. The one that waits for its turn first, or it gets the turn of the other.
             other.abort();
+            one.abort();
             killed(&mut w).await;
             assert_eq!((super::plan(&w, 1).await["status"].clone(), w.judge()), (json!("APPROVED"), 0));
             // Going on was not begun: it is offered again.

@@ -436,20 +436,19 @@ async fn run(args: Args, home: PathBuf, data_dir: PathBuf) -> i32 {
         Ok(late) => late,
         Err(error) => fail_start(&format!("无法核对中断的运行: {}", error.message)),
     };
-    // Candidate folders of runs whose repository was deleted, and that no run names, are removed.
-    if let Ok(references) = database.call(|conn| orchestrator::orphans::referenced(conn)).await {
-        let owner = orchestrator::orphans::owner_of(&data_dir);
-        tokio::task::spawn_blocking(move || {
-            for path in orchestrator::orphans::sweep(&std::env::temp_dir(), owner, &references) {
-                logging::info("RUN", "已清理遗留的候选目录", json!({ "path": path.to_string_lossy() }));
-            }
-        });
-    }
-    let active_sessions: Option<Vec<String>> = database
-        .call(|conn| repo::list_sessions(conn))
-        .await
-        .ok()
-        .map(|sessions| sessions.iter().filter_map(|s| s["id"].as_str().map(str::to_string)).collect());
+    // Candidate folders of runs whose repository is out of reach, and that no run names, are told of. Nobody waits for it.
+    let references = database.call(|conn| orchestrator::orphans::referenced(conn)).await;
+    let owner = orchestrator::orphans::owner_of(&data_dir);
+    let candidates = tokio::task::spawn_blocking(move || {
+        let references = references.map_err(|e| e.message)?;
+        let temp = std::env::temp_dir();
+        let mut all = orchestrator::orphans::unaccounted(&temp, owner, &references).map_err(|e| e.to_string())?;
+        for kept in orchestrator::orphans::told(&temp, all.clone()) {
+            logging::warn("WORKTREE", "遗留的候选目录留着没删", json!({ "path": kept.path.to_string_lossy(), "why": kept.why }));
+        }
+        all.iter_mut().for_each(|kept| kept.path.push("checkout"));
+        Ok(all)
+    });
     let ui = std::env::var_os("AGENT_OFFICE_UI_DIST").filter(|v| !v.is_empty()).and_then(|dir| ui::Ui::load(Path::new(&dir)));
 
     let hub = Arc::new(server::Hub::default());
@@ -483,9 +482,8 @@ async fn run(args: Args, home: PathBuf, data_dir: PathBuf) -> i32 {
     world::check_at_start(&state).await;
     orchestrator::worker_tap::bind(&state);
     containment::start(&state).await;
-    // In the background, quarantined work trees are reclaimed first; then leftover work trees of
-    // sessions that no longer exist are removed.
-    worktree_quarantine::clean_up_on_start(&state, worktree::Worktrees::new(&data_dir), active_sessions);
+    // In the background, the folders of members that no conversation uses any more are put on a list. Nothing is deleted.
+    worktree::unused::list_on_start(&state, worktree::Worktrees::new(&data_dir), candidates);
     // The model of each CLI is read now; provider balances arrive in the background.
     quota::refresh_cli(&state).await;
     tokio::spawn(quota::refresh_providers_logged(state.clone()));

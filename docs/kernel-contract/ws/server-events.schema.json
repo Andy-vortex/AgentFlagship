@@ -1304,6 +1304,9 @@
         "failureCode": {
           "const": "PROMPT_TOO_LONG"
         },
+        "unfinished": {
+          "type": "string"
+        },
         "verifiedAt": {
           "type": "number"
         }
@@ -1983,7 +1986,11 @@
             "REVIEWER_RANK_UNSATISFIABLE",
             "SUBTREE_EMPTY",
             "REPORTS_CYCLE",
-            "UNKNOWN_MEMBER"
+            "UNKNOWN_MEMBER",
+            "UNKNOWN_MCP_TOOL",
+            "POSITION_LOST",
+            "MEMBER_ID_CLASH",
+            "MEMBER_OLD_ROWS"
           ]
         },
         "severity": {
@@ -2130,6 +2137,32 @@
             },
             {
               "type": "number"
+            }
+          ]
+        },
+        "skills": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          ]
+        },
+        "mcpTools": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
             }
           ]
         }
@@ -2433,6 +2466,9 @@
           "items": {
             "$ref": "#/$defs/OrgDiagnostic"
           }
+        },
+        "switchedOff": {
+          "$ref": "#/$defs/OrgSwitchedOff"
         }
       },
       "required": [
@@ -2444,6 +2480,31 @@
         "departments",
         "members",
         "diagnostics"
+      ]
+    },
+    "OrgSwitchedOff": {
+      "type": "object",
+      "properties": {
+        "at": {
+          "type": "number"
+        },
+        "repaired": {
+          "type": "boolean"
+        },
+        "rulesLost": {
+          "type": "array",
+          "items": {
+            "enum": [
+              "subtreeDispatch",
+              "reviewerOutranks"
+            ]
+          }
+        }
+      },
+      "required": [
+        "at",
+        "repaired",
+        "rulesLost"
       ]
     },
     "OwnedItem": {
@@ -3316,10 +3377,10 @@
                     1,
                     2,
                     3,
-                    8,
+                    12,
                     4,
                     6,
-                    12
+                    8
                   ]
                 },
                 "minute": {

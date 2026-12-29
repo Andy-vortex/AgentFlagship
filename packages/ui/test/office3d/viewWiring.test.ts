@@ -7,13 +7,16 @@ import { registerHooks } from 'node:module';
 import test, { type TestContext } from 'node:test';
 import { act, createElement } from 'react';
 import * as THREE from 'three';
-import type { OwnedItem, WorldCatalog, WorldMemberProfile } from '@agent-office/shared';
+import type { MemberAid, OwnedItem, WorldCatalog, WorldMemberProfile } from '@agent-office/shared';
 import { mountScene } from '../fixtures/mountScene.ts';
 import { PageElement, User, openMiniPage, settle } from '../fixtures/miniPage.ts';
+import { demoTeam } from '../../src/office3d/logic/demoTeam.ts';
+import { facilitySpots } from '../../src/office3d/logic/facilities.ts';
 import type { DeskGear, GearShape } from '../../src/office3d/logic/gear.ts';
+import { IDLE_SLOT_MS } from '../../src/office3d/logic/idle.ts';
 import { onFloor } from '../../src/office3d/logic/pets.ts';
 import { dressRoomShared } from '../../src/office3d/logic/roomDressing.ts';
-import type { Rect } from '../../src/office3d/logic/tags.ts';
+import { headBox, type Rect } from '../../src/office3d/logic/tags.ts';
 import { gearGeometry } from '../../src/office3d/scene/gearShapes.ts';
 import { placeMatrix } from '../../src/office3d/scene/instancing.ts';
 import { gearInOffices } from '../../src/office3d/scene/officeGear.ts';
@@ -66,16 +69,22 @@ async function openView(t: TestContext, more: { width?: number; level?: number; 
   const container = document.createElement('div');
   document.body.appendChild(container);
   const root = createRoot(container as unknown as Element);
-  t.after(async () => {
+  let open = true;
+  const close = async () => {
+    if (!open) return;
+    open = false;
     await act(async () => { root.unmount(); await settle(); });
     document.body.removeChild(container);
+  };
+  t.after(async () => {
+    await close();
     useWorldStore.getState().reset();
     useShopEntry.setState({ shopOpen: false, wide: false, tab: 'apparel' });
   });
   await act(async () => { root.render(createElement(Office3DView)); await settle(); });
   const find = (testid: string) => container.querySelector(`[data-testid="${testid}"]`);
   return {
-    find,
+    find, close,
     canvas: () => { assert.ok(given); return given; },
     click: (testid: string) => act(async () => {
       const at = find(testid);
@@ -316,4 +325,80 @@ test('who sits in an executive office has what they bought drawn in there: the v
     return r.own('chair-gaming', place.chair) && r.own('desk-standing', place.desk) && r.own('monitor-triple', place.desk);
   });
   assert.equal(drawn.length, 1, `the chair, the desk and the screens, in one office: ${drawn}`);
+});
+
+test('what resting people get up for goes by their aids: a wheelchair stays off the treadmill and the hanging chair and out of the pod, a cane off the first two', async t => {
+  t.after(() => { delete window.__AO_OFFICE3D_IDLE_CLOCK__; delete window.__AO_OFFICE3D_CLOCK__; delete window.__AO_OFFICE3D_FACILITIES__; });
+  // Lunch time, when the pods are in use; the clock of the page is the test's own.
+  Object.assign(window, { __AO_OFFICE3D_FACILITIES__: true, __AO_OFFICE3D_CLOCK__: 750, __AO_OFFICE3D_TEAM__: 20 });
+  // The small page asks for reduced motion, and then nobody gets up at all.
+  const { matchMedia } = window;
+  Object.assign(window, { matchMedia: () => ({ matches: false, addEventListener() {}, removeEventListener() {} }) });
+  t.after(() => { Object.assign(window, { matchMedia, __AO_OFFICE3D_TEAM__: 8 }); });
+  const everybody = (aid: MemberAid): Record<string, WorldMemberProfile> => Object.fromEntries(demoTeam(20).map(({ id }) => [id, { agentId: id, displayName: id, equipment: {}, aid } as unknown as WorldMemberProfile]));
+  /** Who is on their way to, or at, something of this kind at this moment. */
+  const uses = async (at: number, members: Record<string, WorldMemberProfile>) => {
+    window.__AO_OFFICE3D_IDLE_CLOCK__ = at;
+    const v = await openView(t, { level: 6, members });
+    const { people, plan } = v.canvas();
+    await v.close();
+    return new Set((['nap', 'run', 'swing'] as const).filter(use => facilitySpots(plan.facilities, use).some(s => people.some(p => p.spot.x === s.x && p.spot.z === s.z))));
+  };
+  const found = new Set<string>();
+  for (let block = 0; block < 40 && found.size < 3; block++) {
+    // The middle of a block of stays: everybody who goes is there.
+    const at = (block * 8 + 4) * IDLE_SLOT_MS;
+    const free = await uses(at, {});
+    if (![...free].some(use => !found.has(use))) continue;
+    for (const use of free) found.add(use);
+    assert.deepEqual([...await uses(at, everybody('wheelchair-blue'))], [], `block ${block}`);
+    assert.deepEqual([...await uses(at, everybody('cane'))].filter(use => use !== 'nap'), [], `block ${block}`);
+  }
+  assert.ok(found.has('nap') && (found.has('run') || found.has('swing')), `without an aid all of it is used: ${[...found]}`);
+});
+
+test('however the camera came to a view, the name tags are in the same places once it rests', async t => {
+  window.__AO_OFFICE3D_TEAM__ = 20;
+  // The sizes the browser gives a tag, whole, short and as a badge.
+  const wide: Record<string, number> = { full: 150, short: 96, minimal: 30 };
+  Object.defineProperties(PageElement.prototype, {
+    offsetWidth: { configurable: true, get(this: PageElement) { return wide[this.getAttribute('data-size') ?? 'full']; } },
+    offsetHeight: { configurable: true, get(this: PageElement) { return this.getAttribute('data-size') === 'full' ? 36 : 28; } },
+  });
+  t.after(() => {
+    window.__AO_OFFICE3D_TEAM__ = 8;
+    Reflect.deleteProperty(PageElement.prototype, 'offsetWidth');
+    Reflect.deleteProperty(PageElement.prototype, 'offsetHeight');
+  });
+  const v = await openView(t);
+  const ids = v.canvas().people.map(p => p.id);
+  assert.equal(ids.length, 20);
+  /** The picture `zoom` times as large around a point of it: twenty people close together, their heads in it. */
+  const picture = (zoom: number, x: number, y: number) => ids.map((id, i) => {
+    const at = { x: 720 + (430 + (i % 5) * 118 + (i % 3) * 9 - x) * zoom, y: 450 + (240 + Math.floor(i / 5) * 92 + (i % 2) * 14 - y) * zoom };
+    return { id, ...at, width: 0, height: 0, visible: true, face: headBox(at.x, at.y, 62 * zoom) };
+  });
+  const HOME = [1, 720, 450] as const;
+  const draw = (...view: readonly [number, number, number]) => act(async () => { v.canvas().onAnchors(picture(...view), { width: 1440, height: 900 }); await settle(); });
+  const rest = (focus: string) => act(async () => { v.canvas().onCameraReport!({ focus: focus as never, view: '1440x900+58', x: 0, z: 0, distance: 20 }); await settle(); });
+  const tags = () => Object.fromEntries(ids.map(id => { const el = document.documentElement.querySelector(`[data-testid="desk-tag"][data-member="${id}"]`)!; return [id, `${el.getAttribute('data-size')} ${String(el.style.transform)}`]; }));
+  /** A glide there, and the word that it is over: after its last picture, or with reduced motion before the only one. */
+  const go = async (from: readonly [number, number, number], to: readonly [number, number, number], focus: string, reduced: boolean) => {
+    if (reduced) await rest(focus);
+    else for (let k = 1; k < 8; k++) await draw(from[0] + ((to[0] - from[0]) * k) / 8, from[1] + ((to[1] - from[1]) * k) / 8, from[2] + ((to[2] - from[2]) * k) / 8);
+    await draw(...to);
+    if (!reduced) await rest(focus);
+  };
+  await draw(...HOME);
+  await rest('home');
+  const first = tags();
+  assert.ok(new Set(Object.values(first)).size === 20 && Object.values(first).every(p => /translate3d\(-?\d/.test(p)), JSON.stringify(first));
+  for (const reduced of [false, true]) for (const [zoom, i] of [[2.4, 0], [2.4, 7], [2.4, 18], [1.6, 12], [0.7, 3]] as const) {
+    const { x, y } = picture(...HOME)[i];
+    const near = [zoom, x, y] as const;
+    await go(HOME, near, 'person', reduced);
+    assert.notDeepEqual(tags(), first);
+    await go(near, HOME, 'home', reduced);
+    assert.deepEqual(tags(), first, `back from ${ids[i]} at ${zoom}, ${reduced ? 'at once' : 'gliding'}`);
+  }
 });
