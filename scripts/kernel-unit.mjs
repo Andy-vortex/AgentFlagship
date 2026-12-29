@@ -23,21 +23,21 @@ const CRASH_MATRICES = [
 // is in no shard, and the check fails, until somebody who knows how long its tests take on Windows puts it in one.
 // Each is known by the start of its name. The slowest, whole runs, are the first list.
 const ORCHESTRATOR_RUNS = [
-  'batch_review::', 'late::', 'lineup_flow_tests::', 'recovery_', 'worker',
+  'batch_review::', 'carry_on::', 'late::', 'lineup_flow_tests::', 'recovery_', 'worker',
 ].map(m => 'orchestrator::' + m);
 // What git itself says and does in the middle of a run, and a git that is slow, stuck or gone.
 const ORCHESTRATOR_GIT = ['git_', 'take_back'].map(m => 'orchestrator::' + m);
 // The others, which take little time; core has every other step of its job to do as well.
 const ORCHESTRATOR_CORE = [
   'abort_tests::', 'adjustment::', 'api_model::', 'api_worker::', 'approve::', 'budget::', 'chat::',
-  'claude_stream::', 'cleaner::', 'compact::', 'complexity::', 'control::', 'coverage::', 'degraded::', 'delivery::',
+  'claude_quota::', 'claude_stream::', 'cleaner::', 'compact::', 'complexity::', 'control::', 'coverage::', 'degraded::', 'delivery::',
   'delivery_check::', 'direct::', 'dispatch::', 'exit_confirm::', 'finish::', 'graph::', 'insights::',
   'intent::', 'js_syntax::', 'lineup::', 'live::', 'managed::', 'member_fixture_tests::', 'memory::',
   'mention::', 'nested::', 'org_stamp_tests::', 'orphans::', 'parse::', 'plan_approval_tests::', 'plan_gate::',
   'plan_gate_fixture_tests::', 'plan_gate_tests::', 'plan_json::', 'plan_revise::', 'planner::', 'planning::',
   'plans::', 'plugins::', 'preflight::', 'readback::', 'receipt::', 'recovery::', 'repair::', 'review::', 'route_sim::',
   'routing::', 'runs::', 'say::', 'scheduled_turn::', 'shown::', 'shown_tests::', 'skill_gate_tests::', 'skill_use::', 'stages::',
-  'stopping::', 'store::', 'teams::', 'tests::', 'text::', 'unattended::', 'usage::', 'wrap_up::',
+  'stopping::', 'store::', 'teams::', 'tests::', 'text::', 'unattended::', 'unfinished_tests::', 'usage::', 'wrap_up::',
 ].map(m => 'orchestrator::' + m);
 
 /**

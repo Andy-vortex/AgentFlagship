@@ -74,6 +74,7 @@ export const FILE_SECONDS = {
   'consent.test.ts': 8,
   'consent-runs.test.ts': 90,
   'local-projects.test.ts': 30,
+  'flow-unfinished.test.ts': 282, // run 52134004471
   // Not from the runner yet: timed on a busy Windows desktop; the killed one took 88 there and keeps the default.
   'local-write-back.test.ts': 27,
   'local-conflict.test.ts': 49,

@@ -8,7 +8,9 @@ pub mod api_worker;
 pub mod approve;
 pub mod batch_review;
 pub mod budget;
+pub mod carry_on;
 pub mod chat;
+mod claude_quota;
 pub mod claude_stream;
 pub mod cleaner;
 pub mod compact;
@@ -134,6 +136,8 @@ mod shown_tests;
 mod skill_gate_tests;
 #[cfg(test)]
 mod take_back_tests;
+#[cfg(test)]
+mod unfinished_tests;
 
 use std::collections::HashMap;
 use std::sync::Mutex;

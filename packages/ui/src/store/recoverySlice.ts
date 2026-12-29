@@ -25,6 +25,7 @@ export interface RecoverySlice {
 /** What the card told of this action: the digest of the member chosen, or of the preview. */
 export function shownFor(preview: RecoveryPreview, action: RecoveryAction, agentId?: string): { shown?: string } {
   const shown = action === 'reassign' ? preview.suggestion?.alternatives.find(a => a.id === agentId)?.shown
+    : action === 'resume' && preview.continues ? preview.continues.shown
     : action === 'publish' || action === 'overwrite' || action === 'resume' ? preview.shown : undefined;
   return shown ? { shown } : {};
 }

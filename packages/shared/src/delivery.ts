@@ -31,6 +31,8 @@ export interface DeliveryReceipt {
   verified: string[];
   canCheck: boolean;
   attention: boolean;
+  /** Tasks whose member stopped at its account's usage limit: their delivery may be half of it. */
+  unfinished?: string[];
   /**
    * A merge of it was begun and nobody knows that it came to an end: files in the project's folder may be half
    * done. Never to be shown with advice to save or commit what is there. Only while the result is not merged.

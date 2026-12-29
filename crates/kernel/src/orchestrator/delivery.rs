@@ -98,12 +98,50 @@ pub fn returned(run: &Value) -> Vec<String> {
         .collect()
 }
 
+/// The tasks whose delivery may be half of it, as its member's account ran into its limit, with what
+/// is told of each. A task done again counts by its last attempt.
+fn cut_short(attempts: &[Value]) -> Vec<(&str, &str)> {
+    let last = |a: &Value| attempts.iter().rfind(|b| b["taskId"] == a["taskId"]).is_some_and(|b| std::ptr::eq(a, b));
+    let open = attempts.iter().filter(|a| a["invalidated"] != true && last(a));
+    open.filter_map(|a| Some((a["taskId"].as_str()?, a["unfinished"].as_str()?))).collect()
+}
+
+/// What the user has to read before the result is used, when a delivery in it may be half of it.
+pub fn unfinished(tasks: &[Value], attempts: &[Value]) -> Option<String> {
+    let title = |id: &str| tasks.iter().find(|t| t["id"] == id).map_or(id, |t| s(t, "title")).to_string();
+    let lines: Vec<String> = cut_short(attempts).iter().map(|(id, why)| format!("⚠️ “{}”：{why}", title(id))).collect();
+    (!lines.is_empty()).then(|| lines.join("\n"))
+}
+
+/// `unfinished` of a stored run.
+pub fn unfinished_of(run: &Value) -> Option<String> {
+    unfinished(arr(&run["tasks"]), arr(&run["attempts"]))
+}
+
+/// The tasks of `unfinished` and those that rest on them, for the reviewer. In fixed words: what the CLI said stays here.
+pub fn reviewer_notes(tasks: &[Value], attempts: &[Value]) -> Vec<Value> {
+    let cut = "这个任务的成员因为账号的用量或付款问题，没有正常做完就停了，交付可能不完整。";
+    let rests = "这个任务的前置任务可能没做完，它是在那份可能不完整的交付上做的。";
+    let short: Vec<String> = cut_short(attempts).iter().map(|(id, _)| id.to_string()).collect();
+    let after = affected_tasks(tasks, &short).into_iter().filter(|id| !short.contains(id));
+    let notes = short.iter().map(|id| json!({"taskId": id, "note": cut}));
+    notes.chain(after.map(|id| json!({"taskId": id, "note": rests}))).collect()
+}
+
+/// A result that would have been merged or written back by itself, but waits for the user's click because it
+/// may be half of it.
+pub fn held(run: &Value) -> bool {
+    run["allowAutoPublish"] == true && !cut_short(arr(&run["attempts"])).is_empty()
+}
+
 /// `mayCheckTarget`.
 pub fn may_check_target(run: &Value) -> bool {
     let candidate = s(run, "candidateSha");
     !candidate.is_empty()
         && (run["publishIntent"] == candidate
-            || (run["phase"] == "REVIEWED" && run["resumed"] == true && run["publishIntent"].as_str().is_none_or(str::is_empty)))
+            || (run["phase"] == "REVIEWED"
+                && (run["resumed"] == true || held(run))
+                && run["publishIntent"].as_str().is_none_or(str::is_empty)))
 }
 
 /// `projectDelivery`.
@@ -175,6 +213,11 @@ pub fn project(run: &Value) -> Value {
             "none"
         }),
     );
+    // Only which tasks: what the CLI said is not for a receipt, which may be kept offline.
+    let short = cut_short(arr(&run["attempts"]));
+    if !short.is_empty() {
+        out.insert("unfinished".into(), json!(short.iter().map(|(id, _)| id).collect::<Vec<_>>()));
+    }
     let same = |v: &Value| candidate.is_some() && v["sha"].as_str() == candidate.as_deref();
     if same(&run["preflight"]) {
         out.insert("preflight".into(), run["preflight"].clone());
@@ -387,11 +430,19 @@ pub fn criteria_for(tasks: &[Value]) -> Vec<(String, String, String)> {
     out
 }
 
+/// Marks an attempt of a "go on" that came to nothing (`carry_on`): it counts as a try, and is no part of the candidate.
+pub const ASIDE: &str = "aside";
+
+/// The attempts that the candidate is made of.
+fn of_candidate(attempts: &[Value]) -> impl Iterator<Item = &Value> {
+    attempts.iter().filter(|a| a[ASIDE] != true)
+}
+
 /// `independent`: every recorded attempt was made by someone other than the reviewer.
 pub fn independent(reviewer: &str, attempts: &[Value]) -> bool {
     !reviewer.is_empty()
         && !attempts.is_empty()
-        && attempts.iter().all(|a| a["agentId"].as_str().is_some_and(|id| !id.is_empty() && id != reviewer))
+        && of_candidate(attempts).all(|a| a["agentId"].as_str().is_some_and(|id| !id.is_empty() && id != reviewer))
 }
 
 /// `affectedTasks`: the targets and everything that depends on them.
@@ -412,14 +463,14 @@ pub fn affected_tasks(tasks: &[Value], targets: &[String]) -> Vec<String> {
 
 fn evidence_for(tasks: &[Value], attempts: &[Value]) -> Value {
     let mut last: HashMap<String, &Value> = HashMap::new();
-    for a in attempts {
+    for a in of_candidate(attempts) {
         last.insert(s(a, "taskId").to_string(), a);
     }
     let rows: Vec<Value> = tasks
         .iter()
         .map(|task| {
             let id = s(task, "id");
-            let history: Vec<&Value> = attempts.iter().filter(|a| a["taskId"] == id).collect();
+            let history: Vec<&Value> = of_candidate(attempts).filter(|a| a["taskId"] == id).collect();
             let delivery = last.get(id);
             let affected = affected_tasks(tasks, &[id.to_string()]);
             let downstream: Vec<String> =

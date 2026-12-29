@@ -6748,6 +6748,11 @@ components:
           type: "boolean"
         attention:
           type: "boolean"
+        unfinished:
+          type: "array"
+          items:
+            type: "string"
+          description: "Tasks whose member stopped at its account's usage limit: their delivery may be half of it."
         mergeLeft:
           const: true
         targetKind:
@@ -7086,6 +7091,9 @@ components:
         failureCode:
           enum:
             - "PROMPT_TOO_LONG"
+        unfinished:
+          type: "string"
+          description: "Only with `PASSED`: the member stopped at its account's usage limit and what it delivered may be half of it. The sentence for the user; such a result is merged or written back by the user's click only."
         verifiedAt:
           type: "number"
       required:
@@ -10012,6 +10020,22 @@ components:
         shown:
           type: "string"
           description: "Only for a result that can be written into the user's folder or a run that can go on: the digest a `publish`, `overwrite` or `resume` brings back."
+        unfinished:
+          type: "string"
+          description: "Only when a member stopped at its account's usage limit: what the user has to read before `publish` or `overwrite`, as the result may be half of it. Also part of `reason`."
+        continues:
+          type: "object"
+          description: "Only while `resume` would go on from a delivery that a usage limit cut short: the tasks it does again from the candidate as it is (the others are kept), and the digest that `resume` then brings back in place of the outer `shown`. Each of them is started at most once and the result is reviewed once; nothing is started again by itself. It ends with a new delivery that passed its review, or the run is what it was before (`expectedSha`, the review, the actions) but for the tries used, and the entry's `reason` names where the new changes are, and why when the candidate could not take them; only the user's own stop, of the run or of one of its tasks, ends the run, and its message names where the delivery of before and the new changes are. A member that ends well and changes nothing leaves the delivery as it was, and `unfinished` then says that. Absent when a task has no tries left."
+          properties:
+            tasks:
+              type: "array"
+              items:
+                type: "string"
+            shown:
+              type: "string"
+          required:
+            - "tasks"
+            - "shown"
       required:
         - "sessionId"
         - "workspace"
@@ -10047,7 +10071,7 @@ components:
           type: "string"
         shown:
           type: "string"
-          description: "Required with `resume`, and with `publish` and `overwrite` when the project is a local folder: `RecoveryPreview.shown`, brought back untouched. Required with `reassign`: `shown` of the alternative the user chose."
+          description: "Required with `resume`, and with `publish` and `overwrite` when the project is a local folder: `RecoveryPreview.shown` (`continues.shown` for a `resume` where there is one), brought back untouched. Required with `reassign`: `shown` of the alternative the user chose."
       required:
         - "action"
         - "revision"
@@ -10124,6 +10148,13 @@ components:
           type: "number"
         remaining:
           type: "number"
+        remainingRange:
+          type: "array"
+          items:
+            type: "number"
+          minItems: 2
+          maxItems: 2
+          description: "Only where it is not known how often the task can still be started: how often when every member breaks off, and when none does. Without it `remaining` is the number."
         sha:
           type: "string"
         files:
