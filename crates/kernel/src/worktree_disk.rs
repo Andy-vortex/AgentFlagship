@@ -324,11 +324,15 @@ impl Commit {
             }
         }
         let gone = self.0.iter().filter(|(name, (mode, _))| mode != SUBMODULE && !entries.contains_key(*name) && !told(name));
-        let gone: Vec<&str> = gone.map(|(name, _)| name.as_str()).collect();
+        // What is in a folder that cannot be read may be there still.
+        let unread = |name: &str| entries.get(name).is_some_and(|stamp| stamp.is == Is::Unread);
+        let hidden = |name: &&str| unread("") || name.match_indices('/').any(|(at, _)| unread(&name[..at]));
+        let (hidden, gone): (Vec<&str>, Vec<&str>) = gone.map(|(name, _)| name.as_str()).partition(hidden);
         let all = [
             ("子模块或嵌套的 git 仓库的文件夹里有东西，git 不会替它担保", below),
             ("有提交里没有的文件，或者类型和提交里的不一样", other),
             ("提交里有的文件，磁盘上没有了", gone),
+            ("提交里有的文件，所在的文件夹读不了，不知道还在不在", hidden),
         ];
         (all.iter().filter(|(_, names)| !names.is_empty()).map(|(what, names)| format!("{what}：{}", some(names))).collect(), read)
     }

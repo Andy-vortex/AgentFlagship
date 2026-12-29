@@ -344,6 +344,17 @@ async fn a_git_folder_below_is_no_exception() {
     fs::remove_dir_all(dir.join("tool")).unwrap();
     fs::remove_file(dir.join("a.txt")).unwrap();
     assert_eq!(lacks(&commit, &dir), ["提交里有的文件，磁盘上没有了：a.txt"]);
+    // Nor can that be said of one in a folder that was not read, or when nothing was.
+    let commit = Commit(std::collections::BTreeMap::from(
+        ["a/b.txt", "ab.txt"].map(|name| (name.to_string(), ("100644".to_string(), "x".to_string()))),
+    ));
+    let unread = Stamp { is: Is::Unread, len: 0, written: None, id: [0; 3] };
+    let hidden = "提交里有的文件，所在的文件夹读不了，不知道还在不在：";
+    let some = commit.lacks(&Entries::from([("a".to_string(), unread.clone())]), &HashSet::new()).0;
+    assert_eq!(some, ["提交里有的文件，磁盘上没有了：ab.txt".to_string(), format!("{hidden}a/b.txt")]);
+    let none = commit.lacks(&Entries::from([(String::new(), unread)]), &HashSet::new()).0;
+    assert!(none.len() == 1 && none[0].starts_with(hidden), "{none:?}");
+    let commit = Commit::head(&dir, &dir.join(".git")).await.unwrap();
     // What git named already is not told twice.
     let named = HashSet::from(["a.txt".to_string()]);
     assert_eq!(commit.lacks(&all(&dir).all, &named).0, Vec::<String>::new());
