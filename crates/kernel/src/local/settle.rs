@@ -13,9 +13,10 @@ use std::path::Path;
 use rusqlite::{Connection, TransactionBehavior};
 use serde_json::{Value, json};
 
+use super::over::{self, SET_ASIDE, unknown_write, unsure_write};
 use super::publish::{
-    AGAIN, AWAY, EARLIER, Fate, Held, Place, TAKE_BACK, Theirs, also, blocking, failed, half, onto, settle_journals, still, tell, text,
-    unfinished_away, unfinished_half, unfinished_stuck, waiting, written,
+    AGAIN, AWAY, EARLIER, Fate, Held, Place, TAKE_BACK, Theirs, also, blocking, failed, files_of, half, onto, settle_journals, still, tell,
+    text, unfinished_away, unfinished_half, unfinished_stuck, waiting, written,
 };
 use super::registry::{self, LocalProject};
 use super::work::{self, Turn};
@@ -78,11 +79,11 @@ pub(super) fn stuck(fates: &HashMap<String, Fate>) -> Option<String> {
             }
         }
         if !fates.values().any(|fate| matches!(fate, Fate::Broken(_) | Fate::Stuck(_))) {
-            return None;
+            return Some(over::unsure(fates).to_string()).filter(|why| !why.is_empty());
         }
         format!("{words}{again}")
     };
-    Some(format!("上一次写回或撤销停在半路，还没收拾完。{what}"))
+    Some(format!("上一次写回或撤销停在半路，还没收拾完。{what}{}", over::unsure(fates)))
 }
 
 fn is_of(run: &Value, mirror: &Path) -> bool {
@@ -95,7 +96,7 @@ pub(super) async fn settle(place: &Place, db: &Db, by: By<'_>) -> Result<Settled
     let ending = if let By::Ending(id) = by { Some(id.to_string()) } else { None };
     let nothing_more = by == By::Deletion;
     let of = mirror.clone();
-    let wanted: HashSet<String> = db
+    let (wanted, told): (HashSet<String>, HashSet<String>) = db
         .call(move |conn| {
             let runs = repo::list_managed_runs(conn, None)?;
             // As in `work::undecided`: a run that no longer matches its approval can never be merged.
@@ -105,12 +106,31 @@ pub(super) async fn settle(place: &Place, db: &Db, by: By<'_>) -> Result<Settled
                     && Some(text(run, "runId")) != ending.as_deref()
                     && recovery::assert_approved(conn, run).is_ok()
             };
-            Ok(runs.iter().filter(|run| is_of(run, &of)).filter(wants).map(|run| text(&run["writeBack"], "id").to_string()).collect())
+            let runs: Vec<&Value> = runs.iter().filter(|run| is_of(run, &of)).collect();
+            // Only stored once the end of its journal was sure.
+            let written = runs.iter().map(|run| &run["writeBack"]).filter(|record| record["state"] == "written");
+            let undone = runs.iter().map(|run| &run["writeBack"]["undo"]).filter(|undo| undo["state"] == "undone");
+            let told = written.chain(undone).map(|record| text(record, "id").to_string()).collect();
+            let wanted = runs.into_iter().filter(wants).map(|run| text(&run["writeBack"], "id").to_string()).collect();
+            Ok((wanted, told))
         })
         .await
         .map_err(|e| e.message)?;
     let (p, still) = (place.clone(), wanted.clone());
-    let fates = blocking(move || settle_journals(&p, &still)).await??;
+    let settled = move || {
+        p.close_what_was_told(&told)?;
+        let mut fates = settle_journals(&p, &still)?;
+        for (id, fate) in &mut fates {
+            // It was sure before that was stored.
+            if told.contains(id)
+                && let Fate::Unsure { forward: true, theirs } = fate
+            {
+                *fate = Fate::Forward(std::mem::take(theirs));
+            }
+        }
+        Ok::<_, String>(fates)
+    };
+    let fates = blocking(settled).await??;
     if by != By::Start && fates.is_empty() {
         return Ok(Settled::default());
     }
@@ -131,11 +151,14 @@ pub(super) async fn settle(place: &Place, db: &Db, by: By<'_>) -> Result<Settled
                     // Filed already, but the run was not told any more.
                     let fate = |id: &str| found.get(id).cloned().or_else(|| place.filed(id));
                     let before = &run["writeBack"];
-                    let mut record = before.clone();
+                    // A journal that is filed by now has taken the places with it that were named in it.
+                    let refiled = place.refiled(before.clone());
+                    let mut record = refiled.clone();
                     let (told, silent) = if ["writing", "unfinished"].contains(&text(before, "state")) {
                         let id = text(before, "id");
                         let given_up = !wanted.contains(id);
-                        record = after(before.clone(), fate(id).as_ref(), given_up);
+                        let came = fate(id);
+                        record = after(place.beside(refiled.clone(), came.as_ref()), came.as_ref(), given_up);
                         // At a start, `runs::recover` or the reconciliation says it, but for a run that is over.
                         let recovered = ["PREPARING", "RUNNING", "REVIEWING", "PUBLISHING"].contains(&text(&run, "phase"));
                         (text(&record, "message").to_string(), start && (!given_up || recovered))
@@ -151,10 +174,10 @@ pub(super) async fn settle(place: &Place, db: &Db, by: By<'_>) -> Result<Settled
                         // Nothing says an undo that gave way later on: there is no record of it left.
                         (told, later && !record["undo"].is_null())
                     } else {
-                        continue;
+                        (String::new(), true)
                     };
                     let same = |a: &Value, b: &Value| a["state"] == b["state"] && a["message"] == b["message"];
-                    if same(&record, before) && same(&record["undo"], &before["undo"]) {
+                    if refiled == *before && same(&record, before) && same(&record["undo"], &before["undo"]) {
                         continue;
                     }
                     let mut next = run;
@@ -185,7 +208,16 @@ pub(super) async fn settle(place: &Place, db: &Db, by: By<'_>) -> Result<Settled
     Ok(Settled { fates, messages })
 }
 
-const NOT_KNOWN: &str = "上次写回的记录读不出来了，没法确认写到了哪一步。请自己看一眼文件夹里的内容";
+impl Place {
+    /// `record` with what [`after`] cannot find out by itself: nothing but the disk tells it once the journal cannot be
+    /// read.
+    fn beside(&self, mut record: Value, fate: Option<&Fate>) -> Value {
+        if let Some(Fate::Unreadable) = fate {
+            record[SET_ASIDE] = json!(self.set_aside(&files_of(&record)));
+        }
+        record
+    }
+}
 
 /// What a write-back that stopped in the middle came to. `given_up`: its run was cancelled or ended.
 pub(super) fn after(record: Value, fate: Option<&Fate>, given_up: bool) -> Value {
@@ -224,11 +256,11 @@ fn came_to(record: Value, fate: Option<&Fate>, given_up: bool) -> Value {
         Some(Fate::Stuck(left)) => onto(record, unfinished_stuck(&id, left)),
         Some(Fate::Broken(left)) => onto(record, unfinished_half(&id, left)),
         Some(Fate::Away(left)) => onto(record, unfinished_away(&id, left, given_up)),
+        Some(Fate::Unsure { forward, theirs }) => onto(record, unsure_write(&id, *forward, theirs, given_up)),
         Some(Fate::Unreadable) => {
-            let mut record = onto(record, unfinished_half(&id, &Held::default()));
-            record["message"] =
-                json!(if given_up { format!("{NOT_KNOWN}。") } else { format!("{NOT_KNOWN}；确认没问题就结束这一轮。") });
-            record
+            let aside: Vec<String> = serde_json::from_value(record[SET_ASIDE].clone()).unwrap_or_default();
+            let unknown = unknown_write(&files_of(&record), &aside, given_up);
+            onto(record, unknown)
         }
     }
 }
@@ -237,7 +269,10 @@ fn came_to(record: Value, fate: Option<&Fate>, given_up: bool) -> Value {
 fn given_up_halfway(record: Value, left: &Held, held: bool) -> Value {
     let id = text(&record, "id").to_string();
     let which = match (left.files.is_empty(), held) {
-        (true, _) => format!("有的文件可能已经写进去了。{}", left.place("")),
+        (true, _) => {
+            let error = left.error.as_deref().unwrap_or_default();
+            format!("有的文件可能已经写进去了。{error}{}{}", left.copies(|_| true), left.place(""))
+        }
         (false, true) => left.words(),
         (false, false) => left.half_words(),
     };
@@ -261,8 +296,12 @@ pub fn cancelled(record: Value) -> Value {
     match text(&record, "state") {
         "written" => over(record),
         "unfinished" => {
+            if let Some(record) = over::given_up(&record) {
+                return record;
+            }
             let left = Held::of(&record);
-            still(&Theirs::of(&record), EARLIER, given_up_halfway(record, &left, true))
+            let held = left.error.is_none();
+            still(&Theirs::of(&record), EARLIER, given_up_halfway(record, &left, held))
         }
         "stopped" => record,
         // Where the user came first in the middle of it, that is still to be told.
@@ -311,13 +350,13 @@ pub struct PutAway {
 /// Ends the write-back of a run that the user ends now: what it has half written is taken back first.
 /// Refused while that is not done, because a later start would find it open. `None`: it has none.
 pub async fn before_end(state: &Shared, run: &Value) -> Result<Option<PutAway>, String> {
-    let (record, run_id) = (&run["writeBack"], text(run, "runId"));
-    let id = text(record, "id");
+    let run_id = text(run, "runId");
+    let id = text(&run["writeBack"], "id");
     if id.is_empty() {
         return Ok(None);
     }
     let said = |record: Value, turn: Option<Turn>| Ok(Some(PutAway { _turn: turn, record }));
-    let half = ["writing", "unfinished"].contains(&text(record, "state"));
+    let half = ["writing", "unfinished"].contains(&text(&run["writeBack"], "state"));
     let Some((project, turn)) = work::lock_for(state, Path::new(text(run, "workspace"))).await? else {
         // The copy was deleted, and nothing of it is left to put away.
         return Ok(None);
@@ -325,17 +364,21 @@ pub async fn before_end(state: &Shared, run: &Value) -> Result<Option<PutAway>, 
     let Ok(place) = Place::new(&state.data_dir, &project) else { return Ok(None) };
     let fates = settle(&place, &state.db, By::Ending(run_id)).await?.told(state);
     let fate = fates.get(id).cloned().or_else(|| if half { place.filed(id) } else { None });
+    let record = &place.refiled(run["writeBack"].clone());
     if let Some(Fate::Away(left)) = &fate {
         // Waiting for a folder that may never come back would keep the run for ever.
         let away = onto(record.clone(), unfinished_away(id, left, true));
         return said(still(&Theirs::of(record), EARLIER, away), Some(turn));
+    }
+    if let Some(Fate::Unsure { .. }) = &fate {
+        return Err(format!("现在还不能结束这一轮：{}", stuck(&fates).unwrap_or_default()));
     }
     if let Some(Fate::Stuck(_) | Fate::Broken(_)) = &fate {
         let why = stuck(&fates).unwrap_or_default();
         return Err(format!("现在还不能结束这一轮：{why}收拾完之前结束，文件夹里会留下写到一半的内容。"));
     }
     if half {
-        return said(after(record.clone(), fate.as_ref(), true), Some(turn));
+        return said(after(place.beside(record.clone(), fate.as_ref()), fate.as_ref(), true), Some(turn));
     }
     match text(record, "state") {
         "written" => said(over(record.clone()), Some(turn)),
@@ -352,7 +395,9 @@ pub async fn before_end(state: &Shared, run: &Value) -> Result<Option<PutAway>, 
 /// cannot be put right is told as part of that (`check`), but while it could be by waiting.
 pub(super) async fn before_deletion(state: &Shared, project: &LocalProject) -> ApiResult<()> {
     let Ok(place) = Place::new(&state.data_dir, project) else { return Ok(()) };
-    let fates = settle(&place, &state.db, By::Deletion).await.map_err(ApiError::internal)?.told(state);
+    let mut fates = settle(&place, &state.db, By::Deletion).await.map_err(ApiError::internal)?.told(state);
+    // Every file is as it is to stay, and the journal that is not sure goes with the copy.
+    fates.retain(|_, fate| !matches!(fate, Fate::Unsure { .. }));
     match stuck(&fates).filter(|_| fates.values().any(|fate| matches!(fate, Fate::Stuck(_) | Fate::Broken(_)))) {
         Some(why) => {
             let said = format!("{why}现在删除这个项目，这些文件原来的内容就找不回来了");

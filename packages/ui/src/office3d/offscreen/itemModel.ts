@@ -4,7 +4,8 @@
 import * as THREE from 'three';
 import { clone as cloneSkinned } from 'three/examples/jsm/utils/SkeletonUtils.js';
 import { isApparelSlot, type CatalogCategory, type WorldCatalogItem } from '@agent-office/shared/world';
-import { lookupAsset, type AppearanceEntry } from '../logic/appearance.ts';
+import { lookupAsset, type AppearanceEntry, type ClothPattern } from '../logic/appearance.ts';
+import { accentAt } from '../logic/clothPattern.ts';
 import { catalogArt, furnitureScale } from '../logic/catalogArt.ts';
 import { facilityPlaces, isFacilityId } from '../logic/facilities.ts';
 import { isCushionModel } from '../logic/furniture.ts';
@@ -18,6 +19,7 @@ import { gearGeometry } from '../scene/gearShapes.ts';
 import { bakeModel, mergeParts as mergeRoomParts } from '../scene/instancing.ts';
 import type { ModelCache } from '../scene/modelCache.ts';
 import { GLAD_SECONDS, petPose, poseMatrices } from '../scene/petPose.ts';
+import { CLOTH_ATTRIBUTE, PATTERN_ID, REGION, REGION_ATTRIBUTE, type OutfitUniforms } from '../scene/palette.ts';
 import { petGeometry } from '../scene/petShapes.ts';
 import type { Soup, View } from './raster.ts';
 
@@ -189,43 +191,77 @@ export async function personSoup(model: CharacterModel, look: Look, models: Mode
   return soup;
 }
 
+/** Patterned cloth is cut into pieces no longer than this, so that its colours change where the pattern does. */
+const FINE = 0.005;
+const lum = ([r, g, b]: readonly number[]) => 0.2126 * r + 0.7152 * g + 0.0722 * b;
+
 /** A mesh where its bones put it, painted with its colours; `armless`: without what moves with an arm. */
 function posed(mesh: THREE.Mesh, colors: ColorMap, armless = false): THREE.BufferGeometry {
   const source = mesh.geometry.index ? mesh.geometry.toNonIndexed() : mesh.geometry;
-  const [position, uv, region] = [source.getAttribute('position'), source.getAttribute('uv'), source.getAttribute('aOutfit')];
+  const [position, uv, region, cloth] = [source.getAttribute('position'), source.getAttribute('uv'), source.getAttribute(REGION_ATTRIBUTE), source.getAttribute(CLOTH_ATTRIBUTE)];
   const skinned = (mesh as THREE.SkinnedMesh).isSkinnedMesh ? (mesh as THREE.SkinnedMesh) : null;
   const own = source.getAttribute('color');
-  const [at, ink] = [new Float32Array(position.count * 3), new Float32Array(position.count * 3)];
   const v = new THREE.Vector3();
-  const outfit = (mesh.material as THREE.Material).userData.outfit as Record<'uTop' | 'uBottom', { value: THREE.Color }> & Record<'uTopRef' | 'uBottomRef', { value: THREE.Vector2 }> | undefined;
+  const outfit = (mesh.material as THREE.Material).userData.outfit as OutfitUniforms | undefined;
   const whole = skinned ? new THREE.SkinnedMesh(source, mesh.material) : null;
   if (whole && skinned) whole.bind(skinned.skeleton, skinned.bindMatrix);
-  for (let i = 0; i < position.count; i++) {
+  const placed = (i: number) => {
     v.fromBufferAttribute(position, i);
     if (whole) whole.applyBoneTransform(i, v);
-    v.applyMatrix4(mesh.matrixWorld).toArray(at, i * 3);
-    let paint = own ? [own.getX(i), own.getY(i), own.getZ(i)] : [...colors(uv.getX(i), uv.getY(i))];
-    // The same rule as the outfit shader in scene/palette.ts: the cloth's colour with the model's own shade.
-    const part = outfit && region ? Math.round(region.getX(i)) : 0;
-    if (outfit && part > 0) {
-      const [cloth, ref] = part === 1 ? [outfit.uTop.value, outfit.uTopRef.value] : [outfit.uBottom.value, outfit.uBottomRef.value];
-      const lum = ([r, g, b]: readonly number[]) => 0.2126 * r + 0.7152 * g + 0.0722 * b;
-      const shade = Math.min(1.2, Math.max(0.45, lum(paint) / Math.max(lum(colors(ref.x, ref.y)), 1e-4)));
-      paint = [cloth.r * shade, cloth.g * shade, cloth.b * shade];
-    }
-    ink.set(paint, i * 3);
-  }
+    return v.applyMatrix4(mesh.matrixWorld).clone();
+  };
   const [joint, weight] = [source.getAttribute('skinIndex'), source.getAttribute('skinWeight')];
   const onArm = (i: number) => {
     const most = [0, 1, 2, 3].reduce((a, b) => (weight.getComponent(i, b) > weight.getComponent(i, a) ? b : a));
     return /^arm/.test(skinned!.skeleton.bones[joint.getComponent(i, most)]?.name ?? '');
   };
-  const kept = (from: Float32Array) => (armless && skinned
-    ? Float32Array.from(Array.from({ length: position.count / 3 }, (_, t) => t).filter(t => !onArm(t * 3)).flatMap(t => [...from.subarray(t * 9, t * 9 + 9)]))
-    : from);
+  const [at, ink]: [number[], number[]] = [[], []];
+  const put = (p: THREE.Vector3, c: readonly number[]) => { at.push(p.x, p.y, p.z); ink.push(...c); };
+  for (let t = 0; t < position.count; t += 3) {
+    if (armless && skinned && onArm(t)) continue;
+    const corners = [t, t + 1, t + 2];
+    const part = outfit && region ? Math.round(region.getX(t)) : 0;
+    const paints = corners.map(i => (own ? [own.getX(i), own.getY(i), own.getZ(i)] : [...colors(uv.getX(i), uv.getY(i))]));
+    if (!outfit || part <= 0) {
+      corners.forEach((i, k) => put(placed(i), paints[k]));
+      continue;
+    }
+    // The same rule as the outfit shader in scene/palette.ts: the cloth's colour with the model's own shade.
+    const top = part !== REGION.bottom;
+    const ref = (top ? outfit.uTopRef : outfit.uBottomRef).value;
+    const shades = paints.map(p => Math.min(1.2, Math.max(0.45, lum(p) / Math.max(lum(colors(ref.x, ref.y)), 1e-4))));
+    const accent = (top ? outfit.uTopAccent : outfit.uBottomAccent).value;
+    const base = part === REGION.strings ? accent : (top ? outfit.uTop : outfit.uBottom).value;
+    const dark = part === REGION.rib ? 0.72 : 1;
+    const id = top ? outfit.uPatterns.value.x : outfit.uPatterns.value.y;
+    const pattern = part === REGION.top || part === REGION.bottom ? (Object.keys(PATTERN_ID) as ClothPattern[]).find(p => PATTERN_ID[p] === id) : undefined;
+    const spots = corners.map(placed);
+    const laid = cloth ? corners.map(i => new THREE.Vector3().fromBufferAttribute(cloth, i)) : [];
+    const face = pattern ? new THREE.Vector3().crossVectors(laid[1].clone().sub(laid[0]), laid[2].clone().sub(laid[0])) : null;
+    const side = !!face && Math.abs(face.x) > Math.abs(face.z);
+    // A small piece has one colour, that of its middle; plain cloth is one piece.
+    const n = pattern ? Math.max(1, Math.ceil(Math.max(laid[0].distanceTo(laid[1]), laid[1].distanceTo(laid[2]), laid[2].distanceTo(laid[0])) / FINE)) : 1;
+    const mix = <T extends THREE.Vector3>(of: readonly T[], [a, b, c]: readonly number[]) => new THREE.Vector3().addScaledVector(of[0], a).addScaledVector(of[1], b).addScaledVector(of[2], c);
+    const piece = (...three: ReadonlyArray<readonly [number, number]>) => {
+      const w = three.map(([a, b]) => [a / n, b / n, (n - a - b) / n]);
+      let color = base;
+      if (pattern) {
+        const m = mix(laid, [0, 1, 2].map(k => (w[0][k] + w[1][k] + w[2][k]) / 3));
+        color = base.clone().lerp(accent, accentAt(pattern, top ? 'top' : 'bottom', side ? m.z : m.x, m.y));
+      }
+      for (const c of w) {
+        const shade = dark * (shades[0] * c[0] + shades[1] * c[1] + shades[2] * c[2]);
+        put(mix(spots, c), [color.r * shade, color.g * shade, color.b * shade]);
+      }
+    };
+    for (let a = 0; a < n; a++) for (let b = 0; a + b < n; b++) {
+      piece([a + 1, b], [a, b + 1], [a, b]);
+      if (a + b + 1 < n) piece([a + 1, b + 1], [a, b + 1], [a + 1, b]);
+    }
+  }
   const g = new THREE.BufferGeometry();
-  g.setAttribute('position', new THREE.BufferAttribute(kept(at), 3));
-  g.setAttribute('color', new THREE.BufferAttribute(kept(ink), 3));
+  g.setAttribute('position', new THREE.Float32BufferAttribute(at, 3));
+  g.setAttribute('color', new THREE.Float32BufferAttribute(ink, 3));
   g.computeVertexNormals();
   return g;
 }

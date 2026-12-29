@@ -3360,12 +3360,12 @@
                   "items": {
                     "enum": [
                       1,
+                      7,
                       2,
                       3,
                       4,
                       5,
-                      6,
-                      7
+                      6
                     ]
                   }
                 },
@@ -4118,6 +4118,17 @@
         },
         "catchphrase": {
           "type": "string"
+        },
+        "aid": {
+          "enum": [
+            "wheelchair-blue",
+            "wheelchair-coral",
+            "wheelchair-power",
+            "cane",
+            "white-cane",
+            "crutch",
+            "hearing-aid"
+          ]
         },
         "habit": {
           "type": "string"

@@ -9,19 +9,23 @@ mod check;
 pub mod cleanup;
 pub mod drift;
 mod files;
+mod held;
 pub mod jobs;
 pub(crate) mod journal;
 mod leftovers;
 pub mod lock;
 pub mod mirror;
 mod mirror_config;
+pub(crate) mod names;
 mod notes;
+mod over;
 pub mod publish;
 mod receipt;
 pub mod registry;
 mod removal;
 pub mod routes;
 mod rules;
+mod said;
 pub mod scan;
 pub mod settle;
 mod strays;
@@ -36,6 +40,8 @@ pub(crate) mod writeback;
 
 #[cfg(test)]
 mod deletion_tests;
+#[cfg(test)]
+pub(crate) mod evidence_tests;
 #[cfg(test)]
 mod removal_tests;
 #[cfg(test)]

@@ -45,7 +45,7 @@ impl Fixture {
     }
 
     /// The one journal that is open.
-    fn journal(&self) -> (PathBuf, journal::Journal) {
+    pub(crate) fn journal(&self) -> (PathBuf, journal::Journal) {
         let dir = std::fs::read_dir(self.journals("journal")).unwrap().next().unwrap().unwrap().path();
         let journal = journal::read(&dir).unwrap();
         (dir, journal)
@@ -80,7 +80,10 @@ async fn a_file_that_cannot_be_read_while_a_write_back_gives_way_is_not_said_to_
     f.faults(TestHooks::default());
     assert!(refused.message.contains(NOT_BACK) && refused.message.contains(FIRST), "{}", refused.message);
     assert!(refused.message.contains(MAYBE_THEIRS), "{}", refused.message);
-    assert!(!refused.message.contains("保持原样") && !refused.message.contains("改过，"), "{}", refused.message);
+    // Of the other one it is known, and said.
+    let theirs = format!("这些文件你在写回过程中改过，保留了你的内容：{SECOND}。");
+    assert!(refused.message.contains(&theirs) && !refused.message.contains("保持原样"), "{}", refused.message);
+    assert!(!refused.message.replace(&theirs, "").contains("改过，"), "{}", refused.message);
     let record = f.run(RUN).await.unwrap()["writeBack"].clone();
     assert_eq!((&record["state"], &record["notRestored"]), (&json!("unfinished"), &json!([FIRST])), "{record}");
     assert_eq!(f.open_journals(), 1);
@@ -119,7 +122,7 @@ async fn a_run_is_not_ended_while_a_written_file_cannot_be_read() {
     .await;
     f.restart().await;
     assert!(f.said(MAYBE_THEIRS).await);
-    assert!(!f.said("恢复了原样").await && f.journal().1.is_open());
+    assert!(!f.said("内容都恢复").await && f.journal().1.is_open());
     drop(held);
     assert_eq!(read(f.user.join(FIRST)), "成员写的一\n", "changed while nobody could read it");
     f.restart().await;
@@ -157,7 +160,9 @@ async fn an_undo_waits_for_a_file_that_cannot_be_read() {
     f.click("publish").await.unwrap();
     let held = Unreadable::new(&f.user.join(FIRST));
     let refused = f.undo().await.unwrap_err();
-    assert!(refused.contains(FIRST) && refused.contains("读不了") && !refused.contains("改过"), "{refused}");
+    // What keeps it from being read is another program on Windows, and a missing right elsewhere.
+    let why = if cfg!(windows) { "读不了" } else { "系统不让程序读取“别的.txt”。多半是没有权限" };
+    assert!(refused.contains(FIRST) && refused.contains(why) && !refused.contains("改过"), "{refused}");
     drop(held);
     assert_eq!((read(f.user.join(FIRST)), read(f.user.join(SECOND))), ("成员写的一\n".into(), "成员写的二\r\n".into()));
     f.undo().await.unwrap();
@@ -408,10 +413,14 @@ fn told_as_no_right(record: &Value, early: bool) {
     let begins = if early {
         "没有写回，你的文件夹保持原样。"
     } else {
-        "没有写回。已经写进去的都恢复了原样（别的.txt）。"
+        "没有写回。已经写进去的，内容都恢复成写回之前的了：别的.txt（内容以外的，如修改时间、单独设的访问规则、附加数据流或扩展属性、压缩标记，不一定还在）。"
     };
-    assert!(said.starts_with(&format!("{begins}你没有读取“说明.txt”的权限")), "{early}: {said}");
-    assert!(said.contains("请先加上你自己的读取和写入权限"), "{early}: {said}");
+    let code = if cfg!(windows) { "ERROR_ACCESS_DENIED(5)" } else { "EACCES(13)" };
+    assert!(
+        said.starts_with(&format!("{begins}系统不让程序读取“说明.txt”。多半是没有权限（错误码 {code}）：请检查它和所在文件夹的权限")),
+        "{early}: {said}"
+    );
+    assert!(said.contains("设了“拒绝”的要去掉；属于别的用户时，请那个用户或管理员来改。"), "{early}: {said}");
     assert!(!said.contains("只读") && !said.contains("其他程序") && !said.contains("改过"), "{early}: {said}");
 }
 
@@ -508,9 +517,40 @@ async fn an_undo_that_was_taken_back_says_what_it_had_done() {
     });
     let refused = f.undo().await.unwrap_err();
     f.faults(TestHooks::default());
-    assert!(refused.contains("没有撤销。已经换回去的又都恢复了：别的.txt。") && !refused.contains("保持原样"), "{refused}");
+    assert!(
+        refused.contains("没有撤销。已经换回去的，又都退回到撤销之前的状态了：别的.txt（") && !refused.contains("保持原样"),
+        "{refused}"
+    );
     assert_eq!((read(f.user.join(FIRST)), read(f.user.join(SECOND))), ("成员写的一\n".into(), "成员写的二\r\n".into()));
     f.undo().await.unwrap();
+    f.finished().await;
+}
+
+// The user wrote in the first file while the undo was at the second one, which cannot be had. Where the old version is,
+// is told of the place where it stays: the next undo files what is left of this one.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_copy_that_an_undo_without_result_names_is_still_there_after_the_next_one() {
+    let f = Fixture::new("lp1r-undo-copy").await;
+    f.delivered(two).await;
+    f.click("publish").await.unwrap();
+    let first = f.user.join(FIRST);
+    f.faults(TestHooks {
+        fail_attempt: Some(Arc::new(move |k, _| {
+            (k == 1).then(|| {
+                std::fs::write(&first, "用户写的\n").unwrap();
+                std::io::Error::from_raw_os_error(if cfg!(windows) { 32 } else { 16 })
+            })
+        })),
+        ..Default::default()
+    });
+    let refused = f.undo().await.unwrap_err();
+    f.faults(TestHooks::default());
+    let (_, named) = refused.split_once(&format!("“{FIRST}”的在“")).unwrap_or_else(|| panic!("{refused}"));
+    let copy = PathBuf::from(named.split_once('”').unwrap().0);
+    assert_eq!(read(copy.clone()), "成员写的一\n", "{refused}");
+    f.undo().await.unwrap();
+    assert!(copy.is_file(), "moved since it was named: {refused}");
+    assert_eq!((read(f.user.join(FIRST)), read(copy)), ("用户写的\n".into(), "成员写的一\n".into()));
     f.finished().await;
 }
 

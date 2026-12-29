@@ -5,7 +5,7 @@
 // Pure but for its own memory (the time comes with the input); test/office3d/routineLog.test.ts.
 import { canIdle, idleSlot, type IdleAction } from './idle.ts';
 import type { OfficePlan } from './officePlan.ts';
-import { LOOK_BACK_SLOTS, STAY_BLOCK, errandsOf, staysOf, type RoutineInput, type RoutineStay } from './routine.ts';
+import { LOOK_BACK_SLOTS, STAY_BLOCK, errandsOf, goesWith, staysOf, type RoutineInput, type RoutineStay } from './routine.ts';
 
 type LaneStay = RoutineStay & { lane: number };
 
@@ -86,6 +86,9 @@ export class RoutineLog {
       const off = (x: { id: string; start: number }) => !able.has(x.id) || missed(x);
       for (const [k, list] of kept) if (list.some(off)) kept.set(k, list.filter(x => !off(x)));
     }
+    // Whoever has just taken a wheelchair or a cane gets up from where it does not go.
+    const aids = new Map(input.members.map(m => [m.id, m.aid]));
+    for (const [k, list] of this.stays) if (list.some(x => !goesWith(aids.get(x.id), x.use, x.target.pose))) this.stays.set(k, list.filter(x => goesWith(aids.get(x.id), x.use, x.target.pose)));
     this.last = Math.max(this.last, input.now);
     if (able.size === 0) return;
 

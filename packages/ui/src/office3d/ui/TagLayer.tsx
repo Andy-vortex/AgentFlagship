@@ -12,6 +12,7 @@ import { getCliTheme } from '../../utils/cliTheme';
 import {
   TAG_PRIORITY,
   estimateRoomRect,
+  figureRect,
   layoutBubbles,
   layoutTags,
   raisedPlace,
@@ -46,19 +47,23 @@ interface TagLayerProps {
   marks?: ReadonlyMap<string, TagMark>;
   /** Members carrying a folder over now (block WU6b): the tag says 送文件夹 instead of their state, no mood chip. */
   carrying?: ReadonlySet<string>;
-  /** Members who are asleep in the picture (logic/routine.ts SLEEPING_ACTS): the Zz over their tag. */
+  /** Members who are asleep in the picture (scene/acts.ts asleepInPicture): the Zz over their tag. */
   asleep?: ReadonlySet<string>;
   /** Zone each person is in now (the layout's `zoneOf`), exposed as `data-zone` for the browser checks. */
   zones?: ReadonlyMap<string, ZoneId>;
   profiles: ReadonlyMap<string, MemberProfile>;
   connected: boolean;
   selectedId: string | null;
+  /** Who is being dressed or tries something on: no name tag covers them. */
+  shownId?: string | null;
   focusedId: string | null;
   impacted: ReadonlySet<string>;
   /** Returns the control rects (toolbar band, pending strip) in view CSS pixels. */
   getObstacles?: () => Rect[];
   /** Returns the projected 3D room bounding rect in view CSS pixels, or null when unavailable. */
   getRoomRect?: () => Rect | null;
+  /** What the camera said when it last came to rest; a new object, a new rest. */
+  rested?: object | null;
   onOpen: (id: string) => void;
 }
 
@@ -197,7 +202,7 @@ const RaisedTag = forwardRef<RaisedTagHandle, RaisedTagProps>(function RaisedTag
 });
 
 export const TagLayer = forwardRef<TagLayerHandle, TagLayerProps>(function TagLayer(
-  { members, marks = NO_MARKS, carrying = NOBODY, asleep = NOBODY, zones, profiles, connected, selectedId, focusedId, impacted, getObstacles, getRoomRect, onOpen }, ref,
+  { members, marks = NO_MARKS, carrying = NOBODY, asleep = NOBODY, zones, profiles, connected, selectedId, shownId = null, focusedId, impacted, getObstacles, getRoomRect, rested = null, onOpen }, ref,
 ) {
   const bubbles = useBubbles(members, carrying, asleep);
   const carryKey = [...carrying].sort().join(',');
@@ -213,9 +218,9 @@ export const TagLayer = forwardRef<TagLayerHandle, TagLayerProps>(function TagLa
   const raised = useRef<RaisedTagHandle>(null);
   /** What the last layout came to, for what is drawn around the tags. */
   const placed = useRef<{ placements: TagPlacement[]; view: { width: number; height: number }; obstacles: Rect[]; reserved?: ReadonlySet<string> } | null>(null);
-  const stateRef = useRef({ members, selectedId, focusedId, getObstacles, getRoomRect, bubbles });
+  const stateRef = useRef({ members, selectedId, shownId, focusedId, getObstacles, getRoomRect, bubbles });
   useLayoutEffect(() => {
-    stateRef.current = { members, selectedId, focusedId, getObstacles, getRoomRect, bubbles };
+    stateRef.current = { members, selectedId, shownId, focusedId, getObstacles, getRoomRect, bubbles };
   });
 
   const last = useRef('');
@@ -378,6 +383,9 @@ export const TagLayer = forwardRef<TagLayerHandle, TagLayerProps>(function TagLa
       }
     }
 
+    const figure = anchors.find(a => a.id === stateRef.current.shownId && a.visible);
+    if (figure) obstacles = [...obstacles, figureRect(figure)];
+
     const memberById = new Map(curMembers.map(m => [m.id, m]));
     const priorityOf = (id: string): TagPriority => {
       if (id === curFocused) return TAG_PRIORITY.active;
@@ -500,7 +508,17 @@ export const TagLayer = forwardRef<TagLayerHandle, TagLayerProps>(function TagLa
   // Re-layout when selection, keyboard focus, member statuses or bubbles change even if the 3D scene draws no new frame.
   useEffect(() => {
     triggerRelayout();
-  }, [members, selectedId, focusedId, bubbleKey, carryKey, triggerRelayout]);
+  }, [members, selectedId, shownId, focusedId, bubbleKey, carryKey, triggerRelayout]);
+
+  // Where a tag was is worth keeping only in the picture it was in. Once the camera rests they are laid out as if for the first
+  // time: the same view has its tags in the same places, however the camera came there. Forgotten again afterwards, as with
+  // reduced motion the camera says so before the picture is drawn from its new place.
+  useEffect(() => {
+    if (!rested) return;
+    previous.current.clear();
+    triggerRelayout();
+    previous.current.clear();
+  }, [rested, triggerRelayout]);
 
   // The toolbar wrapping to a second row, the strip growing, fonts arriving: lay out again with the last anchors.
   useEffect(() => {

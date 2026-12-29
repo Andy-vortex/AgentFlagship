@@ -6,6 +6,7 @@ import type { CameraFocus } from '../logic/cameraControl.ts';
 import { ZONE_IDS, type ZoneId } from '../logic/officePlan.ts';
 import type { Chest } from './chestBadge';
 import type { ModelCache } from './modelCache';
+import { Traffic } from './traffic.ts';
 
 export interface PersonHandle {
   group: THREE.Group;
@@ -22,17 +23,24 @@ export class SceneRuntime {
   /** Who and what is drawn in full right now (logic/detail.ts); everything else shows its simple version. */
   private near: ReadonlySet<string> = new Set();
   private readonly nearListeners = new Set<() => void>();
-  /** Ids of things that move right now (walking people, camera moves, damping). */
-  private readonly moving = new Set<string>();
+  /** Who goes when and which way, so that nobody and no wheelchair goes through somebody. */
+  readonly traffic = new Traffic();
+  /** Ids of things that move right now (walking people, camera moves, damping); true: gently, half the frames will do. */
+  private readonly moving = new Map<string, boolean>();
+  private readonly stirring = new Set<string>();
+  private stirringListener: ((ids: ReadonlySet<string>) => void) | null = null;
   /** Turns the bench of the garden's swing (set by scene/Facilities.tsx, used by scene/SwingRide.tsx); null without one. */
   swingTo: ((angle: number) => void) | null = null;
   /** True while looping animations (idle breathing, sitting) should advance. */
   animate = true;
+  /** Benchmark mode: no drop of sweat pauses, so every frame has all of them. */
+  readonly everyDrop: boolean;
   readonly models: ModelCache;
   reducedMotion: boolean;
 
-  constructor(models: ModelCache, reducedMotion: boolean) {
+  constructor(models: ModelCache, reducedMotion: boolean, everyDrop = false) {
     this.models = models;
+    this.everyDrop = everyDrop;
     this.reducedMotion = reducedMotion;
   }
 
@@ -40,17 +48,37 @@ export class SceneRuntime {
     this.reducedMotion = on;
   }
 
-  setAnimate(on: boolean): void {
+  /** Says whether the animations have just come to rest: one more frame then shows everybody as they rest. */
+  setAnimate(on: boolean): boolean {
+    const rests = this.animate && !on;
     this.animate = on;
+    return rests;
   }
 
   setSwing(turn: ((angle: number) => void) | null): void {
     this.swingTo = turn;
   }
 
-  setMoving(id: string, on: boolean): void {
-    if (on) this.moving.add(id);
+  setMoving(id: string, on: boolean, gently = false): void {
+    if (on) this.moving.set(id, gently);
     else this.moving.delete(id);
+  }
+
+  /** Somebody who would be asleep gets up or moves, or is at rest again (scene/acts.ts asleepInPicture). */
+  stirs(id: string, on: boolean): void {
+    if (this.stirring.has(id) === on) return;
+    if (on) this.stirring.add(id);
+    else this.stirring.delete(id);
+    this.stirringListener?.(new Set(this.stirring));
+  }
+
+  /** `listener` hears who stirs, whenever that changes; when it stops listening, that nobody does. */
+  listenStirring(listener: (ids: ReadonlySet<string>) => void): () => void {
+    this.stirringListener = listener;
+    return () => {
+      this.stirringListener = null;
+      listener(new Set());
+    };
   }
 
   isNear(id: string): boolean {
@@ -69,6 +97,12 @@ export class SceneRuntime {
   };
 
   get busy(): boolean {
+    return this.moving.size > 0;
+  }
+
+  /** Something moves, and all of it gently (a wave, a look round): SceneRuntime.busy at GENTLE_FPS. */
+  get gentle(): boolean {
+    for (const gently of this.moving.values()) if (!gently) return false;
     return this.moving.size > 0;
   }
 }

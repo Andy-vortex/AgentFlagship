@@ -33,14 +33,17 @@ interface CatalogItem {
 }
 interface Catalog { version: string; currency: { name: string }; items: CatalogItem[]; sets?: Array<{ id: string; name: string; description?: string }> }
 
+const COUNTED = readFileSync(path.join(repoRoot, 'crates/kernel/src/world/catalog/mod.rs'), 'utf8');
 /**
  * Items per category, read from the one place that holds the numbers (EXPECTED_COUNTS of the kernel's catalog module).
- * 并入别的小世界块时由计划方重算。 Sources: design/stage2-3-world-data.md 8.3, block W7, and design/ext-world-complete.md 5.2 as far as it is drawn (2027.2, blocks K6 and SW-E; gear and pets, block SW-B; facilities, block SW-A).
+ * 并入别的小世界块时由计划方重算。 Sources: design/stage2-3-world-data.md 8.3, block W7, and design/ext-world-complete.md 5.2 as far as it is drawn (2027.2, blocks K6 and SW-E; characters, patterns and hoodies: 2027.3, block SW-C; gear and pets, block SW-B; facilities, block SW-A).
  */
 const COUNTS = Object.fromEntries(
-  [...(/EXPECTED_COUNTS[^=]*= \[([^;]*?)\];/.exec(readFileSync(path.join(repoRoot, 'crates/kernel/src/world/catalog/mod.rs'), 'utf8'))?.[1] ?? '').matchAll(/Category::(\w+), (\d+)/g)]
+  [...(/EXPECTED_COUNTS[^=]*= \[([^;]*?)\];/.exec(COUNTED)?.[1] ?? '').matchAll(/Category::(\w+), (\d+)/g)]
     .map(m => [m[1]!.toLowerCase(), Number(m[2])]),
 ) as Record<Category, number>;
+/** How many sets, read from the same place. */
+const SETS = Number(/EXPECTED_SETS: usize = (\d+);/.exec(COUNTED)?.[1]);
 /** Who pays: apparel and gear the member; furniture, decor, rooms, facilities and pets the treasury; characters are free. */
 const PAYER: Record<Category, CatalogItem['payer']> = { character: 'free', apparel: 'member', gear: 'member', furniture: 'treasury', decor: 'treasury', room: 'treasury', facility: 'treasury', pet: 'treasury' };
 /** Price ranges of world-rulings.md 2 and ext-rulings.md part 3 point 3; characters cost nothing. */
@@ -50,8 +53,9 @@ const ROUTE_SLOTS = ['top', 'bottom', 'head', 'face', 'desk'];
 const APPAREL_SLOTS = ['top', 'bottom', 'head', 'face', 'desk', 'hand'];
 const GEAR_SLOTS = ['chair', 'monitor', 'deskset'];
 const DECOR_SLOTS = ['floor', 'wall', 'light', 'window'];
-/** The eight character models (packages/ui/public/models/characters), as catalog ids (design 4.6 point 3) and asset keys (world-rulings.md, B8). */
-const CHARACTERS = ['male-a', 'male-b', 'male-c', 'male-d', 'female-a', 'female-b', 'female-c', 'female-d'];
+/** The sixteen character models (packages/ui/public/models/characters), as catalog ids (design 4.6 point 3) and asset keys (world-rulings.md, B8). */
+const CHARACTERS = ['male-a', 'male-b', 'male-c', 'male-d', 'female-a', 'female-b', 'female-c', 'female-d',
+  'female-e', 'male-e', 'female-f', 'male-f', 'worker', 'male-g', 'robot', 'alien'];
 /** Design 6.2: ids and asset keys. */
 const ID = /^[a-z0-9]+(\.[a-z0-9-]+)+$/;
 const ASSET_KEY = /^([a-z0-9-]+)\.[a-z0-9-]+\.[a-z0-9-]+$/;
@@ -94,7 +98,7 @@ describe('GET /api/world/catalog', { skip }, () => {
     }
   });
 
-  it('the eight characters are free: character.<model> with asset key character.<model>.default', async t => {
+  it('the sixteen characters are free: character.<model> with asset key character.<model>.default', async t => {
     const { catalog } = await catalogOf(t);
     const characters = catalog.items.filter(i => i.category === 'character');
     assert.deepEqual(characters.map(i => i.id).sort(), CHARACTERS.map(c => 'character.' + c).sort());
@@ -147,11 +151,12 @@ describe('GET /api/world/catalog', { skip }, () => {
     assert.deepEqual(Object.keys(properties).filter(k => !served.has(k)).sort(), ['decorative', 'retired', 'tags']);
   });
 
-  it('18 sets of at least four items; every seasonal item belongs to one of six seasons', async t => {
+  it('as many sets as the kernel says, of at least four items; every seasonal item belongs to one of six seasons', async t => {
     const { catalog } = await catalogOf(t);
     const sets = catalog.sets ?? [];
-    assert.equal(sets.length, 18);
-    assert.equal(new Set(sets.map(s => s.id)).size, 18);
+    assert.ok(SETS > 0, 'the number was read');
+    assert.equal(sets.length, SETS);
+    assert.equal(new Set(sets.map(s => s.id)).size, SETS);
     const known = new Set(sets.map(s => s.id));
     for (const item of catalog.items) for (const id of item.sets ?? []) assert.ok(known.has(id), `${item.id} is in ${id}`);
     for (const set of sets) assert.ok(catalog.items.filter(i => i.sets?.includes(set.id)).length >= 4, set.id);

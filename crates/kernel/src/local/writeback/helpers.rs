@@ -3,7 +3,10 @@ use std::fs::{self, File, OpenOptions};
 use std::io;
 use std::path::{Component, Path, PathBuf};
 
-use crate::local::journal::{JOURNAL_FILE, Journal, JournalOp, OpKind, OpStatus, Phase, blob_id_file, is_absent, sync_dir, sync_file};
+use crate::local::journal::{
+    Back, Direction, JOURNAL_FILE, Journal, JournalOp, OpKind, OpStatus, Phase, Traits, blob_id_file, is_absent, sync_dir, sync_file,
+};
+use crate::local::names;
 use crate::orchestrator::git_run;
 use crate::{fsutil, util, workspace_files};
 
@@ -56,7 +59,7 @@ pub(crate) fn volume_ignores_case(root: &Path) -> bool {
 }
 
 pub(super) fn io_err(context: &str, error: io::Error) -> WritebackError {
-    WritebackError::Io { context: context.to_string(), error }
+    WritebackError::Io { context: context.to_string(), error, at: None }
 }
 
 /// Copied from `crates/kernel/src/workspace_files.rs:146-148` (`has_prefix`).
@@ -100,6 +103,26 @@ pub(super) fn is_busy_error(error: &io::Error) -> bool {
     }
 }
 
+/// Another program has the file open, or the user has no right to it.
+pub(crate) fn is_in_the_way(error: &io::Error) -> bool {
+    is_busy_error(error) || error.kind() == io::ErrorKind::PermissionDenied
+}
+
+/// The number of `error`, if that is what it is.
+pub(super) fn in_the_way(error: &io::Error) -> Option<i32> {
+    error.raw_os_error().filter(|_| is_in_the_way(error))
+}
+
+/// `error`, if it is one of the disk: nobody can make way for that.
+pub(super) fn of_the_disk(error: io::Error) -> Option<io::Error> {
+    if is_in_the_way(&error) { None } else { Some(error) }
+}
+
+/// Another program keeps a part of a file, which can be opened, from being read. Unix has no such locks.
+pub(super) fn is_locked(error: &io::Error) -> bool {
+    cfg!(windows) && error.raw_os_error() == Some(33)
+}
+
 pub(super) fn is_hard_linked(meta: &fs::Metadata) -> bool {
     #[cfg(unix)]
     {
@@ -115,35 +138,95 @@ pub(super) fn is_hard_linked(meta: &fs::Metadata) -> bool {
     }
 }
 
-pub(super) fn unix_mode(meta: &fs::Metadata) -> u32 {
+/// What new content in place of this file keeps of it: its permission bits, or on Windows whether it is hidden,
+/// a system file, or read-only. Not the bits set-uid, set-gid and sticky: the system takes the first two off a
+/// file that is written in, too, and what a member wrote is not to run with somebody else's rights.
+pub(super) fn marks(meta: &fs::Metadata) -> u32 {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
         meta.permissions().mode() & 0o777
     }
-    #[cfg(not(unix))]
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        meta.file_attributes() & (READ_ONLY | HIDDEN | SYSTEM)
+    }
+    #[cfg(not(any(windows, unix)))]
     {
         let _ = meta;
-        0o644
+        0
     }
 }
 
-#[cfg(unix)]
-pub(super) fn apply_exec_bit(orig_mode: u32, target_mode: u32) -> u32 {
-    if target_mode == MODE_EXEC { orig_mode | 0o111 } else { orig_mode & !0o111 }
+#[cfg(windows)]
+pub(super) const READ_ONLY: u32 = 0x1;
+#[cfg(windows)]
+pub(super) const HIDDEN: u32 = 0x2;
+#[cfg(windows)]
+pub(super) const SYSTEM: u32 = 0x4;
+
+/// The marks of a file with those of `now`, once it can be run or not (`target_mode`, as Git has it; `None`: the member
+/// left that alone, and it is as the user has it, whatever the copy knew of it). One that can be
+/// run by somebody already keeps its bits as they are. One that becomes a program can be run by those who can read
+/// it: `0o600` gets to `0o700` and `0o640` to `0o750`, as `chmod +x` under a mask that keeps out the same people, and
+/// nobody gets a right to a file that they had none to. What the user's file had goes on: only who may run it is the
+/// member's to say, and Git keeps no more than that.
+fn with_exec_bit(now: u32, target_mode: Option<u32>) -> u32 {
+    #[cfg(unix)]
+    {
+        // Whatever became of the user's file since it was looked at, this one is ours to read again: one that
+        // cannot be read is never removed, and keeps the journal open for ever.
+        let now = now | 0o400;
+        match target_mode {
+            Some(MODE_EXEC) if now & 0o111 == 0 => now | (now & 0o444) >> 2,
+            Some(MODE_EXEC) | None => now,
+            _ => now & !0o111,
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = target_mode;
+        now
+    }
 }
 
+/// The marks for the file that an op puts in the place of one with the marks `now` (`None`: there is none), or that it
+/// gives this file. On the way back, and by an undo, a file gets those from before, unless they were changed since the
+/// write-back gave it its own: then the user's stay. `None`: those of any new file.
+pub(super) fn marks_to_give(traits: &Traits, dir: Direction, now: Option<u32>, target_mode: Option<u32>) -> Option<u32> {
+    let back = match dir {
+        Direction::Forward => traits.back,
+        Direction::Restore => traits.before.map(|to| Back { to, from: traits.after }),
+    };
+    match (back, now) {
+        (Some(back), None) => Some(back.to),
+        (Some(back), Some(_)) if back.from == now => Some(back.to),
+        (_, now) => now.map(|now| with_exec_bit(now, target_mode)),
+    }
+}
+
+/// The new file has `marks`, or without them those of any new file, from the start: a hidden one is never seen.
 /// With `modes_optional` a volume that refuses to set permissions is no failure: those without hard
 /// links often have none of their own.
 pub(super) fn stage_file(
     src_img: &Path,
     dst: &Path,
-    orig_mode: Option<u32>,
+    marks: Option<u32>,
     target_mode: u32,
     modes_optional: bool,
 ) -> Result<(), WritebackError> {
     let mut src = File::open(src_img).map_err(|e| io_err("open staged source image", e))?;
-    let mut out = OpenOptions::new().write(true).create_new(true).open(dst).map_err(|e| io_err("create staged file", e))?;
+    let mut options = OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        // Without hard links there may only be the older call to remove a file, which refuses a read-only one.
+        let removable = if modes_optional { !READ_ONLY } else { !0 };
+        options.attributes(marks.unwrap_or(0) & removable);
+    }
+    let mut out = options.open(dst).map_err(|e| io_err("create staged file", e))?;
     let res = (|| -> io::Result<()> {
         io::copy(&mut src, &mut out)?;
         sync_file(&out)?;
@@ -158,17 +241,10 @@ pub(super) fn stage_file(
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        let mode = match orig_mode {
-            // Whatever became of the user's file since it was looked at, this one is ours to read again:
-            // one that cannot be read is never removed, and keeps the journal open for ever.
-            Some(m) => apply_exec_bit(m, target_mode) | 0o400,
-            None => {
-                if target_mode == MODE_EXEC {
-                    0o755
-                } else {
-                    0o644
-                }
-            }
+        let mode = match marks {
+            Some(marks) => marks | 0o400,
+            None if target_mode == MODE_EXEC => 0o755,
+            None => 0o644,
         };
         match fs::set_permissions(dst, fs::Permissions::from_mode(mode)) {
             Err(e) if !modes_optional => return Err(io_err("set staged perms", e)),
@@ -176,9 +252,7 @@ pub(super) fn stage_file(
         }
     }
     #[cfg(not(unix))]
-    {
-        let _ = (orig_mode, target_mode, modes_optional);
-    }
+    let _ = target_mode;
     Ok(())
 }
 
@@ -186,25 +260,7 @@ pub(super) fn is_valid_id(id: &str) -> bool {
     !id.is_empty() && id.len() <= 64 && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
 }
 
-fn is_windows_reserved_name(segment: &str) -> bool {
-    let stem = segment.split('.').next().unwrap_or("").trim_end_matches(' ');
-    if stem.is_empty() {
-        return false;
-    }
-    let upper = stem.to_ascii_uppercase();
-    if matches!(upper.as_str(), "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$") {
-        return true;
-    }
-    if let Some(rest) = upper.strip_prefix("COM").or_else(|| upper.strip_prefix("LPT")) {
-        let mut chars = rest.chars();
-        if let (Some(ch), None) = (chars.next(), chars.next()) {
-            return ch.is_ascii_digit() || matches!(ch, '\u{00B9}' | '\u{00B2}' | '\u{00B3}');
-        }
-    }
-    false
-}
-
-pub(super) fn is_unsafe_path(p: &str) -> bool {
+pub(crate) fn is_unsafe_path(p: &str) -> bool {
     if p.is_empty()
         || p.starts_with('/')
         || p.contains('\\')
@@ -221,7 +277,7 @@ pub(super) fn is_unsafe_path(p: &str) -> bool {
             || seg == ".."
             || seg.eq_ignore_ascii_case(".git")
             || seg.to_ascii_lowercase().starts_with(TMP_PREFIX)
-            || is_windows_reserved_name(seg)
+            || names::is_device(seg)
         {
             return true;
         }
@@ -401,7 +457,7 @@ pub(super) fn validate_journal_names(journal: &Journal) -> bool {
     }
     let mut op_parents = BTreeSet::new();
     for (idx, op) in journal.ops.iter().enumerate() {
-        if is_unsafe_path(&op.path) {
+        if is_unsafe_path(&op.path) || is_unsafe_path(op.place()) || !names::is_spelling(&op.path, op.place()) {
             return false;
         }
         if !is_valid_tmp_name(&op.tmp, ".tmp") || !is_valid_tmp_name(&op.rtmp, ".tmp") || !is_valid_tmp_name(&op.old, ".old") {
@@ -417,7 +473,7 @@ pub(super) fn validate_journal_names(journal: &Journal) -> bool {
         {
             return false;
         }
-        for pr in parent_rels(&op.path) {
+        for pr in parent_rels(&op.path).into_iter().chain(parent_rels(op.place())) {
             op_parents.insert(pr);
         }
     }
@@ -431,7 +487,7 @@ pub(super) fn validate_journal_names(journal: &Journal) -> bool {
 
 pub(super) fn collect_residual_temp_ops(journal: &Journal, not_restored: &mut Vec<String>) {
     for op in &journal.ops {
-        let target = join_rel(&journal.root, &op.path);
+        let target = join_rel(&journal.root, op.place());
         let parent = target.parent().unwrap_or(&journal.root);
         let ours = |name: &String| !super::guard::is_apart(op, name) && fs::symlink_metadata(parent.join(name)).is_ok();
         let has_residual = ours(&op.tmp) || ours(&op.rtmp) || ours(&op.old);
