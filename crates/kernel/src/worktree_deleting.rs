@@ -27,6 +27,7 @@ use tokio::sync::Semaphore;
 use tokio::task::JoinSet;
 use tokio::time::Instant;
 
+use super::disk;
 use super::leftovers::{self, GOING, Item, Kept, Report, Whereabouts, name_of, own_key, plain_name, whereabouts};
 use super::list::{Leftover, Listed, State};
 use super::{Answers, Cleaned, Worktrees, valid_id};
@@ -237,8 +238,13 @@ async fn branch_of(item: &Item) -> Result<Option<(String, PathBuf)>, String> {
     let Some(repository) = &item.repository else { return Ok(None) };
     let branch = format!("agentoffice/{}", plain_name(&name_of(&item.path)));
     let unsure = |why: String| format!("没能确认分支 {branch} 还在不在：{why}");
-    // Without its own git folder a repository above the project would answer: that has no such branch.
-    leftovers::common_with(item.registration.as_deref()).map_err(unsure)?;
+    // Git goes on to a repository above the project when the project's own is not there, or not as git wants it: that one
+    // has no such branch.
+    let shown = leftovers::common_with(item.registration.as_deref()).map_err(unsure)?;
+    let common = leftovers::common_of(repository).await.map_err(unsure)?;
+    if shown.is_none_or(|shown| !disk::same_folder(&shown, &common)) {
+        return Err(unsure(format!("git 不认它的项目仓库，答的是另一个仓库（{}）", common.display())));
+    }
     let tip = Answers::never_reused().tip(repository, &format!("refs/heads/{branch}")).await;
     let there = tip.map_err(|why| unsure(why.told()))?.is_some();
     Ok(there.then(|| (branch, repository.clone())))

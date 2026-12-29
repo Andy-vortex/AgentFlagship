@@ -893,11 +893,20 @@ async fn a_conversation_goes_once_its_folders_can_be_read_again() {
     assert!(!at.there().await && !dir.exists());
 }
 
-/// The project has lost its own git folder for now, and there is a repository above it. That one has no registration and no
-/// branch of a member, which says nothing: both may be there still, the user is told so, and the list keeps it.
+/// The project has lost its own git folder for now, or git does not like it, and there is a repository above. That one has
+/// no registration and no branch of a member, which says nothing: both may be there still, the user is told so, and the
+/// list keeps it.
 #[tokio::test]
 async fn a_repository_above_the_project_does_not_answer_for_a_conversation() {
-    for (state, known) in [(State::Left, true), (State::Gone, false), (State::Used, false)] {
+    for (how, state, known) in [
+        ("away", State::Left, true),
+        ("away", State::Gone, false),
+        ("away", State::Used, false),
+        ("no refs", State::Left, true),
+        ("no refs", State::Used, false),
+        ("empty HEAD", State::Left, true),
+        ("empty HEAD", State::Used, false),
+    ] {
         let at = Route::new("wd-above").await;
         let (app, trees) = (at.ws.join("app"), Worktrees::new(&at.data));
         fs::create_dir(&app).unwrap();
@@ -920,29 +929,39 @@ async fn a_repository_above_the_project_does_not_answer_for_a_conversation() {
             all[0].registration = all[0].registration.take().filter(|_| known);
         };
         list.change(as_it_was).unwrap();
-        let (own, kept) = (app.join(".git"), app.join("kept"));
+        let own = match how {
+            "away" => app.join(".git"),
+            "no refs" => app.join(".git/refs"),
+            _ => app.join(".git/HEAD"),
+        };
+        let kept = app.join("kept");
         fs::rename(&own, &kept).unwrap();
+        if how == "empty HEAD" {
+            fs::write(&own, "").unwrap();
+        }
 
         assert_eq!(at.delete(None).await.unwrap(), 409);
         let left = trees.left_by(&at.id).await.unwrap();
-        assert!(left[0].unclear.iter().any(|line| line.contains("没能确认分支 agentoffice/t2 还在不在")), "{left:?}");
+        assert!(left[0].unclear.iter().any(|line| line.contains("没能确认分支 agentoffice/t2 还在不在")), "{how}: {left:?}");
         let (status, answer) = at.answer(Some(seen(&left))).await.unwrap();
         assert!(status == 200 && !here.exists(), "{answer}");
         let stays: Vec<&str> = answer["stays"].as_array().unwrap().iter().map(|line| line.as_str().unwrap()).collect();
-        for thread in ["t1", "t2"] {
-            let told = |line: &&str| line.starts_with(&format!("{thread}：文件夹不在了；")) && line.contains("登记可能还留着");
-            assert!(stays.iter().any(told), "{thread}: {stays:?}");
-        }
-        for (dir, state) in [(&gone, State::Gone), (&here, State::Removed)] {
-            let one = listed(&trees, dir);
-            assert!(one.state == state && one.still_registered && one.note.as_ref().unwrap().contains("可能还留着"), "{one:?}");
-        }
         list.checked(Some(Ok(1)));
-        assert!(!list.read().nothing());
+        assert!(!list.read().nothing(), "{how}");
         // And so it is.
+        if how == "empty HEAD" {
+            fs::remove_file(&own).unwrap();
+        }
         fs::rename(&kept, &own).unwrap();
         let known = git(&app, &["worktree", "list"]).await.stdout;
-        assert!(known.contains("/t1 ") && known.contains("/t2 "), "{known}");
+        assert!(known.contains("/t1 ") && known.contains("/t2 "), "{how}: {known}");
+        for (thread, dir, state) in [("t1", &gone, State::Gone), ("t2", &here, State::Removed)] {
+            let still = |line: &str| line.contains("登记可能还留着") || line.contains("登记还留着");
+            let told = |line: &&str| line.starts_with(&format!("{thread}：文件夹不在了；")) && still(line);
+            assert!(stays.iter().any(told), "{how}, {thread}: {stays:?}");
+            let one = listed(&trees, dir);
+            assert!(one.state == state && one.still_registered && one.note.as_deref().is_some_and(still), "{how}: {one:?}");
+        }
     }
 }
 
