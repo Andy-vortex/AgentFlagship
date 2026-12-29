@@ -14,7 +14,9 @@ The panel 工作区命令 (settings, 模型路由): nothing lets a command run b
   7. The state of a set is a word, and every word has a contrast of 4.5 or more, in both themes, printed.
   8. The page moves, or the commands change, under a hand that was on its way or rests; and where not all of the commands
      were seen, the first press only asks (consent_press_checks.py).
-The page's clock is Playwright's: how long something has been to be seen before a press is set here, never waited for.
+  9. A finger or a mouse that presses on and on, and a page that stands still between two presses (consent_tap_checks.py).
+The page's clock is Playwright's: how long something has been to be seen before a press is set here, never waited for. Only
+the last part has a page of its own on the browser's clock.
 """
 import hashlib, json, os, shutil, socket, sqlite3, subprocess, sys, tempfile
 from pathlib import Path
@@ -22,6 +24,7 @@ from urllib.parse import parse_qs, urlsplit
 from types import SimpleNamespace
 from browser_session import STOP_ON_STDIN, connect, slowed, still, stop_fixture
 from consent_press_checks import SEEN, check_presses, check_sources
+from consent_tap_checks import check_taps
 from playwright.sync_api import expect, sync_playwright
 
 root = Path(__file__).resolve().parents[1]
@@ -397,6 +400,18 @@ with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_
         check_presses(SimpleNamespace(page=page, panel=panel, seed=seed, put=put, db=db, button=button, one=one, refresh=refresh, sent=sent,
                                       settle=settle, away=away, digest=digest, key=key, tab_to=tab_to, is_list=is_list, SCROLL=SCROLL, out=out))
         check_sources(page, out, SCROLL)
+
+        # 9. In real time.
+        def open_page(script):
+            new = browser.new_page(viewport={'width': 1000, 'height': 620}, locale='zh-CN', has_touch=True)
+            new.set_default_timeout(12000); new.on('pageerror', lambda e: errors.append(str(e)))
+            new.route('**/*', lambda r: r.continue_() if r.request.url.startswith(url) else r.abort())
+            new.add_init_script(f'({script})()')
+            new.goto(url, wait_until='domcontentloaded'); connect(new, tmp)
+            new.locator('[data-kernel-status=connected]').wait_for()
+            return new
+        page.goto('about:blank')
+        check_taps(SimpleNamespace(open_page=open_page, db=db, digest=digest, key=key))
         assert not errors, errors
         print('PASS', flush=True)
     finally:

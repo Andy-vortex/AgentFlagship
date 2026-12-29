@@ -119,8 +119,8 @@ export const WorkspaceCommandsView: React.FC<WorkspaceCommandsViewProps> = ({ st
           const status = STATUS_LABEL[request.status], Icon = status.icon;
           const lines = commandLines(request), shows = showing(request), anyway = approveAnyway(request);
           // 还有没看过的：第一下只说出来，第二下才算。按下时再问一次还剩几条。
-          const approve = (unseen: number, button: string) => {
-            const pressed = second.press(shows, request, unseen > 0);
+          const approve = (unseen: number, button: string, waited: boolean) => {
+            const pressed = second.press(shows, request, unseen > 0, waited);
             if (pressed === 'agree') { onAct(request, 'approve'); return true; }
             onNotMeant(request, 'approve', pressed === 'asked' ? 'not-all-seen' : 'just-changed', pressed === 'asked' ? anyway : button);
             return false;
@@ -181,7 +181,7 @@ export const WorkspaceCommandsView: React.FC<WorkspaceCommandsViewProps> = ({ st
                             type="button"
                             disabled={waiting || hidden.length > 0}
                             {...readFirst}
-                            {...agreesTo(`${request.id} ${request.contentHash}`, () => approve(leftNow(), says), (why) => { second.notMeant(); onNotMeant(request, 'approve', why, says); })}
+                            {...agreesTo(`${request.id} ${request.contentHash}`, (waited) => approve(leftNow(), says, waited), (why) => onNotMeant(request, 'approve', why, says))}
                             className="h-6 px-2.5 rounded-md border border-emerald-500/30 bg-emerald-500/10 text-ao-caption text-emerald-700 dark:text-emerald-300 cursor-pointer disabled:opacity-50 disabled:pointer-events-none"
                           >
                             {says}

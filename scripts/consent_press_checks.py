@@ -526,7 +526,7 @@ def check_presses(f):
                     page.mouse.dblclick(x, y)
                 else:
                     for _ in range(6):
-                        click(x, y); page.clock.run_for(100)
+                        click(x, y); page.clock.run_for(300)  # in all more than SEEN after the first
             f.settle(); cells += 1; wrong += bool(approved())
             assert not approved(), f'{how}, {zoom} %: allowed'
             print(f'PASS {how}, {zoom} %, not all seen: nothing allowed', flush=True)

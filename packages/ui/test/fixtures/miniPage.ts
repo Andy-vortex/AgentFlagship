@@ -13,7 +13,8 @@ export class PageEvent {
   isComposing = false;
   keyCode = 0;
   key = '';
-  timeStamp = 0;
+  /** When it happened, on the clock of performance.now(), as in a browser; not when somebody hears of it. */
+  timeStamp = performance.now();
   bubbles = true;
   cancelable = true;
   stopped = false;

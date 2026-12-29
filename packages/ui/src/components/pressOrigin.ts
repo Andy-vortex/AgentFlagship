@@ -24,7 +24,8 @@
 // nothing, and the caller says why. Nothing here stops a key: which presses of a key count is heldKeys.ts, and it goes
 // first. This file only has to hear the keys before heldKeys.ts takes them away, so main.tsx loads it before all else.
 //
-// To use it elsewhere: spread agreesTo(...) on the button (or the label of a checkbox), put `data-focus-place` on what it is
+// To use it elsewhere: Never without secondPress.ts when anything agreed to may not have been seen in full (press-together.test.ts).
+// Spread agreesTo(...) on the button (or the label of a checkbox), put `data-focus-place` on what it is
 // about (the card, the row: its text is what the user agrees to), `...readFirst` on the button and `data-agreed-text` on the
 // text when that can be out of sight, and show whyNot(...) there, below the button, in a place that is kept free for it
 // (longestWhyNot): words that come or go must not move another button. While it is pressed it may shrink or grow around its
@@ -75,9 +76,13 @@ let front: number | null = null;
  * was on anything else. `at`: the last time before a press there was on something else than the ones before it.
  */
 let last: { x: number; y: number; at: number; on: string | null } | null = null;
-let press: { el: HTMLElement; sight: Sight | undefined; why: NotMeant | null } | null = null;
+/** When the last press anywhere on the page was made, on the clock of performance.now(). */
+let lastPress = -Infinity;
+/** A click with detail 0 and no key down (assistive technology), heard in capture before React. */
+let bareClick: { event: Event; at: number | null; waited: boolean } | null = null;
+let press: { el: HTMLElement; sight: Sight | undefined; why: NotMeant | null; waited: boolean } | null = null;
 /** `gone`: the window went while it was down, so that nobody may hear it come up; `heard`: the last time it was. */
-let key: { key: string; down: boolean; el: HTMLElement | null; sight?: Sight; why: NotMeant | null; gone?: boolean; heard: number } | null = null;
+let key: { key: string; down: boolean; el: HTMLElement | null; sight?: Sight; why: NotMeant | null; gone?: boolean; heard: number; waited: boolean } | null = null;
 /** What the focus is on, and what that stood for when the user moved it there; null: it came another way. */
 let focus: { el: HTMLElement; name: string | null } | null = null;
 let movesFocus = false;
@@ -184,9 +189,25 @@ function watch(el: HTMLElement | null): void {
   if (!frame) frame = requestAnimationFrame(everyFrame);
 }
 
-const longEnough = (since: number | null | undefined) => typeof since === 'number' && performance.now() - since >= SEEN;
-const hasBeenSeen = (sight: Sight | undefined) => longEnough(sight?.since);
-const canBeRead = (sight: Sight | undefined) => !!sight?.shown && (sight.read || longEnough(sight.begun));
+/** When `e` was made, on the clock of performance.now(); null when it does not say, or says something impossible. */
+function madeAt(e: { timeStamp?: number }, now = performance.now()): number | null {
+  const t = e.timeStamp;
+  return typeof t === 'number' && Number.isFinite(t) && t > 0 && t <= now + 5 ? t : null;
+}
+
+/** Notes any press anywhere on the page and answers whether it came at least SEEN after the last one. */
+function notePress(at: number | null, now: number): boolean {
+  const waited = at !== null && at - lastPress >= SEEN;
+  const stamp = at ?? now;
+  if (stamp > lastPress) lastPress = stamp;
+  return waited;
+}
+
+const longEnough = (since: number | null | undefined, at: number | null = performance.now()) =>
+  typeof since === 'number' && at !== null && at - since >= SEEN;
+const hasBeenSeen = (sight: Sight | undefined, at: number | null = performance.now()) => longEnough(sight?.since, at);
+const canBeRead = (sight: Sight | undefined, at: number | null = performance.now()) =>
+  !!sight?.shown && (sight.read || longEnough(sight.begun, at));
 
 const near = (e: { clientX: number; clientY: number }) => !!last && Math.hypot(e.clientX - last.x, e.clientY - last.y) <= AWAY;
 
@@ -244,17 +265,18 @@ function onDown(e: PointerEvent): void {
   const el = agreeing(e.target), on = nameOf(el);
   checkFront();
   look();
-  const sight = el ? watched.get(el) : undefined, now = performance.now();
+  const sight = el ? watched.get(el) : undefined, now = performance.now(), at = madeAt(e, now);
+  const waited = notePress(at, now);
   const hovers = e.pointerType !== 'touch' && e.pointerType !== 'pen';
   const before = near(e) && last!.on !== on && !(sight && sight.since !== null && last!.at >= sight.since);
   const why = (): NotMeant | null => {
-    if (!longEnough(front)) return 'away';
+    if (!longEnough(front, at)) return 'away';
     if (before) return 'elsewhere';
     if (hovers && hand?.on !== on) return hand?.moved ? 'came-under' : 'not-seen-moving';
-    if (!hasBeenSeen(sight)) return 'just-changed';
-    return canBeRead(sight) ? null : 'unread';
+    if (!hasBeenSeen(sight, at)) return 'just-changed';
+    return canBeRead(sight, at) ? null : 'unread';
   };
-  press = el && { el, sight, why: why() };
+  press = el && { el, sight, why: why(), waited };
   // One place of the mouse is known now: the next move is one.
   if (hovers) hand ??= { x: e.screenX, y: e.screenY, on: null, moved: false };
   if (!last || !near(e)) last = { x: e.clientX, y: e.clientY, at: now, on };
@@ -281,25 +303,28 @@ function onKeyDown(e: KeyboardEvent): void {
   if (movesTheFocus(e)) movesFocus = true;
   if (e.key === 'Tab') goBack(e);
   if (!pressesButtons(e.key)) return;
+  const now = performance.now(), at = madeAt(e, now);
   const el = agreeing(e.target);
   // One that was down when the window went may have come up elsewhere: only the browser's own word makes it a repeat.
   if (e.repeat || (key?.down && !key.gone && key.key === e.key)) {
+    notePress(at, now);
     // A key that was pressed elsewhere is still down: heldKeys.ts lets it do nothing here, and the next one should not either.
     if (el && key?.el !== el) leave(el);
-    key ??= { key: e.key, down: true, el: null, why: null, heard: 0 };
-    key.heard = performance.now();
+    key ??= { key: e.key, down: true, el: null, why: null, heard: 0, waited: false };
+    key.heard = now;
     return;
   }
+  const waited = notePress(at, now);
   checkFront();
   look();
   const sight = el ? watched.get(el) : undefined;
   const why = (): NotMeant | null => {
-    if (!longEnough(front)) return 'away-key';
+    if (!longEnough(front, at)) return 'away-key';
     if (!el || focus?.el !== el || focus.name !== nameOf(el)) return 'focus';
-    if (!hasBeenSeen(sight)) return 'just-changed-key';
-    return canBeRead(sight) ? null : 'unread';
+    if (!hasBeenSeen(sight, at)) return 'just-changed-key';
+    return canBeRead(sight, at) ? null : 'unread';
   };
-  key = { key: e.key, down: true, el, sight, why: why(), heard: performance.now() };
+  key = { key: e.key, down: true, el, sight, why: why(), heard: now, waited };
 }
 
 function onKeyUp(e: KeyboardEvent): void {
@@ -309,6 +334,7 @@ function onKeyUp(e: KeyboardEvent): void {
   // Space presses the button right after this.
   if (up?.key !== e.key) return;
   up.down = false;
+  if (up.el === null || e.key !== ' ') { key = null; return; }
   setTimeout(() => { if (key === up) key = null; });
 }
 
@@ -323,12 +349,22 @@ function onFocusGone(): void {
   if (document.hasFocus()) focus = null;
 }
 
+function onClick(e: MouseEvent): void {
+  bareClick = null;
+  if (e.detail > 0) return;
+  // A key that nobody heard come up elsewhere must not stand in the way of a screen reader for ever.
+  if (key?.gone && key.down && longEnough(key.heard)) key = null;
+  if (key) return;
+  const now = performance.now(), at = madeAt(e, now);
+  bareClick = { event: e, at, waited: notePress(at, now) };
+}
+
 /** Whatever was down when the window went presses nothing, also when it is let go here later. */
 function onWindowGone(): void {
   front = null;
   movesFocus = false;
   if (press) press.why = 'away';
-  if (key) Object.assign(key, { gone: true, why: 'away-key', heard: performance.now() });
+  if (key) Object.assign(key, { gone: true, why: 'away-key', heard: performance.now(), waited: false });
 }
 
 function onWindowBack(): void {
@@ -348,6 +384,7 @@ export function followPresses(): void {
   window.addEventListener('pointermove', onMove, true);
   window.addEventListener('keydown', onKeyDown, true);
   window.addEventListener('keyup', onKeyUp, true);
+  window.addEventListener('click', onClick, true);
   window.addEventListener('focusout', onFocusGone, true);
   window.addEventListener('focusin', onFocus, true);
   window.addEventListener('blur', onWindowGone);
@@ -361,34 +398,38 @@ export function followPresses(): void {
 
 followPresses();
 
-/** Why the click on `el` that is heard now is not taken; null: it is. */
-function judge(el: HTMLElement, detail: number): NotMeant | null {
+/** Why the click on `el` that is heard now is not taken, and whether it came at least SEEN after the last press. */
+function judge(el: HTMLElement, e: ReactMouseEvent<HTMLElement>): { why: NotMeant | null; waited: boolean } {
   look();
   const sight = watched.get(el);
-  if (detail > 0) {
+  if (e.detail > 0) {
     const mine = press?.el === el ? press : null;
     press = null;
-    if (!mine) return 'elsewhere';
-    return mine.why ?? (mine.sight === sight ? null : 'just-changed');
+    if (!mine) return { why: 'elsewhere', waited: false };
+    return { why: mine.why ?? (mine.sight === sight ? null : 'just-changed'), waited: mine.waited };
   }
   // A key that nobody heard come up elsewhere must not stand in the way of a screen reader for ever.
   if (key?.gone && key.down && longEnough(key.heard)) key = null;
-  if (key) return key.el !== el ? 'focus' : key.why ?? (key.sight === sight ? null : 'just-changed-key');
-  return longEnough(sight?.told) ? null : 'just-changed';
+  if (key) return { why: key.el !== el ? 'focus' : key.why ?? (key.sight === sight ? null : 'just-changed-key'), waited: key.waited };
+  const bare = bareClick?.event === e.nativeEvent ? bareClick : null;
+  bareClick = null;
+  const at = bare ? bare.at : madeAt(e.nativeEvent);
+  return { why: longEnough(sight?.told, at) ? null : 'just-changed', waited: bare ? bare.waited : false };
 }
 
 /** Also on a button that stands apart from what it agrees to: some of that text must be in sight, and its beginning have been. */
 export const readFirst = { [READ]: '' };
 
 /**
- * For a button that agrees to `name`: `agree` runs only on a press that was meant for it, `notMeant` on any other. When `agree`
- * answers false it has only asked (secondPress.ts): the focus leaves the button, as after a press that was not taken.
+ * For a button that agrees to `name`: `agree` runs only on a press that was meant for it, `notMeant` on any other. `waited`
+ * says whether the press came at least SEEN after the last press anywhere on the page, measured by the event's own time.
+ * When `agree` answers false it has only asked (secondPress.ts): the focus leaves the button, as after a press that was not taken.
  */
-export function agreesTo(name: string, agree: () => boolean | void, notMeant: (why: NotMeant) => void) {
+export function agreesTo(name: string, agree: (waited: boolean) => boolean | void, notMeant: (why: NotMeant) => void) {
   const heard = (e: ReactMouseEvent<HTMLElement>) => {
-    const why = judge(e.currentTarget, e.detail);
+    const { why, waited } = judge(e.currentTarget, e);
     const button = e.currentTarget;
-    if (!why && agree() !== false) return;
+    if (!why && agree(waited) !== false) return;
     leave(button);
     if (why) notMeant(why);
   };

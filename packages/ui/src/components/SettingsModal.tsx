@@ -1754,6 +1754,9 @@ export const SettingsModal: React.FC = () => {
               </div>
 
               <div className="flex-1 min-h-0 overflow-y-auto px-5 py-4">
+                {(activeTab === 'insights' || activeTab === 'bench') && (
+                  <p className="sm:hidden text-ao-body text-ao-muted mb-3">{headerMeta.subtitle}</p>
+                )}
                 {activeTab === 'providers' && <ProvidersTab />}
                 {activeTab === 'relays' && <LocalRelaysTab />}
                 {activeTab === 'routing' && <RoutingPolicyTab />}

@@ -139,6 +139,22 @@ test('one long command counts when every part of it has been in sight', async ()
   assert.equal(says(), '这条命令还没看完', 'its beginning and its end only');
   for (let y = 100; y < 900; y += 100) await to(y);
   assert.equal(says(), '这条命令看完了');
+});
+
+test('while no text is followed, nothing is known to have been seen', async () => {
+  height = 20;
+  let leftNow: () => number = () => 0;
+  const button = (_: number, now: () => number) => { leftNow = now; return null; };
+  const count = (key: string, text: boolean) => React.createElement('div', { key, 'data-focus-place': '' },
+    text && React.createElement('pre', { 'data-agreed-text': '' }, React.createElement('span', oneCommand, 'a')),
+    React.createElement(CommandCount, { count: 1, words: 'a', asked: false, button }));
+  app.render(count('no text', false)); await settle(); await to(0);
+  assert.ok(leftNow() > 0, 'there is no text');
+  app.render(count('a text', true)); await settle(); await to(0);
+  assert.equal(leftNow(), 0, 'it has been in sight');
+  const before = leftNow;
+  app.render(null); await settle();
+  assert.ok(before() > 0, 'it has gone');
   app.unmount(); await settle();
 });
 

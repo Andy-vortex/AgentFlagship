@@ -935,6 +935,126 @@ test('pressing on and on, twice at once, or with a key that stays down is no sec
   }
 });
 
+/** Which tap of a burst the browser says it is, measured in Chromium: at one place, within its time, it counts 1, 2, 3 and then from 1 again. */
+const nthTap = (n: number) => (n % 3) + 1;
+
+test('a finger that taps on and on allows nothing, though the browser counts 1, 2, 3 and then 1 again; one that stops does', async () => {
+  for (const every of [140, 190, 250, 350, 430, 480]) {
+    await halfSeen('a');
+    await press(...spot('a'), 'touch');
+    assert.equal(said(), asks);
+    for (let n = 1; n <= 30; n++) {
+      for (let ms = 0; ms < every; ms += 10) frame(10);
+      await press(...spot('a', ANYWAY), 'touch', every < 400 ? nthTap(n) : 1);
+      assert.deepEqual(sent, NOTHING, `every ${every} ms, tap ${n + 1}`);
+    }
+    seen(); await press(...spot('a', ANYWAY), 'touch');
+    assert.deepEqual(sent, ['approve a h-a'], `every ${every} ms: once it has stopped`);
+    await unmount(); sent = [];
+  }
+});
+
+test('every press sets the time back: one that is swallowed, one on something else, one that the browser calls off, a key', async () => {
+  const between: Record<string, () => unknown> = {
+    'the second of a burst': () => press(...spot('a', ANYWAY), 'touch', 2),
+    'on nothing': () => press(900, 900, 'touch'),
+    'called off': () => { down(...spot('a', ANYWAY), 'touch'); pointer('pointercancel', 0, 0, 'touch'); },
+    'with the mouse': () => press(900, 900),
+    Enter: () => { document.body.focus(); keyDown('Enter'); keyUp('Enter'); },
+    'a key that is still down': () => { keyDown(' ', true); keyUp(' '); },
+    'a screen reader, elsewhere': () => document.body.dispatchEvent(new PageEvent('click', { detail: 0 })),
+  };
+  for (const [what, go] of Object.entries(between)) {
+    for (const [wait, then] of [[SEEN - 1, NOTHING], [SEEN, ['approve a h-a']]] as const) {
+      await halfSeen('a');
+      await press(...spot('a'), 'touch');
+      seen(2000); await go();
+      clock += wait; await ways['screen reader'](ANYWAY);
+      assert.deepEqual(sent, then, `${what}, then ${wait} ms`);
+      await unmount(); sent = [];
+    }
+  }
+});
+
+/** The page stands still: what the user does meanwhile happened at `at`, and is heard now. */
+const lateBy = (ms: number, more: object = {}) => ({ timeStamp: clock - ms, ...more });
+async function tapLate(x: number, y: number, late: object) {
+  const el = at(x, y);
+  for (const type of ['pointerdown', 'pointerup']) el.dispatchEvent(new PageEvent(type, { pointerType: 'touch', clientX: x, clientY: y, screenX: x, screenY: y, buttons: 0, width: 1, height: 1, ...late }));
+  el.dispatchEvent(new PageEvent('click', { detail: 1, button: 0, ...late }));
+  await settle();
+}
+
+test('the page stands still for 700 ms: a press counts from when it was made, not from when it is heard', async () => {
+  for (const [after, then] of [[436, NOTHING], [SEEN - 1, NOTHING], [SEEN + 40, ['approve a h-a']]] as const) {
+    await halfSeen('a');
+    await press(...spot('a'), 'touch');
+    const first = clock;
+    frame(); frame(); clock = first + 700;
+    await tapLate(...spot('a', ANYWAY), lateBy(first + 700 - first - after));
+    assert.deepEqual(sent, then, `${after} ms after the first`);
+    await unmount(); sent = [];
+  }
+  // By a key and by a screen reader too.
+  for (const late of [264, 100]) {
+    await halfSeen('a');
+    await ways['screen reader']('允许执行'); frame(); frame(); clock += 668;
+    button('a', ANYWAY).dispatchEvent(new PageEvent('click', { detail: 0, ...lateBy(late) })); await settle();
+    assert.deepEqual(sent, late > 200 ? NOTHING : ['approve a h-a'], `screen reader, ${700 - late} ms after`);
+    await unmount(); sent = [];
+    await halfSeen('a');
+    tabTo(allow('a')); await strike('Enter'); keyDown('Tab'); keyUp('Tab'); frame(); frame(); clock += 668;
+    const el = document.activeElement;
+    if (el.dispatchEvent(new PageEvent('keydown', { key: 'Enter', ...lateBy(late) }))) el.dispatchEvent(new PageEvent('click', { detail: 0, ...lateBy(late) }));
+    keyUp('Enter'); await settle();
+    assert.deepEqual(sent, late > 200 ? NOTHING : ['approve a h-a'], `Enter, ${700 - late} ms after`);
+    await unmount(); sent = [];
+  }
+  // The set itself came that late: also a set that takes one press has to have been there at the press.
+  await sets('a'); await readAgain(() => { rows = [set('a', { commands: [{ name: 'test', command: 'node a.js --new' }] })]; });
+  frame(); frame(); clock += 700;
+  await tapLate(...spot('a'), lateBy(300));
+  assert.deepEqual(sent, NOTHING, 'seen for 400 ms at the press');
+});
+
+test('a press that does not say when it was made is not long enough after anything', async () => {
+  for (const [what, stamp] of Object.entries({ none: undefined, nothing: 0, 'not a number': NaN, 'since 1970': 1.79e12, 'from later on': 'later' })) {
+    await halfSeen('a');
+    await press(...spot('a'), 'touch'); seen(2000);
+    await tapLate(...spot('a', ANYWAY), { timeStamp: stamp === 'later' ? clock + 1000 : stamp });
+    assert.deepEqual(sent, NOTHING, what);
+    clock += SEEN - 1; await ways['screen reader'](ANYWAY);
+    assert.deepEqual(sent, NOTHING, `${what}: it sets the time back all the same`);
+    seen(); await press(...spot('a', ANYWAY), 'touch');
+    assert.deepEqual(sent, ['approve a h-a'], what);
+    await unmount(); sent = [];
+  }
+});
+
+test('a finger still taps when the last command has been seen: that is no second press either', async () => {
+  await halfSeen('a');
+  const place = spot('a');
+  await press(...place, 'touch');
+  veil = null;
+  for (let n = 1; n <= 12; n++) { for (let ms = 0; ms < 190; ms += 10) frame(10); await settle(); await press(...place, 'touch', nthTap(n)); }
+  assert.equal(counts().querySelector('span')!.textContent, '这条命令看完了');
+  assert.deepEqual(sent, NOTHING);
+  seen(); await press(...place, 'touch');
+  assert.deepEqual(sent, ['approve a h-a']);
+});
+
+test('an approval that did not go through is asked about anew: one question, one approval', async () => {
+  await halfSeen('a');
+  await press(...spot('a'), 'touch'); seen(); failing = true;
+  await press(...spot('a', ANYWAY), 'touch');
+  assert.deepEqual(sent, ['approve a h-a']); assert.match(said(), /没有送到/);
+  sent = []; failing = false;
+  seen(); await press(...spot('a'), 'touch');
+  assert.deepEqual(sent, NOTHING, 'the next press asks again'); assert.equal(said(), asks);
+  seen(); await press(...spot('a', ANYWAY), 'touch');
+  assert.deepEqual(sent, ['approve a h-a']);
+});
+
 test('what was asked about changed: it is asked anew, and that is said', async () => {
   const commands = (...all: string[]) => all.map((command, i) => ({ name: `s${i}`, command }));
   const two = commands('node a.js', 'curl x');
