@@ -29,6 +29,7 @@ const CRASH = ['accept_matrix', 'r3_io_matrix', 'undo_and_matrix'].map(m => `loc
 // Written out here too: a module that is taken off the list goes back to core, whose job has no time for it.
 const RUNS = ['batch_review::', 'carry_on::', 'late::', 'lineup_flow_tests::', 'recovery_', 'worker'].map(m => 'orchestrator::' + m);
 const GIT = ['worktree::', 'worktree_quarantine::', 'orchestrator::git_', 'orchestrator::take_back'];
+const UNDO = ['early_undo', 'lost', 'reasons', 'settle'].map(m => `orchestrator::local_${m}_tests::`);
 /** A copy of SHARDS in which the shard `name` is changed. */
 const changed = (name, change) => SHARDS.map(s => (s.name === name ? { ...s, ...change(s) } : s));
 
@@ -75,7 +76,7 @@ const modulesOf = (...file) => [...readFileSync(path.join(root, 'crates', 'kerne
 test('every top-level module of the kernel is in exactly one shard', () => {
   const modules = modulesOf('main.rs').map(m => m + '::tests::works');
   assert.ok(modules.includes('local::tests::works') && modules.includes('tests::tests::works'));
-  const runs = ['orchestrator::local_x_tests::works', 'local::small_model_tests::works', ...CRASH.map(p => p + 'works'), ...[...RUNS, ...GIT.slice(2)].map(p => p + '::works'), 'full_cycle'];
+  const runs = ['orchestrator::local_x_tests::works', 'local::small_model_tests::works', ...CRASH.map(p => p + 'works'), ...[...RUNS, ...GIT.slice(2), ...UNDO].map(p => p + '::works'), 'full_cycle'];
   assert.deepEqual(shardProblems([...modules, ...runs]), []);
 });
 
@@ -101,11 +102,13 @@ test('a shard without tests, and a table without exactly one rest, are refused',
 });
 
 test('filters are read as libtest reads them', () => {
-  assert.deepEqual(shardFilters(SHARDS[0]), ['--skip', 'local::', ...CRASH.flatMap(p => ['--skip', p]), '--skip', 'local::small_model_tests::', '--skip', 'orchestrator::local_', ...[...RUNS, ...GIT].flatMap(p => ['--skip', p])]);
+  assert.deepEqual(shardFilters(SHARDS[0]), ['--skip', 'local::', ...CRASH.flatMap(p => ['--skip', p]), '--skip', 'local::small_model_tests::', '--skip', 'orchestrator::local_', ...[...RUNS, ...GIT, ...UNDO].flatMap(p => ['--skip', p])]);
   assert.deepEqual(shardFilters(SHARDS[1]), ['local::', '--skip', 'local::small_model_tests::', ...CRASH.flatMap(p => ['--skip', p])]);
   assert.deepEqual(shardFilters(SHARDS[2]), CRASH);
   assert.deepEqual(shardFilters(SHARDS[5]), RUNS);
   assert.deepEqual(shardFilters(SHARDS[6]), GIT);
+  assert.deepEqual(shardFilters(SHARDS[4]), ['orchestrator::local_', ...UNDO.flatMap(p => ['--skip', p])]);
+  assert.deepEqual(shardFilters(SHARDS[7]), UNDO);
   assert.ok(selects([], 'a::b'));
   assert.ok(selects(['x', 'a::'], 'a::b'));
   assert.ok(selects(['b'], 'a::b'));
@@ -114,8 +117,8 @@ test('filters are read as libtest reads them', () => {
 });
 
 test('several shards as one run what each of them runs, no more and no less', () => {
-  const both = together(['core-runs', 'core-git']);
-  assert.deepEqual(NAMES.filter(n => claims(both, n)), NAMES.filter(n => claims(SHARDS[5], n) || claims(SHARDS[6], n)));
+  const both = together(['core-runs', 'core-git', 'local-undo']);
+  assert.deepEqual(NAMES.filter(n => claims(both, n)), NAMES.filter(n => [5, 6, 7].some(i => claims(SHARDS[i], n))));
   assert.deepEqual(NAMES.filter(n => selects(shardFilters(both), n)), NAMES.filter(n => claims(both, n)));
   assert.equal(together(['core']), SHARDS[0]);
   for (const names of [[], [undefined], ['nope'], ['core-runs', 'nope'], ['core-runs', 'core-runs'], ['core', 'core-runs']]) assert.equal(together(names), undefined, names.join());
@@ -142,9 +145,9 @@ test('the job matrix in ci.yml runs every shard on Windows and splits no other s
 
 test('a job matrix that misses, repeats or misspells a shard is refused', () => {
   const row = shard => ({ os: 'windows-2025', shard });
-  assert.deepEqual(matrixProblems([row('core'), row('local'), row('local-crash'), row('local-states'), row('local-runs'), row('core-runs'), row('core-git')]), []);
-  assertProblem(matrixProblems([row('core'), row('local'), row('local-crash'), row('local-states'), row('local-runs'), row('core-runs')]), /expected "core core-git core-runs /);
-  assertProblem(matrixProblems([row('core'), row('local'), row('local-crash'), row('local-states')]), /expected "core core-git core-runs local local-crash local-runs local-states"/);
+  assert.deepEqual(matrixProblems([row('core'), row('local'), row('local-crash'), row('local-states'), row('local-runs'), row('core-runs'), row('core-git'), row('local-undo')]), []);
+  assertProblem(matrixProblems([row('core'), row('local'), row('local-crash'), row('local-states'), row('local-runs'), row('core-runs'), row('local-undo')]), /expected "core core-git core-runs /);
+  assertProblem(matrixProblems([row('core'), row('local'), row('local-crash'), row('local-states')]), /expected "core core-git core-runs local local-crash local-runs local-states local-undo"/);
   assertProblem(matrixProblems([row('core')]), /runs the shards "core"/);
   assertProblem(matrixProblems([row('core'), row('local'), row('local'), row('local-states'), row('local-runs')]), /"core local local local-runs local-states"/);
   assertProblem(matrixProblems([row('core'), row('lokal'), row('local-states'), row('local-runs')]), /"core local-runs local-states lokal"/);

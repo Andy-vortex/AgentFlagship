@@ -118,7 +118,7 @@ fn known(code: i32) -> (Kind, Option<String>) {
 }
 
 /// The number of the system in `error`, also of one that is within another one.
-fn number_of(error: &io::Error) -> Option<i32> {
+pub(super) fn number_of(error: &io::Error) -> Option<i32> {
     let inside = || inside_own(error).or_else(|| error.get_ref()?.downcast_ref::<io::Error>());
     error.raw_os_error().or_else(|| number_of(inside()?))
 }

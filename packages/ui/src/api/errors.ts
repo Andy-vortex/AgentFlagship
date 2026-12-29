@@ -72,6 +72,8 @@ export const UNREAD_VERSION = 'KERNEL_VERSION_UNREAD';
 /** Kernel error code → copy. The one place to add a new code. */
 export const ERROR_COPY: Readonly<Record<string, ErrorCopy>> = {
   SESSION_NOT_FOUND: { reason: '这段对话已经不存在（可能在别处删掉了）', hint: '换一段对话继续，或刷新页面更新对话列表。' },
+  // The kernel names the result to go to, and the way out when the folder will not come back.
+  SESSION_UNDO_OPEN: { reason: '有一次撤销还没有做完，要在这段对话里处理', withServer: true, hint: '按上面说的处理好，再删一次。' },
   MESSAGE_NOT_FOUND: { reason: '找不到这条消息', hint: '回到最新消息后再试。' },
   MEMORY_NOT_FOUND: { reason: '这条记忆已经不存在', hint: REFRESH },
   SKILL_NOT_FOUND: { reason: '这个技能已经不存在', hint: REFRESH },

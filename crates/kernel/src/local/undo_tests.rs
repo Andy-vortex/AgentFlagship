@@ -63,7 +63,7 @@ fn an_undo_of_two_names_that_are_one_file_here_deletes_neither() {
     fs::rename(root.join("after.md"), root.join("README.md")).unwrap();
 
     let names = || fs::read_dir(&*root).unwrap().map(|entry| entry.unwrap().file_name().into_string().unwrap()).collect::<Vec<_>>();
-    let came = put_back(&place, "wb-1", "un-1");
+    let came = put_back(&place, "wb-1", "un-1", &[]);
     if volume_ignores_case(&root) {
         let Took::Not(said) = came else { panic!("the undo was begun: {:?}", names()) };
         assert!(said.contains("“Readme.md”和“README.md”在这个磁盘上是同一个文件") && said.contains(AS_IT_IS), "{said}");
@@ -71,7 +71,7 @@ fn an_undo_of_two_names_that_are_one_file_here_deletes_neither() {
         assert!(!place.dir_of("un-1").exists());
     } else {
         // Two files here, and it is a renaming like any other.
-        assert!(matches!(came, Took::Back(kept, 2, _) if kept.is_empty()));
+        assert!(matches!(came, Took::Back(found, 2, _) if found.kept.is_empty()));
         assert_eq!(names(), ["Readme.md"]);
     }
     assert_eq!(fs::read(root.join(&names()[0])).unwrap(), b"one");

@@ -81,13 +81,19 @@ export interface WriteBack {
   completedAfterRestart?: boolean;
   /** In a receipt: the record needed to undo it is still there (the last 20 of a project, 30 days). */
   undoAvailable?: boolean;
-  /** `kept`: files the user changed after the write-back, left as they are. */
-  undo?: { id: string; state: 'writing' | 'undone'; at?: number; message?: string; kept?: string[]; rescued?: string[] } | null;
+  /**
+   * `kept`: files the user changed after the write-back, left as they are. `mayLeave`: it stopped in the middle, its
+   * record cannot be read and it could not be done again; `message` says what every file is now, and the user may keep
+   * the folder like that (`leaveUndo`). `left`: they did.
+   */
+  undo?: { id: string; state: 'writing' | 'undone'; at?: number; message?: string; kept?: string[]; rescued?: string[]; mayLeave?: boolean; left?: boolean } | null;
 }
 
 export interface UndoWriteBackRequest {
   revision: number;
   writeBackId: string;
+  /** Undo nothing: keep the folder as it is. The `id` of the undo with `mayLeave` that the user was shown. */
+  leaveUndo?: string;
 }
 
 /** `code` of a refused write-back or undo. The message says what is where. */

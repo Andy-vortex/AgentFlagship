@@ -1,6 +1,6 @@
 import { QualityMatrix, qualitySummary } from './QualityMatrix';
 import { UsageCard } from './RunEconomics';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { ArrowUpRight, Download, GitBranch, Inbox } from 'lucide-react';
 import { usageBreakdown, type DeliveryReason, type DeliveryReceipt } from '@agent-office/shared';
 import { apiClient } from '../api/client';
@@ -119,34 +119,65 @@ function Evidence({item:d}:{item:DeliveryReceipt}) {
 }
 
 /** What a write-back did to the user's folder, and the way back. */
-function WriteBackResult({item:d}:{item:DeliveryReceipt}) {
-  const [asking,setAsking] = useState(false);
+export function WriteBackResult({item:d}:{item:DeliveryReceipt}) {
+  const [asking,setAsking] = useState<''|'undo'|'leave'>('');
+  // What the question that is open was asked about: with anything else there, a yes would be to something not read.
+  const [about,setAbout] = useState('');
   const [busy,setBusy] = useState(false);
   const [note,setNote] = useState('');
   const connected = useOfficeStore(s=>s.wsStatus === 'connected');
+  const box = useRef<HTMLElement>(null);
+  // The question that was open last: its buttons go away with it, and the focus with them.
+  const closed = useRef<''|'undo'|'leave'>('');
   const w = d.writeBack;
-  if (!w?.message) return null;
-  const undo = async () => {
-    if (busy || !connected || !w.id) return;
+  const now = JSON.stringify([d.runId,w?.id,w?.state,w?.message,w?.undoAvailable,w?.undo?.id,w?.undo?.state,w?.undo?.message,w?.undo?.mayLeave,w?.undo?.left]);
+  // While the answer to a yes is awaited it is that one which changes it.
+  const changed = !!asking && !busy && about !== now;
+  useEffect(() => {
+    const at = document.activeElement;
+    // Not from wherever the user has gone meanwhile.
+    const away = !box.current || (!!at && at !== document.body && !box.current.contains(at));
+    if (asking) {
+      closed.current = asking;
+      if (!away) box.current?.querySelector<HTMLElement>('[data-cancel]')?.focus();
+      return;
+    }
+    const was = closed.current;
+    closed.current = '';
+    if (!was || away || !box.current) return;
+    // Closed while the answer is awaited: until it is there no button of it can be used.
+    if (busy) { box.current.focus(); return; }
+    // Back to a button that only asks; never to one that does something.
+    (box.current.querySelector<HTMLElement>(`[data-asks="${was}"]`) ?? box.current.querySelector<HTMLElement>('[data-asks]') ?? box.current).focus();
+  }, [asking,busy,changed]);
+  const ask = (what:'undo'|'leave') => { setNote(''); setAbout(now); setAsking(what); };
+  if (!w?.message && !asking) return null;
+  const act = async (leaveUndo?:string) => {
+    if (busy || changed || !connected || !w?.id) return;
     setBusy(true);
     setNote('');
     try {
-      await apiClient.undoWriteBack(d.sessionId, d.runId, {revision:d.revision, writeBackId:w.id});
-    } catch(e) { setNote(e instanceof Error ? e.message : '没有撤销，请刷新后再试。'); }
+      await apiClient.undoWriteBack(d.sessionId, d.runId, {revision:d.revision, writeBackId:w.id, ...(leaveUndo ? {leaveUndo} : {})});
+    } catch(e) { setNote(e instanceof Error ? e.message : leaveUndo ? '没有记下你的决定，请刷新后再试。' : '没有撤销，请刷新后再试。'); }
     const state = useOfficeStore.getState();
     if (state.activeSession?.id === d.sessionId) await state.refreshRecoveries();
     setBusy(false);
-    setAsking(false);
+    setAsking('');
   };
-  return <section aria-label="写回结果" className="rounded-md bg-ao-subtle p-2 space-y-1">
-    <p className="whitespace-pre-line text-ao-primary">{w.message}</p>
-    {w.undo?.message && <p>{w.undo.message}</p>}
+  return <section ref={box} tabIndex={-1} aria-label="写回结果" className="rounded-md bg-ao-subtle p-2 space-y-1">
+    <p className="whitespace-pre-line text-ao-primary">{w?.message}</p>
+    {w?.undo?.message && <p className="select-text">{w.undo.message}</p>}
     {note && <p role="alert" className="text-amber-700 dark:text-amber-400">{note}</p>}
-    {w.undoAvailable && (asking
-      ? <p>把这些文件恢复成写回之前的内容？你写回以后又改过的文件不会动。
-          <button className={button} disabled={busy} onClick={()=>setAsking(false)}>取消</button>
-          <button className={primary} disabled={busy || !connected} onClick={()=>void undo()}>{busy?'正在撤销…':'确认撤销'}</button></p>
-      : <button className={button} disabled={!connected} onClick={()=>setAsking(true)}>撤销这次写回</button>)}
+    {changed && <p role="alert">情况变了，请重新看上面写的，再决定要不要做。
+      <button data-cancel className={button} onClick={()=>setAsking('')}>好的</button></p>}
+    {asking==='leave' && !changed && <p>上次撤销没有做完，上面写着每个文件现在的样子。确认以后，程序不改这些文件，新的任务就从现在的样子开始；以后仍然可以再撤销一次。
+      <button data-cancel className={button} onClick={()=>setAsking('')}>{busy?'关闭':'取消'}</button>
+      <button className={primary} disabled={busy || !connected} onClick={()=>void act(w?.undo?.id)}>{busy?'正在记下…':'我看过了，就这样继续'}</button></p>}
+    {asking==='undo' && !changed && <p>把这些文件恢复成写回之前的内容？你写回以后又改过的文件不会动。
+          <button data-cancel className={button} onClick={()=>setAsking('')}>{busy?'关闭':'取消'}</button>
+          <button className={primary} disabled={busy || !connected} onClick={()=>void act()}>{busy?'正在撤销…':'确认撤销'}</button></p>}
+    {w?.undoAvailable && !asking && <button data-asks="undo" className={button} disabled={busy || !connected} onClick={()=>ask('undo')}>{w.undo?.mayLeave || w.undo?.left ? '再撤销一次' : '撤销这次写回'}</button>}
+    {w?.undo?.mayLeave && !asking && <button data-asks="leave" className={button} disabled={busy || !connected} onClick={()=>ask('leave')}>就按现在的样子继续</button>}
   </section>;
 }
 
