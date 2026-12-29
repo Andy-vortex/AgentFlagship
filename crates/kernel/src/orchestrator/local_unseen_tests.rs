@@ -315,15 +315,18 @@ async fn whose_doing_it_is_is_still_known_after_a_cut() {
     std::fs::write(f.backup("说明.txt").await, &before.iter().find(|(rel, _)| rel == "说明.txt").unwrap().1).unwrap();
     f.undo_of(LATER).await.unwrap_err();
     f.keep_of(LATER).await.unwrap();
-    f.undo_stops(CrashPoint::AfterOp(0)).await;
+    let id = f.undo_stops(CrashPoint::BeforeFinish).await;
     let run = f.run(RUN).await.unwrap();
     assert_eq!(run["writeBack"]["undo"]["unsure"], json!(["别的.txt"]), "{run}");
     let live = delivery::live(&run).await;
     assert!(live["writeBack"]["undo"].is_object() && live["writeBack"]["undo"].get("unsure").is_none(), "{live}");
+    // Not to be read at one start, and carried on by the next one.
+    f.harm(&id, Harm::Held);
     f.restart().await;
-    if f.write_back().await["undo"]["state"] != "undone" {
-        f.undo().await.unwrap();
-    }
+    assert_eq!(f.write_back().await["undo"]["state"], "writing");
+    f.heal(&id);
+    f.restart().await;
+    assert_eq!(f.write_back().await["undo"]["state"], "undone");
     let said = f.undo_message().await;
     assert!(said.contains("没法确认是你改的") && !said.contains("你后来"), "{said}");
     f.finished().await;
