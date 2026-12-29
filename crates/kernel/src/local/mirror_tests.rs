@@ -1155,7 +1155,8 @@ async fn the_time_git_is_given_on_the_copy() {
     let (user, _data, area) = setup("time-limits");
     put(&user, "a.txt", b"a");
     area.prepare().unwrap();
-    let seen: std::sync::Arc<std::sync::Mutex<Vec<(String, Option<Duration>)>>> = Default::default();
+    type Limits = Vec<(String, Option<Duration>)>;
+    let seen = std::sync::Arc::new(std::sync::Mutex::new(Limits::new()));
     let (here, list) = (in_dir(&area.base, &[]), seen.clone());
     // Answers for nothing: it only looks at what is started.
     let _watch = pretend(End::TimedOut, move |s| {
