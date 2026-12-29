@@ -155,8 +155,8 @@ async fn offer(state: &Shared, session_id: &str, plan_id: &str, sha: &str) -> Re
                     return Err(ApiError::conflict("规划来源消息与当前会话不匹配", None));
                 }
             }
-            // The user has to see why no card follows (P1).
-            if let Err(refused) = supervise::permitted(&Applied::now(&tx)?, &agents, &sup) {
+            // The user has to see why no card follows: P1, or an organization nobody can read.
+            if let Err(refused) = Applied::now(&tx).and_then(|org| supervise::permitted(&org, &agents, &sup)) {
                 let text = format!("下一阶段的方案没有生成：{}", refused.message);
                 let told = store::add_message(&tx, &sid, ("system", "组织架构"), "SYSTEM_EVENT", &text)?;
                 tx.commit()?;

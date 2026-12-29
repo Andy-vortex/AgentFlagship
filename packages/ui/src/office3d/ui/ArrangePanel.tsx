@@ -7,9 +7,9 @@ import type { FurnitureZone, Office3DLightingMode } from '@agent-office/shared';
 import { ArrowDown, ArrowLeft, ArrowRight, ArrowUp, Loader2, RotateCw, X } from 'lucide-react';
 import { OPTIONAL_PIECES, type PieceState } from '../logic/furniture.ts';
 import type { OfficePlan } from '../logic/officePlan.ts';
-import { cellText, type FurnitureRow } from '../logic/companyFurniture.ts';
+import { cellText, freePlaceFor, type FurnitureRow } from '../logic/companyFurniture.ts';
 import {
-  PLACE_PROBLEM_TEXT, PLACE_REFUSAL_TEXT, blockedCells, checkPlacement, firstFreeCell, movedBy, turned, type GridPlacement,
+  PLACE_PROBLEM_TEXT, PLACE_REFUSAL_TEXT, blockedCells, checkPlacement, movedBy, turned, type GridPlacement,
 } from '../logic/furnitureGrid.ts';
 import type { Arrangement } from '../hooks/useArrangement';
 import { describeWorldFailure } from '../../world/api.ts';
@@ -256,7 +256,7 @@ function GridSection({ arrangement, plan, rows, locked, onOpenShop, onTouch }: {
   };
 
   const placeNew = (row: FurnitureRow) => {
-    const spot = firstFreeCell(plan, blocked, placed, row.ownedId, row.footprint);
+    const spot = freePlaceFor(plan, blocked, rows, row.ownedId, row.footprint);
     if (!spot) {
       setNote(`房间里没有空地方放${row.item.name}了，先收起别的家具。`);
       return;

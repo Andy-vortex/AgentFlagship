@@ -500,7 +500,7 @@ async fn an_organization_that_cannot_be_read_lets_nobody_start() {
     let (card, request) = w.shown_with(1, json!({})).await;
     assert_eq!(card["routes"], json!({"a1": [], "b1": []}));
     let no = w.press(&request).await.unwrap_err();
-    assert_eq!((no.code, no.message.contains("读不到组织架构里的职位限制")), (Some("ORG_NO_WORKERS"), true), "{}", no.message);
+    assert_eq!((no.code, no.message.contains(org::unreadable::REFUSED)), (Some("ORG_UNREADABLE"), true), "{}", no.message);
     assert_eq!((w.status(1).await, w.run(1).await), (json!("PENDING"), Value::Null));
     w.sql(MEND.into()).await;
     let busy: Vec<_> = MEMBERS.iter().map(|m| w.registry().try_acquire("/elsewhere", m, 9, None).unwrap()).collect();
@@ -515,6 +515,36 @@ async fn an_organization_that_cannot_be_read_lets_nobody_start() {
     w.sql(MEND.into()).await;
     starts_once(&mut w, 1, "readable").await;
     w.f.shutdown_current().await;
+}
+
+// Somebody whose position is not there any more may do nothing himself and holds up nobody else, be he installed or
+// not: the card names others, and the yes starts them for every task.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_position_that_is_gone_holds_up_nobody_but_its_member() {
+    // CodeBuddy is not installed; codex would come first.
+    for (who, does) in [("codebuddy", "codex"), ("codex", "opencode")] {
+        let mut w = two().await;
+        w.organize(true, &[(who, json!({}))]).await;
+        let gone = format!("UPDATE org_members SET position_id = 'pos.gone' WHERE agent_id = '{who}'");
+        w.sql(format!("PRAGMA foreign_keys = OFF; {gone}; PRAGMA foreign_keys = ON;")).await;
+        w.card(1).await;
+        w.script(1, 0, "PASS");
+        let (card, request) = w.shown_with(1, json!({})).await;
+        assert_eq!(card["limits"], json!({"refused": [], "nobody": []}), "{who}");
+        assert!(!card["routes"].to_string().contains(&format!("\"agentId\":\"{who}\"")), "{who}: {card}");
+        w.press(&request).await.unwrap();
+        let began = Instant::now();
+        while w.run(1).await["attempts"].as_array().is_none_or(|a| a.len() < 2) {
+            assert!(began.elapsed() < LIMIT, "{who}: {}", w.run(1).await);
+            tokio::time::sleep(Duration::from_millis(30)).await;
+        }
+        let run = w.run(1).await;
+        let did: Vec<&Value> = run["attempts"].as_array().unwrap().iter().map(|a| &a["agentId"]).collect();
+        assert_eq!(did, [does, does], "{who}: {run}");
+        w.over().await;
+        w.judge();
+        w.f.shutdown_current().await;
+    }
 }
 
 // With nothing enforced a card says and signs what it did before there were positions, whatever they are.

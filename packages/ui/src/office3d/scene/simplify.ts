@@ -11,6 +11,8 @@ type Attribute = BufferAttribute | InterleavedBufferAttribute;
 
 /** Pieces with at most this many triangles stay as they are (eyes, mouth, badges), and no piece gets smaller. */
 const SMALL_PIECE = 9;
+/** A patch of one colour (a button on a strap) keeps at least this many: it does not vanish from what it is on. */
+const SMALL_PATCH = 4;
 /** The outline of an open edge counts this much more than a surface. */
 const EDGE_WEIGHT = 12;
 /** A triangle may not turn further than this (cosine) when a corner moves. */
@@ -78,7 +80,10 @@ export function coveredTriangles(geometry: BufferGeometry): Set<number> {
   const out = new Set<number>();
   all.forEach((t, i) => {
     const middle = [0, 1, 2].map(k => (t.a[k] + t.b[k] + t.d[k]) / 3);
-    const points = [middle, ...[t.a, t.b, t.d].map(c => c.map((v, k) => v + (middle[k] - v) * 0.08))];
+    const corners = [t.a, t.b, t.d].map(c => c.map((v, k) => v + (middle[k] - v) * 0.08));
+    // A large face can have a beard, a fringe and an eye patch just over its corners: look between them too.
+    const between = corners.flatMap((c, k) => [0.25, 0.5, 0.75].map(at => c.map((v, axis) => v + (corners[(k + 1) % 3][axis] - v) * at)));
+    const points = [middle, ...corners, ...between, ...between.map(p => p.map((v, axis) => (v + middle[axis]) / 2))];
     if (points.every(p => under(p, t.n, i))) out.add(i);
   });
   return out;
@@ -192,6 +197,8 @@ export function simplifiedIndex(geometry: BufferGeometry, keep: number, mostErro
   for (const corners of triangles) patch.set(root(corners[0]), [...(patch.get(root(corners[0])) ?? []), ...corners]);
   for (const corners of patch.values()) if (corners.length / 3 <= SMALL_PIECE) for (const c of corners) fixed[point[c]] = true;
 
+  const patchLeft = new Map([...patch].map(([k, corners]) => [k, corners.length / 3]));
+
   const known: Array<Set<number> | null> = at.map(() => null);
   const neighbours = (p: number): Set<number> => {
     const hit = known[p];
@@ -214,11 +221,13 @@ export function simplifiedIndex(geometry: BufferGeometry, keep: number, mostErro
     let common = 0;
     for (const n of neighbours(u)) if (nv.has(n)) common++;
     let gone = 0;
+    const taken = new Map<number, number>();
     for (const t of around[u]) {
       const corners = triangles[t];
       const p = corners.map(c => point[c]);
       if (p.includes(v)) {
         gone++;
+        taken.set(root(corners[0]), (taken.get(root(corners[0])) ?? 0) + 1);
         continue;
       }
       const mine = corners[p.indexOf(u)];
@@ -230,6 +239,7 @@ export function simplifiedIndex(geometry: BufferGeometry, keep: number, mostErro
     }
     // Points next to both that are not in a triangle with both: the surface would be pinched together.
     if (common !== gone || size.get(find(u))! - gone < SMALL_PIECE) return null;
+    for (const [k, n] of taken) if (patchLeft.get(k)! - n < SMALL_PATCH) return null;
     return error;
   };
 
@@ -259,6 +269,7 @@ export function simplifiedIndex(geometry: BufferGeometry, keep: number, mostErro
         for (const q of p) around[q].delete(t);
         left--;
         size.set(piece, size.get(piece)! - 1);
+        patchLeft.set(root(corners[0]), patchLeft.get(root(corners[0]))! - 1);
         continue;
       }
       // Of the corners at the new place with the same colour and bone, the one whose light fits best.

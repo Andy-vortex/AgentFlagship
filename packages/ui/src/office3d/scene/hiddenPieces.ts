@@ -25,6 +25,8 @@ const HAT_LINE = 0.59;
 /** What is left above the rim of a hat is tucked into this box, clear of the thinnest hat. */
 const RIM = 0.548;
 const TUCKED = { x: 0.122, y: 0.6, z: 0.122 };
+/** Just under the rim, long hair lies against the skull instead of standing out from under the hat. */
+const UNDER_RIM = { from: 0.5, out: 0.172 };
 
 /** Tucks the hair that reaches up into a hat, in place. Only for a copy of the model's positions. */
 export function tuckHair(position: Attribute): void {
@@ -32,6 +34,7 @@ export function tuckHair(position: Attribute): void {
   for (let i = 0; i < position.count; i++) {
     const y = position.getY(i);
     if (y > RIM) position.setXYZ(i, within(position.getX(i), TUCKED.x), Math.min(y, TUCKED.y), within(position.getZ(i), TUCKED.z));
+    else if (y > UNDER_RIM.from) position.setXYZ(i, within(position.getX(i), UNDER_RIM.out), y, within(position.getZ(i), UNDER_RIM.out));
   }
 }
 
@@ -44,10 +47,12 @@ function hidden(piece: Piece, cover: HeadCover): boolean {
   // Everything that starts above the eyes and is not the hair itself: bun, pigtails, hair band, police cap.
   const onTop = min[1] > 0.5;
   if (cover.hat && onTop) return true;
-  // Hair band and cap go from side to side; the cap's badge is the only small thing this high up.
-  if (cover.band && onTop && middle && (half > 0.15 || min[1] > 0.65)) return true;
-  // Built-in glasses: flat pieces around the eyes in the two cells the eyes and the hair never use.
-  if (cover.eyes && row === 3 && (col === 2 || col === 7) && min[1] > 0.43 && max[1] < 0.55 && max[2] > 0.16) return true;
+  // Hair band, cap and helmet go from side to side; the only small things this high up are the cap's badge, the
+  // ridge of the helmet and the aerial of the robot.
+  if (cover.band && onTop && middle && (half > 0.15 || min[1] > 0.65 || (half < 0.06 && max[1] > 0.75))) return true;
+  // Built-in glasses: flat pieces around the eyes in the two cells the eyes and the hair never use, or an eye patch
+  // with its band: in the colour of the eyes, but standing out from the face.
+  if (cover.eyes && row === 3 && (col === 2 || col === 7 || (col === 3 && max[2] > 0.165)) && min[1] > 0.43 && max[1] < 0.6 && max[2] > 0.16) return true;
   // Beard and moustache: in front of the face, below the eyes, sticking out of it or reaching below the chin.
   if (cover.mouth && max[1] < 0.46 && middle && (max[2] > 0.17 || min[1] < 0.3)) return true;
   return false;
@@ -114,4 +119,10 @@ export function visibleHeadIndex(attrs: ModelAttributes, cover: HeadCover): Uint
 export function freeRightHandIndex(attrs: ModelAttributes, model: string): Uint16Array | null {
   if (!model.endsWith('character-female-a.glb')) return null;
   return keepTriangles(attrs, ({ max, col, row }) => max[0] < -0.24 && ((col === 0 && row === 1) || (col === 2 && row === 3)));
+}
+
+/** A body mesh without either of the crutches a model is born with: its owner uses another aid. Null when it has none. */
+export function withoutOwnCrutches(attrs: ModelAttributes, model: string): Uint16Array | null {
+  if (!model.endsWith('character-female-a.glb')) return null;
+  return keepTriangles(attrs, ({ min, max, col, row }) => (max[0] < -0.24 || min[0] > 0.24) && ((col === 0 && row === 1) || (col === 2 && row === 3)));
 }

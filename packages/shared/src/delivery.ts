@@ -74,6 +74,8 @@ export interface WriteBack {
   kept?: string[];
   /** With `unfinished`: files that may have a member's content and are not put back yet. */
   notRestored?: string[];
+  /** With `unfinished`: not known to have stopped halfway; its end could not be confirmed or read, as the message says. */
+  unconfirmed?: boolean;
   /** Full paths of copies of what had to make room meanwhile. */
   rescued?: string[];
   completedAfterRestart?: boolean;

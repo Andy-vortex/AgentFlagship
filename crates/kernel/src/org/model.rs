@@ -25,6 +25,8 @@ pub const WRITE_SCOPE: (usize, usize) = (1, 120);
 pub const TIME_LIMIT_SECS: (i64, i64) = (30, 7200);
 pub const MAX_TASKS_PER_RUN: (i64, i64) = (1, 12);
 pub const MAX_ATTEMPTS: (i64, i64) = (1, 6);
+pub const SKILL_KEY: (usize, usize) = (1, 120);
+pub const MCP_TOOL: (usize, usize) = (1, 64);
 pub const POSITIONS: (usize, usize) = (1, 32);
 // How many at most.
 pub const DEPARTMENTS_MAX: usize = 32;
@@ -32,6 +34,8 @@ pub const MEMBERS_MAX: usize = 500;
 pub const DUTY_ITEMS_MAX: usize = 5;
 pub const DUTY_TAGS_MAX: usize = 8;
 pub const WRITE_SCOPES_MAX: usize = 20;
+pub const SKILLS_MAX: usize = 100;
+pub const MCP_TOOLS_MAX: usize = 32;
 /// `exportBytes`: the largest file an import reads. As much as a request may carry: only
 /// an organization stored right at that size can come out a little longer and be refused again.
 pub const EXPORT_BYTES: usize = 2_097_152;
@@ -60,7 +64,7 @@ fn nullable<'de, D: Deserializer<'de>, T: Deserialize<'de>>(d: D) -> Result<Opti
     Option::deserialize(d)
 }
 
-/// `OrgGrants` (P1–P13): what a position allows. It can only narrow what today's rules allow.
+/// `OrgGrants` (P1–P15): what a position allows. It can only narrow what today's rules allow.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Grants {
@@ -81,6 +85,13 @@ pub struct Grants {
     pub max_tasks_per_run: Option<i64>,
     #[serde(deserialize_with = "nullable")]
     pub max_attempts: Option<i64>,
+    /// P14 and P15: which of the project's granted skills (`plugins::skill_key`) and MCP tools (by name)
+    /// may be used. Absent = no limit, as in everything stored before there were these two; empty = none
+    /// at all. Left out when there is no limit, so that all of that stays what it was, byte for byte.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub skills: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mcp_tools: Option<Vec<String>>,
 }
 
 /// `OrgDuties`.
@@ -260,6 +271,34 @@ fn write_scope(found: &mut Found, path: &str, scope: &[String]) {
     }
 }
 
+/// `skill:<source>:<id>`, as `plugins::skill_key` writes it.
+fn is_skill_key(key: &str) -> bool {
+    let mut parts = key.split(':');
+    parts.next() == Some("skill") && parts.clone().count() == 2 && parts.all(|part| !part.trim().is_empty()) && is_clean_text(key)
+}
+
+/// How a tool is named, not whether this kernel has it: a list may come from another version. One it does
+/// not have lets nobody do more; `diagnose` tells of it.
+fn is_tool_name(tool: &str) -> bool {
+    tool.bytes().all(|b| matches!(b, b'a'..=b'z' | b'0'..=b'9' | b'_'))
+}
+
+/// A list that narrows (P14, P15).
+fn allowed(path: &str, list: Option<&[String]>, (max, length): (usize, (usize, usize)), good: fn(&str) -> bool, bad: &str) -> Checked {
+    let list = list.unwrap_or_default();
+    at_most(path, list.len(), max)?;
+    let mut seen = HashSet::new();
+    for (i, entry) in list.iter().enumerate() {
+        if !(length.0..=length.1).contains(&entry.chars().count()) || !good(entry) {
+            return Err(problem(&format!("{path}[{i}]"), bad));
+        }
+        if !seen.insert(entry) {
+            return Err(problem(&format!("{path}[{i}]"), "重复了"));
+        }
+    }
+    Ok(())
+}
+
 /// `<prefix>` and 16 lower-case hex digits.
 fn is_generated_id(id: &str, prefix: &str) -> bool {
     id.strip_prefix(prefix).is_some_and(|hex| hex.len() == 16 && hex.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')))
@@ -331,6 +370,11 @@ impl Position {
         note(found, optional_number(&at("grants.timeLimitSecs"), self.grants.time_limit_secs, TIME_LIMIT_SECS));
         note(found, optional_number(&at("grants.maxTasksPerRun"), self.grants.max_tasks_per_run, MAX_TASKS_PER_RUN));
         note(found, optional_number(&at("grants.maxAttempts"), self.grants.max_attempts, MAX_ATTEMPTS));
+        note(found, allowed(&at("grants.skills"), self.grants.skills.as_deref(), (SKILLS_MAX, SKILL_KEY), is_skill_key, "技能编号无效"));
+        note(
+            found,
+            allowed(&at("grants.mcpTools"), self.grants.mcp_tools.as_deref(), (MCP_TOOLS_MAX, MCP_TOOL), is_tool_name, "工具名无效"),
+        );
         note(found, text(&at("duties.summary"), &mut self.duties.summary, DUTY_SUMMARY));
         note(found, at_most(&at("duties.items"), self.duties.items.len(), DUTY_ITEMS_MAX));
         for (i, item) in self.duties.items.iter_mut().enumerate() {
@@ -404,6 +448,11 @@ fn reporting_cycles(members: &[Member]) -> Vec<usize> {
 }
 
 impl Draft {
+    /// The member holds a position that is not there (only after an edit by hand); such a draft cannot be saved.
+    pub fn is_lost(&self, member: &Member) -> bool {
+        member.position_id.as_ref().is_some_and(|id| !self.positions.iter().any(|p| p.id == *id))
+    }
+
     /// Checks everything and leaves the draft as it is stored: texts trimmed, positions and
     /// departments by `sortOrder` and id, members by id. The first fault, if there is one; paths in a
     /// refusal name the order given.

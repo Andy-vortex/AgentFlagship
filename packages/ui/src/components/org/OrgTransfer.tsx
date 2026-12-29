@@ -11,8 +11,10 @@ import {
 } from './orgImport.ts';
 import { NOTHING_ACCEPTED, PAY_TEXT, acceptedRows, heldText, payCount, withPay } from './orgPay.ts';
 import { ORG_TEXT } from './orgText.ts';
+import { doubtText } from './doubtText.ts';
 import { PaySection, Warned } from './PaySection';
 import { Refused } from './Refused';
+import { ReadAgain } from './WriteDoubt';
 
 const button = 'h-7 px-3 rounded-md text-ao-body text-ao-primary ao-btn cursor-pointer disabled:cursor-not-allowed disabled:opacity-50';
 
@@ -42,9 +44,11 @@ export const OrgTransfer: React.FC<{
   /** Unsaved edits: they are neither exported nor compared with, so both wait. */
   dirty: boolean;
   nameOf: (agentId: string) => string;
-  /** `changed`: whether anything is stored now that was not before. */
-  onImported: (changed: boolean) => void;
-}> = ({ enforced, dirty, nameOf, onImported }) => {
+  /** About to be sent; the page has no unsaved edits. */
+  onImporting?: () => void;
+  /** After a yes. `changed`: whether anything is stored now that was not before; `enforced`: whether the limits hold after it, as the answer says. */
+  onImported: (changed: boolean, enforced: boolean) => void;
+}> = ({ enforced, dirty, nameOf, onImporting, onImported }) => {
   const check = useOrgStore((s) => s.check);
   const importFile = useOrgStore((s) => s.importFile);
   const input = useRef<HTMLInputElement>(null);
@@ -54,7 +58,9 @@ export const OrgTransfer: React.FC<{
   const dirtyNow = useRef(dirty);
   useLayoutEffect(() => { dirtyNow.current = dirty; });
   const [members, setMembers] = useState(true);
-  const [busy, setBusy] = useState(false);
+  const [working, setBusy] = useState(false);
+  const writing = useOrgStore((s) => s.writing !== null);
+  const busy = working || writing;
   const [refused, setRefused] = useState<Refusal | null>(null);
   const setProblem = (text: string | null) => setRefused(text === null ? null : plainRefusal(text));
   const [pending, setPending] = useState<Pending | null>(null);
@@ -92,8 +98,9 @@ export const OrgTransfer: React.FC<{
     if (!outcome) return setPending({ ...held, problem: plainRefusal('没有导入：页面上有没保存的改动。先关掉这个窗口，保存或放弃改动，再来导入。') });
     if (outcome.ok) {
       setPending(null);
+      if (outcome.reread) return;
       // The kernel raises the revision with every change, and only then.
-      return onImported(outcome.org.revision !== held.check.revision);
+      return onImported(outcome.org.revision !== held.check.revision, outcome.org.enforced);
     }
     if (outcome.reason === 'conflict') {
       // What was read is no longer what would happen: compare again and ask again.
@@ -101,6 +108,8 @@ export const OrgTransfer: React.FC<{
       if (again.ok) return setPending({ ...held, preview: ++previews.current, check: again.value, problem: plainRefusal('没有导入：组织架构刚在别处被改过。下面是重新核对的结果，请再看一遍。') });
       return setPending({ ...held, problem: notImported('checkOrgFile', again.error, nameOf) });
     }
+    // What is known of it is told in the dialog, and on the page behind it.
+    if (outcome.reason === 'failed' && outcome.unanswered) return setPending({ ...held, problem: null });
     const error: OrgApiError = outcome.reason === 'failed'
       ? { kind: 'failed', code: outcome.error.code ?? null, error: outcome.error, path: outcome.path, problems: outcome.problems }
       : { kind: 'unavailable' };
@@ -129,7 +138,7 @@ export const OrgTransfer: React.FC<{
       </div>
       {dirty && <p className="mt-1 text-ao-caption text-ao-muted">先保存或放弃改动，再来导出或导入。</p>}
       {refused && <Refused refusal={refused} testId="org-transfer-problem" className="mt-2" />}
-      <ImportDialog pending={pending} opener={importButton} enforced={enforced} busy={busy} nameOf={nameOf} onClose={() => { if (!busy) setPending(null); }} onConfirm={onConfirm} />
+      <ImportDialog pending={pending} opener={importButton} enforced={enforced} busy={busy} nameOf={nameOf} onClose={() => { if (!busy) setPending(null); }} onStored={() => setPending(null)} onConfirm={(held, yes) => { if (!dirty) onImporting?.(); return onConfirm(held, yes); }} />
     </section>
   );
 };
@@ -140,6 +149,8 @@ interface ImportDialogProps {
   busy: boolean;
   nameOf: (agentId: string) => string;
   onClose: () => void;
+  /** Reading it again showed that it is stored; the page says so. */
+  onStored: () => void;
   onConfirm: (held: Pending, acceptPay: OrgPayRow[]) => Promise<void>;
 }
 
@@ -158,7 +169,7 @@ const ImportDialog: React.FC<ImportDialogProps & { opener: RefObject<HTMLElement
   );
 };
 
-const ImportBody: React.FC<ImportDialogProps & { pending: Pending; titleId: string }> = ({ pending, titleId, enforced, busy, nameOf, onClose, onConfirm }) => {
+const ImportBody: React.FC<ImportDialogProps & { pending: Pending; titleId: string }> = ({ pending, titleId, enforced, busy, nameOf, onClose, onStored, onConfirm }) => {
   const [seen, setSeen] = useState({ duties: false, permissions: false });
   // Salary multipliers: row by row, and none is accepted for the user.
   const [accepted, setAccepted] = useState(NOTHING_ACCEPTED);
@@ -166,9 +177,13 @@ const ImportBody: React.FC<ImportDialogProps & { pending: Pending; titleId: stri
   const list = useRef<HTMLDivElement>(null);
   // A comparison that takes the place of another took the focused control away: start at its text, never at a button.
   useEffect(() => { list.current?.focus({ preventScroll: true }); }, []);
-  const { changes, pay, diagnostics } = pending.check;
+  const { changes, pay, diagnostics, renamedMembers: renamed = [] } = pending.check;
   const ask = toConfirm(changes, pay);
   const listed = short ? markedOnly(changes) : changes;
+  const doubt = useOrgStore((s) => (s.doubt?.kind === 'import' ? s.doubt : null));
+  const writing = useOrgStore((s) => s.writing);
+  const said = doubt && doubt.now !== 'stored' ? doubtText({ ...doubt, now: doubt.now }, false) : null;
+  const problem = pending.problem ?? (said && plainRefusal(`${said.headline}${said.hint}`));
   const ready = mayImport(pending.check, seen, accepted, enforced);
   const tick = (key: 'duties' | 'permissions', text: string) => (
     <label className="flex items-start gap-2 text-ao-body text-ao-primary cursor-pointer">
@@ -188,6 +203,12 @@ const ImportBody: React.FC<ImportDialogProps & { pending: Pending; titleId: stri
           <Info className="mt-0.5 w-3.5 h-3.5 text-ao-accent shrink-0" aria-hidden="true" />
           <span>{enforcementText(enforced)}</span>
         </p>
+        {renamed.length > 0 && (
+          <p data-testid="org-import-renamed" className="flex items-start gap-1.5 text-ao-body text-ao-secondary">
+            <Info className="mt-0.5 w-3.5 h-3.5 text-ao-muted shrink-0" aria-hidden="true" />
+            <span className="min-w-0 break-words">{ORG_TEXT.importRenamed(renamed.map((r) => `「${r.from.trim()}」（${nameOf(r.to)}）`))}</span>
+          </p>
+        )}
         {ask.wider > 0 && (
           <label className="flex items-start gap-2 text-ao-body text-ao-secondary cursor-pointer">
             <input
@@ -197,7 +218,7 @@ const ImportBody: React.FC<ImportDialogProps & { pending: Pending; titleId: stri
             {short ? `只看标出的 ${ask.wider} 处（其余改动没有显示，导入时一样会改）` : `只看标出的 ${ask.wider} 处`}
           </label>
         )}
-        {pending.problem && <Refused refusal={pending.problem} testId="org-import-problem" bounded />}
+        {problem && <Refused refusal={problem} testId="org-import-problem" bounded />}
       </div>
       <div
         ref={list} role="region" aria-label="将要改动的内容" data-autofocus="" data-testid="org-import-changes"
@@ -238,12 +259,15 @@ const ImportBody: React.FC<ImportDialogProps & { pending: Pending; titleId: stri
         {pay.length > 0 && <p data-testid="org-import-pay-count" className="text-ao-body text-ao-secondary">{payCount(pay, accepted)}</p>}
         <div className="flex justify-end gap-2">
           <button type="button" data-testid="org-import-cancel" disabled={busy} onClick={onClose} className={button}>不导入</button>
-          <button
-            type="button" data-testid="org-import-confirm" disabled={!ready || busy} onClick={() => void onConfirm(pending, acceptedRows(pay, accepted))}
-            className="h-7 px-3 rounded-md text-ao-body font-medium ao-btn-primary cursor-pointer disabled:cursor-not-allowed"
-          >
-            {busy ? '正在导入…' : '确认导入'}
-          </button>
+          {/* Not known to be imported or not: first it is read again. */}
+          {doubt?.now === 'unknown' ? <ReadAgain testId="org-import-read" onStored={onStored} /> : (
+            <button
+              type="button" data-testid="org-import-confirm" disabled={!ready || busy} onClick={() => void onConfirm(pending, acceptedRows(pay, accepted))}
+              className="h-7 px-3 rounded-md text-ao-body font-medium ao-btn-primary cursor-pointer disabled:cursor-not-allowed"
+            >
+              {writing === 'reading' ? '正在重新读取…' : busy ? '正在导入…' : '确认导入'}
+            </button>
+          )}
         </div>
       </div>
     </>

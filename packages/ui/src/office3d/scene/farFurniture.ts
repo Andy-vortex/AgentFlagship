@@ -4,6 +4,7 @@
 // moves in both. The shadow is always that of the whole thing. Pure but for the mesh hooks;
 // test/office3d/farFurniture.test.ts.
 import * as THREE from 'three';
+import { Facing, faceBy, type Living } from './facing.ts';
 import { colourCells } from './leanMesh.ts';
 import { simplifiedIndex } from './simplify.ts';
 import { DOWN_DEG } from './unseen.ts';
@@ -53,25 +54,30 @@ export interface FarView {
 
 /**
  * Lets `mesh`, whose geometry is one of its own, draw `far` until the camera is near one of its pieces. Call it once the
- * geometry's own list is final (unseen.ts sorts it): the simple version goes in front of that.
+ * geometry's own list is final (unseen.ts sorts it): the simple version goes in front of that. Of either, only what looks
+ * at the camera is drawn (facing.ts); `living`: the corners that move.
  */
-export function drawFarOrFull(mesh: THREE.Mesh, far: FarView): void {
+export function drawFarOrFull(mesh: THREE.InstancedMesh, far: FarView, living: readonly Living[] = []): void {
   const { geometry } = mesh;
   const own = geometry.index;
   if (!own) return;
   const simple = far.index.length;
   const full = Math.min(own.count, geometry.drawRange.count);
   geometry.setIndex([...far.index, ...own.array]);
+  const [SIMPLE, FULL] = [0, 1];
+  const stretches = [{ start: 0, count: simple }, { start: simple, count: full }];
+  const facing = new Facing(mesh, stretches, living);
+  faceBy(mesh, facing);
   let near = false;
-  const picture = () => (near ? geometry.setDrawRange(simple, full) : geometry.setDrawRange(0, simple));
-  picture();
+  const whole = () => { const { start, count } = stretches[near ? FULL : SIMPLE]; geometry.setDrawRange(start, count); };
+  whole();
   const eye = new THREE.Vector3();
   mesh.onBeforeRender = (_renderer, _scene, camera) => {
     eye.setFromMatrixPosition(camera.matrixWorld);
     const reach = FULL_WITHIN * (near ? STAY : 1);
     near = far.places.some(p => p.distanceTo(eye) < reach);
-    picture();
+    facing.cut(near ? FULL : SIMPLE, camera);
   };
   mesh.onBeforeShadow = () => geometry.setDrawRange(simple, own.count);
-  mesh.onAfterShadow = picture;
+  mesh.onAfterShadow = whole;
 }

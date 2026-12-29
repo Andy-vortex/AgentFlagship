@@ -25,6 +25,7 @@ use std::sync::{Condvar, Mutex};
 
 use serde_json::{Value, json};
 
+use super::evidence_tests::{Evidence, evidence, forget, report};
 use super::journal::{self, Away, Direction, Journal, JournalOp, JournalState, OpKind, OpStatus, Phase, blob_id_bytes};
 use super::publish::{Fate, Place, settle_journals};
 use super::registry::{LocalProject, Status};
@@ -378,6 +379,7 @@ impl Bench {
             left: Vec::new(),
             away: Away::default(),
             end: None,
+            traits: Default::default(),
         };
         let name = |digit: &str, ext: &str| format!(".agentoffice-{}{ext}", digit.repeat(32));
         let z = JournalOp {
@@ -461,6 +463,14 @@ impl Bench {
             scene.hears(said, open);
         }
         (scene.wrong, said)
+    }
+}
+
+impl Bench {
+    /// What there is to see after a combination that went wrong.
+    fn evidence(&self, at: std::time::Duration) -> Evidence {
+        let folders = ["data/journal", "data/history", "root"].map(|dir| self.base.join(dir));
+        evidence(at, &self.base, &folders.each_ref().map(PathBuf::as_path))
     }
 }
 
@@ -630,7 +640,7 @@ impl Scene<'_> {
         let mut old_at: HashSet<String> = HashSet::new();
         let mut lost: HashSet<String> = HashSet::new();
         let (mut theirs_away, mut ours_away) = (false, Vec::new());
-        let (mut all_back, mut all_but, mut not_back) = (false, false, false);
+        let (mut all_back, mut all_but, mut not_back, mut rest) = (false, false, false, false);
         let said_all = said.replace("写回停在了半路：", "写回停在了半路。");
         for sentence in said_all.split(['。', '；']).map(str::trim).filter(|s| !s.is_empty()) {
             let mut odd = None;
@@ -651,12 +661,19 @@ impl Scene<'_> {
                     named.insert(rel);
                 }
             };
-            if what.ends_with("已经写进去的都恢复了原样，没有写回") {
+            if what.ends_with(&format!("已经写进去的，内容都恢复成写回之前的了{}，没有写回", super::receipt::NOT_KEPT))
+            {
                 if what.contains("除了下面点名的文件") { all_but = true } else { all_back = true }
-            } else if what.contains("恢复了原样") || what.contains("保持原样") {
+            } else if what.contains("都恢复") || what.contains("原样") {
                 odd = Some("a sentence nobody knows about being as before");
             } else if what == "这些文件你在写回过程中改过，保留了你的内容" {
                 claim(&|s, rel| s.is_users(rel));
+            } else if what == "这些文件现在是成员写的版本" {
+                claim(&|s, rel| s.is_new(rel));
+            } else if what == "这些文件现在不在原来的位置" {
+                claim(&|s, rel| s.is_missing(rel) || rel == A && s.away());
+            } else if what == "这次写回要动的其他文件，内容都和写回之前一样" {
+                rest = true;
             } else if what == "这些文件写回没有动过，现在不在原来的位置" {
                 claim(&|s, rel| s.untouched(rel) && (s.is_missing(rel) || rel == A && s.away()));
             } else if what == "这些文件之前已经处理好了，现在不在原来的位置" {
@@ -784,6 +801,9 @@ impl Scene<'_> {
             if all_back && !old || !open && !old && !named.contains(rel) && self.was_there(rel) || all_but && new && !named.contains(rel) {
                 self.wrong.push(format!("I2: {rel} is not as before, and not named: {said}"));
             }
+            if (open && new || rest && seen && !old) && !named.contains(rel) {
+                self.wrong.push(format!("I2: {rel} is not as before, and nobody says so of what is not ended: {said}"));
+            }
             // I1 and I1b.
             if !self.was_there(rel) {
                 continue;
@@ -816,14 +836,18 @@ const FIXED: &[&str] = &[
     "写回中途出了问题，没有做完，过程都记下来了",
     "程序会先把没做完的接着理好",
     "重启本软件时也会",
-    "不想要这次的成果，就结束这一轮，程序会先把已经写进去的恢复原样",
+    "不想要这次的成果，就结束这一轮，程序会先把已经写进去的恢复成写回之前的内容",
     "请关掉正在用这些文件的程序",
+    "系统报的是",
     "没有读写权限的，请先加上权限",
+    "磁盘报错",
+    "程序数据所在的磁盘报错",
+    "请先看看那个磁盘满没满、有没有别的问题",
     "请把它放回原来的位置",
     "实在找不回来，可以在原处新建一个同名的空文件夹",
     "这一轮已经取消，写回停在了半路",
     "这一轮不再继续了，写回停在了半路",
-    "下次派工、刷新文件夹、写回、撤销或重启程序时，会先把写进去的恢复原样",
+    "下次派工、刷新文件夹、写回、撤销或重启程序时，会先把写进去的恢复成写回之前的内容",
     "上一次写回或撤销停在半路，还没收拾完",
     "请再试一次",
     "然后再试一次",
@@ -867,10 +891,12 @@ fn hold(kind: OpKind, by_rename: bool, state: JournalState) {
                 // Nobody pulls the plug here.
                 journal::NO_SYNC.set(true);
                 while let Some(combo) = all.get(next.fetch_add(1, Ordering::Relaxed)) {
-                    let found = on_a_bench(workers, |bench| bench.run(combo)).0;
-                    if !found.is_empty() {
-                        wrong.lock().unwrap().push((*combo, found));
-                    }
+                    let found = on_a_bench(workers, |bench| {
+                        forget();
+                        let found = bench.run(combo).0;
+                        (!found.is_empty()).then(|| (format!("{combo:?}"), found, bench.evidence(begun.elapsed())))
+                    });
+                    wrong.lock().unwrap().extend(found);
                 }
             });
         }
@@ -887,16 +913,7 @@ fn hold(kind: OpKind, by_rename: bool, state: JournalState) {
         wrong.len(),
         begun.elapsed()
     );
-    let mut shown: BTreeMap<String, (usize, String)> = BTreeMap::new();
-    for (combo, found) in &wrong {
-        for one in found {
-            let key: String = one.chars().take(60).collect();
-            let entry = shown.entry(key).or_insert_with(|| (0, format!("{combo:?}\n    {one}")));
-            entry.0 += 1;
-        }
-    }
-    let shown: Vec<String> = shown.into_values().map(|(n, first)| format!("{n} times, first {first}")).collect();
-    assert!(wrong.is_empty(), "{} of {} combinations are wrong:\n{}", wrong.len(), all.len(), shown.join("\n"));
+    assert!(wrong.is_empty(), "{} of {} combinations are wrong:\n{}", wrong.len(), all.len(), report(&wrong));
 }
 
 macro_rules! shards {
@@ -942,7 +959,7 @@ fn what_is_said_is_what_is_there() {
     };
     let backup = bench.place.history(ID).join("pre").join("0");
     let backup = backup.display();
-    let over = "这一轮不再继续了，写回停在了半路：除了下面点名的文件，已经写进去的都恢复了原样，没有写回。";
+    let over = "这一轮不再继续了，写回停在了半路：除了下面点名的文件，已经写进去的，内容都恢复成写回之前的了（内容以外的，如修改时间、单独设的访问规则、附加数据流或扩展属性、压缩标记，不一定还在），没有写回。";
     // The member's version made room, and may share its data with the other name.
     let twin = format!(
         "断电或拔盘留下了这些临时文件，它们可能和你的文件共用磁盘上的同一份数据，所以没有删：sub/{TMP}、sub/{RTMP}。请先给这个磁盘做一次“检查错误”，再自己删。"
@@ -983,7 +1000,7 @@ fn what_is_said_is_what_is_there() {
     for named in
         ["子文件夹“sub”不在原来的位置了", "这些文件跟着它不见了，还没恢复：sub/a.txt。", &format!("“sub/a.txt”的在“{}”", open.display())]
     {
-        assert!(said[0].contains(named) && !said[0].contains("保留了你的内容") && !said[0].contains("恢复了原样"), "{}", said[0]);
+        assert!(said[0].contains(named) && !said[0].contains("保留了你的内容") && !said[0].contains("都恢复"), "{}", said[0]);
     }
 }
 
@@ -1019,3 +1036,6 @@ fn a_journal_that_was_closed_too_early_is_noticed() {
         assert!(scene.wrong.iter().any(|wrong| wrong.starts_with(said)), "{what}: {:?}", scene.wrong);
     }
 }
+
+#[path = "small_model_fault_tests.rs"]
+mod faults;

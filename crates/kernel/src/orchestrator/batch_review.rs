@@ -18,6 +18,7 @@ use crate::local::publish::{self, Landing};
 use crate::local::settle;
 use crate::local::work::LOCAL_FOLDER;
 use crate::org::effective::Applied;
+use crate::org::supervise;
 use crate::server::Shared;
 use crate::{consent, util};
 
@@ -275,17 +276,29 @@ pub(super) async fn current_checks(state: &Shared, key: &str) -> Vec<String> {
 /// Only ever one more reason to stop: `delivery::independent` and the consents are asked as before.
 async fn org_refusal(state: &Shared, run: &Run, reviewer_name: &str) -> Option<(&'static str, String)> {
     let (run_id, reviewer, attempts) = (run.run_id.clone(), run.supervisor_id.clone(), run.attempts());
+    let (st, name) = (state.clone(), reviewer_name.to_string());
     let asked = state
         .db
         .call(move |conn| {
             let stored = super::runs::get_run(conn, &run_id)?.unwrap_or(Value::Null);
+            let org = Applied::for_run(conn, &stored)?;
+            if !org.in_force() {
+                return Ok(None);
+            }
+            let agents = st.agents_in(conn, None)?;
+            // The session may name its supervisor in another spelling than the seat does.
+            let reviewer = supervise::member(&agents, &reviewer);
             let executors: Vec<&str> = attempts.iter().filter_map(|a| a["agentId"].as_str()).collect();
-            Ok(Applied::for_run(conn, &stored)?.may_review(&reviewer, &executors))
+            let everybody: Vec<&str> = [reviewer].into_iter().chain(executors.iter().copied()).collect();
+            if let Some(why) = supervise::held_up(&org, &agents, &everybody) {
+                return Ok(Some(("INSUFFICIENT_EVIDENCE", why)));
+            }
+            let refused = org.may_review(reviewer, &executors).err();
+            Ok(refused.map(|r| (r.code.as_str(), r.naming(|id| supervise::name_of(&agents, id)).message(&name))))
         })
         .await;
     match asked {
-        Ok(Ok(())) => None,
-        Ok(Err(refusal)) => Some((refusal.code.as_str(), refusal.message(reviewer_name))),
+        Ok(answer) => answer,
         Err(e) => {
             crate::logging::error("REVIEW", "核对不了组织架构的规定", json!({"error": e.message}));
             // Only a conflict's text is meant for the user.
