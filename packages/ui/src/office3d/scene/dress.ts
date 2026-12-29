@@ -8,20 +8,25 @@
 // resources are reference counted and disposed when the last wearer goes, so an unmounted scene keeps nothing.
 // No React here (scene/Accessories.tsx has the components); test/office3d/accessories.test.ts.
 import * as THREE from 'three';
-import { lookupAsset, paletteColor, skinToneOf, type AccessoryModel, type Appearance, type AppearanceEntry, type HandShape, type SkinTone, type WearableShape } from '../logic/appearance.ts';
+import type { MemberAid } from '@agent-office/shared';
+import { clothOf, lookupAsset, skinToneOf, type AccessoryModel, type Appearance, type AppearanceEntry, type HandShape, type SkinTone, type WearableShape } from '../logic/appearance.ts';
+import { isHandAid } from '../logic/aids.ts';
 import type { Detail } from '../logic/detail.ts';
+import { MAX_HANDOFFS } from '../logic/handoff.ts';
 import { SEAT_Y, type Spot } from '../logic/layout.ts';
 import { easeInOutSine } from '../logic/motion.ts';
 import { CHARACTER_MODELS, type CharacterModel } from '../logic/profile.ts';
-import { handParts, mergeParts, modelPart, ornamentParts, wearableParts, type Part } from './accessoryShapes.ts';
+import { handParts, mergeParts, modelPart, ornamentParts, part, wearableParts, type Part } from './accessoryShapes.ts';
+import type { AidFit, AidPlace } from './aids.ts';
 import { farHandParts, farOrnamentParts, farWearableParts } from './farShapes.ts';
+import { hang, type Hanging } from './hanging.ts';
 import { SKULL_Y, type HeadCover } from './hiddenPieces.ts';
 import { DESK_TOP } from './instancing.ts';
 import { wornMaterial } from './materials.ts';
 import { cutMesh } from './meshCuts.ts';
 import type { ModelCache } from './modelCache.ts';
 import { dressBody } from './palette.ts';
-import { HOLD_TURN, type HoldingArm } from './personMotion.ts';
+import { HOLD_TURN, aidSwing, type HoldingArm } from './personMotion.ts';
 import { acquireGeometry, releaseGeometry, sharedGeometryCount } from './sharedGeometry.ts';
 
 // ---- Shared material and geometry, reference counted --------------------------------------------
@@ -240,6 +245,16 @@ export function keepHeld(item: HeldItem, arm: HoldingArm, owner: THREE.Object3D,
   item.follow(owner);
 }
 
+/**
+ * Each frame, for a cane or a crutch: in the left hand on the way and while standing, the arm on it and swinging along
+ * with the steps; sitting, it is put aside (against the desk, or beside the knees) and the arm is free.
+ */
+export function keepAid(worn: Pick<WornAid, 'place'> | null, aid: MemberAid, arm: Pick<HoldingArm, 'apply'>, spot: Pick<Spot, 'kind' | 'pose'>, { walking, swing, elapsed }: { walking: boolean; swing: boolean; elapsed: number }): void {
+  const seated = !walking && spot.pose === 'sit';
+  worn?.place(!seated ? 'use' : spot.kind === 'desk' ? 'desk' : 'knees');
+  if (!seated) arm.apply(1, aidSwing(aid, walking && swing, elapsed), true);
+}
+
 /** Gives a cloned character of `model` the thing `assetKey` to hold; null when it is not one or the model has no arm bone. */
 export function holdInHand(root: THREE.Object3D, model: string, assetKey: string | null, detail: Detail = 'near'): { item: HeldItem; undo: () => void } | null {
   const entry = lookupAsset(assetKey, 'hand');
@@ -263,6 +278,60 @@ export function holdInHand(root: THREE.Object3D, model: string, assetKey: string
   };
 }
 
+/** The folder of a hand-over: upright in the hand that is held out (`holding-*` clips), in the arm's own frame. */
+const FOLDER_COLOR = '#f2b84b';
+const FOLDER_SIZE = [0.13, 0.17, 0.02] as const;
+
+const FOLDER = {
+  name: 'ao-folder', capacity: MAX_HANDOFFS, geometry: () => mergeParts([part(new THREE.BoxGeometry(...FOLDER_SIZE), FOLDER_COLOR)]),
+} as const;
+
+/** A folder to carry over, on `arm`, the arm bone of somebody in `scene`: all of them are one draw call (scene/hanging.ts). */
+export function hangFolder(scene: THREE.Object3D, arm: THREE.Object3D): Hanging {
+  return hang(scene, FOLDER, arm);
+}
+
+// ---- An aid ---------------------------------------------------------------------------------------
+
+/** The aid of one person, part of the body mesh (scene/bodyParts.ts). A held one can be put aside and taken up again. */
+export class WornAid {
+  readonly aid: MemberAid;
+  private readonly body: THREE.SkinnedMesh;
+  private readonly model: string;
+  private readonly fit: AidFit;
+  private at: AidPlace;
+  private undo: () => void;
+
+  constructor(body: THREE.SkinnedMesh, model: string, aid: MemberAid, at: AidPlace, fit: AidFit) {
+    this.body = body;
+    this.fit = fit;
+    this.model = model;
+    this.aid = aid;
+    this.at = at;
+    this.undo = cutMesh(body, { aid: { aid, aidPlace: at, aidFit: fit, model } });
+  }
+
+  /** Cheap when nothing changes. */
+  place(at: AidPlace): void {
+    if (at === this.at || !isHandAid(this.aid)) return;
+    this.at = at;
+    // Takes the place of the cut before it: one mesh has one aid.
+    this.undo = cutMesh(this.body, { aid: { aid: this.aid, aidPlace: at, aidFit: this.fit, model: this.model } });
+  }
+
+  remove(): void {
+    this.undo();
+  }
+}
+
+/** Gives a cloned character of `model` its aid; null without one. After dressPerson, so the body has what the outfit adds. */
+export function giveAid(root: THREE.Object3D, model: string, aid: MemberAid | null, at: AidPlace = 'use'): WornAid | null {
+  const body = aid ? skinnedMesh(root, /body/i) : null;
+  const { position, scale } = root;
+  const fit: AidFit = { scale: [scale.x, scale.y, scale.z], x: position.x, z: position.z };
+  return body && aid ? new WornAid(body, model, aid, isHandAid(aid) ? at : 'use', fit) : null;
+}
+
 // ---- One person -----------------------------------------------------------------------------------
 
 function isCharacterModel(model: string): model is CharacterModel {
@@ -276,13 +345,17 @@ function isCharacterModel(model: string): model is CharacterModel {
 export function dressPerson(
   root: THREE.Object3D, model: string, look: Pick<Appearance, 'top' | 'bottom' | 'head' | 'face'>, loaded: AccessoryParts = {}, detail: Detail = 'near',
 ): () => void {
-  const top = paletteColor(look.top, 'top');
-  const bottom = paletteColor(look.bottom, 'bottom');
+  const top = clothOf(look.top, 'top');
+  const bottom = clothOf(look.bottom, 'bottom');
   const outfit = isCharacterModel(model) && top && bottom ? dressBody(root, model, top, bottom) : null;
   const simple = detail === 'far' ? [/head/i, /body/i].map(name => skinnedMesh(root, name)).map(mesh => (mesh ? cutMesh(mesh, { far: true }) : null)) : [];
+  const shirt = lookupAsset(look.top, 'top');
+  const body = outfit && shirt?.kind === 'palette' && shirt.cut === 'hoodie' ? skinnedMesh(root, /body/i) : null;
+  const hoodie = body ? cutMesh(body, { hoodie: true }) : null;
   const worn = wearOnHead(root, look.head, look.face, loaded, { model, detail });
   return () => {
     worn?.();
+    hoodie?.();
     for (const undo of simple) undo?.();
     outfit?.undo();
   };

@@ -54,6 +54,15 @@ const EXPECTED: Readonly<Record<VoiceKind, Readonly<Record<TonePreset, string>>>
     calm: '{title}出错了，等你来看',
     energetic: '{title}出错啦！等你来看看！',
   },
+  done: {
+    default: '{title}做完了',
+    warm: '{title}做好啦～',
+    concise: '{title}，做完',
+    humorous: '{title}收工，给自己鼓个掌',
+    formal: '{title}已完成',
+    calm: '{title}做完了，歇口气',
+    energetic: '{title}做完啦！耶！',
+  },
   approval: {
     default: '方案等你确认',
     warm: '方案写好啦，等你点头～',
@@ -139,7 +148,7 @@ const EXPECTED: Readonly<Record<VoiceKind, Readonly<Record<TonePreset, string>>>
 
 test('voice: every occasion has a line in each of the seven tones', () => {
   const kinds = Object.keys(TEMPLATES) as VoiceKind[];
-  assert.equal(kinds.length, 13);
+  assert.equal(kinds.length, 14);
   assert.ok(kinds.includes('salary'));
   let total = 0;
   for (const kind of kinds) {
@@ -151,7 +160,7 @@ test('voice: every occasion has a line in each of the seven tones', () => {
       total += 1;
     }
   }
-  assert.equal(total, 91);
+  assert.equal(total, 98);
 });
 
 test('voice: the lines are exactly the ones in the brief', () => {
