@@ -293,10 +293,10 @@ impl Commit {
         Ok(Commit(all))
     }
 
-    /// What of `entries` the commit does not have like this, judged without reading files; and the files that have to be
-    /// read. The `.git` at the top is none of the member's files; `look` has asked it. What is in `named`, by itself or
+    /// What of `entries` the commit does not have like this, judged without reading files; what of the commit nobody can
+    /// tell whether it is there; and the files that have to be read. The `.git` at the top is none of the member's files; `look` has asked it. What is in `named`, by itself or
     /// with a folder (`folder/`), was told already.
-    fn lacks(&self, entries: &Entries, named: &HashSet<String>) -> (Vec<String>, Vec<String>) {
+    fn lacks(&self, entries: &Entries, named: &HashSet<String>) -> (Vec<String>, Option<String>, Vec<String>) {
         let told = |name: &str| named.contains(name) || name.match_indices('/').any(|(at, _)| named.contains(&name[..=at]));
         let (mut below, mut other, mut read) = (Vec::new(), Vec::new(), Vec::new());
         for (name, stamp) in entries.iter().filter(|(name, stamp)| *name != ".git" && stamp.is != Is::Unread) {
@@ -332,9 +332,10 @@ impl Commit {
             ("子模块或嵌套的 git 仓库的文件夹里有东西，git 不会替它担保", below),
             ("有提交里没有的文件，或者类型和提交里的不一样", other),
             ("提交里有的文件，磁盘上没有了", gone),
-            ("提交里有的文件，所在的文件夹读不了，不知道还在不在", hidden),
         ];
-        (all.iter().filter(|(_, names)| !names.is_empty()).map(|(what, names)| format!("{what}：{}", some(names))).collect(), read)
+        let found = all.iter().filter(|(_, names)| !names.is_empty()).map(|(what, names)| format!("{what}：{}", some(names)));
+        let unsure = || format!("提交里有的文件，所在的文件夹读不了，不知道还在不在：{}", some(&hidden));
+        (found.collect(), (!hidden.is_empty()).then(unsure), read)
     }
 
     /// Those of the files and links `names` whose content is not the one the commit has. Every one of them is read.
@@ -400,13 +401,18 @@ async fn unlike<'a>(dir: &Path, git_dir: &Path, files: &[(&'a str, &'a str)], ra
 }
 
 /// What the work tree `dir` has that its `HEAD` does not, by going through `entries`, which is all of it, but for what
-/// is `named` already.
-pub(super) async fn beyond_head(dir: &Path, git_dir: &Path, entries: &Arc<Entries>, named: HashSet<String>) -> Result<Vec<String>, String> {
+/// is `named` already; and what nobody can tell of it.
+pub(super) async fn beyond_head(
+    dir: &Path,
+    git_dir: &Path,
+    entries: &Arc<Entries>,
+    named: HashSet<String>,
+) -> Result<(Vec<String>, Option<String>), String> {
     let (commit, entries) = (Arc::new(Commit::head(dir, git_dir).await?), entries.clone());
     let had = commit.clone();
-    let (mut found, read) = aside(move |_| had.lacks(&entries, &named)).await?;
+    let (mut found, unsure, read) = aside(move |_| had.lacks(&entries, &named)).await?;
     found.extend(commit.differs(dir, git_dir, &read).await?);
-    Ok(found)
+    Ok((found, unsure))
 }
 
 /// The folders of `common/worktrees` that are registered for the work tree `dir`.

@@ -965,6 +965,22 @@ async fn a_repository_above_the_project_does_not_answer_for_a_conversation() {
     }
 }
 
+/// Nor is it said that there is no branch when git says nothing of the project, or when nobody knows where the member was
+/// registered, so that the answer may be one of another repository.
+#[tokio::test]
+async fn a_branch_nobody_can_tell_of_is_not_left_out() {
+    let at = Route::new("wd-unsure").await;
+    let dir = at.member("t1").await;
+    let known = item(&dir);
+    assert!(branch_of(&known).await.unwrap().is_some());
+    let unknown = Item { path: dir.clone(), repository: Some(at.ws.to_path_buf()), registration: None };
+    let said = branch_of(&unknown).await.unwrap_err();
+    assert!(said.contains("没能确认分支 agentoffice/t1 还在不在"), "{said}");
+    fs::write(at.ws.join(".git/config"), "[core\n").unwrap();
+    let said = branch_of(&known).await.unwrap_err();
+    assert!(said.contains("没能确认分支 agentoffice/t1 还在不在"), "{said}");
+}
+
 /// A project that is a folder of a repository has no git folder of its own, and nothing is wrong with that: its members go
 /// with the conversation, and when nothing is registered any more nothing is said to be.
 #[tokio::test]

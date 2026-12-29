@@ -642,7 +642,10 @@ pub async fn look(item: &Item) -> Report {
                 report.note(told);
                 // That there is nothing git does not name only the disk can say.
                 match disk::beyond_head(dir, &git_dir, &files.all, named).await {
-                    Ok(more) => report.lost.extend(more),
+                    Ok((more, unsure)) => {
+                        report.lost.extend(more);
+                        report.unclear.extend(unsure);
+                    }
                     Err(why) => report.unclear.push(why),
                 }
             }

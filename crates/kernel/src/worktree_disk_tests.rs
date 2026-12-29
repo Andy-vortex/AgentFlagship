@@ -326,6 +326,21 @@ async fn what_the_walk_cannot_read_is_told_and_links_are_not_followed() {
         assert!(seen.all.contains_key("shut/work.txt") && seen.unclear.iter().any(|why| why.contains("shut/work.txt")), "{seen:?}");
     }
 
+    // Of what the commit has in it nobody knows whether it is there. That is not lost for sure.
+    let place = Place::new("wd-hidden").await;
+    let dir_of = place.member("t1").await;
+    put(dir_of.join("shut/in.txt"), "x");
+    for args in [&["add", "-A"][..], &["commit", "-qm", "in"]] {
+        assert!(git(&dir_of, args).await.ok, "{args:?}");
+    }
+    let closed = shut(&dir_of.join("shut"), true);
+    let report = looked(&dir_of).await;
+    shut(&dir_of.join("shut"), false);
+    if closed {
+        let unsure = |said: &String| said.contains("不知道还在不在：shut/in.txt");
+        assert!(report.unclear.iter().any(unsure) && !report.lost.iter().any(unsure), "{report:?}");
+    }
+
     // The registrations of a repository that cannot be listed.
     fs::write(dir.join("worktrees"), "no folder").unwrap();
     assert!(registrations(&dir, &dir.join("t1")).is_err());
@@ -350,10 +365,10 @@ async fn a_git_folder_below_is_no_exception() {
     ));
     let unread = Stamp { is: Is::Unread, len: 0, written: None, id: [0; 3] };
     let hidden = "提交里有的文件，所在的文件夹读不了，不知道还在不在：";
-    let some = commit.lacks(&Entries::from([("a".to_string(), unread.clone())]), &HashSet::new()).0;
-    assert_eq!(some, ["提交里有的文件，磁盘上没有了：ab.txt".to_string(), format!("{hidden}a/b.txt")]);
-    let none = commit.lacks(&Entries::from([(String::new(), unread)]), &HashSet::new()).0;
-    assert!(none.len() == 1 && none[0].starts_with(hidden), "{none:?}");
+    let (gone, unsure, _) = commit.lacks(&Entries::from([("a".to_string(), unread.clone())]), &HashSet::new());
+    assert_eq!((gone, unsure), (vec!["提交里有的文件，磁盘上没有了：ab.txt".to_string()], Some(format!("{hidden}a/b.txt"))));
+    let (gone, unsure, _) = commit.lacks(&Entries::from([(String::new(), unread)]), &HashSet::new());
+    assert!(gone.is_empty() && unsure.as_ref().is_some_and(|said| said.starts_with(hidden)), "{gone:?} {unsure:?}");
     let commit = Commit::head(&dir, &dir.join(".git")).await.unwrap();
     // What git named already is not told twice.
     let named = HashSet::from(["a.txt".to_string()]);
