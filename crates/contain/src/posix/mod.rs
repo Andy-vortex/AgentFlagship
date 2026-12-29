@@ -27,10 +27,10 @@ use nix::errno::Errno;
 use nix::sys::signal::{self as nsig, Signal as NixSignal};
 use nix::unistd::Pid as NixPid;
 
-use crate::common::closing::{Row, Seen, Was, nobody_slipped};
+use crate::common::closing::{Closing, Row, Seen, Was, nobody_slipped};
 use crate::common::lineage::{Kin, Kinship, NoKinship};
 use crate::common::protocol::TreeSignal;
-use crate::common::scan::{Attribution, TokenRead, attribute, kin_by_token};
+use crate::common::scan::{Attribution, TokenRead, kin_by_token};
 use crate::common::stop::{LetGo, Reading};
 use crate::common::{DirUse, HowFound, Identity, IdentityStrength, Member, Pid, StartTime, Stop, Token, same_process};
 
@@ -495,53 +495,62 @@ pub(crate) fn stands(entry: &ProcEntry, table: &[ProcEntry]) -> bool {
 /// signalled is added to `stopped`, also when it fails in the end.
 #[cfg(not(target_os = "macos"))]
 pub fn stop_members(claim: &Claim, stopped: &mut Vec<Identity>) -> Result<usize, String> {
-    stop_within_limit(stopped, || {
+    stop_within_limit(stopped, |until| {
         let table = process_table()?;
         let found = collect_claims(&table.entries, claim, read_token);
         // Nothing here proves that somebody is a stranger (the shim can), so anybody new keeps the reading open.
-        Ok(standing(&table, found, stands, || nobody_new(table.seen(|_| Some(false)), |_| false)))
+        Ok(standing(&table, found, stands, || nobody_new(table.seen(|_| Some(false)), |_| false, Some(until))))
     })
 }
 
 /// `stop_members` with the evidence of descent that `lineage` has gathered ([`members_with`]).
 #[cfg(target_os = "macos")]
 pub fn stop_members_with(claim: &Claim, lineage: &crate::macos::Lineage, stopped: &mut Vec<Identity>) -> Result<usize, String> {
-    stop_within_limit(stopped, || {
+    stop_within_limit(stopped, |until| {
         let table = process_table()?;
         let mut descent = lineage.after_table();
         let found = collect_claims_with(&table.entries, claim, read_token, &mut descent);
         let strangers = found.strangers.clone();
-        Ok(standing(&table, found, stands, || closed_by_descent(&table, &strangers, &claim.tokens, claim.uid, &mut descent)))
+        Ok(standing(&table, found, stands, || closed_by_descent(&table, &strangers, claim, &mut descent, Some(until))))
     })
 }
 
 /// Only members are stopped; whoever cannot be attributed is not, and then the tree is not called stopped either.
-fn standing(table: &ProcTable, found: Claims, stands: impl Fn(&ProcEntry, &[ProcEntry]) -> bool, closed: impl FnOnce() -> bool) -> Reading {
+fn standing(
+    table: &ProcTable,
+    found: Claims,
+    stands: impl Fn(&ProcEntry, &[ProcEntry]) -> bool,
+    closed: impl FnOnce() -> Closing,
+) -> Reading {
     let stopped: HashSet<Pid> = table.entries.iter().filter(|e| stands(e, &table.entries)).map(|e| e.pid).collect();
     let members = found.members.iter().map(|m| (m.id, stopped.contains(&m.id.pid))).collect();
     Reading::new(members, table.unreadable == 0 && found.unattributed.is_empty(), closed)
 }
 
-/// [`nobody_slipped`] on the live system.
-pub(crate) fn nobody_new(seen: Seen, stranger: impl FnMut(&ProcEntry) -> bool) -> bool {
-    nobody_slipped(seen, sys::listed, sys::row, |e: &ProcEntry| e.start, stranger)
+/// [`nobody_slipped`] on the live system. No look is begun after `until`: whoever waits for the answer would give up.
+pub(crate) fn nobody_new(seen: Seen, stranger: impl FnMut(&ProcEntry) -> bool, until: Option<std::time::Instant>) -> Closing {
+    let again = || until.is_none_or(|until| std::time::Instant::now() < until);
+    nobody_slipped(seen, sys::listed, sys::row, |e: &ProcEntry| e.start, stranger, again)
 }
 
 /// Whether nobody who may be a member turned up since `table` was read and before now: everybody who did carries the
 /// token of another containment or is known to descend from somebody else. Take it when all in the table are judged;
-/// `strangers` are those of them who were proven to be somebody else's.
+/// `strangers` are those of them who were proven to be somebody else's. Of `claim` the group, the tokens and the user count;
+/// `until` as in [`nobody_new`].
 #[cfg(target_os = "macos")]
 pub(crate) fn closed_by_descent(
     table: &ProcTable,
     strangers: &HashSet<Pid>,
-    tokens: &[Token],
-    uid: Option<u32>,
+    claim: &Claim,
     descent: &mut dyn Kinship,
-) -> bool {
-    nobody_new(table.seen(|pid| Some(strangers.contains(&pid))), |e| {
-        let read = uid.is_none_or(|u| u == e.uid).then(|| TokenRead::from_result(read_token(e.pid)));
-        crate::common::scan::proven_stranger(read, |t| tokens.contains(t), || descent.kin(&e.identity()))
-    })
+    until: Option<std::time::Instant>,
+) -> Closing {
+    let stranger = |e: &ProcEntry| {
+        let joined = claim.group.is_some_and(|g| e.pgid == g || e.sid == Some(g));
+        let read = claim.uid.is_none_or(|u| u == e.uid).then(|| TokenRead::from_result(read_token(e.pid)));
+        crate::common::scan::proven_stranger(joined, read, |t| claim.tokens.contains(t), || descent.kin(&e.identity()))
+    };
+    nobody_new(table.seen(|pid| Some(strangers.contains(&pid))), stranger, until)
 }
 
 /// Lets go whoever is a member `now` or was `stopped` as one ([`crate::common::stop::let_go`]).
@@ -564,11 +573,15 @@ pub fn standing_of(ids: &[Identity]) -> io::Result<Vec<Pid>> {
     Ok(table.entries.iter().filter(|e| ids.contains(&e.identity()) && stands(e, &table.entries)).map(|e| e.pid).collect())
 }
 
-/// [`crate::common::stop::stop_tree`] with `SIGSTOP` and the clock; `stopped` as in `stop_members`.
-pub(crate) fn stop_within_limit(stopped: &mut Vec<Identity>, read: impl FnMut() -> io::Result<Reading>) -> Result<usize, String> {
+/// [`crate::common::stop::stop_tree`] with `SIGSTOP` and the clock; `stopped` as in `stop_members`. `read` is told when the
+/// time is up: it may read the table once after that, and not look at everybody again.
+pub(crate) fn stop_within_limit(
+    stopped: &mut Vec<Identity>,
+    mut read: impl FnMut(std::time::Instant) -> io::Result<Reading>,
+) -> Result<usize, String> {
     let deadline = std::time::Instant::now() + crate::common::PAUSE_LIMIT;
     crate::common::stop::stop_tree(
-        read,
+        || read(deadline),
         |ids| {
             stopped.extend_from_slice(ids);
             signal_all(ids, Signal::Stop).1
@@ -758,7 +771,7 @@ fn collect_claims(entries: &[ProcEntry], claim: &Claim, token_of: impl FnMut(Pid
     collect_claims_with(entries, claim, token_of, &mut NoKinship)
 }
 
-/// [`collect_claims`] with evidence of descent for the processes without our token ([`attribute`]). A member found by it is reported as [`HowFound::Subtree`].
+/// [`collect_claims`] with evidence of descent for the processes without our token ([`crate::common::scan::whose`]). A member found by it is reported as [`HowFound::Subtree`].
 pub fn collect_claims_with(
     entries: &[ProcEntry],
     claim: &Claim,
@@ -830,8 +843,10 @@ pub fn collect_claims_with(
     }
     for (e, read) in open {
         let id = e.identity();
-        let mut kin = None;
-        let whose = attribute(read, ours, || *kin.insert(kinship.kin(&id)));
+        let (whose, proven) = crate::common::scan::whose(read, ours, || kinship.kin(&id));
+        if proven {
+            out.strangers.insert(e.pid);
+        }
         match whose {
             Attribution::Ours => {
                 claimed.insert(e.pid);
@@ -840,11 +855,7 @@ pub fn collect_claims_with(
                 }
                 out.members.push(Member { id, how_found: HowFound::Subtree });
             }
-            Attribution::NotOurs => {
-                if crate::common::scan::proven_stranger(read, ours, || kin.unwrap_or(Kin::Unknown)) {
-                    out.strangers.insert(e.pid);
-                }
-            }
+            Attribution::NotOurs => {}
             Attribution::Unknown => {
                 if claim.adopted_by.is_none_or(|k| e.ppid == k) {
                     out.unattributed.push(id);
@@ -892,7 +903,7 @@ pub fn members_with(claim: &Claim, lineage: &crate::macos::Lineage) -> io::Resul
     let strangers = found.strangers.clone();
     let (members, complete) = judge_claims(&table, claim, found);
     // Of a list that names somebody it says nothing new: the tree is not gone.
-    let closed = !complete || !members.is_empty() || closed_by_descent(&table, &strangers, &claim.tokens, claim.uid, &mut descent);
+    let closed = !complete || !members.is_empty() || closed_by_descent(&table, &strangers, claim, &mut descent, None) == Closing::Closed;
     Ok((members, complete && closed))
 }
 
@@ -1096,6 +1107,22 @@ mod tests {
             ..ProcTable::default()
         };
         let claim = Claim { group: Some(300), tokens: vec![token], not_before: Some(StartTime(10)), uid: Some(1000), ..Claim::default() };
+        // Who had exited when asked for, and another user's process of which nothing is known, are not proven to be anybody's.
+        struct Says;
+        impl Kinship for Says {
+            fn learn(&mut self, _: &Identity, _: Kin) {}
+            fn kin(&mut self, id: &Identity) -> Kin {
+                if id.pid == 422 { Kin::Stranger } else { Kin::Unknown }
+            }
+        }
+        let others = [
+            entry(420, 1, 420, 420, 60),
+            ProcEntry { uid: 0, ..entry(421, 1, 421, 421, 60) },
+            ProcEntry { uid: 0, ..entry(422, 1, 422, 422, 60) },
+            entry(423, 1, 423, 423, 9), // older than the attempt
+        ];
+        let exited = |_| Err(io::Error::from_raw_os_error(libc::ESRCH));
+        assert_eq!(collect_claims_with(&others, &claim, exited, &mut Says).strangers, HashSet::from([422, 423]));
         // Withheld, and read but without a token: the same.
         for withheld in [true, false] {
             let read = |pid| match pid {
@@ -1144,7 +1171,7 @@ mod tests {
             let table = ProcTable { entries, ..ProcTable::default() };
             let withheld = |_| Err(io::Error::from(io::ErrorKind::PermissionDenied));
             let found = collect_claims_with(&table.entries, &claim, withheld, &mut Descent);
-            let reading = standing(&table, found, |e, _| e.stopped, || true);
+            let reading = standing(&table, found, |e, _| e.stopped, || Closing::Closed);
             assert_eq!(reading.members.iter().map(|(id, stands)| (id.pid, *stands)).collect::<Vec<_>>(), [(300, true), (410, false)]);
             assert_eq!(reading.complete, complete);
         }

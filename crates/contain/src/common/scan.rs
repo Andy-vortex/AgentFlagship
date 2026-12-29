@@ -7,6 +7,7 @@
 use std::collections::HashSet;
 use std::io;
 
+use super::closing::Closing;
 use super::identity::{Identity, Pid, StartTime};
 use super::lineage::{Kin, Kinship};
 use super::stop::Reading;
@@ -102,13 +103,23 @@ pub fn attribute(read: Option<TokenRead>, ours: impl Fn(&Token) -> bool, kin: im
 
 /// Whether a process that turned up while the others were judged is proven to be somebody else's. Stricter than
 /// [`attribute`]: one that has exited, or that another user runs, is not proven to be anybody's by that. Nobody is
-/// signalled for the answer; without proof the scan does not count.
-pub fn proven_stranger(read: Option<TokenRead>, ours: impl Fn(&Token) -> bool, kin: impl FnOnce() -> Kin) -> bool {
+/// signalled for the answer; without proof the scan does not count. `joined`: it is in our group or session, and whoever is
+/// there is a member, whatever else is known of it.
+pub fn proven_stranger(joined: bool, read: Option<TokenRead>, ours: impl Fn(&Token) -> bool, kin: impl FnOnce() -> Kin) -> bool {
     match read {
+        _ if joined => false,
         Some(TokenRead::Token(t)) if ours(&t) => false,
         Some(TokenRead::Token(_)) => matches!(kin(), Kin::Stranger | Kin::Unknown | Kin::NoRecord),
         _ => kin() == Kin::Stranger,
     }
+}
+
+/// [`attribute`], and whether it is also proven to be somebody else's: that it is not taken for ours is no proof.
+pub fn whose(read: Option<TokenRead>, ours: impl Fn(&Token) -> bool, kin: impl FnOnce() -> Kin) -> (Attribution, bool) {
+    let mut known = None;
+    let whose = attribute(read, &ours, || *known.insert(kin()));
+    let proven = whose == Attribution::NotOurs && proven_stranger(false, read, &ours, || known.unwrap_or(Kin::Unknown));
+    (whose, proven)
 }
 
 /// What a token read says about the descent of the process, for its children.
@@ -139,7 +150,7 @@ pub struct SubtreeScan {
 impl SubtreeScan {
     /// For [`super::stop::stop_tree`]; `stopped` are the processes that stand. Only members are ever signalled; with
     /// anybody about whom nothing is known the tree is not called stopped. `closed` as in [`Reading::new`].
-    pub fn reading(self, stopped: &HashSet<Pid>, closed: impl FnOnce() -> bool) -> Reading {
+    pub fn reading(self, stopped: &HashSet<Pid>, closed: impl FnOnce() -> Closing) -> Reading {
         Reading::new(self.members.into_iter().map(|id| (id, stopped.contains(&id.pid))).collect(), self.complete, closed)
     }
 }
@@ -212,9 +223,8 @@ pub fn scan_macos_subtree(
         let whose = match found {
             Found::Claimed => Attribution::Ours,
             Found::Open(read) => {
-                let mut kin = None;
-                let whose = attribute(read, ours, || *kin.insert(kinship.kin(&id)));
-                if whose == Attribution::NotOurs && proven_stranger(read, ours, || kin.unwrap_or(Kin::Unknown)) {
+                let (whose, proven) = whose(read, ours, || kinship.kin(&id));
+                if proven {
                     strangers.insert(id.pid);
                 }
                 whose
@@ -367,7 +377,7 @@ mod tests {
                 let stopped = std::cell::RefCell::new(HashSet::new());
                 let mut looks = 5;
                 let ended = crate::common::stop::stop_tree(
-                    || Ok(scan().reading(&stopped.borrow(), || true)),
+                    || Ok(scan().reading(&stopped.borrow(), || Closing::Closed)),
                     |ids| {
                         stopped.borrow_mut().extend(ids.iter().map(|id| id.pid));
                         0
@@ -497,6 +507,45 @@ mod tests {
             let got = confirmed_gone(|| left.next().map(|(pids, complete)| (pids.to_vec(), *complete)).expect("no more looks than that"));
             assert_eq!((got, looks.len() - left.len()), (said, taken), "{looks:?}");
         }
+    }
+
+    /// Whoever had exited when he was asked for, and another user's process of which nothing is known, are not taken for ours;
+    /// neither is proven to be somebody else's by that.
+    #[test]
+    fn not_to_be_ours_is_no_proof_of_being_somebody_elses() {
+        let [mine, other] = ["aa", "bb"].map(|byte| Token::parse(&byte.repeat(16)).unwrap());
+        let ours = |t: &Token| *t == mine;
+        let theirs = Some(TokenRead::Token(other));
+        for (read, kin, said) in [
+            (Some(TokenRead::Gone), Kin::Stranger, (Attribution::NotOurs, false)),
+            (Some(TokenRead::Error), Kin::Gone, (Attribution::NotOurs, false)),
+            (theirs, Kin::Gone, (Attribution::NotOurs, false)),
+            (None, Kin::Unknown, (Attribution::NotOurs, false)),
+            (None, Kin::Gone, (Attribution::NotOurs, false)),
+            (None, Kin::Stranger, (Attribution::NotOurs, true)),
+            (Some(TokenRead::Error), Kin::Stranger, (Attribution::NotOurs, true)),
+            (theirs, Kin::Unknown, (Attribution::NotOurs, true)),
+            (theirs, Kin::Ours, (Attribution::Ours, false)),
+            (Some(TokenRead::NoToken), Kin::Unknown, (Attribution::Unknown, false)),
+        ] {
+            assert_eq!(whose(read, ours, || kin), said, "{read:?}, {kin:?}");
+        }
+
+        struct Says(HashMap<Pid, Kin>);
+        impl Kinship for Says {
+            fn learn(&mut self, _: &Identity, _: Kin) {}
+            fn kin(&mut self, id: &Identity) -> Kin {
+                self.0[&id.pid]
+            }
+        }
+        let row = |pid, uid, start| ScanEntry { pid, ppid: 1, pgid: pid, sid: Some(pid), uid, start: StartTime(start), zombie: false };
+        // 5 is older than the containment; 6 exits before it is asked for; 7 and 8 are another user's; 9 is the user's own.
+        let rows = [row(5, 501, 10), row(6, 501, 30), row(7, 0, 30), row(8, 0, 30), row(9, 501, 30)];
+        let read = |pid| if pid == 6 { TokenRead::Gone } else { TokenRead::Error };
+        let mut says = Says(HashMap::from([(6, Kin::Gone), (7, Kin::Unknown), (8, Kin::Stranger), (9, Kin::Stranger)]));
+        let scan = super::scan_macos_subtree(&rows, 0, 99, 501, mine, Some(StartTime(20)), read, &mut says);
+        assert!(scan.complete && scan.members.is_empty(), "{scan:?}");
+        assert_eq!(scan.strangers, HashSet::from([5, 8, 9]));
     }
 
     /// A made-up Mac: the process table, what `KERN_PROCARGS2` gives for each process, and the

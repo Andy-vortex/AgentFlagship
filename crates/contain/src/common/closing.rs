@@ -45,6 +45,22 @@ impl Was {
 
 pub type Seen = HashMap<Pid, Was>;
 
+/// What came of the last look at who is there.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Closing {
+    /// Nobody slipped through.
+    Closed,
+    /// Somebody is there who was not in the table, and nothing proves that he is somebody else's.
+    Slipped,
+    /// Somebody exited during every look who may have been a member.
+    Restless,
+    /// The list or a row could not be read.
+    Unreadable,
+    /// The time was up before a look that would have been needed; or nobody asked, since the reading did not count anyway.
+    #[default]
+    NotLooked,
+}
+
 /// How often the last look is taken again because somebody exited during it who may have been a member.
 const LOOKS: usize = 5;
 
@@ -56,15 +72,21 @@ const LOOKS: usize = 5;
 /// the list was made. The exit of a stranger changes nothing, since nobody whom he started is a member; on a busy machine
 /// somebody exits during every look. (That it was the stranger, and not another one with his pid, is not asked: all pids
 /// would have to be used up between the two.)
+///
+/// A look takes as long as reading the table, so `again` is asked before each of them; `false`: the time is up.
 pub fn nobody_slipped<E>(
     mut seen: Seen,
     mut list: impl FnMut() -> io::Result<Vec<Pid>>,
     mut row: impl FnMut(Pid) -> Row<E>,
     start: impl Fn(&E) -> StartTime,
     mut stranger: impl FnMut(&E) -> bool,
-) -> bool {
+    mut again: impl FnMut() -> bool,
+) -> Closing {
     for _ in 0..LOOKS {
-        let Ok(mut pids) = list() else { return false };
+        if !again() {
+            return Closing::NotLooked;
+        }
+        let Ok(mut pids) = list() else { return Closing::Unreadable };
         // Whoever is new first, and the youngest before the others: many a process lives for a moment only, and shows
         // whose it is only while it is there.
         pids.sort_unstable_by_key(|&pid| (seen.contains_key(&pid), Reverse(pid)));
@@ -73,7 +95,7 @@ pub fn nobody_slipped<E>(
         for pid in pids {
             let was = seen.get(&pid).copied();
             match row(pid) {
-                Row::Unreadable => return false,
+                Row::Unreadable => return Closing::Unreadable,
                 Row::Runs(entry) if was.is_some_and(|w| w.still(start(&entry))) => {}
                 Row::Runs(entry) if stranger(&entry) => {
                     seen.insert(pid, Was::Stranger(start(&entry)));
@@ -103,8 +125,8 @@ pub fn nobody_slipped<E>(
         // Whoever is still there without any proof is one who slipped through. One who exited before he was placed is not.
         for (pid, entry) in new {
             match row(pid) {
-                Row::Runs(now) if start(&now) == start(&entry) => return false,
-                Row::Unreadable => return false,
+                Row::Runs(now) if start(&now) == start(&entry) => return Closing::Slipped,
+                Row::Unreadable => return Closing::Unreadable,
                 _ => {
                     seen.insert(pid, Was::Gone);
                     exited = true;
@@ -112,10 +134,10 @@ pub fn nobody_slipped<E>(
             }
         }
         if !exited {
-            return true;
+            return Closing::Closed;
         }
     }
-    false
+    Closing::Restless
 }
 
 /// Whose a process is by its parents alone (Linux): every living descendant of a subreaper has it above him, whoever
@@ -124,6 +146,8 @@ pub fn nobody_slipped<E>(
 pub struct Parents {
     /// Whether each is the root or below it.
     below: HashMap<Pid, bool>,
+    /// The table lacks even the first process: this system hides what other users run (`hidepid`).
+    hidden: bool,
 }
 
 impl Parents {
@@ -135,7 +159,7 @@ impl Parents {
         let ours: HashSet<Pid> = descendants(root, records).iter().map(|r| r.pid).chain([root]).collect();
         let all = first.iter().copied().chain(descendants_of_any(&first, records).into_iter().map(|r| r.pid));
         let below = all.chain(ours.iter().copied()).map(|pid| (pid, ours.contains(&pid))).collect();
-        Self { below }
+        Self { below, hidden: !records.iter().any(|r| r.pid == 1) }
     }
 
     /// Whether `pid` is below the root, if the table places it.
@@ -144,8 +168,9 @@ impl Parents {
     }
 
     /// Whether `pid`, whose parent was `parent` a moment ago, is proven not to be below the root. `parent_of` reads the
-    /// parent that a process has now, also of one that has exited and is not reaped yet.
-    pub fn stranger(&mut self, pid: Pid, parent: Pid, parent_of: impl Fn(Pid) -> Option<Pid>) -> bool {
+    /// parent that a process has now, also of one that has exited and is not reaped yet; `Ok(None)`: it is not there, or not
+    /// shown. What cannot be read proves nothing.
+    pub fn stranger(&mut self, pid: Pid, parent: Pid, parent_of: impl Fn(Pid) -> io::Result<Option<Pid>>) -> bool {
         let (mut child, mut up) = (pid, parent);
         for _ in 0..64 {
             if let Some(below) = self.below.get(&up).copied().or((up == 0).then_some(false)) {
@@ -153,13 +178,15 @@ impl Parents {
                 return !below;
             }
             match parent_of(up) {
-                Some(next) => (child, up) = (up, next),
-                None => match parent_of(child) {
+                Err(_) => return false,
+                Ok(Some(next)) => (child, up) = (up, next),
+                Ok(None) => match parent_of(child) {
                     // It is there and is not shown. Where not even the first process is (`hidepid`) that is true of
-                    // everything another user runs, and nobody ever saw who is below that.
-                    Some(same) if same == up => return parent_of(1).is_none(),
-                    Some(now) => up = now,
-                    None => return false,
+                    // everything another user runs, and nobody ever saw who is below that. The table says so, which was
+                    // read as a whole; asking for the first process again could fail for any reason.
+                    Ok(Some(same)) if same == up => return self.hidden,
+                    Ok(Some(now)) => up = now,
+                    Ok(None) | Err(_) => return false,
                 },
             }
         }

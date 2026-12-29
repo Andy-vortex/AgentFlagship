@@ -563,7 +563,7 @@ impl ShimLink {
     /// [`crate::posix::sweep`].
     pub fn finish(mut self, limit: Duration) -> io::Result<ShimFinish> {
         match self.request(&KernelMessage::Exit, limit)? {
-            ShimMessage::Bye { code, drained, remaining } => Ok(ShimFinish { code, drained, remaining, cli_exit: self.cli_exit }),
+            ShimMessage::Bye { code, drained, remaining, .. } => Ok(ShimFinish { code, drained, remaining, cli_exit: self.cli_exit }),
             other => Err(io::Error::new(io::ErrorKind::InvalidData, format!("expected bye, got {other:?}"))),
         }
     }

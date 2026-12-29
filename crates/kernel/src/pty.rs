@@ -67,6 +67,10 @@ const CHECK_EVERY: Duration = Duration::from_millis(100);
 pub const EXIT_UNCONFIRMED: &str = "执行器已退出，但仍有子进程未结束";
 /// The same when nobody is seen to survive, and it cannot be said either that nobody does.
 pub const EXIT_UNSURE: &str = "执行器已退出，但还没能确认它启动的进程都结束了";
+/// Why an exit is not confirmed, for whom the last list named.
+pub(crate) fn exit_reason(pids: &[u32]) -> &'static str {
+    if pids.is_empty() { EXIT_UNSURE } else { EXIT_UNCONFIRMED }
+}
 /// Reason while a stopped leader does not exit (design 3.3).
 pub const STOP_UNCONFIRMED: &str = "请求停止后执行器仍未退出";
 
@@ -1294,11 +1298,10 @@ async fn confirm(
     }
     let since = Instant::now();
     let since_ms = crate::util::now_ms();
-    let reason = |pids: &[u32]| if pids.is_empty() { EXIT_UNSURE } else { EXIT_UNCONFIRMED }.to_string();
-    confirm.send_replace(Confirmation::Unconfirmed { since_ms, reason: reason(&last.pids), pids: last.pids.clone() });
+    confirm.send_replace(Confirmation::Unconfirmed { since_ms, reason: exit_reason(&last.pids).into(), pids: last.pids.clone() });
     loop {
         if since.elapsed() >= timing.limit || *abandon.borrow() {
-            confirm.send_replace(Confirmation::Abandoned { reason: reason(&last.pids), pids: last.pids.clone() });
+            confirm.send_replace(Confirmation::Abandoned { reason: exit_reason(&last.pids).into(), pids: last.pids.clone() });
             return (true, last.pids);
         }
         tokio::select! {
@@ -1310,7 +1313,7 @@ async fn confirm(
         if last.confirmed {
             return (false, Vec::new());
         }
-        confirm.send_replace(Confirmation::Unconfirmed { since_ms, reason: reason(&last.pids), pids: last.pids.clone() });
+        confirm.send_replace(Confirmation::Unconfirmed { since_ms, reason: exit_reason(&last.pids).into(), pids: last.pids.clone() });
     }
 }
 
@@ -1335,8 +1338,8 @@ fn finalize_confirmation(
         false
     } else {
         let reason = match release.remaining {
-            Some(remaining) => format!("{EXIT_UNCONFIRMED}（垫片报告仍有 {remaining} 个进程未退出）"),
-            None => EXIT_UNCONFIRMED.into(),
+            Some(remaining @ 1..) => format!("{EXIT_UNCONFIRMED}（垫片报告仍有 {remaining} 个进程未退出）"),
+            Some(0) | None => exit_reason(survivors).into(),
         };
         confirm.send_replace(Confirmation::Abandoned { reason, pids: survivors.to_vec() });
         true

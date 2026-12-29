@@ -73,9 +73,11 @@ pub(crate) fn start_time(pid: Pid) -> io::Result<Option<StartTime>> {
     Ok(stat(pid)?.map(|s| s.start))
 }
 
-/// Every pid in `/proc`, in the order of their numbers. The list is not of one moment, but nobody's child is missing
-/// unless its parent is there: numbers are given out in order, so a child behind the reader was started, while the list was
-/// made, by somebody whom the reader had met.
+/// Every pid in `/proc`, in the order of their numbers. The list is not of one moment, but as a rule nobody's child is
+/// missing unless its parent is there: numbers are given out in order, so a child behind the reader was started, while the
+/// list was made, by somebody whom the reader had met. Not so when the numbers start again from the beginning just then: the
+/// child may have a low one behind the reader and the parent a high one, gone before the reader comes to it. That somebody
+/// is called stopped or gone takes two readings on end, and it would have to happen in both.
 pub(crate) fn listed() -> io::Result<Vec<Pid>> {
     let mut pids = Vec::new();
     for dirent in fs::read_dir("/proc")? {
@@ -110,9 +112,9 @@ pub(crate) fn row(pid: Pid) -> Row<ProcEntry> {
     }
 }
 
-/// The parent `pid` has now, also when it is a zombie.
-pub(crate) fn parent_of(pid: Pid) -> Option<Pid> {
-    stat(pid).ok().flatten().map(|s| s.ppid)
+/// The parent `pid` has now, also when it is a zombie; `Ok(None)` when it is not there or not shown (`hidepid`).
+pub(crate) fn parent_of(pid: Pid) -> io::Result<Option<Pid>> {
+    Ok(stat(pid)?.map(|s| s.ppid))
 }
 
 /// Whether every thread of `pid` is stopped, gone, or (`for_child`) waits inside the system. `false` when that could not be read, unless the process is gone.
