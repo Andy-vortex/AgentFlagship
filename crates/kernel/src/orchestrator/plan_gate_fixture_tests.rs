@@ -191,7 +191,8 @@ impl Office {
         let request = client.request(method.parse().unwrap(), format!("{}{path}", self.base));
         let request = if method == "GET" { request } else { request.header("content-type", "application/json").body(body.to_string()) };
         let answer = request.send().await.unwrap();
-        (answer.status().as_u16(), serde_json::from_str(&answer.text().await.unwrap()).unwrap())
+        let (status, text) = (answer.status().as_u16(), answer.text().await.unwrap());
+        (status, if status == 204 { Value::Null } else { serde_json::from_str(&text).unwrap() })
     }
 
     pub(super) async fn session(&self) -> Value {

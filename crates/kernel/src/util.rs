@@ -312,6 +312,10 @@ pub fn test_conn(label: &str) -> TestConn {
 }
 
 #[cfg(test)]
+#[path = "util_seed_tests.rs"]
+pub(crate) mod seed;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 

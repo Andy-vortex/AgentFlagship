@@ -442,6 +442,7 @@ pub const CONTRACT_OPERATIONS: &[&str] = &[
     "GET /api/org/export",
     "POST /api/org/import",
     "GET /api/org/presets",
+    "POST /api/org/switch-off",
     "GET /api/providers",
     "POST /api/providers",
     "DELETE /api/providers/{id}",

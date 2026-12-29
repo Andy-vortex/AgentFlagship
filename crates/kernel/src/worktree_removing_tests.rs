@@ -579,6 +579,253 @@ async fn a_quarantined_folder_behind_a_link_that_leads_nowhere_stays_quarantined
     }
 }
 
+/// The place a link leads to is there and empty, like a mount folder without its drive: that looks as if everything had
+/// been deleted. As long as the project knows the folder, or cannot say, its quarantine stays.
+#[tokio::test]
+async fn a_folder_struck_off_while_its_registration_may_be_there_stays_quarantined() {
+    for project_away in [false, true] {
+        let place = Place::new("wr-empty").await;
+        let volumes = test_dir("wr-empty-volumes");
+        let (usb, unplugged) = (volumes.join("usb"), volumes.join("unplugged"));
+        fs::create_dir(&usb).unwrap();
+        dir_link(place.trees.base(), &usb);
+        let member = place.member("s1", "t1").await;
+        place.quarantine(&member).await;
+        let dir = member.execution_path;
+        fs::write(dir.join("new.txt"), "work\n").unwrap();
+        after_a_start(&place.trees, &[]).await;
+        fs::rename(&usb, &unplugged).unwrap();
+        fs::create_dir(&usb).unwrap();
+        let elsewhere = test_dir("wr-empty-ws");
+        if project_away {
+            fs::rename(&*place.ws, elsewhere.join("ws")).unwrap();
+        }
+        // Struck off as often as the user likes.
+        for _ in 0..2 {
+            let one = after_a_start(&place.trees, &[]).await.remove(0);
+            assert_eq!((one.state, one.still_registered), (State::Gone, true));
+            let rest = place.trees.strike_out(&dir, &yes()).await.unwrap().unwrap();
+            assert!(rest.contains("还在隔离清单里") && rest.contains("盘没有接上"), "{rest}");
+            assert!(place.trees.is_quarantined(&dir).await);
+        }
+        if project_away {
+            fs::rename(elsewhere.join("ws"), &*place.ws).unwrap();
+        }
+        fs::remove_dir(&usb).unwrap();
+        fs::rename(&unplugged, &usb).unwrap();
+        let cleaned = place.trees.cleanup_session("s1", &yes()).await;
+        assert!(cleaned.stay.len() == 1 && dir.join("new.txt").exists(), "{cleaned:?}");
+        // It really is gone, and the project does not know it any more.
+        fs::remove_dir_all(&dir).unwrap();
+        run(&place.ws, &["worktree", "prune", "--expire", "now"]).await;
+        after_a_start(&place.trees, &[]).await;
+        assert_eq!(place.trees.strike_out(&dir, &yes()).await, Ok(None));
+        assert!(!place.trees.is_quarantined(&dir).await);
+    }
+}
+
+/// A project with a repository of its own, in a folder of the repository of `place`.
+async fn project_inside(place: &Place) -> PathBuf {
+    let app = place.ws.join("app");
+    fs::create_dir(&app).unwrap();
+    run(&app, &["init", "-q", "-b", "main"]).await;
+    for (key, value) in [("user.email", "test@example.invalid"), ("user.name", "Test"), ("commit.gpgsign", "false")] {
+        run(&app, &["config", key, value]).await;
+    }
+    commit(&app, "app.txt").await;
+    app
+}
+
+/// Git looks for a repository in the folders above, too. One it finds there says nothing of a project that has lost its
+/// own for now.
+#[tokio::test]
+async fn a_repository_above_the_project_does_not_answer_for_it() {
+    let list_has = async |app: &Path, thread: &str| git(app, &["worktree", "list"]).await.stdout.contains(&format!("/{thread} "));
+    for how in ["away", "empty", "no HEAD"] {
+        let place = Place::new("wr-above").await;
+        let app = project_inside(&place).await;
+        let member = async |thread: &str| place.trees.prepare(&place.db.0, &app, "s1", thread, Some("HEAD")).await.unwrap();
+        // Of the first the list has its registration; of the second only the quarantine list knows the project.
+        let (one, here) = (member("t1").await.execution_path, member("t3").await.execution_path);
+        after_a_start(&place.trees, &[]).await;
+        let two = member("t2").await;
+        let target = crate::worktree_quarantine::Target {
+            path: two.execution_path.clone(),
+            workspace_path: app.clone(),
+            branch_name: two.branch_name.clone(),
+            thread_id: None,
+        };
+        assert!(place.trees.quarantine(&target, crate::worktree_quarantine::Kind::Shutdown, "x", &[]).await);
+        let two = two.execution_path;
+        fs::remove_dir_all(&one).unwrap();
+        fs::remove_dir_all(&two).unwrap();
+        let (own, kept) = (app.join(".git"), app.join("kept"));
+        let (from, to) = if how == "no HEAD" { (own.join("HEAD"), own.join("HEAD.kept")) } else { (own.clone(), kept) };
+        fs::rename(&from, &to).unwrap();
+        if how == "empty" {
+            fs::create_dir(&own).unwrap();
+        }
+        // Nor does another project the entry names, when it is known where the folder was registered.
+        let name_another =
+            |all: &mut Vec<Leftover>| all.iter_mut().find(|at| at.path == one).unwrap().repository = Some(place.ws.to_path_buf());
+        place.trees.list_of_leftovers().change(name_another).unwrap();
+        for dir in [&one, &two] {
+            after_a_start(&place.trees, &[]).await;
+            let at = entry(&place, dir);
+            assert_eq!((at.state, at.still_registered), (State::Gone, true), "{how}: {at:?}");
+            // What is registered can be seen when only `HEAD` is not there.
+            let said = if how == "no HEAD" && dir == &one { "登记还留着" } else { "登记可能还留着（" };
+            assert!(at.note.as_ref().unwrap().contains(said), "{how}: {at:?}");
+            // Neither may it be deleted as something that is known to be nothing.
+            let bare = Item { path: dir.clone(), repository: Some(app.clone()), registration: None };
+            for item in [at.item(), bare] {
+                let report = look(&item).await;
+                assert!(report.seen.is_none() && !report.unclear.is_empty(), "{how}: {report:?}");
+                let kept = place.trees.remove(&item, &yes()).await.unwrap_err();
+                assert!(kept.contains("文件夹已经不在了；"), "{how}: {kept}");
+            }
+        }
+        assert!(place.trees.is_quarantined(&two).await, "{how}");
+        let list = place.trees.list_of_leftovers();
+        list.change(|all| all.retain(|at| at.path != here)).unwrap();
+        list.checked(Some(Ok(1)));
+        assert!(!list.read().nothing(), "{how}");
+        // One that is there goes; that its registration does is not claimed.
+        let project = if how == "empty" { place.ws.to_path_buf() } else { app.clone() };
+        let item = Item { path: here.clone(), repository: Some(project), registration: None };
+        assert_eq!(registered_as(&item).await.is_err(), how != "no HEAD", "{how}");
+        let rest = place.trees.remove(&item, &yes()).await.unwrap();
+        let said = if how == "no HEAD" { "现在不是完整的 git 仓库" } else { "可能还留着" };
+        assert!(!here.exists() && rest.as_ref().is_some_and(|rest| rest.contains(said)), "{how}: {rest:?}");
+        if how == "empty" {
+            fs::remove_dir(&own).unwrap();
+        }
+        fs::rename(&to, &from).unwrap();
+        after_a_start(&place.trees, &[]).await;
+        for (dir, thread) in [(&one, "t1"), (&two, "t2"), (&here, "t3")] {
+            assert!(entry(&place, dir).still_registered && list_has(&app, thread).await, "{how}: {thread}");
+        }
+        assert!(entry(&place, &one).note.unwrap().ends_with("登记还留着"), "{how}");
+    }
+}
+
+/// Git also passes over a `.git` in which the disk shows nothing wrong at first sight, and goes on to the repository above.
+/// Whatever it is that git does not like about it, that other repository does not answer for the project.
+#[tokio::test]
+async fn git_is_not_believed_when_it_answers_from_another_repository() {
+    let mut wrong = Vec::new();
+    for how in ["no refs", "empty HEAD", "damaged HEAD", "commondir that leads nowhere"] {
+        let place = Place::new("wr-passed").await;
+        let app = project_inside(&place).await;
+        let git_dir = app.join(".git");
+        let member = async |session: &str, thread: &str| {
+            place.trees.prepare(&place.db.0, &app, session, thread, Some("HEAD")).await.unwrap().execution_path
+        };
+        let (gone, here, deleted) = (member("s1", "t1").await, member("s1", "t2").await, member("s2", "t3").await);
+        after_a_start(&place.trees, &["s2"]).await;
+        let listed = entry(&place, &here).item();
+        fs::remove_dir_all(&gone).unwrap();
+        let head = fs::read(git_dir.join("HEAD")).unwrap();
+        match how {
+            "no refs" => fs::rename(git_dir.join("refs"), git_dir.join("refs.kept")).unwrap(),
+            "empty HEAD" => fs::write(git_dir.join("HEAD"), "").unwrap(),
+            "damaged HEAD" => fs::write(git_dir.join("HEAD"), "?\n").unwrap(),
+            _ => fs::write(git_dir.join("commondir"), "../nowhere\n").unwrap(),
+        }
+        // That is what git does, and why this has to be told apart.
+        let asked = git(&app, &["rev-parse", "--path-format=absolute", "--git-common-dir"]).await;
+        assert!(asked.ok && same_place(Path::new(asked.stdout.trim()), &place.ws.join(".git")), "{how}: {asked:?}");
+        let bare = |dir: &Path| Item { path: dir.to_path_buf(), repository: Some(app.clone()), registration: None };
+        for item in [bare(&gone), entry(&place, &gone).item()] {
+            let report = look(&item).await;
+            let kept = place.trees.remove(&item, &yes()).await;
+            if report.seen.is_some() || !kept.as_ref().is_err_and(|kept| kept.contains("文件夹已经不在了；")) {
+                wrong.push(format!("{how}, gone, {:?}: {kept:?} {report:?}", item.registration));
+            }
+        }
+        for item in [bare(&here), listed] {
+            // Its own `.git` may say it still.
+            if let Ok(found) = registered_as(&item).await
+                && found.1.is_empty()
+            {
+                wrong.push(format!("{how}, there, {:?}: {found:?}", item.registration));
+            }
+        }
+        let rest = place.trees.remove(&bare(&here), &yes()).await.unwrap();
+        if !rest.as_ref().is_some_and(|rest| rest.contains("还留着")) {
+            wrong.push(format!("{how}, deleted: {rest:?}"));
+        }
+        // A conversation that is deleted deletes its members the same way.
+        place.trees.cleanup_session("s2", &yes()).await;
+        assert!(!here.exists() && !deleted.exists(), "{how}");
+        for dir in [&here, &deleted] {
+            let all = place.trees.list_of_leftovers().entries().unwrap();
+            if !all.iter().any(|one| one.path == *dir && one.still_registered) {
+                wrong.push(format!("{how}: nothing is said of {} any more: {all:?}", dir.display()));
+            }
+        }
+        match how {
+            "no refs" => fs::rename(git_dir.join("refs.kept"), git_dir.join("refs")).unwrap(),
+            "commondir that leads nowhere" => fs::remove_file(git_dir.join("commondir")).unwrap(),
+            _ => fs::write(git_dir.join("HEAD"), &head).unwrap(),
+        }
+        for thread in ["t1", "t2", "t3"] {
+            assert!(git(&app, &["worktree", "list"]).await.stdout.contains(&format!("/{thread} ")), "{how}: {thread}");
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// The same repository by another path is no other one: a project behind a link, and one that is itself a linked work
+/// tree, whose `.git` names the repository by `..`.
+#[tokio::test]
+async fn a_project_that_reaches_its_repository_another_way_is_answered_for() {
+    for how in ["link", "link to a folder in it", "linked work tree"] {
+        let place = Place::new("wr-ways").await;
+        let ways = test_dir("wr-ways-to");
+        let project = ways.join("project");
+        fs::create_dir(place.ws.join("sub")).unwrap();
+        commit(&place.ws, "sub/b.txt").await;
+        match how {
+            "link" => dir_link(&project, &place.ws),
+            "linked work tree" => run(&place.ws, &["worktree", "add", "-q", "--detach", project.to_str().unwrap()]).await,
+            _ => dir_link(&project, &place.ws.join("sub")),
+        }
+        let member =
+            async |thread: &str| place.trees.prepare(&place.db.0, &project, "s1", thread, Some("HEAD")).await.unwrap().execution_path;
+        let (gone, here) = (member("t1").await, member("t2").await);
+        fs::remove_dir_all(&gone).unwrap();
+        for dir in [&gone, &here] {
+            let item = Item { path: dir.clone(), repository: Some(project.clone()), registration: None };
+            assert_eq!(by_the_project(&item).await.unwrap().1.len(), 1, "{how}");
+            assert_eq!(super::super::leftovers::has_registration(dir, Some(&project), None), Ok(true), "{how}");
+            assert_eq!(place.trees.remove(&item, &yes()).await, Ok(None), "{how}");
+        }
+        for thread in ["t1", "t2"] {
+            assert!(!place.registered(thread).await, "{how}");
+        }
+    }
+}
+
+/// A project that is a folder in a repository has none of its own.
+#[tokio::test]
+async fn a_project_inside_a_repository_is_answered_for_by_that() {
+    let place = Place::new("wr-inside").await;
+    let sub = place.ws.join("sub");
+    fs::create_dir(&sub).unwrap();
+    commit(&place.ws, "sub/b.txt").await;
+    let dir = place.trees.prepare(&place.db.0, &sub, "s1", "t1", Some("HEAD")).await.unwrap().execution_path;
+    after_a_start(&place.trees, &[]).await;
+    fs::remove_dir_all(&dir).unwrap();
+    after_a_start(&place.trees, &[]).await;
+    assert!(entry(&place, &dir).still_registered);
+    let bare = Item { path: dir.clone(), repository: Some(sub), registration: None };
+    assert!(look(&bare).await.seen.is_some());
+    run(&place.ws, &["worktree", "prune", "--expire", "now"]).await;
+    after_a_start(&place.trees, &[]).await;
+    assert!(!entry(&place, &dir).still_registered);
+}
+
 /// A folder that somebody took away, and its registration did not go with it: that is something left over.
 #[tokio::test]
 async fn a_registration_without_its_folder_is_left_over() {
@@ -825,10 +1072,14 @@ async fn striking_out_says_what_stays() {
     assert_eq!(after_a_start(&place.trees, &[]).await.len(), 2);
     let rest = place.trees.strike_out(&two, &yes()).await.unwrap().unwrap();
     assert!(rest.contains("登记还留着") && rest.contains("不再提醒") && place.registered("t2").await, "{rest}");
-    // The quarantine list would bring it back.
+    // The quarantine list brings it back as long as the project knows it.
     let rest = place.trees.strike_out(&quarantined, &yes()).await.unwrap().unwrap();
-    assert!(rest.contains("登记还留着") && !rest.contains("隔离清单"), "{rest}");
-    assert!(!place.trees.is_quarantined(&quarantined).await && place.registered("t1").await);
+    assert!(rest.contains("登记还留着") && rest.contains("还在隔离清单里") && !rest.contains("不再提醒"), "{rest}");
+    assert!(place.trees.is_quarantined(&quarantined).await && place.registered("t1").await);
+    run(&place.ws, &["worktree", "prune", "--expire", "now"]).await;
+    assert_eq!(after_a_start(&place.trees, &[]).await.len(), 1);
+    assert_eq!(place.trees.strike_out(&quarantined, &yes()).await, Ok(None));
+    assert!(!place.trees.is_quarantined(&quarantined).await);
     assert_eq!(after_a_start(&place.trees, &[]).await, vec![]);
 }
 

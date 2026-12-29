@@ -1,23 +1,27 @@
 //! What each MCP tool does (`registerCoreTools` of mcp/mcp-server.ts and the orchestrator handlers
 //! it calls). Every call first passes `PluginRegistry.invoke`'s checks (orchestrator/plugins.rs):
 //! the session exists, the tool is granted for its project, and a named workspace, thread or
-//! message belongs to the session. The use is recorded as `ok` or `failed`.
+//! message belongs to the session. Then the position of the session's supervisor, who is the one that
+//! calls, has to allow the tool (P15); it never stands in for the project's grant. The use is recorded as `ok` or `failed`.
 
-use std::path::Path;
 use std::time::Instant;
 
+use rusqlite::Connection;
 use serde_json::{Map, Value, json};
 
 use crate::code_index::{blueprint, query, readable_root};
 use crate::error::{ApiError, ApiResult};
 use crate::orchestrator::dispatch::{self, DispatchOptions};
+use crate::orchestrator::planner::find_agent;
 use crate::orchestrator::plugins::{self, Call};
+use crate::orchestrator::skill_use;
 use crate::orchestrator::stopping::{self, Asked};
 use crate::orchestrator::{runs, scheduled_turn};
-use crate::org::effective::Way;
+use crate::org::effective::{Applied, Way};
+use crate::org::{supervise, unreadable};
 use crate::server::Shared;
 use crate::skills::Skill;
-use crate::{history, repo, util};
+use crate::{history, logging, repo, util};
 
 /// A tool's MCP result: one text item.
 fn text(body: String) -> Value {
@@ -43,7 +47,7 @@ fn n(args: &Value, key: &str) -> Option<f64> {
 pub async fn call(state: &Shared, tool: &str, args: Value) -> ApiResult<Value> {
     let start = Instant::now();
     let session = s(&args, "session_id").unwrap_or_default().to_string();
-    let (name, owned_args) = (tool.to_string(), args.clone());
+    let (name, owned_args, worker) = (tool.to_string(), args.clone(), state.clone());
     let workspace = state
         .db
         .call(move |conn| {
@@ -54,7 +58,12 @@ pub async fn call(state: &Shared, tool: &str, args: Value) -> ApiResult<Value> {
                 thread_id: s(&owned_args, "thread_id"),
                 message_id: s(&owned_args, "message_id"),
             };
-            plugins::authorize(conn, &call)
+            let workspace = plugins::authorize(conn, &call)?;
+            if let Some(refusal) = against_position(&worker, conn, call.session_id, call.tool) {
+                plugins::record(conn, &workspace, call.session_id, &format!("mcp:{tool}", tool = call.tool), "denied", 0.0, 0)?;
+                return Err(ApiError::conflict(refusal, None));
+            }
+            Ok(workspace)
         })
         .await?;
     let outcome = run(state, tool, &args, &session, &workspace).await;
@@ -66,6 +75,35 @@ pub async fn call(state: &Shared, tool: &str, args: Value) -> ApiResult<Value> {
     let plugin = format!("mcp:{tool}");
     state.db.call(move |conn| plugins::record(conn, &workspace, &session, &plugin, status, elapsed, bytes)).await?;
     outcome
+}
+
+/// Why the session's supervisor may not use a tool its project granted (P15). What cannot be read allows
+/// nothing.
+fn against_position(state: &Shared, conn: &Connection, session: &str, tool: &str) -> Option<String> {
+    let asked = || {
+        let org = Applied::now(conn)?;
+        if !org.in_force() {
+            return Ok(None);
+        }
+        let (agents, supervisor) = (state.agents_in(conn, None)?, supervisor_of(conn, session)?);
+        let id = supervise::member(&agents, &supervisor);
+        let name = find_agent(&agents, id).and_then(|a| a["displayName"].as_str()).unwrap_or(id);
+        Ok(org.tool_refusal(id, name, tool))
+    };
+    asked().unwrap_or_else(|error: ApiError| {
+        logging::error("MCP", "核对不了职位能不能用这个工具，没有调用", json!({"tool": tool, "error": error.message}));
+        let why = if unreadable::is_passing(&error) {
+            "数据库现在忙，没有读到组织架构，核对不了职位能不能用这个工具，没有调用。请过一会儿再试。"
+        } else {
+            "组织架构现在读不出来，核对不了职位能不能用这个工具，没有调用。"
+        };
+        Some(why.into())
+    })
+}
+
+fn supervisor_of(conn: &Connection, session: &str) -> ApiResult<String> {
+    let session = repo::get_session(conn, session)?.ok_or_else(|| ApiError::conflict("请提供有效会话", None))?;
+    Ok(s(&session, "supervisorAgentId").unwrap_or_default().to_string())
 }
 
 async fn run(state: &Shared, tool: &str, args: &Value, session: &str, workspace: &str) -> ApiResult<Value> {
@@ -198,11 +236,12 @@ pub(crate) async fn dispatch_worker(state: &Shared, args: &Value, session: &str)
     Ok(text(body.to_string()))
 }
 
-/// `matchAndLoadSkill` and the supervisor's prerequisite skills, with the project's grants.
+/// `matchAndLoadSkill` and the supervisor's prerequisite skills, with the project's grants and what his
+/// position allows of them.
 async fn match_skill(state: &Shared, args: &Value, session: &str, workspace: &str) -> ApiResult<Value> {
-    let listed = state.skills.list(Some(Path::new(workspace)));
-    let ws = workspace.to_string();
-    let skills = state.db.call(move |conn| plugins::granted_skills(conn, &ws, listed)).await?;
+    let sid = session.to_string();
+    let supervisor = state.db.call(move |conn| supervisor_of(conn, &sid)).await?;
+    let skills = skill_use::member_skills(state, workspace, &supervisor, None).await;
     let explicit = s(args, "explicit_skill_name").filter(|e| !e.is_empty());
     let matched: Option<Skill> = if skills.is_empty() {
         None

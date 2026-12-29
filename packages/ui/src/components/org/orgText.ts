@@ -1,7 +1,7 @@
 // Every sentence of the organization page, in one place, so the honesty tests can read them
 // (test/org-settings.test.ts): what is not in effect says so, no position approves for the user, and
 // nobody but the supervisor splits work.
-import type { OrgGrantKey, OrgTaskRole } from '@agent-office/shared';
+import type { OrgDiagnostic, OrgGrantKey, OrgMcpTool, OrgTaskRole } from '@agent-office/shared';
 
 /** An import always leaves the restrictions off, so what its preview says of them is about later. */
 const IMPORT_LATER = '下面写的权限、限制和放宽，都要等以后生效了才起作用。';
@@ -13,6 +13,10 @@ export const ORG_TEXT = {
   unavailableList: ['给每位成员安排职位：董事长、总经理、总监、部门经理、员工，或你自己起的名字', '写清每个职位负责什么', '指定每个职位能做什么、不能做什么'],
   inactive: '职位限制：未生效',
   active: '职位限制：已生效',
+  unreadable: '组织架构的数据坏了，读不出来',
+  unreadableOn: '限制正开着，读不出来就一律不放行：现在不能新建对话，主控不能规划也不能复核。你可以先关掉限制。',
+  unreadableOff: '限制没有生效，成员照常干活。只是这一页打不开，也不能保存、导入或导出。',
+  unreadableKept: '坏掉的数据没有动过；限制只会由你来关，不会自己关掉。数据修好以后，这一页才能用。',
   notEnforceable: '这一版还不能让职位限制生效，权限和分工说明可以先写好。',
   inactiveTag: '未生效',
   onlyYou: '任何职位都不能替你点头，头衔是「董事长」也一样：等你确认的方案、命令和插件的授权，都只认你自己的操作。',
@@ -24,7 +28,15 @@ export const ORG_TEXT = {
   importStaysOff: `导入后，职位限制还是关着的（未生效）。${IMPORT_LATER}`,
   importTurnsOff: `职位限制现在是已生效；导入后会关掉（未生效），要再打开得你自己来。${IMPORT_LATER}`,
   importDuties: '职责文字我都看过了（导入后只作记录；以后限制生效了，会写进成员收到的说明里）',
+  importRenamed: (ids: readonly string[]) => `文件里的成员编号${ids.join('、')}写法和这里的不一样（大小写或空格），会按括号里的成员存。`,
   importFindings: '假如以后让限制生效，会是下面这样；现在不会拦住任何事。',
+  positionLost: '原来的职位（已找不到）',
+  positionLostShort: '职位已找不到',
+  positionLostMember: '原来的职位已经找不到了。限制生效时他什么都不能做；到组织架构里重新选一个职位（或选“没有职位”）。',
+  positionLostNote: '原来的职位已经找不到了。限制生效时他什么都不能做；重新选好职位（或选“没有职位”），这一页才能保存。',
+  limitsUnknown: '职位限制：现在不知道是开是关',
+  limitsUnknownBody: '刚才要改这个开关，但之后没能重新读到它。',
+  importedStillOn: '已导入，但职位限制没有跟着关掉，现在仍然已生效。要关掉，请用页面上方的“关掉限制…”。',
   imported: '已导入。职位限制：未生效。',
   importedNothing: '没有变化：按你的勾选，导入的结果和现在的组织架构一样，所以什么都没有保存。',
 } as const;
@@ -86,6 +98,14 @@ const IN_EFFECT: OrgStateText = {
   leading: ORG_TEXT.active,
 };
 
+/** A finding as it is told on the page: the kernel knows the members by id only, so who it is about is added here. */
+export function findingText(finding: Pick<OrgDiagnostic, 'code' | 'message' | 'agentIds'>, nameOf: (agentId: string) => string): string {
+  const who = finding.code === 'POSITION_LOST' || finding.code === 'MEMBER_ID_CLASH' ? finding.agentIds ?? [] : [];
+  // Two ids that look alike: which of them is who.
+  if (who.length && finding.code === 'MEMBER_ID_CLASH') return `${finding.message}${who.map((id) => `“${id}”是 ${nameOf(id)}`).join('，')}。`;
+  return who.length ? `${finding.message}找不到职位的是：${who.map(nameOf).join('、')}。` : finding.message;
+}
+
 export function orgText(enforced: boolean): OrgStateText {
   return enforced ? IN_EFFECT : NOT_IN_EFFECT;
 }
@@ -113,4 +133,32 @@ export const GRANT_TEXT: Record<OrgGrantKey, { label: string; note: string }> = 
   timeLimitSecs: { label: '每个任务最多做多久（秒）', note: '留空就跟随通用设置（设置 → 模型调度）；两个都有时取短的' },
   maxTasksPerRun: { label: '每一轮最多接几个任务', note: '留空就是不限；同一时间本来就只做一个' },
   maxAttempts: { label: '每个任务最多做几次', note: '留空就是 6 次，含返工' },
+  skills: { label: '能用哪些技能', note: '只在当前项目已启用的技能里再收窄；项目里没启用的，这里勾了也用不上' },
+  mcpTools: { label: '当主控时能用哪些 MCP 工具', note: '只在当前项目已启用的工具里再收窄；项目里没启用的，这里勾了也用不上' },
 };
+
+/** What a list that narrows says, in the editor, on the member's page and in an import's preview. */
+export const ALLOW_TEXT = {
+  any: '不限',
+  listed: '只能用勾选的',
+  none: '一个都不能用',
+  some: (n: number) => `只能用勾选的 ${n} 个`,
+} as const;
+
+/** The names people read for the MCP tools; the tool's own name stands beside them. */
+export const MCP_TOOL_TEXT: Record<OrgMcpTool, string> = {
+  match_and_load_skill: '查找并读取技能',
+  propose_execution_plan: '提出执行方案',
+  dispatch_worker: '派任务给成员',
+  inspect_and_verify: '查看任务的验收结果',
+  search_conversation_history: '搜索对话历史',
+  read_history_message: '读取历史消息原文',
+  get_repo_map: '读取项目目录和代码签名',
+  find_symbol: '查找代码符号',
+  read_symbol_body: '读取代码片段',
+  find_references: '查找代码引用',
+  get_project_blueprint: '读取项目架构概览',
+};
+
+export const mcpToolName = (tool: string): string => (Object.hasOwn(MCP_TOOL_TEXT, tool) ? `${MCP_TOOL_TEXT[tool as OrgMcpTool]}（${tool}）` : `${tool}（这一版没有这个工具）`);
+

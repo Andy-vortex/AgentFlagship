@@ -20,6 +20,7 @@ use super::planner::find_agent;
 use super::{runs, stopping, take_back, worker};
 use crate::local::work;
 use crate::org::effective::{self, Way};
+use crate::org::supervise::{self, Needed};
 use crate::server::Shared;
 use crate::{logging, repo, util};
 
@@ -151,29 +152,27 @@ pub async fn dispatch(state: &Shared, session_id: &str, tasks: &[Value], goal: &
             evidence.insert("userApproved".into(), json!(true));
         }
     }
-    if snapshot.is_null() {
-        let ids = sorted.iter().map(|t| t["id"].as_str().unwrap_or_default().to_string());
-        let ways: Vec<(String, Way)> = opts.way.map(|way| ids.map(|id| (id, way)).collect()).unwrap_or_default();
-        evidence.extend(state.db.call(move |conn| effective::start_facts(conn, &ways)).await.map_err(|e| e.told_of("读取派工设置"))?);
-    }
     // The thinking level has a say in the model: what was agreed to with one goes on with it.
     let asked = opts.level.or_else(|| lineup::asked_of(&snapshot));
-    evidence.insert("thinking".into(), json!(asked.map(Level::as_str)));
-    let (abort_tx, abort_rx) = watch::channel(false);
     let supervisor = session["supervisorAgentId"].as_str().unwrap_or("claude").to_string();
     // Who may do what: as it was agreed to, or as it is now for a run nobody was asked about.
     let routes = if snapshot.is_null() {
+        let ids = sorted.iter().map(|t| t["id"].as_str().unwrap_or_default().to_string());
+        let ways: Vec<(String, Way)> = opts.way.map(|way| ids.map(|id| (id, way)).collect()).unwrap_or_default();
         let (st, sup, tasks, locks) = (state.clone(), supervisor.clone(), sorted.clone(), opts.locked.clone());
-        let ways: Vec<(String, Way)> =
-            tasks.iter().filter_map(|t| Some((t["id"].as_str().unwrap_or_default().to_string(), opts.way?))).collect();
-        let read = move |conn: &mut Connection| {
+        let begin = move |conn: &mut Connection| {
             let positions = Positions::now(conn, &ways);
-            Ok(Crew::read(&st, conn, &sup, None, asked, positions)?.routes(&tasks, &locks))
+            let routes = Crew::read(&st, conn, &sup, None, asked, positions)?.routes(&tasks, &locks);
+            supervise::start_facts(&st, conn, &ways, Needed { supervisor: &sup, locked: &locks, tasks: &tasks, routes })
         };
-        state.db.call(read).await.map_err(|e| e.told_of("读取成员和路由设置"))?
+        let (facts, routes) = state.db.call(begin).await.map_err(|e| e.told_of("读取派工设置"))?;
+        evidence.extend(facts);
+        routes
     } else {
         snapshot["routes"].as_object().map_or_else(|| json!({}), |r| json!(r))
     };
+    evidence.insert("thinking".into(), json!(asked.map(Level::as_str)));
+    let (abort_tx, abort_rx) = watch::channel(false);
     evidence.insert("routes".into(), routes);
     // The approval is used up by the first member that is started (`worker.rs`), not before.
     if snapshot[take_back::CARD_BEFORE].is_object() {

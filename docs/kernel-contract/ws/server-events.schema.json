@@ -2027,7 +2027,11 @@
             "REVIEWER_RANK_UNSATISFIABLE",
             "SUBTREE_EMPTY",
             "REPORTS_CYCLE",
-            "UNKNOWN_MEMBER"
+            "UNKNOWN_MEMBER",
+            "UNKNOWN_MCP_TOOL",
+            "POSITION_LOST",
+            "MEMBER_ID_CLASH",
+            "MEMBER_OLD_ROWS"
           ]
         },
         "severity": {
@@ -2174,6 +2178,32 @@
             },
             {
               "type": "number"
+            }
+          ]
+        },
+        "skills": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          ]
+        },
+        "mcpTools": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
             }
           ]
         }
@@ -3361,9 +3391,9 @@
                     2,
                     3,
                     12,
-                    8,
                     4,
-                    6
+                    6,
+                    8
                   ]
                 },
                 "minute": {

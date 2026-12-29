@@ -246,19 +246,14 @@ pub fn seal_backups(data_dir: &std::path::Path, secrets: &SecretBox) -> usize {
 }
 
 fn is_schema_backup_name(name: &str) -> bool {
-    let Some(rest) = name.strip_prefix("history.db.schema-v") else { return false };
-    let Some(digits) = rest.strip_suffix(".bak") else { return false };
-    !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit())
+    crate::db::backup_number("history.db", name).is_some()
 }
 
 fn is_stale_backup_temp_name(name: &str) -> bool {
-    let Some(rest) = name.strip_prefix("history.db.schema-v") else { return false };
-    let Some(rest) = rest.strip_suffix(".tmp") else { return false };
-    let Some((digits, tag)) = rest.split_once(".bak.") else { return false };
-    !digits.is_empty()
-        && digits.bytes().all(|b| b.is_ascii_digit())
-        && tag.len() == 8
-        && tag.bytes().all(|b| b.is_ascii_digit() || matches!(b, b'a'..=b'f'))
+    // A process killed while SQLite wrote the copy also leaves that copy's journal.
+    let name = name.strip_suffix("-journal").unwrap_or(name);
+    let Some((backup, tag)) = name.strip_suffix(".tmp").and_then(|name| name.rsplit_once('.')) else { return false };
+    is_schema_backup_name(backup) && tag.len() == 8 && tag.bytes().all(|b| b.is_ascii_digit() || matches!(b, b'a'..=b'f'))
 }
 
 fn clean_stale_backup_temps(data_dir: &std::path::Path) {
@@ -500,6 +495,16 @@ pub fn upsert_custom_agent(conn: &Connection, input: CustomAgentInput) -> ApiRes
         && !crate::world::validate::is_agent_id(id)
     {
         return Err(ApiError::bad_request("成员 id 只能由字母、数字和 . _ : @ - 组成，最多 128 位", "INVALID_CUSTOM_AGENT"));
+    }
+    // Nobody could tell the two apart (`org::known`): one that differs from another's in case alone is no new id.
+    if existing.is_none()
+        && let Some(id) = &input.id
+        && let Some(other) = crate::org::known::alike(conn, id)?
+    {
+        return Err(ApiError::bad_request(
+            format!("已经有编号是“{other}”的成员了，“{id}”和它一样或者只差大小写，请换一个编号"),
+            "INVALID_CUSTOM_AGENT",
+        ));
     }
     let id = match (&existing, &input.id) {
         (Some(e), _) => e["id"].as_str().unwrap_or_default().to_string(),
@@ -809,13 +814,21 @@ mod tests {
             let error = upsert_custom_agent(&conn, agent(Some(bad))).unwrap_err();
             assert_eq!((error.status.as_u16(), error.code), (400, Some("INVALID_CUSTOM_AGENT")), "{bad:?}");
         }
+        // Nor one that differs from a member's in case alone, whether the user added that one or it came with the app.
+        for taken in ["My-Agent.V2", "qwen", "Qwen", "CODEX"] {
+            let error = upsert_custom_agent(&conn, agent(Some(taken))).unwrap_err();
+            assert_eq!((error.status.as_u16(), error.code), (400, Some("INVALID_CUSTOM_AGENT")), "{taken:?}");
+            assert!(error.message.contains(&format!("“{taken}”和它一样或者只差大小写")), "{}", error.message);
+        }
+        assert_eq!(upsert_custom_agent(&conn, agent(Some("my-agent.v2"))).unwrap()["id"], "my-agent.v2", "itself is no other");
         // A member stored before this rule keeps working: it can still be updated.
         conn.execute(
-            "INSERT INTO custom_agents (id, name, display_name, provider_id, model_id, created_at) VALUES ('old one', 'o', 'O', 'p', 'm', 1)",
+            "INSERT INTO custom_agents (id, name, display_name, provider_id, model_id, created_at) VALUES ('old one', 'o', 'O', 'p', 'm', 1), ('Kimi', 'k', 'K', 'p', 'm', 1), ('kimi', 'k', 'K', 'p', 'm', 2)",
             [],
         )
         .unwrap();
         assert_eq!(upsert_custom_agent(&conn, agent(Some("old one"))).unwrap()["id"], "old one");
+        assert_eq!(upsert_custom_agent(&conn, agent(Some("Kimi"))).unwrap()["id"], "Kimi");
     }
 
     #[test]
@@ -976,6 +989,15 @@ mod tests {
         assert!(fs::symlink_metadata(&matching_dir).unwrap().is_dir(), "matching-name directory must remain untouched");
         assert!(is_stale_backup_temp_name("history.db.schema-v6.bak.0123abcd.tmp"));
         assert!(is_stale_backup_temp_name("history.db.schema-v12.bak.deadbeef.tmp"));
+        assert!(is_stale_backup_temp_name("history.db.schema-v12.bak.deadbeef.tmp-journal"));
+        assert!(!is_stale_backup_temp_name("history.db.schema-v12.bak-journal"));
+        assert!(is_stale_backup_temp_name("history.db.schema-v6.2.bak.0123abcd.tmp"));
+        for name in ["history.db.schema-v6.bak", "history.db.schema-v6.2.bak", "history.db.schema-v12.10.bak"] {
+            assert!(is_schema_backup_name(name), "{name}");
+        }
+        for name in ["6.1", "6.02", "6.", "6.2.3", "6.x", "", ".2"] {
+            assert!(!is_schema_backup_name(&format!("history.db.schema-v{name}.bak")), "{name}");
+        }
         for name in file_names {
             assert!(!is_stale_backup_temp_name(name), "must not match lookalike: {name}");
         }

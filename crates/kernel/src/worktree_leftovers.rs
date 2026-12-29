@@ -19,7 +19,7 @@ use std::time::{Duration, Instant};
 use super::Git;
 use super::disk::{self, Walked, literal};
 use crate::worktree;
-use crate::worktree_quarantine::{linked, path_key};
+use crate::worktree_quarantine::{lexical, linked, path_key};
 
 const LIMIT: Duration = Duration::from_secs(60);
 const NAMED: usize = 5;
@@ -285,8 +285,26 @@ pub(super) async fn registration(dir: &Path) -> Result<(PathBuf, PathBuf), Strin
     }
 }
 
+/// The git folder that has the registration `own`; `None` when that is no place for one. `Err`: it is not there now, so
+/// nobody can tell what is registered in it.
+fn common_with(own: Option<&Path>) -> Result<Option<PathBuf>, String> {
+    let Some(all) = own.and_then(Path::parent).filter(|all| all.ends_with("worktrees")) else { return Ok(None) };
+    let Some(common) = all.parent() else { return Ok(None) };
+    if !disk::is_git_folder(common) {
+        return Err(format!("它登记在 {} 里，那里现在没有完整的 git 仓库", common.display()));
+    }
+    Ok(Some(common.to_path_buf()))
+}
+
+/// Why it says nothing that a repository above the project has no registration of a folder: git looks there, too, when
+/// the project's own is not there for now.
+fn not_its_own(repository: &Path) -> String {
+    format!("它的项目（{}）里现在没有自己的 git 仓库，上级文件夹的仓库里没有它的登记，说明不了什么", repository.display())
+}
+
 /// The git folder of the project of `item`, and what is registered there for the folder. This is for when the folder
-/// cannot say it itself.
+/// cannot say it itself. `Err` when git answers from another repository than the one the disk shows: it goes on to one
+/// above the project when it does not like something about the project's own, whatever that is.
 pub(super) async fn by_the_project(item: &Item) -> Result<(PathBuf, Vec<PathBuf>), String> {
     let Some(repository) = &item.repository else {
         return Err("不知道它属于哪个项目，没法确认项目仓库里还有没有它的登记和成果".into());
@@ -295,8 +313,20 @@ pub(super) async fn by_the_project(item: &Item) -> Result<(PathBuf, Vec<PathBuf>
         let place = repository.display();
         return Err(format!("它的项目现在也够不着（{place}），没法确认项目仓库里还有没有它的登记和成果；接上以后可以再看一遍"));
     }
-    let common = common_of(repository).await?;
+    let known = common_with(item.registration.as_deref())?;
+    let common = common_of(known.as_deref().unwrap_or(repository)).await?;
+    let Some((shown, its_own)) = known.map(|known| (known, true)).or_else(|| disk::common_of(repository)) else {
+        return Err(not_its_own(repository));
+    };
+    if !disk::same_folder(&shown, &common) {
+        let (shown, common) = (lexical(&shown), lexical(&common));
+        let (shown, common) = (shown.display(), common.display());
+        return Err(format!("git 不认它的项目仓库（{shown}），答的是另一个仓库（{common}），说明不了还有没有它的登记"));
+    }
     let all = disk::registrations(&common, &item.path)?;
+    if all.is_empty() && !its_own {
+        return Err(not_its_own(repository));
+    }
     Ok((common, all))
 }
 
@@ -331,16 +361,19 @@ pub(super) fn has_registration(dir: &Path, repository: Option<&Path>, own: Optio
     {
         return Ok(true);
     }
-    let common = own.and_then(|own| own.parent()?.parent()).filter(|common| common.is_dir()).map(Path::to_path_buf);
-    let common = match (common, repository) {
-        (Some(common), _) => common,
-        (None, Some(repository)) if !repository.is_dir() => return Err(format!("它的项目现在够不着：{}", repository.display())),
-        (None, Some(repository)) => {
-            disk::common_of(repository).ok_or_else(|| format!("它的项目里找不到 git 仓库：{}", repository.display()))?
-        }
-        (None, None) => return Err("不知道它属于哪个项目".into()),
-    };
-    Ok(!disk::registrations(&common, dir)?.is_empty())
+    if let Some(common) = common_with(own)? {
+        return Ok(!disk::registrations(&common, dir)?.is_empty());
+    }
+    let repository = repository.ok_or("不知道它属于哪个项目")?;
+    if !repository.is_dir() {
+        return Err(format!("它的项目现在够不着：{}", repository.display()));
+    }
+    let common = disk::common_of(repository);
+    let (common, its_own) = common.ok_or_else(|| format!("它的项目里找不到 git 仓库：{}", repository.display()))?;
+    match disk::registrations(&common, dir)?.is_empty() {
+        true if !its_own => Err(not_its_own(repository)),
+        none => Ok(!none),
+    }
 }
 
 /// What is to be said of the registration `own` that a folder's `.git` names, when it does not name that folder: that it
@@ -348,7 +381,7 @@ pub(super) fn has_registration(dir: &Path, repository: Option<&Path>, own: Optio
 /// another folder, which is there and says so too.
 pub(super) fn left_behind(own: &Path) -> Result<Option<String>, String> {
     if !is_there(own)? {
-        return Ok(None);
+        return common_with(Some(own)).map(|_| None);
     }
     if serves_another(own)? {
         return Ok(None);
