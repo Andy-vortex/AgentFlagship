@@ -194,6 +194,9 @@ test('Rust 启动失败的提示：spawn 失败、数据库过新、备份失败
   assert.match(describeRustStartFailure({ tail: '', spawnErrorCode: 'ENOENT' }), /无法运行 AgentFlagship 后台程序（ENOENT）/);
   assert.match(describeRustStartFailure({ tail: '数据库版本 9 高于本内核支持的版本 6，请使用更新的内核' }), /更新版本的 AgentFlagship 创建的/);
   assert.match(describeRustStartFailure({ tail: '升级前备份失败，已停止启动，请检查磁盘和权限: x' }), /备份没有成功/);
+  const taken = describeRustStartFailure({ tail: '[AgentFlagship Kernel] 启动失败: 历史数据库正被另一个程序占用（通常是另一个 AgentFlagship 内核正在准备数据），等了 5 秒还没有轮到' });
+  assert.match(taken, /稍等片刻再打开/);
+  assert.doesNotMatch(taken, /磁盘|权限/, 'another kernel is no matter of the disk');
   assert.match(describeRustStartFailure({ tail: '[AgentFlagship Kernel] 启动失败: 无法监听 127.0.0.1:3001: in use' }), /端口被占用/);
   assert.equal(describeRustStartFailure({ tail: '无法监听退出信号' }), null, 'the signal-watch warning is not a bind failure');
   assert.match(describeRustStartFailure({ tail: '', timedOut: true }), /杀毒软件/);

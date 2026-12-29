@@ -15,7 +15,7 @@
 | 内容 | 路径（相对 `.agenthub`） |
 | --- | --- |
 | 历史数据库 | `history.db`，以及运行中的 `history.db-wal`、`history.db-shm` |
-| 升级前快照 | `history.db.schema-v<N>.bak`（Rust 内核在每次升级已有数据库前生成并校验，`N` 为升级前的版本） |
+| 升级前快照 | `history.db.schema-v<N>.bak`（Rust 内核在每次升级已有数据库前生成并校验，`N` 为升级前的版本；可能还有 `history.db.schema-v<N>.2.bak` 等，见“升级、自动备份与回退”） |
 | 旧版升级前快照 | `history.db.pre-1.7.0.bak`（1.7.0 到 2.0.0 的旧版程序可能留下；现在的内核不生成它，也不改它的内容） |
 | API Key 的主密钥 | `secret.key` |
 | 内核日志 | `logs/kernel.log`、`logs/kernel.1.log` … `logs/kernel.4.log`（旧版程序可能留下 `logs/kernel.prev.log`） |
@@ -41,11 +41,14 @@ macOS 和 Linux 上，内核每次启动会把数据目录及 `logs`、`uploads`
 
 ## 升级、自动备份与回退
 
-- 启动时，内核读取数据库的结构版本（`PRAGMA user_version`），按顺序补上缺少的迁移步骤；每一步是一个事务，失败就回滚这一步并停止启动。当前结构版本是 12（版本 7 为小世界，版本 8 为本地文件夹项目登记表，版本 9 重建小世界账本与装备表并新增布局、里程碑和隔离表，版本 10 新增组织架构四张表，版本 11 新增本地文件夹项目的两张表，版本 12 新增定时任务的两张表，并给消息表加上“由哪个定时任务发出”等两列）。
-- **每次升级已有数据库前自动备份**：Rust 内核在把已有数据库从旧版本 `N` 升级之前，会用 `VACUUM INTO` 生成并校验 `history.db.schema-v<N>.bak`（该版本已有有效备份时直接复用；全新数据库不生成备份），并在启动时封存其中残留的明文 API Key（[`process.md`](./kernel-contract/process.md#sqlite-database)）。即便如此，仍建议每次升级前按上一节自己做一份完整备份。
+- 启动时，内核读取数据库的结构版本（`PRAGMA user_version`），按顺序补上缺少的迁移步骤。一次升级的所有步骤是一个事务：任何一步失败，或者中途被强行结束，数据库都整个退回升级前的样子，内核停止启动，旧版程序仍然能打开它。当前结构版本是 12（版本 7 为小世界，版本 8 为本地文件夹项目登记表，版本 9 重建小世界账本与装备表并新增布局、里程碑和隔离表，版本 10 新增组织架构四张表，版本 11 新增本地文件夹项目的两张表，版本 12 新增定时任务的两张表，并给消息表加上“由哪个定时任务发出”等两列）。
+- **每次升级已有数据库前自动备份**：Rust 内核在把已有数据库从旧版本 `N` 升级之前，会用 `VACUUM INTO` 生成并校验 `history.db.schema-v<N>.bak`（全新数据库不生成备份），并在启动时封存其中残留的明文 API Key（[`process.md`](./kernel-contract/process.md#sqlite-database)）。即便如此，仍建议每次升级前按上一节自己做一份完整备份。
+- **同一个版本可能有几份备份**：升级没成、你用旧版又写了东西、以后再升级时，内核不会拿旧备份充数，而是另存一份 `history.db.schema-v<N>.2.bak`、`history.db.schema-v<N>.3.bak`……**数字最大的那份，就是最近一次从版本 `N` 升级前那一刻的数据库**（没有数字的是第 1 份）；只有内容逐字节相同时才沿用上一份。已有的备份不会被别的内容盖掉（只会封存其中的明文 API Key）。备份做不成，就不升级，并说明原因。
+- **备份不会自动删除**，每份大约和数据库一样大。确认升级后的数据没有问题、也不再需要回退时，可以自己删；拿不准就留着数字最大的那份。
+- **数据库很大时**：升级要先做一份备份，期间别的内核（例如某个 CLI 的 MCP 服务）最多等 5 秒。大约从 700 MB–1 GB 起（在一台固态硬盘的电脑上量的，慢盘会更小），它们可能等满后退出，并说“历史数据库正被另一个程序占用”。数据不受影响，等升级完再打开即可。
 - 数据目录里可能有旧版程序首次升级到 1.7.0 及以后版本时生成的一次性快照 `history.db.pre-1.7.0.bak`。它早于 API Key 加密，里面的 Key 可能是明文。现在的内核不生成它，也不改它的内容；macOS 和 Linux 上启动时只把它的权限收紧为仅本人可读写（0600）。不再需要时可以自己删除。
 - **回退到旧版**：退出应用，留存当前的 `.agenthub`，再恢复升级前做的完整备份，装回旧版应用。
-- **什么时候不能直接回退**：Rust 内核会拒绝打开比自己支持的版本（当前为 12）更新的数据库，不修改原文件也不生成 `-wal`/`-shm` 就退出（报错原文：`数据库版本 <found> 高于本内核支持的版本 12，请使用更新的内核；数据库未被改动`）。上游 v2.0.0 及更早的程序不做这项检查：它会直接打开新版数据库，也不执行本 fork 的同意规则，所以不要用它打开升级过的数据库。回退到旧版时请先退出应用，恢复对应的 `history.db.schema-v<N>.bak`（复制为 `history.db`，配同期的 `uploads`）或升级前做的完整备份（若回退到 1.7.0 以前的版本，可用旧版留下的 `history.db.pre-1.7.0.bak`）。
+- **什么时候不能直接回退**：Rust 内核会拒绝打开比自己支持的版本（当前为 12）更新的数据库，不修改原文件也不生成 `-wal`/`-shm` 就退出（报错原文：`数据库版本 <found> 高于本内核支持的版本 12，请使用更新的内核；数据库未被改动`）。上游 v2.0.0 及更早的程序不做这项检查：它会直接打开新版数据库，也不执行本 fork 的同意规则，所以不要用它打开升级过的数据库。回退到旧版时请先退出应用，恢复对应的 `history.db.schema-v<N>.bak`（有几份时取数字最大的那份；先把原来的 `history.db`、`history.db-wal`、`history.db-shm` 一起移走，再把备份复制为 `history.db`，配同期的 `uploads`）或升级前做的完整备份（若回退到 1.7.0 以前的版本，可用旧版留下的 `history.db.pre-1.7.0.bak`）。
 
 ## 日志怎么看，哪些会打码
 
@@ -71,7 +74,13 @@ macOS 和 Linux 上，内核每次启动会把数据目录及 `logs`、`uploads`
 | `后台服务多次意外停止` | 自动重启用完 3 次 | 先点“打开日志目录”看 `kernel.log` 里的 `FATAL` 行，再选“重试” |
 | `内核启动失败`（在 `kernel.log` 或终端里），后面是系统给出的错误 | 内核启动时出错 | 用 `pnpm dev` 时内核固定用 3001 端口（可用 `PORT` 改），端口被占用时会在这里失败；桌面版会自动找空闲端口 |
 | `内核只允许本机回环监听` | 环境变量 `HOST` 或 `AGENT_OFFICE_HOST` 不是 `127.0.0.1` 或 `localhost` | 去掉这个变量 |
-| `升级前备份失败，已停止启动，请检查磁盘和权限: …` | 生成或校验 `history.db.schema-v<N>.bak` 失败（含同名路径不是有效备份文件） | 检查磁盘空间和权限；不要随意删除已有的有效快照 |
+| `升级前备份失败，已停止启动，请检查磁盘和权限: …` | 生成或校验 `history.db.schema-v<N>.bak` 失败 | 检查磁盘空间和权限；不要随意删除已有的有效快照 |
+| `迁移到版本 N 失败: …` | 升级的某一步做不下去，原因在后面；整个升级已经退回，数据没有被改动 | 再启动通常还会停在同一处。先用原来的旧版程序，数据都在；把 `kernel.log` 里的这一行发给开发者 |
+| `升级没有开始，已停止启动：… 不是有效的备份文件，…` | 有别的文件占着 `history.db.schema-v<N>.bak`（或带数字的那种）这个名字；数据没有被改动 | 把这个文件移到别处，再启动 |
+| `历史数据库正被另一个程序占用（通常是另一个 AgentFlagship 内核正在准备数据），…` | 另一个内核（例如某个 CLI 的 MCP 服务）正在升级数据库，等了 5 秒还没完；磁盘和权限没有问题 | 稍等片刻再打开。一直这样的话，关掉正在用 `history.db` 的其他程序 |
+| `历史数据库的文件正被别的程序打开着，…` | 只在 Windows 上：杀毒、备份或同步软件占着 `history.db` 或它的 `-wal`、`-shm`；也可能是上一个内核刚被强行结束，等了 5 秒还没退干净 | 稍后再试；经常这样的话，把数据目录加进那个软件的排除名单 |
+| `无法读写历史数据库，已停止启动，请检查磁盘和权限: …` | 磁盘满了、没有权限，或读写出错 | 按后面的系统错误处理 |
+| `历史数据库已损坏，或者不是数据库文件，…` | `history.db` 的内容读不通 | 先把整个 `.agenthub` 复制一份留存，再按上文“备份与恢复”恢复 |
 | `[CLI 未安装] 本机未检测到 …` | 派给的 CLI 没扫描到 | 在「设置 → 本地工具」安装或重新扫描；macOS 和 Linux 的桌面版用登录 Shell 的 `PATH` 找程序 |
 | `候选已保留；下面这些工作区命令第一次出现或内容有变化，需要你确认后才会执行。…` | 项目的检查命令第一次出现或内容变了 | 在「设置 → 模型调度」核对命令原文，确认或拒绝 |
 | `单个文件不能超过 25MB` / `一次最多上传 10 个文件` / `本次上传的文件合计不能超过 50MB` | 上传超出限制 | 缩小或分批上传 |
@@ -79,7 +88,7 @@ macOS 和 Linux 上，内核每次启动会把数据目录及 `logs`、`uploads`
 | `本地服务连接失败，请重新启动 AgentFlagship。` / `请从本机打开 AgentFlagship` | 界面没能取得连接，或不是从本机地址打开 | 重启应用；不要用别的地址或在框架里打开界面 |
 | `无法连接，请检查本地服务与开发凭据。` | 浏览器开发模式里凭据不对 | 内核每次重启都会换凭据：重新打开终端提示的凭据文件，刷新页面后再粘贴 |
 
-数据库比程序新时，Rust 内核会直接报错并退出：`数据库版本 <found> 高于本内核支持的版本 12，请使用更新的内核；数据库未被改动`。请升级到更新版本，或退出应用后恢复对应的 `history.db.schema-v<N>.bak` 或升级前完整备份（见上文“什么时候不能直接回退”）。
+数据库比程序新时，Rust 内核会直接报错并退出：`数据库版本 <found> 高于本内核支持的版本 12，请使用更新的内核；数据库未被改动`。请升级到更新版本，或退出应用后恢复对应的 `history.db.schema-v<N>.bak`（有几份时取数字最大的）或升级前完整备份（见上文“什么时候不能直接回退”）。
 
 ## 怎么更新
 
@@ -102,4 +111,4 @@ macOS 和 Linux 上，内核每次启动会把数据目录及 `logs`、`uploads`
 
 ## English
 
-Data lives in `<home>/.agenthub` on every OS (`history.db` with its `-wal`/`-shm`, `secret.key`, `logs/`, `uploads/`, `skills/`, `mcp/`, `worktrees/`, `local/`). `local/<id>/` holds the internal copy of a local folder project, results not written back yet, and what an undo of a write-back needs (the last 20 per project, up to 30 days); it is not a backup of your folder, which stays where it is and is yours to back up. Losing the data folder loses unwritten results and undos, not what is in your folder already. Let the app finish an interrupted write-back before you back up, reset or move the folder. Quit the app before backing up, copy the whole folder, and keep WAL/SHM with the database; `secret.key` is needed to open saved API keys. Migrations run on start, one transaction per step (current schema version: 12); before upgrading an existing database from version `N`, the Rust kernel creates and verifies `history.db.schema-v<N>.bak` (fresh databases get no backup; a `history.db.pre-1.7.0.bak` comes from an older release and is never created or rewritten, only its file mode is tightened to 0600 on macOS and Linux), though you should still back up yourself before every upgrade. The Rust kernel refuses to open a database newer than itself without modifying it; to roll back, restore the matching `history.db.schema-v<N>.bak` or a full pre-upgrade backup. Kernel logs rotate at 5 MiB across `kernel.1.log` … `kernel.4.log` and redact tokens and keys on every line (paths, commands, raw errors and desktop shell logs are not redacted). On shutdown, the desktop shell closes kernel stdin and waits up to 10 s (sending `SIGTERM` at 8 s on POSIX; no signal on Windows before `kill()` / TerminateProcess at 10 s). The desktop shell restarts a kernel that exits after becoming ready (1 s, 3 s, 10 s; at most three times in five minutes), then asks the user; interrupted tasks are not re-run. The app never checks for or downloads updates; to update, pull the source and rebuild. To reset, quit and rename `.agenthub` rather than deleting it. When reporting a problem, never attach keys, the database, raw logs or project code; report security issues privately as described in `SECURITY.md`.
+Data lives in `<home>/.agenthub` on every OS (`history.db` with its `-wal`/`-shm`, `secret.key`, `logs/`, `uploads/`, `skills/`, `mcp/`, `worktrees/`, `local/`). `local/<id>/` holds the internal copy of a local folder project, results not written back yet, and what an undo of a write-back needs (the last 20 per project, up to 30 days); it is not a backup of your folder, which stays where it is and is yours to back up. Losing the data folder loses unwritten results and undos, not what is in your folder already. Let the app finish an interrupted write-back before you back up, reset or move the folder. Quit the app before backing up, copy the whole folder, and keep WAL/SHM with the database; `secret.key` is needed to open saved API keys. Migrations run on start, all steps of one upgrade in one transaction, so a failed or killed upgrade leaves the database as it was (current schema version: 12); before upgrading an existing database from version `N`, the Rust kernel creates and verifies `history.db.schema-v<N>.bak` (if a backup of that version with other content is there already, `history.db.schema-v<N>.2.bak` and so on: the highest number is the database just before the last upgrade; the kernel never deletes one; fresh databases get no backup; a `history.db.pre-1.7.0.bak` comes from an older release and is never created or rewritten, only its file mode is tightened to 0600 on macOS and Linux), though you should still back up yourself before every upgrade. The Rust kernel refuses to open a database newer than itself without modifying it; to roll back, move `history.db` and its `-wal`/`-shm` away and restore the matching `history.db.schema-v<N>.bak` (the highest number if there are several) or a full pre-upgrade backup. Kernel logs rotate at 5 MiB across `kernel.1.log` … `kernel.4.log` and redact tokens and keys on every line (paths, commands, raw errors and desktop shell logs are not redacted). On shutdown, the desktop shell closes kernel stdin and waits up to 10 s (sending `SIGTERM` at 8 s on POSIX; no signal on Windows before `kill()` / TerminateProcess at 10 s). The desktop shell restarts a kernel that exits after becoming ready (1 s, 3 s, 10 s; at most three times in five minutes), then asks the user; interrupted tasks are not re-run. The app never checks for or downloads updates; to update, pull the source and rebuild. To reset, quit and rename `.agenthub` rather than deleting it. When reporting a problem, never attach keys, the database, raw logs or project code; report security issues privately as described in `SECURITY.md`.

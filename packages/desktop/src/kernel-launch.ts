@@ -314,6 +314,9 @@ export function describeRustStartFailure(input: {
   if (tail.includes('升级前备份失败')) {
     return '升级数据前的备份没有成功（磁盘空间或权限）。数据没有被改动。请检查磁盘后重试。';
   }
+  if (tail.includes('历史数据库正被另一个程序占用')) {
+    return '数据正被另一个程序占用（通常是另一个 AgentFlagship 后台程序正在准备数据）。请稍等片刻再打开。';
+  }
   if (tail.includes(RUST_BIND_FAILURE_MARK)) {
     return '本机端口被占用，后台服务启动失败。请关闭占用端口的程序后重试。';
   }
