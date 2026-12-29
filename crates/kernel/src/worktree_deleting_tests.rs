@@ -957,6 +957,8 @@ async fn a_project_inside_a_repository_loses_its_conversation_as_ever() {
     let member = async |thread| trees.prepare(&at.state.db, &sub, &at.id, thread, Some("HEAD")).await.unwrap().execution_path;
     let (gone, here) = (member("t1").await, member("t2").await);
     trees.put_down_kept(&at.id, &[Kept { path: gone.clone(), why: "x".into() }]).unwrap();
+    // As an entry from the quarantine list has it. Where the folder was registered is known, so that place is asked.
+    trees.list_of_leftovers().change(|all| all[0].repository = Some(sub.clone())).unwrap();
     fs::remove_dir_all(&gone).unwrap();
     run(&at.ws, &["worktree", "prune", "--expire", "now"]).await;
     let (status, answer) = at.answer(None).await.unwrap();
