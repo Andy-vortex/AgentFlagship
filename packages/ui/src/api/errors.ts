@@ -2,7 +2,7 @@
 // Kernel text is data. It is only ever rendered as plain text (React text nodes), never as HTML.
 // Keep this file free of runtime imports so the unit tests can load it directly.
 
-import type { SessionHasWork } from '@agent-office/shared';
+import type { SessionHasWork, WorktreeLeftover } from '@agent-office/shared';
 
 export type KernelErrorKind = 'http' | 'network' | 'timeout' | 'aborted' | 'not-connected';
 
@@ -22,6 +22,8 @@ export interface KernelErrorInit {
   hasWork?: SessionHasWork;
   left?: string[];
   leftUnsure?: string;
+  /** With `WORKTREE_LEFTOVER_NOT_REMOVED`: the entry re-read from the list after the refused removal. */
+  entry?: WorktreeLeftover | null;
 }
 
 /** A failed kernel request. `message` is already a short Chinese reason. */
@@ -45,6 +47,8 @@ export class KernelError extends Error {
   /** With `SESSION_NOT_FOUND`: what of its members is there still, a line each, and why that may not be all. */
   left?: string[];
   leftUnsure?: string;
+  /** With `WORKTREE_LEFTOVER_NOT_REMOVED`: the entry re-read from the list after the refused removal. */
+  entry?: WorktreeLeftover | null;
 
   constructor(init: KernelErrorInit) {
     super(explain(init).reason);
@@ -62,6 +66,7 @@ export class KernelError extends Error {
     this.hasWork = init.hasWork;
     this.left = init.left;
     this.leftUnsure = init.leftUnsure;
+    this.entry = init.entry;
   }
 }
 
@@ -317,10 +322,13 @@ export function kernelHttpError(status: number, body: unknown, text: string): Ke
   const hasWork = code === 'SESSION_HAS_WORK' && typeof fields.seen === 'string' && Array.isArray(fields.members)
     ? (body as SessionHasWork) : undefined;
   const left = Array.isArray(fields.left) ? fields.left.filter((line): line is string => typeof line === 'string') : undefined;
+  const entry = code === 'WORKTREE_LEFTOVER_NOT_REMOVED'
+    ? (fields.entry === null ? null : (fields.entry && typeof fields.entry === 'object' ? (fields.entry as WorktreeLeftover) : undefined))
+    : undefined;
   return new KernelError({
     kind: 'http', status, code, hasWork, left, leftUnsure: typeof fields.leftUnsure === 'string' ? fields.leftUnsure : undefined, serverMessage, memberRun: typeof fields.memberRun === 'string' ? fields.memberRun : undefined,
     path: typeof fields.path === 'string' ? fields.path : undefined, reasonCode: typeof fields.reasonCode === 'string' ? fields.reasonCode : undefined,
-    details, check: fields.check,
+    details, check: fields.check, entry,
     raw: rawLine([`HTTP ${status}`, code, serverMessage, details]),
   });
 }

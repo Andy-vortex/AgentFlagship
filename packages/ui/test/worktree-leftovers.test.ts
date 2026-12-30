@@ -80,6 +80,12 @@ async function renderPanel(
   const app = createRoot(container as unknown as Element);
   const api = {
     list: typeof loader === 'function' ? loader : async () => loader,
+    inspect: async () => {
+      throw new Error('unexpected inspect call in read-only test');
+    },
+    remove: async () => {
+      throw new Error('unexpected remove call in read-only test');
+    },
   };
   app.render(React.createElement(WorktreeLeftoversPanel, { api }));
   await settle();

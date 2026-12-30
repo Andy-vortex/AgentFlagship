@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   CheckCircle2,
   CircleCheck,
@@ -7,17 +7,28 @@ import {
   Loader2,
   PauseCircle,
   RefreshCw,
+  Search,
   ShieldAlert,
   Trash2,
   TriangleAlert,
 } from 'lucide-react';
-import type { WorktreeLeftover, WorktreeLeftoverState, WorktreeLeftovers } from '@agent-office/shared';
+import type {
+  WorktreeLeftover,
+  WorktreeLeftoverInspectResponse,
+  WorktreeLeftoverRemoveResponse,
+  WorktreeLeftoverReport,
+  WorktreeLeftoverState,
+  WorktreeLeftovers,
+} from '@agent-office/shared';
 import { apiClient } from '../api/client.ts';
-import { explainAny } from '../api/errors.ts';
+import { KernelError, explainAny, type Explained } from '../api/errors.ts';
 import { FormFailure } from './FormFailure.tsx';
+import { WorktreeLeftoverInspectBox, isRegistrationOnlyState } from './WorktreeLeftoverInspectBox.tsx';
 
 export interface WorktreeLeftoversApi {
   list: () => Promise<WorktreeLeftovers>;
+  inspect: (path: string) => Promise<WorktreeLeftoverInspectResponse>;
+  remove: (path: string, seen: string) => Promise<WorktreeLeftoverRemoveResponse>;
 }
 
 const PLAIN =
@@ -33,6 +44,91 @@ export const BROKEN_LIST_HINT =
   '以前的残留清单坏了，程序已经把它另存，没有自动删除；原来记在上面的内容（比如还留着的登记）可能没有都列进来。请自行打开查看后删掉或移走以下文件，然后重启程序一次，清单才会恢复完整：';
 
 const formatTime = (at: number) => new Date(at).toLocaleString('zh-CN');
+
+function entryFingerprint(entry: Pick<WorktreeLeftover, 'state' | 'nowAt' | 'stillOver'>): string {
+  return JSON.stringify([entry.state, entry.nowAt, entry.stillOver]);
+}
+
+function patchEntryInData(
+  current: WorktreeLeftovers | null,
+  path: string,
+  nextEntry: WorktreeLeftover | null,
+): WorktreeLeftovers | null {
+  if (!current) return current;
+  const entries = nextEntry
+    ? current.entries.map((item) => (item.path === path ? nextEntry : item))
+    : current.entries.filter((item) => item.path !== path);
+  return { ...current, entries };
+}
+
+function errorCodeOf(err: unknown): string | undefined {
+  if (err instanceof KernelError) return err.code;
+  if (err && typeof err === 'object' && 'code' in err && typeof (err as { code?: unknown }).code === 'string') {
+    return (err as { code: string }).code;
+  }
+  return undefined;
+}
+
+function errorStatusOf(err: unknown): number | undefined {
+  if (err instanceof KernelError) return err.status;
+  if (err && typeof err === 'object' && 'status' in err && typeof (err as { status?: unknown }).status === 'number') {
+    return (err as { status: number }).status;
+  }
+  return undefined;
+}
+
+function errorServerMessageOf(err: unknown): string | undefined {
+  if (err instanceof KernelError) return err.serverMessage;
+  if (
+    err &&
+    typeof err === 'object' &&
+    'serverMessage' in err &&
+    typeof (err as { serverMessage?: unknown }).serverMessage === 'string'
+  ) {
+    return (err as { serverMessage: string }).serverMessage;
+  }
+  return undefined;
+}
+
+function errorEntryOf(err: unknown): WorktreeLeftover | null | undefined {
+  if (err instanceof KernelError) return err.entry;
+  if (err && typeof err === 'object' && 'entry' in err) {
+    const raw = (err as { entry?: unknown }).entry;
+    if (raw === null) return null;
+    if (raw && typeof raw === 'object') return raw as WorktreeLeftover;
+  }
+  return undefined;
+}
+
+function isMatchingEntry(raw: unknown, expectedPath: string): raw is WorktreeLeftover {
+  return (
+    Boolean(raw) &&
+    typeof raw === 'object' &&
+    !Array.isArray(raw) &&
+    typeof (raw as { path?: unknown }).path === 'string' &&
+    (raw as { path: string }).path === expectedPath
+  );
+}
+
+interface StoredInspect {
+  entry: WorktreeLeftover;
+  report: WorktreeLeftoverReport;
+  fingerprint: string;
+}
+
+interface ActionFailure {
+  place: string;
+  headline: string;
+  hint?: string;
+  kind?: 'failed' | 'changed';
+  detail?: Explained | null;
+}
+
+interface RemovedNotice {
+  place: string;
+  rest: string | null;
+  registrationOnly: boolean;
+}
 
 export interface TabReminder {
   icon: 'alert' | 'loader';
@@ -101,12 +197,35 @@ function CopyPathButton({ path, testId }: { path: string; testId: string }) {
   );
 }
 
-function EntryRow({ entry }: { entry: WorktreeLeftover }) {
+interface EntryRowProps {
+  entry: WorktreeLeftover;
+  interactive: boolean;
+  inspecting: boolean;
+  removing: boolean;
+  inspected: StoredInspect | null;
+  failure: ActionFailure | null;
+  onInspect: (entry: WorktreeLeftover) => void;
+  onCancelInspect: (path: string) => void;
+  onRemove: (entry: WorktreeLeftover, seen: string) => void;
+}
+
+function EntryRow({
+  entry,
+  interactive,
+  inspecting,
+  removing,
+  inspected,
+  failure,
+  onInspect,
+  onCancelInspect,
+  onRemove,
+}: EntryRowProps) {
   const { iconName, label, Icon, spin } = stateMeta(entry);
   return (
     <li
       className="py-3 space-y-1.5"
       data-testid="worktree-leftover-entry"
+      data-path={entry.path}
       data-state={entry.state}
       data-kind={entry.kind}
     >
@@ -171,14 +290,60 @@ function EntryRow({ entry }: { entry: WorktreeLeftover }) {
 
       <div className="flex flex-wrap items-center gap-2 pt-0.5">
         <CopyPathButton path={entry.place} testId="worktree-leftover-copy-path" />
+        {interactive && (
+          <button
+            type="button"
+            data-testid="worktree-leftover-inspect"
+            className={PLAIN + ' inline-flex items-center gap-1.5'}
+            disabled={entry.underWay || inspecting || removing}
+            onClick={() => onInspect(entry)}
+          >
+            {entry.underWay ? (
+              <>
+                <Loader2 className="w-3.5 h-3.5 shrink-0 animate-spin" aria-hidden="true" />
+                <span>正在处理中</span>
+              </>
+            ) : inspecting ? (
+              <>
+                <Loader2 className="w-3.5 h-3.5 shrink-0 animate-spin" aria-hidden="true" />
+                <span>正在查看…</span>
+              </>
+            ) : (
+              <>
+                <Search className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                <span>查看里面有什么</span>
+              </>
+            )}
+          </button>
+        )}
       </div>
+
+      {failure && (
+        <FormFailure
+          testId="worktree-leftover-action-error"
+          headline={failure.headline}
+          hint={failure.hint}
+          kind={failure.kind}
+          detail={failure.detail}
+        />
+      )}
+
+      {interactive && inspected && (
+        <WorktreeLeftoverInspectBox
+          entry={inspected.entry}
+          report={inspected.report}
+          removing={removing}
+          onRemove={onRemove}
+          onCancel={onCancelInspect}
+        />
+      )}
     </li>
   );
 }
 
 /**
- * 设置 → 关于与更新: read-only list of leftover member work trees and candidate folders.
- * No delete or strike-out actions in this milestone.
+ * 设置 → 关于与更新: list of leftover member work trees and candidate folders,
+ * with on-demand inspect and guarded deletion.
  */
 export function WorktreeLeftoversPanel({
   api = apiClient.worktreeLeftovers,
@@ -193,42 +358,394 @@ export function WorktreeLeftoversPanel({
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<unknown>(null);
 
+  const [inspectingByPath, setInspectingByPath] = useState<Record<string, string>>({});
+  const [inspectByPath, setInspectByPath] = useState<Record<string, StoredInspect>>({});
+  const [removingByPath, setRemovingByPath] = useState<Record<string, boolean>>({});
+  const [actionErrorByPath, setActionErrorByPath] = useState<Record<string, ActionFailure>>({});
+  const [removedByPath, setRemovedByPath] = useState<Record<string, RemovedNotice>>({});
+  const [goneByPath, setGoneByPath] = useState<Record<string, ActionFailure>>({});
+
+  const mountedRef = useRef(true);
+  const inspectTokenRef = useRef<Map<string, number>>(new Map());
+  const dataRef = useRef<WorktreeLeftovers | null>(null);
+
+  const bumpToken = useCallback((path: string): number => {
+    const next = (inspectTokenRef.current.get(path) ?? 0) + 1;
+    inspectTokenRef.current.set(path, next);
+    return next;
+  }, []);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    const tokens = inspectTokenRef.current;
+    return () => {
+      mountedRef.current = false;
+      tokens.clear();
+    };
+  }, []);
+
+  const reconcileWithEntries = useCallback(
+    (entries: readonly WorktreeLeftover[]) => {
+      const byPath = new Map(entries.map((e) => [e.path, e]));
+      setInspectByPath((prev) => {
+        let changed = false;
+        const next: Record<string, StoredInspect> = {};
+        for (const [path, stored] of Object.entries(prev)) {
+          const found = byPath.get(path);
+          if (found && entryFingerprint(found) === stored.fingerprint) {
+            next[path] = stored;
+          } else {
+            changed = true;
+            bumpToken(path);
+          }
+        }
+        return changed ? next : prev;
+      });
+      setInspectingByPath((prev) => {
+        let changed = false;
+        const next: Record<string, string> = {};
+        for (const [path, fp] of Object.entries(prev)) {
+          const found = byPath.get(path);
+          if (found && entryFingerprint(found) === fp) {
+            next[path] = fp;
+          } else {
+            changed = true;
+            bumpToken(path);
+          }
+        }
+        return changed ? next : prev;
+      });
+    },
+    [bumpToken],
+  );
+
   const load = useCallback(() => {
     setLoading(true);
     return api.list().then(
       (next) => {
+        if (!mountedRef.current) return false;
         setLoaded(next);
         setError(null);
         setLoading(false);
+        reconcileWithEntries(next.entries);
         onData?.(next);
+        return true;
       },
       (e) => {
+        if (!mountedRef.current) return false;
         setError(e);
         setLoading(false);
+        return false;
       },
     );
-  }, [api, onData]);
+  }, [api, onData, reconcileWithEntries]);
 
   useEffect(() => {
     if (initialData !== undefined) return;
     let cancelled = false;
     void api.list().then(
       (next) => {
-        if (cancelled) return;
+        if (cancelled || !mountedRef.current) return;
         setLoaded(next);
         setError(null);
+        reconcileWithEntries(next.entries);
         onData?.(next);
       },
       (e) => {
-        if (!cancelled) setError(e);
+        if (!cancelled && mountedRef.current) setError(e);
       },
     );
     return () => {
       cancelled = true;
     };
-  }, [api, initialData, onData]);
+  }, [api, initialData, onData, reconcileWithEntries]);
 
   const data = loaded ?? initialData ?? null;
+
+  useEffect(() => {
+    dataRef.current = data;
+  }, [data]);
+
+  const handleInspect = useCallback(
+    (entry: WorktreeLeftover) => {
+      const path = entry.path;
+      if (entry.underWay || inspectingByPath[path] || removingByPath[path]) return;
+      const token = bumpToken(path);
+      setInspectByPath((prev) => {
+        if (!(path in prev)) return prev;
+        const copy = { ...prev };
+        delete copy[path];
+        return copy;
+      });
+      setInspectingByPath((prev) => ({ ...prev, [path]: entryFingerprint(entry) }));
+      setActionErrorByPath((prev) => {
+        if (!(path in prev)) return prev;
+        const copy = { ...prev };
+        delete copy[path];
+        return copy;
+      });
+      setRemovedByPath((prev) => {
+        if (!(path in prev)) return prev;
+        const copy = { ...prev };
+        delete copy[path];
+        return copy;
+      });
+
+      void api.inspect(path).then(
+        (res) => {
+          if (!mountedRef.current || inspectTokenRef.current.get(path) !== token) return;
+          setInspectingByPath((prev) => {
+            const copy = { ...prev };
+            delete copy[path];
+            return copy;
+          });
+          const latest = dataRef.current?.entries.find((e) => e.path === path);
+          if (!latest || entryFingerprint(latest) !== entryFingerprint(res.entry)) {
+            const notice: ActionFailure = {
+              place: latest?.place ?? entry.place,
+              headline: '查看的时候这一条的状态变了，结果没有显示；请再查看一次。',
+              kind: 'changed',
+            };
+            if (latest && latest.stillOver) {
+              setActionErrorByPath((prev) => ({ ...prev, [path]: notice }));
+            } else {
+              setGoneByPath((prev) => ({ ...prev, [path]: notice }));
+            }
+            return;
+          }
+          setInspectByPath((prev) => ({
+            ...prev,
+            [path]: { entry: res.entry, report: res.report, fingerprint: entryFingerprint(res.entry) },
+          }));
+          const patched = patchEntryInData(dataRef.current, path, res.entry);
+          if (patched) {
+            setLoaded(patched);
+            onData?.(patched);
+          }
+        },
+        (err) => {
+          if (!mountedRef.current || inspectTokenRef.current.get(path) !== token) return;
+          setInspectingByPath((prev) => {
+            const copy = { ...prev };
+            delete copy[path];
+            return copy;
+          });
+          const code = errorCodeOf(err);
+          const status = errorStatusOf(err);
+          const explained = explainAny(err);
+          if (code === 'WORKTREE_LEFTOVER_NOT_FOUND' || status === 404) {
+            setGoneByPath((prev) => ({
+              ...prev,
+              [path]: {
+                place: entry.place,
+                headline: '这一条已经不在清单里。',
+                hint: '正在重新读取残留清单…',
+                detail: explained,
+              },
+            }));
+            void load().then((ok) => {
+              if (!mountedRef.current) return;
+              setGoneByPath((prev) => {
+                const current = prev[path];
+                if (!current) return prev;
+                return {
+                  ...prev,
+                  [path]: {
+                    ...current,
+                    hint: ok ? '已重新读取残留清单。' : undefined,
+                  },
+                };
+              });
+            });
+          } else if (code === 'WORKTREE_LEFTOVER_BUSY') {
+            setActionErrorByPath((prev) => ({
+              ...prev,
+              [path]: {
+                place: entry.place,
+                headline: '这一条正在被处理，请稍后再试。',
+                hint: explained.hint,
+                detail: explained,
+              },
+            }));
+          } else {
+            setActionErrorByPath((prev) => ({
+              ...prev,
+              [path]: {
+                place: entry.place,
+                headline: `查看失败：${explained.reason}`,
+                hint: explained.hint,
+                detail: explained,
+              },
+            }));
+          }
+        },
+      );
+    },
+    [api, bumpToken, inspectingByPath, load, onData, removingByPath],
+  );
+
+  const handleCancelInspect = useCallback(
+    (path: string) => {
+      bumpToken(path);
+      setInspectingByPath((prev) => {
+        if (!(path in prev)) return prev;
+        const copy = { ...prev };
+        delete copy[path];
+        return copy;
+      });
+      setInspectByPath((prev) => {
+        if (!(path in prev)) return prev;
+        const copy = { ...prev };
+        delete copy[path];
+        return copy;
+      });
+      setActionErrorByPath((prev) => {
+        if (!(path in prev)) return prev;
+        const copy = { ...prev };
+        delete copy[path];
+        return copy;
+      });
+    },
+    [bumpToken],
+  );
+
+  const handleRemove = useCallback(
+    (entry: WorktreeLeftover, seen: string) => {
+      const path = entry.path;
+      if (removingByPath[path]) return;
+      const registrationOnly = isRegistrationOnlyState(entry.state);
+      bumpToken(path);
+      setRemovingByPath((prev) => ({ ...prev, [path]: true }));
+      setActionErrorByPath((prev) => {
+        if (!(path in prev)) return prev;
+        const copy = { ...prev };
+        delete copy[path];
+        return copy;
+      });
+
+      void api.remove(path, seen).then(
+        (res) => {
+          if (!mountedRef.current) return;
+          setRemovingByPath((prev) => {
+            const copy = { ...prev };
+            delete copy[path];
+            return copy;
+          });
+          setInspectByPath((prev) => {
+            if (!(path in prev)) return prev;
+            const copy = { ...prev };
+            delete copy[path];
+            return copy;
+          });
+          setRemovedByPath((prev) => ({
+            ...prev,
+            [path]: { place: res.entry?.place ?? entry.place, rest: res.rest, registrationOnly },
+          }));
+          const patched = patchEntryInData(dataRef.current, path, res.entry);
+          if (patched) {
+            setLoaded(patched);
+            onData?.(patched);
+          }
+          void load();
+        },
+        (err) => {
+          if (!mountedRef.current) return;
+          setRemovingByPath((prev) => {
+            const copy = { ...prev };
+            delete copy[path];
+            return copy;
+          });
+          // Any failed deletion invalidates the previous inspect report; old `seen` must never be reused.
+          setInspectByPath((prev) => {
+            if (!(path in prev)) return prev;
+            const copy = { ...prev };
+            delete copy[path];
+            return copy;
+          });
+
+          const code = errorCodeOf(err);
+          const status = errorStatusOf(err);
+          const explained = explainAny(err);
+
+          if (code === 'WORKTREE_LEFTOVER_NOT_REMOVED') {
+            const refreshedEntry = errorEntryOf(err);
+            let matchedEntry: WorktreeLeftover | null = null;
+            if (refreshedEntry === null) {
+              const patched = patchEntryInData(dataRef.current, path, null);
+              if (patched) {
+                setLoaded(patched);
+                onData?.(patched);
+              }
+            } else if (isMatchingEntry(refreshedEntry, path)) {
+              matchedEntry = refreshedEntry;
+              const patched = patchEntryInData(dataRef.current, path, refreshedEntry);
+              if (patched) {
+                setLoaded(patched);
+                onData?.(patched);
+              }
+            } else {
+              void load();
+            }
+            const verbatim = errorServerMessageOf(err) ?? explained.reason;
+            setActionErrorByPath((prev) => ({
+              ...prev,
+              [path]: {
+                place: matchedEntry?.place ?? entry.place,
+                headline: verbatim,
+                hint: '之前的查看结果已作废；如需再删，请重新查看后再决定。',
+                detail: explained,
+              },
+            }));
+          } else if (code === 'WORKTREE_LEFTOVER_BUSY') {
+            setActionErrorByPath((prev) => ({
+              ...prev,
+              [path]: {
+                place: entry.place,
+                headline: '这一条正在被处理，请稍后再试。',
+                hint: explained.hint,
+                detail: explained,
+              },
+            }));
+          } else if (code === 'WORKTREE_LEFTOVER_NOT_FOUND' || status === 404) {
+            setGoneByPath((prev) => ({
+              ...prev,
+              [path]: {
+                place: entry.place,
+                headline: '这一条已经不在清单里。',
+                hint: '正在重新读取残留清单…',
+                detail: explained,
+              },
+            }));
+            void load().then((ok) => {
+              if (!mountedRef.current) return;
+              setGoneByPath((prev) => {
+                const current = prev[path];
+                if (!current) return prev;
+                return {
+                  ...prev,
+                  [path]: {
+                    ...current,
+                    hint: ok ? '已重新读取残留清单。' : undefined,
+                  },
+                };
+              });
+            });
+          } else {
+            setActionErrorByPath((prev) => ({
+              ...prev,
+              [path]: {
+                place: entry.place,
+                headline: `删除失败：${explained.reason}`,
+                hint: explained.hint,
+                detail: explained,
+              },
+            }));
+          }
+        },
+      );
+    },
+    [api, bumpToken, load, onData, removingByPath],
+  );
 
   const unread = error ? explainAny(error) : null;
   if (unread && !data) {
@@ -259,6 +776,8 @@ export function WorktreeLeftoversPanel({
   const handledEntries = data.entries.filter((entry) => !entry.stillOver);
   const hasBroken = data.brokenFiles.length > 0 || Boolean(data.brokenError);
   const showEmptyClean = data.checked === 'done' && data.nothing && !hasBroken;
+  const removedList = Object.entries(removedByPath);
+  const goneList = Object.entries(goneByPath);
 
   return (
     <section
@@ -291,6 +810,39 @@ export function WorktreeLeftoversPanel({
           detail={unread}
         />
       )}
+
+      {removedList.map(([path, notice]) => (
+        <div
+          key={path}
+          role="status"
+          data-testid="worktree-leftover-removed-notice"
+          data-path={path}
+          data-icon="CheckCircle2"
+          className="rounded-lg border border-ao-hairline bg-ao-canvas p-3 space-y-1"
+        >
+          <p className="flex items-center gap-1.5 text-ao-body font-medium text-ao-primary">
+            <CheckCircle2 className="w-4 h-4 shrink-0" aria-hidden="true" />
+            <span>{notice.registrationOnly ? '已清掉登记' : '已删除'}</span>
+          </p>
+          <p className="text-ao-body text-ao-muted break-all select-text">{notice.place}</p>
+          {notice.rest && (
+            <p className="text-ao-body text-ao-primary break-words" data-testid="worktree-leftover-removed-rest">
+              {notice.rest}
+            </p>
+          )}
+        </div>
+      ))}
+
+      {goneList.map(([path, failure]) => (
+        <FormFailure
+          key={path}
+          testId="worktree-leftover-not-found-error"
+          headline={`${failure.headline}（${failure.place}）`}
+          hint={failure.hint}
+          kind={failure.kind}
+          detail={failure.detail}
+        />
+      ))}
 
       {data.checked === 'not-yet' && (
         <p
@@ -334,7 +886,11 @@ export function WorktreeLeftoversPanel({
           </p>
           <ul className="space-y-1.5">
             {data.brokenFiles.map((filePath) => (
-              <li key={filePath} className="flex flex-wrap items-center justify-between gap-2" data-testid="worktree-leftovers-broken-file">
+              <li
+                key={filePath}
+                className="flex flex-wrap items-center justify-between gap-2"
+                data-testid="worktree-leftovers-broken-file"
+              >
                 <span className="text-ao-body text-ao-muted break-all select-text">{filePath}</span>
                 <CopyPathButton path={filePath} testId="worktree-leftovers-broken-copy-path" />
               </li>
@@ -373,7 +929,22 @@ export function WorktreeLeftoversPanel({
       {activeEntries.length > 0 && (
         <ul className="divide-y divide-ao-hairline" data-testid="worktree-leftovers-active-list">
           {activeEntries.map((entry) => (
-            <EntryRow key={entry.path} entry={entry} />
+            <EntryRow
+              key={entry.path}
+              entry={entry}
+              interactive
+              inspecting={Boolean(inspectingByPath[entry.path])}
+              removing={Boolean(removingByPath[entry.path])}
+              inspected={
+                inspectByPath[entry.path]?.fingerprint === entryFingerprint(entry)
+                  ? inspectByPath[entry.path]
+                  : null
+              }
+              failure={actionErrorByPath[entry.path] ?? null}
+              onInspect={handleInspect}
+              onCancelInspect={handleCancelInspect}
+              onRemove={handleRemove}
+            />
           ))}
         </ul>
       )}
@@ -386,7 +957,18 @@ export function WorktreeLeftoversPanel({
           </summary>
           <ul className="mt-1 divide-y divide-ao-hairline">
             {handledEntries.map((entry) => (
-              <EntryRow key={entry.path} entry={entry} />
+              <EntryRow
+                key={entry.path}
+                entry={entry}
+                interactive={false}
+                inspecting={false}
+                removing={false}
+                inspected={null}
+                failure={null}
+                onInspect={handleInspect}
+                onCancelInspect={handleCancelInspect}
+                onRemove={handleRemove}
+              />
             ))}
           </ul>
         </details>
