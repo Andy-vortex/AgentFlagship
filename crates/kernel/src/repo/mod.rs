@@ -170,6 +170,13 @@ pub fn delete_session(conn: &Connection, id: &str) -> ApiResult<bool> {
     Ok(conn.execute("DELETE FROM sessions WHERE id = ?", [id])? > 0)
 }
 
+/// `{ id, agentName, title }` of the threads of a session.
+pub fn members_of(conn: &Connection, session: &str) -> ApiResult<Vec<Value>> {
+    let mut all = conn.prepare("SELECT id, agent_name, title FROM thread_nodes WHERE session_id = ?")?;
+    let read = |r: &Row| Ok(json!({ "id": text(r, "id"), "agentName": text(r, "agent_name"), "title": text(r, "title") }));
+    Ok(all.query_map([session], read)?.collect::<Result<_, _>>()?)
+}
+
 pub fn ensure_default_session(conn: &Connection, workspace: &str, supervisor: &str) -> ApiResult<Value> {
     if let Some(first) = list_sessions(conn)?.into_iter().next() {
         return Ok(first);

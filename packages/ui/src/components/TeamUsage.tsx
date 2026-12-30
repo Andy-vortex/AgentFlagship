@@ -3,7 +3,6 @@ import { AnimatePresence, motion } from 'framer-motion';
 import { RefreshCw } from 'lucide-react';
 import type { AgentInfo, AgentModelQuota, ThreadNode } from '@agent-office/shared';
 import { useOfficeStore } from '../store/useOfficeStore';
-import { isAgentBusy } from '../utils/shownStatus';
 import {
   formatResetCountdown,
   formatShortModelName,
@@ -14,10 +13,12 @@ import {
   resolveAgentQuota,
 } from '../utils/modelQuota';
 import { MOTION_FAST } from '../utils/motion';
+import { TONE_NAMES } from '../utils/memberState';
 import { MemberAvatar } from './MemberAvatar';
 import { ThinkingLevelBadge } from './ThinkingLevelBadge';
 import { usePopover } from './usePopover';
 import { teamUsageSummary } from './uiNames.ts';
+import { useTeam } from './useTeam';
 
 interface UsageItem {
   agent: AgentInfo;
@@ -40,6 +41,9 @@ export const TeamUsage: React.FC<{ compact?: boolean }> = ({ compact = false }) 
   const refresh = useOfficeStore((s) => s.refreshAgentQuotas);
   const selectThread = useOfficeStore((s) => s.selectThread);
   const wsStatus = useOfficeStore((s) => s.wsStatus);
+  // What each is at: the same answer as at the avatars of the rail.
+  const { members } = useTeam();
+  const nowOf = useMemo(() => new Map(members.map((m) => [m.agent.id, m])), [members]);
   const { open, setOpen, triggerRef, panelRef, style } = usePopover({ width: 360, placement: compact ? 'right' : 'below' });
 
   const items = useMemo<UsageItem[]>(() => {
@@ -51,7 +55,7 @@ export const TeamUsage: React.FC<{ compact?: boolean }> = ({ compact = false }) 
         agent,
         activeThread,
         latestThread,
-        isBusy: isAgentBusy(agent, own),
+        isBusy: nowOf.get(agent.id)?.now?.tone === 'working',
         quota: resolveAgentQuota({ agent, thread: activeThread ?? latestThread, providers, customAgents, threads, ptyBuffers }),
       };
     });
@@ -61,7 +65,7 @@ export const TeamUsage: React.FC<{ compact?: boolean }> = ({ compact = false }) 
       if (a.agent.installed !== b.agent.installed) return a.agent.installed ? -1 : 1;
       return a.agent.displayName.localeCompare(b.agent.displayName);
     });
-  }, [agents, customAgents, providers, ptyBuffers, threads]);
+  }, [agents, customAgents, nowOf, providers, ptyBuffers, threads]);
 
   const ready = items.filter((i) => i.agent.installed && i.agent.status !== 'OFFLINE');
   const busy = ready.filter((i) => i.isBusy).length;
@@ -132,6 +136,8 @@ export const TeamUsage: React.FC<{ compact?: boolean }> = ({ compact = false }) 
               {items.length === 0 && <p className="px-3 py-6 text-center text-ao-body text-ao-muted">还没有成员</p>}
               {items.map((item) => {
                 const { agent, quota, isBusy } = item;
+                const presence = nowOf.get(agent.id)?.presence;
+                const at = presence?.tone ?? (agent.installed ? undefined : 'absent');
                 const tone = getUsageVisualTone(quota.usedTokens, isBusy);
                 const level = item.activeThread?.thinkingLevel ?? item.latestThread?.thinkingLevel ?? quota.thinkingLevel;
                 const reason = item.activeThread?.thinkingReason ?? item.latestThread?.thinkingReason;
@@ -149,12 +155,12 @@ export const TeamUsage: React.FC<{ compact?: boolean }> = ({ compact = false }) 
                     onClick={() => pick(item)}
                     className="w-full px-3 py-2 flex items-start gap-3 text-left hover:bg-ao-hover transition-colors duration-ao-fast cursor-pointer"
                   >
-                    <MemberAvatar agent={agent} size="md" tone={isBusy ? 'working' : agent.installed ? undefined : 'absent'} />
+                    <MemberAvatar agent={agent} size="md" tone={at} mark={presence?.mark} />
                     <span className="flex-1 min-w-0">
                       <span className="flex items-center justify-between gap-2">
                         <span className="text-ao-body font-medium text-ao-primary truncate">
                           {agent.displayName}
-                          {isBusy && <span className="ml-2 font-normal text-ao-accent">在忙</span>}
+                          {at && TONE_NAMES[at] && <span aria-hidden="true" className={`ml-2 font-normal ${at === 'working' ? 'text-ao-accent' : 'text-ao-secondary'}`}>{presence?.mark ?? TONE_NAMES[at]}</span>}
                           {!agent.installed && <span className="ml-2 font-normal text-ao-muted">还没装好</span>}
                         </span>
                         <span data-testid={`footer-agent-usage-${agent.id}`} className="text-ao-body font-mono-tabular shrink-0" style={{ color: tone.color }}>

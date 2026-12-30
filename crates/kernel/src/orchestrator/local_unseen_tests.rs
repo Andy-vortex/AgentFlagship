@@ -11,7 +11,13 @@ impl Fixture {
     }
 
     async fn delete_session(&self) -> Result<(), crate::error::ApiError> {
-        crate::routes::delete_session(axum::extract::State(self.state.clone()), axum::extract::Path(self.session.clone())).await.map(|_| ())
+        crate::routes::delete_session(
+            axum::extract::State(self.state.clone()),
+            axum::extract::Path(self.session.clone()),
+            axum::extract::Query(std::collections::HashMap::new()),
+        )
+        .await
+        .map(|_| ())
     }
 }
 

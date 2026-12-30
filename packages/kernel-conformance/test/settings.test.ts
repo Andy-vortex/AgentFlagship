@@ -82,6 +82,22 @@ describe('agents, skills, providers, routing and memories', () => {
     assert.equal(invalid.body.code, 'INVALID_PROVIDER');
   });
 
+  it('balance query switch: on by default, kept as set, a body without a boolean is 400', async () => {
+    const before = await kernel.api<any>('GET /api/providers/balance-query');
+    assert.equal(before.status, 200);
+    assert.deepEqual(before.body, { enabled: true });
+    events.clear();
+    const off = await kernel.api<any>('PUT /api/providers/balance-query', { body: { enabled: false } });
+    assert.equal(off.status, 200);
+    assert.deepEqual(off.body, { enabled: false });
+    await events.waitFor('AGENTS_UPDATED');
+    const invalid = await kernel.api<any>('PUT /api/providers/balance-query', { body: { enabled: 'yes' } });
+    assert.equal(invalid.status, 400);
+    assert.equal(invalid.body.code, 'INVALID_BALANCE_QUERY');
+    assert.deepEqual((await kernel.api<any>('GET /api/providers/balance-query')).body, { enabled: false });
+    assert.deepEqual((await kernel.api<any>('PUT /api/providers/balance-query', { body: { enabled: true } })).body, { enabled: true });
+  });
+
   it('custom agents: create on a saved provider, delete; an unknown provider is 404', async () => {
     const created = await kernel.api<any>('POST /api/custom-agents', { body: {
       name: 'contract-agent', displayName: '契约成员', providerId, modelId: 'stub-model',

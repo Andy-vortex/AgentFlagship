@@ -2,6 +2,8 @@
 // Kernel text is data. It is only ever rendered as plain text (React text nodes), never as HTML.
 // Keep this file free of runtime imports so the unit tests can load it directly.
 
+import type { SessionHasWork } from '@agent-office/shared';
+
 export type KernelErrorKind = 'http' | 'network' | 'timeout' | 'aborted' | 'not-connected';
 
 export interface KernelErrorInit {
@@ -17,6 +19,9 @@ export interface KernelErrorInit {
   check?: unknown;
   path?: string;
   reasonCode?: string;
+  hasWork?: SessionHasWork;
+  left?: string[];
+  leftUnsure?: string;
 }
 
 /** A failed kernel request. `message` is already a short Chinese reason. */
@@ -35,6 +40,11 @@ export class KernelError extends Error {
   /** The refused field (`INVALID_SCHEDULE`) and why a sentence was refused (`SCHEDULE_CONTENT_REFUSED`). */
   path?: string;
   reasonCode?: string;
+  /** With `SESSION_HAS_WORK`: what the members left. */
+  hasWork?: SessionHasWork;
+  /** With `SESSION_NOT_FOUND`: what of its members is there still, a line each, and why that may not be all. */
+  left?: string[];
+  leftUnsure?: string;
 
   constructor(init: KernelErrorInit) {
     super(explain(init).reason);
@@ -49,6 +59,9 @@ export class KernelError extends Error {
     this.check = init.check;
     this.path = init.path;
     this.reasonCode = init.reasonCode;
+    this.hasWork = init.hasWork;
+    this.left = init.left;
+    this.leftUnsure = init.leftUnsure;
   }
 }
 
@@ -80,6 +93,11 @@ export const UNREAD_VERSION = 'KERNEL_VERSION_UNREAD';
 /** Kernel error code → copy. The one place to add a new code. */
 export const ERROR_COPY: Readonly<Record<string, ErrorCopy>> = {
   SESSION_NOT_FOUND: { reason: '这段对话已经不存在（可能在别处删掉了）', hint: '换一段对话继续，或刷新页面更新对话列表。' },
+  SESSION_AT_WORK: { reason: '还有成员在干活，或者这一轮还没结束', hint: '最好等这一轮结束再删。不想等可以打开这段对话点「全部停止」，但成员手上还没交付的改动会一起丢掉。' },
+  // The kernel's own text says which folder, why, and what is gone all the same.
+  SESSION_FOLDERS_STAY: { hint: '处理好以后可以再删一次，会从头看一遍再问你。原因日志里也有。' },
+  SESSION_BEING_DELETED: { reason: '这段对话正在删，还没有做完', hint: '等它做完，再看对话列表。' },
+  SESSION_HAS_WORK: { reason: '成员的工作树里有别处没有的成果', hint: '再删一次，看清楚会丢什么再决定。' },
   // The kernel names the result to go to, and the way out when the folder will not come back.
   SESSION_UNDO_OPEN: { reason: '有一次撤销还没有做完，要在这段对话里处理', withServer: true, hint: '按上面说的处理好，再删一次。' },
   MESSAGE_NOT_FOUND: { reason: '找不到这条消息', hint: '回到最新消息后再试。' },
@@ -89,8 +107,10 @@ export const ERROR_COPY: Readonly<Record<string, ErrorCopy>> = {
   CUSTOM_AGENT_NOT_FOUND: { reason: '这个成员已经不存在', hint: REFRESH },
   LOCAL_RELAY_NOT_FOUND: { reason: '没找到可导入的本地中转程序', hint: '重新扫描本地中转程序后再试。' },
   EXTERNAL_SOURCE_NOT_FOUND: { reason: '没有这个配置来源', hint: REFRESH },
-  WORKSPACE_COMMANDS_NOT_FOUND: { reason: '这条命令记录已经不存在', hint: REFRESH },
-  WORKSPACE_COMMANDS_CHANGED: { reason: '命令内容已经变化', hint: '刷新后重新查看，再决定是否执行。' },
+  // The panel shows the reason alone, so the way out is in it. By then it has read the list again by itself.
+  WORKSPACE_COMMANDS_NOT_FOUND: { reason: '你看到的那条命令记录已经不存在，请看过列表里现在的命令再决定', hint: REFRESH },
+  WORKSPACE_COMMANDS_CHANGED: { reason: '命令内容已经变化，请看过列表里现在的命令再决定', hint: '刷新后重新查看，再决定是否执行。' },
+  WORKSPACE_COMMANDS_DAMAGED: { reason: '这条记录对不上，不能允许。请点「撤销」，下次用到时会重新询问', hint: '刷新没有用：是保存的记录坏了，不是命令变了。' },
   WORKSPACE_COMMAND_HIDDEN_CHARACTERS: { reason: '命令里包含隐藏控制字符，已拒绝执行', hint: '请检查项目里的命令脚本，去掉不可见字符后再试。' },
   PAYLOAD_TOO_LARGE: { reason: '提交的内容太大', hint: '精简或拆分内容后再试。' },
   FILE_NOT_FOUND: { reason: '文件不存在或读不到', hint: '确认文件还在项目里。' },
@@ -158,7 +178,7 @@ export const ERROR_COPY: Readonly<Record<string, ErrorCopy>> = {
   ITEM_LOCKED: { reason: '这件商品还没解锁', hint: '先买齐它要求的前一项。' },
   ALREADY_OWNED: { reason: '已经有这件了', hint: '在换装里直接穿上。' },
   OWNED_LIMIT: { reason: '这件商品已经买到上限', hint: '换一件别的买。' },
-  INSUFFICIENT_FUNDS: { reason: '余额不够', withServer: true, hint: '成员交付并验收通过后会领到薪水，攒够了再买。' },
+  INSUFFICIENT_FUNDS: { reason: '余额不够', withServer: true, hint: '任务验收通过并合入后成员会领到薪水，攒够了再买。' },
   IDEMPOTENCY_KEY_REUSED: { reason: '这次购买和上一笔请求冲突了', hint: '关掉确认框，重新点一次「买」。' },
   INVALID_LAYOUT: { reason: '这次布置的内容无效', hint: '刷新后再摆一次。' },
   NOT_PLACEABLE: { reason: '只有公司买下的家具能摆进办公室', hint: '换一件家具。' },
@@ -287,8 +307,11 @@ export function kernelHttpError(status: number, body: unknown, text: string): Ke
   const code = typeof fields.code === 'string' ? fields.code : undefined;
   const details = typeof fields.details === 'string' ? fields.details : undefined;
   const serverMessage = error ?? (body === undefined && text ? text.trim() : undefined);
+  const hasWork = code === 'SESSION_HAS_WORK' && typeof fields.seen === 'string' && Array.isArray(fields.members)
+    ? (body as SessionHasWork) : undefined;
+  const left = Array.isArray(fields.left) ? fields.left.filter((line): line is string => typeof line === 'string') : undefined;
   return new KernelError({
-    kind: 'http', status, code, serverMessage, memberRun: typeof fields.memberRun === 'string' ? fields.memberRun : undefined,
+    kind: 'http', status, code, hasWork, left, leftUnsure: typeof fields.leftUnsure === 'string' ? fields.leftUnsure : undefined, serverMessage, memberRun: typeof fields.memberRun === 'string' ? fields.memberRun : undefined,
     path: typeof fields.path === 'string' ? fields.path : undefined, reasonCode: typeof fields.reasonCode === 'string' ? fields.reasonCode : undefined,
     details, check: fields.check,
     raw: rawLine([`HTTP ${status}`, code, serverMessage, details]),

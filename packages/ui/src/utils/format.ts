@@ -1,4 +1,4 @@
-import type { AgentStatus, PlanStatus } from '@agent-office/shared';
+import type { PlanStatus } from '@agent-office/shared';
 import { stateNamed, type ShownStatus } from './shownStatus.ts';
 
 /** 信号灯色彩常量（严格遵循 Design Tokens） */
@@ -17,8 +17,8 @@ export interface StatusMeta {
 
 /** The colour of a thread's state; the grey of the signals is too dark for a word that is read on the dark theme. */
 const THREAD_COLOR: Record<ShownStatus, string> = {
-  PENDING: SIGNAL_COLORS.idle, DISPATCHING: SIGNAL_COLORS.thinking, RUNNING: SIGNAL_COLORS.running,
-  REVIEWING: SIGNAL_COLORS.thinking, REWORKING: SIGNAL_COLORS.error, DONE: SIGNAL_COLORS.running, FAILED: SIGNAL_COLORS.error,
+  PENDING: SIGNAL_COLORS.idle, ASKING: SIGNAL_COLORS.thinking, DISPATCHING: SIGNAL_COLORS.thinking, RUNNING: SIGNAL_COLORS.running,
+  REVIEWING: SIGNAL_COLORS.thinking, REWORKING: SIGNAL_COLORS.error, DONE: SIGNAL_COLORS.running, UNFINISHED: SIGNAL_COLORS.thinking, FAILED: SIGNAL_COLORS.error,
   PAUSED: 'var(--ao-text-secondary)', PARTLY: 'var(--ao-text-primary)', MAYBE_PARTLY: 'var(--ao-text-primary)', ENDED: 'var(--ao-text-secondary)',
 };
 
@@ -26,27 +26,6 @@ const THREAD_COLOR: Record<ShownStatus, string> = {
 export function getThreadStatusMeta(status: ShownStatus): StatusMeta {
   const { list, atWork, shape } = stateNamed(status);
   return { color: THREAD_COLOR[status], label: list, isActive: atWork || shape !== null };
-}
-
-/** 映射智能体状态至信号灯色与极简中文标签 */
-export function getAgentStatusMeta(status: AgentStatus): StatusMeta {
-  switch (status) {
-    case 'RUNNING':
-      return { color: SIGNAL_COLORS.running, label: '执行中', isActive: true };
-    case 'PLANNING':
-      return { color: SIGNAL_COLORS.thinking, label: '规划中', isActive: true };
-    case 'AWAITING_PLAN_APPROVAL':
-      return { color: SIGNAL_COLORS.thinking, label: '待确认', isActive: true };
-    case 'AWAITING_TURN_START':
-      return { color: SIGNAL_COLORS.thinking, label: '等你开始', isActive: true };
-    case 'REWORKING':
-      return { color: SIGNAL_COLORS.error, label: '返工中', isActive: true };
-    case 'OFFLINE':
-      return { color: SIGNAL_COLORS.idle, label: '未就绪', isActive: false };
-    case 'IDLE':
-    default:
-      return { color: SIGNAL_COLORS.idle, label: '闲置', isActive: false };
-  }
 }
 
 /** 映射全局会话方案状态 */

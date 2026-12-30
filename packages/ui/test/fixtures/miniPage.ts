@@ -13,7 +13,8 @@ export class PageEvent {
   isComposing = false;
   keyCode = 0;
   key = '';
-  timeStamp = 0;
+  /** When it happened, on the clock of performance.now(), as in a browser; not when somebody hears of it. */
+  timeStamp = performance.now();
   bubbles = true;
   cancelable = true;
   stopped = false;
@@ -166,6 +167,9 @@ class PageDocument extends PageNode {
   get defaultView() { return page.window; }
   get ownerDocument() { return null as never; }
   get activeElement() { return page.active ?? this.body; }
+  /** The window is in front and to be seen; a test that sends it away puts something else here. */
+  visibilityState = 'visible';
+  hasFocus() { return true; }
   getElementById(id: string) { return this.querySelector(`[id="${id}"]`); }
   createElement(tag: string) { return new PageElement(tag); }
   createElementNS(_ns: string, tag: string) { return new PageElement(tag); }

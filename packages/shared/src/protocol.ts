@@ -891,6 +891,41 @@ export interface ApiErrorResponse {
   details?: string;
 }
 
+/** What one member left in a work tree of a conversation, in words. */
+export interface LeftByMember {
+  /** The folder of the work tree: the member's thread, or `<thread>-r2` when that was taken. */
+  thread: string;
+  /** Empty when no thread of the conversation is known for the folder. */
+  name: string;
+  title: string;
+  path: string;
+  /** Lost with the folder. When not all of it was seen (`whole`), what was seen that is nowhere else; the folder stays. */
+  goes: string[];
+  /** What the kernel could not tell; goes with the folder too, so there may be more to lose. */
+  unclear: string[];
+  /** Still there afterwards; the words say where. The member's branch is always among it when the project is known. */
+  stays: string[];
+  /** false: not all of it was seen, so there may be more that is nowhere else, and the folder is not deleted. */
+  whole: boolean;
+}
+
+/** `409 SESSION_HAS_WORK` of `DELETE /api/sessions/{id}`: nothing was deleted; `?discard=<seen>` agrees to losing exactly this. */
+export interface SessionHasWork {
+  error: string;
+  code: 'SESSION_HAS_WORK';
+  /** Digest of what is told here. */
+  seen: string;
+  /** The request agreed to something else: it changed since. */
+  changed: boolean;
+  members: LeftByMember[];
+}
+
+export interface DeleteSessionResponse {
+  ok: true;
+  /** What of the members is still there, and where: their branches always, and the folders that are not deleted. */
+  stays: string[];
+}
+
 /**
  * 更新成本感知分层路由与手工兜底模型配置请求参数
  */

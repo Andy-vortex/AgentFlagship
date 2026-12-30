@@ -551,7 +551,7 @@ mod tests {
         let empty_complete = ShimMessage::Members { members: Vec::new(), complete: true };
         let empty_incomplete = ShimMessage::Members { members: Vec::new(), complete: false };
         let non_empty = ShimMessage::Members { members: vec![Identity { pid: 42, start: contain::common::StartTime(1) }], complete: true };
-        let wrong_reply = ShimMessage::Bye { code: 0, drained: true, remaining: 0 };
+        let wrong_reply = ShimMessage::Bye { code: 0, drained: true, remaining: 0, unseen: false };
 
         assert!(shim_list_is_empty(false, Some(&empty_complete)));
         assert!(!shim_list_is_empty(true, Some(&empty_complete)));

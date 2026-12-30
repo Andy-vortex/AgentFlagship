@@ -18,9 +18,11 @@ import {
   sleepingLabel,
   salaryFacts,
   sayOverride,
+  withDrinking,
   type BubbleOffer,
   type MoodKey,
 } from '../../src/office3d/logic/bubbles.ts';
+import { drinkingNow, setDrinking, subscribeDrinking } from '../../src/office3d/logic/drinking.ts';
 import { STATUS_ICON, type Activity, type OfficeMember, type Phase } from '../../src/office3d/logic/members.ts';
 import { layoutBubbles, type BubbleBox, type Rect, type TagPlacement } from '../../src/office3d/logic/tags.ts';
 import { voiceLine } from '../../src/office3d/logic/voice.ts';
@@ -233,7 +235,8 @@ test('moods: one icon per mood; status moods reuse the status icons and draw no 
   };
   assert.deepEqual(MOOD, expected);
 
-  const statusMatch: Array<[Phase, string, string]> = [
+  // Nothing is said in the room when the supervisor starts to check: it has no bubble, so no mood.
+  const statusMatch: Array<[Exclude<Phase, 'accepting'>, string, string]> = [
     ['reviewing', 'search', 'Search'],
     ['reworking', 'repeat', 'Repeat'],
     ['failed', 'alert', 'TriangleAlert'],
@@ -287,6 +290,44 @@ test('Zz: only over somebody who is asleep in the picture, at lunch as well as a
   assert.deepEqual(persistentMoods(members, LUNCH.from, [], none, new Set(['b', 'w'])), [{ memberId: 'b', mood: 'lunch' }]);
   assert.deepEqual(persistentMoods(members, 23 * 60, [], none, new Set(['a'])), [{ memberId: 'a', mood: 'asleep' }]);
   assert.deepEqual(['lunch', 'asleep', 'planning'].map(m => sleepingLabel(m as MoodKey)), ['午休中', '睡着了', null]);
+});
+
+test('a sip: a cup over whoever drinks and rests, after every chip that lasts, one for each and never more than there is room for', () => {
+  const none: ReadonlySet<string> = new Set();
+  const members = [member('b', 'resting'), member('a', 'resting'), member('w', 'working', { taskTitle: '做活' }), member('lead', 'working', { isSupervisor: true, planning: true })];
+  const all = new Set(members.map(m => m.id));
+  const lamp = { memberId: 'lead', mood: 'planning' as const };
+  assert.deepEqual(withDrinking([lamp], members, [], none, all), [lamp, { memberId: 'a', mood: 'tea' }, { memberId: 'b', mood: 'tea' }], 'not over somebody at work, nor beside a lamp');
+  assert.deepEqual(withDrinking([lamp], members, [], none, none), [lamp], 'nobody drinks');
+  const waits = [member('u', 'waitingUser'), member('f', 'waitingUser', { phase: 'failed' }), member('q', 'waitingColleague'), member('p', 'paused')];
+  assert.deepEqual(withDrinking([], waits, [], none, new Set(waits.map(m => m.id))), [], 'only over who rests: a cup would hide who waits for the user');
+  const says = { key: 'a#1', memberId: 'a', kind: 'salary' as const, text: '发工资啦', mood: 'celebrate' as const, until: 4000 };
+  assert.deepEqual(withDrinking([], members, [says], new Set(['b']), all), [], 'a says something, b carries a folder');
+  const offline = [member('a', 'offline'), member('b', 'resting')];
+  assert.deepEqual(withDrinking(persistentMoods(offline, 600, [], none, none), offline, [], none, all), [{ memberId: 'a', mood: 'offline' }]);
+  // Nobody who sleeps loses the Zz for a sip of somebody else.
+  const many = Array.from({ length: MAX_CHIPS }, (_, i) => member(`z${i}`, 'resting'));
+  const zz = persistentMoods([...many, members[1]], 23 * 60, [], none, new Set(many.map(m => m.id)));
+  assert.equal(zz.length, MAX_CHIPS);
+  assert.deepEqual(withDrinking(zz, [...many, members[1]], [], none, all), zz);
+  assert.deepEqual(withDrinking(zz.slice(1), [...many, ...members], [], none, all).slice(-1), [{ memberId: 'a', mood: 'tea' }], 'one place left');
+});
+
+test('who drinks: told once for each change, and the same set until then', () => {
+  let told = 0;
+  const off = subscribeDrinking(() => { told += 1; });
+  setDrinking('a', false);
+  assert.equal(told, 0);
+  setDrinking('a', true);
+  const now = drinkingNow();
+  setDrinking('a', true);
+  assert.deepEqual([told, [...now], drinkingNow() === now], [1, ['a'], true]);
+  setDrinking('a', false);
+  assert.deepEqual([told, drinkingNow().size, now.size], [2, 0, 1]);
+  off();
+  setDrinking('a', true);
+  setDrinking('a', false);
+  assert.equal(told, 2);
 });
 
 test('lunch: once per member per lunch window, never on opening the view', () => {

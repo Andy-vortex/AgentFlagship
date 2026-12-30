@@ -334,7 +334,7 @@ pub(super) async fn registration(dir: &Path) -> Result<(PathBuf, PathBuf), Strin
 
 /// The git folder that has the registration `own`; `None` when that is no place for one. `Err`: it is not there now, so
 /// nobody can tell what is registered in it.
-fn common_with(own: Option<&Path>) -> Result<Option<PathBuf>, String> {
+pub(super) fn common_with(own: Option<&Path>) -> Result<Option<PathBuf>, String> {
     let Some(all) = own.and_then(Path::parent).filter(|all| all.ends_with("worktrees")) else { return Ok(None) };
     let Some(common) = all.parent() else { return Ok(None) };
     if !disk::is_git_folder(common) {
@@ -642,7 +642,10 @@ pub async fn look(item: &Item) -> Report {
                 report.note(told);
                 // That there is nothing git does not name only the disk can say.
                 match disk::beyond_head(dir, &git_dir, &files.all, named).await {
-                    Ok(more) => report.lost.extend(more),
+                    Ok((more, unsure)) => {
+                        report.lost.extend(more);
+                        report.unclear.extend(unsure);
+                    }
                     Err(why) => report.unclear.push(why),
                 }
             }

@@ -16,16 +16,16 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
-use serde_json::{Value, json};
+use serde_json::Value;
 
 use crate::consent::{self, Command, CommandSet};
-use crate::logging;
 use crate::process::{self, Env, Output, Spec};
-use crate::routes::confirmed::Confirmed;
 use crate::worktree_quarantine::{Quarantine, Target};
 
 #[path = "worktree_answers.rs"]
 pub mod answers;
+#[path = "worktree_deleting.rs"]
+pub(crate) mod deleting;
 #[path = "worktree_disk.rs"]
 mod disk;
 #[path = "worktree_gate.rs"]
@@ -41,7 +41,7 @@ pub(crate) mod unused;
 
 pub use answers::{Answers, NoAnswer, Place, WorkTree};
 pub use gate::{Registered, before, registered_below};
-use leftovers::{Kept, Whereabouts};
+use leftovers::Kept;
 
 /// [`gate::registers`].
 pub fn registers(root: &Path) -> bool {
@@ -575,7 +575,7 @@ fn is_inside(child: &Path, parent: &Path) -> bool {
     child != parent && child.starts_with(parent) && !child.components().any(|c| matches!(c, std::path::Component::ParentDir))
 }
 
-/// What is there still after [`Worktrees::cleanup_session`], and why.
+/// What is there still after the folders of a conversation were deleted ([`Worktrees::give_up`]), and why.
 #[derive(Debug, Default, PartialEq)]
 pub struct Cleaned {
     /// Folders that were not deleted, or not all of them; or the conversation's, when it could not be looked into.
@@ -833,57 +833,6 @@ impl Worktrees {
         let mut found: Vec<PathBuf> = entries.flatten().map(|e| e.path()).filter(|p| p.is_dir() && p.join(".git").exists()).collect();
         found.sort();
         found
-    }
-
-    /// `cleanupSessionWorktrees`: the user deleted the conversation, and whatever is in its folders goes with it. What is
-    /// quarantined or in use stays, and so does what could not be deleted: the answer and the log say which and why.
-    pub async fn cleanup_session(&self, session_id: &str, yes: &Confirmed) -> Cleaned {
-        let (dir, mut cleaned) = (self.base.join(session_id), Cleaned::default());
-        if !valid_id(session_id) {
-            return cleaned;
-        }
-        let entries = match leftovers::whereabouts(&dir) {
-            // A link in its place is not looked behind.
-            Whereabouts::Here if !dir.symlink_metadata().is_ok_and(|m| m.is_dir()) => Err("它是一个文件或联接，没有动它".to_string()),
-            Whereabouts::Here => std::fs::read_dir(&dir)
-                .and_then(|all| all.map(|entry| entry.map(|entry| entry.path())).collect::<Result<Vec<_>, _>>())
-                .map_err(|e| format!("有的内容读不了：{e}")),
-            Whereabouts::Gone | Whereabouts::As(_) => return cleaned,
-            Whereabouts::Unknown(why) => Err(why),
-        };
-        let entries = match entries {
-            Ok(entries) => entries,
-            // As it is: on Windows even the link itself would go with `remove_dir`.
-            Err(why) => {
-                logging::warn("WORKTREE", "对话的成员工作目录没有删", json!({ "path": dir.to_string_lossy(), "why": why }));
-                cleaned.stay.push(Kept { path: dir, why });
-                return cleaned;
-            }
-        };
-        for path in entries {
-            let repository = crate::worktree_quarantine::owning_repository(&path);
-            let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-            let target = Target {
-                path: path.clone(),
-                workspace_path: repository.clone().unwrap_or_else(|| path.clone()),
-                branch_name: repository.is_some().then(|| format!("agentoffice/{name}")),
-                thread_id: None,
-            };
-            // One that a stop left under another name is on that list by its own.
-            let plain = path.with_file_name(leftovers::plain_name(&name));
-            if path.is_dir() && (self.is_quarantined(&plain).await || self.guard(&target, "清理").await) {
-                cleaned.stay.push(Kept { path, why: "它在隔离清单里，或者有程序正在用它".into() });
-                continue;
-            }
-            match self.remove(&leftovers::Item { path: path.clone(), repository, registration: None }, yes).await {
-                Ok(None) => {}
-                Ok(Some(why)) => cleaned.still_registered.push(Kept { path, why }),
-                Err(why) => cleaned.stay.push(Kept { path, why }),
-            }
-        }
-        // Only when it is empty.
-        let _ = std::fs::remove_dir(&dir);
-        cleaned
     }
 }
 

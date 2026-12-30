@@ -87,6 +87,9 @@ mod unix {
     use nix::poll::{PollFd, PollFlags, PollTimeout, poll};
 
     use super::{SHIM_ADDR_ENV, SHIM_KEY_ENV, TOKEN_ENV, say};
+    use crate::common::closing::Closing;
+    #[cfg(target_os = "linux")]
+    use crate::common::closing::Parents;
     #[cfg(target_os = "linux")]
     use crate::common::descendants;
     use crate::common::protocol::{KernelMessage, MAX_MESSAGE, PROTOCOL_VERSION, ShimMessage, TreeSignal, decode_line, write_message};
@@ -95,18 +98,20 @@ mod unix {
     use crate::common::scan::{ScanEntry, TokenRead, scan_macos_subtree};
     use crate::common::stop::Reading;
     use crate::common::{
-        Identity, Pid, SHIM_CONNECT_LIMIT, SHIM_CONNECT_RETRY, SHIM_DRAIN_LIMIT, SHIM_GO_LIMIT, SHIM_KERNEL_GONE, SHIM_SETUP_FAILED,
-        ShimKey, ShimLine, ShimStdio,
+        Identity, PAUSE_LIMIT, Pid, SHIM_CONNECT_LIMIT, SHIM_CONNECT_RETRY, SHIM_DRAIN_LIMIT, SHIM_GO_LIMIT, SHIM_KERNEL_GONE,
+        SHIM_SETUP_FAILED, ShimKey, ShimLine, ShimStdio,
     };
     #[cfg(target_os = "macos")]
     use crate::common::{StartTime, Token};
     #[cfg(target_os = "macos")]
     use crate::macos::Lineage;
     use crate::posix::control::Address;
+    #[cfg(target_os = "linux")]
+    use crate::posix::nobody_new;
     use crate::posix::process_table;
-    use crate::posix::{ExitInfo, Signal, children_first, signal_all, stands, stop_within_limit};
     #[cfg(target_os = "macos")]
-    use crate::posix::{own_pid, own_uid, read_token, start_time};
+    use crate::posix::{Claim, closed_by_descent, own_pid, own_uid, read_token, start_time};
+    use crate::posix::{ExitInfo, Signal, children_first, signal_all, stands, stop_within_limit};
 
     /// The four signals the shim ignores for itself and resets for the CLI (2.2, K1v V12).
     const SHIELDED: [libc::c_int; 4] = [libc::SIGHUP, libc::SIGTERM, libc::SIGINT, libc::SIGQUIT];
@@ -357,15 +362,21 @@ mod unix {
 
     impl Shim {
         /// The live members of the subtree (the shim itself excluded), parents first, each with whether it is
-        /// stopped, and whether the table was read completely.
+        /// stopped, and whether the table was read completely and nobody slipped through: whoever is new, or has a parent
+        /// that the table lacks, is proven to be below somebody else. For that nobody is looked at again after `until`.
         #[cfg(target_os = "linux")]
-        fn read_subtree(&self) -> io::Result<Reading> {
+        fn read_subtree(&self, until: Instant) -> io::Result<Reading> {
             let table = process_table()?;
             let records: Vec<_> = table.entries.iter().map(|e| e.record()).collect();
             let live: std::collections::HashMap<Pid, _> = table.entries.iter().filter(|e| !e.zombie).map(|e| (e.pid, e)).collect();
-            let tree = descendants(std::process::id(), &records);
+            let me = std::process::id();
+            let tree = descendants(me, &records);
             let members = tree.iter().filter_map(|r| live.get(&r.pid)).map(|e| (e.identity(), stands(e, &table.entries))).collect();
-            Ok(Reading { members, complete: table.unreadable == 0 })
+            Ok(Reading::new(members, table.unreadable == 0, || {
+                let mut parents = Parents::new(me, &records);
+                let seen = table.seen(|pid| parents.below(pid).map(|below| !below));
+                nobody_new(seen, |e| parents.stranger(e.pid, e.ppid, crate::linux::parent_of), Some(until))
+            }))
         }
 
         /// The live members belonging to this shim on macOS (the shim itself excluded): live
@@ -377,9 +388,9 @@ mod unix {
         ///
         /// If such a process has no token, or its environment is not given, and nothing is known
         /// about its descent, the scan is marked incomplete so `drain()` keeps polling and never falsely
-        /// reports `drained: true`; the process is not signalled.
+        /// reports `drained: true`; the process is not signalled. `until` as on Linux.
         #[cfg(target_os = "macos")]
-        fn read_subtree(&self) -> io::Result<Reading> {
+        fn read_subtree(&self, until: Instant) -> io::Result<Reading> {
             let me = own_pid();
             let uid = own_uid();
             let table = process_table()?;
@@ -388,6 +399,7 @@ mod unix {
                 .iter()
                 .map(|e| ScanEntry { pid: e.pid, ppid: e.ppid, pgid: e.pgid, sid: e.sid, uid: e.uid, start: e.start, zombie: e.zombie })
                 .collect();
+            let mut descent = self.lineage.after_table();
             let scan = scan_macos_subtree(
                 &entries,
                 table.unreadable,
@@ -396,31 +408,43 @@ mod unix {
                 self.token,
                 self.not_before,
                 |pid| TokenRead::from_result(read_token(pid)),
-                &mut self.lineage.after_table(),
+                &mut descent,
             );
             let stopped: std::collections::HashSet<Pid> =
                 table.entries.iter().filter(|e| stands(e, &table.entries)).map(|e| e.pid).collect();
-            Ok(scan.reading(&stopped))
+            let strangers = scan.strangers.clone();
+            // The shim leads the group and the session that its members are in.
+            let claim = Claim { group: Some(me), tokens: vec![self.token], uid: Some(uid), ..Claim::default() };
+            Ok(scan.reading(&stopped, || closed_by_descent(&table, &strangers, &claim, &mut descent, Some(until))))
         }
 
-        /// The live members of the subtree and whether they are all of it.
-        fn subtree(&self) -> (Vec<Identity>, bool) {
-            match self.read_subtree() {
-                Ok(reading) => (reading.members.into_iter().map(|(id, _)| id).collect(), reading.complete),
+        /// The live members of the subtree and whether they are all of it. That nobody is there is only said by a reading
+        /// that nobody slipped through, and `until` is the time for that.
+        fn subtree(&self, until: Instant) -> (Vec<Identity>, bool) {
+            match self.read_subtree(until) {
+                Ok(Reading { members, complete, closed }) => {
+                    let all = complete && (closed == Closing::Closed || !members.is_empty());
+                    (members.into_iter().map(|(id, _)| id).collect(), all)
+                }
                 Err(_) => (Vec::new(), false),
             }
+        }
+
+        /// Whom to signal now. The table is read once: whether that is everybody is not asked.
+        fn there(&self) -> Vec<Identity> {
+            self.subtree(Instant::now()).0
         }
 
         /// How many were signalled, and how many were not that should have been.
         fn signal_tree(&self, signal: Signal) -> (u32, u32) {
             match signal {
                 // A member may start others while it is being stopped; all of them, or the kernel lets them go on.
-                Signal::Stop => match stop_within_limit(&mut Vec::new(), || self.read_subtree()) {
+                Signal::Stop => match stop_within_limit(&mut Vec::new(), |until| self.read_subtree(until)) {
                     Ok(members) => (u32::try_from(members).unwrap_or(u32::MAX), 0),
                     Err(_) => (0, 1),
                 },
-                Signal::Kill => signal_all(&children_first(self.subtree().0), signal),
-                _ => signal_all(&self.subtree().0, signal),
+                Signal::Kill => signal_all(&children_first(self.there()), signal),
+                _ => signal_all(&self.there(), signal),
             }
         }
 
@@ -447,37 +471,38 @@ mod unix {
 
         /// Empties the subtree, at most [`SHIM_DRAIN_LIMIT`]: each round stops every member first
         /// (a stopped process cannot fork, so a fork bomb cannot outrun the kill), then kills the
-        /// members found after that, then reaps. Returns `(drained, remaining)`: drained only when
-        /// the subtree was seen empty in a whole process table on two consecutive scans (M1).
-        fn drain(&mut self) -> (bool, u32) {
+        /// members found after that, then reaps. `None`: the subtree was seen empty in a whole process table on two
+        /// consecutive scans (M1). Otherwise who was still seen at the end, which may be nobody.
+        fn drain(&mut self) -> Option<Vec<Identity>> {
             let deadline = Instant::now() + SHIM_DRAIN_LIMIT;
             let mut confirm = DrainConfirm::default();
             loop {
                 self.reap();
-                let (left, complete) = self.subtree();
+                let (left, complete) = self.subtree(deadline);
                 if confirm.record(left.is_empty(), complete) {
-                    return (true, 0);
+                    return None;
                 }
                 if left.is_empty() && complete {
                     if Instant::now() >= deadline {
-                        return (false, 1);
+                        return Some(left);
                     }
                     thread::sleep(Duration::from_millis(10));
                     continue;
                 }
                 if Instant::now() >= deadline {
-                    return (false, u32::try_from(left.len()).unwrap_or(u32::MAX).max(1));
+                    return Some(left);
                 }
                 signal_all(&left, Signal::Stop);
-                signal_all(&children_first(self.subtree().0), Signal::Kill);
+                signal_all(&children_first(self.there()), Signal::Kill);
                 thread::sleep(Duration::from_millis(20));
             }
         }
 
         fn kernel_gone(&mut self) -> i32 {
-            let (drained, remaining) = self.drain();
-            if !drained {
-                say(&format!("the kernel is gone and {remaining} process(es) of the subtree are still alive"));
+            match self.drain() {
+                None => {}
+                Some(left) if left.is_empty() => say("the kernel is gone and it could not be confirmed that the subtree is empty"),
+                Some(left) => say(&format!("the kernel is gone and {} process(es) of the subtree are still alive", left.len())),
             }
             SHIM_KERNEL_GONE
         }
@@ -507,7 +532,8 @@ mod unix {
                 };
                 let answer = match message {
                     KernelMessage::List => {
-                        let (members, complete) = self.subtree();
+                        // The kernel waits for this no longer than for a pause.
+                        let (members, complete) = self.subtree(Instant::now() + PAUSE_LIMIT);
                         ShimMessage::members_capped(members, complete)
                     }
                     KernelMessage::Signal { signal } => {
@@ -519,9 +545,9 @@ mod unix {
                         ShimMessage::Signalled { signalled, failed }
                     }
                     KernelMessage::Exit => {
-                        let (drained, remaining) = self.drain();
+                        let left = self.drain();
+                        let _ = self.link.send(&ShimMessage::bye(self.exit_code(), left.as_ref().map(Vec::len)));
                         let code = self.exit_code();
-                        let _ = self.link.send(&ShimMessage::Bye { code, drained, remaining });
                         return code;
                     }
                     // Not expected after the handshake; ignore rather than die.

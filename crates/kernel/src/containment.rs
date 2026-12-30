@@ -1083,7 +1083,7 @@ impl Contained {
     }
 
     /// Whether the tree is gone (design 3.2). A list that could not be made completely is not a
-    /// confirmation (3.2 c).
+    /// confirmation (3.2 c), and on POSIX neither is a single empty one ([`contain::common::scan::confirmed_gone`]).
     pub(crate) fn check(&self) -> Check {
         #[cfg(windows)]
         {
@@ -1102,49 +1102,56 @@ impl Contained {
         }
         #[cfg(unix)]
         {
-            let mut pids: Vec<Pid> = Vec::new();
-            let mut complete = true;
-            #[cfg(target_os = "linux")]
-            if self.uses_shim() {
-                let link_state = lock(&self.link).clone();
-                match link_state {
-                    LinkState::Up(sender) => {
-                        use contain::common::protocol::{KernelMessage, ShimMessage};
-                        match ask_sender(&sender, KernelMessage::List) {
-                            Some(ShimMessage::Members { members, complete: whole }) => {
-                                pids.extend(members.iter().map(|m| m.pid));
-                                complete &= whole;
-                            }
-                            _ => complete = false,
-                        }
-                    }
-                    LinkState::Pending | LinkState::Gone => {
-                        // Pending: auth outcome is not settled yet (CLI may have just spawned).
-                        // Gone: control link dropped after the CLI may have started.
-                        // In neither case can we confirm the subtree is empty (design 2.2.1, 3.2).
-                        complete = false;
-                    }
-                    LinkState::NeverUp => {
-                        // The shim never authenticated and never spawned the CLI; when just sent
-                        // SIGKILL (e.g. on abandon), wait up to `REAP_WAIT_LIMIT` for it to exit so
-                        // the scan below does not catch the dying shim itself and falsely abandon.
-                        let _ = wait_exit_bounded(&self.leader, REAP_WAIT_LIMIT);
-                    }
-                }
-            }
-            match self.members() {
-                Ok((members, whole)) => {
-                    complete &= whole;
-                    for member in members {
-                        if !pids.contains(&member.id.pid) {
-                            pids.push(member.id.pid);
-                        }
-                    }
-                }
-                Err(_) => complete = false,
-            }
-            Check { confirmed: complete && pids.is_empty(), pids }
+            let (confirmed, pids) = contain::common::scan::confirmed_gone(|| self.look());
+            Check { confirmed, pids }
         }
+    }
+
+    /// Who is left of the tree now, and whether that is everybody.
+    #[cfg(unix)]
+    fn look(&self) -> (Vec<Pid>, bool) {
+        let mut pids: Vec<Pid> = Vec::new();
+        let mut complete = true;
+        #[cfg(target_os = "linux")]
+        if self.uses_shim() {
+            let link_state = lock(&self.link).clone();
+            match link_state {
+                LinkState::Up(sender) => {
+                    use contain::common::protocol::{KernelMessage, ShimMessage};
+                    match ask_sender(&sender, KernelMessage::List) {
+                        Some(ShimMessage::Members { members, complete: whole }) => {
+                            pids.extend(members.iter().map(|m| m.pid));
+                            complete &= whole;
+                        }
+                        _ => complete = false,
+                    }
+                }
+                LinkState::Pending | LinkState::Gone => {
+                    // Pending: auth outcome is not settled yet (CLI may have just spawned).
+                    // Gone: control link dropped after the CLI may have started.
+                    // In neither case can we confirm the subtree is empty (design 2.2.1, 3.2).
+                    complete = false;
+                }
+                LinkState::NeverUp => {
+                    // The shim never authenticated and never spawned the CLI; when just sent
+                    // SIGKILL (e.g. on abandon), wait up to `REAP_WAIT_LIMIT` for it to exit so
+                    // the scan below does not catch the dying shim itself and falsely abandon.
+                    let _ = wait_exit_bounded(&self.leader, REAP_WAIT_LIMIT);
+                }
+            }
+        }
+        match self.members() {
+            Ok((members, whole)) => {
+                complete &= whole;
+                for member in members {
+                    if !pids.contains(&member.id.pid) {
+                        pids.push(member.id.pid);
+                    }
+                }
+            }
+            Err(_) => complete = false,
+        }
+        (pids, complete)
     }
 
     /// Ends containment (design 2.0 `release()`): Windows closes the Job (kill-on-close ends

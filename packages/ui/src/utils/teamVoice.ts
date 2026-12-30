@@ -2,21 +2,20 @@ import type {
   AgentInfo,
   ChatMessage,
   PlanPayload,
-  PlanStatus,
   ThreadNode,
-  ThreadStatus,
 } from '@agent-office/shared';
-import { UI_TERMS, joinWithName } from '../components/uiNames.ts';
+import { BEFORE, UI_TERMS, joinWithName } from '../components/uiNames.ts';
 import { plainGitStart, tellsNextStep } from './gitStartText.ts';
 import type { OfficeMember } from '../office3d/logic/members.ts';
-import { isAtWork, isPartlyPaused, isPaused, partlyAmong, stateNamed, stateOf, stateOfAgent } from './shownStatus.ts';
+import { foremost, isLiveThread, memberNow, threadNow, type MemberTone, type Why } from './memberState.ts';
+import { partlyAmong, stateNamed, stateOf, type ShownStatus } from './shownStatus.ts';
 
 /**
  * 主界面的「人话」投影：只从真实状态推导一句话，不编造。状态不足以支撑时，宁可少说。
  * 成员用「我」说话，对用户用「你」。纯函数，便于测试。
  */
 
-export type MemberTone = 'working' | 'paused' | 'partly' | 'waiting' | 'failed' | 'done' | 'idle' | 'absent';
+export type { MemberTone };
 
 export interface MemberPresence {
   /** 用大白话说这位成员在团队里做什么，最多两个词，放得进名单的一行 */
@@ -28,20 +27,10 @@ export interface MemberPresence {
   /** 同一句话，任务名过长时缩短，名单里最多两行放得下 */
   brief: string;
   tone: MemberTone;
+  /** 头像上那个标记的名字（读屏、悬停）；null：没有标记 */
+  mark: string | null;
   /** 这句话对应的线程，可用于打开它的过程 */
   threadId?: string;
-}
-
-const LIVE: ReadonlySet<ThreadStatus> = new Set(['PENDING', 'DISPATCHING', 'RUNNING', 'REVIEWING', 'REWORKING']);
-
-export const isLiveThread = (t: ThreadNode) => LIVE.has(t.status);
-
-/**
- * 带队的成员自己手上没有活、活都分给了别人且还没做完：在等大家交差。
- * 名单（memberPresence）和 3D 办公室（office3d/logic/members.ts）都用这一条，免得一边说在等、一边说歇着。
- */
-export function leaderAwaitsTeam(leaderId: string, threads: readonly ThreadNode[]): boolean {
-  return threads.some((t) => t.agentId !== leaderId && isLiveThread(t)) && !threads.some((t) => t.agentId === leaderId && isLiveThread(t));
 }
 
 const ROLE_WORDS: Record<string, string> = {
@@ -105,124 +94,108 @@ export function memberRole(agent: AgentInfo, isLeader: boolean, plan?: PlanPaylo
   return words.length > 2 ? words.slice(0, 2).join('、') + '等' : words.join('、');
 }
 
-function pickThread(own: ThreadNode[]): ThreadNode | undefined {
-  const byRecent = [...own].sort((a, b) => b.updatedAt - a.updatedAt);
-  return (
-    // One that stands in part waits for the user: before what goes on by itself.
-    byRecent.find(isPartlyPaused) ??
-    byRecent.find(isAtWork) ??
-    byRecent.find(isPaused) ??
-    byRecent.find((t) => t.status === 'FAILED') ??
-    byRecent.find((t) => t.status === 'PENDING') ??
-    byRecent.find((t) => t.status === 'DONE')
-  );
-}
-
 function shortReason(text: string | undefined): string {
   const line = plainGitStart((text ?? '').replace(/\s+/g, ' ').trim());
   return line.length > 40 && !tellsNextStep(line) ? line.slice(0, 39) + '…' : line;
 }
 
-function threadSentence(t: ThreadNode, queued: number, title: string, reasonWidth?: number): Pick<MemberPresence, 'sentence' | 'tone'> {
+/** 流程图上的两个按钮：排着队、要用户决定的任务从那里继续或取消。 */
+const DECIDE = '点「恢复」或「取消任务」';
+
+function threadSentence(t: ThreadNode, queued: number, title: string, reasonWidth?: number): string {
   const more = queued > 0 ? `，后面还有 ${queued} 件` : '';
   const { kind, stuck, remedy } = stateOf(t);
   switch (kind) {
+    case 'ASKING':
+      return `「${title}」等你决定，到流程图里${DECIDE}`;
     case 'PAUSED':
-      return { sentence: `我被你暂停了，「${title}」${stuck}${more}`, tone: 'paused' };
+      return `我被你暂停了，「${title}」${stuck}${more}`;
     case 'PARTLY':
     case 'MAYBE_PARTLY':
-      return { sentence: `「${title}」${stuck}，${remedy}${more}`, tone: 'partly' };
+      return `「${title}」${stuck}，${remedy}${more}`;
     case 'RUNNING':
-      return { sentence: `我在做「${title}」${more}`, tone: 'working' };
+      return `我在做「${title}」${more}`;
     case 'DISPATCHING':
-      return { sentence: `轮到我了，正在准备「${title}」`, tone: 'working' };
+      return `轮到我了，正在准备「${title}」`;
     case 'REWORKING':
-      return { sentence: `我在重做「${title}」，这是第 ${t.attempt} 次`, tone: 'working' };
+      return `我在重做「${title}」，这是第 ${t.attempt} 次`;
     case 'REVIEWING':
-      return { sentence: '我做完了，在等验收', tone: 'waiting' };
+      return '我做完了，在等验收';
     case 'PENDING':
-      return { sentence: `排着队，还没开始「${title}」`, tone: 'waiting' };
+      return `排着队，还没开始「${title}」`;
     case 'ENDED':
-      return { sentence: `你中止了「${title}」，我停下了`, tone: 'idle' };
+      return `你中止了「${title}」，我停下了`;
     case 'FAILED': {
       const full = shortReason(t.receipt?.summary || t.reworkReason || t.latestLine);
       const reason = reasonWidth ? clipText(full, reasonWidth) : full;
-      return { sentence: reason ? `我这步没做成：${reason}` : '我这步没做成', tone: 'failed' };
+      return reason ? `我这步没做成：${reason}` : '我这步没做成';
     }
-    case 'DONE':
-    default: {
+    case 'UNFINISHED': {
       const files = t.receipt?.filesChanged;
-      if (t.receipt?.unfinished) return { sentence: `我因为账号的用量或付款问题停下了，可能没做完${files ? `，改了 ${files} 个文件` : ''}`, tone: 'waiting' };
-      if (files === undefined) return { sentence: '我做完了', tone: 'done' };
-      return { sentence: files > 0 ? `我做完了，改了 ${files} 个文件` : '我做完了，没有改文件', tone: 'done' };
+      return `我因为账号的用量或付款问题停下了，可能没做完${files ? `，改了 ${files} 个文件` : ''}`;
+    }
+    case 'DONE': {
+      const files = t.receipt?.filesChanged;
+      if (files === undefined) return '我做完了';
+      return files > 0 ? `我做完了，改了 ${files} 个文件` : '我做完了，没有改文件';
     }
   }
 }
 
 /**
- * 一位成员此刻的状态句。
+ * 一位成员此刻的状态句。是什么状态由 memberNow（utils/memberState.ts）说，这里只把它说成人话。
  * latestThreads 只传当前会话最新一轮的线程，旧轮次的结果不再代表「现在」。
- * 传入 officeMember（由 office3d/logic/members.ts deriveMembers 算出）时，状态判断与 3D / 花名册统一。
+ * officeMember 是 deriveMembers（3D / 花名册）算过的同一位，带着同一个答案；那里没有的（没配置好、手上也没有任务的在线模型）自己问一次。
  */
 export function memberPresence(params: {
   agent: AgentInfo;
   isLeader: boolean;
   latestThreads: ThreadNode[];
   plan?: PlanPayload;
-  officeMember?: Pick<OfficeMember, 'activity' | 'phase' | 'line' | 'doing' | 'threadId' | 'action'>;
+  officeMember: Pick<OfficeMember, 'now'> | undefined;
 }): MemberPresence {
   const { agent, isLeader, latestThreads, plan, officeMember } = params;
   const words = memberRoleWords(agent, isLeader, plan);
-  const base = { role: memberRole(agent, isLeader, plan), roleFull: words.join('、') };
-  const say = (tone: MemberTone, sentence: string, brief: string = sentence): MemberPresence => ({ ...base, tone, sentence, brief });
-  if (!agent.installed) {
-    return say('absent', agent.kind === 'api' ? '还没配置好，暂时叫不到我' : '还没装好，暂时叫不到我');
+  const now = officeMember?.now ?? memberNow({ agent, isLeader, threads: latestThreads, planStatus: undefined, signals: null });
+  const { why, thread, action, away } = now;
+  const say = (sentence: string, brief: string = sentence, threadId?: string): MemberPresence =>
+    ({ role: memberRole(agent, isLeader, plan), roleFull: words.join('、'), sentence, brief, tone: now.tone, mark: now.name, ...(threadId ? { threadId } : {}) });
+  if (away) {
+    const { title, state } = away;
+    if (why === 'paused') return say(`我被你暂停了，手上的事${state!.stuck}`);
+    if (why === 'partly') return say(`别的对话里的事${state!.stuck}，到那里${state!.remedy}`);
+    return title ? say(`我在忙「${title}」`, `我在忙「${clipText(title, BRIEF_TITLE_WIDTH)}」`) : say('我在忙');
   }
-  if (officeMember?.activity === 'waitingUser') {
-    if (officeMember.action?.type === 'approval') return say('waiting', officeMember.action.held ? '有句定时的话等你开始' : '方案写好了，等你点头');
-    if (officeMember.action?.type === 'receipt') {
-      const sentence = officeMember.doing || `${officeMember.action.label}，需要你处理`;
-      return {
-        ...say('waiting', sentence, clipText(sentence, BRIEF_REASON_WIDTH)),
-        threadId: officeMember.threadId,
-      };
+  switch (why) {
+    case 'absent':
+      if (agent.installed) return say('暂时联系不上我');
+      return say(agent.kind === 'api' ? '还没配置好，暂时叫不到我' : '还没装好，暂时叫不到我');
+    case 'approval':
+      return say('方案写好了，等你点头');
+    case 'held':
+      return say('有句定时的话等你开始');
+    case 'heldAway':
+      return say('别的对话里有句定时的话等你开始');
+    case 'receipt': {
+      const sentence = `「${thread!.title.replace(/\s+/g, ' ').trim() || '这一步'}」${action!.label}，需要你处理`;
+      return say(sentence, clipText(sentence, BRIEF_REASON_WIDTH), thread!.id);
+    }
+    case 'unfinished':
+      return say('可能没做完，账号的用量或付款有问题', '可能没做完，账号的用量或付款有问题', thread!.id);
+    case 'planning':
+      return say('我在想怎么拆这件事');
+    case 'accepting':
+      return say('活都交回来了，我在验收');
+    case 'team':
+      return say('活分下去了，我在等大家交差');
+    case 'idle':
+      return say('空着，可以叫我');
+    default: {
+      const t = thread!;
+      const queued = t.status === 'PENDING' ? 0 : latestThreads.filter((x) => x.agentId === agent.id && x.id !== t.id && x.status === 'PENDING').length;
+      return say(threadSentence(t, queued, t.title), threadSentence(t, queued, clipText(t.title, BRIEF_TITLE_WIDTH), BRIEF_REASON_WIDTH), t.id);
     }
   }
-  if (isLeader) {
-    if (agent.status === 'PLANNING' || (officeMember?.activity === 'working' && officeMember.line === '在想方案')) {
-      return say('working', '我在想怎么拆这件事');
-    }
-    if (agent.status === 'AWAITING_PLAN_APPROVAL') return say('waiting', '方案写好了，等你点头');
-    // This conversation has no such card, or the branch above had said so.
-    if (agent.status === 'AWAITING_TURN_START') return say('waiting', '别的对话里有句定时的话等你开始');
-    if (leaderAwaitsTeam(agent.id, latestThreads)) return say('working', '活分下去了，我在等大家交差');
-  }
-  const own = latestThreads.filter((t) => t.agentId === agent.id);
-  const picked = (officeMember?.threadId ? own.find((t) => t.id === officeMember.threadId) : undefined) ?? pickThread(own);
-  if (picked) {
-    const queued = picked.status === 'PENDING' ? 0 : own.filter((t) => t.id !== picked.id && t.status === 'PENDING').length;
-    const full = threadSentence(picked, queued, picked.title);
-    const brief = threadSentence(picked, queued, clipText(picked.title, BRIEF_TITLE_WIDTH), BRIEF_REASON_WIDTH);
-    return { ...say(full.tone, full.sentence, brief.sentence), threadId: picked.id };
-  }
-  if (agent.status === 'RUNNING' || agent.status === 'REWORKING' || agent.status === 'PLANNING') {
-    const title = agent.currentTaskTitle;
-    const task = stateOfAgent(agent);
-    if (task?.shape === 'pause') return say('paused', `我被你暂停了，手上的事${task.stuck}`);
-    if (task?.shape === 'partly') return say('partly', `别的对话里的事${task.stuck}，到那里${task.remedy}`);
-    return title
-      ? say('working', `我在忙「${title}」`, `我在忙「${clipText(title, BRIEF_TITLE_WIDTH)}」`)
-      : say('working', '我在忙');
-  }
-  if (agent.status === 'OFFLINE') return say('absent', '暂时联系不上我');
-  return say('idle', '空着，可以叫我');
-}
-
-/** The line above the composer while something waits for the user, or null. A due sentence waits in its own conversation only. */
-export function waitingLine(planStatus: PlanStatus | undefined, leader: Pick<AgentInfo, 'status' | 'displayName'> | undefined): string | null {
-  if (planStatus === 'AWAITING_TURN_START') return '有句定时的话没有自动开始，等你点';
-  if (planStatus === 'AWAITING_PLAN_APPROVAL' || leader?.status === 'AWAITING_PLAN_APPROVAL') return `${leader?.displayName ?? '带队的成员'} 拿出了方案，等你点头`;
-  return null;
 }
 
 /** The button in the history that leads to what waits: plans, or cards when a due sentence, which is no plan, is among them. */
@@ -258,54 +231,45 @@ export function fullTime(ts: number): string {
   return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`;
 }
 
-/** 进行中的一句话：谁在做什么，以及做到哪了。交了等验收的不算「在做」，排队的不说什么时候开始。 */
-/** nameOf: the member's display name by agent id (world/hooks useMemberNames); without it the thread's own agentName. */
-export function workLine(threads: ThreadNode[], plan?: PlanPayload, nameOf?: (agentId: string) => string): { who: string; progress: string; paused: boolean; partly: boolean } | null {
+/**
+ * 这一轮的一句话：先说最要紧的那件（次序和成员的标记同一个，见 utils/memberState.ts 的 foremost），再数别的。
+ * tone 和 thread 就是这句话开头说的那件事，标记照它画。交了等验收的不算「在做」，排队的不说什么时候开始。
+ * open：这一轮还没收，没人在做时也还说得出没做成的那件。
+ * nameOf: the member's display name by agent id (world/hooks useMemberNames); without it the thread's own agentName.
+ */
+export function workLine(threads: ThreadNode[], plan?: PlanPayload, nameOf?: (agentId: string) => string, open = false): { who: string; progress: string; tone: MemberTone; mark: string | null; thread: ThreadNode } | null {
+  // 回执说的是整轮，不是其中一件：输入框上方另有一句（runNow），这里只看任务自己。
+  const first = foremost(threads, null);
+  if (!first || !(threads.some(isLiveThread) || (open && first.why === 'failed'))) return null;
   const nameFor = (t: ThreadNode) => (nameOf ? nameOf(t.agentId) : t.agentName);
-  const paused = threads.filter(isPaused);
+  const all = threads.map((t) => threadNow(t, null));
+  const of = (why: Why) => all.filter((n) => n.why === why).map((n) => n.thread!);
+  const lead = of(first.why);
+  const [t] = lead;
+  const one = lead.length === 1;
+  const names = [...new Set(lead.map(nameFor))].join('、');
   const { list: pausedWord, stuck: pausedStuck } = stateNamed('PAUSED');
-  const standing = threads.filter(isPartlyPaused);
-  const partly = partlyAmong(standing);
-  const reviewing = threads.filter((t) => isAtWork(t) && t.status === 'REVIEWING');
-  const working = threads.filter((t) => isAtWork(t) && t.status !== 'REVIEWING');
-  const pending = threads.filter((t) => t.status === 'PENDING');
-  if (working.length === 0 && reviewing.length === 0 && pending.length === 0 && paused.length === 0 && !partly) return null;
-  const done = threads.filter((t) => t.status === 'DONE').length;
-  let who: string;
-  if (partly) {
-    // First of all: it does not go on as a whole until the user does something. The button beside it opens that.
-    const what = standing.length === 1 ? `「${standing[0].title}」` : ` ${standing.length} 件事`;
-    who = `${[...new Set(standing.map(nameFor))].join('、')} 的${what}${partly.stuck}：点「看过程」，再${partly.remedy}`;
-  } else if (working.length === 1) {
-    const t = working[0];
-    who =
-      t.status === 'DISPATCHING'
-        ? `${nameFor(t)} 正要开始「${t.title}」`
-        : t.status === 'REWORKING'
-          ? `${nameFor(t)} 在重做「${t.title}」`
-          : `${nameFor(t)} 在做「${t.title}」`;
-  } else if (working.length > 1) {
-    const names = [...new Set(working.map(nameFor))];
-    who = `${names.join('、')} 在同时做 ${working.length} 件事`;
-  } else if (paused.length === 1) {
-    who = `${nameFor(paused[0])} ${pausedWord}，「${paused[0].title}」${pausedStuck}`;
-  } else if (paused.length > 1) {
-    who = `${[...new Set(paused.map(nameFor))].join('、')} ${pausedWord}，${paused.length} 件事${pausedStuck}`;
-  } else if (reviewing.length === 1) {
-    who = `${nameFor(reviewing[0])} 交了「${reviewing[0].title}」，在等验收`;
-  } else if (reviewing.length > 1) {
-    who = `交了 ${reviewing.length} 件，在等验收`;
-  } else {
-    who = pending.length === 1 ? `「${pending[0].title}」排着队，还没开始` : `${pending.length} 件事排着队，还没开始`;
-  }
-  if (partly && working.length > 0) who += `，另有 ${working.length} 件在做`;
-  if ((partly || working.length > 0) && paused.length > 0) who += `，另有 ${paused.length} 件${pausedWord}`;
-  if (standing.length + working.length + paused.length > 0 && reviewing.length > 0) who += `，另有 ${reviewing.length} 件在等验收`;
+  const partly = partlyAmong(of('partly'));
+  const doing: Partial<Record<ShownStatus, string>> = { DISPATCHING: '正要开始', REWORKING: '在重做' };
+  const said: Partial<Record<Why, () => string>> = {
+    ask: () => `${one ? `「${t.title}」` : `${lead.length} 件事`}没有开始，等你决定：点「流程图」，再${DECIDE}`,
+    unfinished: () => `${names} 的${one ? `「${t.title}」` : ` ${lead.length} 件事`}可能没做完`,
+    failed: () => `${names} 的${one ? `「${t.title}」` : ` ${lead.length} 件事`}没做成：点「看过程」看原因`,
+    // It does not go on as a whole until the user does something. The button beside it opens that.
+    partly: () => `${names} 的${one ? `「${t.title}」` : ` ${lead.length} 件事`}${partly!.stuck}：点「看过程」，再${partly!.remedy}`,
+    working: () => (one ? `${names} ${doing[t.status] ?? '在做'}「${t.title}」` : `${names} 在同时做 ${lead.length} 件事`),
+    paused: () => `${names} ${pausedWord}，${one ? `「${t.title}」` : `${lead.length} 件事`}${pausedStuck}`,
+    reviewing: () => (one ? `${names} 交了「${t.title}」，在等验收` : `交了 ${lead.length} 件，在等验收`),
+    queued: () => (one ? `「${t.title}」排着队，还没开始` : `${lead.length} 件事排着队，还没开始`),
+  };
+  let who = said[first.why]!();
+  const rest: [Why, string][] = [['failed', '没做成'], ['partly', partly?.list ?? ''], ['working', '在做'], ['paused', pausedWord], ['reviewing', '在等验收']];
+  for (const [why, word] of rest) if (why !== first.why && of(why).length > 0) who += `，另有 ${of(why).length} 件${word}`;
   const parts: string[] = [];
   const info = plan?.planningInfo;
   if (info && info.stageCount > 1) parts.push(`第 ${info.stage} 步，共 ${info.stageCount} 步`);
-  parts.push(`${threads.length} 件事做完 ${done} 件`);
-  return { who, progress: parts.join(' · '), paused: !partly && working.length === 0 && paused.length > 0, partly: !!partly };
+  parts.push(`${threads.length} 件事做完 ${of('done').length} 件`);
+  return { who, progress: parts.join(' · '), tone: first.tone, mark: first.name, thread: first.thread! };
 }
 
 /** 线程在对话里的一行经过 */
@@ -375,7 +339,7 @@ export function systemEventText(content: string): string {
 /** 和本机内核断开时的状态句：写明是断开前的，名单上的头像也不再显示成在做或在等（不呼吸、不亮色）。 */
 export function presenceBeforeDisconnect(p: MemberPresence): MemberPresence {
   if (p.tone === 'absent') return p;
-  return { ...p, sentence: '断开前：' + p.sentence, brief: '断开前：' + p.brief, tone: 'idle' };
+  return { ...p, sentence: BEFORE + p.sentence, brief: BEFORE + p.brief, tone: 'idle', mark: null };
 }
 
 /**

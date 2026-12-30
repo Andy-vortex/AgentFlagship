@@ -20,7 +20,10 @@ import {
   getThreadStatusMeta,
   SIGNAL_COLORS,
 } from '../utils/format';
-import { isAgentBusy, shownStatus } from '../utils/shownStatus';
+import { isLiveThread, threadNow } from '../utils/memberState';
+import { shownStatus } from '../utils/shownStatus';
+import { ToneSign } from './MemberToneMark';
+import { useSignals } from './useSignals';
 import { useOfficeData } from '../office3d/hooks/useOfficeData';
 import { memberStatus, type StatusKey } from '../office3d/logic/members.ts';
 import { StatusIcon } from '../office3d/ui/Lists';
@@ -33,7 +36,7 @@ import {
   resolveAgentQuota,
 } from '../utils/modelQuota';
 import { plainGitStart } from '../utils/gitStartText.ts';
-import { groupThreadsIntoRuns } from '../utils/threadBatches';
+import { groupThreadsIntoRuns, newestRun, unplacedAmong } from '../utils/threadBatches';
 import { EditProfileButton } from './world/EditProfileButton';
 import { MemberTitle } from './org/MemberTitle';
 import { orgText } from './org/orgText.ts';
@@ -56,7 +59,7 @@ import { UI_TERMS } from './uiNames';
 /** Colour of the roster state chip; the icon and the word (same as the office view) carry the meaning. */
 const STATUS_COLOR: Record<StatusKey, string> = {
   paused: 'var(--ao-text-primary)', partly: 'var(--ao-text-primary)',
-  working: SIGNAL_COLORS.running, reviewing: SIGNAL_COLORS.running, reworking: SIGNAL_COLORS.thinking,
+  working: SIGNAL_COLORS.running, reviewing: SIGNAL_COLORS.running, accepting: SIGNAL_COLORS.running, reworking: SIGNAL_COLORS.thinking,
   waitingUser: SIGNAL_COLORS.thinking, failed: SIGNAL_COLORS.error, waitingColleague: 'var(--ao-text-secondary)',
   resting: 'var(--ao-text-secondary)', absent: 'var(--ao-text-secondary)', offline: 'var(--ao-text-secondary)',
 };
@@ -72,14 +75,6 @@ const ROSTER_EMPTY_TEXT: Record<RosterFilter, string> = {
 };
 type LedgerScope = 'latest' | 'all';
 type LedgerStatus = 'all' | 'active' | 'done' | 'failed';
-
-const ACTIVE_THREAD_STATUSES = new Set([
-  'PENDING',
-  'DISPATCHING',
-  'RUNNING',
-  'REVIEWING',
-  'REWORKING',
-]);
 
 /**
  * 办公室「完整列表」独立功能视图：
@@ -118,6 +113,7 @@ export const OfficeDirectoryView: React.FC = () => {
   const supervisorId = activeSession?.supervisorAgentId;
   // Same members as the office view, so the state chip says exactly what the name tag says.
   const { members: officeMembers } = useOfficeData();
+  const signals = useSignals();
   const nameOf = useMemberNames();
   const org = useOrgStore((s) => s.org);
   const orgOf = useMemberOrgs();
@@ -128,7 +124,7 @@ export const OfficeDirectoryView: React.FC = () => {
     const map = new Map<string, string>();
     for (const batch of runBatches) {
       for (const thr of batch.threads) {
-        map.set(thr.id, `第 ${batch.index} 轮`);
+        map.set(thr.id, batch.index === null ? batch.label : `第 ${batch.index} 轮`);
       }
     }
     return map;
@@ -139,9 +135,10 @@ export const OfficeDirectoryView: React.FC = () => {
       const agentThreads = threads
         .filter((t) => t.agentId === agent.id)
         .sort((a, b) => b.updatedAt - a.updatedAt);
-      const activeThread = agentThreads.find((t) => ACTIVE_THREAD_STATUSES.has(t.status));
+      const activeThread = agentThreads.find(isLiveThread);
       const latestThread = agentThreads[0];
-      const isBusy = isAgentBusy(agent, agentThreads) || agentThreads.some((t) => t.status === 'PENDING');
+      // The answer that the chip of the card gives: only who is 在做 is counted and listed under 执行中.
+      const isBusy = memberById.get(agent.id)?.now?.tone === 'working';
       const isSupervisor = agent.id === supervisorId || agent.isSupervisor;
       const quota = resolveAgentQuota({
         agent,
@@ -167,7 +164,7 @@ export const OfficeDirectoryView: React.FC = () => {
       if (a.agent.installed !== b.agent.installed) return a.agent.installed ? -1 : 1;
       return a.agent.displayName.localeCompare(b.agent.displayName);
     });
-  }, [agents, customAgents, providers, ptyBuffers, supervisorId, threads]);
+  }, [agents, customAgents, memberById, providers, ptyBuffers, supervisorId, threads]);
 
   const rosterCounts = useMemo(() => {
     return {
@@ -194,20 +191,20 @@ export const OfficeDirectoryView: React.FC = () => {
   const scopedThreads = useMemo<ThreadNode[]>(() => {
     const base =
       ledgerScope === 'latest'
-        ? (runBatches[0]?.threads ?? [])
+        ? newestRun(threads)
         : [...threads].sort((a, b) => b.createdAt - a.createdAt);
 
     if (ledgerStatus === 'active') {
-      return base.filter((t) => ACTIVE_THREAD_STATUSES.has(t.status));
+      return base.filter(isLiveThread);
     }
     if (ledgerStatus === 'done') {
-      return base.filter((t) => t.status === 'DONE');
+      return base.filter((t) => shownStatus(t) === 'DONE');
     }
     if (ledgerStatus === 'failed') {
       return base.filter((t) => shownStatus(t) === 'FAILED');
     }
     return base;
-  }, [ledgerScope, ledgerStatus, runBatches, threads]);
+  }, [ledgerScope, ledgerStatus, threads]);
 
   const handleSetSupervisor = async (agent: AgentInfo) => {
     if (!agent.installed) return;
@@ -342,7 +339,7 @@ export const OfficeDirectoryView: React.FC = () => {
             const refusal = supervisorRefusal(org, agent.id);
             // The thread the state chip is about (the office view's pick), so the line and the chip agree.
             const chipThread = officeMember?.threadId ? threads.find((t) => t.id === officeMember.threadId) : undefined;
-            const taskLine = rosterTaskLine(chipThread && ACTIVE_THREAD_STATUSES.has(chipThread.status) ? chipThread : activeThread, connected);
+            const taskLine = rosterTaskLine(chipThread && isLiveThread(chipThread) ? chipThread : undefined, connected);
             const mention = rosterMentionProps(agent.installed);
 
             return (
@@ -545,7 +542,7 @@ export const OfficeDirectoryView: React.FC = () => {
                     : 'text-ao-muted hover:text-ao-primary'
                 }`}
               >
-                当前轮次 ({runBatches[0]?.threads.length ?? 0})
+                {unplacedAmong(threads) ? '眼下' : '当前轮次'} ({newestRun(threads).length})
               </button>
               <button
                 {...scopeTabs.tab('all')}
@@ -637,8 +634,9 @@ export const OfficeDirectoryView: React.FC = () => {
                         </span>
                       </div>
                       <div className="mt-1 flex flex-wrap items-center gap-2 text-ao-caption text-ao-muted">
-                        <span style={{ color: meta.color }} className="font-medium">
-                          ● {meta.label}
+                        <span style={{ color: meta.color }} className="inline-flex items-center gap-1 font-medium">
+                          <ToneSign tone={threadNow(thr, signals).tone} color={meta.color} />
+                          <span>{meta.label}</span>
                         </span>
                         <span>·</span>
                         <span>{formatTimeHms(thr.createdAt)}</span>

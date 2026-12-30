@@ -1155,5 +1155,6 @@ async fn a_conversation_goes_folder_by_folder() {
     assert!(!one.exists() && !two.exists());
     assert!(aside.join("a.txt").exists() && place.registered("t3").await, "quarantined under whichever name");
     let all = place.trees.list_of_leftovers().entries().unwrap();
-    assert_eq!(all.iter().map(|one| one.state).collect::<Vec<_>>(), [State::Removed; 2], "{all:?}");
+    assert_eq!(all.iter().map(|one| one.state).collect::<Vec<_>>(), [State::Left, State::Removed, State::Removed, State::Left], "{all:?}");
+    assert!(all[0].path.ends_with("s2") && all[3].path == aside, "what stays is on the list, too: {all:?}");
 }

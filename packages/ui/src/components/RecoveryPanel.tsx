@@ -42,6 +42,15 @@ function actionText(preview: RecoveryPreview, action: RecoveryAction, confirming
 const button = 'ao-btn min-h-6 px-2 rounded-md text-ao-primary disabled:opacity-50 disabled:cursor-not-allowed';
 const primary = 'ao-btn-primary min-h-6 px-3 rounded-md disabled:opacity-50 disabled:cursor-not-allowed';
 
+/** What a task is called here: its title. The id is only added where two tasks have the same one, and stands in where there is none. */
+export function taskNamer(tasks: readonly RecoveryTask[]): (id: string) => string {
+  return (id) => {
+    const title = tasks.find(t => t.id === id)?.title.trim();
+    if (!title) return id;
+    return tasks.some(t => t.id !== id && t.title.trim() === title) ? `${title}（${id}）` : title;
+  };
+}
+
 /** How often a task can still be started. A member that breaks off uses up more than one that comes to its end. */
 function triesText({ remaining, remainingRange: range }: RecoveryTask): string {
   return range ? `剩余 ${range[0]} 到 ${range[1]} 次（成员异常退出的话会少得更快）` : `剩余 ${remaining} 次`;
@@ -53,12 +62,13 @@ function RelaySummary({ tasks }: { tasks: RecoveryTask[] }) {
   if (!exits.length) return null;
   const retained = tasks.filter(t => t.status === 'reuse').length;
   const blocked = tasks.some(t => t.status === 'blocked');
+  const called = taskNamer(tasks);
   return (
     <section aria-label="断点接力" className="rounded-lg border border-ao-hairline bg-ao-subtle px-3 py-2 space-y-1">
       <p className="font-medium text-ao-primary">已核对 {retained} 项 · {blocked ? '暂不能续做' : `待执行 ${tasks.length - retained} 项`}</p>
       {exits.map(t => (
         <p key={t.id}>
-          {t.title} · {who(t.checkpoint!.agentId)} 退出码 {t.checkpoint!.exitCode} · 接手人 {who(t.agentId)} ·
+          {called(t.id)} · {who(t.checkpoint!.agentId)} 退出码 {t.checkpoint!.exitCode} · 接手人 {who(t.agentId)} ·
           {t.remaining ? ` ${triesText(t)}` : ' 已用尽 '+t.attempts+' 次尝试'}
         </p>
       ))}
@@ -67,24 +77,23 @@ function RelaySummary({ tasks }: { tasks: RecoveryTask[] }) {
   );
 }
 
-function TaskEvidence({ task }: { task: RecoveryTask }) {
+function TaskEvidence({ task, name }: { task: RecoveryTask; name: string }) {
   const who = useMemberLabel();
   return (
     <li className="py-2">
       <div className="flex flex-wrap items-baseline gap-x-2">
-        <span className="font-medium text-ao-primary">{task.id} · {task.title}</span>
+        <span className="font-medium text-ao-primary">{name}</span>
         <span>{statusLabels[task.status]} · {task.agentId ? who(task.agentId) : '成员待定'} · 已尝试 {task.attempts} 次，{triesText(task)}</span>
       </div>
       <p>{task.reason}</p>
       {task.sha && <code className="select-text">{task.sha}</code>}
-      {(task.worktree || task.files.length > 0 || task.diff) && (
-        <details className="mt-1">
-          <summary className="w-fit cursor-pointer text-ao-primary">{task.diff ? '查看路径与差异' : '查看路径'}</summary>
-          {task.worktree && <div>工作树 <code className="select-text">{task.worktree}</code></div>}
-          {task.files.map(path => <code key={path} className="block select-text">{path}</code>)}
-          {task.diff && <pre className="mt-1 max-h-48 overflow-auto p-2 rounded bg-ao-subtle select-text text-ao-caption">{task.diff}</pre>}
-        </details>
-      )}
+      <details className="mt-1">
+        <summary className="w-fit cursor-pointer text-ao-primary">{task.diff ? '查看编号、路径与差异' : task.worktree || task.files.length > 0 ? '查看编号与路径' : '查看编号'}</summary>
+        <div>任务编号 <code className="select-text">{task.id}</code></div>
+        {task.worktree && <div>工作树 <code className="select-text">{task.worktree}</code></div>}
+        {task.files.map(path => <code key={path} className="block select-text">{path}</code>)}
+        {task.diff && <pre className="mt-1 max-h-48 overflow-auto p-2 rounded bg-ao-subtle select-text text-ao-caption">{task.diff}</pre>}
+      </details>
     </li>
   );
 }
@@ -109,6 +118,7 @@ export function RecoveryConfirmation({ preview, action, agentId, onCancel, disab
   const who = useMemberLabel();
   const nameOf = useMemberNames();
   const { tasks, suggestion } = preview;
+  const called = taskNamer(tasks);
   const target = tasks.find(t => t.id === suggestion?.taskId);
   const member = suggestion?.alternatives.find(a => a.id === agentId);
   const memberName = member ? nameOf(member.id) : null;
@@ -142,7 +152,7 @@ export function RecoveryConfirmation({ preview, action, agentId, onCancel, disab
               const reused = t.status === 'reuse' && !goesOn(t.id);
               return (
                 <li key={t.id}>
-                  {goesOn(t.id) ? '续做' : statusLabels[t.status]} · {t.id} {t.title} · {t.agentId ? who(t.agentId) : '成员待定'} · {triesText(t)}
+                  {goesOn(t.id) ? '续做' : statusLabels[t.status]} · {called(t.id)} · {t.agentId ? who(t.agentId) : '成员待定'} · {triesText(t)}
                   {reused && t.sha && <code className="block select-text">{t.sha}</code>}
                   {t.agreed && <p data-testid="lineup-changed" className="font-medium text-ao-primary">和你上次同意的不一样：原来{t.agreed.length ? `是 ${t.agreed.map(entryText).join('；')}` : '没有记下用谁、用什么模型'}。现在换成：</p>}
                   {t.routes && reused && <p>{preview.continues ? '这次不会启动它，以后要重做时才会用到：' : '验收要求返工时才会用到：'}</p>}
@@ -165,7 +175,7 @@ export function RecoveryConfirmation({ preview, action, agentId, onCancel, disab
       {action === 'end' && <p>保留现有提交和工作树，结束此批次。结束后无法继续剩余任务。{preview.writeBack?.state === 'unfinished' && !preview.writeBack.unconfirmed && '写到一半的文件，会先把内容恢复成写回之前的。'}</p>}
       {action === 'reassign' && target && member && (
         <p>
-          {target.id} · {target.title} 将从 {who(target.agentId)} 改派给 {memberName?.tool ? memberNameText(memberName) : `${member.name}（${member.id}）`}，{triesText(target)}。
+          「{called(target.id)}」将从 {who(target.agentId)} 改派给 {memberName?.tool ? memberNameText(memberName) : `${member.name}（${member.id}）`}，{triesText(target)}。
           {preview.phase === 'RUNNING' ? '确认后将按原授权立即继续调度。' : '改派后仍需另行确认续做。'}
         </p>
       )}
@@ -185,6 +195,7 @@ export function RecoveryConfirmation({ preview, action, agentId, onCancel, disab
 
 export function RecoveryCard({ preview }: { preview: RecoveryPreview }) {
   const { tasks, suggestion, actions } = preview;
+  const called = taskNamer(tasks);
   const refresh = useOfficeStore(s => s.refreshRecoveries);
   const loading = useOfficeStore(s => s.recoveryLoading);
   const pending = useOfficeStore(s => s.recoveryPending);
@@ -225,13 +236,13 @@ export function RecoveryCard({ preview }: { preview: RecoveryPreview }) {
         <summary className="cursor-pointer w-fit text-ao-primary">核对详情与文件 · {preview.runId} · 修订 {preview.revision}</summary>
         <div>工作区 <code className="select-text">{preview.workspace}</code></div>
         {preview.expectedSha && <div>{preview.candidateBranch || '核对基线'} · <code className="select-text">{preview.expectedSha}</code></div>}
-        <ul className="divide-y divide-ao-hairline">{tasks.map(task => <TaskEvidence key={task.id} task={task} />)}</ul>
+        <ul className="divide-y divide-ao-hairline">{tasks.map(task => <TaskEvidence key={task.id} task={task} name={called(task.id)} />)}</ul>
       </details>
       {suggestion && (
         <section className="rounded-lg bg-ao-subtle p-2">
           <p className="text-ao-primary">{{ exit: '选择接手人', offline: '核对成员状态', dependency: '检查前置交付', evidence: '补充验收证据' }[suggestion.kind]} · {suggestion.reason}</p>
-          {suggestion.taskId && suggestion.kind === 'exit' && <p>本次可改派：{suggestion.taskId}</p>}
-          <p>受影响任务 {suggestion.affected.join('、') || '待核对'} · 保留成果 {suggestion.preserved.join('、') || '暂无'}</p>
+          {suggestion.taskId && suggestion.kind === 'exit' && <p>本次可改派：{called(suggestion.taskId)}</p>}
+          <p>受影响任务 {suggestion.affected.map(called).join('、') || '待核对'} · 保留成果 {suggestion.preserved.map(called).join('、') || '暂无'}</p>
           {actions.includes('reassign') && suggestion.alternatives.length > 0 && (
             <select aria-label="选择改派成员" value={member} onChange={event => { setMember(event.target.value); setDecision(null); }}
               disabled={disabled} className="mt-2 max-w-full min-h-6 bg-ao-surface border border-ao-hairline rounded-md p-1">
