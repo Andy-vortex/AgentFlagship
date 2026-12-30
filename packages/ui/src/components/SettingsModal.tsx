@@ -50,11 +50,13 @@ import { CliInstallButton } from './CliInstallButton';
 import { CliCommandLine } from './CliCommandLine';
 import { keyLabel } from '../utils/shortcutLabel.ts';
 import { FormFailure } from './FormFailure';
+import { BalanceQuerySetting, useBalanceQuery } from './BalanceQuerySetting';
 import { useRefusal } from './useRefusal';
 import { DispatchLogsTab } from './DispatchLogsTab';
 import { LocalRelaysTab } from './LocalRelaysTab';
 import { RoutingPolicyTab } from './RoutingPolicyTab';
 import { MOTION_FAST } from '../utils/motion';
+import { keyNotice } from '../utils/balanceQuery.ts';
 import { useWorldAvailable } from '../world/hooks';
 import { WorldSettingsTab } from './world/WorldSettingsTab';
 import { OrgSettingsTab } from './org/OrgSettingsTab';
@@ -347,6 +349,9 @@ const ProvidersTab: React.FC = () => {
     }
   };
 
+  const balanceQuery = useBalanceQuery();
+  const balanceNotice = keyNotice(provBaseUrl, balanceQuery.state.enabled);
+
   const { attempt, refusal } = useRefusal();
   const editingNow = useRef(editingProviderId);
   useEffect(() => { editingNow.current = editingProviderId; });
@@ -624,10 +629,17 @@ const ProvidersTab: React.FC = () => {
                     value={provApiKey}
                     onChange={(e) => setProvApiKey(e.target.value)}
                     placeholder="sk-..."
+                    aria-describedby={balanceNotice ? 'provider-key-balance' : undefined}
                     className={`${inputClass} font-mono-tabular`}
                   />
                 </div>
               </div>
+
+              {balanceNotice && (
+                <p id="provider-key-balance" data-testid="provider-key-balance" className="text-ao-caption text-ao-secondary">
+                  {balanceNotice}
+                </p>
+              )}
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 items-end">
                 <div>
@@ -720,6 +732,8 @@ const ProvidersTab: React.FC = () => {
             </motion.form>
           )}
         </AnimatePresence>
+
+        <BalanceQuerySetting state={balanceQuery.state} onChange={balanceQuery.save} onRetry={balanceQuery.reload} />
       </section>
 
       {/* 区块 2：自定义 API 虚拟群成员 */}
@@ -1631,7 +1645,8 @@ export const SettingsModal: React.FC = () => {
       title="设置中心"
       describedBy="settings-header-title"
       testId="settings-modal"
-      className="w-full max-w-[920px] h-[82vh] max-h-[700px] bg-ao-surface rounded-2xl shadow-ao-modal flex flex-col sm:flex-row overflow-hidden"
+      // 窗口窄（或放大到 200%）时上下排，分类和标题已经占去大半：整个窗口一起滚，滚轮和方向键才到得了内容。
+      className="w-full max-w-[920px] h-[82vh] max-h-[700px] bg-ao-surface rounded-2xl shadow-ao-modal flex flex-col sm:flex-row overflow-x-hidden overflow-y-auto scroll-pt-12 sm:scroll-pt-0 sm:overflow-hidden"
     >
             {/* 左侧分组导航栏 */}
             <nav aria-label="设置分类" className="w-full sm:w-[206px] shrink-0 border-b sm:border-b-0 sm:border-r border-ao-hairline p-3 flex sm:flex-col justify-between gap-3 bg-ao-rail">
@@ -1721,12 +1736,12 @@ export const SettingsModal: React.FC = () => {
               {...tabs.panel()}
               className="flex-1 min-w-0 flex flex-col bg-ao-surface"
             >
-              <div className="shrink-0 px-5 py-4 border-b border-ao-hairline flex items-start justify-between gap-4">
+              <div className="sticky top-0 z-10 bg-ao-surface sm:static shrink-0 px-5 py-2 sm:py-4 border-b border-ao-hairline flex items-start justify-between gap-4">
                 <div className="min-w-0">
                   <h2 id="settings-header-title" className="text-ao-heading font-semibold tracking-tight text-ao-primary">
                     {headerMeta.title}
                   </h2>
-                  <p className="text-ao-body text-ao-muted mt-0.5">{headerMeta.subtitle}</p>
+                  <p className="hidden sm:block text-ao-body text-ao-muted mt-0.5">{headerMeta.subtitle}</p>
                 </div>
                 <button
                   type="button"
@@ -1739,6 +1754,9 @@ export const SettingsModal: React.FC = () => {
               </div>
 
               <div className="flex-1 min-h-0 overflow-y-auto px-5 py-4">
+                {(activeTab === 'insights' || activeTab === 'bench') && (
+                  <p className="sm:hidden text-ao-body text-ao-muted mb-3">{headerMeta.subtitle}</p>
+                )}
                 {activeTab === 'providers' && <ProvidersTab />}
                 {activeTab === 'relays' && <LocalRelaysTab />}
                 {activeTab === 'routing' && <RoutingPolicyTab />}

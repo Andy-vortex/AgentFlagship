@@ -81,8 +81,10 @@ export const ERROR_COPY: Readonly<Record<string, ErrorCopy>> = {
   CUSTOM_AGENT_NOT_FOUND: { reason: '这个成员已经不存在', hint: REFRESH },
   LOCAL_RELAY_NOT_FOUND: { reason: '没找到可导入的本地中转程序', hint: '重新扫描本地中转程序后再试。' },
   EXTERNAL_SOURCE_NOT_FOUND: { reason: '没有这个配置来源', hint: REFRESH },
-  WORKSPACE_COMMANDS_NOT_FOUND: { reason: '这条命令记录已经不存在', hint: REFRESH },
-  WORKSPACE_COMMANDS_CHANGED: { reason: '命令内容已经变化', hint: '刷新后重新查看，再决定是否执行。' },
+  // The panel shows the reason alone, so the way out is in it. By then it has read the list again by itself.
+  WORKSPACE_COMMANDS_NOT_FOUND: { reason: '你看到的那条命令记录已经不存在，请看过列表里现在的命令再决定', hint: REFRESH },
+  WORKSPACE_COMMANDS_CHANGED: { reason: '命令内容已经变化，请看过列表里现在的命令再决定', hint: '刷新后重新查看，再决定是否执行。' },
+  WORKSPACE_COMMANDS_DAMAGED: { reason: '这条记录对不上，不能允许。请点「撤销」，下次用到时会重新询问', hint: '刷新没有用：是保存的记录坏了，不是命令变了。' },
   WORKSPACE_COMMAND_HIDDEN_CHARACTERS: { reason: '命令里包含隐藏控制字符，已拒绝执行', hint: '请检查项目里的命令脚本，去掉不可见字符后再试。' },
   PAYLOAD_TOO_LARGE: { reason: '提交的内容太大', hint: '精简或拆分内容后再试。' },
   FILE_NOT_FOUND: { reason: '文件不存在或读不到', hint: '确认文件还在项目里。' },

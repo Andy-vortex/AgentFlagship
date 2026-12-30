@@ -462,6 +462,18 @@ export const apiClient = {
     });
   },
 
+  /** 是否用用户的 Key 向 OpenRouter 查询余额 */
+  getBalanceQuery(): Promise<{ enabled: boolean }> {
+    return requestJson<{ enabled: boolean }>('/api/providers/balance-query');
+  },
+
+  setBalanceQuery(enabled: boolean): Promise<{ enabled: boolean }> {
+    return requestJson<{ enabled: boolean }>('/api/providers/balance-query', {
+      method: 'PUT',
+      body: JSON.stringify({ enabled }),
+    });
+  },
+
   /** 创建或更新自定义 API 虚拟群成员 */
   upsertCustomAgent(payload: CreateCustomAgentRequest): Promise<unknown> {
     return requestJson('/api/custom-agents', {

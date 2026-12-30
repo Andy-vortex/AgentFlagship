@@ -39,8 +39,8 @@ test('shared TS and Rust kernel invisible-command code point tables match except
   const tsRanges = parseTsRanges(readFileSync(tsConsentPath, 'utf8'));
   const rustRanges = parseRustRanges(readFileSync(rustConsentPath, 'utf8'));
 
-  assert.equal(tsRanges.length, 24, 'expected 24 ranges in packages/shared/src/consent.ts');
-  assert.equal(rustRanges.length, 23, 'expected 23 ranges in crates/kernel/src/consent.rs');
+  assert.equal(tsRanges.length, 28, 'expected 28 ranges in packages/shared/src/consent.ts');
+  assert.equal(rustRanges.length, 27, 'expected 27 ranges in crates/kernel/src/consent.rs');
 
   const tsSurrogateEntries = tsRanges.filter(
     ([lo, hi]) => lo === TS_ONLY_SURROGATE_RANGE[0] && hi === TS_ONLY_SURROGATE_RANGE[1],

@@ -1898,6 +1898,75 @@ paths:
           $ref: "#/components/responses/Forbidden"
         "500":
           $ref: "#/components/responses/InternalError"
+  "/api/providers/balance-query":
+    get:
+      operationId: "getApiProvidersBalanceQuery"
+      x-kernel: "rust-only"
+      x-source: "crates/kernel/src/provider_routes.rs"
+      description: "Whether the kernel asks OpenRouter, with the user's key, what is left on that key (`GET https://openrouter.ai/api/v1/key`, once for each OpenRouter provider a member uses, by each refresh of the providers; no timer). On until the user switches it off."
+      responses:
+        "200":
+          description: "Success"
+          content:
+            "application/json":
+              schema:
+                type: "object"
+                properties:
+                  enabled:
+                    type: "boolean"
+                required:
+                  - "enabled"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "500":
+          $ref: "#/components/responses/InternalError"
+    put:
+      operationId: "putApiProvidersBalanceQuery"
+      x-kernel: "rust-only"
+      x-source: "crates/kernel/src/provider_routes.rs"
+      x-events:
+        - "AGENTS_UPDATED"
+      description: "Switches the balance query. Off: once this has answered no query is sent any more, and the balances known so far are dropped. On: asked at once."
+      requestBody:
+        required: true
+        content:
+          "application/json":
+            schema:
+              type: "object"
+              properties:
+                enabled:
+                  type: "boolean"
+              required:
+                - "enabled"
+      responses:
+        "200":
+          description: "Success"
+          content:
+            "application/json":
+              schema:
+                type: "object"
+                properties:
+                  enabled:
+                    type: "boolean"
+                required:
+                  - "enabled"
+        "400":
+          description: "400 Error"
+          content:
+            "application/json":
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/ApiErrorResponse"
+                x-codes:
+                  - "INVALID_BALANCE_QUERY"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "500":
+          $ref: "#/components/responses/InternalError"
   "/api/repo/blueprint":
     get:
       operationId: "getApiRepoBlueprint"
@@ -5153,6 +5222,7 @@ paths:
                   - $ref: "#/components/schemas/ApiErrorResponse"
                 x-codes:
                   - "WORKSPACE_COMMANDS_CHANGED"
+                  - "WORKSPACE_COMMANDS_DAMAGED"
         "500":
           $ref: "#/components/responses/InternalError"
   "/api/workspace/asset":

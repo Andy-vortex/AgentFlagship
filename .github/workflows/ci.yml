@@ -1415,6 +1415,10 @@ jobs:
       - name: verify-org-browser (Rust kernel)
         if: steps.scope.outputs.skip != 'true'
         run: node scripts/ci-timed.mjs verify-org-browser "$RUNNER_TEMP/pw/bin/python" scripts/verify-org-browser.py "$RUNNER_TEMP/verify-desk/org-rust"
+      # What lets a command of the user's project run: only a press that was meant for that button.
+      - name: verify-consent-browser (Rust kernel)
+        if: steps.scope.outputs.skip != 'true'
+        run: node scripts/ci-timed.mjs verify-consent-browser "$RUNNER_TEMP/pw/bin/python" scripts/verify-consent-browser.py "$RUNNER_TEMP/verify-desk/consent-rust"
       - name: Keep the desk screenshots of a failed run
         if: steps.scope.outputs.skip != 'true' && (failure())
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6

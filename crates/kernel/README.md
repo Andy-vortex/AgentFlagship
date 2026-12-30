@@ -50,7 +50,7 @@ ones in [`process.md`](../../docs/kernel-contract/process.md). The crate forbids
 | `secret.rs` | `secret.key` and the `afsec:v1:` AES-256-GCM sealing of provider keys; masking |
 | `cli.rs` | scan for AI CLIs on `PATH` and known folders, `--version` probe, the agent list |
 | `net.rs` | outbound HTTP, the one place the kernel uses the network: `https://`, or `http://` to a loopback host only, no credentials in the address, time limits, bounded answers, no redirects, proxy variables ignored |
-| `provider_retry.rs`, `providers/` | failure policy of provider calls (audit P1-14), one model call (`call.rs`), connectivity test, balance probes (`balance.rs`) |
+| `provider_retry.rs`, `providers/` | failure policy of provider calls (audit P1-14), one model call (`call.rs`), connectivity test, OpenRouter balance query with its switch (`balance.rs`) |
 | `provider_routes.rs` | providers, connectivity test, custom API agents, quota refresh |
 | `quota.rs` | the model and usage view of each agent |
 | `external_read.rs`, `cli_configs.rs` | reading other tools' config files after consent: documented paths only, no symlink out, size bound |
