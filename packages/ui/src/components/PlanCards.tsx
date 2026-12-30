@@ -2,7 +2,7 @@ import { TeamTemplates } from './TeamTemplates';
 import React, { useEffect, useId, useMemo, useRef, useState } from 'react';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
-import { ChevronDown, CircleAlert, Pencil, ShieldCheck, Terminal, X } from 'lucide-react';
+import { ChevronDown, CircleAlert, Pencil, RefreshCw, ShieldCheck, Terminal, X } from 'lucide-react';
 import { SUPERVISOR_STREAM_THREAD_ID, type ChatMessage, type PlanPayload } from '@agent-office/shared';
 import { ThinkingLevelBadge } from './ThinkingLevelBadge';
 import { DispatchAdvice } from './DispatchAdvice';
@@ -12,7 +12,7 @@ import { useOfficeStore } from '../store/useOfficeStore';
 import { sanitizePlanMarkdownForDisplay } from './ChatFormatting';
 import { useSmoothStreamText } from './ChatStreaming';
 import { MemberAvatar } from './MemberAvatar';
-import { PlanMember } from './PlanMember';
+import { LIMIT_BORDER_CLASS, LimitCategoryIcon, PlanMember } from './PlanMember';
 import { ApproveButton, AskedAgain, FolderNotice, usePlanCard } from './PlanApproval';
 import { cardKey, folderLookup, type Chosen } from '../store/folderLookup';
 import { MemberMessage, messageAction } from './MemberMessage';
@@ -20,6 +20,8 @@ import { KernelGate, useKernelVersion } from './OtherKernel';
 import { Lineup } from './Lineup';
 import { CardUpdated, useCardNews } from './CardUpdated';
 import { costBasis } from '../store/costBasis';
+import { useOrgStore } from '../org/store';
+import { formatPlanLimits, PLAN_LIMITS_COLLAPSE_THRESHOLD } from '../utils/planLimits';
 import { oneClickPerBurst, useSamePress } from './oneClick';
 import { HeldTurnCard } from './schedule/HeldTurnCard';
 import { ScheduledPlanMark } from './schedule/ScheduledMark';
@@ -84,6 +86,7 @@ const PlanCard: React.FC<{
   const [askedAgain, setAskedAgain] = useState<{ headline: string; why: string; n: number }>();
   const [showDetails, setShowDetails] = useState(false);
   const [cardExpanded, setCardExpanded] = useState(false);
+  const [limitsExpanded, setLimitsExpanded] = useState(false);
   const [selection,setSelection]=useState<DispatchSelection>();
   // The choice was cleared by the page, not by the user: what it was made on has changed.
   const [lapsed,setLapsed]=useState(false);
@@ -114,17 +117,25 @@ const PlanCard: React.FC<{
   const asksForYes = isPending && count > 0;
   const chosen: Chosen | undefined = team ? { teamChoice: { stamp: team.stamp } } : selection && { dispatchSelection: selection };
   const key = asksForYes && workspace ? cardKey(workspace, message.sessionId, plan, message.id, chosen) : undefined;
-  const folder = usePlanCard(key, useOfficeStore(costBasis));
+  const orgBasis = useOrgStore((s) => JSON.stringify([s.org?.revision ?? null, s.org?.enforced ?? null, s.org?.updatedAt ?? null, s.unreadable]));
+  const folder = usePlanCard(key, `${useOfficeStore(costBasis)}|${orgBasis}`);
   const askingFolder = asksForYes && folder.state === 'asking';
   const again = (told: { headline: string; why: string }) => setAskedAgain((last) => ({ ...told, n: (last?.n ?? 0) + 1 }));
   const version = useKernelVersion();
   const news = useCardNews(key, folder);
+  const planLimits = useMemo(
+    () => (asksForYes ? formatPlanLimits(news.limits, plan.proposedTasks) : formatPlanLimits(null, [])),
+    [asksForYes, news.limits, plan.proposedTasks],
+  );
+  const hasLimits = planLimits.items.length > 0;
   // Nobody can do one of the tasks: a yes would be one to nothing, and the kernel refuses it too (shown.rs).
-  const nobody = asksForYes ? plan.proposedTasks.filter((t) => news.routes?.[t.id]?.length === 0) : [];
+  // Tasks already explained by position limits are shown in the limits block instead of the generic nobody message.
+  const nobody = asksForYes ? plan.proposedTasks.filter((t) => news.routes?.[t.id]?.length === 0 && !planLimits.byTask.has(t.id)) : [];
   const samePress = useSamePress(JSON.stringify([key, folder.shown ?? folder.state, version]), () =>
     again({ headline: '内容变了，请重新确认', why: '你按下的时候卡片上还是原来的内容，这一下没有算数，什么都没有做。请看过现在的内容，再按一次。' }));
   const noticeId = useId();
   const gateId = useId();
+  const limitsId = useId();
   const nobodyId = useId();
   const refusedId = useId();
   // Back to the words, unless the user went on to something outside the form: the button that was pressed has given its focus up.
@@ -169,7 +180,7 @@ const PlanCard: React.FC<{
   }
 
   const handlePlanAction = async () => {
-    if(version!=='same' || overBudget || checkingTeam || editingTeam || askingFolder || nobody.length) return;
+    if(version!=='same' || overBudget || checkingTeam || editingTeam || askingFolder || hasLimits || nobody.length) return;
     setSubmitting(true);
     try {
       if (plan.proposedTasks.length === 0) {
@@ -296,13 +307,17 @@ const PlanCard: React.FC<{
           <div className="mt-2 divide-y divide-ao-hairline">
             {plan.proposedTasks.map((task, index) => {
               const worker = isPending && locks[task.id] && typeof locks[task.id] === 'string' ? locks[task.id] : undefined;
+              const taskRefusal = asksForYes ? planLimits.refusedByTask.get(task.id) : undefined;
+              const taskLimits = asksForYes ? (planLimits.byTask.get(task.id) ?? []) : [];
               return (
                 <div key={task.id} className="py-2 flex items-start justify-between gap-2">
                   <div className="min-w-0 flex-1">
                     <div className="flex items-center gap-2 text-ao-body">
                       <span className="w-4 text-ao-caption text-ao-muted font-mono-tabular shrink-0">{index + 1}</span>
                       <MemberAvatar fallbackName={worker || task.agentId || task.agentName} size="sm" />
-                      {worker ? <PlanMember refName={worker} prefix="待锁定 " /> : <PlanMember refName={task.agentId || task.agentName || ''} />}
+                      {worker
+                        ? <PlanMember refName={worker} prefix="待锁定 " refusal={taskRefusal} compactRefusal />
+                        : <PlanMember refName={task.agentId || task.agentName || ''} refusal={taskRefusal} compactRefusal />}
                       <span className="text-ao-secondary min-w-0 flex-1 break-words">{task.title}</span>
                     </div>
                     {task.targetFiles.length > 0 && (
@@ -314,6 +329,30 @@ const PlanCard: React.FC<{
                           >
                             {file}
                           </span>
+                        ))}
+                      </div>
+                    )}
+                    {taskLimits.length > 0 && (
+                      <div className="mt-1.5 pl-14 space-y-1">
+                        {taskLimits.map((item) => (
+                          <div
+                            key={item.key}
+                            role="note"
+                            data-testid="plan-task-limit"
+                            data-limit-kind={item.category}
+                            data-limit-rule={item.rule ?? 'nobody'}
+                            aria-label={item.ariaLabel}
+                            className={`flex items-start gap-2 rounded-lg bg-ao-subtle px-2.5 py-1.5 text-ao-caption text-ao-primary ${LIMIT_BORDER_CLASS[item.borderStyle]}`}
+                          >
+                            <LimitCategoryIcon category={item.category} className="mt-0.5 w-3.5 h-3.5 shrink-0 text-ao-primary" />
+                            <div className="min-w-0 flex-1 [overflow-wrap:anywhere]">
+                              <span className="font-medium text-ao-primary">{item.categoryLabel}</span>
+                              <span className="mx-1 text-ao-secondary">·</span>
+                              <span className="font-medium text-ao-secondary">{item.ruleLabel}</span>
+                              <span className="mx-1 text-ao-secondary">：</span>
+                              <span className="text-ao-secondary">{item.reason}</span>
+                            </div>
+                          </div>
                         ))}
                       </div>
                     )}
@@ -406,6 +445,57 @@ const PlanCard: React.FC<{
               {lapsed && <p role="alert" data-testid="plan-choice-lapsed" className="w-full text-ao-body text-ao-primary">你的选择已失效：建议的依据变了。现在确认会按默认调度派工；要指定成员，请重新选择。</p>}
               {editingTeam && <p role="status" className="w-full text-ao-body text-amber-700 dark:text-amber-300">请先校验并套用，或清除团队模板后按默认方案派发。</p>}
               {overBudget && <p role="status" className="w-full text-ao-body text-amber-700 dark:text-amber-300">试算上限不足。请修改方案，或调整、清空上限后再确认。</p>}
+              {hasLimits && (
+                <div
+                  id={limitsId}
+                  role="status"
+                  data-testid="plan-limits-summary"
+                  className="w-full rounded-lg border border-solid border-[color:var(--ao-text-secondary)] bg-ao-subtle px-3 py-2 text-ao-body text-ao-primary space-y-1.5"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="flex items-center gap-1.5 font-medium text-ao-primary">
+                      <CircleAlert className="w-4 h-4 shrink-0 text-ao-primary" aria-hidden="true" />
+                      <span>还不能确认：有 {planLimits.items.length} 项职位限制，无法派工。</span>
+                    </span>
+                    {key && (
+                      <button
+                        type="button"
+                        data-testid="plan-limits-refresh"
+                        disabled={askingFolder}
+                        onClick={() => void folderLookup.ask(key)}
+                        className="h-6 px-2 rounded-md ao-btn text-ao-caption text-ao-primary inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                      >
+                        <RefreshCw className="w-3 h-3 shrink-0" aria-hidden="true" />
+                        <span>重新检查</span>
+                      </button>
+                    )}
+                  </div>
+                  <ul className="space-y-1 text-ao-caption text-ao-secondary">
+                    {(limitsExpanded ? planLimits.items : planLimits.items.slice(0, PLAN_LIMITS_COLLAPSE_THRESHOLD)).map((item) => (
+                      <li key={item.key} className="flex items-start gap-1.5 [overflow-wrap:anywhere]">
+                        <LimitCategoryIcon category={item.category} className="mt-0.5 w-3.5 h-3.5 shrink-0 text-ao-primary" />
+                        <span>
+                          <strong className="font-medium text-ao-primary">[{item.categoryLabel}]</strong>{' '}
+                          {item.taskTitle}（{item.ruleLabel}）：{item.reason}
+                        </span>
+                      </li>
+                    ))}
+                  </ul>
+                  {planLimits.items.length > PLAN_LIMITS_COLLAPSE_THRESHOLD && (
+                    <button
+                      type="button"
+                      data-testid="plan-limits-toggle"
+                      aria-expanded={limitsExpanded}
+                      onClick={() => setLimitsExpanded((v) => !v)}
+                      className="text-ao-caption font-medium text-ao-primary underline underline-offset-2 cursor-pointer"
+                    >
+                      {limitsExpanded
+                        ? '收起限制列表'
+                        : `展开其余 ${planLimits.items.length - PLAN_LIMITS_COLLAPSE_THRESHOLD} 项限制`}
+                    </button>
+                  )}
+                </div>
+              )}
               {nobody.length > 0 && (
                 <p id={nobodyId} role="status" data-testid="plan-nobody" className="flex w-full items-start gap-2 text-ao-body text-ao-primary">
                   <CircleAlert className="mt-0.5 w-4 h-4 shrink-0" aria-hidden="true" />
@@ -415,8 +505,8 @@ const PlanCard: React.FC<{
               <ApproveButton
                 label={count ? '确认方案，立即派发' : '重新想一次'}
                 ready={count > 0}
-                disabled={version !== 'same' || submitting || overBudget || checkingTeam || editingTeam || askingFolder || nobody.length > 0}
-                describedBy={version !== 'same' ? gateId : nobody.length ? nobodyId : asksForYes && folder.state !== 'other' ? noticeId : undefined}
+                disabled={version !== 'same' || submitting || overBudget || checkingTeam || editingTeam || askingFolder || hasLimits || nobody.length > 0}
+                describedBy={version !== 'same' ? gateId : hasLimits ? limitsId : nobody.length ? nobodyId : asksForYes && folder.state !== 'other' ? noticeId : undefined}
                 onApprove={() => void handlePlanAction()}
               />
               <button

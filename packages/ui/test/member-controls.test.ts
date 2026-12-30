@@ -726,3 +726,28 @@ test('a routing rehearsal without the kernel says that it is an estimate', async
   none('routing-simulation-estimated');
   tid('routing-simulation-results');
 });
+
+test('a routing rehearsal on an older kernel without the route says the route is unsupported and estimates locally', async () => {
+  const prevFetch = globalThis.fetch;
+  globalThis.fetch = (async (path: string, init?: RequestInit) => {
+    if (String(path).startsWith('/api/routing-policy/simulate')) {
+      return new Response(JSON.stringify({ error: 'Not found' }), {
+        status: 404,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }
+    return prevFetch(path, init);
+  }) as typeof fetch;
+  try {
+    const { estimated, estimateReason } = await useOfficeStore.getState().simulateRoutingPolicy();
+    assert.equal(estimated, true);
+    assert.equal(estimateReason, 'unsupported');
+    app.render(h(RoutingPolicyTab, { key: opened++ }));
+    await settle();
+    await user.mouse(button('演练测试'));
+    assert.match(tid('routing-simulation-estimated').textContent, /^当前本地服务不支持演练接口/);
+    tid('routing-simulation-results');
+  } finally {
+    globalThis.fetch = prevFetch;
+  }
+});

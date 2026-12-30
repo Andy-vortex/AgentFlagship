@@ -445,8 +445,10 @@ export interface OfficeStoreState extends RecoverySlice, RunPlacesSlice, DeleteU
     report: RoutingSimulationReport;
     policy: ModelRoutingPolicy;
     pool: RoutingPoolSummary;
-    /** Worked out here: the kernel did not answer. */
+    /** Worked out here: the kernel did not answer or does not serve this route. */
     estimated?: true;
+    /** Why local estimation was used: kernel unreachable/5xx vs older kernel without the route (404/501). */
+    estimateReason?: 'unreachable' | 'unsupported';
   }>;
   refreshLocalRelays: (forceScan?: boolean) => Promise<LocalRelaySnapshot | null>;
   importLocalRelay: (payload: ImportLocalRelayRequest) => Promise<void>;
@@ -1605,8 +1607,16 @@ export const useOfficeStore = create<OfficeStoreState>((set, get, store) => ({
         override ? { policy: override } : undefined,
       );
     } catch (err) {
-      // A position that bars the supervisor is an answer, not a kernel out of reach.
-      if (err instanceof KernelError && err.code === 'SUPERVISOR_NOT_PERMITTED') throw err;
+      // Any HTTP refusal with a business error code (SUPERVISOR_NOT_PERMITTED, ORG_NO_WORKERS,
+      // ORG_UNREADABLE, ORG_NOT_READ, or any other coded 4xx) is an explicit answer from the kernel
+      // and must surface honestly instead of being masked by a local estimate.
+      if (err instanceof KernelError && err.kind === 'http' && typeof err.code === 'string' && err.code.trim().length > 0) {
+        throw err;
+      }
+      const estimateReason: 'unreachable' | 'unsupported' =
+        err instanceof KernelError && err.kind === 'http' && (err.status === 404 || err.status === 501)
+          ? 'unsupported'
+          : 'unreachable';
       const s = get();
       const effective: ModelRoutingPolicy = override
         ? { ...s.routingPolicy, ...override, updatedAt: Date.now() }
@@ -1624,7 +1634,7 @@ export const useOfficeStore = create<OfficeStoreState>((set, get, store) => ({
         providers: s.providers,
         policy: effective,
       });
-      return { report, policy: effective, pool, estimated: true };
+      return { report, policy: effective, pool, estimated: true, estimateReason };
     }
   },
 
