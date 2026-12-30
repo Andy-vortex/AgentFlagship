@@ -341,6 +341,7 @@ async fn a_stop_that_comes_as_the_work_is_handed_in_leaves_what_was_written() {
         let (st, session) = (state.clone(), f.session_id.clone());
         let now = f.snapshot().await;
         let thread = s(&now["taskThreads"], "api").to_string();
+        let rt = state.orchestrator.registry().runtime(&thread).unwrap();
         if wrote == ACommit {
             let its = PathBuf::from(s(last(arr(&now["attempts"]), "api").unwrap(), "path"));
             git(&its, &["add", "-A"]);
@@ -354,7 +355,10 @@ async fn a_stop_that_comes_as_the_work_is_handed_in_leaves_what_was_written() {
                 control::intervene(&st, &thread, "abort", None).await.map(|_| ()).map_err(|e| e.message)
             }
         });
-        until("the stop did not arrive", async || ctl.stops.stopped() || !ctl.stops.ended_tasks().is_empty()).await;
+        until("the stop did not arrive", async || {
+            (ctl.stops.stopped() || !ctl.stops.ended_tasks().is_empty()) && rt.aborted_by_user.load(std::sync::atomic::Ordering::SeqCst)
+        })
+        .await;
         pause.go.notify_one();
         stopping.await.unwrap().unwrap();
         until("it is still at work", async || f.snapshot().await["settled"] == true).await;
@@ -363,14 +367,96 @@ async fn a_stop_that_comes_as_the_work_is_handed_in_leaves_what_was_written() {
         assert!(!open(&run) && run["phase"] != "REVIEWED", "{whole} {wrote:?}: {run}");
         let (at, told) = (folder(&run, "api"), s(&run, "summary"));
         assert_eq!(at.exists(), writes, "{whole} {wrote:?}: {told}");
-        assert!(told.contains(&format!("分支 `{}`", s(&before, "candidateBranch"))), "{whole} {wrote:?}: {told}");
+        let (old_branch, old_sha) = (s(&before, "candidateBranch"), s(&before, "candidateSha"));
+        assert_eq!(git(&f.workspace, &["rev-parse", &format!("refs/heads/{old_branch}")]), old_sha, "{whole} {wrote:?}");
+        assert_eq!(branches(&f), [old_branch], "{whole} {wrote:?}: no empty fork branch is left");
+        assert!(told.contains(&format!("分支 `{old_branch}`")) && told.contains("都没有合入"), "{whole} {wrote:?}: {told}");
         assert_eq!(told.contains(&format!("工作树 `{}`", at.display())), writes, "{whole} {wrote:?}: {told}");
         if writes {
             assert_eq!(read(&at, "api.txt"), NEW, "{whole} {wrote:?}");
+        } else {
+            assert!(told.contains("没有做出新的"), "{whole} {wrote:?}: {told}");
         }
         assert_eq!((f.head(), started(&f, "docs")), (f.baseline.clone(), 1), "{whole} {wrote:?}");
         f.shutdown_current().await;
     }
+}
+
+/// The member settled its delivery (`rt.settle()` won) just before the stop arrived:
+/// - a whole-session stop (`stop_session`) lets the already-settled delivery land on the go's own
+///   candidate branch, cleans up the worker folder, keeps both branches without merging, and names
+///   them truthfully (or leaves only the old branch when nothing new was written);
+/// - a single-task abort (`intervene("abort")`) is refused once the worker has settled, and the go
+///   continues cleanly.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stop_that_comes_just_after_the_work_is_settled_keeps_it_on_its_branch() {
+    use Wrote::*;
+    for wrote in [Files, ACommit, Nothing] {
+        let writes = wrote != Nothing;
+        let (mut f, state, before) = waiting("PASS", "REVIEWED").await;
+        let seen = f.preview(&state).await;
+        rules(&f, if writes { json!({"write": {"api.txt": NEW}}) } else { json!({}) }, json!({}));
+        let pause = paused(&state, At::Settled);
+        click(&f, &state, &seen, "resume").await.unwrap();
+        tokio::time::timeout(Duration::from_secs(60), pause.reached.notified()).await.expect("the member did not settle");
+        let (run, ctl) = state.orchestrator.registry().run(RUN_ID).unwrap();
+        drop(run);
+        let now = f.snapshot().await;
+        let thread = s(&now["taskThreads"], "api").to_string();
+        let rt = state.orchestrator.registry().runtime(&thread).unwrap();
+        if wrote == ACommit {
+            let its = PathBuf::from(s(last(arr(&now["attempts"]), "api").unwrap(), "path"));
+            git(&its, &["add", "-A"]);
+            git(&its, &["commit", "-m", "by the member itself"]);
+            assert_eq!(git(&its, &["status", "--porcelain"]), "", "nothing is open in it");
+        }
+        let (st, session) = (state.clone(), f.session_id.clone());
+        let stopping = tokio::spawn(async move { control::stop_session(&st, &session).await.map(|_| ()).map_err(|e| e.message) });
+        until("the stop did not arrive", async || ctl.stops.stopped() && rt.aborted_by_user.load(std::sync::atomic::Ordering::SeqCst))
+            .await;
+        pause.go.notify_one();
+        stopping.await.unwrap().unwrap();
+        until("it is still at work", async || f.snapshot().await["settled"] == true).await;
+        wrapped_up(&state).await;
+        let run = f.snapshot().await;
+        assert!(!open(&run) && run["phase"] != "REVIEWED", "{wrote:?}: {run}");
+        let (at, told) = (folder(&run, "api"), s(&run, "summary"));
+        assert!(!at.exists(), "{wrote:?}: worker folder should be cleaned up once staged: {told}");
+        assert!(!told.contains(&format!("工作树 `{}`", at.display())), "{wrote:?}: {told}");
+        let (old_branch, old_sha) = (s(&before, "candidateBranch"), s(&before, "candidateSha"));
+        assert_eq!(git(&f.workspace, &["rev-parse", &format!("refs/heads/{old_branch}")]), old_sha, "{wrote:?}");
+        assert!(told.contains(&format!("分支 `{old_branch}`")) && told.contains("都没有合入"), "{wrote:?}: {told}");
+        if writes {
+            let new_branch = s(&run, "candidateBranch");
+            assert_ne!(new_branch, old_branch, "{wrote:?}");
+            assert_eq!(git(&f.workspace, &["cat-file", "-s", &format!("{new_branch}:api.txt")]), "14", "{wrote:?}: with its line end");
+            assert!(told.contains(&format!("分支 `{new_branch}`")), "{wrote:?}: {told}");
+        } else {
+            assert_eq!(branches(&f), [old_branch], "{wrote:?}: no empty fork branch is left");
+            assert!(told.contains("没有做出新的"), "{wrote:?}: {told}");
+        }
+        assert_eq!((f.head(), started(&f, "docs")), (f.baseline.clone(), 1), "{wrote:?}");
+        f.shutdown_current().await;
+    }
+
+    // Single-task abort after `rt.settle()` is refused with TASK_NOT_STOPPABLE, and the go completes.
+    let (mut f, state, _before) = waiting("PASS", "REVIEWED").await;
+    let seen = f.preview(&state).await;
+    rules(&f, json!({"write": {"api.txt": NEW}}), json!({}));
+    let pause = paused(&state, At::Settled);
+    click(&f, &state, &seen, "resume").await.unwrap();
+    tokio::time::timeout(Duration::from_secs(60), pause.reached.notified()).await.expect("the member did not settle");
+    let now = f.snapshot().await;
+    let thread = s(&now["taskThreads"], "api").to_string();
+    let err = control::intervene(&state, &thread, "abort", None).await.unwrap_err();
+    assert_eq!(err.code, Some("TASK_NOT_STOPPABLE"), "{err:?}");
+    *state.orchestrator.registry().wrap_ups.pause.lock().unwrap() = None;
+    pause.go.notify_one();
+    let run = ended(&f, "REVIEWED").await;
+    wrapped_up(&state).await;
+    assert_eq!(git(&f.workspace, &["cat-file", "-s", &format!("{}:api.txt", s(&run, "candidateBranch"))]), "14");
+    assert_eq!(started(&f, "docs"), 2);
+    f.shutdown_current().await;
 }
 
 /// Git gives no answer when the work is to be taken in, or when the delivery that waits is looked at: neither the work nor
