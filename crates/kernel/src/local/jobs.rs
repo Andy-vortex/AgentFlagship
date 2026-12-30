@@ -128,9 +128,14 @@ pub struct Turn {
 }
 
 impl Turn {
-    /// Takes the project's lock too, or, when a run or a dispatch has the project, ends this turn as
-    /// if it had never begun; `ask` is the question `take_ask` took for it.
-    pub async fn claim(mut self, state: &Shared, project: &LocalProject, ask: Option<Ask>) -> ApiResult<(Turn, Option<Ask>)> {
+    /// Takes the project's lock too; on failure gives the turn back so the caller can record why
+    /// before releasing it.
+    pub async fn try_claim(
+        mut self,
+        state: &Shared,
+        project: &LocalProject,
+        ask: Option<Ask>,
+    ) -> Result<(Turn, Option<Ask>), (Turn, ApiError)> {
         match work::claim(state, project, self.deleting).await {
             Ok(held) => {
                 self.held = Some(held);
@@ -138,10 +143,23 @@ impl Turn {
                 Ok((self, ask))
             }
             Err(error) => {
-                self.refuse(ask);
-                Err(error)
+                let (open, problem) = self.before.take().unwrap_or_default();
+                if let Some(slot) = table().get_mut(&self.id) {
+                    slot.ask = ask.or(open);
+                    slot.problem = problem;
+                }
+                Err((self, error))
             }
         }
+    }
+
+    /// Takes the project's lock too, or, when a run or a dispatch has the project, ends this turn as
+    /// if it had never begun; `ask` is the question `take_ask` took for it.
+    pub async fn claim(self, state: &Shared, project: &LocalProject, ask: Option<Ask>) -> ApiResult<(Turn, Option<Ask>)> {
+        self.try_claim(state, project, ask).await.map_err(|(turn, error)| {
+            drop(turn);
+            error
+        })
     }
 
     /// Ends a turn that did nothing: an open question and the last problem stay as they were.
@@ -151,6 +169,14 @@ impl Turn {
             slot.ask = ask.or(open);
             slot.problem = problem;
         }
+    }
+
+    /// Ends a turn that could not start, keeping `problem` live for readers until the next operation.
+    pub fn fail(self, problem: Problem) {
+        if let Some(slot) = table().get_mut(&self.id) {
+            slot.problem = Some(problem);
+        }
+        drop(self);
     }
 }
 
