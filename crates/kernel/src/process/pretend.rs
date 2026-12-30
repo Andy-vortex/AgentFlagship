@@ -22,6 +22,10 @@ pub enum End {
     Unreadable,
     /// The program is there and the system refused to start it.
     NotStarted,
+    /// Ended by a signal / killed without an exit code.
+    Killed,
+    /// Ran to its own end with this exit code.
+    Exited(i32),
 }
 
 type When = Arc<dyn Fn(&Spec) -> bool + Send + Sync>;
@@ -86,5 +90,9 @@ pub(crate) fn ending(spec: &Spec) -> Option<Result<Arc<Finished>, SpawnError>> {
         End::NotFound => Err(SpawnError::Resolve(ResolveError::NotFound(spec.program.clone()))),
         End::Unreadable => Err(SpawnError::Resolve(ResolveError::Unreadable { name: spec.program.clone(), folder: "/shut".into() })),
         End::NotStarted => Err(SpawnError::Start(std::io::Error::other("refused"))),
+        End::Killed => Ok(Arc::new(Finished::default())),
+        End::Exited(code) => {
+            Ok(Arc::new(Finished { code: Some(code), stderr: "fatal: simulated git error".into(), ..Finished::default() }))
+        }
     })
 }
