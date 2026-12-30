@@ -66,6 +66,7 @@ ones in [`process.md`](../../docs/kernel-contract/process.md). The crate forbids
 | `install.rs` | `POST /api/cli-store/{id}/install`: install policy, progress events, rescan |
 | `consent.rs` | workspace command approvals (hash, records, routes, running approved package scripts) and the consent-gated local relay routes |
 | `worktree.rs`, `worktree_quarantine.rs` | git work trees per thread and the `worktree_quarantine:v1` quarantine list |
+| `worktree_deleting.rs` | what goes with a conversation that the user deletes, and what the user is told of it before |
 | `worktree_unused.rs`, `worktree_list.rs`, `worktree_leftovers.rs`, `worktree_disk.rs`, `worktree_removing.rs` | work trees no conversation uses: found at start, the list of them, what is in one, deleting one when the user says so |
 | `world/` | small world (Rust-only): world and member profiles, append-only coin ledger, salaries, catalog, purchases, equipment, office layout (furniture placements and decor), milestones (`milestones.rs`: what was reached, its bonus coins and items), persona tone injection, background ledger recheck |
 | `sources.rs` | the fixed catalog of other tools' config sources for `/api/external-sources` |
@@ -223,7 +224,13 @@ branch `agentoffice/<thread>`, ported from the former TypeScript `worktree-manag
 - A folder that is not a git repository with a commit is used as it is.
 - `cleanup` removes a work tree its own run is done with. Everything else that deletes one takes a
   `routes::confirmed::Confirmed`, which only a route can make: the user said so. `removing` puts it down on the list
-  of leftovers first, takes one folder at a time, and says when the registration stays. The branches stay. Nothing here touches a path outside `<data>/worktrees`.
+  of leftovers first, takes one folder at a time, and says when the registration stays. The branches stay. Nothing
+  here touches a path outside `<data>/worktrees`.
+- When the user deletes a session, `deleting::left_by` tells what its work trees have that nothing else has (`leftovers::look`)
+  and which branches stay. The route makes a `Confirmed` of what was seen in each folder; `give_up` removes those that are
+  still as they were seen. The rest, and what was not seen as a whole, stays and goes on the list.
+  When one that should have gone stays, the session is not deleted either. When only its registration stays, it is, and
+  the answer says so.
 - At a start, `unused::list_on_start` puts the folders no conversation uses on that list (`list`,
   `<data>/worktree-leftovers.json`) and touches none; a test reads its source for calls that could, and
   `flow-leftovers.test.ts` starts the whole kernel with one leftover of every kind.

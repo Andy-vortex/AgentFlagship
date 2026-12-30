@@ -38,7 +38,9 @@ pub(in crate::worktree) fn shut(dir: &Path, yes: bool) -> bool {
 pub(in crate::worktree) async fn run(dir: &Path, args: &[&str]) {
     let args = [&["-c", "protocol.file.allow=always"], args].concat();
     let done = git(dir, &args).await;
-    assert!(done.ok, "git {args:?}: {}", done.stderr);
+    // Git's own words may be none, as when the time limit ended it.
+    let took = crate::worktree::ended::last().map(|last| last.took);
+    assert!(done.ok, "git {args:?} took {took:?}: {done:?}");
 }
 
 pub(in crate::worktree) async fn commit(dir: &Path, file: &str) {
@@ -105,7 +107,7 @@ const UNKNOWN: &str = "git 答不出里面有没有别处没有的成果";
 
 /// Leaves something in the work tree `dir` of `ws`, and says under what it is told: gone with the folder, there
 /// afterwards, or not to be told.
-async fn leave(case: &str, ws: &Path, dir: &Path) -> (&'static str, &'static str) {
+pub(in crate::worktree) async fn leave(case: &str, ws: &Path, dir: &Path) -> (&'static str, &'static str) {
     let own = PathBuf::from(git(dir, &["rev-parse", "--absolute-git-dir"]).await.stdout.trim());
     let write = |name: &str| fs::write(dir.join(name), "work\n").unwrap();
     match case {

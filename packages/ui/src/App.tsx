@@ -12,6 +12,7 @@ import { HistoryDrawer } from './components/HistoryDrawer';
 import { Dialog } from './components/Dialog';
 import { ErrorBanner } from './components/ErrorBanner';
 import { UndoDeleteToast } from './components/UndoDeleteToast';
+import { DeleteConversationDialog } from './components/DeleteConversationDialog';
 import { deferredPanel } from './components/DeferredPanel';
 import { LeftRail } from './components/LeftRail';
 import { hasOpenDialog } from './components/dialogLogic.ts';
@@ -331,6 +332,7 @@ export const App: React.FC = () => {
       <OnDemandSettings />
       <AttachmentPreviewModal />
       <UndoDeleteToast />
+      <DeleteConversationDialog />
       <PayrollToasts />
     </div>
   );

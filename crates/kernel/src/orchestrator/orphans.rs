@@ -5,9 +5,11 @@
 //! That a repository is not there does not say that it was deleted: its drive may not be plugged in.
 //! And that no managed run record names the folder says nothing either: the database may have been lost
 //! or replaced. The commits of the candidate are in the repository, so without it nobody can tell
-//! whether its files are the only copy. So a start only tells of such a folder in the log.
+//! whether its files are the only copy. So a start only puts such a folder on the list of leftovers
+//! (`worktree_unused.rs`), like the folder of a member that no conversation uses; the log says how many are on it,
+//! and names each when the list could not be written or may not be whole.
 //!
-//! It tells of one when all of these hold: it is a real folder (not a link) directly in the temp folder,
+//! It is one when all of these hold: it is a real folder (not a link) directly in the temp folder,
 //! named `agentoffice-run-…`, owned by the kernel's user; the Git folder of the repository that its
 //! `checkout/.git` file names cannot be found; and neither a managed run record in the database nor the
 //! work tree quarantine list (`worktree_quarantine.rs`) names it, which have their own words for it.
@@ -23,8 +25,6 @@ use crate::error::ApiError;
 use crate::worktree::leftovers::Kept;
 
 pub const PREFIX: &str = "agentoffice-run-";
-/// So many are told of one by one; there may be thousands, and the log has a size.
-const TOLD: usize = 50;
 
 /// Managed run records (`orchestration_run:*` in `app_settings`) that mention a candidate folder,
 /// and the quarantine list when it does: a folder named in any of them is accounted for.
@@ -96,17 +96,6 @@ fn out_of_reach(dir: &Path, owner: Option<u32>, references: &[String]) -> Option
     common_dir(&dir.join("checkout")).filter(|git| std::fs::symlink_metadata(git).is_err())
 }
 
-/// What the log says of [`unaccounted`]: the newest one by one, and how many more there are and where.
-pub fn told(temp: &Path, mut all: Vec<Kept>) -> Vec<Kept> {
-    if all.len() > TOLD {
-        all.sort_by_cached_key(|kept| std::cmp::Reverse(std::fs::symlink_metadata(&kept.path).and_then(|m| m.modified()).ok()));
-        let more = all.split_off(TOLD).len();
-        let why = format!("这里还有 {more} 个名字以 {PREFIX} 开头的候选目录，比上面 {TOLD} 个旧，项目也都够不着，也没有清理");
-        all.push(Kept { path: temp.to_path_buf(), why });
-    }
-    all
-}
-
 /// The candidate folders in `temp` whose repository is out of reach and that nothing accounts for. They stay.
 pub fn unaccounted(temp: &Path, owner: Option<u32>, references: &[String]) -> std::io::Result<Vec<Kept>> {
     let entries = std::fs::read_dir(temp)?;
@@ -164,25 +153,6 @@ mod tests {
             assert!(foreign.exists());
         }
         let _ = std::fs::remove_dir_all(&temp);
-    }
-
-    #[test]
-    fn of_very_many_the_newest_are_told_of_and_the_rest_are_counted() {
-        let temp = util::test_dir("orphans-many");
-        let gone = temp.join("deleted/.git/worktrees/checkout");
-        for i in 0..TOLD {
-            candidate(&temp, &format!("agentoffice-run-b{i:07}"), &gone.to_string_lossy());
-        }
-        let all = unaccounted(&temp, owner_of(&temp), &[]).unwrap();
-        assert_eq!(told(&temp, all.clone()).len(), TOLD);
-        std::thread::sleep(std::time::Duration::from_millis(50));
-        let newest = candidate(&temp, "agentoffice-run-a0000000", &gone.to_string_lossy());
-        candidate(&temp, "agentoffice-run-c0000000", &gone.to_string_lossy());
-        let said = told(&temp, unaccounted(&temp, owner_of(&temp), &[]).unwrap());
-        assert_eq!(said.len(), TOLD + 1);
-        assert!(said[..2].iter().any(|kept| kept.path == newest), "{said:?}");
-        let last = said.last().unwrap();
-        assert!(last.path == *temp && last.why.contains("还有 2 个"), "{last:?}");
     }
 
     #[cfg(unix)]

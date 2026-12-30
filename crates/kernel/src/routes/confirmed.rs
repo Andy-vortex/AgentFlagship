@@ -15,20 +15,22 @@ pub struct Confirmed {
 pub enum To {
     /// What a [`crate::worktree::leftovers::Report`] showed; its `seen`. What changed since stays.
     Seen(String),
-    /// All of it, whatever that is.
+    /// All of it, whatever that is. Only a test can say that.
+    #[cfg_attr(not(test), allow(dead_code))]
     Whatever,
 }
 
 impl Confirmed {
     /// The user read a report and said yes to that. `seen` is the one of the report; `None` for anything else: a report
     /// without one did not see everything, and nobody can say yes to it.
-    #[cfg_attr(not(test), allow(dead_code))] // For the window that offers to delete leftovers (WP1-UI).
     pub(super) fn to_what_was_seen(seen: &str) -> Option<Confirmed> {
         let whole = seen.len() == 64 && seen.bytes().all(|b| b.is_ascii_hexdigit());
         whole.then(|| Confirmed { at: now_ms(), to: To::Seen(seen.to_string()) })
     }
 
-    /// The user deletes the whole of something, and was told that all that is in it goes.
+    /// No route has a use for it: between the look and the yes, or right before the deletion, something may be written
+    /// that nobody was shown, and this would take it along. The deletion of a conversation goes by what was seen, too.
+    #[cfg(test)]
     pub(super) fn to_whatever_is_there() -> Confirmed {
         Confirmed { at: now_ms(), to: To::Whatever }
     }

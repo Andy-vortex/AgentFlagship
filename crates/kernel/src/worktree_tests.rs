@@ -1,4 +1,5 @@
 use super::*;
+use crate::routes::confirmed::Confirmed;
 use crate::util::seed::Seed;
 use crate::util::{NoEntry, test_dir};
 use serde_json::json;
@@ -965,7 +966,7 @@ async fn quarantine_covers_explicit_base_slot_non_git_cleanup_session_and_outsid
     assert!(plain_dir.exists());
     assert!(!worktrees.is_quarantined(&plain_dir).await);
 
-    // cleanup_session keeps an in-use folder (and quarantines it) while removing idle siblings.
+    // cleanup_session keeps an in-use folder (which is not quarantined for it) while removing idle siblings.
     let busy_dir = worktrees.base().join("s_mix").join("t_busy");
     let idle_dir = worktrees.base().join("s_mix").join("t_idle");
     std::fs::create_dir_all(&busy_dir).unwrap();
@@ -974,7 +975,7 @@ async fn quarantine_covers_explicit_base_slot_non_git_cleanup_session_and_outsid
     worktrees.cleanup_session("s_mix", &yes()).await;
     assert!(busy_dir.exists(), "in-use folder stays");
     assert!(!idle_dir.exists(), "idle sibling is removed");
-    assert!(worktrees.is_quarantined(&busy_dir).await);
+    assert!(!worktrees.is_quarantined(&busy_dir).await);
     drop(outsider);
 
     after_a_start(&worktrees, &["s_mix", "s_plain"]).await;

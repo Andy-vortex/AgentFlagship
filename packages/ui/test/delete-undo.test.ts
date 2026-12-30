@@ -31,7 +31,7 @@ const { useOfficeStore: store } = await vite.ssrLoadModule('/src/store/useOffice
 const { PROTOCOL_VERSION } = await vite.ssrLoadModule('@agent-office/shared');
 const { setKernelSession } = await vite.ssrLoadModule('/src/api/session.ts');
 const undo = await vite.ssrLoadModule('/src/store/deleteUndo.ts');
-const { UNDO_DELETE_MS, UNDO_RESUME_MIN_MS, PENDING_DELETES_KEY } = undo;
+const { UNDO_DELETE_MS, DELETE_REQUEST_TIMEOUT_MS, RECHECK_DELETE_MS, UNDO_RESUME_MIN_MS, PENDING_DELETES_KEY } = undo;
 setKernelSession('x'.repeat(43));
 
 type Session = { id: string; title: string; workspacePath: string; supervisorAgentId: string; requirePlanApproval: boolean;
@@ -71,9 +71,13 @@ const A = mk('a'), B = mk('b'), C = mk('c');
 const existing = new Map<string, Session>();
 
 // Fake clock for the whole file. Never reset: a real page never reuses timer ids either.
-mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 1_000_000 });
+const freshTimers = () => mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 1_000_000 });
+freshTimers();
 
 beforeEach(() => {
+  // What an earlier test left waiting must not do the work of this one.
+  mock.timers.reset();
+  freshTimers();
   storage.clear();
   requests = [];
   existing.clear();
@@ -193,6 +197,159 @@ test('delete: no answer but the kernel did delete it → re-checked, treated as 
   assert.deepEqual(state().pendingDeletes, []);
 });
 
+/** The answer is lost; from the `after`-th time it is asked for, the conversation is gone and this of its members stays. */
+const lost = (after: number, body: object) => {
+  let asked = 0;
+  serve((method, path) => {
+    if (method === 'DELETE') throw new TypeError('Failed to fetch');
+    if (method === 'GET' && path.startsWith('/api/sessions/b?')) {
+      asked += 1;
+      return asked < after ? Response.json({ session: detail(B) })
+        : Response.json({ error: '会话不存在', code: 'SESSION_NOT_FOUND', ...body }, { status: 404 });
+    }
+    return undefined as unknown as Response;
+  });
+};
+
+test('delete: the answer is lost → what the members left is told all the same, and that it may not be all', async () => {
+  lost(1, { left: ['t1：成员的文件夹 D:/w/t1 还在：有程序正在用它'], leftUnsure: '这次启动还没有查完' });
+  await state().deleteSession('b');
+  mock.timers.tick(UNDO_DELETE_MS);
+  await settle();
+  const [left] = state().deletedLeft;
+  assert.equal(left.stays[0], 't1：成员的文件夹 D:/w/t1 还在：有程序正在用它');
+  assert.match(left.stays[1], /没能确认成员的文件夹是不是都删掉了：这次启动还没有查完/);
+  // Nothing known to be left, but nobody has looked: that is not nothing.
+  state().dismissDeletedLeft('b');
+  store.setState({ sessions: [A, B, C] });
+  lost(1, { left: [], leftUnsure: '清单读不了' });
+  await state().deleteSession('b');
+  mock.timers.tick(UNDO_DELETE_MS);
+  await settle();
+  assert.match(state().deletedLeft[0].stays.join(), /没能确认.*清单读不了/);
+});
+
+test('delete: no answer and still there → asked again; when it goes after all, so does the row, and what stays is told', async () => {
+  lost(3, { left: ['t1：成员的文件夹 D:/w/t1 还在：x'] });
+  await state().deleteSession('b');
+  mock.timers.tick(UNDO_DELETE_MS);
+  await settle();
+  assert.deepEqual(ids(), ['a', 'b', 'c']);
+  assert.match(state().errorDetail.hint, /没能确认是否已经删除.*残留清单/);
+  mock.timers.tick(RECHECK_DELETE_MS);
+  await settle();
+  assert.deepEqual([ids(), state().deletedLeft], [['a', 'b', 'c'], []]);
+  mock.timers.tick(RECHECK_DELETE_MS);
+  await settle();
+  assert.deepEqual(ids(), ['a', 'c']);
+  assert.deepEqual(state().deletedLeft[0].stays, ['t1：成员的文件夹 D:/w/t1 还在：x']);
+  assert.equal(deletes().length, 1, 'asked for, never deleted again');
+});
+
+const pass = async (ms: number) => { mock.timers.tick(ms); await settle(); };
+/** What the kernel says in turn: to the deletion, and each time it is asked for the conversation (the last one goes on). */
+const says = (answer: Response | null, ...then: (boolean | 'gone' | 'silent')[]) => serve((method, path) => {
+  if (method === 'DELETE') { if (answer) return answer; throw new TypeError('Failed to fetch'); }
+  if (method !== 'GET' || !path.startsWith('/api/sessions/b?')) return undefined as unknown as Response;
+  const now = then.length > 1 ? then.shift() : then[0];
+  if (now === 'silent') throw new TypeError('Failed to fetch');
+  return now === 'gone' ? Response.json({ error: 'x', code: 'SESSION_NOT_FOUND', left: ['t1：x'] }, { status: 404 })
+    : Response.json({ session: detail(B), deleting: now });
+});
+const busy = () => Response.json({ error: '正在删', code: 'SESSION_BEING_DELETED' }, { status: 409 });
+
+test('delete: the kernel looks for up to 30 s and then deletes; the page waits longer than that', () => {
+  assert.equal(DELETE_REQUEST_TIMEOUT_MS, 120_000);
+});
+
+for (const [how, answer, first] of [['no answer came', null, [true]], ['another request was first', busy(), []]] as const) {
+  test(`delete: ${how}, and it is being deleted → the row stays away, nobody is asked, and what stays is told at the end`, async () => {
+    says(answer, ...first, true, true, 'gone');
+    await state().deleteSession('b');
+    await pass(UNDO_DELETE_MS);
+    for (let n = 0; n < 2; n++) {
+      assert.deepEqual([ids(), state().pendingDeletes.map((p: any) => p.following), state().deleteQuestions, state().errorBanner], [['a', 'c'], [true], [], null]);
+      // Neither undone nor asked for again.
+      state().undoDelete('b');
+      await state().deleteSession('b');
+      await pass(RECHECK_DELETE_MS);
+    }
+    await pass(RECHECK_DELETE_MS * 2);
+    assert.deepEqual([ids(), state().pendingDeletes, state().deletedLeft[0].stays], [['a', 'c'], [], ['t1：x']]);
+    assert.equal(deletes().length, 1);
+  });
+}
+
+test('delete: it was being deleted and was not → only then is the row back, and it is said', async () => {
+  says(null, true, true, false);
+  await state().deleteSession('b');
+  await pass(UNDO_DELETE_MS);
+  await pass(RECHECK_DELETE_MS);
+  assert.deepEqual([ids(), state().errorBanner], [['a', 'c'], null]);
+  await pass(RECHECK_DELETE_MS);
+  assert.deepEqual([ids(), state().pendingDeletes, storage.getItem(PENDING_DELETES_KEY)], [['a', 'b', 'c'], [], null]);
+  assert.match(state().errorBanner + state().errorDetail.hint, /本地服务没有删掉它.*有的成员文件夹可能已经删了/);
+});
+
+test('delete: it was being deleted and the kernel is silent → nobody says that it was not deleted', async () => {
+  says(null, true, 'silent');
+  await state().deleteSession('b');
+  await pass(UNDO_DELETE_MS);
+  const silent = () => state().pendingDeletes.map((p: any) => !!p.silent);
+  assert.deepEqual(silent(), [false]);
+  for (let n = 0; n < 2; n++) await pass(RECHECK_DELETE_MS);
+  assert.deepEqual([ids(), state().errorBanner, silent()], [['a', 'c'], null, [true]], 'asked more than once');
+  await pass(RECHECK_DELETE_MS);
+  assert.deepEqual(ids(), ['a', 'b', 'c']);
+  assert.match(state().errorDetail.hint, /没能确认是否已经删除/);
+});
+
+test('delete: it answers again that it is being deleted → what is said is no longer that nobody knows', async () => {
+  says(null, true, 'silent', true, 'gone');
+  await state().deleteSession('b');
+  await pass(UNDO_DELETE_MS);
+  const silent = () => state().pendingDeletes.map((p: any) => !!p.silent);
+  await pass(RECHECK_DELETE_MS);
+  assert.deepEqual(silent(), [true]);
+  await pass(RECHECK_DELETE_MS);
+  assert.deepEqual(silent(), [false], 'it said that it deletes');
+  await pass(RECHECK_DELETE_MS);
+  assert.deepEqual([ids(), state().pendingDeletes], [['a', 'c'], []]);
+});
+
+test('delete: no answer, and the kernel says that it is not deleting → that is said, and it is asked again', async () => {
+  says(null, false, 'gone');
+  await state().deleteSession('b');
+  await pass(UNDO_DELETE_MS);
+  assert.deepEqual(ids(), ['a', 'b', 'c']);
+  assert.match(state().errorDetail.hint, /没有等到回话.*对话还在，现在没有在删/);
+  await pass(RECHECK_DELETE_MS);
+  assert.deepEqual([ids(), state().deletedLeft[0].stays], [['a', 'c'], ['t1：x']]);
+});
+
+test('delete: the window closed while the request was out → the next start asks the kernel before it says anything', async () => {
+  for (const [known, rows, left, asks] of [[true, ['a', 'c'], 0, 0], ['gone', ['a', 'c'], 1, 0], [false, ['a', 'b', 'c'], 0, 1]] as const) {
+    let answer: (r: Response) => void = () => {};
+    serve((method) => (method === 'DELETE' ? new Promise<Response>((r) => { answer = r; }) : undefined as unknown as Response));
+    store.setState({ ...store.getInitialState(), sessions: [A, B, C], activeSession: C });
+    await state().deleteSession('b');
+    await pass(UNDO_DELETE_MS);
+    assert.deepEqual(JSON.parse(storage.getItem(PENDING_DELETES_KEY)!), [{ id: 'b', title: '对话 b', sent: true }]);
+    const kept = storage.getItem(PENDING_DELETES_KEY)!;
+    store.setState({ ...store.getInitialState(), sessions: [A, B, C], activeSession: C });
+    says(null, known);
+    storage.setItem(PENDING_DELETES_KEY, kept);
+    state().restoreInterruptedDeletes([A, B, C]);
+    assert.deepEqual(state().interruptedDeletes, [], 'nothing is said yet');
+    await settle();
+    assert.deepEqual([ids(), state().deletedLeft.length, state().interruptedDeletes.length], [rows, left, asks], String(known));
+    assert.equal(deletes().length, 1);
+    requests = [];
+    storage.clear();
+    void answer;
+  }
+});
+
 test('delete: already deleted elsewhere (404) counts as done', async () => {
   existing.delete('b');
   await state().deleteSession('b');
@@ -307,4 +464,88 @@ test('delete: holding the clock with nothing waiting does not pause a later dele
   mock.timers.tick(UNDO_DELETE_MS);
   await settle();
   assert.deepEqual(deletes(), ['DELETE /api/sessions/b']);
+});
+
+/** What the kernel answers when the members left something. */
+const hasWork = (seen: string, changed = false) => Response.json({
+  error: '成员的工作树里有别处没有的成果，没有删', code: 'SESSION_HAS_WORK', seen, changed,
+  members: [{ thread: 'thr_1', name: '小林', title: '写登录页', path: '/w/thr_1', goes: ['有改过但没提交，或者没有记录过的文件：a.txt'], unclear: [], stays: ['分支 agentoffice/thr_1 留着（仓库：/work）'], whole: true }],
+}, { status: 409 });
+
+test('delete: the members left something → nothing is lost, the row is back, the user is asked; no is final', async () => {
+  serve((method) => (method === 'DELETE' ? hasWork('s1') : undefined as unknown as Response));
+  await state().deleteSession('b');
+  mock.timers.tick(UNDO_DELETE_MS);
+  await settle();
+  assert.deepEqual(ids(), ['a', 'b', 'c']);
+  assert.deepEqual(state().deleteQuestions.map((q: any) => [q.id, q.title, q.left.members[0].name]), [['b', '对话 b', '小林']]);
+  assert.equal(state().errorBanner, null, 'a question, not a failure');
+  assert.equal(storage.getItem(PENDING_DELETES_KEY), null);
+  state().answerDelete('b', false);
+  mock.timers.tick(UNDO_DELETE_MS * 3);
+  await settle();
+  assert.deepEqual([state().deleteQuestions, ids(), deletes()], [[], ['a', 'b', 'c'], ['DELETE /api/sessions/b']]);
+});
+
+test('delete: a yes takes back exactly what was shown; what changed since is asked again, and 撤销 still works', async () => {
+  const asked: string[] = [];
+  let now = 's1';
+  serve((method, path) => {
+    if (method !== 'DELETE') return undefined as unknown as Response;
+    const discard = new URL(path, 'http://x').searchParams.get('discard');
+    asked.push(String(discard));
+    return discard === now ? Response.json({ ok: true, stays: ['分支 agentoffice/thr_1 留着（仓库：/work）'] }) : hasWork(now, discard !== null);
+  });
+  const pass = async () => { mock.timers.tick(UNDO_DELETE_MS); await settle(); };
+  await state().deleteSession('b');
+  await pass();
+  now = 's2'; // the member's folder was written to while the user was reading
+  state().answerDelete('b', true);
+  await settle();
+  assert.deepEqual(ids(), ['a', 'c']);
+  assert.deepEqual(asked, ['null'], 'the yes too waits for its window');
+  await pass();
+  assert.deepEqual(asked, ['null', 's1']);
+  assert.deepEqual(state().deleteQuestions.map((q: any) => [q.left.seen, q.left.changed]), [['s2', true]]);
+  assert.deepEqual(ids(), ['a', 'b', 'c']);
+
+  state().answerDelete('b', true);
+  await settle();
+  state().undoDelete('b');
+  await pass();
+  assert.deepEqual(asked, ['null', 's1'], 'undone: nothing sent');
+  // A new click is a new question: the old yes is not kept.
+  await state().deleteSession('b');
+  await pass();
+  assert.deepEqual(asked, ['null', 's1', 'null']);
+  state().answerDelete('b', true);
+  await pass();
+  assert.deepEqual(asked, ['null', 's1', 'null', 's2']);
+  assert.deepEqual(ids(), ['a', 'c']);
+  assert.deepEqual(state().deletedLeft, [{ id: 'b', title: '对话 b', stays: ['分支 agentoffice/thr_1 留着（仓库：/work）'] }]);
+  state().dismissDeletedLeft('b');
+  assert.deepEqual(state().deletedLeft, []);
+});
+
+test('delete: the open conversation is back on screen when it is asked about; a member at work is said in words', async () => {
+  serve((method, path) => {
+    if (method === 'DELETE') return hasWork('s1');
+    const at = /^\/api\/sessions\/([^/?]+)\?timeline=1$/.exec(path);
+    return at ? Response.json({ session: detail(existing.get(at[1])!) }) : undefined as unknown as Response;
+  });
+  await state().deleteSession('c');
+  await settle();
+  assert.equal(state().activeSession.id, 'a');
+  mock.timers.tick(UNDO_DELETE_MS);
+  await settle();
+  assert.equal(state().activeSession.id, 'c');
+
+  serve((method) => (method === 'DELETE'
+    ? Response.json({ error: '还有成员在干活，或者这一轮还没结束，这段对话没有删', code: 'SESSION_AT_WORK' }, { status: 409 }) : undefined as unknown as Response));
+  await state().deleteSession('b');
+  mock.timers.tick(UNDO_DELETE_MS);
+  await settle();
+  assert.deepEqual(ids(), ['a', 'b', 'c']);
+  assert.equal(state().errorBanner, '删除对话失败：还有成员在干活，或者这一轮还没结束');
+  assert.match(state().errorDetail.hint, /对话没有删除，已放回列表。最好等这一轮结束再删。.*「全部停止」，但成员手上还没交付的改动会一起丢掉/);
 });
