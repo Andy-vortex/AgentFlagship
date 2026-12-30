@@ -1,10 +1,13 @@
-import React, { useId, useState } from 'react';
+import React, { useCallback, useId, useState } from 'react';
 import { CirclePause, CirclePlay, Play, X } from 'lucide-react';
 import type { ChatMessage, PlanPayload } from '@agent-office/shared';
 import { useOfficeStore } from '../../store/useOfficeStore';
+import { GUARD_COOLING_CLASS, GuardLabel } from '../GuardLabel';
 import { MemberMessage } from '../MemberMessage';
 import { KernelGate, useKernelVersion } from '../OtherKernel';
 import { oneClickPerBurst } from '../oneClick';
+import { agreesTo, useGuardCooling, whyNot } from '../pressOrigin.ts';
+import { useSecondPress } from '../secondPress.ts';
 import { ScheduledPlanMark } from './ScheduledMark';
 import { useSupervisor } from './useSupervisor.ts';
 
@@ -20,9 +23,15 @@ export const HeldTurnCard: React.FC<{ message: ChatMessage; plan: PlanPayload }>
   // Who leads now: the click starts the sentence as if the user had typed it at this moment.
   const supervisor = useSupervisor();
   const [busy, setBusy] = useState(false);
+  const [notTaken, setNotTaken] = useState('');
   const gateId = useId();
   const pending = plan.status === 'PENDING';
   const held = plan.heldTurn?.supervisorName || '带队的成员';
+  const guardName = pending ? `held-turn-start ${plan.planId} ${plan.revisionCount}` : '';
+  const cooling = useGuardCooling(guardName);
+  const showing = pending ? JSON.stringify([plan.planId, plan.revisionCount, plan.originalGoal]) : '';
+  const onChanged = useCallback(() => setNotTaken(''), []);
+  const second = useSecondPress<string>(pending ? [showing] : [], onChanged);
   const press = async (what: () => Promise<unknown>) => {
     if (busy || version !== 'same') return;
     setBusy(true);
@@ -63,10 +72,31 @@ export const HeldTurnCard: React.FC<{ message: ChatMessage; plan: PlanPayload }>
               className="space-y-2 rounded-lg outline-none focus-visible:ring-2 focus-visible:ring-[color:var(--ao-focus-ring)]">
               <p className="text-ao-secondary">点“现在开始”，就和你自己现在发这句话一样，由「{supervisor.name || held}」处理，会调用模型，可能产生费用。</p>
               <div className="flex flex-wrap items-center gap-2">
-                <button type="button" data-testid="held-turn-start" disabled={busy || version !== 'same'}
-                  onClick={() => void press(() => approvePlan(plan.planId, message.id, undefined, plan.revisionCount))}
-                  className="h-8 px-4 rounded-lg ao-btn text-ao-body font-medium text-ao-primary flex items-center gap-1 disabled:opacity-50 cursor-pointer">
-                  <Play className="w-3 h-3" aria-hidden="true" /><span>现在开始</span>
+                <button
+                  type="button"
+                  data-testid="held-turn-start"
+                  disabled={busy || version !== 'same'}
+                  aria-disabled={busy || version !== 'same' || cooling || undefined}
+                  {...agreesTo(
+                    guardName,
+                    (waited) => {
+                      if (busy || version !== 'same') return false;
+                      if (!waited || second.press(showing, showing, false, waited) !== 'agree') {
+                        setNotTaken(whyNot('just-changed', '没有开始', '这句话的内容', '现在开始'));
+                        return false;
+                      }
+                      setNotTaken('');
+                      void press(() => approvePlan(plan.planId, message.id, undefined, plan.revisionCount));
+                      return true;
+                    },
+                    (why) => setNotTaken(whyNot(why, '没有开始', '这句话的内容', '现在开始')),
+                  )}
+                  className={`h-8 px-4 rounded-lg ao-btn text-ao-body font-medium text-ao-primary flex items-center gap-1 disabled:opacity-50 cursor-pointer ${
+                    cooling && !busy && version === 'same' ? GUARD_COOLING_CLASS : ''
+                  }`}
+                >
+                  <Play className="w-3 h-3" aria-hidden="true" />
+                  <GuardLabel label="现在开始" cooling={cooling && !busy && version === 'same'} />
                 </button>
                 <button type="button" data-testid="held-turn-drop" disabled={busy}
                   onClick={() => void press(() => cancelPlan(plan.planId, message.id))}
@@ -74,6 +104,7 @@ export const HeldTurnCard: React.FC<{ message: ChatMessage; plan: PlanPayload }>
                   <X className="w-3 h-3" aria-hidden="true" /><span>不用了</span>
                 </button>
               </div>
+              {notTaken && <p role="alert" className="text-ao-caption text-red-600 dark:text-red-400">{notTaken}</p>}
               <KernelGate id={gateId} version={version} />
               <p className="text-ao-caption text-ao-secondary">这张卡没处理之前，这段对话后面到点的定时任务都会跳过。</p>
             </div>

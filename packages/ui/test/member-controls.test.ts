@@ -31,6 +31,19 @@ const load = (path: string) => vite.ssrLoadModule(path);
 const { PROTOCOL_VERSION } = await vite.ssrLoadModule('@agent-office/shared');
 const { useOfficeStore } = await load('/src/store/useOfficeStore.ts');
 const { window, document } = openMiniPage();
+Object.assign(document, {
+  elementFromPoint: (x: number, y: number) => {
+    const agreed = document.documentElement.querySelectorAll('button[data-agrees-to]');
+    for (const el of agreed) {
+      if (el.hasAttribute('disabled')) continue;
+      const b = el.getBoundingClientRect();
+      if (x >= b.left && x <= b.right && y >= b.top && y <= b.bottom) return el;
+    }
+    return document.body;
+  },
+  hasFocus: () => true,
+  visibilityState: 'visible',
+});
 Object.assign(window, { setInterval, clearInterval, setTimeout, clearTimeout });
 Object.assign(document.documentElement, { dataset: {}, classList: { toggle() {}, add() {}, remove() {}, contains: () => false } });
 class Observer { observe() {} unobserve() {} disconnect() {} }

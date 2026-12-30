@@ -100,7 +100,7 @@ Object.defineProperty(proto, 'parentElement', { configurable: true, get(this: Pa
 
 const { createRoot } = await import('react-dom/client');
 // In the order of main.tsx: this file hears the keys first.
-const { AWAY, SEEN, agreesTo, longestWhyNot, readFirst, whyNot } = await vite.ssrLoadModule('/src/components/pressOrigin.ts');
+const { AWAY, SEEN, agreesTo, longestWhyNot, readFirst, useGuardCooling, whyNot } = await vite.ssrLoadModule('/src/components/pressOrigin.ts');
 await vite.ssrLoadModule('/src/components/heldKeys.ts');
 (await vite.ssrLoadModule('/src/components/disabledFocus.ts')).followDisabledButtons();
 const { WorkspaceCommandsPanel } = await vite.ssrLoadModule('/src/components/WorkspaceCommandsPanel.tsx');
@@ -1251,4 +1251,84 @@ test('main.tsx loads this before anything that loads heldKeys.ts, which would ta
   const main = readFileSync(join(root, 'src/main.tsx'), 'utf8');
   assert.equal(/^import .*$/m.exec(main)![0].startsWith("import './components/pressOrigin.ts';"), true);
   assert.equal(window !== undefined, true);
+});
+
+test('useGuardCooling tracks SEEN cooldown without setTimeout: starts cooling, clears after 2 frames + SEEN, flips at exact guard boundary, re-cools on press or blur', async () => {
+  let agreed = 0;
+  let refused = 0;
+  const Guarded: React.FC = () => {
+    const cooling = useGuardCooling('cool-test');
+    return React.createElement(
+      'div',
+      { 'data-focus-place': '' },
+      React.createElement(
+        'button',
+        {
+          type: 'button',
+          'aria-disabled': cooling || undefined,
+          ...agreesTo(
+            'cool-test',
+            (waited: boolean) => {
+              if (!waited) { refused++; return false; }
+              agreed++;
+              return true;
+            },
+            () => { refused++; },
+          ),
+        },
+        '确认操作',
+        cooling ? React.createElement('span', { 'data-seen-count': '' }, '（请稍候）') : null,
+      ),
+    );
+  };
+  await show(React.createElement(Guarded));
+  const btn = document.documentElement.querySelector('button')!;
+  const b = btn.getBoundingClientRect();
+  const cx = b.left + b.width / 2, cy = b.top + b.height / 2;
+  assert.equal(btn.getAttribute('aria-disabled'), 'true', 'starts cooling on mount');
+  assert.equal(btn.hasAttribute('disabled'), false, 'never uses HTML disabled for cooldown');
+  frame();
+  frame();
+  await settle();
+  assert.equal(btn.getAttribute('aria-disabled'), 'true', 'still cooling right after 2 frames (0ms < SEEN)');
+  // Move pointer away then onto the button so only the SEEN boundary decides acceptance.
+  move(5, 5);
+  move(cx, cy);
+  frame(SEEN - 1);
+  await settle();
+  assert.equal(btn.getAttribute('aria-disabled'), 'true', 'still cooling at SEEN - 1 ms');
+  // Boundary - 1 ms: display says cooling AND guard rejects the press.
+  await press(cx, cy);
+  assert.equal(agreed, 0, 'guard rejects at SEEN - 1 ms');
+  assert.equal(refused, 1, 'refusal recorded at SEEN - 1 ms');
+  assert.equal(btn.getAttribute('aria-disabled'), 'true', 're-cools immediately after the rejected press');
+  // Wait SEEN - 1 ms after that press: still cooling.
+  frame(SEEN - 1);
+  await settle();
+  assert.equal(btn.getAttribute('aria-disabled'), 'true', 'still cooling at SEEN - 1 ms after press');
+  // Advance 1 ms to exact SEEN boundary: display clears AND guard accepts on the same millisecond.
+  frame(1);
+  await settle();
+  assert.equal(btn.getAttribute('aria-disabled'), null, 'clears at exact SEEN boundary');
+  await press(cx, cy);
+  assert.equal(agreed, 1, 'guard accepts at exact SEEN boundary');
+  assert.equal(btn.getAttribute('aria-disabled'), 'true', 're-cools immediately after accepted press');
+  frame(SEEN);
+  await settle();
+  assert.equal(btn.getAttribute('aria-disabled'), null, 'clears again after SEEN');
+  // Window blur re-cools immediately; returning to front requires 2 frames + SEEN again.
+  focused = false;
+  window.dispatchEvent(new PageEvent('blur'));
+  await settle();
+  assert.equal(btn.getAttribute('aria-disabled'), 'true', 're-cools immediately on window blur');
+  focused = true;
+  window.dispatchEvent(new PageEvent('focus'));
+  frame();
+  frame();
+  frame(SEEN - 1);
+  await settle();
+  assert.equal(btn.getAttribute('aria-disabled'), 'true', 'still cooling at SEEN - 1 ms after window focus');
+  frame(1);
+  await settle();
+  assert.equal(btn.getAttribute('aria-disabled'), null, 'clears at SEEN after window focus');
 });

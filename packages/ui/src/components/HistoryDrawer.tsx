@@ -1,6 +1,6 @@
 import { PendingList } from './DeliveryBoard';
-import React, { useEffect, useState } from 'react';
-import { Brain, ChevronDown, Loader2, Pencil, Pin, Plus, Sparkles, Trash2, X } from 'lucide-react';
+import React, { useCallback, useEffect, useState } from 'react';
+import { Brain, ChevronDown, Clock, Loader2, Pencil, Pin, Plus, Sparkles, Trash2, X } from 'lucide-react';
 import type { ProjectMemory, ProjectMemoryCategory } from '@agent-office/shared';
 import { apiClient } from '../api/client';
 import { describeFailure, type UiError } from '../api/errors.ts';
@@ -12,8 +12,54 @@ import {
 import { renameOutlives } from '../store/sessionRename.ts';
 import { Dialog } from './Dialog';
 import { FormFailure } from './FormFailure';
+import { GUARD_COOLING_CLASS } from './GuardLabel';
+import { oneClickPerBurst } from './oneClick.ts';
+import { agreesTo, useGuardCooling, whyNot, type NotMeant } from './pressOrigin.ts';
+import { useSecondPress } from './secondPress.ts';
 import { useRefusal } from './useRefusal';
 import { SessionTitleEditor, renameButtonId } from './ConversationHeader';
+
+const DeleteMemoryButton: React.FC<{
+  memId: string;
+  showing: string;
+  busy: boolean;
+  onDelete: () => void;
+  onNotMeant: (why: NotMeant) => void;
+}> = ({ memId, showing, busy, onDelete, onNotMeant }) => {
+  const name = `delete-memory ${memId}`;
+  const cooling = useGuardCooling(name);
+  const onChanged = useCallback(() => {}, []);
+  const second = useSecondPress<string>([showing], onChanged);
+  const { onClick: onAgreeClick, ...agreeProps } = agreesTo(
+    name,
+    (waited) => {
+      if (busy) return false;
+      if (!waited || second.press(showing, memId, false, waited) !== 'agree') {
+        onNotMeant('just-changed');
+        return false;
+      }
+      onDelete();
+      return true;
+    },
+    onNotMeant,
+  );
+  return (
+    <button
+      type="button"
+      aria-label="移除该记忆条目"
+      aria-disabled={busy || cooling || undefined}
+      aria-busy={busy || undefined}
+      {...agreeProps}
+      onClick={busy ? undefined : onAgreeClick}
+      title={cooling ? '移除该记忆条目（请稍候）' : '移除该记忆条目'}
+      className={`p-1 rounded border text-ao-muted hover:text-red-500 cursor-pointer ${
+        cooling ? `border-ao-hairline ${GUARD_COOLING_CLASS}` : 'border-transparent'
+      }`}
+    >
+      {cooling ? <Clock className="w-2.5 h-2.5" aria-hidden="true" /> : <Trash2 className="w-2.5 h-2.5" />}
+    </button>
+  );
+};
 
 const MEMORY_CATEGORY_META: Record<
   ProjectMemoryCategory,
@@ -73,6 +119,8 @@ export const HistoryDrawer: React.FC = () => {
 
   const [summaryExpanded, setSummaryExpanded] = useState(false);
   const [compacting, setCompacting] = useState(false);
+  const [notTaken, setNotTaken] = useState<{ id: string; text: string } | null>(null);
+  const [deletingMemoryId, setDeletingMemoryId] = useState<string | null>(null);
   const { attempt, refusal } = useRefusal();
   const [memoryFormOpen, setMemoryFormOpen] = useState(false);
 
@@ -422,6 +470,8 @@ export const HistoryDrawer: React.FC = () => {
                       return (
                         <React.Fragment key={mem.id}>
                         <div
+                          data-focus-place
+                          {...oneClickPerBurst}
                           className={`group p-2 rounded-md bg-ao-canvas border flex items-start justify-between gap-2 ${
                             mem.pinned ? 'border-amber-500/35' : 'border-ao-hairline'
                           }`}
@@ -439,7 +489,7 @@ export const HistoryDrawer: React.FC = () => {
                                   置顶
                                 </span>
                               )}
-                              <span className="text-ao-caption text-ao-muted font-mono-tabular ml-auto">
+                              <span data-seen-count className="text-ao-caption text-ao-muted font-mono-tabular ml-auto">
                                 {formatRelativeTime(mem.updatedAt)}
                               </span>
                             </div>
@@ -478,17 +528,22 @@ export const HistoryDrawer: React.FC = () => {
                             >
                               <Pencil className="w-2.5 h-2.5" />
                             </button>
-                            <button
-                              type="button"
-                              aria-label="移除该记忆条目"
-                              onClick={() => void attempt(`delete:${mem.id}`, 'deleteMemory', () => deleteMemory(mem.id))}
-                              title="移除该记忆条目"
-                              className="p-1 text-ao-muted hover:text-red-500 cursor-pointer"
-                            >
-                              <Trash2 className="w-2.5 h-2.5" />
-                            </button>
+                            <DeleteMemoryButton
+                              memId={mem.id}
+                              showing={`${mem.id}:${mem.updatedAt}`}
+                              busy={deletingMemoryId === mem.id}
+                              onDelete={() => {
+                                setNotTaken(null);
+                                setDeletingMemoryId(mem.id);
+                                void attempt(`delete:${mem.id}`, 'deleteMemory', () => deleteMemory(mem.id)).finally(() => {
+                                  setDeletingMemoryId((cur) => (cur === mem.id ? null : cur));
+                                });
+                              }}
+                              onNotMeant={(why) => setNotTaken({ id: mem.id, text: whyNot(why, '没有移除', '这条记忆', '移除该记忆条目') })}
+                            />
                           </div>
                         </div>
+                        {notTaken?.id === mem.id && <p role="alert" className="text-ao-caption text-red-600 dark:text-red-400">{notTaken.text}</p>}
                         {refusal(`delete:${mem.id}`, '这条记忆还在。')}
                         {refusal(`pin:${mem.id}`, '这条记忆还是原来的样子。')}
                         </React.Fragment>

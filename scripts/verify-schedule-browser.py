@@ -76,6 +76,70 @@ with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_
             still(page, '[data-testid=schedule-panel]', '[data-testid=schedule-confirm]')
             page.screenshot(path=str(out / f'{name}.png'))
 
+        def start_guard_recorder(testid):
+            page.evaluate('''id => {
+              const key = '__afGuardRecorder';
+              if (window[key]) window[key].cancel();
+              const samples = [];
+              let rafId = 0;
+              let tailLeft = null;
+              let done = null;
+              const finish = () => {
+                cancelAnimationFrame(rafId);
+                delete window[key];
+                if (done) done(samples);
+              };
+              const step = () => {
+                const el = document.querySelector(`[data-testid="${id}"]`);
+                if (el) {
+                  samples.push({ ariaDisabled: el.getAttribute('aria-disabled'), offsetWidth: el.offsetWidth });
+                }
+                if (tailLeft !== null) {
+                  tailLeft -= 1;
+                  if (tailLeft <= 0) {
+                    finish();
+                    return;
+                  }
+                }
+                rafId = requestAnimationFrame(step);
+              };
+              window[key] = {
+                finishAfter(n) {
+                  return new Promise(resolve => {
+                    done = resolve;
+                    tailLeft = n;
+                  });
+                },
+                cancel() {
+                  cancelAnimationFrame(rafId);
+                  delete window[key];
+                },
+              };
+              rafId = requestAnimationFrame(step);
+            }''', testid)
+
+        def assert_guard_stable(testid):
+            btn = at(testid)
+            expect(btn).not_to_have_attribute('aria-disabled', 'true')
+            samples = page.evaluate('() => window.__afGuardRecorder.finishAfter(90)')
+            first_ready = next((i for i, s in enumerate(samples) if s['ariaDisabled'] != 'true'), None)
+            if first_ready is None:
+                ctx = list(enumerate(samples[:6]))
+            else:
+                lo = max(0, first_ready - 3)
+                hi = min(len(samples), first_ready + 4)
+                ctx = list(enumerate(samples[lo:hi], start=lo))
+            assert samples and samples[0]['ariaDisabled'] == 'true', (testid, 'no initial cooling frame', len(samples), ctx)
+            assert first_ready is not None, (testid, 'never became ready', len(samples), ctx)
+            ready_tail = samples[first_ready:]
+            assert all(s['ariaDisabled'] != 'true' for s in ready_tail), (
+                testid, 're-entered cooling', first_ready, ctx,
+                [(i, s) for i, s in enumerate(samples) if i > first_ready and s['ariaDisabled'] == 'true'][:5],
+            )
+            assert len(ready_tail) >= 90, (testid, 'too few ready frames', len(ready_tail), ctx)
+            widths = {s['offsetWidth'] for s in samples}
+            assert len(widths) == 1 and next(iter(widths)) > 0, (testid, 'width changed', widths, 'around_flip=', ctx)
+
         start()
         sid = kernel('GET', '/api/bootstrap')['activeSession']['session']['id']
         at = page.get_by_test_id
@@ -223,7 +287,9 @@ with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_
             expect(confirm).to_have_count(0)
             assert kernel('GET', '/api/schedules/' + task['id'])['schedule']['enabled'] is (name == 'disable')
             expect(at(opener)).to_be_focused()
+            start_guard_recorder('schedule-confirm-yes')
             at(opener).click()
+            assert_guard_stable('schedule-confirm-yes')
             at('schedule-confirm-yes').click()
             expect(confirm).to_have_count(0)
             if name == 'disable':
@@ -274,6 +340,7 @@ with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_
         light = kernel('POST', f'/api/sessions/{sid}/schedules', {'name': '早安', 'content': '你好，今天怎么样', 'spec': {'kind': 'daily', 'time': '09:00'}, 'costAck': True}, 201)['schedule']
         start()
         entry.click()
+        start_guard_recorder('held-turn-start')
         at('schedule-run-now').click()
         expect(at('schedule-told')).to_contain_text('已发送')
         expect(at('schedule-plan-waits')).to_contain_text('没有自动开始')
@@ -286,6 +353,7 @@ with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_
         for words in ('你好，今天怎么样', '只读不改', '没有调用它', '你点了“立即运行”，这句话还没有开始'):
             expect(card).to_contain_text(words)
         assert [m['senderId'] for m in detail()['messages']][1:] == ['codex'] and pending()[0]['planPayload']['heldTurn']['supervisorId'] == 'codex', detail()['messages']
+        assert_guard_stable('held-turn-start')
         expect(at('held-turn-start')).to_be_enabled()
         expect(at('held-turn-start')).not_to_be_focused()
         # Nowhere on the page is it called a plan; the panel is gone before the pictures.

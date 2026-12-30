@@ -9,7 +9,7 @@ import { join } from 'node:path';
 import { after, afterEach, test } from 'node:test';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import React from 'react';
-import { User, openMiniPage, scrolledTo, settle, type PageElement } from './fixtures/miniPage.ts';
+import { PageElement, PageEvent, User, openMiniPage, scrolledTo, settle } from './fixtures/miniPage.ts';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 Object.defineProperty(globalThis, 'localStorage', {
@@ -24,6 +24,35 @@ const load = (path: string) => vite.ssrLoadModule(path);
 const { PROTOCOL_VERSION } = await vite.ssrLoadModule('@agent-office/shared');
 const { useOfficeStore } = await load('/src/store/useOfficeStore.ts');
 const { window, document } = openMiniPage();
+let pressClock = 1000;
+const rafs: (() => void)[] = [];
+performance.now = () => pressClock;
+Object.assign(globalThis, { requestAnimationFrame: (run: () => void) => rafs.push(run), cancelAnimationFrame() {} });
+PageElement.prototype.getBoundingClientRect = function (this: PageElement) {
+  const agreed = document.documentElement.querySelectorAll('button[data-agrees-to]');
+  const idx = agreed.indexOf(this);
+  const top = idx >= 0 ? idx * 30 : 0;
+  return { x: 0, y: top, top, left: 0, right: 100, bottom: top + 24, width: 100, height: 24 };
+};
+Object.assign(document, {
+  elementFromPoint: (x: number, y: number) => {
+    const agreed = document.documentElement.querySelectorAll('button[data-agrees-to]');
+    for (const el of agreed) {
+      if (el.hasAttribute('disabled')) continue;
+      const b = el.getBoundingClientRect();
+      if (x >= b.left && x <= b.right && y >= b.top && y <= b.bottom) return el;
+    }
+    return document.body;
+  },
+  hasFocus: () => true,
+  visibilityState: 'visible',
+});
+async function advanceGuard(ms = 600) {
+  pressClock += 16; for (const run of rafs.splice(0)) run();
+  pressClock += 16; for (const run of rafs.splice(0)) run();
+  pressClock += ms; for (const run of rafs.splice(0)) run();
+  await settle();
+}
 Object.assign(window, { setInterval, clearInterval, setTimeout, clearTimeout });
 Object.assign(document.documentElement, { dataset: {}, classList: { toggle() {}, add() {}, remove() {}, contains: () => false } });
 class Observer { observe() {} unobserve() {} disconnect() {} }
@@ -123,7 +152,13 @@ let opened = 0;
 const get = (selector: string): PageElement => { const el = document.querySelector(selector); assert.equal(!!el, true, selector); return el!; };
 const tid = (id: string) => get(`[data-testid="${id}"]`);
 const none = (id: string, why = id) => assert.equal(document.querySelector(`[data-testid="${id}"]`) === null, true, why);
-const button = (words: string) => { const el = document.body.querySelectorAll('button').find((b) => b.textContent.trim() === words); assert.equal(!!el, true, words); return el!; };
+const visibleText = (node: { nodeType: number; nodeValue: string | null; childNodes?: unknown[] }): string => {
+  if (node.nodeType === 3) return node.nodeValue ?? '';
+  const el = node as unknown as PageElement;
+  if (el.getAttribute('aria-hidden') === 'true') return '';
+  return el.childNodes.map((c) => visibleText(c as unknown as { nodeType: number; nodeValue: string | null })).join('');
+};
+const button = (words: string) => { const el = document.body.querySelectorAll('button').find((b) => visibleText(b as unknown as { nodeType: number; nodeValue: string | null }).trim() === words); assert.equal(!!el, true, words); return el!; };
 const focused = (el: PageElement, why: string) => assert.equal(document.activeElement === el, true, why);
 async function show(page: React.ReactElement) {
   useOfficeStore.setState({ agents: [] });
@@ -808,7 +843,7 @@ test('every form that is refused with a 500 can show and copy the original text'
 });
 
 // ---- (3) done at a press, without a form
-interface Press { name: string; page: () => React.ReactElement; before?: () => Promise<unknown>; at: () => PageElement; what: RegExp; kept: RegExp; act?: () => Promise<unknown> }
+interface Press { name: string; page: () => React.ReactElement; before?: () => Promise<unknown>; at: () => PageElement; what: RegExp; kept: RegExp; act?: () => Promise<unknown>; guarded?: boolean }
 const label = (words: string) => () => get(`[aria-label="${words}"]`);
 const editSkills = () => user.mouse(button('编辑规范库'));
 const pickFile = async () => {
@@ -823,25 +858,34 @@ const PRESSES: Press[] = [
   { name: '导入技能', page: () => settings('skills'), before: editSkills, at: () => button('导入'), what: /^导入技能/, kept: /没有导入任何技能/, act: pickFile },
   { name: '删除技能', page: () => settings('skills'), before: editSkills, at: () => button('删除技能'), what: /^删除技能/, kept: /这个技能还在/ },
   { name: '禁用技能', page: () => settings('skills'), before: editSkills, at: label('禁用技能 规范'), what: /^开关技能/, kept: /还是启用的/ },
-  { name: '删除记忆', page: drawer, at: label('移除该记忆条目'), what: /^删除记忆/, kept: /这条记忆还在/ },
+  { name: '删除记忆', page: drawer, at: label('移除该记忆条目'), what: /^删除记忆/, kept: /这条记忆还在/, guarded: true },
   { name: '置顶记忆', page: drawer, at: label('置顶记忆'), what: /^改置顶/, kept: /还是原来的样子/ },
   { name: '压缩检查点', page: drawer, at: () => button('压缩检查点'), what: /^整理对话要点/, kept: /原来的摘要没有变/ },
-  { name: '清空派工记录', page: () => h(DispatchLogsTab), at: () => button('清空记录'), what: /^清空派工记录/, kept: /记录都还在/ },
-  { name: '导入中转', page: () => h(LocalRelaysTab), at: () => tid('relay-import-btn-r1'), what: /^导入本地中转/, kept: /都没有变/ },
+  { name: '清空派工记录', page: () => h(DispatchLogsTab), at: () => button('清空记录'), what: /^清空派工记录/, kept: /记录都还在/, guarded: true },
+  { name: '导入中转', page: () => h(LocalRelaysTab), at: () => tid('relay-import-btn-r1'), what: /^导入本地中转/, kept: /都没有变/, guarded: true },
   { name: '指派模型', page: () => h(LocalRelaysTab), at: () => button('指派给 codex'), what: /^改接入方式/, kept: /还是原来的接入方式/ },
 ];
 for (const p of PRESSES) test(`${p.name}: refused, it says so beside the button, and the focus stays on it`, async () => {
   for (const status of [500, 409, 404, 'broken'] as const) {
     await show(p.page());
     await p.before?.();
+    if (p.guarded) await advanceGuard(600);
     reply = status === 'broken' ? 'broken' : { status };
     held = [];
-    p.at().focus();
+    if (p.guarded) {
+      window.dispatchEvent(new PageEvent('keydown', { key: 'Tab' }));
+      p.at().focus();
+      p.at().dispatchEvent(new PageEvent('focusin'));
+      await advanceGuard(600);
+    } else {
+      p.at().focus();
+    }
     if (p.act) await p.act(); else { await user.tap('Enter'); await user.tap('Enter'); }
     assert.equal(sent.length, 1, `${status}: once, ${sent.join('\n')}`);
     held.splice(0).forEach((go) => go(reply));
     held = null;
     await settle();
+    if (p.guarded) await advanceGuard(600);
     const told = tid('refusal');
     assert.equal(told.getAttribute('role'), 'alert');
     assert.equal(told.querySelectorAll('svg').length, 1, 'and with a sign');
@@ -861,6 +905,7 @@ for (const p of PRESSES) test(`${p.name}: refused, it says so beside the button,
     // Done after all, the notice goes away.
     if (status !== 500 || p.act) continue;
     reply = 'done';
+    if (p.guarded) await advanceGuard(600);
     await user.tap('Enter');
     await settle();
     none('refusal');

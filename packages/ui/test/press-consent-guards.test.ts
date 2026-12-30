@@ -1,0 +1,659 @@
+// PRESS1: consent / destructive / import / stop-all buttons across the app must reject misdirected presses,
+// double clicks within the cooldown (measured by event.timeStamp), early-press-late-release, missing timeStamp,
+// and held Enter/Space auto-repeat, while allowing a deliberate single press after the cooldown.
+import assert from 'node:assert/strict';
+import { join } from 'node:path';
+import { after, afterEach, beforeEach, test } from 'node:test';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import React from 'react';
+import { PageElement, PageEvent, openMiniPage, settle } from './fixtures/miniPage.ts';
+
+const root = fileURLToPath(new URL('../', import.meta.url));
+Object.defineProperty(globalThis, 'localStorage', {
+  configurable: true,
+  writable: true,
+  value: { getItem: () => null, setItem() {}, removeItem() {}, clear() {} },
+});
+const { createServer } = await import(pathToFileURL(join(root, 'node_modules/vite/dist/node/index.js')).href);
+const vite = await createServer({
+  root,
+  configFile: false,
+  logLevel: 'error',
+  esbuild: { jsx: 'automatic' },
+  server: { middlewareMode: true, hmr: false, watch: null },
+  optimizeDeps: { noDiscovery: true, include: [] },
+});
+after(() => vite.close());
+
+const { window, document } = openMiniPage();
+const proto = PageElement.prototype;
+
+let clock = 2000;
+const frames: (() => void)[] = [];
+performance.now = () => clock;
+Object.assign(globalThis, {
+  requestAnimationFrame: (run: () => void) => { frames.push(run); return frames.length; },
+  cancelAnimationFrame() {},
+  ResizeObserver: class { observe() {} unobserve() {} disconnect() {} },
+  IntersectionObserver: class { observe() {} unobserve() {} disconnect() {} },
+  CSS: { escape: (s: string) => s },
+});
+Object.assign(window, { innerHeight: 1200, setInterval, clearInterval, setTimeout, clearTimeout });
+Object.assign(document.documentElement, { dataset: {}, classList: { toggle() {}, add() {}, remove() {}, contains: () => false } });
+Object.assign(globalThis, { getComputedStyle: () => ({ overflowY: 'visible', getPropertyValue: () => '' }) });
+
+function frame(ms = 16) {
+  clock += ms;
+  for (const run of frames.splice(0)) run();
+}
+
+const box = (left: number, top: number, width: number, height: number) => ({
+  x: left, y: top, left, top, width, height, right: left + width, bottom: top + height,
+});
+
+// Every button has a fixed non-zero box; buttons inside the same card share a spot when testing overlap.
+let buttonBoxes = new Map<PageElement, ReturnType<typeof box>>();
+const defaultBox = box(40, 120, 120, 28);
+proto.getBoundingClientRect = function (this: PageElement) {
+  return buttonBoxes.get(this) ?? defaultBox;
+};
+for (const [name, size] of [['offsetWidth', 'width'], ['offsetHeight', 'height']] as const) {
+  Object.defineProperty(proto, name, {
+    configurable: true,
+    get(this: PageElement) { return (buttonBoxes.get(this) ?? defaultBox)[size]; },
+  });
+}
+
+let hitTarget: PageElement | null = null;
+function elementAt(x: number, y: number): PageElement {
+  if (hitTarget && hitTarget.isConnected) return hitTarget;
+  const buttons = document.documentElement.querySelectorAll('button');
+  for (const b of buttons) {
+    if (b.hasAttribute('disabled')) continue;
+    const r = buttonBoxes.get(b) ?? defaultBox;
+    if (x >= r.left && x <= r.right && y >= r.top && y <= r.bottom) return b;
+  }
+  return document.body;
+}
+Object.assign(document, { elementFromPoint: elementAt, hasFocus: () => true, visibilityState: 'visible' });
+
+const focusQuietly = proto.focus;
+proto.focus = function (this: PageElement) {
+  const was = document.activeElement;
+  if (this.hasAttribute('disabled') || was === this) return;
+  if (was !== document.body) was.dispatchEvent(new PageEvent('focusout'));
+  focusQuietly.call(this);
+  this.dispatchEvent(new PageEvent('focusin'));
+};
+const { setAttribute } = proto;
+class DisabledObserver {
+  constructor(tell: (changes: object[]) => void) {
+    proto.setAttribute = function (this: PageElement, name: string, value: unknown) {
+      const oldValue = this.getAttribute(name);
+      setAttribute.call(this, name, value);
+      if (name === 'disabled') queueMicrotask(() => tell([{ target: this, oldValue }]));
+    };
+  }
+  observe() {}
+  disconnect() {}
+}
+Object.assign(globalThis, { MutationObserver: DisabledObserver });
+Object.defineProperty(proto, 'parentElement', {
+  configurable: true,
+  get(this: PageElement) { return this.parentNode instanceof PageElement ? this.parentNode : null; },
+});
+
+const { createRoot } = await import('react-dom/client');
+const { SEEN } = await vite.ssrLoadModule('/src/components/pressOrigin.ts');
+await vite.ssrLoadModule('/src/components/heldKeys.ts');
+(await vite.ssrLoadModule('/src/components/disabledFocus.ts')).followDisabledButtons();
+const { PROTOCOL_VERSION } = await vite.ssrLoadModule('@agent-office/shared');
+const { setKernelSession, kernelVersion } = await vite.ssrLoadModule('/src/api/session.ts');
+setKernelSession('A'.repeat(43));
+const { useOfficeStore } = await vite.ssrLoadModule('/src/store/useOfficeStore.ts');
+const { useWorldStore } = await vite.ssrLoadModule('/src/world/store.ts');
+const { apiClient } = await vite.ssrLoadModule('/src/api/client.ts');
+const { PluginPanel } = await vite.ssrLoadModule('/src/components/PluginPanel.tsx');
+const { CliInstallButton } = await vite.ssrLoadModule('/src/components/CliInstallButton.tsx');
+const { RunningWorkLine } = await vite.ssrLoadModule('/src/components/RunningWorkLine.tsx');
+const { UndoDeleteToast } = await vite.ssrLoadModule('/src/components/UndoDeleteToast.tsx');
+const { HistoryDrawer } = await vite.ssrLoadModule('/src/components/HistoryDrawer.tsx');
+const { DispatchLogsTab } = await vite.ssrLoadModule('/src/components/DispatchLogsTab.tsx');
+const { LocalRelaysTab } = await vite.ssrLoadModule('/src/components/LocalRelaysTab.tsx');
+const { MemberProfilePanel } = await vite.ssrLoadModule('/src/components/world/MemberProfilePanel.tsx');
+const { ScheduleConfirm } = await vite.ssrLoadModule('/src/components/schedule/ScheduleConfirm.tsx');
+const { HeldTurnCard } = await vite.ssrLoadModule('/src/components/schedule/HeldTurnCard.tsx');
+const { GuardLabel } = await vite.ssrLoadModule('/src/components/GuardLabel.tsx');
+
+const h = React.createElement;
+let unmount = async () => {};
+async function mount(node: React.ReactNode) {
+  const container = document.createElement('div');
+  document.body.appendChild(container);
+  const app = createRoot(container as unknown as Element);
+  app.render(node);
+  await settle();
+  unmount = async () => {
+    app.unmount();
+    await settle();
+    document.body.removeChild(container);
+    unmount = async () => {};
+  };
+}
+
+function seen(ms = SEEN) {
+  frame();
+  frame();
+  clock += ms;
+  frame();
+}
+
+function moveTo(el: PageElement | null, x = 80, y = 134) {
+  hitTarget = el;
+  const target = el ?? document.body;
+  target.dispatchEvent(new PageEvent('pointermove', { pointerType: 'mouse', clientX: x, clientY: y, screenX: x, screenY: y, buttons: 0, timeStamp: clock }));
+}
+
+async function clickEl(el: PageElement, opts: { x?: number; y?: number; detail?: number; timeStamp?: number; pointerType?: 'mouse' | 'touch' } = {}) {
+  const x = opts.x ?? 80;
+  const y = opts.y ?? 134;
+  const detail = opts.detail ?? 1;
+  const timeStamp = 'timeStamp' in opts ? opts.timeStamp : clock;
+  const pointerType = opts.pointerType ?? 'mouse';
+  hitTarget = el;
+  el.dispatchEvent(new PageEvent('pointerdown', { pointerType, clientX: x, clientY: y, screenX: x, screenY: y, buttons: 1, width: 1, height: 1, timeStamp }));
+  el.dispatchEvent(new PageEvent('mousedown', { detail, button: 0, clientX: x, clientY: y, timeStamp }));
+  if (pointerType === 'mouse' && el.localName === 'button') el.focus();
+  el.dispatchEvent(new PageEvent('pointerup', { pointerType, clientX: x, clientY: y, screenX: x, screenY: y, buttons: 0, width: 1, height: 1, timeStamp }));
+  el.dispatchEvent(new PageEvent('click', { detail, button: 0, clientX: x, clientY: y, timeStamp }));
+  await settle();
+}
+
+async function deliberateClick(el: PageElement, x = 80, y = 134) {
+  moveTo(null, 500, 500);
+  hitTarget = el;
+  seen();
+  await settle();
+  moveTo(el, x, y);
+  await clickEl(el, { x, y, detail: 1, timeStamp: clock });
+}
+
+const findButton = (text: string) =>
+  document.documentElement.querySelectorAll('button').find((b) => b.textContent.includes(text));
+
+beforeEach(() => {
+  clock += 2000;
+  buttonBoxes = new Map();
+  hitTarget = null;
+  moveTo(null, 900, 10);
+  moveTo(null, 901, 10);
+});
+afterEach(async () => {
+  await unmount();
+  if (document.activeElement !== document.body) document.activeElement.blur();
+});
+
+// 1. PluginPanel
+test('PluginPanel: double press within cooldown, early-press-late-release, missing timeStamp, held Enter all send 0; deliberate click after cooldown sends 1', async () => {
+  const item = {
+    id: 'mcp:search', kind: 'mcp' as const, label: 'search_history', source: 'builtin' as const,
+    permission: '只读搜索历史会话', enabled: false, revision: 'r1', calls: 0, failures: 0, denied: 0, elapsedMs: 0, outputBytes: 0,
+  };
+  let changeCalls = 0;
+  const origPlugins = apiClient.plugins;
+  const origChange = apiClient.changePlugin;
+  apiClient.plugins = async () => ({ workspace: '/w', items: [item], receipts: [] });
+  apiClient.changePlugin = async () => {
+    changeCalls++;
+    return { workspace: '/w', items: [{ ...item, enabled: true }], receipts: [] };
+  };
+  useOfficeStore.setState({ activeSession: { id: 's1', title: 't', workspacePath: '/w', createdAt: 1, updatedAt: 1 } as never });
+  try {
+    await mount(h(PluginPanel, { sessionId: 's1' }));
+    seen();
+
+    // (a) Double press on 启用 where 2nd press lands on 确认授权 within cooldown
+    const enableBtn = findButton('启用')!;
+    assert.ok(enableBtn, '启用 button exists');
+    await clickEl(enableBtn, { x: 80, y: 134, detail: 1, timeStamp: clock });
+    const confirmBtn = findButton('确认授权')!;
+    assert.ok(confirmBtn, '确认授权 button appeared');
+    clock += 100; // within SEEN (500ms)
+    await clickEl(confirmBtn, { x: 80, y: 134, detail: 2, timeStamp: clock });
+    assert.equal(changeCalls, 0, 'double-click on 启用 landing on 确认授权 within cooldown must send 0');
+
+    // (b) Early press before 确认授权 appeared, release after
+    await clickEl(findButton('取消')!, { x: 200, y: 134, detail: 1, timeStamp: clock });
+    seen();
+    const enableBtn2 = findButton('启用')!;
+    // Pointer goes down before confirm appears
+    hitTarget = enableBtn2;
+    enableBtn2.dispatchEvent(new PageEvent('pointerdown', { pointerType: 'mouse', clientX: 80, clientY: 134, screenX: 80, screenY: 134, buttons: 1, timeStamp: clock }));
+    enableBtn2.dispatchEvent(new PageEvent('click', { detail: 1, button: 0, clientX: 80, clientY: 134, timeStamp: clock }));
+    await settle();
+    const confirmBtn2 = findButton('确认授权')!;
+    seen();
+    hitTarget = confirmBtn2;
+    confirmBtn2.dispatchEvent(new PageEvent('pointerup', { pointerType: 'mouse', clientX: 80, clientY: 134, screenX: 80, screenY: 134, buttons: 0, timeStamp: clock }));
+    confirmBtn2.dispatchEvent(new PageEvent('click', { detail: 1, button: 0, clientX: 80, clientY: 134, timeStamp: clock }));
+    await settle();
+    assert.equal(changeCalls, 0, 'early press before confirm appeared + late release must send 0');
+
+    // (c) Missing / invalid timeStamp (0 / NaN)
+    seen();
+    moveTo(null, 500, 500);
+    moveTo(confirmBtn2, 80, 134);
+    await clickEl(confirmBtn2, { x: 80, y: 134, detail: 1, timeStamp: 0 });
+    await clickEl(confirmBtn2, { x: 80, y: 134, detail: 1, timeStamp: Number.NaN });
+    assert.equal(changeCalls, 0, 'missing/invalid timeStamp must send 0');
+
+    // (d) Held Enter auto-repeat
+    seen();
+    document.activeElement.dispatchEvent(new PageEvent('keydown', { key: 'Tab', timeStamp: clock }));
+    confirmBtn2.focus();
+    document.activeElement.dispatchEvent(new PageEvent('keyup', { key: 'Tab', timeStamp: clock }));
+    for (let i = 0; i < 4; i++) {
+      const heard = confirmBtn2.dispatchEvent(new PageEvent('keydown', { key: 'Enter', repeat: true, timeStamp: clock }));
+      if (heard) confirmBtn2.dispatchEvent(new PageEvent('click', { detail: 0, button: 0, timeStamp: clock }));
+      await settle();
+    }
+    assert.equal(changeCalls, 0, 'held Enter repeat must send 0');
+
+    // (e) Deliberate single click after cooldown -> 1 request
+    await deliberateClick(confirmBtn2);
+    assert.equal(changeCalls, 1, 'deliberate single click after cooldown must send 1');
+  } finally {
+    apiClient.plugins = origPlugins;
+    apiClient.changePlugin = origChange;
+  }
+});
+
+// 2. CliInstallButton
+test('CliInstallButton: rapid press within cooldown sends 0; deliberate click after cooldown sends 1', async () => {
+  let installed = 0;
+  const item = {
+    id: 'codex', name: 'codex', displayName: 'Codex', kind: 'cli' as const, installed: false,
+    installMode: 'in-app' as const, installCommand: 'npm i -g @openai/codex', description: 'test',
+  };
+  await mount(h(CliInstallButton, { item, onInstall: () => { installed++; } }));
+  seen();
+  const openBtn = document.querySelector('[data-testid="cli-install-codex"]')!;
+  await clickEl(openBtn, { x: 80, y: 134, detail: 1, timeStamp: clock });
+  const confirmBtn = document.querySelector('[data-testid="cli-install-confirm"]')!;
+  assert.ok(confirmBtn, 'cli-install-confirm appeared');
+  clock += 80;
+  await clickEl(confirmBtn, { x: 80, y: 134, detail: 2, timeStamp: clock });
+  assert.equal(installed, 0, 'double-click landing on 确认安装 within cooldown must send 0');
+
+  await deliberateClick(confirmBtn);
+  assert.equal(installed, 1, 'deliberate click on 确认安装 after cooldown must send 1');
+});
+
+// 3. RunningWorkLine (全部停止 — brake: must act immediately, never held back by consent cooldown)
+test('RunningWorkLine: brake fires immediately at 0 frames/0 ms, while progress text changes every frame, and within SEEN of another press; double-click sends 2 (2c17392f)', async () => {
+  let stops = 0;
+  const setRunning = (title: string) => {
+    useOfficeStore.setState({
+      wsStatus: 'connected',
+      activeSession: { id: 's1', title: 't', workspacePath: '/w', planStatus: 'EXECUTING', createdAt: 1, updatedAt: 1 } as never,
+      threads: [{ id: 't1', sessionId: 's1', taskId: 't1', title, agentId: 'claude', agentName: 'Claude', status: 'RUNNING', progress: 10, targetFiles: [], attachments: [], logSnapshot: '', latestLine: '', executionSpec: '', attempt: 1, maxAttempts: 3, createdAt: 1, updatedAt: 1 }] as never,
+      agents: [{ id: 'claude', name: 'claude', displayName: 'Claude', kind: 'cli', installed: true, status: 'RUNNING', isSupervisor: true, progress: 10 }] as never,
+      deliveries: [],
+      stopAll: async () => { stops++; },
+    });
+  };
+  setRunning('work-0');
+  await mount(h(RunningWorkLine, { onShowPendingPlan: () => {}, onShowDelivery: () => {} }));
+  const stopBtn = findButton('全部停止')!;
+  assert.ok(stopBtn, '全部停止 appeared');
+
+  // (a) Just appeared (0 frames, 0 ms) -> single click sends 1 immediately.
+  await clickEl(stopBtn, { x: 80, y: 134, detail: 1, timeStamp: clock });
+  assert.equal(stops, 1, 'brake must fire immediately at 0 frames / 0 ms');
+
+  // (b) Progress text changing every frame -> single click still sends 1 immediately.
+  stops = 0;
+  for (let i = 1; i <= 4; i++) {
+    setRunning(`work-step-${i}`);
+    await settle();
+    frame(16);
+  }
+  await clickEl(findButton('全部停止')!, { x: 80, y: 134, detail: 1, timeStamp: clock });
+  assert.equal(stops, 1, 'brake must fire immediately even when progress text changes every frame');
+
+  // (c) Just pressed elsewhere (within SEEN) -> single click still sends 1 immediately.
+  stops = 0;
+  const otherBtn = findButton('流程图')!;
+  assert.ok(otherBtn, '流程图 button exists');
+  await clickEl(otherBtn, { x: 200, y: 134, detail: 1, timeStamp: clock });
+  clock += 50; // within SEEN
+  await clickEl(findButton('全部停止')!, { x: 80, y: 134, detail: 1, timeStamp: clock });
+  assert.equal(stops, 1, 'brake must fire immediately within SEEN of pressing another button');
+
+  // (d) Double-click sends 2 (matches 2c17392f unguarded onClick behavior).
+  stops = 0;
+  const btn = findButton('全部停止')!;
+  await clickEl(btn, { x: 80, y: 134, detail: 1, timeStamp: clock });
+  clock += 50;
+  await clickEl(btn, { x: 80, y: 134, detail: 2, timeStamp: clock });
+  assert.equal(stops, 2, 'double-click on 全部停止 sends 2 in 2c17392f');
+});
+
+// 4. UndoDeleteToast (interrupted-delete)
+test('UndoDeleteToast: rapid press on interrupted-delete within cooldown sends 0; deliberate click after cooldown sends 1', async () => {
+  let finished = 0;
+  useOfficeStore.setState({
+    pendingDeletes: [],
+    deletedLeft: [],
+    interruptedDeletes: [{ id: 's9', title: '旧对话', discard: false } as never],
+    finishInterruptedDeletes: async () => { finished++; },
+    keepInterruptedDeletes: () => {},
+  });
+  await mount(h(UndoDeleteToast));
+  const delBtn = document.querySelector('[data-testid="interrupted-delete"]')!;
+  assert.ok(delBtn, 'interrupted-delete appeared');
+  clock += 50;
+  await clickEl(delBtn, { x: 80, y: 134, detail: 1, timeStamp: clock });
+  assert.equal(finished, 0, 'click on interrupted-delete within cooldown must send 0');
+
+  await deliberateClick(delBtn);
+  assert.equal(finished, 1, 'deliberate click on interrupted-delete after cooldown must send 1');
+});
+
+// 5. HistoryDrawer (移除该记忆条目)
+test('HistoryDrawer: rapid press on delete memory within cooldown sends 0; deliberate click after cooldown sends 1', async () => {
+  let deleted = 0;
+  useOfficeStore.setState({
+    historyDrawerOpen: true,
+    sessions: [],
+    activeSession: { id: 's1', title: 't', workspacePath: '/w', createdAt: 1, updatedAt: 1 } as never,
+    memories: [{ id: 'm1', workspacePath: '/w', ruleSummary: 'keep tests green', category: 'preference', pinned: false, createdAt: 1, updatedAt: 1 }],
+    deleteMemory: async () => { deleted++; },
+  });
+  await mount(h(HistoryDrawer));
+  const delBtn = document.documentElement.querySelectorAll('button').find((b) => (b.getAttribute('aria-label') ?? '').includes('移除该记忆条目'))!;
+  assert.ok(delBtn, 'delete memory button exists');
+  clock += 50;
+  await clickEl(delBtn, { x: 80, y: 134, detail: 1, timeStamp: clock });
+  assert.equal(deleted, 0, 'click on 移除该记忆条目 within cooldown must send 0');
+
+  await deliberateClick(delBtn);
+  assert.equal(deleted, 1, 'deliberate click on 移除该记忆条目 after cooldown must send 1');
+});
+
+test('HistoryDrawer: relative timestamp marked data-seen-count changing every frame does not block delete after SEEN', async () => {
+  let deleted = 0;
+  const origDateNow = Date.now;
+  let wallNow = 1_700_000_000_000;
+  Date.now = () => wallNow;
+  const updatedAt = wallNow - 60_000;
+  try {
+    useOfficeStore.setState({
+      historyDrawerOpen: true,
+      sessions: [],
+      activeSession: { id: 's1', title: 't', workspacePath: '/w', createdAt: 1, updatedAt: 1 } as never,
+      memories: [{ id: 'm-time', workspacePath: '/w', ruleSummary: 'stable memory rule', category: 'preference', pinned: false, createdAt: 1, updatedAt }],
+      deleteMemory: async () => { deleted++; },
+    });
+    await mount(h(HistoryDrawer));
+    const delBtn = document.documentElement.querySelectorAll('button').find((b) => (b.getAttribute('aria-label') ?? '').includes('移除该记忆条目'))!;
+    assert.ok(delBtn, 'delete memory button exists');
+    moveTo(null, 500, 500);
+    hitTarget = delBtn;
+
+    // Advance past SEEN while the relative timestamp text inside data-focus-place changes on every single frame.
+    const stepMs = 100;
+    const steps = Math.ceil(SEEN / stepMs) + 3;
+    let prevText = '';
+    for (let i = 1; i <= steps; i++) {
+      wallNow += 60_000; // 1m 前 -> 2m 前 -> 3m 前 ...
+      // Trigger a re-render of HistoryDrawer (e.g. session progress tick) without changing the memory itself.
+      useOfficeStore.setState({
+        activeSession: { id: 's1', title: 't', workspacePath: '/w', progress: i, createdAt: 1, updatedAt: 1 } as never,
+      });
+      await settle();
+      const timeEl = document.querySelector('[data-seen-count]');
+      assert.ok(timeEl, 'relative timestamp has data-seen-count');
+      assert.notEqual(timeEl.textContent, prevText, 'relative timestamp text actually changes every frame');
+      prevText = timeEl.textContent;
+      frame(stepMs);
+    }
+
+    moveTo(delBtn, 80, 134);
+    await clickEl(delBtn, { x: 80, y: 134, detail: 1, timeStamp: clock });
+    assert.equal(deleted, 1, 'deliberate single click after SEEN succeeds even when data-seen-count timestamp changes every frame');
+  } finally {
+    Date.now = origDateNow;
+  }
+});
+
+// 6. DispatchLogsTab (清空记录)
+test('DispatchLogsTab: rapid press on 清空记录 within cooldown sends 0; deliberate click after cooldown sends 1', async () => {
+  let cleared = 0;
+  const origList = apiClient.listDispatchTranscripts;
+  const origEff = apiClient.getTokenEfficiency;
+  const origClear = apiClient.clearDispatchTranscripts;
+  apiClient.listDispatchTranscripts = async () => ({
+    logs: [{ id: 'l1', sessionId: 's1', taskTitle: 'T', supervisorName: 'S', workerAgentName: 'W', modelId: 'm', dispatchedPrompt: 'p', isDirectMention: false, prerequisiteSkills: [], timestamp: 1 }],
+  } as never);
+  apiClient.getTokenEfficiency = async () => null as never;
+  apiClient.clearDispatchTranscripts = async () => { cleared++; return { ok: true } as never; };
+  try {
+    await mount(h(DispatchLogsTab));
+    const clearBtn = findButton('清空记录')!;
+    assert.ok(clearBtn, '清空记录 button exists');
+    clock += 50;
+    await clickEl(clearBtn, { x: 80, y: 134, detail: 1, timeStamp: clock });
+    assert.equal(cleared, 0, 'click on 清空记录 within cooldown must send 0');
+
+    await deliberateClick(clearBtn);
+    assert.equal(cleared, 1, 'deliberate click on 清空记录 after cooldown must send 1');
+  } finally {
+    apiClient.listDispatchTranscripts = origList;
+    apiClient.getTokenEfficiency = origEff;
+    apiClient.clearDispatchTranscripts = origClear;
+  }
+});
+
+// 7. LocalRelaysTab (一键导入为服务商 / 导入为服务商)
+test('LocalRelaysTab: rapid press on relay import within cooldown sends 0; deliberate click after cooldown sends 1', async () => {
+  let imported = 0;
+  useOfficeStore.setState({
+    scanningLocalRelays: false,
+    refreshLocalRelays: async () => {},
+    importLocalRelay: async () => { imported++; return {} as never; },
+    localRelaySnapshot: {
+      relays: [{
+        id: 'magpie', kind: 'magpie', name: 'Magpie', online: true, installed: true,
+        summary: 'local', baseUrl: 'http://127.0.0.1:3000/v1', boundClis: [], models: [], channels: [],
+      }],
+      cliBindings: [],
+    } as never,
+  });
+  await mount(h(LocalRelaysTab));
+  const importBtn = document.querySelector('[data-testid="relay-import-btn-magpie"]')!;
+  assert.ok(importBtn, 'relay import button exists');
+  clock += 50;
+  await clickEl(importBtn, { x: 80, y: 134, detail: 1, timeStamp: clock });
+  assert.equal(imported, 0, 'click on relay import within cooldown must send 0');
+
+  await deliberateClick(importBtn);
+  assert.equal(imported, 1, 'deliberate click on relay import after cooldown must send 1');
+});
+
+// 8. MemberProfilePanel (不保存，关掉)
+test('MemberProfilePanel: double-click on 关闭 landing on 不保存，关掉 within cooldown sends 0; deliberate click after cooldown sends 1', async () => {
+  let closed = 0;
+  useWorldStore.setState({
+    status: 'ready',
+    members: {
+      claude: { agentId: 'claude', displayName: '小林', characterKey: null, tonePreset: 'neutral', toneText: '', catchphrase: '', equipment: {}, known: true, revision: 1 },
+    } as never,
+    catalog: { items: [], sets: [], currencyName: '金币' } as never,
+  });
+  useOfficeStore.setState({
+    agents: [{ id: 'claude', name: 'claude', displayName: 'Claude Code', kind: 'cli', installed: true, status: 'IDLE', isSupervisor: true, progress: 0 }] as never,
+  });
+  await mount(h(MemberProfilePanel, { agentId: 'claude', onClose: () => { closed++; } }));
+  seen();
+  // Make the form dirty
+  const nameInput = document.querySelector('[id="profile-display-name"]')!;
+  nameInput.value = '改名';
+  nameInput.dispatchEvent(new PageEvent('input', { timeStamp: clock }));
+  await settle();
+  const closeBtn = document.querySelector('[data-testid="member-profile-close"]')!;
+  await clickEl(closeBtn, { x: 80, y: 134, detail: 1, timeStamp: clock });
+  const discardBtn = document.querySelector('[data-testid="member-profile-discard"]')!;
+  assert.ok(discardBtn, 'member-profile-discard appeared');
+  clock += 80;
+  await clickEl(discardBtn, { x: 80, y: 134, detail: 2, timeStamp: clock });
+  assert.equal(closed, 0, 'double-click on 关闭 landing on 不保存，关掉 within cooldown must send 0');
+
+  await deliberateClick(discardBtn);
+  assert.equal(closed, 1, 'deliberate click on 不保存，关掉 after cooldown must send 1');
+});
+
+// 9. ScheduleConfirm (删除 / 停用 / 确认费用)
+test('ScheduleConfirm: rapid press within cooldown sends 0; deliberate click after cooldown sends 1', async () => {
+  let confirmed = 0;
+  const task = { id: 'sch_1', sessionId: 's1', name: '早会', content: 'hi', spec: { kind: 'daily', time: '09:00' }, enabled: true, costAckAt: 1, nextRunAt: 2 } as never;
+  await mount(h(ScheduleConfirm, {
+    question: 'delete',
+    task,
+    supervisor: { id: 'claude', name: 'Claude', agent: null } as never,
+    onClose: () => {},
+    onYes: async () => { confirmed++; },
+  }));
+  const yesBtn = document.querySelector('[data-testid="schedule-confirm-yes"]')!;
+  assert.ok(yesBtn, 'schedule-confirm-yes exists');
+  clock += 50;
+  await clickEl(yesBtn, { x: 80, y: 134, detail: 1, timeStamp: clock });
+  assert.equal(confirmed, 0, 'click on schedule-confirm-yes within cooldown must send 0');
+
+  await deliberateClick(yesBtn);
+  assert.equal(confirmed, 1, 'deliberate click on schedule-confirm-yes after cooldown must send 1');
+});
+
+// 10. HeldTurnCard (现在开始)
+test('HeldTurnCard: rapid press on 现在开始 within cooldown sends 0; deliberate click after cooldown sends 1', async () => {
+  let approved = 0;
+  const origFetch = globalThis.fetch;
+  globalThis.fetch = (async (path: string) => {
+    if (String(path) === '/api/health') return new Response(JSON.stringify({ ok: true, protocolVersion: PROTOCOL_VERSION }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+    return new Response('{}', { status: 200, headers: { 'Content-Type': 'application/json' } });
+  }) as typeof fetch;
+  try {
+    await kernelVersion.matches();
+    useOfficeStore.setState({
+      activeSession: { id: 's1', title: 't', workspacePath: '/w', supervisorAgentId: 'codex', createdAt: 1, updatedAt: 1 } as never,
+      agents: [{ id: 'codex', name: 'codex', displayName: 'Codex', kind: 'cli', installed: true, status: 'IDLE', isSupervisor: true, progress: 0 }] as never,
+      approvePlan: async () => { approved++; return undefined; },
+      cancelPlan: async () => {},
+    });
+    const plan = {
+      planId: 'p1', planMarkdown: '', revisionCount: 0, status: 'PENDING' as const, originalGoal: '早安',
+      proposedTasks: [], heldTurn: { reason: 'supervisor_not_read_only', trigger: 'scheduled' as const, supervisorId: 'codex', supervisorName: 'Codex' },
+    };
+    const message = { id: 'm1', sessionId: 's1', senderId: 'codex', senderName: 'Codex', type: 'PLAN_APPROVAL_CARD' as const, content: '', timestamp: 2, planPayload: plan };
+    await mount(h(HeldTurnCard, { message, plan }));
+    const startBtn = document.querySelector('[data-testid="held-turn-start"]')!;
+    assert.ok(startBtn, 'held-turn-start exists');
+    clock += 50;
+    await clickEl(startBtn, { x: 80, y: 134, detail: 1, timeStamp: clock });
+    assert.equal(approved, 0, 'click on held-turn-start within cooldown must send 0');
+
+    await deliberateClick(startBtn);
+    assert.equal(approved, 1, 'deliberate click on held-turn-start after cooldown must send 1');
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+});
+
+// 11. Visual / a11y non-color cues during cooldown (Task 5)
+test('Visual & a11y guard cues: aria-disabled without HTML disabled, dashed border + icon + text while cooling, clears after SEEN without losing focus', async () => {
+  const task = { id: 'sch_vis', sessionId: 's1', name: '早会', content: 'hi', spec: { kind: 'daily', time: '09:00' }, enabled: true, costAckAt: 1, nextRunAt: 2 } as never;
+  await mount(h(ScheduleConfirm, {
+    question: 'disable',
+    task,
+    supervisor: { id: 'claude', name: 'Claude', agent: null } as never,
+    onClose: () => {},
+    onYes: async () => {},
+  }));
+  const yesBtn = document.querySelector('[data-testid="schedule-confirm-yes"]')!;
+  // Focus on confirm button before cooldown ends to ensure HTML disabled does not drop focus.
+  yesBtn.focus();
+  assert.equal(document.activeElement === yesBtn, true, 'button can hold focus during cooldown');
+  assert.equal(yesBtn.getAttribute('aria-disabled'), 'true', 'aria-disabled="true" while cooling');
+  assert.equal(yesBtn.hasAttribute('disabled'), false, 'must not use HTML disabled for cooldown');
+  assert.match(yesBtn.getAttribute('class') ?? '', /border-dashed/, 'non-color dashed border cue while cooling');
+  assert.ok(yesBtn.querySelector('svg'), 'non-color clock icon while cooling');
+  const coolingLayer = yesBtn.querySelector('[data-guard-cooling]')!;
+  const readyLayer = yesBtn.querySelector('[data-guard-ready]')!;
+  assert.ok(coolingLayer && readyLayer, 'GuardLabel renders both stacked layers');
+  assert.match(coolingLayer.textContent, /请稍候/, 'non-color text cue while cooling');
+  assert.doesNotMatch(coolingLayer.getAttribute('class') ?? '', /\binvisible\b/, 'cooling layer visible while cooling');
+  assert.equal(coolingLayer.getAttribute('aria-hidden'), null, 'cooling layer exposed to screen reader while cooling');
+  assert.match(readyLayer.getAttribute('class') ?? '', /\binvisible\b/, 'ready layer hidden visually while cooling');
+  assert.equal(readyLayer.getAttribute('aria-hidden'), 'true', 'ready layer hidden from screen reader while cooling');
+
+  // Give the two dialog buttons non-overlapping boxes so elementFromPoint sees yesBtn uncovered.
+  const noBtn = document.querySelector('[data-testid="schedule-confirm-no"]')!;
+  buttonBoxes.set(noBtn, box(40, 120, 100, 28));
+  buttonBoxes.set(yesBtn, box(160, 120, 120, 28));
+
+  // After 2 frames + (SEEN - 1) ms, still cooling; at exact SEEN boundary, cues clear and focus stays intact.
+  frame();
+  frame();
+  frame(SEEN - 1);
+  await settle();
+  assert.equal(yesBtn.getAttribute('aria-disabled'), 'true', 'still cooling at SEEN - 1 ms');
+  frame(1);
+  await settle();
+  assert.equal(yesBtn.getAttribute('aria-disabled'), null, 'aria-disabled clears after SEEN');
+  assert.doesNotMatch(yesBtn.getAttribute('class') ?? '', /border-dashed/, 'dashed border clears after SEEN');
+  assert.match(coolingLayer.getAttribute('class') ?? '', /\binvisible\b/, 'cooling layer hidden visually after SEEN');
+  assert.equal(coolingLayer.getAttribute('aria-hidden'), 'true', 'cooling layer hidden from screen reader after SEEN');
+  assert.doesNotMatch(readyLayer.getAttribute('class') ?? '', /\binvisible\b/, 'ready layer visible after SEEN');
+  assert.equal(readyLayer.getAttribute('aria-hidden'), null, 'ready layer exposed to screen reader after SEEN');
+  assert.equal(document.activeElement === yesBtn, true, 'focus preserved across cooldown transition');
+});
+
+// 12. GuardLabel structural invariance across cooling and ready states (PRESS1e)
+test('GuardLabel: cooling and ready states render identical element tree shape and layout classes, toggling only visibility/aria-hidden', async () => {
+  type ShapeNode = { text: string } | { tag: string; layoutClass: string; children: ShapeNode[] };
+  const layoutClassOf = (el: PageElement) =>
+    (el.getAttribute('class') ?? '')
+      .split(/\s+/)
+      .filter((tok) => tok && tok !== 'invisible')
+      .join(' ');
+  const shapeOf = (node: { nodeType: number; nodeValue: string | null; childNodes?: unknown[] }): ShapeNode => {
+    if (node.nodeType === 3) return { text: node.nodeValue ?? '' };
+    const el = node as unknown as PageElement;
+    return {
+      tag: el.localName,
+      layoutClass: layoutClassOf(el),
+      children: el.childNodes.map((c) => shapeOf(c as unknown as { nodeType: number; nodeValue: string | null })),
+    };
+  };
+  const accessibleTextOf = (node: { nodeType: number; nodeValue: string | null; childNodes?: unknown[] }): string => {
+    if (node.nodeType === 3) return node.nodeValue ?? '';
+    const el = node as unknown as PageElement;
+    if (el.getAttribute('aria-hidden') === 'true') return '';
+    return el.childNodes.map((c) => accessibleTextOf(c as unknown as { nodeType: number; nodeValue: string | null })).join('');
+  };
+
+  await mount(h('div', { 'data-testid': 'guard-label-probe' }, h(GuardLabel, { label: '停用', cooling: true })));
+  const coolingRoot = document.querySelector('[data-testid="guard-label-probe"]')!.firstChild as unknown as PageElement;
+  const coolingShape = shapeOf(coolingRoot as unknown as { nodeType: number; nodeValue: string | null });
+  const coolingA11y = accessibleTextOf(coolingRoot as unknown as { nodeType: number; nodeValue: string | null });
+  await unmount();
+
+  await mount(h('div', { 'data-testid': 'guard-label-probe' }, h(GuardLabel, { label: '停用', cooling: false })));
+  const readyRoot = document.querySelector('[data-testid="guard-label-probe"]')!.firstChild as unknown as PageElement;
+  const readyShape = shapeOf(readyRoot as unknown as { nodeType: number; nodeValue: string | null });
+  const readyA11y = accessibleTextOf(readyRoot as unknown as { nodeType: number; nodeValue: string | null });
+
+  assert.deepEqual(readyShape, coolingShape, 'GuardLabel must keep identical element tree, text nodes, order, and layout classes across states');
+  assert.equal(coolingA11y, '停用（请稍候）', 'screen reader hears cooling text while cooling');
+  assert.equal(readyA11y, '停用', 'screen reader hears only label once ready');
+});

@@ -1,6 +1,10 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Check, Copy, Download, Terminal } from 'lucide-react';
 import type { CliStoreItem } from '@agent-office/shared';
+import { GUARD_COOLING_CLASS, GuardLabel } from './GuardLabel';
+import { oneClickPerBurst } from './oneClick.ts';
+import { agreesTo, useGuardCooling, whyNot } from './pressOrigin.ts';
+import { useSecondPress } from './secondPress.ts';
 
 const FOCUSABLE = 'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
 
@@ -31,19 +35,30 @@ export const CliInstallButton: React.FC<{
   item: CliStoreItem;
   onInstall: (cliId: string) => void;
 }> = ({ item, onInstall }) => {
-  const [open, setOpen] = useState(false);
+  const [panelState, setPanelState] = useState<'closed' | 'open' | 'restoring'>('closed');
+  const open = panelState === 'open';
   const [copied, setCopied] = useState(false);
+  const [notTaken, setNotTaken] = useState('');
   const manual = item.installMode !== 'in-app';
   const progress = item.installProgress ?? 0;
   const shown = open && !item.installing;
   const triggerRef = useRef<HTMLButtonElement>(null);
   const panelRef = useRef<HTMLDivElement>(null);
+  const guardName = shown && !manual ? `cli-install ${item.id} ${item.installCommand}` : '';
+  const cooling = useGuardCooling(guardName);
+  const showing = JSON.stringify([item.id, item.installCommand]);
+  const onChanged = useCallback(() => setNotTaken(whyNot('changed', '没有安装', '安装命令', '确认安装')), []);
+  const second = useSecondPress<string>(shown && !manual ? [showing] : [], onChanged);
 
   /** Closes the dialog; focus goes back to the button that opened it unless the user clicked elsewhere. */
   const close = (restoreFocus: boolean) => {
-    setOpen(false);
-    if (restoreFocus) triggerRef.current?.focus();
+    setPanelState(restoreFocus ? 'restoring' : 'closed');
+    setNotTaken('');
   };
+
+  useEffect(() => {
+    if (panelState === 'restoring') triggerRef.current?.focus();
+  }, [panelState]);
 
   useEffect(() => {
     if (!shown) return;
@@ -52,12 +67,11 @@ export const CliInstallButton: React.FC<{
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         e.preventDefault();
-        setOpen(false);
-        triggerRef.current?.focus();
+        setPanelState('restoring');
       }
     };
     const onPointer = (e: PointerEvent) => {
-      if (isOutsidePress(e.target, [panelRef.current, triggerRef.current])) setOpen(false);
+      if (isOutsidePress(e.target, [panelRef.current, triggerRef.current])) setPanelState('closed');
     };
     document.addEventListener('keydown', onKey);
     document.addEventListener('pointerdown', onPointer);
@@ -92,7 +106,7 @@ export const CliInstallButton: React.FC<{
         aria-expanded={shown}
         aria-haspopup="dialog"
         disabled={Boolean(item.installing)}
-        onClick={() => (open ? close(true) : setOpen(true))}
+        onClick={() => (open ? close(true) : setPanelState('open'))}
         className="h-6 px-2 rounded-md text-ao-body font-medium inline-flex items-center gap-1 disabled:opacity-50 cursor-pointer ao-btn"
       >
         {manual ? <Terminal className="w-2.5 h-2.5" /> : <Download className="w-2.5 h-2.5" />}
@@ -103,10 +117,12 @@ export const CliInstallButton: React.FC<{
         <div
           ref={panelRef}
           data-testid="cli-install-panel"
+          data-focus-place
           role="dialog"
           aria-modal="true"
           aria-label={`安装 ${item.displayName}`}
           onKeyDown={handleTrap}
+          {...oneClickPerBurst}
           className="absolute right-0 top-full mt-1 z-20 w-[300px] p-3 rounded-xl bg-ao-surface border border-ao-hairline shadow-ao-card space-y-2 text-ao-body text-ao-secondary"
         >
           <p className="leading-relaxed">
@@ -141,16 +157,27 @@ export const CliInstallButton: React.FC<{
               <button
                 type="button"
                 data-testid="cli-install-confirm"
-                onClick={() => {
-                  close(true);
-                  onInstall(item.id);
-                }}
-                className="h-6 px-2 rounded-md text-ao-body font-medium cursor-pointer ao-btn-primary"
+                aria-disabled={cooling || undefined}
+                {...agreesTo(
+                  guardName,
+                  (waited) => {
+                    if (!waited || second.press(showing, item.id, false, waited) !== 'agree') {
+                      setNotTaken(whyNot('just-changed', '没有安装', '安装命令', '确认安装'));
+                      return false;
+                    }
+                    close(true);
+                    onInstall(item.id);
+                    return true;
+                  },
+                  (why) => setNotTaken(whyNot(why, '没有安装', '安装命令', '确认安装')),
+                )}
+                className={`h-6 px-2 rounded-md text-ao-body font-medium cursor-pointer ao-btn-primary border border-transparent ${cooling ? GUARD_COOLING_CLASS : ''}`}
               >
-                确认安装
+                <GuardLabel label="确认安装" cooling={cooling} />
               </button>
             )}
           </div>
+          {notTaken && <p role="alert" className="text-ao-caption text-red-600 dark:text-red-400">{notTaken}</p>}
         </div>
       )}
     </div>
