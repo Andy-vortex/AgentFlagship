@@ -1380,6 +1380,55 @@ with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_
         page.unroute(re.compile(f'/api/sessions/{re.escape(small_session["id"])}/recoveries$'))
         assert not errors, errors
         print('PASS: L9B WriteBack receipt file groups, folding, safe names, and contrast')
+
+        # L9D: WriteBack receipt with both denied and busy groups
+        l9d_wb_denied_busy = dict(
+            id='wb-l9d-1',
+            state='failed',
+            at=1798000000000,
+            message='没有写回，你的文件夹保持原样。系统不让程序读取“sub/no-access.txt、locked-dir/doc.md”。“open-elsewhere.xlsx”正被其他程序打开，请关掉后在恢复区点“写回文件夹”。',
+            denied=['sub/no-access.txt', 'locked-dir/doc.md'],
+            busy=['open-elsewhere.xlsx'],
+        )
+        l9d_deliveries = [
+            dict(
+                sessionId=small_session['id'], runId='run-l9d-denied-busy', revision=3, reason='AWAITING_MERGE',
+                execution='returned', review='passed', integration='pending', completed=1, total=1,
+                authorized=[], verified=[], canCheck=False, attention=True, targetKind='localFolder',
+                writeBack=l9d_wb_denied_busy,
+            ),
+        ]
+        page.route(re.compile(f'/api/sessions/{re.escape(small_session["id"])}/recoveries$'),
+                   lambda route: route.fulfill(json=dict(recoveries=[], deliveries=l9d_deliveries)))
+        tab(git).click()
+        tab(small).click()
+        wb_l9d = page.get_by_test_id('wb-file-groups').first
+        expect(wb_l9d).to_be_visible()
+        wb_denied = wb_l9d.get_by_test_id('wb-group-denied')
+        wb_busy = wb_l9d.get_by_test_id('wb-group-busy')
+        expect(wb_denied).to_be_visible()
+        expect(wb_busy).to_be_visible()
+        expect(wb_denied).to_contain_text('系统不让读写的文件（多半没有权限，或文件夹不可写）')
+        expect(wb_denied.get_by_test_id('wb-group-count-denied')).to_contain_text('2 项')
+        expect(wb_denied).to_contain_text('sub/no-access.txt')
+        expect(wb_busy).to_contain_text('被占用的文件')
+        expect(wb_busy.get_by_test_id('wb-group-count-busy')).to_contain_text('1 项')
+        expect(wb_busy).to_contain_text('open-elsewhere.xlsx')
+        denied_icon = wb_denied.locator('svg').first.get_attribute('data-icon')
+        busy_icon = wb_busy.locator('svg').first.get_attribute('data-icon')
+        assert denied_icon and busy_icon and denied_icon != busy_icon, f'data-icon must differ: denied={denied_icon} busy={busy_icon}'
+        assert wb_denied.locator('svg').first.inner_html() != wb_busy.locator('svg').first.inner_html(), 'denied and busy svg shapes must differ'
+        assert wb_l9d.evaluate('e => e.scrollWidth <= e.clientWidth + 1'), 'l9d wb-file-groups overflows horizontally'
+        for theme in ('light', 'dark'):
+            page.evaluate("""t => { const d = document.documentElement; d.dataset.theme = t; d.classList.toggle('dark', t === 'dark'); }""", theme)
+            still()
+            cr = wb_denied.evaluate(CONTRAST_REPORT)
+            assert not cr['badText'] and not cr['badIcon'], f'wb-group-denied {theme}: {cr}'
+            print(f'L9D CONTRAST wb-group-denied {theme}: minText={cr["minText"]} minIcon={cr["minIcon"]}')
+            wb_l9d.screenshot(path=out / f'l9d-writeback-denied-busy-{theme}.png')
+        page.unroute(re.compile(f'/api/sessions/{re.escape(small_session["id"])}/recoveries$'))
+        assert not errors, errors
+        print('PASS: L9D WriteBack denied + busy groups, distinct icons, and contrast')
         page.close()
     finally:
         proc.stdin.close()

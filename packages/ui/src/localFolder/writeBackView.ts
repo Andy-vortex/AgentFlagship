@@ -8,6 +8,7 @@ export type WriteBackGroupKey =
   | 'conflicts'
   | 'kept'
   | 'busy'
+  | 'denied'
   | 'notRestored'
   | 'rescued'
   | 'replaced'
@@ -160,6 +161,15 @@ export function writeBackGroups(w: WriteBack): WriteBackGroup[] {
       title: '被占用的文件',
       count: w.busy.length,
       items: w.busy.map(p => toEntry(p)),
+    });
+  }
+
+  if (w.denied && w.denied.length > 0) {
+    groups.push({
+      key: 'denied',
+      title: '系统不让读写的文件（多半没有权限，或文件夹不可写）',
+      count: w.denied.length,
+      items: w.denied.map(p => toEntry(p)),
     });
   }
 
