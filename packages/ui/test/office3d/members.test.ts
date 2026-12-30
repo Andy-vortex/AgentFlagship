@@ -126,11 +126,11 @@ test('a member whose tool is unavailable is absent even with threads; offline sh
   assert.equal(offline[0].line, null);
 });
 
-test('a kernel overlay for work outside the visible threads counts only with a title', () => {
+test('a kernel overlay for work outside the visible threads: without a title too it is at work, as the left rail says, and no title is made up', () => {
   const titled = deriveMembers(input({ agents: [agent('qwen', { status: 'RUNNING', currentTaskTitle: '整理接口文档' })] }));
   assert.deepEqual([titled[0].activity, titled[0].line], ['working', '整理接口文档']);
   const blank = deriveMembers(input({ agents: [agent('qwen', { status: 'RUNNING', currentTaskTitle: '  ' })] }));
-  assert.equal(blank[0].activity, 'resting');
+  assert.deepEqual([blank[0].activity, blank[0].line, blank[0].doing], ['working', null, '在忙别的对话里的事']);
 });
 
 test('blank thread titles never become filler text', () => {
@@ -228,6 +228,7 @@ test('every state has one word, one icon, one area and one screen colour', () =>
   const rows: Array<[Activity, Phase | undefined, string, string, string, string]> = [
     ['working', undefined, '在做', 'keyboard', 'desks', 'brand'],
     ['working', 'reviewing', '验收中', 'search', 'meeting', 'blue'],
+    ['working', 'accepting', '在验收', 'checks', 'meeting', 'blue'],
     ['working', 'reworking', '返工中', 'repeat', 'desks', 'amber'],
     ['waitingUser', undefined, '等你', 'hourglass', 'board', 'dim'],
     ['waitingUser', 'failed', '出错了', 'alert', 'board', 'red'],
@@ -336,13 +337,13 @@ test('the supervisor waits for the team whenever others still have work and it h
   const [lead] = deriveMembers(input({ agents, supervisorAgentId: 'claude', planStatus: 'IDLE', threads }));
   assert.equal(lead.id, 'claude');
   assert.deepEqual([lead.activity, lead.line], ['waitingColleague', '等大家做完']);
-  const roster = memberPresence({ agent: agents[0], isLeader: true, latestThreads: threads });
+  const roster = memberPresence({ agent: agents[0], isLeader: true, latestThreads: threads, officeMember: undefined });
   assert.equal(roster.sentence, '活分下去了，我在等大家交差');
   // Everyone done: both say the supervisor is free.
   const done = [thread('d', 'codex', 'DONE')];
   const [free] = deriveMembers(input({ agents, supervisorAgentId: 'claude', planStatus: 'EXECUTING', threads: done }));
   assert.equal(free.activity, 'resting');
-  assert.notEqual(memberPresence({ agent: agents[0], isLeader: true, latestThreads: done }).sentence, '活分下去了，我在等大家交差');
+  assert.notEqual(memberPresence({ agent: agents[0], isLeader: true, latestThreads: done, officeMember: undefined }).sentence, '活分下去了，我在等大家交差');
 });
 
 test('left rail memberPresence follows deriveMembers for pending approval, attention receipt and planning', () => {
@@ -359,7 +360,7 @@ test('left rail memberPresence follows deriveMembers for pending approval, atten
     agents,
     supervisorAgentId: 'claude',
     planStatus: 'IDLE',
-    signals: { actions: [approvalAction], byThread: new Map() },
+    signals: { actions: [approvalAction], byThread: new Map(), accepting: new Set<string>() },
   }));
   assert.equal(lead.activity, 'waitingUser');
   const leadPresence = memberPresence({ agent: agents[0], isLeader: true, latestThreads: [], officeMember: lead });
@@ -379,7 +380,7 @@ test('left rail memberPresence follows deriveMembers for pending approval, atten
     agents,
     supervisorAgentId: 'claude',
     threads: [doneThread],
-    signals: { actions: [receiptAction], byThread: new Map([['t1', { label: '待合入', action: receiptAction }]]) },
+    signals: { actions: [receiptAction], byThread: new Map([['t1', { label: '待合入', action: receiptAction }]]), accepting: new Set<string>() },
   }));
   assert.equal(worker.activity, 'waitingUser');
   const workerPresence = memberPresence({ agent: agents[1], isLeader: false, latestThreads: [doneThread], officeMember: worker });

@@ -261,6 +261,28 @@ export function persistentMoods(
     .slice(0, MAX_CHIPS);
 }
 
+/**
+ * `chips` (persistentMoods) with a cup for whoever takes a sip in the picture (`drinking`: logic/drinking.ts). It comes
+ * last in the order: a sip lasts seconds, so it never takes the place of a lamp or a Zz that stands there longer.
+ * One chip or line for each member, and at most MAX_CHIPS, as for the others; none while the connection is gone.
+ */
+export function withDrinking(
+  chips: ReadonlyArray<{ memberId: string; mood: MoodKey }>,
+  members: readonly OfficeMember[],
+  active: readonly Bubble[],
+  carrying: ReadonlySet<string>,
+  drinking: ReadonlySet<string>,
+): ReadonlyArray<{ memberId: string; mood: MoodKey }> {
+  if (drinking.size === 0 || members.some(m => m.activity === 'offline')) return chips;
+  const taken = new Set([...chips.map(c => c.memberId), ...active.map(b => b.memberId), ...carrying]);
+  const cups = members
+    .filter(m => m.activity === 'resting' && drinking.has(m.id) && !taken.has(m.id))
+    .map(m => ({ memberId: m.id, mood: 'tea' as const }))
+    .sort((a, b) => compareCodeUnits(a.memberId, b.memberId))
+    .slice(0, Math.max(0, MAX_CHIPS - chips.length));
+  return cups.length > 0 ? [...chips, ...cups] : chips;
+}
+
 /** What a Zz chip says when pointed at or read out; null for the other chips. */
 export function sleepingLabel(mood: MoodKey): string | null {
   return mood === 'lunch' ? '午休中' : mood === 'asleep' ? '睡着了' : null;

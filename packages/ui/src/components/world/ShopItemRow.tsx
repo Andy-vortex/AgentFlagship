@@ -4,7 +4,7 @@
 // (ShopItemDetail) opens below the whole line of tiles.
 import React from 'react';
 import type { WorldCatalogItem } from '@agent-office/shared';
-import { Award, CalendarDays, Check, Coffee, DoorOpen, Glasses, HardHat, ImageOff, Layers, Loader2, MapPinOff, Package, Shirt, Sofa, Sprout, User } from 'lucide-react';
+import { Award, CalendarDays, Check, Coffee, DoorOpen, Glasses, HardHat, ImageOff, Layers, Loader2, Lock, MapPinOff, Package, Shirt, Sofa, Sprout, User } from 'lucide-react';
 import { itemIcon } from './itemIcons.ts';
 import { catalogArt, swatchBackground } from '../../office3d/logic/catalogArt.ts';
 import { contrastRatio, hexToRgb } from '../../office3d/logic/contrast.ts';
@@ -106,6 +106,8 @@ export function ShopItemRow({ item, index, current, tile, status, how, ownedCoun
   const stop = current ? 0 : -1;
   const why = preview?.tell ? preview.blocked : null;
   const whyId = `shop-why-${item.id}`;
+  // 「未解锁：先买「大开间」」 stands in the row all the time; 买, which is off then, is described by it.
+  const stateId = `shop-state-${item.id}`;
   const onKeyDown = (e: React.KeyboardEvent) => {
     if (!enterAsksToBuy(e.key, e.target === e.currentTarget, startable)) return;
     e.preventDefault();
@@ -138,7 +140,8 @@ export function ShopItemRow({ item, index, current, tile, status, how, ownedCoun
               ))}
             </div>
           )}
-          <div className={`o3d-shop-item__state o3d-shop-item__state--${status.kind}`} data-testid="shop-item-state">
+          <div className={`o3d-shop-item__state o3d-shop-item__state--${status.kind}`} id={stateId} data-testid="shop-item-state">
+            {status.kind === 'locked' && <Lock size={11} className="inline mr-1 align-[-1px]" aria-hidden="true" />}
             {state}
             {ownedLabel && status.kind !== 'owned' && status.kind !== 'equipped' && (
               <span data-testid="shop-item-owned"> · {ownedLabel}</span>
@@ -158,8 +161,9 @@ export function ShopItemRow({ item, index, current, tile, status, how, ownedCoun
             className="o3d-btn o3d-shop-buy"
             data-testid="shop-buy"
             disabled={!startable}
+            aria-disabled={!startable || undefined}
             tabIndex={stop}
-            aria-describedby={waitNoteId && !busy ? waitNoteId : undefined}
+            aria-describedby={status.kind === 'locked' ? stateId : waitNoteId && !busy ? waitNoteId : undefined}
             aria-label={`买${item.name}，${formatCoinAmount(item.price, currency)}${status.kind === 'buyable' ? '' : `，${state}`}`}
             onClick={onBuy}
           >

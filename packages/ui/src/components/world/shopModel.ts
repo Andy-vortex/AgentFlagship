@@ -186,8 +186,9 @@ export function missingRequirements(data: Pick<WorldData, 'inventory' | 'catalog
 
 /**
  * The state of an item for the chosen member (or the treasury): a hint from what the store holds,
- * used to label the row and to grey out the button where buying cannot work (free, retired, owned).
- * A purchase the hint thinks will fail (not enough coins, locked) can still be tried: the kernel decides.
+ * used to label the row and to grey out the button where buying cannot work (free, retired, owned, locked).
+ * A purchase the hint thinks will fail for want of coins can still be tried: the kernel decides. It refuses a locked
+ * item too (409 ITEM_LOCKED), whatever the button did.
  * `today` (this computer's date) tells what is out of season; without it nothing is.
  */
 export function shopItemStatus(data: StatusData, item: WorldCatalogItem, memberId: string | null, today?: LocalDay): ShopItemStatus {
@@ -217,9 +218,9 @@ export function shopItemStatus(data: StatusData, item: WorldCatalogItem, memberI
   return { kind: 'buyable' };
 }
 
-/** Whether 「买」 opens the confirmation: not for free, retired, reward, out of season or already owned items, nor without a member. */
+/** Whether 「买」 opens the confirmation: not for free, retired, reward, out of season, locked or already owned items, nor without a member. */
 export function canStartPurchase(status: ShopItemStatus): boolean {
-  return status.kind === 'buyable' || status.kind === 'insufficient' || status.kind === 'locked';
+  return status.kind === 'buyable' || status.kind === 'insufficient';
 }
 
 /** How many copies of an item the relevant owner (treasury or chosen member) currently owns. */

@@ -151,7 +151,7 @@ export const ERROR_COPY: Readonly<Record<string, ErrorCopy>> = {
   ITEM_LOCKED: { reason: '这件商品还没解锁', hint: '先买齐它要求的前一项。' },
   ALREADY_OWNED: { reason: '已经有这件了', hint: '在换装里直接穿上。' },
   OWNED_LIMIT: { reason: '这件商品已经买到上限', hint: '换一件别的买。' },
-  INSUFFICIENT_FUNDS: { reason: '余额不够', withServer: true, hint: '成员交付并验收通过后会领到薪水，攒够了再买。' },
+  INSUFFICIENT_FUNDS: { reason: '余额不够', withServer: true, hint: '任务验收通过并合入后成员会领到薪水，攒够了再买。' },
   IDEMPOTENCY_KEY_REUSED: { reason: '这次购买和上一笔请求冲突了', hint: '关掉确认框，重新点一次「买」。' },
   INVALID_LAYOUT: { reason: '这次布置的内容无效', hint: '刷新后再摆一次。' },
   NOT_PLACEABLE: { reason: '只有公司买下的家具能摆进办公室', hint: '换一件家具。' },

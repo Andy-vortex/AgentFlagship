@@ -4,6 +4,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import { useFrame, useThree, type ThreeEvent } from '@react-three/fiber';
 import * as THREE from 'three';
 import { clone as cloneSkinned } from 'three/examples/jsm/utils/SkeletonUtils.js';
+import { setDrinking } from '../logic/drinking.ts';
 import { footingOf, howTo, isHandAid, isWheeled, WHEELED_Y, wheeledSpot } from '../logic/aids.ts';
 import { DRESSING_WALK_SECONDS } from '../logic/wardrobe.ts';
 import { SEAT_Y, type Spot } from '../logic/layout.ts';
@@ -141,6 +142,11 @@ export function Person({ id, model, spot: given, working, carrying = false, swea
     body.want({ act, gaze, carrying, headphones, aid, seatFixed, stopped: halted || worried }, held.current !== null);
     invalidate();
   }, [body, act, gaze, carrying, headphones, seatFixed, halted, worried, aid, invalidate]);
+  // The cup over the name tag goes with the sip, and with nothing else (logic/bubbles.ts withDrinking).
+  useEffect(() => {
+    setDrinking(id, act === 'sip');
+    return () => setDrinking(id, false);
+  }, [id, act]);
   useEffect(() => {
     const off = onGesture(id, cue => {
       if (!rig || !body.take(cue)) return false;

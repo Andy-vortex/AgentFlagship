@@ -74,6 +74,8 @@ const { planOfficeRoom } = await load<typeof import('../../src/office3d/logic/of
 const { renderToPipeableStream } = await import('react-dom/server');
 const { Office3DView } = await load<typeof import('../../src/office3d/Office3DView.tsx')>('/src/office3d/Office3DView.tsx');
 
+const { drinkingNow, setDrinking } = await load<typeof import('../../src/office3d/logic/drinking.ts')>('/src/office3d/logic/drinking.ts');
+
 const MODEL = CHARACTER_MODELS[1];
 const gltf = await (async () => {
   const buf = readFileSync(new URL(`../../public${MODEL}`, import.meta.url));
@@ -458,6 +460,29 @@ test('somebody halted keeps their hands still: no typing, and no rolling up of s
   await s.show(people([person('a', { halted: true, spot: board }), person('b', { halted: true, spot: board })]));
   await s.run(0.4);
   assert.ok(Math.max(...arms('b')) < 1.001, `lets go: ${arms('b')}`);
+});
+
+test('the cup over the name tag: the scene says who takes a sip, for as long as it lasts, and the view shows it', async () => {
+  const s = await mountScene();
+  await s.show(people([person('a', { prop: 'cup', act: 'sip' }), person('b', { prop: 'cup' }), person('c', { act: 'doze' })]));
+  assert.deepEqual([...drinkingNow()], ['a'], 'a cup in the hand alone is no sip');
+  await s.show(people([person('a', { prop: 'cup' }), person('b', { prop: 'cup', act: 'sip' })]));
+  assert.deepEqual([...drinkingNow()], ['b']);
+  await unmount!();
+  unmount = null;
+  assert.deepEqual([...drinkingNow()], [], 'gone with the scene');
+
+  page.__AO_ALL_REST__ = true;
+  const cups = (html: string) => [...html.matchAll(/<div[^>]*data-testid="office3d-mood"[^>]*data-mood="tea"[^>]*>/g)].map(([tag]) => /data-member="([^"]+)"/.exec(tag)![1]);
+  const { scene, html } = await viewAt(600);
+  assert.deepEqual(cups(html), []);
+  const who = scene.people[3].id;
+  setDrinking(who, true);
+  try {
+    assert.deepEqual(cups((await viewAt(600)).html), [who]);
+  } finally {
+    setDrinking(who, false);
+  }
 });
 
 test('the arm comes down when the cup is taken away, also in the middle of a sip, whether the clips run or rest', async () => {

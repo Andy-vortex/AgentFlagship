@@ -399,7 +399,7 @@ test('a Git project that cannot be started on says so in plain words; everything
   assert.equal(failed('这个文件夹不是 git 项目'), sentence('NotGit'));
   const agent = { id: 'codex', kind: 'cli', name: 'Codex', installed: true, status: 'IDLE' } as unknown as AgentInfo;
   const says = (why: string) => memberPresence({
-    agent, isLeader: false, latestThreads: [{ id: 't', agentId: 'codex', title: '接口', status: 'FAILED', updatedAt: 1, latestLine: why } as unknown as ThreadNode],
+    agent, isLeader: false, officeMember: undefined, latestThreads: [{ id: 't', agentId: 'codex', title: '接口', status: 'FAILED', updatedAt: 1, latestLine: why } as unknown as ThreadNode],
   }).sentence;
   assert.equal(says(outer.replace('{err}', detached)), '我这步没做成：未启动：项目没有停在分支上，先切回一个分支再派工');
   assert.equal(says(sentence('NoCommit')), '我这步没做成：' + sentence('NoCommit'));

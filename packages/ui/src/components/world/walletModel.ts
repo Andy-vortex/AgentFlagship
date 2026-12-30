@@ -67,11 +67,17 @@ export function filterView(filter: LedgerFilter): 'all' | 'treasury' | 'member' 
   return filter.kind;
 }
 
+/**
+ * What is paid for and what is not (crates/kernel/src/world/payroll.rs: every task of a run whose receipt says MERGED,
+ * once; a question answered in the chat is no run). Stands in the wallet and over the ledger, or in the words of an empty ledger.
+ */
+export const PAY_RULE = '任务验收通过并合入（本地文件夹是写回）后才发薪水，每个任务一笔；直接问答和没有改动的不发。';
+
 /** The empty-list text for a filter (design 6.5 for "everything"). */
 export function emptyLedgerText(filter: LedgerFilter, memberName: string): string {
-  if (filter.kind === 'treasury') return '金库还没有进出。成员领薪水时，每笔抽两成进金库。';
-  if (filter.kind === 'member') return `${memberName} 还没有流水。完成并合并一个任务、验收通过后，会在这里看到薪水。`;
-  return '还没有入账。成员交付并验收通过后，薪水会记在这里。';
+  if (filter.kind === 'treasury') return `金库还没有进出。成员领薪水时，每笔抽两成进金库。${PAY_RULE}`;
+  if (filter.kind === 'member') return `${memberName} 还没有流水。${PAY_RULE}`;
+  return `还没有入账。${PAY_RULE}`;
 }
 
 /** "共 120 条" when every entry is loaded, else "已加载 50 条，还有更早的". */

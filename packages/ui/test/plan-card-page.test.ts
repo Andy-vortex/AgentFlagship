@@ -595,6 +595,28 @@ test('while an item of the shop cannot be bought, the focus waits where Enter as
   });
 });
 
+test('a locked item: 买 is off, and why stands in the row, not only on hover', async () => {
+  const { ShopItemRow } = await vite.ssrLoadModule('/src/components/world/ShopItemRow.tsx');
+  const item = { id: 'room.lounge', name: '休息区升级', category: 'room', price: 900, payer: 'treasury', description: '' };
+  let asked = 0;
+  const user = new User();
+  for (const tile of [false, true]) for (const [status, off] of [[{ kind: 'locked', requires: ['大开间'] }, true], [{ kind: 'insufficient', short: 5 }, false], [{ kind: 'buyable' }, false]] as const) {
+    asked = 0;
+    await mounted(React.createElement(ShopItemRow as React.FC<Record<string, unknown>>, { item, index: 0, current: true, tile, status, currency: '金币', flow: null, inFlight: false,
+      onBuy: () => { asked += 1; }, onConfirm() {}, onCancel() {} }), async () => {
+      const buy = document.querySelector('[data-testid="shop-buy"]')!;
+      assert.deepEqual([buy.hasAttribute('disabled'), buy.getAttribute('aria-disabled')], [off, off ? 'true' : null], status.kind);
+      document.querySelector('[role="gridcell"]')!.focus();
+      await user.tap('Enter');
+      assert.equal(asked, off ? 0 : 1, `${status.kind}: Enter on the item`);
+      if (!off) return;
+      const why = document.getElementById(buy.getAttribute('aria-describedby') ?? '');
+      assert.equal(why?.textContent, '未解锁：先买「大开间」');
+      assert.equal(why?.getAttribute('data-testid'), 'shop-item-state', 'in the row');
+    });
+  }
+});
+
 // AP1-R: the yes is for who does each task with which model, and the card says so.
 const cardMessage = { id: 'm', sessionId: 's', senderId: 'claude', senderName: '主控', type: 'PLAN_APPROVAL_CARD', content: '', timestamp: 1 } as unknown as ChatMessage;
 const cardPlan = { planId: 'p', planMarkdown: '', revisionCount: 0, status: 'PENDING',
