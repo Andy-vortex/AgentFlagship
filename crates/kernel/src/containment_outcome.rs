@@ -23,6 +23,7 @@ pub(crate) struct ReleaseOutcome {
     /// The leader is gone and nobody else was seen, but nobody could have told (a degraded start).
     /// Not a confirmation, and no sign of a survivor either.
     pub leader_only: bool,
+    /// How many the shim still saw when it left, `None` when it did not say. `Some(0)`: nobody, and it could not confirm that.
     pub remaining: Option<u32>,
 }
 
@@ -57,8 +58,8 @@ pub(crate) fn apply_reap_outcome(outcome: ReleaseOutcome, reaped: bool) -> Relea
 pub(crate) fn judge_bye(answer: Option<&contain::common::protocol::ShimMessage>) -> ReleaseOutcome {
     match answer {
         Some(contain::common::protocol::ShimMessage::Bye { drained: true, .. }) => ReleaseOutcome::confirmed(),
-        Some(contain::common::protocol::ShimMessage::Bye { drained: false, remaining, .. }) => {
-            ReleaseOutcome::unconfirmed(Some(*remaining))
+        Some(contain::common::protocol::ShimMessage::Bye { drained: false, remaining, unseen, .. }) => {
+            ReleaseOutcome::unconfirmed(Some(if *unseen { 0 } else { *remaining }))
         }
         _ => ReleaseOutcome::unconfirmed(None),
     }

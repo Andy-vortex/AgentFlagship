@@ -73,6 +73,9 @@
       "$ref": "#/$defs/message.LOCAL_PROJECT_UPDATED"
     },
     {
+      "$ref": "#/$defs/message.LOCAL_COPY_PROGRESS"
+    },
+    {
       "$ref": "#/$defs/message.ORG_UPDATED"
     },
     {
@@ -566,6 +569,9 @@
     },
     "message.LOCAL_PROJECT_UPDATED": {
       "$ref": "#/$defs/LocalProjectServerEvent"
+    },
+    "message.LOCAL_COPY_PROGRESS": {
+      "$ref": "#/$defs/LocalCopyProgressEvent"
     },
     "message.ORG_UPDATED": {
       "$ref": "#/$defs/OrgServerEvent"
@@ -1304,6 +1310,9 @@
         "failureCode": {
           "const": "PROMPT_TOO_LONG"
         },
+        "unfinished": {
+          "type": "string"
+        },
         "verifiedAt": {
           "type": "number"
         }
@@ -1517,6 +1526,43 @@
         "treasuryDelta"
       ]
     },
+    "LocalCopyProgressEvent": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "LOCAL_COPY_PROGRESS"
+        },
+        "id": {
+          "type": "string"
+        },
+        "step": {
+          "enum": [
+            "looking",
+            "deleting"
+          ]
+        },
+        "files": {
+          "type": "number"
+        },
+        "total": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "number"
+            }
+          ]
+        }
+      },
+      "required": [
+        "type",
+        "id",
+        "step",
+        "files",
+        "total"
+      ]
+    },
     "LocalProject": {
       "type": "object",
       "properties": {
@@ -1559,9 +1605,11 @@
                     "LOCAL_PROJECT_RULES_INVALID",
                     "LOCAL_PROJECT_COPY_FAILED",
                     "LOCAL_PROJECT_DELETE_FAILED",
+                    "LOCAL_PROJECT_REMOVAL_STOPPED",
                     "LOCAL_FOLDER_MISSING",
                     "LOCAL_FOLDER_IS_GIT",
-                    "LOCAL_FOLDER_UNREADABLE"
+                    "LOCAL_FOLDER_UNREADABLE",
+                    "GIT_NOT_RESPONDING"
                   ]
                 },
                 "message": {
@@ -2463,6 +2511,9 @@
           "items": {
             "$ref": "#/$defs/OrgDiagnostic"
           }
+        },
+        "switchedOff": {
+          "$ref": "#/$defs/OrgSwitchedOff"
         }
       },
       "required": [
@@ -2474,6 +2525,31 @@
         "departments",
         "members",
         "diagnostics"
+      ]
+    },
+    "OrgSwitchedOff": {
+      "type": "object",
+      "properties": {
+        "at": {
+          "type": "number"
+        },
+        "repaired": {
+          "type": "boolean"
+        },
+        "rulesLost": {
+          "type": "array",
+          "items": {
+            "enum": [
+              "subtreeDispatch",
+              "reviewerOutranks"
+            ]
+          }
+        }
+      },
+      "required": [
+        "at",
+        "repaired",
+        "rulesLost"
       ]
     },
     "OwnedItem": {
@@ -3316,12 +3392,12 @@
                   "items": {
                     "enum": [
                       1,
+                      7,
                       2,
                       3,
                       4,
                       5,
-                      6,
-                      7
+                      6
                     ]
                   }
                 },
@@ -4074,6 +4150,17 @@
         },
         "catchphrase": {
           "type": "string"
+        },
+        "aid": {
+          "enum": [
+            "wheelchair-blue",
+            "wheelchair-coral",
+            "wheelchair-power",
+            "cane",
+            "white-cane",
+            "crutch",
+            "hearing-aid"
+          ]
         },
         "habit": {
           "type": "string"

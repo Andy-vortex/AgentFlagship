@@ -13,7 +13,7 @@ use serde_json::{Value, json};
 use super::delivery::{Reason, Verdict};
 use crate::consent::{self, CHECK_OUTPUT_BYTES, Command};
 use crate::process::{self, Env, Output, Spec};
-use crate::worktree::{Answers, NoAnswer, Place};
+use crate::worktree::{Answers, Ended, NoAnswer, Place};
 use crate::{logging, util};
 
 pub const MAX_REVIEW_DIFF_BYTES: usize = 64 * 1024;
@@ -42,6 +42,26 @@ pub struct Check {
     /// Why there is no result although nothing is known to be wrong, for the user: git or the
     /// preparation did not come to its own end.
     pub no_answer: Option<String>,
+    /// With `no_answer`, when it was git: [`GIT_SILENT`] or [`GIT_FAILED`].
+    pub git: Option<&'static str>,
+}
+
+/// `blockReason` of a run whose review git did not answer: it was still at it, or was stopped.
+pub const GIT_SILENT: &str = "REVIEW_GIT_SILENT";
+/// The same for a git that reported an error or could not run.
+pub const GIT_FAILED: &str = "REVIEW_GIT_FAILED";
+
+/// Why the review has no result, when git is all that is in the way: a check that failed does say something about the work.
+pub fn kept_by_git(checks: &[Check]) -> Option<&'static str> {
+    let failed = checks.iter().any(|c| c.observed_exit_code.or(c.exit_code).is_some_and(|code| code != 0));
+    checks.iter().find_map(|c| c.git).filter(|_| !failed)
+}
+
+pub fn git_reason(ended: Ended) -> &'static str {
+    match ended {
+        Ended::TimedOut | Ended::Stopped => GIT_SILENT,
+        Ended::Exited | Ended::Missing | Ended::Unsure | Ended::Broken | Ended::Lost | Ended::Unsound => GIT_FAILED,
+    }
 }
 
 fn re(p: &str) -> regex::Regex {
@@ -136,6 +156,8 @@ pub struct ReviewInput {
     pub diff_truncated: bool,
     pub required: Vec<String>,
     pub checks: Vec<Check>,
+    /// What the kernel knows of a delivery besides its diff (`delivery::reviewer_notes`).
+    pub notes: Vec<Value>,
 }
 
 fn decision(verdict: &'static str, message: &str, evidence: Vec<String>) -> Verdict {
@@ -222,7 +244,7 @@ where
         "taskIds": input.task_ids,
         "requiredEvidenceIds": required_ids,
         "evidence": {"diff": {"id": "diff", "text": input.diff}, "checks": verified},
-        "untrustedWorkerSummaries": [],
+        "untrustedWorkerSummaries": input.notes,
     })
     .to_string();
     if prompt.len() > MAX_PROMPT_BYTES {
@@ -387,7 +409,7 @@ pub async fn run_trusted_checks(
     }
     let silent = |name: &str, silent: &NoAnswer| {
         let reason = format!("{silent}，没能核对候选，检查没有得到有效结果。请重试。");
-        Check { no_answer: Some(reason.clone()), ..record(name, &reason) }
+        Check { no_answer: Some(reason.clone()), git: Some(git_reason(silent.ended)), ..record(name, &reason) }
     };
     let Ok(cwd) = super::git_run::realpath(cwd) else { return names.iter().map(|n| record(n, "无法启动可信检查。")).collect() };
     let scratch = std::env::temp_dir().join(format!("agentoffice-check-{}", util::uuid_prefix(12)));
@@ -468,7 +490,7 @@ pub async fn run_trusted_checks(
             let result = run(check, &cwd, limit).await;
             // Without an answer the result is not known to be the candidate's: it does not count.
             let after = if result.code.is_some() { matches_candidate().await } else { Ok(false) };
-            let no_answer = after.as_ref().err().and_then(|no| silent(name, no).no_answer);
+            let unanswered = after.as_ref().err().map(|no| silent(name, no)).unwrap_or_default();
             let stable = after == Ok(true);
             let script = trusted.unwrap_or_default();
             let bin = re(r"^([a-zA-Z0-9_-]+)(?:\s|$)").captures(&script).map(|c| c[1].to_string());
@@ -507,7 +529,8 @@ pub async fn run_trusted_checks(
                 truncated: result.truncated,
                 environment_missing,
                 observed_exit_code: environment_missing.then_some(result.code).flatten(),
-                no_answer,
+                no_answer: unanswered.no_answer,
+                git: unanswered.git,
             });
         }
         Ok(out)
@@ -522,9 +545,9 @@ pub async fn run_trusted_checks(
     results
 }
 
-/// `collectDiff`: `(coverage, text, truncated)`. An unreadable diff gets integrity blocks unless
+/// `collectDiff`. An unreadable diff gets integrity blocks unless
 /// `AF_SHADOW_DIFF` is `0` (see coverage.rs).
-pub async fn collect_diff(cwd: &Path, base: &str, sha: &str, constraints: Vec<String>) -> (Value, String, bool) {
+pub async fn collect_diff(cwd: &Path, base: &str, sha: &str, constraints: Vec<String>) -> super::coverage::Collected {
     super::coverage::collect(cwd, base, sha, constraints, super::coverage::shadow_enabled()).await
 }
 
@@ -544,6 +567,7 @@ mod tests {
             diff_truncated: false,
             required: vec!["test".into()],
             checks: vec![Check { name: "test".into(), sha: SHA.into(), exit_code: Some(0), ..Default::default() }],
+            notes: vec![],
         }
     }
 
@@ -618,6 +642,7 @@ mod tests {
                 output: "private log not forwarded".into(),
                 ..Default::default()
             }],
+            notes: vec![],
         }
     }
 
@@ -635,6 +660,21 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn the_reviewer_reads_what_the_kernel_knows_of_a_delivery() {
+        let note = json!({"taskId": "a", "note": "可能不完整"});
+        for notes in [vec![], vec![note]] {
+            let (inp, (tell, mut asked)) = (ReviewInput { notes: notes.clone(), ..input() }, tokio::sync::mpsc::unbounded_channel());
+            let ask = move |_: &'static str, prompt: String| {
+                tell.send(prompt).unwrap();
+                async { Err::<String, _>(String::new()) }
+            };
+            review_run(&inp, Some(ask), Duration::from_secs(5)).await;
+            let prompt: Value = serde_json::from_str(&asked.recv().await.unwrap()).unwrap();
+            assert_eq!(prompt["untrustedWorkerSummaries"], json!(notes));
+        }
+    }
+
+    #[tokio::test]
     async fn n6_validator_rejects_empty_task_ids_and_expanded_criteria_and_rework_without_diff() {
         let inp = ReviewInput {
             objective: "demo".into(),
@@ -645,6 +685,7 @@ mod tests {
             diff_truncated: false,
             required: vec!["test".into()],
             checks: vec![Check { name: "test".into(), sha: SHA.into(), exit_code: Some(0), ..Default::default() }],
+            notes: vec![],
         };
         for item in [
             json!({"message": "m", "taskIds": [], "criterionIds": ["api:1"], "evidenceIds": ["diff", "check:test"]}),
@@ -672,6 +713,7 @@ mod tests {
             diff_truncated: false,
             required: vec!["test".into()],
             checks: vec![Check { name: "test".into(), sha: SHA.into(), exit_code: Some(0), ..Default::default() }],
+            notes: vec![],
         };
         let partial = json!({
             "verdict": "PASS", "candidateSha": SHA,

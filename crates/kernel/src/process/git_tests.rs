@@ -151,7 +151,8 @@ async fn helper_entry() {
     let sha = git(&dir, &["rev-parse", "HEAD"]).await;
     assert_eq!(git(&dir, &["ls-files"]).await, "a.txt\nb.txt");
     // The reviewer's diff has its own git call.
-    let (coverage, text, _) = crate::orchestrator::coverage::collect(&dir, &base, &sha, vec![], true).await;
+    let crate::orchestrator::coverage::Collected { coverage, text, .. } =
+        crate::orchestrator::coverage::collect(&dir, &base, &sha, vec![], true).await;
     assert!(text.contains("+two") && coverage["bytes"] == text.len(), "{coverage}");
 
     let deleted = worktree::delete_branch(&dir, "victim", None, GIT_TIME_LIMIT).await;

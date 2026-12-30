@@ -16,7 +16,7 @@ import {
   type Node,
   type NodeProps,
 } from '@xyflow/react';
-import { Crown, Maximize2, RotateCcw } from 'lucide-react';
+import { CircleHelp, Crown, Maximize2, RotateCcw } from 'lucide-react';
 import type { AgentInfo } from '@agent-office/shared';
 import { type ResolvedTheme, useOfficeStore } from '../store/useOfficeStore';
 import { getPlanStatusMeta } from '../utils/format';
@@ -27,13 +27,18 @@ import {
   getUsageVisualTone,
   resolveAgentQuota,
 } from '../utils/modelQuota';
+import { memberNow, memberThen, threadNow, type MemberTone } from '../utils/memberState';
+import { PastRound, RECEIPTS_UNREAD, RunNotKnown, THEN } from './PastRound';
+import { receiptsUnread } from '../store/recoverySlice';
+import { useSignals } from './useSignals';
 import { flowEdge, flowSummary } from '../utils/flowEvents';
 import { stateNamed, type ShownStatus } from '../utils/shownStatus';
 import { computeFlow2DLayout } from '../utils/flowLayout';
-import { groupThreadsIntoRuns } from '../utils/threadBatches';
+import { groupThreadsIntoRuns, newestRun, pastRun, unplacedAmong } from '../utils/threadBatches';
+import { ToneSign } from './MemberToneMark';
 import { AgentTaskNode, type AgentTaskFlowNode } from './AgentTaskNode';
 import { RecoveryPanel } from './RecoveryPanel';
-import { flowPlanStatusLabel, UI_TERMS } from './uiNames';
+import { BEFORE, flowLeaderLabel, flowLeaderThen, UI_TERMS } from './uiNames';
 import { useMemberNames } from '../world/hooks';
 
 interface SupervisorNodeData {
@@ -44,8 +49,9 @@ interface SupervisorNodeData {
   usedTokensText: string;
   usageColor: string;
   planStatusLabel: string;
-  planStatusShort: string;
-  planStatusColor: string;
+  /** What the leader is at, as everywhere else (utils/memberState.ts). */
+  tone: MemberTone;
+  statusShort: string;
   [key: string]: unknown;
 }
 
@@ -57,7 +63,7 @@ const SupervisorNodeComponent: React.FC<NodeProps<SupervisorFlowNode>> = ({ data
 
   return (
     <div
-      title={`${data.displayName} · ${data.planStatusLabel}\n模型：${data.modelName} · ${data.usedTokensText}`}
+      title={`${data.displayName} · ${data.statusShort}\n方案：${data.planStatusLabel}\n模型：${data.modelName} · ${data.usedTokensText}`}
       className="w-[196px] min-h-[76px] bg-ao-surface border border-ao-hairline rounded-xl px-3 py-2 flex items-center gap-2 select-none shadow-ao-card"
     >
       <div
@@ -92,14 +98,10 @@ const SupervisorNodeComponent: React.FC<NodeProps<SupervisorFlowNode>> = ({ data
           <span
             data-testid="supervisor-node-status"
             className="inline-flex items-center gap-1 shrink-0 text-ao-caption text-ao-secondary"
-            title={data.planStatusLabel}
+            title={`方案：${data.planStatusLabel}`}
           >
-            <span
-              className="w-2 h-2 rounded-full shrink-0"
-              style={{ backgroundColor: data.planStatusColor }}
-              aria-hidden="true"
-            />
-            <span>{data.planStatusShort}</span>
+            <ToneSign tone={data.tone} />
+            <span>{data.statusShort}</span>
           </span>
         </div>
         <div
@@ -122,6 +124,8 @@ interface DispatchEdgeData {
   status?: ShownStatus;
   attempt?: number;
   reworkReason?: string;
+  /** Without the kernel nothing is known to run: nothing moves. */
+  live?: boolean;
   brandColor: string;
   theme: ResolvedTheme;
   [key: string]: unknown;
@@ -159,8 +163,9 @@ const DispatchEdgeComponent: React.FC<EdgeProps<DispatchFlowEdge>> = ({
   const brandColor = data?.brandColor ?? '#10B981';
   const isLight = data?.theme === 'light';
 
-  const isForwardStreaming = !data?.handoff && (status === 'DISPATCHING' || status === 'RUNNING');
-  const isReverseReturn = !data?.handoff && status === 'REVIEWING';
+  const moves = !data?.handoff && data?.live !== false;
+  const isForwardStreaming = moves && (status === 'DISPATCHING' || status === 'RUNNING');
+  const isReverseReturn = moves && status === 'REVIEWING';
   const isReworking = !data?.handoff && status === 'REWORKING';
   const showReworkDetail =
     isReworking || (!data?.handoff && attempt > 1 && status === 'FAILED' && Boolean(reworkReason));
@@ -343,6 +348,7 @@ const Flow2DInner: React.FC = () => {
   const ptyBuffers = useOfficeStore((s) => s.ptyBuffers);
   const selectedThreadId = useOfficeStore((s) => s.selectedThreadId);
   const deliveries = useOfficeStore(s => s.deliveries);
+  const unread = useOfficeStore(receiptsUnread);
   const selectedRunId = useOfficeStore((s) => s.selectedRunId);
   const resolvedTheme = useOfficeStore((s) => s.resolvedTheme);
   const selectThread = useOfficeStore((s) => s.selectThread);
@@ -356,14 +362,18 @@ const Flow2DInner: React.FC = () => {
   const visibleThreads = useMemo(() => {
     if (threads.length === 0) return [];
     if (selectedRunId === 'all') return threads;
-    if (selectedRunId === 'latest') {
-      return runBatches[0]?.threads ?? [];
-    }
-    return runBatches.find((b) => b.runId === selectedRunId)?.threads ?? runBatches[0]?.threads ?? [];
+    return (selectedRunId !== 'latest' && runBatches.find((b) => b.runId === selectedRunId)?.threads) || newestRun(threads);
   }, [runBatches, selectedRunId, threads]);
 
   const events = useOfficeStore(s => s.flowEvents);
-  const summary = useMemo(() => flowSummary(visibleThreads, events), [visibleThreads, events]);
+  // One older run is looked at: everything in the chart is what it came to then. Of all of them, only the newest is now.
+  const past = pastRun(runBatches, selectedRunId);
+  // What can be chosen: a task whose run is not known yet is in none of them.
+  const known = runBatches.filter((b) => b.index !== null);
+  const place = unplacedAmong(threads);
+  const connected = useOfficeStore((s) => s.wsStatus === 'connected');
+  const signals = useSignals();
+  const summary = useMemo(() => flowSummary(visibleThreads, events, signals), [visibleThreads, events, signals]);
   const agentMap = useMemo(() => {
     const map = new Map<string, AgentInfo>();
     agents.forEach((a) => map.set(a.id, a));
@@ -397,10 +407,10 @@ const Flow2DInner: React.FC = () => {
     const planStatus = activeSession?.planStatus ?? 'IDLE';
     const planMeta = getPlanStatusMeta(planStatus);
     const supUsedTokens = supervisorQuota?.usedTokens;
-    const supIsBusy =
-      planStatus === 'PLANNING' ||
-      planStatus === 'EXECUTING';
-    const supTone = getUsageVisualTone(supUsedTokens, supIsBusy);
+    const now = past ? memberThen(supervisor?.id, past.threads, signals)
+      : memberNow({ agent: supervisor, isLeader: true, threads: newestRun(threads), agents, planStatus, signals });
+    const before = connected ? '' : BEFORE;
+    const supTone = getUsageVisualTone(supUsedTokens, connected && now.tone === 'working');
 
     const supNode: SupervisorFlowNode = {
       id: 'supervisor-hub',
@@ -416,19 +426,24 @@ const Flow2DInner: React.FC = () => {
         usedTokensText: supUsedTokens === undefined ? '暂无用量' : `${supervisor?.quota ? '已用' : '约'} ${formatUsedTokensLabel(supUsedTokens)}`,
         usageColor: supTone.color,
         planStatusLabel: planMeta.label,
-        planStatusShort: flowPlanStatusLabel(planStatus),
-        planStatusColor: planMeta.color,
+        tone: !connected ? 'idle' : !past && now.tone === 'idle' && planStatus === 'COMPLETED' ? 'done' : now.tone,
+        statusShort: before + (past ? THEN + flowLeaderThen(now) : flowLeaderLabel(now, planStatus)),
       },
     };
 
     const taskNodes: AgentTaskFlowNode[] = visibleThreads.map((thread) => {
       const agentObj = agentMap.get(thread.agentId);
+      const older = past ?? pastRun(runBatches, runBatches.find((b) => b.threads.includes(thread))?.runId);
       return {
         id: thread.id,
         type: 'threadNode',
         position: { x: 0, y: 0 },
         data: {
           thread,
+          now: threadNow(thread, signals),
+          live: connected,
+          // Among all runs it says which one.
+          asOf: before + (past ? THEN : older ? `第 ${older.index} 轮：` : ''),
           agentKind: agentObj?.kind,
           displayName: nameOf(thread.agentId).name || thread.agentName,
           selected: thread.id === selectedThreadId,
@@ -447,6 +462,7 @@ const Flow2DInner: React.FC = () => {
         data: {
           threadId: thread.id,
           ...flowEdge(thread),
+          live: connected,
           attempt: thread.attempt,
           reworkReason: thread.reworkReason,
           brandColor: cliTheme.brandColor,
@@ -478,6 +494,12 @@ const Flow2DInner: React.FC = () => {
     supervisorQuota?.modelId,
     supervisorQuota?.usedTokens,
     visibleThreads,
+    runBatches,
+    threads,
+    past,
+    connected,
+    agents,
+    signals,
     selectedThreadId,
     resolvedTheme,
     agentMap,
@@ -524,12 +546,13 @@ const Flow2DInner: React.FC = () => {
 
   return (
     <div ref={containerRef} className="w-full h-full relative bg-ao-canvas">
-      <RecoveryPanel flow runId={selectedRunId === 'latest' ? runBatches[0]?.runId : selectedRunId} />
+      <RecoveryPanel flow runId={selectedRunId === 'latest' ? known[0]?.runId : selectedRunId} />
       {/* 仅在存在多轮历史任务时展示轻量轮次切换控件 */}
-      {runBatches.length > 1 && (
-        <div
+      {(known.length > 1 || place) && (
+        <div className="absolute left-3 top-3 z-10 flex flex-col items-start gap-1">
+        {known.length > 0 && <div
           data-testid="flow-run-selector"
-          className="pointer-events-auto absolute left-3 top-3 z-10 px-2 py-1 rounded-md ao-glass flex items-center gap-1 text-ao-caption font-mono-tabular text-ao-secondary"
+          className="pointer-events-auto px-2 py-1 rounded-md ao-glass flex items-center gap-1 text-ao-caption font-mono-tabular text-ao-secondary"
         >
           <button
             type="button"
@@ -541,7 +564,7 @@ const Flow2DInner: React.FC = () => {
                 : 'text-ao-secondary hover:text-ao-primary hover:bg-ao-hover'
             }`}
           >
-            当前轮次 ({runBatches[0]?.threads.length ?? 0})
+            {place ? '眼下' : '当前轮次'} ({newestRun(threads).length})
           </button>
 
           <select
@@ -556,9 +579,9 @@ const Flow2DInner: React.FC = () => {
             className="h-6 px-1 rounded-md bg-ao-surface border border-ao-hairline text-ao-caption text-ao-secondary outline-none cursor-pointer max-w-[130px]"
           >
             <option value="" disabled>
-              历史轮次 ({runBatches.length})
+              历史轮次 ({known.length})
             </option>
-            {runBatches.map((b) => (
+            {known.map((b) => (
               <option key={b.runId} value={b.runId}>
                 {b.label} · {b.threads.length} 项
               </option>
@@ -577,12 +600,16 @@ const Flow2DInner: React.FC = () => {
           >
             全部 ({threads.length})
           </button>
+        </div>}
+        {place && <RunNotKnown place={place} className="px-2 py-1 rounded-md ao-glass" />}
+        {past && <PastRound index={past.index} back className="px-2 py-1 rounded-md ao-glass" />}
         </div>
       )}
 
       {visibleThreads.length > 0 && (
         <div data-testid="flow-run-summary" role="status" className="absolute bottom-2 left-3 right-3 z-10 flex gap-3 items-center overflow-x-auto whitespace-nowrap text-ao-caption text-ao-secondary ao-glass rounded-md px-2 py-1 w-fit max-w-[94%]">
-          <span>任务 {summary.total} · 运行实例 {summary.running} · 执行成员 {summary.members}{summary.paused > 0 && ` · ${stateNamed('PAUSED').list} ${summary.paused}`}{summary.partly && ` · ${summary.partly.list} ${summary.partly.count}`} · 等待 {summary.waiting}{summary.handoffs.length > 0 && ` · 交接链路 ${summary.handoffs.length}`}</span>
+          <span>{!connected && BEFORE}任务 {summary.total} · 运行实例 {summary.running} · 执行成员 {summary.members}{summary.paused > 0 && ` · ${stateNamed('PAUSED').list} ${summary.paused}`}{summary.partly && ` · ${summary.partly.list} ${summary.partly.count}`} · 等待 {summary.waiting}{summary.handoffs.length > 0 && ` · 交接链路 ${summary.handoffs.length}`}</span>
+          {unread && <span data-testid="receipts-unread" className="inline-flex items-center gap-1"><CircleHelp className="w-3 h-3 shrink-0" aria-hidden="true" />{RECEIPTS_UNREAD[unread]}</span>}
           {deliveries.filter(d => visibleThreads.some(t => t.runId === d.runId)).map(d =>
             <span key={d.runId}>回传 {d.completed}/{d.total} · {d.integration === 'pending' ? '验收通过，待合入' :
               d.integration === 'merged' ? '已合入' : d.integration === 'unknown' ? '没能核对有没有合入' : d.review === 'rework' ? '需返工' :

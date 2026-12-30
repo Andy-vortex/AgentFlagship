@@ -107,6 +107,12 @@ impl Process {
         unsafe { WaitForSingleObject(self.raw(), 0) == WAIT_TIMEOUT }
     }
 
+    /// Whether the process has definitely exited (`WAIT_OBJECT_0`). A handle without `SYNCHRONIZE`
+    /// (`WAIT_FAILED`) returns `false`: unreadable state is not treated as exited.
+    pub(crate) fn has_exited(&self) -> bool {
+        self.wait(Duration::ZERO)
+    }
+
     /// Waits up to `limit` for the process to exit; `true` once it has.
     pub fn wait(&self, limit: Duration) -> bool {
         let ms = u32::try_from(limit.as_millis()).unwrap_or(INFINITE - 1).min(INFINITE - 1);

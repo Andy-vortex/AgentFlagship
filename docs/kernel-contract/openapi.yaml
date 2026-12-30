@@ -528,6 +528,90 @@ paths:
           $ref: "#/components/responses/Forbidden"
         "500":
           $ref: "#/components/responses/InternalError"
+  "/api/local-projects/leftovers":
+    get:
+      operationId: "getApiLocalProjectsLeftovers"
+      x-kernel: "rust-only"
+      x-source: "packages/shared/src/local-projects.ts"
+      description: "Internal copies no project uses any more, and those the user had deleted. Which are there is looked at now; what is in them, by the last check: at the start that first saw one, or when the user wanted to delete it. Nothing deletes one but the user."
+      responses:
+        "200":
+          description: "Success"
+          content:
+            "application/json":
+              schema:
+                $ref: "#/components/schemas/LocalLeftovers"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "500":
+          $ref: "#/components/responses/InternalError"
+  "/api/local-projects/leftovers/{name}":
+    delete:
+      operationId: "deleteApiLocalProjectsLeftoversName"
+      x-kernel: "rust-only"
+      x-source: "packages/shared/src/local-projects.ts"
+      x-events:
+        - "LOCAL_COPY_PROGRESS"
+      description: "Deletes one copy no project uses, by the user's own decision. The first request never does: it is refused with what is in the copy (LOCAL_PROJECT_UNMERGED, `check`), and only its digest, sent back as `seen`, deletes. The same for one whose deletion stopped in the middle (state half): what was agreed to then is over, and the check is of what is left. Refused for the copy of a project. Refused as well (LOCAL_PROJECT_IN_USE, the message names what and where) while anything in it cannot be read, since then nobody can tell whether it changed. The look can be stopped with POST /api/local-projects/{id}/cancel (LOCAL_PROJECT_CANCELLED: nothing was deleted)."
+      parameters:
+        - name: "name"
+          in: "path"
+          required: true
+          schema:
+            type: "string"
+        - name: "seen"
+          in: "query"
+          required: false
+          description: "The digest of the LocalCopyCheck the user agreed to. The copy is looked through again, and what is different is refused with a new one."
+          schema:
+            type: "string"
+      responses:
+        "200":
+          description: "Success"
+          content:
+            "application/json":
+              schema:
+                type: "object"
+                properties:
+                  ok:
+                    const: true
+                required:
+                  - "ok"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          description: "404 Error"
+          content:
+            "application/json":
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/ApiErrorResponse"
+                x-codes:
+                  - "LOCAL_PROJECT_NOT_FOUND"
+        "409":
+          description: "409 Error"
+          content:
+            "application/json":
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/ApiErrorResponse"
+                properties:
+                  check:
+                    $ref: "#/components/schemas/LocalCopyCheck"
+                  details:
+                    type: "string"
+                    description: "What the system said, not for everyone."
+                x-codes:
+                  - "LOCAL_PROJECT_IN_USE"
+                  - "LOCAL_PROJECT_UNMERGED"
+                  - "LOCAL_PROJECT_DELETE_FAILED"
+                  - "LOCAL_PROJECT_CANCELLED"
+        "500":
+          $ref: "#/components/responses/InternalError"
   "/api/local-projects/{id}":
     get:
       operationId: "getApiLocalProjectsId"
@@ -627,17 +711,18 @@ paths:
       x-source: "packages/shared/src/local-projects.ts"
       x-events:
         - "LOCAL_PROJECT_UPDATED"
-      description: "Deletes the internal copy and the record. The user's folder is not touched."
+        - "LOCAL_COPY_PROGRESS"
+      description: "Deletes the internal copy and the record. The user's folder is not touched. The first request never does: as for a copy no project uses, it is refused with what is in the copy, and only the digest of that, sent back as `seen`, deletes. A copy that did not get its name back from an earlier try is found under the one it has. Refused while anything in the copy cannot be read; the look can be stopped with POST /api/local-projects/{id}/cancel."
       parameters:
         - name: "id"
           in: "path"
           required: true
           schema:
             type: "string"
-        - name: "discardUnmerged"
+        - name: "seen"
           in: "query"
           required: false
-          description: "true once the user was told which results were never written back (LOCAL_PROJECT_UNMERGED) and wants to delete anyway."
+          description: "The digest of the LocalCopyCheck the user agreed to. The copy is looked through again, and what is different is refused with a new one."
           schema:
             type: "string"
       responses:
@@ -672,11 +757,18 @@ paths:
               schema:
                 allOf:
                   - $ref: "#/components/schemas/ApiErrorResponse"
+                properties:
+                  check:
+                    $ref: "#/components/schemas/LocalCopyCheck"
+                  details:
+                    type: "string"
+                    description: "What the system said, not for everyone."
                 x-codes:
                   - "LOCAL_PROJECT_BUSY"
                   - "LOCAL_PROJECT_IN_USE"
                   - "LOCAL_PROJECT_DELETE_FAILED"
                   - "LOCAL_PROJECT_UNMERGED"
+                  - "LOCAL_PROJECT_CANCELLED"
         "500":
           $ref: "#/components/responses/InternalError"
   "/api/local-projects/{id}/answer":
@@ -750,7 +842,7 @@ paths:
       x-source: "packages/shared/src/local-projects.ts"
       x-events:
         - "LOCAL_PROJECT_UPDATED"
-      description: "Asks the running import or refresh to stop (between two files; once the copy is being recorded it goes through), or drops the open question. Nothing to cancel is not an error."
+      description: "Asks the running import or refresh to stop (between two files; once the copy is being recorded it goes through), or drops the open question. Nothing to cancel is not an error. Also stops looking through a copy that is to be deleted: that deletion is refused with LOCAL_PROJECT_CANCELLED, and nothing was deleted. For a copy no project uses, `id` is the first twelve characters of its name, and `project` is null. A deletion that has begun is not stopped."
       parameters:
         - name: "id"
           in: "path"
@@ -763,7 +855,7 @@ paths:
           content:
             "application/json":
               schema:
-                $ref: "#/components/schemas/LocalProjectResponse"
+                $ref: "#/components/schemas/CancelLocalProjectResponse"
         "401":
           $ref: "#/components/responses/Unauthorized"
         "403":
@@ -1346,7 +1438,7 @@ paths:
         "403":
           $ref: "#/components/responses/Forbidden"
         "409":
-          description: "The stored organization is damaged and cannot be read. error says where; limits is on while its limits let nobody through, off while nothing is enforced."
+          description: "The stored organization is damaged and cannot be read. error says where; limits is on while its limits let nobody through (then readable says which parts can be read), off while nothing is enforced. With ORG_NEEDS_UNREADABLE the organization itself can be read, and something else the page is made of cannot (the members, their connections, the sessions): error says what and why, with the code of the database, and limits, readable and switchedOff tell the switch all the same."
           content:
             "application/json":
               schema:
@@ -1355,6 +1447,7 @@ paths:
                   - $ref: "#/components/schemas/OrgUnreadable"
                 x-codes:
                   - "ORG_UNREADABLE"
+                  - "ORG_NEEDS_UNREADABLE"
                   - "ORG_NOT_READ"
         "500":
           $ref: "#/components/responses/InternalError"
@@ -1443,8 +1536,10 @@ paths:
                   - "ORG_PAY_NOT_CONFIRMED"
                   - "ORG_NOT_SWITCHED_OFF"
                   - "ORG_SWITCH_DAMAGED"
+                  - "ORG_SWITCH_NOT_REACHED"
                   - "REVISION_CONFLICT"
                   - "ORG_UNREADABLE"
+                  - "ORG_NEEDS_UNREADABLE"
                   - "ORG_NOT_READ"
         "500":
           $ref: "#/components/responses/InternalError"
@@ -1514,7 +1609,7 @@ paths:
         "403":
           $ref: "#/components/responses/Forbidden"
         "409":
-          description: "The stored organization is damaged and cannot be read. error says where; limits is on while its limits let nobody through, off while nothing is enforced."
+          description: "The stored organization is damaged and cannot be read. error says where; limits is on while its limits let nobody through (then readable says which parts can be read), off while nothing is enforced."
           content:
             "application/json":
               schema:
@@ -1562,7 +1657,7 @@ paths:
         "403":
           $ref: "#/components/responses/Forbidden"
         "409":
-          description: "The stored organization is damaged and cannot be read. error says where; limits is on while its limits let nobody through, off while nothing is enforced."
+          description: "The stored organization is damaged and cannot be read. error says where; limits is on while its limits let nobody through (then readable says which parts can be read), off while nothing is enforced."
           content:
             "application/json":
               schema:
@@ -1658,7 +1753,7 @@ paths:
       operationId: "postApiOrgSwitchOff"
       x-kernel: "rust-only"
       x-source: "packages/shared/src/org.ts"
-      description: "The way out of the limits of an organization that cannot be read (409 ORG_UNREADABLE): enforced goes off and nothing else is touched, so the damaged rows stay as they are; a settings row that is missing is written anew with everything off. Takes no body. It also does so for one that can be read while the position of a member is not there any more (POSITION_LOST), as PUT /api/org refuses such an organization whole. Any other is not changed (409 REVISION_CONFLICT) and is switched off by PUT /api/org; while the database is busy (409 ORG_NOT_READ) nothing is written. 204 only when the switch then reads off. Otherwise the limits are as they were: 409 ORG_NOT_SWITCHED_OFF when the database takes no writing at all, 409 ORG_SWITCH_DAMAGED when only the table of the switch takes none. With repair=true, which the user confirms apart, that table is set aside under another name with all that is in it, and a new one says off; where that does not work, nothing is changed and 409 ORG_SWITCH_NOT_MENDED says what is in the way. Sent only when the user confirms it: nothing in the kernel does this by itself, no MCP tool reaches it, and members never get the session token. Sends no event."
+      description: "The way out of the limits of an organization that cannot be read (409 ORG_UNREADABLE): enforced goes off and nothing else is touched, so the damaged rows stay as they are; a settings row that is missing is written anew with everything off. Takes no body. It also does so for one that can be read while the position of a member is not there any more (POSITION_LOST), as PUT /api/org refuses such an organization whole. Any other is not changed (409 REVISION_CONFLICT) and is switched off by PUT /api/org; while the database is busy (409 ORG_NOT_READ) nothing is written. 204 only when the switch then reads off. Otherwise the limits are as they were: 409 ORG_NOT_SWITCHED_OFF when the database takes no writing at all, 409 ORG_SWITCH_DAMAGED when only the table of the switch takes none, 409 ORG_SWITCH_NOT_REACHED when the organization can be read but the list of the members the user added cannot (error says so; repair=true asks for the switch alone). With repair=true, which the user confirms apart, that table is set aside under another name with all that is in it, and a new one says off; where that does not work, nothing is changed and 409 ORG_SWITCH_NOT_MENDED says what is in the way. Sent only when the user confirms it: nothing in the kernel does this by itself, no MCP tool reaches it, and members never get the session token. Sends no event. After repair=true, and when a missing settings row was written anew, switchedOff of the organization tells it until the limits are on again, with the rules that were lost."
       parameters:
         - name: "repair"
           in: "query"
@@ -1696,6 +1791,7 @@ paths:
                   - "ORG_NOT_READ"
                   - "ORG_NOT_SWITCHED_OFF"
                   - "ORG_SWITCH_DAMAGED"
+                  - "ORG_SWITCH_NOT_REACHED"
                   - "ORG_SWITCH_NOT_MENDED"
         "500":
           $ref: "#/components/responses/InternalError"
@@ -1888,6 +1984,75 @@ paths:
                   - $ref: "#/components/schemas/ApiErrorResponse"
                 x-codes:
                   - "INVALID_TEST_REQUEST"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "500":
+          $ref: "#/components/responses/InternalError"
+  "/api/providers/balance-query":
+    get:
+      operationId: "getApiProvidersBalanceQuery"
+      x-kernel: "rust-only"
+      x-source: "crates/kernel/src/provider_routes.rs"
+      description: "Whether the kernel asks OpenRouter, with the user's key, what is left on that key (`GET https://openrouter.ai/api/v1/key`, once for each OpenRouter provider a member uses, by each refresh of the providers; no timer). On until the user switches it off."
+      responses:
+        "200":
+          description: "Success"
+          content:
+            "application/json":
+              schema:
+                type: "object"
+                properties:
+                  enabled:
+                    type: "boolean"
+                required:
+                  - "enabled"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "500":
+          $ref: "#/components/responses/InternalError"
+    put:
+      operationId: "putApiProvidersBalanceQuery"
+      x-kernel: "rust-only"
+      x-source: "crates/kernel/src/provider_routes.rs"
+      x-events:
+        - "AGENTS_UPDATED"
+      description: "Switches the balance query. Off: once this has answered no query is sent any more, and the balances known so far are dropped. On: asked at once."
+      requestBody:
+        required: true
+        content:
+          "application/json":
+            schema:
+              type: "object"
+              properties:
+                enabled:
+                  type: "boolean"
+              required:
+                - "enabled"
+      responses:
+        "200":
+          description: "Success"
+          content:
+            "application/json":
+              schema:
+                type: "object"
+                properties:
+                  enabled:
+                    type: "boolean"
+                required:
+                  - "enabled"
+        "400":
+          description: "400 Error"
+          content:
+            "application/json":
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/ApiErrorResponse"
+                x-codes:
+                  - "INVALID_BALANCE_QUERY"
         "401":
           $ref: "#/components/responses/Unauthorized"
         "403":
@@ -3118,8 +3283,12 @@ paths:
                 properties:
                   session:
                     $ref: "#/components/schemas/SessionDetail"
+                  deleting:
+                    type: "boolean"
+                    description: "A request deletes this conversation right now; it may still be refused"
                 required:
                   - "session"
+                  - "deleting"
         "401":
           $ref: "#/components/responses/Unauthorized"
         "403":
@@ -3131,6 +3300,18 @@ paths:
               schema:
                 allOf:
                   - $ref: "#/components/schemas/ApiErrorResponse"
+                  - type: "object"
+                    properties:
+                      left:
+                        type: "array"
+                        description: "What the list of leftovers has of the members of this conversation, one line of text each: folders that are there still, and registrations that are, or may be"
+                        items:
+                          type: "string"
+                      leftUnsure:
+                        type: "string"
+                        description: "Why `left` may not be all; without it nothing else is left"
+                    required:
+                      - "left"
                 x-codes:
                   - "SESSION_NOT_FOUND"
         "500":
@@ -3204,9 +3385,15 @@ paths:
           required: true
           schema:
             type: "string"
+        - name: "discard"
+          in: "query"
+          required: false
+          description: "The `seen` of a `SESSION_HAS_WORK` answer: agrees to losing exactly what that answer told"
+          schema:
+            type: "string"
       responses:
         "200":
-          description: "Success"
+          description: "Deleted for good, after the work trees of the members were removed one by one. One that could not be seen as a whole or is quarantined is left where it is, and `stays` names it; the log (component `WORKTREE`) and the list `<data>/worktree-leftovers.json` say why. The branches `agentoffice/<thread>` are never deleted here"
           content:
             "application/json":
               schema:
@@ -3214,8 +3401,14 @@ paths:
                 properties:
                   ok:
                     const: true
+                  stays:
+                    type: "array"
+                    description: "What of the members is still there and where, one line of text each; always names the branches"
+                    items:
+                      type: "string"
                 required:
                   - "ok"
+                  - "stays"
         "401":
           $ref: "#/components/responses/Unauthorized"
         "403":
@@ -3229,6 +3422,20 @@ paths:
                   - $ref: "#/components/schemas/ApiErrorResponse"
                 x-codes:
                   - "SESSION_NOT_FOUND"
+        "409":
+          description: "The conversation was not deleted. `SESSION_UNDO_OPEN`: an undo of a write-back in it is not over, and only its result has the way on; `error` names it, and the way out when the folder will not come back. `SESSION_AT_WORK`: a member is at work or a run is not over. `SESSION_BEING_DELETED`: another request deletes it and has not come to its end. `SESSION_FOLDERS_STAY`: nobody can tell what work trees there are, or one that should go cannot (a program uses it, it changed); `error` says which, why, and how many others are gone. That is asked of all of them before the first one goes, so mostly none is. `SESSION_HAS_WORK`: work trees of the members have something nothing else has, or git cannot tell; `members` names it, and only `?discard=<seen>` deletes it. `changed` is true when `discard` was for another list."
+          content:
+            "application/json":
+              schema:
+                anyOf:
+                  - allOf:
+                      - $ref: "#/components/schemas/ApiErrorResponse"
+                    x-codes:
+                      - "SESSION_UNDO_OPEN"
+                      - "SESSION_AT_WORK"
+                      - "SESSION_FOLDERS_STAY"
+                      - "SESSION_BEING_DELETED"
+                  - $ref: "#/components/schemas/SessionHasWork"
         "500":
           $ref: "#/components/responses/InternalError"
   "/api/sessions/{id}/compact":
@@ -3335,7 +3542,7 @@ paths:
       operationId: "postApiSessionsIdDeliveriesRunIdUndo"
       x-kernel: "rust-only"
       x-source: "packages/shared/src/delivery.ts"
-      description: "Takes a write-back out of the user's local folder again. Only the UI sends it, on the user's click; no MCP tool does. A file the user changed since the write-back is left alone and named in writeBack.undo.kept. The internal copy gets a commit of its own on top; its branch never goes back. Asking again after it is done answers duplicate: true. Asked for before the end of the run is recorded, it waits for that, half a minute at most. The revision may be that of any receipt that showed the write-back as it is now."
+      description: "Takes a write-back out of the user's local folder again. Only the UI sends it, on the user's click; no MCP tool does. A file the user changed since the write-back is left alone and named in writeBack.undo.kept. The internal copy gets a commit of its own on top; its branch never goes back. Asking again after it is done answers duplicate: true. Asked for before the end of the run is recorded, it waits for that, half a minute at most. The revision may be that of any receipt that showed the write-back as it is now. With leaveUndo nothing is undone: the user keeps the folder as an undo left it whose record cannot be read."
       parameters:
         - name: "id"
           in: "path"
@@ -5146,6 +5353,7 @@ paths:
                   - $ref: "#/components/schemas/ApiErrorResponse"
                 x-codes:
                   - "WORKSPACE_COMMANDS_CHANGED"
+                  - "WORKSPACE_COMMANDS_DAMAGED"
         "500":
           $ref: "#/components/responses/InternalError"
   "/api/workspace/asset":
@@ -5627,7 +5835,7 @@ paths:
       operationId: "patchApiWorldMembersAgentId"
       x-kernel: "rust-only"
       x-source: "docs/kernel-contract/world-operations.json"
-      description: "Changes the fields present of a member's profile; displayName or characterKey null restores the default, pinnedBadge null takes the badge off. Text fields are stored trimmed and their limits apply after trimming: displayName 1..16 characters, toneText 0..60, catchphrase and habit 0..20, all single line with the same character rules as the world name; every change raises revision by one; tonePreset one of TONE_PRESETS; characterKey null or a catalog item with category character; pinnedBadge null or a member milestone (MILESTONES with scope member) this member has reached, else 400 INVALID_MEMBER_PROFILE. agentId is 1..128 of [A-Za-z0-9._:@-] and must be a current member or one with a profile or wallet."
+      description: "Changes the fields present of a member's profile; displayName or characterKey null restores the default, pinnedBadge null takes the badge off. aid is one of MEMBER_AIDS, a free look only, or null for none; the answer has the field only while the member has one. Text fields are stored trimmed and their limits apply after trimming: displayName 1..16 characters, toneText 0..60, catchphrase and habit 0..20, all single line with the same character rules as the world name; every change raises revision by one; tonePreset one of TONE_PRESETS; characterKey null or a catalog item with category character; pinnedBadge null or a member milestone (MILESTONES with scope member) this member has reached, else 400 INVALID_MEMBER_PROFILE. agentId is 1..128 of [A-Za-z0-9._:@-] and must be a current member or one with a profile or wallet."
       parameters:
         - name: "agentId"
           in: "path"
@@ -6019,6 +6227,65 @@ components:
           type: "string"
         code:
           type: "string"
+    SessionHasWork:
+      type: "object"
+      required:
+        - "error"
+        - "code"
+        - "seen"
+        - "changed"
+        - "members"
+      properties:
+        error:
+          type: "string"
+        code:
+          const: "SESSION_HAS_WORK"
+        seen:
+          type: "string"
+          description: "Digest of what is told here, with the sizes and times of all files behind it"
+        changed:
+          type: "boolean"
+        members:
+          type: "array"
+          items:
+            type: "object"
+            required:
+              - "thread"
+              - "name"
+              - "title"
+              - "path"
+              - "goes"
+              - "unclear"
+              - "stays"
+              - "whole"
+            properties:
+              thread:
+                type: "string"
+                description: "Name of the folder: the thread, or `<thread>-r2` and so on when that was taken"
+              name:
+                type: "string"
+              title:
+                type: "string"
+              path:
+                type: "string"
+              goes:
+                type: "array"
+                description: "Lost with the work tree. When `whole` is false: what was seen of it that is nowhere else; the work tree stays"
+                items:
+                  type: "string"
+              unclear:
+                type: "array"
+                description: "What could not be told. It goes with the work tree too, so there may be more to lose"
+                items:
+                  type: "string"
+              stays:
+                type: "array"
+                description: "Still there afterwards, and where: the branch of the member, and a folder that could not be seen as a whole, which is not deleted"
+                items:
+                  type: "string"
+              whole:
+                type: "boolean"
+                description: "false: not all of it was seen (or it is quarantined and was not looked into), so there may be more that is nowhere else; it is not deleted"
     AgentInfo:
       type: "object"
       properties:
@@ -6699,6 +6966,8 @@ components:
             - "MISSING_DEPENDENCY"
             - "INCOMPLETE_DIFF"
             - "INSUFFICIENT_EVIDENCE"
+            - "REVIEW_GIT_SILENT"
+            - "REVIEW_GIT_FAILED"
             - "REWORK"
             - "TARGET_CHANGED"
             - "TARGET_UNKNOWN"
@@ -6750,6 +7019,11 @@ components:
           type: "boolean"
         attention:
           type: "boolean"
+        unfinished:
+          type: "array"
+          items:
+            type: "string"
+          description: "Tasks whose member stopped at its account's usage limit: their delivery may be half of it."
         mergeLeft:
           const: true
         targetKind:
@@ -7101,6 +7375,9 @@ components:
         failureCode:
           enum:
             - "PROMPT_TOO_LONG"
+        unfinished:
+          type: "string"
+          description: "Only with `PASSED`: the member stopped at its account's usage limit and what it delivered may be half of it. The sentence for the user; such a result is merged or written back by the user's click only."
         verifiedAt:
           type: "number"
       required:
@@ -7427,6 +7704,10 @@ components:
           anyOf:
             - type: "null"
             - type: "string"
+        gitReason:
+          anyOf:
+            - type: "null"
+            - type: "string"
         project:
           anyOf:
             - type: "null"
@@ -7441,6 +7722,7 @@ components:
         - "gitAvailable"
         - "gitState"
         - "gitVersion"
+        - "gitReason"
         - "project"
         - "dataDir"
         - "volume"
@@ -7505,9 +7787,11 @@ components:
                     - "LOCAL_PROJECT_RULES_INVALID"
                     - "LOCAL_PROJECT_COPY_FAILED"
                     - "LOCAL_PROJECT_DELETE_FAILED"
+                    - "LOCAL_PROJECT_REMOVAL_STOPPED"
                     - "LOCAL_FOLDER_MISSING"
                     - "LOCAL_FOLDER_IS_GIT"
                     - "LOCAL_FOLDER_UNREADABLE"
+                    - "GIT_NOT_RESPONDING"
                 message:
                   type: "string"
               required:
@@ -7591,11 +7875,196 @@ components:
             required:
               - "rule"
               - "locked"
+        folder:
+          $ref: "#/components/schemas/LocalProjectFolder"
+        setAside:
+          type: "array"
+          description: "What only the internal copy had when it was brought up to date, moved out of it whole. The latest first."
+          items:
+            type: "object"
+            properties:
+              path:
+                type: "string"
+                description: "The folder it is in now; everything has the place below it that it had in the copy."
+              files:
+                type: "number"
+              names:
+                type: "array"
+                description: "The first few, with `/`."
+                items:
+                  type: "string"
+            required:
+              - "path"
+              - "files"
+              - "names"
       required:
         - "project"
         - "report"
         - "volume"
         - "defaultRules"
+        - "folder"
+        - "setAside"
+    LocalCopyCheck:
+      type: "object"
+      description: "What a refused deletion tells, looked up on the disk right then."
+      properties:
+        digest:
+          type: "string"
+          description: "Of all that was found, with the complete lists; sent back as `seen`."
+        path:
+          type: "string"
+        files:
+          type: "number"
+        bytes:
+          anyOf:
+            - type: "null"
+            - type: "number"
+        found:
+          type: "array"
+          items:
+            $ref: "#/components/schemas/LocalCopyFinding"
+        about:
+          type: "array"
+          items:
+            type: "string"
+        folder:
+          anyOf:
+            - type: "null"
+            - $ref: "#/components/schemas/LocalProjectFolder"
+        changed:
+          type: "boolean"
+          description: "The digest that was sent is of something else."
+      required:
+        - "digest"
+        - "path"
+        - "files"
+        - "bytes"
+        - "found"
+        - "about"
+        - "folder"
+        - "changed"
+    LocalCopyFinding:
+      type: "object"
+      description: "One thing in an internal copy that may be nowhere else, or that could not be found out (kind unknown)."
+      properties:
+        kind:
+          type: "string"
+        text:
+          type: "string"
+        detail:
+          type: "string"
+      required:
+        - "kind"
+        - "text"
+    LocalLeftover:
+      type: "object"
+      description: "An internal copy no project uses any more, as a lost or older database leaves it. Only the user deletes one."
+      properties:
+        name:
+          type: "string"
+        path:
+          type: "string"
+        state:
+          type: "string"
+          enum:
+            - "unchecked"
+            - "checked"
+            - "half"
+            - "renamed"
+        since:
+          anyOf:
+            - type: "null"
+            - type: "number"
+        why:
+          anyOf:
+            - type: "null"
+            - type: "string"
+        found:
+          type: "array"
+          items:
+            $ref: "#/components/schemas/LocalCopyFinding"
+        files:
+          anyOf:
+            - type: "null"
+            - type: "number"
+        bytes:
+          anyOf:
+            - type: "null"
+            - type: "number"
+        checkedAt:
+          anyOf:
+            - type: "null"
+            - type: "number"
+      required:
+        - "name"
+        - "path"
+        - "state"
+        - "since"
+        - "why"
+        - "found"
+        - "files"
+        - "bytes"
+        - "checkedAt"
+    LocalLeftovers:
+      type: "object"
+      properties:
+        checkedAt:
+          anyOf:
+            - type: "null"
+            - type: "number"
+        problem:
+          anyOf:
+            - type: "null"
+            - type: "string"
+        copies:
+          type: "array"
+          items:
+            $ref: "#/components/schemas/LocalLeftover"
+        cleared:
+          type: "array"
+          items:
+            type: "object"
+            properties:
+              path:
+                type: "string"
+              bytes:
+                anyOf:
+                  - type: "null"
+                  - type: "number"
+              why:
+                type: "string"
+              at:
+                type: "number"
+            required:
+              - "path"
+              - "bytes"
+              - "why"
+              - "at"
+      required:
+        - "checkedAt"
+        - "problem"
+        - "copies"
+        - "cleared"
+    LocalProjectFolder:
+      type: "object"
+      description: "Where the user's folder is, looked at when the detail is asked for. A folder that was moved, renamed or deleted cannot be told apart (notThere), and one on a disk that is not connected is diskAway."
+      properties:
+        state:
+          type: "string"
+          enum:
+            - "there"
+            - "diskAway"
+            - "notThere"
+            - "replaced"
+            - "unreadable"
+            - "noAnswer"
+        message:
+          anyOf:
+            - type: "null"
+            - type: "string"
+      required:
+        - "state"
+        - "message"
     LocalProjectProgress:
       type: "object"
       properties:
@@ -7710,6 +8179,15 @@ components:
       properties:
         project:
           $ref: "#/components/schemas/LocalProject"
+      required:
+        - "project"
+    CancelLocalProjectResponse:
+      type: "object"
+      properties:
+        project:
+          anyOf:
+            - type: "null"
+            - $ref: "#/components/schemas/LocalProject"
       required:
         - "project"
     LocalProjectsResponse:
@@ -8284,12 +8762,54 @@ components:
         - "sortOrder"
     OrgUnreadable:
       type: "object"
-      description: "With code ORG_UNREADABLE only."
+      description: "With code ORG_UNREADABLE or ORG_NEEDS_UNREADABLE only."
       properties:
         limits:
           enum:
             - "on"
             - "off"
+        readable:
+          $ref: "#/components/schemas/OrgReadable"
+        switchedOff:
+          $ref: "#/components/schemas/OrgSwitchedOff"
+    OrgReadable:
+      type: "object"
+      description: "With limits on only: which parts can be read, each by itself."
+      properties:
+        switch:
+          type: "boolean"
+        rules:
+          type: "boolean"
+        positions:
+          type: "boolean"
+        departments:
+          type: "boolean"
+        members:
+          type: "boolean"
+      required:
+        - "switch"
+        - "rules"
+        - "positions"
+        - "departments"
+        - "members"
+    OrgSwitchedOff:
+      type: "object"
+      description: "The limits are off because the user switched them off while the stored organization was damaged. rulesLost: the rules that could not be read then and were stored as off."
+      properties:
+        at:
+          type: "number"
+        repaired:
+          type: "boolean"
+        rulesLost:
+          type: "array"
+          items:
+            enum:
+              - "subtreeDispatch"
+              - "reviewerOutranks"
+      required:
+        - "at"
+        - "repaired"
+        - "rulesLost"
     OrgDiagnostic:
       type: "object"
       properties:
@@ -8881,6 +9401,8 @@ components:
           type: "array"
           items:
             $ref: "#/components/schemas/OrgDiagnostic"
+        switchedOff:
+          $ref: "#/components/schemas/OrgSwitchedOff"
       required:
         - "enforced"
         - "rules"
@@ -9983,6 +10505,22 @@ components:
         shown:
           type: "string"
           description: "Only for a result that can be written into the user's folder or a run that can go on: the digest a `publish`, `overwrite` or `resume` brings back."
+        unfinished:
+          type: "string"
+          description: "Only when a member stopped at its account's usage limit: what the user has to read before `publish` or `overwrite`, as the result may be half of it. Also part of `reason`."
+        continues:
+          type: "object"
+          description: "Only while `resume` would go on from a delivery that a usage limit cut short: the tasks it does again from the candidate as it is (the others are kept), and the digest that `resume` then brings back in place of the outer `shown`. Each of them is started at most once and the result is reviewed once; nothing is started again by itself. It ends with a new delivery that passed its review, or the run is what it was before (`expectedSha`, the review, the actions) but for the tries used, and the entry's `reason` names where the new changes are, and why when the candidate could not take them; only the user's own stop, of the run or of one of its tasks, ends the run, and its message names where the delivery of before and the new changes are. A member that ends well and changes nothing leaves the delivery as it was, and `unfinished` then says that. Absent when a task has no tries left."
+          properties:
+            tasks:
+              type: "array"
+              items:
+                type: "string"
+            shown:
+              type: "string"
+          required:
+            - "tasks"
+            - "shown"
       required:
         - "sessionId"
         - "workspace"
@@ -10018,7 +10556,7 @@ components:
           type: "string"
         shown:
           type: "string"
-          description: "Required with `resume`, and with `publish` and `overwrite` when the project is a local folder: `RecoveryPreview.shown`, brought back untouched. Required with `reassign`: `shown` of the alternative the user chose."
+          description: "Required with `resume`, and with `publish` and `overwrite` when the project is a local folder: `RecoveryPreview.shown` (`continues.shown` for a `resume` where there is one), brought back untouched. Required with `reassign`: `shown` of the alternative the user chose."
       required:
         - "action"
         - "revision"
@@ -10111,6 +10649,13 @@ components:
           type: "number"
         remaining:
           type: "number"
+        remainingRange:
+          type: "array"
+          items:
+            type: "number"
+          minItems: 2
+          maxItems: 2
+          description: "Only where it is not known how often the task can still be started: how often when every member breaks off, and when none does. Without it `remaining` is the number."
         sha:
           type: "string"
         files:
@@ -11321,6 +11866,9 @@ components:
           type: "number"
         writeBackId:
           type: "string"
+        leaveUndo:
+          type: "string"
+          description: "Undo nothing: keep the folder as it is. The id of the undo with mayLeave that the user was shown."
       required:
         - "revision"
         - "writeBackId"
@@ -11385,6 +11933,16 @@ components:
           type: "string"
         catchphrase:
           type: "string"
+        aid:
+          enum:
+            - null
+            - "wheelchair-blue"
+            - "wheelchair-coral"
+            - "wheelchair-power"
+            - "cane"
+            - "white-cane"
+            - "crutch"
+            - "hearing-aid"
         pinnedBadge:
           anyOf:
             - type: "null"
@@ -11861,6 +12419,15 @@ components:
           type: "string"
         catchphrase:
           type: "string"
+        aid:
+          enum:
+            - "wheelchair-blue"
+            - "wheelchair-coral"
+            - "wheelchair-power"
+            - "cane"
+            - "white-cane"
+            - "crutch"
+            - "hearing-aid"
         habit:
           type: "string"
         equipment:
@@ -12087,6 +12654,9 @@ components:
           description: "With `unfinished`: files that may have a member's content, wholly or in part, and are not put back yet."
           items:
             type: "string"
+        unconfirmed:
+          type: "boolean"
+          description: "With `unfinished`: not known to have stopped halfway; its end could not be confirmed or read, as the message says."
         rescued:
           type: "array"
           description: "Full paths of copies of what had to make room meanwhile."
@@ -12119,6 +12689,12 @@ components:
                   type: "array"
                   items:
                     type: "string"
+                mayLeave:
+                  type: "boolean"
+                  description: "It stopped in the middle, its record cannot be read and it could not be done again; the message says what every file is now, and the user may keep the folder like that (leaveUndo)."
+                left:
+                  type: "boolean"
+                  description: "The user keeps the folder as this undo left it. It can still be undone."
               required:
                 - "id"
                 - "state"

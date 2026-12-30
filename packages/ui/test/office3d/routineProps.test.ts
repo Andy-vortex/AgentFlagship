@@ -6,7 +6,7 @@ import { HABITS } from '../../src/office3d/logic/habits.ts';
 import type { RoutineProp } from '../../src/office3d/logic/routine.ts';
 import { mergeParts } from '../../src/office3d/scene/accessoryShapes.ts';
 import { HOLD_TURN } from '../../src/office3d/scene/personMotion.ts';
-import { HAND_USE, HandProp } from '../../src/office3d/scene/routineHand.ts';
+import { HAND_USE, HandProp, inBothHands } from '../../src/office3d/scene/routineHand.ts';
 import { propParts, tokenParts } from '../../src/office3d/scene/routineShapes.ts';
 
 const PROPS: readonly RoutineProp[] = ['cup', 'book', 'can', 'pour', 'dumbbell', 'pad', 'tongs'];
@@ -62,6 +62,10 @@ test('the thing sits on the right arm (dumbbells on both) and leaves nothing beh
   assert.deepEqual([right.children.length, left.children.length], [1, 1]);
   two.dispose();
   assert.deepEqual([right.children.length, left.children.length], [0, 0]);
+});
+
+test('dumbbells come in pairs, but none goes into the hand that is on a cane', () => {
+  for (const p of PROPS) assert.deepEqual([inBothHands(p, false), inBothHands(p, true)], [p === 'dumbbell', false], p);
 });
 
 test('no body yet, or something of their own in the hand: nothing is put there', () => {

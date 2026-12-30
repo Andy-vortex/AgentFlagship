@@ -11,7 +11,7 @@ test('a delivery git did not answer about is told as not known, never as not mer
   assert.match(card, /none:'未合入',unknown:'不确定'\}\[d\.integration\]/);
   assert.doesNotMatch(card.match(/const replan = .*/)![0], /TARGET_UNKNOWN/);
   assert.match(source('Flow2DView'), /d\.integration === 'unknown' \? '没能核对有没有合入'/);
-  assert.match(source('RunningWorkLine'), /receipt\.integration === 'unknown' \? '改动做好了，但没能核对有没有合进代码'/);
+  assert.match(source('RunningWorkLine'), /receipt\?\.integration === 'unknown' \? '改动做好了，但没能核对有没有合进代码'/);
   const board = source('ProjectWorkbench');
   assert.match(board, /item\.unknown \? '没能核对有没有合入' : '待合入'/);
   assert.match(board, /\$\{unsure\} 没能核对/);

@@ -748,7 +748,8 @@ fn permissions_are_as_with_hard_links() {
     fs::set_permissions(case.target(), fs::Permissions::from_mode(0o640)).unwrap();
     case.req.changes[0].new_mode = Some(MODE_EXEC);
     assert!(matches!(case.apply(no_links()).unwrap(), Outcome::Applied(_)));
-    assert_eq!(mode(&case), 0o751);
+    // Who cannot read it gets no right to run it either.
+    assert_eq!(mode(&case), 0o750);
 
     let case = Case::new("perm2", Some(b"old"), b"new content");
     fs::set_permissions(case.target(), fs::Permissions::from_mode(0o600)).unwrap();

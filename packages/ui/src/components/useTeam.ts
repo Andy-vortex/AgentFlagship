@@ -1,15 +1,18 @@
 import { useMemo } from 'react';
 import type { AgentInfo, PlanPayload, ThreadNode } from '@agent-office/shared';
 import { useOfficeStore } from '../store/useOfficeStore';
-import { deskSignals } from '../utils/deskSignals';
-import { groupThreadsIntoRuns } from '../utils/threadBatches';
+import { newestRun } from '../utils/threadBatches';
+import type { MemberNow, Signals } from '../utils/memberState';
 import { latestPlan, memberPresence, presenceBeforeDisconnect, type MemberPresence } from '../utils/teamVoice';
 import { deriveMembers } from '../office3d/logic/members.ts';
+import { useSignals } from './useSignals';
 
 export interface TeamMember {
   agent: AgentInfo;
   isLeader: boolean;
   presence: MemberPresence;
+  /** Before the disconnect too: whom the presence is told of. */
+  now?: MemberNow;
 }
 
 export interface TeamView {
@@ -19,6 +22,7 @@ export interface TeamView {
   /** 没装的本机工具只计数，不占名单 */
   notInstalled: number;
   latestThreads: ThreadNode[];
+  signals: Signals;
   plan?: PlanPayload;
 }
 
@@ -27,7 +31,7 @@ export function useTeam(): TeamView {
   const activeSession = useOfficeStore((s) => s.activeSession);
   const threads = useOfficeStore((s) => s.threads);
   const messages = useOfficeStore((s) => s.messages);
-  const deliveries = useOfficeStore((s) => s.deliveries);
+  const signals = useSignals();
   // Without the kernel the sentences are the state from before the disconnect and say so.
   const connected = useOfficeStore((s) => s.wsStatus === 'connected');
 
@@ -42,13 +46,12 @@ export function useTeam(): TeamView {
   const planStatus = activeSession?.planStatus ?? 'IDLE';
   const latestThreads = useMemo(() => {
     const own = sessionId ? threads.filter((t) => t.sessionId === sessionId) : threads;
-    return groupThreadsIntoRuns(own)[0]?.threads ?? [];
+    return newestRun(own);
   }, [threads, sessionId]);
   const plan = useMemo(() => latestPlan(messages), [messages]);
   // Derive live member states through office3d/logic/members.ts so the left rail agrees with 3D and the roster.
   // Always pass connected: true here so presenceBeforeDisconnect can prefix 「断开前：」 onto the pre-disconnect state.
   const officeById = useMemo(() => {
-    const signals = deskSignals(sessionId, messages, threads, deliveries, true);
     const derived = deriveMembers({
       agents,
       threads: latestThreads,
@@ -58,7 +61,7 @@ export function useTeam(): TeamView {
       connected: true,
     });
     return new Map(derived.map((m) => [m.id, m]));
-  }, [sessionId, planStatus, agents, deliveries, latestThreads, leader?.id, messages, threads]);
+  }, [planStatus, agents, signals, latestThreads, leader?.id]);
 
   return useMemo(() => {
     const visible = agents.filter((a) => a.installed || a.kind === 'api');
@@ -72,13 +75,14 @@ export function useTeam(): TeamView {
     return {
       leader,
       latestThreads,
+      signals,
       plan,
       notInstalled: agents.filter((a) => a.kind === 'cli' && !a.installed).length,
       members: ordered.map((agent) => {
         const isLeader = agent.id === leader?.id;
         const presence = memberPresence({ agent, isLeader, latestThreads, plan, officeMember: officeById.get(agent.id) });
-        return { agent, isLeader, presence: connected ? presence : presenceBeforeDisconnect(presence) };
+        return { agent, isLeader, now: officeById.get(agent.id)?.now, presence: connected ? presence : presenceBeforeDisconnect(presence) };
       }),
     };
-  }, [agents, connected, leader, latestThreads, officeById, plan]);
+  }, [agents, connected, leader, latestThreads, officeById, plan, signals]);
 }

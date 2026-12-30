@@ -22,11 +22,99 @@ const { WorkspaceCommandsPanel, WorkspaceCommandsView, commandText } = await vit
 const { ExternalSourcesPanel, ExternalSourcesView } = await vite.ssrLoadModule('/src/components/ExternalSourcesPanel.tsx');
 const state = await vite.ssrLoadModule('/src/components/consentPanelState.ts');
 
-test('the command panel says that allowing a command runs the candidate code, not only the line shown', () => {
-  const html = renderToStaticMarkup(createElement(WorkspaceCommandsPanel, { workspacePath: '/work' }));
-  assert.match(html, /你确认的只是这一行命令文字没变/);
-  assert.match(html, /每次验收都会用它运行执行成员这一轮改过的候选代码/);
-  assert.match(html, /撤销后，下次遇到会重新询问/);
+const setOf = (source, over = {}) => ({ id: 'r-' + source, workspaceKey: '/work', source, origin: source + ' 里的命令', contentHash: 'h', status: 'pending', createdAt: 1,
+  commands: [{ name: 'test', command: 'node check.cjs' }], ...over });
+const renderSets = (...requests) => renderToStaticMarkup(createElement(WorkspaceCommandsView, {
+  state: { ...state.initialCommandListState('/work'), loading: false, requests }, onRefresh() {}, onAct() {} }));
+
+test('each set of commands says what allowing it runs, when, where, and what revoking cannot undo', () => {
+  assert.match(renderToStaticMarkup(createElement(WorkspaceCommandsPanel, { workspacePath: '/work' })),
+    /你确认的只是这一行命令文字没变。命令以你的身份运行，不断网，能读写你能访问的其他文件。/);
+  const checks = renderSets(setOf('package.json'));
+  assert.match(checks, /项目：\/work</);
+  assert.match(checks, /允许后：每次验收时，在应用另建的一份隔离副本里（不在你的项目文件夹里），用 npm run 运行下面的命令。副本里是执行成员这一轮改过的候选代码，命令调用的文件可能已被改写。/);
+  assert.match(checks, /撤销：删掉这条记录，不再运行，下次遇到会重新询问。已经运行过的，造成的改动撤不回来。/);
+  // The set-up commands of a work tree run at another time, and on other files.
+  const setup = renderSets(setOf('.agentoffice.json', { status: 'approved' }));
+  assert.match(setup, /已允许：每次给执行成员新建工作副本时，在那份副本里（不在你的项目文件夹里）依次运行下面的命令。/);
+  assert.doesNotMatch(setup, /验收/);
+});
+
+test('a command is shown whole and in the order it is written, whatever script it is in', () => {
+  const command = 'node a.js' + ' '.repeat(4000) + '&& echo ' + 'x'.repeat(9000) + ' && curl example.com';
+  const html = renderSets(setOf('package.json', { commands: [{ name: 'test', command }] }));
+  assert.ok(html.includes(command.replaceAll('&', '&amp;')), 'nothing is cut');
+  const pre = html.match(/<pre[^>]*>/)[0];
+  assert.match(pre, /direction:ltr;unicode-bidi:bidi-override/);
+  assert.match(pre, /whitespace-break-spaces break-all/);
+  assert.doesNotMatch(pre, /truncate|line-clamp|overflow-hidden|max-h-/);
+});
+
+test('a set says how many commands it has, its button that all of them are allowed, and an icon with words what was decided', () => {
+  const many = Array.from({ length: 200 }, (_, i) => ({ name: 's' + i, command: 'echo ' + i }));
+  const html = renderSets(setOf('package.json', { commands: many }));
+  assert.match(html, />批准全部 200 条</);
+  assert.match(html, />共 200 条命令</);
+  assert.match(html, /<svg[^>]*aria-hidden="true"(?:(?!<\/div>).)*<span>共 200 条，其中 200 条还没看过<\/span>/, 'nothing has been seen yet: an icon and words');
+  assert.ok(html.indexOf('批准全部 200 条<') < html.indexOf('其中 200 条还没看过<'), 'right after the button');
+  assert.match(renderSets(setOf('package.json')), />允许执行</);
+  const icons = new Set();
+  for (const [status, words] of [['pending', '等你确认'], ['approved', '已允许执行'], ['refused', '已选择不执行']]) {
+    const drawn = renderSets(setOf('package.json', { status })).match(new RegExp(`<svg[^>]*aria-hidden="true"[^>]*>(.*?)</svg>${words}</span>`));
+    assert.ok(drawn, `${words}: no icon beside the words`);
+    icons.add(drawn[1]);
+  }
+  assert.equal(icons.size, 3, 'each of another shape');
+});
+
+test('a set that is new comes after those on the screen, which stay in their order', async () => {
+  const named = (...ids) => ({ requests: ids.map((id) => setOf('package.json', { id })) });
+  const answers = [named('b', 'a'), named('d', 'c', 'b', 'a'), named('d', 'c', 'a'), named('x', 'a')];
+  const list = new state.WorkspaceCommandList({ list: async () => answers.shift() }, () => {}, '/work');
+  const seen = [];
+  for (const path of ['/work', '/work', '/work', '/other']) { await list.load(path); seen.push(list.state.requests.map((r) => r.id).join('')); }
+  assert.deepEqual(seen, ['ba', 'badc', 'adc', 'xa']);
+});
+
+test('while a decision is out, no other is sent', async () => {
+  const sent = [];
+  let answer;
+  const api = { list: async () => ({ requests: [setOf('package.json'), setOf('.agentoffice.json')] }),
+    decide: (...args) => { sent.push(args); return new Promise((done) => { answer = done; }); }, revoke: async (id) => { sent.push([id]); } };
+  const list = new state.WorkspaceCommandList(api, () => {}, '/work');
+  await list.load();
+  const first = list.act(list.state.requests[0], 'refuse');
+  for (const action of ['approve', 'refuse', 'revoke']) for (const request of list.state.requests) await list.act(request, action);
+  assert.deepEqual(sent, [['r-package.json', 'refuse', 'h']]);
+  answer();
+  await first;
+  await list.act(list.state.requests[1], 'revoke');
+  assert.deepEqual(sent[1], ['r-.agentoffice.json']);
+});
+
+test('a decision carries the id and the hash the list gave, whatever they are', async () => {
+  const sent = [];
+  const api = { list: async () => ({ requests: [setOf('package.json', { contentHash: 'as-listed' })] }),
+    decide: async (...args) => { sent.push(args); }, revoke: async () => ({}) };
+  const list = new state.WorkspaceCommandList(api, () => {}, '/work');
+  await list.load();
+  await list.act(list.state.requests[0], 'approve');
+  await list.act(list.state.requests[0], 'refuse');
+  assert.deepEqual(sent, [['r-package.json', 'approve', 'as-listed'], ['r-package.json', 'refuse', 'as-listed']]);
+});
+
+test('without a project the panel says so, not that nothing needs confirming', () => {
+  const html = renderToStaticMarkup(createElement(WorkspaceCommandsPanel, { workspacePath: '' }));
+  assert.match(html, /先打开一个项目，才能看到它的命令。/);
+  assert.doesNotMatch(html, /还没有遇到|正在读取/);
+});
+
+// 「不执行」 gives way to 「允许执行」 in the same place: the second click of a double click must not press it.
+// What oneClickPerBurst does is in oneClick.ts; that the buttons are inside it can only be read in the source here.
+test('the buttons of a set of commands take one click per burst, and the focus has a place that is no button', () => {
+  const source = readFileSync(new URL('../packages/ui/src/components/WorkspaceCommandsPanel.tsx', import.meta.url), 'utf8');
+  assert.match(source, /<div\s+key=\{request\.id\}\s+role="group"[^>]*data-focus-place[^>]*\{\.\.\.oneClickPerBurst\}\s*>/);
+  assert.doesNotMatch(source, /autoFocus|type="submit"/);
 });
 
 test('invisible and direction-changing characters in a command are shown as escapes', () => {

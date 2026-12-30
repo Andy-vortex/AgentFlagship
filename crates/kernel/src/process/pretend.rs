@@ -1,6 +1,6 @@
 //! Tests only: a program that "ran out of time" or "could not start", without a clock.
 //!
-//! [`super::run`] asks here first. A rule names the calls it answers for by their folder and
+//! [`super::run`] and what feeds a git (`worktree::git_fed`) ask here first. A rule names the calls it answers for by their folder and
 //! arguments, so tests that run side by side in folders of their own do not meet; the call it
 //! answers for starts no process. The rule ends with its [`Pretend`].
 
@@ -22,6 +22,10 @@ pub enum End {
     Unreadable,
     /// The program is there and the system refused to start it.
     NotStarted,
+    /// Ended by a signal / killed without an exit code.
+    Killed,
+    /// Ran to its own end with this exit code.
+    Exited(i32),
 }
 
 type When = Arc<dyn Fn(&Spec) -> bool + Send + Sync>;
@@ -76,7 +80,7 @@ pub fn in_dir(dir: &Path, words: &[&str]) -> impl Fn(&Spec) -> bool + Send + Syn
     move |spec| spec.cwd.as_ref().is_some_and(|c| real(c).starts_with(&dir)) && words.iter().all(|w| spec.args.contains(w))
 }
 
-pub(super) fn ending(spec: &Spec) -> Option<Result<Arc<Finished>, SpawnError>> {
+pub(crate) fn ending(spec: &Spec) -> Option<Result<Arc<Finished>, SpawnError>> {
     let rules = rules();
     let rule = rules.iter().find(|r| (r.when)(spec))?;
     rule.hits.fetch_add(1, Ordering::SeqCst);
@@ -86,5 +90,9 @@ pub(super) fn ending(spec: &Spec) -> Option<Result<Arc<Finished>, SpawnError>> {
         End::NotFound => Err(SpawnError::Resolve(ResolveError::NotFound(spec.program.clone()))),
         End::Unreadable => Err(SpawnError::Resolve(ResolveError::Unreadable { name: spec.program.clone(), folder: "/shut".into() })),
         End::NotStarted => Err(SpawnError::Start(std::io::Error::other("refused"))),
+        End::Killed => Ok(Arc::new(Finished::default())),
+        End::Exited(code) => {
+            Ok(Arc::new(Finished { code: Some(code), stderr: "fatal: simulated git error".into(), ..Finished::default() }))
+        }
     })
 }

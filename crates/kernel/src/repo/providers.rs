@@ -246,19 +246,14 @@ pub fn seal_backups(data_dir: &std::path::Path, secrets: &SecretBox) -> usize {
 }
 
 fn is_schema_backup_name(name: &str) -> bool {
-    let Some(rest) = name.strip_prefix("history.db.schema-v") else { return false };
-    let Some(digits) = rest.strip_suffix(".bak") else { return false };
-    !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit())
+    crate::db::backup_number("history.db", name).is_some()
 }
 
 fn is_stale_backup_temp_name(name: &str) -> bool {
-    let Some(rest) = name.strip_prefix("history.db.schema-v") else { return false };
-    let Some(rest) = rest.strip_suffix(".tmp") else { return false };
-    let Some((digits, tag)) = rest.split_once(".bak.") else { return false };
-    !digits.is_empty()
-        && digits.bytes().all(|b| b.is_ascii_digit())
-        && tag.len() == 8
-        && tag.bytes().all(|b| b.is_ascii_digit() || matches!(b, b'a'..=b'f'))
+    // A process killed while SQLite wrote the copy also leaves that copy's journal.
+    let name = name.strip_suffix("-journal").unwrap_or(name);
+    let Some((backup, tag)) = name.strip_suffix(".tmp").and_then(|name| name.rsplit_once('.')) else { return false };
+    is_schema_backup_name(backup) && tag.len() == 8 && tag.bytes().all(|b| b.is_ascii_digit() || matches!(b, b'a'..=b'f'))
 }
 
 fn clean_stale_backup_temps(data_dir: &std::path::Path) {
@@ -534,6 +529,21 @@ pub fn upsert_custom_agent(conn: &Connection, input: CustomAgentInput) -> ApiRes
 
 pub fn delete_custom_agent(conn: &Connection, id: &str) -> ApiResult<bool> {
     Ok(conn.execute("DELETE FROM custom_agents WHERE id = ?", [id])? > 0)
+}
+
+// ---------------------------------------------------------------------------------------------
+// Balance query (`provider_balance_query` in app_settings)
+
+const BALANCE_QUERY_KEY: &str = "provider_balance_query";
+
+/// Whether a provider may be asked, with its key, what is left on it. On until the user switches it
+/// off; a stored value that cannot be read counts as off.
+pub fn balance_query(conn: &Connection) -> ApiResult<bool> {
+    Ok(super::read_setting(conn, BALANCE_QUERY_KEY)?.is_none_or(|stored| stored == Some(Value::Bool(true))))
+}
+
+pub fn save_balance_query(conn: &Connection, on: bool) -> ApiResult<()> {
+    super::write_setting(conn, BALANCE_QUERY_KEY, &Value::Bool(on))
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -994,6 +1004,15 @@ mod tests {
         assert!(fs::symlink_metadata(&matching_dir).unwrap().is_dir(), "matching-name directory must remain untouched");
         assert!(is_stale_backup_temp_name("history.db.schema-v6.bak.0123abcd.tmp"));
         assert!(is_stale_backup_temp_name("history.db.schema-v12.bak.deadbeef.tmp"));
+        assert!(is_stale_backup_temp_name("history.db.schema-v12.bak.deadbeef.tmp-journal"));
+        assert!(!is_stale_backup_temp_name("history.db.schema-v12.bak-journal"));
+        assert!(is_stale_backup_temp_name("history.db.schema-v6.2.bak.0123abcd.tmp"));
+        for name in ["history.db.schema-v6.bak", "history.db.schema-v6.2.bak", "history.db.schema-v12.10.bak"] {
+            assert!(is_schema_backup_name(name), "{name}");
+        }
+        for name in ["6.1", "6.02", "6.", "6.2.3", "6.x", "", ".2"] {
+            assert!(!is_schema_backup_name(&format!("history.db.schema-v{name}.bak")), "{name}");
+        }
         for name in file_names {
             assert!(!is_stale_backup_temp_name(name), "must not match lookalike: {name}");
         }

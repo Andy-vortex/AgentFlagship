@@ -126,7 +126,13 @@ async fn approve_card(state: &Shared, session_id: &str, req: &Value, asked_for: 
     state.db.call(move |conn| shown::check_plan(&st, conn, &session_now, &card_now, &yes)).await?;
     let (goal, attachments, _) = origin.map_err(|e| e.message)?;
     // A local folder project (never a Git one) is held from here until its run is dispatched.
-    let hold = work::hold(state, &workspace).await?;
+    let hold = match work::hold(state, &workspace).await {
+        Ok(hold) => hold,
+        Err(why) => {
+            super::plans::tell_stopped_removal(state, session_id, &workspace, &why).await;
+            return Err(why.into());
+        }
+    };
     if hold.is_some() && approved_meanwhile(state, &card).await? {
         return Ok(());
     }
@@ -188,7 +194,9 @@ async fn approve_card(state: &Shared, session_id: &str, req: &Value, asked_for: 
             }
         },
         Some(hold) => {
-            let mut facts = hold.sync(state).await?;
+            let synced = hold.sync(state).await;
+            super::plans::tell_set_aside(state, session_id, hold.set_aside()).await;
+            let mut facts = synced?;
             // This function runs for the user's own approval only; a plan that starts without one goes
             // through `plans.rs` and never gets this mark. `batch_review` writes back only with it.
             facts.insert("userApproved".into(), json!(true));

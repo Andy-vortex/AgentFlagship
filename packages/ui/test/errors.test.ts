@@ -13,6 +13,7 @@ const KERNEL_CODES: Array<[string, number, string]> = [
   ['PROVIDER_NOT_FOUND', 404, '服务商不存在'], ['CUSTOM_AGENT_NOT_FOUND', 404, '自定义成员不存在'],
   ['LOCAL_RELAY_NOT_FOUND', 404, '未找到可导入的本地中转通道或端点配置'], ['EXTERNAL_SOURCE_NOT_FOUND', 404, '没有这个来源'],
   ['WORKSPACE_COMMANDS_NOT_FOUND', 404, '没有这条记录'], ['WORKSPACE_COMMANDS_CHANGED', 409, '命令内容已经变化，请刷新后重新查看'],
+  ['WORKSPACE_COMMANDS_DAMAGED', 409, '这条记录对不上，不能允许。请点「撤销」，下次用到时会重新询问'],
   ['WORKSPACE_COMMAND_HIDDEN_CHARACTERS', 400, '工作区命令包含隐藏控制字符'], ['PAYLOAD_TOO_LARGE', 413, '请求内容过大'],
   ['FILE_NOT_FOUND', 404, '文件不存在或无法读取'], ['PATH_FORBIDDEN', 403, '禁止越权访问工作区之外的路径'],
   ['WORKSPACE_FORBIDDEN', 403, '只能访问已打开的项目目录'], ['SENSITIVE_FILE_BLOCKED', 403, '安全策略禁止读取敏感配置文件'],
@@ -27,7 +28,7 @@ const KERNEL_CODES: Array<[string, number, string]> = [
   ['ALREADY_MERGED', 409, '已经合入，来不及中止。'], ['TASK_NOT_STOPPABLE', 409, '这个任务已经做完，这一轮也结束了，没有可以中止的。'],
   ['LOCAL_PROJECT_NOT_FOUND', 404, '没有这个本地文件夹项目'], ['LOCAL_PROJECT_EXISTS', 409, '这个文件夹已经登记过了'],
   ['LOCAL_PROJECT_BUSY', 409, '这个文件夹正在导入或刷新，等它做完或先取消'], ['LOCAL_PROJECT_ASK_GONE', 409, '这个确认已经用过或过期了，请重新导入'],
-  ['LOCAL_PROJECT_IN_USE', 409, '这个文件夹正在派工或规划，或者还有一轮任务没结束。请等它结束或取消后再试，你的文件夹没有动过'],
+  ['LOCAL_PROJECT_IN_USE', 409, '这个文件夹正在派工或规划，或者还有一轮任务没结束，或者程序正在整理保存的那一份。请等它结束或取消后再试，你的文件夹没有动过'],
   ['LOCAL_PROJECT_DELETE_FAILED', 409, '内部副本没有删干净，请再删一次'], ['LOCAL_FOLDER_IS_GIT', 409, '这个文件夹在一个 Git 仓库里，请按 Git 项目打开'],
   ['GIT_MISSING', 409, '需要先安装 Git（2.31 或更新）才能导入本地文件夹'], ['INVALID_LOCAL_PROJECT', 400, '找不到这个文件夹'],
   // The INVALID_* / MISSING_* family: the kernel's own sentence is the reason.

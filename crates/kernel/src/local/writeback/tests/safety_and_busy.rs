@@ -98,8 +98,10 @@ fn windows_real_handle_without_share_delete_is_busy() {
 
     {
         let _lock = fs::OpenOptions::new().read(true).share_mode(0x1 | 0x2).open(root.join("b.txt")).unwrap();
-        let out = plain_writer().apply(&data, &req1).unwrap();
+        let writer = plain_writer();
+        let out = writer.apply(&data, &req1).unwrap();
         assert_eq!(out, Outcome::Busy { busy: vec!["b.txt".into()], not_restored: vec![] });
+        assert_eq!(writer.refused(), Some(32), "a sharing violation");
         assert_eq!(fs::read(root.join("a.txt")).unwrap(), b"old0");
         assert_eq!(fs::read(root.join("b.txt")).unwrap(), b"old1");
         assert_no_tmp(&root);
@@ -147,7 +149,7 @@ fn busy_during_rollback_leaves_the_journal_for_recover() {
     // L5-R3 ruling A: non-final journal (RollingBack) must return Err(WritebackError::Unfinished).
     let err = writer(hooks).apply(&data, &req).unwrap_err();
     match err {
-        WritebackError::Unfinished { conflicts, cause, not_restored } => {
+        WritebackError::Unfinished { conflicts, cause, not_restored, .. } => {
             assert!(conflicts.is_empty(), "unexpected conflicts: {conflicts:?}");
             assert!(cause.as_deref().is_some_and(|c| c.contains("busy: c.txt")), "expected busy: c.txt in cause, got {cause:?}");
             assert_eq!(not_restored, vec!["a.txt".to_string()]);

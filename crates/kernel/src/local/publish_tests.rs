@@ -1,7 +1,8 @@
 //! Who may write into a user's folder, read from the sources, and the words of a write-back.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
+use super::super::held::FREE;
 use super::*;
 
 /// Every source file of the kernel but the tests: its path with `/`, and its code.
@@ -34,6 +35,7 @@ fn calling(what: &str) -> Vec<String> {
 fn only_an_approved_run_and_the_users_click_write_back() {
     assert_eq!(calling("publish::land("), ["orchestrator/batch_review.rs", "orchestrator/recovery_ops.rs"]);
     assert_eq!(calling("undo::undo("), ["orchestrator/recovery_ops.rs"]);
+    assert_eq!(calling("lost::leave("), ["orchestrator/recovery_ops.rs"]);
     assert_eq!(calling("undo_write_back("), ["orchestrator/recovery_ops.rs", "run_routes.rs"]);
     assert_eq!(calling("recovery_ops::confirm("), ["run_routes.rs"]);
     let marks: Vec<String> = calling("\"userApproved\"");
@@ -101,4 +103,241 @@ fn what_a_power_cut_left_behind_is_told() {
         assert_eq!(all, theirs, "named once");
         assert_eq!(shown(&record), json!({"state": "restored", "at": record["at"], "message": ""}));
     }
+}
+
+// A backup has the content of a file, and not all there was of it: nobody may say that it is as it was.
+#[test]
+fn what_is_not_back_with_the_content_is_said() {
+    let theirs = Theirs { back: vec!["a.txt".into(), "b.txt".into()], ..Theirs::default() };
+    let but = Theirs { kept: vec!["c.txt".into()], ..theirs.clone() };
+    let all = [
+        (theirs.taken_back_by_name(), "已经写进去的，内容都恢复成写回之前的了：a.txt、b.txt（"),
+        (but.taken_back_by_name(), "除了下面点名的文件，已经写进去的，内容都恢复成写回之前的了：a.txt、b.txt（"),
+        (put_back_words(&theirs.back, "上次写回"), "上次写回动过这些文件，又都退回到写回之前的状态了：a.txt、b.txt（"),
+        (super::super::over::unsure_undo(false, &theirs), "没有撤销：已经换回去的，内容都恢复成撤销之前的了：a.txt、b.txt（"),
+    ];
+    for (said, begins) in all {
+        assert!(said.starts_with(begins) && !said.contains("原样"), "{said}");
+        for what in ["修改时间", "访问规则", "附加数据流", "扩展属性", "压缩标记", "不一定还在"] {
+            assert!(said.contains(what), "{what}: {said}");
+        }
+    }
+}
+
+// Of one that stopped in the middle: every file by what it is now, and the rest only if there is any.
+#[test]
+fn every_file_of_an_unfinished_one_is_told_as_what_it_is() {
+    let seen = |path: &str, now: Now| {
+        let end = json!({"now": now, "untouched": false, "aside": null, "copy": null});
+        Seen { path: path.into(), was: true, end: serde_json::from_value(end).unwrap() }
+    };
+    let mut held = Held {
+        files: vec!["a".into()],
+        seen: vec![seen("a", Now::Old), seen("b", Now::New), seen("c", Now::Other), seen("d", Now::Absent)],
+        ..Held::default()
+    };
+    for (undo, rest) in [(false, false), (false, true), (true, false), (true, true)] {
+        (held.undo, held.rest) = (undo, rest);
+        let (what, act) = if undo { ("写回之前的内容", "撤销") } else { ("成员写的版本", "写回") };
+        let others = format!(
+            "这些文件现在是{what}：b。这些文件你在{act}过程中改过，保留了你的内容：c。这些文件现在不在原来的位置：d。{}",
+            if rest { format!("这次{act}要动的其他文件，内容都和{act}之前一样。") } else { String::new() }
+        );
+        let words = held.words();
+        assert!(words.starts_with(&format!("这些文件旁边的临时文件还没收拾掉：a。{FREE}{others}")), "{words}");
+        assert!(held.half_words().starts_with(&others), "{}", held.half_words());
+        assert_eq!(words.contains("其他文件"), rest, "{words}");
+    }
+    (held.undo, held.code) = (false, Some(5));
+    let record = unfinished_stuck("wb-1", &held);
+    assert_eq!(Held::of(&record), held);
+    let keys = shown(&record).as_object().unwrap().keys().cloned().collect::<BTreeSet<_>>();
+    assert_eq!(keys, ["at", "id", "message", "notRestored", "state"].map(str::to_string).into(), "only what is for the user");
+}
+
+// The one that could not be ended is not there at all: that is said of it, as what it is now.
+#[test]
+fn a_file_that_could_not_be_ended_and_is_missing_is_told_as_that() {
+    let end = json!({"now": Now::Absent, "untouched": false, "aside": null, "copy": null});
+    let seen = vec![Seen { path: "a".into(), was: true, end: serde_json::from_value(end).unwrap() }];
+    for (undo, what) in [(false, "这些文件还没恢复：a，"), (true, "这些文件撤销还没做完：a，")] {
+        let held = Held { files: vec!["a".into()], seen: seen.clone(), undo, ..Held::default() };
+        for words in [held.words(), held.half_words()] {
+            assert!(words.contains(&format!("{what}它们现在不在原来的位置。")), "undo {undo}: {words}");
+        }
+    }
+}
+
+// One of those that could not be ended has what the user wrote meanwhile: "the others are as before" may not be all
+// that is said then.
+#[test]
+fn a_file_the_user_changed_is_named_beside_the_others_that_are_as_before() {
+    let end = json!({"now": Now::Other, "untouched": false, "aside": null, "copy": null});
+    let seen = vec![Seen { path: "a".into(), was: true, end: serde_json::from_value(end).unwrap() }];
+    let held = Held { files: vec!["a".into()], seen, rest: true, ..Held::default() };
+    let words = held.half_words();
+    assert!(words.starts_with("这些文件你在写回过程中改过，保留了你的内容：a。这次写回要动的其他文件，"), "{words}");
+}
+
+// What an earlier try left on the record counts until the next one says something else, and no longer.
+#[test]
+fn nothing_of_a_try_that_stopped_is_left_once_it_is_written() {
+    let mut record = unfinished_stuck("wb-1", &Held { rest: true, ..Held::default() });
+    assert_eq!((&record[REST], &record[ENDED]), (&json!(true), &Value::Null));
+    assert!(shown(&record)[REST].is_null() && shown(&record)["unconfirmed"].is_null());
+    record[ENDED] = json!("in");
+    assert_eq!(shown(&record)["unconfirmed"], true);
+    let again = onto(record.clone(), unfinished_stuck("wb-1", &Held::default()));
+    assert!(shown(&again)["unconfirmed"].is_null() && again[REST] == false, "{again}");
+    let done = written(record, false);
+    assert!(done[REST].is_null() && done[ENDED].is_null() && shown(&done)["unconfirmed"].is_null(), "{done}");
+}
+
+// The new name finds the old file, so the half that comes looks done already: with the other half alone the only
+// copy would be deleted.
+#[test]
+fn a_renaming_in_the_case_alone_is_refused_whole() {
+    let root = util::test_dir("publish-case");
+    fs::create_dir_all(root.join("src")).unwrap();
+    let blob = |text: &str| Some((MODE_FILE, journal::blob_id_bytes(text.as_bytes())));
+    let of = |rel: &str, before: Option<&str>, after: Option<&str>| Recorded {
+        rel: rel.into(),
+        before: before.and_then(blob),
+        after: after.and_then(blob),
+    };
+    fs::write(root.join("src/Readme.md"), "one").unwrap();
+    for text in ["one", "two"] {
+        for (new, old) in [("src/README.md", "src/Readme.md"), ("SRC/Readme.md", "src/Readme.md")] {
+            let changes = vec![of(new, None, Some(text)), of(old, Some("one"), None)];
+            let left = still_to_write(&root, changes, BTreeSet::from([new.to_string()]));
+            if !volume_ignores_case(&root) {
+                // Two files here, both still to be done.
+                assert_eq!(left.map(|all| all.len()).unwrap(), 2);
+                continue;
+            }
+            let found = left.err().unwrap();
+            assert_eq!(found, [Refusal { path: new.into(), reason: RefusalReason::CaseCollision(old.into()) }]);
+            let said = refusals(&found);
+            assert!(text_of(&said).contains(&format!("{new}：和“{old}”只差大小写")), "{said}");
+        }
+    }
+    // The control: what is there already is left out, and the rest stays.
+    let rest = vec![of("src/Readme.md", None, Some("one")), of("src/b.md", None, Some("b"))];
+    let left = still_to_write(&root, rest, BTreeSet::new()).unwrap();
+    assert_eq!(left.iter().map(|c| c.rel.as_str()).collect::<Vec<_>>(), ["src/b.md"]);
+}
+
+fn text_of(record: &Value) -> &str {
+    text(record, "message")
+}
+
+#[test]
+fn a_name_in_two_spellings_is_told_as_that_and_not_as_a_case() {
+    let said = refusal_text("\u{e9}.txt", &RefusalReason::CaseCollision("e\u{301}.txt".into()));
+    assert!(said.contains("两种写法") && !said.contains("大小写"), "{said}");
+}
+
+// `a.` finds `a` on Windows: it is refused before anybody looks what is in it.
+#[cfg(windows)]
+#[test]
+fn a_name_windows_cannot_use_is_refused_before_it_is_looked_at() {
+    let root = util::test_dir("publish-unsafe");
+    fs::write(root.join("a"), "one").unwrap();
+    for name in ["a.", "aux.txt", "sub/com1.log"] {
+        let change = Recorded { rel: name.into(), before: None, after: Some((MODE_FILE, journal::blob_id_bytes(b"one"))) };
+        let found = still_to_write(&root, vec![change], BTreeSet::new()).err().unwrap();
+        assert_eq!(found, [Refusal { path: name.into(), reason: RefusalReason::UnsafePath }]);
+    }
+}
+
+// It may be a file that the import left out, and then the user made nothing.
+#[test]
+fn a_file_that_is_there_already_is_not_blamed_on_the_user() {
+    let said = conflict_text(&ConflictReason::AlreadyExists);
+    assert!(!said.contains("你也新建") && said.contains("已经有同名的文件") && said.contains("导入时没有纳入"), "{said}");
+}
+
+fn place_of(root_path: PathBuf) -> Place {
+    let project = registry::LocalProject {
+        id: "p".into(),
+        root_path,
+        root_identity: None,
+        mirror_path: "mirror".into(),
+        consent_at: 1,
+        consent_text_hash: String::new(),
+        ignore_user: Vec::new(),
+        limits: Value::Null,
+        last_sync_sha: None,
+        last_sync_at: None,
+        status: registry::Status::Ready,
+        status_detail: String::new(),
+        created_at: 1,
+        updated_at: 1,
+    };
+    Place { project, base: "data".into() }
+}
+
+// Which of the two ways to say it belongs to which end: with files that are in the way, what helps; with anything else,
+// what the disk said. A start of the program and the end of the run ask the same.
+#[test]
+fn what_is_in_the_way_and_what_broke_are_not_mixed_up() {
+    let place = place_of("root".into());
+    let end = json!({"now": Now::New, "untouched": false, "aside": null, "copy": null});
+    let seen = vec![Seen { path: "a".into(), was: true, end: serde_json::from_value(end).unwrap() }];
+    for undo in [false, true] {
+        let left = Held {
+            files: vec!["a".into()],
+            seen: seen.clone(),
+            error: Some("磁盘报错：full。".into()),
+            code: Some(5),
+            undo,
+            ..Held::default()
+        };
+        for (fate, helps) in [(Fate::Stuck(left.clone()), true), (Fate::Broken(left.clone()), false)] {
+            let said = if undo {
+                crate::local::undo::after(&place, "wb-1", &json!({"id": "un-1"}), Some(&fate), true).1
+            } else {
+                text_of(&settle::after(json!({"id": "wb-1", "state": "writing"}), Some(&fate), true)).to_string()
+            };
+            assert_eq!((said.contains(FREE), said.contains("磁盘报错：full。")), (helps, !helps), "undo {undo}: {said}");
+        }
+    }
+}
+
+// The copy has the file as one that cannot be run, since it was made a program after the copy was; the member only wrote
+// in it. It is a program afterwards, also where the user's own version is written over, and it counts as done.
+#[test]
+fn a_program_stays_one_when_the_member_only_wrote_in_it() {
+    let root = util::test_dir("lp1-program");
+    std::fs::write(root.join("run.sh"), "new").unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(root.join("run.sh"), std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let now = mode_now(&root.join("run.sh"));
+    let blob = |bytes: &[u8]| journal::blob_id_bytes(bytes);
+    let written = Recorded { rel: "run.sh".into(), before: Some((MODE_FILE, blob(b"old"))), after: Some((MODE_FILE, blob(b"new"))) };
+    let made = Recorded { after: Some((MODE_EXEC, blob(b"new"))), ..written.clone() };
+    assert!(already_there(&root, &written));
+    let place = place_of(root.to_path_buf());
+    for (change, becomes) in [(&written, now), (&made, MODE_EXEC)] {
+        let plan = Plan {
+            changes: vec![change.clone()],
+            contents: BTreeMap::new(),
+            folders_before: BTreeSet::new(),
+            folders_after: BTreeSet::new(),
+            mine: [("run.sh".to_string(), Some(blob(b"the user's")))].into(),
+        };
+        let request = request("wb-1", &place, &plan);
+        assert_eq!((request.changes[0].old_mode, request.changes[0].new_mode), (Some(now), Some(becomes)));
+    }
+}
+
+/// Whatever has no file of the user's to it, such as the folder of the journal that cannot be made.
+#[test]
+fn an_error_without_a_file_is_of_the_disk_with_the_programs_data() {
+    let full = io::Error::from_raw_os_error(if cfg!(windows) { 112 } else { 28 });
+    let said = disk_error(Path::new("nowhere"), &["a.txt".into()], None, full);
+    assert!(said.starts_with("程序数据所在的磁盘报错：") && !said.contains("a.txt"), "{said}");
 }

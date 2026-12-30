@@ -1,47 +1,48 @@
 import React from 'react';
 import type { AgentInfo } from '@agent-office/shared';
 import { CliBrandIcon, getCliTheme } from '../utils/cliTheme';
-import type { MemberTone } from '../utils/teamVoice';
-import { HaltMark } from './HaltMark';
+import type { MemberTone } from '../utils/memberState';
+import { MemberToneMark } from './MemberToneMark';
 
 const SIZES = { sm: 20, md: 28, lg: 32 } as const;
 
-/** 成员头像：圆形，用各工具自己的品牌色与标志；只有在忙、等你、出错三种状态才挂一个小点；停着的挂两道竖线，只停着一部分的挂一竖一三角。 */
+/**
+ * 成员头像：圆形，用各工具自己的品牌色与标志；在做、等你、等同事、出错、停着、部分停着各挂一个形状不同的小标记（MemberToneMark），
+ * 标记有名字，读屏读得到；不在的划一道斜线；头像本身只是装饰，名字由旁边的文字说。
+ */
 export const MemberAvatar: React.FC<{
   agent?: Pick<AgentInfo, 'id' | 'name' | 'kind'> | null;
   /** 没有成员信息时（例如历史消息的发送者已不在名单里）用名字推断品牌 */
   fallbackName?: string;
   size?: keyof typeof SIZES;
   tone?: MemberTone;
+  /** What the sign is called here, when that is not the usual name of the tone */
+  mark?: string | null;
   className?: string;
-}> = ({ agent, fallbackName, size = 'md', tone, className = '' }) => {
+}> = ({ agent, fallbackName, size = 'md', tone, mark, className = '' }) => {
   const px = SIZES[size];
   const key = agent?.id || agent?.name || fallbackName || '';
   const theme = getCliTheme(key, agent?.kind);
-  const dot =
-    tone === 'working' ? 'bg-ao-accent-dot ao-breathe' : tone === 'waiting' ? 'bg-amber-500' : tone === 'failed' ? 'bg-red-500' : '';
   return (
     <span
-      aria-hidden="true"
       className={`relative inline-flex shrink-0 ${className}`}
       style={{ width: px, height: px }}
     >
       <span
+        aria-hidden="true"
         className={`w-full h-full rounded-full flex items-center justify-center overflow-hidden ${tone === 'absent' ? 'opacity-45 grayscale' : ''}`}
         style={{ backgroundColor: theme.tileBg, boxShadow: `inset 0 0 0 1px ${theme.tileBorder}` }}
       >
         <CliBrandIcon agentIdOrName={key} kind={agent?.kind} size={Math.round(px * 0.56)} onTile />
       </span>
-      {(tone === 'paused' || tone === 'partly') && (
-        <span className="absolute -right-1 -bottom-1 w-3.5 h-3.5 rounded-full bg-ao-surface text-ao-primary flex items-center justify-center" data-mark={tone}>
-          <HaltMark shape={tone === 'paused' ? 'pause' : 'partly'} className="w-2.5 h-2.5" />
-        </span>
+      {tone === 'absent' && (
+        // Struck through: that somebody is not there cannot be told by the paler picture alone.
+        <svg data-absent viewBox="0 0 32 32" className="absolute inset-0 w-full h-full text-ao-primary" fill="none" strokeLinecap="round" aria-hidden="true">
+          <path d="M5 27 27 5" stroke="var(--ao-bg-surface)" strokeWidth="6" />
+          <path d="M5 27 27 5" stroke="currentColor" strokeWidth="2.4" />
+        </svg>
       )}
-      {dot && (
-        <span
-          className={`absolute -right-0.5 -bottom-0.5 w-2.5 h-2.5 rounded-full ao-dot ${dot}`}
-        />
-      )}
+      <MemberToneMark tone={tone} name={mark} className="absolute -right-1 -bottom-1" />
     </span>
   );
 };

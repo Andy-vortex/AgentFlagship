@@ -1,6 +1,6 @@
 //! Routes of model providers, their connectivity test, custom API agents and the quota refresh
 //! (server.ts). Keys are sealed in the database and only ever leave the kernel masked; the
-//! connectivity test and balance probes go only to addresses net.rs allows.
+//! connectivity test and the balance query go only to addresses net.rs allows.
 
 use axum::Router;
 use axum::body::Body;
@@ -21,6 +21,7 @@ pub fn routes(router: Router<Shared>) -> Router<Shared> {
         .route("/api/providers", get(list_providers).post(save_provider))
         .route("/api/providers/{id}", delete(delete_provider))
         .route("/api/providers/test", post(test_provider))
+        .route("/api/providers/balance-query", get(balance_query).put(save_balance_query))
         .route("/api/custom-agents", post(save_custom_agent))
         .route("/api/custom-agents/{id}", delete(delete_custom_agent))
 }
@@ -136,6 +137,24 @@ async fn test_provider(State(state): State<Shared>, headers: HeaderMap, body: Bo
     let kind = body.get("type").and_then(Value::as_str).unwrap_or("openai-compatible");
     let model = body.get("modelId").and_then(Value::as_str);
     ok(providers::test_and_fetch_models(kind, &base_url, &api_key, model, providers::TEST_TIMEOUT).await)
+}
+
+/// Whether OpenRouter is asked, with the user's key, what is left on it (providers/balance.rs).
+async fn balance_query(State(state): State<Shared>) -> ApiResult<Response> {
+    ok(json!({ "enabled": state.db.call(|conn| repo::balance_query(conn)).await? }))
+}
+
+/// Switches the balance query. The refresh that follows asks at once when it is on; when it is off,
+/// it drops the balances known so far and ends after any query still on its way.
+async fn save_balance_query(State(state): State<Shared>, headers: HeaderMap, body: Body) -> ApiResult<Response> {
+    let body = body_json(&headers, body).await?;
+    let Some(on) = body.get("enabled").and_then(Value::as_bool) else {
+        return Err(ApiError::bad_request("请选择开启或关闭余额查询", "INVALID_BALANCE_QUERY"));
+    };
+    state.db.call(move |conn| repo::save_balance_query(conn, on)).await?;
+    quota::refresh_providers_logged(state.clone()).await;
+    state.announce_agents(None).await?;
+    ok(json!({ "enabled": on }))
 }
 
 async fn save_custom_agent(State(state): State<Shared>, headers: HeaderMap, body: Body) -> ApiResult<Response> {

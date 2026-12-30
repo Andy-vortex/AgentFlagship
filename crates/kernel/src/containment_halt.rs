@@ -232,7 +232,7 @@ impl Contained {
         match self.ask(KernelMessage::Signal { signal }) {
             Some(ShimMessage::Signalled { signalled: 0, failed: 0 }) => Err("没有找到它的进程".into()),
             Some(ShimMessage::Signalled { failed: 0, .. }) => Ok(()),
-            Some(ShimMessage::Signalled { .. }) => Err("它的进程没有全部照做".into()),
+            Some(ShimMessage::Signalled { .. }) => Err("没能确认它的进程全部停住，可以再暂停一次".into()),
             _ => Err("收容垫片没有回应".into()),
         }
     }

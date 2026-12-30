@@ -2,6 +2,7 @@ import { refreshBoardSoon, updateBoard } from './workbench';
 import { carryStreams, liveWindow, restoreWindow, viewingPast } from '../utils/timeline';
 import { recordFlowEvent, type FlowEvent } from '../utils/flowEvents';
 import { applyThreadUpdated } from '../utils/exitConfirmation';
+import { withRun, unplaced } from '../utils/threadBatches';
 import { hearAnswer, hearThreads } from './memberRuns.ts';
 import { create } from 'zustand';
 import {
@@ -45,12 +46,14 @@ import {
 import { apiClient } from '../api/client';
 import { connectKernelSocket, kernelVersion } from '../api/session';
 import { createRecoverySlice, type RecoverySlice } from './recoverySlice';
+import { createRunPlacesSlice, type RunPlacesSlice } from './runPlaces';
 import { createSessionRenameSlice, type SessionRenameSlice } from './sessionRename';
 import { createDeleteUndoSlice, withoutPending, type DeleteUndoSlice } from './deleteUndo';
 import { KernelError, asksAgain, describeFailure, type ActionId, type UiError } from '../api/errors';
 import { cleanLegacySceneKeys } from '../office3d/logic/legacy';
 import { routeWorldEvent } from '../world/events';
 import { useLocalFolders } from '../localFolder';
+import { useCopyProgress } from '../localFolder/progress';
 import { routeOrgEvent } from '../org/store';
 import { routeScheduleEvent } from '../schedule/store';
 import { routeSettledInput } from './settledInputs';
@@ -282,7 +285,7 @@ function extractLatestLine(chunk: string): string | null {
   return lines.length > 0 ? lines[lines.length - 1] : null;
 }
 
-export interface OfficeStoreState extends RecoverySlice, DeleteUndoSlice, SessionRenameSlice {
+export interface OfficeStoreState extends RecoverySlice, RunPlacesSlice, DeleteUndoSlice, SessionRenameSlice {
   bootstrapped: boolean;
   loading: boolean;
   wsStatus: WsConnectionStatus;
@@ -507,6 +510,7 @@ async function skillsWith(saved: SkillItem, known: SkillItem[]): Promise<SkillIt
 
 export const useOfficeStore = create<OfficeStoreState>((set, get, store) => ({
   ...createRecoverySlice(set, get, store),
+  ...createRunPlacesSlice(set, get, store),
   ...createSessionRenameSlice<OfficeStoreState>(apiClient)(set, get, store),
   ...createDeleteUndoSlice(set, get, store),
   bootstrapped: false,
@@ -730,6 +734,10 @@ export const useOfficeStore = create<OfficeStoreState>((set, get, store) => ({
       useLocalFolders.getState().receive(event);
       return;
     }
+    if (event.type === 'LOCAL_COPY_PROGRESS') {
+      useCopyProgress.getState().receive(event);
+      return;
+    }
     if (routeOrgEvent(event)) return;
     if (routeScheduleEvent(event)) return;
     if (routeSettledInput(event)) return;
@@ -838,10 +846,13 @@ export const useOfficeStore = create<OfficeStoreState>((set, get, store) => ({
         break;
 
       case 'THREAD_UPDATED': {
-        const incoming = event.thread;
-        if (incoming.sessionId !== state.activeSession?.id) break;
-        const prevThread = state.threads.find((t) => t.id === incoming.id);
-        if (prevThread?.status !== incoming.status) state.scheduleRecoveryRefresh();
+        if (event.thread.sessionId !== state.activeSession?.id) break;
+        const prevThread = state.threads.find((t) => t.id === event.thread.id);
+        const incoming = withRun(event.thread, prevThread);
+        if (prevThread?.status !== incoming.status) {
+          state.scheduleRecoveryRefresh();
+          if (unplaced(incoming)) state.askForRuns();
+        }
         const exists = Boolean(prevThread);
         const threads = applyThreadUpdated(state.threads, incoming);
 

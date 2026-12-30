@@ -5,6 +5,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { subscribeMilestones } from '../../world/store.ts';
 import { TOUR_HOLD_MS, celebrationOf, crowdArea, showOf, tourStart, type Stage, type TourStart } from '../logic/celebration.ts';
 import type { Bounds, OfficeLevel, OfficePlan, ZoneId } from '../logic/officePlan.ts';
+import type { CameraTurns } from '../logic/cameraTurns.ts';
 import { CLIPS, playEmote } from '../scene/personMotion';
 
 export interface CelebrationInput extends Stage {
@@ -16,7 +17,8 @@ export interface CelebrationInput extends Stage {
   /** Changes with every touch of the user and every camera command, also the ones sent from here. */
   touches: number;
   commandSeq: number;
-  goToZone: (zone: ZoneId) => void;
+  turns: CameraTurns;
+  goToZone: (zone: ZoneId) => number | null;
   goHome: () => void;
 }
 
@@ -50,8 +52,9 @@ export function useCelebration(input: CelebrationInput): { party: Party | null; 
     started.current = expansion.seq;
     const to = tourStart(expansion.level, plan, now.current.focus);
     if (!to) return;
-    tour.current = { ...to, touches: now.current.touches, commandSeq: now.current.commandSeq + 1 };
-    now.current.goToZone(to.zone);
+    const { touches, goToZone } = now.current;
+    const commandSeq = goToZone(to.zone);
+    tour.current = commandSeq === null ? null : { ...to, touches, commandSeq };
   }, [expansion, plan]);
   useEffect(() => {
     const t = tour.current;
@@ -62,6 +65,7 @@ export function useCelebration(input: CelebrationInput): { party: Party | null; 
     }
     const id = window.setTimeout(() => {
       tour.current = null;
+      if (!now.current.turns.isLast(t.commandSeq)) return;  // a card opened by a key, or the like
       if (t.back === 'home') now.current.goHome();
       else now.current.goToZone(t.back);
     }, TOUR_HOLD_MS);

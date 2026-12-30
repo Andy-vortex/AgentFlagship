@@ -198,8 +198,8 @@ async fn a_template_is_told_before_what_its_approval_says() {
             let before = before.expect_err(&format!("{change}: the preview says nothing"));
             let after = after.expect_err(&format!("{change}: approved")).answer();
             assert_eq!((before.code, after.code), (Some("ORG_ASSIGNMENT_REFUSED"), Some("ORG_ASSIGNMENT_REFUSED")), "{change}");
-            assert_eq!(before.also(), after.also(), "{change}");
-            let told = before.also().unwrap();
+            assert_eq!(before.also("refusals"), after.also("refusals"), "{change}");
+            let told = before.also("refusals").unwrap();
             let rules: Vec<_> = told.as_array().unwrap().iter().map(|r| (s_of(r, "taskId"), s_of(r, "rule"))).collect();
             assert_eq!(rules, refused, "{change}");
             let why = before.message.strip_prefix("这个模板现在用不了。").unwrap();
@@ -272,7 +272,7 @@ async fn a_mention_is_the_users_own_order() {
     org["rules"]["subtreeDispatch"] = json!(true);
     s.organize(org.clone()).await;
     let no = s.by_tool("gemini").await.unwrap_err();
-    assert_eq!((no.code, s_of(&no.also().unwrap()[0], "rule")), (Some("ORG_ASSIGNMENT_REFUSED"), "G1"), "{}", no.message);
+    assert_eq!((no.code, s_of(&no.also("refusals").unwrap()[0], "rule")), (Some("ORG_ASSIGNMENT_REFUSED"), "G1"), "{}", no.message);
     s.name("gemini").await.unwrap();
     s.f.end().await;
 

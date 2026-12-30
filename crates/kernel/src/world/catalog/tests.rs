@@ -30,7 +30,7 @@ pub(super) fn assert_refused(error: &str, expected: &str) {
 fn the_built_in_catalog_passes_every_check() {
     let catalog = load().unwrap();
     assert_eq!(check(catalog), Vec::<String>::new());
-    assert_eq!(catalog.version, "2027.2");
+    assert_eq!(catalog.version, "2027.3");
     assert_eq!(catalog.currency.name, "金币");
     for (category, expected) in EXPECTED_COUNTS {
         assert_eq!(catalog.items.iter().filter(|i| i.category == category).count(), expected, "{category:?}");
@@ -39,7 +39,7 @@ fn the_built_in_catalog_passes_every_check() {
 }
 
 #[test]
-fn the_eight_characters_are_the_ui_models() {
+fn the_sixteen_characters_are_the_ui_models() {
     let mut ids = Vec::new();
     for sex in ["male", "female"] {
         for letter in ["a", "b", "c", "d"] {
@@ -51,8 +51,15 @@ fn the_eight_characters_are_the_ui_models() {
             ids.push(id);
         }
     }
+    for name in ["female-e", "male-e", "female-f", "male-f", "worker", "male-g", "robot", "alien"] {
+        let id = format!("character.{name}");
+        let item = entry(&id).unwrap();
+        assert_eq!(item.asset_key, format!("{id}.default"));
+        assert!(item.is_free() && item.price == 0 && !item.is_purchasable() && is_character(&id));
+        ids.push(id);
+    }
     let characters: Vec<&str> = builtin().items.iter().filter(|i| i.category == Category::Character).map(|i| i.id.as_str()).collect();
-    assert_eq!(characters.len(), 8);
+    assert_eq!(characters.len(), 16);
     assert!(ids.iter().all(|id| characters.contains(&id.as_str())));
     assert!(!is_character("apparel.top.hoodie-blue") && !is_character("character.nobody"));
 }
@@ -156,7 +163,8 @@ fn every_category_has_its_exact_count() {
         let items = v["items"].as_array_mut().unwrap();
         items.retain(|item| item["id"] != "apparel.desk.duck-yellow");
     });
-    assert_refused(&error, "86 items of category apparel, expected 87");
+    let apparel = EXPECTED_COUNTS.iter().find(|(c, _)| *c == Category::Apparel).unwrap().1;
+    assert_refused(&error, &format!("{} items of category apparel, expected {apparel}", apparel - 1));
     let error = broken(|v| {
         let mut extra = at(v, "furniture.radio").clone();
         extra["id"] = "furniture.radio-2".into();

@@ -12,6 +12,7 @@ import { PLACE_REFUSAL_TEXT, placeGridItem, readGridPlacements, type GridPlaceme
 import { rotationOf, shownPlacements } from '../logic/layoutShown.ts';
 import { createArrangementSync, type ArrangementPhase, type ArrangementSync, type ChangeOutcome } from '../logic/arrangementSync.ts';
 import { useWorldLayout } from '../../world/hooks.ts';
+import type { LayoutOutcome } from '../../world/layoutQueue.ts';
 import { selectLayout } from '../../world/model.ts';
 import { useWorldStore } from '../../world/store.ts';
 import { MAX_FURNITURE_PLACEMENTS } from '@agent-office/shared/world';
@@ -28,6 +29,7 @@ export interface Arrangement {
   /** loading: reading; failed: could not read (nothing can change until retry() reads them). */
   phase: ArrangementPhase;
   retry: () => void;
+  /** The 3D settings (small pieces, lamps) could not be stored. The furniture and the decor have the world store's layoutSave. */
   saveFailed: boolean;
   /** A failed save will be tried again by itself (false once the automatic tries are used up). */
   retrying: boolean;
@@ -49,8 +51,9 @@ export interface Arrangement {
   /**
    * Put a piece at a place, or away (null): shown at once, sent through the world store's queue. What the kernel
    * then refuses is in the store's layoutSave.refused. written: false when nothing was sent, with the reason.
+   * saved: how it ended; without it only an entry of the 3D settings was taken out, which `saveFailed` answers for.
    */
-  setPlacement: (ownedId: string, placement: GridPlacement | null) => { written: boolean; reason?: string };
+  setPlacement: (ownedId: string, placement: GridPlacement | null) => { written: boolean; reason?: string; saved?: Promise<LayoutOutcome> };
 }
 
 /**
@@ -97,7 +100,6 @@ export function useArrangement(): Arrangement {
   const setLighting = useCallback((mode: Office3DLightingMode) => sync.commit(c => withLighting(c, mode)), [sync]);
   const legacy = useMemo(() => readGridPlacements(state.config), [state.config]);
   const layout = useWorldLayout();
-  const layoutSave = useWorldStore(s => s.layoutSave);
   const placements = useMemo(() => shownPlacements(layout, legacy), [layout, legacy]);
   const forgetLegacy = useCallback((ownedId: string) => sync.commit(c => placeGridItem(c, ownedId, null, NO_META).config, { what: '旧的摆放记录' }), [sync]);
   const setPlacement = useCallback((ownedId: string, placement: GridPlacement | null) => {
@@ -109,13 +111,11 @@ export function useArrangement(): Arrangement {
     if (placement) {
       if (!inLayout && shown.placements.length >= MAX_FURNITURE_PLACEMENTS) return { written: false, reason: PLACEMENTS_FULL_TEXT };
       // An old entry of this piece stays until the kernel has the new place (useLayoutUpkeep): refused, it stands as before.
-      void world.placeFurniture(ownedId, { col: placement.col, row: placement.row, rotation: rotationOf(placement.turns) });
-      return { written: true };
+      return { written: true, saved: world.placeFurniture(ownedId, { col: placement.col, row: placement.row, rotation: rotationOf(placement.turns) }) };
     }
     // Put away for good: an old entry left behind would bring the piece back.
     if (readGridPlacements(sync.state().config).some(p => p.ownedId === ownedId)) forgetLegacy(ownedId);
-    if (inLayout) void world.putAwayFurniture(ownedId);
-    return { written: true };
+    return inLayout ? { written: true, saved: world.putAwayFurniture(ownedId) } : { written: true };
   }, [sync, forgetLegacy]);
   const retry = useCallback(() => sync.retry(), [sync]);
   const retrySave = useCallback(() => {
@@ -125,9 +125,7 @@ export function useArrangement(): Arrangement {
   const pieces = useMemo(() => readArrangement(state.config), [state.config]);
 
   return {
-    config: state.config, pieces, loaded: state.phase === 'ready', phase: state.phase, retry, saveFailed: state.saveFailed || layoutSave.failed,
-    // 「过一会儿会自动再试」 only while everything that failed will be tried again by itself.
-    retrying: (!state.saveFailed || state.retrying) && (!layoutSave.failed || layoutSave.retrying), retrySave, notStored: state.notStored,
+    config: state.config, pieces, loaded: state.phase === 'ready', phase: state.phase, retry, saveFailed: state.saveFailed, retrying: state.retrying, retrySave, notStored: state.notStored,
     setPiece, setLighting, placements, legacy, forgetLegacy, canPlace: layout !== null, setPlacement,
   };
 }

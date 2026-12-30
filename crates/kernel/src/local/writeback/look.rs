@@ -3,13 +3,17 @@
 
 use std::collections::BTreeSet;
 use std::fs;
+use std::io;
 use std::path::Path;
 
 use crate::local::journal::{self, Away, Direction, End, Journal, JournalOp, JournalState, Mark, Now, OpKind, OpStatus, Phase};
 use crate::orchestrator::git_run;
 
 use super::guard::{content, exists, is_apart};
-use super::helpers::{check_parents_live, io_err, is_ahead, is_begun, join_rel, probe_rel, prune_empty_dirs, rel_beside};
+use super::helpers::{
+    check_parents_live, in_the_way, io_err, is_ahead, is_begun, is_in_the_way, join_rel, of_the_disk, probe_rel, prune_empty_dirs,
+    rel_beside,
+};
 use super::{JournalCtx, Recovered, WritebackError, Writer, half_written};
 
 /// What was done on the way.
@@ -20,8 +24,32 @@ pub(super) struct Run {
     pub tmp_removed: Vec<String>,
     /// Files with which something did not work.
     pub stuck: BTreeSet<String>,
+    /// The first error that was not that something is in the way.
+    pub broke: Option<WritebackError>,
+    /// The same of what was left as it was, for the last look to find: [`Recovered::error`].
+    pub kept_from: Option<io::Error>,
+    /// The number of the first one that was: [`Recovered::refused`].
+    pub refused: Option<i32>,
     /// How a recovery found the journal.
     pub found: Option<JournalState>,
+}
+
+impl Run {
+    pub fn broken(&mut self, why: WritebackError) {
+        let WritebackError::Io { error, .. } = &why else { return };
+        self.refused = self.refused.or_else(|| in_the_way(error));
+        if !is_in_the_way(error) {
+            self.broke.get_or_insert(why);
+        }
+    }
+
+    pub fn kept_from(&mut self, error: io::Error) {
+        self.refused = self.refused.or_else(|| in_the_way(&error));
+        // One without a number is of what is in the folder, and that is told by the last look.
+        if error.raw_os_error().is_some() || journal::is_own(&error) {
+            self.kept_from = self.kept_from.take().or_else(|| of_the_disk(error));
+        }
+    }
 }
 
 /// Whether the write-back got as far as the op number `k`. `live`: this is the very process that wrote the
@@ -66,7 +94,7 @@ impl Writer {
     /// Reads only.
     pub(super) fn look(&self, ctx: &JournalCtx<'_>, k: usize, live: bool) -> End {
         let op = &ctx.journal.ops[k];
-        let target = join_rel(&ctx.journal.root, &op.path);
+        let target = join_rel(&ctx.journal.root, op.place());
         let clear = Writer::way_is_clear(ctx, k);
         let now = if !clear || Writer::out_of_sight(ctx, k) {
             Now::Unseen
@@ -89,11 +117,17 @@ impl Writer {
         let names = [&op.old, &op.tmp, &op.rtmp].map(|name| rel_beside(&op.path, name));
         let has_it = |rel: &&String| content(&join_rel(&ctx.journal.root, rel)).is_ok_and(|hash| hash.is_some() && hash == op.old_hash);
         let aside = if clear && op.old_hash.is_some() { names.iter().chain(&op.left).find(has_it).cloned() } else { None };
+        let (copy, locked, locked_code) = match self.find_original(ctx, k) {
+            Ok(copy) => (copy, None, None),
+            Err((rel, error)) => (None, Some(rel), error.raw_os_error()),
+        };
         End {
             now,
             untouched: op.kind == OpKind::Chmod || !begun(&ctx.journal.ops, k, live),
             aside,
-            copy: self.original(ctx, k).ok().flatten(),
+            copy,
+            locked,
+            locked_code,
             taken_along: None,
             strays: Vec::new(),
         }
@@ -109,14 +143,12 @@ impl Writer {
 
     /// The last step of every recovery and rollback. The journal is closed, as `state`, only if every file is
     /// as the direction wants it, or has content of the user's own, or is lost for good.
-    pub(super) fn conclude(&self, ctx: &mut JournalCtx<'_>, mut run: Run, live: bool, reason: &str) -> Result<Recovered, WritebackError> {
+    pub(super) fn conclude(&self, ctx: &mut JournalCtx<'_>, run: &mut Run, live: bool, reason: &str) -> Result<Recovered, WritebackError> {
         if !Writer::still_there(ctx) {
             return Err(WritebackError::Elsewhere(half_written(ctx.journal)));
         }
         let forward = ctx.journal.state == JournalState::Prepared;
-        let mut failed = Vec::new();
-        self.sync_renamed(ctx.journal, &mut failed);
-        run.stuck.extend(failed);
+        self.sync_renamed(ctx.journal, run);
         let mut waiting = BTreeSet::new();
         let mut ends = Vec::with_capacity(ctx.journal.ops.len());
         for k in 0..ctx.journal.ops.len() {
@@ -141,6 +173,11 @@ impl Writer {
                 // One that is as before is only waiting for its turn, if something else is in the way.
                 let which = if forward && end.now == Now::Old { &mut waiting } else { &mut run.stuck };
                 which.insert(op.path.clone());
+                if end.now == Now::Unreadable
+                    && let Err(error) = content(&join_rel(&ctx.journal.root, op.place()))
+                {
+                    run.kept_from(error);
+                }
             }
             ends.push(end);
         }
@@ -158,7 +195,7 @@ impl Writer {
                 continue;
             }
             let gone = op.old_hash.is_some() && matches!(end.now, Now::Absent | Now::Unseen);
-            let mark = if gone && end.now == Now::Absent && end.copy.is_none() {
+            let mark = if gone && end.now == Now::Absent && end.copy.is_none() && end.locked.is_none() {
                 Some(Mark::Lost)
             } else if op.mark == Some(Mark::Lost) && end.now != Now::New || op.mark == Some(Mark::FromBackup) && end.now != Now::Old {
                 None
@@ -196,17 +233,19 @@ impl Writer {
         Ok(Recovered {
             id: ctx.journal.id.clone(),
             forward: forward && close,
-            completed: run.completed,
+            completed: std::mem::take(&mut run.completed),
             kept_user: all(&|op, end| {
                 end.now == Now::Other || close && !forward && !is_lost(op) && matches!(end.now, Now::Absent | Now::Unseen | Now::New)
             }),
             from_backup: all(&|op, end| op.mark == Some(Mark::FromBackup) && end.now == Now::Old),
             lost: all(&|op, _| is_lost(op)),
-            restored: run.restored,
-            not_restored: run.stuck.into_iter().collect(),
-            tmp_removed: run.tmp_removed,
+            restored: std::mem::take(&mut run.restored),
+            not_restored: std::mem::take(&mut run.stuck).into_iter().collect(),
+            tmp_removed: std::mem::take(&mut run.tmp_removed),
             rescued: ctx.journal.ops.iter().flat_map(|op| op.rescued.iter().cloned()).collect(),
             left: ctx.journal.ops.iter().flat_map(|op| op.left.iter().cloned()).collect(),
+            error: run.kept_from.take(),
+            refused: run.refused.or(self.refused.get()),
         })
     }
 
@@ -233,9 +272,9 @@ impl Writer {
     }
 
     /// Something of ours is still beside the file.
-    fn has_residue(ctx: &JournalCtx<'_>, k: usize) -> bool {
+    pub(super) fn has_residue(ctx: &JournalCtx<'_>, k: usize) -> bool {
         let op = &ctx.journal.ops[k];
-        let target = join_rel(&ctx.journal.root, &op.path);
+        let target = join_rel(&ctx.journal.root, op.place());
         let ours = |name: &&String| !is_apart(op, name) && exists(&target.with_file_name(name));
         Writer::way_is_clear(ctx, k) && [&op.old, &op.tmp, &op.rtmp].iter().any(ours)
     }

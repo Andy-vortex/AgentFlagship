@@ -82,3 +82,40 @@ test('the first check says that it is going on; a failure says so; only an answe
   await settle();
   assert.equal(summary(), '交付回执 · 异常');
 });
+
+test('a task goes by its title; its number is in the details, and beside the title only where two have the same one', async () => {
+  const { RecoveryCard, RecoveryConfirmation, taskNamer } = await vite.ssrLoadModule('/src/components/RecoveryPanel.tsx');
+  const task = (id: string, title: string) => ({ id, title, agentId: 'codex', attempts: 1, remaining: 2, status: 'retry', reason: '已停止', files: [] });
+  const tasks = [task('t-7f3a', '登录页'), task('t-91bc', '改说明'), task('t-02dd', '改说明'), task('t-55ee', ' ')];
+  assert.deepEqual([...tasks.map((t) => t.id), 't-gone'].map(taskNamer(tasks)), ['登录页', '改说明（t-91bc）', '改说明（t-02dd）', 't-55ee', 't-gone']);
+
+  const suggestion = { kind: 'exit', reason: '额度用完', taskId: 't-7f3a', affected: ['t-7f3a'], preserved: ['t-91bc'], alternatives: [{ id: 'gemini', name: 'gemini', routes: [] }] };
+  const shown = { ...preview, tasks, suggestion, actions: ['resume', 'reassign'] };
+  app.render(React.createElement(RecoveryCard, { preview: shown }));
+  await settle();
+  const items = container.querySelectorAll('li');
+  assert.deepEqual(items.map((li) => li.querySelector('span')!.textContent), ['登录页', '改说明（t-91bc）', '改说明（t-02dd）', 't-55ee']);
+  assert.deepEqual(items.map((li) => li.querySelector('details')!.textContent), tasks.map((t) => `查看编号任务编号 ${t.id}`), 'the number can still be found and copied');
+  assert.match(container.textContent, /本次可改派：登录页/);
+  assert.match(container.textContent, /受影响任务 登录页 · 保留成果 改说明（t-91bc）/);
+
+  for (const action of ['resume', 'reassign']) {
+    app.render(React.createElement(RecoveryConfirmation, { key: action, preview: shown, action, agentId: 'gemini', onCancel() {}, disabled: false }));
+    await settle();
+    assert.match(container.textContent, /登录页/, action);
+    assert.doesNotMatch(container.textContent, /t-7f3a/, `${action}: no bare number`);
+  }
+
+  // The one to be handed over has the title of another: each place that names it before the user agrees tells the two apart.
+  const twin = { ...shown, suggestion: { ...suggestion, taskId: 't-02dd', affected: ['t-02dd'] } };
+  app.render(React.createElement(RecoveryCard, { key: 'twin', preview: twin }));
+  await settle();
+  assert.match(container.textContent, /本次可改派：改说明（t-02dd）/);
+  assert.match(container.textContent, /受影响任务 改说明（t-02dd） · 保留成果 改说明（t-91bc）/);
+  app.render(React.createElement(RecoveryConfirmation, { key: 'twin-reassign', preview: twin, action: 'reassign', agentId: 'gemini', onCancel() {}, disabled: false }));
+  await settle();
+  assert.match(container.textContent, /「改说明（t-02dd）」将从/);
+  app.render(React.createElement(RecoveryConfirmation, { key: 'twin-resume', preview: twin, action: 'resume', onCancel() {}, disabled: false }));
+  await settle();
+  assert.deepEqual(container.querySelectorAll('li').map((li) => li.textContent.split(' · ')[1]), ['登录页', '改说明（t-91bc）', '改说明（t-02dd）', 't-55ee']);
+});

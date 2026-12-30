@@ -11,8 +11,17 @@ use crate::util::test_dir;
 #[test]
 fn nothing_else_changes_files() {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/local/writeback");
-    let calls =
-        ["fs::rename(", "hard_link(", "remove_file(", "set_permissions(", "create_new(true)", "fs::write(", "create_dir(", "remove_dir("];
+    let calls = [
+        "fs::rename(",
+        "hard_link(",
+        "remove_file(",
+        "set_permissions(",
+        "create_new(true)",
+        "fs::write(",
+        "create_dir(",
+        "remove_dir(",
+        "Held::remove",
+    ];
     let mut found = BTreeMap::new();
     for entry in fs::read_dir(dir).unwrap() {
         let path = entry.unwrap().path();
@@ -33,7 +42,8 @@ fn nothing_else_changes_files() {
         // `touch`.
         ("guard.rs", "fs::rename(", 1),
         ("guard.rs", "hard_link(", 1),
-        ("guard.rs", "remove_file(", 2),
+        ("guard.rs", "remove_file(", 1),
+        ("guard.rs", "Held::remove", 1),
         ("guard.rs", "set_permissions(", 1),
         // The folders of new files.
         ("exec.rs", "create_dir(", 1),

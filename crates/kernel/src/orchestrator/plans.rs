@@ -51,16 +51,59 @@ pub(super) async fn context_blocks(state: &Shared, workspace: &str, template: bo
     (blueprint, map)
 }
 
+/// Nothing can be done in this folder because a removal of the project stopped on its way (`why`): that stays in the
+/// conversation, where a notice that goes away and the record of a scheduled run are not. Once, as long as nothing else is said.
+pub(super) async fn tell_stopped_removal(state: &Shared, session_id: &str, workspace: &str, why: &str) {
+    if crate::local::work::stopped_removal(state, workspace).await.as_deref() != Some(why) {
+        return;
+    }
+    let (sid, text) = (session_id.to_string(), why.to_string());
+    let added = state.db.call(move |conn| {
+        let said = |m: &Value| m["type"] == "SYSTEM_EVENT" && m["content"] == text.as_str();
+        if repo::list_messages(conn, &sid)?.last().is_some_and(said) {
+            return Ok(None);
+        }
+        store::add_message(conn, &sid, ("system", "本地文件夹"), "SYSTEM_EVENT", &text).map(Some)
+    });
+    match added.await {
+        Ok(Some(message)) => emit(state, "MESSAGE_ADDED", "message", message),
+        Ok(None) => {}
+        Err(error) => crate::logging::warn("LOCAL", "没能在会话里说明项目移除停在了半路", json!({ "error": msg(error) })),
+    }
+}
+
+/// Something only the internal copy had was put aside before it was brought up to date: the conversation says what and where.
+pub(super) async fn tell_set_aside(state: &Shared, session_id: &str, text: Option<String>) {
+    let Some(text) = text else { return };
+    let sid = session_id.to_string();
+    match state.db.call(move |conn| store::add_message(conn, &sid, ("system", "本地文件夹"), "SYSTEM_EVENT", &text)).await {
+        Ok(message) => emit(state, "MESSAGE_ADDED", "message", message),
+        Err(error) => crate::logging::warn("LOCAL", "没能在会话里说明有内容挪到了旁边", json!({ "error": msg(error) })),
+    }
+}
+
 /// The folder a planning of this session reads (`local::work::planning`). When the internal copy of a
-/// local folder project could not be brought up to date, a message in the session says so.
-pub(super) async fn planning_folder(state: &Shared, session_id: &str, workspace: &str) -> StepResult<String> {
-    let planning = crate::local::work::planning(state, workspace).await?;
-    if let Some(note) = planning.note {
+/// local folder project could not be brought up to date, a message in the session says so. The second one is to be kept
+/// until nothing reads there any more: the copy is not deleted before.
+pub(super) async fn planning_folder(
+    state: &Shared,
+    session_id: &str,
+    workspace: &str,
+) -> StepResult<(String, crate::local::work::Reading)> {
+    let (folder, reading, note, aside) = match crate::local::work::planning(state, workspace).await {
+        Ok(planning) => (planning.folder, planning.reading, planning.note, planning.aside),
+        Err(why) => {
+            tell_stopped_removal(state, session_id, workspace, &why).await;
+            return Err(why);
+        }
+    };
+    tell_set_aside(state, session_id, aside).await;
+    if let Some(note) = note {
         let sid = session_id.to_string();
         let added = state.db.call(move |conn| store::add_message(conn, &sid, ("system", "本地文件夹"), "SYSTEM_EVENT", &note)).await;
         emit(state, "MESSAGE_ADDED", "message", added.map_err(msg)?);
     }
-    Ok(planning.folder)
+    Ok((folder, reading))
 }
 
 /// The API planner for this plan, when the route or the supervisor is an API agent.
@@ -357,9 +400,13 @@ pub(super) async fn propose(state: &Shared, p: Proposal) -> StepResult<()> {
         (Some(session), false) => {
             let workspace = session["workspacePath"].as_str().unwrap_or_default();
             match crate::local::work::approve_now(state, workspace).await {
-                Ok((hold, facts)) => (Some(facts), hold),
+                Ok((hold, facts)) => {
+                    tell_set_aside(state, &p.session_id, hold.as_ref().and_then(crate::local::work::Hold::set_aside)).await;
+                    (Some(facts), hold)
+                }
                 // A project that cannot start now: the plan is kept as a card to approve later.
                 Err(message) => {
+                    tell_stopped_removal(state, &p.session_id, workspace, &message).await;
                     state.hub.broadcast(&json!({"type": "ERROR", "message": message, "sessionId": p.session_id}));
                     (None, None)
                 }

@@ -7,13 +7,16 @@
 // clothes. Instead each body geometry gets a per-vertex region (0 other, 1 top, 2 bottom) once, and a
 // person's body material is a clone of the model's material with a small shader patch: in the top or
 // bottom region the colour is replaced and the original shade (the texel's brightness against the
-// region's reference texel) is kept. All clones share one shader program and the palette texture;
-// nothing is uploaded per person except a few uniforms.
+// region's reference texel) is kept. Patterns and the shell of a hoodie (scene/hoodie.ts) are part of the
+// same patch: all clones share one shader program, whatever they wear, and the palette texture; nothing is
+// uploaded per person except a few uniforms.
 import * as THREE from 'three';
+import type { Cloth, ClothPattern } from '../logic/appearance.ts';
+import { CLOTH } from '../logic/clothPattern.ts';
 import type { CharacterModel } from '../logic/profile.ts';
 import type { ScreenLook, ScreenState } from './instancing.ts';
 import { noted } from './materials.ts';
-import { addRimLight } from './rimLight.ts';
+import { addRimLight, darkClothEdge } from './rimLight.ts';
 
 /** Bones a rule applies to: U = torso and arms, T = torso only, L = legs. */
 export type BoneGroup = 'U' | 'T' | 'L';
@@ -58,6 +61,22 @@ export const OUTFIT_REGIONS: Readonly<Record<CharacterModel, OutfitRegions>> = {
   '/models/characters/character-male-d.glb': { top: [[3, 3, 'U']], bottom: [[3, 3, 'L']] },
   // Slate suit: jacket and trousers; shoes stay.
   '/models/characters/character-female-d.glb': { top: [[1, 3, 'U']], bottom: [[1, 3, 'L']] },
+  // White lab coat, black trousers; the grey shirt under it and the blue gloves stay.
+  '/models/characters/character-female-e.glb': { top: [[7, 3, 'U']], bottom: [[3, 3, 'L']] },
+  // White shirt and trousers; the yellow braces, belt and turn-ups and the black gloves stay.
+  '/models/characters/character-male-e.glb': { top: [[7, 3, 'U']], bottom: [[7, 3, 'L']] },
+  // Black jacket, blue jeans; the yellow backpack and its straps stay.
+  '/models/characters/character-female-f.glb': { top: [[3, 3, 'U']], bottom: [[0, 1, 'L']] },
+  // Green shirt, light trousers; the backpack, its straps and the pale undershirt sleeves stay.
+  '/models/characters/character-male-f.glb': { top: [[4, 2, 'U']], bottom: [[2, 2, 'L']] },
+  // Blue overalls, one colour in the model; the belt, the helmet and the boots stay.
+  '/models/characters/character-worker.glb': { top: [[0, 1, 'U']], bottom: [[0, 1, 'L']] },
+  // Grey shirt, light trousers; the braces and the belt stay.
+  '/models/characters/character-male-g.glb': { top: [[2, 3, 'U']], bottom: [[2, 2, 'L']] },
+  // The robot's own plates, above and below the belt; the brass joints stay.
+  '/models/characters/character-robot.glb': { top: [[2, 3, 'U']], bottom: [[2, 3, 'L']] },
+  // White jacket, grey trousers; the yellow belt, the purple hands and feet stay.
+  '/models/characters/character-alien.glb': { top: [[7, 3, 'U']], bottom: [[2, 3, 'L']] },
 };
 
 /**
@@ -67,13 +86,13 @@ export const OUTFIT_REGIONS: Readonly<Record<CharacterModel, OutfitRegions>> = {
 export const SHOE_TOP = 0.1;
 
 /** A point in the top 8 pixels of a cell, in uv: the lightest texel of its shade, used as the reference. */
-function referenceUv([col, row]: CellRule): THREE.Vector2 {
+export function referenceUv([col, row]: CellRule): THREE.Vector2 {
   return new THREE.Vector2((col + 0.75) / 8, (row + 12 / 128) / 4);
 }
 
 export const REGION_ATTRIBUTE = 'aOutfit';
-/** What a corner of a person is, for the shader. 3 and 4 are free for more kinds of cloth. */
-export const REGION = { head: -1, other: 0, top: 1, bottom: 2, worn: 5, held: 6 } as const;
+/** What a corner of a person is, for the shader. 3 and 4 are on the shell of a hoodie only: its strings (the top's second colour) and its ribbed, darker parts. A shoe is `other` in all but its edge of light. */
+export const REGION = { head: -1, other: 0, shoe: 0.25, top: 1, bottom: 2, strings: 3, rib: 4, worn: 5, held: 6 } as const;
 /** The colour of a corner of something worn or held; of no meaning anywhere else. */
 export const PAINT_ATTRIBUTE = 'aPaint';
 
@@ -150,7 +169,13 @@ export function ensureOutfitRegions(mesh: THREE.SkinnedMesh, model: CharacterMod
   const position = geometry.getAttribute('position');
   if (!regions || !(uv instanceof THREE.BufferAttribute) || !(skinIndex instanceof THREE.BufferAttribute)
     || !(skinWeight instanceof THREE.BufferAttribute) || !(position instanceof THREE.BufferAttribute)) return false;
-  const out = outfitRegionsOf({ uv, skinIndex, skinWeight, position, index: geometry.index }, mesh.skeleton.bones.map(b => b.name), regions);
+  const bones = mesh.skeleton.bones.map(b => b.name);
+  const out = outfitRegionsOf({ uv, skinIndex, skinWeight, position, index: geometry.index }, bones, regions);
+  // The faces of a leg that end below SHOE_TOP and are not trousers are a shoe.
+  for (let t = 0; t + 2 < (geometry.index?.count ?? uv.count); t += 3) {
+    const ids = [t, t + 1, t + 2].map(i => geometry.index?.getX(i) ?? i);
+    if (ids.every(i => out[i] < 0.5 && position.getY(i) < SHOE_TOP && bones[skinIndex.getX(i)]?.startsWith('leg-'))) for (const i of ids) out[i] = REGION.shoe;
+  }
   geometry.setAttribute(REGION_ATTRIBUTE, new THREE.BufferAttribute(out, 1));
   return true;
 }
@@ -168,34 +193,123 @@ const things = new WeakMap<THREE.Material, ThingUniforms>();
 /** Where a person's material (createPersonMaterial) draws what they wear and hold; to be set before each drawing. */
 export const thingViews = (material: THREE.Material): ThingUniforms | undefined => things.get(material);
 
-interface OutfitUniforms {
+export interface OutfitUniforms {
   uTop: { value: THREE.Color };
   uBottom: { value: THREE.Color };
   uTopRef: { value: THREE.Vector2 };
   uBottomRef: { value: THREE.Vector2 };
+  uTopAccent: { value: THREE.Color };
+  uBottomAccent: { value: THREE.Color };
+  /** The pattern of top and bottom: the number of PATTERN_ID, 0 for plain cloth. */
+  uPatterns: { value: THREE.Vector2 };
   /** 1 when there are colours for the clothes, else 0. */
   uDressed: { value: number };
 }
 
-const VERTEX_HEAD = `uniform mat4 uWornView;\nuniform mat4 uHeldView;\nattribute float ${REGION_ATTRIBUTE};\nattribute vec3 ${PAINT_ATTRIBUTE};\nvarying float vOutfit;\nvarying vec3 vPaint;\n`;
+/** The numbers of the patterns in the shader; 0 is plain cloth. */
+export const PATTERN_ID: Record<ClothPattern, number> = { stripe: 1, dot: 2, plaid: 3, gradient: 4 };
+
+/** Where on the cloth a corner is (clothCoordinates). */
+export const CLOTH_ATTRIBUTE = 'aCloth';
+/** Where the sleeves start, and the middle of the arm (both arms point sideways at bind pose). */
+const SHOULDER = { x: 0.1, y: 0.343, middle: 0.288 };
+
+/**
+ * A place on the cloth for each vertex: x across, y down from the shoulders, z front to back. Torso and legs
+ * keep their bind-pose position; the arms, spread at bind pose, are turned down, so a stripe goes round the
+ * body and on round the sleeves, and a gradient ends at the hem and at the cuffs alike.
+ */
+export function clothCoordinates(position: THREE.BufferAttribute, boneOf: (vertex: number) => string): Float32Array {
+  const out = new Float32Array(position.count * 3);
+  for (let i = 0; i < position.count; i++) {
+    const [x, y, z] = [position.getX(i), position.getY(i), position.getZ(i)];
+    if (boneOf(i).startsWith('arm-')) out.set([y - SHOULDER.middle, SHOULDER.y - (Math.abs(x) - SHOULDER.x), z], i * 3);
+    else out.set([x, y, z], i * 3);
+  }
+  return out;
+}
+
+/** Adds clothCoordinates to a body geometry (once per model). */
+function ensureClothCoordinates(mesh: THREE.SkinnedMesh): void {
+  const { geometry, skeleton } = mesh;
+  if (geometry.getAttribute(CLOTH_ATTRIBUTE)) return;
+  const skinIndex = geometry.getAttribute('skinIndex');
+  // Every vertex follows a single bone (see the top of the file).
+  const cloth = clothCoordinates(geometry.getAttribute('position') as THREE.BufferAttribute, i => skeleton.bones[skinIndex.getX(i)]?.name ?? '');
+  geometry.setAttribute(CLOTH_ATTRIBUTE, new THREE.BufferAttribute(cloth, 3));
+}
+
+const VERTEX_HEAD = `uniform mat4 uWornView;\nuniform mat4 uHeldView;\nattribute float ${REGION_ATTRIBUTE};\nattribute vec3 ${PAINT_ATTRIBUTE};\nattribute vec3 ${CLOTH_ATTRIBUTE};\nvarying float vOutfit;\nvarying vec3 vPaint;\nvarying vec3 vCloth;\n`;
 const VERTEX_PLACE = /* glsl */ `
 if ( ${REGION_ATTRIBUTE} > 4.5 ) {
   mvPosition = ( ${REGION_ATTRIBUTE} > 5.5 ? uHeldView : uWornView ) * vec4( position, 1.0 );
   gl_Position = projectionMatrix * mvPosition;
 }
 `;
-const FRAGMENT_HEAD = 'uniform vec3 uTop;\nuniform vec3 uBottom;\nuniform vec2 uTopRef;\nuniform vec2 uBottomRef;\nuniform float uDressed;\nvarying float vOutfit;\nvarying vec3 vPaint;\n';
+/** A number as GLSL wants it. */
+const f = (n: number) => n.toFixed(4);
+// The pattern is laid flat on each face of the low-poly body, seen from the front or the side, whichever the
+// face looks towards. Edges are one pixel soft, and where the pattern gets finer than the pixels it fades into
+// its average colour, so far-away people do not flicker.
+const FRAGMENT_HEAD = /* glsl */ `
+uniform vec3 uTop;
+uniform vec3 uBottom;
+uniform vec2 uTopRef;
+uniform vec2 uBottomRef;
+uniform vec3 uTopAccent;
+uniform vec3 uBottomAccent;
+uniform vec2 uPatterns;
+uniform float uDressed;
+varying float vOutfit;
+varying vec3 vPaint;
+varying vec3 vCloth;
+float clothBand( float at, float wide, float period, float width ) {
+  float soft = max( wide / period, 1e-4 );
+  float away = abs( fract( at / period ) - 0.5 );
+  float band = 1.0 - smoothstep( width * 0.5 - soft, width * 0.5 + soft, away );
+  return mix( band, width, smoothstep( 0.25, 0.6, soft ) );
+}
+float clothDots( vec2 at, float wide, float period, float radius ) {
+  vec2 cell = at / period;
+  float row = floor( cell.y );
+  cell.x += 0.5 * mod( row, 2.0 );
+  float soft = max( wide / period, 1e-4 );
+  float dotted = 1.0 - smoothstep( radius - soft, radius + soft, length( fract( cell ) - 0.5 ) );
+  return mix( dotted, 3.1416 * radius * radius, smoothstep( 0.25, 0.6, soft ) );
+}
+vec3 clothColor( vec3 base, vec3 accent, float pattern, bool top, vec3 facing, vec3 wide ) {
+  bool side = facing.x > facing.z;
+  vec2 at = vec2( side ? vCloth.z : vCloth.x, vCloth.y );
+  float wideX = side ? wide.z : wide.x;
+  if ( pattern < 1.5 ) return mix( base, accent, clothBand( at.y, wide.y, top ? ${f(CLOTH.stripe.period.top)} : ${f(CLOTH.stripe.period.bottom)}, top ? ${f(CLOTH.stripe.width.top)} : ${f(CLOTH.stripe.width.bottom)} ) );
+  if ( pattern < 2.5 ) return mix( base, accent, clothDots( at, wide.y, ${f(CLOTH.dot.period)}, ${f(CLOTH.dot.radius)} ) );
+  if ( pattern < 3.5 ) {
+    const float period = ${f(CLOTH.plaid.period)};
+    float woven = 0.5 * ( clothBand( at.x, wideX, period, ${f(CLOTH.plaid.width)} ) + clothBand( at.y, wide.y, period, ${f(CLOTH.plaid.width)} ) );
+    float thread = max( clothBand( at.x + 0.5 * period, wideX, period, ${f(CLOTH.plaid.thread)} ), clothBand( at.y + 0.5 * period, wide.y, period, ${f(CLOTH.plaid.thread)} ) );
+    return mix( mix( base, accent, ${f(CLOTH.plaid.woven)} * woven ), accent, ${f(CLOTH.plaid.thin)} * thread );
+  }
+  return mix( accent, base, top ? smoothstep( ${f(CLOTH.gradient.top[0])}, ${f(CLOTH.gradient.top[1])}, at.y ) : smoothstep( ${f(CLOTH.gradient.bottom[0])}, ${f(CLOTH.gradient.bottom[1])}, at.y ) );
+}
+`;
 const FRAGMENT_RECOLOUR = /* glsl */ `
 bool isWorn = vOutfit > 4.5;
+vec3 clothDx = dFdx( vCloth );
+vec3 clothDy = dFdy( vCloth );
 if ( isWorn && ! gl_FrontFacing ) discard;
 if ( isWorn ) diffuseColor.rgb = diffuse * vPaint;
 #ifdef USE_MAP
 else if ( vOutfit > 0.5 ) {
-  bool outfitTop = vOutfit < 1.5;
+  bool outfitTop = vOutfit < 1.5 || vOutfit > 2.5;
   vec3 outfitRef = texture2D( map, outfitTop ? uTopRef : uBottomRef ).rgb;
   const vec3 outfitLum = vec3( 0.2126, 0.7152, 0.0722 );
   float outfitShade = clamp( dot( sampledDiffuseColor.rgb, outfitLum ) / max( dot( outfitRef, outfitLum ), 1e-4 ), 0.45, 1.2 );
-  diffuseColor.rgb = diffuse * ( outfitTop ? uTop : uBottom ) * outfitShade;
+  vec3 outfitColor = outfitTop ? uTop : uBottom;
+  float outfitPattern = outfitTop ? uPatterns.x : uPatterns.y;
+  if ( vOutfit > 3.5 ) outfitColor *= 0.72;
+  else if ( vOutfit > 2.5 ) outfitColor = uTopAccent;
+  else if ( outfitPattern > 0.5 ) outfitColor = clothColor( outfitColor, outfitTop ? uTopAccent : uBottomAccent, outfitPattern, outfitTop, abs( cross( clothDx, clothDy ) ), abs( clothDx ) + abs( clothDy ) );
+  diffuseColor.rgb = diffuse * outfitColor * outfitShade;
 }
 #endif
 `;
@@ -215,9 +329,11 @@ const LIGHTS = THREE.ShaderChunk.lights_fragment_begin.replaceAll('&& receiveSha
 
 /** The edge of light (scene/rimLight.ts): on what is worn and held, and on a body in clothes of its own; never on a head. */
 const RIM_WHERE = 'float( isWorn || ( uDressed > 0.5 && vOutfit > -0.5 ) )';
+/** Not more of it than on anything else: what is worn, and what of the body is neither cloth nor a shoe (bare arms, a belt). */
+const RIM_THIN = `isWorn || vOutfit < ${f(REGION.shoe / 2)}`;
 
-/** One program for everybody, dressed or not (the colours are uniforms). */
-const PROGRAM_KEY = 'ao-person-3';
+/** One program for everybody, dressed or not, in plain or patterned cloth (colours and patterns are uniforms). */
+const PROGRAM_KEY = 'ao-person-4';
 
 /**
  * The material of a whole person (scene/onePerson.ts): a copy of the model's, sharing its palette texture, that knows
@@ -225,6 +341,7 @@ const PROGRAM_KEY = 'ao-person-3';
  */
 export function createPersonMaterial(base: THREE.Material, uniforms: OutfitUniforms = {
   uTop: { value: new THREE.Color() }, uBottom: { value: new THREE.Color() }, uTopRef: { value: new THREE.Vector2() }, uBottomRef: { value: new THREE.Vector2() },
+  uTopAccent: { value: new THREE.Color() }, uBottomAccent: { value: new THREE.Color() }, uPatterns: { value: new THREE.Vector2() },
   uDressed: { value: 0 },
 }): THREE.Material {
   const material = noted(base.clone());
@@ -233,14 +350,14 @@ export function createPersonMaterial(base: THREE.Material, uniforms: OutfitUnifo
   material.onBeforeCompile = shader => {
     Object.assign(shader.uniforms, uniforms, views);
     shader.vertexShader = VERTEX_HEAD + shader.vertexShader
-      .replace('#include <begin_vertex>', `#include <begin_vertex>\n\tvOutfit = ${REGION_ATTRIBUTE};\n\tvPaint = ${PAINT_ATTRIBUTE};`)
+      .replace('#include <begin_vertex>', `#include <begin_vertex>\n\tvOutfit = ${REGION_ATTRIBUTE};\n\tvPaint = ${PAINT_ATTRIBUTE};\n\tvCloth = ${CLOTH_ATTRIBUTE};`)
       .replace('#include <project_vertex>', '#include <project_vertex>\n' + VERTEX_PLACE);
     shader.fragmentShader = FRAGMENT_HEAD + shader.fragmentShader
       .replace('#include <map_fragment>', '#include <map_fragment>\n' + FRAGMENT_RECOLOUR)
       .replace('#include <roughnessmap_fragment>', '#include <roughnessmap_fragment>\n' + WORN_ROUGHNESS)
       .replace('#include <normal_fragment_begin>', '#include <normal_fragment_begin>\n' + WORN_NORMAL)
       .replace('#include <lights_fragment_begin>', LIGHTS);
-    addRimLight(shader, true, RIM_WHERE);
+    addRimLight(shader, true, RIM_WHERE, darkClothEdge(RIM_THIN));
   };
   material.customProgramCacheKey = () => PROGRAM_KEY;
   return material;
@@ -250,13 +367,16 @@ export function createPersonMaterial(base: THREE.Material, uniforms: OutfitUnifo
  * A person's body material: a clone of the model's material (sharing its palette texture) that paints the
  * top and bottom regions. Dispose it when the person goes; the texture stays with the model cache.
  */
-export function createOutfitMaterial(base: THREE.Material, model: CharacterModel, top: string, bottom: string): THREE.Material {
+export function createOutfitMaterial(base: THREE.Material, model: CharacterModel, top: Cloth, bottom: Cloth): THREE.Material {
   const regions = OUTFIT_REGIONS[model];
   const uniforms: OutfitUniforms = {
-    uTop: { value: new THREE.Color(top) },
-    uBottom: { value: new THREE.Color(bottom) },
+    uTop: { value: new THREE.Color(top.color) },
+    uBottom: { value: new THREE.Color(bottom.color) },
     uTopRef: { value: referenceUv(regions.top[0]) },
     uBottomRef: { value: referenceUv(regions.bottom[0]) },
+    uTopAccent: { value: new THREE.Color(top.accent ?? top.color) },
+    uBottomAccent: { value: new THREE.Color(bottom.accent ?? bottom.color) },
+    uPatterns: { value: new THREE.Vector2(top.pattern ? PATTERN_ID[top.pattern] : 0, bottom.pattern ? PATTERN_ID[bottom.pattern] : 0) },
     uDressed: { value: 1 },
   };
   const material = createPersonMaterial(base, uniforms);
@@ -266,14 +386,6 @@ export function createOutfitMaterial(base: THREE.Material, model: CharacterModel
 
 /** Whether a material paints the clothes (createOutfitMaterial). */
 export const isOutfit = (material: THREE.Material): boolean => !!material.userData.outfit;
-
-/** Changes the colours of an outfit material in place (no recompile). */
-export function setOutfitColors(material: THREE.Material, top: string, bottom: string): void {
-  const u = material.userData.outfit as OutfitUniforms | undefined;
-  if (!u) return;
-  u.uTop.value.set(top);
-  u.uBottom.value.set(bottom);
-}
 
 /** The body mesh of a cloned character (the skinned mesh that has torso and leg vertices). */
 export function findBodyMesh(root: THREE.Object3D): THREE.SkinnedMesh | null {
@@ -286,12 +398,13 @@ export function findBodyMesh(root: THREE.Object3D): THREE.SkinnedMesh | null {
 }
 
 /**
- * Dresses a cloned character: its body mesh gets an outfit material in the given colours. Returns the
+ * Dresses a cloned character: its body mesh gets an outfit material in the given cloths. Returns the
  * undo, which puts the shared material back and disposes the clone; null when the model has no body mesh.
  */
-export function dressBody(root: THREE.Object3D, model: CharacterModel, top: string, bottom: string): { material: THREE.Material; undo: () => void } | null {
+export function dressBody(root: THREE.Object3D, model: CharacterModel, top: Cloth, bottom: Cloth): { material: THREE.Material; undo: () => void } | null {
   const body = findBodyMesh(root);
   if (!body || Array.isArray(body.material) || !ensureOutfitRegions(body, model)) return null;
+  ensureClothCoordinates(body);
   const original = body.material;
   const material = createOutfitMaterial(original, model, top, bottom);
   body.material = material;

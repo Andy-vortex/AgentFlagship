@@ -4,10 +4,10 @@ import test from 'node:test';
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { FURNITURE_MODELS, OPTIONAL_PIECES, activePieces } from '../../src/office3d/logic/furniture.ts';
-import { deskProps, layoutOffice, planRoom, type LayoutMember } from '../../src/office3d/logic/layout.ts';
+import { PLAN, deskProps, layoutOffice, planRoom, type LayoutMember } from '../../src/office3d/logic/layout.ts';
 import {
-  C, DESK_TOP, FAR_FACTOR, GLOW_ATTRIBUTE, IDENTITY, MAX_PINS, boardFrameParts, bulbParts, chairParts, glassParts, mergeParts,
-  modelBatch, mugParts, partsBatch, pinMatrices, pinParts, roomInstances, screenBatch, screenLook, screenMaterial, shellParts,
+  C, CHAIR_AT, CHAIR_BACK, DESK_TOP, FAR_FACTOR, GLOW_ATTRIBUTE, IDENTITY, MAX_PINS, boardFrameParts, bulbParts, chairParts, glassParts, mergeParts,
+  modelBatch, mugParts, partsBatch, pinMatrices, pinParts, rollChairs, roomInstances, screenBatch, screenLook, screenMaterial, shellParts,
   smallPropsVisible, SmallThings, type InstanceBatch, type Part, type PieceView,
 } from '../../src/office3d/scene/instancing.ts';
 
@@ -112,6 +112,41 @@ test('instances stand where the separate meshes stood', () => {
     const m = withPieces.models.filter(s => s.model === p.model).flatMap(s => s.matrices);
     assert.ok(m.some(x => close(position(x).x, p.at.x) && close(position(x).z, p.at.z)), p.id);
   }
+});
+
+test('a chair rolled back: room to stand between it and the desk, and clear of the desk behind', () => {
+  const layout = layoutOffice(people(12));
+  const inst = roomInstances(layout.plan, layout.desks.map((d, i) => ({ ...d, occupied: i % 2 === 0, chairBack: i < 6 })), []);
+  layout.desks.forEach((desk, i) => {
+    assert.ok(close(position(inst.chairs[i]).z, desk.z + (i < 6 ? CHAIR_AT.back : i % 2 === 0 ? CHAIR_AT.seat : CHAIR_AT.in)));
+  });
+  // The body of a character is 0.11 deep to the front and 0.17 to the back of its middle; the seat begins 0.075 before
+  // the middle of the chair, a desk is 0.556 deep.
+  assert.ok(CHAIR_AT.back - 0.075 - PLAN.seat > 0.17 && PLAN.seat - 0.11 > 0.278, 'nobody stands in the chair or the desk');
+  assert.ok(CHAIR_AT.back + CHAIR_BACK.at + CHAIR_BACK.thick / 2 < PLAN.rowPitch - 0.278, 'nor the chair in the next desk');
+});
+
+test('chairs roll: softly to where they belong, never past it, and then they rest; another chair is just there', () => {
+  const at = (z: number, x = 0) => new THREE.Matrix4().makeTranslation(x, 0, z);
+  const shown: THREE.Matrix4[] = [];
+  assert.equal(rollChairs(shown, [at(CHAIR_AT.seat), at(5)], 0), false, 'the first ones stand where they stand');
+  const wanted = [at(CHAIR_AT.back), at(5, 0.8)];
+  assert.equal(rollChairs(shown, wanted, 0), true);
+  assert.ok(close(position(shown[0]).z, CHAIR_AT.seat), 'no jump');
+  assert.ok(close(position(shown[1]).x, 0.8), 'a chair at another desk is another chair');
+  let last: number = CHAIR_AT.seat;
+  let steps = 0;
+  while (rollChairs(shown, wanted, 1 / 60)) {
+    const z = position(shown[0]).z;
+    assert.ok(z > last && z < CHAIR_AT.back && z - last < 0.05, `${last} -> ${z}`);
+    last = z;
+    steps++;
+    assert.ok(steps < 60, 'within a second');
+  }
+  assert.ok(steps > 10 && close(position(shown[0]).z, CHAIR_AT.back));
+  assert.equal(rollChairs(shown, wanted, 1 / 60), false);
+  assert.equal(rollChairs(shown, wanted.slice(0, 1), 1 / 60), false);
+  assert.equal(shown.length, 1);
 });
 
 test('shadows and the far view: only floor-standing furniture casts; keyboard, mouse and desk mugs hide from far away', () => {

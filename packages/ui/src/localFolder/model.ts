@@ -1,7 +1,8 @@
 // Opening a folder that is not a Git repository: what each step shows, and the texts the user agrees
 // to. Pure; the state lives in store.ts, the panel in components/LocalFolderDialog.tsx.
 import type {
-  LocalFolderInspection, LocalLeftOutList, LocalProject, LocalProjectReport, LocalProjectVolume, UpdateLocalProjectRequest,
+  LocalCopyCheck,
+  LocalFolderInspection, LocalLeftOutList, LocalProject, LocalProjectDetail, LocalProjectReport, LocalProjectVolume, LocalSetAside, UpdateLocalProjectRequest,
 } from '@agent-office/shared';
 import { revealInvisibleCommandCharacters } from '@agent-office/shared/consent';
 
@@ -18,7 +19,7 @@ const NEED_TIMES = 3;
 const NEED_EXTRA = 2 * GIB;
 export const neededBytes = (content: number) => content * NEED_TIMES + NEED_EXTRA;
 
-export type FolderStep = 'checking' | 'unsupported' | 'noGit' | 'consent' | 'running' | 'ask' | 'tooLarge' | 'failed' | 'report';
+export type FolderStep = 'checking' | 'unsupported' | 'noGit' | 'gitSilent' | 'consent' | 'running' | 'ask' | 'tooLarge' | 'failed' | 'report';
 
 /** What the panel shows for the folder being opened (or, with a copy already there, for its report). */
 export function folderStep(inspection: LocalFolderInspection | null, project: LocalProject | null): FolderStep {
@@ -30,7 +31,24 @@ export function folderStep(inspection: LocalFolderInspection | null, project: Lo
   }
   if (!inspection) return 'checking';
   if (inspection.kind === 'unsupported') return 'unsupported';
-  return inspection.gitAvailable ? 'consent' : 'noGit';
+  switch (inspection.gitState) {
+    case 'ready': return 'consent';
+    // Both are known: the guide says which one it is.
+    case 'missing':
+    case 'tooOld': return 'noGit';
+    // Nothing is known, so nobody is told to install what may well be there.
+    default: return 'gitSilent';
+  }
+}
+
+/** Git was asked and gave no answer; the first line says why. */
+export const GIT_SILENT_TITLE = '这次没有等到 Git 的结果';
+export function gitSilentLines(inspection: LocalFolderInspection): string[] {
+  return [
+    `${inspection.gitReason ?? 'Git 没有给出结果'}。`,
+    '这不等于这台电脑没有装 Git，只是这一次没有问到，所以先停在这里。你的文件夹没有动过。',
+    '过一会儿点「再试一次」。一直这样的话，重启电脑后再试。',
+  ];
 }
 
 export function sizeText(bytes: number): string {
@@ -103,7 +121,7 @@ export function consentLines(path: string, dataDir: string, volume?: LocalProjec
       ? [`这个文件夹所在的磁盘${volume.fileSystem ? `（${volume.fileSystem} 格式）` : ''}不支持安全写回：可以导入，但成员的改动写不回去。建议换成电脑自带磁盘上的文件夹。`]
       : [
         '每次写回前，会先试一下这个磁盘能不能安全写回；不能就一个文件都不写，并告诉你原因。exFAT 或 FAT32 格式的 U 盘、移动硬盘一般能写回，接在苹果电脑上时可能不行，部分网络共享也可能不行。遇到不行的，建议把文件夹复制到电脑自带的硬盘上再用。',
-        '文件夹在移动磁盘上时，写回过程中请不要拔盘。途中突然拔掉或断电，可能有的文件已经换成成员的版本、有的还没换，个别文件暂时不见。把磁盘接回原来的位置（盘符和文件夹的位置都不变），再点一次写回或重启本软件，就会接着写完，或者恢复原样；断电时不见了的文件，会尽量用写回之前的备份补回来，那一刻你刚存的改动可能不在里面。收拾不了的会告诉你是哪几个。',
+        '文件夹在移动磁盘上时，写回过程中请不要拔盘。途中突然拔掉或断电，可能有的文件已经换成成员的版本、有的还没换，个别文件暂时不见。把磁盘接回原来的位置（盘符和文件夹的位置都不变），再点一次写回或重启本软件，就会接着写完，或者把内容恢复成写回之前的；断电时不见了的文件，会尽量用写回之前的备份补回来，那一刻你刚存的改动可能不在里面。收拾不了的会告诉你是哪几个。',
       ]),
     '如果这是搬过家或改过名的旧项目：这是一个新位置，需要重新导入。旧对话没有丢，还在原来的路径下。',
   ];
@@ -213,6 +231,36 @@ export function remainingText(project: LocalProject, now: number): string {
   return minutes <= 1 ? '不到 1 分钟就好' : `大约还要 ${countText(minutes)} 分钟`;
 }
 
+/** What to do when the folder has moved: another place is another project, and nothing of the old one is lost. */
+export const MOVED_TEXT = '如果是搬走或改名了，请打开新位置：那是一个新位置，需要重新导入；旧对话没有丢，还在原来的路径下。';
+
+/** The folder is not where it was, or nobody can tell: told in the words that came with it, and what can be done. '' when it is there. */
+export function folderAwayText(folder: LocalProjectDetail['folder'] | null): string {
+  if (!folder || folder.state === 'there') return '';
+  return (folder.message ?? '') + (folder.state === 'notThere' || folder.state === 'replaced' ? MOVED_TEXT : '');
+}
+
+export const FOLDER_BACK_TEXT = '上次读取时没有找到这个文件夹，现在它在了。重新读取一次就行。';
+
+export const REMOVE_TITLE = '移除这个项目？';
+
+/** What removing a project takes and what it leaves; where the user's own files are is told by the kernel, which looked (`LocalCopyCheck.about`). */
+export const REMOVE_LINES = [
+  '会删掉：本软件为这个项目另存的那一份，以及撤销以前写回用的记录。删掉后找不回来。',
+  '会留下：以前的对话。',
+];
+
+/** What came with a refused deletion; `null` when it was refused for another reason. */
+export function checkOf(error: unknown): LocalCopyCheck | null {
+  const { code, check } = (error ?? {}) as { code?: string; check?: LocalCopyCheck };
+  return code === 'LOCAL_PROJECT_UNMERGED' && check && typeof check.digest === 'string' ? check : null;
+}
+
+export const STOPPED_TEXT = '已取消，什么都没有动。';
+
+/** The user stopped the look before anything was deleted. */
+export const wasStopped = (error: unknown): boolean => (error as { code?: string } | null)?.code === 'LOCAL_PROJECT_CANCELLED';
+
 /** Why the last import, refresh or delete did not end well, in the panel's own words. */
 export function problemText(problem: NonNullable<LocalProject['problem']>): string {
   switch (problem.code) {
@@ -222,12 +270,30 @@ export function problemText(problem: NonNullable<LocalProject['problem']>): stri
     case 'LOCAL_PROJECT_INTERRUPTED': return '上次导入没有做完就停下了，需要重新导入。';
     case 'LOCAL_PROJECT_CHANGED': return '你改了要导入的内容，需要重新读取一次。';
     case 'LOCAL_PROJECT_COPY_FAILED': return '文件没有另存成功。请再试一次；如果总是这样，重启本软件后再试。';
-    case 'LOCAL_PROJECT_DELETE_FAILED': return '给成员用的那一份没有删干净。关掉可能正在用它的程序，再试一次。';
-    case 'LOCAL_FOLDER_MISSING': return '文件夹找不到了，可能被移动、改名或删除。如果是搬走了，请打开新位置：那是一个新位置，需要重新导入；旧对话没有丢，还在原来的路径下。';
+    // The kernel's own sentence: how Git ended, and that nothing was touched.
+    case 'GIT_NOT_RESPONDING': return `${problem.message}。`;
+    case 'LOCAL_PROJECT_DELETE_FAILED': return `${problem.message}。软件不会自己接着删。要删的话，关掉可能正在用它的程序，再点一次「移除这个项目」，看过现在有的内容再确认；还要用的话，重新读取一次。`;
+    case 'LOCAL_PROJECT_REMOVAL_STOPPED': return `${problem.message}。要接着用，点「重新读取文件夹」，会改回原来的名字；不要它的话，点「移除这个项目」，看过里面的内容再确认。`;
+    case 'LOCAL_FOLDER_MISSING': return '文件夹找不到了：可能被移动、改名或删除，也可能是它所在的磁盘没接上。' + MOVED_TEXT;
     case 'LOCAL_FOLDER_IS_GIT': return '这个文件夹现在在一个 Git 仓库里，不再按普通文件夹读取。';
     case 'LOCAL_FOLDER_UNREADABLE': return '读不了这个文件夹，请检查权限。';
     default: return problem.message;
   }
+}
+
+/** A removal that stopped on its way, for the card of the project; '' for every other project. */
+export function removalStoppedText(project: LocalProject): string {
+  switch (project.problem?.code) {
+    case 'LOCAL_PROJECT_REMOVAL_STOPPED': return '上次移除停在了半路，里面的文件都还在，现在不能派工';
+    case 'LOCAL_PROJECT_DELETE_FAILED': return '上次移除没有做完，现在不能派工';
+    default: return '';
+  }
+}
+
+/** What was moved out of the copy because it may be nowhere else. */
+export function setAsideText(one: LocalSetAside): string {
+  const names = one.names.map(shownPath).join('、');
+  return `有 ${countText(one.files)} 个文件只在给成员用的那一份里有，更新时怕弄丢，原样挪了出来：${names}${one.files > one.names.length ? ' 等' : ''}。要留的请从下面这个文件夹拿走，不要的可以自己删掉。`;
 }
 
 /** What the kernel measured about the disk, when it means trouble; nothing while it is unknown. */

@@ -14,12 +14,14 @@ Every purchase the page sends is recorded, and one can be held back to look at t
   - what is being bought stays wherever the list is scrolled, and is what is then bought;
   - the focus: kept on 试穿 when the wide shop draws back, on to the item beside one that left the list, Tab in tab order;
   - trying on goes on through a search with 「不看了」 always in reach, and ends with the tab, the member, the panel and Esc;
+  - of 「看看摆哪」, 「去看看」 and the usual view, pressed one right after the other, the last one has the camera (world_camera_checks.py);
   - price steps, the sets named on an item, and the contrast of the words on a set under the mouse.
 """
 import json, os, re, shutil, subprocess, tempfile, threading, time
 from pathlib import Path
 from urllib.request import Request, urlopen
 from browser_session import connect, still
+from world_camera_checks import last_one_has_the_camera
 from playwright.sync_api import TimeoutError, expect
 
 root = Path(__file__).resolve().parents[1]
@@ -85,10 +87,10 @@ class SampleWorld:
 class Shop:
     """The page with the shop, and what it asked the world to do."""
 
-    def __init__(self, browser, url, tmp, world, team=20, width=1440, height=900, script=''):
+    def __init__(self, browser, url, tmp, world, team=20, width=1440, height=900, script='', zone=None):
         self.changes = []  # every request that is not a mere look
         self.world, self.bought, self.held, self.hold, self.lose = world, [], [], False, False
-        self.page = page = browser.new_page(viewport={'width': width, 'height': height}, locale='zh-CN', color_scheme='light')
+        self.page = page = browser.new_page(viewport={'width': width, 'height': height}, locale='zh-CN', color_scheme='light', timezone_id=zone)
         page.set_default_timeout(15000)
         self.errors = []
         page.on('pageerror', lambda e: self.errors.append(str(e)))
@@ -1166,10 +1168,10 @@ def finding(s, out):
 # The office has a plan for every half minute; a page with this stays in the one it opened in (at noon, `fixed_day`): whoever is
 # on the way arrives, and nobody sets out again, however long the machine takes. Timers run on until `__timers.hold()` (below), and
 # the camera goes by neither of the two: its clock is that of the pictures (performance.now), which nobody holds, so it is on its
-# way while the timers are held. And the picture quality stays the one it opened with (the switch for that, logic/demoTeam.ts): at
-# the lowest step, which a slow machine gets to within a minute or so, pets lie in their baskets, and the one that the camera had
-# just gone to would be home at once.
-SAME_HALF_MINUTE = """(() => { window.__AO_OFFICE3D_BENCH__ = true; const Ours = Date, last = Ours.now() + 29000;
+# way while the timers are held. And the picture quality stays the one a slow machine opens with (logic/quality.ts), which it would go down from within a minute or
+# so: at the lowest step pets lie in their baskets. Not by benchmark mode: that draws all the time, and a move that forgets to ask for
+# its pictures would never be found.
+SAME_HALF_MINUTE = """(() => { window.__AO_OFFICE3D_QUALITY__ = 2; const Ours = Date, last = Ours.now() + 29000;
   window.Date = class extends Ours { constructor(...a) { if (a.length) super(...a); else super(window.Date.now()); }
     static now() { return Math.min(Ours.now(), last); } }; })();"""
 
@@ -1200,7 +1202,7 @@ HELD_TIMERS = """(() => {
       const from = performance.now();
       for (let n = 0; n < 3 || performance.now() - from < 160; n++) await new Promise((done) => requestAnimationFrame(done));
     },
-    go: () => { held = false; for (const [id, t] of left) t.real = set(() => fire(id), t.due - now); },
+    go: () => { held = false; for (const [id, t] of left) t.real ??= set(() => fire(id), t.due - now); },  // one let go before is on its way
     real: { set, clear },
   };
 })();"""
@@ -1234,18 +1236,18 @@ WATCH_WORDS = """() => { window.__words = new Promise((done) => {
 WORDS_THERE = """() => { const at = (name) => document.querySelector(`[data-testid=office3d-pet-${name}]`)?.textContent ?? '';
   return at('said') !== '' && at('tag') === at('said'); }"""
 
-# Where the pet is once it and the camera stand still: its name is over it as long as its key has the focus. With the size of the
+# Where the pet is once it is at rest, as the view says, and the camera stands still: its name is over it as long as its key has the focus. With the size of the
 # words: all that they and the pet below them cover, with the shop and the view at the same moment. A pet is not in the page
 # itself: a corgi is less than 0.8 long and 0.6 high, and so far off a unit is as many pixels. null: it never stood in the picture.
-# Still is half a second in the same place (thirty pictures of a quick machine), and five pictures at least: a picture moves a pet by
-# a tenth of a second at most, so that is half a second of its own time too.
+# Still is half a second in the same place (thirty pictures of a quick machine), and five pictures at least. A pet that only stops on its
+# way, for longer than that by its own time, is not at rest (logic/pets.ts petPlace).
 PET_STANDS = """(words) => new Promise((done) => {
   const view = document.querySelector('[data-testid=office3d]'), until = performance.now() + 20000;
   view.querySelector('[data-testid=office3d-pet-key]').focus({ preventScroll: true });
   let was = '', same = 0, since = 0;
   const box = (e) => { if (!e) return null; const r = e.getBoundingClientRect(); return { left: r.left, right: r.right, top: r.top, bottom: r.bottom }; };
   const look = () => {
-    const tag = view.querySelector('[data-testid=office3d-pet-tag]'), at = tag && tag.style.visibility !== 'hidden' ? tag.style.transform : '';
+    const tag = view.querySelector('[data-testid=office3d-pet-tag]'), at = tag && tag.hasAttribute('data-rests') && tag.style.visibility !== 'hidden' ? tag.style.transform : '';
     if (!at || at !== was) { same = 0; since = performance.now(); } else same++;
     was = at;
     if (same < 5 || performance.now() - since < 500) return performance.now() > until ? done(null) : requestAnimationFrame(look);
@@ -1259,6 +1261,47 @@ PET_STANDS = """(words) => new Promise((done) => {
 })"""
 
 
+# The picture gets as simple as it gets on a slow machine, or good enough again for pets to walk about.
+QUALITY = "(level) => { window.__AO_OFFICE3D_QUALITY__ = level; window.dispatchEvent(new Event('ao-office3d-bench-change')); }"
+
+# 「去看看」, and in the middle of the camera's way there, after two pictures, the simplest picture.
+SEE_AND_SLOW_DOWN = """async (button) => { button.click(); for (let n = 0; n < 2; n++) await new Promise((done) => requestAnimationFrame(done));
+  (%s)(3); }""" % QUALITY
+
+
+def slow_picture(s, out):
+    """The camera ends at the pet, wherever that is now: at the lowest step of the picture, where it lies in its basket, and when that step
+    comes while the camera is on its way to a pet somewhere in the room, which is in its basket at once then."""
+    page, view, looked = s.page, s.tid('office3d'), {}
+    for what, starts in (('good', 2), ('slows down', 2), ('lowest', 3)):
+        page.evaluate(QUALITY, starts)
+        view.focus()
+        page.keyboard.press('0')
+        expect(view).to_have_attribute('data-camera-zone', 'home')
+        s.open('pet')
+        assert page.evaluate(PET_STANDS, None), ('the pet does not come to rest', what)
+        see = s.item('pet.corgi').get_by_test_id('shop-see')
+        see.evaluate(SEE_AND_SLOW_DOWN) if what == 'slows down' else see.click()
+        expect(view).to_have_attribute('data-camera-zone', 'free')
+        stands = page.evaluate(PET_STANDS, None)
+        page.screenshot(path=str(out / f"shop-see-pet-{what.replace(' ', '-')}.png"))
+        assert stands, ('the pet is not in the picture', what)
+        pet, shop, all_of = stands['pet'], stands['shop'], stands['view']
+        right = shop['left'] if shop else all_of['right']
+        # How far from the middle of what the shop leaves free, as a share of that.
+        off = [((pet['left'] + pet['right']) / 2 - (all_of['left'] + right) / 2) / (right - all_of['left']),
+               ((pet['top'] + pet['bottom']) / 2 - (all_of['top'] + all_of['bottom']) / 2) / (all_of['bottom'] - all_of['top'])]
+        looked[what] = {'off': [round(v, 3) for v in off], 'at': view.get_attribute('data-camera-target')}
+    assert all(abs(v) <= SEE_OFF for x in looked.values() for v in x['off']), ('the camera is not at the pet', looked)
+    assert looked['good']['at'] != looked['lowest']['at'], ('the pet is in its basket anyway: this shows nothing', looked)
+    assert looked['slows down']['at'] == looked['lowest']['at'], ('the camera did not come along to the basket', looked)
+    return ', '.join(f"{what} {x['off'][0]:+.0%} {x['off'][1]:+.0%}" for what, x in looked.items())
+
+
+# So far from the middle of the free part of the view a pet may be that the camera went to, as a share of its width and height.
+SEE_OFF = 0.15
+
+
 def see_the_pet(browser, url, tmp, out):
     """「去看看」 with the shop spread out: the pet and the words over it are beside the shop, whatever the width; when the shop
     drew back or closed for that it says so, the focus is on something, and one press brings the wide shop back."""
@@ -1268,7 +1311,8 @@ def see_the_pet(browser, url, tmp, out):
             {'taskId': f'see-{n}', 'agentId': 'claude', 'baseTier': 3, 'taskTitle': '整理登录页', 'sessionId': 'session-see'} for n in range(1200)]})
         for n, item in enumerate(('room.open-plan', 'room.lounge', 'facility.pet-corner', 'pet.corgi')):
             world.call('POST', '/api/world/purchases', {'itemId': item, 'payer': {'kind': 'treasury'}, 'requestId': f'see-buy-{n:03d}'})
-        s = Shop(browser, url, tmp, world, width=1440, script=SAME_HALF_MINUTE + HELD_TIMERS)
+        # Noon here: in that half minute the corgi is out in the room, which slow_picture needs.
+        s = Shop(browser, url, tmp, world, width=1440, script=SAME_HALF_MINUTE + HELD_TIMERS, zone='America/Los_Angeles')
         page = s.page
         try:
             s.tid('view-tab-3d').click()
@@ -1340,6 +1384,8 @@ def see_the_pet(browser, url, tmp, out):
                     expect(panel).to_have_attribute('data-spread', 'true')
                     expect(note).to_be_empty()
                 said.append(f'{wide} {does} ({free:.0f} px free)')
+            said.append('off the middle: ' + slow_picture(s, out))
+            said.append(f'{last_one_has_the_camera(s, QUALITY)} times two buttons one after the other: the last one has the camera')
             assert not s.errors, s.errors
         except BaseException:
             page.screenshot(path=str(out / 'shop-see-failed.png'))

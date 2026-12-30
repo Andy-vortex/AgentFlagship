@@ -29,11 +29,12 @@ use crate::orchestrator::{Orchestrator, recovery, recovery_ops, runs, store, wor
 use crate::pty::PtyManager;
 use crate::secret::SecretBox;
 use crate::server::{AppState, Hub, Shared};
+use crate::util::seed::Seed;
 use crate::worktree::Worktrees;
 use crate::{code_index, install, org, quota, relays, repo, skills};
 
 const PLAN_ID: &str = "plan_matrix";
-const RUN_ID: &str = "run_plan_matrix";
+pub(super) const RUN_ID: &str = "run_plan_matrix";
 const RECOVERY_TIMEOUT: Duration = Duration::from_secs(120);
 
 pub(super) static SEQ: AtomicU64 = AtomicU64::new(1);
@@ -148,7 +149,7 @@ fn task_spec(id: &str, depends_on: &[&str]) -> Value {
     })
 }
 
-fn recovery_request(preview: &Value, action: &str) -> Value {
+pub(super) fn recovery_request(preview: &Value, action: &str) -> Value {
     let mut request = json!({
         "action": action,
         "revision": preview["revision"],
@@ -199,6 +200,12 @@ pub(super) struct Fixture {
 
 impl Fixture {
     pub(super) async fn setup(point: Point, approve_commands: bool) -> Fixture {
+        let docs = if point == Point::StagedFirstItem { vec![task_spec("docs", &["api"])] } else { vec![] };
+        Fixture::setup_with(point, approve_commands, docs).await
+    }
+
+    /// `rest`: the tasks after `api`.
+    pub(super) async fn setup_with(point: Point, approve_commands: bool, rest: Vec<Value>) -> Fixture {
         let permit = acquire_slot().await;
         let n = SEQ.fetch_add(1, Ordering::Relaxed);
         let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
@@ -210,7 +217,7 @@ impl Fixture {
         let data_dir = home.join(".agenthub");
         let workspace = root.join("workspace");
         let bin = root.join("bin");
-        for dir in [&home, &data_dir, &workspace, &bin] {
+        for dir in [&home, &data_dir, &bin] {
             std::fs::create_dir_all(dir).unwrap();
         }
 
@@ -221,11 +228,7 @@ impl Fixture {
         let stub_log = root.join("stub-calls.log");
         let script_json = root.join("script.json");
 
-        let tasks = if point == Point::StagedFirstItem {
-            vec![task_spec("api", &[]), task_spec("docs", &["api"])]
-        } else {
-            vec![task_spec("api", &[])]
-        };
+        let tasks = [vec![task_spec("api", &[])], rest].concat();
 
         let script = json!({
             "review": { "verdict": "PASS" },
@@ -247,29 +250,40 @@ impl Fixture {
         let claude_bin = write_stub(&bin, "claude", &node, &stub, &stub_log, &script_json);
         let codex_bin = write_stub(&bin, "codex", &node, &stub, &stub_log, &script_json);
 
-        std::fs::write(workspace.join("package.json"), json!({"name": "matrix", "scripts": {"test": "node check.cjs"}}).to_string())
-            .unwrap();
-        let check_js: String = tasks
-            .iter()
-            .map(|t| {
-                let id = t["id"].as_str().unwrap();
-                format!(
-                    "require('node:assert/strict').equal(require('node:fs').readFileSync('{id}.txt','utf8').replace(/\\r\\n/g, '\\n'), '{id} verified\\n');"
-                )
-            })
-            .collect::<Vec<_>>()
-            .join("\n");
-        std::fs::write(workspace.join("check.cjs"), check_js).unwrap();
+        // The files the check looks at, and so what is in the repository: a task that writes nothing has none.
+        let checked: Vec<&str> = tasks.iter().filter(|t| t["writeScope"] != json!([])).map(|t| t["id"].as_str().unwrap()).collect();
+        static OF_API: Seed<String> = Seed::new();
+        static OF_BOTH: Seed<String> = Seed::new();
+        let make = async |workspace: &Path| {
+            std::fs::write(workspace.join("package.json"), json!({"name": "matrix", "scripts": {"test": "node check.cjs"}}).to_string())
+                .unwrap();
+            let check_js: String = checked
+                .iter()
+                .map(|id| {
+                    format!(
+                        "require('node:assert/strict').equal(require('node:fs').readFileSync('{id}.txt','utf8').replace(/\\r\\n/g, '\\n'), '{id} verified\\n');"
+                    )
+                })
+                .collect::<Vec<_>>()
+                .join("\n");
+            std::fs::write(workspace.join("check.cjs"), check_js).unwrap();
 
-        git(&workspace, &["init", "-q", "-b", "main"]);
-        git(&workspace, &["config", "core.autocrlf", "false"]);
-        git(&workspace, &["config", "core.eol", "lf"]);
-        git(&workspace, &["config", "user.name", "Tester"]);
-        git(&workspace, &["config", "user.email", "test@example.test"]);
-        git(&workspace, &["config", "commit.gpgsign", "false"]);
-        git(&workspace, &["add", "."]);
-        git(&workspace, &["commit", "-qm", "baseline"]);
-        let baseline = git(&workspace, &["rev-parse", "HEAD"]);
+            git(workspace, &["init", "-q", "-b", "main"]);
+            git(workspace, &["config", "core.autocrlf", "false"]);
+            git(workspace, &["config", "core.eol", "lf"]);
+            git(workspace, &["config", "user.name", "Tester"]);
+            git(workspace, &["config", "user.email", "test@example.test"]);
+            git(workspace, &["config", "commit.gpgsign", "false"]);
+            git(workspace, &["add", "."]);
+            git(workspace, &["commit", "-qm", "baseline"]);
+            git(workspace, &["rev-parse", "HEAD"])
+        };
+        let seed = match checked[..] {
+            ["api"] => &OF_API,
+            ["api", "docs"] => &OF_BOTH,
+            _ => panic!("{checked:?} needs a seed of its own"),
+        };
+        let baseline = seed.copy_to(&workspace, make).await;
         let repository = git_run::realpath(Path::new(&git(&workspace, &["rev-parse", "--path-format=absolute", "--git-common-dir"])))
             .unwrap()
             .to_string_lossy()
@@ -585,7 +599,7 @@ impl Fixture {
         }
     }
 
-    async fn save_snapshot(&self, run: &Value) {
+    pub(super) async fn save_snapshot(&self, run: &Value) {
         let r = run.clone();
         if let Some(st) = &self.state {
             st.db.call(move |conn| runs::save_run(conn, RUN_ID, &r)).await.unwrap();
@@ -606,7 +620,7 @@ impl Fixture {
         }
     }
 
-    async fn messages(&self) -> Vec<Value> {
+    pub(super) async fn messages(&self) -> Vec<Value> {
         let sid = self.session_id.clone();
         if let Some(st) = &self.state {
             st.db.call(move |conn| repo::list_messages(conn, &sid)).await.unwrap()
@@ -620,7 +634,7 @@ impl Fixture {
         self.messages().await.into_iter().filter(|m| m["planPayload"]["previousPlanId"] == PLAN_ID).collect()
     }
 
-    async fn preview(&self, state: &Shared) -> Value {
+    pub(super) async fn preview(&self, state: &Shared) -> Value {
         let sid = self.session_id.clone();
         let (session, runs_list) = state
             .db
@@ -639,7 +653,7 @@ impl Fixture {
         git(&self.workspace, &["reflog", "show", "--format=%H", "refs/heads/main"])
     }
 
-    fn head(&self) -> String {
+    pub(super) fn head(&self) -> String {
         git(&self.workspace, &["rev-parse", "HEAD"])
     }
 

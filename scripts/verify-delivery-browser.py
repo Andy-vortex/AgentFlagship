@@ -250,7 +250,7 @@ def verify_relay(page, url, width):
     expect(card).to_have_count(1)
     expect(card).to_contain_text('已核对 1 项 · 待执行 1 项')
     expect(card).to_contain_text(f'{worker1} 退出码 17')
-    expect(card).to_contain_text('剩余 2 次')
+    expect(card).to_contain_text('剩余 2 到 5 次')
     card.get_by_label('选择改派成员').select_option(worker2)
     expect(card.get_by_role('button',name='继续剩余任务')).to_be_disabled()
     card.scroll_into_view_if_needed()

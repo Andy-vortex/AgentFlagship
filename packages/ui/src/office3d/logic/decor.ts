@@ -193,6 +193,19 @@ export interface FloorShades {
   seam: number;
 }
 
+/**
+ * No floor is glossier than this in the dark theme. Pale tiles are painted as dark as any other floor there, but as smooth as by day they
+ * show the lamps by night, and black clothes with their edge of light do not part from that light: 2.0 at the least, and no more
+ * with the floor painted black. At 0.55 it is 2.9, from 0.6 on more than 3 (scripts/verify-office3d-outline.py).
+ */
+export const DARK_FLOOR_ROUGHNESS = 0.6;
+
+/** How rough a floor is (null: as built) per theme: its own by day. */
+export function floorRoughness(decor: FloorDecor | null, theme: 'light' | 'dark'): number {
+  const own = decor?.roughness ?? 0.85;
+  return theme === 'dark' ? Math.max(DARK_FLOOR_ROUGHNESS, own) : own;
+}
+
 const FLOOR_SHINE = '#ffffff';
 const FLOOR_ACCENT = '#b9ccd6';
 

@@ -26,13 +26,17 @@ const ACTIONS = [
   { file: 'orchestrator/git_run.rs', has: 'worktree::git_limited(', why: '`act`: add, commit, merge, worktree add and remove; its error is "not done", and what is there then is asked anew' },
   { file: 'orchestrator/git_run.rs', has: 'worktree::delete_branch(', why: 'deletes the candidate branch only while it is at the expected commit' },
   { file: 'orchestrator/receipt.rs', has: 'worktree::git(', why: '`add -N`: names a new file to Git; one it did not take is still told as added' },
-  { file: 'worktree_quarantine.rs', has: 'worktree::git(', why: 'removes a work tree; whether it is gone is looked at on the disk' },
-  { file: 'worktree_quarantine.rs', has: 'worktree::delete_branch(', why: 'tidies up; nothing depends on it' },
+  { file: 'worktree_removing.rs', has: 'worktree::git(', why: 'takes a registration away; whether it is gone is looked at on the disk' },
+  { file: 'worktree_leftovers.rs', has: 'worktree::git_with_env(', why: 'what would be lost with a leftover: anything but 0 and no complaint is told as "could not be told"' },
+  { file: 'worktree_leftovers.rs', has: 'worktree::git_fed(', why: 'as above, for commands with input' },
   { file: 'local/mirror.rs', has: 'worktree::git_with_env(', why: 'the one door to the program\'s own copy: every end but exit 0 is an error, tested with every end' },
   { file: 'local/mirror.rs', has: '.printed()', why: 'as above' },
   { file: 'local/mirror/out.rs', has: 'worktree::git_fed(', why: 'the same door for commands with input' },
   { file: 'local/mirror/out.rs', has: '.printed()', why: 'as above' },
-  { file: 'orchestrator/coverage.rs', has: 'process::git::spec(', why: 'the bytes of a difference: anything but exit 0 is `None`, and an unread difference never authorizes a merge' },
+  { file: 'local/unmerged.rs', has: 'worktree::git_fed(', why: 'what a copy has that is nowhere else: anything but 0 and no complaint counts as something and is told as "could not be found out"' },
+  { file: 'local/unmerged.rs', has: '.printed_in_peace()', why: 'as above: a complaint beside the answer makes it none' },
+  { file: 'local/tidy.rs', has: 'worktree::git_limited(', why: 'packs the objects of a copy; without an answer it is left for the next time' },
+  { file: 'orchestrator/coverage.rs', has: 'process::git::spec(', why: 'the bytes of a difference: anything but exit 0 is an error that says how it ended, and an unread difference never authorizes a merge' },
   { file: 'orchestrator/preflight.rs', has: 'process::git::spec(', why: 'clones the candidate for its dependencies; a failure stops the preparation' },
 ];
 
@@ -50,7 +54,6 @@ const CODES = [
 
 /** Places that go on without an answer. Each says why nothing false is concluded. */
 const LOOSE = [
-  { file: 'orchestrator/coverage.rs', has: '.sizes(', why: 'the inventory stays unreadable, which never authorizes a merge' },
   { file: 'orchestrator/delivery.rs', has: 'Err(GitError::NoAnswer(_)) => return Target::Unknown', why: '"not known" is what is shown' },
   { file: 'orchestrator/delivery.rs', has: 'Err(_) => return Target::Unknown', why: '`holds` has no other error than no answer, and "not known" is what is shown' },
   { file: 'orchestrator/git_landing.rs', has: 'paths_now(answers', why: 'only a remark beside "merged": without an answer it is left out, and nothing is said in its place' },
@@ -178,7 +181,7 @@ export function forbiddenCommands(file, text) {
 export function questionsOutside(file, text) {
   if (MODULE.includes(file)) return [];
   const code = blank(text, false);
-  const found = /\b(?:worktree::(?:git|git_limited|git_with_env|git_fed|delete_branch)|process::git::spec)\(|\.(?:printed|unanswered)\(\)/g;
+  const found = /\b(?:worktree::(?:git|git_limited|git_with_env|git_fed|delete_branch)|process::git::spec)\(|\.(?:printed|printed_in_peace|unanswered)\(\)/g;
   return [...code.matchAll(found)].filter(m => !allowed(ACTIONS, file, code, m.index))
     .map(m => `${file}:${line(code, m.index)}: git is asked outside of worktree_answers.rs: ${m[0]}`);
 }

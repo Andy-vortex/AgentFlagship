@@ -38,7 +38,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use serde_json::json;
-use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::process::ChildStdin;
 use tokio::sync::{oneshot, watch};
 
@@ -228,7 +228,7 @@ impl std::fmt::Display for SpawnError {
         match self {
             SpawnError::Resolve(e) => e.fmt(f),
             SpawnError::Quote(e) => e.fmt(f),
-            SpawnError::CommandLineTooLong(t) => write!(f, "命令行太长（{} / 上限 {}）", t.units, t.limit),
+            SpawnError::CommandLineTooLong(t) => f.write_str(&t.measured()),
             SpawnError::Start(e) => match self.no_open_files() {
                 Some(reason) => write!(f, "无法启动进程：{reason}"),
                 None => write!(f, "无法启动进程: {e}"),
@@ -321,9 +321,25 @@ struct Control {
     tree: Arc<Tree>,
     stop: Mutex<Option<oneshot::Sender<()>>>,
     stdin: tokio::sync::Mutex<Option<ChildStdin>>,
+    /// Set once the child has exited: nobody reads its input any more (see [`write_until_over`]).
+    input_over: watch::Sender<bool>,
     input_closed_logged: AtomicBool,
     paused: AtomicBool,
     done: watch::Receiver<Option<Arc<Finished>>>,
+}
+
+/// Writes all of `data`, or gives up when `over` says that the reader has exited. A process that
+/// outlived the child may still hold the reading end: the pipe is then full and never breaks.
+async fn write_until_over(pipe: &mut (impl AsyncWrite + Unpin), data: &[u8], over: &mut watch::Receiver<bool>) -> std::io::Result<()> {
+    let write = async {
+        pipe.write_all(data).await?;
+        pipe.flush().await
+    };
+    tokio::select! {
+        biased;
+        _ = over.wait_for(|over| *over) => Err(std::io::Error::new(std::io::ErrorKind::BrokenPipe, "子进程已结束")),
+        written = write => written,
+    }
 }
 
 /// A started child. Cloning shares the same child.
@@ -352,11 +368,7 @@ impl Running {
     pub async fn write(&self, data: &[u8]) -> bool {
         let mut stdin = self.control.stdin.lock().await;
         let Some(pipe) = stdin.as_mut() else { return false };
-        let result = match pipe.write_all(data).await {
-            Ok(()) => pipe.flush().await,
-            Err(error) => Err(error),
-        };
-        if let Err(error) = result {
+        if let Err(error) = write_until_over(pipe, data, &mut self.control.input_over.subscribe()).await {
             *stdin = None;
             if !self.control.input_closed_logged.swap(true, Ordering::SeqCst) {
                 logging::warn(
@@ -758,6 +770,16 @@ fn start_contained(command: std::process::Command) -> Result<(std::process::Chil
     start_contained_direct(command, contain::common::Containment::Group)
 }
 
+/// The system's answer to a start. `E2BIG` is the one limit [`cmdline`] cannot check beforehand on
+/// Unix: all arguments and the environment together.
+#[cfg(unix)]
+fn start_error(error: std::io::Error) -> SpawnError {
+    if error.raw_os_error() == Some(nix::libc::E2BIG) {
+        return SpawnError::CommandLineTooLong(cmdline::TooLong { units: 0, limit: 0 });
+    }
+    SpawnError::Start(error)
+}
+
 #[cfg(unix)]
 fn start_contained_direct(
     mut command: std::process::Command,
@@ -765,7 +787,7 @@ fn start_contained_direct(
 ) -> Result<(std::process::Child, Tree), SpawnError> {
     use std::os::unix::process::CommandExt;
     command.process_group(0);
-    let (mut child, known_guard) = create(&mut command).map_err(SpawnError::Start)?;
+    let (mut child, known_guard) = create(&mut command).map_err(start_error)?;
     let pid = child.id();
     match contain::posix::Pinned::group_leader(pid) {
         Ok(pinned) => Ok((child, Tree::from_pinned(pinned, containment, known_guard))),
@@ -966,6 +988,11 @@ fn start_child(spec: &Spec) -> Result<(std::process::Child, Tree), SpawnError> {
         // shell metacharacters (`windows_cmd.rs:26-38`), so prompt-bearing CLI calls never reach it.
         Launch::Batch(_) => {}
     }
+    #[cfg(target_os = "linux")]
+    {
+        let (program, args) = launch_target_argv(&launch, &spec.args)?;
+        cmdline::check_linux(std::iter::once(&program).chain(&args).map(|a| a.len())).map_err(SpawnError::CommandLineTooLong)?;
+    }
     #[cfg(unix)]
     if spec.contain_subtree {
         let (target_program, target_args) = launch_target_argv(&launch, &spec.args)?;
@@ -1127,6 +1154,7 @@ fn spawn_from_started(mut child: std::process::Child, tree: Tree, spec: Spec, re
             tree: tree.clone(),
             stop: Mutex::new(Some(stop_sender)),
             stdin: tokio::sync::Mutex::new(stdin),
+            input_over: watch::channel(false).0,
             input_closed_logged: AtomicBool::new(false),
             paused: AtomicBool::new(false),
             done,
@@ -1178,7 +1206,11 @@ fn spawn_from_started(mut child: std::process::Child, tree: Tree, spec: Spec, re
             logging::warn("PROC", crate::containment::LEADER_ONLY, json!({ "pid": pid, "containment": tree.containment() }));
         }
         guard.disarm();
-        control.stdin.lock().await.take();
+        // Never waits for a writer: one that is still at it may only go on once this run is reported.
+        control.input_over.send_replace(true);
+        if let Ok(mut input) = control.stdin.try_lock() {
+            input.take();
+        }
         let (stdout, cut_out) = collect(stdout).await;
         let (stderr, cut_err) = collect(stderr).await;
         let finished =

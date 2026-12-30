@@ -156,7 +156,7 @@ async fn a_start_never_follows_a_link_to_another_folder() {
             assert_eq!(run["writeBack"]["state"], "unfinished", "{label}: {run}");
             assert!(said.contains(MOVED) && said.contains("程序没有动任何文件"), "{label}: {said}");
             assert!(said.contains("别的.txt") && said.contains("新/里/页.txt"), "{label}: {said}");
-            assert!(!said.contains("恢复了原样") && !said.contains("保持原样"), "{label}: {said}");
+            assert!(!said.contains("内容都恢复成写回之前的了") && !said.contains("保持原样"), "{label}: {said}");
             if cancelled {
                 assert!(f.said(MOVED).await, "{label}: the user was not told");
             }
@@ -165,7 +165,7 @@ async fn a_start_never_follows_a_link_to_another_folder() {
             assert_eq!(f.open_journals(), 0, "{label}");
             if cancelled {
                 assert_eq!(contents(&f.user), before, "{label}: not taken back");
-                assert!(f.said("恢复了原样").await, "{label}");
+                assert!(f.said("内容都恢复成写回之前的了").await, "{label}");
             } else {
                 assert_eq!(read(f.user.join("说明.txt")), "成员写的\r\n", "{label}: not carried through");
                 assert_eq!(f.run(RUN).await.unwrap()["phase"], "PUBLISHED", "{label}");
@@ -199,8 +199,8 @@ async fn nothing_else_touches_a_folder_in_the_place_of_the_users() {
         assert!(refused.message.contains(MOVED) && !refused.message.contains("保持原样"), "{label}: {}", refused.message);
         assert_eq!(f.run(RUN).await.unwrap()["writeBack"]["id"], id, "{label}: nobody knows the journal any more");
         let _ = crate::local::work::planning(&f.state, &f.user.to_string_lossy()).await;
-        let deleted = routes::tests::delete_project(&f.state, &project.id, false).await.unwrap_err();
-        assert!(!deleted.contains("LOCAL_PROJECT_DELETE_FAILED"), "{label}: {deleted}");
+        let told = routes::tests::told_first(&f.state, &project.id).await;
+        assert!(told["found"].to_string().contains("停在了半路"), "{label}: {told}");
         moved.check(&label);
         assert_eq!(f.open_journals(), 1, "{label}");
         moved.back();
@@ -234,7 +234,7 @@ async fn a_run_whose_folder_is_away_can_be_ended_and_names_the_files() {
         f.card("plan_b", json!({})).await;
         f.approve("plan_b").await.unwrap();
         assert_eq!((contents(&f.user), f.open_journals()), (before, 0), "{label}");
-        assert!(f.said("恢复了原样").await, "{label}");
+        assert!(f.said("内容都恢复成写回之前的了").await, "{label}");
         f.finished().await;
     }
 }

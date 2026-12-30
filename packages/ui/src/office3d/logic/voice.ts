@@ -4,13 +4,13 @@ import { TONE_PRESETS, type TonePreset } from '@agent-office/shared/world';
 import { joinWithName } from '../../components/uiNames.ts';
 
 export type VoiceKind =
-  | 'start' | 'review' | 'rework' | 'failed'        // need {title}
+  | 'start' | 'review' | 'rework' | 'failed' | 'done' // need {title}
   | 'approval' | 'receipt'                          // waiting for the user; receipt needs {title}
   | 'waitNamed' | 'waitQueue' | 'waitTeam'          // waiting for a colleague; waitNamed needs {name}
   | 'salary' | 'milestone' | 'arrive' | 'lunch';    // milestone needs {milestone}
 
 export type VoiceFact =
-  | { kind: 'start' | 'review' | 'rework' | 'failed' | 'receipt'; title: string }
+  | { kind: 'start' | 'review' | 'rework' | 'failed' | 'done' | 'receipt'; title: string }
   | { kind: 'waitNamed'; name: string }
   | { kind: 'milestone'; milestone: string }
   | { kind: 'approval' | 'waitQueue' | 'waitTeam' | 'salary' | 'arrive' | 'lunch' };
@@ -66,6 +66,15 @@ export const TEMPLATES: Readonly<Record<VoiceKind, Readonly<Record<TonePreset, s
     formal: '{title}执行出错，请您查看',
     calm: '{title}出错了，等你来看',
     energetic: '{title}出错啦！等你来看看！',
+  },
+  done: {
+    default: '{title}做完了',
+    warm: '{title}做好啦～',
+    concise: '{title}，做完',
+    humorous: '{title}收工，给自己鼓个掌',
+    formal: '{title}已完成',
+    calm: '{title}做完了，歇口气',
+    energetic: '{title}做完啦！耶！',
   },
   approval: {
     default: '方案等你确认',
@@ -190,6 +199,7 @@ export function voiceLine(fact: VoiceFact, voice: Voice): string | null {
     case 'review':
     case 'rework':
     case 'failed':
+    case 'done':
     case 'receipt': {
       const title = cleanFactText(fact.title, TITLE_MAX);
       return title === null ? null : fill(template, '{title}', `「${title}」`);

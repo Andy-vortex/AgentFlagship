@@ -9,6 +9,8 @@ export const LOCAL_PROJECT_ROUTES = {
   listLocalProjects: { method: 'GET', path: '/api/local-projects' },
   createLocalProject: { method: 'POST', path: '/api/local-projects' },
   inspectLocalFolder: { method: 'POST', path: '/api/local-projects/inspect' },
+  listLocalLeftovers: { method: 'GET', path: '/api/local-projects/leftovers' },
+  deleteLocalLeftover: { method: 'DELETE', path: '/api/local-projects/leftovers/{name}' },
   getLocalProject: { method: 'GET', path: '/api/local-projects/{id}' },
   updateLocalProject: { method: 'PATCH', path: '/api/local-projects/{id}' },
   deleteLocalProject: { method: 'DELETE', path: '/api/local-projects/{id}' },
@@ -28,8 +30,10 @@ export const LOCAL_PROJECT_ERROR_CODES = [
   /** The question was answered already, replaced by a newer scan, or belongs to another project. */
   'LOCAL_PROJECT_ASK_GONE',
   'LOCAL_PROJECT_DELETE_FAILED',
-  /** Results wait that were never written back; the message names them. Delete with `discardUnmerged=true`. */
+  /** Nothing was deleted yet: `check` tells what is in the copy. Delete with `seen` = the digest of what the user saw. */
   'LOCAL_PROJECT_UNMERGED',
+  /** The user stopped the look into the copy that a deletion begins with. Nothing was deleted. */
+  'LOCAL_PROJECT_CANCELLED',
   'LOCAL_FOLDER_IS_GIT',
   'GIT_MISSING',
   /** Git did not answer in time or could not be run; nothing is known about it, and nothing was started. */
@@ -49,9 +53,13 @@ export const LOCAL_PROJECT_PROBLEM_CODES = [
   'LOCAL_PROJECT_RULES_INVALID',
   'LOCAL_PROJECT_COPY_FAILED',
   'LOCAL_PROJECT_DELETE_FAILED',
+  /** A removal stopped before the first file went: the whole copy is there under another name, which `message` says. */
+  'LOCAL_PROJECT_REMOVAL_STOPPED',
   'LOCAL_FOLDER_MISSING',
   'LOCAL_FOLDER_IS_GIT',
   'LOCAL_FOLDER_UNREADABLE',
+  /** Git did not answer in time or could not be run: nothing is known to be wrong with the copy; trying again is the way on. */
+  'GIT_NOT_RESPONDING',
 ] as const;
 export type LocalProjectProblemCode = (typeof LOCAL_PROJECT_PROBLEM_CODES)[number];
 
@@ -132,6 +140,8 @@ export interface LocalFolderInspection {
   /** `noAnswer`: Git did not answer in time or could not be run; that is not `missing`. */
   gitState: 'ready' | 'tooOld' | 'missing' | 'noAnswer';
   gitVersion: string | null;
+  /** Why Git gave no answer, for the user; null unless `gitState` is `noAnswer`. */
+  gitReason: string | null;
   /** The project already registered for exactly this folder. */
   project: LocalProject | null;
   dataDir: string;
@@ -180,8 +190,25 @@ export interface LocalProjectResponse {
   project: LocalProject;
 }
 
+/** `project` is `null` when it was a copy no project uses that was being looked through. */
+export interface CancelLocalProjectResponse {
+  project: LocalProject | null;
+}
+
 export interface LocalProjectsResponse {
   projects: LocalProject[];
+}
+
+/** Where the user's folder is, looked at when the detail is asked for. */
+export interface LocalProjectFolder {
+  /**
+   * `there`: it can be read. `diskAway`: its drive, disk or network place is not connected. `notThere`: nothing
+   * is at its place; moved, renamed or deleted cannot be told apart. `replaced`: a link or a file stands there.
+   * `unreadable`: no permission to look. `noAnswer`: the disk did not answer in time.
+   */
+  state: 'there' | 'diskAway' | 'notThere' | 'replaced' | 'unreadable' | 'noAnswer';
+  /** For the user; `null` when it is there. */
+  message: string | null;
 }
 
 export interface LocalProjectDetail {
@@ -191,6 +218,78 @@ export interface LocalProjectDetail {
   volume: LocalProjectVolume;
   /** The default ignore list; `locked` rules cannot be switched off. */
   defaultRules: Array<{ rule: string; locked: boolean }>;
+  folder: LocalProjectFolder;
+  /**
+   * What was in the internal copy and nowhere else when it was brought up to date, or put back after an update that failed:
+   * moved out, whole, to a folder of its own. The latest first.
+   */
+  setAside: LocalSetAside[];
+}
+
+export interface LocalSetAside {
+  /** The folder it is in now; everything has the place below it that it had in the copy. */
+  path: string;
+  files: number;
+  /** The first few, with `/`. */
+  names: string[];
+}
+
+/** One thing in an internal copy that may be nowhere else, or that could not be found out (`kind` `unknown`). */
+export interface LocalCopyFinding {
+  kind: string;
+  /** For the user, complete by itself: how many, and the first few names. */
+  text: string;
+  /** Long paths, ids and what git said. */
+  detail?: string;
+}
+
+/** What a refused deletion tells (`code` `LOCAL_PROJECT_UNMERGED`), looked up on the disk right then. */
+export interface LocalCopyCheck {
+  /** Of all that was found, with the complete lists: what the user agrees to, sent back as `seen`. */
+  digest: string;
+  path: string;
+  /** Files members work on; `bytes` is the whole copy, `null` when it could not be counted. */
+  files: number;
+  bytes: number | null;
+  found: LocalCopyFinding[];
+  /** Sentences for the user that go with the list: what was not found, where the user's own files are, what else goes. */
+  about: string[];
+  /** Where the user's folder is; `null` for a copy without a project: nobody knows which folder it was. */
+  folder: LocalProjectFolder | null;
+  /** The digest that was sent is of something else: the copy changed since. */
+  changed: boolean;
+}
+
+/** An internal copy no project uses any more, as a lost or older database leaves it. Only the user deletes one. */
+export interface LocalLeftover {
+  /** The name of its folder. */
+  name: string;
+  path: string;
+  /**
+   * `unchecked`: nobody could look into it yet. `checked`: `found` is what was in it at `checkedAt`. `half`: a deletion
+   * the user agreed to stopped in the middle; what is left stays until they are asked about it and agree once more.
+   * `renamed`: it was not deleted, but did not get its name back; all of it is there, and it can be deleted like any other.
+   */
+  state: 'unchecked' | 'checked' | 'half' | 'renamed';
+  /** When it was first seen to have no project; `null` until the next start. */
+  since: number | null;
+  /** For the user: why it could not be looked into or not be deleted to the end, or what it is called now and where it is. */
+  why: string | null;
+  found: LocalCopyFinding[];
+  /** `null` while nobody counted. */
+  files: number | null;
+  bytes: number | null;
+  checkedAt: number | null;
+}
+
+export interface LocalLeftovers {
+  /** The last check at a start; `null` before the first. */
+  checkedAt: number | null;
+  /** Why it cannot be told which copies have no project, for the user. */
+  problem: string | null;
+  copies: LocalLeftover[];
+  /** The last 50 the user had deleted, the latest first. `why`: how, and what they had been told. */
+  cleared: Array<{ path: string; bytes: number | null; why: string; at: number }>;
 }
 
 export interface InspectLocalFolderRequest {
@@ -221,3 +320,10 @@ export interface AnswerLocalProjectRequest {
 
 /** Sent to every socket. `project` is `null` once the project was removed. */
 export type LocalProjectServerEvent = { type: 'LOCAL_PROJECT_UPDATED'; id: string; project: LocalProject | null };
+
+/**
+ * How far the look into a copy that is to be deleted is, or the deletion. `id`: of its project, or the first twelve
+ * characters of its folder's name. `looking` can be stopped (`cancelLocalProject`), `deleting` cannot. `total` is `null`
+ * while nobody counted yet.
+ */
+export type LocalCopyProgressEvent = { type: 'LOCAL_COPY_PROGRESS'; id: string; step: 'looking' | 'deleting'; files: number; total: number | null };

@@ -35,8 +35,17 @@ pub const MEMBER_NAME_MAX: usize = 16;
 pub const TONE_TEXT_MAX: usize = 60;
 /// `WorldMemberProfile.catchphrase`: 0..=20 characters after trimming.
 pub const CATCHPHRASE_MAX: usize = 20;
+/// `MemberAid`: the aids a member can be drawn with, free looks like the characters.
+pub const MEMBER_AIDS: [&str; 7] =
+    ["wheelchair-blue", "wheelchair-coral", "wheelchair-power", "cane", "white-cane", "crutch", "hearing-aid"];
+
+pub fn is_member_aid(aid: &str) -> bool {
+    MEMBER_AIDS.contains(&aid)
+}
+
 /// `WorldMemberProfile.habit`: 0..=20 characters after trimming.
 pub const HABIT_MAX: usize = 20;
+
 /// Longest `characterKey` (the column's CHECK).
 pub const CHARACTER_KEY_MAX: usize = 96;
 /// Longest member id in a path.
@@ -101,12 +110,12 @@ fn never_allowed(c: char) -> bool {
 }
 
 /// The emoji ranges a zero width joiner may join.
-fn is_emoji(c: char) -> bool {
+pub fn is_emoji(c: char) -> bool {
     matches!(c, '\u{2190}'..='\u{2BFF}' | '\u{1F000}'..='\u{1FAFF}')
 }
 
 /// Whether `chars[i]` is allowed where it stands (see the module comment).
-fn is_allowed_at(chars: &[char], i: usize) -> bool {
+pub fn is_allowed_at(chars: &[char], i: usize) -> bool {
     let c = chars[i];
     if c == ZWJ {
         let before = i.checked_sub(1).map(|j| chars[j]);
@@ -407,7 +416,7 @@ mod tests {
     fn character_keys_are_character_items_of_the_built_in_catalog() {
         let items = crate::world::catalog::catalog()["items"].as_array().cloned().unwrap();
         let characters: Vec<&str> = items.iter().filter(|i| i["category"] == "character").map(|i| i["id"].as_str().unwrap()).collect();
-        assert_eq!(characters.len(), 8);
+        assert_eq!(characters.len(), 16);
         for id in &characters {
             assert!(is_character_key(id), "{id}");
         }

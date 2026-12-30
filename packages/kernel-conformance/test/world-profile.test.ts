@@ -253,6 +253,14 @@ describe('world profile', { skip }, () => {
     member = await step({ habit: '' }, 'habit emptied');
     assert.equal(member.habit, '');
     assert.deepEqual(member.equipment, {});
+    // The aid is a free look (SW-C): in the answer only while one is chosen.
+    assert.equal('aid' in member, false);
+    for (const aid of ['cane', 'wheelchair-blue']) {
+      member = await step({ aid }, 'aid ' + aid);
+      assert.equal(member.aid, aid);
+    }
+    member = await step({ aid: null }, 'aid put away');
+    assert.equal('aid' in member, false);
     for (const other of (await snapshot(w.kernel)).members.filter((m: { agentId: string }) => m.agentId !== MEMBER)) {
       assert.equal(other.revision, 0, `${other.agentId} is untouched`);
     }
@@ -292,6 +300,7 @@ describe('world profile', { skip }, () => {
       ['characterKey unknown', { characterKey: 'character.no-such-person.default' }], ['characterKey not a character', { characterKey: notCharacter.id }],
       ['characterKey number', { characterKey: 3 }], ['pinnedBadge not reached', { pinnedBadge: 'member-delivery-1' }],
       ['pinnedBadge of the company', { pinnedBadge: 'delivery-1' }], ['pinnedBadge unknown', { pinnedBadge: 'no-such-badge' }], ['pinnedBadge number', { pinnedBadge: 1 }], ['revision not a number', { toneText: '新的', revision: 'x' }],
+      ['aid unknown', { aid: 'jetpack' }], ['aid empty', { aid: '' }], ['aid number', { aid: 1 }],
     ];
     for (const field of ['displayName', 'toneText', 'catchphrase', 'habit']) {
       for (const [label, char] of Object.entries(FORBIDDEN)) cases.push([`${field} with ${label}`, { [field]: '前' + char + '后' }]);
@@ -354,11 +363,12 @@ describe('world profile', { skip }, () => {
   it('profiles survive a restart unchanged', async t => {
     const w = await open(t);
     await changed(w, () => renameWorld(w.kernel, { displayName: '重启前的名字' }), 'WORLD_PROFILE_UPDATED', 'world');
-    await changed(w, () => patchMember(w.kernel, MEMBER, { displayName: '小林', tonePreset: 'humorous', toneText: '爱讲冷笑话', catchphrase: '妙啊' }), 'MEMBER_PROFILE_UPDATED', 'member');
+    await changed(w, () => patchMember(w.kernel, MEMBER, { displayName: '小林', tonePreset: 'humorous', toneText: '爱讲冷笑话', catchphrase: '妙啊', aid: 'wheelchair-power' }), 'MEMBER_PROFILE_UPDATED', 'member');
     const before = await snapshot(w.kernel);
     await w.kernel.stop();
     const second = await startKernel(t, { reuse: { root: w.kernel.root, home: w.kernel.home, workspace: w.kernel.workspace } });
     const after = await snapshot(second);
+    assert.equal(memberOf(after, MEMBER).aid, 'wheelchair-power');
     assert.deepEqual(after.world, before.world);
     assert.deepEqual(memberOf(after, MEMBER), memberOf(before, MEMBER));
     assert.deepEqual(after, before, 'the whole snapshot is the same');

@@ -1,4 +1,5 @@
 use super::*;
+use crate::local::evidence_tests::{evidence, forget};
 use crate::local::journal::{self, JournalState, OpKind, blob_id_bytes, blob_id_file};
 use crate::util::test_dir;
 use std::collections::BTreeSet;
@@ -366,7 +367,15 @@ fn crash_matrix(part: usize) {
                         user_edited = Some((j, payload));
                     }
 
-                    let recs = plain_writer().recover(&data).unwrap();
+                    forget();
+                    let came = plain_writer().recover(&data);
+                    // Only what is printed when the case goes wrong; whether it does is decided as ever.
+                    let seen = || evidence(started.elapsed(), &data, &[&data, &root]).text;
+                    let case = format!("combo {combo_id}: {kinds:?} {cp:?} {action:?}");
+                    let recs = came.unwrap_or_else(|error| panic!("{case}: the recovery failed: {error:?}\n{}", seen()));
+                    if recs.iter().any(|rec| !rec.not_restored.is_empty()) {
+                        eprintln!("{case}: not ended: {recs:?}\n{}", seen());
+                    }
 
                     // Check invariants.
                     assert_no_tmp(&root);

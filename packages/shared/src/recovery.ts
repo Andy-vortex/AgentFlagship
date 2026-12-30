@@ -27,7 +27,7 @@ export interface RecoveryRequest {
   taskId?: string;
   agentId?: string;
   /**
-   * 写回文件夹（`publish` / `overwrite`）和继续（`resume`）时必须带 `RecoveryPreview.shown`，
+   * 写回文件夹（`publish` / `overwrite`）和继续（`resume`）时必须带 `RecoveryPreview.shown`（续做带 `continues.shown`），
    * 改派（`reassign`）时必须带所选成员那一项的 `shown`，原样带回。
    */
   shown?: string;
@@ -40,6 +40,8 @@ export interface RecoveryTask {
   agentId: string;
   attempts: number;
   remaining: number;
+  /** 说不准还能启动几次时才有：成员每次都异常退出时的次数、一次都不异常退出时的次数。没有这一项时，`remaining` 就是准数 */
+  remainingRange?: [least: number, most: number];
   sha?: string;
   files: string[];
   worktree?: string;
@@ -79,4 +81,13 @@ export interface RecoveryPreview {
   writeBack?: import('./delivery.js').WriteBack;
   /** 能写回文件夹或能继续时才有：内核算的“所见摘要”，确认时原样带回。 */
   shown?: string;
+  /** 有成员因为账号的用量或付款问题停下时才有：交付可能没做完，点合入或写回之前要让用户看到的整句说明。 */
+  unfinished?: string;
+  /**
+   * 能“续做”时才有：`resume` 会从现在这份交付往下，把 `tasks` 里的任务各重做最多一次、复核一次，其余保留。
+   * 没有得到复核通过的新交付时，这一轮回到点之前的样子，只少了用掉的次数；做出来的东西留着，在哪里写在消息和 `reason` 里。
+   * 用户自己停止（整轮或其中一个任务）会结束这一轮：原来那份和做到一半的都留着，在哪里写在消息里。
+   * 点它要带回的是这里的 `shown`，不是外层的。
+   */
+  continues?: { tasks: string[]; shown: string };
 }

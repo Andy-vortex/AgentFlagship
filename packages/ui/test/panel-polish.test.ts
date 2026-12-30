@@ -78,13 +78,14 @@ test('disconnected: the roster line says 断开前', () => {
 });
 
 test('disconnected: a member sentence in the rail is marked and no longer shown as working', () => {
-  const p: MemberPresence = { role: '写代码', roleFull: '写代码', sentence: '我在做「实现预约接口」', brief: '我在做「实现预约接口」', tone: 'working', threadId: 't1' };
+  const p: MemberPresence = { role: '写代码', roleFull: '写代码', sentence: '我在做「实现预约接口」', brief: '我在做「实现预约接口」', tone: 'working', mark: '在做', threadId: 't1' };
   const off = presenceBeforeDisconnect(p);
   assert.equal(off.sentence, '断开前：我在做「实现预约接口」');
   assert.equal(off.brief, '断开前：我在做「实现预约接口」');
   assert.notEqual(off.tone, 'working');
   assert.notEqual(off.tone, 'waiting');
-  const absent: MemberPresence = { ...p, tone: 'absent', sentence: '还没装好，暂时叫不到我', brief: '还没装好，暂时叫不到我' };
+  assert.equal(off.mark, null);
+  const absent: MemberPresence = { ...p, tone: 'absent', mark: null, sentence: '还没装好，暂时叫不到我', brief: '还没装好，暂时叫不到我' };
   assert.deepEqual(presenceBeforeDisconnect(absent), absent);
 });
 

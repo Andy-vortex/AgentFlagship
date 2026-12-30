@@ -1,10 +1,11 @@
 import { kernelFetch } from './session';
 import { kernelHttpError, kernelTransportError } from './errors';
-import type { LocalFolderApi } from '../localFolder/api.ts';
+import type { LeftoversApi, LocalFolderApi } from '../localFolder/api.ts';
 import type {
   AgentInfo, PluginCatalog, PluginChange,
   ComposerDraft, Workbench, WorkbenchAction, TeamCatalog, TeamPreview,
   ApiErrorResponse,
+  DeleteSessionResponse,
   DeliveryReceipt,
   ProjectInsights,
   BootstrapPayload,
@@ -182,11 +183,16 @@ export const apiClient = {
     create: request => requestJson('/api/local-projects', { method: 'POST', body: JSON.stringify(request) }),
     detail: id => requestJson('/api/local-projects/' + encodeURIComponent(id)),
     update: (id, request) => requestJson('/api/local-projects/' + encodeURIComponent(id), { method: 'PATCH', body: JSON.stringify(request) }),
-    remove: id => requestJson('/api/local-projects/' + encodeURIComponent(id), { method: 'DELETE' }),
+    remove: (id, seen) => requestJson('/api/local-projects/' + encodeURIComponent(id) + (seen ? '?seen=' + encodeURIComponent(seen) : ''), { method: 'DELETE' }),
     answer: (id, request) => requestJson('/api/local-projects/' + encodeURIComponent(id) + '/answer', { method: 'POST', body: JSON.stringify(request) }),
     cancel: id => requestJson('/api/local-projects/' + encodeURIComponent(id) + '/cancel', { method: 'POST' }),
     refresh: id => requestJson('/api/local-projects/' + encodeURIComponent(id) + '/refresh', { method: 'POST' }),
   } satisfies LocalFolderApi as LocalFolderApi,
+  leftovers: {
+    list: () => requestJson('/api/local-projects/leftovers'),
+    remove: (name, seen) => requestJson('/api/local-projects/leftovers/' + encodeURIComponent(name) + (seen ? '?seen=' + encodeURIComponent(seen) : ''), { method: 'DELETE' }),
+    cancel: id => requestJson('/api/local-projects/' + encodeURIComponent(id) + '/cancel', { method: 'POST' }),
+  } satisfies LeftoversApi as LeftoversApi,
   workbench(action?: WorkbenchAction) {
     return requestJson<Workbench>('/api/workbench', action ? { method: 'PATCH', body: JSON.stringify(action) } : {});
   },
@@ -240,6 +246,12 @@ export const apiClient = {
     const detail = unwrapSessionDetail(res);
     if (detail) return detail;
     return res as { session: SessionSummary };
+  },
+
+  /** 内核是不是正在删这段对话；undefined：内核没说。对话没了抛 SESSION_NOT_FOUND。 */
+  async isBeingDeleted(sessionId: string): Promise<boolean | undefined> {
+    const res = await requestJson<{ deleting?: unknown }>('/api/sessions/' + encodeURIComponent(sessionId) + '?timeline=1', { cache: 'no-store' });
+    return typeof res?.deleting === 'boolean' ? res.deleting : undefined;
   },
 
   /** 获取单个会话完整详情（含消息、线程与工作区记忆） */
@@ -323,9 +335,13 @@ export const apiClient = {
     return 'session' in res ? res.session : res;
   },
 
-  /** 删除指定历史会话（内核立即删除，不能撤销；撤销由界面在发出请求前完成） */
-  deleteSession(sessionId: string, signal?: AbortSignal): Promise<{ ok: boolean }> {
-    return requestJson(`/api/sessions/${encodeURIComponent(sessionId)}`, {
+  /**
+   * 删除指定历史会话（内核立即删除，不能撤销；撤销由界面在发出请求前完成）。
+   * 成员留有别处没有的成果时内核先不删，回 SESSION_HAS_WORK 和清单；`discard` 是用户看过并同意的那份清单的摘要。
+   */
+  deleteSession(sessionId: string, signal?: AbortSignal, discard?: string): Promise<DeleteSessionResponse> {
+    const agreed = discard ? `?discard=${encodeURIComponent(discard)}` : '';
+    return requestJson(`/api/sessions/${encodeURIComponent(sessionId)}${agreed}`, {
       method: 'DELETE',
       signal,
     });
@@ -459,6 +475,18 @@ export const apiClient = {
     return requestJson<TestProviderResult>('/api/providers/test', {
       method: 'POST',
       body: JSON.stringify(payload),
+    });
+  },
+
+  /** 是否用用户的 Key 向 OpenRouter 查询余额 */
+  getBalanceQuery(): Promise<{ enabled: boolean }> {
+    return requestJson<{ enabled: boolean }>('/api/providers/balance-query');
+  },
+
+  setBalanceQuery(enabled: boolean): Promise<{ enabled: boolean }> {
+    return requestJson<{ enabled: boolean }>('/api/providers/balance-query', {
+      method: 'PUT',
+      body: JSON.stringify({ enabled }),
     });
   },
 

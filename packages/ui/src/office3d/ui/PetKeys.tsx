@@ -23,6 +23,8 @@ export const PetKeys = forwardRef<PetKeysHandle, { pets: readonly Pet[]; hovered
     if (!el) return;
     const at = anchors.current.find(a => a.id === shownId);
     el.style.visibility = at?.visible ? '' : 'hidden';
+    // For tests: it is at rest, and not just standing somewhere on its way.
+    el.toggleAttribute('data-rests', !!at?.place?.there);
     if (at) el.style.transform = `translate3d(${Math.round(at.x)}px, ${Math.round(at.y - 4)}px, 0) translate(-50%, -100%)`;
   }, [shownId]);
   useImperativeHandle(ref, () => ({ place: next => { anchors.current = next; move(); } }), [move]);

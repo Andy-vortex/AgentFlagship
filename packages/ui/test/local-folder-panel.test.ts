@@ -114,7 +114,7 @@ test('every sensitive file can be told from the others before it is ticked, and 
 });
 
 const inspection = (over: Partial<LocalFolderInspection>): LocalFolderInspection => ({
-  kind: 'localFolder', reason: null, gitAvailable: false, gitState: over.gitAvailable ? 'ready' : over.gitVersion ? 'tooOld' : 'missing', gitVersion: null, project: null, dataDir: 'C:\\data',
+  kind: 'localFolder', reason: null, gitAvailable: false, gitState: over.gitAvailable ? 'ready' : over.gitVersion ? 'tooOld' : 'missing', gitVersion: null, gitReason: null, project: null, dataDir: 'C:\\data',
   volume: { fileSystem: null, writeBack: 'unknown', freeBytes: null, neededBytes: null, enough: null }, ...over,
 });
 
@@ -174,6 +174,171 @@ test('without Git, or with one too old, the panel is the install guide for this 
   assert.deepEqual(asked, ['D:\\资料']);
   useLocalFolders.getState().close();
   await settle();
+});
+
+test('a Git that did not answer is told as that: why, that it may well be there, and a way to ask again; nothing about installing', async t => {
+  const asked: string[] = [];
+  const reason = 'Git 没有在 8 秒内回应，可能是电脑正忙';
+  let answer = inspection({ gitState: 'noAnswer', gitReason: reason });
+  const { inspect, create } = apiClient.localProjects;
+  t.after(() => { Object.assign(apiClient.localProjects, { inspect, create }); });
+  Object.assign(apiClient.localProjects, {
+    inspect: async (path: string) => { asked.push(path); return answer; },
+    create: async () => { asked.push('agreed'); throw new Error('nobody agreed'); },
+  });
+  app.render(null);
+  await settle();
+  app.render(React.createElement(LocalFolderDialog));
+  await useLocalFolders.getState().pick('D:\\资料');
+  await settle();
+  const body = () => find('[data-testid="local-folder-body"]');
+  assert.equal(body().getAttribute('data-step'), 'gitSilent');
+  assert.equal(find('header').textContent, '这次没有等到 Git 的结果');
+  assert.ok(body().textContent.includes(`${reason}。`), body().textContent);
+  assert.match(body().textContent, /不等于这台电脑没有装 Git/);
+  // A shape beside the words, not a colour alone; and the reason is in sight, not in a tooltip.
+  assert.equal(find('[data-testid="git-silent"]').querySelectorAll('svg').length, 1);
+  const dialog = find('[role="dialog"]').textContent;
+  assert.doesNotMatch(dialog, /没有找到|太旧|下载|winget|brew|安装/);
+  assert.equal(document.querySelector('[data-testid="git-install-guide"]') === null, true, 'the install guide is not shown');
+  assert.deepEqual(find('[role="dialog"]').querySelectorAll('button').map((b: PageElement) => b.textContent), ['关闭', '再试一次']);
+  assert.equal(document.activeElement.localName, 'h2');
+
+  // Asked again with one press, it is silent once more; then it answers, and that press agrees to nothing.
+  const user = new User();
+  const press = async () => {
+    find('[data-testid="git-ask-again"]').focus();
+    await user.down('Enter');
+    await user.keep('Enter', true);
+    await user.up('Enter');
+    await settle();
+  };
+  await press();
+  assert.deepEqual([asked.length, body().getAttribute('data-step')], [2, 'gitSilent']);
+  answer = inspection({ gitAvailable: true, gitVersion: '2.47.0' });
+  await press();
+  assert.equal(body().getAttribute('data-step'), 'consent');
+  assert.notEqual(document.activeElement.getAttribute('data-testid'), 'local-folder-agree');
+  assert.deepEqual(asked, ['D:\\资料', 'D:\\资料', 'D:\\资料']);
+  useLocalFolders.getState().close();
+  await settle();
+});
+
+test('while Git is asked again the button says so and takes no second press, nor does the store; the button never takes the focus by itself', async t => {
+  const waiting: (() => void)[] = [];
+  const silent = inspection({ gitState: 'noAnswer', gitReason: 'Git 没有在 8 秒内回应，可能是电脑正忙' });
+  const { inspect } = apiClient.localProjects;
+  t.after(() => { Object.assign(apiClient.localProjects, { inspect }); });
+  Object.assign(apiClient.localProjects, { inspect: () => new Promise(done => { waiting.push(() => done(silent)); }) });
+  // From a step without a button that is ready at once: were it to take the focus, it would have it here.
+  useLocalFolders.setState({ flow: { ...flow, projectId: null } });
+  app.render(null);
+  await settle();
+  app.render(React.createElement(LocalFolderDialog));
+  await settle();
+  useLocalFolders.setState({ flow: { ...flow, projectId: null, inspection: silent } });
+  await settle();
+  const again = () => find('[data-testid="git-ask-again"]');
+  assert.deepEqual([again().textContent, again().hasAttribute('disabled')], ['再试一次', false]);
+  assert.equal(document.activeElement.localName, 'h2');
+
+  void useLocalFolders.getState().recheck();
+  void useLocalFolders.getState().recheck();
+  await settle();
+  assert.equal(waiting.length, 1, 'one question at a time, whoever asks');
+  assert.deepEqual([again().textContent, again().hasAttribute('disabled')], ['正在检测…', true]);
+  waiting[0]();
+  await settle();
+  assert.deepEqual([again().textContent, again().hasAttribute('disabled')], ['再试一次', false]);
+  useLocalFolders.getState().close();
+  await settle();
+});
+
+test('an import Git did not answer for says so, and to try again later', async () => {
+  const message = 'git 没有及时回应，程序里保存的那一份这次没有更新成功，你的文件夹没有动过。请稍后再试一次';
+  const problem = { code: 'GIT_NOT_RESPONDING' as const, message };
+  app.render(React.createElement(LocalFolderDialog));
+  for (const hasCopy of [false, true]) {
+    useLocalFolders.setState({ projects: { [project.id]: { ...project, hasCopy, status: hasCopy ? 'READY' : 'FAILED', problem } }, flow: { ...flow, report: report({}) } });
+    await settle();
+    const body = find('[data-testid="local-folder-body"]').textContent;
+    assert.ok(body.includes(`${message}。${hasCopy ? '成员看到的还是之前的内容。' : ''}`), body);
+    assert.doesNotMatch(body, /没有另存成功|重启本软件/);
+  }
+  useLocalFolders.setState({ flow: null });
+  await settle();
+});
+
+const NAME = '0123456789ab.deleting';
+const PLACE = 'C:\\data\\local\\' + NAME;
+const STOPPED = [
+  ['LOCAL_PROJECT_REMOVAL_STOPPED', 'READY', `上次移除这个项目停在了半路：程序里保存的那一份现在叫 ${NAME}，在 ${PLACE}，里面的文件都还在`],
+  ['LOCAL_PROJECT_DELETE_FAILED', 'FAILED', `上次移除这个项目时删到一半停下了：程序里保存的那一份只剩一部分，现在叫 ${NAME}，在 ${PLACE}`],
+  ['LOCAL_PROJECT_DELETE_FAILED', 'READY', `上次移除这个项目时删到一半停下了：程序里保存的那一份只剩一部分，现在叫 ${NAME}，在 ${PLACE}`],
+] as const;
+const stoppedOne = ([code, status, message]: (typeof STOPPED)[number]): LocalProject => ({ ...project, status, problem: { code, message } });
+const HERE = { state: 'there', message: null };
+
+test('a removal that stopped on its way is told with its name and place, and both ways it names are in the window', async () => {
+  for (const one of STOPPED) {
+    useLocalFolders.setState({ projects: { [project.id]: stoppedOne(one) }, flow: { ...flow, folder: HERE, report: report({}) } });
+    app.render(React.createElement(LocalFolderDialog));
+    await settle();
+    const told = find('[data-testid="local-folder-problem"]');
+    assert.ok(told.textContent.includes(one[2]), told.textContent);
+    assert.equal(!!told.querySelector('svg'), true, 'a sign, not only a colour');
+    assert.doesNotMatch(find('[data-testid="local-folder-body"]').textContent, /成员看到的还是之前的内容/);
+    assert.match(told.textContent, /「移除这个项目」/);
+    assert.equal(find('[data-testid="local-folder-remove"]').textContent, '移除这个项目');
+    assert.equal(find('[data-testid="local-folder-refresh"]').textContent, '重新读取文件夹');
+  }
+});
+
+test('what was moved out of the copy is told in the report, with the folder it is in', async () => {
+  const setAside = [{ path: 'C:\\data\\local\\0123456789ab\\set-aside\\20261228-070000-abcd', files: 7, names: ['草稿.txt', '新的/说明.txt'] }];
+  useLocalFolders.setState({ projects: { [project.id]: project }, flow: { ...flow, folder: HERE, report: report({}), setAside } });
+  app.render(React.createElement(LocalFolderDialog));
+  await settle();
+  const told = find('[data-testid="local-set-aside"]');
+  assert.match(told.textContent, /有 7 个文件.*草稿\.txt、新的\/说明\.txt 等/);
+  assert.ok(told.textContent.includes(setAside[0].path));
+  assert.equal(!!told.querySelector('svg'), true);
+  useLocalFolders.setState({ flow: { ...flow, folder: HERE, report: report({}), setAside: [] } });
+  await settle();
+  assert.equal(document.querySelector('[data-testid="local-set-aside"]') === null, true);
+});
+
+test('while a project is being removed there is no yes to press', async () => {
+  const check = { digest: 'd1', path: PLACE, files: 2, bytes: 3, found: [{ kind: 'files', text: '有 1 个文件' }], about: [], changed: false, folder: { state: 'there' } };
+  const shown = { ...flow, folder: HERE, report: report({}), check };
+  useLocalFolders.setState({ projects: { [project.id]: project }, flow: shown });
+  app.render(React.createElement(LocalFolderDialog));
+  await settle();
+  assert.equal(!!find('[data-testid="local-folder-remove-yes"]'), true);
+  useLocalFolders.setState({ flow: { ...shown, busy: true } });
+  await settle();
+  assert.equal(document.querySelector('[data-testid="local-folder-remove-yes"]') === null, true, 'the yes is still there');
+});
+
+test('the card of a project whose removal stopped says so, with a sign and words', async () => {
+  const { ProjectWorkbench } = await vite.ssrLoadModule('/src/components/ProjectWorkbench.tsx');
+  const { useWorkbench } = await vite.ssrLoadModule('/src/store/workbench.ts');
+  const usage = { calls: 0, input: 0, output: 0, amounts: {}, estimated: 0, missing: 0, unpriced: 0, runsWithoutUsage: 0 };
+  const card = { path: project.path, lastSessionId: 's1', sessions: 1, activeRuns: 0, returned: 0, tasks: 0, usage, approvals: [], merges: [] };
+  const flowBefore = useLocalFolders.getState().flow;
+  useWorkbench.setState({ board: { projects: [card], tabs: [] }, error: null });
+  for (const one of [...STOPPED.map(stoppedOne), project]) {
+    useLocalFolders.setState({ projects: { [project.id]: one }, flow: null });
+    app.render(React.createElement(ProjectWorkbench));
+    await settle();
+    const told = document.querySelector('[data-testid="project-removal-stopped"]');
+    assert.equal(!!told, one !== project);
+    if (!told) continue;
+    assert.match(told.textContent, /上次移除.*现在不能派工。点「查看导入情况」/);
+    assert.equal(!!told.querySelector('svg'), true);
+    assert.equal(find('[data-testid="open-local-report"]').textContent, '查看导入情况');
+  }
+  useLocalFolders.setState({ flow: flowBefore });
 });
 
 test('the consent shows each of its lines, opens on its title, and Enter does not agree', async t => {

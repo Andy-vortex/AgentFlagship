@@ -1,26 +1,32 @@
 // The WebGL part of the office: a transparent canvas, rendered on demand, only while the view is visible.
-import { useEffect, useRef, useState } from 'react';
-import { Canvas, useFrame, useThree } from '@react-three/fiber';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { addAfterEffect, addEffect, Canvas, useFrame, useThree } from '@react-three/fiber';
 import * as THREE from 'three';
-import { benchOverride } from '../logic/demoTeam.ts';
+import { whatLives } from '../logic/alive.ts';
+import { benchOverride, quietOverride } from '../logic/demoTeam.ts';
+import { FramePace, type PaceMode } from '../logic/framePace.ts';
 import { combinePasses, renderTargetBytes, textureBytes, type GpuBytesEstimate } from '../logic/frameStats.ts';
-import type { RoomPlan, Spot } from '../logic/layout.ts';
+import type { RoomPlan, Spot, Vec2 } from '../logic/layout.ts';
 import type { Bounds, OfficePlan } from '../logic/officePlan.ts';
+import { floorOf } from '../logic/wheelRoute.ts';
 import type { LightState, SkyState } from '../logic/lighting.ts';
 import type { OfficeDecor } from '../logic/decor.ts';
 import type { Placement } from '../logic/furniture.ts';
 import type { DeskGear } from '../logic/gear.ts';
 import type { MemberPosition } from '../logic/positions.ts';
-import type { Quality } from '../logic/quality.ts';
-import type { Rect, TagInput } from '../logic/tags.ts';
+import { canBeCheaper, isSimplest, type Quality } from '../logic/quality.ts';
+import { headBox, type Rect, type TagInput } from '../logic/tags.ts';
 import type { CameraCommand } from '../logic/cameraControl.ts';
 import type { HabitId } from '../logic/habits.ts';
 import type { RoutineAct, RoutineProp } from '../logic/routine.ts';
 import { CameraRig, type CameraReport } from './CameraRig';
+import type { CameraOrder } from '../hooks/useCameraOrders.ts';
 import { Confetti } from './Confetti';
+import { dressingSpot } from '../logic/wardrobe.ts';
 import { ChestBadges } from './ChestBadges';
 import { DetailDriver } from './DetailDriver';
 import { Lights } from './Lights';
+import { hangingIn } from './hanging.ts';
 import { ModelCache, disposeObject } from './modelCache';
 import { Person } from './Person';
 import { Pets, type PetsProps } from './Pets';
@@ -30,6 +36,8 @@ import { SwingRide } from './SwingRide';
 import { WALL_H } from './instancing.ts';
 import { roomPalette, type RoomTheme } from './palette.ts';
 import { setRimLight } from './rimLight.ts';
+import { PictureClock, shadowPassOf } from './pictureCost.ts';
+import { createSafePointerEvents, setupOfficeCanvas } from './safeEvents.ts';
 import { SceneContext, SceneRuntime, useSceneRuntime } from './sceneContext';
 
 export interface ScenePerson {
@@ -37,11 +45,25 @@ export interface ScenePerson {
   model: string;
   spot: Spot;
   working: boolean;
+  /** As they were when the connection to the kernel went down: nobody is really there (logic/alive.ts). */
+  away?: boolean;
   /** Carries a folder to a colleague (logic/handoff.ts, block WU6). */
   carrying?: boolean;
-  /** What the body does where it is, and what is in the right hand for it (logic/routine.ts, block U8). */
+  /** What the body does where it is (scene/acts.ts), and what is in the right hand for it (logic/routine.ts, block U8). */
   act?: RoutineAct;
   prop?: RoutineProp;
+  /** A drop of sweat (`failed`), and where they keep looking (block SW-F). */
+  sweating?: boolean;
+  /** A worried face (`failed`, everybody; the drops are only for the first few). */
+  worried?: boolean;
+  /**
+   * Their seat goes nowhere and they never leave it for a gesture (a wheelchair, block SW-C): they celebrate and roll up
+   * their sleeves where they sit, no chair rolls back, nothing lifts them off the floor.
+   */
+  seatFixed?: boolean;
+  /** Their task is halted (logic/members.ts isHalted): nothing looks like work. */
+  halted?: boolean;
+  gaze?: { x: number; z: number };
 }
 
 export interface OfficeCanvasProps {
@@ -49,6 +71,8 @@ export interface OfficeCanvasProps {
   plan: OfficePlan;
   desks: readonly DeskView[];
   pieces: ReadonlyArray<{ id: string; model: string; at: Placement; scale: number }>;
+  /** Chairs and stools a wheelchair stands in the place of (logic/wheelRoom.ts). */
+  taken: readonly Vec2[];
   light: LightState;
   /** The little habit of each member (logic/habits.ts): one small thing on their desk. */
   habits: ReadonlyMap<string, HabitId>;
@@ -62,6 +86,8 @@ export interface OfficeCanvasProps {
   visible: boolean;
   reducedMotion: boolean;
   selectedId: string | null;
+  /** Who is being dressed or tries something on: they come to where they can be seen (logic/wardrobe.ts dressingSpot). */
+  shownId?: string | null;
   resetToken: number;
   /** Width covered by the card or panel on the right, in CSS pixels. */
   insetRight: number;
@@ -69,9 +95,11 @@ export interface OfficeCanvasProps {
   insetTop?: number;
   /** Zone jump or keyboard camera move (CameraRig). */
   cameraCommand?: CameraCommand | null;
+  /** The numbers the camera was asked for with (CameraRig). */
+  cameraOrder?: CameraOrder;
   /** Where the camera ended up after a move (CameraRig). */
   onCameraReport?: (report: CameraReport) => void;
-  /** Bumped by the view on any change or pointer activity: looping animations run for a while after it. */
+  /** Bumped by the view on any change or pointer activity: the loops run a little faster for a while after it (logic/framePace.ts). */
   activityToken: string;
   /** Position badges to wear on the chest, by member id. */
   positions: ReadonlyMap<string, MemberPosition>;
@@ -79,12 +107,19 @@ export interface OfficeCanvasProps {
   confetti?: { seed: number; area: Bounds } | null;
   onConfettiDone?: () => void;
   onPick: (id: string) => void;
+  /** Who of those that would be asleep is up or moves at this moment (scene/acts.ts asleepInPicture). */
+  onStirring?: (ids: ReadonlySet<string>) => void;
   onAnchors: (anchors: TagInput[], view: { width: number; height: number }) => void;
   /** Optional ref populated with a cached reader that projects the room's 8 corners to view CSS pixels. */
   roomBoundsReaderRef?: { current: (() => Rect | null) | null };
   onContextLost: () => void;
   onRenderer: (info: { software: boolean }) => void;
   onFrameTiming: (averageMs: number) => void;
+  /** An office left alone costs too much even at the lowest rate: a lower quality, please (logic/framePace.ts). */
+  onTooDear: () => void;
+  /** The pictures have been cheap for a while: a step up again, as far as the level this device began with. */
+  onCheap: () => void;
+  bestLevel: number;
   /** The door leaf stands open (hooks/useIdleMotion: somebody comes in or goes out; block WU6b). */
   doorOpen?: boolean;
   /** The members' own desk equipment (block U12c). */
@@ -95,13 +130,9 @@ export interface OfficeCanvasProps {
   pets?: PetsProps;
 }
 
-/** Looping animations (breathing, sitting) keep running this long after the last change, then rest. */
-const ANIMATE_MS = 15000;
-
 function setExposure(gl: THREE.WebGLRenderer, exposure: number) {
   gl.toneMappingExposure = exposure;
 }
-const IDLE_FPS = 20;
 
 interface StatsWindow { __AO_OFFICE3D_STATS__?: Record<string, unknown> }
 
@@ -163,40 +194,32 @@ function estimateGpuBytes(scene: THREE.Scene): GpuBytesEstimate {
 
 /**
  * Benchmark mode only (test only; mounted when `window.__AO_OFFICE3D_BENCH__ === true`): publishes the
- * numbers of the last rendered frame as `__AO_OFFICE3D_STATS__.frame` and a memory estimate as
+ * numbers of the last rendered frame as `__AO_OFFICE3D_STATS__.frame`, where the camera was in it as `.eye` and a memory estimate as
  * `__AO_OFFICE3D_STATS__.gpuBytesEstimate`. three resets `renderer.info.render` after the shadow pass, so
- * the shadow pass is counted around `shadowMap.render` and what `info.render` holds afterwards is the main
- * pass. Without the switch this component is not mounted and the renderer is not touched.
+ * the shadow pass is counted by itself (scene/pictureCost.ts) and what `info.render` holds afterwards is the
+ * main pass. Without the switch this component is not mounted.
  */
 function FrameProbe() {
   const gl = useThree(s => s.gl);
   const scene = useThree(s => s.scene);
   const runtime = useSceneRuntime();
-  const shadow = useRef({ calls: 0, triangles: 0 });
   const gpu = useRef<GpuBytesEstimate | null>(null);
   const rendered = useRef(0);
   const estimatedAt = useRef('');
   const renderer = useRef('');
+  /** Where the camera was in the last frame, the one the renderer holds the numbers of. */
+  const eye = useRef<readonly number[]>([]);
 
   useEffect(() => {
     renderer.current = rendererName(gl);
-    const map = gl.shadowMap;
-    const original = map.render;
-    map.render = function (this: THREE.WebGLShadowMap, ...args: Parameters<THREE.WebGLShadowMap['render']>) {
-      const info = gl.info.render;
-      const calls = info.calls;
-      const triangles = info.triangles;
-      original.apply(this, args);
-      shadow.current = { calls: info.calls - calls, triangles: info.triangles - triangles };
-    };
-    return () => {
-      map.render = original;
-    };
+    shadowPassOf(gl);
   }, [gl]);
 
-  useFrame(() => {
+  useFrame(({ camera }) => {
     // Runs before this frame is rendered: renderer.info still holds the previous frame.
     const info = gl.info;
+    publishStats({ eye: eye.current });
+    eye.current = camera.position.toArray();
     if (info.render.frame === 0) return;
     rendered.current += 1;
     // The scene walk is the costly part: redo it when the renderer's counts change (models arriving,
@@ -208,11 +231,20 @@ function FrameProbe() {
     }
     const frame = combinePasses(
       { calls: info.render.calls, triangles: info.render.triangles, points: info.render.points, lines: info.render.lines },
-      shadow.current,
+      { ...shadowPassOf(gl) },
       { geometries: info.memory.geometries, textures: info.memory.textures, programs: (info.programs ?? []).length },
     );
+    const [drops, folders] = [hangingIn(scene, 'ao-sweat'), hangingIn(scene, 'ao-folder')];
+    let shadowMapSize = 0;
+    for (const o of scene.children) {
+      const l = o as THREE.DirectionalLight;
+      if (l.isLight && l.castShadow && l.shadow?.map) {
+        shadowMapSize = l.shadow.map.width;
+        break;
+      }
+    }
     publishStats({
-      frame: { ...frame, people: runtime.people.size, frame: info.render.frame, renderer: renderer.current, at: Date.now() },
+      frame: { ...frame, shadowMapSize, small: { drops: drops.count, folders: folders.count, drawn: drops.drawn + folders.drawn }, people: runtime.people.size, frame: info.render.frame, renderer: renderer.current, at: Date.now() },
       gpuBytesEstimate: gpu.current,
     });
   });
@@ -220,60 +252,116 @@ function FrameProbe() {
 }
 
 /**
- * Renders while something moves; otherwise only at a low rate while animations are allowed, then not at all.
+ * Asks for the pictures: every frame while something moves, a few a second as long as anything in the room lives, none
+ * while the view cannot be seen (logic/framePace.ts). The browser checks read the rate it is at from the stats (`pace`).
  * In benchmark mode (test only) it renders every animation frame with animations on and reports no frame
  * timing, so the quality level the view started with stays put while the numbers are read.
  */
-function FrameDriver({ visible, activityToken, onFrameTiming, bench }: {
-  visible: boolean; activityToken: string; onFrameTiming: (ms: number) => void; bench: boolean;
+function FrameDriver({ visible, alive, quality, bestLevel, activityToken, onFrameTiming, onTooDear, onCheap, bench }: {
+  visible: boolean; alive: boolean; quality: Quality; bestLevel: number; activityToken: string; onFrameTiming: (ms: number) => void; onTooDear: () => void; onCheap: () => void; bench: boolean;
 }) {
   const runtime = useSceneRuntime();
   const invalidate = useThree(s => s.invalidate);
-  const animateUntil = useRef(0);
-  const timing = useRef(onFrameTiming);
+  const gl = useThree(s => s.gl);
+  const [always] = useState(() => quietOverride(window));
+  const [pace] = useState(() => new FramePace(!always && isSoftwareRenderer(gl)));
+  const { level } = quality;
+  const simplest = isSimplest(quality);
+  const canLower = canBeCheaper(quality);
+  const canRaise = level > bestLevel;
+  const tell = useRef({ onFrameTiming, onTooDear, onCheap });
   useEffect(() => {
-    timing.current = onFrameTiming;
-  }, [onFrameTiming]);
+    tell.current = { onFrameTiming, onTooDear, onCheap };
+  }, [onFrameTiming, onTooDear, onCheap]);
+
+  // What each picture took. React Three Fiber calls the first before anything of a frame is worked out, the last once it is drawn.
+  const drawing = useRef({ start: 0, mine: false, mode: 'rest' as PaceMode });
+  useFrame(() => {
+    drawing.current.mine = true;
+  });
+  useEffect(() => {
+    if (bench) return;
+    const now = drawing.current;
+    const clock = new PictureClock();
+    const shadows = shadowPassOf(gl);
+    const offs = [
+      addEffect(() => {
+        now.start = performance.now();
+        now.mine = false;
+      }),
+      addAfterEffect(() => {
+        if (!now.mine) return;
+        now.mine = false;
+        pace.drew(gl.info.render.calls + shadows.calls);
+        // At the full rate the time between the frames says how fast the machine is.
+        if (!always && now.mode !== 'full') clock.time(gl, now.start, ms => {
+          pace.took(ms);
+          publishStats({ pictureMs: Math.round(ms * 10) / 10 });
+        });
+      }),
+    ];
+    return () => {
+      offs.forEach(off => off());
+      clock.stop();
+    };
+  }, [gl, pace, bench, always]);
 
   useEffect(() => {
-    animateUntil.current = performance.now() + ANIMATE_MS;
+    pace.wake(performance.now());
     invalidate();
-  }, [activityToken, invalidate]);
+  }, [activityToken, pace, invalidate]);
 
   useEffect(() => {
     if (!visible) return;
     let raf = 0;
-    let last = 0;
-    let lastIdle = 0;
-    let samples: number[] = [];
+    let mode: PaceMode | null = null;
+    pace.begin();
     const loop = (now: number) => {
       raf = requestAnimationFrame(loop);
-      runtime.setAnimate(!runtime.reducedMotion && (bench || now < animateUntil.current));
       if (bench) {
+        runtime.setAnimate(!runtime.reducedMotion);
         invalidate();
         return;
       }
-      if (runtime.busy) {
-        if (last > 0) samples.push(now - last);
-        last = now;
-        if (samples.length >= 45) {
-          timing.current(samples.reduce((a, b) => a + b, 0) / samples.length);
-          samples = [];
-        }
-        invalidate();
-      } else {
-        last = 0;
-        if (runtime.animate && now - lastIdle >= 1000 / IDLE_FPS) {
-          lastIdle = now;
-          invalidate();
-        }
-      }
+      const step = pace.next(now, { busy: runtime.busy, gentle: runtime.gentle, alive, simplest, canLower, level, canRaise, reducedMotion: runtime.reducedMotion });
+      drawing.current.mode = step.mode;
+      if (runtime.setAnimate(step.animate) || step.draw) invalidate();
+      if (step.averageMs !== null && !always) tell.current.onFrameTiming(step.averageMs);
+      if (step.tooDear) tell.current.onTooDear();
+      if (step.cheap) tell.current.onCheap();
+      if (step.mode === mode) return;
+      mode = step.mode;
+      publishStats({ pace: mode });
     };
     raf = requestAnimationFrame(loop);
     invalidate();
-    return () => cancelAnimationFrame(raf);
-  }, [visible, runtime, invalidate, bench]);
+    return () => {
+      cancelAnimationFrame(raf);
+      publishStats({ pace: 'hidden' });
+    };
+  }, [visible, alive, simplest, canLower, level, canRaise, runtime, pace, invalidate, bench, always]);
   return null;
+}
+
+/** The box in view pixels around everything drawn of a person: body in its pose, clothes, aid (not the ring on the floor). */
+function pictureBox(group: THREE.Object3D, camera: THREE.Camera, size: { width: number; height: number }): Rect {
+  const box = { left: Infinity, top: Infinity, right: -Infinity, bottom: -Infinity };
+  const v = new THREE.Vector3();
+  group.updateWorldMatrix(true, true);
+  camera.updateMatrixWorld();
+  group.traverseVisible(o => {
+    const mesh = o as THREE.Mesh;
+    if (!mesh.isMesh || mesh.geometry.type === 'RingGeometry') return;
+    const drawn = mesh.geometry.index;
+    const count = drawn?.count ?? mesh.geometry.getAttribute('position').count;
+    for (let k = 0; k < count; k++) {
+      mesh.getVertexPosition(drawn ? drawn.getX(k) : k, v).applyMatrix4(mesh.matrixWorld).project(camera);
+      const [x, y] = [((v.x + 1) / 2) * size.width, ((1 - v.y) / 2) * size.height];
+      box.left = Math.min(box.left, x); box.right = Math.max(box.right, x);
+      box.top = Math.min(box.top, y); box.bottom = Math.max(box.bottom, y);
+    }
+  });
+  return box;
 }
 
 /** Projects each person's head to view pixels after every rendered frame, for the DOM name tags. */
@@ -388,6 +476,15 @@ function TagProjector({
     };
   }, [roomBoundsReaderRef]);
 
+  // For the browser checks: where a person is in the picture, to the pixel (scripts/world_wardrobe_checks.py).
+  useEffect(() => {
+    publishStats({ personBox: (id: string) => {
+      const group = runtime.people.get(id)?.group;
+      return group ? pictureBox(group, stateRef.current.camera, stateRef.current.size) : null;
+    } });
+    return () => publishStats({ personBox: undefined });
+  }, [runtime]);
+
   useFrame(({ camera, size }) => {
     stateRef.current.camera = camera;
     stateRef.current.size = size;
@@ -396,9 +493,13 @@ function TagProjector({
     for (const [id, handle] of runtime.people) {
       handle.group.getWorldPosition(v);
       v.y += handle.anchorHeight();
-      v.project(camera);
+      // Pixels to the unit at this distance, for the place the head takes in the picture.
+      const scale = (camera.projectionMatrix.elements[5] * size.height) / 2 / Math.max(0.1, -v.applyMatrix4(camera.matrixWorldInverse).z);
+      v.applyMatrix4(camera.projectionMatrix);
       const visible = v.z > -1 && v.z < 1 && Math.abs(v.x) <= 1.1 && Math.abs(v.y) <= 1.1;
-      list.push({ id, x: ((v.x + 1) / 2) * size.width, y: ((1 - v.y) / 2) * size.height, width: 0, height: 0, visible });
+      const x = ((v.x + 1) / 2) * size.width;
+      const y = ((1 - v.y) / 2) * size.height;
+      list.push({ id, x, y, width: 0, height: 0, visible, face: headBox(x, y, scale) });
     }
     onAnchors(list, { width: size.width, height: size.height });
   });
@@ -410,8 +511,10 @@ export function SceneRoot(props: OfficeCanvasProps) {
   const gl = useThree(s => s.gl);
   const scene = useThree(s => s.scene);
   // One runtime per mounted canvas; reduced motion is updated in place so a change never rebuilds the scene.
-  const [runtime] = useState(() => new SceneRuntime(new ModelCache(window.location.origin), props.reducedMotion));
+  const [runtime] = useState(() => new SceneRuntime(new ModelCache(window.location.origin), props.reducedMotion, benchOverride(window)));
   useEffect(() => runtime.setReducedMotion(props.reducedMotion), [runtime, props.reducedMotion]);
+  const { onStirring } = props;
+  useEffect(() => (onStirring ? runtime.listenStirring(onStirring) : undefined), [runtime, onStirring]);
   const invalidate = useThree(s => s.invalidate);
   const theme: RoomTheme = props.dark ? 'dark' : 'light';
   const exposure = roomPalette(theme).exposure;
@@ -454,24 +557,33 @@ export function SceneRoot(props: OfficeCanvasProps) {
     }
   });
 
+  const { people, plan, shownId, pieces, taken } = props;
+  useEffect(() => {
+    runtime.traffic.setFloor(floorOf(plan, pieces.filter(p => p.at.y < 0.05).map(p => p.at), taken));
+  }, [runtime, plan, pieces, taken]);
+  const shownSpot = people.find(p => p.id === shownId)?.spot;
+  const shown = useMemo(() => (shownId && shownSpot ? { id: shownId, spot: dressingSpot(shownSpot, plan) } : null), [shownId, shownSpot, plan]);
+  const focusSpot = shown?.id === props.selectedId ? shown?.spot : people.find(p => p.id === props.selectedId)?.spot;
+
   return (
     <SceneContext.Provider value={runtime}>
       <Lights light={props.light} shadowMapSize={props.quality.shadowMapSize} plan={props.plan} theme={theme} lampColor={props.decor.light?.lamp} />
-      <Room plan={props.plan} decor={props.decor} sky={props.sky} particles={props.quality.shadowMapSize > 0} desks={props.desks} light={props.light} waitingCount={props.waitingCount} pieces={props.pieces} gear={props.gear} offices={props.offices} theme={theme}
+      <Room plan={props.plan} decor={props.decor} sky={props.sky} particles={!isSimplest(props.quality)} desks={props.desks} light={props.light} waitingCount={props.waitingCount} pieces={props.pieces} taken={props.taken} gear={props.gear} offices={props.offices} theme={theme}
         doorOpen={!!props.doorOpen} doorStill={props.reducedMotion} />
       {props.people.map(p => (
-        <Person key={p.id} id={p.id} model={p.model} spot={p.spot} working={p.working} carrying={!!p.carrying} selected={p.id === props.selectedId} onPick={props.onPick} />
+        <Person key={p.id} id={p.id} model={p.model} spot={p.id === shown?.id ? shown.spot : p.spot} shown={p.id === shown?.id} working={p.working && p.id !== shown?.id} carrying={!!p.carrying} sweating={p.sweating} worried={p.worried} seatFixed={p.seatFixed} halted={p.halted}
+          act={p.id === shown?.id ? undefined : p.act} gaze={p.id === shown?.id ? undefined : p.gaze} selected={p.id === props.selectedId} onPick={props.onPick} />
       ))}
       {props.pets && <Pets {...props.pets} />}
       <ChestBadges people={props.people} positions={props.positions} />
-      <RoutineProps people={props.people} />
+      <RoutineProps people={shown ? props.people.filter(p => p.id !== shown.id) : props.people} />
       <SwingRide places={props.plan.facilities} />
       <HabitTokens desks={props.desks} habits={props.habits} evening={props.light.lamps > 0.5} />
       {props.confetti && props.onConfettiDone && <Confetti key={props.confetti.seed} seed={props.confetti.seed} area={props.confetti.area} onDone={props.onConfettiDone} />}
-      <CameraRig focusId={props.selectedId} resetToken={props.resetToken} insetRight={props.insetRight} insetTop={props.insetTop ?? 0} room={props.plan}
-        command={props.cameraCommand} onReport={props.onCameraReport} />
+      <CameraRig focusId={props.selectedId} focusAt={focusSpot ? { x: focusSpot.x, z: focusSpot.z, dressed: shown?.id === props.selectedId } : null} resetToken={props.resetToken} insetRight={props.insetRight} insetTop={props.insetTop ?? 0} room={props.plan}
+        command={props.cameraCommand} order={props.cameraOrder} onReport={props.onCameraReport} />
       <DetailDriver plan={props.plan} insetTop={props.insetTop ?? 0} />
-      <FrameDriver visible={props.visible} activityToken={props.activityToken} onFrameTiming={props.onFrameTiming} bench={bench} />
+      <FrameDriver visible={props.visible} alive={whatLives({ people: props.people, pets: props.pets?.pets ?? [], falling: props.decor.window?.falling }).length > 0} quality={props.quality} bestLevel={props.bestLevel} activityToken={props.activityToken} onFrameTiming={props.onFrameTiming} onTooDear={props.onTooDear} onCheap={props.onCheap} bench={bench} />
       <TagProjector plan={props.plan} onAnchors={props.onAnchors} roomBoundsReaderRef={props.roomBoundsReaderRef} />
       {bench && <FrameProbe />}
     </SceneContext.Provider>
@@ -494,27 +606,34 @@ function isSoftwareRenderer(gl: THREE.WebGLRenderer): boolean {
 
 export default function OfficeCanvas(props: OfficeCanvasProps) {
   const { onContextLost, onRenderer } = props;
+  const cleanupContextLostRef = useRef<(() => void) | null>(null);
+  useEffect(() => {
+    return () => {
+      cleanupContextLostRef.current?.();
+      cleanupContextLostRef.current = null;
+    };
+  }, []);
   return (
     <Canvas
       className="o3d-canvas"
+      events={createSafePointerEvents}
       frameloop={props.visible ? 'demand' : 'never'}
       dpr={props.quality.dpr}
       shadows="soft"
       flat={false}
       gl={{ alpha: true, antialias: true, powerPreference: 'default' }}
       camera={{ fov: 30, near: 0.1, far: 80, position: [6, 7, 8] }}
-      onCreated={({ gl }) => {
-        gl.setClearColor(0x000000, 0);
-        gl.toneMapping = THREE.NeutralToneMapping;
-        gl.toneMappingExposure = roomPalette(props.dark ? 'dark' : 'light').exposure;
-        const canvas = gl.domElement;
-        canvas.setAttribute('role', 'presentation');
-        canvas.setAttribute('aria-hidden', 'true');
-        canvas.addEventListener('webglcontextlost', e => {
-          e.preventDefault();
-          onContextLost();
+      onCreated={({ gl, events }) => {
+        cleanupContextLostRef.current?.();
+        cleanupContextLostRef.current = setupOfficeCanvas({
+          gl,
+          events,
+          toneMapping: THREE.NeutralToneMapping,
+          exposure: roomPalette(props.dark ? 'dark' : 'light').exposure,
+          isSoftwareRenderer,
+          onContextLost,
+          onRenderer,
         });
-        onRenderer({ software: isSoftwareRenderer(gl) });
       }}
     >
       <SceneRoot {...props} />

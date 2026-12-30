@@ -12,7 +12,7 @@ use sha2::{Digest, Sha256};
 use super::review::MAX_REVIEW_DIFF_BYTES;
 use crate::process::{self, Env, Output};
 use crate::util;
-use crate::worktree::Answers;
+use crate::worktree::{Answers, Ended, NoAnswer};
 
 /// Bytes per integrity block.
 pub const CHUNK: usize = 32 * 1024;
@@ -112,10 +112,27 @@ pub fn shadow_enabled() -> bool {
     std::env::var("AF_SHADOW_DIFF").map_or(true, |v| v != "0")
 }
 
+/// Why a difference was not read.
+enum Unread {
+    /// Git gave no answer: nothing is known about the difference.
+    Silent(NoAnswer),
+    /// It is larger than [`LIMIT`], or not what a review can go by.
+    Unfit,
+}
+
+/// What [`collect`] found.
+pub struct Collected {
+    pub coverage: Value,
+    /// The difference, empty unless it can be read as a whole.
+    pub text: String,
+    pub truncated: bool,
+    /// Set when git gave no answer: then the difference is neither known to be missing nor to be too large.
+    pub silent: Option<NoAnswer>,
+}
+
 /// Runs `git diff` with its output written to a file and returns the file's bytes: the exact bytes
-/// git produced, which a decoded pipe would not keep. `None` when git fails or the output is
-/// larger than [`LIMIT`].
-async fn diff_bytes(cwd: &Path, args: &[&str]) -> Option<Vec<u8>> {
+/// git produced, which a decoded pipe would not keep.
+async fn diff_bytes(cwd: &Path, args: &[&str]) -> Result<Vec<u8>, Unread> {
     let file: PathBuf = std::env::temp_dir().join(format!("af-diff-{}", util::uuid_prefix(16)));
     let mut argv = vec!["-c".to_string(), "core.fsmonitor=false".into(), args[0].to_string(), format!("--output={}", file.display())];
     argv.extend(args[1..].iter().map(|a| a.to_string()));
@@ -123,17 +140,20 @@ async fn diff_bytes(cwd: &Path, args: &[&str]) -> Option<Vec<u8>> {
         .cwd(cwd)
         .time_limit(GIT_LIMIT)
         .output(Output::Capture(64 * 1024));
-    let done = process::run(spec).await.ok().filter(|d| d.success());
-    let data = done.and_then(|_| {
-        let size = std::fs::metadata(&file).ok()?.len();
-        if size > LIMIT as u64 { None } else { std::fs::read(&file).ok() }
-    });
+    let data = match process::run(spec).await {
+        Ok(done) if done.success() => match std::fs::metadata(&file) {
+            Ok(meta) if meta.len() <= LIMIT as u64 => std::fs::read(&file).map_err(|_| Unread::Unfit),
+            _ => Err(Unread::Unfit),
+        },
+        Ok(done) => Err(Unread::Silent(NoAnswer { ended: Ended::of(&done), words: done.stderr.trim().into() })),
+        Err(e) => Err(Unread::Silent(NoAnswer { ended: Ended::of_start(&e), words: String::new() })),
+    };
     let _ = std::fs::remove_file(&file);
     data
 }
 
 /// The parts of `collectDiff` that read git, so a test can run them with the blocks on or off.
-pub async fn collect(cwd: &Path, base: &str, sha: &str, constraints: Vec<String>, shadow: bool) -> (Value, String, bool) {
+pub async fn collect(cwd: &Path, base: &str, sha: &str, constraints: Vec<String>, shadow: bool) -> Collected {
     let mut coverage = Map::new();
     coverage.insert("sha".into(), json!(sha));
     coverage.insert("files".into(), json!([]));
@@ -142,20 +162,28 @@ pub async fn collect(cwd: &Path, base: &str, sha: &str, constraints: Vec<String>
     coverage.insert("blocks".into(), json!([]));
     coverage.insert("expected".into(), json!(0));
     coverage.insert("constraints".into(), json!(constraints));
-    let text = inventory(cwd, base, sha, &mut coverage, shadow).await.unwrap_or_default();
-    let readable = coverage["readable"] == true;
-    (Value::Object(coverage), text, !readable)
+    let (text, silent) = match inventory(cwd, base, sha, &mut coverage, shadow).await {
+        Ok(text) => (text, None),
+        Err(Unread::Silent(silent)) => (String::new(), Some(silent)),
+        Err(Unread::Unfit) => (String::new(), None),
+    };
+    let truncated = coverage["readable"] != true;
+    Collected { coverage: Value::Object(coverage), text, truncated, silent }
 }
 
-/// Fills `coverage` as far as git answers; `None` stops it where the TypeScript kernel's `throw`
+/// Fills `coverage` as far as git answers; an error stops it where the TypeScript kernel's `throw`
 /// would: a partial inventory stays, but cannot authorize a review.
-async fn inventory(cwd: &Path, base: &str, sha: &str, coverage: &mut Map<String, Value>, shadow: bool) -> Option<String> {
+async fn inventory(cwd: &Path, base: &str, sha: &str, coverage: &mut Map<String, Value>, shadow: bool) -> Result<String, Unread> {
     let mut numstat: Vec<&str> = DIFF_ARGS.to_vec();
     numstat.extend(["--numstat", "-z", base, sha, "--"]);
     let raw = diff_bytes(cwd, &numstat).await?;
-    let tree = Answers::within(GIT_LIMIT).sizes(cwd, sha).await.ok()?;
+    let tree = Answers::within(GIT_LIMIT).sizes(cwd, sha).await.map_err(|silent| match silent.ended {
+        // A list too long to be kept ends like this too.
+        Ended::Exited => Unread::Unfit,
+        _ => Unread::Silent(silent),
+    })?;
     if tree.len() > LIMIT {
-        return None;
+        return Err(Unread::Unfit);
     }
     // Path → size; a submodule has no size.
     let mut sizes: HashMap<String, Option<u64>> = HashMap::new();
@@ -175,7 +203,7 @@ async fn inventory(cwd: &Path, base: &str, sha: &str, coverage: &mut Map<String,
         let c = row.captures(records[pos]);
         pos += 1;
         let files = coverage["files"].as_array().map_or(0, Vec::len);
-        let c = c.filter(|_| files < MAX_FILES)?;
+        let c = c.filter(|_| files < MAX_FILES).ok_or(Unread::Unfit)?;
         let renamed = c[3].is_empty();
         let from = if renamed {
             pos += 1;
@@ -190,7 +218,7 @@ async fn inventory(cwd: &Path, base: &str, sha: &str, coverage: &mut Map<String,
             c[3].to_string()
         };
         if name.is_empty() {
-            return None;
+            return Err(Unread::Unfit);
         }
         let mut file = Map::new();
         file.insert("name".into(), json!(name));
@@ -217,7 +245,7 @@ async fn inventory(cwd: &Path, base: &str, sha: &str, coverage: &mut Map<String,
     let readable = complete && !files.iter().any(|f| f["binary"] == true) && readable_diff(&data);
     coverage.insert("readable".into(), json!(readable));
     if readable {
-        return Some(String::from_utf8(data).unwrap_or_default());
+        return Ok(String::from_utf8(data).unwrap_or_default());
     }
     if shadow {
         let blocks = split_diff(sha, &data);
@@ -226,7 +254,7 @@ async fn inventory(cwd: &Path, base: &str, sha: &str, coverage: &mut Map<String,
             coverage.insert("blocks".into(), json!(blocks.iter().map(Block::to_json).collect::<Vec<_>>()));
         }
     }
-    Some(String::new())
+    Ok(String::new())
 }
 
 #[cfg(test)]
@@ -324,7 +352,7 @@ mod tests {
         let base = commit(&dir);
         std::fs::write(dir.join("api.txt"), "new data\n".repeat(8100)).unwrap();
         let sha = commit(&dir);
-        let (coverage, text, truncated) = collect(&dir, &base, &sha, vec!["a → b".into()], true).await;
+        let Collected { coverage, text, truncated, .. } = collect(&dir, &base, &sha, vec!["a → b".into()], true).await;
         assert!(truncated && text.is_empty());
         assert_eq!((coverage["readable"].clone(), coverage["inventoryComplete"].clone()), (json!(false), json!(true)));
         assert_eq!(coverage["files"], json!([{"name": "api.txt", "bytes": 72900, "removed": false, "binary": false}]));
@@ -354,7 +382,7 @@ mod tests {
         assert_eq!(coverage["bytes"], json!(data.len()));
         let recomputed: Vec<Value> = split_diff(&sha, &data).iter().map(Block::to_json).collect();
         assert_eq!(blocks, &recomputed);
-        let (off, _, _) = collect(&dir, &base, &sha, vec![], false).await;
+        let Collected { coverage: off, .. } = collect(&dir, &base, &sha, vec![], false).await;
         assert_eq!(off["blocks"], json!([]));
         assert_eq!(off["expected"], coverage["expected"]);
     }
@@ -368,20 +396,21 @@ mod tests {
         std::fs::rename(dir.join("a file"), dir.join("renamed")).unwrap();
         std::fs::write(dir.join("image"), [0u8, 1, 2]).unwrap();
         let sha = commit(&dir);
-        let (coverage, _, truncated) = collect(&dir, &base, &sha, vec![], true).await;
+        let Collected { coverage, truncated, .. } = collect(&dir, &base, &sha, vec![], true).await;
         let files = coverage["files"].as_array().unwrap();
         assert_eq!(files.iter().find(|f| f["from"] == "a file").map(|f| f["name"].clone()), Some(json!("renamed")));
         assert_eq!(files.iter().find(|f| f["binary"] == true).map(|f| f["bytes"].clone()), Some(json!(3)));
         assert!(truncated);
         std::fs::write(dir.join("big"), vec![b'A'; 5 * 1024 * 1024]).unwrap();
         let next = commit(&dir);
-        let (large, _, truncated) = collect(&dir, &base, &next, vec![], true).await;
+        let Collected { coverage: large, truncated, silent, .. } = collect(&dir, &base, &next, vec![], true).await;
         assert!(truncated);
         let big = large["files"].as_array().unwrap().iter().find(|f| f["name"] == "big").cloned().unwrap();
         assert_eq!(big["bytes"], json!(5 * 1024 * 1024));
         // Over the 4 MiB output limit the diff is not read: no size, no blocks.
         assert_eq!((large.get("bytes"), large["expected"].clone(), large["blocks"].clone()), (None, json!(0), json!([])));
         assert_eq!(large["inventoryComplete"], true);
+        assert_eq!(silent, None, "git answered; the difference is too large");
     }
 
     #[tokio::test]
@@ -389,8 +418,10 @@ mod tests {
         let dir = repo("coverage-fail");
         std::fs::write(dir.join("x"), "1").unwrap();
         let base = commit(&dir);
-        let (coverage, text, truncated) = collect(&dir, &base, &"0".repeat(40), vec![], true).await;
+        let Collected { coverage, text, truncated, silent } = collect(&dir, &base, &"0".repeat(40), vec![], true).await;
         assert!(truncated && text.is_empty());
+        let told = silent.expect("git refused").told();
+        assert!(told.starts_with("git 报告了错误（"), "{told}");
         assert_eq!(coverage["files"], json!([]));
         assert_eq!((coverage.get("bytes"), coverage["expected"].clone()), (None, json!(0)));
         assert_eq!(coverage["inventoryComplete"], false);
@@ -403,7 +434,7 @@ mod tests {
         let base = commit(&dir);
         std::fs::write(dir.join("x.ts"), "export const x = 2;\n").unwrap();
         let sha = commit(&dir);
-        let (coverage, text, truncated) = collect(&dir, &base, &sha, vec![], true).await;
+        let Collected { coverage, text, truncated, .. } = collect(&dir, &base, &sha, vec![], true).await;
         assert!(!truncated);
         assert!(text.starts_with("diff --git a/x.ts b/x.ts\n"));
         assert_eq!(coverage["bytes"], json!(text.len()));
