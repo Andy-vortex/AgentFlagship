@@ -1055,3 +1055,7 @@ fn a_journal_that_was_closed_too_early_is_noticed() {
 
 #[path = "small_model_fault_tests.rs"]
 mod faults;
+
+#[cfg(target_os = "macos")]
+#[path = "macos_rename_diag_tests.rs"]
+mod macos_rename_diag;
