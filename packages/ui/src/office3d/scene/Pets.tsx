@@ -1,6 +1,6 @@
 // The pets in the room (block U9): moves them (logic/pets.ts stepPets), draws them as one mesh (scene/petHerd.ts), and
-// lets one stroke them. Asks for frames only while one of them walks, changes its pose or is glad; otherwise they
-// breathe and blink with everything else that moves for a while after something happened, and then rest.
+// lets one stroke them. Asks for every frame only while one of them walks, changes its pose or is glad; otherwise they
+// breathe and blink at the low rate of an office that is left alone (logic/framePace.ts).
 import { useEffect, useMemo, useRef } from 'react';
 import { useFrame, useThree, type ThreeEvent } from '@react-three/fiber';
 import * as THREE from 'three';

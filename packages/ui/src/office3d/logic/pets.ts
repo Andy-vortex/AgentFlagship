@@ -726,7 +726,7 @@ export function jumpHeight(gone: number, length: number, fromY: number, toY: num
 }
 
 /** Pets walk only where people do, too: not with reduced motion, in a hidden view or at the lowest picture quality. */
-export const petsMayMove = (view: { reducedMotion: boolean; visible: boolean; shadows: boolean }): boolean => !view.reducedMotion && view.visible && view.shadows;
+export const petsMayMove = (view: { reducedMotion: boolean; visible: boolean; lively: boolean }): boolean => !view.reducedMotion && view.visible && view.lively;
 
 // ---- Switches of the screenshot and performance drivers ------------------------------------------
 

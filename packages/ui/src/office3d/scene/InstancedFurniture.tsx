@@ -41,7 +41,7 @@ export function useBatch(batch: InstanceBatch | null, matrices: readonly THREE.M
   useEffect(() => (batch && small ? small.track(batch) : undefined), [batch, small]);
 }
 
-/** Calls `step` with the time in seconds on every frame in which plants may move; asks for no frame itself. */
+/** Calls `step` with the time in seconds on every frame in which plants may move; asks for no frame itself, and keeps no office going (logic/alive.ts). */
 function useSway(on: boolean, step: (seconds: number) => void): void {
   const runtime = useSceneRuntime();
   useFrame(() => {

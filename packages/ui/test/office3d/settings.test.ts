@@ -10,7 +10,7 @@ import { LEGACY_SCENE_KEYS, cleanLegacySceneKeys } from '../../src/office3d/logi
 import {
   CHARACTER_MODELS, STAGED_CHARACTER_MODELS, assignCharacterModels, buildProfile, nameWithTool, stableHash,
 } from '../../src/office3d/logic/profile.ts';
-import { initialQuality, nextQuality } from '../../src/office3d/logic/quality.ts';
+import { canBeCheaper, cheaperQuality, dearerQuality, initialQuality, isSimplest, nextQuality } from '../../src/office3d/logic/quality.ts';
 import { clockOverride, lampLevel, lightAt, phaseAt } from '../../src/office3d/logic/lighting.ts';
 import * as assets from '../../../../scripts/assets-notices.mjs';
 import type { AssetFacts } from '../../../../scripts/assets-notices.mjs';
@@ -163,7 +163,7 @@ test('the test clock is read only from a numeric global and ignored otherwise', 
   }
 });
 
-test('quality is picked from the device once and only steps down when frames are slow', () => {
+test('quality is picked from the device and steps down when frames are slow; every step has shadows', () => {
   const fast = initialQuality({ devicePixelRatio: 2, hardwareConcurrency: 8 });
   assert.deepEqual(fast, { level: 0, dpr: 2, shadowMapSize: 2048 });
   const soft = initialQuality({ devicePixelRatio: 1, softwareRenderer: true });
@@ -173,7 +173,18 @@ test('quality is picked from the device once and only steps down when frames are
   assert.ok(lower.level === 1 && lower.dpr === 1.5);
   let q = fast;
   for (let i = 0; i < 10; i++) q = nextQuality(q, 80, 2);
-  assert.deepEqual(q, { level: 3, dpr: 1, shadowMapSize: 0 });
+  assert.deepEqual(q, { level: 3, dpr: 1, shadowMapSize: 512 });
+  assert.deepEqual([fast, lower, soft, q].map(isSimplest), [false, false, false, true]);
+  // An office left alone never goes down to the step on which nobody walks.
+  assert.deepEqual([fast, lower, soft, q].map(canBeCheaper), [true, true, false, false]);
+  assert.deepEqual(cheaperQuality(fast, 2), lower);
+  assert.equal(cheaperQuality(soft, 1), soft);
+  // And back up a step at a time, to what the device began with and no further.
+  const up: number[] = [];
+  for (let i = 0; i < 5; i++) { q = dearerQuality(q, lower, 2); up.push(q.level); }
+  assert.deepEqual(up, [2, 1, 1, 1, 1]);
+  assert.deepEqual(q, lower);
+  assert.equal(dearerQuality(q, q, 2), q);
 });
 
 // The asset manifest (public/models/ASSETS.json): the folder, the manifest and the code's allow-list must

@@ -34,7 +34,7 @@ import { activePieces, drawnModel } from './logic/furniture.ts';
 import { roomForWheels } from './logic/wheelRoom.ts';
 import { isHalted, memberZoneOf, screenToneFor, type OfficeMember } from './logic/members.ts';
 import { BENCH_CHANGE_EVENT, benchOverride, demoTeam, teamOverride } from './logic/demoTeam.ts';
-import { initialQuality, nextQuality, qualityOverride, type Quality } from './logic/quality.ts';
+import { cheaperQuality, dearerQuality, initialQuality, isSimplest, nextQuality, qualityOverride, type Quality } from './logic/quality.ts';
 import type { Rect, TagInput } from './logic/tags.ts';
 import { useOfficeData } from './hooks/useOfficeData';
 import { useOfficePositions } from './hooks/useOfficePositions';
@@ -190,10 +190,13 @@ export function Office3DView({ onEditProfile }: Office3DViewProps = {}) {
     observer.observe(bar);
     return () => observer.disconnect();
   }, []);
-  const [quality, setQuality] = useState<Quality>(() => initialQuality({
+  // The quality this device begins with, and the one it is at.
+  const [best, setBest] = useState<Quality>(() => initialQuality({
     devicePixelRatio: window.devicePixelRatio || 1,
     hardwareConcurrency: navigator.hardwareConcurrency,
   }));
+  const [quality, setQuality] = useState(best);
+  const lively = !isSimplest(quality);
 
   // The office grows with the room expansions the treasury bought (logic/officeWorld.ts); the screenshot
   // driver may fix the level with window.__AO_OFFICE3D_LEVEL__. Seats follow positions (logic/positions.ts).
@@ -221,7 +224,7 @@ export function Office3DView({ onEditProfile }: Office3DViewProps = {}) {
   const seated = useMemo<ScenePerson[]>(() => shown.flatMap(m => {
     const profile = profiles.get(m.id);
     const spot = layout.spots.get(m.id);
-    return profile && spot ? [{ id: m.id, model: profile.characterModel, spot, working: m.activity === 'working' && spot.kind === 'desk', ...(isHalted(m.activity) ? { halted: true } : {}) }] : [];
+    return profile && spot ? [{ id: m.id, model: profile.characterModel, spot, working: m.activity === 'working' && spot.kind === 'desk', ...(isHalted(m.activity) ? { halted: true } : {}), ...(m.activity === 'offline' ? { away: true } : {}) }] : [];
   }), [shown, profiles, layout]);
   // Wheelchairs need more floor than the plan gives somebody standing or on the sofa (logic/wheelRoom.ts).
   const wheeled = useWheeled(ids);
@@ -237,12 +240,12 @@ export function Office3DView({ onEditProfile }: Office3DViewProps = {}) {
   const habits = useMemo(() => new Map(shown.map(m => [m.id, habitOf(m.id, demo ? null : worldMembers[m.id]?.habit)])), [shown, worldMembers, demo]);
   const ownDesks = useMemo(() => new Map(layout.desks.map(d => [d.memberId, deskSeat(d, layout.plan)])), [layout]);
 
-  // Idle walks of resting people (B5); off with reduced motion, a hidden view or the lowest quality step (no shadows).
+  // Idle walks of resting people (B5); off with reduced motion, a hidden view or the lowest quality step.
   const petsOut = usePetsOut();
   const { people: scenePeople, doorOpen, chairsBack } = useIdleMotion(people, members, layout.plan, {
-    enabled: !reducedMotion && visible && quality.shadowMapSize > 0, habits, desks: ownDesks, pets: petsOut, aids,
+    enabled: !reducedMotion && visible && lively, habits, desks: ownDesks, pets: petsOut, aids,
   });
-  // The looping ones (running, playing, nodding along, the swing) wake the animations once when they begin.
+  // The looping ones (running, playing, nodding along, the swing) count as a change when they begin.
   const loops = loopsNow(scenePeople, layout.plan);
   // Who carries a folder over now (block WU6b): their name tag says so instead of 歇着, without the lunch Zz.
   const carrying = useMemo(() => new Set(scenePeople.filter(p => p.carrying).map(p => p.id)), [scenePeople]);
@@ -264,9 +267,9 @@ export function Office3DView({ onEditProfile }: Office3DViewProps = {}) {
 
   // The members' own chairs, screens and desks (block U12c); the office's own for everybody when the picture is slow.
   const ownGear = useDeskGear();
-  const gear = quality.shadowMapSize > 0 ? ownGear : undefined;
+  const gear = lively ? ownGear : undefined;
   // The company's pets (block U9): lying in their baskets with reduced motion or at the lowest quality step.
-  const petsMove = petsMayMove({ reducedMotion, visible, shadows: quality.shadowMapSize > 0 });
+  const petsMove = petsMayMove({ reducedMotion, visible, lively });
   const petFriends = useMemo(() => petLoversOverride(window) ?? petLovers(ids, habits), [ids, habits]);
   const petsNow = usePets(layout.plan, furniture.rows, scenePeople, petsMove, petFriends);
   const [hoveredPet, setHoveredPet] = useState<string | null>(null);
@@ -298,7 +301,7 @@ export function Office3DView({ onEditProfile }: Office3DViewProps = {}) {
   const arrangeNow = useCallback(() => { setSelectedId(null); closeShop(); setWardrobeId(null); setArrangePage('furniture'); setArranging(true); }, []);
   const waitingCount = members.filter(m => m.activity === 'waitingUser').length;
 
-  // Any change of what people do, of the room or a touch of the user wakes the looping animations for a while.
+  // Any change of what people do, of the room or a touch of the user: the loops run a little faster for a while (logic/framePace.ts).
   const activityToken = [
     members.map(m => `${m.id}:${m.activity}:${m.phase ?? ''}:${m.line ?? ''}`).join('|'),
     pieces.map(p => `${p.id}@${p.at.x},${p.at.z}`).join('|'),
@@ -397,12 +400,17 @@ export function Office3DView({ onEditProfile }: Office3DViewProps = {}) {
 
   const onRenderer = useCallback(({ software }: { software: boolean }) => {
     if (!software) return;
-    setQuality(q => (q.level >= 2 ? q : initialQuality({ devicePixelRatio: window.devicePixelRatio || 1, softwareRenderer: true })));
+    const soft = initialQuality({ devicePixelRatio: window.devicePixelRatio || 1, softwareRenderer: true });
+    setBest(soft);
+    setQuality(q => (q.level >= soft.level ? q : soft));
   }, []);
 
   const onFrameTiming = useCallback((ms: number) => {
     setQuality(q => nextQuality(q, ms, window.devicePixelRatio || 1));
   }, []);
+
+  const onTooDear = useCallback(() => setQuality(q => cheaperQuality(q, window.devicePixelRatio || 1)), []);
+  const onCheap = useCallback(() => setQuality(q => dearerQuality(q, best, window.devicePixelRatio || 1)), [best]);
 
   const onContextLost = useCallback(() => setBroken('lost'), []);
   const retry = useCallback(() => {
@@ -461,13 +469,13 @@ export function Office3DView({ onEditProfile }: Office3DViewProps = {}) {
     root: rootRef, plan: layout.plan, report: cameraReport, command: cameraCommand, resetToken, taken: !!(openId ?? wardrobeMember ?? tryMember), moveCamera, goToZone, goHome,
   });
   const { party, partyOver } = useCelebration({
-    live: visible && !broken, reducedMotion, confetti: quality.shadowMapSize > 0, peopleIds: scenePeople.map(p => p.id), places: scenePeople.map(p => p.spot), plan: layout.plan, focus: cameraReport?.focus,
+    live: visible && !broken, reducedMotion, confetti: lively, peopleIds: scenePeople.map(p => p.id), places: scenePeople.map(p => p.spot), plan: layout.plan, focus: cameraReport?.focus,
     touches: pokes + resetToken, commandSeq: cameraCommand?.seq ?? 0, goToZone, goHome,
   });
   const confetti = useMemo(() => {
-    const area = party && !reducedMotion && quality.shadowMapSize > 0 ? party.crowd ?? zoneBounds(layout.plan, party.zone) ?? zoneBounds(layout.plan, 'desks') : null;
+    const area = party && !reducedMotion && lively ? party.crowd ?? zoneBounds(layout.plan, party.zone) ?? zoneBounds(layout.plan, 'desks') : null;
     return party && area ? { seed: party.seed, area } : null;
-  }, [party, reducedMotion, quality.shadowMapSize, layout.plan]);
+  }, [party, reducedMotion, lively, layout.plan]);
 
   const openHelp = useCallback((opener: HTMLElement | null) => {
     helpOpenerRef.current = opener;
@@ -605,6 +613,9 @@ export function Office3DView({ onEditProfile }: Office3DViewProps = {}) {
               onContextLost={onContextLost}
               onRenderer={onRenderer}
               onFrameTiming={onFrameTiming}
+              onTooDear={onTooDear}
+              onCheap={onCheap}
+              bestLevel={best.level}
             />
           </Suspense>
           <TagLayer

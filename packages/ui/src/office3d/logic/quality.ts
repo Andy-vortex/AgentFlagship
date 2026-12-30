@@ -1,9 +1,10 @@
-// Automatic render quality: chosen once from the device, lowered when frames are slow. No user switch.
+// Automatic render quality: chosen from the device, lowered when frames are slow, and up again once they have been cheap
+// for a while. No user switch.
 
 export interface Quality {
   /** Device pixel ratio the canvas renders at. */
   dpr: number;
-  /** Size of the sun's shadow map; 0 = no shadows. */
+  /** Size of the sun's shadow map. Every step has shadows: without them people and furniture float. */
   shadowMapSize: number;
   /** Step on the ladder below; 0 is the best. */
   level: number;
@@ -13,7 +14,7 @@ const LADDER: readonly Omit<Quality, 'level' | 'dpr'>[] = [
   { shadowMapSize: 2048 },
   { shadowMapSize: 1024 },
   { shadowMapSize: 1024 },
-  { shadowMapSize: 0 },
+  { shadowMapSize: 512 },
 ];
 
 export interface DeviceHints {
@@ -40,12 +41,29 @@ export const SLOW_FRAME_MS = 34;
 
 /**
  * Called with the average time of recent frames that were actually rendered while something moved.
- * Steps down one level when they are slow; never steps back up during a session, so the picture
- * does not flip between two levels.
+ * Steps down one level when they are slow. The way back up is dearerQuality.
  */
 export function nextQuality(current: Quality, averageFrameMs: number, devicePixelRatio: number): Quality {
   if (!(averageFrameMs > SLOW_FRAME_MS) || current.level >= LADDER.length - 1) return current;
   const level = current.level + 1;
+  return { level, dpr: dprFor(level, devicePixelRatio), ...LADDER[level] };
+}
+
+/** The last step: nobody walks, pets lie in their baskets and nothing falls outside the window. */
+export const isSimplest = (q: Quality): boolean => q.level >= LADDER.length - 1;
+
+/** The quality can go down a step for an office left alone (logic/framePace.ts), but not to the last one: that takes the walks, too. */
+export const canBeCheaper = (current: Quality): boolean => current.level < LADDER.length - 2;
+
+/** One step down because the pictures of an office left alone take too long; the last step is only for a slow walk (nextQuality). */
+export function cheaperQuality(current: Quality, devicePixelRatio: number): Quality {
+  return canBeCheaper(current) ? nextQuality(current, Infinity, devicePixelRatio) : current;
+}
+
+/** One step back up, not above the `best` this device began with; logic/framePace.ts says when, and never often. */
+export function dearerQuality(current: Quality, best: Quality, devicePixelRatio: number): Quality {
+  if (current.level <= best.level) return current;
+  const level = current.level - 1;
   return { level, dpr: dprFor(level, devicePixelRatio), ...LADDER[level] };
 }
 

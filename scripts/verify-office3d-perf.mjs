@@ -51,6 +51,10 @@
 // twenty times round all of it. In every one of those states the counts are under the same caps and no shader program of
 // another state is still held; back at noon in the best picture they are exactly those of before. (`worst.switching`)
 //
+// Last an office nobody touches, not in benchmark mode: at the low rate of logic/framePace.ts its pictures and draw calls
+// are counted and held against `idle` in the budget file (twelve people with pets and rain, and the fullest office), then
+// the page says it is hidden and nothing may be drawn. (`alone` in the report, with the time of the main thread to read.)
+//
 // Coming closer takes thousands of frames, and CI's software renderer needs over 100 ms for one with all its pixels.
 // So the name tags' frosted glass is off, and while coming closer no pixels are filled; every frame is still drawn
 // and counted (office3d-perf-lib.mjs, cheapPicture). Pictures are taken with both on. Every scene prints when it
@@ -96,7 +100,7 @@ import { farHandParts, farOrnamentParts, farWearableParts } from '../packages/ui
 import { hoodieShell } from '../packages/ui/src/office3d/scene/hoodie.ts';
 import { createFixtureWorld } from '../packages/ui/src/world/fixture.ts';
 import { decodePng } from './thumbs/png.mjs';
-import { ARRANGING, LOOKING, RESOURCE_KEYS, SMALL_THINGS, STEADY_RULE, SWITCH_ROUNDS, cheapPicture, judgeReport, programCount, quietFrames, reportScenes, sceneTimes, watchQuiet } from './office3d-perf-lib.mjs';
+import { ARRANGING, LOOKING, RESOURCE_KEYS, SMALL_THINGS, STEADY_RULE, SWITCH_ROUNDS, cheapPicture, countPictures, judgeReport, programCount, quietFrames, reportScenes, sceneTimes, watchAlone, watchQuiet } from './office3d-perf-lib.mjs';
 
 const root = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 const requireFromUi = createRequire(path.join(root, 'packages', 'ui', 'package.json'));
@@ -1054,7 +1058,7 @@ try {
       pieces: 80, facilities: new Set(FACILITY_IDS), pets: HEAVY_PETS.map(p => p.key.replace(/\.default$/, '')),
     });
     const p = await openPage(cdp, kernel, `${CELEBRATE}${PROGRAM_PROBE}window.__AO_OFFICE3D_TEAM__=${TEAM};window.__AO_OFFICE3D_CLOCK__=${CLOCK};window.__AO_OFFICE3D_BENCH__=true;`
-      + `window.__AO_OFFICE3D_LEVEL__=6;window.__AO_OFFICE3D_FACILITIES__=true;window.__AO_OFFICE3D_IDLE_CLOCK__=${CROWDED_AT};`, { world: crowded, org: placed.org });
+      + `window.__AO_OFFICE3D_LEVEL__=6;window.__AO_OFFICE3D_FACILITIES__=true;${EVERY_SMALL_THING}`, { world: crowded, org: placed.org });
     await clickTab(p, '3d');
     const at = await steady(p, TEAM, 'L6 at its fullest');
     // Named by the pets in the picture: with one missing it is another scene than the one in the list.
@@ -1136,10 +1140,58 @@ try {
     const after = await held(`steady after 30 ${what}`);
     worst.changes.push({ what, turns, before, after });
   }
+  // ── Left alone: what the office costs while it is only open ──
+  // Twelve people, three pets and rain, and the office at its fullest, both at the low rate whatever a picture costs here
+  // (__AO_OFFICE3D_QUIET__): their pictures and draw calls are the same on every machine, only fewer on a slow one. Then
+  // twelve people again as the machine would have it: without a graphics card the office has to come to rest.
+  const alone = { people: 12, renderer: frame.renderer, seen: null, hidden: null, fullest: null, machine: null, mainThreadShare: null };
+  {
+    const PETS_AND_RAIN = `window.__AO_OFFICE3D_TEAM__=${alone.people};window.__AO_OFFICE3D_PETS__=['orange-cat','corgi','shiba'];window.__AO_OFFICE3D_DECOR__={window:'decor.window-view.rain'};`;
+    const open = async (name, init, more) => {
+      const p = await openPage(cdp, kernel, `(${countPictures})(window);window.__AO_OFFICE3D_CLOCK__=${CLOCK};${init}`, more);
+      await clickTab(p, '3d');
+      const watch = (modes, ms, never = []) => p.evaluate(`(${watchAlone})(window, ${JSON.stringify(modes)}, ${ms}, ${JSON.stringify(never)})`);
+      const close = async () => {
+        donePage(name, p);
+        await cdp.send('Target.closeTarget', { targetId: p.targetId });
+      };
+      return { p, watch, close };
+    };
+    const FORCED = 'window.__AO_OFFICE3D_QUIET__=true;';
+    {
+      const { p, watch, close } = await open('left alone', FORCED + PETS_AND_RAIN, { world: false });
+      await p.page('Performance.enable');
+      const busy = async () => Object.fromEntries((await p.page('Performance.getMetrics')).metrics.map(m => [m.name, m.value]));
+      await scene('left alone, until the low rate', () => watch(['quiet'], 500, ['rest']));
+      const before = await busy();
+      alone.seen = await scene('left alone', () => watch(['quiet'], 10000, ['rest']));
+      const after = await busy();
+      alone.mainThreadShare = Number(((after.TaskDuration - before.TaskDuration) / (after.Timestamp - before.Timestamp)).toFixed(3));
+      await picture(p, 'office3d-left-alone.png');
+      await p.evaluate(`Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'hidden' }); document.dispatchEvent(new Event('visibilitychange')); true`);
+      alone.hidden = await scene('left alone, hidden', () => watch(['hidden'], 3000));
+      await close();
+    }
+    {
+      const crowded = await furnishedWorld(6, allIn({ ...worst.heaviest.near, ...HEAVY_GEAR }), {
+        pieces: 80, facilities: new Set(FACILITY_IDS), pets: HEAVY_PETS.map(p => p.key.replace(/\.default$/, '')),
+      });
+      const { watch, close } = await open('left alone at its fullest', `${FORCED}window.__AO_OFFICE3D_TEAM__=${TEAM};window.__AO_OFFICE3D_LEVEL__=6;window.__AO_OFFICE3D_FACILITIES__=true;window.__AO_OFFICE3D_IDLE_CLOCK__=${CROWDED_AT};`,
+        { world: crowded, org: everybodyPlaced().org });
+      alone.fullest = await scene('left alone at its fullest', () => watch(['quiet'], 10000, ['rest']));
+      await close();
+    }
+    {
+      const { p, watch, close } = await open('left alone on this machine', PETS_AND_RAIN, { world: false });
+      await scene('left alone on this machine, until it is quiet', () => watch(['quiet', 'rest'], 500));
+      alone.machine = { ...await scene('left alone on this machine', () => watch(['quiet', 'rest'], 5000)), pictureMs: await p.evaluate('window.__AO_OFFICE3D_STATS__.pictureMs ?? null') };
+      await close();
+    }
+  }
   donePage('worst cases', third);
   donePage('stand-in team', first);
 
-  const report = { team: TEAM, clock: CLOCK, viewport: VIEW, renderer: frame.renderer, settledAfterSeconds: Number(seconds), frame, gpuBytesEstimate: gpu, rows, baseline, worst, pages };
+  const report = { team: TEAM, clock: CLOCK, viewport: VIEW, renderer: frame.renderer, settledAfterSeconds: Number(seconds), frame, gpuBytesEstimate: gpu, rows, baseline, worst, alone, pages };
   const failures = judgeReport(report, budget);
   writeFileSync(path.join(out, 'office3d-perf.json'), JSON.stringify({ ...report, failures }, null, 2) + '\n');
 
@@ -1173,6 +1225,13 @@ try {
   }
   for (const s of worst.switching) console.log(`  switching, ${s.state}: ${fmt(s.counts)}${mark(`switching: ${s.state}`, 'WRONG')}`);
   for (const c of worst.changes) console.log(`  resource baseline (tolerance 0), ${c.turns} ${c.what}: ${fmt(c.before)}; after: ${fmt(c.after)}${mark(`baseline after ${c.turns} ${c.what}`, 'DIFFERS')}`);
+  const rate = ({ mode, ms, pictures, calls }) => `${mode}, ${(pictures * 1000 / ms).toFixed(2)} pictures and ${Math.round(calls * 1000 / ms)} draw calls a second, ${pictures ? (calls / pictures).toFixed(1) : 0} in a picture, over ${(ms / 1000).toFixed(1)} s`;
+  const { idle } = budget;
+  console.log(`  left alone (caps: ${idle.picturesPerSecond} pictures and ${idle.drawCallsPerSecond} draw calls a second, ${idle.drawCallsPerPicture} in a picture):`);
+  console.log(`    ${alone.people} people, 3 pets and rain: ${rate(alone.seen)}; main thread busy ${(alone.mainThreadShare * 100).toFixed(1)} % of the time${mark('left alone', 'WRONG')}`);
+  console.log(`    at its fullest: ${rate(alone.fullest)}${mark('left alone at its fullest', 'WRONG')}`);
+  console.log(`    hidden: ${rate(alone.hidden)}${mark('left alone, hidden', 'WRONG')}`);
+  console.log(`    on this machine: ${rate(alone.machine)}; the last picture took ${alone.machine.pictureMs ?? '?'} ms${mark('left alone on this machine', 'WRONG')}`);
   if (failures.length) {
     console.error('office3d perf: FAIL\n  ' + failures.join('\n  '));
   } else {
