@@ -27,7 +27,7 @@ use super::registry::{self, Consent, LocalProject, RegistryError, Status};
 use super::removal::{self, Job, Outcome, Why};
 use super::rules::Rules;
 use super::scan::UserApproval;
-use super::view::Problem;
+use super::view::{Problem, Snapshot};
 use super::watch::{self, Watch};
 use super::{ProjectKind, away, check, files, settle, view, volume, work};
 use crate::error::{ApiError, ApiResult};
@@ -76,15 +76,20 @@ async fn load(state: &Shared, id: &str) -> ApiResult<LocalProject> {
     state.db.call(move |conn| Ok(registry::get(conn, &id)?)).await?.ok_or_else(not_found)
 }
 
+async fn load_snapshot(state: &Shared, id: &str) -> ApiResult<Snapshot> {
+    let id = id.to_string();
+    state.db.call(move |conn| Ok(Snapshot::get(conn, &id)?)).await?.ok_or_else(not_found)
+}
+
 /// The project and the turn to work on it; read again once the turn is held, so a project removed
 /// meanwhile is not worked on. Refused while a run of the project works or one is being started.
-async fn take(state: &Shared, id: &str, status: &'static str) -> ApiResult<(LocalProject, Turn)> {
+async fn take(state: &Shared, id: &str, status: &'static str) -> ApiResult<(Snapshot, Turn)> {
     load(state, id).await?;
     let turn = jobs::turn(id, status)?;
-    match load(state, id).await {
-        Ok(row) => {
-            let (turn, _) = turn.claim(state, &row, None).await?;
-            Ok((row, turn))
+    match load_snapshot(state, id).await {
+        Ok(snapshot) => {
+            let (turn, _) = turn.claim(state, snapshot.row(), None).await?;
+            Ok((snapshot, turn))
         }
         Err(error) => {
             drop(turn);
@@ -94,8 +99,8 @@ async fn take(state: &Shared, id: &str, status: &'static str) -> ApiResult<(Loca
     }
 }
 
-fn body_of(row: &LocalProject) -> Value {
-    json!({ "project": view::project(row, &jobs::live(&row.id)) })
+fn body_of(snapshot: &Snapshot) -> Value {
+    json!({ "project": view::project(snapshot) })
 }
 
 /// `2.47.0.windows.1` → the version text and whether it is new enough.
@@ -210,11 +215,9 @@ async fn inspect(State(state): State<Shared>, headers: HeaderMap, body: Body) ->
     let mut kind = "unsupported";
     if reason.is_none() {
         let asked = path.clone();
-        let found = state.db.call(move |conn| Ok(super::classify(conn, &asked)?)).await?;
+        let (found, snapshot) = state.db.call(move |conn| Ok(Snapshot::classify(conn, &asked)?)).await?;
         kind = kind_name(&found);
-        if let ProjectKind::LocalFolder(row) = &found {
-            project = Some(view::project(row, &jobs::live(&row.id)));
-        }
+        project = snapshot.as_ref().map(view::project);
     }
     let (git_state, version, git_reason) = shown(git(&state).await);
     // A network drive that does not answer must not hold up the other requests.
@@ -239,8 +242,8 @@ async fn inspect(State(state): State<Shared>, headers: HeaderMap, body: Body) ->
 
 /// `GET /api/local-projects` → `{ projects }`, oldest first.
 async fn list(State(state): State<Shared>) -> ApiResult<Response> {
-    let rows = state.db.call(|conn| Ok(registry::list(conn)?)).await?;
-    let projects: Vec<Value> = rows.iter().map(|row| view::project(row, &jobs::live(&row.id))).collect();
+    let snapshots = state.db.call(|conn| Ok(Snapshot::list(conn)?)).await?;
+    let projects: Vec<Value> = snapshots.iter().map(view::project).collect();
     Ok(json_response(StatusCode::OK, json!({ "projects": projects })))
 }
 
@@ -278,7 +281,7 @@ async fn create(State(state): State<Shared>, headers: HeaderMap, body: Body) -> 
 
 async fn register(state: Shared, path: PathBuf, hash: String, rules: Rules) -> ApiResult<Response> {
     let data_dir = state.data_dir.clone();
-    let (row, turn) = state
+    let (snapshot, turn) = state
         .db
         .call(move |conn| {
             let tx = conn.transaction()?;
@@ -296,15 +299,16 @@ async fn register(state: Shared, path: PathBuf, hash: String, rules: Rules) -> A
                 jobs::forget(&row.id);
                 return Err(error.into());
             }
-            Ok((row, turn))
+            let snapshot = Snapshot::get(conn, &row.id)?.ok_or_else(|| ApiError::internal("registered project vanished"))?;
+            Ok((snapshot, turn))
         })
         .await?;
     #[cfg(test)]
-    tests::after_register_commit(&row.root_path).await;
+    tests::after_register_commit(&snapshot.row().root_path).await;
     let claimed = if state.orchestrator.shutting_down() {
         Err((turn, ApiError::conflict("程序正在退出，这次导入没有开始，请重新打开后再导入", Some("LOCAL_PROJECT_IN_USE"))))
     } else {
-        turn.try_claim(&state, &row, None).await
+        turn.try_claim(&state, snapshot.row(), None).await
     };
     let (turn, _) = match claimed {
         Ok(claimed) => claimed,
@@ -315,35 +319,37 @@ async fn register(state: Shared, path: PathBuf, hash: String, rules: Rules) -> A
                     Problem::new("LOCAL_PROJECT_COPY_FAILED", "这次导入没能开始，你的文件夹没有改动。请重试；如果总是这样，重启程序后再试")
                 }
             };
-            let (id, stored) = (row.id.clone(), problem.stored());
-            let updated = state
+            let (id, stored) = (snapshot.row().id.clone(), problem.stored());
+            let mut turn = Some(turn);
+            let problem_for_turn = problem.clone();
+            let failed = state
                 .db
                 .call(move |conn| {
-                    registry::set_status(conn, &id, Status::Failed, &stored)?;
-                    Ok(registry::get(conn, &id)?)
+                    let write = registry::set_status(conn, &id, Status::Failed, &stored);
+                    if let Some(turn) = turn.take() {
+                        turn.fail(problem_for_turn);
+                    }
+                    if let Err(error) = write {
+                        logging::error("LOCAL", "记录导入启动失败状态失败", json!({ "project": id, "error": error.to_string() }));
+                    }
+                    Ok(Snapshot::get(conn, &id)?)
                 })
                 .await;
-            turn.fail(problem);
-            match updated {
-                Ok(Some(row)) => drop(jobs::announce(&state, &row)),
-                Ok(None) => {}
-                Err(e) => {
-                    logging::error("LOCAL", "记录导入启动失败状态失败", json!({ "project": row.id, "error": e.message }));
-                    jobs::announce(&state, &row);
-                }
+            if let Ok(Some(failed)) = failed {
+                jobs::announce(&state, &failed);
             }
             return Err(error);
         }
     };
-    let begun = jobs::start(&state, row, turn, None);
+    let begun = jobs::start(&state, snapshot, turn, None);
     Ok(json_response(StatusCode::ACCEPTED, json!({ "project": begun })))
 }
 
 /// `GET /api/local-projects/{id}` → `LocalProjectDetail`.
 async fn read(State(state): State<Shared>, UrlPath(id): UrlPath<String>) -> ApiResult<Response> {
-    let row = load(&state, &id).await?;
+    let snapshot = load_snapshot(&state, &id).await?;
     let worker = state.clone();
-    let root = row.root_path.clone();
+    let root = snapshot.row().root_path.clone();
     let (report, volume, aside) = tokio::task::spawn_blocking(move || {
         let aside = files::base(&worker.data_dir, &id).map_or_else(|| json!([]), |base| super::mirror::aside::list(&base));
         (jobs::report(&worker.data_dir, &id), volume::look(&root, &worker.data_dir), aside)
@@ -351,9 +357,9 @@ async fn read(State(state): State<Shared>, UrlPath(id): UrlPath<String>) -> ApiR
     .await
     .map_err(|e| ApiError::internal(e.to_string()))?;
     // Not in the same go: a disk that does not answer must not keep the report back.
-    let folder = away::look(&row.root_path).await;
+    let folder = away::look(&snapshot.row().root_path).await;
     let content = report.as_ref().and_then(|r| r["totalBytes"].as_u64());
-    let mut answer = body_of(&row);
+    let mut answer = body_of(&snapshot);
     answer["report"] = report.unwrap_or(Value::Null);
     answer["volume"] = volume::json(&volume, content);
     answer["defaultRules"] = view::default_rules();
@@ -372,19 +378,19 @@ async fn change(State(state): State<Shared>, UrlPath(id): UrlPath<String>, heade
     }
     let target = id.clone();
     // Read, changed and stored in one go on the database thread: two changes at once both count.
-    let row = state
+    let snapshot = state
         .db
         .call(move |conn| {
             let row = registry::get(conn, &target)?.ok_or_else(not_found)?;
             let mut rules = Rules::of(&row);
             rules.change(&request).map_err(invalid)?;
             registry::set_rules(conn, &target, &rules.ignore, &rules.limits(&row.limits))?;
-            registry::get(conn, &target)?.ok_or_else(not_found)
+            jobs::rules_changed(&target);
+            Snapshot::get(conn, &target)?.ok_or_else(not_found)
         })
         .await?;
-    jobs::rules_changed(&id);
-    jobs::announce(&state, &row);
-    Ok(json_response(StatusCode::OK, body_of(&row)))
+    let project = jobs::announce(&state, &snapshot);
+    Ok(json_response(StatusCode::OK, json!({ "project": project })))
 }
 
 /// `POST /api/local-projects/{id}/refresh` → 202 `{ project }`: reads the folder again; imports it
@@ -393,8 +399,8 @@ async fn change(State(state): State<Shared>, UrlPath(id): UrlPath<String>, heade
 async fn refresh(State(state): State<Shared>, UrlPath(id): UrlPath<String>) -> ApiResult<Response> {
     load(&state, &id).await?;
     need_git(&state).await?;
-    let (row, turn) = take(&state, &id, "SCANNING").await?;
-    let begun = jobs::start(&state, row, turn, None);
+    let (snapshot, turn) = take(&state, &id, "SCANNING").await?;
+    let begun = jobs::start(&state, snapshot, turn, None);
     Ok(json_response(StatusCode::ACCEPTED, json!({ "project": begun })))
 }
 
@@ -404,13 +410,22 @@ async fn cancel(State(state): State<Shared>, UrlPath(id): UrlPath<String>) -> Ap
     let copy = Name::of(&id);
     let looked_at = copy.is_some_and(|name| watch::is_open(&state.data_dir, &name.id));
     watch::cancel(&state.data_dir, &id);
-    let row = match load(&state, &id).await {
-        Err(_) if looked_at => return Ok(json_response(StatusCode::OK, json!({ "project": null }))),
-        row => row?,
+    let target = id.clone();
+    let snapshot = state
+        .db
+        .call(move |conn| {
+            if registry::get(conn, &target)?.is_none() {
+                return Ok(None);
+            }
+            jobs::cancel(&target);
+            Ok(Snapshot::get(conn, &target)?)
+        })
+        .await?;
+    let Some(snapshot) = snapshot else {
+        return if looked_at { Ok(json_response(StatusCode::OK, json!({ "project": null }))) } else { Err(not_found()) };
     };
-    jobs::cancel(&id);
-    jobs::announce(&state, &row);
-    Ok(json_response(StatusCode::OK, body_of(&row)))
+    let project = jobs::announce(&state, &snapshot);
+    Ok(json_response(StatusCode::OK, json!({ "project": project })))
 }
 
 /// `POST /api/local-projects/{id}/answer` → 202 `{ project }`: the user's own yes to the question
@@ -434,17 +449,27 @@ async fn answer(State(state): State<Shared>, UrlPath(id): UrlPath<String>, heade
     let (turn, ask) = turn.claim(&state, &row, Some(ask)).await?;
     let ask = ask.ok_or_else(gone)?;
     let approval = UserApproval::from_user_answer(ask.report(), &hash).ok_or_else(gone)?;
-    let (kept, project) = (approval.clone(), row.clone());
-    if let Err(e) = state.db.call(move |conn| Ok(registry::record_size_consent(conn, &project, &kept, util::now_ms())?)).await {
-        turn.refuse(Some(ask));
-        return Err(e);
-    }
+    let (kept, project, target) = (approval.clone(), row.clone(), id.clone());
+    let snapshot = match state
+        .db
+        .call(move |conn| {
+            registry::record_size_consent(conn, &project, &kept, util::now_ms())?;
+            Snapshot::get(conn, &target)?.ok_or_else(not_found)
+        })
+        .await
+    {
+        Ok(snapshot) => snapshot,
+        Err(e) => {
+            turn.refuse(Some(ask));
+            return Err(e);
+        }
+    };
     logging::info(
         "LOCAL",
         "用户确认导入较大的文件夹",
         json!({ "project": id, "files": approval.files(), "bytes": approval.bytes(), "textHash": approval.consent_text_hash() }),
     );
-    let begun = jobs::start(&state, row, turn, Some(Grant::new(ask, approval)));
+    let begun = jobs::start(&state, snapshot, turn, Some(Grant::new(ask, approval)));
     Ok(json_response(StatusCode::ACCEPTED, json!({ "project": begun })))
 }
 
@@ -512,9 +537,10 @@ async fn delete(state: Shared, id: String, seen: String) -> ApiResult<Response> 
     let watch = watch::open(&state, &id).ok_or_else(jobs::in_use)?;
     // Asked before the turn, which would drop an open question.
     let name = ask(&state, &row, &seen, &watch).await?;
-    let (row, turn) = take(&state, &id, "DELETING").await?;
+    let (snapshot, turn) = take(&state, &id, "DELETING").await?;
+    let row = snapshot.row().clone();
     let reading = alone(&state, &id)?;
-    jobs::announce(&state, &row);
+    jobs::announce(&state, &snapshot);
     let problem = Problem::new(removal::FAILED, "程序里保存的那一份没有删干净，请再删一次");
     // Said before the first file goes: stopped half way, the project tells it after the next start as well.
     let begins = async || {
@@ -561,7 +587,7 @@ async fn delete(state: Shared, id: String, seen: String) -> ApiResult<Response> 
         }
     };
     drop((reading, turn));
-    jobs::announce(&state, &load(&state, &id).await?);
+    jobs::announce(&state, &load_snapshot(&state, &id).await?);
     Err(refused)
 }
 

@@ -22,7 +22,7 @@ use super::registry::{self, LocalProject, Status};
 use super::rules::Rules;
 use super::scan::{self, ScanError, ScanOptions, ScanReport, Thresholds, UserApproval};
 use super::settle;
-use super::view::{self, Problem};
+use super::view::{self, Problem, Snapshot};
 use super::work;
 use crate::error::{ApiError, ApiResult};
 use crate::server::Shared;
@@ -128,6 +128,10 @@ pub struct Turn {
 }
 
 impl Turn {
+    pub(super) fn project_id(&self) -> &str {
+        &self.id
+    }
+
     /// Takes the project's lock too; on failure gives the turn back so the caller can record why
     /// before releasing it.
     pub async fn try_claim(
@@ -267,9 +271,9 @@ pub fn report(data_dir: &Path, id: &str) -> Option<Value> {
 }
 
 /// Tells every client, and returns what it told.
-pub fn announce(state: &Shared, row: &LocalProject) -> Value {
-    let project = view::project(row, &live(&row.id));
-    state.hub.broadcast(&json!({ "type": "LOCAL_PROJECT_UPDATED", "id": row.id, "project": project }));
+pub fn announce(state: &Shared, snapshot: &Snapshot) -> Value {
+    let project = view::project(snapshot);
+    state.hub.broadcast(&json!({ "type": "LOCAL_PROJECT_UPDATED", "id": snapshot.row().id, "project": project }));
     project
 }
 
@@ -296,8 +300,9 @@ pub fn lowered(limits: Thresholds, text: Option<&str>) -> Thresholds {
 /// Starts the import (no copy yet) or refresh in the background and announces the project. `grant`
 /// is the user's answer when this is the import they said yes to. Returns the project as announced: how
 /// it was when the operation began, however far that is by now.
-pub fn start(state: &Shared, project: LocalProject, turn: Turn, grant: Option<Grant>) -> Value {
-    let begun = announce(state, &project);
+pub fn start(state: &Shared, snapshot: Snapshot, turn: Turn, grant: Option<Grant>) -> Value {
+    let begun = announce(state, &snapshot);
+    let project = snapshot.into_row();
     #[cfg(test)]
     let at_once = super::routes::tests::done_at_once(&project.root_path);
     let state = state.clone();
@@ -321,7 +326,9 @@ pub async fn run(state: &Shared, project: LocalProject, turn: Turn, grant: Optio
         note(&project.id, phase, files, bytes);
         if last.is_none_or(|(p, at)| p != phase || at.elapsed() >= PROGRESS_EVERY) {
             last = Some((phase, Instant::now()));
-            announce(state, &project);
+            if let Some(snapshot) = Snapshot::while_running(&project, &turn) {
+                announce(state, &snapshot);
+            }
         }
     };
     let result = operate(state, &project, &turn.cancel, approval, source, &mut progress).await;
@@ -357,7 +364,7 @@ pub async fn run(state: &Shared, project: LocalProject, turn: Turn, grant: Optio
     }
     let id = project.id.clone();
     let stored = problem.clone();
-    let row = state
+    let saved = state
         .db
         .call(move |conn| {
             if let Some((head, committed)) = synced {
@@ -373,8 +380,11 @@ pub async fn run(state: &Shared, project: LocalProject, turn: Turn, grant: Optio
             Ok(registry::get(conn, &id)?)
         })
         .await;
-    if row.is_err() && problem.is_none() {
-        problem = Some(Problem::new("LOCAL_PROJECT_COPY_FAILED", "程序里保存的那一份已经更新，但结果没有保存下来，请再刷新一次"));
+    if let Err(ref e) = saved {
+        logging::error("LOCAL", "记录导入结果失败", json!({ "project": project.id, "error": e.message }));
+        if problem.is_none() {
+            problem = Some(Problem::new("LOCAL_PROJECT_COPY_FAILED", "程序里保存的那一份已经更新，但结果没有保存下来，请再刷新一次"));
+        }
     }
     if let Some(slot) = table().get_mut(&project.id) {
         // `turn` alone ends the operation: clearing `running` here too would let a next one start and
@@ -384,14 +394,30 @@ pub async fn run(state: &Shared, project: LocalProject, turn: Turn, grant: Optio
         slot.report = report.or_else(|| slot.report.take());
     }
     drop(turn);
-    match row {
-        Ok(Some(row)) => drop(announce(state, &row)),
+    let id = project.id.clone();
+    match state.db.call(move |conn| Ok(Snapshot::get(conn, &id)?)).await {
+        Ok(Some(snapshot)) => drop(announce(state, &snapshot)),
         Ok(None) => {}
         Err(e) => {
-            logging::error("LOCAL", "记录导入结果失败", json!({ "project": project.id, "error": e.message }));
-            // The row as it was, no longer running: a window must not stay at "recording".
-            announce(state, &project);
+            logging::error("LOCAL", "读取导入结果快照失败", json!({ "project": project.id, "error": e.message }));
+            if let Some(row) = fallback_row(saved, project) {
+                let snapshot = Snapshot::after_unreadable_finish(row);
+                announce(state, &snapshot);
+            }
         }
+    }
+}
+
+/// Picks which row to broadcast when the post-`drop(turn)` `Snapshot::get` fails.
+///
+/// - `Ok(Some(row))`: save succeeded and returned the written row (already at its settled status).
+/// - `Ok(None)`: save succeeded and found the project row gone, so nothing should be broadcast.
+/// - `Err(_)`: save failed too, so `jobs::live` carries the recorded `problem` and the starting
+///   row is truthful.
+fn fallback_row<E>(saved: Result<Option<LocalProject>, E>, started: LocalProject) -> Option<LocalProject> {
+    match saved {
+        Ok(row) => row,
+        Err(_) => Some(started),
     }
 }
 
@@ -529,4 +555,50 @@ pub fn undecided(goals: &[String]) -> ApiError {
 /// [`begin`] for the routes.
 pub fn turn(id: &str, status: &'static str) -> ApiResult<Turn> {
     begin(id, status).map_err(|_| busy())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample_row(id: &str, status: Status, last_sync_sha: Option<&str>) -> LocalProject {
+        LocalProject {
+            id: id.to_string(),
+            root_path: PathBuf::from("/sample/folder"),
+            root_identity: None,
+            mirror_path: PathBuf::from("/sample/data/local").join(id).join("mirror"),
+            consent_at: 1,
+            consent_text_hash: "0".repeat(64),
+            ignore_user: vec![],
+            limits: json!({}),
+            last_sync_sha: last_sync_sha.map(str::to_string),
+            last_sync_at: last_sync_sha.map(|_| 2),
+            status,
+            status_detail: String::new(),
+            created_at: 1,
+            updated_at: 2,
+        }
+    }
+
+    #[test]
+    fn fallback_row_uses_saved_row_when_save_returned_it() {
+        let started = sample_row("jobs-fallback-saved", Status::Scanning, None);
+        let saved = sample_row("jobs-fallback-saved", Status::Ready, Some(&"a".repeat(40)));
+        let picked = fallback_row::<()>(Ok(Some(saved.clone())), started);
+        assert_eq!(picked, Some(saved));
+    }
+
+    #[test]
+    fn fallback_row_skips_broadcast_when_saved_row_is_gone() {
+        let started = sample_row("jobs-fallback-gone", Status::Scanning, None);
+        let picked = fallback_row::<()>(Ok(None), started);
+        assert_eq!(picked, None);
+    }
+
+    #[test]
+    fn fallback_row_uses_starting_row_when_save_failed() {
+        let started = sample_row("jobs-fallback-err", Status::Scanning, None);
+        let picked = fallback_row(Err("db closed"), started.clone());
+        assert_eq!(picked, Some(started));
+    }
 }

@@ -1251,3 +1251,113 @@ async fn a_register_claim_failure_marks_failed_with_truthful_message_and_can_ret
     assert!(row2["problem"]["message"].as_str().unwrap().contains("程序正在退出"), "{row2}");
     assert!(jobs::live(id2).running.is_none());
 }
+
+/// Same stuck-project guard as `a_folder_registered_as_the_window_closes_is_still_imported`:
+/// a project that nobody works on and that is not ready for 30 s fails the test instead of hanging.
+fn assert_not_stuck(id: &str, idle: &mut std::time::Instant, context: &str, project: &Value) {
+    if jobs::live(id).running.is_some() {
+        *idle = std::time::Instant::now();
+    }
+    assert!(idle.elapsed() < Duration::from_secs(30), "stuck ({context}): {project}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_finishing_import_is_never_torn_into_failed_in_list() {
+    let w = world("torn-read-list").await;
+    for round in 0..25 {
+        let user = util::test_dir(&format!("local-routes-torn-list-{round}"));
+        put(&user, "a.txt", b"a");
+        let (status, created) = w.create(&user, Value::Null).await;
+        assert_eq!(status, 202, "round {round}: {created}");
+        let id = created["project"]["id"].as_str().unwrap().to_string();
+        let mut idle = std::time::Instant::now();
+        loop {
+            let (code, list) = w.send("GET", "/api/local-projects", Value::Null).await;
+            assert_eq!(code, 200);
+            let row = list["projects"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|p| p["id"] == json!(id))
+                .cloned()
+                .expect("registered project must be listed");
+            assert_ne!(row["status"], "FAILED", "round {round}: torn read in list: {row}");
+            if row["status"] == "READY" {
+                break;
+            }
+            assert_not_stuck(&id, &mut idle, &format!("round {round} in list"), &row);
+            tokio::task::yield_now().await;
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_finishing_import_is_never_torn_into_failed_in_read() {
+    let w = world("torn-read-detail").await;
+    for round in 0..15 {
+        let user = util::test_dir(&format!("local-routes-torn-read-{round}"));
+        put(&user, "a.txt", b"a");
+        let (status, created) = w.create(&user, Value::Null).await;
+        assert_eq!(status, 202, "round {round}: {created}");
+        let id = created["project"]["id"].as_str().unwrap().to_string();
+        let endpoint = format!("/api/local-projects/{id}");
+        let mut idle = std::time::Instant::now();
+        loop {
+            let (code, detail) = w.send("GET", &endpoint, Value::Null).await;
+            assert_eq!(code, 200);
+            let project = &detail["project"];
+            assert_ne!(project["status"], "FAILED", "round {round}: torn read in read: {project}");
+            if project["status"] == "READY" {
+                break;
+            }
+            assert_not_stuck(&id, &mut idle, &format!("round {round} in read"), project);
+            tokio::task::yield_now().await;
+        }
+    }
+}
+
+/// Closes the database connection once the import reaches file reading, so both saving the outcome
+/// and reading the snapshot back fail.
+struct CloseDbOnOpen {
+    state: Shared,
+    closed: std::sync::atomic::AtomicBool,
+}
+
+impl Probe for CloseDbOnOpen {
+    fn attributes(&self, _path: &Path, _meta: &fs::Metadata) -> u32 {
+        0
+    }
+
+    fn open(&self, _path: &Path) -> io::Result<()> {
+        if !self.closed.swap(true, std::sync::atomic::Ordering::SeqCst) {
+            self.state.db.close();
+        }
+        Ok(())
+    }
+}
+
+impl Source for CloseDbOnOpen {}
+
+#[tokio::test]
+async fn a_finish_that_cannot_save_or_read_still_broadcasts_copy_failed() {
+    let mut w = world("unreadable-finish").await;
+    let user = util::test_dir("local-routes-unreadable-finish");
+    put(&user, "a.txt", b"a");
+    let (data, root) = (w.data.to_path_buf(), user.to_path_buf());
+    let row = w
+        .state
+        .db
+        .call(move |conn| registry::register(conn, &data, &root, Consent { at: 1, text_hash: HASH }).map_err(refused))
+        .await
+        .unwrap();
+    let turn = jobs::begin(&row.id, "SCANNING").unwrap();
+    let source = CloseDbOnOpen { state: w.state.clone(), closed: std::sync::atomic::AtomicBool::new(false) };
+    jobs::run(&w.state, row.clone(), turn, None, &source).await;
+    let settled = w.settled(&row.id).await;
+    assert!(settled["progress"].is_null(), "window must not stay running: {settled}");
+    assert!(
+        !matches!(settled["status"].as_str(), Some("SCANNING" | "COPYING" | "RECORDING")),
+        "status must not stay in progress: {settled}"
+    );
+    assert_eq!(settled["problem"]["code"], "LOCAL_PROJECT_COPY_FAILED", "{settled}");
+}
