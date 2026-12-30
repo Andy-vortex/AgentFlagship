@@ -118,8 +118,16 @@ fn hardening_outcome_maps_to_expected_log_level_and_message() {
 fn bye_outcome_requires_drained_true() {
     use contain::common::protocol::ShimMessage;
 
-    assert_eq!(judge_bye(Some(&ShimMessage::Bye { code: 0, drained: true, remaining: 0 })), ReleaseOutcome::confirmed());
-    assert_eq!(judge_bye(Some(&ShimMessage::Bye { code: 0, drained: false, remaining: 3 })), ReleaseOutcome::unconfirmed(Some(3)));
+    assert_eq!(judge_bye(Some(&ShimMessage::Bye { code: 0, drained: true, remaining: 0, unseen: false })), ReleaseOutcome::confirmed());
+    assert_eq!(
+        judge_bye(Some(&ShimMessage::Bye { code: 0, drained: false, remaining: 3, unseen: false })),
+        ReleaseOutcome::unconfirmed(Some(3))
+    );
+    // Nobody was seen: that is no survivor.
+    assert_eq!(
+        judge_bye(Some(&ShimMessage::Bye { code: 0, drained: false, remaining: 1, unseen: true })),
+        ReleaseOutcome::unconfirmed(Some(0))
+    );
     assert_eq!(judge_bye(None), ReleaseOutcome::unconfirmed(None));
     assert_eq!(judge_bye(Some(&ShimMessage::Members { members: Vec::new(), complete: true })), ReleaseOutcome::unconfirmed(None));
 }

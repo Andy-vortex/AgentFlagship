@@ -221,6 +221,23 @@ async fn a_member_that_starts_processes_all_the_time_is_stopped_whole() {
     assert_eq!(size(&dir, "hops"), at, "somebody outlived it");
 }
 
+/// The same tree, stopped while it runs: nobody of it is there any more when that is said.
+#[tokio::test]
+async fn a_member_that_starts_processes_all_the_time_is_ended_whole_while_it_runs() {
+    let dir = crate::util::test_dir("pty-stop-hops");
+    let (manager, seen, _, _) = manager();
+    let (_, _watched) = manager.create_watched(node("stop-hops", HOPS, &[&dir.to_string_lossy(), HOP])).unwrap();
+    let other = Other::start();
+    assert!(wait_for_output(&seen, "stop-hops", "ready").await, "{}", output(&seen, "stop-hops"));
+    assert!(until(Duration::from_secs(60), || size(&dir, "hops") >= 20).await, "the chains go on");
+    // Only against a test that hangs: the product gives up by itself before that.
+    let exit = tokio::time::timeout(HANGS * 3, manager.stop("stop-hops")).await.expect("it is over").unwrap();
+    let at = size(&dir, "hops");
+    assert!(!exit.abandoned && exit.survivors.is_empty(), "{exit:?}");
+    other.counts(30).await;
+    assert_eq!(size(&dir, "hops"), at, "somebody outlived it");
+}
+
 /// When `has_run` is over, in ms, for a tree that is paused at the first moment of each pair and resumed at the second.
 async fn over_after(limit: Duration, pauses: &[(u64, u64)]) -> u128 {
     let state = watch::channel(Pauses::default()).0;
