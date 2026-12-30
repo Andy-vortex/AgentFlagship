@@ -1608,7 +1608,8 @@
                     "LOCAL_PROJECT_REMOVAL_STOPPED",
                     "LOCAL_FOLDER_MISSING",
                     "LOCAL_FOLDER_IS_GIT",
-                    "LOCAL_FOLDER_UNREADABLE"
+                    "LOCAL_FOLDER_UNREADABLE",
+                    "GIT_NOT_RESPONDING"
                   ]
                 },
                 "message": {

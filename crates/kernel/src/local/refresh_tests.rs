@@ -156,6 +156,38 @@ async fn a_result_that_cannot_be_stored_ends_the_operation_for_every_window() {
     assert_eq!((&project["status"], &project["problem"]), (&json!("READY"), &Value::Null), "{project}");
 }
 
+// Nothing is wrong with the copy: the user is not sent off to delete the project.
+#[tokio::test]
+async fn a_git_that_did_not_answer_is_told_as_that_and_never_as_a_reason_to_delete_the_project() {
+    use crate::process::pretend::{End, in_dir, pretend};
+    let mut w = world("copy-silent").await;
+    let user = util::test_dir("copy-silent-user");
+    put(&user, "a.txt", b"a");
+    let told = |project: &Value, ended: &str| {
+        assert_eq!(project["problem"]["code"], "GIT_NOT_RESPONDING", "{project}");
+        let message = project["problem"]["message"].as_str().unwrap();
+        assert!(message.starts_with(ended) && message.contains("你的文件夹没有动过") && message.contains("稍后再试"), "{message}");
+        assert!(!message.contains("删除") && !message.contains("git commit"), "{message}");
+    };
+    let silence = pretend(End::TimedOut, in_dir(&w.data, &["commit"]));
+    let project = w.import(&user, json!({})).await;
+    assert_eq!((silence.hits(), &project["status"], &project["hasCopy"]), (1, &json!("FAILED"), &json!(false)), "{project}");
+    told(&project, "git 没有及时回应");
+    drop(silence);
+    let project = done(&mut w, &project, "/refresh", Value::Null).await;
+    assert_eq!((&project["status"], &project["problem"]), (&json!("READY"), &Value::Null), "{project}");
+
+    for (end, ended) in [(End::TimedOut, "git 没有及时回应"), (End::NotStarted, "git 没能正常运行")] {
+        put(&user, "a.txt", ended.as_bytes());
+        let silence = pretend(end, in_dir(&w.data, &["commit"]));
+        let project = done(&mut w, &project, "/refresh", Value::Null).await;
+        assert_eq!((silence.hits(), &project["status"], &project["hasCopy"]), (1, &json!("READY"), &json!(true)), "{project}");
+        told(&project, ended);
+    }
+    let project = done(&mut w, &project, "/refresh", Value::Null).await;
+    assert_eq!((&project["status"], &project["problem"]), (&json!("READY"), &Value::Null), "{project}");
+}
+
 struct Peek {
     id: String,
     opened: std::cell::Cell<u32>,

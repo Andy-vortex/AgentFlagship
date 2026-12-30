@@ -8,9 +8,10 @@
 //! that the yes to one copy is none to another with the same files. So is the start of this kernel: a yes to a deletion
 //! that a kernel did not live to begin is none to the next one, which asks again.
 //!
-//! A yes holds because nothing changed since. Where that cannot be told, because something cannot be read, there is
-//! none (`Check::blocked`). What only git cannot answer is another thing: it is told, and the user may agree, since
-//! every file was looked at all the same.
+//! A yes holds because nothing changed since. Where that cannot be told — because something cannot be read, or because
+//! git gave no answer at all (timed out, stopped, missing, could not run) — there is none (`Check::blocked`). What only
+//! a damaged repository makes git itself refuse (`Ended::Exited`) is another thing: it is told, and the user may agree,
+//! since every file was looked at all the same.
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock};
@@ -32,6 +33,7 @@ use super::{lost, mirror, registry, unmerged, work};
 use crate::db::Db;
 use crate::error::ApiResult;
 use crate::orchestrator::recovery;
+use crate::worktree::Ended;
 use crate::{repo, util};
 
 /// Names in a sentence; the digest and the count are of all.
@@ -108,17 +110,21 @@ pub(super) struct Check {
     pub is_rest: bool,
 }
 
-/// Something that could not be looked at: what it is, for the user, where, and what the system said.
+/// Something that could not be looked at: what it is, for the user, where, and what the system or git said.
 #[derive(Debug, Clone, PartialEq)]
 struct Blocked {
     what: &'static str,
     at: String,
     error: String,
+    git_ended: Option<Ended>,
 }
 
 fn blocked(what: &'static str, at: &Path, unsure: &[Seen]) -> Vec<Blocked> {
     let full = |name: &str| if ["", "."].contains(&name) { at.to_path_buf() } else { at.join(name) };
-    unsure.iter().map(|one| Blocked { what, at: full(&one.name).to_string_lossy().into_owned(), error: one.stamp.clone() }).collect()
+    unsure
+        .iter()
+        .map(|one| Blocked { what, at: full(&one.name).to_string_lossy().into_owned(), error: one.stamp.clone(), git_ended: None })
+        .collect()
 }
 
 const FILES: &str = "这一份里的每个文件";
@@ -151,7 +157,17 @@ impl Check {
         let first = self.blocked.first()?;
         let more = if self.blocked.len() > 1 { format!("（一共 {} 处）", self.blocked.len()) } else { String::new() };
         let detail: Vec<String> = self.blocked.iter().take(50).map(|one| format!("{}: {}", one.at, one.error)).collect();
-        Some(Why::new(format!("没能核对{}，读不了 {}{more}。核对不了就不删，请先让它能读", first.what, first.at), detail.join("\n")))
+        let said = if let Some(ended) = first.git_ended {
+            let tail = match ended {
+                Ended::TimedOut | Ended::Stopped => "请稍后再试",
+                Ended::Missing => "请先在这台电脑上装好 git 后再试",
+                Ended::Broken | Ended::Unsure | Ended::Exited | Ended::Lost | Ended::Unsound => "请先检查 git 能不能正常运行后再试",
+            };
+            format!("没能核对{}（{}）{more}。核对不了就不删，{tail}", first.what, first.at)
+        } else {
+            format!("没能核对{}，读不了 {}{more}。核对不了就不删，请先让它能读", first.what, first.at)
+        };
+        Some(Why::new(said, detail.join("\n")))
     }
 
     /// The sentences that go with the list.
@@ -224,9 +240,9 @@ async fn look_through(db: &Db, place: Place<'_>, project: Option<&LocalProject>,
     let (data, now) = (place.data_dir.to_path_buf(), place.now.clone());
     let is_rest = now.is_going() && matches!(blocking(move || removal::begun(&data, &now.id)).await, Ok(Ok(Some(_))));
     let (mut found, mut stuck) = (Vec::new(), Vec::new());
-    let mut no_answer = |found: &mut Vec<Found>, what: &'static str, at: &str, error: String| {
+    let no_answer = |found: &mut Vec<Found>, stuck: &mut Vec<Blocked>, what: &'static str, at: &str, error: String| {
         found.push(Found::unknown(what, error.clone()));
-        stuck.push(Blocked { what, at: at.into(), error });
+        stuck.push(Blocked { what, at: at.into(), error, git_ended: None });
     };
     let (folder, open_undos) = match project {
         Some(project) => {
@@ -237,12 +253,12 @@ async fn look_through(db: &Db, place: Place<'_>, project: Option<&LocalProject>,
                     let text = format!("有 {} 轮任务在等你决定，成果还没有写回你的文件夹：{}", seen.len(), some(&seen));
                     found.push(Found::of("undecided", text, seen));
                 }
-                Err(error) => no_answer(&mut found, UNDECIDED, "程序的数据库", error),
+                Err(error) => no_answer(&mut found, &mut stuck, UNDECIDED, "程序的数据库", error),
             }
             let open_undos = match open_undos_in(db, project).await {
                 Ok(undos) => undos,
                 Err(error) => {
-                    no_answer(&mut found, UNFINISHED_UNDO, "程序的数据库", error);
+                    no_answer(&mut found, &mut stuck, UNFINISHED_UNDO, "程序的数据库", error);
                     Vec::new()
                 }
             };
@@ -252,7 +268,7 @@ async fn look_through(db: &Db, place: Place<'_>, project: Option<&LocalProject>,
             let id = place.now.id.clone();
             match db.call(move |conn| wanted(conn, &id)).await {
                 Ok(more) => found.extend(more),
-                Err(error) => no_answer(&mut found, RECORDS, "程序的数据库", error.message),
+                Err(error) => no_answer(&mut found, &mut stuck, RECORDS, "程序的数据库", error.message),
             }
             (None, Vec::new())
         }
@@ -282,17 +298,31 @@ async fn look_through(db: &Db, place: Place<'_>, project: Option<&LocalProject>,
         let stands = blocking(move || unmerged::stands(&at)).await.unwrap_or_else(Err);
         let tree = match stands {
             Ok(()) => {
-                found.extend(unmerged::look(&mirror, watch).await);
+                let looked = unmerged::look(&mirror, watch).await;
+                found.extend(looked.found);
+                for (what, command, why) in looked.silent {
+                    let (ended, at) = (why.ended, why.told());
+                    stuck.push(Blocked { what, at, error: format!("git {command}: {}", why.in_full()), git_ended: Some(ended) });
+                }
                 unmerged::tree(&mirror.join(".git"), unmerged::BASE).await
             }
             Err(error) => {
                 found.push(Found::unknown("里面有没有没写回的成果（里面没有能问的 git 仓库）", error.clone()));
-                Err(error)
+                Err(unmerged::UnmergedError::Other(error))
             }
         };
         let known = tree.is_ok();
         let tree = tree.unwrap_or_else(|error| {
-            found.push(Found::unknown("主线上有哪些文件", error));
+            found.push(Found::unknown("主线上有哪些文件", error.detail()));
+            if let unmerged::UnmergedError::Silent { command, why } = error {
+                let (ended, at) = (why.ended, why.told());
+                stuck.push(Blocked {
+                    what: "主线上有哪些文件",
+                    at,
+                    error: format!("git {command}: {}", why.in_full()),
+                    git_ended: Some(ended),
+                });
+            }
             Tree::new()
         });
         let (at, main) = (mirror.clone(), tree.clone());
@@ -311,7 +341,7 @@ async fn look_through(db: &Db, place: Place<'_>, project: Option<&LocalProject>,
         if let (Some(project), Some(Whereabouts::There)) = (project, &folder) {
             match not_in_folder(&project.root_path, tree, watch).await {
                 Ok(missing) => found.extend(missing),
-                Err((at, error)) => no_answer(&mut found, OWN_FOLDER, &at, error),
+                Err((at, error)) => no_answer(&mut found, &mut stuck, OWN_FOLDER, &at, error),
             }
         }
     }
@@ -411,7 +441,7 @@ async fn not_in_folder(root: &Path, tree: Tree, watch: &Arc<Watch>) -> Result<Op
         }
         Ok(Ok(Err(stuck))) => Err(stuck),
         Ok(Err(error)) => Err((folder, error)),
-        Err(_) => Err((folder, "the folder did not answer in time".into())),
+        Err(elapsed) => Err((folder, format!("the folder did not answer in time ({elapsed})"))),
     }
 }
 
@@ -568,4 +598,80 @@ fn is_over(run: &Value) -> bool {
         && !recovery::undecided(run)
         && !half(&record["state"])
         && !half(&record["undo"]["state"])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::worktree::NoAnswer;
+
+    fn check_with(blocked: Blocked) -> Check {
+        Check {
+            path: PathBuf::from("copy"),
+            found: Vec::new(),
+            files: 0,
+            bytes: None,
+            folder: None,
+            digest: String::new(),
+            blocked: vec![blocked],
+            whole: 0,
+            is_nothing: false,
+            is_rest: false,
+        }
+    }
+
+    fn git_blocked(why: NoAnswer) -> Why {
+        let (ended, at) = (why.ended, why.told());
+        let check =
+            check_with(Blocked {
+                what: "主线上有哪些文件", at, error: format!("git ls-tree: {}", why.in_full()), git_ended: Some(ended)
+            });
+        check.blocked().expect("git silence must block deletion")
+    }
+
+    #[test]
+    fn blocked_wording_matches_how_git_ended() {
+        let timed_out = git_blocked(NoAnswer::from(Ended::TimedOut)).said;
+        assert_eq!(timed_out, "没能核对主线上有哪些文件（git 没有及时回应）。核对不了就不删，请稍后再试");
+        assert!(
+            !timed_out.contains("没有找到") && !timed_out.contains("装好") && !timed_out.contains("安装") && !timed_out.contains("下载")
+        );
+
+        let stopped = git_blocked(NoAnswer::from(Ended::Stopped)).said;
+        assert_eq!(stopped, "没能核对主线上有哪些文件（程序正在退出，没有等到 git 的结果）。核对不了就不删，请稍后再试");
+        assert!(!stopped.contains("没有找到") && !stopped.contains("装好") && !stopped.contains("安装") && !stopped.contains("下载"));
+
+        let missing = git_blocked(NoAnswer::from(Ended::Missing)).said;
+        assert_eq!(missing, "没能核对主线上有哪些文件（电脑上没有找到 git）。核对不了就不删，请先在这台电脑上装好 git 后再试");
+        assert!(!missing.contains("请稍后再试"));
+
+        let broken = git_blocked(NoAnswer::from(Ended::Broken)).said;
+        assert_eq!(broken, "没能核对主线上有哪些文件（git 没能正常运行）。核对不了就不删，请先检查 git 能不能正常运行后再试");
+        assert!(
+            !broken.contains("请稍后再试")
+                && !broken.contains("没有找到")
+                && !broken.contains("装好")
+                && !broken.contains("安装")
+                && !broken.contains("下载")
+        );
+
+        let unsure = git_blocked(NoAnswer { ended: Ended::Unsure, words: "读不了文件夹 /shut".into() }).said;
+        assert_eq!(
+            unsure,
+            "没能核对主线上有哪些文件（没能确认 git 在不在（读不了文件夹 /shut））。核对不了就不删，请先检查 git 能不能正常运行后再试"
+        );
+        assert!(
+            !unsure.contains("请稍后再试")
+                && !unsure.contains("没有找到")
+                && !unsure.contains("装好")
+                && !unsure.contains("安装")
+                && !unsure.contains("下载")
+        );
+
+        let unreadable = check_with(Blocked { what: FILES, at: "/copy/a".into(), error: "permission denied".into(), git_ended: None })
+            .blocked()
+            .unwrap()
+            .said;
+        assert_eq!(unreadable, "没能核对这一份里的每个文件，读不了 /copy/a。核对不了就不删，请先让它能读");
+    }
 }

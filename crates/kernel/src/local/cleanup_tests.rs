@@ -849,3 +849,106 @@ async fn without_notes_nothing_is_deleted() {
     assert!(matches!(outcome, Outcome::Held(why) if why.said == "记不下"));
     assert!(tree(&copy) == before && place.notes().moved.is_empty() && place.notes().cleared.is_empty());
 }
+
+// When Git gives no answer at all (timed out, stopped, could not start), the pre-deletion check says so and blocks
+// deletion instead of treating the copy as empty or broken.
+#[tokio::test]
+async fn a_silent_git_blocks_deletion_and_never_calls_a_copy_empty() {
+    use crate::local::mirror::MirrorError;
+    use crate::process::pretend::{End, in_dir, pretend};
+
+    let place = Place::new("git-silent");
+    let copy = place.copy(ID).await;
+    let before = tree(&copy);
+
+    for (end, expected_word, expected_tail, forbidden) in [
+        (End::TimedOut, "git 没有及时回应", "请稍后再试", &["没有找到", "装好", "安装", "下载"][..]),
+        (End::Stopped, "程序正在退出，没有等到 git 的结果", "请稍后再试", &["没有找到", "装好", "安装", "下载"][..]),
+        (End::NotFound, "电脑上没有找到 git", "请先在这台电脑上装好 git 后再试", &["请稍后再试"][..]),
+        (End::NotStarted, "git 没能正常运行", "请先检查 git 能不能正常运行后再试", &["请稍后再试", "没有找到", "装好", "安装", "下载"][..]),
+        (End::Killed, "git 没能正常运行", "请先检查 git 能不能正常运行后再试", &["请稍后再试", "没有找到", "装好", "安装", "下载"][..]),
+        (
+            End::Unreadable,
+            "没能确认 git 在不在",
+            "请先检查 git 能不能正常运行后再试",
+            &["请稍后再试", "没有找到", "装好", "安装", "下载"][..],
+        ),
+    ] {
+        let silence = pretend(end, in_dir(&place.local(), &[]));
+        let check = place.look(ID).await;
+        assert!(kinds(&check).contains(&"unknown"), "{end:?}: {check:?}");
+        assert!(check.about().iter().all(|said| !said.contains("没有查到")), "{end:?}: {:?}", check.about());
+        let why = check.blocked().expect("silent git must block deletion");
+        assert!(
+            why.said.contains("核对不了就不删") && why.said.contains(expected_word) && why.said.contains(expected_tail),
+            "{end:?}: {why:?}"
+        );
+        for bad in forbidden {
+            assert!(!why.said.contains(bad), "{end:?}: must not say {bad:?} in {:?}", why.said);
+        }
+
+        let outcome = place.agree(ID, delete).await;
+        assert!(
+            matches!(
+                outcome,
+                Outcome::Held(ref held)
+                    if held.said.contains("核对不了就不删")
+                        && held.said.contains(expected_word)
+                        && held.said.contains(expected_tail)
+            ),
+            "{end:?}"
+        );
+        assert!(tree(&copy) == before, "{end:?}: nothing may be deleted or moved");
+        assert!(silence.hits() > 0, "{end:?}");
+    }
+
+    // Also on the `aside` path: `unmerged::tree` keeps Git's silence as `MirrorError::GitSilent`, never `MirrorError::Git`.
+    let silence = pretend(End::TimedOut, in_dir(&place.local(), &["ls-tree"]));
+    let err = unmerged::tree(&copy.join("mirror/.git"), unmerged::BASE).await.unwrap_err().into_mirror_error();
+    assert!(matches!(err, MirrorError::GitSilent { .. }), "expected GitSilent, got {err:?}");
+    assert_eq!(silence.hits(), 1);
+}
+
+// Only one subcommand in `unmerged::look` goes silent while every other git command (including `ls-tree`) answers:
+// deletion is still blocked. By contrast, a non-zero exit from the same subcommand leaves the user free to confirm.
+#[tokio::test]
+async fn a_single_silent_subcommand_blocks_deletion_while_exit_error_does_not() {
+    use crate::process::pretend::{End, in_dir, pretend};
+
+    let commands = ["rev-parse", "for-each-ref", "fsck", "diff-index"];
+    let place = Place::new("git-silent-one");
+    let copy = place.copy(ID).await;
+    let before = tree(&copy);
+
+    for cmd in commands {
+        for (end, expected_word) in [(End::TimedOut, "git 没有及时回应"), (End::NotStarted, "git 没能正常运行")] {
+            let silence = pretend(end, in_dir(&place.local(), &[cmd]));
+            let check = place.look(ID).await;
+            assert!(kinds(&check).contains(&"unknown"), "{cmd} {end:?}: {check:?}");
+            assert!(check.about().iter().all(|said| !said.contains("没有查到")), "{cmd} {end:?}: {:?}", check.about());
+            let why = check.blocked().expect("single silent git subcommand must block deletion");
+            assert!(why.said.contains("核对不了就不删") && why.said.contains(expected_word), "{cmd} {end:?}: {why:?}");
+
+            let outcome = place.agree(ID, delete).await;
+            assert!(
+                matches!(outcome, Outcome::Held(ref held) if held.said.contains("核对不了就不删") && held.said.contains(expected_word)),
+                "{cmd} {end:?}: expected Held"
+            );
+            assert!(tree(&copy) == before, "{cmd} {end:?}: copy must remain untouched");
+            assert!(silence.hits() > 0, "{cmd} {end:?}: rule was never hit");
+        }
+    }
+
+    // Control: the same subcommand exiting non-zero is a damaged repository, not a silent git — deletion is not blocked.
+    for cmd in commands {
+        let place = Place::new(&format!("git-exit-{cmd}"));
+        let copy = place.copy(ID).await;
+        let failed = pretend(End::Exited(1), in_dir(&place.local(), &[cmd]));
+        let check = place.look(ID).await;
+        assert!(kinds(&check).contains(&"unknown"), "{cmd}: {check:?}");
+        assert!(check.blocked().is_none(), "{cmd}: exit 1 must not block deletion: {:?}", check.blocked());
+        assert!(matches!(place.agree(ID, delete).await, Outcome::Gone), "{cmd}: confirmed deletion must proceed");
+        assert!(!there(&copy), "{cmd}: copy should be gone");
+        assert!(failed.hits() > 0, "{cmd}: control rule was never hit");
+    }
+}

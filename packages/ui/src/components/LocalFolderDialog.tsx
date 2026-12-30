@@ -4,7 +4,7 @@ import type { LocalProject, LocalProjectDetail, LocalProjectReport, UpdateLocalP
 import { explainAny } from '../api/errors.ts';
 import { useLocalFolders } from '../localFolder';
 import {
-  ASK_TITLE, CONSENT_BELOW, CONSENT_TITLE, CONSENT_UNREAD, FOLDER_BACK_TEXT, OLD_CONTENT_HINT, OLD_CONTENT_LINES, OLD_CONTENT_TITLE, REMOVE_LINES, REMOVE_TITLE, SINGLE_FILE_CEILING, STOPPED_TEXT, askLines, awayLabel, awayState, awayText, canRaiseLimit, consentLines, countText, folderAwayText, folderName, folderStep, ignoreRuleFor, ignoredSection, leftAfter, leftOutSections,
+  ASK_TITLE, CONSENT_BELOW, CONSENT_TITLE, CONSENT_UNREAD, FOLDER_BACK_TEXT, GIT_SILENT_TITLE, OLD_CONTENT_HINT, OLD_CONTENT_LINES, OLD_CONTENT_TITLE, REMOVE_LINES, REMOVE_TITLE, SINGLE_FILE_CEILING, STOPPED_TEXT, askLines, awayLabel, awayState, awayText, canRaiseLimit, consentLines, countText, folderAwayText, folderName, folderStep, gitSilentLines, ignoreRuleFor, ignoredSection, leftAfter, leftOutSections,
   listNote, mayHaveOldContent, noteLines, phaseText, problemText, progressShare, progressText, remainingText, reportChange, ruleText, setAsideText, shownPath, sizeText, skippedNames, summaryText, tooLargeText, volumeWarnings, wholePath,
   type FolderStep,
 } from '../localFolder/model.ts';
@@ -27,6 +27,7 @@ const BOX = 'mt-[3px] h-3.5 w-3.5 shrink-0 cursor-pointer accent-[var(--ao-accen
 const TITLES: Record<Exclude<FolderStep, 'noGit'>, string> = {
   checking: '正在看这个文件夹…',
   unsupported: '这个文件夹不能当项目',
+  gitSilent: GIT_SILENT_TITLE,
   consent: CONSENT_TITLE,
   running: '正在读取这个文件夹',
   ask: ASK_TITLE,
@@ -245,6 +246,14 @@ function FolderPanel({ titleId, title }: { titleId: string; title: RefObject<HTM
         {step === 'noGit' && (
           <GitInstallGuide system={system} foundVersion={gitVersion} checking={busy} onRecheck={() => void act().recheck()} />
         )}
+        {step === 'gitSilent' && flow.inspection && (
+          <div data-testid="git-silent" className="flex items-start gap-2">
+            <CircleHelp className="w-4 h-4 mt-0.5 shrink-0 text-ao-muted" aria-hidden="true" />
+            <div className="min-w-0 space-y-2">
+              {gitSilentLines(flow.inspection).map(line => <p key={line} className="text-ao-body text-ao-secondary break-words">{line}</p>)}
+            </div>
+          </div>
+        )}
         {consent && <Lines lines={consent} />}
         {!asksRemoval && deleting && <CopyProgress step={copyStep} />}
         {step === 'running' && !deleting && project && (
@@ -324,6 +333,7 @@ function FolderPanel({ titleId, title }: { titleId: string; title: RefObject<HTM
         {settled && goneText && isElectronDesktop() && <button type="button" data-testid="local-folder-elsewhere" className={PLAIN} disabled={busy} onClick={() => void pickNew()}>重新指定位置</button>}
         {project?.hasCopy && step === 'ask' && <button type="button" className={PLAIN} disabled={busy} onClick={() => void act().keepOld()}>先不刷新</button>}
         {step === 'checking' && failure && <button type="button" className={PRIMARY} disabled={busy} onClick={() => void act().recheck()}>再试一次</button>}
+        {step === 'gitSilent' && <button type="button" data-testid="git-ask-again" className={PRIMARY} disabled={busy} onClick={() => void act().recheck()}>{busy ? '正在检测…' : '再试一次'}</button>}
         {step === 'consent' && <button type="button" data-testid="local-folder-agree" className={PRIMARY} disabled={busy || !seen} aria-describedby={seen ? undefined : whyOff} onClick={() => void act().agree()}>开始导入</button>}
         {step === 'running' && !deleting && <button type="button" data-testid="local-folder-cancel" className={PLAIN} disabled={busy} onClick={() => void act().cancel()}>{project?.hasCopy ? '取消这次读取' : '取消导入'}</button>}
         {step === 'ask' && (skipChange

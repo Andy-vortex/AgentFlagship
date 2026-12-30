@@ -36,7 +36,7 @@ const ACTIONS = [
   { file: 'local/unmerged.rs', has: 'worktree::git_fed(', why: 'what a copy has that is nowhere else: anything but 0 and no complaint counts as something and is told as "could not be found out"' },
   { file: 'local/unmerged.rs', has: '.printed_in_peace()', why: 'as above: a complaint beside the answer makes it none' },
   { file: 'local/tidy.rs', has: 'worktree::git_limited(', why: 'packs the objects of a copy; without an answer it is left for the next time' },
-  { file: 'orchestrator/coverage.rs', has: 'process::git::spec(', why: 'the bytes of a difference: anything but exit 0 is `None`, and an unread difference never authorizes a merge' },
+  { file: 'orchestrator/coverage.rs', has: 'process::git::spec(', why: 'the bytes of a difference: anything but exit 0 is an error that says how it ended, and an unread difference never authorizes a merge' },
   { file: 'orchestrator/preflight.rs', has: 'process::git::spec(', why: 'clones the candidate for its dependencies; a failure stops the preparation' },
 ];
 
@@ -54,7 +54,6 @@ const CODES = [
 
 /** Places that go on without an answer. Each says why nothing false is concluded. */
 const LOOSE = [
-  { file: 'orchestrator/coverage.rs', has: '.sizes(', why: 'the inventory stays unreadable, which never authorizes a merge' },
   { file: 'orchestrator/delivery.rs', has: 'Err(GitError::NoAnswer(_)) => return Target::Unknown', why: '"not known" is what is shown' },
   { file: 'orchestrator/delivery.rs', has: 'Err(_) => return Target::Unknown', why: '`holds` has no other error than no answer, and "not known" is what is shown' },
   { file: 'orchestrator/git_landing.rs', has: 'paths_now(answers', why: 'only a remark beside "merged": without an answer it is left out, and nothing is said in its place' },

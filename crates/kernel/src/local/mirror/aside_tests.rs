@@ -316,10 +316,46 @@ async fn a_list_that_did_not_come_is_not_an_empty_one() {
     put(&mirror, "草稿.txt", b"x");
     put(&user, "a.txt", b"new");
     let silent = staged::stage(staged::end("killed"), staged::asked_in(&mirror, &["status"]));
-    assert!(matches!(sync_plain(&area, &ScanOptions::v1(), &Native).await, Err(MirrorError::Git(_))));
-    assert!(matches!(clear_the_way(&area, &mirror, "HEAD", &Native, Known::Nothing).await, Err(MirrorError::Git(_))));
+    assert!(matches!(sync_plain(&area, &ScanOptions::v1(), &Native).await, Err(MirrorError::GitSilent { .. })));
+    assert!(matches!(clear_the_way(&area, &mirror, "HEAD", &Native, Known::Nothing).await, Err(MirrorError::GitSilent { .. })));
     assert_eq!(fs::read(mirror.join("草稿.txt")).unwrap(), b"x");
     drop(silent);
     sync_plain(&area, &ScanOptions::v1(), &Native).await.unwrap();
     assert_eq!(aside(&area), owned(&[("草稿.txt", "x")]));
+}
+
+// D1: `git status` answers, then `ls-tree` for the base commit goes silent: nothing is cleared or moved aside,
+// and the error stays `GitSilent`. When `ls-tree` exits non-zero instead, it is `MirrorError::Git`.
+#[tokio::test]
+async fn a_silent_ls_tree_in_clear_the_way_is_git_silent_and_keeps_files_untouched() {
+    use crate::process::pretend::{End, in_dir, pretend};
+
+    let (user, _data, area, mirror) = imported("aside-ls-tree-silent").await;
+    put(&mirror, "草稿.txt", b"only-here");
+    put(&user, "a.txt", b"new");
+
+    for end in [End::TimedOut, End::Killed] {
+        let silence = pretend(end, in_dir(&mirror, &["ls-tree"]));
+        let cleared = clear_the_way(&area, &mirror, "HEAD", &Native, Known::Nothing).await;
+        assert!(matches!(cleared, Err(MirrorError::GitSilent { .. })), "{end:?}: {cleared:?}");
+        let synced = sync_plain(&area, &ScanOptions::v1(), &Native).await;
+        assert!(matches!(synced, Err(MirrorError::GitSilent { .. })), "{end:?}: {synced:?}");
+        assert_eq!(fs::read(mirror.join("草稿.txt")).unwrap(), b"only-here", "{end:?}");
+        assert_eq!(aside(&area), Vec::new(), "{end:?}: nothing may be moved aside");
+        assert!(silence.hits() >= 2, "{end:?}: expected ls-tree to be hit twice, got {}", silence.hits());
+    }
+
+    // Control: non-zero exit from `ls-tree` maps to `MirrorError::Git`, still without touching the copy's files.
+    let failed = pretend(End::Exited(1), in_dir(&mirror, &["ls-tree"]));
+    let cleared = clear_the_way(&area, &mirror, "HEAD", &Native, Known::Nothing).await;
+    assert!(matches!(cleared, Err(MirrorError::Git(_))), "exit 1: {cleared:?}");
+    let synced = sync_plain(&area, &ScanOptions::v1(), &Native).await;
+    assert!(matches!(synced, Err(MirrorError::Git(_))), "exit 1: {synced:?}");
+    assert_eq!(fs::read(mirror.join("草稿.txt")).unwrap(), b"only-here");
+    assert_eq!(aside(&area), Vec::new());
+    assert!(failed.hits() >= 2, "expected control ls-tree to be hit twice, got {}", failed.hits());
+    drop(failed);
+
+    sync_plain(&area, &ScanOptions::v1(), &Native).await.unwrap();
+    assert_eq!(aside(&area), owned(&[("草稿.txt", "only-here")]));
 }

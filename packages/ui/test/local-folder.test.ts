@@ -36,14 +36,17 @@ function report(over: Partial<LocalProjectReport['leftOut']> = {}): LocalProject
   };
 }
 const inspection = (over: Partial<LocalFolderInspection> = {}): LocalFolderInspection => ({
-  kind: 'localFolder', reason: null, gitAvailable: true, gitState: 'ready', gitVersion: '2.47.0', project: null, dataDir: 'C:\\data',
+  kind: 'localFolder', reason: null, gitAvailable: true, gitState: 'ready', gitVersion: '2.47.0', gitReason: null, project: null, dataDir: 'C:\\data',
   volume: { fileSystem: null, writeBack: 'unknown', freeBytes: null, neededBytes: null, enough: null }, ...over,
 });
 
 test('every state of a folder has its own step', () => {
   assert.equal(folderStep(null, null), 'checking');
   assert.equal(folderStep(inspection({ kind: 'unsupported', reason: 'x', gitAvailable: false }), null), 'unsupported');
-  assert.equal(folderStep(inspection({ gitAvailable: false }), null), 'noGit');
+  assert.equal(folderStep(inspection({ gitAvailable: false, gitState: 'missing', gitVersion: null }), null), 'noGit');
+  assert.equal(folderStep(inspection({ gitAvailable: false, gitState: 'tooOld', gitVersion: '2.17.1' }), null), 'noGit');
+  // Not known to be missing: nobody is told to install it.
+  assert.equal(folderStep(inspection({ gitAvailable: false, gitState: 'noAnswer', gitVersion: null }), null), 'gitSilent');
   assert.equal(folderStep(inspection(), null), 'consent');
   assert.equal(folderStep(inspection(), running()), 'running');
   assert.equal(folderStep(inspection(), project({ status: 'NEEDS_APPROVAL', hasCopy: false, ask: { id: 'q', files: 1, bytes: 1 } })), 'ask');

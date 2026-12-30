@@ -1148,3 +1148,44 @@ async fn a_broken_mirror_git_never_lets_sync_reach_the_repository_around_it() {
         assert_eq!(snapshot(&user, true), before, "{case}");
     }
 }
+
+// How long an import, a sync and a look at the copy may wait for git: the user waits as long. Longer is a decision.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_time_git_is_given_on_the_copy() {
+    use crate::process::pretend::{End, in_dir, pretend};
+    let (user, _data, area) = setup("time-limits");
+    put(&user, "a.txt", b"a");
+    area.prepare().unwrap();
+    type Limits = Vec<(String, Option<Duration>)>;
+    let seen = std::sync::Arc::new(std::sync::Mutex::new(Limits::new()));
+    let (here, list) = (in_dir(&area.base, &[]), seen.clone());
+    // Answers for nothing: it only looks at what is started.
+    let _watch = pretend(End::TimedOut, move |s| {
+        if here(s) {
+            let known = ["init", "config", "rev-parse", "add", "commit", "status", "ls-files", "diff", "cat-file"];
+            let name = s.args.iter().find(|a| known.contains(&a.as_str())).cloned().unwrap_or_else(|| s.args.join(" "));
+            list.lock().unwrap().push((name, s.time_limit));
+        }
+        false
+    });
+    let check = |work: &str, long: u64, some: &[&str]| {
+        let seen = std::mem::take(&mut *seen.lock().unwrap());
+        for name in some {
+            assert!(seen.iter().any(|(n, _)| n == name), "{work}: no {name} in {seen:?}");
+        }
+        for (name, limit) in seen {
+            let want = if ["init", "config", "rev-parse"].contains(&name.as_str()) { 60 } else { long };
+            assert_eq!(limit, Some(Duration::from_secs(want)), "{work}: git {name}");
+        }
+    };
+    import_plain(&area, &ScanOptions::v1(), &Native).await.unwrap();
+    check("import", 30 * 60, &["init", "config", "add", "commit", "status"]);
+    let from = head(&area.mirror()).await.unwrap();
+    put(&user, "a.txt", b"second");
+    sync_plain(&area, &ScanOptions::v1(), &Native).await.unwrap();
+    check("sync", 5 * 60, &["add", "commit", "status"]);
+    let to = head(&area.mirror()).await.unwrap();
+    let blobs = out::changes(&area.mirror(), &from, &to).await.unwrap().into_iter().filter_map(|c| c.after.map(|(_, b)| b)).collect();
+    out::export(&area, &blobs).await.unwrap();
+    check("read", 5 * 60, &["diff", "cat-file"]);
+}

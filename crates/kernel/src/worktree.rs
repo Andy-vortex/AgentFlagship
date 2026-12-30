@@ -292,6 +292,10 @@ async fn run_git(cwd: &Path, args: &[&str], limit: Duration, env: Env, input: Op
 }
 
 async fn feed(spec: Spec, input: &[u8]) -> Git {
+    #[cfg(test)]
+    if let Some(end) = process::pretend::ending(&spec) {
+        return end.map_or_else(|error| Git::not_started(&error), |done| Git::of(&done));
+    }
     // Without its sink: kept in the note, that would hold back whoever waits for the end of the output.
     #[cfg(test)]
     let noted = (spec.clone().output(Output::Capture(GIT_OUTPUT_BYTES)), std::time::Instant::now());

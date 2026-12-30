@@ -160,7 +160,7 @@ async fn git_fed(repo: &Path, args: &[&str], input: &[u8], sink: Option<ByteSink
     let mut argv: Vec<&str> = vec!["--no-replace-objects", &git_dir, &work_tree];
     argv.extend_from_slice(args);
     let out = worktree::git_fed(repo, &argv, SYNC_GIT_LIMIT, IDENTITY_ENV, input, sink).await;
-    out.printed().map_err(|why| MirrorError::Git(format!("git {}: {}", args[0], why.in_full())))
+    out.printed().map_err(|why| MirrorError::of_git(args[0], why))
 }
 
 pub fn drop_export(area: &Area) -> Result<(), MirrorError> {

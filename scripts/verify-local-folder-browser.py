@@ -459,7 +459,7 @@ with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_
         gib = 1 << 30
         where = 'D:\\我的资料\\2026 年活动策划与素材整理（含历年照片、合同扫描件和往来邮件备份）'
         volume = dict(fileSystem='NTFS', writeBack='yes', freeBytes=120 * gib, neededBytes=None, enough=None)
-        look = dict(kind='localFolder', reason=None, gitAvailable=True, gitVersion='2.47.0', project=None,
+        look = dict(kind='localFolder', reason=None, gitAvailable=True, gitState='ready', gitVersion='2.47.0', gitReason=None, project=None,
                     dataDir='C:\\Users\\me\\.agenthub', volume=volume)
         base = dict(id='0123456789ab', path=where, status='READY', hasCopy=True, problem=None, progress=None, ask=None, ignore=[], include=[],
                     disabledRules=[], singleFileBytes=50 << 20, lastSyncAt=1, createdAt=1)
@@ -493,8 +493,9 @@ with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_
         aside = dict(path=place + '\\set-aside\\20261228-070000-1a2b', files=7, names=['草稿.txt', '章节/一.md', '说明.txt'])
         # name: (step, inspection, project, report, volume[, folder[, set aside]])
         states = {
-            'no-git': ('noGit', dict(gitAvailable=False, gitVersion=None), None, None, None),
-            'old-git': ('noGit', dict(gitAvailable=False, gitVersion='2.17.1'), None, None, None),
+            'no-git': ('noGit', dict(gitAvailable=False, gitState='missing', gitVersion=None), None, None, None),
+            'old-git': ('noGit', dict(gitAvailable=False, gitState='tooOld', gitVersion='2.17.1'), None, None, None),
+            'silent-git': ('gitSilent', dict(gitAvailable=False, gitState='noAnswer', gitVersion=None, gitReason='Git 没有在 8 秒内回应，可能是电脑正忙'), None, None, None),
             'unsupported': ('unsupported', dict(kind='unsupported', reason='不能把本程序的数据目录（或包含它的文件夹）当作项目'), None, None, None),
             'consent': ('consent', {}, None, None, None),
             'consent-usb': ('consent', dict(volume={**volume, 'fileSystem': 'exFAT', 'writeBack': 'no', 'freeBytes': 3 * gib}), None, None, None),
@@ -613,6 +614,10 @@ with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_
                     if state[0] == 'noGit':
                         expect(page.get_by_test_id('git-install-guide')).to_be_visible()
                         expect(page.get_by_test_id('git-recheck')).to_be_enabled()
+                    if state[0] == 'gitSilent':
+                        expect(body).to_contain_text('Git 没有在 8 秒内回应，可能是电脑正忙。')
+                        expect(page.get_by_test_id('git-install-guide')).to_have_count(0)
+                        expect(page.get_by_test_id('git-ask-again')).to_be_enabled()
                     if name == 'report-full':
                         named = page.get_by_test_id('local-ignored-folders')
                         named.locator('summary').click()

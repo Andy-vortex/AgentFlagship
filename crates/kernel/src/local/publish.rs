@@ -304,7 +304,10 @@ pub(super) fn forward(journal: &journal::Journal) -> bool {
 }
 
 fn told(error: MirrorError) -> String {
-    format!("程序里保存的那一份出了问题：{error}。")
+    match error {
+        MirrorError::GitSilent { silent, .. } => format!("{silent}，没能读到程序里保存的那一份，请再试一次。"),
+        error => format!("程序里保存的那一份出了问题：{error}。"),
+    }
 }
 
 pub(super) fn text<'a>(value: &'a Value, key: &str) -> &'a str {
