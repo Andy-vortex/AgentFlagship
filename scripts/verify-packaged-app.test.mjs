@@ -1204,6 +1204,202 @@ test('verifyPackagedApp: 文档就位但没有 app-shell 或 preload 桥接，�
   }
 });
 
+test('verifyPackagedApp: Target.getTargets 不回时失败信息与摘要带上步骤名、耗时、成功次数、目标列表与输出末尾', async () => {
+  const secretToken = 'SecretTokenValue12345678';
+  let getTargetsCalls = 0;
+  const { error, summary } = await runWithPage(async (method, _params, timeoutMs, next) => {
+    if (method === 'Target.getTargets') {
+      getTargetsCalls += 1;
+      if (getTargetsCalls <= 2) {
+        return {
+          targetInfos: [
+            { targetId: 't-blank', type: 'page', url: 'about:blank' },
+            { targetId: 't-sw', type: 'service_worker', url: `http://127.0.0.1:3001/sw.js?token=${secretToken}` },
+          ],
+        };
+      }
+      throw new Error(`CDP 调用 ${method} 超时（${timeoutMs} ms）`);
+    }
+    return next();
+  });
+
+  const msg = error?.message ?? '通过了';
+  assert.match(msg, /步骤 \[assert-page-target\] CDP 调用 Target\.getTargets 超时（5000 ms）/);
+  assert.match(msg, /耗时: \d+ ms（调试端口=\d+ ms, 连上=\d+ ms, 页面目标=没走到, 文档就位=没走到, 界面壳=没走到, 首屏就绪=没走到）/);
+  assert.match(msg, /Target\.getTargets: 成功 2 次，最后一次成功距失败 \d+ ms，最后一次目标 page:about:blank, service_worker:http:\/\/127\.0\.0\.1:3001\/sw\.js\?token=\[REDACTED\]/);
+  assert.match(msg, /--- app output \(sanitized\) ---[\s\S]*fake app line/);
+  assert.ok(!msg.includes(secretToken), '失败信息不应泄露目标 URL 中的令牌');
+
+  assert.equal(summary.ok, false);
+  assert.equal(summary.step, 'assert-page-target');
+  assert.equal(typeof summary.elapsedMs, 'number');
+  assert.match(summary.error, /步骤 \[assert-page-target\] CDP 调用 Target\.getTargets 超时（5000 ms）/);
+  assert.match(summary.error, /Target\.getTargets: 成功 2 次/);
+  assert.match(summary.error, /fake app line/);
+  assert.ok(!summary.error.includes(secretToken), 'summary.error 不应泄露目标 URL 中的令牌');
+  assert.equal(summary.diagnostics?.step, 'assert-page-target');
+  assert.equal(typeof summary.diagnostics?.elapsedMs, 'number');
+  assert.equal(typeof summary.diagnostics?.stages?.devToolsMs, 'number');
+  assert.equal(typeof summary.diagnostics?.stages?.connectMs, 'number');
+  assert.equal(summary.diagnostics?.stages?.pageMs, null);
+  assert.equal(summary.diagnostics?.stages?.documentMs, null);
+  assert.equal(summary.diagnostics?.stages?.shellMs, null);
+  assert.equal(summary.diagnostics?.stages?.connectedMs, null);
+  assert.equal(summary.diagnostics?.targetGetTargets?.okCount, 2);
+  assert.equal(typeof summary.diagnostics?.targetGetTargets?.lastOkAgoMs, 'number');
+  assert.deepEqual(summary.diagnostics?.targetGetTargets?.lastTargets, [
+    { type: 'page', url: 'about:blank' },
+    { type: 'service_worker', url: 'http://127.0.0.1:3001/sw.js?token=[REDACTED]' },
+  ]);
+  assert.ok(summary.diagnostics?.appOutputTail?.some((line) => line.includes('fake app line')));
+});
+
+test('verifyPackagedApp: 失败时带上隔离日志末尾（最多 40 行、脱敏、超长行截断）并写入摘要 diagnostics', async () => {
+  const root = makeTempDir('af-app-logtails-');
+  const logDir = path.join(root, 'logs');
+  const secretToken = 'MainLogSecretToken987654321';
+  const longLine = `LONG_PREFIX_${'x'.repeat(450)}_END`;
+  const fakeAppScript = `
+    const fs = require('node:fs');
+    const path = require('node:path');
+    const home = process.env.HOME || process.env.USERPROFILE;
+    const logsDir = path.join(home, '.agenthub', 'logs');
+    fs.mkdirSync(logsDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(logsDir, 'desktop-main.log'),
+      '[BOOT] load http://127.0.0.1:3001/?token=${secretToken}\\n' + ${JSON.stringify(longLine)} + '\\n',
+    );
+    const kernelLines = Array.from({ length: 55 }, (_, i) => 'desktop-kernel-line-' + String(i + 1).padStart(2, '0'));
+    fs.writeFileSync(path.join(logsDir, 'desktop-kernel.log'), kernelLines.join('\\n') + '\\n');
+    fs.writeFileSync(path.join(logsDir, 'kernel.log'), '{"message":"kernel-log-tail-line"}\\n');
+    const userDataArg = process.argv.find((a) => a.startsWith('--user-data-dir='));
+    const userDataDir = userDataArg.slice('--user-data-dir='.length);
+    fs.writeFileSync(path.join(userDataDir, 'DevToolsActivePort'), '45678\\n/devtools/browser/fake-guid\\n');
+    setInterval(() => {}, 1000);
+  `;
+
+  try {
+    let err;
+    try {
+      await verifyPackagedApp(root, {
+        totalTimeoutMs: 10_000,
+        logDir,
+        spawnPlan: ({ args, env }) => ({
+          command: process.execPath,
+          args: ['-e', fakeAppScript, '--', ...args],
+          env,
+          cwd: root,
+        }),
+        createCdp: () => ({
+          async open() {},
+          async send(method, _params, _sessionId, timeoutMs) {
+            if (method === 'Target.getTargets') throw new Error(`CDP 调用 ${method} 超时（${timeoutMs} ms）`);
+            return {};
+          },
+          close() {},
+        }),
+      });
+    } catch (e) {
+      err = e;
+    }
+
+    assert.ok(err, '应失败');
+    const msg = err.message;
+    const diagIdx = msg.indexOf('--- failure diagnostics ---');
+    const mainIdx = msg.indexOf('--- desktop-main.log (tail, sanitized) ---');
+    const dkIdx = msg.indexOf('--- desktop-kernel.log (tail, sanitized) ---');
+    const kIdx = msg.indexOf('--- kernel.log (tail, sanitized) ---');
+    assert.ok(diagIdx > 0 && mainIdx > diagIdx && dkIdx > mainIdx && kIdx > dkIdx, msg);
+
+    assert.ok(msg.includes('[BOOT] load http://127.0.0.1:3001/?token=[REDACTED]'), msg);
+    assert.ok(!msg.includes(secretToken), '失败信息不应泄露 desktop-main.log 中的令牌');
+    assert.ok(msg.includes('LONG_PREFIX_') && msg.includes('...(已截断)') && !msg.includes('_END'), '超长行应被截断并标出');
+    assert.ok(msg.includes('desktop-kernel-line-16') && msg.includes('desktop-kernel-line-55'), '应包含最后 40 行');
+    assert.ok(!msg.includes('desktop-kernel-line-15') && !msg.includes('desktop-kernel-line-01'), '不应包含倒数第 41 行之前的内容');
+    assert.ok(msg.includes('kernel-log-tail-line'), '同列表中的 kernel.log 也应带上末尾');
+
+    const summary = JSON.parse(fs.readFileSync(path.join(logDir, 'smoke-summary.json'), 'utf8'));
+    assert.equal(summary.ok, false);
+    assert.ok(!summary.error.includes(secretToken), 'summary.error 不应泄露令牌');
+    const mainDiag = summary.diagnostics?.appLogs?.['desktop-main.log'];
+    const dkDiag = summary.diagnostics?.appLogs?.['desktop-kernel.log'];
+    const kDiag = summary.diagnostics?.appLogs?.['kernel.log'];
+    assert.equal(mainDiag?.status, 'ok');
+    assert.equal(mainDiag?.lines?.[0], '[BOOT] load http://127.0.0.1:3001/?token=[REDACTED]');
+    assert.ok(mainDiag?.lines?.[1]?.length <= 400 && mainDiag?.lines?.[1]?.endsWith('...(已截断)'));
+    assert.equal(dkDiag?.status, 'ok');
+    assert.equal(dkDiag?.lines?.length, 40);
+    assert.equal(dkDiag?.lines?.[0], 'desktop-kernel-line-16');
+    assert.equal(dkDiag?.lines?.[39], 'desktop-kernel-line-55');
+    assert.equal(kDiag?.status, 'ok');
+    assert.deepEqual(kDiag?.lines, ['{"message":"kernel-log-tail-line"}']);
+  } finally {
+    cleanupDir(root);
+  }
+});
+
+test('verifyPackagedApp: 失败时隔离日志不存在写明没有、读不了写原因，且原失败原因仍在最前面', async () => {
+  const root = makeTempDir('af-app-logmissing-');
+  const logDir = path.join(root, 'logs');
+  const fakeAppScript = `
+    const fs = require('node:fs');
+    const path = require('node:path');
+    const home = process.env.HOME || process.env.USERPROFILE;
+    const logsDir = path.join(home, '.agenthub', 'logs');
+    fs.mkdirSync(path.join(logsDir, 'kernel.log'), { recursive: true });
+    const userDataArg = process.argv.find((a) => a.startsWith('--user-data-dir='));
+    const userDataDir = userDataArg.slice('--user-data-dir='.length);
+    fs.writeFileSync(path.join(userDataDir, 'DevToolsActivePort'), '45678\\n/devtools/browser/fake-guid\\n');
+    setInterval(() => {}, 1000);
+  `;
+
+  try {
+    let err;
+    try {
+      await verifyPackagedApp(root, {
+        totalTimeoutMs: 10_000,
+        logDir,
+        spawnPlan: ({ args, env }) => ({
+          command: process.execPath,
+          args: ['-e', fakeAppScript, '--', ...args],
+          env,
+          cwd: root,
+        }),
+        createCdp: () => ({
+          async open() {},
+          async send(method, _params, _sessionId, timeoutMs) {
+            if (method === 'Target.getTargets') throw new Error(`CDP 调用 ${method} 超时（${timeoutMs} ms）`);
+            return {};
+          },
+          close() {},
+        }),
+      });
+    } catch (e) {
+      err = e;
+    }
+
+    assert.ok(err, '应失败');
+    assert.ok(
+      err.message.startsWith('步骤 [assert-page-target] CDP 调用 Target.getTargets 超时（5000 ms）'),
+      `原失败原因应在最前面: ${err.message}`,
+    );
+    assert.match(err.message, /--- desktop-main\.log \(tail, sanitized\) ---\n没有这个文件/);
+    assert.match(err.message, /--- desktop-kernel\.log \(tail, sanitized\) ---\n没有这个文件/);
+    assert.match(err.message, /--- kernel\.log \(tail, sanitized\) ---\n读取失败:/);
+
+    const summary = JSON.parse(fs.readFileSync(path.join(logDir, 'smoke-summary.json'), 'utf8'));
+    assert.equal(summary.ok, false);
+    assert.equal(summary.diagnostics?.appLogs?.['desktop-main.log']?.status, 'missing');
+    assert.equal(summary.diagnostics?.appLogs?.['desktop-main.log']?.reason, '没有这个文件');
+    assert.equal(summary.diagnostics?.appLogs?.['desktop-kernel.log']?.status, 'missing');
+    assert.equal(summary.diagnostics?.appLogs?.['desktop-kernel.log']?.reason, '没有这个文件');
+    assert.equal(summary.diagnostics?.appLogs?.['kernel.log']?.status, 'error');
+    assert.match(summary.diagnostics?.appLogs?.['kernel.log']?.reason ?? '', /^读取失败:/);
+  } finally {
+    cleanupDir(root);
+  }
+});
+
 // scripts/app-measure.mjs: the measurements the smoke test prints. None of them decides the result.
 const logLine = (time, pid, scope) => `[2026-12-20T10:00:${time}Z] [pid:${pid}] [INFO] [${scope}] x`;
 
