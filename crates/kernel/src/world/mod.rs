@@ -22,9 +22,7 @@ use serde_json::json;
 use crate::error::{ApiError, ApiResult};
 use crate::logging;
 
-// Every part is wired: what nobody calls is a warning here as anywhere else. Two still hold helpers only their own tests
-// use (catalog: `is_purchasable`, `apparel_slot`, `version`; validate: `APPAREL_SLOTS`, `is_apparel_slot`).
-#[allow(dead_code)]
+// Every part is wired: what nobody calls is a warning here as anywhere else.
 pub mod catalog;
 pub mod equip;
 pub mod events;
@@ -39,7 +37,6 @@ pub mod profile;
 pub mod purchase;
 pub mod recheck;
 pub mod routes;
-#[allow(dead_code)]
 pub mod validate;
 
 /// What the last start-up check (`startup`) found, which decides whether money may move.

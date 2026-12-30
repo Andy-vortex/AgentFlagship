@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import type { Office3DDiyConfig, Office3DDiyItem } from '@agent-office/shared';
 import {
-  ACCESSORY_MODELS, FURNITURE_MODELS, ITEM_PREFIX, OPTIONAL_PIECES, STAGED_FURNITURE_MODELS, STORAGE_OFFSET,
+  ACCESSORY_MODELS, FURNITURE_MODELS, ITEM_PREFIX, OPTIONAL_PIECES, STORAGE_OFFSET,
   activePieces, isAllowedModelPath, isAllowedResourceUrl, normalizeConfig, readArrangement, withLighting, withPiece,
 } from '../../src/office3d/logic/furniture.ts';
 import { planRoom } from '../../src/office3d/logic/layout.ts';
@@ -194,7 +194,6 @@ const actualAssets = assets.readAssetFacts();
 const registry = {
   models: new Set<string>([
     ...Object.values(FURNITURE_MODELS),
-    ...Object.values(STAGED_FURNITURE_MODELS),
     ...CHARACTER_MODELS,
     ...STAGED_CHARACTER_MODELS,
     ...ACCESSORY_MODELS,
@@ -312,10 +311,10 @@ test('official files must point at a recorded kenney.nl download; mirror files m
   const red = (m: unknown): string => assets.checkAssets(m, actualAssets, registry).join('\n');
   const pick = (m: { files: ManifestEntry[] }, f: string) => m.files.find(e => e.file === f) as Record<string, any>;
 
-  // The exact set of mirror files is pinned: none. All 88 files (70 furniture, 16 characters, 1 face accessory, 1 colour map) are official.
+  // The exact set of mirror files is pinned: none. All 85 files (67 furniture, 16 characters, 1 face accessory, 1 colour map) are official.
   assert.deepEqual(manifest.files.filter((e: ManifestEntry) => e.provenance === 'mirror').map((e: ManifestEntry) => e.file).sort(),
     Object.keys(MIRROR_EXCEPTIONS).sort());
-  assert.equal(manifest.files.filter((e: ManifestEntry) => e.provenance === 'official').length, 88);
+  assert.equal(manifest.files.filter((e: ManifestEntry) => e.provenance === 'official').length, 85);
   const B9B_REPLACED = new Set([
     'characters/Textures/colormap.png',
     'characters/character-female-a.glb',

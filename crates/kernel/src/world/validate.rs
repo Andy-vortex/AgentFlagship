@@ -15,6 +15,7 @@
 //! character after it is in U+2190–U+2BFF or U+1F000–U+1FAFF.
 
 /// `ApparelSlot`: clothes, headwear, glasses and the desk ornament.
+#[cfg(test)]
 pub const APPAREL_SLOTS: [&str; 5] = ["top", "bottom", "head", "face", "desk"];
 /// Slots an apparel item may name: the five of `ApparelSlot` and the hand-held slot.
 pub const APPAREL_ITEM_SLOTS: [&str; 6] = ["top", "bottom", "head", "face", "desk", "hand"];
@@ -51,6 +52,7 @@ pub const CHARACTER_KEY_MAX: usize = 96;
 /// Longest member id in a path.
 pub const AGENT_ID_MAX: usize = 128;
 
+#[cfg(test)]
 pub fn is_apparel_slot(slot: &str) -> bool {
     APPAREL_SLOTS.contains(&slot)
 }

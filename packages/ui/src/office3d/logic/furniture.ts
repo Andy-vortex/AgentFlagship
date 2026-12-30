@@ -142,17 +142,6 @@ export function drawnModel(model: string): string {
 export type FurnitureModel = (typeof FURNITURE_MODELS)[keyof typeof FURNITURE_MODELS] | MadeModel;
 
 /**
- * Furniture models shipped (block WM1, Kenney Furniture Kit 2.0, CC0) that no view uses yet: chairs and desks
- * for the personal gear. They are allow-listed for the loader but not offered
- * in the shop or room arrangement. Must be empty by the final block (Z1).
- */
-export const STAGED_FURNITURE_MODELS = {
-  chairDesk: '/models/furniture/chairDesk.glb',
-  chairModernFrameCushion: '/models/furniture/chairModernFrameCushion.glb',
-  deskCorner: '/models/furniture/deskCorner.glb',
-} as const;
-
-/**
  * Accessory models of the character pack (Kenney Mini Characters 2.0, CC0) worn on the face: `face.sunglasses.*`
  * in logic/appearance.ts. Loaded only when somebody wears them.
  */
@@ -162,7 +151,6 @@ export const ACCESSORY_MODELS = [
 
 const ALLOWED_MODELS: ReadonlySet<string> = new Set<string>([
   ...Object.values(FURNITURE_MODELS),
-  ...Object.values(STAGED_FURNITURE_MODELS),
   ...CHARACTER_MODELS,
   ...STAGED_CHARACTER_MODELS,
   ...ACCESSORY_MODELS,

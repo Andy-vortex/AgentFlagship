@@ -136,11 +136,10 @@
 ## 加一件家具
 
 1. 只用能查到来源和 CC0 许可的模型。放进 `packages/ui/public/models/furniture/`。
-2. 在 `logic/furniture.ts` 的 `FURNITURE_MODELS` 里加一行；不在这里的文件不会被加载（`isAllowedModelPath`、`isAllowedResourceUrl`）。
-   已入库但还没画的模型放在 `STAGED_FURNITURE_MODELS`（家具）、`STAGED_CHARACTER_MODELS`（人物，`logic/profile.ts`）里：加载器允许，但商店、布置、换装都看不到。接进画面的块把它挪进 `FURNITURE_MODELS` / `CHARACTER_MODELS`，并在同一次改动里给 `ASSETS.json` 的 `assetKeys` 加键。
+2. 在 `logic/furniture.ts` 的 `FURNITURE_MODELS` 里加一行；不在这里的文件不会被加载（`isAllowedModelPath`、`isAllowedResourceUrl`）。不再保留未接入画面的暂存列表（`STAGED_FURNITURE_MODELS` 已在 Z1 移除，`logic/profile.ts` 的 `STAGED_CHARACTER_MODELS` 为空），新模型入库时须同时接进目录或场景并在 `ASSETS.json` 登记。
 3. 要让用户在“布置办公室”里摆，就在 `OPTIONAL_PIECES` 里加一项，给中文名、存储用的预设坐标（`spots`）和对应的房间位置名（`anchors`，在 `logic/officePlan.ts` 的 `planOfficeRoom` 里按房间算）。
 4. 在 `ASSETS.json` 的 `files` 里登记（来源、sha256、包内路径），`node scripts/assets-notices.mjs --write` 重新生成 `THIRD-PARTY-NOTICES.md` 第 2 节，再在 `LICENSE-CC0.txt` 补文件名。
-5. 跑 `pnpm test`：`settings.test.ts` 会检查模型目录里的文件和白名单完全一致。
+5. 跑单测：`settings.test.ts` 会检查模型目录里的文件和白名单完全一致，`world-complete.test.ts` 会守门检查每个登记模型都被目录或场景实际使用。
 6. 要在商店里卖：目录（内核内置）里这件的 `assetKey` 写成 `furniture.<文件名的连字符写法>.default`（例如 `coatRackStanding.glb` → `furniture.coat-rack-standing.default`），`logic/catalogArt.ts` 就会认出它（同时在 `ASSETS.json` 的 `assetKeys` 里登记这个键，测试会核对）；认不出的商品照样上架，显示占位图，买来后留在仓库，不能摆。
 
 布置写回内核时只写 `shape: 'glb'` 加白名单里的 `glbUrl`，配置结构不变。旧版本的方块、远程模型和 `avatarGlbUrl` 不画也不删。
