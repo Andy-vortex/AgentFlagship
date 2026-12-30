@@ -1,7 +1,11 @@
-import React, { useId, useState } from 'react';
+import React, { useCallback, useId, useState } from 'react';
 import type { ScheduleView } from '@agent-office/shared';
 import type { ActionId } from '../../api/errors.ts';
 import { Dialog } from '../Dialog';
+import { GUARD_COOLING_CLASS, GuardLabel } from '../GuardLabel';
+import { oneClickPerBurst } from '../oneClick.ts';
+import { agreesTo, useGuardCooling, whyNot } from '../pressOrigin.ts';
+import { useSecondPress } from '../secondPress.ts';
 import { useRefusal } from '../useRefusal';
 import { costText } from './scheduleText.ts';
 import type { Supervisor } from './useSupervisor.ts';
@@ -50,19 +54,26 @@ export const ScheduleConfirm: React.FC<ScheduleConfirmProps> = ({ question, task
 const ConfirmBody: React.FC<ScheduleConfirmProps & { question: Question; task: ScheduleView }> = ({ question, task, supervisor, onClose, onYes }) => {
   const words = WORDS[question];
   const [busy, setBusy] = useState(false);
+  const [notTaken, setNotTaken] = useState('');
   // The yes is about the supervisor that was named when the question was put.
   const [asked] = useState(supervisor.id);
   const changed = question === 'cost' && asked !== supervisor.id;
   const { attempt, refusal } = useRefusal();
+  const guardName = `schedule-confirm ${question} ${task.id}`;
+  const cooling = useGuardCooling(guardName);
+  const showing = JSON.stringify([question, task.id, asked]);
+  const onChanged = useCallback(() => setNotTaken(''), []);
+  const second = useSecondPress<string>([showing], onChanged);
   const yes = async () => {
     if (busy || changed) return;
     setBusy(true);
+    setNotTaken('');
     const done = await attempt(question, words.action, onYes);
     if (done) onClose();
     else setBusy(false);
   };
   return (
-    <>
+    <div data-focus-place {...oneClickPerBurst}>
       <div className="mt-1 space-y-1 text-ao-body text-ao-secondary">
         {question === 'delete' && <p>以后不再运行，运行记录一起删掉，不能恢复。已经发到对话里的消息和方案都留着。</p>}
         {question === 'disable' && <p>停用后到点不会运行，随时可以再启用。已经发出去的那一次不受影响。</p>}
@@ -74,13 +85,35 @@ const ConfirmBody: React.FC<ScheduleConfirmProps & { question: Question; task: S
           </>
         )}
       </div>
+      {notTaken && <p role="alert" className="mt-2 text-ao-caption text-red-600 dark:text-red-400">{notTaken}</p>}
       {refusal(question, words.kept, 'mt-3')}
       <div className="mt-4 flex justify-end gap-2">
         <button type="button" data-autofocus="" data-testid="schedule-confirm-no" onClick={onClose} className="h-7 px-3 rounded-md text-ao-body text-ao-primary ao-btn cursor-pointer">{words.no}</button>
-        <button type="button" data-testid="schedule-confirm-yes" disabled={busy || changed} onClick={() => void yes()} className="h-7 px-3 rounded-md text-ao-body font-medium ao-btn-primary cursor-pointer disabled:cursor-not-allowed">
-          {busy ? words.busy : words.yes}
+        <button
+          type="button"
+          data-testid="schedule-confirm-yes"
+          disabled={busy || changed}
+          aria-disabled={busy || changed || cooling || undefined}
+          {...agreesTo(
+            guardName,
+            (waited) => {
+              if (busy || changed) return false;
+              if (!waited || second.press(showing, showing, false, waited) !== 'agree') {
+                setNotTaken(whyNot('just-changed', '没有执行', '确认内容', words.yes));
+                return false;
+              }
+              void yes();
+              return true;
+            },
+            (why) => setNotTaken(whyNot(why, '没有执行', '确认内容', words.yes)),
+          )}
+          className={`h-7 px-3 rounded-md text-ao-body font-medium ao-btn-primary border border-transparent cursor-pointer disabled:cursor-not-allowed ${
+            cooling && !busy && !changed ? GUARD_COOLING_CLASS : ''
+          }`}
+        >
+          {busy ? words.busy : <GuardLabel label={words.yes} cooling={cooling && !changed} />}
         </button>
       </div>
-    </>
+    </div>
   );
 };

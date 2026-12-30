@@ -1,7 +1,11 @@
-import React, { useEffect, useRef } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { GitBranch, Trash2, Undo2 } from 'lucide-react';
 import { useOfficeStore } from '../store/useOfficeStore';
 import { UNDO_DELETE_MS } from '../store/deleteUndo';
+import { GUARD_COOLING_CLASS, GuardLabel } from './GuardLabel';
+import { oneClickPerBurst } from './oneClick.ts';
+import { agreesTo, useGuardCooling, whyNot } from './pressOrigin.ts';
+import { useSecondPress } from './secondPress.ts';
 
 const SECONDS = Math.round(UNDO_DELETE_MS / 1000);
 
@@ -31,6 +35,13 @@ export const UndoDeleteToast: React.FC = () => {
   // Focus we place ourselves must not stop the clock, or a plain click on the trash icon would never delete.
   const placingFocus = useRef(false);
   const userFocused = useRef(false);
+  const [notTaken, setNotTaken] = useState<{ key: string; text: string } | null>(null);
+  const interruptedShowing = interrupted.map((i) => i.id).join(',');
+  const interruptedGuardName = interrupted.length > 0 ? `interrupted-delete ${interruptedShowing}` : '';
+  const interruptedCooling = useGuardCooling(interruptedGuardName);
+  const shownNotTaken = interrupted.length > 0 && notTaken?.key === interruptedShowing ? notTaken.text : '';
+  const onInterruptedChanged = useCallback(() => setNotTaken(null), []);
+  const second = useSecondPress<string>(interrupted.length > 0 ? [interruptedShowing] : [], onInterruptedChanged);
 
   // The delete button sat in the row that just vanished, so keyboard focus fell to the page. Hand it to 「撤销」.
   useEffect(() => {
@@ -161,6 +172,8 @@ export const UndoDeleteToast: React.FC = () => {
         <div
           role="alert"
           data-testid="interrupted-deletes"
+          data-focus-place
+          {...oneClickPerBurst}
           className="rounded-xl bg-ao-surface border border-amber-500/40 shadow-ao-drawer px-3 py-2 text-ao-body text-ao-primary"
         >
           <p className="break-words">
@@ -180,12 +193,28 @@ export const UndoDeleteToast: React.FC = () => {
             <button
               type="button"
               data-testid="interrupted-delete"
-              onClick={finish}
-              className="h-7 px-2.5 rounded-md bg-red-500/15 hover:bg-red-500/25 text-red-700 dark:text-red-300 font-medium cursor-pointer"
+              aria-disabled={interruptedCooling || undefined}
+              {...agreesTo(
+                interruptedGuardName,
+                (waited) => {
+                  if (!waited || second.press(interruptedShowing, interruptedShowing, false, waited) !== 'agree') {
+                    setNotTaken({ key: interruptedShowing, text: whyNot('just-changed', '没有删除', '待删除的对话', '删除') });
+                    return false;
+                  }
+                  setNotTaken(null);
+                  void finish();
+                  return true;
+                },
+                (why) => setNotTaken({ key: interruptedShowing, text: whyNot(why, '没有删除', '待删除的对话', '删除') }),
+              )}
+              className={`h-7 px-2.5 rounded-md border bg-red-500/15 hover:bg-red-500/25 text-red-700 dark:text-red-300 font-medium cursor-pointer ${
+                interruptedCooling ? `border-red-500/40 ${GUARD_COOLING_CLASS}` : 'border-transparent'
+              }`}
             >
-              删除
+              <GuardLabel label="删除" cooling={interruptedCooling} />
             </button>
           </div>
+          {shownNotTaken && <p role="alert" className="mt-1.5 text-ao-caption text-red-600 dark:text-red-400">{shownNotTaken}</p>}
         </div>
       )}
     </div>

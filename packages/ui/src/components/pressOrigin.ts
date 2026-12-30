@@ -33,7 +33,10 @@
 // What this cannot see: a layer over the button that lets the pointer through (`pointer-events: none`). The browser names
 // what is under it, so the button counts as in sight. Never lay such a layer over a button that agrees unless one can see
 // through it.
-import type { MouseEvent as ReactMouseEvent } from 'react';
+//
+// Never put this guard on a brake — stopping, pausing, or cancelling work that is already running. A brake must take effect
+// on the press: a stray stop can be run again, whereas a brake that will not press lets work keep spending and changing files.
+import { useSyncExternalStore, type MouseEvent as ReactMouseEvent } from 'react';
 import { focusOrPlace, placeOf } from './disabledFocus.ts';
 import { pressesButtons } from './world/pressGate.ts';
 
@@ -87,6 +90,49 @@ let key: { key: string; down: boolean; el: HTMLElement | null; sight?: Sight; wh
 let focus: { el: HTMLElement; name: string | null } | null = null;
 let movesFocus = false;
 let frame = 0;
+const coolingListeners = new Map<string, Set<() => void>>();
+const coolingState = new Map<string, boolean>();
+
+function computeCooling(name: string, now = performance.now()): boolean {
+  if (!name) return false;
+  if (!longEnough(front, now)) return true;
+  if (!longEnough(lastPress, now)) return true;
+  for (const [el, sight] of watched) {
+    if (el.isConnected && sight.name === name) return !hasBeenSeen(sight, now);
+  }
+  return true;
+}
+
+function notifyCooling(): void {
+  if (!coolingListeners.size) return;
+  const now = performance.now();
+  for (const [name, listeners] of coolingListeners) {
+    const next = computeCooling(name, now);
+    if (coolingState.get(name) !== next) {
+      coolingState.set(name, next);
+      for (const fn of [...listeners]) fn();
+    }
+  }
+}
+
+/** Whether the guarded button `name` is currently within the SEEN cooldown (for aria-disabled and non-color visual cues; never used as the guard itself). */
+export function useGuardCooling(name: string): boolean {
+  return useSyncExternalStore(
+    (onStoreChange) => {
+      if (!name) return () => {};
+      let set = coolingListeners.get(name);
+      if (!set) { set = new Set(); coolingListeners.set(name, set); }
+      set.add(onStoreChange);
+      coolingState.set(name, computeCooling(name));
+      return () => {
+        set?.delete(onStoreChange);
+        if (set && set.size === 0) { coolingListeners.delete(name); coolingState.delete(name); }
+      };
+    },
+    () => (name ? (coolingState.get(name) ?? computeCooling(name)) : false),
+    () => Boolean(name),
+  );
+}
 
 const agreeing = (target: EventTarget | null) => (target instanceof Element ? target.closest<HTMLElement>(`[${NAME}]`) : null);
 const nameOf = (el: HTMLElement | null) => el?.getAttribute(NAME) ?? null;
@@ -156,6 +202,7 @@ const inFront = () => document.hasFocus() && document.visibilityState !== 'hidde
 /** What is in sight has to be seen anew: the window is another one, or was away. */
 function startAnew(): void {
   for (const [el, was] of watched) watched.set(el, { ...was, frames: 0, since: null, told: null, begun: null });
+  notifyCooling();
 }
 
 /** The window is in front again. Where the hand was before says nothing: it did something else meanwhile. */
@@ -180,6 +227,7 @@ export function frontSince(): number | null {
 function everyFrame(): void {
   checkFront();
   look(front !== null);
+  notifyCooling();
   frame = watched.size ? requestAnimationFrame(everyFrame) : 0;
 }
 
@@ -187,6 +235,7 @@ function watch(el: HTMLElement | null): void {
   if (!el || watched.has(el)) return;
   watched.set(el, { name: '', text: '', at: [], open: false, frames: 0, since: null, told: null, words: '', shown: false, begun: null, read: false });
   if (!frame) frame = requestAnimationFrame(everyFrame);
+  notifyCooling();
 }
 
 /** When `e` was made, on the clock of performance.now(); null when it does not say, or says something impossible. */
@@ -200,6 +249,7 @@ function notePress(at: number | null, now: number): boolean {
   const waited = at !== null && at - lastPress >= SEEN;
   const stamp = at ?? now;
   if (stamp > lastPress) lastPress = stamp;
+  notifyCooling();
   return waited;
 }
 
@@ -365,6 +415,7 @@ function onWindowGone(): void {
   movesFocus = false;
   if (press) press.why = 'away';
   if (key) Object.assign(key, { gone: true, why: 'away-key', heard: performance.now(), waited: false });
+  notifyCooling();
 }
 
 function onWindowBack(): void {

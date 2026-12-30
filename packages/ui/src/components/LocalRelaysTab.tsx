@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   CheckCircle2,
   Cpu,
@@ -14,7 +14,54 @@ import {
 import type { LocalRelayInfo, LocalRelayModelInfo, ModelTier } from '@agent-office/shared';
 import { useOfficeStore } from '../store/useOfficeStore';
 import { ExternalSourcesPanel } from './ExternalSourcesPanel';
+import { GUARD_COOLING_CLASS, GuardLabel } from './GuardLabel';
+import { oneClickPerBurst } from './oneClick.ts';
+import { agreesTo, useGuardCooling, whyNot, type NotMeant } from './pressOrigin.ts';
+import { useSecondPress } from './secondPress.ts';
 import { useRefusal } from './useRefusal';
+
+const RelayImportButton: React.FC<{
+  guardName: string;
+  showing: string;
+  testId?: string;
+  label: string;
+  busy: boolean;
+  icon?: React.ReactNode;
+  className: string;
+  onImport: () => void;
+  onNotMeant: (why: NotMeant) => void;
+}> = ({ guardName, showing, testId, label, busy, icon, className, onImport, onNotMeant }) => {
+  const cooling = useGuardCooling(guardName);
+  const onChanged = useCallback(() => {}, []);
+  const second = useSecondPress<string>([showing], onChanged);
+  const { onClick: onAgreeClick, ...agreeProps } = agreesTo(
+    guardName,
+    (waited) => {
+      if (busy) return false;
+      if (!waited || second.press(showing, showing, false, waited) !== 'agree') {
+        onNotMeant('just-changed');
+        return false;
+      }
+      onImport();
+      return true;
+    },
+    onNotMeant,
+  );
+  return (
+    <button
+      type="button"
+      data-testid={testId}
+      aria-disabled={busy || cooling || undefined}
+      aria-busy={busy || undefined}
+      {...agreeProps}
+      onClick={busy ? undefined : onAgreeClick}
+      className={`${className}${cooling ? ` ${GUARD_COOLING_CLASS}` : ''}`}
+    >
+      {icon}
+      <GuardLabel label={label} cooling={cooling} />
+    </button>
+  );
+};
 import { UI_TERMS } from './uiNames';
 import { asksBalance } from '../utils/balanceQuery.ts';
 
@@ -52,6 +99,7 @@ export const LocalRelaysTab: React.FC = () => {
   const [channelAppFilter, setChannelAppFilter] = useState<string>('all');
   const [busyKey, setBusyKey] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  const [notTaken, setNotTaken] = useState<{ key: string; text: string } | null>(null);
   const { attempt, refusal } = useRefusal();
 
   useEffect(() => {
@@ -259,6 +307,8 @@ export const LocalRelaysTab: React.FC = () => {
             <div
               key={relay.id}
               data-testid={`local-relay-card-${relay.id}`}
+              data-focus-place
+              {...oneClickPerBurst}
               className="p-3 rounded-lg bg-ao-canvas border border-ao-hairline space-y-3"
             >
               {/* 卡片头部 */}
@@ -304,30 +354,31 @@ export const LocalRelaysTab: React.FC = () => {
                 {/* 网关级操作按钮（Magpie / 通用代理） */}
                 {(relay.kind === 'magpie' || relay.kind === 'generic-local') && relay.baseUrl && (
                   <div className="flex items-center gap-1 shrink-0">
-                    <button
-                      type="button"
-                      data-testid={`relay-import-btn-${relay.id}`}
-                      aria-disabled={Boolean(busyKey)}
-                      onClick={() => void handleImportRelay(relay, false)}
-                      className="h-6 px-2 rounded-md bg-sky-600 hover:bg-sky-500 text-white text-ao-caption font-medium flex items-center gap-1 cursor-pointer disabled:opacity-50 aria-disabled:opacity-50"
-                    >
-                      <DownloadCloud className="w-3 h-3" />
-                      <span>
-                        {relay.importedProviderId ? '更新同步服务商' : '一键导入为服务商'}
-                      </span>
-                    </button>
-                    <button
-                      type="button"
-                      aria-disabled={Boolean(busyKey)}
-                      onClick={() => void handleImportRelay(relay, true)}
+                    <RelayImportButton
+                      guardName={`relay-import ${relay.id} prov`}
+                      showing={`relay:${relay.id}:prov`}
+                      testId={`relay-import-btn-${relay.id}`}
+                      label={relay.importedProviderId ? '更新同步服务商' : '一键导入为服务商'}
+                      busy={Boolean(busyKey)}
+                      icon={<DownloadCloud className="w-3 h-3" />}
+                      className="h-6 px-2 rounded-md border border-sky-400/50 bg-sky-600 hover:bg-sky-500 text-white text-ao-caption font-medium flex items-center gap-1 cursor-pointer disabled:opacity-50 aria-disabled:opacity-50"
+                      onImport={() => { setNotTaken(null); void handleImportRelay(relay, false); }}
+                      onNotMeant={(why) => setNotTaken({ key: `relay:${relay.id}`, text: whyNot(why, '没有导入', '中转配置', relay.importedProviderId ? '更新同步服务商' : '一键导入为服务商') })}
+                    />
+                    <RelayImportButton
+                      guardName={`relay-import ${relay.id} fb`}
+                      showing={`relay:${relay.id}:fb`}
+                      label="导入并设为备用"
+                      busy={Boolean(busyKey)}
                       className="h-6 px-2 rounded-md text-ao-caption text-ao-primary cursor-pointer disabled:opacity-50 aria-disabled:opacity-50 ao-btn"
-                    >
-                      导入并设为备用
-                    </button>
+                      onImport={() => { setNotTaken(null); void handleImportRelay(relay, true); }}
+                      onNotMeant={(why) => setNotTaken({ key: `relay:${relay.id}`, text: whyNot(why, '没有导入', '中转配置', '导入并设为备用') })}
+                    />
                   </div>
                 )}
               </div>
 
+              {notTaken?.key === `relay:${relay.id}` && <p role="alert" className="text-ao-caption text-red-600 dark:text-red-400">{notTaken.text}</p>}
               {refusal(`relay:${relay.id}`, '服务商和备用模型都没有变。')}
 
               {/* Magpie / 通用代理模型浏览与快捷指派 */}
@@ -453,6 +504,8 @@ export const LocalRelaysTab: React.FC = () => {
                     {visibleChannels.map((ch) => (
                       <React.Fragment key={`${ch.appType}-${ch.id}`}>
                       <div
+                        data-focus-place
+                        {...oneClickPerBurst}
                         className="px-2 py-2 rounded border border-ao-hairline bg-ao-surface flex flex-wrap items-center justify-between gap-2"
                       >
                         <div className="min-w-0 space-y-0.5">
@@ -488,17 +541,19 @@ export const LocalRelaysTab: React.FC = () => {
                         </div>
 
                         {ch.baseUrl && (
-                          <button
-                            type="button"
-                            data-testid={`relay-channel-import-${ch.id}`}
-                            aria-disabled={Boolean(busyKey)}
-                            onClick={() => void handleImportChannel(relay.id, ch.id, ch.name)}
+                          <RelayImportButton
+                            guardName={`channel-import ${relay.id} ${ch.id}`}
+                            showing={`channel:${relay.id}:${ch.id}`}
+                            testId={`relay-channel-import-${ch.id}`}
+                            label="导入为服务商"
+                            busy={Boolean(busyKey)}
                             className="h-6 px-2 rounded-md text-ao-caption text-ao-primary cursor-pointer aria-disabled:opacity-50 shrink-0 ao-btn"
-                          >
-                            导入为服务商
-                          </button>
+                            onImport={() => { setNotTaken(null); void handleImportChannel(relay.id, ch.id, ch.name); }}
+                            onNotMeant={(why) => setNotTaken({ key: `channel:${ch.id}`, text: whyNot(why, '没有导入', '渠道配置', '导入为服务商') })}
+                          />
                         )}
                       </div>
+                      {notTaken?.key === `channel:${ch.id}` && <p role="alert" className="text-ao-caption text-red-600 dark:text-red-400">{notTaken.text}</p>}
                       {refusal(`channel:${ch.id}`, '没有导入，服务商列表没有变。')}
                       </React.Fragment>
                     ))}

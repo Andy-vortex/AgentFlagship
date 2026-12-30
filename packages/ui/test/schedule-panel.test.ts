@@ -24,6 +24,35 @@ const load = (path: string) => vite.ssrLoadModule(path);
 const { PROTOCOL_VERSION } = await load('@agent-office/shared');
 const { useOfficeStore } = await load('/src/store/useOfficeStore.ts');
 const { window, document } = openMiniPage();
+let pressClock = 1000;
+const rafs: (() => void)[] = [];
+performance.now = () => pressClock;
+Object.assign(globalThis, { requestAnimationFrame: (run: () => void) => rafs.push(run), cancelAnimationFrame() {} });
+PageElement.prototype.getBoundingClientRect = function (this: PageElement) {
+  const agreed = document.documentElement.querySelectorAll('button[data-agrees-to]');
+  const idx = agreed.indexOf(this);
+  const top = idx >= 0 ? idx * 30 : 0;
+  return { x: 0, y: top, top, left: 0, right: 100, bottom: top + 24, width: 100, height: 24 };
+};
+Object.assign(document, {
+  elementFromPoint: (x: number, y: number) => {
+    const agreed = document.documentElement.querySelectorAll('button[data-agrees-to]');
+    for (const el of agreed) {
+      if (el.hasAttribute('disabled')) continue;
+      const b = el.getBoundingClientRect();
+      if (x >= b.left && x <= b.right && y >= b.top && y <= b.bottom) return el;
+    }
+    return document.body;
+  },
+  hasFocus: () => true,
+  visibilityState: 'visible',
+});
+async function advanceGuard(ms = 600) {
+  pressClock += 16; for (const run of rafs.splice(0)) run();
+  pressClock += 16; for (const run of rafs.splice(0)) run();
+  pressClock += ms; for (const run of rafs.splice(0)) run();
+  await settle();
+}
 Object.assign(window, { setInterval, clearInterval, setTimeout, clearTimeout });
 Object.assign(document.documentElement, { dataset: {}, classList: { toggle() {}, add() {}, remove() {}, contains: () => false } });
 class Observer { observe() {} unobserve() {} disconnect() {} }
@@ -90,6 +119,16 @@ const all = (id: string) => document.body.querySelectorAll(`[data-testid="${id}"
 const tid = (id: string, nth = 0): PageElement => { const el = all(id)[nth]; assert.equal(!!el, true, `${id} #${nth} is there`); return el; };
 const none = (id: string) => assert.equal(all(id).length, 0, `no ${id}`);
 const press = (id: string, nth = 0) => user.mouse(tid(id, nth));
+let pointerSeq = 0;
+const deliberatePress = async (id: string, nth = 0) => {
+  await advanceGuard(600);
+  const el = tid(id, nth);
+  const x = ++pointerSeq % 2 === 0 ? 20 : 80;
+  document.body.dispatchEvent(new PageEvent('pointermove', { pointerType: 'mouse', clientX: x - 10, clientY: 10, screenX: x - 10, screenY: 10 }));
+  await user.move(x, 12);
+  el.dispatchEvent(new PageEvent('pointermove', { pointerType: 'mouse', clientX: x, clientY: 12, screenX: x, screenY: 12 }));
+  await press(id, nth);
+};
 const focused = () => (document.activeElement as PageElement).getAttribute('data-testid');
 /** What a click on a box or a radio does in a browser. */
 async function tick(id: string) {
@@ -367,7 +406,7 @@ for (const [what, opener, sends] of [['删除', 'schedule-delete', 'DELETE'], ['
     assert.equal(all('schedule-card').length, 1);
 
     await press(opener);
-    await press('schedule-confirm-yes');
+    await deliberatePress('schedule-confirm-yes');
     assert.deepEqual(sent().map(([method, , body]) => [method, body]), [[sends, sends === 'PATCH' ? { enabled: false } : undefined]]);
     none('schedule-confirm');
     if (sends === 'DELETE') none('schedule-card');
@@ -379,7 +418,7 @@ test('line 5: a question the kernel does not follow stays open and says what sti
   await openPanel([one()]);
   await press('schedule-disable');
   kernel.refuse = [500, { error: 'boom', code: 'INTERNAL_ERROR' }];
-  await press('schedule-confirm-yes');
+  await deliberatePress('schedule-confirm-yes');
   assert.match(tid('refusal').textContent, /停用定时任务失败.*任务还启用着/);
   assert.equal(tid('schedule-standing').textContent, '已启用');
 });
@@ -417,7 +456,7 @@ test('held: the card says what fell due, why nothing began and where to begin; o
   assert.deepEqual(sent(), []);
 
   kernel.hold = [];
-  await press('held-turn-start');
+  await deliberatePress('held-turn-start');
   await press('held-turn-start');
   assert.deepEqual(sent(), [['POST', '/api/sessions/s/plan/approve', { planId: 'p', messageId: 'm_card', revisionCount: 0 }]]);
 });
@@ -451,7 +490,8 @@ test('held: a refused click is told in the words of the card', async () => {
   await showHeld();
   kernel.refuse = [409, { error: '这句话已经收起，不会开始。要做的话请重新发一次。', code: 'CONFLICT' }];
   for (const [button, words] of [['held-turn-start', '开始这句话失败'], ['held-turn-drop', '收起这句话失败']] as const) {
-    await press(button);
+    if (button === 'held-turn-start') await deliberatePress(button);
+    else await press(button);
     const said = useOfficeStore.getState().errorBanner ?? '';
     assert.ok(said.startsWith(words) && !said.includes('方案'), said);
   }
@@ -495,7 +535,7 @@ test('cost: a task whose yes does not hold says so and asks again; switching it 
   await press('schedule-enable');
   assert.deepEqual(sent(), []);
   assert.equal(focused(), 'schedule-confirm-no');
-  await press('schedule-confirm-yes');
+  await deliberatePress('schedule-confirm-yes');
   assert.deepEqual(sent(), [['PATCH', '/api/schedules/sch_0000000000000002', { enabled: true, costAck: true }]]);
   await press('schedule-cost-confirm');
   // Another supervisor while the question stands: this yes would be about somebody else.
