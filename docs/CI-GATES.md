@@ -12,7 +12,8 @@
 | Rust 内核 | `ci.yml` 里的 `rust-kernel` | 同上 | 在同样两台机器上安装 `rust-toolchain.toml` 固定的 Rust 版本，依次跑 `cargo fmt --all --check`（格式）、编译全部测试程序（`cargo test --no-run`）、`cargo clippy --locked --all-targets -- -D warnings`、`cargo clippy --locked -p agentflagship-kernel --all-targets --features fault-injection -- -D warnings`（任何告警都算失败）、`cargo test --locked -p agentflagship-kernel`、`cargo test --locked -p agentflagship-kernel --features fault-injection --test fatal_exit`、`cargo test --locked -p contain`（时限 30 分钟）。Windows 上内核测试太慢，拆成 `core`、`core-runs`、`core-git`、`local`、`local-crash`、`local-states`、`local-runs`、`local-undo` 八个任务（任务名如 `rust-kernel (windows-2025, local)`），其余几步只在 `core` 里跑；分片见下文。黑盒接口测试在单独的 `rust-kernel-conformance` job 运行。 |
 | Rust 内核接口测试 | `ci.yml` 里的 `rust-kernel-conformance` | 同上 | 在 Linux、Windows 上编译 Rust 内核发布版并按分片跑 `pnpm test:kernel-rs --shard`（Ubuntu 为 `1/1`，Windows 拆为 `1/7`–`7/7`；时限 45 分钟）。每个系统的第 1 片另外跑桌面启动器冒烟和升级演练，都用刚编好的内核。 |
 | 桌面打包与冒烟 | `ci.yml` 里的 `desktop-package` | 同上 | 在 Linux、Windows 上构建解包态桌面产物（`package:dir`），运行 `verify-packaged-kernel` 校验随包 Rust 内核，核对随包的 npm、crate 和 Electron 许可文件，再运行 `verify-packaged-app` 做解包后启动冒烟（时限 30 分钟）；冒烟结尾会打印启动用时和目录大小，只供参考，不影响结论。 |
-| 3D 办公桌与浏览器校验 | `ci.yml` 里的 `verify-desk-browser` | 同上 | 在 Ubuntu 上先编译 Rust 内核发布版与界面、运行 `scripts/delivery-fixture.test.mjs` 夹具自检，再以真实 Chrome 对隔离 Rust 夹具内核运行 11 项浏览器校验：3D 办公桌（`verify-desk-browser.py`）、错误页（`verify-errors-browser.py`）、组织架构导入（`verify-org-browser.py`）、工作区命令的确认（`verify-consent-browser.py`），以及交付 / 团队 / 历史 / 重连恢复 / 工作台 / 插件 / 定时任务流程（`verify-delivery-browser.py`、`verify-team-browser.py`、`verify-history-browser.py`、`verify-rc-browser.py`、`verify-workbench-browser.py`、`verify-plugins-browser.py`、`verify-schedule-browser.py`）（时限 30 分钟）。 |
+| 3D 办公桌与浏览器校验 | `ci.yml` 里的 `verify-desk-browser` | 同上 | 在 Ubuntu 上先编译 Rust 内核发布版与界面、运行 `scripts/delivery-fixture.test.mjs` 夹具自检，再以真实 Chrome 对隔离 Rust 夹具内核运行 10 项浏览器校验：3D 办公桌（`verify-desk-browser.py`）、错误页（`verify-errors-browser.py`）、组织架构导入（`verify-org-browser.py`），以及交付 / 团队 / 历史 / 重连恢复 / 工作台 / 插件 / 定时任务流程（`verify-delivery-browser.py`、`verify-team-browser.py`、`verify-history-browser.py`、`verify-rc-browser.py`、`verify-workbench-browser.py`、`verify-plugins-browser.py`、`verify-schedule-browser.py`）（时限 30 分钟）。 |
+| 工作区命令确认 | `ci.yml` 里的 `verify-consent-browser` | 同上 | 环境同上一行，另起一个任务并行跑 `verify-consent-browser.py`：工作区命令的同意按键检查（只有面向按钮的真实操作才能允许执行）。2026-12-30 从 `verify-desk-browser` 拆出（此前两者合在一起贴近 30 分钟时限）。时限 30 分钟。 |
 | 小世界与重命名 | `ci.yml` 里的 `verify-world-browser` | 同上 | 环境同上一行，另起一个任务并行跑 `verify-world-browser.py`：小世界的换装、钱包、弹窗和商店检查的前半，以及从四个入口给会话改名。小世界每加一块内容它就更长：2026-12-24 和上一行同在一个任务里时撞上了 30 分钟时限，单独成任务后 2026-12-26 又在慢机器上用到 24 分钟，所以把商店的后半分到下一行。时限 30 分钟。 |
 | 商店（后半） | `ci.yml` 里的 `verify-shop-browser` | 同上 | 环境同“3D 办公桌与浏览器校验”，另起一个任务并行跑 `verify-shop-browser.py`：一串连点剩下的几下落在哪里、商店旁边的镜头、“去看看”、找东西。商店的哪一部分归哪个脚本只写在 `scripts/world_shop_checks.py` 的 `SHOP_PARTS` 里；漏掉一部分或两边都跑，`scripts/ci-browser-steps.test.mjs` 和两个脚本自己都会失败。时限 30 分钟。 |
 | 办公室气泡与代码改动着色 | `ci.yml` 里的 `verify-view-browser` | 同上 | 环境同“3D 办公桌与浏览器校验”，另起一个任务并行跑：`verify-office3d-bubbles.py`（3D 办公室的气泡、心情和午休标记）和 `verify-diff-highlight.py`（检查器里带颜色的代码改动，在内核真实的内容安全策略下）。时限 30 分钟。 |
@@ -74,9 +75,9 @@
 
 | 只改了 | 跑检查 | 不跑检查 |
 | --- | --- | --- |
-| 界面（`packages/ui/**`、浏览器校验脚本） | `verify`、`desktop-package`、六个浏览器任务 | `rust-kernel`、`rust-kernel-conformance` |
+| 界面（`packages/ui/**`、浏览器校验脚本） | `verify`、`desktop-package`、七个浏览器任务 | `rust-kernel`、`rust-kernel-conformance` |
 | 内核、内核接口测试、契约文档、`packages/shared/**` | 全部（浏览器任务和打包都要起真内核） | 无 |
-| 桌面端（`packages/desktop/**`、`scripts/verify-packaged-*`） | `verify`、`rust-kernel-conformance`（它的第 1 片跑桌面启动器）、`desktop-package` | `rust-kernel`、六个浏览器任务 |
+| 桌面端（`packages/desktop/**`、`scripts/verify-packaged-*`） | `verify`、`rust-kernel-conformance`（它的第 1 片跑桌面启动器）、`desktop-package` | `rust-kernel`、七个浏览器任务 |
 | `README.md`、`CHANGELOG.md`、`docs/releases/**` | `verify`、`desktop-package`（打包时核对版本说明） | 其余全部 |
 | 其他文档（`docs/**`、根目录的说明文件、`examples/**`、`promo-video/**`） | `verify` | 其余全部 |
 | `.github/**`、根目录的包清单和配置、公共脚本、任何没有归类的路径 | 全部 | 无 |
@@ -86,7 +87,7 @@
 - **怎么看哪些任务没跑检查**：打开运行的摘要页。没跑的任务各写一行“本任务这一轮没有跑检查”，并各有一条提示；`verify`（Linux）那一段是整轮的汇总：基底、命中的组、哪些任务没有跑检查。`verify` 自己从不省略。
 - **裁剪过的一轮长什么样**（以只改界面为例）：
   - `rust-kernel` 和 `rust-kernel-conformance` 的各个任务里，判断那一步成功，它后面的步骤全是 skipped。
-  - `verify`（Linux）的汇总写明 10 种任务里有 2 种没有跑检查，并列出名字。
+  - `verify`（Linux）的汇总写明 11 种任务里有 2 种没有跑检查，并列出名字。
   - 任务列表和整轮结论仍然显示绿，光看 success 分不出来。所以并入只认 `integration/next` 那一轮或手动轮。
 - 为什么不用一个单独的任务来判断、把无关的显示成“已跳过”：其余任务都得等它，队长的时候每个任务等于排两次队，而多数块本来就要全量。
 - **新加任务**：写进 `ci-changes.json` 的 `jobs`，照别的任务在 checkout 后面放上 `id: scope` 那一步。**新加步骤**：带上 `if: steps.scope.outputs.skip != 'true'`；本来有条件的写成 `steps.scope.outputs.skip != 'true' && (原条件)`。只认这几种写法，漏了或写成别的，测试失败。

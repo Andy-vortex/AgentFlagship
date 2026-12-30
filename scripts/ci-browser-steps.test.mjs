@@ -18,14 +18,14 @@ const workflow = withoutScope(read('.github/workflows/ci.yml'));
 const jobs = new Map(workflow.split(/^jobs:\n/m)[1].split(/^(?= {2}[\w-]+:\n)/m).map(text => [/^ {2}([\w-]+):\n/.exec(text)?.[1], text]));
 
 // job: its time limit in minutes, and its checks in order as [name, output folder under $RUNNER_TEMP].
-// Until 2026-12-24 verify-world-browser was the fourth step of the job verify-desk-browser, and until 2026-12-26
-// verify-shop-browser was a part of that script.
+// Until 2026-12-24 verify-world-browser was the fourth step of the job verify-desk-browser, until 2026-12-26
+// verify-shop-browser was a part of that script, and until 2026-12-30 verify-consent-browser was a step of
+// verify-desk-browser.
 const CHECKS = {
   'verify-desk-browser': [30, [
     ['verify-desk-browser', 'verify-desk/rust'],
     ['verify-errors-browser', 'verify-desk/errors-rust'],
     ['verify-org-browser', 'verify-desk/org-rust'],
-    ['verify-consent-browser', 'verify-desk/consent-rust'],
     ['verify-delivery-browser', 'verify-flow/delivery'],
     ['verify-team-browser', 'verify-flow/team'],
     ['verify-history-browser', 'verify-flow/history'],
@@ -34,6 +34,7 @@ const CHECKS = {
     ['verify-plugins-browser', 'verify-flow/plugins'],
     ['verify-schedule-browser', 'verify-flow/schedule'],
   ]],
+  'verify-consent-browser': [30, [['verify-consent-browser', 'verify-consent/rust']]],
   'verify-world-browser': [30, [['verify-world-browser', 'verify-world/rust']]],
   'verify-shop-browser': [30, [['verify-shop-browser', 'verify-shop/rust']]],
   'verify-view-browser': [30, [

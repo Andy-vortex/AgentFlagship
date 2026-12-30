@@ -1415,10 +1415,6 @@ jobs:
       - name: verify-org-browser (Rust kernel)
         if: steps.scope.outputs.skip != 'true'
         run: node scripts/ci-timed.mjs verify-org-browser "$RUNNER_TEMP/pw/bin/python" scripts/verify-org-browser.py "$RUNNER_TEMP/verify-desk/org-rust"
-      # What lets a command of the user's project run: only a press that was meant for that button.
-      - name: verify-consent-browser (Rust kernel)
-        if: steps.scope.outputs.skip != 'true'
-        run: node scripts/ci-timed.mjs verify-consent-browser "$RUNNER_TEMP/pw/bin/python" scripts/verify-consent-browser.py "$RUNNER_TEMP/verify-desk/consent-rust"
       - name: Keep the desk screenshots of a failed run
         if: steps.scope.outputs.skip != 'true' && (failure())
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
@@ -1456,6 +1452,86 @@ jobs:
         with:
           name: verify-flow-browser
           path: ${{ runner.temp }}/verify-flow
+          if-no-files-found: ignore
+          retention-days: 14
+      - name: Step times
+        if: ${{ steps.scope.outputs.skip != 'true' && (always()) }}
+        run: node scripts/ci-timed.mjs --summary
+
+  # What lets a command of the user's project run: only a press that was meant for that button.
+  # Split out of verify-desk-browser on 2026-12-30 after the combined job reached its 30-minute limit.
+  verify-consent-browser:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      GIT_AUTHOR_NAME: AgentFlagship CI
+      GIT_AUTHOR_EMAIL: ci@example.invalid
+      GIT_COMMITTER_NAME: AgentFlagship CI
+      GIT_COMMITTER_EMAIL: ci@example.invalid
+      CARGO_TERM_COLOR: never
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Does this change concern this job?
+        id: scope
+        shell: bash
+        run: |
+          timeout 100 node scripts/ci-changes.mjs verify-consent-browser &&
+            printf 'skip=true\n' | cmp -s - "$GITHUB_OUTPUT" ||
+            printf '\nskip=false\n' >> "$GITHUB_OUTPUT"
+      - uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v5, version from packageManager
+        if: steps.scope.outputs.skip != 'true'
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        if: steps.scope.outputs.skip != 'true'
+        with:
+          node-version-file: .node-version
+          cache: pnpm
+          cache-dependency-path: pnpm-lock.yaml
+      - name: Install locked dependencies
+        if: steps.scope.outputs.skip != 'true'
+        run: pnpm install --frozen-lockfile
+      - name: Install the pinned Rust toolchain
+        if: steps.scope.outputs.skip != 'true'
+        shell: bash
+        run: |
+          rustup toolchain install
+          rustc --version
+          cargo --version
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: steps.scope.outputs.skip != 'true'
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            target
+          key: rust-release-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}
+      - name: Build the Rust kernel (release)
+        if: steps.scope.outputs.skip != 'true'
+        run: cargo build --release --locked -p agentflagship-kernel
+      - name: Build the UI
+        if: steps.scope.outputs.skip != 'true'
+        run: pnpm --filter "@agent-office/ui..." build
+      - name: Install CJK fonts (the UI is Chinese; the Ubuntu image has none)
+        if: steps.scope.outputs.skip != 'true'
+        timeout-minutes: 5
+        uses: ./.github/actions/cjk-fonts
+      - name: Install Playwright (Python) in a venv; uses the runner's Google Chrome
+        if: steps.scope.outputs.skip != 'true'
+        run: |
+          python3 -m venv "$RUNNER_TEMP/pw"
+          "$RUNNER_TEMP/pw/bin/pip" install --quiet playwright==1.66.0
+          "$RUNNER_TEMP/pw/bin/python" -c "import importlib.metadata as m; print('playwright', m.version('playwright'))"
+          google-chrome --version
+      - name: verify-consent-browser (Rust kernel)
+        if: steps.scope.outputs.skip != 'true'
+        run: node scripts/ci-timed.mjs verify-consent-browser "$RUNNER_TEMP/pw/bin/python" scripts/verify-consent-browser.py "$RUNNER_TEMP/verify-consent/rust"
+      - name: Keep the consent screenshots of a failed run
+        if: steps.scope.outputs.skip != 'true' && (failure())
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: verify-consent-browser
+          path: ${{ runner.temp }}/verify-consent
           if-no-files-found: ignore
           retention-days: 14
       - name: Step times
