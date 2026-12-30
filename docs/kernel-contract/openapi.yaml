@@ -12949,10 +12949,12 @@ components:
         nothing:
           type: "boolean"
         files:
+          description: "Regular files counted in the folder from the same walk; null when not all of it was seen or anything could not be read."
           anyOf:
             - type: "null"
             - type: "number"
         bytes:
+          description: "Total bytes of those regular files; null when not all of it was seen or anything could not be read."
           anyOf:
             - type: "null"
             - type: "number"

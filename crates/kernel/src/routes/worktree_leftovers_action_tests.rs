@@ -941,3 +941,33 @@ async fn t17_remove_entry_a_with_entry_b_seen_returns_409_and_keeps_both_intact(
     assert_snapshot_eq(&before_a, &snapshot_dir(&dir_a), "entry A during t17");
     assert_snapshot_eq(&before_b, &snapshot_dir(&dir_b), "entry B during t17");
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn t18_unreadable_subdir_keeps_seen_but_returns_null_files_and_bytes() {
+    let srv = start("t18").await;
+    let repo = init_repo("t18").await;
+    let dir = make_member_worktree(&srv, &repo, "s18", "t18").await;
+    fs::write(dir.join("visible-1.txt"), "hello visible\n").unwrap();
+    fs::write(dir.join("visible-2.bin"), [7u8; 23]).unwrap();
+    let sealed = dir.join("sealed-sub");
+    fs::create_dir(&sealed).unwrap();
+    fs::write(sealed.join("hidden.txt"), "inside unreadable subdir\n").unwrap();
+
+    write_list(&srv.data, json!([member_entry(&dir, &repo, "s18", "t18")]));
+    let before = snapshot_dir(&dir);
+
+    let guard = util::NoEntry::new(&sealed);
+    let (status, body) = srv.post("inspect", json!({ "path": dir })).await;
+    drop(guard);
+
+    assert_eq!(status, 200, "body={body}");
+    let unclear = body["report"]["unclear"].as_array().expect("unclear should be an array");
+    assert!(unclear.iter().any(|v| v.as_str().is_some_and(|s| s.contains("sealed-sub"))), "unclear should mention sealed-sub: body={body}");
+    let seen = body["report"]["seen"].as_str().expect("seen should still be present");
+    assert_eq!(seen.len(), 64, "seen={seen}");
+    assert!(seen.bytes().all(|b| b.is_ascii_hexdigit()), "seen={seen}");
+    assert!(body["report"]["files"].is_null(), "files must be null when subdir is unreadable: body={body}");
+    assert!(body["report"]["bytes"].is_null(), "bytes must be null when subdir is unreadable: body={body}");
+
+    assert_snapshot_eq(&before, &snapshot_dir(&dir), "worktree folder during t18");
+}

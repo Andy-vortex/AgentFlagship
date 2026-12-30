@@ -75,9 +75,9 @@ pub struct Report {
     pub unclear: Vec<String>,
     /// Stands for all that was there, for [`super::removing`]; `None` when not all of it was seen.
     pub seen: Option<String>,
-    /// Regular files counted in the folder from the same walk; `None` when `seen` is `None`.
+    /// Regular files counted in the folder from the same walk; `None` when not all of it was seen or anything could not be read.
     pub files: Option<usize>,
-    /// Total bytes of those regular files; `None` when `seen` is `None`.
+    /// Total bytes of those regular files; `None` when not all of it was seen or anything could not be read.
     pub bytes: Option<u64>,
 }
 
@@ -727,7 +727,7 @@ pub async fn look(item: &Item) -> Report {
         seen.extend(registered_still(item, &mut report).await);
     }
     report.seen = disk::print(seen).await;
-    if report.seen.is_some() {
+    if report.seen.is_some() && files.unclear.is_empty() {
         report.files = Some(totals.0);
         report.bytes = Some(totals.1);
     }
