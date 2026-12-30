@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::journal::{End, Now, is_absent, is_own, own};
-use super::publish::{AWAY, every, half, half_undone, names, parents, target};
+use super::publish::{AWAY, every, half, half_undone, parents, target};
 use super::said;
 use super::writeback::is_in_the_way;
 
@@ -188,7 +188,7 @@ impl Held {
             _ => None,
         };
         let mut out = self.copies(|rel| files.contains(rel));
-        out.push_str(&in_words(&files.iter().filter_map(denied).collect::<Vec<_>>(), false));
+        out.push_str(&in_words(&files.iter().filter_map(denied).collect::<Vec<_>>()));
         if files.iter().any(|rel| self.cause(rel).is_none()) {
             out.push_str(FREE);
             out.push_str(&said::sentence(self.code));
@@ -392,7 +392,7 @@ fn no_new_files(folders: &[String], code: Option<i32>) -> String {
 pub(super) fn denied(root: &Path, busy: &[String], code: Option<i32>, then: &str) -> (String, Vec<String>, Vec<String>, Option<i32>) {
     // Asked once: each file is told in one way.
     let all: Vec<_> = busy.iter().map(|rel| (rel.clone(), denial(root, rel))).collect();
-    let mut out = in_words(&all, true);
+    let mut out = in_words(&all);
     if !out.is_empty() {
         out.push_str(then);
     }
@@ -406,15 +406,14 @@ pub(super) fn denied(root: &Path, busy: &[String], code: Option<i32>, then: &str
 
 type Asked = Result<(Denied, Option<i32>), Option<i32>>;
 
-fn in_words(all: &[(String, Asked)], truncate: bool) -> String {
+fn in_words(all: &[(String, Asked)]) -> String {
     let denied = || all.iter().filter_map(|(rel, why)| why.as_ref().ok().map(|(why, code)| (rel, why, *code)));
     let mut out = String::new();
     for (which, what) in [(Denied::Read, "读取"), (Denied::Replace, "改名或删除")] {
         let files: Vec<String> = denied().filter(|(_, why, _)| **why == which).map(|(rel, ..)| rel.clone()).collect();
         if !files.is_empty() {
             let code = denied().filter(|(_, why, _)| **why == which).find_map(|(.., code)| code);
-            let listed = if truncate { names(files.iter().map(String::as_str)) } else { every(&files) };
-            out.push_str(&refused(&format!("{what}“{listed}”"), code, "它和所在文件夹", "别的程序正要删除它，或者"));
+            out.push_str(&refused(&format!("{what}“{}”", every(&files)), code, "它和所在文件夹", "别的程序正要删除它，或者"));
         }
     }
     let folders: BTreeMap<String, Option<i32>> =

@@ -381,10 +381,10 @@ fn non_writable_dir_and_delete_pending_are_not_blamed_as_open_in_other_program()
     }
 }
 
-// L6b #3: mixed denied + busy lists both, and long lists (> 8) truncate with total count.
+// L6b #3 / L6B5: mixed denied + busy lists both, and every file the user has to deal with is named without truncation.
 #[cfg(windows)]
 #[test]
-fn mixed_denied_and_busy_lists_both_and_truncates_long_lists() {
+fn mixed_denied_and_busy_names_every_file() {
     use std::os::windows::fs::OpenOptionsExt;
 
     let root = util::test_dir("l6b-mixed");
@@ -408,17 +408,61 @@ fn mixed_denied_and_busy_lists_both_and_truncates_long_lists() {
     drop(open_handles);
     drop(denied_guards);
     let msg = text_of(&rec);
-    assert!(msg.contains("d00.txt") && msg.contains("d07.txt") && !msg.contains("d08.txt") && msg.contains("等 10 个文件"), "{msg}");
-    assert!(msg.contains("b00.txt") && msg.contains("b07.txt") && !msg.contains("b08.txt"), "{msg}");
-    assert_eq!(msg.matches("等 10 个文件").count(), 2, "{msg}");
+    for i in 0..10 {
+        assert!(msg.contains(&format!("d{i:02}.txt")), "missing denied d{i:02}.txt: {msg}");
+        assert!(msg.contains(&format!("b{i:02}.txt")), "missing busy b{i:02}.txt: {msg}");
+    }
+    assert!(!msg.contains("等 10 个文件"), "must not truncate user-actionable lists: {msg}");
     assert_eq!(rec["denied"].as_array().map(Vec::len), Some(10), "{rec}");
     assert_eq!(rec["busy"].as_array().map(Vec::len), Some(10), "{rec}");
 }
 
-// L6b #3 (Unix): non-writable directory + denied long list truncates with count (verified on CI).
+// L6B5: 5 denied + 6 busy = 11 files (> 8): every filename in both lists must appear in the message.
+#[test]
+fn five_denied_and_six_busy_names_every_file_in_both_lists() {
+    let root = util::test_dir("l6b5-mixed-11");
+    let mut denied_guards = Vec::new();
+    #[cfg(windows)]
+    let mut open_handles = Vec::new();
+    let mut all = Vec::new();
+    for i in 0..5 {
+        let dname = format!("d{i:02}.txt");
+        let dpath = root.join(&dname);
+        fs::write(&dpath, "d").unwrap();
+        denied_guards.push(util::NoRight::new(&dpath));
+        all.push(dname);
+    }
+    for i in 0..6 {
+        let bname = format!("b{i:02}.txt");
+        let bpath = root.join(&bname);
+        fs::write(&bpath, "b").unwrap();
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            open_handles.push(fs::OpenOptions::new().read(true).share_mode(0).open(&bpath).unwrap());
+        }
+        all.push(bname);
+    }
+    let rec = held_up(&root, all, Some(32));
+    #[cfg(windows)]
+    drop(open_handles);
+    drop(denied_guards);
+    let msg = text_of(&rec);
+    for i in 0..5 {
+        assert!(msg.contains(&format!("d{i:02}.txt")), "missing denied d{i:02}.txt: {msg}");
+    }
+    for i in 0..6 {
+        assert!(msg.contains(&format!("b{i:02}.txt")), "missing busy b{i:02}.txt: {msg}");
+    }
+    assert!(!msg.contains("个文件"), "must not truncate either list: {msg}");
+    assert_eq!(rec["denied"].as_array().map(Vec::len), Some(5), "{rec}");
+    assert_eq!(rec["busy"].as_array().map(Vec::len), Some(6), "{rec}");
+}
+
+// L6b #3 / L6B5 (Unix): denied long list (> 8) names every file without truncation (verified on CI).
 #[cfg(unix)]
 #[test]
-fn unix_denied_long_list_truncates_and_non_writable_dir_says_permission() {
+fn unix_denied_long_list_names_every_file() {
     let root = util::test_dir("l6b-unix-denied");
     let mut guards = Vec::new();
     let mut all = Vec::new();
@@ -432,7 +476,10 @@ fn unix_denied_long_list_truncates_and_non_writable_dir_says_permission() {
     let rec = held_up(&root, all, None);
     drop(guards);
     let msg = text_of(&rec);
-    assert!(msg.contains("d00.txt") && msg.contains("d07.txt") && !msg.contains("d08.txt") && msg.contains("等 10 个文件"), "{msg}");
+    for i in 0..10 {
+        assert!(msg.contains(&format!("d{i:02}.txt")), "missing d{i:02}.txt: {msg}");
+    }
+    assert!(!msg.contains("等 10 个文件"), "must not truncate denied list: {msg}");
     assert_eq!(rec["denied"].as_array().map(Vec::len), Some(10), "{rec}");
 }
 

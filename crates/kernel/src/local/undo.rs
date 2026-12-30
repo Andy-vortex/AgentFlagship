@@ -109,7 +109,7 @@ fn held_up(root: &Path, files: &[String], code: Option<i32>, not_undone: &str) -
         String::new()
     } else {
         let said = said::sentence(code);
-        let listed = names(open.iter().map(String::as_str));
+        let listed = every(&open);
         if cfg!(windows) && code == Some(303) {
             format!("系统还没放开“{listed}”，请稍后再撤销一次。{said}")
         } else {

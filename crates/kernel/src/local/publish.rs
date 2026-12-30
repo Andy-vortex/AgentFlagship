@@ -568,7 +568,7 @@ pub(super) const AGAIN: &str = "请在恢复区点“写回文件夹”再试。
 /// Nothing was written because of these files, which could not be read or moved.
 fn held_up(root: &Path, busy: Vec<String>, code: Option<i32>) -> Value {
     let (denied_msg, denied_files, open, code) = denied(root, &busy, code, "处理好以后，再在恢复区点“写回文件夹”。");
-    let open_names = names(open.iter().map(String::as_str));
+    let open_names = every(&open);
     let close = if cfg!(windows) && code == Some(303) {
         format!("系统还没放开“{open_names}”，请稍后再在恢复区点“写回文件夹”。{}", said::sentence(code))
     } else {
