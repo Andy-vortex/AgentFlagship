@@ -347,7 +347,7 @@ pub(crate) fn sync_file(file: &File) -> io::Result<()> {
 
 /// One step on the disk that can fail. Tests can have it fail, and print which one did.
 #[cfg(not(test))]
-fn step<T>(_what: &'static str, _at: &Path, run: impl FnOnce() -> io::Result<T>) -> io::Result<T> {
+fn step<T>(_what: &'static str, _at: &Path, mut run: impl FnMut() -> io::Result<T>) -> io::Result<T> {
     run()
 }
 #[cfg(test)]
