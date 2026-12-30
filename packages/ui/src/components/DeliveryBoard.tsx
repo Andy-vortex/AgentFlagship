@@ -9,6 +9,7 @@ import { openRunWords } from '../utils/deliveryWords';
 import { groupThreadsIntoRuns, pastRun } from '../utils/threadBatches';
 import { PastRound } from './PastRound';
 import { BEFORE, preflightWords } from './uiNames';
+import { WriteBackFileList } from './WriteBackFileList';
 
 type Closed = DeliveryReceipt & { reason: Exclude<DeliveryReason,'ACTIVE'> };
 const isClosed = (d: DeliveryReceipt): d is Closed => d.reason !== 'ACTIVE';
@@ -179,6 +180,7 @@ export function WriteBackResult({item:d}:{item:DeliveryReceipt}) {
   return <section ref={box} tabIndex={-1} aria-label="写回结果" className="rounded-md bg-ao-subtle p-2 space-y-1">
     <p className="whitespace-pre-line text-ao-primary">{w?.message}</p>
     {w?.undo?.message && <p className="select-text">{w.undo.message}</p>}
+    {w && <WriteBackFileList writeBack={w}/>}
     {note && <p role="alert" className="text-amber-700 dark:text-amber-400">{note}</p>}
     {changed && <p role="alert">情况变了，请重新看上面写的，再决定要不要做。
       <button data-cancel className={button} onClick={()=>setAsking('')}>好的</button></p>}
