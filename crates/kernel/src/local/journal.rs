@@ -3,6 +3,7 @@
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use serde::{Deserialize, Serialize};
 use sha1::{Digest, Sha1};
@@ -11,6 +12,40 @@ use crate::{fsutil, util, workspace_files};
 
 pub(crate) const JOURNAL_VERSION: u32 = 1;
 pub(crate) const JOURNAL_FILE: &str = "journal.json";
+
+static NEXT_TMP_SEQ: AtomicU64 = AtomicU64::new(0);
+const MAX_TMP_NAME_TRIES: usize = 64;
+
+fn next_tmp_name() -> String {
+    let seq = NEXT_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let pid = std::process::id();
+    let nonce = util::hex(&util::random_bytes::<6>());
+    format!("{JOURNAL_FILE}.{pid}-{seq}-{nonce}.tmp")
+}
+
+/// Whether `name` is a journal temporary file created by [`write`] (current unique format
+/// `journal.json.<pid>-<seq>-<12-hex>.tmp` or legacy fixed `journal.json.tmp`).
+pub(crate) fn is_tmp_name(name: &str) -> bool {
+    let Some(stem) = name.strip_suffix(".tmp") else {
+        return false;
+    };
+    if stem == JOURNAL_FILE {
+        return true;
+    }
+    let Some(tag) = stem.strip_prefix(JOURNAL_FILE).and_then(|s| s.strip_prefix('.')) else {
+        return false;
+    };
+    let mut parts = tag.split('-');
+    let (Some(pid), Some(seq), Some(nonce), None) = (parts.next(), parts.next(), parts.next(), parts.next()) else {
+        return false;
+    };
+    !pid.is_empty()
+        && pid.bytes().all(|b| b.is_ascii_digit())
+        && !seq.is_empty()
+        && seq.bytes().all(|b| b.is_ascii_digit())
+        && nonce.len() == 12
+        && nonce.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
 
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -395,27 +430,52 @@ pub(crate) fn inside_own(error: &io::Error) -> Option<&io::Error> {
     error.get_ref()?.downcast_ref::<Own>().map(|Own(error)| error)
 }
 
-/// Atomically replace `<dir>/journal.json`: write `<dir>/journal.json.tmp` (0600 on POSIX via
+/// Atomically replace `<dir>/journal.json`: write a brand-new temporary file
+/// `<dir>/journal.json.<pid>-<seq>-<12-hex>.tmp` via `create_new(true)` (0600 on POSIX via
 /// `fsutil::owner_only_create`), `sync_all`, rename over, then sync the directory on POSIX.
+/// Never truncates any existing file; removes the temp file it created on write/sync/rename error.
 /// The error is [`own`].
 pub(crate) fn write(dir: &Path, journal: &Journal) -> io::Result<()> {
     replace(dir, journal).map_err(own)
 }
 
+fn create_tmp_file(dir: &Path) -> io::Result<(PathBuf, File)> {
+    let mut opts = OpenOptions::new();
+    opts.write(true).create_new(true);
+    fsutil::owner_only_create(&mut opts);
+    let mut last_err = None;
+    for _ in 0..MAX_TMP_NAME_TRIES {
+        let tmp = dir.join(next_tmp_name());
+        match opts.open(&tmp) {
+            Ok(file) => return Ok((tmp, file)),
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
+                last_err = Some(e);
+            }
+            Err(e) => return Err(e),
+        }
+    }
+    Err(last_err.unwrap_or_else(|| io::Error::new(io::ErrorKind::AlreadyExists, "could not pick a fresh journal temp name")))
+}
+
 fn replace(dir: &Path, journal: &Journal) -> io::Result<()> {
     fsutil::ensure_private_dir(dir)?;
     let data = serde_json::to_vec_pretty(journal).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
-    let tmp = dir.join(format!("{JOURNAL_FILE}.tmp"));
     let target = dir.join(JOURNAL_FILE);
-    let mut opts = OpenOptions::new();
-    opts.write(true).create(true).truncate(true);
-    fsutil::owner_only_create(&mut opts);
-    {
-        let mut file = step("open the new journal", dir, || opts.open(&tmp))?;
+    let (tmp, mut file) = step("open the new journal", dir, || create_tmp_file(dir))?;
+    let write_result = (|| -> io::Result<()> {
         step("write the new journal", dir, || file.write_all(&data))?;
         step("sync the new journal", dir, || sync_file(&file))?;
+        Ok(())
+    })();
+    drop(file);
+    if let Err(e) = write_result {
+        let _ = fs::remove_file(&tmp);
+        return Err(e);
     }
-    step("rename the new journal", dir, || fs::rename(&tmp, &target))?;
+    if let Err(e) = step("rename the new journal", dir, || fs::rename(&tmp, &target)) {
+        let _ = fs::remove_file(&tmp);
+        return Err(e);
+    }
     sync_dir(dir)?;
     Ok(())
 }
@@ -806,5 +866,104 @@ mod tests {
         let unfinished = list_unfinished(&root).unwrap();
         assert_eq!(unfinished.len(), 1);
         assert_eq!(unfinished[0].1.as_ref().unwrap().state, JournalState::Probing);
+    }
+
+    // SMJ-F 1: journal::write must never truncate an existing journal.json even if the legacy
+    // fixed temp name `journal.json.tmp` hard-links to it.
+    #[test]
+    fn write_never_truncates_existing_journal_when_legacy_tmp_aliases_it() {
+        let dir = test_dir("journal-smjf-no-trunc");
+        let j1 = sample_journal("wb-old", JournalState::Prepared);
+        write(&dir, &j1).unwrap();
+        let before = fs::read(dir.join(JOURNAL_FILE)).unwrap();
+
+        fs::hard_link(dir.join(JOURNAL_FILE), dir.join(format!("{JOURNAL_FILE}.tmp"))).unwrap();
+
+        let mut j2 = j1.clone();
+        j2.state = JournalState::Applied;
+        j2.outcome = Some("forward".to_string());
+        let err = super::super::evidence_tests::refusing(|what, _| what == "rename the new journal", || write(&dir, &j2));
+        assert!(err.is_err(), "rename refusal must fail write");
+
+        let after = fs::read(dir.join(JOURNAL_FILE)).unwrap();
+        assert_eq!(after, before, "journal.json must not be modified a single byte when rename is refused");
+    }
+
+    // SMJ-F 2: With the same hard-linked legacy `journal.json.tmp` and no refusal, write replaces
+    // `journal.json` with the new content and leaves no extra temp file behind.
+    #[test]
+    fn write_replaces_journal_cleanly_with_hard_linked_legacy_tmp() {
+        let dir = test_dir("journal-smjf-replace-ok");
+        let j1 = sample_journal("wb-old", JournalState::Prepared);
+        write(&dir, &j1).unwrap();
+        let before = fs::read(dir.join(JOURNAL_FILE)).unwrap();
+
+        let legacy_tmp = dir.join(format!("{JOURNAL_FILE}.tmp"));
+        fs::hard_link(dir.join(JOURNAL_FILE), &legacy_tmp).unwrap();
+
+        let mut j2 = j1.clone();
+        j2.state = JournalState::Applied;
+        j2.outcome = Some("forward".to_string());
+        write(&dir, &j2).unwrap();
+
+        assert_eq!(read(&dir).unwrap(), j2);
+        assert_eq!(fs::read(&legacy_tmp).unwrap(), before, "legacy hard-linked tmp must not be truncated in place");
+        let mut names: Vec<String> = fs::read_dir(&dir).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
+        names.sort();
+        assert_eq!(names, vec![JOURNAL_FILE.to_string(), format!("{JOURNAL_FILE}.tmp")]);
+    }
+
+    // SMJ-F 3: Repeated successful writes and failed writes/renames must not accumulate temp files.
+    #[test]
+    fn write_does_not_accumulate_temp_files_on_success_or_failure() {
+        let dir = test_dir("journal-smjf-no-pileup");
+        let mut j = sample_journal("wb-seq", JournalState::Prepared);
+        for i in 0..16 {
+            j.created_at_ms = 1766217600000 + i;
+            write(&dir, &j).unwrap();
+        }
+        let list_names = || -> Vec<String> {
+            let mut names: Vec<String> =
+                fs::read_dir(&dir).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
+            names.sort();
+            names
+        };
+        assert_eq!(list_names(), vec![JOURNAL_FILE.to_string()]);
+
+        j.state = JournalState::Applied;
+        j.outcome = Some("forward".to_string());
+        let err = super::super::evidence_tests::refusing(|what, _| what == "rename the new journal", || write(&dir, &j));
+        assert!(err.is_err());
+        assert_eq!(list_names(), vec![JOURNAL_FILE.to_string()], "temp file from refused rename must be deleted");
+
+        let err = super::super::evidence_tests::refusing(|what, _| what == "write the new journal", || write(&dir, &j));
+        assert!(err.is_err());
+        assert_eq!(list_names(), vec![JOURNAL_FILE.to_string()], "temp file from refused write must be deleted");
+    }
+
+    // SMJ-F 4: A legacy `journal.json.tmp` containing garbage does not block writing or recovery
+    // and is never read as a journal.
+    #[test]
+    fn legacy_garbage_tmp_does_not_block_write_or_recovery() {
+        let data = test_dir("journal-smjf-legacy-tmp");
+        let root = test_dir("journal-smjf-legacy-root");
+        let jdir = data.join("wb-legacy");
+        fs::create_dir_all(&jdir).unwrap();
+        let legacy_tmp = jdir.join(format!("{JOURNAL_FILE}.tmp"));
+        fs::write(&legacy_tmp, b"{not-json-garbage-from-old-version").unwrap();
+
+        let mut j = sample_journal("wb-legacy", JournalState::Prepared);
+        j.root = root.to_path_buf();
+        write(&jdir, &j).unwrap();
+        assert_eq!(read(&jdir).unwrap(), j);
+
+        let unfinished = list_unfinished(&data).unwrap();
+        assert_eq!(unfinished.len(), 1);
+        assert_eq!(unfinished[0].1.as_ref().unwrap().id, "wb-legacy");
+
+        let recovered = super::super::writeback::Writer::new().recover(&data).unwrap();
+        assert_eq!(recovered.len(), 1);
+        assert_eq!(recovered[0].id, "wb-legacy");
+        assert_eq!(read(&jdir).unwrap().state, JournalState::Recovered);
     }
 }

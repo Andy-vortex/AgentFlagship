@@ -211,12 +211,13 @@ fn a_combination_that_goes_wrong_says_which_step_the_system_refused() {
         "times refused: rename the new journal: ",
         "raw_os_error Some(5)",
         "times logged: \"写回日志没有处理完\" Io { context: ",
-        "wb-model/journal.json.tmp ",
+        "wb-model/journal.json ",
         "wb-model/pre/0 ",
         "  Prepared, outcome None: sub/a.txt Modify Pending",
     ] {
         assert!(text.contains(words), "{words} is not in\n{text}");
     }
+    assert!(!text.contains("wb-model/journal.json."), "refused rename must not leave a temp file in\n{text}");
 }
 
 // The other way round: everything is done, but its end did not get its name. It is still open then, and nobody
@@ -228,8 +229,16 @@ fn an_end_that_did_not_reach_the_disk_is_not_told_as_one() {
     for (what, c, _) in cases() {
         for step in ["sync the new journal", "rename the new journal"] {
             let refuse = move |now: &'static str, at: &Path| {
-                let new = fs::read(at.join(format!("{}.tmp", journal::JOURNAL_FILE))).ok();
-                now == step && new.and_then(|raw| serde_json::from_slice::<Journal>(&raw).ok()).is_some_and(|new| !new.is_open())
+                if now != step {
+                    return false;
+                }
+                fs::read_dir(at).ok().into_iter().flatten().flatten().any(|entry| {
+                    entry.file_name().to_str().is_some_and(journal::is_tmp_name)
+                        && fs::read(entry.path())
+                            .ok()
+                            .and_then(|raw| serde_json::from_slice::<Journal>(&raw).ok())
+                            .is_some_and(|new| !new.is_open())
+                })
             };
             let (found, said) = refusing(refuse, || bench.run(&c));
             // The judge knows of every file and place in it whether it is so. That it is open is what was asked for, and

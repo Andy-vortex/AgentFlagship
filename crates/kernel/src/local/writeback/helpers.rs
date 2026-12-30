@@ -622,9 +622,9 @@ pub(super) fn discard_dir(jdir: &Path) -> io::Result<()> {
 
 /// Whether a journal directory without a `journal.json` can be deleted: `cleanup_stage_dirs` was
 /// cut short (its mark is there), or a crash came before or while the first journal was written
-/// (nothing in it but `journal.json.tmp` and empty `pre/` and `new/`; once there is a `journal.json`
-/// it is only ever replaced or turned into the mark). Anything else may hold the only copy of the
-/// user's old files.
+/// (nothing in it but journal temp files—`journal.json.<...>.tmp` or legacy `journal.json.tmp`—and
+/// empty `pre/` and `new/`; once there is a `journal.json` it is only ever replaced or turned into
+/// the mark). Anything else may hold the only copy of the user's old files.
 pub(crate) fn is_leftover_journal_dir(jdir: &Path) -> bool {
     match fs::symlink_metadata(jdir.join(JOURNAL_FILE)) {
         Err(e) if e.kind() == io::ErrorKind::NotFound => {}
@@ -644,7 +644,7 @@ pub(crate) fn is_leftover_journal_dir(jdir: &Path) -> bool {
             return false;
         };
         let name = entry.file_name();
-        if ft.is_file() && name.to_str().is_some_and(|n| n.strip_suffix(".tmp") == Some(JOURNAL_FILE)) {
+        if ft.is_file() && name.to_str().is_some_and(super::super::journal::is_tmp_name) {
             continue;
         }
         if ft.is_symlink() || !ft.is_dir() {

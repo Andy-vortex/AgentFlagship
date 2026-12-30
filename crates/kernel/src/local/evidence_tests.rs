@@ -11,7 +11,7 @@ use std::path::Path;
 use std::sync::Mutex;
 use std::time::Duration;
 
-use super::journal::{JOURNAL_FILE, Journal};
+use super::journal::{self, JOURNAL_FILE, Journal};
 use crate::logging;
 
 /// How many failures of one kind are printed in full, how many kinds of errors, and names of a folder.
@@ -117,17 +117,33 @@ fn probe_unasked<T>(what: &'static str, at: &Path, error: &io::Error, run: &mut 
             Err(e) => format!("{} err({})", p.display(), told(&e)),
         },
     };
+    let journal_tmps = match fs::read_dir(at) {
+        Ok(rd) => {
+            let mut found: Vec<(String, String)> = rd
+                .flatten()
+                .filter_map(|entry| {
+                    let name = entry.file_name().to_string_lossy().into_owned();
+                    journal::is_tmp_name(&name).then(|| (name, meta_summary(&entry.path())))
+                })
+                .collect();
+            found.sort_by(|a, b| a.0.cmp(&b.0));
+            let rendered: Vec<String> = found.into_iter().map(|(name, summary)| format!("{name}: {summary}")).collect();
+            format!("[{}]", rendered.join(", "))
+        }
+        Err(e) => format!("err({})", told(&e)),
+    };
     let retry = match run() {
         Ok(_) => "ok".to_string(),
         Err(e) => told(&e),
     };
     format!(
-        "unasked step={what:?} at={} error={} | at: {} | journal.json: {} | journal.json.tmp: {} | canonicalize: {} | parent: {} | retry: {}",
+        "unasked step={what:?} at={} error={} | at: {} | journal.json: {} | journal.json.tmp: {} | journal_tmps: {} | canonicalize: {} | parent: {} | retry: {}",
         at.display(),
         told(error),
         meta_summary(at),
         meta_summary(&at.join(JOURNAL_FILE)),
         meta_summary(&at.join(format!("{JOURNAL_FILE}.tmp"))),
+        journal_tmps,
         canon,
         parent,
         retry,
@@ -439,6 +455,7 @@ fn unasked_step_failure_records_probe_and_keeps_original_error() {
         "| at: dir ",
         "| journal.json: file size=2 ",
         "| journal.json.tmp: err(",
+        "| journal_tmps: []",
         "| canonicalize: ",
         "| parent: ",
         "wb-probe",
