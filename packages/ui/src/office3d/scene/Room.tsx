@@ -10,7 +10,7 @@ import * as THREE from 'three';
 import type { DeskPlace, RoomPlan, Vec2 } from '../logic/layout.ts';
 import type { LightState, SkyState } from '../logic/lighting.ts';
 import { floorRoughness, floorShades, type FloorDecor, type OfficeDecor } from '../logic/decor.ts';
-import { FURNITURE_MODELS, drawnModel } from '../logic/furniture.ts';
+import { FURNITURE_MODELS, MADE_MODELS, drawnModel } from '../logic/furniture.ts';
 import type { Bounds, OfficePlan } from '../logic/officePlan.ts';
 import type { DeskGear } from '../logic/gear.ts';
 import { dressRoomShared, withoutExecDesks } from '../logic/roomDressing.ts';
@@ -205,7 +205,9 @@ export function Room({ plan, decor, sky, particles, desks, light, waitingCount, 
     [dressing, officeGear, taken],
   );
   const ownPieces = useMemo<PieceView[]>(
-    () => dressing.pieces.filter(p => !officeGear.some(o => o.gear.monitor && p.id === o.screenId)).map(p => ({ id: p.id, model: drawnModel(FURNITURE_MODELS[p.model]), at: p.at, scale: p.scale })),
+    () => dressing.pieces
+      .filter(p => !officeGear.some(o => o.gear.monitor && p.id === o.screenId))
+      .map(p => ({ id: p.id, model: p.model === 'bear' ? MADE_MODELS.teddy : drawnModel(FURNITURE_MODELS[p.model]), at: p.at, scale: p.scale })),
     [dressing, officeGear],
   );
   const furnished = useMemo(() => withoutExecDesks(dressing, new Set(officeGear.filter(o => o.gear.deskset).map(o => o.office))), [dressing, officeGear]);

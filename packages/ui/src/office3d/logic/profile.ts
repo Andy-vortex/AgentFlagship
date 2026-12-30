@@ -1,5 +1,5 @@
 // Member identity: display name, real tool name, avatar and the character model of the person.
-// Today the name is derived from the tool itself; a later profile editor will feed the same shape. The
+// By default the name is derived from the tool itself; the profile editor overlays world display names on the same shape. The
 // look (character, clothes colours, headwear, glasses, desk ornament) comes from logic/appearance.ts.
 import type { Appearance } from './appearance.ts';
 
@@ -31,12 +31,6 @@ export const CHARACTER_MODELS = [
 export const FIRST_CHARACTERS = 8;
 
 export type CharacterModel = (typeof CHARACTER_MODELS)[number];
-
-/**
- * Character models shipped but not offered yet: allow-listed for the loader, not assigned, without a recolour
- * map. Empty since block U13 put the last eight of block WM1 into CHARACTER_MODELS.
- */
-export const STAGED_CHARACTER_MODELS: readonly string[] = [];
 
 /**
  * Build of a character: width, height, depth against the models' own, which all share one body. Small steps,
@@ -75,7 +69,7 @@ export interface MemberProfile {
   characterModel: CharacterModel;
   /** The resolved look; characterModel is its character's model file. Absent only where no look was resolved. */
   appearance?: Appearance;
-  /** A line the member says about themselves; set by the future profile editor, never invented here. */
+  /** A line the member says about themselves; comes from the member profile when set, never invented here. */
   voiceLine?: string;
 }
 
@@ -126,7 +120,7 @@ export interface ProfileSource {
   kind?: 'cli' | 'api';
 }
 
-/** Profile of one member. Until profiles exist the display name is the tool's own name. */
+/** Profile of one member. Defaults to the tool's own name until overlaid with a world display name. */
 export function buildProfile(source: ProfileSource, model: CharacterModel, theme: ThemeLike, appearance?: Appearance): MemberProfile {
   return {
     displayName: source.toolName,

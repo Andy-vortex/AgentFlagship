@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { FACES } from '../../src/components/world/characterFaces.ts';
 import { APPEARANCE_REGISTRY } from '../../src/office3d/logic/appearance.ts';
-import { CHARACTER_MODELS, FIRST_CHARACTERS, STAGED_CHARACTER_MODELS, assignCharacterModels, statureOf } from '../../src/office3d/logic/profile.ts';
+import { CHARACTER_MODELS, FIRST_CHARACTERS, assignCharacterModels, statureOf } from '../../src/office3d/logic/profile.ts';
 
 test('portraits: one per character, no two alike', () => {
   const keys = Object.values(APPEARANCE_REGISTRY).filter(e => e.place === 'character').map(e => e.key);
@@ -14,7 +14,6 @@ test('portraits: one per character, no two alike', () => {
 
 test('sixteen characters, none staged: builds differ a little and fit every chair and door; who has no choice yet is still one of the first eight', () => {
   assert.equal(CHARACTER_MODELS.length, 16);
-  assert.deepEqual([...STAGED_CHARACTER_MODELS], []);
   const builds = CHARACTER_MODELS.map(statureOf);
   assert.ok(builds.slice(0, FIRST_CHARACTERS).every(b => b.every(v => v === 1)));
   const others = builds.slice(FIRST_CHARACTERS);

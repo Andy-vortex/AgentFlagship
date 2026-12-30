@@ -223,6 +223,7 @@ impl Item {
 
     /// Can be bought at all: not free, not retired and not a milestone reward. Ownership,
     /// prerequisites and the balance are the purchase's own checks.
+    #[cfg(test)]
     pub fn is_purchasable(&self) -> bool {
         !self.is_free() && !self.is_retired() && !self.is_reward()
     }
@@ -236,6 +237,7 @@ impl Item {
     }
 
     /// The equipment slot of an apparel item; `None` for every other category.
+    #[cfg(test)]
     pub fn apparel_slot(&self) -> Option<&str> {
         if self.category == Category::Apparel { self.slot.as_deref() } else { None }
     }
@@ -308,6 +310,7 @@ pub fn catalog() -> &'static Value {
 }
 
 /// `WorldCatalog.version` (the snapshot's `catalogVersion`).
+#[cfg(test)]
 pub fn version() -> &'static str {
     &builtin().version
 }
