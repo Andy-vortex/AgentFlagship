@@ -17,6 +17,13 @@ Verifies WP1-UI-2b (WorktreeLeftoversPanel inspect + guarded delete) on real git
   E: Adversarial strings in `lost` / `unclear` (Windows-safe long spaceless + special-char filename on disk, plus
      `<img src=x onerror=window.__xss=1>`, 220-char spaceless string, and newlines) -> rendered verbatim as plain text,
      `window.__xss` unset, no `<img>` created, no horizontal overflow; screenshot saved.
+  F: Real `gone` entry without registration -> expand handled records -> click strike-out -> confirm after real-time rAF wait ->
+     entry removed from UI list and worktree-leftovers.json, status notice shown, other worktrees and repo untouched;
+     light screenshot + grayscale screenshot of strike-out confirmation area.
+  G: Real `left` entry (folder still on disk) has no strike-out button; light screenshot.
+  H: Rushed click on strike-out confirm right when confirmation box appears -> 0 strike-out requests sent, role=alert shown,
+     entry stays in worktree-leftovers.json; light screenshot.
+  I: Real stray entry outside data_dir -> no inspect/delete button, kernel's verbatim notRemovableHere message shown; light screenshot.
 """
 import json
 import os
@@ -67,16 +74,21 @@ def make_worktree_entry(repo: Path, data_dir: Path, session: str, thread: str, e
     return wt_dir, entry
 
 
-def wait_raf_and_assert_stable(page, min_ms: float = 1050.0) -> dict:
+def wait_raf_and_assert_stable(
+    page,
+    min_ms: float = 1050.0,
+    btn_sel: str = '[data-testid="worktree-leftover-delete"]',
+    box_sel: str = '[data-testid="worktree-leftover-inspect-box"]',
+) -> dict:
     """Wait >= min_ms in real browser time using requestAnimationFrame + performance.now(),
-    recording delete button and inspect box rects on every frame and asserting they never move."""
+    recording target button and confirmation box rects on every frame and asserting they never move."""
     info = page.evaluate(
-        """(minMs) => new Promise((resolve) => {
+        """([minMs, btnSel, boxSel]) => new Promise((resolve) => {
             const start = performance.now();
             const rects = [];
             function step() {
-                const del = document.querySelector('[data-testid="worktree-leftover-delete"]');
-                const box = document.querySelector('[data-testid="worktree-leftover-inspect-box"]');
+                const del = document.querySelector(btnSel);
+                const box = document.querySelector(boxSel);
                 if (del && box) {
                     const dr = del.getBoundingClientRect();
                     const br = box.getBoundingClientRect();
@@ -95,15 +107,15 @@ def wait_raf_and_assert_stable(page, min_ms: float = 1050.0) -> dict:
             }
             requestAnimationFrame(step);
         })""",
-        min_ms,
+        [min_ms, btn_sel, box_sel],
     )
     rects = info['rects']
     assert len(rects) >= 2, f'expected at least 2 rAF frames, got {len(rects)}'
     first_del = rects[0]['del']
     first_box = rects[0]['box']
     for r in rects[1:]:
-        assert r['del'] == first_del, f'delete button rect drifted during wait: first={rects[0]}, drifted={r}'
-        assert r['box'] == first_box, f'inspect box rect drifted during wait: first={rects[0]}, drifted={r}'
+        assert r['del'] == first_del, f'button rect drifted during wait: first={rects[0]}, drifted={r}'
+        assert r['box'] == first_box, f'box rect drifted during wait: first={rects[0]}, drifted={r}'
     return {
         'elapsed': round(info['elapsed']),
         'frames': len(rects),
@@ -112,7 +124,12 @@ def wait_raf_and_assert_stable(page, min_ms: float = 1050.0) -> dict:
     }
 
 
-def deliberate_real_click(page, btn) -> dict:
+def deliberate_real_click(
+    page,
+    btn,
+    btn_sel: str = '[data-testid="worktree-leftover-delete"]',
+    box_sel: str = '[data-testid="worktree-leftover-inspect-box"]',
+) -> dict:
     """Move mouse away and onto button, wait >= 1s in real time via rAF (asserting rect stability), then click."""
     btn.scroll_into_view_if_needed()
     expect(btn).to_be_visible()
@@ -123,7 +140,7 @@ def deliberate_real_click(page, btn) -> dict:
     cy = box['y'] + box['height'] / 2
     page.mouse.move(4, 4)
     page.mouse.move(cx, cy)
-    wait_info = wait_raf_and_assert_stable(page, 1050.0)
+    wait_info = wait_raf_and_assert_stable(page, 1050.0, btn_sel=btn_sel, box_sel=box_sel)
     page.mouse.click(cx, cy)
     return wait_info
 
@@ -161,8 +178,44 @@ with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_
     win_adv_name = 'DISK_NOSPACE_' + ('Z' * 100) + "_&_img_src=x_onerror=window.__xss=1.txt"
     wt_e, entry_e = make_worktree_entry(repo, data_dir, 'sess-leftover', 'thread-e', win_adv_name, 'adversarial file\n')
 
-    list_payload = {'version': 1, 'entries': [entry_a, entry_b, entry_c, entry_d, entry_e]}
-    (data_dir / 'worktree-leftovers.json').write_text(
+    # Path F & H: real gone entries with no registration (folder does not exist on disk).
+    wt_f_path = data_dir / 'worktrees' / 'sess-leftover' / 'thread-f'
+    entry_f = {
+        'path': str(wt_f_path),
+        'session': 'sess-leftover',
+        'thread': 'thread-f',
+        'repository': str(repo),
+        'why': '数据库里没有它的对话',
+        'foundAt': 1700000000000,
+        'state': 'gone',
+        'stillRegistered': False,
+    }
+    wt_h_path = data_dir / 'worktrees' / 'sess-leftover' / 'thread-h'
+    entry_h = {
+        'path': str(wt_h_path),
+        'session': 'sess-leftover',
+        'thread': 'thread-h',
+        'repository': str(repo),
+        'why': '数据库里没有它的对话',
+        'foundAt': 1700000000000,
+        'state': 'gone',
+        'stillRegistered': False,
+    }
+
+    # Path I: real stray directory outside data_dir so the kernel sets notRemovableHere itself.
+    stray_dir = tmp_path / 'outside-stray'
+    stray_dir.mkdir(parents=True, exist_ok=True)
+    (stray_dir / 'stay.txt').write_text('outside data dir\n', encoding='utf-8')
+    entry_i = {
+        'path': str(stray_dir),
+        'why': '手工记录的数据目录外条目',
+        'foundAt': 1700000000000,
+        'state': 'left',
+    }
+
+    list_file = data_dir / 'worktree-leftovers.json'
+    list_payload = {'version': 1, 'entries': [entry_a, entry_b, entry_c, entry_d, entry_e, entry_i, entry_f, entry_h]}
+    list_file.write_text(
         json.dumps(list_payload, ensure_ascii=False, indent=2),
         encoding='utf-8',
     )
@@ -201,6 +254,7 @@ with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_
         errors: list[str] = []
         inspect_requests: list[str] = []
         remove_requests: list[str] = []
+        strike_requests: list[str] = []
         page.on('pageerror', lambda e: errors.append(str(e)))
 
         xss_str = '<img src=x onerror=window.__xss=1>'
@@ -247,6 +301,8 @@ with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_
                 inspect_requests.append(req.url)
             elif req.method == 'POST' and req.url.endswith('/api/worktree-leftovers/remove'):
                 remove_requests.append(req.url)
+            elif req.method == 'POST' and req.url.endswith('/api/worktree-leftovers/strike-out'):
+                strike_requests.append(req.url)
 
         page.on('request', track_request)
 
@@ -261,7 +317,9 @@ with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_
         panel = page.get_by_test_id('worktree-leftovers-panel')
         expect(panel).to_be_visible()
         active_list = panel.get_by_test_id('worktree-leftovers-active-list')
-        expect(active_list.get_by_test_id('worktree-leftover-entry')).to_have_count(5)
+        expect(active_list.get_by_test_id('worktree-leftover-entry')).to_have_count(6)
+        handled_details = panel.get_by_test_id('worktree-leftovers-handled')
+        expect(handled_details.get_by_test_id('worktree-leftover-entry')).to_have_count(2)
         assert len(inspect_requests) == 0, f'opening panel must not auto-inspect: {inspect_requests}'
 
         def row_for(thread_name: str):
@@ -429,6 +487,97 @@ with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_
             f'PASS Path E: verbatim text, xss={e_check["xss"]}, imgCount={e_check["imgCount"]}, '
             f'boxW={e_check["boxScrollW"]}/{e_check["boxClientW"]}, '
             f'contentW={e_check["contentScrollW"]}/{e_check["contentClientW"]}',
+            flush=True,
+        )
+
+        # ---- Path G: Entry whose folder still exists on disk has no strike-out button ----
+        row_g = row_for('thread-c')
+        row_g.scroll_into_view_if_needed()
+        expect(row_g).to_be_visible()
+        expect(row_g.get_by_test_id('worktree-leftover-strike-out')).to_have_count(0)
+        assert wt_c.exists(), 'Path G: folder C must still exist on disk'
+        page.screenshot(path=str(out / 'path-g-no-strike-on-left.png'))
+        print('PASS Path G: left entry with folder on disk has no strike-out button', flush=True)
+
+        # ---- Path I: Real stray entry outside data_dir has no inspect/delete button and shows kernel notRemovableHere verbatim ----
+        row_i = active_list.locator('[data-testid="worktree-leftover-entry"][data-kind="stray"]')
+        expect(row_i).to_have_count(1)
+        row_i.scroll_into_view_if_needed()
+        expect(row_i.get_by_test_id('worktree-leftover-inspect')).to_have_count(0)
+        expect(row_i.get_by_test_id('worktree-leftover-delete')).to_have_count(0)
+        not_rem = row_i.get_by_test_id('worktree-leftover-not-removable')
+        expect(not_rem).to_be_visible()
+        expect(not_rem).to_contain_text('它不在程序放成员工作目录的地方，不能从这里删')
+        assert stray_dir.exists() and (stray_dir / 'stay.txt').exists()
+        page.screenshot(path=str(out / 'path-i-not-removable.png'))
+        print('PASS Path I: stray entry outside data_dir hides inspect/delete and shows kernel notRemovableHere verbatim', flush=True)
+
+        # ---- Expand handled records for Paths H and F ----
+        handled_summary = handled_details.locator('summary')
+        handled_summary.scroll_into_view_if_needed()
+        handled_summary.click()
+
+        # ---- Path H: Rushed click on strike-out confirm sends 0 requests and shows role=alert ----
+        row_h = handled_details.get_by_test_id('worktree-leftover-entry').filter(has_text='成员目录：thread-h')
+        expect(row_h).to_be_visible()
+        row_h.scroll_into_view_if_needed()
+        row_h.get_by_test_id('worktree-leftover-strike-out').click()
+        confirm_h = row_h.get_by_test_id('worktree-leftover-strike-confirm')
+        expect(confirm_h).to_be_visible()
+        expect(confirm_h).to_be_enabled()
+        before_h = len(strike_requests)
+        confirm_h.click()
+        alert_h = row_h.get_by_test_id('worktree-leftover-strike-press-alert')
+        expect(alert_h).to_be_visible()
+        expect(alert_h).to_have_attribute('role', 'alert')
+        assert len(strike_requests) == before_h, f'Path H: rushed strike-out click must not send request: {strike_requests}'
+        list_after_h = json.loads(list_file.read_text(encoding='utf-8'))
+        assert any(e.get('thread') == 'thread-h' for e in list_after_h.get('entries', [])), 'Path H: thread-h must stay in list file'
+        page.screenshot(path=str(out / 'path-h-rushed-strike.png'))
+        row_h.get_by_test_id('worktree-leftover-strike-cancel').click()
+        expect(row_h.get_by_test_id('worktree-leftover-strike-box')).to_have_count(0)
+        print('PASS Path H: rushed strike-out click blocked (0 strike-out requests, role=alert shown, list file intact)', flush=True)
+
+        # ---- Path F: Real gone unregistered entry -> strike-out -> confirm -> gone from UI and list file, disk/repo untouched ----
+        row_f = handled_details.get_by_test_id('worktree-leftover-entry').filter(has_text='成员目录：thread-f')
+        expect(row_f).to_be_visible()
+        row_f.scroll_into_view_if_needed()
+        row_f.get_by_test_id('worktree-leftover-strike-out').click()
+        box_f = row_f.get_by_test_id('worktree-leftover-strike-box')
+        expect(box_f).to_be_visible()
+        box_f.scroll_into_view_if_needed()
+
+        # Grayscale screenshot of the strike-out confirmation area (color-blind verification)
+        page.evaluate("() => { document.documentElement.style.filter = 'grayscale(1)'; }")
+        page.screenshot(path=str(out / 'path-f-strike-confirm-grayscale.png'))
+        page.evaluate("() => { document.documentElement.style.filter = ''; }")
+
+        confirm_f = row_f.get_by_test_id('worktree-leftover-strike-confirm')
+        with page.expect_response(lambda r: r.url.endswith('/api/worktree-leftovers/strike-out')) as resp_f_info:
+            wait_f = deliberate_real_click(
+                page,
+                confirm_f,
+                btn_sel='[data-testid="worktree-leftover-strike-confirm"]',
+                box_sel='[data-testid="worktree-leftover-strike-box"]',
+            )
+        assert resp_f_info.value.status == 200, f'Path F expected 200, got {resp_f_info.value.status}'
+        expect(handled_details.get_by_test_id('worktree-leftover-entry').filter(has_text='成员目录：thread-f')).to_have_count(0)
+        struck_notice_f = panel.get_by_test_id('worktree-leftover-struck-notice').filter(has_text='thread-f')
+        expect(struck_notice_f).to_be_visible()
+        expect(struck_notice_f).to_have_attribute('role', 'status')
+        expect(struck_notice_f).to_contain_text('已从清单里划掉')
+
+        list_after_f = json.loads(list_file.read_text(encoding='utf-8'))
+        assert not any(e.get('thread') == 'thread-f' for e in list_after_f.get('entries', [])), (
+            f'Path F: thread-f must be removed from list file: {list_after_f}'
+        )
+        assert wt_b.exists() and wt_c.exists() and wt_e.exists() and stray_dir.exists()
+        for rel, expected_bytes in repo_files_before.items():
+            assert (repo / rel).read_bytes() == expected_bytes, f'project repo file changed after Path F: {rel}'
+        page.screenshot(path=str(out / 'path-f-struck-out.png'))
+        print(
+            f'PASS Path F: gone entry struck out (removed from UI and list file, status shown, other folders and repo untouched); '
+            f'wait={wait_f["elapsed"]}ms frames={wait_f["frames"]} first2={wait_f["first2"]} last2={wait_f["last2"]}',
             flush=True,
         )
 

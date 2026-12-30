@@ -22,7 +22,7 @@ export interface KernelErrorInit {
   hasWork?: SessionHasWork;
   left?: string[];
   leftUnsure?: string;
-  /** With `WORKTREE_LEFTOVER_NOT_REMOVED`: the entry re-read from the list after the refused removal. */
+  /** With `WORKTREE_LEFTOVER_NOT_REMOVED` or `WORKTREE_LEFTOVER_NOT_STRUCK`: the entry re-read from the list after the refusal. */
   entry?: WorktreeLeftover | null;
 }
 
@@ -47,7 +47,7 @@ export class KernelError extends Error {
   /** With `SESSION_NOT_FOUND`: what of its members is there still, a line each, and why that may not be all. */
   left?: string[];
   leftUnsure?: string;
-  /** With `WORKTREE_LEFTOVER_NOT_REMOVED`: the entry re-read from the list after the refused removal. */
+  /** With `WORKTREE_LEFTOVER_NOT_REMOVED` or `WORKTREE_LEFTOVER_NOT_STRUCK`: the entry re-read from the list after the refusal. */
   entry?: WorktreeLeftover | null;
 
   constructor(init: KernelErrorInit) {
@@ -229,12 +229,13 @@ export const ERROR_COPY: Readonly<Record<string, ErrorCopy>> = {
   SCHEDULE_SESSION_APPROVAL_OFF: { reason: '这段对话关着“先给我看方案”，不能定时运行', hint: '在输入框的更多选项里打开“先给我看方案”，再试一次。' },
   SCHEDULE_CONTENT_REFUSED: { reason: '这句话不能设成定时任务', withServer: true, hint: '换一句话：说清要做什么，不要写确认方案、点名成员或没有授权的技能。' },
 
-  // Member work-tree leftovers (WP1-UI-2a).
+  // Member work-tree leftovers (WP1-UI-2a / WP1-UI-3a).
   WORKTREE_LEFTOVER_INVALID: { reason: '残留条目参数无效', withServer: true, hint: '刷新残留清单后再试。' },
   WORKTREE_LEFTOVER_NOT_FOUND: { reason: '清单里没有这一条', hint: REFRESH },
   WORKTREE_LEFTOVER_BUSY: { reason: '已经在删它了，等删完再看', hint: '稍后刷新残留清单确认结果。' },
   WORKTREE_LEFTOVER_SEEN_REQUIRED: { reason: '请先查看里面的内容，再确认删除', hint: '重新查看内容后再确认。' },
   WORKTREE_LEFTOVER_NOT_REMOVED: { whole: true, hint: '以刷新后的清单状态为准；需要的话重新查看后再决定。' },
+  WORKTREE_LEFTOVER_NOT_STRUCK: { whole: true, hint: '以刷新后的清单状态为准；需要的话按现在的状态处理。' },
 };
 
 /** Request-shape codes the kernel sends with a specific Chinese message, e.g. INVALID_PROVIDER, MISSING_PATH. */
@@ -322,7 +323,7 @@ export function kernelHttpError(status: number, body: unknown, text: string): Ke
   const hasWork = code === 'SESSION_HAS_WORK' && typeof fields.seen === 'string' && Array.isArray(fields.members)
     ? (body as SessionHasWork) : undefined;
   const left = Array.isArray(fields.left) ? fields.left.filter((line): line is string => typeof line === 'string') : undefined;
-  const entry = code === 'WORKTREE_LEFTOVER_NOT_REMOVED'
+  const entry = code === 'WORKTREE_LEFTOVER_NOT_REMOVED' || code === 'WORKTREE_LEFTOVER_NOT_STRUCK'
     ? (fields.entry === null ? null : (fields.entry && typeof fields.entry === 'object' ? (fields.entry as WorktreeLeftover) : undefined))
     : undefined;
   return new KernelError({

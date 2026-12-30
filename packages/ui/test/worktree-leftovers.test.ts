@@ -226,7 +226,7 @@ test('all six entry states have distinct icon names and labels without relying o
   );
 });
 
-test('panel contains no delete or strike-out buttons', async () => {
+test('panel contains no direct delete button and no strike-out button on left entries', async () => {
   const entries: WorktreeLeftover[] = [
     baseEntry({ path: 'D:\\data\\worktrees\\s\\t1', place: 'D:\\data\\worktrees\\s\\t1', state: 'left', quarantined: true }),
     baseEntry({ path: 'D:\\data\\worktrees\\s\\t2', place: 'D:\\data\\worktrees\\s\\t2', state: 'gone', stillRegistered: true }),
@@ -246,7 +246,12 @@ test('panel contains no delete or strike-out buttons', async () => {
       assert.ok(buttons.length >= 2, 'expected refresh and copy-path buttons');
       for (const btn of buttons) {
         const label = btn.textContent ?? '';
-        assert.doesNotMatch(label, /删除|划掉/, `unexpected button in read-only panel: ${label}`);
+        assert.doesNotMatch(label, /删除/, `unexpected direct delete button before inspect: ${label}`);
+      }
+      const leftRow = at.querySelector('[data-testid="worktree-leftover-entry"][data-state="left"]');
+      assert.ok(leftRow);
+      for (const btn of [...leftRow!.querySelectorAll('button')]) {
+        assert.doesNotMatch(btn.textContent ?? '', /划掉/, 'left entry must not have strike-out button');
       }
     },
   );

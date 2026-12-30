@@ -1,9 +1,12 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
+  Ban,
   CheckCircle2,
   CircleCheck,
   Folder,
   FolderX,
+  HelpCircle,
+  ListX,
   Loader2,
   PauseCircle,
   RefreshCw,
@@ -18,21 +21,26 @@ import type {
   WorktreeLeftoverRemoveResponse,
   WorktreeLeftoverReport,
   WorktreeLeftoverState,
+  WorktreeLeftoverStrikeOutResponse,
   WorktreeLeftovers,
 } from '@agent-office/shared';
 import { apiClient } from '../api/client.ts';
 import { KernelError, explainAny, type Explained } from '../api/errors.ts';
 import { FormFailure } from './FormFailure.tsx';
 import { WorktreeLeftoverInspectBox, isRegistrationOnlyState } from './WorktreeLeftoverInspectBox.tsx';
+import { WorktreeLeftoverStrikeOutBox } from './WorktreeLeftoverStrikeOutBox.tsx';
 
 export interface WorktreeLeftoversApi {
   list: () => Promise<WorktreeLeftovers>;
   inspect: (path: string) => Promise<WorktreeLeftoverInspectResponse>;
   remove: (path: string, seen: string) => Promise<WorktreeLeftoverRemoveResponse>;
+  strikeOut?: (path: string) => Promise<WorktreeLeftoverStrikeOutResponse>;
 }
 
 const PLAIN =
   'h-8 px-3 rounded-md text-ao-body text-ao-primary ao-btn cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed';
+const SECONDARY_ACTION =
+  'h-8 px-3 rounded-md text-ao-body text-ao-secondary border border-ao-hairline bg-transparent hover:bg-ao-active cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed';
 const TEXT = 'text-ao-body leading-relaxed text-ao-secondary break-words';
 
 export const WORKTREE_LEFTOVERS_TITLE = '不再使用的成员工作目录';
@@ -42,6 +50,14 @@ export const STILL_REGISTERED_RECOVERY =
   '在对应的项目仓库里运行 git worktree prune，或者把项目所在的盘接回来。';
 export const BROKEN_LIST_HINT =
   '以前的残留清单坏了，程序已经把它另存，没有自动删除；原来记在上面的内容（比如还留着的登记）可能没有都列进来。请自行打开查看后删掉或移走以下文件，然后重启程序一次，清单才会恢复完整：';
+export const QUARANTINE_UNREADABLE_TEXT = '隔离清单现在读不了，说不清这一条在不在里面';
+export const STRIKE_OUT_ENTRY_LABEL = '仅从清单划掉这一条';
+export const INSPECT_REGISTRATION_LABEL = '查看并清掉这条登记';
+
+export function canStrikeOut(entry: Pick<WorktreeLeftover, 'state' | 'underWay'>): boolean {
+  if (entry.underWay) return false;
+  return entry.state === 'gone' || entry.state === 'used' || entry.state === 'removed';
+}
 
 const formatTime = (at: number) => new Date(at).toLocaleString('zh-CN');
 
@@ -130,6 +146,11 @@ interface RemovedNotice {
   registrationOnly: boolean;
 }
 
+interface StruckNotice {
+  place: string;
+  rest: string | null;
+}
+
 export interface TabReminder {
   icon: 'alert' | 'loader';
   label: string;
@@ -183,13 +204,14 @@ export function stateMeta(entry: Pick<WorktreeLeftover, 'state' | 'stillRegister
   return byState[entry.state]();
 }
 
-function CopyPathButton({ path, testId }: { path: string; testId: string }) {
+function CopyPathButton({ path, testId, disabled }: { path: string; testId: string; disabled?: boolean }) {
   const [copied, setCopied] = useState(false);
   return (
     <button
       type="button"
       data-testid={testId}
       className={PLAIN}
+      disabled={disabled}
       onClick={() => void navigator.clipboard?.writeText(path).then(() => setCopied(true), () => undefined)}
     >
       {copied ? '已复制路径' : '复制路径'}
@@ -202,11 +224,16 @@ interface EntryRowProps {
   interactive: boolean;
   inspecting: boolean;
   removing: boolean;
+  striking: boolean;
+  strikeConfirmOpen: boolean;
   inspected: StoredInspect | null;
   failure: ActionFailure | null;
   onInspect: (entry: WorktreeLeftover) => void;
   onCancelInspect: (path: string) => void;
   onRemove: (entry: WorktreeLeftover, seen: string) => void;
+  onOpenStrike: (entry: WorktreeLeftover) => void;
+  onCancelStrike: (path: string) => void;
+  onStrikeOut: (entry: WorktreeLeftover) => void;
 }
 
 function EntryRow({
@@ -214,13 +241,22 @@ function EntryRow({
   interactive,
   inspecting,
   removing,
+  striking,
+  strikeConfirmOpen,
   inspected,
   failure,
   onInspect,
   onCancelInspect,
   onRemove,
+  onOpenStrike,
+  onCancelStrike,
+  onStrikeOut,
 }: EntryRowProps) {
   const { iconName, label, Icon, spin } = stateMeta(entry);
+  const notRemovable = Boolean(entry.notRemovableHere);
+  const showInspect = interactive && !notRemovable;
+  const showStrike = canStrikeOut(entry);
+  const registrationOnly = isRegistrationOnlyState(entry.state);
   return (
     <li
       className="py-3 space-y-1.5"
@@ -234,7 +270,7 @@ function EntryRow({
           <Icon className={`w-3.5 h-3.5 shrink-0${spin ? ' animate-spin' : ''}`} aria-hidden="true" />
           <span>{label}</span>
         </span>
-        {entry.quarantined && (
+        {entry.quarantined === true && (
           <span
             className="inline-flex items-center gap-1 text-ao-caption text-ao-secondary border border-ao-hairline rounded px-1.5 py-0.5"
             data-testid="worktree-leftover-quarantined"
@@ -242,6 +278,16 @@ function EntryRow({
           >
             <ShieldAlert className="w-3 h-3 shrink-0" aria-hidden="true" />
             <span>在隔离清单里</span>
+          </span>
+        )}
+        {entry.quarantined === null && (
+          <span
+            className="inline-flex items-center gap-1 text-ao-caption text-ao-secondary border border-ao-hairline rounded px-1.5 py-0.5"
+            data-testid="worktree-leftover-quarantine-unknown"
+            data-icon="HelpCircle"
+          >
+            <HelpCircle className="w-3 h-3 shrink-0" aria-hidden="true" />
+            <span>{QUARANTINE_UNREADABLE_TEXT}</span>
           </span>
         )}
       </div>
@@ -277,6 +323,18 @@ function EntryRow({
       <p className={TEXT}>原因：{entry.why}</p>
       {entry.note && <p className={TEXT}>当前说明：{entry.note}</p>}
 
+      {entry.notRemovableHere && (
+        <p
+          role="note"
+          data-testid="worktree-leftover-not-removable"
+          data-icon="Ban"
+          className="flex items-start gap-1.5 text-ao-body text-ao-primary"
+        >
+          <Ban className="mt-0.5 w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+          <span className="min-w-0 break-words">{entry.notRemovableHere}</span>
+        </p>
+      )}
+
       {entry.stillRegistered && (
         <p
           role="note"
@@ -289,13 +347,13 @@ function EntryRow({
       )}
 
       <div className="flex flex-wrap items-center gap-2 pt-0.5">
-        <CopyPathButton path={entry.place} testId="worktree-leftover-copy-path" />
-        {interactive && (
+        <CopyPathButton path={entry.place} testId="worktree-leftover-copy-path" disabled={striking} />
+        {showInspect && (
           <button
             type="button"
             data-testid="worktree-leftover-inspect"
             className={PLAIN + ' inline-flex items-center gap-1.5'}
-            disabled={entry.underWay || inspecting || removing}
+            disabled={entry.underWay || inspecting || removing || striking}
             onClick={() => onInspect(entry)}
           >
             {entry.underWay ? (
@@ -311,7 +369,28 @@ function EntryRow({
             ) : (
               <>
                 <Search className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-                <span>查看里面有什么</span>
+                <span>{registrationOnly ? INSPECT_REGISTRATION_LABEL : '查看里面有什么'}</span>
+              </>
+            )}
+          </button>
+        )}
+        {showStrike && (
+          <button
+            type="button"
+            data-testid="worktree-leftover-strike-out"
+            className={SECONDARY_ACTION + ' inline-flex items-center gap-1.5'}
+            disabled={entry.underWay || inspecting || removing || striking}
+            onClick={() => onOpenStrike(entry)}
+          >
+            {striking ? (
+              <>
+                <Loader2 className="w-3.5 h-3.5 shrink-0 animate-spin" aria-hidden="true" />
+                <span>正在划掉…</span>
+              </>
+            ) : (
+              <>
+                <ListX className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                <span>{STRIKE_OUT_ENTRY_LABEL}</span>
               </>
             )}
           </button>
@@ -328,13 +407,22 @@ function EntryRow({
         />
       )}
 
-      {interactive && inspected && (
+      {showInspect && inspected && (
         <WorktreeLeftoverInspectBox
           entry={inspected.entry}
           report={inspected.report}
           removing={removing}
           onRemove={onRemove}
           onCancel={onCancelInspect}
+        />
+      )}
+
+      {showStrike && strikeConfirmOpen && (
+        <WorktreeLeftoverStrikeOutBox
+          entry={entry}
+          striking={striking}
+          onConfirm={onStrikeOut}
+          onCancel={onCancelStrike}
         />
       )}
     </li>
@@ -361,8 +449,11 @@ export function WorktreeLeftoversPanel({
   const [inspectingByPath, setInspectingByPath] = useState<Record<string, string>>({});
   const [inspectByPath, setInspectByPath] = useState<Record<string, StoredInspect>>({});
   const [removingByPath, setRemovingByPath] = useState<Record<string, boolean>>({});
+  const [strikeConfirmPath, setStrikeConfirmPath] = useState<string | null>(null);
+  const [strikingByPath, setStrikingByPath] = useState<Record<string, boolean>>({});
   const [actionErrorByPath, setActionErrorByPath] = useState<Record<string, ActionFailure>>({});
   const [removedByPath, setRemovedByPath] = useState<Record<string, RemovedNotice>>({});
+  const [struckByPath, setStruckByPath] = useState<Record<string, StruckNotice>>({});
   const [goneByPath, setGoneByPath] = useState<Record<string, ActionFailure>>({});
 
   const mountedRef = useRef(true);
@@ -414,6 +505,11 @@ export function WorktreeLeftoversPanel({
           }
         }
         return changed ? next : prev;
+      });
+      setStrikeConfirmPath((prev) => {
+        if (!prev) return prev;
+        const found = byPath.get(prev);
+        return found && canStrikeOut(found) ? prev : null;
       });
     },
     [bumpToken],
@@ -469,8 +565,9 @@ export function WorktreeLeftoversPanel({
   const handleInspect = useCallback(
     (entry: WorktreeLeftover) => {
       const path = entry.path;
-      if (entry.underWay || inspectingByPath[path] || removingByPath[path]) return;
+      if (entry.notRemovableHere || entry.underWay || inspectingByPath[path] || removingByPath[path] || strikingByPath[path]) return;
       const token = bumpToken(path);
+      setStrikeConfirmPath((prev) => (prev === path ? null : prev));
       setInspectByPath((prev) => {
         if (!(path in prev)) return prev;
         const copy = { ...prev };
@@ -581,7 +678,7 @@ export function WorktreeLeftoversPanel({
         },
       );
     },
-    [api, bumpToken, inspectingByPath, load, onData, removingByPath],
+    [api, bumpToken, inspectingByPath, load, onData, removingByPath, strikingByPath],
   );
 
   const handleCancelInspect = useCallback(
@@ -747,6 +844,148 @@ export function WorktreeLeftoversPanel({
     [api, bumpToken, load, onData, removingByPath],
   );
 
+  const handleOpenStrike = useCallback(
+    (entry: WorktreeLeftover) => {
+      const path = entry.path;
+      if (!canStrikeOut(entry) || inspectingByPath[path] || removingByPath[path] || strikingByPath[path]) return;
+      bumpToken(path);
+      setInspectByPath((prev) => {
+        if (!(path in prev)) return prev;
+        const copy = { ...prev };
+        delete copy[path];
+        return copy;
+      });
+      setActionErrorByPath((prev) => {
+        if (!(path in prev)) return prev;
+        const copy = { ...prev };
+        delete copy[path];
+        return copy;
+      });
+      setStrikeConfirmPath(path);
+    },
+    [bumpToken, inspectingByPath, removingByPath, strikingByPath],
+  );
+
+  const handleCancelStrike = useCallback((path: string) => {
+    setStrikeConfirmPath((prev) => (prev === path ? null : prev));
+  }, []);
+
+  const handleStrikeOut = useCallback(
+    (entry: WorktreeLeftover) => {
+      const path = entry.path;
+      if (strikingByPath[path] || removingByPath[path]) return;
+      const strikeOutFn = api.strikeOut ?? apiClient.worktreeLeftovers.strikeOut;
+      bumpToken(path);
+      setStrikingByPath((prev) => ({ ...prev, [path]: true }));
+      setActionErrorByPath((prev) => {
+        if (!(path in prev)) return prev;
+        const copy = { ...prev };
+        delete copy[path];
+        return copy;
+      });
+
+      void strikeOutFn(path).then(
+        (res) => {
+          if (!mountedRef.current) return;
+          setStrikingByPath((prev) => {
+            const copy = { ...prev };
+            delete copy[path];
+            return copy;
+          });
+          setStrikeConfirmPath((prev) => (prev === path ? null : prev));
+          setStruckByPath((prev) => ({
+            ...prev,
+            [path]: { place: entry.place, rest: res.rest },
+          }));
+          const patched = patchEntryInData(dataRef.current, path, null);
+          if (patched) {
+            setLoaded(patched);
+            onData?.(patched);
+          }
+        },
+        (err) => {
+          if (!mountedRef.current) return;
+          setStrikingByPath((prev) => {
+            const copy = { ...prev };
+            delete copy[path];
+            return copy;
+          });
+
+          const code = errorCodeOf(err);
+          const status = errorStatusOf(err);
+          const explained = explainAny(err);
+
+          if (code === 'WORKTREE_LEFTOVER_NOT_STRUCK') {
+            setStrikeConfirmPath((prev) => (prev === path ? null : prev));
+            const refreshedEntry = errorEntryOf(err);
+            let matchedEntry: WorktreeLeftover | null = null;
+            if (isMatchingEntry(refreshedEntry, path)) {
+              matchedEntry = refreshedEntry;
+              const patched = patchEntryInData(dataRef.current, path, refreshedEntry);
+              if (patched) {
+                setLoaded(patched);
+                onData?.(patched);
+              }
+            } else {
+              void load();
+            }
+            const verbatim = errorServerMessageOf(err) ?? explained.reason;
+            setActionErrorByPath((prev) => ({
+              ...prev,
+              [path]: {
+                place: matchedEntry?.place ?? entry.place,
+                headline: verbatim,
+                detail: explained,
+              },
+            }));
+          } else if (code === 'WORKTREE_LEFTOVER_NOT_FOUND' || status === 404) {
+            setStrikeConfirmPath((prev) => (prev === path ? null : prev));
+            setGoneByPath((prev) => ({
+              ...prev,
+              [path]: {
+                place: entry.place,
+                headline: '这一条已经不在清单里。',
+                hint: '正在重新读取残留清单…',
+                detail: explained,
+              },
+            }));
+            void load().then((ok) => {
+              if (!mountedRef.current) return;
+              setGoneByPath((prev) => {
+                const current = prev[path];
+                if (!current) return prev;
+                return {
+                  ...prev,
+                  [path]: {
+                    ...current,
+                    hint: ok ? '已重新读取残留清单。' : undefined,
+                  },
+                };
+              });
+            });
+          } else {
+            const serverMsg = errorServerMessageOf(err)?.trim();
+            const reasonText =
+              serverMsg && !explained.reason.includes(serverMsg)
+                ? `${explained.reason}：${serverMsg}`
+                : explained.reason;
+            const codeSuffix = code && !reasonText.includes(code) ? `（${code}）` : '';
+            setActionErrorByPath((prev) => ({
+              ...prev,
+              [path]: {
+                place: entry.place,
+                headline: `划掉失败：${reasonText}${codeSuffix}`,
+                hint: explained.hint,
+                detail: explained,
+              },
+            }));
+          }
+        },
+      );
+    },
+    [api, bumpToken, load, onData, removingByPath, strikingByPath],
+  );
+
   const unread = error ? explainAny(error) : null;
   if (unread && !data) {
     return (
@@ -777,6 +1016,7 @@ export function WorktreeLeftoversPanel({
   const hasBroken = data.brokenFiles.length > 0 || Boolean(data.brokenError);
   const showEmptyClean = data.checked === 'done' && data.nothing && !hasBroken;
   const removedList = Object.entries(removedByPath);
+  const struckList = Object.entries(struckByPath);
   const goneList = Object.entries(goneByPath);
 
   return (
@@ -827,6 +1067,28 @@ export function WorktreeLeftoversPanel({
           <p className="text-ao-body text-ao-muted break-all select-text">{notice.place}</p>
           {notice.rest && (
             <p className="text-ao-body text-ao-primary break-words" data-testid="worktree-leftover-removed-rest">
+              {notice.rest}
+            </p>
+          )}
+        </div>
+      ))}
+
+      {struckList.map(([path, notice]) => (
+        <div
+          key={path}
+          role="status"
+          data-testid="worktree-leftover-struck-notice"
+          data-path={path}
+          data-icon="CheckCircle2"
+          className="rounded-lg border border-ao-hairline bg-ao-canvas p-3 space-y-1"
+        >
+          <p className="flex items-center gap-1.5 text-ao-body font-medium text-ao-primary">
+            <CheckCircle2 className="w-4 h-4 shrink-0" aria-hidden="true" />
+            <span>已从清单里划掉</span>
+          </p>
+          <p className="text-ao-body text-ao-muted break-all select-text">{notice.place}</p>
+          {notice.rest && (
+            <p className="text-ao-body text-ao-primary break-words" data-testid="worktree-leftover-struck-rest">
               {notice.rest}
             </p>
           )}
@@ -935,6 +1197,8 @@ export function WorktreeLeftoversPanel({
               interactive
               inspecting={Boolean(inspectingByPath[entry.path])}
               removing={Boolean(removingByPath[entry.path])}
+              striking={Boolean(strikingByPath[entry.path])}
+              strikeConfirmOpen={strikeConfirmPath === entry.path}
               inspected={
                 inspectByPath[entry.path]?.fingerprint === entryFingerprint(entry)
                   ? inspectByPath[entry.path]
@@ -944,6 +1208,9 @@ export function WorktreeLeftoversPanel({
               onInspect={handleInspect}
               onCancelInspect={handleCancelInspect}
               onRemove={handleRemove}
+              onOpenStrike={handleOpenStrike}
+              onCancelStrike={handleCancelStrike}
+              onStrikeOut={handleStrikeOut}
             />
           ))}
         </ul>
@@ -963,11 +1230,16 @@ export function WorktreeLeftoversPanel({
                 interactive={false}
                 inspecting={false}
                 removing={false}
+                striking={Boolean(strikingByPath[entry.path])}
+                strikeConfirmOpen={strikeConfirmPath === entry.path}
                 inspected={null}
-                failure={null}
+                failure={actionErrorByPath[entry.path] ?? null}
                 onInspect={handleInspect}
                 onCancelInspect={handleCancelInspect}
                 onRemove={handleRemove}
+                onOpenStrike={handleOpenStrike}
+                onCancelStrike={handleCancelStrike}
+                onStrikeOut={handleStrikeOut}
               />
             ))}
           </ul>
