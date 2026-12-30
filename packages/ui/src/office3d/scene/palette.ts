@@ -16,7 +16,7 @@ import { CLOTH } from '../logic/clothPattern.ts';
 import type { CharacterModel } from '../logic/profile.ts';
 import type { ScreenLook, ScreenState } from './instancing.ts';
 import { noted } from './materials.ts';
-import { addRimLight } from './rimLight.ts';
+import { addRimLight, darkClothEdge } from './rimLight.ts';
 
 /** Bones a rule applies to: U = torso and arms, T = torso only, L = legs. */
 export type BoneGroup = 'U' | 'T' | 'L';
@@ -91,8 +91,8 @@ export function referenceUv([col, row]: CellRule): THREE.Vector2 {
 }
 
 export const REGION_ATTRIBUTE = 'aOutfit';
-/** What a corner of a person is, for the shader. 3 and 4 are on the shell of a hoodie only: its strings (the top's second colour) and its ribbed, darker parts. */
-export const REGION = { head: -1, other: 0, top: 1, bottom: 2, strings: 3, rib: 4, worn: 5, held: 6 } as const;
+/** What a corner of a person is, for the shader. 3 and 4 are on the shell of a hoodie only: its strings (the top's second colour) and its ribbed, darker parts. A shoe is `other` in all but its edge of light. */
+export const REGION = { head: -1, other: 0, shoe: 0.25, top: 1, bottom: 2, strings: 3, rib: 4, worn: 5, held: 6 } as const;
 /** The colour of a corner of something worn or held; of no meaning anywhere else. */
 export const PAINT_ATTRIBUTE = 'aPaint';
 
@@ -169,7 +169,13 @@ export function ensureOutfitRegions(mesh: THREE.SkinnedMesh, model: CharacterMod
   const position = geometry.getAttribute('position');
   if (!regions || !(uv instanceof THREE.BufferAttribute) || !(skinIndex instanceof THREE.BufferAttribute)
     || !(skinWeight instanceof THREE.BufferAttribute) || !(position instanceof THREE.BufferAttribute)) return false;
-  const out = outfitRegionsOf({ uv, skinIndex, skinWeight, position, index: geometry.index }, mesh.skeleton.bones.map(b => b.name), regions);
+  const bones = mesh.skeleton.bones.map(b => b.name);
+  const out = outfitRegionsOf({ uv, skinIndex, skinWeight, position, index: geometry.index }, bones, regions);
+  // The faces of a leg that end below SHOE_TOP and are not trousers are a shoe.
+  for (let t = 0; t + 2 < (geometry.index?.count ?? uv.count); t += 3) {
+    const ids = [t, t + 1, t + 2].map(i => geometry.index?.getX(i) ?? i);
+    if (ids.every(i => out[i] < 0.5 && position.getY(i) < SHOE_TOP && bones[skinIndex.getX(i)]?.startsWith('leg-'))) for (const i of ids) out[i] = REGION.shoe;
+  }
   geometry.setAttribute(REGION_ATTRIBUTE, new THREE.BufferAttribute(out, 1));
   return true;
 }
@@ -323,6 +329,8 @@ const LIGHTS = THREE.ShaderChunk.lights_fragment_begin.replaceAll('&& receiveSha
 
 /** The edge of light (scene/rimLight.ts): on what is worn and held, and on a body in clothes of its own; never on a head. */
 const RIM_WHERE = 'float( isWorn || ( uDressed > 0.5 && vOutfit > -0.5 ) )';
+/** Not more of it than on anything else: what is worn, and what of the body is neither cloth nor a shoe (bare arms, a belt). */
+const RIM_THIN = `isWorn || vOutfit < ${f(REGION.shoe / 2)}`;
 
 /** One program for everybody, dressed or not, in plain or patterned cloth (colours and patterns are uniforms). */
 const PROGRAM_KEY = 'ao-person-4';
@@ -349,7 +357,7 @@ export function createPersonMaterial(base: THREE.Material, uniforms: OutfitUnifo
       .replace('#include <roughnessmap_fragment>', '#include <roughnessmap_fragment>\n' + WORN_ROUGHNESS)
       .replace('#include <normal_fragment_begin>', '#include <normal_fragment_begin>\n' + WORN_NORMAL)
       .replace('#include <lights_fragment_begin>', LIGHTS);
-    addRimLight(shader, true, RIM_WHERE);
+    addRimLight(shader, true, RIM_WHERE, darkClothEdge(RIM_THIN));
   };
   material.customProgramCacheKey = () => PROGRAM_KEY;
   return material;

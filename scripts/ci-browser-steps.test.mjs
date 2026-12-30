@@ -39,6 +39,7 @@ const CHECKS = {
   'verify-shop-browser': [30, [['verify-shop-browser', 'verify-shop/rust']]],
   'verify-view-browser': [30, [
     ['verify-office3d-bubbles', 'verify-view/office3d-bubbles'],
+    ['verify-office3d-outline', 'verify-view/office3d-outline'],
     ['verify-diff-highlight', 'verify-view/diff-highlight'],
   ]],
   'verify-local-folder-browser': [30, [['verify-local-folder-browser', 'verify-local-folder']]],
@@ -136,7 +137,7 @@ test('no check is skipped, tolerated, or given more time', () => {
     const all = steps(job);
     for (const [name] of list) {
       const step = all.find(s => s.name === `${name} (Rust kernel)`);
-      // Only the second check of verify-view-browser runs after a red one; the others stop at the first.
+      // Only the last check of verify-view-browser runs after a red one; the others stop at the first.
       assert.equal(step.if, name === 'verify-diff-highlight' ? '${{ !cancelled() }}' : undefined, name);
       assert.equal(step['timeout-minutes'], undefined, name);
     }

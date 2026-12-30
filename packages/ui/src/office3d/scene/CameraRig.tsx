@@ -1,7 +1,7 @@
 // One default three-quarter view; gentle orbit, pan and zoom within limits; soft moves to a person, a
 // zone (keys 1–8) and back. Frames below the toolbar; at L5–L6 frames the main building when people would
 // look too small (scene/cameraFit.ts). The limits and keyboard steps are plain numbers in logic/cameraControl.ts.
-import { useEffect, useRef } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useFrame, useThree } from '@react-three/fiber';
 import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
@@ -9,9 +9,11 @@ import { FRAME_ORDER } from './frameOrder.ts';
 import { easeInOutCubic } from '../logic/motion.ts';
 import {
   DEFAULT_DIR as DIR, DEFAULT_TARGET, ORBIT_LIMITS, ORBIT_STEP, PAN_STEP,
-  anglesOf, clampTarget, isNewCommand, orbitStep, panStep, zoneView, zoomStep,
+  anglesOf, clampTarget, heldTarget, isNewCommand, orbitStep, panStep, zoneView, zoomStep,
   type CameraCommand, type CameraFocus,
 } from '../logic/cameraControl.ts';
+import type { CameraOrder } from '../hooks/useCameraOrders.ts';
+import { cameraTurns } from '../logic/cameraTurns.ts';
 import type { OfficePlan } from '../logic/officePlan.ts';
 import { focusKey, frameLeftPx, frameView, homePose, personPose, type PersonFocus } from './cameraFit.ts';
 import { useSceneRuntime } from './sceneContext';
@@ -132,13 +134,15 @@ interface CameraRigProps {
   room: RoomSize & Pick<OfficePlan, 'level' | 'zones'>;
   /** A zone jump or a keyboard turn, move or zoom; a new `seq` runs it. */
   command?: CameraCommand | null;
+  /** The numbers all of these were asked for with (logic/cameraTurns.ts): the last one asked for has the camera. */
+  order?: CameraOrder;
   /** Called when a move has finished (at once with reduced motion) and when the user stops dragging. */
   onReport?: (report: CameraReport) => void;
 }
 
 const Y_AXIS = new THREE.Vector3(0, 1, 0);
 
-export function CameraRig({ focusId, focusAt = null, resetToken, insetRight, insetTop = 0, room, command, onReport }: CameraRigProps) {
+export function CameraRig({ focusId, focusAt = null, resetToken, insetRight, insetTop = 0, room, command, order, onReport }: CameraRigProps) {
   const runtime = useSceneRuntime();
   const camera = useThree(s => s.camera) as THREE.PerspectiveCamera;
   const gl = useThree(s => s.gl);
@@ -147,6 +151,16 @@ export function CameraRig({ focusId, focusAt = null, resetToken, insetRight, ins
   const tween = useRef<Tween | null>(null);
   const userMoved = useRef(false);
   const dragging = useRef(false);
+  /** While the picture is pressed: how all was before. A press that moves nothing (a click) leaves the camera as it was; a glide it held up goes on. */
+  const press = useRef<{ turn: number; moved: boolean; glide: Tween | null; target: THREE.Vector3; position: THREE.Vector3 } | null>(null);
+  /** Where the target was before the hand had it: the hand takes it no further out of the room than that. */
+  const from = useRef(new THREE.Vector3());
+  /** The number of the command whose view the camera is at or on its way to; 0: somebody else had the camera since. */
+  const sent = useRef(0);
+  // A rebuilt scene (lost WebGL context, error boundary retry) mounts a new rig while the view still holds the last command: that
+  // one counts as already done, so the camera starts from the default view.
+  const [ownTurns] = useState(() => cameraTurns(command?.seq));
+  const turns = order?.turns ?? ownTurns;
   const controlsRef = useRef<OrbitControls | null>(null);
   const report = useRef(onReport);
   useEffect(() => {
@@ -198,19 +212,49 @@ export function CameraRig({ focusId, focusAt = null, resetToken, insetRight, ins
     return new THREE.Vector3(c.x, c.y, c.z);
   };
 
+  /** From where the camera is; with reduced motion it is there with its first frame. */
+  const glideTo = (controls: OrbitControls, target: THREE.Vector3, pos: THREE.Vector3, focus: CameraFocus, seconds: number): Tween => ({
+    fromTarget: controls.target.clone(), toTarget: target, fromPos: camera.position.clone(), toPos: pos, t: runtime.reducedMotion ? 1 : 0, seconds, underway: false, focus, view: viewNow,
+  });
+
   const moveTo = (controls: OrbitControls, target: THREE.Vector3, pos: THREE.Vector3, focus: CameraFocus, seconds = MOVE_SECONDS) => {
+    stopGliding(controls);
     if (runtime.reducedMotion) {
       tween.current = null;
       controls.target.copy(target);
+      from.current.copy(target);
       camera.position.copy(pos);
       controls.update();
       invalidate();
       tell(controls, focus);
       return;
     }
-    tween.current = { fromTarget: controls.target.clone(), toTarget: target, fromPos: camera.position.clone(), toPos: pos, t: 0, seconds, underway: false, focus, view: viewNow };
+    tween.current = glideTo(controls, target, pos, focus, seconds);
     runtime.setMoving('camera', true);
     invalidate();
+  };
+
+  /** What is left of a drag that was let go of (OrbitControls damping) does not push the camera off the way it is sent now. */
+  const stopGliding = (controls: OrbitControls) => {
+    if (!controls.enableDamping) return;
+    const target = controls.target.clone();
+    const position = camera.position.clone();
+    controls.enableDamping = false;
+    controls.update();
+    controls.enableDamping = true;
+    controls.target.copy(target);
+    camera.position.copy(position);
+  };
+
+  /** Sends the camera there. What was asked for before the hand took hold (`held`) sets off when that lets go, unless it has turned the picture by then. */
+  const send = (controls: OrbitControls, held: boolean, moved: boolean, target: THREE.Vector3, pos: THREE.Vector3, focus: CameraFocus, seconds = MOVE_SECONDS) => {
+    if (press.current) press.current.moved = moved;
+    if (held && press.current) {
+      press.current.glide = glideTo(controls, target, pos, focus, seconds);
+      return;
+    }
+    userMoved.current = moved;
+    moveTo(controls, target, pos, focus, seconds);
   };
 
   // Orbit controls, limited to gentle turns, pans inside the room and zoom around the default view.
@@ -232,12 +276,14 @@ export function CameraRig({ focusId, focusAt = null, resetToken, insetRight, ins
     controls.target.copy(pose.target);
     camera.position.copy(pose.pos);
     controls.update();
+    from.current.copy(controls.target);
     invalidate();
     tell(controls, 'home');
-    // A press that moves nothing (a click) leaves the camera as it was; a glide it held up goes on.
-    let before: { moved: boolean; glide: Tween | null; target: THREE.Vector3; position: THREE.Vector3 } | null = null;
     const start = () => {
-      if (!dragging.current) before = { moved: userMoved.current, glide: tween.current, target: controls.target.clone(), position: camera.position.clone() };
+      if (!dragging.current) {
+        press.current = { turn: turns.hand(), moved: userMoved.current, glide: tween.current, target: controls.target.clone(), position: camera.position.clone() };
+        from.current.copy(controls.target);
+      }
       dragging.current = true;
       userMoved.current = true;
       tween.current = null;
@@ -246,10 +292,16 @@ export function CameraRig({ focusId, focusAt = null, resetToken, insetRight, ins
     };
     const end = () => {
       dragging.current = false;
+      const before = press.current;
+      press.current = null;
       if (before && before.target.distanceTo(controls.target) < STILL && before.position.distanceTo(camera.position) < STILL) {
         userMoved.current = before.moved;
         if (!tween.current && before.glide) tween.current = { ...before.glide, underway: false };
-      } else tell(controls, 'free');
+      } else {
+        sent.current = 0;
+        if (before) turns.carriedOut(before.turn);
+        tell(controls, 'free');
+      }
       invalidate();
     };
     const change = () => invalidate();
@@ -266,7 +318,7 @@ export function CameraRig({ focusId, focusAt = null, resetToken, insetRight, ins
     };
     // defaultPose reads the size at creation; later sizes are handled by the effect below.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [camera, gl, runtime, invalidate]);
+  }, [camera, gl, runtime, turns, invalidate]);
 
   // Back to the framed default whenever the view size or the covered width changes, unless the user
   // moved the camera or a person is in focus.
@@ -279,83 +331,88 @@ export function CameraRig({ focusId, focusAt = null, resetToken, insetRight, ins
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [size.width, size.height, inset, top, room.halfW, room.halfD, room.level]);
 
-  // Look at a person: closer, with the person in the part of the view the card leaves free. Again when somebody whose
-  // card was open comes to be dressed: it is the same person, but they stand somewhere else then (focusKey).
-  const focus = focusKey(focusId, focusAt);
-  useEffect(() => {
-    const controls = controlsRef.current;
-    if (!focus || !focusAt || !controls) return;
-    const dir = camera.position.clone().sub(controls.target).normalize();
+  /** Where the camera is going, if it is; for something the hand holds up, where it was going when that took hold. */
+  const goal = (held: boolean) => tween.current ?? (held ? press.current?.glide : null);
+
+  const goHome = (controls: OrbitControls, held: boolean) => {
+    sent.current = 0;
+    const pose = defaultPose(controls);
+    send(controls, held, false, pose.target, pose.pos, 'home');
+  };
+
+  // Look at a person: closer, with the person in the part of the view the card leaves free.
+  const goToPerson = (controls: OrbitControls, held: boolean, at: PersonFocus) => {
+    // As the camera looks, or will when it is where it was going.
+    const glide = goal(held);
+    const dir = (glide ? glide.toPos.clone().sub(glide.toTarget) : camera.position.clone().sub(controls.target)).normalize();
     const fullDistance = defaultPose(controls).fullDistance;
-    const { target, distance } = personPose(focusAt, {
+    const { target, distance } = personPose(at, {
       dir, fovDeg: camera.fov, heightPx: size.height, insetPx: inset, fullDistance, minDistance: controls.minDistance, room,
     });
-    userMoved.current = true;
-    moveTo(controls, target, target.clone().addScaledVector(dir, distance), 'person');
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [focus]);
-
-  useEffect(() => {
-    const controls = controlsRef.current;
-    if (resetToken === 0 || !controls) return;
-    userMoved.current = false;
-    const pose = defaultPose(controls);
-    moveTo(controls, pose.target, pose.pos, 'home');
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [resetToken]);
+    sent.current = 0;
+    send(controls, held, true, target, target.clone().addScaledVector(dir, distance), 'person');
+  };
 
   // Zone keys and keyboard turns, moves and zoom. A press during a glide starts from where the glide was
   // going, so pressing a key three times turns three steps.
-  // A rebuilt scene (lost WebGL context, error boundary retry) mounts a new rig while the view still holds
-  // the last command: that one counts as already done, so the camera starts from the default view.
-  const seq = command?.seq ?? 0;
-  const done = useRef(seq);
-  useEffect(() => {
-    const controls = controlsRef.current;
-    if (!command || !controls || !isNewCommand(command, done.current)) return;
-    done.current = command.seq;
-    const move = command.move;
-    const fromTarget = tween.current ? tween.current.toTarget.clone() : controls.target.clone();
-    const fromPos = tween.current ? tween.current.toPos.clone() : camera.position.clone();
+  const run = (controls: OrbitControls, held: boolean, { seq, move }: CameraCommand) => {
+    if (move.kind === 'zone' && move.follows !== undefined && move.follows !== sent.current) return;
+    sent.current = seq;
+    const glide = goal(held);
+    const fromTarget = glide ? glide.toTarget.clone() : controls.target.clone();
+    const fromPos = glide ? glide.toPos.clone() : camera.position.clone();
     const range = defaultPose(controls).range;
-    userMoved.current = true;
     if (move.kind === 'zone') {
       const h = Math.max(1, size.height);
       const view = zoneView(move.bounds, { aspect: (size.width - inset) / h, fovDeg: camera.fov, range, coverTop: top / h });
       if (!view) return;
       const target = inRoom(new THREE.Vector3(view.target.x, view.target.y, view.target.z).add(sideShift(view.distance, inset / 2)));
-      moveTo(controls, target, target.clone().addScaledVector(DEFAULT_DIR, view.distance), move.focus ?? move.zone);
+      // The camera goes along with what it shows, but not from under the hand.
+      send(controls, held || (move.follows !== undefined && dragging.current), true, target, target.clone().addScaledVector(DEFAULT_DIR, view.distance), move.focus ?? move.zone);
       return;
     }
     const offset = fromPos.clone().sub(fromTarget);
     if (move.kind === 'orbit') {
       const o = orbitStep(offset, move.azimuth * ORBIT_STEP, move.polar * ORBIT_STEP, ORBIT_LIMITS, range.max);
-      moveTo(controls, fromTarget, fromTarget.clone().add(new THREE.Vector3(o.x, o.y, o.z)), 'free', NUDGE_SECONDS);
+      send(controls, held, true, fromTarget, fromTarget.clone().add(new THREE.Vector3(o.x, o.y, o.z)), 'free', NUDGE_SECONDS);
     } else if (move.kind === 'pan') {
       const t = panStep(fromTarget, anglesOf(offset).azimuth, move.right * PAN_STEP, move.forward * PAN_STEP, room);
       const target = new THREE.Vector3(t.x, t.y, t.z);
-      moveTo(controls, target, target.clone().add(offset), 'free', NUDGE_SECONDS);
+      send(controls, held, true, target, target.clone().add(offset), 'free', NUDGE_SECONDS);
     } else {
       const distance = zoomStep(offset.length(), move.dir, range);
       const dir = offset.lengthSq() > 0 ? offset.clone().normalize() : DEFAULT_DIR.clone();
-      moveTo(controls, fromTarget, fromTarget.clone().addScaledVector(dir, distance), 'free', NUDGE_SECONDS);
+      send(controls, held, true, fromTarget, fromTarget.clone().addScaledVector(dir, distance), 'free', NUDGE_SECONDS);
     }
-    // Runs once per command; the other values are read at that moment.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [seq]);
+  };
 
-  // Closing the card returns to the default view, unless the user had moved the camera before opening it.
-  const focusedBefore = useRef<string | null>(null);
+  // Whatever sends the camera somewhere comes through here, in the order it was asked for (logic/cameraTurns.ts); what comes after
+  // a later one was carried out is late, and nothing is done. `focus` changes for the same person when somebody whose card was
+  // open comes to be dressed, for they stand somewhere else then (focusKey). Closing the card returns to the default view.
+  const focus = focusKey(focusId, focusAt);
+  const seq = command?.seq ?? 0;
+  const seen = useRef<{ focus: string; id: string | null; reset: number } | null>(null);
   useEffect(() => {
     const controls = controlsRef.current;
-    const had = focusedBefore.current;
-    focusedBefore.current = focusId;
-    if (!controls || !had || focusId) return;
-    userMoved.current = false;
-    const pose = defaultPose(controls);
-    moveTo(controls, pose.target, pose.pos, 'home');
+    const unnumbered = Math.max(seq, turns.done);
+    // A new rig looks at whoever is looked at, and goes home when that was asked for while there was none.
+    const was = seen.current ?? { focus: '', id: null, reset: order && order.reset > turns.done ? -1 : resetToken };
+    const focusTurn = seen.current ? order?.focus ?? unnumbered : Math.max(order?.focus ?? 0, turns.done);
+    seen.current = { focus, id: focusId, reset: resetToken };
+    if (!controls) return;
+    const asked: Array<{ turn: number; go: (held: boolean) => void }> = [];
+    if (focus && focusAt && focus !== was.focus) asked.push({ turn: focusTurn, go: held => goToPerson(controls, held, focusAt) });
+    if (resetToken !== was.reset) asked.push({ turn: order?.reset ?? unnumbered, go: held => goHome(controls, held) });
+    for (const c of command ? [...(command.behind ?? []), command] : []) if (isNewCommand(c, turns.done)) asked.push({ turn: c.seq, go: held => run(controls, held, c) });
+    if (was.id && !focusId) asked.push({ turn: focusTurn, go: held => goHome(controls, held) });
+    for (const { turn, go } of asked.sort((a, b) => a.turn - b.turn)) {
+      if (turn < turns.done) continue;
+      go(press.current !== null && turn < press.current.turn);
+      turns.carriedOut(turn);
+    }
+    // Each runs once, with what the other values are at that moment.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [focusId]);
+  }, [focus, focusId, resetToken, seq]);
 
   const scratch = useRef(new THREE.Vector3());
   useFrame((_, delta) => {
@@ -375,15 +432,16 @@ export function CameraRig({ focusId, focusAt = null, resetToken, insetRight, ins
       camera.position.lerpVectors(tw.fromPos, tw.toPos, k);
       if (tw.t >= 1) {
         tween.current = null;
+        from.current.copy(controls.target);
         tell(controls, tw.focus, tw.view);
       }
     }
     const changed = controls.update();
     if (!tw && (changed || dragging.current)) {
       // A drag (or the glide after it) never takes the room out of the picture: keep the target inside it
-      // and move the camera along by the same amount. Not where a move has just ended: that is where it was sent.
+      // and move the camera along by the same amount. Where a move has ended is where it was sent: only the hand is held back.
       const t = controls.target;
-      const c = clampTarget(t, room);
+      const c = heldTarget(t, from.current, room);
       if (c.x !== t.x || c.y !== t.y || c.z !== t.z) {
         const shift = scratch.current.set(c.x - t.x, c.y - t.y, c.z - t.z);
         t.add(shift);

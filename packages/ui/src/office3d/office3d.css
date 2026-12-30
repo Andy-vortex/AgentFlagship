@@ -791,6 +791,47 @@ button.o3d-card__growth:hover { color: var(--ao-text-primary); text-decoration: 
 }
 .o3d-linkish:disabled { cursor: default; }
 .o3d-linkish[aria-pressed='true'] { font-weight: 600; text-decoration: underline; }
+/* A row of 布置 (block ARR): its picture, how it stands (an icon and a word), and when selected a thick frame, a check on the
+   picture and the word: none of it by colour alone. Rows out of sight are not laid out or painted, however long the list. */
+.o3d-grid-item { content-visibility: auto; contain-intrinsic-size: auto 82px; scroll-margin-block: 8px 64px; }
+.o3d-grid-item[data-state='misfit'] { border: 1px dashed var(--ao-border-strong); }
+.o3d-grid-item[data-active] { border-color: var(--ao-accent); box-shadow: inset 0 0 0 2px var(--ao-accent); background: var(--ao-accent-soft); }
+.o3d-grid-item__pick {
+  flex: 1; min-width: 0; display: flex; align-items: center; gap: var(--o3d-space-2); padding: 0; border: 0; border-radius: 8px;
+  background: transparent; color: var(--ao-text-primary); font: inherit; font-size: var(--ao-fs-body); text-align: left; cursor: pointer;
+}
+.o3d-grid-item__pick[aria-disabled='true'] { cursor: default; }
+.o3d-grid-item__pick:focus-visible { outline: 2px solid var(--ao-border-accent); outline-offset: 1px; }
+.o3d-grid-item__pick[aria-pressed='true'] .o3d-grid-item__name { font-weight: 600; }
+.o3d-grid-item__pick:hover:not([aria-disabled='true']) .o3d-grid-item__name { text-decoration: underline; }
+.o3d-grid-item__name { min-width: 0; overflow-wrap: anywhere; }
+.o3d-grid-item__art { position: relative; flex: none; display: flex; }
+.o3d-grid-item__check { position: absolute; right: -4px; top: -3px; display: grid; place-items: center; width: 18px; height: 18px; border-radius: 50%; background: var(--ao-text-primary); color: var(--ao-bg-surface); }
+.o3d-grid-item__where { font-size: var(--ao-fs-caption); color: var(--ao-text-secondary); line-height: 1.5; }
+.o3d-grid-item__state { display: inline-flex; align-items: center; gap: 3px; margin-right: 6px; padding: 0 6px; border: 1px solid var(--ao-border-strong); border-radius: var(--o3d-radius-pill); color: var(--ao-text-primary); white-space: nowrap; }
+.o3d-grid-item[data-state='stored'] .o3d-grid-item__state, .o3d-grid-item[data-state='undrawn'] .o3d-grid-item__state { border-style: dashed; }
+.o3d-grid-item[data-state='misfit'] .o3d-grid-item__state { border-color: var(--ao-text-primary); font-weight: 600; }
+/* What was found or done and how it ended, always in sight at the foot of the panel; over the padding below the list like
+   .o3d-shop-foot. Refused and not known are told by their icon and words. */
+.o3d-arrange-foot {
+  position: sticky; bottom: -24px; z-index: 1; flex: none; display: flex; flex-direction: column; gap: var(--o3d-space-2); max-height: 50vh; overflow: auto;
+  margin: 0 calc(-1 * var(--o3d-space-4)) -24px; padding: var(--o3d-space-2) var(--o3d-space-4);
+  border-top: 1px solid var(--ao-border-strong); background: var(--ao-bg-surface); color: var(--ao-text-primary); font-size: var(--ao-fs-caption); line-height: 1.5;
+}
+.o3d-arrange-foot p { margin: 0; }
+.o3d-arrange-foot:not(:has(button, p:not(:empty))) { padding: 0; border: 0; margin-bottom: 0; }
+.o3d-panel:has(> .o3d-arrange-foot :is(button, p:not(:empty)))::after { display: none; }
+.o3d-panel:has(> .o3d-arrange-foot button) { scroll-padding-bottom: 140px; }
+.o3d-arrange-foot__part { display: flex; align-items: flex-start; gap: var(--o3d-space-2); padding: var(--o3d-space-2); border: 1px solid var(--ao-border-strong); border-left-width: 4px; border-radius: 8px; }
+.o3d-arrange-foot__part > svg { flex: none; margin-top: 2px; }
+.o3d-arrange-foot__words { flex: 1; min-width: 0; font-weight: 600; }
+.o3d-arrange-foot__part > .o3d-btn { flex: none; }
+.o3d-arrange-said:empty { margin-top: calc(-1 * var(--o3d-space-2)); } /* still there for readers, without the gap */
+.o3d-grid-item[data-saving] .o3d-grid-item__state { border-style: dotted; border-width: 2px; }
+/* The selected piece while the filter leaves it out: set apart by a dashed line under it and a pin. */
+.o3d-grid-left { padding-bottom: var(--o3d-space-2); border-bottom: 1px dashed var(--ao-border-strong); }
+.o3d-grid-left > .o3d-panel__note { display: flex; align-items: center; gap: var(--o3d-space-1); font-weight: 600; }
+.o3d-decor-saving { margin-left: var(--o3d-space-2); font-weight: 400; }
 /* Grid map (logic/gridMap.ts): free = plain surface, blocked = hatch, piece = solid, selected = accent with a dot,
    cursor = double ring. Each kind differs by texture or symbol as well as colour; contrasts in gridMap.test.ts. */
 .o3d-grid-map { display: grid; gap: 1px; align-self: flex-start; width: max-content; padding: 1px; border-radius: 4px; background: var(--ao-border-strong); }
@@ -872,6 +913,9 @@ button.o3d-card__growth:hover { color: var(--ao-text-primary); text-decoration: 
   font-size: var(--ao-fs-body);
   line-height: 1.5;
 }
+/* Over the panels, which leave no room beside them in a narrow view: the shop may still be open, on something else. */
+.o3d-notice--failed { top: auto; bottom: 64px; z-index: 25; }
+.o3d-notice__icon { display: inline-block; margin-right: var(--o3d-space-1); vertical-align: -2px; color: var(--o3d-wait); }
 /* Always there for screen readers to hear a change (so clipped away, never display or visibility), seen only with
    something to say. */
 .o3d-notice:not(:has(button)) { width: 1px; height: 1px; padding: 0; border: 0; overflow: hidden; clip-path: inset(50%); box-shadow: none; }

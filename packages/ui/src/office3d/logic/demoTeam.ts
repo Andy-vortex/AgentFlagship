@@ -46,10 +46,19 @@ export function benchOverride(globalObject: unknown): boolean {
 }
 
 /**
+ * Test-only, read once when the canvas mounts: with the literal `true` on `window.__AO_OFFICE3D_QUIET__` an office left
+ * alone is drawn at the low rate whatever a picture costs, and the quality stays what it was. So
+ * scripts/verify-office3d-perf.mjs counts the same pictures on a machine without a graphics card, which would rest.
+ */
+export function quietOverride(globalObject: unknown): boolean {
+  return (globalObject as { __AO_OFFICE3D_QUIET__?: unknown } | undefined)?.__AO_OFFICE3D_QUIET__ === true;
+}
+
+/**
  * Benchmark mode only: the driver dispatches this event on `window` after it has changed `__AO_OFFICE3D_LOOKS__`
  * or `__AO_OFFICE3D_DECOR__`, `__AO_OFFICE3D_CLOCK__` or `__AO_OFFICE3D_QUALITY__`, and the open view reads all of them
  * again. That is how scripts/verify-office3d-perf.mjs dresses everybody, redecorates the room and goes from day to night
- * without a new page. Outside benchmark mode nobody listens.
+ * without a new page. Only a view that was opened in benchmark mode, or with a quality set, listens.
  */
 export const BENCH_CHANGE_EVENT = 'ao-office3d-bench-change';
 

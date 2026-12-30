@@ -1,5 +1,5 @@
 // Parts of scripts/verify-office3d-perf.mjs that need no browser of their own; covered by scripts/office3d-perf.test.mjs.
-// `quietFrames`, `watchQuiet` and `cheapPicture` run in the page (their source is sent there), so they use nothing
+// `quietFrames`, `watchQuiet`, `cheapPicture`, `countPictures` and `watchAlone` run in the page (their source is sent there), so they use nothing
 // from outside themselves. The last part decides pass or fail from the finished report alone (`judgeReport`).
 import { checkBudget, measuredValues } from '../packages/ui/src/office3d/logic/frameStats.ts';
 import { MAX_SWEATING } from '../packages/ui/src/office3d/logic/gestureCues.ts';
@@ -85,6 +85,99 @@ export function cheapPicture(page) {
   };
 }
 
+/**
+ * Page: counts every WebGL draw call and every picture (a frame of the page in which at least one was made) from the start
+ * in `__AO_PERF_DRAWN__`. Between the two the shadow pass and the picture itself are not told apart: both cost.
+ */
+export function countPictures(page) {
+  const drawn = { calls: 0, pictures: 0 };
+  page.__AO_PERF_DRAWN__ = drawn;
+  let last = null;
+  const proto = page.WebGL2RenderingContext.prototype;
+  for (const name of ['drawElements', 'drawArrays', 'drawElementsInstanced', 'drawArraysInstanced']) {
+    const draw = proto[name];
+    proto[name] = function (...args) {
+      drawn.calls += 1;
+      const frame = page.document.timeline.currentTime;
+      if (frame !== last) drawn.pictures += 1;
+      last = frame;
+      return draw.apply(this, args);
+    };
+  }
+}
+
+/**
+ * Page: what an office that is left alone draws in `ms` milliseconds at one of the `modes` of logic/framePace.ts. Somebody
+ * may walk or wave in between: that time is not counted, and neither is the first picture after it, which was asked for
+ * before. The rate is worked out from frames of the page, so a slow machine only makes it lower.
+ * `never`: a mode the office may not be in at all, not even for a moment: seen, it is the answer, and nobody waits for the rest.
+ * And one that draws a burst and then nothing for a quarter of the time is told as the mode `stands still`, whatever it says of itself.
+ */
+export function watchAlone(page, modes, ms, never = []) {
+  return new Promise(done => {
+    const got = { mode: null, ms: 0, frames: 0, pictures: 0, calls: 0 };
+    let before = null;
+    let without = 0;
+    let still = 0;
+    let steady = 0;
+    const look = now => {
+      const mode = (page.__AO_OFFICE3D_STATS__ || {}).pace;
+      const { calls, pictures } = page.__AO_PERF_DRAWN__;
+      if (mode !== got.mode) {
+        Object.assign(got, { mode, ms: 0, frames: 0, pictures: 0, calls: 0 });
+        without = 0;
+        still = 0;
+      }
+      if (never.includes(mode)) {
+        done(got);
+        return;
+      }
+      steady = modes.includes(mode) && before && before.mode === mode ? steady + 1 : 0;
+      if (steady > 2) {
+        got.ms += now - before.now;
+        got.frames += 1;
+        got.pictures += pictures - before.pictures;
+        got.calls += calls - before.calls;
+        without = pictures === before.pictures ? without + 1 : 0;
+        still = Math.max(still, without);
+      }
+      before = { mode, now, calls, pictures };
+      if (got.ms >= ms) done(got.mode === 'quiet' && still * 4 > got.frames ? { ...got, mode: 'stands still' } : got);
+      else page.requestAnimationFrame(look);
+    };
+    page.requestAnimationFrame(look);
+  });
+}
+
+/**
+ * Page: what an office that never settles into `quiet` (e.g. with every small thing moving) draws in `ms` milliseconds,
+ * recording the highest draw calls of any single picture (`maxCalls`).
+ */
+export function watchPictureCalls(page, ms) {
+  return new Promise(done => {
+    const got = { ms: 0, frames: 0, pictures: 0, calls: 0, maxCalls: 0 };
+    let before = null;
+    const look = now => {
+      const { calls, pictures } = page.__AO_PERF_DRAWN__;
+      if (before) {
+        got.ms += now - before.now;
+        got.frames += 1;
+        const dp = pictures - before.pictures;
+        const dc = calls - before.calls;
+        if (dp > 0) {
+          got.pictures += dp;
+          got.calls += dc;
+          got.maxCalls = Math.max(got.maxCalls, dc / dp);
+        }
+      }
+      if (pictures > 0 || before) before = { now, calls, pictures };
+      if (got.ms >= ms) done(got);
+      else page.requestAnimationFrame(look);
+    };
+    page.requestAnimationFrame(look);
+  });
+}
+
 /** Prints when each scene starts and how long it took, also when it fails; only for reading, nothing is asserted on it. */
 export function sceneTimes(print, now = () => performance.now()) {
   const begin = now();
@@ -146,6 +239,8 @@ const ZONES = {
 export const SMALL_THINGS = `, ${MAX_SWEATING} drops of sweat and ${MAX_HANDOFFS} folders`;
 /** The shop is open at 「看看摆哪」: one more piece in the picture, where it would stand, with its brackets and its arrow. */
 export const LOOKING = ', looking where the heaviest piece would stand';
+/** 「布置办公室」 is open and one piece selected there: its brackets and its arrow are one more mesh in the picture. */
+export const ARRANGING = ', one piece selected in the arrange panel';
 const placesOf = (level, party) => ['room', 'far out', ...(party ? ['room, celebrating', 'far out, celebrating'] : []), ...ZONES[level]];
 const closer = (level, name, party) => [name, ...placesOf(level, party).map(place => `${name}: ${place}`)];
 
@@ -223,7 +318,7 @@ function pathProblems({ path, frameMs, frames, values }, budget) {
   if (!next.every(([a, b]) => Math.abs(b.now - a.now - frameMs) < 1e-3)) problems.push(`a frame took other than ${frameMs} ms`);
   const far = Math.max(...frames.map(f => between(f, frames[0])));
   if (!(far > 1)) problems.push(`the camera went ${far} m, so this is no way`);
-  if (path.endsWith('another quality') && !(most('shadowTriangles') > 0 && frames.some(f => f.shadowTriangles === 0))) problems.push('the quality did not change');
+  if (path.endsWith('another quality') && new Set(frames.map(f => f.shadowMapSize).filter(n => n > 0)).size < 2) problems.push('the quality did not change');
   return problems;
 }
 
@@ -261,6 +356,8 @@ export const SCENES = [
     ...closer(level, `L${level} N pieces, full dress and decor, all with badges${SMALL_THINGS}, coming closer`, true),
     `L${level} N pieces, full dress and decor, all with badges${SMALL_THINGS}${LOOKING}`,
     ...closer(level, `L${level} N pieces, full dress and decor, all with badges${SMALL_THINGS}${LOOKING}, coming closer`, true),
+    `L${level} N pieces, full dress and decor, all with badges${SMALL_THINGS}${ARRANGING}`,
+    ...closer(level, `L${level} N pieces, full dress and decor, all with badges${SMALL_THINGS}${ARRANGING}, coming closer`, true),
   ]),
   ...closer(6, `${FULLEST}, coming closer`, true),
   FULLEST,
@@ -269,7 +366,12 @@ export const SCENES = [
   'page (every frame)',
   'baseline after 30 outfits',
   'baseline after 30 decors',
-  ...['stand-in team', 'CROWD', 'worst cases', 'L0 furnished', 'L3 furnished', 'L5 furnished', 'L6 furnished', 'L0 badges', 'L3 badges', 'L5 badges', 'L6 badges', 'L5 looking', 'L6 looking', 'L5 small things', 'L6 small things', 'fullest', 'switching'].map(page => `page (${page})`),
+  'left alone',
+  'left alone, hidden',
+  'left alone at its fullest',
+  'left alone at its fullest, with every small thing',
+  'left alone on this machine',
+  ...['left alone', 'left alone at its fullest', 'left alone at its fullest, with every small thing', 'left alone on this machine', 'stand-in team', 'CROWD', 'worst cases', 'L0 furnished', 'L3 furnished', 'L5 furnished', 'L6 furnished', 'L0 badges', 'L3 badges', 'L5 badges', 'L6 badges', 'L5 looking', 'L6 looking', 'L5 arranging', 'L6 arranging', 'L5 small things', 'L6 small things', 'fullest', 'switching'].map(page => `page (${page})`),
 ];
 
 /** The office left open: the first state, those it goes through, and how often it goes round all of them before the last look. */
@@ -373,6 +475,52 @@ function lookingProblems({ name, looking, frames }) {
   return problems;
 }
 
+/**
+ * A piece is really selected: in every frame while coming closer its row in the panel says so, and from the usual place the
+ * picture has at least the triangles of the marks (`marks`) more than just before (`added`).
+ */
+function arrangingProblems({ name, arranging, frames }) {
+  if (!arranging?.id) return ['arranging: nothing selected'];
+  if (name.endsWith('coming closer')) return arranging.frames > 0 && arranging.frames === frames ? [] : [`arranging: ${arranging.id} selected in ${arranging.frames} of ${frames} frames`];
+  return arranging.marks > 0 && arranging.added >= arranging.marks ? [] : [`arranging: the marks are not in the picture: ${arranging.added} triangles more than before, they have ${arranging.marks}`];
+}
+
+/**
+ * An office nobody touches costs power for as long as it is open. First of all it has to have been seen at the low rate, and
+ * drawn: numbers of an office at rest are under every cap and say nothing. Then no more pictures and draw calls a second
+ * than the caps in `idle` of the budget file, and no more draw calls in one picture, which no slow machine can hide.
+ */
+function aloneProblems({ mode, ms, pictures, calls }, idle) {
+  if (mode !== 'quiet' || !(pictures > 0) || !(calls > 0) || !(ms > 0)) return [`nothing measured: ${pictures} pictures and ${calls} draw calls in ${ms} ms (${mode})`];
+  const problems = [];
+  const caps = [
+    ['picturesPerSecond', pictures * 1000 / ms, 1000 / ms],
+    ['drawCallsPerSecond', calls * 1000 / ms, (calls / pictures) * (1000 / ms)],
+    ['drawCallsPerPicture', calls / pictures, 0],
+  ];
+  // The time begins and ends anywhere between two pictures, so there may be one more of them than the rate.
+  for (const [key, value, one] of caps) if (!(value <= idle[key] + one)) problems.push(`${key} ${Number(value.toFixed(2))} > ${idle[key]}`);
+  return problems;
+}
+
+/**
+ * The fullest office with every small thing moving never settles into `quiet`: judged by the heaviest single picture
+ * drawn during the watch, against `idle.drawCallsPerPicture`.
+ */
+function aloneFullestSmallProblems({ ms, pictures, calls, maxCalls }, idle) {
+  if (!(pictures > 0) || !(calls > 0) || !(ms > 0) || !Number.isFinite(maxCalls)) {
+    return [`nothing measured: ${pictures} pictures and ${calls} draw calls in ${ms} ms`];
+  }
+  return maxCalls <= idle.drawCallsPerPicture ? [] : [`drawCallsPerPicture ${Number(maxCalls.toFixed(2))} > ${idle.drawCallsPerPicture}`];
+}
+
+/** On the machine as it is an office may rest, and one that draws in software has to: a picture there keeps every core busy. */
+function onThisMachine({ mode, ms, pictures }, renderer) {
+  const software = /swiftshader|llvmpipe|software|basic render/i.test(renderer);
+  const right = ms > 0 && (mode === 'rest' ? pictures === 0 : mode === 'quiet' && !software && pictures > 0);
+  return right ? [] : [`${pictures} pictures in ${ms} ms (${mode}, ${renderer})`];
+}
+
 /** Every scene of a report with what is wrong in it, worked out anew from the numbers in the report. */
 export function reportScenes(report, budget) {
   const scenes = [];
@@ -409,6 +557,7 @@ export function reportScenes(report, budget) {
     if (c.name.includes(', all with badges') || c.name.startsWith('L6 at its fullest, ')) problems.push(...badgeProblems(c, report.team, worst.cases));
     if (c.name.includes(SMALL_THINGS)) problems.push(...smallThingProblems(c));
     if (c.name.includes(LOOKING)) problems.push(...lookingProblems(c));
+    if (c.name.includes(ARRANGING)) problems.push(...arrangingProblems(c));
     note(c.name, problems);
     for (const place of c.places ?? []) note(`${c.name}: ${place}`, []);
   }
@@ -421,8 +570,9 @@ export function reportScenes(report, budget) {
     if (counts.leftoverPrograms !== 0) problems.push(`${counts.leftoverPrograms} programs of another state are still held`);
     // Without the first state the scene is reported as missing, and there is nothing to compare with.
     if (start && /again$|times round$/.test(state)) problems.push(...differs(start.counts, counts));
-    // The two ends of the switch are in the picture: with shadows, and without.
-    const shadows = !['night', 'simplest picture'].includes(state);
+    // The two ends of the switch are in the picture: with shadows, and without, which is only at night. The simplest
+    // picture has them, too: people and furniture would float.
+    const shadows = state !== 'night';
     if (counts.shadowsOn !== shadows) problems.push(`shadows ${counts.shadowsOn ? 'on' : 'off'}, meant to be ${shadows ? 'on' : 'off'}`);
     note(`switching: ${state}`, [...new Set(problems)]);
   }
@@ -433,6 +583,15 @@ export function reportScenes(report, budget) {
     const problems = differs(before, after);
     if (!Number.isFinite(before.textureBytes) || before.textureBytes !== after.textureBytes) problems.push(`texture bytes ${before.textureBytes} -> ${after.textureBytes}`);
     note(`baseline after ${turns} ${what}`, problems);
+  }
+
+  if (report.alone?.seen) note('left alone', aloneProblems(report.alone.seen, budget.idle));
+  if (report.alone?.fullest) note('left alone at its fullest', aloneProblems(report.alone.fullest, budget.idle));
+  if (report.alone?.fullestSmall) note('left alone at its fullest, with every small thing', aloneFullestSmallProblems(report.alone.fullestSmall, budget.idle));
+  if (report.alone?.machine) note('left alone on this machine', onThisMachine(report.alone.machine, report.alone.renderer));
+  if (report.alone?.hidden) {
+    const { mode, pictures, ms } = report.alone.hidden;
+    note('left alone, hidden', mode === 'hidden' && pictures === 0 && ms > 0 ? [] : [`${pictures} pictures in ${Math.round(ms / 1000)} s nobody can see (${mode})`]);
   }
 
   for (const { name, errors, blocked } of report.pages) {

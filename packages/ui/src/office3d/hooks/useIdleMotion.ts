@@ -42,6 +42,7 @@ class IdleClock {
   private readonly working = new Map<string, number>();
   /** Light fixed to an hour of the day by the page switch: the day began this long before the clock's start. */
   private readonly fixedDay: number | null;
+  private checked: number;
 
   /** Benchmark mode (__AO_OFFICE3D_BENCH__): the clock stands still, so every frame has the same people in the same places. */
   readonly still: boolean;
@@ -54,7 +55,9 @@ class IdleClock {
     this.fixed = base !== null;
     this.log = still ? undefined : new RoutineLog(this.fixed);
     this.t0 = performance.now();
-    this.fixedDay = minutes === null ? null : this.now() - minutes * 60_000;
+    const t = this.now();
+    this.checked = t;
+    this.fixedDay = minutes === null ? null : t - minutes * 60_000;
   }
 
   /** The last local midnight before `t`. */
@@ -64,6 +67,16 @@ class IdleClock {
 
   now(): number {
     return this.base === null ? this.system.now() : this.still ? this.base : this.base + Math.round(performance.now() - this.t0);
+  }
+
+  /** The last moment the schedule was checked at. */
+  last(): number {
+    return this.checked;
+  }
+
+  mark(t: number): number {
+    if (t > this.checked) this.checked = t;
+    return t;
   }
 
   /** Records first sightings of resting members, forgets the others; returns the warm-up start per id. */
@@ -89,11 +102,8 @@ const GESTURE_CLIP: Readonly<Record<RoutineGesture, Emote>> = { reach: CLIPS.wav
 /** What is in the hand on the way to where it is used; the other things are taken up there. */
 const CARRIED: Readonly<Partial<Record<RoutineProp, RoutineProp>>> = { cup: 'cup', can: 'can', pour: 'can' };
 
-function routineKey(view: RoutineView): string {
-  return [
-    ...[...view.spots].map(([id, s]) => `${id}@${s.x},${s.z}`), ...[...view.acts].map(([id, a]) => `${id}:${a}`), ...[...view.props].map(([id, p]) => `${id}+${p}`),
-  ].join('|');
-}
+export const routineKey = (view: Pick<RoutineView, 'spots' | 'acts' | 'props'>): string =>
+  JSON.stringify([[...view.spots], [...view.acts], [...view.props]]);
 
 interface EpisodeTrack {
   /** The members the episodes were last derived from (null before the first snapshot). */
@@ -135,7 +145,7 @@ export function useIdleMotion(
   { enabled, habits, desks, pets, aids }: IdleOptions,
 ): IdleMotion {
   const [clock] = useState(() => (typeof window === 'undefined' ? new IdleClock(null, null) : new IdleClock(idleClockOverride(window), clockOverride(window), benchOverride(window))));
-  const [now, setNow] = useState(() => clock.now());
+  const [now, setNow] = useState(() => clock.last());
 
   const idleMembers = useMemo<RoutineMember[]>(() => {
     const byId = new Map(members.map(m => [m.id, m]));
@@ -155,7 +165,7 @@ export function useIdleMotion(
   // `members` during render (the "adjust state when a prop changes" pattern), so no effect sets state.
   const [track, setTrack] = useState<EpisodeTrack>(() => ({ members: null, lastPeople: new Map(), places: new Map(), ghosts: new Map(), episodes: [] }));
   if (track.members !== members) {
-    const t = clock.now();
+    const t = clock.mark(clock.now());
     // The last look of everyone drawn so far; a leaving member is no longer laid out, so this is where they were.
     const previous = new Map([...track.ghosts, ...track.lastPeople]);
     const places = new Map(people.map(p => [p.id, p.spot]));
@@ -173,17 +183,18 @@ export function useIdleMotion(
   }
   // Time goes on: whoever should be there by now and is not is waited for, so nobody vanishes or hands over half way.
   const goOn = useCallback((t: number) => {
+    clock.mark(t);
     setTrack(tr => {
       const episodes = keepWaiting(tr.episodes, t, tr.places, isOnTheWay, plan);
       return episodes === tr.episodes ? tr : { ...tr, episodes };
     });
     setNow(t);
-  }, [plan]);
+  }, [plan, clock]);
   const waiting = enabled && track.episodes.length > 0;
   useEffect(() => {
     if (!waiting) return;
     return onArrival(id => {
-      const t = clock.now();
+      const t = clock.mark(clock.now());
       setTrack(tr => {
         const episodes = arrivedNow(tr.episodes, t, tr.places, id, plan);
         return episodes === tr.episodes ? tr : { ...tr, episodes };
@@ -198,7 +209,7 @@ export function useIdleMotion(
     setMotionOn(enabled);
     if (enabled) setNow(clock.now());
     // Everybody was put back meanwhile: nobody is waited for at a moment that has passed.
-    const t = clock.now();
+    const t = clock.mark(clock.now());
     setTrack(tr => ({ ...tr, episodes: keepWaiting(tr.episodes, t, tr.places, () => false, plan) }));
   }
   // With motion off nobody is held by an episode and leaving members are gone (block WU6b).
@@ -206,16 +217,17 @@ export function useIdleMotion(
   const doorOpen = enabled && doorOpenAt(track.episodes, now, track.places, plan);
 
   const routine = useCallback((t: number): RoutineInput => ({ now: t, plan, members: idleMembers, enabled: enabled && (clock.fixed || !clock.still), dayStart: clock.dayStart(t), pets }), [plan, idleMembers, enabled, clock, pets]);
-  const schedule = useMemo(() => routineAt(routine(now), clock.log), [routine, now, clock]);
+  const at = Math.max(now, clock.last());
+  const schedule = useMemo(() => routineAt(routine(at), clock.log), [routine, at, clock]);
   const { spots: targets, acts, props } = schedule;
-  const key = routineKey(schedule);
+  const key = useMemo(() => routineKey(schedule), [schedule]);
   // What the routine has them do somewhere begins when they are there, however long the way took (a wheelchair that goes
   // round others): until then nobody sleeps, reads or waters. Their arrival draws the picture anew.
   const late = [...acts.keys()].filter(isOnTheWay).join('|');
   useEffect(() => {
     if (!late) return;
     const ids = new Set(late.split('|'));
-    const again = () => setNow(clock.now());
+    const again = () => setNow(clock.mark(clock.now()));
     // Somebody may have got there since the picture was made.
     const timer = [...ids].every(isOnTheWay) ? 0 : window.setTimeout(again, 0);
     const off = onArrival(id => { if (ids.has(id)) again(); });
@@ -245,7 +257,7 @@ export function useIdleMotion(
       late.push(off);
     };
     const check = () => {
-      const t = clock.now();
+      const t = clock.mark(clock.now());
       const view = routineAt(routine(t), clock.log);
       if (routineKey(view) !== key) {
         goOn(t);
@@ -276,7 +288,7 @@ export function useIdleMotion(
   useEffect(() => {
     if (!enabled || forced.length === 0) return;
     const timers = forced.map(f => window.setTimeout(() => {
-      const t = clock.now();
+      const t = clock.mark(clock.now());
       setTrack(tr => (tr.episodes.some(e => e.id === f.id) ? tr : { ...tr, episodes: [...tr.episodes, ...withStops([f.make(t)], tr.episodes, planRef.current)] }));
       setNow(t);
     }, f.afterMs));
@@ -349,7 +361,7 @@ export function useIdleMotion(
 
   const viewKey = [...views].map(([id, v]) => `${id}@${v.spot.x},${v.spot.z}${v.carrying ? '+' : ''}`).join('|');
   const shown = useMemo(() => {
-    if (key === '' && views.size === 0) return people;
+    if (targets.size === 0 && acts.size === 0 && props.size === 0 && views.size === 0) return people;
     const out = people.map(p => {
       const v = views.get(p.id);
       if (v) return { ...p, spot: v.spot, working: false, carrying: v.carrying };

@@ -9,6 +9,7 @@ import { isEquipmentSlot, type WorldCatalogItem } from '@agent-office/shared/wor
 import { Eye, Loader2, Maximize2, Minimize2, X } from 'lucide-react';
 import { useOfficeStore } from '../../store/useOfficeStore';
 import { purchaseIntentKey, useWorldStore, type PurchaseOutcome, type PurchasePayer } from '../../world/store.ts';
+import type { UiError } from '../../api/errors.ts';
 import { describeWorldFailure } from '../../world/api.ts';
 import { joinWithName } from '../uiNames.ts';
 import { currencyName, formatCoinAmount } from './walletFormat.ts';
@@ -20,7 +21,7 @@ import {
 } from './shopModel.ts';
 import { NO_FILTER, filterShelf, filterWords, hitsElsewhere, isFiltering, pastLeftOut, priceBandsOf, setMatches, shopSpread, type ShelfRow, type ShopFilter } from './shopFilter.ts';
 import { localDay, type LocalDay } from './shopSeason.ts';
-import { useShopEntry } from './shopEntry.ts';
+import { tellEquipFailure, useShopEntry } from './shopEntry.ts';
 import { boughtText, mayConfirm, mayMove, type PurchaseFlow } from './shopFlow.ts';
 import { usePressGate } from './usePressGate.ts';
 import { useClickBurst } from './useClickBurst.ts';
@@ -30,7 +31,8 @@ import ShopItemRow, { ShopItemDetail, type ItemPreviewControl } from './ShopItem
 import { ShopList } from './ShopList';
 import { ShopSets } from './ShopSets';
 import { previewOf, type ItemPreview } from '../../office3d/logic/itemPreview.ts';
-import { setLookPreview } from '../../office3d/hooks/useMemberProfile';
+import { dressingLook } from '../../office3d/hooks/useCameraOrders.ts';
+import { setLookPreview, standsAtDesk } from '../../office3d/hooks/useMemberProfile';
 import { setDecorPreview } from '../../office3d/hooks/useRoomDecor';
 import type { PlacePreviewControl } from '../../office3d/hooks/usePlacePreview';
 import { PetRoster } from '../../office3d/ui/PetRoster';
@@ -50,6 +52,8 @@ export interface ShopPanelProps {
   seePet?: { can: (assetKey: string) => boolean; go: (assetKey: string) => void };
   /** Shows a piece of furniture where it would stand (看看摆哪); absent: there is no picture to show it in. */
   place?: PlacePreviewControl;
+  /** Told at once who the camera is to look at (office3d/hooks/useCameraOrders.ts); '': nobody any more. */
+  lookAt?: (who: string) => void;
   /** Width of the view the panel lies in: what 「展开」 can do there. Without it, all of it. */
   viewWidth?: number;
 }
@@ -71,7 +75,7 @@ function useToday(): LocalDay {
   return today;
 }
 
-export function ShopPanel({ onClose, returnTo, defaultMemberId = null, onOpenWardrobe, onOpenArrange, visibleIds, seePet, place, viewWidth = Infinity }: ShopPanelProps) {
+export function ShopPanel({ onClose, returnTo, defaultMemberId = null, onOpenWardrobe, onOpenArrange, visibleIds, seePet, place, lookAt, viewWidth = Infinity }: ShopPanelProps) {
   const world = useWorldStore();
   const agents = useOfficeStore((s) => s.agents);
   const entry = useShopEntry();
@@ -191,6 +195,12 @@ export function ShopPanel({ onClose, returnTo, defaultMemberId = null, onOpenWar
     setTrying(null);
   }
   if (!connected && trying) setTrying(null);
+  /** `shown`: what of it is drawn; clothes are on somebody, whom the camera goes to. */
+  const tryOn = (id: string | null, shown: readonly ItemPreview[] = NOTHING_SHOWN) => {
+    const looks = shown.flatMap((p) => (p.kind === 'look' ? [p] : []));
+    lookAt?.(looks.length && memberId ? dressingLook('try', memberId, standsAtDesk(looks)) : '');
+    setTrying(id);
+  };
   const sets = useMemo(() => shopSets(world.catalog, world.inventory, memberId), [world.catalog, world.inventory, memberId]);
   const looking = useMemo(() => {
     if (!trying) return NOTHING_SHOWN;
@@ -223,7 +233,7 @@ export function ShopPanel({ onClose, returnTo, defaultMemberId = null, onOpenWar
   const looked = useRef<string | null>(null);
   const stopLooking = () => {
     looked.current = trying;
-    setTrying(null);
+    tryOn(null);
   };
   useEffect(() => {
     const was = looked.current;
@@ -273,20 +283,29 @@ export function ShopPanel({ onClose, returnTo, defaultMemberId = null, onOpenWar
     changeFilter({ ...NO_FILTER, sort: filter.sort });
     searchRef.current?.focus();
   };
+  // Another tab, view or member ends a try-on: that is asked of the camera here, where it is pressed.
   const pickTab = (next: ShopTab) => move(() => {
+    if (next !== tab) tryOn(null);
     setTab(next);
     if (next !== tab) setFilter((f) => ({ ...f, group: null }));
   });
-  const pickView = (next: boolean) => move(() => setBySet(next));
-  const pickMember = (next: string | null) => move(() => setMemberId(next));
+  const pickView = (next: boolean) => move(() => {
+    if (next !== bySet) tryOn(null);
+    setBySet(next);
+  });
+  const pickMember = (next: string | null) => move(() => {
+    if (next !== memberId) tryOn(null);
+    setMemberId(next);
+  });
   const pickSet = (id: string | null) => move(() => {
-    setTrying(null);
+    tryOn(null);
     setOpenSet(id);
   });
   /** The set an item is of, from the item: open among the sets, with the focus on it. What is searched for stays (the item is found by it). */
   const toSet = useRef<string | null>(null);
   const showSet = (id: string) => move(() => {
     toSet.current = id;
+    if (!bySet) tryOn(null);
     setBySet(true);
     setOpenSet(id);
   });
@@ -405,7 +424,10 @@ export function ShopPanel({ onClose, returnTo, defaultMemberId = null, onOpenWar
           + (status.kind === 'owned' ? '已经是公司的了；画面里看到的还是试看，不会保存。' : '只是看看：这样看不会购买，也不会保存。'),
         blocked: cannotShow(false) ?? spot.blocked,
         tell: connected && spot.blocked !== null,
-        toggle: () => setTrying(on ? null : item.id),
+        toggle: () => {
+          tryOn(on ? null : item.id);
+          if (!on) place?.press(item.id);
+        },
       };
     }
     const what = previewOf(item);
@@ -418,7 +440,7 @@ export function ShopPanel({ onClose, returnTo, defaultMemberId = null, onOpenWar
       note: status.kind === 'owned' ? `已经买到，还没${worn ? '穿' : '换'}上；现在看到的还是试看。`
         : worn ? joinWithName(['正在给', memberName, '试穿：只是看看，不会保存。']) : '办公室里正在看这件：只是看看，不会保存。',
       blocked: cannotShow(worn),
-      toggle: () => setTrying(on ? null : item.id),
+      toggle: () => (on ? tryOn(null) : tryOn(item.id, [what])),
     };
   };
 
@@ -435,15 +457,29 @@ export function ShopPanel({ onClose, returnTo, defaultMemberId = null, onOpenWar
       note: (worn ? joinWithName(['正在给', memberName, '试穿整套：只是看看，不会保存。']) : '办公室里正在看整套：只是看看，不会保存。')
         + (unseen.length ? `没一起显示的：${unseen.join('、')}。` : ''),
       blocked: cannotShow(worn),
-      toggle: () => setTrying(trying === id ? null : id),
+      toggle: () => (trying === id ? tryOn(null) : tryOn(id, shown)),
     };
   };
 
+  // Whether the result can still be read where 「现在换上」 was pressed: not once the shop, or that step of it, is gone.
+  const shownStep = useRef(flow);
+  useEffect(() => { shownStep.current = flow; }, [flow]);
+  const failedLate = (item: WorldCatalogItem, { unsure, cause }: UiError, who = '') => {
+    const step = shownStep.current;
+    if (alive.current && step?.stage === 'done' && step.itemId === item.id) return;
+    tellEquipFailure(`${joinWithName([who, `${unsure ? '不确定有没有换上' : '没换上'}「${item.name}」`])}：${cause}。`);
+  };
+
+  // The try-on ends once it is done, but the camera is asked for now: whatever is pressed meanwhile is pressed after this.
   const equipNow = async (item: WorldCatalogItem) => {
     const payer = flowPayer;
     if (flow?.stage === 'done' && item.category === 'decor' && item.decorSlot && payer?.kind === 'treasury') {
+      lookAt?.('');
+      tellEquipFailure('');
       setFlow({ ...flow, equip: 'busy' });
       const outcome = await useWorldStore.getState().chooseDecor(item.decorSlot, flow.ownedId);
+      // Something else chosen meanwhile is no failure, it is what was pressed last.
+      if (!outcome.ok && outcome.reason === 'refused') failedLate(item, describeWorldFailure('arrangeOffice', outcome.error));
       if (!alive.current) return;
       setTrying(null);
       const failed = outcome.ok ? null : outcome.reason === 'refused' ? describeWorldFailure('arrangeOffice', outcome.error).headline : '没换上：又选了别的装修。';
@@ -453,8 +489,11 @@ export function ShopPanel({ onClose, returnTo, defaultMemberId = null, onOpenWar
     // Only slots the equipment routes take ('now'); a 'soon' item has no 「现在换上」 at all.
     if (!flow || flow.stage !== 'done' || equipRoute(item) !== 'now' || !isEquipmentSlot(item.slot) || payer?.kind !== 'member') return;
     const ownedId = flow.ownedId;
+    lookAt?.('');
+    tellEquipFailure('');
     setFlow({ ...flow, equip: 'busy' });
     const outcome = await useWorldStore.getState().equip(payer.agentId, item.slot, ownedId);
+    if (!outcome.ok) failedLate(item, describeWorldFailure('equipItem', outcome.error), members.find((m) => m.agentId === payer.agentId)?.name);
     if (!alive.current) return;
     setTrying(null);
     setFlow((f) => (f && f.stage === 'done' && f.itemId === item.id

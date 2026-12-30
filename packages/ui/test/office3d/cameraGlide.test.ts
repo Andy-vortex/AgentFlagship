@@ -5,9 +5,11 @@ import test, { type TestContext } from 'node:test';
 import { createElement } from 'react';
 import * as THREE from 'three';
 import { mountScene } from '../fixtures/mountScene.ts';
+import { clampTarget, heldTarget, panBounds } from '../../src/office3d/logic/cameraControl.ts';
 import { planOffice } from '../../src/office3d/logic/officePlan.ts';
 import type { CameraReport } from '../../src/office3d/scene/CameraRig.tsx';
 
+const { homePose } = await import('../../src/office3d/scene/cameraFit.ts');
 const { CameraRig } = await import('../../src/office3d/scene/CameraRig.tsx');
 const { SceneContext, SceneRuntime } = await import('../../src/office3d/scene/sceneContext.ts');
 
@@ -146,3 +148,88 @@ test('after a resize the camera says it is there for the new size only once it i
   assert.equal(said().view, '500x700+58');
   assert.notEqual(said().distance, before.distance);
 });
+
+// Where the view itself looks, in this window, is 0.145 lower than the hand may take it (block SW-B-F1).
+const LOW = { width: 1120, height: 700 };
+async function atHome(t: TestContext) {
+  const camera = new THREE.PerspectiveCamera(30, LOW.width / LOW.height, 0.1, 80);
+  const reports: CameraReport[] = [];
+  const mounted = await mountScene(createElement(SceneContext.Provider, { value: new SceneRuntime(null as never, false) }, createElement(CameraRig, {
+    focusId: null, resetToken: 0, insetRight: 0, insetTop: 58, room: plan, onReport: (r: CameraReport) => { reports.push(r); }, command: null,
+  })), { ...LOW, camera });
+  t.after(() => mounted.unmount());
+  await mounted.play(2);
+  const { target } = homePose(plan, LOW.width, LOW.height, 30, 58);
+  assert.ok(Math.abs(clampTarget(target, plan).y - target.y) > 0.1, 'the hand may take it there: this says nothing');
+  return { camera, reports, mounted, target };
+}
+const at = (x: number, y: number) => ({ clientX: x, clientY: y, pageX: x, pageY: y });
+
+test('a click on a picture at rest moves nothing and is not somebody moving the camera, also where the view looks out of the room', async t => {
+  const v = await atHome(t);
+  const before = v.camera.position.clone();
+  for (let n = 0; n < 3; n++) {
+    await v.mounted.send('pointerdown', at(400, 300));
+    await v.mounted.play(0.2, 0.05);
+    await v.mounted.send('pointerup', at(400, 300));
+    await v.mounted.play(0.5, 0.05);
+  }
+  assert.ok(v.camera.position.distanceTo(before) < 1e-9, `it moved by ${v.camera.position.distanceTo(before)}`);
+  assert.equal(v.reports.at(-1)!.focus, 'home');
+});
+
+test('a hand that turns the picture there does not make it jump either', async t => {
+  const v = await atHome(t);
+  const far = v.camera.position.distanceTo(v.target);
+  await v.mounted.send('pointerdown', at(400, 300));
+  await v.mounted.send('pointermove', at(440, 300));
+  await v.mounted.play(1, 0.05);
+  await v.mounted.send('pointerup', at(440, 300));
+  await v.mounted.play(1, 0.05);
+  assert.equal(v.reports.at(-1)!.focus, 'free');
+  assert.ok(Math.abs(v.camera.position.distanceTo(v.target) - far) < 1e-6, 'it turns about another point than before');
+});
+
+test('the hand takes the target back into the room and no further out than it was', () => {
+  const room = { halfW: 3, halfD: 2 }, b = panBounds(room);
+  const inside = { x: 0, y: 0.5, z: 0 };
+  assert.deepEqual(heldTarget(inside, { x: 0, y: -0.2, z: 0 }, room), inside);
+  assert.deepEqual(heldTarget({ x: 99, y: 0.5, z: -99 }, inside, room), { x: b.maxX, y: 0.5, z: b.minZ });
+  const out = { x: b.maxX + 1, y: 0.5, z: 0 };
+  assert.deepEqual(heldTarget(out, out, room), out);
+  assert.equal(heldTarget({ ...out, x: out.x + 1 }, out, room).x, out.x);
+  assert.equal(heldTarget({ ...out, x: out.x - 0.4 }, out, room).x, out.x - 0.4);
+});
+
+for (const reduced of [false, true]) {
+  test(`the camera asks for the picture it is to be seen in, with nothing else about that would: ${reduced ? 'less motion' : 'a glide'}`, async t => {
+    const camera = new THREE.PerspectiveCamera(30, SIZE.width / SIZE.height, 0.1, 80);
+    const runtime = new SceneRuntime(null as never, reduced);
+    const reports: CameraReport[] = [];
+    const rig = (seq: number, follows?: number) => createElement(SceneContext.Provider, { value: runtime }, createElement(CameraRig, {
+      focusId: null, resetToken: 0, insetRight: 0, insetTop: 58, room: plan, onReport: (r: CameraReport) => { reports.push(r); },
+      command: seq === 0 ? null : { seq, move: { kind: 'zone', zone: 'lounge', focus: 'free', bounds: plan.zones[seq === 1 ? 'board' : 'lounge']!.bounds, follows } },
+    }));
+    const mounted = await mountScene(rig(0), { ...SIZE, camera });
+    t.after(() => mounted.unmount());
+    // As scene/OfficeCanvas.tsx FrameDriver has it: there is always a next picture while something moves, and else those asked for.
+    const onScreen = new THREE.Vector3();
+    const draw = async () => {
+      const moves = runtime.busy;
+      if (moves) await mounted.play(0.1, 0.1);
+      else if (!(await mounted.drawIfAsked(0.1))) return false;
+      onScreen.copy(camera.position);
+      return true;
+    };
+    const rest = async () => { for (let n = 0; await draw(); n++) assert.ok(n < 60, 'it never comes to rest'); };
+    await rest();
+    for (const [seq, follows] of [[1], [2, 1]]) {
+      const from = camera.position.clone();
+      await mounted.render(rig(seq, follows));
+      await rest();
+      assert.ok(camera.position.distanceTo(from) > 0.5, 'it went nowhere');
+      assert.ok(onScreen.distanceTo(camera.position) < 1e-9, `the picture on the screen is from ${onScreen.distanceTo(camera.position)} away`);
+      assert.equal(reports.at(-1)!.focus, 'free');
+    }
+  });
+}

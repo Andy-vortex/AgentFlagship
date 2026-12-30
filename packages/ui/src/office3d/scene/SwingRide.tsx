@@ -1,6 +1,6 @@
 // The garden's swing goes to and fro while somebody sits on it, and they go with it (scene/swingMotion.ts). Mounted
 // after the people, so it turns them after they took their pose. Only the body moves: the name tag stays where it is.
-// It hangs still when nobody sits there, with reduced motion, and once the animations of a quiet office stop.
+// It hangs still when nobody sits there, with reduced motion, and once the animations rest (logic/framePace.ts).
 import { useEffect, useMemo, useRef } from 'react';
 import { useFrame } from '@react-three/fiber';
 import * as THREE from 'three';
