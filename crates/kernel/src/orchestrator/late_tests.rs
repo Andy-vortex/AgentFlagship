@@ -26,6 +26,9 @@ mod matrix;
 #[path = "late_replay_tests.rs"]
 mod replayed;
 
+#[path = "late_st1a_tests.rs"]
+mod st1a;
+
 struct Fixture {
     data: Arc<util::TestDir>,
     state: Shared,

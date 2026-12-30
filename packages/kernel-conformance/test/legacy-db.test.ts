@@ -145,6 +145,81 @@ describe('the copy of a frozen fixture', () => {
   });
 });
 
+const WORKING_SESSION_STATUSES = new Set(['PLANNING', 'EXECUTING']);
+
+function recoveryNoteFor(status: string): string {
+  return status === 'PLANNING'
+    ? '上次软件关掉时，这个对话还显示在规划或回答，但现在没有在进行的规划，状态已放回。刚才发的话要是没有得到回答，请重新发一次。'
+    : '上次软件关掉时，这个对话还显示“执行中”，但现在没有成员在做，状态已放回。刚才发的要求要是没有结果，请重新发一次。';
+}
+
+function assertMessagesAfterUpgrade(beforeRaw: string[], upgradedRaw: string[], stuckSessions: Array<{ id: string; plan_status: string; updated_at: number }>): void {
+  const expectedOld = sortTableRows('messages', beforeRaw.map(withColumnsOf12));
+  const remaining = new Map<string, number>();
+  for (const row of upgradedRaw) remaining.set(row, (remaining.get(row) ?? 0) + 1);
+  const keptOld: string[] = [];
+  for (const row of expectedOld) {
+    const count = remaining.get(row) ?? 0;
+    if (count > 0) {
+      keptOld.push(row);
+      if (count === 1) remaining.delete(row);
+      else remaining.set(row, count - 1);
+    }
+  }
+  assert.deepEqual(keptOld, expectedOld, 'pre-upgrade rows of messages are unchanged');
+  const extraRaw: string[] = [];
+  for (const [row, count] of remaining) {
+    for (let i = 0; i < count; i++) extraRaw.push(row);
+  }
+  assert.equal(extraRaw.length, stuckSessions.length, 'exactly one recovery message per stuck session');
+  const oldIds = new Set(beforeRaw.map(row => (JSON.parse(row) as { id: string }).id));
+  const extra = extraRaw
+    .map(row => JSON.parse(row) as Record<string, unknown> & { id: string; session_id: string; timestamp: number })
+    .sort((a, b) => a.session_id.localeCompare(b.session_id));
+  const stuckSorted = [...stuckSessions].sort((a, b) => a.id.localeCompare(b.id));
+  for (let i = 0; i < stuckSorted.length; i++) {
+    const stuck = stuckSorted[i];
+    const { id, timestamp, ...rest } = extra[i];
+    assert.match(String(id), /^msg_/);
+    assert.ok(!oldIds.has(String(id)), 'recovery message id is distinct from pre-upgrade rows');
+    assert.ok(Number.isInteger(timestamp) && timestamp >= stuck.updated_at, `recovery message timestamp for ${stuck.id}`);
+    assert.deepEqual(rest, {
+      session_id: stuck.id,
+      sender_id: 'system',
+      sender_name: '恢复检查',
+      type: 'SYSTEM_EVENT',
+      content: recoveryNoteFor(stuck.plan_status),
+      attachments_json: '[]',
+      skill_used: null,
+      plan_payload_json: null,
+      linked_thread_id: null,
+      source_json: null,
+      planning_open: 0,
+    }, `recovery message fields for ${stuck.id}`);
+  }
+}
+
+function assertSessionsAfterUpgrade(beforeRaw: string[], upgradedRaw: string[], stuckById: Map<string, { id: string; plan_status: string; updated_at: number }>): void {
+  const before = beforeRaw.map(row => JSON.parse(row) as Record<string, unknown> & { id: string; updated_at: number }).sort((a, b) => a.id.localeCompare(b.id));
+  const after = upgradedRaw.map(row => JSON.parse(row) as Record<string, unknown> & { id: string; updated_at: number }).sort((a, b) => a.id.localeCompare(b.id));
+  assert.equal(after.length, before.length, 'session row count is unchanged');
+  for (let i = 0; i < before.length; i++) {
+    const prev = before[i];
+    const next = after[i];
+    assert.equal(next.id, prev.id, 'session id preserved');
+    if (!stuckById.has(prev.id)) {
+      assert.deepEqual(next, prev, `rows of sessions (${prev.id}) are unchanged`);
+    } else {
+      assert.ok(Number.isInteger(next.updated_at) && next.updated_at >= prev.updated_at, `session ${prev.id} updated_at advanced`);
+      assert.deepEqual(
+        { ...next, updated_at: prev.updated_at },
+        { ...prev, plan_status: 'IDLE', progress: 0 },
+        `session ${prev.id} only reset plan_status, progress, updated_at`,
+      );
+    }
+  }
+}
+
 describe('legacy TS v6 database opened by Rust kernel', () => {
   it('basic: Rust kernel reads everything the legacy TS kernel wrote and upgrades v6 to v7 without losing rows', { timeout: 120_000 }, async t => {
     const folders = copyFixture(t, 'basic');
@@ -169,9 +244,30 @@ describe('legacy TS v6 database opened by Rust kernel', () => {
     const rustSteps = upgraded.schema_migrations.filter(row => !data.schema_migrations.includes(row)).map(row => JSON.parse(row));
     assertRustStepsThrough9(rustSteps, latest);
     data.schema_migrations.push(...rustSteps.map(row => JSON.stringify(row)));
-    data.messages = data.messages.map(withColumnsOf12);
-    for (const [table, content] of Object.entries(data)) assert.deepEqual(upgraded[table], sortTableRows(table, content), `rows of ${table} are unchanged`);
+    const stuckSessions = data.sessions
+      .map(row => JSON.parse(row) as { id: string; plan_status: string; updated_at: number })
+      .filter(s => WORKING_SESSION_STATUSES.has(s.plan_status));
+    assert.ok(stuckSessions.length > 0, 'fixture basic has a session left in PLANNING/EXECUTING');
+    const stuckById = new Map(stuckSessions.map(s => [s.id, s]));
+    assertMessagesAfterUpgrade(data.messages, upgraded.messages, stuckSessions);
+    assertSessionsAfterUpgrade(data.sessions, upgraded.sessions, stuckById);
+    for (const [table, content] of Object.entries(data)) {
+      if (table === 'messages' || table === 'sessions') continue;
+      assert.deepEqual(upgraded[table], sortTableRows(table, content), `rows of ${table} are unchanged`);
+    }
     assert.ok(existsSync(dbPath(folders.home) + '.schema-v6.bak'), 'the version 6 database was backed up');
+  });
+
+  it('basic: a second start on the upgraded database adds no recovery message and leaves sessions unchanged', { timeout: 120_000 }, async t => {
+    const folders = copyFixture(t, 'basic');
+    const first = await startKernel(t, { ...stopOptions(), reuse: folders, ownsRoot: true });
+    await first.stop();
+    const afterFirst = rows(folders.home);
+    const second = await startKernel(t, { ...stopOptions(), reuse: folders, ownsRoot: true });
+    await second.stop();
+    const afterSecond = rows(folders.home);
+    assert.deepEqual(afterSecond.messages, afterFirst.messages, 'second start adds no recovery message');
+    assert.deepEqual(afterSecond.sessions, afterFirst.sessions, 'second start leaves sessions unchanged');
   });
 
   // The panel sends back the hash the list gave it (scripts/verify-consent-ui.mjs), and so does this.
