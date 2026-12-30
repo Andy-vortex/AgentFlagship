@@ -131,9 +131,13 @@ fn half(one: &One, gone: &str) {
 async fn a_name_that_is_not_given_back_is_told_whatever_went_wrong_before() {
     for one in [One::new("no-note").await, One::left_over("no-note-left").await] {
         let check = one.told().await;
-        let block = one.w.data.join("local/leftovers.json.tmp");
+        let data = one.w.data.to_path_buf();
+        let state = std::sync::Arc::new(std::sync::Mutex::new(None));
+        let keep = state.clone();
         moment::at(&one.w.data, Stage::Told, move || {
-            fs::create_dir(&block).unwrap();
+            let before_notes = notes::read(&data).unwrap();
+            let guard = notes::write_refusal::refuse(&data);
+            *keep.lock().unwrap() = Some((before_notes, guard));
             false
         });
         moment::keep_the_name(&one.w.data);
@@ -143,6 +147,9 @@ async fn a_name_that_is_not_given_back_is_told_whatever_went_wrong_before() {
         assert!(going.join("mirror/说明.txt").exists() && !one.copy.exists());
         let said = refused.1["error"].as_str().unwrap();
         assert!(said.contains(&format!("{}.deleting", one.id)) && said.contains(&*going.to_string_lossy()), "{said}");
+        let (before_notes, _guard) = state.lock().unwrap().take().unwrap();
+        assert_eq!(notes::read(&one.w.data).unwrap(), before_notes);
+        assert!(!notes::has_temp_files(&one.w.data));
         moment::give_it_back(&one.w.data);
     }
 }

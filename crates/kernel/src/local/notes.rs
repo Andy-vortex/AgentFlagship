@@ -129,18 +129,72 @@ pub(super) fn change<T>(data_dir: &Path, change: impl FnOnce(&mut Notes) -> T) -
     let answer = change(&mut notes);
     if notes != before {
         let file = place(data_dir)?.ok_or_else(|| io::Error::other("there are no copies"))?;
-        let next = file.with_extension("json.tmp");
-        if files::is_link(&next)? {
-            return Err(io::Error::other("something else stands where the notes are written"));
+        let dir = file.parent().ok_or_else(|| io::Error::other("there are no copies"))?;
+        let data = serde_json::to_vec_pretty(&notes)?;
+        #[cfg(test)]
+        if write_refusal::is_refused(data_dir) {
+            return Err(io::Error::new(io::ErrorKind::PermissionDenied, "test refused notes write"));
         }
-        let mut options = fs::OpenOptions::new();
-        options.write(true).create(true).truncate(true);
-        crate::fsutil::owner_only_create(&mut options);
-        let mut out = options.open(&next)?;
-        io::Write::write_all(&mut out, &serde_json::to_vec_pretty(&notes)?)?;
-        out.sync_all()?;
+        let (next, mut out) = crate::fsutil::create_new_temp_file(dir, FILE)?;
+        let write_result = io::Write::write_all(&mut out, &data).and_then(|()| out.sync_all());
         drop(out);
-        fs::rename(&next, &file)?;
+        if let Err(e) = write_result {
+            let _ = fs::remove_file(&next);
+            return Err(e);
+        }
+        if let Err(e) = fs::rename(&next, &file) {
+            let _ = fs::remove_file(&next);
+            return Err(e);
+        }
     }
     Ok(answer)
 }
+
+#[cfg(test)]
+pub(super) mod write_refusal {
+    use std::path::{Path, PathBuf};
+    use std::sync::Mutex;
+
+    use super::registry;
+
+    static REFUSED: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
+
+    pub struct Guard {
+        dir: PathBuf,
+    }
+
+    impl Drop for Guard {
+        fn drop(&mut self) {
+            let mut list = REFUSED.lock().unwrap_or_else(|p| p.into_inner());
+            if let Some(pos) = list.iter().position(|p| p == &self.dir) {
+                list.remove(pos);
+            }
+        }
+    }
+
+    /// Refuse the write step of [`super::change`] for `data_dir` until the returned guard is dropped.
+    pub fn refuse(data_dir: &Path) -> Guard {
+        let dir = registry::normalize(data_dir);
+        REFUSED.lock().unwrap_or_else(|p| p.into_inner()).push(dir.clone());
+        Guard { dir }
+    }
+
+    pub(super) fn is_refused(data_dir: &Path) -> bool {
+        let dir = registry::normalize(data_dir);
+        REFUSED.lock().unwrap_or_else(|p| p.into_inner()).iter().any(|p| p == &dir)
+    }
+}
+
+#[cfg(test)]
+pub(super) fn has_temp_files(data_dir: &Path) -> bool {
+    let local = registry::normalize(data_dir).join("local");
+    fs::read_dir(local)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .any(|entry| entry.file_name().to_str().is_some_and(|name| crate::fsutil::is_temp_file_name(name, FILE)))
+}
+
+#[cfg(test)]
+#[path = "notes_tests.rs"]
+mod tests;

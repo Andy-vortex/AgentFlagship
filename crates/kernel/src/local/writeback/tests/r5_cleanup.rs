@@ -97,21 +97,31 @@ fn r5_the_mark_outlives_what_cannot_be_deleted() {
     }
 }
 
-/// Crash inside the very first journal write: journal.json.tmp exists, journal.json never did.
+/// Crash inside the very first journal write: a journal temp file (legacy `journal.json.tmp` or
+/// unique `journal.json.<pid>-<seq>-<12-hex>.tmp`) exists, `journal.json` never did.
 #[test]
 fn r5_crash_inside_first_journal_write_is_not_stuck_forever() {
     let data = test_dir("r5x-c");
     fs::create_dir_all(data.join("x")).unwrap();
     fs::write(data.join("x/journal.json.tmp"), b"{\"vers").unwrap();
+    fs::create_dir_all(data.join("x2")).unwrap();
+    fs::write(data.join("x2/journal.json.4242-0-0123456789ab.tmp"), b"{\"vers").unwrap();
     let r = plain_writer().recover(&data);
     assert!(r.is_ok(), "{r:?}");
     assert!(!data.join("x").exists());
+    assert!(!data.join("x2").exists());
     // Anything beside it may be the user's: stays, and is reported.
     fs::create_dir_all(data.join("y/pre")).unwrap();
     fs::write(data.join("y/journal.json.tmp"), b"{\"vers").unwrap();
     fs::write(data.join("y/pre/0"), b"old").unwrap();
     assert!(plain_writer().recover(&data).is_err());
     assert_eq!(fs::read(data.join("y/pre/0")).unwrap(), b"old");
+    // Unrecognised `.tmp` file is not deleted.
+    let data2 = test_dir("r5x-c2");
+    fs::create_dir_all(data2.join("z")).unwrap();
+    fs::write(data2.join("z/journal.json.unknown.tmp"), b"keep").unwrap();
+    assert!(plain_writer().recover(&data2).is_err());
+    assert_eq!(fs::read(data2.join("z/journal.json.unknown.tmp")).unwrap(), b"keep");
 }
 
 /// Prepared reached the disk but the write reported an error.

@@ -613,10 +613,13 @@ async fn a_yes_to_something_else_does_not_touch_the_copy() {
 async fn a_project_that_was_not_deleted_does_not_say_that_it_was_begun() {
     let one = One::new("status").await;
     let check = one.told().await;
-    let block = one.w.data.join("local/leftovers.json.tmp");
-    let at = block.clone();
+    let data = one.w.data.to_path_buf();
+    let state = std::sync::Arc::new(std::sync::Mutex::new(None));
+    let keep = state.clone();
     moment::at(&one.w.data, Stage::Told, move || {
-        fs::create_dir(&at).unwrap();
+        let before_notes = notes::read(&data).unwrap();
+        let guard = notes::write_refusal::refuse(&data);
+        *keep.lock().unwrap() = Some((before_notes, guard));
         false
     });
     let refused = one.agree(&check).await;
@@ -624,6 +627,9 @@ async fn a_project_that_was_not_deleted_does_not_say_that_it_was_begun() {
     let project = one.w.send("GET", &one.url, Value::Null).await.1["project"].clone();
     assert_eq!((&project["status"], &project["problem"]), (&json!("READY"), &Value::Null));
     assert!(one.mirror().join("说明.txt").exists());
+    let (before_notes, _guard) = state.lock().unwrap().take().unwrap();
+    assert_eq!(notes::read(&one.w.data).unwrap(), before_notes);
+    assert!(!notes::has_temp_files(&one.w.data));
 }
 
 // The rest of an older deletion is still written down, and there is a new and complete copy.

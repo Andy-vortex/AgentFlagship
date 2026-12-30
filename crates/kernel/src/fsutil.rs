@@ -2,12 +2,68 @@
 //! platforms.md 6–7). On POSIX the folder is 0700 and its files 0600; on Windows mode bits do
 //! not apply and every helper here leaves the file system as it is (the profile ACL protects it).
 
-use std::fs::{self, OpenOptions};
+use std::fs::{self, File, OpenOptions};
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 pub const PRIVATE_DIR_MODE: u32 = 0o700;
 pub const PRIVATE_FILE_MODE: u32 = 0o600;
+
+static NEXT_TMP_SEQ: AtomicU64 = AtomicU64::new(0);
+const MAX_TMP_NAME_TRIES: usize = 64;
+
+fn next_temp_name(prefix: &str) -> String {
+    let seq = NEXT_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let pid = std::process::id();
+    let nonce = crate::util::hex(&crate::util::random_bytes::<6>());
+    format!("{prefix}.{pid}-{seq}-{nonce}.tmp")
+}
+
+/// Create a brand-new private temporary file `<dir>/<prefix>.<pid>-<seq>-<12-hex>.tmp`
+/// with `create_new(true)` (0600 on POSIX). Retries with a fresh name on `AlreadyExists`,
+/// never truncating any existing file.
+pub fn create_new_temp_file(dir: &Path, prefix: &str) -> io::Result<(PathBuf, File)> {
+    let mut opts = OpenOptions::new();
+    opts.write(true).create_new(true);
+    owner_only_create(&mut opts);
+    let mut last_err = None;
+    for _ in 0..MAX_TMP_NAME_TRIES {
+        let tmp = dir.join(next_temp_name(prefix));
+        match opts.open(&tmp) {
+            Ok(file) => return Ok((tmp, file)),
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
+                last_err = Some(e);
+            }
+            Err(e) => return Err(e),
+        }
+    }
+    Err(last_err.unwrap_or_else(|| io::Error::new(io::ErrorKind::AlreadyExists, "could not pick a fresh temp file name")))
+}
+
+/// Whether `name` is a temporary file for `prefix`: either the current unique format
+/// `<prefix>.<pid>-<seq>-<12-hex>.tmp` or the legacy fixed `<prefix>.tmp`.
+pub fn is_temp_file_name(name: &str, prefix: &str) -> bool {
+    let Some(stem) = name.strip_suffix(".tmp") else {
+        return false;
+    };
+    if stem == prefix {
+        return true;
+    }
+    let Some(tag) = stem.strip_prefix(prefix).and_then(|s| s.strip_prefix('.')) else {
+        return false;
+    };
+    let mut parts = tag.split('-');
+    let (Some(pid), Some(seq), Some(nonce), None) = (parts.next(), parts.next(), parts.next(), parts.next()) else {
+        return false;
+    };
+    !pid.is_empty()
+        && pid.bytes().all(|b| b.is_ascii_digit())
+        && !seq.is_empty()
+        && seq.bytes().all(|b| b.is_ascii_digit())
+        && nonce.len() == 12
+        && nonce.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
 
 /// The user's home folder: `HOME` on macOS and Linux, `USERPROFILE` on Windows (what Node's
 /// `os.homedir()` reads first). Falls back to the other variable, then to the current folder.

@@ -835,12 +835,15 @@ async fn without_notes_nothing_is_deleted() {
     let place = Place::new("no-notes");
     let copy = place.copy(ID).await;
     let before = tree(&copy);
-    fs::create_dir(place.local().join("leftovers.json.tmp")).unwrap();
+    let before_notes = notes::read(&place.data).unwrap();
+    let refuse = notes::write_refusal::refuse(&place.data);
     place.sweep(1).await.unwrap_err();
     assert!(matches!(place.agree(ID, delete).await, Outcome::Held(why) if why.said.contains("没法记下")));
     assert!(tree(&copy) == before);
+    assert_eq!(notes::read(&place.data).unwrap(), before_notes);
+    assert!(!notes::has_temp_files(&place.data));
     // Only at the second word, with the copy under its other name.
-    fs::remove_dir(place.local().join("leftovers.json.tmp")).unwrap();
+    drop(refuse);
     let name = Name::parse(ID).unwrap();
     let seen = place.look(ID).await.digest().to_string();
     let watch = Watch::alone();
@@ -848,6 +851,19 @@ async fn without_notes_nothing_is_deleted() {
     let outcome = job.carry_out(&seen, async || Err(Why::new("记不下", ""))).await;
     assert!(matches!(outcome, Outcome::Held(why) if why.said == "记不下"));
     assert!(tree(&copy) == before && place.notes().moved.is_empty() && place.notes().cleared.is_empty());
+}
+
+// When leftovers.json itself cannot even be read (e.g. replaced by a directory), nothing is deleted either.
+#[tokio::test]
+async fn unreadable_notes_dir_also_blocks_deletion() {
+    let place = Place::new("unreadable-notes");
+    let copy = place.copy(ID).await;
+    let before = tree(&copy);
+    fs::create_dir(place.local().join("leftovers.json")).unwrap();
+    place.sweep(1).await.unwrap_err();
+    assert!(matches!(place.agree(ID, delete).await, Outcome::Held(why) if why.said.contains("没法记下")));
+    assert!(tree(&copy) == before);
+    assert!(!notes::has_temp_files(&place.data));
 }
 
 // When Git gives no answer at all (timed out, stopped, could not start), the pre-deletion check says so and blocks

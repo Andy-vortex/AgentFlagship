@@ -829,9 +829,16 @@ fn only_files_rs_and_the_mirror_write() {
     assert_eq!(places.into_iter().collect::<Vec<_>>(), ["local/removal.rs", "local/routes_tests.rs"]);
     // What it writes down is one file next to the copies.
     let text = &files.iter().find(|(r, _)| r == "local/notes.rs").unwrap().1;
-    for (word, times) in
-        [("fs::write", 0), ("fs::rename(&next, &file)", 1), ("fs::rename", 1), ("fs::remove", 0), ("create_dir", 0), ("OpenOptions", 1)]
-    {
+    for (word, times) in [
+        ("fs::write", 0),
+        ("fs::rename(&next, &file)", 1),
+        ("fs::rename", 1),
+        ("fs::remove_file(&next)", 2),
+        ("fs::remove", 2),
+        ("create_dir", 0),
+        ("create_new_temp_file(dir, FILE)", 1),
+        ("OpenOptions", 0),
+    ] {
         assert_eq!(text.matches(word).count(), times, "{word}");
     }
     for rel in
@@ -843,7 +850,15 @@ fn only_files_rs_and_the_mirror_write() {
         }
     }
     let text = &files.iter().find(|(r, _)| r == "local/files.rs").unwrap().1;
-    for (word, times) in [("fs::write", 1), ("fs::rename", 1), ("remove_", 0), ("create", 0)] {
+    for (word, times) in [
+        ("fs::write", 0),
+        ("fs::rename(&tmp, base.join(REPORT))", 1),
+        ("fs::rename", 1),
+        ("fs::remove_file(&tmp)", 2),
+        ("remove_", 2),
+        ("create_new_temp_file(&base, REPORT)", 1),
+        ("create_dir", 0),
+    ] {
         assert_eq!(text.matches(word).count(), times, "{word}");
     }
 }
