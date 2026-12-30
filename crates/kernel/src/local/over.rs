@@ -16,6 +16,7 @@ use serde_json::{Value, json};
 
 use super::journal::{self, Journal, JournalState};
 use super::publish::{AGAIN, EARLIER, Fate, HISTORY, Place, Theirs, UNDO, every, forward, half, text, waiting};
+use super::said;
 use super::writeback::{is_leftover_journal_dir, is_sound};
 use crate::logging;
 
@@ -228,7 +229,7 @@ pub(super) fn aside_words(aside: &[String]) -> String {
     if aside.is_empty() {
         return String::new();
     }
-    let all: Vec<String> = aside.iter().map(|rel| format!("“{rel}”")).collect();
+    let all: Vec<String> = aside.iter().map(|rel| format!("“{}”", said::name(rel))).collect();
     format!("你的文件夹里还有程序动手时挪开的文件，原来的内容可能只在它们里面，先别删：{}。", all.join("、"))
 }
 

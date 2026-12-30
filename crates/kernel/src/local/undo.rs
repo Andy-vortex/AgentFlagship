@@ -104,12 +104,17 @@ fn not_undone(theirs: &Theirs) -> String {
 
 /// Why nothing came of an undo (`not_undone`): these files could not be read or moved.
 fn held_up(root: &Path, files: &[String], code: Option<i32>, not_undone: &str) -> String {
-    let (denied, open, code) = denied(root, files, code, "处理好以后，再撤销一次。");
+    let (denied, _, open, code) = denied(root, files, code, "处理好以后，再撤销一次。");
     let open = if open.is_empty() {
         String::new()
     } else {
         let said = said::sentence(code);
-        format!("“{}”现在读不了，或者正被其他程序打开，请关掉用着它的程序，然后再撤销一次。{said}", every(&open))
+        let listed = names(open.iter().map(String::as_str));
+        if cfg!(windows) && code == Some(303) {
+            format!("系统还没放开“{listed}”，请稍后再撤销一次。{said}")
+        } else {
+            format!("“{listed}”现在读不了，或者正被其他程序打开，请关掉用着它的程序，然后再撤销一次。{said}")
+        }
     };
     format!("{not_undone}{denied}{open}")
 }
@@ -121,14 +126,14 @@ fn refused(request: &Request, found: &[Refusal]) -> String {
     for refusal in found.iter().take(20) {
         let source = request.changes.iter().find(|c| c.path == refusal.path).and_then(|c| c.new_source.as_ref());
         let (RefusalReason::SourceMismatch, Some(source)) = (&refusal.reason, source) else {
-            let of = if refusal.path.is_empty() { String::new() } else { format!("“{}”：", refusal.path) };
+            let of = if refusal.path.is_empty() { String::new() } else { format!("“{}”：", said::name(&refusal.path)) };
             let why = refusal_text(&refusal.path, &refusal.reason).replacen("写回前", "撤销前", 1);
             out.push_str(&format!("{of}{why}。"));
             continue;
         };
         // As the system writes it.
         let at: PathBuf = source.components().collect();
-        let (rel, at) = (&refusal.path, at.display());
+        let (rel, at) = (said::name(&refusal.path), said::name(&at.to_string_lossy()));
         out.push_str(&match crate::workspace_files::try_open_regular(source) {
             Err(e) if !is_absent(&e) => {
                 let said = said::aside(e.raw_os_error());
@@ -163,7 +168,7 @@ fn put_back(place: &Place, record_id: &str, id: &str, lost: &[String]) -> Took {
     let all: Vec<(&str, bool)> = request.changes.iter().map(|c| (c.path.as_str(), c.new_hash.is_some())).collect();
     let same = twins(root, volume_ignores_case(root), &all, &BTreeSet::new());
     if !same.is_empty() {
-        let pairs: Vec<String> = same.iter().map(|(a, b)| format!("“{a}”和“{b}”")).collect();
+        let pairs: Vec<String> = same.iter().map(|(a, b)| format!("“{}”和“{}”", said::name(a), said::name(b))).collect();
         return Took::Not(format!("{}在这个磁盘上是同一个文件，程序没法分开恢复，{AS_IT_IS}", pairs.join("、")));
     }
     let mut found = match split(&mut request, traces.as_ref(), !lost.is_empty()) {

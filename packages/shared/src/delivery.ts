@@ -72,6 +72,8 @@ export interface WriteBack {
   /** Where the user's versions are that an `overwrite` replaced. */
   replaced?: string | null;
   busy?: string[];
+  /** Files the system did not let the program read, replace, or create beside (permission denied / non-writable folder). */
+  denied?: string[];
   /** Files the user changed while it was written; they have the user's content. */
   kept?: string[];
   /** With `unfinished`: files that may have a member's content and are not put back yet. */

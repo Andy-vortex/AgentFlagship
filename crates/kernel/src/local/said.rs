@@ -173,6 +173,35 @@ pub(super) fn sentence(code: Option<i32>) -> String {
     code.map(|code| format!("系统报的是：{}。", kind(code))).unwrap_or_default()
 }
 
+/// A filename or path as it is safe to put in a sentence for the user: normal characters stay as they are so the user
+/// can find the file, while control characters (newlines, tabs, etc.) and invisible or bidi formatting characters that
+/// could break or spoof the sentence are written out (`\n`, `\r`, `\t`, `\u{202e}`, ...).
+pub(super) fn name(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    for c in raw.chars() {
+        match c {
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if c.is_control()
+                || matches!(
+                    c,
+                    '\u{061c}'
+                        | '\u{200b}'..='\u{200f}'
+                        | '\u{2028}'..='\u{202e}'
+                        | '\u{2060}'..='\u{206f}'
+                        | '\u{feff}'
+                        | '\u{e0000}'..='\u{e0fff}'
+                ) =>
+            {
+                out.push_str(&c.escape_unicode().to_string());
+            }
+            c => out.push(c),
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 #[path = "said_tests.rs"]
 mod tests;

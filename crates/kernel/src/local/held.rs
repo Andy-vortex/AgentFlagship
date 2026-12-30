@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::journal::{End, Now, is_absent, is_own, own};
-use super::publish::{AWAY, every, half, half_undone, parents, target};
+use super::publish::{AWAY, every, half, half_undone, names, parents, target};
 use super::said;
 use super::writeback::is_in_the_way;
 
@@ -171,7 +171,9 @@ impl Held {
         for Cause { path: rel, why, code } in self.causes.iter().filter(|cause| which(&cause.path)) {
             if let Why::Copy(at) = why {
                 out.push_str(&format!(
-                    "收拾“{rel}”要用程序自己存的那一份，它在“{at}”，现在读不了，多半是正被别的程序占用{}：请关掉用着它的程序。",
+                    "收拾“{}”要用程序自己存的那一份，它在“{}”，现在读不了，多半是正被别的程序占用{}：请关掉用着它的程序。",
+                    said::name(rel),
+                    said::name(at),
                     said::aside(*code)
                 ));
             }
@@ -186,7 +188,7 @@ impl Held {
             _ => None,
         };
         let mut out = self.copies(|rel| files.contains(rel));
-        out.push_str(&in_words(&files.iter().filter_map(denied).collect::<Vec<_>>()));
+        out.push_str(&in_words(&files.iter().filter_map(denied).collect::<Vec<_>>(), false));
         if files.iter().any(|rel| self.cause(rel).is_none()) {
             out.push_str(FREE);
             out.push_str(&said::sentence(self.code));
@@ -247,13 +249,13 @@ impl Held {
         let (mut there, mut locked, mut lost) = (Vec::new(), Vec::new(), Vec::new());
         for seen in self.seen.iter().filter(|seen| seen.was && seen.end.now != Now::Old) {
             match (&seen.end.aside, &seen.end.copy) {
-                (Some(rel), _) => there.push(format!("“{}”的是你的文件夹里的“{rel}”", seen.path)),
-                (None, Some(at)) => there.push(format!("“{}”的在“{at}”", seen.path)),
+                (Some(rel), _) => there.push(format!("“{}”的是你的文件夹里的“{}”", said::name(&seen.path), said::name(rel))),
+                (None, Some(at)) => there.push(format!("“{}”的在“{}”", said::name(&seen.path), said::name(at))),
                 // Said with what helps.
                 (None, None) if told(&seen.path) && matches!(self.cause(&seen.path), Some(Cause { why: Why::Copy(_), .. })) => {}
                 (None, None) if seen.end.locked.is_some() => {
                     let (at, code) = (seen.end.locked.as_deref().unwrap_or_default(), seen.end.locked_code);
-                    locked.push(format!("“{}”的在“{at}”{}", seen.path, said::aside(code)));
+                    locked.push(format!("“{}”的在“{}”{}", said::name(&seen.path), said::name(at), said::aside(code)));
                 }
                 (None, None) => lost.push(seen.path.clone()),
             }
@@ -281,7 +283,7 @@ impl Held {
         if self.gone.iter().any(String::is_empty) {
             return format!("{AWAY}。{inside}请先把它放回原来的位置。");
         }
-        let dirs: Vec<String> = self.gone.iter().map(|dir| format!("“{dir}”")).collect();
+        let dirs: Vec<String> = self.gone.iter().map(|dir| format!("“{}”", said::name(dir))).collect();
         format!(
             "你的文件夹里，子文件夹{}不在原来的位置了：可能被挪走、改名、删掉，或者换成了链接。{inside}请把它放回原来的位置（换成了链接的，先把链接挪开）。实在找不回来，可以在原处新建一个同名的空文件夹，程序就能收尾，但里面的文件只补得回一部分：程序动过的会用备份补回来，别的补不回来。",
             dirs.join("、")
@@ -311,6 +313,8 @@ pub(super) const CAUSES: &str = "filesInTheWay";
 pub(super) const ERROR: &str = "diskError";
 /// Where it has [`Held::code`].
 pub(super) const CODE: &str = "inTheWayCode";
+/// Why a record is `unfinished`: `"stuck"`, `"half"`, or `"away"`. Stripped from what is shown.
+pub(super) const WHY: &str = "unfinishedWhy";
 
 /// What the system does not let the program do, as opposed to another program that has the file open: that denies it
 /// with another error. Mostly the user has no right to, but nobody can tell that from the other reasons there are.
@@ -378,35 +382,39 @@ fn refused(what: &str, code: Option<i32>, whose: &str, or: &str) -> String {
 
 fn no_new_files(folders: &[String], code: Option<i32>) -> String {
     let each: Vec<String> =
-        folders.iter().map(|dir| if dir.is_empty() { "你的文件夹".into() } else { format!("子文件夹“{dir}”") }).collect();
+        folders.iter().map(|dir| if dir.is_empty() { "你的文件夹".into() } else { format!("子文件夹“{}”", said::name(dir)) }).collect();
     refused(&format!("在{}里新建文件", each.join("、")), code, "这个位置", "")
 }
 
-/// Why nothing was done with those of `busy` that the system does not let the program have, and what helps; and the
-/// others, which another program has open, with the number of the error: `code`, if it can only be theirs, or what one
-/// of them says now. `then`: what to do after that.
-pub(super) fn denied(root: &Path, busy: &[String], code: Option<i32>, then: &str) -> (String, Vec<String>, Option<i32>) {
+/// Why nothing was done with those of `busy` that the system does not let the program have, and what helps; the denied
+/// list; and the others, which another program has open, with the number of the error: `code`, if it can only be
+/// theirs, or what one of them says now. `then`: what to do after that.
+pub(super) fn denied(root: &Path, busy: &[String], code: Option<i32>, then: &str) -> (String, Vec<String>, Vec<String>, Option<i32>) {
     // Asked once: each file is told in one way.
     let all: Vec<_> = busy.iter().map(|rel| (rel.clone(), denial(root, rel))).collect();
-    let mut out = in_words(&all);
+    let mut out = in_words(&all, true);
     if !out.is_empty() {
         out.push_str(then);
     }
     let now = all.iter().find_map(|(_, why)| why.as_ref().err().copied().flatten());
     let code = code.filter(|_| out.is_empty()).or(now);
-    (out, all.into_iter().filter(|(_, why)| why.is_err()).map(|(rel, _)| rel).collect(), code)
+    let (denied_files, open_files): (Vec<_>, Vec<_>) = all.into_iter().partition(|(_, why)| why.is_ok());
+    let denied_files = denied_files.into_iter().map(|(rel, _)| rel).collect();
+    let open_files = open_files.into_iter().map(|(rel, _)| rel).collect();
+    (out, denied_files, open_files, code)
 }
 
 type Asked = Result<(Denied, Option<i32>), Option<i32>>;
 
-fn in_words(all: &[(String, Asked)]) -> String {
+fn in_words(all: &[(String, Asked)], truncate: bool) -> String {
     let denied = || all.iter().filter_map(|(rel, why)| why.as_ref().ok().map(|(why, code)| (rel, why, *code)));
     let mut out = String::new();
     for (which, what) in [(Denied::Read, "读取"), (Denied::Replace, "改名或删除")] {
         let files: Vec<String> = denied().filter(|(_, why, _)| **why == which).map(|(rel, ..)| rel.clone()).collect();
         if !files.is_empty() {
             let code = denied().filter(|(_, why, _)| **why == which).find_map(|(.., code)| code);
-            out.push_str(&refused(&format!("{what}“{}”", every(&files)), code, "它和所在文件夹", "别的程序正要删除它，或者"));
+            let listed = if truncate { names(files.iter().map(String::as_str)) } else { every(&files) };
+            out.push_str(&refused(&format!("{what}“{listed}”"), code, "它和所在文件夹", "别的程序正要删除它，或者"));
         }
     }
     let folders: BTreeMap<String, Option<i32>> =
@@ -449,8 +457,8 @@ pub(super) fn disk_error(root: &Path, files: &[String], at: Option<&str>, error:
     match at {
         "/" => format!("在你的文件夹里试着新建临时文件时，磁盘报错：{error}。"),
         at => match at.strip_suffix('/') {
-            Some(dir) => format!("在子文件夹“{dir}”里试着新建临时文件时，磁盘报错：{error}。"),
-            None => format!("处理“{at}”和它旁边的临时文件时，磁盘报错：{error}。"),
+            Some(dir) => format!("在子文件夹“{}”里试着新建临时文件时，磁盘报错：{error}。", said::name(dir)),
+            None => format!("处理“{}”和它旁边的临时文件时，磁盘报错：{error}。", said::name(at)),
         },
     }
 }
