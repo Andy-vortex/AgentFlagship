@@ -306,6 +306,15 @@ fn apply(conn: &mut Connection, work: impl Fn(&Connection) -> rusqlite::Result<O
     if switched_off::write(&tx, &note).and_then(|()| tx.commit()).is_ok() {
         return Ok(());
     }
+    // When `app_settings` itself is damaged, start a fresh transaction that never touches it.
+    if needs::app_settings(conn).is_err() {
+        let tx = begin(conn)?;
+        if let Some(note) = work(&tx)?
+            && switched_off::write_fallback(&tx, &note).and_then(|()| tx.commit()).is_ok()
+        {
+            return Ok(());
+        }
+    }
     let tx = begin(conn)?;
     work(&tx)?;
     tx.commit()

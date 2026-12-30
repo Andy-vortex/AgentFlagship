@@ -309,11 +309,19 @@ export interface OrgDiagnostic {
   severity: OrgDiagnosticSeverity;
   /** Plain Chinese for the user. */
   message: string;
+  /** Stable digest of an error-level finding (code + involved object ids in canonical order). Absent on warnings. */
+  digest?: string;
   agentIds?: string[];
   /** CURRENT_SUPERVISOR_NOT_ELIGIBLE: the sessions whose supervisor lost eligibility. */
   sessionIds?: string[];
   /** NO_EXECUTOR_FOR_ROLE: the role nobody can take. */
   role?: OrgTaskRole;
+}
+
+/** One error-level finding the user saw and confirmed: both `code` and `digest` must match what the kernel computes on save. */
+export interface OrgAcknowledge {
+  code: OrgDiagnosticCode;
+  digest: string;
 }
 
 /**
@@ -379,13 +387,15 @@ export interface PutOrgRequest {
   departments: OrgDepartmentInput[];
   members: OrgMemberInput[];
   /**
-   * Turning enforcement on with error-level diagnostics needs each of their codes here; otherwise 409
-   * ORG_NOT_READY. It must be the only change of its request (400 INVALID_ORG, path `enforced`), so a
-   * template or an import never brings it along. While it is on, a write needs the codes of the error-level
-   * diagnostics it adds (one about other members than before counts as added), otherwise the same 409; its
-   * `diagnostics` are all there would be, also those there were before. While nothing applies positions it is always 409 ORG_NOT_READY.
+   * Turning enforcement on with error-level diagnostics needs each of them here with both its code and
+   * its digest; otherwise 409 ORG_NOT_READY. Legacy requests with code only (no digest) are treated as
+   * unacknowledged (409). It must be the only change of its request (400 INVALID_ORG, path `enforced`),
+   * so a template or an import never brings it along. While it is on, a write needs the code and digest
+   * of each error-level diagnostic it adds (one about other members or sessions than before counts as
+   * added), otherwise the same 409; its `diagnostics` are all there would be, also those there were
+   * before. While nothing applies positions it is always 409 ORG_NOT_READY.
    */
-  acknowledge?: OrgDiagnosticCode[];
+  acknowledge?: OrgAcknowledge[];
   /**
    * The stored positions whose salary multiplier this request changes: exactly those, each with the multiplier stored now
    * and the one it gets. Otherwise 409 ORG_PAY_NOT_CONFIRMED with OrgPayDifference[] and nothing is stored. A client puts a

@@ -18,6 +18,7 @@ use serde_json::{Map, Value, json};
 use super::diagnose::{self, Agent, Supervised};
 use super::known::{self, Renamed};
 use super::model::{self, Draft, Problem};
+use super::needs;
 use super::pay;
 use super::store::{self, Org, OrgError, Times};
 use super::switched_off::told_with;
@@ -61,6 +62,9 @@ pub(super) async fn current(state: &Shared, enforceable: bool) -> ApiResult<Valu
         Err(error) => return state.db.call(move |conn| Err(unreadable::without_needs(conn, enforceable, error))).await,
     };
     let read = move |conn: &mut Connection| {
+        if let Err(error) = needs::app_settings(conn) {
+            return Err(unreadable::without_needs(conn, enforceable, error.into()));
+        }
         let stored = unreadable::load(conn, enforceable)?;
         let old = known::old_rows(&stored.draft, &ids(&agents));
         let mut shown = snapshot(&known::settled_org(stored, &ids(&agents)), &agents, &supervised(conn)?, enforceable);
@@ -124,6 +128,9 @@ pub(super) async fn edit(state: &Shared, bytes: &[u8], enforceable: bool) -> Api
     let outcome = state
         .db
         .call(move |conn| {
+            if off && let Err(error) = needs::app_settings(conn) {
+                return Err(unreadable::off_without_needs(conn, enforceable, error.into()));
+            }
             let sessions = supervised(conn)?;
             let Request { revision, acknowledge, pay_changes, draft } = request;
             let allow = |old: &Draft, new: &Draft| {
@@ -328,10 +335,17 @@ fn invalid(mut problems: Vec<Problem>) -> (StatusCode, Value, Option<Value>) {
     (StatusCode::BAD_REQUEST, json!({ "error": error, "code": "INVALID_ORG", "path": problems[0].path, "problems": list }), None)
 }
 
+/// One acknowledged finding in `PutOrgRequest.acknowledge`. A legacy client that sends only a
+/// code (or omits `digest`) has `digest: None` and is treated as unacknowledged (409).
+struct Acknowledge {
+    code: String,
+    digest: Option<String>,
+}
+
 struct Request {
     revision: i64,
-    /// Codes of findings the user has seen and accepts.
-    acknowledge: Vec<String>,
+    /// Findings the user has seen and accepts (each with code + digest).
+    acknowledge: Vec<Acknowledge>,
     /// The stored positions whose salary multiplier the user agreed to change.
     pay_changes: Vec<pay::Confirmation>,
     draft: Draft,
@@ -350,6 +364,24 @@ fn list<T: DeserializeOwned>(value: Option<Value>, path: &str) -> Result<Vec<T>,
     items.into_iter().enumerate().map(|(i, item)| part(Some(item), &format!("{path}[{i}]"))).collect()
 }
 
+fn parse_acknowledge(value: Value, path: &str) -> Result<Acknowledge, Problem> {
+    match value {
+        Value::String(code) => Ok(Acknowledge { code, digest: None }),
+        Value::Object(mut fields) => {
+            let code: String = part(fields.remove("code"), path)?;
+            let digest = match fields.remove("digest") {
+                None => None,
+                Some(raw) => {
+                    let text: String = part(Some(raw), path)?;
+                    (!text.is_empty()).then_some(text)
+                }
+            };
+            if fields.is_empty() { Ok(Acknowledge { code, digest }) } else { Err(shape(path)) }
+        }
+        _ => Err(shape(path)),
+    }
+}
+
 /// `PutOrgRequest`, taken apart so that a refusal names the part that is wrong. Nothing in it is
 /// optional but `acknowledge` and `payChanges`, and nothing else may be in it.
 fn parse(request: Value) -> Result<Request, Problem> {
@@ -358,9 +390,16 @@ fn parse(request: Value) -> Result<Request, Problem> {
     let revision = part(take("revision"), "revision")?;
     let acknowledge = match take("acknowledge") {
         None => Vec::new(),
-        Some(codes) => list::<String>(Some(codes), "acknowledge")?,
+        Some(raw) => {
+            let items: Vec<Value> = part(Some(raw), "acknowledge")?;
+            items
+                .into_iter()
+                .enumerate()
+                .map(|(i, item)| parse_acknowledge(item, &format!("acknowledge[{i}]")))
+                .collect::<Result<_, _>>()?
+        }
     };
-    if let Some(i) = acknowledge.iter().position(|code| !diagnose::SEVERITY.iter().any(|(known, _)| known == code)) {
+    if let Some(i) = acknowledge.iter().position(|item| !diagnose::SEVERITY.iter().any(|(known, _)| *known == item.code)) {
         return Err(Problem::new(format!("acknowledge[{i}]"), "没有这项体检"));
     }
     let pay_changes = match take("payChanges") {
@@ -382,12 +421,13 @@ fn parse(request: Value) -> Result<Request, Problem> {
 }
 
 /// Ruling Q4: `enforced` goes on only by itself (so no template or import brings it along), only
-/// when something applies it, and only after the user accepted every error-level finding by name.
-/// While it is on, a change (a template, say) needs the same for the error-level findings it adds.
+/// when something applies it, and only after the user accepted every error-level finding by code
+/// and digest. While it is on, a change (a template, say) needs the same for the error-level
+/// findings it adds.
 fn may_enforce(
     old: &Draft,
     new: &Draft,
-    acknowledge: &[String],
+    acknowledge: &[Acknowledge],
     enforceable: bool,
     diagnostics: impl Fn(&Draft) -> Vec<Value>,
 ) -> Result<(), OrgError> {
@@ -399,11 +439,16 @@ fn may_enforce(
             message: "这一版还不能让职位限制生效，没有保存", diagnostics: diagnostics(new)
         });
     }
-    let accepted = |code: &str| acknowledge.iter().any(|known| known == code);
+    let accepted = |d: &Value| {
+        let (Some(code), Some(digest)) = (d["code"].as_str(), d["digest"].as_str().filter(|s| !s.is_empty())) else {
+            return false;
+        };
+        acknowledge.iter().any(|item| item.code == code && item.digest.as_deref() == Some(digest))
+    };
     if old.enforced {
         let (before, diagnostics) = (diagnostics(old), diagnostics(new));
         let added: Vec<Value> = diagnostics.iter().filter(|d| !is_known(d, &before)).cloned().collect();
-        if diagnose::error_codes(&added).into_iter().all(accepted) {
+        if added.iter().filter(|d| d["severity"] == "error").all(accepted) {
             return Ok(());
         }
         return Err(OrgError::NotReady { message: "这样改会带来还没确认的严重问题，没有保存", diagnostics });
@@ -413,16 +458,20 @@ fn may_enforce(
         return Err(OrgError::Invalid(vec![Problem::new("enforced", message)]));
     }
     let diagnostics = diagnostics(new);
-    if diagnose::error_codes(&diagnostics).into_iter().all(accepted) {
+    if diagnostics.iter().filter(|d| d["severity"] == "error").all(accepted) {
         return Ok(());
     }
     Err(OrgError::NotReady { message: "体检还有没确认的问题", diagnostics })
 }
 
-/// Whether `finding` was there `before`, about the same members or more.
+/// Whether `finding` was there `before`, about the same members and sessions or more.
 fn is_known(finding: &Value, before: &[Value]) -> bool {
-    let members = |d: &Value| d["agentIds"].as_array().cloned().unwrap_or_default();
-    before.iter().any(|old| old["code"] == finding["code"] && members(finding).iter().all(|id| members(old).contains(id)))
+    let list = |d: &Value, key: &str| d[key].as_array().cloned().unwrap_or_default();
+    before.iter().any(|old| {
+        old["code"] == finding["code"]
+            && list(finding, "agentIds").iter().all(|id| list(old, "agentIds").contains(id))
+            && list(finding, "sessionIds").iter().all(|id| list(old, "sessionIds").contains(id))
+    })
 }
 
 /// A draft without `enforced` and without what the page writes anew each time: the numbers in

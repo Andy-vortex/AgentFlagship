@@ -113,10 +113,11 @@ test('org: enforcing with an unacknowledged error finding is refused with the fi
   const refused = await store().save(requestOf(org, { enforced: true }));
   assert.equal(refused.ok, false);
   assert.equal(!refused.ok && refused.reason, 'notReady');
-  const codes = !refused.ok && refused.reason === 'notReady' ? refused.diagnostics.filter((d) => d.severity === 'error').map((d) => d.code) : [];
-  assert.deepEqual(codes, ['NO_SUPERVISOR_ELIGIBLE', 'NO_REVIEWER_PATH']);
+  const errors = !refused.ok && refused.reason === 'notReady' ? refused.diagnostics.filter((d) => d.severity === 'error') : [];
+  assert.deepEqual(errors.map((d) => d.code), ['NO_SUPERVISOR_ELIGIBLE', 'NO_REVIEWER_PATH']);
+  assert.equal(errors.every((d) => typeof d.digest === 'string' && d.digest.length > 0), true);
   assert.equal(store().org!.enforced, false);
-  const done = await store().save(requestOf(org, { enforced: true, acknowledge: codes }));
+  const done = await store().save(requestOf(org, { enforced: true, acknowledge: errors.map((d) => ({ code: d.code, digest: d.digest! })) }));
   assert.equal(done.ok, true);
   assert.equal(store().org!.enforced, true);
 });

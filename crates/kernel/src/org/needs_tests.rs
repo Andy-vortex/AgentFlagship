@@ -65,6 +65,7 @@ async fn whatever_the_page_needs_is_damaged_it_says_how_the_limits_are_and_they_
         ("custom_agents", "自建成员的名单", true),
         ("providers", "接入商的设置", false),
         ("sessions", "对话列表", false),
+        ("app_settings", "程序的设置", false),
     ] {
         let (_dir, state) = damaged(what);
         let told = page(&state).await;

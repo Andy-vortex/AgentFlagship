@@ -9,7 +9,7 @@ import { after, afterEach, test } from 'node:test';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import React from 'react';
 import type { OrgDiagnostic, OrgDiagnosticCode, OrgSnapshot, PutOrgRequest } from '@agent-office/shared';
-import { PageEvent, User, openMiniPage, settle, type PageElement } from './fixtures/miniPage.ts';
+import { PageElement, PageEvent, User, openMiniPage, settle } from './fixtures/miniPage.ts';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 const { createServer } = await import(pathToFileURL(join(root, 'node_modules/vite/dist/node/index.js')).href);
@@ -18,11 +18,45 @@ const vite = await createServer({
   server: { middlewareMode: true, hmr: false, watch: null }, optimizeDeps: { noDiscovery: true, include: [] },
 });
 const { window, document } = openMiniPage();
+const proto = PageElement.prototype;
+let clock = 1000;
+const frames: (() => void)[] = [];
+performance.now = () => clock;
 Object.assign(window, { setInterval, clearInterval, setTimeout, clearTimeout });
+Object.assign(globalThis, {
+  requestAnimationFrame: (run: () => void) => frames.push(run),
+  cancelAnimationFrame() {},
+});
 Object.assign(document.documentElement, { dataset: {}, classList: { toggle() {} } });
 class Observer { observe() {} unobserve() {} disconnect() {} }
 Object.assign(globalThis, { ResizeObserver: Observer, MutationObserver: Observer });
+const box = (left: number, top: number, width: number, height: number) =>
+  ({ x: left, y: top, left, top, width, height, right: left + width, bottom: top + height });
+function boxOf(el: PageElement) {
+  if (el.getAttribute('data-testid') === 'org-enforce-confirm') return box(300, 300, 100, 30);
+  if (el.hasAttribute('data-focus-place')) return box(0, 0, 500, 400);
+  return box(10, 10, 80, 30);
+}
+proto.getBoundingClientRect = function (this: PageElement) { return boxOf(this); };
+for (const [name, size] of [['offsetWidth', 'width'], ['offsetHeight', 'height']] as const) {
+  Object.defineProperty(proto, name, { configurable: true, get(this: PageElement) { return boxOf(this)[size]; } });
+}
+Object.defineProperty(proto, 'parentElement', {
+  configurable: true,
+  get(this: PageElement) { return this.parentNode instanceof PageElement ? this.parentNode : null; },
+});
+Object.assign(document, {
+  elementFromPoint(x: number, y: number) {
+    const btn = document.querySelector('[data-testid="org-enforce-confirm"]');
+    if (btn && x >= 300 && x <= 400 && y >= 300 && y <= 330) return btn.hasAttribute('disabled') ? (btn.closest('[data-focus-place]') ?? document.body) : btn;
+    return document.querySelector('[data-focus-place]') ?? document.body;
+  },
+});
+const frame = (ms = 16) => { clock += ms; for (const run of frames.splice(0)) run(); };
+const step = async () => { frame(16); await settle(); frame(16); };
+
 const { createRoot } = await import('react-dom/client');
+const { SEEN } = await vite.ssrLoadModule('/src/components/pressOrigin.ts');
 await vite.ssrLoadModule('/src/components/heldKeys.ts');
 const { useOfficeStore } = await vite.ssrLoadModule('/src/store/useOfficeStore.ts');
 const { useOrgStore } = await vite.ssrLoadModule('/src/org/store.ts');
@@ -34,7 +68,7 @@ const { ENFORCE_WORDS, REMOVED_WHILE_HELD, withoutPosition } = await vite.ssrLoa
 const container = document.createElement('div');
 document.body.appendChild(container);
 const app = createRoot(container as unknown as Element);
-const user = new User();
+const user = new User(step);
 const TEAM = ['claude', 'codex', 'gemini'];
 useOfficeStore.setState({ agents: [...TEAM, 'aider', 'cursor'].map((id) => ({ id, name: id, displayName: id, installed: true, status: 'IDLE' })) });
 
@@ -45,6 +79,20 @@ const shown = (id: string) => !!find(id);
 const focused = () => document.activeElement.getAttribute('data-testid');
 const off = (id: string) => at(id).hasAttribute('disabled');
 const both: OrgDiagnosticCode[] = ['NO_SUPERVISOR_ELIGIBLE', 'NO_REVIEWER_PATH'];
+
+/** Lets the confirm button be seen for SEEN, moves the pointer to it, and clicks it as a user would. */
+async function pressConfirm(waitMs = SEEN + 20) {
+  const btn = at('org-enforce-confirm');
+  frame(16);
+  frame(16);
+  frame(waitMs);
+  document.body.dispatchEvent(new PageEvent('pointermove', { pointerType: 'mouse', clientX: 10, clientY: 10, screenX: 10, screenY: 10, buttons: 0 }));
+  btn.dispatchEvent(new PageEvent('pointermove', { pointerType: 'mouse', clientX: 350, clientY: 315, screenX: 350, screenY: 315, buttons: 0 }));
+  btn.dispatchEvent(new PageEvent('pointerdown', { button: 0, pointerType: 'mouse', clientX: 350, clientY: 315, screenX: 350, screenY: 315, buttons: 1 }));
+  btn.dispatchEvent(new PageEvent('pointerup', { button: 0, pointerType: 'mouse', clientX: 350, clientY: 315, screenX: 350, screenY: 315, buttons: 0 }));
+  if (!btn.hasAttribute('disabled')) btn.dispatchEvent(new PageEvent('click', { detail: 1, button: 0, clientX: 350, clientY: 315 }));
+  await step();
+}
 
 let puts: PutOrgRequest[] = [];
 /** Runs before the service hears a PUT; what it returns is the answer instead. */
@@ -114,9 +162,11 @@ test('a refused save asks for every serious finding, and goes out again with exa
   assert.equal(puts.length, 1, 'nothing can be sent before all are ticked');
   await tick('NO_SUPERVISOR_ELIGIBLE');
   assert.equal(off('org-enforce-confirm'), false);
-  await user.mouse(at('org-enforce-confirm'));
+  await pressConfirm();
+  const ack = (list: { code: OrgDiagnosticCode; digest?: string }[] | undefined) => (list ?? []).map((item) => item.code);
   assert.equal(puts.length, 2);
-  assert.deepEqual(puts[1].acknowledge, both);
+  assert.deepEqual(ack(puts[1].acknowledge), both);
+  assert.equal(puts[1].acknowledge?.every((item) => typeof item.digest === 'string' && item.digest.length > 0), true);
   assert.deepEqual({ ...puts[1], acknowledge: undefined }, { ...puts[0], acknowledge: undefined }, 'the same change that was refused');
   assert.equal(fake.snapshot().members.find((m: { agentId: string }) => m.agentId === 'claude').positionId, 'pos.staff');
   assert.equal(fake.snapshot().enforced, true, 'a save does not switch the limits');
@@ -171,14 +221,20 @@ test('other findings by the time of the yes: refused again, and only what was no
   assert.match(at('org-enforce-dialog').textContent, /有 1 个对话的主控，职位不允许当主控。涉及：[^，。]*claude/i);
   const all: OrgDiagnosticCode[] = ['NO_SUPERVISOR_ELIGIBLE', 'CURRENT_SUPERVISOR_NOT_ELIGIBLE', 'NO_REVIEWER_PATH'];
   for (const code of all) await tick(code);
-  // The same code, now about somebody else as well. The service answers as it found it: the codes are named, so it is stored
-  // unless it is asked for one that is not there.
-  const later = [{ code: 'CURRENT_SUPERVISOR_NOT_ELIGIBLE', severity: 'error', message: '有 2 个对话的主控，职位不允许当主控。', agentIds: ['claude', 'codex'] },
-    { code: 'NO_REVIEWER_PATH', severity: 'error', message: '没有成员能复核：所有任务都会停在“受阻，未合入”。' },
-    { code: 'REVIEWER_RANK_UNSATISFIABLE', severity: 'error', message: '没有一位能复核的成员职级高过所有干活的人，复核会一直受阻。' }];
-  before = (nth) => (nth === 2 ? new Response(JSON.stringify({ error: 'x', code: 'ORG_NOT_READY', diagnostics: later }), { status: 409 }) : undefined);
-  await user.mouse(at('org-enforce-confirm'));
-  assert.deepEqual(puts[1].acknowledge, all);
+  // The same code, now about somebody else as well. What keeps the same code and digest stays ticked;
+  // a changed digest or a new finding is unticked.
+  before = (nth) => {
+    if (nth !== 2) return undefined;
+    const sameReviewer = puts[1].acknowledge?.find((a) => a.code === 'NO_REVIEWER_PATH')?.digest ?? '';
+    const later = [
+      { code: 'CURRENT_SUPERVISOR_NOT_ELIGIBLE', severity: 'error', message: '有 2 个对话的主控，职位不允许当主控。', agentIds: ['claude', 'codex'], digest: 'changed-supervisors' },
+      { code: 'NO_REVIEWER_PATH', severity: 'error', message: '没有成员能复核：所有任务都会停在“受阻，未合入”。', digest: sameReviewer },
+      { code: 'REVIEWER_RANK_UNSATISFIABLE', severity: 'error', message: '没有一位能复核的成员职级高过所有干活的人，复核会一直受阻。', digest: 'new-rank-finding' },
+    ];
+    return new Response(JSON.stringify({ error: 'x', code: 'ORG_NOT_READY', diagnostics: later }), { status: 409 });
+  };
+  await pressConfirm();
+  assert.deepEqual(puts[1].acknowledge?.map((a) => a.code), all);
   assert.match(at('org-enforce-problem').textContent, /没有保存：体检的结果又变了/);
   assert.equal(off('org-enforce-confirm'), true);
   await user.mouse(at('org-enforce-confirm'));
@@ -186,8 +242,8 @@ test('other findings by the time of the yes: refused again, and only what was no
   assert.equal(off('org-enforce-confirm'), true, 'the finding about other members is not what was ticked');
   await tick('CURRENT_SUPERVISOR_NOT_ELIGIBLE');
   assert.equal(off('org-enforce-confirm'), false, 'what reads the same stays ticked');
-  await user.mouse(at('org-enforce-confirm'));
-  assert.deepEqual(puts[2].acknowledge, ['CURRENT_SUPERVISOR_NOT_ELIGIBLE', 'NO_REVIEWER_PATH', 'REVIEWER_RANK_UNSATISFIABLE']);
+  await pressConfirm();
+  assert.deepEqual(puts[2].acknowledge?.map((a) => a.code), ['CURRENT_SUPERVISOR_NOT_ELIGIBLE', 'NO_REVIEWER_PATH', 'REVIEWER_RANK_UNSATISFIABLE']);
 });
 
 test('a tick is for the finding as it was read: the same words about another member, or other words about the same, have none', async () => {
@@ -204,11 +260,11 @@ test('a tick is for the finding as it was read: the same words about another mem
     // finding changed, and a finding more: with every code accepted already, the page would take it for a kernel that applies none.
     const res: Response = await fake.fetch('/api/org', { method: 'PUT', body: JSON.stringify(puts[0]) });
     const read: OrgDiagnostic[] = (await res.json()).diagnostics;
-    const now = [...read.map((d) => (d.code === 'CURRENT_SUPERVISOR_NOT_ELIGIBLE' ? change(d) : d)), { code: 'REVIEWER_RANK_UNSATISFIABLE', severity: 'error', message: 'x' }];
+    const now = [...read.map((d) => (d.code === 'CURRENT_SUPERVISOR_NOT_ELIGIBLE' ? change(d) : d)), { code: 'REVIEWER_RANK_UNSATISFIABLE', severity: 'error', message: 'x', digest: 'd-rank' }];
     assert.deepEqual([read.map((d) => d.code), read.find((d) => d.code === 'CURRENT_SUPERVISOR_NOT_ELIGIBLE')!.agentIds], [all, ['claude']]);
     for (const code of all) await tick(code);
     before = (nth) => (nth === 2 ? new Response(JSON.stringify({ error: 'x', code: 'ORG_NOT_READY', diagnostics: now }), { status: 409 }) : undefined);
-    await user.mouse(at('org-enforce-confirm'));
+    await pressConfirm();
     assert.equal(puts.length, 2);
     await tick('REVIEWER_RANK_UNSATISFIABLE');
     assert.equal(off('org-enforce-confirm'), true, `${what}: not what was ticked`);
@@ -265,9 +321,9 @@ test('while a save is on its way, pressing again sends nothing', async () => {
   go();
   await settle();
   for (const code of both) await tick(code);
-  await user.mouse(at('org-enforce-confirm'));
+  await pressConfirm();
   assert.equal(off('org-enforce-confirm'), true, 'the yes is off while it is being sent');
-  await user.mouse(at('org-enforce-confirm'));
+  await pressConfirm();
   assert.equal(puts.length, 2, 'the yes');
   go();
   await settle();
@@ -278,15 +334,15 @@ test('while a save is on its way, pressing again sends nothing', async () => {
 test('a finding that is only a warning is shown with who it is about, and asks for no tick', async () => {
   await open();
   await nobodyLeads();
-  const diagnostics = [{ code: 'NO_REVIEWER_PATH', severity: 'error', message: '没有成员能复核。' },
+  const diagnostics = [{ code: 'NO_REVIEWER_PATH', severity: 'error', message: '没有成员能复核。', digest: 'd-rev' },
     { code: 'SUBTREE_EMPTY', severity: 'warn', message: '当主控的人没有下属。', agentIds: ['codex'] }];
   before = (nth) => (nth === 1 ? new Response(JSON.stringify({ error: 'x', code: 'ORG_NOT_READY', diagnostics }), { status: 409 }) : undefined);
   await user.mouse(at('org-save'));
   assert.match(at('org-enforce-dialog').textContent, /当主控的人没有下属。涉及：[^，。]*codex/i);
   assert.equal(shown('org-ack-SUBTREE_EMPTY'), false);
   await tick('NO_REVIEWER_PATH');
-  await user.mouse(at('org-enforce-confirm'));
-  assert.deepEqual(puts[1].acknowledge, ['NO_REVIEWER_PATH']);
+  await pressConfirm();
+  assert.deepEqual(puts[1].acknowledge, [{ code: 'NO_REVIEWER_PATH', digest: 'd-rev' }]);
 });
 
 test('closed while the yes was on its way, the question does not come back by itself', async () => {
@@ -297,9 +353,9 @@ test('closed while the yes was on its way, the question does not come back by it
   let go = () => {};
   const wait = new Promise<void>((done) => { go = done; });
   before = (nth) => (nth === 2 ? wait.then(() => new Response(JSON.stringify({
-    error: 'x', code: 'ORG_NOT_READY', diagnostics: [{ code: 'REVIEWER_RANK_UNSATISFIABLE', severity: 'error', message: 'y' }],
+    error: 'x', code: 'ORG_NOT_READY', diagnostics: [{ code: 'REVIEWER_RANK_UNSATISFIABLE', severity: 'error', message: 'y', digest: 'd-rank' }],
   }), { status: 409 })) as unknown as Response : undefined);
-  await user.mouse(at('org-enforce-confirm'));
+  await pressConfirm();
   await user.mouse(at('org-enforce-cancel'));
   go();
   await settle();
@@ -316,7 +372,7 @@ test('changed elsewhere, or failed: the question closes and the page says why', 
     await user.mouse(at('org-save'));
     for (const code of both) await tick(code);
     before = (nth) => (nth === 2 ? new Response(JSON.stringify(body), { status }) : undefined);
-    await user.mouse(at('org-enforce-confirm'));
+    await pressConfirm();
     assert.equal(shown('org-enforce-dialog'), false);
     assert.match(at('org-save-error').textContent, words);
     await user.mouse(at('org-discard'));
@@ -327,7 +383,7 @@ test('changed elsewhere, or failed: the question closes and the page says why', 
 
 test('a kernel that applies no positions: no tick helps, nothing is asked in vain, and the page never says they hold', async () => {
   const notYet = () => new Response(JSON.stringify({
-    error: '这一版还不能让职位限制生效，没有保存', code: 'ORG_NOT_READY', diagnostics: [{ code: 'NO_REVIEWER_PATH', severity: 'error', message: 'x' }],
+    error: '这一版还不能让职位限制生效，没有保存', code: 'ORG_NOT_READY', diagnostics: [{ code: 'NO_REVIEWER_PATH', severity: 'error', message: 'x', digest: 'd-rev' }],
   }), { status: 409 });
   // This version: the page knows, the switch is off and says why.
   await open({ on: false, enforceable: false });
@@ -347,7 +403,7 @@ test('a kernel that applies no positions: no tick helps, nothing is asked in vai
       await tick('NO_REVIEWER_PATH');
       const org = fake.snapshot();
       Object.assign(fake, { fetch: () => Promise.resolve(new Response(JSON.stringify({ ...org, enforced: false }), { status: 200 })) });
-      await user.mouse(at('org-enforce-confirm'));
+      await pressConfirm();
       assert.equal(shown('org-enforce-dialog'), false);
       assert.match(at('org-enforcement').textContent, /职位限制：未生效/, 'read again');
     }
@@ -363,8 +419,8 @@ async function openLost(switchOff: () => Response) {
   const fake = await open();
   const sent: string[] = [];
   let enforced = true;
-  const lost = [{ code: 'POSITION_LOST', severity: 'error', message: '有成员的职位找不到了。', agentIds: ['codex'] },
-    { code: 'CURRENT_SUPERVISOR_NOT_ELIGIBLE', severity: 'error', message: '有 1 个对话的主控，职位不允许当主控。', agentIds: ['codex'] }];
+  const lost = [{ code: 'POSITION_LOST', severity: 'error', message: '有成员的职位找不到了。', agentIds: ['codex'], digest: 'd-lost' },
+    { code: 'CURRENT_SUPERVISOR_NOT_ELIGIBLE', severity: 'error', message: '有 1 个对话的主控，职位不允许当主控。', agentIds: ['codex'], digest: 'd-sup' }];
   setOrgAdapter(createHttpOrgAdapter(async (path: string, init?: RequestInit) => {
     if (init?.method && init.method !== 'GET') sent.push(`${init.method} ${path}`);
     if (path === '/api/org/switch-off') {
@@ -392,7 +448,7 @@ test('a position is gone: switching off asks as ever and goes its own way, with 
   await user.up('Enter');
   assert.match(at('org-enforce-dialog').textContent, /关掉职位限制.*正在做的任务也立刻不受限制/);
   assert.deepEqual([shown('org-ack-POSITION_LOST'), shown('org-ack-CURRENT_SUPERVISOR_NOT_ELIGIBLE'), off('org-enforce-confirm')], [false, false, false], 'loosening asks for no finding');
-  await user.mouse(at('org-enforce-confirm'));
+  await pressConfirm();
   assert.deepEqual(sent, ['POST /api/org/switch-off']);
   assert.equal(at('org-enforcement').getAttribute('data-enforced'), 'false');
   await user.mouse(at('org-enforce-toggle'));
@@ -416,7 +472,7 @@ test('a save while the data is not reached for a moment: no question about findi
   await user.mouse(at('org-save'));
   for (const code of both) await tick(code);
   before = busy;
-  await user.mouse(at('org-enforce-confirm'));
+  await pressConfirm();
   assert.equal(shown('org-enforce-dialog'), false);
   assert.match(at('org-save-error').textContent, /这一刻没有读到/);
   assert.doesNotMatch(at('org-save-bar').textContent, /还不能让职位限制生效|还没确认/);
@@ -430,7 +486,7 @@ test('switching on names who has no position and what still holds for them; swit
   assert.match(on, /正在做的任务从下一步起也受限制/);
   assert.match(at('org-enforce-unplaced').textContent, /^没有职位的成员不受职位权限限制，现在是：[^、]*cursor。单独给他们设的上限和全公司规则照样有效。$/i);
   assert.equal(focused(), 'org-enforce-cancel');
-  await user.mouse(at('org-enforce-confirm'));
+  await pressConfirm();
   assert.match(at('org-enforcement').textContent, /职位限制：已生效/);
   assert.match(at('org-no-position-note').textContent, /没有职位的成员不受职位权限限制；单独给他们设的上限和下面的全公司规则照样有效/);
   await user.mouse(at('org-enforce-toggle'));
@@ -471,18 +527,25 @@ test('the stand-in refuses what the kernel refuses (crates/kernel/src/org/routes
   const supervisors = ['claude', 'codex'];
   // Codex may not lead already when they are switched on.
   const fake = createFakeOrg({ mode: 'demo', supervisors });
+  const ackOf = (list: readonly OrgDiagnostic[]) => list.filter((d) => d.severity === 'error').map((d) => ({ code: d.code, digest: d.digest! }));
   const save = async (patch: Partial<PutOrgRequest>) => {
     const res: Response = await fake.fetch('/api/org', { method: 'PUT', body: JSON.stringify(requestOf(fake.snapshot(), patch)) });
     const body = await res.json();
-    return { status: res.status, code: body.code ?? null, path: body.path ?? null, found: (body.diagnostics ?? []).map((d: { code: string }) => d.code) as string[] };
+    return {
+      status: res.status, code: body.code ?? null, path: body.path ?? null,
+      diagnostics: (body.diagnostics ?? []) as OrgDiagnostic[],
+      found: (body.diagnostics ?? []).map((d: { code: string }) => d.code) as string[],
+    };
   };
   const place = (...rows: [string, string][]) => rows.map(([agentId, positionId]) => ({ agentId, positionId, departmentId: null, reportsTo: null, personalDuty: '', limits: {} }));
   const lead = place(['claude', 'pos.gm'], ['codex', 'pos.manager']);
   assert.deepEqual([await save({ enforced: true, members: lead }).then((r) => [r.status, r.path])], [[400, 'enforced']], 'on, and nothing else in the request');
-  assert.deepEqual([await save({ acknowledge: ['ALL' as OrgDiagnosticCode] }).then((r) => [r.status, r.path])], [[400, 'acknowledge[0]']]);
+  assert.deepEqual([await save({ acknowledge: [{ code: 'ALL' as OrgDiagnosticCode, digest: 'x' }] }).then((r) => [r.status, r.path])], [[400, 'acknowledge[0]']]);
   assert.equal((await save({ members: lead })).status, 200);
-  assert.equal((await save({ enforced: true })).code, 'ORG_NOT_READY');
-  assert.equal((await save({ enforced: true, acknowledge: ['CURRENT_SUPERVISOR_NOT_ELIGIBLE'] })).status, 200);
+  const firstRefused = await save({ enforced: true });
+  assert.equal(firstRefused.code, 'ORG_NOT_READY');
+  assert.equal((await save({ enforced: true, acknowledge: ['CURRENT_SUPERVISOR_NOT_ELIGIBLE' as never] })).status, 409, 'code only without digest is refused');
+  assert.equal((await save({ enforced: true, acknowledge: ackOf(firstRefused.diagnostics) })).status, 200);
   const { revision } = fake.snapshot();
   assert.equal((await save({})).status, 200);
   assert.equal(fake.snapshot().revision, revision, 'a write that changes nothing keeps the revision');
@@ -491,13 +554,119 @@ test('the stand-in refuses what the kernel refuses (crates/kernel/src/org/routes
   const down = place(['claude', 'pos.manager'], ['codex', 'pos.manager'], ['gemini', 'pos.gm']);
   const refused = await save({ members: down });
   assert.deepEqual([refused.status, refused.code, refused.found], [409, 'ORG_NOT_READY', ['CURRENT_SUPERVISOR_NOT_ELIGIBLE']]);
-  assert.equal((await save({ members: down, acknowledge: ['NO_REVIEWER_PATH'] })).status, 409, 'another code is no answer');
-  assert.equal((await save({ members: down, acknowledge: ['CURRENT_SUPERVISOR_NOT_ELIGIBLE'] })).status, 200);
+  assert.equal((await save({ members: down, acknowledge: [{ code: 'NO_REVIEWER_PATH', digest: 'x' }] })).status, 409, 'another code is no answer');
+  assert.equal((await save({ members: down, acknowledge: ackOf(firstRefused.diagnostics) })).status, 409, 'stale digest is no answer');
+  assert.equal((await save({ members: down, acknowledge: ackOf(refused.diagnostics) })).status, 200);
   // Off needs nothing, whatever comes with it.
   assert.equal((await save({ enforced: false, members: place(...TEAM.map((id): [string, string] => [id, 'pos.staff'])) })).status, 200);
   const unable = createFakeOrg({ mode: 'demo', enforceable: false });
-  const res: Response = await unable.fetch('/api/org', { method: 'PUT', body: JSON.stringify(requestOf(unable.snapshot(), { enforced: true, acknowledge: both })) });
+  const res: Response = await unable.fetch('/api/org', { method: 'PUT', body: JSON.stringify(requestOf(unable.snapshot(), { enforced: true, acknowledge: both.map((code) => ({ code, digest: 'x' })) })) });
   assert.deepEqual([res.status, (await res.json()).code, unable.snapshot().enforced], [409, 'ORG_NOT_READY', false]);
+});
+
+test('409 with same code and different digest clears the old tick and stays open', async () => {
+  await open({ supervisors: ['claude'] });
+  await nobodyLeads();
+  await user.mouse(at('org-save'));
+  const all: OrgDiagnosticCode[] = ['NO_SUPERVISOR_ELIGIBLE', 'CURRENT_SUPERVISOR_NOT_ELIGIBLE', 'NO_REVIEWER_PATH'];
+  for (const code of all) await tick(code);
+  const refreshed = [
+    { code: 'NO_SUPERVISOR_ELIGIBLE', severity: 'error', message: '没有任何成员可以当主控，新需求会没人出方案。', digest: 'same-no-sup' },
+    { code: 'CURRENT_SUPERVISOR_NOT_ELIGIBLE', severity: 'error', message: '有 1 个对话的主控，职位不允许当主控。', agentIds: ['claude'], sessionIds: ['s1', 's2'], digest: 'changed-session-digest' },
+    { code: 'NO_REVIEWER_PATH', severity: 'error', message: '没有成员能复核：所有任务都会停在“受阻，未合入”。', digest: 'same-no-rev' },
+  ];
+  before = (nth) => (nth === 2 ? new Response(JSON.stringify({ error: 'x', code: 'ORG_NOT_READY', diagnostics: refreshed }), { status: 409 }) : undefined);
+  await pressConfirm();
+  assert.equal(shown('org-enforce-dialog'), true, 'same code with new digest must keep the dialog open');
+  assert.equal(off('org-enforce-confirm'), true, 'old tick for changed digest must be cleared');
+});
+
+test('an error finding without a digest disables confirmation and explains why in the dialog', async () => {
+  await open();
+  await nobodyLeads();
+  const missing = [{ code: 'NO_REVIEWER_PATH', severity: 'error', message: '没有成员能复核。' }];
+  before = (nth) => (nth === 1 ? new Response(JSON.stringify({ error: 'x', code: 'ORG_NOT_READY', diagnostics: missing }), { status: 409 }) : undefined);
+  await user.mouse(at('org-save'));
+  assert.equal(shown('org-enforce-dialog'), true);
+  assert.equal(off('org-ack-NO_REVIEWER_PATH'), true, 'checkbox without digest cannot be ticked');
+  assert.equal(off('org-enforce-confirm'), true, 'confirm button stays disabled without digest');
+  assert.match(at('org-enforce-no-digest').textContent, /本地服务没给出核对用的编号，现在没法确认/);
+});
+
+async function openConfirmGuardDialog() {
+  await open();
+  await nobodyLeads();
+  await user.mouse(at('org-save'));
+  assert.equal(focused(), 'org-enforce-cancel', 'confirm button is not default focus');
+  const btn = at('org-enforce-confirm');
+  const moveToBtn = () => {
+    document.body.dispatchEvent(new PageEvent('pointermove', { pointerType: 'mouse', clientX: 10, clientY: 10, screenX: 10, screenY: 10, buttons: 0 }));
+    btn.dispatchEvent(new PageEvent('pointermove', { pointerType: 'mouse', clientX: 350, clientY: 315, screenX: 350, screenY: 315, buttons: 0 }));
+  };
+  return { btn, moveToBtn };
+}
+
+test('confirm button rejects early-press-late-release via agreesTo + useSecondPress', async () => {
+  const { btn, moveToBtn } = await openConfirmGuardDialog();
+  frame(16); frame(16); frame(SEEN + 20);
+  moveToBtn();
+  const hitWhileDisabled = (document as unknown as { elementFromPoint(x: number, y: number): PageElement }).elementFromPoint(350, 315);
+  hitWhileDisabled.dispatchEvent(new PageEvent('pointerdown', { button: 0, pointerType: 'mouse', clientX: 350, clientY: 315, screenX: 350, screenY: 315, buttons: 1 }));
+  for (const code of both) await tick(code);
+  assert.equal(off('org-enforce-confirm'), false);
+  btn.dispatchEvent(new PageEvent('pointerup', { button: 0, pointerType: 'mouse', clientX: 350, clientY: 315, screenX: 350, screenY: 315, buttons: 0 }));
+  btn.dispatchEvent(new PageEvent('click', { detail: 1, button: 0, clientX: 350, clientY: 315 }));
+  await step();
+  assert.equal(puts.length, 1, 'early press + late release does not confirm');
+  assert.match(at('org-enforce-not-meant').textContent, /没有保存：/);
+});
+
+test('confirm button rejects rapid press within 500ms via agreesTo + useSecondPress', async () => {
+  const { btn, moveToBtn } = await openConfirmGuardDialog();
+  for (const code of both) await tick(code);
+  frame(16); frame(16); frame(SEEN + 20);
+  // A prior press 100ms ago sets lastPress, then rapid click 100ms later must not confirm.
+  document.body.dispatchEvent(new PageEvent('pointerdown', { button: 0, pointerType: 'mouse', clientX: 10, clientY: 10, screenX: 10, screenY: 10, buttons: 1 }));
+  document.body.dispatchEvent(new PageEvent('pointerup', { button: 0, pointerType: 'mouse', clientX: 10, clientY: 10, screenX: 10, screenY: 10, buttons: 0 }));
+  frame(100);
+  moveToBtn();
+  btn.dispatchEvent(new PageEvent('pointerdown', { button: 0, pointerType: 'mouse', clientX: 350, clientY: 315, screenX: 350, screenY: 315, buttons: 1 }));
+  btn.dispatchEvent(new PageEvent('pointerup', { button: 0, pointerType: 'mouse', clientX: 350, clientY: 315, screenX: 350, screenY: 315, buttons: 0 }));
+  btn.dispatchEvent(new PageEvent('click', { detail: 1, button: 0, clientX: 350, clientY: 315 }));
+  await step();
+  assert.equal(puts.length, 1, 'rapid press within 500ms does not confirm');
+  assert.match(at('org-enforce-not-meant').textContent, /没有保存：/);
+  // Fresh single press after >= SEEN confirms.
+  await pressConfirm();
+  assert.equal(puts.length, 2, 'fresh press after SEEN confirms');
+});
+
+test('confirm button rejects double-click detail=2 and missing event timeStamp via agreesTo + useSecondPress', async () => {
+  const { btn, moveToBtn } = await openConfirmGuardDialog();
+  for (const code of both) await tick(code);
+  frame(16); frame(16); frame(SEEN + 20);
+  moveToBtn();
+  // Double-click detail=2 within burst -> must not confirm.
+  document.body.dispatchEvent(new PageEvent('pointerdown', { button: 0, pointerType: 'mouse', clientX: 10, clientY: 10, screenX: 10, screenY: 10, buttons: 1 }));
+  document.body.dispatchEvent(new PageEvent('pointerup', { button: 0, pointerType: 'mouse', clientX: 10, clientY: 10, screenX: 10, screenY: 10, buttons: 0 }));
+  frame(100);
+  moveToBtn();
+  btn.dispatchEvent(new PageEvent('pointerdown', { button: 0, pointerType: 'mouse', clientX: 350, clientY: 315, screenX: 350, screenY: 315, buttons: 1 }));
+  btn.dispatchEvent(new PageEvent('pointerup', { button: 0, pointerType: 'mouse', clientX: 350, clientY: 315, screenX: 350, screenY: 315, buttons: 0 }));
+  btn.dispatchEvent(new PageEvent('click', { detail: 2, button: 0, clientX: 350, clientY: 315 }));
+  await step();
+  assert.equal(puts.length, 1, 'double-click (detail=2) does not confirm');
+  // Missing timeStamp (0) on pointerdown -> treated as not enough.
+  frame(16); frame(16); frame(SEEN + 20);
+  moveToBtn();
+  btn.dispatchEvent(new PageEvent('pointerdown', { button: 0, pointerType: 'mouse', clientX: 350, clientY: 315, screenX: 350, screenY: 315, buttons: 1, timeStamp: 0 }));
+  btn.dispatchEvent(new PageEvent('pointerup', { button: 0, pointerType: 'mouse', clientX: 350, clientY: 315, screenX: 350, screenY: 315, buttons: 0, timeStamp: 0 }));
+  btn.dispatchEvent(new PageEvent('click', { detail: 1, button: 0, clientX: 350, clientY: 315, timeStamp: 0 }));
+  await step();
+  assert.equal(puts.length, 1, 'missing timeStamp is treated as not enough');
+  // Fresh single press after >= SEEN -> confirms.
+  await pressConfirm();
+  assert.equal(puts.length, 2, 'fresh press after SEEN confirms');
 });
 
 test('a button that cannot be pressed has a dashed edge, on every kind of button', () => {

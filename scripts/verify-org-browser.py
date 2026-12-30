@@ -853,7 +853,7 @@ with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_
         assert now['enforced'] is False
         res = page.request.fetch(url + 'api/org', method='PUT', headers=auth, data=json.dumps({
             **{k: now[k] for k in ('revision', 'rules')}, 'enforced': True, 'departments': [], 'members': [],
-            'acknowledge': ['NO_SUPERVISOR_ELIGIBLE', 'NO_REVIEWER_PATH', 'REVIEWER_RANK_UNSATISFIABLE', 'CURRENT_SUPERVISOR_NOT_ELIGIBLE'],
+            'acknowledge': [{'code': d['code'], 'digest': d['digest']} for d in now['diagnostics'] if d['severity'] == 'error'],
             'positions': [{k: p[k] for k in ('id', 'name', 'rank', 'badge', 'grants', 'duties', 'payMultiplierPct', 'sortOrder')} for p in now['positions']]}))
         assert (res.status, res.json()['code']) == (409, 'ORG_NOT_READY'), res.text()
         open_org()
@@ -894,6 +894,13 @@ with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_
             held.emulate_media(color_scheme='light')
             expect(held.locator('html')).to_have_css('color-scheme', 'light')
 
+        def press_confirm(target_page, button):
+            """Presses an agreesTo confirm button as a user would: after SEEN, with real pointer movement onto the button."""
+            target_page.mouse.move(3, 3)
+            target_page.wait_for_timeout(650)
+            button.hover()
+            button.click()
+
         ask, yes, back = at('org-enforce-dialog'), at('org-enforce-confirm'), at('org-enforce-cancel')
         at('org-enforce-toggle').click()
         expect(ask).to_contain_text('正在做的任务从下一步起也受限制')
@@ -902,7 +909,7 @@ with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_
         shots('org-switch-on')
         for box in held.locator('[data-testid^=org-ack-]').all():
             box.check()
-        yes.click()
+        press_confirm(held, yes)
         expect(at('org-enforcement')).to_contain_text('职位限制：已生效')
         expect(ask).to_have_count(0)
         for member in ('claude', 'codex', 'gemini'):
@@ -959,11 +966,17 @@ with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_
             expect(at('org-ack-' + code)).not_to_be_checked()
             at('org-ack-' + code).check()
         assert not any(held.evaluate('window.__puts')[first:]), 'something was accepted before the yes'
-        yes.focus()
+        held.wait_for_timeout(650)
+        for _ in range(10):
+            if yes.evaluate('e => e === document.activeElement'):
+                break
+            held.keyboard.press('Tab')
+        expect(yes).to_be_focused()
         held.keyboard.press('Enter')
         expect(ask).to_have_count(0)
         expect(at('org-save-bar')).to_contain_text('已保存')
-        assert [codes_ for codes_ in held.evaluate('window.__puts')[first:] if codes_] == [list(codes)]
+        sent_acks = [ack for ack in held.evaluate('window.__puts')[first:] if ack]
+        assert len(sent_acks) == 1 and [item['code'] for item in sent_acks[0]] == list(codes) and all(item.get('digest') for item in sent_acks[0]), sent_acks
         expect(at('org-enforcement')).to_contain_text('职位限制：已生效')
         at('org-position-pos.staff').click()
         at('org-position-remove').click()
@@ -1034,7 +1047,7 @@ with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_
         writing.execute('BEGIN IMMEDIATE')
         tid('org-enforce-toggle').click()
         with page.expect_response(lambda r: r.url.endswith('/api/org/switch-off'), timeout=30000) as refused:
-            tid('org-enforce-confirm').click()
+            press_confirm(page, tid('org-enforce-confirm'))
         assert (refused.value.status, refused.value.json()['code']) == (409, 'ORG_NOT_READ'), refused.value.text()
         why = tid('org-enforce-problem')
         expect(why).to_contain_text('没有关掉：刚刚重新读过，职位限制现在仍然开着。原因：组织架构的数据这一刻没有读到')
@@ -1049,7 +1062,7 @@ with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_
         assert kernel('GET', '')['revision'] == before['revision']
         print('PASS switching off that the kernel refuses is said to have failed, with why and what holds now', flush=True)
         tid('org-enforce-toggle').click()
-        tid('org-enforce-confirm').click()
+        press_confirm(page, tid('org-enforce-confirm'))
         expect(tid('org-switch-problem')).to_have_count(0)
         expect(tid('org-enforcement')).to_have_attribute('data-enforced', 'false')
         after = kernel('GET', '')
@@ -1158,7 +1171,7 @@ with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_
         both_themes('org-old-rows', findings)
         tid('org-enforce-toggle').click()
         with page.expect_response(lambda r: r.url.endswith('/api/org/switch-off'), timeout=30000) as refused:
-            tid('org-enforce-confirm').click()
+            press_confirm(page, tid('org-enforce-confirm'))
         assert (refused.value.status, refused.value.json()['code']) == (409, 'ORG_SWITCH_DAMAGED'), refused.value.text()
         expect(tid('org-enforce-dialog')).to_have_count(0)
         stuck = tid('org-switch-problem')
@@ -1169,7 +1182,7 @@ with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_
         expect(tid('org-enforce-cancel')).to_be_focused()
         expect(tid('org-enforce-dialog')).to_contain_text('还是写不进，才把那张表改个名字留着')
         shots_of('org-switch-repair', tid('org-enforce-dialog'))
-        tid('org-enforce-confirm').click()
+        press_confirm(page, tid('org-enforce-confirm'))
         expect(stuck).to_have_count(0)
         expect(tid('org-enforcement')).to_have_attribute('data-enforced', 'false')
         expect(tid('org-save-bar')).to_contain_text('职位限制已经关掉。')
@@ -1274,7 +1287,7 @@ with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_
             posts.clear()
             if opened:
                 tid('org-enforce-toggle').click()
-                tid('org-enforce-confirm').click()
+                press_confirm(page, tid('org-enforce-confirm'))
                 expect(stuck).to_contain_text('没有关掉：刚刚重新读过，职位限制现在仍然开着')
             else:
                 look_again()
@@ -1291,7 +1304,7 @@ with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_
             expect(tid('org-enforce-dialog')).to_have_count(0)
             assert is_on() and posts == (['org'] if opened else []), (what, posts)
             way.click()
-            tid('org-enforce-confirm').click()
+            press_confirm(page, tid('org-enforce-confirm'))
             expect(limits).to_contain_text('限制没有生效')
             expect(told).to_contain_text('职位限制现在是关着的')
             expect(stuck).to_have_count(0)

@@ -36,6 +36,16 @@ fn draft(state: &Value) -> Draft {
     serde_json::from_value(value).unwrap()
 }
 
+fn ack_of(diagnostics: &[Value]) -> Value {
+    json!(
+        diagnostics
+            .iter()
+            .filter(|d| d["severity"] == "error")
+            .map(|d| json!({ "code": d["code"], "digest": d["digest"] }))
+            .collect::<Vec<_>>()
+    )
+}
+
 fn member(id: &str, position: Option<&str>, to: Option<&str>) -> Value {
     json!({ "agentId": id, "positionId": position, "departmentId": null, "reportsTo": to, "personalDuty": "", "limits": {} })
 }
@@ -113,9 +123,10 @@ async fn a_refusal_names_the_field_at_the_top_level() {
 async fn enforcement_cannot_be_switched_on_while_nothing_applies_it() {
     const { assert!(!ENFORCEABLE) };
     let (_dir, state) = test_state("org-not-enforceable");
+    let diag = current(&state, true).await.unwrap()["diagnostics"].as_array().unwrap().clone();
     let mut body = request(&state).await;
     body["enforced"] = json!(true);
-    body["acknowledge"] = json!(super::diagnose::SEVERITY.map(|(code, _)| code));
+    body["acknowledge"] = ack_of(&diag);
     let (status, answer, event) = put(&state, &body, ENFORCEABLE).await;
     assert_eq!((status, &answer["code"]), (StatusCode::CONFLICT, &json!("ORG_NOT_READY")));
     assert!(answer["diagnostics"].is_array() && event.is_none());
@@ -283,13 +294,15 @@ async fn switching_on_needs_each_finding_acknowledged_and_nothing_else_changed()
     let mut body = request(&state).await;
     body["enforced"] = json!(true);
     // No CLI is installed here: nobody leads and nobody reviews.
+    let mut current_diag = Vec::new();
     for acknowledge in [json!([]), json!(["NO_SUPERVISOR_ELIGIBLE"]), json!(["NO_REVIEWER_PATH", "NO_EXECUTOR_FOR_ROLE"])] {
         body["acknowledge"] = acknowledge.clone();
         let (status, answer, event) = put(&state, &body, true).await;
         assert_eq!((status, &answer["code"], event), (StatusCode::CONFLICT, &json!("ORG_NOT_READY"), None), "{acknowledge}");
-        assert_eq!(error_codes(answer["diagnostics"].as_array().unwrap()), ["NO_SUPERVISOR_ELIGIBLE", "NO_REVIEWER_PATH"]);
+        current_diag = answer["diagnostics"].as_array().unwrap().clone();
+        assert_eq!(error_codes(&current_diag), ["NO_SUPERVISOR_ELIGIBLE", "NO_REVIEWER_PATH"]);
     }
-    body["acknowledge"] = json!(["NO_SUPERVISOR_ELIGIBLE", "NO_REVIEWER_PATH"]);
+    body["acknowledge"] = ack_of(&current_diag);
 
     type Change = fn(&mut Value);
     let changes: [Change; 8] = [
@@ -572,9 +585,10 @@ async fn a_change_while_enforced_needs_its_new_findings_acknowledged() {
         .await
         .unwrap();
     // On, with the one finding there is anyway: nobody can review here.
+    let initial_diag = current(&state, true).await.unwrap()["diagnostics"].as_array().unwrap().clone();
     let mut body = request(&state).await;
     body["enforced"] = json!(true);
-    body["acknowledge"] = json!(["NO_REVIEWER_PATH"]);
+    body["acknowledge"] = ack_of(&initial_diag);
     assert_eq!(put(&state, &body, true).await.0, StatusCode::OK);
 
     let save = async |members: Value, acknowledge: Value| {
@@ -590,13 +604,16 @@ async fn a_change_while_enforced_needs_its_new_findings_acknowledged() {
     assert_eq!(save(json!([lead("claude")]), json!([])).await.0, StatusCode::OK);
     // `claude` leads a session and may not lead any more.
     let before = stored(&state).await;
-    for acknowledge in [json!([]), json!(["NO_REVIEWER_PATH"])] {
+    let mut refused_diag = Vec::new();
+    for acknowledge in [json!([]), ack_of(&initial_diag)] {
         let (status, answer, event) = save(json!([staff("claude")]), acknowledge).await;
         assert_eq!((status, &answer["code"], event), (StatusCode::CONFLICT, &json!("ORG_NOT_READY"), None), "{answer}");
-        assert!(error_codes(answer["diagnostics"].as_array().unwrap()).contains(&"CURRENT_SUPERVISOR_NOT_ELIGIBLE"));
+        refused_diag = answer["diagnostics"].as_array().unwrap().clone();
+        assert!(error_codes(&refused_diag).contains(&"CURRENT_SUPERVISOR_NOT_ELIGIBLE"));
     }
     assert_eq!(stored(&state).await, before, "nothing was stored");
-    assert_eq!(save(json!([staff("claude")]), json!(["CURRENT_SUPERVISOR_NOT_ELIGIBLE"])).await.0, StatusCode::OK);
+    let claude_ack = ack_of(&refused_diag);
+    assert_eq!(save(json!([staff("claude")]), claude_ack).await.0, StatusCode::OK);
     // The same finding about the same member: known. About another one: new, although the code is not.
     let mut limited = staff("claude");
     limited["personalDuty"] = json!("看管接口");
@@ -831,9 +848,10 @@ async fn that_the_limits_went_off_with_a_rule_lost_stays_told() {
     let import = json!({ "revision": stored(&state).await.revision, "file": file.to_string() });
     let (status, answer, _) = bring_in(&state, import.to_string().as_bytes(), true).await.unwrap();
     assert_eq!((status, &answer["switchedOff"]), (StatusCode::OK, &told), "{answer}");
+    let diag = current(&state, true).await.unwrap()["diagnostics"].as_array().unwrap().clone();
     let mut body = request(&state).await;
     body["enforced"] = json!(true);
-    body["acknowledge"] = json!(super::diagnose::SEVERITY.map(|(code, _)| code));
+    body["acknowledge"] = ack_of(&diag);
     let (status, answer, _) = put(&state, &body, true).await;
     assert_eq!((status, answer.get("switchedOff")), (StatusCode::OK, None), "{answer}");
     let mut body = request(&state).await;
@@ -856,5 +874,177 @@ fn nobody_counts_on_members_who_cannot_be_told_apart() {
     for code in ["NO_SUPERVISOR_ELIGIBLE", "CURRENT_SUPERVISOR_NOT_ELIGIBLE", "NO_REVIEWER_PATH", "NO_EXECUTOR_FOR_ROLE", "MEMBER_ID_CLASH"]
     {
         assert!(twins.iter().any(|c| c == code), "{code}: {twins:?}");
+    }
+}
+
+// ORG-ACK: same code (CURRENT_SUPERVISOR_NOT_ELIGIBLE) but another session was opened since the
+// user saw the findings -> the old acknowledgement must be refused with 409 ORG_NOT_READY.
+#[tokio::test]
+async fn a_stale_acknowledge_for_changed_sessions_is_refused() {
+    let (_dir, state) = test_state("org-ack-stale-session");
+    *state.cli_store.write().unwrap() = ["claude", "codex"]
+        .map(|id| json!({ "id": id, "name": id, "displayName": id, "installed": true, "executablePath": format!("/fixture/{id}") }))
+        .into();
+    let patch = json!({ "cliReviewByWorkspace": { state.workspace.clone(): true } });
+    state.db.call(move |conn| crate::orchestrator::store::save_policy(conn, &patch)).await.unwrap();
+    let mut setup = request(&state).await;
+    setup["members"] = json!([member("claude", Some("pos.gm"), None), member("codex", Some("pos.staff"), None)]);
+    assert_eq!(put(&state, &setup, true).await.0, StatusCode::OK);
+    let add_session = async || {
+        state
+            .db
+            .call(|conn| {
+                let session = crate::repo::NewSession {
+                    title: None,
+                    workspace_path: None,
+                    supervisor_agent_id: Some("codex".into()),
+                    require_plan_approval: None,
+                };
+                crate::repo::create_session(conn, session, "/w", "claude")?;
+                Ok(())
+            })
+            .await
+            .unwrap()
+    };
+    add_session().await;
+    let first = current(&state, true).await.unwrap();
+    let first_errors: Vec<Value> = first["diagnostics"].as_array().unwrap().iter().filter(|d| d["severity"] == "error").cloned().collect();
+    assert_eq!(error_codes(&first_errors), ["CURRENT_SUPERVISOR_NOT_ELIGIBLE"]);
+    let stale_ack: Value = if first_errors[0].get("digest").is_some() {
+        json!(first_errors.iter().map(|d| json!({ "code": d["code"], "digest": d["digest"] })).collect::<Vec<_>>())
+    } else {
+        json!(["CURRENT_SUPERVISOR_NOT_ELIGIBLE"])
+    };
+    // Another session led by the same barred supervisor opens before the user saves.
+    add_session().await;
+    let mut body = request(&state).await;
+    body["enforced"] = json!(true);
+    body["acknowledge"] = stale_ack;
+    let (status, answer, event) = put(&state, &body, true).await;
+    assert_eq!((status, &answer["code"], event), (StatusCode::CONFLICT, &json!("ORG_NOT_READY"), None), "{answer}");
+    assert!(!stored(&state).await.draft.enforced);
+}
+
+// ORG-ACK: legacy client sending code-only without digest is treated as unacknowledged (409).
+// Extra acknowledgements for findings that disappeared do not cause an error and do not allow others.
+#[tokio::test]
+async fn acknowledge_without_digest_is_refused_with_409() {
+    let (_dir, state) = test_state("org-ack-no-digest");
+    let ack_obj = |code: &str, digest: Option<&str>| match digest {
+        Some(d) => json!({ "code": code, "digest": d }),
+        None => json!({ "code": code }),
+    };
+    for stale in [
+        json!(["NO_SUPERVISOR_ELIGIBLE", "NO_REVIEWER_PATH"]),
+        json!([ack_obj("NO_SUPERVISOR_ELIGIBLE", None), ack_obj("NO_REVIEWER_PATH", Some(""))]),
+    ] {
+        let mut body = request(&state).await;
+        body["enforced"] = json!(true);
+        body["acknowledge"] = stale;
+        let (status, answer, event) = put(&state, &body, true).await;
+        assert_eq!((status, &answer["code"], event), (StatusCode::CONFLICT, &json!("ORG_NOT_READY"), None), "{answer}");
+        assert!(!stored(&state).await.draft.enforced);
+    }
+    // Extra item for a vanished finding is allowed alongside valid acknowledgements, but never lets an unacknowledged finding pass.
+    let diag = current(&state, true).await.unwrap()["diagnostics"].as_array().unwrap().clone();
+    let mut extra = ack_of(&diag).as_array().unwrap().clone();
+    extra.push(ack_obj("POSITION_LOST", Some("vanished000000000000000000000000")));
+    let mut body = request(&state).await;
+    body["enforced"] = json!(true);
+    body["acknowledge"] = json!(extra);
+    assert_eq!(put(&state, &body, true).await.0, StatusCode::OK);
+}
+
+// ORG-ACK: digest is deterministic and independent of the input order of involved objects.
+#[test]
+fn finding_digest_is_stable_and_order_independent() {
+    let off = json!({ "subtreeDispatch": false, "reviewerOutranks": false });
+    let fine = company(off, json!([member("claude", Some("pos.gm"), None), member("codex", Some("pos.staff"), None)]));
+    let agents_a = [agent("claude"), agent("codex")];
+    let agents_b = [agent("codex"), agent("claude")];
+    let sessions_a = [("s1", "codex"), ("s2", "codex")].map(|(s, a)| Supervised { session_id: s.into(), agent_id: a.into() });
+    let sessions_b = [("s2", "codex"), ("s1", "codex")].map(|(s, a)| Supervised { session_id: s.into(), agent_id: a.into() });
+    let d1 = diagnose(&fine, &agents_a, &sessions_a);
+    let d2 = diagnose(&fine, &agents_a, &sessions_a);
+    let d3 = diagnose(&fine, &agents_b, &sessions_b);
+    let digest = |list: &[Value]| list[0]["digest"].as_str().expect("error finding must carry digest").to_string();
+    assert!(!digest(&d1).is_empty());
+    assert_eq!(digest(&d1), digest(&d2), "same data computed twice");
+    assert_eq!(digest(&d1), digest(&d3), "shuffled object order");
+    let sessions_c = [("s1", "codex"), ("s3", "codex")].map(|(s, a)| Supervised { session_id: s.into(), agent_id: a.into() });
+    let d4 = diagnose(&fine, &agents_a, &sessions_c);
+    assert_ne!(digest(&d1), digest(&d4), "different session changes digest");
+}
+
+// ORGACK2: every error-level diagnostic code is emitted at most once by `diagnose`
+// (multiple affected sessions, lost-position members, or clashing ids are aggregated into one finding per code).
+#[test]
+fn diagnose_emits_at_most_one_finding_per_error_code() {
+    let assert_unique = |findings: &[Value]| -> Vec<String> {
+        let mut codes: Vec<String> =
+            findings.iter().filter(|d| d["severity"] == "error").map(|d| d["code"].as_str().unwrap().to_string()).collect();
+        let before = codes.len();
+        codes.sort();
+        codes.dedup();
+        assert_eq!(before, codes.len(), "duplicate error code in findings: {findings:?}");
+        codes
+    };
+
+    // Case 1: no supervisor, multiple barred sessions, no reviewer path, multiple lost positions, multiple twin groups.
+    let mut org_a = company(
+        json!({ "subtreeDispatch": true, "reviewerOutranks": true }),
+        json!([
+            member("claude", Some("pos.staff"), None),
+            member("codex", Some("pos.staff"), None),
+            member("lost1", Some("pos.gone_a"), None),
+            member("lost2", Some("pos.gone_b"), None),
+            member("twinA", Some("pos.staff"), None),
+            member("twina", Some("pos.staff"), None),
+            member("twinB", Some("pos.staff"), None),
+            member("twinb", Some("pos.staff"), None),
+        ]),
+    );
+    org_a.positions.retain(|p| p.id != "pos.gone_a" && p.id != "pos.gone_b");
+    let agents_a = ["claude", "codex", "lost1", "lost2", "twinA", "twina", "twinB", "twinb"].map(agent);
+    let sessions_a =
+        [("s1", "claude"), ("s2", "codex"), ("s3", "lost1")].map(|(s, a)| Supervised { session_id: s.into(), agent_id: a.into() });
+    let codes_a = assert_unique(&diagnose(&org_a, &agents_a, &sessions_a));
+    for expected in ["NO_SUPERVISOR_ELIGIBLE", "CURRENT_SUPERVISOR_NOT_ELIGIBLE", "NO_REVIEWER_PATH", "POSITION_LOST", "MEMBER_ID_CLASH"] {
+        assert!(codes_a.iter().any(|c| c == expected), "expected {expected} in {codes_a:?}");
+    }
+
+    // Case 2: reviewer exists but rank is unsatisfiable alongside multiple barred sessions, lost positions, and twins.
+    let org_b = company(
+        json!({ "subtreeDispatch": true, "reviewerOutranks": true }),
+        json!([
+            member("claude", Some("pos.manager"), None),
+            member("codex", Some("pos.gm"), None),
+            member("gemini", Some("pos.staff"), None),
+            member("lost1", Some("pos.gone_a"), None),
+            member("lost2", Some("pos.gone_b"), None),
+            member("twinA", Some("pos.staff"), None),
+            member("twina", Some("pos.staff"), None),
+        ]),
+    );
+    let mut reviewer = agent("claude");
+    reviewer.can_run_review = true;
+    let mut agents_b = vec![reviewer];
+    agents_b.extend(["codex", "gemini", "lost1", "lost2", "twinA", "twina"].map(agent));
+    let sessions_b = [("s1", "gemini"), ("s2", "lost1")].map(|(s, a)| Supervised { session_id: s.into(), agent_id: a.into() });
+    let mut org_b = org_b;
+    // Make `pos.manager` able to supervise & review while lower rank (4) than `pos.gm` (2) which cannot supervise/review.
+    for p in &mut org_b.positions {
+        if p.id == "pos.manager" {
+            p.grants.can_supervise = true;
+            p.grants.can_review = true;
+        }
+        if p.id == "pos.gm" {
+            p.grants.can_supervise = false;
+            p.grants.can_review = false;
+        }
+    }
+    let codes_b = assert_unique(&diagnose(&org_b, &agents_b, &sessions_b));
+    for expected in ["CURRENT_SUPERVISOR_NOT_ELIGIBLE", "REVIEWER_RANK_UNSATISFIABLE", "POSITION_LOST", "MEMBER_ID_CLASH"] {
+        assert!(codes_b.iter().any(|c| c == expected), "expected {expected} in {codes_b:?}");
     }
 }

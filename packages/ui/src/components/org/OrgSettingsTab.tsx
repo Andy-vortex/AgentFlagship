@@ -1,7 +1,7 @@
 import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { create } from 'zustand';
 import { AlertCircle, AlertTriangle, CheckCircle2, Info, Plus, RefreshCw, ShieldCheck, UserRound } from 'lucide-react';
-import type { OrgDiagnostic, OrgDiagnosticCode, OrgPreset, OrgSnapshot } from '@agent-office/shared';
+import type { OrgAcknowledge, OrgDiagnostic, OrgPreset, OrgSnapshot } from '@agent-office/shared';
 import { describeFailure, kernelHttpError, type UiError } from '../../api/errors.ts';
 import { useOrgSync } from '../../org/hooks';
 import { useOrgStore, type OrgSaveOutcome } from '../../org/store.ts';
@@ -202,7 +202,7 @@ const OrgPage: React.FC<{ org: OrgSnapshot }> = ({ org }) => {
   const presetButton = useRef<HTMLButtonElement | null>(null);
   const takePreset = (p: OrgPreset, next: OrgDraft) => { edit(next); setNotice({ tone: 'ok', text: `已换成「${p.name}」模板，还没有保存。` }); presetButton.current?.focus(); };
 
-  const send = (enforced: boolean, acknowledge?: OrgDiagnosticCode[]): Promise<OrgSaveOutcome> => {
+  const send = (enforced: boolean, acknowledge?: OrgAcknowledge[]): Promise<OrgSaveOutcome> => {
     useDraftStore.setState({ sent: { draft, ask: !enforced && enforceable && limitsChanged(draft, org) } });
     return save(requestOf(draft, enforced, acknowledge), enforced !== org.enforced);
   };
@@ -220,7 +220,7 @@ const OrgPage: React.FC<{ org: OrgSnapshot }> = ({ org }) => {
   const notYet = () => { void useOrgStore.getState().load(); return ENFORCE_REFUSED.notYet; };
 
   /** `acknowledge`: the findings ticked one by one in the dialog; the first try never has any. */
-  const onSave = async (acknowledge?: OrgDiagnosticCode[]) => {
+  const onSave = async (acknowledge?: OrgAcknowledge[]) => {
     if (busy || unread) return;
     if (problems.length) {
       select(problems[0].positionId);
@@ -270,7 +270,7 @@ const OrgPage: React.FC<{ org: OrgSnapshot }> = ({ org }) => {
   };
   /** The question stays to be pressed again, but for a switch that takes no writing: its way out is above the page (SwitchProblem). */
   const isStuck = (problem: string) => (needsRepair(useOrgStore.getState().switchProblem) ? setTurning(null) : setTurnProblem(problem));
-  const onTurn = async (acknowledge: OrgDiagnosticCode[]) => {
+  const onTurn = async (acknowledge: OrgAcknowledge[]) => {
     const on = turning === 'on';
     if (!on && org.members.some((m) => isLost(org, m.positionId))) {
       const problem = await turnOffUnsaved();

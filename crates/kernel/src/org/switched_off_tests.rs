@@ -6,7 +6,7 @@ use rusqlite::ffi::{SQLITE_CORRUPT, SQLITE_IOERR};
 
 use super::effective::Applied;
 use super::store::{self, OrgError};
-use super::switched_off::{Rule, read};
+use super::switched_off::{Note, Rule, forget, read, write, write_fallback};
 use super::unreadable::{self, REFUSED_WITHOUT_MEMBERS, load, or_still_on, repair_switch, switch_off};
 use super::unreadable_tests::{PAGE, RULES, code, enforced, set_aside, with_bad_page};
 
@@ -244,4 +244,20 @@ fn a_disk_that_fails_while_mending_is_told_as_that() {
     assert_eq!((error.status, error.code), (axum::http::StatusCode::CONFLICT, Some("ORG_SWITCH_NOT_MENDED")));
     assert_eq!(error.message, "限制没有关掉，仍在生效：开关没有修好，什么都没有改。磁盘没能读写数据库文件，请先检查磁盘，再点一次。");
     assert!(!failed(SQLITE_CORRUPT).message.contains("磁盘"));
+}
+
+// Even when `app_settings` is damaged, `forget` still clears the fallback table so an older note cannot resurface later,
+// while still reporting the `app_settings` error.
+#[test]
+fn forget_clears_fallback_even_when_app_settings_is_damaged() {
+    let (dir, conn) = enforced("org-forget-fallback");
+    conn.execute("UPDATE org_settings SET enforced = 0", []).unwrap();
+    write(&conn, &Note::new(false, vec![])).unwrap();
+    write_fallback(&conn, &Note::new(true, vec![Rule::SubtreeDispatch])).unwrap();
+    let conn = with_bad_page(&dir, conn, "app_settings", PAGE, 0xff);
+    assert!(read(&conn).is_some(), "fallback note is readable before forget");
+    assert!(forget(&conn).is_err(), "app_settings failure is still reported");
+    let left: i64 = conn.query_row("SELECT count(*) FROM org_switched_off", [], |r| r.get(0)).unwrap();
+    assert_eq!(left, 0, "fallback table must be cleared even if app_settings failed");
+    assert_eq!(read(&conn), None);
 }

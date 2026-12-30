@@ -128,7 +128,15 @@ async fn what_was_stored_under_another_spelling_limits_the_member_and_is_shown_a
         let mut on = request(&state, json!([seat("qwen", Some("pos.staff"), Some("claude"))])).await;
         on["members"][0]["personalDuty"] = json!("守住接口");
         on["enforced"] = json!(true);
-        on["acknowledge"] = json!(super::diagnose::SEVERITY.map(|(code, _)| code));
+        on["acknowledge"] = json!(
+            shown["diagnostics"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|d| d["severity"] == "error")
+                .map(|d| json!({ "code": d["code"], "digest": d["digest"] }))
+                .collect::<Vec<_>>()
+        );
         let (status, org, _) = put(&state, &on).await;
         assert_eq!((status, &org["enforced"]), (StatusCode::OK, &json!(true)), "{org}");
         assert_eq!(stored_ids(&state).await, ["qwen"]);

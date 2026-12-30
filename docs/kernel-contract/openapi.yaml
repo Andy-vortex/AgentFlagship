@@ -8814,6 +8814,8 @@ components:
             - "warn"
         message:
           type: "string"
+        digest:
+          type: "string"
         agentIds:
           type: "array"
           items:
@@ -8832,6 +8834,28 @@ components:
         - "code"
         - "severity"
         - "message"
+    OrgAcknowledge:
+      type: "object"
+      properties:
+        code:
+          enum:
+            - "NO_SUPERVISOR_ELIGIBLE"
+            - "CURRENT_SUPERVISOR_NOT_ELIGIBLE"
+            - "NO_REVIEWER_PATH"
+            - "NO_EXECUTOR_FOR_ROLE"
+            - "REVIEWER_RANK_UNSATISFIABLE"
+            - "SUBTREE_EMPTY"
+            - "REPORTS_CYCLE"
+            - "UNKNOWN_MEMBER"
+            - "UNKNOWN_MCP_TOOL"
+            - "POSITION_LOST"
+            - "MEMBER_ID_CLASH"
+            - "MEMBER_OLD_ROWS"
+        digest:
+          type: "string"
+      required:
+        - "code"
+        - "digest"
     OrgDuties:
       type: "object"
       properties:
@@ -10320,19 +10344,7 @@ components:
         acknowledge:
           type: "array"
           items:
-            enum:
-              - "NO_SUPERVISOR_ELIGIBLE"
-              - "CURRENT_SUPERVISOR_NOT_ELIGIBLE"
-              - "NO_REVIEWER_PATH"
-              - "NO_EXECUTOR_FOR_ROLE"
-              - "REVIEWER_RANK_UNSATISFIABLE"
-              - "SUBTREE_EMPTY"
-              - "REPORTS_CYCLE"
-              - "UNKNOWN_MEMBER"
-              - "UNKNOWN_MCP_TOOL"
-              - "POSITION_LOST"
-              - "MEMBER_ID_CLASH"
-              - "MEMBER_OLD_ROWS"
+            $ref: "#/components/schemas/OrgAcknowledge"
         payChanges:
           type: "array"
           items:
