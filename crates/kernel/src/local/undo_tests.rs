@@ -76,3 +76,29 @@ fn an_undo_of_two_names_that_are_one_file_here_deletes_neither() {
     }
     assert_eq!(fs::read(root.join(&names()[0])).unwrap(), b"one");
 }
+
+// L9C0: undo::refused() states total and shown count when > 20, and stays byte-identical when <= 20.
+#[test]
+fn undo_refused_reports_total_when_truncated_and_matches_exact_at_or_below_limit() {
+    let request = Request {
+        id: "un-1".into(),
+        root: PathBuf::from("root"),
+        changes: Vec::new(),
+        new_dirs: BTreeSet::new(),
+        allow_sensitive: BTreeSet::new(),
+        replaced_dir: None,
+        prune_dirs: Vec::new(),
+    };
+    let make = |n: usize| -> Vec<Refusal> {
+        (1..=n).map(|i| Refusal { path: format!("u{i:02}.txt"), reason: RefusalReason::UnsafePath }).collect()
+    };
+
+    assert_eq!(refused(&request, &make(1)), "“u01.txt”：这个文件名在这台电脑上不能用。");
+
+    let expected_20 = (1..=20).map(|i| format!("“u{i:02}.txt”：这个文件名在这台电脑上不能用。")).collect::<String>();
+    assert_eq!(refused(&request, &make(20)), expected_20);
+
+    let msg_21 = refused(&request, &make(21));
+    assert!(msg_21.contains("一共 21 个") && msg_21.contains("只列了前 20 个"), "missing truncation note: {msg_21}");
+    assert!(!msg_21.contains("u21.txt"), "21st filename must not appear in message: {msg_21}");
+}

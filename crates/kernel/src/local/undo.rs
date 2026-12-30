@@ -122,8 +122,9 @@ fn held_up(root: &Path, files: &[String], code: Option<i32>, not_undone: &str) -
 /// Why the undo was refused, for each file: the backup of one that is only in use now can be read later, one that is
 /// gone or damaged cannot.
 fn refused(request: &Request, found: &[Refusal]) -> String {
+    const SHOWN_IN_MESSAGE: usize = 20;
     let mut out = String::new();
-    for refusal in found.iter().take(20) {
+    for refusal in found.iter().take(SHOWN_IN_MESSAGE) {
         let source = request.changes.iter().find(|c| c.path == refusal.path).and_then(|c| c.new_source.as_ref());
         let (RefusalReason::SourceMismatch, Some(source)) = (&refusal.reason, source) else {
             let of = if refusal.path.is_empty() { String::new() } else { format!("“{}”：", said::name(&refusal.path)) };
@@ -142,6 +143,9 @@ fn refused(request: &Request, found: &[Refusal]) -> String {
             Err(_) => format!("“{rel}”写回之前的备份不在了，它本来在“{at}”。没有它，程序撤不了这次写回，请自己改回去。"),
             Ok(_) => format!("“{rel}”写回之前的备份坏了，它在“{at}”。没有它，程序撤不了这次写回，请自己改回去。"),
         });
+    }
+    if found.len() > SHOWN_IN_MESSAGE {
+        out.push_str(&format!("一共 {} 个，这里只列了前 {SHOWN_IN_MESSAGE} 个。", found.len()));
     }
     out
 }

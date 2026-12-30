@@ -540,3 +540,55 @@ fn weird_characters_in_filenames_are_escaped_in_messages() {
     assert!(msg_ref.contains(expected), "refusals missing escaped name: {msg_ref:?}");
     assert!(!msg_ref.contains('\r') && !msg_ref.contains('\t') && !msg_ref.contains('\u{202e}'), "refusals raw ctrl: {msg_ref:?}");
 }
+
+// L9C0: conflicts() states total and shown count when > 20, and stays byte-identical when <= 20.
+#[test]
+fn conflicts_message_reports_total_when_truncated_and_matches_exact_at_or_below_limit() {
+    let root = util::test_dir("l9c0-conflicts");
+    let make = |n: usize| -> Vec<Conflict> {
+        (1..=n)
+            .map(|i| {
+                let path = format!("c{i:02}.txt");
+                fs::write(root.join(&path), "mine").unwrap();
+                Conflict { path, reason: ConflictReason::Changed }
+            })
+            .collect()
+    };
+    let next = "可以改用成员的版本（你的版本会先存一份，也能撤销），或者结束这一轮，按你现在的内容重新派工。";
+
+    let one = conflicts(&root, "wb-1", &make(1));
+    assert_eq!(text_of(&one), format!("{AS_BEFORE}成员要改的这些文件，现在不能直接写：\n- c01.txt：你也改了它\n{next}"));
+
+    let twenty = conflicts(&root, "wb-20", &make(20));
+    let expected_20_lines = (1..=20).map(|i| format!("- c{i:02}.txt：你也改了它")).collect::<Vec<_>>().join("\n");
+    assert_eq!(text_of(&twenty), format!("{AS_BEFORE}成员要改的这些文件，现在不能直接写：\n{expected_20_lines}\n{next}"));
+
+    let twenty_one = conflicts(&root, "wb-21", &make(21));
+    let msg = text_of(&twenty_one);
+    assert!(msg.contains("一共 21 个文件") && msg.contains("只列了前 20 个"), "missing truncation note: {msg}");
+    assert!(!msg.contains("c21.txt"), "21st filename must not appear in message: {msg}");
+    let rows = twenty_one["conflicts"].as_array().unwrap();
+    assert_eq!(rows.len(), 21);
+    assert!(rows.iter().any(|r| text(r, "path") == "c21.txt"), "21st filename must remain in conflicts array: {twenty_one}");
+}
+
+// L9C0: refusals() states total and shown count when > 20, and stays byte-identical when <= 20.
+#[test]
+fn refusals_message_reports_total_when_truncated_and_matches_exact_at_or_below_limit() {
+    let make = |n: usize| -> Vec<Refusal> {
+        (1..=n).map(|i| Refusal { path: format!("r{i:02}.txt"), reason: RefusalReason::UnsafePath }).collect()
+    };
+    let tail = "可以结束这一轮，换个说法重新派工。";
+
+    let one = refusals(&make(1));
+    assert_eq!(text_of(&one), format!("{AS_BEFORE}这次的成果里有不能写回的内容：\n- r01.txt：这个文件名在这台电脑上不能用\n{tail}"));
+
+    let twenty = refusals(&make(20));
+    let expected_20_lines = (1..=20).map(|i| format!("- r{i:02}.txt：这个文件名在这台电脑上不能用")).collect::<Vec<_>>().join("\n");
+    assert_eq!(text_of(&twenty), format!("{AS_BEFORE}这次的成果里有不能写回的内容：\n{expected_20_lines}\n{tail}"));
+
+    let twenty_one = refusals(&make(21));
+    let msg = text_of(&twenty_one);
+    assert!(msg.contains("一共 21 个") && msg.contains("只列了前 20 个"), "missing truncation note: {msg}");
+    assert!(!msg.contains("r21.txt"), "21st filename must not appear in message: {msg}");
+}
