@@ -390,6 +390,29 @@ pub async fn reading_folder(state: &Shared, folder: &str) -> Result<(String, Rea
     }
 }
 
+/// Read-locks the registered local folder project that `run` belongs to, verifying the internal copy
+/// matches `run["workspace"]` and still exists. Nothing removes the copy while `Reading` is held.
+pub(super) async fn reading_project(state: &Shared, run: &Value) -> Result<(LocalProject, Reading), String> {
+    let folder = run["workspaceKey"].as_str().unwrap_or_default();
+    let copy = run["workspace"].as_str().unwrap_or_default();
+    let Some(project) = registered(state, folder).await? else {
+        return Err("找不到这个本地文件夹项目的登记记录。".into());
+    };
+    ready(state, &project, false).await?;
+    let reading = begin_reading(state, &project).await?;
+    match registered(state, folder).await? {
+        Some(now)
+            if now.id == project.id
+                && !copy.is_empty()
+                && registry::normalize(Path::new(copy)) == registry::normalize(&now.mirror_path) =>
+        {
+            copy_of(state, &now, false).await?;
+            Ok((now, reading))
+        }
+        _ => Err("这个本地文件夹项目刚刚被删除或换掉了，没有读取。请重新打开它。".into()),
+    }
+}
+
 async fn copy_of(state: &Shared, project: &LocalProject, mine: bool) -> Result<String, String> {
     ready(state, project, mine).await?;
     if !project.mirror_path.join(".git").is_dir() {

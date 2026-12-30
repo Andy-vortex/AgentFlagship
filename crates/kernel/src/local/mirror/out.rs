@@ -61,6 +61,29 @@ pub async fn files(mirror: &Path, commit: &str) -> Result<BTreeSet<String>, Mirr
     Ok(listed.split('\0').filter(|s| !s.is_empty()).map(str::to_string).collect())
 }
 
+/// Reads a single blob's exact byte size and at most `max_bytes` leading bytes from `mirror`
+/// using read-only `git cat-file`, without touching the working tree or `mirror.partial-out`.
+pub async fn preview_blob(mirror: &Path, blob: &str, max_bytes: usize) -> Result<(u64, Vec<u8>), MirrorError> {
+    let size_raw = git(mirror, &["cat-file", "-s", blob], SYNC_GIT_LIMIT).await?;
+    let size: u64 = size_raw.trim().parse().map_err(|_| MirrorError::Git(format!("git cat-file -s: unexpected size {size_raw:?}")))?;
+    if max_bytes == 0 || size == 0 {
+        return Ok((size, Vec::new()));
+    }
+    let cap = usize::try_from(size).unwrap_or(max_bytes).min(max_bytes);
+    let buf = Arc::new(Mutex::new(Vec::with_capacity(cap)));
+    let sink_buf = buf.clone();
+    let sink = move |bytes: &[u8]| {
+        let mut out = sink_buf.lock().unwrap_or_else(|p| p.into_inner());
+        if out.len() < max_bytes {
+            let take = (max_bytes - out.len()).min(bytes.len());
+            out.extend_from_slice(&bytes[..take]);
+        }
+    };
+    git_fed(mirror, &["cat-file", "blob", blob], &[], Some(Arc::new(sink))).await?;
+    let bytes = buf.lock().unwrap_or_else(|p| p.into_inner()).clone();
+    Ok((size, bytes))
+}
+
 /// The output of `git cat-file --batch`, taken apart as it comes: every content goes into the file named
 /// after its blob, and must be what that name says.
 struct Unpacking {

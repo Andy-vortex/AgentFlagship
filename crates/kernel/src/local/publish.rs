@@ -595,6 +595,12 @@ pub(super) fn failed(why: impl std::fmt::Display) -> Value {
     waiting("failed", format!("{AS_BEFORE}{why}"))
 }
 
+/// Whether a single conflict row allows using the member's version; legacy rows without
+/// `canUseMember` fall back to the top-level `canOverwrite` flag.
+pub(crate) fn row_can_use_member(write_back: &Value, row: &Value) -> bool {
+    row["canUseMember"].as_bool().unwrap_or_else(|| write_back["canOverwrite"] == true)
+}
+
 /// What the user is shown of a stored record: no hash, and no path into the data folder but those of
 /// files kept for them.
 pub fn shown(record: &Value) -> Value {
@@ -835,7 +841,7 @@ fn conflicts(root: &Path, id: &str, found: &[Conflict]) -> Value {
                         | ConflictReason::ParentMissing(_)
                 );
             all_can &= can;
-            json!({ "path": c.path, "text": conflict_text(&c.reason), "hash": now.flatten() })
+            json!({ "path": c.path, "text": conflict_text(&c.reason), "canUseMember": can, "hash": now.flatten() })
         })
         .collect();
     let mut lines: Vec<String> =

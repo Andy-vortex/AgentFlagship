@@ -66,7 +66,7 @@ export interface WriteBack {
   fileCount?: number;
   /** Files the user changed meanwhile and the run did not; `null`: could not be told. */
   userChangedElsewhere?: string[] | null;
-  conflicts?: { path: string; text: string }[];
+  conflicts?: { path: string; text: string; canUseMember?: boolean }[];
   /** The recovery list offers `overwrite`. */
   canOverwrite?: boolean;
   /** Where the user's versions are that an `overwrite` replaced. */
@@ -98,6 +98,38 @@ export interface UndoWriteBackRequest {
   writeBackId: string;
   /** Undo nothing: keep the folder as it is. The `id` of the undo with `mayLeave` that the user was shown. */
   leaveUndo?: string;
+}
+
+export interface ConflictContentRequest {
+  /** Exact relative path key from `WriteBack.conflicts`. */
+  path: string;
+}
+
+export interface ConflictFileSide {
+  /** `present`: file exists and was read; `absent`: file does not exist on this side; `unreadable`: cannot be read. */
+  status: 'present' | 'absent' | 'unreadable';
+  /** Total byte size when `status` is `present`; `null` otherwise. */
+  size: number | null;
+  /** UTF-8 text preview (at most 64 KiB) when displayable; `null` when absent, unreadable, binary, non-UTF-8, or sensitive. */
+  content: string | null;
+  /** Whether `content` was truncated at the 64 KiB preview limit. */
+  truncated: boolean;
+  /** Truthful Chinese explanation when content is not shown or cannot be read; `null` when text is shown. */
+  reason: string | null;
+}
+
+export interface ConflictContentResponse {
+  path: string;
+  /** Conflict reason recorded on the write-back receipt. */
+  conflictReason: string;
+  /** Whether this conflict row allows choosing the member's version. */
+  canUseMember: boolean;
+  /** 64-char lowercase hex SHA-256 credential; `null` when `canUseMember` is false or either side is unreadable. */
+  seen: string | null;
+  /** Truthful Chinese explanation when `seen` is `null`; `null` when `seen` is issued. */
+  seenUnavailableReason: string | null;
+  user: ConflictFileSide;
+  member: ConflictFileSide;
 }
 
 /** `code` of a refused write-back or undo. The message says what is where. */
