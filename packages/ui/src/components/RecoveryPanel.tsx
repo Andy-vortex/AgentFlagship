@@ -1,12 +1,14 @@
 import { useEffect, useRef, useState } from 'react';
 import { DeliveryBoard } from './DeliveryBoard';
-import { History, RefreshCw } from 'lucide-react';
+import { AlertCircle, History, RefreshCw } from 'lucide-react';
 import type { RecoveryAction, RecoveryPreview, RecoveryTask } from '@agent-office/shared';
+import { ERROR_COPY } from '../api/errors';
 import { useOfficeStore } from '../store/useOfficeStore';
 import { focusOrPlace } from './disabledFocus';
 import { KernelGate, useKernelVersion } from './OtherKernel';
 import { Lineup, modelText, useEntryText } from './Lineup';
 import { oneClickPerBurst } from './oneClick';
+import { PositionRefusals } from './PositionRefusals';
 import { useMemberNames } from '../world/hooks';
 import { memberNameText, type MemberName } from '../world/model.ts';
 
@@ -250,6 +252,7 @@ export function RecoveryCard({ preview }: { preview: RecoveryPreview }) {
               {suggestion.alternatives.map(a => <option key={a.id} value={a.id}>{alternativeLabel(a, nameOf(a.id))}{a.routes[0] && ` · ${modelText(a.routes[0])}`}</option>)}
             </select>
           )}
+          <PositionRefusals heading="被职位挡住，不能接手" reasons={suggestion.refused?.map(r => r.message)} />
         </section>
       )}
       {pending === preview ? <p role="status">正在提交确认…</p> : decision?.preview === preview ? (
@@ -274,6 +277,7 @@ export function RecoveryCard({ preview }: { preview: RecoveryPreview }) {
 export function RecoveryPanel({ flow = false, runId }: { flow?: boolean; runId?: string }) {
   const snapshots = useOfficeStore(s => s.recoveries);
   const error = useOfficeStore(s => s.recoveryError);
+  const errorCode = useOfficeStore(s => s.recoveryErrorCode);
   const refresh = useOfficeStore(s => s.refreshRecoveries);
   const askedAgain = useOfficeStore(s => s.recoveryAskedAgain);
   const told = useRef<HTMLDivElement>(null);
@@ -290,7 +294,25 @@ export function RecoveryPanel({ flow = false, runId }: { flow?: boolean; runId?:
     <div className="space-y-2" {...oneClickPerBurst}>
       {error && (
         <div ref={told} role="alert" data-focus-place className="bg-ao-surface rounded-md p-2 text-ao-body text-ao-primary break-words">
-          恢复核对提示 · {error} <button className={button} type="button" onClick={() => void refresh()}>重新核对</button>
+          {errorCode === 'ORG_ASSIGNMENT_REFUSED' ? (
+            <div className="space-y-1">
+              <PositionRefusals heading="被职位限制拒绝" reasons={[error]} />
+              <button className={button} type="button" onClick={() => void refresh()}>重新核对</button>
+            </div>
+          ) : errorCode === 'ORG_UNREADABLE' || errorCode === 'ORG_NOT_READ' ? (
+            <div className="space-y-1">
+              <div className="flex items-start gap-1.5">
+                <AlertCircle className="mt-0.5 w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                <div className="min-w-0 space-y-0.5">
+                  <p className="font-medium">{error}</p>
+                  <p className="text-ao-secondary">{ERROR_COPY[errorCode].hint}</p>
+                </div>
+              </div>
+              <button className={button} type="button" onClick={() => void refresh()}>重新核对</button>
+            </div>
+          ) : (
+            <>恢复核对提示 · {error} <button className={button} type="button" onClick={() => void refresh()}>重新核对</button></>
+          )}
         </div>
       )}
       {checking && <p role="status" data-testid="recovery-checking" className="p-2 text-ao-body text-ao-secondary">正在核对有没有没做完的任务和交付回执…</p>}

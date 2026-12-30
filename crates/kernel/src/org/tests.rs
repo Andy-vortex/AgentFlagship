@@ -754,12 +754,15 @@ fn sources(dir: &Path, found: &mut Vec<(String, String)>) {
 // that "not enforced" still changes nothing.
 #[test]
 fn nothing_else_reads_the_organization_yet() {
-    const READERS: [&str; 30] = [
+    const READERS: [&str; 35] = [
         "db.rs",
+        "mcp/limits_tests.rs",
         "mcp/tools.rs",                 // R3b: how a task came to its member; R9: P15
         "orchestrator/approve.rs",      // R3b
         "orchestrator/batch_review.rs", // R6: P1, P2 and G2 before the review and before the merge
         "orchestrator/dispatch.rs",     // R3b
+        "orchestrator/entry_limits_tests.rs",
+        "orchestrator/given.rs", // R5b: a member named with `@` or by the supervisor's tool, before anything is touched
         "orchestrator/limits_flow_tests.rs",
         "orchestrator/lineup.rs", // R5a: whom positions let take a task, for every list
         "orchestrator/lineup_limits_tests.rs",
@@ -770,7 +773,8 @@ fn nothing_else_reads_the_organization_yet() {
         "orchestrator/plan_gate_tests.rs",
         "orchestrator/planner.rs", // R4: the list a plan may use, who stands in as its planner; R8b: the notes in it
         "orchestrator/planner_tests.rs",
-        "orchestrator/plans.rs", // R3b; R4: who may be routed to as the planner
+        "orchestrator/plans.rs",    // R3b; R4: who may be routed to as the planner
+        "orchestrator/recovery.rs", // R5b: why somebody is no offer for a task
         "orchestrator/recovery_matrix_tests.rs",
         "orchestrator/recovery_ops.rs", // R3b
         "orchestrator/review_gate_tests.rs",
@@ -778,6 +782,7 @@ fn nothing_else_reads_the_organization_yet() {
         "orchestrator/skill_gate_tests.rs",
         "orchestrator/skill_use.rs",     // R9: P14
         "orchestrator/stages.rs",        // R4: P1 before the next stage's card
+        "orchestrator/teams.rs",         // R5b: whom the advice may suggest, and a template before its approval
         "orchestrator/worker_prompt.rs", // R8b: a member's own duties
         "orchestrator/worker_prompt_duty_tests.rs",
         "plan_routes.rs",    // R4: the pool and the rehearsal

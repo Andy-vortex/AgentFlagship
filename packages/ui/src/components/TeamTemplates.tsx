@@ -1,4 +1,5 @@
 import { useRef, useState } from 'react';
+import { AlertTriangle } from 'lucide-react';
 import type { TeamCatalog, TeamPreview, TeamTemplate, WorkRole, CheckName } from '@agent-office/shared';
 import { apiClient } from '../api/client';
 import { useMemberRefText } from '../org/hooks';
@@ -94,7 +95,8 @@ export function TeamTemplates({ sessionId,planId,selected,onChange,disabled,onBu
         <button className={button} type="button" onClick={()=>void apply(draft)}>校验并套用</button>
         {!selected && <p>编辑尚未套用，校验成功后才能按模板派发。</p>}
       </div>}
-      {error && <p role="alert" className="break-words text-amber-700 dark:text-amber-300">{error}</p>}
+      {error && <p role="alert" className="flex items-start gap-1.5 text-amber-700 dark:text-amber-300">
+        <AlertTriangle className="mt-1 w-3.5 h-3.5 shrink-0" aria-hidden="true"/><span className="min-w-0 break-words">{error}</span></p>}
       {busy && <p role="status">正在校验团队与项目记录…</p>}
       {selected && <div data-testid="team-preview" className="space-y-1 text-ao-primary">
         <p>复核：{refText(selected.reviewer)} · 实际检查：{selected.required.join(' / ')}</p>

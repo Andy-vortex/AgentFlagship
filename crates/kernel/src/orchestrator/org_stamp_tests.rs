@@ -784,6 +784,9 @@ async fn somebody_who_takes_no_part_does_not_hold_a_run_up() {
     }
 }
 
+#[path = "entry_limits_tests.rs"]
+mod entry_limits;
+
 /// `organization`, in which `change` is laid over what the only position allows, and `members` hold it.
 fn limited(change: Value, members: &[&str]) -> Value {
     let mut org = organization("员工", 5);
@@ -850,10 +853,10 @@ async fn a_member_who_may_not_take_over_is_not_offered() {
             "expectedSha": run["candidateSha"], "idempotencyKey": key });
         recovery_ops::confirm(&s.f.state, &s.f.session, &id, &request).await.unwrap_err()
     };
-    assert_eq!(click(shown, "k1").await.code, Some("RECOVERY_CONFLICT"));
+    assert_eq!(click(shown, "k1").await.code, Some("ORG_ASSIGNMENT_REFUSED"));
     // Nor by a yes to nobody at all.
     let nobody = super::shown::reassign(&run, "direct", "qwen", &[]);
-    assert_eq!(click(json!(nobody), "k2").await.code, Some("RECOVERY_CONFLICT"));
+    assert_eq!(click(json!(nobody), "k2").await.code, Some("ORG_ASSIGNMENT_REFUSED"));
     assert_eq!(s.stored(&id).await["lockedAgentIds"]["direct"], "kimi");
     s.f.end().await;
 }

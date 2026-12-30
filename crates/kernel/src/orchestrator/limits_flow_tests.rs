@@ -414,7 +414,7 @@ async fn positions_are_read_again_where_the_click_to_go_on_is_taken() {
     let click = json!({"action": "resume", "revision": seen["revision"], "expectedSha": seen["expectedSha"], "idempotencyKey": "late",
         "shown": seen["shown"]});
     let answer = recovery_ops::confirm(&w.state, &w.f.session_id, "run_p1", &click).await;
-    assert_eq!(answer.map_err(|e| e.code), Err(Some(shown::CHANGED)));
+    assert_eq!(answer.map_err(|e| e.code), Err(Some("ORG_ASSIGNMENT_REFUSED")));
     assert!(w.run(1).await == was, "the run is another one");
     assert_eq!(w.judge(), 0, "somebody was started");
     // Still open after all: the same run goes on with one click.
@@ -462,29 +462,66 @@ async fn a_task_nobody_may_do_is_looked_at_again_after_the_one_at_work() {
     w.f.shutdown_current().await;
 }
 
-// A member named with @ who does not take that: nobody starts, the task says why, and the session is free again.
+// A member named with @ who does not take that: no run is there, the session says why and stays as it was.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_member_who_is_not_to_be_named_in_a_message_is_not_started() {
     let mut w = two().await;
     w.organize(true, &[("codex", json!({"mentionable": false}))]).await;
-    w.mention("codex", Level::Medium).await;
-    assert!(w.agreed["direct"].is_empty());
-    let began = Instant::now();
-    let (thread, session) = loop {
-        let sid = w.f.session_id.clone();
-        let read = move |conn: &mut rusqlite::Connection| Ok((repo::list_threads(conn, &sid)?, repo::get_session(conn, &sid)?.unwrap()));
-        let (threads, session) = w.state.db.call(read).await.unwrap();
-        let thread = threads.into_iter().find(|t| t["agentId"] == "codex").unwrap();
-        if thread["status"] == "FAILED" && session["planStatus"] == "IDLE" {
-            break (thread, session);
-        }
-        assert!(began.elapsed() < LIMIT, "{thread} {session}");
-        tokio::time::sleep(Duration::from_millis(30)).await;
+    let sid = w.f.session_id.clone();
+    let before = w.state.db.call(move |conn| repo::get_session(conn, &sid)).await.unwrap().unwrap();
+    let request = super::super::intent::Request { content: "@codex 改 t1.txt", ..Default::default() };
+    let directive = super::super::intent::parse(&request, &w.state.agents(None).await.unwrap());
+    let assessment = super::super::complexity::Assessment { mode: "auto".into(), level: Level::Medium, score: 0, reasons: vec![] };
+    let told = mention::dispatch(&w.state, &before, &directive, &assessment, vec![], "m_user").await.unwrap_err();
+    assert!(told.starts_with("没有派工：“CODEX”的职位“员工”不接受用 @ 直接派活"), "{told}");
+    let sid = w.f.session_id.clone();
+    let read = move |conn: &mut rusqlite::Connection| {
+        Ok((repo::list_threads(conn, &sid)?, repo::get_session(conn, &sid)?.unwrap(), repo::list_messages(conn, &sid)?))
     };
-    let line = thread["latestLine"].as_str().unwrap();
-    assert!(line.starts_with("没有派工：“CODEX”的职位“员工”不接受用 @ 直接派活"), "{line} {session}");
-    assert_eq!(w.judge(), 0);
+    let (threads, session, messages) = w.state.db.call(read).await.unwrap();
+    assert_eq!((threads.len(), &session["planStatus"], w.judge()), (0, &before["planStatus"], 0));
+    assert_eq!(messages.last().unwrap()["content"], json!(told));
     w.f.shutdown_current().await;
+}
+
+// The rest of a run goes to the next one of the list once the first may not any more. That is taking over: he starts though
+// he takes no part in automatic dispatch, which is how the task came, and does not start where he may not take over.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_rest_of_a_run_goes_to_who_may_take_over() {
+    for (instead, starts) in [(json!({"autoDispatch": false}), true), (json!({"autoDispatch": false, "recoveryPickable": false}), false)] {
+        let mut w = two().await;
+        w.organize(false, &[("codex", json!({"canWrite": false})), ("opencode", instead.clone())]).await;
+        w.card(1).await;
+        w.script(1, 0, "PASS");
+        w.sql(
+            "CREATE TRIGGER closes AFTER UPDATE ON thread_nodes WHEN NEW.status = 'DONE'
+               BEGIN UPDATE org_settings SET enforced = 1 WHERE id = 1; END;"
+                .into(),
+        )
+        .await;
+        let (_, request) = w.shown_with(1, json!({})).await;
+        w.press(&request).await.unwrap();
+        let run = w.ends(1).await;
+        assert_eq!((w.judge(), &run["phase"]), (1, &json!("INTERRUPTED")), "{run}");
+        w.sql("DROP TRIGGER closes;".into()).await;
+        let seen = w.preview(&run).await;
+        let can = seen["actions"].as_array().unwrap().contains(&json!("resume"));
+        assert_eq!(can, starts, "{instead}: {seen}");
+        if !starts {
+            assert!(seen["reason"].as_str().unwrap().contains("“OPENCODE”的职位“顾问”不允许接手中断的任务"), "{seen}");
+            w.f.shutdown_current().await;
+            continue;
+        }
+        w.go_on().await;
+        w.over().await;
+        w.judge();
+        let run = w.run(1).await;
+        let did: Vec<_> = run["attempts"].as_array().unwrap().iter().map(|a| (a["taskId"].clone(), a["agentId"].clone())).collect();
+        assert_eq!(did, [(json!("a1"), json!("codex")), (json!("b1"), json!("opencode"))], "{run}");
+        // Of a1 too, which is done: it is he who would do it again, were it sent back.
+        assert_eq!(run["taskWays"], json!({"a1": "recovery", "b1": "recovery"}), "{run}");
+        w.f.shutdown_current().await;
+    }
 }
 
 // Rows that cannot be read are no permission: not on the card, not at the approval, and not while a run waits.

@@ -23,10 +23,12 @@ use super::take_back;
 use crate::error::ApiResult;
 use crate::local::publish;
 use crate::local::work::LOCAL_FOLDER;
+use crate::org::effective::Way;
 use crate::repo;
 use crate::server::Shared;
 use rusqlite::Connection;
 
+const NOBODY_MAY_TAKE_OVER: &str = "能接手的成员都被职位挡住了，现在改派不了。原因列在下面。";
 /// What each reason begins with that says the result is where it was to go.
 const LANDED: &str = "原目标已包含验收结果";
 
@@ -216,6 +218,12 @@ fn git_base(run: &Value) -> Result<Base, String> {
 pub struct Inspection {
     pub preview: Value,
     pub integration: Option<Arc<RunIntegration>>,
+    /// Why positions let nobody resume this run, when that is why `"resume"` is not offered.
+    pub(super) resume_refused: Option<String>,
+    /// Per-task position refusal when its resumed route list is empty.
+    pub(super) halted_by_task: HashMap<String, String>,
+    /// Why positions could not be read (`ORG_UNREADABLE` / `ORG_NOT_READ`), when that is why nobody may take a task.
+    pub(super) unread: Option<(String, Option<&'static str>)>,
 }
 
 /// What `inspect` reads from the database before it touches Git.
@@ -310,14 +318,42 @@ async fn offer_to_go_on(state: &Shared, run: &Value, agents: &[Value], answers: 
     let nobody = to_do.iter().find(|r| arr(&r["routes"]).is_empty());
     let refused = match (can, spent, nobody) {
         // The same finding stops all of it, and was told.
-        (false, ..) if s(&found.preview, "reason").contains(s(&other.preview, "reason")) => Some(String::new()),
-        (false, ..) => Some(format!("\n现在不能续做：{}", s(&other.preview, "reason"))),
+        (false, ..) if s(&found.preview, "reason").contains(s(&other.preview, "reason")) => {
+            if found.resume_refused.is_none() {
+                found.resume_refused = other.resume_refused.clone();
+            }
+            if found.unread.is_none() {
+                found.unread = other.unread.clone();
+            }
+            Some(String::new())
+        }
+        (false, ..) => {
+            if found.resume_refused.is_none() {
+                found.resume_refused = other.resume_refused.clone();
+            }
+            if found.unread.is_none() {
+                found.unread = other.unread.clone();
+            }
+            Some(format!("\n现在不能续做：{}", s(&other.preview, "reason")))
+        }
         (true, Some(row), _) => {
             Some(format!("\n“{}”已用尽 {} 次尝试。{}", s(row, "title"), row["attempts"], carry_on::what_now(run, Tries::NONE)))
         }
-        (true, None, Some(row)) => {
-            Some(format!("\n现在不能续做：没有能做“{}”的成员和模型，请检查成员、额度和设置后重新核对。", s(row, "title")))
-        }
+        (true, None, Some(row)) => match other.halted_by_task.get(s(row, "id")) {
+            Some(why) => {
+                let msg = if other.unread.is_some() {
+                    format!("现在不能续做。{why}")
+                } else {
+                    format!("现在不能续做：“{}”按组织架构不能派工。{why}", s(row, "title"))
+                };
+                found.resume_refused = Some(msg.clone());
+                if found.unread.is_none() {
+                    found.unread = other.unread.clone();
+                }
+                Some(format!("\n{msg}"))
+            }
+            None => Some(format!("\n现在不能续做：没有能做“{}”的成员和模型，请检查成员、额度和设置后重新核对。", s(row, "title"))),
+        },
         (true, None, None) => None,
     };
     if waiting {
@@ -401,23 +437,30 @@ pub(super) async fn inspect_with(state: &Shared, run: &Value, agents: &[Value], 
     }
     let mut actions: Vec<&str> = vec![];
     let mut integration: Option<Arc<RunIntegration>> = None;
-    let finish = |mut preview: Value, rows: Vec<Value>, actions: Vec<&str>, integration| {
+    let unread = facts.crew.positions.unread_info().map(|(why, code)| (why.to_string(), code));
+    let finish = |mut preview: Value,
+                  rows: Vec<Value>,
+                  actions: Vec<&str>,
+                  integration,
+                  resume_refused: Option<String>,
+                  halted_by_task: HashMap<String, String>,
+                  unread: Option<(String, Option<&'static str>)>| {
         preview["tasks"] = json!(rows);
         preview["actions"] = json!(actions);
-        Ok(Inspection { preview, integration })
+        Ok(Inspection { preview, integration, resume_refused, halted_by_task, unread })
     };
     if run["cancelled"] == true || !present(run, "planId") || run["schemaVersion"] != 1 {
         for row in &mut rows {
             set(row, "blocked", "仅有历史记录");
         }
-        return finish(preview, rows, actions, None);
+        return finish(preview, rows, actions, None, None, HashMap::new(), None);
     }
     if run[take_back::NOT_BEGUN] == true {
         for row in &mut rows {
             set(row, "blocked", "没有开始");
         }
         preview["reason"] = json!(format!("这一轮没有开始，没有交给任何成员，项目没有任何改动。原因：{}", s(run, "summary")));
-        return finish(preview, rows, vec![], None);
+        return finish(preview, rows, vec![], None, None, HashMap::new(), None);
     }
     let phase = s(run, "phase");
     let reviewing = phase == "BLOCKED" || phase == "NEEDS_REWORK";
@@ -432,11 +475,14 @@ pub(super) async fn inspect_with(state: &Shared, run: &Value, agents: &[Value], 
         }
         if !active {
             preview["reason"] = json!("你中止了其中的任务，这一轮不会再继续，也不会合入。可以结束这一轮。");
-            return finish(preview, rows, actions, None);
+            return finish(preview, rows, actions, None, None, HashMap::new(), None);
         }
     }
     let mut invalidated: Vec<String> = vec![];
     let mut exit_models: HashMap<String, String> = HashMap::new();
+    // The first task positions let nobody go on with, and why.
+    let mut halted: Option<(String, String)> = None;
+    let mut halted_by_task: HashMap<String, String> = HashMap::new();
     if active {
         for row in &rows {
             if let Some(last) = last_attempt(run, s(row, "id"))
@@ -715,6 +761,12 @@ pub(super) async fn inspect_with(state: &Shared, run: &Value, agents: &[Value], 
                 }
                 preview["shown"] = json!(super::shown::resume(run, &lists));
                 for (id, next) in lists {
+                    if next.entries.is_empty()
+                        && let Some(task) = tasks.iter().find(|t| t["id"] == id.as_str())
+                        && let Some(why) = lineup::halted(&facts.crew, run, task)
+                    {
+                        halted_by_task.insert(id.clone(), why);
+                    }
                     if let Some(row) = rows.iter_mut().find(|r| r["id"] == id.as_str()) {
                         if next.changed {
                             row["agreed"] = json!(lineup::kept(run, &id));
@@ -724,10 +776,17 @@ pub(super) async fn inspect_with(state: &Shared, run: &Value, agents: &[Value], 
                 }
                 let barred = nobody.as_ref().and_then(|id| {
                     let task = tasks.iter().find(|t| t["id"] == id.as_str())?;
-                    Some((s(task, "title"), facts.crew.barred(task, lineup::lock_of(&locks, id))?))
+                    Some((s(task, "title"), halted_by_task.get(id)?.clone()))
                 });
+                halted = nobody.clone().zip(barred.map(|(title, why)| {
+                    if facts.crew.positions.is_unread() {
+                        format!("现在继续不了。{why}")
+                    } else {
+                        format!("现在继续不了：“{title}”按组织架构不能派工。{why}")
+                    }
+                }));
                 preview["reason"] = json!(match nobody {
-                    _ if let Some((title, why)) = barred => format!("现在继续不了：“{title}”按组织架构不能派工。{why}"),
+                    _ if let Some((_, why)) = &halted => why.clone(),
                     Some(id) => format!("现在没有能做 {id} 的成员和模型，继续不了。请检查成员、额度和设置后重新核对。"),
                     None if all_reuse => "只重新验收当前候选，不重做实现".into(),
                     None => "继续剩余任务，合入前另行确认".into(),
@@ -762,7 +821,16 @@ pub(super) async fn inspect_with(state: &Shared, run: &Value, agents: &[Value], 
             });
             if let Some(mut sg) = suggestion {
                 // Each offer says with which model, and brings its own digest.
-                if let Some(task) = tasks.iter().find(|t| t["id"] == sg["taskId"]) {
+                if let Some((why, _)) = facts.crew.positions.unread_info() {
+                    sg["alternatives"] = json!([]);
+                    sg["reason"] = json!(format!("现在改派不了。{why}"));
+                } else if let Some(task) = tasks.iter().find(|t| t["id"] == sg["taskId"]) {
+                    // Whom a position keeps from taking over is no offer, but is named with the reason.
+                    let against = |a: &Value| facts.crew.against_member(task, s(a, "id"), Way::Recovery);
+                    let refused: Vec<Value> = arr(&sg["alternatives"])
+                        .into_iter()
+                        .filter_map(|a| against(&a).map(|why| json!({"id": a["id"], "name": a["name"], "message": why})))
+                        .collect();
                     let offer = |mut a: Value| {
                         let entries = lineup::shown(&facts.crew.takeover(task, a["id"].as_str()));
                         a["shown"] = json!(super::shown::reassign(run, s(task, "id"), s(&a, "id"), &entries));
@@ -770,7 +838,29 @@ pub(super) async fn inspect_with(state: &Shared, run: &Value, agents: &[Value], 
                         a
                     };
                     let offers: Vec<Value> = arr(&sg["alternatives"]).into_iter().map(offer).collect();
-                    sg["alternatives"] = json!(offers.into_iter().filter(|a| !arr(&a["routes"]).is_empty()).collect::<Vec<_>>());
+                    let offers: Vec<Value> = offers.into_iter().filter(|a| !arr(&a["routes"]).is_empty()).collect();
+                    if !refused.is_empty() {
+                        sg["refused"] = json!(refused);
+                        if offers.is_empty() {
+                            let own = if sg["kind"] == "exit" { "可确认由原成员重试。" } else { "" };
+                            sg["reason"] = json!(format!("{own}{NOBODY_MAY_TAKE_OVER}"));
+                        }
+                    }
+                    sg["alternatives"] = json!(offers);
+                }
+                // That the run cannot go on as it is comes first: the original member cannot try again then either.
+                if let Some((id, why)) = &halted {
+                    let then = if facts.crew.positions.is_unread() {
+                        ""
+                    } else {
+                        match sg["alternatives"].as_array() {
+                            _ if sg["taskId"] != id.as_str() => s(&sg, "reason"),
+                            Some(offers) if !offers.is_empty() => "要继续，请先改派给下面的成员。",
+                            _ if sg["refused"].is_array() => NOBODY_MAY_TAKE_OVER,
+                            _ => "",
+                        }
+                    };
+                    sg["reason"] = json!(format!("{why}{then}"));
                 }
                 preview["reason"] = sg["reason"].clone();
                 if exit_models.is_empty() {
@@ -788,7 +878,7 @@ pub(super) async fn inspect_with(state: &Shared, run: &Value, agents: &[Value], 
     match checked {
         Ok(Some(_)) => {
             preview["reason"] = json!(format!("{LANDED}，只需补记"));
-            return finish(preview, rows, vec![], integration);
+            return finish(preview, rows, vec![], integration, None, HashMap::new(), None);
         }
         Ok(None) => {}
         Err(message) => {
@@ -799,7 +889,7 @@ pub(super) async fn inspect_with(state: &Shared, run: &Value, agents: &[Value], 
             }
         }
     }
-    finish(preview, rows, actions, integration)
+    finish(preview, rows, actions, integration, halted.map(|(_, why)| why), halted_by_task, unread)
 }
 
 /// `recoveryAgents`: busy members show as running.

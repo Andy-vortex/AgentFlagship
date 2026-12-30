@@ -4165,6 +4165,12 @@ paths:
           $ref: "#/components/responses/Unauthorized"
         "403":
           $ref: "#/components/responses/Forbidden"
+        "409":
+          description: "Positions, while enforced, refuse what the template gives somebody (`ORG_ASSIGNMENT_REFUSED` with `refusals`), or cannot be read."
+          content:
+            "application/json":
+              schema:
+                $ref: "#/components/schemas/ApiErrorResponse"
         "500":
           $ref: "#/components/responses/InternalError"
   "/api/sessions/{id}/plan/approve":
@@ -7208,6 +7214,19 @@ components:
           type: "string"
         reason:
           type: "string"
+        refused:
+          description: "Only while positions are enforced, and only when there is somebody: who is ready but may not be suggested for this task, and why."
+          type: "array"
+          items:
+            type: "object"
+            properties:
+              member:
+                type: "string"
+              message:
+                type: "string"
+            required:
+              - "member"
+              - "message"
       required:
         - "taskId"
         - "candidates"
@@ -10597,6 +10616,22 @@ components:
               - "name"
               - "routes"
               - "shown"
+        refused:
+          description: "Only while positions are enforced, and only when there is somebody: who could do the task but may not take it over, and why."
+          type: "array"
+          items:
+            type: "object"
+            properties:
+              id:
+                type: "string"
+              name:
+                type: "string"
+              message:
+                type: "string"
+            required:
+              - "id"
+              - "name"
+              - "message"
       required:
         - "kind"
         - "reason"
