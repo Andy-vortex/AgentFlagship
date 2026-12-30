@@ -85,19 +85,25 @@ export const AgentTaskNode: React.FC<NodeProps<AgentTaskFlowNode>> = ({ data }) 
   const usageTone = getUsageVisualTone(threadUsedTokens, isRunningActive);
   const usedTokensText = threadUsedTokens === undefined ? '暂无用量' : `${tokenSourceLabel(thread.tokenSource)} ${formatUsedTokensLabel(threadUsedTokens)}`;
   const waitingForMember = why === 'ask';
-  const progress =
-    thread.status === 'DONE' ? 100 : Math.min(100, Math.max(0, Math.round(thread.progress)));
+  const progressUnknown = shown === 'UNFINISHED';
+  const progress = progressUnknown
+    ? 0
+    : shown === 'DONE'
+      ? 100
+      : Math.min(100, Math.max(0, Math.round(thread.progress)));
 
   const ownColor =
     shown === 'FAILED'
       ? '#EF4444'
       : shown === 'ENDED'
         ? 'var(--ao-text-secondary)'
-        : thread.status === 'REWORKING'
-          ? '#F97316'
-          : thread.status === 'DONE'
-            ? '#10B981'
-            : cliTheme.brandColor;
+        : shown === 'UNFINISHED'
+          ? '#F59E0B'
+          : thread.status === 'REWORKING'
+            ? '#F97316'
+            : shown === 'DONE'
+              ? '#10B981'
+              : cliTheme.brandColor;
   const progressBarColor = exitView
     ? exitView.color
     : ownColor;
@@ -151,7 +157,9 @@ export const AgentTaskNode: React.FC<NodeProps<AgentTaskFlowNode>> = ({ data }) 
                     borderColor:
                       shown === 'FAILED'
                         ? 'rgba(239, 68, 68, 0.45)'
-                        : 'var(--ao-border-hairline)',
+                        : shown === 'UNFINISHED'
+                          ? 'rgba(245, 158, 11, 0.55)'
+                          : 'var(--ao-border-hairline)',
                     boxShadow: 'var(--ao-card-shadow)',
                   }),
       }}
@@ -281,7 +289,7 @@ export const AgentTaskNode: React.FC<NodeProps<AgentTaskFlowNode>> = ({ data }) 
           />
         </div>
         <span className="text-ao-body font-medium text-ao-secondary shrink-0">
-          {progress}%
+          {progressUnknown ? '--' : `${progress}%`}
         </span>
       </div>
 

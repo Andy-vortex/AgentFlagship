@@ -140,10 +140,11 @@ const TABLE: Record<ShownStatus, Row> = {
   PARTLY: { is: { status: 'RUNNING', partlyPaused: PART }, rail: '部分停着', line: /^codex 的「接口」有一部分还停着/, node: '部分停着', row: '部分停着', office: '部分停着', work: 0, title: '1 件部分停着', output: '有一部分还停着，输出可能不全', card: '有成员部分停着', word: '部分停着', leader: '等同事' },
   MAYBE_PARTLY: { is: { status: 'RUNNING', partlyPaused: { ...PART, pids: [] } }, rail: '可能部分停着', line: /^codex 的「接口」可能有一部分还停着/, node: '可能部分停着', row: '可能部分停着', office: '可能部分停着', work: 0, title: '1 件可能部分停着', output: '可能有一部分还停着，输出可能不全', card: '有成员可能部分停着', word: '可能部分停着', leader: '等同事' },
   DONE: { is: { status: 'DONE' }, rail: null, line: /^这一轮还没结束，眼下没有人在做具体的事/, node: '完成', row: '已落地', office: '歇着', work: 0, title: null, output: '执行完成', card: '这一轮还没结束', word: '未结束', leader: '就绪' },
+  UNFINISHED: { is: { status: 'DONE', receipt: { status: 'PASSED', summary: '', durationMs: 1, filesChanged: 1, additions: 1, deletions: 0, files: [], unfinished: '用量达到上限' } }, rail: '等你', line: /^这一轮还没结束，眼下没有人在做具体的事/, node: '可能没做完', row: '可能没做完', office: '等你', work: 0, title: null, output: '可能没做完，没有新输出', card: '有任务可能没做完', word: '可能没做完', leader: '就绪' },
   ENDED: { is: { status: 'FAILED', reworkReason: '用户手动终止' }, rail: null, line: /^这一轮还没结束，眼下没有人在做具体的事/, node: '中止', row: '已中止', office: '歇着', work: 0, title: null, output: '已中止，没有新输出', card: '这一轮还没结束', word: '未结束', leader: '就绪' },
   FAILED: { is: { status: 'FAILED', reworkReason: '退出码 1' }, rail: '出错了', line: /^codex 的「接口」没做成/, node: '出错', row: '已失败', office: '出错了', work: 0, title: null, output: '执行异常结束', card: '有任务没做成', word: '有没做成的', leader: '就绪' },
 };
-const SIGN: Partial<Record<ShownStatus, null>> = { DONE: null, ENDED: null };
+const SIGN: Partial<Record<ShownStatus, null>> = { DONE: null, UNFINISHED: null, ENDED: null };
 
 for (const [state, row] of Object.entries(TABLE) as [ShownStatus, Row][]) test(`${state}: every place says it, each in its words`, async () => {
   set({ threads: [task('接口', 'codex', 'RUNNING', row.is)], deliveries: [receipt()] });

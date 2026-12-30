@@ -130,9 +130,12 @@ function threadSentence(t: ThreadNode, queued: number, title: string, reasonWidt
       const reason = reasonWidth ? clipText(full, reasonWidth) : full;
       return reason ? `我这步没做成：${reason}` : '我这步没做成';
     }
+    case 'UNFINISHED': {
+      const files = t.receipt?.filesChanged;
+      return `我因为账号的用量或付款问题停下了，可能没做完${files ? `，改了 ${files} 个文件` : ''}`;
+    }
     case 'DONE': {
       const files = t.receipt?.filesChanged;
-      if (t.receipt?.unfinished) return `我因为账号的用量或付款问题停下了，可能没做完${files ? `，改了 ${files} 个文件` : ''}`;
       if (files === undefined) return '我做完了';
       return files > 0 ? `我做完了，改了 ${files} 个文件` : '我做完了，没有改文件';
     }

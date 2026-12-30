@@ -20,8 +20,10 @@ import {
   getThreadStatusMeta,
   SIGNAL_COLORS,
 } from '../utils/format';
-import { isLiveThread } from '../utils/memberState';
+import { isLiveThread, threadNow } from '../utils/memberState';
 import { shownStatus } from '../utils/shownStatus';
+import { ToneSign } from './MemberToneMark';
+import { useSignals } from './useSignals';
 import { useOfficeData } from '../office3d/hooks/useOfficeData';
 import { memberStatus, type StatusKey } from '../office3d/logic/members.ts';
 import { StatusIcon } from '../office3d/ui/Lists';
@@ -111,6 +113,7 @@ export const OfficeDirectoryView: React.FC = () => {
   const supervisorId = activeSession?.supervisorAgentId;
   // Same members as the office view, so the state chip says exactly what the name tag says.
   const { members: officeMembers } = useOfficeData();
+  const signals = useSignals();
   const nameOf = useMemberNames();
   const org = useOrgStore((s) => s.org);
   const orgOf = useMemberOrgs();
@@ -195,7 +198,7 @@ export const OfficeDirectoryView: React.FC = () => {
       return base.filter(isLiveThread);
     }
     if (ledgerStatus === 'done') {
-      return base.filter((t) => t.status === 'DONE');
+      return base.filter((t) => shownStatus(t) === 'DONE');
     }
     if (ledgerStatus === 'failed') {
       return base.filter((t) => shownStatus(t) === 'FAILED');
@@ -631,8 +634,9 @@ export const OfficeDirectoryView: React.FC = () => {
                         </span>
                       </div>
                       <div className="mt-1 flex flex-wrap items-center gap-2 text-ao-caption text-ao-muted">
-                        <span style={{ color: meta.color }} className="font-medium">
-                          ● {meta.label}
+                        <span style={{ color: meta.color }} className="inline-flex items-center gap-1 font-medium">
+                          <ToneSign tone={threadNow(thr, signals).tone} color={meta.color} />
+                          <span>{meta.label}</span>
                         </span>
                         <span>·</span>
                         <span>{formatTimeHms(thr.createdAt)}</span>

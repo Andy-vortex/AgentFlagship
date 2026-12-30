@@ -187,7 +187,7 @@ test('how long: minutes and seconds, hours when there are any, never less than n
 
 /** Where a state is named that the kernel sends (of a thread, a plan or a member), how often, and why that is not a second answer to what somebody is at. */
 const RAW: Record<string, [number, string]> = {
-  'utils/shownStatus.ts': [17, 'the one place that makes the shown state'],
+  'utils/shownStatus.ts': [18, 'the one place that makes the shown state'],
   'utils/memberState.ts': [21, 'the one place that makes the state of a member'],
   'utils/teamVoice.ts': [17, 'sentences by shown state; how many are queued besides; a card that nobody has answered; what the kernel did with a task'],
   'utils/format.ts': [14, 'colours by shown state; the name of a plan, or of a due sentence, in the history'],
@@ -220,17 +220,17 @@ const ASKS: Record<string, [string, string]> = {
   'utils/teamVoice.ts': ['isLiveThread:1 stateOf:2', 'the sentence of a task; whether anything is open'],
   'utils/deskSignals.ts': ['stateOf:5', 'what the button of a task says'],
   'utils/flowEvents.ts': ['shownStatus:1', 'the edge to a task'],
-  'office3d/logic/members.ts': ['isLiveThread:1 stateOf:1', 'the finer word; how many colleagues a member waits for'],
+  'office3d/logic/members.ts': ['isLiveThread:1 shownStatus:1 stateOf:1', 'the finer word; how many colleagues a member waits for; which tasks are done'],
   'components/AgentTaskNode.tsx': ['shownStatus:1', 'the word and the frame of a task'],
-  'components/ChatTimeline.tsx': ['shownStatus:4', 'the line of a task in the conversation'],
+  'components/ChatTimeline.tsx': ['shownStatus:6', 'the line of a task and the summary counts in the conversation'],
   'components/CommandPaletteModal.tsx': ['getThreadStatusMeta:1 shownStatus:1', 'a list of tasks'],
   'components/ConversationHeader.tsx': ['countAtWork:1', 'whether somebody writes: new output behind the button'],
   'components/FloatingWorkspaceWindow.tsx': ['countAtWork:1', 'the count of memberState'],
   'components/Flow2DView.tsx': ['getPlanStatusMeta:1', 'the name of the plan, beside the state of the leader'],
   'components/HistoryDrawer.tsx': ['getPlanStatusMeta:2', 'the plans of old conversations'],
-  'components/InspectorPane.tsx': ['getThreadStatusMeta:2 stateOf:1', 'the details of one task'],
+  'components/InspectorPane.tsx': ['getThreadStatusMeta:2 stateOf:2', 'the details of one task'],
   'components/MemberControls.tsx': ['.atWork:1 stateOf:1', 'what can be pressed for one task'],
-  'components/OfficeDirectoryView.tsx': ['getThreadStatusMeta:2 isLiveThread:3 shownStatus:2', 'the list of tasks and its filters; the line of a card is about the task of its chip'],
+  'components/OfficeDirectoryView.tsx': ['getThreadStatusMeta:2 isLiveThread:3 shownStatus:3', 'the list of tasks and its filters; the line of a card is about the task of its chip'],
   'components/uiNames.ts': ['shownStatus:1', 'the words of the chart, for the leader of an older run'],
   'utils/deliveryWords.ts': ['isLiveThread:1 stateOf:1', 'whether something goes on of which the run is not known; the words of a halt'],
   'utils/threadBatches.ts': ['isLiveThread:2', 'what goes on beside a task whose run is not known; one that is over and in no run'],
@@ -249,10 +249,10 @@ const PAUSE_READS: Record<string, number> = {
 };
 /** How often each file reads the status that the kernel sent for a thread: is it queued, over, the same as before. None says or draws it. */
 const STATUS_READS: Record<string, number> = {
-  'components/AgentTaskNode.tsx': 4, 'components/ChatTimeline.tsx': 1, 'components/Flow2DView.tsx': 1, 'components/GroupChat.tsx': 1,
-  'components/InspectorPane.tsx': 6, 'components/OfficeDirectoryView.tsx': 1, 'components/RecoveryPanel.tsx': 5, 'components/RunningWorkLine.tsx': 1, 'components/TeamUsage.tsx': 1,
+  'components/AgentTaskNode.tsx': 2, 'components/Flow2DView.tsx': 1, 'components/GroupChat.tsx': 1,
+  'components/InspectorPane.tsx': 6, 'components/RecoveryPanel.tsx': 5, 'components/RunningWorkLine.tsx': 1, 'components/TeamUsage.tsx': 1,
   'components/schedule/useConversation.ts': 1,
-  'office3d/logic/members.ts': 2, 'store/useOfficeStore.ts': 8, 'utils/deskSignals.ts': 1, 'utils/flowEvents.ts': 2, 'utils/memberState.ts': 1, 'utils/shownStatus.ts': 5, 'utils/teamVoice.ts': 6,
+  'office3d/logic/members.ts': 1, 'store/useOfficeStore.ts': 8, 'utils/deskSignals.ts': 1, 'utils/flowEvents.ts': 2, 'utils/memberState.ts': 1, 'utils/shownStatus.ts': 6, 'utils/teamVoice.ts': 6,
 };
 /** Who takes the status out of something, or asks for it by its name in brackets: `({ status }) =>`. */
 const STATUS_TAKEN: Record<string, [number, string]> = {
@@ -328,7 +328,6 @@ const RECEIPT_READS: Record<string, [number, string]> = {
 };
 /** Who asks the state of one of several tasks under any name, or takes the word itself apart. */
 const ANY_STATUS: Record<string, [number, string]> = {
-  'components/ChatTimeline.tsx': [1, 'how many are done, for old records'],
   'components/RunningWorkLine.tsx': [1, 'whether there is something to stop'],
   'components/schedule/useConversation.ts': [1, 'whether a scheduled run has to wait'],
   'office3d/logic/members.ts': [1, 'who else of the run is not done'],

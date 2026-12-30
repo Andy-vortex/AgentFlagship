@@ -5,7 +5,7 @@ import type { AgentInfo, PlanStatus, ThreadNode } from '@agent-office/shared';
 import type { DeskAction } from '../../utils/deskSignals.ts';
 import { unplaced } from '../../utils/threadBatches.ts';
 import { ACCEPTING, TONE_NAMES, isLiveThread, memberNow, type MemberNow } from '../../utils/memberState.ts';
-import { stateNamed, stateOf, type HaltShape } from '../../utils/shownStatus.ts';
+import { shownStatus, stateNamed, stateOf, type HaltShape } from '../../utils/shownStatus.ts';
 import type { ZoneId } from './officePlan.ts';
 
 /** At a task that does not simply go on: paused, or only a part of it. */
@@ -220,7 +220,7 @@ export function deriveMembers(input: MemberInput): OfficeMember[] {
     const agent = known.get(id);
     const own = byAgent.get(id) ?? [];
     const isSupervisor = id === supervisorId;
-    const done = own.filter(t => t.status === 'DONE' && !t.receipt?.unfinished).map(t => t.id);
+    const done = own.filter(t => shownStatus(t) === 'DONE').map(t => t.id);
     // What the member is at is decided there, for every view; here it only gets its place, its words and its card.
     const now = memberNow({ agent, isLeader: isSupervisor, threads, own, agents, planStatus, signals });
     const { why, thread, action, away } = now;

@@ -529,25 +529,35 @@ const CodeWorktreeView: React.FC<{
         {receipt && (
           <div className="p-2 rounded bg-ao-surface border border-ao-hairline space-y-1">
             <div className="text-ao-caption font-mono-tabular flex flex-wrap items-center gap-2 text-ao-secondary">
-              <span
-                className={
-                  receipt.status === 'PASSED'
-                    ? 'text-emerald-600 dark:text-emerald-400 font-medium'
-                    : receipt.status === 'NEEDS_REWORK'
-                      ? 'text-amber-600 dark:text-amber-400 font-medium'
-                      : thread && endedByUser(thread)
-                        ? 'text-ao-primary font-medium'
-                        : 'text-red-600 dark:text-red-400 font-medium'
-                }
-              >
-                {receipt.status === 'PASSED'
-                  ? '● 验收通过'
-                  : receipt.status === 'NEEDS_REWORK'
-                    ? '● 需返工'
-                    : thread && endedByUser(thread)
-                      ? `● ${ENDED_WORD}`
-                      : '● 执行未通过'}
-              </span>
+              {(() => {
+                const threadState = thread ? stateOf(thread) : null;
+                return threadState?.kind === 'UNFINISHED' ? (
+                  <span className="inline-flex items-center gap-1 text-amber-600 dark:text-amber-400 font-medium">
+                    <ToneSign tone="waiting" />
+                    <span>{threadState.list}</span>
+                  </span>
+                ) : (
+                  <span
+                    className={
+                      receipt.status === 'PASSED'
+                        ? 'text-emerald-600 dark:text-emerald-400 font-medium'
+                        : receipt.status === 'NEEDS_REWORK'
+                          ? 'text-amber-600 dark:text-amber-400 font-medium'
+                          : thread && endedByUser(thread)
+                            ? 'text-ao-primary font-medium'
+                            : 'text-red-600 dark:text-red-400 font-medium'
+                    }
+                  >
+                    {receipt.status === 'PASSED'
+                      ? '● 验收通过'
+                      : receipt.status === 'NEEDS_REWORK'
+                        ? '● 需返工'
+                        : thread && endedByUser(thread)
+                          ? `● ${ENDED_WORD}`
+                          : '● 执行未通过'}
+                  </span>
+                );
+              })()}
               <span className="text-ao-muted">|</span>
               <span>耗时 {formatDuration(receipt.durationMs)}</span>
               <span className="text-ao-muted">|</span>
@@ -1342,10 +1352,7 @@ export const InspectorPane: React.FC = () => {
       <div className="shrink-0 border-b border-ao-hairline px-4 py-2">
         <div className="flex items-center justify-between gap-2">
           <div className="flex items-center gap-2 min-w-0 flex-1">
-            <span
-              className="w-2 h-2 rounded-full shrink-0"
-              style={{ backgroundColor: meta.color }}
-            />
+            <ToneSign tone={outputTone} color={meta.color} />
             {threads.length > 1 || hasSupervisorStream ? (
               <select
                 aria-label="切换监视线程"

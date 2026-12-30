@@ -18,7 +18,7 @@ export interface StatusMeta {
 /** The colour of a thread's state; the grey of the signals is too dark for a word that is read on the dark theme. */
 const THREAD_COLOR: Record<ShownStatus, string> = {
   PENDING: SIGNAL_COLORS.idle, ASKING: SIGNAL_COLORS.thinking, DISPATCHING: SIGNAL_COLORS.thinking, RUNNING: SIGNAL_COLORS.running,
-  REVIEWING: SIGNAL_COLORS.thinking, REWORKING: SIGNAL_COLORS.error, DONE: SIGNAL_COLORS.running, FAILED: SIGNAL_COLORS.error,
+  REVIEWING: SIGNAL_COLORS.thinking, REWORKING: SIGNAL_COLORS.error, DONE: SIGNAL_COLORS.running, UNFINISHED: SIGNAL_COLORS.thinking, FAILED: SIGNAL_COLORS.error,
   PAUSED: 'var(--ao-text-secondary)', PARTLY: 'var(--ao-text-primary)', MAYBE_PARTLY: 'var(--ao-text-primary)', ENDED: 'var(--ao-text-secondary)',
 };
 

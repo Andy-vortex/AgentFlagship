@@ -16,6 +16,7 @@ const OPEN: RunWords = { title: '这一轮还没结束', hint: `眼下没有人�
 const NOT_KNOWN: RunWords = { title: '这一轮还没结束', hint: `还有活没核对到是不是这一轮的；${LATER}`, word: '未结束' };
 const WORDS: Partial<Record<Why, RunWords>> = {
   ask: { title: '有任务等你决定', hint: '它还没有开始：到流程图里点「恢复」或「取消任务」。', word: '等你决定' },
+  unfinished: { title: '有任务可能没做完', hint: '打开它的过程看原因；其余的收尾后，这里会更新。', word: '可能没做完' },
   failed: { title: '有任务没做成', hint: '打开它的过程看原因；其余的收尾后，这里会更新。', word: '有没做成的' },
   working: { title: '成员正在工作', hint: LATER, word: '进行中' },
   reviewing: { title: '活已交回，在等验收', hint: '正在收集改动、核对交付。', word: '等验收' },

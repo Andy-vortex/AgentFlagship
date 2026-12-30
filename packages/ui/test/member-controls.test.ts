@@ -461,7 +461,7 @@ test('over the output of a task: every state has the sign that it has everywhere
     PENDING: [{ status: 'PENDING' }, 'waitingOthers'], ASKING: [{ status: 'PENDING', latestLine: NAMED }, 'waiting'], DISPATCHING: [{ status: 'DISPATCHING' }, 'working'],
     RUNNING: [{}, 'working'], REVIEWING: [{ status: 'REVIEWING' }, 'waitingOthers'], REWORKING: [{ status: 'REWORKING' }, 'working'],
     PAUSED: [{ paused: true }, 'paused'], PARTLY: [{ partlyPaused: PART }, 'partly'], MAYBE_PARTLY: [{ partlyPaused: { ...PART, pids: [] } }, 'partly'],
-    DONE: [{ status: 'DONE' }, 'done'], FAILED: [{ status: 'FAILED', reworkReason: '退出码 1' }, 'failed'], ENDED: [{ status: 'FAILED', reworkReason: '用户手动终止' }, 'idle'],
+    DONE: [{ status: 'DONE' }, 'done'], UNFINISHED: [{ status: 'DONE', receipt: { unfinished: '用量达到上限' } }, 'waiting'], FAILED: [{ status: 'FAILED', reworkReason: '退出码 1' }, 'failed'], ENDED: [{ status: 'FAILED', reworkReason: '用户手动终止' }, 'idle'],
   };
   for (const [state, [more, tone]] of Object.entries(states)) {
     await inspector(more);

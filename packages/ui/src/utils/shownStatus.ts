@@ -7,7 +7,7 @@ import type { AgentInfo, ThreadNode, ThreadStatus } from '@agent-office/shared';
  * draws what a member is doing takes all of it from {@link stateOf} (test/shown-status.test.ts shows each of them, and
  * lists the places that look at the kernel's own status instead, and why).
  */
-export type ShownStatus = ThreadStatus | 'ASKING' | 'PAUSED' | 'PARTLY' | 'MAYBE_PARTLY' | 'ENDED';
+export type ShownStatus = ThreadStatus | 'ASKING' | 'PAUSED' | 'PARTLY' | 'MAYBE_PARTLY' | 'ENDED' | 'UNFINISHED';
 
 /** The shapes of a member that does not simply go on: two bars, or a bar and a triangle (components/HaltMark.tsx). */
 export type HaltShape = 'pause' | 'partly';
@@ -64,11 +64,12 @@ const STATES: Readonly<Record<ShownStatus, Omit<MemberState, 'kind'>>> = {
   // Not seen which ones: then it is not said for certain either.
   MAYBE_PARTLY: halted('可能部分停着', 'partly', '可能有一部分还停着，输出可能不全', '可能有一部分还停着', again),
   DONE: still({ list: '已落地', chat: '做完了', node: '完成', edge: null, desk: '已回传', card: null, output: '执行完成' }),
+  UNFINISHED: still({ list: '可能没做完', chat: '可能没做完', node: '可能没做完', edge: null, desk: '可能没做完', card: null, output: '可能没做完，没有新输出' }),
   ENDED: still({ list: ENDED_WORD, chat: ENDED_WORD, node: '中止', edge: null, desk: ENDED_WORD, card: null, output: `${ENDED_WORD}，没有新输出` }),
   FAILED: still({ list: '已失败', chat: '没做成', node: '出错', edge: null, desk: '执行异常', card: null, output: '执行异常结束' }),
 };
 
-export type Told = Pick<ThreadNode, 'status' | 'paused' | 'partlyPaused' | 'reworkReason'> & Partial<Pick<ThreadNode, 'latestLine'>> & { receipt?: Pick<NonNullable<ThreadNode['receipt']>, 'summary'> };
+export type Told = Pick<ThreadNode, 'status' | 'paused' | 'partlyPaused' | 'reworkReason'> & Partial<Pick<ThreadNode, 'latestLine'>> & { receipt?: Pick<NonNullable<ThreadNode['receipt']>, 'summary' | 'unfinished'> };
 
 /** Whether the user ended this task, by the reason that the kernel writes then, or by its receipt (all of them stopped at once). */
 export function endedByUser(t: Omit<Told, 'paused' | 'partlyPaused'>): boolean {
@@ -86,6 +87,7 @@ const asksUser = (t: Told) => t.status === 'PENDING' && ASKING_LINES.some((line)
 export function shownStatus(t: Told): ShownStatus {
   if (endedByUser(t)) return 'ENDED';
   if (asksUser(t)) return 'ASKING';
+  if (t.status === 'DONE' && t.receipt?.unfinished) return 'UNFINISHED';
   // Over is over: the last word about a pause may come late.
   if (!STATES[t.status]?.atWork) return t.status;
   if (t.paused) return 'PAUSED';

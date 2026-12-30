@@ -53,7 +53,7 @@ export interface MemberNow {
 
 const WHY_OF: Readonly<Record<ShownStatus, Why>> = {
   ASKING: 'ask', FAILED: 'failed', PARTLY: 'partly', MAYBE_PARTLY: 'partly', DISPATCHING: 'working', RUNNING: 'working', REWORKING: 'working',
-  PAUSED: 'paused', REVIEWING: 'reviewing', PENDING: 'queued', DONE: 'done', ENDED: 'ended',
+  PAUSED: 'paused', REVIEWING: 'reviewing', PENDING: 'queued', DONE: 'done', UNFINISHED: 'unfinished', ENDED: 'ended',
 };
 const ORDER: readonly Why[] = ['ask', 'receipt', 'unfinished', 'failed', 'partly', 'working', 'paused', 'reviewing', 'queued', 'done', 'ended'];
 const LIVE: ReadonlySet<ThreadStatus> = new Set(['PENDING', 'DISPATCHING', 'RUNNING', 'REVIEWING', 'REWORKING']);
@@ -84,7 +84,7 @@ export function threadNow(thread: ThreadNode, signals: Signals | null): MemberNo
   const { kind, list } = stateOf(thread);
   const action = signals?.byThread.get(thread.id)?.action;
   const base = WHY_OF[kind];
-  const why: Why = action?.type === 'receipt' ? 'receipt' : base === 'done' && thread.receipt?.unfinished ? 'unfinished' : base;
+  const why: Why = action?.type === 'receipt' ? 'receipt' : base;
   return now(why, { thread, ...(action ? { action } : {}), ...(kind === 'MAYBE_PARTLY' && why === 'partly' ? { name: list } : {}) });
 }
 
