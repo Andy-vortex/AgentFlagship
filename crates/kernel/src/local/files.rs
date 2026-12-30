@@ -1,19 +1,15 @@
-//! The two things the routes write or delete on disk, both inside `<data>/local/<id>` only: the
-//! last report, and the whole internal copy when the user removes the project. A test reads the
-//! route files to hold that nothing else there writes.
+//! The one thing the routes write on disk, inside `<data>/local/<id>` only: the last report. And how it is told that
+//! a folder there is what its name says. A test reads the route files to hold that nothing else there writes.
 
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
 
 use serde_json::Value;
 
 use super::registry;
 
 const REPORT: &str = "report.json";
-const DELETE_ATTEMPTS: u32 = 3;
-const DELETE_PAUSE: Duration = Duration::from_millis(200);
 
 /// `<data>/local/<id>` with the data folder's real path; `None` unless `id` is a project id.
 pub fn base(data_dir: &Path, id: &str) -> Option<PathBuf> {
@@ -62,26 +58,6 @@ pub(super) fn stands(base: &Path) -> io::Result<bool> {
         return Err(refuse("the project's data folder is somewhere else"));
     }
     Ok(true)
-}
-
-/// Deletes `<data>/local/<id>` and nothing else. The user's folder is only compared with. Links
-/// inside the copy are removed, never followed (`std::fs::remove_dir_all`). Done when nothing is there.
-pub fn remove_copy(data_dir: &Path, id: &str, root: &Path) -> io::Result<()> {
-    let base = base(data_dir, id).ok_or_else(|| refuse("not a project id"))?;
-    let mut last = Ok(());
-    for attempt in 0..DELETE_ATTEMPTS {
-        if attempt > 0 {
-            std::thread::sleep(DELETE_PAUSE);
-        }
-        if !is_ours(&base, root)? {
-            return Ok(());
-        }
-        last = fs::remove_dir_all(&base);
-        if last.is_ok() {
-            return Ok(());
-        }
-    }
-    last
 }
 
 /// Keeps the last report next to the copy, so it is there after a restart.

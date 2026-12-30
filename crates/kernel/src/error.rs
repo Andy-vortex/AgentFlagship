@@ -27,6 +27,11 @@ impl ApiError {
         self.more.push((name, value.into()));
         self
     }
+    /// What [`ApiError::with`] put into it as `name`.
+    #[cfg(test)]
+    pub fn also(&self, name: &str) -> Option<&Value> {
+        self.more.iter().rfind(|more| more.0 == name).map(|more| &more.1)
+    }
     pub fn bad_request(message: impl Into<String>, code: &'static str) -> Self {
         Self::new(StatusCode::BAD_REQUEST, message, Some(code))
     }

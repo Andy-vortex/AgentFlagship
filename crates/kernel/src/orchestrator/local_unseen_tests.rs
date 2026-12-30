@@ -235,7 +235,7 @@ async fn a_conversation_with_an_open_undo_is_not_deleted() {
             }
             _ => {
                 let project = work::find(&f.state, &f.user.to_string_lossy()).await.unwrap().unwrap();
-                routes::tests::delete_project(&f.state, &project.id, true).await.unwrap();
+                routes::tests::delete_project(&f.state, &project.id).await.unwrap();
             }
         }
         f.delete_session().await.unwrap_or_else(|why| panic!("{way}: {}", why.message));

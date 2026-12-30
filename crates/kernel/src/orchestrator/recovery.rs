@@ -819,6 +819,14 @@ pub async fn agents(state: &Shared, supervisor: &str) -> Vec<Value> {
         .collect()
 }
 
+/// For a run on a local folder: why nothing can be done with its copy when a removal of the project stopped on its way.
+pub(super) async fn stopped_removal(state: &Shared, run: &Value) -> Option<String> {
+    if run["targetKind"] != LOCAL_FOLDER {
+        return None;
+    }
+    crate::local::work::stopped_removal(state, s(run, "workspaceKey")).await
+}
+
 /// `recoveryPreviews`.
 pub async fn previews(state: &Shared, session: &Value, runs_of_session: &[Value]) -> ApiResult<Vec<Value>> {
     let workspace = &session["workspacePath"];
@@ -831,7 +839,13 @@ pub async fn previews(state: &Shared, session: &Value, runs_of_session: &[Value]
         }
         let active = run["phase"] == "RUNNING";
         let inspection = inspect(state, run, &agents, active).await?;
-        let preview = inspection.preview;
+        let mut preview = inspection.preview;
+        if let Some(why) = stopped_removal(state, run).await {
+            preview["reason"] = json!(why);
+            if let Some(actions) = preview["actions"].as_array_mut() {
+                actions.retain(|one| one == "end" || one == "dismiss");
+            }
+        }
         let has_prepare = preview["actions"].as_array().is_some_and(|a| a.iter().any(|x| x == "prepare")) || carry_on::open(run);
         // A run on a local folder keeps the copy from being updated until the user decided: always shown.
         let kept = run["targetKind"] == LOCAL_FOLDER && undecided(run);

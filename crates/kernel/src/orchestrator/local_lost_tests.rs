@@ -768,7 +768,8 @@ async fn nothing_starts_while_an_undo_is_unknown() {
     is_refused("a mention", mention::dispatch(&f.state, &session(&f).await, &directive, &assessment, vec![], "m_user").await.unwrap_err());
     is_refused("a sync", work::approve_now(&f.state, &f.user.to_string_lossy()).await.map(drop).unwrap_err());
     let project = work::find(&f.state, &f.user.to_string_lossy()).await.unwrap().unwrap();
-    assert!(routes::tests::delete_project(&f.state, &project.id, false).await.unwrap_err().contains("LOCAL_PROJECT_UNMERGED"));
+    let told = routes::tests::told_first(&f.state, &project.id).await;
+    assert!(told["found"].to_string().contains("停在了半路"), "{told}");
     assert_eq!((contents(&f.user), f.head().await), (was, head), "something was changed");
     assert!(f.state.orchestrator.registry().all().is_empty());
 
@@ -813,8 +814,14 @@ async fn a_lost_undo_out_of_the_way_is_still_asked_about_before_a_deletion() {
     f.undo().await.unwrap_err();
     assert_eq!(f.open_journals(), 0, "the journal is still in the way");
     let project = work::find(&f.state, &f.user.to_string_lossy()).await.unwrap().unwrap();
-    let why = routes::tests::delete_project(&f.state, &project.id, false).await.unwrap_err();
-    assert!(why.contains("LOCAL_PROJECT_UNMERGED") && why.contains(&f.base().join("history").display().to_string()), "{why}");
+    let told = routes::tests::told_first(&f.state, &project.id).await;
+    let history = f.base().join("history").display().to_string();
+    let has_history = told["found"].as_array().unwrap().iter().any(|one| {
+        one["kind"] == "halfway"
+            && one["text"].as_str().is_some_and(|t| t.contains("停在了半路"))
+            && one["detail"].as_str().is_some_and(|d| d.contains(&history))
+    });
+    assert!(has_history, "history={history} told={told}");
     f.end().await;
 }
 

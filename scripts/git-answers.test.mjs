@@ -33,6 +33,9 @@ const ACTIONS = [
   { file: 'local/mirror.rs', has: '.printed()', why: 'as above' },
   { file: 'local/mirror/out.rs', has: 'worktree::git_fed(', why: 'the same door for commands with input' },
   { file: 'local/mirror/out.rs', has: '.printed()', why: 'as above' },
+  { file: 'local/unmerged.rs', has: 'worktree::git_fed(', why: 'what a copy has that is nowhere else: anything but 0 and no complaint counts as something and is told as "could not be found out"' },
+  { file: 'local/unmerged.rs', has: '.printed_in_peace()', why: 'as above: a complaint beside the answer makes it none' },
+  { file: 'local/tidy.rs', has: 'worktree::git_limited(', why: 'packs the objects of a copy; without an answer it is left for the next time' },
   { file: 'orchestrator/coverage.rs', has: 'process::git::spec(', why: 'the bytes of a difference: anything but exit 0 is `None`, and an unread difference never authorizes a merge' },
   { file: 'orchestrator/preflight.rs', has: 'process::git::spec(', why: 'clones the candidate for its dependencies; a failure stops the preparation' },
 ];
@@ -179,7 +182,7 @@ export function forbiddenCommands(file, text) {
 export function questionsOutside(file, text) {
   if (MODULE.includes(file)) return [];
   const code = blank(text, false);
-  const found = /\b(?:worktree::(?:git|git_limited|git_with_env|git_fed|delete_branch)|process::git::spec)\(|\.(?:printed|unanswered)\(\)/g;
+  const found = /\b(?:worktree::(?:git|git_limited|git_with_env|git_fed|delete_branch)|process::git::spec)\(|\.(?:printed|printed_in_peace|unanswered)\(\)/g;
   return [...code.matchAll(found)].filter(m => !allowed(ACTIONS, file, code, m.index))
     .map(m => `${file}:${line(code, m.index)}: git is asked outside of worktree_answers.rs: ${m[0]}`);
 }

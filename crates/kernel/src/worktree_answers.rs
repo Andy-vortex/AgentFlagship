@@ -140,6 +140,15 @@ impl Git {
         self.heard().map(|heard| heard.text)
     }
 
+    /// [`Git::printed`] for who must not miss anything: Git leaves out what it complains about and still ends well,
+    /// so with a complaint beside it this is no answer.
+    pub fn printed_in_peace(self) -> Said<String> {
+        match self.heard()? {
+            Heard { text, complaint } if complaint.is_empty() => Ok(text),
+            Heard { complaint, .. } => Err(NoAnswer { ended: Ended::Exited, words: complaint }),
+        }
+    }
+
     fn heard(self) -> Said<Heard> {
         let complaint = self.stderr.trim().to_string();
         if self.ok { Ok(Heard { text: self.stdout, complaint }) } else { Err(NoAnswer { ended: self.ended, words: complaint }) }

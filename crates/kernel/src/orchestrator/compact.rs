@@ -115,7 +115,9 @@ pub async fn compact_session(state: &Shared, session_id: &str, force: bool, unat
         .join("\n\n");
         let workspace = str_of(&session, "workspacePath");
         let refined = match crate::local::work::reading_folder(state, &workspace).await {
-            Ok(folder) => fast_inference(state, session_id, &folder, &supervisor, (CHECKPOINT_SYSTEM_PROMPT, &user), unattended).await,
+            Ok((folder, _kept)) => {
+                fast_inference(state, session_id, &folder, &supervisor, (CHECKPOINT_SYSTEM_PROMPT, &user), unattended).await
+            }
             Err(_) => None,
         };
         if let Some(refined) = refined.filter(|r| js_len(r) >= 24 && r.contains("## ")) {

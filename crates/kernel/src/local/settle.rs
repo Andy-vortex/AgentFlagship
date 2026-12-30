@@ -15,8 +15,8 @@ use serde_json::{Value, json};
 
 use super::over::{self, SET_ASIDE, unknown_write, unsure_write};
 use super::publish::{
-    AGAIN, AWAY, EARLIER, Fate, HISTORY, Held, Place, TAKE_BACK, Theirs, also, blocking, failed, files_of, half, onto, settle_journals,
-    still, tell, text, unfinished_away, unfinished_half, unfinished_stuck, waiting, written,
+    AGAIN, AWAY, EARLIER, Fate, Held, Place, TAKE_BACK, Theirs, also, blocking, failed, files_of, half, onto, settle_journals, still, tell,
+    text, unfinished_away, unfinished_half, unfinished_stuck, waiting, written,
 };
 use super::registry::{self, LocalProject};
 use super::work::{self, Turn};
@@ -401,26 +401,18 @@ pub async fn before_end(state: &Shared, run: &Value) -> Result<Option<PutAway>, 
     }
 }
 
-/// Before the internal copy is deleted: with it go the old contents of whatever is half written. `asked`:
-/// the user was told and deletes anyway.
-pub(super) async fn before_deletion(state: &Shared, project: &LocalProject, asked: bool) -> ApiResult<()> {
+/// Before the user is told what goes with the internal copy: with it go the old contents of whatever is half written. What
+/// cannot be put right is told as part of that (`check`), but while it could be by waiting.
+pub(super) async fn before_deletion(state: &Shared, project: &LocalProject) -> ApiResult<()> {
     let Ok(place) = Place::new(&state.data_dir, project) else { return Ok(()) };
     let mut fates = settle(&place, &state.db, By::Deletion).await.map_err(ApiError::internal)?.told(state);
     // Every file is as it is to stay, and the journal that is not sure goes with the copy.
     fates.retain(|_, fate| !matches!(fate, Fate::Unsure { .. }));
-    let why = stuck(&fates);
-    if let Some(why) = why.as_ref().filter(|_| fates.values().any(|fate| matches!(fate, Fate::Stuck(_) | Fate::Broken(_)))) {
-        return Err(ApiError::conflict(format!("{why}现在删除这个项目，这些文件原来的内容就找不回来了"), Some("LOCAL_PROJECT_IN_USE")));
+    match stuck(&fates).filter(|_| fates.values().any(|fate| matches!(fate, Fate::Stuck(_) | Fate::Broken(_)))) {
+        Some(why) => {
+            let said = format!("{why}现在删除这个项目，这些文件原来的内容就找不回来了");
+            Err(ApiError::conflict(said, Some("LOCAL_PROJECT_IN_USE")))
+        }
+        None => Ok(()),
     }
-    let unreadable = fates.values().any(|fate| *fate == Fate::Unreadable);
-    // The journal of an undo that nobody can read may be out of the way already, and the undo not done all the same.
-    let set_aside = !asked && !unreadable && lost::nothing_unknown(state, project, &fates).await.is_err();
-    if !asked && (why.is_some() || unreadable || set_aside) {
-        let message = format!(
-            "上一次写回或撤销停在了半路，现在没法收拾。被换下来的原来的文件还在“{}”里，请先看一眼，需要的拷出来。确定不要了，请再确认一次",
-            if set_aside { place.base.join(HISTORY) } else { place.journal() }.display()
-        );
-        return Err(ApiError::conflict(message, Some("LOCAL_PROJECT_UNMERGED")));
-    }
-    Ok(())
 }

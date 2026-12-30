@@ -490,6 +490,7 @@ async fn run(args: Args, home: PathBuf, data_dir: PathBuf) -> i32 {
     tokio::spawn(orchestrator::take_back::note_places(state.clone()));
     // Scheduled tasks: what was missed is noted, then due sentences are said for the user.
     schedule::tick::start(&state).await;
+    local::cleanup::start(&state);
     let app = server::router(state.clone());
 
     let (shutdown_sender, shutdown) = tokio::sync::oneshot::channel::<()>();

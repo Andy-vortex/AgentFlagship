@@ -1,6 +1,6 @@
 import { kernelFetch } from './session';
 import { kernelHttpError, kernelTransportError } from './errors';
-import type { LocalFolderApi } from '../localFolder/api.ts';
+import type { LeftoversApi, LocalFolderApi } from '../localFolder/api.ts';
 import type {
   AgentInfo, PluginCatalog, PluginChange,
   ComposerDraft, Workbench, WorkbenchAction, TeamCatalog, TeamPreview,
@@ -183,11 +183,16 @@ export const apiClient = {
     create: request => requestJson('/api/local-projects', { method: 'POST', body: JSON.stringify(request) }),
     detail: id => requestJson('/api/local-projects/' + encodeURIComponent(id)),
     update: (id, request) => requestJson('/api/local-projects/' + encodeURIComponent(id), { method: 'PATCH', body: JSON.stringify(request) }),
-    remove: id => requestJson('/api/local-projects/' + encodeURIComponent(id), { method: 'DELETE' }),
+    remove: (id, seen) => requestJson('/api/local-projects/' + encodeURIComponent(id) + (seen ? '?seen=' + encodeURIComponent(seen) : ''), { method: 'DELETE' }),
     answer: (id, request) => requestJson('/api/local-projects/' + encodeURIComponent(id) + '/answer', { method: 'POST', body: JSON.stringify(request) }),
     cancel: id => requestJson('/api/local-projects/' + encodeURIComponent(id) + '/cancel', { method: 'POST' }),
     refresh: id => requestJson('/api/local-projects/' + encodeURIComponent(id) + '/refresh', { method: 'POST' }),
   } satisfies LocalFolderApi as LocalFolderApi,
+  leftovers: {
+    list: () => requestJson('/api/local-projects/leftovers'),
+    remove: (name, seen) => requestJson('/api/local-projects/leftovers/' + encodeURIComponent(name) + (seen ? '?seen=' + encodeURIComponent(seen) : ''), { method: 'DELETE' }),
+    cancel: id => requestJson('/api/local-projects/' + encodeURIComponent(id) + '/cancel', { method: 'POST' }),
+  } satisfies LeftoversApi as LeftoversApi,
   workbench(action?: WorkbenchAction) {
     return requestJson<Workbench>('/api/workbench', action ? { method: 'PATCH', body: JSON.stringify(action) } : {});
   },

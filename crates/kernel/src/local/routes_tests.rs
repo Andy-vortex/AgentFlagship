@@ -14,9 +14,21 @@ use crate::server::{AppState, Hub};
 
 static LIMITS: LazyLock<Mutex<HashMap<PathBuf, Thresholds>>> = LazyLock::new(Mutex::default);
 
-/// `DELETE /api/local-projects/{id}`, for tests of what else goes on in a project.
-pub async fn delete_project(state: &Shared, id: &str, discard: bool) -> Result<(), String> {
-    delete(state.clone(), id.to_string(), discard).await.map(|_| ()).map_err(|e| format!("{:?} {}", e.code, e.message))
+/// `DELETE /api/local-projects/{id}` as a user who agrees to whatever they are told: the first answer has to tell them.
+pub async fn delete_project(state: &Shared, id: &str) -> Result<(), String> {
+    let told = delete(state.clone(), id.to_string(), String::new()).await.unwrap_err();
+    let answer = match told.also("check") {
+        Some(check) => delete(state.clone(), id.to_string(), check["digest"].as_str().unwrap().into()).await,
+        None => Err(told),
+    };
+    answer.map(|_| ()).map_err(|e| format!("{:?} {}", e.code, e.message))
+}
+
+/// What the first click on the deletion of a project is answered with.
+pub async fn told_first(state: &Shared, id: &str) -> Value {
+    let told = delete(state.clone(), id.to_string(), String::new()).await.unwrap_err();
+    assert_eq!(told.code, Some("LOCAL_PROJECT_UNMERGED"), "{}", told.message);
+    told.also("check").unwrap().clone()
 }
 
 /// The size tiers `jobs` uses for this folder in a test; `None` means the real ones.
@@ -83,13 +95,13 @@ fn snapshot(root: &Path) -> BTreeMap<String, (String, u64, Option<SystemTime>, b
 }
 
 /// A kernel state with its real router (Host, Origin and token checks included) on a real port.
-struct World {
-    state: Shared,
+pub(in crate::local) struct World {
+    pub state: Shared,
     base: String,
-    events: UnboundedReceiver<Value>,
+    pub events: UnboundedReceiver<Value>,
     client: reqwest::Client,
     server: tokio::task::JoinHandle<io::Result<()>>,
-    data: util::TestDir,
+    pub data: util::TestDir,
 }
 
 impl Drop for World {
@@ -99,7 +111,7 @@ impl Drop for World {
     }
 }
 
-async fn world(label: &str) -> World {
+pub(in crate::local) async fn world(label: &str) -> World {
     let data = util::test_dir(&format!("local-routes-{label}-data"));
     let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
     let port = listener.local_addr().unwrap().port();
@@ -131,7 +143,7 @@ async fn world(label: &str) -> World {
 }
 
 impl World {
-    async fn send(&self, method: &str, path: &str, body: Value) -> (u16, Value) {
+    pub async fn send(&self, method: &str, path: &str, body: Value) -> (u16, Value) {
         let method = reqwest::Method::from_bytes(method.as_bytes()).unwrap();
         let mut request = self.client.request(method, format!("{}{path}", self.base)).bearer_auth(self.state.access.token());
         if !body.is_null() {
@@ -155,7 +167,7 @@ impl World {
         self.until(id, |p| p["progress"].is_null()).await.pop().unwrap()
     }
 
-    async fn until(&mut self, id: &str, done: impl Fn(&Value) -> bool) -> Vec<Value> {
+    pub async fn until(&mut self, id: &str, done: impl Fn(&Value) -> bool) -> Vec<Value> {
         let mut seen = Vec::new();
         loop {
             let event = tokio::time::timeout(Duration::from_secs(60), self.events.recv()).await.expect("an event").expect("open hub");
@@ -169,11 +181,20 @@ impl World {
     }
 
     /// Creates a project for `root` and waits until its first import has ended.
-    async fn import(&mut self, root: &Path, extra: Value) -> Value {
+    pub async fn import(&mut self, root: &Path, extra: Value) -> Value {
         let (status, body) = self.create(root, extra).await;
         assert_eq!(status, 202, "{body}");
         let id = body["project"]["id"].as_str().unwrap().to_string();
         self.settled(&id).await
+    }
+
+    /// Told what is in the copy, and agreed to exactly that.
+    async fn remove(&self, project: &Value) -> (u16, Value) {
+        let (status, told) = self.send("DELETE", &url(project, ""), Value::Null).await;
+        match told["check"]["digest"].as_str() {
+            Some(seen) => self.send("DELETE", &url(project, &format!("?seen={seen}")), Value::Null).await,
+            None => (status, told),
+        }
     }
 
     fn project_dir(&self, project: &Value) -> PathBuf {
@@ -185,7 +206,7 @@ fn url(project: &Value, tail: &str) -> String {
     format!("/api/local-projects/{}{tail}", project["id"].as_str().unwrap())
 }
 
-fn code(answer: &(u16, Value)) -> (u16, &str) {
+pub(in crate::local) fn code(answer: &(u16, Value)) -> (u16, &str) {
     (answer.0, answer.1["code"].as_str().unwrap_or(""))
 }
 
@@ -547,7 +568,7 @@ async fn deleting_removes_only_the_copy() {
     let (before, before_other) = (snapshot(&user), snapshot(&other));
     // A link inside the copy that leads to the user's folder is removed, not followed.
     link_dir(&w.project_dir(&project).join("mirror").join("into-user"), &user);
-    assert_eq!(w.send("DELETE", &url(&project, ""), Value::Null).await, (200, json!({ "ok": true })));
+    assert_eq!(w.remove(&project).await, (200, json!({ "ok": true })));
     assert!(!w.project_dir(&project).exists());
     let id = project["id"].as_str().unwrap();
     assert_eq!(w.until(id, Value::is_null).await.last(), Some(&Value::Null), "the removal is announced");
@@ -571,14 +592,45 @@ async fn deleting_removes_only_the_copy() {
     fs::rename(&local, w.data.join("local-away")).unwrap();
     fs::create_dir(&local).unwrap();
     link_dir(&local.join(id), &trap.join(id));
-    assert!(files::remove_copy(&w.data, id, &other).is_err());
+    let base = files::base(&w.data, id).unwrap();
+    assert!(files::is_ours(&base, &other).is_err());
+    assert_eq!(code(&w.remove(&kept).await), (409, "LOCAL_PROJECT_DELETE_FAILED"));
     fs::rename(&local, w.data.join("local-away-2")).unwrap();
     link_dir(&local, &trap);
-    assert!(files::remove_copy(&w.data, id, &other).is_err());
+    assert!(files::is_ours(&base, &other).is_err());
+    assert_eq!(code(&w.remove(&kept).await), (409, "LOCAL_PROJECT_DELETE_FAILED"));
     assert_eq!(snapshot(&trap), before_trap);
     for bad in ["", "..", "../../x", "ABCDEF012345", "0123456789abc"] {
-        assert!(files::remove_copy(&w.data, bad, &other).is_err(), "{bad:?}");
+        assert!(files::base(&w.data, bad).is_none(), "{bad:?}");
     }
+}
+
+// Stopped after some or all of the files are gone and before the row is: as the start finds it.
+#[tokio::test]
+async fn a_deletion_that_does_not_come_to_its_end_is_told_by_the_project() {
+    let mut w = world("delete-stopped").await;
+    let user = util::test_dir("local-routes-delete-stopped");
+    put(&user, "a.txt", b"a");
+    let project = w.import(&user, json!({})).await;
+    let before = snapshot(&user);
+    let sql = |w: &World, sql: &'static str| {
+        let state = w.state.clone();
+        async move { state.db.call(move |conn| Ok(conn.execute_batch(sql)?)).await.map_err(|e| e.message).unwrap() }
+    };
+    // It cannot be written down: then nothing is deleted.
+    sql(&w, "CREATE TRIGGER no_word BEFORE UPDATE ON local_projects BEGIN SELECT RAISE(ABORT, 'no'); END").await;
+    assert_eq!(code(&w.remove(&project).await), (409, "LOCAL_PROJECT_IN_USE"));
+    assert!(w.project_dir(&project).join("mirror/a.txt").exists());
+    sql(&w, "DROP TRIGGER no_word; CREATE TRIGGER no_end BEFORE DELETE ON local_projects BEGIN SELECT RAISE(ABORT, 'no'); END").await;
+    assert!(w.remove(&project).await.0 >= 400);
+    assert!(!w.project_dir(&project).exists());
+    let (_, detail) = w.send("GET", &url(&project, ""), Value::Null).await;
+    let told = (detail["project"]["status"].as_str(), detail["project"]["problem"]["code"].as_str());
+    assert_eq!(told, (Some("FAILED"), Some("LOCAL_PROJECT_DELETE_FAILED")));
+    // And the user can end it.
+    sql(&w, "DROP TRIGGER no_end").await;
+    assert_eq!(w.remove(&project).await, (200, json!({ "ok": true })));
+    assert_eq!(snapshot(&user), before);
 }
 
 // R8
@@ -586,11 +638,11 @@ async fn deleting_removes_only_the_copy() {
 async fn every_route_needs_the_session_token() {
     let w = world("token").await;
     let ops: Vec<&str> = crate::server::CONTRACT_OPERATIONS.iter().copied().filter(|op| op.contains("/api/local-projects")).collect();
-    assert_eq!(ops.len(), 9);
+    assert_eq!(ops.len(), 11);
     for op in ops {
         let (method, path) = op.split_once(' ').unwrap();
         let method = reqwest::Method::from_bytes(method.as_bytes()).unwrap();
-        let url = format!("{}{}", w.base, path.replace("{id}", "0123456789ab"));
+        let url = format!("{}{}", w.base, path.replace("{id}", "0123456789ab").replace("{name}", "0123456789ab"));
         for token in [None, Some("wrong")] {
             let mut request = w.client.request(method.clone(), &url).header("content-type", "application/json").body("{}");
             if let Some(token) = token {
@@ -601,7 +653,7 @@ async fn every_route_needs_the_session_token() {
     }
 }
 
-fn sources() -> Vec<(String, String)> {
+pub(in crate::local) fn sources() -> Vec<(String, String)> {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
     let mut out = Vec::new();
     let mut stack = vec![root.clone()];
@@ -708,8 +760,37 @@ fn only_files_rs_and_the_mirror_write() {
     {
         assert_eq!(text.matches(word).count(), times, "{word}");
     }
+    // A whole copy is deleted in one place, which is asked for after the user agreed (`removal`) or, for the same one, at
+    // the next start; and it is renamed in one place and back in another.
+    let text = &files.iter().find(|(r, _)| r == "local/cleanup.rs").unwrap().1;
+    for (word, times) in [("fs::write", 0), ("fs::rename", 0), ("fs::remove_dir_all(dir)", 1), ("fs::remove", 1), ("create_dir", 0)] {
+        assert_eq!(text.matches(word).count(), times, "{word}");
+    }
+    let text = &files.iter().find(|(r, _)| r == "local/removal.rs").unwrap().1;
+    for (word, times) in [("fs::write", 0), ("fs::rename", 2), ("fs::remove", 0), ("cleanup::gone(&going, remove)", 1), ("create_dir", 0)] {
+        assert_eq!(text.matches(word).count(), times, "{word}");
+    }
+    let gone = |(_, text): &&(String, String)| text.contains("gone(&going");
+    // In whatever order the system lists a folder.
+    let places: std::collections::BTreeSet<&str> = files.iter().filter(gone).map(|(rel, _)| rel.as_str()).collect();
+    assert_eq!(places.into_iter().collect::<Vec<_>>(), ["local/removal.rs", "local/routes_tests.rs"]);
+    // What it writes down is one file next to the copies.
+    let text = &files.iter().find(|(r, _)| r == "local/notes.rs").unwrap().1;
+    for (word, times) in
+        [("fs::write", 0), ("fs::rename(&next, &file)", 1), ("fs::rename", 1), ("fs::remove", 0), ("create_dir", 0), ("OpenOptions", 1)]
+    {
+        assert_eq!(text.matches(word).count(), times, "{word}");
+    }
+    for rel in
+        ["local/tidy.rs", "local/away.rs", "local/check.rs", "local/strays.rs", "local/unmerged.rs", "local/leftovers.rs", "local/watch.rs"]
+    {
+        let text = &files.iter().find(|(r, _)| r == rel).unwrap().1;
+        for word in WRITES {
+            assert!(!text.contains(word), "{rel} contains {word}");
+        }
+    }
     let text = &files.iter().find(|(r, _)| r == "local/files.rs").unwrap().1;
-    for (word, times) in [("fs::write", 1), ("fs::rename", 1), ("fs::remove_dir_all(&base)", 1), ("remove_", 3), ("create", 0)] {
+    for (word, times) in [("fs::write", 1), ("fs::rename", 1), ("remove_", 0), ("create", 0)] {
         assert_eq!(text.matches(word).count(), times, "{word}");
     }
 }
@@ -754,6 +835,8 @@ async fn one_operation_at_a_time_and_an_interrupted_import_can_be_repeated() {
     let gone = w.settled(&row.id).await;
     assert_eq!((gone["status"].as_str(), gone["problem"]["code"].as_str()), (Some("READY"), Some("LOCAL_FOLDER_MISSING")));
     assert!(w.project_dir(&project).join("mirror/a.txt").exists());
+    let whereabouts = async |w: &World| w.send("GET", &url(&project, ""), Value::Null).await.1["folder"]["state"].clone();
+    assert_eq!(whereabouts(&w).await, "notThere");
     // Another folder put in its place through a link is not the folder the user agreed to.
     let other = util::test_dir("local-routes-busy-other");
     put(&other, "foreign.txt", b"x");
@@ -761,6 +844,7 @@ async fn one_operation_at_a_time_and_an_interrupted_import_can_be_repeated() {
     assert_eq!(w.send("POST", &url(&project, "/refresh"), Value::Null).await.0, 202);
     assert_eq!(w.settled(&row.id).await["problem"]["code"], "LOCAL_FOLDER_MISSING");
     assert!(!w.project_dir(&project).join("mirror/foreign.txt").exists());
+    assert_eq!(whereabouts(&w).await, "replaced");
     fs::remove_dir(&*user).or_else(|_| fs::remove_file(&*user)).unwrap();
     let _ = fs::remove_file(user.parent().unwrap().join(format!("{}-a.txt", row.id)));
 }
@@ -900,8 +984,10 @@ async fn a_deletion_ends_after_its_window_closed() {
     put(&user, "a.txt", b"a");
     let project = w.import(&user, Value::Null).await;
     let id = project["id"].as_str().unwrap().to_string();
+    let told = w.send("DELETE", &url(&project, ""), Value::Null).await.1;
+    let seen = HashMap::from([("seen".to_string(), told["check"]["digest"].as_str().unwrap().to_string())]);
     {
-        let mut handler = std::pin::pin!(remove(State(w.state.clone()), UrlPath(id.clone()), Query(HashMap::new())));
+        let mut handler = std::pin::pin!(remove(State(w.state.clone()), UrlPath(id.clone()), Query(seen)));
         loop {
             tokio::select! {
                 biased;
@@ -910,7 +996,8 @@ async fn a_deletion_ends_after_its_window_closed() {
             }
         }
     }
-    let gone = async { while !w.events.recv().await.unwrap()["project"].is_null() {} };
+    let is_gone = |event: Value| event["type"] == "LOCAL_PROJECT_UPDATED" && event["project"].is_null();
+    let gone = async { while !is_gone(w.events.recv().await.unwrap()) {} };
     tokio::time::timeout(Duration::from_secs(30), gone).await.expect("the deletion stopped halfway");
     let (_, list) = w.send("GET", "/api/local-projects", Value::Null).await;
     assert_eq!(list["projects"], json!([]));

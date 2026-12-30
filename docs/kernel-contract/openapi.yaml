@@ -528,6 +528,90 @@ paths:
           $ref: "#/components/responses/Forbidden"
         "500":
           $ref: "#/components/responses/InternalError"
+  "/api/local-projects/leftovers":
+    get:
+      operationId: "getApiLocalProjectsLeftovers"
+      x-kernel: "rust-only"
+      x-source: "packages/shared/src/local-projects.ts"
+      description: "Internal copies no project uses any more, and those the user had deleted. Which are there is looked at now; what is in them, by the last check: at the start that first saw one, or when the user wanted to delete it. Nothing deletes one but the user."
+      responses:
+        "200":
+          description: "Success"
+          content:
+            "application/json":
+              schema:
+                $ref: "#/components/schemas/LocalLeftovers"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "500":
+          $ref: "#/components/responses/InternalError"
+  "/api/local-projects/leftovers/{name}":
+    delete:
+      operationId: "deleteApiLocalProjectsLeftoversName"
+      x-kernel: "rust-only"
+      x-source: "packages/shared/src/local-projects.ts"
+      x-events:
+        - "LOCAL_COPY_PROGRESS"
+      description: "Deletes one copy no project uses, by the user's own decision. The first request never does: it is refused with what is in the copy (LOCAL_PROJECT_UNMERGED, `check`), and only its digest, sent back as `seen`, deletes. The same for one whose deletion stopped in the middle (state half): what was agreed to then is over, and the check is of what is left. Refused for the copy of a project. Refused as well (LOCAL_PROJECT_IN_USE, the message names what and where) while anything in it cannot be read, since then nobody can tell whether it changed. The look can be stopped with POST /api/local-projects/{id}/cancel (LOCAL_PROJECT_CANCELLED: nothing was deleted)."
+      parameters:
+        - name: "name"
+          in: "path"
+          required: true
+          schema:
+            type: "string"
+        - name: "seen"
+          in: "query"
+          required: false
+          description: "The digest of the LocalCopyCheck the user agreed to. The copy is looked through again, and what is different is refused with a new one."
+          schema:
+            type: "string"
+      responses:
+        "200":
+          description: "Success"
+          content:
+            "application/json":
+              schema:
+                type: "object"
+                properties:
+                  ok:
+                    const: true
+                required:
+                  - "ok"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          description: "404 Error"
+          content:
+            "application/json":
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/ApiErrorResponse"
+                x-codes:
+                  - "LOCAL_PROJECT_NOT_FOUND"
+        "409":
+          description: "409 Error"
+          content:
+            "application/json":
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/ApiErrorResponse"
+                properties:
+                  check:
+                    $ref: "#/components/schemas/LocalCopyCheck"
+                  details:
+                    type: "string"
+                    description: "What the system said, not for everyone."
+                x-codes:
+                  - "LOCAL_PROJECT_IN_USE"
+                  - "LOCAL_PROJECT_UNMERGED"
+                  - "LOCAL_PROJECT_DELETE_FAILED"
+                  - "LOCAL_PROJECT_CANCELLED"
+        "500":
+          $ref: "#/components/responses/InternalError"
   "/api/local-projects/{id}":
     get:
       operationId: "getApiLocalProjectsId"
@@ -627,17 +711,18 @@ paths:
       x-source: "packages/shared/src/local-projects.ts"
       x-events:
         - "LOCAL_PROJECT_UPDATED"
-      description: "Deletes the internal copy and the record. The user's folder is not touched."
+        - "LOCAL_COPY_PROGRESS"
+      description: "Deletes the internal copy and the record. The user's folder is not touched. The first request never does: as for a copy no project uses, it is refused with what is in the copy, and only the digest of that, sent back as `seen`, deletes. A copy that did not get its name back from an earlier try is found under the one it has. Refused while anything in the copy cannot be read; the look can be stopped with POST /api/local-projects/{id}/cancel."
       parameters:
         - name: "id"
           in: "path"
           required: true
           schema:
             type: "string"
-        - name: "discardUnmerged"
+        - name: "seen"
           in: "query"
           required: false
-          description: "true once the user was told which results were never written back (LOCAL_PROJECT_UNMERGED) and wants to delete anyway."
+          description: "The digest of the LocalCopyCheck the user agreed to. The copy is looked through again, and what is different is refused with a new one."
           schema:
             type: "string"
       responses:
@@ -672,11 +757,18 @@ paths:
               schema:
                 allOf:
                   - $ref: "#/components/schemas/ApiErrorResponse"
+                properties:
+                  check:
+                    $ref: "#/components/schemas/LocalCopyCheck"
+                  details:
+                    type: "string"
+                    description: "What the system said, not for everyone."
                 x-codes:
                   - "LOCAL_PROJECT_BUSY"
                   - "LOCAL_PROJECT_IN_USE"
                   - "LOCAL_PROJECT_DELETE_FAILED"
                   - "LOCAL_PROJECT_UNMERGED"
+                  - "LOCAL_PROJECT_CANCELLED"
         "500":
           $ref: "#/components/responses/InternalError"
   "/api/local-projects/{id}/answer":
@@ -750,7 +842,7 @@ paths:
       x-source: "packages/shared/src/local-projects.ts"
       x-events:
         - "LOCAL_PROJECT_UPDATED"
-      description: "Asks the running import or refresh to stop (between two files; once the copy is being recorded it goes through), or drops the open question. Nothing to cancel is not an error."
+      description: "Asks the running import or refresh to stop (between two files; once the copy is being recorded it goes through), or drops the open question. Nothing to cancel is not an error. Also stops looking through a copy that is to be deleted: that deletion is refused with LOCAL_PROJECT_CANCELLED, and nothing was deleted. For a copy no project uses, `id` is the first twelve characters of its name, and `project` is null. A deletion that has begun is not stopped."
       parameters:
         - name: "id"
           in: "path"
@@ -763,7 +855,7 @@ paths:
           content:
             "application/json":
               schema:
-                $ref: "#/components/schemas/LocalProjectResponse"
+                $ref: "#/components/schemas/CancelLocalProjectResponse"
         "401":
           $ref: "#/components/responses/Unauthorized"
         "403":
@@ -7669,6 +7761,7 @@ components:
                     - "LOCAL_PROJECT_RULES_INVALID"
                     - "LOCAL_PROJECT_COPY_FAILED"
                     - "LOCAL_PROJECT_DELETE_FAILED"
+                    - "LOCAL_PROJECT_REMOVAL_STOPPED"
                     - "LOCAL_FOLDER_MISSING"
                     - "LOCAL_FOLDER_IS_GIT"
                     - "LOCAL_FOLDER_UNREADABLE"
@@ -7755,11 +7848,196 @@ components:
             required:
               - "rule"
               - "locked"
+        folder:
+          $ref: "#/components/schemas/LocalProjectFolder"
+        setAside:
+          type: "array"
+          description: "What only the internal copy had when it was brought up to date, moved out of it whole. The latest first."
+          items:
+            type: "object"
+            properties:
+              path:
+                type: "string"
+                description: "The folder it is in now; everything has the place below it that it had in the copy."
+              files:
+                type: "number"
+              names:
+                type: "array"
+                description: "The first few, with `/`."
+                items:
+                  type: "string"
+            required:
+              - "path"
+              - "files"
+              - "names"
       required:
         - "project"
         - "report"
         - "volume"
         - "defaultRules"
+        - "folder"
+        - "setAside"
+    LocalCopyCheck:
+      type: "object"
+      description: "What a refused deletion tells, looked up on the disk right then."
+      properties:
+        digest:
+          type: "string"
+          description: "Of all that was found, with the complete lists; sent back as `seen`."
+        path:
+          type: "string"
+        files:
+          type: "number"
+        bytes:
+          anyOf:
+            - type: "null"
+            - type: "number"
+        found:
+          type: "array"
+          items:
+            $ref: "#/components/schemas/LocalCopyFinding"
+        about:
+          type: "array"
+          items:
+            type: "string"
+        folder:
+          anyOf:
+            - type: "null"
+            - $ref: "#/components/schemas/LocalProjectFolder"
+        changed:
+          type: "boolean"
+          description: "The digest that was sent is of something else."
+      required:
+        - "digest"
+        - "path"
+        - "files"
+        - "bytes"
+        - "found"
+        - "about"
+        - "folder"
+        - "changed"
+    LocalCopyFinding:
+      type: "object"
+      description: "One thing in an internal copy that may be nowhere else, or that could not be found out (kind unknown)."
+      properties:
+        kind:
+          type: "string"
+        text:
+          type: "string"
+        detail:
+          type: "string"
+      required:
+        - "kind"
+        - "text"
+    LocalLeftover:
+      type: "object"
+      description: "An internal copy no project uses any more, as a lost or older database leaves it. Only the user deletes one."
+      properties:
+        name:
+          type: "string"
+        path:
+          type: "string"
+        state:
+          type: "string"
+          enum:
+            - "unchecked"
+            - "checked"
+            - "half"
+            - "renamed"
+        since:
+          anyOf:
+            - type: "null"
+            - type: "number"
+        why:
+          anyOf:
+            - type: "null"
+            - type: "string"
+        found:
+          type: "array"
+          items:
+            $ref: "#/components/schemas/LocalCopyFinding"
+        files:
+          anyOf:
+            - type: "null"
+            - type: "number"
+        bytes:
+          anyOf:
+            - type: "null"
+            - type: "number"
+        checkedAt:
+          anyOf:
+            - type: "null"
+            - type: "number"
+      required:
+        - "name"
+        - "path"
+        - "state"
+        - "since"
+        - "why"
+        - "found"
+        - "files"
+        - "bytes"
+        - "checkedAt"
+    LocalLeftovers:
+      type: "object"
+      properties:
+        checkedAt:
+          anyOf:
+            - type: "null"
+            - type: "number"
+        problem:
+          anyOf:
+            - type: "null"
+            - type: "string"
+        copies:
+          type: "array"
+          items:
+            $ref: "#/components/schemas/LocalLeftover"
+        cleared:
+          type: "array"
+          items:
+            type: "object"
+            properties:
+              path:
+                type: "string"
+              bytes:
+                anyOf:
+                  - type: "null"
+                  - type: "number"
+              why:
+                type: "string"
+              at:
+                type: "number"
+            required:
+              - "path"
+              - "bytes"
+              - "why"
+              - "at"
+      required:
+        - "checkedAt"
+        - "problem"
+        - "copies"
+        - "cleared"
+    LocalProjectFolder:
+      type: "object"
+      description: "Where the user's folder is, looked at when the detail is asked for. A folder that was moved, renamed or deleted cannot be told apart (notThere), and one on a disk that is not connected is diskAway."
+      properties:
+        state:
+          type: "string"
+          enum:
+            - "there"
+            - "diskAway"
+            - "notThere"
+            - "replaced"
+            - "unreadable"
+            - "noAnswer"
+        message:
+          anyOf:
+            - type: "null"
+            - type: "string"
+      required:
+        - "state"
+        - "message"
     LocalProjectProgress:
       type: "object"
       properties:
@@ -7874,6 +8152,15 @@ components:
       properties:
         project:
           $ref: "#/components/schemas/LocalProject"
+      required:
+        - "project"
+    CancelLocalProjectResponse:
+      type: "object"
+      properties:
+        project:
+          anyOf:
+            - type: "null"
+            - $ref: "#/components/schemas/LocalProject"
       required:
         - "project"
     LocalProjectsResponse:

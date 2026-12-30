@@ -1,10 +1,10 @@
 import { useEffect, useRef } from 'react';
-import { ChevronRight, Folder, FolderGit2, LayoutGrid, X } from 'lucide-react';
+import { ChevronRight, Folder, FolderGit2, LayoutGrid, TriangleAlert, X } from 'lucide-react';
 import type { ProjectCard } from '@agent-office/shared';
 import { useOfficeStore } from '../store/useOfficeStore';
 import { useWorkbench, updateBoard } from '../store/workbench';
 import { useLocalFolders } from '../localFolder';
-import { folderName, projectAt, projectLabel } from '../localFolder/model.ts';
+import { folderName, projectAt, projectLabel, removalStoppedText } from '../localFolder/model.ts';
 import { approvalLabel } from './uiNames.ts';
 import { usePressGate } from './world/usePressGate.ts';
 
@@ -103,6 +103,8 @@ export function ProjectWorkbench() {
           <p className="text-ao-secondary break-all select-text">{p.path}</p>
           {local && <p className="text-ao-secondary">{LOCAL_HINT} · <button type="button" data-testid="open-local-report" className="underline underline-offset-2 hover:text-ao-primary cursor-pointer"
             onClick={() => { dialog.current?.close(); void showReport(local); }}>查看导入情况</button></p>}
+          {local && removalStoppedText(local) && <p data-testid="project-removal-stopped" className="flex items-start gap-1.5 text-ao-primary">
+            <TriangleAlert className="mt-0.5 w-3.5 h-3.5 shrink-0" aria-hidden="true"/><span>{removalStoppedText(local)}。点「查看导入情况」接着处理。</span></p>}
           <p className="text-ao-secondary">{p.activeRuns} 轮进行中 · 已回传 {p.returned}/{p.tasks} 项任务</p>
           <Usage usage={p.usage}/>
           {p.pluginUsage && p.pluginUsage.calls + p.pluginUsage.denied > 0 &&

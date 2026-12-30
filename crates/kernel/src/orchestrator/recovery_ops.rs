@@ -16,7 +16,7 @@ use super::dispatch::{DispatchOptions, ResumeRow, dispatch};
 use super::git_run::{self, Base, Merge};
 use super::lineup::{self, Crew, Positions};
 use super::managed::{TaskState, emit};
-use super::recovery::{agents, assert_approved, assert_policy, inspect, verify_landed, visible};
+use super::recovery::{agents, assert_approved, assert_policy, inspect, stopped_removal, verify_landed, visible};
 use super::stopping::{self, Asked};
 use super::{runs, shown, take_back};
 use crate::error::ApiError;
@@ -137,6 +137,12 @@ async fn carry_out(state: &Shared, session_id: &str, run_id: &str, value: &Value
     }
     if state.orchestrator.shutting_down() || !visible(state, &run) || run["workspaceKey"] != session["workspacePath"] {
         return Err(conflict("当前会话没有可操作的恢复记录"));
+    }
+    // Before git is asked: it would only find no repository there.
+    if !matches!(s(&request, "action"), "end" | "dismiss")
+        && let Some(why) = stopped_removal(state, &run).await
+    {
+        return Err(conflict(why));
     }
     let active = run["phase"] == "RUNNING";
     let live = state.orchestrator.registry().run(run_id);

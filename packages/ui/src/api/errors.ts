@@ -15,6 +15,8 @@ export interface KernelErrorInit {
   /** Everything we know, for the expandable detail. Plain text. */
   raw: string;
   memberRun?: string;
+  details?: string;
+  check?: unknown;
   path?: string;
   reasonCode?: string;
   hasWork?: SessionHasWork;
@@ -31,6 +33,10 @@ export class KernelError extends Error {
   raw: string;
   /** With `THREAD_RUN_CHANGED`: the run of the member that is at work. */
   memberRun?: string;
+  /** What the system or git said, not in the user's words. */
+  details?: string;
+  /** With `LOCAL_PROJECT_UNMERGED`: what is in the copy (`LocalCopyCheck`). */
+  check?: unknown;
   /** The refused field (`INVALID_SCHEDULE`) and why a sentence was refused (`SCHEDULE_CONTENT_REFUSED`). */
   path?: string;
   reasonCode?: string;
@@ -49,6 +55,8 @@ export class KernelError extends Error {
     this.serverMessage = init.serverMessage;
     this.raw = init.raw;
     this.memberRun = init.memberRun;
+    this.details = init.details;
+    this.check = init.check;
     this.path = init.path;
     this.reasonCode = init.reasonCode;
     this.hasWork = init.hasWork;
@@ -139,7 +147,8 @@ export const ERROR_COPY: Readonly<Record<string, ErrorCopy>> = {
   LOCAL_PROJECT_IN_USE: { hint: '等它结束，或按上面说的处理好，再试一次。' },
   LOCAL_PROJECT_ASK_GONE: { reason: '这个确认已经用过或过期了', hint: '重新导入，再按新的内容确认。' },
   LOCAL_PROJECT_DELETE_FAILED: { reason: '给成员用的那一份没有删干净，你的文件夹没有动过', hint: '关掉可能正在用它的程序，再删一次。' },
-  LOCAL_PROJECT_UNMERGED: { reason: '还有成果没写回你的文件夹，删除后就没有了', withServer: true, hint: '先写回；确定不要了，再确认删除。' },
+  LOCAL_PROJECT_CANCELLED: { reason: '已取消，什么都没有动', hint: '要移除的话，再点一次。' },
+  LOCAL_PROJECT_UNMERGED: { hint: '看过列出来的内容，确定不要了再确认一次。' },
   WRITEBACK_CONFLICT: { reason: '有文件你也改过，没有写回', hint: '看下面恢复卡片里列出的文件，再决定用谁的版本。' },
   WRITEBACK_FILE_BUSY: { reason: '文件正被其他程序打开，没有写回', withServer: true, hint: '关掉占用文件的程序，再点「写回文件夹」。' },
   WRITEBACK_FAILED: { reason: '写回没有完成', withServer: true, hint: '看过恢复卡片里的说明，再试一次。' },
@@ -304,6 +313,7 @@ export function kernelHttpError(status: number, body: unknown, text: string): Ke
   return new KernelError({
     kind: 'http', status, code, hasWork, left, leftUnsure: typeof fields.leftUnsure === 'string' ? fields.leftUnsure : undefined, serverMessage, memberRun: typeof fields.memberRun === 'string' ? fields.memberRun : undefined,
     path: typeof fields.path === 'string' ? fields.path : undefined, reasonCode: typeof fields.reasonCode === 'string' ? fields.reasonCode : undefined,
+    details, check: fields.check,
     raw: rawLine([`HTTP ${status}`, code, serverMessage, details]),
   });
 }

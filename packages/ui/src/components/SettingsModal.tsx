@@ -61,6 +61,7 @@ import { useWorldAvailable } from '../world/hooks';
 import { WorldSettingsTab } from './world/WorldSettingsTab';
 import { OrgSettingsTab } from './org/OrgSettingsTab';
 import { UpdateTab } from './UpdateTab';
+import { LeftoverCopies } from './LeftoverCopies';
 
 // ============================================================================
 // Tab 1: 模型与 API（大厂一键预设 + 渐进披露：卡片一览 + 按需展开表单）
@@ -1588,7 +1589,7 @@ const TAB_HEADER_META: Record<SettingsTab, { title: string; subtitle: string }> 
   },
   update: {
     title: '关于与更新',
-    subtitle: '查看当前版本和更新方式',
+    subtitle: '当前版本、更新方式，以及没有项目在用的内部副本',
   },
   org: {
     title: '组织架构',
@@ -1775,7 +1776,7 @@ export const SettingsModal: React.FC = () => {
                 {activeTab === 'org' && <OrgSettingsTab />}
                 {activeTab === 'worldOffice' && <WorldSettingsTab />}
                 {activeTab === 'cli' && <CliStoreTab />}
-                {activeTab === 'update' && <UpdateTab />}
+                {activeTab === 'update' && <><UpdateTab /><LeftoverCopies /></>}
               </div>
             </div>
     </Dialog>

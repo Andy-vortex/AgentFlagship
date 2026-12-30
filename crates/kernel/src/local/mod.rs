@@ -4,35 +4,51 @@
 //! Git commands run in, the `/api/local-projects` routes and the jobs behind them. The orchestrator
 //! reaches it through `work`.
 
+mod away;
+mod check;
+pub mod cleanup;
 pub mod drift;
 mod files;
 mod held;
 pub mod jobs;
 pub(crate) mod journal;
+mod leftovers;
 pub mod lock;
 pub mod lost;
 pub mod mirror;
 mod mirror_config;
 pub(crate) mod names;
+mod notes;
 mod over;
 pub mod publish;
 mod receipt;
 pub mod registry;
+mod removal;
 pub mod routes;
 mod rules;
 mod said;
 pub mod scan;
 pub mod settle;
+mod strays;
+mod tidy;
 pub mod undo;
+mod unmerged;
 mod view;
 pub mod volume;
+mod watch;
 pub mod work;
 pub(crate) mod writeback;
 
 #[cfg(test)]
+mod deletion_tests;
+#[cfg(test)]
 pub(crate) mod evidence_tests;
 #[cfg(test)]
+mod removal_tests;
+#[cfg(test)]
 mod small_model_tests;
+#[cfg(test)]
+mod stopped_tests;
 #[cfg(test)]
 mod tests;
 

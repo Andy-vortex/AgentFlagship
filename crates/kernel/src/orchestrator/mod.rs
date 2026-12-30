@@ -109,6 +109,8 @@ mod local_reasons_tests;
 #[cfg(test)]
 mod local_refused_tests;
 #[cfg(test)]
+mod local_removal_tests;
+#[cfg(test)]
 mod local_rights_tests;
 #[cfg(test)]
 pub(crate) mod local_run_tests;
