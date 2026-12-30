@@ -4,6 +4,7 @@ import type { LeftoversApi, LocalFolderApi } from '../localFolder/api.ts';
 import type {
   AgentInfo, PluginCatalog, PluginChange,
   ComposerDraft, Workbench, WorkbenchAction, TeamCatalog, TeamPreview,
+  WorktreeLeftovers,
   ApiErrorResponse,
   DeleteSessionResponse,
   DeliveryReceipt,
@@ -193,6 +194,9 @@ export const apiClient = {
     remove: (name, seen) => requestJson('/api/local-projects/leftovers/' + encodeURIComponent(name) + (seen ? '?seen=' + encodeURIComponent(seen) : ''), { method: 'DELETE' }),
     cancel: id => requestJson('/api/local-projects/' + encodeURIComponent(id) + '/cancel', { method: 'POST' }),
   } satisfies LeftoversApi as LeftoversApi,
+  worktreeLeftovers: {
+    list: () => requestJson<WorktreeLeftovers>('/api/worktree-leftovers', { cache: 'no-store' }),
+  },
   workbench(action?: WorkbenchAction) {
     return requestJson<Workbench>('/api/workbench', action ? { method: 'PATCH', body: JSON.stringify(action) } : {});
   },

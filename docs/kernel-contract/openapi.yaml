@@ -5524,6 +5524,25 @@ paths:
           $ref: "#/components/responses/Forbidden"
         "500":
           $ref: "#/components/responses/InternalError"
+  "/api/worktree-leftovers":
+    get:
+      operationId: "getApiWorktreeLeftovers"
+      x-kernel: "rust-only"
+      x-source: "packages/shared/src/worktree-leftovers.ts"
+      description: "List of member work-tree and candidate leftovers recorded at startup, plus any broken leftover list files put aside. Triggers no scan, does not modify the list, and touches no leftover folders or registrations; checking underWay follows List::under_way and removes stale unlocked <run>.lock files."
+      responses:
+        "200":
+          description: "Success"
+          content:
+            "application/json":
+              schema:
+                $ref: "#/components/schemas/WorktreeLeftovers"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "500":
+          $ref: "#/components/responses/InternalError"
   "/api/world":
     get:
       operationId: "getApiWorld"
@@ -12667,3 +12686,130 @@ components:
         - "state"
         - "at"
         - "message"
+    WorktreeLeftover:
+      type: "object"
+      description: "One entry in the member work-tree leftover list."
+      properties:
+        path:
+          type: "string"
+        place:
+          type: "string"
+        nowAt:
+          anyOf:
+            - type: "null"
+            - type: "string"
+        session:
+          anyOf:
+            - type: "null"
+            - type: "string"
+        sessionTitle:
+          anyOf:
+            - type: "null"
+            - type: "string"
+        thread:
+          anyOf:
+            - type: "null"
+            - type: "string"
+        repository:
+          anyOf:
+            - type: "null"
+            - type: "string"
+        why:
+          type: "string"
+        foundAt:
+          type: "number"
+        state:
+          type: "string"
+          enum:
+            - "left"
+            - "gone"
+            - "used"
+            - "removing"
+            - "half"
+            - "removed"
+        note:
+          anyOf:
+            - type: "null"
+            - type: "string"
+        confirmedAt:
+          anyOf:
+            - type: "null"
+            - type: "number"
+        touched:
+          type: "boolean"
+        stillRegistered:
+          type: "boolean"
+        stillOver:
+          type: "boolean"
+        underWay:
+          type: "boolean"
+        quarantined:
+          type: "boolean"
+        kind:
+          type: "string"
+          enum:
+            - "member"
+            - "candidate"
+            - "stray"
+      required:
+        - "path"
+        - "place"
+        - "nowAt"
+        - "session"
+        - "sessionTitle"
+        - "thread"
+        - "repository"
+        - "why"
+        - "foundAt"
+        - "state"
+        - "note"
+        - "confirmedAt"
+        - "touched"
+        - "stillRegistered"
+        - "stillOver"
+        - "underWay"
+        - "quarantined"
+        - "kind"
+    WorktreeLeftovers:
+      type: "object"
+      description: "Current state of the member work-tree leftover list."
+      properties:
+        checked:
+          type: "string"
+          enum:
+            - "not-yet"
+            - "not-updated"
+            - "done"
+        checkedAt:
+          anyOf:
+            - type: "null"
+            - type: "number"
+        why:
+          anyOf:
+            - type: "null"
+            - type: "string"
+        nothing:
+          type: "boolean"
+        listPath:
+          type: "string"
+        brokenFiles:
+          type: "array"
+          items:
+            type: "string"
+        brokenError:
+          anyOf:
+            - type: "null"
+            - type: "string"
+        entries:
+          type: "array"
+          items:
+            $ref: "#/components/schemas/WorktreeLeftover"
+      required:
+        - "checked"
+        - "checkedAt"
+        - "why"
+        - "nothing"
+        - "listPath"
+        - "brokenFiles"
+        - "brokenError"
+        - "entries"

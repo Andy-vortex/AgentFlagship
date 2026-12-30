@@ -155,6 +155,15 @@ describe('agents, skills, providers, routing and memories', () => {
     assert.equal((await kernel.api<any>('PUT /api/office3d/diy-config', { rawBody: 'null', headers: { 'Content-Type': 'application/json' } })).status, 400);
     const logs = await kernel.api<any>('GET /api/logs/recent', { query: { lines: '20' } });
     assert.equal(logs.status, 200);
+    const leftovers = await kernel.api<any>('GET /api/worktree-leftovers');
+    assert.equal(leftovers.status, 200);
+    assert.ok(['not-yet', 'not-updated', 'done'].includes(leftovers.body.checked));
+    assert.equal(typeof leftovers.body.nothing, 'boolean');
+    assert.ok(Array.isArray(leftovers.body.entries));
+    for (const entry of leftovers.body.entries) {
+      assert.equal(typeof entry.stillOver, 'boolean');
+    }
+    assert.ok(Array.isArray(leftovers.body.brokenFiles));
   });
 
   it('memories: create (MEMORY_ADDED), list, patch, delete; unknown id 404', async () => {

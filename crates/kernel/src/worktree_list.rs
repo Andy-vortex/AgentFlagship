@@ -103,12 +103,16 @@ impl Listed {
     /// Whether it was sure at that look that nothing is left over: no folder, and no registration of one.
     #[cfg_attr(not(test), allow(dead_code))] // For the window that offers to delete leftovers (WP1-UI).
     pub fn nothing(&self) -> bool {
-        let over = |one: &Leftover| one.still_registered || !matches!(one.state, State::Gone | State::Used | State::Removed);
-        matches!(self, Listed::Done { entries, .. } if !entries.iter().any(over))
+        matches!(self, Listed::Done { entries, .. } if !entries.iter().any(Leftover::still_over))
     }
 }
 
 impl Leftover {
+    /// Whether this entry still counts as a leftover: a folder may remain, or its registration in the project may.
+    pub fn still_over(&self) -> bool {
+        self.still_registered || !matches!(self.state, State::Gone | State::Used | State::Removed)
+    }
+
     /// Where the folder is now.
     pub fn place(&self) -> &Path {
         self.now_at.as_deref().unwrap_or(&self.path)
@@ -338,7 +342,7 @@ impl List {
     }
 
     /// The lists that were put aside. What was on them, like a registration that is there still, may be on no other.
-    pub(super) fn aside(&self) -> io::Result<Vec<PathBuf>> {
+    pub fn aside(&self) -> io::Result<Vec<PathBuf>> {
         let begin = format!("{}.broken-", self.0.file_stem().unwrap_or_default().to_string_lossy());
         let mut found = Vec::new();
         for entry in fs::read_dir(self.0.parent().unwrap_or(Path::new(".")))? {

@@ -514,6 +514,7 @@ pub const CONTRACT_OPERATIONS: &[&str] = &[
     "GET /api/workspace/asset",
     "GET /api/workspace/file",
     "GET /api/workspace/tree",
+    "GET /api/worktree-leftovers",
     "GET /api/world",
     "GET /api/world/catalog",
     "DELETE /api/world/layout/decor/{slot}",

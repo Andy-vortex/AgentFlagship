@@ -24,6 +24,7 @@ use crate::{history, logging, repo, uploads, util};
 
 pub mod confirmed;
 mod memories;
+mod worktree_leftovers;
 
 use confirmed::Confirmed;
 
@@ -63,6 +64,7 @@ pub fn api(router: Router<Shared>) -> Router<Shared> {
         .route("/api/memories/{id}", patch(memories::update).delete(memories::delete))
         .route("/api/external-sources", get(memories::external_sources))
         .route("/api/external-sources/{id}", put(memories::set_external_source))
+        .route("/api/worktree-leftovers", get(worktree_leftovers::list))
 }
 
 fn ok(value: Value) -> ApiResult<Response> {
