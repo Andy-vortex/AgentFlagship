@@ -264,7 +264,7 @@ const STATUS_TAKEN: Record<string, [number, string]> = {
   'components/world/ShopItemRow.tsx': [1, 'whether a piece is owned'],
   'components/world/ShopPanel.tsx': [1, 'the same'],
   'schedule/store.ts': [1, 'whether the scheduled runs are read'],
-  'world/store.ts': [1, 'whether the world is read'],
+  'world/store.ts': [2, 'whether the world is read'],
   'components/world/browserKept.ts': [1, 'whether the world is read'],
   'components/world/shopFilter.ts': [1, 'whether a piece is owned'],
 };
@@ -313,6 +313,7 @@ const WHY_READS: Record<string, [number, string]> = {
   'components/RunningWorkLine.tsx': [1, 'the words that belong to the answer'],
   'components/InspectorPane.tsx': [1, 'a task whose receipt waits, in the head of the pane'],
   'office3d/logic/pets.ts': [4, 'why a pet goes somewhere'],
+  'office3d/ui/ArrangePanel.tsx': [1, 'why a fixed piece cannot be picked'],
 };
 /** Who reads the title that the kernel puts on a member: it stays there after the work. */
 const TITLE_READS: Record<string, [number, string]> = {
