@@ -25,7 +25,7 @@ use std::sync::{Condvar, Mutex};
 
 use serde_json::{Value, json};
 
-use super::evidence_tests::{Evidence, evidence, forget, report};
+use super::evidence_tests::{Evidence, evidence, forget, report, take_unasked};
 use super::journal::{self, Away, Direction, Journal, JournalOp, JournalState, OpKind, OpStatus, Phase, blob_id_bytes};
 use super::publish::{Fate, Place, settle_journals};
 use super::registry::{LocalProject, Status};
@@ -882,7 +882,7 @@ fn on_a_bench<T>(most: usize, work: impl FnOnce(&Bench) -> T) -> T {
 
 fn hold(kind: OpKind, by_rename: bool, state: JournalState) {
     let all = combos(kind, by_rename, state);
-    let (next, wrong, begun) = (AtomicUsize::new(0), Mutex::new(Vec::new()), std::time::Instant::now());
+    let (next, wrong, unasked, begun) = (AtomicUsize::new(0), Mutex::new(Vec::new()), Mutex::new(Vec::new()), std::time::Instant::now());
     let workers = std::thread::available_parallelism().map_or(4, |n| n.get().clamp(2, 16));
     POOL.lock().unwrap().tests += 1;
     std::thread::scope(|scope| {
@@ -891,12 +891,19 @@ fn hold(kind: OpKind, by_rename: bool, state: JournalState) {
                 // Nobody pulls the plug here.
                 journal::NO_SYNC.set(true);
                 while let Some(combo) = all.get(next.fetch_add(1, Ordering::Relaxed)) {
-                    let found = on_a_bench(workers, |bench| {
+                    let (found, unasked_here) = on_a_bench(workers, |bench| {
                         forget();
                         let found = bench.run(combo).0;
-                        (!found.is_empty()).then(|| (format!("{combo:?}"), found, bench.evidence(begun.elapsed())))
+                        let found = (!found.is_empty()).then(|| (format!("{combo:?}"), found, bench.evidence(begun.elapsed())));
+                        let bench_name = bench.base.file_name().unwrap_or_default().to_string_lossy().into_owned();
+                        let unasked_here: Vec<String> = take_unasked()
+                            .into_iter()
+                            .map(|one| format!("{:.1?} after the start, in {bench_name} ({combo:?}): {one}", begun.elapsed()))
+                            .collect();
+                        (found, unasked_here)
                     });
                     wrong.lock().unwrap().extend(found);
+                    unasked.lock().unwrap().extend(unasked_here);
                 }
             });
         }
@@ -907,13 +914,22 @@ fn hold(kind: OpKind, by_rename: bool, state: JournalState) {
     drop(pool);
     drop(done);
     let wrong = wrong.into_inner().unwrap();
+    let unasked = unasked.into_inner().unwrap();
     println!(
-        "small model {kind:?} by_rename={by_rename} {state:?}: {} combinations, {} wrong, {:?}",
+        "small model {kind:?} by_rename={by_rename} {state:?}: {} combinations, {} wrong, {} unasked, {:?}",
         all.len(),
         wrong.len(),
+        unasked.len(),
         begun.elapsed()
     );
     assert!(wrong.is_empty(), "{} of {} combinations are wrong:\n{}", wrong.len(), all.len(), report(&wrong));
+    assert!(
+        unasked.is_empty(),
+        "{} unasked system refusals during {} combinations (first 20):\n{}",
+        unasked.len(),
+        all.len(),
+        unasked.iter().take(20).cloned().collect::<Vec<_>>().join("\n")
+    );
 }
 
 macro_rules! shards {

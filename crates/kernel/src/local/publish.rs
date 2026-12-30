@@ -225,10 +225,22 @@ impl Place {
         Held { files, gone, seen, rest, causes, error: None, code: None, undo: id.starts_with(UNDO) }
     }
 
-    /// What the journal `id`, which is open, may have half written.
+    /// What the journal `id`, which is open, may have half written: both what the journal has begun and
+    /// anything on disk that is not back (or out of sight).
     pub fn half_done(&self, id: &str) -> Held {
         let half = journal::read(&self.journal().join(id)).map(|journal| half_written(&journal)).unwrap_or_default();
-        self.held(id, half)
+        let held = self.held(id, half);
+        let before = held.files.len();
+        let mut files = held.files;
+        for seen in &held.seen {
+            let not_back = matches!(seen.end.now, Now::New | Now::Unreadable)
+                || seen.was && matches!(seen.end.now, Now::Absent | Now::Unseen)
+                || !seen.was && seen.end.now == Now::Unseen && !seen.end.untouched;
+            if not_back && !files.contains(&seen.path) {
+                files.push(seen.path.clone());
+            }
+        }
+        if files.len() == before { Held { files, ..held } } else { self.held(id, files) }
     }
 
     /// What lies beside `files` in the user's folder under the name that a file has while it is replaced: for when no

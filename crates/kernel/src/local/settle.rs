@@ -277,13 +277,13 @@ fn came_to(record: Value, fate: Option<&Fate>, given_up: bool) -> Value {
 /// `held`: as far as is known, other programs keep these files from being put back.
 fn given_up_halfway(record: Value, left: &Held, held: bool) -> Value {
     let id = text(&record, "id").to_string();
-    let which = match (left.files.is_empty(), held) {
-        (true, _) => {
-            let error = left.error.as_deref().unwrap_or_default();
-            format!("有的文件可能已经写进去了。{error}{}{}", left.copies(|_| true), left.place(""))
-        }
-        (false, true) => left.words(),
-        (false, false) => left.half_words(),
+    let which = if left.files.is_empty() && left.seen.is_empty() && !left.rest {
+        let error = left.error.as_deref().unwrap_or_default();
+        format!("有的文件可能已经写进去了。{error}{}{}", left.copies(|_| true), left.place(""))
+    } else if held {
+        left.words()
+    } else {
+        left.half_words()
     };
     let mut record = onto(record, unfinished_stuck(&id, left));
     record["message"] =

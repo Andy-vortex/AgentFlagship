@@ -4,7 +4,7 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use super::super::evidence_tests::{end_written, refusing};
+use super::super::evidence_tests::{end_written, refusing, refusing_code};
 use super::*;
 
 const MAKE: &str = "make the folder of what is over";
@@ -319,4 +319,279 @@ fn what_was_refused_after_the_end_is_in_the_log() {
         settle_journals(&bench.place, &HashSet::new()).unwrap();
         *bench.there.borrow_mut() = everything(&bench);
     }
+}
+
+/// Representative subset of small-model combinations for journal-write fault injection during recovery:
+/// covers Modify (RollingBack & Prepared), Delete, Add; both `by_rename`; both `wanted`; empty and
+/// non-empty `half_written` (`RolledBack`/`M0` vs `Pending`/`Done`); `Good`/`Missing`/`Damaged` backup;
+/// `There`/`Gone`/`Another`/`LinkBack` subfolder; and `tmp: Users` (which exercises `rescued/`).
+fn recovery_fault_combos() -> Vec<(&'static str, Combo)> {
+    let stage = |state, status, phase, dir, both| Stage { state, status, phase, dir, both };
+    let base = Combo {
+        kind: OpKind::Modify,
+        by_rename: false,
+        stage: stage(JournalState::RollingBack, OpStatus::RolledBack, Phase::M4, Direction::Restore, false),
+        sub: Sub::There,
+        target: Users,
+        tmp: Users,
+        old: Nothing,
+        backup: Backup::Good,
+        other_changed: true,
+        wanted: false,
+    };
+    let mut out = Vec::new();
+    for by_rename in [false, true] {
+        let tag = if by_rename { "rename" } else { "link" };
+        // CI-failing class: RollingBack + RolledBack/M4 (half_written is empty), with Users/New/Nothing/Old.
+        out.push((if by_rename { "ci-case0-rename" } else { "ci-case0-link" }, Combo { by_rename, ..base }));
+        out.push((
+            if by_rename { "rb-empty-lost-rename" } else { "rb-empty-lost-link" },
+            Combo { by_rename, backup: Backup::Missing, ..base },
+        ));
+        out.push((
+            if by_rename { "rb-empty-damaged-rename" } else { "rb-empty-damaged-link" },
+            Combo { by_rename, backup: Backup::Damaged, other_changed: false, ..base },
+        ));
+        out.push((
+            if by_rename { "rb-empty-new-rename" } else { "rb-empty-new-link" },
+            Combo { by_rename, target: New, tmp: Nothing, other_changed: false, ..base },
+        ));
+        out.push((
+            if by_rename { "rb-empty-missing-rename" } else { "rb-empty-missing-link" },
+            Combo { by_rename, target: Nothing, tmp: Nothing, backup: Backup::Missing, other_changed: false, ..base },
+        ));
+        out.push((
+            if by_rename { "rb-empty-gone-rename" } else { "rb-empty-gone-link" },
+            Combo { by_rename, sub: Sub::Gone, target: Nothing, tmp: Nothing, other_changed: true, ..base },
+        ));
+        out.push((
+            if by_rename { "rb-empty-linkback-rename" } else { "rb-empty-linkback-link" },
+            Combo { by_rename, sub: Sub::LinkBack, target: New, tmp: Nothing, other_changed: false, ..base },
+        ));
+        // RollingBack + Done/M1 (half_written non-empty).
+        let rb_done = stage(JournalState::RollingBack, OpStatus::Done, Phase::M1, Direction::Restore, false);
+        out.push((
+            if by_rename { "rb-done-new-rename" } else { "rb-done-new-link" },
+            Combo { by_rename, stage: rb_done, target: New, tmp: Users, other_changed: false, ..base },
+        ));
+        out.push((
+            if by_rename { "rb-done-users-rename" } else { "rb-done-users-link" },
+            Combo { by_rename, stage: rb_done, target: Users, tmp: Nothing, backup: Backup::Missing, ..base },
+        ));
+        // Prepared + Pending/M0 (half_written empty), wanted = false and wanted = true.
+        let prep_m0 = stage(JournalState::Prepared, OpStatus::Pending, Phase::M0, Direction::Forward, false);
+        for wanted in [false, true] {
+            out.push((
+                match (by_rename, wanted) {
+                    (false, false) => "prep-m0-drop-link",
+                    (false, true) => "prep-m0-want-link",
+                    (true, false) => "prep-m0-drop-rename",
+                    (true, true) => "prep-m0-want-rename",
+                },
+                Combo { by_rename, stage: prep_m0, target: Users, tmp: Users, wanted, ..base },
+            ));
+            out.push((
+                match (by_rename, wanted) {
+                    (false, false) => "prep-m0-new-drop-link",
+                    (false, true) => "prep-m0-new-want-link",
+                    (true, false) => "prep-m0-new-drop-rename",
+                    (true, true) => "prep-m0-new-want-rename",
+                },
+                Combo { by_rename, stage: prep_m0, target: New, tmp: Nothing, backup: Backup::Good, other_changed: false, wanted, ..base },
+            ));
+        }
+        // Prepared + Pending/M2 (half_written non-empty), wanted = false and wanted = true.
+        let prep_m2 = stage(JournalState::Prepared, OpStatus::Pending, Phase::M2, Direction::Forward, false);
+        for wanted in [false, true] {
+            out.push((
+                match (by_rename, wanted) {
+                    (false, false) => "prep-m2-drop-link",
+                    (false, true) => "prep-m2-want-link",
+                    (true, false) => "prep-m2-drop-rename",
+                    (true, true) => "prep-m2-want-rename",
+                },
+                Combo { by_rename, stage: prep_m2, target: New, tmp: Users, old: Old, wanted, ..base },
+            ));
+        }
+        // Prepared + Done/M4 with both files written, wanted = false and wanted = true.
+        let prep_m4 = stage(JournalState::Prepared, OpStatus::Done, Phase::M4, Direction::Forward, true);
+        out.push((
+            if by_rename { "prep-m4-drop-rename" } else { "prep-m4-drop-link" },
+            Combo { by_rename, stage: prep_m4, target: New, tmp: Nothing, other_changed: false, wanted: false, ..base },
+        ));
+        out.push((
+            if by_rename { "prep-m4-another-rename" } else { "prep-m4-another-link" },
+            Combo { by_rename, stage: prep_m4, sub: Sub::Another, target: Users, tmp: Nothing, other_changed: true, wanted: true, ..base },
+        ));
+        let _ = tag;
+    }
+    // Delete & Add spot checks (including Add + Gone where `sub/a.txt` is absent and unseen).
+    out.push((
+        "delete-rb-empty-drop",
+        Combo {
+            kind: OpKind::Delete,
+            stage: stage(JournalState::RollingBack, OpStatus::RolledBack, Phase::A3, Direction::Restore, false),
+            target: Nothing,
+            tmp: Nothing,
+            backup: Backup::Good,
+            other_changed: true,
+            wanted: false,
+            ..base
+        },
+    ));
+    out.push((
+        "add-prep-a0-gone-drop",
+        Combo {
+            kind: OpKind::Add,
+            stage: stage(JournalState::Prepared, OpStatus::Pending, Phase::A0, Direction::Forward, false),
+            sub: Sub::Gone,
+            target: Nothing,
+            tmp: Nothing,
+            backup: Backup::Missing,
+            other_changed: false,
+            wanted: false,
+            ..base
+        },
+    ));
+    out.push((
+        "add-prep-a1-gone-drop",
+        Combo {
+            kind: OpKind::Add,
+            stage: stage(JournalState::Prepared, OpStatus::Pending, Phase::A1, Direction::Forward, false),
+            sub: Sub::Gone,
+            target: Nothing,
+            tmp: Nothing,
+            backup: Backup::Missing,
+            other_changed: false,
+            wanted: false,
+            ..base
+        },
+    ));
+    out
+}
+
+/// Whether every file on disk after the run is already as before or the user's own, and the folder is in place.
+fn all_already_back_or_users(bench: &Bench, c: &Combo) -> bool {
+    if matches!(c.sub, Sub::Gone | Sub::LinkBack | Sub::LinkOut) {
+        return false;
+    }
+    let root = bench.base.join("root");
+    let now = tree(&root);
+    let scene = Scene { c, root: &root, now, wrong: Vec::new(), forward: false };
+    [A, Z].into_iter().all(|rel| scene.is_old(rel) || scene.is_users(rel))
+}
+
+// Whatever step of writing the journal (or syncing `rescued/`) fails during recovery, with ENOENT(2) or EIO(5),
+// whether the run was given up or not and whether `half_written` is empty or not, every I1/I1b/I2/I3/I4/I5
+// invariant still holds.
+#[test]
+fn journal_write_failure_in_recovery_still_tells_where_every_old_file_is() {
+    journal::NO_SYNC.set(true);
+    let bench = Bench::new();
+    let combos = recovery_fault_combos();
+    let mut wrong = Vec::new();
+    let mut hit_steps: HashSet<(&'static str, i32)> = HashSet::new();
+    let mut hit_rescued = 0usize;
+    let mut runs = 0usize;
+
+    for (name, c) in &combos {
+        for step in WRITE {
+            for code in [2i32, 5i32] {
+                let fired = Rc::new(RefCell::new(false));
+                let fired_in = fired.clone();
+                let refuse = move |what: &'static str, at: &Path| {
+                    if what == step && !end_written(at) {
+                        *fired_in.borrow_mut() = true;
+                        Some(code)
+                    } else {
+                        None
+                    }
+                };
+                forget();
+                let (found, said) = refusing_code(refuse, || bench.run(c));
+                runs += 1;
+                if *fired.borrow() {
+                    hit_steps.insert((step, code));
+                }
+                let all_ok_files = all_already_back_or_users(&bench, c);
+                let bad: Vec<&String> = found
+                    .iter()
+                    .filter(|one| {
+                        if *fired.borrow() && one.starts_with("still open, with the folder") {
+                            return false;
+                        }
+                        if *fired.borrow() && all_ok_files && one.starts_with("I2: nobody says what is not back") {
+                            return false;
+                        }
+                        true
+                    })
+                    .collect();
+                if !bad.is_empty() {
+                    wrong.push(format!("{name} ({step}, code={code}): {bad:?}\n  said: {said:?}"));
+                }
+                if *name == "ci-case0-link" && step == "rename the new journal" && code == 2 {
+                    assert!(
+                        said[0].contains("这些文件你在写回过程中改过，保留了你的内容：sub/a.txt、z.txt。")
+                            && said[0].contains("写回之前的那份还在：")
+                            && !said[0].contains("有的文件可能已经写进去了"),
+                        "unexpected wording for ci-case0-link: {}",
+                        said[0]
+                    );
+                    println!("ci-case0-link (rename, code=2) after-fix: {}", said[0]);
+                }
+            }
+        }
+    }
+
+    // Also inject failure specifically on `rescued/` directory sync steps (leaving `journal::write` working until then).
+    for (name, c) in combos.iter().filter(|(_, c)| c.tmp == Users) {
+        for step in ["open the folder to sync it", "sync the folder"] {
+            for code in [2i32, 5i32] {
+                let fired = Rc::new(RefCell::new(false));
+                let fired_in = fired.clone();
+                let refuse = move |what: &'static str, at: &Path| {
+                    if what == step && at.file_name().is_some_and(|n| n == "rescued") {
+                        *fired_in.borrow_mut() = true;
+                        Some(code)
+                    } else {
+                        None
+                    }
+                };
+                forget();
+                let (found, said) = refusing_code(refuse, || bench.run(c));
+                runs += 1;
+                if *fired.borrow() {
+                    hit_rescued += 1;
+                }
+                let all_ok_files = all_already_back_or_users(&bench, c);
+                let bad: Vec<&String> = found
+                    .iter()
+                    .filter(|one| {
+                        if *fired.borrow() && one.starts_with("still open, with the folder") {
+                            return false;
+                        }
+                        if *fired.borrow() && all_ok_files && one.starts_with("I2: nobody says what is not back") {
+                            return false;
+                        }
+                        true
+                    })
+                    .collect();
+                if !bad.is_empty() {
+                    wrong.push(format!("{name} (rescued/{step}, code={code}): {bad:?}\n  said: {said:?}"));
+                }
+            }
+        }
+    }
+
+    println!("recovery journal-write fault test: {} combos, {} runs, {} rescued hits", combos.len(), runs, hit_rescued);
+    assert!(
+        wrong.is_empty(),
+        "{} of {} runs failed (showing first 10):\n{}",
+        wrong.len(),
+        runs,
+        wrong.iter().take(10).cloned().collect::<Vec<_>>().join("\n")
+    );
+    let expected: HashSet<(&str, i32)> = WRITE.into_iter().flat_map(|s| [(s, 2), (s, 5)]).collect();
+    assert_eq!(hit_steps, expected, "every journal write step must be exercised for both ENOENT(2) and EIO(5)");
+    assert!(hit_rescued > 0, "rescued/ dir sync steps must be exercised");
 }

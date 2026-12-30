@@ -20,21 +20,34 @@ const KINDS: usize = 12;
 const LISTED: usize = 60;
 const REFUSED_KEPT: usize = 16;
 
-type Refuse = Box<dyn FnMut(&'static str, &Path) -> bool>;
+type Refuse = Box<dyn FnMut(&'static str, &Path) -> Option<i32>>;
 
 thread_local! {
     /// The steps of `journal::step` that failed on this thread, the last ones.
     static REFUSED: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
-    /// Which steps are to fail on this thread.
+    /// Steps that failed without any fault injected on this thread, with on-the-spot disk evidence.
+    static UNASKED: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+    /// Which steps are to fail on this thread, with which error number.
     static REFUSE: RefCell<Option<Refuse>> = const { RefCell::new(None) };
 }
 
 /// `journal::step` in tests: as the system does it, unless this step is to fail.
-pub(super) fn step<T>(what: &'static str, at: &Path, run: impl FnOnce() -> io::Result<T>) -> io::Result<T> {
-    let refuse = refused_everywhere(what, at) || REFUSE.with_borrow_mut(|refuse| refuse.as_mut().is_some_and(|refuse| refuse(what, at)));
+pub(super) fn step<T>(what: &'static str, at: &Path, mut run: impl FnMut() -> io::Result<T>) -> io::Result<T> {
     // 5: `EIO`, and on Windows "access denied".
-    let code = refused_write(what, at).or(refuse.then_some(5));
-    let done = code.map_or_else(run, |code| Err(io::Error::from_raw_os_error(code)));
+    let code = refused_write(what, at)
+        .or_else(|| refused_everywhere(what, at).then_some(5))
+        .or_else(|| REFUSE.with_borrow_mut(|refuse| refuse.as_mut().and_then(|refuse| refuse(what, at))));
+    let done = match code {
+        Some(code) => Err(io::Error::from_raw_os_error(code)),
+        None => {
+            let first = run();
+            if let Err(error) = &first {
+                let probe = probe_unasked(what, at, error, &mut run);
+                UNASKED.with_borrow_mut(|all| all.push(probe));
+            }
+            first
+        }
+    };
     if let Err(error) = &done {
         REFUSED.with_borrow_mut(|all| {
             if all.len() == REFUSED_KEPT {
@@ -46,8 +59,88 @@ pub(super) fn step<T>(what: &'static str, at: &Path, run: impl FnOnce() -> io::R
     done
 }
 
+/// Captures on-the-spot filesystem metadata and a single diagnostic retry when an uninjected step fails.
+/// The retry result is recorded for evidence only and never replaces the first error.
+fn probe_unasked<T>(what: &'static str, at: &Path, error: &io::Error, run: &mut impl FnMut() -> io::Result<T>) -> String {
+    let meta_summary = |path: &Path| match fs::symlink_metadata(path) {
+        Err(e) => format!("err({})", told(&e)),
+        Ok(meta) => {
+            let kind = if meta.file_type().is_symlink() {
+                "link"
+            } else if meta.is_dir() {
+                "dir"
+            } else if meta.is_file() {
+                "file"
+            } else {
+                "other"
+            };
+            let mtime = match meta.modified() {
+                Ok(t) => match t.duration_since(std::time::UNIX_EPOCH) {
+                    Ok(d) => format!("{}.{:09}", d.as_secs(), d.subsec_nanos()),
+                    Err(e) => format!("-{}.{:09}", e.duration().as_secs(), e.duration().subsec_nanos()),
+                },
+                Err(e) => format!("err({})", told(&e)),
+            };
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::MetadataExt;
+                format!("{kind} size={} ino={} nlink={} mtime={mtime}", meta.len(), meta.ino(), meta.nlink())
+            }
+            #[cfg(not(unix))]
+            {
+                format!("{kind} size={} mtime={mtime}", meta.len())
+            }
+        }
+    };
+    let canon = match fs::canonicalize(at) {
+        Ok(real) => format!("{} (same={})", real.display(), real == at),
+        Err(e) => format!("err({})", told(&e)),
+    };
+    let parent = match at.parent() {
+        None => "none".to_string(),
+        Some(p) => match fs::read_dir(p) {
+            Ok(rd) => {
+                let mut names: Vec<String> = rd
+                    .map(|e| match e {
+                        Ok(e) => e.file_name().to_string_lossy().into_owned(),
+                        Err(err) => format!("<err:{}>", told(&err)),
+                    })
+                    .collect();
+                names.sort();
+                if names.len() > LISTED {
+                    let extra = names.len() - LISTED;
+                    names.truncate(LISTED);
+                    names.push(format!("...+{extra}"));
+                }
+                format!("{} [{}]", p.display(), names.join(", "))
+            }
+            Err(e) => format!("{} err({})", p.display(), told(&e)),
+        },
+    };
+    let retry = match run() {
+        Ok(_) => "ok".to_string(),
+        Err(e) => told(&e),
+    };
+    format!(
+        "unasked step={what:?} at={} error={} | at: {} | journal.json: {} | journal.json.tmp: {} | canonicalize: {} | parent: {} | retry: {}",
+        at.display(),
+        told(error),
+        meta_summary(at),
+        meta_summary(&at.join(JOURNAL_FILE)),
+        meta_summary(&at.join(format!("{JOURNAL_FILE}.tmp"))),
+        canon,
+        parent,
+        retry,
+    )
+}
+
 /// Has the steps fail for which `refuse` says so while `run` is at work on this thread.
-pub(super) fn refusing<T>(refuse: impl FnMut(&'static str, &Path) -> bool + 'static, run: impl FnOnce() -> T) -> T {
+pub(super) fn refusing<T>(mut refuse: impl FnMut(&'static str, &Path) -> bool + 'static, run: impl FnOnce() -> T) -> T {
+    refusing_code(move |what, at| refuse(what, at).then_some(5), run)
+}
+
+/// Like [`refusing`], with the error number that the system is to give.
+pub(super) fn refusing_code<T>(refuse: impl FnMut(&'static str, &Path) -> Option<i32> + 'static, run: impl FnOnce() -> T) -> T {
     REFUSE.set(Some(Box::new(refuse)));
     let done = run();
     REFUSE.set(None);
@@ -124,6 +217,12 @@ pub(super) fn told(error: &io::Error) -> String {
 pub(super) fn forget() {
     drop(logging::taken_for_test());
     REFUSED.take();
+    UNASKED.take();
+}
+
+/// Uninjected failures recorded on this thread since the last [`forget`] or [`take_unasked`].
+pub(super) fn take_unasked() -> Vec<String> {
+    UNASKED.take()
 }
 
 /// What there is to see of one case that went wrong.
@@ -149,6 +248,12 @@ pub(super) fn evidence(at: Duration, bench: &Path, folders: &[&Path]) -> Evidenc
     for error in errors.iter().filter(|error| error.starts_with("refused: ")) {
         let _ = writeln!(text, "  {error}");
     }
+    UNASKED.with_borrow(|all| {
+        for one in all {
+            let _ = writeln!(text, "  {one}");
+            errors.push(one.clone());
+        }
+    });
     for folder in folders {
         look(folder, &mut text);
     }
@@ -302,4 +407,44 @@ fn many_failures_of_one_kind_are_counted_and_only_the_first_are_printed() {
         assert!(said.contains(words), "{words} is not in\n{said}");
     }
     assert!(!said.contains("combo 3\n") && said.len() < 8000, "{} bytes:\n{said}", said.len());
+}
+
+// An uninjected failure in `step` records metadata, canonicalize, parent listing, and a diagnostic retry
+// while still returning the original error; an injected failure is not counted as unasked.
+#[test]
+fn unasked_step_failure_records_probe_and_keeps_original_error() {
+    let dir = crate::util::test_dir("evidence-unasked");
+    let jdir = dir.join("wb-probe");
+    fs::create_dir(&jdir).unwrap();
+    fs::write(jdir.join(JOURNAL_FILE), b"{}").unwrap();
+
+    forget();
+    let injected = refusing(|_, _| true, || step("rename the new journal", &jdir, || Ok(())));
+    assert!(injected.is_err());
+    assert!(take_unasked().is_empty(), "injected refusal must not be recorded as unasked");
+
+    let mut calls = 0usize;
+    let first = step("rename the new journal", &jdir, || {
+        calls += 1;
+        if calls == 1 { Err(io::Error::from_raw_os_error(2)) } else { Ok(()) }
+    });
+    assert_eq!(first.unwrap_err().raw_os_error(), Some(2), "original error must be returned, not the retry result");
+    assert_eq!(calls, 2, "step must retry once purely for evidence");
+    let ev = evidence(Duration::ZERO, &dir, &[&jdir]);
+    let unasked = take_unasked();
+    assert_eq!(unasked.len(), 1);
+    for needle in [
+        "unasked step=\"rename the new journal\"",
+        "raw_os_error Some(2)",
+        "| at: dir ",
+        "| journal.json: file size=2 ",
+        "| journal.json.tmp: err(",
+        "| canonicalize: ",
+        "| parent: ",
+        "wb-probe",
+        "| retry: ok",
+    ] {
+        assert!(unasked[0].contains(needle), "{needle} missing from:\n{}", unasked[0]);
+        assert!(ev.text.contains(needle), "{needle} missing from evidence:\n{}", ev.text);
+    }
 }

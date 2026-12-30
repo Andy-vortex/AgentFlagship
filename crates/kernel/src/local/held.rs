@@ -136,20 +136,29 @@ impl Held {
     /// The same when something else than a program that has the files open is in the way.
     pub fn half_words(&self) -> String {
         let touched = |rel: &&String| !matches!(self.now(rel), Some(Now::Old | Now::Other));
-        let files: Vec<String> = self.files.iter().filter(touched).cloned().collect();
+        let below = |rel: &String| self.gone.iter().any(|dir| dir.is_empty() || parents(rel).any(|above| above == dir));
+        let away = |rel: &String| below(rel) && matches!(self.now(rel), None | Some(Now::Unseen | Now::Absent));
+        let (inside, files): (Vec<String>, Vec<String>) = self.files.iter().filter(touched).cloned().partition(away);
+        let told: Vec<String> = files.iter().chain(&inside).cloned().collect();
         let new: Vec<String> = self
-            .others_are(&files, |seen| !seen.was && !matches!(seen.end.now, Now::New | Now::Other))
+            .others_are(&told, |seen| !seen.was && !matches!(seen.end.now, Now::New | Now::Other))
             .map(|seen| seen.path.clone())
             .collect();
+        let inside = if inside.is_empty() {
+            String::new()
+        } else {
+            format!("这些文件跟着它不见了，还没恢复：{}。", every(&inside))
+        };
         let new = if new.is_empty() {
             String::new()
         } else {
             format!("这些新文件要放在它里面，还没有写进去：{}。", every(&new))
         };
+        let inside = format!("{inside}{new}");
         let error = self.error.as_deref().unwrap_or_default();
         let copies = self.copies(|_| true);
         let begun = if self.undo { half_undone(&files) } else { half(&files) };
-        format!("{begun}{error}{}{copies}{}{}{}", self.known(&files), self.others(&files), self.place(&new), self.originals(|_| true))
+        format!("{begun}{error}{}{copies}{}{}{}", self.known(&files), self.others(&told), self.place(&inside), self.originals(|_| true))
     }
 
     fn cause(&self, rel: &str) -> Option<&Cause> {
