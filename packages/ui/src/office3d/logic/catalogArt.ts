@@ -99,7 +99,6 @@ export const FURNITURE_MODEL_SIZE: Readonly<Record<string, { w: number; h: numbe
   [FURNITURE_MODELS.speaker]: { w: 0.148, h: 0.636, d: 0.148 },
   [FURNITURE_MODELS.stoolBar]: { w: 0.265, h: 0.435, d: 0.23 },
   [FURNITURE_MODELS.tableCoffee]: { w: 0.661, h: 0.23, d: 0.4 },
-  [FURNITURE_MODELS.tableCross]: { w: 0.852, h: 0.347, d: 0.447 },
   [FURNITURE_MODELS.tableRound]: { w: 0.693, h: 0.367, d: 0.8 },
   [FURNITURE_MODELS.televisionModern]: { w: 0.685, h: 0.455, d: 0.128 },
   [FURNITURE_MODELS.trashcan]: { w: 0.208, h: 0.428, d: 0.234 },

@@ -84,7 +84,7 @@ export interface OfficePlan extends RoomPlan {
   gridRows: number;
   /** Zones of this room; a locked zone is missing. */
   zones: Partial<Record<ZoneId, Zone>>;
-  /** Desk places laid out but not taken by anyone (not drawn by the scene yet). */
+  /** Desk places laid out but not taken by anyone (drawn as empty desks with off screens and pushed-in chairs). */
   emptyDesks: DeskSlot[];
   /** Meeting table and its six seats; null while the hall is locked. */
   meeting: { table: Vec2 & { width: number; depth: number }; seats: Spot[] } | null;

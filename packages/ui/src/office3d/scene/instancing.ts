@@ -191,6 +191,24 @@ const DESK_SMALL = new Set<string>([FURNITURE_MODELS.computerKeyboard, FURNITURE
 const FLAT_PIECES = new Set<string>([FURNITURE_MODELS.books]);
 
 /**
+ * Built-in models placed directly by `roomInstances` (desk set, desk props and the room's own pieces).
+ * Exported so tests derive scene-used models from this table rather than maintaining a hand-copied list.
+ */
+export const ROOM_BUILTIN_MODELS = {
+  desk: FURNITURE_MODELS.desk,
+  computerScreen: FURNITURE_MODELS.computerScreen,
+  computerKeyboard: FURNITURE_MODELS.computerKeyboard,
+  computerMouse: FURNITURE_MODELS.computerMouse,
+  laptop: FURNITURE_MODELS.laptop,
+  books: FURNITURE_MODELS.books,
+  plantSmall2: FURNITURE_MODELS.plantSmall2,
+  lampRoundTable: FURNITURE_MODELS.lampRoundTable,
+  kitchenBar: FURNITURE_MODELS.kitchenBar,
+  rugRounded: FURNITURE_MODELS.rugRounded,
+  lampRoundFloor: FURNITURE_MODELS.lampRoundFloor,
+} as const;
+
+/**
  * Where every instance goes, for the room `plan` with these desks and optional pieces. Transforms are
  * the ones the room used when every piece was its own mesh (each desk is turned so the person sits on
  * its +z side; the screen group is turned back towards the person).
@@ -213,7 +231,7 @@ export function roomInstances(
     spec.matrices.push(matrix);
   };
   const out: RoomInstances = { models: [], chairs: [], chairOf: [], deskMugs: [], roomMugs: [], bulbs: [], screens: [], screenOf: [], gear: [] };
-  const M = FURNITURE_MODELS;
+  const M = ROOM_BUILTIN_MODELS;
 
   const ownScreens = (shape: GearShape, desk: THREE.Matrix4, look: number) => {
     out.gear.push({ shape, matrix: desk });

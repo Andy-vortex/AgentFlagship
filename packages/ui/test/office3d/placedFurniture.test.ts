@@ -6,7 +6,7 @@ import * as THREE from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { FURNITURE_BY_ASSET_KEY } from '../../src/office3d/logic/catalogArt.ts';
 import { blockedCells, placementAt } from '../../src/office3d/logic/furnitureGrid.ts';
-import { isMadeModel } from '../../src/office3d/logic/furniture.ts';
+import { MADE_MODELS, isMadeModel } from '../../src/office3d/logic/furniture.ts';
 import { memberZoneOf } from '../../src/office3d/logic/members.ts';
 import { createOfficePlanner } from '../../src/office3d/logic/officePlan.ts';
 import { FULL_WITHIN } from '../../src/office3d/scene/farFurniture.ts';
@@ -119,7 +119,7 @@ test('P7: the fullest room, pieces on every spot of the floor, is few enough mes
 });
 
 test('P2: a model that is not loaded is left out, and an empty room has no mesh', async () => {
-  const [bear, desk] = ['/models/furniture/bear.glb', '/models/furniture/trashcan.glb'];
+  const [bear, desk] = [MADE_MODELS.teddy, '/models/furniture/trashcan.glb'];
   const at = { x: 1, y: 0, z: 1, rotationY: 0 };
   const models = new Map([[bear, await baked(bear)]]);
   const before = triangles(models.get(bear)!);

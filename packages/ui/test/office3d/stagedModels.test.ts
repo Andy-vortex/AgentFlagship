@@ -7,7 +7,7 @@ import { FURNITURE_BY_ASSET_KEY, furnitureModelOf } from '../../src/office3d/log
 import {
   ACCESSORY_MODELS, FURNITURE_MODELS, isAllowedModelPath, isAllowedResourceUrl,
 } from '../../src/office3d/logic/furniture.ts';
-import { CHARACTER_MODELS, STAGED_CHARACTER_MODELS } from '../../src/office3d/logic/profile.ts';
+import { CHARACTER_MODELS } from '../../src/office3d/logic/profile.ts';
 import { CLIPS } from '../../src/office3d/scene/personMotion.ts';
 import * as assets from '../../../../scripts/assets-notices.mjs';
 
@@ -54,7 +54,6 @@ const actualAssets = assets.readAssetFacts();
 const readGlbJson = (assets as unknown as { glbJson(buf: Buffer): GlbJsonLike | null }).glbJson;
 
 test('S1: no model is staged any more (all 8 WM1 characters and 1 accessory are in use, 3 unused furniture removed in Z1), with no overlap and all allow-listed', () => {
-  assert.deepEqual([...STAGED_CHARACTER_MODELS], []);
   for (const p of WM1_CHARACTERS) assert.ok((CHARACTER_MODELS as readonly string[]).includes(p), p);
   assert.deepEqual([...ACCESSORY_MODELS], [...EXPECTED_ACCESSORIES]);
   assert.equal(WM1_CHARACTERS.length, 8);
@@ -63,7 +62,6 @@ test('S1: no model is staged any more (all 8 WM1 characters and 1 accessory are 
   const allGroups: ReadonlyArray<readonly string[]> = [
     Object.values(FURNITURE_MODELS),
     CHARACTER_MODELS,
-    STAGED_CHARACTER_MODELS,
     ACCESSORY_MODELS,
   ];
   const seen = new Set<string>();

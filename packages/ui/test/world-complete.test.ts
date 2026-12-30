@@ -15,16 +15,18 @@ import { fileURLToPath } from 'node:url';
 import type { WorldCatalog } from '@agent-office/shared';
 import { APPEARANCE_REGISTRY } from '../src/office3d/logic/appearance.ts';
 import {
-  CABINET_MODEL, FURNITURE_BY_ASSET_KEY, catalogArt, furnitureModelOf, isPlaceholder,
+  CABINET_MODEL, FURNITURE_BY_ASSET_KEY, ON_CABINET, catalogArt, furnitureModelOf, isPlaceholder,
 } from '../src/office3d/logic/catalogArt.ts';
 import * as furnitureModule from '../src/office3d/logic/furniture.ts';
 import {
-  ACCESSORY_MODELS, FURNITURE_MODELS, OPTIONAL_PIECES, isMadeModel,
+  ACCESSORY_MODELS, FURNITURE_MODELS, LEGACY_MODEL_IDS, OPTIONAL_PIECES, drawnModel, isMadeModel,
 } from '../src/office3d/logic/furniture.ts';
 import { MAX_LEVEL, ZONE_IDS, planOffice } from '../src/office3d/logic/officePlan.ts';
 import { ROOM_CHAIN, officeLevelOf } from '../src/office3d/logic/officeWorld.ts';
-import { CHARACTER_MODELS, STAGED_CHARACTER_MODELS } from '../src/office3d/logic/profile.ts';
+import * as profileModule from '../src/office3d/logic/profile.ts';
+import { CHARACTER_MODELS } from '../src/office3d/logic/profile.ts';
 import { thumbExemption, thumbFile, thumbUrl } from '../src/office3d/logic/thumbs.ts';
+import { ROOM_BUILTIN_MODELS } from '../src/office3d/scene/instancing.ts';
 import * as assets from '../../../scripts/assets-notices.mjs';
 
 const ROOT = fileURLToPath(new URL('../../../', import.meta.url));
@@ -34,20 +36,39 @@ const THUMBS_DIR = path.join(assets.MODELS_DIR, 'thumbs');
 
 const CATALOG = JSON.parse(readFileSync(CATALOG_PATH, 'utf8')) as WorldCatalog;
 
-/** Furniture models placed directly by scene code (instancing.ts / catalogArt.ts / furniture.ts) rather than a catalog item. */
-const SCENE_DIRECT_MODELS: ReadonlySet<string> = new Set([
-  // Desk set rendered by scene/instancing.ts (roomInstances)
-  FURNITURE_MODELS.desk,
-  FURNITURE_MODELS.computerKeyboard,
-  FURNITURE_MODELS.computerMouse,
-  FURNITURE_MODELS.computerScreen,
-  // Counter under small appliances (logic/catalogArt.ts CABINET_MODEL)
-  CABINET_MODEL,
-  // Legacy optional-piece identity (logic/furniture.ts OPTIONAL_PIECES; drawn via drawnModel -> made:teddy)
-  ...OPTIONAL_PIECES.map(p => p.model),
-  // Registered in FURNITURE_MODELS / FURNITURE_MODEL_SIZE (tableCross.glb: catalog uses made:meeting-table alias)
-  FURNITURE_MODELS.tableCross,
-]);
+/**
+ * Derives the set of model files actually loaded and drawn at runtime from catalog items and scene data structures
+ * (no hand-written allow-list). A model counts as used iff a catalog item or scene table reaches it AND
+ * `drawnModel(model) === model` (not redirected to a procedural model) AND `!isMadeModel(model)`.
+ */
+function deriveUsedModels(): Set<string> {
+  const used = new Set<string>();
+  const recordIfDrawn = (model: string | null | undefined) => {
+    if (!model) return;
+    if (!isMadeModel(model) && drawnModel(model) === model) used.add(model);
+  };
+
+  let usesCounterAppliance = false;
+  for (const item of CATALOG.items) {
+    if (item.category === 'character') {
+      const entry = APPEARANCE_REGISTRY[item.assetKey];
+      if (entry?.kind === 'model') recordIfDrawn(entry.model);
+    } else if (item.category === 'apparel') {
+      const entry = APPEARANCE_REGISTRY[item.assetKey];
+      if (entry?.kind === 'accessory-model') recordIfDrawn(entry.model);
+    } else if (item.category === 'furniture') {
+      const model = furnitureModelOf(item.assetKey);
+      recordIfDrawn(model);
+      if (model && ON_CABINET.has(model)) usesCounterAppliance = true;
+    }
+  }
+
+  for (const model of Object.values(ROOM_BUILTIN_MODELS)) recordIfDrawn(model);
+  if (usesCounterAppliance) recordIfDrawn(CABINET_MODEL);
+  for (const piece of OPTIONAL_PIECES) recordIfDrawn(piece.model);
+
+  return used;
+}
 
 const PLACEHOLDER_TEXT_RE = /(待定|制作中|占位|敬请期待|\bTODO\b|\bTBD\b|\bWIP\b|\bFIXME\b|\bplaceholder\b)/i;
 
@@ -102,36 +123,21 @@ function stripRustComments(src: string): string {
 
 test('gate 1: every model in ASSETS.json is used by catalog or scene code, and every code-referenced model is registered and exists on disk', () => {
   assert.equal('STAGED_FURNITURE_MODELS' in furnitureModule, false, 'STAGED_FURNITURE_MODELS must be removed');
-  assert.deepEqual([...STAGED_CHARACTER_MODELS], [], 'STAGED_CHARACTER_MODELS must be empty');
+  assert.equal('STAGED_CHARACTER_MODELS' in profileModule, false, 'STAGED_CHARACTER_MODELS must be removed');
 
   const manifest = assets.readManifest() as { files: Array<{ file: string; kind: string }> };
   const manifestModels = new Set(
     manifest.files.filter(e => e.kind === 'model').map(e => `/models/${e.file}`),
   );
 
-  // Models actively referenced by catalog items (characters, accessory models, furniture models).
-  const catalogUsedModels = new Set<string>();
-  for (const item of CATALOG.items) {
-    if (item.category === 'character') {
-      const entry = APPEARANCE_REGISTRY[item.assetKey];
-      if (entry?.kind === 'model') catalogUsedModels.add(entry.model);
-    } else if (item.category === 'apparel') {
-      const entry = APPEARANCE_REGISTRY[item.assetKey];
-      if (entry?.kind === 'accessory-model') catalogUsedModels.add(entry.model);
-    } else if (item.category === 'furniture') {
-      const model = furnitureModelOf(item.assetKey);
-      if (model && !isMadeModel(model)) catalogUsedModels.add(model);
-    }
-  }
+  const usedModels = deriveUsedModels();
 
-  const usedModels = new Set<string>([...catalogUsedModels, ...SCENE_DIRECT_MODELS]);
-
-  // Every registered model file must be used by catalog or scene code.
+  // Every registered model file must be genuinely drawn by catalog or scene code.
   const unusedRegistered = [...manifestModels].filter(m => !usedModels.has(m)).sort();
   assert.deepEqual(
     unusedRegistered,
     [],
-    `models registered in ASSETS.json but never used by catalog or scene: ${unusedRegistered.join(', ')}`,
+    `models registered in ASSETS.json but never drawn by catalog or scene: ${unusedRegistered.join(', ')}`,
   );
 
   // Conversely, every model referenced by code must be registered in ASSETS.json and exist on disk.
@@ -139,7 +145,9 @@ test('gate 1: every model in ASSETS.json is used by catalog or scene code, and e
     ...Object.values(FURNITURE_MODELS),
     ...CHARACTER_MODELS,
     ...ACCESSORY_MODELS,
-    ...OPTIONAL_PIECES.map(p => p.model),
+    ...Object.values(ROOM_BUILTIN_MODELS),
+    CABINET_MODEL,
+    ...OPTIONAL_PIECES.map(p => drawnModel(p.model)).filter(m => !isMadeModel(m)),
     ...Object.values(FURNITURE_BY_ASSET_KEY).filter(m => !isMadeModel(m)),
     ...Object.values(APPEARANCE_REGISTRY).flatMap(e => (
       e.kind === 'model' || e.kind === 'accessory-model' ? [e.model] : []
@@ -156,6 +164,15 @@ test('gate 1: every model in ASSETS.json is used by catalog or scene code, and e
   }
   assert.deepEqual(unregistered, [], `models referenced by code but missing from ASSETS.json: ${unregistered.join(', ')}`);
   assert.deepEqual(missingOnDisk, [], `models referenced by code but missing on disk: ${missingOnDisk.join(', ')}`);
+
+  // Legacy model IDs are stored-record identities only: never registered in ASSETS.json, never on disk, always mapped to a made model.
+  for (const legacyPath of Object.values(LEGACY_MODEL_IDS)) {
+    assert.equal(manifestModels.has(legacyPath), false, `legacy model id must not be registered in ASSETS.json: ${legacyPath}`);
+    const rel = legacyPath.replace(/^\/models\//, '');
+    assert.equal(existsSync(path.join(assets.MODELS_DIR, rel)), false, `legacy model id must not exist on disk: ${legacyPath}`);
+    assert.notEqual(drawnModel(legacyPath), legacyPath, `legacy model id must be redirected by drawnModel: ${legacyPath}`);
+    assert.equal(isMadeModel(drawnModel(legacyPath)), true, `legacy model id must map to a procedural made model: ${legacyPath}`);
+  }
 });
 
 test('gate 2: every catalog item has real art, a thumbnail, valid name & description, positive price, and valid set links', () => {

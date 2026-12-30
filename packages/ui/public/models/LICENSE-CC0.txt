@@ -2,8 +2,8 @@ Kenney 3D assets — CC0 1.0 Universal (public domain dedication)
 
 This directory holds exactly these files:
 
-- ./furniture/ — 67 GLB models from Kenney's Furniture Kit (2.0):
-  bear, bench, benchCushion, bookcaseClosed, bookcaseClosedDoors, bookcaseClosedWide, bookcaseOpen,
+- ./furniture/ — 65 GLB models from Kenney's Furniture Kit (2.0):
+  bench, benchCushion, bookcaseClosed, bookcaseClosedDoors, bookcaseClosedWide, bookcaseOpen,
   bookcaseOpenLow, books, cabinetTelevision, cardboardBoxClosed, cardboardBoxOpen, chairCushion,
   chairModernCushion, chairRounded, coatRackStanding,
   computerKeyboard, computerMouse, computerScreen, desk, kitchenBar, kitchenBlender,
@@ -13,7 +13,7 @@ This directory holds exactly these files:
   loungeSofaLong, loungeSofaOttoman, plantSmall1,
   plantSmall2, plantSmall3, pottedPlant, radio, rugDoormat, rugRectangle, rugRound, rugRounded,
   rugSquare, sideTable, sideTableDrawers, speaker, speakerSmall, stoolBar, stoolBarSquare,
-  tableCloth, tableCoffee, tableCoffeeGlass, tableCoffeeGlassSquare, tableCoffeeSquare, tableCross,
+  tableCloth, tableCoffee, tableCoffeeGlass, tableCoffeeGlassSquare, tableCoffeeSquare,
   tableRound, televisionModern, televisionVintage, toaster, trashcan
 - ./characters/ — 16 animated GLB models from Kenney's Mini Characters (2.0):
   character-alien, character-female-a, character-female-b, character-female-c, character-female-d,
