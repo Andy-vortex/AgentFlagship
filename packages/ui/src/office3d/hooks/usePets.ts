@@ -1,6 +1,6 @@
 // The company's pets for the 3D view: which ones are out today (hooks/usePetRoster.ts), where each wants to be now (logic/pets.ts), and who
-// was just paid. Wakes up only when a new 30-second slot begins or somebody was paid; with motion off, never.
-import { useEffect, useMemo, useState } from 'react';
+// was just paid. Wakes up only when a new 30-second slot begins or somebody was paid, and re-renders only when a pet's goal really changes; with motion off, never.
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { subscribeLedgerAppended } from '../../world/store.ts';
 import type { FurnitureRow } from '../logic/companyFurniture.ts';
 import { paidMembers } from '../logic/coinFloat.ts';
@@ -25,10 +25,21 @@ const FLAT = /rug|doormat/;
 
 const NOBODY: ReadonlySet<string> = new Set();
 
+export const goalsKey = (goals: ReadonlyMap<string, PetGoal>): string => JSON.stringify([...goals]);
+
+function trackedClock(read: () => number) {
+  let last = read();
+  return {
+    now: () => read(),
+    last: () => last,
+    mark: (t: number) => { last = t; return t; },
+  };
+}
+
 /** `lovers`: members who are mad about pets (logic/petLovers.ts). */
 export function usePets(plan: OfficePlan, rows: readonly FurnitureRow[], people: readonly PetPerson[], enabled: boolean, lovers: ReadonlySet<string> = NOBODY): PetsNow {
-  const [clock] = useState(petClock);
-  const [now, setNow] = useState(clock);
+  const [clock] = useState(() => trackedClock(petClock()));
+  const [now, setNow] = useState(() => clock.last());
   const [demo] = useState(() => petsOverride(typeof window === 'undefined' ? undefined : window));
   const roster = usePetRoster();
   const pets: readonly PetDemo[] = demo ?? roster.out;
@@ -49,29 +60,43 @@ export function usePets(plan: OfficePlan, rows: readonly FurnitureRow[], people:
     return subscribeLedgerAppended(news => {
       const who = paidMembers(news.entries);
       if (who.length === 0) return;
-      const t = clock();
+      const t = clock.mark(clock.now());
       setPaid(old => new Map([...[...old].filter(([, until]) => until > t), ...who.map((id): [string, number] => [id, t + PAYDAY_MS])]));
       setNow(t);
     });
   }, [some, clock]);
 
-  const walks = pets.some(p => !p.pin && !PET_REGISTRY[p.kind].settled);
-  useEffect(() => {
-    if (!enabled || !walks) return;
-    const ends = [...paid.values()].filter(t => t > now);
-    const timer = window.setTimeout(() => setNow(clock()), Math.max(50, Math.min(nextPetChange(now), ...ends) - clock() + 5));
-    return () => window.clearTimeout(timer);
-  }, [enabled, walks, now, paid, clock]);
-
   // Around the pet corner the company bought; without one in the quiet of the lounge.
   const corner = useMemo(() => petCorner(plan), [plan]);
   // One order for everybody owned, so a basket stays where it is whoever is out today.
   const homes = useMemo(() => petHomes(plan, floor, demo ? demo.filter(p => !p.pin) : [...roster.out, ...roster.resting].sort((a, b) => a.acquiredAt - b.acquiredAt || (a.id < b.id ? -1 : 1)), corner), [plan, floor, demo, roster, corner]);
-  const goals = useMemo(() => {
+  const goalsAt = useCallback((t: number) => {
     const free = pets.filter(p => !p.pin);
-    const out = petGoals({ now, plan, floor, homes, pets: free, people, paid: [...paid].filter(([, until]) => until > now).map(([id]) => id), lovers, enabled });
+    const out = petGoals({ now: t, plan, floor, homes, pets: free, people, paid: [...paid].filter(([, until]) => until > t).map(([id]) => id), lovers, enabled });
     for (const p of pets) if (p.pin) out.set(p.id, p.pin);
     return out;
-  }, [now, plan, floor, homes, pets, people, paid, lovers, enabled]);
+  }, [plan, floor, homes, pets, people, paid, lovers, enabled]);
+  const goals = useMemo(() => goalsAt(Math.max(now, clock.last())), [goalsAt, now, clock]);
+  const key = useMemo(() => goalsKey(goals), [goals]);
+
+  const walks = pets.some(p => !p.pin && !PET_REGISTRY[p.kind].settled);
+  useEffect(() => {
+    if (!enabled || !walks) return;
+    let timer = 0;
+    const schedule = (at: number) => {
+      const ends = [...paid.values()].filter(t => t > at);
+      timer = window.setTimeout(check, Math.max(50, Math.min(nextPetChange(at), ...ends) - clock.now() + 5));
+    };
+    const check = () => {
+      const t = clock.mark(clock.now());
+      if (goalsKey(goalsAt(t)) !== key) {
+        setNow(t);
+        return;
+      }
+      schedule(t);
+    };
+    schedule(Math.max(now, clock.last()));
+    return () => window.clearTimeout(timer);
+  }, [enabled, walks, now, paid, clock, goalsAt, key]);
   return useMemo(() => ({ pets, goals, homes, floor }), [pets, goals, homes, floor]);
 }

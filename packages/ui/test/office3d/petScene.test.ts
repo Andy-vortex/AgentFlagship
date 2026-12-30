@@ -20,7 +20,7 @@ import type { PetAnchor, PetsProps } from '../../src/office3d/scene/Pets.tsx';
 const { useFrame } = await import('@react-three/fiber');
 const { Pets } = await import('../../src/office3d/scene/Pets.tsx');
 const { SceneContext, SceneRuntime } = await import('../../src/office3d/scene/sceneContext.ts');
-const { usePets } = await import('../../src/office3d/hooks/usePets.ts');
+const { goalsKey, usePets } = await import('../../src/office3d/hooks/usePets.ts');
 const { usePetRoster } = await import('../../src/office3d/hooks/usePetRoster.ts');
 const { usePetsOut } = await import('../../src/office3d/hooks/usePetsOut.ts');
 const { useWorldStore } = await import('../../src/world/store.ts');
@@ -345,4 +345,121 @@ test('with a pet corner the baskets, the tank and the stand are around it; witho
       for (const s of plan.facilities[0].spots) assert.ok(far(h, s.spot) > 0.4, `${far(h, s.spot)}`);
     }
   }
+});
+
+test('a 30-second slot in which no pet changes its goal neither re-renders nor asks for a picture', async t => {
+  const KINDS: PetKind[] = ['orange-cat', 'corgi', 'shiba'];
+  const owned: Pet[] = KINDS.map((kind, i) => ({ id: `own-${i}-${kind}`, kind }));
+  const homes = petHomes(layout.plan, floor, owned);
+  const goalsAt = (slot: number) => petGoals({ now: slot * IDLE_SLOT_MS, plan: layout.plan, floor, homes, pets: owned, people, enabled: true });
+  const baseSlot = Math.floor(T0 / IDLE_SLOT_MS);
+  let sameSlot = -1;
+  let changeSlot = -1;
+  for (let s = baseSlot; s < baseSlot + 200; s++) {
+    const a = goalsKey(goalsAt(s));
+    const b = goalsKey(goalsAt(s + 1));
+    if (a === b) {
+      sameSlot = s;
+      for (let k = s + 2; k < s + 50; k++) {
+        if (goalsKey(goalsAt(k)) !== a) { changeSlot = k; break; }
+      }
+      if (changeSlot > 0) break;
+    }
+  }
+  assert.ok(sameSlot > 0 && changeSlot > sameSlot + 1, 'found an unchanged slot followed by a changed slot');
+
+  pageAt(t, sameSlot * IDLE_SLOT_MS + 1000);
+  owns(t, KINDS, T0 - 40 * 86_400_000);
+  const runtime = new SceneRuntime(null as never, false);
+  let renders = 0;
+  let lastGoals: ReadonlyMap<string, PetGoal> = new Map();
+  const Probe = () => {
+    renders++;
+    const pets = usePets(layout.plan, [], people, true);
+    lastGoals = pets.goals;
+    return createElement(SceneContext.Provider, { value: runtime },
+      createElement(Pets, { ...pets, people, lovers: new Set<string>(), still: false, onHover: () => {}, onAnchors: () => {} }));
+  };
+  const mounted = await mountScene(createElement(Probe));
+  after(t, () => mounted.unmount());
+  await mounted.drawIfAsked();
+  const beforeRenders = renders;
+  const beforeGoals = lastGoals;
+
+  const { act } = await import('@react-three/fiber');
+  await act(async () => { t.mock.timers.tick(IDLE_SLOT_MS); });
+  assert.equal(renders, beforeRenders, 'no re-render when no pet goal changed');
+  assert.equal(lastGoals, beforeGoals, 'goals map reference stays the same');
+  assert.equal(await mounted.drawIfAsked(), false, 'no picture asked for when no pet goal changed');
+
+  // Later, when a slot actually changes a pet's goal, it still wakes up and asks for a picture.
+  await act(async () => { t.mock.timers.tick((changeSlot - sameSlot - 1) * IDLE_SLOT_MS); });
+  assert.ok(renders > beforeRenders, 're-renders when a pet goal changes');
+  assert.notEqual(lastGoals, beforeGoals);
+  assert.equal(await mounted.drawIfAsked(), true, 'asks for a picture when a pet goal changes');
+});
+
+test('goalsKey notices a change in round waypoints even when their count is unchanged', () => {
+  const base: PetGoal = {
+    x: 1, y: 0, z: 2, heading: 0.5, act: 'sit', why: 'payday', person: 'm1',
+    lead: { x: 1.5, z: 2 }, loved: false, name: 'payday:m1',
+    round: [{ x: 1, z: 1 }, { x: 2, z: 1 }, { x: 2, z: 2 }],
+  };
+  const a = new Map<string, PetGoal>([['dog', base]]);
+  const b = new Map<string, PetGoal>([['dog', { ...base, round: [{ x: 1, z: 1 }, { x: 2.5, z: 1.5 }, { x: 2, z: 2 }] }]]);
+  assert.notEqual(goalsKey(a), goalsKey(b), 'round waypoint contents changed with the same length');
+});
+
+test('after unchanged slots, recomputing on a people change uses the last checked time and does not re-render again 50ms later', async t => {
+  const KINDS: PetKind[] = ['orange-cat', 'corgi', 'shiba'];
+  const owned: Pet[] = KINDS.map((kind, i) => ({ id: `own-${i}-${kind}`, kind }));
+  const homes = petHomes(layout.plan, floor, owned);
+  const peopleA: PetPerson[] = [];
+  const peopleB: PetPerson[] = people;
+  const goalsAt = (slot: number, who: readonly PetPerson[]) => petGoals({ now: slot * IDLE_SLOT_MS, plan: layout.plan, floor, homes, pets: owned, people: who, enabled: true });
+  const baseSlot = Math.floor(T0 / IDLE_SLOT_MS);
+  let s0 = -1;
+  let s1 = -1;
+  for (let s = baseSlot; s < baseSlot + 500 && s0 < 0; s++) {
+    const k0 = goalsKey(goalsAt(s, peopleA));
+    for (let k = s + 1; k <= s + 10; k++) {
+      if (goalsKey(goalsAt(k, peopleA)) !== k0) break;
+      if (goalsKey(goalsAt(s, peopleB)) !== goalsKey(goalsAt(k, peopleB))) {
+        s0 = s;
+        s1 = k;
+        break;
+      }
+    }
+  }
+  assert.ok(s0 > 0 && s1 > s0, 'found unchanged slots for peopleA where peopleB goals differ between s0 and s1');
+
+  pageAt(t, s0 * IDLE_SLOT_MS + 1000);
+  owns(t, KINDS, T0 - 40 * 86_400_000);
+  const runtime = new SceneRuntime(null as never, false);
+  let renders = 0;
+  let lastGoals: ReadonlyMap<string, PetGoal> = new Map();
+  const Probe = ({ who }: { who: readonly PetPerson[] }) => {
+    renders++;
+    const pets = usePets(layout.plan, [], who, true);
+    lastGoals = pets.goals;
+    return createElement(SceneContext.Provider, { value: runtime },
+      createElement(Pets, { ...pets, people: who, lovers: new Set<string>(), still: false, onHover: () => {}, onAnchors: () => {} }));
+  };
+  const mounted = await mountScene(createElement(Probe, { who: peopleA }));
+  after(t, () => mounted.unmount());
+  await mounted.drawIfAsked();
+  const beforeRenders = renders;
+
+  const { act } = await import('@react-three/fiber');
+  await act(async () => { t.mock.timers.tick((s1 - s0) * IDLE_SLOT_MS); });
+  assert.equal(renders, beforeRenders, 'no re-render during unchanged slots');
+
+  await mounted.render(createElement(Probe, { who: peopleB }));
+  assert.equal(goalsKey(lastGoals), goalsKey(goalsAt(s1, peopleB)), 'recomputed goals match current slot with new people');
+  await mounted.drawIfAsked();
+  const rendersAfterChange = renders;
+
+  await act(async () => { t.mock.timers.tick(200); });
+  assert.equal(renders, rendersAfterChange, 'no extra re-render 50ms after people change');
+  assert.equal(await mounted.drawIfAsked(), false, 'no extra picture asked 50ms after people change');
 });
