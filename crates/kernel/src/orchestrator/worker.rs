@@ -947,6 +947,8 @@ where
         return Ok(Some(retry.unwrap_or(current)));
     }
     if status == "PASSED" && !aborted {
+        #[cfg(test)]
+        state.orchestrator.registry().wrap_ups.reach(super::wrap_up::At::Settled).await;
         let scope: Option<Vec<String>> =
             job.task["writeScope"].as_array().map(|w| w.iter().filter_map(Value::as_str).map(str::to_string).collect());
         let staged = match integration.stage(&ctx, &job.base, scope.as_deref(), super::readback::take_blobs(tid)).await {

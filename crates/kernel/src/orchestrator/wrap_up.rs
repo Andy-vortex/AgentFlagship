@@ -64,6 +64,8 @@ pub(crate) enum At {
     Claimed,
     /// A member's delivery was read, and it is about to be decided whether it still counts.
     HandedIn,
+    /// A member's delivery was settled as counting, and is about to be staged into the candidate.
+    Settled,
     /// Its candidate is there, and no run is at work.
     Forked,
     /// The run is stored as one at work, and nobody is asked yet.
