@@ -116,11 +116,11 @@ impl Leftover {
 
     /// When the folder is gone: whether the project has a registration of it still, or `Err` when that cannot be told.
     /// After a deletion that saw to it there is none.
-    pub(super) fn has_registration(&self) -> Result<bool, String> {
+    pub(super) fn has_registration(&self, data_dir: &Path) -> Result<bool, String> {
         if self.why == STRAY || self.state == State::Removed && !self.still_registered {
             return Ok(false);
         }
-        has_registration(&self.path, self.repository.as_deref(), self.registration.as_deref())
+        has_registration(&self.path, self.repository.as_deref(), self.registration.as_deref(), data_dir)
     }
 
     /// For [`super::leftovers::look`] and [`super::Worktrees::remove`]. The list knows since the last start only where it
@@ -190,6 +190,10 @@ impl List {
 
     pub fn path(&self) -> &Path {
         &self.0
+    }
+
+    pub(super) fn data_dir(&self) -> &Path {
+        self.0.parent().unwrap_or(Path::new("."))
     }
 
     /// `None`: there is none yet.
