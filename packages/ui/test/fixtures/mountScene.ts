@@ -42,6 +42,8 @@ export interface MountedScene {
   render: (element: ReactNode) => Promise<void>;
   /** The frames of `seconds`, `dt` apart. */
   play: (seconds: number, dt?: number) => Promise<void>;
+  /** Draws a frame of `dt` if somebody has asked for one (`invalidate`) since the last, as the page does while nothing moves. */
+  drawIfAsked: (dt?: number) => Promise<boolean>;
   /** What the hand does on the picture: a `wheel`, `pointerdown`, `pointermove` or `pointerup` with these fields. */
   send: (type: string, event: object) => Promise<void>;
   /** The picture gets another size. */
@@ -61,10 +63,20 @@ export async function mountScene(element: ReactNode, view: { width: number; heig
   let at = 0;
   let store!: ReturnType<typeof root.render>;
   const render = (e: ReactNode) => fiber.act(async () => { store = root.render(e); });
+  // Asked for before the scene is there, as `invalidate` is read by whoever is in it.
+  let asked = false;
+  await render(null);
+  if (!view.onDemand) store.setState({ invalidate: () => { asked = true; } });
   await render(element);
   if (view.hears) store.getState().events.connect?.(canvas as unknown as HTMLElement);
   return {
     render,
+    drawIfAsked: async (dt = 0.05) => {
+      if (!asked) return false;
+      asked = false;
+      await fiber.act(async () => { fiber.advance((at += dt), true); });
+      return true;
+    },
     play: async (seconds, dt = 0.05) => fiber.act(async () => {
       for (let t = 0; t < seconds - 1e-9; t += dt) fiber.advance((at += dt), true);
     }),

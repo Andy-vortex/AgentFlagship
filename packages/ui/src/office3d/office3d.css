@@ -913,6 +913,9 @@ button.o3d-card__growth:hover { color: var(--ao-text-primary); text-decoration: 
   font-size: var(--ao-fs-body);
   line-height: 1.5;
 }
+/* Over the panels, which leave no room beside them in a narrow view: the shop may still be open, on something else. */
+.o3d-notice--failed { top: auto; bottom: 64px; z-index: 25; }
+.o3d-notice__icon { display: inline-block; margin-right: var(--o3d-space-1); vertical-align: -2px; color: var(--o3d-wait); }
 /* Always there for screen readers to hear a change (so clipped away, never display or visibility), seen only with
    something to say. */
 .o3d-notice:not(:has(button)) { width: 1px; height: 1px; padding: 0; border: 0; overflow: hidden; clip-path: inset(50%); box-shadow: none; }

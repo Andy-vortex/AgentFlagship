@@ -25,7 +25,7 @@ import {
   PLACE_LABEL, cellLabel, drawnLook, isGearPlace, outfitLook, outfitResult, outfitSteps, toggleStep, wardrobeResults, wardrobeSets, wardrobeSlots, workCameText,
   type OwnedFilter, type PlacedChoice, type WardrobeChoice, type WardrobeSet,
 } from '../logic/wardrobe.ts';
-import { setLookPreview, type LookPreview } from '../hooks/useMemberProfile';
+import { setLookPreview, standsAtDesk, type LookPreview } from '../hooks/useMemberProfile';
 import { WardrobeArt } from './WardrobeArt';
 import { AidPicture, WardrobeGrid, WardrobeTabs, type TabInfo, type Tile, type WardrobeTab } from './WardrobeGrid';
 
@@ -44,6 +44,8 @@ export interface WardrobePanelProps {
   onLateResult?: (text: string) => void;
   /** Whether the page open is one of what stands at the desk (chair, screens, desk), not of what is worn; false when the panel goes. */
   onGearPage?: (gear: boolean) => void;
+  /** Told at once, where it is pressed, whether what is looked at next stands at the desk. */
+  onDress?: (atDesk: boolean) => void;
 }
 
 const OUTFIT_STORE: OutfitStore = {
@@ -75,7 +77,7 @@ function useOpener(panel: RefObject<HTMLElement | null>, returnTo: RefObject<HTM
   return useMemo(() => ({ get current() { return before.current?.isConnected ? before.current : returnTo.current; } }), [returnTo]);
 }
 
-export function WardrobePanel({ memberId, memberIds, onPickMember, onClose, returnTo, onOpenShop, workCame = false, onLateResult, onGearPage }: WardrobePanelProps) {
+export function WardrobePanel({ memberId, memberIds, onPickMember, onClose, returnTo, onOpenShop, workCame = false, onLateResult, onGearPage, onDress }: WardrobePanelProps) {
   const world = useWorldStore();
   const agents = useOfficeStore(s => s.agents);
   const panelRef = useRef<HTMLDivElement | null>(null);
@@ -108,7 +110,13 @@ export function WardrobePanel({ memberId, memberIds, onPickMember, onClose, retu
   // The connection to the kernel dropped: a try-on goes (it belongs to the world on screen, review fix 10).
   const connected = useOfficeStore(s => s.wsStatus === 'connected');
   // Among the chairs, screens and desks they stay where these stand, instead of coming to the mirror.
-  const gearPage = tab !== 'sets' && tab !== 'aid' && isGearPlace(tab);
+  const isGearPage = (page: WardrobeTab) => page !== 'sets' && page !== 'aid' && isGearPlace(page);
+  const gearPage = isGearPage(tab);
+  const dress = (page: WardrobeTab, on: Trying | null) => onDress?.(isGearPage(page) || (!!on && standsAtDesk([on.look].flat())));
+  const show = (next: Trying | null) => {
+    dress(tab, next);
+    setTrying(next);
+  };
   useEffect(() => { onGearPage?.(gearPage); }, [gearPage, onGearPage]);
   useEffect(() => () => onGearPage?.(false), [onGearPage]);
   if (!connected && trying) setTrying(null);
@@ -143,7 +151,7 @@ export function WardrobePanel({ memberId, memberIds, onPickMember, onClose, retu
 
   const run = async (place: WardrobeTab, key: string, done: string, act: () => Promise<{ ok: true } | { ok: false; error: WorldApiError }>, action: 'equipItem' | 'unequipItem' | 'updateMemberProfile') => {
     if (busy) return;
-    setTrying(null);
+    show(null);
     setBusy({ place, key });
     setMessage(null);
     const outcome = await act();
@@ -167,14 +175,14 @@ export function WardrobePanel({ memberId, memberIds, onPickMember, onClose, retu
     // Something this build can draw is in a place of the look (drawnLook), so the preview can show it.
     if (busy || !connected || !drawnLook(c.assetKey, slot)) return;
     setMessage(null);
-    setTrying(trying?.key === c.itemId ? null : { key: c.itemId, name: c.name, look: { agentId: memberId, place: slot, assetKey: c.assetKey }, missing: 1, set: false });
+    show(trying?.key === c.itemId ? null : { key: c.itemId, name: c.name, look: { agentId: memberId, place: slot, assetKey: c.assetKey }, missing: 1, set: false });
   };
 
   const tryOutfit = (set: WardrobeSet) => {
     const pieces = outfitLook(set);
     if (busy || !connected || pieces.length === 0) return;
     setMessage(null);
-    setTrying(trying?.key === set.id ? null : { key: set.id, name: set.name, look: pieces.map(p => ({ agentId: memberId, ...p })), missing: set.pieces.length - set.owned, set: true });
+    show(trying?.key === set.id ? null : { key: set.id, name: set.name, look: pieces.map(p => ({ agentId: memberId, ...p })), missing: set.pieces.length - set.owned, set: true });
   };
 
   // All of it or nothing (logic/outfitChange.ts); the result is said here, or by the office when the panel is gone.
@@ -183,7 +191,7 @@ export function WardrobePanel({ memberId, memberIds, onPickMember, onClose, retu
     const { equip, missing } = outfitSteps(set);
     const change = startOutfit(OUTFIT_STORE, memberId, set.id, equip, error => describeWorldFailure('equipItem', error).headline);
     if (!change) return;
-    setTrying(null);
+    show(null);
     setMessage(null);
     const end = await change.end;
     const result = outfitResult(name, set, end, equip.map(p => p.name), missing);
@@ -264,7 +272,7 @@ export function WardrobePanel({ memberId, memberIds, onPickMember, onClose, retu
     ...slots.map(s => ({ id: s.slot, label: s.label === '脸部饰品' ? '脸部' : s.label === '工位摆件' ? '摆件' : s.label, note: s.owned.length > 0 ? `已有 ${s.owned.length} 件` : '还没有买过', worn: !!s.equipped })),
     { id: 'aid', label: '辅具', worn: aid !== null },
   ];
-  const pickTab = (next: WardrobeTab) => { setTab(next); setQuery(''); };
+  const pickTab = (next: WardrobeTab) => { dress(next, trying); setTab(next); setQuery(''); };
   const goShop = onOpenShop ? () => onOpenShop(memberId) : undefined;
   const placeName = searching ? '找到的东西' : slot?.label ?? '';
   const tiles = searching || slot ? slotTiles() : [];
@@ -374,7 +382,7 @@ export function WardrobePanel({ memberId, memberIds, onPickMember, onClose, retu
           <p className="o3d-shop-flow__text">正在试穿{trying.set ? '整套' : ''}「{trying.name}」{trying.missing > 0 ? (trying.set ? `，其中 ${trying.missing} 件还没买` : '，还没买') : ''}。只是看看，不会保存。</p>
           <div className="o3d-row">
             {goShop && trying.missing > 0 && <button type="button" className="o3d-btn o3d-btn--primary" onClick={goShop}>{trying.set ? '去买还差的' : '去买这件'}</button>}
-            <button type="button" className="o3d-btn" onClick={() => setTrying(null)}>不试了</button>
+            <button type="button" className="o3d-btn" onClick={() => show(null)}>不试了</button>
           </div>
         </div>
       )}

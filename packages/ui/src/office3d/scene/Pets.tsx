@@ -7,7 +7,7 @@ import * as THREE from 'three';
 import { onStroke, strokePet } from '../logic/petStroke.ts';
 import type { Vec2 } from '../logic/layout.ts';
 import type { Rect } from '../logic/tags.ts';
-import { PET_REGISTRY, petAt, stepPets, strokesOfLovers, type PetDemo, type PetFloor, type PetGoal, type PetHome, type PetMotion, type PetPerson } from '../logic/pets.ts';
+import { PET_REGISTRY, petAt, petPlace, stepPets, strokesOfLovers, type PetDemo, type PetFloor, type PetGoal, type PetHome, type PetMotion, type PetPerson } from '../logic/pets.ts';
 import { FRAME_ORDER } from './frameOrder.ts';
 import { PetHerd } from './petHerd.ts';
 import { GLAD_SECONDS } from './petPose.ts';
@@ -25,6 +25,8 @@ export interface PetAnchor {
   visible: boolean;
   /** What no name tag may hang in front of (scene/petScreen.ts). */
   keepClear?: Rect;
+  /** Where in the room to look for it (logic/pets.ts petPlace). */
+  place?: ReturnType<typeof petPlace>;
 }
 
 export interface PetsProps {
@@ -139,6 +141,7 @@ export function Pets({ pets, goals, homes, floor, people, lovers, still, onHover
       spot.set(at.x, at.y + h + HEART_ROOM, at.z).project(camera);
       const anchor: PetAnchor = { id: p.id, x: ((spot.x + 1) / 2) * size.width, y: ((1 - spot.y) / 2) * size.height, visible: spot.z > -1 && spot.z < 1 && Math.abs(spot.x) < 1 && Math.abs(spot.y) < 1 };
       const goal = goals.get(p.id);
+      if (goal) anchor.place = petPlace(goal, at);
       if (anchor.visible && keepsClear(p.kind, goal, at, goal?.person ? live.get(goal.person) : undefined)) anchor.keepClear = petBox(p.kind, at, camera, size);
       anchors.push(anchor);
     }

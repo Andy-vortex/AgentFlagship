@@ -10,7 +10,7 @@ import * as THREE from 'three';
 import { NIGHT, NOON, openWholeOffice, type Drawn, type OfficeLook, type WholeOffice } from '../fixtures/wholeOffice.ts';
 import { whiteUsers } from '../../src/office3d/scene/materials.ts';
 import { initialQuality, isSimplest, nextQuality, type Quality } from '../../src/office3d/logic/quality.ts';
-import { DECOR_REGISTRY } from '../../src/office3d/logic/decor.ts';
+import { DECOR_REGISTRY, floorRoughness, type FloorDecor } from '../../src/office3d/logic/decor.ts';
 import { KINDS, TABLE } from './materialTable.ts';
 
 const DECOR = { floor: 'decor.floor-herringbone.honey', wall: 'decor.wall-bookshelf.oak', light: 'decor.light-lantern.paper', window: 'decor.window-view.snow' };
@@ -117,6 +117,17 @@ test('an office opened in the dark at night is set up like one that got there', 
   const office = await openWholeOffice({ ...LOOKS['night dark'], decor: DECOR });
   assertKinds(office, 'opened at night');
   assert.deepEqual(rowsOf(office), listed('night dark'));
+  await office.unmount();
+});
+
+test('every floor is as smooth by day as it is, and in the dark theme as rough as it takes for black clothes to part from it', async () => {
+  const office = await openWholeOffice({ full: false });
+  const roughness = () => office.drawn().filter(d => rowOf(d).startsWith('scene/Room.tsx Floor ')).map(d => d.material.roughness);
+  const floors: Array<FloorDecor | null> = [null, ...Object.values(DECOR_REGISTRY).filter((e): e is FloorDecor => e.slot === 'floor')];
+  for (const floor of floors) for (const dark of [false, true, false]) {
+    await office.show({ full: false, dark, decor: floor ? { floor: floor.key } : {} });
+    assert.deepEqual(roughness(), [floorRoughness(floor, dark ? 'dark' : 'light')], `${floor?.key ?? 'as built'}, ${dark ? 'dark' : 'light'}`);
+  }
   await office.unmount();
 });
 

@@ -7,7 +7,7 @@ import * as THREE from 'three';
 import { BOTTOM_COLORS, TOP_COLORS, isAssetKey } from '../../src/office3d/logic/appearance.ts';
 import { contrastRatio, hexToRgb, luminance, type Rgb } from '../../src/office3d/logic/contrast.ts';
 import {
-  DARK_FLOOR_MAX, DECOR_REGISTRY, DECOR_SLOTS, DEFAULT_DECOR, decorLight, decorOverride, fixtureGlow, floorGround, floorShades, lookupDecor, officeDecorOf,
+  DARK_FLOOR_MAX, DARK_FLOOR_ROUGHNESS, DECOR_REGISTRY, DECOR_SLOTS, DEFAULT_DECOR, decorLight, decorOverride, fixtureGlow, floorGround, floorRoughness, floorShades, lookupDecor, officeDecorOf,
   wallFaces, wallTint,
   type FloorDecor, type LightDecor, type WallDecor, type WindowScene,
 } from '../../src/office3d/logic/decor.ts';
@@ -321,6 +321,25 @@ test('D13: in the dark theme the sakura wall stays rose, the cream wall warm wit
   const [cr, cg, cb] = dark('decor.wall-paint.cream');
   assert.ok(cr > cg && cg > cb && cr - cg > 0.8 * (cg - cb), `a warm grey brown: ${[cr, cg, cb]}`);
   for (const w of walls.filter(x => !x.night)) assert.match(wallTint(w, 'dark'), /^#(..)\1\1$/, w.key);
+});
+
+test('SW-E-rim: in the dark theme no floor shines, by day each is as smooth as it is, and the pale ones are still known by their pattern', () => {
+  const raised: string[] = [];
+  for (const f of [null, ...floors]) {
+    const own = f?.roughness ?? 0.85, dark = floorRoughness(f, 'dark');
+    assert.equal(floorRoughness(f, 'light'), own, f?.key);
+    // Less than this, and black clothes had 2.0 to 2.9 on it in a browser, however dark it is painted (scripts/verify-office3d-outline.py).
+    assert.ok(dark >= 0.6, `${f?.key}: ${dark}`);
+    assert.ok(dark >= own, `${f?.key} shines more than by day`);
+    if (dark !== own) raised.push(f?.pattern ?? 'as built');
+  }
+  assert.ok(DARK_FLOOR_ROUGHNESS <= 0.65, 'rougher than the outline takes: tiles look like cloth');
+  assert.deepEqual(raised.sort(), ['checker', 'terrazzo', 'tiles']);
+  const l = (hex: string) => luminance(hexToRgb(hex)) + 0.05;
+  const [white, black] = floorShades(lookupDecor('decor.floor-checker.mono', 'floor')!, 'dark').tones.map(l);
+  assert.ok(white / black >= 1.6, `the squares of a checkered floor: ${(white / black).toFixed(2)}`);
+  const [ground, ...chips] = floorShades(lookupDecor('decor.floor-terrazzo.cream', 'floor')!, 'dark').tones.map(l);
+  for (const chip of chips) assert.ok(chip / ground >= 1.25, `a chip in the terrazzo: ${(chip / ground).toFixed(2)}`);
 });
 
 test('D14: in the dark theme white tiles show their grid and the grass its blades, wider apart than by day', () => {

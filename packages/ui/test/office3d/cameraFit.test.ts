@@ -154,7 +154,9 @@ test('somebody whose card is open comes to be dressed: the same person, but the 
   const read = (file: string) => readFileSync(new URL('../../src/office3d/scene/' + file, import.meta.url), 'utf8');
   const rig = read('CameraRig.tsx');
   assert.match(rig, /const focus = focusKey\(focusId, focusAt\);/);
-  assert.match(rig, /personPose\(focusAt, \{[\s\S]{0,400}'person'\);\s*\/\/ eslint-disable-next-line[^\n]*\s*\}, \[focus\]\);/);
+  assert.match(rig, /if \(focus && focusAt && focus !== was\.focus\) asked\.push\(\{ turn: focusTurn, go: held => goToPerson\(controls, held, focusAt\) \}\);/);
+  assert.match(rig, /personPose\(at, \{[\s\S]{0,400}'person'\);/);
+  assert.match(rig, /\}, \[focus, focusId, resetToken, seq\]\);/);
   const canvas = read('OfficeCanvas.tsx');
   assert.match(canvas, /const focusSpot = shown\?\.id === props\.selectedId \? shown\?\.spot : /);
   assert.match(canvas, /focusAt=\{focusSpot \? \{ x: focusSpot\.x, z: focusSpot\.z, dressed: shown\?\.id === props\.selectedId \} : null\}/);
