@@ -91,6 +91,7 @@ export type SettingsTab =
   | 'providers'
   | 'relays'
   | 'routing'
+  | 'localFolders'
   | 'dispatch'
   | 'insights'
   | 'bench'

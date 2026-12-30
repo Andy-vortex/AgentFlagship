@@ -13,6 +13,7 @@ import {
   Cpu,
   Download,
   FileUp,
+  Folder,
   Building2,
   Layers,
   MessageSquareText,
@@ -62,6 +63,8 @@ import { WorldSettingsTab } from './world/WorldSettingsTab';
 import { OrgSettingsTab } from './org/OrgSettingsTab';
 import { UpdateTab } from './UpdateTab';
 import { LeftoverCopies } from './LeftoverCopies';
+import { LocalFoldersTab } from './LocalFoldersTab';
+import { useLocalFolders } from '../localFolder';
 
 // ============================================================================
 // Tab 1: 模型与 API（大厂一键预设 + 渐进披露：卡片一览 + 按需展开表单）
@@ -1521,6 +1524,7 @@ const NAV_GROUPS: NavGroup[] = [
       { key: 'cli', label: UI_TERMS.settingsCli, icon: <Download className="w-3 h-3" /> },
       { key: 'providers', label: UI_TERMS.settingsProviders, icon: <Cpu className="w-3 h-3" /> },
       { key: 'routing', label: '模型调度', icon: <Route className="w-3 h-3" /> },
+      { key: 'localFolders', label: '本地文件夹', icon: <Folder className="w-3 h-3" /> },
     ],
   },
   {
@@ -1566,6 +1570,10 @@ const TAB_HEADER_META: Record<SettingsTab, { title: string; subtitle: string }> 
   routing: {
     title: '模型调度',
     subtitle: '主控用最强的模型拆解任务，子任务优先用免费或便宜的模型',
+  },
+  localFolders: {
+    title: '本地文件夹',
+    subtitle: '已登记的普通文件夹项目：查看同步状态、重新读取或移除内部副本（不碰你的原文件夹）',
   },
   skills: {
     title: '技能与扩展插件',
@@ -1617,6 +1625,7 @@ export const SettingsModal: React.FC = () => {
   const cliStore = useOfficeStore((s) => s.cliStore);
   const providers = useOfficeStore((s) => s.providers);
   const skills = useEnabledSkills();
+  const localFolderCount = useLocalFolders((s) => Object.keys(s.projects).length);
   const closeSettings = useOfficeStore((s) => s.closeSettings);
   const setSettingsTab = useOfficeStore((s) => s.setSettingsTab);
   const setThemeMode = useOfficeStore((s) => s.setThemeMode);
@@ -1629,9 +1638,10 @@ export const SettingsModal: React.FC = () => {
     return {
       cli: cliStore.length > 0 ? `${installedCli}/${cliStore.length}` : undefined,
       providers: providers.length > 0 ? String(providers.length) : undefined,
+      localFolders: localFolderCount > 0 ? String(localFolderCount) : undefined,
       skills: enabledSkills > 0 ? String(enabledSkills) : undefined,
     };
-  }, [cliStore, providers.length, skills]);
+  }, [cliStore, localFolderCount, providers.length, skills]);
 
   const headerMeta = TAB_HEADER_META[activeTab];
   const tabKeys = navGroups.flatMap((group) => group.items.map((item) => item.key));
@@ -1761,6 +1771,7 @@ export const SettingsModal: React.FC = () => {
                 {activeTab === 'providers' && <ProvidersTab />}
                 {activeTab === 'relays' && <LocalRelaysTab />}
                 {activeTab === 'routing' && <RoutingPolicyTab />}
+                {activeTab === 'localFolders' && <LocalFoldersTab />}
                 {activeTab === 'insights' && (
                   <React.Suspense fallback={<p role="status">正在打开项目实绩…</p>}>
                     <InsightsTab />

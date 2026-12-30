@@ -1211,6 +1211,175 @@ with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_
         assert not errors, errors
         print('PASS: title bar with names of 20 and 60 characters: a question, a failure and a success differ in words and icon')
         print(f'PASS: {len(states)} states of the panel in both themes at 1024 and 1440: no overflow, contrast, names, focus, Escape, no first, keys held down')
+
+        # L9B: Settings -> Local Folders tab and WriteBack receipt file groups + conflict review.
+        CONTRAST_REPORT = """el => {
+          const parse = c => { const m = c.match(/[\\d.]+/g).map(Number); return [m[0], m[1], m[2], m[3] ?? 1]; };
+          const over = (a, b) => a.slice(0, 3).map((v, i) => v * a[3] + b[i] * (1 - a[3]));
+          const lum = c => { const f = c.map(v => { v /= 255; return v <= .03928 ? v / 12.92 : ((v + .055) / 1.055) ** 2.4; }); return .2126 * f[0] + .7152 * f[1] + .0722 * f[2]; };
+          const bgOf = host => { const chain = []; for (let n = host; n; n = n.parentElement) chain.unshift(parse(getComputedStyle(n).backgroundColor)); return chain.reduce((b, c) => over(c, b), [255, 255, 255]); };
+          const ratioOf = (fg, bg) => { const [hi, lo] = [lum(fg), lum(bg)].sort((a, b) => b - a); return (hi + .05) / (lo + .05); };
+          let minText = 21, minIcon = 21;
+          const badText = [], badIcon = [];
+          const walk = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+          while (walk.nextNode()) {
+            const host = walk.currentNode.parentElement;
+            if (!walk.currentNode.data.trim() || !host.getClientRects().length || host.closest('.sr-only, :disabled')) continue;
+            const back = bgOf(host);
+            const r = ratioOf(over(parse(getComputedStyle(host).color), back), back);
+            if (r < minText) minText = r;
+            if (r < 4.5) badText.push(walk.currentNode.data.trim().slice(0, 20) + ' ' + r.toFixed(2));
+          }
+          for (const svg of el.querySelectorAll('svg')) {
+            if (!svg.getClientRects().length || svg.closest('.sr-only, :disabled')) continue;
+            const back = bgOf(svg);
+            const r = ratioOf(over(parse(getComputedStyle(svg).color), back), back);
+            if (r < minIcon) minIcon = r;
+            if (r < 3.0) badIcon.push(r.toFixed(2));
+          }
+          return { minText: Number(minText.toFixed(2)), minIcon: Number(minIcon.toFixed(2)), badText, badIcon };
+        }"""
+
+        # 1) Settings -> 本地文件夹
+        page.set_viewport_size({'width': 1280, 'height': 860})
+        page.unroute(re.compile('/api/local-projects/' + real['id']))
+        l9b_refreshes = []
+        l9b_removals = []
+        real_now = next(p for p in page.kernel_get(url + 'api/local-projects').json()['projects'] if p['path'] == str(large))
+        l9b_id = real_now['id']
+
+        def l9b_refresh_route(route):
+            l9b_refreshes.append(route.request.url)
+            return route.fulfill(json=dict(project=real_now))
+
+        def l9b_remove_route(route):
+            if route.request.method != 'DELETE':
+                return route.continue_()
+            l9b_removals.append(route.request.url)
+            return route.fulfill(status=409, json=refusal(dict(state='there', message=None)))
+
+        page.route(re.compile(f'/api/local-projects/{l9b_id}/refresh$'), l9b_refresh_route)
+        page.route(re.compile(f'/api/local-projects/{l9b_id}$'), l9b_remove_route)
+        page.keyboard.press('Control+,')
+        page.get_by_test_id('settings-tab-localFolders').click()
+        sf = page.get_by_test_id('settings-local-folders')
+        expect(sf).to_be_visible()
+        row = sf.locator(f'[data-testid="settings-local-folder-item"][data-project-id="{l9b_id}"]')
+        expect(row).to_be_visible()
+        expect(row.get_by_test_id('settings-local-path')).to_contain_text(large.name)
+        expect(row.get_by_test_id('settings-local-status')).to_contain_text('已就绪')
+        expect(row.get_by_test_id('settings-local-status').locator('svg')).to_have_count(1)
+        expect(row.get_by_test_id('settings-local-sync-time')).to_contain_text('上次同步：')
+        for theme in ('light', 'dark'):
+            page.evaluate("""t => { const d = document.documentElement; d.dataset.theme = t; d.classList.toggle('dark', t === 'dark'); }""", theme)
+            still()
+            cr = sf.evaluate(CONTRAST_REPORT)
+            assert not cr['badText'] and not cr['badIcon'], f'settings-local-folders {theme}: {cr}'
+            print(f'L9B CONTRAST settings-local-folders {theme}: minText={cr["minText"]} minIcon={cr["minIcon"]}')
+            page.screenshot(path=out / f'l9b-settings-local-folders-{theme}.png')
+        row.get_by_test_id('settings-local-refresh').click()
+        for _ in range(50):
+            if l9b_refreshes:
+                break
+            page.wait_for_timeout(50)
+        assert len(l9b_refreshes) == 1, l9b_refreshes
+        row.get_by_test_id('settings-local-remove').click()
+        rm_dlg = page.get_by_test_id('settings-local-remove-dialog')
+        expect(rm_dlg).to_be_visible()
+        expect(rm_dlg).to_contain_text('不碰用户自己的文件夹')
+        expect(rm_dlg).to_contain_text(branch['text'])
+        expect(page.get_by_test_id('settings-local-keep')).to_be_focused()
+        for theme in ('light', 'dark'):
+            page.evaluate("""t => { const d = document.documentElement; d.dataset.theme = t; d.classList.toggle('dark', t === 'dark'); }""", theme)
+            still()
+            cr = rm_dlg.evaluate(CONTRAST_REPORT)
+            assert not cr['badText'] and not cr['badIcon'], f'settings-remove-dialog {theme}: {cr}'
+        page.screenshot(path=out / 'l9b-settings-remove-dialog-dark.png')
+        page.get_by_test_id('settings-local-keep').click()
+        expect(rm_dlg).to_have_count(0)
+        assert all('seen=' not in u for u in l9b_removals), l9b_removals
+        page.keyboard.press('Escape')
+        page.unroute(re.compile(f'/api/local-projects/{l9b_id}/refresh$'))
+        page.unroute(re.compile(f'/api/local-projects/{l9b_id}$'))
+        print('PASS: L9B Settings local folders tab (path, status shape+text, sync time, refresh, L13b removal confirm)')
+
+        # 2) DeliveryBoard WriteBack file groups + conflict review
+        sessions_now = page.kernel_get(url + 'api/sessions').json()['sessions']
+        small_session = next(s for s in sessions_now if s['workspacePath'] == str(small))
+        l9b_wb_written = dict(
+            id='wb-l9b-1',
+            state='written',
+            at=1798000000000,
+            message='已写回你的文件夹：改了 6 个文件、新建 1 个、删除 1 个。',
+            files=[dict(path=f'src/file-{i}.ts', kind='added' if i == 1 else 'deleted' if i == 8 else 'modified') for i in range(1, 9)],
+            fileCount=8,
+            userChangedElsewhere=['notes/mine.md'],
+            kept=['docs/odd\u202ename.txt'],
+            busy=['locked.xlsx'],
+            notRestored=[],
+            rescued=[stored + '\\history\\wb-l9b-1\\old.txt'],
+        )
+        l9b_wb_conflict = dict(
+            id='wb-l9b-2',
+            state='conflict',
+            at=1798000000000,
+            message='没有写回，你的文件夹保持原样。',
+            conflicts=[
+                dict(path='a.txt', text='你也改了它'),
+                dict(path='b.txt', text='你已经把它删掉或改名了'),
+            ],
+            canOverwrite=True,
+        )
+        l9b_deliveries = [
+            dict(
+                sessionId=small_session['id'], runId='run-l9b-written', revision=1, reason='MERGED',
+                execution='returned', review='passed', integration='merged', completed=1, total=1,
+                authorized=[], verified=[], canCheck=False, attention=False, targetKind='localFolder',
+                writeBack=l9b_wb_written,
+            ),
+            dict(
+                sessionId=small_session['id'], runId='run-l9b-conflict', revision=2, reason='AWAITING_MERGE',
+                execution='returned', review='passed', integration='pending', completed=1, total=1,
+                authorized=[], verified=[], canCheck=False, attention=True, targetKind='localFolder',
+                writeBack=l9b_wb_conflict,
+            ),
+        ]
+        l9b_recoveries = [
+            dict(
+                sessionId=small_session['id'], workspace=str(small), runId='run-l9b-conflict',
+                goal='冲突演示', phase='REVIEWED', revision=2, expectedSha='a' * 40,
+                reason='写回遇到冲突', tasks=[], actions=['overwrite', 'end'],
+                targetKind='localFolder', writeBack=l9b_wb_conflict, shown='shown-digest-1',
+            ),
+        ]
+        page.route(re.compile(f'/api/sessions/{re.escape(small_session["id"])}/recoveries$'),
+                   lambda route: route.fulfill(json=dict(recoveries=l9b_recoveries, deliveries=l9b_deliveries)))
+        tab(git).click()
+        tab(small).click()
+        wb_groups = page.get_by_test_id('wb-file-groups').first
+        expect(wb_groups).to_be_visible()
+        for key in ('files', 'elsewhere', 'kept', 'busy', 'rescued'):
+            expect(wb_groups.get_by_test_id(f'wb-group-{key}')).to_be_visible()
+        expect(wb_groups.get_by_test_id('wb-group-notRestored')).to_have_count(0)
+        icon_shapes = [wb_groups.get_by_test_id(f'wb-group-{k}').locator('svg').first.inner_html() for k in ('files', 'elsewhere', 'kept', 'busy', 'rescued')]
+        assert len(set(icon_shapes)) == 5, 'group icons must have distinct shapes'
+        expect(wb_groups.get_by_test_id('wb-group-files')).to_contain_text('src/file-5.ts')
+        expect(wb_groups.get_by_test_id('wb-group-files')).not_to_contain_text('src/file-6.ts')
+        expect(wb_groups.get_by_test_id('wb-group-expand-files')).to_contain_text('还有 3 个')
+        wb_groups.get_by_test_id('wb-group-expand-files').click()
+        expect(wb_groups.get_by_test_id('wb-group-files')).to_contain_text('src/file-8.ts')
+        expect(wb_groups.get_by_test_id('wb-group-kept')).to_contain_text('docs/odd\\u202Ename.txt')
+        assert wb_groups.evaluate('e => e.scrollWidth <= e.clientWidth + 1'), 'wb-file-groups overflows horizontally'
+        for theme in ('light', 'dark'):
+            page.evaluate("""t => { const d = document.documentElement; d.dataset.theme = t; d.classList.toggle('dark', t === 'dark'); }""", theme)
+            still()
+            cr = wb_groups.evaluate(CONTRAST_REPORT)
+            assert not cr['badText'] and not cr['badIcon'], f'wb-file-groups {theme}: {cr}'
+            print(f'L9B CONTRAST wb-file-groups {theme}: minText={cr["minText"]} minIcon={cr["minIcon"]}')
+            wb_groups.screenshot(path=out / f'l9b-writeback-groups-{theme}.png')
+        page.unroute(re.compile(f'/api/sessions/{re.escape(small_session["id"])}/recoveries$'))
+        assert not errors, errors
+        print('PASS: L9B WriteBack receipt file groups, folding, safe names, and contrast')
         page.close()
     finally:
         proc.stdin.close()
