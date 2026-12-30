@@ -44,7 +44,7 @@ Importing an organization (settings, 组织架构): what the yes is bound to. In
 """
 import json, os, re, shutil, socket, sqlite3, subprocess, sys, tempfile
 from pathlib import Path
-from browser_session import STOP_ON_STDIN, connect, stop_fixture
+from browser_session import STOP_ON_STDIN, connect, press_agrees, press_agrees_key, stop_fixture
 from playwright.sync_api import expect, sync_playwright
 
 root = Path(__file__).resolve().parents[1]
@@ -894,12 +894,7 @@ with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_
             held.emulate_media(color_scheme='light')
             expect(held.locator('html')).to_have_css('color-scheme', 'light')
 
-        def press_confirm(target_page, button):
-            """Presses an agreesTo confirm button as a user would: after SEEN, with real pointer movement onto the button."""
-            target_page.mouse.move(3, 3)
-            target_page.wait_for_timeout(650)
-            button.hover()
-            button.click()
+        press_confirm = press_agrees
 
         ask, yes, back = at('org-enforce-dialog'), at('org-enforce-confirm'), at('org-enforce-cancel')
         at('org-enforce-toggle').click()
@@ -966,13 +961,7 @@ with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_
             expect(at('org-ack-' + code)).not_to_be_checked()
             at('org-ack-' + code).check()
         assert not any(held.evaluate('window.__puts')[first:]), 'something was accepted before the yes'
-        held.wait_for_timeout(650)
-        for _ in range(10):
-            if yes.evaluate('e => e === document.activeElement'):
-                break
-            held.keyboard.press('Tab')
-        expect(yes).to_be_focused()
-        held.keyboard.press('Enter')
+        press_agrees_key(held, yes)
         expect(ask).to_have_count(0)
         expect(at('org-save-bar')).to_contain_text('已保存')
         sent_acks = [ack for ack in held.evaluate('window.__puts')[first:] if ack]

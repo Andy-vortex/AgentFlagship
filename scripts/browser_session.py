@@ -1,9 +1,11 @@
 """Pair only with the isolated in-memory browser fixture, never an installed app."""
 import os
+import re
 import subprocess
 import time
 from pathlib import Path
 from urllib.parse import urlsplit
+from playwright.sync_api import expect
 
 # Pass to scripts/delivery-fixture.mts after <port> <scenario>, and start it with stdin=subprocess.PIPE: closing
 # its input then stops the fixture kernel through its own shutdown, on every platform (stop_fixture).
@@ -112,3 +114,171 @@ def connect(page, folder):
         assert url.startswith('http://' + origin.netloc + '/api/')
         return page.request.put(url, headers={'Authorization': 'Bearer ' + token}, data=body, max_redirects=0)
     page.kernel_put = change
+
+
+def _press_origin_seen_ms():
+    """Reads SEEN from packages/ui/src/components/pressOrigin.ts instead of duplicating the number."""
+    src = (Path(__file__).resolve().parents[1] / 'packages/ui/src/components/pressOrigin.ts').read_text(encoding='utf-8')
+    match = re.search(r'export\s+const\s+SEEN\s*=\s*(\d+)\s*;', src)
+    assert match, 'SEEN constant not found in packages/ui/src/components/pressOrigin.ts'
+    return int(match.group(1))
+
+
+_PRESS_READY_TRACKER = """(el, seenMs) => {
+  const prev = window.__afPressReady;
+  if (prev) prev.stop();
+  const NAMED = '[data-focus-place], [aria-label], [aria-labelledby], dialog';
+  const placeOf = (btn) => {
+    const from = btn.closest('fieldset[disabled]') ?? btn;
+    return btn.closest('[data-focus-place]') ?? from.parentElement?.closest(NAMED) ?? null;
+  };
+  const wordsIn = (root) =>
+    [...root.querySelectorAll('[data-seen-count]')].reduce((t, c) => t.replace(c.textContent ?? '', ''), root.textContent ?? '');
+  const isOpen = (btn, place, box) =>
+    [box.left + 3, box.left + box.width / 2, box.right - 3].some((x) => {
+      const hit = document.elementFromPoint(x, box.top + box.height / 2);
+      return !!hit && (btn.contains(hit) || (hit.contains(btn) && !!place?.contains(hit)));
+    });
+  const textInSight = (text) => {
+    if (!text) return { beginning: false, any: false };
+    const box = text.getBoundingClientRect();
+    const row = (y) => [box.left + 12, box.left + box.width / 2, box.right - 12].map((x) => {
+      const hit = document.elementFromPoint(x, y);
+      return !!hit && text.contains(hit);
+    });
+    const first = row(box.top + 12), third = row(Math.min(box.top + 48, box.bottom - 12)), end = row(box.bottom - 12);
+    return { beginning: [...first, ...third].every(Boolean), any: [...first, ...end].some(Boolean) };
+  };
+
+  const state = { ready: false, frames: 0, stableSince: null, seenMs, changes: [], stopped: false, raf: 0, obs: null, stop: () => {} };
+  const note = (what) => {
+    const at = Math.round(performance.now());
+    state.changes.push({ at, what });
+    if (state.changes.length > 12) state.changes.shift();
+    state.frames = 0;
+    state.stableSince = null;
+  };
+  const stop = () => {
+    state.stopped = true;
+    if (state.raf) cancelAnimationFrame(state.raf);
+    state.raf = 0;
+    state.obs?.disconnect();
+    state.obs = null;
+  };
+  state.stop = stop;
+  window.__afPressReady = state;
+
+  const place = placeOf(el);
+  const obs = new MutationObserver((records) => {
+    const relevant = records.filter((r) => {
+      const node = r.target instanceof Element ? r.target : r.target.parentElement;
+      return !node?.closest('[data-seen-count]');
+    });
+    if (!relevant.length) return;
+    const first = relevant[0];
+    note(`mutation:${first.type}${first.attributeName ? ':' + first.attributeName : ''}`);
+  });
+  obs.observe(place ?? el, { subtree: true, childList: true, characterData: true, attributes: true });
+  state.obs = obs;
+
+  let was = null;
+  const tick = () => {
+    if (state.stopped) return;
+    const now = performance.now();
+    const curPlace = placeOf(el);
+    const name = el.getAttribute('data-agrees-to');
+    const disabled = !!el.disabled || !!el.closest('[inert], fieldset[disabled]');
+    const front = document.hasFocus() && document.visibilityState !== 'hidden';
+    if (!el.isConnected || name === null || disabled || !front) {
+      note(!el.isConnected ? 'disconnected' : name === null ? 'no-agrees-to' : disabled ? 'disabled-or-inert' : 'not-in-front');
+      was = null;
+      state.raf = requestAnimationFrame(tick);
+      return;
+    }
+    const box = el.getBoundingClientRect();
+    const around = curPlace?.getBoundingClientRect() ?? box;
+    const at = [box.left, box.top, box.width, box.height, el.offsetWidth, el.offsetHeight, around.left, around.top, around.width, around.height];
+    const text = wordsIn(curPlace ?? el);
+    const open = isOpen(el, curPlace, box);
+    const readsFirst = el.hasAttribute('data-agrees-read');
+    const toRead = readsFirst ? curPlace?.querySelector('[data-agreed-text]') ?? null : null;
+    const words = toRead?.textContent ?? '';
+    const sight = readsFirst ? textInSight(toRead) : { beginning: true, any: true };
+
+    if (!open || !sight.any || !sight.beginning) {
+      note(!open ? 'covered-or-offscreen' : 'agreed-text-not-in-sight');
+      was = null;
+      state.raf = requestAnimationFrame(tick);
+      return;
+    }
+    if (!was) {
+      was = { name, text, at, words };
+      state.frames = 1;
+    } else {
+      // Exact equality (no sub-pixel creep) so an ease-out tail cannot later cross pressOrigin.ts's >1px threshold against its own earlier anchor.
+      const moved = at.some((n, i) => n !== was.at[i]);
+      if (was.name !== name || was.text !== text || was.words !== words || moved) {
+        const diff = was.name !== name ? 'name' : was.text !== text ? 'text' : was.words !== words ? 'agreed-text' : 'rect';
+        note(`changed:${diff}`);
+        was = { name, text, at, words };
+        state.frames = 1;
+      } else {
+        state.frames += 1;
+      }
+    }
+    // pressOrigin.ts sets sight.since on its 2nd drawn unchanged frame; waiting for 3 unchanged frames guarantees our stableSince >= sight.since.
+    if (state.frames >= 3) {
+      if (state.stableSince === null) state.stableSince = now;
+      if (now - state.stableSince >= seenMs) {
+        state.ready = true;
+        stop();
+        return;
+      }
+    }
+    state.raf = requestAnimationFrame(tick);
+  };
+  state.raf = requestAnimationFrame(tick);
+}"""
+
+
+def wait_press_ready(page, button):
+    """Waits inside the page (MutationObserver + rAF + performance.now) until an agreesTo button has been
+    visible, unobstructed, enabled, in-front and unchanged for pressOrigin.ts's SEEN duration."""
+    seen_ms = _press_origin_seen_ms()
+    expect(button).to_be_visible()
+    expect(button).to_be_enabled()
+    button.evaluate(_PRESS_READY_TRACKER, seen_ms)
+    try:
+        page.wait_for_function("() => window.__afPressReady?.ready === true")
+    except Exception as err:
+        diag = page.evaluate("""() => {
+          const s = window.__afPressReady;
+          return s ? { frames: s.frames, stableSince: s.stableSince, now: Math.round(performance.now()), seenMs: s.seenMs, changes: s.changes } : null;
+        }""")
+        raise AssertionError(f'agreesTo button not stable for {seen_ms} ms: {diag}') from err
+    finally:
+        page.evaluate("() => { window.__afPressReady?.stop(); delete window.__afPressReady; }")
+
+
+def press_agrees(page, button):
+    """Presses an agreesTo button with real pointer movement after the page itself measures SEEN ms of stability."""
+    expect(button).to_be_visible()
+    expect(button).to_be_enabled()
+    page.mouse.move(3, 3)
+    wait_press_ready(page, button)
+    button.hover()
+    button.click()
+
+
+def press_agrees_key(page, button, key='Enter'):
+    """Focuses an agreesTo button via Tab and presses `key` after the page itself measures SEEN ms of stability."""
+    expect(button).to_be_visible()
+    expect(button).to_be_enabled()
+    for _ in range(10):
+        if button.evaluate('e => e === document.activeElement'):
+            break
+        page.keyboard.press('Tab')
+    expect(button).to_be_focused()
+    wait_press_ready(page, button)
+    expect(button).to_be_focused()
+    page.keyboard.press(key)
