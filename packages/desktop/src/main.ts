@@ -13,7 +13,7 @@ import {
 } from 'electron';
 import { KernelProcessManager, type KernelStartResult } from './kernel-manager';
 import { KernelRestarter, MANUAL_RETRY_REASON, type KernelRestartStatus } from './kernel-restart';
-import { isMainWindowSender } from './ipc-sender';
+import { isExternalWebUrl, isMainWindowSender, mainWindowIpc } from './ipc-sender';
 import { appendDesktopLog, getDesktopLogDir, type DesktopLogLevel } from './logger';
 import { guardNavigation, guardPermissions } from './web-guards';
 import type { DesktopMenuAction } from './preload';
@@ -325,7 +325,7 @@ function createMainWindow(urlToLoad: string): BrowserWindow {
   // preview frame on its host page (web-guards.ts).
   guardNavigation(win.webContents, () => targetUrl);
   win.webContents.setWindowOpenHandler(({ url }) => {
-    if (/^https?:\/\//i.test(url)) {
+    if (isExternalWebUrl(url)) {
       void shell.openExternal(url);
     }
     return { action: 'deny' };
@@ -395,28 +395,19 @@ function createMainWindow(urlToLoad: string): BrowserWindow {
 }
 
 function registerIpcHandlers(): void {
-  ipcMain.handle('desktop:kernel-session', event => {
-    if (!isMainWindowSender(event, mainWindow?.webContents, targetUrl)) {
-      throw new Error('仅允许主窗口连接内核');
-    }
-    return kernelManager.getSessionToken();
-  });
-  ipcMain.handle('desktop:kernel-notice', event => {
-    if (!isMainWindowSender(event, mainWindow?.webContents, targetUrl)) return null;
+  const handle = mainWindowIpc(ipcMain, (event) => isMainWindowSender(event, mainWindow?.webContents, targetUrl));
+
+  handle('desktop:kernel-session', '连接内核', () => kernelManager.getSessionToken());
+  handle('desktop:kernel-notice', '读取后台服务的提示', () => {
     const notice = pendingKernelNotice;
     pendingKernelNotice = null;
     return notice;
   });
   // 只能触发“放弃后再试一次”；内核在运行或正在重启时什么也不做（见 KernelRestarter.retry）。
-  ipcMain.handle('desktop:kernel-retry', event => {
-    if (!isMainWindowSender(event, mainWindow?.webContents, targetUrl)) {
-      throw new Error('仅允许主窗口重新启动后台服务');
-    }
-    return requestKernelRetry('状态条');
-  });
-  ipcMain.handle('desktop:get-app-version', () => app.getVersion());
+  handle('desktop:kernel-retry', '重新启动后台服务', () => requestKernelRetry('状态条'));
+  handle('desktop:get-app-version', '读取应用版本', () => app.getVersion());
 
-  ipcMain.handle('desktop:select-workspace', async () => {
+  handle('desktop:select-workspace', '选择项目文件夹', async () => {
     const owner = mainWindow && !mainWindow.isDestroyed() ? mainWindow : undefined;
     const result = owner
       ? await dialog.showOpenDialog(owner, {
@@ -435,8 +426,8 @@ function registerIpcHandlers(): void {
     return result.filePaths[0];
   });
 
-  ipcMain.handle('desktop:open-external', async (_event, rawUrl: string) => {
-    if (typeof rawUrl === 'string' && /^https?:\/\//i.test(rawUrl)) {
+  handle('desktop:open-external', '打开外部链接', async (rawUrl) => {
+    if (isExternalWebUrl(rawUrl)) {
       await shell.openExternal(rawUrl);
     }
   });

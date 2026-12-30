@@ -22,9 +22,17 @@ export interface RecoverySlice {
   confirmRecovery: (preview: RecoveryPreview, action: RecoveryAction, agentId?: string) => Promise<void>;
 }
 
+/**
+ * Whether the receipts are read at all: until then that none waits for the user is not known, and is not to look so. `asked`:
+ * the kernel is about it; `unread`: it did not tell. Without the kernel everything is from before, and says so itself.
+ */
+export const receiptsUnread = (s: OfficeStoreState): 'asked' | 'unread' | undefined =>
+  s.wsStatus !== 'connected' || s.recoveriesKnown ? undefined : s.recoveryError ? 'unread' : 'asked';
+
 /** What the card told of this action: the digest of the member chosen, or of the preview. */
 export function shownFor(preview: RecoveryPreview, action: RecoveryAction, agentId?: string): { shown?: string } {
   const shown = action === 'reassign' ? preview.suggestion?.alternatives.find(a => a.id === agentId)?.shown
+    : action === 'resume' && preview.continues ? preview.continues.shown
     : action === 'publish' || action === 'overwrite' || action === 'resume' ? preview.shown : undefined;
   return shown ? { shown } : {};
 }

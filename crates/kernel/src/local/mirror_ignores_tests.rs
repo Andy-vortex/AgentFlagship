@@ -111,6 +111,48 @@ async fn no_global_ignore_list_reaches_the_copy() {
     each_place("helper_entry", "ignore", "excludesFile", "*.log\n");
 }
 
+/// As `helper_entry`: something only the copy has, with a name that list hides.
+#[tokio::test]
+async fn aside_entry() {
+    let Some(dir) = std::env::var_os(HELPER_DIR) else { return };
+    let dir = PathBuf::from(dir);
+    let user = dir.join("user");
+    put(&user.join("a.txt"), b"a");
+    put(&user.join("mine.log"), b"mine");
+    let area = Area::new(&dir.join("data").join("p1"), &user).unwrap();
+    import_plain(&area).await.unwrap();
+    let (mirror, head) = (area.mirror(), ask(&area.mirror(), &["rev-parse", "HEAD"]).await);
+    let kept = || {
+        let all =
+            fs::read_dir(area.base().join(aside::SET_ASIDE)).map(|all| all.map(|one| one.unwrap().path().join("sub/left.log")).collect());
+        all.unwrap_or_else(|_| Vec::new()).iter().map(|file: &PathBuf| fs::read(file).unwrap()).collect::<Vec<_>>()
+    };
+    // By a restore alone, where nobody has given the copy a list of its own yet, and by a sync.
+    as_before(&area).await;
+    for many in 1..=2 {
+        put(&mirror.join("sub/left.log"), b"only here");
+        assert_eq!(new_files(&mirror).await, Vec::<String>::new(), "the global list does not hide it");
+        if many == 1 {
+            restore(&area, &mirror, "HEAD").await.unwrap();
+        } else {
+            put(&user.join("late.log"), b"late");
+            assert!(sync_plain(&area).await.unwrap().committed);
+            assert_own_list(&area).await;
+        }
+        assert!(!mirror.join("sub/left.log").exists());
+        assert_eq!(kept(), vec![b"only here".to_vec(); many]);
+    }
+    // The copy itself is as ever: what the user has is in it, whatever its name.
+    assert_eq!(ask(&mirror, &["ls-files"]).await, "a.txt\nlate.log\nmine.log");
+    assert_ne!(ask(&mirror, &["rev-parse", "HEAD"]).await, head);
+}
+
+// Both at once: the user's own list does not reach the copy, and what it hides there is not cleared without a word.
+#[tokio::test]
+async fn what_a_global_ignore_list_hides_is_put_aside_too() {
+    each_place("aside_entry", "ignore", "excludesFile", "*.log\n");
+}
+
 /// What two members' edits of the same line of `file` come to in `dir`: whether git says they conflict.
 async fn conflicts(dir: &Path, file: &str) -> bool {
     const WHO: [&str; 6] = ["-c", "user.name=T", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false"];

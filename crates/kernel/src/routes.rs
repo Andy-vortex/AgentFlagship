@@ -19,10 +19,13 @@ use crate::orchestrator::{skill_use, unattended};
 use crate::org::effective::Applied;
 use crate::org::supervise;
 use crate::server::{JSON_BODY_LIMIT, PROTOCOL_VERSION, Shared, json_response, parse_json, read_body, to_the_end};
+use crate::worktree::{Worktrees, deleting};
 use crate::{history, logging, repo, uploads, util};
 
 pub mod confirmed;
 mod memories;
+
+use confirmed::Confirmed;
 
 type Q = Query<HashMap<String, String>>;
 
@@ -217,18 +220,34 @@ fn checked_title(raw: &str) -> ApiResult<String> {
     repo::check_session_title(raw).map_err(|message| ApiError::bad_request(message, "INVALID_SESSION"))
 }
 
-async fn get_session(State(state): State<Shared>, Path(id): Path<String>, Query(query): Q) -> ApiResult<Response> {
+pub(crate) async fn get_session(State(state): State<Shared>, Path(id): Path<String>, Query(query): Q) -> ApiResult<Response> {
     let windowed = query.get("timeline").is_some_and(|t| t == "1");
-    let mut detail = state
+    let sid = id.clone();
+    let found = state
         .db
         .call(move |conn| {
             let cursor = repo::Cursor::default();
-            repo::session_detail(conn, &id, windowed.then_some(&cursor))
+            repo::session_detail(conn, &sid, windowed.then_some(&cursor))
         })
-        .await?
-        .ok_or_else(ApiError::session_not_found)?;
+        .await?;
+    let Some(mut detail) = found else { return not_there(&state, id).await };
     crate::orchestrator::exit_confirm::overlay_session(&state, &mut detail);
-    ok(json!({ "session": detail }))
+    // Whoever deleted it and did not get the answer must not be told that it was not deleted.
+    ok(json!({ "session": detail, "deleting": state.orchestrator.registry().being_deleted(&id) }))
+}
+
+/// The conversation is not there (any more). Whoever deleted it and did not get the answer is told here what of its
+/// members is there still; `leftUnsure` says why that may not be all.
+async fn not_there(state: &Shared, id: String) -> ApiResult<Response> {
+    let worktrees = Worktrees::new(&state.data_dir);
+    let looked = tokio::task::spawn_blocking(move || worktrees.left_of(&id)).await;
+    let (left, unsure) = looked.unwrap_or_else(|e| (Vec::new(), Some(e.to_string())));
+    let gone = ApiError::session_not_found();
+    let mut body = json!({ "error": gone.message, "code": gone.code, "left": left });
+    if let Some(why) = unsure {
+        body["leftUnsure"] = json!(why);
+    }
+    Ok(json_response(StatusCode::NOT_FOUND, body))
 }
 
 #[derive(Deserialize)]
@@ -282,45 +301,141 @@ async fn update_session(State(state): State<Shared>, Path(id): Path<String>, hea
     ok(json!({ "session": updated }))
 }
 
-async fn delete_session(State(state): State<Shared>, Path(id): Path<String>) -> ApiResult<Response> {
-    let (st, target) = (state.clone(), id.clone());
-    let (deleted, waited) = state
+/// Goes at once and for good, with the work trees of its members; the window waits before it asks for this. Refused
+/// while a member is at work, while an undo of a write-back in it is not over, and when a work tree has something
+/// nothing else has: that is told, and it takes the digest of what was told (`?discard=`) to delete it. The work trees
+/// go first, one by one: when one that should go does not, the conversation stays too, and the answer says which it was
+/// and what is gone. One request at a time: whoever asks meanwhile is told that it is being deleted, not what is there
+/// still.
+pub(crate) async fn delete_session(State(state): State<Shared>, Path(id): Path<String>, Query(query): Q) -> ApiResult<Response> {
+    let sid = id.clone();
+    let threads = state
         .db
         .call(move |conn| {
-            let waited = unattended::named(conn, Some(&target))?;
-            let deleted = repo::delete_session(conn, &target)?;
-            if deleted {
-                // The due sentences that waited in it are gone with it, and nobody waits with them any more.
-                unattended::stand(&st, conn, &waited);
-                repo::forget_draft(conn, &target)?;
-            }
-            Ok((deleted, waited))
+            crate::local::work::free_to_delete(conn, &sid)?;
+            repo::get_session(conn, &sid)?.map(|_| repo::members_of(conn, &sid)).transpose()
         })
         .await?;
-    if !deleted {
-        return Err(ApiError::session_not_found());
+    let threads = threads.ok_or_else(ApiError::session_not_found)?;
+    let Some(alone) = state.orchestrator.registry().begin_deleting(&id) else {
+        return Err(ApiError::conflict("这段对话正在删，上一次还没有做完", Some("SESSION_BEING_DELETED")));
+    };
+    nobody_at_work(&state, &id)?;
+    let worktrees = Worktrees::new(&state.data_dir);
+    let blind = |why: String| {
+        let dir = worktrees.base().join(&id);
+        logging::warn("WORKTREE", "对话没有删，成员的文件夹看不了", json!({ "path": dir.to_string_lossy(), "why": why }));
+        ApiError::conflict(deleting::cannot_tell(&dir, &why), Some("SESSION_FOLDERS_STAY"))
+    };
+    let left = worktrees.left_by(&id).await.map_err(blind)?;
+    let (seen, discard) = (deleting::seen(&left), query.get("discard"));
+    if left.iter().any(|l| l.asks()) && discard != Some(&seen) {
+        return Ok(json_response(StatusCode::CONFLICT, has_work(&left, &threads, &seen, discard.is_some())));
     }
-    if let Some(one) = waited.into_iter().next() {
-        // It is deleted, told or not: its files go as well.
-        let _ = state.announce_agents(Some(one)).await;
-    }
-    if !id.is_empty() && !id.contains('/') && !id.contains('\\') && !id.contains("..") {
-        let dir = state.data_dir.join("uploads").join(&id);
-        let worktrees = crate::worktree::Worktrees::new(&state.data_dir);
-        let session = id.clone();
-        // The user asked for this one to be deleted, with all that is in it.
-        let yes = confirmed::Confirmed::to_whatever_is_there();
-        // What stays is in the log.
-        tokio::spawn(async move { worktrees.cleanup_session(&session, &yes).await });
-        tokio::spawn(async move {
-            if let Err(error) = tokio::fs::remove_dir_all(&dir).await
-                && error.kind() != std::io::ErrorKind::NotFound
-            {
-                logging::warn("HTTP", "删除会话附件目录失败", json!({ "error": error.to_string() }));
+    let mut stays = deleting::still_there(&left);
+    // The user said yes just now: to what was seen in each folder, and to nothing else.
+    let yes = |l: deleting::Left| {
+        let yes = if let deleting::Fate::Seen(seen) = &l.fate { Confirmed::to_what_was_seen(seen) } else { None };
+        (l, yes)
+    };
+    let agreed: Vec<_> = left.into_iter().map(yes).collect();
+    to_the_end(async move {
+        let _alone = alone;
+        // One may have begun while the folders were looked through.
+        nobody_at_work(&state, &id)?;
+        let sid = id.clone();
+        state.db.call(move |conn| crate::local::work::free_to_delete(conn, &sid)).await?;
+        let given = worktrees.give_up(&id, &agreed).await;
+        if let Some(why) = given.refusal() {
+            return Err(ApiError::conflict(why, Some("SESSION_FOLDERS_STAY")));
+        }
+        stays.extend(given.stays(worktrees.list_of_leftovers().path()));
+        // A run may have begun meanwhile.
+        nobody_at_work(&state, &id).map_err(|mut busy| {
+            if !given.gone.is_empty() {
+                busy.message.push_str(&format!("；但有 {} 个成员的工作文件夹在这之前已经删掉了", given.gone.len()));
             }
-        });
+            busy
+        })?;
+        let (st, target) = (state.clone(), id.clone());
+        let gone_count = given.gone.len();
+        let (deleted, waited) = state
+            .db
+            .call(move |conn| {
+                let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+                crate::local::work::free_to_delete(&tx, &target).map_err(|mut open| {
+                    if gone_count > 0 {
+                        open.message.push_str(&format!("；但有 {gone_count} 个成员的工作文件夹在这之前已经删掉了"));
+                    }
+                    open
+                })?;
+                let waited = unattended::named(&tx, Some(&target))?;
+                let deleted = repo::delete_session(&tx, &target)?;
+                if deleted {
+                    repo::forget_draft(&tx, &target)?;
+                }
+                tx.commit()?;
+                if deleted {
+                    // The due sentences that waited in it are gone with it, and nobody waits with them any more.
+                    unattended::stand(&st, conn, &waited);
+                }
+                Ok((deleted, waited))
+            })
+            .await?;
+        if !deleted {
+            return Err(ApiError::session_not_found());
+        }
+        if let Some(one) = waited.into_iter().next() {
+            // It is deleted, told or not: its files go as well.
+            let _ = state.announce_agents(Some(one)).await;
+        }
+        if !id.is_empty() && !id.contains('/') && !id.contains('\\') && !id.contains("..") {
+            let dir = state.data_dir.join("uploads").join(&id);
+            tokio::spawn(async move {
+                if let Err(error) = tokio::fs::remove_dir_all(&dir).await
+                    && error.kind() != std::io::ErrorKind::NotFound
+                {
+                    logging::warn("HTTP", "删除会话附件目录失败", json!({ "error": error.to_string() }));
+                }
+            });
+        }
+        ok(json!({ "ok": true, "stays": stays }))
+    })
+    .await?
+}
+
+/// Its work tree is not taken from under a member that writes there.
+fn nobody_at_work(state: &Shared, session: &str) -> ApiResult<()> {
+    if state.orchestrator.registry().at_work(session) {
+        return Err(ApiError::conflict("还有成员在干活，或者这一轮还没结束，这段对话没有删", Some("SESSION_AT_WORK")));
     }
-    ok(json!({ "ok": true }))
+    Ok(())
+}
+
+/// What the user is asked before the conversation goes: which member left what where.
+fn has_work(left: &[deleting::Left], threads: &[Value], seen: &str, changed: bool) -> Value {
+    let members: Vec<Value> = left
+        .iter()
+        .filter(|l| l.asks())
+        .map(|l| {
+            let name = l.name();
+            // `<thread>`, or `<thread>-r2` … when the first folder was taken.
+            let of =
+                |t: &&Value| t["id"].as_str().is_some_and(|id| name.strip_prefix(id).is_some_and(|r| r.is_empty() || r.starts_with("-r")));
+            let thread = threads.iter().find(of).unwrap_or(&Value::Null);
+            let word = |key: &str| thread[key].as_str().unwrap_or_default();
+            json!({ "thread": name, "name": word("agentName"), "title": word("title"), "path": l.path.to_string_lossy(),
+                "goes": l.goes, "unclear": l.unclear, "stays": l.staying(), "whole": l.whole() })
+        })
+        .collect();
+    let error = if changed {
+        "你看过以后，成员留下的东西又变了，没有删"
+    } else if left.iter().any(|l| !l.whole()) {
+        "有的成员文件夹没能看全，里面可能有别处没有的成果，没有删"
+    } else {
+        "成员的工作树里有别处没有的成果，没有删"
+    };
+    json!({ "error": error, "code": "SESSION_HAS_WORK", "seen": seen, "changed": changed, "members": members })
 }
 
 async fn get_draft(State(state): State<Shared>, Path(id): Path<String>) -> ApiResult<Response> {

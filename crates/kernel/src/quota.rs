@@ -21,6 +21,7 @@ use serde_json::{Map, Value, json};
 use crate::cli_configs::{self, default_model, infer_context_limit};
 use crate::orchestrator::routing::js_number;
 use crate::orchestrator::text::{estimate_tokens, js_trim, re, strip_csi};
+use crate::providers::balance::Answer;
 use crate::util;
 
 /// How long streamed usage waits before it is written (`schedulePersist`).
@@ -102,6 +103,20 @@ impl Record {
         q.insert("source".into(), json!(self.source));
         q.insert("updatedAt".into(), json!(self.updated_at));
         Value::Object(q)
+    }
+
+    /// Drops a balance the provider told earlier: nobody asks for it (any more), so it would never
+    /// change again and could keep the member out of work for good.
+    fn forget_balance(&mut self) {
+        if self.source == "live-api" {
+            self.remaining_percent = None;
+            self.source = "session-budget".into();
+        } else if !self.live_balance_label {
+            return;
+        }
+        self.remaining_label = None;
+        self.live_balance_label = false;
+        self.recompute();
     }
 
     /// `recomputeBudgetDerivedFields`.
@@ -225,6 +240,8 @@ struct Inner {
     writing: Mutex<()>,
     /// The last write failed, and that was logged.
     failing: AtomicBool,
+    /// One [`refresh_providers`] at a time.
+    refreshing: tokio::sync::Mutex<()>,
     #[cfg(test)]
     seen: Seen,
 }
@@ -237,6 +254,8 @@ struct Seen {
     planned: Mutex<Vec<std::thread::JoinHandle<()>>>,
     /// The name of the thread of each write, once the file is there.
     writers: Mutex<Vec<String>>,
+    /// Stands in for OpenRouter.
+    balance_url: Mutex<Option<String>>,
 }
 
 impl Inner {
@@ -353,6 +372,7 @@ impl Tracker {
                 timer: AtomicBool::new(false),
                 writing: Mutex::new(()),
                 failing: AtomicBool::new(false),
+                refreshing: tokio::sync::Mutex::new(()),
                 #[cfg(test)]
                 seen: Seen::default(),
             }),
@@ -405,12 +425,13 @@ impl Tracker {
         }
     }
 
-    /// `refreshProviders`: model and balance of each API agent. `balances` maps a provider id to
-    /// its probed balance (probed once per provider by the caller).
+    /// `refreshProviders`: model and balance of each API agent. `provider_of` names the provider of
+    /// each agent whose provider is asked for its balance, `balances` what those answered: without
+    /// an answer the last balance stays; a key without a limit and an agent nobody asks for have none.
     pub fn apply_providers(
         &self,
         agents: &[(String, String)],
-        balances: &BTreeMap<String, crate::providers::balance::Balance>,
+        balances: &BTreeMap<String, crate::providers::balance::Answer>,
         provider_of: &BTreeMap<String, String>,
     ) {
         let now = util::now_ms();
@@ -422,22 +443,31 @@ impl Tracker {
                 rec.source = "session-budget".into();
                 rec
             });
+            let provider = provider_of.get(agent);
+            let answer = provider.and_then(|p| balances.get(p));
+            if provider.is_none() || answer == Some(&Answer::NoLimit) {
+                rec.forget_balance();
+            }
             rec.model_id = model.clone();
             if rec.source == "session-budget" || rec.source == "cli-config" {
                 rec.limit_tokens = limit;
             }
-            if let Some(balance) = provider_of.get(agent).and_then(|p| balances.get(p)) {
-                if let Some(label) = &balance.label {
-                    rec.remaining_label = Some(label.clone());
-                    rec.live_balance_label = true;
-                }
-                if let Some(p) = balance.percent {
-                    rec.remaining_percent = Some(p);
-                }
+            if let Some(Answer::Left(balance)) = answer {
+                rec.remaining_label = Some(balance.label.clone());
+                rec.live_balance_label = true;
+                rec.remaining_percent = Some(balance.percent);
                 rec.source = "live-api".into();
             }
             rec.updated_at = now;
         }
+    }
+
+    fn balance_url(&self) -> String {
+        #[cfg(test)]
+        if let Some(url) = self.inner.seen.balance_url.lock().unwrap().clone() {
+            return url;
+        }
+        crate::providers::balance::OPENROUTER_KEY_URL.into()
     }
 
     /// `recordPromptTokens` with the estimate of text.rs; written at once.
@@ -658,6 +688,12 @@ impl Tracker {
         planned.into_iter().map(|thread| thread.join().unwrap()).count()
     }
 
+    /// Balances are asked at `url` from now on, not at OpenRouter.
+    #[cfg(test)]
+    pub(crate) fn ask_balances_at(&self, url: String) {
+        *self.inner.seen.balance_url.lock().unwrap() = Some(url);
+    }
+
     /// The names of the threads that wrote the file.
     #[cfg(test)]
     pub(crate) fn writers(&self) -> Vec<String> {
@@ -688,9 +724,12 @@ pub async fn refresh_cli(state: &crate::server::Shared) {
     state.quotas.apply_cli_probe(probes);
 }
 
-/// The model and balance of each custom API agent. Balances are asked once per provider and
-/// only from the provider's own balance endpoint (providers/balance.rs).
+/// The model and balance of each custom API agent. A balance is asked once per provider, only of
+/// one on OpenRouter (providers/balance.rs) and only while the user has the query switched on: that
+/// is read again before each query. One refresh runs at a time, so once the one that follows
+/// switching off (`provider_routes::save_balance_query`) is done, none is on its way any more.
 pub async fn refresh_providers(state: &crate::server::Shared) -> crate::error::ApiResult<()> {
+    let _turn = state.quotas.inner.refreshing.lock().await;
     let secrets = state.secrets.clone();
     let (providers, customs) =
         state.db.call(move |conn| Ok((crate::repo::providers_with_keys(conn, &secrets)?, crate::repo::list_custom_agents(conn)?))).await?;
@@ -698,7 +737,7 @@ pub async fn refresh_providers(state: &crate::server::Shared) -> crate::error::A
     let mut agents = Vec::new();
     let mut provider_of = BTreeMap::new();
     let mut balances = BTreeMap::new();
-    let mut probed = std::collections::BTreeSet::new();
+    let mut asked = std::collections::BTreeSet::new();
     for custom in &customs {
         let id = custom["id"].as_str().unwrap_or_default().to_string();
         let provider_id = custom["providerId"].as_str().unwrap_or_default();
@@ -711,15 +750,20 @@ pub async fn refresh_providers(state: &crate::server::Shared) -> crate::error::A
             .to_string();
         if let Some(p) = provider
             && let Some(key) = p["apiKey"].as_str().filter(|k| !k.is_empty())
+            && crate::providers::balance::asks(p["baseUrl"].as_str().unwrap_or_default())
         {
             provider_of.insert(id.clone(), provider_id.to_string());
-            if probed.insert(provider_id.to_string())
-                && let Some(balance) = crate::providers::balance::probe(p["baseUrl"].as_str().unwrap_or_default(), key).await
+            if asked.insert(provider_id.to_string())
+                && state.db.call(|conn| crate::repo::balance_query(conn)).await?
+                && let Some(balance) = crate::providers::balance::query(&state.quotas.balance_url(), key).await
             {
                 balances.insert(provider_id.to_string(), balance);
             }
         }
         agents.push((id, model));
+    }
+    if !state.db.call(|conn| crate::repo::balance_query(conn)).await? {
+        provider_of.clear();
     }
     state.quotas.apply_providers(&agents, &balances, &provider_of);
     Ok(())
@@ -762,7 +806,7 @@ mod tests {
         assert_eq!(tracker.quota("claude").unwrap()["source"], "cli-config");
 
         let mut balances = BTreeMap::new();
-        balances.insert("p1".to_string(), crate::providers::balance::Balance { label: Some("$1.00".into()), percent: Some(10.0) });
+        balances.insert("p1".to_string(), Answer::Left(crate::providers::balance::Balance { label: "$1.00".into(), percent: 10.0 }));
         let mut owners = BTreeMap::new();
         owners.insert("api_a".to_string(), "p1".to_string());
         tracker.apply_providers(&[("api_a".into(), "deepseek-chat".into()), ("api_b".into(), "gpt-4o".into())], &balances, &owners);
@@ -781,6 +825,50 @@ mod tests {
         assert_eq!(saved(&dir)["api_b"]["usedTokens"], 57);
         assert!(saved(&dir).get("claude").is_none(), "records without usage are not written");
         assert_eq!(Tracker::load(&dir).quota("api_b").unwrap()["usedTokens"], 57);
+    }
+
+    #[test]
+    fn a_balance_nobody_asks_for_any_more_is_dropped() {
+        let dir = util::test_dir("quota-forget");
+        // As an older version left it: DeepSeek's answer, of which only the source was stored.
+        std::fs::write(dir.join("quota-usage.json"), r#"{"api_old":{"modelId":"deepseek-chat","usedTokens":7,"source":"live-api"}}"#)
+            .unwrap();
+        let tracker = Tracker::load(&dir);
+        let balance = |percent| Answer::Left(crate::providers::balance::Balance { label: "$0.00".into(), percent });
+        let agents: Vec<(String, String)> = ["api_a", "api_b", "api_old"].map(|a| (a.to_string(), "m".to_string())).to_vec();
+        let owners = BTreeMap::from([("api_a".to_string(), "p".to_string()), ("api_b".to_string(), "p".to_string())]);
+        tracker.apply_providers(&agents, &BTreeMap::from([("p".to_string(), balance(0.0))]), &owners);
+        assert_eq!(tracker.quota("api_old").unwrap()["source"], "session-budget");
+        let header = || Telemetry {
+            headers: vec![("x-ratelimit-remaining-tokens".into(), "50".into()), ("x-ratelimit-limit-tokens".into(), "100".into())],
+            ..Telemetry::default()
+        };
+        tracker.reconcile_telemetry("api_b", "m", &header(), 0, 0);
+
+        // Asked without an answer: the last balance stays.
+        tracker.apply_providers(&agents, &BTreeMap::new(), &owners);
+        let a = tracker.quota("api_a").unwrap();
+        assert_eq!((a["source"].as_str(), a["remainingPercent"].as_f64()), (Some("live-api"), Some(0.0)));
+
+        // The key has no limit any more: the 0 % goes, though the provider is still asked.
+        let before = tracker.quota("api_b").unwrap();
+        tracker.apply_providers(&agents, &BTreeMap::from([("p".to_string(), Answer::NoLimit)]), &owners);
+        let a = tracker.quota("api_a").unwrap();
+        assert_eq!((a["source"].as_str(), a.get("remainingPercent"), a.get("remainingLabel")), (Some("session-budget"), None, None));
+        assert_eq!(tracker.quota("api_b").unwrap()["remainingPercent"], before["remainingPercent"], "the header's figure is its own");
+        tracker.apply_providers(&agents, &BTreeMap::from([("p".to_string(), balance(0.0))]), &owners);
+        assert_eq!(tracker.quota("api_a").unwrap()["remainingPercent"], 0.0);
+        tracker.reconcile_telemetry("api_b", "m", &header(), 0, 0);
+
+        // Not asked: no balance, so none left to keep the member out of work; the header's figure is its own.
+        tracker.apply_providers(&agents, &BTreeMap::new(), &BTreeMap::new());
+        let a = tracker.quota("api_a").unwrap();
+        assert_eq!((a["source"].as_str(), a.get("remainingPercent"), a.get("remainingLabel")), (Some("session-budget"), None, None));
+        let b = tracker.quota("api_b").unwrap();
+        assert_eq!(
+            (b["source"].as_str(), b["remainingPercent"].as_f64(), b["remainingLabel"].as_str()),
+            (Some("rate-limit-header"), Some(50.0), Some("50%"))
+        );
     }
 
     #[test]

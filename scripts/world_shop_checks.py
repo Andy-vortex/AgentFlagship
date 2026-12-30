@@ -1200,7 +1200,7 @@ HELD_TIMERS = """(() => {
       const from = performance.now();
       for (let n = 0; n < 3 || performance.now() - from < 160; n++) await new Promise((done) => requestAnimationFrame(done));
     },
-    go: () => { held = false; for (const [id, t] of left) t.real = set(() => fire(id), t.due - now); },
+    go: () => { held = false; for (const [id, t] of left) t.real ??= set(() => fire(id), t.due - now); },  // one let go before is on its way
     real: { set, clear },
   };
 })();"""

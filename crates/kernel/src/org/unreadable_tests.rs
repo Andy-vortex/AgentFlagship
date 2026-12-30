@@ -44,7 +44,7 @@ pub(crate) fn read_again(conn: &mut Connection, table: &str) {
 }
 
 /// An organization in force.
-fn enforced(label: &str) -> (crate::util::TestDir, Connection) {
+pub(super) fn enforced(label: &str) -> (crate::util::TestDir, Connection) {
     let dir = crate::util::test_dir(label);
     let conn = crate::db::open_database(&dir).unwrap().conn;
     conn.execute("UPDATE org_settings SET enforced = 1", []).unwrap();
@@ -124,17 +124,17 @@ fn limits_go_off_although_the_disk_does_not_answer() {
     assert!(!org.draft.enforced && org.draft.positions.len() == 5 && org.revision == 2);
 }
 
-fn code(done: Result<(), ApiError>) -> &'static str {
+pub(super) fn code(done: Result<(), ApiError>) -> &'static str {
     done.unwrap_err().code.unwrap()
 }
 
 /// What was set aside, as the page never shows it: the tables' names.
-fn set_aside(conn: &Connection) -> Vec<String> {
+pub(super) fn set_aside(conn: &Connection) -> Vec<String> {
     let mut stmt = conn.prepare("SELECT name FROM sqlite_schema WHERE type = 'table' AND name LIKE 'org_settings_damaged_%'").unwrap();
     stmt.query_map([], |r| r.get(0)).unwrap().collect::<Result<_, _>>().unwrap()
 }
 
-const RULES: &str = "UPDATE org_settings SET revision = 7, rule_subtree_dispatch = 1, rule_reviewer_outranks = 1";
+pub(super) const RULES: &str = "UPDATE org_settings SET revision = 7, rule_subtree_dispatch = 1, rule_reviewer_outranks = 1";
 const BROKEN: &str = "UPDATE org_positions SET grants_json = '{}' WHERE id = 'pos.staff'";
 
 // The switch reads on, but its row takes no writing: no answer may be a yes, however often it is asked, and the
@@ -282,7 +282,7 @@ fn a_database_that_takes_no_writing_says_that_the_limits_are_still_on() {
 }
 
 /// The file with every byte of `part` of a table's first page as `byte`, as a disk leaves it; opened as the kernel does.
-fn with_bad_page(dir: &std::path::Path, conn: Connection, table: &str, part: std::ops::Range<usize>, byte: u8) -> Connection {
+pub(super) fn with_bad_page(dir: &std::path::Path, conn: Connection, table: &str, part: std::ops::Range<usize>, byte: u8) -> Connection {
     let root: usize = conn.query_row("SELECT rootpage FROM sqlite_schema WHERE name = ?1", [table], |r| r.get(0)).unwrap();
     overwrite(dir, conn, root, part, byte)
 }
@@ -299,7 +299,7 @@ fn overwrite(dir: &std::path::Path, conn: Connection, page: usize, part: std::op
     crate::db::open_database(dir).unwrap().conn
 }
 
-const PAGE: std::ops::Range<usize> = 0..usize::MAX;
+pub(super) const PAGE: std::ops::Range<usize> = 0..usize::MAX;
 
 // The file itself is damaged where the switch is: mending it works, holds after a restart, and what was there is kept.
 #[test]

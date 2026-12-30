@@ -8,7 +8,9 @@ pub mod api_worker;
 pub mod approve;
 pub mod batch_review;
 pub mod budget;
+pub mod carry_on;
 pub mod chat;
+mod claude_quota;
 pub mod claude_stream;
 pub mod cleaner;
 pub mod compact;
@@ -99,11 +101,15 @@ mod local_kept_tests;
 #[cfg(test)]
 mod local_left_tests;
 #[cfg(test)]
+mod local_lost_tests;
+#[cfg(test)]
 pub(crate) mod local_publish_tests;
 #[cfg(test)]
 mod local_reasons_tests;
 #[cfg(test)]
 mod local_refused_tests;
+#[cfg(test)]
+mod local_removal_tests;
 #[cfg(test)]
 mod local_rights_tests;
 #[cfg(test)]
@@ -134,6 +140,8 @@ mod shown_tests;
 mod skill_gate_tests;
 #[cfg(test)]
 mod take_back_tests;
+#[cfg(test)]
+mod unfinished_tests;
 
 use std::collections::HashMap;
 use std::sync::Mutex;

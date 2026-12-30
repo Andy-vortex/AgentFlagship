@@ -436,16 +436,14 @@ async fn run(args: Args, home: PathBuf, data_dir: PathBuf) -> i32 {
         Ok(late) => late,
         Err(error) => fail_start(&format!("无法核对中断的运行: {}", error.message)),
     };
-    // Candidate folders of runs whose repository is out of reach, and that no run names, are told of. Nobody waits for it.
+    // Candidate folders of runs whose repository is out of reach, and that no run names, go on the list of leftovers.
+    // Nobody waits for it.
     let references = database.call(|conn| orchestrator::orphans::referenced(conn)).await;
     let owner = orchestrator::orphans::owner_of(&data_dir);
     let candidates = tokio::task::spawn_blocking(move || {
         let references = references.map_err(|e| e.message)?;
         let temp = std::env::temp_dir();
         let mut all = orchestrator::orphans::unaccounted(&temp, owner, &references).map_err(|e| e.to_string())?;
-        for kept in orchestrator::orphans::told(&temp, all.clone()) {
-            logging::warn("WORKTREE", "遗留的候选目录留着没删", json!({ "path": kept.path.to_string_lossy(), "why": kept.why }));
-        }
         all.iter_mut().for_each(|kept| kept.path.push("checkout"));
         Ok(all)
     });
@@ -492,6 +490,7 @@ async fn run(args: Args, home: PathBuf, data_dir: PathBuf) -> i32 {
     tokio::spawn(orchestrator::take_back::note_places(state.clone()));
     // Scheduled tasks: what was missed is noted, then due sentences are said for the user.
     schedule::tick::start(&state).await;
+    local::cleanup::start(&state);
     let app = server::router(state.clone());
 
     let (shutdown_sender, shutdown) = tokio::sync::oneshot::channel::<()>();

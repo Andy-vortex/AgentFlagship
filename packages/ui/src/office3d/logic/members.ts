@@ -3,14 +3,14 @@
 // so a person is never shown doing something that is not happening.
 import type { AgentInfo, PlanStatus, ThreadNode } from '@agent-office/shared';
 import type { DeskAction } from '../../utils/deskSignals.ts';
-import { stateNamed, stateOf, stateOfAgent, type HaltShape, type MemberState } from '../../utils/shownStatus.ts';
-import { leaderAwaitsTeam } from '../../utils/teamVoice.ts';
+import { unplaced } from '../../utils/threadBatches.ts';
+import { ACCEPTING, TONE_NAMES, isLiveThread, memberNow, type MemberNow } from '../../utils/memberState.ts';
+import { shownStatus, stateNamed, stateOf, type HaltShape } from '../../utils/shownStatus.ts';
 import type { ZoneId } from './officePlan.ts';
 
 /** At a task that does not simply go on: paused, or only a part of it. */
 export type Halt = 'paused' | 'partly';
 
-const HALT_OF_SHAPE: Readonly<Record<HaltShape, Halt>> = { pause: 'paused', partly: 'partly' };
 export const isHalted = (activity: Activity): activity is Halt => activity === 'paused' || activity === 'partly';
 
 /** What a person is doing. `offline` = the kernel connection is down, so the state is an old snapshot. */
@@ -25,24 +25,25 @@ export type Activity = 'working' | Halt | 'waitingUser' | 'waitingColleague' | '
  * |-------------|--------------|-----------------------------------------------------------------------------------|
  * | `reviewing` | working      | the member's primary thread has `status === 'REVIEWING'` and no desk action        |
  * | `reworking` | working      | the member's primary thread has `status === 'REWORKING'` and no desk action        |
- * | `failed`    | waitingUser  | the desk action on the primary thread is `type === 'thread'`, i.e. deskSignals saw  |
- * |             |              | that thread with `status === 'FAILED'` (deskSignals makes a `thread` action only then) |
+ * | `accepting` | working      | `memberNow` says `accepting`: the supervisor checks what a whole batch handed in    |
+ * | `failed`    | waitingUser  | `memberNow` says `failed`: nothing waits for the user, and one of its tasks failed |
  *
  * Not refined (no phase): a REVIEWING/REWORKING thread that also carries a receipt action (the receipt
  * waits for the user and wins, as before); the kernel overlay `agent.status === 'REWORKING'` without a
- * thread in view; the supervisor while a batch is being accepted. The thread carries no rework count
+ * thread in view. The thread carries no rework count
  * (world rulings §26), so the label never says how many times.
  */
-export type Phase = 'reviewing' | 'reworking' | 'failed';
+export type Phase = 'reviewing' | 'accepting' | 'reworking' | 'failed';
 
 export interface DeskSignalsLike {
   actions: DeskAction[];
   byThread: Map<string, { label: string; action?: DeskAction }>;
+  accepting: ReadonlySet<string>;
 }
 
 export interface MemberInput {
   agents: AgentInfo[];
-  /** Threads of the active session, already narrowed to the run the user is looking at. */
+  /** Threads of the newest run of the active session, whichever run the user has chosen to look at. */
   threads: ThreadNode[];
   supervisorAgentId?: string;
   planStatus: PlanStatus;
@@ -86,9 +87,9 @@ export interface OfficeMember {
   joinsReview?: true;
   /** The supervisor is writing the plan (planStatus PLANNING). */
   planning?: true;
+  /** What all of this was made from, the same for every view (utils/memberState.ts); absent for the stand-ins of pictures. */
+  now?: MemberNow;
 }
-
-const ACTIVE: ReadonlySet<ThreadNode['status']> = new Set(['PENDING', 'DISPATCHING', 'RUNNING', 'REVIEWING', 'REWORKING']);
 
 const PHASE_OF_THREAD: Partial<Record<ThreadNode['status'], Phase>> = { REVIEWING: 'reviewing', REWORKING: 'reworking' };
 
@@ -98,23 +99,23 @@ const STATUS_WORD: Partial<Record<ThreadNode['status'], string>> = {
 
 /** Labels shown on the card chip and in the plain list; one word each. */
 export const ACTIVITY_LABEL: Record<Activity, string> = {
-  working: '在做', paused: stateNamed('PAUSED').list, partly: stateNamed('PARTLY').list, waitingUser: '等你', waitingColleague: '等同事', resting: '歇着', absent: '不在', offline: '离线',
+  working: TONE_NAMES.working, paused: stateNamed('PAUSED').list, partly: stateNamed('PARTLY').list, waitingUser: TONE_NAMES.waiting, waitingColleague: TONE_NAMES.waitingOthers, resting: '歇着', absent: '不在', offline: '离线',
 };
 
 /** Label of a phase; replaces the activity label wherever a member's state is named. */
 export const PHASE_LABEL: Record<Phase, string> = {
-  reviewing: '验收中', reworking: '返工中', failed: '出错了',
+  reviewing: '验收中', accepting: ACCEPTING, reworking: '返工中', failed: TONE_NAMES.failed,
 };
 
 /** One state key per member: the phase when there is one, else the activity. */
 export type StatusKey = Activity | Phase;
 
 /** Icon of a state, named after what it shows; the DOM maps it to a drawn icon. Never the only signal. */
-export type StatusIcon = 'keyboard' | 'hourglass' | 'ellipsis' | 'coffee' | 'door' | 'unplugged' | 'search' | 'repeat' | 'alert' | HaltShape;
+export type StatusIcon = 'keyboard' | 'hourglass' | 'ellipsis' | 'coffee' | 'door' | 'unplugged' | 'search' | 'checks' | 'repeat' | 'alert' | HaltShape;
 
 export const STATUS_ICON: Record<StatusKey, StatusIcon> = {
   working: 'keyboard', paused: 'pause', partly: 'partly', waitingUser: 'hourglass', waitingColleague: 'ellipsis', resting: 'coffee', absent: 'door',
-  offline: 'unplugged', reviewing: 'search', reworking: 'repeat', failed: 'alert',
+  offline: 'unplugged', reviewing: 'search', accepting: 'checks', reworking: 'repeat', failed: 'alert',
 };
 
 export interface MemberStatus {
@@ -147,7 +148,7 @@ export type OfficeZone = ZoneId | 'none';
 export function zoneFor(m: Pick<OfficeMember, 'activity' | 'phase' | 'joinsReview'>): OfficeZone {
   if (m.activity === 'absent') return 'none';
   if (m.activity === 'waitingUser') return 'board'; // includes `failed`
-  if (m.phase === 'reviewing' || m.joinsReview) return 'meeting';
+  if (m.phase === 'reviewing' || m.phase === 'accepting' || m.joinsReview) return 'meeting';
   if (m.activity === 'resting') return 'lounge';
   return 'desks'; // working, reworking, waitingColleague, offline (offline people stay where they sat)
 }
@@ -173,7 +174,7 @@ export function screenToneFor(m: Pick<OfficeMember, 'activity' | 'phase'>): Scre
   // says 验收中 / 返工中 / 出错了).
   if (m.activity === 'offline' || m.activity === 'absent') return 'off';
   if (m.phase === 'failed') return 'red';
-  if (m.phase === 'reviewing') return 'blue';
+  if (m.phase === 'reviewing' || m.phase === 'accepting') return 'blue';
   if (m.phase === 'reworking') return 'amber';
   if (m.activity === 'working') return 'brand';
   if (isHalted(m.activity) || m.activity === 'waitingUser' || m.activity === 'waitingColleague') return 'dim';
@@ -187,31 +188,10 @@ function trimmed(text: string | undefined | null): string | null {
   return t ? t : null;
 }
 
-/** Picks the thread that best describes a member right now: needs the user > stands in part > working > paused > queued > newest. */
-function primaryThread(own: ThreadNode[], signals: DeskSignalsLike): ThreadNode | undefined {
-  const rank = (t: ThreadNode) => {
-    if (signals.byThread.get(t.id)?.action) return 0;
-    const { shape, atWork } = stateOf(t);
-    if (shape) return shape === 'partly' ? 1 : 3;
-    if (atWork) return 2;
-    if (t.status === 'PENDING') return 4;
-    return 5;
-  };
-  return [...own].sort((a, b) => rank(a) - rank(b) || b.updatedAt - a.updatedAt || a.id.localeCompare(b.id))[0];
-}
-
 function userActionLine(action: DeskAction): string {
   if (action.type === 'approval') return action.held ? '有句话等你开始' : '方案等你确认';
   if (action.type === 'thread') return `${action.label}，等你看看`;
   return `${action.label}，等你处理`;
-}
-
-/** How somebody is shown whose task is halted, or null when it is not. */
-function haltedAt(state: MemberState | null, title: string): Pick<OfficeMember, 'activity' | 'unseen' | 'line' | 'doing' | 'detail' | 'taskTitle'> | null {
-  if (!state?.shape) return null;
-  const taskTitle = trimmed(title);
-  return { activity: HALT_OF_SHAPE[state.shape], ...(state.kind === 'MAYBE_PARTLY' ? { unseen: true as const } : {}), line: state.remedy ?? taskTitle, doing: `${quote(title)}${state.stuck}，${state.remedy ? `${state.remedy}让它全部继续` : '恢复后接着做'}`,
-    detail: null, ...(taskTitle ? { taskTitle } : {}) };
 }
 
 /**
@@ -234,14 +214,18 @@ export function deriveMembers(input: MemberInput): OfficeMember[] {
   for (const id of byAgent.keys()) ids.add(id);
 
   const supervisorId = supervisorAgentId ?? agents.find(a => a.isSupervisor)?.id;
-  const approval = signals.actions.find(a => a.type === 'approval');
   const members: OfficeMember[] = [];
 
   for (const id of ids) {
     const agent = known.get(id);
     const own = byAgent.get(id) ?? [];
     const isSupervisor = id === supervisorId;
-    const done = own.filter(t => t.status === 'DONE').map(t => t.id);
+    const done = own.filter(t => shownStatus(t) === 'DONE').map(t => t.id);
+    // What the member is at is decided there, for every view; here it only gets its place, its words and its card.
+    const now = memberNow({ agent, isLeader: isSupervisor, threads, own, agents, planStatus, signals });
+    const { why, thread, action, away } = now;
+    const title = away ? away.title : thread?.title;
+    const taskTitle = trimmed(title);
     const base = {
       id,
       mentionName: agent?.name ?? own[0]?.agentName ?? id,
@@ -249,85 +233,62 @@ export function deriveMembers(input: MemberInput): OfficeMember[] {
       kind: agent?.kind,
       isSupervisor,
       ...(done.length > 0 ? { doneThreads: done } : {}),
+      now,
+      detail: null,
+      threadId: thread?.id,
     };
-    const thread = primaryThread(own, signals);
-    const available = Boolean(agent?.installed) && agent?.status !== 'OFFLINE';
+    const titled = taskTitle ? { taskTitle } : {};
+    const say = (more: Pick<OfficeMember, 'activity' | 'line' | 'doing'> & Partial<OfficeMember>) => members.push({ ...base, ...more });
 
-    if (!available) {
-      members.push({ ...base, activity: 'absent', line: null, doing: '这位成员现在不可用', detail: null, threadId: thread?.id });
-      continue;
-    }
-    if (!connected) {
-      members.push({ ...base, activity: 'offline', line: null, doing: '和本地服务的连接断了，这里是断开前的样子', detail: null, threadId: thread?.id });
-      continue;
-    }
-
-    const signal = thread ? signals.byThread.get(thread.id) : undefined;
-    if (signal?.action && thread) {
-      const taskTitle = trimmed(thread.title);
-      members.push({ ...base, activity: 'waitingUser', ...(signal.action.type === 'thread' ? { phase: 'failed' as const } : {}),
-        line: userActionLine(signal.action),
-        doing: `${quote(thread.title)}${signal.action.label}，需要你处理`, detail: null, threadId: thread.id, action: signal.action,
-        ...(taskTitle ? { taskTitle } : {}) });
-      continue;
-    }
-    if (isSupervisor && approval) {
-      members.push({ ...base, activity: 'waitingUser', line: userActionLine(approval),
-        doing: approval.held ? `定时的这句话没有自动开始，等你点：${quote(approval.detail)}` : `方案写好了，等你确认：${quote(approval.detail)}`, detail: null, threadId: thread?.id, action: approval });
-      continue;
-    }
-    const halted = thread && haltedAt(stateOf(thread), thread.title);
-    if (halted) {
-      members.push({ ...base, ...halted, threadId: thread.id });
-      continue;
-    }
-    if (thread && stateOf(thread).atWork) {
-      const phase = PHASE_OF_THREAD[thread.status];
-      const taskTitle = trimmed(thread.title);
-      members.push({ ...base, activity: 'working', ...(phase ? { phase } : {}), line: taskTitle,
-        doing: thread.status === 'REVIEWING' ? `${quote(thread.title)}做完了，在验收`
-          : `${STATUS_WORD[thread.status] ?? '正在做'}${quote(thread.title)}`,
-        detail: trimmed(thread.latestLine), threadId: thread.id,
-        ...(taskTitle ? { taskTitle } : {}) });
-      continue;
-    }
-    if (isSupervisor && planStatus === 'PLANNING') {
-      members.push({ ...base, activity: 'working', line: '在想方案', doing: '正在想方案', detail: null, threadId: thread?.id, planning: true });
-      continue;
-    }
-    if (!thread && agent?.status === 'RUNNING' && trimmed(agent.currentTaskTitle)) {
+    if (why === 'absent') {
+      say({ activity: 'absent', line: null, doing: '这位成员现在不可用' });
+    } else if (!connected) {
+      say({ activity: 'offline', line: null, doing: '和本地服务的连接断了，这里是断开前的样子' });
+    } else if (why === 'ask') {
+      say({ activity: 'waitingUser', line: '还没开始，等你决定', doing: `${quote(title!)}没有开始，等你决定：到流程图里点「恢复」或「取消任务」`,
+        detail: trimmed(thread!.latestLine), action, ...titled });
+    } else if (why === 'receipt' || why === 'failed') {
+      say({ activity: 'waitingUser', ...(why === 'failed' ? { phase: 'failed' as const } : {}), line: action ? userActionLine(action) : null,
+        doing: `${quote(title!)}${action?.label ?? stateNamed('FAILED').desk}，需要你处理`, action, ...titled });
+    } else if (why === 'unfinished') {
+      say({ activity: 'waitingUser', line: '可能没做完', doing: `${quote(title!)}可能没做完，账号的用量或付款有问题，等你看看`, ...titled });
+    } else if (why === 'held') {
+      say({ activity: 'waitingUser', line: '有句话等你开始', doing: action ? `定时的这句话没有自动开始，等你点：${quote(action.detail)}` : '有句定时的话没有自动开始，等你点', action });
+    } else if (why === 'heldAway') {
+      say({ activity: 'waitingUser', line: '别处有句话等你开始', doing: '别的对话里有句定时的话等你开始' });
+    } else if (why === 'approval') {
+      say({ activity: 'waitingUser', line: '方案等你确认', doing: action ? `方案写好了，等你确认：${quote(action.detail)}` : '方案写好了，等你确认', action });
+    } else if (why === 'partly' || why === 'paused') {
+      const state = away?.state ?? stateOf(thread!);
+      say({ activity: why, ...(state.kind === 'MAYBE_PARTLY' ? { unseen: true as const } : {}), line: state.remedy ?? taskTitle,
+        doing: `${quote(title!)}${state.stuck}，${state.remedy ? `${state.remedy}让它全部继续` : '恢复后接着做'}`, ...titled });
+    } else if (why === 'working' || why === 'reviewing') {
+      const phase = PHASE_OF_THREAD[thread!.status];
+      say({ activity: 'working', ...(phase ? { phase } : {}), line: taskTitle,
+        doing: why === 'reviewing' ? `${quote(title!)}做完了，在验收` : `${STATUS_WORD[thread!.status] ?? '正在做'}${quote(title!)}`,
+        detail: trimmed(thread!.latestLine), ...titled });
+    } else if (why === 'planning') {
+      say({ activity: 'working', line: '在想方案', doing: '正在想方案', planning: true });
+    } else if (why === 'accepting') {
+      say({ activity: 'working', phase: 'accepting', line: '活都交回来了', doing: '活都交回来了，在验收' });
+    } else if (why === 'elsewhere') {
       // Runtime overlay from the kernel for work outside the threads in view.
-      const title = trimmed(agent.currentTaskTitle)!;
-      const away = haltedAt(stateOfAgent(agent), title);
-      if (away) {
-        members.push({ ...base, ...away });
-        continue;
-      }
-      members.push({ ...base, activity: 'working', line: title, doing: `正在做${quote(title)}`, detail: null, taskTitle: title });
-      continue;
-    }
-    if (thread?.status === 'PENDING') {
-      const busy = threads.filter(t => t.agentId !== id && t.runId === thread.runId && t.status !== 'PENDING' && ACTIVE.has(t.status));
+      say({ activity: 'working', line: taskTitle, doing: taskTitle ? `正在做${quote(taskTitle)}` : '在忙别的对话里的事', ...titled });
+    } else if (why === 'queued') {
+      // Whom it waits for is told by its run: while that is not known, nobody is named.
+      const busy = unplaced(thread!) ? [] : threads.filter(t => t.agentId !== id && t.runId === thread!.runId && t.status !== 'PENDING' && isLiveThread(t));
       const others = [...new Set(busy.map(t => known.get(t.agentId)?.displayName ?? t.agentName))];
       const busyIds = [...new Set(busy.map(t => t.agentId))];
       const line = others.length === 1 ? `等 ${others[0]} 做完` : '排队中';
-      const taskTitle = trimmed(thread.title);
-      members.push({ ...base, activity: 'waitingColleague', line,
-        doing: `${quote(thread.title)}排在后面，${others.length === 1 ? `等 ${others[0]} 做完再开始` : '等前面的做完再开始'}`, detail: null, threadId: thread.id,
-        ...(taskTitle ? { taskTitle } : {}),
+      say({ activity: 'waitingColleague', line,
+        doing: `${quote(title!)}排在后面，${others.length === 1 ? `等 ${others[0]} 做完再开始` : '等前面的做完再开始'}`, ...titled,
         ...(others.length === 1 ? { waitingFor: others[0], ...(busyIds.length === 1 ? { waitingForId: busyIds[0] } : {}) } : {}) });
-      continue;
+    } else if (why === 'team') {
+      say({ activity: 'waitingColleague', line: '等大家做完', doing: '方案在执行，等大家做完再验收' });
+    } else {
+      // The line never repeats the state word next to it (歇着): only what it adds.
+      say({ activity: 'resting', line: why === 'done' ? '做完了' : null, doing: why === 'done' ? `${quote(title!)}做完了，手上没有别的活` : '手上没有活' });
     }
-    // Same rule as the roster (utils/teamVoice.ts memberPresence): others still have work, the supervisor none.
-    // It used to also need planStatus EXECUTING, so the roster said 「在等大家交差」 while the tag said 歇着.
-    if (isSupervisor && leaderAwaitsTeam(id, threads)) {
-      members.push({ ...base, activity: 'waitingColleague', line: '等大家做完', doing: '方案在执行，等大家做完再验收', detail: null, threadId: thread?.id });
-      continue;
-    }
-    const finished = own.some(t => t.status === 'DONE');
-    // The line never repeats the state word next to it (歇着): only what it adds.
-    members.push({ ...base, activity: 'resting', line: finished ? '做完了' : null,
-      doing: finished && thread ? `${quote(thread.title)}做完了，手上没有别的活` : '手上没有活', detail: null, threadId: thread?.id });
   }
 
   // Design 2.2 (P2): while somebody's work is in review, a supervisor with nothing of its own (resting or waiting

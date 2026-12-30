@@ -88,7 +88,7 @@ test('H5: the supervisor sits in on a review only when it has nothing of its own
     { id: 'sup', name: 'sup', displayName: 'Sup', installed: true, isSupervisor: true, status: 'IDLE' },
     { id: 'x', name: 'x', displayName: 'X', installed: true, status: 'RUNNING' },
   ] as never;
-  const signals = { actions: [], byThread: new Map() };
+  const signals = { actions: [], byThread: new Map(), accepting: new Set<string>() };
   const reviewing = [{ id: 't1', agentId: 'x', agentName: 'X', status: 'REVIEWING', title: '登录页', runId: 'r' }] as never;
   const with_ = deriveMembers({ agents, threads: reviewing, supervisorAgentId: 'sup', planStatus: 'EXECUTING' as never, signals, connected: true });
   assert.equal(with_.find(x => x.id === 'sup')!.joinsReview, true);
@@ -118,7 +118,7 @@ test('H6: waitingForId names the one agent a queued thread waits for', () => {
     { id: 't1', agentId: 'a', agentName: 'A', status: 'RUNNING', title: '一', runId: 'r' },
     { id: 't2', agentId: 'b', agentName: 'B', status: 'PENDING', title: '二', runId: 'r' },
   ] as never;
-  const out = deriveMembers({ agents, threads, planStatus: 'EXECUTING' as never, signals: { actions: [], byThread: new Map() }, connected: true });
+  const out = deriveMembers({ agents, threads, planStatus: 'EXECUTING' as never, signals: { actions: [], byThread: new Map(), accepting: new Set<string>() }, connected: true });
   const b = out.find(x => x.id === 'b')!;
   assert.equal(b.activity, 'waitingColleague');
   assert.equal(b.waitingFor, 'A');

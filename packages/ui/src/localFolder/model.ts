@@ -1,7 +1,8 @@
 // Opening a folder that is not a Git repository: what each step shows, and the texts the user agrees
 // to. Pure; the state lives in store.ts, the panel in components/LocalFolderDialog.tsx.
 import type {
-  LocalFolderInspection, LocalLeftOutList, LocalProject, LocalProjectReport, LocalProjectVolume, UpdateLocalProjectRequest,
+  LocalCopyCheck,
+  LocalFolderInspection, LocalLeftOutList, LocalProject, LocalProjectDetail, LocalProjectReport, LocalProjectVolume, LocalSetAside, UpdateLocalProjectRequest,
 } from '@agent-office/shared';
 import { revealInvisibleCommandCharacters } from '@agent-office/shared/consent';
 
@@ -230,6 +231,36 @@ export function remainingText(project: LocalProject, now: number): string {
   return minutes <= 1 ? '不到 1 分钟就好' : `大约还要 ${countText(minutes)} 分钟`;
 }
 
+/** What to do when the folder has moved: another place is another project, and nothing of the old one is lost. */
+export const MOVED_TEXT = '如果是搬走或改名了，请打开新位置：那是一个新位置，需要重新导入；旧对话没有丢，还在原来的路径下。';
+
+/** The folder is not where it was, or nobody can tell: told in the words that came with it, and what can be done. '' when it is there. */
+export function folderAwayText(folder: LocalProjectDetail['folder'] | null): string {
+  if (!folder || folder.state === 'there') return '';
+  return (folder.message ?? '') + (folder.state === 'notThere' || folder.state === 'replaced' ? MOVED_TEXT : '');
+}
+
+export const FOLDER_BACK_TEXT = '上次读取时没有找到这个文件夹，现在它在了。重新读取一次就行。';
+
+export const REMOVE_TITLE = '移除这个项目？';
+
+/** What removing a project takes and what it leaves; where the user's own files are is told by the kernel, which looked (`LocalCopyCheck.about`). */
+export const REMOVE_LINES = [
+  '会删掉：本软件为这个项目另存的那一份，以及撤销以前写回用的记录。删掉后找不回来。',
+  '会留下：以前的对话。',
+];
+
+/** What came with a refused deletion; `null` when it was refused for another reason. */
+export function checkOf(error: unknown): LocalCopyCheck | null {
+  const { code, check } = (error ?? {}) as { code?: string; check?: LocalCopyCheck };
+  return code === 'LOCAL_PROJECT_UNMERGED' && check && typeof check.digest === 'string' ? check : null;
+}
+
+export const STOPPED_TEXT = '已取消，什么都没有动。';
+
+/** The user stopped the look before anything was deleted. */
+export const wasStopped = (error: unknown): boolean => (error as { code?: string } | null)?.code === 'LOCAL_PROJECT_CANCELLED';
+
 /** Why the last import, refresh or delete did not end well, in the panel's own words. */
 export function problemText(problem: NonNullable<LocalProject['problem']>): string {
   switch (problem.code) {
@@ -241,12 +272,28 @@ export function problemText(problem: NonNullable<LocalProject['problem']>): stri
     case 'LOCAL_PROJECT_COPY_FAILED': return '文件没有另存成功。请再试一次；如果总是这样，重启本软件后再试。';
     // The kernel's own sentence: how Git ended, and that nothing was touched.
     case 'GIT_NOT_RESPONDING': return `${problem.message}。`;
-    case 'LOCAL_PROJECT_DELETE_FAILED': return '给成员用的那一份没有删干净。关掉可能正在用它的程序，再试一次。';
-    case 'LOCAL_FOLDER_MISSING': return '文件夹找不到了，可能被移动、改名或删除。如果是搬走了，请打开新位置：那是一个新位置，需要重新导入；旧对话没有丢，还在原来的路径下。';
+    case 'LOCAL_PROJECT_DELETE_FAILED': return `${problem.message}。软件不会自己接着删。要删的话，关掉可能正在用它的程序，再点一次「移除这个项目」，看过现在有的内容再确认；还要用的话，重新读取一次。`;
+    case 'LOCAL_PROJECT_REMOVAL_STOPPED': return `${problem.message}。要接着用，点「重新读取文件夹」，会改回原来的名字；不要它的话，点「移除这个项目」，看过里面的内容再确认。`;
+    case 'LOCAL_FOLDER_MISSING': return '文件夹找不到了：可能被移动、改名或删除，也可能是它所在的磁盘没接上。' + MOVED_TEXT;
     case 'LOCAL_FOLDER_IS_GIT': return '这个文件夹现在在一个 Git 仓库里，不再按普通文件夹读取。';
     case 'LOCAL_FOLDER_UNREADABLE': return '读不了这个文件夹，请检查权限。';
     default: return problem.message;
   }
+}
+
+/** A removal that stopped on its way, for the card of the project; '' for every other project. */
+export function removalStoppedText(project: LocalProject): string {
+  switch (project.problem?.code) {
+    case 'LOCAL_PROJECT_REMOVAL_STOPPED': return '上次移除停在了半路，里面的文件都还在，现在不能派工';
+    case 'LOCAL_PROJECT_DELETE_FAILED': return '上次移除没有做完，现在不能派工';
+    default: return '';
+  }
+}
+
+/** What was moved out of the copy because it may be nowhere else. */
+export function setAsideText(one: LocalSetAside): string {
+  const names = one.names.map(shownPath).join('、');
+  return `有 ${countText(one.files)} 个文件只在给成员用的那一份里有，更新时怕弄丢，原样挪了出来：${names}${one.files > one.names.length ? ' 等' : ''}。要留的请从下面这个文件夹拿走，不要的可以自己删掉。`;
 }
 
 /** What the kernel measured about the disk, when it means trouble; nothing while it is unknown. */

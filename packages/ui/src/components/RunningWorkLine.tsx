@@ -1,16 +1,23 @@
-import React from 'react';
+import React, { useEffect, useState } from 'react';
 import { AnimatePresence, motion } from 'framer-motion';
-import { Network, Square, SquareTerminal } from 'lucide-react';
+import { CircleHelp, Network, RotateCw, Square, SquareTerminal } from 'lucide-react';
 import { useOfficeStore } from '../store/useOfficeStore';
 import { MOTION_BASE } from '../utils/motion';
-import { isAtWork, isPartlyPaused, isPaused } from '../utils/shownStatus';
-import { isLiveThread, waitingLine, workLine } from '../utils/teamVoice';
-import { HaltMark } from './HaltMark';
+import { runNow, type RunNow } from '../utils/memberState';
+import { workLine } from '../utils/teamVoice';
+import { BEFORE } from './uiNames';
+import { leaveForPlace } from './disabledFocus';
 import { MemberAvatar } from './MemberAvatar';
+import { MemberToneMark } from './MemberToneMark';
 import { useTeam } from './useTeam';
+import { NOT_KNOWN, ReadRunsAgain, RECEIPTS_UNREAD } from './PastRound';
+import { receiptsUnread } from '../store/recoverySlice';
+import { unplacedAmong } from '../utils/threadBatches';
 import { useMemberNames } from '../world/hooks';
 
 const ACTIVE = new Set(['DISPATCHING', 'RUNNING', 'REVIEWING', 'REWORKING']);
+/** A quick answer needs no words: they would push the page about each time a conversation is opened. */
+const SAY_AFTER_MS = 1000;
 const quiet =
   'h-7 px-2 rounded-md flex items-center gap-1 text-ao-caption text-ao-secondary hover:text-ao-primary ao-btn-quiet cursor-pointer whitespace-nowrap';
 
@@ -29,43 +36,62 @@ export const RunningWorkLine: React.FC<{ onShowPendingPlan: () => void; onShowDe
   const stopAll = useOfficeStore((s) => s.stopAll);
   const connected = useOfficeStore((s) => s.wsStatus === 'connected');
   const nameOf = useMemberNames();
-  const { leader, latestThreads, plan } = useTeam();
+  const { leader, latestThreads, signals, plan } = useTeam();
   const receipt = useOfficeStore((s) => s.deliveries.find((d) => d.runId === latestThreads[0]?.runId));
 
-  const live = latestThreads.filter(isLiveThread);
+  const unread = useOfficeStore(receiptsUnread);
+  const readAgain = useOfficeStore((s) => s.refreshRecoveries);
+  const [long, setLong] = useState(false);
+  useEffect(() => {
+    if (unread !== 'asked') return;
+    const id = window.setTimeout(() => setLong(true), SAY_AFTER_MS);
+    return () => { window.clearTimeout(id); setLong(false); };
+  }, [unread, session?.id]);
+  // The user's own press is answered at once.
+  const readReceiptsAgain = (e: React.MouseEvent<HTMLButtonElement>) => {
+    leaveForPlace(e.currentTarget);
+    setLong(true);
+    void readAgain();
+  };
+
   const running = latestThreads.filter((t) => ACTIVE.has(t.status)).length;
   const canStop = connected && (running > 0 || session?.planStatus === 'EXECUTING');
-  const line = workLine(latestThreads, plan, (id) => nameOf(id).name);
-  const waiting = waitingLine(session?.planStatus, leader);
+  const line = workLine(latestThreads, plan, (id) => nameOf(id).name, session?.planStatus === 'EXECUTING');
   const leaderName = leader?.displayName ?? '带队的成员';
 
-  const firstThread = live.find(isPartlyPaused) ?? live.find(isAtWork) ?? live.find(isPaused) ?? live[0] ?? latestThreads[0];
-  let content: { key: string; who?: string; text: string; sub?: string; tone: 'work' | 'paused' | 'partly' | 'wait' | 'off' } | null = null;
-  if (line) {
-    content = { key: 'work', who: firstThread?.agentId, text: line.who, sub: line.progress, tone: line.partly ? 'partly' : line.paused ? 'paused' : 'work' };
-  } else if (session?.planStatus === 'EXECUTING') {
-    // 会话还在执行，但这一轮没有人手上有事：只说这个，不猜带队的在干什么
-    content = { key: 'wrap', text: '这一轮还没结束，眼下没有人在做具体的事', tone: 'work' };
-  } else if (leader?.status === 'PLANNING' || session?.planStatus === 'PLANNING') {
-    content = { key: 'plan', who: leader?.id, text: `${leaderName} 在想怎么拆这件事`, tone: 'work' };
-  } else if (waiting) {
-    content = { key: 'approve', who: leader?.id, text: waiting, tone: 'wait' };
-  } else if (receipt?.attention) {
-    content = {
+  // Which of all this comes first, and with which sign, is decided where the state of a member is. Here it gets its words.
+  const now = runNow({ threads: latestThreads, leader, planStatus: session?.planStatus, receipt, signals });
+  const texts: Partial<Record<RunNow['why'], { key: string; text: string; who?: string }>> = {
+    approval: { key: 'approve', who: leader?.id, text: `${leaderName} 拿出了方案，等你点头` },
+    held: { key: 'approve', who: leader?.id, text: '有句定时的话没有自动开始，等你点' },
+    receipt: {
       key: 'receipt',
-      text: receipt.integration === 'pending' ? '改动做好了，要不要合进代码由你决定'
-        : receipt.integration === 'unknown' ? '改动做好了，但没能核对有没有合进代码' : '有一步需要你处理一下',
-      tone: 'wait',
-    };
-  } else if (receipt?.review === 'waiting' && receipt.execution === 'returned') {
-    content = { key: 'review', text: '活都交回来了，在等验收', tone: 'wait' };
+      text: receipt?.integration === 'pending' ? '改动做好了，要不要合进代码由你决定'
+        : receipt?.integration === 'unknown' ? '改动做好了，但没能核对有没有合进代码' : '有一步需要你处理一下',
+    },
+    // 会话还在执行，但这一轮没有人手上有事：只说这个，不猜带队的在干什么
+    wrapUp: { key: 'wrap', text: '这一轮还没结束，眼下没有人在做具体的事' },
+    planning: { key: 'plan', who: leader?.id, text: `${leaderName} 在想怎么拆这件事` },
+    reviewing: { key: 'review', text: '活都交回来了，在等验收' },
+  };
+  let content: { key: string; who?: string; text: string; sub?: string } | null = null;
+  if (now?.thread && line) content = { key: 'work', who: line.thread.agentId, text: line.who, sub: line.progress };
+  else if (now) content = { ...texts[now.why]!, sub: line?.progress };
+  // Which run it is is not known: then neither how many of it are done, nor whether its receipt waits for somebody.
+  const place = unplacedAmong(latestThreads);
+  if (place && content?.key === 'work') content.sub = NOT_KNOWN[place];
+  else if (place && (!content || content.key === 'wrap')) content = { key: 'place', text: `眼下没有人在做；刚才的活${NOT_KNOWN[place]}${place === 'unread' ? '，还不知道要不要你处理' : ''}` };
+  // The receipts tell what waits for the user, and that a run is being checked: without them nobody at work is all that is known.
+  else if (latestThreads.length > 0 && (unread === 'unread' || (unread && long)) && (!content || content.key === 'wrap')) {
+    content = { key: 'receipts', text: `眼下没有人在做；${RECEIPTS_UNREAD[unread]}` };
   }
-
-  if (content && !connected) content = { ...content, text: '断开前：' + content.text, tone: 'off' };
-
+  if (content && !connected) content = { ...content, text: BEFORE + content.text };
+  const tone = connected && now ? now.tone : 'idle';
   const whoAgent = useOfficeStore((s) => s.agents.find((a) => a.id === content?.who));
 
   return (
+    // Always there: whatever becomes of the line after a press, the focus stays here, on no button.
+    <div role="group" aria-label="此刻的进展" data-focus-place tabIndex={-1} className="rounded-xl outline-none focus-visible:ring-2 focus-visible:ring-[color:var(--ao-focus-ring)]">
     <AnimatePresence initial={false}>
       {content && (
         <motion.div
@@ -79,11 +105,13 @@ export const RunningWorkLine: React.FC<{ onShowPendingPlan: () => void; onShowDe
           style={{ ['--ao-dot-ring' as string]: 'var(--ao-bg-surface)' }}
         >
           {whoAgent ? (
-            <MemberAvatar agent={whoAgent} size="sm" tone={content.tone === 'work' ? 'working' : content.tone === 'paused' || content.tone === 'partly' ? content.tone : content.tone === 'wait' ? 'waiting' : 'idle'} />
-          ) : content.tone === 'paused' || content.tone === 'partly' ? (
-            <HaltMark shape={content.tone === 'paused' ? 'pause' : 'partly'} className="w-3 h-3 mx-1 shrink-0 text-ao-primary" />
+            <MemberAvatar agent={whoAgent} size="sm" tone={tone} mark={now?.name} />
+          ) : tone !== 'idle' ? (
+            <MemberToneMark tone={tone} name={now?.name} className="mx-1" />
+          ) : content.key === 'place' || content.key === 'receipts' ? (
+            <CircleHelp className="w-3.5 h-3.5 mx-1 shrink-0 text-ao-primary" aria-hidden="true" />
           ) : (
-            <span className={`w-2 h-2 mx-1.5 rounded-full shrink-0 ${content.tone === 'work' ? 'bg-ao-accent-dot ao-breathe' : content.tone === 'wait' ? 'bg-amber-500' : 'bg-ao-muted'}`} aria-hidden="true" />
+            <span className="w-2 h-2 mx-1.5 rounded-full shrink-0 bg-ao-muted" aria-hidden="true" />
           )}
           <p aria-live="polite" className="flex-1 min-w-[12rem] break-words [text-wrap:pretty] text-ao-body text-ao-primary">
             {content.text}
@@ -100,12 +128,12 @@ export const RunningWorkLine: React.FC<{ onShowPendingPlan: () => void; onShowDe
                 去看看
               </button>
             )}
-            {content.key === 'work' && firstThread && (
+            {line && (
               <>
                 <button
                   type="button"
                   data-testid="live-bar-open-terminal"
-                  onClick={() => selectThread(firstThread.id, true, true, 'terminal')}
+                  onClick={() => selectThread(line.thread.id, true, true, 'terminal')}
                   title="右边打开终端输出和改动的代码"
                   className={quiet}
                 >
@@ -117,6 +145,13 @@ export const RunningWorkLine: React.FC<{ onShowPendingPlan: () => void; onShowDe
                   流程图
                 </button>
               </>
+            )}
+            <ReadRunsAgain place={place} />
+            {content.key === 'receipts' && unread === 'unread' && (
+              <button type="button" data-testid="read-receipts-again" onClick={readReceiptsAgain} className={`${quiet} text-ao-primary`}>
+                <RotateCw className="w-3.5 h-3.5" aria-hidden="true" />
+                再读一次
+              </button>
             )}
             {canStop && (
               <button
@@ -134,5 +169,6 @@ export const RunningWorkLine: React.FC<{ onShowPendingPlan: () => void; onShowDe
         </motion.div>
       )}
     </AnimatePresence>
+    </div>
   );
 };

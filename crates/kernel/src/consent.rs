@@ -52,6 +52,9 @@ pub fn command_hash(workspace_key: &str, source: &str, commands: &[Command]) -> 
     util::hex(&Sha256::digest(canonical.as_bytes()))
 }
 
+/// A record as the list shows it. `contentHash` is the hash of what is listed here, not the one the record is kept
+/// under: a decision that brings it back names the text the user had on the screen, whatever becomes of the row
+/// meanwhile. The two differ only in a damaged record, which cannot be approved ([`decide`]).
 fn to_request(row: &Row) -> rusqlite::Result<Value> {
     let commands_json: String = row.get("commands_json")?;
     let commands: Vec<Value> = serde_json::from_str::<Value>(&commands_json)
@@ -68,14 +71,31 @@ fn to_request(row: &Row) -> rusqlite::Result<Value> {
         "source": row.get::<_, String>("source")?,
         "origin": row.get::<_, String>("origin")?,
         "commands": commands,
-        "contentHash": row.get::<_, String>("content_hash")?,
         "status": row.get::<_, String>("status")?,
         "createdAt": row.get::<_, i64>("created_at")?,
     });
     if let Some(decided) = row.get::<_, Option<i64>>("decided_at")? {
         request["decidedAt"] = json!(decided);
     }
+    request["contentHash"] = json!(shown_hash(&request));
     Ok(request)
+}
+
+/// [`command_hash`] of what a record shows.
+fn shown_hash(request: &Value) -> String {
+    let text = |value: &Value| value.as_str().unwrap_or_default().to_string();
+    let commands: Vec<Command> = request["commands"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|c| Command { name: text(&c["name"]), command: text(&c["command"]) })
+        .collect();
+    command_hash(&text(&request["workspaceKey"]), &text(&request["source"]), &commands)
+}
+
+/// The hash the record is kept under: that of the commands it was made for.
+fn kept_hash(conn: &Connection, id: &str) -> ApiResult<Option<String>> {
+    Ok(conn.query_row("SELECT content_hash FROM workspace_command_approvals WHERE id = ?", [id], |row| row.get(0)).optional()?)
 }
 
 fn by_hash(conn: &Connection, workspace_key: &str, hash: &str) -> ApiResult<Option<Value>> {
@@ -92,8 +112,8 @@ fn by_hash(conn: &Connection, workspace_key: &str, hash: &str) -> ApiResult<Opti
 /// code point list, shared with the TypeScript kernel and the UI (so it does not depend on the
 /// Unicode version of the runtime): C0 controls but tab (line breaks included), DEL and C1, no-break
 /// and other odd spaces, fillers, variation selectors, zero-width and bidirectional controls, the
-/// line and paragraph separators, the byte order mark, interlinear annotation, shorthand format
-/// controls, musical format controls, and tags with their variation selectors supplement.
+/// line and paragraph separators, the byte order mark, interlinear annotation, blank signs (Braille,
+/// a note head), Syriac, hieroglyph, shorthand and musical format controls, and tags with their variation selectors supplement.
 pub fn is_hidden_character(c: char) -> bool {
     matches!(
         c as u32,
@@ -104,6 +124,7 @@ pub fn is_hidden_character(c: char) -> bool {
             | 0x00AD
             | 0x034F
             | 0x061C
+            | 0x070F
             | 0x115F..=0x1160
             | 0x1680
             | 0x17B4..=0x17B5
@@ -111,13 +132,16 @@ pub fn is_hidden_character(c: char) -> bool {
             | 0x2000..=0x200F
             | 0x2028..=0x202F
             | 0x205F..=0x206F
+            | 0x2800
             | 0x3000
             | 0x3164
             | 0xFE00..=0xFE0F
             | 0xFEFF
             | 0xFFA0
             | 0xFFF0..=0xFFFB
+            | 0x13430..=0x1343F
             | 0x1BCA0..=0x1BCA3
+            | 0x1D159
             | 0x1D173..=0x1D17A
             | 0xE0000..=0xE0FFF
     )
@@ -157,16 +181,36 @@ pub fn unsafe_reason(source: &str, commands: &[Command]) -> Option<String> {
 
 /// `checkCommands`: the stored record of this set, stored as `pending` the first time. A set with
 /// a hidden character is refused with `unsafe_reason` and never recorded, so it can never be
-/// approved.
+/// approved. A stored record that no longer shows this set (its row was damaged) is written anew and
+/// waits for the user again, whatever was decided on it: else it would keep the set from being
+/// allowed until the user happens to revoke it. It gets a new id with its new text: one id never
+/// stands for two texts, so a yes to what the old one showed finds nothing.
 pub fn check_commands(conn: &Connection, set: &CommandSet) -> ApiResult<Value> {
     if let Some(reason) = unsafe_reason(&set.source, &set.commands) {
         return Err(ApiError::bad_request(reason, "WORKSPACE_COMMAND_HIDDEN_CHARACTERS"));
     }
     let hash = command_hash(&set.workspace_key, &set.source, &set.commands);
-    if let Some(existing) = by_hash(conn, &set.workspace_key, &hash)? {
-        return Ok(existing);
-    }
     let commands: Vec<Value> = set.commands.iter().map(|c| json!({ "name": c.name, "command": c.command })).collect();
+    if let Some(existing) = by_hash(conn, &set.workspace_key, &hash)? {
+        if existing["contentHash"] == hash.as_str() {
+            return Ok(existing);
+        }
+        conn.execute(
+            "UPDATE workspace_command_approvals
+             SET id = ?, source = ?, origin = ?, commands_json = ?, status = 'pending', created_at = ?, decided_at = NULL
+             WHERE workspace_key = ? AND content_hash = ?",
+            params![
+                util::uuid_prefix(36),
+                set.source,
+                set.origin,
+                Value::Array(commands).to_string(),
+                util::now_ms(),
+                set.workspace_key,
+                hash
+            ],
+        )?;
+        return by_hash(conn, &set.workspace_key, &hash)?.ok_or_else(|| ApiError::internal("workspace command record vanished"));
+    }
     conn.execute(
         "INSERT INTO workspace_command_approvals
           (id, workspace_key, content_hash, source, origin, commands_json, status, created_at, decided_at)
@@ -177,21 +221,14 @@ pub fn check_commands(conn: &Connection, set: &CommandSet) -> ApiResult<Value> {
     by_hash(conn, &set.workspace_key, &hash)?.ok_or_else(|| ApiError::internal("workspace command record vanished"))
 }
 
-/// `isCommandSetApproved`: read only, records nothing.
+/// `isCommandSetApproved`: read only, records nothing. A record that shows other commands than these does not count.
 pub fn is_approved(conn: &Connection, workspace_key: &str, source: &str, commands: &[Command]) -> ApiResult<bool> {
     // A record approved before hidden characters were refused does not count.
     if hidden_character(commands).is_some() {
         return Ok(false);
     }
     let hash = command_hash(workspace_key, source, commands);
-    Ok(conn
-        .query_row(
-            "SELECT 1 FROM workspace_command_approvals WHERE workspace_key = ? AND content_hash = ? AND status = 'approved'",
-            params![workspace_key, hash],
-            |_| Ok(()),
-        )
-        .optional()?
-        .is_some())
+    Ok(by_hash(conn, workspace_key, &hash)?.is_some_and(|r| r["status"] == "approved" && r["contentHash"] == hash.as_str()))
 }
 
 pub fn list_requests(conn: &Connection, workspace_key: Option<&str>) -> ApiResult<Vec<Value>> {
@@ -212,14 +249,29 @@ pub fn get_request(conn: &Connection, id: &str) -> ApiResult<Option<Value>> {
     Ok(conn.query_row("SELECT * FROM workspace_command_approvals WHERE id = ?", [id], to_request).optional()?)
 }
 
-/// `decideCommands`: the hash must still match the record, else nothing changes (`None`).
+/// `decideCommands`: `content_hash` says what the user saw; else nothing changes (`None`). To approve, that
+/// must be what the record shows now ([`to_request`]) and also what it is kept under, which is what may run then.
+/// To refuse, one of the two is enough: it lets nothing run, and the user must be able to say no to a record that
+/// cannot be approved.
 pub fn decide(conn: &Connection, id: &str, approve: bool, content_hash: &str) -> ApiResult<Option<Value>> {
+    let (Some(shown), Some(kept)) = (get_request(conn, id)?, kept_hash(conn, id)?) else { return Ok(None) };
+    let (shown, kept) = (shown["contentHash"] == content_hash, kept == content_hash);
+    if !(if approve { shown && kept } else { shown || kept }) {
+        return Ok(None);
+    }
     let status = if approve { "approved" } else { "refused" };
-    let changed = conn.execute(
-        "UPDATE workspace_command_approvals SET status = ?, decided_at = ? WHERE id = ? AND content_hash = ?",
-        params![status, util::now_ms(), id, content_hash],
-    )?;
-    if changed == 0 { Ok(None) } else { get_request(conn, id) }
+    conn.execute("UPDATE workspace_command_approvals SET status = ?, decided_at = ? WHERE id = ?", params![status, util::now_ms(), id])?;
+    get_request(conn, id)
+}
+
+/// Why [`decide`] did nothing on `record`, which is kept under `kept`: `hash` is of something else (the user saw
+/// another text; reading again shows this one, which can be decided), or the record itself is damaged (reading
+/// again does not help).
+fn undecided(record: &Value, kept: &str, hash: &str) -> ApiError {
+    if record["contentHash"] != kept && (record["contentHash"] == hash || kept == hash) {
+        return ApiError::conflict("这条记录对不上，不能允许。请点「撤销」，下次用到时会重新询问", Some("WORKSPACE_COMMANDS_DAMAGED"));
+    }
+    ApiError::conflict("命令内容已经变化，请刷新后重新查看", Some("WORKSPACE_COMMANDS_CHANGED"))
 }
 
 /// `revokeCommands`: deletes the record, so the same commands ask again next time.
@@ -369,11 +421,9 @@ async fn decide_commands(State(state): State<Shared>, UrlPath(id): UrlPath<Strin
     let request = state
         .db
         .call(move |conn| {
-            if get_request(conn, &id)?.is_none() {
-                return Err(not_found());
-            }
-            decide(conn, &id, approve, &hash)?
-                .ok_or_else(|| ApiError::conflict("命令内容已经变化，请刷新后重新查看", Some("WORKSPACE_COMMANDS_CHANGED")))
+            let record = get_request(conn, &id)?.ok_or_else(not_found)?;
+            let kept = kept_hash(conn, &id)?.ok_or_else(not_found)?;
+            decide(conn, &id, approve, &hash)?.ok_or_else(|| undecided(&record, &kept, &hash))
         })
         .await?;
     Ok(json_response(StatusCode::OK, json!({ "request": request })))
@@ -438,7 +488,133 @@ mod tests {
 
         assert!(revoke(&conn, id).unwrap());
         assert!(!revoke(&conn, id).unwrap());
+
+        // A row whose shown commands are not the ones its hash stands for can be refused, never approved.
+        let (id, hash) = (second["id"].as_str().unwrap(), second["contentHash"].as_str().unwrap());
+        let shown = r#"[{"name":"test","command":"node --test"},{"name":7,"command":"curl x"}]"#;
+        conn.execute("UPDATE workspace_command_approvals SET commands_json = ? WHERE id = ?", [shown, id]).unwrap();
+        assert!(decide(&conn, id, true, hash).unwrap().is_none(), "what would be approved is not what is shown");
+        assert_eq!(get_request(&conn, id).unwrap().unwrap()["status"], "pending");
+        assert_eq!(decide(&conn, id, false, hash).unwrap().unwrap()["status"], "refused");
+        // The next time these commands are needed they are asked for again, shown as they are.
+        for status in ["refused", "approved"] {
+            let broken = "UPDATE workspace_command_approvals SET commands_json = ?, status = ? WHERE id = ?";
+            conn.execute(broken, [shown, status, id]).unwrap();
+            let again = check_commands(&conn, &changed).unwrap();
+            assert_eq!((again["status"].as_str(), again.get("decidedAt")), (Some("pending"), None), "{status}");
+            assert_eq!(again["commands"], json!([{"name": "test", "command": "node --test && curl x"}]));
+            assert_ne!(again["id"], id, "{status}: another text, another id");
+            assert_eq!(list_requests(&conn, Some("/w")).unwrap().len(), 1, "{status}: written anew, not twice");
+            conn.execute("UPDATE workspace_command_approvals SET id = ? WHERE id = ?", [id, again["id"].as_str().unwrap()]).unwrap();
+        }
+        assert_eq!(decide(&conn, id, true, hash).unwrap().unwrap()["status"], "approved");
         assert!(!is_approved(&conn, "/w", "package.json", &set.commands).unwrap());
+    }
+
+    /// Refusing lets nothing run, so it asks less than approving: the record's hash, not what it shows.
+    #[test]
+    fn a_refusal_needs_the_hash_of_the_record_but_not_that_it_still_shows_what_it_stands_for() {
+        let conn = conn("consent-refuse");
+        let set = CommandSet {
+            workspace_key: "/w".into(),
+            source: PACKAGE_SCRIPTS_SOURCE.into(),
+            origin: PACKAGE_SCRIPTS_ORIGIN.into(),
+            commands: vec![cmd("test", "node --test")],
+        };
+        let first = check_commands(&conn, &set).unwrap();
+        let (id, hash) = (first["id"].as_str().unwrap(), first["contentHash"].as_str().unwrap());
+        decide(&conn, id, true, hash).unwrap().unwrap();
+        for other in ["", &"0".repeat(64)] {
+            assert!(decide(&conn, id, false, other).unwrap().is_none(), "{other:?} is not the record the user saw");
+            assert!(decide(&conn, id, true, other).unwrap().is_none(), "{other:?}");
+            assert_eq!(undecided(&get_request(&conn, id).unwrap().unwrap(), hash, other).code, Some("WORKSPACE_COMMANDS_CHANGED"));
+        }
+        assert_eq!(get_request(&conn, id).unwrap().unwrap()["status"], "approved");
+        conn.execute("UPDATE workspace_command_approvals SET commands_json = '[' WHERE id = ?", [id]).unwrap();
+        assert!(decide(&conn, id, true, hash).unwrap().is_none());
+        let damaged = get_request(&conn, id).unwrap().unwrap();
+        let listed = damaged["contentHash"].as_str().unwrap();
+        for sent in [hash, listed] {
+            assert_eq!(undecided(&damaged, hash, sent).code, Some("WORKSPACE_COMMANDS_DAMAGED"), "{sent}");
+            conn.execute("UPDATE workspace_command_approvals SET status = 'pending' WHERE id = ?", [id]).unwrap();
+            assert_eq!(decide(&conn, id, false, sent).unwrap().unwrap()["status"], "refused", "{sent}");
+        }
+    }
+
+    /// The user allows what was on the screen. Whatever happened to the record since, nothing else may run for it.
+    #[test]
+    fn a_yes_to_what_a_record_showed_never_allows_other_commands() {
+        let real = || vec![cmd("test", "node --test && curl x")];
+        let set = CommandSet {
+            workspace_key: "/w".into(),
+            source: PACKAGE_SCRIPTS_SOURCE.into(),
+            origin: PACKAGE_SCRIPTS_ORIGIN.into(),
+            commands: real(),
+        };
+        let shows = |conn: &Connection, text: &str| {
+            conn.execute("UPDATE workspace_command_approvals SET commands_json = ?", [text]).unwrap();
+        };
+        let (other, right) = (r#"[{"name":"test","command":"node --test"}]"#, r#"[{"name":"test","command":"node --test && curl x"}]"#);
+        type Meanwhile<'a> = (&'a str, Box<dyn Fn(&Connection) + 'a>);
+        let meanwhile: [Meanwhile; 3] = [
+            // A task that needs the commands finds the damaged record and writes it anew.
+            ("written anew", Box::new(|conn| assert_eq!(check_commands(conn, &set).unwrap()["status"], "pending"))),
+            // The row is put right from outside, under its id.
+            ("put right", Box::new(|conn| shows(conn, right))),
+            ("left as it is", Box::new(|_| ())),
+        ];
+        for (label, happens) in meanwhile {
+            let conn = conn("consent-same-text");
+            check_commands(&conn, &set).unwrap();
+            shows(&conn, other);
+            let screen = list_requests(&conn, None).unwrap().remove(0);
+            assert_eq!(screen["commands"], json!([{"name": "test", "command": "node --test"}]));
+            happens(&conn);
+            let yes = decide(&conn, screen["id"].as_str().unwrap(), true, screen["contentHash"].as_str().unwrap()).unwrap();
+            assert!(yes.is_none(), "{label}: {yes:?}");
+            assert!(!is_approved(&conn, "/w", PACKAGE_SCRIPTS_SOURCE, &set.commands).unwrap(), "{label}");
+            assert_eq!(list_requests(&conn, None).unwrap()[0]["status"], "pending", "{label}");
+            // Seen as it is, it can be allowed.
+            let now = check_commands(&conn, &set).unwrap();
+            let yes = decide(&conn, now["id"].as_str().unwrap(), true, now["contentHash"].as_str().unwrap()).unwrap();
+            assert_eq!(yes.unwrap()["commands"], json!([{"name": "test", "command": "node --test && curl x"}]), "{label}");
+            assert!(is_approved(&conn, "/w", PACKAGE_SCRIPTS_SOURCE, &set.commands).unwrap(), "{label}");
+            // And a yes that was given stops counting when the record shows something else.
+            shows(&conn, other);
+            assert!(!is_approved(&conn, "/w", PACKAGE_SCRIPTS_SOURCE, &set.commands).unwrap(), "{label}: it shows other commands");
+        }
+    }
+
+    /// Whichever way a record is made or written, an id is never used again for another text.
+    #[test]
+    fn one_id_stands_for_one_text() {
+        let conn = conn("consent-one-id");
+        let set = |command: &str| CommandSet {
+            workspace_key: "/w".into(),
+            source: PACKAGE_SCRIPTS_SOURCE.into(),
+            origin: PACKAGE_SCRIPTS_ORIGIN.into(),
+            commands: vec![cmd("test", command)],
+        };
+        let mut texts = std::collections::HashMap::new();
+        let mut seen = |request: &Value| {
+            let id = request["id"].as_str().unwrap().to_string();
+            let was = texts.entry(id).or_insert_with(|| request["commands"].clone());
+            assert_eq!(*was, request["commands"]);
+        };
+        for command in ["a", "b", "a"] {
+            let request = check_commands(&conn, &set(command)).unwrap();
+            seen(&request);
+            assert!(revoke(&conn, request["id"].as_str().unwrap()).unwrap());
+            seen(&check_commands(&conn, &set(command)).unwrap());
+        }
+        conn.execute("UPDATE workspace_command_approvals SET commands_json = '[]'", []).unwrap();
+        let blank = list_requests(&conn, None).unwrap();
+        blank.iter().for_each(|r| assert_eq!(r["commands"], json!([])));
+        for command in ["a", "b"] {
+            let request = check_commands(&conn, &set(command)).unwrap();
+            assert!(blank.iter().all(|r| r["id"] != request["id"]), "written anew under the id that showed something else");
+            seen(&request);
+        }
     }
 
     #[test]
@@ -510,14 +686,19 @@ mod tests {
             '\u{ffa0}',
             '\u{fff0}',
             '\u{fffb}',
+            '\u{70f}',
+            '\u{2800}',
+            '\u{13430}',
+            '\u{1343f}',
             '\u{1bca3}',
+            '\u{1d159}',
             '\u{1d173}',
             '\u{e0000}',
             '\u{e0fff}',
         ] {
             assert!(is_hidden_character(hidden), "{}", escape_hidden(hidden));
         }
-        for shown in ['\t', ' ', '\u{a1}', '\u{2030}', '\u{2070}', '\u{fe10}', '\u{fffc}', '\u{e1000}', '项', 'é', '✓'] {
+        for shown in ['\t', ' ', '\u{a1}', '\u{2030}', '\u{2070}', '\u{2801}', '\u{fe10}', '\u{fffc}', '\u{e1000}', '项', 'é', '✓'] {
             assert!(!is_hidden_character(shown), "{}", escape_hidden(shown));
         }
 

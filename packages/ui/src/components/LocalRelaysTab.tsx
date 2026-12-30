@@ -15,6 +15,8 @@ import type { LocalRelayInfo, LocalRelayModelInfo, ModelTier } from '@agent-offi
 import { useOfficeStore } from '../store/useOfficeStore';
 import { ExternalSourcesPanel } from './ExternalSourcesPanel';
 import { useRefusal } from './useRefusal';
+import { UI_TERMS } from './uiNames';
+import { asksBalance } from '../utils/balanceQuery.ts';
 
 const TIER_BADGE: Record<ModelTier, { label: string; cls: string }> = {
   free: {
@@ -478,6 +480,11 @@ export const LocalRelaysTab: React.FC = () => {
                             {ch.baseUrl || '官方直连（无自定义网关）'}
                             {ch.modelId ? ` · 模型：${ch.modelId}` : ''}
                           </div>
+                          {asksBalance(ch.baseUrl ?? '') && (
+                            <div className="text-ao-caption text-ao-secondary">
+                              导入后，会用这条渠道的 Key 向 openrouter.ai 查询余额，除非「{UI_TERMS.settingsProviders}」里的余额查询已关掉。
+                            </div>
+                          )}
                         </div>
 
                         {ch.baseUrl && (

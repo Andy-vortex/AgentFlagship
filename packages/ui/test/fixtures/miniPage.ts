@@ -13,7 +13,8 @@ export class PageEvent {
   isComposing = false;
   keyCode = 0;
   key = '';
-  timeStamp = 0;
+  /** When it happened, on the clock of performance.now(), as in a browser; not when somebody hears of it. */
+  timeStamp = performance.now();
   bubbles = true;
   cancelable = true;
   stopped = false;
@@ -166,6 +167,9 @@ class PageDocument extends PageNode {
   get defaultView() { return page.window; }
   get ownerDocument() { return null as never; }
   get activeElement() { return page.active ?? this.body; }
+  /** The window is in front and to be seen; a test that sends it away puts something else here. */
+  visibilityState = 'visible';
+  hasFocus() { return true; }
   getElementById(id: string) { return this.querySelector(`[id="${id}"]`); }
   createElement(tag: string) { return new PageElement(tag); }
   createElementNS(_ns: string, tag: string) { return new PageElement(tag); }
@@ -242,6 +246,14 @@ export class User {
     for (let n = 0; n < times; n++) await this.down(key, { repeat: says });
   }
 
+  private pointer = { clientX: 0, clientY: 0 };
+  /** Where the pointer is from here on: nothing here has a place of its own, so a click is where the pointer was moved to. */
+  async move(x: number, y: number) {
+    this.pointer = { clientX: x, clientY: y };
+    page.document.body.dispatchEvent(new PageEvent('pointermove', { pointerType: 'mouse', ...this.pointer }));
+    await this.wait();
+  }
+
   /** `nth`: which click of a burst at one place, as the browser counts them. */
   async mouse(at: PageElement, nth = 1) {
     await this.mouseDown(at, nth);
@@ -250,8 +262,8 @@ export class User {
 
   /** The first half of a click, for what happens before the button comes up. */
   async mouseDown(at: PageElement, nth = 1) {
-    at.dispatchEvent(new PageEvent('pointerdown', { button: 0, pointerType: 'mouse' }));
-    if (at.dispatchEvent(new PageEvent('mousedown', { detail: nth, button: 0 }))) at.focus();
+    at.dispatchEvent(new PageEvent('pointerdown', { button: 0, pointerType: 'mouse', ...this.pointer }));
+    if (at.dispatchEvent(new PageEvent('mousedown', { detail: nth, button: 0, ...this.pointer }))) at.focus();
     await this.wait();
   }
 
@@ -270,7 +282,7 @@ export class User {
 
   private press(at: PageElement, detail = 0) {
     if (at.hasAttribute('disabled')) return;
-    if (at.dispatchEvent(new PageEvent('click', { detail, button: 0 })) && at.localName === 'button' && at.type === 'submit') this.send(at.closest('form'));
+    if (at.dispatchEvent(new PageEvent('click', { detail, button: 0, ...this.pointer })) && at.localName === 'button' && at.type === 'submit') this.send(at.closest('form'));
   }
 
   /** A form whose own button is disabled is not sent. */

@@ -13,6 +13,7 @@ import { joinWithName } from '../uiNames.ts';
 import { currencyName, formatCoinAmount } from './walletFormat.ts';
 import { memberLabel, type LedgerTextContext } from './ledgerText.ts';
 import {
+  PAY_RULE,
   emptyLedgerText,
   filterQuery,
   filterView,
@@ -118,6 +119,8 @@ export const LedgerDrawer: React.FC<{
 
   const entries = feed?.entries ?? [];
   const failure = feed?.error ? describeWorldFailure('loadLedger', feed.error) : null;
+  // Nothing to list: the words that stand there instead say what is paid for.
+  const empty = world.status === 'ready' && feed?.status === 'ready' && entries.length === 0;
   const firstLoad = !feed || ((feed.status === 'loading' || feed.status === 'idle') && entries.length === 0);
 
   let body: React.ReactNode;
@@ -206,6 +209,9 @@ export const LedgerDrawer: React.FC<{
         </div>
         {world.status === 'ready' && (
           <p className="px-3 py-1 text-ao-caption text-ao-secondary font-mono-tabular" data-testid="ledger-balance">{balanceLine}</p>
+        )}
+        {world.status === 'ready' && !empty && (
+          <p className="px-3 pb-2 text-ao-caption text-ao-muted" data-testid="ledger-pay-rule">{PAY_RULE}</p>
         )}
         {body}
         <div aria-live="polite" className="sr-only">{announcement}</div>

@@ -5,6 +5,8 @@
 
 use serde_json::{Value, json};
 
+use super::claude_quota::QuotaStop;
+use super::claude_stream::ClaudeStreamParser;
 use super::complexity::Level;
 use super::lineup::Pinned;
 use super::text::js_tail;
@@ -243,12 +245,19 @@ pub fn prompt_too_long_message(chars: usize) -> String {
     format!("这个任务的说明太长（约 {chars} 字），成员启动不了。请把任务拆小，或减少附件和前置说明。")
 }
 
+/// The same for the supervisor's own answer, where there is no task and nobody was dispatched.
+pub fn supervisor_prompt_too_long_message(chars: usize) -> String {
+    format!("这次对话的内容太长（约 {chars} 字），主控无法直接回答")
+}
+
 /// Minimum stripped UTF-16 code-unit length for a Windows `(os error 206)` diagnostic to count as
 /// a command-line-too-long failure rather than a long-path error: `CreateProcessW` embeds the full
 /// command line in its error text, so anything under half the 32,767-unit limit cannot be one.
 const WINDOWS_206_MIN_UNITS: usize = 16_000;
 
-/// Fallback classifier for OS command-line-too-long errors that bypassed pre-flight.
+/// Fallback classifier for OS command-line-too-long errors that bypassed pre-flight. Only for the error
+/// of a start itself (`worker.rs`), whose answer then travels as [`ReceiptMeta::too_long`]: a thread's log
+/// also holds what programs printed and is never asked.
 /// Windows requires `(os error 206)` (`ERROR_FILENAME_EXCED_RANGE`) plus at least
 /// [`WINDOWS_206_MIN_UNITS`] stripped UTF-16 code units; Unix checks `(os error 7)` (`E2BIG`) or
 /// `argument list too long`. Split by OS because Windows error 7 is unrelated.
@@ -269,7 +278,7 @@ pub(super) fn no_open_files_line(reason: &str) -> String {
     format!("\r\n\x1b[31m{NO_OPEN_FILES}\x1b[0m {reason}\r\n")
 }
 
-/// The reason given by [`no_open_files_line`]. Like [`spawn_too_long`] only believed when the CLI never
+/// The reason given by [`no_open_files_line`]. Only believed when the CLI never
 /// started: then nothing in the log is its own.
 fn no_open_files(log: &str, started: bool) -> Option<String> {
     let clean = super::text::strip_csi(log);
@@ -277,43 +286,50 @@ fn no_open_files(log: &str, started: bool) -> Option<String> {
     rest.lines().next().map(|line| line.trim().to_string())
 }
 
-/// `isNonRetryableEnvFailure`. Returns `(reason, optional failureCode)`.
-fn env_failure(code: i64, logs: &str, duration_ms: i64, started: bool) -> Option<(String, Option<&'static str>)> {
-    // Only recognise OS command-line-too-long errors when the CLI never started (`!started`),
-    // so worker-controlled stdout/stderr cannot spoof a `PROMPT_TOO_LONG` receipt.
-    if !started && spawn_too_long(logs, cfg!(windows)) {
-        return Some(("系统拒绝启动：命令行太长".into(), Some(PROMPT_TOO_LONG)));
-    }
+/// `isNonRetryableEnvFailure`: the reason. A command line that was too long is not read from the log; the
+/// start says so itself ([`ReceiptMeta::too_long`]).
+fn env_failure(code: i64, logs: &str, duration_ms: i64) -> Option<String> {
     let clean = super::text::strip_csi(logs);
     let lower = clean.to_lowercase();
     if clean.contains("[CLI 未安装]") {
-        return Some(("目标 CLI 工具尚未安装".into(), None));
+        return Some("目标 CLI 工具尚未安装".into());
     }
     if clean.contains("[配置缺失]") {
-        return Some(("缺少有效 API Key 或服务商配置".into(), None));
+        return Some("缺少有效 API Key 或服务商配置".into());
     }
     if lower.contains("database is not empty") {
-        return Some(("OpenCode 本地数据库状态异常 (Database is not empty)".into(), None));
+        return Some("OpenCode 本地数据库状态异常 (Database is not empty)".into());
     }
     if lower.contains("command not found") || lower.contains("enoent") {
-        return Some(("找不到目标可执行命令或工作目录".into(), None));
+        return Some("找不到目标可执行命令或工作目录".into());
     }
     if lower.contains("eacces") || lower.contains("permission denied") {
-        return Some(("系统权限不足 (Permission Denied)".into(), None));
+        return Some("系统权限不足 (Permission Denied)".into());
     }
     if lower.contains("invalid api key") || lower.contains("authentication failed") || lower.contains("unauthorized") {
-        return Some(("模型 API 鉴权失败，请检查配置凭据".into(), None));
+        return Some("模型 API 鉴权失败，请检查配置凭据".into());
     }
     let error_line = regex::Regex::new(r"(?i)\berror:\s+").expect("valid");
     if code != 0 && duration_ms < 3000 && (lower.contains("unexpected error") || error_line.is_match(&clean)) {
         let line =
             clean.lines().map(str::trim).find(|l| l.to_lowercase().contains("error") && !l.starts_with("尝试轮次") && !l.starts_with("$ "));
-        return Some((
+        return Some(
             line.map(|l| super::text::js_head(l, 120).to_string()).unwrap_or_else(|| format!("进程启动后快速异常退出 (code={code})")),
-            None,
-        ));
+        );
     }
     None
+}
+
+/// What a member's log says about an account that had nothing left. Only Claude's own events count
+/// (`claude_quota.rs`); of no other CLI is such a signal known.
+fn quota_stop(agent: &str, log: &str) -> Option<QuotaStop> {
+    if agent != "claude" {
+        return None;
+    }
+    let mut parser = ClaudeStreamParser::default();
+    parser.feed(log);
+    parser.flush();
+    parser.quota_stop().cloned()
 }
 
 /// `buildReworkReason` without the build-log compactor: `(summary, detail)`.
@@ -364,6 +380,10 @@ pub struct ReceiptMeta {
     pub prompt_chars: usize,
     /// Present when the Windows command-line pre-flight refused to spawn the worker CLI.
     pub too_long: Option<crate::process::cmdline::TooLong>,
+    /// Present when the user's "go on" asks for work that was delivered before (`carry_on::kept`): leaving it as it is counts.
+    pub kept: Option<super::carry_on::Kept>,
+    /// The run works on the user's "go on": what a member had written when the user stopped it stays, and is named.
+    pub going_on: bool,
 }
 
 /// `collectExecutionReceipt` with structured timeout, quarantine and containment-setup metadata.
@@ -428,11 +448,7 @@ pub async fn receipt_with(input: ReceiptInput<'_>, worktrees: &Worktrees, meta: 
         }
         let mut r = base("FAILED", prompt_too_long_message(meta.prompt_chars));
         r["failureCode"] = json!(PROMPT_TOO_LONG);
-        r["testOutput"] = if too_long.limit > 0 {
-            json!(format!("命令行长度 {} / 上限 {}（UTF-16 码元）；提示词 {} 字", too_long.units, too_long.limit, meta.prompt_chars))
-        } else {
-            json!(format!("系统拒绝启动：命令行太长；提示词 {} 字", meta.prompt_chars))
-        };
+        r["testOutput"] = json!(format!("{}；提示词 {} 字", too_long.measured(), meta.prompt_chars));
         return r;
     }
     let Some(code) = input.exit.code else { return base("FAILED", "未取得执行器退出状态，结果未验收。".into()) };
@@ -440,20 +456,17 @@ pub async fn receipt_with(input: ReceiptInput<'_>, worktrees: &Worktrees, meta: 
     let max = input.thread["maxAttempts"].as_i64().unwrap_or(3);
     let fatal = input.aborted || (code != 0 && !timed_out);
     if input.checkpoint && !input.aborted && code != 0 {
+        if let Some(stop) = quota_stop(input.agent, input.log) {
+            return base("FAILED", format!("{}未交付，已保留现场。", stop.words()));
+        }
         return base("FAILED", format!("CLI 已退出（退出码 {code}），未交付，已保留现场。"));
     }
     if fatal
         && !input.aborted
-        && let Some((reason, failure_code)) = env_failure(code, input.log, duration, input.exit.started)
+        && let Some(reason) = env_failure(code, input.log, duration)
     {
         if let Some(ctx) = input.ctx {
             worktrees.cleanup(ctx).await;
-        }
-        if failure_code == Some(PROMPT_TOO_LONG) {
-            let mut r = base("FAILED", prompt_too_long_message(meta.prompt_chars));
-            r["failureCode"] = json!(PROMPT_TOO_LONG);
-            r["testOutput"] = json!(format!("系统拒绝启动：命令行太长；提示词 {} 字", meta.prompt_chars));
-            return r;
         }
         let mut r = base("FAILED", format!("执行失败：{reason}（已快速熔断）"));
         r["testOutput"] = json!(tail);
@@ -473,8 +486,10 @@ pub async fn receipt_with(input: ReceiptInput<'_>, worktrees: &Worktrees, meta: 
         return r;
     }
     if fatal {
-        if let Some(ctx) = input.ctx {
-            worktrees.cleanup(ctx).await;
+        match input.ctx {
+            Some(ctx) if meta.going_on => worktrees.cleanup_untouched(ctx).await,
+            Some(ctx) => worktrees.cleanup(ctx).await,
+            None => {}
         }
         let (summary, detail) = if input.aborted {
             ("任务已被用户手动终止".to_string(), tail.clone())
@@ -504,6 +519,15 @@ pub async fn receipt_with(input: ReceiptInput<'_>, worktrees: &Worktrees, meta: 
         r["testOutput"] = json!(tail);
         return r;
     }
+    if let Some(kept) = meta.kept.filter(|_| files.is_empty() && !timed_out && quota_stop(input.agent, input.log).is_none()) {
+        // Sent back for a change of any kind, it would be paid for again until it makes one that nobody needs.
+        let mut r = base("PASSED", "成员正常结束，没有再改动文件，沿用之前的交付。".into());
+        if kept.cut {
+            r["unfinished"] = json!(super::carry_on::UNCHANGED);
+        }
+        r["testOutput"] = json!(tail);
+        return r;
+    }
     let mut check = delivery_check::check_task(&input, &files, &excerpt).await;
     if !timed_out
         && let Some(ctx) = input.ctx
@@ -516,6 +540,9 @@ pub async fn receipt_with(input: ReceiptInput<'_>, worktrees: &Worktrees, meta: 
     if check["passed"] != true || timed_out {
         let mut r = if timed_out {
             base("FAILED", format!("执行达到 {label} 超时上限；结果未验收"))
+        } else if let Some(stop) = quota_stop(input.agent, input.log) {
+            // Not sent back to the member: it would ask the same account again. Its folder is not cleared.
+            base("FAILED", format!("{}交付核验未通过：{problem}", stop.words()))
         } else {
             base(if attempt < max { "NEEDS_REWORK" } else { "FAILED" }, format!("交付核验未通过：{problem}"))
         };
@@ -530,7 +557,17 @@ pub async fn receipt_with(input: ReceiptInput<'_>, worktrees: &Worktrees, meta: 
     } else {
         format!("已采集 {} 个文件变更 (+{additions} / -{deletions})，待批次验收", files.len())
     };
-    let mut r = base("PASSED", summary);
+    // What it did deliver was paid for and goes on to the review. `unfinished` goes with it: the reviewer is
+    // told, and nothing merges or writes it back but the user's click (`delivery::unfinished`).
+    let unfinished = quota_stop(input.agent, input.log).map(|stop| stop.unfinished());
+    let mut r = match unfinished {
+        Some(why) => {
+            let mut r = base("PASSED", format!("{summary}。{why}软件不会自己重做这个任务。"));
+            r["unfinished"] = json!(why);
+            r
+        }
+        None => base("PASSED", summary),
+    };
     r["testOutput"] = json!(tail);
     if let Some(field) = field {
         r["deliveryCheck"] = field;
@@ -735,9 +772,9 @@ mod tests {
 
     #[test]
     fn failures_are_classified() {
-        assert_eq!(env_failure(1, "bash: x: command not found", 5000, true), Some(("找不到目标可执行命令或工作目录".into(), None)));
-        assert_eq!(env_failure(2, "Error: boom", 100, true), Some(("Error: boom".into(), None)));
-        assert_eq!(env_failure(2, "slow failure", 10_000, true), None);
+        assert_eq!(env_failure(1, "bash: x: command not found", 5000), Some("找不到目标可执行命令或工作目录".into()));
+        assert_eq!(env_failure(2, "Error: boom", 100), Some("Error: boom".into()));
+        assert_eq!(env_failure(2, "slow failure", 10_000), None);
         assert_eq!(rework_reason(3, "please login").0, "目标 CLI 缺少有效的模型 API 认证凭据");
         assert_eq!(rework_reason(3, "x").0, "子任务进程非正常退出 (exitCode=3)，需核验输出并重试");
     }
@@ -1064,7 +1101,7 @@ mod tests {
     }
 
     #[test]
-    fn spawn_too_long_is_recognised_only_before_start() {
+    fn spawn_too_long_reads_the_error_of_a_start() {
         let win_log_owned = format!(
             "\x1b[31m[执行异常]\x1b[0m CreateProcessW `{}` in cwd `x` failed: 文件名或扩展名太长。 (os error 206)",
             "a".repeat(20_000)
@@ -1079,17 +1116,52 @@ mod tests {
         assert!(spawn_too_long(unix_e2big, false));
         assert!(spawn_too_long(unix_text, false));
         assert!(!spawn_too_long(win_log, false));
+    }
 
-        // `env_failure` only emits PROMPT_TOO_LONG when `!started`.
-        if cfg!(windows) {
-            assert_eq!(env_failure(1, win_log, 50, false).and_then(|(_, c)| c), Some(PROMPT_TOO_LONG));
-            assert_eq!(env_failure(1, win_log, 50, true).and_then(|(_, c)| c), None);
-            assert_eq!(env_failure(1, unix_e2big, 50, false).and_then(|(_, c)| c), None);
-        } else {
-            assert_eq!(env_failure(1, unix_e2big, 50, false).and_then(|(_, c)| c), Some(PROMPT_TOO_LONG));
-            assert_eq!(env_failure(1, unix_text, 50, false).and_then(|(_, c)| c), Some(PROMPT_TOO_LONG));
-            assert_eq!(env_failure(1, unix_e2big, 50, true).and_then(|(_, c)| c), None);
-            assert_eq!(env_failure(1, unix_text, 50, true).and_then(|(_, c)| c), None);
+    /// A log of 16 000 units and more with a refusal in it: a path that was too long, or a program that
+    /// printed the words. Only the marker of the start itself makes it "the prompt was too long".
+    #[tokio::test]
+    async fn only_the_marker_of_the_start_says_the_prompt_was_too_long() {
+        let dir = crate::util::test_dir("receipt-too-long-marker");
+        let worktrees = Worktrees::new(&dir);
+        let thread = json!({"id": "t-os206", "title": "大任务", "attempt": 3, "maxAttempts": 3});
+        let task = json!({"role": "implement", "writeScope": []});
+        let printed = "一行输出\n".repeat(4_000);
+        let logs = [
+            format!("{printed}无法启动进程: CreateProcessW `C:\\long\\path.exe` in cwd `x` failed: 文件名或扩展名太长。 (os error 206)"),
+            format!("{printed}无法启动进程: Argument list too long (os error 7)"),
+        ];
+        for log in &logs {
+            for started in [false, true] {
+                for too_long in [None, Some(crate::process::cmdline::TooLong { units: 0, limit: 0 })] {
+                    let exit = Exit { code: Some(1), timed_out: false, started };
+                    let input = ReceiptInput {
+                        thread: &thread,
+                        task: &task,
+                        ctx: None,
+                        exit: &exit,
+                        log,
+                        aborted: false,
+                        checkpoint: false,
+                        started_at: util::now_ms() - 100,
+                        agent: "claude",
+                        goal: "大任务",
+                        prior: &[],
+                        assistant: "",
+                    };
+                    let meta = ReceiptMeta { timeout_s: 600, prompt_chars: 20_000, too_long, ..Default::default() };
+                    let rec = receipt_with(input, &worktrees, meta).await;
+                    assert_eq!(rec["status"], "FAILED", "{rec}");
+                    if too_long.is_some() {
+                        assert_eq!(rec["failureCode"], json!(PROMPT_TOO_LONG));
+                        assert_eq!(rec["summary"], json!(prompt_too_long_message(20_000)));
+                        assert_eq!(rec["testOutput"], "系统拒绝启动：命令行太长；提示词 20000 字");
+                    } else {
+                        assert!(rec.get("failureCode").is_none(), "started={started}: {rec}");
+                        assert!(!rec["summary"].as_str().unwrap().contains("说明太长"), "started={started}: {rec}");
+                    }
+                }
+            }
         }
     }
 
@@ -1129,64 +1201,5 @@ mod tests {
         // A member that ran may print the same line; then it is only its output.
         let (_, summary) = receipt(1, true).await;
         assert!(summary.starts_with("第 1 次执行未通过验收"), "{summary}");
-    }
-
-    #[tokio::test]
-    async fn receipt_with_passes_started_flag_to_env_failure_for_os_206() {
-        let dir = crate::util::test_dir("receipt-os206-started");
-        let worktrees = Worktrees::new(&dir);
-        let thread = json!({"id": "t-os206", "title": "大任务", "attempt": 1, "maxAttempts": 3});
-        let task = json!({"role": "implement", "writeScope": []});
-        let long_log = if cfg!(windows) {
-            format!("无法启动进程: CreateProcessW `{}` in cwd `x` failed: 文件名或扩展名太长。 (os error 206)", "a".repeat(20_000))
-        } else {
-            format!("无法启动进程: {} Argument list too long (os error 7)", "a".repeat(20_000))
-        };
-
-        let not_started = Exit { code: Some(1), timed_out: false, started: false };
-        let rec_before = receipt_with(
-            ReceiptInput {
-                thread: &thread,
-                task: &task,
-                ctx: None,
-                exit: &not_started,
-                log: &long_log,
-                aborted: false,
-                checkpoint: false,
-                started_at: util::now_ms() - 100,
-                agent: "claude",
-                goal: "大任务",
-                prior: &[],
-                assistant: "",
-            },
-            &worktrees,
-            ReceiptMeta { timeout_s: 600, prompt_chars: 20_000, ..Default::default() },
-        )
-        .await;
-        assert_eq!(rec_before["status"], json!("FAILED"));
-        assert_eq!(rec_before["failureCode"], json!(PROMPT_TOO_LONG));
-        assert_eq!(rec_before["summary"], json!(prompt_too_long_message(20_000)));
-
-        let started = Exit { code: Some(1), timed_out: false, started: true };
-        let rec_after = receipt_with(
-            ReceiptInput {
-                thread: &thread,
-                task: &task,
-                ctx: None,
-                exit: &started,
-                log: &long_log,
-                aborted: false,
-                checkpoint: false,
-                started_at: util::now_ms() - 100,
-                agent: "claude",
-                goal: "大任务",
-                prior: &[],
-                assistant: "",
-            },
-            &worktrees,
-            ReceiptMeta { timeout_s: 600, prompt_chars: 20_000, ..Default::default() },
-        )
-        .await;
-        assert!(rec_after.get("failureCode").is_none(), "started=true must not emit PROMPT_TOO_LONG: {rec_after}");
     }
 }

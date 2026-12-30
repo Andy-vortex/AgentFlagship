@@ -35,10 +35,26 @@ const confirmations = {
 /** A run on a local folder ends in the user's files, not in a Git branch. */
 function actionText(preview: RecoveryPreview, action: RecoveryAction, confirming = false): string {
   if (action === 'publish' && preview.targetKind === 'localFolder') return confirming ? '确认写回' : '写回文件夹';
+  if (action === 'resume' && preview.continues) return confirming ? '确认续做' : '续做';
+  if (action === 'dismiss' && !preview.suggestion) return confirming ? '确认收起' : '收起，不续做';
   return (confirming ? confirmations : actionLabels)[action];
 }
 const button = 'ao-btn min-h-6 px-2 rounded-md text-ao-primary disabled:opacity-50 disabled:cursor-not-allowed';
 const primary = 'ao-btn-primary min-h-6 px-3 rounded-md disabled:opacity-50 disabled:cursor-not-allowed';
+
+/** What a task is called here: its title. The id is only added where two tasks have the same one, and stands in where there is none. */
+export function taskNamer(tasks: readonly RecoveryTask[]): (id: string) => string {
+  return (id) => {
+    const title = tasks.find(t => t.id === id)?.title.trim();
+    if (!title) return id;
+    return tasks.some(t => t.id !== id && t.title.trim() === title) ? `${title}（${id}）` : title;
+  };
+}
+
+/** How often a task can still be started. A member that breaks off uses up more than one that comes to its end. */
+function triesText({ remaining, remainingRange: range }: RecoveryTask): string {
+  return range ? `剩余 ${range[0]} 到 ${range[1]} 次（成员异常退出的话会少得更快）` : `剩余 ${remaining} 次`;
+}
 
 function RelaySummary({ tasks }: { tasks: RecoveryTask[] }) {
   const who = useMemberLabel();
@@ -46,13 +62,14 @@ function RelaySummary({ tasks }: { tasks: RecoveryTask[] }) {
   if (!exits.length) return null;
   const retained = tasks.filter(t => t.status === 'reuse').length;
   const blocked = tasks.some(t => t.status === 'blocked');
+  const called = taskNamer(tasks);
   return (
     <section aria-label="断点接力" className="rounded-lg border border-ao-hairline bg-ao-subtle px-3 py-2 space-y-1">
       <p className="font-medium text-ao-primary">已核对 {retained} 项 · {blocked ? '暂不能续做' : `待执行 ${tasks.length - retained} 项`}</p>
       {exits.map(t => (
         <p key={t.id}>
-          {t.title} · {who(t.checkpoint!.agentId)} 退出码 {t.checkpoint!.exitCode} · 接手人 {who(t.agentId)} ·
-          {t.remaining ? ` 剩余 ${t.remaining} 次` : ' 已用尽 '+t.attempts+' 次尝试'}
+          {called(t.id)} · {who(t.checkpoint!.agentId)} 退出码 {t.checkpoint!.exitCode} · 接手人 {who(t.agentId)} ·
+          {t.remaining ? ` ${triesText(t)}` : ' 已用尽 '+t.attempts+' 次尝试'}
         </p>
       ))}
       <p>只带入已核对的交付，旧工作树中的草稿不带入。换人不重置次数。</p>
@@ -60,24 +77,23 @@ function RelaySummary({ tasks }: { tasks: RecoveryTask[] }) {
   );
 }
 
-function TaskEvidence({ task }: { task: RecoveryTask }) {
+function TaskEvidence({ task, name }: { task: RecoveryTask; name: string }) {
   const who = useMemberLabel();
   return (
     <li className="py-2">
       <div className="flex flex-wrap items-baseline gap-x-2">
-        <span className="font-medium text-ao-primary">{task.id} · {task.title}</span>
-        <span>{statusLabels[task.status]} · {task.agentId ? who(task.agentId) : '成员待定'} · 已尝试 {task.attempts} 次，剩余 {task.remaining} 次</span>
+        <span className="font-medium text-ao-primary">{name}</span>
+        <span>{statusLabels[task.status]} · {task.agentId ? who(task.agentId) : '成员待定'} · 已尝试 {task.attempts} 次，{triesText(task)}</span>
       </div>
       <p>{task.reason}</p>
       {task.sha && <code className="select-text">{task.sha}</code>}
-      {(task.worktree || task.files.length > 0 || task.diff) && (
-        <details className="mt-1">
-          <summary className="w-fit cursor-pointer text-ao-primary">{task.diff ? '查看路径与差异' : '查看路径'}</summary>
-          {task.worktree && <div>工作树 <code className="select-text">{task.worktree}</code></div>}
-          {task.files.map(path => <code key={path} className="block select-text">{path}</code>)}
-          {task.diff && <pre className="mt-1 max-h-48 overflow-auto p-2 rounded bg-ao-subtle select-text text-ao-caption">{task.diff}</pre>}
-        </details>
-      )}
+      <details className="mt-1">
+        <summary className="w-fit cursor-pointer text-ao-primary">{task.diff ? '查看编号、路径与差异' : task.worktree || task.files.length > 0 ? '查看编号与路径' : '查看编号'}</summary>
+        <div>任务编号 <code className="select-text">{task.id}</code></div>
+        {task.worktree && <div>工作树 <code className="select-text">{task.worktree}</code></div>}
+        {task.files.map(path => <code key={path} className="block select-text">{path}</code>)}
+        {task.diff && <pre className="mt-1 max-h-48 overflow-auto p-2 rounded bg-ao-subtle select-text text-ao-caption">{task.diff}</pre>}
+      </details>
     </li>
   );
 }
@@ -102,11 +118,18 @@ export function RecoveryConfirmation({ preview, action, agentId, onCancel, disab
   const who = useMemberLabel();
   const nameOf = useMemberNames();
   const { tasks, suggestion } = preview;
+  const called = taskNamer(tasks);
   const target = tasks.find(t => t.id === suggestion?.taskId);
   const member = suggestion?.alternatives.find(a => a.id === agentId);
   const memberName = member ? nameOf(member.id) : null;
-  const reviewOnly = tasks.every(t => t.status === 'reuse');
+  const goesOn = (id: string) => preview.continues?.tasks.includes(id);
+  const reviewOnly = !preview.continues && tasks.every(t => t.status === 'reuse');
   const entryText = useEntryText();
+  const cancel = useRef<HTMLButtonElement>(null);
+  // The button that opened this is gone. The focus goes to what changes nothing, never to the yes.
+  useEffect(() => {
+    if (action === 'resume') cancel.current?.focus({ preventScroll: true });
+  }, [action]);
   return (
     <section aria-label={actionText(preview, action, true)} className="rounded-lg bg-ao-subtle p-3 space-y-2">
       <strong className="text-ao-primary">{actionText(preview, action)} · {preview.goal}</strong>
@@ -116,16 +139,23 @@ export function RecoveryConfirmation({ preview, action, agentId, onCancel, disab
       {action === 'resume' && (
         <>
           <RelaySummary tasks={tasks} />
-          <p>{reviewOnly ? '仅重新验收，保留已核对的交付。' : '按原授权继续。另开尝试会消耗剩余次数，模型调用可能计费。'}合入需要单独确认。</p>
+          {preview.continues ? (
+            <>
+              {preview.unfinished && <p className="whitespace-pre-line font-medium text-ao-primary">{preview.unfinished}</p>}
+              <p>会重新启动标着“续做”的成员，从现在这份改动往下做，已有的改动不会丢。每个任务最多启动一次，做完复核一次，复核不通过也不会自动返工。会用到成员的额度或费用，启动过的任务会用掉一次尝试；账号还没恢复的话，很可能又会马上停下。</p>
+              <p>没做成的话（复核没通过、又碰到用量限制、成员出错都算），会回到现在这样：这份交付还在，可以再决定，只是启动过的任务少一次剩余次数。这次新做出来的改动也会留着，并告诉你在哪里。中途点停止，或中止其中一个任务，会结束这一轮，之后不能再从这里{preview.targetKind === 'localFolder' ? '写回' : '合入'}或续做；原来那份和做到一半的都留着，也会告诉你在哪里。</p>
+              <p>做完会重新验收，{preview.targetKind === 'localFolder' ? '写回你的文件夹' : '合入'}还要你另外确认。</p>
+            </>
+          ) : <p>{reviewOnly ? '仅重新验收，保留已核对的交付。' : '按原授权继续。另开尝试会消耗剩余次数，模型调用可能计费。'}合入需要单独确认。</p>}
           <ul className="space-y-1">
             {tasks.map(t => {
-              const reused = t.status === 'reuse';
+              const reused = t.status === 'reuse' && !goesOn(t.id);
               return (
                 <li key={t.id}>
-                  {statusLabels[t.status]} · {t.id} {t.title} · {t.agentId ? who(t.agentId) : '成员待定'} · 剩余 {t.remaining} 次
+                  {goesOn(t.id) ? '续做' : statusLabels[t.status]} · {called(t.id)} · {t.agentId ? who(t.agentId) : '成员待定'} · {triesText(t)}
                   {reused && t.sha && <code className="block select-text">{t.sha}</code>}
                   {t.agreed && <p data-testid="lineup-changed" className="font-medium text-ao-primary">和你上次同意的不一样：原来{t.agreed.length ? `是 ${t.agreed.map(entryText).join('；')}` : '没有记下用谁、用什么模型'}。现在换成：</p>}
-                  {t.routes && reused && <p>验收要求返工时才会用到：</p>}
+                  {t.routes && reused && <p>{preview.continues ? '这次不会启动它，以后要重做时才会用到：' : '验收要求返工时才会用到：'}</p>}
                   {t.routes && <Lineup entries={t.routes} className="pl-4" />}
                 </li>
               );
@@ -141,17 +171,18 @@ export function RecoveryConfirmation({ preview, action, agentId, onCancel, disab
         </>
       )}
       {action === 'publish' && preview.targetKind !== 'localFolder' && <p>仅将上述已验收的候选提交合入原目标分支。若目标已变化，将停止合入。</p>}
+      {(action === 'publish' || action === 'overwrite') && preview.unfinished && <p data-testid="unfinished" className="whitespace-pre-line font-medium text-ao-primary">{preview.unfinished}</p>}
       {action === 'end' && <p>保留现有提交和工作树，结束此批次。结束后无法继续剩余任务。{preview.writeBack?.state === 'unfinished' && !preview.writeBack.unconfirmed && '写到一半的文件，会先把内容恢复成写回之前的。'}</p>}
       {action === 'reassign' && target && member && (
         <p>
-          {target.id} · {target.title} 将从 {who(target.agentId)} 改派给 {memberName?.tool ? memberNameText(memberName) : `${member.name}（${member.id}）`}，剩余 {target.remaining} 次。
+          「{called(target.id)}」将从 {who(target.agentId)} 改派给 {memberName?.tool ? memberNameText(memberName) : `${member.name}（${member.id}）`}，{triesText(target)}。
           {preview.phase === 'RUNNING' ? '确认后将按原授权立即继续调度。' : '改派后仍需另行确认续做。'}
         </p>
       )}
       {action === 'reassign' && member && <Lineup entries={member.routes} />}
-      {action === 'dismiss' && <p>忽略本次调整建议，原计划与成员分配不变。</p>}
+      {action === 'dismiss' && <p>{suggestion ? '忽略本次调整建议，原计划与成员分配不变。' : '收起这张卡片，不续做也不合入。成员交回的改动留在候选分支里，之后不能再从这里续做。'}</p>}
       <div className="flex flex-wrap gap-2 justify-end">
-        <button type="button" className={button} onClick={onCancel}>取消</button>
+        <button ref={cancel} type="button" className={button} onClick={onCancel}>取消</button>
         <button type="button" className={primary}
           disabled={disabled || (action === 'reassign' && (!member || !target))}
           onClick={() => { onCancel(); void confirm(preview, action, agentId); }}>
@@ -164,6 +195,7 @@ export function RecoveryConfirmation({ preview, action, agentId, onCancel, disab
 
 export function RecoveryCard({ preview }: { preview: RecoveryPreview }) {
   const { tasks, suggestion, actions } = preview;
+  const called = taskNamer(tasks);
   const refresh = useOfficeStore(s => s.refreshRecoveries);
   const loading = useOfficeStore(s => s.recoveryLoading);
   const pending = useOfficeStore(s => s.recoveryPending);
@@ -177,7 +209,14 @@ export function RecoveryCard({ preview }: { preview: RecoveryPreview }) {
     const count = tasks.filter(task => task.status === status).length;
     return count > 0 ? [`${count} 项${label}`] : [];
   });
-  const reviewOnly = tasks.length > 0 && tasks.every(task => task.status === 'reuse');
+  const reviewOnly = !preview.continues && tasks.length > 0 && tasks.every(task => task.status === 'reuse');
+  // 「取消」 of the question goes with it: the focus goes back to the button that asked.
+  const resume = useRef<HTMLButtonElement>(null);
+  const asked = useRef(false);
+  useEffect(() => {
+    if (asked.current && !decision && document.activeElement === document.body) focusOrPlace(resume.current);
+    asked.current = decision?.action === 'resume';
+  }, [decision]);
   return (
     <article className="rounded-xl bg-ao-surface border border-ao-hairline shadow-ao-card p-3 space-y-2 text-ao-body leading-5 text-ao-secondary [overflow-wrap:anywhere]">
       <header className="flex items-start gap-2">
@@ -197,13 +236,13 @@ export function RecoveryCard({ preview }: { preview: RecoveryPreview }) {
         <summary className="cursor-pointer w-fit text-ao-primary">核对详情与文件 · {preview.runId} · 修订 {preview.revision}</summary>
         <div>工作区 <code className="select-text">{preview.workspace}</code></div>
         {preview.expectedSha && <div>{preview.candidateBranch || '核对基线'} · <code className="select-text">{preview.expectedSha}</code></div>}
-        <ul className="divide-y divide-ao-hairline">{tasks.map(task => <TaskEvidence key={task.id} task={task} />)}</ul>
+        <ul className="divide-y divide-ao-hairline">{tasks.map(task => <TaskEvidence key={task.id} task={task} name={called(task.id)} />)}</ul>
       </details>
       {suggestion && (
         <section className="rounded-lg bg-ao-subtle p-2">
           <p className="text-ao-primary">{{ exit: '选择接手人', offline: '核对成员状态', dependency: '检查前置交付', evidence: '补充验收证据' }[suggestion.kind]} · {suggestion.reason}</p>
-          {suggestion.taskId && suggestion.kind === 'exit' && <p>本次可改派：{suggestion.taskId}</p>}
-          <p>受影响任务 {suggestion.affected.join('、') || '待核对'} · 保留成果 {suggestion.preserved.join('、') || '暂无'}</p>
+          {suggestion.taskId && suggestion.kind === 'exit' && <p>本次可改派：{called(suggestion.taskId)}</p>}
+          <p>受影响任务 {suggestion.affected.map(called).join('、') || '待核对'} · 保留成果 {suggestion.preserved.map(called).join('、') || '暂无'}</p>
           {actions.includes('reassign') && suggestion.alternatives.length > 0 && (
             <select aria-label="选择改派成员" value={member} onChange={event => { setMember(event.target.value); setDecision(null); }}
               disabled={disabled} className="mt-2 max-w-full min-h-6 bg-ao-surface border border-ao-hairline rounded-md p-1">
@@ -219,7 +258,7 @@ export function RecoveryCard({ preview }: { preview: RecoveryPreview }) {
         <div className="flex flex-wrap gap-2">
           {member && actions.includes('resume') && <p className="w-full">请先确认改派，或清空选择后由原成员重试。</p>}
           {actions.map(action => (
-            <button key={action} type="button" className={action === 'resume' || action === 'publish' ? primary : button}
+            <button key={action} ref={action === 'resume' ? resume : undefined} type="button" className={(action === 'resume' && !preview.continues) || action === 'publish' ? primary : button}
               disabled={disabled || (action === 'resume' && !!member) || (action === 'reassign' && !suggestion?.alternatives.some(a => a.id === member))}
               onClick={() => setDecision({ preview, action, agentId: action === 'reassign' ? member : undefined })}>
               {action === 'resume' && reviewOnly ? '仅重新验收' : actionText(preview, action)}

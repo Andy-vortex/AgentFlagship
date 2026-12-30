@@ -15,6 +15,7 @@ import {
   tweenCoins,
 } from '../src/components/world/walletFormat.ts';
 import {
+  PAY_RULE,
   emptyLedgerText,
   filterQuery,
   ledgerCountText,
@@ -136,7 +137,7 @@ test('wallet filters: the three ledger queries of B11, one feed each', () => {
     [filterQuery({ kind: 'all' }), filterQuery({ kind: 'treasury' }), filterQuery({ kind: 'member', agentId: 'a' })].map((q) => ledgerFeedKey(q)),
     ['all', 'treasury', 'agent:a'],
   );
-  assert.equal(emptyLedgerText({ kind: 'all' }, ''), '还没有入账。成员交付并验收通过后，薪水会记在这里。');
+  assert.equal(emptyLedgerText({ kind: 'all' }, ''), `还没有入账。${PAY_RULE}`);
   assert.match(emptyLedgerText({ kind: 'member', agentId: 'a' }, '小林'), /^小林 还没有流水/);
   assert.match(emptyLedgerText({ kind: 'treasury' }, ''), /金库/);
   assert.equal(ledgerCountText(50, true), '已加载 50 条，还有更早的');
@@ -144,5 +145,5 @@ test('wallet filters: the three ledger queries of B11, one feed each', () => {
 });
 
 test('wallet empty treasury text: states the 20% treasury share verbatim', () => {
-  assert.equal(emptyLedgerText({ kind: 'treasury' }, ''), '金库还没有进出。成员领薪水时，每笔抽两成进金库。');
+  assert.equal(emptyLedgerText({ kind: 'treasury' }, ''), `金库还没有进出。成员领薪水时，每笔抽两成进金库。${PAY_RULE}`);
 });

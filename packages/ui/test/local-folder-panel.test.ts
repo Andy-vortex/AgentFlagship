@@ -269,6 +269,78 @@ test('an import Git did not answer for says so, and to try again later', async (
   await settle();
 });
 
+const NAME = '0123456789ab.deleting';
+const PLACE = 'C:\\data\\local\\' + NAME;
+const STOPPED = [
+  ['LOCAL_PROJECT_REMOVAL_STOPPED', 'READY', `上次移除这个项目停在了半路：程序里保存的那一份现在叫 ${NAME}，在 ${PLACE}，里面的文件都还在`],
+  ['LOCAL_PROJECT_DELETE_FAILED', 'FAILED', `上次移除这个项目时删到一半停下了：程序里保存的那一份只剩一部分，现在叫 ${NAME}，在 ${PLACE}`],
+  ['LOCAL_PROJECT_DELETE_FAILED', 'READY', `上次移除这个项目时删到一半停下了：程序里保存的那一份只剩一部分，现在叫 ${NAME}，在 ${PLACE}`],
+] as const;
+const stoppedOne = ([code, status, message]: (typeof STOPPED)[number]): LocalProject => ({ ...project, status, problem: { code, message } });
+const HERE = { state: 'there', message: null };
+
+test('a removal that stopped on its way is told with its name and place, and both ways it names are in the window', async () => {
+  for (const one of STOPPED) {
+    useLocalFolders.setState({ projects: { [project.id]: stoppedOne(one) }, flow: { ...flow, folder: HERE, report: report({}) } });
+    app.render(React.createElement(LocalFolderDialog));
+    await settle();
+    const told = find('[data-testid="local-folder-problem"]');
+    assert.ok(told.textContent.includes(one[2]), told.textContent);
+    assert.equal(!!told.querySelector('svg'), true, 'a sign, not only a colour');
+    assert.doesNotMatch(find('[data-testid="local-folder-body"]').textContent, /成员看到的还是之前的内容/);
+    assert.match(told.textContent, /「移除这个项目」/);
+    assert.equal(find('[data-testid="local-folder-remove"]').textContent, '移除这个项目');
+    assert.equal(find('[data-testid="local-folder-refresh"]').textContent, '重新读取文件夹');
+  }
+});
+
+test('what was moved out of the copy is told in the report, with the folder it is in', async () => {
+  const setAside = [{ path: 'C:\\data\\local\\0123456789ab\\set-aside\\20261228-070000-abcd', files: 7, names: ['草稿.txt', '新的/说明.txt'] }];
+  useLocalFolders.setState({ projects: { [project.id]: project }, flow: { ...flow, folder: HERE, report: report({}), setAside } });
+  app.render(React.createElement(LocalFolderDialog));
+  await settle();
+  const told = find('[data-testid="local-set-aside"]');
+  assert.match(told.textContent, /有 7 个文件.*草稿\.txt、新的\/说明\.txt 等/);
+  assert.ok(told.textContent.includes(setAside[0].path));
+  assert.equal(!!told.querySelector('svg'), true);
+  useLocalFolders.setState({ flow: { ...flow, folder: HERE, report: report({}), setAside: [] } });
+  await settle();
+  assert.equal(document.querySelector('[data-testid="local-set-aside"]') === null, true);
+});
+
+test('while a project is being removed there is no yes to press', async () => {
+  const check = { digest: 'd1', path: PLACE, files: 2, bytes: 3, found: [{ kind: 'files', text: '有 1 个文件' }], about: [], changed: false, folder: { state: 'there' } };
+  const shown = { ...flow, folder: HERE, report: report({}), check };
+  useLocalFolders.setState({ projects: { [project.id]: project }, flow: shown });
+  app.render(React.createElement(LocalFolderDialog));
+  await settle();
+  assert.equal(!!find('[data-testid="local-folder-remove-yes"]'), true);
+  useLocalFolders.setState({ flow: { ...shown, busy: true } });
+  await settle();
+  assert.equal(document.querySelector('[data-testid="local-folder-remove-yes"]') === null, true, 'the yes is still there');
+});
+
+test('the card of a project whose removal stopped says so, with a sign and words', async () => {
+  const { ProjectWorkbench } = await vite.ssrLoadModule('/src/components/ProjectWorkbench.tsx');
+  const { useWorkbench } = await vite.ssrLoadModule('/src/store/workbench.ts');
+  const usage = { calls: 0, input: 0, output: 0, amounts: {}, estimated: 0, missing: 0, unpriced: 0, runsWithoutUsage: 0 };
+  const card = { path: project.path, lastSessionId: 's1', sessions: 1, activeRuns: 0, returned: 0, tasks: 0, usage, approvals: [], merges: [] };
+  const flowBefore = useLocalFolders.getState().flow;
+  useWorkbench.setState({ board: { projects: [card], tabs: [] }, error: null });
+  for (const one of [...STOPPED.map(stoppedOne), project]) {
+    useLocalFolders.setState({ projects: { [project.id]: one }, flow: null });
+    app.render(React.createElement(ProjectWorkbench));
+    await settle();
+    const told = document.querySelector('[data-testid="project-removal-stopped"]');
+    assert.equal(!!told, one !== project);
+    if (!told) continue;
+    assert.match(told.textContent, /上次移除.*现在不能派工。点「查看导入情况」/);
+    assert.equal(!!told.querySelector('svg'), true);
+    assert.equal(find('[data-testid="open-local-report"]').textContent, '查看导入情况');
+  }
+  useLocalFolders.setState({ flow: flowBefore });
+});
+
 test('the consent shows each of its lines, opens on its title, and Enter does not agree', async t => {
   const asked: string[] = [];
   const { inspect, create } = apiClient.localProjects;

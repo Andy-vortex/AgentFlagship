@@ -14,7 +14,7 @@ use super::*;
 use crate::local::scan::{GIB, Native, Thresholds, Tier};
 use crate::util;
 
-fn put(root: &Path, rel: &str, bytes: &[u8]) -> PathBuf {
+pub(super) fn put(root: &Path, rel: &str, bytes: &[u8]) -> PathBuf {
     let path = root.join(rel);
     fs::create_dir_all(path.parent().unwrap()).unwrap();
     fs::write(&path, bytes).unwrap();
@@ -22,18 +22,18 @@ fn put(root: &Path, rel: &str, bytes: &[u8]) -> PathBuf {
 }
 
 /// A user folder, a data folder and the project area `<data>/p1` (not created yet).
-fn setup(label: &str) -> (util::TestDir, util::TestDir, Area) {
+pub(super) fn setup(label: &str) -> (util::TestDir, util::TestDir, Area) {
     let user = util::test_dir(&format!("{label}-user"));
     let data = util::test_dir(&format!("{label}-data"));
     let area = Area::new(&data.join("p1"), &user).unwrap();
     (user, data, area)
 }
 
-async fn import_plain(area: &Area, options: &ScanOptions<'_>, source: &dyn Source) -> Result<Outcome, MirrorError> {
+pub(super) async fn import_plain(area: &Area, options: &ScanOptions<'_>, source: &dyn Source) -> Result<Outcome, MirrorError> {
     import(area, options, source, None, &AtomicBool::new(false), &mut |_, _, _| {}).await
 }
 
-async fn sync_plain(area: &Area, options: &ScanOptions<'_>, source: &dyn Source) -> Result<Outcome, MirrorError> {
+pub(super) async fn sync_plain(area: &Area, options: &ScanOptions<'_>, source: &dyn Source) -> Result<Outcome, MirrorError> {
     sync(area, options, source, None, &AtomicBool::new(false), &mut |_, _, _| {}).await
 }
 
@@ -54,11 +54,11 @@ fn git_raw(dir: &Path, args: &[&str], env: &[(&str, &OsStr)]) -> std::process::O
     out
 }
 
-fn git_text(dir: &Path, args: &[&str]) -> String {
+pub(super) fn git_text(dir: &Path, args: &[&str]) -> String {
     String::from_utf8(git_raw(dir, args, &[]).stdout).unwrap().trim_end().to_string()
 }
 
-fn tracked(mirror: &Path) -> Vec<String> {
+pub(super) fn tracked(mirror: &Path) -> Vec<String> {
     let out = git_raw(mirror, &["ls-files", "-z"], &[]).stdout;
     let mut list: Vec<String> = String::from_utf8(out).unwrap().split('\0').filter(|s| !s.is_empty()).map(str::to_string).collect();
     list.sort();
@@ -132,28 +132,28 @@ fn blob_id(bytes: &[u8]) -> String {
     util::hex(&h.finalize())
 }
 
-type MakeError = fn() -> io::Error;
-type AfterCopy = Box<dyn Fn(&str, u64) -> io::Result<()>>;
+pub(super) type MakeError = fn() -> io::Error;
+pub(super) type AfterCopy = Box<dyn Fn(&str, u64) -> io::Result<()>>;
 
 /// Reads like `Native`, with problems injected by file name.
 #[derive(Default)]
-struct Fake {
+pub(super) struct Fake {
     /// `Probe::open` fails (seen by the scan).
-    denied_at_scan: Vec<&'static str>,
+    pub(super) denied_at_scan: Vec<&'static str>,
     /// `Probe::attributes` says "only in the cloud" (seen by the scan).
-    cloud_at_scan: Vec<&'static str>,
+    pub(super) cloud_at_scan: Vec<&'static str>,
     /// `Source::stamp` says "only in the cloud" (seen at copy time).
-    cloud_at_copy: Vec<&'static str>,
+    pub(super) cloud_at_copy: Vec<&'static str>,
     /// `Source::stamp` fails as if the file were gone (seen at copy time).
-    gone_at_copy: Vec<&'static str>,
+    pub(super) gone_at_copy: Vec<&'static str>,
     /// `Source::read` fails with this error (seen at copy time).
-    unreadable: Vec<(&'static str, MakeError)>,
+    pub(super) unreadable: Vec<(&'static str, MakeError)>,
     /// The file's size seems to change during the first `n` copy attempts.
-    changing: Vec<(&'static str, u32)>,
-    stamps: RefCell<BTreeMap<String, u32>>,
-    copied_files: Cell<u64>,
+    pub(super) changing: Vec<(&'static str, u32)>,
+    pub(super) stamps: RefCell<BTreeMap<String, u32>>,
+    pub(super) copied_files: Cell<u64>,
     /// Runs after each file is in the mirror with (name, files so far).
-    after: Option<AfterCopy>,
+    pub(super) after: Option<AfterCopy>,
 }
 
 fn named(path: &Path, list: &[&str]) -> bool {
@@ -982,6 +982,7 @@ fn the_mirror_writes_only_through_its_area_and_starts_only_git() {
         "fn discard",
         "fn drop_staging",
         "fn move_into_place",
+        "fn move_out",
     ] {
         let at = area_code.find(method).unwrap_or_else(|| panic!("{method} missing"));
         let body = &area_code[at..];

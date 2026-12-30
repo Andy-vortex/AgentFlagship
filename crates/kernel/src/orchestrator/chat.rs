@@ -183,7 +183,7 @@ async fn answer_or_plan(
         && !intent::should_split_verification(&directive.clean_content, attachments.len(), files.len());
     let name = display_name(&agents, supervisor);
     // From here on the project is read by the supervisor.
-    let reading = super::plans::planning_folder(state, &session_id, &workspace).await?;
+    let (reading, _kept) = super::plans::planning_folder(state, &session_id, &workspace).await?;
     let mut placeholder = None;
     if !directive.plan_only && (light || (status_inquiry && attachments.is_empty())) {
         if unattended && super::unattended::must_wait(&agents, supervisor) {

@@ -17,7 +17,7 @@ use super::complexity::Level;
 use super::git_run::RunIntegration;
 use super::stopping::{self, Epochs, Stops};
 use super::take_back::{CARD_BEFORE, launched};
-use super::{runs, worker};
+use super::{carry_on, runs, worker};
 use crate::error::ApiError;
 use crate::logging;
 use crate::server::Shared;
@@ -121,9 +121,10 @@ impl Run {
             && !launched(self.evidence.get("attempts").unwrap_or(&Value::Null))
     }
 
-    /// Notes why `task` was not started. The last word on a task counts, as for one that was tried again.
+    /// Notes why `task` was not started, as long as nobody was for the click that this works on. The last word on a task
+    /// counts, as for one that was tried again.
     pub fn note_unstarted(&mut self, task: &str, why: &str) {
-        if self.may_go_back() {
+        if self.may_go_back() || carry_on::unbegun(self) {
             self.unstarted.retain(|(id, _)| id != task);
             self.unstarted.push((task.into(), why.into()));
         }
@@ -345,9 +346,20 @@ impl Drop for SlotGuard {
     }
 }
 
+/// The conversation is being deleted until this is dropped.
+pub struct Deleting(Arc<Registry>, String);
+
+impl Drop for Deleting {
+    fn drop(&mut self) {
+        lock(&self.0.deleting).remove(&self.1);
+    }
+}
+
 /// Runs, threads and slots the orchestrator holds in memory.
 #[derive(Default)]
 pub struct Registry {
+    /// Conversations that a request deletes right now.
+    deleting: StdMutex<HashSet<String>>,
     runs: StdMutex<HashMap<String, (RunRef, Arc<RunCtl>)>>,
     thread_runs: StdMutex<HashMap<String, String>>,
     pub(crate) runtimes: StdMutex<HashMap<String, Arc<worker::Runtime>>>,
@@ -384,6 +396,21 @@ impl Registry {
         let mut runs: Vec<_> = lock(&self.runs).values().filter(|(_, c)| c.session_id == session_id).cloned().collect();
         runs.sort_by_key(|(_, c)| c.order);
         runs
+    }
+
+    /// `None` when somebody is deleting it already.
+    pub fn begin_deleting(self: &Arc<Self>, session_id: &str) -> Option<Deleting> {
+        lock(&self.deleting).insert(session_id.into()).then(|| Deleting(self.clone(), session_id.into()))
+    }
+
+    pub fn being_deleted(&self, session_id: &str) -> bool {
+        lock(&self.deleting).contains(session_id)
+    }
+
+    /// Whether a member of the session is at work, or a run of it is not over yet.
+    pub fn at_work(&self, session_id: &str) -> bool {
+        self.runtimes().iter().any(|rt| rt.session_id == session_id)
+            || self.runs_of_session(session_id).iter().any(|(_, ctl)| !ctl.feedback.load(std::sync::atomic::Ordering::SeqCst))
     }
 
     /// Registers a new run; `None` when one with this id is already held, or when the session was
@@ -651,6 +678,40 @@ pub fn not_startable(why: impl std::fmt::Display) -> String {
 }
 
 #[cfg(test)]
+pub(crate) fn sample_run(run_id: &str, session_id: &str) -> (Run, watch::Sender<bool>) {
+    let (tx, rx) = watch::channel(false);
+    let run = Run {
+        run_id: run_id.into(),
+        session_id: session_id.into(),
+        user_goal: "deliver feature".into(),
+        thread_ids: vec!["th_1".into(), "th_2".into()],
+        feedback_emitted: false,
+        workspace: "/repo".into(),
+        workspace_key: "/repo".into(),
+        policy: json!({"workerConcurrency": 3}),
+        supervisor_id: "claude".into(),
+        tasks: vec![json!({"id": "t1"}), json!({"id": "t2"})],
+        threads: vec![("t1".into(), "th_1".into()), ("t2".into(), "th_2".into())],
+        states: HashMap::from([("t1".into(), TaskState::Pending), ("t2".into(), TaskState::Pending)]),
+        commits: HashMap::new(),
+        locks: Map::from_iter([("t1".into(), json!("codex"))]),
+        levels: HashMap::new(),
+        cancelled: false,
+        finalizing: false,
+        evidence: Map::from_iter([("round".into(), json!(1))]),
+        integration: None,
+        allow_auto_publish: true,
+        abort: rx,
+        candidate_sha: "a".repeat(40),
+        disable_prerequisites: false,
+        stops: Arc::default(),
+        not_begun: None,
+        unstarted: vec![],
+    };
+    (run, tx)
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -807,37 +868,16 @@ mod tests {
         assert_eq!(run.why_unstarted().unwrap(), "没有密钥");
     }
 
-    fn sample_run(run_id: &str, session_id: &str) -> (Run, watch::Sender<bool>) {
-        let (tx, rx) = watch::channel(false);
-        let run = Run {
-            run_id: run_id.into(),
-            session_id: session_id.into(),
-            user_goal: "deliver feature".into(),
-            thread_ids: vec!["th_1".into(), "th_2".into()],
-            feedback_emitted: false,
-            workspace: "/repo".into(),
-            workspace_key: "/repo".into(),
-            policy: json!({"workerConcurrency": 3}),
-            supervisor_id: "claude".into(),
-            tasks: vec![json!({"id": "t1"}), json!({"id": "t2"})],
-            threads: vec![("t1".into(), "th_1".into()), ("t2".into(), "th_2".into())],
-            states: HashMap::from([("t1".into(), TaskState::Pending), ("t2".into(), TaskState::Pending)]),
-            commits: HashMap::new(),
-            locks: Map::from_iter([("t1".into(), json!("codex"))]),
-            levels: HashMap::new(),
-            cancelled: false,
-            finalizing: false,
-            evidence: Map::from_iter([("round".into(), json!(1))]),
-            integration: None,
-            allow_auto_publish: true,
-            abort: rx,
-            candidate_sha: "a".repeat(40),
-            disable_prerequisites: false,
-            stops: Arc::default(),
-            not_begun: None,
-            unstarted: vec![],
-        };
-        (run, tx)
+    /// A member is at work also when no run is there for it, and only for its own conversation.
+    #[test]
+    fn a_member_alone_is_at_work() {
+        let registry = Registry::default();
+        assert!(!registry.at_work("s1"));
+        let runtime = Arc::new(worker::Runtime::test_runtime("t1", "s1"));
+        registry.runtimes.lock().unwrap().insert("t1".into(), runtime);
+        assert!(registry.at_work("s1") && !registry.at_work("s2"));
+        registry.runtimes.lock().unwrap().clear();
+        assert!(!registry.at_work("s1"));
     }
 
     #[test]

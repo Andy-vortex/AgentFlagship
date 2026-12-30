@@ -35,6 +35,7 @@ fn calling(what: &str) -> Vec<String> {
 fn only_an_approved_run_and_the_users_click_write_back() {
     assert_eq!(calling("publish::land("), ["orchestrator/batch_review.rs", "orchestrator/recovery_ops.rs"]);
     assert_eq!(calling("undo::undo("), ["orchestrator/recovery_ops.rs"]);
+    assert_eq!(calling("lost::leave("), ["orchestrator/recovery_ops.rs"]);
     assert_eq!(calling("undo_write_back("), ["orchestrator/recovery_ops.rs", "run_routes.rs"]);
     assert_eq!(calling("recovery_ops::confirm("), ["run_routes.rs"]);
     let marks: Vec<String> = calling("\"userApproved\"");

@@ -1,6 +1,6 @@
 // The Rust tests of agentflagship-kernel in shards. CI runs them on windows-2025 as one
 // rust-kernel job per shard, because in one job they no longer fit its 30-minute limit, and on macOS as one
-// step per shard of the job macos; there core-runs and core-git are one step.
+// step per shard of the job macos; there core-runs, core-git and local-undo are one step.
 //
 //   node scripts/kernel-unit.mjs --shard <name>    checks the shards, then runs one of them, or several (not the
 //                                                  rest) at once where they do not need a job each
@@ -23,21 +23,23 @@ const CRASH_MATRICES = [
 // is in no shard, and the check fails, until somebody who knows how long its tests take on Windows puts it in one.
 // Each is known by the start of its name. The slowest, whole runs, are the first list.
 const ORCHESTRATOR_RUNS = [
-  'batch_review::', 'late::', 'lineup_flow_tests::', 'recovery_', 'worker',
+  'batch_review::', 'carry_on::', 'late::', 'lineup_flow_tests::', 'recovery_', 'worker',
 ].map(m => 'orchestrator::' + m);
 // What git itself says and does in the middle of a run, and a git that is slow, stuck or gone.
 const ORCHESTRATOR_GIT = ['git_', 'take_back'].map(m => 'orchestrator::' + m);
+// Whole runs on a local folder whose write-back or undo stopped, or is taken back.
+const LOCAL_UNDO = ['early_undo_tests::', 'lost_tests::', 'reasons_tests::', 'settle_tests::'].map(m => 'orchestrator::local_' + m);
 // The others, which take little time; core has every other step of its job to do as well.
 const ORCHESTRATOR_CORE = [
   'abort_tests::', 'adjustment::', 'api_model::', 'api_worker::', 'approve::', 'budget::', 'chat::',
-  'claude_stream::', 'cleaner::', 'compact::', 'complexity::', 'control::', 'coverage::', 'degraded::', 'delivery::',
+  'claude_quota::', 'claude_stream::', 'cleaner::', 'compact::', 'complexity::', 'control::', 'coverage::', 'degraded::', 'delivery::',
   'delivery_check::', 'direct::', 'dispatch::', 'exit_confirm::', 'finish::', 'graph::', 'insights::',
   'intent::', 'js_syntax::', 'lineup::', 'live::', 'managed::', 'member_fixture_tests::', 'memory::',
   'mention::', 'nested::', 'org_stamp_tests::', 'orphans::', 'parse::', 'plan_approval_tests::', 'plan_gate::',
   'plan_gate_fixture_tests::', 'plan_gate_tests::', 'plan_json::', 'plan_revise::', 'planner::', 'planning::',
   'plans::', 'plugins::', 'preflight::', 'readback::', 'receipt::', 'recovery::', 'repair::', 'review::', 'route_sim::',
   'routing::', 'runs::', 'say::', 'scheduled_turn::', 'shown::', 'shown_tests::', 'skill_gate_tests::', 'skill_use::', 'stages::',
-  'stopping::', 'store::', 'teams::', 'tests::', 'text::', 'unattended::', 'usage::', 'wrap_up::',
+  'stopping::', 'store::', 'teams::', 'tests::', 'text::', 'unattended::', 'unfinished_tests::', 'usage::', 'wrap_up::',
 ].map(m => 'orchestrator::' + m);
 
 /**
@@ -78,7 +80,7 @@ export const SHARDS = [
   // would have come too near the limit with it.
   { name: 'local-states', owns: ['local::small_model_tests::'] },
   // Whole runs of the orchestrator on such a project.
-  { name: 'local-runs', owns: ['orchestrator::local_'] },
+  { name: 'local-runs', owns: ['orchestrator::local_'], except: LOCAL_UNDO },
   // Whole runs of the orchestrator on a repository, and what the user does in the middle of one. The job
   // of core, which has every other step as well, came to the 30 minutes with them (run 51959596912).
   { name: 'core-runs', owns: ORCHESTRATOR_RUNS },
@@ -86,6 +88,9 @@ export const SHARDS = [
   // seconds with the branch that asks git again before it believes a "no" (run 52062645439), whose jobs core
   // and core-runs took 22 minutes each.
   { name: 'core-git', owns: ['worktree::', 'worktree_quarantine::', ...ORCHESTRATOR_GIT] },
+  // Of the whole runs on a local folder those about an undo, and about one that was cut off: with them the job of
+  // local-runs took 28 of its 30 minutes in run 52318613342, and did not get to the end in run 52427810967.
+  { name: 'local-undo', owns: LOCAL_UNDO },
 ];
 
 const CARGO_TEST = ['test', '--locked', '-p', 'agentflagship-kernel'];

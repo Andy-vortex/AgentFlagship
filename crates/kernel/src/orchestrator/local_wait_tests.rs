@@ -56,6 +56,17 @@ async fn a_run_that_waits_for_the_user_keeps_the_copy_where_it_is() {
         let project = work::find(&f.state, &folder).await.unwrap().unwrap();
         let refresh = work::claim(&f.state, &project, false).await.unwrap_err();
         assert!(refresh.message.contains("等你决定"), "{label}: {}", refresh.message);
+        // Left under its other name by a kernel that was killed: only the user's click gives it its own back.
+        let copy = f.mirror.parent().unwrap().to_path_buf();
+        let going = copy.with_file_name(format!("{}.deleting", project.id));
+        std::fs::rename(&copy, &going).unwrap();
+        std::fs::write(copy.with_file_name("leftovers.json"), json!({"moved": [project.id]}).to_string()).unwrap();
+        let held = work::hold(&f.state, &folder).await.err().unwrap();
+        assert!(held.contains(".deleting") && held.contains("重新读取文件夹"), "{label}: {held}");
+        assert!(work::claim_unasked(&f.state, &project).await.is_err());
+        assert!(going.exists() && !copy.exists(), "{label}: renamed for work the user did not ask for");
+        let refresh = work::claim(&f.state, &project, false).await.unwrap_err();
+        assert!(refresh.message.contains("等你决定") && copy.exists() && !going.exists(), "{label}: {}", refresh.message);
         // Shown, so that the user can end it.
         let sid = f.session.clone();
         let (session, all) = f

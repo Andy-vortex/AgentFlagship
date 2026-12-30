@@ -59,7 +59,8 @@ impl Fixture {
             } else {
                 ("NEEDS_REWORK", "没有通过".into())
             };
-            let ended = finish::Ended { phase, result, reviewed: true, keep: phase != "PUBLISHED" };
+            let ended =
+                finish::Ended { phase, result, reviewed: true, keep: phase != "PUBLISHED", back: false, placed: false, beside: None };
             finish::report(&state, &mut run, &[], &sha, false, ended).await;
         })
     }

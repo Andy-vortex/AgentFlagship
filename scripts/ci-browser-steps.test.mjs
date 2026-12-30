@@ -25,6 +25,7 @@ const CHECKS = {
     ['verify-desk-browser', 'verify-desk/rust'],
     ['verify-errors-browser', 'verify-desk/errors-rust'],
     ['verify-org-browser', 'verify-desk/org-rust'],
+    ['verify-consent-browser', 'verify-desk/consent-rust'],
     ['verify-delivery-browser', 'verify-flow/delivery'],
     ['verify-team-browser', 'verify-flow/team'],
     ['verify-history-browser', 'verify-flow/history'],
@@ -81,6 +82,49 @@ test('each check of the small world and each part of the shop is run by one of t
   for (const [script, text] of Object.entries(scripts)) {
     assert.deepEqual(text.match(/^ {8}check_shop_money\(.*$/gm), [`        check_shop_money(browser, url, tmp, out, SHOP_PARTS['${script}'])`], script);
   }
+});
+
+// The held timers of 「去看看」 (HELD_TIMERS), on a clock of the test's own: one round of that check holds them and lets them go, and a
+// timer of the page may still be to come when the next round does the same.
+test('a held timer that was let go is not set again when the timers are held and let go once more', async () => {
+  const source = /^HELD_TIMERS = """([\s\S]*?)"""$/m.exec(read('scripts/world_shop_checks.py'))[1];
+  const page = () => {
+    const due = new Map();
+    let now = 0, last = 0;
+    const window = {
+      setTimeout: (run, ms) => { due.set(++last, { run, at: now + ms }); return last; },
+      clearTimeout: id => { due.delete(id); },
+    };
+    new Function('window', source)(window);
+    const wait = ms => {
+      for (now += ms; ;) {
+        const [id, first] = [...due].filter(([, t]) => t.at <= now).sort((a, b) => a[1].at - b[1].at)[0] ?? [];
+        if (!first) return;
+        due.delete(id);
+        first.run();
+      }
+    };
+    return { window, due, wait, round: () => { window.__timers.hold(); window.__timers.go(); } };
+  };
+  const { window, due, wait, round } = page();
+  const ran = [];
+  window.__timers.hold();
+  window.setTimeout(what => ran.push(what), 300, 'kept');
+  const gone = window.setTimeout(what => ran.push(what), 300, 'taken back');
+  window.__timers.go();
+  assert.equal(due.size, 2);
+  wait(100);
+  round();
+  round();
+  assert.equal(due.size, 2, 'each waits once');
+  window.clearTimeout(gone);
+  assert.equal(due.size, 1, 'and is gone when the page takes it back');
+  wait(199);
+  assert.deepEqual(ran, []);
+  wait(1);
+  assert.deepEqual(ran, ['kept'], 'when it was due, once');
+  wait(10_000);
+  assert.deepEqual([ran, due.size], [['kept'], 0]);
 });
 
 test('no check is skipped, tolerated, or given more time', () => {

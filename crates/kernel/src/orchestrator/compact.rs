@@ -13,7 +13,7 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 
-use super::direct::{CliUsage, Live, cli_args, run_cli};
+use super::direct::{CliUsage, Live, by_stdin, cli_args, run_cli};
 use super::memory::{self, CHECKPOINT_SYSTEM_PROMPT, Role};
 use super::planner::find_agent;
 use super::plans::{StepResult, agents_updated, display_name, emit, msg, str_of};
@@ -115,7 +115,9 @@ pub async fn compact_session(state: &Shared, session_id: &str, force: bool, unat
         .join("\n\n");
         let workspace = str_of(&session, "workspacePath");
         let refined = match crate::local::work::reading_folder(state, &workspace).await {
-            Ok(folder) => fast_inference(state, session_id, &folder, &supervisor, (CHECKPOINT_SYSTEM_PROMPT, &user), unattended).await,
+            Ok((folder, _kept)) => {
+                fast_inference(state, session_id, &folder, &supervisor, (CHECKPOINT_SYSTEM_PROMPT, &user), unattended).await
+            }
             Err(_) => None,
         };
         if let Some(refined) = refined.filter(|r| js_len(r) >= 24 && r.contains("## ")) {
@@ -169,12 +171,9 @@ pub async fn fast_inference(
     let executable = supervisor["executablePath"].as_str().filter(|p| !p.is_empty())?;
     let id = str_of(&supervisor, "id");
     let prompt = format!("{system}\n\n{user}");
-    let args = if unattended {
-        super::unattended::cli_args(&id, &prompt)?
-    } else {
-        let mcp = memory::supervisor_mcp_config(state);
-        cli_args(&id, &prompt, workspace, mcp.is_file().then_some(mcp.as_path()))?
-    };
+    let mcp = memory::supervisor_mcp_config(state);
+    let mcp = mcp.is_file().then_some(mcp.as_path());
+    let args = if unattended { super::unattended::cli_args(&id, &prompt)? } else { cli_args(&id, &prompt, workspace, mcp)? };
     let policy = state.db.call(|conn| store::read_policy(conn)).await.ok()?;
     let limit = Duration::from_secs(super::budget::Limits::from_json(&policy["planningTimeoutSeconds"]).low);
     // `effectiveModel` of the planner CLI: the supervisor's quota model, else its configured one.
@@ -188,7 +187,17 @@ pub async fn fast_inference(
         executable,
         args,
         &mut live,
-        &CliUsage { cwd: workspace, limit, est_prompt, model, prompt_chars: js_len(&prompt) },
+        &CliUsage {
+            cwd: workspace,
+            limit,
+            est_prompt,
+            model,
+            prompt_chars: js_len(&prompt),
+            // These arguments are the ordinary ones, which hold nobody to reading: with nobody there, a prompt that is
+            // too long gets no answer.
+            by_stdin: if unattended { None } else { by_stdin(&id, &prompt, workspace, mcp) },
+            instead: "",
+        },
     )
     .await;
     agents_updated(state, supervisor_id).await;

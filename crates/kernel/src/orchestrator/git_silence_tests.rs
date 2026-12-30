@@ -9,8 +9,9 @@ use std::time::Duration;
 use serde_json::{Map, Value, json};
 
 use super::batch_review::{Outcome, review_candidate};
+use super::carry_on::why_refused;
 use super::dispatch::{DispatchOptions, dispatch};
-use super::git_run::{Base, GitError, RunIntegration, check_target, target_head, verify_landing};
+use super::git_run::{Base, Found, GitError, RunIntegration, check_target, target_head, verify_landing};
 use super::local_run_tests::{Fixture, git, proposal, task};
 use super::plans::propose;
 use super::receipt::{Exit, ReceiptInput, ReceiptMeta, receipt_with};
@@ -500,6 +501,7 @@ fn review_of(sha: &str, checks: Vec<Check>) -> ReviewInput {
         diff_truncated: false,
         required: vec!["test".into()],
         checks,
+        notes: vec![],
     }
 }
 
@@ -775,6 +777,103 @@ async fn a_preparation_git_did_not_answer_is_not_a_missing_dependency() {
     drop(run);
     drop(run_ref);
     f.end().await;
+}
+
+/// Asked to go on with a delivery, and Git does not say whether anything was changed: that is not "nothing was changed".
+#[tokio::test]
+async fn work_that_could_not_be_read_is_not_told_as_left_as_it_was() {
+    let dir = git_project("silent-kept").await;
+    let head = git(&dir, &["rev-parse", "HEAD"]).await;
+    let ctx = Context {
+        is_git_worktree: true,
+        workspace_path: dir.to_path_buf(),
+        execution_path: dir.to_path_buf(),
+        base_commit: Some(head),
+        ..Default::default()
+    };
+    let trees = Worktrees::new(&dir);
+    let receipt = async || {
+        let input = ReceiptInput {
+            thread: &json!({"id": "t", "title": "写入", "attempt": 1, "maxAttempts": 3}),
+            task: &json!({"role": "implement", "targetFiles": ["说明.txt"], "writeScope": ["说明.txt"]}),
+            ctx: Some(&ctx),
+            exit: &Exit { code: Some(0), timed_out: false, started: true },
+            log: "写好了",
+            aborted: false,
+            checkpoint: false,
+            started_at: now_ms() - 500,
+            agent: "claude",
+            goal: "写入",
+            prior: &[],
+            assistant: "写好了",
+        };
+        let kept = Some(super::carry_on::Kept { cut: true });
+        receipt_with(input, &trees, ReceiptMeta { timeout_s: 600, kept, going_on: true, ..Default::default() }).await
+    };
+    for words in [&["ls-files"][..], &["--numstat"], &["--name-status"]] {
+        let silence = pretend(End::TimedOut, in_dir(&dir, words));
+        let got = receipt().await;
+        assert!(silence.hits() > 0, "{words:?}");
+        let told = got["summary"].as_str().unwrap();
+        assert_eq!(got["status"], "FAILED", "{words:?}: {told}");
+        assert!(told.contains(SILENT) && !told.contains("沿用") && got["unfinished"].is_null(), "{words:?}: {got}");
+    }
+    let got = receipt().await;
+    assert_eq!((&got["status"], got["unfinished"].is_string()), (&json!("PASSED"), true), "{got}");
+    assert!(got["summary"].as_str().unwrap().contains("沿用之前的交付"), "{got}");
+}
+
+/// What a "go on" asks of a candidate and of a member's folder: without an answer it is neither there nor changed.
+#[tokio::test(flavor = "multi_thread")]
+async fn whether_a_candidate_stands_is_not_known_without_an_answer() {
+    let dir = git_project("silent-stands").await;
+    let candidate = RunIntegration::open(&dir, "run_stands").await.unwrap();
+    let head = candidate.original_head.clone();
+    let unchecked = |found: &Found| matches!(found, Found::Unchecked(why) if why.contains(SILENT));
+    assert_eq!((candidate.is_there().await, candidate.on_its_branch().await), (Found::There, Found::There));
+    {
+        let silence = pretend(End::TimedOut, in_dir(&candidate.execution_path, &[]));
+        assert!(unchecked(&candidate.is_there().await) && silence.hits() > 0);
+        let _all = pretend(End::TimedOut, in_dir(&dir, &[]));
+        let found = candidate.on_its_branch().await;
+        assert!(unchecked(&found), "{found:?}");
+        let silent = GitError::NoAnswer(Ended::TimedOut.into());
+        let told = why_refused(&candidate, &silent).await;
+        assert!(told.contains(SILENT) && told.contains("不是交付本身的问题") && !told.contains("对不上"), "{told}");
+        let told = why_refused(&candidate, &GitError::Failed("hook `no`".into())).await;
+        assert!(told.contains("hook 'no'") && !told.contains("对不上"), "nobody knows of the candidate: {told}");
+    }
+    let unclean = GitError::Unclean { head: "a".into() };
+    for (error, says) in [(GitError::NoStart(NoStart::Unread), "读不了这个文件夹"), (unclean, "没提交的改动")] {
+        let told = why_refused(&candidate, &error).await;
+        assert!(told.contains(says) && !told.contains("对不上"), "{told}");
+    }
+
+    let data = test_dir("silent-stands-data");
+    let db = crate::db::Db::start(crate::db::open_database(&data).unwrap().conn);
+    let trees = Worktrees::new(&data);
+    let ctx = trees.prepare(&db, &dir, "s1", "t1", Some(&head)).await.unwrap();
+    assert_eq!(trees.untouched(&ctx).await, Ok(true));
+    for words in [&["status"][..], &["rev-parse"]] {
+        let _silence = pretend(End::TimedOut, in_dir(&ctx.execution_path, words));
+        assert!(trees.untouched(&ctx).await.is_err(), "{words:?}");
+        trees.cleanup_untouched(&ctx).await;
+        assert!(ctx.execution_path.exists(), "{words:?}: cleared without an answer");
+    }
+    std::fs::write(ctx.execution_path.join("新.txt"), "x\n").unwrap();
+    assert_eq!(trees.untouched(&ctx).await, Ok(false));
+    trees.cleanup_untouched(&ctx).await;
+    assert!(ctx.execution_path.join("新.txt").exists());
+    std::fs::remove_file(ctx.execution_path.join("新.txt")).unwrap();
+    trees.cleanup_untouched(&ctx).await;
+    assert!(!ctx.execution_path.exists(), "nothing in it is anybody's");
+    db.close();
+
+    commit(&candidate.execution_path, "别人.txt", "x\n").await;
+    assert_eq!((candidate.is_there().await, candidate.on_its_branch().await), (Found::Changed, Found::There));
+    git(&dir, &["worktree", "remove", "--force", &candidate.execution_path.to_string_lossy()]).await;
+    git(&dir, &["branch", "-D", &candidate.candidate_branch]).await;
+    assert_eq!((candidate.is_there().await, candidate.on_its_branch().await), (Found::Changed, Found::Changed));
 }
 
 /// The receipt of a member that wrote `新.txt` in a work tree of its own; the folder it was in.

@@ -15,11 +15,13 @@ SW-G-R (world_shop_checks.py): buying in the shop, one key press for one step, o
 where a burst of clicks lands on, is in verify-shop-browser.py.
 WU11 (check_world_sound): office sounds are off by default with zero AudioContext created, preview creates one and
 synthesizes oscillators when enabled, turning off closes it, and light/dark settings screenshots are captured.
+rail_mark_checks.py: the signs at the avatars of the left rail are whole, folded or not.
 Usage: python3 scripts/verify-world-browser.py OUT
 """
 import json, os, re, shutil, socket, subprocess, sys, tempfile
 from pathlib import Path
 from browser_session import STOP_ON_STDIN, connect, slowed, still, stop_fixture
+from rail_mark_checks import check_rail_marks
 from world_shop_checks import SHOP_PARTS, check_shop_money
 from playwright.sync_api import expect, sync_playwright
 from world_wardrobe_checks import check_wardrobe_in_view
@@ -1568,6 +1570,7 @@ with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_
         check_tabs_and_handles(page, out)
         check_profile_entries_hidden(page, out)
         check_wallet_hidden(browser, url, tmp)
+        check_rail_marks(browser, url, tmp, out)
         check_looks_hidden(browser, url, tmp)
         check_palette_world_names(browser, url, tmp, out)
         check_shop_entries_hidden(page)

@@ -156,6 +156,8 @@ pub struct ReviewInput {
     pub diff_truncated: bool,
     pub required: Vec<String>,
     pub checks: Vec<Check>,
+    /// What the kernel knows of a delivery besides its diff (`delivery::reviewer_notes`).
+    pub notes: Vec<Value>,
 }
 
 fn decision(verdict: &'static str, message: &str, evidence: Vec<String>) -> Verdict {
@@ -242,7 +244,7 @@ where
         "taskIds": input.task_ids,
         "requiredEvidenceIds": required_ids,
         "evidence": {"diff": {"id": "diff", "text": input.diff}, "checks": verified},
-        "untrustedWorkerSummaries": [],
+        "untrustedWorkerSummaries": input.notes,
     })
     .to_string();
     if prompt.len() > MAX_PROMPT_BYTES {
@@ -565,6 +567,7 @@ mod tests {
             diff_truncated: false,
             required: vec!["test".into()],
             checks: vec![Check { name: "test".into(), sha: SHA.into(), exit_code: Some(0), ..Default::default() }],
+            notes: vec![],
         }
     }
 
@@ -639,6 +642,7 @@ mod tests {
                 output: "private log not forwarded".into(),
                 ..Default::default()
             }],
+            notes: vec![],
         }
     }
 
@@ -656,6 +660,21 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn the_reviewer_reads_what_the_kernel_knows_of_a_delivery() {
+        let note = json!({"taskId": "a", "note": "可能不完整"});
+        for notes in [vec![], vec![note]] {
+            let (inp, (tell, mut asked)) = (ReviewInput { notes: notes.clone(), ..input() }, tokio::sync::mpsc::unbounded_channel());
+            let ask = move |_: &'static str, prompt: String| {
+                tell.send(prompt).unwrap();
+                async { Err::<String, _>(String::new()) }
+            };
+            review_run(&inp, Some(ask), Duration::from_secs(5)).await;
+            let prompt: Value = serde_json::from_str(&asked.recv().await.unwrap()).unwrap();
+            assert_eq!(prompt["untrustedWorkerSummaries"], json!(notes));
+        }
+    }
+
+    #[tokio::test]
     async fn n6_validator_rejects_empty_task_ids_and_expanded_criteria_and_rework_without_diff() {
         let inp = ReviewInput {
             objective: "demo".into(),
@@ -666,6 +685,7 @@ mod tests {
             diff_truncated: false,
             required: vec!["test".into()],
             checks: vec![Check { name: "test".into(), sha: SHA.into(), exit_code: Some(0), ..Default::default() }],
+            notes: vec![],
         };
         for item in [
             json!({"message": "m", "taskIds": [], "criterionIds": ["api:1"], "evidenceIds": ["diff", "check:test"]}),
@@ -693,6 +713,7 @@ mod tests {
             diff_truncated: false,
             required: vec!["test".into()],
             checks: vec![Check { name: "test".into(), sha: SHA.into(), exit_code: Some(0), ..Default::default() }],
+            notes: vec![],
         };
         let partial = json!({
             "verdict": "PASS", "candidateSha": SHA,

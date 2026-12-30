@@ -32,10 +32,10 @@ use crate::{fsutil, util, workspace_files};
 
 use self::helpers::{
     check_parents_live, cleanup_stage_dirs, collect_residual_temp_ops, create_own_dir, dir_depth, fresh_probe_names, fresh_temp_names,
-    in_the_way, io_err, is_begun, is_hard_linked, is_locked, is_valid_id, join_rel, links_unsupported, marks, nearest_existing_parent_rel,
-    of_the_disk, parent_rels, probe_rel, prune_empty_dirs, validate_journal_names,
+    in_the_way, io_err, is_begun, is_hard_linked, is_locked, is_valid_id, is_valid_tmp_name, join_rel, links_unsupported, marks,
+    nearest_existing_parent_rel, of_the_disk, parent_rels, probe_rel, prune_empty_dirs, validate_journal_names,
 };
-pub(crate) use self::helpers::{is_in_the_way, is_unsafe_path, volume_ignores_case};
+pub(crate) use self::helpers::{is_in_the_way, is_leftover_journal_dir, is_unsafe_path, volume_ignores_case};
 pub(crate) use self::recover::UNREADABLE;
 
 pub(crate) const TMP_PREFIX: &str = ".agentoffice-";
@@ -1371,6 +1371,16 @@ impl Writer {
 
         (real_root, refusals)
     }
+}
+
+/// Whether this is a name that only the program gives to a file in the user's folder.
+pub(crate) fn is_our_name(name: &str) -> bool {
+    [".tmp", ".old"].iter().any(|ext| is_valid_tmp_name(name, ext))
+}
+
+/// Whether every name in `journal` is one that this program writes, and nothing is missing. Nobody goes by any other.
+pub(crate) fn is_sound(journal: &Journal) -> bool {
+    validate_journal_names(journal)
 }
 
 /// The last step of [`Writer::apply`], for a request whose journal turned out to be over after an error: takes away

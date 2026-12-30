@@ -17,7 +17,7 @@ use serde_json::{Value, json};
 use tokio::task::JoinHandle;
 
 use super::Worktrees;
-use super::leftovers::{Kept, Whereabouts, being_probed, is_there, name_of, own_key, plain_name, whereabouts};
+use super::leftovers::{Beside, Kept, Whereabouts, being_probed, beside, name_of, own_key, plain_name, whereabouts};
 use super::list::{Leftover, List, STRAY, State, UNSEEN};
 use crate::logging;
 use crate::server::Shared;
@@ -118,13 +118,30 @@ impl Worktrees {
                     let plain = path.with_file_name(plain_name(&name));
                     #[cfg(test)]
                     super::removing::meanwhile::happen(false, &plain, &path);
-                    match (whereabouts(&plain), is_there(&path)) {
-                        (Whereabouts::As(at), _) if at == path => one = Found { path: plain, now_at: Some(path), ..one },
-                        // Another kernel is at it: it is gone since its name was read, or has its own name back.
-                        (Whereabouts::Here, Ok(false)) if known == Some(false) => one = Found { path: plain, ..one },
-                        (_, Ok(false)) => continue,
-                        // Both are there: then they are two.
-                        _ => {}
+                    let at = whereabouts(&plain);
+                    #[cfg(test)]
+                    super::removing::meanwhile::happen(true, &plain, &path);
+                    let now = match &at {
+                        Whereabouts::Here => beside(&plain, &path),
+                        Whereabouts::As(other) => beside(other, &path),
+                        Whereabouts::Gone => beside(&path, &path),
+                        Whereabouts::Unknown(why) => Err(why.clone()),
+                    };
+                    match (now, at) {
+                        (Ok(Beside::Two), _) => {}
+                        (Ok(Beside::One), _) => one = Found { path: plain, now_at: Some(path), ..one },
+                        // Another kernel is at it: it is gone since its name was read, or has another name again. One
+                        // that has its own back in a conversation that is there is in use.
+                        (Ok(Beside::Gone), Whereabouts::Gone) => continue,
+                        (Ok(Beside::Gone), Whereabouts::As(other)) if other != path => {
+                            one = Found { path: plain, now_at: Some(other), ..one };
+                        }
+                        (Ok(Beside::Gone), _) if known != Some(false) => continue,
+                        (Ok(Beside::Gone), _) => one = Found { path: plain, ..one },
+                        (Err(why), _) => {
+                            scan.unread.push(format!("{}：{why}", path.display()));
+                            one = Found { path: plain, ..one };
+                        }
                     }
                 } else if !is_folder(&thread) {
                     one.why = STRAY.into();
@@ -322,21 +339,22 @@ pub fn list_on_start(state: &Shared, worktrees: Worktrees, elsewhere: JoinHandle
         }
         let sessions: Option<HashSet<String>> = sessions.ok().map(|ids| in_use(ids, &before, worktrees.session_names()));
         let elsewhere = elsewhere.await.unwrap_or_else(|e| Err(e.to_string()));
-        let done = tokio::task::spawn_blocking(move || {
-            let mut scan = worktrees.unused(sessions.as_ref(), quarantined);
-            scan.unread.extend(unread.map(|why| format!("隔离清单：{why}")));
-            if sessions.is_none() {
-                scan.unread.push("读不到对话列表".into());
-            }
-            match elsewhere {
-                Ok(all) => scan.found.extend(all.into_iter().map(|k| Found { path: k.path, now_at: None, repository: None, why: k.why })),
-                Err(why) => scan.unread.push(format!("候选目录：{why}")),
-            }
-            put_down(&worktrees, scan, sessions.as_ref())
-        });
+        let (trees, ids) = (worktrees.clone(), sessions.clone());
+        let looked = tokio::task::spawn_blocking(move || trees.unused(ids.as_ref(), quarantined)).await;
+        let mut scan = looked.unwrap_or_else(|e| Scan { unread: vec![format!("没有查完：{e}")], ..Scan::default() });
+        scan.unread.extend(unread.map(|why| format!("隔离清单：{why}")));
+        if sessions.is_none() {
+            scan.unread.push("读不到对话列表".into());
+        }
+        match elsewhere {
+            Ok(all) => scan.found.extend(all.into_iter().map(|k| Found { path: k.path, now_at: None, repository: None, why: k.why })),
+            Err(why) => scan.unread.push(format!("候选目录：{why}")),
+        }
+        let found = scan.found.clone();
+        let done = tokio::task::spawn_blocking(move || put_down(&worktrees, scan, sessions.as_ref()));
         let lines = done.await.unwrap_or_else(|e| {
             list.checked(Some(Err(format!("没有查完：{e}"))));
-            Vec::new()
+            one_by_one(&found)
         });
         for (warns, said, fields) in lines {
             if warns { logging::warn("WORKTREE", &said, fields) } else { logging::info("WORKTREE", &said, fields) }
@@ -347,6 +365,15 @@ pub fn list_on_start(state: &Shared, worktrees: Worktrees, elsewhere: JoinHandle
 /// A line for the log: whether it warns, what it says, and its fields.
 type Line = (bool, String, Value);
 
+/// When the list has not all there is, or could not be written: then only the log can say which they are, so none is left out.
+fn one_by_one(found: &[Found]) -> Vec<Line> {
+    let line = |one: &Found| {
+        let fields = json!({ "path": one.now_at.as_ref().unwrap_or(&one.path).to_string_lossy(), "why": one.why });
+        (true, "残留清单这次不全，这个文件夹留着没动".to_string(), fields)
+    };
+    found.iter().map(line).collect()
+}
+
 fn put_down(worktrees: &Worktrees, scan: Scan, sessions: Option<&HashSet<String>>) -> Vec<Line> {
     let (list, many, mut said) = (worktrees.list_of_leftovers(), scan.found.len(), Vec::new());
     let place = list.path().to_string_lossy().into_owned();
@@ -354,23 +381,21 @@ fn put_down(worktrees: &Worktrees, scan: Scan, sessions: Option<&HashSet<String>
         let fields = json!({ "path": aside.to_string_lossy(), "why": why });
         said.push((true, "成员工作目录的残留清单坏了，另起一份，原来的留着".into(), fields));
     }
-    let lost = match list.aside() {
-        Ok(all) if all.is_empty() => None,
-        Ok(all) => Some(format!(
-            "以前的清单坏了，记在上面的（像还留着的登记）没有都列进来；看过以后把它删掉或移走：{}",
-            all.iter().map(|at| at.to_string_lossy()).collect::<Vec<_>>().join("、")
-        )),
-        Err(e) => Some(format!("看不了以前有没有坏掉的清单：{e}")),
-    };
+    let lost = list.lost();
     if !scan.unread.is_empty() {
         said.push((true, "有的成员工作目录看不进去，没有列进清单".into(), json!({ "why": &scan.unread })));
     }
+    let each = one_by_one(&scan.found);
+    let whole = scan.unread.is_empty() && lost.is_none();
     let entered = list.change(|all| enter(all, scan.found, sessions, worktrees));
     list.checked(Some(match &entered {
         Err(why) => Err(why.clone()),
         Ok(_) if !scan.unread.is_empty() => Err(format!("有的没能查看：{}", scan.unread.join("；"))),
         Ok(_) => lost.map_or(Ok(now_ms()), Err),
     }));
+    if entered.is_err() || !whole {
+        said.extend(each);
+    }
     match entered {
         // What is gone is only on the list.
         Ok(now) if now.left + now.half == 0 => {}

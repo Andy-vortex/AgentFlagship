@@ -205,8 +205,8 @@ test('org: the page for damaged data says in words whether limits hold, and asks
   const page = readFileSync(new URL('../src/components/org/UnreadableOrg.tsx', import.meta.url), 'utf8');
   assert.match(page, /on \? ORG_TEXT\.unreadableOn : ORG_TEXT\.unreadableOff/);
   assert.match(page, /on \? Lock : LockOpen/, 'an icon of its own for each, not a colour');
-  assert.equal(page.match(/switchOff\(\)/g)?.length, 1);
-  assert.match(page, /const confirm = async \(\) => \{\s+setBusy\(true\);\s+const error = await switchOff\(\);/);
+  assert.equal(page.match(/switchOff\(apart\)/g)?.length, 1);
+  assert.match(page, /const confirm = async \(\) => \{\s+setBusy\(true\);\s+const error = await switchOff\(apart\);/);
   assert.match(page, /onConfirm=\{\(\) => void confirm\(\)\}/);
   assert.equal(page.includes('useEffect'), false, 'nothing happens by looking at it');
 });

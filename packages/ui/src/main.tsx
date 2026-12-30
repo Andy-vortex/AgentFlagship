@@ -1,3 +1,4 @@
+import './components/pressOrigin.ts'; // before all else: it hears the keys before heldKeys.ts takes any away
 import React from 'react';
 import ReactDOM from 'react-dom/client';
 import { MotionConfig } from 'framer-motion';

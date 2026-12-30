@@ -24,6 +24,7 @@ import { shownStatus } from '../utils/shownStatus';
 import { CliBrandIcon, getCliTheme } from '../utils/cliTheme';
 import { useWorldStore } from '../world/store.ts';
 import { Dialog, dialogReturnTarget } from './Dialog';
+import { ToneSign } from './MemberToneMark';
 import { composing } from './heldKeys.ts';
 import { useMemberOrgs } from '../org/hooks';
 import { positionTitle } from '../org/memberOrg.ts';
@@ -157,7 +158,8 @@ export const CommandPaletteModal: React.FC = () => {
 
     // 2. 直达线程终端与 Diff 回执
     for (const t of threads) {
-      const meta = getThreadStatusMeta(shownStatus(t));
+      const shown = shownStatus(t);
+      const meta = getThreadStatusMeta(shown);
       const who = paletteMemberName(worldMembers, t.agentId, t.agentName);
       if (t.receipt) {
         list.push({
@@ -179,9 +181,9 @@ export const CommandPaletteModal: React.FC = () => {
         group: '看改动和终端',
         title: joinWithName(['看', who, `的终端：${t.title}`]),
         subtitle: meta.label,
-        hint: `${Math.round(t.progress)}%`,
+        hint: shown === 'UNFINISHED' ? '' : `${Math.round(t.progress)}%`,
         hintColor: meta.color,
-        icon: <Terminal className="w-3 h-3 text-ao-accent" />,
+        icon: shown === 'UNFINISHED' ? <ToneSign tone="waiting" /> : <Terminal className="w-3 h-3 text-ao-accent" />,
         run: () => {
           selectThread(t.id, true, true, 'terminal');
           setCommandPaletteOpen(false);

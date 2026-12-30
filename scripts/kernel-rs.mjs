@@ -60,6 +60,7 @@ export const FILE_SECONDS = {
   'access.test.ts': 8,
   'lifecycle.test.ts': 28,
   'sessions.test.ts': 6,
+  'session-delete.test.ts': 60,
   'stdin-exit.test.ts': 21,
   'shutdown-idle-connection.test.ts': 1,
   'legacy-db.test.ts': 50,
@@ -74,9 +75,11 @@ export const FILE_SECONDS = {
   'consent.test.ts': 8,
   'consent-runs.test.ts': 90,
   'local-projects.test.ts': 30,
+  'flow-unfinished.test.ts': 282, // run 52134004471
   // Not from the runner yet: timed on a busy Windows desktop; the killed one took 88 there and keeps the default.
   'local-write-back.test.ts': 27,
   'local-conflict.test.ts': 49,
+  'local-removal.test.ts': 40,
   'local-write-back-killed.test.ts': 60,
   'flow-abort.test.ts': 120,
   'org.test.ts': 10,

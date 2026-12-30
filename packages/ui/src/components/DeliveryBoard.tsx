@@ -1,16 +1,19 @@
 import { QualityMatrix, qualitySummary } from './QualityMatrix';
 import { UsageCard } from './RunEconomics';
-import { CircleHelp } from 'lucide-react';
-import { useEffect, useState } from 'react';
-import { ArrowUpRight, Download, GitBranch, Inbox } from 'lucide-react';
-import { usageBreakdown, type DeliveryReason, type DeliveryReceipt } from '@agent-office/shared';
+import { useEffect, useRef, useState } from 'react';
+import { ArrowUpRight, CircleHelp, Download, GitBranch, Inbox } from 'lucide-react';
+import { usageBreakdown, type DeliveryReason, type DeliveryReceipt, type ThreadNode } from '@agent-office/shared';
 import { apiClient } from '../api/client';
 import { useOfficeStore } from '../store/useOfficeStore';
-import { preflightWords } from './uiNames';
-import { runHalt } from '../utils/shownStatus';
+import { openRunWords } from '../utils/deliveryWords';
+import { groupThreadsIntoRuns, pastRun } from '../utils/threadBatches';
+import { PastRound } from './PastRound';
+import { BEFORE, preflightWords } from './uiNames';
 
-const copy: Record<DeliveryReason, [string,string]> = {
-  ACTIVE: ['成员正在工作','结果回传后再验收。'],
+type Closed = DeliveryReceipt & { reason: Exclude<DeliveryReason,'ACTIVE'> };
+const isClosed = (d: DeliveryReceipt): d is Closed => d.reason !== 'ACTIVE';
+/** Of a run that is over, or stands until the user does something. While it goes on: openRunWords. */
+const copy: Record<Closed['reason'], [string,string]> = {
   RETURNED: ['已回传，等待验收','正在核对同一提交的差异和检查。'],
   WORK_INCOMPLETE: ['还有任务未交付','回看任务回执，再决定是否调整方案。'],
   CHECK_PERMISSION: ['等待验证授权','只在可信项目上授权验证脚本。修改授权不会自动运行检查。'],
@@ -35,7 +38,7 @@ const copy: Record<DeliveryReason, [string,string]> = {
 
 /** 上次合入可能停在一半时，不能再说“先保存草稿”：那些文件也许是只写了一半的成果。 */
 const HALF_MERGED: [string,string] = ['上次合入没有做完','项目文件夹里可能留着只写了一半的内容，先不要提交，也不要当成草稿保存。点「只核对目标」或到恢复核对里看具体是哪些文件、怎么恢复。'];
-const summaryOf = (d: DeliveryReceipt) => d.mergeLeft && ['AWAITING_MERGE','TARGET_UNKNOWN','TARGET_CHANGED'].includes(d.reason) ? HALF_MERGED : copy[d.reason];
+const summaryOf = (d: Closed) => d.mergeLeft && ['AWAITING_MERGE','TARGET_UNKNOWN','TARGET_CHANGED'].includes(d.reason) ? HALF_MERGED : copy[d.reason];
 
 export async function replanFromRun(runId?: string, fallback = '') {
   const state = useOfficeStore.getState();
@@ -64,11 +67,18 @@ export async function replanFromRun(runId?: string, fallback = '') {
   });
 }
 
+const wordsOf = (d: DeliveryReceipt, threads: ThreadNode[]): [string,string] => {
+  if (isClosed(d)) return summaryOf(d);
+  const {title,hint} = openRunWords(d,threads);
+  return [title,hint];
+};
+
 function exportReceipt(d: DeliveryReceipt) {
   const {sessionId,runId,revision,reason,execution,review,integration,completed,total,baseline,candidate,
     branch,target,authorized,verified} = d;
-  const data = {version:1,sessionId,runId,revision,reason,summary:summaryOf(d),execution,review,integration,
+  const data = {version:1,sessionId,runId,revision,reason,summary:wordsOf(d,useOfficeStore.getState().threads),execution,review,integration,
     completed,total,baseline,candidate,branch,target,authorized,verified,
+    ...(d.unfinished?.length ? {unfinished:d.unfinished} : {}),
     ...(d.quality ? {quality:qualitySummary(d.quality)} : {}),
     ...(d.usage ? {usage:{...d.usage,...usageBreakdown(d.usage.rows),rows:d.usage.rows.map(({role,attempt,channel,source,status,input,output,rate,amount,elapsedMs})=>
       ({role,attempt,channel,source,status,input,output,rate,amount,elapsedMs}))}} : {})};
@@ -121,34 +131,65 @@ function Evidence({item:d}:{item:DeliveryReceipt}) {
 }
 
 /** What a write-back did to the user's folder, and the way back. */
-function WriteBackResult({item:d}:{item:DeliveryReceipt}) {
-  const [asking,setAsking] = useState(false);
+export function WriteBackResult({item:d}:{item:DeliveryReceipt}) {
+  const [asking,setAsking] = useState<''|'undo'|'leave'>('');
+  // What the question that is open was asked about: with anything else there, a yes would be to something not read.
+  const [about,setAbout] = useState('');
   const [busy,setBusy] = useState(false);
   const [note,setNote] = useState('');
   const connected = useOfficeStore(s=>s.wsStatus === 'connected');
+  const box = useRef<HTMLElement>(null);
+  // The question that was open last: its buttons go away with it, and the focus with them.
+  const closed = useRef<''|'undo'|'leave'>('');
   const w = d.writeBack;
-  if (!w?.message) return null;
-  const undo = async () => {
-    if (busy || !connected || !w.id) return;
+  const now = JSON.stringify([d.runId,w?.id,w?.state,w?.message,w?.undoAvailable,w?.undo?.id,w?.undo?.state,w?.undo?.message,w?.undo?.mayLeave,w?.undo?.left]);
+  // While the answer to a yes is awaited it is that one which changes it.
+  const changed = !!asking && !busy && about !== now;
+  useEffect(() => {
+    const at = document.activeElement;
+    // Not from wherever the user has gone meanwhile.
+    const away = !box.current || (!!at && at !== document.body && !box.current.contains(at));
+    if (asking) {
+      closed.current = asking;
+      if (!away) box.current?.querySelector<HTMLElement>('[data-cancel]')?.focus();
+      return;
+    }
+    const was = closed.current;
+    closed.current = '';
+    if (!was || away || !box.current) return;
+    // Closed while the answer is awaited: until it is there no button of it can be used.
+    if (busy) { box.current.focus(); return; }
+    // Back to a button that only asks; never to one that does something.
+    (box.current.querySelector<HTMLElement>(`[data-asks="${was}"]`) ?? box.current.querySelector<HTMLElement>('[data-asks]') ?? box.current).focus();
+  }, [asking,busy,changed]);
+  const ask = (what:'undo'|'leave') => { setNote(''); setAbout(now); setAsking(what); };
+  if (!w?.message && !asking) return null;
+  const act = async (leaveUndo?:string) => {
+    if (busy || changed || !connected || !w?.id) return;
     setBusy(true);
     setNote('');
     try {
-      await apiClient.undoWriteBack(d.sessionId, d.runId, {revision:d.revision, writeBackId:w.id});
-    } catch(e) { setNote(e instanceof Error ? e.message : '没有撤销，请刷新后再试。'); }
+      await apiClient.undoWriteBack(d.sessionId, d.runId, {revision:d.revision, writeBackId:w.id, ...(leaveUndo ? {leaveUndo} : {})});
+    } catch(e) { setNote(e instanceof Error ? e.message : leaveUndo ? '没有记下你的决定，请刷新后再试。' : '没有撤销，请刷新后再试。'); }
     const state = useOfficeStore.getState();
     if (state.activeSession?.id === d.sessionId) await state.refreshRecoveries();
     setBusy(false);
-    setAsking(false);
+    setAsking('');
   };
-  return <section aria-label="写回结果" className="rounded-md bg-ao-subtle p-2 space-y-1">
-    <p className="whitespace-pre-line text-ao-primary">{w.message}</p>
-    {w.undo?.message && <p>{w.undo.message}</p>}
+  return <section ref={box} tabIndex={-1} aria-label="写回结果" className="rounded-md bg-ao-subtle p-2 space-y-1">
+    <p className="whitespace-pre-line text-ao-primary">{w?.message}</p>
+    {w?.undo?.message && <p className="select-text">{w.undo.message}</p>}
     {note && <p role="alert" className="text-amber-700 dark:text-amber-400">{note}</p>}
-    {w.undoAvailable && (asking
-      ? <p>把这些文件恢复成写回之前的内容？你写回以后又改过的文件不会动。
-          <button className={button} disabled={busy} onClick={()=>setAsking(false)}>取消</button>
-          <button className={primary} disabled={busy || !connected} onClick={()=>void undo()}>{busy?'正在撤销…':'确认撤销'}</button></p>
-      : <button className={button} disabled={!connected} onClick={()=>setAsking(true)}>撤销这次写回</button>)}
+    {changed && <p role="alert">情况变了，请重新看上面写的，再决定要不要做。
+      <button data-cancel className={button} onClick={()=>setAsking('')}>好的</button></p>}
+    {asking==='leave' && !changed && <p>上次撤销没有做完，上面写着每个文件现在的样子。确认以后，程序不改这些文件，新的任务就从现在的样子开始；以后仍然可以再撤销一次。
+      <button data-cancel className={button} onClick={()=>setAsking('')}>{busy?'关闭':'取消'}</button>
+      <button className={primary} disabled={busy || !connected} onClick={()=>void act(w?.undo?.id)}>{busy?'正在记下…':'我看过了，就这样继续'}</button></p>}
+    {asking==='undo' && !changed && <p>把这些文件恢复成写回之前的内容？你写回以后又改过的文件不会动。
+          <button data-cancel className={button} onClick={()=>setAsking('')}>{busy?'关闭':'取消'}</button>
+          <button className={primary} disabled={busy || !connected} onClick={()=>void act()}>{busy?'正在撤销…':'确认撤销'}</button></p>}
+    {w?.undoAvailable && !asking && <button data-asks="undo" className={button} disabled={busy || !connected} onClick={()=>ask('undo')}>{w.undo?.mayLeave || w.undo?.left ? '再撤销一次' : '撤销这次写回'}</button>}
+    {w?.undo?.mayLeave && !asking && <button data-asks="leave" className={button} disabled={busy || !connected} onClick={()=>ask('leave')}>就按现在的样子继续</button>}
   </section>;
 }
 
@@ -158,8 +199,10 @@ export function DeliveryCard({item:d}:{item:DeliveryReceipt}) {
   const connected = useOfficeStore(s=>s.wsStatus === 'connected');
   const openSettings = useOfficeStore(s=>s.openSettings);
   const threads = useOfficeStore(s=>s.threads);
-  const halt = d.execution==='working' ? runHalt(d,threads) : null;
-  const [title,hint] = d.quality?.state==='conflict' ? ['需要独立复核',''] : halt && d.reason==='ACTIVE' ? (halt.remedy ? [`有成员${halt.stuck}`,`打开它的过程，${halt.remedy}；结果回传后再验收。`] : [`成员${halt.list}`,'恢复后接着做，结果回传后再验收。']) : summaryOf(d);
+  const [title,hint] = d.quality?.state==='conflict' ? ['需要独立复核',''] : wordsOf(d,threads);
+  const past = pastRun(groupThreadsIntoRuns(threads),d.runId);
+  const chosen = useOfficeStore(s=>s.selectedRunId===d.runId);
+  const goesOn = ['ACTIVE','RETURNED'].includes(d.reason);
   const configure = d.quality?.state!=='conflict' && ['CHECK_PERMISSION','REVIEW_UNAVAILABLE'].includes(d.reason);
   const organize = d.quality?.state!=='conflict' && ['REVIEW_NOT_PERMITTED','REVIEW_RANK'].includes(d.reason);
   const replan = d.quality?.state==='conflict' || ['WORK_INCOMPLETE','REWORK','INCOMPLETE_DIFF','INSUFFICIENT_EVIDENCE','REVIEW_GIT_SILENT','REVIEW_GIT_FAILED','TARGET_CHANGED','TASK_ENDED'].includes(d.reason) || organize;
@@ -176,7 +219,7 @@ export function DeliveryCard({item:d}:{item:DeliveryReceipt}) {
     finally { setChecking(false); }
   };
   const values = [
-    ['执行', {working:halt?.list ?? '进行中',returned:'已回传',incomplete:'未全部交付',unknown:'待核对'}[d.execution]],
+    ['执行', {working:goesOn ? openRunWords(d,threads).word : '进行中',returned:'已回传',incomplete:'未全部交付',unknown:'待核对'}[d.execution]],
     ['验收', {waiting:'待验收',passed:'通过',rework:'需返工',blocked:'受阻',none:'不适用'}[d.review]],
     ['合入', {pending:'待合入',merged:'已合入',none:'未合入',unknown:'不确定'}[d.integration]],
   ];
@@ -185,9 +228,10 @@ export function DeliveryCard({item:d}:{item:DeliveryReceipt}) {
       className="rounded-xl border border-ao-hairline bg-ao-surface text-ao-secondary p-3 space-y-2 text-ao-body leading-5 [overflow-wrap:anywhere]">
       <header className="flex items-center flex-wrap gap-x-2">
         <GitBranch size={14} className={d.attention?'text-amber-600':'text-ao-secondary'}/>
-        <h3 className="font-semibold text-ao-body text-ao-primary">{title}</h3>
+        <h3 data-testid="delivery-title" className="font-semibold text-ao-body text-ao-primary">{!connected && goesOn && BEFORE}{title}</h3>
         <code className="ml-auto text-ao-caption select-text">{d.candidate?.slice(0,12) || d.runId}</code>
       </header>
+      {past && <PastRound index={past.index} back={chosen}/>}
       <div className="grid grid-cols-3 rounded-lg bg-ao-subtle py-2 divide-x divide-ao-hairline">
         {values.map(([label,value],i)=>(
           <div key={label} className="px-2"><div className="text-ao-caption flex items-center gap-1">
@@ -200,6 +244,7 @@ export function DeliveryCard({item:d}:{item:DeliveryReceipt}) {
       {unanswered
         ? <p data-testid="delivery-git" className="flex items-start gap-1.5"><CircleHelp size={14} className="mt-[3px] shrink-0" aria-hidden="true"/><span>{hint}</span></p>
         : <p>{d.quality?.state==='conflict'?'主控参与过执行，未调用复核模型，也没有合入。':hint}</p>}
+      {!!d.unfinished?.length && <p data-testid="unfinished" className="font-medium text-ao-primary">⚠️ 有成员因为账号的用量或付款问题停下了，这些任务可能没做完：{d.unfinished.join('、')}。{d.reason==='AWAITING_MERGE' && '要不要用这个结果，请看过改动再决定。'}</p>}
       <WriteBackResult item={d}/>
       {d.quality && <QualityMatrix key={d.quality.sha} report={d.quality} runId={d.runId} required={d.authorized}/>}
       {d.usage && <UsageCard usage={d.usage}/>}
@@ -271,7 +316,7 @@ export function PendingList() {
     {pending.map(d=><div key={d.runId} className="border border-ao-hairline rounded-lg p-2">
       <button className="text-left w-full hover:underline" onClick={()=>void switchSession(d.sessionId,d.runId)}>
         <span className="block truncate">{sessions.find(s=>s.id===d.sessionId)?.title || '查看会话'}</span>
-        <span className="text-ao-primary">{summaryOf(d)[0]} <ArrowUpRight className="inline" size={13}/></span>
+        <span className="text-ao-primary">{wordsOf(d,[])[0]} <ArrowUpRight className="inline" size={13}/></span>
       </button>
       <div className="flex items-center flex-wrap gap-1 mt-1">
         <code>{d.candidate?.slice(0,12)}</code>

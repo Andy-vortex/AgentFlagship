@@ -50,7 +50,7 @@ impl WrapUps {
     }
 }
 
-/// Where a test stops the end of a run.
+/// Where a test stops the end of a run, or the click of one that goes on.
 #[cfg(test)]
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum At {
@@ -58,6 +58,18 @@ pub(crate) enum At {
     Stored,
     /// Before the candidate is put away: nobody waits for that.
     PutAway,
+    /// A click was looked at, and is about to wait until the last go is put away.
+    Checked,
+    /// The click is stored, and nothing else is done.
+    Claimed,
+    /// A member's delivery was read, and it is about to be decided whether it still counts.
+    HandedIn,
+    /// A member's delivery was settled as counting, and is about to be staged into the candidate.
+    Settled,
+    /// Its candidate is there, and no run is at work.
+    Forked,
+    /// The run is stored as one at work, and nobody is asked yet.
+    Begun,
     /// Of `take_back`: an approval is stored and its run is not registered yet.
     Approved,
     /// The same of a click on "go on".

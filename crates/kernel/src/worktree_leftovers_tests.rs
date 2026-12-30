@@ -38,7 +38,9 @@ pub(in crate::worktree) fn shut(dir: &Path, yes: bool) -> bool {
 pub(in crate::worktree) async fn run(dir: &Path, args: &[&str]) {
     let args = [&["-c", "protocol.file.allow=always"], args].concat();
     let done = git(dir, &args).await;
-    assert!(done.ok, "git {args:?}: {}", done.stderr);
+    // Git's own words may be none, as when the time limit ended it.
+    let took = crate::worktree::ended::last().map(|last| last.took);
+    assert!(done.ok, "git {args:?} took {took:?}: {done:?}");
 }
 
 pub(in crate::worktree) async fn commit(dir: &Path, file: &str) {
@@ -105,7 +107,7 @@ const UNKNOWN: &str = "git 答不出里面有没有别处没有的成果";
 
 /// Leaves something in the work tree `dir` of `ws`, and says under what it is told: gone with the folder, there
 /// afterwards, or not to be told.
-async fn leave(case: &str, ws: &Path, dir: &Path) -> (&'static str, &'static str) {
+pub(in crate::worktree) async fn leave(case: &str, ws: &Path, dir: &Path) -> (&'static str, &'static str) {
     let own = PathBuf::from(git(dir, &["rev-parse", "--absolute-git-dir"]).await.stdout.trim());
     let write = |name: &str| fs::write(dir.join(name), "work\n").unwrap();
     match case {
@@ -413,4 +415,25 @@ fn an_answer_that_takes_too_long_is_told_as_such() {
     assert!(late.contains("status：超时，0 秒里没有答完"), "{late}");
     let failed = answer("status", stopped(), Instant::now(), LIMIT).unwrap_err();
     assert!(failed.contains("status：没有说明"), "{failed}");
+}
+
+/// Folders are told apart by what they are; what has no such mark, by one look at the names.
+#[test]
+fn two_names_are_two_only_when_both_are_there() {
+    let dir = test_dir("wl-beside");
+    let (plain, aside, link) = (dir.join("m1"), dir.join("m1.deleting"), dir.join("m1.af-probe-4321-0"));
+    assert_eq!(beside(&plain, &aside), Ok(Beside::Gone));
+    fs::create_dir(&aside).unwrap();
+    assert_eq!(beside(&plain, &aside), Ok(Beside::One));
+    assert_eq!(beside(&aside, &aside), Ok(Beside::One));
+    assert_eq!(beside(&aside, &plain), Ok(Beside::Gone));
+    fs::create_dir(&plain).unwrap();
+    assert_eq!(beside(&plain, &aside), Ok(Beside::Two));
+    dir_link(&link, &plain);
+    assert_eq!((beside(&plain, &link), beside(&link, &plain)), (Ok(Beside::Two), Ok(Beside::Two)), "not what it leads to");
+    fs::remove_dir(&plain).unwrap();
+    fs::write(&plain, "x").unwrap();
+    assert_eq!((beside(&plain, &aside), beside(&aside, &plain)), (Ok(Beside::Two), Ok(Beside::Two)));
+    fs::remove_dir(&aside).unwrap();
+    assert_eq!((beside(&plain, &aside), beside(&aside, &plain)), (Ok(Beside::Gone), Ok(Beside::One)));
 }

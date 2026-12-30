@@ -450,7 +450,7 @@ fn explain(id: &str, error: MirrorError) -> Problem {
     };
     match &error {
         MirrorError::Cancelled | MirrorError::Scan(ScanError::Cancelled) => cancelled(),
-        MirrorError::HalfWritten(why) => Problem::new("LOCAL_PROJECT_IN_USE", why.clone()),
+        MirrorError::HalfWritten(why) | MirrorError::OnlyHere(why) => Problem::new("LOCAL_PROJECT_IN_USE", why.clone()),
         // Trying again is the way on: the copy is not known to be damaged, so nobody is told to delete it.
         MirrorError::GitSilent { silent, .. } => {
             logging::warn("LOCAL", "git 没有给出结果，内部副本没有更新", json!({ "project": id, "error": error.to_string() }));
@@ -460,7 +460,7 @@ fn explain(id: &str, error: MirrorError) -> Problem {
         MirrorError::DiskFull => Problem::new("LOCAL_PROJECT_DISK_FULL", "磁盘空间不够，这次导入已撤销，你的文件夹没有动过"),
         MirrorError::Scan(ScanError::GitRepository { .. }) => Problem::new("LOCAL_FOLDER_IS_GIT", error.to_string()),
         MirrorError::Scan(ScanError::NotADirectory | ScanError::NotAbsolute) => {
-            Problem::new("LOCAL_FOLDER_MISSING", "文件夹找不到了，可能被移动、改名或删除")
+            Problem::new("LOCAL_FOLDER_MISSING", "文件夹找不到了：可能被移动、改名或删除，也可能是它所在的磁盘没接上")
         }
         MirrorError::Scan(ScanError::RootUnreadable(_)) => Problem::new("LOCAL_FOLDER_UNREADABLE", "读不了这个文件夹，请检查权限"),
         MirrorError::Scan(_) => Problem::new("LOCAL_PROJECT_RULES_INVALID", error.to_string()),
@@ -484,7 +484,7 @@ pub fn busy() -> ApiError {
 /// A dispatch, a planning or a run has the project; nothing was done.
 pub fn in_use() -> ApiError {
     ApiError::conflict(
-        "这个文件夹正在派工或规划，或者还有一轮任务没结束。请等它结束或取消后再试，你的文件夹没有动过",
+        "这个文件夹正在派工或规划，或者还有一轮任务没结束，或者程序正在整理保存的那一份。请等它结束或取消后再试，你的文件夹没有动过",
         Some("LOCAL_PROJECT_IN_USE"),
     )
 }

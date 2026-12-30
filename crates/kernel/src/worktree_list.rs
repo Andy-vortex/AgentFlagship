@@ -233,7 +233,7 @@ impl List {
         };
     }
 
-    #[cfg(test)]
+    /// What is on it, whether or not this start has looked already. `Err`: it cannot be read, which is not empty.
     pub fn entries(&self) -> Result<Vec<Leftover>, String> {
         self.load().map(Option::unwrap_or_default).map_err(Unread::why)
     }
@@ -345,6 +345,20 @@ impl List {
         }
         found.sort();
         Ok(found)
+    }
+
+    /// Why the list has not all there is although it can be read and written: one was put aside.
+    pub(super) fn lost(&self) -> Option<String> {
+        match self.aside() {
+            Ok(all) if all.is_empty() => None,
+            Ok(all) => Some(format!(
+                "以前的清单坏了，记在上面的（像还留着的登记）没有都列进来；看过以后把它删掉或移走：{}",
+                all.iter().map(|at| at.to_string_lossy()).collect::<Vec<_>>().join("、")
+            )),
+            // Without its folder there is none.
+            Err(e) if e.kind() == io::ErrorKind::NotFound => None,
+            Err(e) => Some(format!("看不了以前有没有坏掉的清单：{e}")),
+        }
     }
 
     /// A file that is no list is put aside under another name, which is returned, so that there can be one again.
