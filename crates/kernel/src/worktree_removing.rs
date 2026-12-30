@@ -80,7 +80,7 @@ impl Worktrees {
             match place {
                 Whereabouts::Unknown(why) => return Err(format!("现在看不到文件夹还在不在，没有划掉：{why}")),
                 // It may have gone since the last start, or its registration.
-                Whereabouts::Gone => all[at].still_registered = all[at].has_registration().unwrap_or(true),
+                Whereabouts::Gone => all[at].still_registered = all[at].has_registration(at_it.data_dir()).unwrap_or(true),
                 _ if all[at].state == State::Used => {}
                 Whereabouts::Here => return Err("文件夹还在，没有划掉；不要它了可以删掉它".into()),
                 Whereabouts::As(at) => return Err(format!("文件夹还在，现在叫 {}，没有划掉；不要它了可以删掉它", name_of(&at))),
@@ -310,7 +310,7 @@ async fn delete_one(item: &Item, yes: &Confirmed, lone: bool, list: &List) -> Re
             }
             as_seen(seen, yes).await.map_err(none)?;
             touch(list, dir).await.map_err(none)?;
-            unregister(&common, dir, yes).await.map(|()| None).map_err(none)
+            unregister(&common, dir, yes).await.map(|()| None).map_err(|err| none(err.into_words()))
         }
         Err(e) => Err(untouched(format!("有的内容读不了：{e}"))),
     }
@@ -383,34 +383,52 @@ async fn delete_folder(item: &Item, yes: &Confirmed, list: &List) -> Result<Rest
         let _ = fs::remove_dir(scratch);
     }
     Ok(match registered {
-        Ok((common, _)) => unregister(&common, dir, yes).await.err().map(|why| format!("它在项目仓库里的登记还留着：{why}")),
+        Ok((common, _)) => match unregister(&common, dir, yes).await {
+            Ok(()) => None,
+            Err(Unregistered::Still(why)) => Some(format!("它在项目仓库里的登记还留着：{why}")),
+            Err(Unregistered::Unsure(why)) => Some(format!("它在项目仓库里的登记没能确认拆掉，可能还留着：{why}")),
+        },
         Err(why) => Some(format!("它在项目仓库里的登记可能还留着：{why}")),
     })
 }
 
+/// Why a registration did not go: either it is known to stay, or it could not be confirmed gone.
+enum Unregistered {
+    Still(String),
+    Unsure(String),
+}
+
+impl Unregistered {
+    fn into_words(self) -> String {
+        match self {
+            Unregistered::Still(why) | Unregistered::Unsure(why) => why,
+        }
+    }
+}
+
 /// Drops the registrations of a folder that is gone. Git deletes a folder that is there, and what is registered belongs
 /// to it as long as it is under any of its names.
-async fn unregister(common: &Path, dir: &Path, _yes: &Confirmed) -> Result<(), String> {
-    let all = disk::registrations(common, dir)?;
+async fn unregister(common: &Path, dir: &Path, _yes: &Confirmed) -> Result<(), Unregistered> {
+    if !disk::is_git_folder(common) {
+        // Git would go on to a repository above it, and a missing or swapped folder says nothing about registrations.
+        return Err(Unregistered::Unsure(format!("{} 现在不是完整的 git 仓库", common.display())));
+    }
+    let all = disk::registrations(common, dir).map_err(Unregistered::Unsure)?;
     if all.is_empty() {
         return Ok(());
     }
     match whereabouts(&dir.with_file_name(plain_name(&name_of(dir)))) {
         Whereabouts::Gone => {}
-        Whereabouts::Here => return Err("同名的文件夹还在".into()),
-        Whereabouts::As(at) => return Err(format!("同名的文件夹还在，现在叫 {}", name_of(&at))),
-        Whereabouts::Unknown(why) => return Err(why),
-    }
-    if !disk::is_git_folder(common) {
-        // Git would go on to a repository above it.
-        return Err(format!("{} 现在不是完整的 git 仓库", common.display()));
+        Whereabouts::Here => return Err(Unregistered::Still("同名的文件夹还在".into())),
+        Whereabouts::As(at) => return Err(Unregistered::Still(format!("同名的文件夹还在，现在叫 {}", name_of(&at)))),
+        Whereabouts::Unknown(why) => return Err(Unregistered::Unsure(why)),
     }
     let mut said = String::new();
     for own in &all {
         // By the name that git has.
-        let Some(at) = disk::registered(own)?.filter(|at| same_place(at, dir)) else { continue };
+        let Some(at) = disk::registered(own).map_err(Unregistered::Unsure)?.filter(|at| same_place(at, dir)) else { continue };
         let at = at.to_string_lossy();
-        if is_there(&own.join("locked"))? {
+        if is_there(&own.join("locked")).map_err(Unregistered::Unsure)? {
             let _ = worktree::git(common, &["worktree", "unlock", &at]).await;
         }
         let gone = worktree::git(common, &["worktree", "remove", &at]).await;
@@ -419,9 +437,12 @@ async fn unregister(common: &Path, dir: &Path, _yes: &Confirmed) -> Result<(), S
         }
     }
     // Git may have taken away only part of one, and then nothing says any more whose it was.
-    for own in all.iter().chain(&disk::registrations(common, dir)?) {
-        if is_there(own)? {
-            return Err(format!("git 没有答应，{} 还在：{said}", own.display()));
+    if !disk::is_git_folder(common) {
+        return Err(Unregistered::Unsure(format!("{} 现在不是完整的 git 仓库", common.display())));
+    }
+    for own in all.iter().chain(&disk::registrations(common, dir).map_err(Unregistered::Unsure)?) {
+        if is_there(own).map_err(Unregistered::Unsure)? {
+            return Err(Unregistered::Still(format!("git 没有答应，{} 还在：{said}", own.display())));
         }
     }
     Ok(())

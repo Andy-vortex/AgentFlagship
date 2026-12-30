@@ -399,14 +399,71 @@ fn serves_another(own: &Path) -> Result<bool, String> {
     Ok(disk::registered(own)?.as_deref().and_then(linked).is_some_and(|its| path_key(&its) == path_key(own)))
 }
 
+/// If `own` or `repository` belongs to an internal local copy under `<data_dir>/local/<id>/mirror`, returns whether
+/// both `<id>` and `<id>.deleting` are confirmed gone from a readable `<data_dir>/local` (or absent `local` in a
+/// readable `<data_dir>`). External repositories always return `Ok(false)`.
+fn local_copy_gone(data_dir: &Path, repository: Option<&Path>, own: Option<&Path>) -> Result<bool, String> {
+    let local_dir = data_dir.join("local");
+    let local_key = path_key(&local_dir);
+    let copy_id = |mirror: &Path| -> Option<String> {
+        if mirror.file_name().and_then(|n| n.to_str()) != Some("mirror") {
+            return None;
+        }
+        let copy = mirror.parent()?;
+        let parent = copy.parent()?;
+        if path_key(parent) != local_key {
+            return None;
+        }
+        let raw = name_of(copy);
+        let id = plain_name(&raw);
+        (!id.is_empty()).then(|| id.to_string())
+    };
+    let mirror_from_own = own
+        .and_then(Path::parent)
+        .filter(|all| all.ends_with("worktrees"))
+        .and_then(Path::parent)
+        .filter(|common| common.file_name().and_then(|n| n.to_str()) == Some(".git"))
+        .and_then(Path::parent);
+    let Some(id) = mirror_from_own.and_then(copy_id).or_else(|| repository.and_then(copy_id)) else {
+        return Ok(false);
+    };
+    let whole = local_dir.join(&id);
+    let going = local_dir.join(format!("{id}{GOING}"));
+    if is_there(&whole)? || is_there(&going)? {
+        return Ok(false);
+    }
+    match fs::read_dir(literal(&local_dir)) {
+        Ok(entries) => {
+            for entry in entries {
+                let name = entry.map_err(|e| format!("有的内容读不了：{e}"))?.file_name();
+                if plain_name(&name.to_string_lossy()) == id {
+                    return Ok(false);
+                }
+            }
+            Ok(!is_there(&whole)? && !is_there(&going)?)
+        }
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {
+            if let Some(why) = cut_off(&local_dir) {
+                return Err(why);
+            }
+            fs::read_dir(literal(data_dir)).map_err(|e| format!("有的内容读不了：{e}"))?;
+            Ok(!is_there(&local_dir)?)
+        }
+        Err(e) => Err(format!("有的内容读不了：{e}")),
+    }
+}
+
 /// Whether the folder that was `dir`, and is gone, is registered in its project still. `own` is the registration its `.git`
 /// named. This asks the disk only, not git; `Err` when it cannot be told.
-pub(super) fn has_registration(dir: &Path, repository: Option<&Path>, own: Option<&Path>) -> Result<bool, String> {
+pub(super) fn has_registration(dir: &Path, repository: Option<&Path>, own: Option<&Path>, data_dir: &Path) -> Result<bool, String> {
     if let Some(own) = own
         && is_there(own)?
         && !serves_another(own)?
     {
         return Ok(true);
+    }
+    if local_copy_gone(data_dir, repository, own)? {
+        return Ok(false);
     }
     if let Some(common) = common_with(own)? {
         return Ok(!disk::registrations(&common, dir)?.is_empty());

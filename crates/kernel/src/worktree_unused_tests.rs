@@ -704,7 +704,7 @@ fn an_entry_says_what_the_disk_says() {
     };
     let now = |path: &Path, state, touched| {
         let mut one = was(path, state, touched);
-        settle(&mut one);
+        settle(&mut one, &dir);
         assert_eq!(one.run, None);
         one
     };

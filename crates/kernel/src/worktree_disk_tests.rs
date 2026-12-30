@@ -347,6 +347,45 @@ async fn what_the_walk_cannot_read_is_told_and_links_are_not_followed() {
     assert_eq!(registrations(&dir.join("open"), &dir.join("t1")), Ok(vec![]));
 }
 
+/// `registrations` distinguishes: missing common dir (Err), present common dir without `worktrees` (Ok([])),
+/// and unreadable common dir or `worktrees` (Err).
+#[test]
+fn registrations_requires_a_readable_common_dir() {
+    let base = crate::util::test_dir("wd-regs");
+    let target = base.join("t1");
+
+    // 1. Common dir does not exist -> Err (must not be taken for "no registrations").
+    let missing = base.join("missing-common");
+    let err = registrations(&missing, &target).unwrap_err();
+    assert!(err.contains("找不到项目仓库的公共目录"), "{err}");
+
+    // 2. Common dir exists and is readable, `worktrees` subdir absent -> Ok([]).
+    let present = base.join("present-common");
+    fs::create_dir(&present).unwrap();
+    assert_eq!(registrations(&present, &target), Ok(vec![]));
+
+    // 3. Unreadable common dir or unreadable `worktrees` -> Err.
+    let not_a_dir = base.join("common-file");
+    fs::write(&not_a_dir, "not a dir").unwrap();
+    assert!(registrations(&not_a_dir, &target).is_err());
+
+    let unreadable_common = base.join("shut-common");
+    fs::create_dir(&unreadable_common).unwrap();
+    if shut(&unreadable_common, true) {
+        let res = registrations(&unreadable_common, &target);
+        shut(&unreadable_common, false);
+        assert!(res.is_err(), "unreadable common dir must be Err: {res:?}");
+    }
+
+    let unreadable_worktrees = base.join("shut-worktrees");
+    fs::create_dir_all(unreadable_worktrees.join("worktrees")).unwrap();
+    if shut(&unreadable_worktrees.join("worktrees"), true) {
+        let res = registrations(&unreadable_worktrees, &target);
+        shut(&unreadable_worktrees.join("worktrees"), false);
+        assert!(res.is_err(), "unreadable worktrees dir must be Err: {res:?}");
+    }
+}
+
 /// A repository inside is looked into like everything else, its `.git` as well.
 #[tokio::test]
 async fn a_git_folder_below_is_no_exception() {

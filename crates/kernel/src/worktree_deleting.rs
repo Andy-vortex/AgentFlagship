@@ -488,7 +488,7 @@ impl Worktrees {
             if one.session.as_deref() != Some(session_id) || known || whereabouts(&one.path) != Whereabouts::Gone {
                 continue;
             }
-            let why = match one.has_registration() {
+            let why = match one.has_registration(list.data_dir()) {
                 Ok(false) => continue,
                 Ok(true) => "它在项目仓库里的登记还留着".to_string(),
                 Err(why) => format!("它在项目仓库里的登记可能还留着（{why}）"),

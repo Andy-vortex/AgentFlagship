@@ -165,7 +165,7 @@ impl Worktrees {
 const OF_IT: &str = "；它在项目仓库里的登记";
 
 /// Where `one` is now, in the words of the list. Returns whether that could be seen.
-fn settle(one: &mut Leftover) -> bool {
+fn settle(one: &mut Leftover, data_dir: &Path) -> bool {
     let place = whereabouts(&one.path);
     let seen = !matches!(place, Whereabouts::Unknown(_));
     let stopped = one.state == State::Removing;
@@ -216,14 +216,14 @@ fn settle(one: &mut Leftover) -> bool {
         }
     }
     if seen && matches!(one.state, State::Gone | State::Removed) {
-        registered(one);
+        registered(one, data_dir);
     }
     seen
 }
 
 /// Whether the registration of `one`, whose folder is gone, is there still.
-fn registered(one: &mut Leftover) {
-    let (still, gone) = (one.has_registration(), one.state == State::Gone);
+fn registered(one: &mut Leftover, data_dir: &Path) {
+    let (still, gone) = (one.has_registration(data_dir), one.state == State::Gone);
     let before = one.note.take().unwrap_or_default();
     let said = before.split(OF_IT).next().unwrap_or_default().to_string();
     let said = match &still {
@@ -293,7 +293,7 @@ pub(super) fn enter(all: &mut Vec<Leftover>, found: Vec<Found>, sessions: Option
     let mut counted = Counted::default();
     for (at, one) in all.iter_mut().enumerate() {
         if !busy(at) {
-            let seen = settle(one);
+            let seen = settle(one, list.data_dir());
             let known = sessions.zip(one.session.as_ref()).is_some_and(|(ids, id)| ids.contains(id));
             if seen && !again.contains(&at) && known && one.state == State::Left {
                 one.state = State::Used;

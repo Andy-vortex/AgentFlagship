@@ -416,12 +416,27 @@ pub(super) async fn beyond_head(
 }
 
 /// The folders of `common/worktrees` that are registered for the work tree `dir`.
+/// A missing `worktrees` subfolder is empty only when `common` itself is present and readable without it.
 pub(super) fn registrations(common: &Path, dir: &Path) -> Result<Vec<PathBuf>, String> {
     let unread = |e: io::Error| format!("有的内容读不了（项目仓库里的工作树登记：{e}）");
     let folder = common.join("worktrees");
     let all = match fs::read_dir(literal(&folder)) {
         Ok(all) => all,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {
+            let entries = match fs::read_dir(literal(common)) {
+                Ok(entries) => entries,
+                Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                    return Err(format!("找不到项目仓库的公共目录（{}）", common.display()));
+                }
+                Err(e) => return Err(unread(e)),
+            };
+            for entry in entries {
+                if entry.map_err(unread)?.file_name() == "worktrees" {
+                    return Err(format!("项目仓库里的工作树登记目录正在变动（{}）", folder.display()));
+                }
+            }
+            return Ok(Vec::new());
+        }
         Err(e) => return Err(unread(e)),
     };
     let mut found = Vec::new();

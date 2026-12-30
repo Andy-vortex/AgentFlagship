@@ -346,7 +346,7 @@ async fn a_folder_under_another_name_is_not_said_to_be_deleted() {
     let (common, dir) = (place.ws.join(".git"), sub);
     let aside = dir.with_file_name("t1.af-probe-1234-0");
     fs::rename(&dir, &aside).unwrap();
-    let why = unregister(&common, &dir, &yes()).await.unwrap_err();
+    let why = unregister(&common, &dir, &yes()).await.unwrap_err().into_words();
     assert!(why.contains("同名的文件夹还在，现在叫 t1.af-probe-1234-0"), "{why}");
     assert!(common.join("worktrees/t1/modules/vendor/lib/HEAD").exists());
 }
@@ -798,7 +798,7 @@ async fn a_project_that_reaches_its_repository_another_way_is_answered_for() {
         for dir in [&gone, &here] {
             let item = Item { path: dir.clone(), repository: Some(project.clone()), registration: None };
             assert_eq!(by_the_project(&item).await.unwrap().1.len(), 1, "{how}");
-            assert_eq!(super::super::leftovers::has_registration(dir, Some(&project), None), Ok(true), "{how}");
+            assert_eq!(super::super::leftovers::has_registration(dir, Some(&project), None, &place.data), Ok(true), "{how}");
             assert_eq!(place.trees.remove(&item, &yes()).await, Ok(None), "{how}");
         }
         for thread in ["t1", "t2"] {
@@ -1157,4 +1157,93 @@ async fn a_conversation_goes_folder_by_folder() {
     let all = place.trees.list_of_leftovers().entries().unwrap();
     assert_eq!(all.iter().map(|one| one.state).collect::<Vec<_>>(), [State::Left, State::Removed, State::Removed, State::Left], "{all:?}");
     assert!(all[0].path.ends_with("s2") && all[3].path == aside, "what stays is on the list, too: {all:?}");
+}
+
+/// A local copy under `<data>/local/<id>/mirror` with one commit.
+async fn local_mirror(data: &Path, id: &str) -> (PathBuf, PathBuf) {
+    let copy = data.join("local").join(id);
+    let mirror = copy.join("mirror");
+    fs::create_dir_all(&mirror).unwrap();
+    run(&mirror, &["init", "-q", "-b", "main"]).await;
+    run(&mirror, &["config", "user.email", "test@example.invalid"]).await;
+    run(&mirror, &["config", "user.name", "Test"]).await;
+    commit(&mirror, "a.txt").await;
+    (copy, mirror)
+}
+
+/// When removing a conversation races with setting a local copy aside (`<id>` -> `<id>.deleting`) and putting it back,
+/// the missing common git dir must not be taken for "no registration".
+#[tokio::test]
+async fn a_renamed_local_copy_is_not_taken_for_unregistered() {
+    let place = Place::new("wr-local-race").await;
+    let (copy, mirror) = local_mirror(&place.data, "copy1").await;
+    let going = copy.with_file_name("copy1.deleting");
+    let dir = place.trees.prepare(&place.db.0, &mirror, "s1", "t1", Some("HEAD")).await.unwrap().execution_path;
+    let reg = mirror.join(".git/worktrees/t1");
+    assert!(reg.is_dir());
+
+    let left = place.trees.left_by("s1").await.unwrap();
+    assert_eq!(left.len(), 1);
+    let super::super::deleting::Fate::Seen(seen) = &left[0].fate else { panic!("{left:?}") };
+    let agreed = vec![(left[0].clone(), Some(Confirmed::in_a_test(Some(seen.clone()))))];
+
+    let (from, to_going) = (copy.clone(), going.clone());
+    meanwhile::set_last(move |_, _| fs::rename(&from, &to_going).unwrap());
+    let given = place.trees.give_up("s1", &agreed).await;
+    // B puts the local copy back: the registration is still there.
+    fs::rename(&going, &copy).unwrap();
+
+    assert!(given.refusal().is_none(), "{given:?}");
+    assert!(!dir.exists());
+    assert!(reg.is_dir(), "registration survived put_back");
+    assert_eq!(given.cleaned.still_registered.len(), 1, "must not record as cleanly unregistered: {given:?}");
+    let stays = given.stays(place.trees.list_of_leftovers().path());
+    assert!(stays.iter().any(|line| line.contains("没能确认")), "user-facing message must be truthful: {stays:?}");
+
+    let one = entry(&place, &dir);
+    assert_eq!((one.state, one.still_registered), (State::Removed, true), "{one:?}");
+
+    // A later start/re-check keeps it marked as still registered, and follow-up removal unregisters it cleanly.
+    after_a_start(&place.trees, &[]).await;
+    let one = entry(&place, &dir);
+    assert_eq!((one.state, one.still_registered), (State::Removed, true), "{one:?}");
+    assert_eq!(place.trees.remove(&one.item(), &yes()).await, Ok(None));
+    assert!(!reg.exists());
+    let one = entry(&place, &dir);
+    assert_eq!((one.state, one.still_registered), (State::Removed, false), "{one:?}");
+}
+
+/// When B finishes deleting the local copy (`<id>` renamed to `<id>.deleting` and then removed completely),
+/// A records it as pending verification while `.deleting` exists, and a later re-check settles it once both are gone.
+#[tokio::test]
+async fn a_deleted_local_copy_settles_on_recheck() {
+    let place = Place::new("wr-local-gone").await;
+    let (copy, mirror) = local_mirror(&place.data, "copy2").await;
+    let going = copy.with_file_name("copy2.deleting");
+    let dir = place.trees.prepare(&place.db.0, &mirror, "s1", "t1", Some("HEAD")).await.unwrap().execution_path;
+
+    let left = place.trees.left_by("s1").await.unwrap();
+    let super::super::deleting::Fate::Seen(seen) = &left[0].fate else { panic!("{left:?}") };
+    let agreed = vec![(left[0].clone(), Some(Confirmed::in_a_test(Some(seen.clone()))))];
+
+    let (from, to_going) = (copy.clone(), going.clone());
+    meanwhile::set_last(move |_, _| fs::rename(&from, &to_going).unwrap());
+    let given = place.trees.give_up("s1", &agreed).await;
+
+    assert!(given.refusal().is_none(), "{given:?}");
+    assert_eq!(given.cleaned.still_registered.len(), 1, "{given:?}");
+    let one = entry(&place, &dir);
+    assert_eq!((one.state, one.still_registered), (State::Removed, true), "{one:?}");
+
+    // While `<id>.deleting` is still present, re-check must NOT settle it.
+    after_a_start(&place.trees, &[]).await;
+    let one = entry(&place, &dir);
+    assert_eq!((one.state, one.still_registered), (State::Removed, true), "{one:?}");
+
+    // Once B finishes deleting `<id>.deleting` (neither `<id>` nor `<id>.deleting` exists), re-check settles it.
+    fs::remove_dir_all(&going).unwrap();
+    after_a_start(&place.trees, &[]).await;
+    let one = entry(&place, &dir);
+    assert_eq!((one.state, one.still_registered, one.registration.as_ref()), (State::Removed, false, None), "{one:?}");
+    assert!(one.note.as_deref().is_some_and(|n| n.contains("后来也没了")), "{one:?}");
 }
