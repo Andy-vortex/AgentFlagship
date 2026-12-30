@@ -37,3 +37,33 @@ export interface WorktreeLeftovers {
   brokenError: string | null;
   entries: WorktreeLeftover[];
 }
+
+export interface WorktreeLeftoverReport {
+  lost: string[];
+  stays: string[];
+  unclear: string[];
+  seen: string | null;
+  nothing: boolean;
+  files: number | null;
+  bytes: number | null;
+}
+
+export interface WorktreeLeftoverInspectRequest {
+  path: string;
+}
+
+export interface WorktreeLeftoverInspectResponse {
+  entry: WorktreeLeftover;
+  report: WorktreeLeftoverReport;
+}
+
+export interface WorktreeLeftoverRemoveRequest {
+  path: string;
+  seen: string;
+}
+
+export interface WorktreeLeftoverRemoveResponse {
+  ok: boolean;
+  rest: string | null;
+  entry: WorktreeLeftover | null;
+}

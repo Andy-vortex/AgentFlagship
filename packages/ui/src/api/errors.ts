@@ -223,6 +223,13 @@ export const ERROR_COPY: Readonly<Record<string, ErrorCopy>> = {
   SCHEDULE_LIMIT: { reason: '定时任务的数量到上限了', withServer: true, hint: '删掉或停用一个不用的，再试一次。' },
   SCHEDULE_SESSION_APPROVAL_OFF: { reason: '这段对话关着“先给我看方案”，不能定时运行', hint: '在输入框的更多选项里打开“先给我看方案”，再试一次。' },
   SCHEDULE_CONTENT_REFUSED: { reason: '这句话不能设成定时任务', withServer: true, hint: '换一句话：说清要做什么，不要写确认方案、点名成员或没有授权的技能。' },
+
+  // Member work-tree leftovers (WP1-UI-2a).
+  WORKTREE_LEFTOVER_INVALID: { reason: '残留条目参数无效', withServer: true, hint: '刷新残留清单后再试。' },
+  WORKTREE_LEFTOVER_NOT_FOUND: { reason: '清单里没有这一条', hint: REFRESH },
+  WORKTREE_LEFTOVER_BUSY: { reason: '已经在删它了，等删完再看', hint: '稍后刷新残留清单确认结果。' },
+  WORKTREE_LEFTOVER_SEEN_REQUIRED: { reason: '请先查看里面的内容，再确认删除', hint: '重新查看内容后再确认。' },
+  WORKTREE_LEFTOVER_NOT_REMOVED: { whole: true, hint: '以刷新后的清单状态为准；需要的话重新查看后再决定。' },
 };
 
 /** Request-shape codes the kernel sends with a specific Chinese message, e.g. INVALID_PROVIDER, MISSING_PATH. */

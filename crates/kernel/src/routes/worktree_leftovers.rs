@@ -1,20 +1,32 @@
-//! Endpoint for viewing leftover member work trees (`GET /api/worktree-leftovers`).
-//! Triggers no scan, does not modify the leftover list, and touches no leftover folders or registrations;
+//! Endpoints for viewing, inspecting, and deleting leftover member work trees
+//! (`GET /api/worktree-leftovers`, `POST /api/worktree-leftovers/inspect`, `POST /api/worktree-leftovers/remove`).
+//!
+//! `GET` triggers no scan, does not modify the leftover list, and touches no leftover folders or registrations;
 //! the only disk side effect is that checking `under_way` via [`crate::worktree::list::List::under_way`]
 //! removes stale, unlocked `<run>.lock` files.
+//! `POST /inspect` reads only through [`crate::worktree::leftovers::look`]: the kernel itself never renames,
+//! deletes, or writes any files, though the read-only git queries it runs may cause git to rewrite that work
+//! tree's registration `gitdir` file with the same content; it runs cancellably without `to_the_end`.
+//! `POST /remove` requires a 64-hex `seen` digest via [`Confirmed::to_what_was_seen`], always builds its
+//! [`crate::worktree::leftovers::Item`] from the list entry, and runs through [`to_the_end`].
 
 use std::collections::HashMap;
 use std::io;
 use std::path::{Path, PathBuf};
 
+use axum::body::Body;
 use axum::extract::State;
+use axum::http::HeaderMap;
 use axum::response::Response;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
+use super::confirmed::Confirmed;
 use super::ok;
 use crate::error::{ApiError, ApiResult};
-use crate::server::Shared;
+use crate::server::{JSON_BODY_LIMIT, Shared, parse_json, read_body, to_the_end};
 use crate::worktree::Worktrees;
+use crate::worktree::leftovers::{self, Report, own_key};
 use crate::worktree::list::{Leftover, Listed, State as LeftoverState};
 use crate::worktree_quarantine::Managed;
 
@@ -54,6 +66,61 @@ struct WorktreeLeftoverView {
     kind: &'static str,
 }
 
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct WorktreeLeftoverReportView {
+    lost: Vec<String>,
+    stays: Vec<String>,
+    unclear: Vec<String>,
+    seen: Option<String>,
+    nothing: bool,
+    files: Option<usize>,
+    bytes: Option<u64>,
+}
+
+impl From<Report> for WorktreeLeftoverReportView {
+    fn from(report: Report) -> Self {
+        let nothing = report.nothing();
+        Self {
+            lost: report.lost,
+            stays: report.stays,
+            unclear: report.unclear,
+            seen: report.seen,
+            nothing,
+            files: report.files,
+            bytes: report.bytes,
+        }
+    }
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct InspectRequest {
+    path: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct InspectResponse {
+    entry: WorktreeLeftoverView,
+    report: WorktreeLeftoverReportView,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RemoveRequest {
+    path: Option<String>,
+    seen: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct RemoveResponse {
+    ok: bool,
+    rest: Option<String>,
+    entry: Option<WorktreeLeftoverView>,
+}
+
 fn path_text(path: impl AsRef<Path>) -> String {
     path.as_ref().to_string_lossy().into_owned()
 }
@@ -66,6 +133,14 @@ fn kind_of(worktrees: &Worktrees, path: &Path) -> &'static str {
     }
 }
 
+fn listed_entries(listed: Listed) -> Vec<Leftover> {
+    match listed {
+        Listed::NotYet { entries } | Listed::NotUpdated { entries, .. } | Listed::Done { entries, .. } => entries,
+    }
+}
+
+type RawEntry = (Leftover, bool, &'static str);
+
 struct Snapshot {
     checked: &'static str,
     checked_at: Option<i64>,
@@ -74,7 +149,7 @@ struct Snapshot {
     list_path: String,
     broken_files: Vec<String>,
     broken_error: Option<String>,
-    entries: Vec<(Leftover, bool, &'static str)>,
+    entries: Vec<RawEntry>,
 }
 
 fn read_snapshot(data_dir: &Path) -> Snapshot {
@@ -104,11 +179,19 @@ fn read_snapshot(data_dir: &Path) -> Snapshot {
     Snapshot { checked, checked_at, why, nothing, list_path, broken_files, broken_error, entries }
 }
 
-pub(super) async fn list(State(state): State<Shared>) -> ApiResult<Response> {
-    let data_dir: PathBuf = state.data_dir.clone();
-    let snapshot = tokio::task::spawn_blocking(move || read_snapshot(&data_dir)).await.map_err(|e| ApiError::internal(e.to_string()))?;
+/// Looks up one entry in the current leftover list by [`own_key`] without touching the requested path on disk.
+fn find_in_list(data_dir: &Path, path: &Path) -> Option<RawEntry> {
+    let worktrees = Worktrees::new(data_dir);
+    let list = worktrees.list_of_leftovers();
+    let key = own_key(path);
+    let one = listed_entries(list.read()).into_iter().find(|entry| own_key(&entry.path) == key)?;
+    let under_way = list.under_way(&one);
+    let kind = kind_of(&worktrees, &one.path);
+    Some((one, under_way, kind))
+}
 
-    let mut session_ids: Vec<String> = snapshot.entries.iter().filter_map(|(one, _, _)| one.session.clone()).collect();
+async fn build_entry_views(state: &Shared, raw_entries: Vec<RawEntry>) -> Vec<WorktreeLeftoverView> {
+    let mut session_ids: Vec<String> = raw_entries.iter().filter_map(|(one, _, _)| one.session.clone()).collect();
     session_ids.sort();
     session_ids.dedup();
 
@@ -134,8 +217,8 @@ pub(super) async fn list(State(state): State<Shared>) -> ApiResult<Response> {
     };
 
     let worktrees = Worktrees::new(&state.data_dir);
-    let mut entries = Vec::with_capacity(snapshot.entries.len());
-    for (one, under_way, kind) in snapshot.entries {
+    let mut entries = Vec::with_capacity(raw_entries.len());
+    for (one, under_way, kind) in raw_entries {
         let quarantined = worktrees.is_quarantined(&one.path).await;
         let place = path_text(one.place());
         let still_over = one.still_over();
@@ -161,7 +244,27 @@ pub(super) async fn list(State(state): State<Shared>) -> ApiResult<Response> {
             kind,
         });
     }
+    entries
+}
 
+async fn entry_view(state: &Shared, raw: RawEntry) -> WorktreeLeftoverView {
+    build_entry_views(state, vec![raw]).await.pop().expect("single entry view")
+}
+
+fn require_path(raw: Option<String>) -> ApiResult<PathBuf> {
+    let text =
+        raw.filter(|p| !p.trim().is_empty()).ok_or_else(|| ApiError::bad_request("缺少残留条目路径", "WORKTREE_LEFTOVER_INVALID"))?;
+    Ok(PathBuf::from(text))
+}
+
+fn not_found() -> ApiError {
+    ApiError::not_found("清单里没有这一条", Some("WORKTREE_LEFTOVER_NOT_FOUND"))
+}
+
+pub(super) async fn list(State(state): State<Shared>) -> ApiResult<Response> {
+    let data_dir: PathBuf = state.data_dir.clone();
+    let snapshot = tokio::task::spawn_blocking(move || read_snapshot(&data_dir)).await.map_err(|e| ApiError::internal(e.to_string()))?;
+    let entries = build_entry_views(&state, snapshot.entries).await;
     let body = WorktreeLeftoversResponse {
         checked: snapshot.checked,
         checked_at: snapshot.checked_at,
@@ -175,6 +278,76 @@ pub(super) async fn list(State(state): State<Shared>) -> ApiResult<Response> {
     ok(serde_json::to_value(body).map_err(|e| ApiError::internal(e.to_string()))?)
 }
 
+pub(super) async fn inspect(State(state): State<Shared>, headers: HeaderMap, body: Body) -> ApiResult<Response> {
+    let bytes = read_body(&headers, body, JSON_BODY_LIMIT).await?;
+    let request: InspectRequest = parse_json(&bytes, "残留条目参数无效", "WORKTREE_LEFTOVER_INVALID")?;
+    let req_path = require_path(request.path)?;
+
+    let data_dir = state.data_dir.clone();
+    let found =
+        tokio::task::spawn_blocking(move || find_in_list(&data_dir, &req_path)).await.map_err(|e| ApiError::internal(e.to_string()))?;
+    let (one, under_way, kind) = found.ok_or_else(not_found)?;
+    if under_way {
+        return Err(ApiError::conflict("已经在删它了，等删完再看", Some("WORKTREE_LEFTOVER_BUSY")));
+    }
+
+    let item = one.item();
+    let report = leftovers::look(&item).await;
+    let entry = entry_view(&state, (one, under_way, kind)).await;
+    let body = InspectResponse { entry, report: WorktreeLeftoverReportView::from(report) };
+    ok(serde_json::to_value(body).map_err(|e| ApiError::internal(e.to_string()))?)
+}
+
+pub(super) async fn remove(State(state): State<Shared>, headers: HeaderMap, body: Body) -> ApiResult<Response> {
+    let bytes = read_body(&headers, body, JSON_BODY_LIMIT).await?;
+    let request: RemoveRequest = parse_json(&bytes, "残留条目参数无效", "WORKTREE_LEFTOVER_INVALID")?;
+    let req_path = require_path(request.path)?;
+
+    let data_dir = state.data_dir.clone();
+    let found =
+        tokio::task::spawn_blocking(move || find_in_list(&data_dir, &req_path)).await.map_err(|e| ApiError::internal(e.to_string()))?;
+    let (one, _, _) = found.ok_or_else(not_found)?;
+
+    let seen = request.seen.as_deref().unwrap_or("");
+    let yes = Confirmed::to_what_was_seen(seen)
+        .ok_or_else(|| ApiError::bad_request("请先查看里面的内容，再确认删除", "WORKTREE_LEFTOVER_SEEN_REQUIRED"))?;
+
+    to_the_end(remove_entry(state, one, yes)).await?
+}
+
+async fn remove_entry(state: Shared, one: Leftover, yes: Confirmed) -> ApiResult<Response> {
+    let item = one.item();
+    let worktrees = Worktrees::new(&state.data_dir);
+    let outcome = worktrees.remove(&item, &yes).await;
+
+    let data_dir = state.data_dir.clone();
+    let entry_path = one.path.clone();
+    let refreshed =
+        tokio::task::spawn_blocking(move || find_in_list(&data_dir, &entry_path)).await.map_err(|e| ApiError::internal(e.to_string()))?;
+    let entry = match refreshed {
+        Some(raw) => Some(entry_view(&state, raw).await),
+        None => None,
+    };
+
+    match outcome {
+        Ok(rest) => {
+            let body = RemoveResponse { ok: true, rest, entry };
+            ok(serde_json::to_value(body).map_err(|e| ApiError::internal(e.to_string()))?)
+        }
+        Err(why) => {
+            let entry_value = match entry {
+                Some(view) => serde_json::to_value(view).map_err(|e| ApiError::internal(e.to_string()))?,
+                None => Value::Null,
+            };
+            Err(ApiError::conflict(why, Some("WORKTREE_LEFTOVER_NOT_REMOVED")).with("entry", entry_value))
+        }
+    }
+}
+
 #[cfg(test)]
 #[path = "worktree_leftovers_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "worktree_leftovers_action_tests.rs"]
+mod action_tests;

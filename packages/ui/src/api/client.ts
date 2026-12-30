@@ -5,6 +5,8 @@ import type {
   AgentInfo, PluginCatalog, PluginChange,
   ComposerDraft, Workbench, WorkbenchAction, TeamCatalog, TeamPreview,
   WorktreeLeftovers,
+  WorktreeLeftoverInspectResponse,
+  WorktreeLeftoverRemoveResponse,
   ApiErrorResponse,
   DeleteSessionResponse,
   DeliveryReceipt,
@@ -196,6 +198,14 @@ export const apiClient = {
   } satisfies LeftoversApi as LeftoversApi,
   worktreeLeftovers: {
     list: () => requestJson<WorktreeLeftovers>('/api/worktree-leftovers', { cache: 'no-store' }),
+    inspect: (path: string) => requestJson<WorktreeLeftoverInspectResponse>('/api/worktree-leftovers/inspect', {
+      method: 'POST',
+      body: JSON.stringify({ path }),
+    }),
+    remove: (path: string, seen: string) => requestJson<WorktreeLeftoverRemoveResponse>('/api/worktree-leftovers/remove', {
+      method: 'POST',
+      body: JSON.stringify({ path, seen }),
+    }),
   },
   workbench(action?: WorkbenchAction) {
     return requestJson<Workbench>('/api/workbench', action ? { method: 'PATCH', body: JSON.stringify(action) } : {});

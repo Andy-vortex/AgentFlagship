@@ -115,9 +115,20 @@ impl Worktrees {
         inside.map(|rest| rest.components().count()).unwrap_or_default()
     }
 
+    /// Whether `path` is a candidate folder (`checkout`), or the name this module gave it while deleting
+    /// (`checkout` + [`GOING`]). Keeps [`Worktrees::managed`] narrow elsewhere.
+    fn is_candidate_path(&self, path: &Path) -> bool {
+        if self.managed(path) == Some(Managed::Candidate) {
+            return true;
+        }
+        let name = name_of(path);
+        name.strip_suffix(GOING)
+            .is_some_and(|plain| plain == "checkout" && self.managed(&path.with_file_name(plain)) == Some(Managed::Candidate))
+    }
+
     async fn put_down_and_remove(&self, mut item: Item, yes: Confirmed) -> Result<Rest, String> {
         let below = self.below(&item.path);
-        if !matches!(below, 1 | 2) && self.managed(&item.path) != Some(Managed::Candidate) {
+        if !matches!(below, 1 | 2) && !self.is_candidate_path(&item.path) {
             return Err("它不在程序放成员工作目录的地方，不能从这里删".into());
         }
         // What is there instead of the folder of a conversation, a file or a link, is an entry like others.
@@ -378,7 +389,7 @@ async fn delete_folder(item: &Item, yes: &Confirmed, list: &List) -> Result<Rest
         let all_there = files.whole && left.whole && left.unclear == files.unclear && left.all == files.all;
         return Err(if all_there { put_back(dir, &going, format!("没能删掉：{e}")) } else { Failed::Halfway(e.to_string(), going) });
     }
-    if let Some(scratch) = dir.parent().filter(|_| name == "checkout") {
+    if let Some(scratch) = dir.parent().filter(|_| name == "checkout" || name.strip_suffix(GOING) == Some("checkout")) {
         // A candidate's own folder in the temp folder, if it is empty now.
         let _ = fs::remove_dir(scratch);
     }

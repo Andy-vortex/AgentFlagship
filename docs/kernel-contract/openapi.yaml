@@ -5543,6 +5543,119 @@ paths:
           $ref: "#/components/responses/Forbidden"
         "500":
           $ref: "#/components/responses/InternalError"
+  "/api/worktree-leftovers/inspect":
+    post:
+      operationId: "postApiWorktreeLeftoversInspect"
+      x-kernel: "rust-only"
+      x-source: "packages/shared/src/worktree-leftovers.ts"
+      description: "Inspects one entry currently on the member work-tree leftover list using leftovers::look. The requested path is only a lookup key against the list; paths not on the list return 404 without touching disk. The kernel itself never deletes, renames, or writes any files; read-only git queries it runs may still cause git to rewrite that work tree's registration gitdir with the same content."
+      requestBody:
+        required: true
+        content:
+          "application/json":
+            schema:
+              $ref: "#/components/schemas/WorktreeLeftoverInspectRequest"
+      responses:
+        "200":
+          description: "Success"
+          content:
+            "application/json":
+              schema:
+                $ref: "#/components/schemas/WorktreeLeftoverInspectResponse"
+        "400":
+          description: "400 Error"
+          content:
+            "application/json":
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/ApiErrorResponse"
+                x-codes:
+                  - "WORKTREE_LEFTOVER_INVALID"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          description: "404 Error"
+          content:
+            "application/json":
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/ApiErrorResponse"
+                x-codes:
+                  - "WORKTREE_LEFTOVER_NOT_FOUND"
+        "409":
+          description: "409 Error"
+          content:
+            "application/json":
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/ApiErrorResponse"
+                x-codes:
+                  - "WORKTREE_LEFTOVER_BUSY"
+        "500":
+          $ref: "#/components/responses/InternalError"
+  "/api/worktree-leftovers/remove":
+    post:
+      operationId: "postApiWorktreeLeftoversRemove"
+      x-kernel: "rust-only"
+      x-source: "packages/shared/src/worktree-leftovers.ts"
+      description: "Deletes one entry currently on the member work-tree leftover list after the user inspected it and returned its 64-hex seen digest. Runs to completion even if the client disconnects, leaves member branches untouched, and returns the entry re-read from the list afterwards."
+      requestBody:
+        required: true
+        content:
+          "application/json":
+            schema:
+              $ref: "#/components/schemas/WorktreeLeftoverRemoveRequest"
+      responses:
+        "200":
+          description: "Success"
+          content:
+            "application/json":
+              schema:
+                $ref: "#/components/schemas/WorktreeLeftoverRemoveResponse"
+        "400":
+          description: "400 Error"
+          content:
+            "application/json":
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/ApiErrorResponse"
+                x-codes:
+                  - "WORKTREE_LEFTOVER_INVALID"
+                  - "WORKTREE_LEFTOVER_SEEN_REQUIRED"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          description: "404 Error"
+          content:
+            "application/json":
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/ApiErrorResponse"
+                x-codes:
+                  - "WORKTREE_LEFTOVER_NOT_FOUND"
+        "409":
+          description: "409 Error"
+          content:
+            "application/json":
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/ApiErrorResponse"
+                  - type: "object"
+                    properties:
+                      entry:
+                        anyOf:
+                          - type: "null"
+                          - $ref: "#/components/schemas/WorktreeLeftover"
+                    required:
+                      - "entry"
+                x-codes:
+                  - "WORKTREE_LEFTOVER_NOT_REMOVED"
+        "500":
+          $ref: "#/components/responses/InternalError"
   "/api/world":
     get:
       operationId: "getApiWorld"
@@ -12813,3 +12926,89 @@ components:
         - "brokenFiles"
         - "brokenError"
         - "entries"
+    WorktreeLeftoverReport:
+      type: "object"
+      description: "Inspection report produced by leftovers::look for one leftover entry."
+      properties:
+        lost:
+          type: "array"
+          items:
+            type: "string"
+        stays:
+          type: "array"
+          items:
+            type: "string"
+        unclear:
+          type: "array"
+          items:
+            type: "string"
+        seen:
+          anyOf:
+            - type: "null"
+            - type: "string"
+        nothing:
+          type: "boolean"
+        files:
+          anyOf:
+            - type: "null"
+            - type: "number"
+        bytes:
+          anyOf:
+            - type: "null"
+            - type: "number"
+      required:
+        - "lost"
+        - "stays"
+        - "unclear"
+        - "seen"
+        - "nothing"
+        - "files"
+        - "bytes"
+    WorktreeLeftoverInspectRequest:
+      type: "object"
+      description: "Lookup key for POST /api/worktree-leftovers/inspect."
+      properties:
+        path:
+          type: "string"
+      required:
+        - "path"
+    WorktreeLeftoverInspectResponse:
+      type: "object"
+      description: "Entry view and inspection report returned by POST /api/worktree-leftovers/inspect."
+      properties:
+        entry:
+          $ref: "#/components/schemas/WorktreeLeftover"
+        report:
+          $ref: "#/components/schemas/WorktreeLeftoverReport"
+      required:
+        - "entry"
+        - "report"
+    WorktreeLeftoverRemoveRequest:
+      type: "object"
+      description: "Lookup key and 64-hex seen digest for POST /api/worktree-leftovers/remove."
+      properties:
+        path:
+          type: "string"
+        seen:
+          type: "string"
+      required:
+        - "path"
+        - "seen"
+    WorktreeLeftoverRemoveResponse:
+      type: "object"
+      description: "Result of deleting one leftover entry, with the entry re-read from the list."
+      properties:
+        ok:
+          type: "boolean"
+        rest:
+          anyOf:
+            - type: "null"
+            - type: "string"
+        entry:
+          anyOf:
+            - type: "null"
+            - $ref: "#/components/schemas/WorktreeLeftover"
+      required:
+        - "ok"
+        - "rest"
+        - "entry"

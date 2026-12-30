@@ -1247,3 +1247,68 @@ async fn a_deleted_local_copy_settles_on_recheck() {
     assert_eq!((one.state, one.still_registered, one.registration.as_ref()), (State::Removed, false, None), "{one:?}");
     assert!(one.note.as_deref().is_some_and(|n| n.contains("后来也没了")), "{one:?}");
 }
+
+/// A candidate folder (`<temp>/agentoffice-run-*/checkout`) whose previous removal stopped halfway at
+/// `checkout.deleting` must still be removable after a fresh look.
+#[tokio::test]
+async fn a_half_deleted_candidate_can_be_looked_at_and_removed() {
+    struct Cleanup(PathBuf);
+    impl Drop for Cleanup {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    let place = Place::new("wr-cand-half").await;
+    let scratch = std::env::temp_dir().join(format!("agentoffice-run-wp1ui2a-half-{}", crate::util::uuid_prefix(12)));
+    let _cleanup = Cleanup(scratch.clone());
+    fs::create_dir_all(&scratch).unwrap();
+    let checkout = scratch.join("checkout");
+    let going = scratch.join(format!("checkout{GOING}"));
+    run(&place.ws, &["worktree", "add", "--detach", &checkout.to_string_lossy(), "HEAD"]).await;
+    fs::write(checkout.join("left.txt"), "halfway\n").unwrap();
+    fs::rename(&checkout, &going).unwrap();
+
+    // Put the half-deleted candidate on the leftover list, just as an interrupted removal leaves it.
+    let list = place.trees.list_of_leftovers();
+    list.change_aside({
+        let checkout = checkout.clone();
+        let going = going.clone();
+        let ws = place.ws.to_path_buf();
+        move |all| {
+            all.push(Leftover {
+                path: checkout,
+                now_at: Some(going),
+                session: None,
+                thread: None,
+                repository: Some(ws),
+                why: "候选目录上次删到一半停下了".into(),
+                found_at: 1,
+                state: State::Half,
+                note: Some("没有删干净".into()),
+                confirmed_at: Some(1),
+                run: None,
+                touched: true,
+                still_registered: false,
+                registration: None,
+            });
+        }
+    })
+    .await
+    .unwrap();
+
+    let one = entry(&place, &checkout);
+    let item = one.item();
+    assert_eq!(item.path, going);
+    let report = look(&item).await;
+    assert!(report.seen.is_some(), "{report:?}");
+    assert!(report.files.is_some_and(|n| n >= 2), "{report:?}");
+    assert!(report.bytes.is_some_and(|b| b >= 8), "{report:?}");
+
+    let rest = place.trees.remove(&item, &to(&report)).await.unwrap();
+    assert!(rest.is_none(), "{rest:?}");
+    assert!(!going.exists(), "checkout.deleting should be removed");
+    assert!(!scratch.exists(), "empty scratch parent should be removed");
+    let after = entry(&place, &checkout);
+    assert_eq!((after.state, after.now_at, after.touched, after.still_registered), (State::Removed, None, false, false));
+}

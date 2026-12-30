@@ -24,7 +24,7 @@ use crate::worktree_quarantine::{lexical, linked, path_key};
 const LIMIT: Duration = Duration::from_secs(60);
 const NAMED: usize = 5;
 /// The name a folder has while it is deleted: `<thread>.deleting`. Not one a member can get.
-pub(super) const GOING: &str = ".deleting";
+pub(crate) const GOING: &str = ".deleting";
 /// The name it has for a moment while somebody looks whether it is in use (`contain::windows::probe_folder`).
 const PROBED: &str = ".af-probe-";
 const CANDIDATES: &str = "--glob=refs/heads/agentoffice/run-*";
@@ -75,11 +75,14 @@ pub struct Report {
     pub unclear: Vec<String>,
     /// Stands for all that was there, for [`super::removing`]; `None` when not all of it was seen.
     pub seen: Option<String>,
+    /// Regular files counted in the folder from the same walk; `None` when `seen` is `None`.
+    pub files: Option<usize>,
+    /// Total bytes of those regular files; `None` when `seen` is `None`.
+    pub bytes: Option<u64>,
 }
 
 impl Report {
     /// Whether nothing would be lost, for sure.
-    #[cfg_attr(not(test), allow(dead_code))] // For the window that offers to delete leftovers (WP1-UI).
     pub fn nothing(&self) -> bool {
         self.lost.is_empty() && self.unclear.is_empty()
     }
@@ -151,7 +154,7 @@ pub(super) fn name_of(dir: &Path) -> String {
 ///
 /// On Windows two names that differ only in case are one, also in a folder where the system tells them apart. This rests on
 /// the program never making two such: the names are ids of its own.
-pub(super) fn own_key(path: &Path) -> Vec<String> {
+pub(crate) fn own_key(path: &Path) -> Vec<String> {
     match (path.parent(), path.file_name()) {
         (Some(parent), Some(name)) => {
             let name = name.to_string_lossy();
@@ -653,8 +656,12 @@ pub async fn look(item: &Item) -> Report {
         Ok(meta) if meta.is_dir() => {}
         Ok(_) => {
             report.unclear.push("它不是普通的文件夹，是一个文件或联接：删的只是它自己，联接指向的地方不动".into());
+            let mut totals = None;
             match disk::alone(dir) {
-                Ok(it) => report.seen = disk::print(vec![it]).await,
+                Ok(it) => {
+                    totals = Some(it.file_totals());
+                    report.seen = disk::print(vec![it]).await;
+                }
                 Err(why) => report.unclear.push(why),
             }
             if item.repository.is_some() {
@@ -663,6 +670,12 @@ pub async fn look(item: &Item) -> Report {
                     Ok(_) => report.stays.push("它在项目仓库里的登记会留着；它自己没了以后可以再看、再删一次".into()),
                     Err(why) => report.unclear.push(why),
                 }
+            }
+            if report.seen.is_some()
+                && let Some((files, bytes)) = totals
+            {
+                report.files = Some(files);
+                report.bytes = Some(bytes);
             }
             return report;
         }
@@ -674,6 +687,7 @@ pub async fn look(item: &Item) -> Report {
     }
     // First: what comes in while it is looked through is no part of it.
     let files = disk::walked(dir).await;
+    let totals = files.file_totals();
     report.unclear.extend(files.unclear.iter().cloned());
     let mut seen = vec![files.clone()];
     let mut asked = false;
@@ -713,6 +727,10 @@ pub async fn look(item: &Item) -> Report {
         seen.extend(registered_still(item, &mut report).await);
     }
     report.seen = disk::print(seen).await;
+    if report.seen.is_some() {
+        report.files = Some(totals.0);
+        report.bytes = Some(totals.1);
+    }
     report
 }
 
@@ -750,6 +768,10 @@ async fn look_for(item: &Item) -> Report {
     // Without the project there is nothing to say yes to.
     if !seen.is_empty() || report.unclear.len() == told {
         report.seen = disk::print(seen).await;
+    }
+    if report.seen.is_some() {
+        report.files = Some(0);
+        report.bytes = Some(0);
     }
     report
 }

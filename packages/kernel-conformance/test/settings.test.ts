@@ -164,6 +164,12 @@ describe('agents, skills, providers, routing and memories', () => {
       assert.equal(typeof entry.stillOver, 'boolean');
     }
     assert.ok(Array.isArray(leftovers.body.brokenFiles));
+    const missingInspect = await kernel.api<any>('POST /api/worktree-leftovers/inspect', { body: { path: '/no-such-leftover' } });
+    assert.equal(missingInspect.status, 404);
+    assert.equal(missingInspect.body.code, 'WORKTREE_LEFTOVER_NOT_FOUND');
+    const missingRemove = await kernel.api<any>('POST /api/worktree-leftovers/remove', { body: { path: '/no-such-leftover', seen: '0'.repeat(64) } });
+    assert.equal(missingRemove.status, 404);
+    assert.equal(missingRemove.body.code, 'WORKTREE_LEFTOVER_NOT_FOUND');
   });
 
   it('memories: create (MEMORY_ADDED), list, patch, delete; unknown id 404', async () => {

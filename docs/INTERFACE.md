@@ -38,7 +38,7 @@ grep -cE '^    (get|post|put|delete|patch):' docs/kernel-contract/openapi.yaml
 | Skill 与项目记忆 | `/api/skills`、`/api/memories` | 8 |
 | 代码索引与工作区文件 | `/api/repo`、`/api/workspace` | 11 |
 | 用户同意 | `/api/external-sources`、`/api/workspace-commands` | 5 |
-| 其他 | `/api/logs`、`/api/office3d`、`/api/worktree-leftovers` | 4 |
+| 其他 | `/api/logs`、`/api/office3d`、`/api/worktree-leftovers` | 6 |
 | 小世界 | `/api/world` | 13 |
 | 本地文件夹项目 | `/api/local-projects` | 11 |
 | 组织架构 | `/api/org` | 6 |
