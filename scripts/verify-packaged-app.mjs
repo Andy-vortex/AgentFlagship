@@ -26,6 +26,11 @@ const DEFAULT_UI_TIMEOUT_MS = 45_000;
 const DEFAULT_STOP_TIMEOUT_MS = 20_000;
 const DEFAULT_CDP_CALL_TIMEOUT_MS = 10_000;
 
+const ISOLATED_LOG_FILES = ['desktop-main.log', 'desktop-kernel.log', 'kernel.log'];
+const MAX_DIAG_LOG_LINES = 40;
+const MAX_DIAG_LOG_LINE_CHARS = 400;
+const LINE_TRUNCATION_SUFFIX = '...(已截断)';
+
 const APP_URL_PATTERN = /^http:\/\/127\.0\.0\.1:(\d+)\/?$/;
 const DEVTOOLS_STDERR_PATTERN = /DevTools listening on (ws:\/\/(?:127\.0\.0\.1|localhost|\[::1\]):(\d+)(\/devtools\/browser\/\S+))/i;
 
@@ -799,6 +804,31 @@ function copySanitizedLogIfExists(srcPath, destPath) {
   }
 }
 
+function truncateDiagnosticLine(line) {
+  if (line.length <= MAX_DIAG_LOG_LINE_CHARS) return line;
+  return `${line.slice(0, MAX_DIAG_LOG_LINE_CHARS - LINE_TRUNCATION_SUFFIX.length)}${LINE_TRUNCATION_SUFFIX}`;
+}
+
+function readIsolatedLogTail(filePath) {
+  try {
+    const raw = fs.readFileSync(filePath, 'utf8');
+    if (raw.length === 0) {
+      return { status: 'ok', lines: [], truncatedLines: false };
+    }
+    const normalized = raw.endsWith('\r\n') ? raw.slice(0, -2) : raw.endsWith('\n') ? raw.slice(0, -1) : raw;
+    const allLines = normalized.split(/\r?\n/);
+    const truncatedLines = allLines.length > MAX_DIAG_LOG_LINES;
+    const tail = allLines.slice(-MAX_DIAG_LOG_LINES).map((line) => truncateDiagnosticLine(sanitizeLogText(line)));
+    return { status: 'ok', lines: tail, truncatedLines };
+  } catch (err) {
+    if (err?.code === 'ENOENT') {
+      return { status: 'missing', reason: '没有这个文件', lines: [] };
+    }
+    const detail = sanitizeLogText(err instanceof Error ? err.message : String(err));
+    return { status: 'error', reason: `读取失败: ${detail}`, lines: [] };
+  }
+}
+
 /**
  * Run the full packaged Electron app smoke verification.
  */
@@ -848,6 +878,8 @@ export async function verifyPackagedApp(targetDir, options = {}) {
   for (const dir of Object.values(dirs)) {
     fs.mkdirSync(dir, { recursive: true });
   }
+  const isolatedDataDir = path.join(dirs.homeDir, '.agenthub');
+  const isolatedLogsDir = path.join(isolatedDataDir, 'logs');
   if (platform !== 'win32') {
     try {
       fs.chmodSync(dirs.xdgRuntimeDir, 0o700);
@@ -915,9 +947,93 @@ export async function verifyPackagedApp(targetDir, options = {}) {
   let stopRecord = null;
   let kernelShutdown = null;
   let failedError = null;
+  let failureDiagnostics = null;
   const startup = {};
+  const targetPoll = {
+    okCount: 0,
+    lastOkAt: null,
+    lastTargets: null,
+  };
   let memory = null;
   let memoryReason = null;
+
+  const formatStageMs = (ms) => (typeof ms === 'number' ? `${ms} ms` : '没走到');
+
+  const buildFailureDiagnostics = (failedAt) => {
+    flushOutput();
+    const elapsedMs = Math.max(0, failedAt - startedAt);
+    const stages = {
+      devToolsMs: startup.devToolsMs ?? null,
+      connectMs: startup.connectMs ?? null,
+      pageMs: startup.pageMs ?? null,
+      documentMs: startup.documentMs ?? null,
+      shellMs: startup.shellMs ?? null,
+      connectedMs: startup.connectedMs ?? null,
+    };
+    const lastOkAgoMs = targetPoll.lastOkAt === null ? null : Math.max(0, failedAt - targetPoll.lastOkAt);
+    const lastTargets = targetPoll.lastTargets ? targetPoll.lastTargets.map((t) => ({ ...t })) : null;
+    const appLogs = {};
+    for (const name of ISOLATED_LOG_FILES) {
+      appLogs[name] = readIsolatedLogTail(path.join(isolatedLogsDir, name));
+    }
+    return {
+      step: currentStep,
+      elapsedMs,
+      stages,
+      targetGetTargets: {
+        okCount: targetPoll.okCount,
+        lastOkAgoMs,
+        lastTargets,
+      },
+      appLogs,
+      appOutputTail: outputLines.slice(-40),
+    };
+  };
+
+  const formatFailureError = (err, diag) => {
+    const raw = err instanceof Error ? err.message : String(err);
+    const tailMarker = '\n--- app output (sanitized) ---\n';
+    const markerIdx = raw.indexOf(tailMarker);
+    const head = markerIdx === -1 ? raw : raw.slice(0, markerIdx);
+    const existingTail = markerIdx === -1 ? '' : raw.slice(markerIdx);
+    const stepHead = head.includes(`[${diag.step}]`) ? head : `步骤 [${diag.step}] ${head}`;
+    const stageText = [
+      `调试端口=${formatStageMs(diag.stages.devToolsMs)}`,
+      `连上=${formatStageMs(diag.stages.connectMs)}`,
+      `页面目标=${formatStageMs(diag.stages.pageMs)}`,
+      `文档就位=${formatStageMs(diag.stages.documentMs)}`,
+      `界面壳=${formatStageMs(diag.stages.shellMs)}`,
+      `首屏就绪=${formatStageMs(diag.stages.connectedMs)}`,
+    ].join(', ');
+    const { okCount, lastOkAgoMs, lastTargets } = diag.targetGetTargets;
+    const lastOkText = lastOkAgoMs === null ? '无' : `${lastOkAgoMs} ms`;
+    const targetsText = lastTargets === null
+      ? '无'
+      : lastTargets.length === 0
+        ? '[]'
+        : lastTargets.map((t) => `${t.type}:${t.url}`).join(', ');
+    const diagBlock = [
+      '\n--- failure diagnostics ---',
+      `耗时: ${diag.elapsedMs} ms（${stageText}）`,
+      `Target.getTargets: 成功 ${okCount} 次，最后一次成功距失败 ${lastOkText}，最后一次目标 ${targetsText}`,
+    ].join('\n');
+    const logSections = ISOLATED_LOG_FILES.map((name) => {
+      const entry = diag.appLogs?.[name];
+      let body;
+      if (!entry || entry.status === 'missing') {
+        body = entry?.reason ?? '没有这个文件';
+      } else if (entry.status === 'error') {
+        body = entry.reason;
+      } else if (entry.lines.length === 0) {
+        body = '(空文件)';
+      } else {
+        body = entry.lines.join('\n');
+      }
+      return `\n--- ${name} (tail, sanitized) ---\n${body}`;
+    }).join('');
+    const outputTail = existingTail || tailText();
+    return new Error(`${stepHead}${diagBlock}${logSections}${outputTail}`, { cause: err });
+  };
 
   const ensureNotTimedOut = () => {
     if (now() >= overallDeadline) {
@@ -991,6 +1107,7 @@ export async function verifyPackagedApp(targetDir, options = {}) {
     currentStep = 'connect-devtools';
     cdp = createCdp(devTools.wsUrl);
     await cdp.open(Math.min(10_000, remainingMs()));
+    startup.connectMs = now() - spawnedAt;
 
     // 2. Assertion (a): Find page target whose URL is the app's own local kernel UI
     currentStep = 'assert-page-target';
@@ -1000,6 +1117,12 @@ export async function verifyPackagedApp(targetDir, options = {}) {
       ensureNotTimedOut();
       ensureAppAlive();
       const { targetInfos = [] } = await cdp.send('Target.getTargets', {}, undefined, Math.min(5000, remainingMs()));
+      targetPoll.okCount += 1;
+      targetPoll.lastOkAt = now();
+      targetPoll.lastTargets = targetInfos.map((t) => ({
+        type: String(t?.type ?? ''),
+        url: sanitizeLogText(typeof t?.url === 'string' ? t.url : ''),
+      }));
       const found = targetInfos.find((t) => t.type === 'page' && typeof t.url === 'string' && APP_URL_PATTERN.test(t.url));
       if (found) {
         pageTarget = found;
@@ -1124,19 +1247,16 @@ export async function verifyPackagedApp(targetDir, options = {}) {
 
     // Assertion (d): Isolated data directory and logs created
     currentStep = 'assert-isolated-data-and-logs';
-    const dataDir = path.join(dirs.homeDir, '.agenthub');
-    const dbPath = path.join(dataDir, 'history.db');
-    const logsDir = path.join(dataDir, 'logs');
-    const expectedLogs = ['desktop-main.log', 'desktop-kernel.log', 'kernel.log'];
+    const dbPath = path.join(isolatedDataDir, 'history.db');
     if (!fs.existsSync(dbPath) || !fs.statSync(dbPath).isFile()) {
       throw new Error(`步骤 [${currentStep}] 隔离目录下未生成内核数据库: ${dbPath}${tailText()}`);
     }
-    if (!fs.existsSync(logsDir) || !fs.statSync(logsDir).isDirectory()) {
-      throw new Error(`步骤 [${currentStep}] 隔离目录下未生成日志目录: ${logsDir}${tailText()}`);
+    if (!fs.existsSync(isolatedLogsDir) || !fs.statSync(isolatedLogsDir).isDirectory()) {
+      throw new Error(`步骤 [${currentStep}] 隔离目录下未生成日志目录: ${isolatedLogsDir}${tailText()}`);
     }
-    const missingLogs = expectedLogs.filter((name) => !fs.existsSync(path.join(logsDir, name)));
+    const missingLogs = ISOLATED_LOG_FILES.filter((name) => !fs.existsSync(path.join(isolatedLogsDir, name)));
     if (missingLogs.length > 0) {
-      throw new Error(`步骤 [${currentStep}] 隔离日志目录缺少预期日志文件: ${missingLogs.join(', ')}（目录: ${logsDir}）${tailText()}`);
+      throw new Error(`步骤 [${currentStep}] 隔离日志目录缺少预期日志文件: ${missingLogs.join(', ')}（目录: ${isolatedLogsDir}）${tailText()}`);
     }
 
     // Assertion (e): Kernel child process is running under appPid (parent-child tree)
@@ -1238,8 +1358,8 @@ export async function verifyPackagedApp(targetDir, options = {}) {
 
     // 6. Verify shutdown traces in desktop-kernel.log ([STOP]) and kernel.log ("内核正在退出")
     currentStep = 'assert-shutdown-logs';
-    const desktopKernelLogPath = path.join(logsDir, 'desktop-kernel.log');
-    const kernelLogPath = path.join(logsDir, 'kernel.log');
+    const desktopKernelLogPath = path.join(isolatedLogsDir, 'desktop-kernel.log');
+    const kernelLogPath = path.join(isolatedLogsDir, 'kernel.log');
     const desktopKernelLogText = fs.existsSync(desktopKernelLogPath)
       ? fs.readFileSync(desktopKernelLogPath, 'utf8')
       : '';
@@ -1282,8 +1402,9 @@ export async function verifyPackagedApp(targetDir, options = {}) {
       memoryReason,
     };
   } catch (err) {
-    failedError = err;
-    throw err;
+    failureDiagnostics = buildFailureDiagnostics(now());
+    failedError = formatFailureError(err, failureDiagnostics);
+    throw failedError;
   } finally {
     cdp?.close();
     // Kill ONLY the process tree started by this run if still alive.
@@ -1302,9 +1423,8 @@ export async function verifyPackagedApp(targetDir, options = {}) {
       flushOutput();
       fs.mkdirSync(logDir, { recursive: true });
       writeSanitizedLogFile(path.join(logDir, 'app-output.log'), `${outputLines.join('\n')}\n`);
-      const isolatedLogs = path.join(dirs.homeDir, '.agenthub', 'logs');
-      for (const name of ['desktop-main.log', 'desktop-kernel.log', 'kernel.log']) {
-        copySanitizedLogIfExists(path.join(isolatedLogs, name), path.join(logDir, name));
+      for (const name of ISOLATED_LOG_FILES) {
+        copySanitizedLogIfExists(path.join(isolatedLogsDir, name), path.join(logDir, name));
       }
       const summary = {
         ok: failedError === null,
@@ -1320,10 +1440,11 @@ export async function verifyPackagedApp(targetDir, options = {}) {
         shutdownMethod,
         stopRecord: stopRecord?.summary ?? null,
         kernelShutdown: kernelShutdown?.summary ?? null,
-        elapsedMs: now() - startedAt,
+        elapsedMs: failureDiagnostics ? failureDiagnostics.elapsedMs : now() - startedAt,
         startup,
         exitInfo,
         error: failedError ? sanitizeLogText(failedError instanceof Error ? failedError.message : String(failedError)) : null,
+        ...(failureDiagnostics ? { diagnostics: failureDiagnostics } : {}),
       };
       writeSanitizedLogFile(path.join(logDir, 'smoke-summary.json'), `${JSON.stringify(summary, null, 2)}\n`);
     }
