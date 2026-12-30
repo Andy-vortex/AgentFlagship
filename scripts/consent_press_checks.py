@@ -13,6 +13,15 @@ ALLOW, REVOKE = '允许执行', '撤销'
 ANYWAY, ASKS = '没看完也允许执行', '还有没看过的命令，第一下不算'
 SEEN = 500
 UNDER = """([x, y, id]) => !!document.elementFromPoint(x, y)?.closest('button[data-agrees-to^="' + id + ' "]:enabled')"""
+OUT_OF_SIGHT = """(el) => {
+  const b = el.getBoundingClientRect();
+  return ![b.top + 3, (b.top + b.bottom) / 2, b.bottom - 3].some((y) => {
+    const at = document.elementFromPoint(b.left + b.width / 2, y);
+    return !!at && el.contains(at);
+  });
+}"""
+PUT = """([el, y]) => { let p = el.parentElement; while (p && !(p.scrollHeight > p.clientHeight && /auto|scroll/.test(getComputedStyle(p).overflowY))) p = p.parentElement;
+  const was = p.scrollTop; p.scrollTop += el.getBoundingClientRect().top - p.getBoundingClientRect().top - y; return Math.abs(p.scrollTop - was); }"""
 FOCUS = "() => { const e = document.activeElement; return e.localName === 'button' ? e.textContent.trim() : e.dataset.testid ?? e.localName; }"
 SET = 'workspace-command-set'
 
@@ -271,13 +280,71 @@ def check_presses(f):
                 f.tab_to(go); page.keyboard.press(how)
             f.settle()
         taken(f'one set after the other, {how}', 'r0', 'r1')
-    seed(('pending',), ('pending',), ('pending',)); (x, y), = in_sight(f.button(2, ALLOW))
-    assert not page.evaluate(UNDER, [x, y, 'r2']), 'the third set is in sight'
+    agree = lambda i: f.one(i).locator('button[data-agrees-to]').first  # whatever it says
+
+    def place_at(where, y):
+        """`where` is `y` px below the top of what scrolls, and stays: Space, pressed before, may still be scrolling smoothly there."""
+        rest, end = 0, time.monotonic() + 30
+        while rest < 5:
+            assert time.monotonic() < end, 'the page goes on scrolling'
+            rest = rest + 1 if page.evaluate(PUT, [where.element_handle(), y]) <= 1 else 0
+            page.evaluate('() => new Promise((done) => requestAnimationFrame(done))')
+
+    def out_of_sight(i, stage):
+        """Both the button and the commands of `r{i}` are outside the viewport right now."""
+        assert not page.evaluate(UNDER, [*box(agree(i)), f'r{i}']), f'{stage}: r{i} button is in sight'
+        assert f.one(i).locator('pre').evaluate(OUT_OF_SIGHT), f'{stage}: r{i} commands are in sight'
+
+    def seed_r2_far():
+        """Put enough commands above r2 that even a full-page Space scroll keeps r2 outside the viewport."""
+        seed(('pending',), ('pending',), ('pending',))
+        tall = [{'name': 'test', 'command': 'node t0.js'}] + [{'name': f's{n}', 'command': f'echo step {n}'} for n in range(1, 100)]
+        f.db('UPDATE workspace_command_approvals SET content_hash = ?, commands_json = ? WHERE id = ?', (f.digest(f.key, tall), json.dumps(tall), 'r0'))
+        page.clock.run_for(2 * SEEN); f.refresh.click(); f.settle()
+        in_sight()
+
+    seed_r2_far()
+    out_of_sight(2, 'before first screen-reader press')
+    freeze()
     f.button(2, ALLOW).evaluate('(b) => { b.focus({ preventScroll: true }); b.click(); }')
     refused('a screen reader presses what was never in sight, for the first time', ASKS)
+    out_of_sight(2, 'after refused Space, before too-soon press')
     f.button(2, ANYWAY).evaluate('(b) => b.click()'); assert not approved(), 'the second press came at once'
-    page.clock.run_for(2 * SEEN); f.button(2, ANYWAY).evaluate('(b) => b.click()')
+    page.clock.run_for(300)
+    out_of_sight(2, 'after 300 ms, before repeated too-soon press')
+    f.button(2, ANYWAY).evaluate('(b) => b.click()'); assert not approved(), 'still too soon after the first press'
+    page.clock.run_for(300)
+    out_of_sight(2, 'after 600 ms total (300 ms since last press), before waited-guard press')
+    f.button(2, ANYWAY).evaluate('(b) => b.click()'); assert not approved(), 'the second press came too soon after the previous press'
+    page.clock.run_for(2 * SEEN)
+    out_of_sight(2, 'after 2 * SEEN, before second press')
+    f.button(2, ANYWAY).evaluate('(b) => b.click()')
     taken('a screen reader presses it again, scrolled out of sight', 'r2')
+
+    # Real user path: first press asks (没看完也允许执行) -> scroll command into view for 500 ms -> button returns to 允许执行 -> immediate click refused -> after 500 ms approved once.
+    seed_r2_far()
+    out_of_sight(2, 'before first screen-reader press (scroll-to-read path)')
+    f.button(2, ALLOW).evaluate('(b) => { b.focus({ preventScroll: true }); b.click(); }')
+    refused('a screen reader presses what was never in sight, before scrolling to read it', ASKS)
+    out_of_sight(2, 'after refused Space, before scrolling r2 into sight')
+    count_r2 = f.one(2).get_by_test_id('workspace-command-count')
+    expect(agree(2)).to_have_text(ANYWAY)
+    expect(count_r2).to_have_text('这条命令还没看完')
+    place_at(f.refresh, 0)  # settle any Space smooth scroll while r2 is still out of sight
+    out_of_sight(2, 'after settling Space scroll, before scrolling r2 into sight')
+    freeze()
+    page.evaluate(PUT, [f.one(2).locator('pre').element_handle(), 120])
+    page.clock.run_for(300)
+    expect(agree(2)).to_have_text(ANYWAY)
+    expect(count_r2).to_have_text('这条命令还没看完')
+    page.clock.run_for(250)
+    expect(agree(2)).to_have_text(ALLOW)
+    expect(count_r2).to_have_text('这条命令看完了')
+    f.button(2, ALLOW).evaluate('(b) => b.click()')
+    refused('right after the command was seen and the button turned back to 允许执行', CHANGED)
+    page.clock.run_for(2 * SEEN)
+    f.button(2, ALLOW).evaluate('(b) => b.click()')
+    taken('after waiting 500 ms once the command was seen', 'r2')
     seed(('pending',)); (x, y), = in_sight(f.button(0, ALLOW)); b = f.button(0, ALLOW).bounding_box()
     page.mouse.move(b['x'] + 4, y); page.mouse.down(); page.mouse.move(b['x'] + b['width'] - 4, y, steps=4); page.mouse.up()
     taken('pressed at one end of the button, let go at the other', 'r0')
@@ -334,23 +401,15 @@ def check_presses(f):
             assert got == ['r0'], f'{first}, {how}, shifting about: {got}'
             print(f'PASS 「{first}」, then shifting about at that place, {how}: one set only; {f.panel.get_by_role("alert").inner_text()}', flush=True)
 
-    agree = lambda i: f.one(i).locator('button[data-agrees-to]').first  # whatever it says
-
     # 9. The button is in sight, the commands are not, or only the end of long ones.
     def lengthen(i, lines):
         commands = [{'name': 'test', 'command': f'node t{i}.js ' + 'x' * 100 * lines}]
         f.db('UPDATE workspace_command_approvals SET content_hash = ?, commands_json = ? WHERE id = ?', (f.digest(f.key, commands), json.dumps(commands), f'r{i}'))
         page.clock.run_for(2 * SEEN); f.refresh.click(); f.settle()
-    PUT = """([el, y]) => { let p = el.parentElement; while (p && !(p.scrollHeight > p.clientHeight && /auto|scroll/.test(getComputedStyle(p).overflowY))) p = p.parentElement;
-      const was = p.scrollTop; p.scrollTop += el.getBoundingClientRect().top - p.getBoundingClientRect().top - y; return Math.abs(p.scrollTop - was); }"""
 
     def put(where, y):
         """`where` is `y` px below the top of what scrolls, and stays: Space, pressed before, may still be scrolling smoothly there."""
-        rest, end = 0, time.monotonic() + 30
-        while rest < 5:
-            assert time.monotonic() < end, 'the page goes on scrolling'
-            rest = rest + 1 if page.evaluate(PUT, [where.element_handle(), y]) <= 1 else 0
-            page.evaluate('() => new Promise((done) => requestAnimationFrame(done))')
+        place_at(where, y)
         page.clock.run_for(2 * SEEN)
     # A press that the page never heard is not one that was refused: a red cell says which it was.
     page.evaluate("() => { window.__heard = []; window.addEventListener('click', (e) => window.__heard.push(`${e.target.textContent.slice(0, 8)}, click ${e.detail} of a burst`), true); }")
