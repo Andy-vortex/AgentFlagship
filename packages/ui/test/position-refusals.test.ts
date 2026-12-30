@@ -28,7 +28,7 @@ const { DispatchAdvice } = await vite.ssrLoadModule('/src/components/DispatchAdv
 const { TeamTemplates } = await vite.ssrLoadModule('/src/components/TeamTemplates.tsx');
 const { RecoveryPanel } = await vite.ssrLoadModule('/src/components/RecoveryPanel.tsx');
 const { apiClient } = await vite.ssrLoadModule('/src/api/client.ts');
-const { kernelHttpError } = await vite.ssrLoadModule('/src/api/errors.ts');
+const { ERROR_COPY, kernelHttpError } = await vite.ssrLoadModule('/src/api/errors.ts');
 const { kernelVersion, setKernelSession } = await vite.ssrLoadModule('/src/api/session.ts');
 const { PROTOCOL_VERSION } = await vite.ssrLoadModule('@agent-office/shared');
 
@@ -137,4 +137,49 @@ test('the recovery list names who may not take over; no yes there is where a key
     assert.deepEqual(refusals(page), [], 'nothing is said where nobody is refused');
     assert.ok(button(page, '继续剩余任务'));
   });
+
+  // When a recovery click is refused with ORG_ASSIGNMENT_REFUSED, RecoveryPanel shows the position refusal by code (shape + text).
+  // A plain RECOVERY_CONFLICT does not show the position-refusals block even if its text mentions a position.
+  const pRefused = preview({ alternatives: [{ id: 'gemini', name: 'gemini', shown: 'y', routes: [] }] }, ['reassign', 'end'], '可改派。');
+  apiClient.listRecoveries = async () => [pRefused];
+  const refusedMsg = '没有改派。' + why('gemini', '不允许接手中断的任务');
+  apiClient.confirmRecovery = async () => { throw kernelHttpError(409, { error: refusedMsg, code: 'ORG_ASSIGNMENT_REFUSED' }, ''); };
+  show(pRefused);
+  await mounted(React.createElement(RecoveryPanel), async (page) => {
+    await useOfficeStore.getState().confirmRecovery(pRefused, 'reassign', 'gemini');
+    await settle();
+    const alert = page.querySelector('[role="alert"]')!;
+    assert.ok(alert, 'alert shown');
+    assert.equal(alert.querySelectorAll('[data-testid="position-refusals"]').length, 1, 'shown by code');
+    assert.equal(alert.querySelectorAll('svg[aria-hidden="true"]').length, 1, 'shape beside text');
+    assert.ok(alert.textContent.includes(refusedMsg), alert.textContent);
+  });
+
+  apiClient.confirmRecovery = async () => { throw kernelHttpError(409, { error: refusedMsg, code: 'RECOVERY_CONFLICT' }, ''); };
+  show(pRefused);
+  await mounted(React.createElement(RecoveryPanel), async (page) => {
+    await useOfficeStore.getState().confirmRecovery(pRefused, 'reassign', 'gemini');
+    await settle();
+    const alert = page.querySelector('[role="alert"]')!;
+    assert.ok(alert, 'alert shown');
+    assert.equal(alert.querySelectorAll('[data-testid="position-refusals"]').length, 0, 'not shown for RECOVERY_CONFLICT');
+  });
+
+  // When org data cannot be read (ORG_UNREADABLE / ORG_NOT_READ), RecoveryPanel does not show "被职位限制拒绝";
+  // it shows the same copy as ERROR_COPY (used by plan approval and org settings) with a shape icon + text.
+  for (const code of ['ORG_UNREADABLE', 'ORG_NOT_READ'] as const) {
+    apiClient.confirmRecovery = async () => { throw kernelHttpError(409, { error: '内核原始说明', code }, ''); };
+    show(pRefused);
+    await mounted(React.createElement(RecoveryPanel), async (page) => {
+      await useOfficeStore.getState().confirmRecovery(pRefused, 'reassign', 'gemini');
+      await settle();
+      const alert = page.querySelector('[role="alert"]')!;
+      assert.ok(alert, `${code}: alert shown`);
+      assert.equal(alert.querySelectorAll('[data-testid="position-refusals"]').length, 0, `${code}: not position-refusals`);
+      assert.equal(alert.querySelectorAll('svg[aria-hidden="true"]').length, 1, `${code}: shape beside text`);
+      assert.ok(!alert.textContent.includes('被职位限制拒绝'), `${code}: ${alert.textContent}`);
+      assert.ok(alert.textContent.includes(ERROR_COPY[code].reason!), `${code}: missing reason in ${alert.textContent}`);
+      assert.ok(alert.textContent.includes(ERROR_COPY[code].hint), `${code}: missing hint in ${alert.textContent}`);
+    });
+  }
 });

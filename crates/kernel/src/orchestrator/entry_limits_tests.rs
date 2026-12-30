@@ -333,6 +333,7 @@ async fn who_may_not_take_over_is_named_with_the_reason() {
     let nobody = shown::reassign(&run, "direct", "qwen", &[]);
     for (shown, key) in [(offered, "k1"), (json!(nobody), "k2")] {
         let no = click(shown, key).await;
+        assert_eq!((no.status, no.code), (axum::http::StatusCode::CONFLICT, Some("ORG_ASSIGNMENT_REFUSED")), "{key}: {}", no.message);
         assert!(no.message.starts_with("没有改派。“qwen”的职位“员工”") && no.message.contains(P9.1), "{key}: {}", no.message);
     }
     // Closed between the look and the claim of the click: asked again in there.
@@ -347,15 +348,19 @@ async fn who_may_not_take_over_is_named_with_the_reason() {
     )
     .await;
     let no = click(shown, "k3").await;
+    assert_eq!((no.status, no.code), (axum::http::StatusCode::CONFLICT, Some("ORG_ASSIGNMENT_REFUSED")), "k3: {}", no.message);
     assert!(no.message.starts_with("没有改派。") && no.message.contains(P9.1), "{}", no.message);
     s.sql("DROP TRIGGER closes;".into()).await;
     let after = s.stored(&id).await;
     assert_eq!((&after["lockedAgentIds"]["direct"], &after["taskWays"]["direct"]), (&json!("kimi"), &json!("named")));
-    // Nobody left: said so, and nothing to click.
+    // Nobody left: said so, and nothing to click; a direct click still answers with ORG_ASSIGNMENT_REFUSED.
     s.organize(free(shut(P9), &MEMBERS)).await;
     let seen = s.recovery(&id).await;
     assert_eq!(seen["reason"], "能接手的成员都被职位挡住了，现在改派不了。原因列在下面。", "{seen}");
     assert!(!seen["actions"].as_array().unwrap().contains(&json!("reassign")), "{seen}");
+    let no = click(json!(nobody), "k4").await;
+    assert_eq!((no.status, no.code), (axum::http::StatusCode::CONFLICT, Some("ORG_ASSIGNMENT_REFUSED")), "k4: {}", no.message);
+    assert!(no.message.starts_with("没有改派。") && no.message.contains(P9.1), "k4: {}", no.message);
     s.f.end().await;
 }
 
@@ -372,6 +377,12 @@ async fn going_on_with_somebody_else_is_taking_over() {
     assert!(!seen["actions"].as_array().unwrap().contains(&json!("resume")), "{seen}");
     let why = s_of(&seen, "reason");
     assert!(why.starts_with("现在继续不了：“改 a”按组织架构不能派工。") && why.contains(P9.1), "{why}");
+    let run_now = s.stored(&id).await;
+    let req = json!({ "action": "resume", "shown": seen["shown"], "revision": run_now["revision"],
+        "expectedSha": run_now["candidateSha"], "idempotencyKey": "k-resume-refused" });
+    let no = recovery_ops::confirm(&s.f.state, &s.f.session, &id, &req).await.unwrap_err();
+    assert_eq!((no.status, no.code), (axum::http::StatusCode::CONFLICT, Some("ORG_ASSIGNMENT_REFUSED")), "{}", no.message);
+    assert!(no.message.contains(P9.1), "{}", no.message);
     // That they take no part in automatic dispatch, which is how the task came, does not matter then.
     s.organize(closed(json!({ "autoDispatch": false }))).await;
     s.answer(&id, json!({ "action": "resume" })).await;
@@ -476,4 +487,159 @@ async fn while_nothing_is_enforced_every_way_in_is_what_it_was() {
         s.f.end().await;
     }
     assert_eq!(kept[0], kept[1]);
+}
+
+// When the stored organization cannot be read, resuming a run answers with the same HTTP status and code as plan approval
+// (ORG_UNREADABLE, not ORG_ASSIGNMENT_REFUSED), tells the truth on the preview, and rolls back its transaction.
+#[tokio::test(flavor = "multi_thread")]
+async fn recovery_resume_tells_unreadable_org_like_plan_approval() {
+    let s = Started::new("entry-unread-resume").await;
+    s.organize(free(json!({}), &MEMBERS)).await;
+    let id = s.left_alone("gemini").await;
+    let plan_no = {
+        let p = Started::new("entry-unread-plan-resume").await;
+        p.organize(free(json!({}), &MEMBERS)).await;
+        p.waiting().await;
+        p.sql("UPDATE org_positions SET grants_json = '{}';".into()).await;
+        let mut req = json!({ "planId": "p", "messageId": "msg_p", "revisionCount": 0 });
+        req["shown"] = shown::plan_card(&p.f.state, &p.f.session, "p", Some("msg_p"), &req).await.unwrap()["digest"].clone();
+        let no = approve::approve(&p.f.state, &p.f.session, &req).await.unwrap_err().answer();
+        p.f.end().await;
+        no
+    };
+    assert_eq!((plan_no.status, plan_no.code), (axum::http::StatusCode::CONFLICT, Some("ORG_UNREADABLE")), "{}", plan_no.message);
+
+    let claims = async || {
+        s.f.state
+            .db
+            .call(|conn| {
+                Ok(conn.query_row("SELECT count(*) FROM app_settings WHERE key LIKE 'recovery_claim:%'", [], |r| r.get::<_, i64>(0))?)
+            })
+            .await
+            .unwrap()
+    };
+
+    // Pre-check path in carry_out: org is already unreadable when inspect runs.
+    let saved: String =
+        s.f.state.db.call(|conn| Ok(conn.query_row("SELECT grants_json FROM org_positions LIMIT 1", [], |r| r.get(0))?)).await.unwrap();
+    s.sql("UPDATE org_positions SET grants_json = '{}';".into()).await;
+    let seen = s.recovery(&id).await;
+    assert!(!seen["actions"].as_array().unwrap().contains(&json!("resume")), "{seen}");
+    let why = s_of(&seen, "reason");
+    assert!(why.contains("组织架构的数据读不出来"), "{why}");
+    assert!(!why.contains("按组织架构不能派工") && !why.contains("被职位挡住"), "{why}");
+    let before = s.stored(&id).await;
+    let req = json!({ "action": "resume", "shown": seen["shown"], "revision": before["revision"],
+        "expectedSha": before["candidateSha"], "idempotencyKey": "k-unread-resume-pre" });
+    let no = recovery_ops::confirm(&s.f.state, &s.f.session, &id, &req).await.unwrap_err();
+    assert_eq!((no.status, no.code), (plan_no.status, plan_no.code), "pre-check: {}", no.message);
+    assert_eq!((claims().await, s.stored(&id).await), (0, before));
+
+    // In-transaction path in agreed_routes: org breaks after inspect, inside the claim transaction, and rolls back.
+    s.f.state
+        .db
+        .call(move |conn| {
+            conn.execute("UPDATE org_positions SET grants_json = ?1", [&saved])?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    let seen = s.recovery(&id).await;
+    assert!(seen["actions"].as_array().unwrap().contains(&json!("resume")), "{seen}");
+    let before = s.stored(&id).await;
+    s.sql(
+        "CREATE TRIGGER breaks AFTER INSERT ON app_settings WHEN NEW.key LIKE 'recovery_claim:%'
+           BEGIN UPDATE org_positions SET grants_json = '{}'; END;"
+            .into(),
+    )
+    .await;
+    let req = json!({ "action": "resume", "shown": seen["shown"], "revision": before["revision"],
+        "expectedSha": before["candidateSha"], "idempotencyKey": "k-unread-resume-tx" });
+    let no = recovery_ops::confirm(&s.f.state, &s.f.session, &id, &req).await.unwrap_err();
+    assert_eq!((no.status, no.code), (plan_no.status, plan_no.code), "in-tx: {}", no.message);
+    s.sql("DROP TRIGGER breaks;".into()).await;
+    assert_eq!((claims().await, s.stored(&id).await), (0, before));
+    s.f.end().await;
+}
+
+// When the stored organization cannot be read, reassigning a task answers with the same HTTP status and code as plan approval
+// (ORG_UNREADABLE, not ORG_ASSIGNMENT_REFUSED), tells the truth on the preview, and rolls back its transaction.
+#[tokio::test(flavor = "multi_thread")]
+async fn recovery_reassign_tells_unreadable_org_like_plan_approval() {
+    let s = Started::new("entry-unread-reassign").await;
+    s.organize(free(json!({}), &MEMBERS)).await;
+    let id = misnamed(&s).await;
+    s.uninstall("kimi");
+    let offered =
+        s.recovery(&id).await["suggestion"]["alternatives"].as_array().unwrap().iter().find(|a| a["id"] == "qwen").unwrap()["shown"]
+            .clone();
+    let plan_no = {
+        let p = Started::new("entry-unread-plan-reassign").await;
+        p.organize(free(json!({}), &MEMBERS)).await;
+        p.waiting().await;
+        p.sql("UPDATE org_positions SET grants_json = '{}';".into()).await;
+        let mut req = json!({ "planId": "p", "messageId": "msg_p", "revisionCount": 0 });
+        req["shown"] = shown::plan_card(&p.f.state, &p.f.session, "p", Some("msg_p"), &req).await.unwrap()["digest"].clone();
+        let no = approve::approve(&p.f.state, &p.f.session, &req).await.unwrap_err().answer();
+        p.f.end().await;
+        no
+    };
+    assert_eq!((plan_no.status, plan_no.code), (axum::http::StatusCode::CONFLICT, Some("ORG_UNREADABLE")), "{}", plan_no.message);
+
+    let claims = async || {
+        s.f.state
+            .db
+            .call(|conn| {
+                Ok(conn.query_row("SELECT count(*) FROM app_settings WHERE key LIKE 'recovery_claim:%'", [], |r| r.get::<_, i64>(0))?)
+            })
+            .await
+            .unwrap()
+    };
+
+    // Pre-check path in carry_out: org is already unreadable when inspect runs.
+    let saved: String =
+        s.f.state.db.call(|conn| Ok(conn.query_row("SELECT grants_json FROM org_positions LIMIT 1", [], |r| r.get(0))?)).await.unwrap();
+    s.sql("UPDATE org_positions SET grants_json = '{}';".into()).await;
+    let seen = s.recovery(&id).await;
+    assert!(!seen["actions"].as_array().unwrap().contains(&json!("reassign")), "{seen}");
+    assert!(seen["suggestion"]["alternatives"].as_array().unwrap().is_empty(), "{seen}");
+    assert!(seen["suggestion"].get("refused").is_none(), "{seen}");
+    let why = s_of(&seen, "reason");
+    assert!(why.contains("组织架构的数据读不出来"), "{why}");
+    assert!(!why.contains("被职位挡住") && !why.contains("按组织架构不能派工"), "{why}");
+    let before = s.stored(&id).await;
+    let click = async |run: &Value, shown: Value, key: &str| {
+        let req = json!({ "action": "reassign", "taskId": "direct", "agentId": "qwen", "shown": shown,
+            "revision": run["revision"], "expectedSha": run["candidateSha"], "idempotencyKey": key });
+        recovery_ops::confirm(&s.f.state, &s.f.session, &id, &req).await.unwrap_err()
+    };
+    let no = click(&before, offered.clone(), "k-unread-reassign-pre").await;
+    assert_eq!((no.status, no.code), (plan_no.status, plan_no.code), "pre-check: {}", no.message);
+    assert_eq!((claims().await, s.stored(&id).await), (0, before));
+
+    // In-transaction path in agreed_routes: org breaks after inspect, inside the claim transaction, and rolls back.
+    s.f.state
+        .db
+        .call(move |conn| {
+            conn.execute("UPDATE org_positions SET grants_json = ?1", [&saved])?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    let shown =
+        s.recovery(&id).await["suggestion"]["alternatives"].as_array().unwrap().iter().find(|a| a["id"] == "qwen").unwrap()["shown"]
+            .clone();
+    let before = s.stored(&id).await;
+    s.sql(
+        "CREATE TRIGGER breaks AFTER INSERT ON app_settings WHEN NEW.key LIKE 'recovery_claim:%'
+           BEGIN UPDATE org_positions SET grants_json = '{}'; END;"
+            .into(),
+    )
+    .await;
+    let no = click(&before, shown, "k-unread-reassign-tx").await;
+    assert_eq!((no.status, no.code), (plan_no.status, plan_no.code), "in-tx: {}", no.message);
+    s.sql("DROP TRIGGER breaks;".into()).await;
+    let after = s.stored(&id).await;
+    assert_eq!((claims().await, &after["lockedAgentIds"]["direct"], &after["taskWays"]["direct"]), (0, &json!("kimi"), &json!("named")));
+    s.f.end().await;
 }

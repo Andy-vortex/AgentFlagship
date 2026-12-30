@@ -174,7 +174,7 @@ impl Positions {
         }
     }
 
-    fn unread(error: &ApiError) -> Positions {
+    pub(super) fn unread(error: &ApiError) -> Positions {
         logging::error("DISPATCH", "读不到职位限制，没有派工", json!({"error": format!("{error:?}")}));
         // A record that cannot be read says so itself; anything else is a failure of the database.
         let own = error.status == axum::http::StatusCode::CONFLICT;
@@ -185,6 +185,16 @@ impl Positions {
     /// Whether anything is asked of them.
     pub fn in_force(&self) -> bool {
         self.unread.is_some() || self.org.in_force()
+    }
+
+    /// Whether positions could not be read at all (as opposed to being read and refusing a member).
+    pub fn is_unread(&self) -> bool {
+        self.unread.is_some()
+    }
+
+    /// Why positions could not be read, and its error code (`ORG_UNREADABLE` / `ORG_NOT_READ`) where it has one.
+    pub fn unread_info(&self) -> Option<(&str, Option<&'static str>)> {
+        self.unread.as_ref().map(|(why, code)| (why.as_str(), *code))
     }
 
     /// What of them the user agrees to with a plan, for its digest; `null` while nothing is enforced.

@@ -23,7 +23,8 @@ use crate::error::ApiError;
 use crate::local::publish::{self, Landing};
 use crate::local::work::LOCAL_FOLDER;
 use crate::local::{lost, settle, undo};
-use crate::org::effective::{Way, stamp_ways};
+use crate::org::effective::{Code, Way, stamp_ways};
+use crate::org::unreadable;
 use crate::repo;
 use crate::server::Shared;
 
@@ -76,6 +77,17 @@ fn conflict(message: impl Into<String>) -> ApiError {
     ApiError::conflict(message, Some("RECOVERY_CONFLICT"))
 }
 
+fn position_refused(message: impl Into<String>) -> ApiError {
+    ApiError::conflict(message, Some(Code::AssignmentRefused.as_str()))
+}
+
+fn org_unread(code: Option<&'static str>, message: impl Into<String>) -> ApiError {
+    match code {
+        Some(code) => ApiError::conflict(message, Some(code)),
+        None => conflict(message),
+    }
+}
+
 /// Who may do each task of a run from a click on, and the tasks that are taken over by it (P9).
 struct Agreed {
     routes: Value,
@@ -83,11 +95,29 @@ struct Agreed {
 }
 
 /// The lists of `run` after "go on" or "give it to somebody else", once the click was given to exactly them.
-fn agreed_routes(crew: &Crew, run: &Value, request: &Value, roster: &[Value]) -> Result<Agreed, ApiError> {
+fn agreed_routes(
+    crew: &Crew,
+    run: &Value,
+    request: &Value,
+    roster: &[Value],
+    open_ids: &std::collections::HashSet<String>,
+) -> Result<Agreed, ApiError> {
     let sent = request["shown"].as_str();
     let mut routes = run["routes"].as_object().cloned().unwrap_or_default();
     if request["action"] == "resume" {
         let lists = lineup::resumed(crew, run);
+        for (id, next) in &lists {
+            if next.entries.is_empty()
+                && open_ids.contains(id)
+                && let Some(task) = arr(&run["tasks"]).into_iter().find(|t| t["id"] == id.as_str())
+                && let Some(why) = lineup::halted(crew, run, &task)
+            {
+                return Err(match crew.positions.unread_info() {
+                    Some((unread_why, code)) => org_unread(code, format!("现在继续不了。{unread_why}")),
+                    None => position_refused(format!("现在继续不了：“{}”按组织架构不能派工。{why}", s(&task, "title"))),
+                });
+            }
+        }
         shown::check_resume(run, &lists, sent)?;
         let handed_over = lineup::handed_over(crew, run, &lists);
         routes.extend(lists.into_iter().map(|(id, next)| (id, json!(next.entries))));
@@ -95,7 +125,13 @@ fn agreed_routes(crew: &Crew, run: &Value, request: &Value, roster: &[Value]) ->
     } else {
         let (task_id, member) = (s(request, "taskId"), s(request, "agentId"));
         let locked = s(&run["lockedAgentIds"], task_id);
-        let task = arr(&run["tasks"]).into_iter().find(|t| t["id"] == task_id).filter(|t| {
+        let task = arr(&run["tasks"]).into_iter().find(|t| t["id"] == task_id);
+        if task.is_some()
+            && let Some((why, code)) = crew.positions.unread_info()
+        {
+            return Err(org_unread(code, not_reassigned(why)));
+        }
+        let task = task.filter(|t| {
             let others = alternatives(roster, locked, t, last_model(run, task_id).as_deref());
             (!locked.is_empty() && others.iter().any(|a| a["id"] == member))
                 || lineup::stuck(crew, run, t).is_some_and(|m| m.iter().any(|id| id == member))
@@ -103,7 +139,7 @@ fn agreed_routes(crew: &Crew, run: &Value, request: &Value, roster: &[Value]) ->
         let Some(task) = task else { return Err(ApiError::conflict("改派成员或任务状态已变化", None)) };
         // On its own: a yes to nobody at all has a digest too.
         if let Some(why) = crew.against_member(&task, member, Way::Recovery) {
-            return Err(ApiError::conflict(not_reassigned(&why), None));
+            return Err(position_refused(not_reassigned(&why)));
         }
         let entries = lineup::shown(&crew.takeover(&task, Some(member)));
         shown::check_reassign(run, task_id, member, &entries, sent)?;
@@ -170,7 +206,28 @@ async fn carry_out(state: &Shared, session_id: &str, run_id: &str, value: &Value
     let agent_id = s(&request, "agentId").to_string();
     let preview = &checked.preview;
     let integration = checked.integration.clone();
+    if action == "reassign" {
+        let suggestion = &preview["suggestion"];
+        if let Some(refused) =
+            arr(&suggestion["refused"]).into_iter().find(|r| suggestion["taskId"] == task_id.as_str() && r["id"] == agent_id.as_str())
+        {
+            return Err(position_refused(not_reassigned(s(&refused, "message"))));
+        }
+    }
     if !has_action(preview, &action) {
+        if action == "resume"
+            && let Some(why) = &checked.resume_refused
+        {
+            return Err(match &checked.unread {
+                Some((_, code)) => org_unread(*code, why),
+                None => position_refused(why),
+            });
+        }
+        if action == "reassign"
+            && let Some((why, code)) = &checked.unread
+        {
+            return Err(org_unread(*code, not_reassigned(why)));
+        }
         return Err(conflict(s(preview, "reason")));
     }
     let live_pending = async |task: &str| match &live {
@@ -229,6 +286,11 @@ async fn carry_out(state: &Shared, session_id: &str, run_id: &str, value: &Value
     let (tid, aid, roster_tx) = (task_id.clone(), agent_id.clone(), roster.clone());
     let expected_tx = s(&request, "expectedSha").to_string();
     let asked = stopping::asked();
+    let open_ids: std::collections::HashSet<String> = arr(&preview["tasks"])
+        .into_iter()
+        .filter(|r| r["status"] != "reuse" || arr(&preview["continues"]["tasks"]).contains(&r["id"]))
+        .map(|r| s(&r, "id").to_string())
+        .collect();
     let (claimed, said, routes) = state
         .db
         .call(move |conn: &mut Connection| {
@@ -252,7 +314,7 @@ async fn carry_out(state: &Shared, session_id: &str, run_id: &str, value: &Value
                     let positions = Positions::of_run(&tx, &rid, &arr(&before["attempts"]));
                     let asked = lineup::asked_of(&before);
                     let crew = Crew::read(&st, &tx, s(&before, "supervisorId"), Some(&before["policy"]), asked, positions)?;
-                    Some(agreed_routes(&crew, &before, &req, &roster_tx)?)
+                    Some(agreed_routes(&crew, &before, &req, &roster_tx, &open_ids)?)
                 }
                 _ => None,
             };
@@ -284,7 +346,15 @@ async fn carry_out(state: &Shared, session_id: &str, run_id: &str, value: &Value
             Ok(result.map(|_| (true, said, agreed.map(|a| a.routes))))
         })
         .await
-        .map_err(|e| if shown::is_refusal(&e) { e } else { conflict(e.message) })?
+        .map_err(|e| {
+            if shown::is_refusal(&e)
+                || matches!(e.code, Some(c) if c == Code::AssignmentRefused.as_str() || c == unreadable::CODE || c == unreadable::NOT_READ_CODE)
+            {
+                e
+            } else {
+                conflict(e.message)
+            }
+        })?
         .map_err(conflict)?;
     drop(put_away);
     if !claimed {
@@ -948,5 +1018,97 @@ mod tests {
         for value in refused {
             assert!(read_request(&value).is_err(), "{value}");
         }
+    }
+
+    #[test]
+    fn agreed_routes_tells_org_not_read_like_limits_code() {
+        let busy = unreadable::refused(rusqlite::Error::SqliteFailure(rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_BUSY), None));
+        assert_eq!((busy.status, busy.code), (axum::http::StatusCode::CONFLICT, Some(unreadable::NOT_READ_CODE)));
+        let positions = Positions::unread(&busy);
+        let crew = Crew {
+            supervisor: "claude".into(),
+            agents: vec![
+                json!({"id": "claude", "displayName": "Claude", "kind": "cli", "installed": true, "executablePath": "/bin/c", "roleTag": ""}),
+                json!({"id": "qwen", "displayName": "Qwen", "kind": "cli", "installed": true, "executablePath": "/bin/q", "roleTag": ""}),
+            ],
+            providers: vec![],
+            policy: json!({}),
+            asked: None,
+            positions,
+        };
+        let task = json!({"id": "t1", "title": "改 a", "agentId": "kimi", "role": "implement", "writeScope": ["a.txt"]});
+        let limits = crew.limits(std::slice::from_ref(&task), &serde_json::Map::new());
+        assert_eq!(limits.code(), unreadable::NOT_READ_CODE);
+
+        let run = json!({
+            "sessionId": "s", "runId": "r", "goal": "g", "candidateSha": "abc",
+            "tasks": [task], "lockedAgentIds": {"t1": "kimi"}, "routes": {}, "attempts": []
+        });
+        let open: std::collections::HashSet<String> = ["t1".into()].into_iter().collect();
+
+        let resume_req = json!({"action": "resume", "shown": "x"});
+        let no_resume = agreed_routes(&crew, &run, &resume_req, &crew.agents, &open).err().unwrap();
+        assert_eq!((no_resume.status, no_resume.code), (axum::http::StatusCode::CONFLICT, Some(limits.code())), "{}", no_resume.message);
+        assert!(no_resume.message.contains("没有读到") && !no_resume.message.contains("按组织架构不能派工"), "{}", no_resume.message);
+
+        let reassign_req = json!({"action": "reassign", "taskId": "t1", "agentId": "qwen", "shown": "x"});
+        let no_reassign = agreed_routes(&crew, &run, &reassign_req, &crew.agents, &open).err().unwrap();
+        assert_eq!(
+            (no_reassign.status, no_reassign.code),
+            (axum::http::StatusCode::CONFLICT, Some(limits.code())),
+            "{}",
+            no_reassign.message
+        );
+        assert!(no_reassign.message.contains("没有读到"), "{}", no_reassign.message);
+    }
+
+    #[test]
+    fn agreed_routes_tells_recovery_conflict_when_unread_has_no_code() {
+        let db_err = ApiError::from(rusqlite::Error::SqliteFailure(rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_IOERR), None));
+        assert_ne!(db_err.status, axum::http::StatusCode::CONFLICT);
+        let positions = Positions::unread(&db_err);
+        let (unread_why, unread_code) = positions.unread_info().expect("unread_info should be set");
+        assert_eq!(unread_code, None);
+        let unread_why = unread_why.to_string();
+
+        let crew = Crew {
+            supervisor: "claude".into(),
+            agents: vec![
+                json!({"id": "claude", "displayName": "Claude", "kind": "cli", "installed": true, "executablePath": "/bin/c", "roleTag": ""}),
+                json!({"id": "qwen", "displayName": "Qwen", "kind": "cli", "installed": true, "executablePath": "/bin/q", "roleTag": ""}),
+            ],
+            providers: vec![],
+            policy: json!({}),
+            asked: None,
+            positions,
+        };
+        let task = json!({"id": "t1", "title": "改 a", "agentId": "kimi", "role": "implement", "writeScope": ["a.txt"]});
+        let run = json!({
+            "sessionId": "s", "runId": "r", "goal": "g", "candidateSha": "abc",
+            "tasks": [task], "lockedAgentIds": {"t1": "kimi"}, "routes": {}, "attempts": []
+        });
+        let open: std::collections::HashSet<String> = ["t1".into()].into_iter().collect();
+
+        let resume_req = json!({"action": "resume", "shown": "x"});
+        let no_resume = agreed_routes(&crew, &run, &resume_req, &crew.agents, &open).err().unwrap();
+        assert_ne!(no_resume.code, Some(Code::AssignmentRefused.as_str()), "{}", no_resume.message);
+        assert_eq!(
+            (no_resume.status, no_resume.code),
+            (axum::http::StatusCode::CONFLICT, Some("RECOVERY_CONFLICT")),
+            "{}",
+            no_resume.message
+        );
+        assert!(no_resume.message.starts_with("现在继续不了。") && no_resume.message.contains(&unread_why), "{}", no_resume.message);
+
+        let reassign_req = json!({"action": "reassign", "taskId": "t1", "agentId": "qwen", "shown": "x"});
+        let no_reassign = agreed_routes(&crew, &run, &reassign_req, &crew.agents, &open).err().unwrap();
+        assert_ne!(no_reassign.code, Some(Code::AssignmentRefused.as_str()), "{}", no_reassign.message);
+        assert_eq!(
+            (no_reassign.status, no_reassign.code),
+            (axum::http::StatusCode::CONFLICT, Some("RECOVERY_CONFLICT")),
+            "{}",
+            no_reassign.message
+        );
+        assert!(no_reassign.message.starts_with("没有改派。") && no_reassign.message.contains(&unread_why), "{}", no_reassign.message);
     }
 }

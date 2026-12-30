@@ -414,7 +414,7 @@ async fn positions_are_read_again_where_the_click_to_go_on_is_taken() {
     let click = json!({"action": "resume", "revision": seen["revision"], "expectedSha": seen["expectedSha"], "idempotencyKey": "late",
         "shown": seen["shown"]});
     let answer = recovery_ops::confirm(&w.state, &w.f.session_id, "run_p1", &click).await;
-    assert_eq!(answer.map_err(|e| e.code), Err(Some(shown::CHANGED)));
+    assert_eq!(answer.map_err(|e| e.code), Err(Some("ORG_ASSIGNMENT_REFUSED")));
     assert!(w.run(1).await == was, "the run is another one");
     assert_eq!(w.judge(), 0, "somebody was started");
     // Still open after all: the same run goes on with one click.
