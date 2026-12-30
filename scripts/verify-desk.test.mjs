@@ -199,6 +199,18 @@ function hasTestId(id,prefix=false){
   }
   return false;
 }
+const stripComments=src=>src.replace(
+  /'(?:\\.|[^'\\\n])*'|"(?:\\.|[^"\\\n])*"|`(?:\\.|[^`\\\n])*`|\/\/[^\n]*|\/\*[\s\S]*?\*\//g,
+  m=>m.startsWith('//')?'':m.startsWith('/*')?' ':m,
+);
+const uiNoComments=stripComments(ui);
+function rendersAttribute(source,name){
+  const code=source===ui?uiNoComments:stripComments(source);
+  const n=esc(name);
+  return new RegExp('(?:^|\\s)'+n+'=').test(code)
+    || new RegExp('(?:^|\\s)'+n+'(?=[\\s>/])').test(code)
+    || new RegExp('(["\'`])'+n+'\\1').test(code);
+}
 const hasText=s=>quoted(s) || templates.some(re=>re.test(s));
 function hooks(){
   const out=[];
@@ -216,13 +228,33 @@ function hooks(){
   return out;
 }
 
+test('browser scripts: rendersAttribute matches JSX attributes and whole-string names, not comments or prefixes',()=>{
+  for(const yes of [
+    '<div data-x>',
+    '<div data-x />',
+    'data-x\n  className=',
+    'data-x={1}',
+    "const T = 'data-x'",
+    '`data-x`',
+    "const u = 'http://x', T = 'data-x'",
+  ]) assert.equal(rendersAttribute(yes,'data-x'),true,yes);
+  for(const no of [
+    "querySelector('[data-x]')",
+    'data-xy="1"',
+    'data-x-more',
+    '// put data-x on the row',
+    '/* put data-x on the row */',
+    "// put 'data-x' on the row",
+  ]) assert.equal(rendersAttribute(no,'data-x'),false,no);
+});
+
 test('browser scripts: every test id, attribute, label, title and role name they use exists in the UI',()=>{
   const all=hooks();
   assert.ok(all.length>100,'expected to find the scripts\' selectors, found '+all.length);
   const missing=all.filter(({kind,value})=>{
     if(kind==='testid') return !hasTestId(value);
     if(kind==='testid-prefix') return !hasTestId(value,true);
-    if(kind==='attribute') return !new RegExp('\\s'+esc(value)+'=').test(ui);
+    if(kind==='attribute') return !rendersAttribute(ui,value);
     if(kind==='placeholder') return ![...ui.matchAll(/placeholder="([^"]*)"/g)].some(m=>m[1].includes(value));
     if(kind==='part') return !ui.includes(value) && !hasText(value);
     return !hasText(value);
