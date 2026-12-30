@@ -1062,6 +1062,126 @@ async fn who_begins_meanwhile_keeps_the_conversation() {
     }
 }
 
+/// An open undo of a write-back keeps the conversation even through the new ask-then-delete flow,
+/// both when it is open beforehand and when it opens right before the database deletion.
+#[tokio::test]
+async fn an_open_undo_keeps_the_conversation_even_in_the_new_delete_flow() {
+    let register_local = |conn: &rusqlite::Connection, id: &str, mirror: &Path| {
+        let m = mirror.to_string_lossy().into_owned();
+        conn.execute(
+            "INSERT INTO local_projects (id, root_path, mirror_path, consent_at, consent_text_hash, ignore_user, limits, status, status_detail, created_at, updated_at)
+             VALUES (?1, ?2, ?3, 1, 'h', '[]', '{}', 'READY', '', 1, 1)",
+            rusqlite::params![id, format!("{m}-root"), m],
+        )
+        .unwrap();
+    };
+    let open_undo = |conn: &rusqlite::Connection, session_id: &str, mirror: &Path| {
+        let run = serde_json::json!({
+            "runId": "run_undo_1",
+            "sessionId": session_id,
+            "workspace": mirror.to_string_lossy(),
+            "goal": "改说明",
+            "threadIds": [],
+            "targetKind": "localFolder",
+            "writeBack": {
+                "id": "wb-1",
+                "state": "written",
+                "files": ["说明.txt"],
+                "undo": { "id": "un-1", "state": "writing" }
+            }
+        });
+        conn.execute(
+            "INSERT OR REPLACE INTO app_settings (key, value_json, updated_at) VALUES ('orchestration_run:run_undo_1', ?1, 1)",
+            [run.to_string()],
+        )
+        .unwrap();
+    };
+
+    // 1. Undo already open when the user starts deleting a conversation that also has unsaved member work:
+    // refused immediately with SESSION_UNDO_OPEN, nothing lost.
+    {
+        let at = Route::new("wd-undo-open-before").await;
+        let dir = at.member("t1").await;
+        fs::write(dir.join("work.txt"), "unsaved\n").unwrap();
+        let (sid, ws) = (at.id.clone(), at.ws.to_path_buf());
+        at.state
+            .db
+            .call(move |conn| {
+                register_local(conn, "000000000001", &ws);
+                open_undo(conn, &sid, &ws);
+                Ok(())
+            })
+            .await
+            .unwrap();
+        let refused = at.answer(None).await.unwrap_err();
+        assert_eq!((refused.status.as_u16(), refused.code), (409, Some("SESSION_UNDO_OPEN")));
+        assert!(at.there().await);
+        assert_eq!(fs::read_to_string(dir.join("work.txt")).unwrap(), "unsaved\n");
+    }
+
+    // 2. New ask-then-delete flow: ask returns SESSION_HAS_WORK + seen, then undo opens before confirm (?discard=<seen>):
+    // refused with SESSION_UNDO_OPEN, nothing lost.
+    {
+        let at = Route::new("wd-undo-open-between").await;
+        let dir = at.member("t1").await;
+        fs::write(dir.join("work.txt"), "unsaved\n").unwrap();
+        let ws = at.ws.to_path_buf();
+        at.state
+            .db
+            .call(move |conn| {
+                register_local(conn, "000000000002", &ws);
+                Ok(())
+            })
+            .await
+            .unwrap();
+        let (status, ask) = at.answer(None).await.unwrap();
+        assert_eq!((status, ask["code"].as_str()), (409, Some("SESSION_HAS_WORK")));
+        let seen = ask["seen"].as_str().unwrap().to_string();
+        let (sid, ws) = (at.id.clone(), at.ws.to_path_buf());
+        at.state
+            .db
+            .call(move |conn| {
+                open_undo(conn, &sid, &ws);
+                Ok(())
+            })
+            .await
+            .unwrap();
+        let refused = at.answer(Some(seen)).await.unwrap_err();
+        assert_eq!((refused.status.as_u16(), refused.code), (409, Some("SESSION_UNDO_OPEN")));
+        assert!(at.there().await);
+        assert_eq!(fs::read_to_string(dir.join("work.txt")).unwrap(), "unsaved\n");
+    }
+
+    // 3. Race: undo opens after the opening check (during worktree deletion, right before repo::delete_session):
+    // must still be refused with 409 SESSION_UNDO_OPEN inside the delete transaction, keeping the conversation.
+    {
+        let at = Route::new("wd-undo-open-mid").await;
+        let dir = at.member("t1").await;
+        fs::write(dir.join("work.txt"), "unsaved\n").unwrap();
+        let ws = at.ws.to_path_buf();
+        at.state
+            .db
+            .call(move |conn| {
+                register_local(conn, "000000000003", &ws);
+                Ok(())
+            })
+            .await
+            .unwrap();
+        let (status, ask) = at.answer(None).await.unwrap();
+        assert_eq!((status, ask["code"].as_str()), (409, Some("SESSION_HAS_WORK")));
+        let seen = ask["seen"].as_str().unwrap().to_string();
+        let (data, sid, ws) = (at.data.to_path_buf(), at.id.clone(), at.ws.to_path_buf());
+        meanwhile::set_last(move |_, _| {
+            let opened = crate::db::open_database(&data).unwrap();
+            open_undo(&opened.conn, &sid, &ws);
+        });
+        let refused = at.answer(Some(seen)).await.unwrap_err();
+        assert_eq!((refused.status.as_u16(), refused.code), (409, Some("SESSION_UNDO_OPEN")));
+        assert!(at.there().await, "the conversation must stay when an undo opened before delete");
+        assert!(refused.message.contains("有 1 个成员的工作文件夹在这之前已经删掉了"), "{}", refused.message);
+    }
+}
+
 /// A conversation in the database of a kernel, and the routes of it.
 struct Route {
     ws: crate::util::TestDir,
