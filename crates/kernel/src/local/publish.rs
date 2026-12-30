@@ -817,6 +817,8 @@ fn listed(changes: &[Recorded]) -> Value {
     changes.iter().take(LISTED).map(|c| json!({ "path": c.rel, "kind": kind(c) })).collect()
 }
 
+const SHOWN_IN_MESSAGE: usize = 20;
+
 fn conflicts(root: &Path, id: &str, found: &[Conflict]) -> Value {
     let mut all_can = true;
     let rows: Vec<Value> = found
@@ -836,7 +838,11 @@ fn conflicts(root: &Path, id: &str, found: &[Conflict]) -> Value {
             json!({ "path": c.path, "text": conflict_text(&c.reason), "hash": now.flatten() })
         })
         .collect();
-    let lines: Vec<String> = rows.iter().take(20).map(|r| format!("- {}：{}", said::name(text(r, "path")), text(r, "text"))).collect();
+    let mut lines: Vec<String> =
+        rows.iter().take(SHOWN_IN_MESSAGE).map(|r| format!("- {}：{}", said::name(text(r, "path")), text(r, "text"))).collect();
+    if rows.len() > SHOWN_IN_MESSAGE {
+        lines.push(format!("……一共 {} 个文件，这里只列了前 {SHOWN_IN_MESSAGE} 个。", rows.len()));
+    }
     let next = if all_can {
         "可以改用成员的版本（你的版本会先存一份，也能撤销），或者结束这一轮，按你现在的内容重新派工。"
     } else {
@@ -850,9 +856,9 @@ fn conflicts(root: &Path, id: &str, found: &[Conflict]) -> Value {
 }
 
 fn refusals(found: &[Refusal]) -> Value {
-    let lines: Vec<String> = found
+    let mut lines: Vec<String> = found
         .iter()
-        .take(20)
+        .take(SHOWN_IN_MESSAGE)
         .map(|r| {
             if r.path.is_empty() {
                 format!("- {}", refusal_text(&r.path, &r.reason))
@@ -861,6 +867,9 @@ fn refusals(found: &[Refusal]) -> Value {
             }
         })
         .collect();
+    if found.len() > SHOWN_IN_MESSAGE {
+        lines.push(format!("……一共 {} 个，这里只列了前 {SHOWN_IN_MESSAGE} 个。", found.len()));
+    }
     logging::warn("LOCAL", "写回被拒绝", json!({ "refusals": found.iter().take(20).map(|r| format!("{r:?}")).collect::<Vec<_>>() }));
     waiting("refused", format!("{AS_BEFORE}这次的成果里有不能写回的内容：\n{}\n可以结束这一轮，换个说法重新派工。", lines.join("\n")))
 }
