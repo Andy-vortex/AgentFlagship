@@ -220,7 +220,7 @@ export function deriveMembers(input: MemberInput): OfficeMember[] {
     const agent = known.get(id);
     const own = byAgent.get(id) ?? [];
     const isSupervisor = id === supervisorId;
-    const done = own.filter(t => t.status === 'DONE').map(t => t.id);
+    const done = own.filter(t => t.status === 'DONE' && !t.receipt?.unfinished).map(t => t.id);
     // What the member is at is decided there, for every view; here it only gets its place, its words and its card.
     const now = memberNow({ agent, isLeader: isSupervisor, threads, own, agents, planStatus, signals });
     const { why, thread, action, away } = now;
@@ -250,6 +250,8 @@ export function deriveMembers(input: MemberInput): OfficeMember[] {
     } else if (why === 'receipt' || why === 'failed') {
       say({ activity: 'waitingUser', ...(why === 'failed' ? { phase: 'failed' as const } : {}), line: action ? userActionLine(action) : null,
         doing: `${quote(title!)}${action?.label ?? stateNamed('FAILED').desk}，需要你处理`, action, ...titled });
+    } else if (why === 'unfinished') {
+      say({ activity: 'waitingUser', line: '可能没做完', doing: `${quote(title!)}可能没做完，账号的用量或付款有问题，等你看看`, ...titled });
     } else if (why === 'held') {
       say({ activity: 'waitingUser', line: '有句话等你开始', doing: action ? `定时的这句话没有自动开始，等你点：${quote(action.detail)}` : '有句定时的话没有自动开始，等你点', action });
     } else if (why === 'heldAway') {
@@ -283,8 +285,6 @@ export function deriveMembers(input: MemberInput): OfficeMember[] {
         ...(others.length === 1 ? { waitingFor: others[0], ...(busyIds.length === 1 ? { waitingForId: busyIds[0] } : {}) } : {}) });
     } else if (why === 'team') {
       say({ activity: 'waitingColleague', line: '等大家做完', doing: '方案在执行，等大家做完再验收' });
-    } else if (why === 'done' && thread?.receipt?.unfinished) {
-      say({ activity: 'resting', line: '可能没做完', doing: `${quote(title!)}可能没做完，账号的用量或付款有问题` });
     } else {
       // The line never repeats the state word next to it (歇着): only what it adds.
       say({ activity: 'resting', line: why === 'done' ? '做完了' : null, doing: why === 'done' ? `${quote(title!)}做完了，手上没有别的活` : '手上没有活' });

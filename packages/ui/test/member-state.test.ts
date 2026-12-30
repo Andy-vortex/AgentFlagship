@@ -3,7 +3,8 @@ import assert from 'node:assert/strict';
 import { readFileSync, readdirSync } from 'node:fs';
 import { test } from 'node:test';
 import type { AgentInfo, ChatMessage, DeliveryReason, DeliveryReceipt, PlanStatus, ThreadNode } from '@agent-office/shared';
-import { deriveMembers, lineBesideStatus, memberStatus } from '../src/office3d/logic/members.ts';
+import { deriveMembers, lineBesideStatus, memberStatus, STATUS_ICON } from '../src/office3d/logic/members.ts';
+import { doneBetween, newsCues } from '../src/office3d/logic/gestureCues.ts';
 import { deskSignals } from '../src/utils/deskSignals.ts';
 import { TONE_NAMES, memberNow, runNow, threadNow, type MemberTone } from '../src/utils/memberState.ts';
 import { ASKING_LINES } from '../src/utils/shownStatus.ts';
@@ -62,6 +63,7 @@ const STATES: [string, Scene, MemberTone, string | null, RegExp, string?][] = [
   ['FAILED', own('FAILED', { latestLine: '退出码 1' }), 'failed', '出错了', /没做成：退出码 1/],
   ['ended by the user', own('FAILED', { reworkReason: '用户手动终止' }), 'idle', null, /^你中止了/],
   ['DONE', own('DONE'), 'done', null, /^我做完了$/],
+  ['DONE, unfinished by quota or billing', own('DONE', { receipt: { status: 'PASSED', summary: '', durationMs: 1, filesChanged: 1, additions: 1, deletions: 0, files: [], verifiedAt: 1, unfinished: '账号用量不足' } }), 'waiting', '等你', /^可能没做完，账号的用量或付款有问题$/],
   ['nothing', {}, 'idle', null, /^空着/],
   ['not installed', { ...own('RUNNING'), codex: { installed: false } }, 'absent', null, /叫不到我/],
   ['OFFLINE, with a task that is queued', { ...own('PENDING'), codex: { status: 'OFFLINE' } }, 'absent', null, /联系不上我/],
@@ -134,7 +136,9 @@ test('every receipt that the kernel wants looked at: 等你, whatever the task i
 
 // The kernel has no field for it. If one of its lines changes, or a new one comes, this is where it shows.
 test('the lines that a queued task can have, as the kernel writes them, and which of them wait for the user', () => {
-  const pump = kernel.slice(kernel.indexOf('async fn pump('), kernel.indexOf('#[cfg(test)]'));
+  const start = kernel.indexOf('async fn pump(');
+  const pump = kernel.slice(start, kernel.indexOf('#[cfg(test)]', start));
+  assert.ok(pump.length > 0, 'pump source slice must not be empty');
   const wait = pump.match(/let wait_line = \|reason: &str\| format!\("([^"]+)"/)?.[1] ?? '';
   const said = [...pump.matchAll(/say\(state, &tid, (.+?)\)\.await;/g)].map(([, what]) => (what.startsWith('wait_line(') ? wait : what.match(/"([^"]+)"/)?.[1] ?? what));
   const asks = (latestLine: string) => threadNow(thread('codex', 'PENDING', { latestLine }), null).why === 'ask';
@@ -235,4 +239,43 @@ test('what the kernel waits for is in the list of what waits for the user, once,
   assert.deepEqual(actions.map((a) => [a.type, a.type === 'thread' && a.threadId, a.label]), [['thread', ask.id, '等你决定']]);
   assert.equal(byThread.get(ask.id)?.action, actions[0]);
   assert.equal(memberNow({ agent: agent('codex'), isLeader: false, threads: [ask], planStatus: undefined, signals: null }).tone, 'waiting', 'also where nobody made that list');
+});
+
+test('unfinished DONE task without a receipt signal: left rail shows waiting state and text, never done', () => {
+  const unfinished = thread('codex', 'DONE', {
+    receipt: { status: 'PASSED', summary: '', durationMs: 1, filesChanged: 1, additions: 1, deletions: 0, files: [], verifiedAt: 1, unfinished: '用量达到上限' },
+  });
+  const now = memberNow({ agent: agent('codex'), isLeader: false, threads: [unfinished], planStatus: 'COMPLETED', signals: null });
+  assert.deepEqual([now.why, now.tone, now.name], ['unfinished', 'waiting', '等你']);
+  const { rail } = look({ threads: [unfinished], planStatus: 'COMPLETED' }).codex;
+  assert.deepEqual([rail.tone, rail.mark], ['waiting', '等你']);
+  assert.equal(rail.sentence, '可能没做完，账号的用量或付款有问题');
+  assert.doesNotMatch(rail.sentence, /做完了/);
+});
+
+test('unfinished DONE task without a receipt signal: 3D office shows waitingUser with distinct icon, no done wording, and no celebration gesture', () => {
+  const running = thread('codex', 'RUNNING');
+  const unfinished = {
+    ...running,
+    status: 'DONE' as const,
+    receipt: { status: 'PASSED' as const, summary: '', durationMs: 1, filesChanged: 1, additions: 1, deletions: 0, files: [], verifiedAt: 1, unfinished: '用量达到上限' },
+  };
+  const agents = [agent('claude'), agent('codex')];
+  const before = deriveMembers({ agents, threads: [running], supervisorAgentId: 'claude', planStatus: 'EXECUTING', signals: deskSignals('s', [], [running], [], true), connected: true });
+  const after = deriveMembers({ agents, threads: [unfinished], supervisorAgentId: 'claude', planStatus: 'COMPLETED', signals: deskSignals('s', [], [unfinished], [], true), connected: true });
+  const codex = after.find((m) => m.id === 'codex')!;
+  const status = memberStatus(codex);
+  assert.equal(codex.activity, 'waitingUser');
+  assert.equal(status.key, 'waitingUser');
+  assert.equal(status.label, '等你');
+  assert.equal(status.wait, true);
+  assert.notEqual(status.icon, STATUS_ICON.resting, 'waitingUser icon shape must differ from resting/done');
+  assert.equal(codex.line, '可能没做完');
+  assert.match(codex.doing, /可能没做完/);
+  assert.doesNotMatch(`${codex.line ?? ''} ${codex.doing}`, /做完了/);
+  assert.equal(codex.doneThreads, undefined);
+  assert.deepEqual(doneBetween(before, after), []);
+  const places = new Map([['claude', { x: 0, z: 0 }], ['codex', { x: 1, z: 0 }]]);
+  const cues = newsCues(before, after, places, new Set(), true);
+  assert.equal(cues.some((c) => c.id === 'codex' && (c.gesture === 'cheer' || c.gesture === 'pump')), false);
 });

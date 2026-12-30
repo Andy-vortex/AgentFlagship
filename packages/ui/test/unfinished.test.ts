@@ -55,10 +55,10 @@ test('going on with it is a choice of its own, says what it costs, and is no def
     assert.match(words, use);
     for (const part of [WHY, '已有的改动不会丢', '每个任务最多启动一次，做完复核一次，复核不通过也不会自动返工', '会用到成员的额度或费用，启动过的任务会用掉一次尝试',
       '账号还没恢复的话，很可能又会马上停下', '会回到现在这样：这份交付还在，可以再决定，只是启动过的任务少一次剩余次数', '这次新做出来的改动也会留着，并告诉你在哪里',
-      `中途点停止，或中止其中一个任务，会结束这一轮，之后不能再从这里${kind ? '写回' : '合入'}或续做；原来那份和做到一半的都留着，也会告诉你在哪里。`, '可复用 · b', '确认续做'])
+      `中途点停止，或中止其中一个任务，会结束这一轮，之后不能再从这里${kind ? '写回' : '合入'}或续做；原来那份和做到一半的都留着，也会告诉你在哪里。`, '可复用 · 写入 b', '确认续做'])
       assert.ok(words.includes(part), part);
     const rows = [...html.matchAll(/<li>(.*?)<\/li>/g)].map(m => m[1]!.replace(/<[^>]*>/g, ''));
-    assert.deepEqual(rows.map(row => row.split(' · ').slice(0, 2)), [['续做', 'a 写入 a'], ['可复用', 'b 写入 b']]);
+    assert.deepEqual(rows.map(row => row.split(' · ').slice(0, 2)), [['续做', '写入 a'], ['可复用', '写入 b']]);
     assert.doesNotMatch(words, /仅重新验收|继续剩余任务/);
     // The review sends nothing back by itself after this click, so it starts nobody for the task that is kept.
     assert.ok(rows[1]!.includes('这次不会启动它，以后要重做时才会用到：') && !words.includes('验收要求返工时'), rows[1]);
@@ -92,7 +92,7 @@ test('its member does not say it is done, in the conversation, the list or the o
   const { RunSummary } = await load('/src/components/ChatTimeline.tsx');
   const says = (t: ThreadNode) => {
     const [member] = deriveMembers({ agents: [agent], threads: [t], supervisorAgentId: undefined, planStatus: 'IDLE', connected: true, signals: deskSignals('s', [], [t], [], true) });
-    return [memberPresence({ agent, isLeader: false, latestThreads: [t] }).sentence, `${member.line} ${member.doing}`,
+    return [memberPresence({ agent, isLeader: false, latestThreads: [t], officeMember: member }).sentence, `${member.line} ${member.doing}`,
       text(createElement(RunSummary, { batch: { runId: 'r', startedAt: 1, threads: [t] }, leaderName: '主控' })).match(/这一轮[^。]*。/)?.[0] ?? ''];
   };
   for (const words of says(thread(WHY))) {

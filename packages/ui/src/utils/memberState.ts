@@ -22,8 +22,8 @@ export const ACCEPTING = '在验收';
 
 /** Why somebody is shown like that; `tone` follows from it. */
 export type Why =
-  /** Waits for the user: a task that cannot start without them, a receipt, a plan, a due sentence that is not begun by itself. */
-  | 'ask' | 'receipt' | 'approval' | 'held'
+  /** Waits for the user: a task that cannot start without them, a receipt, an unfinished stop, a plan, a due sentence that is not begun by itself. */
+  | 'ask' | 'receipt' | 'unfinished' | 'approval' | 'held'
   /** Such a sentence of another conversation that this member leads: nothing here waits for it. */
   | 'heldAway'
   | 'failed' | 'partly' | 'paused' | 'working' | 'planning' | 'accepting' | 'elsewhere'
@@ -32,7 +32,7 @@ export type Why =
   | 'done' | 'ended' | 'idle' | 'absent';
 
 const TONE_OF: Readonly<Record<Why, MemberTone>> = {
-  ask: 'waiting', receipt: 'waiting', approval: 'waiting', held: 'waiting', heldAway: 'waiting', failed: 'failed', partly: 'partly', paused: 'paused',
+  ask: 'waiting', receipt: 'waiting', unfinished: 'waiting', approval: 'waiting', held: 'waiting', heldAway: 'waiting', failed: 'failed', partly: 'partly', paused: 'paused',
   working: 'working', planning: 'working', accepting: 'working', elsewhere: 'working', reviewing: 'waitingOthers', queued: 'waitingOthers',
   // The leader of a team at work: it does nothing itself and needs nobody but them.
   team: 'waitingOthers',
@@ -55,7 +55,7 @@ const WHY_OF: Readonly<Record<ShownStatus, Why>> = {
   ASKING: 'ask', FAILED: 'failed', PARTLY: 'partly', MAYBE_PARTLY: 'partly', DISPATCHING: 'working', RUNNING: 'working', REWORKING: 'working',
   PAUSED: 'paused', REVIEWING: 'reviewing', PENDING: 'queued', DONE: 'done', ENDED: 'ended',
 };
-const ORDER: readonly Why[] = ['ask', 'receipt', 'failed', 'partly', 'working', 'paused', 'reviewing', 'queued', 'done', 'ended'];
+const ORDER: readonly Why[] = ['ask', 'receipt', 'unfinished', 'failed', 'partly', 'working', 'paused', 'reviewing', 'queued', 'done', 'ended'];
 const LIVE: ReadonlySet<ThreadStatus> = new Set(['PENDING', 'DISPATCHING', 'RUNNING', 'REVIEWING', 'REWORKING']);
 
 export const isLiveThread = (t: ThreadNode) => LIVE.has(t.status);
@@ -83,7 +83,8 @@ const now = (why: Why, more: Partial<MemberNow> = {}): MemberNow => ({ why, tone
 export function threadNow(thread: ThreadNode, signals: Signals | null): MemberNow {
   const { kind, list } = stateOf(thread);
   const action = signals?.byThread.get(thread.id)?.action;
-  const why = action?.type === 'receipt' ? 'receipt' : WHY_OF[kind];
+  const base = WHY_OF[kind];
+  const why: Why = action?.type === 'receipt' ? 'receipt' : base === 'done' && thread.receipt?.unfinished ? 'unfinished' : base;
   return now(why, { thread, ...(action ? { action } : {}), ...(kind === 'MAYBE_PARTLY' && why === 'partly' ? { name: list } : {}) });
 }
 

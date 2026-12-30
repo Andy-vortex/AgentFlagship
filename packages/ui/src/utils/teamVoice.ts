@@ -177,6 +177,8 @@ export function memberPresence(params: {
       const sentence = `「${thread!.title.replace(/\s+/g, ' ').trim() || '这一步'}」${action!.label}，需要你处理`;
       return say(sentence, clipText(sentence, BRIEF_REASON_WIDTH), thread!.id);
     }
+    case 'unfinished':
+      return say('可能没做完，账号的用量或付款有问题', '可能没做完，账号的用量或付款有问题', thread!.id);
     case 'planning':
       return say('我在想怎么拆这件事');
     case 'accepting':
@@ -248,6 +250,7 @@ export function workLine(threads: ThreadNode[], plan?: PlanPayload, nameOf?: (ag
   const doing: Partial<Record<ShownStatus, string>> = { DISPATCHING: '正要开始', REWORKING: '在重做' };
   const said: Partial<Record<Why, () => string>> = {
     ask: () => `${one ? `「${t.title}」` : `${lead.length} 件事`}没有开始，等你决定：点「流程图」，再${DECIDE}`,
+    unfinished: () => `${names} 的${one ? `「${t.title}」` : ` ${lead.length} 件事`}可能没做完`,
     failed: () => `${names} 的${one ? `「${t.title}」` : ` ${lead.length} 件事`}没做成：点「看过程」看原因`,
     // It does not go on as a whole until the user does something. The button beside it opens that.
     partly: () => `${names} 的${one ? `「${t.title}」` : ` ${lead.length} 件事`}${partly!.stuck}：点「看过程」，再${partly!.remedy}`,
