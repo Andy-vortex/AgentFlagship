@@ -13,6 +13,7 @@ P1 (check_dialogs, check_palette_world_names): the dialogs and drawers keep focu
 on Escape and hand focus back; the command palette names members by their world name.
 SW-G-R (world_shop_checks.py): buying in the shop, one key press for one step, on the whole catalog; the rest of it, from
 where a burst of clicks lands on, is in verify-shop-browser.py.
+ARR (world_arrange_checks.py): 「布置办公室」 by clicking the furniture in the picture: selected, moved, saved, still there after a reload; and what is said when a change is refused, overtaken or without an answer.
 WU11 (check_world_sound): office sounds are off by default with zero AudioContext created, preview creates one and
 synthesizes oscillators when enabled, turning off closes it, and light/dark settings screenshots are captured.
 rail_mark_checks.py: the signs at the avatars of the left rail are whole, folded or not.
@@ -22,6 +23,7 @@ import json, os, re, shutil, socket, subprocess, sys, tempfile
 from pathlib import Path
 from browser_session import STOP_ON_STDIN, connect, slowed, still, stop_fixture
 from rail_mark_checks import check_rail_marks
+from world_arrange_checks import check_arrange_by_clicks, check_arrange_endings, check_arrange_turned
 from world_shop_checks import SHOP_PARTS, check_shop_money
 from playwright.sync_api import expect, sync_playwright
 from world_wardrobe_checks import check_wardrobe_in_view
@@ -1576,6 +1578,9 @@ with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_
         check_shop_entries_hidden(page)
         check_payroll_hidden(browser, url, tmp)
         check_arrange_focus(page)
+        check_arrange_by_clicks(browser, url, tmp, out)
+        check_arrange_endings(browser, url, tmp, out)
+        check_arrange_turned(browser, url, tmp, out)
         check_shop_escape_in_view(browser, url, tmp, out)
         check_wardrobe_in_view(browser, url, tmp, out, world_page)
         check_shop_by_keyboard(browser, url, tmp, out)

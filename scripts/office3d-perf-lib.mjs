@@ -146,6 +146,8 @@ const ZONES = {
 export const SMALL_THINGS = `, ${MAX_SWEATING} drops of sweat and ${MAX_HANDOFFS} folders`;
 /** The shop is open at 「看看摆哪」: one more piece in the picture, where it would stand, with its brackets and its arrow. */
 export const LOOKING = ', looking where the heaviest piece would stand';
+/** 「布置办公室」 is open and one piece selected there: its brackets and its arrow are one more mesh in the picture. */
+export const ARRANGING = ', one piece selected in the arrange panel';
 const placesOf = (level, party) => ['room', 'far out', ...(party ? ['room, celebrating', 'far out, celebrating'] : []), ...ZONES[level]];
 const closer = (level, name, party) => [name, ...placesOf(level, party).map(place => `${name}: ${place}`)];
 
@@ -261,6 +263,8 @@ export const SCENES = [
     ...closer(level, `L${level} N pieces, full dress and decor, all with badges${SMALL_THINGS}, coming closer`, true),
     `L${level} N pieces, full dress and decor, all with badges${SMALL_THINGS}${LOOKING}`,
     ...closer(level, `L${level} N pieces, full dress and decor, all with badges${SMALL_THINGS}${LOOKING}, coming closer`, true),
+    `L${level} N pieces, full dress and decor, all with badges${SMALL_THINGS}${ARRANGING}`,
+    ...closer(level, `L${level} N pieces, full dress and decor, all with badges${SMALL_THINGS}${ARRANGING}, coming closer`, true),
   ]),
   ...closer(6, `${FULLEST}, coming closer`, true),
   FULLEST,
@@ -269,7 +273,7 @@ export const SCENES = [
   'page (every frame)',
   'baseline after 30 outfits',
   'baseline after 30 decors',
-  ...['stand-in team', 'CROWD', 'worst cases', 'L0 furnished', 'L3 furnished', 'L5 furnished', 'L6 furnished', 'L0 badges', 'L3 badges', 'L5 badges', 'L6 badges', 'L5 looking', 'L6 looking', 'L5 small things', 'L6 small things', 'fullest', 'switching'].map(page => `page (${page})`),
+  ...['stand-in team', 'CROWD', 'worst cases', 'L0 furnished', 'L3 furnished', 'L5 furnished', 'L6 furnished', 'L0 badges', 'L3 badges', 'L5 badges', 'L6 badges', 'L5 looking', 'L6 looking', 'L5 arranging', 'L6 arranging', 'L5 small things', 'L6 small things', 'fullest', 'switching'].map(page => `page (${page})`),
 ];
 
 /** The office left open: the first state, those it goes through, and how often it goes round all of them before the last look. */
@@ -373,6 +377,16 @@ function lookingProblems({ name, looking, frames }) {
   return problems;
 }
 
+/**
+ * A piece is really selected: in every frame while coming closer its row in the panel says so, and from the usual place the
+ * picture has at least the triangles of the marks (`marks`) more than just before (`added`).
+ */
+function arrangingProblems({ name, arranging, frames }) {
+  if (!arranging?.id) return ['arranging: nothing selected'];
+  if (name.endsWith('coming closer')) return arranging.frames > 0 && arranging.frames === frames ? [] : [`arranging: ${arranging.id} selected in ${arranging.frames} of ${frames} frames`];
+  return arranging.marks > 0 && arranging.added >= arranging.marks ? [] : [`arranging: the marks are not in the picture: ${arranging.added} triangles more than before, they have ${arranging.marks}`];
+}
+
 /** Every scene of a report with what is wrong in it, worked out anew from the numbers in the report. */
 export function reportScenes(report, budget) {
   const scenes = [];
@@ -409,6 +423,7 @@ export function reportScenes(report, budget) {
     if (c.name.includes(', all with badges') || c.name.startsWith('L6 at its fullest, ')) problems.push(...badgeProblems(c, report.team, worst.cases));
     if (c.name.includes(SMALL_THINGS)) problems.push(...smallThingProblems(c));
     if (c.name.includes(LOOKING)) problems.push(...lookingProblems(c));
+    if (c.name.includes(ARRANGING)) problems.push(...arrangingProblems(c));
     note(c.name, problems);
     for (const place of c.places ?? []) note(`${c.name}: ${place}`, []);
   }
