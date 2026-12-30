@@ -12656,6 +12656,11 @@ components:
           type: "array"
           items:
             type: "string"
+        denied:
+          type: "array"
+          description: "Files the system did not let the program read, replace, or create beside."
+          items:
+            type: "string"
         kept:
           type: "array"
           description: "Files the user changed while it was written; they have the user's content."

@@ -251,3 +251,68 @@ fn no_temporary_file_is_made_behind_a_link() {
         }
     }
 }
+
+// L6b #5 / L6B5 (mutation 117), Part A: during live rollback of a Modify op at Phase::M1, when `old` does NOT
+// exist on disk because the target became unreadable right before `move_aside` and therefore could not be moved
+// aside, rollback resets M1 -> M0 and closes the journal cleanly as `Outcome::Busy` (not `WritebackError::Unfinished`).
+// Windows-only: on Unix, stripping file permissions (`0o000`) does not prevent `rename(2)` (which only checks parent
+// directory permissions), so the precondition "target unreadable blocks move_aside" cannot be constructed there.
+#[cfg(windows)]
+#[test]
+fn live_rollback_at_m1_closes_cleanly_as_busy_when_old_not_on_disk() {
+    let (base, data, src) = (test_dir("m117-no-old-b"), test_dir("m117-no-old-d"), test_dir("m117-no-old-s"));
+    let root = base.join("root");
+    let (s, n) = write_src(&src, "a", b"new");
+    let change = mk_modify("a.txt", write_file(&root, "a.txt", b"old"), s, n);
+    let lock: std::sync::Arc<std::sync::Mutex<Option<crate::util::Unreadable>>> = Default::default();
+    let lock_hook = lock.clone();
+    let hooks = TestHooks {
+        before_move_aside: Some(std::sync::Arc::new(move |k, target| {
+            if k == 0 {
+                *lock_hook.lock().unwrap() = Some(crate::util::Unreadable::new(target));
+            }
+        })),
+        ..Default::default()
+    };
+    let res = writer(hooks).apply(&data, &mk_req("m117a", &root, vec![change]));
+    drop(lock.lock().unwrap().take());
+    match res {
+        Ok(Outcome::Busy { busy, not_restored }) => {
+            assert_eq!(busy, vec!["a.txt"]);
+            assert!(not_restored.is_empty(), "not_restored should be empty: {not_restored:?}");
+        }
+        other => panic!("expected clean Outcome::Busy when target was never moved aside, got {other:?}"),
+    }
+    assert!(!journal::read(&data.join("m117a")).unwrap().is_open(), "journal must be closed");
+    assert_eq!(fs::read(root.join("a.txt")).unwrap(), b"old");
+}
+
+// L6b #5 / L6B5 (mutation 117), Part B: during live rollback of a Modify op at Phase::M1, when `old` DOES exist on
+// disk (moved aside before M2 could be written) and target is recreated unreadable, rollback must NOT reset M1 -> M0
+// or close the journal with an unreadable target.
+#[test]
+fn live_rollback_at_m1_keeps_journal_open_when_old_is_on_disk() {
+    let (base, data, src) = (test_dir("m117-has-old-b"), test_dir("m117-has-old-d"), test_dir("m117-has-old-s"));
+    let root = base.join("root");
+    let (s, n) = write_src(&src, "a", b"new");
+    let change = mk_modify("a.txt", write_file(&root, "a.txt", b"old"), s, n);
+    // Stop right after move_aside: `old` is on disk and journal still records `Phase::M1`.
+    writer(TestHooks { crash: Some(CrashPoint::AfterMovedAside(0)), ..Default::default() })
+        .apply(&data, &mk_req("m117b", &root, vec![change]))
+        .unwrap_err();
+    let jdir = data.join("m117b");
+    let mut journal = journal::read(&jdir).unwrap();
+    assert_eq!(journal.ops[0].phase, Phase::M1);
+    assert!(root.join(&journal.ops[0].old).exists(), "old must exist on disk");
+    let target_path = root.join("a.txt");
+    fs::write(&target_path, b"user-new").unwrap();
+    let lock = crate::util::Unreadable::new(&target_path);
+    let real_root = crate::orchestrator::git_run::realpath(&root).unwrap();
+    let mut ctx = JournalCtx { jdir: &jdir, real_root: &real_root, journal: &mut journal };
+    let mut not_restored = Vec::new();
+    plain_writer().rollback(&mut ctx, "busy", None, &mut not_restored).unwrap();
+    drop(lock);
+    assert!(not_restored.contains(&"a.txt".to_string()), "expected a.txt in not_restored: {not_restored:?}");
+    assert!(journal::read(&jdir).unwrap().is_open(), "journal must remain open");
+    assert_eq!(journal::read(&jdir).unwrap().ops[0].phase, Phase::M1, "must not reset M1 to M0 when old exists");
+}

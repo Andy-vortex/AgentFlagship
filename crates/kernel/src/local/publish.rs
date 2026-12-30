@@ -14,7 +14,7 @@ use std::sync::atomic::AtomicBool;
 
 use serde_json::{Value, json};
 
-use super::held::{CAUSES, CODE, ERROR, GONE, REST, SEEN, cause, denied, disk_error, locked_copy};
+use super::held::{CAUSES, CODE, ERROR, GONE, REST, SEEN, WHY, cause, denied, disk_error, locked_copy};
 pub(super) use super::held::{Held, Seen};
 use super::journal::{self, End, JournalState, Mark, Now, OpKind, OpStatus, Phase};
 use super::lost::INSTEAD_OF;
@@ -488,14 +488,14 @@ fn prune(place: &Place, now: i64) {
 // ---- in words ----
 
 pub(super) fn names<'a>(paths: impl IntoIterator<Item = &'a str>) -> String {
-    let all: Vec<&str> = paths.into_iter().collect();
-    let shown = all.iter().take(8).copied().collect::<Vec<_>>().join("、");
+    let all: Vec<String> = paths.into_iter().map(said::name).collect();
+    let shown = all.iter().take(8).cloned().collect::<Vec<_>>().join("、");
     if all.len() > 8 { format!("{shown} 等 {} 个文件", all.len()) } else { shown }
 }
 
 /// Every one of them: files the user has to look after themself.
 pub(super) fn every(paths: &[String]) -> String {
-    paths.join("、")
+    paths.iter().map(|p| said::name(p)).collect::<Vec<_>>().join("、")
 }
 
 fn conflict_text(reason: &ConflictReason) -> String {
@@ -504,8 +504,8 @@ fn conflict_text(reason: &ConflictReason) -> String {
         // Not that the user made it now: it may be one that the import left out, unread or too large.
         ConflictReason::AlreadyExists => "你的文件夹里已经有同名的文件，成员没有拿到它（你后来放进去的，或者导入时没有纳入）".into(),
         ConflictReason::Missing => "你已经把它删掉或改名了".into(),
-        ConflictReason::ParentMissing(dir) => format!("它所在的文件夹“{dir}”已经不在了"),
-        ConflictReason::ParentIsFile(dir) => format!("“{dir}”现在不是文件夹了"),
+        ConflictReason::ParentMissing(dir) => format!("它所在的文件夹“{}”已经不在了", said::name(dir)),
+        ConflictReason::ParentIsFile(dir) => format!("“{}”现在不是文件夹了", said::name(dir)),
         ConflictReason::ReadOnly => "它是只读的，请先去掉只读".into(),
         ConflictReason::HardLinked => "它和别处的文件是同一份（硬链接），写它会连带改到那边".into(),
     }
@@ -521,9 +521,9 @@ pub(super) fn refusal_text(path: &str, reason: &RefusalReason) -> String {
         RefusalReason::Elsewhere => AWAY.into(),
         RefusalReason::NotRegularFile => "这个位置现在不是普通文件".into(),
         RefusalReason::CaseCollision(other) if path.to_lowercase() == other.to_lowercase() => {
-            format!("和“{other}”只差大小写，在这个磁盘上会互相覆盖")
+            format!("和“{}”只差大小写，在这个磁盘上会互相覆盖", said::name(other))
         }
-        RefusalReason::CaseCollision(other) => format!("和“{other}”是同一个名字的两种写法，在这个磁盘上是同一个文件"),
+        RefusalReason::CaseCollision(other) => format!("和“{}”是同一个名字的两种写法，在这个磁盘上是同一个文件", said::name(other)),
         RefusalReason::UnsafePath => "这个文件名在这台电脑上不能用".into(),
         RefusalReason::HardLinksUnsupported { message, .. } => message.clone(),
         RefusalReason::BadMode | RefusalReason::Duplicate | RefusalReason::SourceMismatch | RefusalReason::BadRequest(_) => {
@@ -567,13 +567,23 @@ pub(super) const AGAIN: &str = "请在恢复区点“写回文件夹”再试。
 
 /// Nothing was written because of these files, which could not be read or moved.
 fn held_up(root: &Path, busy: Vec<String>, code: Option<i32>) -> Value {
-    let (denied, open, code) = denied(root, &busy, code, "处理好以后，再在恢复区点“写回文件夹”。");
-    let close = format!("“{}”正被其他程序打开，请关掉后在恢复区点“写回文件夹”。{}", every(&open), said::sentence(code));
-    if !denied.is_empty() {
-        return failed(if open.is_empty() { denied } else { format!("{denied}{close}") });
+    let (denied_msg, denied_files, open, code) = denied(root, &busy, code, "处理好以后，再在恢复区点“写回文件夹”。");
+    let open_names = every(&open);
+    let close = if cfg!(windows) && code == Some(303) {
+        format!("系统还没放开“{open_names}”，请稍后再在恢复区点“写回文件夹”。{}", said::sentence(code))
+    } else {
+        format!("“{open_names}”正被其他程序打开，请关掉后在恢复区点“写回文件夹”。{}", said::sentence(code))
+    };
+    if !denied_msg.is_empty() {
+        let mut record = failed(if open.is_empty() { denied_msg } else { format!("{denied_msg}{close}") });
+        record["denied"] = json!(denied_files.iter().take(LISTED).collect::<Vec<_>>());
+        if !open.is_empty() {
+            record["busy"] = json!(open.iter().take(LISTED).collect::<Vec<_>>());
+        }
+        return record;
     }
     let mut record = waiting("busy", format!("{AS_BEFORE}{close}"));
-    record["busy"] = json!(busy);
+    record["busy"] = json!(open.iter().take(LISTED).collect::<Vec<_>>());
     record
 }
 
@@ -594,9 +604,23 @@ pub fn shown(record: &Value) -> Value {
             out.insert("unconfirmed".into(), json!(true));
         }
         // In the words of the message.
-        for key in
-            ["rescuedFiles", "lost", "fromBackup", "leftFiles", PUT_BACK, GONE, SEEN, REST, CAUSES, ERROR, CODE, ENDED, NOTES, SET_ASIDE]
-        {
+        for key in [
+            "rescuedFiles",
+            "lost",
+            "fromBackup",
+            "leftFiles",
+            PUT_BACK,
+            GONE,
+            SEEN,
+            REST,
+            CAUSES,
+            ERROR,
+            CODE,
+            WHY,
+            ENDED,
+            NOTES,
+            SET_ASIDE,
+        ] {
             out.remove(key);
         }
     }
@@ -812,7 +836,7 @@ fn conflicts(root: &Path, id: &str, found: &[Conflict]) -> Value {
             json!({ "path": c.path, "text": conflict_text(&c.reason), "hash": now.flatten() })
         })
         .collect();
-    let lines: Vec<String> = rows.iter().take(20).map(|r| format!("- {}：{}", text(r, "path"), text(r, "text"))).collect();
+    let lines: Vec<String> = rows.iter().take(20).map(|r| format!("- {}：{}", said::name(text(r, "path")), text(r, "text"))).collect();
     let next = if all_can {
         "可以改用成员的版本（你的版本会先存一份，也能撤销），或者结束这一轮，按你现在的内容重新派工。"
     } else {
@@ -833,7 +857,7 @@ fn refusals(found: &[Refusal]) -> Value {
             if r.path.is_empty() {
                 format!("- {}", refusal_text(&r.path, &r.reason))
             } else {
-                format!("- {}：{}", r.path, refusal_text(&r.path, &r.reason))
+                format!("- {}：{}", said::name(&r.path), refusal_text(&r.path, &r.reason))
             }
         })
         .collect();
@@ -873,7 +897,7 @@ pub(super) fn half_undone(left: &[String]) -> String {
 /// `which` says what is known of the files, all of them in `left`. The run still waits for the user: until it
 /// is written or ended, a dispatch and a refresh are refused before they look at the journal (`work::busy`),
 /// so nothing here may promise that they go on with it.
-fn unfinished(id: &str, which: &str, left: &Held) -> Value {
+fn unfinished(id: &str, which: &str, left: &Held, why: &str) -> Value {
     let mut record = waiting(
         "unfinished",
         format!(
@@ -888,17 +912,18 @@ fn unfinished(id: &str, which: &str, left: &Held) -> Value {
     record[CAUSES] = json!(left.causes);
     record[ERROR] = json!(left.error);
     record[CODE] = json!(left.code);
+    record[WHY] = json!(why);
     // In place of what was said before.
     record[ENDED] = Value::Null;
     record
 }
 
 pub(super) fn unfinished_stuck(id: &str, left: &Held) -> Value {
-    unfinished(id, &left.words(), left)
+    unfinished(id, &left.words(), left, "stuck")
 }
 
 pub(super) fn unfinished_half(id: &str, left: &Held) -> Value {
-    unfinished(id, &left.half_words(), left)
+    unfinished(id, &left.half_words(), left, "half")
 }
 
 /// What the program does with a half-written run that nobody wants any more.
@@ -906,7 +931,7 @@ pub(super) const TAKE_BACK: &str = "把写进去的恢复成写回之前的内�
 
 /// Not ended because the folder is away. `given_up`: its run is over, and keeps no dispatch or refresh out.
 pub(super) fn unfinished_away(id: &str, left: &[String], given_up: bool) -> Value {
-    let mut record = unfinished(id, "", &Held { files: left.to_vec(), ..Held::default() });
+    let mut record = unfinished(id, "", &Held { files: left.to_vec(), ..Held::default() }, "away");
     let then = if given_up {
         format!("下次派工、刷新文件夹、写回、撤销或重启程序时，会先{TAKE_BACK}")
     } else {
@@ -1174,6 +1199,7 @@ pub(super) fn written(mut record: Value, later: bool) -> Value {
         record.remove(REST);
         record.remove(CAUSES);
         record.remove(ERROR);
+        record.remove(WHY);
         record.remove(ENDED);
         record.remove(SET_ASIDE);
     }

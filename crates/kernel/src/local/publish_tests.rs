@@ -341,3 +341,202 @@ fn an_error_without_a_file_is_of_the_disk_with_the_programs_data() {
     let said = disk_error(Path::new("nowhere"), &["a.txt".into()], None, full);
     assert!(said.starts_with("程序数据所在的磁盘报错：") && !said.contains("a.txt"), "{said}");
 }
+
+// L6b #1: cancelling an unfinished_half (without diskError) or unfinished_away must not blame another program.
+#[test]
+fn cancelling_half_or_away_unfinished_does_not_blame_in_use() {
+    let half_rec = unfinished_half("wb-1", &Held { files: vec!["a.txt".into()], ..Held::default() });
+    let cancelled_half = settle::cancelled(half_rec);
+    let msg_half = text_of(&cancelled_half);
+    assert!(msg_half.contains("a.txt") && msg_half.contains("可能写了一半"), "half cancelled: {msg_half}");
+    assert!(!msg_half.contains("被别的程序占用") && !msg_half.contains("请关掉正在用这些文件的程序"), "half cancelled: {msg_half}");
+
+    let away_rec = unfinished_away("wb-2", &["b.txt".into()], false);
+    let cancelled_away = settle::cancelled(away_rec);
+    let msg_away = text_of(&cancelled_away);
+    assert!(msg_away.contains(AWAY) && msg_away.contains("b.txt") && msg_away.contains("下次派工"), "away cancelled: {msg_away}");
+    assert!(!msg_away.contains("被别的程序占用") && !msg_away.contains("请关掉正在用这些文件的程序"), "away cancelled: {msg_away}");
+}
+
+// L6b #2: non-writable directory is told as permission/cannot-write (not in-use), and delete-pending uses softer wording.
+#[test]
+fn non_writable_dir_and_delete_pending_are_not_blamed_as_open_in_other_program() {
+    let root = util::test_dir("l6b-dir-denied");
+    fs::create_dir_all(root.join("sub")).unwrap();
+    fs::write(root.join("sub/a.txt"), "hello").unwrap();
+    {
+        let _lock = util::NoRight::to_add(&root.join("sub"));
+        let rec = held_up(&root, vec!["sub/a.txt".into()], None);
+        let msg = text_of(&rec);
+        assert_eq!(rec["state"], "failed", "{rec}");
+        assert!(msg.contains("没有权限") && msg.contains("新建文件") && !msg.contains("正被其他程序打开"), "{msg}");
+        assert_eq!(rec["denied"], json!(["sub/a.txt"]), "{rec}");
+        assert!(rec.get("busy").is_none(), "{rec}");
+    }
+    #[cfg(windows)]
+    {
+        let rec = held_up(&root, vec!["sub/a.txt".into()], Some(303));
+        let msg = text_of(&rec);
+        assert!(msg.contains("系统还没放开") && msg.contains("sub/a.txt") && !msg.contains("正被其他程序打开"), "{msg}");
+    }
+}
+
+// L6b #3 / L6B5: mixed denied + busy lists both, and every file the user has to deal with is named without truncation.
+#[cfg(windows)]
+#[test]
+fn mixed_denied_and_busy_names_every_file() {
+    use std::os::windows::fs::OpenOptionsExt;
+
+    let root = util::test_dir("l6b-mixed");
+    let mut denied_guards = Vec::new();
+    let mut open_handles = Vec::new();
+    let mut all = Vec::new();
+    for i in 0..10 {
+        let dname = format!("d{i:02}.txt");
+        let dpath = root.join(&dname);
+        fs::write(&dpath, "d").unwrap();
+        denied_guards.push(util::NoRight::new(&dpath));
+        all.push(dname);
+
+        let bname = format!("b{i:02}.txt");
+        let bpath = root.join(&bname);
+        fs::write(&bpath, "b").unwrap();
+        open_handles.push(fs::OpenOptions::new().read(true).share_mode(0).open(&bpath).unwrap());
+        all.push(bname);
+    }
+    let rec = held_up(&root, all, Some(32));
+    drop(open_handles);
+    drop(denied_guards);
+    let msg = text_of(&rec);
+    for i in 0..10 {
+        assert!(msg.contains(&format!("d{i:02}.txt")), "missing denied d{i:02}.txt: {msg}");
+        assert!(msg.contains(&format!("b{i:02}.txt")), "missing busy b{i:02}.txt: {msg}");
+    }
+    assert!(!msg.contains("等 10 个文件"), "must not truncate user-actionable lists: {msg}");
+    assert_eq!(rec["denied"].as_array().map(Vec::len), Some(10), "{rec}");
+    assert_eq!(rec["busy"].as_array().map(Vec::len), Some(10), "{rec}");
+}
+
+// L6B5: 5 denied + 6 busy = 11 files (> 8): every filename in both lists must appear in the message.
+#[test]
+fn five_denied_and_six_busy_names_every_file_in_both_lists() {
+    let root = util::test_dir("l6b5-mixed-11");
+    let mut denied_guards = Vec::new();
+    #[cfg(windows)]
+    let mut open_handles = Vec::new();
+    let mut all = Vec::new();
+    for i in 0..5 {
+        let dname = format!("d{i:02}.txt");
+        let dpath = root.join(&dname);
+        fs::write(&dpath, "d").unwrap();
+        denied_guards.push(util::NoRight::new(&dpath));
+        all.push(dname);
+    }
+    for i in 0..6 {
+        let bname = format!("b{i:02}.txt");
+        let bpath = root.join(&bname);
+        fs::write(&bpath, "b").unwrap();
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            open_handles.push(fs::OpenOptions::new().read(true).share_mode(0).open(&bpath).unwrap());
+        }
+        all.push(bname);
+    }
+    let rec = held_up(&root, all, Some(32));
+    #[cfg(windows)]
+    drop(open_handles);
+    drop(denied_guards);
+    let msg = text_of(&rec);
+    for i in 0..5 {
+        assert!(msg.contains(&format!("d{i:02}.txt")), "missing denied d{i:02}.txt: {msg}");
+    }
+    for i in 0..6 {
+        assert!(msg.contains(&format!("b{i:02}.txt")), "missing busy b{i:02}.txt: {msg}");
+    }
+    assert!(!msg.contains("个文件"), "must not truncate either list: {msg}");
+    assert_eq!(rec["denied"].as_array().map(Vec::len), Some(5), "{rec}");
+    assert_eq!(rec["busy"].as_array().map(Vec::len), Some(6), "{rec}");
+}
+
+// L6b #3 / L6B5 (Unix): denied long list (> 8) names every file without truncation (verified on CI).
+#[cfg(unix)]
+#[test]
+fn unix_denied_long_list_names_every_file() {
+    let root = util::test_dir("l6b-unix-denied");
+    let mut guards = Vec::new();
+    let mut all = Vec::new();
+    for i in 0..10 {
+        let name = format!("d{i:02}.txt");
+        let path = root.join(&name);
+        fs::write(&path, "d").unwrap();
+        guards.push(util::NoRight::new(&path));
+        all.push(name);
+    }
+    let rec = held_up(&root, all, None);
+    drop(guards);
+    let msg = text_of(&rec);
+    for i in 0..10 {
+        assert!(msg.contains(&format!("d{i:02}.txt")), "missing d{i:02}.txt: {msg}");
+    }
+    assert!(!msg.contains("等 10 个文件"), "must not truncate denied list: {msg}");
+    assert_eq!(rec["denied"].as_array().map(Vec::len), Some(10), "{rec}");
+}
+
+// L6b #4 (LT1): while waiting for user decision, never promise "下次派工、刷新文件夹"; keep it when given up.
+#[test]
+fn waiting_for_decision_does_not_promise_next_dispatch_or_refresh() {
+    let left = Held { files: vec!["a.txt".into()], ..Held::default() };
+    for waiting_rec in [
+        unfinished_stuck("wb-1", &left),
+        unfinished_half("wb-1", &left),
+        unfinished_away("wb-1", &["a.txt".into()], false),
+        super::super::over::unsure_write("wb-1", true, &Theirs::default(), false),
+    ] {
+        let msg = text_of(&waiting_rec);
+        assert!(!msg.contains("下次派工") && !msg.contains("刷新文件夹"), "waiting must not promise dispatch/refresh: {msg}");
+        assert!(msg.contains("恢复区"), "waiting must point to recovery panel: {msg}");
+    }
+    for given_up_rec in [
+        settle::after(json!({"id": "wb-1", "state": "writing"}), Some(&Fate::Stuck(left.clone())), true),
+        settle::after(json!({"id": "wb-1", "state": "writing"}), Some(&Fate::Broken(left.clone())), true),
+        unfinished_away("wb-1", &["a.txt".into()], true),
+        super::super::over::unsure_write("wb-1", true, &Theirs::default(), true),
+    ] {
+        let msg = text_of(&given_up_rec);
+        assert!(msg.contains("下次派工、刷新文件夹"), "given_up should keep dispatch/refresh wording: {msg}");
+    }
+}
+
+// L6b #6: weird characters (newlines, tabs, bidi overrides) in filenames are escaped in user-facing sentences.
+#[test]
+fn weird_characters_in_filenames_are_escaped_in_messages() {
+    let weird = "bad\nline\r\t\u{202e}end.txt".to_string();
+    let expected = "bad\\nline\\r\\t\\u{202e}end.txt";
+    let root = util::test_dir("l6b-weird");
+    let rec_busy = held_up(&root, vec![weird.clone()], Some(32));
+    let rec_stuck = unfinished_stuck("wb-1", &Held { files: vec![weird.clone()], ..Held::default() });
+    let theirs = Theirs { kept: vec![weird.clone()], ..Theirs::default() };
+    let msg_theirs = theirs.words("写回");
+    let rec_refusal = refusals(&[Refusal { path: weird.clone(), reason: RefusalReason::UnsafePath }]);
+    let msg_aside = super::super::over::aside_words(std::slice::from_ref(&weird));
+    let msg_disk =
+        disk_error(&root, std::slice::from_ref(&weird), Some(&weird), io::Error::from_raw_os_error(if cfg!(windows) { 1117 } else { 5 }));
+
+    for (label, msg) in [
+        ("held_up", text_of(&rec_busy)),
+        ("unfinished", text_of(&rec_stuck)),
+        ("theirs", msg_theirs.as_str()),
+        ("aside", msg_aside.as_str()),
+        ("disk_error", msg_disk.as_str()),
+    ] {
+        assert!(msg.contains(expected), "{label} missing escaped name: {msg:?}");
+        assert!(
+            !msg.contains('\n') && !msg.contains('\r') && !msg.contains('\t') && !msg.contains('\u{202e}'),
+            "{label} raw ctrl: {msg:?}"
+        );
+    }
+    let msg_ref = text_of(&rec_refusal);
+    assert!(msg_ref.contains(expected), "refusals missing escaped name: {msg_ref:?}");
+    assert!(!msg_ref.contains('\r') && !msg_ref.contains('\t') && !msg_ref.contains('\u{202e}'), "refusals raw ctrl: {msg_ref:?}");
+}

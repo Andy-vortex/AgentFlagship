@@ -13,6 +13,7 @@ use std::path::Path;
 use rusqlite::{Connection, TransactionBehavior};
 use serde_json::{Value, json};
 
+use super::held::WHY;
 use super::over::{self, SET_ASIDE, unknown_write, unsure_write};
 use super::publish::{
     AGAIN, AWAY, EARLIER, Fate, Held, Place, TAKE_BACK, Theirs, also, blocking, failed, files_of, half, onto, settle_journals, still, tell,
@@ -285,7 +286,7 @@ fn given_up_halfway(record: Value, left: &Held, held: bool) -> Value {
     } else {
         left.half_words()
     };
-    let mut record = onto(record, unfinished_stuck(&id, left));
+    let mut record = onto(record, if held { unfinished_stuck(&id, left) } else { unfinished_half(&id, left) });
     record["message"] =
         json!(format!("这一轮已经取消，写回停在了半路。{which}下次派工、刷新文件夹、写回、撤销或重启程序时，会先{TAKE_BACK}。"));
     record
@@ -309,7 +310,17 @@ pub fn cancelled(record: Value) -> Value {
                 return record;
             }
             let left = Held::of(&record);
-            let held = left.error.is_none();
+            if text(&record, WHY) == "away" {
+                let id = text(&record, "id").to_string();
+                let mut away = onto(record.clone(), unfinished_away(&id, &left.files, true));
+                away["message"] = json!(format!("这一轮已经取消。{}", text(&away, "message")));
+                return still(&Theirs::of(&record), EARLIER, away);
+            }
+            let held = match text(&record, WHY) {
+                "half" => false,
+                "stuck" => true,
+                _ => left.error.is_none(),
+            };
             still(&Theirs::of(&record), EARLIER, given_up_halfway(record, &left, held))
         }
         "stopped" => record,
