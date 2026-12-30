@@ -67,6 +67,7 @@ pub fn api(router: Router<Shared>) -> Router<Shared> {
         .route("/api/worktree-leftovers", get(worktree_leftovers::list))
         .route("/api/worktree-leftovers/inspect", post(worktree_leftovers::inspect))
         .route("/api/worktree-leftovers/remove", post(worktree_leftovers::remove))
+        .route("/api/worktree-leftovers/strike-out", post(worktree_leftovers::strike_out))
 }
 
 fn ok(value: Value) -> ApiResult<Response> {

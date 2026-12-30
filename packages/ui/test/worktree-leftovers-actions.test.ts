@@ -177,6 +177,7 @@ function makeEntry(overrides: Partial<WorktreeLeftover> = {}): WorktreeLeftover 
     underWay: false,
     quarantined: false,
     kind: 'member',
+    notRemovableHere: null,
     ...overrides,
   };
 }

@@ -23,8 +23,9 @@ export interface WorktreeLeftover {
   stillRegistered: boolean;
   stillOver: boolean;
   underWay: boolean;
-  quarantined: boolean;
+  quarantined: boolean | null;
   kind: WorktreeLeftoverKind;
+  notRemovableHere: string | null;
 }
 
 export interface WorktreeLeftovers {
@@ -66,4 +67,13 @@ export interface WorktreeLeftoverRemoveResponse {
   ok: boolean;
   rest: string | null;
   entry: WorktreeLeftover | null;
+}
+
+export interface WorktreeLeftoverStrikeOutRequest {
+  path: string;
+}
+
+export interface WorktreeLeftoverStrikeOutResponse {
+  ok: boolean;
+  rest: string | null;
 }

@@ -7,6 +7,7 @@ import type {
   WorktreeLeftovers,
   WorktreeLeftoverInspectResponse,
   WorktreeLeftoverRemoveResponse,
+  WorktreeLeftoverStrikeOutResponse,
   ApiErrorResponse,
   DeleteSessionResponse,
   DeliveryReceipt,
@@ -205,6 +206,10 @@ export const apiClient = {
     remove: (path: string, seen: string) => requestJson<WorktreeLeftoverRemoveResponse>('/api/worktree-leftovers/remove', {
       method: 'POST',
       body: JSON.stringify({ path, seen }),
+    }),
+    strikeOut: (path: string) => requestJson<WorktreeLeftoverStrikeOutResponse>('/api/worktree-leftovers/strike-out', {
+      method: 'POST',
+      body: JSON.stringify({ path }),
     }),
   },
   workbench(action?: WorkbenchAction) {
@@ -752,3 +757,7 @@ export const apiClient = {
     return requestJson<TokenEfficiencySummaryDto>(`/api/telemetry/token-efficiency${query}`);
   },
 };
+
+export function strikeOutWorktreeLeftover(path: string): Promise<WorktreeLeftoverStrikeOutResponse> {
+  return apiClient.worktreeLeftovers.strikeOut(path);
+}

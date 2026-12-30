@@ -5656,6 +5656,66 @@ paths:
                   - "WORKTREE_LEFTOVER_NOT_REMOVED"
         "500":
           $ref: "#/components/responses/InternalError"
+  "/api/worktree-leftovers/strike-out":
+    post:
+      operationId: "postApiWorktreeLeftoversStrikeOut"
+      x-kernel: "rust-only"
+      x-source: "packages/shared/src/worktree-leftovers.ts"
+      description: "Takes one entry off the member work-tree leftover list without touching any folder, project registration, or branch. The requested path is only a lookup key against the list; paths not on the list return 404 without touching disk. Runs to completion even if the client disconnects."
+      requestBody:
+        required: true
+        content:
+          "application/json":
+            schema:
+              $ref: "#/components/schemas/WorktreeLeftoverStrikeOutRequest"
+      responses:
+        "200":
+          description: "Success"
+          content:
+            "application/json":
+              schema:
+                $ref: "#/components/schemas/WorktreeLeftoverStrikeOutResponse"
+        "400":
+          description: "400 Error"
+          content:
+            "application/json":
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/ApiErrorResponse"
+                x-codes:
+                  - "WORKTREE_LEFTOVER_INVALID"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          description: "404 Error"
+          content:
+            "application/json":
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/ApiErrorResponse"
+                x-codes:
+                  - "WORKTREE_LEFTOVER_NOT_FOUND"
+        "409":
+          description: "409 Error"
+          content:
+            "application/json":
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/ApiErrorResponse"
+                  - type: "object"
+                    properties:
+                      entry:
+                        anyOf:
+                          - type: "null"
+                          - $ref: "#/components/schemas/WorktreeLeftover"
+                    required:
+                      - "entry"
+                x-codes:
+                  - "WORKTREE_LEFTOVER_NOT_STRUCK"
+        "500":
+          $ref: "#/components/responses/InternalError"
   "/api/world":
     get:
       operationId: "getApiWorld"
@@ -12857,13 +12917,21 @@ components:
         underWay:
           type: "boolean"
         quarantined:
-          type: "boolean"
+          description: "Whether the folder is on the quarantine list; null when the quarantine list could not be read."
+          anyOf:
+            - type: "null"
+            - type: "boolean"
         kind:
           type: "string"
           enum:
             - "member"
             - "candidate"
             - "stray"
+        notRemovableHere:
+          description: "Verbatim refusal message when remove would reject this entry up front (e.g. stray path or whole conversation directory); otherwise null."
+          anyOf:
+            - type: "null"
+            - type: "string"
       required:
         - "path"
         - "place"
@@ -12883,6 +12951,7 @@ components:
         - "underWay"
         - "quarantined"
         - "kind"
+        - "notRemovableHere"
     WorktreeLeftovers:
       type: "object"
       description: "Current state of the member work-tree leftover list."
@@ -13014,3 +13083,25 @@ components:
         - "ok"
         - "rest"
         - "entry"
+    WorktreeLeftoverStrikeOutRequest:
+      type: "object"
+      description: "Lookup key for POST /api/worktree-leftovers/strike-out."
+      additionalProperties: false
+      properties:
+        path:
+          type: "string"
+      required:
+        - "path"
+    WorktreeLeftoverStrikeOutResponse:
+      type: "object"
+      description: "Result of striking one leftover entry off the list."
+      properties:
+        ok:
+          type: "boolean"
+        rest:
+          anyOf:
+            - type: "null"
+            - type: "string"
+      required:
+        - "ok"
+        - "rest"

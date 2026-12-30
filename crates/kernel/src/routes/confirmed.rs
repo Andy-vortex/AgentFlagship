@@ -50,6 +50,29 @@ impl Confirmed {
     }
 }
 
+/// The user's yes to taking an entry off the leftover list without touching any folder, registration, or branch.
+/// Only the routes can make one, and it cannot be passed to deletion ([`Confirmed`]).
+#[derive(Debug, Clone)]
+pub struct ConfirmedStrikeOut {
+    at: i64,
+}
+
+impl ConfirmedStrikeOut {
+    /// The user asked to strike an entry off the leftover list just now.
+    pub(super) fn now() -> Self {
+        Self { at: now_ms() }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn in_a_test() -> Self {
+        Self::now()
+    }
+
+    pub fn at(&self) -> i64 {
+        self.at
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
