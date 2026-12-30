@@ -9,7 +9,7 @@ import { act, createElement } from 'react';
 import * as THREE from 'three';
 import type { MemberAid, OwnedItem, WorldCatalog, WorldMemberProfile } from '@agent-office/shared';
 import { mountScene } from '../fixtures/mountScene.ts';
-import { PageElement, User, openMiniPage, settle } from '../fixtures/miniPage.ts';
+import { PageElement, PageEvent, User, openMiniPage, settle } from '../fixtures/miniPage.ts';
 import { demoTeam } from '../../src/office3d/logic/demoTeam.ts';
 import { facilitySpots } from '../../src/office3d/logic/facilities.ts';
 import type { DeskGear, GearShape } from '../../src/office3d/logic/gear.ts';
@@ -420,4 +420,32 @@ test('while the kernel cannot be reached nobody in the picture is really there: 
   assert.deepEqual(away(), [true, true, true]);
   await act(async () => { useOfficeStore.setState({ wsStatus: 'connected' }); await settle(); });
   assert.deepEqual(away(), [false, false, false]);
+});
+
+test('when quality is locked by __AO_OFFICE3D_QUALITY__, automatic lower/raise/software callbacks leave it alone', async t => {
+  const { BENCH_CHANGE_EVENT } = await import('../../src/office3d/logic/demoTeam.ts');
+  window.__AO_OFFICE3D_QUALITY__ = 0;
+  t.after(() => { delete window.__AO_OFFICE3D_QUALITY__; });
+  const v = await openView(t);
+  assert.equal(v.canvas().quality.level, 0);
+  await act(async () => {
+    v.canvas().onRenderer({ software: true });
+    v.canvas().onFrameTiming(100);
+    v.canvas().onTooDear();
+    await settle();
+  });
+  assert.equal(v.canvas().quality.level, 0, 'locked at 0: software, slow frames and onTooDear must not lower it');
+  await act(async () => {
+    window.__AO_OFFICE3D_QUALITY__ = 2;
+    window.dispatchEvent(new PageEvent(BENCH_CHANGE_EVENT));
+    await settle();
+  });
+  assert.equal(v.canvas().quality.level, 2, 'BENCH_CHANGE_EVENT switches the locked level');
+  await act(async () => {
+    v.canvas().onCheap();
+    v.canvas().onTooDear();
+    v.canvas().onFrameTiming(100);
+    await settle();
+  });
+  assert.equal(v.canvas().quality.level, 2, 'locked at 2: onCheap, onTooDear and slow frames must not move it');
 });

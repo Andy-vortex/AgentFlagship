@@ -425,8 +425,12 @@ export function Office3DView({ onEditProfile }: Office3DViewProps = {}) {
     if (!qualityOverride(window, 1)) setQuality(q => nextQuality(q, ms, window.devicePixelRatio || 1));
   }, []);
 
-  const onTooDear = useCallback(() => setQuality(q => cheaperQuality(q, window.devicePixelRatio || 1)), []);
-  const onCheap = useCallback(() => setQuality(q => dearerQuality(q, best, window.devicePixelRatio || 1)), [best]);
+  const onTooDear = useCallback(() => {
+    if (!qualityOverride(window, 1)) setQuality(q => cheaperQuality(q, window.devicePixelRatio || 1));
+  }, []);
+  const onCheap = useCallback(() => {
+    if (!qualityOverride(window, 1)) setQuality(q => dearerQuality(q, best, window.devicePixelRatio || 1));
+  }, [best]);
 
   const onContextLost = useCallback(() => setBroken('lost'), []);
   const retry = useCallback(() => {

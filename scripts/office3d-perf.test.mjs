@@ -7,7 +7,7 @@ import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { FRAME_MS, PATHS, covered, facing, stepClock } from './office3d-perf-lib.mjs';
 import { settled } from '../packages/ui/src/office3d/logic/frameStats.ts';
-import { SCENES, STEADY_FRAMES, STEADY_KEYS, STEADY_MS, STEADY_RULE, cheapPicture, compareScenes, countPictures, judgeReport, quietFrames, reportScenes, sceneTimes, watchAlone, watchQuiet } from './office3d-perf-lib.mjs';
+import { SCENES, STEADY_FRAMES, STEADY_KEYS, STEADY_MS, STEADY_RULE, cheapPicture, compareScenes, countPictures, judgeReport, quietFrames, reportScenes, sceneTimes, watchAlone, watchPictureCalls, watchQuiet } from './office3d-perf-lib.mjs';
 
 const frameOf = (n, over = {}) => ({
   mainCalls: 1, shadowCalls: 2, calls: 3, mainTriangles: 4, shadowTriangles: 5, triangles: 9, points: 0, lines: 0,
@@ -280,9 +280,11 @@ function reportWithoutWays(pieces = 65) {
     alone: {
       people: 12, renderer: 'ANGLE (some card)', mainThreadShare: 0.1,
       seen: { mode: 'quiet', ms: 10000, frames: 600, pictures: 150, calls: 150 * 75 }, hidden: { mode: 'hidden', ms: 3000, frames: 180, pictures: 0, calls: 0 },
-      fullest: { mode: 'quiet', ms: 10000, frames: 600, pictures: 80, calls: 80 * 150 }, machine: { mode: 'quiet', ms: 5000, frames: 300, pictures: 75, calls: 75 * 75, pictureMs: 1.2 },
+      fullest: { mode: 'quiet', ms: 10000, frames: 600, pictures: 80, calls: 80 * 150 },
+      fullestSmall: { ms: 10000, frames: 600, pictures: 150, calls: 150 * 170, maxCalls: 172 },
+      machine: { mode: 'quiet', ms: 5000, frames: 300, pictures: 75, calls: 75 * 75, pictureMs: 1.2 },
     },
-    pages: ['left alone', 'left alone at its fullest', 'left alone on this machine', 'CROWD', 'L0 furnished', 'L3 furnished', 'L5 furnished', 'L6 furnished', 'L0 badges', 'L3 badges', 'L5 badges', 'L6 badges', 'L5 looking', 'L6 looking', 'L5 arranging', 'L6 arranging', 'L5 small things', 'L6 small things', 'fullest', 'switching', 'worst cases', 'stand-in team'].map(name => ({ name, errors: [], blocked: [] })),
+    pages: ['left alone', 'left alone at its fullest', 'left alone at its fullest, with every small thing', 'left alone on this machine', 'CROWD', 'L0 furnished', 'L3 furnished', 'L5 furnished', 'L6 furnished', 'L0 badges', 'L3 badges', 'L5 badges', 'L6 badges', 'L5 looking', 'L6 looking', 'L5 arranging', 'L6 arranging', 'L5 small things', 'L6 small things', 'fullest', 'switching', 'worst cases', 'stand-in team'].map(name => ({ name, errors: [], blocked: [] })),
   };
 }
 // Written out a second time as well: the ways, how long each takes, and how long a frame takes on them.
@@ -296,7 +298,7 @@ function goodReport(pieces) {
   const { values } = report.worst.cases[0];
   report.worst.paths = WAYS.flatMap(([path, ms]) => [16, 33, 66, 100, 250].map(frameMs => ({
     path, frameMs, values: { ...values },
-    frames: Array.from({ length: Math.ceil(ms / frameMs) + 3 }, (_, i) => ({ ...values, frame: 500 + i, now: 9000 + i * frameMs, eye: [i, 5, 5], shadowTriangles: i < 2 ? 0 : 90 })),
+    frames: Array.from({ length: Math.ceil(ms / frameMs) + 3 }, (_, i) => ({ ...values, frame: 500 + i, now: 9000 + i * frameMs, eye: [i, 5, 5], shadowTriangles: i < 2 ? 0 : 90, shadowMapSize: i < 2 ? 512 : 2048 })),
   })));
   report.pages.push({ name: 'every frame', errors: [], blocked: [] });
   return report;
@@ -325,10 +327,10 @@ test('office3d perf: any one scene left out fails and is named, whatever kind it
     assert.deepEqual(judgeReport(report, caps), gone);
     left += 1;
   }
-  assert.equal(left, 2 + 4 + 68 + 6 + 2 + 22 + 2 * (6 + 10) + 2 * (8 + 9 + 11 + 12) + 3 * (11 + 12) + 12);
+  assert.equal(left, 2 + 4 + 68 + 6 + 2 + 23 + 2 * (6 + 10) + 2 * (8 + 9 + 11 + 12) + 3 * (11 + 12) + 12);
   // The three that are no part of a list.
   assert.deepEqual(['20 people', 'baseline before unmounting', 'baseline with 20 members'].filter(name => !SCENES.includes(name)), []);
-  assert.deepEqual(judged(r => { delete r.alone; }), ['left alone', 'left alone, hidden', 'left alone at its fullest', 'left alone on this machine'].map(name => 'scene not measured: ' + name));
+  assert.deepEqual(judged(r => { delete r.alone; }), ['left alone', 'left alone, hidden', 'left alone at its fullest', 'left alone at its fullest, with every small thing', 'left alone on this machine'].map(name => 'scene not measured: ' + name));
   assert.deepEqual(judged(r => { delete r.alone.hidden; }), ['scene not measured: left alone, hidden']);
 });
 
@@ -417,7 +419,7 @@ test('office3d perf: a way of which frames are missing, of other lengths, or on 
     assert.equal(wrong(w => twice(w, true)), '');
     assert.match(wrong(w => { w.frames.forEach((f, n) => { f.now = 9000 + n * 17; }); }), new RegExp(`a frame took other than ${frameMs} ms`));
     assert.equal(wrong(w => { for (const f of w.frames) f.eye = [1, 5, 5]; }), `${name}: the camera went 0 m, so this is no way`);
-    assert.equal(wrong(w => { for (const f of w.frames) f.shadowTriangles = 90; }), path === 'home in another quality' ? `${name}: the quality did not change` : '');
+    assert.equal(wrong(w => { for (const f of w.frames) f.shadowMapSize = 2048; }), path === 'home in another quality' ? `${name}: the quality did not change` : '');
   }
 });
 
@@ -648,6 +650,29 @@ test('office3d perf: an office left alone is measured at work, costs no more tha
   assert.deepEqual(wrong(a => { a.hidden.mode = 'quiet'; }), ['left alone, hidden: 0 pictures in 3 s nobody can see (quiet)']);
 });
 
+test('office3d perf: left alone at its fullest with every small thing fails when any picture exceeds 173 draw calls', async () => {
+  const wrong = change => judged(r => change(r.alone.fullestSmall));
+  const cap = HIGHEST_IDLE.drawCallsPerPicture;
+  assert.deepEqual(wrong(s => { s.maxCalls = cap; }), []);
+  assert.deepEqual(wrong(s => { s.maxCalls = cap + 1; }), [`left alone at its fullest, with every small thing: drawCallsPerPicture ${cap + 1} > ${cap}`]);
+  for (const nothing of [{ pictures: 0 }, { calls: 0 }, { ms: 0 }, { maxCalls: undefined }]) {
+    const problems = wrong(s => Object.assign(s, nothing));
+    assert.equal(problems.length, 1);
+    assert.ok(problems[0].startsWith('left alone at its fullest, with every small thing: nothing measured: '), problems[0]);
+  }
+  const { page, tick } = fakePage();
+  page.__AO_PERF_DRAWN__ = { calls: 0, pictures: 0 };
+  page.requestAnimationFrame = (add => f => add(() => f(page.performance.now())))(page.requestAnimationFrame);
+  let got = null;
+  void sent(watchPictureCalls)(page, 100).then(r => { got = r; });
+  for (const dc of [100, 174, 170, 0, 172, 171]) {
+    if (dc > 0) { page.__AO_PERF_DRAWN__.pictures += 1; page.__AO_PERF_DRAWN__.calls += dc; }
+    tick(20);
+    await null;
+  }
+  assert.deepEqual(got, { ms: 100, frames: 5, pictures: 4, calls: 174 + 170 + 172 + 171, maxCalls: 174 });
+});
+
 const SOFTWARE = 'ANGLE (Google, Vulkan 1.3.0 (SwiftShader Device), SwiftShader driver)';
 test('office3d perf: without a graphics card an office left alone has to come to rest, with one it may', () => {
   const machine = (renderer, seen) => judged(r => { r.alone.renderer = renderer; Object.assign(r.alone.machine, seen); });
@@ -685,7 +710,7 @@ test('office3d perf: the script waits by the shared rule, judges by the budget f
     // What is pressed next, and what is measured, waits until the camera is there: at the piece, and home again; at the person, and home again.
     "async function goHome(p) {\n  await p.evaluate(`document.querySelector('[data-testid=office3d-reset-view]').click()`);\n  await cameraAt(p, 'home');\n}\n",
     "  await goHome(p);\n  await tryOut(p, item, true);\n  await cameraAt(p, 'free');\n  await goHome(p);\n}\n",
-    "    await cameraAt(p, 'person');\n    await goHome(p);\n",
+    "      document.querySelector('[data-testid=desk-tag][data-member=${TEAM_IDS[0]}]').click();\n      document.querySelector('[data-testid=office3d-reset-view]').click();\n    })()`);\n    await cameraAt(p, 'home');\n",
     "dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', shiftKey: true, bubbles: true, cancelable: true }))`);\n    await cameraAt(p, 'free');\n",
     'performance.now() < start + ms || view.dataset.cameraZone !== zone;',
     "const arrive = zone => until('the camera at ' + zone, () => view.dataset.cameraZone === zone, 8);",

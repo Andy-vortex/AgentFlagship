@@ -234,8 +234,16 @@ function FrameProbe() {
       { geometries: info.memory.geometries, textures: info.memory.textures, programs: (info.programs ?? []).length },
     );
     const [drops, folders] = [hangingIn(scene, 'ao-sweat'), hangingIn(scene, 'ao-folder')];
+    let shadowMapSize = 0;
+    for (const o of scene.children) {
+      const l = o as THREE.DirectionalLight;
+      if (l.isLight && l.castShadow && l.shadow?.map) {
+        shadowMapSize = l.shadow.map.width;
+        break;
+      }
+    }
     publishStats({
-      frame: { ...frame, small: { drops: drops.count, folders: folders.count, drawn: drops.drawn + folders.drawn }, people: runtime.people.size, frame: info.render.frame, renderer: renderer.current, at: Date.now() },
+      frame: { ...frame, shadowMapSize, small: { drops: drops.count, folders: folders.count, drawn: drops.drawn + folders.drawn }, people: runtime.people.size, frame: info.render.frame, renderer: renderer.current, at: Date.now() },
       gpuBytesEstimate: gpu.current,
     });
   });

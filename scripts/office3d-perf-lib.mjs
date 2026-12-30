@@ -149,6 +149,35 @@ export function watchAlone(page, modes, ms, never = []) {
   });
 }
 
+/**
+ * Page: what an office that never settles into `quiet` (e.g. with every small thing moving) draws in `ms` milliseconds,
+ * recording the highest draw calls of any single picture (`maxCalls`).
+ */
+export function watchPictureCalls(page, ms) {
+  return new Promise(done => {
+    const got = { ms: 0, frames: 0, pictures: 0, calls: 0, maxCalls: 0 };
+    let before = null;
+    const look = now => {
+      const { calls, pictures } = page.__AO_PERF_DRAWN__;
+      if (before) {
+        got.ms += now - before.now;
+        got.frames += 1;
+        const dp = pictures - before.pictures;
+        const dc = calls - before.calls;
+        if (dp > 0) {
+          got.pictures += dp;
+          got.calls += dc;
+          got.maxCalls = Math.max(got.maxCalls, dc / dp);
+        }
+      }
+      if (pictures > 0 || before) before = { now, calls, pictures };
+      if (got.ms >= ms) done(got);
+      else page.requestAnimationFrame(look);
+    };
+    page.requestAnimationFrame(look);
+  });
+}
+
 /** Prints when each scene starts and how long it took, also when it fails; only for reading, nothing is asserted on it. */
 export function sceneTimes(print, now = () => performance.now()) {
   const begin = now();
@@ -289,7 +318,7 @@ function pathProblems({ path, frameMs, frames, values }, budget) {
   if (!next.every(([a, b]) => Math.abs(b.now - a.now - frameMs) < 1e-3)) problems.push(`a frame took other than ${frameMs} ms`);
   const far = Math.max(...frames.map(f => between(f, frames[0])));
   if (!(far > 1)) problems.push(`the camera went ${far} m, so this is no way`);
-  if (path.endsWith('another quality') && !(most('shadowTriangles') > 0 && frames.some(f => f.shadowTriangles === 0))) problems.push('the quality did not change');
+  if (path.endsWith('another quality') && new Set(frames.map(f => f.shadowMapSize).filter(n => n > 0)).size < 2) problems.push('the quality did not change');
   return problems;
 }
 
@@ -340,8 +369,9 @@ export const SCENES = [
   'left alone',
   'left alone, hidden',
   'left alone at its fullest',
+  'left alone at its fullest, with every small thing',
   'left alone on this machine',
-  ...['left alone', 'left alone at its fullest', 'left alone on this machine', 'stand-in team', 'CROWD', 'worst cases', 'L0 furnished', 'L3 furnished', 'L5 furnished', 'L6 furnished', 'L0 badges', 'L3 badges', 'L5 badges', 'L6 badges', 'L5 looking', 'L6 looking', 'L5 arranging', 'L6 arranging', 'L5 small things', 'L6 small things', 'fullest', 'switching'].map(page => `page (${page})`),
+  ...['left alone', 'left alone at its fullest', 'left alone at its fullest, with every small thing', 'left alone on this machine', 'stand-in team', 'CROWD', 'worst cases', 'L0 furnished', 'L3 furnished', 'L5 furnished', 'L6 furnished', 'L0 badges', 'L3 badges', 'L5 badges', 'L6 badges', 'L5 looking', 'L6 looking', 'L5 arranging', 'L6 arranging', 'L5 small things', 'L6 small things', 'fullest', 'switching'].map(page => `page (${page})`),
 ];
 
 /** The office left open: the first state, those it goes through, and how often it goes round all of them before the last look. */
@@ -473,6 +503,17 @@ function aloneProblems({ mode, ms, pictures, calls }, idle) {
   return problems;
 }
 
+/**
+ * The fullest office with every small thing moving never settles into `quiet`: judged by the heaviest single picture
+ * drawn during the watch, against `idle.drawCallsPerPicture`.
+ */
+function aloneFullestSmallProblems({ ms, pictures, calls, maxCalls }, idle) {
+  if (!(pictures > 0) || !(calls > 0) || !(ms > 0) || !Number.isFinite(maxCalls)) {
+    return [`nothing measured: ${pictures} pictures and ${calls} draw calls in ${ms} ms`];
+  }
+  return maxCalls <= idle.drawCallsPerPicture ? [] : [`drawCallsPerPicture ${Number(maxCalls.toFixed(2))} > ${idle.drawCallsPerPicture}`];
+}
+
 /** On the machine as it is an office may rest, and one that draws in software has to: a picture there keeps every core busy. */
 function onThisMachine({ mode, ms, pictures }, renderer) {
   const software = /swiftshader|llvmpipe|software|basic render/i.test(renderer);
@@ -546,6 +587,7 @@ export function reportScenes(report, budget) {
 
   if (report.alone?.seen) note('left alone', aloneProblems(report.alone.seen, budget.idle));
   if (report.alone?.fullest) note('left alone at its fullest', aloneProblems(report.alone.fullest, budget.idle));
+  if (report.alone?.fullestSmall) note('left alone at its fullest, with every small thing', aloneFullestSmallProblems(report.alone.fullestSmall, budget.idle));
   if (report.alone?.machine) note('left alone on this machine', onThisMachine(report.alone.machine, report.alone.renderer));
   if (report.alone?.hidden) {
     const { mode, pictures, ms } = report.alone.hidden;

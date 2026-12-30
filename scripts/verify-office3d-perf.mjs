@@ -83,12 +83,13 @@ import { memberZoneOf } from '../packages/ui/src/office3d/logic/members.ts';
 import { createOfficePlanner, zoneBounds } from '../packages/ui/src/office3d/logic/officePlan.ts';
 import { MARKER_MODELS, isMadeModel } from '../packages/ui/src/office3d/logic/furniture.ts';
 import { CABINET_MODEL, ON_CABINET, furnitureModelOf } from '../packages/ui/src/office3d/logic/catalogArt.ts';
-import { bakeModel } from '../packages/ui/src/office3d/scene/instancing.ts';
+import { bakeModel, bakedBatch, IDENTITY, placeMatrix } from '../packages/ui/src/office3d/scene/instancing.ts';
+import { selectionMarks } from '../packages/ui/src/office3d/logic/arrangePick.ts';
 import { companyFurniture, gridPieces } from '../packages/ui/src/office3d/logic/companyFurniture.ts';
 import { placeFinder } from '../packages/ui/src/office3d/logic/placePreview.ts';
 import { mergePieces, quarterBatch, squareOf } from '../packages/ui/src/office3d/scene/placedFurniture.ts';
 import { leanGeometry } from '../packages/ui/src/office3d/scene/leanMesh.ts';
-import { madeScene } from '../packages/ui/src/office3d/scene/madeFurniture.ts';
+import { madeGeometry, madeScene } from '../packages/ui/src/office3d/scene/madeFurniture.ts';
 import { handParts, ornamentParts, wearableParts } from '../packages/ui/src/office3d/scene/accessoryShapes.ts';
 import { DEFAULT_DIR } from '../packages/ui/src/office3d/logic/cameraControl.ts';
 import { FRAME_MS, PATHS, covered, facing, stepClock } from './office3d-perf-lib.mjs';
@@ -100,13 +101,14 @@ import { farHandParts, farOrnamentParts, farWearableParts } from '../packages/ui
 import { hoodieShell } from '../packages/ui/src/office3d/scene/hoodie.ts';
 import { createFixtureWorld } from '../packages/ui/src/world/fixture.ts';
 import { decodePng } from './thumbs/png.mjs';
-import { ARRANGING, LOOKING, RESOURCE_KEYS, SMALL_THINGS, STEADY_RULE, SWITCH_ROUNDS, cheapPicture, countPictures, judgeReport, programCount, quietFrames, reportScenes, sceneTimes, watchAlone, watchQuiet } from './office3d-perf-lib.mjs';
+import { ARRANGING, LOOKING, RESOURCE_KEYS, SMALL_THINGS, STEADY_RULE, SWITCH_ROUNDS, cheapPicture, countPictures, judgeReport, programCount, quietFrames, reportScenes, sceneTimes, watchAlone, watchPictureCalls, watchQuiet } from './office3d-perf-lib.mjs';
 
 const root = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 const requireFromUi = createRequire(path.join(root, 'packages', 'ui', 'package.json'));
 const { MILESTONES } = await import(pathToFileURL(requireFromUi.resolve('@agent-office/shared/world')).href);
 const THREE = await import(pathToFileURL(path.join(path.dirname(requireFromUi.resolve('three')), 'three.module.js')).href);
 const { GLTFLoader } = await import(pathToFileURL(requireFromUi.resolve('three/examples/jsm/loaders/GLTFLoader.js')).href);
+const { mergeGeometries } = await import(pathToFileURL(requireFromUi.resolve('three/examples/jsm/utils/BufferGeometryUtils.js')).href);
 const TEAM = 20;
 /** Noon: daylight, evening lamps off, so the lights (and the programs they compile) are the same on every run. */
 const CLOCK = 720;
@@ -520,6 +522,12 @@ async function furnishedWorld(level, looks, { pieces: wanted = 0, facilities, pe
       const rows = companyFurniture(owned, catalog, placed.map(p => p.placement), plan);
       return { shown: placeFinder(rows, plan)(catalog.items.find(i => i.id === itemId)).pieces, standing: gridPieces(rows, plan, Date.now()) };
     },
+    /** Where 「布置办公室」 puts the brackets and arrow of `ownedId` in this room (logic/arrangePick.ts). */
+    async marksOf(ownedId) {
+      const { inventory: owned } = await (await world.fetch('/api/world', { method: 'GET' })).json();
+      const rows = companyFurniture(owned, catalog, placed.map(p => p.placement), plan);
+      return selectionMarks(rows.find(r => r.ownedId === ownedId), plan, Date.now());
+    },
     async fetch(url, init) {
       const answer = await world.fetch(url, init);
       if (url.split('?')[0] !== '/api/world' || init.method !== 'GET') return answer;
@@ -557,6 +565,28 @@ const sumOfTriangles = async models => {
 };
 /** The four brackets and the arrow of a place. */
 const marksTriangles = () => sumOfTriangles([...Array(4).fill(MARKER_MODELS.corner), MARKER_MODELS.arrow]);
+/** Triangles of `marks` that `SelectionMarks` (scene/ArrangePicker.tsx) actually sends from `eye` after facing.ts cuts away back faces. */
+function marksSent(marks, eye) {
+  const shapes = new Map(Object.values(MARKER_MODELS).map(m => {
+    const lean = leanGeometry(madeGeometry(m), m);
+    if (lean.index && lean.drawRange.count < lean.index.count) lean.setIndex([...lean.index.array.slice(0, lean.drawRange.count)]);
+    lean.setDrawRange(0, Infinity);
+    return [m, lean];
+  }));
+  const parts = marks.map(m => shapes.get(m.model).clone().applyMatrix4(placeMatrix(m.at.x, m.at.y, m.at.z, (m.at.rotationY * Math.PI) / 180, m.scale)));
+  const merged = mergeGeometries(parts, false);
+  for (const g of [...parts, ...shapes.values()]) g.dispose();
+  const batch = bakedBatch(merged, 1, false);
+  batch.setMatrices(IDENTITY);
+  const camera = new THREE.PerspectiveCamera();
+  camera.position.set(...eye);
+  camera.updateMatrixWorld(true);
+  const [mesh] = batch.meshes;
+  mesh.onBeforeRender(null, null, camera);
+  const count = mesh.geometry.drawRange.count / 3;
+  batch.dispose();
+  return count;
+}
 async function heaviestToLookAt() {
   const { items } = JSON.parse(readFileSync(path.join(root, 'packages/ui/test/fixtures/world-catalog.json'), 'utf8'));
   let best = null;
@@ -645,12 +675,15 @@ function cameraOf(p) {
 
 /** The one piece that is selected in 「布置办公室」, as its row says. */
 const SELECTED_PIECE = `(rows => (rows.length === 1 ? rows[0].dataset.ownedId : ''))(document.querySelectorAll('[data-testid=office3d-arrange-piece][data-active]'))`;
-/** Opens 「布置办公室」 and selects the first piece that stands; resolves to its id. */
-async function selectPiece(p) {
+/** Opens 「布置办公室」 and waits for the placed pieces list to appear. */
+const FIRST_PLACED_PIECE = `document.querySelector('[data-testid=office3d-arrange-piece][data-state=placed] .o3d-grid-item__pick')`;
+async function openArrange(p) {
   await p.evaluate(`document.querySelector('[data-testid=office3d-arrange-btn]').click()`);
-  const first = `document.querySelector('[data-testid=office3d-arrange-piece][data-state=placed] .o3d-grid-item__pick')`;
-  await waitFor('the pieces in 「布置办公室」', () => p.evaluate(`!!${first}`), 30000);
-  await p.evaluate(`${first}.click()`);
+  await waitFor('the pieces in 「布置办公室」', () => p.evaluate(`!!${FIRST_PLACED_PIECE}`), 30000);
+}
+/** Selects the first piece that stands in an already-open 「布置办公室」 panel; resolves to its id. */
+async function selectPiece(p) {
+  await p.evaluate(`${FIRST_PLACED_PIECE}.click()`);
   await waitFor('one piece selected', () => p.evaluate(`!!${SELECTED_PIECE}`), 30000);
   return p.evaluate(SELECTED_PIECE);
 }
@@ -925,7 +958,7 @@ try {
         return out;
       })()`);
       for (const { frameMs, seen: all } of seen) {
-        const frames = all.map(({ now, eye, frame, gpu }) => ({ now, eye, frame: frame.frame, people: frame.people, shadowTriangles: frame.shadowTriangles, ...measuredValues(frame, gpu) }));
+        const frames = all.map(({ now, eye, frame, gpu }) => ({ now, eye, frame: frame.frame, people: frame.people, shadowTriangles: frame.shadowTriangles, shadowMapSize: frame.shadowMapSize, ...measuredValues(frame, gpu) }));
         if (frames.some(f => f.people !== TEAM)) throw new Error(`every frame, ${way}: not everybody is there`);
         const values = Object.fromEntries(Object.keys(budget.limits).map(k => [k, Math.max(...frames.map(f => f[k]))]));
         worst.paths.push({ path: way, frameMs, values, frames });
@@ -1004,14 +1037,19 @@ try {
     if (small) await waitFor('everybody who sweats or carries', () => p.evaluate(`(s => !!s && s.drops === ${MAX_SWEATING} && s.folders === ${MAX_HANDOFFS})(window.__AO_OFFICE3D_STATS__?.frame?.small)`), 30000);
     let before = null;
     let arranging = null;
-    if (select) before = await steady(p, TEAM, `${name}: the room before`);
+    if (select) {
+      await openArrange(p);
+      before = await steady(p, TEAM, `${name}: the room before`);
+    }
     if (looking) {
       await openShopAt(p, looking);
       await lookAt(p, looking);
     }
-    if (select) arranging = { id: await selectPiece(p), marks: await marksTriangles() };
+    if (select) arranging = { id: await selectPiece(p) };
     const at = await steady(p, TEAM, name);
-    const { zone } = await cameraOf(p);
+    const cam = await cameraOf(p);
+    const { zone } = cam;
+    if (arranging) arranging.marks = marksSent(await furnished.marksOf(arranging.id), cam.eye);
     note(name, measuredValues(at.frame, at.gpu), { badges: await badgesOn(p, placed),
       ...(small ? { small: at.frame.small } : {}),
       ...(looking ? { looking: { ...looking, zone, ...await withAndWithout(p, name, looking, await furnished.placeOf(looking.id), `office3d-worst-L${level}-${shot}`) } } : {}),
@@ -1060,7 +1098,7 @@ try {
       pieces: 80, facilities: new Set(FACILITY_IDS), pets: HEAVY_PETS.map(p => p.key.replace(/\.default$/, '')),
     });
     const p = await openPage(cdp, kernel, `${CELEBRATE}${PROGRAM_PROBE}window.__AO_OFFICE3D_TEAM__=${TEAM};window.__AO_OFFICE3D_CLOCK__=${CLOCK};window.__AO_OFFICE3D_BENCH__=true;`
-      + `window.__AO_OFFICE3D_LEVEL__=6;window.__AO_OFFICE3D_FACILITIES__=true;${EVERY_SMALL_THING}`, { world: crowded, org: placed.org });
+      + `window.__AO_OFFICE3D_LEVEL__=6;window.__AO_OFFICE3D_FACILITIES__=true;window.__AO_OFFICE3D_IDLE_CLOCK__=${CROWDED_AT};`, { world: crowded, org: placed.org });
     await clickTab(p, '3d');
     const at = await steady(p, TEAM, 'L6 at its fullest');
     // Named by the pets in the picture: with one missing it is another scene than the one in the list.
@@ -1146,7 +1184,7 @@ try {
   // Twelve people, three pets and rain, and the office at its fullest, both at the low rate whatever a picture costs here
   // (__AO_OFFICE3D_QUIET__): their pictures and draw calls are the same on every machine, only fewer on a slow one. Then
   // twelve people again as the machine would have it: without a graphics card the office has to come to rest.
-  const alone = { people: 12, renderer: frame.renderer, seen: null, hidden: null, fullest: null, machine: null, mainThreadShare: null };
+  const alone = { people: 12, renderer: frame.renderer, seen: null, hidden: null, fullest: null, fullestSmall: null, machine: null, mainThreadShare: null };
   {
     const PETS_AND_RAIN = `window.__AO_OFFICE3D_TEAM__=${alone.people};window.__AO_OFFICE3D_PETS__=['orange-cat','corgi','shiba'];window.__AO_OFFICE3D_DECOR__={window:'decor.window-view.rain'};`;
     const open = async (name, init, more) => {
@@ -1181,6 +1219,15 @@ try {
       const { watch, close } = await open('left alone at its fullest', `${FORCED}window.__AO_OFFICE3D_TEAM__=${TEAM};window.__AO_OFFICE3D_LEVEL__=6;window.__AO_OFFICE3D_FACILITIES__=true;window.__AO_OFFICE3D_IDLE_CLOCK__=${CROWDED_AT};`,
         { world: crowded, org: everybodyPlaced().org });
       alone.fullest = await scene('left alone at its fullest', () => watch(['quiet'], 10000, ['rest']));
+      await close();
+    }
+    {
+      const crowded = await furnishedWorld(6, allIn({ ...worst.heaviest.near, ...HEAVY_GEAR }), {
+        pieces: 80, facilities: new Set(FACILITY_IDS), pets: HEAVY_PETS.map(p => p.key.replace(/\.default$/, '')),
+      });
+      const { p, close } = await open('left alone at its fullest, with every small thing', `${FORCED}window.__AO_OFFICE3D_TEAM__=${TEAM};window.__AO_OFFICE3D_LEVEL__=6;window.__AO_OFFICE3D_FACILITIES__=true;${EVERY_SMALL_THING}`,
+        { world: crowded, org: everybodyPlaced().org });
+      alone.fullestSmall = await scene('left alone at its fullest, with every small thing', () => p.evaluate(`(${watchPictureCalls})(window, 10000)`));
       await close();
     }
     {
@@ -1232,6 +1279,7 @@ try {
   console.log(`  left alone (caps: ${idle.picturesPerSecond} pictures and ${idle.drawCallsPerSecond} draw calls a second, ${idle.drawCallsPerPicture} in a picture):`);
   console.log(`    ${alone.people} people, 3 pets and rain: ${rate(alone.seen)}; main thread busy ${(alone.mainThreadShare * 100).toFixed(1)} % of the time${mark('left alone', 'WRONG')}`);
   console.log(`    at its fullest: ${rate(alone.fullest)}${mark('left alone at its fullest', 'WRONG')}`);
+  console.log(`    at its fullest, with every small thing: ${alone.fullestSmall.pictures} pictures, max ${alone.fullestSmall.maxCalls} draw calls in a picture, over ${(alone.fullestSmall.ms / 1000).toFixed(1)} s${mark('left alone at its fullest, with every small thing', 'WRONG')}`);
   console.log(`    hidden: ${rate(alone.hidden)}${mark('left alone, hidden', 'WRONG')}`);
   console.log(`    on this machine: ${rate(alone.machine)}; the last picture took ${alone.machine.pictureMs ?? '?'} ms${mark('left alone on this machine', 'WRONG')}`);
   if (failures.length) {
