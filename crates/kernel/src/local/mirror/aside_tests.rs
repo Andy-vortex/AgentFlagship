@@ -316,8 +316,8 @@ async fn a_list_that_did_not_come_is_not_an_empty_one() {
     put(&mirror, "草稿.txt", b"x");
     put(&user, "a.txt", b"new");
     let silent = staged::stage(staged::end("killed"), staged::asked_in(&mirror, &["status"]));
-    assert!(matches!(sync_plain(&area, &ScanOptions::v1(), &Native).await, Err(MirrorError::Git(_))));
-    assert!(matches!(clear_the_way(&area, &mirror, "HEAD", &Native, Known::Nothing).await, Err(MirrorError::Git(_))));
+    assert!(matches!(sync_plain(&area, &ScanOptions::v1(), &Native).await, Err(MirrorError::GitSilent { .. })));
+    assert!(matches!(clear_the_way(&area, &mirror, "HEAD", &Native, Known::Nothing).await, Err(MirrorError::GitSilent { .. })));
     assert_eq!(fs::read(mirror.join("草稿.txt")).unwrap(), b"x");
     drop(silent);
     sync_plain(&area, &ScanOptions::v1(), &Native).await.unwrap();

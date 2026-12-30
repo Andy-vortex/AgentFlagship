@@ -849,3 +849,40 @@ async fn without_notes_nothing_is_deleted() {
     assert!(matches!(outcome, Outcome::Held(why) if why.said == "记不下"));
     assert!(tree(&copy) == before && place.notes().moved.is_empty() && place.notes().cleared.is_empty());
 }
+
+// When Git gives no answer at all (timed out, stopped, could not start), the pre-deletion check says so and blocks
+// deletion instead of treating the copy as empty or broken.
+#[tokio::test]
+async fn a_silent_git_blocks_deletion_and_never_calls_a_copy_empty() {
+    use crate::local::mirror::MirrorError;
+    use crate::process::pretend::{End, in_dir, pretend};
+
+    let place = Place::new("git-silent");
+    let copy = place.copy(ID).await;
+    let before = tree(&copy);
+
+    for (end, expected_word) in
+        [(End::TimedOut, "git 没有及时回应"), (End::NotStarted, "git 没能正常运行"), (End::Stopped, "程序正在退出，没有等到 git 的结果")]
+    {
+        let silence = pretend(end, in_dir(&place.local(), &[]));
+        let check = place.look(ID).await;
+        assert!(kinds(&check).contains(&"unknown"), "{end:?}: {check:?}");
+        assert!(check.about().iter().all(|said| !said.contains("没有查到")), "{end:?}: {:?}", check.about());
+        let why = check.blocked().expect("silent git must block deletion");
+        assert!(why.said.contains("核对不了就不删") && why.said.contains(expected_word), "{end:?}: {why:?}");
+
+        let outcome = place.agree(ID, delete).await;
+        assert!(
+            matches!(outcome, Outcome::Held(ref held) if held.said.contains("核对不了就不删") && held.said.contains(expected_word)),
+            "{end:?}"
+        );
+        assert!(tree(&copy) == before, "{end:?}: nothing may be deleted or moved");
+        assert!(silence.hits() > 0, "{end:?}");
+    }
+
+    // Also on the `aside` path: `unmerged::tree` keeps Git's silence as `MirrorError::GitSilent`, never `MirrorError::Git`.
+    let silence = pretend(End::TimedOut, in_dir(&place.local(), &["ls-tree"]));
+    let err = unmerged::tree(&copy.join("mirror/.git"), unmerged::BASE).await.unwrap_err().into_mirror_error();
+    assert!(matches!(err, MirrorError::GitSilent { .. }), "expected GitSilent, got {err:?}");
+    assert_eq!(silence.hits(), 1);
+}

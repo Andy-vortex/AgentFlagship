@@ -108,17 +108,21 @@ pub(super) struct Check {
     pub is_rest: bool,
 }
 
-/// Something that could not be looked at: what it is, for the user, where, and what the system said.
+/// Something that could not be looked at: what it is, for the user, where, and what the system or git said.
 #[derive(Debug, Clone, PartialEq)]
 struct Blocked {
     what: &'static str,
     at: String,
     error: String,
+    git_silent: bool,
 }
 
 fn blocked(what: &'static str, at: &Path, unsure: &[Seen]) -> Vec<Blocked> {
     let full = |name: &str| if ["", "."].contains(&name) { at.to_path_buf() } else { at.join(name) };
-    unsure.iter().map(|one| Blocked { what, at: full(&one.name).to_string_lossy().into_owned(), error: one.stamp.clone() }).collect()
+    unsure
+        .iter()
+        .map(|one| Blocked { what, at: full(&one.name).to_string_lossy().into_owned(), error: one.stamp.clone(), git_silent: false })
+        .collect()
 }
 
 const FILES: &str = "这一份里的每个文件";
@@ -151,7 +155,12 @@ impl Check {
         let first = self.blocked.first()?;
         let more = if self.blocked.len() > 1 { format!("（一共 {} 处）", self.blocked.len()) } else { String::new() };
         let detail: Vec<String> = self.blocked.iter().take(50).map(|one| format!("{}: {}", one.at, one.error)).collect();
-        Some(Why::new(format!("没能核对{}，读不了 {}{more}。核对不了就不删，请先让它能读", first.what, first.at), detail.join("\n")))
+        let said = if first.git_silent {
+            format!("没能核对{}（{}）{more}。核对不了就不删，请稍后再试", first.what, first.at)
+        } else {
+            format!("没能核对{}，读不了 {}{more}。核对不了就不删，请先让它能读", first.what, first.at)
+        };
+        Some(Why::new(said, detail.join("\n")))
     }
 
     /// The sentences that go with the list.
@@ -224,9 +233,9 @@ async fn look_through(db: &Db, place: Place<'_>, project: Option<&LocalProject>,
     let (data, now) = (place.data_dir.to_path_buf(), place.now.clone());
     let is_rest = now.is_going() && matches!(blocking(move || removal::begun(&data, &now.id)).await, Ok(Ok(Some(_))));
     let (mut found, mut stuck) = (Vec::new(), Vec::new());
-    let mut no_answer = |found: &mut Vec<Found>, what: &'static str, at: &str, error: String| {
+    let no_answer = |found: &mut Vec<Found>, stuck: &mut Vec<Blocked>, what: &'static str, at: &str, error: String| {
         found.push(Found::unknown(what, error.clone()));
-        stuck.push(Blocked { what, at: at.into(), error });
+        stuck.push(Blocked { what, at: at.into(), error, git_silent: false });
     };
     let (folder, open_undos) = match project {
         Some(project) => {
@@ -237,12 +246,12 @@ async fn look_through(db: &Db, place: Place<'_>, project: Option<&LocalProject>,
                     let text = format!("有 {} 轮任务在等你决定，成果还没有写回你的文件夹：{}", seen.len(), some(&seen));
                     found.push(Found::of("undecided", text, seen));
                 }
-                Err(error) => no_answer(&mut found, UNDECIDED, "程序的数据库", error),
+                Err(error) => no_answer(&mut found, &mut stuck, UNDECIDED, "程序的数据库", error),
             }
             let open_undos = match open_undos_in(db, project).await {
                 Ok(undos) => undos,
                 Err(error) => {
-                    no_answer(&mut found, UNFINISHED_UNDO, "程序的数据库", error);
+                    no_answer(&mut found, &mut stuck, UNFINISHED_UNDO, "程序的数据库", error);
                     Vec::new()
                 }
             };
@@ -252,7 +261,7 @@ async fn look_through(db: &Db, place: Place<'_>, project: Option<&LocalProject>,
             let id = place.now.id.clone();
             match db.call(move |conn| wanted(conn, &id)).await {
                 Ok(more) => found.extend(more),
-                Err(error) => no_answer(&mut found, RECORDS, "程序的数据库", error.message),
+                Err(error) => no_answer(&mut found, &mut stuck, RECORDS, "程序的数据库", error.message),
             }
             (None, Vec::new())
         }
@@ -282,17 +291,29 @@ async fn look_through(db: &Db, place: Place<'_>, project: Option<&LocalProject>,
         let stands = blocking(move || unmerged::stands(&at)).await.unwrap_or_else(Err);
         let tree = match stands {
             Ok(()) => {
-                found.extend(unmerged::look(&mirror, watch).await);
+                let looked = unmerged::look(&mirror, watch).await;
+                found.extend(looked.found);
+                for (what, command, why) in looked.silent {
+                    stuck.push(Blocked { what, at: why.told(), error: format!("git {command}: {}", why.in_full()), git_silent: true });
+                }
                 unmerged::tree(&mirror.join(".git"), unmerged::BASE).await
             }
             Err(error) => {
                 found.push(Found::unknown("里面有没有没写回的成果（里面没有能问的 git 仓库）", error.clone()));
-                Err(error)
+                Err(unmerged::UnmergedError::Other(error))
             }
         };
         let known = tree.is_ok();
         let tree = tree.unwrap_or_else(|error| {
-            found.push(Found::unknown("主线上有哪些文件", error));
+            found.push(Found::unknown("主线上有哪些文件", error.detail()));
+            if let unmerged::UnmergedError::Silent { command, why } = error {
+                stuck.push(Blocked {
+                    what: "主线上有哪些文件",
+                    at: why.told(),
+                    error: format!("git {command}: {}", why.in_full()),
+                    git_silent: true,
+                });
+            }
             Tree::new()
         });
         let (at, main) = (mirror.clone(), tree.clone());
@@ -311,7 +332,7 @@ async fn look_through(db: &Db, place: Place<'_>, project: Option<&LocalProject>,
         if let (Some(project), Some(Whereabouts::There)) = (project, &folder) {
             match not_in_folder(&project.root_path, tree, watch).await {
                 Ok(missing) => found.extend(missing),
-                Err((at, error)) => no_answer(&mut found, OWN_FOLDER, &at, error),
+                Err((at, error)) => no_answer(&mut found, &mut stuck, OWN_FOLDER, &at, error),
             }
         }
     }

@@ -11,24 +11,71 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use super::check::{Found, some};
+use super::mirror::MirrorError;
 use super::publish::blocking;
 use super::strays::{self, Seen, Tree};
 use super::watch::Watch;
 use super::{files, journal};
-use crate::worktree;
+use crate::worktree::{self, Ended, NoAnswer};
 
 const LIMIT: Duration = Duration::from_secs(60);
 pub(super) const BASE: &str = "refs/heads/main";
 /// Git answers in the user's language otherwise, and some of the answers are taken apart here.
 const PLAIN: &[(&str, &str)] = &[("LC_ALL", "C"), ("LANGUAGE", "C")];
 
+/// Why a question put to Git about a copy got no answer. `Silent` means Git did not run to its own end
+/// (timed out, stopped, missing, could not start): the copy itself may be intact and must not be deleted
+/// without an answer. `Other` means Git ran to its own end and failed or warned, or the copy's files could
+/// not be read.
+#[derive(Debug, Clone)]
+pub(super) enum UnmergedError {
+    Silent { command: String, why: NoAnswer },
+    Other(String),
+}
+
+impl UnmergedError {
+    pub fn detail(&self) -> String {
+        match self {
+            UnmergedError::Silent { command, why } => format!("git {command}: {}", why.clone().in_full()),
+            UnmergedError::Other(text) => text.clone(),
+        }
+    }
+
+    pub fn into_mirror_error(self) -> MirrorError {
+        match self {
+            UnmergedError::Silent { command, why } => MirrorError::of_git(&command, why),
+            UnmergedError::Other(text) => MirrorError::Git(text),
+        }
+    }
+}
+
+/// What [`look`] found, together with any question Git did not answer at all (timed out, could not start, …).
+pub(super) struct Looked {
+    pub found: Vec<Found>,
+    pub silent: Vec<(&'static str, String, NoAnswer)>,
+}
+
+impl Looked {
+    fn note(&mut self, what: &'static str, error: UnmergedError) {
+        self.found.push(Found::unknown(what, error.detail()));
+        if let UnmergedError::Silent { command, why } = error {
+            self.silent.push((what, command, why));
+        }
+    }
+}
+
 /// The repository is named, as `mirror::git` does, and not even its index is refreshed. `Err`: what git said.
+#[cfg(test)]
 pub(super) async fn git(mirror: &Path, args: &[&str]) -> Result<String, String> {
+    ask(&mirror.join(".git"), args).await.map_err(|e| e.detail())
+}
+
+async fn ask_mirror(mirror: &Path, args: &[&str]) -> Result<String, UnmergedError> {
     ask(&mirror.join(".git"), args).await
 }
 
 /// The same of a work tree by its folder in `.git/worktrees`; that folder does not have to be where it was.
-async fn ask(git_dir: &Path, args: &[&str]) -> Result<String, String> {
+async fn ask(git_dir: &Path, args: &[&str]) -> Result<String, UnmergedError> {
     let named = format!("--git-dir={}", git_dir.to_string_lossy());
     let mut argv = vec!["--no-optional-locks", "--no-replace-objects", named.as_str()];
     argv.extend_from_slice(args);
@@ -37,7 +84,10 @@ async fn ask(git_dir: &Path, args: &[&str]) -> Result<String, String> {
     // Without a limit on the length: a list that is cut off would be one that says too little.
     let keep = move |bytes: &[u8]| sink.lock().unwrap_or_else(|p| p.into_inner()).extend_from_slice(bytes);
     let out = worktree::git_fed(git_dir, &argv, LIMIT, PLAIN, b"", Some(Arc::new(keep))).await;
-    out.printed_in_peace().map_err(|why| format!("git {}: {}", args[0], why.in_full()).chars().take(2000).collect::<String>())?;
+    out.printed_in_peace().map_err(|why| match why.ended {
+        Ended::Exited => UnmergedError::Other(format!("git {}: {}", args[0], why.in_full()).chars().take(2000).collect()),
+        _ => UnmergedError::Silent { command: args[0].to_string(), why },
+    })?;
     let bytes = std::mem::take(&mut *text.lock().unwrap_or_else(|p| p.into_inner()));
     Ok(String::from_utf8_lossy(&bytes).into_owned())
 }
@@ -47,11 +97,11 @@ fn lines(text: &str) -> Vec<String> {
 }
 
 /// The files of the commit `rev`.
-pub(super) async fn tree(git_dir: &Path, rev: &str) -> Result<Tree, String> {
+pub(super) async fn tree(git_dir: &Path, rev: &str) -> Result<Tree, UnmergedError> {
     let listed = ask(git_dir, &["ls-tree", "-r", "-z", rev]).await?;
     let mut tree = Tree::new();
     for entry in listed.split('\0').filter(|entry| !entry.is_empty()) {
-        let (what, name) = entry.split_once('\t').ok_or("git ls-tree: a line without a name")?;
+        let (what, name) = entry.split_once('\t').ok_or_else(|| UnmergedError::Other("git ls-tree: a line without a name".into()))?;
         if let [_, "blob", id] = what.split(' ').collect::<Vec<_>>()[..] {
             tree.insert(name.to_string(), id.to_string());
         }
@@ -60,39 +110,56 @@ pub(super) async fn tree(git_dir: &Path, rev: &str) -> Result<Tree, String> {
 }
 
 /// Everything git knows of that `main` does not have.
-pub(super) async fn look(mirror: &Path, watch: &Arc<Watch>) -> Vec<Found> {
-    let mut found = Vec::new();
-    match git(mirror, &["rev-parse", "--symbolic-full-name", "HEAD"]).await {
+pub(super) async fn look(mirror: &Path, watch: &Arc<Watch>) -> Looked {
+    let mut looked = Looked { found: Vec::new(), silent: Vec::new() };
+    match ask_mirror(mirror, &["rev-parse", "--symbolic-full-name", "HEAD"]).await {
         Ok(on) if on.trim() == BASE => {}
         // On no branch.
-        Ok(on) if on.trim() == "HEAD" => found.push(Found::new("head", "里面的 git 仓库现在停在一个单独的提交上，不在主线 main 上".into())),
-        Ok(on) => found.push(Found::new("head", format!("里面的 git 仓库现在停在 {}，不在主线 main 上", on.trim()))),
-        Err(error) => found.push(Found::unknown("里面的 git 仓库现在停在哪里", error)),
+        Ok(on) if on.trim() == "HEAD" => {
+            looked.found.push(Found::new("head", "里面的 git 仓库现在停在一个单独的提交上，不在主线 main 上".into()))
+        }
+        Ok(on) => looked.found.push(Found::new("head", format!("里面的 git 仓库现在停在 {}，不在主线 main 上", on.trim()))),
+        Err(error) => looked.note("里面的 git 仓库现在停在哪里", error),
     }
-    found.extend(refs(mirror).await.unwrap_or_else(|error| vec![Found::unknown("里面有哪些没并进主线的分支、暂存和标签", error)]));
-    found.extend(commits(mirror).await.unwrap_or_else(|error| Some(Found::unknown("里面有没有已经没有分支指着的提交", error))));
-    found.extend(loose(mirror).await.unwrap_or_else(|error| vec![Found::unknown("里面有没有没有名字指着的内容", error)]));
-    let (at, main) = (mirror.to_path_buf(), git(mirror, &["rev-parse", "--verify", BASE]).await);
-    found.extend(match main {
-        Ok(main) => blocking(move || others_commits(&at, main.trim()))
-            .await
-            .unwrap_or_else(Err)
-            .unwrap_or_else(|error| Some(Found::unknown("主线上的提交是不是都是本程序做的", error))),
-        Err(error) => Some(Found::unknown("主线上的提交是不是都是本程序做的", error)),
-    });
-    found.extend(staged(&mirror.join(".git"), "", "这一份里").await);
-    found.extend(work_trees(mirror, watch).await);
-    found
+    match refs(mirror).await {
+        Ok(more) => looked.found.extend(more),
+        Err(error) => looked.note("里面有哪些没并进主线的分支、暂存和标签", error),
+    }
+    match commits(mirror).await {
+        Ok(more) => looked.found.extend(more),
+        Err(error) => looked.note("里面有没有已经没有分支指着的提交", error),
+    }
+    match loose(mirror).await {
+        Ok(more) => looked.found.extend(more),
+        Err(error) => looked.note("里面有没有没有名字指着的内容", error),
+    }
+    let (at, main) = (mirror.to_path_buf(), ask_mirror(mirror, &["rev-parse", "--verify", BASE]).await);
+    match main {
+        Ok(main) => match blocking(move || others_commits(&at, main.trim())).await.unwrap_or_else(Err) {
+            Ok(more) => looked.found.extend(more),
+            Err(error) => looked.found.push(Found::unknown("主线上的提交是不是都是本程序做的", error)),
+        },
+        Err(error) => looked.note("主线上的提交是不是都是本程序做的", error),
+    }
+    let (staged_found, staged_silent) = staged(&mirror.join(".git"), "", "这一份里").await;
+    looked.found.extend(staged_found);
+    looked.silent.extend(staged_silent);
+    let wt = work_trees(mirror, watch).await;
+    looked.found.extend(wt.found);
+    looked.silent.extend(wt.silent);
+    looked
 }
 
 /// Branches, the stash, and every other name that leads to something `main` does not have.
-async fn refs(mirror: &Path) -> Result<Vec<Found>, String> {
+async fn refs(mirror: &Path) -> Result<Vec<Found>, UnmergedError> {
     let merged: BTreeSet<String> =
-        lines(&git(mirror, &["for-each-ref", "--format=%(refname)", &format!("--merged={BASE}")]).await?).into_iter().collect();
-    let all = git(mirror, &["for-each-ref", "--format=%(objecttype) %(objectname) %(refname)"]).await?;
+        lines(&ask_mirror(mirror, &["for-each-ref", "--format=%(refname)", &format!("--merged={BASE}")]).await?).into_iter().collect();
+    let all = ask_mirror(mirror, &["for-each-ref", "--format=%(objecttype) %(objectname) %(refname)"]).await?;
     let (mut branches, mut others, mut stash) = (Vec::new(), Vec::new(), None);
     for line in lines(&all) {
-        let [kind, id, name] = line.splitn(3, ' ').collect::<Vec<_>>()[..] else { return Err(format!("git for-each-ref: {line}")) };
+        let [kind, id, name] = line.splitn(3, ' ').collect::<Vec<_>>()[..] else {
+            return Err(UnmergedError::Other(format!("git for-each-ref: {line}")));
+        };
         // A tag with a text of its own is not on any branch, whatever it leads to.
         if name == BASE || kind == "commit" && merged.contains(name) {
             continue;
@@ -111,7 +178,7 @@ async fn refs(mirror: &Path) -> Result<Vec<Found>, String> {
         found.push(Found::of("branches", format!("有 {} 个分支上的改动没有并进主线：{}", branches.len(), some(&branches)), branches));
     }
     if let Some(top) = stash {
-        let log = git(mirror, &["rev-list", "--walk-reflogs", "refs/stash"]).await?;
+        let log = ask_mirror(mirror, &["rev-list", "--walk-reflogs", "refs/stash"]).await?;
         let mut kept: Vec<Seen> = lines(&log).into_iter().map(|id| Seen { name: id, stamp: String::new() }).collect();
         if kept.is_empty() {
             kept.push(Seen { name: top, stamp: String::new() });
@@ -126,9 +193,9 @@ async fn refs(mirror: &Path) -> Result<Vec<Found>, String> {
 }
 
 /// Commits no branch or other name leads to, but only what these were before, or the head of a work tree.
-async fn commits(mirror: &Path) -> Result<Option<Found>, String> {
-    let named: BTreeSet<String> = lines(&git(mirror, &["rev-list", "--glob=refs/*", "--not", BASE]).await?).into_iter().collect();
-    let all = lines(&git(mirror, &["rev-list", "--all", "--reflog", "--not", BASE]).await?);
+async fn commits(mirror: &Path) -> Result<Option<Found>, UnmergedError> {
+    let named: BTreeSet<String> = lines(&ask_mirror(mirror, &["rev-list", "--glob=refs/*", "--not", BASE]).await?).into_iter().collect();
+    let all = lines(&ask_mirror(mirror, &["rev-list", "--all", "--reflog", "--not", BASE]).await?);
     Ok(unnamed(all.into_iter().filter(|id| !named.contains(id)).collect(), "commits"))
 }
 
@@ -141,14 +208,14 @@ fn unnamed(ids: Vec<String>, kind: &'static str) -> Option<Found> {
 
 /// What nothing at all leads to any more. Also says whether everything the names need is there. Lists of a folder
 /// are left out: what they list is told by itself.
-async fn loose(mirror: &Path) -> Result<Vec<Found>, String> {
+async fn loose(mirror: &Path) -> Result<Vec<Found>, UnmergedError> {
     let (mut contents, mut ids) = (Vec::new(), Vec::new());
-    for line in lines(&git(mirror, &["fsck", "--unreachable", "--connectivity-only", "--no-progress"]).await?) {
+    for line in lines(&ask_mirror(mirror, &["fsck", "--unreachable", "--connectivity-only", "--no-progress"]).await?) {
         match line.strip_prefix("unreachable ").and_then(|rest| rest.split_once(' ')) {
             Some(("blob", id)) => contents.push(id.to_string()),
             Some(("tree", _)) => {}
             Some((_, id)) => ids.push(id.to_string()),
-            None => return Err(format!("git fsck: {line}")),
+            None => return Err(UnmergedError::Other(format!("git fsck: {line}"))),
         }
     }
     contents.sort();
@@ -197,25 +264,44 @@ fn others_commits(mirror: &Path, main: &str) -> Result<Option<Found>, String> {
 }
 
 /// What was added and is in no commit, by the index of `git_dir` alone: the files themselves may be long gone.
-async fn staged(git_dir: &Path, id: &str, place: &str) -> Option<Found> {
+async fn staged(git_dir: &Path, id: &str, place: &str) -> (Option<Found>, Option<(&'static str, String, NoAnswer)>) {
     let what = format!("{place}有没有 add 过、没提交的改动");
+    let what_label = if id.is_empty() {
+        "这一份里有没有 add 过、没提交的改动"
+    } else {
+        "成员的工作目录里有没有 add 过、没提交的改动"
+    };
     // Git takes a missing index for an empty one.
     match (fs::symlink_metadata(git_dir.join("index")), tree(git_dir, "HEAD").await) {
         (Ok(_), Ok(_)) => {}
-        (Err(_), Ok(tree)) if tree.is_empty() => return None,
-        (Err(error), Ok(_)) => return Some(Found::unknown(&what, format!("index: {error}"))),
-        (_, Err(error)) => return Some(Found::unknown(&what, error)),
+        (Err(_), Ok(tree)) if tree.is_empty() => return (None, None),
+        (Err(error), Ok(_)) => return (Some(Found::unknown(&what, format!("index: {error}"))), None),
+        (_, Err(error)) => {
+            let found = Found::unknown(&what, error.detail());
+            let silent = match error {
+                UnmergedError::Silent { command, why } => Some((what_label, command, why)),
+                UnmergedError::Other(_) => None,
+            };
+            return (Some(found), silent);
+        }
     }
     let listed = match ask(git_dir, &["diff-index", "--cached", "--raw", "--no-abbrev", "--no-renames", "-z", "HEAD"]).await {
         Ok(listed) => listed,
-        Err(error) => return Some(Found::unknown(&what, error)),
+        Err(error) => {
+            let found = Found::unknown(&what, error.detail());
+            let silent = match error {
+                UnmergedError::Silent { command, why } => Some((what_label, command, why)),
+                UnmergedError::Other(_) => None,
+            };
+            return (Some(found), silent);
+        }
     };
     let mut parts = listed.split('\0').filter(|part| !part.is_empty());
     let mut seen = Vec::new();
     while let Some(change) = parts.next() {
         let fields: Vec<&str> = change.split(' ').collect();
         let (Some(name), [_, _, _, to, how]) = (parts.next(), &fields[..]) else {
-            return Some(Found::unknown(&what, format!("git diff-index: {change}")));
+            return (Some(Found::unknown(&what, format!("git diff-index: {change}"))), None);
         };
         // Taken out of the index: `HEAD` still has it.
         if *how != "D" {
@@ -223,11 +309,11 @@ async fn staged(git_dir: &Path, id: &str, place: &str) -> Option<Found> {
         }
     }
     let text = format!("{place}有 {} 个文件的改动 add 过、没提交：{}", seen.len(), some(&seen));
-    (!seen.is_empty()).then(|| Found::of("staged", text, seen))
+    ((!seen.is_empty()).then(|| Found::of("staged", text, seen)), None)
 }
 
 /// The work trees of members: they belong to this repository, and nobody knows them any more without it.
-async fn work_trees(mirror: &Path, watch: &Arc<Watch>) -> Vec<Found> {
+async fn work_trees(mirror: &Path, watch: &Arc<Watch>) -> Looked {
     let at = mirror.join(".git").join("worktrees");
     let listed = blocking(move || -> std::io::Result<Vec<(String, PathBuf)>> {
         let mut dirs = super::cleanup::entries(&at)?;
@@ -236,28 +322,34 @@ async fn work_trees(mirror: &Path, watch: &Arc<Watch>) -> Vec<Found> {
     });
     let dirs = match listed.await.and_then(|listed| listed.map_err(|e| e.to_string())) {
         Ok(dirs) => dirs,
-        Err(error) => return vec![Found::unknown("还有没有成员的工作目录连着它", error)],
+        Err(error) => {
+            return Looked { found: vec![Found::unknown("还有没有成员的工作目录连着它", error)], silent: Vec::new() };
+        }
     };
-    let mut found = Vec::new();
+    let mut looked = Looked { found: Vec::new(), silent: Vec::new() };
     for (id, dir) in dirs {
-        found.extend(staged(&dir, &id, "成员的一个工作目录里").await);
+        let (staged_found, staged_silent) = staged(&dir, &id, "成员的一个工作目录里").await;
+        looked.found.extend(staged_found);
+        looked.silent.extend(staged_silent);
         match ask(&dir, &["for-each-ref", "--format=%(objectname) %(refname)", "refs/worktree", "refs/bisect", "refs/rewritten"]).await {
             Ok(own) => {
                 let seen: Vec<Seen> = lines(&own).into_iter().map(|name| Seen { name, stamp: id.clone() }).collect();
                 if !seen.is_empty() {
                     let text = format!("成员的一个工作目录有 {} 个只有它自己看得到的名字，指着一些内容", seen.len());
-                    found.push(Found::of("refs", text, seen));
+                    looked.found.push(Found::of("refs", text, seen));
                 }
             }
-            Err(error) => found.push(Found::unknown("成员的工作目录自己留了哪些名字", error)),
+            Err(error) => looked.note("成员的工作目录自己留了哪些名字", error),
         }
-        found.extend(work_tree(&id, &dir, watch).await);
+        let (wt_found, wt_silent) = work_tree(&id, &dir, watch).await;
+        looked.found.extend(wt_found);
+        looked.silent.extend(wt_silent);
     }
-    found
+    looked
 }
 
 /// The folder of one work tree, if it is still there.
-async fn work_tree(id: &str, dir: &Path, watch: &Arc<Watch>) -> Option<Found> {
+async fn work_tree(id: &str, dir: &Path, watch: &Arc<Watch>) -> (Option<Found>, Option<(&'static str, String, NoAnswer)>) {
     let (at, unclear) = (dir.to_path_buf(), "成员的一个工作目录还在不在");
     let place = blocking(move || {
         // The `.git` file of the work tree.
@@ -270,17 +362,25 @@ async fn work_tree(id: &str, dir: &Path, watch: &Arc<Watch>) -> Option<Found> {
         }
     });
     let place = match place.await.and_then(|place| place.map_err(|e: std::io::Error| e.to_string())) {
-        Ok(place) => place?,
-        Err(error) => return Some(Found::unknown(unclear, error)),
+        Ok(Some(place)) => place,
+        Ok(None) => return (None, None),
+        Err(error) => return (Some(Found::unknown(unclear, error)), None),
     };
     // No start deletes it (`orphans`).
     let after = "删了这一份以后就没人认这个工作目录了；程序自己不会删它，它会留在原来的地方";
+    let mut silent = None;
     let looked = match tree(dir, "HEAD").await {
         Ok(tree) => {
             let root = place.clone();
             watch.blocking(move |watch| strays::look(&root, &tree, watch)).await
         }
-        Err(error) => Err(error),
+        Err(error) => {
+            let detail = error.detail();
+            if let UnmergedError::Silent { command, why } = error {
+                silent = Some(("成员的工作目录里有没有没提交的东西", command, why));
+            }
+            Err(detail)
+        }
     };
     // What a link in its place leads to is somebody else's; where the member's files are, nobody can say.
     let looked = looked.and_then(|strays| if strays.is_link { Err("a link".into()) } else { Ok(strays) });
@@ -304,7 +404,7 @@ async fn work_tree(id: &str, dir: &Path, watch: &Arc<Watch>) -> Option<Found> {
         Err(_) => ("没能查清里面有没有没提交的东西，只能当作有".into(), vec![Seen { name: "?".into(), stamp: String::new() }]),
     };
     seen.push(Seen { name: id.into(), stamp: String::new() });
-    Some(Found::of("workTree", format!("还有成员的工作目录连着这一份，{said}。{after}"), seen).with(place.to_string_lossy()))
+    (Some(Found::of("workTree", format!("还有成员的工作目录连着这一份，{said}。{after}"), seen).with(place.to_string_lossy())), silent)
 }
 
 /// Whether there is a repository to ask at all.

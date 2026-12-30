@@ -169,7 +169,7 @@ impl std::error::Error for MirrorError {}
 
 impl MirrorError {
     /// Of a git `command` that did not end well. An error Git reported itself is something it said.
-    fn of_git(command: &str, why: NoAnswer) -> MirrorError {
+    pub(super) fn of_git(command: &str, why: NoAnswer) -> MirrorError {
         match why.ended {
             Ended::Exited => MirrorError::Git(format!("git {command}: {}", why.in_full())),
             _ => MirrorError::GitSilent { said: format!("git {command}: {why}"), silent: why },

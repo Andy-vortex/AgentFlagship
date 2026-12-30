@@ -126,7 +126,7 @@ pub(super) async fn clear_the_way<S: Source + ?Sized>(
     }
     let mut look = Look { area, source, placed: matches!(known, Known::Placed), trees: Vec::new() };
     for rev in [Some(commit), if let Known::From(before) = known { Some(before) } else { None }].into_iter().flatten() {
-        look.trees.push(unmerged::tree(&mirror.join(".git"), rev).await.map_err(MirrorError::Git)?);
+        look.trees.push(unmerged::tree(&mirror.join(".git"), rev).await.map_err(unmerged::UnmergedError::into_mirror_error)?);
     }
     let mut only_here = Vec::new();
     for (rel, is_dir) in there {
