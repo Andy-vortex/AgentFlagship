@@ -58,6 +58,14 @@ def wait_until(page, fits, what):
     raise AssertionError(what)
 
 
+def format_page_error(e):
+    stack = getattr(e, 'stack', None)
+    message = getattr(e, 'message', None) or str(e)
+    if stack:
+        return stack if (message and message in stack) else f'{message}\n{stack}'
+    return message
+
+
 def fixture_env(tmp):
     env = dict(HOME=tmp, TMPDIR=tmp, LANG='en_US.UTF-8', PATH='/usr/bin:/bin', GIT_CONFIG_NOSYSTEM='1')
     if os.environ.get('AF_KERNEL_BIN'):
@@ -74,7 +82,7 @@ def check_wallet_hidden(browser, url, tmp):
     page.set_default_timeout(12000)
     console, page_errors, world_answers = [], [], []
     page.on('console', lambda m: console.append((m.type, m.text, (m.location or {}).get('url', ''))))
-    page.on('pageerror', lambda e: page_errors.append(str(e)))
+    page.on('pageerror', lambda e: page_errors.append(format_page_error(e)))
     page.on('response', lambda r: world_answers.append((r.url, r.status)) if '/api/world' in r.url else None)
     page.route('**/*', route_without_world(url))
     try:
@@ -146,7 +154,7 @@ def check_profile_entries_hidden(page, out):
     world = re.compile(r'world|小世界|成员资料', re.I)
     bad = [m.text for m in page.console_messages() if m.type == 'error' and not m.text.startswith('Failed to load resource')
            and world.search(m.text + ' ' + str((m.location or {}).get('url', '')))]
-    bad += [str(e) for e in page.page_errors() if world.search(str(e))]
+    bad += [format_page_error(e) for e in page.page_errors() if world.search(str(e))]
     assert not bad, bad
     print('PASS profile: no 「改资料」 entry on the card, roster, rail or command palette without world routes', flush=True)
 
@@ -160,7 +168,7 @@ def check_looks_hidden(browser, url, tmp):
     page.set_default_timeout(12000)
     console, page_errors, held, hold = [], [], [], {'on': True}
     page.on('console', lambda m: console.append((m.type, m.text, (m.location or {}).get('url', ''))))
-    page.on('pageerror', lambda e: page_errors.append(str(e)))
+    page.on('pageerror', lambda e: page_errors.append(format_page_error(e)))
 
     def local(route):
         if not route.request.url.startswith(url):
@@ -481,7 +489,7 @@ def check_palette_world_names(browser, url, tmp, out):
     page = browser.new_page(viewport={'width': 1440, 'height': 900}, locale='zh-CN')
     page.set_default_timeout(12000)
     errors = []
-    page.on('pageerror', lambda e: errors.append(str(e)))
+    page.on('pageerror', lambda e: errors.append(format_page_error(e)))
     page.add_init_script('window.__AO_WORLD_FIXTURE__ = true;')
     page.route('**/*', lambda route: route.continue_() if route.request.url.startswith(url) else route.abort())
     try:
@@ -559,7 +567,7 @@ def check_payroll_hidden(browser, url, tmp):
     page.set_default_timeout(12000)
     console, page_errors = [], []
     page.on('console', lambda m: console.append((m.type, m.text, (m.location or {}).get('url', ''))))
-    page.on('pageerror', lambda e: page_errors.append(str(e)))
+    page.on('pageerror', lambda e: page_errors.append(format_page_error(e)))
     page.route('**/*', route_without_world(url))
     try:
         page.goto(url, wait_until='domcontentloaded'); connect(page, tmp)
@@ -594,7 +602,7 @@ def check_shop_escape_in_view(browser, url, tmp, out):
     page = browser.new_page(viewport={'width': 1440, 'height': 900}, locale='zh-CN')
     page.set_default_timeout(15000)
     errors = []
-    page.on('pageerror', lambda e: errors.append(str(e)))
+    page.on('pageerror', lambda e: errors.append(format_page_error(e)))
     page.add_init_script('window.__AO_WORLD_FIXTURE__ = true; window.__AO_OFFICE3D_TEAM__ = 3;')
     page.route('**/*', lambda route: route.continue_() if route.request.url.startswith(url) else route.abort())
     try:
@@ -643,7 +651,7 @@ def world_page(browser, url, tmp):
     page = browser.new_page(viewport={'width': 1440, 'height': 900}, locale='zh-CN')
     page.set_default_timeout(15000)
     errors = []
-    page.on('pageerror', lambda e: errors.append(str(e)))
+    page.on('pageerror', lambda e: errors.append(format_page_error(e)))
     page.add_init_script('window.__AO_WORLD_FIXTURE__ = true; window.__AO_OFFICE3D_TEAM__ = 3;')
     page.route('**/*', lambda route: route.continue_() if route.request.url.startswith(url) else route.abort())
     page.goto(url, wait_until='domcontentloaded'); connect(page, tmp)
@@ -979,7 +987,7 @@ def check_p3c_polish(browser, url, tmp, out):
         page = browser.new_page(viewport={'width': width, 'height': height}, locale='zh-CN')
         page.set_default_timeout(15000)
         errors = []
-        page.on('pageerror', lambda e: errors.append(str(e)))
+        page.on('pageerror', lambda e: errors.append(format_page_error(e)))
         page.add_init_script('window.__AO_WORLD_FIXTURE__ = true; window.__AO_OFFICE3D_TEAM__ = 3;')
         page.route('**/*', lambda route: route.continue_() if route.request.url.startswith(url) else route.abort())
         try:
@@ -1081,7 +1089,7 @@ def check_world_sound(browser, url, tmp, out):
     page = browser.new_page(viewport={'width': 1440, 'height': 900}, locale='zh-CN')
     page.set_default_timeout(15000)
     errors = []
-    page.on('pageerror', lambda e: errors.append(str(e)))
+    page.on('pageerror', lambda e: errors.append(format_page_error(e)))
     page.add_init_script("""
         window.__AO_WORLD_FIXTURE__ = true;
         window.__AO_OFFICE3D_TEAM__ = 3;
@@ -1200,7 +1208,7 @@ def check_shop_by_keyboard(browser, url, tmp, out):
     page = browser.new_page(viewport={'width': 1440, 'height': 900}, locale='zh-CN')
     page.set_default_timeout(15000)
     errors = []
-    page.on('pageerror', lambda e: errors.append(str(e)))
+    page.on('pageerror', lambda e: errors.append(format_page_error(e)))
     page.add_init_script('window.__AO_WORLD_FIXTURE__ = true; window.__AO_OFFICE3D_TEAM__ = 3;')
     page.route('**/*', lambda route: route.continue_() if route.request.url.startswith(url) else route.abort())
     try:
@@ -1282,7 +1290,7 @@ with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_
     page.set_default_timeout(12000)
     errors, patches, held, console_errors, world_calls = [], [], [], [], []
     hold = {'on': False}
-    page.on('pageerror', lambda e: errors.append(str(e)))
+    page.on('pageerror', lambda e: errors.append(format_page_error(e)))
     page.on('console', lambda m: console_errors.append((m.text, (m.location or {}).get('url', ''))) if m.type in ('error', 'warning') else None)
 
     def local(route):
