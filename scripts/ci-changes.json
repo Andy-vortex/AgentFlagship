@@ -37,6 +37,7 @@
     "rust-kernel-conformance": ["kernel", "desktop"],
     "desktop-package": ["kernel", "ui", "desktop", "release"],
     "verify-desk-browser": ["kernel", "ui"],
+    "verify-consent-browser": ["kernel", "ui"],
     "verify-world-browser": ["kernel", "ui"],
     "verify-shop-browser": ["kernel", "ui"],
     "verify-view-browser": ["kernel", "ui"],
