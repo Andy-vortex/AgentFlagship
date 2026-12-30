@@ -43,6 +43,27 @@ pub fn done_at_once(root: &Path) -> bool {
     AT_ONCE.lock().unwrap().iter().any(|r| r == root)
 }
 
+type RegisterPause = (tokio::sync::oneshot::Sender<()>, tokio::sync::oneshot::Receiver<()>);
+static AFTER_REGISTER_COMMIT: LazyLock<Mutex<HashMap<PathBuf, RegisterPause>>> = LazyLock::new(Mutex::default);
+static FAIL_REGISTER_COMMIT: LazyLock<Mutex<HashMap<PathBuf, tokio::sync::oneshot::Sender<String>>>> = LazyLock::new(Mutex::default);
+
+pub(super) async fn after_register_commit(root: &Path) {
+    let pause = AFTER_REGISTER_COMMIT.lock().unwrap().remove(root);
+    if let Some((entered, release)) = pause {
+        let _ = entered.send(());
+        let _ = release.await;
+    }
+}
+
+pub(super) fn register_commit(root: &Path, id: &str, tx: rusqlite::Transaction<'_>) -> rusqlite::Result<()> {
+    if let Some(seen) = FAIL_REGISTER_COMMIT.lock().unwrap().remove(root) {
+        let _ = seen.send(id.to_string());
+        drop(tx);
+        return Err(rusqlite::Error::ExecuteReturnedResults);
+    }
+    tx.commit()
+}
+
 const HASH: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
 
 fn put(root: &Path, rel: &str, bytes: &[u8]) -> PathBuf {
@@ -1051,4 +1072,135 @@ async fn a_folder_registered_as_the_window_closes_is_still_imported() {
             return;
         }
     }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_newly_registered_folder_is_never_shown_as_interrupted_before_import_starts() {
+    let w = world("register-no-gap").await;
+    let user = util::test_dir("local-routes-register-no-gap");
+    put(&user, "a.txt", b"a");
+    let norm = registry::normalize(&user);
+    let path = norm.to_string_lossy().into_owned();
+
+    let (entered_tx, entered_rx) = tokio::sync::oneshot::channel();
+    let (release_tx, release_rx) = tokio::sync::oneshot::channel();
+    AFTER_REGISTER_COMMIT.lock().unwrap().insert(norm, (entered_tx, release_rx));
+
+    let body = json!({ "path": user.to_string_lossy(), "consent": { "accepted": true, "textHash": HASH } });
+    let state = w.state.clone();
+    let req = tokio::spawn(async move { create(State(state), HeaderMap::new(), Body::from(body.to_string())).await });
+
+    // Wait until `register` has committed the row to SQLite and is paused right after commit.
+    entered_rx.await.expect("register did not reach post-commit pause point");
+
+    // The row is now visible in `GET /api/local-projects`: it must already be owned and never FAILED.
+    let (_, list) = w.send("GET", "/api/local-projects", Value::Null).await;
+    let row = list["projects"].as_array().unwrap().iter().find(|p| p["path"] == json!(path)).cloned().expect("committed row must appear");
+    assert_ne!(row["status"], "FAILED", "visible row must not flash FAILED: {row}");
+    assert_eq!(row["status"], "SCANNING", "visible row must be SCANNING: {row}");
+    assert!(row["problem"].is_null(), "visible row must have no problem: {row}");
+
+    // Release `register` and assert every subsequent observation until READY is never FAILED.
+    let _ = release_tx.send(());
+    let resp = req.await.unwrap().expect("create should succeed");
+    assert_eq!(resp.status(), StatusCode::ACCEPTED);
+
+    let mut idle = std::time::Instant::now();
+    loop {
+        let (_, list) = w.send("GET", "/api/local-projects", Value::Null).await;
+        let row = list["projects"].as_array().unwrap().iter().find(|p| p["path"] == json!(path)).cloned().unwrap_or(Value::Null);
+        assert_ne!(row["status"], "FAILED", "must never flash FAILED before READY: {row}");
+        if row["status"] == "READY" {
+            break;
+        }
+        if row["id"].as_str().is_some_and(|id| jobs::live(id).running.is_some()) {
+            idle = std::time::Instant::now();
+        }
+        assert!(idle.elapsed() < Duration::from_secs(30), "stuck before READY: {row}");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_failed_register_commit_leaves_no_live_turn_and_the_folder_can_be_registered_again() {
+    let mut w = world("register-commit-fail").await;
+    let user = util::test_dir("local-routes-register-commit-fail");
+    put(&user, "a.txt", b"a");
+    let norm = registry::normalize(&user);
+
+    let (id_tx, id_rx) = tokio::sync::oneshot::channel();
+    FAIL_REGISTER_COMMIT.lock().unwrap().insert(norm, id_tx);
+
+    let (status, _) = w.create(&user, Value::Null).await;
+    assert_eq!(status, 500);
+    let attempted_id = id_rx.await.expect("register did not reach commit hook");
+    assert!(jobs::live(&attempted_id).running.is_none(), "failed commit must not leave an in-memory turn");
+
+    let (_, list) = w.send("GET", "/api/local-projects", Value::Null).await;
+    assert_eq!(list["projects"], json!([]), "failed commit must not leave a DB row");
+
+    // The same folder can be registered immediately afterwards and imported to READY.
+    let project = w.import(&user, Value::Null).await;
+    assert_eq!(project["status"], "READY");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_register_claim_failure_marks_failed_with_truthful_message_and_can_retry() {
+    // 1. File lock error: `<data>/local-locks` is a plain file so `lock::project` fails with IO error.
+    let mut w = world("register-claim-lock-err").await;
+    let user = util::test_dir("local-routes-register-claim-lock-err");
+    put(&user, "a.txt", b"a");
+    let blocker = w.data.join("local-locks");
+    fs::write(&blocker, b"not a dir").unwrap();
+
+    let (status, err_body) = w.create(&user, Value::Null).await;
+    assert_eq!(status, 500, "{err_body}");
+
+    let (_, list) = w.send("GET", "/api/local-projects", Value::Null).await;
+    let projects = list["projects"].as_array().unwrap();
+    assert_eq!(projects.len(), 1);
+    let row = &projects[0];
+    let id = row["id"].as_str().unwrap().to_string();
+    assert_eq!(row["status"], "FAILED", "{row}");
+    assert!(row["progress"].is_null(), "{row}");
+    assert_eq!(row["problem"]["code"], "LOCAL_PROJECT_COPY_FAILED", "{row}");
+    assert_ne!(row["problem"]["code"], "LOCAL_PROJECT_INTERRUPTED", "{row}");
+    assert!(row["problem"]["message"].as_str().unwrap().contains("这次导入没能开始"), "{row}");
+    assert!(jobs::live(&id).running.is_none(), "no live turn should remain after claim failure");
+    // Consume the FAILED announcement broadcast when claim failed.
+    assert_eq!(w.settled(&id).await["status"], "FAILED");
+
+    // Once the lock blocker is gone, the user can retry via refresh and reach READY.
+    fs::remove_file(&blocker).unwrap();
+    assert_eq!(w.send("POST", &url(row, "/refresh"), Value::Null).await.0, 202);
+    assert_eq!(w.settled(&id).await["status"], "READY");
+
+    // 2. Program shutting down right before claim.
+    let w2 = world("register-claim-shutdown").await;
+    let user2 = util::test_dir("local-routes-register-claim-shutdown");
+    put(&user2, "b.txt", b"b");
+    let norm2 = registry::normalize(&user2);
+    let (entered_tx, entered_rx) = tokio::sync::oneshot::channel();
+    let (release_tx, release_rx) = tokio::sync::oneshot::channel();
+    AFTER_REGISTER_COMMIT.lock().unwrap().insert(norm2, (entered_tx, release_rx));
+
+    let body = json!({ "path": user2.to_string_lossy(), "consent": { "accepted": true, "textHash": HASH } });
+    let state2 = w2.state.clone();
+    let req = tokio::spawn(async move { create(State(state2), HeaderMap::new(), Body::from(body.to_string())).await });
+    entered_rx.await.expect("register did not reach pause point");
+    w2.state.orchestrator.shut_down();
+    let _ = release_tx.send(());
+
+    let err = req.await.unwrap().expect_err("register during shutdown must fail claim");
+    assert_eq!(err.code, Some("LOCAL_PROJECT_IN_USE"));
+    assert!(err.message.contains("程序正在退出"), "{}", err.message);
+
+    let (_, list2) = w2.send("GET", "/api/local-projects", Value::Null).await;
+    let row2 = &list2["projects"].as_array().unwrap()[0];
+    let id2 = row2["id"].as_str().unwrap();
+    assert_eq!(row2["status"], "FAILED", "{row2}");
+    assert!(row2["progress"].is_null(), "{row2}");
+    assert_eq!(row2["problem"]["code"], "LOCAL_PROJECT_IN_USE", "{row2}");
+    assert!(row2["problem"]["message"].as_str().unwrap().contains("程序正在退出"), "{row2}");
+    assert!(jobs::live(id2).running.is_none());
 }

@@ -253,18 +253,63 @@ async fn create(State(state): State<Shared>, headers: HeaderMap, body: Body) -> 
 
 async fn register(state: Shared, path: PathBuf, hash: String, rules: Rules) -> ApiResult<Response> {
     let data_dir = state.data_dir.clone();
-    let row = state
+    let (row, turn) = state
         .db
         .call(move |conn| {
             let tx = conn.transaction()?;
             let row = registry::register(&tx, &data_dir, &path, Consent { at: util::now_ms(), text_hash: &hash }).map_err(refused)?;
             registry::set_rules(&tx, &row.id, &rules.ignore, &rules.limits(&row.limits))?;
             let row = registry::get(&tx, &row.id)?.ok_or_else(|| ApiError::internal("registered project vanished"))?;
-            tx.commit()?;
-            Ok(row)
+            // Occupy the in-memory turn before commit so the row is never visible without an owner.
+            let turn = jobs::turn(&row.id, "SCANNING")?;
+            #[cfg(test)]
+            let committed = tests::register_commit(&row.root_path, &row.id, tx);
+            #[cfg(not(test))]
+            let committed = tx.commit();
+            if let Err(error) = committed {
+                drop(turn);
+                jobs::forget(&row.id);
+                return Err(error.into());
+            }
+            Ok((row, turn))
         })
         .await?;
-    let (turn, _) = jobs::turn(&row.id, "SCANNING")?.claim(&state, &row, None).await?;
+    #[cfg(test)]
+    tests::after_register_commit(&row.root_path).await;
+    let claimed = if state.orchestrator.shutting_down() {
+        Err((turn, ApiError::conflict("程序正在退出，这次导入没有开始，请重新打开后再导入", Some("LOCAL_PROJECT_IN_USE"))))
+    } else {
+        turn.try_claim(&state, &row, None).await
+    };
+    let (turn, _) = match claimed {
+        Ok(claimed) => claimed,
+        Err((turn, error)) => {
+            let problem = match error.code {
+                Some("LOCAL_PROJECT_IN_USE") => Problem::new("LOCAL_PROJECT_IN_USE", error.message.clone()),
+                _ => {
+                    Problem::new("LOCAL_PROJECT_COPY_FAILED", "这次导入没能开始，你的文件夹没有改动。请重试；如果总是这样，重启程序后再试")
+                }
+            };
+            let (id, stored) = (row.id.clone(), problem.stored());
+            let updated = state
+                .db
+                .call(move |conn| {
+                    registry::set_status(conn, &id, Status::Failed, &stored)?;
+                    Ok(registry::get(conn, &id)?)
+                })
+                .await;
+            turn.fail(problem);
+            match updated {
+                Ok(Some(row)) => drop(jobs::announce(&state, &row)),
+                Ok(None) => {}
+                Err(e) => {
+                    logging::error("LOCAL", "记录导入启动失败状态失败", json!({ "project": row.id, "error": e.message }));
+                    jobs::announce(&state, &row);
+                }
+            }
+            return Err(error);
+        }
+    };
     let begun = jobs::start(&state, row, turn, None);
     Ok(json_response(StatusCode::ACCEPTED, json!({ "project": begun })))
 }
