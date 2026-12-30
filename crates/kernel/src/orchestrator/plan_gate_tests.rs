@@ -244,7 +244,10 @@ async fn a_planner_that_is_stopped_while_its_usage_waits_is_still_paid() {
 async fn a_plan_that_waits_when_the_user_stops_starts_nothing() {
     let soon = std::time::Duration::from_secs(60);
     for (auto, gives_up) in [(false, false), (true, false), (true, true)] {
-        let o = Office::new("api_boss", vec![plan("codex")]).await;
+        let gate = std::sync::Arc::new(tokio::sync::Semaphore::new(0));
+        let mut reply = plan("codex");
+        reply.gate = Some(gate.clone());
+        let o = Office::new("api_boss", vec![reply]).await;
         let (data, sid) = (o.state.data_dir.clone(), o.session.clone());
         let start = move |conn: &mut rusqlite::Connection| {
             conn.busy_timeout(std::time::Duration::ZERO)?;
@@ -255,13 +258,15 @@ async fn a_plan_that_waits_when_the_user_stops_starts_nothing() {
             let all = std::fs::read_dir(data.join("late-verdicts")).into_iter().flatten().flatten();
             all.filter_map(|f| std::fs::read_to_string(f.path()).ok()).filter(|text| text.contains(kind)).count()
         };
-        // The write lock is taken as soon as the plan has its file, or its usage has.
-        let mut told = o.state.hub.tap_for_test();
+        // Take the write lock before the planner receives its answer so the plan must wait in `late-verdicts`.
         let meanwhile = async {
-            while told.recv().await.unwrap()["type"] != "MESSAGE_STREAM_DELTA" {}
+            while o.asked().is_empty() {
+                tokio::task::yield_now().await;
+            }
             let other = crate::db::open_database(&data).unwrap().conn;
             other.busy_timeout(soon).unwrap();
             other.execute_batch("BEGIN IMMEDIATE").unwrap();
+            gate.add_permits(1);
             while files(r#""kind":"plan""#) == 0 {
                 tokio::task::yield_now().await;
             }
@@ -315,6 +320,69 @@ async fn a_plan_that_waits_when_the_user_stops_starts_nothing() {
         assert_eq!(all[card]["planPayload"]["status"], "PENDING", "{what}");
         assert_eq!((runs.len(), &session.unwrap()["planStatus"]), (0, &json!("AWAITING_PLAN_APPROVAL")), "{what}");
         assert_eq!(all.iter().filter(|m| m["planPayload"].is_object()).count(), 1, "{what}");
+        o.end().await;
+    }
+}
+
+/// Without a busy database, the other two deterministic orderings also start nothing:
+/// 1) the plan is already stored before the user clicks stop (`auto = false`);
+/// 2) the stop overtakes the request before the plan is stored (`auto = true`).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_plan_and_a_stop_without_a_busy_database_start_nothing() {
+    // Ordering 1: plan commits before stop arrives.
+    {
+        let o = Office::new("api_boss", vec![plan("codex")]).await;
+        o.say(GOAL).await.unwrap();
+        let halted = super::control::stop_session(&o.state, &o.session).await.unwrap();
+        assert!(halted.stored && halted.late.is_empty(), "{halted:?}");
+        let sid = o.session.clone();
+        let read = move |conn: &mut rusqlite::Connection| {
+            Ok((
+                crate::repo::list_messages(conn, &sid)?,
+                crate::repo::get_session(conn, &sid)?,
+                crate::repo::list_managed_runs(conn, Some(&sid))?,
+            ))
+        };
+        let (all, session, runs) = o.state.db.call(read).await.unwrap();
+        let card = all.iter().position(|m| m["type"] == "PLAN_APPROVAL_CARD").unwrap();
+        let stop = all.iter().position(|m| m["content"] == "已紧急终止当前会话全部活跃执行线程。").unwrap();
+        assert!(card < stop, "{all:?}");
+        assert!(!all.iter().any(|m| m["content"].as_str().is_some_and(|c| c.contains("在你点停止之后才到"))), "{all:?}");
+        assert_eq!(all[card]["planPayload"]["status"], "PENDING");
+        assert_eq!((runs.len(), &session.unwrap()["planStatus"]), (0, &json!("IDLE")));
+        assert_eq!(all.iter().filter(|m| m["planPayload"].is_object()).count(), 1);
+        o.end().await;
+    }
+    // Ordering 2: stop overtakes an auto-start request before `propose` stores the plan.
+    {
+        let o = Office::new("api_boss", vec![plan("codex")]).await;
+        let sid = o.session.clone();
+        o.state
+            .db
+            .call(move |conn| Ok(conn.execute("UPDATE sessions SET require_plan_approval = 0 WHERE id = ?", rusqlite::params![sid])?))
+            .await
+            .unwrap();
+        let asked = super::stopping::Asked::now(&o.state, &o.session);
+        let halted = super::control::stop_session(&o.state, &o.session).await.unwrap();
+        assert!(halted.stored && halted.late.is_empty(), "{halted:?}");
+        super::stopping::on_behalf(asked, o.say(GOAL)).await.unwrap();
+        let sid = o.session.clone();
+        let read = move |conn: &mut rusqlite::Connection| {
+            Ok((
+                crate::repo::list_messages(conn, &sid)?,
+                crate::repo::get_session(conn, &sid)?,
+                crate::repo::list_managed_runs(conn, Some(&sid))?,
+            ))
+        };
+        let (all, session, runs) = o.state.db.call(read).await.unwrap();
+        let stop = all.iter().position(|m| m["content"] == "已紧急终止当前会话全部活跃执行线程。").unwrap();
+        let note =
+            all.iter().position(|m| m["content"].as_str().is_some_and(|c| c.contains("在你点停止之后才到。它不会自动执行"))).unwrap();
+        let card = all.iter().position(|m| m["type"] == "PLAN_APPROVAL_CARD").unwrap();
+        assert!(stop < note && note < card, "{all:?}");
+        assert_eq!(all[card]["planPayload"]["status"], "PENDING");
+        assert_eq!((runs.len(), &session.unwrap()["planStatus"]), (0, &json!("AWAITING_PLAN_APPROVAL")));
+        assert_eq!(all.iter().filter(|m| m["planPayload"].is_object()).count(), 1);
         o.end().await;
     }
 }
