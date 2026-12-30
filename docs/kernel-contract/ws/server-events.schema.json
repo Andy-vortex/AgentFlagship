@@ -2047,6 +2047,9 @@
         "message": {
           "type": "string"
         },
+        "digest": {
+          "type": "string"
+        },
         "agentIds": {
           "type": "array",
           "items": {

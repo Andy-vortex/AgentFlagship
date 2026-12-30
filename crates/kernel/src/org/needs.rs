@@ -4,12 +4,13 @@
 
 use rusqlite::{Connection, ErrorCode};
 
+const APP_SETTINGS_SQL: &str = "SELECT * FROM app_settings";
 /// The tables behind it, as the kernel reads them, and how the page calls each.
 const TABLES: [(&str, &str); 4] = [
     ("SELECT * FROM custom_agents ORDER BY created_at ASC", "自建成员的资料（名字、提示词这些）"),
     ("SELECT * FROM providers", "接入商的设置"),
     ("SELECT * FROM sessions ORDER BY updated_at DESC, created_at DESC", "对话列表"),
-    ("SELECT * FROM app_settings", "程序的设置"),
+    (APP_SETTINGS_SQL, "程序的设置"),
 ];
 const NAMES: &str = "自建成员的名单";
 /// Something the page needs did not come, and each of the tables reads when asked by itself.
@@ -32,6 +33,11 @@ pub fn unread(conn: &Connection) -> Option<String> {
 /// The same after the page was not to be had.
 pub fn missing(conn: &Connection) -> String {
     unread(conn).unwrap_or_else(|| UNKNOWN.into())
+}
+
+/// Checks `app_settings` by scanning the table itself (a keyed lookup can miss a damaged table page via its index).
+pub fn app_settings(conn: &Connection) -> rusqlite::Result<()> {
+    read(conn, APP_SETTINGS_SQL)
 }
 
 /// Every row to its last page: a row is only given once all of it was read.

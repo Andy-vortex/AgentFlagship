@@ -1,7 +1,7 @@
 // The organization page's draft: a copy of the saved organization the user edits, sent whole on save.
 // Pure, so node can test it. Field names and limits come from packages/shared/src/org.ts.
 import type {
-  OrgDepartmentInput, OrgDiagnostic, OrgDiagnosticCode, OrgDuties, OrgGrants, OrgMemberInput, OrgPositionInput, OrgPreset, OrgRules, OrgSnapshot,
+  OrgAcknowledge, OrgDepartmentInput, OrgDiagnostic, OrgDiagnosticCode, OrgDuties, OrgGrants, OrgMemberInput, OrgPositionInput, OrgPreset, OrgRules, OrgSnapshot,
   OrgTaskRole, PutOrgRequest,
 } from '@agent-office/shared';
 import { assignBadgeShapes, ORG_GRANT_INFO, ORG_LIMITS, ORG_NEW_POSITION_GRANTS, ORG_TASK_ROLES } from '@agent-office/shared/org';
@@ -139,7 +139,7 @@ export const isLost = (org: { positions: readonly { id: string }[] }, positionId
   positionId !== null && !org.positions.some((p) => p.id === positionId);
 
 /** The body of PUT /api/org. `enforced` is always said by the caller: an ordinary save never changes it. */
-export function requestOf(from: OrgDraft, enforced: boolean, acknowledge?: OrgDiagnosticCode[]): PutOrgRequest {
+export function requestOf(from: OrgDraft, enforced: boolean, acknowledge?: OrgAcknowledge[]): PutOrgRequest {
   const draft = settled(from);
   const payChanges = payChangesOf(from);
   return {
@@ -392,19 +392,31 @@ export function placeOf(sent: OrgDraft, path: string): Omit<DraftProblem, 'text'
 
 // ---- turning enforcement on -------------------------------------------------------------------
 
-/** Error-level findings, one per code: each needs its own tick before enforcing. */
+/** Whether an error-level finding carries the non-empty digest the kernel requires for acknowledgement. */
+export const hasFindingDigest = (d: OrgDiagnostic): boolean => typeof d.digest === 'string' && d.digest.length > 0;
+
+/**
+ * Error-level findings, one per code: each needs its own tick before enforcing.
+ * `crates/kernel/src/org/diagnose.rs` emits at most one error finding per code (aggregating multiple
+ * affected sessions, lost-position members, or clashing ids into a single entry), pinned by
+ * `org::routes_tests::diagnose_emits_at_most_one_finding_per_error_code`.
+ */
 export function findingsToAcknowledge(diagnostics: readonly OrgDiagnostic[]): OrgDiagnostic[] {
   const seen = new Set<OrgDiagnosticCode>();
   return diagnostics.filter((d) => d.severity === 'error' && !seen.has(d.code) && seen.add(d.code));
 }
 
-export function canEnforce(diagnostics: readonly OrgDiagnostic[], ticked: ReadonlySet<OrgDiagnosticCode>): boolean {
-  return findingsToAcknowledge(diagnostics).every((d) => ticked.has(d.code));
+export function canEnforce(diagnostics: readonly OrgDiagnostic[], accepted: readonly OrgAcknowledge[]): boolean {
+  return findingsToAcknowledge(diagnostics).every(
+    (d) => hasFindingDigest(d) && accepted.some((a) => a.code === d.code && a.digest === d.digest),
+  );
 }
 
-/** Whether a refusal with these findings can be answered with a yes: an error-level one is not among the codes the request accepted. */
-export function needsYes(diagnostics: readonly OrgDiagnostic[], accepted: readonly OrgDiagnosticCode[] = []): boolean {
-  return findingsToAcknowledge(diagnostics).some((d) => !accepted.includes(d.code));
+/** Whether a refusal with these findings can be answered with a yes: an error-level one is missing a digest or not among the code+digest pairs the request accepted. */
+export function needsYes(diagnostics: readonly OrgDiagnostic[], accepted: readonly OrgAcknowledge[] = []): boolean {
+  return findingsToAcknowledge(diagnostics).some(
+    (d) => !hasFindingDigest(d) || !accepted.some((a) => !!a && typeof a === 'object' && a.code === d.code && a.digest === d.digest),
+  );
 }
 
 /** How many of the fifteen limits differ from "no limit", for the position list. */

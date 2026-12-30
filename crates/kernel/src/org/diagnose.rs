@@ -3,8 +3,10 @@
 //! supervisors and on who can review. A member without a position is not restricted.
 
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 
 use crate::orchestrator::plugins::is_tool;
+use crate::util;
 
 use super::known;
 use super::model::{Draft, Grants, Member, Position, TaskRole, USER_NODE};
@@ -48,7 +50,27 @@ pub(super) fn finding(code: &str, message: String) -> Value {
     json!({ "code": code, "severity": severity, "message": message })
 }
 
+/// Stable digest of an error-level finding: its code and the sorted, deduplicated ids of the
+/// objects it involves (members, positions, sessions). No timestamps and no display text.
+pub(super) fn digest(code: &str, agents: &[&str], positions: &[&str], sessions: &[&str]) -> String {
+    fn canon<'a>(items: &[&'a str]) -> Vec<&'a str> {
+        let mut list: Vec<&'a str> = items.to_vec();
+        list.sort_unstable();
+        list.dedup();
+        list
+    }
+    let payload = json!([code, canon(agents), canon(positions), canon(sessions)]);
+    util::hex(&Sha256::digest(payload.to_string().as_bytes()))[..32].to_string()
+}
+
+fn error_finding(code: &str, message: String, agents: &[&str], positions: &[&str], sessions: &[&str]) -> Value {
+    let mut one = finding(code, message);
+    one["digest"] = json!(digest(code, agents, positions, sessions));
+    one
+}
+
 /// The codes of the error-level findings, each once.
+#[cfg(test)]
 pub fn error_codes(diagnostics: &[Value]) -> Vec<&str> {
     let mut codes: Vec<&str> = diagnostics.iter().filter(|d| d["severity"] == "error").filter_map(|d| d["code"].as_str()).collect();
     codes.dedup();
@@ -59,8 +81,9 @@ pub fn diagnose(org: &Draft, agents: &[Agent], sessions: &[Supervised]) -> Vec<V
     let ids: Vec<&str> = agents.iter().map(|a| a.id.as_str()).collect();
     let twins = known::twins_among(&ids);
     let row = |id: &str| -> Option<&Member> { known::row(&org.members, id, &twins) };
+    let position_id = |id: &str| -> Option<&str> { row(id)?.position_id.as_deref() };
     let position = |id: &str| -> Option<&Position> {
-        let held = row(id)?.position_id.as_deref()?;
+        let held = position_id(id)?;
         org.positions.iter().find(|p| p.id == held)
     };
     // A position that is not there (only after an edit by hand) allows nothing, as in `effective`.
@@ -72,9 +95,17 @@ pub fn diagnose(org: &Draft, agents: &[Agent], sessions: &[Supervised]) -> Vec<V
     let mut found = Vec::new();
 
     let present: Vec<&Agent> = agents.iter().filter(|a| a.installed).collect();
+    let present_ids: Vec<&str> = present.iter().map(|a| a.id.as_str()).collect();
+    let present_positions: Vec<&str> = present_ids.iter().filter_map(|id| position_id(id)).collect();
     let leaders: Vec<&Agent> = present.iter().filter(|a| allows(&a.id, |g| g.can_supervise)).copied().collect();
     if leaders.is_empty() {
-        found.push(finding("NO_SUPERVISOR_ELIGIBLE", "没有任何成员可以当主控，新需求会没人出方案。".into()));
+        found.push(error_finding(
+            "NO_SUPERVISOR_ELIGIBLE",
+            "没有任何成员可以当主控，新需求会没人出方案。".into(),
+            &present_ids,
+            &present_positions,
+            &[],
+        ));
     }
 
     let barred: Vec<&Supervised> = sessions.iter().filter(|s| !allows(&s.agent_id, |g| g.can_supervise)).collect();
@@ -82,9 +113,17 @@ pub fn diagnose(org: &Draft, agents: &[Agent], sessions: &[Supervised]) -> Vec<V
         let mut ids: Vec<&str> = barred.iter().map(|s| s.agent_id.as_str()).collect();
         ids.sort_unstable();
         ids.dedup();
-        let mut one = finding("CURRENT_SUPERVISOR_NOT_ELIGIBLE", format!("有 {} 个对话的主控，职位不允许当主控。", barred.len()));
+        let session_ids: Vec<&str> = barred.iter().map(|s| s.session_id.as_str()).collect();
+        let barred_positions: Vec<&str> = ids.iter().filter_map(|id| position_id(id)).collect();
+        let mut one = error_finding(
+            "CURRENT_SUPERVISOR_NOT_ELIGIBLE",
+            format!("有 {} 个对话的主控，职位不允许当主控。", barred.len()),
+            &ids,
+            &barred_positions,
+            &session_ids,
+        );
         one["agentIds"] = json!(ids);
-        one["sessionIds"] = json!(barred.iter().map(|s| s.session_id.as_str()).collect::<Vec<_>>());
+        one["sessionIds"] = json!(session_ids);
         found.push(one);
     }
 
@@ -95,7 +134,7 @@ pub fn diagnose(org: &Draft, agents: &[Agent], sessions: &[Supervised]) -> Vec<V
         } else {
             "职位允许复核的成员，现在都没法复核：需要一位能用的 API 成员，或允许 Claude 在项目里复核。否则所有任务都会停在“受阻，未合入”。"
         };
-        found.push(finding("NO_REVIEWER_PATH", message.into()));
+        found.push(error_finding("NO_REVIEWER_PATH", message.into(), &present_ids, &present_positions, &[]));
     }
 
     for (role, key, name) in [
@@ -122,11 +161,22 @@ pub fn diagnose(org: &Draft, agents: &[Agent], sessions: &[Supervised]) -> Vec<V
         let rank = |a: &Agent| position(&a.id).map_or(9, |p| p.rank);
         let highest = reviewers.iter().map(|a| rank(a)).min().unwrap_or(9);
         let is_reviewer = |a: &Agent| reviewers.iter().any(|r| r.id == a.id);
-        let mut doers = present
+        let blocked: Vec<&str> = present
             .iter()
-            .filter(|a| a.workspace && !is_reviewer(a) && !is_out(&a.id) && position(&a.id).is_none_or(|p| !p.grants.roles.is_empty()));
-        if doers.any(|a| rank(a) <= highest) {
-            found.push(finding("REVIEWER_RANK_UNSATISFIABLE", "没有一位能复核的成员职级高过所有干活的人，复核会一直受阻。".into()));
+            .filter(|a| a.workspace && !is_reviewer(a) && !is_out(&a.id) && position(&a.id).is_none_or(|p| !p.grants.roles.is_empty()))
+            .filter(|a| rank(a) <= highest)
+            .map(|a| a.id.as_str())
+            .collect();
+        if !blocked.is_empty() {
+            let involved: Vec<&str> = reviewers.iter().map(|a| a.id.as_str()).chain(blocked).collect();
+            let involved_positions: Vec<&str> = involved.iter().filter_map(|id| position_id(id)).collect();
+            found.push(error_finding(
+                "REVIEWER_RANK_UNSATISFIABLE",
+                "没有一位能复核的成员职级高过所有干活的人，复核会一直受阻。".into(),
+                &involved,
+                &involved_positions,
+                &[],
+            ));
         }
     }
 
@@ -167,7 +217,14 @@ pub fn diagnose(org: &Draft, agents: &[Agent], sessions: &[Supervised]) -> Vec<V
     let mut lost: Vec<&str> = org.members.iter().map(|m| m.agent_id.as_str()).filter(|id| is_lost(id)).collect();
     if !lost.is_empty() {
         lost.sort_unstable();
-        let mut one = finding("POSITION_LOST", "有成员的职位在组织架构里找不到了。限制生效时他们什么都不能做，请重新给他们选职位。".into());
+        let lost_positions: Vec<&str> = lost.iter().filter_map(|id| position_id(id)).collect();
+        let mut one = error_finding(
+            "POSITION_LOST",
+            "有成员的职位在组织架构里找不到了。限制生效时他们什么都不能做，请重新给他们选职位。".into(),
+            &lost,
+            &lost_positions,
+            &[],
+        );
         one["agentIds"] = json!(lost);
         found.push(one);
     }
@@ -180,7 +237,8 @@ pub fn diagnose(org: &Draft, agents: &[Agent], sessions: &[Supervised]) -> Vec<V
             told.push(format!("{}和“{id}”是不同的成员，请改“{id}”：把这位成员删掉，再重新添加一次，就会有新的编号", others.join("、")));
         }
         let message = format!("有成员的编号一样，或者只差大小写，程序分不清谁是谁，限制生效时他们什么都不能做。{}。", told.join("；"));
-        let mut one = finding("MEMBER_ID_CLASH", message);
+        let twin_positions: Vec<&str> = twins.iter().filter_map(|id| position_id(id)).collect();
+        let mut one = error_finding("MEMBER_ID_CLASH", message, &twins, &twin_positions, &[]);
         one["agentIds"] = json!(twins);
         found.push(one);
     }

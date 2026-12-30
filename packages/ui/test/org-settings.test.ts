@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url';
 import { ORG_GRANT_INFO, ORG_LIMITS, ORG_MCP_TOOLS, ORG_NEW_POSITION_GRANTS, ORG_POSITION_ID_PATTERN, ORG_TASK_ROLES } from '@agent-office/shared/org';
 import {
   addPosition, applyPreset, assignPosition, canAddPosition, canEnforce, draftAfterSave, draftOf, findingsToAcknowledge, holdersOf, isDirty, isLost, limitsChanged,
-  movePosition, newPositionId, patchDuties, patchGrants, patchPosition, placeOf, presetLosses, problemsOf, removePosition, requestOf, restrictionCount,
+  movePosition, needsYes, newPositionId, patchDuties, patchGrants, patchPosition, placeOf, presetLosses, problemsOf, removePosition, requestOf, restrictionCount,
   scopeProblem, toggleRole,
 } from '../src/components/org/orgDraft.ts';
 import { allowState, allowWords, choices, skillOptions, skillText, toggled } from '../src/components/org/allowList.ts';
@@ -41,7 +41,7 @@ test('draft: an ordinary save carries the revision and the enforcement it was gi
   assert.deepEqual(request.positions.slice(0, 2).map((p) => [p.id, p.sortOrder]), [['pos.gm', 0], ['pos.chairman', 1]]);
   assert.deepEqual(request.positions[0].duties.items, ['看总账']);
   assert.deepEqual(request.positions[0].grants.writeScope, ['src/']);
-  assert.deepEqual(requestOf(draft, true, ['NO_REVIEWER_PATH']).acknowledge, ['NO_REVIEWER_PATH']);
+  assert.deepEqual(requestOf(draft, true, [{ code: 'NO_REVIEWER_PATH', digest: 'd1' }]).acknowledge, [{ code: 'NO_REVIEWER_PATH', digest: 'd1' }]);
   assert.equal(movePosition(draft, 'pos.gm', -1), draft, 'the first cannot go up');
 });
 
@@ -231,14 +231,31 @@ test('draft: what a list holds is always there to be unticked, also a skill or t
 
 test('enforcing: every serious finding needs its own tick, warnings do not', () => {
   const findings = [
-    { code: 'NO_REVIEWER_PATH', severity: 'error', message: 'a' }, { code: 'NO_REVIEWER_PATH', severity: 'error', message: 'b' },
-    { code: 'NO_SUPERVISOR_ELIGIBLE', severity: 'error', message: 'c' }, { code: 'SUBTREE_EMPTY', severity: 'warn', message: 'd' },
+    { code: 'NO_REVIEWER_PATH', severity: 'error', message: 'a', digest: 'd1' }, { code: 'NO_REVIEWER_PATH', severity: 'error', message: 'b', digest: 'd1' },
+    { code: 'NO_SUPERVISOR_ELIGIBLE', severity: 'error', message: 'c', digest: 'd2' }, { code: 'SUBTREE_EMPTY', severity: 'warn', message: 'd' },
   ] as const;
   assert.deepEqual(findingsToAcknowledge(findings).map((d) => d.code), ['NO_REVIEWER_PATH', 'NO_SUPERVISOR_ELIGIBLE']);
-  assert.equal(canEnforce(findings, new Set()), false);
-  assert.equal(canEnforce(findings, new Set(['NO_REVIEWER_PATH'])), false);
-  assert.equal(canEnforce(findings, new Set(['NO_REVIEWER_PATH', 'NO_SUPERVISOR_ELIGIBLE'])), true);
-  assert.equal(canEnforce([findings[3]], new Set()), true);
+  assert.equal(canEnforce(findings, []), false);
+  assert.equal(canEnforce(findings, [{ code: 'NO_REVIEWER_PATH', digest: 'd1' }]), false);
+  assert.equal(canEnforce(findings, [{ code: 'NO_REVIEWER_PATH', digest: 'wrong' }, { code: 'NO_SUPERVISOR_ELIGIBLE', digest: 'd2' }]), false);
+  assert.equal(canEnforce(findings, [{ code: 'NO_REVIEWER_PATH', digest: 'd1' }, { code: 'NO_SUPERVISOR_ELIGIBLE', digest: 'd2' }]), true);
+  assert.equal(canEnforce([findings[3]], []), true);
+});
+
+test('enforcing: needsYes requires matching code and digest', () => {
+  const d2 = { code: 'CURRENT_SUPERVISOR_NOT_ELIGIBLE', severity: 'error', message: 'a', digest: 'd2' } as never;
+  assert.equal(needsYes([d2], ['CURRENT_SUPERVISOR_NOT_ELIGIBLE' as never]), true, 'code only without digest still needs yes');
+  assert.equal(needsYes([d2], [{ code: 'CURRENT_SUPERVISOR_NOT_ELIGIBLE', digest: 'd1' } as never]), true, 'same code with different digest still needs yes');
+  assert.equal(needsYes([d2], [{ code: 'CURRENT_SUPERVISOR_NOT_ELIGIBLE', digest: 'd2' } as never]), false, 'same code and same digest is accepted');
+});
+
+test('enforcing: an error finding without a digest cannot be confirmed', () => {
+  const missing = { code: 'NO_REVIEWER_PATH', severity: 'error', message: 'x' } as const;
+  const blank = { code: 'NO_REVIEWER_PATH', severity: 'error', message: 'x', digest: '' } as const;
+  for (const finding of [missing, blank]) {
+    assert.equal(canEnforce([finding], [{ code: 'NO_REVIEWER_PATH', digest: '' }]), false, 'canEnforce refuses missing digest');
+    assert.equal(needsYes([finding], [{ code: 'NO_REVIEWER_PATH', digest: '' }]), true, 'needsYes refuses missing digest');
+  }
 });
 
 test('wording: honest about what is not in effect, who approves and who splits work', () => {

@@ -206,7 +206,10 @@ describe('the organization', { skip }, () => {
   it('cannot be enforced while no position is applied, whatever the request acknowledges', async t => {
     const w = await open(t);
     const before = await get(w.kernel);
-    const acknowledge = ['NO_SUPERVISOR_ELIGIBLE', 'CURRENT_SUPERVISOR_NOT_ELIGIBLE', 'NO_REVIEWER_PATH', 'REVIEWER_RANK_UNSATISFIABLE'];
+    const acknowledge = before.diagnostics
+      .filter((d: any) => d.severity === 'error')
+      .map((d: any) => ({ code: d.code, digest: d.digest }));
+    assert.ok(acknowledge.every((a: any) => typeof a.digest === 'string' && a.digest.length > 0), JSON.stringify(before.diagnostics));
     const answer = await put(w.kernel, { ...requestOf(before), enforced: true, acknowledge });
     assert.deepEqual([answer.status, answer.body.code], [409, 'ORG_NOT_READY']);
     assert.deepEqual(answer.body.diagnostics, before.diagnostics);

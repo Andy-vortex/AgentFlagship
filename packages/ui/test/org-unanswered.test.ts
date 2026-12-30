@@ -8,7 +8,7 @@ import { after, afterEach, test } from 'node:test';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import React from 'react';
 import type { OrgCheckResponse, OrgDiagnostic, OrgImportChange, OrgSnapshot } from '@agent-office/shared';
-import { PageEvent, User, openMiniPage, settle, type PageElement } from './fixtures/miniPage.ts';
+import { PageElement, PageEvent, User, openMiniPage, settle } from './fixtures/miniPage.ts';
 import { VERSION_LIMIT_MS } from '../src/api/session.ts';
 import { contentsOf, importedPart, isImported, storedPart } from '../src/org/contents.ts';
 import { draftOf, patchPosition, requestOf } from '../src/components/org/orgDraft.ts';
@@ -20,11 +20,45 @@ const vite = await createServer({
   server: { middlewareMode: true, hmr: false, watch: null }, optimizeDeps: { noDiscovery: true, include: [] },
 });
 const { window, document } = openMiniPage();
+const proto = PageElement.prototype;
+let clock = 1000;
+const frames: (() => void)[] = [];
+performance.now = () => clock;
 Object.assign(window, { setInterval, clearInterval, setTimeout, clearTimeout });
+Object.assign(globalThis, {
+  requestAnimationFrame: (run: () => void) => frames.push(run),
+  cancelAnimationFrame() {},
+});
 Object.assign(document.documentElement, { dataset: {}, classList: { toggle() {} } });
 class Observer { observe() {} unobserve() {} disconnect() {} }
 Object.assign(globalThis, { ResizeObserver: Observer, MutationObserver: Observer });
+const box = (left: number, top: number, width: number, height: number) =>
+  ({ x: left, y: top, left, top, width, height, right: left + width, bottom: top + height });
+function boxOf(el: PageElement) {
+  if (el.getAttribute('data-testid') === 'org-enforce-confirm') return box(300, 300, 100, 30);
+  if (el.hasAttribute('data-focus-place')) return box(0, 0, 500, 400);
+  return box(10, 10, 80, 30);
+}
+proto.getBoundingClientRect = function (this: PageElement) { return boxOf(this); };
+for (const [name, size] of [['offsetWidth', 'width'], ['offsetHeight', 'height']] as const) {
+  Object.defineProperty(proto, name, { configurable: true, get(this: PageElement) { return boxOf(this)[size]; } });
+}
+Object.defineProperty(proto, 'parentElement', {
+  configurable: true,
+  get(this: PageElement) { return this.parentNode instanceof PageElement ? this.parentNode : null; },
+});
+Object.assign(document, {
+  elementFromPoint(x: number, y: number) {
+    const btn = document.querySelector('[data-testid="org-enforce-confirm"]');
+    if (btn && x >= 300 && x <= 400 && y >= 300 && y <= 330) return btn.hasAttribute('disabled') ? (btn.closest('[data-focus-place]') ?? document.body) : btn;
+    return document.querySelector('[data-focus-place]') ?? document.body;
+  },
+});
+const frame = (ms = 16) => { clock += ms; for (const run of frames.splice(0)) run(); };
+const step = async () => { frame(16); await settle(); frame(16); };
+
 const { createRoot } = await import('react-dom/client');
+const { SEEN } = await vite.ssrLoadModule('/src/components/pressOrigin.ts');
 await vite.ssrLoadModule('/src/components/heldKeys.ts');
 const { useOrgStore } = await vite.ssrLoadModule('/src/org/store.ts');
 const { ORG_LIMIT_MS, createHttpOrgAdapter, orgClock, setOrgAdapter } = await vite.ssrLoadModule('/src/org/api.ts');
@@ -34,14 +68,29 @@ const { OrgSettingsTab } = await vite.ssrLoadModule('/src/components/org/OrgSett
 const container = document.createElement('div');
 document.body.appendChild(container);
 const app = createRoot(container as unknown as Element);
-const user = new User();
+const user = new User(step);
 const find = (id: string): PageElement | undefined => document.querySelector(`[data-testid="${id}"]`) ?? undefined;
 const at = (id: string): PageElement => { const el = find(id); assert.equal(!!el, true, id); return el!; };
 /** Compared as this and never as the element: a failure would write out the whole page. */
 const shown = (id: string): boolean => !!find(id);
 const words = (id: string) => find(id)?.textContent ?? '';
-const calm = async () => { for (let i = 0; i < 5; i++) await settle(); };
-const press = async (id: string) => { await user.mouse(at(id)); await calm(); };
+const calm = async () => { for (let i = 0; i < 5; i++) await step(); };
+const press = async (id: string) => {
+  if (id === 'org-enforce-confirm') {
+    const btn = at(id);
+    frame(16);
+    frame(16);
+    frame(SEEN + 20);
+    document.body.dispatchEvent(new PageEvent('pointermove', { pointerType: 'mouse', clientX: 10, clientY: 10, screenX: 10, screenY: 10, buttons: 0 }));
+    btn.dispatchEvent(new PageEvent('pointermove', { pointerType: 'mouse', clientX: 350, clientY: 315, screenX: 350, screenY: 315, buttons: 0 }));
+    btn.dispatchEvent(new PageEvent('pointerdown', { button: 0, pointerType: 'mouse', clientX: 350, clientY: 315, screenX: 350, screenY: 315, buttons: 1 }));
+    btn.dispatchEvent(new PageEvent('pointerup', { button: 0, pointerType: 'mouse', clientX: 350, clientY: 315, screenX: 350, screenY: 315, buttons: 0 }));
+    if (!btn.hasAttribute('disabled')) btn.dispatchEvent(new PageEvent('click', { detail: 1, button: 0, clientX: 350, clientY: 315 }));
+  } else {
+    await user.mouse(at(id));
+  }
+  await calm();
+};
 
 type Answer = () => Promise<Response>;
 const lost = (name: string): Answer => () => Promise.reject(Object.assign(new Error('x'), { name }));
@@ -363,7 +412,7 @@ test('findings confirmed one by one: the second try without an answer goes the s
   for (const [stored, says] of [[true, /^已保存。刚才没有收到答复/], [false, /^没有保存：刚刚重新读过/]] as const) {
     await open({ on: true });
     await edit();
-    const finding = { code: 'NO_REVIEWER_PATH', severity: 'error', message: '没有成员能复核。' };
+    const finding = { code: 'NO_REVIEWER_PATH', severity: 'error', message: '没有成员能复核。', digest: 'd1' };
     let tries = 0;
     setOrgAdapter(adapter((_path, init) => {
       if (init?.method !== 'PUT' || ++tries > 1) return null;
@@ -376,7 +425,7 @@ test('findings confirmed one by one: the second try without an answer goes the s
     box.dispatchEvent(new PageEvent('click'));
     await calm();
     await press('org-enforce-confirm');
-    assert.deepEqual(JSON.parse(bodies[0]).acknowledge, ['NO_REVIEWER_PATH']);
+    assert.deepEqual(JSON.parse(bodies[0]).acknowledge, [{ code: 'NO_REVIEWER_PATH', digest: 'd1' }]);
     assert.equal(shown('org-enforce-dialog'), false);
     assert.match(words(stored ? 'org-save-bar' : 'org-doubt'), says);
     assert.deepEqual([tries, sent.length], [2, 1]);
