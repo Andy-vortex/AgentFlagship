@@ -60,20 +60,37 @@ pub(super) fn stands(base: &Path) -> io::Result<bool> {
     Ok(true)
 }
 
+/// Whether `name` is a report temporary file created by [`write_report`] (current unique format
+/// `report.json.<pid>-<seq>-<12-hex>.tmp` or legacy fixed `report.json.tmp`).
+pub(super) fn is_report_tmp_name(name: &str) -> bool {
+    crate::fsutil::is_temp_file_name(name, REPORT)
+}
+
 /// Keeps the last report next to the copy, so it is there after a restart.
 pub fn write_report(data_dir: &Path, id: &str, root: &Path, report: &Value) -> io::Result<()> {
     let base = base(data_dir, id).ok_or_else(|| refuse("not a project id"))?;
     if !is_ours(&base, root)? {
         return Err(refuse("the project has no data folder"));
     }
-    let tmp = base.join("report.json.tmp");
-    if fs::symlink_metadata(&tmp).is_ok_and(|m| !m.is_file()) {
-        return Err(refuse("something else stands where the report is written"));
+    let data = report.to_string();
+    let (tmp, mut file) = crate::fsutil::create_new_temp_file(&base, REPORT)?;
+    let write_result = std::io::Write::write_all(&mut file, data.as_bytes());
+    drop(file);
+    if let Err(e) = write_result {
+        let _ = fs::remove_file(&tmp);
+        return Err(e);
     }
-    fs::write(&tmp, report.to_string())?;
-    fs::rename(&tmp, base.join(REPORT))
+    if let Err(e) = fs::rename(&tmp, base.join(REPORT)) {
+        let _ = fs::remove_file(&tmp);
+        return Err(e);
+    }
+    Ok(())
 }
 
 pub fn read_report(data_dir: &Path, id: &str) -> Option<Value> {
     serde_json::from_slice(&fs::read(base(data_dir, id)?.join(REPORT)).ok()?).ok()
 }
+
+#[cfg(test)]
+#[path = "files_tests.rs"]
+mod tests;

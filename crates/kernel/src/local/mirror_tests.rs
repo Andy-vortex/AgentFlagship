@@ -475,7 +475,7 @@ async fn a_changing_file_is_tried_three_times_then_left_out() {
     assert_eq!(fs::read(area.mirror().join("once.txt")).unwrap(), b"settles");
     let stamps = fake.stamps.borrow();
     assert_eq!((stamps["always.txt"], stamps["once.txt"], stamps["calm.txt"]), (6, 4, 2));
-    assert!(!area.mirror().join(".git").join(COPY_TMP).exists());
+    assert!(copy_tmps_in(&area.mirror()).is_empty());
     assert_eq!(snapshot(&user, true), before);
 }
 
@@ -824,7 +824,7 @@ async fn a_failed_sync_puts_the_mirror_back() {
         assert_eq!(fs::read(mirror.join(name)).unwrap(), b"v1", "{name}");
     }
     assert!(!mirror.join("new.txt").exists());
-    assert!(!mirror.join(".git").join(COPY_TMP).exists());
+    assert!(copy_tmps_in(&mirror).is_empty());
     assert_eq!(snapshot(&user, true), before);
 
     let outcome = sync_plain(&area, &ScanOptions::v1(), &Native).await.unwrap();
@@ -1188,4 +1188,65 @@ async fn the_time_git_is_given_on_the_copy() {
     let blobs = out::changes(&area.mirror(), &from, &to).await.unwrap().into_iter().filter_map(|c| c.after.map(|(_, b)| b)).collect();
     out::export(&area, &blobs).await.unwrap();
     check("read", 5 * 60, &["diff", "cat-file"]);
+}
+
+fn copy_tmps_in(mirror: &Path) -> Vec<String> {
+    let mut names: Vec<String> = fs::read_dir(mirror.join(".git"))
+        .unwrap()
+        .flatten()
+        .filter_map(|entry| {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            is_copy_tmp_name(&name).then_some(name)
+        })
+        .collect();
+    names.sort();
+    names
+}
+
+// TMPN: placing two files in one round must never truncate the first through a hard-linked
+// legacy `.git/agentoffice-copy.tmp`.
+#[tokio::test]
+async fn sync_placing_two_files_never_truncates_the_first_through_legacy_tmp() {
+    let (user, _data, area) = setup("tmpn-two-files");
+    put(&user, "init.txt", b"init");
+    import_plain(&area, &ScanOptions::v1(), &Native).await.unwrap();
+
+    put(&user, "a.txt", b"first-file-content");
+    put(&user, "b.txt", b"second-file-content");
+    let mirror = area.mirror();
+    let mirror_cb = mirror.clone();
+    let fake = Fake {
+        after: Some(Box::new(move |rel, n| {
+            if n == 1 {
+                fs::hard_link(mirror_cb.join(rel), mirror_cb.join(".git").join("agentoffice-copy.tmp"))?;
+            }
+            Ok(())
+        })),
+        ..Fake::default()
+    };
+
+    let outcome = sync_plain(&area, &ScanOptions::v1(), &fake).await.unwrap();
+    assert!(outcome.committed);
+    assert_eq!(fs::read(mirror.join("a.txt")).unwrap(), b"first-file-content", "first placed file must not be truncated by the second");
+    assert_eq!(fs::read(mirror.join("b.txt")).unwrap(), b"second-file-content");
+    assert_eq!(tracked(&mirror), vec!["a.txt".to_string(), "b.txt".to_string(), "init.txt".to_string()]);
+    assert_eq!(git_text(&mirror, &["status", "--porcelain", "--untracked-files=all", "--ignored"]), "");
+    assert_eq!(copy_tmps_in(&mirror), vec!["agentoffice-copy.tmp".to_string()]);
+}
+
+// TMPN: restore cleans up both legacy fixed and unique `.git/agentoffice-copy*.tmp` leftovers.
+#[tokio::test]
+async fn restore_cleans_up_legacy_and_unique_copy_tmps() {
+    let (user, _data, area) = setup("tmpn-restore-tmps");
+    put(&user, "a.txt", b"v1");
+    import_plain(&area, &ScanOptions::v1(), &Native).await.unwrap();
+    let mirror = area.mirror();
+    fs::write(mirror.join(".git/agentoffice-copy.tmp"), b"legacy").unwrap();
+    fs::write(mirror.join(".git/agentoffice-copy.4242-0-0123456789ab.tmp"), b"unique").unwrap();
+    fs::write(mirror.join(".git/agentoffice-copy.other.tmp"), b"keep").unwrap();
+    put(&mirror, "a.txt", b"dirty");
+
+    sync_plain(&area, &ScanOptions::v1(), &Native).await.unwrap();
+    assert!(copy_tmps_in(&mirror).is_empty());
+    assert!(mirror.join(".git/agentoffice-copy.other.tmp").exists(), "unrelated .tmp must not be removed");
 }

@@ -3,7 +3,6 @@
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
 
 use serde::{Deserialize, Serialize};
 use sha1::{Digest, Sha1};
@@ -13,38 +12,10 @@ use crate::{fsutil, util, workspace_files};
 pub(crate) const JOURNAL_VERSION: u32 = 1;
 pub(crate) const JOURNAL_FILE: &str = "journal.json";
 
-static NEXT_TMP_SEQ: AtomicU64 = AtomicU64::new(0);
-const MAX_TMP_NAME_TRIES: usize = 64;
-
-fn next_tmp_name() -> String {
-    let seq = NEXT_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
-    let pid = std::process::id();
-    let nonce = util::hex(&util::random_bytes::<6>());
-    format!("{JOURNAL_FILE}.{pid}-{seq}-{nonce}.tmp")
-}
-
 /// Whether `name` is a journal temporary file created by [`write`] (current unique format
 /// `journal.json.<pid>-<seq>-<12-hex>.tmp` or legacy fixed `journal.json.tmp`).
 pub(crate) fn is_tmp_name(name: &str) -> bool {
-    let Some(stem) = name.strip_suffix(".tmp") else {
-        return false;
-    };
-    if stem == JOURNAL_FILE {
-        return true;
-    }
-    let Some(tag) = stem.strip_prefix(JOURNAL_FILE).and_then(|s| s.strip_prefix('.')) else {
-        return false;
-    };
-    let mut parts = tag.split('-');
-    let (Some(pid), Some(seq), Some(nonce), None) = (parts.next(), parts.next(), parts.next(), parts.next()) else {
-        return false;
-    };
-    !pid.is_empty()
-        && pid.bytes().all(|b| b.is_ascii_digit())
-        && !seq.is_empty()
-        && seq.bytes().all(|b| b.is_ascii_digit())
-        && nonce.len() == 12
-        && nonce.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+    fsutil::is_temp_file_name(name, JOURNAL_FILE)
 }
 
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
@@ -439,29 +410,11 @@ pub(crate) fn write(dir: &Path, journal: &Journal) -> io::Result<()> {
     replace(dir, journal).map_err(own)
 }
 
-fn create_tmp_file(dir: &Path) -> io::Result<(PathBuf, File)> {
-    let mut opts = OpenOptions::new();
-    opts.write(true).create_new(true);
-    fsutil::owner_only_create(&mut opts);
-    let mut last_err = None;
-    for _ in 0..MAX_TMP_NAME_TRIES {
-        let tmp = dir.join(next_tmp_name());
-        match opts.open(&tmp) {
-            Ok(file) => return Ok((tmp, file)),
-            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
-                last_err = Some(e);
-            }
-            Err(e) => return Err(e),
-        }
-    }
-    Err(last_err.unwrap_or_else(|| io::Error::new(io::ErrorKind::AlreadyExists, "could not pick a fresh journal temp name")))
-}
-
 fn replace(dir: &Path, journal: &Journal) -> io::Result<()> {
     fsutil::ensure_private_dir(dir)?;
     let data = serde_json::to_vec_pretty(journal).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
     let target = dir.join(JOURNAL_FILE);
-    let (tmp, mut file) = step("open the new journal", dir, || create_tmp_file(dir))?;
+    let (tmp, mut file) = step("open the new journal", dir, || fsutil::create_new_temp_file(dir, JOURNAL_FILE))?;
     let write_result = (|| -> io::Result<()> {
         step("write the new journal", dir, || file.write_all(&data))?;
         step("sync the new journal", dir, || sync_file(&file))?;

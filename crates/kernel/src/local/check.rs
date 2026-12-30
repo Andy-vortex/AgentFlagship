@@ -29,7 +29,7 @@ use super::registry::LocalProject;
 use super::removal::{self, Why};
 use super::strays::{self, Seen, Tree};
 use super::watch::Watch;
-use super::{lost, mirror, registry, unmerged, work};
+use super::{files, lost, mirror, registry, unmerged, work};
 use crate::db::Db;
 use crate::error::ApiResult;
 use crate::orchestrator::recovery;
@@ -468,7 +468,7 @@ fn beside(base: &Path, watch: &Watch) -> Beside {
     };
     let (mut kept, mut foreign) = (Vec::new(), Vec::new());
     for (name, path) in entries {
-        if NOTHING.contains(&name.as_str()) && !path.is_dir() {
+        if (NOTHING.contains(&name.as_str()) || files::is_report_tmp_name(&name)) && !path.is_dir() {
             continue;
         }
         if name == mirror::MIRROR_DIR {
