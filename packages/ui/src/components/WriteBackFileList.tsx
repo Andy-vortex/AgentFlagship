@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import {
   Archive,
+  Ban,
   Check,
   ChevronDown,
   ChevronRight,
@@ -35,11 +36,26 @@ const GROUP_ICONS: Record<WriteBackGroupKey, LucideIcon> = {
   conflicts: TriangleAlert,
   kept: FilePenLine,
   busy: Lock,
+  denied: Ban,
   notRestored: OctagonAlert,
   rescued: Archive,
   replaced: FolderArchive,
   undoKept: Undo2,
   undoRescued: Package,
+};
+
+const GROUP_ICON_NAMES: Record<WriteBackGroupKey, string> = {
+  files: 'file-check-2',
+  elsewhere: 'shield-check',
+  conflicts: 'triangle-alert',
+  kept: 'file-pen-line',
+  busy: 'lock',
+  denied: 'ban',
+  notRestored: 'octagon-alert',
+  rescued: 'archive',
+  replaced: 'folder-archive',
+  undoKept: 'undo-2',
+  undoRescued: 'package',
 };
 
 function CopyPathButton({ path, displayPath }: { path: string; displayPath: string }) {
@@ -75,7 +91,7 @@ function GroupBlock({ group }: { group: WriteBackGroup }) {
       className="rounded-md border border-ao-hairline bg-ao-surface p-2 space-y-1.5"
     >
       <div className="flex items-center gap-1.5 text-ao-body font-medium text-ao-primary">
-        <Icon className="w-3.5 h-3.5 shrink-0 text-ao-primary" aria-hidden="true" />
+        <Icon className="w-3.5 h-3.5 shrink-0 text-ao-primary" data-icon={GROUP_ICON_NAMES[group.key]} aria-hidden="true" />
         <span className="min-w-0 flex-1 break-words">{group.title}</span>
         <span data-testid={`wb-group-count-${group.key}`} className="shrink-0 font-mono-tabular text-ao-caption text-ao-secondary">
           {countText(group.count)} 项

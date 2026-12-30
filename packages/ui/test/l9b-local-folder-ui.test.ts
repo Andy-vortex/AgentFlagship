@@ -386,3 +386,117 @@ test('LocalFoldersTab renders path, status icon + text, sync time, refresh and r
   assert.match(html, /\\u202E/);
   assert.doesNotMatch(html, /\u202e/);
 });
+
+function groupSvgInner(html: string, key: string): string {
+  const start = html.indexOf(`data-testid="wb-group-${key}"`);
+  assert.ok(start >= 0, `missing wb-group-${key}`);
+  const slice = html.slice(start);
+  const m = slice.match(/<svg[^>]*>([\s\S]*?)<\/svg>/);
+  assert.ok(m, `missing svg inside wb-group-${key}`);
+  return m[1];
+}
+
+test('WriteBack denied alone renders denied group with truthful title and no busy group', () => {
+  const wb: WriteBack = {
+    state: 'failed',
+    at: 1700000000000,
+    message: '没有写回，你的文件夹保持原样。系统不让程序在子文件夹“sub”里新建文件。',
+    denied: ['sub/a.txt'],
+  };
+  const groups = writeBackGroups(wb);
+  assert.deepEqual(groups.map(g => g.key), ['denied']);
+  assert.equal(groups[0].count, 1);
+  assert.match(groups[0].title, /系统不让/);
+
+  const html = renderToStaticMarkup(React.createElement(WriteBackResult, { item: receiptWith(wb) }));
+  assert.match(html, /data-testid="wb-group-denied"/);
+  assert.match(html, /data-testid="wb-group-count-denied"[^>]*>1 项</);
+  assert.match(html, /系统不让/);
+  assert.match(html, /sub\/a\.txt/);
+  assert.doesNotMatch(html, /data-testid="wb-group-busy"/);
+});
+
+test('WriteBack denied and busy together render adjacent groups with distinct icons and own counts', () => {
+  const wb: WriteBack = {
+    state: 'failed',
+    at: 1700000000000,
+    message: '没有写回，你的文件夹保持原样。系统不让程序读取“d1.txt、d2.txt”。“b1.txt”正被其他程序打开。',
+    denied: ['d1.txt', 'd2.txt'],
+    busy: ['b1.txt'],
+  };
+  const groups = writeBackGroups(wb);
+  assert.deepEqual(groups.map(g => g.key), ['busy', 'denied']);
+  assert.equal(groups[0].count, 1);
+  assert.equal(groups[1].count, 2);
+
+  const html = renderToStaticMarkup(React.createElement(WriteBackResult, { item: receiptWith(wb) }));
+  assert.match(html, /data-testid="wb-group-busy"/);
+  assert.match(html, /data-testid="wb-group-denied"/);
+  assert.match(html, /data-testid="wb-group-count-busy"[^>]*>1 项</);
+  assert.match(html, /data-testid="wb-group-count-denied"[^>]*>2 项</);
+  assert.notEqual(groupSvgInner(html, 'denied'), groupSvgInner(html, 'busy'), 'denied and busy must use distinct icon shapes');
+});
+
+test('WriteBack denied empty array or omitted produces no denied group', () => {
+  for (const denied of [undefined, [] as string[]]) {
+    const wb: WriteBack = {
+      state: 'failed',
+      at: 1700000000000,
+      message: '没有写回，你的文件夹保持原样。',
+      ...(denied !== undefined ? { denied } : {}),
+    };
+    assert.equal(writeBackGroups(wb).find(g => g.key === 'denied'), undefined);
+    const html = renderToStaticMarkup(React.createElement(WriteBackResult, { item: receiptWith(wb) }));
+    assert.doesNotMatch(html, /data-testid="wb-group-denied"/);
+  }
+});
+
+test('WriteBack denied folds lists longer than 5 and keeps count equal to list length', () => {
+  const denied = Array.from({ length: 7 }, (_, i) => `dir/denied-${i + 1}.txt`);
+  const wb: WriteBack = {
+    state: 'failed',
+    at: 1700000000000,
+    message: '没有写回，你的文件夹保持原样。共 600 个文件被拒绝。',
+    denied,
+  };
+  const groups = writeBackGroups(wb);
+  const deniedGroup = groups.find(g => g.key === 'denied');
+  assert.ok(deniedGroup);
+  assert.equal(deniedGroup.count, 7);
+  assert.equal(deniedGroup.truncatedNote, undefined);
+
+  const folded = visibleGroupItems(deniedGroup.items, false);
+  assert.equal(folded.shown.length, WRITE_BACK_FOLD_LIMIT);
+  assert.equal(folded.hiddenCount, 2);
+  const expanded = visibleGroupItems(deniedGroup.items, true);
+  assert.equal(expanded.shown.length, 7);
+  assert.equal(expanded.hiddenCount, 0);
+
+  const html = renderToStaticMarkup(React.createElement(WriteBackResult, { item: receiptWith(wb) }));
+  assert.match(html, /dir\/denied-5\.txt/);
+  assert.doesNotMatch(html, /dir\/denied-6\.txt/);
+  assert.match(html, /data-testid="wb-group-expand-denied"/);
+  assert.match(html, /还有 2 个/);
+});
+
+test('WriteBack denied escapes control and bidi chars in display while preserving raw path for copy', () => {
+  const rawPath = 'sub/a\nb\tc\u202e.txt';
+  const wb: WriteBack = {
+    state: 'failed',
+    at: 1700000000000,
+    message: '没有写回，你的文件夹保持原样。',
+    denied: [rawPath],
+  };
+  const groups = writeBackGroups(wb);
+  const deniedGroup = groups.find(g => g.key === 'denied');
+  assert.ok(deniedGroup);
+  assert.equal(deniedGroup.items[0].path, rawPath);
+  assert.match(deniedGroup.items[0].displayPath, /\\u000A/);
+  assert.match(deniedGroup.items[0].displayPath, /\\u0009/);
+  assert.match(deniedGroup.items[0].displayPath, /\\u202E/);
+  assert.doesNotMatch(deniedGroup.items[0].displayPath, /\u202e/);
+
+  const html = renderToStaticMarkup(React.createElement(WriteBackResult, { item: receiptWith(wb) }));
+  assert.match(html, /<bdi[^>]*>[^<]*\\u000A[^<]*\\u0009[^<]*\\u202E[^<]*<\/bdi>/);
+  assert.doesNotMatch(html, /\u202e/);
+});
