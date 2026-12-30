@@ -33,6 +33,7 @@ import { SwingRide } from './SwingRide';
 import { WALL_H } from './instancing.ts';
 import { roomPalette, type RoomTheme } from './palette.ts';
 import { setRimLight } from './rimLight.ts';
+import { createSafePointerEvents, setupOfficeCanvas } from './safeEvents.ts';
 import { SceneContext, SceneRuntime, useSceneRuntime } from './sceneContext';
 
 export interface ScenePerson {
@@ -569,27 +570,34 @@ function isSoftwareRenderer(gl: THREE.WebGLRenderer): boolean {
 
 export default function OfficeCanvas(props: OfficeCanvasProps) {
   const { onContextLost, onRenderer } = props;
+  const cleanupContextLostRef = useRef<(() => void) | null>(null);
+  useEffect(() => {
+    return () => {
+      cleanupContextLostRef.current?.();
+      cleanupContextLostRef.current = null;
+    };
+  }, []);
   return (
     <Canvas
       className="o3d-canvas"
+      events={createSafePointerEvents}
       frameloop={props.visible ? 'demand' : 'never'}
       dpr={props.quality.dpr}
       shadows="soft"
       flat={false}
       gl={{ alpha: true, antialias: true, powerPreference: 'default' }}
       camera={{ fov: 30, near: 0.1, far: 80, position: [6, 7, 8] }}
-      onCreated={({ gl }) => {
-        gl.setClearColor(0x000000, 0);
-        gl.toneMapping = THREE.NeutralToneMapping;
-        gl.toneMappingExposure = roomPalette(props.dark ? 'dark' : 'light').exposure;
-        const canvas = gl.domElement;
-        canvas.setAttribute('role', 'presentation');
-        canvas.setAttribute('aria-hidden', 'true');
-        canvas.addEventListener('webglcontextlost', e => {
-          e.preventDefault();
-          onContextLost();
+      onCreated={({ gl, events }) => {
+        cleanupContextLostRef.current?.();
+        cleanupContextLostRef.current = setupOfficeCanvas({
+          gl,
+          events,
+          toneMapping: THREE.NeutralToneMapping,
+          exposure: roomPalette(props.dark ? 'dark' : 'light').exposure,
+          isSoftwareRenderer,
+          onContextLost,
+          onRenderer,
         });
-        onRenderer({ software: isSoftwareRenderer(gl) });
       }}
     >
       <SceneRoot {...props} />
