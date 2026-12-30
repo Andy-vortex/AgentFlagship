@@ -71,6 +71,11 @@ pub(super) fn without_planning(state: &Shared, conn: &Connection, session: &str)
     if let Some(run) = working(state, conn, session)? {
         return Ok(("EXECUTING", Some(progress_of(conn, &run.thread_ids())?)));
     }
+    without_work(conn, session)
+}
+
+/// Where a session stands by its stored runs and cards alone, when nothing is working for it in memory.
+pub(super) fn without_work(conn: &Connection, session: &str) -> ApiResult<(&'static str, Option<f64>)> {
     if let Some(waits) = store::session_waits_for(conn, session)? {
         return Ok((waits, None));
     }

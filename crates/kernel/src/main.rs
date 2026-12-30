@@ -436,6 +436,7 @@ async fn run(args: Args, home: PathBuf, data_dir: PathBuf) -> i32 {
         Ok(late) => late,
         Err(error) => fail_start(&format!("无法核对中断的运行: {}", error.message)),
     };
+    let runs_left = late.runs_left().to_vec();
     // Candidate folders of runs whose repository is out of reach, and that no run names, go on the list of leftovers.
     // Nobody waits for it.
     let references = database.call(|conn| orchestrator::orphans::referenced(conn)).await;
@@ -488,8 +489,22 @@ async fn run(args: Args, home: PathBuf, data_dir: PathBuf) -> i32 {
     // Results that already landed get their missing feedback; nothing is started or merged.
     orchestrator::recovery_ops::reconcile(&state).await;
     tokio::spawn(orchestrator::take_back::note_places(state.clone()));
-    // Scheduled tasks: what was missed is noted, then due sentences are said for the user.
-    schedule::tick::start(&state).await;
+    // Scheduled tasks: what was missed is noted and cut-off turns are settled first, before
+    // orphan working sessions are put back and before any connection or due task can start work.
+    if schedule::tick::settle_at_start(&state).await {
+        let reset = match state
+            .db
+            .call(move |conn| orchestrator::runs::put_back_working_sessions(conn, |id| !runs_left.iter().any(|r| r == id)))
+            .await
+        {
+            Ok(reset) => reset,
+            Err(error) => fail_start(&format!("无法放回没有在做的会话状态: {}", error.message)),
+        };
+        if reset > 0 {
+            logging::info("SESSION", "已放回没有在做的会话状态", json!({ "count": reset }));
+        }
+    }
+    schedule::tick::start_loop(&state);
     local::cleanup::start(&state);
     let app = server::router(state.clone());
 
