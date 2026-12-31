@@ -188,6 +188,7 @@ async fn start(
         level: Some(assessment.level),
         disable_prerequisites: directive.disable_prerequisites,
         way: Some(way),
+        caller: super::stopping::Caller::Background,
         ..Default::default()
     };
     super::dispatch::dispatch(state, &session_id, &[task], &directive.clean_content, opts).await

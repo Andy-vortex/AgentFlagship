@@ -92,7 +92,11 @@ async fn sync_waiter_entries_overtaken_by_stop_write_no_extra_conversation_messa
             .unwrap();
         let _ = stop_session(&state, &sid).await.unwrap();
         let mut events = state.hub.tap_for_test();
-        let opts = super::super::dispatch::DispatchOptions { run_id: "run-sync-approve".into(), ..Default::default() };
+        let opts = super::super::dispatch::DispatchOptions {
+            run_id: "run-sync-approve".into(),
+            caller: super::super::stopping::Caller::Sync,
+            ..Default::default()
+        };
         let res = super::super::stopping::on_behalf(
             asked,
             super::super::dispatch::dispatch(&state, &sid, std::slice::from_ref(&task), "goal", opts),
@@ -112,6 +116,7 @@ async fn sync_waiter_entries_overtaken_by_stop_write_no_extra_conversation_messa
         let opts = super::super::dispatch::DispatchOptions {
             run_id: "run-sync-resume".into(),
             recovery: Some((None, vec![])),
+            caller: super::super::stopping::Caller::Sync,
             ..Default::default()
         };
         let res = super::super::stopping::on_behalf(
@@ -133,6 +138,7 @@ async fn sync_waiter_entries_overtaken_by_stop_write_no_extra_conversation_messa
         let opts = super::super::dispatch::DispatchOptions {
             run_id: "run-sync-mcp".into(),
             way: Some(crate::org::effective::Way::Mcp),
+            caller: super::super::stopping::Caller::Sync,
             ..Default::default()
         };
         let res = super::super::stopping::on_behalf(asked, super::super::dispatch::dispatch(&state, &sid, &[task], "goal", opts)).await;
@@ -515,13 +521,15 @@ async fn acc2d_q1_concurrent_stop_dispatch_planning_no_deadlock() {
     super::super::exit_confirm::clear_for_test(&state);
 }
 
-/// Q2: `tell_not_started` borrows `Record::Stop` and merges into the same `stop:<sid>.json` file as
-/// a real stop click. When DB is busy:
-/// - a pre-existing uncancelled `PREPARING` run with the intercepted `run_id` is marked `cancelled = true`;
-/// - the real click's `idle: true` still resets `planStatus` to `IDLE` (not suppressed by merging);
-/// - the conversation order puts "已紧急终止..." before "开始之前你点了停止，没有派工。".
+/// Q2 (fixed): `tell_not_started` records the start in `not_started` on `Record::Stop` and merges into
+/// `stop:<sid>.json` with a real stop click. When DB is busy:
+/// - the pre-existing `PREPARING` run is settled directly as `INTERRUPTED` + `cancelled` + `settled`
+///   + `summary: NOT_STARTED` (matching `dispatch::not_started`);
+/// - the real click's `idle: true` still resets `planStatus` to `IDLE`;
+/// - conversation has exactly 2 `SYSTEM_EVENT` messages in order (`STOPPED`, `NOT_STARTED`), with
+///   NO extra `"恢复检查"` message.
 #[tokio::test(flavor = "multi_thread")]
-async fn acc2d_q2_tell_not_started_merges_with_real_stop_and_cancels_preparing_run() {
+async fn tell_not_started_merges_with_real_stop_and_settles_preparing_run_without_recovery_message() {
     let (data, state) = super::super::exit_confirm::test_state("acc2d-q2-merge");
     let sid = stop2d_session(&state).await;
     let sid_db = sid.clone();
@@ -562,45 +570,28 @@ async fn acc2d_q2_tell_not_started_merges_with_real_stop_and_cancels_preparing_r
     .expect("merged stop file must replay");
 
     assert_eq!(status_of(&state, &sid).await, "IDLE", "real click's idle reset must still take effect");
-    // Wait for `later()` to finish its post-file-removal `interrupt(&state, run_id)` step deterministically.
-    tokio::time::timeout(Duration::from_secs(15), async {
-        loop {
-            let run = state.db.call(|conn| super::super::runs::get_run(conn, "run-acc2d-q2-auto")).await.unwrap().unwrap();
-            if run["phase"] == "INTERRUPTED" {
-                assert_eq!(run["cancelled"], json!(true), "tell_not_started runs=[run_id] must cancel PREPARING run");
-                break;
-            }
-            tokio::task::yield_now().await;
-        }
-    })
-    .await
-    .expect("later() must finish interrupt() on the cancelled PREPARING run");
+    let run = state.db.call(|conn| super::super::runs::get_run(conn, "run-acc2d-q2-auto")).await.unwrap().unwrap();
+    assert_eq!(run["phase"], json!("INTERRUPTED"), "not_started run must be marked INTERRUPTED directly");
+    assert_eq!(run["cancelled"], json!(true), "not_started run must be marked cancelled");
+    assert_eq!(run["settled"], json!(true), "not_started run must be marked settled");
+    assert_eq!(run["summary"], json!(super::super::stopping::NOT_STARTED));
 
     let msgs = system_messages(&state, &sid).await;
-    // Reproduces Q2 defect (violates 丁): `tell_not_started` borrows `Record::Stop { runs: [run_id] }`,
-    // which only sets `cancelled = true` (leaving `phase = "PREPARING"`); then `later()` runs
-    // `interrupt(&state, run_id)` -> `runs::recover_where`, which appends an extra `"本轮执行已取消，已保留现场。"`
-    // SYSTEM_EVENT to the conversation!
-    assert_eq!(msgs.len(), 3, "reproduces Q2 extra recovery message: {msgs:?}");
+    assert_eq!(msgs.len(), 2, "must have exactly STOPPED + NOT_STARTED, no extra recovery message: {msgs:?}");
     assert_eq!(msgs[0]["content"], STOPPED, "real stop message must come first");
     assert_eq!(msgs[1]["content"], super::super::stopping::NOT_STARTED, "not_started must come second");
-    assert_eq!(msgs[2]["senderName"], "恢复检查");
-    assert_eq!(msgs[2]["content"], "本轮执行已取消，已保留现场。");
     super::super::exit_confirm::clear_for_test(&state);
 }
 
-/// Q3 (Blocking defect reproduction, violates 丁):
-/// Typing "确认" in chat runs in the background (`spawn_directive` -> `chat::orchestrate` ->
-/// `confirm_plan` -> `approve::approve`). There is NO synchronous HTTP caller waiting for it
-/// (`POST /messages` already returned 201).
-/// When a stop overtakes it before `record_approval` (`approve.rs:216`), `approve::approve` returns
-/// `Err(NOT_STARTED)`, `spawn_directive` only broadcasts a transient WS `ERROR`, and:
-/// - conversation DB has 0 `SYSTEM_EVENT` messages;
-/// - the pending plan card has NO `notBegun` field;
-/// - 0 `MESSAGE_ADDED` events are emitted.
-/// After refresh, the user sees NOTHING anywhere explaining why their typed confirmation did not start.
+/// Q3 (fixed, invariant 丁):
+/// Typing "确认方案" in chat runs in the background (`chat::orchestrate` -> `confirm_plan` ->
+/// `approve::approve_as(..., Caller::Background)`). When overtaken at `approve.rs:216` (before
+/// `record_approval`):
+/// - conversation persists exactly 1 `SYSTEM_EVENT` (`NOT_STARTED`, with an id of this one attempt);
+/// - `MESSAGE_ADDED` is emitted exactly once;
+/// - the pending plan card stays `PENDING` and carries `notBegun.why` (same shape as `take_back`).
 #[tokio::test(flavor = "multi_thread")]
-async fn acc2d_q3_typed_confirm_plan_overtaken_before_record_leaves_zero_notice_anywhere() {
+async fn typed_confirm_plan_overtaken_before_record_persists_one_notice_and_marks_card() {
     let (_dir, state) = super::super::exit_confirm::test_state("acc2d-q3-typed-confirm");
     state.cli_store.write().unwrap().push(json!({
         "id": "claude",
@@ -671,14 +662,25 @@ async fn acc2d_q3_typed_confirm_plan_overtaken_before_record_leaves_zero_notice_
     let res =
         super::super::stopping::on_behalf(asked, super::super::chat::orchestrate(&state, &sid, req, Vec::new(), "msg-user-confirm")).await;
 
-    // Reproduces the 丁 gap: overtaken at `approve.rs:216`, zero persisted notice anywhere.
     assert_eq!(res, Err(super::super::stopping::NOT_STARTED.to_string()));
-    assert!(system_messages(&state, &sid).await.is_empty(), "conversation has 0 SYSTEM_EVENT");
-    assert!(!drain(&mut events).iter().any(|e| e["type"] == "MESSAGE_ADDED"), "0 MESSAGE_ADDED emitted");
+    let msgs = system_messages(&state, &sid).await;
+    assert_eq!(msgs.len(), 1, "must persist exactly 1 SYSTEM_EVENT: {msgs:?}");
+    assert_eq!(msgs[0]["content"], super::super::stopping::NOT_STARTED);
+    let of_this_run = format!("{}run_plan-acc2d-typed_", super::super::stopping::NOT_STARTED_CLICK);
+    assert!(msgs[0]["id"].as_str().unwrap().starts_with(&of_this_run), "{msgs:?}");
+
+    let evs = drain(&mut events);
+    assert_eq!(
+        evs.iter().filter(|e| e["type"] == "MESSAGE_ADDED" && e["message"]["content"] == super::super::stopping::NOT_STARTED).count(),
+        1,
+        "must emit MESSAGE_ADDED once: {evs:?}"
+    );
+    assert!(evs.iter().any(|e| e["type"] == "MESSAGE_UPDATED" && e["message"]["id"] == card_id), "must emit MESSAGE_UPDATED for card");
+
     let cid = card_id.clone();
     let card_after = state.db.call(move |conn| crate::repo::get_message(conn, &cid)).await.unwrap().unwrap();
     assert_eq!(card_after["planPayload"]["status"], json!("PENDING"));
-    assert!(card_after["planPayload"].get(super::super::take_back::NOT_BEGUN).is_none(), "card has no notBegun");
+    assert_eq!(card_after["planPayload"][super::super::take_back::NOT_BEGUN]["why"], json!(super::super::stopping::NOT_STARTED));
     super::super::exit_confirm::clear_for_test(&state);
 }
 
@@ -698,6 +700,7 @@ async fn acc2d_q4_mcp_subprocess_window_before_and_after_preparing_write() {
             session_id: sid.clone(),
             clicks: vec![super::super::late::Click::silent_idle(&sid, crate::util::now_ms())],
             runs: vec![],
+            not_started: vec![],
         };
         let st = state.clone();
         let _ = state.db.call(move |conn| super::super::late::put_live(conn, &rec, &st)).await.unwrap();
@@ -1043,6 +1046,7 @@ async fn acc2d_mut_in_memory_work_and_live_wiring_guards() {
             session_id: sid.clone(),
             clicks: vec![super::super::late::Click::silent_idle(&sid, crate::util::now_ms())],
             runs: vec![],
+            not_started: vec![],
         };
         let st = state.clone();
         let _ = state.db.call(move |conn| super::super::late::put_live(conn, &rec, &st)).await.unwrap();
@@ -1061,6 +1065,7 @@ async fn acc2d_mut_in_memory_work_and_live_wiring_guards() {
             session_id: sid.clone(),
             clicks: vec![super::super::late::Click::silent_idle(&sid, crate::util::now_ms())],
             runs: vec![],
+            not_started: vec![],
         };
         let st = state.clone();
         let _ = state.db.call(move |conn| super::super::late::put_live(conn, &rec, &st)).await.unwrap();
@@ -1086,6 +1091,7 @@ async fn acc2d_mut_in_memory_work_and_live_wiring_guards() {
             session_id: sid.clone(),
             clicks: vec![super::super::late::Click { message: msg, idle: true }],
             runs: vec!["run-mut-recording".into()],
+            not_started: vec![],
         };
         let st = state.clone();
         let _ = state.db.call(move |conn| super::super::late::put_live(conn, &rec, &st)).await.unwrap();
@@ -1121,6 +1127,7 @@ async fn acc2d_mut_in_memory_work_and_live_wiring_guards() {
             session_id: sid.clone(),
             clicks: vec![super::super::late::Click::silent_idle(&sid, crate::util::now_ms())],
             runs: vec![],
+            not_started: vec![],
         };
         let path = super::super::late::file_named(&data, &format!("stop:{sid}"));
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -1166,7 +1173,7 @@ async fn acc2d_mut_in_memory_work_and_live_wiring_guards() {
             .unwrap();
         assert!(super::super::stopping::tell_not_started(&state, &sid, "run-mut-ns-prep").await);
         let run = state.db.call(|conn| super::super::runs::get_run(conn, "run-mut-ns-prep")).await.unwrap().unwrap();
-        assert_eq!(run["cancelled"], json!(true), "tell_not_started must pass runs=[run_id] to cancel PREPARING run");
+        assert_eq!(run["cancelled"], json!(true), "tell_not_started must end the PREPARING run as cancelled");
         super::super::exit_confirm::clear_for_test(&state);
     }
 

@@ -54,6 +54,10 @@ pub struct DispatchOptions {
     pub way: Option<Way>,
     /// The turn of whoever decided that this run starts (`take_back::alone`). Without one it is taken here.
     pub turn: Option<take_back::Turn>,
+    /// Who is waiting for the outcome if a stop overtakes this dispatch before registration.
+    pub caller: stopping::Caller,
+    /// The id of the message that tells of it then, for a run whose id is used again (`stopping::notice_of_approval`).
+    pub notice: Option<String>,
 }
 
 fn s<'a>(v: &'a Value, key: &str) -> &'a str {
@@ -221,12 +225,11 @@ pub async fn dispatch(state: &Shared, session_id: &str, tasks: &[Value], goal: &
         if registry.run(&opts.run_id).is_some() {
             return if opts.recovery.is_some() { Err(WRAPS_UP.into()) } else { Ok(()) };
         }
-        let notify_conversation = opts.recovery.is_none() && opts.way != Some(Way::Mcp) && !snapshot[take_back::CARD_BEFORE].is_object();
-        let why = not_started(state, session_id, &opts.run_id, opts.recovery.is_some()).await;
-        if notify_conversation {
-            super::stopping::tell_not_started(state, session_id, &opts.run_id).await;
+        if opts.caller == stopping::Caller::Background {
+            stopping::tell_run_not_started(state, session_id, &opts.run_id, opts.notice.take()).await;
+            return Err(stopping::NOT_STARTED.into());
         }
-        return Err(why);
+        return Err(not_started(state, session_id, &opts.run_id, opts.recovery.is_some()).await);
     };
     let mut run = run_ref.lock().await;
     let recovering = opts.recovery.is_some();

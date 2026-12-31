@@ -767,6 +767,8 @@ async fn resume(
         hold: None,
         way: None, // the record's
         turn: Some(turn.clone()),
+        caller: stopping::Caller::Sync,
+        notice: None,
     };
     let begun = dispatch(state, session_id, &tasks, s(run, "goal"), options).await;
     if let (Err(_), Some(fork)) = (&begun, fork)

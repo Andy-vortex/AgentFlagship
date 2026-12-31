@@ -618,6 +618,7 @@ async fn silent_stop_replay_preserves_active_unattended_planning() {
         session_id: sid.clone(),
         clicks: vec![super::super::late::Click::silent_idle(&sid, click_ts)],
         runs: vec![],
+        not_started: vec![],
     };
 
     // Before replay runs, `unattended::start` begins planning (reuses `origin`, no new USER_TEXT).
@@ -657,6 +658,7 @@ async fn acc_q3_silent_stop_replay_respects_new_user_text_and_preparing_run() {
         session_id: sid_sched.clone(),
         clicks: vec![super::super::late::Click::silent_idle(&sid_sched, msg_ts - 10)],
         runs: vec![],
+        not_started: vec![],
     };
     state.db.call(move |conn| super::super::late::put(conn, &rec_a)).await.unwrap();
     assert_eq!(plan_status_of(&state, &sid_sched).await, "PLANNING");
@@ -676,6 +678,7 @@ async fn acc_q3_silent_stop_replay_respects_new_user_text_and_preparing_run() {
         session_id: sid_run.clone(),
         clicks: vec![super::super::late::Click::silent_idle(&sid_run, crate::util::now_ms())],
         runs: vec![],
+        not_started: vec![],
     };
     state.db.call(move |conn| super::super::late::put(conn, &rec_b)).await.unwrap();
     assert_eq!(plan_status_of(&state, &sid_run).await, "EXECUTING");
@@ -807,6 +810,7 @@ async fn acc_q5_restart_replays_silent_stop_and_respects_new_message() {
                 session_id: sid.clone(),
                 clicks: vec![super::super::late::Click::silent_idle(&sid, crate::util::now_ms())],
                 runs: vec![],
+                not_started: vec![],
             };
             let path = super::super::late::file_named(&dir, &format!("stop:{sid}"));
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -843,6 +847,7 @@ async fn acc_q5_restart_replays_silent_stop_and_respects_new_message() {
                 session_id: sid.clone(),
                 clicks: vec![super::super::late::Click::silent_idle(&sid, msg_ts - 50)],
                 runs: vec![],
+                not_started: vec![],
             };
             let path = super::super::late::file_named(&dir, &format!("stop:{sid}"));
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();

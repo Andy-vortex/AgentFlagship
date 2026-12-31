@@ -231,7 +231,14 @@ pub(crate) async fn dispatch_worker(state: &Shared, args: &Value, session: &str)
     let mut locked = Map::new();
     locked.insert("task_1".into(), json!(agent));
     let run_id = format!("run_{}", util::uuid_prefix(36));
-    let opts = DispatchOptions { run_id: run_id.clone(), locked, allow_auto_publish: false, way: Some(way), ..Default::default() };
+    let opts = DispatchOptions {
+        run_id: run_id.clone(),
+        locked,
+        allow_auto_publish: false,
+        way: Some(way),
+        caller: stopping::Caller::Sync,
+        ..Default::default()
+    };
     let task = [task];
     stopping::on_behalf(asked, dispatch::dispatch(state, session, &task, title, opts)).await.map_err(|e| ApiError::conflict(e, None))?;
     let thread_id = state.orchestrator.registry().run(&run_id).and_then(|(_, ctl)| ctl.thread_ids().into_iter().next());

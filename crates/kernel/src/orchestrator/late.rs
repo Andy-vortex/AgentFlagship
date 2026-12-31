@@ -43,6 +43,7 @@ use sha2::{Digest, Sha256};
 
 use super::carry_on;
 use super::managed::{Run, emit};
+use super::stopping::Unstarted;
 use super::{runs, store as tables};
 use crate::db::Db;
 use crate::db::busy::NotStored;
@@ -124,6 +125,9 @@ pub enum Record {
         clicks: Vec<Click>,
         /// The runs that were stopped.
         runs: Vec<String>,
+        /// The starts it overtook that nobody waited for; each has a click that tells of it.
+        #[serde(default)]
+        not_started: Vec<Unstarted>,
     },
 }
 
@@ -152,7 +156,7 @@ impl Click {
         }
     }
 
-    fn is_silent(&self) -> bool {
+    pub(super) fn is_silent(&self) -> bool {
         self.message["id"].as_str().is_some_and(|id| id.starts_with(SILENT_CLICK))
     }
 }
@@ -445,11 +449,12 @@ fn check_with(conn: &Connection, record: &Record, live: Option<&Shared>) -> ApiR
             Some(m) if m["planPayload"].is_object() => return outdated("那条消息已经有方案"),
             _ => {}
         },
-        Record::Stop { session_id, clicks, runs } => {
+        Record::Stop { session_id, clicks, runs, not_started } => {
             if repo::get_session(conn, session_id)?.is_none() {
                 return outdated("会话已经不在了");
             }
-            if new_clicks(conn, session_id, clicks, runs, live)?.is_empty() && not_cancelled(conn, runs)?.is_empty() {
+            let stopped = all_stopped(runs, not_started);
+            if new_clicks(conn, session_id, clicks, &stopped, live)?.is_empty() && not_cancelled(conn, runs)?.is_empty() {
                 return Ok(Check::Stored);
             }
         }
@@ -463,7 +468,7 @@ pub(super) fn is_working_status(status: &str) -> bool {
 }
 
 /// Whether a silent stop click still needs to reset a stale working `planStatus` back to `IDLE`.
-fn needs_idle_reset(conn: &Connection, session_id: &str, at: i64, stopped: &[String], live: Option<&Shared>) -> ApiResult<bool> {
+pub(super) fn needs_idle_reset(conn: &Connection, session_id: &str, at: i64, stopped: &[String], live: Option<&Shared>) -> ApiResult<bool> {
     if super::stopping::in_memory_work(live, session_id, stopped) {
         return Ok(false);
     }
@@ -472,7 +477,7 @@ fn needs_idle_reset(conn: &Connection, session_id: &str, at: i64, stopped: &[Str
 }
 
 /// The clicks the conversation does not tell yet (or silent clicks that still need to reset a stale working status).
-fn new_clicks<'a>(
+pub(super) fn new_clicks<'a>(
     conn: &Connection,
     session_id: &str,
     clicks: &'a [Click],
@@ -494,7 +499,7 @@ fn new_clicks<'a>(
 }
 
 /// Those of the stopped `runs` that are not stored as such.
-fn not_cancelled(conn: &Connection, stopped: &[String]) -> ApiResult<Vec<(String, Value)>> {
+pub(super) fn not_cancelled(conn: &Connection, stopped: &[String]) -> ApiResult<Vec<(String, Value)>> {
     let mut open = Vec::new();
     for id in stopped {
         if let Some(run) = runs::get_run(conn, id)?.filter(|run| !runs::truthy(&run["cancelled"])) {
@@ -517,7 +522,7 @@ pub fn after_a_stop(conn: &Connection, record: &Record) -> ApiResult<bool> {
     Ok(*stopped || stopped_since(conn, session_id, *at)?.is_some())
 }
 
-fn spoke_since(conn: &Connection, session_id: &str, at: i64) -> ApiResult<bool> {
+pub(super) fn spoke_since(conn: &Connection, session_id: &str, at: i64) -> ApiResult<bool> {
     Ok(repo::list_messages(conn, session_id)?.iter().any(|m| m["type"] == "USER_TEXT" && m["timestamp"].as_i64() > Some(at)))
 }
 
@@ -596,36 +601,9 @@ fn write_with(conn: &Connection, record: &Record, live: Option<&Shared>) -> ApiR
             let patch = tables::MessagePatch { content: Some(content.clone()), ..Default::default() };
             put.message = tables::update_message(conn, message_id, patch)?.map(|m| (m, false));
         }
-        Record::Stop { session_id, clicks, runs: stopped } => {
-            let mut changed = false;
-            for (id, mut run) in not_cancelled(conn, stopped)? {
-                run["cancelled"] = json!(true);
-                runs::save_run(conn, &id, &run)?;
-                changed = true;
-            }
-            for click in new_clicks(conn, session_id, clicks, stopped, live)? {
-                let at = click.message["timestamp"].as_i64().unwrap_or_default();
-                if click.is_silent() {
-                    if click.idle && needs_idle_reset(conn, session_id, at, stopped, live)? {
-                        tables::set_status(conn, session_id, "IDLE", None)?;
-                        changed = true;
-                    }
-                    continue;
-                }
-                repo::insert_message(conn, &click.message)?;
-                changed = true;
-                let id = click.message["id"].as_str().unwrap_or_default();
-                let saved = repo::get_message(conn, id)?.unwrap_or_else(|| click.message.clone());
-                put.besides.push((saved, true));
-                // Unless the session has gone on to something else before this could be stored.
-                if click.idle
-                    && !super::stopping::in_memory_work(live, session_id, stopped)
-                    && !spoke_since(conn, session_id, at)?
-                    && !works_on(conn, session_id, stopped)?
-                {
-                    tables::set_status(conn, session_id, "IDLE", None)?;
-                }
-            }
+        Record::Stop { session_id, clicks, runs: stopped, not_started } => {
+            let (changed, besides) = super::stopping::write_stop_record(conn, session_id, clicks, stopped, not_started, live)?;
+            put.besides.extend(besides);
             put.new = changed;
         }
     }
@@ -668,7 +646,7 @@ fn to_rest(conn: &Connection, done: &Put) -> ApiResult<Option<String>> {
 }
 
 /// Whether a run of the session is at work that is not one of the `stopped`.
-fn works_on(conn: &Connection, session_id: &str, stopped: &[String]) -> ApiResult<bool> {
+pub(super) fn works_on(conn: &Connection, session_id: &str, stopped: &[String]) -> ApiResult<bool> {
     Ok(repo::list_managed_runs(conn, Some(session_id))?
         .iter()
         .any(|run| at_work(run) && !runs::truthy(&run["cancelled"]) && !stopped.iter().any(|id| run["runId"] == id.as_str())))
@@ -742,13 +720,13 @@ fn put_with(conn: &Connection, record: &Record, live: Option<&Shared>) -> ApiRes
 /// What a `Record::Stop` actually wrote in this transaction (empty when `Check::Stored` / no-op).
 struct StoredStop {
     session_id: String,
-    messages: Vec<Value>,
+    messages: Vec<(Value, bool)>,
 }
 
 impl StoredStop {
     fn from_put(record: &Record, done: &Put) -> Option<Self> {
         let Record::Stop { session_id, .. } = record else { return None };
-        done.new.then(|| Self { session_id: session_id.clone(), messages: done.besides.iter().map(|(m, _)| m.clone()).collect() })
+        done.new.then(|| Self { session_id: session_id.clone(), messages: done.besides.clone() })
     }
 }
 
@@ -830,7 +808,8 @@ pub(super) fn has_pending_idle_stop(data_dir: &Path, session_id: &str) -> bool {
 /// Puts down which runs a stop has reached, before anything is waited for: the [`stop`] that follows takes
 /// it along, and a kernel killed before that leaves it to the next one.
 pub fn stop_reached(state: &Shared, session: &str, runs: &[String]) {
-    let _ = put_down(&state.data_dir, Record::Stop { session_id: session.into(), clicks: vec![], runs: runs.to_vec() });
+    let rec = Record::Stop { session_id: session.into(), clicks: vec![], runs: runs.to_vec(), not_started: vec![] };
+    let _ = put_down(&state.data_dir, rec);
 }
 
 /// Claims any unclaimed `Record::Plan` files waiting in `late-verdicts` for `session_id` by atomically
@@ -881,13 +860,19 @@ fn put_down(data_dir: &Path, mut record: Record) -> (Record, io::Result<PathBuf>
             threads.extend(new);
             *message = message.take().or(said);
         }
-        (Record::Stop { clicks, runs, .. }, Some(Record::Stop { clicks: earlier, runs: stopped, .. })) => {
+        (
+            Record::Stop { clicks, runs, not_started, .. },
+            Some(Record::Stop { clicks: earlier, runs: stopped, not_started: earlier_ns, .. }),
+        ) => {
             let new = std::mem::take(clicks);
             *clicks = earlier.into_iter().filter(|c| !new.iter().any(|n| n.message["id"] == c.message["id"])).collect();
             clicks.extend(new);
             let new = std::mem::take(runs);
             *runs = stopped.into_iter().filter(|id| !new.contains(id)).collect();
             runs.extend(new);
+            let new = std::mem::take(not_started);
+            *not_started = earlier_ns.into_iter().filter(|start| !new.contains(start)).collect();
+            not_started.extend(new);
         }
         _ => {}
     }
@@ -1082,6 +1067,20 @@ async fn replay(data_dir: &Path, db: &Db) -> (usize, Waiting, Vec<String>) {
 
 /// The runs that are not to be called interrupted before `record` is stored.
 fn runs_of(record: &Record) -> Vec<String> {
+    match record {
+        Record::Run { run_id, .. } => vec![run_id.clone()],
+        Record::Stop { runs, not_started, .. } => all_stopped(runs, not_started),
+        _ => vec![],
+    }
+}
+
+/// The runs a stop has reached, and those it kept from starting.
+pub(super) fn all_stopped(runs: &[String], not_started: &[Unstarted]) -> Vec<String> {
+    runs.iter().chain(not_started.iter().filter_map(|start| start.run_id.as_ref())).cloned().collect()
+}
+
+/// Runs that need `interrupt` once `record` is stored: one that was kept from starting has its end by then.
+fn interrupt_runs_of(record: &Record) -> Vec<String> {
     match record {
         Record::Run { run_id, .. } => vec![run_id.clone()],
         Record::Stop { runs, .. } => runs.clone(),
@@ -1294,7 +1293,7 @@ async fn later(state: Shared, kept: Kept, mut written: Written) {
             continue;
         }
         // Left alone at the start, and nobody works for it. One that waits for another record goes with that.
-        for left in runs_of(&record) {
+        for left in interrupt_runs_of(&record) {
             interrupt(&state, left).await;
         }
         return;
@@ -1358,11 +1357,14 @@ pub fn tell_messages(state: &Shared, done: &Put) {
 
 /// Tells the clients of a stop that wrote new changes just now.
 async fn tell_stop(state: &Shared, stop: &StoredStop) {
-    for message in &stop.messages {
-        emit(state, "MESSAGE_ADDED", "message", message.clone());
+    for (message, new) in &stop.messages {
+        emit(state, if *new { "MESSAGE_ADDED" } else { "MESSAGE_UPDATED" }, "message", message.clone());
     }
     let sid = stop.session_id.clone();
     if let Ok(Some(session)) = state.db.call(move |conn| repo::get_session(conn, &sid)).await {
+        if stop.messages.iter().any(|(_, new)| !new) && session["planStatus"] == "AWAITING_PLAN_APPROVAL" {
+            super::take_back::waits_again(state, session["supervisorAgentId"].as_str().unwrap_or_default());
+        }
         emit(state, "SESSION_UPDATED", "session", session);
         let _ = state.announce_agents_of(&stop.session_id).await;
     }
@@ -1376,7 +1378,14 @@ const STOP_ANSWER: Duration = Duration::from_secs(2);
 ///
 /// Not `async`: the file is there when this returns.
 pub fn stop(state: &Shared, session: &str, clicks: Vec<Click>, runs: Vec<String>) -> impl Future<Output = bool> + Send + use<> {
-    let record = Record::Stop { session_id: session.into(), clicks, runs };
+    stop_record(state, Record::Stop { session_id: session.into(), clicks, runs, not_started: vec![] })
+}
+
+pub(super) fn stop_not_started(state: &Shared, session: &str, click: Click, start: Unstarted) -> impl Future<Output = bool> + Send + use<> {
+    stop_record(state, Record::Stop { session_id: session.into(), clicks: vec![click], runs: vec![], not_started: vec![start] })
+}
+
+fn stop_record(state: &Shared, record: Record) -> impl Future<Output = bool> + Send + use<> {
     let st = state.clone();
     let (work, mut told) = begin(state, record, move |tx, record| put_live(tx, record, &st), |p| Some(p));
     // Carried on by itself if the click's request goes away, and by the click as long as it is there.
