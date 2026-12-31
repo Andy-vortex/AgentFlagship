@@ -13,9 +13,11 @@ import {
 } from 'electron';
 import { KernelProcessManager, type KernelStartResult } from './kernel-manager';
 import {
+  BootWindowCloseTracker,
   KernelBootRunner,
   buildKernelRecoveryDialog,
   resolveKernelRecoveryAction,
+  shouldQuitOnWindowAllClosed,
 } from './boot-failure';
 import { KernelRestarter, MANUAL_RETRY_REASON, type KernelRestartStatus } from './kernel-restart';
 import { isExternalWebUrl, isMainWindowSender, mainWindowIpc } from './ipc-sender';
@@ -36,6 +38,7 @@ process.on('unhandledRejection', (reason) => {
 });
 
 const kernelManager = new KernelProcessManager();
+const mainWindowCloseTracker = new BootWindowCloseTracker();
 let mainWindow: BrowserWindow | null = null;
 let targetUrl = '';
 let isQuitting = false;
@@ -143,6 +146,35 @@ async function openDesktopLogDir(dir: string = getDesktopLogDir()): Promise<stri
 }
 
 const bootRunner = new KernelBootRunner<KernelStartResult>({
+  platform: process.platform,
+  windowCloseTracker: mainWindowCloseTracker,
+  setupSteps: [
+    {
+      id: 'permissions',
+      stepLabel: '初始化权限保护',
+      message: '无法初始化权限保护',
+      summary: '桌面端未能完成权限保护设置，暂时无法继续启动。',
+      allowRetry: false,
+      // Camera, microphone, notifications, location and the rest are refused unless web-guards.ts lists them.
+      run: () => guardPermissions(session.defaultSession, () => targetUrl),
+    },
+    {
+      id: 'ipc',
+      stepLabel: '注册桌面通信通道',
+      message: '无法注册桌面通信通道',
+      summary: '桌面端未能完成内部通信通道注册，暂时无法继续启动。',
+      allowRetry: false,
+      run: () => registerIpcHandlers(),
+    },
+    {
+      id: 'menu',
+      stepLabel: '创建应用菜单',
+      message: '无法创建应用菜单',
+      summary: '桌面端未能创建应用菜单，暂时无法继续启动。',
+      allowRetry: false,
+      run: () => buildApplicationMenu(),
+    },
+  ],
   startKernel: () => kernelManager.start({ preferredPort: 3001 }),
   stopStarted: () => kernelManager.stop(),
   onStarted: (kernel) => {
@@ -151,7 +183,13 @@ const bootRunner = new KernelBootRunner<KernelStartResult>({
       packaged: app.isPackaged,
       managedKernel: kernel.managed,
     });
-    mainWindow = createMainWindow(targetUrl);
+    mainWindow = createMainWindow(targetUrl, { autoLoad: false });
+  },
+  loadMainWindow: async (kernel) => {
+    if (!mainWindow || mainWindow.isDestroyed()) {
+      mainWindow = createMainWindow(kernel.baseUrl, { autoLoad: false });
+    }
+    await mainWindow.loadURL(kernel.baseUrl);
   },
   showDialog: (options) => dialog.showMessageBox(options),
   getLogDir: () => getDesktopLogDir(),
@@ -313,7 +351,7 @@ function buildApplicationMenu(): void {
   Menu.setApplicationMenu(Menu.buildFromTemplate(template));
 }
 
-function createMainWindow(urlToLoad: string): BrowserWindow {
+function createMainWindow(urlToLoad: string, options?: { autoLoad?: boolean }): BrowserWindow {
   const isMac = process.platform === 'darwin';
   const preloadPath = path.join(__dirname, 'preload.cjs');
 
@@ -340,84 +378,101 @@ function createMainWindow(urlToLoad: string): BrowserWindow {
     },
   });
 
-  win.once('ready-to-show', () => {
-    if (!win.isDestroyed()) {
-      win.show();
-    }
-  });
+  mainWindowCloseTracker.trackWindow(win);
 
-  // 外部链接交由系统默认浏览器打开，避免劫持当前桌面主窗体
-  // Keep preload privileges confined to the bundled top-level document, and keep the sandboxed
-  // preview frame on its host page (web-guards.ts).
-  guardNavigation(win.webContents, () => targetUrl);
-  win.webContents.setWindowOpenHandler(({ url }) => {
-    if (isExternalWebUrl(url)) {
-      void shell.openExternal(url);
-    }
-    return { action: 'deny' };
-  });
+  try {
+    win.once('ready-to-show', () => {
+      if (!win.isDestroyed()) {
+        win.show();
+        mainWindowCloseTracker.markShown(win);
+      }
+    });
 
-  // 记录渲染进程警告/报错、加载失败与崩溃事件，便于后续排查前端异常
-  win.webContents.on(
-    'console-message',
-    (detailsOrEvent, legacyLevel?: number, legacyMessage?: string, legacyLine?: number, legacySourceId?: string) => {
-      const details = detailsOrEvent as unknown as {
-        level?: string;
-        message?: string;
-        lineNumber?: number;
-        sourceId?: string;
-      };
-      if (typeof details?.level === 'string') {
-        if (details.level === 'warning' || details.level === 'error') {
+    // 外部链接交由系统默认浏览器打开，避免劫持当前桌面主窗体
+    // Keep preload privileges confined to the bundled top-level document, and keep the sandboxed
+    // preview frame on its host page (web-guards.ts).
+    guardNavigation(win.webContents, () => targetUrl);
+    win.webContents.setWindowOpenHandler(({ url }) => {
+      if (isExternalWebUrl(url)) {
+        void shell.openExternal(url);
+      }
+      return { action: 'deny' };
+    });
+
+    // 记录渲染进程警告/报错、加载失败与崩溃事件，便于后续排查前端异常
+    win.webContents.on(
+      'console-message',
+      (detailsOrEvent, legacyLevel?: number, legacyMessage?: string, legacyLine?: number, legacySourceId?: string) => {
+        const details = detailsOrEvent as unknown as {
+          level?: string;
+          message?: string;
+          lineNumber?: number;
+          sourceId?: string;
+        };
+        if (typeof details?.level === 'string') {
+          if (details.level === 'warning' || details.level === 'error') {
+            logMain(
+              details.level === 'error' ? 'ERROR' : 'WARN',
+              'RENDERER',
+              `${details.message ?? ''} (${details.sourceId ?? ''}:${details.lineNumber ?? 0})`
+            );
+          }
+          return;
+        }
+        if (typeof legacyLevel === 'number' && legacyLevel >= 2) {
           logMain(
-            details.level === 'error' ? 'ERROR' : 'WARN',
+            legacyLevel >= 3 ? 'ERROR' : 'WARN',
             'RENDERER',
-            `${details.message ?? ''} (${details.sourceId ?? ''}:${details.lineNumber ?? 0})`
+            `${legacyMessage ?? ''} (${legacySourceId ?? ''}:${legacyLine ?? 0})`
           );
         }
-        return;
       }
-      if (typeof legacyLevel === 'number' && legacyLevel >= 2) {
-        logMain(
-          legacyLevel >= 3 ? 'ERROR' : 'WARN',
-          'RENDERER',
-          `${legacyMessage ?? ''} (${legacySourceId ?? ''}:${legacyLine ?? 0})`
-        );
-      }
-    }
-  );
-
-  win.webContents.on('did-fail-load', (_event, errorCode, errorDescription, validatedURL) => {
-    logMain(
-      'ERROR',
-      'RENDERER',
-      `页面加载失败 code=${errorCode} url=${validatedURL}: ${errorDescription}`
     );
-  });
 
-  win.webContents.on('render-process-gone', (_event, details) => {
-    logMain('ERROR', 'RENDERER', '渲染进程异常退出 render-process-gone', details);
-  });
+    win.webContents.on('did-fail-load', (_event, errorCode, errorDescription, validatedURL) => {
+      logMain(
+        'ERROR',
+        'RENDERER',
+        `页面加载失败 code=${errorCode} url=${validatedURL}: ${errorDescription}`
+      );
+    });
 
-  // Windows only: the session is about to end (shutdown, restart or log-off).
-  win.on('query-session-end', (event) => {
-    sessionEndingAt = Date.now();
-    logMain('INFO', 'SESSION', '系统即将结束会话 query-session-end', { reasons: event.reasons });
-  });
-  win.on('session-end', (event) => {
-    sessionEndingAt = Date.now();
-    logMain('INFO', 'SESSION', '系统正在结束会话 session-end，停止自动重启', { reasons: event.reasons });
-    kernelRestarter.stop();
-  });
+    win.webContents.on('render-process-gone', (_event, details) => {
+      logMain('ERROR', 'RENDERER', '渲染进程异常退出 render-process-gone', details);
+    });
 
-  win.on('closed', () => {
-    if (mainWindow === win) {
-      mainWindow = null;
+    // Windows only: the session is about to end (shutdown, restart or log-off).
+    win.on('query-session-end', (event) => {
+      sessionEndingAt = Date.now();
+      logMain('INFO', 'SESSION', '系统即将结束会话 query-session-end', { reasons: event.reasons });
+    });
+    win.on('session-end', (event) => {
+      sessionEndingAt = Date.now();
+      logMain('INFO', 'SESSION', '系统正在结束会话 session-end，停止自动重启', { reasons: event.reasons });
+      kernelRestarter.stop();
+    });
+
+    win.on('close', () => {
+      mainWindowCloseTracker.onClose(win);
+    });
+
+    win.on('closed', () => {
+      mainWindowCloseTracker.onClosed(win);
+      if (mainWindow === win) {
+        mainWindow = null;
+      }
+    });
+
+    if (options?.autoLoad !== false) {
+      void win.loadURL(urlToLoad);
     }
-  });
-
-  void win.loadURL(urlToLoad);
-  return win;
+    return win;
+  } catch (err) {
+    if (!win.isDestroyed()) {
+      win.destroy();
+    }
+    throw err;
+  }
 }
 
 function registerIpcHandlers(): void {
@@ -468,32 +523,24 @@ if (!gotLock) {
     if (mainWindow && !mainWindow.isDestroyed()) {
       if (mainWindow.isMinimized()) mainWindow.restore();
       mainWindow.focus();
-    } else if (targetUrl && !isQuitting) {
-      // 启动失败且主窗口尚未建立时 targetUrl 为空，不报错也不另开一套启动流程。
+    } else if (targetUrl && !isQuitting && !bootRunner.isRunning) {
+      // 启动流程仍在进行（含失败框等待用户选择）时不另开窗口或旁路启动流程。
       mainWindow = createMainWindow(targetUrl);
     }
   });
 
-  app.whenReady().then(async () => {
-    // Camera, microphone, notifications, location and the rest are refused unless web-guards.ts lists them.
-    guardPermissions(session.defaultSession, () => targetUrl);
-    registerIpcHandlers();
-    buildApplicationMenu();
-
-    await bootRunner.start();
-  }).catch(err => {
-    logMain('ERROR', 'BOOT', '桌面初始化异常', err);
-    app.quit();
+  app.whenReady().then(() => bootRunner.start()).catch((err) => {
+    void bootRunner.handleFatalFailure(err);
   });
 
   app.on('activate', () => {
-    if (BrowserWindow.getAllWindows().length === 0 && targetUrl && !isQuitting) {
+    if (BrowserWindow.getAllWindows().length === 0 && targetUrl && !isQuitting && !bootRunner.isRunning) {
       mainWindow = createMainWindow(targetUrl);
     }
   });
 
   app.on('window-all-closed', () => {
-    if (process.platform !== 'darwin') {
+    if (shouldQuitOnWindowAllClosed({ platform: process.platform, bootRunning: bootRunner.isRunning })) {
       app.quit();
     }
   });
