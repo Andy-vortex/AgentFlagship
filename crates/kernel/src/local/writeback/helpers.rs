@@ -564,6 +564,15 @@ pub(super) fn probe_rel(dir: &str, name: &str) -> String {
 /// `journal.json` is renamed to this before a journal directory is thrown away.
 pub(super) const DISCARDED_FILE: &str = "journal.discarded";
 
+/// Marks a journal directory as discardable from the start (for a read-only `look_only` staging
+/// directory that never writes `journal.json`), so `is_leftover_journal_dir` recognises it and
+/// `recover_each` discards it if anything is left behind.
+pub(super) fn mark_discarded(jdir: &Path) -> io::Result<()> {
+    let file = OpenOptions::new().write(true).create_new(true).open(jdir.join(DISCARDED_FILE))?;
+    sync_file(&file)?;
+    sync_dir(jdir)
+}
+
 /// Drops a write-back that never reached `Prepared`. The journal is renamed first, in one step: a
 /// clean-up cut short (a crash, a file in use) must not leave a readable journal next to
 /// half-deleted images, which `recover` would act on; `recover` finishes the clean-up instead.

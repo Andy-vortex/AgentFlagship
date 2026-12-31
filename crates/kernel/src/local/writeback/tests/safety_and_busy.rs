@@ -408,3 +408,106 @@ fn duplicates_and_bad_field_combinations_are_refused() {
     let out_id = plain_writer().apply(&data, &mk_req("../x", &root, vec![mk_add("d.txt", s, nh)])).unwrap();
     assert!(matches!(out_id, Outcome::Refused(ref rs) if rs.iter().any(|r| matches!(r.reason, RefusalReason::BadRequest(_)))));
 }
+
+// L9CK2R2 #4: `Writer::look` returns `Conflicts([])` on clean requests without touching disk or
+// probing hard links, and returns the exact same `Conflict` list as `apply` when conflicts exist.
+#[test]
+fn look_matches_apply_conflicts_and_never_touches_user_folder() {
+    let root = test_dir("l9ck2r2-look-root");
+    let data = test_dir("l9ck2r2-look-data");
+    let src_dir = test_dir("l9ck2r2-look-src");
+    let replaced = test_dir("l9ck2r2-look-replaced");
+
+    let h_a = write_file(&root, "a.txt", b"old-a");
+    let h_b = write_file(&root, "b.txt", b"old-b");
+    let h_d = write_file(&root, "d.txt", b"old-d");
+    let (s_a, nh_a) = write_src(&src_dir, "sa", b"new-a");
+    let (s_c, nh_c) = write_src(&src_dir, "sc", b"new-c");
+    let (s_d, nh_d) = write_src(&src_dir, "sd", b"new-d");
+
+    // Part A: clean request -> Conflicts([]), no probes, no disk changes, journal & replaced clean.
+    let mut mod_a = mk_modify("a.txt", h_a.clone(), s_a.clone(), nh_a.clone());
+    mod_a.keep_replaced = true;
+    let mut clean_req = mk_req("wb_look_clean", &root, vec![mod_a, mk_modify("d.txt", h_d.clone(), s_d.clone(), nh_d.clone())]);
+    clean_req.replaced_dir = Some(replaced.clone());
+
+    let snap_before = snapshot(&root);
+    let root_mtime_before = fs::metadata(&root).unwrap().modified().unwrap();
+    let hooks = TestHooks {
+        before_probe_link: Some(Arc::new(|dir, dst| panic!("look must never probe hard links: {dir} {dst:?}"))),
+        ..Default::default()
+    };
+    let out_clean = writer(hooks).look_only(&data, &clean_req).unwrap();
+    assert_eq!(out_clean, Outcome::Conflicts(Vec::new()));
+    assert_eq!(snapshot(&root), snap_before);
+    assert_eq!(fs::metadata(&root).unwrap().modified().unwrap(), root_mtime_before);
+    assert_no_tmp(&root);
+    assert!(!data.join("wb_look_clean").exists(), "look journal dir must be cleaned up");
+    assert!(!replaced.join("wb_look_clean").exists(), "look must not write replaced backup");
+
+    // Part B: conflicts -> `look` and `apply` return the exact same list on the same fixture.
+    fs::write(root.join("a.txt"), b"user-edited-a").unwrap();
+    fs::remove_file(root.join("b.txt")).unwrap();
+    fs::write(root.join("c.txt"), b"user-created-c").unwrap();
+    let changes =
+        vec![mk_modify("a.txt", h_a, s_a, nh_a), mk_delete("b.txt", h_b), mk_add("c.txt", s_c, nh_c), mk_modify("d.txt", h_d, s_d, nh_d)];
+    let snap_conflict = snapshot(&root);
+    let out_look = plain_writer().look_only(&data, &mk_req("wb_look_cmp", &root, changes.clone())).unwrap();
+    assert_eq!(snapshot(&root), snap_conflict);
+    assert!(!data.join("wb_look_cmp").exists());
+    let out_apply = plain_writer().apply(&data, &mk_req("wb_apply_cmp", &root, changes)).unwrap();
+    assert_eq!(out_look, out_apply);
+    assert!(matches!(out_look, Outcome::Conflicts(ref list) if list.len() == 3), "{out_look:?}");
+}
+
+// L9CK2R3 #1: a `look_only` staging dir killed mid-way (non-empty `pre/`, no `journal.json`) must
+// carry `journal.discarded` from creation so `is_leftover_journal_dir` / `recover_each` discards it
+// cleanly without producing any `UNREADABLE` fate.
+#[test]
+fn look_only_mid_crash_leaves_discardable_dir_cleaned_by_recovery() {
+    let root = test_dir("l9ck2r3-mid-root");
+    let data = test_dir("l9ck2r3-mid-data");
+    let src_dir = test_dir("l9ck2r3-mid-src");
+
+    // Part A: unmarked dir with non-empty `pre/` and no `journal.json` is NOT considered leftover.
+    let unmarked = data.join("wb_unmarked-look");
+    fs::create_dir_all(unmarked.join("pre")).unwrap();
+    fs::write(unmarked.join("pre/0"), b"old").unwrap();
+    assert!(!crate::local::writeback::is_leftover_journal_dir(&unmarked));
+    let res_unmarked = plain_writer().recover_each(&data, |_| true).unwrap();
+    assert_eq!(res_unmarked.len(), 1);
+    assert_eq!(res_unmarked[0].0, "wb_unmarked-look");
+    assert!(matches!(res_unmarked[0].1, Err(WritebackError::Journal(ref why)) if why == crate::local::writeback::UNREADABLE));
+    assert!(unmarked.exists(), "unmarked dir must not be silently deleted");
+    fs::remove_dir_all(&unmarked).unwrap();
+
+    // Part B: marked dir (`journal.discarded` + non-empty `pre/`, no `journal.json`) IS leftover
+    // and is deleted by `recover_each` with no entry in the result.
+    let marked = data.join("wb_marked-look");
+    fs::create_dir_all(marked.join("pre")).unwrap();
+    fs::write(marked.join("pre/0"), b"old").unwrap();
+    fs::write(marked.join("journal.discarded"), b"").unwrap();
+    assert!(crate::local::writeback::is_leftover_journal_dir(&marked));
+    let res_marked = plain_writer().recover_each(&data, |_| true).unwrap();
+    assert!(res_marked.is_empty(), "marked look dir must produce no recovery entry: {res_marked:?}");
+    assert!(!marked.exists(), "marked look dir must be removed by recover_each");
+
+    // Part C: real `look_only` killed right after capturing `pre/0` must have written
+    // `journal.discarded` already, so recovery deletes it with no fate.
+    let h_a = write_file(&root, "a.txt", b"old-a");
+    let (s_a, nh_a) = write_src(&src_dir, "sa", b"new-a");
+    let req = mk_req("wb_mid-look", &root, vec![mk_modify("a.txt", h_a, s_a, nh_a)]);
+    let hooks = TestHooks { crash_after_pre: true, ..Default::default() };
+    let crashed = writer(hooks).look_only(&data, &req);
+    assert!(matches!(crashed, Err(WritebackError::Journal(_))), "{crashed:?}");
+
+    let mid = data.join("wb_mid-look");
+    assert!(mid.join("pre/0").is_file(), "pre/0 should exist at crash point");
+    assert!(!mid.join("journal.json").exists(), "look_only must never write journal.json");
+    assert!(mid.join("journal.discarded").is_file(), "look_only must write journal.discarded before capturing pre-images");
+    assert!(crate::local::writeback::is_leftover_journal_dir(&mid));
+
+    let res_mid = plain_writer().recover_each(&data, |_| true).unwrap();
+    assert!(res_mid.is_empty(), "crashed look_only dir must produce no recovery entry: {res_mid:?}");
+    assert!(!mid.exists(), "crashed look_only dir must be removed by recover_each");
+}

@@ -4557,7 +4557,10 @@ paths:
           content:
             "application/json":
               schema:
-                $ref: "#/components/schemas/ApiErrorResponse"
+                allOf:
+                  - $ref: "#/components/schemas/ApiErrorResponse"
+                x-codes:
+                  - "OVERWRITE_SELECTION_INVALID"
         "401":
           $ref: "#/components/responses/Unauthorized"
         "403":
@@ -4574,8 +4577,76 @@ paths:
                   - "WRITEBACK_CONFLICT"
                   - "WRITEBACK_FILE_BUSY"
                   - "WRITEBACK_FAILED"
+                  - "OVERWRITE_SELECTION_REQUIRED"
+                  - "OVERWRITE_SELECTION_MISMATCH"
+                  - "OVERWRITE_NOT_ALLOWED_FOR_FILE"
+                  - "OVERWRITE_SEEN_STALE"
                   - "SHOWN_CHANGED"
                   - "SHOWN_MISSING"
+        "500":
+          $ref: "#/components/responses/InternalError"
+  "/api/sessions/{id}/recoveries/{runId}/conflict-content":
+    post:
+      operationId: "postApiSessionsIdRecoveriesRunIdConflictContent"
+      x-hono-path: "/api/sessions/:id/recoveries/:runId/conflict-content"
+      parameters:
+        - name: "id"
+          in: "path"
+          required: true
+          schema:
+            type: "string"
+        - name: "runId"
+          in: "path"
+          required: true
+          schema:
+            type: "string"
+      requestBody:
+        required: true
+        content:
+          "application/json":
+            schema:
+              $ref: "#/components/schemas/ConflictContentRequest"
+      responses:
+        "200":
+          description: "Success"
+          content:
+            "application/json":
+              schema:
+                $ref: "#/components/schemas/ConflictContentResponse"
+        "400":
+          description: "400 Error"
+          content:
+            "application/json":
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/ApiErrorResponse"
+                x-codes:
+                  - "INVALID_CONFLICT_CONTENT_REQUEST"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          description: "404 Error"
+          content:
+            "application/json":
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/ApiErrorResponse"
+                x-codes:
+                  - "SESSION_NOT_FOUND"
+                  - "RUN_NOT_FOUND"
+                  - "CONFLICT_FILE_NOT_FOUND"
+        "409":
+          description: "409 Error"
+          content:
+            "application/json":
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/ApiErrorResponse"
+                x-codes:
+                  - "WRITEBACK_NOT_IN_CONFLICT"
+                  - "CONFLICT_CONTENT_UNAVAILABLE"
         "500":
           $ref: "#/components/responses/InternalError"
   "/api/sessions/{id}/schedules":
@@ -6917,6 +6988,71 @@ components:
         - "revision"
         - "text"
         - "attachments"
+    ConflictContentRequest:
+      type: "object"
+      additionalProperties: false
+      properties:
+        path:
+          type: "string"
+      required:
+        - "path"
+    ConflictFileSide:
+      type: "object"
+      properties:
+        status:
+          enum:
+            - "present"
+            - "absent"
+            - "unreadable"
+        size:
+          anyOf:
+            - type: "number"
+            - type: "null"
+        content:
+          anyOf:
+            - type: "string"
+            - type: "null"
+        truncated:
+          type: "boolean"
+        reason:
+          anyOf:
+            - type: "string"
+            - type: "null"
+      required:
+        - "status"
+        - "size"
+        - "content"
+        - "truncated"
+        - "reason"
+    ConflictContentResponse:
+      type: "object"
+      properties:
+        path:
+          type: "string"
+        conflictReason:
+          type: "string"
+        canUseMember:
+          type: "boolean"
+        seen:
+          anyOf:
+            - type: "string"
+            - type: "null"
+        seenUnavailableReason:
+          anyOf:
+            - type: "string"
+            - type: "null"
+        user:
+          $ref: "#/components/schemas/ConflictFileSide"
+        member:
+          $ref: "#/components/schemas/ConflictFileSide"
+      required:
+        - "path"
+        - "conflictReason"
+        - "canUseMember"
+        - "seen"
+        - "seenUnavailableReason"
+        - "user"
+        - "member"
     ContextPackRecord:
       type: "object"
       properties:
@@ -10787,6 +10923,22 @@ components:
         - "reason"
         - "tasks"
         - "actions"
+    OverwriteDecision:
+      type: "object"
+      description: "Per-file conflict decision submitted with `action: overwrite`."
+      properties:
+        path:
+          type: "string"
+        choice:
+          enum:
+            - "useMember"
+            - "keepMine"
+        seen:
+          type: "string"
+          description: "Required when `choice` is `useMember`: 64-char lowercase hex SHA-256 credential from `conflict-content`. Must be omitted when `choice` is `keepMine`."
+      required:
+        - "path"
+        - "choice"
     RecoveryRequest:
       type: "object"
       properties:
@@ -10812,6 +10964,11 @@ components:
         shown:
           type: "string"
           description: "Required with `resume`, and with `publish` and `overwrite` when the project is a local folder: `RecoveryPreview.shown` (`continues.shown` for a `resume` where there is one), brought back untouched. Required with `reassign`: `shown` of the alternative the user chose."
+        decisions:
+          type: "array"
+          description: "Required with `action: overwrite`: one decision per conflict file in `writeBack.conflicts`."
+          items:
+            $ref: "#/components/schemas/OverwriteDecision"
       required:
         - "action"
         - "revision"
@@ -12886,6 +13043,8 @@ components:
                 type: "string"
               text:
                 type: "string"
+              canUseMember:
+                type: "boolean"
             required:
               - "path"
               - "text"
@@ -12909,6 +13068,14 @@ components:
           description: "Files the user changed while it was written; they have the user's content."
           items:
             type: "string"
+        keptByUser:
+          type: "array"
+          description: "Files the user chose to keep their own version of during conflict resolution; member changes were not written for them."
+          items:
+            type: "string"
+        keptByUserCount:
+          type: "number"
+          description: "Total count of files kept by the user (present when keptByUser is set, even if truncated at 500)."
         notRestored:
           type: "array"
           description: "With `unfinished`: files that may have a member's content, wholly or in part, and are not put back yet."

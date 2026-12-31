@@ -97,6 +97,24 @@ impl Fixture {
         recovery_ops::confirm(&self.state, &self.session, run, &request).await
     }
 
+    pub(crate) async fn seen_of(&self, path: &str) -> String {
+        let res = crate::local::conflict_view::conflict_content(&self.state, &self.session, RUN, path).await.unwrap();
+        res["seen"].as_str().unwrap().to_string()
+    }
+
+    pub(crate) async fn click_overwrite(&self, decisions: Value) -> Result<Value, ApiError> {
+        let shown = self.preview_of(RUN).await;
+        let request = json!({
+            "action": "overwrite",
+            "revision": shown["revision"],
+            "expectedSha": shown["expectedSha"],
+            "idempotencyKey": format!("k{}-ow-{}", shown["revision"], crate::util::hex(&crate::util::random_bytes::<4>())),
+            "shown": shown["shown"],
+            "decisions": decisions,
+        });
+        recovery_ops::confirm(&self.state, &self.session, RUN, &request).await
+    }
+
     pub(crate) async fn undo(&self) -> Result<Value, String> {
         let run = self.run(RUN).await.unwrap();
         let input = json!({"revision": run["revision"], "writeBackId": run["writeBack"]["id"]});
@@ -235,12 +253,17 @@ async fn a_file_the_user_changed_too_stops_the_whole_write_back() {
     assert!(shown["actions"].as_array().unwrap().contains(&json!("overwrite")), "{shown}");
     assert!(shown["writeBack"]["conflicts"][0].get("hash").is_none());
 
+    let old_seen = f.seen_of("说明.txt").await;
     // Changed once more after it was shown: that version was never agreed to be replaced.
     std::fs::write(f.user.join("说明.txt"), "用户又写的\r\n").unwrap();
-    assert_eq!(f.click("overwrite").await.unwrap_err().code, Some("WRITEBACK_CONFLICT"));
+    assert_eq!(
+        f.click_overwrite(json!([{"path": "说明.txt", "choice": "useMember", "seen": old_seen}])).await.unwrap_err().code,
+        Some("OVERWRITE_SEEN_STALE")
+    );
     assert_eq!(read(f.user.join("说明.txt")), "用户又写的\r\n");
 
-    f.click("overwrite").await.unwrap();
+    let fresh_seen = f.seen_of("说明.txt").await;
+    f.click_overwrite(json!([{"path": "说明.txt", "choice": "useMember", "seen": fresh_seen}])).await.unwrap();
     assert_eq!(read(f.user.join("说明.txt")), "成员写的\r\n");
     let run = f.run(RUN).await.unwrap();
     let kept = PathBuf::from(run["writeBack"]["replaced"].as_str().unwrap());
@@ -279,7 +302,8 @@ async fn a_folder_the_user_removed_is_a_conflict() {
     assert_eq!(refused.code, Some("WRITEBACK_CONFLICT"));
     assert!(refused.message.contains("“章”已经不在了"), "{}", refused.message);
     assert!(!f.user.join("章").exists());
-    f.click("overwrite").await.unwrap();
+    let seen = f.seen_of("章/二.txt").await;
+    f.click_overwrite(json!([{"path": "章/二.txt", "choice": "useMember", "seen": seen}])).await.unwrap();
     assert_eq!(read(f.user.join("章/二.txt")), "二\n");
     f.finished().await;
 }
