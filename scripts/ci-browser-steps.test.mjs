@@ -45,7 +45,10 @@ const CHECKS = {
     ['verify-office3d-outline', 'verify-view/office3d-outline'],
     ['verify-diff-highlight', 'verify-view/diff-highlight'],
   ]],
-  'verify-local-folder-browser': [30, [['verify-local-folder-browser', 'verify-local-folder']]],
+  'verify-local-folder-browser': [30, [
+    ['verify-local-folder-browser', 'verify-local-folder'],
+    ['verify-conflict-decide-browser', 'verify-local-folder/conflict-decide'],
+  ]],
   'verify-office3d-perf': [45, [['verify-office3d-perf', 'verify-office3d-perf']]],
 };
 const PERF = 'verify-office3d-perf';

@@ -9,6 +9,7 @@ import type {
   WorktreeLeftoverRemoveResponse,
   WorktreeLeftoverStrikeOutResponse,
   ApiErrorResponse,
+  ConflictContentResponse,
   DeleteSessionResponse,
   DeliveryReceipt,
   ProjectInsights,
@@ -337,6 +338,13 @@ export const apiClient = {
     return requestJson(`/api/sessions/${encodeURIComponent(sessionId)}/recoveries/${encodeURIComponent(runId)}`, {
       method: 'POST', body: JSON.stringify(payload),
     });
+  },
+
+  conflictContent(sessionId: string, runId: string, path: string, signal?: AbortSignal): Promise<ConflictContentResponse> {
+    return requestJson<ConflictContentResponse>(
+      `/api/sessions/${encodeURIComponent(sessionId)}/recoveries/${encodeURIComponent(runId)}/conflict-content`,
+      { method: 'POST', body: JSON.stringify({ path }), cache: 'no-store', signal },
+    );
   },
 
   /** 更新会话配置（切换皇冠主控、方案确认开关、标题等） */

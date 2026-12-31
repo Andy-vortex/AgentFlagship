@@ -7,6 +7,7 @@
 mod away;
 mod check;
 pub mod cleanup;
+pub mod conflict_view;
 pub mod drift;
 mod files;
 mod held;

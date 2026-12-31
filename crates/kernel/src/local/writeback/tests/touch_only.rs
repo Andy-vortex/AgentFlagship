@@ -48,8 +48,8 @@ fn nothing_else_changes_files() {
         // The folders of new files.
         ("exec.rs", "create_dir(", 1),
         ("helpers.rs", "remove_dir(", 3),
-        // The temporary file; in `helpers.rs` the folder of the journal too.
-        ("helpers.rs", "create_new(true)", 1),
+        // The temporary file; in `helpers.rs` the folder of the journal and its discarded mark too.
+        ("helpers.rs", "create_new(true)", 2),
         ("helpers.rs", "set_permissions(", 1),
         ("helpers.rs", "remove_file(", 3),
         ("helpers.rs", "fs::rename(", 1),

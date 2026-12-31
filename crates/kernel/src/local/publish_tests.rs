@@ -324,10 +324,12 @@ fn a_program_stays_one_when_the_member_only_wrote_in_it() {
     for (change, becomes) in [(&written, now), (&made, MODE_EXEC)] {
         let plan = Plan {
             changes: vec![change.clone()],
+            all_changes: Vec::new(),
             contents: BTreeMap::new(),
             folders_before: BTreeSet::new(),
             folders_after: BTreeSet::new(),
             mine: [("run.sh".to_string(), Some(blob(b"the user's")))].into(),
+            keep_mine: Vec::new(),
         };
         let request = request("wb-1", &place, &plan);
         assert_eq!((request.changes[0].old_mode, request.changes[0].new_mode), (Some(now), Some(becomes)));
@@ -554,7 +556,9 @@ fn conflicts_message_reports_total_when_truncated_and_matches_exact_at_or_below_
             })
             .collect()
     };
-    let next = "可以改用成员的版本（你的版本会先存一份，也能撤销），或者结束这一轮，按你现在的内容重新派工。";
+    let next = format!(
+        "可以在恢复区点“{BTN_OVERWRITE}”，逐份选“{OPT_USE_MEMBER}”还是“{OPT_KEEP_MINE}”（被换下的你的版本会先存一份，写回后也能在交付回执里撤销），或者核对后点“{BTN_PUBLISH}”再试，也可以点“{BTN_END}”。"
+    );
 
     let one = conflicts(&root, "wb-1", &make(1));
     assert_eq!(text_of(&one), format!("{AS_BEFORE}成员要改的这些文件，现在不能直接写：\n- c01.txt：你也改了它\n{next}"));
@@ -591,4 +595,674 @@ fn refusals_message_reports_total_when_truncated_and_matches_exact_at_or_below_l
     let msg = text_of(&twenty_one);
     assert!(msg.contains("一共 21 个") && msg.contains("只列了前 20 个"), "missing truncation note: {msg}");
     assert!(!msg.contains("r21.txt"), "21st filename must not appear in message: {msg}");
+}
+
+// L9CK2R (M7): written() must strip stale conflicts, canOverwrite, busy, and denied keys.
+#[test]
+fn written_clears_stale_conflicts_and_can_overwrite() {
+    let record = json!({
+        "state": "conflict",
+        "id": "wb-1",
+        "done": "已写回。",
+        "conflicts": [{"path": "A.txt", "text": "你也改了它", "canUseMember": true}],
+        "canOverwrite": true,
+        "busy": ["B.txt"],
+        "denied": ["C.txt"],
+    });
+    let out = written(record, false);
+    assert_eq!(out["state"], "written");
+    assert!(out.get("conflicts").is_none(), "stale conflicts must be removed: {out}");
+    assert!(out.get("canOverwrite").is_none(), "stale canOverwrite must be removed: {out}");
+    assert!(out.get("busy").is_none(), "stale busy must be removed: {out}");
+    assert!(out.get("denied").is_none(), "stale denied must be removed: {out}");
+}
+
+// L9CK2R4 #2 (secondary guard): across all non-test kernel sources, `-look` may only appear where
+// `look_id` is constructed in `local/publish_look.rs`, and `look_id` may only appear in request
+// construction, `look_only`, `finish_look`, or `logging::`.
+#[test]
+fn look_id_never_escapes_to_records() {
+    let mut saw_look_id = false;
+    let mut saw_dash_look = false;
+    for (rel, text) in sources() {
+        let mut in_cfg_test = false;
+        for (idx, raw_line) in text.lines().enumerate() {
+            let trimmed = raw_line.trim();
+            if trimmed == "#[cfg(test)]" {
+                in_cfg_test = true;
+            }
+            if in_cfg_test {
+                continue;
+            }
+            let line = raw_line.split("//").next().unwrap_or("");
+            if line.contains("-look") {
+                saw_dash_look = true;
+                assert!(
+                    rel == "local/publish_look.rs" && line.contains("let look_id = format!(\"{id}-look\");"),
+                    "{rel}:{}: unexpected `-look` in production code: {raw_line}",
+                    idx + 1
+                );
+            }
+            if (rel == "local/publish.rs" || rel == "local/publish_look.rs") && line.contains("look_id") {
+                saw_look_id = true;
+                let allowed = line.contains("let look_id =")
+                    || line.contains("request(&look_id,")
+                    || line.contains("look_only(")
+                    || line.contains("finish_look(")
+                    || line.contains("look_id: &str")
+                    || line.contains("logging::");
+                assert!(allowed, "{rel}:{}: look_id may only appear in request/look_only/finish_look/logging: {raw_line}", idx + 1);
+            }
+        }
+    }
+    assert!(saw_look_id, "expected to find look_id in publish.rs or publish_look.rs");
+    assert!(saw_dash_look, "expected to find `-look` construction in local/publish_look.rs");
+}
+
+// L9CK2R4 #1: pin real write-back `disk_error` wording verbatim so changes for `look_only` never alter it.
+#[test]
+fn real_writeback_disk_error_wording_is_unchanged() {
+    let root = util::test_dir("l9ck2r4-disk-err-pin");
+    let files = vec!["A.txt".to_string()];
+
+    let msg_none = disk_error(&root, &files, None, io::Error::new(io::ErrorKind::InvalidData, "corrupt"));
+    assert_eq!(
+        msg_none,
+        "程序数据所在的磁盘报错：文件的内容前后对不上，多半是正有程序在改它（系统没有给出错误码）。请先看看那个磁盘满没满、有没有别的问题。"
+    );
+
+    let msg_root = disk_error(&root, &files, Some("/"), io::Error::new(io::ErrorKind::InvalidData, "corrupt"));
+    assert_eq!(msg_root, "在你的文件夹里试着新建临时文件时，磁盘报错：文件的内容前后对不上，多半是正有程序在改它（系统没有给出错误码）。");
+
+    let msg_sub = disk_error(&root, &files, Some("sub/"), io::Error::new(io::ErrorKind::InvalidData, "corrupt"));
+    assert_eq!(
+        msg_sub,
+        "在子文件夹“sub”里试着新建临时文件时，磁盘报错：文件的内容前后对不上，多半是正有程序在改它（系统没有给出错误码）。"
+    );
+
+    let msg_file = disk_error(&root, &files, Some("A.txt"), io::Error::new(io::ErrorKind::InvalidData, "corrupt"));
+    assert_eq!(msg_file, "处理“A.txt”和它旁边的临时文件时，磁盘报错：文件的内容前后对不上，多半是正有程序在改它（系统没有给出错误码）。");
+}
+
+// L9CK2R4 #2 (primary output guard): exercise every reachable exit of `publish_look::full_conflicts`
+// and verify `-look` never appears in `Stopped`, run `writeBack` record, user message, or receipt.
+// Unreachable exits (by construction):
+// - Exit #3 `Outcome::Applied(_)`: `Writer::run` returns early with `Outcome::Conflicts` whenever `only_look` is true.
+// - Exit #8 `Outcome::Busy { not_restored }` non-empty: `only_look` never modifies user files and always emits `not_restored: Vec::new()`.
+#[test]
+fn look_id_never_escapes_any_reachable_output() {
+    use super::super::writeback::{TestHooks, Tuning};
+    use std::sync::Arc;
+
+    let assert_clean_stopped = |label: &str, stopped: &Stopped| {
+        let mut theirs_val = json!({});
+        stopped.theirs.list(&mut theirs_val);
+        let receipt = shown(&stopped.record);
+        let msg = text_of(&stopped.record);
+        let whole = format!("record={} receipt={} msg={} theirs={} again={}", stopped.record, receipt, msg, theirs_val, stopped.again);
+        assert!(!whole.contains("-look"), "exit {label} leaked `-look`: {whole}");
+    };
+    let assert_clean_conflicts = |label: &str, root: &Path, id: &str, cs: &[Conflict]| {
+        let rec = conflicts(root, id, cs);
+        let receipt = shown(&rec);
+        let msg = text_of(&rec);
+        let whole = format!("record={} receipt={} msg={} raw={cs:?}", rec, receipt, msg);
+        assert!(!whole.contains("-look"), "exit {label} leaked `-look`: {whole}");
+    };
+
+    let blob = |s: &[u8]| journal::blob_id_bytes(s);
+    let make_fixture = |tag: &str, user_a: &[u8], user_b: &[u8], with_mine: bool| {
+        let root = util::test_dir(&format!("l9ck2r4-out-{tag}-root"));
+        let base = util::test_dir(&format!("l9ck2r4-out-{tag}-base"));
+        let src = util::test_dir(&format!("l9ck2r4-out-{tag}-src"));
+        fs::write(root.join("A.txt"), user_a).unwrap();
+        fs::write(root.join("B.txt"), user_b).unwrap();
+        let new_a = src.join("new_a");
+        let new_b = src.join("new_b");
+        fs::write(&new_a, b"member-A\n").unwrap();
+        fs::write(&new_b, b"member-B\n").unwrap();
+
+        let mut place = place_of(root.to_path_buf());
+        place.base = base.to_path_buf();
+
+        let rec_a =
+            Recorded { rel: "A.txt".into(), before: Some((MODE_FILE, blob(b"base-A\n"))), after: Some((MODE_FILE, blob(b"member-A\n"))) };
+        let rec_b =
+            Recorded { rel: "B.txt".into(), before: Some((MODE_FILE, blob(b"base-B\n"))), after: Some((MODE_FILE, blob(b"member-B\n"))) };
+        let mut contents = BTreeMap::new();
+        contents.insert(blob(b"member-A\n"), new_a);
+        contents.insert(blob(b"member-B\n"), new_b);
+        let mut mine = Mine::new();
+        if with_mine {
+            mine.insert("A.txt".into(), Some(blob(user_a)));
+        }
+        let plan = Plan {
+            changes: vec![rec_a.clone(), rec_b.clone()],
+            all_changes: vec![rec_a, rec_b],
+            contents,
+            folders_before: BTreeSet::new(),
+            folders_after: BTreeSet::new(),
+            mine,
+            keep_mine: Vec::new(),
+        };
+        let found = vec![Conflict { path: "B.txt".into(), reason: ConflictReason::Changed }];
+        (root, base, src, place, plan, found)
+    };
+    let fast = Tuning { busy_delay: std::time::Duration::from_millis(1), busy_retries: 1, ignore_case: None };
+
+    // Exit #1: empty mine & keep_mine -> Ok(found)
+    {
+        let (root, _base, _src, place, plan, found) = make_fixture("e1", b"user-A\n", b"user-B\n", false);
+        let cs = publish_look::full_conflicts("wb-e1", &place, &plan, &found, &Writer::with_test_tuning(fast, TestHooks::default()))
+            .unwrap_or_else(|s| panic!("unexpected Stopped: {}", s.record));
+        assert_clean_conflicts("#1-no-mine", &root, "wb-e1", &cs);
+    }
+
+    // Exit #2: non-empty rescanned conflicts -> Ok(rescanned)
+    {
+        let (root, _base, _src, place, plan, found) = make_fixture("e2", b"user-A\n", b"user-B\n", true);
+        let cs = publish_look::full_conflicts("wb-e2", &place, &plan, &found, &Writer::with_test_tuning(fast, TestHooks::default()))
+            .unwrap_or_else(|s| panic!("unexpected Stopped: {}", s.record));
+        assert_eq!(cs.len(), 2);
+        assert_clean_conflicts("#2-rescanned", &root, "wb-e2", &cs);
+    }
+
+    // Exit #3 (reachable branch): rescanned Conflicts([]) -> Ok(found)
+    {
+        let (root, _base, _src, place, plan, found) = make_fixture("e3", b"base-A\n", b"base-B\n", true);
+        let cs = publish_look::full_conflicts("wb-e3", &place, &plan, &found, &Writer::with_test_tuning(fast, TestHooks::default()))
+            .unwrap_or_else(|s| panic!("unexpected Stopped: {}", s.record));
+        assert_eq!(cs, found);
+        assert_clean_conflicts("#3-empty-rescan", &root, "wb-e3", &cs);
+    }
+
+    // Exit #4: Refused(Elsewhere)
+    {
+        let (_root, _base, _src, place, plan, found) = make_fixture("e4", b"user-A\n", b"user-B\n", true);
+        let other = util::test_dir("l9ck2r4-out-e4-other");
+        let w = Writer::with_test_tuning(fast, TestHooks::default()).only_at(&other);
+        let stopped = publish_look::full_conflicts("wb-e4", &place, &plan, &found, &w).unwrap_err();
+        assert_eq!(stopped.record["state"], "failed");
+        assert_clean_stopped("#4-elsewhere", &stopped);
+    }
+
+    // Exit #5: Refused(JournalIdExists) collision
+    {
+        let (_root, _base, _src, place, plan, found) = make_fixture("e5", b"user-A\n", b"user-B\n", true);
+        fs::create_dir_all(place.journal().join("wb-e5-look")).unwrap();
+        let stopped = publish_look::full_conflicts("wb-e5", &place, &plan, &found, &Writer::with_test_tuning(fast, TestHooks::default()))
+            .unwrap_err();
+        assert_eq!(stopped.record["state"], "failed");
+        assert_clean_stopped("#5-collision", &stopped);
+    }
+
+    // Exit #6: Refused(real refusal, e.g. NotRegularFile)
+    {
+        let (root, _base, _src, place, plan, found) = make_fixture("e6", b"user-A\n", b"user-B\n", true);
+        fs::remove_file(root.join("A.txt")).unwrap();
+        fs::create_dir_all(root.join("A.txt")).unwrap();
+        let stopped = publish_look::full_conflicts("wb-e6", &place, &plan, &found, &Writer::with_test_tuning(fast, TestHooks::default()))
+            .unwrap_err();
+        assert_eq!(stopped.record["state"], "refused");
+        assert_clean_stopped("#6-real-refusal", &stopped);
+    }
+
+    // Exit #7: Busy { not_restored: [] }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        let (root, _base, _src, place, plan, found) = make_fixture("e7", b"user-A\n", b"user-B\n", true);
+        let _lock = fs::OpenOptions::new().read(true).write(true).share_mode(0).open(root.join("A.txt")).unwrap();
+        let stopped = publish_look::full_conflicts("wb-e7", &place, &plan, &found, &Writer::with_test_tuning(fast, TestHooks::default()))
+            .unwrap_err();
+        assert_eq!(stopped.record["state"], "busy");
+        assert_clean_stopped("#7-busy", &stopped);
+    }
+
+    // Exit #9: Unfinished with non-empty conflicts -> Ok(rescanned)
+    {
+        let (root, _base, _src, place, plan, found) = make_fixture("e9", b"user-A\n", b"user-B\n", true);
+        let hooks = TestHooks {
+            fail_cleanup_stage: Some(Arc::new(|_| Some(io::Error::new(io::ErrorKind::PermissionDenied, "locked")))),
+            ..Default::default()
+        };
+        let cs = publish_look::full_conflicts("wb-e9", &place, &plan, &found, &Writer::with_test_tuning(fast, hooks))
+            .unwrap_or_else(|s| panic!("unexpected Stopped: {}", s.record));
+        assert_eq!(cs.len(), 2);
+        assert_clean_conflicts("#9-unfinished-conflicts", &root, "wb-e9", &cs);
+    }
+
+    // Exit #10: Unfinished { conflicts: [], error: Some(_) } -> Err(Stopped)
+    {
+        let (_root, _base, _src, place, plan, found) = make_fixture("e10", b"base-A\n", b"base-B\n", true);
+        let hooks = TestHooks {
+            fail_cleanup_stage: Some(Arc::new(|_| Some(io::Error::new(io::ErrorKind::PermissionDenied, "locked")))),
+            ..Default::default()
+        };
+        let stopped = publish_look::full_conflicts("wb-e10", &place, &plan, &found, &Writer::with_test_tuning(fast, hooks)).unwrap_err();
+        assert_eq!(stopped.record["state"], "failed");
+        assert_clean_stopped("#10-unfinished-error", &stopped);
+    }
+
+    // Exit #11 (at: None): Io error creating `<id>-look` dir (journal root is a regular file)
+    {
+        let (_root, _base, _src, place, plan, found) = make_fixture("e11-none", b"user-A\n", b"user-B\n", true);
+        fs::write(place.journal(), b"not-a-dir").unwrap();
+        let stopped = publish_look::full_conflicts("wb-e11n", &place, &plan, &found, &Writer::with_test_tuning(fast, TestHooks::default()))
+            .unwrap_err();
+        assert_eq!(stopped.record["state"], "failed");
+        assert_clean_stopped("#11-io-none", &stopped);
+    }
+
+    // Exit #11 (at: Some): Io error on user file
+    {
+        let (root, _base, _src, place, _plan, _found) = make_fixture("e11-some", b"user-A\n", b"user-B\n", true);
+        let rec = publish_look::look_failure_record_for_test(
+            &root,
+            &place.base,
+            "wb-e11s",
+            WritebackError::Io {
+                context: "capture pre-image".into(),
+                at: Some("A.txt".into()),
+                error: io::Error::new(io::ErrorKind::InvalidData, "grew"),
+            },
+        );
+        let whole = format!("record={} receipt={} msg={}", rec, shown(&rec), text_of(&rec));
+        assert!(!whole.contains("-look"), "exit #11-io-some leaked `-look`: {whole}");
+    }
+
+    // Exit #12: Other Err (WritebackError::Journal via crash_after_pre)
+    {
+        let (_root, _base, _src, place, plan, found) = make_fixture("e12", b"user-A\n", b"user-B\n", true);
+        let hooks = TestHooks { crash_after_pre: true, ..Default::default() };
+        let stopped = publish_look::full_conflicts("wb-e12", &place, &plan, &found, &Writer::with_test_tuning(fast, hooks)).unwrap_err();
+        assert_eq!(stopped.record["state"], "failed");
+        assert_clean_stopped("#12-other-err", &stopped);
+    }
+}
+
+// L9CK2R3 #1 + #4: `settle_journals` cleans a marked `<id>-look` dir without producing any `Fate`;
+// if a leftover `<id>-look` dir could not be removed and still collides on the next `full_conflicts`,
+// it returns a retryable `failed` record (never `refused` / `BadRequest`) with no `-look`.
+#[test]
+fn leftover_look_dir_collision_is_retryable_failure_not_bad_request_refusal() {
+    let root = util::test_dir("l9ck2r3-collision-root");
+    let base = util::test_dir("l9ck2r3-collision-base");
+    let src_dir = util::test_dir("l9ck2r3-collision-src");
+    fs::write(root.join("A.txt"), "user-A\n").unwrap();
+    fs::write(root.join("B.txt"), "user-B\n").unwrap();
+    let new_a = src_dir.join("new_a");
+    let new_b = src_dir.join("new_b");
+    fs::write(&new_a, "member-A\n").unwrap();
+    fs::write(&new_b, "member-B\n").unwrap();
+
+    let mut place = place_of(root.clone());
+    place.base = base.clone();
+
+    // Part A: `settle_journals` cleans up a marked `<id>-look/pre/0` dir with no `Fate`.
+    let look_dir = place.journal().join("wb-fixed-look");
+    fs::create_dir_all(look_dir.join("pre")).unwrap();
+    fs::write(look_dir.join("pre/0"), b"old").unwrap();
+    fs::write(look_dir.join("journal.discarded"), b"").unwrap();
+    let fates = settle_journals(&place, &HashSet::new()).unwrap();
+    assert!(fates.is_empty(), "marked look dir must produce no Fate: {fates:?}");
+    assert!(!look_dir.exists(), "settle_journals must delete marked look dir");
+
+    // Part B: leftover `<id>-look` dir still on disk collides during `full_conflicts` ->
+    // must be retryable `failed`, NOT `refused` (`BadRequest`), and must not mention `-look`.
+    fs::create_dir_all(look_dir.join("pre")).unwrap();
+    fs::write(look_dir.join("pre/0"), b"old").unwrap();
+    fs::write(look_dir.join("journal.discarded"), b"").unwrap();
+
+    let blob = |s: &[u8]| journal::blob_id_bytes(s);
+    let rec_a =
+        Recorded { rel: "A.txt".into(), before: Some((MODE_FILE, blob(b"base-A\n"))), after: Some((MODE_FILE, blob(b"member-A\n"))) };
+    let rec_b =
+        Recorded { rel: "B.txt".into(), before: Some((MODE_FILE, blob(b"base-B\n"))), after: Some((MODE_FILE, blob(b"member-B\n"))) };
+    let mut contents = BTreeMap::new();
+    contents.insert(blob(b"member-A\n"), new_a);
+    contents.insert(blob(b"member-B\n"), new_b);
+    let mut mine = Mine::new();
+    mine.insert("A.txt".into(), Some(blob(b"user-A\n")));
+    let plan = Plan {
+        changes: vec![rec_a.clone(), rec_b.clone()],
+        all_changes: vec![rec_a, rec_b],
+        contents,
+        folders_before: BTreeSet::new(),
+        folders_after: BTreeSet::new(),
+        mine,
+        keep_mine: Vec::new(),
+    };
+    let found = vec![Conflict { path: "B.txt".into(), reason: ConflictReason::Changed }];
+
+    let stopped = match full_conflicts("wb-fixed", &place, &plan, &found) {
+        Ok(list) => panic!("expected Err(Stopped) on look dir collision, got Ok({list:?})"),
+        Err(stopped) => stopped,
+    };
+    assert_eq!(stopped.record["state"], "failed", "collision must be failed, not refused: {}", stopped.record);
+    let msg = text_of(&stopped.record);
+    assert!(msg.contains("没有写回") && msg.contains("再试"), "unexpected message: {msg}");
+    assert!(!msg.contains("不能写回的内容") && !msg.contains("写回前的核对没有通过"), "must not look like BadRequest refusal: {msg}");
+    assert!(!stopped.record.to_string().contains("-look"), "record must not contain look_id: {}", stopped.record);
+}
+
+// L9CK2R5: exit #7 (`look_held_up` via `publish_look::full_conflicts`) must never report
+// rename/delete or folder-creation denial, and `look_only` must never hold (`contain::volume::hold`)
+// readable files when another file is unreadable/busy.
+#[cfg(windows)]
+#[test]
+fn look_busy_exit_never_reports_replace_or_add_denial_and_never_holds_readable_files() {
+    use super::super::writeback::{TestHooks, Tuning};
+    use std::os::windows::fs::OpenOptionsExt;
+
+    let blob = |s: &[u8]| journal::blob_id_bytes(s);
+    let make_two_dir_fixture = |tag: &str| {
+        let root = util::test_dir(&format!("l9ck2r5-exit-{tag}-root"));
+        let base = util::test_dir(&format!("l9ck2r5-exit-{tag}-base"));
+        let src = util::test_dir(&format!("l9ck2r5-exit-{tag}-src"));
+        fs::create_dir_all(root.join("dir_a")).unwrap();
+        fs::create_dir_all(root.join("dir_b")).unwrap();
+        fs::write(root.join("dir_a/A.txt"), b"user-A\n").unwrap();
+        fs::write(root.join("dir_b/B.txt"), b"user-B\n").unwrap();
+        let new_a = src.join("new_a");
+        let new_b = src.join("new_b");
+        fs::write(&new_a, b"member-A\n").unwrap();
+        fs::write(&new_b, b"member-B\n").unwrap();
+
+        let mut place = place_of(root.to_path_buf());
+        place.base = base.to_path_buf();
+
+        let rec_a = Recorded {
+            rel: "dir_a/A.txt".into(),
+            before: Some((MODE_FILE, blob(b"base-A\n"))),
+            after: Some((MODE_FILE, blob(b"member-A\n"))),
+        };
+        let rec_b = Recorded {
+            rel: "dir_b/B.txt".into(),
+            before: Some((MODE_FILE, blob(b"base-B\n"))),
+            after: Some((MODE_FILE, blob(b"member-B\n"))),
+        };
+        let mut contents = BTreeMap::new();
+        contents.insert(blob(b"member-A\n"), new_a);
+        contents.insert(blob(b"member-B\n"), new_b);
+        let mut mine = Mine::new();
+        mine.insert("dir_a/A.txt".into(), Some(blob(b"user-A\n")));
+        let plan = Plan {
+            changes: vec![rec_a.clone(), rec_b.clone()],
+            all_changes: vec![rec_a, rec_b],
+            contents,
+            folders_before: BTreeSet::new(),
+            folders_after: BTreeSet::new(),
+            mine,
+            keep_mine: Vec::new(),
+        };
+        let found = vec![Conflict { path: "dir_b/B.txt".into(), reason: ConflictReason::Changed }];
+        (root, base, src, place, plan, found)
+    };
+    let fast = Tuning { busy_delay: std::time::Duration::from_millis(1), busy_retries: 1, ignore_case: None };
+    let assert_no_write_words = |label: &str, rec: &Value| {
+        let msg = text_of(rec);
+        for bad in ["改名或删除", "新建", "临时文件", "-look"] {
+            assert!(!msg.contains(bad), "{label}: forbidden `{bad}` in message: {msg}");
+        }
+        assert!(!rec.to_string().contains("-look"), "{label}: leaked `-look`: {rec}");
+    };
+
+    // Subcase 1: `dir_a/A.txt` has replace/delete denied AND is open with share_mode(0);
+    // `dir_b/B.txt` is readable with replace/delete denied.
+    {
+        let (root, _base, _src, place, plan, found) = make_two_dir_fixture("replace");
+        let _no_replace_a = util::NoRight::to_replace(&root.join("dir_a/A.txt"));
+        let _no_replace_b = util::NoRight::to_replace(&root.join("dir_b/B.txt"));
+        let _open_a = fs::OpenOptions::new().read(true).share_mode(0).open(root.join("dir_a/A.txt")).unwrap();
+
+        let stopped =
+            publish_look::full_conflicts("wb-r5-rep", &place, &plan, &found, &Writer::with_test_tuning(fast, TestHooks::default()))
+                .unwrap_err();
+        let rec = &stopped.record;
+        assert_eq!(rec["state"], "busy", "replace subcase must stay busy: {rec}");
+        assert_eq!(rec["busy"], json!(["dir_a/A.txt"]), "readable dir_b/B.txt must not be held/reported busy: {rec}");
+        assert!(rec.get("denied").is_none(), "replace denial must not populate denied: {rec}");
+        assert!(text_of(rec).contains("正被其他程序打开"), "{rec}");
+        assert_no_write_words("replace-subcase", rec);
+    }
+
+    // Subcase 2: `dir_a/A.txt` is inside a non-writable folder (`NoRight::to_add`) AND is open with share_mode(0);
+    // `dir_b/B.txt` is readable inside a non-writable folder.
+    {
+        let (root, _base, _src, place, plan, found) = make_two_dir_fixture("add");
+        let _no_add_a = util::NoRight::to_add(&root.join("dir_a"));
+        let _no_add_b = util::NoRight::to_add(&root.join("dir_b"));
+        let _open_a = fs::OpenOptions::new().read(true).share_mode(0).open(root.join("dir_a/A.txt")).unwrap();
+
+        let stopped =
+            publish_look::full_conflicts("wb-r5-add", &place, &plan, &found, &Writer::with_test_tuning(fast, TestHooks::default()))
+                .unwrap_err();
+        let rec = &stopped.record;
+        assert_eq!(rec["state"], "busy", "add subcase must stay busy: {rec}");
+        assert_eq!(rec["busy"], json!(["dir_a/A.txt"]), "{rec}");
+        assert!(rec.get("denied").is_none(), "folder-add denial must not populate denied: {rec}");
+        assert!(text_of(rec).contains("正被其他程序打开"), "{rec}");
+        assert_no_write_words("add-subcase", rec);
+    }
+
+    // Subcase 3: `dir_a/A.txt` is unreadable (`NoRight::new`), while `dir_b/B.txt` is readable with replace/delete denied.
+    {
+        let (root, _base, _src, place, plan, found) = make_two_dir_fixture("unreadable");
+        let _no_read_a = util::NoRight::new(&root.join("dir_a/A.txt"));
+        let _no_replace_b = util::NoRight::to_replace(&root.join("dir_b/B.txt"));
+
+        let stopped =
+            publish_look::full_conflicts("wb-r5-rd", &place, &plan, &found, &Writer::with_test_tuning(fast, TestHooks::default()))
+                .unwrap_err();
+        let rec = &stopped.record;
+        assert_eq!(rec["state"], "failed", "unreadable subcase must be failed: {rec}");
+        assert_eq!(rec["denied"], json!(["dir_a/A.txt"]), "{rec}");
+        assert!(rec.get("busy").is_none(), "readable dir_b/B.txt must not be reported busy: {rec}");
+        assert!(text_of(rec).contains("系统不让程序读取“dir_a/A.txt”"), "{rec}");
+        assert_no_write_words("unreadable-subcase", rec);
+    }
+}
+
+// L9CK2R5 (Unix): `look_held_up` on a file in a non-writable folder (0o555) must not report folder-creation
+// denial, and `full_conflicts` with an unreadable file (0o000) reports only read denial.
+#[cfg(unix)]
+#[test]
+fn unix_look_busy_exit_never_reports_folder_add_denial() {
+    use super::super::writeback::{TestHooks, Tuning};
+
+    let root = util::test_dir("l9ck2r5-unix-exit-root");
+    let base = util::test_dir("l9ck2r5-unix-exit-base");
+    let src = util::test_dir("l9ck2r5-unix-exit-src");
+    fs::create_dir_all(root.join("dir_a")).unwrap();
+    fs::create_dir_all(root.join("dir_b")).unwrap();
+    fs::write(root.join("dir_a/A.txt"), b"user-A\n").unwrap();
+    fs::write(root.join("dir_b/B.txt"), b"user-B\n").unwrap();
+    let new_a = src.join("new_a");
+    let new_b = src.join("new_b");
+    fs::write(&new_a, b"member-A\n").unwrap();
+    fs::write(&new_b, b"member-B\n").unwrap();
+
+    // Direct `look_held_up` on a readable file in a 0o555 folder (Unix has no mandatory file-open lock).
+    {
+        let _no_add_b = util::NoRight::to_add(&root.join("dir_b"));
+        let rec = publish_look::look_held_up(&root, vec!["dir_b/B.txt".into()], None);
+        assert_eq!(rec["state"], "busy", "{rec}");
+        assert_eq!(rec["busy"], json!(["dir_b/B.txt"]), "{rec}");
+        assert!(rec.get("denied").is_none(), "{rec}");
+        let msg = text_of(&rec);
+        for bad in ["改名或删除", "新建", "临时文件"] {
+            assert!(!msg.contains(bad), "unix look_held_up forbidden `{bad}`: {msg}");
+        }
+    }
+
+    // End-to-end `full_conflicts`: `dir_a/A.txt` is 0o000 (unreadable), `dir_b/B.txt` is in a 0o555 folder.
+    {
+        let _no_read_a = util::NoRight::new(&root.join("dir_a/A.txt"));
+        let _no_add_b = util::NoRight::to_add(&root.join("dir_b"));
+        let blob = |s: &[u8]| journal::blob_id_bytes(s);
+        let mut place = place_of(root.to_path_buf());
+        place.base = base.to_path_buf();
+        let rec_a = Recorded {
+            rel: "dir_a/A.txt".into(),
+            before: Some((MODE_FILE, blob(b"base-A\n"))),
+            after: Some((MODE_FILE, blob(b"member-A\n"))),
+        };
+        let rec_b = Recorded {
+            rel: "dir_b/B.txt".into(),
+            before: Some((MODE_FILE, blob(b"base-B\n"))),
+            after: Some((MODE_FILE, blob(b"member-B\n"))),
+        };
+        let mut contents = BTreeMap::new();
+        contents.insert(blob(b"member-A\n"), new_a);
+        contents.insert(blob(b"member-B\n"), new_b);
+        let mut mine = Mine::new();
+        mine.insert("dir_a/A.txt".into(), Some(blob(b"user-A\n")));
+        let plan = Plan {
+            changes: vec![rec_a.clone(), rec_b.clone()],
+            all_changes: vec![rec_a, rec_b],
+            contents,
+            folders_before: BTreeSet::new(),
+            folders_after: BTreeSet::new(),
+            mine,
+            keep_mine: Vec::new(),
+        };
+        let found = vec![Conflict { path: "dir_b/B.txt".into(), reason: ConflictReason::Changed }];
+        let fast = Tuning { busy_delay: std::time::Duration::from_millis(1), busy_retries: 1, ignore_case: None };
+        let stopped =
+            publish_look::full_conflicts("wb-r5-unix", &place, &plan, &found, &Writer::with_test_tuning(fast, TestHooks::default()))
+                .unwrap_err();
+        let rec = &stopped.record;
+        assert_eq!(rec["state"], "failed", "{rec}");
+        assert_eq!(rec["denied"], json!(["dir_a/A.txt"]), "{rec}");
+        assert!(rec.get("busy").is_none(), "{rec}");
+        let msg = text_of(rec);
+        assert!(msg.contains("系统不让程序读取“dir_a/A.txt”"), "{msg}");
+        for bad in ["改名或删除", "新建", "临时文件", "-look"] {
+            assert!(!msg.contains(bad), "unix full_conflicts forbidden `{bad}`: {msg}");
+        }
+        assert!(!rec.to_string().contains("-look"), "{rec}");
+    }
+}
+
+// L9CK3 / L9CK3R: keep kernel conflict-guidance button names in lockstep with `RecoveryPanel.tsx`.
+// If any of these labels changes in the UI, this test turns red so kernel guidance is updated too.
+#[test]
+fn conflict_guidance_button_names_match_recovery_panel_ui() {
+    let ui_path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../packages/ui/src/components/RecoveryPanel.tsx");
+    let ui_src = fs::read_to_string(&ui_path).unwrap_or_else(|e| panic!("cannot read {}: {e}", ui_path.display()));
+
+    let extract_label = |key: &str| -> String {
+        let re = regex::Regex::new(&format!(r#"\b{key}\s*:\s*'([^']+)'"#)).unwrap();
+        let labels_block = ui_src
+            .split("const actionLabels = {")
+            .nth(1)
+            .and_then(|s| s.split("};").next())
+            .expect("RecoveryPanel.tsx must define `const actionLabels = { ... };`");
+        re.captures(labels_block)
+            .unwrap_or_else(|| panic!("RecoveryPanel.tsx actionLabels missing `{key}`"))
+            .get(1)
+            .unwrap()
+            .as_str()
+            .to_string()
+    };
+
+    assert_eq!(BTN_OVERWRITE, extract_label("overwrite"), "BTN_OVERWRITE drifted from RecoveryPanel.tsx actionLabels.overwrite");
+    assert_eq!(BTN_END, extract_label("end"), "BTN_END drifted from RecoveryPanel.tsx actionLabels.end");
+
+    let publish_re = regex::Regex::new(
+        r#"if\s*\(\s*action\s*===\s*'publish'\s*&&\s*preview\.targetKind\s*===\s*'localFolder'\s*\)\s*return\s+confirming\s*\?\s*'[^']+'\s*:\s*'([^']+)'"#,
+    )
+    .unwrap();
+    let ui_publish = publish_re
+        .captures(&ui_src)
+        .expect("RecoveryPanel.tsx actionText localFolder publish label pattern changed")
+        .get(1)
+        .unwrap()
+        .as_str();
+    assert_eq!(BTN_PUBLISH, ui_publish, "BTN_PUBLISH drifted from RecoveryPanel.tsx actionText localFolder publish");
+}
+
+// L9CK3 / L9CK3R: conflict receipt guidance names every action recovery actually offers (using
+// exact UI button & per-file option names from the single source of truth), names no unoffered
+// action, distinguishes `all_can` true vs false (clearly stating non-overwritable files can only
+// choose "留我的" and that replaced user versions are backed up & undoable), and checks that the
+// guidance sentence (`next`, not the filenames above it) avoids internal words.
+#[test]
+fn conflict_receipt_guidance_names_every_offered_recovery_action_and_no_other() {
+    let root = util::test_dir("l9ck3-conflict-guidance");
+    fs::write(root.join("publish.txt"), "user-publish").unwrap();
+    fs::write(root.join("action.ts"), "user-action").unwrap();
+
+    // All recovery UI button names from `RecoveryPanel.tsx` (`actionLabels` + `actionText`).
+    let offered: [(&str, &str); 3] = [("publish", BTN_PUBLISH), ("overwrite", BTN_OVERWRITE), ("end", BTN_END)];
+    let unoffered: [&str; 9] = [
+        "准备依赖并仅重验",
+        "继续剩余任务",
+        "合入候选提交",
+        "改派成员",
+        "不采纳建议",
+        "续做",
+        "收起，不续做",
+        "仅重新验收",
+        "用成员的版本",
+    ];
+    let internal_words: [&str; 8] =
+        ["overwrite", "decisions", "publish", "canUseMember", "canOverwrite", "keepMine", "useMember", "action"];
+
+    // Use filenames containing ordinary English words (`publish.txt`, `action.ts`) to verify that
+    // checking internal words on the guidance sentence (`next`) does not false-positive on filenames.
+    let rec_all = conflicts(&root, "wb-all", &[Conflict { path: "publish.txt".into(), reason: ConflictReason::Changed }]);
+    assert_eq!(rec_all["canOverwrite"], json!(true));
+
+    let rec_partial = conflicts(
+        &root,
+        "wb-partial",
+        &[
+            Conflict { path: "publish.txt".into(), reason: ConflictReason::Changed },
+            Conflict { path: "action.ts".into(), reason: ConflictReason::ReadOnly },
+        ],
+    );
+    assert_eq!(rec_partial["canOverwrite"], json!(false));
+
+    let rec_none = conflicts(&root, "wb-none", &[Conflict { path: "action.ts".into(), reason: ConflictReason::ReadOnly }]);
+    assert_eq!(rec_none["canOverwrite"], json!(false));
+
+    for (label, rec) in [("all_can=true", &rec_all), ("all_can=false(mixed)", &rec_partial), ("all_can=false(none)", &rec_none)] {
+        let msg = text_of(rec);
+        let next = msg.lines().last().expect("conflict message must end with guidance sentence");
+        for (act, btn) in &offered {
+            assert!(next.contains(btn), "{label}: missing button `{btn}` for offered action `{act}` in guidance: {next}");
+        }
+        for bad_btn in &unoffered {
+            assert!(!next.contains(bad_btn), "{label}: mentioned unoffered button `{bad_btn}` in guidance: {next}");
+        }
+        for word in &internal_words {
+            assert!(!next.contains(word), "{label}: leaked internal word `{word}` in guidance: {next}");
+        }
+        assert!(next.contains("也能在交付回执里撤销"), "{label}: guidance should mention undoable backup: {next}");
+    }
+
+    // Distinguish `all_can == true` vs `all_can == false` so swapping the two branches fails.
+    let next_all = text_of(&rec_all).lines().last().unwrap();
+    assert!(
+        next_all.contains(&format!("逐份选“{OPT_USE_MEMBER}”还是“{OPT_KEEP_MINE}”")),
+        "all_can=true should state exact per-file choices: {next_all}"
+    );
+    assert!(
+        !next_all.contains(&format!("不能改用成员版本的文件只能选“{OPT_KEEP_MINE}”")),
+        "all_can=true must not claim some files cannot use member: {next_all}"
+    );
+
+    for (label, rec) in [("mixed", &rec_partial), ("none", &rec_none)] {
+        let next = text_of(rec).lines().last().unwrap();
+        assert!(
+            next.contains(&format!("不能改用成员版本的文件只能选“{OPT_KEEP_MINE}”")),
+            "all_can=false ({label}) must state non-overwritable files can only choose `{OPT_KEEP_MINE}`: {next}"
+        );
+        assert!(
+            !next.contains(&format!("逐份选“{OPT_USE_MEMBER}”还是“{OPT_KEEP_MINE}”")),
+            "all_can=false ({label}) must not claim every file can choose `{OPT_USE_MEMBER}`: {next}"
+        );
+    }
 }

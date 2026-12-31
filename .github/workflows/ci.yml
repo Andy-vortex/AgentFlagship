@@ -1861,6 +1861,9 @@ jobs:
       - name: verify-local-folder-browser (Rust kernel)
         if: steps.scope.outputs.skip != 'true'
         run: node scripts/ci-timed.mjs verify-local-folder-browser "$RUNNER_TEMP/pw/bin/python" scripts/verify-local-folder-browser.py "$RUNNER_TEMP/verify-local-folder"
+      - name: verify-conflict-decide-browser (Rust kernel)
+        if: steps.scope.outputs.skip != 'true'
+        run: node scripts/ci-timed.mjs verify-conflict-decide-browser "$RUNNER_TEMP/pw/bin/python" scripts/verify-conflict-decide-browser.py "$RUNNER_TEMP/verify-local-folder/conflict-decide"
       - name: Keep the screenshots of a failed run
         if: steps.scope.outputs.skip != 'true' && (failure())
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6

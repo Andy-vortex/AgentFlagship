@@ -20,6 +20,7 @@ use super::recovery::{agents, assert_approved, assert_policy, inspect, stopped_r
 use super::stopping::{self, Asked};
 use super::{runs, shown, take_back};
 use crate::error::ApiError;
+use crate::local::conflict_view::{self, PreparedOverwrite};
 use crate::local::publish::{self, Landing};
 use crate::local::work::LOCAL_FOLDER;
 use crate::local::{lost, settle, undo};
@@ -53,6 +54,9 @@ pub fn read_request(value: &Value) -> Result<Value, String> {
     }
     if matches!(action, "publish" | "overwrite" | "resume" | "reassign") {
         fields.push("shown");
+    }
+    if action == "overwrite" {
+        fields.push("decisions");
     }
     let sha = value["expectedSha"].as_str();
     let sha_ok = sha.is_some_and(|x| {
@@ -169,6 +173,9 @@ pub async fn confirm(state: &Shared, session_id: &str, run_id: &str, value: &Val
 
 async fn carry_out(state: &Shared, session_id: &str, run_id: &str, value: &Value) -> Result<Value, ApiError> {
     let request = read_request(value).map_err(conflict)?;
+    // Validate `decisions` for `overwrite` BEFORE touching DB, lock, or disk.
+    let overwrite_decisions =
+        if s(&request, "action") == "overwrite" { Some(conflict_view::parse_overwrite_decisions(&request)?) } else { None };
     let duplicate = json!({"ok": true, "duplicate": true});
     // Before anything is read of the run. A merge or a write-back neither begins it nor gives it back, and can take long.
     let turn = match s(&request, "action") {
@@ -280,6 +287,33 @@ async fn carry_out(state: &Shared, session_id: &str, run_id: &str, value: &Value
     {
         i.assert_ready().await.map_err(|e| conflict(e.to_string()))?;
     }
+    // For `overwrite` on a local folder: check `revision`/`expectedSha`/`shown` (read-only) and then acquire the
+    // project lock to run step 2.a–2.e BEFORE `runs::claim` so any rejection leaves the run record and disk untouched.
+    let mut prepared_overwrite: Option<PreparedOverwrite> = if let Some(decisions) = overwrite_decisions.as_deref()
+        && run["targetKind"] == LOCAL_FOLDER
+    {
+        let (rid_ro, req_ro) = (run_id.to_string(), request.clone());
+        state
+            .db
+            .call(move |conn| {
+                let Some(before) = runs::get_run(conn, &rid_ro)? else {
+                    return Err(conflict("找不到这一轮任务记录"));
+                };
+                if req_ro["revision"].as_i64() != Some(before["revision"].as_i64().unwrap_or(0)) {
+                    return Err(conflict("恢复版本已变化，请刷新后重试"));
+                }
+                let expected = before["candidateSha"].as_str().or(before["originalSha"].as_str()).unwrap_or_default();
+                if req_ro["expectedSha"].as_str() != Some(expected) {
+                    return Err(conflict("预期提交已变化，请刷新后重试"));
+                }
+                shown::check_write_back(conn, &before, req_ro["shown"].as_str())?;
+                Ok(())
+            })
+            .await?;
+        Some(conflict_view::prepare_overwrite(state, session_id, run_id, s(&run, "workspaceKey"), decisions).await?)
+    } else {
+        None
+    };
     // What its write-back has half written goes back first; a restart must not find it open and go on.
     // Not for an outdated click, which the claim refuses.
     let ending = action == "end" && run["targetKind"] == LOCAL_FOLDER && run["revision"] == request["revision"];
@@ -398,7 +432,7 @@ async fn carry_out(state: &Shared, session_id: &str, run_id: &str, value: &Value
         }
     }
     if publishing && run["targetKind"] == LOCAL_FOLDER {
-        write_back(state, run_id, &run, integration.as_deref(), action == "overwrite").await?;
+        write_back(state, run_id, &run, integration.as_deref(), prepared_overwrite.take()).await?;
     } else if publishing {
         let Some(integration) = integration else { return Err(conflict("未合入，请重新核对目标工作区")) };
         let expected = s(&request, "expectedSha").to_string();
@@ -452,7 +486,7 @@ async fn write_back(
     run_id: &str,
     run: &Value,
     integration: Option<&git_run::RunIntegration>,
-    overwrite: bool,
+    overwrite: Option<PreparedOverwrite>,
 ) -> Result<(), ApiError> {
     let landing = match integration {
         Some(integration) => publish::land(state, integration, run, overwrite, || false).await,
@@ -531,7 +565,7 @@ async fn reconcile_local(state: &Shared, run: &Value) -> Result<(), String> {
         let (path, branch, sha) = (Path::new(s(run, "candidatePath")), s(run, "candidateBranch"), s(run, "candidateSha"));
         let integration = git_run::RunIntegration::reconnect(&base, path, branch, sha).await.map_err(|e| e.to_string())?;
         // `land` finds the filed journal and only moves the copy.
-        if let Landing::Waiting(record) = publish::land(state, &integration, run, false, || false).await {
+        if let Landing::Waiting(record) = publish::land(state, &integration, run, None, || false).await {
             return Err(s(&record, "message").into());
         }
         let rid = s(run, "runId").to_string();
@@ -1006,6 +1040,14 @@ mod tests {
         let reassign =
             json!({"action": "reassign", "revision": 1, "expectedSha": "", "idempotencyKey": "k", "taskId": "t", "agentId": "a"});
         assert!(read_request(&reassign).is_ok());
+        let overwrite = json!({
+            "action": "overwrite",
+            "revision": 1,
+            "expectedSha": "",
+            "idempotencyKey": "k",
+            "decisions": [{"path": "a.txt", "choice": "keepMine"}]
+        });
+        assert!(read_request(&overwrite).is_ok());
         let refused = [
             json!(null),
             json!([]),
@@ -1018,6 +1060,9 @@ mod tests {
             json!({"action": "end", "revision": 1, "expectedSha": "", "idempotencyKey": "k", "path": "/x"}),
             json!({"action": "resume", "revision": 1, "expectedSha": "", "idempotencyKey": "k", "taskId": "t"}),
             json!({"action": "reassign", "revision": 1, "expectedSha": "", "idempotencyKey": "k", "taskId": "t"}),
+            json!({"action": "publish", "revision": 1, "expectedSha": "", "idempotencyKey": "k", "decisions": []}),
+            json!({"action": "end", "revision": 1, "expectedSha": "", "idempotencyKey": "k", "decisions": []}),
+            json!({"action": "resume", "revision": 1, "expectedSha": "", "idempotencyKey": "k", "decisions": []}),
         ];
         for value in refused {
             assert!(read_request(&value).is_err(), "{value}");
