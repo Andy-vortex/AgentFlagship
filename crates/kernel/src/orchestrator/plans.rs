@@ -192,7 +192,10 @@ pub(super) async fn routing_for(
     let org = plan_gate::may_go_on(state, session, &[supervisor], agents, placeholder).await?;
     let secrets = state.secrets.clone();
     let (policy, providers) =
-        state.db.call(move |conn| Ok((store::read_policy(conn)?, repo::routing_providers(conn, &secrets)?))).await.map_err(msg)?;
+        match state.db.call(move |conn| Ok((store::read_policy(conn)?, repo::routing_providers(conn, &secrets)?))).await {
+            Ok(pair) => pair,
+            Err(error) => return Err(plan_gate::close_placeholder(state, session, supervisor, placeholder, msg(error)).await),
+        };
     // Models a failed request marked as exhausted (`markRouteExhausted`) are not kept by the Rust
     // kernel; usage limits are checked by the routing candidates themselves.
     let exhausted = HashSet::new();
@@ -273,7 +276,9 @@ pub(super) async fn generate(state: &Shared, session: &str, input: PlanInput, me
         Some(Ok(Err(DraftError::Refused(reason)))) => {
             Err(plan_gate::stop(state, session, &input.supervisor_id, message.as_deref(), reason).await)
         }
-        Some(Ok(Err(DraftError::Invalid(reason)))) if budget.started.elapsed() < total => Err(reason),
+        Some(Ok(Err(DraftError::Invalid(reason)))) if budget.started.elapsed() < total => {
+            Err(plan_gate::close_placeholder(state, session, &input.supervisor_id, message.as_deref(), reason).await)
+        }
         Some(_) => Ok(Some(total_limit_draft(&mut budget))),
     }
 }
