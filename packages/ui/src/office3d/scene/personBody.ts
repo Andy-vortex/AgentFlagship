@@ -17,11 +17,19 @@ import type { SweatDrop } from './sweat.ts';
 /** Hips and eyes above the feet, the same in every character. */
 const HIP_Y = 0.176;
 const HEAD_Y = 0.5;
-/** Holder offset for a reclined body: tipped back around the hips, nestled slightly into the cushion inside the hood. */
-export function reclineOffset(recline: number): [number, number, number] {
+/**
+ * Holder offset for a reclined body: tipped back around the hips, nestled into the cushion inside the hood,
+ * scaled by the wearer's stature so taller/deeper builds tuck further back and feet stay inside the pod base.
+ */
+export function reclineOffset(recline: number, stature: readonly [number, number, number] = [1, 1, 1]): [number, number, number] {
   if (recline <= 0) return [0, 0, 0];
   const s = Math.sin(recline);
-  return [0, HIP_Y - HIP_Y * Math.cos(recline) - 0.045 * s, HIP_Y * s + 0.035 * s];
+  const [, sy, sz] = stature;
+  const hip = HIP_Y * sy;
+  // Sit slightly higher on the cushion so legs/shoes clear the curved lower pod shell, and shift back for taller/deeper builds.
+  const yLift = 0.06 * s + (1 - sy) * 0.025 * s;
+  const zBack = -0.052 * s - Math.max(0, sz - 1) * 0.045 * s - Math.max(0, sy - 1) * 0.025 * s;
+  return [0, hip - hip * Math.cos(recline) + yLift, hip * s + zBack];
 }
 /** A walking person looks out for colleagues this often. */
 const LOOK_OUT_SECONDS = 0.2;
@@ -47,6 +55,8 @@ export interface Wanted {
   seatFixed?: boolean;
   /** Their task does not go on now (paused, or it went wrong): nobody rolls their sleeves up for it. */
   stopped?: boolean;
+  /** Character build scale [x, y, z] from logic/profile.ts statureOf(model), used for pod fit. */
+  stature?: readonly [number, number, number];
 }
 
 export interface BodyFrame {
@@ -240,7 +250,7 @@ export class PersonBody {
     if (p.recline > 0) {
       // Tipped back around the hips, not around the feet.
       rig.holder.rotation.x -= p.recline;
-      rig.holder.position.set(...reclineOffset(p.recline));
+      rig.holder.position.set(...reclineOffset(p.recline, this.wanted.stature));
     }
     return playing || to === 0 || this.actWeight < 1;
   }

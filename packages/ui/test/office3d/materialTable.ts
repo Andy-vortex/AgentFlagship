@@ -204,21 +204,6 @@ export const TABLE: Readonly<Record<string, Row>> = {
       'night dark': ['rough 0.4 metal 0, glows #ffe2b0 x2.35'],
     },
   },
-  'scene/RoomWings.tsx RoomWingsShell < scene/instancing.ts': {
-    kind: 'lit', from: 'litMaterial',
-    is: {
-      light: [
-        'rough 0.9 metal 0',
-        'rough 0.9 metal 0, casts, receives',
-        'rough 0.9 metal 0, receives',
-      ],
-      dark: [
-        '#748296, rough 0.9 metal 0, casts, receives',
-        '#a4b2c4, rough 0.9 metal 0, receives',
-        '#c0cbd9, rough 0.9 metal 0',
-      ],
-    },
-  },
   'scene/RoomWings.tsx RoomWingsShell < scene/instancing.ts (see-through)': {
     kind: 'glass', from: 'litMaterial',
     is: {

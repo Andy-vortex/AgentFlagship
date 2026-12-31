@@ -45,6 +45,15 @@ const BLANKET_CENTER = new THREE.Vector3(0, POD_SEAT + NAP_POD_SHELL.blanketYOff
 const BLANKET_HALF = new THREE.Vector3((POD_W - 0.13) / 2, NAP_POD_SHELL.blanketThick / 2, NAP_POD_SHELL.blanketDepth / 2);
 const BLANKET_INV_ROT = new THREE.Quaternion().setFromEuler(new THREE.Euler(-NAP_POD_SHELL.blanketTilt, 0, 0));
 
+// Lower white pod base ellipsoid in pod-local coordinates (from scene/facilityParts.ts NAP_POD_SHELL):
+// Use 0.94 chord factor for the low-poly 14x7 SphereGeometry so shoe vertices never poke through flat facets.
+const BASE_CENTER = new THREE.Vector3(...NAP_POD_SHELL.baseCenter);
+const BASE_HALF = new THREE.Vector3((POD_W / 2) * 0.94, NAP_POD_SHELL.baseRy * 0.94, ((POD_D - NAP_POD_SHELL.baseZTrim) / 2) * 0.94);
+// Front-most z of the blanket (in pod-local coordinates): legs/feet must not poke past the front of the blanket/pod.
+const BLANKET_FRONT_Z = BLANKET_CENTER.z + BLANKET_HALF.z * Math.cos(NAP_POD_SHELL.blanketTilt) + BLANKET_HALF.y * Math.sin(NAP_POD_SHELL.blanketTilt);
+// Adjacent pod (podB) sits at x = +0.90 relative to podA (podA x=5.0..5.7, podB x=5.9..6.6 in logic/facilities.ts).
+const ADJACENT_POD_MIN_X = 0.90 - POD_W / 2;
+
 /** Signed protrusion outside the hood back shell (> 0 means poking out of the visible outer hood surface). */
 function hoodProtrusion(podPt: THREE.Vector3): number {
   const local = podPt.clone().sub(HOOD_CENTER).applyQuaternion(HOOD_INV_ROT);
@@ -68,6 +77,20 @@ function blanketProtrusion(podPt: THREE.Vector3, isLegOrAid: boolean): number {
     return local.y > BLANKET_HALF.y ? local.y - BLANKET_HALF.y : 0;
   }
   return 0;
+}
+
+/** Protrusion of legs/shoes out of the lower pod base shell or past the front of the blanket (> 0 means poking out). */
+function baseProtrusion(podPt: THREE.Vector3): number {
+  let out = 0;
+  // 1. Must not poke out past the front edge of the blanket.
+  if (podPt.z > BLANKET_FRONT_Z) out = Math.max(out, podPt.z - BLANKET_FRONT_Z);
+  // 2. Below the seat/blanket level, must stay inside the white lower base ellipsoid (never poke through front-bottom edge).
+  if (podPt.y < POD_SEAT) {
+    const d = podPt.clone().sub(BASE_CENTER);
+    const norm = Math.hypot(d.x / BASE_HALF.x, d.y / BASE_HALF.y, d.z / BASE_HALF.z);
+    if (norm > 1) out = Math.max(out, (1 - 1 / norm) * d.length());
+  }
+  return out;
 }
 
 const ALL_HEADWEAR: readonly (string | null)[] = [
@@ -94,7 +117,18 @@ for (const model of CHARACTER_MODELS) {
   });
 }
 
-function measureSleeperInPod(model: string, headKey: string | null, aid: MemberAid | null): { hoodMax: number; blanketMax: number; worstPart: string } {
+interface SleeperMeasure {
+  hoodMax: number;
+  blanketMax: number;
+  baseMax: number;
+  worstPart: string;
+  torsoWorldPitch: number;
+  headForward: THREE.Vector3;
+  aidBox: THREE.Box3 | null;
+  legBox: THREE.Box3;
+}
+
+function measureSleeperInPod(model: string, headKey: string | null, aid: MemberAid | null): SleeperMeasure {
   const { scene, animations, middle } = loaded.get(model)!;
   const root = cloneSkinned(scene);
   const skeletons = shareSkeletons(root);
@@ -132,7 +166,7 @@ function measureSleeperInPod(model: string, headKey: string | null, aid: MemberA
   gestures.add(pose, footing === 'cane');
   if (pose.recline > 0) {
     holder.rotation.x -= pose.recline;
-    holder.position.set(...reclineOffset(pose.recline));
+    holder.position.set(...reclineOffset(pose.recline, statureOf(model)));
   }
   if (isHandAid(aid)) {
     const leaning = new HoldingArm(bone('arm-left'), AID_TURN);
@@ -142,9 +176,21 @@ function measureSleeperInPod(model: string, headKey: string | null, aid: MemberA
   group.updateMatrixWorld(true);
   for (const sk of skeletons) sk.update();
 
+  const torsoBone = bone('torso')!;
+  const headBone = bone('head')!;
+  const torsoQ = torsoBone.getWorldQuaternion(new THREE.Quaternion());
+  const torsoUp = new THREE.Vector3(0, 1, 0).applyQuaternion(torsoQ);
+  // Positive recline angle = leaning backward (-z) from vertical (+y).
+  const torsoWorldPitch = Math.atan2(-torsoUp.z, torsoUp.y);
+  const headQ = headBone.getWorldQuaternion(new THREE.Quaternion());
+  const headForward = new THREE.Vector3(0, 0, 1).applyQuaternion(headQ).normalize();
+
   let hoodMax = 0;
   let blanketMax = 0;
+  let baseMax = 0;
   let worstPart = '';
+  const aidBox = isHandAid(aid) ? new THREE.Box3() : null;
+  const legBox = new THREE.Box3();
   const v = new THREE.Vector3();
 
   group.traverseVisible(o => {
@@ -155,7 +201,11 @@ function measureSleeperInPod(model: string, headKey: string | null, aid: MemberA
     const skinIdx = mesh === bodyMesh ? mesh.geometry.getAttribute('skinIndex') : null;
     for (let i = 0; i < pos.count; i++) {
       mesh.getVertexPosition(i, v).applyMatrix4(mesh.matrixWorld);
-      const isLegOrAid = mesh === bodyMesh && (i >= ownBodyVerts || (skinIdx !== null && legBoneIndices.has(skinIdx.getX(i))));
+      const isAidVert = mesh === bodyMesh && i >= ownBodyVerts;
+      const isLegVert = mesh === bodyMesh && !isAidVert && skinIdx !== null && legBoneIndices.has(skinIdx.getX(i));
+      const isLegOrAid = isLegVert || isAidVert;
+      if (isAidVert && aidBox) aidBox.expandByPoint(v);
+      if (isLegVert) legBox.expandByPoint(v);
       const hp = hoodProtrusion(v);
       if (hp > hoodMax) {
         hoodMax = hp;
@@ -164,7 +214,14 @@ function measureSleeperInPod(model: string, headKey: string | null, aid: MemberA
       const bp = blanketProtrusion(v, isLegOrAid);
       if (bp > blanketMax) {
         blanketMax = bp;
-        worstPart = `${mesh.name}${i >= ownBodyVerts ? ':aid' : isLegOrAid ? ':leg' : ''}(blanket @ ${v.x.toFixed(3)},${v.y.toFixed(3)},${v.z.toFixed(3)})`;
+        worstPart = `${mesh.name}${isAidVert ? ':aid' : isLegVert ? ':leg' : ''}(blanket @ ${v.x.toFixed(3)},${v.y.toFixed(3)},${v.z.toFixed(3)})`;
+      }
+      if (isLegVert) {
+        const bsp = baseProtrusion(v);
+        if (bsp > baseMax) {
+          baseMax = bsp;
+          worstPart = `${mesh.name}:leg(base @ ${v.x.toFixed(3)},${v.y.toFixed(3)},${v.z.toFixed(3)})`;
+        }
       }
     }
   });
@@ -172,7 +229,7 @@ function measureSleeperInPod(model: string, headKey: string | null, aid: MemberA
   wornAid?.remove();
   undress();
   for (const sk of skeletons) sk.dispose();
-  return { hoodMax, blanketMax, worstPart };
+  return { hoodMax, blanketMax, baseMax, worstPart, torsoWorldPitch, headForward, aidBox, legBox };
 }
 
 test('nap pod: exhaustive headwear x aid x character model check — nothing pokes out of hood or blanket', t => {
@@ -226,11 +283,13 @@ test('nap pod: exhaustive headwear x aid x character model check — nothing pok
 
 test('nap pod: equipping or unequipping a hand aid while inside does not jump pose in one frame', async () => {
   const model = CHARACTER_MODELS[0];
-  const { scene, animations } = loaded.get(model)!;
+  const raw = readFileSync(new URL('../../public' + model, import.meta.url));
+  const loader = new GLTFLoader().register(() => ({ name: 'no-images', loadTexture: () => Promise.resolve(new THREE.Texture()) }));
+  const gltf = await loader.parseAsync(raw.buffer.slice(raw.byteOffset, raw.byteOffset + raw.byteLength) as ArrayBuffer, '');
   const models = {
     load: (path: string) =>
       path === model
-        ? Promise.resolve({ gltf: { scene, animations }, offset: new THREE.Vector3(), size: new THREE.Vector3(1, 1, 1) })
+        ? Promise.resolve({ gltf, offset: new THREE.Vector3(), size: new THREE.Vector3(1, 1, 1) })
         : new Promise(() => {}),
   };
   const spot: Spot = { x: 5.35, z: 7.74, kind: 'waiting', rotationY: 0, pose: 'sit', way: [] };
@@ -279,5 +338,75 @@ test('nap pod: equipping or unequipping a hand aid while inside does not jump po
   } finally {
     await stage.unmount();
     clearWorldLooks();
+  }
+});
+
+test('nap pod: legs and feet stay inside pod base shell and under blanket for all character models', t => {
+  const failures: string[] = [];
+  let maxBase = 0;
+  let maxBlanket = 0;
+  for (const model of CHARACTER_MODELS) {
+    for (const aid of POD_AIDS) {
+      const m = measureSleeperInPod(model, null, aid);
+      if (m.baseMax > maxBase) maxBase = m.baseMax;
+      if (m.blanketMax > maxBlanket) maxBlanket = m.blanketMax;
+      if (m.baseMax > 0.002 || m.blanketMax > 0.002) {
+        failures.push(
+          `${model.slice(19)} aid=${aid ?? 'none'} base=${m.baseMax.toFixed(4)}m blanket=${m.blanketMax.toFixed(4)}m `
+          + `legY=[${m.legBox.min.y.toFixed(3)},${m.legBox.max.y.toFixed(3)}] legZ=[${m.legBox.min.z.toFixed(3)},${m.legBox.max.z.toFixed(3)}] (${m.worstPart})`,
+        );
+      }
+    }
+  }
+  t.diagnostic(`legs/feet sweep across ${CHARACTER_MODELS.length} models x ${POD_AIDS.length} aids: maxBase=${maxBase.toFixed(4)}m, maxBlanket=${maxBlanket.toFixed(4)}m, failures=${failures.length}`);
+  assert.equal(
+    failures.length,
+    0,
+    `legs/feet poke out of pod base shell or blanket in ${failures.length} combos:\n  ${failures.slice(0, 8).join('\n  ')}`,
+  );
+});
+
+test('nap pod: hand-aid sleepers recline like everyone else with face visible, and parked aid clears pod shell, blanket and adjacent pod', t => {
+  const HAND_AIDS: readonly MemberAid[] = ['cane', 'crutch', 'white-cane'];
+  const baseBox = new THREE.Box3(
+    new THREE.Vector3(BASE_CENTER.x - BASE_HALF.x, BASE_CENTER.y - BASE_HALF.y, BASE_CENTER.z - BASE_HALF.z),
+    new THREE.Vector3(BASE_CENTER.x + BASE_HALF.x, BASE_CENTER.y + BASE_HALF.y, BASE_CENTER.z + BASE_HALF.z),
+  );
+  const blanketBox = new THREE.Box3(
+    new THREE.Vector3(BLANKET_CENTER.x - BLANKET_HALF.x, BLANKET_CENTER.y - BLANKET_HALF.y - 0.02, BLANKET_CENTER.z - BLANKET_HALF.z),
+    new THREE.Vector3(BLANKET_CENTER.x + BLANKET_HALF.x, BLANKET_CENTER.y + BLANKET_HALF.y + 0.02, BLANKET_CENTER.z + BLANKET_HALF.z),
+  );
+  for (const model of [CHARACTER_MODELS[0], '/models/characters/character-male-e.glb', '/models/characters/character-alien.glb'] as const) {
+    const plain = measureSleeperInPod(model, null, null);
+    for (const aid of HAND_AIDS) {
+      const m = measureSleeperInPod(model, null, aid);
+      const reclineDiff = Math.abs(m.torsoWorldPitch - plain.torsoWorldPitch);
+      const headAngle = m.headForward.angleTo(plain.headForward);
+      t.diagnostic(
+        `${model.slice(19)} ${aid}: torsoRecline=${(m.torsoWorldPitch * 180 / Math.PI).toFixed(1)}deg vs plain=${(plain.torsoWorldPitch * 180 / Math.PI).toFixed(1)}deg `
+        + `headAngle=${(headAngle * 180 / Math.PI).toFixed(1)}deg aidX=[${m.aidBox?.min.x.toFixed(3)},${m.aidBox?.max.x.toFixed(3)}]`,
+      );
+      assert.ok(
+        reclineDiff < 0.15,
+        `${model.slice(19)} ${aid}: torso recline ${(m.torsoWorldPitch * 180 / Math.PI).toFixed(1)}deg differs from non-aid ${(plain.torsoWorldPitch * 180 / Math.PI).toFixed(1)}deg`,
+      );
+      assert.ok(
+        headAngle < 0.15 && m.headForward.y > 0.25,
+        `${model.slice(19)} ${aid}: head faces down/away (forward=${m.headForward.toArray().map(n => n.toFixed(2)).join(',')}, diff=${(headAngle * 180 / Math.PI).toFixed(1)}deg)`,
+      );
+      assert.ok(m.aidBox && !m.aidBox.isEmpty(), `${model.slice(19)} ${aid}: parked aid must have geometry`);
+      assert.ok(
+        !m.aidBox.intersectsBox(baseBox),
+        `${model.slice(19)} ${aid}: parked aid [${m.aidBox.min.x.toFixed(3)},${m.aidBox.max.x.toFixed(3)}] intersects pod base shell (maxX=${baseBox.max.x.toFixed(3)})`,
+      );
+      assert.ok(
+        !m.aidBox.intersectsBox(blanketBox),
+        `${model.slice(19)} ${aid}: parked aid intersects blanket`,
+      );
+      assert.ok(
+        m.aidBox.max.x < ADJACENT_POD_MIN_X,
+        `${model.slice(19)} ${aid}: parked aid maxX=${m.aidBox.max.x.toFixed(3)} intrudes into adjacent pod (minX=${ADJACENT_POD_MIN_X.toFixed(3)})`,
+      );
+    }
   }
 });

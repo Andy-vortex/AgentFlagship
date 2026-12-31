@@ -156,9 +156,9 @@ export function Person({ id, model, spot: given, working, carrying = false, swea
   }, [headKey]);
   const [body] = useState(() => new PersonBody(id, runtime));
   useEffect(() => {
-    body.want({ act, gaze, carrying, headphones, aid, seatFixed, stopped: halted || worried }, held.current !== null);
+    body.want({ act, gaze, carrying, headphones, aid, seatFixed, stopped: halted || worried, stature: statureOf(model) }, held.current !== null);
     invalidate();
-  }, [body, act, gaze, carrying, headphones, seatFixed, halted, worried, aid, invalidate]);
+  }, [body, act, gaze, carrying, headphones, seatFixed, halted, worried, aid, model, invalidate]);
   // The cup over the name tag goes with the sip, and with nothing else (logic/bubbles.ts withDrinking).
   useEffect(() => {
     setDrinking(id, act === 'sip');

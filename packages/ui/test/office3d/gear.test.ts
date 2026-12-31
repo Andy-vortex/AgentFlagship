@@ -159,7 +159,8 @@ test('the large desk and its lamp make room for the member\'s own; the other off
   assert.equal(withoutExecDesks(dressing, new Set()), dressing, 'nothing made anew for nobody');
   const room = readFileSync(new URL('../../src/office3d/scene/Room.tsx', import.meta.url), 'utf8');
   assert.match(room, /withoutExecDesks\(dressing, new Set\(officeGear\.filter\(o => o\.gear\.deskset\)\.map\(o => o\.office\)\)\)/);
-  assert.match(room, /<RoomWingsShell dressing=\{furnished\} \/>/);
+  assert.match(room, /<RoomShell [^>]*dressing=\{furnished\} \/>/);
+  assert.match(room, /<RoomWingsShell dressing=\{furnished\} skipSolid \/>/);
 });
 
 test('what a profile holds is read key by key; anything unknown keeps the usual thing; the test switch likewise', () => {

@@ -45,6 +45,9 @@ export interface GesturePose {
   headRoll: number;
   torsoPitch: number;
   torsoRoll: number;
+  /** Torso forward/up shift in model units (keeps a torso-reclined nap sleeper nestled on the pod cushion/pillow). */
+  torsoForward: number;
+  torsoUp: number;
   /** The whole body tipped back around the hips (lying in a nap pod). */
   recline: number;
   /** Legs tucked downward in radians (keeps legs and shoes under a nap-pod blanket). */
@@ -60,11 +63,11 @@ export interface GesturePose {
 }
 
 export function emptyPose(): GesturePose {
-  return { left: { x: 1, y: 0, z: 0, w: 0 }, right: { x: -1, y: 0, z: 0, w: 0 }, reach: 0, headPitch: 0, headYaw: 0, headRoll: 0, torsoPitch: 0, torsoRoll: 0, recline: 0, legTuck: 0, crouch: 0, lift: 0, look: 0, turn: 0 };
+  return { left: { x: 1, y: 0, z: 0, w: 0 }, right: { x: -1, y: 0, z: 0, w: 0 }, reach: 0, headPitch: 0, headYaw: 0, headRoll: 0, torsoPitch: 0, torsoRoll: 0, torsoForward: 0, torsoUp: 0, recline: 0, legTuck: 0, crouch: 0, lift: 0, look: 0, turn: 0 };
 }
 
 export function clearPose(p: GesturePose): void {
-  p.left.w = p.right.w = p.reach = p.headPitch = p.headYaw = p.headRoll = p.torsoPitch = p.torsoRoll = p.recline = p.legTuck = p.crouch = p.lift = p.look = p.turn = 0;
+  p.left.w = p.right.w = p.reach = p.headPitch = p.headYaw = p.headRoll = p.torsoPitch = p.torsoRoll = p.torsoForward = p.torsoUp = p.recline = p.legTuck = p.crouch = p.lift = p.look = p.turn = 0;
 }
 
 /** Up in `rise` seconds, held, down again in `fall` seconds before `end`. */
@@ -504,6 +507,7 @@ function lowered(pose: THREE.Quaternion | undefined, along: THREE.Vector3): THRE
 export class GestureRig {
   private readonly bones: ReadonlyArray<THREE.Object3D | null>;
   private readonly saved = GESTURE_BONES.map(() => new THREE.Quaternion());
+  private readonly savedTorsoPos = new THREE.Vector3();
   private touched = false;
   private readonly crouch: ReadonlyArray<THREE.Quaternion | null>;
   private readonly carry: { left: THREE.Quaternion | null; right: THREE.Quaternion | null };
@@ -518,6 +522,7 @@ export class GestureRig {
   reset(): void {
     if (!this.touched) return;
     for (let i = 0; i < this.bones.length; i++) this.bones[i]?.quaternion.copy(this.saved[i]);
+    this.bones[0]?.position.copy(this.savedTorsoPos);
     this.stretch(0);
     this.touched = false;
   }
@@ -545,6 +550,10 @@ export class GestureRig {
     if (p.right.w > 0) right?.quaternion.slerp(turnTo.setFromUnitVectors(RIGHT, dir.set(p.right.x, p.right.y, p.right.z)), p.right.w);
     if (p.reach > 0) this.stretch(p.reach, leftKeeps);
     if (p.torsoPitch !== 0 || p.torsoRoll !== 0) torso?.quaternion.multiply(turnTo.setFromEuler(euler.set(p.torsoPitch, 0, p.torsoRoll)));
+    if ((p.torsoForward !== 0 || p.torsoUp !== 0) && torso) {
+      torso.position.z += p.torsoForward;
+      torso.position.y += p.torsoUp;
+    }
     this.look(p.headYaw, p.headPitch, p.headRoll);
   }
 
@@ -575,6 +584,7 @@ export class GestureRig {
       const b = this.bones[i];
       if (b) this.saved[i].copy(b.quaternion);
     }
+    if (this.bones[0]) this.savedTorsoPos.copy(this.bones[0].position);
     this.touched = true;
   }
 }

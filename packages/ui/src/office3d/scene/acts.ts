@@ -28,11 +28,16 @@ const breath = (t: number) => 1.5 * DEG * Math.sin(t * (Math.PI / 2));
 export function actPose(act: Act, t: number, seed: number, out: GesturePose, instead = false): GesturePose {
   if (instead && act === 'stretch') return oneHandPose('stretch', t * (GESTURE_SECONDS.stretch / 3.6), out);
   if (instead && act === 'nap') {
-    actPose('doze', t, seed, out);
-    out.torsoPitch = 0;
-    out.headPitch = 6 * DEG;
-    out.legTuck = 75 * DEG;
-    aim(out.right, 0.5, -0.35, 0.25, 1);
+    clearPose(out);
+    // Hand aid is bound to root and parked upright beside the pod, so recline via torso (keeping root still)
+    // to match non-aid sleepers' backward recline, visible face, and folded hands clear of the blanket.
+    out.torsoPitch = -50 * DEG + breath(t + seed * 4);
+    out.torsoForward = 0.125;
+    out.torsoUp = 0.055;
+    out.headPitch = 16 * DEG;
+    out.legTuck = 0;
+    aim(out.left, -0.5, -0.2, 0.25, 1);
+    aim(out.right, 0.5, -0.2, 0.25, 1);
     return out;
   }
   clearPose(out);
@@ -57,7 +62,7 @@ export function actPose(act: Act, t: number, seed: number, out: GesturePose, ins
       break;
     case 'nap':
       out.recline = 50 * DEG;
-      out.legTuck = 120 * DEG;
+      out.legTuck = 84 * DEG;
       // On the pillow: the face to the room and not to the hood; hands folded on the chest clear of the blanket.
       out.headPitch = 16 * DEG;
       out.torsoPitch = breath(t + seed * 4);
@@ -141,7 +146,7 @@ export function scalePose(p: GesturePose, k: number): GesturePose {
   if (k >= 1) return p;
   p.left.w *= k; p.right.w *= k; p.reach *= k;
   p.headPitch *= k; p.headYaw *= k; p.headRoll *= k;
-  p.torsoPitch *= k; p.torsoRoll *= k; p.recline *= k; p.legTuck *= k;
+  p.torsoPitch *= k; p.torsoRoll *= k; p.torsoForward *= k; p.torsoUp *= k; p.recline *= k; p.legTuck *= k;
   p.crouch *= k; p.lift *= k; p.look *= k; p.turn *= k;
   return p;
 }
