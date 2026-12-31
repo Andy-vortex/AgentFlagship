@@ -154,7 +154,7 @@ export const ERROR_COPY: Readonly<Record<string, ErrorCopy>> = {
   WRITEBACK_FAILED: { reason: '写回没有完成', withServer: true, hint: '看过恢复卡片里的说明，再试一次。' },
   WRITEBACK_UNDO_FAILED: { reason: '没有撤销', withServer: true, hint: REFRESH },
   LOCAL_FOLDER_IS_GIT: { reason: '这个文件夹在一个 Git 仓库里', hint: '关掉这个窗口再打开它一次，会按 Git 项目处理。' },
-  GIT_MISSING: { reason: '本机没有可用的 Git（需要 2.31 或更新）', hint: '安装或更新 Git 后再试。' },
+  GIT_MISSING: { reason: '没有可用的 Git', withServer: true, hint: '安装或更新 Git 后再试。' },
   // Not known to be missing: the kernel's sentence says what happened and that nothing started.
   GIT_NOT_RESPONDING: { hint: '稍等一下再试；一直这样的话，重启电脑后再试。' },
   // Small world (packages/shared/src/world.ts WORLD_ERROR_CODES).

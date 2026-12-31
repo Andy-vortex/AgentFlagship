@@ -399,12 +399,16 @@ pub(super) async fn propose(state: &Shared, p: Proposal) -> StepResult<()> {
     let (approval, hold) = match (&current, awaiting || barred.is_some()) {
         (Some(session), false) => {
             let workspace = session["workspacePath"].as_str().unwrap_or_default();
-            match crate::local::work::approve_now(state, workspace).await {
+            let started = match crate::git_version::need(&state.data_dir).await {
+                Ok(()) => crate::local::work::approve_now(state, workspace).await,
+                Err(why) => Err(why),
+            };
+            match started {
                 Ok((hold, facts)) => {
                     tell_set_aside(state, &p.session_id, hold.as_ref().and_then(crate::local::work::Hold::set_aside)).await;
                     (Some(facts), hold)
                 }
-                // A project that cannot start now: the plan is kept as a card to approve later.
+                // A project or a git that cannot start now: the plan is kept as a card to approve later.
                 Err(message) => {
                     tell_stopped_removal(state, &p.session_id, workspace, &message).await;
                     state.hub.broadcast(&json!({"type": "ERROR", "message": message, "sessionId": p.session_id}));

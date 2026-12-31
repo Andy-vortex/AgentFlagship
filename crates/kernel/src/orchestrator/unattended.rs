@@ -152,6 +152,7 @@ pub(super) async fn start(state: &Shared, session_id: &str, card: &Value, req: &
     if req["messageId"] != card["id"] || req["revisionCount"] != plan["revisionCount"] {
         return Err("请在那张卡片上点“现在开始”。".into());
     }
+    crate::git_version::need(&state.data_dir).await?;
     let (st, sid, card_id) = (state.clone(), session_id.to_string(), str_of(card, "id"));
     let started = state
         .db

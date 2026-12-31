@@ -125,6 +125,7 @@ async fn approve_card(state: &Shared, session_id: &str, req: &Value, asked_for: 
     let yes = Yes { sent: sent.clone(), picked: shown::picked(req), disk, tasks };
     state.db.call(move |conn| shown::check_plan(&st, conn, &session_now, &card_now, &yes)).await?;
     let (goal, attachments, _) = origin.map_err(|e| e.message)?;
+    crate::git_version::need(&state.data_dir).await?;
     // A local folder project (never a Git one) is held from here until its run is dispatched.
     let hold = match work::hold(state, &workspace).await {
         Ok(hold) => hold,

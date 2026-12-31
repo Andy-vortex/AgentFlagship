@@ -497,6 +497,7 @@ pub(super) async fn inspect_with(state: &Shared, run: &Value, agents: &[Value], 
         let approved = facts.approved.clone()?;
         let base = git_base(run)?;
         if !active && (prepare || !reviewing) {
+            crate::git_version::need(&state.data_dir).await?;
             let (head, unclean) = match git_run::check_target_in(answers, &base).await {
                 Ok(head) => (head, None),
                 Err(e) => match e.clone() {

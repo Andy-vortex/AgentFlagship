@@ -227,6 +227,7 @@ pub(crate) async fn dispatch_worker(state: &Shared, args: &Value, session: &str)
         }
         return Err(refused);
     }
+    crate::git_version::need(&state.data_dir).await.map_err(|why| ApiError::conflict(why, None))?;
     let mut locked = Map::new();
     locked.insert("task_1".into(), json!(agent));
     let run_id = format!("run_{}", util::uuid_prefix(36));

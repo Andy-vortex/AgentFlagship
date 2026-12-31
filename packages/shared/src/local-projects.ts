@@ -135,7 +135,7 @@ export interface LocalFolderInspection {
   kind: 'git' | 'localFolder' | 'unsupported';
   /** Why it is unsupported, for the user. */
   reason: string | null;
-  /** Git is installed and new enough (2.31): `gitState` is `ready`. */
+  /** Git is installed and new enough (`MIN_GIT` in `crates/kernel/src/git_version.rs`): `gitState` is `ready`. */
   gitAvailable: boolean;
   /** `noAnswer`: Git did not answer in time or could not be run; that is not `missing`. */
   gitState: 'ready' | 'tooOld' | 'missing' | 'noAnswer';

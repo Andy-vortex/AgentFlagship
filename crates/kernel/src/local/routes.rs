@@ -7,7 +7,6 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::Duration;
 
 use axum::Router;
 use axum::body::Body;
@@ -31,13 +30,10 @@ use super::view::{Problem, Snapshot};
 use super::watch::{self, Watch};
 use super::{ProjectKind, away, check, files, settle, view, volume, work};
 use crate::error::{ApiError, ApiResult};
+use crate::git_version::{self, Installed, LIMIT as GIT_CHECK_LIMIT, MIN_GIT};
 use crate::server::{JSON_BODY_LIMIT, Shared, json_response, parse_json, read_body, to_the_end};
-use crate::worktree::{Answers, Ended, NoAnswer};
+use crate::worktree::{Ended, NoAnswer};
 use crate::{logging, util};
-
-const GIT_CHECK_LIMIT: Duration = Duration::from_secs(8);
-/// `--path-format=absolute` needs 2.31 (design 1.3).
-const MIN_GIT: (u32, u32) = (2, 31);
 
 pub fn routes(router: Router<Shared>) -> Router<Shared> {
     super::leftovers::routes(router)
@@ -103,49 +99,13 @@ fn body_of(snapshot: &Snapshot) -> Value {
     json!({ "project": view::project(snapshot) })
 }
 
-/// `2.47.0.windows.1` → the version text and whether it is new enough.
-fn git_version(output: &str) -> Option<(String, bool)> {
-    let version = output.split_whitespace().next()?.to_string();
-    let mut parts = version.split('.').map_while(|p| p.parse::<u32>().ok());
-    let enough = (parts.next()?, parts.next().unwrap_or(0)) >= MIN_GIT;
-    Some((version, enough))
-}
-
-/// What is known about the Git of this computer (`gitState`).
-enum Installed {
-    Ready(String),
-    TooOld(String),
-    Missing,
-    /// It gave no answer: there may well be a good one.
-    NoAnswer(NoAnswer),
-}
-
-async fn git(state: &Shared) -> Installed {
-    let version = match Answers::within(GIT_CHECK_LIMIT).version(&state.data_dir).await {
-        Ok(version) => version,
-        // The system has no such program: that is not said by a Git.
-        Err(silent) if silent.ended == Ended::Missing => return Installed::Missing,
-        Err(silent) => return Installed::NoAnswer(silent),
-    };
-    installed(&version)
-}
-
-/// By what `git --version` printed.
-fn installed(said: &str) -> Installed {
-    match git_version(said) {
-        Some((version, true)) => Installed::Ready(version),
-        Some((version, false)) => Installed::TooOld(version),
-        None => Installed::NoAnswer(NoAnswer { ended: Ended::Exited, words: said.into() }),
-    }
-}
-
 /// `gitState`, `gitVersion` and `gitReason` of an inspection.
 fn shown(git: Installed) -> (&'static str, Option<String>, Option<String>) {
     match git {
         Installed::Ready(version) => ("ready", Some(version), None),
         Installed::TooOld(version) => ("tooOld", Some(version), None),
         Installed::Missing => ("missing", None, None),
-        Installed::NoAnswer(silent) => ("noAnswer", None, Some(why_silent(&silent))),
+        Installed::Unknown(silent) => ("noAnswer", None, Some(why_silent(&silent))),
     }
 }
 
@@ -159,21 +119,24 @@ fn why_silent(silent: &NoAnswer) -> String {
 
 /// Refuses, before anything is started, when Git is missing or too old, or cannot be asked.
 async fn need_git(state: &Shared) -> ApiResult<()> {
-    usable(git(state).await)
+    usable(git_version::installed(&state.data_dir).await)
 }
 
 fn usable(found: Installed) -> ApiResult<()> {
+    let least = format!("{}.{}", MIN_GIT.0, MIN_GIT.1);
     match found {
         Installed::Ready(_) => Ok(()),
-        Installed::NoAnswer(silent) => {
+        Installed::Unknown(silent) => {
             let message = format!("{silent}，这次没有开始，你的文件夹没有改动，请再试一次");
             Err(ApiError::conflict(message, Some("GIT_NOT_RESPONDING")))
         }
         Installed::TooOld(version) => {
-            let message = format!("这台电脑上的 Git 是 {version}，太旧了，需要先更新到 2.31 或更新的版本才能导入或刷新本地文件夹");
+            let message = format!("这台电脑上的 Git 是 {version}，太旧了，需要先更新到 {least} 或更新的版本才能导入或刷新本地文件夹");
             Err(ApiError::conflict(message, Some("GIT_MISSING")))
         }
-        Installed::Missing => Err(ApiError::conflict("需要先安装 Git（2.31 或更新）才能导入或刷新本地文件夹", Some("GIT_MISSING"))),
+        Installed::Missing => {
+            Err(ApiError::conflict(format!("需要先安装 Git（{least} 或更新）才能导入或刷新本地文件夹"), Some("GIT_MISSING")))
+        }
     }
 }
 
@@ -219,7 +182,7 @@ async fn inspect(State(state): State<Shared>, headers: HeaderMap, body: Body) ->
         kind = kind_name(&found);
         project = snapshot.as_ref().map(view::project);
     }
-    let (git_state, version, git_reason) = shown(git(&state).await);
+    let (git_state, version, git_reason) = shown(git_version::installed(&state.data_dir).await);
     // A network drive that does not answer must not hold up the other requests.
     let data_dir = state.data_dir.clone();
     let volume =
