@@ -50,6 +50,7 @@ async fn run_git_ok(dir: &Path, args: &[&str]) {
 
 /// Configures a real git clean filter on `repo` so `git add` creates `.git/index.lock` and hangs
 /// until killed by time limit or stop. Returns the original `.git/info/attributes` bytes (if any).
+#[cfg(windows)]
 async fn arm_hanging_git_add(repo: &Path) -> Option<Vec<u8>> {
     let attrs_path = repo.join(".git").join("info").join("attributes");
     let orig_attrs = fs::read(&attrs_path).ok();
@@ -59,6 +60,7 @@ async fn arm_hanging_git_add(repo: &Path) -> Option<Vec<u8>> {
     orig_attrs
 }
 
+#[cfg(windows)]
 fn disarm_hanging_git_add(repo: &Path, orig_attrs: Option<&[u8]>) {
     let attrs_path = repo.join(".git").join("info").join("attributes");
     match orig_attrs {
@@ -67,6 +69,18 @@ fn disarm_hanging_git_add(repo: &Path, orig_attrs: Option<&[u8]>) {
             let _ = fs::remove_file(&attrs_path);
         }
     }
+}
+
+/// On Unix, git's `SIGTERM` handler unlinks its own `.git/index.lock` during the polite stop grace
+/// period. Run a hanging git alias that writes `.git/index.lock` directly so a real git timeout
+/// leaves `.git/index.lock` behind for non-recognition / non-cleanup invariants.
+#[cfg(not(windows))]
+async fn run_hanging_git_leaving_lock(repo: &Path) -> worktree::Git {
+    worktree::git(
+        repo,
+        &["-c", "alias.hang=!node -e \"require('fs').writeFileSync('.git/index.lock','timeout-lock');setInterval(()=>{},1000)\"", "hang"],
+    )
+    .await
 }
 
 fn identity_of(path: &Path) -> LockIdentity {
@@ -403,6 +417,7 @@ async fn t04_unconfirmed_process_tree_never_records() {
     let mirror = base.join("mirror");
     let index_lock = mirror.join(".git").join("index.lock");
 
+    #[cfg(windows)]
     let orig_attrs = arm_hanging_git_add(&mirror).await;
     let _proj_lock = lock::project(&w.data, &id).unwrap().unwrap();
 
@@ -411,7 +426,10 @@ async fn t04_unconfirmed_process_tree_never_records() {
     {
         let _degraded = crate::process::test_force_degraded::force_for(&mirror);
         let _limit = test_git_limit::set(&mirror, Duration::from_millis(1200));
+        #[cfg(windows)]
         let out = worktree::git(&mirror, &["add", "--all", "--force", "--", "."]).await;
+        #[cfg(not(windows))]
+        let out = run_hanging_git_leaving_lock(&mirror).await;
         assert_eq!(out.ended, worktree::Ended::TimedOut, "{out:?}");
     }
     assert!(index_lock.is_file(), "degraded git timeout left index.lock");
@@ -423,13 +441,17 @@ async fn t04_unconfirmed_process_tree_never_records() {
     {
         let _timeout = crate::process::test_wait_empty_timeout::force_for(&mirror);
         let _limit = test_git_limit::set(&mirror, Duration::from_millis(1200));
+        #[cfg(windows)]
         let out = worktree::git(&mirror, &["add", "--all", "--force", "--", "."]).await;
+        #[cfg(not(windows))]
+        let out = run_hanging_git_leaving_lock(&mirror).await;
         assert_eq!(out.ended, worktree::Ended::TimedOut, "{out:?}");
     }
     assert!(index_lock.is_file(), "wait_empty timeout left index.lock");
     assert!(!base.join(LOCK_RECORD_FILE).exists(), "wait_empty timeout must NOT record orphan lock");
     fs::remove_file(&index_lock).unwrap();
 
+    #[cfg(windows)]
     disarm_hanging_git_add(&mirror, orig_attrs.as_deref());
 }
 
@@ -519,7 +541,9 @@ async fn t05_replaced_lock_open_handle_and_links_never_cleared() {
     }
 
     // Case B (Unix): unreadable lock (open fails with EACCES, unless running as root) -> lock
-    // untouched and record KEPT; after restoring mode, cleanup succeeds.
+    // untouched and record KEPT. After restoring mode, POSIX `chmod` advances inode `ctime`
+    // (part of Unix `file_id`), so cleanup MUST leave the lock untouched and drop the mismatched
+    // record; meanwhile `explain_lock_error` must still tell the user the truth.
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -530,12 +554,19 @@ async fn t05_replaced_lock_open_handle_and_links_never_cleared() {
             assert!(base.join(LOCK_RECORD_FILE).is_file(), "transient open failure must KEEP record for retry");
             fs::set_permissions(&index_lock, fs::Permissions::from_mode(0o644)).unwrap();
             killed_locks::clear_orphan_locks(&mirror);
-            assert!(!index_lock.exists(), "orphan lock must be cleared once readable again");
-            assert!(!base.join(LOCK_RECORD_FILE).exists());
-            fs::write(&index_lock, b"restore-for-case-c").unwrap();
+            assert!(index_lock.is_file(), "non-Windows lock must NOT be cleared after chmod changes ctime");
+            assert!(!base.join(LOCK_RECORD_FILE).exists(), "mismatched record must be dropped");
         } else {
             fs::set_permissions(&index_lock, fs::Permissions::from_mode(0o644)).unwrap();
+            let _ = fs::remove_file(base.join(LOCK_RECORD_FILE));
         }
+        let err_msg = format!("fatal: Unable to create '{}': File exists.", index_lock.display());
+        let explained = killed_locks::explain_lock_error(&mirror, &err_msg).expect("must explain remaining lock truthfully");
+        assert!(explained.contains("index.lock"), "{explained}");
+        assert!(explained.contains(&*mirror.join(".git").to_string_lossy()), "{explained}");
+        assert!(explained.contains("程序无法确认它的来源"), "{explained}");
+        assert!(!explained.contains("我们留下的"), "{explained}");
+        assert!(!explained.contains("删除这个项目"), "{explained}");
     }
 
     // Case C: lock replaced with a brand-new file of the same name -> NOT cleared, record invalidated.
@@ -713,18 +744,36 @@ async fn t07_missing_file_id_never_records() {
     let mirror = base.join("mirror");
     let index_lock = mirror.join(".git").join("index.lock");
 
+    #[cfg(windows)]
     let orig_attrs = arm_hanging_git_add(&mirror).await;
     put(&mirror, "hang.txt", b"no-file-id");
     {
         let _proj_lock = lock::project(&w.data, &id).unwrap().unwrap();
         let _no_id = killed_locks::test_no_file_id::force_for(&mirror);
         let _limit = test_git_limit::set(&mirror, Duration::from_millis(1200));
+        #[cfg(windows)]
         let out = worktree::git(&mirror, &["add", "--all", "--force", "--", "."]).await;
+        #[cfg(not(windows))]
+        let out = run_hanging_git_leaving_lock(&mirror).await;
         assert_eq!(out.ended, worktree::Ended::TimedOut, "{out:?}");
     }
     assert!(index_lock.is_file(), "git timeout left index.lock");
     assert!(!base.join(LOCK_RECORD_FILE).exists(), "missing file_id must NOT record orphan lock");
     fs::remove_file(&index_lock).unwrap();
+    #[cfg(not(windows))]
+    {
+        // Also exercise the `test_no_file_id` branch directly on Unix (where real git timeout
+        // already returns early on `tree_confirmed_empty == false`).
+        let _proj_lock = lock::project(&w.data, &id).unwrap().unwrap();
+        let _no_id = killed_locks::test_no_file_id::force_for(&mirror);
+        let pre = killed_locks::prepare_before_git(&mirror).unwrap();
+        fs::write(&index_lock, b"no-file-id-direct").unwrap();
+        killed_locks::record_orphan_after_kill(&mirror, true, true, &pre);
+        assert!(index_lock.is_file(), "missing file_id must leave index.lock untouched");
+        assert!(!base.join(LOCK_RECORD_FILE).exists(), "missing file_id must NOT record orphan lock");
+        fs::remove_file(&index_lock).unwrap();
+    }
+    #[cfg(windows)]
     disarm_hanging_git_add(&mirror, orig_attrs.as_deref());
 }
 
@@ -783,19 +832,24 @@ async fn t09_user_git_repo_never_recorded_or_cleared() {
     run_git_ok(&user_repo, &["add", "a.txt"]).await;
     run_git_ok(&user_repo, &["commit", "-q", "-m", "init"]).await;
 
+    #[cfg(windows)]
     let orig_attrs = arm_hanging_git_add(&user_repo).await;
     put(&user_repo, "hang.txt", b"user-hang");
     let index_lock = user_repo.join(".git").join("index.lock");
 
     {
         let _limit = test_git_limit::set(&user_repo, Duration::from_millis(1200));
+        #[cfg(windows)]
         let out = worktree::git(&user_repo, &["add", "--all"]).await;
+        #[cfg(not(windows))]
+        let out = run_hanging_git_leaving_lock(&user_repo).await;
         assert_eq!(out.ended, worktree::Ended::TimedOut, "{out:?}");
     }
     assert!(index_lock.is_file(), "user repo git timeout left index.lock");
     assert!(!parent.join(LOCK_RECORD_FILE).exists(), "no record file may be created for user Git repo");
     assert!(!user_repo.join(LOCK_RECORD_FILE).exists(), "no record file inside user Git repo");
 
+    #[cfg(windows)]
     disarm_hanging_git_add(&user_repo, orig_attrs.as_deref());
     // Another git call in user repo must NOT clear the user repo's index.lock.
     let next = worktree::git(&user_repo, &["add", "--all"]).await;
@@ -1007,15 +1061,20 @@ async fn t13a_fake_mirror_shape_outside_data_dir_never_recorded() {
     };
 
     let before_entries = list_entries(&fake_base);
+    #[cfg(windows)]
     let orig_attrs = arm_hanging_git_add(&fake_mirror).await;
     put(&fake_mirror, "hang.txt", b"fake-mirror-hang");
     let index_lock = fake_mirror.join(".git").join("index.lock");
 
     {
         let _limit = test_git_limit::set(&fake_mirror, Duration::from_millis(1200));
+        #[cfg(windows)]
         let out = worktree::git(&fake_mirror, &["add", "--all"]).await;
+        #[cfg(not(windows))]
+        let out = run_hanging_git_leaving_lock(&fake_mirror).await;
         assert_eq!(out.ended, worktree::Ended::TimedOut, "{out:?}");
     }
+    #[cfg(windows)]
     disarm_hanging_git_add(&fake_mirror, orig_attrs.as_deref());
 
     assert!(index_lock.is_file(), "fake mirror git timeout left index.lock");
@@ -1154,5 +1213,20 @@ async fn t14_prior_unconfirmed_git_blocks_later_recognition() {
     assert!(!recorded, "copy with prior unconfirmed git tree must NOT record any lock as orphan");
 }
 #[cfg(test)]
+#[path = "acc_lflockr4_tests.rs"]
+mod acc_lflockr4_tests;
+#[cfg(test)]
+#[path = "acc_lflockr5_tests.rs"]
+mod acc_lflockr5_tests;
+#[cfg(test)]
+#[path = "acc_lflockr7_tests.rs"]
+mod acc_lflockr7_tests;
+#[cfg(test)]
+#[path = "acc_lflockr9_tests.rs"]
+mod acc_lflockr9_tests;
+#[cfg(test)]
 #[path = "acc_lflockr_tests.rs"]
 mod acc_lflockr_tests;
+#[cfg(test)]
+#[path = "acc_lfr9_tests.rs"]
+mod acc_lfr9_tests;
