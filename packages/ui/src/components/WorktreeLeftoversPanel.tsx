@@ -52,7 +52,7 @@ export const BROKEN_LIST_HINT =
   '以前的残留清单坏了，程序已经把它另存，没有自动删除；原来记在上面的内容（比如还留着的登记）可能没有都列进来。请自行打开查看后删掉或移走以下文件，然后重启程序一次，清单才会恢复完整：';
 export const QUARANTINE_UNREADABLE_TEXT = '隔离清单现在读不了，说不清这一条在不在里面';
 export const STRIKE_OUT_ENTRY_LABEL = '仅从清单划掉这一条';
-export const INSPECT_REGISTRATION_LABEL = '查看并清掉这条登记';
+export const INSPECT_REGISTRATION_LABEL = '查看这条登记';
 
 export function canStrikeOut(entry: Pick<WorktreeLeftover, 'state' | 'underWay'>): boolean {
   if (entry.underWay) return false;
@@ -138,6 +138,7 @@ interface ActionFailure {
   hint?: string;
   kind?: 'failed' | 'changed';
   detail?: Explained | null;
+  testId?: string;
 }
 
 interface RemovedNotice {
@@ -515,26 +516,94 @@ export function WorktreeLeftoversPanel({
     [bumpToken],
   );
 
-  const load = useCallback(() => {
+  const load = useCallback((): Promise<WorktreeLeftovers | null> => {
     setLoading(true);
     return api.list().then(
       (next) => {
-        if (!mountedRef.current) return false;
+        if (!mountedRef.current) return null;
         setLoaded(next);
         setError(null);
         setLoading(false);
         reconcileWithEntries(next.entries);
         onData?.(next);
-        return true;
+        return next;
       },
       (e) => {
-        if (!mountedRef.current) return false;
+        if (!mountedRef.current) return null;
         setError(e);
         setLoading(false);
-        return false;
+        return null;
       },
     );
   }, [api, onData, reconcileWithEntries]);
+
+  const reportUnsureOutcome = useCallback(
+    (entry: WorktreeLeftover, actionVerb: '删除' | '划掉', explained: Explained) => {
+      const path = entry.path;
+      const headline = `${actionVerb}没有等到结果：${explained.reason}`;
+      const initialNotice: ActionFailure = {
+        place: entry.place,
+        headline,
+        hint: '可能已经做完了，正在重新读取残留清单…',
+        detail: explained,
+        testId: 'worktree-leftover-action-error',
+      };
+      const currentlyInList = Boolean(dataRef.current?.entries.some((e) => e.path === path));
+      if (currentlyInList) {
+        setActionErrorByPath((prev) => ({ ...prev, [path]: initialNotice }));
+      } else {
+        setGoneByPath((prev) => ({ ...prev, [path]: initialNotice }));
+      }
+      void load().then((next) => {
+        if (!mountedRef.current) return;
+        if (!next) {
+          const stillInCurrent = Boolean(dataRef.current?.entries.some((e) => e.path === path));
+          const failedReloadNotice: ActionFailure = {
+            ...initialNotice,
+            hint: '可能已经做完了。清单现在也读不了，稍后点刷新再看。',
+          };
+          if (stillInCurrent) {
+            setActionErrorByPath((prev) => ({ ...prev, [path]: failedReloadNotice }));
+          } else {
+            setGoneByPath((prev) => ({ ...prev, [path]: failedReloadNotice }));
+          }
+          return;
+        }
+        const found = next.entries.find((e) => e.path === path);
+        if (found) {
+          setGoneByPath((prev) => {
+            if (!(path in prev)) return prev;
+            const copy = { ...prev };
+            delete copy[path];
+            return copy;
+          });
+          setActionErrorByPath((prev) => ({
+            ...prev,
+            [path]: {
+              ...initialNotice,
+              place: found.place,
+              hint: '已重新读取残留清单：这一条还在，状态以清单为准。',
+            },
+          }));
+        } else {
+          setActionErrorByPath((prev) => {
+            if (!(path in prev)) return prev;
+            const copy = { ...prev };
+            delete copy[path];
+            return copy;
+          });
+          setGoneByPath((prev) => ({
+            ...prev,
+            [path]: {
+              ...initialNotice,
+              hint: '已重新读取残留清单：这一条已经不在了。',
+            },
+          }));
+        }
+      });
+    },
+    [load],
+  );
 
   useEffect(() => {
     if (initialData !== undefined) return;
@@ -827,6 +896,8 @@ export function WorktreeLeftoversPanel({
                 };
               });
             });
+          } else if (explained.unsure) {
+            reportUnsureOutcome(entry, '删除', explained);
           } else {
             setActionErrorByPath((prev) => ({
               ...prev,
@@ -841,7 +912,7 @@ export function WorktreeLeftoversPanel({
         },
       );
     },
-    [api, bumpToken, load, onData, removingByPath],
+    [api, bumpToken, load, onData, removingByPath, reportUnsureOutcome],
   );
 
   const handleOpenStrike = useCallback(
@@ -963,6 +1034,9 @@ export function WorktreeLeftoversPanel({
                 };
               });
             });
+          } else if (explained.unsure) {
+            setStrikeConfirmPath((prev) => (prev === path ? null : prev));
+            reportUnsureOutcome(entry, '划掉', explained);
           } else {
             const serverMsg = errorServerMessageOf(err)?.trim();
             const reasonText =
@@ -983,7 +1057,7 @@ export function WorktreeLeftoversPanel({
         },
       );
     },
-    [api, bumpToken, load, onData, removingByPath, strikingByPath],
+    [api, bumpToken, load, onData, removingByPath, reportUnsureOutcome, strikingByPath],
   );
 
   const unread = error ? explainAny(error) : null;
@@ -1098,7 +1172,7 @@ export function WorktreeLeftoversPanel({
       {goneList.map(([path, failure]) => (
         <FormFailure
           key={path}
-          testId="worktree-leftover-not-found-error"
+          testId={failure.testId ?? 'worktree-leftover-not-found-error'}
           headline={`${failure.headline}（${failure.place}）`}
           hint={failure.hint}
           kind={failure.kind}

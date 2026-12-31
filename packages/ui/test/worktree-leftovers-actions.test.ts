@@ -149,7 +149,7 @@ Object.assign(globalThis, { MutationObserver: class { observe() {} disconnect() 
 
 const { createRoot } = await import('react-dom/client');
 const { SEEN } = await vite.ssrLoadModule('/src/components/pressOrigin.ts');
-const { KernelError, kernelHttpError } = await vite.ssrLoadModule('/src/api/errors.ts');
+const { KernelError, explainAny, kernelHttpError } = await vite.ssrLoadModule('/src/api/errors.ts');
 const { WorktreeLeftoversPanel } = await vite.ssrLoadModule('/src/components/WorktreeLeftoversPanel.tsx');
 
 const LIST_PATH = 'D:\\data\\worktree-leftovers.json';
@@ -1268,6 +1268,218 @@ test('item 6: 409 _NOT_REMOVED verifies error entry path before patching; mismat
 
       assert.equal(listCalls2, beforeList + 1, 'malformed entry must trigger load() instead of patching');
       assert.equal(container.querySelector('[data-testid="worktree-leftover-entry"]')?.getAttribute('data-path'), entryA.path);
+    },
+  );
+});
+
+test('WP1-UI-3b2: explainAny evaluates unsure accurately for TypeError, TimeoutError, and HTTP 500', () => {
+  const netErr = new TypeError('Failed to fetch');
+  const timeoutErr = Object.assign(new Error('The operation timed out.'), { name: 'TimeoutError' });
+  const http500Err = kernelHttpError(500, { error: '删除遇到意外错误', code: 'INTERNAL_ERROR' }, '');
+
+  const netExplained = explainAny(netErr);
+  assert.equal(netExplained.unsure, true);
+  assert.equal(netExplained.reason, '连不上本地服务');
+  assert.equal(netExplained.known, true);
+
+  const timeoutExplained = explainAny(timeoutErr);
+  assert.equal(timeoutExplained.unsure, true);
+  assert.equal(timeoutExplained.reason, '本地服务太久没有响应');
+  assert.equal(timeoutExplained.known, true);
+
+  const http500Explained = explainAny(http500Err);
+  assert.equal(http500Explained.unsure, false);
+  assert.equal(http500Explained.reason, '本地服务处理时出错了：删除遇到意外错误');
+  assert.equal(http500Explained.known, true);
+});
+
+test('WP1-UI-3b2: remove unsure errors (TypeError & TimeoutError) avoid 失败, collapse confirm, reload list, and handle gone / still-there / reload-failed', async () => {
+  // 1. TypeError (connection dropped) -> reload shows entry is gone
+  const entry1 = makeEntry({ path: 'D:\\data\\worktrees\\s\\unsure-gone', state: 'left' });
+  let listCalls1 = 0;
+  const reload1 = deferred<WorktreeLeftovers>();
+  await mountPanel(
+    {
+      list: async () => {
+        listCalls1 += 1;
+        return listCalls1 === 1 ? makeList([entry1]) : reload1.promise;
+      },
+      inspect: async () => ({ entry: entry1, report: makeReport({ seen: SEEN_A }) }),
+      remove: async () => {
+        throw new TypeError('Failed to fetch');
+      },
+    },
+    async ({ container }) => {
+      clickButton(container.querySelector('[data-testid="worktree-leftover-inspect"]')!);
+      await settle();
+      const before = listCalls1;
+      moveAndClickDelete(container.querySelector('[data-testid="worktree-leftover-delete"]')!, { wait: true });
+      await settle();
+
+      assert.equal(listCalls1, before + 1, 'TypeError on remove must trigger one list reload');
+      assert.equal(Boolean(container.querySelector('[data-testid="worktree-leftover-inspect-box"]')), false, 'inspect box must collapse');
+      assert.equal(Boolean(container.querySelector('[data-testid="worktree-leftover-delete"]')), false, 'delete button must not remain');
+
+      const during = container.querySelector('[data-testid="worktree-leftover-action-error"]')!;
+      assert.ok(during, 'unsure notice must be shown');
+      assert.ok(during.textContent.includes('删除没有等到结果：连不上本地服务'), `unexpected headline: ${during.textContent}`);
+      assert.equal(during.textContent.includes('失败'), false, `must not say 失败: ${during.textContent}`);
+      assert.ok(during.textContent.includes('可能已经做完了'), `must mention 可能已经做完了: ${during.textContent}`);
+
+      reload1.resolve(makeList([]));
+      await settle();
+
+      assert.equal(Boolean(container.querySelector(`[data-testid="worktree-leftover-entry"][data-path="${entry1.path}"]`)), false);
+      const afterGone = container.querySelector('[data-testid="worktree-leftover-action-error"]')!;
+      assert.ok(afterGone, 'gone notice must remain visible after entry leaves list');
+      assert.ok(afterGone.textContent.includes('删除没有等到结果：连不上本地服务'), `unexpected headline after reload: ${afterGone.textContent}`);
+      assert.equal(afterGone.textContent.includes('失败'), false, `must not say 失败 after reload: ${afterGone.textContent}`);
+      assert.ok(afterGone.textContent.includes('已重新读取残留清单：这一条已经不在了。'), `unexpected hint after gone: ${afterGone.textContent}`);
+    },
+  );
+
+  // 2. TimeoutError -> reload shows entry is still there with updated state
+  const entry2 = makeEntry({ path: 'D:\\data\\worktrees\\s\\unsure-stays', state: 'left' });
+  const entry2Updated = { ...entry2, state: 'half' as const, note: '删到一半停下' };
+  let listCalls2 = 0;
+  await mountPanel(
+    {
+      list: async () => {
+        listCalls2 += 1;
+        return listCalls2 === 1 ? makeList([entry2]) : makeList([entry2Updated]);
+      },
+      inspect: async () => ({ entry: entry2, report: makeReport({ seen: SEEN_A }) }),
+      remove: async () => {
+        throw Object.assign(new Error('The operation timed out.'), { name: 'TimeoutError' });
+      },
+    },
+    async ({ container }) => {
+      clickButton(container.querySelector('[data-testid="worktree-leftover-inspect"]')!);
+      await settle();
+      const before = listCalls2;
+      moveAndClickDelete(container.querySelector('[data-testid="worktree-leftover-delete"]')!, { wait: true });
+      await settle();
+
+      assert.equal(listCalls2, before + 1, 'TimeoutError on remove must trigger one list reload');
+      assert.equal(Boolean(container.querySelector('[data-testid="worktree-leftover-inspect-box"]')), false);
+      assert.equal(Boolean(container.querySelector('[data-testid="worktree-leftover-delete"]')), false);
+
+      const row = container.querySelector(`[data-testid="worktree-leftover-entry"][data-path="${entry2.path}"]`)!;
+      assert.ok(row);
+      assert.equal(row.getAttribute('data-state'), 'half', 'row must be updated with re-read entry');
+      assert.ok(row.textContent.includes('删到一半停下'));
+      const errBox = row.querySelector('[data-testid="worktree-leftover-action-error"]')!;
+      assert.ok(errBox);
+      assert.ok(errBox.textContent.includes('删除没有等到结果：本地服务太久没有响应'), `unexpected headline: ${errBox.textContent}`);
+      assert.equal(errBox.textContent.includes('失败'), false, `must not say 失败: ${errBox.textContent}`);
+      assert.ok(
+        errBox.textContent.includes('已重新读取残留清单：这一条还在，状态以清单为准。'),
+        `unexpected hint when still present: ${errBox.textContent}`,
+      );
+    },
+  );
+
+  // 3. TimeoutError -> reload also fails
+  const entry3 = makeEntry({ path: 'D:\\data\\worktrees\\s\\unsure-reload-fail', state: 'left' });
+  let listCalls3 = 0;
+  await mountPanel(
+    {
+      list: async () => {
+        listCalls3 += 1;
+        if (listCalls3 === 1) return makeList([entry3]);
+        throw new TypeError('Failed to fetch');
+      },
+      inspect: async () => ({ entry: entry3, report: makeReport({ seen: SEEN_A }) }),
+      remove: async () => {
+        throw Object.assign(new Error('The operation timed out.'), { name: 'TimeoutError' });
+      },
+    },
+    async ({ container }) => {
+      clickButton(container.querySelector('[data-testid="worktree-leftover-inspect"]')!);
+      await settle();
+      const before = listCalls3;
+      moveAndClickDelete(container.querySelector('[data-testid="worktree-leftover-delete"]')!, { wait: true });
+      await settle();
+
+      assert.equal(listCalls3, before + 1);
+      assert.equal(Boolean(container.querySelector('[data-testid="worktree-leftover-inspect-box"]')), false);
+      assert.equal(Boolean(container.querySelector('[data-testid="worktree-leftover-delete"]')), false);
+
+      const row = container.querySelector(`[data-testid="worktree-leftover-entry"][data-path="${entry3.path}"]`)!;
+      const errBox = row.querySelector('[data-testid="worktree-leftover-action-error"]')!;
+      assert.ok(errBox);
+      assert.ok(errBox.textContent.includes('删除没有等到结果：本地服务太久没有响应'));
+      assert.equal(errBox.textContent.includes('失败'), false);
+      assert.ok(errBox.textContent.includes('可能已经做完了'));
+      assert.ok(errBox.textContent.includes('清单现在也读不了，稍后点刷新再看。'));
+    },
+  );
+
+  // 4. Control: HTTP 500 (unsure=false) still says 删除失败：… and does not auto-reload
+  const entry500 = makeEntry({ path: 'D:\\data\\worktrees\\s\\remove-500', state: 'left' });
+  let listCalls500 = 0;
+  await mountPanel(
+    {
+      list: async () => {
+        listCalls500 += 1;
+        return makeList([entry500]);
+      },
+      inspect: async () => ({ entry: entry500, report: makeReport({ seen: SEEN_A }) }),
+      remove: async () => {
+        throw kernelHttpError(500, { error: '删除遇到意外错误', code: 'INTERNAL_ERROR' }, '');
+      },
+    },
+    async ({ container }) => {
+      clickButton(container.querySelector('[data-testid="worktree-leftover-inspect"]')!);
+      await settle();
+      const before = listCalls500;
+      moveAndClickDelete(container.querySelector('[data-testid="worktree-leftover-delete"]')!, { wait: true });
+      await settle();
+
+      assert.equal(listCalls500, before, 'HTTP 500 must not trigger unsure reload');
+      const errBox = container.querySelector('[data-testid="worktree-leftover-action-error"]')!;
+      assert.ok(errBox);
+      assert.ok(errBox.textContent.includes('删除失败：'), `expected 删除失败：, got: ${errBox.textContent}`);
+      assert.equal(errBox.textContent.includes('没有等到结果'), false);
+    },
+  );
+});
+
+test('WP1-UI-3b2: remove unsure result lands on original path even if list reorders while in flight', async () => {
+  const entryA = makeEntry({ path: 'D:\\data\\worktrees\\s\\reorder-A', thread: 'A', state: 'left' });
+  const entryB = makeEntry({ path: 'D:\\data\\worktrees\\s\\reorder-B', thread: 'B', state: 'left' });
+  let entries = [entryA, entryB];
+  const pendingRemove = deferred<WorktreeLeftoverRemoveResponse>();
+
+  await mountPanel(
+    {
+      list: async () => makeList(entries),
+      inspect: async () => ({ entry: entryA, report: makeReport({ seen: SEEN_A }) }),
+      remove: async () => pendingRemove.promise,
+    },
+    async ({ container }) => {
+      const rowA = container.querySelector(`[data-testid="worktree-leftover-entry"][data-path="${entryA.path}"]`)!;
+      clickButton(rowA.querySelector('[data-testid="worktree-leftover-inspect"]')!);
+      await settle();
+      moveAndClickDelete(rowA.querySelector('[data-testid="worktree-leftover-delete"]')!, { wait: true });
+      await settle();
+
+      // Reorder [A, B] -> [B, A] while remove is in flight
+      entries = [entryB, { ...entryA, state: 'half' }];
+      clickButton(container.querySelector('[data-testid="worktree-leftovers-refresh"]')!);
+      await settle();
+
+      pendingRemove.reject(new TypeError('Failed to fetch'));
+      await settle();
+
+      const rowB = container.querySelector(`[data-testid="worktree-leftover-entry"][data-path="${entryB.path}"]`)!;
+      const rowAAfter = container.querySelector(`[data-testid="worktree-leftover-entry"][data-path="${entryA.path}"]`)!;
+      assert.equal(Boolean(rowB.querySelector('[data-testid="worktree-leftover-action-error"]')), false, 'error must not land on B');
+      const errA = rowAAfter.querySelector('[data-testid="worktree-leftover-action-error"]')!;
+      assert.ok(errA, 'error must land on original entry A');
+      assert.ok(errA.textContent.includes('删除没有等到结果：'));
+      assert.ok(errA.textContent.includes('已重新读取残留清单：这一条还在，状态以清单为准。'));
+      assert.equal(rowAAfter.getAttribute('data-state'), 'half');
     },
   );
 });

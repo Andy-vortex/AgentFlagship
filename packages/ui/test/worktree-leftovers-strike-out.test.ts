@@ -154,7 +154,7 @@ Object.assign(globalThis, { MutationObserver: class { observe() {} disconnect() 
 
 const { createRoot } = await import('react-dom/client');
 const { SEEN } = await vite.ssrLoadModule('/src/components/pressOrigin.ts');
-const { kernelHttpError } = await vite.ssrLoadModule('/src/api/errors.ts');
+const { explainAny, kernelHttpError } = await vite.ssrLoadModule('/src/api/errors.ts');
 const { WorktreeLeftoversPanel } = await vite.ssrLoadModule('/src/components/WorktreeLeftoversPanel.tsx');
 
 const LIST_PATH = 'D:\\data\\worktree-leftovers.json';
@@ -423,7 +423,8 @@ test('strike-out entry visibility matrix across all states x underWay, and gone 
     const strikeBtn = goneRow.querySelector('[data-testid="worktree-leftover-strike-out"]')!;
     assert.ok(inspectBtn);
     assert.ok(strikeBtn);
-    assert.ok(inspectBtn.textContent.includes('清掉这条登记'), `expected 清掉这条登记 on gone inspect button, got: ${inspectBtn.textContent}`);
+    assert.ok(inspectBtn.textContent.includes('查看这条登记'), `expected 查看这条登记 on gone inspect button, got: ${inspectBtn.textContent}`);
+    assert.equal(inspectBtn.textContent.includes('清掉'), false, `inspect entry button must not say 清掉: ${inspectBtn.textContent}`);
     assert.ok(strikeBtn.textContent.includes('划掉这一条'), `expected 划掉这一条 on strike button, got: ${strikeBtn.textContent}`);
     assert.notEqual(inspectBtn.textContent.trim(), strikeBtn.textContent.trim());
   });
@@ -728,6 +729,199 @@ test('state keyed by path: list reorder during in-flight strike-out keeps button
       const notice = container.querySelector(`[data-testid="worktree-leftover-struck-notice"][data-path="${entryA.path}"]`)!;
       assert.ok(notice);
       assert.ok(notice.textContent.includes('划掉附带提示-A'));
+    },
+  );
+});
+
+test('WP1-UI-3b2: strike-out unsure errors (TypeError & TimeoutError) avoid 失败, collapse confirm, reload list, and handle gone / still-there / reload-failed', async () => {
+  // Confirm explainAny evaluation for strike-out inputs
+  assert.equal(explainAny(new TypeError('Failed to fetch')).unsure, true);
+  assert.equal(explainAny(Object.assign(new Error('timed out'), { name: 'TimeoutError' })).unsure, true);
+  assert.equal(
+    explainAny(kernelHttpError(500, { error: '清单文件写入失败', code: 'INTERNAL_ERROR' }, '')).unsure,
+    false,
+  );
+
+  // 1. TypeError (connection dropped) -> reload shows entry is gone
+  const entry1 = makeEntry({ path: 'D:\\data\\worktrees\\s\\strike-unsure-gone', state: 'gone', stillRegistered: false, stillOver: false });
+  let listCalls1 = 0;
+  const reload1 = deferred<WorktreeLeftovers>();
+  await mountPanel(
+    {
+      list: async () => {
+        listCalls1 += 1;
+        return listCalls1 === 1 ? makeList([entry1]) : reload1.promise;
+      },
+      strikeOut: async () => {
+        throw new TypeError('Failed to fetch');
+      },
+    },
+    async ({ container }) => {
+      const row = container.querySelector(`[data-testid="worktree-leftover-entry"][data-path="${entry1.path}"]`)!;
+      clickButton(row.querySelector('[data-testid="worktree-leftover-strike-out"]')!);
+      await settle();
+      const before = listCalls1;
+      moveAndClickGuarded(row.querySelector('[data-testid="worktree-leftover-strike-confirm"]')!, { wait: true });
+      await settle();
+
+      assert.equal(listCalls1, before + 1, 'TypeError on strike-out must trigger one list reload');
+      assert.equal(Boolean(container.querySelector('[data-testid="worktree-leftover-strike-box"]')), false, 'strike confirm box must collapse');
+      assert.equal(Boolean(container.querySelector('[data-testid="worktree-leftover-strike-confirm"]')), false, 'strike confirm button must not remain');
+
+      const during = row.querySelector('[data-testid="worktree-leftover-action-error"]')!;
+      assert.ok(during);
+      assert.ok(during.textContent.includes('划掉没有等到结果：连不上本地服务'), `unexpected headline: ${during.textContent}`);
+      assert.equal(during.textContent.includes('失败'), false, `must not say 失败: ${during.textContent}`);
+      assert.ok(during.textContent.includes('可能已经做完了'));
+
+      reload1.resolve(makeList([]));
+      await settle();
+
+      assert.equal(Boolean(container.querySelector(`[data-testid="worktree-leftover-entry"][data-path="${entry1.path}"]`)), false);
+      const afterGone = container.querySelector('[data-testid="worktree-leftover-action-error"]')!;
+      assert.ok(afterGone, 'gone notice must remain visible after entry leaves list');
+      assert.ok(afterGone.textContent.includes('划掉没有等到结果：连不上本地服务'));
+      assert.equal(afterGone.textContent.includes('失败'), false);
+      assert.ok(afterGone.textContent.includes('已重新读取残留清单：这一条已经不在了。'));
+    },
+  );
+
+  // 2. TimeoutError -> reload shows entry is still there with updated state
+  const entry2 = makeEntry({ path: 'D:\\data\\worktrees\\s\\strike-unsure-stays', state: 'gone', stillRegistered: true, stillOver: true });
+  const entry2Updated = { ...entry2, state: 'left' as const, note: '文件夹重新出现' };
+  let listCalls2 = 0;
+  await mountPanel(
+    {
+      list: async () => {
+        listCalls2 += 1;
+        return listCalls2 === 1 ? makeList([entry2]) : makeList([entry2Updated]);
+      },
+      strikeOut: async () => {
+        throw Object.assign(new Error('timed out'), { name: 'TimeoutError' });
+      },
+    },
+    async ({ container }) => {
+      const row = container.querySelector(`[data-testid="worktree-leftover-entry"][data-path="${entry2.path}"]`)!;
+      clickButton(row.querySelector('[data-testid="worktree-leftover-strike-out"]')!);
+      await settle();
+      const before = listCalls2;
+      moveAndClickGuarded(row.querySelector('[data-testid="worktree-leftover-strike-confirm"]')!, { wait: true });
+      await settle();
+
+      assert.equal(listCalls2, before + 1);
+      assert.equal(Boolean(container.querySelector('[data-testid="worktree-leftover-strike-box"]')), false);
+      assert.equal(Boolean(container.querySelector('[data-testid="worktree-leftover-strike-confirm"]')), false);
+
+      const rowAfter = container.querySelector(`[data-testid="worktree-leftover-entry"][data-path="${entry2.path}"]`)!;
+      assert.equal(rowAfter.getAttribute('data-state'), 'left', 'row must be updated with re-read entry');
+      assert.ok(rowAfter.textContent.includes('文件夹重新出现'));
+      const errBox = rowAfter.querySelector('[data-testid="worktree-leftover-action-error"]')!;
+      assert.ok(errBox);
+      assert.ok(errBox.textContent.includes('划掉没有等到结果：本地服务太久没有响应'));
+      assert.equal(errBox.textContent.includes('失败'), false);
+      assert.ok(errBox.textContent.includes('已重新读取残留清单：这一条还在，状态以清单为准。'));
+    },
+  );
+
+  // 3. TimeoutError -> reload also fails
+  const entry3 = makeEntry({ path: 'D:\\data\\worktrees\\s\\strike-unsure-reload-fail', state: 'gone', stillRegistered: false, stillOver: false });
+  let listCalls3 = 0;
+  await mountPanel(
+    {
+      list: async () => {
+        listCalls3 += 1;
+        if (listCalls3 === 1) return makeList([entry3]);
+        throw new TypeError('Failed to fetch');
+      },
+      strikeOut: async () => {
+        throw Object.assign(new Error('timed out'), { name: 'TimeoutError' });
+      },
+    },
+    async ({ container }) => {
+      const row = container.querySelector(`[data-testid="worktree-leftover-entry"][data-path="${entry3.path}"]`)!;
+      clickButton(row.querySelector('[data-testid="worktree-leftover-strike-out"]')!);
+      await settle();
+      const before = listCalls3;
+      moveAndClickGuarded(row.querySelector('[data-testid="worktree-leftover-strike-confirm"]')!, { wait: true });
+      await settle();
+
+      assert.equal(listCalls3, before + 1);
+      assert.equal(Boolean(container.querySelector('[data-testid="worktree-leftover-strike-box"]')), false);
+      assert.equal(Boolean(container.querySelector('[data-testid="worktree-leftover-strike-confirm"]')), false);
+
+      const errBox = row.querySelector('[data-testid="worktree-leftover-action-error"]')!;
+      assert.ok(errBox);
+      assert.ok(errBox.textContent.includes('划掉没有等到结果：本地服务太久没有响应'));
+      assert.equal(errBox.textContent.includes('失败'), false);
+      assert.ok(errBox.textContent.includes('可能已经做完了'));
+      assert.ok(errBox.textContent.includes('清单现在也读不了，稍后点刷新再看。'));
+    },
+  );
+
+  // 4. Control: HTTP 500 (unsure=false) keeps 划掉失败：…, keeps confirm box open, and does not auto-reload
+  const entry500 = makeEntry({ path: 'D:\\data\\worktrees\\s\\strike-500-control', state: 'gone', stillRegistered: false, stillOver: false });
+  let listCalls500 = 0;
+  await mountPanel(
+    {
+      list: async () => {
+        listCalls500 += 1;
+        return makeList([entry500]);
+      },
+      strikeOut: async () => {
+        throw kernelHttpError(500, { error: '清单文件写入失败', code: 'INTERNAL_ERROR' }, '');
+      },
+    },
+    async ({ container }) => {
+      const row = container.querySelector(`[data-testid="worktree-leftover-entry"][data-path="${entry500.path}"]`)!;
+      clickButton(row.querySelector('[data-testid="worktree-leftover-strike-out"]')!);
+      await settle();
+      const before = listCalls500;
+      moveAndClickGuarded(row.querySelector('[data-testid="worktree-leftover-strike-confirm"]')!, { wait: true });
+      await settle();
+
+      assert.equal(listCalls500, before, 'HTTP 500 must not trigger unsure reload');
+      const errBox = row.querySelector('[data-testid="worktree-leftover-action-error"]')!;
+      assert.ok(errBox);
+      assert.ok(errBox.textContent.includes('划掉失败：'));
+      assert.equal(errBox.textContent.includes('没有等到结果'), false);
+      assert.ok(row.querySelector('[data-testid="worktree-leftover-strike-confirm"]'), 'confirm box must stay open on HTTP 500');
+    },
+  );
+});
+
+test('WP1-UI-3b2: strike-out unsure result lands on original path even if list reorders while in flight', async () => {
+  const entryA = makeEntry({ path: 'D:\\data\\worktrees\\s\\strike-reorder-A', thread: 'A', state: 'gone', stillRegistered: true, stillOver: true });
+  const entryB = makeEntry({ path: 'D:\\data\\worktrees\\s\\strike-reorder-B', thread: 'B', state: 'gone', stillRegistered: true, stillOver: true });
+  let entries = [entryA, entryB];
+  const pendingStrike = deferred<WorktreeLeftoverStrikeOutResponse>();
+
+  await mountPanel(
+    {
+      list: async () => makeList(entries),
+      strikeOut: async () => pendingStrike.promise,
+    },
+    async ({ container }) => {
+      const rowA = container.querySelector(`[data-testid="worktree-leftover-entry"][data-path="${entryA.path}"]`)!;
+      clickButton(rowA.querySelector('[data-testid="worktree-leftover-strike-out"]')!);
+      await settle();
+      moveAndClickGuarded(rowA.querySelector('[data-testid="worktree-leftover-strike-confirm"]')!, { wait: true });
+      await settle();
+
+      entries = [entryB, { ...entryA, note: '状态已更新' }];
+      clickButton(container.querySelector('[data-testid="worktree-leftovers-refresh"]')!);
+      await settle();
+
+      pendingStrike.reject(new TypeError('Failed to fetch'));
+      await settle();
+
+      const rowB = container.querySelector(`[data-testid="worktree-leftover-entry"][data-path="${entryB.path}"]`)!;
+      const rowAAfter = container.querySelector(`[data-testid="worktree-leftover-entry"][data-path="${entryA.path}"]`)!;
+      assert.equal(Boolean(rowB.querySelector('[data-testid="worktree-leftover-action-error"]')), false, 'error must not land on B');
+      const errA = rowAAfter.querySelector('[data-testid="worktree-leftover-action-error"]')!;
+      assert.ok(errA, 'error must land on original entry A');
+      assert.ok(errA.textContent.includes('划掉没有等到结果：'));
+      assert.ok(errA.textContent.includes('已重新读取残留清单：这一条还在，状态以清单为准。'));
+      assert.ok(rowAAfter.textContent.includes('状态已更新'));
     },
   );
 });
