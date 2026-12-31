@@ -1553,3 +1553,38 @@ test('ConflictDecide: shows GuardLabel cooling cue once all decided, blocks rapi
     useOfficeStore.setState({ confirmRecovery: origConfirmRecovery });
   }
 });
+
+// 28. ConflictDecide initial focus guard (L9CUIR-4 / M10)
+test('ConflictDecide: initial focus lands on the named section container (tabIndex=-1), never on confirm or useMember buttons', async () => {
+  const preview = {
+    sessionId: 's-cd-focus',
+    workspace: '/tmp/cd-focus',
+    runId: 'run-cd-focus',
+    goal: '初始焦点守卫',
+    phase: 'REVIEWED' as const,
+    revision: 1,
+    expectedSha: 'a'.repeat(40),
+    reason: '写回冲突',
+    tasks: [],
+    actions: ['overwrite' as const, 'end' as const],
+    targetKind: 'localFolder' as const,
+    writeBack: {
+      id: 'wb-cd-focus',
+      state: 'conflict' as const,
+      at: 1,
+      message: '有冲突',
+      conflicts: [{ path: 'A.txt', text: '你也改了它', canUseMember: true }],
+      canOverwrite: true,
+    },
+  };
+  await mount(h(ConflictDecide, { preview, disabled: false, onClose: () => {} }));
+  const section = document.querySelector('[data-testid="conflict-decide"]')!;
+  const submitBtn = document.querySelector('[data-testid="conflict-confirm-submit"]')!;
+  const useMemberBtn = document.querySelector('[data-testid="conflict-use-member-btn"]')!;
+  assert.ok(section && submitBtn && useMemberBtn);
+  assert.equal(section.getAttribute('tabindex'), '-1', 'conflict-decide section must have tabIndex=-1');
+  const activeTid = document.activeElement?.getAttribute('data-testid') ?? null;
+  assert.equal(activeTid, 'conflict-decide', 'initial focus must land on the conflict-decide section container');
+  assert.notEqual(activeTid, 'conflict-confirm-submit', 'initial focus must never land on confirm button');
+  assert.notEqual(activeTid, 'conflict-use-member-btn', 'initial focus must never land on useMember button');
+});

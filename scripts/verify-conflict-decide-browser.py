@@ -33,7 +33,7 @@ import tempfile
 import time
 from pathlib import Path
 from playwright.sync_api import expect, sync_playwright
-from browser_session import STOP_ON_STDIN, connect, press_agrees, still, stop_fixture, wait_press_ready
+from browser_session import STOP_ON_STDIN, connect, press_agrees, press_agrees_key, still, stop_fixture, wait_press_ready
 
 root = Path(__file__).resolve().parents[1]
 out = Path(sys.argv[1]).resolve()
@@ -328,6 +328,40 @@ def setup_conflict_round(
     )
     assert pub_res.status == 409, f'expected 409 WRITEBACK_CONFLICT, got {pub_res.status}: {pub_res.text()}'
     assert pub_res.json().get('code') == 'WRITEBACK_CONFLICT', pub_res.text()
+    return cand_sha
+
+
+def end_run_if_present(page, url, auth, session_id, run_id):
+    recs = page.request.get(url + f'api/sessions/{session_id}/recoveries', headers={**auth, 'X-Delivery-View': '1'}).json()['recoveries']
+    rec = next((r for r in recs if r['runId'] == run_id), None)
+    if rec:
+        res = page.request.post(
+            url + f'api/sessions/{session_id}/recoveries/{run_id}',
+            headers={**auth, 'Content-Type': 'application/json'},
+            data=json.dumps({
+                'action': 'end',
+                'revision': rec['revision'],
+                'expectedSha': rec['expectedSha'],
+                'idempotencyKey': f'end-{run_id}-{time.time_ns()}',
+            }),
+        )
+        assert res.ok, res.text()
+
+
+def wait_detached_or_diag(decide, label):
+    try:
+        decide.wait_for(state='detached')
+    except Exception:
+        diag = decide.evaluate("""(el) => ({
+            active: document.activeElement?.getAttribute('data-testid'),
+            notMeant: el.querySelector('[data-testid="conflict-not-meant"]')?.textContent ?? null,
+            notSubmitted: el.querySelector('[data-testid="conflict-not-submitted"]')?.textContent ?? null,
+            banner: el.querySelector('[data-testid="conflict-banner"]')?.textContent ?? null,
+            btnDisabled: el.querySelector('[data-testid="conflict-confirm-submit"]')?.disabled ?? null,
+            btnAriaDisabled: el.querySelector('[data-testid="conflict-confirm-submit"]')?.getAttribute('aria-disabled') ?? null,
+        })""")
+        print(f'{label}_TIMEOUT_DIAG:', json.dumps(diag, ensure_ascii=False), flush=True)
+        raise
 
 
 def reload_and_open_session(page, url, tmp):
@@ -498,9 +532,10 @@ with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_
         assert len(overwrite_reqs) == 0, f'unexpected overwrite requests during rapid clicks / held Enter: {overwrite_reqs}'
         print('PASS G: 6 rapid clicks and 1s held Enter sent 0 overwrite requests; confirm bbox disjoint', flush=True)
 
-        # Route C: Confirm via press_agrees -> receipt + disk check
+        # Route C: Confirm via press_agrees -> receipt + disk check + real undo
+        b_mtime_before = (work_dir / 'B.txt').stat().st_mtime_ns
         press_agrees(page, submit_btn)
-        decide.wait_for(state='detached')
+        wait_detached_or_diag(decide, 'ROUTE_C')
         kept_group = page.get_by_test_id('wb-group-keptByUser').first
         expect(kept_group).to_be_visible()
         expect(kept_group).to_contain_text('按你的选择保留了你的版本（成员的改动没有写进去）')
@@ -514,13 +549,31 @@ with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_
 
         assert (work_dir / 'A.txt').read_bytes() == b'member-A-v1\n'
         assert (work_dir / 'B.txt').read_bytes() == b'user-B-v1\n'
+        assert (work_dir / 'B.txt').stat().st_mtime_ns == b_mtime_before
         assert (work_dir / 'C.txt').read_bytes() == b'member-C-v1\n'
         replaced_cnt = sum(1 for p, exp in (('A.txt', b'member-A-v1\n'), ('B.txt', b'member-B-v1\n')) if (work_dir / p).read_bytes() == exp)
         kept_cnt = sum(1 for p, exp in (('A.txt', b'user-A-v1\n'), ('B.txt', b'user-B-v1\n')) if (work_dir / p).read_bytes() == exp)
         assert f'将把 {replaced_cnt} 个文件换成成员的版本' in bc_summary
         assert f'保留 {kept_cnt} 个你的版本' in bc_summary
         assert ((work_dir / 'C.txt').read_bytes() == b'member-C-v1\n') == ('其他文件照常写进你的文件夹' in bc_summary)
-        print('PASS C: confirmed overwrite; keptByUser has B; disk A/C=member, B=user unchanged and matches B summary', flush=True)
+
+        # Real undo after mixed write-back: verify replaced backup & disk restoration without touching B.txt
+        snap_c = page.request.get(url + f'api/sessions/{session_id}/recoveries', headers={**auth, 'X-Delivery-View': '1'}).json()
+        dlv_c = next(d for d in snap_c['deliveries'] if d['runId'] == 'run_abc')
+        wb_c = dlv_c['writeBack']
+        replaced_dir = wb_c.get('replaced')
+        assert replaced_dir and (Path(replaced_dir) / 'A.txt').read_bytes() == b'user-A-v1\n', f'replaced backup missing/wrong: {replaced_dir}'
+        assert wb_c.get('undoAvailable') is True, f'undoAvailable not true: {wb_c}'
+        undo_res = page.request.post(
+            url + f'api/sessions/{session_id}/deliveries/run_abc/undo',
+            headers={**auth, 'Content-Type': 'application/json'},
+            data=json.dumps({'revision': dlv_c['revision'], 'writeBackId': wb_c['id']}),
+        )
+        assert undo_res.ok, undo_res.text()
+        assert (work_dir / 'A.txt').read_bytes() == b'user-A-v1\n'
+        assert (work_dir / 'C.txt').read_bytes() == b'base-C\n'
+        assert (work_dir / 'B.txt').read_bytes() == b'user-B-v1\n' and (work_dir / 'B.txt').stat().st_mtime_ns == b_mtime_before
+        print('PASS C: confirmed overwrite + real undo restored A/C without touching B mtime_ns', flush=True)
 
         # ---------------- Route D: Stale seen after viewing A ----------------
         setup_conflict_round(
@@ -554,17 +607,53 @@ with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_
         assert (work_dir / 'C.txt').read_bytes() == b'base-C2\n'
         print('PASS D: OVERWRITE_SEEN_STALE shown, A reset & collapsed, disk A=mutated, B/C untouched', flush=True)
 
-        # ---------------- Route E: Keep all mine ----------------
-        # End run_d first so local project is free for refresh and run_e is the active recovery card
+        # ---------------- Route K (on open run_d): Kernel 409 on case-mismatch / extra file + concurrent end auto-closes panel ----------------
         recs_now = page.request.get(url + f'api/sessions/{session_id}/recoveries', headers={**auth, 'X-Delivery-View': '1'}).json()['recoveries']
-        rec_d = next((r for r in recs_now if r['runId'] == 'run_d'), None)
-        if rec_d:
-            end_res = page.request.post(
-                url + f'api/sessions/{session_id}/recoveries/run_d',
-                headers={**auth, 'Content-Type': 'application/json'},
-                data=json.dumps({'action': 'end', 'revision': rec_d['revision'], 'expectedSha': rec_d['expectedSha'], 'idempotencyKey': 'end-d'}),
-            )
-            assert end_res.ok, end_res.text()
+        rec_d = next(r for r in recs_now if r['runId'] == 'run_d')
+        view_ad = page.request.post(
+            url + f'api/sessions/{session_id}/recoveries/run_d/conflict-content',
+            headers={**auth, 'Content-Type': 'application/json'},
+            data=json.dumps({'path': 'A.txt'}),
+        ).json()
+        res_case = page.request.post(
+            url + f'api/sessions/{session_id}/recoveries/run_d',
+            headers={**auth, 'Content-Type': 'application/json'},
+            data=json.dumps({
+                'action': 'overwrite', 'revision': rec_d['revision'], 'expectedSha': rec_d['expectedSha'],
+                'idempotencyKey': 'case-mismatch-k', 'shown': rec_d['shown'],
+                'decisions': [
+                    {'path': 'a.txt', 'choice': 'useMember', 'seen': view_ad['seen']},
+                    {'path': 'B.txt', 'choice': 'keepMine'},
+                ],
+            }),
+        )
+        assert res_case.status == 409 and res_case.json().get('code') == 'OVERWRITE_SELECTION_MISMATCH', res_case.text()
+        res_extra = page.request.post(
+            url + f'api/sessions/{session_id}/recoveries/run_d',
+            headers={**auth, 'Content-Type': 'application/json'},
+            data=json.dumps({
+                'action': 'overwrite', 'revision': rec_d['revision'], 'expectedSha': rec_d['expectedSha'],
+                'idempotencyKey': 'extra-file-k', 'shown': rec_d['shown'],
+                'decisions': [
+                    {'path': 'A.txt', 'choice': 'keepMine'},
+                    {'path': 'B.txt', 'choice': 'keepMine'},
+                    {'path': 'D.txt', 'choice': 'keepMine'},
+                ],
+            }),
+        )
+        assert res_extra.status == 409 and res_extra.json().get('code') == 'OVERWRITE_SELECTION_MISMATCH', res_extra.text()
+        assert (work_dir / 'A.txt').read_bytes() == b'user-A2-edited-after-view\n'
+        assert (work_dir / 'B.txt').read_bytes() == b'user-B2\n'
+        assert (work_dir / 'C.txt').read_bytes() == b'base-C2\n'
+
+        # End run_d elsewhere while ConflictDecide is still open -> panel auto-closes via live refresh, disk untouched
+        end_run_if_present(page, url, auth, session_id, 'run_d')
+        decide.wait_for(state='detached')
+        assert (work_dir / 'A.txt').read_bytes() == b'user-A2-edited-after-view\n'
+        assert (work_dir / 'B.txt').read_bytes() == b'user-B2\n'
+        print('PASS K: kernel 409 rejects case-mismatch & extra file; ending run elsewhere auto-closes panel', flush=True)
+
+        # ---------------- Route E: Keep all mine ----------------
         setup_conflict_round(
             page, url, auth, db_path, work_dir, project_id, mirror_path, session_id, 'run_e',
             base_files={'A.txt': 'base-A3\n', 'B.txt': 'base-B3\n', 'C.txt': 'base-C3\n'},
@@ -584,7 +673,7 @@ with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_
         e_summary = e_summary_el.inner_text()
         assert '不会改动你的文件夹' not in e_summary, f'unexpected false summary in E: {e_summary}'
         press_agrees(page, decide.get_by_test_id('conflict-confirm-submit'))
-        decide.wait_for(state='detached')
+        wait_detached_or_diag(decide, 'ROUTE_E')
         a_bytes = (work_dir / 'A.txt').read_bytes()
         b_bytes = (work_dir / 'B.txt').read_bytes()
         c_bytes = (work_dir / 'C.txt').read_bytes()
@@ -593,6 +682,91 @@ with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_
         assert c_bytes == b'member-C3\n', f'unexpected C.txt bytes: {c_bytes!r}'
         assert (c_bytes == b'member-C3\n') == ('其他文件照常写进你的文件夹' in e_summary)
         print(f'PASS E: keep-all-mine confirmed; A=user, B=user, C={c_bytes.decode().strip()} matches pre-confirm summary', flush=True)
+
+        # ---------------- Route E2: Pure conflict all keepMine (no non-conflict files, 0 disk touch, member work in mirror) ----------------
+        for stale_p in list(work_dir.rglob('*')):
+            if stale_p.is_file():
+                make_writable(stale_p)
+                stale_p.unlink()
+        cand_sha_e2 = setup_conflict_round(
+            page, url, auth, db_path, work_dir, project_id, mirror_path, session_id, 'run_e2',
+            base_files={'K1.txt': 'base-K1\n', 'K2.txt': 'base-K2\n'},
+            member_files={'K1.txt': 'member-K1\n', 'K2.txt': 'member-K2\n'},
+            user_edits={'K1.txt': 'user-K1\n', 'K2.txt': 'user-K2\n'},
+        )
+        reload_and_open_session(page, url, tmp)
+        page.get_by_text('写回冲突测试').first.click()
+        open_btn = page.get_by_role('button', name='处理冲突的文件', exact=True)
+        open_btn.wait_for(state='visible')
+        open_btn.click()
+        decide = page.get_by_test_id('conflict-decide')
+        k1_mtime = (work_dir / 'K1.txt').stat().st_mtime_ns
+        k2_mtime = (work_dir / 'K2.txt').stat().st_mtime_ns
+        decide.get_by_test_id('conflict-keep-all-mine').click()
+        press_agrees(page, decide.get_by_test_id('conflict-confirm-submit'))
+        decide.wait_for(state='detached')
+        assert (work_dir / 'K1.txt').read_bytes() == b'user-K1\n' and (work_dir / 'K1.txt').stat().st_mtime_ns == k1_mtime
+        assert (work_dir / 'K2.txt').read_bytes() == b'user-K2\n' and (work_dir / 'K2.txt').stat().st_mtime_ns == k2_mtime
+        assert git(mirror_path, 'show', f'{cand_sha_e2}:K1.txt') == 'member-K1'
+        snap_e2 = page.request.get(url + f'api/sessions/{session_id}/recoveries', headers={**auth, 'X-Delivery-View': '1'}).json()
+        dlv_e2 = next(d for d in snap_e2['deliveries'] if d['runId'] == 'run_e2')
+        assert dlv_e2['writeBack']['state'] == 'written' and not dlv_e2['writeBack'].get('undoAvailable')
+        print('PASS E2: pure-conflict all-keepMine leaves disk 0-touched and member work intact in mirror', flush=True)
+
+        # ---------------- Route L: Keyboard-only forward-Tab E2E + initial focus + ARIA ----------------
+        setup_conflict_round(
+            page, url, auth, db_path, work_dir, project_id, mirror_path, session_id, 'run_l',
+            base_files={'KA.txt': 'base-KA\n', 'KB.txt': 'base-KB\n'},
+            member_files={'KA.txt': 'member-KA\n', 'KB.txt': 'member-KB\n'},
+            user_edits={'KA.txt': 'user-KA\n', 'KB.txt': 'user-KB\n'},
+        )
+        reload_and_open_session(page, url, tmp)
+        page.get_by_text('写回冲突测试').first.click()
+        open_btn = page.get_by_role('button', name='处理冲突的文件', exact=True)
+        open_btn.wait_for(state='visible')
+        open_btn.click()
+        decide = page.get_by_test_id('conflict-decide')
+        expect(decide).to_be_visible()
+
+        # Initial focus lands on conflict-decide container (tabIndex=-1), never on agree/overwrite buttons
+        initial_focus_tid = page.evaluate("() => document.activeElement?.getAttribute('data-testid')")
+        assert initial_focus_tid == 'conflict-decide', f'expected initial focus on conflict-decide, got {initial_focus_tid}'
+        assert decide.get_by_test_id('conflict-progress-count').get_attribute('aria-live') == 'polite'
+        assert decide.get_by_test_id('conflict-confirm-summary').get_attribute('aria-live') == 'polite'
+
+        def forward_tab_to(target_locator, max_steps=12):
+            h = target_locator.element_handle()
+            for _ in range(max_steps):
+                if page.evaluate('(el) => document.activeElement === el', h):
+                    return True
+                page.keyboard.press('Tab')
+            return False
+
+        row_ka = decide.locator('[data-testid="conflict-row"][data-conflict-path="KA.txt"]')
+        row_kb = decide.locator('[data-testid="conflict-row"][data-conflict-path="KB.txt"]')
+        # First Tab goes forward to keep-all-mine, next Tab goes to KA view btn (zero Shift+Tab)
+        page.keyboard.press('Tab')
+        first_tab_tid = page.evaluate("() => document.activeElement?.getAttribute('data-testid')")
+        assert first_tab_tid in ('conflict-keep-all-mine', 'conflict-view-btn'), f'unexpected first forward Tab stop: {first_tab_tid}'
+        assert forward_tab_to(row_ka.get_by_test_id('conflict-view-btn')), 'forward Tab to KA view btn failed'
+        assert row_ka.get_by_test_id('conflict-view-btn').get_attribute('aria-expanded') == 'false'
+        page.keyboard.press('Enter')
+        expect(row_ka.get_by_test_id('conflict-sides')).to_be_visible()
+        toggle_btn = row_ka.get_by_test_id('conflict-toggle-btn')
+        assert toggle_btn.get_attribute('aria-expanded') == 'true'
+        ctrl_id = toggle_btn.get_attribute('aria-controls')
+        assert ctrl_id and row_ka.get_by_test_id('conflict-sides').get_attribute('id') == ctrl_id
+        assert forward_tab_to(row_ka.get_by_test_id('conflict-use-member-btn')), 'forward Tab to KA useMember failed'
+        page.keyboard.press('Space')
+        expect(row_ka.get_by_test_id('conflict-row-status')).to_contain_text('用成员的')
+        assert forward_tab_to(row_kb.get_by_test_id('conflict-keep-mine-btn')), 'forward Tab to KB keepMine failed'
+        page.keyboard.press('Enter')
+        expect(row_kb.get_by_test_id('conflict-row-status')).to_contain_text('留我的')
+        press_agrees_key(page, decide.get_by_test_id('conflict-confirm-submit'), key='Enter')
+        decide.wait_for(state='detached')
+        assert (work_dir / 'KA.txt').read_bytes() == b'member-KA\n'
+        assert (work_dir / 'KB.txt').read_bytes() == b'user-KB\n'
+        print(f'PASS L: keyboard-only forward-Tab E2E succeeded (initial_focus={initial_focus_tid}, first_tab={first_tab_tid})', flush=True)
 
         # ---------------- Route F: Read-only file (Windows only) ----------------
         if os.name == 'nt':
@@ -606,7 +780,7 @@ with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_
             reload_and_open_session(page, url, tmp)
             page.get_by_text('写回冲突测试').first.click()
             open_btn = page.get_by_role('button', name='处理冲突的文件', exact=True)
-            expect(open_btn).to_be_visible()
+            open_btn.wait_for(state='visible')
             open_btn.click()
             decide = page.get_by_test_id('conflict-decide')
             row_ro = decide.locator('[data-testid="conflict-row"][data-conflict-path="RO.txt"]')
@@ -633,7 +807,7 @@ with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_
         else:
             print('PASS F: skipped on non-Windows platform (read-only attribute check is Windows-specific)', flush=True)
 
-        # ---------------- Route K (CDSIG): PositionNotice + ConflictDecide overlay ----------------
+        # ---------------- Route N (CDSIG): PositionNotice + ConflictDecide overlay ----------------
         # Note: on this base (b3ac3d04), crates/kernel/src/org/routes.rs has ENFORCEABLE = false
         # (and effective.rs has APPLIED = routes::ENFORCEABLE || cfg!(test)), so PUT /api/org refuses
         # enforced=true with 409 ORG_NOT_READY and the release kernel cannot emit positionNotice itself.
@@ -811,12 +985,19 @@ with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_
         assert (work_dir / 'C.txt').read_bytes() == b'member-CK\n'
         page.unroute(rec_pattern, handle_k_recoveries)
         page.unroute(confirm_pattern, handle_k_confirm)
-        print('PASS K: PositionNotice + conflict overlay restarted guard and announced change on v1->v2; 1st press after cooldown succeeded directly, disk A/C=member B=user', flush=True)
+        print('PASS N: PositionNotice + conflict overlay restarted guard and announced change on v1->v2; 1st press after cooldown succeeded directly, disk A/C=member B=user', flush=True)
 
-        # ---------------- Route H (60 conflicts) + Route J (960x640 narrow + long path) ----------------
-        long_path = 'very-long-directory-segment/' * 6 + 'conflict-file-with-an-extremely-long-name-for-layout-check.txt'
-        sixty_conflicts = [{'path': long_path, 'text': '你也改了它', 'canUseMember': True}] + [
-            {'path': f'batch/file-{i:02d}.txt', 'text': '你也改了它', 'canUseMember': True} for i in range(1, 60)
+        # ---------------- Route H (60 conflicts) + Route J (960x640 narrow + >240-char paths + loading row) ----------------
+        long_prefix = 'very-long-directory-segment/' * 5  # 140 chars
+        long_suffix = '/conflict-file-with-an-extremely-long-name-for-layout-check-padding-to-exceed-240-chars-end.txt'
+        long_path = long_prefix + 'MIDDLE_ALPHA' + long_suffix
+        long_path_2 = long_prefix + 'MIDDLE_BETA' + long_suffix
+        assert len(long_path) > 240 and len(long_path_2) > 240
+        sixty_conflicts = [
+            {'path': long_path, 'text': '你也改了它', 'canUseMember': True},
+            {'path': long_path_2, 'text': '你也改了它', 'canUseMember': True},
+        ] + [
+            {'path': f'batch/file-{i:02d}.txt', 'text': '你也改了它', 'canUseMember': True} for i in range(2, 60)
         ]
         mock_wb = {
             'id': 'wb-60',
@@ -845,9 +1026,14 @@ with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_
             re.compile(f'/api/sessions/{re.escape(session_id)}/recoveries$'),
             lambda route: route.fulfill(json={'recoveries': mock_recoveries, 'deliveries': []}),
         )
-        page.route(
-            re.compile(f'/api/sessions/{re.escape(session_id)}/recoveries/run-60/conflict-content$'),
-            lambda route: route.fulfill(json={
+        pending_content_routes = []
+        def handle_mock_content(route):
+            body = json.loads(route.request.post_data or '{}')
+            if body.get('path') == long_path_2:
+                # Hold open to test loading row state + screenshot
+                pending_content_routes.append(route)
+                return
+            route.fulfill(json={
                 'path': long_path,
                 'conflictReason': '你也改了它',
                 'canUseMember': True,
@@ -855,7 +1041,10 @@ with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_
                 'seenUnavailableReason': None,
                 'user': {'status': 'present', 'size': 40, 'content': 'user-side-narrow-check-line\n' * 3, 'truncated': False, 'reason': None},
                 'member': {'status': 'present', 'size': 42, 'content': 'member-side-narrow-check-line\n' * 3, 'truncated': False, 'reason': None},
-            }),
+            })
+        page.route(
+            re.compile(f'/api/sessions/{re.escape(session_id)}/recoveries/run-60/conflict-content$'),
+            handle_mock_content,
         )
         reload_and_open_session(page, url, tmp)
         page.get_by_text('写回冲突测试').first.click()
@@ -864,6 +1053,11 @@ with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_
         open_btn.click()
         decide = page.get_by_test_id('conflict-decide')
         expect(decide.get_by_test_id('conflict-row')).to_have_count(60)
+        # Verify two >240-char paths render distinctly and equal their full paths
+        shown_p1 = decide.get_by_test_id('conflict-row').nth(0).get_by_test_id('conflict-row-path').inner_text()
+        shown_p2 = decide.get_by_test_id('conflict-row').nth(1).get_by_test_id('conflict-row-path').inner_text()
+        assert shown_p1 == long_path and shown_p2 == long_path_2 and shown_p1 != shown_p2, 'long paths must render in full'
+
         list_el = decide.get_by_test_id('conflict-list')
         confirm_bar = decide.get_by_test_id('conflict-confirm-bar')
         assert list_el.evaluate('e => e.scrollHeight > e.clientHeight'), '60-row list must scroll'
@@ -880,9 +1074,25 @@ with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_
         list_el.evaluate('e => { e.scrollTop = 0; }')
         still(page, '[data-testid="conflict-decide"]')
         assert '还有没看过' not in decide.inner_text(), 'ConflictDecide must not falsely say 还有没看过'
-        print('PASS H: 60 conflict files scroll cleanly with confirm bar in viewport; keep-all-mine decides all 60; no false unread prompt', flush=True)
 
-        # Route J: Narrow viewport 960x640 -> two columns do not overlap; long path does not overflow
+        # Trigger loading on row 2 while all decided -> confirm must disable and explain why; capture trio shots
+        row_2 = decide.get_by_test_id('conflict-row').nth(1)
+        row_2.get_by_test_id('conflict-view-btn').click()
+        expect(row_2.get_by_test_id('conflict-loading')).to_be_visible()
+        expect(decide.get_by_test_id('conflict-confirm-submit')).to_be_disabled()
+        expect(decide.get_by_test_id('conflict-confirm-summary')).to_contain_text('正在重新读取')
+        take_trio(page, decide, 'long-loading')
+        for theme in ('light', 'dark'):
+            set_theme(page, theme)
+            cr = decide.evaluate(CONTRAST_JS)
+            contrast_results[f'long-loading-{theme}'] = cr
+            assert not cr['badText'] and not cr['badIcon'], f'long-loading contrast fail {theme}: {cr}'
+        for r in pending_content_routes:
+            r.abort('aborted')
+        pending_content_routes.clear()
+        print('PASS H: 60 conflict files + >240-char full paths + loading disables confirm with real reason', flush=True)
+
+        # Route J: Narrow viewport 960x640 -> two columns do not overlap; long path does not overflow; confirm bar in viewport
         page.set_viewport_size({'width': 960, 'height': 640})
         still(page, '[data-testid="conflict-decide"]')
         first_row = decide.get_by_test_id('conflict-row').first
@@ -892,7 +1102,52 @@ with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_
         m_box = first_row.get_by_test_id('conflict-side-member').bounding_box()
         assert u_box and m_box and u_box['x'] + u_box['width'] <= m_box['x'] + 1, f'columns overlap at 960x640: user={u_box}, member={m_box}'
         assert first_row.evaluate('e => e.scrollWidth <= e.clientWidth + 1'), 'long path overflows horizontally at 960x640'
-        print('PASS J: 960x640 two columns disjoint and long path does not overflow', flush=True)
+        confirm_bar.scroll_into_view_if_needed()
+        bar_box_960 = confirm_bar.bounding_box()
+        assert bar_box_960 and bar_box_960['y'] >= 0 and bar_box_960['y'] + bar_box_960['height'] <= 641, f'confirm bar out of 960x640 viewport: {bar_box_960}'
+        print('PASS J: 960x640 two columns disjoint, >240-char path does not overflow, confirm bar in viewport', flush=True)
+
+        # ---------------- Route M: 300 conflict files stress + exact 300-item payload ----------------
+        page.set_viewport_size({'width': 1280, 'height': 860})
+        conflicts_300 = [{'path': f'dir-{i // 50:02d}/file-{i:03d}.txt', 'text': '你也改了它', 'canUseMember': True} for i in range(300)]
+        mock_rec_300 = [{
+            'sessionId': session_id, 'workspace': str(work_dir), 'runId': 'run-300',
+            'goal': '300 冲突压测', 'phase': 'REVIEWED', 'revision': 5, 'expectedSha': 'b' * 40,
+            'reason': '300 个冲突', 'tasks': [], 'actions': ['end', 'publish', 'overwrite'],
+            'targetKind': 'localFolder', 'shown': 'shown-300',
+            'writeBack': {'id': 'wb-300', 'state': 'conflict', 'at': 1798000000000, 'message': '300 冲突', 'conflicts': conflicts_300, 'canOverwrite': True},
+        }]
+        captured_300 = []
+        page.unroute(re.compile(f'/api/sessions/{re.escape(session_id)}/recoveries$'))
+        page.route(
+            re.compile(f'/api/sessions/{re.escape(session_id)}/recoveries$'),
+            lambda route: route.fulfill(json={'recoveries': mock_rec_300, 'deliveries': []}),
+        )
+        def cap_300(route):
+            captured_300.append(json.loads(route.request.post_data or '{}'))
+            route.fulfill(json={'ok': True, 'duplicate': False})
+        page.route(re.compile(f'/api/sessions/{re.escape(session_id)}/recoveries/run-300$'), cap_300)
+
+        t0_300 = time.monotonic()
+        reload_and_open_session(page, url, tmp)
+        page.get_by_text('写回冲突测试').first.click()
+        open_btn = page.get_by_role('button', name='处理冲突的文件', exact=True)
+        open_btn.wait_for(state='visible')
+        open_btn.click()
+        decide = page.get_by_test_id('conflict-decide')
+        expect(decide.get_by_test_id('conflict-row')).to_have_count(300)
+        render_300_ms = round((time.monotonic() - t0_300) * 1000)
+        assert decide.get_by_test_id('conflict-list').evaluate('e => e.scrollHeight > e.clientHeight')
+        decide.get_by_test_id('conflict-keep-all-mine').click()
+        expect(decide.get_by_test_id('conflict-progress-count')).to_contain_text('共 300 个，已决定 300 个')
+        press_agrees(page, decide.get_by_test_id('conflict-confirm-submit'))
+        decide.wait_for(state='detached')
+        assert len(captured_300) == 1
+        sent_decs = captured_300[0]['decisions']
+        assert len(sent_decs) == 300
+        assert [d['path'] for d in sent_decs] == [c['path'] for c in conflicts_300]
+        assert all(d['choice'] == 'keepMine' and 'seen' not in d for d in sent_decs)
+        print(f'PASS M: 300 conflict files rendered+opened in {render_300_ms}ms, exact 300-item payload matched 1-to-1', flush=True)
 
         # Print contrast summary for Route I
         print('PASS I: contrast summary ' + json.dumps(contrast_results, ensure_ascii=False), flush=True)
