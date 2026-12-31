@@ -490,14 +490,14 @@ async fn stop_session_leaves_awaiting_plan_approval_and_completed_unchanged() {
 // ACCSTOP2C independent attack tests (Q1–Q8)
 // ============================================================================
 
-/// Q1: `@member` preparation window — after `mention.rs:124` sets `planStatus = EXECUTING`,
+/// `@member` preparation window — after `mention.rs:124` sets `planStatus = EXECUTING`,
 /// before `dispatch::dispatch` registers a run (`is_planning == false`, no run in memory or DB).
-/// Clicking stop advances `registry.stops` epoch and silently resets to `IDLE` with 0 messages,
-/// and when `dispatch::dispatch` runs next it is intercepted (`not_started`), still writing 0
-/// messages to the conversation.
+/// Clicking stop advances `registry.stops` epoch and silently resets to `IDLE`; when
+/// `dispatch::dispatch` runs next it is overtaken (`not_started`), does not dispatch, and persists
+/// exactly one `SYSTEM_EVENT` explaining the stop (surviving reload; retries do not duplicate).
 #[tokio::test(flavor = "multi_thread")]
-async fn acc_q1_mention_prep_window_blocks_dispatch_with_zero_conversation_messages() {
-    let (_dir, state) = super::super::exit_confirm::test_state("acc-q1-mention-window");
+async fn mention_prep_window_overtaken_by_stop_writes_one_persisted_notice() {
+    let (_dir, state) = super::super::exit_confirm::test_state("stop2d-q1-mention-window");
     let sid = stop_test_session(&state).await;
     let asked = super::super::stopping::Asked::now(&state, &sid);
     set_plan_status(&state, &sid, "EXECUTING").await;
@@ -512,26 +512,48 @@ async fn acc_q1_mention_prep_window_blocks_dispatch_with_zero_conversation_messa
     assert_eq!(ev_stop.iter().filter(|e| e["type"] == "MESSAGE_ADDED").count(), 0, "{ev_stop:?}");
 
     let task = json!({"id": "direct", "agentId": "claude", "title": "direct task", "executionSpec": "do work"});
-    let opts = super::super::dispatch::DispatchOptions { run_id: "run-acc-q1-mention".into(), ..Default::default() };
+    let opts = super::super::dispatch::DispatchOptions {
+        run_id: "run-acc-q1-mention".into(),
+        way: Some(crate::org::effective::Way::Mention),
+        ..Default::default()
+    };
     let dispatch_res =
         super::super::stopping::on_behalf(asked, super::super::dispatch::dispatch(&state, &sid, &[task], "do work", opts)).await;
     assert_eq!(dispatch_res, Err(super::super::stopping::NOT_STARTED.to_string()));
+    assert!(state.orchestrator.registry().run("run-acc-q1-mention").is_none(), "dispatch must not register a run");
     assert_eq!(plan_status_of(&state, &sid).await, "IDLE");
+
+    let ev_dispatch = drain_events(&mut events);
+    let added: Vec<&Value> = ev_dispatch.iter().filter(|e| e["type"] == "MESSAGE_ADDED").collect();
+    assert_eq!(added.len(), 1, "must emit exactly one MESSAGE_ADDED: {ev_dispatch:?}");
+    assert_eq!(added[0]["message"]["content"], super::super::stopping::NOT_STARTED);
+
+    // Reload from DB: message is persisted with deterministic id and survives refresh.
     let sid_all = sid.clone();
     let all_msgs = state.db.call(move |conn| crate::repo::list_messages(conn, &sid_all)).await.unwrap();
-    assert_eq!(all_msgs.len(), 0, "Q1: mention was stopped, yet conversation has 0 messages: {all_msgs:?}");
+    assert_eq!(all_msgs.len(), 1, "must persist exactly one notice: {all_msgs:?}");
+    assert_eq!(all_msgs[0]["type"], "SYSTEM_EVENT");
+    assert_eq!(all_msgs[0]["content"], super::super::stopping::NOT_STARTED);
+    assert_eq!(all_msgs[0]["id"], format!("{}run-acc-q1-mention", super::super::stopping::NOT_STARTED_CLICK));
+
+    // Replaying / retrying the same intercepted start must not duplicate message or event.
+    assert!(super::super::stopping::tell_not_started(&state, &sid, "run-acc-q1-mention").await);
+    assert!(drain_events(&mut events).is_empty(), "duplicate tell_not_started must emit no events");
+    assert_eq!(stop_messages_of(&state, &sid).await.len(), 1);
     super::super::exit_confirm::clear_for_test(&state);
 }
 
-/// Q2: Auto-start plan window after `end_planner` and `propose` DB commit, before `dispatch::dispatch`
+/// Auto-start plan window after `end_planner` and `propose` DB commit, before `dispatch::dispatch`
 /// registers the run (`is_planning == true`, DB has `PREPARING` run, no planner or runtime in memory).
+/// Clicking stop advances epoch without wiping `PLANNING`; `dispatch` is overtaken and persists
+/// exactly one `SYSTEM_EVENT` notice, and `UnderWay::over` leaves the session `IDLE`.
 #[tokio::test(flavor = "multi_thread")]
-async fn acc_q2_autostart_post_propose_window_blocks_dispatch_with_zero_conversation_messages() {
-    let (_dir, state) = super::super::exit_confirm::test_state("acc-q2-autostart-window");
+async fn autostart_post_propose_window_overtaken_by_stop_writes_one_persisted_notice() {
+    let (_dir, state) = super::super::exit_confirm::test_state("stop2d-q2-autostart-window");
     let sid = stop_test_session(&state).await;
     let asked = super::super::stopping::Asked::now(&state, &sid);
+    let planning = super::super::planning::UnderWay::begin(&state, &sid);
     set_plan_status(&state, &sid, "PLANNING").await;
-    state.orchestrator.count_planning(&sid, true);
     let sid_db = sid.clone();
     state
         .db
@@ -556,18 +578,29 @@ async fn acc_q2_autostart_post_propose_window_blocks_dispatch_with_zero_conversa
     let opts = super::super::dispatch::DispatchOptions { run_id: "run-acc-q2-auto".into(), ..Default::default() };
     let dispatch_res =
         super::super::stopping::on_behalf(asked, super::super::dispatch::dispatch(&state, &sid, &[task], "do work", opts)).await;
-    state.orchestrator.count_planning(&sid, false);
+    planning.over().await;
+
     assert_eq!(dispatch_res, Err(super::super::stopping::NOT_STARTED.to_string()));
-    assert_eq!(stop_messages_of(&state, &sid).await.len(), 0);
+    assert!(state.orchestrator.registry().run("run-acc-q2-auto").is_none(), "dispatch must not register a run");
+    assert_eq!(plan_status_of(&state, &sid).await, "IDLE");
+
+    let ev_dispatch = drain_events(&mut events);
+    let added: Vec<&Value> = ev_dispatch.iter().filter(|e| e["type"] == "MESSAGE_ADDED").collect();
+    assert_eq!(added.len(), 1, "must emit exactly one MESSAGE_ADDED: {ev_dispatch:?}");
+    assert_eq!(added[0]["message"]["content"], super::super::stopping::NOT_STARTED);
+
+    let msgs = stop_messages_of(&state, &sid).await;
+    assert_eq!(msgs.len(), 1, "must persist exactly one notice: {msgs:?}");
+    assert_eq!(msgs[0]["content"], super::super::stopping::NOT_STARTED);
     super::super::exit_confirm::clear_for_test(&state);
 }
 
-/// Q3: Replay vs in-memory state gap — queued silent stop replays after `unattended::start` begins
-/// planning without inserting a new `USER_TEXT`. `needs_idle_reset` only inspects DB and wipes the
-/// actively planning (`is_planning == true`) session back to `IDLE`.
+/// Queued silent stop replays after `unattended::start` begins planning without inserting a new
+/// `USER_TEXT`. Under the SQLite write lock, `put_live` inspects live in-memory `is_planning` and
+/// preserves `PLANNING` so planning completes normally.
 #[tokio::test(flavor = "multi_thread")]
-async fn acc_q3_silent_stop_replay_wipes_active_unattended_planning_to_idle() {
-    let (_data, state) = super::super::exit_confirm::test_state("acc-q3-unattended-replay");
+async fn silent_stop_replay_preserves_active_unattended_planning() {
+    let (_data, state) = super::super::exit_confirm::test_state("stop2d-q3-unattended-replay");
     let sid = stop_test_session(&state).await;
     let sid_db = sid.clone();
     let old_ts = state
@@ -588,15 +621,18 @@ async fn acc_q3_silent_stop_replay_wipes_active_unattended_planning_to_idle() {
     };
 
     // Before replay runs, `unattended::start` begins planning (reuses `origin`, no new USER_TEXT).
-    state.orchestrator.count_planning(&sid, true);
+    let planning = super::super::planning::UnderWay::begin(&state, &sid);
     set_plan_status(&state, &sid, "PLANNING").await;
 
     let rec_for_tx = record.clone();
-    let put = state.db.call(move |conn| super::super::late::put(conn, &rec_for_tx)).await.unwrap();
-    let status_after = plan_status_of(&state, &sid).await;
-    state.orchestrator.count_planning(&sid, false);
+    let st = state.clone();
+    let put = state.db.call(move |conn| super::super::late::put_live(conn, &rec_for_tx, &st)).await.unwrap();
+    assert_eq!(plan_status_of(&state, &sid).await, "PLANNING", "replay must preserve active unattended PLANNING (put={put:?})");
 
-    assert_eq!(status_after, "IDLE", "reproduces Q3 bug: replay wiped active unattended PLANNING to IDLE (put={put:?})");
+    // Planning finishes normally by moving to AWAITING_PLAN_APPROVAL.
+    set_plan_status(&state, &sid, "AWAITING_PLAN_APPROVAL").await;
+    planning.over().await;
+    assert_eq!(plan_status_of(&state, &sid).await, "AWAITING_PLAN_APPROVAL");
     super::super::exit_confirm::clear_for_test(&state);
 }
 
@@ -934,11 +970,11 @@ async fn acc_q7_positive_paths_exact_message_and_event_sequences() {
     super::super::exit_confirm::clear_for_test(&state);
 }
 
-/// Q8: When a queued silent stop replays after status already became IDLE (`check` returns `Check::Stored`,
-/// nothing changed), `later()` still unconditionally calls `tell_stop` and emits a spurious `SESSION_UPDATED`.
+/// When a queued silent stop replays after status already became IDLE (`check` returns `Check::Stored`,
+/// `done.new == false`), `later()` removes the file and emits NO `SESSION_UPDATED`.
 #[tokio::test(flavor = "multi_thread")]
-async fn acc_q8_noop_replay_still_emits_session_updated() {
-    let (data, state) = super::super::exit_confirm::test_state("acc-q8-session-updated");
+async fn noop_silent_stop_replay_emits_no_session_updated() {
+    let (data, state) = super::super::exit_confirm::test_state("stop2d-q8-session-updated");
     let sid = stop_test_session(&state).await;
     let sid_db = sid.clone();
     state
@@ -960,17 +996,20 @@ async fn acc_q8_noop_replay_still_emits_session_updated() {
     other.execute("UPDATE sessions SET plan_status = 'IDLE' WHERE id = ?", [&sid]).unwrap();
     other.execute_batch("COMMIT").unwrap();
 
-    let got_session_updated = tokio::time::timeout(Duration::from_secs(10), async {
-        while let Some(ev) = events.recv().await {
-            if ev["type"] == "SESSION_UPDATED" && ev["session"]["id"] == sid {
-                return true;
-            }
+    let stop_path = super::super::late::file_named(&data, &format!("stop:{sid}"));
+    tokio::time::timeout(Duration::from_secs(15), async {
+        while stop_path.exists() {
+            tokio::task::yield_now().await;
         }
-        false
     })
     .await
-    .unwrap_or(false);
-    assert!(got_session_updated, "reproduces Q8: noop replay still emitted SESSION_UPDATED");
+    .expect("noop stop replay must clean up its pending file");
+
+    let evs = drain_events(&mut events);
+    assert!(
+        !evs.iter().any(|e| e["type"] == "SESSION_UPDATED" && e["session"]["id"] == sid),
+        "noop replay must not emit SESSION_UPDATED: {evs:?}"
+    );
     super::super::exit_confirm::clear_for_test(&state);
 }
 

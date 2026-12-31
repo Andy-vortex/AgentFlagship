@@ -736,7 +736,7 @@ async fn stop_session(state: Shared, id: String) -> ApiResult<Response> {
     if let Some(told) = halted.told() {
         return Err(ApiError::conflict(told, Some("ALREADY_MERGED")));
     }
-    if halted.stored {
+    if halted.stored || !halted.stopped {
         return ok(json!({ "ok": true }));
     }
     // Said now and not stored: what is stored later says that it was stopped.
@@ -843,8 +843,11 @@ mod tests {
         let answer = stop_all(State(state.clone()), Path(id.clone())).await.unwrap_or_else(|e| panic!("{}: {}", e.status, e.message));
         let status = answer.status();
         let body: Value = serde_json::from_slice(&axum::body::to_bytes(answer.into_body(), 1 << 16).await.unwrap()).unwrap();
-        assert_eq!((status.as_u16(), &body["ok"], &body["stopping"]), (200, &json!(true), &json!(true)));
-        assert!(body["message"].as_str().unwrap().starts_with("正在停止"), "{body}");
+        assert_eq!((status.as_u16(), &body["ok"], &body["stopping"]), (200, &json!(true), &Value::Null));
+        assert!(body.get("message").is_none(), "silent idle reset while busy must not emit false stopping message: {body}");
+        while let Ok(ev) = events.try_recv() {
+            assert_ne!(ev["type"], "MESSAGE_ADDED", "silent idle reset while busy must emit no MESSAGE_ADDED: {ev}");
+        }
         assert_eq!((read().await.0.len(), &read().await.1["planStatus"]), (0, &json!("PLANNING")));
         other.execute_batch("COMMIT").unwrap();
         let reset = async {

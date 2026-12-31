@@ -432,10 +432,10 @@ pub async fn stop_session(state: &Shared, session_id: &str) -> ApiResult<Halted>
     }
     let told = halted.told();
     if !halted.stopped && told.is_none() {
-        let stale_working = session.as_ref().is_none_or(|s| super::late::is_working_status(s["planStatus"].as_str().unwrap_or_default()));
+        let read_failed = session.is_none();
+        let stale_working = session.as_ref().is_some_and(|s| super::late::is_working_status(s["planStatus"].as_str().unwrap_or_default()));
         let has_db_work = stored.iter().any(|run| super::late::at_work(run) && !super::runs::truthy(&run["cancelled"]));
-        let in_memory_work = state.orchestrator.is_planning(session_id) || registry.at_work(session_id);
-        if !stale_working || has_db_work || in_memory_work || super::late::has_pending_idle_stop(&state.data_dir, session_id) {
+        if (!read_failed && (!stale_working || has_db_work)) || super::late::has_pending_idle_stop(&state.data_dir, session_id) {
             halted.stored = true;
             return Ok(halted);
         }
@@ -1236,3 +1236,7 @@ mod tests {
 #[cfg(test)]
 #[path = "control_stop_tests.rs"]
 mod stop_tests;
+
+#[cfg(test)]
+#[path = "control_stop2d_tests.rs"]
+mod stop2d_tests;

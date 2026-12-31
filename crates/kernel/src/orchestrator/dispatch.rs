@@ -221,7 +221,12 @@ pub async fn dispatch(state: &Shared, session_id: &str, tasks: &[Value], goal: &
         if registry.run(&opts.run_id).is_some() {
             return if opts.recovery.is_some() { Err(WRAPS_UP.into()) } else { Ok(()) };
         }
-        return Err(not_started(state, session_id, &opts.run_id, opts.recovery.is_some()).await);
+        let notify_conversation = opts.recovery.is_none() && opts.way != Some(Way::Mcp) && !snapshot[take_back::CARD_BEFORE].is_object();
+        let why = not_started(state, session_id, &opts.run_id, opts.recovery.is_some()).await;
+        if notify_conversation {
+            super::stopping::tell_not_started(state, session_id, &opts.run_id).await;
+        }
+        return Err(why);
     };
     let mut run = run_ref.lock().await;
     let recovering = opts.recovery.is_some();

@@ -20,6 +20,8 @@ fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 
 /// What the user is told when a stop came before the work had begun.
 pub const NOT_STARTED: &str = "开始之前你点了停止，没有派工。需要的话请重新发起。";
+/// How the deterministic ids of messages begin that tell a background start was overtaken by a stop.
+pub const NOT_STARTED_CLICK: &str = "msg_not_started_";
 /// The `blockReason` (and the receipt's reason) of a run in which the user ended a task.
 pub const TASK_ENDED: &str = "TASK_ENDED";
 /// What a thread the user ended carries as its rework reason.
@@ -327,6 +329,39 @@ pub fn record_ended(
 /// Whether the user ended a task of this stored run: it is never merged, and never continued.
 pub fn has_ended_task(run: &Value) -> bool {
     run["endedTasks"].as_array().is_some_and(|t| !t.is_empty())
+}
+
+/// Whether this live kernel currently has unstopped planning or run/worker work in memory for
+/// `session_id`. Runs/workers already stopped by this click (or marked `aborted_by_user` /
+/// `Phase::Stopped`) do not block resetting `planStatus` to `IDLE`.
+/// Checked inside the SQLite write transaction (after acquiring the write lock) so it serializes
+/// cleanly against every path that marks in-memory state before writing `PLANNING` / `EXECUTING`.
+pub(super) fn in_memory_work(live: Option<&Shared>, session_id: &str, stopped: &[String]) -> bool {
+    let Some(state) = live else { return false };
+    if state.orchestrator.is_planning(session_id) {
+        return true;
+    }
+    let registry = state.orchestrator.registry();
+    let live_worker = registry
+        .runtimes()
+        .into_iter()
+        .any(|rt| rt.session_id == session_id && !rt.aborted_by_user.load(std::sync::atomic::Ordering::SeqCst));
+    if live_worker {
+        return true;
+    }
+    registry.runs_of_session(session_id).into_iter().any(|(_, ctl)| {
+        !ctl.feedback.load(std::sync::atomic::Ordering::SeqCst) && !ctl.stops.stopped() && !stopped.iter().any(|id| id == &ctl.run_id)
+    })
+}
+
+/// Tells the conversation that a background start (e.g. `@member` or auto-start plan) was
+/// overtaken by a stop before its run could be registered, using a deterministic id per `run_id`
+/// so retries and replays never duplicate the message.
+pub fn tell_not_started(state: &Shared, session: &str, run_id: &str) -> impl Future<Output = bool> + Send + use<> {
+    let said = super::store::text_message(session, ("system", "系统"), "SYSTEM_EVENT", NOT_STARTED);
+    let mut message = crate::repo::message_value(said);
+    message["id"] = json!(format!("{NOT_STARTED_CLICK}{run_id}"));
+    super::late::stop(state, session, vec![super::late::Click { message, idle: false }], vec![run_id.to_string()])
 }
 
 #[cfg(test)]
