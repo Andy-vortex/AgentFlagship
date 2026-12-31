@@ -608,3 +608,167 @@ async fn acck16d_q7_concurrent_record_use_and_drop_empty_fields() {
     assert!(used_q.get("thinkingLevel").is_none());
     assert!(used_q["usedTokens"].as_u64().unwrap() > 0);
 }
+
+// =================================================================================================
+// K16E: Full 2×2×2 matrix for state.db.call Err(unavailable)
+//   { @mention, MCP } × { unenforced, possibly enforced } × { shutdown abandoned, thread exited }
+// =================================================================================================
+
+#[tokio::test(flavor = "multi_thread")]
+async fn k16e_db_call_unavailable_2x2x2_matrix() {
+    use super::super::super::super::dispatch::NOT_CHECKED_CODE;
+    use super::super::super::super::exit_confirm;
+    use axum::http::StatusCode;
+
+    // 1. {@mention, unenforced, shutdown abandoned}: skips tx (no REVIEW log), falls through to baseline.
+    {
+        let env = Env::new("k16e-mention-unenforced-shutdown").await;
+        test_org::save(&env.state, draft_json(false, &[("gemini", json!({}))], plain_rules())).await;
+        test_hook::arm(&format!("dispatch_before_first_write:{}", env.session_id), move |st| async move {
+            exit_confirm::abandon_all(&st).await;
+            st.db.close();
+        });
+        crate::logging::taken_for_test();
+        let err = env.mention("gemini").await.unwrap_err();
+        let logged = crate::logging::taken_for_test();
+        env.state.orchestrator.shut_down();
+        assert_eq!(err, "保存任务时出错");
+        assert!(
+            !logged.iter().any(|e| e["component"] == "REVIEW" && e["message"] == "状态写入失败"),
+            "shutdown abandoned + unenforced must skip tx like baseline persist_logged: {logged:?}"
+        );
+        assert!(env.state.orchestrator.registry().all().is_empty());
+    }
+
+    // 2. {MCP, unenforced, shutdown abandoned}: skips tx (no REVIEW log), returns baseline 409 no code.
+    {
+        let env = Env::new("k16e-mcp-unenforced-shutdown").await;
+        test_org::save(&env.state, draft_json(false, &[("qwen", json!({}))], plain_rules())).await;
+        test_hook::arm(&format!("dispatch_before_first_write:{}", env.session_id), move |st| async move {
+            exit_confirm::abandon_all(&st).await;
+            st.db.close();
+        });
+        crate::logging::taken_for_test();
+        let err = env.mcp_dispatch("qwen").await.unwrap_err();
+        let logged = crate::logging::taken_for_test();
+        env.state.orchestrator.shut_down();
+        assert_eq!((err.status, err.code, err.message.as_str()), (StatusCode::CONFLICT, None, "保存任务时出错"));
+        assert!(
+            !logged.iter().any(|e| e["component"] == "REVIEW" && e["message"] == "状态写入失败"),
+            "shutdown abandoned + unenforced MCP must skip tx like baseline persist_logged: {logged:?}"
+        );
+        assert!(env.state.orchestrator.registry().all().is_empty());
+    }
+
+    // 3. {@mention, possibly enforced, abnormal DB thread exit}: aborts via TxFailed, undoes skill, restores thinking.
+    {
+        let env = Env::new("k16e-mention-enforced-exit").await;
+        test_org::save(&env.state, draft_json(true, &[("gemini", json!({}))], plain_rules())).await;
+        assert!(env.state.quotas.quota("gemini").is_none());
+        let captured_ctl = Arc::new(std::sync::Mutex::new(None));
+        let slot = captured_ctl.clone();
+        let sid = env.session_id.clone();
+        test_hook::arm(&format!("dispatch_before_first_write:{sid}"), move |st| async move {
+            let runs = st.orchestrator.registry().runs_of_session(&sid);
+            *slot.lock().unwrap() = Some(runs[0].1.clone());
+            st.db.close();
+        });
+        crate::logging::taken_for_test();
+        let err = env.mention("gemini").await.unwrap_err();
+        let logged = crate::logging::taken_for_test();
+        env.state.orchestrator.shut_down();
+        assert_eq!(err, "数据库暂时无法写入，没能核对职位并开始这次派工，没有派工，请稍后再试一次。");
+        assert!(!err.contains("读取职位限制") && !err.contains("内核内部错误"));
+        let ctl = captured_ctl.lock().unwrap().take().unwrap();
+        assert!(ctl.feedback.load(Ordering::SeqCst), "ctl.reported() must be called");
+        assert!(env.state.orchestrator.registry().all().is_empty(), "memory run must be removed");
+        assert!(env.state.quotas.quota("gemini").is_none(), "thinking level record must be restored to unset");
+        let undo_log = logged
+            .iter()
+            .find(|e| e["level"] == "ERROR" && e["component"] == "PLUGINS" && e["message"] == "撤回技能使用记录失败")
+            .expect("TxFailed branch must attempt skill_use::undo_use");
+        assert!(undo_log["fields"]["receiptIds"].as_array().is_some_and(|a| !a.is_empty()), "undo log must carry receiptIds: {undo_log}");
+        assert!(undo_log["fields"]["pluginIds"].as_array().is_some_and(|a| !a.is_empty()), "undo log must carry pluginIds: {undo_log}");
+        assert!(
+            undo_log["fields"]["detail"].as_str().is_some_and(|d| d.contains("database thread is not running")),
+            "undo log must carry underlying detail: {undo_log}"
+        );
+    }
+
+    // 4. {@mention, possibly enforced, shutdown abandoned}: aborts via TxFailed with truthful shutdown message.
+    {
+        let env = Env::new("k16e-mention-enforced-shutdown").await;
+        test_org::save(&env.state, draft_json(true, &[("gemini", json!({}))], plain_rules())).await;
+        assert!(env.state.quotas.quota("gemini").is_none());
+        let captured_ctl = Arc::new(std::sync::Mutex::new(None));
+        let slot = captured_ctl.clone();
+        let sid = env.session_id.clone();
+        test_hook::arm(&format!("dispatch_before_first_write:{sid}"), move |st| async move {
+            let runs = st.orchestrator.registry().runs_of_session(&sid);
+            *slot.lock().unwrap() = Some(runs[0].1.clone());
+            exit_confirm::abandon_all(&st).await;
+            st.db.close();
+        });
+        crate::logging::taken_for_test();
+        let err = env.mention("gemini").await.unwrap_err();
+        let logged = crate::logging::taken_for_test();
+        env.state.orchestrator.shut_down();
+        assert_eq!(err, "程序正在关闭，没能核对职位并开始这次派工，没有派工。");
+        assert!(!err.contains("再试") && !err.contains("读取职位限制") && !err.contains("内核内部错误"));
+        let ctl = captured_ctl.lock().unwrap().take().unwrap();
+        assert!(ctl.feedback.load(Ordering::SeqCst));
+        assert!(env.state.orchestrator.registry().all().is_empty());
+        assert!(env.state.quotas.quota("gemini").is_none());
+        assert!(
+            logged.iter().any(|e| e["level"] == "ERROR" && e["component"] == "PLUGINS" && e["message"] == "撤回技能使用记录失败"),
+            "shutdown enforced branch must still attempt skill_use::undo_use: {logged:?}"
+        );
+    }
+
+    // 5. {MCP, possibly enforced, abnormal DB thread exit}: 409 DISPATCH_NOT_CHECKED, never 500 INTERNAL_ERROR.
+    {
+        let env = Env::new("k16e-mcp-enforced-exit").await;
+        test_org::save(&env.state, draft_json(true, &[("qwen", json!({}))], plain_rules())).await;
+        let captured_ctl = Arc::new(std::sync::Mutex::new(None));
+        let slot = captured_ctl.clone();
+        let sid = env.session_id.clone();
+        test_hook::arm(&format!("dispatch_before_first_write:{sid}"), move |st| async move {
+            let runs = st.orchestrator.registry().runs_of_session(&sid);
+            *slot.lock().unwrap() = Some(runs[0].1.clone());
+            st.db.close();
+        });
+        let err = env.mcp_dispatch("qwen").await.unwrap_err();
+        env.state.orchestrator.shut_down();
+        assert_eq!(err.status, StatusCode::CONFLICT, "must return 409, never 500: {err:?}");
+        assert_eq!(err.code, Some(NOT_CHECKED_CODE));
+        assert_eq!(err.message, "数据库暂时无法写入，没能核对职位并开始这次派工，没有派工，请稍后再试一次。（DISPATCH_NOT_CHECKED）");
+        assert!(!err.message.contains("内核内部错误") && !err.message.contains("INTERNAL_ERROR"));
+        let ctl = captured_ctl.lock().unwrap().take().unwrap();
+        assert!(ctl.feedback.load(Ordering::SeqCst));
+        assert!(env.state.orchestrator.registry().all().is_empty());
+    }
+
+    // 6. {MCP, possibly enforced, shutdown abandoned}: 409 DISPATCH_NOT_CHECKED with truthful shutdown message.
+    {
+        let env = Env::new("k16e-mcp-enforced-shutdown").await;
+        test_org::save(&env.state, draft_json(true, &[("qwen", json!({}))], plain_rules())).await;
+        let captured_ctl = Arc::new(std::sync::Mutex::new(None));
+        let slot = captured_ctl.clone();
+        let sid = env.session_id.clone();
+        test_hook::arm(&format!("dispatch_before_first_write:{sid}"), move |st| async move {
+            let runs = st.orchestrator.registry().runs_of_session(&sid);
+            *slot.lock().unwrap() = Some(runs[0].1.clone());
+            exit_confirm::abandon_all(&st).await;
+            st.db.close();
+        });
+        let err = env.mcp_dispatch("qwen").await.unwrap_err();
+        env.state.orchestrator.shut_down();
+        assert_eq!(err.status, StatusCode::CONFLICT, "must return 409, never 500: {err:?}");
+        assert_eq!(err.code, Some(NOT_CHECKED_CODE));
+        assert_eq!(err.message, "程序正在关闭，没能核对职位并开始这次派工，没有派工。（DISPATCH_NOT_CHECKED）");
+        assert!(!err.message.contains("再试") && !err.message.contains("内核内部错误"));
+        let ctl = captured_ctl.lock().unwrap().take().unwrap();
+        assert!(ctl.feedback.load(Ordering::SeqCst));
+        assert!(env.state.orchestrator.registry().all().is_empty());
+    }
+}

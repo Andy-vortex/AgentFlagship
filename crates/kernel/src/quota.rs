@@ -46,6 +46,9 @@ pub struct Record {
     /// The model the tool's own configuration names, when it was read: not what the tool printed since, and
     /// not the guess for a tool nobody configured. Read again at every start, never stored.
     pub configured: Option<String>,
+    /// True only while this record was created solely by `set_thinking_level` and no other writer
+    /// (`apply_cli_probe`, `apply_providers`, usage/telemetry/PTY, or disk load) has touched it.
+    thinking_only: bool,
 }
 
 impl Record {
@@ -69,6 +72,7 @@ impl Record {
             updated_at: now,
             live_balance_label: false,
             configured: None,
+            thinking_only: false,
         }
     }
 
@@ -412,6 +416,7 @@ impl Tracker {
                     records.insert(agent.to_string(), rec);
                 }
                 Some(rec) => {
+                    rec.thinking_only = false;
                     rec.configured = configured;
                     if rec.source == "cli-config" || rec.source == "session-budget" {
                         rec.model_id = model;
@@ -443,6 +448,7 @@ impl Tracker {
                 rec.source = "session-budget".into();
                 rec
             });
+            rec.thinking_only = false;
             let provider = provider_of.get(agent);
             let answer = provider.and_then(|p| balances.get(p));
             if provider.is_none() || answer == Some(&Answer::NoLimit) {
@@ -476,6 +482,7 @@ impl Tracker {
         {
             let mut records = self.lock();
             let rec = records.entry(agent.to_string()).or_insert_with(|| Record::new(agent, model, util::now_ms()));
+            rec.thinking_only = false;
             if let Some(m) = model.map(js_trim).filter(|m| !m.is_empty()) {
                 rec.model_id = m.to_string();
                 rec.limit_tokens = infer_context_limit(m);
@@ -498,6 +505,7 @@ impl Tracker {
         {
             let mut records = self.lock();
             let rec = records.entry(agent.to_string()).or_insert_with(|| Record::new(agent, model, util::now_ms()));
+            rec.thinking_only = false;
             if delta > 0 {
                 rec.completion_tokens += delta;
                 rec.used_tokens += delta;
@@ -533,6 +541,7 @@ impl Tracker {
         let quota = {
             let mut records = self.lock();
             let rec = records.entry(agent.to_string()).or_insert_with(|| Record::new(agent, Some(model), now));
+            rec.thinking_only = false;
             if !model.is_empty() {
                 rec.model_id = model.to_string();
             }
@@ -624,6 +633,7 @@ impl Tracker {
                 changed = true;
             }
             if changed {
+                rec.thinking_only = false;
                 rec.updated_at = util::now_ms();
             }
         }
@@ -637,7 +647,11 @@ impl Tracker {
     /// actually uses. Not written by itself (as in the TypeScript kernel).
     pub fn set_thinking_level(&self, agent: &str, level: &str, model: Option<&str>) {
         let mut records = self.lock();
-        let rec = records.entry(agent.to_string()).or_insert_with(|| Record::new(agent, model, util::now_ms()));
+        let rec = records.entry(agent.to_string()).or_insert_with(|| {
+            let mut rec = Record::new(agent, model, util::now_ms());
+            rec.thinking_only = true;
+            rec
+        });
         rec.thinking_level = Some(level.to_string());
         if let Some(m) = model.filter(|m| !js_trim(m).is_empty() && *m != rec.model_id) {
             rec.model_id = js_trim(m).to_string();
@@ -649,21 +663,12 @@ impl Tracker {
 
     /// Clears `thinking_level` back to unset without touching other fields or scheduling persistence.
     /// When `drop_empty` is true (no record existed before `set_thinking_level`), removes the record
-    /// if it still carries no usage, balance, or probed CLI configuration.
+    /// only if it was created solely by `set_thinking_level` and no other writer has updated it since.
     pub fn clear_thinking_level(&self, agent: &str, drop_empty: bool) {
         let mut records = self.lock();
         if let Some(rec) = records.get_mut(agent) {
             rec.thinking_level = None;
-            if drop_empty
-                && rec.used_tokens == 0
-                && rec.prompt_tokens == 0
-                && rec.completion_tokens == 0
-                && rec.remaining_percent.is_none()
-                && rec.remaining_tokens.is_none()
-                && rec.remaining_label.is_none()
-                && rec.reset_at.is_none()
-                && rec.configured.is_none()
-            {
+            if drop_empty && rec.thinking_only {
                 records.remove(agent);
             }
         }
@@ -1104,5 +1109,44 @@ mod tests {
         assert_eq!(after["updatedAt"], before["updatedAt"]);
         assert!(!tracker.inner.pending.load(Ordering::SeqCst));
         assert_eq!(tracker.planned_writes_done(), 0);
+    }
+
+    #[test]
+    fn clear_thinking_level_drop_empty_keeps_records_written_by_concurrent_refresh() {
+        let dir = util::test_dir("quota-clear-concurrent");
+        let tracker = Tracker::load(&dir);
+
+        // 1. Concurrent apply_providers with Answer::NoLimit (0 usage, no balance, custom model/limit).
+        tracker.set_thinking_level("api_nolimit", "high", None);
+        let balances = BTreeMap::from([("p1".to_string(), Answer::NoLimit)]);
+        let owners = BTreeMap::from([("api_nolimit".to_string(), "p1".to_string())]);
+        tracker.apply_providers(&[("api_nolimit".into(), "deepseek-chat".into())], &balances, &owners);
+        tracker.clear_thinking_level("api_nolimit", true);
+        let q = tracker.quota("api_nolimit").expect("concurrent apply_providers (NoLimit) write must not be dropped");
+        assert!(q.get("thinkingLevel").is_none());
+        assert_eq!(q["modelId"], json!("deepseek-chat"));
+        assert_eq!(q["source"], json!("session-budget"));
+
+        // 2. Concurrent apply_providers without a provider (no balance queried).
+        tracker.set_thinking_level("api_plain", "medium", None);
+        tracker.apply_providers(&[("api_plain".into(), "custom-model".into())], &BTreeMap::new(), &BTreeMap::new());
+        tracker.clear_thinking_level("api_plain", true);
+        let q = tracker.quota("api_plain").expect("concurrent apply_providers (no provider) write must not be dropped");
+        assert!(q.get("thinkingLevel").is_none());
+        assert_eq!(q["modelId"], json!("custom-model"));
+
+        // 3. Concurrent apply_cli_probe with the default model name (so `configured` stays None) and custom limit.
+        let (default_codex, _) = default_model("codex").expect("codex has a default model");
+        tracker.set_thinking_level("codex", "high", None);
+        tracker.apply_cli_probe(vec![("codex", default_codex.to_string(), 321_000)]);
+        tracker.clear_thinking_level("codex", true);
+        let q = tracker.quota("codex").expect("concurrent apply_cli_probe write must not be dropped");
+        assert!(q.get("thinkingLevel").is_none());
+        assert_eq!(q["limitTokens"], json!(321_000));
+
+        // 4. Pure thinking_level-only record (nobody else wrote to it) IS still dropped.
+        tracker.set_thinking_level("pure_mention", "high", None);
+        tracker.clear_thinking_level("pure_mention", true);
+        assert!(tracker.quota("pure_mention").is_none());
     }
 }
