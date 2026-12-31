@@ -265,6 +265,10 @@ pub struct Finished {
     /// It was started without the containment that knows every descendant: the child has ended, whether
     /// everything it started has cannot be told.
     pub degraded: bool,
+    /// Affirmative signal that the whole process tree was confirmed empty before this result was returned.
+    /// Defaults to `false` (unconfirmed); only `true` when containment was non-degraded, `wait_empty`
+    /// succeeded within `TREE_GONE_LIMIT`, and release confirmed teardown.
+    pub tree_confirmed_empty: bool,
 }
 
 impl Finished {
@@ -305,6 +309,31 @@ impl Registry {
         self.count()
     }
 
+    #[cfg(test)]
+    pub(crate) async fn stop_in(&self, dir: &std::path::Path, deadline: Duration) -> usize {
+        let target = std::fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
+        let matched: Vec<Running> = self
+            .running
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .values()
+            .filter(|r| r.control.cwd.as_deref().is_some_and(|c| std::fs::canonicalize(c).unwrap_or_else(|_| c.to_path_buf()) == target))
+            .cloned()
+            .collect();
+        for running in &matched {
+            running.signal_stop();
+        }
+        let start = tokio::time::Instant::now();
+        let mut left = 0;
+        for running in matched {
+            let wait = deadline.saturating_sub(start.elapsed());
+            if tokio::time::timeout(wait, running.wait()).await.is_err() {
+                left += 1;
+            }
+        }
+        left
+    }
+
     fn add(&self, running: &Running) -> u64 {
         let id = self.next.fetch_add(1, Ordering::Relaxed);
         self.running.lock().unwrap_or_else(|p| p.into_inner()).insert(id, running.clone());
@@ -318,6 +347,8 @@ impl Registry {
 
 struct Control {
     pid: Option<u32>,
+    #[cfg(test)]
+    cwd: Option<PathBuf>,
     tree: Arc<Tree>,
     stop: Mutex<Option<oneshot::Sender<()>>>,
     stdin: tokio::sync::Mutex<Option<ChildStdin>>,
@@ -1151,6 +1182,8 @@ fn spawn_from_started(mut child: std::process::Child, tree: Tree, spec: Spec, re
     let running = Running {
         control: Arc::new(Control {
             pid: Some(pid),
+            #[cfg(test)]
+            cwd: spec.cwd.clone(),
             tree: tree.clone(),
             stop: Mutex::new(Some(stop_sender)),
             stdin: tokio::sync::Mutex::new(stdin),
@@ -1164,6 +1197,8 @@ fn spawn_from_started(mut child: std::process::Child, tree: Tree, spec: Spec, re
     let registry = registry.clone();
     let control = running.control.clone();
     let (grace, limit) = (spec.grace, spec.time_limit);
+    #[cfg(test)]
+    let spec_cwd = spec.cwd.clone();
     let mut guard = KillOnDrop(Some(tree.clone()));
     tokio::spawn(async move {
         let deadline = async {
@@ -1189,14 +1224,23 @@ fn spawn_from_started(mut child: std::process::Child, tree: Tree, spec: Spec, re
         if tokio::task::spawn_blocking(move || kill_tree.kill_all()).await.is_err() {
             tree.kill_all();
         }
-        if !group::wait_empty(&tree, TREE_GONE_LIMIT).await {
+        #[cfg(test)]
+        let forced_timeout = spec_cwd.as_deref().is_some_and(test_wait_empty_timeout::is_forced);
+        #[cfg(not(test))]
+        let forced_timeout = false;
+        let waited_empty = if forced_timeout { false } else { group::wait_empty(&tree, TREE_GONE_LIMIT).await };
+        if !waited_empty {
             logging::warn(
                 "PROC",
                 "子进程退出后，它启动的进程未能在时限内全部结束",
                 json!({ "pid": pid, "containment": tree.containment() }),
             );
         }
-        let degraded = tree.containment() == contain::common::Containment::Degraded;
+        #[cfg(test)]
+        let forced_degraded = spec_cwd.as_deref().is_some_and(test_force_degraded::is_forced);
+        #[cfg(not(test))]
+        let forced_degraded = false;
+        let degraded = forced_degraded || tree.containment() == contain::common::Containment::Degraded;
         let release_tree = tree.clone();
         let released = match tokio::task::spawn_blocking(move || release_tree.release()).await {
             Ok(released) => released,
@@ -1205,6 +1249,7 @@ fn spawn_from_started(mut child: std::process::Child, tree: Tree, spec: Spec, re
         if degraded && released.leader_only {
             logging::warn("PROC", crate::containment::LEADER_ONLY, json!({ "pid": pid, "containment": tree.containment() }));
         }
+        let tree_confirmed_empty = !degraded && waited_empty && (released.confirmed || released.leader_only);
         guard.disarm();
         // Never waits for a writer: one that is still at it may only go on once this run is reported.
         control.input_over.send_replace(true);
@@ -1213,12 +1258,88 @@ fn spawn_from_started(mut child: std::process::Child, tree: Tree, spec: Spec, re
         }
         let (stdout, cut_out) = collect(stdout).await;
         let (stderr, cut_err) = collect(stderr).await;
-        let finished =
-            Finished { code: exit.code, signal: exit.signal, timed_out, stopped, stdout, stderr, truncated: cut_out || cut_err, degraded };
+        let finished = Finished {
+            code: exit.code,
+            signal: exit.signal,
+            timed_out,
+            stopped,
+            stdout,
+            stderr,
+            truncated: cut_out || cut_err,
+            degraded,
+            tree_confirmed_empty,
+        };
         registry.remove(id);
         let _ = done_sender.send(Some(Arc::new(finished)));
     });
     Ok(running)
+}
+
+/// Test-only seam to simulate degraded containment for commands run in a specific directory,
+/// without affecting concurrent tests in the same process.
+#[cfg(test)]
+pub(crate) mod test_force_degraded {
+    use std::collections::HashSet;
+    use std::path::{Path, PathBuf};
+    use std::sync::{LazyLock, Mutex};
+
+    static FORCED: LazyLock<Mutex<HashSet<PathBuf>>> = LazyLock::new(Mutex::default);
+
+    pub(crate) struct Guard(PathBuf);
+
+    impl Drop for Guard {
+        fn drop(&mut self) {
+            FORCED.lock().unwrap_or_else(|p| p.into_inner()).remove(&self.0);
+        }
+    }
+
+    fn key(path: &Path) -> PathBuf {
+        std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
+    }
+
+    pub(crate) fn force_for(dir: &Path) -> Guard {
+        let k = key(dir);
+        FORCED.lock().unwrap_or_else(|p| p.into_inner()).insert(k.clone());
+        Guard(k)
+    }
+
+    pub(super) fn is_forced(dir: &Path) -> bool {
+        let k = key(dir);
+        FORCED.lock().unwrap_or_else(|p| p.into_inner()).contains(&k)
+    }
+}
+
+/// Test-only seam to simulate `group::wait_empty` timing out for commands run in a specific directory.
+#[cfg(test)]
+pub(crate) mod test_wait_empty_timeout {
+    use std::collections::HashSet;
+    use std::path::{Path, PathBuf};
+    use std::sync::{LazyLock, Mutex};
+
+    static FORCED: LazyLock<Mutex<HashSet<PathBuf>>> = LazyLock::new(Mutex::default);
+
+    pub(crate) struct Guard(PathBuf);
+
+    impl Drop for Guard {
+        fn drop(&mut self) {
+            FORCED.lock().unwrap_or_else(|p| p.into_inner()).remove(&self.0);
+        }
+    }
+
+    fn key(path: &Path) -> PathBuf {
+        std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
+    }
+
+    pub(crate) fn force_for(dir: &Path) -> Guard {
+        let k = key(dir);
+        FORCED.lock().unwrap_or_else(|p| p.into_inner()).insert(k.clone());
+        Guard(k)
+    }
+
+    pub(super) fn is_forced(dir: &Path) -> bool {
+        let k = key(dir);
+        FORCED.lock().unwrap_or_else(|p| p.into_inner()).contains(&k)
+    }
 }
 
 /// Starts a child and waits for it.

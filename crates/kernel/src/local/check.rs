@@ -468,7 +468,12 @@ fn beside(base: &Path, watch: &Watch) -> Beside {
     };
     let (mut kept, mut foreign) = (Vec::new(), Vec::new());
     for (name, path) in entries {
-        if (NOTHING.contains(&name.as_str()) || files::is_report_tmp_name(&name)) && !path.is_dir() {
+        if (NOTHING.contains(&name.as_str())
+            || files::is_report_tmp_name(&name)
+            || name == super::killed_locks::FILE
+            || super::killed_locks::is_tmp_name(&name))
+            && !path.is_dir()
+        {
             continue;
         }
         if name == mirror::MIRROR_DIR {

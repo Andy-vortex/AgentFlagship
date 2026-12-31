@@ -794,7 +794,13 @@ async fn git(repo: &Path, args: &[&str], limit: Duration) -> Result<String, Mirr
     let work_tree = format!("--work-tree={}", repo.to_string_lossy());
     let mut argv: Vec<&str> = vec![&git_dir, &work_tree];
     argv.extend_from_slice(args);
-    run_git(repo, &argv, limit).await
+    match run_git(repo, &argv, limit).await {
+        Err(MirrorError::Git(msg)) => match super::killed_locks::explain_lock_error(repo, &msg) {
+            Some(why) => Err(MirrorError::Blocked(why)),
+            None => Err(MirrorError::Git(msg)),
+        },
+        other => other,
+    }
 }
 
 /// Every file git has recorded, by its name with `/`.
