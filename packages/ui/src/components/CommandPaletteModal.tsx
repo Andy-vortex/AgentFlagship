@@ -21,7 +21,7 @@ import {
 import { useOfficeStore } from '../store/useOfficeStore';
 import { getThreadStatusMeta } from '../utils/format';
 import { shownStatus } from '../utils/shownStatus';
-import { CliBrandIcon, getCliTheme } from '../utils/cliTheme';
+import { CliBrandIcon } from '../utils/cliTheme';
 import { useWorldStore } from '../world/store.ts';
 import { Dialog, dialogReturnTarget } from './Dialog';
 import { ToneSign } from './MemberToneMark';
@@ -55,7 +55,8 @@ interface PaletteActionItem {
   subtitle?: string;
   /** A short tag on the right (a key, a count, 当前); empty when it would add nothing. */
   hint: string;
-  hintColor?: string;
+  /** Semantic theme tone for the right-hand tag (kept ≥ 4.5:1 on both light and dark themes). */
+  hintTone?: 'added';
   icon: React.ReactNode;
   run: () => void | Promise<void>;
 }
@@ -129,7 +130,6 @@ export const CommandPaletteModal: React.FC = () => {
 
     // 1. 切换主控
     for (const agent of agents.filter((a) => a.installed)) {
-      const cliTheme = getCliTheme(agent.id || agent.name, agent.kind);
       const isCurrent = agent.id === currentSup;
       const refusal = isCurrent ? null : supervisorRefusal(org, agent.id);
       const name = paletteMemberName(worldMembers, agent.id, agent.displayName);
@@ -139,7 +139,6 @@ export const CommandPaletteModal: React.FC = () => {
         title: isCurrent ? joinWithName(['现在由', name, '当主控']) : joinWithName(['让', name, '当主控']),
         subtitle: refusal ?? [positionTitle(orgOf(agent.id)), paletteMemberSubtitle(name, agent.displayName, agent.name)].filter(Boolean).join(' · '),
         hint: isCurrent ? '当前' : '',
-        hintColor: cliTheme.brandColor,
         icon: (
           <CliBrandIcon
             agentIdOrName={agent.id || agent.name}
@@ -168,7 +167,7 @@ export const CommandPaletteModal: React.FC = () => {
           title: joinWithName(['看', who, `改的代码：${t.title}`]),
           subtitle: t.receipt.summary || `${t.receipt.filesChanged} 个文件`,
           hint: `+${t.receipt.additions}/-${t.receipt.deletions}`,
-          hintColor: '#10B981',
+          hintTone: 'added',
           icon: <FileDiff className="w-3 h-3 text-ao-muted" />,
           run: () => {
             selectThread(t.id, true, true, 'receipt');
@@ -182,7 +181,6 @@ export const CommandPaletteModal: React.FC = () => {
         title: joinWithName(['看', who, `的终端：${t.title}`]),
         subtitle: meta.label,
         hint: shown === 'UNFINISHED' ? '' : `${Math.round(t.progress)}%`,
-        hintColor: meta.color,
         icon: shown === 'UNFINISHED' ? <ToneSign tone="waiting" /> : <Terminal className="w-3 h-3 text-ao-accent" />,
         run: () => {
           selectThread(t.id, true, true, 'terminal');
@@ -474,7 +472,7 @@ export const CommandPaletteModal: React.FC = () => {
           placeholder="输入几个字找要做的事，比如成员名、「办公室」「主控」「技能」"
           className="flex-1 bg-transparent text-ao-body text-ao-primary placeholder:text-ao-muted outline-none"
         />
-        <kbd className="px-1 py-0.5 rounded bg-ao-elevated border border-ao-hairline text-ao-caption font-mono-tabular text-ao-muted shrink-0">
+        <kbd className="px-1 py-0.5 rounded bg-ao-elevated border border-ao-strong text-ao-caption font-mono-tabular text-ao-secondary shrink-0">
           Esc 关闭
         </kbd>
       </div>
@@ -514,7 +512,7 @@ export const CommandPaletteModal: React.FC = () => {
                       {item.title}
                     </div>
                     {item.subtitle && (
-                      <div className="text-ao-caption text-ao-muted font-mono-tabular truncate">
+                      <div className="text-ao-caption text-ao-secondary font-mono-tabular truncate">
                         {item.subtitle}
                       </div>
                     )}
@@ -522,8 +520,10 @@ export const CommandPaletteModal: React.FC = () => {
                 </div>
                 {item.hint && (
                   <span
-                    className="text-ao-caption font-mono-tabular font-semibold shrink-0 px-1 py-0.5 rounded bg-ao-canvas border border-ao-hairline"
-                    style={{ color: item.hintColor || 'var(--ao-text-muted)' }}
+                    data-testid="command-item-hint"
+                    className={`text-ao-caption font-mono-tabular font-semibold shrink-0 px-1 py-0.5 rounded bg-ao-canvas border border-ao-strong ${
+                      item.hintTone === 'added' ? 'text-[var(--ao-diff-added)]' : 'text-ao-secondary'
+                    }`}
                   >
                     {item.hint}
                   </span>
@@ -535,7 +535,7 @@ export const CommandPaletteModal: React.FC = () => {
       </div>
 
       {/* 底部提示栏 */}
-      <p data-testid="command-palette-footer" className="px-3 py-2 bg-ao-rail border-t border-ao-hairline text-ao-caption text-ao-muted">
+      <p data-testid="command-palette-footer" className="px-3 py-2 bg-ao-rail border-t border-ao-hairline text-ao-caption text-ao-secondary">
         输入几个字筛选，↑↓ 选一项，回车执行，Esc 关闭；随时按 {shortcutLabel('Mod+K', mac)} 再打开这里。
       </p>
     </Dialog>

@@ -801,8 +801,8 @@ test('every form that is refused with a 500 can show and copy the original text'
   await worldReady();
   const enter = async (placeholder: string, text: string) => { const el = get(`[placeholder="${placeholder}"]`); await user.write(el, text); return el; };
   const places: [string, () => React.ReactElement, () => Promise<unknown>][] = [
-    ['新建会话', drawer, async () => { await enter('输入新会话名称（可选）', '新的'); await user.tap('Enter'); }],
-    ['记忆', drawer, async () => { await user.mouse(button('新增')); await enter('输入跨会话长期有效的规范、偏好或避坑经验...', '写'); await user.mouse(button('保存')); }],
+    ['新建会话', drawer, async () => { await enter('输入新对话名称（可选）', '新的'); await user.tap('Enter'); }],
+    ['记忆', drawer, async () => { await user.mouse(button('新增')); await enter('输入跨对话长期有效的规范、偏好或避坑经验…', '写'); await user.mouse(button('保存')); }],
     ['技能', () => settings('skills'), async () => { await user.mouse(button('编辑规范库')); await enter('例如：架构规范 / 单测验收', '新规范'); await user.tap('Enter'); }],
     ['服务商', () => settings('providers'), async () => { await user.mouse(button('自定义添加')); await enter('例如：DeepSeek / OpenRouter', '新的一家'); await user.tap('Enter'); }],
     ['虚拟成员', () => settings('providers'), async () => { await user.mouse(button('新建成员')); await enter('例如：架构审查官', '甲'); await enter('architect', 'jia'); await user.tap('Enter'); }],

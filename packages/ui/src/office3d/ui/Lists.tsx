@@ -113,6 +113,9 @@ export function KeyboardList({ members, profiles, positions, onOpen, onFocusMemb
   );
 }
 
+/** Shared empty-office message used by both the 3D scene overlay and the fallback list. */
+export const EMPTY_OFFICE_TEXT = '办公室里还没有人。装好命令行工具后，成员会来这里坐下。';
+
 export function FallbackList({ members, profiles, positions, onOpen, note, onRetry }: ListProps & { note: string; onRetry?: () => void }) {
   return (
     <div className="o3d-fallback" data-testid="office3d-fallback">
@@ -122,7 +125,7 @@ export function FallbackList({ members, profiles, positions, onOpen, note, onRet
           <div><button type="button" className="o3d-btn" onClick={onRetry}>再试一次</button></div>
         )}
         {members.length === 0 ? (
-          <p className="o3d-fallback__note" style={{ margin: 0 }}>办公室里现在没有人。</p>
+          <p className="o3d-fallback__note" style={{ margin: 0 }}>{EMPTY_OFFICE_TEXT}</p>
         ) : (
           <ul className="o3d-list" aria-label="办公室成员">
             {members.map(m => {

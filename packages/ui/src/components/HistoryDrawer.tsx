@@ -1,5 +1,5 @@
 import { PendingList } from './DeliveryBoard';
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useState } from 'react';
 import { Brain, ChevronDown, Clock, Loader2, Pencil, Pin, Plus, Sparkles, Trash2, X } from 'lucide-react';
 import type { ProjectMemory, ProjectMemoryCategory } from '@agent-office/shared';
 import { apiClient } from '../api/client';
@@ -88,8 +88,62 @@ const MEMORY_CATEGORY_META: Record<
  * 是一个对话框（Dialog.tsx）：焦点进去、Tab 不出去、Esc 先关它（不动后面的浮窗），关了焦点回到打开它的按钮。
  * 每一行的主体是按钮，键盘能切到那段对话；改名和删除按钮在行获得焦点时也显示出来。
  */
+/** 量出顶栏与错误条共同占用的下沿，作为历史抽屉的上沿，不写死高度。 */
+function measureDrawerTop(): number {
+  if (typeof document === 'undefined') return 0;
+  const main = document.querySelector('main');
+  if (main) return Math.max(0, main.getBoundingClientRect().top);
+  const banner = document.querySelector('[data-testid="error-banner"]');
+  if (banner) return Math.max(0, banner.getBoundingClientRect().bottom);
+  const header = document.querySelector('header');
+  if (header) return Math.max(0, header.getBoundingClientRect().bottom);
+  return 0;
+}
+
+/** 抽屉打开时跟踪顶栏与错误条（出现、展开、收起、消失）的真实下沿。 */
+function useDrawerTop(active: boolean): number {
+  const [top, setTop] = useState<number>(measureDrawerTop);
+  useLayoutEffect(() => {
+    if (!active) return;
+    const update = () => {
+      const next = measureDrawerTop();
+      setTop((prev) => (prev === next ? prev : next));
+    };
+    const resizeObserver = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(update);
+    const observeTargets = () => {
+      if (!resizeObserver) return;
+      resizeObserver.disconnect();
+      const main = document.querySelector('main');
+      if (main) resizeObserver.observe(main);
+      const banner = document.querySelector('[data-testid="error-banner"]');
+      if (banner) resizeObserver.observe(banner);
+      const header = document.querySelector('header');
+      if (header) resizeObserver.observe(header);
+    };
+    observeTargets();
+    update();
+    const shell = document.querySelector('[data-testid="app-shell"]');
+    const mutationObserver =
+      typeof MutationObserver === 'undefined' || !shell
+        ? null
+        : new MutationObserver(() => {
+            observeTargets();
+            update();
+          });
+    mutationObserver?.observe(shell!, { childList: true });
+    window.addEventListener('resize', update);
+    return () => {
+      resizeObserver?.disconnect();
+      mutationObserver?.disconnect();
+      window.removeEventListener('resize', update);
+    };
+  }, [active]);
+  return top;
+}
+
 export const HistoryDrawer: React.FC = () => {
   const open = useOfficeStore((s) => s.historyDrawerOpen);
+  const drawerTop = useDrawerTop(open);
   const sessions = useOfficeStore((s) => s.sessions);
   const activeSession = useOfficeStore((s) => s.activeSession);
   const memories = useOfficeStore((s) => s.memories);
@@ -199,6 +253,7 @@ export const HistoryDrawer: React.FC = () => {
   };
 
   return (
+    <div className="contents" style={{ '--ao-history-drawer-top': `${drawerTop}px` } as React.CSSProperties}>
     <Dialog
       open={open}
       onClose={() => setHistoryDrawerOpen(false)}
@@ -206,7 +261,7 @@ export const HistoryDrawer: React.FC = () => {
       placement="left"
       as="aside"
       testId="history-drawer"
-      layerClassName="top-[48px] z-40"
+      layerClassName="top-[var(--ao-history-drawer-top,0px)] z-40"
       backdropClassName="bg-ao-scrim"
       className="h-full w-[312px] max-w-full bg-ao-surface border-r border-ao-hairline shadow-ao-drawer flex flex-col"
     >
@@ -234,7 +289,7 @@ export const HistoryDrawer: React.FC = () => {
                 type="text"
                 value={newTitle}
                 onChange={(e) => setNewTitle(e.target.value)}
-                placeholder="输入新会话名称（可选）"
+                placeholder="输入新对话名称（可选）"
                 className="flex-1 min-w-0 h-6 px-2 rounded-md bg-ao-canvas border border-ao-hairline focus:border-ao-strong outline-none text-ao-body text-ao-primary placeholder:text-ao-muted"
               />
               <button
@@ -253,7 +308,7 @@ export const HistoryDrawer: React.FC = () => {
               {open && <PendingList />}
               <div className="p-3">
                 <div className="text-ao-caption font-medium text-ao-muted mb-2 flex items-center justify-between">
-                  <span>历史会话</span>
+                  <span>历史对话</span>
                   <span className="font-mono-tabular">{sessions.length}</span>
                 </div>
                 <div className="space-y-1">
@@ -292,7 +347,7 @@ export const HistoryDrawer: React.FC = () => {
                             <span className="flex items-center gap-1">
                               <span aria-hidden="true" className="w-1.5 h-1.5 rounded-full shrink-0" style={{ backgroundColor: meta.color }} />
                               <span title={s.title || undefined} className="text-ao-body font-medium text-ao-primary truncate">
-                                {s.title || '未命名会话'}
+                                {s.title || '未命名对话'}
                               </span>
                               {isActive && <span className="sr-only">（正在看的对话）</span>}
                             </span>
@@ -305,7 +360,7 @@ export const HistoryDrawer: React.FC = () => {
                             type="button"
                             id={renameButtonId('drawer', s.id)}
                             data-testid="session-rename-drawer"
-                            aria-label={`重命名对话「${s.title || '未命名会话'}」`}
+                            aria-label={`重命名对话「${s.title || '未命名对话'}」`}
                             title="改标题"
                             onClick={(e) => {
                               e.stopPropagation();
@@ -318,12 +373,12 @@ export const HistoryDrawer: React.FC = () => {
                         )}
                         <button
                           type="button"
-                          aria-label={`删除会话 ${s.title || '未命名会话'}`}
+                          aria-label={`删除对话 ${s.title || '未命名对话'}`}
                           onClick={(e) => {
                             e.stopPropagation();
                             void deleteSession(s.id);
                           }}
-                          title="删除该会话"
+                          title="删除该对话"
                           className="opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 focus-visible:opacity-100 p-1 text-ao-muted hover:text-red-500 transition-opacity cursor-pointer"
                         >
                           <Trash2 className="w-3 h-3" />
@@ -361,7 +416,7 @@ export const HistoryDrawer: React.FC = () => {
                         type="button"
                         aria-disabled={compacting}
                         onClick={() => void handleCompactCheckpoint()}
-                        title="立即生成或刷新 5 段式结构化 Checkpoint 压缩摘要"
+                        title="立即生成或刷新 5 段式结构化检查点压缩摘要"
                         className="h-6 px-1 rounded-md text-ao-caption text-ao-secondary hover:text-ao-primary flex items-center gap-1 shrink-0 cursor-pointer aria-disabled:opacity-50 ao-btn"
                       >
                         {compacting ? (
@@ -407,7 +462,7 @@ export const HistoryDrawer: React.FC = () => {
                       required
                       value={memoryText}
                       onChange={(e) => setMemoryText(e.target.value)}
-                      placeholder="输入跨会话长期有效的规范、偏好或避坑经验..."
+                      placeholder="输入跨对话长期有效的规范、偏好或避坑经验…"
                       className="w-full p-1 rounded-md bg-ao-surface border border-ao-hairline focus:border-ao-strong outline-none text-ao-caption text-ao-primary resize-none"
                     />
                     {memoryFailure && <FormFailure testId="memory-save-error" detail={memoryFailure} headline={memoryFailure.headline} hint={`${memoryFailure.hint} 刚才写的内容还在。`} />}
@@ -501,7 +556,7 @@ export const HistoryDrawer: React.FC = () => {
                             <button
                               type="button"
                               aria-label={mem.pinned ? '取消置顶记忆' : '置顶记忆'}
-                              title={mem.pinned ? '取消置顶' : '置顶（优先注入全部会话）'}
+                              title={mem.pinned ? '取消置顶' : '置顶（优先注入全部对话）'}
                               onClick={() =>
                                 void attempt(`pin:${mem.id}`, 'pinMemory', () => upsertMemory({
                                   id: mem.id,
@@ -554,6 +609,7 @@ export const HistoryDrawer: React.FC = () => {
               </div>
             </div>
     </Dialog>
+    </div>
   );
 };
 

@@ -55,7 +55,7 @@ import type { ScenePerson } from './scene/OfficeCanvas';
 import type { CameraReport } from './scene/CameraRig';
 import { TagLayer, type TagLayerHandle } from './ui/TagLayer';
 import { MemberCard } from './ui/MemberCard';
-import { FallbackList, KeyboardList, StatusAnnouncer } from './ui/Lists';
+import { EMPTY_OFFICE_TEXT, FallbackList, KeyboardList, StatusAnnouncer } from './ui/Lists';
 import { ArrangePanel } from './ui/ArrangePanel';
 import { DeskInbox } from './ui/DeskInbox';
 import { useProfileEditor, useWorldMemberNames } from '../components/world/memberProfileEntry.ts';
@@ -758,7 +758,7 @@ export function Office3DView({ onEditProfile }: Office3DViewProps = {}) {
 
       {empty && !broken && (
         <div className="o3d-fallback" style={{ pointerEvents: 'none', alignItems: 'flex-end', paddingBottom: 72 }}>
-          <p className="o3d-fallback__note" style={{ margin: 0 }}>办公室里还没有人。装好命令行工具后，成员会来这里坐下。</p>
+          <p className="o3d-fallback__note" style={{ margin: 0 }}>{EMPTY_OFFICE_TEXT}</p>
         </div>
       )}
 
