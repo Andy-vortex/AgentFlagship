@@ -10759,10 +10759,28 @@ components:
           $ref: "#/components/schemas/WriteBack"
         shown:
           type: "string"
-          description: "Only for a result that can be written into the user's folder or a run that can go on: the digest a `publish`, `overwrite` or `resume` brings back."
+          description: "Only for a result that can be written into the user's folder, a Git publish with `positionNotice`, or a run that can go on: the digest a `publish`, `overwrite` or `resume` brings back."
         unfinished:
           type: "string"
           description: "Only when a member stopped at its account's usage limit: what the user has to read before `publish` or `overwrite`, as the result may be half of it. Also part of `reason`."
+        positionNotice:
+          type: "array"
+          description: "Only while positions are enforced and current positions no longer allow editing some delivered files: full out-of-scope file list and reason per task, shown in the publish / overwrite confirmation dialog and included in `shown`."
+          items:
+            type: "object"
+            properties:
+              taskId:
+                type: "string"
+              files:
+                type: "array"
+                items:
+                  type: "string"
+              reason:
+                type: "string"
+            required:
+              - "taskId"
+              - "files"
+              - "reason"
         continues:
           type: "object"
           description: "Only while `resume` would go on from a delivery that a usage limit cut short: the tasks it does again from the candidate as it is (the others are kept), and the digest that `resume` then brings back in place of the outer `shown`. Each of them is started at most once and the result is reviewed once; nothing is started again by itself. It ends with a new delivery that passed its review, or the run is what it was before (`expectedSha`, the review, the actions) but for the tries used, and the entry's `reason` names where the new changes are, and why when the candidate could not take them; only the user's own stop, of the run or of one of its tasks, ends the run, and its message names where the delivery of before and the new changes are. A member that ends well and changes nothing leaves the delivery as it was, and `unfinished` then says that. Absent when a task has no tries left."
@@ -10811,7 +10829,7 @@ components:
           type: "string"
         shown:
           type: "string"
-          description: "Required with `resume`, and with `publish` and `overwrite` when the project is a local folder: `RecoveryPreview.shown` (`continues.shown` for a `resume` where there is one), brought back untouched. Required with `reassign`: `shown` of the alternative the user chose."
+          description: "Required with `resume`, with `publish` and `overwrite` when the project is a local folder or when a Git project has `positionNotice`: `RecoveryPreview.shown` (`continues.shown` for a `resume` where there is one), brought back untouched. Required with `reassign`: `shown` of the alternative the user chose."
       required:
         - "action"
         - "revision"
@@ -10854,6 +10872,9 @@ components:
               shown:
                 type: "string"
                 description: "The digest a `reassign` to this member brings back."
+              remaining:
+                type: "number"
+                description: "Attempts this member has left at the task, where positions make that another number than the task's own `remaining`."
             required:
               - "id"
               - "name"

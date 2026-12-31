@@ -111,9 +111,9 @@ test('going on says what is another one than agreed to and names the new list; g
   const at = (agentId: string, modelId: string, tier: LineupEntry['tier']): LineupEntry => ({ agentId, agentName: agentId, targetKind: 'cli', modelId, tier });
   const [was, now, other] = [at('codex', 'm-mini', 'cheap'), at('codex', 'm-pro', 'flagship'), at('qwen', 'm-free', 'free')];
   const task = { id: 'B', title: '前端', agentId: 'codex', status: 'retry', reason: '', attempts: 1, remaining: 2, files: [], diff: '' };
-  const text = (tasks: object[], action = 'resume') => {
+  const text = (tasks: object[], action = 'resume', left?: number) => {
     const preview = { sessionId: 's', workspace: '/w', runId: 'r', goal: 'g', phase: 'INTERRUPTED', revision: 1, expectedSha: '', reason: '', actions: ['resume'], shown: 'x', tasks,
-      suggestion: { kind: 'offline', reason: '', taskId: 'B', affected: [], preserved: [], alternatives: [{ id: 'qwen', name: 'qwen', shown: 'y', routes: [other] }, { id: 'codex', name: 'codex', shown: 'z', routes: [now] }] } };
+      suggestion: { kind: 'offline', reason: '', taskId: 'B', affected: [], preserved: [], alternatives: [{ id: 'qwen', name: 'qwen', shown: 'y', routes: [other], ...(left === undefined ? {} : { remaining: left }) }, { id: 'codex', name: 'codex', shown: 'z', routes: [now] }] } };
     return renderToStaticMarkup(createElement(RecoveryConfirmation, { preview, action, agentId: 'qwen', onCancel() {}, disabled: false })).replace(/<[^>]*>/g, '');
   };
   assert.match(text([{ ...task, routes: [now, other], agreed: [was] }]), /和你上次同意的不一样：原来是 codex · m-mini（便宜档）。现在换成：执行：codex · m-pro（旗舰档）后备 1 个.*qwen · m-free（免费档）/);
@@ -122,6 +122,8 @@ test('going on says what is another one than agreed to and names the new list; g
   const given = text([task], 'reassign');
   assert.match(given, /执行：qwen · m-free（免费档）/);
   assert.doesNotMatch(given, /m-pro/, 'only the member that is chosen');
+  assert.match(given, /，剩余 2 次。/);
+  assert.match(text([{ ...task, status: 'blocked', remaining: 0 }], 'reassign', 5), /，剩余 5 次。/, 'the tries of the member who takes it');
 });
 
 test('each click in the recovery list brings back the digest of what it is about', () => {

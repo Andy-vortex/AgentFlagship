@@ -23,7 +23,7 @@ const CRASH_MATRICES = [
 // is in no shard, and the check fails, until somebody who knows how long its tests take on Windows puts it in one.
 // Each is known by the start of its name. The slowest, whole runs, are the first list.
 const ORCHESTRATOR_RUNS = [
-  'batch_review::', 'carry_on::', 'late::', 'lineup_flow_tests::', 'recovery_', 'worker',
+  'batch_review::', 'carry_on::', 'late::', 'lineup_flow_tests::', 'position_accept_tests::', 'position_planless_tests::', 'recovery_', 'worker',
 ].map(m => 'orchestrator::' + m);
 // What git itself says and does in the middle of a run, and a git that is slow, stuck or gone.
 const ORCHESTRATOR_GIT = ['git_', 'take_back'].map(m => 'orchestrator::' + m);
@@ -37,7 +37,7 @@ const ORCHESTRATOR_CORE = [
   'given::', 'intent::', 'js_syntax::', 'lineup::', 'live::', 'managed::', 'member_fixture_tests::', 'memory::',
   'mention::', 'nested::', 'org_stamp_tests::', 'orphans::', 'parse::', 'plan_approval_tests::', 'plan_gate::',
   'plan_gate_fixture_tests::', 'plan_gate_tests::', 'plan_json::', 'plan_revise::', 'planner::', 'planning::',
-  'plans::', 'plugins::', 'preflight::', 'readback::', 'receipt::', 'recovery::', 'repair::', 'review::', 'route_sim::',
+  'plans::', 'plugins::', 'position_limits::', 'preflight::', 'readback::', 'receipt::', 'recovery::', 'repair::', 'review::', 'route_sim::',
   'routing::', 'runs::', 'say::', 'scheduled_turn::', 'shown::', 'shown_tests::', 'skill_gate_tests::', 'skill_use::', 'stages::',
   'stopping::', 'store::', 'teams::', 'tests::', 'text::', 'unattended::', 'unfinished_tests::', 'usage::', 'wrap_up::',
 ].map(m => 'orchestrator::' + m);

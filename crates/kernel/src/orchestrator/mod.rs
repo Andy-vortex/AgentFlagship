@@ -46,6 +46,7 @@ pub mod planner;
 mod planning;
 pub mod plans;
 pub mod plugins;
+mod position_limits;
 pub mod preflight;
 pub mod readback;
 pub mod receipt;
@@ -131,6 +132,10 @@ mod plan_approval_tests;
 mod plan_gate_fixture_tests;
 #[cfg(test)]
 mod plan_gate_tests;
+#[cfg(test)]
+mod position_accept_tests;
+#[cfg(test)]
+mod position_planless_tests;
 #[cfg(test)]
 mod recovery_matrix_tests;
 #[cfg(test)]

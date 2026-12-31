@@ -8,6 +8,7 @@ import { focusOrPlace } from './disabledFocus';
 import { KernelGate, useKernelVersion } from './OtherKernel';
 import { Lineup, modelText, useEntryText } from './Lineup';
 import { oneClickPerBurst } from './oneClick';
+import { PositionNotice } from './PositionNotice';
 import { PositionRefusals } from './PositionRefusals';
 import { useMemberNames } from '../world/hooks';
 import { memberNameText, type MemberName } from '../world/model.ts';
@@ -173,11 +174,12 @@ export function RecoveryConfirmation({ preview, action, agentId, onCancel, disab
         </>
       )}
       {action === 'publish' && preview.targetKind !== 'localFolder' && <p>仅将上述已验收的候选提交合入原目标分支。若目标已变化，将停止合入。</p>}
+      {(action === 'publish' || action === 'overwrite') && <PositionNotice notices={preview.positionNotice} />}
       {(action === 'publish' || action === 'overwrite') && preview.unfinished && <p data-testid="unfinished" className="whitespace-pre-line font-medium text-ao-primary">{preview.unfinished}</p>}
       {action === 'end' && <p>保留现有提交和工作树，结束此批次。结束后无法继续剩余任务。{preview.writeBack?.state === 'unfinished' && !preview.writeBack.unconfirmed && '写到一半的文件，会先把内容恢复成写回之前的。'}</p>}
       {action === 'reassign' && target && member && (
         <p>
-          「{called(target.id)}」将从 {who(target.agentId)} 改派给 {memberName?.tool ? memberNameText(memberName) : `${member.name}（${member.id}）`}，{triesText(target)}。
+          「{called(target.id)}」将从 {who(target.agentId)} 改派给 {memberName?.tool ? memberNameText(memberName) : `${member.name}（${member.id}）`}，{member.remaining !== undefined ? `剩余 ${member.remaining} 次` : triesText(target)}。
           {preview.phase === 'RUNNING' ? '确认后将按原授权立即继续调度。' : '改派后仍需另行确认续做。'}
         </p>
       )}

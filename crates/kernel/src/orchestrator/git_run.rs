@@ -29,6 +29,12 @@ pub enum GitError {
     NoStart(NoStart),
     /// `DeliveryChangedError`: a later integration changed files a task delivered.
     DeliveryChanged(Vec<String>),
+    /// All the files that lie outside of the write scope. `merging`: the member's branch, when that showed only as its
+    /// work was merged.
+    OutOfScope {
+        files: Vec<String>,
+        merging: Option<String>,
+    },
     /// The original branch is at `head` and its work tree has uncommitted changes.
     Unclean {
         head: String,
@@ -42,6 +48,12 @@ impl std::fmt::Display for GitError {
             GitError::NoAnswer(silent) => write!(f, "{silent}，没能核对"),
             GitError::NoStart(why) => f.write_str(why.what()),
             GitError::DeliveryChanged(_) => f.write_str("交付的文件后来又被改动了"),
+            GitError::OutOfScope { files, merging } => {
+                if let Some(branch) = merging {
+                    write!(f, "{branch} 的成果没能收进来：")?;
+                }
+                write!(f, "改动超出了写入范围：{}", serde_json::to_string(files.first().map_or("", String::as_str)).unwrap_or_default())
+            }
             GitError::Unclean { .. } => f.write_str("项目文件夹里有没提交的改动"),
         }
     }
@@ -160,13 +172,22 @@ pub fn normalize_scope(entries: Option<&[String]>) -> R<Option<Vec<String>>> {
     Ok(Some(out))
 }
 
+/// Those of `changed` that a scope as [`normalize_scope`] gives it does not have, each once.
+pub fn outside(changed: &[String], scope: Option<&[String]>) -> Vec<String> {
+    let Some(scope) = scope else { return vec![] };
+    let mut files: Vec<String> = Vec::new();
+    for file in changed.iter().filter(|f| !scope.iter().any(|e| *f == e || f.starts_with(&format!("{e}/")))) {
+        if !files.contains(file) {
+            files.push(file.clone());
+        }
+    }
+    files
+}
+
 /// `assertScope`.
 pub fn assert_scope(changed: &[String], scope: Option<&[String]>) -> R<()> {
-    let Some(scope) = scope else { return Ok(()) };
-    match changed.iter().find(|f| !scope.iter().any(|e| *f == e || f.starts_with(&format!("{e}/")))) {
-        Some(outside) => fail(format!("改动超出了写入范围：{}", serde_json::to_string(outside).unwrap_or_default())),
-        None => Ok(()),
-    }
+    let files = outside(changed, scope);
+    if files.is_empty() { Ok(()) } else { Err(GitError::OutOfScope { files, merging: None }) }
 }
 
 async fn assert_history_scope(cwd: &Path, base: &str, tip: &str, scope: Option<&[String]>) -> R<()> {
@@ -285,6 +306,92 @@ pub async fn inspect_attempt(answers: &Answers, base: &Base, attempt_path: &Path
     let preview = attempt_preview(&cwd, from, &untracked).await?;
     let all: BTreeSet<String> = committed.into_iter().chain(indexed).chain(unstaged).chain(untracked).collect();
     Ok((all.into_iter().collect(), preview))
+}
+
+/// Checks whether `candidate` is the exact commit produced by staging `snapshot` onto `before`
+/// (either fast-forward `candidate == snapshot` with `before` an ancestor, or a 2-parent merge
+/// commit whose parents are `[before, snapshot]`).
+async fn is_staged_from(answers: &Answers, exec: &Path, before: &str, snapshot: &str, candidate: &str) -> R<bool> {
+    if candidate == before {
+        return Ok(false);
+    }
+    if !answers.contains(exec, candidate, before).await? || !answers.contains(exec, candidate, snapshot).await? {
+        return Ok(false);
+    }
+    if candidate == snapshot {
+        return Ok(true);
+    }
+    let p1 = answers.commit_of(exec, &format!("{candidate}^1")).await?;
+    let p2 = answers.commit_of(exec, &format!("{candidate}^2")).await?;
+    let p3 = answers.commit_of(exec, &format!("{candidate}^3")).await?;
+    Ok(p1.as_deref() == Some(before) && p2.as_deref() == Some(snapshot) && p3.is_none())
+}
+
+/// Checks whether `candidate_path` is at an unrecorded recollect commit of one of `pending`
+/// `(attempt_path, attempt_branch, attempt_input, blobs)` onto `recorded_sha`.
+/// Returns the candidate's actual HEAD SHA if and only if every integrity check passes.
+pub async fn unrecorded_recollect_head(
+    answers: &Answers,
+    base: &Base,
+    candidate_path: &Path,
+    candidate_branch: &str,
+    recorded_sha: &str,
+    pending: &[(PathBuf, String, String, Option<Blobs>)],
+) -> R<Option<String>> {
+    if pending.is_empty() || !is_full_sha(recorded_sha) {
+        return Ok(None);
+    }
+    let workspace = realpath(Path::new(&base.workspace))?;
+    let fixed = Base { workspace: text(&workspace), ..base.clone() };
+    let exec = realpath(candidate_path)?;
+    let reference = format!("refs/heads/{candidate_branch}");
+    let candidate = registered_head(answers, &fixed, &exec, &reference).await?;
+    if candidate == recorded_sha || !answers.status(&exec).await?.is_clean() {
+        return Ok(None);
+    }
+    assert_commits(answers, &exec, &[&fixed.original_sha, recorded_sha]).await?;
+    if !answers.contains(&exec, &candidate, &fixed.original_sha).await? {
+        return Ok(None);
+    }
+    for (attempt_path, attempt_branch, expected_base, blobs) in pending {
+        if !attempt_path.is_dir() || attempt_branch.is_empty() || !is_full_sha(expected_base) {
+            continue;
+        }
+        let Ok(cwd) = realpath(attempt_path) else { continue };
+        if cwd == workspace || cwd == exec {
+            continue;
+        }
+        let snapshot = match registered_head(answers, &fixed, &cwd, &format!("refs/heads/{attempt_branch}")).await {
+            Ok(s) => s,
+            Err(e @ GitError::NoAnswer(_)) => return Err(e),
+            Err(GitError::Failed(_))
+            | Err(GitError::NoStart(_))
+            | Err(GitError::DeliveryChanged(_))
+            | Err(GitError::OutOfScope { .. })
+            | Err(GitError::Unclean { .. }) => continue,
+        };
+        if !answers.status(&cwd).await?.is_clean() {
+            continue;
+        }
+        if !answers.contains(&cwd, &snapshot, expected_base).await? {
+            continue;
+        }
+        if let Some(blobs) = blobs {
+            match super::readback::verify_staged(&cwd, expected_base, &snapshot, blobs).await {
+                Ok(()) => {}
+                Err(e @ GitError::NoAnswer(_)) => return Err(e),
+                Err(GitError::Failed(_))
+                | Err(GitError::NoStart(_))
+                | Err(GitError::DeliveryChanged(_))
+                | Err(GitError::OutOfScope { .. })
+                | Err(GitError::Unclean { .. }) => continue,
+            }
+        }
+        if is_staged_from(answers, &exec, recorded_sha, &snapshot, &candidate).await? {
+            return Ok(Some(candidate));
+        }
+    }
+    Ok(None)
 }
 
 struct State {
@@ -503,6 +610,7 @@ impl RunIntegration {
             Ok(()) => Found::There,
             Err(e @ (GitError::NoAnswer(_) | GitError::NoStart(NoStart::Unread))) => Found::Unchecked(e.to_string()),
             Err(GitError::Failed(_) | GitError::NoStart(_) | GitError::DeliveryChanged(_) | GitError::Unclean { .. }) => Found::Changed,
+            Err(GitError::OutOfScope { .. }) => Found::Changed,
         }
     }
 
@@ -686,12 +794,46 @@ impl RunIntegration {
             let _ = act(exec, &["merge", "--abort"]).await;
             return Err(match e {
                 e @ GitError::NoAnswer(_) => e,
+                GitError::OutOfScope { files, .. } => GitError::OutOfScope { files, merging: Some(branch) },
                 e => GitError::Failed(format!("{branch} 的成果没能收进来：{e}")),
             });
         }
         state.integrated = answers.head(exec).await?;
         let files = answers.changed(exec, &previous, &state.integrated).await?;
         Ok(Staged { sha: state.integrated.clone(), before: previous, files })
+    }
+
+    /// Rewinds the candidate branch back to `recorded_sha` when its HEAD is at `expected_head`
+    /// (an unrecorded recollect commit previously verified by [`unrecorded_recollect_head`]).
+    /// Verifies under the mutex that the candidate worktree is clean, registered on
+    /// `self.candidate_branch`, currently at `expected_head`, and that `original_head <= recorded_sha <= expected_head`.
+    /// Leaves the candidate untouched if any check fails.
+    pub async fn rewind_unrecorded(&self, expected_head: &str, recorded_sha: &str) -> R<()> {
+        let mut state = self.state.lock().await;
+        if state.closed || state.removed {
+            return fail("存放成果的工作目录已经收掉了");
+        }
+        if !is_full_sha(expected_head) || !is_full_sha(recorded_sha) {
+            return fail("提交记录对不上：仓库里没有这样一个提交");
+        }
+        if state.integrated != expected_head {
+            return fail("存放成果的工作目录、分支或提交被这一轮以外的操作改过");
+        }
+        if expected_head == recorded_sha {
+            return Ok(());
+        }
+        let answers = anew();
+        self.check_recovery_candidate(&answers, &state).await?;
+        assert_commits(&answers, &self.execution_path, &[&self.original_head, recorded_sha, expected_head]).await?;
+        assert_ancestor(&answers, &self.execution_path, &self.original_head, recorded_sha).await?;
+        assert_ancestor(&answers, &self.execution_path, recorded_sha, expected_head).await?;
+        act(&self.execution_path, &["reset", "--hard", recorded_sha]).await?;
+        let now = answers.head(&self.execution_path).await?;
+        if now != recorded_sha {
+            return fail("没能把候选分支退回库里记下的提交");
+        }
+        state.integrated = now;
+        Ok(())
     }
 
     #[cfg(test)]

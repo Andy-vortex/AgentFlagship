@@ -16,6 +16,7 @@ use super::dispatch::{DispatchOptions, ResumeRow, dispatch};
 use super::git_run::{self, Base, Merge};
 use super::lineup::{self, Crew, Positions};
 use super::managed::{TaskState, emit};
+use super::position_limits;
 use super::recovery::{agents, assert_approved, assert_policy, inspect, stopped_removal, verify_landed, visible};
 use super::stopping::{self, Asked};
 use super::{runs, shown, take_back};
@@ -95,12 +96,14 @@ struct Agreed {
 }
 
 /// The lists of `run` after "go on" or "give it to somebody else", once the click was given to exactly them.
+/// `held`: the task is on the card because a position holds it, and the member was offered for that.
 fn agreed_routes(
     crew: &Crew,
     run: &Value,
     request: &Value,
     roster: &[Value],
     open_ids: &std::collections::HashSet<String>,
+    held: bool,
 ) -> Result<Agreed, ApiError> {
     let sent = request["shown"].as_str();
     let mut routes = run["routes"].as_object().cloned().unwrap_or_default();
@@ -134,6 +137,7 @@ fn agreed_routes(
         let task = task.filter(|t| {
             let others = alternatives(roster, locked, t, last_model(run, task_id).as_deref());
             (!locked.is_empty() && others.iter().any(|a| a["id"] == member))
+                || held
                 || lineup::stuck(crew, run, t).is_some_and(|m| m.iter().any(|id| id == member))
         });
         let Some(task) = task else { return Err(ApiError::conflict("改派成员或任务状态已变化", None)) };
@@ -142,6 +146,9 @@ fn agreed_routes(
             return Err(position_refused(not_reassigned(&why)));
         }
         let entries = lineup::shown(&crew.takeover(&task, Some(member)));
+        if held && entries.is_empty() {
+            return Err(ApiError::conflict("改派成员或任务状态已变化", None));
+        }
         shown::check_reassign(run, task_id, member, &entries, sent)?;
         routes.insert(task_id.into(), json!(entries));
         Ok(Agreed { routes: Value::Object(routes), handed_over: vec![task_id.into()] })
@@ -290,11 +297,14 @@ async fn carry_out(state: &Shared, session_id: &str, run_id: &str, value: &Value
     let (tid, aid, roster_tx) = (task_id.clone(), agent_id.clone(), roster.clone());
     let expected_tx = s(&request, "expectedSha").to_string();
     let asked = stopping::asked();
+    // Offered for a task that is blocked: only a position does that.
+    let held = arr(&preview["tasks"]).iter().any(|t| t["id"] == task_id.as_str() && t["status"] == "blocked");
     let open_ids: std::collections::HashSet<String> = arr(&preview["tasks"])
         .into_iter()
         .filter(|r| r["status"] != "reuse" || arr(&preview["continues"]["tasks"]).contains(&r["id"]))
         .map(|r| s(&r, "id").to_string())
         .collect();
+    let delivered = checked.delivered.clone();
     let (claimed, said, routes) = state
         .db
         .call(move |conn: &mut Connection| {
@@ -303,8 +313,13 @@ async fn carry_out(state: &Shared, session_id: &str, run_id: &str, value: &Value
             if !runs::claim(&tx, &sid, &rid, &req)? {
                 return Ok(Ok((false, None, None)));
             }
-            if publishing && before["targetKind"] == LOCAL_FOLDER {
-                shown::check_write_back(&tx, &before, req["shown"].as_str())?;
+            if publishing {
+                let notices = position_limits::notices_for_publish(&st, &tx, &before, &delivered)?;
+                if before["targetKind"] == LOCAL_FOLDER {
+                    shown::check_write_back_with_notice(&tx, &before, &notices, req["shown"].as_str())?;
+                } else {
+                    shown::check_publish_git(&before, &notices, req["shown"].as_str())?;
+                }
             }
             // In the claim's transaction: a stop looks for claimed merges after it has raised the epoch, so
             // it sees this one or this one is refused.
@@ -318,7 +333,7 @@ async fn carry_out(state: &Shared, session_id: &str, run_id: &str, value: &Value
                     let positions = Positions::of_run(&tx, &rid, &arr(&before["attempts"]));
                     let asked = lineup::asked_of(&before);
                     let crew = Crew::read(&st, &tx, s(&before, "supervisorId"), Some(&before["policy"]), asked, positions)?;
-                    Some(agreed_routes(&crew, &before, &req, &roster_tx, &open_ids)?)
+                    Some(agreed_routes(&crew, &before, &req, &roster_tx, &open_ids, held)?)
                 }
                 _ => None,
             };
@@ -392,7 +407,7 @@ async fn carry_out(state: &Shared, session_id: &str, run_id: &str, value: &Value
             lock if action == "prepare" => super::preflight::set_prepare_lock(run_id, lock),
             _ => super::preflight::clear_prepare_lock(run_id),
         }
-        if let Err(e) = resume(state, turn, &run, preview, integration.clone()).await {
+        if let Err(e) = resume(state, turn, &run, preview, integration.clone(), checked.unrecorded_head.as_deref()).await {
             super::preflight::clear_prepare_lock(run_id);
             return Err(conflict(not_begun(state, &run, e).await));
         }
@@ -409,7 +424,7 @@ async fn carry_out(state: &Shared, session_id: &str, run_id: &str, value: &Value
                 let cut = cut.map_or(String::new(), |why| format!("合并之后的步骤没有做完：{why}"));
                 (None, format!("{aside}{cut}"))
             }
-            Merge::Refused { why, .. } => (Some(format!("没有合入。{why}")), String::new()),
+            Merge::Refused { why, .. } | Merge::ScopeRefused(why) => (Some(format!("没有合入。{why}")), String::new()),
             Merge::Half(why) => (Some(why), String::new()),
             Merge::Unknown { why, .. } => (Some(super::batch_review::unconfirmed(&why)), String::new()),
         };
@@ -715,6 +730,42 @@ async fn not_begun(state: &Shared, run: &Value, why: String) -> String {
     }
 }
 
+#[cfg(test)]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum RecollectPoint {
+    AfterStageBeforeDb,
+    AfterDbBeforeCleanup,
+}
+
+#[cfg(test)]
+static RECOLLECT_FAULTS: std::sync::LazyLock<std::sync::Mutex<std::collections::HashMap<(String, String), RecollectPoint>>> =
+    std::sync::LazyLock::new(|| std::sync::Mutex::new(std::collections::HashMap::new()));
+
+#[cfg(test)]
+pub(crate) fn inject_recollect_fault(session_id: &str, task_id: &str, fault: Option<RecollectPoint>) {
+    let mut guard = RECOLLECT_FAULTS.lock().unwrap_or_else(|p| p.into_inner());
+    let key = (session_id.to_string(), task_id.to_string());
+    match fault {
+        Some(point) => {
+            guard.insert(key, point);
+        }
+        None => {
+            guard.remove(&key);
+        }
+    }
+}
+
+#[cfg(test)]
+fn take_recollect_fault(session_id: &str, point: RecollectPoint, task_id: &str) -> Result<(), String> {
+    let mut guard = RECOLLECT_FAULTS.lock().unwrap_or_else(|p| p.into_inner());
+    let key = (session_id.to_string(), task_id.to_string());
+    if guard.get(&key) == Some(&point) {
+        guard.remove(&key);
+        return Err(format!("注入故障：{point:?}"));
+    }
+    Ok(())
+}
+
 /// Dispatches a resumed run again from the inspected rows.
 async fn resume(
     state: &Shared,
@@ -722,6 +773,7 @@ async fn resume(
     run: &Value,
     preview: &Value,
     integration: Option<Arc<git_run::RunIntegration>>,
+    unrecorded_head: Option<&str>,
 ) -> Result<(), String> {
     let (session_id, run_id) = (s(run, "sessionId"), s(run, "runId"));
     let registry = state.orchestrator.registry();
@@ -730,7 +782,8 @@ async fn resume(
     }
     let r = run.clone();
     let (tasks, attachments) = state.db.call(move |conn| Ok(assert_approved(conn, &r))).await.map_err(|e| e.message)??;
-    let rows: Vec<ResumeRow> = arr(&preview["tasks"])
+    let locked = run["lockedAgentIds"].as_object().cloned().unwrap_or_default();
+    let mut rows: Vec<ResumeRow> = arr(&preview["tasks"])
         .iter()
         .map(|row| {
             let again = arr(&preview["continues"]["tasks"]).contains(&row["id"]);
@@ -744,7 +797,88 @@ async fn resume(
             }
         })
         .collect();
-    let locked = run["lockedAgentIds"].as_object().cloned().unwrap_or_default();
+    // Before putting anything new into the candidate, align the candidate branch back to the DB's
+    // `candidateSha` if an interrupted recollect left an unrecorded commit ahead of it.
+    if let Some(integ) = integration.as_ref() {
+        let recorded_sha = s(run, "candidateSha");
+        let actual_sha = integ.source_ref().await;
+        if !recorded_sha.is_empty() && actual_sha != recorded_sha {
+            let Some(verified_head) = unrecorded_head.filter(|h| *h == actual_sha.as_str()) else {
+                return Err("存放成果的工作目录在上次收进成果以后又变过了".into());
+            };
+            integ.rewind_unrecorded(verified_head, recorded_sha).await.map_err(|e| e.to_string())?;
+        }
+    }
+    // Re-collect deliveries that were refused by position at stage time once the position has been relaxed.
+    if let Some(integ) = integration.as_ref().filter(|_| !carry_on::open(run)) {
+        for row in &mut rows {
+            if row.reuse {
+                continue;
+            }
+            let Some(task) = tasks.iter().find(|t| t["id"] == row.id.as_str()) else { continue };
+            let Some(attempt) = arr(&run["attempts"]).into_iter().rfind(|a| a["taskId"] == row.id.as_str()) else { continue };
+            let same_member = locked.get(&row.id).and_then(Value::as_str).is_none_or(|l| l.is_empty() || l == s(&attempt, "agentId"));
+            let path = s(&attempt, "path");
+            if !attempt[position_limits::REFUSED].is_object()
+                || attempt["after"].is_string()
+                || !same_member
+                || path.is_empty()
+                || !Path::new(path).is_dir()
+            {
+                continue;
+            }
+            let (staged, ctx) = position_limits::recollect(state, run, integ, task, &attempt).await?;
+            let (rid, aid, tid, sha, before, files) = (
+                run_id.to_string(),
+                s(&attempt, "id").to_string(),
+                s(&attempt, "threadId").to_string(),
+                staged.sha.clone(),
+                staged.before.clone(),
+                staged.files.clone(),
+            );
+            #[cfg(test)]
+            let (fault_sid, fault_tid) = (session_id.to_string(), row.id.clone());
+            let stored = state
+                .db
+                .call(move |conn: &mut Connection| {
+                    let tx = conn.transaction()?;
+                    let mut current = runs::get_run(&tx, &rid)?.unwrap_or(Value::Null);
+                    if let Some(a) = current["attempts"].as_array_mut().and_then(|l| l.iter_mut().find(|a| a["id"] == aid.as_str())) {
+                        a["receipt"] = json!("PASSED");
+                        a["fileCount"] = json!(files.len());
+                        a["files"] = json!(files.iter().take(64).map(|f| super::text::js_head(f, 400).to_string()).collect::<Vec<_>>());
+                        a["before"] = json!(before);
+                        a["after"] = json!(sha);
+                        a.as_object_mut().map(|m| m.remove(position_limits::REFUSED));
+                    }
+                    current["candidateSha"] = json!(sha);
+                    runs::save_run(&tx, &rid, &current)?;
+                    if !tid.is_empty() {
+                        let summary = "职位限制已放宽，已重新收下保留的工作目录内容。";
+                        let mut receipt = runs::get_thread(&tx, &tid)?.map(|t| t["receipt"].clone()).unwrap_or_else(|| json!({}));
+                        receipt["status"] = json!("PASSED");
+                        receipt["summary"] = json!(summary);
+                        runs::update_thread(
+                            &tx,
+                            &tid,
+                            &json!({"status": "DONE", "progress": 100, "latestLine": summary, "receipt": receipt}),
+                        )?;
+                    }
+                    #[cfg(test)]
+                    take_recollect_fault(&fault_sid, RecollectPoint::AfterStageBeforeDb, &fault_tid)
+                        .map_err(|m| ApiError::conflict(m, None))?;
+                    tx.commit()?;
+                    Ok(())
+                })
+                .await;
+            stored.map_err(|e| e.message)?;
+            row.reuse = true;
+            row.sha = Some(staged.sha);
+            #[cfg(test)]
+            take_recollect_fault(session_id, RecollectPoint::AfterDbBeforeCleanup, &row.id)?;
+            position_limits::cleanup_recollected(state, &ctx).await;
+        }
+    }
     // What waits stays as it is: a "go on" works on a candidate of its own.
     let fork = match &integration {
         Some(waits) if carry_on::open(run) => {
@@ -1051,12 +1185,12 @@ mod tests {
         let open: std::collections::HashSet<String> = ["t1".into()].into_iter().collect();
 
         let resume_req = json!({"action": "resume", "shown": "x"});
-        let no_resume = agreed_routes(&crew, &run, &resume_req, &crew.agents, &open).err().unwrap();
+        let no_resume = agreed_routes(&crew, &run, &resume_req, &crew.agents, &open, false).err().unwrap();
         assert_eq!((no_resume.status, no_resume.code), (axum::http::StatusCode::CONFLICT, Some(limits.code())), "{}", no_resume.message);
         assert!(no_resume.message.contains("没有读到") && !no_resume.message.contains("按组织架构不能派工"), "{}", no_resume.message);
 
         let reassign_req = json!({"action": "reassign", "taskId": "t1", "agentId": "qwen", "shown": "x"});
-        let no_reassign = agreed_routes(&crew, &run, &reassign_req, &crew.agents, &open).err().unwrap();
+        let no_reassign = agreed_routes(&crew, &run, &reassign_req, &crew.agents, &open, false).err().unwrap();
         assert_eq!(
             (no_reassign.status, no_reassign.code),
             (axum::http::StatusCode::CONFLICT, Some(limits.code())),
@@ -1094,7 +1228,7 @@ mod tests {
         let open: std::collections::HashSet<String> = ["t1".into()].into_iter().collect();
 
         let resume_req = json!({"action": "resume", "shown": "x"});
-        let no_resume = agreed_routes(&crew, &run, &resume_req, &crew.agents, &open).err().unwrap();
+        let no_resume = agreed_routes(&crew, &run, &resume_req, &crew.agents, &open, false).err().unwrap();
         assert_ne!(no_resume.code, Some(Code::AssignmentRefused.as_str()), "{}", no_resume.message);
         assert_eq!(
             (no_resume.status, no_resume.code),
@@ -1105,7 +1239,7 @@ mod tests {
         assert!(no_resume.message.starts_with("现在继续不了。") && no_resume.message.contains(&unread_why), "{}", no_resume.message);
 
         let reassign_req = json!({"action": "reassign", "taskId": "t1", "agentId": "qwen", "shown": "x"});
-        let no_reassign = agreed_routes(&crew, &run, &reassign_req, &crew.agents, &open).err().unwrap();
+        let no_reassign = agreed_routes(&crew, &run, &reassign_req, &crew.agents, &open, false).err().unwrap();
         assert_ne!(no_reassign.code, Some(Code::AssignmentRefused.as_str()), "{}", no_reassign.message);
         assert_eq!(
             (no_reassign.status, no_reassign.code),
