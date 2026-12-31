@@ -386,7 +386,7 @@ export function ConflictDecide({
   preview,
   disabled,
   onClose,
-  unfinishedNote,
+  unfinishedNote: rawUnfinishedNote,
 }: {
   preview: RecoveryPreview;
   disabled: boolean;
@@ -394,6 +394,8 @@ export function ConflictDecide({
   unfinishedNote?: string;
 }) {
   const confirmRecovery = useOfficeStore((s) => s.confirmRecovery);
+  // Drawn, signed and compared without the blanks around it: they are nothing the user can see change.
+  const unfinishedNote = rawUnfinishedNote?.trim();
   const conflicts = useMemo(() => preview.writeBack?.conflicts ?? [], [preview.writeBack?.conflicts]);
 
   const [state, setState] = useState<ConflictDecideState>(() =>
@@ -675,7 +677,15 @@ export function ConflictDecide({
             )}
             className={`${PRIMARY}${showCooling ? ` ${GUARD_COOLING_CLASS}` : ''}`}
           >
-            {submitting ? '正在提交…' : <GuardLabel label={CONFIRM_LABEL} cooling={showCooling} />}
+            <span
+              data-submitting-room="正在提交…"
+              className="inline-grid items-center justify-items-center whitespace-nowrap [&>*]:[grid-area:1/1] before:[grid-area:1/1] before:invisible before:content-[attr(data-submitting-room)]"
+            >
+              <span className={submitting ? 'invisible' : undefined} aria-hidden={submitting || undefined}>
+                <GuardLabel label={CONFIRM_LABEL} cooling={showCooling} />
+              </span>
+              {submitting && <span>正在提交…</span>}
+            </span>
           </button>
         </div>
         <div

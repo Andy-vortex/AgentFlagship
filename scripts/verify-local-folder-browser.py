@@ -61,6 +61,19 @@ with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_
         assert any(line.startswith('AF_READY') for line in proc.stdout)
         url = f'http://127.0.0.1:{port}/'
         page = browser.new_page(viewport={'width': 1280, 'height': 860}, locale='zh-CN')
+        # For presses that are to come too soon after another one. How soon the mouse of this script comes depends on the
+        # machine; so while __pressJustBefore is set, every press has another one, on nothing, right before it. Here, before
+        # the page's own scripts: its listener on the window is the first to hear.
+        page.add_init_script("""(() => {
+          let own = false;
+          for (const type of ['pointerdown', 'keydown']) window.addEventListener(type, () => {
+            if (own || !window.__pressJustBefore) return;
+            own = true;
+            document.body.dispatchEvent(new PointerEvent('pointerdown', { pointerType: 'touch', clientX: 1, clientY: 1, bubbles: true }));
+            own = false;
+            window.__pressJustBefore += 1;
+          }, true);
+        })()""")
         page.set_default_timeout(30000)
         page.on('pageerror', lambda e: errors.append(str(e)))
         page.route('**/*', lambda r: r.continue_() if r.request.url.startswith(url) else r.abort())
@@ -1536,10 +1549,15 @@ with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_
         finally:
             conn.close()
 
-        pub_state = {'mode': 'v1', 'real_shown': None, 'reject_once': False}
+        pub_state = {
+            'mode': 'none', 'real_shown': None, 'reject_code': None, 'reject_status': 409,
+            'reject_err': '职位限制已更新', 'branch_override': None, 'rev_override': None,
+            'drop_publish': False, 'extra_card': False, 'fake_ok_once': False, 'files_rev': False,
+            'pad_reason': False, 'v_seq': 1,
+        }
         pub_notice_v1 = [{
             'taskId': 't1',
-            'files': ['说明.txt'],
+            'files': ['说明.txt', '章节/一.md'],
             'reason': '成员「Codex」现在的职位只允许修改 docs/**，不能改这些文件',
         }]
         pub_notice_v2 = [{
@@ -1549,21 +1567,47 @@ with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_
         }]
         pub_reqs = []
 
+        def build_notice():
+            if pub_state['mode'] == 'v1':
+                n = dict(pub_notice_v1[0])
+                n['files'] = list(reversed(n['files'])) if pub_state['files_rev'] else list(n['files'])
+                if pub_state['pad_reason']:
+                    n['reason'] = ' ' + n['reason'] + ' '
+                return [n]
+            if pub_state['mode'] == 'v2':
+                n = dict(pub_notice_v2[0])
+                n['reason'] = f"{n['reason']}（第 {pub_state['v_seq']} 次）" if pub_state['v_seq'] > 1 else n['reason']
+                return [n]
+            return None
+
         def handle_pub_recoveries(route):
             resp = route.fetch()
             data = resp.json()
             for rec in data.get('recoveries', []):
                 if rec.get('runId') == pub_run_id:
                     pub_state['real_shown'] = rec.get('shown')
-                    if pub_state['mode'] == 'v1':
-                        rec['positionNotice'] = pub_notice_v1
-                        rec['shown'] = f"{pub_state['real_shown']}-pub1"
-                    elif pub_state['mode'] == 'v2':
-                        rec['positionNotice'] = pub_notice_v2
-                        rec['shown'] = f"{pub_state['real_shown']}-pub2"
+                    if pub_state['branch_override'] is not None:
+                        rec['candidateBranch'] = pub_state['branch_override']
+                    if pub_state['rev_override'] is not None:
+                        rec['revision'] = pub_state['rev_override']
+                    if pub_state['drop_publish']:
+                        rec['actions'] = [a for a in rec.get('actions', []) if a != 'publish']
+                    notice = build_notice()
+                    if notice is not None:
+                        rec['positionNotice'] = notice
+                        rec['shown'] = f"{pub_state['real_shown']}-pub{1 if pub_state['mode'] == 'v1' else 2}-{pub_state['v_seq']}"
                     else:
                         rec.pop('positionNotice', None)
-                        rec['shown'] = f"{pub_state['real_shown']}-pub0"
+                        rec['shown'] = pub_state['real_shown'] if pub_state['fake_ok_once'] or pub_state['mode'] == 'none_plain' else f"{pub_state['real_shown']}-pub0"
+            if pub_state['extra_card'] and data.get('recoveries'):
+                base_rec = next((r for r in data['recoveries'] if r.get('runId') == pub_run_id), None)
+                if base_rec:
+                    second_rec = dict(base_rec)
+                    second_rec['runId'] = 'run_cdsig_pub_2'
+                    second_rec['goal'] = '第二张恢复卡'
+                    second_rec['shown'] = 'shown-second-card'
+                    second_rec['positionNotice'] = pub_notice_v1
+                    data['recoveries'].append(second_rec)
             route.fulfill(response=resp, json=data)
 
         def handle_pub_confirm(route):
@@ -1571,10 +1615,19 @@ with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_
                 body = json.loads(route.request.post_data or '{}')
                 if body.get('action') == 'publish':
                     pub_reqs.append(body)
-                    if pub_state['reject_once']:
-                        pub_state['reject_once'] = False
-                        pub_state['mode'] = 'v2'
-                        route.fulfill(status=409, json={'code': 'SHOWN_CHANGED', 'error': '职位限制已更新'})
+                    if pub_state['fake_ok_once']:
+                        pub_state['fake_ok_once'] = False
+                        route.fulfill(status=200, json={'ok': True, 'duplicate': False})
+                        return
+                    if pub_state['reject_code']:
+                        code = pub_state['reject_code']
+                        status = pub_state['reject_status']
+                        err = pub_state['reject_err']
+                        pub_state['reject_code'] = None
+                        if code == 'SHOWN_CHANGED':
+                            pub_state['mode'] = 'v2'
+                            pub_state['v_seq'] += 1
+                        route.fulfill(status=status, json={'code': code, 'error': err})
                         return
                     body['shown'] = pub_state['real_shown']
                     route.continue_(post_data=json.dumps(body))
@@ -1586,6 +1639,8 @@ with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_
         page.route(pub_rec_re, handle_pub_recoveries)
         page.route(pub_confirm_re, handle_pub_confirm)
 
+        # ACCCDSIG Q8 (丁): 无职位提示时与基底 b3ac3d04 真页面行为逐项比对（无防误按、取消焦点、提交状态行与请求序列）
+        pub_state['mode'] = 'none_plain'
         tab(git).click()
         tab(small).click()
         wb_open_btn = page.get_by_role('button', name='写回文件夹', exact=True).first
@@ -1593,29 +1648,63 @@ with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_
         # Zero-race check: observe the guarded confirm button the instant it mounts (0 ms into cooldown),
         # record aria-disabled, and dispatch click synchronously while still cooling.
         page.evaluate("""() => {
-          window.__cdsigInitCoolingClick = { fired: false, ariaDisabled: null, agreesTo: null };
+          window.__cdsigInitCoolingClick = { fired: false, ariaDisabled: null, agreesTo: null, notMeantBeforeClick: '' };
           const obs = new MutationObserver(() => {
             const btn = document.querySelector('section[aria-label="确认写回"] [data-testid="recovery-confirm-submit"]');
             if (!btn) return;
             obs.disconnect();
+            const nm = document.querySelector('section[aria-label="确认写回"] [data-testid="recovery-not-meant"]');
+            const notMeantBeforeClick = nm ? (nm.textContent || '') : '';
             const ariaDisabled = btn.getAttribute('aria-disabled');
             const agreesTo = btn.getAttribute('data-agrees-to');
             btn.click();
-            window.__cdsigInitCoolingClick = { fired: true, ariaDisabled, agreesTo };
+            window.__cdsigInitCoolingClick = { fired: true, ariaDisabled, agreesTo, notMeantBeforeClick };
           });
           obs.observe(document.body, { childList: true, subtree: true });
           window.__cdsigInitObs = obs;
         }""")
         wb_open_btn.click()
-
         confirm_sec = page.locator('section[aria-label="确认写回"]')
         expect(confirm_sec).to_be_visible()
+        assert confirm_sec.get_by_test_id('recovery-confirm-submit').count() == 0, 'Q8: plain publish must not render guarded submit'
+        assert confirm_sec.locator('[data-agrees-to], [data-seen-count], [data-room]').count() == 0, 'Q8: plain publish must not render guard attrs'
+        assert confirm_sec.get_attribute('data-focus-place') is None, 'Q8: plain publish must not set data-focus-place'
+        # Cancel in plain mode -> closes confirmation, focus goes to body
+        confirm_sec.get_by_role('button', name='取消', exact=True).click()
+        expect(confirm_sec).to_have_count(0)
+        q8_cancel_focus = page.evaluate('() => document.activeElement?.tagName')
+        # Re-open plain mode, click 确认写回 -> closes immediately, shows 正在提交确认…, sends real shown
+        wb_open_btn.click()
+        expect(confirm_sec).to_be_visible()
+        pub_state['fake_ok_once'] = True
+        page.evaluate("""() => {
+          window.__sawPendingStatus = false;
+          const obs = new MutationObserver(() => {
+            for (const p of document.querySelectorAll('p[role="status"]')) {
+              if ((p.textContent || '').includes('正在提交确认')) window.__sawPendingStatus = true;
+            }
+          });
+          obs.observe(document.body, { childList: true, subtree: true, characterData: true });
+        }""")
+        confirm_sec.get_by_role('button', name='确认写回', exact=True).click()
+        expect(confirm_sec).to_have_count(0)
+        q8_confirm_focus = page.evaluate('() => document.activeElement?.tagName')
+        q8_saw_status = page.evaluate('() => window.__sawPendingStatus')
+        assert len(pub_reqs) == 1 and pub_reqs[-1].get('shown') == pub_state['real_shown'], f'Q8 req mismatch: {pub_reqs}'
+        print(f'ACCCDSIG Q8 PLAIN: cancelFocus={q8_cancel_focus} confirmFocus={q8_confirm_focus} sawPendingStatus={q8_saw_status} reqs=1', flush=True)
+        pub_reqs.clear()
+
+        # ACCCDSIG Q3: 无 -> 有 转变（先在无提示打开，再刷新出现 v1）
+        wb_open_btn.click()
+        expect(confirm_sec).to_be_visible()
+        assert confirm_sec.get_by_test_id('position-notice').count() == 0
+        pub_state['mode'] = 'v1'
+        page.get_by_role('button', name='重新核对').first.click()
         pub_pos = confirm_sec.get_by_test_id('position-notice')
         expect(pub_pos).to_be_visible()
         expect(pub_pos).to_contain_text('职位限制提醒')
         expect(pub_pos).to_contain_text('说明.txt')
         assert pub_pos.locator('svg').count() >= 1, 'position-notice must render a shape icon'
-
         confirm_btn = confirm_sec.get_by_test_id('recovery-confirm-submit')
         cancel_btn = confirm_sec.get_by_role('button', name='取消', exact=True)
         expect(confirm_btn).to_be_visible()
@@ -1623,7 +1712,12 @@ with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_
         init_cooling = page.evaluate("() => { window.__cdsigInitObs?.disconnect(); return window.__cdsigInitCoolingClick; }")
         assert init_cooling and init_cooling['fired'], f'initial cooling click did not fire: {init_cooling}'
         assert init_cooling['ariaDisabled'] == 'true', f'confirm button must be cooling on mount: {init_cooling}'
-        assert len(pub_reqs) == 0, f'initial cooling click must not submit publish: {pub_reqs}'
+        pub_not_meant = confirm_sec.get_by_test_id('recovery-not-meant')
+        assert '要确认的内容变了' in init_cooling['notMeantBeforeClick'], f'Q3 none->has must announce change before click: {init_cooling}'
+        assert '内容的内容' not in init_cooling['notMeantBeforeClick'], f'duplicate wording in not-meant: {init_cooling}'
+        expect(pub_not_meant).to_be_visible()
+        assert len(pub_reqs) == 0, f'Q3 none->has & initial cooling click must send 0 reqs: {pub_reqs}'
+        print('ACCCDSIG Q3 NONE->HAS: stayed open, switched to guarded, announced change, 0 reqs', flush=True)
 
         # Disjoint check: cancel and confirm buttons must not overlap.
         c_box = cancel_btn.bounding_box()
@@ -1637,20 +1731,73 @@ with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_
         )
         assert disjoint, f'cancel and confirm buttons overlap: cancel={c_box}, confirm={y_box_before}'
 
-        # 6 rapid clicks at the same spot without pointer approach: must not trigger publish, must show explanation with icon,
-        # and must not shift the confirm button position.
+        # 6 rapid clicks at the same spot without pointer approach + keyboard Enter/Space + touch tap while cooling:
+        # must not trigger publish, must show explanation with icon, and must not shift the confirm button position.
         cx = y_box_before['x'] + y_box_before['width'] / 2
         cy = y_box_before['y'] + y_box_before['height'] / 2
+        page.evaluate('() => { window.__pressJustBefore = 1; }')
         for _ in range(6):
             page.mouse.click(cx, cy)
-        pub_not_meant = confirm_sec.get_by_test_id('recovery-not-meant')
+        confirm_btn.focus()
+        page.keyboard.press('Enter')
+        page.keyboard.press('Space')
+        confirm_btn.evaluate("""el => {
+          const r = el.getBoundingClientRect();
+          const x = r.left + r.width / 2, y = r.top + r.height / 2;
+          el.dispatchEvent(new PointerEvent('pointerdown', { pointerType: 'touch', clientX: x, clientY: y, bubbles: true }));
+          el.dispatchEvent(new PointerEvent('pointerup', { pointerType: 'touch', clientX: x, clientY: y, bubbles: true }));
+          el.dispatchEvent(new MouseEvent('click', { detail: 1, clientX: x, clientY: y, bubbles: true }));
+        }""")
+        just_before = page.evaluate('() => { const n = window.__pressJustBefore; window.__pressJustBefore = 0; return n - 1; }')
+        assert just_before == 9, f'6 clicks, 2 keys and a touch must each have had a press right before them: {just_before}'
         expect(pub_not_meant).to_be_visible()
         assert pub_not_meant.locator('svg').count() >= 1, 'recovery-not-meant must render a shape icon'
-        assert len(pub_reqs) == 0, f'cooling/rapid clicks must not submit publish: {pub_reqs}'
+        assert len(pub_reqs) == 0, f'cooling/rapid clicks/keys/touch must not submit publish: {pub_reqs}'
         y_box_after = confirm_btn.bounding_box()
+        c_box_after = cancel_btn.bounding_box()
         assert y_box_after and abs(y_box_after['x'] - y_box_before['x']) <= 0.5 and abs(y_box_after['y'] - y_box_before['y']) <= 0.5, (
             f'explanation text shifted confirm button: before={y_box_before}, after={y_box_after}'
         )
+        assert c_box_after and abs(c_box_after['x'] - c_box['x']) <= 0.5 and abs(c_box_after['y'] - c_box['y']) <= 0.5, (
+            f'explanation text shifted cancel button: before={c_box}, after={c_box_after}'
+        )
+        print(f'ACCCDSIG Q5 COOLING-1280: mouse6+Enter+Space+touch=0reqs; cancelShift=({abs(c_box_after["x"]-c_box["x"]):.2f},{abs(c_box_after["y"]-c_box["y"]):.2f}) confirmShift=({abs(y_box_after["x"]-y_box_before["x"]):.2f},{abs(y_box_after["y"]-y_box_before["y"]):.2f})', flush=True)
+
+        # ACCCDSIG Q5: narrow 375px viewport button shift measurement when explanation appears / changes
+        page.set_viewport_size({'width': 375, 'height': 800})
+        still()
+        cancel_btn.click()
+        expect(confirm_sec).to_have_count(0)
+        wb_open_btn.click()
+        expect(confirm_sec).to_be_visible()
+        confirm_btn = confirm_sec.get_by_test_id('recovery-confirm-submit')
+        cancel_btn = confirm_sec.get_by_role('button', name='取消', exact=True)
+        expect(confirm_sec.get_by_test_id('recovery-not-meant')).to_have_count(0)
+        c375_0 = cancel_btn.bounding_box()
+        y375_0 = confirm_btn.bounding_box()
+        # Trigger short/cooling explanation at 375px
+        page.evaluate('() => { window.__pressJustBefore = 1; }')
+        page.mouse.click(y375_0['x'] + y375_0['width'] / 2, y375_0['y'] + y375_0['height'] / 2)
+        page.evaluate('() => { window.__pressJustBefore = 0; }')
+        expect(confirm_sec.get_by_test_id('recovery-not-meant')).to_be_visible()
+        c375_1 = cancel_btn.bounding_box()
+        y375_1 = confirm_btn.bounding_box()
+        # Trigger longer "elsewhere" or "changed" explanation at 375px
+        pub_state['mode'] = 'v2'
+        page.get_by_role('button', name='重新核对').first.click()
+        expect(confirm_sec.get_by_test_id('recovery-not-meant')).to_contain_text('内容变了')
+        c375_2 = cancel_btn.bounding_box()
+        y375_2 = confirm_btn.bounding_box()
+        d375_c1 = max(abs(c375_1['x'] - c375_0['x']), abs(c375_1['y'] - c375_0['y']))
+        d375_y1 = max(abs(y375_1['x'] - y375_0['x']), abs(y375_1['y'] - y375_0['y']))
+        d375_c2 = max(abs(c375_2['x'] - c375_0['x']), abs(c375_2['y'] - c375_0['y']))
+        d375_y2 = max(abs(y375_2['x'] - y375_0['x']), abs(y375_2['y'] - y375_0['y']))
+        print(f'ACCCDSIG Q5 SHIFT-375: appear(cancel={d375_c1:.2f}px,confirm={d375_y1:.2f}px) longer(cancel={d375_c2:.2f}px,confirm={d375_y2:.2f}px)', flush=True)
+        page.set_viewport_size({'width': 1280, 'height': 860})
+        still()
+        pub_state['mode'] = 'v1'
+        page.get_by_role('button', name='重新核对').first.click()
+        expect(confirm_sec.get_by_test_id('position-notice')).to_contain_text('docs/**')
 
         # Light / dark / grayscale screenshots + contrast check (text >= 4.5, icons & borders >= 3.0).
         CONTRAST_WITH_BORDER = """el => {
@@ -1683,18 +1830,105 @@ with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_
           }
           return { minText: Number(minText.toFixed(2)), minIcon: Number(minIcon.toFixed(2)), badText, badIcon };
         }"""
+        acc_shots = out.parent / 'shots' if out.name == 'lf' else out
+        acc_shots.mkdir(parents=True, exist_ok=True)
         for theme in ('light', 'dark'):
             page.evaluate("""t => { const d = document.documentElement; d.dataset.theme = t; d.classList.toggle('dark', t === 'dark'); }""", theme)
             still()
             cr = confirm_sec.evaluate(CONTRAST_WITH_BORDER)
             assert not cr['badText'] and not cr['badIcon'], f'cdsig-recovery-confirm {theme}: {cr}'
-            print(f'CDSIGR CONTRAST recovery-confirm {theme}: minText={cr["minText"]} minIcon={cr["minIcon"]}')
+            print(f'CDSIGR CONTRAST recovery-confirm {theme}: minText={cr["minText"]} minIcon={cr["minIcon"]}', flush=True)
             confirm_sec.screenshot(path=out / f'cdsig-recovery-confirm-{theme}.png')
+            confirm_sec.screenshot(path=acc_shots / f'recovery-confirm-{theme}.png')
         page.evaluate("""() => { const d = document.documentElement; d.dataset.theme = 'light'; d.classList.remove('dark'); d.style.filter = 'grayscale(1)'; }""")
         still()
         confirm_sec.screenshot(path=out / 'cdsig-recovery-confirm-gray.png')
+        confirm_sec.screenshot(path=acc_shots / 'recovery-confirm-gray.png')
         page.evaluate("() => { document.documentElement.style.filter = ''; }")
         still()
+
+        # ACCCDSIG Q2: 5x identical polls -> 0 "内容变了", 0 cooldown restarts; then reordered files & padded reason!
+        cancel_btn.click()
+        expect(confirm_sec).to_have_count(0)
+        wb_open_btn.click()
+        expect(confirm_sec).to_be_visible()
+        confirm_btn = confirm_sec.get_by_test_id('recovery-confirm-submit')
+        cancel_btn = confirm_sec.get_by_role('button', name='取消', exact=True)
+        pub_not_meant = confirm_sec.get_by_test_id('recovery-not-meant')
+        wait_press_ready(page, confirm_btn)
+        expect(confirm_btn).not_to_have_attribute('aria-disabled', 'true')
+        q2_poll_changed = 0
+        q2_poll_cooled = 0
+        for _ in range(5):
+            page.get_by_role('button', name='重新核对').first.click()
+            expect(page.get_by_role('button', name='重新核对').first).to_be_enabled()
+            if pub_not_meant.count() > 0:
+                q2_poll_changed += 1
+            if confirm_btn.get_attribute('aria-disabled') == 'true':
+                q2_poll_cooled += 1
+        assert q2_poll_changed == 0 and q2_poll_cooled == 0, f'Q2 5x identical poll false trigger: changed={q2_poll_changed} cooled={q2_poll_cooled}'
+        # Reordered files array in positionNotice (same content, reversed order) -> 0 "内容变了", 0 cooldown restarts!
+        pub_state['files_rev'] = True
+        page.get_by_role('button', name='重新核对').first.click()
+        expect(page.get_by_role('button', name='重新核对').first).to_be_enabled()
+        still()
+        q2_reord_not_meant = pub_not_meant.count()
+        q2_reord_cooled = confirm_btn.get_attribute('aria-disabled') == 'true'
+        assert q2_reord_not_meant == 0 and not q2_reord_cooled, (
+            f'CDSIG3 Q2 reorder must cause 0 not-meant and 0 cooldown restarts: notMeant={q2_reord_not_meant} cooled={q2_reord_cooled}'
+        )
+        pub_state['files_rev'] = False
+        # Leading/trailing whitespace in reason -> 0 "内容变了", 0 cooldown restarts!
+        pub_state['pad_reason'] = True
+        page.get_by_role('button', name='重新核对').first.click()
+        expect(page.get_by_role('button', name='重新核对').first).to_be_enabled()
+        still()
+        q2_pad_not_meant = pub_not_meant.count()
+        q2_pad_cooled = confirm_btn.get_attribute('aria-disabled') == 'true'
+        assert q2_pad_not_meant == 0 and not q2_pad_cooled, (
+            f'CDSIG3 Q2 padded reason must cause 0 not-meant and 0 cooldown restarts: notMeant={q2_pad_not_meant} cooled={q2_pad_cooled}'
+        )
+        pub_state['pad_reason'] = False
+        page.get_by_role('button', name='重新核对').first.click()
+        expect(page.get_by_role('button', name='重新核对').first).to_be_enabled()
+        print(f'ACCCDSIG Q2: poll5=(changed={q2_poll_changed},cooled={q2_poll_cooled}) reorder=(notMeant={q2_reord_not_meant},cooled={q2_reord_cooled}) padReason=(notMeant={q2_pad_not_meant},cooled={q2_pad_cooled})', flush=True)
+
+        # ACCCDSIG Q1: change ONLY candidateBranch while shown & notice unchanged -> guardName changes, announces change & cools!
+        cancel_btn.click()
+        expect(confirm_sec).to_have_count(0)
+        pub_state['branch_override'] = 'agentoffice/branch-A'
+        page.get_by_role('button', name='重新核对').first.click()
+        expect(page.get_by_role('button', name='重新核对').first).to_be_enabled()
+        wb_open_btn.click()
+        expect(confirm_sec).to_be_visible()
+        confirm_btn = confirm_sec.get_by_test_id('recovery-confirm-submit')
+        cancel_btn = confirm_sec.get_by_role('button', name='取消', exact=True)
+        pub_not_meant = confirm_sec.get_by_test_id('recovery-not-meant')
+        wait_press_ready(page, confirm_btn)
+        guard_br_a = confirm_btn.get_attribute('data-agrees-to')
+        confirm_sec.evaluate("""sec => {
+          window.__cdsigBranchCool = null;
+          const obs = new MutationObserver(() => {
+            if (!(sec.textContent || '').includes('agentoffice/branch-B')) return;
+            const btn = sec.querySelector('[data-testid="recovery-confirm-submit"]');
+            if (!btn) return;
+            obs.disconnect();
+            window.__cdsigBranchCool = { ariaDisabled: btn.getAttribute('aria-disabled'), agreesTo: btn.getAttribute('data-agrees-to') };
+          });
+          obs.observe(sec, { childList: true, subtree: true, characterData: true, attributes: true });
+          window.__cdsigBranchObs = obs;
+        }""")
+        pub_state['branch_override'] = 'agentoffice/branch-B'
+        page.get_by_role('button', name='重新核对').first.click()
+        expect(confirm_sec).to_contain_text('agentoffice/branch-B')
+        br_cool = page.evaluate("() => { window.__cdsigBranchObs?.disconnect(); return window.__cdsigBranchCool; }")
+        guard_br_b = confirm_btn.get_attribute('data-agrees-to')
+        q1_br_not_meant = pub_not_meant.count()
+        q1_br_cooled = bool(br_cool and br_cool['ariaDisabled'] == 'true')
+        pub_state['branch_override'] = None
+        assert guard_br_a != guard_br_b, f'CDSIG3 Q1 candidateBranch must change guardName: {guard_br_a} vs {guard_br_b}'
+        assert q1_br_not_meant == 1 and q1_br_cooled, f'CDSIG3 Q1 candidateBranch must announce change & restart cooldown: notMeant={q1_br_not_meant} cool={br_cool}'
+        print(f'ACCCDSIG Q1 BRANCH-ONLY: guardSame={guard_br_a == guard_br_b} notMeant={q1_br_not_meant} cooled={q1_br_cooled}', flush=True)
 
         # Wait for cooldown to finish (no race with timer), then change notice v1 -> v2 before pressing:
         # cooldown restarts, says "内容变了", and a click dispatched synchronously inside cooldown sends 0 publish requests.
@@ -1731,20 +1965,170 @@ with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_
         assert v2_click['ariaDisabled'] == 'true', f'button must be cooling when v2 arrives: {v2_click}'
         assert len(pub_reqs) == 0, f'cooling after notice change must not submit: {pub_reqs}'
 
-        # SHOWN_CHANGED rejection: switch back to v1, press once after cooldown -> kernel rejects with SHOWN_CHANGED
-        # and returns v2 -> confirmation stays open and shows v2 (not stale v1) with "内容变了".
+        # ACCCDSIG Q4: SHOWN_CHANGED 3 times in a row + SHOWN_MISSING 1 time -> check stays open, new notice, focus, role="alert", cooldown!
+        pub_state['mode'] = 'v1'
+        pub_state['v_seq'] = 1
+        page.get_by_role('button', name='重新核对').first.click()
+        expect(pub_pos).to_contain_text('docs/**')
+        q4_focus_log = []
+        for attempt_i in range(3):
+            pub_state['reject_code'] = 'SHOWN_CHANGED'
+            pub_state['reject_status'] = 409
+            pub_state['reject_err'] = f'职位限制第 {attempt_i + 1} 次更新'
+            confirm_sec.evaluate("""sec => {
+              window.__cdsigRejCool = null;
+              let sawCleared = !sec.querySelector('[data-testid="recovery-not-meant"]');
+              const obs = new MutationObserver(() => {
+                const nm = sec.querySelector('[data-testid="recovery-not-meant"]');
+                if (!nm) { sawCleared = true; return; }
+                if (!sawCleared) return;
+                const btn = sec.querySelector('[data-testid="recovery-confirm-submit"]');
+                if (!btn || !(nm.textContent || '').includes('内容变了')) return;
+                obs.disconnect();
+                window.__cdsigRejCool = btn.getAttribute('aria-disabled');
+              });
+              obs.observe(sec, { childList: true, subtree: true, characterData: true, attributes: true });
+              window.__cdsigRejObs = obs;
+            }""")
+            cancel_btn.focus()
+            press_agrees_key(page, confirm_btn, 'Enter')
+            expect(confirm_sec).to_be_visible()
+            expect(pub_pos).to_contain_text('只读')
+            expect(pub_not_meant).to_contain_text('要确认的内容变了')
+            rej_cool = page.evaluate("() => { window.__cdsigRejObs?.disconnect(); return window.__cdsigRejCool; }")
+            assert rej_cool == 'true', f'SHOWN_CHANGED #{attempt_i + 1} must restart cooldown: {rej_cool}'
+            q4_focus_log.append(page.evaluate('() => ({ tag: document.activeElement?.tagName, label: document.activeElement?.getAttribute("aria-label"), alerts: document.querySelectorAll("[role=alert]").length })'))
+        # SHOWN_MISSING 1 time
+        pub_state['reject_code'] = 'SHOWN_MISSING'
+        pub_state['reject_status'] = 409
+        pub_state['reject_err'] = '缺少 shown'
+        # Here what the button agrees to stays the same, only the words around it change, and those are read once a frame:
+        # the cooling may start a frame after the note is back. So it is held on to when it comes, not looked for at once.
+        confirm_sec.evaluate("""sec => {
+          window.__cdsigRejCool = null;
+          let sawCleared = !sec.querySelector('[data-testid="recovery-not-meant"]');
+          const obs = new MutationObserver(() => {
+            const nm = sec.querySelector('[data-testid="recovery-not-meant"]');
+            if (!nm) { sawCleared = true; return; }
+            if (!sawCleared) return;
+            const btn = sec.querySelector('[data-testid="recovery-confirm-submit"]');
+            if (!btn || btn.disabled || !(nm.textContent || '').includes('内容变了') || btn.getAttribute('aria-disabled') !== 'true') return;
+            obs.disconnect();
+            window.__cdsigRejCool = btn.getAttribute('aria-disabled');
+          });
+          obs.observe(sec, { childList: true, subtree: true, characterData: true, attributes: true });
+          window.__cdsigRejObs = obs;
+        }""")
+        cancel_btn.focus()
+        press_agrees_key(page, confirm_btn, 'Enter')
+        expect(confirm_sec).to_be_visible()
+        expect(pub_not_meant).to_contain_text('要确认的内容变了')
+        page.wait_for_function("() => window.__cdsigRejCool === 'true'")  # SHOWN_MISSING must restart the cooldown
+        q4_missing_alert = page.locator('[role="alert"]').first.inner_text()
+        print('ACCCDSIG Q4 REJECTIONS: ' + json.dumps({'focus3x': q4_focus_log, 'missingAlert': q4_missing_alert[:60]}, ensure_ascii=False), flush=True)
+
+        # ACCCDSIG Q4: General failure 500 and 409 (non-SHOWN) -> confirmation closes, top alert shows error
+        for st_code, err_code, err_msg in ((500, 'INTERNAL_ERROR', '模拟500内部故障'), (409, 'RECOVERY_CONFLICT', '模拟409一般冲突')):
+            pub_state['reject_code'] = err_code
+            pub_state['reject_status'] = st_code
+            pub_state['reject_err'] = err_msg
+            press_agrees(page, confirm_btn)
+            expect(confirm_sec).to_have_count(0)
+            top_alert = page.locator('[role="alert"]').first
+            expect(top_alert).to_be_visible()
+            # Measure contrast of error banner in light & dark for Q7
+            if st_code == 500:
+                for theme in ('light', 'dark'):
+                    page.evaluate("""t => { const d = document.documentElement; d.dataset.theme = t; d.classList.toggle('dark', t === 'dark'); }""", theme)
+                    still()
+                    cr_err = top_alert.evaluate(CONTRAST_WITH_BORDER)
+                    print(f'ACCCDSIG Q7 ERROR-BANNER {theme}: {cr_err}', flush=True)
+                page.evaluate("() => { const d = document.documentElement; d.dataset.theme = 'light'; d.classList.remove('dark'); }")
+                still()
+            # Re-open confirmation for next step
+            wb_open_btn.click()
+            expect(confirm_sec).to_be_visible()
+            confirm_btn = confirm_sec.get_by_test_id('recovery-confirm-submit')
+            cancel_btn = confirm_sec.get_by_role('button', name='取消', exact=True)
+            pub_not_meant = confirm_sec.get_by_test_id('recovery-not-meant')
+        print('ACCCDSIG Q4 GENERAL-FAIL: 500 and 409 closed confirmation and showed top alert', flush=True)
+
+        # ACCCDSIG Q3: 有 -> 无 -> 有 (back to identical v1)
+        pub_state['mode'] = 'v1'
+        pub_state['v_seq'] = 1
+        page.get_by_role('button', name='重新核对').first.click()
+        expect(pub_pos).to_contain_text('docs/**')
+        wait_press_ready(page, confirm_btn)
+        pub_state['mode'] = 'none'
+        page.get_by_role('button', name='重新核对').first.click()
+        expect(pub_pos).to_have_count(0)
+        expect(confirm_sec).to_be_visible()
+        expect(pub_not_meant).to_contain_text('内容变了')
+        wait_press_ready(page, confirm_btn)
+        confirm_sec.evaluate("""sec => {
+          window.__cdsigBackV1Cool = null;
+          const obs = new MutationObserver(() => {
+            const pos = sec.querySelector('[data-testid="position-notice"]');
+            const btn = sec.querySelector('[data-testid="recovery-confirm-submit"]');
+            if (!pos || !btn || !(pos.textContent || '').includes('docs/**')) return;
+            obs.disconnect();
+            window.__cdsigBackV1Cool = btn.getAttribute('aria-disabled');
+          });
+          obs.observe(sec, { childList: true, subtree: true, characterData: true, attributes: true });
+          window.__cdsigBackV1Obs = obs;
+        }""")
         pub_state['mode'] = 'v1'
         page.get_by_role('button', name='重新核对').first.click()
         expect(pub_pos).to_contain_text('docs/**')
-        pub_state['reject_once'] = True
-        press_agrees(page, confirm_btn)
-        expect(pub_pos).to_contain_text('只读')
         expect(confirm_sec).to_be_visible()
-        expect(pub_not_meant).to_contain_text('内容变了')
-        assert len(pub_reqs) == 1, f'expected 1 rejected publish attempt, got {len(pub_reqs)}'
+        expect(pub_not_meant).to_contain_text('要确认的内容变了')
+        back_v1_cool = page.evaluate("() => { window.__cdsigBackV1Obs?.disconnect(); return window.__cdsigBackV1Cool; }")
+        assert back_v1_cool == 'true', f'Q3 HAS->NONE->HAS must restart cooldown: {back_v1_cool}'
+        print('ACCCDSIG Q3 HAS->NONE->HAS: returned to v1, restarted cooldown & announced change', flush=True)
 
-        # Notice disappears (v2 -> none): confirmation stays open & guarded (guardedEver=true),
+        # ACCCDSIG Q3: revision changed while open (1 -> 2) -> RecoveryCard remounts, confirmation closes
+        pub_state['rev_override'] = 2
+        page.get_by_role('button', name='重新核对').first.click()
+        expect(confirm_sec).to_have_count(0)
+        pub_state['rev_override'] = None
+        page.get_by_role('button', name='重新核对').first.click()
+        expect(wb_open_btn).to_be_visible()
+        print('ACCCDSIG Q3 REV-CHANGE: confirmation closed cleanly on revision change', flush=True)
+
+        # ACCCDSIG Q3: publish disappears from actions -> confirmation closes; when publish returns on same revision, MUST NOT ghost-reopen!
+        wb_open_btn.click()
+        expect(confirm_sec).to_be_visible()
+        pub_state['drop_publish'] = True
+        page.get_by_role('button', name='重新核对').first.click()
+        expect(confirm_sec).to_have_count(0)
+        pub_state['drop_publish'] = False
+        page.get_by_role('button', name='重新核对').first.click()
+        expect(page.get_by_role('button', name='重新核对').first).to_be_enabled()
+        ghost_reopened = confirm_sec.count() > 0
+        print(f'ACCCDSIG Q3 PUBLISH-GONE: closedWhenRemoved=True ghostReopenedWhenReturned={ghost_reopened}', flush=True)
+        assert not ghost_reopened, 'CDSIG3 Q3 PUBLISH-GONE: confirmation must NOT ghost-reopen when publish returns'
+        expect(wb_open_btn).to_be_visible()
+
+        # ACCCDSIG Q3: Two recovery cards in same session, both open simultaneously
+        pub_state['extra_card'] = True
+        page.get_by_role('button', name='重新核对').first.click()
+        expect(page.get_by_role('button', name='写回文件夹', exact=True)).to_have_count(2)
+        page.get_by_role('button', name='写回文件夹', exact=True).nth(0).click()
+        page.get_by_role('button', name='写回文件夹', exact=True).nth(0).click()
+        expect(page.locator('section[aria-label="确认写回"]')).to_have_count(2)
+        two_guards = page.locator('[data-testid="recovery-confirm-submit"]').evaluate_all('els => els.map(e => e.getAttribute("data-agrees-to"))')
+        assert len(two_guards) == 2 and two_guards[0] != two_guards[1], f'two cards must have distinct guardNames: {two_guards}'
+        pub_state['extra_card'] = False
+        page.get_by_role('button', name='重新核对').first.click()
+        expect(page.locator('section[aria-label="确认写回"]')).to_have_count(1)
+        print('ACCCDSIG Q3 TWO-CARDS: both confirmation panels open simultaneously with distinct guardNames', flush=True)
+
+        # Notice disappears (v1 -> none): confirmation stays open & guarded (guardedEver=true),
         # PositionNotice disappears, cooldown restarts, says "内容变了".
+        confirm_sec = page.locator('section[aria-label="确认写回"]')
+        confirm_btn = confirm_sec.get_by_test_id('recovery-confirm-submit')
+        cancel_btn = confirm_sec.get_by_role('button', name='取消', exact=True)
+        pub_not_meant = confirm_sec.get_by_test_id('recovery-not-meant')
         pub_state['mode'] = 'none'
         page.get_by_role('button', name='重新核对').first.click()
         expect(pub_pos).to_have_count(0)
@@ -1753,11 +2137,45 @@ with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_
         guard_none = confirm_btn.get_attribute('data-agrees-to')
         assert guard_none and 'pub0' in guard_none, guard_none
 
+        # ACCCDSIG Q5: observe confirm/cancel button widths during 「正在提交…」
+        page.evaluate("""() => {
+          window.__rpSubmitMeasure = null;
+          const sec = document.querySelector('section[aria-label="确认写回"]');
+          const sub = sec?.querySelector('[data-testid="recovery-confirm-submit"]');
+          const can = [...(sec?.querySelectorAll('button') || [])].find(b => b.textContent === '取消');
+          if (!sub || !can) return;
+          const beforeSub = sub.getBoundingClientRect();
+          const beforeSubOw = sub.offsetWidth;
+          const beforeCan = can.getBoundingClientRect();
+          const obs = new MutationObserver(() => {
+            if ((sub.textContent || '').includes('正在提交')) {
+              const duringSub = sub.getBoundingClientRect();
+              const duringSubOw = sub.offsetWidth;
+              const duringCan = can.getBoundingClientRect();
+              window.__rpSubmitMeasure = {
+                beforeSub: { x: beforeSub.x, y: beforeSub.y, w: beforeSub.width, ow: beforeSubOw, h: beforeSub.height },
+                duringSub: { x: duringSub.x, y: duringSub.y, w: duringSub.width, ow: duringSubOw, h: duringSub.height },
+                beforeCan: { x: beforeCan.x, y: beforeCan.y, w: beforeCan.width, h: beforeCan.height },
+                duringCan: { x: duringCan.x, y: duringCan.y, w: duringCan.width, h: duringCan.height },
+              };
+              obs.disconnect();
+            }
+          });
+          obs.observe(sub, { childList: true, subtree: true, characterData: true });
+        }""")
+
         # Keyboard walk (Tab from Cancel to confirm button + Enter after cooldown): succeeds in 1 press and real kernel writes to disk.
+        reqs_before_final = len(pub_reqs)
         cancel_btn.focus()
         press_agrees_key(page, confirm_btn, 'Enter')
         confirm_sec.wait_for(state='detached')
-        assert len(pub_reqs) == 2, f'expected 2 total publish requests (1 rejected + 1 real), got {len(pub_reqs)}'
+        rp_sub_measure = page.evaluate('() => window.__rpSubmitMeasure')
+        print('ACCCDSIG RP-SUBMIT-WIDTH: ' + json.dumps(rp_sub_measure, ensure_ascii=False), flush=True)
+        assert rp_sub_measure, 'expected to observe RecoveryPanel submitting state width'
+        rp_sub_dw = abs(rp_sub_measure['duringSub']['ow'] - rp_sub_measure['beforeSub']['ow'])
+        rp_can_dx = abs(rp_sub_measure['duringCan']['x'] - rp_sub_measure['beforeCan']['x'])
+        assert rp_sub_dw <= 0.5 and rp_can_dx <= 0.5, f'RecoveryPanel submit shifted buttons: {rp_sub_measure}'
+        assert len(pub_reqs) == reqs_before_final + 1, f'expected 1 final real publish request, got {len(pub_reqs) - reqs_before_final}'
         assert (small / '说明.txt').read_bytes() == 'member-writeback-cdsig\n'.encode('utf-8'), (
             f'unexpected disk content: {(small / "说明.txt").read_bytes()!r}'
         )

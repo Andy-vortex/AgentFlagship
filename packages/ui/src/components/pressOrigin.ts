@@ -518,9 +518,9 @@ export function whyNot(why: NotMeant, not: string, what: string, button: string,
     focus: `焦点不是用 Tab 键移到「${button}」上的，这一下不算。看清${what}，按 Tab 移过去再按。`,
     away: `这个窗口刚刚才回到前面，这一下不算。请再看一眼${what}，动一下指针，再点「${button}」。`,
     'away-key': `这个窗口刚刚才回到前面，这一下不算。请再看一眼${what}，然后按 Tab 移到「${button}」上重新按。`,
-    unread: `先看一眼${verbs.target}${what}，这一下不算。滚动到${what}的开头看过，再点「${button}」（键盘：按上箭头滚过去看，再按 Tab 回到按钮上，停一下再按）。`,
+    unread: `先看一眼${what.startsWith('要') ? what : `${verbs.target}${what}`}，这一下不算。滚动到${what}的开头看过，再点「${button}」（键盘：按上箭头滚过去看，再按 Tab 回到按钮上，停一下再按）。`,
     'not-all-seen': `还有没看过的${what}，第一下不算。可以先滚动去看完；不看完也要${verbs.still}，就停一下再点「${button}」（键盘：按 Tab 回到这个按钮上，停一下再按）。`,
-    changed: `${what}的内容变了，刚才那一下作废。请重新看过${what}，再点「${button}」。`,
+    changed: `${what.endsWith('内容') ? what : `${what}的内容`}变了，刚才那一下作废。请重新看过${what}，再点「${button}」。`,
   };
   return `${not}：${said[why]}`;
 }

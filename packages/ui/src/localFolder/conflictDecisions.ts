@@ -19,24 +19,41 @@ export interface ConflictConfirmSignature {
 }
 
 /**
+ * Canonical, order-independent, value-based normalization for `preview.positionNotice`.
+ * Trims leading/trailing whitespace on `reason` (preserving internal whitespace),
+ * sorts each notice's `files`, and sorts notices deterministically so both signing
+ * and rendering (`PositionNotice.tsx`) use the exact same canonical order and text.
+ */
+export function normalizePositionNotices(
+  notices: readonly PositionNoticeEntry[] | undefined,
+): PositionNoticeEntry[] {
+  if (!notices?.length) return [];
+  return notices
+    .map((n) => ({
+      taskId: n.taskId,
+      reason: n.reason.trim(),
+      files: [...n.files].sort(),
+    }))
+    .sort((a, b) => {
+      if (a.taskId !== b.taskId) return a.taskId < b.taskId ? -1 : 1;
+      if (a.reason !== b.reason) return a.reason < b.reason ? -1 : 1;
+      const af = JSON.stringify(a.files);
+      const bf = JSON.stringify(b.files);
+      return af < bf ? -1 : af > bf ? 1 : 0;
+    });
+}
+
+/**
  * Canonical, order-independent, value-based signature for `preview.positionNotice`.
  * Returns the same string for `undefined` and `[]`, and for distinct object references
- * carrying the same content (taskId, reason, and sorted file list).
+ * carrying the same content (taskId, trimmed reason, and sorted file list).
  */
 export function positionNoticeSignature(
   notices: readonly PositionNoticeEntry[] | undefined,
 ): string {
-  if (!notices?.length) return '[]';
-  const normalized = notices
-    .map((n) => [n.taskId, n.reason, [...n.files].sort()] as const)
-    .sort((a, b) => {
-      if (a[0] !== b[0]) return a[0] < b[0] ? -1 : 1;
-      if (a[1] !== b[1]) return a[1] < b[1] ? -1 : 1;
-      const af = JSON.stringify(a[2]);
-      const bf = JSON.stringify(b[2]);
-      return af < bf ? -1 : af > bf ? 1 : 0;
-    });
-  return JSON.stringify(normalized);
+  const normalized = normalizePositionNotices(notices);
+  if (!normalized.length) return '[]';
+  return JSON.stringify(normalized.map((n) => [n.taskId, n.reason, n.files] as const));
 }
 
 /**
@@ -54,11 +71,11 @@ export function conflictConfirmSignature(args: {
 }): ConflictConfirmSignature {
   const noticeKey = positionNoticeSignature(args.positionNotice);
   const shownKey = args.shown ?? '';
-  const unfinishedKey = args.unfinishedNote ?? '';
+  const unfinishedKey = (args.unfinishedNote ?? '').trim();
   const shows = JSON.stringify([
     args.runId,
     args.revision,
-    args.summaryLine,
+    args.summaryLine.trim(),
     args.decisionsKey,
     shownKey,
     noticeKey,
@@ -76,6 +93,10 @@ export function recoveryConfirmSignature(args: {
   runId: string;
   revision: number;
   expectedSha: string;
+  targetKind?: RecoveryPreview['targetKind'];
+  goal?: string;
+  workspace?: string;
+  candidateBranch?: string;
   agentId?: string;
   shown: string | undefined;
   positionNotice: readonly PositionNoticeEntry[] | undefined;
@@ -84,18 +105,26 @@ export function recoveryConfirmSignature(args: {
   const noticeKey = args.action === 'publish' ? positionNoticeSignature(args.positionNotice) : '[]';
   const shownKey = args.shown ?? '';
   const agentKey = args.agentId ?? '';
-  const unfinishedKey = args.unfinishedNote ?? '';
+  const unfinishedKey = (args.unfinishedNote ?? '').trim();
+  const targetKindKey = args.targetKind ?? '';
+  const goalKey = (args.goal ?? '').trim();
+  const workspaceKey = (args.workspace ?? '').trim();
+  const branchKey = (args.candidateBranch ?? '').trim();
   const shows = JSON.stringify([
     args.action,
     args.runId,
     args.revision,
     args.expectedSha,
+    targetKindKey,
+    goalKey,
+    workspaceKey,
+    branchKey,
     agentKey,
     shownKey,
     noticeKey,
     unfinishedKey,
   ]);
-  const guardName = `recovery-confirm ${args.action} ${args.runId} ${args.revision} ${agentKey} ${shownKey} ${noticeKey} ${unfinishedKey}`;
+  const guardName = `recovery-confirm ${args.action} ${args.runId} ${args.revision} ${args.expectedSha} ${targetKindKey} ${JSON.stringify([goalKey, workspaceKey, branchKey])} ${agentKey} ${shownKey} ${noticeKey} ${unfinishedKey}`;
   return { shows, guardName };
 }
 

@@ -33,7 +33,7 @@ import tempfile
 import time
 from pathlib import Path
 from playwright.sync_api import expect, sync_playwright
-from browser_session import STOP_ON_STDIN, connect, press_agrees, still, stop_fixture
+from browser_session import STOP_ON_STDIN, connect, press_agrees, still, stop_fixture, wait_press_ready
 
 root = Path(__file__).resolve().parents[1]
 out = Path(sys.argv[1]).resolve()
@@ -721,6 +721,23 @@ with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_
         guard_before = submit_btn.get_attribute('data-agrees-to')
         assert guard_before and 'pos1' in guard_before, f'unexpected guard_before: {guard_before}'
 
+        # ACCCDSIG Q9: user's own row edit must NOT shout "内容变了", but MUST restart cooldown because summary changed.
+        wait_press_ready(page, submit_btn)
+        expect(submit_btn).not_to_have_attribute('aria-disabled', 'true')
+        row_a.get_by_test_id('conflict-keep-mine-btn').click()
+        expect(decide.get_by_test_id('conflict-not-meant')).to_have_count(0)
+        guard_self_edit = submit_btn.get_attribute('data-agrees-to')
+        assert guard_self_edit and guard_self_edit != guard_before, 'user row edit must update guardName'
+        expect(submit_btn).to_have_attribute('aria-disabled', 'true')
+        row_a.get_by_test_id('conflict-use-member-btn').click()
+        expect(decide.get_by_test_id('conflict-not-meant')).to_have_count(0)
+        wait_press_ready(page, submit_btn)
+
+        # ACCCDSIG Q5: measure button bboxes before/after conflict-not-meant appears at 1280px.
+        cancel_btn_k = decide.get_by_test_id('conflict-cancel-btn')
+        c_box_k_before = cancel_btn_k.bounding_box()
+        s_box_k_before = submit_btn.bounding_box()
+
         # Position changes while panel is open -> refresh recoveries to deliver v2 notice + shown.
         # Guard must restart cooldown, tell user "内容变了" with an icon, and send 0 overwrite requests.
         pos_state['version'] = 2
@@ -732,16 +749,62 @@ with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_
         expect(not_meant).to_contain_text('内容变了')
         expect(not_meant).to_contain_text('作废')
         assert not_meant.locator('svg').count() >= 1, 'conflict-not-meant must render a shape icon'
+        c_box_k_after = cancel_btn_k.bounding_box()
+        s_box_k_after = submit_btn.bounding_box()
+        assert c_box_k_before and c_box_k_after and s_box_k_before and s_box_k_after
+        k_cancel_dx = abs(c_box_k_after['x'] - c_box_k_before['x'])
+        k_cancel_dy = abs(c_box_k_after['y'] - c_box_k_before['y'])
+        k_submit_dx = abs(s_box_k_after['x'] - s_box_k_before['x'])
+        k_submit_dy = abs(s_box_k_after['y'] - s_box_k_before['y'])
+        print(f'ACCCDSIG CD-SHIFT-1280: cancel=({k_cancel_dx:.2f},{k_cancel_dy:.2f}) submit=({k_submit_dx:.2f},{k_submit_dy:.2f})', flush=True)
+        assert max(k_cancel_dx, k_cancel_dy, k_submit_dx, k_submit_dy) <= 0.5, (
+            f'ConflictDecide buttons shifted on not-meant: cancel={c_box_k_before}->{c_box_k_after}, submit={s_box_k_before}->{s_box_k_after}'
+        )
+        # Capture ACCCDSIG shots of ConflictDecide with positionNotice + not-meant visible
+        take_trio(page, decide, 'acccdsig-conflict-not-meant')
+
         guard_after = submit_btn.get_attribute('data-agrees-to')
         assert guard_after and guard_after != guard_before and 'pos2' in guard_after, (
             f'guardName must change on positionNotice/shown update: before={guard_before}, after={guard_after}'
         )
         assert len(k_overwrite_reqs) == 0, f'position change must not trigger overwrite: {k_overwrite_reqs}'
 
+        # ACCCDSIG Q5: observe confirm/cancel button widths & positions during 「正在提交…」 frame.
+        page.evaluate("""() => {
+          window.__cdSubmitMeasure = null;
+          const sub = document.querySelector('[data-testid="conflict-confirm-submit"]');
+          const can = document.querySelector('[data-testid="conflict-cancel-btn"]');
+          if (!sub || !can) return;
+          const beforeSub = sub.getBoundingClientRect();
+          const beforeSubOw = sub.offsetWidth;
+          const beforeCan = can.getBoundingClientRect();
+          const obs = new MutationObserver(() => {
+            if ((sub.textContent || '').includes('正在提交')) {
+              const duringSub = sub.getBoundingClientRect();
+              const duringSubOw = sub.offsetWidth;
+              const duringCan = can.getBoundingClientRect();
+              window.__cdSubmitMeasure = {
+                beforeSub: { x: beforeSub.x, y: beforeSub.y, w: beforeSub.width, ow: beforeSubOw, h: beforeSub.height },
+                duringSub: { x: duringSub.x, y: duringSub.y, w: duringSub.width, ow: duringSubOw, h: duringSub.height },
+                beforeCan: { x: beforeCan.x, y: beforeCan.y, w: beforeCan.width, h: beforeCan.height },
+                duringCan: { x: duringCan.x, y: duringCan.y, w: duringCan.width, h: duringCan.height },
+              };
+              obs.disconnect();
+            }
+          });
+          obs.observe(sub, { childList: true, subtree: true, characterData: true });
+        }""")
+
         # First press after cooldown expires with unchanged v2 content -> succeeds directly in 1 press
         # (no false "还有没看过的…第一下不算" prompt when everything is visible).
         press_agrees(page, submit_btn)
         decide.wait_for(state='detached')
+        cd_sub_measure = page.evaluate('() => window.__cdSubmitMeasure')
+        print('ACCCDSIG CD-SUBMIT-WIDTH: ' + json.dumps(cd_sub_measure, ensure_ascii=False), flush=True)
+        assert cd_sub_measure, 'expected to observe ConflictDecide submitting state width'
+        cd_sub_dw = abs(cd_sub_measure['duringSub']['ow'] - cd_sub_measure['beforeSub']['ow'])
+        cd_can_dx = abs(cd_sub_measure['duringCan']['x'] - cd_sub_measure['beforeCan']['x'])
+        assert cd_sub_dw <= 0.5 and cd_can_dx <= 0.5, f'ConflictDecide submit shifted buttons: {cd_sub_measure}'
         assert len(k_overwrite_reqs) == 1, f'expected exactly 1 overwrite request, got {len(k_overwrite_reqs)}'
         assert (work_dir / 'A.txt').read_bytes() == b'member-AK\n'
         assert (work_dir / 'B.txt').read_bytes() == b'user-BK\n'
@@ -811,7 +874,13 @@ with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_
         decide.get_by_test_id('conflict-keep-all-mine').click()
         expect(decide.get_by_test_id('conflict-progress-count')).to_contain_text('共 60 个，已决定 60 个')
         expect(decide.get_by_test_id('conflict-confirm-submit')).to_be_enabled()
-        print('PASS H: 60 conflict files scroll cleanly with confirm bar in viewport; keep-all-mine decides all 60', flush=True)
+        # ACCCDSIG Q9: 60-row scroll to bottom and back to top -> "还有没看过的" never appears.
+        list_el.evaluate('e => { e.scrollTop = e.scrollHeight; }')
+        still(page, '[data-testid="conflict-decide"]')
+        list_el.evaluate('e => { e.scrollTop = 0; }')
+        still(page, '[data-testid="conflict-decide"]')
+        assert '还有没看过' not in decide.inner_text(), 'ConflictDecide must not falsely say 还有没看过'
+        print('PASS H: 60 conflict files scroll cleanly with confirm bar in viewport; keep-all-mine decides all 60; no false unread prompt', flush=True)
 
         # Route J: Narrow viewport 960x640 -> two columns do not overlap; long path does not overflow
         page.set_viewport_size({'width': 960, 'height': 640})

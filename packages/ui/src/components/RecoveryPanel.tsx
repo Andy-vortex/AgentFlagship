@@ -150,12 +150,29 @@ export function RecoveryConfirmation({ preview, action, agentId, onCancel, disab
         runId: preview.runId,
         revision: preview.revision,
         expectedSha: preview.expectedSha,
+        targetKind: preview.targetKind,
+        goal: preview.goal,
+        workspace: preview.workspace,
+        candidateBranch: preview.candidateBranch,
         agentId,
         shown,
         positionNotice: preview.positionNotice,
         unfinishedNote: publishUnfinished,
       }),
-    [action, preview.runId, preview.revision, preview.expectedSha, agentId, shown, preview.positionNotice, publishUnfinished],
+    [
+      action,
+      preview.runId,
+      preview.revision,
+      preview.expectedSha,
+      preview.targetKind,
+      preview.goal,
+      preview.workspace,
+      preview.candidateBranch,
+      agentId,
+      shown,
+      preview.positionNotice,
+      publishUnfinished,
+    ],
   );
   const [seenShows, setSeenShows] = useState(shows);
   if (seenShows !== shows) {
@@ -177,6 +194,8 @@ export function RecoveryConfirmation({ preview, action, agentId, onCancel, disab
     return <ConflictDecide preview={preview} disabled={disabled} onClose={onCancel} unfinishedNote={preview.unfinished} />;
   }
   const confirmLabel = actionText(preview, action, true);
+  // What is drawn is what is signed: pressOrigin.ts reads the words on the page, blanks around them too.
+  const drawn = (text: string) => (guarded ? text.trim() : text);
   const notDone = action === 'publish' ? (preview.targetKind === 'localFolder' ? '没有写回' : '没有合入') : '没有提交';
   const scene: WhyNotScene = action === 'publish' && preview.targetKind === 'localFolder' ? 'overwrite' : 'allow';
   const submitGuarded = async () => {
@@ -215,9 +234,9 @@ export function RecoveryConfirmation({ preview, action, agentId, onCancel, disab
       {...(guarded ? { 'data-focus-place': '', ...oneClickPerBurst } : {})}
       className="rounded-lg bg-ao-subtle p-3 space-y-2"
     >
-      <strong className="text-ao-primary">{actionText(preview, action)} · {preview.goal}</strong>
-      <div>工作区 <code>{preview.workspace}</code></div>
-      {preview.expectedSha && <div>{preview.candidateBranch || '核对基线'} · <code>{preview.expectedSha}</code></div>}
+      <strong className="text-ao-primary">{actionText(preview, action)} · {drawn(preview.goal)}</strong>
+      <div>工作区 <code>{drawn(preview.workspace)}</code></div>
+      {preview.expectedSha && <div>{drawn(preview.candidateBranch ?? '') || '核对基线'} · <code>{preview.expectedSha}</code></div>}
       {action === 'prepare' && <p>在临时副本运行 npm ci --offline --ignore-scripts，再执行已授权的项目脚本并请求主控复核（可能计费）。副本不是沙箱。不会召回工作成员或自动合入。</p>}
       {action === 'resume' && (
         <>
@@ -249,7 +268,7 @@ export function RecoveryConfirmation({ preview, action, agentId, onCancel, disab
       {action === 'publish' && preview.targetKind === 'localFolder' && <p>把成员改好的内容写进你的文件夹。你也改过的文件不会被覆盖，遇到就停下来告诉你；写回以后可以撤销。</p>}
       {action === 'publish' && preview.targetKind !== 'localFolder' && <p>仅将上述已验收的候选提交合入原目标分支。若目标已变化，将停止合入。</p>}
       {action === 'publish' && <PositionNotice notices={preview.positionNotice} />}
-      {publishUnfinished && <p data-testid="unfinished" className="whitespace-pre-line font-medium text-ao-primary">{publishUnfinished}</p>}
+      {publishUnfinished && <p data-testid="unfinished" className="whitespace-pre-line font-medium text-ao-primary">{drawn(publishUnfinished)}</p>}
       {action === 'end' && <p>保留现有提交和工作树，结束此批次。结束后无法继续剩余任务。{preview.writeBack?.state === 'unfinished' && !preview.writeBack.unconfirmed && '写到一半的文件，会先把内容恢复成写回之前的。'}</p>}
       {action === 'reassign' && target && member && (
         <p>
@@ -275,7 +294,15 @@ export function RecoveryConfirmation({ preview, action, agentId, onCancel, disab
                 (why) => setNotTaken(why),
               )}
             >
-              {submitting ? '正在提交…' : confirmLabel}
+              <span
+                data-submitting-room="正在提交…"
+                className="inline-grid items-center justify-items-center whitespace-nowrap [&>*]:[grid-area:1/1] before:[grid-area:1/1] before:invisible before:content-[attr(data-submitting-room)]"
+              >
+                <span className={submitting ? 'invisible' : undefined} aria-hidden={submitting || undefined}>
+                  {confirmLabel}
+                </span>
+                {submitting && <span>正在提交…</span>}
+              </span>
             </button>
             <span data-seen-count="" className="w-full flex justify-end text-ao-caption text-ao-secondary order-last">
               <GuardLabel label="" cooling={showCooling} />
@@ -294,13 +321,13 @@ export function RecoveryConfirmation({ preview, action, agentId, onCancel, disab
       </div>
       {guarded && (
         <div
-          data-room={longestWhyNot(notDone, '确认内容', confirmLabel, scene)}
+          data-room={longestWhyNot(notDone, '要确认的内容', confirmLabel, scene)}
           className="grid text-ao-caption [&>*]:[grid-area:1/1] before:[grid-area:1/1] before:invisible before:pl-5 before:content-[attr(data-room)]"
         >
           {notTaken && (
             <p role="alert" data-testid="recovery-not-meant" className="flex items-start gap-1.5 text-red-700 dark:text-red-300">
               <TriangleAlert className="w-3.5 h-3.5 shrink-0 mt-0.5" aria-hidden="true" />
-              <span className="min-w-0 flex-1">{whyNot(notTaken, notDone, '确认内容', confirmLabel, scene)}</span>
+              <span className="min-w-0 flex-1">{whyNot(notTaken, notDone, '要确认的内容', confirmLabel, scene)}</span>
             </p>
           )}
         </div>
@@ -327,7 +354,17 @@ export function RecoveryCard({ preview }: { preview: RecoveryPreview }) {
     decision.preview.runId === preview.runId &&
     preview.actions.includes('publish') &&
     (publishGuarded || Boolean(decision.preview.positionNotice?.length) || Boolean(preview.positionNotice?.length));
-  if (keepPublishOpen && !publishGuarded) setPublishGuarded(true);
+  // Only these two are kept open across a new preview, so only they could come back by themselves: once closed, they are
+  // forgotten, and take a new click. The others hang on this very preview object, which never comes back.
+  const closedByItself =
+    (decision?.action === 'publish' && !keepPublishOpen && !(decision.preview === preview && preview.actions.includes('publish'))) ||
+    (decision?.action === 'overwrite' && !(decision.preview.runId === preview.runId && preview.actions.includes('overwrite')));
+  if (closedByItself) {
+    setDecision(null);
+    if (publishGuarded) setPublishGuarded(false);
+  } else if (keepPublishOpen && !publishGuarded) {
+    setPublishGuarded(true);
+  }
   const closeDecision = () => {
     setDecision(null);
     setPublishGuarded(false);
