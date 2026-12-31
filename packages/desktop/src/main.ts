@@ -12,6 +12,11 @@ import {
   type MenuItemConstructorOptions,
 } from 'electron';
 import { KernelProcessManager, type KernelStartResult } from './kernel-manager';
+import {
+  KernelBootRunner,
+  buildKernelRecoveryDialog,
+  resolveKernelRecoveryAction,
+} from './boot-failure';
 import { KernelRestarter, MANUAL_RETRY_REASON, type KernelRestartStatus } from './kernel-restart';
 import { isExternalWebUrl, isMainWindowSender, mainWindowIpc } from './ipc-sender';
 import { appendDesktopLog, getDesktopLogDir, type DesktopLogLevel } from './logger';
@@ -132,35 +137,56 @@ async function askAfterGivingUp(message: string): Promise<void> {
   }
 }
 
+async function openDesktopLogDir(dir: string = getDesktopLogDir()): Promise<string> {
+  fs.mkdirSync(dir, { recursive: true });
+  return await shell.openPath(dir);
+}
+
+const bootRunner = new KernelBootRunner<KernelStartResult>({
+  startKernel: () => kernelManager.start({ preferredPort: 3001 }),
+  stopStarted: () => kernelManager.stop(),
+  onStarted: (kernel) => {
+    targetUrl = kernel.baseUrl;
+    logMain('INFO', 'BOOT', `AgentFlagship 主窗口加载地址: ${targetUrl}`, {
+      packaged: app.isPackaged,
+      managedKernel: kernel.managed,
+    });
+    mainWindow = createMainWindow(targetUrl);
+  },
+  showDialog: (options) => dialog.showMessageBox(options),
+  getLogDir: () => getDesktopLogDir(),
+  openLogDir: (dir) => openDesktopLogDir(dir),
+  quit: () => app.quit(),
+  isQuitting: () => isQuitting,
+  log: logMain,
+});
+
 async function showGiveUpDialog(message: string, signal: AbortSignal): Promise<void> {
   for (;;) {
     if (signal.aborted) return;
-    const options = {
-      signal,
-      type: 'error' as const,
+    const { options, actions } = buildKernelRecoveryDialog({
       title: 'AgentFlagship 后台服务已停止',
       message: '后台服务多次意外停止',
       detail: message,
-      buttons: ['重试', '打开日志目录', '退出 AgentFlagship', '稍后'],
-      defaultId: 0,
-      cancelId: 3,
-      noLink: true,
-    };
+      retryLabel: '重试',
+      quitLabel: '退出 AgentFlagship',
+      allowLater: true,
+      signal,
+    });
     const owner = mainWindow && !mainWindow.isDestroyed() ? mainWindow : undefined;
     const { response } = owner ? await dialog.showMessageBox(owner, options) : await dialog.showMessageBox(options);
     if (isQuitting || signal.aborted) return;
-    if (response === 0) {
+    const action = resolveKernelRecoveryAction(response, actions, options.cancelId);
+    if (action === 'retry') {
       requestKernelRetry('弹框');
       return;
     }
-    if (response === 2) {
+    if (action === 'quit') {
       app.quit();
       return;
     }
-    if (response !== 1) return;
-    const logDir = getDesktopLogDir();
-    fs.mkdirSync(logDir, { recursive: true });
-    await shell.openPath(logDir);
+    if (action !== 'open-logs') return;
+    await openDesktopLogDir();
   }
 }
 
@@ -442,7 +468,8 @@ if (!gotLock) {
     if (mainWindow && !mainWindow.isDestroyed()) {
       if (mainWindow.isMinimized()) mainWindow.restore();
       mainWindow.focus();
-    } else if (targetUrl) {
+    } else if (targetUrl && !isQuitting) {
+      // 启动失败且主窗口尚未建立时 targetUrl 为空，不报错也不另开一套启动流程。
       mainWindow = createMainWindow(targetUrl);
     }
   });
@@ -453,20 +480,7 @@ if (!gotLock) {
     registerIpcHandlers();
     buildApplicationMenu();
 
-    try {
-      const kernel = await kernelManager.start({ preferredPort: 3001 });
-      targetUrl = kernel.baseUrl;
-      logMain('INFO', 'BOOT', `AgentFlagship 主窗口加载地址: ${targetUrl}`, {
-        packaged: app.isPackaged,
-        managedKernel: kernel.managed,
-      });
-      mainWindow = createMainWindow(targetUrl);
-    } catch (err) {
-      logMain('ERROR', 'BOOT', 'AgentFlagship 启动失败', err);
-      const msg = err instanceof Error ? err.message : String(err);
-      dialog.showErrorBox('AgentFlagship 启动失败', `无法启动本地调度内核：\n\n${msg}`);
-      app.quit();
-    }
+    await bootRunner.start();
   }).catch(err => {
     logMain('ERROR', 'BOOT', '桌面初始化异常', err);
     app.quit();
@@ -488,6 +502,9 @@ if (!gotLock) {
     if (isQuitting) return;
     isQuitting = true;
     e.preventDefault();
+    bootRunner.cancel();
+    giveUpDialog?.abort();
+    giveUpDialog = null;
     kernelRestarter.stop();
     void kernelManager.stop().finally(() => {
       app.exit(0);
