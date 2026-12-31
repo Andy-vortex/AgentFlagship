@@ -24,6 +24,7 @@ import base64
 import json
 import re
 
+from browser_session import press_agrees
 from held_key_checks import Keyboard
 from playwright.sync_api import expect
 
@@ -310,8 +311,8 @@ def check_held_forms(browser, start, out):
 
             def delete_skill():
                 page.get_by_role('button', name='禁用技能 规范').first.locator('xpath=..').click(position={'x': 10, 'y': 10})
-                button = page.get_by_role('button', name='删除技能')
-                button.click()
+                button = page.get_by_role('button', name=re.compile('删除技能'))
+                press_agrees(page, button)
                 return button
             check_refusal(page, 'skill-delete', '**/api/skills/*', delete_skill, shots(page))
 
