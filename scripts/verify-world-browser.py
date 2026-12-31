@@ -1280,6 +1280,208 @@ def check_shop_by_keyboard(browser, url, tmp, out):
         page.close()
 
 
+def check_world_idle_60s(browser, url, tmp, out):
+    """T1: leave the 3D office completely untouched for 60 seconds and verify observable scene state
+    (gestures log, member/pet screen positions, bubbles/moods) genuinely changes over that real 60 s span."""
+    page = browser.new_page(viewport={'width': 1440, 'height': 900}, locale='zh-CN')
+    page.set_default_timeout(15000)
+    errors = []
+    page.on('pageerror', lambda e: errors.append(format_page_error(e)))
+    page.add_init_script("""
+        window.__AO_WORLD_FIXTURE__ = true;
+        window.__AO_OFFICE3D_TEAM__ = 20;
+        window.__AO_OFFICE3D_PETS__ = ['orange-cat', 'corgi', 'shiba', 'tuxedo-cat'];
+        window.__AO_OFFICE3D_GESTURE_LOG__ = [];
+    """)
+    page.route('**/*', lambda route: route.continue_() if route.request.url.startswith(url) else route.abort())
+    snapshot_js = """() => {
+        const stats = window.__AO_OFFICE3D_STATS__;
+        const tags = {};
+        for (const el of document.querySelectorAll('[data-testid=desk-tag]')) {
+            tags[el.dataset.member] = el.style.transform || '';
+        }
+        const boxes = {};
+        if (stats && typeof stats.personBox === 'function') {
+            for (const key of document.querySelectorAll('[data-testid=office3d-member-key]')) {
+                const id = key.dataset.member;
+                const b = stats.personBox(id);
+                if (b) boxes[id] = [Math.round(b.left), Math.round(b.top), Math.round(b.right), Math.round(b.bottom)];
+            }
+        }
+        const moods = [...document.querySelectorAll('[data-testid=office3d-mood]')]
+            .map(el => [el.dataset.member, el.dataset.mood]);
+        const bubbles = [...document.querySelectorAll('[data-testid=office3d-bubble]')]
+            .map(el => [el.dataset.member, el.dataset.kind, el.textContent]);
+        const gestures = (window.__AO_OFFICE3D_GESTURE_LOG__ || []).length;
+        return { tags, boxes, moods, bubbles, gestures };
+    }"""
+    try:
+        page.goto(url, wait_until='domcontentloaded'); connect(page, tmp)
+        page.locator('[data-kernel-status=connected]').wait_for()
+        page.get_by_test_id('view-tab-3d').click()
+        expect(page.get_by_test_id('office3d')).to_be_visible()
+        if page.get_by_test_id('office3d-fallback').count():
+            print('SKIP world idle 60s: 3D view without WebGL', flush=True)
+            return
+        page.locator('[data-testid=office3d] canvas').first.wait_for(state='visible', timeout=20000)
+        page.locator('[data-testid=desk-tag]').first.wait_for(state='attached', timeout=20000)
+        expect(page.get_by_test_id('office3d-pet-key')).to_have_count(4, timeout=20000)
+        page.wait_for_function('() => !!window.__AO_OFFICE3D_STATS__?.personBox', timeout=20000)
+        before = page.evaluate(snapshot_js)
+        page.screenshot(path=str(out / 'idle-60s-before.png'))
+        # T1 requirement: 60 seconds of untouched real time is the scenario duration itself, not a race condition.
+        page.wait_for_timeout(60_000)
+        after = page.evaluate(snapshot_js)
+        page.screenshot(path=str(out / 'idle-60s-after.png'))
+        moved_tags = [m for m, tr in after['tags'].items() if before['tags'].get(m) != tr]
+        moved_boxes = [m for m, b in after['boxes'].items() if before['boxes'].get(m) != b]
+        new_gestures = after['gestures'] - before['gestures']
+        changed = bool(moved_tags or moved_boxes or new_gestures > 0 or after['moods'] != before['moods'] or after['bubbles'] != before['bubbles'])
+        assert changed, {'before': before, 'after': after}
+        assert not errors, errors
+        print(f'PASS world idle 60s: moved_tags={len(moved_tags)}, moved_boxes={len(moved_boxes)}, new_gestures={new_gestures}', flush=True)
+    finally:
+        page.close()
+
+
+def check_world_restart_persistence(browser, out):
+    """T1: on a real Rust kernel (no world mock), buy furniture + decor, place the furniture, apply the decor,
+    edit a member profile, stop the kernel, restart it on the same data directory, reconnect and verify
+    everything and the exact coin balance persisted."""
+    with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as restart_tmp:
+        env = fixture_env(restart_tmp)
+        saved = {}
+        for turn in range(2):
+            with socket.socket() as sock:
+                sock.bind(('127.0.0.1', 0))
+                port = sock.getsockname()[1]
+            scenario = 'WORLD_RESTART' if turn else 'WORLD_FUNDED'
+            proc = subprocess.Popen(
+                [shutil.which('node'), '--experimental-strip-types',
+                 'scripts/delivery-fixture.mts', str(port), scenario, STOP_ON_STDIN],
+                cwd=root, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True,
+            )
+            page = None
+            try:
+                assert any(line.startswith('AF_READY') for line in proc.stdout), f'fixture {scenario} did not start'
+                url = f'http://127.0.0.1:{port}/'
+                page = browser.new_page(viewport={'width': 1440, 'height': 900}, locale='zh-CN')
+                page.set_default_timeout(15000)
+                errors = []
+                page.on('pageerror', lambda e: errors.append(format_page_error(e)))
+                page.route('**/*', lambda r: r.continue_() if r.request.url.startswith(url) else r.abort())
+                page.goto(url, wait_until='domcontentloaded')
+                connect(page, restart_tmp)
+                page.locator('[data-kernel-status=connected]').wait_for()
+                token = (Path(restart_tmp) / 'fixture-session').read_text()
+
+                def world_snapshot():
+                    res = page.request.fetch(url + 'api/world', method='GET', max_redirects=0,
+                                             headers={'Authorization': 'Bearer ' + token})
+                    assert res.ok, (res.status, res.text())
+                    return res.json()
+
+                if turn == 0:
+                    initial = world_snapshot()
+                    assert initial['balances']['treasury'] == 2000, initial['balances']
+                    page.get_by_test_id('view-tab-3d').click()
+                    expect(page.get_by_test_id('office3d-shop-btn')).to_be_visible(timeout=20000)
+                    page.get_by_test_id('office3d-shop-btn').click()
+                    expect(page.get_by_test_id('shop-panel')).to_be_visible()
+
+                    # 1. Buy one furniture item and one decor item through the real UI.
+                    for tab, item_id in (('furniture', 'furniture.plant-small'), ('decor', 'decor.floor.tile')):
+                        page.get_by_test_id(f'shop-tab-{tab}').click()
+                        row = page.locator(f'[data-testid=shop-item][data-item-id="{item_id}"]')
+                        expect(row).to_be_visible()
+                        row.get_by_test_id('shop-buy').click()
+                        expect(row.get_by_test_id('shop-confirm')).to_be_visible()
+                        row.get_by_test_id('shop-confirm-buy').click()
+                        expect(row.get_by_test_id('shop-result')).to_be_visible()
+                        row.get_by_test_id('shop-result-ok').click()
+                        expect(row.get_by_test_id('shop-result')).to_have_count(0)
+                    page.get_by_role('button', name='关闭商店').click()
+                    expect(page.get_by_test_id('shop-panel')).to_have_count(0)
+
+                    # 2. Place the bought furniture and apply the bought floor decor.
+                    page.get_by_test_id('office3d-arrange-btn').click()
+                    arrange = page.get_by_test_id('office3d-arrange')
+                    expect(arrange).to_be_visible()
+                    piece = arrange.get_by_test_id('office3d-arrange-piece').first
+                    piece.get_by_role('button', name='摆上', exact=True).click()
+                    expect(piece).to_have_attribute('data-state', 'placed')
+                    arrange.get_by_role('tab', name='装修').click()
+                    tile = page.get_by_test_id('office3d-decor-floor').locator('[data-decor-item="decor.floor.tile"]')
+                    tile.click()
+                    expect(tile).to_have_attribute('aria-pressed', 'true')
+                    page.get_by_role('button', name='关闭布置').click()
+                    expect(arrange).to_have_count(0)
+
+                    # 3. Edit a member's profile (displayName + catchphrase).
+                    page.keyboard.press('Control+K')
+                    page.get_by_test_id('command-palette-input').fill('资料')
+                    page.locator('[data-testid^="command-item-profile-"]').filter(has_text='Claude Code').click()
+                    expect(page.get_by_test_id('member-profile-panel')).to_be_visible()
+                    page.get_by_test_id('profile-display-name').fill('重启不丢同学')
+                    page.get_by_test_id('profile-catchphrase').fill('重启之后我还在')
+                    page.get_by_test_id('member-profile-save').click()
+                    expect(page.get_by_test_id('member-profile-status')).to_have_text('已保存。')
+                    page.get_by_role('button', name='关闭成员资料').click()
+                    expect(page.get_by_test_id('member-profile-panel')).to_have_count(0)
+
+                    snap = world_snapshot()
+                    saved['treasury'] = snap['balances']['treasury']
+                    assert 0 < saved['treasury'] < 2000, snap['balances']
+                    saved['owned'] = sorted(o['itemId'] for o in snap['inventory'])
+                    assert 'furniture.plant-small' in saved['owned'] and 'decor.floor.tile' in saved['owned'], saved['owned']
+                    saved['placements'] = [(p['ownedId'], p['itemId'], p['col'], p['row'], p['rotation']) for p in snap['layout']['placements']]
+                    assert len(saved['placements']) == 1, saved['placements']
+                    saved['floor_decor'] = snap['layout']['decor'].get('floor', {}).get('itemId')
+                    assert saved['floor_decor'] == 'decor.floor.tile', snap['layout']['decor']
+                    claude = next(m for m in snap['members'] if m['agentId'] == 'claude')
+                    assert claude['displayName'] == '重启不丢同学' and claude['catchphrase'] == '重启之后我还在', claude
+                    page.screenshot(path=str(out / 'world-restart-before.png'))
+                else:
+                    snap = world_snapshot()
+                    assert snap['balances']['treasury'] == saved['treasury'], (snap['balances'], saved)
+                    assert sorted(o['itemId'] for o in snap['inventory']) == saved['owned'], (snap['inventory'], saved)
+                    got_placements = [(p['ownedId'], p['itemId'], p['col'], p['row'], p['rotation']) for p in snap['layout']['placements']]
+                    assert got_placements == saved['placements'], (got_placements, saved['placements'])
+                    assert snap['layout']['decor'].get('floor', {}).get('itemId') == saved['floor_decor'], snap['layout']['decor']
+                    claude = next(m for m in snap['members'] if m['agentId'] == 'claude')
+                    assert claude['displayName'] == '重启不丢同学' and claude['catchphrase'] == '重启之后我还在', claude
+
+                    # Verify through the real UI after reconnect as well.
+                    page.get_by_test_id('wallet-chip').click()
+                    expect(page.get_by_test_id('wallet-treasury')).to_contain_text(f"{saved['treasury']:,}")
+                    page.keyboard.press('Escape')
+
+                    page.get_by_test_id('view-tab-3d').click()
+                    expect(page.get_by_test_id('office3d-arrange-btn')).to_be_visible(timeout=20000)
+                    page.get_by_test_id('office3d-arrange-btn').click()
+                    arrange = page.get_by_test_id('office3d-arrange')
+                    expect(arrange.get_by_text('摆着的 1 件')).to_be_visible()
+                    arrange.get_by_role('tab', name='装修').click()
+                    tile = page.get_by_test_id('office3d-decor-floor').locator('[data-decor-item="decor.floor.tile"]')
+                    expect(tile).to_have_attribute('aria-pressed', 'true')
+                    page.get_by_role('button', name='关闭布置').click()
+
+                    page.keyboard.press('Control+K')
+                    page.get_by_test_id('command-palette-input').fill('重启不丢同学')
+                    page.locator('[data-testid^="command-item-profile-"]').filter(has_text='重启不丢同学').click()
+                    expect(page.get_by_test_id('profile-display-name')).to_have_value('重启不丢同学')
+                    expect(page.get_by_test_id('profile-catchphrase')).to_have_value('重启之后我还在')
+                    page.screenshot(path=str(out / 'world-restart-after.png'))
+                    page.get_by_role('button', name='关闭成员资料').click()
+                    print(f"PASS world restart persistence: treasury={saved['treasury']}, placement={saved['placements'][0][1:]}, decor={saved['floor_decor']}, profile kept across real kernel restart", flush=True)
+                assert not errors, errors
+            finally:
+                if page:
+                    page.close()
+                stop_fixture(proc, restart_tmp, timeout=15)
+                (Path(restart_tmp) / 'fixture-session').unlink(missing_ok=True)
+
+
 with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_playwright() as api:
     with socket.socket() as sock:
         sock.bind(('127.0.0.1', 0)); port = sock.getsockname()[1]
@@ -1599,6 +1801,8 @@ with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_
         check_dialog_reopen_at_fade_end(browser, url, tmp)
         check_p3c_polish(browser, url, tmp, out)
         check_world_sound(browser, url, tmp, out)
+        check_world_idle_60s(browser, url, tmp, out)
+        check_world_restart_persistence(browser, out)
 
         assert not errors, errors
         print('PASS rename: header, rail, drawer, command palette; checks, rollback, pushes, layout', flush=True)

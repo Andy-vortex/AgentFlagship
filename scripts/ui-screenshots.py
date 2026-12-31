@@ -3048,6 +3048,206 @@ def scene_executive_desk(s):
     run_scene(s, 'executive-desk', body, allow=[('POST', '/api/world/purchases'), ('PUT', '/api/world/members/')])
 
 
+def tri_shot(s, scene, name):
+    """T1: capture light, dark, and dark-grayscale (<name>-light.png, <name>-dark.png, <name>-gray.png)."""
+    s.set_theme('light')
+    drawn(s)
+    s.shot(scene, f'{name}-light')
+    s.set_theme('dark')
+    drawn(s)
+    s.shot(scene, f'{name}-dark')
+    grey = s.page.add_style_tag(content='html { filter: grayscale(1); }')
+    drawn(s)
+    s.shot(scene, f'{name}-gray')
+    grey.evaluate('e => e.remove()')
+    s.set_theme('light')
+
+
+def scene_t1_gallery(s, advice, browser):
+    """T1: complete small-world visual acceptance gallery (light / dark / dark-grayscale for every scene):
+    7 office levels (L0-L6), crowded 20-person L6, all 8 shop tabs + sets, arrange decor panel,
+    member 3D card & profile panel, milestone book, pet '去看看', nap / meeting / tea actions,
+    narrow 1024x768 viewport, and close-ups of meeting-table & bookcase-open."""
+    def body(scene):
+        # 1. All 7 expansion levels (L0-L6) panoramas + full 20-person L6 with all facilities.
+        for level in range(7):
+            close_stage(s)
+            s.page.evaluate(f'() => {{ window.__AO_OFFICE3D_LEVEL__ = {level}; delete window.__AO_OFFICE3D_FACILITIES__; }}')
+            open_view(s, '3d')
+            wait_3d(s, 1200)
+            expect(tid(s, 'office3d')).to_have_attribute('data-office-level', str(level))
+            tri_shot(s, scene, f'level-{level}')
+
+        close_stage(s)
+        s.page.evaluate('() => { window.__AO_OFFICE3D_LEVEL__ = 6; window.__AO_OFFICE3D_FACILITIES__ = true; }')
+        open_view(s, '3d')
+        wait_3d(s, 1200)
+        expect(tid(s, 'office3d')).to_have_attribute('data-office-level', '6')
+        tri_shot(s, scene, 'full-20')
+
+        # 2. Narrow screen (1024x768) 3D office.
+        s.size(1024, 768)
+        drawn(s)
+        tri_shot(s, scene, 'narrow-1024')
+        s.size(1440, 900)
+
+        # 3. Anthropomorphic actions: nap pods (12:30 lounge), meeting room (L6 meeting zone), tea room (lounge/tea).
+        facilities_open(s, 750, 241290000)
+        go_to(s, '4', 'lounge')
+        tri_shot(s, scene, 'action-nap')
+
+        facilities_open(s, 900, 241290000)
+        go_to(s, '3', 'meeting')
+        tri_shot(s, scene, 'action-meeting')
+
+        facilities_open(s, 900, 241290000)
+        go_to(s, '4', 'lounge')
+        tri_shot(s, scene, 'action-tea')
+
+        close_stage(s)
+        s.page.evaluate("""([clock]) => {
+            delete window.__AO_OFFICE3D_LEVEL__;
+            delete window.__AO_OFFICE3D_FACILITIES__;
+            delete window.__AO_OFFICE3D_IDLE_CLOCK__;
+            window.__AO_OFFICE3D_CLOCK__ = clock;
+        }""", [CLOCK])
+
+        # 4. Fund the world so all shop tabs, sets, decor, pets, milestones, and furniture close-ups are live.
+        s.world.call('POST', '/__fixture/pay', {'runId': 'run-t1', 'salaries': [
+            {'taskId': f't1-{n}', 'agentId': 'claude', 'baseTier': 3, 'taskTitle': '小世界验收截图', 'sessionId': 'session-t1'}
+            for n in range(600)]})
+        s.pump()
+        open_3d(s)
+
+        # 5. Shop: every category tab + sets view.
+        tid(s, 'office3d-shop-btn').click()
+        expect(tid(s, 'shop-panel')).to_be_visible()
+        for tab in ('character', 'apparel', 'gear', 'furniture', 'decor', 'room', 'facility', 'pet'):
+            tid(s, f'shop-tab-{tab}').click()
+            expect(tid(s, f'shop-tab-{tab}')).to_have_attribute('aria-selected', 'true')
+            tri_shot(s, scene, f'shop-{tab}')
+        tid(s, 'shop-view-sets').click()
+        expect(tid(s, 'shop-set').first).to_be_visible()
+        tri_shot(s, scene, 'shop-sets')
+        tid(s, 'shop-view-tabs').click()
+
+        # 6. Buy prerequisites + decor + pet + meeting-table + bookcase-open for remaining scenes.
+        def buy_in_shop(tab, item_id):
+            tid(s, f'shop-tab-{tab}').click()
+            tid(s, 'shop-search').fill('')
+            row = s.page.locator(f'[data-testid=shop-item][data-item-id="{item_id}"]')
+            if not row.count():
+                # Virtualized list: filter by item name from catalog.
+                cat = s.world.call('GET', '/api/world/catalog')['items']
+                name = next(i['name'] for i in cat if i['id'] == item_id)
+                tid(s, 'shop-search').fill(name)
+                row = s.page.locator(f'[data-testid=shop-item][data-item-id="{item_id}"]')
+            expect(row).to_be_visible()
+            row.get_by_test_id('shop-buy').click()
+            row.get_by_test_id('shop-confirm-buy').click()
+            expect(row.get_by_test_id('shop-result')).to_be_visible()
+            s.pump()
+            row.get_by_test_id('shop-result-ok').click()
+
+        for tab, item_id in (
+            ('room', 'room.open-plan'),
+            ('room', 'room.lounge'),
+            ('room', 'room.meeting-room'),
+            ('facility', 'facility.pet-corner'),
+            ('decor', 'decor.floor.tile'),
+            ('decor', 'decor.wall.mint'),
+            ('pet', 'pet.corgi'),
+        ):
+            buy_in_shop(tab, item_id)
+
+        # 7. Pet "去看看" (shop-see on owned pet).
+        tid(s, 'shop-tab-pet').click()
+        tid(s, 'shop-search').fill('')
+        corgi_row = s.page.locator('[data-testid=shop-item][data-item-id="pet.corgi"]')
+        corgi_row.get_by_test_id('shop-see').click()
+        expect(tid(s, 'office3d')).to_have_attribute('data-camera-zone', 'free')
+        expect(tid(s, 'office3d-pet-said')).to_contain_text('柯基')
+        tri_shot(s, scene, 'pet-see')
+
+        # 8. Arrange decor panel.
+        if tid(s, 'shop-panel').count():
+            s.page.get_by_role('button', name='关闭商店').click()
+        tid(s, 'office3d-arrange-btn').click()
+        arrange = tid(s, 'office3d-arrange')
+        expect(arrange).to_be_visible()
+        arrange.get_by_role('tab', name='装修').click()
+        tile = tid(s, 'office3d-decor-floor').locator('[data-decor-item="decor.floor.tile"]')
+        tile.click()
+        expect(tile).to_have_attribute('aria-pressed', 'true')
+        s.pump()
+        tri_shot(s, scene, 'arrange-decor')
+        s.page.get_by_role('button', name='关闭布置').click()
+
+        # 9. Close-ups of meeting-table & bookcase-open (camera guided by 「看看摆哪」, then real placed model).
+        for slug, item_id, label in (
+            ('closeup-meeting-table', 'furniture.meeting-table', '会议长桌'),
+            ('closeup-bookcase-open', 'furniture.bookcase-open', '开放书架'),
+        ):
+            tid(s, 'office3d-reset-view').click()
+            expect(tid(s, 'office3d')).to_have_attribute('data-camera-zone', 'home')
+            tid(s, 'office3d-shop-btn').click()
+            tid(s, 'shop-tab-furniture').click()
+            tid(s, 'shop-search').fill(label)
+            row = s.page.locator(f'[data-testid=shop-item][data-item-id="{item_id}"]')
+            expect(row).to_be_visible()
+            row.get_by_test_id('shop-try').click()
+            expect(tid(s, 'office3d')).to_have_attribute('data-camera-zone', 'free')
+            row.get_by_test_id('shop-buy').click()
+            row.get_by_test_id('shop-confirm-buy').click()
+            expect(row.get_by_test_id('shop-result')).to_be_visible()
+            s.pump()
+            row.get_by_test_id('shop-result-ok').click()
+            s.page.get_by_role('button', name='关闭商店').click()
+            tid(s, 'office3d-arrange-btn').click()
+            arrange = tid(s, 'office3d-arrange')
+            expect(arrange).to_be_visible()
+            if arrange.get_by_role('tab', name='家具').count():
+                arrange.get_by_role('tab', name='家具').click()
+            piece = tid(s, 'office3d-arrange-piece').filter(has_text=label).first
+            expect(piece).to_be_visible()
+            piece.get_by_role('button', name='摆上', exact=True).click()
+            expect(piece).to_have_attribute('data-state', 'placed')
+            s.page.get_by_role('button', name='关闭布置').click()
+            closer(s, 10)
+            tri_shot(s, scene, slug)
+            tid(s, 'office3d-arrange-btn').click()
+            arrange = tid(s, 'office3d-arrange')
+            if arrange.get_by_role('tab', name='家具').count():
+                arrange.get_by_role('tab', name='家具').click()
+            tid(s, 'office3d-arrange-piece').filter(has_text=label).first.get_by_role('button', name='收回仓库').click()
+            s.page.get_by_role('button', name='关闭布置').click()
+
+        # 10. Member 3D card & member profile panel.
+        tid(s, 'office3d-reset-view').click()
+        expect(tid(s, 'office3d')).to_have_attribute('data-camera-zone', 'home')
+        key = s.page.locator('[data-testid=office3d-member-key][data-member=claude]')
+        key.focus()
+        s.page.keyboard.press('Enter')
+        expect(tid(s, 'office3d-card')).to_be_visible()
+        tri_shot(s, scene, 'member-card')
+        s.page.keyboard.press('Escape')
+        expect(tid(s, 'office3d-card')).to_have_count(0)
+
+        open_profile(s, 'claude', 'form')
+        tri_shot(s, scene, 'member-profile')
+        close_profile(s)
+
+        # 11. Milestone book.
+        tid(s, 'topbar-milestones').click()
+        expect(tid(s, 'milestone-record')).to_be_visible()
+        tri_shot(s, scene, 'milestone-book')
+        s.page.keyboard.press('Escape')
+        expect(tid(s, 'milestone-record')).to_have_count(0)
+        close_stage(s)
+
+    run_scene(s, 't1-world-gallery', body, allow=[('POST', '/api/world/purchases'), ('PUT', '/api/world/layout/'), ('DELETE', '/api/world/layout/')])
+
+
 # ── run ─────────────────────────────────────────────────────────────────────────────────────────────────────────────
 
 failed = False
@@ -3276,6 +3476,11 @@ with sync_playwright() as api:
             st = Shots(browser, states, None, clock, 'states'); pages.append(st)
             scene_states(st)
             st.close()
+        if 't1-world-gallery' in only:
+            gallery_world = World(sets=True); worlds.append(gallery_world)
+            gl = Shots(browser, advice, gallery_world, clock + fixed_day() + 'window.__AO_OFFICE3D_TEAM__ = 20;', 't1-world-gallery'); pages.append(gl)
+            scene_t1_gallery(gl, advice, browser)
+            gl.close()
     except Exception as e:
         failed = True
         report['error'] = ''.join(traceback.format_exception(type(e), e, e.__traceback__))[-3000:]
