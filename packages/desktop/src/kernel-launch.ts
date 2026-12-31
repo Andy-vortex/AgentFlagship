@@ -17,6 +17,7 @@ import http from 'node:http';
 import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
+import { StringDecoder } from 'node:string_decoder';
 
 /** 历史过渡开关（TS 内核已移除，仅用于显式设为 ts 时报错并从子进程环境剥离） */
 export const KERNEL_MODE_ENV = 'AF_DESKTOP_KERNEL';
@@ -440,6 +441,80 @@ function removeDirTree(dir: string): void {
 }
 
 /**
+ * 单行拼行缓冲上限（按 JS UTF-16 码元数计，64 * 1024 = 65536 个码元）。
+ * 按 V8 字符串内部表示，单行缓冲上限约 64 KiB（拉丁/ASCII）至 128 KiB（UTF-16）。
+ */
+export const MAX_LINE_BUFFER_CHARS = 64 * 1024;
+
+export interface LineSplitter {
+  push: (chunk: Buffer | string) => void;
+  flush: () => void;
+  /** 当前尚未交出的缓冲长度（UTF-16 码元数），只读 */
+  pendingLength: () => number;
+}
+
+/**
+ * 按换行符增量重组子进程 stdout/stderr 的行，并用 StringDecoder 处理跨 chunk 的多字节 UTF-8 字符。
+ * 避免 Rust 未缓冲 stderr（如 eprintln! 分多次 write 写出前缀与正文）在高负载下被拆成残缺行。
+ * 当连续无换行的内容超过 maxChars（默认 MAX_LINE_BUFFER_CHARS）时，按上限切分并交出，
+ * 且切分点绝不落在 UTF-16 代理对（surrogate pair）中间，保证不丢内容、不产生乱码。
+ */
+export function createLineSplitter(
+  onLine: (line: string) => void,
+  maxChars: number = MAX_LINE_BUFFER_CHARS,
+): LineSplitter {
+  const limit = Math.max(2, Math.floor(maxChars));
+  const decoder = new StringDecoder('utf8');
+  let pending = '';
+  const emitLine = (raw: string) => {
+    const trimmed = raw.replace(/\r$/, '').trimEnd();
+    if (trimmed) onLine(trimmed);
+  };
+  const emitForcedChunk = (raw: string) => {
+    if (raw) onLine(raw);
+  };
+  const drain = () => {
+    while (pending.length > 0) {
+      const newlineIdx = pending.indexOf('\n');
+      if (newlineIdx !== -1 && newlineIdx <= limit) {
+        emitLine(pending.slice(0, newlineIdx));
+        pending = pending.slice(newlineIdx + 1);
+        continue;
+      }
+      if (pending.length > limit) {
+        let cut = limit;
+        // 切点前一个码元若是高代理（0xD800–0xDBFF），退回 1 个码元避免把代理对拦腰切断
+        const lastCode = pending.charCodeAt(cut - 1);
+        if (cut > 1 && lastCode >= 0xd800 && lastCode <= 0xdbff) {
+          cut -= 1;
+        }
+        emitForcedChunk(pending.slice(0, cut));
+        pending = pending.slice(cut);
+        continue;
+      }
+      break;
+    }
+  };
+  return {
+    push(chunk: Buffer | string) {
+      pending += typeof chunk === 'string' ? chunk : decoder.write(chunk);
+      drain();
+    },
+    flush() {
+      const rest = decoder.end();
+      if (rest) pending += rest;
+      drain();
+      if (!pending) return;
+      emitLine(pending);
+      pending = '';
+    },
+    pendingLength() {
+      return pending.length;
+    },
+  };
+}
+
+/**
  * 管一个 Rust 内核子进程的生命周期。对外接口与 KernelProcessManager 相同
  * （start/stop/getSessionToken/getPort/getRecentLogs/onUnexpectedExit），只是退出回调给原始的 code/signal。
  */
@@ -499,17 +574,14 @@ export class KernelLauncher {
     }
   }
 
-  private appendLog(source: 'STDOUT' | 'STDERR', chunk: string): void {
-    const lines = chunk
-      .split(/\r?\n/)
-      .map((l) => l.trimEnd())
-      .filter(Boolean);
-    if (lines.length === 0) return;
-    this.recentLogs.push(...lines);
+  private appendLogLine(source: 'STDOUT' | 'STDERR', line: string): void {
+    const trimmed = line.trimEnd();
+    if (!trimmed) return;
+    this.recentLogs.push(trimmed);
     if (this.recentLogs.length > 60) {
       this.recentLogs.splice(0, this.recentLogs.length - 60);
     }
-    this.options.log(source === 'STDERR' ? 'WARN' : 'INFO', source, lines.join('\n'));
+    this.options.log(source === 'STDERR' ? 'WARN' : 'INFO', source, trimmed);
   }
 
   private trackChild(proc: ChildProcess): TrackedChild {
@@ -644,8 +716,22 @@ export class KernelLauncher {
     let earlyExitCode: number | null = null;
     let spawnErrorCode: string | undefined;
     const stderrLines: string[] = [];
+    const stdoutSplitter = createLineSplitter((line) => {
+      this.appendLogLine('STDOUT', line);
+    });
+    const stderrSplitter = createLineSplitter((line) => {
+      this.appendLogLine('STDERR', line);
+      stderrLines.push(line);
+      if (stderrLines.length > 60) stderrLines.shift();
+    });
     // 'exit' can come before the last stderr chunk; 'close' comes after the pipes are drained.
-    const streamsClosed = new Promise<void>((resolve) => child.once('close', () => resolve()));
+    const streamsClosed = new Promise<void>((resolve) =>
+      child.once('close', () => {
+        stdoutSplitter.flush();
+        stderrSplitter.flush();
+        resolve();
+      }),
+    );
     this.sessionToken = undefined;
     child.on('error', (error: NodeJS.ErrnoException) => {
       spawnErrorCode = error?.code ?? 'UNKNOWN';
@@ -653,20 +739,14 @@ export class KernelLauncher {
     });
     // 内核先退出时管道会断，关 stdin 的写端报 EPIPE；这里吞掉，退出由 exit 事件处理。
     child.stdin?.on('error', () => {});
-    child.stdout?.on('data', (buf: Buffer) => {
-      this.appendLog('STDOUT', buf.toString('utf8'));
+    child.stdout?.on('data', (buf: Buffer | string) => {
+      stdoutSplitter.push(buf);
     });
-    child.stderr?.on('data', (buf: Buffer) => {
-      const text = buf.toString('utf8');
-      this.appendLog('STDERR', text);
-      for (const line of text.split(/\r?\n/)) {
-        const trimmed = line.trimEnd();
-        if (trimmed) {
-          stderrLines.push(trimmed);
-          if (stderrLines.length > 60) stderrLines.shift();
-        }
-      }
+    child.stdout?.once('end', () => stdoutSplitter.flush());
+    child.stderr?.on('data', (buf: Buffer | string) => {
+      stderrSplitter.push(buf);
     });
+    child.stderr?.once('end', () => stderrSplitter.flush());
     child.once('exit', (code, signal) => {
       this.discardReadyDir(readyDir, '内核退出');
       if (this.child !== child) return;
@@ -705,6 +785,8 @@ export class KernelLauncher {
       if (earlyExitError) {
         // 提示和端口重试都看 stderr 的最后几行，先等管道读完（最多 1 秒）。
         await Promise.race([streamsClosed, sleep(1000)]);
+        stdoutSplitter.flush();
+        stderrSplitter.flush();
         const tail = this.getRecentLogs();
         // 只有 spawn 失败（没有 exit）时子进程还挂在这里；清掉，免得 stop() 去等一个不存在的进程。
         if (this.child === child) this.child = null;

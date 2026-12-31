@@ -16,7 +16,8 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { KernelLauncher, buildRustKernelPlan, resolveRustKernelBinary } from '../src/kernel-launch.ts';
+import { buildRustKernelPlan, resolveRustKernelBinary } from '../src/kernel-launch.ts';
+import { getTestCleanup } from './fixtures/test-cleanup.mjs';
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..', '..');
 
@@ -36,13 +37,14 @@ test('真实 Rust 内核：无头启动、就绪、/api/health 200、关 stdin �
   const resolved = resolveRustKernelBinary({ packaged: false, repoRoot, env: process.env });
   assert.ok('bin' in resolved, resolved.error);
 
+  const cleanup = getTestCleanup(t);
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'af-launch-smoke-'));
+  cleanup.addTempDir(root);
   const logs = [];
-  const launcher = new KernelLauncher({ log: (level, scope, message, detail) => logs.push({ level, scope, message, detail }), tmpDir: root });
-  t.after(async () => {
-    await launcher.stop();
-    fs.rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
-  });
+  const launcher = cleanup.createLauncher('smokeLauncher', {
+    log: (level, scope, message, detail) => logs.push({ level, scope, message, detail }),
+    tmpDir: root,
+  }, { reportPids: true });
   const home = path.join(root, 'home');
   const workspace = path.join(root, 'workspace');
   fs.mkdirSync(home);
