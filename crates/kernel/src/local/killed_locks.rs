@@ -13,12 +13,26 @@
 //!       can ever take — today solely `index.lock`). Shared locks (`HEAD.lock`, `config.lock`,
 //!       `packed-refs.lock`, `refs/**.lock`, etc.) can be taken by member worktrees and are NEVER
 //!       recognized or cleared.
-//!    2. Internal copy only: `repo` must match `<data_dir>/local/<12-hex-id>/mirror` (pure path
-//!       check with zero disk I/O for everything else) and stand in place with no links. User Git
-//!       repositories are never touched.
-//!    3. Tree confirmed empty: git ended by timeout or stop (`timed_out || stopped`) AND the
-//!       process layer affirmatively reported `tree_confirmed_empty == true` (non-degraded
-//!       containment, `wait_empty` succeeded, teardown confirmed).
+//!    2. Internal copy only: `repo` must be a **registered** local folder project's internal copy
+//!       under **this kernel's own `data_dir`** (`<data_dir>/local/<12-hex-id>/mirror`, verified
+//!       against the in-memory table populated from `local_projects` on DB open / register / remove,
+//!       with path shape used only for fast rejection — zero disk I/O for everything else) AND stand
+//!       in place with no links. User Git repositories (even one that happens to be named
+//!       `.../local/0123456789ab/mirror`) and unregistered folders under `data_dir` are never touched.
+//!    3. Tree confirmed empty (for this command AND every earlier git on this copy in this run):
+//!       git ended by timeout or stop (`timed_out || stopped`), the process layer affirmatively
+//!       reported `tree_confirmed_empty == true` (Windows non-degraded Job Object with zero active
+//!       processes; Unix without pipe shim is ALWAYS `false`, so Unix never auto-recognizes orphan
+//!       locks), AND no earlier git on this copy in this kernel run ever finished with
+//!       `tree_confirmed_empty == false` (monotonic taint, never resets during the run).
+//!       Cross-restart note: on Windows, `contain::windows::tie_children()` and per-child Jobs both
+//!       set `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` (no breakaway), so a crashed/hard-killed kernel's
+//!       git processes are terminated by the OS (residual: only if both Jobs failed to create, or
+//!       the brief async OS teardown window where A7 `share_mode(0)` still blocks open handles).
+//!       On Unix, git runs without the pipe-mode shim (`contain_subtree == false`) in its own
+//!       process group, so a `SIGKILL`ed kernel's git can outlive it; because Unix git always has
+//!       `tree_confirmed_empty == false`, Unix never auto-recognizes orphan locks anyway and shows
+//!       the truthful lock-file message instead.
 //!    4. Absent before start: the directory entry did NOT exist at all before our git started.
 //!    5. No other kernel git running on this copy at the moment of recognition (excluding the
 //!       just-finished command itself).
@@ -38,17 +52,20 @@
 //!       On Unix, POSIX has no unlink-by-fd syscall, so we open with `O_NOFOLLOW | O_NONBLOCK`,
 //!       verify full identity on the opened fd, and then call `fs::remove_file` on the directory
 //!       entry (leaving only the minimal POSIX open-verify-to-unlink window).
-//!    3. Any mismatch, non-regular file, link, open failure, or sharing violation leaves the file
-//!       untouched and invalidates the record.
+//!    3. Identity mismatch, already absent, non-regular file, link, or invalid record file -> leave
+//!       the lock untouched (if present) and drop the record. Open failure, sharing violation (e.g.
+//!       antivirus/indexer scanning the file), or I/O error while reading identity / removing ->
+//!       leave the lock untouched AND keep the record so the next git can retry.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::ffi::OsStr;
 use std::fs;
 use std::io::{self, Read, Seek};
-use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::path::{Component, Path, PathBuf};
+use std::sync::{LazyLock, Mutex};
 use std::time::UNIX_EPOCH;
 
+use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use sha2::{Digest, Sha256};
@@ -82,6 +99,113 @@ pub(crate) const ALLOWED_ORPHAN_LOCKS: &[OrphanLockSpec] = &[OrphanLockSpec {
 }];
 
 static RECORD_TURN: Mutex<()> = Mutex::new(());
+
+/// Registered local folder project IDs owned by this kernel, keyed by normalized `data_dir` key.
+/// Populated when `db::open_database` opens `<data_dir>/history.db` and kept in sync by
+/// `registry::register` and `registry::remove`.
+static REGISTERED_COPIES: LazyLock<Mutex<HashMap<String, HashSet<String>>>> = LazyLock::new(Mutex::default);
+
+/// Internal copies (`path_key(&base)`) on which at least one git command in this kernel run ended
+/// without confirming an empty process tree. Monotonic: entries are never removed during a run.
+static UNCONFIRMED_TREES: LazyLock<Mutex<HashSet<String>>> = LazyLock::new(Mutex::default);
+
+/// Pure string normalization of a path for in-memory map lookup (zero disk I/O).
+fn path_key(path: &Path) -> String {
+    let raw = path.to_string_lossy();
+    #[cfg(windows)]
+    let stripped = if let Some(unc) = raw.strip_prefix(r"\\?\UNC\") {
+        format!(r"\\{unc}")
+    } else if let Some(rest) = raw.strip_prefix(r"\\?\") {
+        rest.to_string()
+    } else {
+        raw.into_owned()
+    };
+    #[cfg(not(windows))]
+    let stripped = raw.into_owned();
+
+    #[cfg(windows)]
+    let mut normalized = stripped.replace('/', "\\");
+    #[cfg(not(windows))]
+    let mut normalized = stripped;
+
+    #[cfg(windows)]
+    {
+        while normalized.len() > 3 && normalized.ends_with('\\') {
+            normalized.pop();
+        }
+        normalized.to_lowercase()
+    }
+    #[cfg(target_os = "macos")]
+    {
+        while normalized.len() > 1 && normalized.ends_with('/') {
+            normalized.pop();
+        }
+        normalized.to_lowercase()
+    }
+    #[cfg(all(not(windows), not(target_os = "macos")))]
+    {
+        while normalized.len() > 1 && normalized.ends_with('/') {
+            normalized.pop();
+        }
+        normalized
+    }
+}
+
+fn data_dir_keys(data_dir: &Path) -> Vec<String> {
+    let raw = path_key(data_dir);
+    let norm = path_key(&registry::normalize(data_dir));
+    if raw == norm { vec![norm] } else { vec![norm, raw] }
+}
+
+/// Registers this kernel's `data_dir` and loads all currently registered `local_projects` IDs from
+/// `conn` into the in-memory ownership table. Called once per `db::open_database`.
+pub(crate) fn register_data_dir(data_dir: &Path, conn: &Connection) {
+    let ids: HashSet<String> = registry::list(conn).map(|rows| rows.into_iter().map(|r| r.id).collect()).unwrap_or_default();
+    let keys = data_dir_keys(data_dir);
+    let mut table = REGISTERED_COPIES.lock().unwrap_or_else(|p| p.into_inner());
+    for key in keys {
+        table.insert(key, ids.clone());
+    }
+}
+
+/// Records a newly registered local folder project in the in-memory ownership table.
+pub(crate) fn note_registered_project(data_dir: &Path, id: &str) {
+    let keys = data_dir_keys(data_dir);
+    let mut table = REGISTERED_COPIES.lock().unwrap_or_else(|p| p.into_inner());
+    for key in keys {
+        table.entry(key).or_default().insert(id.to_string());
+    }
+}
+
+/// Removes a deleted local folder project from the in-memory ownership table.
+pub(crate) fn forget_registered_project(id: &str, mirror_path: Option<&Path>) {
+    let mut table = REGISTERED_COPIES.lock().unwrap_or_else(|p| p.into_inner());
+    if let Some(data_dir) = mirror_path.and_then(|m| m.parent()?.parent()?.parent()) {
+        for key in data_dir_keys(data_dir) {
+            if let Some(ids) = table.get_mut(&key) {
+                ids.remove(id);
+            }
+        }
+    } else {
+        for ids in table.values_mut() {
+            ids.remove(id);
+        }
+    }
+}
+
+/// Test-only helper to simulate a cold kernel restart (wipes in-memory registration and taint
+/// for `data_dir` before reopening the database).
+#[cfg(test)]
+pub(crate) fn reset_for_restart_test(data_dir: &Path) {
+    let keys = data_dir_keys(data_dir);
+    let mut table = REGISTERED_COPIES.lock().unwrap_or_else(|p| p.into_inner());
+    for key in &keys {
+        table.remove(key);
+    }
+    drop(table);
+    let mut tainted = UNCONFIRMED_TREES.lock().unwrap_or_else(|p| p.into_inner());
+    tainted.retain(|base_key| !keys.iter().any(|k| base_key.starts_with(k)));
+}
 
 /// Whether `name` is a temp file written while updating [`FILE`].
 pub(super) fn is_tmp_name(name: &str) -> bool {
@@ -123,10 +247,13 @@ pub(crate) struct PreExisting {
     present: [bool; ALLOWED_ORPHAN_LOCKS.len()],
 }
 
-/// Pure path check (zero disk I/O): returns `Some(base)` only when `repo` has the exact layout
-/// `<data_dir>/local/<12-hex-id>/mirror` of an internal copy's main work tree.
-/// User Git repositories, member worktrees, staging folders (`mirror.partial-*`), and `.git`
-/// subdirectories return `None` without touching disk.
+/// Pure in-memory check (zero disk I/O): returns `Some(base)` ONLY when `repo` has the exact
+/// `<data_dir>/local/<12-hex-id>/mirror` layout AND `<data_dir>` is a known data directory of this
+/// kernel AND `<12-hex-id>` is a registered project in `local_projects`.
+/// Path shape alone is NEVER treated as proof — it only serves as a fast zero-lock reject.
+/// User Git repositories (even matching the shape), unregistered folders under `data_dir`, member
+/// worktrees, staging folders (`mirror.partial-*`), and `.git` subdirectories return `None`
+/// without touching disk.
 pub(crate) fn mirror_base(repo: &Path) -> Option<PathBuf> {
     if repo.file_name().and_then(|n| n.to_str()) != Some(MIRROR_DIR) {
         return None;
@@ -141,7 +268,12 @@ pub(crate) fn mirror_base(repo: &Path) -> Option<PathBuf> {
     if local_dir.file_name().and_then(|n| n.to_str()) != Some("local") {
         return None;
     }
-    local_dir.parent()?;
+    let data_dir = local_dir.parent()?;
+    let key = path_key(data_dir);
+    let registered = REGISTERED_COPIES.lock().unwrap_or_else(|p| p.into_inner()).get(&key).is_some_and(|ids| ids.contains(id));
+    if !registered {
+        return None;
+    }
     Some(base.to_path_buf())
 }
 
@@ -169,33 +301,40 @@ fn has_exact_entry(git_dir: &Path, name: &str) -> io::Result<bool> {
     Ok(false)
 }
 
+enum ReadIdError {
+    /// Not a regular non-symlink file, or exceeds `MAX_HASH_BYTES` (record is invalid).
+    Invalid,
+    /// Transient I/O or unsupported-volume error while reading identity (keep record on cleanup).
+    Io,
+}
+
 /// Reads the full identity directly from an already-opened regular file handle.
-fn read_identity_from_file(repo: &Path, file: &mut fs::File) -> io::Result<LockIdentity> {
+fn read_identity_from_file(repo: &Path, file: &mut fs::File) -> Result<LockIdentity, ReadIdError> {
     #[cfg(test)]
     if test_no_file_id::is_forced(repo) {
-        return Err(io::Error::new(io::ErrorKind::Unsupported, "simulated missing file_id"));
+        return Err(ReadIdError::Io);
     }
     #[cfg(not(test))]
     let _ = repo;
-    let meta = file.metadata()?;
+    let meta = file.metadata().map_err(|_| ReadIdError::Io)?;
     if !meta.is_file() || meta.file_type().is_symlink() {
-        return Err(io::Error::new(io::ErrorKind::InvalidInput, "not a regular file"));
+        return Err(ReadIdError::Invalid);
     }
     let len = meta.len();
     if len > MAX_HASH_BYTES {
-        return Err(io::Error::new(io::ErrorKind::InvalidData, "lock file exceeds hash limit"));
+        return Err(ReadIdError::Invalid);
     }
     let nanos = |time: io::Result<std::time::SystemTime>| -> Option<String> {
         time.ok().and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map(|d| d.as_nanos().to_string())
     };
-    let modified_ns = nanos(meta.modified()).ok_or_else(|| io::Error::new(io::ErrorKind::Unsupported, "missing modified time"))?;
+    let modified_ns = nanos(meta.modified()).ok_or(ReadIdError::Io)?;
     let created_ns = nanos(meta.created());
-    let file_id = contain::volume::file_identity_of(file)?;
-    file.rewind()?;
+    let file_id = contain::volume::file_identity_of(file).map_err(|_| ReadIdError::Io)?;
+    file.rewind().map_err(|_| ReadIdError::Io)?;
     let mut buf = Vec::with_capacity(len as usize);
-    let read = file.take(MAX_HASH_BYTES + 1).read_to_end(&mut buf)?;
+    let read = file.take(MAX_HASH_BYTES + 1).read_to_end(&mut buf).map_err(|_| ReadIdError::Io)?;
     if read as u64 != len {
-        return Err(io::Error::new(io::ErrorKind::InvalidData, "lock file size changed while reading"));
+        return Err(ReadIdError::Io);
     }
     let sha256 = util::hex(&Sha256::digest(&buf));
     Ok(LockIdentity { len, modified_ns, created_ns, file_id, sha256 })
@@ -231,6 +370,15 @@ pub(crate) fn clear_orphan_locks(repo: &Path) {
     }
 }
 
+enum ClearOutcome {
+    /// Lock verified and removed, or already absent -> record can be dropped.
+    Cleared,
+    /// Identity mismatch, symlink, or non-regular/oversized file -> lock untouched, drop record.
+    Invalidated,
+    /// Open failed, sharing violation, or I/O error -> lock untouched, KEEP record for retry.
+    KeepRecord,
+}
+
 fn clear_orphan_locks_in(base: &Path, repo: &Path) {
     // Fast path when no record file exists: single `symlink_metadata` stat.
     let record_path = base.join(FILE);
@@ -252,61 +400,72 @@ fn clear_orphan_locks_in(base: &Path, repo: &Path) {
         return;
     };
 
-    let mut all_handled = true;
+    let mut keep_record = false;
     for record in &records.locks {
         // Never turn `record.lock_name` into a path: find the exact constant-table entry instead.
         let Some(spec) = ALLOWED_ORPHAN_LOCKS.iter().find(|s| s.name == record.lock_name) else {
-            all_handled = false;
             continue;
         };
         match has_exact_entry(&git_dir, spec.name) {
-            Ok(false) => {
-                // Already gone; record will be invalidated below.
-                continue;
-            }
+            Ok(false) => continue,
             Ok(true) => {}
             Err(_) => {
-                all_handled = false;
+                keep_record = true;
                 continue;
             }
         }
         let lock_path = git_dir.join(spec.name);
         match verify_and_remove_open_handle(repo, &lock_path, &record.identity) {
-            Ok(()) => {
+            ClearOutcome::Cleared => {
                 logging::info(
                     "LOCAL",
                     "已清理上次被结束的 git 留在内部副本里的孤儿锁文件",
                     json!({ "lock": lock_path.to_string_lossy(), "killedAt": record.killed_at_ms }),
                 );
             }
-            Err(_) => {
-                // Mismatch, open by someone else, or not a regular file: do NOT remove, invalidate record.
-                all_handled = false;
+            ClearOutcome::Invalidated => {}
+            ClearOutcome::KeepRecord => {
+                keep_record = true;
             }
         }
     }
 
-    // Whether the orphan lock was removed, already absent, or failed verification (replaced / in use),
-    // the old record is no longer valid and is dropped.
-    let _ = all_handled;
-    invalidate_record_file(base);
+    if !keep_record {
+        invalidate_record_file(base);
+    }
 }
 
 /// Opens `lock_path` first, verifies its full identity directly on the opened handle, and removes
 /// it only if every field matches.
-fn verify_and_remove_open_handle(repo: &Path, lock_path: &Path, expected: &LockIdentity) -> io::Result<()> {
+fn verify_and_remove_open_handle(repo: &Path, lock_path: &Path, expected: &LockIdentity) -> ClearOutcome {
     #[cfg(windows)]
     {
         // `contain::volume::hold` opens with `GENERIC_READ | DELETE`, `FILE_SHARE_READ` (no write
         // or delete sharing), and `FILE_FLAG_OPEN_REPARSE_POINT`, and checks regular non-symlink.
-        let mut held = contain::volume::hold(lock_path)?.ok_or_else(|| io::Error::new(io::ErrorKind::Unsupported, "hold unavailable"))?;
-        let (file, _) = held.content()?;
-        let current = read_identity_from_file(repo, file)?;
+        let mut held = match contain::volume::hold(lock_path) {
+            Ok(Some(held)) => held,
+            Ok(None) => return ClearOutcome::KeepRecord,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return ClearOutcome::Cleared,
+            Err(e) if e.kind() == io::ErrorKind::InvalidInput => return ClearOutcome::Invalidated,
+            Err(_) => return ClearOutcome::KeepRecord,
+        };
+        let Ok((file, _)) = held.content() else {
+            return ClearOutcome::KeepRecord;
+        };
+        let current = match read_identity_from_file(repo, file) {
+            Ok(id) => id,
+            Err(ReadIdError::Invalid) => return ClearOutcome::Invalidated,
+            Err(ReadIdError::Io) => return ClearOutcome::KeepRecord,
+        };
         if &current != expected {
-            return Err(io::Error::new(io::ErrorKind::InvalidData, "lock identity mismatch"));
+            return ClearOutcome::Invalidated;
         }
         // Delete via the exact same handle we just verified — zero path-level TOCTOU window.
-        held.remove()
+        match held.remove() {
+            Ok(()) => ClearOutcome::Cleared,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => ClearOutcome::Cleared,
+            Err(_) => ClearOutcome::KeepRecord,
+        }
     }
     #[cfg(unix)]
     {
@@ -314,25 +473,54 @@ fn verify_and_remove_open_handle(repo: &Path, lock_path: &Path, expected: &LockI
         // verify the full identity (including dev/ino/ctime/btime/len/mtime/sha256) directly on
         // the opened fd, and only then unlink the directory entry. A theoretical race remains
         // between verification on the fd and `fs::remove_file(lock_path)`.
-        let mut file = contain::volume::open_exclusive_read(lock_path)?;
-        let current = read_identity_from_file(repo, &mut file)?;
+        let mut file = match contain::volume::open_exclusive_read(lock_path) {
+            Ok(file) => file,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return ClearOutcome::Cleared,
+            Err(e) if e.kind() == io::ErrorKind::InvalidInput || e.raw_os_error() == Some(nix::libc::ELOOP) => {
+                return ClearOutcome::Invalidated;
+            }
+            Err(_) => return ClearOutcome::KeepRecord,
+        };
+        let current = match read_identity_from_file(repo, &mut file) {
+            Ok(id) => id,
+            Err(ReadIdError::Invalid) => return ClearOutcome::Invalidated,
+            Err(ReadIdError::Io) => return ClearOutcome::KeepRecord,
+        };
         if &current != expected {
-            return Err(io::Error::new(io::ErrorKind::InvalidData, "lock identity mismatch"));
+            return ClearOutcome::Invalidated;
         }
-        fs::remove_file(lock_path)
+        match fs::remove_file(lock_path) {
+            Ok(()) => ClearOutcome::Cleared,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => ClearOutcome::Cleared,
+            Err(_) => ClearOutcome::KeepRecord,
+        }
     }
 }
 
-/// Called from `worktree.rs` at the instant a git command in `repo` ended by timeout or stop and
-/// its `ActiveGitGuard` has already been dropped.
-/// Records an orphan lock ONLY when all conditions A1-A7 have affirmative evidence.
-pub(crate) fn record_orphan_after_kill(repo: &Path, tree_confirmed_empty: bool, pre_existing: &PreExisting) {
-    // A3: process layer must affirmatively confirm the whole process tree is empty.
+/// Called from `worktree.rs` at the instant a git command in `repo` finishes and its
+/// `ActiveGitGuard` has already been dropped.
+/// - If `tree_confirmed_empty` is `false` (regardless of whether git exited normally, timed out,
+///   or was stopped), permanently taints this copy for the rest of this kernel run so no lock on
+///   it will ever be recognized as orphan.
+/// - Otherwise, if `killed` (`timed_out || stopped`), records an orphan lock ONLY when all
+///   conditions A1-A7 have affirmative evidence and this copy is untainted.
+pub(crate) fn record_orphan_after_kill(repo: &Path, killed: bool, tree_confirmed_empty: bool, pre_existing: &PreExisting) {
+    // A2 (fast in-memory ownership & registration check).
+    let Some(base) = mirror_base(repo) else { return };
+    let base_key = path_key(&base);
+    // A3 + monotonic per-copy history: any unconfirmed tree permanently disables recognition on
+    // this copy for the rest of this kernel run.
     if !tree_confirmed_empty {
+        UNCONFIRMED_TREES.lock().unwrap_or_else(|p| p.into_inner()).insert(base_key);
         return;
     }
-    // A2: internal copy main work tree only, standing in place with no links.
-    let Some(base) = mirror_base(repo) else { return };
+    if !killed {
+        return;
+    }
+    if UNCONFIRMED_TREES.lock().unwrap_or_else(|p| p.into_inner()).contains(&base_key) {
+        return;
+    }
+    // A2 (on-disk in-place directory check, no links).
     let Some(git_dir) = stands_copy(&base, repo) else { return };
     // A5: no other git of this process is running on this copy.
     if worktree::active_git_on(repo) > 0 {
@@ -505,26 +693,31 @@ fn extract_named_lock(stderr: &str) -> Option<&str> {
 }
 
 /// Truthfully explains a git lock error ONLY when git explicitly named a lock file path, that path
-/// normalizes inside this internal copy's `.git` directory, and the lock file exists right now.
-/// Never guesses or picks another lock; never claims "we left it".
+/// has no `..` traversal, resolves (with links resolved, no fallback) strictly inside this internal
+/// copy's `.git` directory, and is an existing plain regular file (not a directory or symlink).
+/// Never guesses or picks another lock; never claims "we left it"; never points outside `.git`.
 pub(super) fn explain_lock_error(mirror: &Path, stderr: &str) -> Option<String> {
     let base = mirror_base(mirror)?;
     let raw = extract_named_lock(stderr)?;
     let git_dir = stands_copy(&base, mirror)?;
     let candidate = Path::new(raw);
+    if candidate.components().any(|c| matches!(c, Component::ParentDir)) {
+        return None;
+    }
     let resolved = if candidate.is_absolute() { candidate.to_path_buf() } else { mirror.join(candidate) };
-    let norm_git = registry::normalize(&git_dir);
-    let norm_lock = registry::normalize(&resolved);
-    if !norm_lock.starts_with(&norm_git) || norm_lock == norm_git {
+    let meta = fs::symlink_metadata(&resolved).ok()?;
+    if !meta.is_file() || meta.file_type().is_symlink() {
         return None;
     }
-    if fs::symlink_metadata(&norm_lock).is_err() {
+    let norm_git = crate::orchestrator::git_run::realpath(&git_dir).ok()?;
+    let real_lock = crate::orchestrator::git_run::realpath(&resolved).ok()?;
+    if !real_lock.starts_with(&norm_git) || real_lock == norm_git {
         return None;
     }
-    let folder = norm_lock.parent().unwrap_or(&norm_git);
+    let folder = real_lock.parent().unwrap_or(&norm_git);
     Some(format!(
         "程序里保存的那一份里有 git 锁文件：{}（在文件夹 {} 里），程序无法确认它的来源，所以没有自动删除。可能有别的程序正在用它；如果确定没有别的程序在用，可以手动删掉这个锁文件后再重试。",
-        said::name(&norm_lock.to_string_lossy()),
+        said::name(&real_lock.to_string_lossy()),
         said::name(&folder.to_string_lossy()),
     ))
 }

@@ -267,7 +267,14 @@ pub struct Finished {
     pub degraded: bool,
     /// Affirmative signal that the whole process tree was confirmed empty before this result was returned.
     /// Defaults to `false` (unconfirmed); only `true` when containment was non-degraded, `wait_empty`
-    /// succeeded within `TREE_GONE_LIMIT`, and release confirmed teardown.
+    /// succeeded within `TREE_GONE_LIMIT`, AND `release()` returned `confirmed == true`:
+    /// - Windows: `true` when the child ran in its own kill-on-close Job Object and `Job::is_empty`
+    ///   confirmed zero active processes (false on degraded snapshot mode or wait timeout).
+    /// - Unix with pipe-mode containment shim (`contain_subtree == true`): `true` only when the shim
+    ///   reported `Bye { drained: true, remaining: 0, unseen: false }` and was reaped.
+    /// - Unix without pipe-mode shim (`contain_subtree == false`, including git): ALWAYS `false`,
+    ///   because `group::wait_empty` only checks `pgid == leader` plus descendants seen before exit
+    ///   (invisible to `setsid`/re-grouped escapees) and `Tree::release` returns `leader_only`.
     pub tree_confirmed_empty: bool,
 }
 
@@ -1249,7 +1256,7 @@ fn spawn_from_started(mut child: std::process::Child, tree: Tree, spec: Spec, re
         if degraded && released.leader_only {
             logging::warn("PROC", crate::containment::LEADER_ONLY, json!({ "pid": pid, "containment": tree.containment() }));
         }
-        let tree_confirmed_empty = !degraded && waited_empty && (released.confirmed || released.leader_only);
+        let tree_confirmed_empty = !degraded && waited_empty && released.confirmed;
         guard.disarm();
         // Never waits for a writer: one that is still at it may only go on once this run is reported.
         control.input_over.send_replace(true);

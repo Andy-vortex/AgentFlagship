@@ -358,8 +358,8 @@ async fn exec_git(cwd: &Path, args: &[&str], limit: Duration, env: Env, input: O
         return end.map_or_else(|error| Git::not_started(&error), |done| Git::of(&done));
     }
 
-    let pre_existing = crate::local::killed_locks::prepare_before_git(cwd);
     let active = ActiveGitGuard::enter(cwd);
+    let pre_existing = crate::local::killed_locks::prepare_before_git(cwd);
 
     // Without its sink: kept in the note, that would hold back whoever waits for the end of the output.
     #[cfg(test)]
@@ -382,10 +382,13 @@ async fn exec_git(cwd: &Path, args: &[&str], limit: Duration, env: Env, input: O
     // Exclude this finished command itself before checking `active_git_on(cwd)` during recognition.
     drop(active);
 
-    if let (Some(pre), Ok(finished)) = (pre_existing.as_ref(), ended.as_ref())
-        && (finished.timed_out || finished.stopped)
-    {
-        crate::local::killed_locks::record_orphan_after_kill(cwd, finished.tree_confirmed_empty, pre);
+    if let (Some(pre), Ok(finished)) = (pre_existing.as_ref(), ended.as_ref()) {
+        crate::local::killed_locks::record_orphan_after_kill(
+            cwd,
+            finished.timed_out || finished.stopped,
+            finished.tree_confirmed_empty,
+            pre,
+        );
     }
 
     let done = ended.map_or_else(|error| Git::not_started(&error), |done| Git::of(&done));

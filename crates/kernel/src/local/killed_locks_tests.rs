@@ -134,6 +134,9 @@ async fn restart_world(data: &Path) -> (crate::server::Shared, tokio::sync::mpsc
 
 // 1a. Real git add killed by timeout -> leaves index.lock -> recognized -> next refresh clears it
 // before running git -> refresh succeeds -> user folder untouched (hash/size/mtime identical).
+// On Unix, git runs without the pipe containment shim (`tree_confirmed_empty == false`), so
+// recognition is intentionally disabled and refresh reports the lock truthfully instead.
+#[cfg(windows)]
 #[tokio::test(flavor = "multi_thread")]
 async fn t01a_real_git_timeout_leaves_lock_and_next_refresh_clears_it() {
     let mut w = world("lflockr-t01a").await;
@@ -173,6 +176,7 @@ async fn t01a_real_git_timeout_leaves_lock_and_next_refresh_clears_it() {
 }
 
 // 1b. Real git add killed by Stopped -> leaves index.lock -> recognized -> cleared before next git.
+#[cfg(windows)]
 #[tokio::test(flavor = "multi_thread")]
 async fn t01b_real_git_stopped_leaves_lock_and_next_git_clears_it() {
     let mut w = world("lflockr-t01b").await;
@@ -212,7 +216,9 @@ async fn t01b_real_git_stopped_leaves_lock_and_next_git_clears_it() {
     assert_eq!(snapshot(&user), user_before);
 }
 
-// 1c. Record survives kernel restart and next refresh clears the orphan lock.
+// 1c. Record survives kernel restart (including wiping in-memory data_dir/project registration)
+// and next refresh clears the orphan lock after `db::open_database` reloads `local_projects`.
+#[cfg(windows)]
 #[tokio::test(flavor = "multi_thread")]
 async fn t01c_orphan_record_survives_restart_and_refresh_succeeds() {
     let mut w = world("lflockr-t01c").await;
@@ -241,6 +247,7 @@ async fn t01c_orphan_record_survives_restart_and_refresh_succeeds() {
 
     w.state.db.close();
     jobs::forget(&id);
+    killed_locks::reset_for_restart_test(&data_dir);
 
     let (state2, _events2) = restart_world(&data_dir).await;
     let row = state2
@@ -280,12 +287,12 @@ async fn t02_preexisting_index_lock_original_and_modified_not_recorded_or_cleare
     // Case A: pre-existing index.lock untouched during killed git -> never recorded, never cleared.
     fs::write(&index_lock, b"foreign-v1").unwrap();
     let pre = killed_locks::prepare_before_git(&mirror).unwrap();
-    killed_locks::record_orphan_after_kill(&mirror, true, &pre);
+    killed_locks::record_orphan_after_kill(&mirror, true, true, &pre);
     assert!(!base.join(LOCK_RECORD_FILE).exists(), "pre-existing index.lock must not be recorded");
 
     // Case B: pre-existing index.lock modified (identity changed) while our git ran -> STILL not recorded!
     fs::write(&index_lock, b"foreign-v2-modified-while-running").unwrap();
-    killed_locks::record_orphan_after_kill(&mirror, true, &pre);
+    killed_locks::record_orphan_after_kill(&mirror, true, true, &pre);
     assert!(!base.join(LOCK_RECORD_FILE).exists(), "modified pre-existing index.lock must not be recorded");
     killed_locks::clear_orphan_locks(&mirror);
     assert!(index_lock.is_file(), "pre-existing index.lock must never be deleted");
@@ -305,6 +312,7 @@ async fn t02_preexisting_index_lock_original_and_modified_not_recorded_or_cleare
 
 // 3. Shared locks (HEAD.lock, config.lock, packed-refs.lock, refs/heads/x.lock, and a real member
 // worktree lock) appearing during our killed git -> NEVER recorded, NEVER cleared.
+#[cfg(windows)]
 #[tokio::test(flavor = "multi_thread")]
 async fn t03_shared_locks_and_member_worktree_locks_never_recorded_or_cleared() {
     let mut w = world("lflockr-t03").await;
@@ -436,31 +444,85 @@ async fn t05_replaced_lock_open_handle_and_links_never_cleared() {
         let pre = killed_locks::prepare_before_git(&mirror).unwrap();
         fs::write(&index_lock, b"held-open").unwrap();
         let _open_reader = fs::File::open(&index_lock).unwrap();
-        killed_locks::record_orphan_after_kill(&mirror, true, &pre);
+        killed_locks::record_orphan_after_kill(&mirror, true, true, &pre);
         assert!(!base.join(LOCK_RECORD_FILE).exists(), "Windows A7: lock held open by any handle must not be recorded");
         drop(_open_reader);
         fs::remove_file(&index_lock).unwrap();
     }
 
-    // Produce a genuine orphan lock + record.
-    let orig_attrs = arm_hanging_git_add(&mirror).await;
-    put(&mirror, "hang.txt", b"replace test");
+    // Produce a genuine orphan lock + record (on Windows via real git timeout; on Unix via direct
+    // record helper because Unix git intentionally has `tree_confirmed_empty == false`).
+    #[cfg(windows)]
     {
-        let _limit = test_git_limit::set(&mirror, Duration::from_millis(1200));
-        let out = worktree::git(&mirror, &["add", "--all", "--force", "--", "."]).await;
-        assert_eq!(out.ended, worktree::Ended::TimedOut, "{out:?}");
+        let orig_attrs = arm_hanging_git_add(&mirror).await;
+        put(&mirror, "hang.txt", b"replace test");
+        {
+            let _limit = test_git_limit::set(&mirror, Duration::from_millis(1200));
+            let out = worktree::git(&mirror, &["add", "--all", "--force", "--", "."]).await;
+            assert_eq!(out.ended, worktree::Ended::TimedOut, "{out:?}");
+        }
+        disarm_hanging_git_add(&mirror, orig_attrs.as_deref());
     }
-    disarm_hanging_git_add(&mirror, orig_attrs.as_deref());
+    #[cfg(unix)]
+    {
+        let pre = killed_locks::prepare_before_git(&mirror).unwrap();
+        fs::write(&index_lock, b"unix-orphan-lock").unwrap();
+        killed_locks::record_orphan_after_kill(&mirror, true, true, &pre);
+    }
     assert!(index_lock.is_file());
     let record_bytes = fs::read(base.join(LOCK_RECORD_FILE)).unwrap();
 
-    // Case B (Windows B2): another handle holds index.lock open for writing -> NOT cleared, record invalidated.
+    // Case B1 (Windows): unshared handle (e.g. antivirus/indexer blocking open) -> lock untouched,
+    // record KEPT; after handle closes, next git clears the lock and drops the record.
     #[cfg(windows)]
     {
-        let _writer = fs::OpenOptions::new().write(true).open(&index_lock).unwrap();
+        use std::os::windows::fs::OpenOptionsExt;
+        let exclusive = fs::OpenOptions::new().read(true).share_mode(0).open(&index_lock).unwrap();
         killed_locks::clear_orphan_locks(&mirror);
-        assert!(index_lock.is_file(), "lock open for writing must NOT be cleared");
-        assert!(!base.join(LOCK_RECORD_FILE).exists(), "failed cleanup must invalidate record");
+        assert!(index_lock.is_file(), "lock held with share_mode(0) must NOT be cleared");
+        assert!(base.join(LOCK_RECORD_FILE).is_file(), "transient sharing violation must KEEP record for retry");
+        drop(exclusive);
+
+        // Next git on `mirror` retries and clears the orphan lock.
+        let status = worktree::git(&mirror, &["status", "--porcelain"]).await;
+        assert!(status.ok, "{status:?}");
+        assert!(!index_lock.exists(), "orphan lock must be cleared once transient handle closes");
+        assert!(!base.join(LOCK_RECORD_FILE).exists(), "record must be dropped after successful cleanup");
+
+        // Case B2 (Windows): read-only handle that shares read/delete (normal reader) -> `hold`
+        // STILL succeeds and removes `index.lock` immediately.
+        let pre = killed_locks::prepare_before_git(&mirror).unwrap();
+        fs::write(&index_lock, b"shared-reader-orphan").unwrap();
+        killed_locks::record_orphan_after_kill(&mirror, true, true, &pre);
+        assert!(base.join(LOCK_RECORD_FILE).is_file());
+        let shared_reader = fs::File::open(&index_lock).unwrap();
+        killed_locks::clear_orphan_locks(&mirror);
+        assert!(!index_lock.exists(), "read-only shared handle must NOT prevent hold+remove of orphan lock");
+        assert!(!base.join(LOCK_RECORD_FILE).exists(), "record must be dropped after hold+remove succeeds");
+        drop(shared_reader);
+
+        // Recreate index.lock + record_bytes for Case C below.
+        fs::write(&index_lock, b"restore-for-case-c").unwrap();
+    }
+
+    // Case B (Unix): unreadable lock (open fails with EACCES, unless running as root) -> lock
+    // untouched and record KEPT; after restoring mode, cleanup succeeds.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&index_lock, fs::Permissions::from_mode(0o000)).unwrap();
+        if fs::File::open(&index_lock).is_err() {
+            killed_locks::clear_orphan_locks(&mirror);
+            assert!(index_lock.is_file(), "unreadable lock must NOT be cleared");
+            assert!(base.join(LOCK_RECORD_FILE).is_file(), "transient open failure must KEEP record for retry");
+            fs::set_permissions(&index_lock, fs::Permissions::from_mode(0o644)).unwrap();
+            killed_locks::clear_orphan_locks(&mirror);
+            assert!(!index_lock.exists(), "orphan lock must be cleared once readable again");
+            assert!(!base.join(LOCK_RECORD_FILE).exists());
+            fs::write(&index_lock, b"restore-for-case-c").unwrap();
+        } else {
+            fs::set_permissions(&index_lock, fs::Permissions::from_mode(0o644)).unwrap();
+        }
     }
 
     // Case C: lock replaced with a brand-new file of the same name -> NOT cleared, record invalidated.
@@ -677,7 +739,7 @@ async fn t08_concurrent_kernel_git_on_same_copy_never_records() {
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
 
-    killed_locks::record_orphan_after_kill(&mirror, true, &pre);
+    killed_locks::record_orphan_after_kill(&mirror, true, true, &pre);
     assert!(!base.join(LOCK_RECORD_FILE).exists(), "must NOT record while another kernel git is running on this copy");
 
     running_git.abort();
@@ -728,6 +790,7 @@ async fn t09_user_git_repo_never_recorded_or_cleared() {
 
 // 10. Undo write-back path (`out::mark_back`) while caller already holds `work::Turn` (acc_q4) ->
 // orphan lock is cleared and mark_back succeeds!
+#[cfg(windows)]
 #[tokio::test(flavor = "multi_thread")]
 async fn t10_undo_mark_back_with_held_work_turn_clears_orphan_and_succeeds() {
     let mut w = world("lflockr-t10").await;
@@ -803,6 +866,40 @@ async fn t11_explain_lock_error_truthful_and_never_guesses() {
     let user_lock = put(&user, "outside.lock", b"x");
     let user_err = format!("fatal: Unable to create '{}': File exists.", user_lock.display());
     assert_eq!(killed_locks::explain_lock_error(&mirror, &user_err), None);
+
+    // Path containing `..` escaping `.git` -> None.
+    let escaped_lock = put(&mirror, "escaped.lock", b"x");
+    let dotdot_rel = "fatal: Unable to create '.git/../escaped.lock': File exists.";
+    assert_eq!(killed_locks::explain_lock_error(&mirror, dotdot_rel), None);
+    let dotdot_abs = format!("fatal: Unable to create '{}': File exists.", git_dir.join("..").join("escaped.lock").display());
+    assert_eq!(killed_locks::explain_lock_error(&mirror, &dotdot_abs), None);
+    let _ = fs::remove_file(&escaped_lock);
+
+    // Named path is a directory (not a regular file) -> None.
+    let dir_lock = git_dir.join("dir.lock");
+    fs::create_dir(&dir_lock).unwrap();
+    let dir_err = format!("fatal: Unable to create '{}': File exists.", dir_lock.display());
+    assert_eq!(killed_locks::explain_lock_error(&mirror, &dir_err), None);
+    fs::remove_dir(&dir_lock).unwrap();
+
+    // Named path is a symlink pointing outside `.git` -> None.
+    let sym_lock = git_dir.join("sym.lock");
+    if make_file_symlink(&sym_lock, &user_lock) {
+        let sym_err = format!("fatal: Unable to create '{}': File exists.", sym_lock.display());
+        assert_eq!(killed_locks::explain_lock_error(&mirror, &sym_err), None);
+        let _ = fs::remove_file(&sym_lock);
+    }
+
+    // Named path reaches outside `.git` through a directory link/junction inside `.git` -> None.
+    let linked_dir = git_dir.join("linked-out");
+    make_dir_link(&linked_dir, &user);
+    let through_link = linked_dir.join("outside.lock");
+    let link_err = format!("fatal: Unable to create '{}': File exists.", through_link.display());
+    assert_eq!(killed_locks::explain_lock_error(&mirror, &link_err), None);
+    #[cfg(windows)]
+    let _ = fs::remove_dir(&linked_dir);
+    #[cfg(not(windows))]
+    let _ = fs::remove_file(&linked_dir);
 }
 
 // 12. Source guard (C + A1 + B2):
@@ -867,4 +964,172 @@ fn t12_source_guard_single_wiring_point_and_narrow_allowlist() {
         vec![("worktree.rs".to_string(), 1)],
         "record_orphan_after_kill must be wired in exactly one place: worktree.rs"
     );
+}
+
+// 13a. A real Git repo outside kernel data_dir whose path happens to have the shape
+// `.../local/0123456789ab/mirror` must NEVER be recognized or have its parent touched.
+#[tokio::test(flavor = "multi_thread")]
+async fn t13a_fake_mirror_shape_outside_data_dir_never_recorded() {
+    let outside = util::test_dir("lflockr2-t13a-outside");
+    let fake_base = outside.join("local").join("0123456789ab");
+    let fake_mirror = fake_base.join("mirror");
+    fs::create_dir_all(&fake_mirror).unwrap();
+    run_git_ok(&fake_mirror, &["init", "-q", "-b", "main"]).await;
+    run_git_ok(&fake_mirror, &["config", "--local", "user.name", "T"]).await;
+    run_git_ok(&fake_mirror, &["config", "--local", "user.email", "t@example.invalid"]).await;
+    put(&fake_mirror, "a.txt", b"v1");
+    run_git_ok(&fake_mirror, &["add", "a.txt"]).await;
+    run_git_ok(&fake_mirror, &["commit", "-q", "-m", "init"]).await;
+
+    let list_entries = |dir: &Path| -> Vec<String> {
+        let mut names: Vec<String> = fs::read_dir(dir).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
+        names.sort();
+        names
+    };
+
+    let before_entries = list_entries(&fake_base);
+    let orig_attrs = arm_hanging_git_add(&fake_mirror).await;
+    put(&fake_mirror, "hang.txt", b"fake-mirror-hang");
+    let index_lock = fake_mirror.join(".git").join("index.lock");
+
+    {
+        let _limit = test_git_limit::set(&fake_mirror, Duration::from_millis(1200));
+        let out = worktree::git(&fake_mirror, &["add", "--all"]).await;
+        assert_eq!(out.ended, worktree::Ended::TimedOut, "{out:?}");
+    }
+    disarm_hanging_git_add(&fake_mirror, orig_attrs.as_deref());
+
+    assert!(index_lock.is_file(), "fake mirror git timeout left index.lock");
+    assert!(!fake_base.join(LOCK_RECORD_FILE).exists(), "outside repo with mirror shape must NOT create record file");
+    assert_eq!(list_entries(&fake_base), before_entries, "parent folder of outside repo must have identical entries");
+    fs::remove_file(&index_lock).unwrap();
+}
+
+// 13b. A forged valid `killed-git-locks.json` in the parent of an outside `.../local/0123456789ab/mirror`
+// repo must NEVER be read, deleted, or clear `.git/index.lock`.
+#[tokio::test(flavor = "multi_thread")]
+async fn t13b_fake_mirror_shape_outside_data_dir_ignores_forged_record() {
+    let outside = util::test_dir("lflockr2-t13b-outside");
+    let fake_base = outside.join("local").join("0123456789ab");
+    let fake_mirror = fake_base.join("mirror");
+    fs::create_dir_all(&fake_mirror).unwrap();
+    run_git_ok(&fake_mirror, &["init", "-q", "-b", "main"]).await;
+    run_git_ok(&fake_mirror, &["config", "--local", "user.name", "T"]).await;
+    run_git_ok(&fake_mirror, &["config", "--local", "user.email", "t@example.invalid"]).await;
+    put(&fake_mirror, "a.txt", b"v1");
+    run_git_ok(&fake_mirror, &["add", "a.txt"]).await;
+    run_git_ok(&fake_mirror, &["commit", "-q", "-m", "init"]).await;
+
+    let index_lock = fake_mirror.join(".git").join("index.lock");
+    fs::write(&index_lock, b"outside-user-lock").unwrap();
+
+    let forged = json!({
+        "locks": [KilledLockRecord {
+            lock_name: "index.lock".into(),
+            mirror_path: registry::normalize(&fake_mirror).to_string_lossy().into_owned(),
+            killed_at_ms: 1,
+            identity: identity_of(&index_lock),
+        }]
+    })
+    .to_string();
+    let forged_path = fake_base.join(LOCK_RECORD_FILE);
+    fs::write(&forged_path, &forged).unwrap();
+
+    let _ = worktree::git(&fake_mirror, &["status", "--porcelain"]).await;
+    assert!(forged_path.is_file(), "forged record file outside data_dir must NOT be deleted");
+    assert_eq!(fs::read_to_string(&forged_path).unwrap(), forged, "forged record file outside data_dir must remain untouched");
+    assert!(index_lock.is_file(), "lock in outside repo with mirror shape must NOT be cleared");
+    fs::remove_file(&index_lock).unwrap();
+
+    // Also: an unregistered `<data_dir>/local/<12-hex>/mirror` inside a real kernel `data_dir`
+    // must NOT be recognized or cleared.
+    let w = world("lflockr2-t13b-unreg").await;
+    let unreg_base = w.data.join("local").join("deadbeef0123");
+    let unreg_mirror = unreg_base.join("mirror");
+    fs::create_dir_all(&unreg_mirror).unwrap();
+    run_git_ok(&unreg_mirror, &["init", "-q", "-b", "main"]).await;
+    let unreg_lock = unreg_mirror.join(".git").join("index.lock");
+    fs::write(&unreg_lock, b"unregistered").unwrap();
+    let unreg_forged = json!({
+        "locks": [KilledLockRecord {
+            lock_name: "index.lock".into(),
+            mirror_path: registry::normalize(&unreg_mirror).to_string_lossy().into_owned(),
+            killed_at_ms: 1,
+            identity: identity_of(&unreg_lock),
+        }]
+    })
+    .to_string();
+    fs::write(unreg_base.join(LOCK_RECORD_FILE), &unreg_forged).unwrap();
+    let _ = worktree::git(&unreg_mirror, &["status", "--porcelain"]).await;
+    assert!(unreg_base.join(LOCK_RECORD_FILE).is_file(), "unregistered folder inside data_dir must NOT be touched");
+    assert!(unreg_lock.is_file(), "lock in unregistered folder inside data_dir must NOT be cleared");
+    fs::remove_file(&unreg_lock).unwrap();
+}
+
+// 14. Prior git on this copy ended without confirming empty process tree -> a surviving stand-in
+// process later creates index.lock while a new git (whose own tree IS confirmed empty) times out ->
+// must NEVER record or clear that lock.
+#[tokio::test(flavor = "multi_thread")]
+async fn t14_prior_unconfirmed_git_blocks_later_recognition() {
+    let mut w = world("lflockr2-t14").await;
+    let user = util::test_dir("lflockr2-t14-user");
+    put(&user, "a.txt", b"v1");
+    let project = w.import(&user, Value::Null).await;
+    let id = project["id"].as_str().unwrap().to_string();
+    let base = w.data.join("local").join(&id);
+    let mirror = base.join("mirror");
+    let index_lock = mirror.join(".git").join("index.lock");
+
+    // Step 1: an earlier git on this copy finishes with `tree_confirmed_empty == false` (normal exit under degraded seam).
+    {
+        let _degraded = crate::process::test_force_degraded::force_for(&mirror);
+        let out = worktree::git(&mirror, &["status", "--porcelain"]).await;
+        assert!(out.ok, "{out:?}");
+    }
+    // Step 1b: a subsequent clean git with `tree_confirmed_empty == true` must NOT reset the monotonic taint.
+    {
+        let out = worktree::git(&mirror, &["status", "--porcelain"]).await;
+        assert!(out.ok, "{out:?}");
+    }
+
+    // Step 2: a surviving stand-in process creates index.lock AFTER git #2 starts (index.lock was absent before git #2),
+    // closes its handle (modeling the close-to-rename window or Unix without A7), and stays alive.
+    let lock_for_spawn = index_lock.clone();
+    let mirror_for_wait = mirror.clone();
+    let stand_in_task = tokio::spawn(async move {
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while worktree::active_git_on(&mirror_for_wait) == 0 {
+            assert!(std::time::Instant::now() < deadline, "git #2 never became active");
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        // Spawn a real surviving stand-in process that creates index.lock and stays alive.
+        let script = "const fs=require('fs'); fs.writeFileSync(process.argv[1], 'live-holder'); setInterval(()=>{}, 1000);";
+        let child = std::process::Command::new("node")
+            .args(["-e", script, lock_for_spawn.to_str().unwrap()])
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while !lock_for_spawn.is_file() {
+            assert!(std::time::Instant::now() < deadline, "stand-in never created index.lock");
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        child
+    });
+
+    // Step 3: git #2 starts when index.lock is absent, times out, and its own tree IS confirmed empty.
+    {
+        let _limit = test_git_limit::set(&mirror, Duration::from_millis(1200));
+        let out = worktree::git(&mirror, &["-c", "alias.hang=!node -e \"setInterval(()=>{},1000)\"", "hang"]).await;
+        assert_eq!(out.ended, worktree::Ended::TimedOut, "{out:?}");
+    }
+    let mut stand_in = stand_in_task.await.unwrap();
+    let recorded = base.join(LOCK_RECORD_FILE).exists();
+    let _ = stand_in.kill();
+    let _ = stand_in.wait();
+    let _ = fs::remove_file(&index_lock);
+
+    assert!(!recorded, "copy with prior unconfirmed git tree must NOT record any lock as orphan");
 }
