@@ -32,6 +32,8 @@ const PLAN: &[&str] =
 const RESUME: &[&str] = &["接着做的这一轮", "谁来做、用什么模型和后备"];
 const REASSIGN: &[&str] = &["要换人的任务", "换成谁、用什么模型"];
 const WRITE_BACK: &[&str] = &["要写回的成果", "上次写回的情况", "写到哪个文件夹"];
+const WRITE_BACK_WITH_NOTICE: &[&str] = &["要写回的成果", "上次写回的情况", "写到哪个文件夹", "职位限制提示"];
+const PUBLISH_GIT: &[&str] = &["要合入的成果", "职位限制提示"];
 
 /// The rules behind what a plan card says of cost: which models are chosen, and how many work at once.
 const COST: &[&str] = &[
@@ -252,8 +254,8 @@ pub fn check_reassign(run: &Value, task: &str, member: &str, entries: &[Value], 
     check(sent, &reassign(run, task, member, entries), REASSIGN)
 }
 
-/// The digest of what the recovery list shows of a result that waits to be written into the user's folder.
-pub fn write_back(conn: &Connection, run: &Value) -> ApiResult<String> {
+/// The three base parts of [`write_back`] before any optional position notice.
+pub fn write_back_parts(conn: &Connection, run: &Value) -> ApiResult<[Value; 3]> {
     let workspace = run["workspaceKey"].as_str().unwrap_or_default();
     let project = match classify(conn, Path::new(workspace))? {
         ProjectKind::LocalFolder(row) => json!([row.id, row.root_path.to_string_lossy()]),
@@ -264,12 +266,54 @@ pub fn write_back(conn: &Connection, run: &Value) -> ApiResult<String> {
     if let (Some(told), Some(parts)) = (super::delivery::unfinished_of(run), result.as_array_mut()) {
         parts.push(json!(told));
     }
-    Ok(digest(&[result, record, json!([workspace, project])]))
+    Ok([result, record, json!([workspace, project])])
+}
+
+/// Computes the write-back digest from pre-read parts and optional position notices.
+/// When `notices` is empty, the digest is byte-for-byte identical to [`write_back`].
+pub fn write_back_from_parts(parts: &[Value; 3], notices: &[Value]) -> String {
+    if notices.is_empty() { digest(parts) } else { digest(&[parts[0].clone(), parts[1].clone(), parts[2].clone(), json!(notices)]) }
+}
+
+/// The digest of what the recovery list shows of a result that waits to be written into the user's folder.
+#[cfg(test)]
+pub fn write_back(conn: &Connection, run: &Value) -> ApiResult<String> {
+    Ok(digest(&write_back_parts(conn, run)?))
 }
 
 /// Refuses a click on "write back" that was given to anything but what holds for `run` now.
+#[cfg(test)]
 pub fn check_write_back(conn: &Connection, run: &Value, sent: Option<&str>) -> ApiResult<()> {
-    check(sent, &write_back(conn, run)?, WRITE_BACK)
+    check_write_back_with_notice(conn, run, &[], sent)
+}
+
+/// [`check_write_back`] including optional position notices (full out-of-scope file list + reason).
+pub fn check_write_back_with_notice(conn: &Connection, run: &Value, notices: &[Value], sent: Option<&str>) -> ApiResult<()> {
+    let parts = write_back_parts(conn, run)?;
+    let now = write_back_from_parts(&parts, notices);
+    let names = if notices.is_empty() { WRITE_BACK } else { WRITE_BACK_WITH_NOTICE };
+    check(sent, &now, names)
+}
+
+/// The digest of what a Git publish confirmation shows when position notices are present.
+pub fn publish_git(run: &Value, notices: &[Value]) -> String {
+    let result = json!([run["sessionId"], run["runId"], run["goal"], run["candidateBranch"], run["candidateSha"]]);
+    digest(&[result, json!(notices)])
+}
+
+/// Refuses a Git publish click if the position notices changed since the user viewed the card.
+/// When `notices` is empty and `sent` is absent, behaves identically to before (no digest required).
+pub fn check_publish_git(run: &Value, notices: &[Value], sent: Option<&str>) -> ApiResult<()> {
+    if notices.is_empty() {
+        if sent.is_none_or(str::is_empty) {
+            return Ok(());
+        }
+        return Err(ApiError::conflict(
+            "你确认的内容在你看过以后变了（职位限制提示），什么都没有做。请看过现在的内容，再确认一次。",
+            Some(CHANGED),
+        ));
+    }
+    check(sent, &publish_git(run, notices), PUBLISH_GIT)
 }
 
 #[cfg(test)]

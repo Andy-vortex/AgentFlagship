@@ -1,6 +1,8 @@
 //! What positions allow at this moment (ext-roles.md 2 and 3), worked out and nothing else: this
 //! file decides. `supervise::start_facts` writes down what a run began under (R3b) and asks for planning
-//! (R4), `batch_review` before a review and its merge (R6); R5, R7 and R9 are to.
+//! (R4), `batch_review` before a review and its merge (R6), `lineup` for who may take a task (R5),
+//! `position_limits` for what a member may deliver, how long and how often it tries (R7), and `skill_use` /
+//! `mcp::tools` for skills and MCP tools (R9).
 //!
 //! - Positions only narrow. Every answer comes on top of the kernel's own rules, never instead of
 //!   one, and none of them stands in for the user or for `delivery::independent`.
@@ -258,7 +260,8 @@ fn common_paths(a: &[String], b: &[String]) -> Vec<String> {
     found
 }
 
-/// The permission or rule that refused: `OrgRefusalRule`. P11 and P13 only make a number smaller.
+/// The permission or rule that refused: `OrgRefusalRule`. P11 only makes a number smaller; P13 is told where
+/// a task was tried as often as it says ([`Applied::tries_used_up`]), and refuses no assignment.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Rule {
     P1,
@@ -272,6 +275,7 @@ pub enum Rule {
     P9,
     P10,
     P12,
+    P13,
     G1,
     G2,
 }
@@ -290,6 +294,7 @@ impl Rule {
             Rule::P9 => "P9",
             Rule::P10 => "P10",
             Rule::P12 => "P12",
+            Rule::P13 => "P13",
             Rule::G1 => "G1",
             Rule::G2 => "G2",
         }
@@ -309,6 +314,7 @@ impl Rule {
             Rule::P9 => "不允许接手中断的任务",
             Rule::P10 => "只允许改指定的文件夹，这项任务超出了范围",
             Rule::P12 => "限制了每轮能接几项任务，这一轮已经满了",
+            Rule::P13 => "限制了每个任务最多做几次，这个任务已经做满了",
             Rule::G1 => "不在当前主控的下属里，而主控只能派活给自己的下属",
             Rule::G2 => "职级没有高过这一轮所有干活的人，不能由他复核",
         }
@@ -370,8 +376,12 @@ impl Refusal {
 
     /// The sentence for the user; `name` is the member's display name.
     pub fn message(&self, name: &str) -> String {
+        self.says(name, self.rule.words())
+    }
+
+    /// The same with other `words` of what the limit says.
+    fn says(&self, name: &str, words: &str) -> String {
         let name = clean(name, 40);
-        let words = self.rule.words();
         let what = match &self.position_name {
             _ if self.lost && self.rule == Rule::G2 => {
                 let whose = if self.whose.is_empty() { String::new() } else { format!("（{}）", quoted(&self.whose)) };
@@ -931,6 +941,59 @@ impl Applied {
         }
     }
 
+    /// Why the member may not have changed one of `files`, which it delivered, with the files its position
+    /// allows; `None` where no limit of its own keeps it from any of them.
+    pub fn delivery_refused(&self, agent_id: &str, name: &str, files: &[String]) -> Option<String> {
+        let refusal = self
+            .ask(
+                |_| Code::AssignmentRefused,
+                agent_id,
+                |c| {
+                    let e = c.effective(agent_id);
+                    if !e.can_write {
+                        return (!files.is_empty()).then_some(Rule::P3);
+                    }
+                    let allowed = e.write_scope?;
+                    files.iter().any(|file| !covers(&allowed, file)).then_some(Rule::P10)
+                },
+            )
+            .err()?;
+        Some(match refusal.rule {
+            Rule::P3 => refusal.says(name, "不允许改文件"),
+            _ => match self.effective(agent_id).write_scope.unwrap_or_default() {
+                allowed if allowed.is_empty() => refusal.says(name, "没有留下任何可以改的文件夹"),
+                allowed => refusal.says(name, &format!("只允许改 {}", allowed.join("、"))),
+            },
+        })
+    }
+
+    /// Whether a limit is lost: the member holds a position that is not there (only after an edit by hand), so
+    /// nobody knows any more what it forbade.
+    pub fn lost_position(&self, agent_id: &str) -> bool {
+        self.each().any(|c| c.seat(agent_id).is_some_and(|s| s.position_id.is_some()) && c.position(agent_id).is_none())
+    }
+
+    /// Whether the organization the run began under (`start`) itself forbids `agent_id` from changing any of
+    /// `files`. When `true`, relaxing the current organization cannot make these files collectible in this run.
+    pub fn start_forbids_delivery(&self, agent_id: &str, files: &[String]) -> bool {
+        let Some(start) = &self.start else { return false };
+        if start.is_lost(agent_id) {
+            return true;
+        }
+        let e = start.effective(agent_id);
+        if !e.can_write {
+            return !files.is_empty();
+        }
+        e.write_scope.is_some_and(|allowed| files.iter().any(|file| !covers(&allowed, file)))
+    }
+
+    /// Whether the organization the run began under (`start`) already caps `agent_id` at `made` attempts or
+    /// fewer. When `true`, relaxing the current organization cannot give `agent_id` another try in this run.
+    pub fn start_forbids_tries(&self, agent_id: &str, made: i64) -> bool {
+        let Some(start) = &self.start else { return false };
+        start.is_lost(agent_id) || start.effective(agent_id).max_attempts.is_some_and(|max| max <= made)
+    }
+
     /// P11: the time limit of one task in seconds. `global` is `workerTimeoutSeconds`, where 0 is no
     /// limit, so the smaller number is not always the stricter one.
     pub fn time_limit(&self, agent_id: &str, global: i64) -> i64 {
@@ -944,6 +1007,18 @@ impl Applied {
     /// P13: how many attempts a task gets from `agent_id`; `limit` is `managed::attempt_limit`.
     pub fn attempt_limit(&self, agent_id: &str, limit: i64) -> i64 {
         self.effective(agent_id).max_attempts.map_or(limit, |own| own.min(limit))
+    }
+
+    /// Why there is no further attempt at a task by the member after `made` of them, as `limit` without positions
+    /// would still allow one; `None` where it is not the member's position that says so.
+    pub fn tries_used_up(&self, agent_id: &str, name: &str, limit: i64, made: i64) -> Option<String> {
+        let own = self.attempt_limit(agent_id, limit);
+        if made < own || made >= limit {
+            return None;
+        }
+        let used_up = |c: &Company| c.effective(agent_id).max_attempts.is_some_and(|max| max <= made).then_some(Rule::P13);
+        let refusal = self.ask(|_| Code::AssignmentRefused, agent_id, used_up).err()?;
+        Some(refusal.says(name, &format!("规定每个任务最多做 {own} 次，这个任务已经做了 {made} 次")))
     }
 
     /// Whether the position says the member is good at `role`; `None` when it says nothing, and the

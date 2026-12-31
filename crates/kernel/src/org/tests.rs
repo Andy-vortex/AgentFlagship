@@ -754,7 +754,7 @@ fn sources(dir: &Path, found: &mut Vec<(String, String)>) {
 // that "not enforced" still changes nothing.
 #[test]
 fn nothing_else_reads_the_organization_yet() {
-    const READERS: [&str; 35] = [
+    const READERS: [&str; 39] = [
         "db.rs",
         "mcp/limits_tests.rs",
         "mcp/tools.rs",                 // R3b: how a task came to its member; R9: P15
@@ -773,17 +773,21 @@ fn nothing_else_reads_the_organization_yet() {
         "orchestrator/plan_gate_tests.rs",
         "orchestrator/planner.rs", // R4: the list a plan may use, who stands in as its planner; R8b: the notes in it
         "orchestrator/planner_tests.rs",
-        "orchestrator/plans.rs",    // R3b; R4: who may be routed to as the planner
-        "orchestrator/recovery.rs", // R5b: why somebody is no offer for a task
+        "orchestrator/plans.rs", // R3b; R4: who may be routed to as the planner
+        "orchestrator/position_accept_tests.rs",
+        "orchestrator/position_flow_tests.rs",
+        "orchestrator/position_limits.rs", // R7: what a member may deliver, how long and how often it tries
+        "orchestrator/recovery.rs",        // R5b: why somebody is no offer for a task
         "orchestrator/recovery_matrix_tests.rs",
         "orchestrator/recovery_ops.rs", // R3b
         "orchestrator/review_gate_tests.rs",
         "orchestrator/shown.rs", // R5a: what of them a yes is for, and the refusal
         "orchestrator/skill_gate_tests.rs",
-        "orchestrator/skill_use.rs",     // R9: P14
-        "orchestrator/stages.rs",        // R4: P1 before the next stage's card
-        "orchestrator/teams.rs",         // R5b: whom the advice may suggest, and a template before its approval
-        "orchestrator/worker_prompt.rs", // R8b: a member's own duties
+        "orchestrator/skill_use.rs",           // R9: P14
+        "orchestrator/stages.rs",              // R4: P1 before the next stage's card
+        "orchestrator/teams.rs",               // R5b: whom the advice may suggest, and a template before its approval
+        "orchestrator/worker_limits_tests.rs", // R7: with nothing enforced a delivery, its time and its tries are as before
+        "orchestrator/worker_prompt.rs",       // R8b: a member's own duties
         "orchestrator/worker_prompt_duty_tests.rs",
         "plan_routes.rs",    // R4: the pool and the rehearsal
         "repo/providers.rs", // R9: a new member whose id is another's but for case is refused; looks at the member list only

@@ -14,11 +14,9 @@ use super::complexity::Level;
 use super::git_run::{GitError, RunIntegration};
 use super::graph::{self, GraphOptions};
 use super::lineup::{self, Crew, Positions};
-use super::managed::{
-    Run, RunCtl, RunRef, TaskState, attempt_limit, emit, end_unstarted, get_thread, persist_logged, role_matches, update_thread,
-};
+use super::managed::{Run, RunCtl, RunRef, TaskState, emit, end_unstarted, get_thread, persist_logged, role_matches, update_thread};
 use super::planner::find_agent;
-use super::{runs, stopping, take_back, worker};
+use super::{position_limits, runs, stopping, take_back, worker};
 use crate::local::work;
 use crate::org::effective::{self, Way};
 use crate::org::supervise::{self, Needed};
@@ -260,6 +258,7 @@ pub async fn dispatch(state: &Shared, session_id: &str, tasks: &[Value], goal: &
             let tx_input = input.clone();
             let tid_task = id.clone();
             let run_id = run_view.run_id.clone();
+            let limits = json!({position_limits::KEY: snapshot[position_limits::KEY]});
             state
                 .db
                 .call(move |conn: &mut Connection| {
@@ -275,8 +274,10 @@ pub async fn dispatch(state: &Shared, session_id: &str, tasks: &[Value], goal: &
                             runs::update_thread(&tx, p["id"].as_str().unwrap_or_default(), &pending)?.unwrap_or(p)
                         }
                         prior => {
+                            let saved = prior.as_ref().and_then(|p| p["maxAttempts"].as_i64());
+                            let limit = position_limits::renewed(&limits, &tid_task, saved);
                             let mut i = tx_input;
-                            i["maxAttempts"] = json!(attempt_limit(prior.as_ref().and_then(|p| p["maxAttempts"].as_i64())));
+                            i["maxAttempts"] = json!(limit);
                             runs::create_thread(&tx, &i)?
                         }
                     };
@@ -816,7 +817,7 @@ async fn pump(state: &Shared, run_ref: RunRef) {
             continue;
         }
         let model = pinned.told().to_string();
-        let spec = contract(&run, &task, &agent, &model, &base, &deps);
+        let spec = position_limits::tell(contract(&run, &task, &agent, &model, &base, &deps), &crew, &agent_id, &task);
         let display = agent["displayName"].as_str().unwrap_or_default().to_string();
         update_thread(
             state,

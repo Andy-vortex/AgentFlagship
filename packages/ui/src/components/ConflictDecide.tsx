@@ -45,6 +45,7 @@ import type { RecoveryConfirmOutcome } from '../store/recoverySlice';
 import { useOfficeStore } from '../store/useOfficeStore';
 import { GUARD_COOLING_CLASS, GuardLabel } from './GuardLabel.tsx';
 import { oneClickPerBurst } from './oneClick.ts';
+import { PositionNotice } from './PositionNotice';
 import { agreesTo, longestWhyNot, readFirst, useGuardCooling, whyNot, type NotMeant } from './pressOrigin.ts';
 import { useSecondPress } from './secondPress.ts';
 import { usePressGate } from './world/usePressGate.ts';
@@ -585,6 +586,8 @@ export function ConflictDecide({
           <span className="min-w-0 flex-1">{state.banner.text}</span>
         </div>
       )}
+
+      <PositionNotice notices={preview.positionNotice} />
 
       {unfinishedNote && (
         <p data-testid="unfinished" className="whitespace-pre-line font-medium text-ao-primary text-ao-caption">
