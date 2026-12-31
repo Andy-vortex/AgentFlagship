@@ -108,7 +108,7 @@ test('PRESS2-B registry: all guarded consent components are present and delete/r
       .filter(([, text]) => /\b(agreesTo|labelAgreesTo)\b/.test(text))
       .map(([f]) => f),
   );
-  for (const required of [
+  const registered = [
     'components/SettingsModal.tsx',
     'components/LocalFolderDialog.tsx',
     'components/PlanApproval.tsx',
@@ -130,8 +130,15 @@ test('PRESS2-B registry: all guarded consent components are present and delete/r
     'components/world/MemberProfilePanel.tsx',
     'components/WorkspaceCommandsPanel.tsx',
     'components/ExternalSourcesPanel.tsx',
-  ]) {
+    'components/WorktreeLeftoverStrikeOutBox.tsx',
+    'components/WorktreeLeftoverInspectBox.tsx',
+  ];
+  for (const required of registered) {
     assert.ok(guardedFiles.has(required), `expected guarded component missing: ${required}`);
+  }
+  const registeredSet = new Set(registered);
+  for (const found of guardedFiles) {
+    assert.ok(registeredSet.has(found), `unregistered guarded component: ${found}`);
   }
 
   // Zero-outside-list check: every whyNot call for delete/remove/overwrite/import/clear must pass its explicit scene.
@@ -141,6 +148,7 @@ test('PRESS2-B registry: all guarded consent components are present and delete/r
     [/没有覆盖/, "'overwrite'"],
     [/没有清空/, "'clear'"],
     [/没有导入/, "'import'"],
+    [/没有划掉/, "'strike'"],
   ];
   for (const f of files) {
     const rel = relative(src, join(src, f)).replaceAll('\\', '/');

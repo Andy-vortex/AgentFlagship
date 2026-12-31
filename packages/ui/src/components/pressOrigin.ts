@@ -493,8 +493,8 @@ export function labelAgreesTo(name: string, agree: () => void, notMeant: (why: N
   return { ...rest, onClickCapture: (e: ReactMouseEvent<HTMLElement>) => { e.preventDefault(); e.stopPropagation(); onClick(e); } };
 }
 
-/** Action scene for `whyNot`, so delete/remove/overwrite/import/clear buttons never say "允许" or "要执行的". */
-export type WhyNotScene = 'allow' | 'delete' | 'remove' | 'overwrite' | 'import' | 'clear';
+/** Action scene for `whyNot`, so delete/remove/overwrite/import/clear/strike buttons never say "允许" or "要执行的". */
+export type WhyNotScene = 'allow' | 'delete' | 'remove' | 'overwrite' | 'import' | 'clear' | 'strike';
 
 const WHY_NOT_SCENE_VERBS: Record<WhyNotScene, { target: string; still: string }> = {
   allow: { target: '要执行的', still: '允许' },
@@ -503,6 +503,7 @@ const WHY_NOT_SCENE_VERBS: Record<WhyNotScene, { target: string; still: string }
   overwrite: { target: '要覆盖的', still: '覆盖' },
   import: { target: '要导入的', still: '导入' },
   clear: { target: '要清空的', still: '清空' },
+  strike: { target: '要划掉的', still: '划掉' },
 };
 
 /** What to tell the user about a press that was not taken. `not`: what did not happen; `what` stands there; `button`: its words. */

@@ -9,8 +9,9 @@ import {
   TriangleAlert,
 } from 'lucide-react';
 import type { WorktreeLeftover, WorktreeLeftoverReport, WorktreeLeftoverState } from '@agent-office/shared';
+import { GUARD_COOLING_CLASS, GuardLabel } from './GuardLabel.tsx';
 import { oneClickPerBurst } from './oneClick.ts';
-import { agreesTo, longestWhyNot, readFirst, whyNot } from './pressOrigin.ts';
+import { agreesTo, longestWhyNot, readFirst, useGuardCooling, whyNot, type WhyNotScene } from './pressOrigin.ts';
 import { useSecondPress } from './secondPress.ts';
 
 const PLAIN =
@@ -90,6 +91,10 @@ export function WorktreeLeftoverInspectBox({
   const warningText = registrationOnly ? REGISTRATION_WARNING : IRREVERSIBLE_WARNING;
   const notAction = registrationOnly ? '没有清掉登记' : '没有删除';
   const notAllSeenAction = registrationOnly ? '请先看完，没有清掉登记' : '请先看完，没有删除';
+  const actionScene: WhyNotScene = registrationOnly ? 'remove' : 'delete';
+  const guardName = `${entry.path} ${report.seen ?? ''}`;
+  const cooling = useGuardCooling(report.seen !== null ? guardName : '');
+  const showCooling = cooling && !removing;
 
   const targetFolder = entry.nowAt ?? entry.path;
   const shows = JSON.stringify([
@@ -118,8 +123,8 @@ export function WorktreeLeftoverInspectBox({
   );
 
   const onChanged = useCallback(() => {
-    setPressNotice(whyNot('changed', notAction, '查看结果', actionButtonLabel));
-  }, [actionButtonLabel, notAction, setPressNotice]);
+    setPressNotice(whyNot('changed', notAction, '查看结果', actionButtonLabel, actionScene));
+  }, [actionButtonLabel, actionScene, notAction, setPressNotice]);
 
   const second = useSecondPress<string>(report.seen !== null ? [shows] : [], onChanged);
 
@@ -148,8 +153,8 @@ export function WorktreeLeftoverInspectBox({
     }
     setPressNotice(
       pressed === 'asked'
-        ? whyNot('not-all-seen', notAllSeenAction, '查看结果', actionButtonLabel)
-        : whyNot('just-changed', notAction, '查看结果', actionButtonLabel),
+        ? whyNot('not-all-seen', notAllSeenAction, '查看结果', actionButtonLabel, actionScene)
+        : whyNot('just-changed', notAction, '查看结果', actionButtonLabel, actionScene),
     );
     return false;
   };
@@ -289,13 +294,14 @@ export function WorktreeLeftoverInspectBox({
             <button
               type="button"
               data-testid="worktree-leftover-delete"
-              className={DELETE_BTN}
+              className={`${DELETE_BTN}${showCooling ? ` ${GUARD_COOLING_CLASS}` : ''}`}
               disabled={removing}
+              aria-disabled={removing || cooling || undefined}
               {...readFirst}
               {...agreesTo(
-                `${entry.path} ${report.seen}`,
+                guardName,
                 (waited) => handleDeletePress(waited),
-                (why) => setPressNotice(whyNot(why, notAction, '查看结果', actionButtonLabel)),
+                (why) => setPressNotice(whyNot(why, notAction, '查看结果', actionButtonLabel, actionScene)),
               )}
             >
               {removing ? (
@@ -306,7 +312,7 @@ export function WorktreeLeftoverInspectBox({
               ) : (
                 <>
                   <Trash2 className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-                  <span>{actionButtonLabel}</span>
+                  <GuardLabel label={actionButtonLabel} cooling={showCooling} />
                 </>
               )}
             </button>
@@ -323,7 +329,7 @@ export function WorktreeLeftoverInspectBox({
           </div>
 
           <div
-            data-room={longestWhyNot(notAllSeenAction, '查看结果', actionButtonLabel)}
+            data-room={longestWhyNot(notAllSeenAction, '查看结果', actionButtonLabel, actionScene)}
             className="grid text-ao-caption [&>*]:[grid-area:1/1] before:[grid-area:1/1] before:invisible before:content-[attr(data-room)]"
           >
             {pressNotice && (

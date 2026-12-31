@@ -1,5 +1,7 @@
 """Real Chrome, production UI, isolated Rust kernel; no model calls.
-NO page.clock, NO time.sleep, NO wait_for_timeout, NO force=True.
+Main page runs on real browser time (NO time.sleep, NO wait_for_timeout, NO force=True);
+rushed-click paths (Path C and Path H) run on a dedicated page with page.clock.install() / pause_at()
+so cooldown assertions never race wall-clock time.
 Usage: python3 scripts/verify-leftovers-browser.py OUT
 
 Verifies WP1-UI-2b (WorktreeLeftoversPanel inspect + guarded delete) on real git worktrees and disk:
@@ -526,24 +528,78 @@ with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_
         def row_for(thread_name: str):
             return active_list.get_by_test_id('worktree-leftover-entry').filter(has_text=f'成员目录：{thread_name}')
 
-        # ---- Path C: Rushed click right when inspect result appears -> 0 remove requests, folder stays ----
-        row_c = row_for('thread-c')
-        with page.expect_response(lambda r: r.url.endswith('/api/worktree-leftovers/inspect') and r.status == 200):
-            row_c.get_by_test_id('worktree-leftover-inspect').click()
+        # ---- Path C & Path H: Dedicated page with controlled clock (never races wall-clock cooldown) ----
+        rushed_page = browser.new_page(viewport={'width': 1440, 'height': 900}, locale='zh-CN')
+        rushed_page.clock.install()
+        rushed_page.set_default_timeout(30000)
+        rushed_page.on('pageerror', lambda e: errors.append(f'rushed_page: {e}'))
+        rushed_page.route('**/*', lambda r: r.continue_() if r.request.url.startswith(url) else r.abort())
+        rushed_page.on('request', track_request)
+        try:
+            rushed_page.goto(url, wait_until='domcontentloaded')
+            connect(rushed_page, tmp)
+            rushed_page.locator('[data-kernel-status=connected]').wait_for()
+            rushed_page.get_by_test_id('rail-leftovers-reminder').click()
+            rushed_panel = rushed_page.get_by_test_id('worktree-leftovers-panel')
+            expect(rushed_panel).to_be_visible()
+            rushed_active = rushed_panel.get_by_test_id('worktree-leftovers-active-list')
+            expect(rushed_active.get_by_test_id('worktree-leftover-entry')).to_have_count(6)
+            rushed_handled = rushed_panel.get_by_test_id('worktree-leftovers-handled')
+            expect(rushed_handled.get_by_test_id('worktree-leftover-entry')).to_have_count(2)
 
-        del_c = row_c.get_by_test_id('worktree-leftover-delete')
-        expect(del_c).to_be_visible()
-        expect(del_c).to_be_enabled()
-        # Click immediately without any extra waiting -> pressOrigin must block it
-        del_c.click()
-        expect(row_c.get_by_test_id('worktree-leftover-press-alert')).to_be_visible()
-        expect(row_c.get_by_test_id('worktree-leftover-press-alert')).to_have_attribute('role', 'alert')
-        assert len(remove_requests) == 0, f'rushed click must not send remove: {remove_requests}'
-        assert wt_c.exists() and (wt_c / 'untracked-c.txt').read_text(encoding='utf-8') == 'only in c\n'
-        page.screenshot(path=str(out / 'path-c-rushed.png'))
-        row_c.get_by_test_id('worktree-leftover-cancel-inspect').click()
-        expect(row_c.get_by_test_id('worktree-leftover-inspect-box')).to_have_count(0)
-        print('PASS Path C: rushed click blocked (0 remove requests, role=alert shown, folder intact on disk)', flush=True)
+            # Freeze the page clock so cooldown cannot expire regardless of machine load.
+            rushed_page.clock.pause_at(rushed_page.evaluate('Date.now()'))
+
+            # ---- Path C: Rushed click right when inspect result appears -> 0 remove requests, folder stays ----
+            row_c = rushed_active.get_by_test_id('worktree-leftover-entry').filter(has_text='成员目录：thread-c')
+            with rushed_page.expect_response(lambda r: r.url.endswith('/api/worktree-leftovers/inspect') and r.status == 200):
+                row_c.get_by_test_id('worktree-leftover-inspect').click()
+
+            del_c = row_c.get_by_test_id('worktree-leftover-delete')
+            expect(del_c).to_be_visible()
+            expect(del_c).to_have_attribute('aria-disabled', 'true')
+            del_c.scroll_into_view_if_needed()
+            box_c = del_c.bounding_box()
+            assert box_c is not None, 'Path C: delete button has no bounding box'
+            rushed_page.mouse.click(box_c['x'] + box_c['width'] / 2, box_c['y'] + box_c['height'] / 2)
+            expect(row_c.get_by_test_id('worktree-leftover-press-alert')).to_be_visible()
+            expect(row_c.get_by_test_id('worktree-leftover-press-alert')).to_have_attribute('role', 'alert')
+            assert len(remove_requests) == 0, f'rushed click must not send remove: {remove_requests}'
+            assert wt_c.exists() and (wt_c / 'untracked-c.txt').read_text(encoding='utf-8') == 'only in c\n'
+            rushed_page.screenshot(path=str(out / 'path-c-rushed.png'))
+            row_c.get_by_test_id('worktree-leftover-cancel-inspect').click()
+            expect(row_c.get_by_test_id('worktree-leftover-inspect-box')).to_have_count(0)
+            print('PASS Path C: rushed click blocked (0 remove requests, role=alert shown, folder intact on disk)', flush=True)
+
+            # ---- Path H: Rushed click on strike-out confirm sends 0 requests and shows role=alert ----
+            rushed_handled_summary = rushed_handled.locator('summary')
+            rushed_handled_summary.scroll_into_view_if_needed()
+            rushed_handled_summary.click()
+            row_h = rushed_handled.get_by_test_id('worktree-leftover-entry').filter(has_text='成员目录：thread-h')
+            expect(row_h).to_be_visible()
+            row_h.scroll_into_view_if_needed()
+            row_h.get_by_test_id('worktree-leftover-strike-out').click()
+            confirm_h = row_h.get_by_test_id('worktree-leftover-strike-confirm')
+            expect(confirm_h).to_be_visible()
+            expect(confirm_h).to_have_attribute('aria-disabled', 'true')
+            before_h = len(strike_requests)
+            confirm_h.scroll_into_view_if_needed()
+            box_h = confirm_h.bounding_box()
+            assert box_h is not None, 'Path H: strike-confirm button has no bounding box'
+            rushed_page.mouse.click(box_h['x'] + box_h['width'] / 2, box_h['y'] + box_h['height'] / 2)
+            alert_h = row_h.get_by_test_id('worktree-leftover-strike-press-alert')
+            expect(alert_h).to_be_visible()
+            expect(alert_h).to_have_attribute('role', 'alert')
+            assert len(strike_requests) == before_h, f'Path H: rushed strike-out click must not send request: {strike_requests}'
+            list_after_h = json.loads(list_file.read_text(encoding='utf-8'))
+            assert any(e.get('thread') == 'thread-h' for e in list_after_h.get('entries', [])), 'Path H: thread-h must stay in list file'
+            rushed_page.screenshot(path=str(out / 'path-h-rushed-strike.png'))
+            row_h.get_by_test_id('worktree-leftover-strike-cancel').click()
+            expect(row_h.get_by_test_id('worktree-leftover-strike-box')).to_have_count(0)
+            print('PASS Path H: rushed strike-out click blocked (0 strike-out requests, role=alert shown, list file intact)', flush=True)
+        finally:
+            rushed_page.close()
+        page.bring_to_front()
 
         # ---- Path B: Mutate folder on disk after inspect -> 409 verbatim error, not deleted, report collapsed ----
         row_b = row_for('thread-b')
@@ -713,31 +769,10 @@ with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_
         page.screenshot(path=str(out / 'path-i-not-removable.png'))
         print('PASS Path I: stray entry outside data_dir hides inspect/delete and shows kernel notRemovableHere verbatim', flush=True)
 
-        # ---- Expand handled records for Paths H and F ----
+        # ---- Expand handled records for Path F ----
         handled_summary = handled_details.locator('summary')
         handled_summary.scroll_into_view_if_needed()
         handled_summary.click()
-
-        # ---- Path H: Rushed click on strike-out confirm sends 0 requests and shows role=alert ----
-        row_h = handled_details.get_by_test_id('worktree-leftover-entry').filter(has_text='成员目录：thread-h')
-        expect(row_h).to_be_visible()
-        row_h.scroll_into_view_if_needed()
-        row_h.get_by_test_id('worktree-leftover-strike-out').click()
-        confirm_h = row_h.get_by_test_id('worktree-leftover-strike-confirm')
-        expect(confirm_h).to_be_visible()
-        expect(confirm_h).to_be_enabled()
-        before_h = len(strike_requests)
-        confirm_h.click()
-        alert_h = row_h.get_by_test_id('worktree-leftover-strike-press-alert')
-        expect(alert_h).to_be_visible()
-        expect(alert_h).to_have_attribute('role', 'alert')
-        assert len(strike_requests) == before_h, f'Path H: rushed strike-out click must not send request: {strike_requests}'
-        list_after_h = json.loads(list_file.read_text(encoding='utf-8'))
-        assert any(e.get('thread') == 'thread-h' for e in list_after_h.get('entries', [])), 'Path H: thread-h must stay in list file'
-        page.screenshot(path=str(out / 'path-h-rushed-strike.png'))
-        row_h.get_by_test_id('worktree-leftover-strike-cancel').click()
-        expect(row_h.get_by_test_id('worktree-leftover-strike-box')).to_have_count(0)
-        print('PASS Path H: rushed strike-out click blocked (0 strike-out requests, role=alert shown, list file intact)', flush=True)
 
         # ---- Path F: Real gone unregistered entry -> strike-out -> confirm -> gone from UI and list file, disk/repo untouched ----
         row_f = handled_details.get_by_test_id('worktree-leftover-entry').filter(has_text='成员目录：thread-f')

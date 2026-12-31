@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { ListX, Loader2, TriangleAlert } from 'lucide-react';
 import type { WorktreeLeftover } from '@agent-office/shared';
+import { GUARD_COOLING_CLASS, GuardLabel } from './GuardLabel.tsx';
 import { oneClickPerBurst } from './oneClick.ts';
-import { agreesTo, longestWhyNot, readFirst, whyNot } from './pressOrigin.ts';
+import { agreesTo, longestWhyNot, readFirst, useGuardCooling, whyNot } from './pressOrigin.ts';
 import { useSecondPress } from './secondPress.ts';
 
 const PLAIN =
@@ -45,6 +46,9 @@ export function WorktreeLeftoverStrikeOutBox({
   onCancel,
 }: WorktreeLeftoverStrikeOutBoxProps) {
   const cancelRef = useRef<HTMLButtonElement | null>(null);
+  const guardName = `strike-out ${entry.path}`;
+  const cooling = useGuardCooling(guardName);
+  const showCooling = cooling && !striking;
   const shows = JSON.stringify([entry.path, entry.place, entry.state, entry.stillRegistered, entry.quarantined]);
 
   const [tracker] = useState(() => new ScrollTracker());
@@ -64,7 +68,7 @@ export function WorktreeLeftoverStrikeOutBox({
   );
 
   const onChanged = useCallback(() => {
-    setPressNotice(whyNot('changed', '没有划掉', '划掉说明', STRIKE_CONFIRM_LABEL));
+    setPressNotice(whyNot('changed', '没有划掉', '划掉说明', STRIKE_CONFIRM_LABEL, 'strike'));
   }, [setPressNotice]);
 
   const second = useSecondPress<string>([shows], onChanged);
@@ -93,8 +97,8 @@ export function WorktreeLeftoverStrikeOutBox({
     }
     setPressNotice(
       pressed === 'asked'
-        ? whyNot('not-all-seen', '请先看完，没有划掉', '划掉说明', STRIKE_CONFIRM_LABEL)
-        : whyNot('just-changed', '没有划掉', '划掉说明', STRIKE_CONFIRM_LABEL),
+        ? whyNot('not-all-seen', '请先看完，没有划掉', '划掉说明', STRIKE_CONFIRM_LABEL, 'strike')
+        : whyNot('just-changed', '没有划掉', '划掉说明', STRIKE_CONFIRM_LABEL, 'strike'),
     );
     return false;
   };
@@ -149,13 +153,14 @@ export function WorktreeLeftoverStrikeOutBox({
           <button
             type="button"
             data-testid="worktree-leftover-strike-confirm"
-            className={STRIKE_CONFIRM_BTN}
+            className={`${STRIKE_CONFIRM_BTN}${showCooling ? ` ${GUARD_COOLING_CLASS}` : ''}`}
             disabled={striking}
+            aria-disabled={striking || cooling || undefined}
             {...readFirst}
             {...agreesTo(
-              `strike-out ${entry.path}`,
+              guardName,
               (waited) => handleConfirmPress(waited),
-              (why) => setPressNotice(whyNot(why, '没有划掉', '划掉说明', STRIKE_CONFIRM_LABEL)),
+              (why) => setPressNotice(whyNot(why, '没有划掉', '划掉说明', STRIKE_CONFIRM_LABEL, 'strike')),
             )}
           >
             {striking ? (
@@ -166,14 +171,14 @@ export function WorktreeLeftoverStrikeOutBox({
             ) : (
               <>
                 <ListX className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-                <span>{STRIKE_CONFIRM_LABEL}</span>
+                <GuardLabel label={STRIKE_CONFIRM_LABEL} cooling={showCooling} />
               </>
             )}
           </button>
         </div>
 
         <div
-          data-room={longestWhyNot('请先看完，没有划掉', '划掉说明', STRIKE_CONFIRM_LABEL)}
+          data-room={longestWhyNot('请先看完，没有划掉', '划掉说明', STRIKE_CONFIRM_LABEL, 'strike')}
           className="grid text-ao-caption [&>*]:[grid-area:1/1] before:[grid-area:1/1] before:invisible before:content-[attr(data-room)]"
         >
           {pressNotice && (
