@@ -132,6 +132,7 @@ test('PRESS2-B registry: all guarded consent components are present and delete/r
     'components/ExternalSourcesPanel.tsx',
     'components/WorktreeLeftoverStrikeOutBox.tsx',
     'components/WorktreeLeftoverInspectBox.tsx',
+    'components/ConflictDecide.tsx',
   ];
   for (const required of registered) {
     assert.ok(guardedFiles.has(required), `expected guarded component missing: ${required}`);

@@ -137,6 +137,7 @@ const { SettingsModal } = await vite.ssrLoadModule('/src/components/SettingsModa
 const { LocalFolderDialog } = await vite.ssrLoadModule('/src/components/LocalFolderDialog.tsx');
 const { WorktreeLeftoverStrikeOutBox } = await vite.ssrLoadModule('/src/components/WorktreeLeftoverStrikeOutBox.tsx');
 const { WorktreeLeftoverInspectBox } = await vite.ssrLoadModule('/src/components/WorktreeLeftoverInspectBox.tsx');
+const { ConflictDecide } = await vite.ssrLoadModule('/src/components/ConflictDecide.tsx');
 const { useLocalFolders } = await vite.ssrLoadModule('/src/localFolder/index.ts');
 const { useOrgStore } = await vite.ssrLoadModule('/src/org/store.ts');
 const { createHttpOrgAdapter, setOrgAdapter } = await vite.ssrLoadModule('/src/org/api.ts');
@@ -1446,5 +1447,109 @@ test('WorktreeLeftoverInspectBox: shows GuardLabel cooling cue, blocks rapid pre
     assert.equal(removed.length, 2, 'deliberate click on clear registration after reading must send 1');
   } finally {
     document.elementFromPoint = origElementFromPoint;
+  }
+});
+
+// 27. ConflictDecide (确认按以上选择处理冲突)
+test('ConflictDecide: shows GuardLabel cooling cue once all decided, blocks rapid press within cooldown, uses overwrite scene wording without 同意/允许, and deliberate click sends 1', async () => {
+  let confirmed = 0;
+  let closed = 0;
+  const origConfirmRecovery = useOfficeStore.getState().confirmRecovery;
+  useOfficeStore.setState({
+    confirmRecovery: async () => {
+      confirmed++;
+      return { ok: true };
+    },
+  });
+  const preview = {
+    sessionId: 's-cd',
+    workspace: '/tmp/cd',
+    runId: 'run-cd-1',
+    goal: '冲突防误按',
+    phase: 'REVIEWED' as const,
+    revision: 1,
+    expectedSha: 'a'.repeat(40),
+    reason: '写回冲突',
+    tasks: [],
+    actions: ['overwrite' as const, 'end' as const],
+    targetKind: 'localFolder' as const,
+    writeBack: {
+      id: 'wb-cd-1',
+      state: 'conflict' as const,
+      at: 1,
+      message: '有冲突',
+      conflicts: [{ path: 'A.txt', text: '你也改了它', canUseMember: true }],
+      canOverwrite: true,
+    },
+  };
+  const origElementFromPoint = document.elementFromPoint;
+  try {
+    await mount(h(ConflictDecide, { preview, disabled: false, onClose: () => { closed++; } }));
+    const submitBtn = document.querySelector('[data-testid="conflict-confirm-submit"]')!;
+    const summaryEl = document.querySelector('[data-testid="conflict-confirm-summary"]')!;
+    const keepAllBtn = document.querySelector('[data-testid="conflict-keep-all-mine"]')!;
+    assert.ok(submitBtn && summaryEl && keepAllBtn, 'ConflictDecide controls exist');
+
+    // Before deciding: confirm button is HTML disabled and cooling cue is not shown.
+    assert.equal(submitBtn.hasAttribute('disabled'), true, 'confirm button disabled before all decided');
+    const coolingLayer = submitBtn.querySelector('[data-guard-cooling]')!;
+    const readyLayer = submitBtn.querySelector('[data-guard-ready]')!;
+    assert.ok(coolingLayer && readyLayer, 'ConflictDecide renders GuardLabel');
+    assert.match(coolingLayer.getAttribute('class') ?? '', /\binvisible\b/, 'cooling cue hidden while disabled');
+
+    // Decide all rows via 全部留我的 -> confirm button becomes enabled and enters cooling.
+    await clickEl(keepAllBtn, { x: 80, y: 134, detail: 1, timeStamp: clock });
+    assert.equal(submitBtn.hasAttribute('disabled'), false, 'confirm button enabled once all decided');
+    assert.equal(submitBtn.getAttribute('aria-disabled'), 'true', 'confirm button aria-disabled while cooling');
+    assert.match(submitBtn.getAttribute('class') ?? '', /border-dashed/, 'confirm button dashed border while cooling');
+    assert.match(coolingLayer.textContent, /请稍候/, 'cooling cue has non-color text');
+    assert.doesNotMatch(coolingLayer.getAttribute('class') ?? '', /\binvisible\b/, 'cooling cue visible while cooling');
+
+    // Rapid click within cooldown sends 0.
+    clock += 50;
+    await clickEl(submitBtn, { x: 80, y: 134, detail: 1, timeStamp: clock });
+    assert.equal(confirmed, 0, 'rapid click within cooldown must send 0');
+    const rapidAlert = document.querySelector('[data-testid="conflict-not-meant"]')!;
+    assert.ok(rapidAlert, 'rejection alert shown on rapid click');
+    assert.match(rapidAlert.textContent, /没有写回/);
+    assert.doesNotMatch(rapidAlert.textContent, /同意|允许|要执行的/);
+
+    // Unread summary triggers overwrite scene wording (要覆盖的处理摘要, never 要执行的/允许).
+    let summaryVisible = false;
+    buttonBoxes.set(summaryEl, box(20, 20, 400, 60));
+    buttonBoxes.set(submitBtn, box(20, 120, 180, 28));
+    document.elementFromPoint = (x: number, y: number) => {
+      const sb = buttonBoxes.get(submitBtn)!;
+      if (x >= sb.left && x <= sb.right && y >= sb.top && y <= sb.bottom) return submitBtn;
+      if (summaryVisible) {
+        const tb = buttonBoxes.get(summaryEl)!;
+        if (x >= tb.left && x <= tb.right && y >= tb.top && y <= tb.bottom) return summaryEl;
+      }
+      return document.body;
+    };
+    await deliberateClick(submitBtn, 80, 134);
+    assert.equal(confirmed, 0, 'click while summary is unread must send 0');
+    const unreadAlert = document.querySelector('[data-testid="conflict-not-meant"]')!;
+    assert.ok(unreadAlert, 'unread alert shown');
+    assert.match(unreadAlert.textContent, /没有写回：先看一眼要覆盖的处理摘要/, 'unread alert uses overwrite scene');
+    assert.doesNotMatch(unreadAlert.textContent, /同意|允许|要执行的/, 'unread alert must not say 同意/允许/要执行的');
+
+    // Summary visible + wait past SEEN -> cooling cue clears and deliberate click sends 1.
+    summaryVisible = true;
+    moveTo(null, 500, 500);
+    hitTarget = null;
+    seen();
+    await settle();
+    assert.equal(submitBtn.getAttribute('aria-disabled'), null, 'aria-disabled clears after SEEN');
+    assert.doesNotMatch(submitBtn.getAttribute('class') ?? '', /border-dashed/, 'dashed border clears after SEEN');
+    assert.match(coolingLayer.getAttribute('class') ?? '', /\binvisible\b/, 'cooling layer hidden after SEEN');
+    assert.doesNotMatch(readyLayer.getAttribute('class') ?? '', /\binvisible\b/, 'ready layer visible after SEEN');
+    moveTo(submitBtn, 80, 134);
+    await clickEl(submitBtn, { x: 80, y: 134, detail: 1, timeStamp: clock });
+    assert.equal(confirmed, 1, 'deliberate click after SEEN sends 1');
+    assert.equal(closed, 1, 'panel closes on ok outcome');
+  } finally {
+    document.elementFromPoint = origElementFromPoint;
+    useOfficeStore.setState({ confirmRecovery: origConfirmRecovery });
   }
 });

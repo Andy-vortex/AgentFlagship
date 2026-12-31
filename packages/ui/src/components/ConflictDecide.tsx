@@ -43,13 +43,14 @@ import {
 import { countText, shownPath, sizeText } from '../localFolder/model.ts';
 import type { RecoveryConfirmOutcome } from '../store/recoverySlice';
 import { useOfficeStore } from '../store/useOfficeStore';
+import { GUARD_COOLING_CLASS, GuardLabel } from './GuardLabel.tsx';
 import { oneClickPerBurst } from './oneClick.ts';
-import { agreesTo, longestWhyNot, readFirst, whyNot, type NotMeant } from './pressOrigin.ts';
+import { agreesTo, longestWhyNot, readFirst, useGuardCooling, whyNot, type NotMeant } from './pressOrigin.ts';
 import { useSecondPress } from './secondPress.ts';
 import { usePressGate } from './world/usePressGate.ts';
 
 const BUTTON = 'ao-btn min-h-6 px-2 py-0.5 rounded-md text-ao-caption text-ao-primary cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed';
-const PRIMARY = 'ao-btn-primary min-h-7 px-3 py-1 rounded-md text-ao-body font-medium cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed';
+const PRIMARY = 'ao-btn-primary border border-transparent min-h-7 px-3 py-1 rounded-md text-ao-body font-medium cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed';
 const CONFIRM_LABEL = '确认按以上选择处理冲突';
 
 const CHOICE_BADGE: Record<ConflictChoice, { label: string; Icon: typeof CircleDashed; cls: string }> = {
@@ -537,6 +538,9 @@ export function ConflictDecide({
   };
 
   const busy = disabled || submitting;
+  const guardName = `conflict-overwrite ${preview.runId} ${preview.revision} ${decisionsKey}`;
+  const cooling = useGuardCooling(!busy && summary.allDecided ? guardName : '');
+  const showCooling = cooling && !busy && summary.allDecided;
 
   return (
     <section
@@ -630,27 +634,28 @@ export function ConflictDecide({
             type="button"
             data-testid="conflict-confirm-submit"
             disabled={busy || !summary.allDecided}
+            aria-disabled={busy || !summary.allDecided || cooling || undefined}
             {...readFirst}
             {...agreesTo(
-              `conflict-overwrite ${preview.runId} ${preview.revision} ${decisionsKey}`,
+              guardName,
               (waited) => handleConfirmPress(waited),
               (why) => {
                 setNotSubmitted(null);
                 setNotTaken(why);
               },
             )}
-            className={PRIMARY}
+            className={`${PRIMARY}${showCooling ? ` ${GUARD_COOLING_CLASS}` : ''}`}
           >
-            {submitting ? '正在提交…' : CONFIRM_LABEL}
+            {submitting ? '正在提交…' : <GuardLabel label={CONFIRM_LABEL} cooling={showCooling} />}
           </button>
         </div>
         <div
-          data-room={longestWhyNot('没有写回', '处理摘要', CONFIRM_LABEL)}
+          data-room={longestWhyNot('没有写回', '处理摘要', CONFIRM_LABEL, 'overwrite')}
           className="grid text-ao-caption [&>*]:[grid-area:1/1] before:[grid-area:1/1] before:invisible before:content-[attr(data-room)]"
         >
           {notTaken ? (
             <p role="alert" data-testid="conflict-not-meant" className="text-red-700 dark:text-red-300">
-              {whyNot(notTaken, '没有写回', '处理摘要', CONFIRM_LABEL)}
+              {whyNot(notTaken, '没有写回', '处理摘要', CONFIRM_LABEL, 'overwrite')}
             </p>
           ) : notSubmitted ? (
             <p

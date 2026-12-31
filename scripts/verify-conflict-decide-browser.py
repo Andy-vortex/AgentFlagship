@@ -33,7 +33,7 @@ import tempfile
 import time
 from pathlib import Path
 from playwright.sync_api import expect, sync_playwright
-from browser_session import STOP_ON_STDIN, connect, still, stop_fixture
+from browser_session import STOP_ON_STDIN, connect, press_agrees, still, stop_fixture
 
 root = Path(__file__).resolve().parents[1]
 out = Path(sys.argv[1]).resolve()
@@ -139,21 +139,6 @@ def take_trio(page, locator, stem):
     locator.screenshot(path=shots_dir / f'{stem}-gray.png')
     page.evaluate("() => { document.documentElement.style.filter = ''; }")
     still(page, 'body')
-
-
-def wait_press_ready(page, button):
-    """Waits until an agreesTo button is enabled and has been visible long enough (> SEEN=500ms)."""
-    expect(button).to_be_enabled()
-    button.scroll_into_view_if_needed()
-    page.wait_for_timeout(650)
-
-
-def press_agrees(page, button):
-    """Presses an agreesTo button with real pointer travel after SEEN."""
-    page.mouse.move(3, 3)
-    wait_press_ready(page, button)
-    button.hover()
-    button.click()
 
 
 def wait_local_ready(page, url, auth, project_id):
