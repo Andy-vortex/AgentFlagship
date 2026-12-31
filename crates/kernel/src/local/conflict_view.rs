@@ -30,6 +30,7 @@ use crate::util;
 use crate::workspace_files;
 
 pub const PREVIEW_LIMIT: usize = 64 * 1024;
+pub(crate) const BTN_KEEP_MINE: &str = "留我的";
 const SEEN_DOMAIN: &str = "writeback-conflict-seen-v1";
 const SENSITIVE_REASON: &str = "这类文件的内容不在这里显示，请在你的文件夹里打开看";
 const READ_CHUNK: usize = 64 * 1024;
@@ -530,9 +531,9 @@ pub async fn prepare_overwrite(
             let reason = row["text"].as_str().unwrap_or_default();
             let safe = said::name(rel);
             let msg = if reason.is_empty() {
-                format!("“{safe}”不能改用成员的版本，可以改选“保留我的版本”。")
+                format!("“{safe}”不能改用成员的版本，可以改选“{BTN_KEEP_MINE}”。")
             } else {
-                format!("“{safe}”不能改用成员的版本：{reason}。可以改选“保留我的版本”，或处理好后再试。")
+                format!("“{safe}”不能改用成员的版本：{reason}。可以改选“{BTN_KEEP_MINE}”，或处理好后再试。")
             };
             return Err(ApiError::conflict(msg, Some("OVERWRITE_NOT_ALLOWED_FOR_FILE")));
         }

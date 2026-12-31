@@ -32,6 +32,7 @@ import {
   toggleContentExpanded,
   type ConflictEntry,
 } from '../src/localFolder/conflictDecisions.ts';
+import { shownPath, wholePath } from '../src/localFolder/model.ts';
 import { writeBackGroups } from '../src/localFolder/writeBackView.ts';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
@@ -757,4 +758,226 @@ test('browser script conflict fixtures match current kernel shape (canUseMember 
   const cdSrc = readFileSync(path.join(repoRoot, 'scripts/verify-conflict-decide-browser.py'), 'utf8');
   const cdRecBlock = cdSrc.match(/mock_recoveries\s*=\s*\[[\s\S]*?\}\s*\]/)?.[0] ?? '';
   assert.match(cdRecBlock, /'actions':\s*\['end',\s*'publish',\s*'overwrite'\]/);
+});
+
+// ---------------- L9CUIR: regression & blind-spot tests ----------------
+
+test('L9CUIR-1: reloading a decided row disables confirm with real reason, keeps biconditional with buildOverwriteDecisions, and invalid submit is never silent', async () => {
+  const conflicts: ConflictEntry[] = [
+    { path: 'A.txt', text: '你也改了它', canUseMember: true },
+    { path: 'B.txt', text: '你也改了它', canUseMember: true },
+  ];
+  let s = createConflictDecideState('run-1', 1, conflicts);
+  s = startContentLoad(s, 'A.txt');
+  s = applyContentLoaded(s, 'A.txt', sampleContent({ path: 'A.txt', seen: SEEN_A1 }));
+  s = chooseForRow(s, 'A.txt', 'useMember');
+  s = chooseForRow(s, 'B.txt', 'keepMine');
+  assert.ok(buildOverwriteDecisions(conflicts, s), 'ready before reload');
+
+  // Click reload on A.txt -> status is loading -> cannot build decisions & summarizeDecisions.canConfirm must be false
+  const reloading = startContentLoad(s, 'A.txt');
+  assert.equal(buildOverwriteDecisions(conflicts, reloading), null);
+  const sumReload = summarizeDecisions(reloading) as ReturnType<typeof summarizeDecisions> & {
+    canConfirm?: boolean;
+    confirmBlockedReason?: string | null;
+  };
+  assert.equal(sumReload.canConfirm, false, 'confirm must be disabled while any row is loading');
+  assert.match(sumReload.confirmBlockedReason ?? '', /A\.txt.*正在重新读取/);
+
+  // Even if runConflictSubmit is somehow invoked in an invalid state, it must not be silent
+  let invalidNotice: string | null = null;
+  let called = 0;
+  const preview: RecoveryPreview = {
+    sessionId: 's1', workspace: '/tmp/w', runId: 'run-1', goal: '测试', phase: 'REVIEWED', revision: 1,
+    expectedSha: 'a'.repeat(40), reason: '冲突', tasks: [], actions: ['overwrite', 'end'], targetKind: 'localFolder',
+    writeBack: { state: 'conflict', at: 1, message: '有冲突', conflicts, canOverwrite: true },
+  };
+  const outcome = await runConflictSubmit({
+    conflicts,
+    state: reloading,
+    preview,
+    confirmRecovery: async () => { called += 1; return { ok: true }; },
+    onClose: () => assert.fail('must not close'),
+    onRejected: () => assert.fail('must not reject'),
+    onNotSubmitted: () => assert.fail('must not call onNotSubmitted'),
+    onDetached: () => assert.fail('must not detach'),
+    onInvalid: (notice: string) => { invalidNotice = notice; },
+  });
+  assert.equal(outcome, 'invalid');
+  assert.equal(called, 0);
+  assert.ok(invalidNotice && String(invalidNotice).length > 0, 'invalid path must notify user truthfully');
+  assert.match(String(invalidNotice), /没有提交/);
+  assert.doesNotMatch(String(invalidNotice), /失败/);
+
+  // Read error on A.txt -> resets useMember to undecided -> confirm disabled with truthful reason
+  const failed = applyContentError(reloading, 'A.txt', '权限不足', false);
+  assert.equal(buildOverwriteDecisions(conflicts, failed), null);
+  const sumFailed = summarizeDecisions(failed) as ReturnType<typeof summarizeDecisions> & {
+    canConfirm?: boolean;
+    confirmBlockedReason?: string | null;
+  };
+  assert.equal(sumFailed.canConfirm, false);
+  assert.match(sumFailed.confirmBlockedReason ?? '', /A\.txt.*读取失败/);
+
+  // Unsure read error on A.txt -> must NOT say 失败
+  const unsureFailed = applyContentError(reloading, 'A.txt', '超时', true);
+  const sumUnsure = summarizeDecisions(unsureFailed) as ReturnType<typeof summarizeDecisions> & {
+    canConfirm?: boolean;
+    confirmBlockedReason?: string | null;
+  };
+  assert.equal(sumUnsure.canConfirm, false);
+  assert.doesNotMatch(sumUnsure.confirmBlockedReason ?? '', /失败/);
+  assert.match(sumUnsure.confirmBlockedReason ?? '', /A\.txt/);
+
+  // Content changed on reload -> choice invalidated -> confirm disabled with reason mentioning A.txt
+  const changed = applyContentLoaded(reloading, 'A.txt', sampleContent({ path: 'A.txt', seen: SEEN_A2 }));
+  assert.equal(buildOverwriteDecisions(conflicts, changed), null);
+  const sumChanged = summarizeDecisions(changed) as ReturnType<typeof summarizeDecisions> & {
+    canConfirm?: boolean;
+    confirmBlockedReason?: string | null;
+  };
+  assert.equal(sumChanged.canConfirm, false);
+  assert.match(sumChanged.confirmBlockedReason ?? '', /A\.txt/);
+});
+
+test('L9CUIR-2: two >240-char paths differing only in the middle render distinct full paths equal to wholePath', () => {
+  const prefix = 'a/'.repeat(65); // 130 chars
+  const suffix = '/z.txt'.padStart(130, 'b'); // 130 chars
+  const p1 = `${prefix}MIDDLE_ONE${suffix}`;
+  const p2 = `${prefix}MIDDLE_TWO${suffix}`;
+  assert.notEqual(p1, p2);
+  assert.equal(shownPath(p1), shownPath(p2), 'precondition: shownPath would collide');
+  assert.notEqual(wholePath(p1), wholePath(p2));
+
+  const html = renderToStaticMarkup(
+    React.createElement(ConflictDecide, {
+      preview: {
+        sessionId: 's1', workspace: '/w', runId: 'run-long', goal: 'g', phase: 'REVIEWED', revision: 1,
+        expectedSha: 'a'.repeat(40), reason: 'r', tasks: [], actions: ['overwrite'], targetKind: 'localFolder',
+        writeBack: {
+          state: 'conflict', at: 1, message: 'm', canOverwrite: true,
+          conflicts: [
+            { path: p1, text: '你也改了它', canUseMember: true },
+            { path: p2, text: '你也改了它', canUseMember: true },
+          ],
+        },
+      },
+      disabled: false,
+      onClose: () => undefined,
+    }),
+  );
+  const matches = [...html.matchAll(/data-testid="conflict-row-path"[^>]*>([^<]+)<\/bdi>/g)].map((m) => m[1]);
+  assert.equal(matches.length, 2);
+  assert.notEqual(matches[0], matches[1], 'two distinct >240-char paths must not render identically');
+  assert.equal(matches[0], wholePath(p1));
+  assert.equal(matches[1], wholePath(p2));
+});
+
+test('L9CUIR-4: ARIA attributes (aria-expanded/aria-controls, full-path aria-label on row buttons, aria-live="polite", focusable section)', () => {
+  const longPath = 'seg/'.repeat(65) + 'UNIQUE_MIDDLE/' + 'end.txt'.padStart(60, 'x');
+  const html = renderToStaticMarkup(
+    React.createElement(ConflictDecide, {
+      preview: {
+        sessionId: 's1', workspace: '/w', runId: 'run-a11y', goal: 'g', phase: 'REVIEWED', revision: 1,
+        expectedSha: 'a'.repeat(40), reason: 'r', tasks: [], actions: ['overwrite'], targetKind: 'localFolder',
+        writeBack: {
+          state: 'conflict', at: 1, message: 'm', canOverwrite: true,
+          conflicts: [
+            { path: 'a.txt', text: '你也改了它', canUseMember: true },
+            { path: longPath, text: '你也改了它', canUseMember: true },
+          ],
+        },
+      },
+      disabled: false,
+      onClose: () => undefined,
+    }),
+  );
+  // Section is focusable (-1) with accessible name
+  assert.match(html, /<section[^>]*tabindex="-1"[^>]*aria-label="处理冲突的文件"/);
+  // Progress count and confirm summary have aria-live="polite" (never assertive)
+  assert.match(html, /data-testid="conflict-progress-count"[^>]*aria-live="polite"|aria-live="polite"[^>]*data-testid="conflict-progress-count"/);
+  assert.match(html, /data-testid="conflict-confirm-summary"[^>]*aria-live="polite"|aria-live="polite"[^>]*data-testid="conflict-confirm-summary"/);
+  assert.doesNotMatch(html, /aria-live="assertive"/);
+  // View buttons have aria-expanded and aria-controls, and row buttons carry full file path in aria-label
+  assert.match(html, /data-testid="conflict-view-btn"[^>]*aria-expanded="false"/);
+  assert.match(html, /data-testid="conflict-view-btn"[^>]*aria-controls="[^"]+"/);
+  const fullLong = wholePath(longPath);
+  for (const tid of ['conflict-view-btn', 'conflict-keep-mine-btn', 'conflict-use-member-btn']) {
+    const tags = [...html.matchAll(new RegExp(`<button[^>]*data-testid="${tid}"[^>]*>`, 'g'))].map((m) => m[0]);
+    assert.equal(tags.length, 2, `${tid} must appear twice`);
+    assert.ok(tags[0].includes('aria-label=') && tags[0].includes('a.txt'), `${tid}[0] aria-label must include a.txt: ${tags[0]}`);
+    assert.ok(tags[1].includes('aria-label=') && tags[1].includes(fullLong), `${tid}[1] aria-label must include full >240-char path`);
+  }
+});
+
+test('L9CUIR-5 (M9): when two rows chose useMember and OVERWRITE_SEEN_STALE names only one, only the named row resets and collapses while the other stays useMember', () => {
+  let s = createConflictDecideState('run-1', 1, twoConflicts);
+  s = applyContentLoaded(startContentLoad(s, 'a.txt'), 'a.txt', sampleContent({ path: 'a.txt', seen: SEEN_A1 }));
+  s = applyContentLoaded(startContentLoad(s, 'dir/b.txt'), 'dir/b.txt', sampleContent({ path: 'dir/b.txt', seen: SEEN_B1 }));
+  s = chooseForRow(s, 'a.txt', 'useMember');
+  s = chooseForRow(s, 'dir/b.txt', 'useMember');
+
+  const afterStale = applySubmitRejection(
+    s,
+    'OVERWRITE_SEEN_STALE',
+    '以下 1 个文件在你看过之后又变了（或暂时没法读取），请重新查看再决定：\n- a.txt',
+    false,
+  );
+  // Only a.txt resets and collapses
+  assert.equal(afterStale.rows[0].choice, 'undecided');
+  assert.equal(afterStale.rows[0].seenForChoice, null);
+  assert.equal(afterStale.rows[0].content.status, 'idle');
+  // dir/b.txt remains useMember with its loaded content and seen intact
+  assert.equal(afterStale.rows[1].choice, 'useMember');
+  assert.equal(afterStale.rows[1].seenForChoice, SEEN_B1);
+  assert.equal(afterStale.rows[1].content.status, 'loaded');
+});
+
+test('L9CUIR-6: Q1/Q2/Q6 attack cases (case mismatch, extra/missing conflict, truncated/binary/sensitive/unreadable/load-error, 422/500/RECOVERY_CONFLICT)', () => {
+  const conflicts: ConflictEntry[] = [
+    { path: 'A.txt', text: '你也改了它', canUseMember: true },
+    { path: 'B.txt', text: '你也改了它', canUseMember: true },
+  ];
+  let s = createConflictDecideState('run-1', 1, conflicts);
+  s = applyContentLoaded(startContentLoad(s, 'A.txt'), 'A.txt', sampleContent({ path: 'A.txt', seen: SEEN_A1 }));
+  s = chooseForRow(s, 'A.txt', 'useMember');
+  s = chooseForRow(s, 'B.txt', 'keepMine');
+
+  // Case mismatch, extra, missing -> rejected (null)
+  const caseDiff: ConflictEntry[] = [
+    { path: 'a.txt', text: '你也改了它', canUseMember: true },
+    { path: 'B.txt', text: '你也改了它', canUseMember: true },
+  ];
+  assert.equal(buildOverwriteDecisions(caseDiff, s), null);
+  assert.equal(buildOverwriteDecisions([...conflicts, { path: 'D.txt', text: '你也改了它', canUseMember: true }], s), null);
+  assert.equal(buildOverwriteDecisions([conflicts[0]], s), null);
+  const synced = syncConflictScope(s, 'run-1', 1, caseDiff);
+  assert.equal(summarizeDecisions(synced).decided, 0);
+
+  // Truncated / sensitive / load error
+  const trunc = sampleContent({
+    path: 'A.txt', seen: SEEN_A1,
+    user: { status: 'present', size: 100000, content: 'x'.repeat(100), truncated: true, reason: null },
+  });
+  assert.equal(hasIncompleteDisplay(trunc), true);
+  const sens = sampleContent({
+    path: 'A.txt', seen: SEEN_A1,
+    user: { status: 'present', size: 32, content: null, truncated: false, reason: '这类文件的内容不在这里显示，请在你的文件夹里打开看' },
+    member: { status: 'present', size: 36, content: null, truncated: false, reason: '这类文件的内容不在这里显示，请在你的文件夹里打开看' },
+  });
+  assert.equal(hasIncompleteDisplay(sens), true);
+
+  // 422 / 500 keep decisions; RECOVERY_CONFLICT resets all
+  const s422 = applySubmitRejection(s, null, '参数校验未通过 (422)', false);
+  assert.equal(s422.banner?.kind, 'error');
+  assert.equal(s422.rows[0].choice, 'useMember');
+  assert.equal(s422.rows[1].choice, 'keepMine');
+
+  const s500 = applySubmitRejection(s, 'INTERNAL_ERROR', '本地服务处理时出错了', false);
+  assert.equal(s500.banner?.kind, 'error');
+  assert.equal(s500.rows[0].choice, 'useMember');
+
+  const sRec = applySubmitRejection(s, 'RECOVERY_CONFLICT', '现场已变化', false);
+  assert.equal(sRec.banner?.kind, 'warning');
+  assert.equal(summarizeDecisions(sRec).decided, 0);
 });

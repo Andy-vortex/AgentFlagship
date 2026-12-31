@@ -233,9 +233,10 @@ _PRESS_READY_TRACKER = """(el, opts) => {
       }
     }
     // pressOrigin.ts sets sight.since on its 2nd drawn unchanged frame; waiting for 3 unchanged frames guarantees our stableSince >= sight.since.
+    // Also wait until pressOrigin.ts clears aria-disabled="true" (its own cooling signal) so heavy load cannot race the cooldown.
     if (state.frames >= 3) {
       if (state.stableSince === null) state.stableSince = now;
-      if (now - state.stableSince >= seenMs) {
+      if (now - state.stableSince >= seenMs && el.getAttribute('aria-disabled') !== 'true') {
         state.ready = true;
         stop();
         return;
