@@ -42,6 +42,24 @@ pub(super) async fn write_back(state: &Shared, run: &mut Run, integration: &RunI
         return ("REVIEWED", told.into());
     }
     persist_logged(state, run, "PUBLISHING").await;
+    // Same pre-landing position scope gate as Git auto-merge (`merge`): never write out-of-scope
+    // files into the user's folder automatically; stop at INTERRUPTED and let the user decide in recovery.
+    if let Err(why) = position_limits::before_merge(
+        state,
+        run,
+        integration.execution_path.clone(),
+        super::git_run::Answers::of_one_check(super::git_run::GIT_TIME_LIMIT),
+    )
+    .await
+    {
+        run.evidence.insert("publishIntent".into(), json!(""));
+        run.evidence.insert("blockReason".into(), json!(position_limits::SCOPE_REFUSED));
+        if run.aborted() || run.stops.stopped() {
+            run.cancelled = true;
+            return ("INTERRUPTED", format!("本轮已取消，未写回你的文件夹。{why}"));
+        }
+        return ("INTERRUPTED", format!("写回前又核对了一次职位写入范围，候选已保留，未写回你的文件夹。{why}"));
+    }
     let mut stored = run.snapshot("PUBLISHING", None);
     stored["runId"] = json!(run.run_id);
     // Taken with the project's lock in hand, as the last thing before the folder is touched: from there a

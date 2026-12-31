@@ -10516,7 +10516,7 @@ components:
           $ref: "#/components/schemas/WriteBack"
         shown:
           type: "string"
-          description: "Only for a result that can be written into the user's folder or a run that can go on: the digest a `publish`, `overwrite` or `resume` brings back."
+          description: "Only for a result that can be written into the user's folder, a Git publish with `positionNotice`, or a run that can go on: the digest a `publish`, `overwrite` or `resume` brings back."
         unfinished:
           type: "string"
           description: "Only when a member stopped at its account's usage limit: what the user has to read before `publish` or `overwrite`, as the result may be half of it. Also part of `reason`."
@@ -10586,7 +10586,7 @@ components:
           type: "string"
         shown:
           type: "string"
-          description: "Required with `resume`, and with `publish` and `overwrite` when the project is a local folder: `RecoveryPreview.shown` (`continues.shown` for a `resume` where there is one), brought back untouched. Required with `reassign`: `shown` of the alternative the user chose."
+          description: "Required with `resume`, with `publish` and `overwrite` when the project is a local folder or when a Git project has `positionNotice`: `RecoveryPreview.shown` (`continues.shown` for a `resume` where there is one), brought back untouched. Required with `reassign`: `shown` of the alternative the user chose."
       required:
         - "action"
         - "revision"

@@ -563,9 +563,43 @@ pub(super) async fn inspect_with(state: &Shared, run: &Value, agents: &[Value], 
             }
             let (branch, path, sha) = (s(run, "candidateBranch"), s(run, "candidatePath"), s(run, "candidateSha"));
             if !branch.is_empty() && !path.is_empty() && !sha.is_empty() {
-                integration = Some(Arc::new(
-                    RunIntegration::reconnect_in(answers, &base, Path::new(path), branch, sha).await.map_err(|e| e.to_string())?,
-                ));
+                let reconnected = match RunIntegration::reconnect_in(answers, &base, Path::new(path), branch, sha).await {
+                    Ok(r) => Ok(r),
+                    Err(e @ GitError::NoAnswer(_)) => Err(e),
+                    Err(first_err) if has_refused => {
+                        let pending: Vec<(std::path::PathBuf, String, String, Option<super::readback::Blobs>)> =
+                            position_limits::refused_tasks(run)
+                                .into_iter()
+                                .filter_map(|id| last_attempt(run, &id))
+                                .filter_map(|a| {
+                                    let blobs = match a[position_limits::REFUSED].get("blobs") {
+                                        None | Some(Value::Null) => None,
+                                        Some(v) => Some(serde_json::from_value(v.clone()).ok()?),
+                                    };
+                                    Some((
+                                        std::path::PathBuf::from(s(&a, "path")),
+                                        s(&a, "branch").to_string(),
+                                        s(&a, "input").to_string(),
+                                        blobs,
+                                    ))
+                                })
+                                .collect();
+                        match git_run::unrecorded_recollect_head(answers, &base, Path::new(path), branch, sha, &pending).await {
+                            Ok(Some(actual_sha)) => {
+                                RunIntegration::reconnect_in(answers, &base, Path::new(path), branch, &actual_sha).await
+                            }
+                            Ok(None) => Err(first_err),
+                            Err(e @ GitError::NoAnswer(_)) => Err(e),
+                            Err(GitError::Failed(_))
+                            | Err(GitError::NoStart(_))
+                            | Err(GitError::DeliveryChanged(_))
+                            | Err(GitError::OutOfScope { .. })
+                            | Err(GitError::Unclean { .. }) => Err(first_err),
+                        }
+                    }
+                    Err(first_err) => Err(first_err),
+                };
+                integration = Some(Arc::new(reconnected.map_err(|e| e.to_string())?));
             } else if run["interruptedPhase"] != "PREPARING"
                 || !branch.is_empty()
                 || !path.is_empty()
@@ -649,7 +683,9 @@ pub(super) async fn inspect_with(state: &Shared, run: &Value, agents: &[Value], 
                     && th["receipt"]["status"] == "PASSED"
                     && attempt["exitCode"] == 0
                 {
-                    let merging = phase == "REVIEWED" || run["interruptedPhase"] == "PUBLISHING";
+                    let merging = phase == "REVIEWED"
+                        || run["interruptedPhase"] == "PUBLISHING"
+                        || (phase == "INTERRUPTED" && run["blockReason"] == position_limits::SCOPE_REFUSED);
                     let (mut files, mut refused) = position_limits::verify(&facts.crew, &integ, answers, &attempt, &task, merging).await?;
                     let mut delivered_member = s(&attempt, "agentId").to_string();
                     // Left as it was by the member that went on with it: what it stands for is the delivery before.
@@ -853,10 +889,16 @@ pub(super) async fn inspect_with(state: &Shared, run: &Value, agents: &[Value], 
                 }
                 actions.push("prepare");
                 preview["reason"] = json!("离线准备并只重验原提交，不重新派工、不自动合入");
-            } else if phase == "REVIEWED" || (phase == "INTERRUPTED" && run["interruptedPhase"] == "PUBLISHING") {
+            } else if phase == "REVIEWED"
+                || (phase == "INTERRUPTED"
+                    && (run["interruptedPhase"] == "PUBLISHING" || run["blockReason"] == position_limits::SCOPE_REFUSED))
+            {
                 if !all_reuse
                     || !has_review(run)
-                    || (run["resumed"] != true && !super::delivery::held(run) && run["publishIntent"] != run["candidateSha"])
+                    || (run["resumed"] != true
+                        && !super::delivery::held(run)
+                        && run["publishIntent"] != run["candidateSha"]
+                        && run["blockReason"] != position_limits::SCOPE_REFUSED)
                 {
                     return Err("缺少与候选一致的验收记录".into());
                 }
@@ -1069,7 +1111,8 @@ async fn inspect_planless_refused(
                 .cloned()
                 .or_else(|| last.map(|l| l["agentId"].clone()))
                 .or_else(|| th.map(|t| t["agentId"].clone()))
-                .unwrap_or(Value::Null);
+                .filter(|v| v.is_string())
+                .unwrap_or_else(|| json!(""));
             let target_files = th.and_then(|t| t.get("targetFiles")).cloned().unwrap_or_else(|| json!([]));
             tasks.push(json!({"id": id, "title": title, "agentId": agent, "targetFiles": target_files}));
             rows.push(json!({
@@ -1103,13 +1146,14 @@ async fn inspect_planless_refused(
                     Err(error) => (recorded_files, Some(format!("（工作树核对未完成：{error}）"))),
                 }
             } else {
-                (recorded_files, None)
+                (recorded_files, Some("（未核对工作树：缺少 Git 基线信息）".to_string()))
             };
             row["files"] = json!(files);
-            let task = tasks.iter().find(|t| t["id"] == id.as_str()).cloned().unwrap_or(Value::Null);
-            let by_pos = position_limits::verify_refused(&facts.crew, &attempt, &task, &files).unwrap_or_else(|| {
-                ByPosition::recorded(id.clone(), files.clone(), s(&attempt[position_limits::REFUSED], "why").to_string())
-            });
+            let by_pos = ByPosition::recorded(
+                id.clone(),
+                files.clone(),
+                position_limits::planless_why(s(&attempt[position_limits::REFUSED], "why")),
+            );
             let row_reason = match inspect_note {
                 Some(note) => format!("{}{note}", by_pos.reason()),
                 None => by_pos.reason(),

@@ -338,6 +338,8 @@ pub async fn finish(state: &Shared, run_ref: RunRef) {
         } else {
             format!("有 {} 项交付被职位限制拦下，未合入。", refused.len())
         };
+        let refused_lines: Vec<String> =
+            if planned { refused_lines } else { refused_lines.into_iter().map(|line| position_limits::planless_why(&line)).collect() };
         let result = format!("{lead}{}成果目录已保留，{way}", refused_lines.join("；"));
         Ok(Outcome::Done { phase: "INTERRUPTED", result, reviewed: false, keep: true })
     } else if run.cancelled || run.aborted() {

@@ -191,3 +191,6 @@ async fn planless_non_position_interrupted_unchanged() {
     assert_eq!(seen["reason"], "缺少完整审批或执行记录，仅可查看", "{seen}");
     e.f.shutdown_current().await;
 }
+
+#[path = "acc_r7mr2_tests.rs"]
+mod acc_r7mr2_tests;

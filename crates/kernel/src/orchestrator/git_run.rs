@@ -308,6 +308,92 @@ pub async fn inspect_attempt(answers: &Answers, base: &Base, attempt_path: &Path
     Ok((all.into_iter().collect(), preview))
 }
 
+/// Checks whether `candidate` is the exact commit produced by staging `snapshot` onto `before`
+/// (either fast-forward `candidate == snapshot` with `before` an ancestor, or a 2-parent merge
+/// commit whose parents are `[before, snapshot]`).
+async fn is_staged_from(answers: &Answers, exec: &Path, before: &str, snapshot: &str, candidate: &str) -> R<bool> {
+    if candidate == before {
+        return Ok(false);
+    }
+    if !answers.contains(exec, candidate, before).await? || !answers.contains(exec, candidate, snapshot).await? {
+        return Ok(false);
+    }
+    if candidate == snapshot {
+        return Ok(true);
+    }
+    let p1 = answers.commit_of(exec, &format!("{candidate}^1")).await?;
+    let p2 = answers.commit_of(exec, &format!("{candidate}^2")).await?;
+    let p3 = answers.commit_of(exec, &format!("{candidate}^3")).await?;
+    Ok(p1.as_deref() == Some(before) && p2.as_deref() == Some(snapshot) && p3.is_none())
+}
+
+/// Checks whether `candidate_path` is at an unrecorded recollect commit of one of `pending`
+/// `(attempt_path, attempt_branch, attempt_input, blobs)` onto `recorded_sha`.
+/// Returns the candidate's actual HEAD SHA if and only if every integrity check passes.
+pub async fn unrecorded_recollect_head(
+    answers: &Answers,
+    base: &Base,
+    candidate_path: &Path,
+    candidate_branch: &str,
+    recorded_sha: &str,
+    pending: &[(PathBuf, String, String, Option<Blobs>)],
+) -> R<Option<String>> {
+    if pending.is_empty() || !is_full_sha(recorded_sha) {
+        return Ok(None);
+    }
+    let workspace = realpath(Path::new(&base.workspace))?;
+    let fixed = Base { workspace: text(&workspace), ..base.clone() };
+    let exec = realpath(candidate_path)?;
+    let reference = format!("refs/heads/{candidate_branch}");
+    let candidate = registered_head(answers, &fixed, &exec, &reference).await?;
+    if candidate == recorded_sha || !answers.status(&exec).await?.is_clean() {
+        return Ok(None);
+    }
+    assert_commits(answers, &exec, &[&fixed.original_sha, recorded_sha]).await?;
+    if !answers.contains(&exec, &candidate, &fixed.original_sha).await? {
+        return Ok(None);
+    }
+    for (attempt_path, attempt_branch, expected_base, blobs) in pending {
+        if !attempt_path.is_dir() || attempt_branch.is_empty() || !is_full_sha(expected_base) {
+            continue;
+        }
+        let Ok(cwd) = realpath(attempt_path) else { continue };
+        if cwd == workspace || cwd == exec {
+            continue;
+        }
+        let snapshot = match registered_head(answers, &fixed, &cwd, &format!("refs/heads/{attempt_branch}")).await {
+            Ok(s) => s,
+            Err(e @ GitError::NoAnswer(_)) => return Err(e),
+            Err(GitError::Failed(_))
+            | Err(GitError::NoStart(_))
+            | Err(GitError::DeliveryChanged(_))
+            | Err(GitError::OutOfScope { .. })
+            | Err(GitError::Unclean { .. }) => continue,
+        };
+        if !answers.status(&cwd).await?.is_clean() {
+            continue;
+        }
+        if !answers.contains(&cwd, &snapshot, expected_base).await? {
+            continue;
+        }
+        if let Some(blobs) = blobs {
+            match super::readback::verify_staged(&cwd, expected_base, &snapshot, blobs).await {
+                Ok(()) => {}
+                Err(e @ GitError::NoAnswer(_)) => return Err(e),
+                Err(GitError::Failed(_))
+                | Err(GitError::NoStart(_))
+                | Err(GitError::DeliveryChanged(_))
+                | Err(GitError::OutOfScope { .. })
+                | Err(GitError::Unclean { .. }) => continue,
+            }
+        }
+        if is_staged_from(answers, &exec, recorded_sha, &snapshot, &candidate).await? {
+            return Ok(Some(candidate));
+        }
+    }
+    Ok(None)
+}
+
 struct State {
     integrated: String,
     removed: bool,
@@ -715,6 +801,62 @@ impl RunIntegration {
         state.integrated = answers.head(exec).await?;
         let files = answers.changed(exec, &previous, &state.integrated).await?;
         Ok(Staged { sha: state.integrated.clone(), before: previous, files })
+    }
+
+    /// Idempotent version of [`Self::stage`] for re-collecting a position-refused delivery: if a previous
+    /// recollect staged `ctx` onto `recorded_before` (advancing candidate to `state.integrated`) and was
+    /// interrupted before the database recorded it, verifies integrity & scope and returns the exact
+    /// same `Staged` without creating a second commit.
+    pub async fn stage_recollect(
+        &self,
+        ctx: &Context,
+        expected_base: &str,
+        recorded_before: &str,
+        write_scope: Option<&[String]>,
+        blobs: Option<Blobs>,
+    ) -> R<Staged> {
+        let already = {
+            let state = self.state.lock().await;
+            if state.integrated != recorded_before && is_full_sha(recorded_before) { Some(state.integrated.clone()) } else { None }
+        };
+        if let Some(candidate) = already {
+            let state = self.state.lock().await;
+            let branch = ctx.branch_name.clone().unwrap_or_default();
+            if !ctx.is_git_worktree || branch.is_empty() {
+                return fail("成员没有自己的 git 工作目录和分支");
+            }
+            if !is_full_sha(expected_base) || ctx.base_commit.as_deref() != Some(expected_base) {
+                return fail("成员工作目录的起点和派工时不一样");
+            }
+            let scope = normalize_scope(write_scope)?;
+            let scope = scope.as_deref();
+            self.assert_candidate(&state).await?;
+            let cwd = realpath(&ctx.execution_path)?;
+            let answers = anew();
+            let source = realpath(&answers.top(&ctx.workspace_path).await?)?;
+            let child_repository = match answers.common_dir(&cwd).await? {
+                Some(common) => text(&realpath(Path::new(&common))?),
+                None => String::new(),
+            };
+            if cwd == self.workspace || cwd == self.execution_path || source != self.workspace || child_repository != self.repository {
+                return fail("成员的工作目录不属于这个项目");
+            }
+            let snapshot = self.child_head(ctx, &cwd).await?;
+            assert_ancestor(&answers, &cwd, expected_base, &snapshot).await?;
+            assert_history_scope(&cwd, expected_base, &snapshot, scope).await?;
+            if !answers.status(&cwd).await?.is_clean() {
+                return Err(GitError::DeliveryChanged(vec![]));
+            }
+            if let Some(blobs) = &blobs {
+                super::readback::verify_staged(&cwd, expected_base, &snapshot, blobs).await?;
+            }
+            if is_staged_from(&answers, &self.execution_path, recorded_before, &snapshot, &candidate).await? {
+                let files = answers.changed(&self.execution_path, recorded_before, &candidate).await?;
+                assert_scope(&files, scope)?;
+                return Ok(Staged { sha: candidate, before: recorded_before.to_string(), files });
+            }
+        }
+        self.stage(ctx, expected_base, write_scope, blobs).await
     }
 
     #[cfg(test)]

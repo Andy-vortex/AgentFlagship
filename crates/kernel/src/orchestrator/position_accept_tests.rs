@@ -1211,7 +1211,7 @@ async fn p5_recollect_direct_checks_scope() {
     let task = &run["tasks"][0];
     let attempt = run["attempts"].as_array().unwrap().iter().find(|a| a["taskId"] == "a1").unwrap();
     // Call recollect directly while codex is STILL narrowed to docs/ -> MUST refuse!
-    let err = position_limits::recollect(&e.state, &run, &integ, task, attempt).await.unwrap_err();
+    let err = position_limits::recollect(&e.state, &run, &integ, task, attempt, run["candidateSha"].as_str().unwrap()).await.unwrap_err();
     assert!(err.contains("写入范围") || err.contains("a1.txt"), "recollect must enforce scope directly: {err}");
     e.f.shutdown_current().await;
 }
@@ -1243,4 +1243,104 @@ async fn p5_verify_refused_unreadable_org_stays_blocked() {
     let reason = a1["reason"].as_str().unwrap_or_default();
     assert!(reason.contains("设置 → 团队 → 组织架构"), "must point to settings page: {reason}");
     e.f.shutdown_current().await;
+}
+
+impl Env {
+    pub(crate) async fn add_narrow_on_reviewing(&self, trigger: &str, agent_filter: Option<&str>, pos_id: Option<&str>) {
+        let when = match agent_filter {
+            Some(a) => format!("WHEN NEW.status = 'REVIEWING' AND NEW.agent_id = '{a}'"),
+            None => "WHEN NEW.status = 'REVIEWING'".to_string(),
+        };
+        let where_clause = match pos_id {
+            Some(p) => format!(" WHERE id = '{p}'"),
+            None => String::new(),
+        };
+        self.sql(&format!(
+            "CREATE TRIGGER {trigger} AFTER UPDATE ON thread_nodes {when}
+             BEGIN UPDATE org_positions SET grants_json = json_set(grants_json, '$.writeScope', json('[\"docs/\"]')){where_clause}; END;"
+        ))
+        .await;
+    }
+
+    pub(crate) async fn add_narrow_on_claim(&self, trigger: &str) {
+        self.sql(&format!(
+            "CREATE TRIGGER {trigger} AFTER INSERT ON app_settings
+             WHEN NEW.key LIKE 'recovery_claim:%'
+             BEGIN UPDATE org_positions SET grants_json = json_set(grants_json, '$.writeScope', json('[\"docs/\"]')) WHERE id = 'pos_0000000000000000'; END;"
+        ))
+        .await;
+    }
+
+    pub(crate) async fn set_dangling_position(&self, agent_id: &str) {
+        self.sql(&format!(
+            "PRAGMA foreign_keys = OFF; UPDATE org_members SET position_id = 'pos_deleted_ghost' WHERE agent_id = '{agent_id}'; PRAGMA foreign_keys = ON;"
+        ))
+        .await;
+    }
+
+    pub(crate) async fn swap_position(&self, agent_id: &str, pos_name: &str, scope: Value) {
+        let draft: org::model::Draft = serde_json::from_value(json!({
+            "enforced": true,
+            "rules": {"subtreeDispatch": false, "reviewerOutranks": false},
+            "departments": [],
+            "positions": [{
+                "id": "pos_9999999999999999", "name": pos_name, "rank": 5, "badge": "teal",
+                "grants": {"canSupervise": true, "canReview": true, "canWrite": true,
+                    "roles": ["design", "implement", "verify", "docs"],
+                    "autoDispatch": true, "advisable": true, "mentionable": true, "mcpDispatchable": true, "recoveryPickable": true,
+                    "writeScope": scope, "timeLimitSecs": null, "maxTasksPerRun": null, "maxAttempts": null},
+                "duties": {"summary": "职责", "items": [], "focusRoles": [], "tags": []}, "payMultiplierPct": 100, "sortOrder": 0
+            }],
+            "members": [{"agentId": agent_id, "positionId": "pos_9999999999999999", "departmentId": null, "reportsTo": null, "personalDuty": "", "limits": {}}]
+        }))
+        .unwrap();
+        self.state
+            .db
+            .call(move |conn| {
+                let rev = org::store::load(conn)?.revision;
+                assert!(org::store::replace(conn, rev, draft, |_, _| Ok(())).is_ok());
+                Ok(())
+            })
+            .await
+            .unwrap();
+    }
+}
+
+pub(crate) async fn replace_single_member_org(state: &crate::server::Shared, agent_id: &str) {
+    let draft: org::model::Draft = serde_json::from_value(json!({
+        "enforced": true,
+        "rules": {"subtreeDispatch": false, "reviewerOutranks": false},
+        "departments": [],
+        "positions": [{
+            "id": "pos_0000000000000000", "name": "员工", "rank": 5, "badge": "teal",
+            "grants": {"canSupervise": true, "canReview": true, "canWrite": true,
+                "roles": ["design", "implement", "verify", "docs"],
+                "autoDispatch": true, "advisable": true, "mentionable": true, "mcpDispatchable": true, "recoveryPickable": true,
+                "writeScope": [], "timeLimitSecs": null, "maxTasksPerRun": null, "maxAttempts": null},
+            "duties": {"summary": "职责", "items": [], "focusRoles": [], "tags": []}, "payMultiplierPct": 100, "sortOrder": 0
+        }],
+        "members": [{"agentId": agent_id, "positionId": "pos_0000000000000000", "departmentId": null, "reportsTo": null, "personalDuty": "", "limits": {}}]
+    }))
+    .unwrap();
+    state
+        .db
+        .call(move |conn| {
+            let rev = org::store::load(conn)?.revision;
+            assert!(org::store::replace(conn, rev, draft, |_, _| Ok(())).is_ok());
+            Ok(())
+        })
+        .await
+        .unwrap();
+}
+
+pub(crate) async fn add_narrow_on_publishing_triggers(state: &crate::server::Shared, run_key: &str) {
+    let sql = format!(
+        "CREATE TRIGGER narrow_q1_local_ins AFTER INSERT ON app_settings
+         WHEN NEW.key = '{run_key}' AND json_extract(NEW.value_json, '$.phase') = 'PUBLISHING'
+         BEGIN UPDATE org_positions SET grants_json = json_set(grants_json, '$.writeScope', json('[\"docs/\"]')) WHERE id = 'pos_0000000000000000'; END;
+         CREATE TRIGGER narrow_q1_local_upd AFTER UPDATE ON app_settings
+         WHEN NEW.key = '{run_key}' AND json_extract(NEW.value_json, '$.phase') = 'PUBLISHING'
+         BEGIN UPDATE org_positions SET grants_json = json_set(grants_json, '$.writeScope', json('[\"docs/\"]')) WHERE id = 'pos_0000000000000000'; END;"
+    );
+    state.db.call(move |conn| Ok(conn.execute_batch(&sql)?)).await.unwrap();
 }

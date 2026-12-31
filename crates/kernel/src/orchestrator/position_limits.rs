@@ -230,7 +230,14 @@ pub async fn stage(
             }
         }
     };
-    let (why, refused_info) = match state.db.call(move |conn| applied(conn, &rid, &id)).await {
+    let (why, refused_info) = match state
+        .db
+        .call(move |conn| {
+            let planned = runs::get_run(conn, &rid)?.is_some_and(|r| runs::truthy(&r["planId"]));
+            Ok((applied(conn, &rid, &id)?, planned))
+        })
+        .await
+    {
         Err(e) => {
             let unread = told_unread(&e);
             let mut info = json!({"files": [], "why": unread, "relaxable": true});
@@ -239,7 +246,7 @@ pub async fn stage(
             }
             (format!("{unread}成员交回的改动没有收下。"), info)
         }
-        Ok(applied) => {
+        Ok((applied, planned)) => {
             let scope = applied.delivery_scope(member.0, scope_of(&job.task));
             let error = match integration.stage(ctx, &job.base, scope.as_deref(), blobs.clone()).await {
                 Ok(staged) => return Ok(staged),
@@ -257,7 +264,8 @@ pub async fn stage(
                 record_refused(&error).await;
                 return Err(error.to_string());
             };
-            let relaxable = !applied.start_forbids_delivery(member.0, &files);
+            let why = if planned { why } else { planless_why(&why) };
+            let relaxable = planned && !applied.start_forbids_delivery(member.0, &files);
             let mut info = json!({"files": files, "why": why, "relaxable": relaxable});
             if let Some(ref map) = blobs {
                 info["blobs"] = json!(map);
@@ -456,6 +464,16 @@ impl Held {
     }
 }
 
+/// Rewrites a refusal reason for a run without a plan card (`@member` / MCP): since it cannot
+/// be re-collected, any hint that the user can change the organization in Settings must clarify
+/// that changing it requires starting a new run.
+pub fn planless_why(why: &str) -> String {
+    if why.contains("要重新发起才算数") {
+        return why.to_string();
+    }
+    why.replace("可以在“设置 → 团队 → 组织架构”里改。", "可以在“设置 → 团队 → 组织架构”里改，改了之后要重新发起才算数。")
+}
+
 /// Checks whether a delivery that was refused by position at stage time is still refused now.
 /// `None` when the position was relaxed (or enforcement turned off) and the kept worktree can now be re-collected.
 pub fn verify_refused(crew: &Crew, attempt: &Value, task: &Value, files: &[String]) -> Option<Held> {
@@ -477,7 +495,16 @@ pub fn verify_refused(crew: &Crew, attempt: &Value, task: &Value, files: &[Strin
         Err(why) => return Some(Held { task: task_id, files: files.to_vec(), why, unstaged: true, blocked_by_start: false }),
     };
     let scope = applied.delivery_scope(member, scope_of(task));
-    let bad = outside(files, normalize_scope(scope.as_deref()).ok().flatten().as_deref());
+    let Ok(norm) = normalize_scope(scope.as_deref()) else {
+        return Some(Held {
+            task: task_id,
+            files: files.to_vec(),
+            why: unreadable("职位写入范围读不出来").message,
+            unstaged: true,
+            blocked_by_start: false,
+        });
+    };
+    let bad = outside(files, norm.as_deref());
     if bad.is_empty() {
         return None;
     }
@@ -487,7 +514,16 @@ pub fn verify_refused(crew: &Crew, attempt: &Value, task: &Value, files: &[Strin
 }
 
 /// Re-collects a delivery that was previously refused by position at stage time, once the position allows it.
-pub async fn recollect(state: &Shared, run: &Value, integration: &RunIntegration, task: &Value, attempt: &Value) -> Result<Staged, String> {
+/// Does NOT remove the member worktree: the caller MUST commit the updated attempt & `candidateSha` to the
+/// database first, and only then call [`cleanup_recollected`].
+pub async fn recollect(
+    state: &Shared,
+    run: &Value,
+    integration: &RunIntegration,
+    task: &Value,
+    attempt: &Value,
+    recorded_before: &str,
+) -> Result<(Staged, Context), String> {
     let run_id = s(run, "runId").to_string();
     let member = s(attempt, "agentId").to_string();
     let (rid, id) = (run_id.clone(), member.clone());
@@ -510,12 +546,17 @@ pub async fn recollect(state: &Shared, run: &Value, integration: &RunIntegration
         shared_links: vec![],
         setup_notes: vec![],
     };
-    let staged = integration.stage(&ctx, s(attempt, "input"), scope.as_deref(), blobs).await.map_err(|e| match e {
-        GitError::DeliveryChanged(_) => "成果目录在被拦下之后变过，没有重收。可以改派给别的成员重新做，或结束这一轮。".to_string(),
-        other => other.to_string(),
-    })?;
-    crate::worktree::Worktrees::new(&state.data_dir).cleanup(&ctx).await;
-    Ok(staged)
+    let staged =
+        integration.stage_recollect(&ctx, s(attempt, "input"), recorded_before, scope.as_deref(), blobs).await.map_err(|e| match e {
+            GitError::DeliveryChanged(_) => "成果目录在被拦下之后变过，没有重收。可以改派给别的成员重新做，或结束这一轮。".to_string(),
+            other => other.to_string(),
+        })?;
+    Ok((staged, ctx))
+}
+
+/// Removes a member worktree after its re-collected delivery has been committed to the database.
+pub async fn cleanup_recollected(state: &Shared, ctx: &Context) {
+    crate::worktree::Worktrees::new(&state.data_dir).cleanup(ctx).await;
 }
 
 async fn check(
@@ -697,10 +738,7 @@ pub fn notices_for_publish(
     if !now.in_force() {
         return Ok(vec![]);
     }
-    let applied = match Applied::for_run(conn, run) {
-        Ok(a) => a,
-        Err(_) => return Ok(vec![]),
-    };
+    let applied = Applied::for_run(conn, run)?;
     let agents = state.agents_in(conn, None)?;
     let name_of =
         |member: &str| agents.iter().find(|a| a["id"] == member).and_then(|a| a["displayName"].as_str()).unwrap_or(member).to_string();
@@ -713,7 +751,7 @@ pub fn notices_for_publish(
         }
         let Some(task) = tasks.iter().find(|t| t["id"] == task_id.as_str()) else { continue };
         let scope = applied.delivery_scope(member, scope_of(task));
-        let Ok(norm) = normalize_scope(scope.as_deref()) else { continue };
+        let norm = normalize_scope(scope.as_deref()).map_err(|_| unreadable("职位写入范围读不出来"))?;
         let bad = outside(files, norm.as_deref());
         if bad.is_empty() {
             continue;

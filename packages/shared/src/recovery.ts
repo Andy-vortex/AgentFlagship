@@ -27,8 +27,8 @@ export interface RecoveryRequest {
   taskId?: string;
   agentId?: string;
   /**
-   * 写回文件夹（`publish` / `overwrite`）和继续（`resume`）时必须带 `RecoveryPreview.shown`（续做带 `continues.shown`），
-   * 改派（`reassign`）时必须带所选成员那一项的 `shown`，原样带回。
+   * 写回文件夹或 Git 项目有职位提示时的 `publish` / `overwrite`、以及继续（`resume`）时必须带
+   * `RecoveryPreview.shown`（续做带 `continues.shown`），改派（`reassign`）时必须带所选成员那一项的 `shown`，原样带回。
    */
   shown?: string;
 }
@@ -82,7 +82,7 @@ export interface RecoveryPreview {
   /** 只在本地文件夹项目上出现：`publish` 是写回用户的文件夹。 */
   targetKind?: 'localFolder';
   writeBack?: import('./delivery.js').WriteBack;
-  /** 能写回文件夹或能继续时才有：内核算的“所见摘要”，确认时原样带回。 */
+  /** 能写回文件夹、能继续，或 Git 项目有职位提示（`positionNotice`）时才有：内核算的“所见摘要”，确认时原样带回。 */
   shown?: string;
   /** 有成员因为账号的用量或付款问题停下时才有：交付可能没做完，点合入或写回之前要让用户看到的整句说明。 */
   unfinished?: string;

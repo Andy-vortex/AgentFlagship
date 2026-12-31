@@ -726,6 +726,42 @@ async fn not_begun(state: &Shared, run: &Value, why: String) -> String {
     }
 }
 
+#[cfg(test)]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum RecollectPoint {
+    AfterStageBeforeDb,
+    AfterDbBeforeCleanup,
+}
+
+#[cfg(test)]
+static RECOLLECT_FAULTS: std::sync::LazyLock<std::sync::Mutex<std::collections::HashMap<(String, String), RecollectPoint>>> =
+    std::sync::LazyLock::new(|| std::sync::Mutex::new(std::collections::HashMap::new()));
+
+#[cfg(test)]
+pub(crate) fn inject_recollect_fault(session_id: &str, task_id: &str, fault: Option<RecollectPoint>) {
+    let mut guard = RECOLLECT_FAULTS.lock().unwrap_or_else(|p| p.into_inner());
+    let key = (session_id.to_string(), task_id.to_string());
+    match fault {
+        Some(point) => {
+            guard.insert(key, point);
+        }
+        None => {
+            guard.remove(&key);
+        }
+    }
+}
+
+#[cfg(test)]
+fn take_recollect_fault(session_id: &str, point: RecollectPoint, task_id: &str) -> Result<(), String> {
+    let mut guard = RECOLLECT_FAULTS.lock().unwrap_or_else(|p| p.into_inner());
+    let key = (session_id.to_string(), task_id.to_string());
+    if guard.get(&key) == Some(&point) {
+        guard.remove(&key);
+        return Err(format!("注入故障：{point:?}"));
+    }
+    Ok(())
+}
+
 /// Dispatches a resumed run again from the inspected rows.
 async fn resume(
     state: &Shared,
@@ -758,6 +794,7 @@ async fn resume(
         .collect();
     // Re-collect deliveries that were refused by position at stage time once the position has been relaxed.
     if let Some(integ) = integration.as_ref().filter(|_| !carry_on::open(run)) {
+        let mut current_candidate_sha = s(run, "candidateSha").to_string();
         for row in &mut rows {
             if row.reuse {
                 continue;
@@ -774,7 +811,7 @@ async fn resume(
             {
                 continue;
             }
-            let staged = position_limits::recollect(state, run, integ, task, &attempt).await?;
+            let (staged, ctx) = position_limits::recollect(state, run, integ, task, &attempt, &current_candidate_sha).await?;
             let (rid, aid, tid, sha, before, files) = (
                 run_id.to_string(),
                 s(&attempt, "id").to_string(),
@@ -783,6 +820,8 @@ async fn resume(
                 staged.before.clone(),
                 staged.files.clone(),
             );
+            #[cfg(test)]
+            let (fault_sid, fault_tid) = (session_id.to_string(), row.id.clone());
             let stored = state
                 .db
                 .call(move |conn: &mut Connection| {
@@ -809,13 +848,20 @@ async fn resume(
                             &json!({"status": "DONE", "progress": 100, "latestLine": summary, "receipt": receipt}),
                         )?;
                     }
+                    #[cfg(test)]
+                    take_recollect_fault(&fault_sid, RecollectPoint::AfterStageBeforeDb, &fault_tid)
+                        .map_err(|m| ApiError::conflict(m, None))?;
                     tx.commit()?;
                     Ok(())
                 })
                 .await;
             stored.map_err(|e| e.message)?;
+            current_candidate_sha = staged.sha.clone();
             row.reuse = true;
             row.sha = Some(staged.sha);
+            #[cfg(test)]
+            take_recollect_fault(session_id, RecollectPoint::AfterDbBeforeCleanup, &row.id)?;
+            position_limits::cleanup_recollected(state, &ctx).await;
         }
     }
     // What waits stays as it is: a "go on" works on a candidate of its own.
