@@ -268,7 +268,9 @@ async fn item7_e_look_failure_user_messages_truthfulness() {
         }
     }
 
-    // (b) `-look` directory cleanup busy (PermissionDenied) with 0 conflicts + file busy during `look_only`.
+    // (b) Unreadable file during `look_only`:
+    // - Windows: exclusive open (`share_mode(0)`) -> `busy` + busy list.
+    // - Unix: `chmod 000` (PermissionDenied / EACCES) -> `failed` + `denied` list + truthful read-only message.
     {
         let f = Fixture::new("acc-e-busy").await;
         fs::write(f.user.join("A.txt"), "base-A\n").unwrap();
@@ -283,18 +285,49 @@ async fn item7_e_look_failure_user_messages_truthfulness() {
         fs::write(f.user.join("B.txt"), "user-B-new\n").unwrap();
 
         #[cfg(windows)]
-        let _hold_a = {
+        {
             use std::os::windows::fs::OpenOptionsExt;
-            fs::OpenOptions::new().read(true).write(true).share_mode(0).open(f.user.join("A.txt")).unwrap()
-        };
-        let err = f.click_overwrite(json!([{"path": "A.txt", "choice": "keepMine"}])).await.unwrap_err();
-        let run = f.run(RUN).await.unwrap();
-        let wb = &run["writeBack"];
-        eprintln!("ITEM7_BUSY_FILE: code={:?} state={} msg={}", err.code, wb["state"], wb["message"]);
-        assert_eq!(wb["state"], "busy");
-        assert!(!wb.to_string().contains("-look"));
-        #[cfg(windows)]
-        drop(_hold_a);
+            let _hold_a = fs::OpenOptions::new().read(true).write(true).share_mode(0).open(f.user.join("A.txt")).unwrap();
+            let err = f.click_overwrite(json!([{"path": "A.txt", "choice": "keepMine"}])).await.unwrap_err();
+            let run = f.run(RUN).await.unwrap();
+            let wb = &run["writeBack"];
+            let msg = wb["message"].as_str().unwrap_or("");
+            eprintln!("ITEM7_BUSY_FILE: code={:?} state={} msg={msg}", err.code, wb["state"]);
+            assert_eq!(wb["state"], "busy");
+            assert_eq!(wb["busy"], json!(["A.txt"]));
+            assert!(msg.contains("没有写回，你的文件夹保持原样。"), "{msg}");
+            assert!(msg.contains("写回文件夹"), "{msg}");
+            for forbidden in ["临时文件", "新建", "处理“", "改名或删除"] {
+                assert!(!msg.contains(forbidden), "busy look_only message must not contain `{forbidden}`: {msg}");
+            }
+            assert!(!wb.to_string().contains("-look"));
+            drop(_hold_a);
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let p = f.user.join("A.txt");
+            let orig = fs::metadata(&p).unwrap().permissions();
+            fs::set_permissions(&p, fs::Permissions::from_mode(0o000)).unwrap();
+            if fs::File::open(&p).is_err() {
+                let err = f.click_overwrite(json!([{"path": "A.txt", "choice": "keepMine"}])).await.unwrap_err();
+                let run = f.run(RUN).await.unwrap();
+                let wb = &run["writeBack"];
+                let msg = wb["message"].as_str().unwrap_or("");
+                eprintln!("ITEM7_DENIED_FILE: code={:?} state={} msg={msg}", err.code, wb["state"]);
+                assert_ne!(err.code, Some("WRITEBACK_CONFLICT"), "{msg}");
+                assert_eq!(wb["state"], "failed");
+                assert_eq!(wb["denied"], json!(["A.txt"]));
+                assert!(msg.contains("没有写回，你的文件夹保持原样。"), "{msg}");
+                assert!(msg.contains("系统不让程序读取“A.txt”"), "{msg}");
+                assert!(msg.contains("写回文件夹"), "{msg}");
+                for forbidden in ["临时文件", "新建", "处理“", "改名或删除"] {
+                    assert!(!msg.contains(forbidden), "denied look_only message must not contain `{forbidden}`: {msg}");
+                }
+                assert!(!wb.to_string().contains("-look"));
+            }
+            fs::set_permissions(&p, orig).unwrap();
+        }
         f.finished().await;
     }
 
