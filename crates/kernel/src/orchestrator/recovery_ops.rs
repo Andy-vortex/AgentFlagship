@@ -16,6 +16,7 @@ use super::dispatch::{DispatchOptions, ResumeRow, dispatch};
 use super::git_run::{self, Base, Merge};
 use super::lineup::{self, Crew, Positions};
 use super::managed::{TaskState, emit};
+use super::position_limits;
 use super::recovery::{agents, assert_approved, assert_policy, inspect, stopped_removal, verify_landed, visible};
 use super::stopping::{self, Asked};
 use super::{runs, shown, take_back};
@@ -299,6 +300,7 @@ async fn carry_out(state: &Shared, session_id: &str, run_id: &str, value: &Value
         .filter(|r| r["status"] != "reuse" || arr(&preview["continues"]["tasks"]).contains(&r["id"]))
         .map(|r| s(&r, "id").to_string())
         .collect();
+    let delivered = checked.delivered.clone();
     let (claimed, said, routes) = state
         .db
         .call(move |conn: &mut Connection| {
@@ -307,8 +309,13 @@ async fn carry_out(state: &Shared, session_id: &str, run_id: &str, value: &Value
             if !runs::claim(&tx, &sid, &rid, &req)? {
                 return Ok(Ok((false, None, None)));
             }
-            if publishing && before["targetKind"] == LOCAL_FOLDER {
-                shown::check_write_back(&tx, &before, req["shown"].as_str())?;
+            if publishing {
+                let notices = position_limits::notices_for_publish(&st, &tx, &before, &delivered)?;
+                if before["targetKind"] == LOCAL_FOLDER {
+                    shown::check_write_back_with_notice(&tx, &before, &notices, req["shown"].as_str())?;
+                } else {
+                    shown::check_publish_git(&before, &notices, req["shown"].as_str())?;
+                }
             }
             // In the claim's transaction: a stop looks for claimed merges after it has raised the epoch, so
             // it sees this one or this one is refused.
@@ -413,7 +420,7 @@ async fn carry_out(state: &Shared, session_id: &str, run_id: &str, value: &Value
                 let cut = cut.map_or(String::new(), |why| format!("合并之后的步骤没有做完：{why}"));
                 (None, format!("{aside}{cut}"))
             }
-            Merge::Refused { why, .. } => (Some(format!("没有合入。{why}")), String::new()),
+            Merge::Refused { why, .. } | Merge::ScopeRefused(why) => (Some(format!("没有合入。{why}")), String::new()),
             Merge::Half(why) => (Some(why), String::new()),
             Merge::Unknown { why, .. } => (Some(super::batch_review::unconfirmed(&why)), String::new()),
         };
@@ -734,7 +741,8 @@ async fn resume(
     }
     let r = run.clone();
     let (tasks, attachments) = state.db.call(move |conn| Ok(assert_approved(conn, &r))).await.map_err(|e| e.message)??;
-    let rows: Vec<ResumeRow> = arr(&preview["tasks"])
+    let locked = run["lockedAgentIds"].as_object().cloned().unwrap_or_default();
+    let mut rows: Vec<ResumeRow> = arr(&preview["tasks"])
         .iter()
         .map(|row| {
             let again = arr(&preview["continues"]["tasks"]).contains(&row["id"]);
@@ -748,7 +756,68 @@ async fn resume(
             }
         })
         .collect();
-    let locked = run["lockedAgentIds"].as_object().cloned().unwrap_or_default();
+    // Re-collect deliveries that were refused by position at stage time once the position has been relaxed.
+    if let Some(integ) = integration.as_ref().filter(|_| !carry_on::open(run)) {
+        for row in &mut rows {
+            if row.reuse {
+                continue;
+            }
+            let Some(task) = tasks.iter().find(|t| t["id"] == row.id.as_str()) else { continue };
+            let Some(attempt) = arr(&run["attempts"]).into_iter().rfind(|a| a["taskId"] == row.id.as_str()) else { continue };
+            let same_member = locked.get(&row.id).and_then(Value::as_str).is_none_or(|l| l.is_empty() || l == s(&attempt, "agentId"));
+            let path = s(&attempt, "path");
+            if !attempt[position_limits::REFUSED].is_object()
+                || attempt["after"].is_string()
+                || !same_member
+                || path.is_empty()
+                || !Path::new(path).is_dir()
+            {
+                continue;
+            }
+            let staged = position_limits::recollect(state, run, integ, task, &attempt).await?;
+            let (rid, aid, tid, sha, before, files) = (
+                run_id.to_string(),
+                s(&attempt, "id").to_string(),
+                s(&attempt, "threadId").to_string(),
+                staged.sha.clone(),
+                staged.before.clone(),
+                staged.files.clone(),
+            );
+            let stored = state
+                .db
+                .call(move |conn: &mut Connection| {
+                    let tx = conn.transaction()?;
+                    let mut current = runs::get_run(&tx, &rid)?.unwrap_or(Value::Null);
+                    if let Some(a) = current["attempts"].as_array_mut().and_then(|l| l.iter_mut().find(|a| a["id"] == aid.as_str())) {
+                        a["receipt"] = json!("PASSED");
+                        a["fileCount"] = json!(files.len());
+                        a["files"] = json!(files.iter().take(64).map(|f| super::text::js_head(f, 400).to_string()).collect::<Vec<_>>());
+                        a["before"] = json!(before);
+                        a["after"] = json!(sha);
+                        a.as_object_mut().map(|m| m.remove(position_limits::REFUSED));
+                    }
+                    current["candidateSha"] = json!(sha);
+                    runs::save_run(&tx, &rid, &current)?;
+                    if !tid.is_empty() {
+                        let summary = "职位限制已放宽，已重新收下保留的工作目录内容。";
+                        let mut receipt = runs::get_thread(&tx, &tid)?.map(|t| t["receipt"].clone()).unwrap_or_else(|| json!({}));
+                        receipt["status"] = json!("PASSED");
+                        receipt["summary"] = json!(summary);
+                        runs::update_thread(
+                            &tx,
+                            &tid,
+                            &json!({"status": "DONE", "progress": 100, "latestLine": summary, "receipt": receipt}),
+                        )?;
+                    }
+                    tx.commit()?;
+                    Ok(())
+                })
+                .await;
+            stored.map_err(|e| e.message)?;
+            row.reuse = true;
+            row.sha = Some(staged.sha);
+        }
+    }
     // What waits stays as it is: a "go on" works on a candidate of its own.
     let fork = match &integration {
         Some(waits) if carry_on::open(run) => {

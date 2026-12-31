@@ -286,7 +286,9 @@ async fn a_delivery_outside_of_its_task_is_refused_in_the_same_words() {
         f.nothing_came_in("the task").await;
         exit_confirm::clear_for_test(&f.state);
     }
-    let text = json!("交付核验未通过：强制回读：文件超出本次授权写入范围");
+    let text = json!(
+        "交付核验未通过：强制回读：「src/b.txt」文件超出本次授权写入范围。请只写授权范围内的文件；范围外新生成的文件（包括工具自动生成的）请在结束前删掉，改动过的原有文件请恢复原样"
+    );
     assert_eq!(told, [text.clone(), text]);
 }
 
@@ -315,7 +317,7 @@ async fn what_cannot_be_read_is_no_permission() {
     sql(&f.state, SPOIL).await;
     assert!(f.play(|_, _, root| async move { put(&root, &["b.txt"]) }).await.is_empty(), "somebody was started");
     let line = f.thread().await["latestLine"].as_str().unwrap().to_string();
-    assert!(line.starts_with(position_limits::HELD) && line.contains("读不到组织架构里的职位限制"), "{line}");
+    assert!(line.starts_with(position_limits::HELD) && line.contains("组织架构的数据读不出来"), "{line}");
     exit_confirm::clear_for_test(&f.state);
     // Before a good delivery is collected.
     let f = Fix::new("limits-unread-stage").await;
@@ -326,7 +328,7 @@ async fn what_cannot_be_read_is_no_permission() {
     })
     .await;
     let line = f.thread().await["latestLine"].as_str().unwrap().to_string();
-    assert!(line.contains("读不到组织架构里的职位限制") && line.contains("没有收下"), "{line}");
+    assert!(line.contains("组织架构的数据读不出来") && line.contains("没有收下"), "{line}");
     f.nothing_came_in("unreadable").await;
     exit_confirm::clear_for_test(&f.state);
     // Before another try.
@@ -336,7 +338,7 @@ async fn what_cannot_be_read_is_no_permission() {
     assert_eq!(starts.len(), 1);
     let thread = f.thread().await;
     let told = thread["receipt"]["summary"].as_str().unwrap();
-    assert!(thread["status"] == "FAILED" && told.contains("读不到组织架构") && told.contains("没有再重试"), "{thread}");
+    assert!(thread["status"] == "FAILED" && told.contains("组织架构的数据读不出来") && told.contains("没有再重试"), "{thread}");
     // It ends with this attempt: no other one was begun and then refused.
     assert_eq!((&thread["latestLine"], &thread["attempt"]), (&thread["receipt"]["summary"], &json!(1)), "{thread}");
     exit_confirm::clear_for_test(&f.state);

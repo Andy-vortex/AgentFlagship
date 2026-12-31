@@ -9,6 +9,7 @@
 //! thread. From there every member's limit is worked out anew: the smallest one so far does not stay.
 
 use std::collections::HashMap;
+use std::path::PathBuf;
 
 use rusqlite::Connection;
 use serde_json::{Value, json};
@@ -17,18 +18,22 @@ use super::adjustment::{affected, can_resume_with};
 use super::carry_on;
 use super::git_run::{Answers, GitError, RunIntegration, Staged, normalize_scope, outside};
 use super::lineup::{self, Crew, told_unread};
-use super::managed::{RunRef, attempt_limit, emit_thread, update_thread};
+use super::managed::{Run, RunRef, attempt_limit, emit_thread, role_matches, update_thread};
 use super::runs;
 use super::text::js_head;
 use super::worker::Job;
 use crate::error::{ApiError, ApiResult};
-use crate::org::effective::Applied;
-use crate::server::Shared;
+use crate::org::effective::{Applied, Way};
+use crate::server::{AppState, Shared};
 use crate::worktree::Context;
 
 /// The key of the run record: task id to how often it may be tried whatever the position of who does it. Absent for a
 /// task no position has narrowed.
 pub const KEY: &str = "attemptLimits";
+/// The key of an attempt record: present when a delivery was refused by position at stage time, keeping its worktree.
+pub const REFUSED: &str = "positionRefused";
+/// `blockReason` when a merge is stopped by the pre-merge position scope re-check (Fix B).
+pub const SCOPE_REFUSED: &str = "ORG_SCOPE_REFUSED";
 /// How the line of a task begins that positions stopped after its member had begun.
 pub const HELD: &str = "按组织架构没有继续：";
 /// How many files a text names.
@@ -225,11 +230,18 @@ pub async fn stage(
             }
         }
     };
-    let why = match state.db.call(move |conn| applied(conn, &rid, &id)).await {
-        Err(e) => format!("{}成员交回的改动没有收下。", told_unread(&e)),
+    let (why, refused_info) = match state.db.call(move |conn| applied(conn, &rid, &id)).await {
+        Err(e) => {
+            let unread = told_unread(&e);
+            let mut info = json!({"files": [], "why": unread, "relaxable": true});
+            if let Some(ref map) = blobs {
+                info["blobs"] = json!(map);
+            }
+            (format!("{unread}成员交回的改动没有收下。"), info)
+        }
         Ok(applied) => {
             let scope = applied.delivery_scope(member.0, scope_of(&job.task));
-            let error = match integration.stage(ctx, &job.base, scope.as_deref(), blobs).await {
+            let error = match integration.stage(ctx, &job.base, scope.as_deref(), blobs.clone()).await {
                 Ok(staged) => return Ok(staged),
                 Err(error) => error,
             };
@@ -245,12 +257,18 @@ pub async fn stage(
                 record_refused(&error).await;
                 return Err(error.to_string());
             };
-            format!("成员改了职位不许改的文件，没有收下：{}。{why}", named(&files))
+            let relaxable = !applied.start_forbids_delivery(member.0, &files);
+            let mut info = json!({"files": files, "why": why, "relaxable": relaxable});
+            if let Some(ref map) = blobs {
+                info["blobs"] = json!(map);
+            }
+            (format!("成员改了职位不许改的文件，没有收下：{}。{why}", named(&files)), info)
         }
     };
     let why = format!("{HELD}{why}项目没有因此改动，也不会自动重做；成员做的内容还留在它的工作目录里。");
     if let Some(a) = run_ref.lock().await.attempts_mut().iter_mut().find(|a| a["id"] == attempt_id) {
         a["receipt"] = json!("FAILED");
+        a[REFUSED] = refused_info;
     }
     let mut receipt = receipt.clone();
     (receipt["status"], receipt["summary"]) = (json!("FAILED"), json!(why));
@@ -308,30 +326,196 @@ pub fn limit_for(crew: &Crew, run: &Value, task: &Value, saved: Option<i64>, loc
     Some(next_at(lock, last).map_or(limit, |member| applied.attempt_limit(member, limit)))
 }
 
+/// Returns task IDs whose latest attempt was refused by position at stage time and not yet handled.
+/// Unified judgment used by `finish.rs`, `recovery.rs`, and `report`:
+/// - latest attempt for the task carries `positionRefused` object,
+/// - has no `after` commit yet (not re-collected),
+/// - is not `invalidated`,
+/// - matches the task's current `taskThreads[id]` when `taskThreads` is present on `run`.
+pub fn refused_tasks(run: &Value) -> Vec<String> {
+    let attempts = run["attempts"].as_array().map(Vec::as_slice).unwrap_or_default();
+    let threads = run["taskThreads"].as_object();
+    let check_task = |id: &str| {
+        let expected_thread = threads.and_then(|m| m.get(id)).and_then(Value::as_str).filter(|t| !t.is_empty());
+        attempts.iter().rev().find(|a| a["taskId"] == id).is_some_and(|last| {
+            last[REFUSED].is_object()
+                && last.get("after").is_none_or(Value::is_null)
+                && last["invalidated"] != true
+                && expected_thread.is_none_or(|tid| last["threadId"].as_str() == Some(tid))
+        })
+    };
+    let mut ids: Vec<String> = Vec::new();
+    if let Some(tasks) = run["tasks"].as_array() {
+        for t in tasks {
+            let id = s(t, "id");
+            if !id.is_empty() && !ids.iter().any(|x| x == id) && check_task(id) {
+                ids.push(id.to_string());
+            }
+        }
+    } else {
+        for a in attempts {
+            if let Some(id) = a["taskId"].as_str().filter(|id| !id.is_empty())
+                && !ids.iter().any(|x| x == id)
+                && check_task(id)
+            {
+                ids.push(id.to_string());
+            }
+        }
+    }
+    ids
+}
+
+/// Whether `run` has any task whose latest attempt was refused by position at stage time and not yet handled.
+pub fn has_refused(run: &Value) -> bool {
+    !refused_tasks(run).is_empty()
+}
+
+/// Whether reassignment is allowed on this run (`Disallowed` for runs without a plan card, such as `@member` or MCP).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Reassign {
+    Allowed(Option<bool>),
+    Disallowed,
+}
+
+/// The one place that formats what the user can do next when a position holds a delivery or task,
+/// shared by `finish.rs`, `recovery.rs`, and `way_out`. Never promises "放宽" when `can_relax` is false
+/// (e.g. `start` forbade it or the run was stopped), never mentions "重收" when `can_recollect` is false,
+/// and never mentions "改派" when `reassign` is `Reassign::Disallowed`.
+pub fn way_out_text(reassign: Reassign, can_relax: bool, can_recollect: bool, files_held: bool, in_recovery: bool) -> &'static str {
+    let can_recollect = can_relax && can_recollect && files_held;
+    match (in_recovery, reassign, can_relax, can_recollect, files_held) {
+        (true, Reassign::Disallowed, true, true, _) => {
+            "可以在恢复区放宽职位后重新核对并重收，或结束这一轮。结束后，被拦下的这些改动不会被收下，成果目录仍保留在原处。"
+        }
+        (true, Reassign::Disallowed, _, _, _) => "可以在恢复区结束这一轮。结束后，被拦下的这些改动不会被收下，成果目录仍保留在原处。",
+        (false, Reassign::Disallowed, true, true, _) => {
+            "可以放宽职位后重新核对并重收，或结束这一轮。结束后，被拦下的这些改动不会被收下，成果目录仍保留在原处。"
+        }
+        (false, Reassign::Disallowed, _, _, _) => "可以结束这一轮。结束后，被拦下的这些改动不会被收下，成果目录仍保留在原处。",
+        (true, Reassign::Allowed(None), true, true, _) => {
+            "可以在恢复区改派给允许改这些文件的成员，或放宽职位后重新核对并重收，或结束这一轮。"
+        }
+        (true, Reassign::Allowed(None), true, false, _) => "可以在恢复区改派给别的成员，或放宽职位后重新核对，或结束这一轮。",
+        (true, Reassign::Allowed(None), false, _, true) => "可以在恢复区改派给允许改这些文件的成员，或结束这一轮。",
+        (true, Reassign::Allowed(None), false, _, false) => "可以在恢复区结束这一轮，成果会保留在原处。",
+        (false, Reassign::Allowed(Some(true)), true, true, _) => {
+            "可以改派给允许改这些文件的成员，或放宽职位后重新核对并重收，或结束这一轮。"
+        }
+        (false, Reassign::Allowed(Some(true)), true, false, _) => "可以改派给别的成员，或放宽职位后重新核对，或结束这一轮。",
+        (false, Reassign::Allowed(Some(true)), false, _, true) => "可以改派给允许改这些文件的成员，或结束这一轮。",
+        (false, Reassign::Allowed(Some(true)), false, _, false) => "可以改派给别的成员，或结束这一轮。",
+        (false, Reassign::Allowed(Some(false)), true, true, _) => {
+            "现在没有可以改派的成员。可以放宽职位后重新核对并重收，或结束这一轮，成果会保留在原处。"
+        }
+        (false, Reassign::Allowed(Some(false)), true, false, _) => {
+            "现在没有可以改派的成员。可以放宽职位后重新核对，或结束这一轮，成果会保留在原处。"
+        }
+        (false, Reassign::Allowed(Some(false)), false, _, _) => "现在没有可以改派的成员。可以结束这一轮，成果会保留在原处。",
+        (_, _, true, true, _) => "可以放宽职位后重新核对并重收，或结束这一轮，成果会保留在原处。",
+        (_, _, true, false, _) => "可以放宽职位后重新核对，或结束这一轮，成果会保留在原处。",
+        (_, _, false, _, _) => "可以结束这一轮，成果会保留在原处。",
+    }
+}
+
 /// A task that is held for the position of its member, and why.
 pub struct Held {
     pub task: String,
     /// What was delivered and may not be any more.
-    files: Vec<String>,
+    pub files: Vec<String>,
     why: String,
+    /// True when the delivery was refused at stage time (not in the candidate; member's worktree is kept).
+    unstaged: bool,
+    /// True when the organization at run start (`start`) already forbids this; relaxing `now` cannot clear it.
+    blocked_by_start: bool,
 }
 
 impl Held {
     /// The task was tried as often as the position of who is next at it says; `None` where that is not the reason.
-    pub fn spent(crew: &Crew, task: &Value, lock: Option<&str>, last: Option<&Value>) -> Option<Held> {
+    pub fn spent(crew: &Crew, task: &Value, lock: Option<&str>, last: Option<&Value>, made: i64) -> Option<Held> {
         let member = next_at(lock, last)?;
         let why = crew.tried_out(task, member)?;
-        Some(Held { task: s(task, "id").into(), files: vec![], why })
+        let blocked_by_start = crew.positions.read().ok().is_some_and(|a| a.start_forbids_tries(member, made));
+        Some(Held { task: s(task, "id").into(), files: vec![], why, unstaged: false, blocked_by_start })
+    }
+
+    /// Reconstructs an unstaged refusal record from the stored attempt when the position was later relaxed
+    /// on a run that cannot recollect (e.g. a planless run), so its row still formats with [`Held::reason`].
+    pub fn recorded(task: String, files: Vec<String>, why: String) -> Held {
+        Held { task, files, why, unstaged: true, blocked_by_start: true }
     }
 
     /// What its row says.
     pub fn reason(&self) -> String {
         if self.files.is_empty() {
             self.why.clone()
+        } else if self.unstaged {
+            format!("成员改了职位不许改的文件，没有收下：{}。{}", named(&self.files), self.why)
         } else {
             format!("现在的职位不许改这些文件：{}。{}", named(&self.files), self.why)
         }
     }
+}
+
+/// Checks whether a delivery that was refused by position at stage time is still refused now.
+/// `None` when the position was relaxed (or enforcement turned off) and the kept worktree can now be re-collected.
+pub fn verify_refused(crew: &Crew, attempt: &Value, task: &Value, files: &[String]) -> Option<Held> {
+    let task_id = s(task, "id").to_string();
+    let member = s(attempt, "agentId");
+    let applied = match crew.positions.read() {
+        Ok(applied) if !applied.in_force() => return None,
+        Ok(applied) if applied.lost_position(member) => {
+            let blocked_by_start = applied.start_forbids_delivery(member, files);
+            return Some(Held {
+                task: task_id,
+                files: files.to_vec(),
+                why: unreadable("成员的职位已经不在了").message,
+                unstaged: true,
+                blocked_by_start,
+            });
+        }
+        Ok(applied) => applied,
+        Err(why) => return Some(Held { task: task_id, files: files.to_vec(), why, unstaged: true, blocked_by_start: false }),
+    };
+    let scope = applied.delivery_scope(member, scope_of(task));
+    let bad = outside(files, normalize_scope(scope.as_deref()).ok().flatten().as_deref());
+    if bad.is_empty() {
+        return None;
+    }
+    let (held_files, why) = against(applied, task, (member, crew.name_of(member)), &bad)?;
+    let blocked_by_start = applied.start_forbids_delivery(member, &held_files);
+    Some(Held { task: task_id, files: held_files, why, unstaged: true, blocked_by_start })
+}
+
+/// Re-collects a delivery that was previously refused by position at stage time, once the position allows it.
+pub async fn recollect(state: &Shared, run: &Value, integration: &RunIntegration, task: &Value, attempt: &Value) -> Result<Staged, String> {
+    let run_id = s(run, "runId").to_string();
+    let member = s(attempt, "agentId").to_string();
+    let (rid, id) = (run_id.clone(), member.clone());
+    let applied = state.db.call(move |conn| applied(conn, &rid, &id)).await.map_err(|e| told_unread(&e))?;
+    let scope = applied.delivery_scope(&member, scope_of(task));
+    let blobs: Option<super::readback::Blobs> = match attempt[REFUSED].get("blobs") {
+        None | Some(Value::Null) => None,
+        Some(v) => {
+            let map: super::readback::Blobs = serde_json::from_value(v.clone())
+                .map_err(|_| "记录的文件指纹读不出来，没有重收。可以改派给别的成员重新做，或结束这一轮。".to_string())?;
+            Some(map)
+        }
+    };
+    let ctx = Context {
+        execution_path: std::path::PathBuf::from(s(attempt, "path")),
+        workspace_path: std::path::PathBuf::from(s(run, "workspace")),
+        is_git_worktree: true,
+        branch_name: Some(s(attempt, "branch").to_string()),
+        base_commit: Some(s(attempt, "input").to_string()),
+        shared_links: vec![],
+        setup_notes: vec![],
+    };
+    let staged = integration.stage(&ctx, s(attempt, "input"), scope.as_deref(), blobs).await.map_err(|e| match e {
+        GitError::DeliveryChanged(_) => "成果目录在被拦下之后变过，没有重收。可以改派给别的成员重新做，或结束这一轮。".to_string(),
+        other => other.to_string(),
+    })?;
+    crate::worktree::Worktrees::new(&state.data_dir).cleanup(&ctx).await;
+    Ok(staged)
 }
 
 async fn check(
@@ -369,7 +553,8 @@ pub async fn verify(
     let GitError::OutOfScope { files: outside, .. } = &error else { return Err(error.to_string()) };
     let Some((held, why)) = against(applied, task, (member, crew.name_of(member)), outside) else { return Err(error.to_string()) };
     let files = check(integration, answers, attempt, scope.as_deref()).await.map_err(|e| e.to_string())?;
-    Ok((files, Some(Held { task: s(task, "id").into(), files: held, why })))
+    let blocked_by_start = applied.start_forbids_delivery(member, &held);
+    Ok((files, Some(Held { task: s(task, "id").into(), files: held, why, unstaged: false, blocked_by_start })))
 }
 
 /// Whether `member` may answer for the files another one delivered: it goes on from them.
@@ -377,6 +562,25 @@ pub fn takes_on(crew: &Crew, task: &Value, held: &Held, member: &str) -> bool {
     let Ok(applied) = crew.positions.read() else { return false };
     let Ok(scope) = normalize_scope(applied.delivery_scope(member, scope_of(task)).as_deref()) else { return false };
     !applied.lost_position(member) && outside(&held.files, scope.as_deref()).is_empty() && crew.tried_out(task, member).is_none()
+}
+
+/// Why a candidate member cannot take over `held` due to position limits; `None` if not refused by position.
+fn refusal_reason(crew: &Crew, task: &Value, held: &Held, member: &str) -> Option<String> {
+    if let Some(why) = crew.against_member(task, member, Way::Recovery) {
+        return Some(why);
+    }
+    let applied = crew.positions.read().ok()?;
+    if applied.lost_position(member) {
+        return Some(unreadable("成员的职位已经不在了").message);
+    }
+    if !held.files.is_empty() {
+        let scope = normalize_scope(applied.delivery_scope(member, scope_of(task)).as_deref()).ok()?;
+        let bad = outside(&held.files, scope.as_deref());
+        if !bad.is_empty() {
+            return applied.delivery_refused(member, crew.name_of(member), &bad);
+        }
+    }
+    crew.tried_out(task, member)
 }
 
 /// The suggestion for `held`: whom else the task can be given to, else that there is only the end. `rows` as they are
@@ -394,15 +598,18 @@ pub fn way_out(
     let tasks = run["tasks"].as_array().unwrap_or(&none);
     let task = tasks.iter().find(|t| t["id"] == held.task.as_str()).unwrap_or(&Value::Null);
     let row = |id: &str| rows.iter().find(|r| r["id"] == id).unwrap_or(&Value::Null);
+    let task_attempts: Vec<Value> =
+        run["attempts"].as_array().into_iter().flatten().filter(|a| a["taskId"] == held.task.as_str()).cloned().collect();
     let made = row(&held.task)["attempts"].as_i64().unwrap_or(0);
     let limit = crew.positions.tries_of(&held.task).unwrap_or_else(|| attempt_limit(None));
+    let current_member = s(row(&held.task), "agentId");
     let mut offers: Vec<Value> = Vec::new();
     for entry in lineup::shown(&crew.takeover(task, None)).iter().filter(|_| may_offer && made < limit) {
         let member = s(entry, "agentId");
         let agent = agents.iter().find(|a| a["id"] == member);
         // A task whose member broke off goes to nobody dearer.
         let fits = exit_models.get(&held.task).is_none_or(|model| can_resume_with(task, agent, model));
-        let known = row(&held.task)["agentId"] == member || offers.iter().any(|o| o["id"] == member);
+        let known = current_member == member || offers.iter().any(|o| o["id"] == member);
         if known || !fits || !takes_on(crew, task, held, member) {
             continue;
         }
@@ -410,30 +617,253 @@ pub fn way_out(
         if routes.is_empty() {
             continue;
         }
-        let left = crew.positions.read().map_or(0, |applied| applied.attempt_limit(member, limit) - made);
+        let member_limit = crew.positions.read().map_or(limit, |applied| applied.attempt_limit(member, limit));
+        let left = super::recovery::retries_left(&task_attempts, Some(member_limit));
+        if left <= 0 {
+            continue;
+        }
         offers.push(json!({"id": member, "name": crew.name_of(member), "routes": routes, "remaining": left,
             "shown": super::shown::reassign(run, &held.task, member, &routes)}));
+    }
+    let mut refused: Vec<Value> = Vec::new();
+    if may_offer && crew.positions.in_force() && crew.positions.unread_info().is_none() {
+        for agent in agents {
+            let member = s(agent, "id");
+            if member == current_member
+                || member == s(run, "supervisorId")
+                || offers.iter().any(|o| o["id"] == member)
+                || agent["installed"] != true
+                || agent["status"] == "OFFLINE"
+                || !role_matches(task, member)
+            {
+                continue;
+            }
+            let fits = exit_models.get(&held.task).is_none_or(|model| can_resume_with(task, Some(agent), model));
+            if !fits {
+                continue;
+            }
+            if let Some(why) = refusal_reason(crew, task, held, member) {
+                refused.push(json!({"id": member, "name": crew.name_of(member), "message": why}));
+            }
+        }
     }
     let reached = affected(tasks, std::slice::from_ref(&held.task));
     let ids = || tasks.iter().map(|t| s(t, "id").to_string());
     let reached_ids: Vec<String> = ids().filter(|id| reached.contains(id)).collect();
     let preserved: Vec<String> = ids().filter(|id| !reached.contains(id) && row(id)["status"] == "reuse").collect();
     let title = s(task, "title");
-    let what = if held.files.is_empty() {
+    let what = if held.unstaged {
+        if held.files.is_empty() {
+            format!("“{title}”交回的改动没有收下（成果目录仍保留）。{}", held.why)
+        } else {
+            format!("“{title}”交回的改动被职位拦下，没有收下（成果目录仍保留）：{}。{}", named(&held.files), held.why)
+        }
+    } else if held.files.is_empty() {
         format!("“{title}”不能再由原来的成员重试。{}", held.why)
     } else {
         format!("“{title}”以前交回的改动，现在的职位不许改了：{}。{}", named(&held.files), held.why)
     };
-    let next = match (offers.is_empty(), held.files.is_empty()) {
-        (false, true) => "可以改派给别的成员，或结束这一轮。",
-        (false, false) => "可以改派给允许改这些文件的成员，由他在现有内容上接着核对和修改，或结束这一轮。",
-        (true, _) => "现在没有可以改派的成员。可以结束这一轮，成果会保留在原处。",
-    };
-    json!({"kind": if offers.is_empty() { "evidence" } else { "offline" }, "taskId": held.task, "affected": reached_ids,
-        "preserved": preserved, "alternatives": offers, "reason": format!("{what}{next}")})
+    let can_relax = !held.blocked_by_start && may_offer;
+    let can_recollect = can_relax && held.unstaged && !held.files.is_empty();
+    let next = way_out_text(Reassign::Allowed(Some(!offers.is_empty())), can_relax, can_recollect, !held.files.is_empty(), false);
+    let mut sg = json!({"kind": if offers.is_empty() { "evidence" } else { "offline" }, "taskId": held.task, "affected": reached_ids,
+        "preserved": preserved, "alternatives": offers, "reason": format!("{what}{next}")});
+    if !refused.is_empty() {
+        sg["refused"] = json!(refused);
+    }
+    sg
 }
 
 /// What a card says besides, on which the user can merge what positions would not take any more.
 pub fn notice(held: &[Held]) -> String {
     held.iter().map(|h| format!("请留意，现在的职位已经不许改其中的文件：{}。{}", named(&h.files), h.why)).collect()
+}
+
+/// Structured position notices for `preview["positionNotice"]` and `shown` digest:
+/// full list of out-of-scope files (never truncated) + reason per task.
+pub fn notices(held: &[Held]) -> Vec<Value> {
+    held.iter().map(|h| json!({"taskId": h.task, "files": h.files, "reason": h.why})).collect()
+}
+
+/// Recomputes `positionNotice` inside the publish claim transaction against the current org in `conn`
+/// and the verified delivered `(task_id, member_id, files)` from `inspect`.
+pub fn notices_for_publish(
+    state: &AppState,
+    conn: &Connection,
+    run: &Value,
+    delivered: &[(String, String, Vec<String>)],
+) -> ApiResult<Vec<Value>> {
+    let now = Applied::now(conn)?;
+    if !now.in_force() {
+        return Ok(vec![]);
+    }
+    let applied = match Applied::for_run(conn, run) {
+        Ok(a) => a,
+        Err(_) => return Ok(vec![]),
+    };
+    let agents = state.agents_in(conn, None)?;
+    let name_of =
+        |member: &str| agents.iter().find(|a| a["id"] == member).and_then(|a| a["displayName"].as_str()).unwrap_or(member).to_string();
+    let none = vec![];
+    let tasks = run["tasks"].as_array().unwrap_or(&none);
+    let mut out = Vec::new();
+    for (task_id, member, files) in delivered {
+        if files.is_empty() || applied.lost_position(member) {
+            continue;
+        }
+        let Some(task) = tasks.iter().find(|t| t["id"] == task_id.as_str()) else { continue };
+        let scope = applied.delivery_scope(member, scope_of(task));
+        let Ok(norm) = normalize_scope(scope.as_deref()) else { continue };
+        let bad = outside(files, norm.as_deref());
+        if bad.is_empty() {
+            continue;
+        }
+        let name = name_of(member);
+        if let Some((held_files, why)) = against(&applied, task, (member, &name), &bad) {
+            out.push(json!({"taskId": task_id, "files": held_files, "reason": why}));
+        }
+    }
+    Ok(out)
+}
+
+/// Re-checks every delivered task of `run` against the current position write scope, called after taking the merge
+/// lock and before touching the user's Git branch (Fix B).
+pub async fn before_merge(state: &Shared, run: &Run, candidate_path: PathBuf, answers: Answers) -> Result<(), String> {
+    let (st, rid) = (state.clone(), run.run_id.clone());
+    let (applied, agents) = state
+        .db
+        .call(move |conn| {
+            let now = Applied::now(conn)?;
+            if !now.in_force() {
+                return Ok((now, vec![]));
+            }
+            let stored = runs::get_run(conn, &rid)?.unwrap_or(Value::Null);
+            let applied = Applied::for_run(conn, &stored)?;
+            let agents = st.agents_in(conn, None)?;
+            Ok((applied, agents))
+        })
+        .await
+        .map_err(|e| told_unread(&e))?;
+    if !applied.in_force() {
+        return Ok(());
+    }
+    let name_of =
+        |member: &str| agents.iter().find(|a| a["id"] == member).and_then(|a| a["displayName"].as_str()).unwrap_or(member).to_string();
+    let attempts = run.attempts();
+    for task in &run.tasks {
+        let task_id = s(task, "id");
+        let passed: Vec<&Value> = attempts
+            .iter()
+            .filter(|a| {
+                a["taskId"] == task_id
+                    && a["receipt"] == "PASSED"
+                    && a["invalidated"] != true
+                    && a["after"].is_string()
+                    && a["before"].is_string()
+            })
+            .collect();
+        let Some(mut attempt) = passed.last().copied() else { continue };
+        if attempt["before"] == attempt["after"]
+            && let Some(earlier) = passed.iter().rev().find(|a| a["before"] != a["after"]).copied()
+        {
+            attempt = earlier;
+        }
+        let (before, after, member) = (s(attempt, "before"), s(attempt, "after"), s(attempt, "agentId"));
+        if applied.lost_position(member) {
+            return Err(unreadable("成员的职位已经不在了").message);
+        }
+        if before == after {
+            continue;
+        }
+        let scope = applied.delivery_scope(member, scope_of(task));
+        let mut files = answers.changed(&candidate_path, before, after).await.map_err(|e| e.to_string())?;
+        if scope.is_some() {
+            for f in answers.changed_on_the_way(&candidate_path, before, after).await.map_err(|e| e.to_string())? {
+                if !files.contains(&f) {
+                    files.push(f);
+                }
+            }
+        }
+        let bad = outside(&files, normalize_scope(scope.as_deref()).map_err(|e| e.to_string())?.as_deref());
+        if !bad.is_empty() {
+            let name = name_of(member);
+            return Err(match against(&applied, task, (member, &name), &bad) {
+                Some((held_files, why)) => format!("现在的职位不许改这些文件：{}。{why}", named(&held_files)),
+                None => format!("改动超出了写入范围：{}", named(&bad)),
+            });
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn refused_tasks_excludes_invalidated_mismatched_thread_and_staged() {
+        // 1. Valid unhandled refused attempt -> included.
+        let valid_run = json!({
+            "tasks": [{"id": "a1"}],
+            "taskThreads": {"a1": "t1"},
+            "attempts": [{
+                "taskId": "a1", "threadId": "t1", "invalidated": false,
+                "positionRefused": {"files": ["a1.txt"], "why": "w", "relaxable": true}
+            }]
+        });
+        assert_eq!(refused_tasks(&valid_run), vec!["a1"]);
+        assert!(has_refused(&valid_run));
+
+        // 2. Invalidated refused attempt -> excluded.
+        let invalidated_run = json!({
+            "tasks": [{"id": "a1"}],
+            "taskThreads": {"a1": "t1"},
+            "attempts": [{
+                "taskId": "a1", "threadId": "t1", "invalidated": true,
+                "positionRefused": {"files": ["a1.txt"], "why": "w", "relaxable": true}
+            }]
+        });
+        assert!(refused_tasks(&invalidated_run).is_empty(), "invalidated attempt must be excluded");
+        assert!(!has_refused(&invalidated_run));
+
+        // 3. Thread mismatch refused attempt -> excluded.
+        let wrong_thread_run = json!({
+            "tasks": [{"id": "a1"}],
+            "taskThreads": {"a1": "t_new"},
+            "attempts": [{
+                "taskId": "a1", "threadId": "t_old", "invalidated": false,
+                "positionRefused": {"files": ["a1.txt"], "why": "w", "relaxable": true}
+            }]
+        });
+        assert!(refused_tasks(&wrong_thread_run).is_empty(), "mismatched threadId must be excluded");
+        assert!(!has_refused(&wrong_thread_run));
+
+        // 4. Already re-collected (has `after`) -> excluded.
+        let staged_run = json!({
+            "tasks": [{"id": "a1"}],
+            "taskThreads": {"a1": "t1"},
+            "attempts": [{
+                "taskId": "a1", "threadId": "t1", "invalidated": false, "after": "deadbeef",
+                "positionRefused": {"files": ["a1.txt"], "why": "w", "relaxable": true}
+            }]
+        });
+        assert!(refused_tasks(&staged_run).is_empty(), "attempt with `after` must be excluded");
+        assert!(!has_refused(&staged_run));
+    }
+
+    #[test]
+    fn way_out_text_never_mentions_reassign_when_disallowed() {
+        for (can_relax, can_recollect, files_held, in_recovery) in [
+            (false, false, true, true),
+            (false, false, true, false),
+            (false, false, false, true),
+            (false, false, false, false),
+            (true, true, true, true),
+            (true, true, true, false),
+        ] {
+            let text = way_out_text(Reassign::Disallowed, can_relax, can_recollect, files_held, in_recovery);
+            assert!(!text.contains("改派"), "disallowed reassign must not mention 改派: {text}");
+            assert!(text.contains("不会被收下"), "must explain refused changes will not be accepted after end: {text}");
+        }
+    }
 }

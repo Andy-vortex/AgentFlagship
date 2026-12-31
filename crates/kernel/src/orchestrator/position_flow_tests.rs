@@ -260,7 +260,7 @@ async fn a_task_the_position_has_no_try_for_can_be_given_away() {
     assert!(a1["reason"].as_str().unwrap().contains("规定每个任务最多做 1 次，这个任务已经做了 1 次"), "{a1}");
     assert_eq!(seen["actions"], json!(["end", "reassign"]), "{seen}");
     let offer = &seen["suggestion"]["alternatives"][0];
-    assert_eq!((&offer["id"], &offer["remaining"]), (&json!("opencode"), &json!(5)), "{seen}");
+    assert_eq!((&offer["id"], &offer["remaining"]), (&json!("opencode"), &json!(2)), "{seen}");
     // Off, the member itself may go on.
     w.enforce(false).await;
     let off = w.preview(&run).await;
@@ -271,5 +271,91 @@ async fn a_task_the_position_has_no_try_for_can_be_given_away() {
     let seen = w.preview(&w.run(1).await).await;
     assert!(has(&seen, "resume"), "{seen}");
     assert_eq!(row(&seen, "a1")["agentId"], "opencode");
+    w.f.shutdown_current().await;
+}
+
+// Fix A: a delivery refused by position at stage time leaves a recovery card naming files, position and reason,
+// keeps the worktree directory intact, and offers reassign / relax-and-recollect / end.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_delivery_refused_by_position_leaves_a_recovery_card() {
+    let mut w = two().await;
+    w.organize(true, &[("codex", json!({})), ("opencode", json!({}))]).await;
+    w.card(1).await;
+    write(&w, &[("a1", &["a1.txt"], 0), ("b1", &["b1.txt"], 0)], "PASS");
+    let head = git(&w.f.workspace, &["rev-parse", "HEAD"]);
+    let trigger = "CREATE TRIGGER narrow_before_stage AFTER UPDATE ON thread_nodes
+        WHEN NEW.status = 'REVIEWING' AND NEW.agent_id = 'codex'
+        BEGIN UPDATE org_positions SET grants_json = json_set(grants_json, '$.writeScope', json('[\"docs/\"]')) WHERE id = 'pos_0000000000000000'; END;";
+    w.sql(trigger.into()).await;
+    let (_, request) = w.shown_with(1, json!({})).await;
+    w.press(&request).await.unwrap();
+    let run = w.comes_to(1, &["INTERRUPTED", "BLOCKED", "REVIEWED", "PUBLISHED"]).await;
+    w.sql("DROP TRIGGER narrow_before_stage;".into()).await;
+    assert_eq!(git(&w.f.workspace, &["rev-parse", "HEAD"]), head, "user branch must not move");
+    assert_eq!(run["phase"], "INTERRUPTED", "refused delivery must leave an interrupted run for recovery: {run}");
+    assert!(recovery::visible(&w.state, &run), "refused delivery must be visible in recovery list: {run}");
+
+    let seen = w.preview(&run).await;
+    let a1 = row(&seen, "a1");
+    assert_eq!(a1["status"], "blocked", "{seen}");
+    let a1_reason = a1["reason"].as_str().unwrap();
+    assert!(a1_reason.contains("a1.txt") && a1_reason.contains("员工") && a1_reason.contains("只允许改 docs/"), "{a1_reason}");
+    let worktree = a1["worktree"].as_str().unwrap_or_default();
+    assert!(!worktree.is_empty() && std::path::Path::new(worktree).join("a1.txt").is_file(), "worktree must be kept: {a1}");
+    assert!(has(&seen, "end") && has(&seen, "reassign"), "must offer end and reassign: {seen}");
+    assert_eq!(seen["suggestion"]["alternatives"][0]["id"], "opencode", "{seen}");
+
+    // Relax codex's position back to unrestricted: now resume (re-collect) is offered and succeeds.
+    w.organize(true, &[("codex", json!({})), ("opencode", json!({}))]).await;
+    let relaxed = w.preview(&run).await;
+    assert!(has(&relaxed, "resume") && has(&relaxed, "end"), "relaxed position must offer resume: {relaxed}");
+    assert_eq!(row(&relaxed, "a1")["status"], "retry", "{relaxed}");
+    for task in relaxed["tasks"].as_array().unwrap() {
+        w.agreed.insert(task["id"].as_str().unwrap().into(), task["routes"].as_array().unwrap().clone());
+    }
+    let go = json!({"action": "resume", "revision": relaxed["revision"], "expectedSha": relaxed["expectedSha"], "idempotencyKey": "k-relax", "shown": relaxed["shown"]});
+    recovery_ops::confirm(&w.state, &w.f.session_id, "run_p1", &go).await.map_err(|e| e.message).unwrap();
+    let done = w.comes_to(1, &["REVIEWED", "BLOCKED", "NEEDS_REWORK"]).await;
+    assert_eq!(done["phase"], "REVIEWED", "{done}");
+    w.f.shutdown_current().await;
+}
+
+// Fix B: after staging and review, narrowing the member's position before merge stops the merge after taking
+// the merge lock, leaves the user branch untouched, and produces the same recovery card as Fix A.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_position_narrowed_before_merge_stops_the_merge_as_a_recovery_card() {
+    let mut w = two().await;
+    w.organize(true, &[("codex", json!({})), ("opencode", json!({}))]).await;
+    w.card(1).await;
+    write(&w, &[("a1", &["a1.txt"], 0), ("b1", &["b1.txt"], 0)], "PASS");
+    let head = git(&w.f.workspace, &["rev-parse", "HEAD"]);
+    let trigger = "CREATE TRIGGER narrow_before_merge_ins AFTER INSERT ON app_settings
+        WHEN NEW.key = 'orchestration_run:run_p1' AND json_extract(NEW.value_json, '$.phase') = 'PUBLISHING'
+        BEGIN UPDATE org_positions SET grants_json = json_set(grants_json, '$.writeScope', json('[\"docs/\"]')) WHERE id = 'pos_0000000000000000'; END;
+        CREATE TRIGGER narrow_before_merge_upd AFTER UPDATE ON app_settings
+        WHEN NEW.key = 'orchestration_run:run_p1' AND json_extract(NEW.value_json, '$.phase') = 'PUBLISHING'
+        BEGIN UPDATE org_positions SET grants_json = json_set(grants_json, '$.writeScope', json('[\"docs/\"]')) WHERE id = 'pos_0000000000000000'; END;";
+    w.sql(trigger.into()).await;
+    let (_, request) = w.shown_with(1, json!({})).await;
+    w.press(&request).await.unwrap();
+    let run = w.comes_to(1, &["INTERRUPTED", "BLOCKED", "REVIEWED", "PUBLISHED"]).await;
+    w.sql("DROP TRIGGER narrow_before_merge_ins; DROP TRIGGER narrow_before_merge_upd;".into()).await;
+
+    assert_eq!(git(&w.f.workspace, &["rev-parse", "HEAD"]), head, "user branch must not move when position narrowed before merge");
+    assert_eq!(git(&w.f.workspace, &["status", "--porcelain"]), "", "user workspace must stay clean");
+    assert_eq!(run["phase"], "INTERRUPTED", "pre-merge position refusal must stop as an interrupted run: {run}");
+    assert!(recovery::visible(&w.state, &run), "must leave a recovery card: {run}");
+
+    let seen = w.preview(&run).await;
+    assert!(!has(&seen, "publish"), "must not offer publish while position refuses: {seen}");
+    assert!(has(&seen, "end") && has(&seen, "reassign"), "must offer end and reassign: {seen}");
+    let a1 = row(&seen, "a1");
+    assert_eq!(a1["status"], "blocked", "{seen}");
+    let reason = a1["reason"].as_str().unwrap();
+    assert!(
+        reason.contains("现在的职位不许改这些文件：a1.txt") && reason.contains("员工") && reason.contains("只允许改 docs/"),
+        "{reason}"
+    );
+    assert_eq!(seen["suggestion"]["alternatives"][0]["id"], "opencode", "{seen}");
     w.f.shutdown_current().await;
 }

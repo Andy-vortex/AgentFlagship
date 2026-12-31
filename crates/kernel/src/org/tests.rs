@@ -754,7 +754,7 @@ fn sources(dir: &Path, found: &mut Vec<(String, String)>) {
 // that "not enforced" still changes nothing.
 #[test]
 fn nothing_else_reads_the_organization_yet() {
-    const READERS: [&str; 38] = [
+    const READERS: [&str; 39] = [
         "db.rs",
         "mcp/limits_tests.rs",
         "mcp/tools.rs",                 // R3b: how a task came to its member; R9: P15
@@ -774,6 +774,7 @@ fn nothing_else_reads_the_organization_yet() {
         "orchestrator/planner.rs", // R4: the list a plan may use, who stands in as its planner; R8b: the notes in it
         "orchestrator/planner_tests.rs",
         "orchestrator/plans.rs", // R3b; R4: who may be routed to as the planner
+        "orchestrator/position_accept_tests.rs",
         "orchestrator/position_flow_tests.rs",
         "orchestrator/position_limits.rs", // R7: what a member may deliver, how long and how often it tries
         "orchestrator/recovery.rs",        // R5b: why somebody is no offer for a task

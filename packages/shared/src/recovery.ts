@@ -86,6 +86,8 @@ export interface RecoveryPreview {
   shown?: string;
   /** 有成员因为账号的用量或付款问题停下时才有：交付可能没做完，点合入或写回之前要让用户看到的整句说明。 */
   unfinished?: string;
+  /** 职位限制生效且现在已不许改其中文件时才有：完整越界文件名单和原因，点合入或写回前的确认框里会全部列出并算进 `shown`。 */
+  positionNotice?: { taskId: string; files: string[]; reason: string }[];
   /**
    * 能“续做”时才有：`resume` 会从现在这份交付往下，把 `tasks` 里的任务各重做最多一次、复核一次，其余保留。
    * 没有得到复核通过的新交付时，这一轮回到点之前的样子，只少了用掉的次数；做出来的东西留着，在哪里写在消息和 `reason` 里。

@@ -973,6 +973,27 @@ impl Applied {
         self.each().any(|c| c.seat(agent_id).is_some_and(|s| s.position_id.is_some()) && c.position(agent_id).is_none())
     }
 
+    /// Whether the organization the run began under (`start`) itself forbids `agent_id` from changing any of
+    /// `files`. When `true`, relaxing the current organization cannot make these files collectible in this run.
+    pub fn start_forbids_delivery(&self, agent_id: &str, files: &[String]) -> bool {
+        let Some(start) = &self.start else { return false };
+        if start.is_lost(agent_id) {
+            return true;
+        }
+        let e = start.effective(agent_id);
+        if !e.can_write {
+            return !files.is_empty();
+        }
+        e.write_scope.is_some_and(|allowed| files.iter().any(|file| !covers(&allowed, file)))
+    }
+
+    /// Whether the organization the run began under (`start`) already caps `agent_id` at `made` attempts or
+    /// fewer. When `true`, relaxing the current organization cannot give `agent_id` another try in this run.
+    pub fn start_forbids_tries(&self, agent_id: &str, made: i64) -> bool {
+        let Some(start) = &self.start else { return false };
+        start.is_lost(agent_id) || start.effective(agent_id).max_attempts.is_some_and(|max| max <= made)
+    }
+
     /// P11: the time limit of one task in seconds. `global` is `workerTimeoutSeconds`, where 0 is no
     /// limit, so the smaller number is not always the stricter one.
     pub fn time_limit(&self, agent_id: &str, global: i64) -> i64 {

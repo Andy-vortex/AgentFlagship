@@ -109,7 +109,8 @@ pub(super) async fn merge(state: &Shared, run: &mut Run, integration: &RunIntegr
         run.cancelled = true;
         return ("INTERRUPTED", true, "本轮已取消，未合入。".into());
     }
-    let merge = integration.merge(sha).await;
+    let merge =
+        integration.merge_checked(sha, |candidate_path, answers| position_limits::before_merge(state, run, candidate_path, answers)).await;
     match merge.leaves() {
         Some(true) => drop(run.evidence.insert(MERGE_LEFT.into(), json!(true))),
         Some(false) => drop(run.evidence.insert(MERGE_LEFT.into(), Value::Null)),
@@ -121,6 +122,15 @@ pub(super) async fn merge(state: &Shared, run: &mut Run, integration: &RunIntegr
         Merge::Unknown { why, .. } => {
             landing.unsure();
             return ("REVIEWED", true, format!("主控验收通过，但{}", unconfirmed(&why)));
+        }
+        Merge::ScopeRefused(why) => {
+            run.evidence.insert("publishIntent".into(), json!(""));
+            run.evidence.insert("blockReason".into(), json!(position_limits::SCOPE_REFUSED));
+            if landing.done(false) {
+                run.cancelled = true;
+                return ("INTERRUPTED", true, format!("本轮已取消，未合入。{why}"));
+            }
+            return ("INTERRUPTED", true, format!("合入前又核对了一次职位写入范围，候选已保留，未合入。{why}"));
         }
         Merge::Refused { why, .. } | Merge::Half(why) => return not_merged(run, landing, &why),
     };

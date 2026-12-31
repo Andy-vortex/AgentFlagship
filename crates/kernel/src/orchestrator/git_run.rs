@@ -523,13 +523,8 @@ impl RunIntegration {
         match self.assert_candidate(&state).await {
             Ok(()) => Found::There,
             Err(e @ (GitError::NoAnswer(_) | GitError::NoStart(NoStart::Unread))) => Found::Unchecked(e.to_string()),
-            Err(
-                GitError::Failed(_)
-                | GitError::NoStart(_)
-                | GitError::DeliveryChanged(_)
-                | GitError::OutOfScope { .. }
-                | GitError::Unclean { .. },
-            ) => Found::Changed,
+            Err(GitError::Failed(_) | GitError::NoStart(_) | GitError::DeliveryChanged(_) | GitError::Unclean { .. }) => Found::Changed,
+            Err(GitError::OutOfScope { .. }) => Found::Changed,
         }
     }
 

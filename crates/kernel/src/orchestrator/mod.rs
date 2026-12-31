@@ -133,6 +133,10 @@ mod plan_gate_fixture_tests;
 #[cfg(test)]
 mod plan_gate_tests;
 #[cfg(test)]
+mod position_accept_tests;
+#[cfg(test)]
+mod position_planless_tests;
+#[cfg(test)]
 mod recovery_matrix_tests;
 #[cfg(test)]
 mod recovery_questions_tests;
