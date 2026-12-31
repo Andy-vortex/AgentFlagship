@@ -542,8 +542,7 @@ function pointStub(bin: string, name: string, target: string, scriptFile: string
   const env = `process.env.AF_SCRIPT = ${JSON.stringify(scriptFile)};\n`;
   if (process.platform === 'win32') {
     writeFileSync(path.join(bin, 'node_modules', 'af-stubs', name + '.mjs'),
-      `import { pathToFileURL } from 'node:url';
-import { promisify } from 'node:util';\n${env}await import(pathToFileURL(${JSON.stringify(target)}).href);\n`);
+      `import { pathToFileURL } from 'node:url';\n${env}await import(pathToFileURL(${JSON.stringify(target)}).href);\n`);
   } else {
     writeFileSync(path.join(bin, name), `#!${process.execPath}\n${env}import(${JSON.stringify(pathToFileURL(target).href)});\n`);
   }
@@ -684,6 +683,10 @@ async function relocateRunsCopy(folders: TempFolders, origRoot: string, origHome
       }
     }
   }
+  for (const [key, group] of byRepo) {
+    assert.ok(group.main, `orphan worktree group ${key}: linked=${JSON.stringify(group.linked)}`);
+  }
+  assert.equal(byRepo.size, WORKSPACES.length, `expected ${WORKSPACES.length} repo groups, got ${byRepo.size}`);
   await Promise.all([...byRepo.values()].map(async group => {
     if (group.main) {
       await execFileAsync('git', ['-C', group.main, 'config', 'core.autocrlf', 'false'], { windowsHide: true });
