@@ -24,7 +24,7 @@ fn is_look_dir_collision(refusal: &Refusal) -> bool {
 
 /// Read-only counterpart of `publish::held_up`: `look_only` only reads files in the user's folder,
 /// so it only reports read denial or file-in-use (never rename/delete or folder-creation denial).
-fn look_held_up(root: &Path, busy: Vec<String>, code: Option<i32>) -> Value {
+pub(super) fn look_held_up(root: &Path, busy: Vec<String>, code: Option<i32>) -> Value {
     let (denied_msg, denied_files, open, code) = read_denied(root, &busy, code, "处理好以后，再在恢复区点“写回文件夹”。");
     let open_names = every(&open);
     let close = if cfg!(windows) && code == Some(303) {

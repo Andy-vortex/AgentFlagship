@@ -505,3 +505,110 @@ pub(super) fn look_disk_error(at: Option<&str>, error: io::Error) -> String {
         },
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+
+    use super::*;
+    use crate::util::{NoRight, test_dir};
+
+    // Case 1 (Windows): file is readable, but rename/delete is denied.
+    // On Unix `contain::volume::hold` is a no-op returning `Ok(None)`, so `Denied::Replace` only exists on Windows.
+    #[cfg(windows)]
+    #[test]
+    fn read_denied_ignores_replace_denial_while_denied_reports_it() {
+        let root = test_dir("held-read-replace");
+        fs::create_dir_all(root.join("sub")).unwrap();
+        let file = root.join("sub/a.txt");
+        fs::write(&file, "hello").unwrap();
+        let _guard = NoRight::to_replace(&file);
+
+        let busy = vec!["sub/a.txt".to_string()];
+        let (read_msg, read_denied_files, read_open, _) = read_denied(&root, &busy, None, "然后重试。");
+        assert!(read_msg.is_empty(), "read_denied must stay empty when file is readable: {read_msg}");
+        assert!(read_denied_files.is_empty(), "read_denied denied list must be empty: {read_denied_files:?}");
+        assert_eq!(read_open, busy);
+
+        // Control: real write-back `denied` reports replace/delete denial for the exact same fixture.
+        let (write_msg, write_denied_files, write_open, _) = denied(&root, &busy, None, "然后重试。");
+        assert!(write_msg.contains("改名或删除"), "control denied must report replace denial: {write_msg}");
+        assert_eq!(write_denied_files, busy);
+        assert!(write_open.is_empty(), "control open list must be empty: {write_open:?}");
+    }
+
+    // Case 2 (Windows & Unix): file is readable, but parent folder denies creating new files.
+    #[test]
+    fn read_denied_ignores_folder_add_denial_while_denied_reports_it() {
+        let root = test_dir("held-read-add");
+        let sub = root.join("sub");
+        fs::create_dir_all(&sub).unwrap();
+        fs::write(sub.join("a.txt"), "hello").unwrap();
+        let _guard = NoRight::to_add(&sub);
+
+        let busy = vec!["sub/a.txt".to_string()];
+        let (read_msg, read_denied_files, read_open, _) = read_denied(&root, &busy, None, "然后重试。");
+        assert!(read_msg.is_empty(), "read_denied must stay empty when folder denies new files: {read_msg}");
+        assert!(read_denied_files.is_empty(), "read_denied denied list must be empty: {read_denied_files:?}");
+        assert_eq!(read_open, busy);
+
+        // Control: real write-back `denied` reports folder-creation denial for the exact same fixture.
+        let (write_msg, write_denied_files, write_open, _) = denied(&root, &busy, None, "然后重试。");
+        assert!(write_msg.contains("新建文件"), "control denied must report add-file denial: {write_msg}");
+        assert_eq!(write_denied_files, busy);
+        assert!(write_open.is_empty(), "control open list must be empty: {write_open:?}");
+    }
+
+    // Case 3 (Windows & Unix): file itself is unreadable.
+    #[test]
+    fn read_denied_reports_unreadable_file_without_write_reasons() {
+        let root = test_dir("held-read-unreadable");
+        let sub = root.join("sub");
+        fs::create_dir_all(&sub).unwrap();
+        let file = sub.join("a.txt");
+        fs::write(&file, "hello").unwrap();
+        let _guard = NoRight::new(&file);
+
+        let busy = vec!["sub/a.txt".to_string()];
+        let (read_msg, read_denied_files, read_open, _) = read_denied(&root, &busy, None, "然后重试。");
+        assert!(read_msg.contains("系统不让程序读取“sub/a.txt”"), "expected read-denial message: {read_msg}");
+        assert!(!read_msg.contains("改名或删除"), "read_denied must not mention replace/delete: {read_msg}");
+        assert!(!read_msg.contains("新建"), "read_denied must not mention creating files: {read_msg}");
+        assert_eq!(read_denied_files, busy);
+        assert!(read_open.is_empty(), "open list must be empty: {read_open:?}");
+    }
+
+    // Unix-specific coverage (verified on Unix/macOS CI): non-writable directory (0o555) vs unreadable file (0o000).
+    #[cfg(unix)]
+    #[test]
+    fn unix_read_denied_ignores_readonly_dir_and_reports_unreadable_file() {
+        let root = test_dir("held-unix-read-denied");
+        let sub = root.join("sub");
+        fs::create_dir_all(&sub).unwrap();
+        let file = sub.join("a.txt");
+        fs::write(&file, "hello").unwrap();
+        let busy = vec!["sub/a.txt".to_string()];
+
+        {
+            let _dir_guard = NoRight::to_add(&sub);
+            let (read_msg, read_denied_files, read_open, _) = read_denied(&root, &busy, None, "然后重试。");
+            assert!(read_msg.is_empty(), "unix read_denied must stay empty on 0o555 dir: {read_msg}");
+            assert!(read_denied_files.is_empty());
+            assert_eq!(read_open, busy);
+
+            let (write_msg, write_denied_files, write_open, _) = denied(&root, &busy, None, "然后重试。");
+            assert!(write_msg.contains("新建文件"), "unix control denied must report add-file denial: {write_msg}");
+            assert_eq!(write_denied_files, busy);
+            assert!(write_open.is_empty());
+        }
+
+        {
+            let _file_guard = NoRight::new(&file);
+            let (read_msg, read_denied_files, read_open, _) = read_denied(&root, &busy, None, "然后重试。");
+            assert!(read_msg.contains("系统不让程序读取“sub/a.txt”"), "unix read_denied expected read denial: {read_msg}");
+            assert!(!read_msg.contains("改名或删除") && !read_msg.contains("新建"), "{read_msg}");
+            assert_eq!(read_denied_files, busy);
+            assert!(read_open.is_empty());
+        }
+    }
+}

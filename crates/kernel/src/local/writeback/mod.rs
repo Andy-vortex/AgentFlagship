@@ -971,7 +971,9 @@ impl Writer {
         }
 
         if !unread.is_empty() {
-            let busy = Outcome::Busy { busy: self.all_in_the_way(req, &unread), not_restored: Vec::new() };
+            // `only_look` only reads user files: never call `all_in_the_way` / `not_free` / `contain::volume::hold`.
+            let busy = if only_look { unread } else { self.all_in_the_way(req, &unread) };
+            let busy = Outcome::Busy { busy, not_restored: Vec::new() };
             return self.finish_clean_outcome_before_prepared(&jdir, replaced_run_dir.as_deref(), busy);
         }
         if only_look || !conflicts.is_empty() {

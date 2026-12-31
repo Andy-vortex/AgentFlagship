@@ -943,3 +943,202 @@ fn leftover_look_dir_collision_is_retryable_failure_not_bad_request_refusal() {
     assert!(!msg.contains("不能写回的内容") && !msg.contains("写回前的核对没有通过"), "must not look like BadRequest refusal: {msg}");
     assert!(!stopped.record.to_string().contains("-look"), "record must not contain look_id: {}", stopped.record);
 }
+
+// L9CK2R5: exit #7 (`look_held_up` via `publish_look::full_conflicts`) must never report
+// rename/delete or folder-creation denial, and `look_only` must never hold (`contain::volume::hold`)
+// readable files when another file is unreadable/busy.
+#[cfg(windows)]
+#[test]
+fn look_busy_exit_never_reports_replace_or_add_denial_and_never_holds_readable_files() {
+    use super::super::writeback::{TestHooks, Tuning};
+    use std::os::windows::fs::OpenOptionsExt;
+
+    let blob = |s: &[u8]| journal::blob_id_bytes(s);
+    let make_two_dir_fixture = |tag: &str| {
+        let root = util::test_dir(&format!("l9ck2r5-exit-{tag}-root"));
+        let base = util::test_dir(&format!("l9ck2r5-exit-{tag}-base"));
+        let src = util::test_dir(&format!("l9ck2r5-exit-{tag}-src"));
+        fs::create_dir_all(root.join("dir_a")).unwrap();
+        fs::create_dir_all(root.join("dir_b")).unwrap();
+        fs::write(root.join("dir_a/A.txt"), b"user-A\n").unwrap();
+        fs::write(root.join("dir_b/B.txt"), b"user-B\n").unwrap();
+        let new_a = src.join("new_a");
+        let new_b = src.join("new_b");
+        fs::write(&new_a, b"member-A\n").unwrap();
+        fs::write(&new_b, b"member-B\n").unwrap();
+
+        let mut place = place_of(root.to_path_buf());
+        place.base = base.to_path_buf();
+
+        let rec_a = Recorded {
+            rel: "dir_a/A.txt".into(),
+            before: Some((MODE_FILE, blob(b"base-A\n"))),
+            after: Some((MODE_FILE, blob(b"member-A\n"))),
+        };
+        let rec_b = Recorded {
+            rel: "dir_b/B.txt".into(),
+            before: Some((MODE_FILE, blob(b"base-B\n"))),
+            after: Some((MODE_FILE, blob(b"member-B\n"))),
+        };
+        let mut contents = BTreeMap::new();
+        contents.insert(blob(b"member-A\n"), new_a);
+        contents.insert(blob(b"member-B\n"), new_b);
+        let mut mine = Mine::new();
+        mine.insert("dir_a/A.txt".into(), Some(blob(b"user-A\n")));
+        let plan = Plan {
+            changes: vec![rec_a.clone(), rec_b.clone()],
+            all_changes: vec![rec_a, rec_b],
+            contents,
+            folders_before: BTreeSet::new(),
+            folders_after: BTreeSet::new(),
+            mine,
+            keep_mine: Vec::new(),
+        };
+        let found = vec![Conflict { path: "dir_b/B.txt".into(), reason: ConflictReason::Changed }];
+        (root, base, src, place, plan, found)
+    };
+    let fast = Tuning { busy_delay: std::time::Duration::from_millis(1), busy_retries: 1, ignore_case: None };
+    let assert_no_write_words = |label: &str, rec: &Value| {
+        let msg = text_of(rec);
+        for bad in ["改名或删除", "新建", "临时文件", "-look"] {
+            assert!(!msg.contains(bad), "{label}: forbidden `{bad}` in message: {msg}");
+        }
+        assert!(!rec.to_string().contains("-look"), "{label}: leaked `-look`: {rec}");
+    };
+
+    // Subcase 1: `dir_a/A.txt` has replace/delete denied AND is open with share_mode(0);
+    // `dir_b/B.txt` is readable with replace/delete denied.
+    {
+        let (root, _base, _src, place, plan, found) = make_two_dir_fixture("replace");
+        let _no_replace_a = util::NoRight::to_replace(&root.join("dir_a/A.txt"));
+        let _no_replace_b = util::NoRight::to_replace(&root.join("dir_b/B.txt"));
+        let _open_a = fs::OpenOptions::new().read(true).share_mode(0).open(root.join("dir_a/A.txt")).unwrap();
+
+        let stopped =
+            publish_look::full_conflicts("wb-r5-rep", &place, &plan, &found, &Writer::with_test_tuning(fast, TestHooks::default()))
+                .unwrap_err();
+        let rec = &stopped.record;
+        assert_eq!(rec["state"], "busy", "replace subcase must stay busy: {rec}");
+        assert_eq!(rec["busy"], json!(["dir_a/A.txt"]), "readable dir_b/B.txt must not be held/reported busy: {rec}");
+        assert!(rec.get("denied").is_none(), "replace denial must not populate denied: {rec}");
+        assert!(text_of(rec).contains("正被其他程序打开"), "{rec}");
+        assert_no_write_words("replace-subcase", rec);
+    }
+
+    // Subcase 2: `dir_a/A.txt` is inside a non-writable folder (`NoRight::to_add`) AND is open with share_mode(0);
+    // `dir_b/B.txt` is readable inside a non-writable folder.
+    {
+        let (root, _base, _src, place, plan, found) = make_two_dir_fixture("add");
+        let _no_add_a = util::NoRight::to_add(&root.join("dir_a"));
+        let _no_add_b = util::NoRight::to_add(&root.join("dir_b"));
+        let _open_a = fs::OpenOptions::new().read(true).share_mode(0).open(root.join("dir_a/A.txt")).unwrap();
+
+        let stopped =
+            publish_look::full_conflicts("wb-r5-add", &place, &plan, &found, &Writer::with_test_tuning(fast, TestHooks::default()))
+                .unwrap_err();
+        let rec = &stopped.record;
+        assert_eq!(rec["state"], "busy", "add subcase must stay busy: {rec}");
+        assert_eq!(rec["busy"], json!(["dir_a/A.txt"]), "{rec}");
+        assert!(rec.get("denied").is_none(), "folder-add denial must not populate denied: {rec}");
+        assert!(text_of(rec).contains("正被其他程序打开"), "{rec}");
+        assert_no_write_words("add-subcase", rec);
+    }
+
+    // Subcase 3: `dir_a/A.txt` is unreadable (`NoRight::new`), while `dir_b/B.txt` is readable with replace/delete denied.
+    {
+        let (root, _base, _src, place, plan, found) = make_two_dir_fixture("unreadable");
+        let _no_read_a = util::NoRight::new(&root.join("dir_a/A.txt"));
+        let _no_replace_b = util::NoRight::to_replace(&root.join("dir_b/B.txt"));
+
+        let stopped =
+            publish_look::full_conflicts("wb-r5-rd", &place, &plan, &found, &Writer::with_test_tuning(fast, TestHooks::default()))
+                .unwrap_err();
+        let rec = &stopped.record;
+        assert_eq!(rec["state"], "failed", "unreadable subcase must be failed: {rec}");
+        assert_eq!(rec["denied"], json!(["dir_a/A.txt"]), "{rec}");
+        assert!(rec.get("busy").is_none(), "readable dir_b/B.txt must not be reported busy: {rec}");
+        assert!(text_of(rec).contains("系统不让程序读取“dir_a/A.txt”"), "{rec}");
+        assert_no_write_words("unreadable-subcase", rec);
+    }
+}
+
+// L9CK2R5 (Unix): `look_held_up` on a file in a non-writable folder (0o555) must not report folder-creation
+// denial, and `full_conflicts` with an unreadable file (0o000) reports only read denial.
+#[cfg(unix)]
+#[test]
+fn unix_look_busy_exit_never_reports_folder_add_denial() {
+    use super::super::writeback::{TestHooks, Tuning};
+
+    let root = util::test_dir("l9ck2r5-unix-exit-root");
+    let base = util::test_dir("l9ck2r5-unix-exit-base");
+    let src = util::test_dir("l9ck2r5-unix-exit-src");
+    fs::create_dir_all(root.join("dir_a")).unwrap();
+    fs::create_dir_all(root.join("dir_b")).unwrap();
+    fs::write(root.join("dir_a/A.txt"), b"user-A\n").unwrap();
+    fs::write(root.join("dir_b/B.txt"), b"user-B\n").unwrap();
+    let new_a = src.join("new_a");
+    let new_b = src.join("new_b");
+    fs::write(&new_a, b"member-A\n").unwrap();
+    fs::write(&new_b, b"member-B\n").unwrap();
+
+    // Direct `look_held_up` on a readable file in a 0o555 folder (Unix has no mandatory file-open lock).
+    {
+        let _no_add_b = util::NoRight::to_add(&root.join("dir_b"));
+        let rec = publish_look::look_held_up(&root, vec!["dir_b/B.txt".into()], None);
+        assert_eq!(rec["state"], "busy", "{rec}");
+        assert_eq!(rec["busy"], json!(["dir_b/B.txt"]), "{rec}");
+        assert!(rec.get("denied").is_none(), "{rec}");
+        let msg = text_of(&rec);
+        for bad in ["改名或删除", "新建", "临时文件"] {
+            assert!(!msg.contains(bad), "unix look_held_up forbidden `{bad}`: {msg}");
+        }
+    }
+
+    // End-to-end `full_conflicts`: `dir_a/A.txt` is 0o000 (unreadable), `dir_b/B.txt` is in a 0o555 folder.
+    {
+        let _no_read_a = util::NoRight::new(&root.join("dir_a/A.txt"));
+        let _no_add_b = util::NoRight::to_add(&root.join("dir_b"));
+        let blob = |s: &[u8]| journal::blob_id_bytes(s);
+        let mut place = place_of(root.to_path_buf());
+        place.base = base.to_path_buf();
+        let rec_a = Recorded {
+            rel: "dir_a/A.txt".into(),
+            before: Some((MODE_FILE, blob(b"base-A\n"))),
+            after: Some((MODE_FILE, blob(b"member-A\n"))),
+        };
+        let rec_b = Recorded {
+            rel: "dir_b/B.txt".into(),
+            before: Some((MODE_FILE, blob(b"base-B\n"))),
+            after: Some((MODE_FILE, blob(b"member-B\n"))),
+        };
+        let mut contents = BTreeMap::new();
+        contents.insert(blob(b"member-A\n"), new_a);
+        contents.insert(blob(b"member-B\n"), new_b);
+        let mut mine = Mine::new();
+        mine.insert("dir_a/A.txt".into(), Some(blob(b"user-A\n")));
+        let plan = Plan {
+            changes: vec![rec_a.clone(), rec_b.clone()],
+            all_changes: vec![rec_a, rec_b],
+            contents,
+            folders_before: BTreeSet::new(),
+            folders_after: BTreeSet::new(),
+            mine,
+            keep_mine: Vec::new(),
+        };
+        let found = vec![Conflict { path: "dir_b/B.txt".into(), reason: ConflictReason::Changed }];
+        let fast = Tuning { busy_delay: std::time::Duration::from_millis(1), busy_retries: 1, ignore_case: None };
+        let stopped =
+            publish_look::full_conflicts("wb-r5-unix", &place, &plan, &found, &Writer::with_test_tuning(fast, TestHooks::default()))
+                .unwrap_err();
+        let rec = &stopped.record;
+        assert_eq!(rec["state"], "failed", "{rec}");
+        assert_eq!(rec["denied"], json!(["dir_a/A.txt"]), "{rec}");
+        assert!(rec.get("busy").is_none(), "{rec}");
+        let msg = text_of(rec);
+        assert!(msg.contains("系统不让程序读取“dir_a/A.txt”"), "{msg}");
+        for bad in ["改名或删除", "新建", "临时文件", "-look"] {
+            assert!(!msg.contains(bad), "unix full_conflicts forbidden `{bad}`: {msg}");
+        }
+        assert!(!rec.to_string().contains("-look"), "{rec}");
+    }
+}
