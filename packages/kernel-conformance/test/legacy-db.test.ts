@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
+import { execFile, execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
@@ -7,8 +7,9 @@ import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { describe, it } from 'node:test';
 import { pathToFileURL } from 'node:url';
+import { promisify } from 'node:util';
 import { packageDir, repoRoot } from '../src/contract.js';
-import { approveAsShown, kernelLogTail, killLeftoverStubs, seenOn, until, type Script, type StubCall } from '../src/flow.js';
+import { approveAsShown, kernelLogTail, killLeftoverStubs, onlyMembers, seenOn, until, type Script, type StubCall } from '../src/flow.js';
 import { readJsonLines } from '../src/json-lines.mjs';
 import { kernelFeatures, kernelStartedIn, startKernel, type Kernel, type StartOptions } from '../src/kernel.js';
 import { dbPath, LATEST_SCHEMA_VERSION, LOCAL_OBJECTS, LOCAL_TABLES, ORG_OBJECTS, ORG_TABLES, RUST_ONLY_STEPS, SCHEDULE_OBJECTS, SCHEDULE_TABLES, schema, splitV7, userVersion, V7_OBJECTS, V7_TABLES, WORLD_V9_OBJECTS, WORLD_V9_TABLES } from '../src/world-db.js';
@@ -227,7 +228,7 @@ describe('legacy TS v6 database opened by Rust kernel', () => {
     const before = schema(folders.home);
     const data = rows(folders.home);
     assert.equal(userVersion(folders.home), 6);
-    const two = await startKernel(t, { ...stopOptions(), reuse: folders, ownsRoot: true });
+    const two = await startKernel(t, { ...stopOptions(), reuse: folders, ownsRoot: true, prepare: ({ bin }) => onlyMembers(bin, []) });
     await checkBasic(two, meta.written, meta.workspace);
     await two.stop();
     const after = schema(folders.home);
@@ -260,7 +261,7 @@ describe('legacy TS v6 database opened by Rust kernel', () => {
 
   it('basic: a second start on the upgraded database adds no recovery message and leaves sessions unchanged', { timeout: 120_000 }, async t => {
     const folders = copyFixture(t, 'basic');
-    const first = await startKernel(t, { ...stopOptions(), reuse: folders, ownsRoot: true });
+    const first = await startKernel(t, { ...stopOptions(), reuse: folders, ownsRoot: true, prepare: ({ bin }) => onlyMembers(bin, []) });
     await first.stop();
     const afterFirst = rows(folders.home);
     const second = await startKernel(t, { ...stopOptions(), reuse: folders, ownsRoot: true });
@@ -289,7 +290,7 @@ describe('legacy TS v6 database opened by Rust kernel', () => {
       add({ ...waiting, id: changed.id, workspace_key: '/changed', commands_json: JSON.stringify([{ name: 'test', command: changed.command }]) });
     } finally { db.close(); }
 
-    const kernel = await startKernel(t, { ...stopOptions(), reuse: folders, ownsRoot: true });
+    const kernel = await startKernel(t, { ...stopOptions(), reuse: folders, ownsRoot: true, prepare: ({ bin }) => onlyMembers(bin, []) });
     const shown = async (workspacePath: string) => (await kernel.api<any>('GET /api/workspace-commands', { query: { workspacePath } })).body.requests;
     const approve = (id: string, contentHash: string) => kernel.api<any>('POST /api/workspace-commands/{id}/decision', { params: { id }, body: { decision: 'approve', contentHash } });
     const refusedAs = async (code: string, why: RegExp, id: string, contentHash: string) => {
@@ -321,7 +322,7 @@ describe('legacy TS v6 database opened by Rust kernel', () => {
   it('fresh Rust kernel creates the same base schema as legacy TS v6 plus exactly the version 7 objects', { timeout: 120_000 }, async t => {
     const basicCopy = copyFixture(t, 'basic');
     const legacySchema = schema(basicCopy.home);
-    const other = await startKernel(t, { ...stopOptions() });
+    const other = await startKernel(t, { ...stopOptions(), prepare: ({ bin }) => onlyMembers(bin, []) });
     await other.stop();
     assert.ok(userVersion(other.home) >= LATEST_SCHEMA_VERSION);
     assert.deepEqual(splitV7(schema(other.home)).base, legacySchema, 'the same schema apart from version 7');
@@ -519,7 +520,7 @@ describe('legacy TS v6 database: drafts, uploads, skills, settings, code index',
     const meta = readMeta<{ workspace: string; more: MoreData }>('more');
     const targetWorkspace = relocateMoreCodeIndexCopy(folders, meta.workspace);
     assert.equal(userVersion(folders.home), 6);
-    const two = await startKernel(t, { ...stopOptions(), reuse: folders, ownsRoot: true });
+    const two = await startKernel(t, { ...stopOptions(), reuse: folders, ownsRoot: true, prepare: ({ bin }) => onlyMembers(bin, []) });
     await checkMoreCodeIndex(two, meta.more, targetWorkspace);
     await two.stop();
     checkWorldUpgraded(folders.home);
@@ -541,7 +542,8 @@ function pointStub(bin: string, name: string, target: string, scriptFile: string
   const env = `process.env.AF_SCRIPT = ${JSON.stringify(scriptFile)};\n`;
   if (process.platform === 'win32') {
     writeFileSync(path.join(bin, 'node_modules', 'af-stubs', name + '.mjs'),
-      `import { pathToFileURL } from 'node:url';\n${env}await import(pathToFileURL(${JSON.stringify(target)}).href);\n`);
+      `import { pathToFileURL } from 'node:url';
+import { promisify } from 'node:util';\n${env}await import(pathToFileURL(${JSON.stringify(target)}).href);\n`);
   } else {
     writeFileSync(path.join(bin, name), `#!${process.execPath}\n${env}import(${JSON.stringify(pathToFileURL(target).href)});\n`);
   }
@@ -597,11 +599,13 @@ function rewritePathPrefix(text: string, fromDir: string, toDir: string, useForw
   return out;
 }
 
+const execFileAsync = promisify(execFile);
+
 /**
  * Relocates frozen git worktree pointers (including candidate checkouts under tmp/) and SQLite path strings in the temp copy (never in the repo).
  * Returns, for each record of workspace commands, the hash the TS kernel stored and the one it has in the copy.
  */
-function relocateRunsCopy(folders: TempFolders, origRoot: string, origHome: string): Map<string, { stored: string; moved: string }> {
+async function relocateRunsCopy(folders: TempFolders, origRoot: string, origHome: string): Promise<Map<string, { stored: string; moved: string }>> {
   const hashes = new Map<string, { stored: string; moved: string }>();
   const targetTmp = path.join(folders.root, 'tmp');
   const srcTmp = path.join(FIXTURE_ROOT, 'runs', 'tmp');
@@ -635,30 +639,60 @@ function relocateRunsCopy(folders: TempFolders, origRoot: string, origHome: stri
   // them, not those of this copy. Refresh the stat entries of worktrees whose tracked files have no
   // change (line endings aside) so `git status` does not report false-positive modifications (never
   // touching untracked files such as dirty's src/dirty.ts).
-  const refreshCleanIndex = (wtDir: string) => {
+  const refreshCleanIndex = async (wtDir: string) => {
     if (!existsSync(path.join(wtDir, '.git'))) return;
-    const diff = execFileSync('git', ['-C', wtDir, '-c', 'core.autocrlf=false', 'diff', '--ignore-cr-at-eol'], { encoding: 'utf8', windowsHide: true });
+    const { stdout: diff } = await execFileAsync('git', ['-C', wtDir, '-c', 'core.autocrlf=false', 'diff', '--ignore-cr-at-eol'], { encoding: 'utf8', windowsHide: true });
     if (diff.length === 0) {
-      execFileSync('git', ['-C', wtDir, '-c', 'core.autocrlf=false', 'checkout', '--', '.'], { stdio: 'ignore', windowsHide: true });
+      await execFileAsync('git', ['-C', wtDir, '-c', 'core.autocrlf=false', 'checkout', '--', '.'], { windowsHide: true });
     }
   };
+  const repoKeyOf = (wtDir: string): string => {
+    const dotGit = path.join(wtDir, '.git');
+    if (statSync(dotGit).isDirectory()) return path.resolve(dotGit);
+    const m = readFileSync(dotGit, 'utf8').match(/^gitdir:\s*(.+)$/m);
+    if (!m) return path.resolve(wtDir);
+    const resolved = path.resolve(wtDir, m[1].trim());
+    const parent = path.dirname(resolved);
+    return path.basename(parent) === 'worktrees' ? path.dirname(parent) : resolved;
+  };
+  // Group worktrees by their common .git directory so independent repositories refresh in parallel
+  // while worktrees sharing a repository never run concurrent writing git commands.
+  const byRepo = new Map<string, { main?: string; linked: string[] }>();
+  const addWorktree = (wtDir: string, isMain: boolean) => {
+    if (!existsSync(path.join(wtDir, '.git'))) return;
+    const key = repoKeyOf(wtDir);
+    let group = byRepo.get(key);
+    if (!group) {
+      group = { linked: [] };
+      byRepo.set(key, group);
+    }
+    if (isMain) group.main = wtDir;
+    else group.linked.push(wtDir);
+  };
   for (const w of WORKSPACES) {
-    const dir = wsPath(folders.root, w);
-    execFileSync('git', ['-C', dir, 'config', 'core.autocrlf', 'false'], { stdio: 'ignore', windowsHide: true });
-    refreshCleanIndex(dir);
+    addWorktree(wsPath(folders.root, w), true);
   }
   for (const entry of readdirSync(targetTmp, { withFileTypes: true })) {
-    if (entry.isDirectory()) refreshCleanIndex(path.join(targetTmp, entry.name, 'checkout'));
+    if (entry.isDirectory()) addWorktree(path.join(targetTmp, entry.name, 'checkout'), false);
   }
   const threadWorktreesRoot = path.join(folders.home, '.agenthub', 'worktrees');
   if (existsSync(threadWorktreesRoot)) {
     for (const sess of readdirSync(threadWorktreesRoot, { withFileTypes: true })) {
       if (!sess.isDirectory()) continue;
       for (const thr of readdirSync(path.join(threadWorktreesRoot, sess.name), { withFileTypes: true })) {
-        if (thr.isDirectory()) refreshCleanIndex(path.join(threadWorktreesRoot, sess.name, thr.name));
+        if (thr.isDirectory()) addWorktree(path.join(threadWorktreesRoot, sess.name, thr.name), false);
       }
     }
   }
+  await Promise.all([...byRepo.values()].map(async group => {
+    if (group.main) {
+      await execFileAsync('git', ['-C', group.main, 'config', 'core.autocrlf', 'false'], { windowsHide: true });
+      await refreshCleanIndex(group.main);
+    }
+    for (const wt of group.linked) {
+      await refreshCleanIndex(wt);
+    }
+  }));
 
   const db = new DatabaseSync(dbPath(folders.home));
   try {
@@ -773,8 +807,8 @@ const doneThread = (kernel: Kernel, sessionId: string, title: string) =>
 type Outcome = { state: string; phase: string; actions: string[]; tasks: string; result: string };
 
 async function carryOn(kernel: RunKernel, state: string, run: RunSession, taskIds: string[], expectedActions: readonly string[], beforeResume: () => void,
-  carriedOn: () => Promise<unknown>): Promise<Outcome> {
-  const preview = await until(async () => (await previews(kernel, run.sessionId)).find(p => p.runId === run.runId),
+  carriedOn: () => Promise<unknown>, initial?: Preview): Promise<Outcome> {
+  const preview = initial ?? await until(async () => (await previews(kernel, run.sessionId)).find(p => p.runId === run.runId),
     `${state}: a recovery entry`, 30_000).catch(async error => { throw new Error((error as Error).message + kernelLogTail(kernel)); });
   assert.equal(preview.phase, 'INTERRUPTED', `${state}: ${JSON.stringify(preview)}`);
   assert.deepEqual(preview.tasks.map(t => t.id), taskIds, state);
@@ -802,7 +836,7 @@ describe('legacy TS v6 database in the middle of supervised runs', () => {
   it('Rust kernel lists every legacy run and carries the interrupted ones on', { timeout: 600_000 }, async t => {
     const folders = copyFixture(t, 'runs');
     const meta = readMeta<{ origRoot: string; origHome: string; driven: Driven }>('runs');
-    const hashes = relocateRunsCopy(folders, meta.origRoot, meta.origHome);
+    const hashes = await relocateRunsCopy(folders, meta.origRoot, meta.origHome);
     const d = meta.driven;
     const two = await startRunKernel(t, folders);
     const events = await two.ws<any>();
@@ -814,9 +848,12 @@ describe('legacy TS v6 database in the middle of supervised runs', () => {
         if (status === 'DONE') assert.equal(after.get(id), 'DONE', `thread ${id}`);
       }
     }
+    const initialPreviews = new Map<string, Preview[]>();
     for (const [sessionId, before] of Object.entries(d.rested)) {
       const rested = before.filter(p => p.phase !== 'RUNNING');
-      const after = (await previews(two, sessionId)).map(shape).filter(p => rested.some(r => r.runId === p.runId));
+      const found = await previews(two, sessionId);
+      initialPreviews.set(sessionId, found);
+      const after = found.map(shape).filter(p => rested.some(r => r.runId === p.runId));
       assert.deepEqual(after, rested, `recovery choices of session ${sessionId}`);
     }
     assert.ok(d.rested[d.rework.sessionId].some(p => p.runId === d.rework.runId), 'the reworked run offered a recovery choice before the switch');
@@ -847,20 +884,25 @@ describe('legacy TS v6 database in the middle of supervised runs', () => {
     await approve(two, d.pending);
     await doneThread(two, d.pending.sessionId, '写入 src/pending.ts');
 
-    const outcomes: Outcome[] = [];
     const reviews = () => two.calls().filter(c => c.event === 'review').length;
     const reviewsBefore = reviews();
-    outcomes.push(await carryOn(two, 'reviewing', d.reviewing, ['reviewed'], ['end', 'resume'], () => two.setScript('claude', { review: { verdict: 'PASS' } }), async () => {
-      await until(async () => (await receipt(two, d.reviewing.sessionId, d.reviewing.runId))?.review === 'passed', 'the resumed review passing', 120_000);
-      assert.ok(reviews() > reviewsBefore, 'the review ran again');
-    }));
-    outcomes.push(await carryOn(two, 'second task running', d.second, ['first', 'later'], ['end', 'resume'],
-      () => two.setScript('codex', { workers: [{ match: '[执行单] later ', write: { 'src/later.ts': 'export const later = 1;\n' } }] }),
-      () => doneThread(two, d.second.sessionId, '写入 src/later.ts')));
-    // Baseline (5cd67ea cross-kernel-db.test.ts): TS clean shutdown terminates the hanging qwen worker and records exitedAt, so Rust inspects the dirty worktree and offers ['end', 'resume'] (dirty=retry) rather than blocking.
-    outcomes.push(await carryOn(two, 'running with a change in the work tree', d.dirty, ['dirty'], ['end', 'resume'],
-      () => two.setScript('qwen', { workers: [{ write: { 'src/dirty.ts': 'export const dirty = 1;\n' } }] }),
-      () => doneThread(two, d.dirty.sessionId, '写入 src/dirty.ts')));
+    const initialPreviewOf = (run: RunSession) => initialPreviews.get(run.sessionId)?.find(p => p.runId === run.runId);
+    // The three interrupted runs live in disjoint workspaces (ws-main / ws-second / ws-dirty),
+    // disjoint sessions, and distinct stub script files (claude / codex / qwen), so they can resume
+    // in parallel without sharing mutable state.
+    const outcomes: Outcome[] = await Promise.all([
+      carryOn(two, 'reviewing', d.reviewing, ['reviewed'], ['end', 'resume'], () => two.setScript('claude', { review: { verdict: 'PASS' } }), async () => {
+        await until(async () => (await receipt(two, d.reviewing.sessionId, d.reviewing.runId))?.review === 'passed', 'the resumed review passing', 120_000);
+        assert.ok(reviews() > reviewsBefore, 'the review ran again');
+      }, initialPreviewOf(d.reviewing)),
+      carryOn(two, 'second task running', d.second, ['first', 'later'], ['end', 'resume'],
+        () => two.setScript('codex', { workers: [{ match: '[执行单] later ', write: { 'src/later.ts': 'export const later = 1;\n' } }] }),
+        () => doneThread(two, d.second.sessionId, '写入 src/later.ts'), initialPreviewOf(d.second)),
+      // Baseline (5cd67ea cross-kernel-db.test.ts): TS clean shutdown terminates the hanging qwen worker and records exitedAt, so Rust inspects the dirty worktree and offers ['end', 'resume'] (dirty=retry) rather than blocking.
+      carryOn(two, 'running with a change in the work tree', d.dirty, ['dirty'], ['end', 'resume'],
+        () => two.setScript('qwen', { workers: [{ write: { 'src/dirty.ts': 'export const dirty = 1;\n' } }] }),
+        () => doneThread(two, d.dirty.sessionId, '写入 src/dirty.ts'), initialPreviewOf(d.dirty)),
+    ]);
     for (const o of outcomes) t.diagnostic(`TS->Rust · ${o.state}: phase ${o.phase}, actions [${o.actions.join(', ')}], tasks ${o.tasks} → ${o.result}`);
 
     await two.stop();
@@ -910,7 +952,7 @@ describe('a v1.2.0 database upgraded by Rust vs frozen legacy TS v6 upgrade', ()
   it('Rust upgrades v1.2.0 to the same version 6 schema and rows (plus version 7) and keeps its history readable', { timeout: 120_000 }, async t => {
     const frozenTsCopy = copyFixture(t, 'v120');
     const frozenTsHome = frozenTsCopy.home;
-    const kernel = await startKernel(t, { ...stopOptions(), prepare: ({ home }) => writeV120(home) });
+    const kernel = await startKernel(t, { ...stopOptions(), prepare: ({ home, bin }) => { writeV120(home); onlyMembers(bin, []); } });
     const old = await kernel.api<any>('GET /api/sessions/{id}', { params: { id: 'old' } });
     assert.equal(old.status, 200, kernel.output());
     assert.deepEqual(old.body.session.messages.filter((m: { id: string }) => ['m1', 'm2'].includes(m.id)).map((m: { content: string }) => m.content),
