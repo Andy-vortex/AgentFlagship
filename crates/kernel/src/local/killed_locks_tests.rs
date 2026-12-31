@@ -1154,5 +1154,8 @@ async fn t14_prior_unconfirmed_git_blocks_later_recognition() {
     assert!(!recorded, "copy with prior unconfirmed git tree must NOT record any lock as orphan");
 }
 #[cfg(test)]
+#[path = "acc_lflockr4_tests.rs"]
+mod acc_lflockr4_tests;
+#[cfg(test)]
 #[path = "acc_lflockr_tests.rs"]
 mod acc_lflockr_tests;
