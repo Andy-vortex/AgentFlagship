@@ -400,12 +400,17 @@ export class KernelBootRunner<T> {
     this.fatalHandlingCount += 1;
     try {
       const reason = formatErrorReason(err);
-      const outcome = await this.askUserAfterFailure(reason, { ...stage, allowRetry: false });
-      if (outcome === 'quit' || outcome === 'user-closed' || !this.deps.isQuitting()) {
-        this.deps.quit();
-      }
+      await this.askUserAfterFailure(reason, { ...stage, allowRetry: false });
+      this.quitIfNotQuitting();
     } finally {
       this.fatalHandlingCount -= 1;
+    }
+  }
+
+  /** 进入退出流程后不再第二次调 quit()；未进入退出流程时照旧调一次 quit()。 */
+  private quitIfNotQuitting(): void {
+    if (!this.deps.isQuitting()) {
+      this.deps.quit();
     }
   }
 
@@ -461,9 +466,7 @@ export class KernelBootRunner<T> {
     const platform = this.deps.platform ?? process.platform;
     // 用户在加载中自己关窗不是失败：不弹框，和“启动结束后关窗”走同一个 shouldQuitOnWindowAllClosed 判断。
     if (shouldQuitOnWindowAllClosed({ platform, bootRunning: false })) {
-      if (!this.deps.isQuitting()) {
-        this.deps.quit();
-      }
+      this.quitIfNotQuitting();
       await this.safeStopStarted(started);
       return null;
     }
@@ -488,7 +491,7 @@ export class KernelBootRunner<T> {
           const reason = formatErrorReason(err);
           const outcome = await this.askUserAfterFailure(reason, step);
           if (outcome === 'retry') continue;
-          if (outcome === 'quit' || outcome === 'user-closed' || !this.deps.isQuitting()) this.deps.quit();
+          this.quitIfNotQuitting();
           return null;
         }
       }
@@ -517,7 +520,7 @@ export class KernelBootRunner<T> {
           const stage = ownExiting ? OWN_PREVIOUS_EXITING_STAGE : ALREADY_RUNNING_STAGE;
           const outcome = await this.askUserAfterFailure(kernelText, stage);
           if (outcome === 'retry') continue;
-          if (outcome === 'quit' || outcome === 'user-closed' || !this.deps.isQuitting()) this.deps.quit();
+          this.quitIfNotQuitting();
           return null;
         }
         this.deps.log('ERROR', 'BOOT', 'AgentFlagship 启动失败', err);
@@ -525,7 +528,7 @@ export class KernelBootRunner<T> {
         const reason = formatErrorReason(err);
         const outcome = await this.askUserAfterFailure(reason, START_KERNEL_STAGE);
         if (outcome === 'retry') continue;
-        if (outcome === 'quit' || outcome === 'user-closed' || !this.deps.isQuitting()) this.deps.quit();
+        this.quitIfNotQuitting();
         return null;
       }
     }
@@ -557,7 +560,7 @@ export class KernelBootRunner<T> {
           continue;
         }
         await this.safeStopStarted(started);
-        if (outcome === 'quit' || outcome === 'user-closed' || !this.deps.isQuitting()) this.deps.quit();
+        this.quitIfNotQuitting();
         return null;
       }
     }
@@ -600,7 +603,7 @@ export class KernelBootRunner<T> {
           continue;
         }
         await this.safeStopStarted(started);
-        if (outcome === 'quit' || outcome === 'user-closed' || !this.deps.isQuitting()) this.deps.quit();
+        this.quitIfNotQuitting();
         return null;
       }
     }

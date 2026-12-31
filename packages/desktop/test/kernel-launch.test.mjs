@@ -81,6 +81,29 @@ function getStatus(port, pathname, token) {
   });
 }
 
+function triggerCrash(port, token) {
+  return new Promise((resolve, reject) => {
+    const req = http.request(
+      {
+        hostname: '127.0.0.1',
+        port,
+        path: '/__test/crash',
+        method: 'POST',
+        headers: { Authorization: 'Bearer ' + token, Connection: 'close' },
+      },
+      res => {
+        res.resume();
+        res.on('end', () => {
+          if (res.statusCode === 200) resolve();
+          else reject(new Error(`unexpected /__test/crash status ${res.statusCode}`));
+        });
+      },
+    );
+    req.on('error', reject);
+    req.end();
+  });
+}
+
 /** A launcher plus a fake kernel started through the real spawn path (only the command differs). */
 function harness(t, { fakeEnv = {}, timings, preferredPort = 3001 } = {}) {
   const root = tempRoot(t, false);
@@ -308,8 +331,7 @@ test('Rust 路径：探测后端口被抢占（内核报无法监听）时换端
 });
 
 test('Rust 路径：就绪后崩溃走共用的重启策略（第 1 次间隔 1 秒），重启后是新进程、新令牌', async t => {
-  const root = tempRoot(t);
-  const h = harness(t, { fakeEnv: { FAKE_CRASH_AFTER_MS: '200', FAKE_CRASH_ONCE_FILE: path.join(root, 'crashed-once') } });
+  const h = harness(t);
   const statuses = [];
   const delays = [];
   let restarted;
@@ -338,6 +360,7 @@ test('Rust 路径：就绪后崩溃走共用的重启策略（第 1 次间隔 1 
   const first = await h.start();
   const firstPid = h.launcher.getPid();
   const firstToken = h.launcher.getSessionToken();
+  await triggerCrash(first.port, firstToken);
   const second = await done;
   assert.deepEqual(reasons, [{ code: 3, signal: null }]);
   assert.deepEqual(delays, [DEFAULT_RESTART_POLICY.delaysMs[0]]);
@@ -474,7 +497,6 @@ test('就绪文件：删除失败不影响启动，但记一条 WARN', async t =
 test('Rust 路径重启：旧内核没死透（旧端口仍被占）时自动换端口拉起新内核', async t => {
   const root = tempRoot(t, false);
   const eventsFile = path.join(root, 'events.jsonl');
-  const crashOnceFile = path.join(root, 'crashed-once');
   const logs = [];
   const launcher = new KernelLauncher({
     log: (level, scope, message, detail) => logs.push({ level, scope, message, detail }),
@@ -496,8 +518,6 @@ test('Rust 路径重启：旧内核没死透（旧端口仍被占）时自动换
       shellEnv: {
         ...process.env,
         FAKE_EVENTS_FILE: eventsFile,
-        FAKE_CRASH_AFTER_MS: '150',
-        FAKE_CRASH_ONCE_FILE: crashOnceFile,
       },
       workspaceDir,
     }),
@@ -535,6 +555,7 @@ test('Rust 路径重启：旧内核没死透（旧端口仍被占）时自动换
 
   const first = await launcher.start({ preferredPort: preferred, plan: makePlan });
   const firstToken = launcher.getSessionToken();
+  await triggerCrash(first.port, firstToken);
   const second = await restartedPromise;
 
   assert.deepEqual(statuses.map(s => s.state), ['restarting', 'restarted']);
@@ -547,7 +568,6 @@ test('Rust 路径重启：旧内核没死透（旧端口仍被占）时自动换
 test('Rust 路径重启：连续失败达到上限后放弃（gave-up），不再继续拉起，手动 retry 可恢复', async t => {
   const root = tempRoot(t, false);
   const eventsFile = path.join(root, 'events.jsonl');
-  const crashOnceFile = path.join(root, 'crashed-once');
   const launcher = new KernelLauncher({ log: () => {}, tmpDir: root });
   t.after(async () => {
     await launcher.stop();
@@ -559,7 +579,7 @@ test('Rust 路径重启：连续失败达到上限后放弃（gave-up），不�
   const workspaceDir = path.join(root, 'workspace');
   const makePlan = port => {
     const extraEnv = startCount === 1
-      ? { FAKE_CRASH_AFTER_MS: '120', FAKE_CRASH_ONCE_FILE: crashOnceFile }
+      ? {}
       : forceFail
         ? { FAKE_MODE: 'exit-early', FAKE_EXIT_CODE: '7', FAKE_STDERR: 'persistent crash' }
         : {};
@@ -603,7 +623,8 @@ test('Rust 路径重启：连续失败达到上限后放弃（gave-up），不�
   t.after(() => restarter.stop());
 
   startCount = 1;
-  await launcher.start({ preferredPort: 3001, plan: makePlan });
+  const first = await launcher.start({ preferredPort: 3001, plan: makePlan });
+  await triggerCrash(first.port, launcher.getSessionToken());
   const gaveUp = await gaveUpPromise;
 
   assert.equal(gaveUp.state, 'gave-up');
@@ -639,7 +660,7 @@ test('Rust 路径重启：应用正在关闭时取消待执行重启，且重启
       ...buildRustKernelPlan({
         bin: process.execPath,
         port,
-        shellEnv: { ...process.env, FAKE_EVENTS_FILE: eventsFile, FAKE_CRASH_AFTER_MS: '120' },
+        shellEnv: { ...process.env, FAKE_EVENTS_FILE: eventsFile },
         workspaceDir,
       }),
       args: [fakeKernel],
@@ -664,7 +685,8 @@ test('Rust 路径重启：应用正在关闭时取消待执行重启，且重启
     });
     launcher.onUnexpectedExit = (code) => restarter.handleUnexpectedExit(`code=${code}`);
 
-    await launcher.start({ preferredPort: 3001, plan: makePlan });
+    const first = await launcher.start({ preferredPort: 3001, plan: makePlan });
+    await triggerCrash(first.port, launcher.getSessionToken());
     await restartingPromise;
     assert.ok(scheduled, 'restart was scheduled');
 
@@ -681,7 +703,6 @@ test('Rust 路径重启：应用正在关闭时取消待执行重启，且重启
   {
     const root = tempRoot(t, false);
     const eventsFile = path.join(root, 'events.jsonl');
-    const crashOnceFile = path.join(root, 'crashed-once');
     const launcher = new KernelLauncher({ log: () => {}, tmpDir: root });
     t.after(async () => {
       await launcher.stop();
@@ -695,8 +716,6 @@ test('Rust 路径重启：应用正在关闭时取消待执行重启，且重启
         shellEnv: {
           ...process.env,
           FAKE_EVENTS_FILE: eventsFile,
-          FAKE_CRASH_AFTER_MS: '120',
-          FAKE_CRASH_ONCE_FILE: crashOnceFile,
         },
         workspaceDir,
       }),
@@ -727,7 +746,8 @@ test('Rust 路径重启：应用正在关闭时取消待执行重启，且重启
     launcher.onUnexpectedExit = (code) => restarter.handleUnexpectedExit(`code=${code}`);
     t.after(() => restarter.stop());
 
-    await launcher.start({ preferredPort: 3001, plan: makePlan });
+    const first = await launcher.start({ preferredPort: 3001, plan: makePlan });
+    await triggerCrash(first.port, launcher.getSessionToken());
     const outcome = await stopStartedPromise;
     assert.equal(outcome.how, 'exited');
     assert.equal(outcome.code, 0);
@@ -822,7 +842,6 @@ test('KX20：退出码 20 不走换端口重试，认退出码不靠中文，原
 test('KX20：运行中内核崩溃后自动重启遇到退出码 20 → 只起 1 次就停、不按退避表连试，手动 retry 可恢复', async t => {
   const root = tempRoot(t, false);
   const eventsFile = path.join(root, 'events.jsonl');
-  const crashOnceFile = path.join(root, 'crashed-once');
   const launcher = new KernelLauncher({ log: () => {}, tmpDir: root });
   t.after(async () => {
     await launcher.stop();
@@ -835,7 +854,7 @@ test('KX20：运行中内核崩溃后自动重启遇到退出码 20 → 只起 1
   const workspaceDir = path.join(root, 'workspace');
   const makePlan = port => {
     const extraEnv = startCount === 1
-      ? { FAKE_CRASH_AFTER_MS: '120', FAKE_CRASH_ONCE_FILE: crashOnceFile }
+      ? {}
       : heldByOther
         ? {
             FAKE_MODE: 'exit-early',
@@ -883,7 +902,8 @@ test('KX20：运行中内核崩溃后自动重启遇到退出码 20 → 只起 1
   t.after(() => restarter.stop());
 
   startCount = 1;
-  await launcher.start({ preferredPort: 3001, plan: makePlan });
+  const first = await launcher.start({ preferredPort: 3001, plan: makePlan });
+  await triggerCrash(first.port, launcher.getSessionToken());
   const gaveUp = await gaveUpPromise;
 
   assert.equal(gaveUp.state, 'gave-up');
@@ -1239,4 +1259,152 @@ test('KX20R 真内核：起一个 release 内核后调 stop() 的同时立刻再
   const finalStop = await launcher.stop();
   assert.equal(finalStop.how, 'exited');
   assert.ok(await waitFor(() => !isAlive(secondPid)), '收尾后新真内核也已退出，无残留进程');
+});
+
+test('KX20S：trackChild 收到 error 事件时，有 pid 不算已退出（遇 20 仍判 ownPreviousStillExiting），无 pid 才算已退出', async t => {
+  // 情形 A：子进程已有 pid，发出 error 但没有 exit → 仍算在途；随后 start() 遇 20 必须判为 ownPreviousStillExiting=true
+  {
+    const root = tempRoot(t, false);
+    t.after(() => removeTree(root));
+
+    let argsPort = 0;
+    const dynamicServer = http.createServer((req, res) => {
+      if (req.url === '/api/health') {
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ ok: true }));
+        return;
+      }
+      res.writeHead(404);
+      res.end();
+    });
+    t.after(() => new Promise((resolve) => (dynamicServer.listening ? dynamicServer.close(() => resolve()) : resolve())));
+
+    const spawned = [];
+    let spawnCount = 0;
+    const fakeSpawn = (_cmd, args) => {
+      spawnCount += 1;
+      const idx = spawnCount;
+      const proc = Object.assign(new EventEmitter(), {
+        pid: 91000 + idx,
+        killed: false,
+        exitCode: null,
+        signalCode: null,
+        stdin: Object.assign(new EventEmitter(), { end() {} }),
+        stdout: new EventEmitter(),
+        stderr: new EventEmitter(),
+        kill() {
+          this.killed = true;
+          return true;
+        },
+      });
+      spawned.push(proc);
+
+      if (idx === 1) {
+        const readyIdx = args.indexOf('--ready-file');
+        const readyFile = args[readyIdx + 1];
+        const token = 'c'.repeat(43);
+        setTimeout(() => {
+          if (readyFile && fs.existsSync(path.dirname(readyFile))) {
+            fs.writeFileSync(readyFile, JSON.stringify({ type: 'kernel-ready', port: Number(argsPort), token }));
+          }
+        }, 10);
+      } else {
+        setTimeout(() => {
+          proc.exitCode = KERNEL_EXIT_ALREADY_RUNNING;
+          proc.emit('exit', KERNEL_EXIT_ALREADY_RUNNING, null);
+          proc.emit('close', KERNEL_EXIT_ALREADY_RUNNING, null);
+        }, 10);
+      }
+      return proc;
+    };
+
+    const launcher = new KernelLauncher({
+      log: () => {},
+      timings: { stopGraceMs: 40, killWaitMs: 30, readyFilePollMs: 10, healthPollMs: 10 },
+      tmpDir: root,
+      spawn: fakeSpawn,
+    });
+    const makePlan = (port) => {
+      argsPort = port;
+      if (!dynamicServer.listening) {
+        dynamicServer.listen(port, '127.0.0.1');
+      }
+      return { command: 'fake-kernel', args: [], cwd: root, env: {}, logDetail: { mode: 'rust' } };
+    };
+
+    const preferred = await findAvailablePort(28000 + Math.floor(Math.random() * 5000));
+    await launcher.start({ preferredPort: preferred, plan: makePlan });
+
+    // 已有 pid 的子进程发出 error（例如 kill/send 失败），但从未发 exit
+    spawned[0].emit('error', Object.assign(new Error('kill EPERM'), { code: 'EPERM' }));
+
+    await assert.rejects(
+      launcher.start({ preferredPort: preferred + 1, plan: makePlan }),
+      (err) => {
+        assert.equal(isKernelAlreadyRunningError(err), true);
+        assert.equal(err.ownPreviousStillExiting, true, '有 pid 且只发了 error 未发 exit 时，必须仍判为自己上一个还没退干净');
+        return true;
+      },
+    );
+  }
+
+  // 情形 B：子进程从未拿到 pid（spawn 失败）且发出 error → 已退出，不算在途；随后 start() 遇 20 判 ownPreviousStillExiting=false
+  {
+    const root = tempRoot(t, false);
+    t.after(() => removeTree(root));
+
+    let spawnCount = 0;
+    const fakeSpawn = () => {
+      spawnCount += 1;
+      const idx = spawnCount;
+      const proc = Object.assign(new EventEmitter(), {
+        pid: idx === 1 ? undefined : 92000 + idx,
+        killed: false,
+        exitCode: null,
+        signalCode: null,
+        stdin: Object.assign(new EventEmitter(), { end() {} }),
+        stdout: new EventEmitter(),
+        stderr: new EventEmitter(),
+        kill() {
+          this.killed = true;
+          return true;
+        },
+      });
+
+      if (idx === 1) {
+        setTimeout(() => {
+          proc.emit('error', Object.assign(new Error('spawn ENOENT'), { code: 'ENOENT' }));
+        }, 10);
+      } else {
+        setTimeout(() => {
+          proc.exitCode = KERNEL_EXIT_ALREADY_RUNNING;
+          proc.emit('exit', KERNEL_EXIT_ALREADY_RUNNING, null);
+          proc.emit('close', KERNEL_EXIT_ALREADY_RUNNING, null);
+        }, 10);
+      }
+      return proc;
+    };
+
+    const launcher = new KernelLauncher({
+      log: () => {},
+      timings: { stopGraceMs: 40, killWaitMs: 30, readyFilePollMs: 10, healthPollMs: 10 },
+      tmpDir: root,
+      spawn: fakeSpawn,
+    });
+    const makePlan = () => ({ command: 'fake-kernel', args: [], cwd: root, env: {}, logDetail: { mode: 'rust' } });
+
+    await assert.rejects(
+      launcher.start({ preferredPort: 3001, plan: makePlan }),
+      /内核子进程启动失败（ENOENT）/,
+    );
+
+    await assert.rejects(
+      launcher.start({ preferredPort: 3001, plan: makePlan }),
+      (err) => {
+        assert.equal(isKernelAlreadyRunningError(err), true);
+        assert.equal(err.ownPreviousStillExiting, false, '没有 pid 的子进程发 error 后不算在途');
+        return true;
+      },
+    );
+  }
 });

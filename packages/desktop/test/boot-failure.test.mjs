@@ -1339,3 +1339,118 @@ test('29. 首次启动遇 20 且自己上一个内核未确认退出：提示“
   assert.doesNotMatch(dlg.detail, /另一个 AgentFlagship/);
   assert.doesNotMatch(dlg.detail, /内核说明/);
 });
+
+test('30. KX20S：各阶段失败框开着时关窗 → 未在退出时 quit() 恰好 1 次；已在退出时收到 user-closed → quit() 0 次新增', async () => {
+  const kernel = { baseUrl: 'http://127.0.0.1:3051', managed: true };
+  const err20 = new KernelStartError('这个数据目录已经有一个 AgentFlagship 内核在运行，所以这次没有启动。', {
+    alreadyRunning: true,
+    bindFailed: false,
+    exitCode: KERNEL_EXIT_ALREADY_RUNNING,
+    kernelMessage: null,
+  });
+
+  const stages = [
+    {
+      name: 'handleFatalFailure（whenReady 致命失败）',
+      setup: (dialogWaiter) => {
+        const h = createHarness({ responses: [dialogWaiter] });
+        return { h, run: () => h.runner.handleFatalFailure(new Error('whenReady failed')) };
+      },
+    },
+    {
+      name: '阶段 1：setupSteps（初始化步骤失败）',
+      setup: (dialogWaiter) => {
+        const h = createHarness({
+          setupSteps: [
+            {
+              id: 'ipc',
+              stepLabel: '注册桌面通信通道',
+              message: '无法注册桌面通信通道',
+              summary: '桌面端未能完成内部通信通道注册，暂时无法继续启动。',
+              allowRetry: false,
+              run: () => { throw new Error('ipc init failed'); },
+            },
+          ],
+          responses: [dialogWaiter],
+        });
+        return { h, run: () => h.runner.start() };
+      },
+    },
+    {
+      name: '阶段 2a：startKernel 退出码 20（alreadyRunning）',
+      setup: (dialogWaiter) => {
+        const h = createHarness({ starts: [err20], responses: [dialogWaiter] });
+        return { h, run: () => h.runner.start() };
+      },
+    },
+    {
+      name: '阶段 2b：startKernel 普通启动失败',
+      setup: (dialogWaiter) => {
+        const h = createHarness({ starts: [new Error('spawn failed')], responses: [dialogWaiter] });
+        return { h, run: () => h.runner.start() };
+      },
+    },
+    {
+      name: '阶段 3：onStarted（打开主窗口失败）',
+      setup: (dialogWaiter) => {
+        const h = createHarness({
+          starts: [kernel],
+          onStartedPlans: [new Error('create window failed')],
+          responses: [dialogWaiter],
+        });
+        return { h, run: () => h.runner.start() };
+      },
+    },
+    {
+      name: '阶段 4：loadMainWindow（加载主页面失败）',
+      setup: (dialogWaiter) => {
+        const h = createHarness({
+          starts: [kernel],
+          loadMainWindowPlans: [new Error('load page failed')],
+          responses: [dialogWaiter],
+        });
+        return { h, run: () => h.runner.start() };
+      },
+    },
+  ];
+
+  for (const stage of stages) {
+    // 子情形 A：未在退出时，失败框开着、用户关窗 → quit() 恰好 1 次
+    {
+      const { h, run } = stage.setup(() => new Promise(() => {}));
+      const p = run();
+      for (let i = 0; i < 10; i++) await Promise.resolve();
+      assert.equal(h.dialogs.length, 1, `${stage.name}（未退出）应先弹出失败框`);
+
+      h.runner.notifyUserClosedWindow();
+      await p;
+      assert.equal(h.quitCalls, 1, `${stage.name}（未退出）失败框开着时关窗应调用 quit() 恰好 1 次`);
+    }
+
+    // 子情形 B：已经在退出时，失败框开着、收到 user-closed → quit() 0 次新增
+    {
+      const { h, run } = stage.setup(() => new Promise(() => {}));
+      const p = run();
+      for (let i = 0; i < 10; i++) await Promise.resolve();
+      assert.equal(h.dialogs.length, 1, `${stage.name}（已在退出）应先弹出失败框`);
+
+      h.setQuitting(true);
+      h.runner.notifyUserClosedWindow();
+      await p;
+      assert.equal(h.quitCalls, 0, `${stage.name}（已在退出）收到 user-closed 不得再调 quit()`);
+    }
+  }
+});
+
+test('31. KX20S 源码守卫：main.ts 的 before-quit 第二次进入时同样阻止默认退出，继续等待同一个内核停止过程', () => {
+  const srcDir = fileURLToPath(new URL('../src', import.meta.url));
+  const mainSource = readFileSync(path.join(srcDir, 'main.ts'), 'utf8');
+  const startIdx = mainSource.indexOf("app.on('before-quit'");
+  assert.ok(startIdx >= 0, "main.ts 应包含 app.on('before-quit', ...)");
+  const block = mainSource.slice(startIdx);
+  assert.match(
+    block,
+    /if\s*\(\s*isQuitting\s*\)\s*\{\s*(?:\/\/[^\n]*\n\s*)*e\.preventDefault\(\);\s*return;\s*\}/,
+    'before-quit 第二次进入时必须调用 e.preventDefault()，继续等同一个 kernelManager.stop() 结束再由 app.exit(0) 退出',
+  );
+});
