@@ -190,15 +190,19 @@ async fn run(state: &Shared, tool: &str, args: &Value, session: &str, workspace:
     }
 }
 
+fn format_refusal(mut refused: ApiError) -> ApiError {
+    if let Some(code) = refused.code {
+        refused.message.push_str(&format!("（{code}）"));
+    }
+    refused
+}
+
 /// Checks position limits for MCP `dispatch_worker`. A tool's answer has no place for a code, so
 /// the text carries it in parentheses.
 async fn check_given(state: &Shared, sup: &str, member: &str, task: &Value, way: Way) -> ApiResult<()> {
     let (st, sup, member, asked_for) = (state.clone(), sup.to_string(), member.to_string(), task.clone());
-    if let Err(mut refused) = state.db.call(move |conn| given::check(&st, conn, &sup, &member, &asked_for, way)).await {
-        if let Some(code) = refused.code {
-            refused.message.push_str(&format!("（{code}）"));
-        }
-        return Err(refused);
+    if let Err(refused) = state.db.call(move |conn| given::check(&st, conn, &sup, &member, &asked_for, way)).await {
+        return Err(format_refusal(refused));
     }
     Ok(())
 }
@@ -244,7 +248,10 @@ pub(crate) async fn dispatch_worker(state: &Shared, args: &Value, session: &str)
     let run_id = format!("run_{}", util::uuid_prefix(36));
     let opts = DispatchOptions { run_id: run_id.clone(), locked, allow_auto_publish: false, way: Some(way), ..Default::default() };
     let task = [task];
-    stopping::on_behalf(asked, dispatch::dispatch(state, session, &task, title, opts)).await.map_err(|e| ApiError::conflict(e, None))?;
+    stopping::on_behalf(asked, dispatch::dispatch_direct(state, session, &task, title, opts)).await.map_err(|e| match e {
+        dispatch::DispatchError::Refused(refused) => format_refusal(refused),
+        dispatch::DispatchError::Other(why) => ApiError::conflict(why, None),
+    })?;
     let thread_id = state.orchestrator.registry().run(&run_id).and_then(|(_, ctl)| ctl.thread_ids().into_iter().next());
     let thread = match thread_id {
         Some(id) => state.db.call(move |conn| runs::get_thread(conn, &id)).await?,

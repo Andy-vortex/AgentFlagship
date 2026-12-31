@@ -647,6 +647,14 @@ impl Tracker {
         rec.updated_at = util::now_ms();
     }
 
+    /// Clears `thinking_level` back to unset without touching other fields or scheduling persistence.
+    pub fn clear_thinking_level(&self, agent: &str) {
+        let mut records = self.lock();
+        if let Some(rec) = records.get_mut(agent) {
+            rec.thinking_level = None;
+        }
+    }
+
     /// `flushPersistence`: writes now and drops a scheduled write. Nothing in a read-only view.
     pub fn flush(&self) {
         self.inner.write();
@@ -1046,5 +1054,28 @@ mod tests {
             (q["modelId"].as_str(), q["promptTokens"].as_u64(), q["completionTokens"].as_u64(), q["usedTokens"].as_u64()),
             (Some("claude-sonnet-4"), Some(42), Some(18), Some(60))
         );
+    }
+
+    #[test]
+    fn clear_thinking_level_only_clears_thinking_level_without_persisting() {
+        let dir = util::test_dir("quota-clear-thinking");
+        let tracker = Tracker::load(&dir);
+        tracker.clear_thinking_level("unknown");
+        assert!(tracker.quota("unknown").is_none());
+
+        let est = tracker.record_prompt("gemini", "hello", Some("gemini-2.5-pro"));
+        assert!(est > 0);
+        tracker.set_thinking_level("gemini", "high", None);
+        let before = tracker.quota("gemini").unwrap();
+        assert_eq!(before["thinkingLevel"], json!("high"));
+
+        tracker.clear_thinking_level("gemini");
+        let after = tracker.quota("gemini").unwrap();
+        assert!(after.get("thinkingLevel").is_none(), "thinkingLevel must be cleared: {after}");
+        assert_eq!(after["modelId"], before["modelId"]);
+        assert_eq!(after["usedTokens"], before["usedTokens"]);
+        assert_eq!(after["updatedAt"], before["updatedAt"]);
+        assert!(!tracker.inner.pending.load(Ordering::SeqCst));
+        assert_eq!(tracker.planned_writes_done(), 0);
     }
 }

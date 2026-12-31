@@ -5,7 +5,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use rusqlite::Connection;
+use rusqlite::{Connection, TransactionBehavior};
 use serde_json::{Map, Value, json};
 use tokio::sync::{Mutex, watch};
 
@@ -72,8 +72,49 @@ fn sort_tasks(tasks: &[Value]) -> Vec<Value> {
 /// A run cannot be gone on with while the end of it is still being put in order.
 const WRAPS_UP: &str = "这一轮还在收尾，请过一会儿再点一次";
 
+/// Structured outcome when a direct dispatch (`Way::Mention` / `Way::Mcp`) is refused inside the
+/// SQLite transaction that writes the run's first `PREPARING` record.
+pub enum DispatchError {
+    Refused(crate::error::ApiError),
+    Other(String),
+}
+
+impl DispatchError {
+    fn into_message(self) -> String {
+        match self {
+            Self::Refused(e) => e.message,
+            Self::Other(s) => s,
+        }
+    }
+}
+
+impl From<String> for DispatchError {
+    fn from(s: String) -> Self {
+        Self::Other(s)
+    }
+}
+
+impl From<&str> for DispatchError {
+    fn from(s: &str) -> Self {
+        Self::Other(s.into())
+    }
+}
+
 /// `dispatchProposedTasks`: creates the run's threads and candidate, then schedules them.
-pub async fn dispatch(state: &Shared, session_id: &str, tasks: &[Value], goal: &str, mut opts: DispatchOptions) -> Result<(), String> {
+pub async fn dispatch(state: &Shared, session_id: &str, tasks: &[Value], goal: &str, opts: DispatchOptions) -> Result<(), String> {
+    dispatch_direct(state, session_id, tasks, goal, opts).await.map_err(DispatchError::into_message)
+}
+
+/// Same as [`dispatch`], preserving a structured [`crate::error::ApiError`] when an unapproved
+/// direct dispatch (`Way::Mention` / `Way::Mcp`) is refused inside its initial `PREPARING`
+/// transaction.
+pub async fn dispatch_direct(
+    state: &Shared,
+    session_id: &str,
+    tasks: &[Value],
+    goal: &str,
+    mut opts: DispatchOptions,
+) -> Result<(), DispatchError> {
     let _turn = match opts.turn.take() {
         Some(turn) => turn,
         None => take_back::alone(state, &opts.run_id).await,
@@ -221,12 +262,46 @@ pub async fn dispatch(state: &Shared, session_id: &str, tasks: &[Value], goal: &
         if registry.run(&opts.run_id).is_some() {
             return if opts.recovery.is_some() { Err(WRAPS_UP.into()) } else { Ok(()) };
         }
-        return Err(not_started(state, session_id, &opts.run_id, opts.recovery.is_some()).await);
+        return Err(DispatchError::Other(not_started(state, session_id, &opts.run_id, opts.recovery.is_some()).await));
     };
     let mut run = run_ref.lock().await;
     let recovering = opts.recovery.is_some();
     if !recovering {
-        persist_logged(state, &run, "PREPARING").await;
+        if snapshot.is_null()
+            && let Some(way @ (Way::Mention | Way::Mcp)) = opts.way
+        {
+            #[cfg(test)]
+            super::mention::test_hook::fire(state, &format!("dispatch_before_first_write:{session_id}")).await;
+            let (st, sup, id, snap, tasks_tx, locks_tx) = (
+                state.clone(),
+                supervisor.clone(),
+                run.run_id.clone(),
+                run.snapshot("PREPARING", None),
+                sorted.clone(),
+                opts.locked.clone(),
+            );
+            let checked = state
+                .db
+                .call(move |conn: &mut Connection| {
+                    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+                    for task in &tasks_tx {
+                        let tid = task["id"].as_str().unwrap_or_default();
+                        let member = locks_tx.get(tid).and_then(Value::as_str).or_else(|| task["agentId"].as_str()).unwrap_or_default();
+                        super::given::check(&st, &tx, &sup, member, task, way)?;
+                    }
+                    runs::save_run(&tx, &id, &snap)?;
+                    tx.commit()?;
+                    Ok(())
+                })
+                .await;
+            if let Err(refused) = checked {
+                ctl.reported();
+                registry.remove(&opts.run_id);
+                return Err(DispatchError::Refused(refused));
+            }
+        } else {
+            persist_logged(state, &run, "PREPARING").await;
+        }
     }
     let agents = state.agents(Some(supervisor.clone())).await.unwrap_or_default();
     let rows = opts.recovery.as_ref().map(|(_, rows)| rows.clone()).unwrap_or_default();
@@ -314,7 +389,7 @@ pub async fn dispatch(state: &Shared, session_id: &str, tasks: &[Value], goal: &
                 }
                 ctl.reported();
                 registry.remove(&opts.run_id);
-                return Err(e.told_of("保存任务"));
+                return Err(DispatchError::Other(e.told_of("保存任务")));
             }
         };
         effective::leave_to_record(&mut run.evidence);
@@ -404,7 +479,7 @@ pub async fn dispatch(state: &Shared, session_id: &str, tasks: &[Value], goal: &
             if goes_back {
                 ctl.reported();
                 registry.remove(&opts.run_id);
-                return Err(err);
+                return Err(DispatchError::Other(err));
             }
             drop(run);
             let state = state.clone();

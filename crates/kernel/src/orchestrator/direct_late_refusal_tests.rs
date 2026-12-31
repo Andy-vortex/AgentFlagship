@@ -670,3 +670,339 @@ async fn when_enforcement_is_off_both_direct_paths_dispatch_normally() {
     assert_eq!(env.threads().await.len(), 1);
     env.end().await;
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn tx_window_refusal_on_both_direct_paths_leaves_nothing() {
+    for case in ["narrowed", "pos_lost", "org_unreadable", "member_removed"] {
+        // @member path: test both initial thinkingLevel = None (unset) and Some("low").
+        for initial_level in [None, Some("low")] {
+            let label = format!("k16b-tx-mention-{case}-{}", initial_level.unwrap_or("unset"));
+            // Early refusal baseline for verbatim comparison.
+            let early = Env::new(&format!("{label}-early")).await;
+            match case {
+                "narrowed" => {
+                    test_org::save(&early.state, draft_json(true, &[("gemini", json!({"mentionable": false}))], plain_rules())).await;
+                }
+                "pos_lost" => {
+                    test_org::save(&early.state, draft_json(true, &[("gemini", json!({}))], plain_rules())).await;
+                    test_org::lose_position(&early.state, "gemini").await;
+                }
+                "org_unreadable" => {
+                    test_org::save(&early.state, draft_json(true, &[("gemini", json!({}))], plain_rules())).await;
+                    test_org::break_org(&early.state).await;
+                }
+                "member_removed" => {
+                    test_org::save(&early.state, draft_json(true, &[("gemini", json!({}))], plain_rules())).await;
+                    early.state.cli_store.write().unwrap().retain(|c| c["id"] != "gemini");
+                }
+                _ => unreachable!(),
+            }
+            let early_err = early.mention("gemini").await.unwrap_err();
+            let early_msgs = early.messages().await;
+            assert_eq!(early_msgs.len(), 1, "{label}: early refusal must record one SYSTEM_EVENT");
+            early.end().await;
+
+            // Transactional late refusal: passes both check_given calls and skill_use::record_use,
+            // then org mutates immediately before dispatch's first PREPARING transaction.
+            let mut late = Env::new(&label).await;
+            test_org::save(&late.state, draft_json(true, &[("gemini", json!({}))], plain_rules())).await;
+            if let Some(lvl) = initial_level {
+                late.state.quotas.set_thinking_level("gemini", lvl, None);
+            }
+            let expected_level = initial_level.map(str::to_string);
+            test_hook::arm(&format!("dispatch_before_first_write:{}", late.session_id), move |st| async move {
+                match case {
+                    "narrowed" => {
+                        test_org::save(&st, draft_json(true, &[("gemini", json!({"mentionable": false}))], plain_rules())).await;
+                    }
+                    "pos_lost" => test_org::lose_position(&st, "gemini").await,
+                    "org_unreadable" => test_org::break_org(&st).await,
+                    "member_removed" => st.cli_store.write().unwrap().retain(|c| c["id"] != "gemini"),
+                    _ => unreachable!(),
+                }
+            });
+            let _ = late.drain_events_for("gemini");
+            let late_err = late.mention("gemini").await.unwrap_err();
+            assert_eq!(late_err, early_err, "{label}: transactional refusal wording must match early refusal");
+            late.assert_nothing_left("gemini", &expected_level, 1, &label).await;
+            let late_msgs = late.messages().await;
+            assert_eq!(late_msgs.len(), 1, "{label}: only one SYSTEM_EVENT message should be written");
+            assert_eq!(
+                (&late_msgs[0]["type"], &late_msgs[0]["senderName"], &late_msgs[0]["content"]),
+                (&early_msgs[0]["type"], &early_msgs[0]["senderName"], &early_msgs[0]["content"]),
+                "{label}: SYSTEM_EVENT must match early refusal verbatim"
+            );
+            let restored_tag = if case == "member_removed" {
+                "AGENTS_UPDATED(gemini:none)".to_string()
+            } else {
+                format!("AGENTS_UPDATED(gemini:{})", initial_level.unwrap_or("none"))
+            };
+            assert_eq!(
+                late.drain_events_for("gemini"),
+                vec![
+                    "AGENTS_UPDATED(gemini:high)".to_string(),
+                    "SESSION_UPDATED(EXECUTING:10.0)".to_string(),
+                    "MESSAGE_ADDED(SYSTEM_EVENT:组织架构)".to_string(),
+                    restored_tag,
+                    "SESSION_UPDATED(IDLE:0.0)".to_string(),
+                ],
+                "{label}: event sequence must restore thinking level and session status"
+            );
+            late.end().await;
+        }
+
+        // MCP dispatch_worker path: passes both check_given calls, then mutates right before first PREPARING tx.
+        let label = format!("k16b-tx-mcp-{case}");
+        let early = Env::new(&format!("{label}-early")).await;
+        match case {
+            "narrowed" => {
+                test_org::save(&early.state, draft_json(true, &[("qwen", json!({"mcpDispatchable": false}))], plain_rules())).await;
+            }
+            "pos_lost" => {
+                test_org::save(&early.state, draft_json(true, &[("qwen", json!({}))], plain_rules())).await;
+                test_org::lose_position(&early.state, "qwen").await;
+            }
+            "org_unreadable" => {
+                test_org::save(&early.state, draft_json(true, &[("qwen", json!({}))], plain_rules())).await;
+                test_org::break_org(&early.state).await;
+            }
+            "member_removed" => {
+                test_org::save(&early.state, draft_json(true, &[("qwen", json!({}))], plain_rules())).await;
+                early.state.cli_store.write().unwrap().retain(|c| c["id"] != "qwen");
+            }
+            _ => unreachable!(),
+        }
+        let early_err = early.mcp_dispatch("qwen").await.unwrap_err();
+        early.end().await;
+
+        let mut late = Env::new(&label).await;
+        test_org::save(&late.state, draft_json(true, &[("qwen", json!({}))], plain_rules())).await;
+        let level_before = late.state.quotas.quota("qwen").and_then(|q| q["thinkingLevel"].as_str().map(str::to_string));
+        test_hook::arm(&format!("dispatch_before_first_write:{}", late.session_id), move |st| async move {
+            match case {
+                "narrowed" => {
+                    test_org::save(&st, draft_json(true, &[("qwen", json!({"mcpDispatchable": false}))], plain_rules())).await;
+                }
+                "pos_lost" => test_org::lose_position(&st, "qwen").await,
+                "org_unreadable" => test_org::break_org(&st).await,
+                "member_removed" => st.cli_store.write().unwrap().retain(|c| c["id"] != "qwen"),
+                _ => unreachable!(),
+            }
+        });
+        let late_err = late.mcp_dispatch("qwen").await.unwrap_err();
+        assert_eq!(late_err.code, early_err.code, "{label}: error code must match early refusal");
+        assert_eq!(late_err.message, early_err.message, "{label}: error wording must match early refusal");
+        late.assert_nothing_left("qwen", &level_before, 0, &label).await;
+        assert!(late.messages().await.is_empty());
+        assert!(late.drain_events().is_empty());
+        late.end().await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn mention_late_refusal_restores_unset_thinking_level_on_second_check() {
+    let mut late = Env::new("k16b-unset-second-check").await;
+    test_org::save(&late.state, draft_json(true, &[("gemini", json!({}))], plain_rules())).await;
+    assert!(
+        late.state.quotas.quota("gemini").and_then(|q| q["thinkingLevel"].as_str().map(str::to_string)).is_none(),
+        "precondition: thinking level must start unset"
+    );
+    test_hook::arm(&late.session_id, |st| async move {
+        test_org::save(&st, draft_json(true, &[("gemini", json!({"mentionable": false}))], plain_rules())).await;
+    });
+    let _ = late.drain_events_for("gemini");
+    let err = late.mention("gemini").await.unwrap_err();
+    assert!(err.contains("不接受用 @ 直接派活"), "{err}");
+    late.assert_nothing_left("gemini", &None, 1, "unset-second-check").await;
+    assert_eq!(
+        late.drain_events_for("gemini"),
+        vec![
+            "AGENTS_UPDATED(gemini:high)",
+            "SESSION_UPDATED(EXECUTING:10.0)",
+            "MESSAGE_ADDED(SYSTEM_EVENT:组织架构)",
+            "AGENTS_UPDATED(gemini:none)",
+            "SESSION_UPDATED(IDLE:0.0)",
+        ]
+    );
+    late.end().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn tx_check_uses_transaction_connection_and_excludes_external_writer() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::mpsc as std_mpsc;
+
+    // For both @member and MCP paths, hold an external SQLite IMMEDIATE write transaction (simulating
+    // `--mcp-stdio` or another writer) that narrows the position without committing yet. When dispatch's
+    // connection hits SQLITE_BUSY for its write lock, the busy_handler tells the external writer to COMMIT
+    // and waits for it. If dispatch ran given::check on a connection outside the write transaction, WAL
+    // would read the pre-commit snapshot (allowed) and then save_run after commit (leak!). Only checking
+    // on `&tx` inside `BEGIN IMMEDIATE` sees the committed narrowing and refuses.
+    for is_mcp in [false, true] {
+        let member = if is_mcp { "qwen" } else { "gemini" };
+        let label = if is_mcp { "k16b-ext-writer-mcp" } else { "k16b-ext-writer-mention" };
+        let env = Env::new(label).await;
+        test_org::save(&env.state, draft_json(true, &[(member, json!({}))], plain_rules())).await;
+        let db_path = env._data.join("history.db");
+
+        let (ready_tx, ready_rx) = std_mpsc::channel::<()>();
+        let (commit_tx, commit_rx) = std_mpsc::channel::<()>();
+        let (done_tx, done_rx) = std_mpsc::channel::<()>();
+        let commit_tx_cleanup = commit_tx.clone();
+        let writer_handle = Arc::new(std::sync::Mutex::new(None::<std::thread::JoinHandle<()>>));
+        let writer_slot = writer_handle.clone();
+        let member_owned = member.to_string();
+
+        test_hook::arm(&format!("dispatch_before_first_write:{}", env.session_id), move |st| async move {
+            let narrowed_grants = if is_mcp {
+                json!({
+                    "canSupervise": true, "canReview": true, "canWrite": true,
+                    "roles": ["design", "implement", "verify", "docs"],
+                    "autoDispatch": true, "advisable": true, "mentionable": true,
+                    "mcpDispatchable": false, "recoveryPickable": true,
+                    "writeScope": [], "timeLimitSecs": null, "maxTasksPerRun": null, "maxAttempts": null
+                })
+            } else {
+                json!({
+                    "canSupervise": true, "canReview": true, "canWrite": true,
+                    "roles": ["design", "implement", "verify", "docs"],
+                    "autoDispatch": true, "advisable": true, "mentionable": false,
+                    "mcpDispatchable": true, "recoveryPickable": true,
+                    "writeScope": [], "timeLimitSecs": null, "maxTasksPerRun": null, "maxAttempts": null
+                })
+            };
+            let grants_str = narrowed_grants.to_string();
+            let handle = std::thread::spawn(move || {
+                let conn = rusqlite::Connection::open(&db_path).expect("open external sqlite connection");
+                conn.execute_batch("BEGIN IMMEDIATE;").expect("external BEGIN IMMEDIATE");
+                conn.execute(
+                    "UPDATE org_positions SET grants_json = ?1 WHERE id = (SELECT position_id FROM org_members WHERE agent_id = ?2)",
+                    rusqlite::params![grants_str, member_owned],
+                )
+                .expect("narrow org_positions in external tx");
+                let _ = ready_tx.send(());
+                let _ = commit_rx.recv();
+                conn.execute_batch("COMMIT;").expect("external COMMIT");
+                let _ = done_tx.send(());
+            });
+            *writer_slot.lock().unwrap() = Some(handle);
+            ready_rx.recv().expect("external writer must hold write lock before dispatch tx");
+
+            let triggered = Arc::new(AtomicBool::new(false));
+            let done_rx = Arc::new(std::sync::Mutex::new(done_rx));
+            type BusyFn = Box<dyn FnMut(i32) -> bool + Send>;
+            static BUSY_HOOK: std::sync::Mutex<Option<BusyFn>> = std::sync::Mutex::new(None);
+            fn on_busy(retries: i32) -> bool {
+                match BUSY_HOOK.lock().unwrap().as_mut() {
+                    Some(f) => f(retries),
+                    None => false,
+                }
+            }
+            *BUSY_HOOK.lock().unwrap() = Some(Box::new(move |retries| {
+                if !triggered.swap(true, Ordering::SeqCst) {
+                    let _ = commit_tx.send(());
+                    let _ = done_rx.lock().unwrap().recv();
+                    return true;
+                }
+                retries < 200
+            }));
+            st.db
+                .call(move |conn| {
+                    conn.busy_handler(Some(on_busy))?;
+                    Ok(())
+                })
+                .await
+                .unwrap();
+        });
+
+        if is_mcp {
+            let err = env.mcp_dispatch(member).await.unwrap_err();
+            assert_eq!(err.code, Some("ORG_ASSIGNMENT_REFUSED"), "{label}: {err:?}");
+            env.assert_nothing_left(member, &None, 0, label).await;
+        } else {
+            let err = env.mention(member).await.unwrap_err();
+            assert!(err.contains("不接受用 @ 直接派活"), "{label}: {err}");
+            env.assert_nothing_left(member, &None, 1, label).await;
+        }
+
+        let _ = commit_tx_cleanup.send(());
+        if let Some(handle) = writer_handle.lock().unwrap().take() {
+            handle.join().expect("external writer thread join");
+        }
+        env.end().await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn approved_plan_dispatch_does_not_run_direct_tx_given_check() {
+    let env = Env::new("k16b-approved-plan-untouched").await;
+    // Narrow gemini so direct given::check would refuse if erroneously invoked for an approved plan.
+    test_org::save(&env.state, draft_json(true, &[("gemini", json!({"mentionable": false, "mcpDispatchable": false}))], plain_rules()))
+        .await;
+    let run_id = format!("run_plan_{}", crate::util::uuid_prefix(8));
+    let sid = env.session_id.clone();
+    let ws = env.repo.to_string_lossy().into_owned();
+    let rid = run_id.clone();
+    let head = crate::worktree::git(&env.repo, &["rev-parse", "HEAD"]).await.stdout.trim().to_string();
+    let common = crate::worktree::git(&env.repo, &["rev-parse", "--git-common-dir"]).await.stdout.trim().to_string();
+    let repo_common = super::super::git_run::realpath(&env.repo.join(&common)).unwrap().to_string_lossy().into_owned();
+    let task = json!({
+        "id": "t1",
+        "agentId": "gemini",
+        "title": "已批准方案任务",
+        "executionSpec": "改 说明.txt",
+        "targetFiles": ["说明.txt"]
+    });
+    // Pre-write an approved run record (snapshot.is_null() == false) as `approve::record_approval` does.
+    env.state
+        .db
+        .call(move |conn| {
+            super::super::runs::save_run(
+                conn,
+                &rid,
+                &json!({
+                    "sessionId": sid,
+                    "workspace": ws,
+                    "workspaceKey": ws,
+                    "repository": repo_common,
+                    "originalBranch": "refs/heads/main",
+                    "originalSha": head,
+                    "phase": "PREPARING",
+                    "planId": "plan_test",
+                    "supervisorId": "claude",
+                    "tasks": [task],
+                    "routes": { "t1": ["gemini"] },
+                    "threadIds": [],
+                    "calls": [],
+                    "attempts": []
+                }),
+            )?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+
+    let mut locked = serde_json::Map::new();
+    locked.insert("t1".into(), json!("gemini"));
+    let opts = super::super::dispatch::DispatchOptions {
+        run_id: run_id.clone(),
+        locked,
+        allow_auto_publish: true,
+        way: None,
+        ..Default::default()
+    };
+    let tasks = [json!({
+        "id": "t1",
+        "agentId": "gemini",
+        "title": "已批准方案任务",
+        "executionSpec": "改 说明.txt",
+        "targetFiles": ["说明.txt"]
+    })];
+    super::super::dispatch::dispatch(&env.state, &env.session_id, &tasks, "已批准方案任务", opts)
+        .await
+        .expect("approved plan dispatch must not be blocked by direct tx given::check");
+    assert_eq!(env.runs().await.len(), 1);
+    assert_eq!(env.threads().await.len(), 1);
+    env.end().await;
+}

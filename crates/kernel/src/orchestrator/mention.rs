@@ -102,6 +102,34 @@ async fn tell(state: &Shared, session_id: &str, why: String) -> String {
 
 const WAY: Way = Way::Mention;
 
+/// Formats and records a `given::check` refusal identically whether it happened before touching
+/// state, before `record_use`, or inside `dispatch`'s initial `PREPARING` transaction.
+async fn handle_refusal(
+    state: &Shared,
+    session_id: &str,
+    workspace: &str,
+    target: &str,
+    explicit_skill_name: Option<&str>,
+    refused: crate::error::ApiError,
+) -> String {
+    let unread = [unreadable::CODE, unreadable::NOT_READ_CODE].map(Some).contains(&refused.code);
+    let why = match explicit_skill_name {
+        // The skill it was asked for is not there either then, which has a sentence of its own.
+        Some(name) if unread => skill_use::why_not(state, workspace, target, name).await,
+        _ if refused.code.is_none() => return refused.told_of("读取职位限制"),
+        _ => refused.message,
+    };
+    tell(state, session_id, why).await
+}
+
+async fn restore_thinking(state: &Shared, supervisor: &str, target: &str, prev: Option<&str>) {
+    match prev {
+        Some(level) => state.quotas.set_thinking_level(target, level, None),
+        None => state.quotas.clear_thinking_level(target),
+    }
+    agents_updated(state, supervisor).await;
+}
+
 /// Checks position limits for `@member` direct dispatch. When refused, writes the reason into the
 /// session (`SYSTEM_EVENT` from `组织架构`) and returns `Err(why)`.
 async fn check_given(
@@ -115,14 +143,7 @@ async fn check_given(
 ) -> StepResult<()> {
     let (st, sup, member) = (state.clone(), supervisor.to_string(), target.to_string());
     if let Err(refused) = state.db.call(move |conn| given::check(&st, conn, &sup, &member, &asked, WAY)).await {
-        let unread = [unreadable::CODE, unreadable::NOT_READ_CODE].map(Some).contains(&refused.code);
-        let why = match explicit_skill_name {
-            // The skill it was asked for is not there either then, which has a sentence of its own.
-            Some(name) if unread => skill_use::why_not(state, workspace, target, name).await,
-            _ if refused.code.is_none() => return Err(refused.told_of("读取职位限制")),
-            _ => refused.message,
-        };
-        return Err(tell(state, session_id, why).await);
+        return Err(handle_refusal(state, session_id, workspace, target, explicit_skill_name, refused).await);
     }
     Ok(())
 }
@@ -210,14 +231,11 @@ async fn start(
     if let Err(why) =
         check_given(state, &session_id, &workspace, &supervisor, &target, task.clone(), directive.explicit_skill_name.as_deref()).await
     {
-        if let Some(prev) = prev_thinking {
-            state.quotas.set_thinking_level(&target, &prev, None);
-            agents_updated(state, &supervisor).await;
-        }
+        restore_thinking(state, &supervisor, &target, prev_thinking.as_deref()).await;
         return Err(why);
     }
-    skill_use::record_use(state, &session_id, &workspace, skill.as_slice()).await;
-    skill_use::record_use(state, &session_id, &workspace, &all_prereqs).await;
+    let mut recorded = skill_use::record_use(state, &session_id, &workspace, skill.as_slice()).await;
+    recorded.extend(skill_use::record_use(state, &session_id, &workspace, &all_prereqs).await);
     let mut locked = Map::new();
     locked.insert("direct".into(), json!(target));
     let opts = super::dispatch::DispatchOptions {
@@ -230,7 +248,16 @@ async fn start(
         way: Some(WAY),
         ..Default::default()
     };
-    super::dispatch::dispatch(state, &session_id, &[task], &directive.clean_content, opts).await
+    match super::dispatch::dispatch_direct(state, &session_id, &[task], &directive.clean_content, opts).await {
+        Ok(()) => Ok(()),
+        Err(super::dispatch::DispatchError::Refused(refused)) => {
+            skill_use::undo_use(state, &workspace, &recorded).await;
+            let why = handle_refusal(state, &session_id, &workspace, &target, directive.explicit_skill_name.as_deref(), refused).await;
+            restore_thinking(state, &supervisor, &target, prev_thinking.as_deref()).await;
+            Err(why)
+        }
+        Err(super::dispatch::DispatchError::Other(why)) => Err(why),
+    }
 }
 
 #[cfg(test)]

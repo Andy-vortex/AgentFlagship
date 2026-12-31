@@ -7,8 +7,9 @@ use std::path::Path;
 use std::sync::LazyLock;
 
 use regex::Regex;
-use rusqlite::Connection;
-use serde_json::json;
+use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 
 use super::text::{js_head, js_trim, re};
 use crate::error::ApiResult;
@@ -93,18 +94,103 @@ pub fn keys<'a>(skills: impl IntoIterator<Item = &'a Skill>) -> Vec<String> {
     skills.into_iter().map(super::plugins::skill_key).collect()
 }
 
+/// An entry written by [`record_use`], identified by its receipt id so a late transactional
+/// refusal can undo only what this call wrote.
+#[derive(Debug, Clone)]
+pub struct Recorded {
+    id: String,
+    plugin_id: String,
+    output_bytes: usize,
+}
+
+fn plugins_setting_key(workspace: &str) -> String {
+    format!("plugins:v1:{}", crate::util::hex(&Sha256::digest(json!(workspace).to_string().as_bytes())))
+}
+
 /// `recordSkill`: counts the use of skills a session loaded into a prompt.
-pub async fn record_use(state: &Shared, session_id: &str, workspace: &str, skills: &[Skill]) {
+pub async fn record_use(state: &Shared, session_id: &str, workspace: &str, skills: &[Skill]) -> Vec<Recorded> {
     if skills.is_empty() {
-        return;
+        return Vec::new();
     }
     let rows: Vec<(String, usize)> = skills.iter().map(|s| (super::plugins::skill_key(s), s.content.len())).collect();
     let (sid, ws) = (session_id.to_string(), workspace.to_string());
+    state
+        .db
+        .call(move |conn| {
+            let mut recorded = Vec::with_capacity(rows.len());
+            let setting_key = plugins_setting_key(&ws);
+            for (key, bytes) in &rows {
+                super::plugins::record(conn, &ws, &sid, key, "ok", 0.0, *bytes)?;
+                let raw: Option<String> =
+                    conn.query_row("SELECT value_json FROM app_settings WHERE key=?", [&setting_key], |r| r.get(0)).optional()?;
+                if let Some(id) = raw
+                    .and_then(|s| serde_json::from_str::<Value>(&s).ok())
+                    .and_then(|v| v["receipts"].as_array().cloned())
+                    .and_then(|arr| {
+                        arr.into_iter().find_map(|r| {
+                            (r["sessionId"] == sid.as_str()
+                                && r["pluginId"] == key.as_str()
+                                && r["status"] == "ok"
+                                && r["outputBytes"].as_u64() == Some(*bytes as u64))
+                            .then(|| r["id"].as_str().map(str::to_string))
+                            .flatten()
+                        })
+                    })
+                {
+                    recorded.push(Recorded { id, plugin_id: key.clone(), output_bytes: *bytes });
+                }
+            }
+            Ok(recorded)
+        })
+        .await
+        .unwrap_or_default()
+}
+
+/// Undoes only the entries returned by [`record_use`] when a direct dispatch is refused inside
+/// its SQLite transaction before starting a run.
+pub async fn undo_use(state: &Shared, workspace: &str, recorded: &[Recorded]) {
+    if recorded.is_empty() {
+        return;
+    }
+    let (ws, entries) = (workspace.to_string(), recorded.to_vec());
     let _ = state
         .db
         .call(move |conn| {
-            for (key, bytes) in &rows {
-                super::plugins::record(conn, &ws, &sid, key, "ok", 0.0, *bytes)?;
+            let setting_key = plugins_setting_key(&ws);
+            let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            let Some(raw) =
+                tx.query_row("SELECT value_json FROM app_settings WHERE key=?", [&setting_key], |r| r.get::<_, String>(0)).optional()?
+            else {
+                return Ok(());
+            };
+            let Ok(mut state) = serde_json::from_str::<Value>(&raw) else {
+                return Ok(());
+            };
+            let mut changed = false;
+            for entry in &entries {
+                let removed = state["receipts"].as_array_mut().and_then(|receipts| {
+                    let pos = receipts.iter().position(|r| r["id"] == entry.id.as_str())?;
+                    receipts.remove(pos);
+                    Some(())
+                });
+                if removed.is_some() {
+                    if let Some(stats) = state["usage"].get_mut(&entry.plugin_id).and_then(Value::as_object_mut) {
+                        let sub = |stats: &mut serde_json::Map<String, Value>, field: &str, by: f64| {
+                            let cur = stats.get(field).and_then(Value::as_f64).unwrap_or(0.0);
+                            stats.insert(field.into(), super::routing::js_number((cur - by).max(0.0)));
+                        };
+                        sub(stats, "calls", 1.0);
+                        sub(stats, "outputBytes", entry.output_bytes as f64);
+                    }
+                    changed = true;
+                }
+            }
+            if changed {
+                tx.execute(
+                    "INSERT OR REPLACE INTO app_settings(key,value_json,updated_at) VALUES (?,?,?)",
+                    params![setting_key, state.to_string(), crate::util::now_ms()],
+                )?;
+                tx.commit()?;
             }
             Ok(())
         })
