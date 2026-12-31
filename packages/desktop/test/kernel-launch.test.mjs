@@ -1379,3 +1379,217 @@ test('KX20S：trackChild 收到 error 事件时，有 pid 不算已退出（遇 
     );
   }
 });
+
+test('KX20F：stderr 按多段 chunk 或跨 UTF-8 字节边界到达时，仍完整重组整行并提取内核原话与端口冲突标记', async t => {
+  // 情形 A：复现 Rust 未缓冲 eprintln! 把前缀与正文拆成两次 write 的情形
+  {
+    const root = tempRoot(t);
+    const kernelLine = '这个数据目录已经有一个 AgentFlagship 内核在运行（数据目录：D:\\mock\\.agenthub，进程号：4321，端口：3001），这一个没有启动';
+    const fullBytes = Buffer.from(`[AgentFlagship Kernel] 启动失败: ${kernelLine}\n`, 'utf8');
+    const prefixEnd = Buffer.from('[AgentFlagship Kernel] 启动失败: ', 'utf8').length;
+
+    const fakeSpawn = () => {
+      const proc = Object.assign(new EventEmitter(), {
+        pid: 93001,
+        killed: false,
+        exitCode: null,
+        signalCode: null,
+        stdin: Object.assign(new EventEmitter(), { end() {} }),
+        stdout: new EventEmitter(),
+        stderr: new EventEmitter(),
+        kill() { this.killed = true; return true; },
+      });
+      setTimeout(() => {
+        proc.stderr.emit('data', fullBytes.subarray(0, prefixEnd));
+        setTimeout(() => {
+          proc.stderr.emit('data', fullBytes.subarray(prefixEnd));
+          proc.stderr.emit('end');
+          proc.exitCode = KERNEL_EXIT_ALREADY_RUNNING;
+          proc.emit('exit', KERNEL_EXIT_ALREADY_RUNNING, null);
+          proc.emit('close', KERNEL_EXIT_ALREADY_RUNNING, null);
+        }, 5);
+      }, 5);
+      return proc;
+    };
+
+    const launcher = new KernelLauncher({ log: () => {}, tmpDir: root, spawn: fakeSpawn });
+    await assert.rejects(
+      launcher.start({
+        preferredPort: 3001,
+        plan: () => ({ command: 'fake-kernel', args: [], cwd: root, env: {}, logDetail: { mode: 'rust' } }),
+      }),
+      (err) => {
+        assert.equal(isKernelAlreadyRunningError(err), true);
+        assert.equal(err.exitCode, KERNEL_EXIT_ALREADY_RUNNING);
+        assert.equal(err.kernelMessage, kernelLine, '前缀与正文分片到达时必须重组为完整内核说明');
+        return true;
+      },
+    );
+  }
+
+  // 情形 B：多字节 UTF-8 字符恰好被拆在两个 chunk 边界上，无乱码且完整提取
+  {
+    const root = tempRoot(t);
+    const kernelLine = '这个数据目录已经有一个 AgentFlagship 内核在运行（数据目录：D:\\mock\\.agenthub，进程号：8888，端口：25678），这一个没有启动';
+    const fullBytes = Buffer.from(`[AgentFlagship Kernel] 启动失败: ${kernelLine}`, 'utf8');
+    // 故意切在中文多字节 UTF-8 字符中间，且末尾不带换行符（靠流结束 flush）
+    const cut1 = Buffer.from('[AgentFlagship Kernel] 启', 'utf8').length - 1;
+    const cut2 = Buffer.from('[AgentFlagship Kernel] 启动失败: 这个数据目录已经有一个 AgentFlagship 内核在运行（数据目录：D:\\mock\\.agenthub，进程号：8888，端', 'utf8').length - 1;
+
+    const fakeSpawn = () => {
+      const proc = Object.assign(new EventEmitter(), {
+        pid: 93002,
+        killed: false,
+        exitCode: null,
+        signalCode: null,
+        stdin: Object.assign(new EventEmitter(), { end() {} }),
+        stdout: new EventEmitter(),
+        stderr: new EventEmitter(),
+        kill() { this.killed = true; return true; },
+      });
+      setTimeout(() => {
+        proc.stderr.emit('data', fullBytes.subarray(0, cut1));
+        proc.stderr.emit('data', fullBytes.subarray(cut1, cut2));
+        proc.stderr.emit('data', fullBytes.subarray(cut2));
+        proc.stderr.emit('end');
+        proc.exitCode = KERNEL_EXIT_ALREADY_RUNNING;
+        proc.emit('exit', KERNEL_EXIT_ALREADY_RUNNING, null);
+        proc.emit('close', KERNEL_EXIT_ALREADY_RUNNING, null);
+      }, 5);
+      return proc;
+    };
+
+    const launcher = new KernelLauncher({ log: () => {}, tmpDir: root, spawn: fakeSpawn });
+    await assert.rejects(
+      launcher.start({
+        preferredPort: 3001,
+        plan: () => ({ command: 'fake-kernel', args: [], cwd: root, env: {}, logDetail: { mode: 'rust' } }),
+      }),
+      (err) => {
+        assert.equal(isKernelAlreadyRunningError(err), true);
+        assert.equal(err.kernelMessage, kernelLine);
+        assert.equal(err.kernelMessage.includes('\uFFFD'), false, '跨 chunk UTF-8 字符不得出现乱码');
+        return true;
+      },
+    );
+  }
+
+  // 情形 C：端口绑定失败关键字跨 chunk 到达时，仍能识别 bindFailed 并换端口重试一次
+  {
+    const root = tempRoot(t);
+    let spawnCount = 0;
+    const ports = [];
+    const logs = [];
+    const fakeSpawn = (_cmd, _args, opts) => {
+      spawnCount += 1;
+      const idx = spawnCount;
+      const port = Number(opts.env?.PORT ?? 0);
+      ports.push(port);
+      const proc = Object.assign(new EventEmitter(), {
+        pid: 93010 + idx,
+        killed: false,
+        exitCode: null,
+        signalCode: null,
+        stdin: Object.assign(new EventEmitter(), { end() {} }),
+        stdout: new EventEmitter(),
+        stderr: new EventEmitter(),
+        kill() { this.killed = true; return true; },
+      });
+      setTimeout(() => {
+        if (idx === 1) {
+          const msg = Buffer.from(`[AgentFlagship Kernel] 启动失败: 无法监听 127.0.0.1:${port}: address in use\n`, 'utf8');
+          const mid = Buffer.from('[AgentFlagship Kernel] 启动失败: 无法监', 'utf8').length;
+          proc.stderr.emit('data', msg.subarray(0, mid));
+          proc.stderr.emit('data', msg.subarray(mid));
+          proc.stderr.emit('end');
+          proc.exitCode = 1;
+          proc.emit('exit', 1, null);
+          proc.emit('close', 1, null);
+        } else {
+          proc.stderr.emit('data', Buffer.from('[AgentFlagship Kernel] 启动失败: 数据库版本 9 高于本内核支持的版本 6\n', 'utf8'));
+          proc.stderr.emit('end');
+          proc.exitCode = 1;
+          proc.emit('exit', 1, null);
+          proc.emit('close', 1, null);
+        }
+      }, 5);
+      return proc;
+    };
+
+    const launcher = new KernelLauncher({
+      log: (level, scope, message, detail) => logs.push({ level, scope, message, detail }),
+      tmpDir: root,
+      spawn: fakeSpawn,
+    });
+    await assert.rejects(
+      launcher.start({
+        preferredPort: 29000,
+        plan: (port) => ({ command: 'fake-kernel', args: [], cwd: root, env: { PORT: String(port) }, logDetail: { mode: 'rust' } }),
+      }),
+      /你的数据是更新版本的 AgentFlagship 创建的/,
+    );
+    assert.equal(spawnCount, 2, 'bind 关键字分片到达时仍须识别为端口被占并换端口重试一次');
+    assert.notEqual(ports[0], ports[1]);
+  }
+});
+
+test('KX20F 真内核：数据目录已被第一个内核占用且第二个内核的目标端口也被占时，仍以退出码 20 结束、带原话且不换端口重试', { timeout: 120_000 }, async t => {
+  const repoRoot = fileURLToPath(new URL('../../..', import.meta.url));
+  const resolved = resolveRustKernelBinary({ packaged: false, repoRoot, env: process.env });
+  assert.ok('bin' in resolved, `需要已构建的 release 内核：${'error' in resolved ? resolved.error : ''}`);
+
+  const cleanup = getTestCleanup(t);
+  const root = tempRoot(t);
+  const homeDir = path.join(root, 'home');
+  const workspaceDir = path.join(root, 'workspace');
+  fs.mkdirSync(homeDir, { recursive: true });
+  fs.mkdirSync(workspaceDir, { recursive: true });
+
+  const sharedEnv = { ...process.env, HOME: homeDir, USERPROFILE: homeDir };
+  const makePlan = (port) => buildRustKernelPlan({ bin: resolved.bin, port, shellEnv: sharedEnv, workspaceDir });
+
+  const firstLauncher = cleanup.createLauncher('kx20fFirst', { log: () => {}, tmpDir: root }, { reportPids: true });
+  const preferredFirst = await findAvailablePort(27000 + Math.floor(Math.random() * 8000));
+  const first = await firstLauncher.start({ preferredPort: preferredFirst, plan: makePlan });
+  const firstPid = firstLauncher.getPid();
+  const firstToken = firstLauncher.getSessionToken();
+  assert.ok(firstPid);
+  assert.equal(await getStatus(first.port, '/api/health', firstToken), 200);
+
+  // 确定性占住一个本地端口，并强制第二个真内核拿到这个已被占用的端口
+  const blocker = net.createServer();
+  await new Promise((resolve, reject) => {
+    blocker.once('error', reject);
+    blocker.listen(0, '127.0.0.1', resolve);
+  });
+  cleanup.addPreStop('kx20f-port-blocker', () => new Promise((resolve) => blocker.close(() => resolve())));
+  const occupiedPort = blocker.address().port;
+
+  const secondLogs = [];
+  const secondLauncher = cleanup.createLauncher('kx20fSecond', {
+    log: (level, scope, message, detail) => secondLogs.push({ level, scope, message, detail }),
+    tmpDir: root,
+  }, { reportPids: true });
+
+  await assert.rejects(
+    secondLauncher.start({
+      preferredPort: first.port + 1,
+      plan: () => makePlan(occupiedPort),
+    }),
+    (err) => {
+      assert.equal(isKernelAlreadyRunningError(err), true, `端口被占时仍须识别为 alreadyRunning，实际: ${err}`);
+      assert.equal(err.exitCode, KERNEL_EXIT_ALREADY_RUNNING);
+      assert.equal(err.bindFailed, false);
+      assert.ok(err.kernelMessage, '真内核应给出说明原话');
+      assert.ok(err.kernelMessage.includes('这个数据目录已经有一个 AgentFlagship 内核在运行'), err.kernelMessage);
+      assert.ok(err.kernelMessage.includes(`进程号：${firstPid}`), err.kernelMessage);
+      assert.ok(err.kernelMessage.includes(`端口：${first.port}`), err.kernelMessage);
+      assert.doesNotMatch(err.message, /端口被占|无法监听/);
+      return true;
+    },
+  );
+  assert.equal(secondLogs.filter(l => l.scope === 'SPAWN').length, 1, '绝不换端口重试');
+  assert.equal(secondLauncher.getPid(), undefined, '不残留第二个内核进程');
+  assert.equal(isAlive(firstPid), true, '第一个内核仍在运行');
+  assert.equal(await getStatus(first.port, '/api/health', firstToken), 200);
+});
