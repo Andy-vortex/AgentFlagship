@@ -77,7 +77,7 @@ pub const NOT_CHECKED_CODE: &str = "DISPATCH_NOT_CHECKED";
 /// 409 when a direct dispatch under enforced positions could not save or commit its initial record.
 pub const NOT_SAVED_CODE: &str = "DISPATCH_NOT_SAVED";
 
-/// Structured outcome when a direct dispatch (`Way::Mention` / `Way::Mcp`) is refused or fails
+/// Structured outcome when a direct dispatch (the user's own `@` or MCP) is refused or fails
 /// inside the SQLite transaction that writes the run's first `PREPARING` record.
 pub enum DispatchError {
     Refused(crate::error::ApiError),
@@ -151,7 +151,7 @@ pub async fn dispatch(state: &Shared, session_id: &str, tasks: &[Value], goal: &
 }
 
 /// Same as [`dispatch`], preserving a structured [`crate::error::ApiError`] when an unapproved
-/// direct dispatch (`Way::Mention` / `Way::Mcp`) is refused inside its initial `PREPARING`
+/// direct dispatch (the user's own `@` or MCP) is refused inside its initial `PREPARING`
 /// transaction.
 pub async fn dispatch_direct(
     state: &Shared,
@@ -314,7 +314,8 @@ pub async fn dispatch_direct(
     if !recovering {
         if snapshot.is_null()
             && effective::is_applied()
-            && let Some(way @ (Way::Mention | Way::Mcp)) = opts.way
+            && let Some(way) = opts.way
+            && way.is_direct()
         {
             #[cfg(test)]
             super::mention::test_hook::fire(state, &format!("dispatch_before_first_write:{session_id}")).await;

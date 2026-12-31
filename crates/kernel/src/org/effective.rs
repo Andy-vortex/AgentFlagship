@@ -457,6 +457,11 @@ impl Way {
         }
     }
 
+    /// Given straight to a member, by the user's own `@` or by MCP `dispatch_worker`: no plan card comes before it.
+    pub fn is_direct(self) -> bool {
+        matches!(self, Way::Mention | Way::Mcp)
+    }
+
     fn read(saved: &Value) -> Way {
         let word = saved.as_str();
         Way::KNOWN.into_iter().find(|way| word.is_some() && way.as_str() == word).unwrap_or(Way::Unknown)

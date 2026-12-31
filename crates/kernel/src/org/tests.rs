@@ -754,13 +754,16 @@ fn sources(dir: &Path, found: &mut Vec<(String, String)>) {
 // that "not enforced" still changes nothing.
 #[test]
 fn nothing_else_reads_the_organization_yet() {
-    const READERS: [&str; 35] = [
+    const READERS: [&str; 38] = [
         "db.rs",
         "mcp/limits_tests.rs",
-        "mcp/tools.rs",                 // R3b: how a task came to its member; R9: P15
-        "orchestrator/approve.rs",      // R3b
-        "orchestrator/batch_review.rs", // R6: P1, P2 and G2 before the review and before the merge
-        "orchestrator/dispatch.rs",     // R3b
+        "mcp/tools.rs",                              // R3b: how a task came to its member; R9: P15
+        "orchestrator/acck16b_tests.rs",             // K16: a direct dispatch whose first save fails or is refused, and what is undone
+        "orchestrator/acck16d_tests.rs",             // K16: the same while nothing is enforced, and when the organization cannot be read
+        "orchestrator/approve.rs",                   // R3b
+        "orchestrator/batch_review.rs",              // R6: P1, P2 and G2 before the review and before the merge
+        "orchestrator/direct_late_refusal_tests.rs", // K16: positions that narrow between the first check and the first save
+        "orchestrator/dispatch.rs",                  // R3b
         "orchestrator/entry_limits_tests.rs",
         "orchestrator/given.rs", // R5b: a member named with `@` or by the supervisor's tool, before anything is touched
         "orchestrator/limits_flow_tests.rs",
