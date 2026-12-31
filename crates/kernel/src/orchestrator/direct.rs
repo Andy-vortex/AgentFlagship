@@ -429,7 +429,7 @@ pub(crate) async fn run_cli(
         spec.stdin = stdin;
         async move { process::spawn_async(spec).await.map(|running| (running, stdout_rx, stderr_rx)) }
     };
-    let _direct_cli_guard = crate::local::killed_locks::hold_direct_cli(std::path::Path::new(cwd));
+    let _direct_cli_guard = crate::local::killed_locks::hold_direct_cli(std::path::Path::new(cwd)).await;
     let mut started = start(args, false).await;
     let mut input = None;
     if let (Err(err), Some(long)) = (&started, &usage.by_stdin)
