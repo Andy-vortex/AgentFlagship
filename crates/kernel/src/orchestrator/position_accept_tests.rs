@@ -19,6 +19,7 @@ use crate::worktree::Worktrees;
 const MEMBERS: [&str; 5] = ["claude", "codex", "opencode", "codebuddy", "gemini"];
 pub(super) const LIMIT: Duration = Duration::from_secs(90);
 const SPOIL: &str = "UPDATE org_positions SET grants_json = json_object('was', json(grants_json));";
+const UNSPOIL: &str = "UPDATE org_positions SET grants_json = json_extract(grants_json, '$.was');";
 
 pub(super) struct Env {
     pub(super) f: Fixture,
@@ -228,7 +229,9 @@ async fn q2_merge_checked_refuses_when_check_errors_or_org_unreadable() {
     integ.close(false).await.unwrap();
     db.close();
 
-    // Part 2: full run where org becomes unreadable right at PUBLISHING before merge.
+    // Part 2: full run where org becomes unreadable right at PUBLISHING (caught by the post-PUBLISHING re-check
+    // before the merge lock). Outcome: BLOCKED + INSUFFICIENT_EVIDENCE, branch untouched, candidate kept,
+    // wording reports inability to read/verify (not "已撤销" / "不允许"), not shown in recovery even after repair.
     let mut e = Env::new().await;
     e.organize(true, &[("codex", json!({})), ("opencode", json!({}))]).await;
     e.add_plan(two_tasks(true)).await;
@@ -246,10 +249,73 @@ async fn q2_merge_checked_refuses_when_check_errors_or_org_unreadable() {
     e.approve_plan().await;
     let run = e.wait_phase(&["INTERRUPTED", "BLOCKED", "REVIEWED", "PUBLISHED"]).await;
     e.sql("DROP TRIGGER spoil_before_merge_ins; DROP TRIGGER spoil_before_merge_upd;").await;
-    assert_eq!(git(&e.f.workspace, &["rev-parse", "HEAD"]), head, "user branch must not move when org unreadable before merge");
+    assert_eq!(git(&e.f.workspace, &["rev-parse", "HEAD"]), head, "user branch must not move when org unreadable at PUBLISHING");
+    assert_eq!(run["phase"], "BLOCKED", "{run}");
+    assert_eq!(run["blockReason"], super::still_allowed::UNREADABLE, "{run}");
+    assert_eq!(run["publishIntent"], "", "{run}");
+    assert!(Path::new(run["candidatePath"].as_str().unwrap_or_default()).is_dir(), "candidate must stay intact: {run}");
+    let summary = run["summary"].as_str().unwrap_or_default();
+    assert!(summary.contains("读不出来") || summary.contains("没能核对"), "must tell the user org could not be read/verified: {summary}");
+    assert!(!summary.contains("已撤销") && !summary.contains("不允许"), "must not misreport as revoked/disallowed: {summary}");
+    // What the user can do next in this outcome: passed run in BLOCKED does not enter recovery list,
+    // even after org is repaired (cannot click publish from recovery without re-running).
+    assert!(!recovery::visible(&e.state, &run), "BLOCKED passed run does not enter recovery: {run}");
+    let blocked_preview = e.preview(&run).await;
+    assert!(
+        !has(&blocked_preview, "publish") && !has(&blocked_preview, "resume"),
+        "no publish/resume for BLOCKED passed run: {blocked_preview}"
+    );
+    e.sql(UNSPOIL).await;
+    assert!(!recovery::visible(&e.state, &run), "repairing org does not put BLOCKED passed run into recovery");
+    let repaired_blocked = e.preview(&run).await;
+    assert!(
+        !has(&repaired_blocked, "publish") && !has(&repaired_blocked, "resume"),
+        "still no publish/resume after org repair: {repaired_blocked}"
+    );
+    e.f.shutdown_current().await;
+}
+
+// Q2 (Part 3): org becomes unreadable AFTER both `leave.refused` re-checks pass and right BEFORE
+// the under-lock `position_limits::before_merge` check inside `merge_in_checked`.
+// Pins the old outcome (INTERRUPTED + ORG_SCOPE_REFUSED, branch untouched, enters recovery, and once
+// org is repaired the user can click publish directly without re-running any worker).
+#[tokio::test(flavor = "multi_thread")]
+async fn q2_merge_in_checked_scope_refuses_when_org_unreadable_after_rechecks() {
+    let mut e = Env::new().await;
+    e.organize(true, &[("codex", json!({})), ("opencode", json!({}))]).await;
+    e.add_plan(two_tasks(true)).await;
+    e.write_script(&[("a1", &["a1.txt"], 0), ("b1", &["b1.txt"], 0)], "PASS");
+    let head = git(&e.f.workspace, &["rev-parse", "HEAD"]);
+    let ws_key = e.f.workspace.to_string_lossy().into_owned();
+    super::still_allowed::hook::before_scope(&ws_key, "run_p1", |conn| {
+        conn.execute_batch(SPOIL).unwrap();
+    });
+    e.approve_plan().await;
+    let run = e.wait_phase(&["INTERRUPTED", "BLOCKED", "REVIEWED", "PUBLISHED"]).await;
+    assert_eq!(git(&e.f.workspace, &["rev-parse", "HEAD"]), head, "user branch must not move on under-lock scope check error");
     assert_eq!(run["phase"], "INTERRUPTED", "{run}");
     assert_eq!(run["blockReason"], position_limits::SCOPE_REFUSED, "{run}");
     assert_eq!(run["publishIntent"], "", "{run}");
+    assert!(Path::new(run["candidatePath"].as_str().unwrap_or_default()).is_dir(), "candidate must stay intact: {run}");
+    let calls_before_publish = e.worker_calls().len();
+
+    // What the user can do next: enters recovery with ["end", "publish"] (user's own click overrides position limits);
+    // after repairing org, publish stays offered and confirm("publish") merges directly without re-running workers.
+    assert!(recovery::visible(&e.state, &run), "INTERRUPTED+ORG_SCOPE_REFUSED must enter recovery: {run}");
+    let broken_preview = e.preview(&run).await;
+    assert_eq!(broken_preview["actions"], json!(["end", "publish"]), "must offer end and publish while org is broken: {broken_preview}");
+
+    // Repair org -> preview offers ["end", "publish"] and confirm("publish") merges without re-running workers!
+    e.sql(UNSPOIL).await;
+    let repaired = e.preview(&run).await;
+    assert_eq!(repaired["actions"], json!(["end", "publish"]), "repaired preview must offer end and publish: {repaired}");
+    let pub_req = json!({"action": "publish", "revision": repaired["revision"], "expectedSha": repaired["expectedSha"],
+        "idempotencyKey": "k-q2-pub-after-repair"});
+    recovery_ops::confirm(&e.state, &e.f.session_id, "run_p1", &pub_req).await.unwrap();
+    let published = e.run().await;
+    assert_eq!(published["phase"], "PUBLISHED", "{published}");
+    assert_eq!(git(&e.f.workspace, &["rev-parse", "HEAD"]), run["candidateSha"].as_str().unwrap(), "HEAD must advance to candidate");
+    assert_eq!(e.worker_calls().len(), calls_before_publish, "publishing after repair must not re-run any worker");
     e.f.shutdown_current().await;
 }
 

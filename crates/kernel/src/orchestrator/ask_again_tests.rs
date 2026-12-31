@@ -466,3 +466,71 @@ async fn half_written_and_unreadable_policy_pauses_without_rollback_or_false_rev
     assert_eq!(f.run(RUN).await.unwrap()["phase"], "ENDED");
     f.finished().await;
 }
+
+// R6B2Q item 3: classification of unreadable vs revoked policy comes from `PolicyError` enum,
+// never from guessing substrings like "读不出来".
+#[tokio::test(flavor = "multi_thread")]
+async fn policy_error_classifies_by_type_not_message_wording() {
+    use super::recovery::{PolicyError, check_policy, paused_half_for_policy};
+
+    // Reworded unreadable message without "读不出来" still produces unreadable wording.
+    let unread_msg = paused_half_for_policy(&PolicyError::Unreadable("数据库临时打不开".into()));
+    assert!(unread_msg.contains("没能核对") && unread_msg.contains("没有自动恢复") && !unread_msg.contains("已撤销"), "{unread_msg}");
+    // Revoked message deliberately containing "读不出来" still produces revoked wording.
+    let revoked_msg = paused_half_for_policy(&PolicyError::Revoked("故意含读不出来四字的撤销说明".into()));
+    assert!(
+        !revoked_msg.contains("没能核对") && !revoked_msg.contains("没有自动恢复") && revoked_msg.contains(BTN_PUBLISH),
+        "{revoked_msg}"
+    );
+
+    // End-to-end check_policy returns Unreadable vs Revoked enum variants accurately.
+    let f = Fixture::new("r6b2q-policy-enum").await;
+    let run = f.delivered(three).await;
+    f.change(f.checks(json!([]))).await;
+    let r1 = run.clone();
+    let err_revoked = f.state.db.call(move |conn| Ok(check_policy(conn, &r1))).await.unwrap().unwrap_err();
+    assert!(matches!(err_revoked, PolicyError::Revoked(_)), "{err_revoked:?}");
+
+    f.change(Box::new(damaged)).await;
+    let r2 = run.clone();
+    let err_unreadable = f.state.db.call(move |conn| Ok(check_policy(conn, &r2))).await.unwrap().unwrap_err();
+    assert!(matches!(err_unreadable, PolicyError::Unreadable(_)), "{err_unreadable:?}");
+    f.finished().await;
+}
+
+// R6B2Q item 4: `assert_policy_of_landed` shares `publish::in_the_folder` with `publish::land`
+// so a written run whose `writeBack.undo` is non-null (`writing` / `undone`) is no longer treated
+// as "in the folder" and still asks policy in `verify_landed` and `recovery_ops::settle`.
+#[tokio::test(flavor = "multi_thread")]
+async fn undone_or_undoing_write_back_still_asks_policy_in_verify_and_settle() {
+    let f = Fixture::new("r6b2q-undone-policy").await;
+    f.delivered(three).await;
+    f.click("publish").await.unwrap_or_else(|e| panic!("{}", e.message));
+    // Revoke grants after write-back succeeded.
+    f.change(f.checks(json!([]))).await;
+
+    let base = f.run(RUN).await.unwrap();
+    assert_eq!(base["writeBack"]["state"], "written");
+    assert!(base["writeBack"]["undo"].is_null());
+
+    // 1. Written and undo == null: still in the folder -> verify_landed does not ask policy.
+    assert!(super::recovery::verify_landed(&f.state, &base).await.is_ok(), "landed run with null undo must skip policy");
+
+    // 2. Written + undo.state == "writing" or "undone": no longer in the folder -> both verify_landed
+    //    and recovery_ops::settle must ask policy and refuse while grants are revoked.
+    for undo_state in ["writing", "undone"] {
+        let mut modified = base.clone();
+        modified["phase"] = json!("REVIEWED");
+        modified["settled"] = json!(false);
+        modified["writeBack"]["undo"] = json!({"id": "un-test0001", "state": undo_state});
+        let m = modified.clone();
+        f.state.db.call(move |conn| super::runs::save_run(conn, RUN, &m)).await.unwrap();
+        let stored = f.run(RUN).await.unwrap();
+
+        let v_err = super::recovery::verify_landed(&f.state, &stored).await.unwrap_err();
+        assert!(v_err.contains("已撤销"), "undo.state={undo_state} must fail verify_landed when revoked: {v_err}");
+        let settled = super::recovery_ops::settle(&f.state, &stored, "should not settle").await;
+        assert!(!settled, "undo.state={undo_state} must not settle when grants are revoked");
+    }
+    f.finished().await;
+}

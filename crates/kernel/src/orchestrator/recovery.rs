@@ -176,17 +176,47 @@ pub fn approved(conn: &Connection, run: &Value) -> ApiResult<Result<Approved, St
     Ok(tasks.map(|tasks| (tasks, attachments)).map_err(String::from))
 }
 
+/// Why the run's saved policy/grants could not be confirmed: distinguishes an unreadable database/JSON
+/// from revoked grants or changed routing without inspecting message text.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum PolicyError {
+    Unreadable(String),
+    Revoked(String),
+}
+
+impl PolicyError {
+    pub(crate) fn message(&self) -> &str {
+        match self {
+            PolicyError::Unreadable(m) | PolicyError::Revoked(m) => m,
+        }
+    }
+}
+
+/// Truthful `writeBack.message` for a half-written local run when [`check_policy`] failed.
+pub(crate) fn paused_half_for_policy(err: &PolicyError) -> String {
+    match err {
+        PolicyError::Unreadable(why) => publish::paused_half(why, true),
+        PolicyError::Revoked(why) => publish::paused_half(&format!("{why}。"), false),
+    }
+}
+
+/// `assertPolicy`: grants the approval relied on must still stand, and the routing must be the same.
+pub(crate) fn check_policy(conn: &Connection, run: &Value) -> Result<(), PolicyError> {
+    let current = super::store::read_policy_whole(conn).map_err(|e| PolicyError::Unreadable(e.message))?;
+    policy_stands(run, &current).map_err(PolicyError::Revoked)
+}
+
 /// `assertPolicy`: grants the approval relied on must still stand, and the routing must be the same.
 pub fn assert_policy(conn: &Connection, run: &Value) -> Result<(), String> {
-    let current = super::store::read_policy_whole(conn).map_err(|e| e.message)?;
-    policy_stands(run, &current)
+    check_policy(conn, run).map_err(|e| e.message().to_string())
 }
 
 /// [`assert_policy`] for the recording of a result that is there. One that is in the user's own folder is not
 /// asked about: they had agreed to it when it was begun, and a grant taken back since takes no file back. Asked,
-/// it could never be told as written.
+/// it could never be told as written. Uses the same `publish::in_the_folder` check as `local::publish::land`
+/// (which requires `writeBack.undo` to be null).
 pub fn assert_policy_of_landed(conn: &Connection, run: &Value) -> Result<(), String> {
-    if run["targetKind"] == LOCAL_FOLDER && run["writeBack"]["state"] == "written" { Ok(()) } else { assert_policy(conn, run) }
+    if publish::in_the_folder(run, |_| false) { Ok(()) } else { assert_policy(conn, run) }
 }
 
 /// [`assert_policy`] against `current`.
@@ -253,7 +283,7 @@ pub struct Inspection {
 /// What `inspect` reads from the database before it touches Git.
 struct Facts {
     approved: Result<Vec<Value>, String>,
-    policy: Result<(), String>,
+    policy: Result<(), PolicyError>,
     threads: HashMap<String, Value>,
     /// The base parts of the write-back digest for a local folder run.
     write_back_parts: Option<[Value; 3]>,
@@ -281,7 +311,7 @@ async fn facts(state: &Shared, run: &Value) -> ApiResult<Facts> {
             let write_back_parts = if run["targetKind"] == LOCAL_FOLDER { Some(super::shown::write_back_parts(conn, &run)?) } else { None };
             Ok(Facts {
                 approved: assert_approved(conn, &run).map(|(t, _)| t),
-                policy: assert_policy(conn, &run),
+                policy: check_policy(conn, &run),
                 threads,
                 write_back_parts,
                 crew,
@@ -557,7 +587,7 @@ pub(super) async fn inspect_with(state: &Shared, run: &Value, agents: &[Value], 
             {
                 return Err(left_by_a_merge(run, &base).await.unwrap_or(why));
             }
-            facts.policy.clone()?;
+            facts.policy.clone().map_err(|e| e.message().to_string())?;
             if head != base.original_sha {
                 let candidate = s(run, "candidateSha");
                 let reviewed = has_review(run) && run["review"]["sha"] == candidate && !candidate.is_empty();
@@ -1085,12 +1115,10 @@ pub(super) async fn inspect_with(state: &Shared, run: &Value, agents: &[Value], 
             // replace the stale writeBack.message so it never tells the user to click an unavailable button.
             if local
                 && publish::is_half(run)
-                && facts.policy.is_err()
+                && let Err(ref policy_err) = facts.policy
                 && let Some(wb) = preview.get_mut("writeBack").and_then(Value::as_object_mut)
             {
-                let unreadable = message.contains("读不出来");
-                let why = if unreadable { message.clone() } else { format!("{message}。") };
-                wb.insert("message".into(), json!(publish::paused_half(&why, unreadable)));
+                wb.insert("message".into(), json!(paused_half_for_policy(policy_err)));
             }
             for row in rows.iter_mut().filter(|r| r["status"] != "reuse") {
                 set(row, "blocked", "等待核对");

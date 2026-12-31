@@ -1058,14 +1058,8 @@ pub(super) fn unfinished_away(id: &str, left: &[String], given_up: bool) -> Valu
     record
 }
 
-pub(crate) use super::over::paused_half;
+pub(crate) use super::over::{in_the_folder, paused_half};
 pub use super::over::{is_half, not_allowed, not_begun};
-
-/// Whether the result of `run` is in the user's folder already, and only the copy has to follow.
-fn in_the_folder(place: &Place, run: &Value) -> bool {
-    let earlier = &run["writeBack"];
-    earlier["undo"].is_null() && (earlier["state"] == "written" || place.carried_out(text(earlier, "id")).is_some())
-}
 
 /// Adds what the user did meanwhile to what is said of a write-back that is in the folder, and what
 /// earlier tries left to them. A file it wrote has the member's content now.
@@ -1214,7 +1208,7 @@ pub async fn land(
     };
     #[cfg(test)]
     crate::orchestrator::still_allowed::hook::fire(state, text(run, "workspaceKey"), text(run, "runId")).await;
-    let there = Place::new(&state.data_dir, hold.project()).is_ok_and(|place| in_the_folder(&place, run));
+    let there = Place::new(&state.data_dir, hold.project()).is_ok_and(|place| in_the_folder(run, |id| place.carried_out(id).is_some()));
     if !there && let Some(refused) = allowed.await {
         return Landing::NotAllowed(refused);
     }

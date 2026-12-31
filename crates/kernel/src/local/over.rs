@@ -335,3 +335,13 @@ pub fn is_half(run: &Value) -> bool {
     let earlier = &run["writeBack"];
     ["writing", "unfinished"].contains(&text(earlier, "state")) && !text(earlier, "id").is_empty()
 }
+
+/// Whether the result of `run` is currently in the user's folder (written and not being undone / undone).
+/// `carried_out` may additionally check whether the journal on disk was carried out in full.
+pub(crate) fn in_the_folder(run: &Value, carried_out: impl FnOnce(&str) -> bool) -> bool {
+    if run["targetKind"] != super::work::LOCAL_FOLDER {
+        return false;
+    }
+    let earlier = &run["writeBack"];
+    earlier["undo"].is_null() && (earlier["state"] == "written" || carried_out(text(earlier, "id")))
+}

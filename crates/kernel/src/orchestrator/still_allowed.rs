@@ -213,6 +213,7 @@ pub(crate) mod hook {
     type Action = Box<dyn FnOnce(&mut Connection) + Send>;
 
     static HOOKS: LazyLock<Mutex<HashMap<String, Action>>> = LazyLock::new(Default::default);
+    static SCOPE_HOOKS: LazyLock<Mutex<HashMap<String, Action>>> = LazyLock::new(Default::default);
 
     pub(crate) fn before_ask(workspace_key: &str, run_id: &str, action: impl FnOnce(&mut Connection) + Send + 'static) {
         let key = format!("{workspace_key}::{run_id}");
@@ -222,6 +223,27 @@ pub(crate) mod hook {
     pub(crate) async fn fire(state: &Shared, workspace_key: &str, run_id: &str) -> bool {
         let key = format!("{workspace_key}::{run_id}");
         let action = HOOKS.lock().unwrap_or_else(|p| p.into_inner()).remove(&key);
+        let Some(action) = action else { return false };
+        let _ = state
+            .db
+            .call(move |conn| {
+                action(conn);
+                Ok(())
+            })
+            .await;
+        true
+    }
+
+    /// Fires after both `leave.refused` re-checks have passed and right before the under-lock
+    /// `position_limits::before_merge` check runs inside `merge_in_checked`.
+    pub(crate) fn before_scope(workspace_key: &str, run_id: &str, action: impl FnOnce(&mut Connection) + Send + 'static) {
+        let key = format!("{workspace_key}::{run_id}");
+        SCOPE_HOOKS.lock().unwrap_or_else(|p| p.into_inner()).insert(key, Box::new(action));
+    }
+
+    pub(crate) async fn fire_scope(state: &Shared, workspace_key: &str, run_id: &str) -> bool {
+        let key = format!("{workspace_key}::{run_id}");
+        let action = SCOPE_HOOKS.lock().unwrap_or_else(|p| p.into_inner()).remove(&key);
         let Some(action) = action else { return false };
         let _ = state
             .db

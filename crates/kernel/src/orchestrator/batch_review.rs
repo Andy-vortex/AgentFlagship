@@ -67,24 +67,32 @@ pub(super) async fn write_back(state: &Shared, run: &mut Run, integration: &RunI
         Some(begun) => begun.done(landed),
         None => run.stops.stopped(),
     };
+    let aborted = cancelled || run.aborted();
     let (mut phase, mut record) = match landing {
         // Same pre-landing position scope gate as Git auto-merge (`merge`): stop at INTERRUPTED and let the user decide in recovery.
         Landing::NotAllowed(refused) if refused.reason == position_limits::SCOPE_REFUSED => {
-            blocked(run, refused.reason);
-            if cancelled {
-                run.cancelled = true;
+            if aborted {
+                if cancelled {
+                    run.cancelled = true;
+                }
                 return ("INTERRUPTED", format!("本轮已取消，未写回你的文件夹。{}", refused.why));
             }
+            blocked(run, refused.reason);
             return ("INTERRUPTED", format!("写回前又核对了一次职位写入范围，候选已保留，未写回你的文件夹。{}", refused.why));
         }
         // Such a run began just now and has no write-back of its own yet: nothing of it is in the folder, and
         // there is no record to keep.
-        Landing::NotAllowed(refused) if !cancelled => {
+        Landing::NotAllowed(refused) if !aborted => {
             let told = publish::not_allowed(&stored, &refused.why);
             blocked(run, refused.reason);
             return ("BLOCKED", format!("主控验收通过，候选已保留。{}", s(&told, "message")));
         }
-        Landing::NotAllowed(refused) => ("BLOCKED", publish::not_allowed(&stored, refused.why)),
+        Landing::NotAllowed(_) => {
+            if cancelled {
+                run.cancelled = true;
+            }
+            return ("INTERRUPTED", "本轮已取消，未写回你的文件夹。".into());
+        }
         Landing::Done(record) => ("PUBLISHED", record),
         Landing::Waiting(record) if record["state"] == "stopped" => ("INTERRUPTED", record),
         Landing::Waiting(record) => ("REVIEWED", record),
@@ -157,8 +165,13 @@ pub(super) async fn merge(
     {
         return not_allowed(run, landing, refused);
     }
+    let run_ref: &Run = &*run;
     let merge = integration
-        .merge_in_checked(&steps, sha, |candidate_path, answers| position_limits::before_merge(state, run, candidate_path, answers))
+        .merge_in_checked(&steps, sha, |candidate_path, answers| async move {
+            #[cfg(test)]
+            let _ = super::still_allowed::hook::fire_scope(state, &run_ref.workspace_key, &run_ref.run_id).await;
+            position_limits::before_merge(state, run_ref, candidate_path, answers).await
+        })
         .await;
     drop(steps);
     match merge.leaves() {
