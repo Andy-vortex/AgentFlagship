@@ -1095,3 +1095,6 @@ async fn record_use_returns_own_receipt_id_despite_concurrent_foreign_receipt() 
     );
     env.end().await;
 }
+
+#[path = "acck16d_tests.rs"]
+mod acck16d_tests;
