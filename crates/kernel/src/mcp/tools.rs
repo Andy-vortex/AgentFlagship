@@ -250,6 +250,7 @@ pub(crate) async fn dispatch_worker(state: &Shared, args: &Value, session: &str)
     let task = [task];
     stopping::on_behalf(asked, dispatch::dispatch_direct(state, session, &task, title, opts)).await.map_err(|e| match e {
         dispatch::DispatchError::Refused(refused) => format_refusal(refused),
+        dispatch::DispatchError::TxFailed(failed) => format_refusal(failed),
         dispatch::DispatchError::Other(why) => ApiError::conflict(why, None),
     })?;
     let thread_id = state.orchestrator.registry().run(&run_id).and_then(|(_, ctl)| ctl.thread_ids().into_iter().next());

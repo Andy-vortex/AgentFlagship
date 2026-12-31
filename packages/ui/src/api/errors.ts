@@ -222,6 +222,8 @@ export const ERROR_COPY: Readonly<Record<string, ErrorCopy>> = {
   ORG_NO_WORKERS: { reason: '没有可以接活的成员', withServer: true, hint: '到“设置 → 团队 → 组织架构”里给成员换职位或汇报关系。' },
   ORG_ASSIGNMENT_REFUSED: { reason: '有任务不能派给选定的成员', withServer: true, hint: '换一位成员，或到“设置 → 团队 → 组织架构”里改。' },
   MEMBER_UNAVAILABLE: { reason: '这位成员已不在当前团队中', withServer: true, hint: '换一位成员，或到“设置 → 团队”里查看和管理团队成员。' },
+  DISPATCH_NOT_CHECKED: { hint: '数据库可能正忙，过一会儿再试。' },
+  DISPATCH_NOT_SAVED: { hint: '这次没有派工，稍后再试一次。' },
 
   // Scheduled tasks (packages/shared/src/schedule.ts SCHEDULE_ERROR_CODES).
   INVALID_SCHEDULE: { reason: '定时任务里有内容不符合要求', withServer: true, hint: '改好标出来的那一项再保存。' },

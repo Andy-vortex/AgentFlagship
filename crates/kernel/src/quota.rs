@@ -648,10 +648,24 @@ impl Tracker {
     }
 
     /// Clears `thinking_level` back to unset without touching other fields or scheduling persistence.
-    pub fn clear_thinking_level(&self, agent: &str) {
+    /// When `drop_empty` is true (no record existed before `set_thinking_level`), removes the record
+    /// if it still carries no usage, balance, or probed CLI configuration.
+    pub fn clear_thinking_level(&self, agent: &str, drop_empty: bool) {
         let mut records = self.lock();
         if let Some(rec) = records.get_mut(agent) {
             rec.thinking_level = None;
+            if drop_empty
+                && rec.used_tokens == 0
+                && rec.prompt_tokens == 0
+                && rec.completion_tokens == 0
+                && rec.remaining_percent.is_none()
+                && rec.remaining_tokens.is_none()
+                && rec.remaining_label.is_none()
+                && rec.reset_at.is_none()
+                && rec.configured.is_none()
+            {
+                records.remove(agent);
+            }
         }
     }
 
@@ -1060,8 +1074,21 @@ mod tests {
     fn clear_thinking_level_only_clears_thinking_level_without_persisting() {
         let dir = util::test_dir("quota-clear-thinking");
         let tracker = Tracker::load(&dir);
-        tracker.clear_thinking_level("unknown");
+        tracker.clear_thinking_level("unknown", true);
         assert!(tracker.quota("unknown").is_none());
+
+        // When no record existed before, drop_empty = true removes the empty record.
+        tracker.set_thinking_level("qwen", "high", None);
+        assert!(tracker.quota("qwen").is_some());
+        tracker.clear_thinking_level("qwen", true);
+        assert!(tracker.quota("qwen").is_none(), "empty record created solely for thinkingLevel must be removed");
+
+        // When a record already existed (even with 0 usage), drop_empty = false keeps it.
+        tracker.apply_cli_probe(vec![("codex", "o3".into(), 200_000)]);
+        tracker.set_thinking_level("codex", "high", None);
+        tracker.clear_thinking_level("codex", false);
+        let codex = tracker.quota("codex").expect("prior 0-usage record must not be deleted");
+        assert!(codex.get("thinkingLevel").is_none());
 
         let est = tracker.record_prompt("gemini", "hello", Some("gemini-2.5-pro"));
         assert!(est > 0);
@@ -1069,7 +1096,7 @@ mod tests {
         let before = tracker.quota("gemini").unwrap();
         assert_eq!(before["thinkingLevel"], json!("high"));
 
-        tracker.clear_thinking_level("gemini");
+        tracker.clear_thinking_level("gemini", false);
         let after = tracker.quota("gemini").unwrap();
         assert!(after.get("thinkingLevel").is_none(), "thinkingLevel must be cleared: {after}");
         assert_eq!(after["modelId"], before["modelId"]);

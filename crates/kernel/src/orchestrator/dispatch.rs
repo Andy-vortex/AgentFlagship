@@ -72,20 +72,64 @@ fn sort_tasks(tasks: &[Value]) -> Vec<Value> {
 /// A run cannot be gone on with while the end of it is still being put in order.
 const WRAPS_UP: &str = "这一轮还在收尾，请过一会儿再点一次";
 
-/// Structured outcome when a direct dispatch (`Way::Mention` / `Way::Mcp`) is refused inside the
-/// SQLite transaction that writes the run's first `PREPARING` record.
+/// 409 when a direct dispatch under enforced positions could not begin its check-and-save transaction.
+pub const NOT_CHECKED_CODE: &str = "DISPATCH_NOT_CHECKED";
+/// 409 when a direct dispatch under enforced positions could not save or commit its initial record.
+pub const NOT_SAVED_CODE: &str = "DISPATCH_NOT_SAVED";
+
+/// Structured outcome when a direct dispatch (`Way::Mention` / `Way::Mcp`) is refused or fails
+/// inside the SQLite transaction that writes the run's first `PREPARING` record.
 pub enum DispatchError {
     Refused(crate::error::ApiError),
+    TxFailed(crate::error::ApiError),
     Other(String),
 }
 
 impl DispatchError {
     fn into_message(self) -> String {
         match self {
-            Self::Refused(e) => e.message,
+            Self::Refused(e) | Self::TxFailed(e) => e.message,
             Self::Other(s) => s,
         }
     }
+}
+
+enum TxStage {
+    Begin { busy: bool },
+    Save,
+    Commit,
+}
+
+enum TxOutcome {
+    Saved,
+    UnenforcedWriteFailed(crate::error::ApiError),
+    Refused(crate::error::ApiError),
+    TxFailed(TxStage, String),
+}
+
+fn is_busy_sqlite(error: &rusqlite::Error) -> bool {
+    use rusqlite::ErrorCode::*;
+    matches!(
+        error.sqlite_error_code(),
+        Some(DatabaseBusy | DatabaseLocked | OperationInterrupted | OutOfMemory | FileLockingProtocolFailed)
+    )
+}
+
+fn tx_failed_error(stage: TxStage, run_id: &str, detail: &str) -> crate::error::ApiError {
+    let (step, message, code) = match stage {
+        TxStage::Begin { busy: true } => {
+            ("直接派工未能开启核对与保存事务", "数据库正忙，没能核对职位并开始这次派工，没有派工，请过一会儿再试一次。", NOT_CHECKED_CODE)
+        }
+        TxStage::Begin { busy: false } => (
+            "直接派工未能开启核对与保存事务",
+            "数据库暂时无法写入，没能核对职位并开始这次派工，没有派工，请稍后再试一次。",
+            NOT_CHECKED_CODE,
+        ),
+        TxStage::Save => ("直接派工未能保存初始记录", "没能保存这次派工记录，没有派工，可以再试一次。", NOT_SAVED_CODE),
+        TxStage::Commit => ("直接派工未能提交初始记录", "派工记录没能提交成功，没有派工，可以再试一次。", NOT_SAVED_CODE),
+    };
+    logging::error("RUN", step, json!({"runId": run_id, "error": detail}));
+    crate::error::ApiError::conflict(message, Some(code))
 }
 
 impl From<String> for DispatchError {
@@ -280,24 +324,72 @@ pub async fn dispatch_direct(
                 sorted.clone(),
                 opts.locked.clone(),
             );
-            let checked = state
+            #[cfg(test)]
+            let sid_tx = session_id.to_string();
+            let outcome = state
                 .db
                 .call(move |conn: &mut Connection| {
-                    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-                    for task in &tasks_tx {
-                        let tid = task["id"].as_str().unwrap_or_default();
-                        let member = locks_tx.get(tid).and_then(Value::as_str).or_else(|| task["agentId"].as_str()).unwrap_or_default();
-                        super::given::check(&st, &tx, &sup, member, task, way)?;
+                    let begin_err = match conn.transaction_with_behavior(TransactionBehavior::Immediate) {
+                        Ok(tx) => {
+                            let mut enforced = false;
+                            for task in &tasks_tx {
+                                let tid = task["id"].as_str().unwrap_or_default();
+                                let member =
+                                    locks_tx.get(tid).and_then(Value::as_str).or_else(|| task["agentId"].as_str()).unwrap_or_default();
+                                match super::given::check_enforced(&st, &tx, &sup, member, task, way) {
+                                    Ok(in_force) => enforced |= in_force,
+                                    Err(refused) => return Ok(TxOutcome::Refused(refused)),
+                                }
+                            }
+                            #[cfg(test)]
+                            super::mention::test_hook::fire_sync(&format!("dispatch_before_save_run:{sid_tx}"));
+                            if let Err(err) = runs::save_run(&tx, &id, &snap) {
+                                return Ok(if enforced {
+                                    TxOutcome::TxFailed(TxStage::Save, err.message)
+                                } else {
+                                    TxOutcome::UnenforcedWriteFailed(err)
+                                });
+                            }
+                            if let Err(err) = tx.commit() {
+                                return Ok(if enforced {
+                                    TxOutcome::TxFailed(TxStage::Commit, err.to_string())
+                                } else {
+                                    TxOutcome::UnenforcedWriteFailed(err.into())
+                                });
+                            }
+                            return Ok(TxOutcome::Saved);
+                        }
+                        Err(begin_err) => begin_err,
+                    };
+                    match effective::Applied::now(conn) {
+                        Ok(org) if !org.in_force() => Ok(TxOutcome::UnenforcedWriteFailed(begin_err.into())),
+                        Ok(_) => Ok(TxOutcome::TxFailed(TxStage::Begin { busy: is_busy_sqlite(&begin_err) }, begin_err.to_string())),
+                        Err(org_err) => Ok(TxOutcome::Refused(org_err)),
                     }
-                    runs::save_run(&tx, &id, &snap)?;
-                    tx.commit()?;
-                    Ok(())
                 })
                 .await;
-            if let Err(refused) = checked {
-                ctl.reported();
-                registry.remove(&opts.run_id);
-                return Err(DispatchError::Refused(refused));
+            match outcome {
+                Ok(TxOutcome::Saved) => {}
+                Ok(TxOutcome::UnenforcedWriteFailed(err)) => {
+                    if !super::exit_confirm::is_shutdown_abandoned(state) {
+                        logging::error("REVIEW", "状态写入失败", json!({"error": err.message}));
+                    }
+                }
+                Ok(TxOutcome::Refused(refused)) => {
+                    ctl.reported();
+                    registry.remove(&opts.run_id);
+                    return Err(DispatchError::Refused(refused));
+                }
+                Ok(TxOutcome::TxFailed(stage, detail)) => {
+                    ctl.reported();
+                    registry.remove(&opts.run_id);
+                    return Err(DispatchError::TxFailed(tx_failed_error(stage, &opts.run_id, &detail)));
+                }
+                Err(unavailable) => {
+                    ctl.reported();
+                    registry.remove(&opts.run_id);
+                    return Err(DispatchError::Refused(unavailable));
+                }
             }
         } else {
             persist_logged(state, &run, "PREPARING").await;

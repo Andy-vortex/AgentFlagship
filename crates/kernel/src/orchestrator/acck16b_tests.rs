@@ -67,23 +67,37 @@ async fn plugin_state(env: &Env) -> Value {
         .unwrap()
 }
 
+static BUSY_RELEASE: std::sync::Mutex<Option<(std_mpsc::Sender<()>, std_mpsc::Receiver<()>)>> = std::sync::Mutex::new(None);
+
+/// SQLite busy handler for tests: on the first busy hit, synchronously asks the external lock
+/// holder to ROLLBACK and waits until it confirms release, then returns `false` so ONLY that
+/// first `BEGIN IMMEDIATE` fails with `SQLITE_BUSY` while all subsequent writes succeed cleanly.
+fn release_lock_and_fail_once(_tries: i32) -> bool {
+    if let Some((release_tx, done_rx)) = BUSY_RELEASE.lock().unwrap().take() {
+        let _ = release_tx.send(());
+        let _ = done_rx.recv();
+        return false;
+    }
+    true
+}
+
 // =================================================================================================
-// Q1: Non-refusal SQLite failures inside the initial PREPARING transaction (甲 / 丙 attack)
+// Q1 (K16D): Non-refusal SQLite failures inside the initial PREPARING transaction (甲 / 丙)
 // =================================================================================================
 
 #[tokio::test(flavor = "multi_thread")]
-async fn q1a_transient_begin_immediate_busy_must_not_abort_or_blame_org() {
-    // Baseline 1c86586d used `persist_logged(state, &run, "PREPARING")`: a momentary SQLITE_BUSY
-    // on the first PREPARING write only logged an error and continued dispatching once the lock
-    // cleared. Under k16b, `enforced = false` STILL enters the `BEGIN IMMEDIATE` transaction and
-    // turns SQLITE_BUSY into `DispatchError::Refused(INTERNAL_ERROR)` -> aborts dispatch and writes
-    // a fake `SYSTEM_EVENT("组织架构", "内核内部错误")`.
-    let env = Env::new("acck16b-q1a-mention").await;
+async fn begin_immediate_busy_unenforced_matches_baseline_and_enforced_aborts_honestly() {
+    // --- (A1) enforced = false, transient busy on first PREPARING write ---
+    // Baseline 1c86586d used `persist_logged`: logs error and continues to create_thread.
+    let mut env = Env::new("k16d-q1a-unenforced-transient").await;
     test_org::save(&env.state, draft_json(false, &[("gemini", json!({}))], plain_rules())).await;
+    env.clear_audit().await;
+    let _ = env.drain_events_for("gemini");
     let db_path = env._data.join("history.db");
 
     let (ready_tx, ready_rx) = std_mpsc::channel::<()>();
     let (release_tx, release_rx) = std_mpsc::channel::<()>();
+    let (done_tx, done_rx) = std_mpsc::channel::<()>();
     let holder = Arc::new(std::sync::Mutex::new(None::<std::thread::JoinHandle<()>>));
     let holder_slot = holder.clone();
     let release_tx_end = release_tx.clone();
@@ -95,42 +109,238 @@ async fn q1a_transient_begin_immediate_busy_must_not_abort_or_blame_org() {
             let _ = ready_tx.send(());
             let _ = release_rx.recv();
             let _ = conn.execute_batch("ROLLBACK;");
+            let _ = done_tx.send(());
         });
         *holder_slot.lock().unwrap() = Some(handle);
         ready_rx.recv().unwrap();
-        // Force immediate SQLITE_BUSY on BEGIN IMMEDIATE, then release the external lock right
-        // after so subsequent writes (like create_thread in baseline) would succeed.
+        *BUSY_RELEASE.lock().unwrap() = Some((release_tx, done_rx));
+        st.db.call(|conn| Ok(conn.busy_handler(Some(release_lock_and_fail_once))?)).await.unwrap();
+    });
+
+    env.mention("gemini").await.expect("enforced=false transient BEGIN IMMEDIATE busy must continue like baseline");
+    let _ = release_tx_end.send(());
+    if let Some(h) = holder.lock().unwrap().take() {
+        h.join().unwrap();
+    }
+    let expected_db = [
+        "DB:SESSION:EXECUTING:10.0",
+        "DB:SKILL_USE",
+        "DB:THREAD:PENDING",
+        "DB:RUN:PREPARING",
+        "DB:SESSION:EXECUTING:0.0",
+        "DB:RUN:PREPARING",
+        "DB:RUN:RUNNING",
+    ];
+    let db_log = env.audit_log().await;
+    assert!(db_log.len() >= expected_db.len(), "db_log={db_log:?}");
+    assert_eq!(&db_log[..expected_db.len()], &expected_db[..]);
+    let expected_events =
+        ["AGENTS_UPDATED(gemini:high)", "SESSION_UPDATED(EXECUTING:10.0)", "THREAD_UPDATED(PENDING)", "SESSION_UPDATED(EXECUTING:0.0)"];
+    let events = env.drain_events_for("gemini");
+    assert!(events.len() >= expected_events.len(), "events={events:?}");
+    assert_eq!(&events[..expected_events.len()], &expected_events[..]);
+    let msgs = env.messages().await;
+    assert!(msgs.iter().all(|m| m["senderName"] != "组织架构"), "no 组织架构 message: {msgs:?}");
+    env.end().await;
+
+    // --- (A2) enforced = false, persistent busy lock -> falls through to baseline create_thread failure ---
+    let env = Env::new("k16d-q1a-unenforced-persistent").await;
+    test_org::save(&env.state, draft_json(false, &[("gemini", json!({}))], plain_rules())).await;
+    let db_path = env._data.join("history.db");
+    let (ready_tx, ready_rx) = std_mpsc::channel::<()>();
+    let (release_tx, release_rx) = std_mpsc::channel::<()>();
+    let holder = Arc::new(std::sync::Mutex::new(None::<std::thread::JoinHandle<()>>));
+    let holder_slot = holder.clone();
+    test_hook::arm(&format!("dispatch_before_first_write:{}", env.session_id), move |st| async move {
+        let handle = std::thread::spawn(move || {
+            let conn = rusqlite::Connection::open(&db_path).unwrap();
+            conn.execute_batch("BEGIN IMMEDIATE;").unwrap();
+            let _ = ready_tx.send(());
+            let _ = release_rx.recv();
+            let _ = conn.execute_batch("ROLLBACK;");
+        });
+        *holder_slot.lock().unwrap() = Some(handle);
+        ready_rx.recv().unwrap();
+        st.db.call(|conn| Ok(conn.busy_timeout(std::time::Duration::from_millis(0))?)).await.unwrap();
+    });
+    let err = env.mention("gemini").await.unwrap_err();
+    let _ = release_tx.send(());
+    if let Some(h) = holder.lock().unwrap().take() {
+        h.join().unwrap();
+    }
+    assert_eq!(err, "保存任务时出错", "persistent busy with enforced=false must hit baseline create_thread error");
+    assert!(env.messages().await.iter().all(|m| m["senderName"] != "组织架构"));
+    env.end().await;
+
+    // --- (B1) enforced = true, @mention BEGIN IMMEDIATE busy -> 丙: abort, undo, honest message ---
+    let env = Env::new("k16d-q1a-enforced-mention").await;
+    test_org::save(&env.state, draft_json(true, &[("gemini", json!({}))], plain_rules())).await;
+    assert!(env.state.quotas.quota("gemini").is_none());
+    let db_path = env._data.join("history.db");
+    let (ready_tx, ready_rx) = std_mpsc::channel::<()>();
+    let (release_tx, release_rx) = std_mpsc::channel::<()>();
+    let (done_tx, done_rx) = std_mpsc::channel::<()>();
+    let holder = Arc::new(std::sync::Mutex::new(None::<std::thread::JoinHandle<()>>));
+    let holder_slot = holder.clone();
+    let release_tx_end = release_tx.clone();
+    test_hook::arm(&format!("dispatch_before_first_write:{}", env.session_id), move |st| async move {
+        let handle = std::thread::spawn(move || {
+            let conn = rusqlite::Connection::open(&db_path).unwrap();
+            conn.execute_batch("BEGIN IMMEDIATE;").unwrap();
+            let _ = ready_tx.send(());
+            let _ = release_rx.recv();
+            let _ = conn.execute_batch("ROLLBACK;");
+            let _ = done_tx.send(());
+        });
+        *holder_slot.lock().unwrap() = Some(handle);
+        ready_rx.recv().unwrap();
+        *BUSY_RELEASE.lock().unwrap() = Some((release_tx, done_rx));
+        st.db.call(|conn| Ok(conn.busy_handler(Some(release_lock_and_fail_once))?)).await.unwrap();
+    });
+    let err = env.mention("gemini").await.unwrap_err();
+    let _ = release_tx_end.send(());
+    if let Some(h) = holder.lock().unwrap().take() {
+        h.join().unwrap();
+    }
+    assert_eq!(err, "数据库正忙，没能核对职位并开始这次派工，没有派工，请过一会儿再试一次。");
+    assert!(!err.contains("内核内部错误") && !err.contains("ORG_ASSIGNMENT_REFUSED"));
+    assert!(env.messages().await.iter().all(|m| m["senderName"] != "组织架构"));
+    assert!(env.state.quotas.quota("gemini").is_none(), "thinking level record must be removed back to unset");
+    env.assert_nothing_left("gemini", &None, 1, "k16d-q1a-enforced-mention").await;
+    env.end().await;
+
+    // --- (B2) enforced = true, MCP BEGIN IMMEDIATE busy -> 丙: DISPATCH_NOT_CHECKED ---
+    let env = Env::new("k16d-q1a-enforced-mcp").await;
+    test_org::save(&env.state, draft_json(true, &[("qwen", json!({}))], plain_rules())).await;
+    let db_path = env._data.join("history.db");
+    let (ready_tx, ready_rx) = std_mpsc::channel::<()>();
+    let (release_tx, release_rx) = std_mpsc::channel::<()>();
+    let holder = Arc::new(std::sync::Mutex::new(None::<std::thread::JoinHandle<()>>));
+    let holder_slot = holder.clone();
+    test_hook::arm(&format!("dispatch_before_first_write:{}", env.session_id), move |st| async move {
+        let handle = std::thread::spawn(move || {
+            let conn = rusqlite::Connection::open(&db_path).unwrap();
+            conn.execute_batch("BEGIN IMMEDIATE;").unwrap();
+            let _ = ready_tx.send(());
+            let _ = release_rx.recv();
+            let _ = conn.execute_batch("ROLLBACK;");
+        });
+        *holder_slot.lock().unwrap() = Some(handle);
+        ready_rx.recv().unwrap();
+        st.db.call(|conn| Ok(conn.busy_timeout(std::time::Duration::from_millis(0))?)).await.unwrap();
+    });
+    let err = env.mcp_dispatch("qwen").await.unwrap_err();
+    let _ = release_tx.send(());
+    if let Some(h) = holder.lock().unwrap().take() {
+        h.join().unwrap();
+    }
+    assert_eq!(err.code, Some(super::super::super::dispatch::NOT_CHECKED_CODE));
+    assert_eq!(err.message, "数据库正忙，没能核对职位并开始这次派工，没有派工，请过一会儿再试一次。（DISPATCH_NOT_CHECKED）");
+    assert!(env.runs().await.is_empty());
+    assert!(env.threads().await.is_empty());
+    assert!(env.state.orchestrator.registry().all().is_empty());
+    env.end().await;
+
+    // --- (C) BEGIN IMMEDIATE fails AND org cannot be read -> NEVER guess "not in force" ---
+    let env = Env::new("k16d-q1a-unreadable-when-begin-fails").await;
+    test_org::save(&env.state, draft_json(true, &[("qwen", json!({}))], plain_rules())).await;
+    let db_path = env._data.join("history.db");
+    let (ready_tx, ready_rx) = std_mpsc::channel::<()>();
+    let (release_tx, release_rx) = std_mpsc::channel::<()>();
+    let holder = Arc::new(std::sync::Mutex::new(None::<std::thread::JoinHandle<()>>));
+    let holder_slot = holder.clone();
+    test_hook::arm(&format!("dispatch_before_first_write:{}", env.session_id), move |st| async move {
+        // Damage org_positions first, then hold an external BEGIN IMMEDIATE lock so both
+        // BEGIN IMMEDIATE and Applied::now fail (unreadable org).
+        test_org::break_org(&st).await;
+        let handle = std::thread::spawn(move || {
+            let conn = rusqlite::Connection::open(&db_path).unwrap();
+            conn.execute_batch("BEGIN IMMEDIATE;").unwrap();
+            let _ = ready_tx.send(());
+            let _ = release_rx.recv();
+            let _ = conn.execute_batch("ROLLBACK;");
+        });
+        *holder_slot.lock().unwrap() = Some(handle);
+        ready_rx.recv().unwrap();
+        st.db.call(|conn| Ok(conn.busy_timeout(std::time::Duration::from_millis(0))?)).await.unwrap();
+    });
+    let err = env.mcp_dispatch("qwen").await.unwrap_err();
+    let _ = release_tx.send(());
+    if let Some(h) = holder.lock().unwrap().take() {
+        h.join().unwrap();
+    }
+    assert_eq!(err.code, Some(crate::org::unreadable::CODE), "unreadable org must never be guessed as unenforced: {err:?}");
+    assert!(env.runs().await.is_empty());
+    assert!(env.threads().await.is_empty());
+    assert!(env.state.orchestrator.registry().all().is_empty());
+    env.end().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn save_run_failure_unenforced_matches_baseline_and_enforced_aborts_honestly() {
+    // --- (A1) enforced = false, first PREPARING save_run fails (threadIds = []) -> continues like baseline ---
+    let mut env = Env::new("k16d-q1b-unenforced-transient").await;
+    test_org::save(&env.state, draft_json(false, &[("gemini", json!({}))], plain_rules())).await;
+    env.clear_audit().await;
+    let _ = env.drain_events_for("gemini");
+    test_hook::arm(&format!("dispatch_before_first_write:{}", env.session_id), move |st| async move {
         st.db
-            .call(move |conn| {
-                conn.busy_timeout(std::time::Duration::from_millis(0))?;
+            .call(|conn| {
+                conn.execute_batch(
+                    "CREATE TRIGGER fail_first_preparing BEFORE INSERT ON app_settings
+                     WHEN NEW.key LIKE 'orchestration_run:%' AND json_array_length(NEW.value_json, '$.threadIds') = 0
+                     BEGIN SELECT RAISE(ABORT, 'injected first save_run failure'); END;",
+                )?;
                 Ok(())
             })
             .await
             .unwrap();
     });
-
-    let res = env.mention("gemini").await;
-    let _ = release_tx_end.send(());
-    if let Some(h) = holder.lock().unwrap().take() {
-        h.join().unwrap();
-    }
-    let msgs = env.messages().await;
+    env.mention("gemini").await.expect("enforced=false first save_run failure must continue like baseline");
+    let expected_db = [
+        "DB:SESSION:EXECUTING:10.0",
+        "DB:SKILL_USE",
+        "DB:THREAD:PENDING",
+        "DB:RUN:PREPARING",
+        "DB:SESSION:EXECUTING:0.0",
+        "DB:RUN:PREPARING",
+        "DB:RUN:RUNNING",
+    ];
+    let db_log = env.audit_log().await;
+    assert!(db_log.len() >= expected_db.len(), "db_log={db_log:?}");
+    assert_eq!(&db_log[..expected_db.len()], &expected_db[..]);
+    let expected_events =
+        ["AGENTS_UPDATED(gemini:high)", "SESSION_UPDATED(EXECUTING:10.0)", "THREAD_UPDATED(PENDING)", "SESSION_UPDATED(EXECUTING:0.0)"];
+    let events = env.drain_events_for("gemini");
+    assert!(events.len() >= expected_events.len(), "events={events:?}");
+    assert_eq!(&events[..expected_events.len()], &expected_events[..]);
+    assert!(env.messages().await.iter().all(|m| m["senderName"] != "组织架构"));
     env.end().await;
 
-    // Under 甲: with enforced = false, a transient busy on the first PREPARING write must NOT
-    // become an `组织架构` refusal or abort the dispatch.
-    assert!(
-        res.is_ok(),
-        "Q1(a) 甲/丙 violation on @mention (enforced=false): BEGIN IMMEDIATE busy was misclassified as refusal: err={res:?}, msgs={msgs:?}"
-    );
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn q1b_save_run_failure_must_not_become_org_refusal() {
-    // Inject a failure specifically on `runs::save_run` (`INSERT INTO app_settings` for
-    // `orchestration_run:%`) while enforced = false, on both @mention and MCP.
-    let env = Env::new("acck16b-q1b-mention").await;
+    // --- (A2) enforced = false, persistent save_run failure -> fails at create_thread with baseline wording ---
+    let env = Env::new("k16d-q1b-unenforced-persistent").await;
     test_org::save(&env.state, draft_json(false, &[("gemini", json!({}))], plain_rules())).await;
+    test_hook::arm(&format!("dispatch_before_first_write:{}", env.session_id), move |st| async move {
+        st.db
+            .call(|conn| {
+                conn.execute_batch(
+                    "CREATE TRIGGER fail_all_save_run BEFORE INSERT ON app_settings
+                     WHEN NEW.key LIKE 'orchestration_run:%'
+                     BEGIN SELECT RAISE(ABORT, 'injected persistent save_run failure'); END;",
+                )?;
+                Ok(())
+            })
+            .await
+            .unwrap();
+    });
+    let err = env.mention("gemini").await.unwrap_err();
+    assert_eq!(err, "保存任务时出错");
+    assert!(env.messages().await.iter().all(|m| m["senderName"] != "组织架构"));
+    env.end().await;
+
+    // --- (B1) enforced = true, @mention save_run failure -> 丙: abort, undo, honest message ---
+    let env = Env::new("k16d-q1b-enforced-mention").await;
+    test_org::save(&env.state, draft_json(true, &[("gemini", json!({}))], plain_rules())).await;
     test_hook::arm(&format!("dispatch_before_first_write:{}", env.session_id), move |st| async move {
         st.db
             .call(|conn| {
@@ -144,24 +354,95 @@ async fn q1b_save_run_failure_must_not_become_org_refusal() {
             .await
             .unwrap();
     });
-    let res = env.mention("gemini").await;
-    let msgs = env.messages().await;
+    let err = env.mention("gemini").await.unwrap_err();
+    assert_eq!(err, "没能保存这次派工记录，没有派工，可以再试一次。");
+    assert!(!err.contains("内核内部错误") && !err.contains("ORG_ASSIGNMENT_REFUSED"));
+    assert!(env.messages().await.iter().all(|m| m["senderName"] != "组织架构"));
+    assert!(env.state.quotas.quota("gemini").is_none());
+    env.assert_nothing_left("gemini", &None, 1, "k16d-q1b-enforced-mention").await;
     env.end().await;
 
-    let org_msgs: Vec<&Value> = msgs.iter().filter(|m| m["type"] == "SYSTEM_EVENT" && m["senderName"] == "组织架构").collect();
-    assert!(
-        org_msgs.is_empty(),
-        "Q1(b) 甲/丙 violation on @mention: save_run failure wrote fake 组织架构 SYSTEM_EVENT: err={res:?}, org_msgs={org_msgs:?}"
-    );
+    // --- (B2) enforced = true, MCP save_run failure -> 丙: DISPATCH_NOT_SAVED ---
+    let env = Env::new("k16d-q1b-enforced-mcp").await;
+    test_org::save(&env.state, draft_json(true, &[("qwen", json!({}))], plain_rules())).await;
+    test_hook::arm(&format!("dispatch_before_first_write:{}", env.session_id), move |st| async move {
+        st.db
+            .call(|conn| {
+                conn.execute_batch(
+                    "CREATE TRIGGER fail_first_save_run BEFORE INSERT ON app_settings
+                     WHEN NEW.key LIKE 'orchestration_run:%'
+                     BEGIN SELECT RAISE(ABORT, 'injected save_run failure'); END;",
+                )?;
+                Ok(())
+            })
+            .await
+            .unwrap();
+    });
+    let err = env.mcp_dispatch("qwen").await.unwrap_err();
+    assert_eq!(err.code, Some(super::super::super::dispatch::NOT_SAVED_CODE));
+    assert_eq!(err.message, "没能保存这次派工记录，没有派工，可以再试一次。（DISPATCH_NOT_SAVED）");
+    assert!(env.runs().await.is_empty());
+    assert!(env.threads().await.is_empty());
+    assert!(env.state.orchestrator.registry().all().is_empty());
+    env.end().await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn q1c_commit_failure_must_not_become_org_refusal() {
-    // Make BEGIN IMMEDIATE, given::check, and runs::save_run all succeed, then fail specifically at
-    // `tx.commit()` using a DEFERRABLE INITIALLY DEFERRED foreign key violation triggered on the
-    // `orchestration_run:%` insert.
-    let env = Env::new("acck16b-q1c-mcp").await;
+async fn commit_failure_unenforced_matches_baseline_and_enforced_aborts_honestly() {
+    // --- (A1) enforced = false, first PREPARING commit fails (threadIds = []) -> continues like baseline ---
+    let env = Env::new("k16d-q1c-unenforced-transient").await;
     test_org::save(&env.state, draft_json(false, &[("qwen", json!({}))], plain_rules())).await;
+    env.clear_audit().await;
+    test_hook::arm(&format!("dispatch_before_first_write:{}", env.session_id), move |st| async move {
+        st.db
+            .call(|conn| {
+                conn.execute_batch(
+                    "PRAGMA foreign_keys = ON;
+                     CREATE TABLE fk_parent (id INTEGER PRIMARY KEY);
+                     CREATE TABLE fk_child (pid INTEGER REFERENCES fk_parent(id) DEFERRABLE INITIALLY DEFERRED);
+                     CREATE TRIGGER fail_first_commit AFTER INSERT ON app_settings
+                     WHEN NEW.key LIKE 'orchestration_run:%' AND json_array_length(NEW.value_json, '$.threadIds') = 0
+                     BEGIN INSERT INTO fk_child(pid) VALUES (999999); END;",
+                )?;
+                Ok(())
+            })
+            .await
+            .unwrap();
+    });
+    env.mcp_dispatch("qwen").await.expect("enforced=false first commit failure must continue like baseline");
+    let expected_db = ["DB:THREAD:PENDING", "DB:RUN:PREPARING", "DB:SESSION:EXECUTING:0.0", "DB:RUN:PREPARING", "DB:RUN:RUNNING"];
+    let db_log = env.audit_log().await;
+    assert!(db_log.len() >= expected_db.len(), "db_log={db_log:?}");
+    assert_eq!(&db_log[..expected_db.len()], &expected_db[..]);
+    env.end().await;
+
+    // --- (A2) enforced = false, persistent commit failure -> fails at create_thread with baseline wording ---
+    let env = Env::new("k16d-q1c-unenforced-persistent").await;
+    test_org::save(&env.state, draft_json(false, &[("qwen", json!({}))], plain_rules())).await;
+    test_hook::arm(&format!("dispatch_before_first_write:{}", env.session_id), move |st| async move {
+        st.db
+            .call(|conn| {
+                conn.execute_batch(
+                    "PRAGMA foreign_keys = ON;
+                     CREATE TABLE fk_parent (id INTEGER PRIMARY KEY);
+                     CREATE TABLE fk_child (pid INTEGER REFERENCES fk_parent(id) DEFERRABLE INITIALLY DEFERRED);
+                     CREATE TRIGGER fail_all_commit AFTER INSERT ON app_settings
+                     WHEN NEW.key LIKE 'orchestration_run:%'
+                     BEGIN INSERT INTO fk_child(pid) VALUES (999999); END;",
+                )?;
+                Ok(())
+            })
+            .await
+            .unwrap();
+    });
+    let err = env.mcp_dispatch("qwen").await.unwrap_err();
+    assert_eq!(err.message, "保存任务时出错");
+    assert_eq!(err.code, None);
+    env.end().await;
+
+    // --- (B1) enforced = true, @mention commit failure -> 丙: abort, undo, honest message ---
+    let env = Env::new("k16d-q1c-enforced-mention").await;
+    test_org::save(&env.state, draft_json(true, &[("gemini", json!({}))], plain_rules())).await;
     test_hook::arm(&format!("dispatch_before_first_write:{}", env.session_id), move |st| async move {
         st.db
             .call(|conn| {
@@ -178,15 +459,40 @@ async fn q1c_commit_failure_must_not_become_org_refusal() {
             .await
             .unwrap();
     });
-    let res = env.mcp_dispatch("qwen").await;
+    let err = env.mention("gemini").await.unwrap_err();
+    assert_eq!(err, "派工记录没能提交成功，没有派工，可以再试一次。");
+    assert!(!err.contains("内核内部错误") && !err.contains("ORG_ASSIGNMENT_REFUSED"));
+    assert!(env.messages().await.iter().all(|m| m["senderName"] != "组织架构"));
+    assert!(env.state.quotas.quota("gemini").is_none());
+    env.assert_nothing_left("gemini", &None, 1, "k16d-q1c-enforced-mention").await;
     env.end().await;
 
-    // On baseline 1c86586d, `persist_logged` logged the commit failure and did NOT return
-    // `内核内部错误（INTERNAL_ERROR）` formatted as a position refusal.
-    assert!(
-        res.is_ok(),
-        "Q1(c) 甲/丙 violation on MCP (enforced=false): tx.commit() failure was misclassified via format_refusal: res={res:?}"
-    );
+    // --- (B2) enforced = true, MCP commit failure -> 丙: DISPATCH_NOT_SAVED ---
+    let env = Env::new("k16d-q1c-enforced-mcp").await;
+    test_org::save(&env.state, draft_json(true, &[("qwen", json!({}))], plain_rules())).await;
+    test_hook::arm(&format!("dispatch_before_first_write:{}", env.session_id), move |st| async move {
+        st.db
+            .call(|conn| {
+                conn.execute_batch(
+                    "PRAGMA foreign_keys = ON;
+                     CREATE TABLE fk_parent (id INTEGER PRIMARY KEY);
+                     CREATE TABLE fk_child (pid INTEGER REFERENCES fk_parent(id) DEFERRABLE INITIALLY DEFERRED);
+                     CREATE TRIGGER fail_on_commit AFTER INSERT ON app_settings
+                     WHEN NEW.key LIKE 'orchestration_run:%'
+                     BEGIN INSERT INTO fk_child(pid) VALUES (999999); END;",
+                )?;
+                Ok(())
+            })
+            .await
+            .unwrap();
+    });
+    let err = env.mcp_dispatch("qwen").await.unwrap_err();
+    assert_eq!(err.code, Some(super::super::super::dispatch::NOT_SAVED_CODE));
+    assert_eq!(err.message, "派工记录没能提交成功，没有派工，可以再试一次。（DISPATCH_NOT_SAVED）");
+    assert!(env.runs().await.is_empty());
+    assert!(env.threads().await.is_empty());
+    assert!(env.state.orchestrator.registry().all().is_empty());
+    env.end().await;
 }
 
 // =================================================================================================
@@ -339,7 +645,7 @@ async fn q4_evicted_receipt_and_zero_clamp_and_busy_undo_and_stop_other() {
     assert_eq!(cat["usage"][&prereq_key]["calls"].as_f64(), Some(0.0), "calls must clamp at 0.0");
     assert_eq!(cat["usage"][&prereq_key]["outputBytes"].as_f64(), Some(0.0), "outputBytes must clamp at 0.0");
 
-    // (2b) undo_use fails silently when DB is busy: phantom receipt & count stay in DB, no error returned.
+    // (2b) undo_use logs an ERROR when DB is busy (no return change).
     let rec3 = skill_use::record_use(&env.state, &env.session_id, &ws, &prereqs).await;
     let db_path = env._data.join("history.db");
     let (r_tx, r_rx) = std_mpsc::channel::<()>();
@@ -353,12 +659,18 @@ async fn q4_evicted_receipt_and_zero_clamp_and_busy_undo_and_stop_other() {
     });
     r_rx.recv().unwrap();
     env.state.db.call(|conn| Ok(conn.busy_timeout(std::time::Duration::from_millis(0))?)).await.unwrap();
+    crate::logging::taken_for_test();
     skill_use::undo_use(&env.state, &ws, &rec3).await;
+    let logged = crate::logging::taken_for_test();
+    assert!(
+        logged.iter().any(|e| e["level"] == "ERROR" && e["component"] == "PLUGINS"),
+        "undo_use must log ERROR on DB failure: {logged:?}"
+    );
     let _ = rel_tx.send(());
     locker.join().unwrap();
     env.state.db.call(|conn| Ok(conn.busy_timeout(std::time::Duration::from_secs(5))?)).await.unwrap();
     let cat = plugin_state(&env).await;
-    assert_eq!(cat["usage"][&prereq_key]["calls"].as_f64(), Some(1.0), "busy undo_use silently leaves phantom usage");
+    assert_eq!(cat["usage"][&prereq_key]["calls"].as_f64(), Some(1.0), "busy undo_use leaves phantom usage and logs error");
 
     // (3) Stop overtaken (`DispatchError::Other`): mention.rs does NOT undo skill_use or restore thinking.
     let env2 = Env::new("acck16b-q4-stop-other").await;
@@ -387,8 +699,8 @@ async fn q4_evicted_receipt_and_zero_clamp_and_busy_undo_and_stop_other() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn q5_thinking_level_record_creation_persistence_and_fields() {
-    // (a) Member with NO prior quota record: clear_thinking_level clears thinkingLevel, leaves
-    // empty Record in memory (visible in AGENTS_UPDATED), but quota-usage.json does not persist it.
+    // (a) Member with NO prior quota record: clear_thinking_level removes the empty record so
+    // quota() and AGENTS_UPDATED / GET /api/agents match the pre-mention state verbatim.
     let mut env = Env::new("acck16b-q5-unset").await;
     test_org::save(&env.state, draft_json(true, &[("gemini", json!({}))], plain_rules())).await;
     assert!(env.state.quotas.quota("gemini").is_none(), "precondition: no quota record");
@@ -402,19 +714,30 @@ async fn q5_thinking_level_record_creation_persistence_and_fields() {
     let _ = env.drain_events_for("gemini");
     let _ = env.mention("gemini").await.unwrap_err();
 
-    let after_quota = env.state.quotas.quota("gemini");
-    assert!(after_quota.is_some(), "clear_thinking_level leaves newly created Record in memory");
-    assert!(after_quota.as_ref().unwrap().get("thinkingLevel").is_none(), "thinkingLevel is cleared");
-    assert_eq!(after_quota.as_ref().unwrap()["usedTokens"], json!(0));
-
+    assert!(env.state.quotas.quota("gemini").is_none(), "no phantom zero-usage quota record may remain");
     let after_agents = env.state.agents(Some("claude".into())).await.unwrap();
     let after_gemini = after_agents.iter().find(|a| a["id"] == "gemini").unwrap();
-    assert!(after_gemini.get("quota").is_some(), "AGENTS now includes a zero-usage quota object");
+    assert!(after_gemini.get("quota").is_none(), "AGENTS must match pre-mention state (no quota object)");
 
     env.state.quotas.flush();
     let disk: Value = serde_json::from_slice(&std::fs::read(env._data.join("quota-usage.json")).unwrap()).unwrap();
     assert!(disk.get("gemini").is_none(), "zero-usage record is NOT written to quota-usage.json");
     env.end().await;
+
+    // (a2) Member with a prior 0-usage record (e.g. from apply_cli_probe): must NOT be deleted.
+    let env_prior = Env::new("acck16b-q5-prior-empty").await;
+    test_org::save(&env_prior.state, draft_json(true, &[("gemini", json!({}))], plain_rules())).await;
+    env_prior.state.quotas.apply_cli_probe(vec![("gemini", "gemini-2.5-pro".into(), 1_000_000)]);
+    let prior_quota = env_prior.state.quotas.quota("gemini").expect("precondition: probed quota record");
+    assert!(prior_quota.get("thinkingLevel").is_none());
+    test_hook::arm(&format!("dispatch_before_first_write:{}", env_prior.session_id), |st| async move {
+        test_org::save(&st, draft_json(true, &[("gemini", json!({"mentionable": false}))], plain_rules())).await;
+    });
+    let _ = env_prior.mention("gemini").await.unwrap_err();
+    let after_prior = env_prior.state.quotas.quota("gemini").expect("prior 0-usage record must be kept");
+    assert!(after_prior.get("thinkingLevel").is_none());
+    assert_eq!(after_prior["modelId"], prior_quota["modelId"]);
+    env_prior.end().await;
 
     // (b) If member already had usage > 0 and flush happens between set_thinking_level and restore,
     // quota-usage.json persists "high", so a crash before restore restarts with "high".
@@ -639,6 +962,7 @@ async fn m_guard_multi_task_direct_dispatch_checks_all_tasks_not_just_first() {
             match other {
                 Ok(()) => "Ok(())".to_string(),
                 Err(DispatchError::Other(s)) => format!("Other({s})"),
+                Err(DispatchError::TxFailed(e)) => format!("TxFailed({e:?})"),
                 Err(DispatchError::Refused(_)) => unreachable!(),
             }
         ),
@@ -686,7 +1010,88 @@ async fn m_guard_none_thinking_level_is_cleared_not_empty_string() {
         test_org::save(&st, draft_json(true, &[("gemini", json!({"mentionable": false}))], plain_rules())).await;
     });
     let _ = env.mention("gemini").await.unwrap_err();
-    let q = env.state.quotas.quota("gemini").unwrap();
-    assert!(q.get("thinkingLevel").is_none(), "unset thinkingLevel must be absent (None), never Some(\"\"): {q}");
+    let q = env.state.quotas.quota("gemini");
+    assert!(q.is_none(), "unset thinkingLevel with no prior record must leave no quota record: {q:?}");
+    env.end().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn m3_guard_first_save_run_is_inside_immediate_tx_excluding_concurrent_narrowing() {
+    // Deterministic guard for M3 (moving runs::save_run outside tx after tx.commit()):
+    // Between given::check and runs::save_run, an external connection with busy_timeout(0)
+    // attempts to narrow the position via BEGIN IMMEDIATE. While save_run stays inside the same
+    // IMMEDIATE transaction, the external writer MUST be rejected with SQLITE_BUSY; if tx.commit()
+    // ran before save_run, the external narrowing succeeds and this test fails.
+    let env = Env::new("k16d-m3-tx-boundary").await;
+    test_org::save(&env.state, draft_json(true, &[("gemini", json!({}))], plain_rules())).await;
+    let db_path = env._data.join("history.db");
+    let narrowed = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let narrowed_flag = narrowed.clone();
+
+    test_hook::arm_sync(&format!("dispatch_before_save_run:{}", env.session_id), move || {
+        let conn = rusqlite::Connection::open(&db_path).unwrap();
+        conn.busy_timeout(std::time::Duration::from_millis(0)).unwrap();
+        if conn.execute_batch("BEGIN IMMEDIATE; UPDATE org_positions SET grants_json = '{}'; COMMIT;").is_ok() {
+            narrowed_flag.store(true, Ordering::SeqCst);
+        }
+    });
+
+    env.mention("gemini").await.expect("dispatch must succeed while holding IMMEDIATE tx");
+    assert!(
+        !narrowed.load(Ordering::SeqCst),
+        "M3 violation: external writer narrowed org between given::check and runs::save_run (save_run ran outside tx)"
+    );
+    env.end().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn record_use_returns_own_receipt_id_despite_concurrent_foreign_receipt() {
+    // Guard for 顺带修 2: if another process (--mcp-stdio) prepends an identical receipt at
+    // receipts[0] right after plugins::record_receipt writes, record_use must still return its
+    // own receipt id so undo_use removes only our receipt and preserves the foreign one.
+    let env = Env::new("k16d-record-use-own-id").await;
+    let ws = env.repo.to_string_lossy().into_owned();
+    let skills = skill_use::member_skills(&env.state, &ws, "gemini", None).await;
+    let prereqs = skill_use::prerequisites(&skills, skill_use::Role::Worker);
+    assert_eq!(prereqs.len(), 1);
+    let prereq_key = plugins::skill_key(&prereqs[0]);
+    let bytes = prereqs[0].content.len();
+    let foreign_row = json!({
+        "id": "foreign-mcp-receipt",
+        "sessionId": env.session_id,
+        "pluginId": prereq_key,
+        "at": 1,
+        "status": "ok",
+        "elapsedMs": 0,
+        "outputBytes": bytes,
+    })
+    .to_string();
+    let sql = format!(
+        "CREATE TRIGGER inject_foreign_receipt AFTER INSERT ON app_settings
+         WHEN NEW.key LIKE 'plugins:v1:%' AND instr(NEW.value_json, 'foreign-mcp-receipt') = 0
+         BEGIN
+           UPDATE app_settings
+           SET value_json = json_set(
+             NEW.value_json,
+             '$.receipts',
+             json('[' || '{foreign_row}' || ',' || substr(json_extract(NEW.value_json, '$.receipts'), 2))
+           )
+           WHERE key = NEW.key;
+         END;"
+    );
+    env.state.db.call(move |conn| Ok(conn.execute_batch(&sql)?)).await.unwrap();
+
+    let recorded = skill_use::record_use(&env.state, &env.session_id, &ws, &prereqs).await;
+    assert_eq!(recorded.len(), 1);
+    skill_use::undo_use(&env.state, &ws, &recorded).await;
+
+    let after = plugin_state(&env).await;
+    let receipts = after["receipts"].as_array().unwrap();
+    assert_eq!(receipts.len(), 1, "only our own receipt must be removed: {receipts:?}");
+    assert_eq!(
+        receipts[0]["id"].as_str(),
+        Some("foreign-mcp-receipt"),
+        "foreign receipt prepended at receipts[0] must be preserved, not misidentified"
+    );
     env.end().await;
 }

@@ -16,9 +16,15 @@ use crate::server::AppState;
 /// the code of an organization that cannot be read. Read anew each time and never kept, as the MCP process and the
 /// kernel share the database. While nothing is enforced nobody is looked up.
 pub fn check(state: &AppState, conn: &Connection, supervisor: &str, member: &str, task: &Value, way: Way) -> ApiResult<()> {
+    check_enforced(state, conn, supervisor, member, task, way).map(|_| ())
+}
+
+/// Same as [`check`], returning `Ok(true)` when positions are in force (and allowed the assignment)
+/// or `Ok(false)` when nothing is enforced.
+pub fn check_enforced(state: &AppState, conn: &Connection, supervisor: &str, member: &str, task: &Value, way: Way) -> ApiResult<bool> {
     let org = Applied::now(conn)?;
     if !org.in_force() {
-        return Ok(());
+        return Ok(false);
     }
     let agents = state.agents_in(conn, None)?;
     supervise::found(&org, &agents, &[supervisor, member])?;
@@ -33,5 +39,5 @@ pub fn check(state: &AppState, conn: &Connection, supervisor: &str, member: &str
         let why = format!("没有派工：成员“{member}”已不在当前团队中。");
         return Err(ApiError::conflict(why, Some("MEMBER_UNAVAILABLE")));
     }
-    Ok(())
+    Ok(true)
 }

@@ -116,16 +116,17 @@ async fn handle_refusal(
     let why = match explicit_skill_name {
         // The skill it was asked for is not there either then, which has a sentence of its own.
         Some(name) if unread => skill_use::why_not(state, workspace, target, name).await,
-        _ if refused.code.is_none() => return refused.told_of("读取职位限制"),
+        _ if refused.code.is_none() || refused.code == Some("INTERNAL_ERROR") => return refused.told_of("读取职位限制"),
         _ => refused.message,
     };
     tell(state, session_id, why).await
 }
 
-async fn restore_thinking(state: &Shared, supervisor: &str, target: &str, prev: Option<&str>) {
+async fn restore_thinking(state: &Shared, supervisor: &str, target: &str, prev: Option<Option<&str>>) {
     match prev {
-        Some(level) => state.quotas.set_thinking_level(target, level, None),
-        None => state.quotas.clear_thinking_level(target),
+        Some(Some(level)) => state.quotas.set_thinking_level(target, level, None),
+        Some(None) => state.quotas.clear_thinking_level(target, false),
+        None => state.quotas.clear_thinking_level(target, true),
     }
     agents_updated(state, supervisor).await;
 }
@@ -176,7 +177,7 @@ async fn start(
         directive.explicit_skill_name.as_deref(),
     )
     .await?;
-    let prev_thinking = state.quotas.quota(&target).and_then(|q| q["thinkingLevel"].as_str().map(str::to_string));
+    let prev_thinking = state.quotas.quota(&target).map(|q| q["thinkingLevel"].as_str().map(str::to_string));
     // `setAgentThinkingLevel` of the named member, which the list of members then shows.
     state.quotas.set_thinking_level(&target, assessment.level.as_str(), None);
     agents_updated(state, &supervisor).await;
@@ -231,7 +232,7 @@ async fn start(
     if let Err(why) =
         check_given(state, &session_id, &workspace, &supervisor, &target, task.clone(), directive.explicit_skill_name.as_deref()).await
     {
-        restore_thinking(state, &supervisor, &target, prev_thinking.as_deref()).await;
+        restore_thinking(state, &supervisor, &target, prev_thinking.as_ref().map(|o| o.as_deref())).await;
         return Err(why);
     }
     let mut recorded = skill_use::record_use(state, &session_id, &workspace, skill.as_slice()).await;
@@ -253,8 +254,13 @@ async fn start(
         Err(super::dispatch::DispatchError::Refused(refused)) => {
             skill_use::undo_use(state, &workspace, &recorded).await;
             let why = handle_refusal(state, &session_id, &workspace, &target, directive.explicit_skill_name.as_deref(), refused).await;
-            restore_thinking(state, &supervisor, &target, prev_thinking.as_deref()).await;
+            restore_thinking(state, &supervisor, &target, prev_thinking.as_ref().map(|o| o.as_deref())).await;
             Err(why)
+        }
+        Err(super::dispatch::DispatchError::TxFailed(failed)) => {
+            skill_use::undo_use(state, &workspace, &recorded).await;
+            restore_thinking(state, &supervisor, &target, prev_thinking.as_ref().map(|o| o.as_deref())).await;
+            Err(failed.message)
         }
         Err(super::dispatch::DispatchError::Other(why)) => Err(why),
     }
@@ -270,7 +276,9 @@ pub(crate) mod test_hook {
     use crate::server::Shared;
 
     type AsyncHook = Box<dyn FnOnce(Shared) -> Pin<Box<dyn Future<Output = ()> + Send>> + Send>;
+    type SyncHook = Box<dyn FnOnce() + Send>;
     static HOOKS: LazyLock<Mutex<HashMap<String, AsyncHook>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
+    static SYNC_HOOKS: LazyLock<Mutex<HashMap<String, SyncHook>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
 
     pub(crate) fn arm<F, Fut>(key: &str, f: F)
     where
@@ -284,6 +292,20 @@ pub(crate) mod test_hook {
         let hook = HOOKS.lock().unwrap().remove(key);
         if let Some(f) = hook {
             f(state.clone()).await;
+        }
+    }
+
+    pub(crate) fn arm_sync<F>(key: &str, f: F)
+    where
+        F: FnOnce() + Send + 'static,
+    {
+        SYNC_HOOKS.lock().unwrap().insert(key.to_string(), Box::new(f));
+    }
+
+    pub(crate) fn fire_sync(key: &str) {
+        let hook = SYNC_HOOKS.lock().unwrap().remove(key);
+        if let Some(f) = hook {
+            f();
         }
     }
 }

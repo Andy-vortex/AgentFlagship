@@ -118,27 +118,9 @@ pub async fn record_use(state: &Shared, session_id: &str, workspace: &str, skill
         .db
         .call(move |conn| {
             let mut recorded = Vec::with_capacity(rows.len());
-            let setting_key = plugins_setting_key(&ws);
             for (key, bytes) in &rows {
-                super::plugins::record(conn, &ws, &sid, key, "ok", 0.0, *bytes)?;
-                let raw: Option<String> =
-                    conn.query_row("SELECT value_json FROM app_settings WHERE key=?", [&setting_key], |r| r.get(0)).optional()?;
-                if let Some(id) = raw
-                    .and_then(|s| serde_json::from_str::<Value>(&s).ok())
-                    .and_then(|v| v["receipts"].as_array().cloned())
-                    .and_then(|arr| {
-                        arr.into_iter().find_map(|r| {
-                            (r["sessionId"] == sid.as_str()
-                                && r["pluginId"] == key.as_str()
-                                && r["status"] == "ok"
-                                && r["outputBytes"].as_u64() == Some(*bytes as u64))
-                            .then(|| r["id"].as_str().map(str::to_string))
-                            .flatten()
-                        })
-                    })
-                {
-                    recorded.push(Recorded { id, plugin_id: key.clone(), output_bytes: *bytes });
-                }
+                let id = super::plugins::record_receipt(conn, &ws, &sid, key, "ok", 0.0, *bytes)?;
+                recorded.push(Recorded { id, plugin_id: key.clone(), output_bytes: *bytes });
             }
             Ok(recorded)
         })
@@ -153,7 +135,7 @@ pub async fn undo_use(state: &Shared, workspace: &str, recorded: &[Recorded]) {
         return;
     }
     let (ws, entries) = (workspace.to_string(), recorded.to_vec());
-    let _ = state
+    if let Err(error) = state
         .db
         .call(move |conn| {
             let setting_key = plugins_setting_key(&ws);
@@ -194,7 +176,14 @@ pub async fn undo_use(state: &Shared, workspace: &str, recorded: &[Recorded]) {
             }
             Ok(())
         })
-        .await;
+        .await
+    {
+        logging::error(
+            "PLUGINS",
+            "撤回技能使用记录失败",
+            json!({ "workspace": workspace, "count": recorded.len(), "error": error.message }),
+        );
+    }
 }
 
 /// `matchAndLoadSkill`: the enabled skill named explicitly (by name, file name with or without
