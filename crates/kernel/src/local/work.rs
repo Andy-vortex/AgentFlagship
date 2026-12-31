@@ -168,7 +168,7 @@ fn data_dir_key(data_dir: &Path) -> String {
         while out.len() > 1 && out.ends_with('/') {
             out.pop();
         }
-        out.to_lowercase()
+        if super::writeback::volume_ignores_case(&norm) { out.to_lowercase() } else { out }
     }
     #[cfg(all(not(windows), not(target_os = "macos")))]
     {
@@ -252,6 +252,8 @@ async fn wait_no_readers(state: &Shared, project: &LocalProject) -> Result<NoRea
         match try_no_readers_now(&state.data_dir, &project.id)? {
             Ok(guard) => return Ok(guard),
             Err(busy) => {
+                #[cfg(test)]
+                test_hooks::notify_waiting(&project.id);
                 if state.orchestrator.shutting_down() {
                     return Err("程序正在退出，没有开始。".into());
                 }
@@ -271,6 +273,7 @@ mod test_hooks {
     use std::time::Duration;
 
     static READERS_WAIT_OVERRIDE: LazyLock<Mutex<HashMap<String, Duration>>> = LazyLock::new(Mutex::default);
+    static WAIT_NOTIFY: LazyLock<Mutex<HashMap<String, tokio::sync::oneshot::Sender<()>>>> = LazyLock::new(Mutex::default);
 
     pub fn set_readers_wait(project_id: &str, limit: Duration) {
         READERS_WAIT_OVERRIDE.lock().unwrap().insert(project_id.to_string(), limit);
@@ -282,6 +285,18 @@ mod test_hooks {
 
     pub fn readers_wait(project_id: &str) -> Option<Duration> {
         READERS_WAIT_OVERRIDE.lock().unwrap().get(project_id).copied()
+    }
+
+    pub fn on_wait(project_id: &str) -> tokio::sync::oneshot::Receiver<()> {
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        WAIT_NOTIFY.lock().unwrap().insert(project_id.to_string(), tx);
+        rx
+    }
+
+    pub fn notify_waiting(project_id: &str) {
+        if let Some(tx) = WAIT_NOTIFY.lock().unwrap().remove(project_id) {
+            let _ = tx.send(());
+        }
     }
 }
 
@@ -542,6 +557,36 @@ pub async fn hold(state: &Shared, folder: &str) -> Result<Option<Hold>, String> 
             turn.no_readers = Some(guard);
             Ok(Some(Hold { project: now, turn: Arc::new(turn) }))
         }
+        _ => {
+            lock::forget_project(&state.data_dir, &project.id);
+            Err("这个本地文件夹项目刚刚被删除或换掉了，没有派工。请重新打开它。".into())
+        }
+    }
+}
+
+/// Like [`hold`], for an unapproved dispatch (a direct `@member` mention or MCP `dispatch_worker`):
+/// if no reader is active, takes exclusive reader protection so the caller syncs the copy normally;
+/// if any reader or direct supervisor CLI is active, keeps the copy as it is without blocking and
+/// returns a truthful note explaining why the copy was not refreshed first.
+pub async fn hold_or_keep(state: &Shared, folder: &str) -> Result<Option<(Hold, Option<String>)>, String> {
+    let Some(project) = find(state, folder).await? else { return Ok(None) };
+    let mut turn = take(state, &project).await?;
+    match find_as(state, folder, true).await? {
+        Some(now) if now.id == project.id => match try_no_readers_now(&state.data_dir, &now.id)? {
+            Ok(guard) => {
+                turn.no_readers = Some(guard);
+                Ok(Some((Hold { project: now, turn: Arc::new(turn) }, None)))
+            }
+            Err(readers) => {
+                let at = now.last_sync_at.and_then(|ms| chrono::Local.timestamp_millis_opt(ms).single());
+                let at = at.map_or_else(|| "上次导入时".to_string(), |t| t.format("%Y-%m-%d %H:%M").to_string());
+                let note = format!(
+                    "这次派工用的是 {at} 程序里保存的那一份，在那之后你对文件夹的改动，这次派工看不到。没有先更新的原因：{}，为免影响正在读取的内容，没有先刷新。",
+                    readers.who()
+                );
+                Ok(Some((Hold { project: now, turn: Arc::new(turn) }, Some(note))))
+            }
+        },
         _ => {
             lock::forget_project(&state.data_dir, &project.id);
             Err("这个本地文件夹项目刚刚被删除或换掉了，没有派工。请重新打开它。".into())
@@ -1023,3 +1068,7 @@ fn told(error: &MirrorError) -> String {
 #[cfg(test)]
 #[path = "read_guard_tests.rs"]
 mod read_guard_tests;
+
+#[cfg(test)]
+#[path = "read_guard_paths_tests.rs"]
+mod read_guard_paths_tests;

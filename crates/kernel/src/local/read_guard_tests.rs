@@ -390,7 +390,7 @@ fn lkr1_external_cli_subprocess() {
     let Some((data, id)) = spec.split_once('|') else {
         panic!("invalid {EXT_CLI_ENV}");
     };
-    let _cli = lock::cli_shared(Path::new(data), id).expect("cli lock io").expect("cli lock acquired");
+    let _cli = lock::cli_shared(Path::new(data), id).expect("cli lock io");
     println!("\nCLI_READY");
     loop {
         std::thread::park();

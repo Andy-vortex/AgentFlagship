@@ -104,19 +104,30 @@ pub async fn dispatch(state: &Shared, session_id: &str, tasks: &[Value], goal: &
     let snapshot = snapshot.unwrap_or(Value::Null);
     // The project stays held until this returns: by then its run is registered and marked, so nobody
     // moves the baseline in between. An approved run brings the hold its baseline was synced under. A
-    // run nobody approved (a direct mention, the MCP tool) is synced here; a resumed one is not.
-    let held = match (&local, opts.hold.take()) {
-        (None, _) => None,
-        (Some(_), Some(hold)) => Some(hold),
+    // run nobody approved (a direct mention, the MCP tool) is synced here when nobody reads the copy,
+    // or dispatched on the copy as it is with a truthful notice; a resumed one is not synced.
+    let (held, skip_sync_note) = match (&local, opts.hold.take()) {
+        (None, _) => (None, None),
+        (Some(_), Some(hold)) => (Some(hold), None),
         (Some(_), None) if opts.recovery.is_none() && !snapshot.is_null() => {
             return Err("批准之后没有继续占住这个文件夹，没有派工。请重新规划。".into());
         }
-        (Some(_), None) => work::hold(state, &workspace_key).await?,
+        (Some(_), None) if opts.recovery.is_none() && snapshot.is_null() => match work::hold_or_keep(state, &workspace_key).await? {
+            Some((hold, note)) => (Some(hold), note),
+            None => (None, None),
+        },
+        (Some(_), None) => (work::hold(state, &workspace_key).await?, None),
     };
     if held.is_some() && registry.run(&opts.run_id).is_some() {
         return Ok(()); // started by another call while this one waited
     }
-    if let Some(hold) = held.as_ref().filter(|_| snapshot.is_null()) {
+    if let Some(note) = skip_sync_note {
+        let sid = session_id.to_string();
+        match state.db.call(move |conn| super::store::add_message(conn, &sid, ("system", "本地文件夹"), "SYSTEM_EVENT", &note)).await {
+            Ok(message) => emit(state, "MESSAGE_ADDED", "message", message),
+            Err(error) => logging::warn("LOCAL", "没能在会话里说明派工时没有先刷新副本", json!({ "error": error.message })),
+        }
+    } else if let Some(hold) = held.as_ref().filter(|_| snapshot.is_null()) {
         let synced = hold.sync(state).await;
         super::plans::tell_set_aside(state, session_id, hold.set_aside()).await;
         synced?;
