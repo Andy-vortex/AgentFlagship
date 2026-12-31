@@ -1,10 +1,103 @@
 // Pure state machine and helpers for per-file write-back conflict resolution (L9C-UI).
 // Keep this file free of React/DOM imports so unit tests can load it directly.
-import type { ConflictContentResponse, OverwriteDecision, WriteBack } from '@agent-office/shared';
+import type {
+  ConflictContentResponse,
+  OverwriteDecision,
+  RecoveryAction,
+  RecoveryPreview,
+  WriteBack,
+} from '@agent-office/shared';
 import { shownPath, wholePath } from './model.ts';
 
 export type ConflictEntry = NonNullable<WriteBack['conflicts']>[number];
+export type PositionNoticeEntry = NonNullable<RecoveryPreview['positionNotice']>[number];
 export type ConflictChoice = 'undecided' | 'useMember' | 'keepMine';
+
+export interface ConflictConfirmSignature {
+  shows: string;
+  guardName: string;
+}
+
+/**
+ * Canonical, order-independent, value-based signature for `preview.positionNotice`.
+ * Returns the same string for `undefined` and `[]`, and for distinct object references
+ * carrying the same content (taskId, reason, and sorted file list).
+ */
+export function positionNoticeSignature(
+  notices: readonly PositionNoticeEntry[] | undefined,
+): string {
+  if (!notices?.length) return '[]';
+  const normalized = notices
+    .map((n) => [n.taskId, n.reason, [...n.files].sort()] as const)
+    .sort((a, b) => {
+      if (a[0] !== b[0]) return a[0] < b[0] ? -1 : 1;
+      if (a[1] !== b[1]) return a[1] < b[1] ? -1 : 1;
+      const af = JSON.stringify(a[2]);
+      const bf = JSON.stringify(b[2]);
+      return af < bf ? -1 : af > bf ? 1 : 0;
+    });
+  return JSON.stringify(normalized);
+}
+
+/**
+ * Computes both the second-press signature (`shows`) and the cooldown guard
+ * signature (`guardName`) for `ConflictDecide`.
+ */
+export function conflictConfirmSignature(args: {
+  runId: string;
+  revision: number;
+  summaryLine: string;
+  decisionsKey: string;
+  shown: string | undefined;
+  positionNotice: readonly PositionNoticeEntry[] | undefined;
+  unfinishedNote?: string;
+}): ConflictConfirmSignature {
+  const noticeKey = positionNoticeSignature(args.positionNotice);
+  const shownKey = args.shown ?? '';
+  const unfinishedKey = args.unfinishedNote ?? '';
+  const shows = JSON.stringify([
+    args.runId,
+    args.revision,
+    args.summaryLine,
+    args.decisionsKey,
+    shownKey,
+    noticeKey,
+    unfinishedKey,
+  ]);
+  const guardName = `conflict-overwrite ${args.runId} ${args.revision} ${args.decisionsKey} ${shownKey} ${noticeKey} ${unfinishedKey}`;
+  return { shows, guardName };
+}
+
+/**
+ * Computes both `shows` and `guardName` for `RecoveryConfirmation` (publish / write-back, resume, reassign).
+ */
+export function recoveryConfirmSignature(args: {
+  action: RecoveryAction;
+  runId: string;
+  revision: number;
+  expectedSha: string;
+  agentId?: string;
+  shown: string | undefined;
+  positionNotice: readonly PositionNoticeEntry[] | undefined;
+  unfinishedNote?: string;
+}): ConflictConfirmSignature {
+  const noticeKey = args.action === 'publish' ? positionNoticeSignature(args.positionNotice) : '[]';
+  const shownKey = args.shown ?? '';
+  const agentKey = args.agentId ?? '';
+  const unfinishedKey = args.unfinishedNote ?? '';
+  const shows = JSON.stringify([
+    args.action,
+    args.runId,
+    args.revision,
+    args.expectedSha,
+    agentKey,
+    shownKey,
+    noticeKey,
+    unfinishedKey,
+  ]);
+  const guardName = `recovery-confirm ${args.action} ${args.runId} ${args.revision} ${agentKey} ${shownKey} ${noticeKey} ${unfinishedKey}`;
+  return { shows, guardName };
+}
 
 export type ConflictContentState =
   | { status: 'idle' }
@@ -460,6 +553,13 @@ export function applySubmitRejection(
           notice: message,
         };
       }),
+    };
+  }
+
+  if (code === 'SHOWN_CHANGED' || code === 'SHOWN_MISSING') {
+    return {
+      ...state,
+      banner: { kind: 'warning', text: message },
     };
   }
 

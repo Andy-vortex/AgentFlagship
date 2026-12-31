@@ -1,16 +1,21 @@
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { DeliveryBoard } from './DeliveryBoard';
 import { ConflictDecide } from './ConflictDecide';
 import { AlertCircle, History, RefreshCw } from 'lucide-react';
 import type { RecoveryAction, RecoveryPreview, RecoveryTask } from '@agent-office/shared';
 import { ERROR_COPY } from '../api/errors';
+import { recoveryConfirmSignature } from '../localFolder/conflictDecisions.ts';
+import { shownFor } from '../store/recoverySlice';
 import { useOfficeStore } from '../store/useOfficeStore';
 import { focusOrPlace } from './disabledFocus';
+import { GUARD_COOLING_CLASS, GuardLabel } from './GuardLabel.tsx';
 import { KernelGate, useKernelVersion } from './OtherKernel';
 import { Lineup, modelText, useEntryText } from './Lineup';
 import { oneClickPerBurst } from './oneClick';
 import { PositionNotice } from './PositionNotice';
 import { PositionRefusals } from './PositionRefusals';
+import { agreesTo, longestWhyNot, useGuardCooling, whyNot, type NotMeant, type WhyNotScene } from './pressOrigin.ts';
+import { useSecondPress } from './secondPress.ts';
 import { useMemberNames } from '../world/hooks';
 import { memberNameText, type MemberName } from '../world/model.ts';
 
@@ -130,6 +135,34 @@ export function RecoveryConfirmation({ preview, action, agentId, onCancel, disab
   const reviewOnly = !preview.continues && tasks.every(t => t.status === 'reuse');
   const entryText = useEntryText();
   const cancel = useRef<HTMLButtonElement>(null);
+  const [notTaken, setNotTaken] = useState<NotMeant | null>(null);
+  const publishUnfinished = action === 'publish' ? preview.unfinished : undefined;
+  const hasPositionNotice = action === 'publish' && Boolean(preview.positionNotice?.length);
+  const [guardedEver, setGuardedEver] = useState(hasPositionNotice);
+  if (hasPositionNotice && !guardedEver) setGuardedEver(true);
+  const guarded = hasPositionNotice || guardedEver;
+  const shown = shownFor(preview, action, agentId).shown;
+  const { shows, guardName } = useMemo(
+    () =>
+      recoveryConfirmSignature({
+        action,
+        runId: preview.runId,
+        revision: preview.revision,
+        expectedSha: preview.expectedSha,
+        agentId,
+        shown,
+        positionNotice: preview.positionNotice,
+        unfinishedNote: publishUnfinished,
+      }),
+    [action, preview.runId, preview.revision, preview.expectedSha, agentId, shown, preview.positionNotice, publishUnfinished],
+  );
+  const onSecondChanged = useCallback(() => {
+    setNotTaken('changed');
+  }, [setNotTaken]);
+  const second = useSecondPress([shows], onSecondChanged);
+  const confirmDisabled = disabled || (action === 'reassign' && (!member || !target));
+  const cooling = useGuardCooling(guarded && !confirmDisabled && action !== 'overwrite' ? guardName : '');
+  const showCooling = guarded && cooling && !confirmDisabled;
   // The button that opened this is gone. The focus goes to what changes nothing, never to the yes.
   useEffect(() => {
     if (action === 'resume') cancel.current?.focus({ preventScroll: true });
@@ -137,9 +170,28 @@ export function RecoveryConfirmation({ preview, action, agentId, onCancel, disab
   if (action === 'overwrite') {
     return <ConflictDecide preview={preview} disabled={disabled} onClose={onCancel} unfinishedNote={preview.unfinished} />;
   }
-  const publishUnfinished = action === 'publish' ? preview.unfinished : undefined;
+  const confirmLabel = actionText(preview, action, true);
+  const notDone = action === 'publish' ? (preview.targetKind === 'localFolder' ? '没有写回' : '没有合入') : '没有提交';
+  const scene: WhyNotScene = action === 'publish' && preview.targetKind === 'localFolder' ? 'overwrite' : 'allow';
+  const handleConfirmPress = (waited: boolean): boolean => {
+    if (confirmDisabled) return false;
+    const pressed = second.press(shows, shows, hasPositionNotice, waited);
+    if (!waited || pressed !== 'agree') {
+      setNotTaken(pressed === 'asked' ? 'not-all-seen' : 'just-changed');
+      return false;
+    }
+    setNotTaken(null);
+    onCancel();
+    void confirm(preview, action, agentId);
+    return true;
+  };
   return (
-    <section aria-label={actionText(preview, action, true)} className="rounded-lg bg-ao-subtle p-3 space-y-2">
+    <section
+      aria-label={confirmLabel}
+      data-focus-place
+      {...oneClickPerBurst}
+      className="rounded-lg bg-ao-subtle p-3 space-y-2"
+    >
       <strong className="text-ao-primary">{actionText(preview, action)} · {preview.goal}</strong>
       <div>工作区 <code>{preview.workspace}</code></div>
       {preview.expectedSha && <div>{preview.candidateBranch || '核对基线'} · <code>{preview.expectedSha}</code></div>}
@@ -184,14 +236,50 @@ export function RecoveryConfirmation({ preview, action, agentId, onCancel, disab
       )}
       {action === 'reassign' && member && <Lineup entries={member.routes} />}
       {action === 'dismiss' && <p>{suggestion ? '忽略本次调整建议，原计划与成员分配不变。' : '收起这张卡片，不续做也不合入。成员交回的改动留在候选分支里，之后不能再从这里续做。'}</p>}
-      <div className="flex flex-wrap gap-2 justify-end">
+      <div className="flex flex-wrap gap-2 justify-end items-center">
         <button ref={cancel} type="button" className={button} onClick={onCancel}>取消</button>
-        <button type="button" className={primary}
-          disabled={disabled || (action === 'reassign' && (!member || !target))}
-          onClick={() => { onCancel(); void confirm(preview, action, agentId); }}>
-          {actionText(preview, action, true)}
-        </button>
+        {guarded ? (
+          <>
+            <button
+              type="button"
+              className={`${primary} border border-transparent${showCooling ? ` ${GUARD_COOLING_CLASS}` : ''}`}
+              disabled={confirmDisabled}
+              aria-disabled={confirmDisabled || cooling || undefined}
+              {...agreesTo(
+                guardName,
+                (waited) => handleConfirmPress(waited),
+                (why) => setNotTaken(why),
+              )}
+            >
+              {confirmLabel}
+            </button>
+            <span data-seen-count="" className="w-full flex justify-end text-ao-caption text-ao-muted order-last">
+              <GuardLabel label="" cooling={showCooling} />
+            </span>
+          </>
+        ) : (
+          <button
+            type="button"
+            className={primary}
+            disabled={confirmDisabled}
+            onClick={() => { onCancel(); void confirm(preview, action, agentId); }}
+          >
+            {confirmLabel}
+          </button>
+        )}
       </div>
+      {guarded && (
+        <div
+          data-room={longestWhyNot(notDone, '确认内容', confirmLabel, scene)}
+          className="grid text-ao-caption [&>*]:[grid-area:1/1] before:[grid-area:1/1] before:invisible before:content-[attr(data-room)]"
+        >
+          {notTaken && (
+            <p role="alert" data-testid="recovery-not-meant" className="text-red-700 dark:text-red-300">
+              {whyNot(notTaken, notDone, '确认内容', confirmLabel, scene)}
+            </p>
+          )}
+        </div>
+      )}
     </section>
   );
 }
@@ -258,6 +346,8 @@ export function RecoveryCard({ preview }: { preview: RecoveryPreview }) {
       )}
       {pending === preview && decision?.action !== 'overwrite' ? <p role="status">正在提交确认…</p> : decision?.action === 'overwrite' && decision.preview.runId === preview.runId && preview.actions.includes('overwrite') ? (
         <RecoveryConfirmation preview={preview} action="overwrite" disabled={disabled} onCancel={() => setDecision(null)} />
+      ) : decision?.action === 'publish' && decision.preview.runId === preview.runId && preview.actions.includes('publish') && (Boolean(decision.preview.positionNotice?.length) || Boolean(preview.positionNotice?.length)) ? (
+        <RecoveryConfirmation preview={preview} action="publish" disabled={disabled} onCancel={() => setDecision(null)} />
       ) : decision?.preview === preview ? (
         <RecoveryConfirmation {...decision} disabled={disabled} onCancel={() => setDecision(null)} />
       ) : actions.length > 0 ? (

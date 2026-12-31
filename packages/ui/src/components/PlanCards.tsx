@@ -508,7 +508,7 @@ const PlanCard: React.FC<{
                 ready={count > 0}
                 disabled={version !== 'same' || submitting || overBudget || checkingTeam || editingTeam || askingFolder || hasLimits || nobody.length > 0}
                 describedBy={version !== 'same' ? gateId : hasLimits ? limitsId : nobody.length ? nobodyId : asksForYes && folder.state !== 'other' ? noticeId : undefined}
-                guardName={`plan-approve ${plan.planId} ${plan.revisionCount} ${count}`}
+                guardName={`plan-approve ${plan.planId} ${plan.revisionCount} ${count} ${key ?? ''} ${folder.shown ?? folder.state}`}
                 showing={JSON.stringify([key, folder.shown ?? folder.state, version, plan.planId, plan.revisionCount, count])}
                 onApprove={() => void handlePlanAction()}
                 onNotTaken={setNotTaken}

@@ -28,6 +28,7 @@ import {
   canSelectUseMember,
   chooseAllKeepMine,
   chooseForRow,
+  conflictConfirmSignature,
   confirmSummaryText,
   createConflictDecideState,
   hasIncompleteDisplay,
@@ -372,7 +373,10 @@ export async function runConflictSubmit(args: {
     args.onClose();
     return 'closed';
   }
-  const displayMsg = outcome.serverMessage || outcome.message;
+  const displayMsg =
+    outcome.code === 'SHOWN_CHANGED' || outcome.code === 'SHOWN_MISSING'
+      ? outcome.message
+      : outcome.serverMessage || outcome.message;
   args.onRejected(applySubmitRejection(args.state, outcome.code, displayMsg, outcome.unsure));
   return 'rejected';
 }
@@ -446,10 +450,20 @@ export function ConflictDecide({
       ),
     [state.rows],
   );
-  const shows = useMemo(
-    () => JSON.stringify([preview.runId, preview.revision, summaryLine, decisionsKey]),
-    [preview.runId, preview.revision, summaryLine, decisionsKey],
+  const { shows, guardName } = useMemo(
+    () =>
+      conflictConfirmSignature({
+        runId: preview.runId,
+        revision: preview.revision,
+        summaryLine,
+        decisionsKey,
+        shown: preview.shown,
+        positionNotice: preview.positionNotice,
+        unfinishedNote,
+      }),
+    [preview.runId, preview.revision, summaryLine, decisionsKey, preview.shown, preview.positionNotice, unfinishedNote],
   );
+  const hasPositionNotice = Boolean(preview.positionNotice?.length);
 
   const onSecondChanged = useCallback(() => {
     setNotSubmitted(null);
@@ -526,7 +540,7 @@ export function ConflictDecide({
 
   const handleConfirmPress = (waited: boolean): boolean => {
     if (disabled || submitting || !summary.allDecided) return false;
-    const pressed = second.press(shows, shows, false, waited);
+    const pressed = second.press(shows, shows, hasPositionNotice, waited);
     if (!waited || pressed !== 'agree') {
       setNotSubmitted(null);
       setNotTaken(pressed === 'asked' ? 'not-all-seen' : 'just-changed');
@@ -539,7 +553,6 @@ export function ConflictDecide({
   };
 
   const busy = disabled || submitting;
-  const guardName = `conflict-overwrite ${preview.runId} ${preview.revision} ${decisionsKey}`;
   const cooling = useGuardCooling(!busy && summary.allDecided ? guardName : '');
   const showCooling = cooling && !busy && summary.allDecided;
 
