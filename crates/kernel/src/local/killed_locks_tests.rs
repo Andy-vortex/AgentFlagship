@@ -7,9 +7,13 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
 use super::killed_locks::{self, ALLOWED_ORPHAN_LOCKS, FILE as LOCK_RECORD_FILE, KilledLockRecord, LockIdentity, MAX_RECORD_BYTES};
-use super::mirror::{Area, MirrorError, out};
+#[cfg(windows)]
+use super::mirror::out;
+use super::mirror::{Area, MirrorError};
 use super::routes::tests::world;
-use super::{jobs, registry, work};
+#[cfg(windows)]
+use super::{jobs, work};
+use super::{lock, registry};
 use crate::util;
 use crate::worktree::{self, test_git_limit};
 
@@ -155,6 +159,7 @@ async fn t01a_real_git_timeout_leaves_lock_and_next_refresh_clears_it() {
     let user_before = snapshot(&user);
 
     {
+        let _proj_lock = lock::project(&w.data, &id).unwrap().unwrap();
         let _limit = test_git_limit::set(&mirror, Duration::from_millis(1200));
         let out = worktree::git(&mirror, &["add", "--all", "--force", "--", "."]).await;
         assert_eq!(out.ended, worktree::Ended::TimedOut, "{out:?}");
@@ -192,6 +197,7 @@ async fn t01b_real_git_stopped_leaves_lock_and_next_git_clears_it() {
     put(&mirror, "hang.txt", b"trigger stop");
     let user_before = snapshot(&user);
 
+    let _proj_lock = lock::project(&w.data, &id).unwrap().unwrap();
     let mirror_bg = mirror.clone();
     let handle = tokio::spawn(async move { worktree::git(&mirror_bg, &["add", "--all", "--force", "--", "."]).await });
     let deadline = std::time::Instant::now() + Duration::from_secs(10);
@@ -237,6 +243,7 @@ async fn t01c_orphan_record_survives_restart_and_refresh_succeeds() {
     let user_before = snapshot(&user);
 
     {
+        let _proj_lock = lock::project(&w.data, &id).unwrap().unwrap();
         let _limit = test_git_limit::set(&mirror, Duration::from_millis(1200));
         let out = worktree::git(&mirror, &["add", "--all", "--force", "--", "."]).await;
         assert_eq!(out.ended, worktree::Ended::TimedOut, "{out:?}");
@@ -285,17 +292,20 @@ async fn t02_preexisting_index_lock_original_and_modified_not_recorded_or_cleare
     let index_lock = mirror.join(".git").join("index.lock");
 
     // Case A: pre-existing index.lock untouched during killed git -> never recorded, never cleared.
-    fs::write(&index_lock, b"foreign-v1").unwrap();
-    let pre = killed_locks::prepare_before_git(&mirror).unwrap();
-    killed_locks::record_orphan_after_kill(&mirror, true, true, &pre);
-    assert!(!base.join(LOCK_RECORD_FILE).exists(), "pre-existing index.lock must not be recorded");
+    {
+        let _proj_lock = lock::project(&w.data, &id).unwrap().unwrap();
+        fs::write(&index_lock, b"foreign-v1").unwrap();
+        let pre = killed_locks::prepare_before_git(&mirror).unwrap();
+        killed_locks::record_orphan_after_kill(&mirror, true, true, &pre);
+        assert!(!base.join(LOCK_RECORD_FILE).exists(), "pre-existing index.lock must not be recorded");
 
-    // Case B: pre-existing index.lock modified (identity changed) while our git ran -> STILL not recorded!
-    fs::write(&index_lock, b"foreign-v2-modified-while-running").unwrap();
-    killed_locks::record_orphan_after_kill(&mirror, true, true, &pre);
-    assert!(!base.join(LOCK_RECORD_FILE).exists(), "modified pre-existing index.lock must not be recorded");
-    killed_locks::clear_orphan_locks(&mirror);
-    assert!(index_lock.is_file(), "pre-existing index.lock must never be deleted");
+        // Case B: pre-existing index.lock modified (identity changed) while our git ran -> STILL not recorded!
+        fs::write(&index_lock, b"foreign-v2-modified-while-running").unwrap();
+        killed_locks::record_orphan_after_kill(&mirror, true, true, &pre);
+        assert!(!base.join(LOCK_RECORD_FILE).exists(), "modified pre-existing index.lock must not be recorded");
+        killed_locks::clear_orphan_locks(&mirror);
+        assert!(index_lock.is_file(), "pre-existing index.lock must never be deleted");
+    }
 
     // Refresh fails truthfully naming index.lock, without advising project deletion or claiming "we left it".
     put(&user, "a.txt", b"v2");
@@ -338,6 +348,7 @@ async fn t03_shared_locks_and_member_worktree_locks_never_recorded_or_cleared() 
     let ref_lock = git_dir.join("refs").join("heads").join("x.lock");
     let wt_ref_lock = git_dir.join("refs").join("heads").join("agentoffice").join("wt1.lock");
 
+    let _proj_lock = lock::project(&w.data, &id).unwrap().unwrap();
     // Hang a real git in the member worktree and create shared locks while mirror's git add hangs.
     let wt_bg = wt_dir.clone();
     let running_wt_git = tokio::spawn(async move {
@@ -393,6 +404,7 @@ async fn t04_unconfirmed_process_tree_never_records() {
     let index_lock = mirror.join(".git").join("index.lock");
 
     let orig_attrs = arm_hanging_git_add(&mirror).await;
+    let _proj_lock = lock::project(&w.data, &id).unwrap().unwrap();
 
     // Case A: degraded containment -> tree_confirmed_empty is false -> NOT recorded.
     put(&mirror, "hang.txt", b"degraded");
@@ -438,6 +450,7 @@ async fn t05_replaced_lock_open_handle_and_links_never_cleared() {
     let mirror = base.join("mirror");
     let index_lock = mirror.join(".git").join("index.lock");
 
+    let _proj_lock = lock::project(&w.data, &id).unwrap().unwrap();
     // Case A (Windows A7): if another handle holds index.lock open at recognition time, NOT recorded.
     #[cfg(windows)]
     {
@@ -595,6 +608,7 @@ async fn t06_strict_record_file_rejects_all_invalid_and_oversized_records() {
     let mirror = base.join("mirror");
     let git_dir = mirror.join(".git");
     let mirror_norm = registry::normalize(&mirror).to_string_lossy().into_owned();
+    let _proj_lock = lock::project(&w.data, &id).unwrap().unwrap();
 
     let index_lock = git_dir.join("index.lock");
     let config_lock = git_dir.join("config.lock");
@@ -702,6 +716,7 @@ async fn t07_missing_file_id_never_records() {
     let orig_attrs = arm_hanging_git_add(&mirror).await;
     put(&mirror, "hang.txt", b"no-file-id");
     {
+        let _proj_lock = lock::project(&w.data, &id).unwrap().unwrap();
         let _no_id = killed_locks::test_no_file_id::force_for(&mirror);
         let _limit = test_git_limit::set(&mirror, Duration::from_millis(1200));
         let out = worktree::git(&mirror, &["add", "--all", "--force", "--", "."]).await;
@@ -724,6 +739,7 @@ async fn t08_concurrent_kernel_git_on_same_copy_never_records() {
     let base = w.data.join("local").join(&id);
     let mirror = base.join("mirror");
     let index_lock = mirror.join(".git").join("index.lock");
+    let _proj_lock = lock::project(&w.data, &id).unwrap().unwrap();
 
     let pre = killed_locks::prepare_before_git(&mirror).unwrap();
     fs::write(&index_lock, b"concurrent-git-lock").unwrap();
@@ -805,6 +821,7 @@ async fn t10_undo_mark_back_with_held_work_turn_clears_orphan_and_succeeds() {
     let orig_attrs = arm_hanging_git_add(&mirror).await;
     put(&mirror, "hang.txt", b"trigger");
     {
+        let _proj_lock = lock::project(&w.data, &id).unwrap().unwrap();
         let _limit = test_git_limit::set(&mirror, Duration::from_millis(1200));
         let out = worktree::git(&mirror, &["add", "--all", "--force", "--", "."]).await;
         assert_eq!(out.ended, worktree::Ended::TimedOut, "{out:?}");
@@ -813,8 +830,10 @@ async fn t10_undo_mark_back_with_held_work_turn_clears_orphan_and_succeeds() {
     assert!(index_lock.is_file());
     assert!(base.join(LOCK_RECORD_FILE).is_file());
 
-    // Caller already holds `work::turn(&mirror)` (as `undo::undo` / `undo::catch_up` / `Hold::update` do).
+    // Caller already holds `work::Turn` (both in-process mutex and cross-process exclusive project lock,
+    // as `undo::undo` / `undo::catch_up` / `Hold::update` do).
     let _held_turn = work::turn(&mirror).lock_owned().await;
+    let _held_proj_lock = lock::project(&w.data, &id).unwrap().unwrap();
     let area = Area::new(&base, &user).unwrap();
     out::mark_back(&area).await.expect("mark_back must clear proven orphan lock even while caller holds work::Turn");
     assert!(!index_lock.exists(), "orphan index.lock must be cleared");
@@ -1121,6 +1140,7 @@ async fn t14_prior_unconfirmed_git_blocks_later_recognition() {
 
     // Step 3: git #2 starts when index.lock is absent, times out, and its own tree IS confirmed empty.
     {
+        let _proj_lock = lock::project(&w.data, &id).unwrap().unwrap();
         let _limit = test_git_limit::set(&mirror, Duration::from_millis(1200));
         let out = worktree::git(&mirror, &["-c", "alias.hang=!node -e \"setInterval(()=>{},1000)\"", "hang"]).await;
         assert_eq!(out.ended, worktree::Ended::TimedOut, "{out:?}");

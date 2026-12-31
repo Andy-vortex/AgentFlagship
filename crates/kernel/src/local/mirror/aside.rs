@@ -36,7 +36,7 @@ pub(super) enum Known<'a> {
 
 /// What git calls changed, new or ignored, by its name with `/`; a folder it names as one ends with that.
 pub(super) async fn differing(mirror: &Path) -> Result<Vec<String>, MirrorError> {
-    let args = ["status", "--porcelain=v1", "-z", "--untracked-files=all", "--ignored=matching", "--no-renames"];
+    let args = ["--no-optional-locks", "status", "--porcelain=v1", "-z", "--untracked-files=all", "--ignored=matching", "--no-renames"];
     let listed = git(mirror, &args, SYNC_GIT_LIMIT).await?;
     let names = listed.split('\0').filter(|entry| !entry.is_empty()).map(|entry| entry.get(3..).map(str::to_string));
     names.collect::<Option<_>>().ok_or_else(|| MirrorError::Git("git status: a line without a name".into()))

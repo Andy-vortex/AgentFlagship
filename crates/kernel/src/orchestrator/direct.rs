@@ -54,7 +54,7 @@ pub enum Outcome {
 /// at most every 500 ms.
 /// A quiet one (no message) only collects the text and shows nothing in the terminal, as
 /// `tryRunCliPlanner` without stream hooks.
-pub(super) struct Live<'a> {
+pub(crate) struct Live<'a> {
     state: &'a Shared,
     session: &'a str,
     message: String,
@@ -65,7 +65,7 @@ pub(super) struct Live<'a> {
 }
 
 impl<'a> Live<'a> {
-    pub(super) fn quiet(state: &'a Shared, session: &'a str) -> Self {
+    pub(crate) fn quiet(state: &'a Shared, session: &'a str) -> Self {
         Live { state, session, message: String::new(), text: String::new(), saved: None, quota: None }
     }
 
@@ -342,7 +342,7 @@ pub(super) fn cli_args(id: &str, prompt: &str, cwd: &str, mcp: Option<&std::path
 }
 
 /// A prompt handed over on standard input, and the arguments that say so.
-pub(super) struct ByStdin<'a> {
+pub(crate) struct ByStdin<'a> {
     args: Vec<String>,
     prompt: &'a str,
 }
@@ -402,7 +402,7 @@ fn does_not_fit(err: &process::SpawnError) -> bool {
     matches!(err, process::SpawnError::CommandLineTooLong(_) | process::SpawnError::Quote(_))
 }
 
-pub(super) async fn run_cli(
+pub(crate) async fn run_cli(
     state: &Shared,
     id: &str,
     executable: &str,
@@ -429,6 +429,7 @@ pub(super) async fn run_cli(
         spec.stdin = stdin;
         async move { process::spawn_async(spec).await.map(|running| (running, stdout_rx, stderr_rx)) }
     };
+    let _direct_cli_guard = crate::local::killed_locks::hold_direct_cli(std::path::Path::new(cwd));
     let mut started = start(args, false).await;
     let mut input = None;
     if let (Err(err), Some(long)) = (&started, &usage.by_stdin)
@@ -572,7 +573,7 @@ pub(super) async fn run_cli(
 }
 
 /// Where and how long a supervisor CLI runs, and how its prompt was metered before it ran.
-pub(super) struct CliUsage<'a> {
+pub(crate) struct CliUsage<'a> {
     pub cwd: &'a str,
     pub limit: Duration,
     /// The prompt estimate the caller recorded (`recordPromptTokens`).

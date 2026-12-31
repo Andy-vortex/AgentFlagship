@@ -9,10 +9,12 @@
 //! (`work::Reading`) and held alone by whoever deletes it; and `index-<hash of the folder>.lock`, held while the code
 //! index of any folder, local project or not, is built. Nothing here touches the user's folder.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fs::{self, File, OpenOptions, TryLockError};
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{LazyLock, Mutex};
 use std::time::Duration;
 
 use sha2::{Digest, Sha256};
@@ -30,8 +32,70 @@ fn project_file(project: &str) -> String {
     format!("{project}.lock")
 }
 
+fn cli_file(project: &str) -> String {
+    format!("{project}.cli.lock")
+}
+
 fn run_prefix(project: &str) -> String {
     format!("{project}.run-")
+}
+
+/// Monotonic generation assigned to each exclusive `<project>.lock` held by this process.
+static NEXT_EXCLUSIVE_GEN: AtomicU64 = AtomicU64::new(0);
+
+/// Exclusive `<project>.lock` handles currently held by this process, keyed by
+/// `(normalized data_dir key, project_id) -> generation`.
+/// Entries are inserted only after `File::try_lock()` succeeds and removed in `FileLock::drop`
+/// BEFORE `File::unlock()`, so an entry's presence is OS-backed proof of exclusive ownership.
+static HELD_PROJECT_EXCLUSIVE: LazyLock<Mutex<HashMap<(String, String), u64>>> = LazyLock::new(Mutex::default);
+
+fn data_dir_key(data_dir: &Path) -> String {
+    let norm = super::registry::normalize(data_dir);
+    let raw = norm.to_string_lossy();
+    #[cfg(windows)]
+    let stripped = if let Some(unc) = raw.strip_prefix(r"\\?\UNC\") {
+        format!(r"\\{unc}")
+    } else if let Some(rest) = raw.strip_prefix(r"\\?\") {
+        rest.to_string()
+    } else {
+        raw.into_owned()
+    };
+    #[cfg(not(windows))]
+    let stripped = raw.into_owned();
+
+    #[cfg(windows)]
+    let mut out = stripped.replace('/', "\\");
+    #[cfg(not(windows))]
+    let mut out = stripped;
+
+    #[cfg(windows)]
+    {
+        while out.len() > 3 && out.ends_with('\\') {
+            out.pop();
+        }
+        out.to_lowercase()
+    }
+    #[cfg(target_os = "macos")]
+    {
+        while out.len() > 1 && out.ends_with('/') {
+            out.pop();
+        }
+        out.to_lowercase()
+    }
+    #[cfg(all(not(windows), not(target_os = "macos")))]
+    {
+        while out.len() > 1 && out.ends_with('/') {
+            out.pop();
+        }
+        out
+    }
+}
+
+/// Returns the generation token of this process's currently held exclusive OS lock on
+/// `<data_dir>/local-locks/<project>.lock`, or `None` if this process does not hold it.
+pub(crate) fn held_project_exclusive(data_dir: &Path, project: &str) -> Option<u64> {
+    let key = (data_dir_key(data_dir), project.to_string());
+    HELD_PROJECT_EXCLUSIVE.lock().unwrap_or_else(|p| p.into_inner()).get(&key).copied()
 }
 
 /// The file name of a run's lock; the id is hashed, so any text is a safe name.
@@ -46,10 +110,19 @@ pub struct FileLock {
     file: File,
     /// The file to remove with it: a run's lock is never used again.
     once: Option<PathBuf>,
+    /// Present only for an exclusive `<project>.lock` acquired via [`project`]; removed from
+    /// [`HELD_PROJECT_EXCLUSIVE`] before unlocking so ownership is never overstated.
+    exclusive_key: Option<((String, String), u64)>,
 }
 
 impl Drop for FileLock {
     fn drop(&mut self) {
+        if let Some((key, token)) = self.exclusive_key.take() {
+            let mut table = HELD_PROJECT_EXCLUSIVE.lock().unwrap_or_else(|p| p.into_inner());
+            if table.get(&key) == Some(&token) {
+                table.remove(&key);
+            }
+        }
         if let Some(path) = &self.once {
             let _ = fs::remove_file(path);
         }
@@ -70,21 +143,50 @@ fn try_file(path: &Path, create: bool) -> io::Result<Option<File>> {
 /// The lock of a project's copy; `None` while someone else has it, in this process or another.
 pub fn project(data_dir: &Path, project: &str) -> io::Result<Option<FileLock>> {
     crate::fsutil::ensure_private_dir(&dir(data_dir))?;
-    let file = try_file(&dir(data_dir).join(project_file(project)), true)?;
-    Ok(file.map(|file| FileLock { file, once: None }))
+    let Some(file) = try_file(&dir(data_dir).join(project_file(project)), true)? else {
+        return Ok(None);
+    };
+    let token = NEXT_EXCLUSIVE_GEN.fetch_add(1, Ordering::Relaxed) + 1;
+    let key = (data_dir_key(data_dir), project.to_string());
+    HELD_PROJECT_EXCLUSIVE.lock().unwrap_or_else(|p| p.into_inner()).insert(key.clone(), token);
+    Ok(Some(FileLock { file, once: None, exclusive_key: Some((key, token)) }))
 }
 
-fn try_reading(data_dir: &Path, project: &str, take: fn(&File) -> Result<(), TryLockError>) -> io::Result<Option<FileLock>> {
+/// Shared cross-process lock on `<project>.lock`; mutually exclusive with [`project`] across
+/// processes and within this process. Never counts as exclusive ownership for orphan lock cleanup.
+pub fn project_shared(data_dir: &Path, project: &str) -> io::Result<Option<FileLock>> {
+    try_named(data_dir, &project_file(project), File::try_lock_shared)
+}
+
+fn try_named(data_dir: &Path, name: &str, take: fn(&File) -> Result<(), TryLockError>) -> io::Result<Option<FileLock>> {
     crate::fsutil::ensure_private_dir(&dir(data_dir))?;
     let mut options = OpenOptions::new();
     options.read(true).write(true).create(true);
     crate::fsutil::owner_only_create(&mut options);
-    let file = options.open(dir(data_dir).join(reading_file(project)))?;
+    let file = options.open(dir(data_dir).join(name))?;
     match take(&file) {
-        Ok(()) => Ok(Some(FileLock { file, once: None })),
+        Ok(()) => Ok(Some(FileLock { file, once: None, exclusive_key: None })),
         Err(TryLockError::WouldBlock) => Ok(None),
         Err(TryLockError::Error(e)) => Err(e),
     }
+}
+
+/// Shared cross-process lock held by a tool-enabled supervisor CLI (`orchestrator/direct.rs`) while
+/// it runs with `cwd` inside a project's internal copy. Does not block `work::Turn` (`<project>.lock`)
+/// so MCP `dispatch_worker` cannot deadlock, while blocking orphan lock recognition/cleanup via
+/// [`try_no_cli`].
+pub(crate) fn cli_shared(data_dir: &Path, project: &str) -> io::Result<Option<FileLock>> {
+    try_named(data_dir, &cli_file(project), File::try_lock_shared)
+}
+
+/// Non-blocking exclusive probe on `<project>.cli.lock`: succeeds (`Ok(Some(_))`) only when no
+/// process currently holds [`cli_shared`] for this project.
+pub(crate) fn try_no_cli(data_dir: &Path, project: &str) -> io::Result<Option<FileLock>> {
+    try_named(data_dir, &cli_file(project), File::try_lock)
+}
+
+fn try_reading(data_dir: &Path, project: &str, take: fn(&File) -> Result<(), TryLockError>) -> io::Result<Option<FileLock>> {
+    try_named(data_dir, &reading_file(project), take)
 }
 
 /// Reads in the copy of a project, together with everyone else who does; `None` while somebody deletes it.
@@ -107,12 +209,12 @@ pub fn index(data_dir: &Path, folder: &str) -> io::Result<FileLock> {
     crate::fsutil::owner_only_create(&mut options);
     let file = options.open(dir(data_dir).join(format!("index-{}.lock", &hash[..32])))?;
     file.lock()?;
-    Ok(FileLock { file, once: None })
+    Ok(FileLock { file, once: None, exclusive_key: None })
 }
 
 /// Removes the lock files of a project that is gone. Whoever still waits on one finds no project.
 pub fn forget_project(data_dir: &Path, project: &str) {
-    for file in [project_file(project), reading_file(project)] {
+    for file in [project_file(project), reading_file(project), cli_file(project)] {
         let _ = fs::remove_file(dir(data_dir).join(file));
     }
 }
@@ -127,7 +229,7 @@ pub fn run(data_dir: &Path, project: &str, run_id: &str) -> io::Result<Option<Fi
             std::thread::sleep(RUN_PAUSE);
         }
         if let Some(file) = try_file(&path, true)? {
-            return Ok(Some(FileLock { file, once: Some(path) }));
+            return Ok(Some(FileLock { file, once: Some(path), exclusive_key: None }));
         }
     }
     Ok(None)
@@ -150,7 +252,7 @@ pub fn others_work(data_dir: &Path, project: &str, own: &HashSet<String>) -> io:
             continue;
         }
         match try_file(&entry.path(), false) {
-            Ok(Some(file)) => drop(FileLock { file, once: Some(entry.path()) }),
+            Ok(Some(file)) => drop(FileLock { file, once: Some(entry.path()), exclusive_key: None }),
             Ok(None) => return Ok(true),
             // Its run ended between the listing and here.
             Err(e) if e.kind() == io::ErrorKind::NotFound => {}

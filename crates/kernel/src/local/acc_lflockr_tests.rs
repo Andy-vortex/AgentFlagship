@@ -7,8 +7,8 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
 use super::super::killed_locks::{self, FILE as LOCK_RECORD_FILE, KilledLockRecord, LockIdentity};
-use super::super::registry;
 use super::super::routes::tests::world;
+use super::super::{lock, registry};
 use crate::util;
 use crate::worktree::{self, Ended};
 
@@ -50,6 +50,7 @@ async fn acc_q1_killed_locks_identity_spoof_resisted() {
     let base = w.data.join("local").join(&id);
     let mirror = base.join("mirror");
     let index_lock = mirror.join(".git").join("index.lock");
+    let _proj_lock = lock::project(&w.data, &id).unwrap().unwrap();
 
     // Record an orphan index.lock
     let pre = killed_locks::prepare_before_git(&mirror).unwrap();
@@ -103,6 +104,7 @@ async fn acc_q2_hardlink_recognition_and_cleanup() {
     let index_lock = mirror.join(".git").join("index.lock");
     let sibling = base.join("sibling-hardlink-target.txt");
     fs::write(&sibling, b"important-sibling-bytes").unwrap();
+    let _proj_lock = lock::project(&w.data, &id).unwrap().unwrap();
 
     let pre = killed_locks::prepare_before_git(&mirror).unwrap();
     fs::hard_link(&sibling, &index_lock).unwrap();
@@ -139,6 +141,7 @@ async fn acc_q4_record_file_adversarial() {
     let index_lock = mirror.join(".git").join("index.lock");
     let rec_path = base.join(LOCK_RECORD_FILE);
     let mirror_norm = registry::normalize(&mirror).to_string_lossy().into_owned();
+    let _proj_lock = lock::project(&w.data, &id).unwrap().unwrap();
 
     fs::write(&index_lock, b"keep-me").unwrap();
     let id_index = identity_of(&index_lock);
@@ -408,6 +411,7 @@ async fn acc_q7_concurrent_interleaving_real_git() {
     // Ordering 1: Git A (long-running `git add`, holding index.lock) starts first.
     // Git B (short-timeout `git status`) starts while A is running, times out while A is STILL alive.
     // Git B MUST NOT record A's live index.lock!
+    let _proj_lock = lock::project(&w.data, &id).unwrap().unwrap();
     let m_a = mirror.clone();
     let handle_a =
         tokio::spawn(async move { worktree::git_limited(&m_a, &["add", "--all", "--force", "--", "."], Duration::from_secs(10)).await });
@@ -587,6 +591,7 @@ async fn acc_q10_crash_recovery_states() {
     let mirror = base.join("mirror");
     let index_lock = mirror.join(".git").join("index.lock");
     let rec_path = base.join(LOCK_RECORD_FILE);
+    let _proj_lock = lock::project(&w.data, &id).unwrap().unwrap();
 
     // 1. Half-written record + leftover temp file
     fs::write(&index_lock, b"live-or-unknown").unwrap();
@@ -704,6 +709,7 @@ async fn acc_am1_case_alias_index_lock_not_deleted() {
     let mirror = base.join("mirror");
     let upper_lock = mirror.join(".git").join("INDEX.lock");
     let rec_path = base.join(LOCK_RECORD_FILE);
+    let _proj_lock = lock::project(&w.data, &id).unwrap().unwrap();
 
     fs::write(&upper_lock, b"uppercase-case-alias").unwrap();
     let id_upper = identity_of(&upper_lock);
@@ -742,6 +748,7 @@ async fn acc_am2_base_junction_rejected() {
 
     let mirror = base.join("mirror");
     let decoy_lock = decoy_base.join("mirror").join(".git").join("index.lock");
+    let _proj_lock = lock::project(&w.data, &id).unwrap().unwrap();
     let pre = killed_locks::prepare_before_git(&mirror).unwrap();
     fs::write(&decoy_lock, b"decoy-lock-bytes").unwrap();
     killed_locks::record_orphan_after_kill(&mirror, true, true, &pre);
@@ -784,6 +791,7 @@ async fn acc_am3_git_dir_junction_rejected() {
     make_dir_junction(&mirror, ".git", &decoy_git);
 
     let decoy_lock = decoy_git.join("index.lock");
+    let _proj_lock = lock::project(&w.data, &id).unwrap().unwrap();
     let pre = killed_locks::prepare_before_git(&mirror).unwrap();
     fs::write(&decoy_lock, b"decoy-git-lock").unwrap();
     killed_locks::record_orphan_after_kill(&mirror, true, true, &pre);
@@ -822,6 +830,7 @@ async fn acc_am4_oversized_lock_rejected_on_record_and_clear() {
     let mirror = base.join("mirror");
     let index_lock = mirror.join(".git").join("index.lock");
     let rec_path = base.join(LOCK_RECORD_FILE);
+    let _proj_lock = lock::project(&w.data, &id).unwrap().unwrap();
 
     let pre = killed_locks::prepare_before_git(&mirror).unwrap();
     let oversized = vec![b'X'; 1024 * 1024 + 1];
@@ -866,6 +875,7 @@ async fn acc_am5_am6_am7_in_place_mutations_preserve_file_id_and_reject_clear() 
     let mirror = base.join("mirror");
     let index_lock = mirror.join(".git").join("index.lock");
     let rec_path = base.join(LOCK_RECORD_FILE);
+    let _proj_lock = lock::project(&w.data, &id).unwrap().unwrap();
 
     let pre = killed_locks::prepare_before_git(&mirror).unwrap();
     fs::write(&index_lock, b"aaaa").unwrap();
@@ -881,14 +891,17 @@ async fn acc_am5_am6_am7_in_place_mutations_preserve_file_id_and_reject_clear() 
     // Helper: set timestamps in place on the open file handle.
     let set_times = |path: &Path, mtime: SystemTime, ctime: Option<SystemTime>| {
         let f = OpenOptions::new().write(true).open(path).unwrap();
-        let mut times = fs::FileTimes::new().set_modified(mtime);
         #[cfg(windows)]
-        if let Some(ct) = ctime {
+        let times = {
             use std::os::windows::fs::FileTimesExt;
-            times = times.set_created(ct);
-        }
+            let t = fs::FileTimes::new().set_modified(mtime);
+            if let Some(ct) = ctime { t.set_created(ct) } else { t }
+        };
         #[cfg(not(windows))]
-        let _ = ctime;
+        let times = {
+            let _ = ctime;
+            fs::FileTimes::new().set_modified(mtime)
+        };
         f.set_times(times).unwrap();
     };
 
@@ -999,6 +1012,7 @@ async fn acc_am9_empty_identity_fields_rejected() {
     let index_lock = mirror.join(".git").join("index.lock");
     let rec_path = base.join(LOCK_RECORD_FILE);
     let mirror_norm = registry::normalize(&mirror).to_string_lossy().into_owned();
+    let _proj_lock = lock::project(&w.data, &id).unwrap().unwrap();
 
     fs::write(&index_lock, b"keep-me").unwrap();
     let base_id = identity_of(&index_lock);
@@ -1050,6 +1064,7 @@ async fn acc_am10_concurrent_git_arrives_between_active_checks() {
     let base = w.data.join("local").join(&id);
     let mirror = base.join("mirror");
     let index_lock = mirror.join(".git").join("index.lock");
+    let _proj_lock = lock::project(&w.data, &id).unwrap().unwrap();
 
     let pre = killed_locks::prepare_before_git(&mirror).unwrap();
     fs::write(&index_lock, b"race-lock").unwrap();
@@ -1121,12 +1136,346 @@ async fn acc_q4_1_cross_process_close_to_rename_window_repro() {
 
     let mut ext_child = ext_task.await.unwrap();
     let recorded = base.join(LOCK_RECORD_FILE).is_file();
+    let lock_still_there = index_lock.is_file();
     let _ = ext_child.kill();
     let _ = ext_child.wait();
     let _ = fs::remove_file(&index_lock);
     let _ = fs::remove_file(base.join(LOCK_RECORD_FILE));
 
-    // Documents the Q4.1 finding: with current A1–A7 (in-process `active_git_on` only), the
-    // external process's lock IS recorded as an orphan during the close-to-rename window.
-    assert!(recorded, "Q4.1 repro expected current A1-A7 to misclassify external process's lock as orphan");
+    // External process created `index.lock` and closed its handle before `rename()` while our
+    // process did NOT hold the project's cross-process exclusive lock -> must NOT be recorded
+    // as an orphan, and the lock file must remain untouched.
+    assert!(!recorded, "Q4.1: external process's lock in close-to-rename window must NOT be recorded as orphan");
+    assert!(lock_still_there, "Q4.1: external process's lock must remain untouched");
+}
+
+const SHARED_LOCK_HOLDER_ENV: &str = "AF_TEST_LFLOCKR4_SHARED_HOLDER";
+
+/// Helper subprocess for `acc_lflockr4_external_shared_lock_blocks_recognition`:
+/// acquires `<data>/local-locks/<id>.lock` SHARED, creates `<mirror>/.git/index.lock` and closes
+/// its handle, prints `SHARED_READY`, then parks until killed.
+#[test]
+fn acc_lflockr4_shared_lock_holder_subprocess() {
+    let Some(spec) = std::env::var_os(SHARED_LOCK_HOLDER_ENV) else { return };
+    let spec = spec.to_string_lossy();
+    let mut parts = spec.splitn(3, '|');
+    let (Some(data), Some(id), Some(lock_file)) = (parts.next(), parts.next(), parts.next()) else {
+        panic!("invalid {SHARED_LOCK_HOLDER_ENV}");
+    };
+    let _shared = lock::project_shared(Path::new(data), id).expect("project_shared io").expect("project_shared acquired");
+    fs::write(lock_file, b"external-shared-lock-holder").unwrap();
+    println!("\nSHARED_READY");
+    loop {
+        std::thread::park();
+    }
+}
+
+/// LFLOCKR4-1: External process holds `<project>.lock` SHARED and creates `index.lock` (closed
+/// handle, alive process). Our process cannot acquire exclusive `<project>.lock`, and even if a
+/// git in `<mirror>` times out with confirmed empty tree, `index.lock` is NEVER recorded or cleared.
+#[tokio::test(flavor = "multi_thread")]
+async fn acc_lflockr4_external_shared_lock_blocks_recognition() {
+    use std::io::{BufRead, BufReader};
+    use std::process::{Command, Stdio};
+
+    let mut w = world("acc-lflockr4-shared").await;
+    let user = util::test_dir("acc-lflockr4-shared-user");
+    put(&user, "a.txt", b"v1");
+    let project = w.import(&user, Value::Null).await;
+    let id = project["id"].as_str().unwrap().to_string();
+    let base = w.data.join("local").join(&id);
+    let mirror = base.join("mirror");
+    let index_lock = mirror.join(".git").join("index.lock");
+
+    // 1. Spawn real external process holding `<project>.lock` SHARED and creating `index.lock`.
+    let env_val = format!("{}|{}|{}", w.data.display(), id, index_lock.display());
+    let mut cmd = Command::new(std::env::current_exe().unwrap());
+    cmd.args(["--exact", "local::killed_locks_tests::acc_lflockr_tests::acc_lflockr4_shared_lock_holder_subprocess", "--nocapture"])
+        .env(SHARED_LOCK_HOLDER_ENV, env_val)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000);
+    }
+    let mut child = cmd.spawn().unwrap();
+    let ready = BufReader::new(child.stdout.take().unwrap()).lines().map_while(Result::ok).any(|l| l == "SHARED_READY");
+    assert!(ready, "external shared-lock holder did not become ready");
+
+    // Exclusive project lock must fail while external process holds shared lock.
+    assert!(lock::project(&w.data, &id).unwrap().is_none(), "exclusive lock must be blocked by external shared lock");
+
+    let pre = killed_locks::prepare_before_git(&mirror).unwrap();
+    let out =
+        worktree::git_limited(&mirror, &["-c", "alias.hang=!node -e \"setInterval(()=>{},1000)\"", "hang"], Duration::from_millis(800))
+            .await;
+    assert_eq!(out.ended, Ended::TimedOut, "{out:?}");
+    killed_locks::record_orphan_after_kill(&mirror, true, true, &pre);
+
+    assert!(!base.join(LOCK_RECORD_FILE).exists(), "external shared lock must prevent orphan recognition");
+    assert!(index_lock.is_file(), "external process's index.lock must remain untouched");
+
+    // Even if a matching record already existed on disk, cleanup must NOT delete while shared lock is held.
+    let forged = json!({
+        "locks": [KilledLockRecord {
+            lock_name: "index.lock".into(),
+            mirror_path: registry::normalize(&mirror).to_string_lossy().into_owned(),
+            killed_at_ms: 1,
+            identity: identity_of(&index_lock),
+        }]
+    });
+    fs::write(base.join(LOCK_RECORD_FILE), forged.to_string()).unwrap();
+    killed_locks::clear_orphan_locks(&mirror);
+    assert!(index_lock.is_file(), "cleanup without exclusive lock must NOT delete index.lock");
+    assert!(base.join(LOCK_RECORD_FILE).is_file(), "cleanup without exclusive lock must keep record for later write turn");
+
+    let _ = child.kill();
+    let _ = child.wait();
+    let _ = fs::remove_file(&index_lock);
+    let _ = fs::remove_file(base.join(LOCK_RECORD_FILE));
+}
+
+/// LFLOCKR4-2: Read-only path (no exclusive project lock held):
+/// - git timeout leaving `index.lock` -> NOT recognized, NOT recorded, `explain_lock_error` tells the truth;
+/// - existing valid orphan record -> NOT cleared by read-only git (record kept), THEN cleared by next git
+///   that holds the exclusive project lock.
+#[tokio::test(flavor = "multi_thread")]
+async fn acc_lflockr4_readonly_path_without_exclusive_lock_does_not_recognize_or_clear() {
+    let mut w = world("acc-lflockr4-ro").await;
+    let user = util::test_dir("acc-lflockr4-ro-user");
+    put(&user, "a.txt", b"v1");
+    let project = w.import(&user, Value::Null).await;
+    let id = project["id"].as_str().unwrap().to_string();
+    let base = w.data.join("local").join(&id);
+    let mirror = base.join("mirror");
+    let index_lock = mirror.join(".git").join("index.lock");
+    let rec_path = base.join(LOCK_RECORD_FILE);
+
+    // Part A: No exclusive lock held -> timeout leaving index.lock is NOT recognized or recorded.
+    let pre = killed_locks::prepare_before_git(&mirror).unwrap();
+    fs::write(&index_lock, b"readonly-timeout-lock").unwrap();
+    killed_locks::record_orphan_after_kill(&mirror, true, true, &pre);
+    assert!(!rec_path.exists(), "read-only path without exclusive lock must NOT record orphan lock");
+    assert!(index_lock.is_file(), "lock must remain untouched");
+
+    // Truthful explanation still works for the user.
+    let err_msg = format!("fatal: Unable to create '{}': File exists.", index_lock.display());
+    let explained = killed_locks::explain_lock_error(&mirror, &err_msg).expect("must explain lock truthfully");
+    assert!(explained.contains("index.lock"), "{explained}");
+    assert!(explained.contains("程序无法确认它的来源"), "{explained}");
+    assert!(!explained.contains("我们留下的"), "{explained}");
+    fs::remove_file(&index_lock).unwrap();
+
+    // Part B: Record a genuine orphan under exclusive lock, then drop exclusive lock.
+    {
+        let _proj_lock = lock::project(&w.data, &id).unwrap().unwrap();
+        let pre = killed_locks::prepare_before_git(&mirror).unwrap();
+        fs::write(&index_lock, b"real-orphan-for-cleanup-test").unwrap();
+        killed_locks::record_orphan_after_kill(&mirror, true, true, &pre);
+        assert!(rec_path.is_file(), "exclusive lock holder must record orphan");
+    }
+
+    // Without exclusive lock, read-only git MUST NOT delete index.lock and MUST keep record.
+    let ro = worktree::git(&mirror, &["--no-optional-locks", "status", "--porcelain"]).await;
+    assert!(ro.ok, "{ro:?}");
+    assert!(index_lock.is_file(), "read-only git without exclusive lock must NOT delete orphan index.lock");
+    assert!(rec_path.is_file(), "read-only git without exclusive lock must keep record for next write turn");
+
+    // With exclusive lock held, next git clears the orphan lock and removes the record.
+    {
+        let _proj_lock = lock::project(&w.data, &id).unwrap().unwrap();
+        let rw = worktree::git(&mirror, &["--no-optional-locks", "status", "--porcelain"]).await;
+        assert!(rw.ok, "{rw:?}");
+    }
+    assert!(!index_lock.exists(), "write git with exclusive lock must clear proven orphan lock");
+    assert!(!rec_path.exists(), "record must be removed after cleanup");
+}
+
+/// LFLOCKR4-3: While a tool-enabled supervisor CLI (`orchestrator/direct.rs`) runs in `<mirror>`,
+/// neither recognition nor cleanup may proceed — even when a caller holds `<project>.lock`
+/// (e.g., `--mcp-stdio`'s `dispatch_worker` invoked by the supervisor CLI).
+#[tokio::test(flavor = "multi_thread")]
+async fn acc_lflockr4_direct_cli_blocks_recognition_and_cleanup() {
+    let mut w = world("acc-lflockr4-direct").await;
+    let user = util::test_dir("acc-lflockr4-direct-user");
+    put(&user, "a.txt", b"v1");
+    let project = w.import(&user, Value::Null).await;
+    let id = project["id"].as_str().unwrap().to_string();
+    let base = w.data.join("local").join(&id);
+    let mirror = base.join("mirror");
+    let index_lock = mirror.join(".git").join("index.lock");
+    let rec_path = base.join(LOCK_RECORD_FILE);
+
+    // Start a real `direct::run_cli` process in `mirror` that signals readiness via a file and stays alive
+    // until a stop file appears.
+    let started_flag = base.join("cli-started.flag");
+    let stop_flag = base.join("cli-stop.flag");
+    let script = format!(
+        "const fs=require('fs'); fs.writeFileSync({:?}, '1'); const t=setInterval(()=>{{ if(fs.existsSync({:?})){{ clearInterval(t); console.log('ok'); process.exit(0); }} }}, 25);",
+        started_flag.to_string_lossy(),
+        stop_flag.to_string_lossy()
+    );
+    let state_bg = w.state.clone();
+    let mirror_str = mirror.to_string_lossy().into_owned();
+    let cli_task = tokio::spawn(async move {
+        let mut live = crate::orchestrator::direct::Live::quiet(&state_bg, "sess-direct-lock");
+        let usage = crate::orchestrator::direct::CliUsage {
+            cwd: &mirror_str,
+            limit: Duration::from_secs(15),
+            est_prompt: 0,
+            model: None,
+            prompt_chars: 1,
+            by_stdin: None,
+            instead: "",
+        };
+        crate::orchestrator::direct::run_cli(&state_bg, "other", "node", vec!["-e".into(), script], &mut live, &usage).await
+    });
+
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    while !started_flag.is_file() {
+        assert!(std::time::Instant::now() < deadline, "direct::run_cli never started");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+
+    // Even while holding exclusive `<project>.lock` (no deadlock with `direct::run_cli`!),
+    // recognition and cleanup MUST be blocked while `direct::run_cli` is alive.
+    {
+        let _proj_lock = lock::project(&w.data, &id).unwrap().expect("project exclusive lock must not deadlock with direct CLI");
+        let pre = killed_locks::prepare_before_git(&mirror).unwrap();
+        fs::write(&index_lock, b"cli-created-lock").unwrap();
+        killed_locks::record_orphan_after_kill(&mirror, true, true, &pre);
+        assert!(!rec_path.exists(), "must NOT recognize orphan lock while direct::run_cli is running in mirror");
+
+        // Also plant a matching record and verify cleanup does NOT delete while direct::run_cli is running.
+        let rec = json!({
+            "locks": [KilledLockRecord {
+                lock_name: "index.lock".into(),
+                mirror_path: registry::normalize(&mirror).to_string_lossy().into_owned(),
+                killed_at_ms: 1,
+                identity: identity_of(&index_lock),
+            }]
+        });
+        fs::write(&rec_path, rec.to_string()).unwrap();
+        killed_locks::clear_orphan_locks(&mirror);
+        assert!(index_lock.is_file(), "must NOT delete index.lock while direct::run_cli is running in mirror");
+        assert!(rec_path.is_file(), "record must remain untouched while direct::run_cli is running");
+    }
+
+    // Stop `direct::run_cli` and wait for it to finish cleanly.
+    fs::write(&stop_flag, b"stop").unwrap();
+    let cli_out = cli_task.await.unwrap();
+    assert!(cli_out.is_some(), "direct::run_cli should complete cleanly");
+
+    // Once `direct::run_cli` has exited, exclusive lock holder CAN clear the record normally.
+    {
+        let _proj_lock = lock::project(&w.data, &id).unwrap().unwrap();
+        killed_locks::clear_orphan_locks(&mirror);
+    }
+    assert!(!index_lock.exists(), "after direct::run_cli exits, exclusive holder clears orphan lock");
+    assert!(!rec_path.exists());
+    let _ = fs::remove_file(&started_flag);
+    let _ = fs::remove_file(&stop_flag);
+}
+
+/// LFLOCKR4-4: Read-only `Answers` diff commands that touch the working tree (`edited`, `patch_of`,
+/// `line_counts`, `kinds`) must all pass `--no-optional-locks` so read-only queries never create
+/// `index.lock` in an internal copy.
+#[tokio::test(flavor = "multi_thread")]
+async fn acc_lflockr4_readonly_answers_use_no_optional_locks() {
+    let dir = util::test_dir("acc-lflockr4-no-opt-locks");
+    run_git_ok(&dir, &["init", "-q", "-b", "main"]).await;
+    run_git_ok(&dir, &["config", "--local", "user.name", "T"]).await;
+    run_git_ok(&dir, &["config", "--local", "user.email", "t@example.invalid"]).await;
+    put(&dir, "a.txt", b"v1\n");
+    run_git_ok(&dir, &["add", "a.txt"]).await;
+    run_git_ok(&dir, &["commit", "-q", "-m", "init"]).await;
+    put(&dir, "a.txt", b"v2\n");
+
+    let answers = worktree::Answers::never_reused();
+    let ((), started) = worktree::started::during(async {
+        assert_eq!(answers.edited(&dir).await.unwrap(), vec!["a.txt"]);
+        assert!(answers.patch_of(&dir, "a.txt").await.unwrap().contains("+v2"));
+        assert_eq!(answers.line_counts(&dir).await.unwrap().len(), 1);
+        assert_eq!(answers.kinds(&dir).await.unwrap().get("a.txt").map(String::as_str), Some("M"));
+    })
+    .await;
+
+    assert_eq!(started.len(), 4, "expected 4 read-only diff commands, got {started:?}");
+    for (_, args) in &started {
+        assert!(args.iter().any(|a| a == "--no-optional-locks"), "read-only Answers diff command must pass --no-optional-locks: {args:?}");
+    }
+}
+
+/// LFLOCKR4-5 (Section III blind spot): After a local folder project is removed via
+/// `registry::remove`, its old registration is forgotten immediately:
+/// - on the old mirror path (even if the folder + valid record + lock still exist and exclusive lock
+///   is held), old records have no effect and clear no lock;
+/// - even after re-registering a brand-new project for the SAME user folder, the old mirror path's
+///   record still does not take effect or clear any lock, while the new project works normally.
+#[tokio::test(flavor = "multi_thread")]
+async fn acc_lflockr4_removed_project_forgets_registration_and_old_record_ignored() {
+    let mut w = world("acc-lflockr4-remove").await;
+    let user = util::test_dir("acc-lflockr4-remove-user");
+    put(&user, "a.txt", b"v1");
+    let project1 = w.import(&user, Value::Null).await;
+    assert_eq!(project1["status"], "READY");
+    let id1 = project1["id"].as_str().unwrap().to_string();
+    let base1 = w.data.join("local").join(&id1);
+    let mirror1 = base1.join("mirror");
+    let index_lock1 = mirror1.join(".git").join("index.lock");
+    let rec_path1 = base1.join(LOCK_RECORD_FILE);
+
+    // Record a genuine orphan lock for project1 under exclusive lock.
+    {
+        let _proj_lock = lock::project(&w.data, &id1).unwrap().unwrap();
+        let pre = killed_locks::prepare_before_git(&mirror1).unwrap();
+        fs::write(&index_lock1, b"old-project-lock").unwrap();
+        killed_locks::record_orphan_after_kill(&mirror1, true, true, &pre);
+        assert!(rec_path1.is_file(), "project1 must record orphan before removal");
+    }
+
+    // Remove project1 from the registry (leaving mirror1 + record + index.lock on disk).
+    let removed = w
+        .state
+        .db
+        .call({
+            let id1 = id1.clone();
+            move |conn| Ok(registry::remove(conn, &id1)?)
+        })
+        .await
+        .unwrap();
+    assert!(removed, "registry::remove must remove project1");
+
+    // Old mirror path must no longer be recognized as registered; even with exclusive lock held,
+    // neither prepare_before_git nor clear_orphan_locks may touch the old record or delete index.lock.
+    {
+        let _proj_lock = lock::project(&w.data, &id1).unwrap().unwrap();
+        assert_eq!(killed_locks::mirror_base(&mirror1), None, "removed project must be forgotten from REGISTERED_COPIES");
+        assert!(killed_locks::prepare_before_git(&mirror1).is_none(), "removed project must skip pre-git hook");
+        killed_locks::clear_orphan_locks(&mirror1);
+    }
+    assert!(index_lock1.is_file(), "removed project's old record must NOT delete index.lock");
+    assert!(rec_path1.is_file(), "removed project's old record file must NOT be touched");
+
+    // Re-register a brand-new project at the SAME user folder path.
+    let project2 = w.import(&user, Value::Null).await;
+    assert_eq!(project2["status"], "READY");
+    let id2 = project2["id"].as_str().unwrap().to_string();
+    assert_ne!(id2, id1, "re-registered project must get a new id");
+    let mirror2 = w.data.join("local").join(&id2).join("mirror");
+    assert!(killed_locks::mirror_base(&mirror2).is_some(), "new project must be registered");
+
+    // Old mirror1 STILL must not be recognized or clear anything after re-registration.
+    {
+        let _proj_lock = lock::project(&w.data, &id1).unwrap().unwrap();
+        assert_eq!(killed_locks::mirror_base(&mirror1), None, "old mirror must remain unregistered after re-registering same user folder");
+        killed_locks::clear_orphan_locks(&mirror1);
+    }
+    assert!(index_lock1.is_file(), "old mirror's index.lock must STILL remain untouched after re-registration");
+    assert!(rec_path1.is_file(), "old mirror's record must STILL remain untouched after re-registration");
+
+    let _ = fs::remove_file(&index_lock1);
+    let _ = fs::remove_file(&rec_path1);
 }

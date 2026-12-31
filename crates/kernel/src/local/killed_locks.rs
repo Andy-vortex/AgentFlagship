@@ -71,7 +71,7 @@ use serde_json::json;
 use sha2::{Digest, Sha256};
 
 use super::mirror::MIRROR_DIR;
-use super::{files, registry, said};
+use super::{files, lock, registry, said};
 use crate::{fsutil, logging, util, worktree};
 
 /// Persistent record of proven-orphan locks left by git processes this kernel killed, kept in `<base>/`.
@@ -108,6 +108,87 @@ static REGISTERED_COPIES: LazyLock<Mutex<HashMap<String, HashSet<String>>>> = La
 /// Internal copies (`path_key(&base)`) on which at least one git command in this kernel run ended
 /// without confirming an empty process tree. Monotonic: entries are never removed during a run.
 static UNCONFIRMED_TREES: LazyLock<Mutex<HashSet<String>>> = LazyLock::new(Mutex::default);
+
+/// Per-copy in-process tracker for tool-enabled supervisor CLIs (`orchestrator/direct.rs`):
+/// `(active_count, monotonic_epoch)`. Any start or exit bumps `epoch`, so a CLI that starts and
+/// finishes during a git command still invalidates orphan recognition for that command.
+static DIRECT_CLI_STATE: LazyLock<Mutex<HashMap<String, (usize, u64)>>> = LazyLock::new(Mutex::default);
+
+/// RAII guard held by `orchestrator/direct.rs::run_cli` for the full lifetime of a tool-enabled
+/// supervisor CLI whose `cwd` is an internal copy's mirror. Holds both the cross-process shared
+/// `<project>.cli.lock` and the in-process `DIRECT_CLI_STATE` counter/epoch.
+pub(crate) struct DirectCliGuard {
+    base_key: String,
+    _file_lock: Option<lock::FileLock>,
+}
+
+impl Drop for DirectCliGuard {
+    fn drop(&mut self) {
+        let mut table = DIRECT_CLI_STATE.lock().unwrap_or_else(|p| p.into_inner());
+        if let Some((active, epoch)) = table.get_mut(&self.base_key) {
+            *active = active.saturating_sub(1);
+            *epoch = epoch.wrapping_add(1);
+        }
+    }
+}
+
+/// Acquires [`DirectCliGuard`] when `cwd` is a registered internal copy's mirror; returns `None`
+/// for any other folder without touching disk.
+pub(crate) fn hold_direct_cli(cwd: &Path) -> Option<DirectCliGuard> {
+    let base = mirror_base(cwd)?;
+    let (data_dir, id) = copy_owner_parts(&base)?;
+    let base_key = path_key(&base);
+    {
+        let mut table = DIRECT_CLI_STATE.lock().unwrap_or_else(|p| p.into_inner());
+        let entry = table.entry(base_key.clone()).or_insert((0, 0));
+        entry.0 += 1;
+        entry.1 = entry.1.wrapping_add(1);
+    }
+    // Acquire the cross-process shared `.cli.lock`. A brief retry handles contention against a
+    // momentary `try_no_cli` exclusive probe; never blocks on `work::Turn`.
+    let mut file_lock = None;
+    for attempt in 0..20 {
+        if attempt > 0 {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        if let Ok(Some(held)) = lock::cli_shared(data_dir, id) {
+            file_lock = Some(held);
+            break;
+        }
+    }
+    Some(DirectCliGuard { base_key, _file_lock: file_lock })
+}
+
+fn copy_owner_parts(base: &Path) -> Option<(&Path, &str)> {
+    let id = base.file_name()?.to_str()?;
+    let local_dir = base.parent()?;
+    let data_dir = local_dir.parent()?;
+    Some((data_dir, id))
+}
+
+/// Proves that right now:
+/// 1. THIS process holds the cross-process exclusive `<project>.lock` (`work::Turn`), returning its
+///    monotonic `FileLock` generation token; AND
+/// 2. NO tool-enabled supervisor CLI (`direct.rs`) is running on this copy in this process OR any
+///    other process (verified by both `DIRECT_CLI_STATE` and a non-blocking exclusive OS probe on
+///    `<project>.cli.lock`).
+///
+/// Returns `Some((exclusive_gen, direct_cli_epoch))` only when both proofs succeed.
+fn exclusive_control_gen(base: &Path) -> Option<(u64, u64)> {
+    let (data_dir, id) = copy_owner_parts(base)?;
+    let token = lock::held_project_exclusive(data_dir, id)?;
+    let base_key = path_key(base);
+    let epoch = {
+        let table = DIRECT_CLI_STATE.lock().unwrap_or_else(|p| p.into_inner());
+        match table.get(&base_key) {
+            Some(&(active, _)) if active > 0 => return None,
+            Some(&(_, epoch)) => epoch,
+            None => 0,
+        }
+    };
+    let _no_cli = lock::try_no_cli(data_dir, id).ok()??;
+    Some((token, epoch))
+}
 
 /// Pure string normalization of a path for in-memory map lookup (zero disk I/O).
 fn path_key(path: &Path) -> String {
@@ -241,10 +322,16 @@ struct RecordFile {
 
 /// Snapshot taken immediately before starting git on an internal copy: for each entry in
 /// [`ALLOWED_ORPHAN_LOCKS`], whether that directory entry already existed (or could not be
-/// confirmed absent) before git started.
+/// confirmed absent) before git started, plus proof of continuous cross-process exclusive control.
 #[derive(Debug, Clone)]
 pub(crate) struct PreExisting {
     present: [bool; ALLOWED_ORPHAN_LOCKS.len()],
+    /// Generation token of this process's held exclusive `<project>.lock` before git started.
+    /// `None` if this process did not hold exclusive control (e.g. read-only git, or a `direct.rs`
+    /// CLI was active).
+    exclusive_gen: Option<u64>,
+    /// In-process `DIRECT_CLI_STATE` epoch before git started.
+    direct_cli_epoch: u64,
 }
 
 /// Pure in-memory check (zero disk I/O): returns `Some(base)` ONLY when `repo` has the exact
@@ -342,13 +429,19 @@ fn read_identity_from_file(repo: &Path, file: &mut fs::File) -> Result<LockIdent
 
 /// Single pre-git hook called from `worktree.rs`:
 /// - For non-internal-copy paths: pure path check only (zero disk I/O), returns `None`.
-/// - For internal copies: clears any proven-orphan lock first, then records whether each allowed
-///   lock name exists before git starts.
+/// - For internal copies: clears any proven-orphan lock first (only when holding cross-process
+///   exclusive control), then records whether each allowed lock name exists before git starts
+///   together with the current exclusive-lock generation.
 pub(crate) fn prepare_before_git(repo: &Path) -> Option<PreExisting> {
     let base = mirror_base(repo)?;
     clear_orphan_locks_in(&base, repo);
+    let control = exclusive_control_gen(&base);
+    let (exclusive_gen, direct_cli_epoch) = match control {
+        Some((token, epoch)) => (Some(token), epoch),
+        None => (None, 0),
+    };
     let Some(git_dir) = stands_copy(&base, repo) else {
-        return Some(PreExisting { present: [true; ALLOWED_ORPHAN_LOCKS.len()] });
+        return Some(PreExisting { present: [true; ALLOWED_ORPHAN_LOCKS.len()], exclusive_gen, direct_cli_epoch });
     };
     let mut present = [false; ALLOWED_ORPHAN_LOCKS.len()];
     for (slot, spec) in present.iter_mut().zip(ALLOWED_ORPHAN_LOCKS) {
@@ -359,7 +452,7 @@ pub(crate) fn prepare_before_git(repo: &Path) -> Option<PreExisting> {
             _ => true,
         };
     }
-    Some(PreExisting { present })
+    Some(PreExisting { present, exclusive_gen, direct_cli_epoch })
 }
 
 /// Clears any proven-orphan lock in `repo` (safe to call anywhere; needs no work lock).
@@ -386,6 +479,13 @@ fn clear_orphan_locks_in(base: &Path, repo: &Path) {
         Err(e) if e.kind() == io::ErrorKind::NotFound => return,
         Ok(meta) if meta.is_file() && !meta.file_type().is_symlink() => {}
         _ => return,
+    }
+
+    // Require cross-process exclusive project lock and no active tool-enabled supervisor CLI.
+    // Without it, leave both the lock file and the record untouched so the next write operation
+    // under `work::Turn` can safely verify and clear (or invalidate) the record.
+    if exclusive_control_gen(base).is_none() {
+        return;
     }
 
     let Some(git_dir) = stands_copy(base, repo) else {
@@ -520,6 +620,15 @@ pub(crate) fn record_orphan_after_kill(repo: &Path, killed: bool, tree_confirmed
     if UNCONFIRMED_TREES.lock().unwrap_or_else(|p| p.into_inner()).contains(&base_key) {
         return;
     }
+    // Cross-process exclusivity: this process must have continuously held the exact same
+    // exclusive `<project>.lock` (`work::Turn`) from before git started through recognition,
+    // with no tool-enabled supervisor CLI (`direct.rs`) active or run in between.
+    let Some(gen_before) = pre_existing.exclusive_gen else {
+        return;
+    };
+    if exclusive_control_gen(&base) != Some((gen_before, pre_existing.direct_cli_epoch)) {
+        return;
+    }
     // A2 (on-disk in-place directory check, no links).
     let Some(git_dir) = stands_copy(&base, repo) else { return };
     // A5: no other git of this process is running on this copy.
@@ -550,8 +659,8 @@ pub(crate) fn record_orphan_after_kill(repo: &Path, killed: bool, tree_confirmed
         };
         #[cfg(test)]
         test_between_active_checks::run_hook(repo);
-        // Re-check A5 while still holding the handle.
-        if worktree::active_git_on(repo) > 0 {
+        // Re-check A5 and cross-process exclusivity while still holding the handle.
+        if worktree::active_git_on(repo) > 0 || exclusive_control_gen(&base) != Some((gen_before, pre_existing.direct_cli_epoch)) {
             return;
         }
         newly_recorded.push(KilledLockRecord {
