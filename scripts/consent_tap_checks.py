@@ -9,6 +9,7 @@ import json
 import os
 import time
 from playwright.sync_api import expect
+from browser_session import wait_press_ready
 
 SEEN, TAPS = 500, 9
 ROUNDS = int(os.environ.get('AF_TAP_ROUNDS') or 3)
@@ -34,8 +35,10 @@ def check_taps(f):
              ('r1', f.key, f.digest(f.key, commands), 'package.json', 'package.json 里的 scripts', json.dumps(commands), 'pending', 1))
         page.get_by_test_id('settings-tab-cli').click(); expect(allow).to_have_count(0)
         page.get_by_test_id('settings-tab-routing').click(); expect(allow).to_have_text('批准全部 200 条')
-        page.locator('[data-agreed-text]').evaluate(AT_START); page.wait_for_timeout(SEEN + 150)
-        allow.evaluate(IN_MIDDLE); page.wait_for_timeout(SEEN + 200)
+        page.locator('[data-agreed-text]').evaluate(AT_START)
+        wait_press_ready(page, allow, require_open=False, require_beginning=True)
+        allow.evaluate(IN_MIDDLE)
+        wait_press_ready(page, allow, require_open=True, require_beginning=False)
         box = allow.bounding_box(); page.evaluate('() => { window.heard = []; }')
         return box['x'] + box['width'] / 2, box['y'] + box['height'] / 2
 
