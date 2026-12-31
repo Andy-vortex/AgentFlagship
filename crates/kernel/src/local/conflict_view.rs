@@ -2,6 +2,7 @@
 //! the member's candidate version from the internal mirror, together with a SHA-256 `seen`
 //! credential covering both full contents. Never writes any file or mutates any run record.
 
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
 use std::io::{self, Read};
 use std::path::Path;
@@ -12,9 +13,9 @@ use sha2::{Digest, Sha256};
 
 use super::drift;
 use super::journal::is_absent;
-use super::mirror::out;
+use super::mirror::out::{self, Recorded};
 use super::mirror::{MirrorError, Source};
-use super::publish::{AWAY, blocking, row_can_use_member, target};
+use super::publish::{AWAY, SHOWN_IN_MESSAGE, blocking, row_can_use_member, target};
 use super::registry;
 use super::said;
 use super::scan::{CLOUD_ATTRIBUTES, Native};
@@ -92,18 +93,78 @@ pub fn parse_request(bytes: &[u8]) -> ApiResult<String> {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-enum OwnedDigest {
+pub(crate) enum OwnedDigest {
     Blob(String),
     Absent,
 }
 
 impl OwnedDigest {
-    fn as_ref(&self) -> SideDigest<'_> {
+    pub(crate) fn as_ref(&self) -> SideDigest<'_> {
         match self {
             OwnedDigest::Blob(s) => SideDigest::Blob(s),
             OwnedDigest::Absent => SideDigest::Absent,
         }
     }
+}
+
+/// One user decision for a conflict file in `action: "overwrite"`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum OverwriteChoice {
+    UseMember { seen: String },
+    KeepMine,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OverwriteDecision {
+    pub path: String,
+    pub choice: OverwriteChoice,
+}
+
+fn is_seen_hex(s: &str) -> bool {
+    s.len() == 64 && s.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
+/// Parses and validates `decisions` for `action: "overwrite"` BEFORE touching disk or lock.
+/// - Missing `decisions` key (legacy UI) -> 409 `OVERWRITE_SELECTION_REQUIRED`
+/// - Non-array, empty, extra fields, bad choice, missing/bad `seen` on `useMember`, or `seen` present on `keepMine`
+///   -> 400 `OVERWRITE_SELECTION_INVALID`
+///
+/// Preserves duplicates so step 2.b can report 409 `OVERWRITE_SELECTION_MISMATCH`.
+pub fn parse_overwrite_decisions(request: &Value) -> ApiResult<Vec<OverwriteDecision>> {
+    let Some(raw) = request.as_object().and_then(|obj| obj.get("decisions")) else {
+        return Err(ApiError::conflict("需要先逐个查看并表态冲突文件再确认，请刷新页面后重试。", Some("OVERWRITE_SELECTION_REQUIRED")));
+    };
+    let bad = || ApiError::bad_request("冲突表态参数无效，请重新查看后再提交。", "OVERWRITE_SELECTION_INVALID");
+    let Some(items) = raw.as_array() else { return Err(bad()) };
+    if items.is_empty() {
+        return Err(bad());
+    }
+    let mut out = Vec::with_capacity(items.len());
+    for item in items {
+        let Some(obj) = item.as_object() else { return Err(bad()) };
+        let Some(path) = obj.get("path").and_then(Value::as_str) else { return Err(bad()) };
+        let Some(choice) = obj.get("choice").and_then(Value::as_str) else { return Err(bad()) };
+        let parsed = match choice {
+            "useMember" => {
+                if obj.len() != 3 {
+                    return Err(bad());
+                }
+                let Some(seen) = obj.get("seen").and_then(Value::as_str).filter(|s| is_seen_hex(s)) else {
+                    return Err(bad());
+                };
+                OverwriteChoice::UseMember { seen: seen.to_string() }
+            }
+            "keepMine" => {
+                if obj.len() != 2 || obj.contains_key("seen") {
+                    return Err(bad());
+                }
+                OverwriteChoice::KeepMine
+            }
+            _ => return Err(bad()),
+        };
+        out.push(OverwriteDecision { path: path.to_string(), choice: parsed });
+    }
+    Ok(out)
 }
 
 struct SideView {
@@ -281,20 +342,24 @@ fn open_user_regular(root: &Path, rel: &str, source: &dyn Source) -> OpenOutcome
     OpenOutcome::Opened(file, len)
 }
 
-/// Reads the user's file in a single streaming pass over one handle, computing the full git blob
-/// SHA-1 and capturing at most `PREVIEW_LIMIT + 1` bytes. Retries once if the byte count differs
-/// from the length seen at open time.
-fn read_user_side(root: &Path, rel: &str, source: &dyn Source) -> SideView {
-    let sensitive = workspace_files::is_sensitive(rel);
+/// Result of reading the user's file in one streaming pass over a single verified handle.
+pub(crate) enum UserRead {
+    Present { size: u64, blob: String, preview: Vec<u8> },
+    Absent,
+    Unreadable(String),
+}
+
+/// Core single-handle streaming reader shared by K1 (preview + full SHA-1) and K2 (full SHA-1 only,
+/// `preview_cap = 0`). Retries once if the byte count differs from the length seen at open time.
+pub(crate) fn read_user_file(root: &Path, rel: &str, source: &dyn Source, preview_cap: usize) -> UserRead {
     for attempt in 0..2 {
         let (mut file, len) = match open_user_regular(root, rel, source) {
             OpenOutcome::Opened(f, l) => (f, l),
-            OpenOutcome::Absent => return SideView::absent("你的文件夹里现在没有这个文件"),
-            OpenOutcome::Unreadable(why) => return SideView::unreadable(why),
+            OpenOutcome::Absent => return UserRead::Absent,
+            OpenOutcome::Unreadable(why) => return UserRead::Unreadable(why),
         };
         let mut sha = Sha1::new();
         sha.update(format!("blob {len}\0"));
-        let preview_cap = if sensitive { 0 } else { PREVIEW_LIMIT + 1 };
         let mut preview = Vec::with_capacity(preview_cap.min(usize::try_from(len).unwrap_or(preview_cap)));
         let mut buf = [0u8; READ_CHUNK];
         let mut total = 0u64;
@@ -309,18 +374,57 @@ fn read_user_side(root: &Path, rel: &str, source: &dyn Source) -> SideView {
                         preview.extend_from_slice(&buf[..take]);
                     }
                 }
-                Err(e) => return SideView::unreadable(describe_io_error(rel, &e)),
+                Err(e) => return UserRead::Unreadable(describe_io_error(rel, &e)),
             }
         }
         if total == len {
             let blob = util::hex(&sha.finalize());
-            return present_from_preview(len, &preview, sensitive, blob);
+            return UserRead::Present { size: len, blob, preview };
         }
         if attempt == 1 {
-            return SideView::unreadable(format!("读取“{}”的过程中文件内容发生了变化，请稍后再试", said::name(rel)));
+            return UserRead::Unreadable(format!("读取“{}”的过程中文件内容发生了变化，请稍后再试", said::name(rel)));
         }
     }
-    SideView::unreadable(format!("读取“{}”的过程中文件内容发生了变化，请稍后再试", said::name(rel)))
+    UserRead::Unreadable(format!("读取“{}”的过程中文件内容发生了变化，请稍后再试", said::name(rel)))
+}
+
+/// Computes only the full git blob SHA-1 digest of the user's file via the exact same reader K1 uses.
+pub(crate) fn read_user_digest(root: &Path, rel: &str, source: &dyn Source) -> Result<Option<String>, String> {
+    match read_user_file(root, rel, source, 0) {
+        UserRead::Present { blob, .. } => Ok(Some(blob)),
+        UserRead::Absent => Ok(None),
+        UserRead::Unreadable(why) => Err(why),
+    }
+}
+
+/// Reads the user's file in a single streaming pass over one handle, computing the full git blob
+/// SHA-1 and capturing at most `PREVIEW_LIMIT + 1` bytes.
+fn read_user_side(root: &Path, rel: &str, source: &dyn Source) -> SideView {
+    let sensitive = workspace_files::is_sensitive(rel);
+    let preview_cap = if sensitive { 0 } else { PREVIEW_LIMIT + 1 };
+    match read_user_file(root, rel, source, preview_cap) {
+        UserRead::Present { size, blob, preview } => present_from_preview(size, &preview, sensitive, blob),
+        UserRead::Absent => SideView::absent("你的文件夹里现在没有这个文件"),
+        UserRead::Unreadable(why) => SideView::unreadable(why),
+    }
+}
+
+/// Extracts the member-side digest for `rel` from `out::changes` output. Shared by K1 and K2.
+pub(crate) fn member_digest_from_changes(changes: &[Recorded], rel: &str) -> Result<OwnedDigest, String> {
+    let safe = said::name(rel);
+    let Some(entry) = changes.iter().find(|c| c.rel == rel) else {
+        return Err(format!("成员的改动记录里找不到“{safe}”"));
+    };
+    let Some((mode, blob)) = &entry.after else {
+        return Ok(OwnedDigest::Absent);
+    };
+    if *mode == MODE_LINK {
+        return Err(format!("成员交回的“{safe}”是链接，不显示内容"));
+    }
+    if *mode == MODE_SUBMODULE {
+        return Err(format!("成员交回的“{safe}”是另一个 Git 仓库，不显示内容"));
+    }
+    Ok(OwnedDigest::Blob(blob.clone()))
 }
 
 async fn read_member_side(mirror: &Path, original_sha: &str, candidate_sha: &str, rel: &str) -> SideView {
@@ -330,23 +434,192 @@ async fn read_member_side(mirror: &Path, original_sha: &str, candidate_sha: &str
         Ok(list) => list,
         Err(err) => return SideView::unreadable(member_error(&safe, err)),
     };
-    let Some(entry) = changes.into_iter().find(|c| c.rel == rel) else {
-        return SideView::unreadable(format!("成员的改动记录里找不到“{safe}”"));
+    let digest = match member_digest_from_changes(&changes, rel) {
+        Ok(d) => d,
+        Err(why) => return SideView::unreadable(why),
     };
-    let Some((mode, blob)) = entry.after else {
+    let OwnedDigest::Blob(blob) = digest else {
         return SideView::absent("成员在这一轮里删除了这个文件");
     };
-    if mode == MODE_LINK {
-        return SideView::unreadable(format!("成员交回的“{safe}”是链接，不显示内容"));
-    }
-    if mode == MODE_SUBMODULE {
-        return SideView::unreadable(format!("成员交回的“{safe}”是另一个 Git 仓库，不显示内容"));
-    }
     let max_bytes = if sensitive { 0 } else { PREVIEW_LIMIT + 1 };
     match out::preview_blob(mirror, &blob, max_bytes).await {
         Ok((size, preview)) => present_from_preview(size, &preview, sensitive, blob),
         Err(err) => SideView::unreadable(member_error(&safe, err)),
     }
+}
+
+/// Verified overwrite plan produced under the project lock (step 2.a–2.e).
+pub struct PreparedOverwrite {
+    pub(crate) hold: work::Hold,
+    /// Only `useMember` files, mapped to the fresh user-side git blob SHA-1 read in step 2.d (`None` if absent).
+    pub(crate) mine: BTreeMap<String, Option<String>>,
+    /// Files the user chose `keepMine` for, in conflict list order.
+    pub(crate) keep_mine: Vec<String>,
+}
+
+/// Acquires the project lock and runs step 2.a–2.e verification before any DB mutation or disk write.
+/// Any failure rejects the entire request without touching the user's folder or the run record.
+pub async fn prepare_overwrite(
+    state: &Shared,
+    session_id: &str,
+    run_id: &str,
+    workspace_key: &str,
+    decisions: &[OverwriteDecision],
+) -> ApiResult<PreparedOverwrite> {
+    let hold = match work::hold(state, workspace_key).await {
+        Ok(Some(hold)) => hold,
+        Ok(None) => return Err(ApiError::conflict(format!("{AWAY}；或者它已经不是本地文件夹项目了。"), Some("RECOVERY_CONFLICT"))),
+        Err(why) => return Err(ApiError::conflict(why, Some("RECOVERY_CONFLICT"))),
+    };
+
+    let rid = run_id.to_string();
+    let run = state
+        .db
+        .call(move |conn| runs::get_run(conn, &rid))
+        .await?
+        .ok_or_else(|| ApiError::conflict("找不到这一轮任务记录", Some("RECOVERY_CONFLICT")))?;
+
+    if !hold.is_of(&run) {
+        return Err(ApiError::conflict(format!("{AWAY}；或者它已经不是本地文件夹项目了。"), Some("RECOVERY_CONFLICT")));
+    }
+
+    // 2.a: run's writeBack.state must still be "conflict"
+    let write_back = &run["writeBack"];
+    if run["targetKind"].as_str() != Some(work::LOCAL_FOLDER) || write_back["state"].as_str() != Some("conflict") {
+        return Err(ApiError::conflict("这一轮当前没有等待处理的写回冲突。", Some("RECOVERY_CONFLICT")));
+    }
+
+    // 2.b: exact 1-to-1 byte-for-byte match between decision paths and current writeBack.conflicts paths.
+    let Some(rows) = write_back["conflicts"].as_array() else {
+        return Err(ApiError::conflict("冲突名单变了或者没表态完，请重新看一遍再提交。", Some("OVERWRITE_SELECTION_MISMATCH")));
+    };
+    if rows.is_empty() {
+        return Err(ApiError::conflict("冲突名单变了或者没表态完，请重新看一遍再提交。", Some("OVERWRITE_SELECTION_MISMATCH")));
+    }
+
+    let mut by_path: HashMap<&str, &OverwriteDecision> = HashMap::with_capacity(decisions.len());
+    for d in decisions {
+        if by_path.insert(d.path.as_str(), d).is_some() {
+            // Duplicate path in decisions -> 409 OVERWRITE_SELECTION_MISMATCH
+            return Err(ApiError::conflict("冲突名单变了或者没表态完，请重新看一遍再提交。", Some("OVERWRITE_SELECTION_MISMATCH")));
+        }
+    }
+
+    let mut row_paths: HashSet<&str> = HashSet::with_capacity(rows.len());
+    let mut matched: Vec<(String, &Value, &OverwriteDecision)> = Vec::with_capacity(rows.len());
+    for row in rows {
+        let Some(row_path) = row["path"].as_str() else {
+            return Err(ApiError::conflict("冲突名单变了或者没表态完，请重新看一遍再提交。", Some("OVERWRITE_SELECTION_MISMATCH")));
+        };
+        if !row_paths.insert(row_path) {
+            return Err(ApiError::conflict("冲突名单变了或者没表态完，请重新看一遍再提交。", Some("OVERWRITE_SELECTION_MISMATCH")));
+        }
+        let Some(dec) = by_path.get(row_path).copied() else {
+            return Err(ApiError::conflict("冲突名单变了或者没表态完，请重新看一遍再提交。", Some("OVERWRITE_SELECTION_MISMATCH")));
+        };
+        // Always take the path from the matched conflict row, never from the request string.
+        matched.push((row_path.to_string(), row, dec));
+    }
+    if by_path.len() != row_paths.len() {
+        return Err(ApiError::conflict("冲突名单变了或者没表态完，请重新看一遍再提交。", Some("OVERWRITE_SELECTION_MISMATCH")));
+    }
+
+    // 2.c: every `useMember` row must have `row_can_use_member` == true.
+    for (rel, row, dec) in &matched {
+        if matches!(dec.choice, OverwriteChoice::UseMember { .. }) && !row_can_use_member(write_back, row) {
+            let reason = row["text"].as_str().unwrap_or_default();
+            let safe = said::name(rel);
+            let msg = if reason.is_empty() {
+                format!("“{safe}”不能改用成员的版本，可以改选“保留我的版本”。")
+            } else {
+                format!("“{safe}”不能改用成员的版本：{reason}。可以改选“保留我的版本”，或处理好后再试。")
+            };
+            return Err(ApiError::conflict(msg, Some("OVERWRITE_NOT_ALLOWED_FOR_FILE")));
+        }
+    }
+
+    // 2.d: for every `useMember`, re-read user side & member blob and verify `compute_seen`.
+    let original_sha = run["originalSha"].as_str().unwrap_or_default();
+    let candidate_sha = run["candidateSha"].as_str().unwrap_or_default();
+    if !is_full_sha(original_sha) || !is_full_sha(candidate_sha) {
+        return Err(ApiError::conflict("这一轮缺少版本记录，暂时没法核对冲突内容。", Some("RECOVERY_CONFLICT")));
+    }
+
+    let use_member_items: Vec<(String, String)> = matched
+        .iter()
+        .filter_map(|(rel, _, dec)| match &dec.choice {
+            OverwriteChoice::UseMember { seen } => Some((rel.clone(), seen.clone())),
+            OverwriteChoice::KeepMine => None,
+        })
+        .collect();
+
+    let mut mine = BTreeMap::new();
+    if !use_member_items.is_empty() {
+        let changes = out::changes(&hold.project().mirror_path, original_sha, candidate_sha)
+            .await
+            .map_err(|err| ApiError::conflict(format!("没能核对成员交回的改动：{err}"), Some("OVERWRITE_SEEN_STALE")))?;
+        let root = hold.project().root_path.clone();
+        let rels: Vec<String> = use_member_items.iter().map(|(rel, _)| rel.clone()).collect();
+        let user_reads = blocking(move || {
+            rels.into_iter()
+                .map(|rel| {
+                    let res = read_user_digest(&root, &rel, &Native);
+                    (rel, res)
+                })
+                .collect::<Vec<_>>()
+        })
+        .await
+        .map_err(ApiError::internal)?;
+
+        let mut stale: Vec<(String, Option<String>)> = Vec::new();
+        for ((rel, sent_seen), (_, user_res)) in use_member_items.into_iter().zip(user_reads) {
+            let user_blob = match user_res {
+                Ok(b) => b,
+                Err(why) => {
+                    stale.push((rel, Some(why)));
+                    continue;
+                }
+            };
+            let member_digest = match member_digest_from_changes(&changes, &rel) {
+                Ok(d) => d,
+                Err(why) => {
+                    stale.push((rel, Some(why)));
+                    continue;
+                }
+            };
+            let user_digest = match user_blob.as_deref() {
+                Some(b) => SideDigest::Blob(b),
+                None => SideDigest::Absent,
+            };
+            let expected = compute_seen(session_id, run_id, original_sha, candidate_sha, &rel, user_digest, member_digest.as_ref());
+            if expected != sent_seen {
+                stale.push((rel, None));
+            } else {
+                mine.insert(rel, user_blob);
+            }
+        }
+        if !stale.is_empty() {
+            let mut lines: Vec<String> = stale
+                .iter()
+                .take(SHOWN_IN_MESSAGE)
+                .map(|(rel, why)| match why {
+                    Some(reason) => format!("- {}（{reason}）", said::name(rel)),
+                    None => format!("- {}", said::name(rel)),
+                })
+                .collect();
+            if stale.len() > SHOWN_IN_MESSAGE {
+                lines.push(format!("……一共 {} 个文件，这里只列了前 {SHOWN_IN_MESSAGE} 个。", stale.len()));
+            }
+            let msg = format!("以下 {} 个文件在你看过之后又变了（或暂时没法读取），请重新查看再决定：\n{}", stale.len(), lines.join("\n"));
+            return Err(ApiError::conflict(msg, Some("OVERWRITE_SEEN_STALE")));
+        }
+    }
+
+    // 2.e: all checks passed.
+    let keep_mine: Vec<String> =
+        matched.into_iter().filter_map(|(rel, _, dec)| matches!(dec.choice, OverwriteChoice::KeepMine).then_some(rel)).collect();
+
+    Ok(PreparedOverwrite { hold, mine, keep_mine })
 }
 
 fn member_error(safe: &str, err: MirrorError) -> String {

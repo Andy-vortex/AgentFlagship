@@ -328,6 +328,7 @@ fn a_program_stays_one_when_the_member_only_wrote_in_it() {
             folders_before: BTreeSet::new(),
             folders_after: BTreeSet::new(),
             mine: [("run.sh".to_string(), Some(blob(b"the user's")))].into(),
+            keep_mine: Vec::new(),
         };
         let request = request("wb-1", &place, &plan);
         assert_eq!((request.changes[0].old_mode, request.changes[0].new_mode), (Some(now), Some(becomes)));

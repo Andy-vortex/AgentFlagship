@@ -580,9 +580,32 @@ async fn seen_credential_determinism_sensitivity_and_length_prefix() {
     );
 }
 
-// 6. Read-only invariant: user folder snapshot, mirror HEAD & refs, and run JSON are unchanged.
+// 6. Read-only invariant: user folder snapshot, mirror HEAD & refs, run JSON, and the project's
+// data directory inventory (mirror worktree, replaced/, journal/, history/, temp export dirs) are unchanged.
 #[tokio::test]
 async fn conflict_content_is_strictly_read_only() {
+    fn list_tree(root: &Path) -> Vec<String> {
+        let mut out = Vec::new();
+        let mut stack = vec![root.to_path_buf()];
+        while let Some(dir) = stack.pop() {
+            let Ok(entries) = fs::read_dir(&dir) else { continue };
+            for entry in entries.flatten() {
+                let p = entry.path();
+                let rel = p.strip_prefix(root).unwrap().to_string_lossy().replace('\\', "/");
+                if rel == "mirror/.git" || rel.starts_with("mirror/.git/") {
+                    continue;
+                }
+                let kind = if p.is_dir() { "d" } else { "f" };
+                out.push(format!("{kind}:{rel}"));
+                if p.is_dir() {
+                    stack.push(p);
+                }
+            }
+        }
+        out.sort();
+        out
+    }
+
     let f = conflict_fixture(
         "l9ck1-ro",
         &[("a.txt", b"base")],
@@ -594,6 +617,8 @@ async fn conflict_content_is_strictly_read_only() {
     let before_files = contents(&f.user);
     let before_run = f.run(RUN).await.unwrap();
     let mirror = Path::new(before_run["workspace"].as_str().unwrap()).to_path_buf();
+    let project_data_dir = mirror.parent().unwrap().to_path_buf();
+    let before_data_tree = list_tree(&project_data_dir);
     let before_head = git(&mirror, &["rev-parse", "HEAD"]).await;
     let before_refs = git(&mirror, &["show-ref"]).await;
 
@@ -604,6 +629,7 @@ async fn conflict_content_is_strictly_read_only() {
 
     let after_files = contents(&f.user);
     let after_run = f.run(RUN).await.unwrap();
+    let after_data_tree = list_tree(&project_data_dir);
     let after_head = git(&mirror, &["rev-parse", "HEAD"]).await;
     let after_refs = git(&mirror, &["show-ref"]).await;
 
@@ -611,6 +637,7 @@ async fn conflict_content_is_strictly_read_only() {
     assert_eq!(before_head, after_head, "mirror HEAD must not change");
     assert_eq!(before_refs, after_refs, "mirror refs must not change");
     assert_eq!(before_run, after_run, "run JSON must not change");
+    assert_eq!(before_data_tree, after_data_tree, "project data directory inventory must not change");
 }
 
 // 7. Conflict row `canUseMember` in stored record, in `shown()`, and legacy fallback when absent.

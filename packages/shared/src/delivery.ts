@@ -76,6 +76,10 @@ export interface WriteBack {
   denied?: string[];
   /** Files the user changed while it was written; they have the user's content. */
   kept?: string[];
+  /** Files the user chose to keep their own version of during conflict resolution; member changes were not written for them. */
+  keptByUser?: string[];
+  /** Total count of files kept by the user (present when `keptByUser` is set, even if truncated at 500). */
+  keptByUserCount?: number;
   /** With `unfinished`: files that may have a member's content and are not put back yet. */
   notRestored?: string[];
   /** With `unfinished`: not known to have stopped halfway; its end could not be confirmed or read, as the message says. */
@@ -138,6 +142,11 @@ export const WRITE_BACK_ERROR_CODES = [
   'WRITEBACK_FILE_BUSY',
   'WRITEBACK_FAILED',
   'WRITEBACK_UNDO_FAILED',
+  'OVERWRITE_SELECTION_INVALID',
+  'OVERWRITE_SELECTION_REQUIRED',
+  'OVERWRITE_SELECTION_MISMATCH',
+  'OVERWRITE_NOT_ALLOWED_FOR_FILE',
+  'OVERWRITE_SEEN_STALE',
 ] as const;
 
 /**

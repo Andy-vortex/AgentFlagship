@@ -720,7 +720,7 @@ async fn a_write_back_that_could_not_be_checked_is_not_called_a_changed_copy() {
     stored.insert("runId".into(), json!("run_plan_a"));
     let stored = Value::Object(stored);
     let silence = pretend(End::TimedOut, in_dir(&f.mirror, &["--symbolic-full-name"]));
-    let Landing::Waiting(record) = publish::land(&f.state, &integration, &stored, false, || false).await else { panic!("written") };
+    let Landing::Waiting(record) = publish::land(&f.state, &integration, &stored, None, || false).await else { panic!("written") };
     assert!(silence.hits() > 0);
     let told = record["message"].as_str().unwrap();
     assert!(told.contains(SILENT) && told.contains("你的文件夹保持原样") && !told.contains("不一样了"), "{told}");
@@ -728,7 +728,7 @@ async fn a_write_back_that_could_not_be_checked_is_not_called_a_changed_copy() {
     // Silent a step later, when the result or its contents are read from the copy: nothing is known to be wrong with it.
     for word in ["--raw", "--batch"] {
         let silence = pretend(End::TimedOut, in_dir(&f.mirror, &[word]));
-        let Landing::Waiting(record) = publish::land(&f.state, &integration, &stored, false, || false).await else { panic!("written") };
+        let Landing::Waiting(record) = publish::land(&f.state, &integration, &stored, None, || false).await else { panic!("written") };
         assert!(silence.hits() > 0, "{word}");
         let told = record["message"].as_str().unwrap();
         assert!(told.contains(SILENT) && told.contains("你的文件夹保持原样") && told.contains("再试一次"), "{word}: {told}");
@@ -736,7 +736,7 @@ async fn a_write_back_that_could_not_be_checked_is_not_called_a_changed_copy() {
     }
     assert_eq!(std::fs::read_to_string(f.user.join("说明.txt")).unwrap(), "第一版\r\n");
     git(&f.mirror, &["-c", "user.name=T", "-c", "user.email=t@example.invalid", "commit", "-q", "--allow-empty", "-m", "x"]).await;
-    let Landing::Waiting(record) = publish::land(&f.state, &integration, &stored, false, || false).await else { panic!("written") };
+    let Landing::Waiting(record) = publish::land(&f.state, &integration, &stored, None, || false).await else { panic!("written") };
     assert!(record["message"].as_str().unwrap().contains("程序里保存的那一份和派工时不一样了"), "{record}");
     drop(integration);
     f.finished().await;

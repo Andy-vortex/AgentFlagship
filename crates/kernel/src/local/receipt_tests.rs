@@ -240,6 +240,7 @@ impl Scene {
             folders_before: folders(&["d1", "d2"]),
             folders_after: folders(&["d1", "d2", "d3"]),
             mine: Mine::new(),
+            keep_mine: Vec::new(),
         };
         let plan = Arc::new(plan);
         let done = summary(&plan.changes);

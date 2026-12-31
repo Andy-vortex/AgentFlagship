@@ -4557,7 +4557,10 @@ paths:
           content:
             "application/json":
               schema:
-                $ref: "#/components/schemas/ApiErrorResponse"
+                allOf:
+                  - $ref: "#/components/schemas/ApiErrorResponse"
+                x-codes:
+                  - "OVERWRITE_SELECTION_INVALID"
         "401":
           $ref: "#/components/responses/Unauthorized"
         "403":
@@ -4574,6 +4577,10 @@ paths:
                   - "WRITEBACK_CONFLICT"
                   - "WRITEBACK_FILE_BUSY"
                   - "WRITEBACK_FAILED"
+                  - "OVERWRITE_SELECTION_REQUIRED"
+                  - "OVERWRITE_SELECTION_MISMATCH"
+                  - "OVERWRITE_NOT_ALLOWED_FOR_FILE"
+                  - "OVERWRITE_SEEN_STALE"
                   - "SHOWN_CHANGED"
                   - "SHOWN_MISSING"
         "500":
@@ -10673,6 +10680,22 @@ components:
         - "reason"
         - "tasks"
         - "actions"
+    OverwriteDecision:
+      type: "object"
+      description: "Per-file conflict decision submitted with `action: overwrite`."
+      properties:
+        path:
+          type: "string"
+        choice:
+          enum:
+            - "useMember"
+            - "keepMine"
+        seen:
+          type: "string"
+          description: "Required when `choice` is `useMember`: 64-char lowercase hex SHA-256 credential from `conflict-content`. Must be omitted when `choice` is `keepMine`."
+      required:
+        - "path"
+        - "choice"
     RecoveryRequest:
       type: "object"
       properties:
@@ -10698,6 +10721,11 @@ components:
         shown:
           type: "string"
           description: "Required with `resume`, and with `publish` and `overwrite` when the project is a local folder: `RecoveryPreview.shown` (`continues.shown` for a `resume` where there is one), brought back untouched. Required with `reassign`: `shown` of the alternative the user chose."
+        decisions:
+          type: "array"
+          description: "Required with `action: overwrite`: one decision per conflict file in `writeBack.conflicts`."
+          items:
+            $ref: "#/components/schemas/OverwriteDecision"
       required:
         - "action"
         - "revision"
@@ -12797,6 +12825,14 @@ components:
           description: "Files the user changed while it was written; they have the user's content."
           items:
             type: "string"
+        keptByUser:
+          type: "array"
+          description: "Files the user chose to keep their own version of during conflict resolution; member changes were not written for them."
+          items:
+            type: "string"
+        keptByUserCount:
+          type: "number"
+          description: "Total count of files kept by the user (present when keptByUser is set, even if truncated at 500)."
         notRestored:
           type: "array"
           description: "With `unfinished`: files that may have a member's content, wholly or in part, and are not put back yet."

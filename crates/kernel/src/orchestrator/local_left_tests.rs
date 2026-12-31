@@ -139,7 +139,7 @@ async fn every_further_try_still_names_them() {
     };
     let (path, branch, sha) = (text("candidatePath"), text("candidateBranch"), text("candidateSha"));
     let candidate = RunIntegration::reconnect(&base, Path::new(&path), &branch, &sha).await.unwrap();
-    let Landing::Waiting(stopped) = publish::land(&f.state, &candidate, &run, false, || true).await else { panic!("written") };
+    let Landing::Waiting(stopped) = publish::land(&f.state, &candidate, &run, None, || true).await else { panic!("written") };
     names(&stopped, "stopped", &[FIRST], &at);
     // Cut off in the middle, and not to be ended at the next click either.
     f.cut_off(cut(CrashPoint::BeforeFinish)).await;
@@ -305,6 +305,15 @@ async fn a_later_success_names_what_is_still_true() {
             f.cut_off(cut(CrashPoint::AfterOp(0))).await;
             f.store(at_work).await;
             f.restart().await;
+        } else if how == "overwrite" {
+            let conflicts = record(&f).await["conflicts"].as_array().cloned().unwrap_or_default();
+            let mut decisions = Vec::new();
+            for row in conflicts {
+                let path = row["path"].as_str().unwrap().to_string();
+                let seen = f.seen_of(&path).await;
+                decisions.push(json!({"path": path, "choice": "useMember", "seen": seen}));
+            }
+            f.click_overwrite(json!(decisions)).await.unwrap();
         } else {
             f.click(how).await.unwrap();
         }
