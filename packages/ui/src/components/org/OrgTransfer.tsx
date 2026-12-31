@@ -281,14 +281,14 @@ const ImportBody: React.FC<ImportDialogProps & { pending: Pending; titleId: stri
                 (waited) => {
                   if (!ready || busy) return false;
                   if (!waited || second.press(showing, showing, false, waited) !== 'agree') {
-                    setNotTaken(whyNot('just-changed', '没有导入', '导入内容', '确认导入'));
+                    setNotTaken(whyNot('just-changed', '没有导入', '导入内容', '确认导入', 'import'));
                     return false;
                   }
                   setNotTaken('');
                   void onConfirm(pending, acceptedRows(pay, accepted));
                   return true;
                 },
-                (why) => setNotTaken(whyNot(why, '没有导入', '导入内容', '确认导入')),
+                (why) => setNotTaken(whyNot(why, '没有导入', '导入内容', '确认导入', 'import')),
               )}
               className={`h-7 px-3 rounded-md text-ao-body font-medium ao-btn-primary border border-transparent cursor-pointer disabled:cursor-not-allowed${
                 cooling && ready && !busy ? ` ${GUARD_COOLING_CLASS}` : ''

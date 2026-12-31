@@ -661,7 +661,7 @@ test('only the 「仍然导入」 button answers, and every way to pick a folder
   const read = (rel: string) => readFileSync(new URL('../src/' + rel, import.meta.url), 'utf8');
   const dialog = read('components/LocalFolderDialog.tsx');
   assert.equal(dialog.match(/\.answer\(\)/g)?.length, 1);
-  assert.match(dialog, /data-testid="local-folder-answer"[^>]*onClick=\{\(\) => void act\(\)\.answer\(\)\}>仍然导入</);
+  assert.match(dialog, /label="仍然导入"[\s\S]*?testId="local-folder-answer"[\s\S]*?onAgree=\{\(\) => \{ setNotTaken\(''\); void act\(\)\.answer\(\); \}\}/);
   assert.equal(dialog.match(/\.agree\(\)/g)?.length, 1);
   // One button agrees, and to the digest of the list that is on the screen (CopyCheck.tsx, leftover-copies.test.ts).
   assert.equal(dialog.match(/\.remove\([^)]/g)?.length, 1);

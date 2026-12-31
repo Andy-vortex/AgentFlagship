@@ -205,13 +205,13 @@ export const PositionEditor: React.FC<PositionEditorProps> = ({ draft, position,
                 removeGuard,
                 (waited) => {
                   if (!waited || removeSecond.press(removeShowing, removeShowing, false, waited) !== 'agree') {
-                    setRemoveNotTaken(whyNot('just-changed', '没有删除', '删除职位说明', '仍然删除'));
+                    setRemoveNotTaken(whyNot('just-changed', '没有删除', '删除职位说明', '仍然删除', 'delete'));
                     return false;
                   }
                   remove();
                   return true;
                 },
-                (why) => setRemoveNotTaken(whyNot(why, '没有删除', '删除职位说明', '仍然删除')),
+                (why) => setRemoveNotTaken(whyNot(why, '没有删除', '删除职位说明', '仍然删除', 'delete')),
               )}
               className={`h-7 px-3 rounded-md text-ao-body text-ao-primary ao-btn cursor-pointer${removeCooling ? ` ${GUARD_COOLING_CLASS}` : ''}`}
             >

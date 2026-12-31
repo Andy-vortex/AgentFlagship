@@ -1,6 +1,6 @@
 import { useEnabledSkills } from '../store/useEnabledSkills';
 import { PluginPanel } from './PluginPanel';
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'framer-motion';
 import { Dialog } from './Dialog';
 import { tabList } from './tabList.ts';
@@ -11,6 +11,7 @@ import {
   FlaskConical,
   BarChart3,
   CheckCircle2,
+  Clock,
   Cpu,
   Download,
   FileUp,
@@ -69,6 +70,10 @@ import { LeftoverCopies } from './LeftoverCopies';
 import { LocalFoldersTab } from './LocalFoldersTab';
 import { useLocalFolders } from '../localFolder';
 import { WorktreeLeftoversPanel, worktreeLeftoversReminder } from './WorktreeLeftoversPanel';
+import { GUARD_COOLING_CLASS, GuardLabel } from './GuardLabel';
+import { oneClickPerBurst } from './oneClick.ts';
+import { agreesTo, useGuardCooling, whyNot, type NotMeant } from './pressOrigin.ts';
+import { useSecondPress } from './secondPress.ts';
 
 // ============================================================================
 // Tab 1: 模型与 API（大厂一键预设 + 渐进披露：卡片一览 + 按需展开表单）
@@ -155,6 +160,95 @@ const PROVIDER_PRESETS: readonly ProviderPreset[] = [
     iconHint: 'openrouter',
   },
 ];
+
+const GuardedDeleteIconButton: React.FC<{
+  guardName: string;
+  showing: string;
+  ariaLabel: string;
+  stopPropagation?: boolean;
+  isBusy?: () => boolean;
+  onDelete: () => void;
+  onNotMeant: (why: NotMeant) => void;
+}> = ({ guardName, showing, ariaLabel, stopPropagation, isBusy, onDelete, onNotMeant }) => {
+  const cooling = useGuardCooling(guardName);
+  const onChanged = useCallback(() => {}, []);
+  const second = useSecondPress<string>([showing], onChanged);
+  const { onClick: onAgreeClick, ...agreeProps } = agreesTo(
+    guardName,
+    (waited) => {
+      if (!waited || second.press(showing, guardName, false, waited) !== 'agree') {
+        onNotMeant('just-changed');
+        return false;
+      }
+      onDelete();
+      return true;
+    },
+    onNotMeant,
+  );
+  return (
+    <button
+      type="button"
+      aria-label={ariaLabel}
+      aria-disabled={cooling || undefined}
+      title={cooling ? `${ariaLabel}（请稍候）` : ariaLabel}
+      {...agreeProps}
+      onClick={(e) => {
+        if (stopPropagation) e.stopPropagation();
+        if (isBusy?.()) return;
+        onAgreeClick(e);
+      }}
+      className={`w-6 h-6 rounded-md border flex items-center justify-center text-ao-muted hover:text-red-500 hover:bg-red-500/10 cursor-pointer shrink-0 ${
+        cooling ? `border-ao-hairline ${GUARD_COOLING_CLASS}` : 'border-transparent'
+      }`}
+    >
+      {cooling ? <Clock className="w-3 h-3" aria-hidden="true" /> : <Trash2 className="w-3 h-3" />}
+    </button>
+  );
+};
+
+const GuardedActionButton: React.FC<{
+  guardName: string;
+  showing: string;
+  label: string;
+  icon: React.ReactNode;
+  title?: string;
+  className: string;
+  isBusy?: () => boolean;
+  onAgree: () => void;
+  onNotMeant: (why: NotMeant) => void;
+}> = ({ guardName, showing, label, icon, title, className, isBusy, onAgree, onNotMeant }) => {
+  const cooling = useGuardCooling(guardName);
+  const onChanged = useCallback(() => {}, []);
+  const second = useSecondPress<string>([showing], onChanged);
+  const { onClick: onAgreeClick, ...agreeProps } = agreesTo(
+    guardName,
+    (waited) => {
+      if (!waited || second.press(showing, guardName, false, waited) !== 'agree') {
+        onNotMeant('just-changed');
+        return false;
+      }
+      onAgree();
+      return true;
+    },
+    onNotMeant,
+  );
+  return (
+    <button
+      type="button"
+      aria-disabled={cooling || undefined}
+      title={title}
+      {...agreeProps}
+      onClick={(e) => {
+        if (isBusy?.()) return;
+        onAgreeClick(e);
+      }}
+      className={`${className}${cooling ? ` ${GUARD_COOLING_CLASS}` : ''}`}
+    >
+      {icon}
+      <GuardLabel label={label} cooling={cooling} />
+    </button>
+  );
+};
 
 const ProvidersTab: React.FC = () => {
   const providers = useOfficeStore((s) => s.providers);
@@ -360,7 +454,8 @@ const ProvidersTab: React.FC = () => {
   const balanceQuery = useBalanceQuery();
   const balanceNotice = keyNotice(provBaseUrl, balanceQuery.state.enabled);
 
-  const { attempt, refusal } = useRefusal();
+  const { attempt, refusal, isBusy } = useRefusal();
+  const [guardNotTaken, setGuardNotTaken] = useState<{ key: string; text: string } | null>(null);
   const editingNow = useRef(editingProviderId);
   useEffect(() => { editingNow.current = editingProviderId; });
 
@@ -474,6 +569,8 @@ const ProvidersTab: React.FC = () => {
               return (
                 <React.Fragment key={p.id}>
                 <div
+                  data-focus-place
+                  {...oneClickPerBurst}
                   onClick={() => selectProviderForEdit(p.id)}
                   className={`p-3 rounded-xl border cursor-pointer flex items-center justify-between gap-2 transition-all ${
                     isEditing
@@ -519,11 +616,14 @@ const ProvidersTab: React.FC = () => {
                     >
                       <Pencil className="w-3 h-3" />
                     </button>
-                    <button
-                      type="button"
-                      aria-label={`删除服务商 ${p.name}`}
-                      onClick={(e) => {
-                        e.stopPropagation();
+                    <GuardedDeleteIconButton
+                      guardName={`delete-provider ${p.id}`}
+                      showing={`${p.id}:${p.name}`}
+                      ariaLabel={`删除服务商 ${p.name}`}
+                      stopPropagation
+                      isBusy={() => isBusy(`provider:${p.id}`)}
+                      onDelete={() => {
+                        setGuardNotTaken(null);
                         void attempt(`provider:${p.id}`, 'deleteProvider', () => deleteProvider(p.id)).then((done) => {
                           // As it is by now: the form may be about another one.
                           if (done && editingNow.current === p.id) {
@@ -532,12 +632,13 @@ const ProvidersTab: React.FC = () => {
                           }
                         });
                       }}
-                      className="w-6 h-6 rounded-md flex items-center justify-center text-ao-muted hover:text-red-500 hover:bg-red-500/10 cursor-pointer"
-                    >
-                      <Trash2 className="w-3 h-3" />
-                    </button>
+                      onNotMeant={(why) => setGuardNotTaken({ key: `provider:${p.id}`, text: whyNot(why, '没有删除', `服务商 ${p.name}`, `删除服务商 ${p.name}`, 'delete') })}
+                    />
                   </div>
                 </div>
+                {guardNotTaken?.key === `provider:${p.id}` && (
+                  <p role="alert" className="col-span-full text-ao-caption text-red-600 dark:text-red-400">{guardNotTaken.text}</p>
+                )}
                 {refusal(`provider:${p.id}`, '这个服务商还在。', 'col-span-full')}
                 </React.Fragment>
               );
@@ -799,6 +900,8 @@ const ProvidersTab: React.FC = () => {
               return (
                 <React.Fragment key={ca.id}>
                 <div
+                  data-focus-place
+                  {...oneClickPerBurst}
                   className="p-3 rounded-xl bg-ao-canvas border border-ao-hairline flex items-center justify-between gap-2"
                 >
                   <div className="flex items-center gap-2 min-w-0">
@@ -827,15 +930,21 @@ const ProvidersTab: React.FC = () => {
                       </div>
                     </div>
                   </div>
-                  <button
-                    type="button"
-                    aria-label={`删除成员 ${ca.displayName}`}
-                    onClick={() => void attempt(`member:${ca.id}`, 'deleteMember', () => deleteCustomAgent(ca.id))}
-                    className="w-6 h-6 rounded-md flex items-center justify-center text-ao-muted hover:text-red-500 hover:bg-red-500/10 cursor-pointer shrink-0"
-                  >
-                    <Trash2 className="w-3 h-3" />
-                  </button>
+                  <GuardedDeleteIconButton
+                    guardName={`delete-custom-agent ${ca.id}`}
+                    showing={`${ca.id}:${ca.displayName}`}
+                    ariaLabel={`删除成员 ${ca.displayName}`}
+                    isBusy={() => isBusy(`member:${ca.id}`)}
+                    onDelete={() => {
+                      setGuardNotTaken(null);
+                      void attempt(`member:${ca.id}`, 'deleteMember', () => deleteCustomAgent(ca.id));
+                    }}
+                    onNotMeant={(why) => setGuardNotTaken({ key: `member:${ca.id}`, text: whyNot(why, '没有删除', `成员 ${ca.displayName}`, `删除成员 ${ca.displayName}`, 'delete') })}
+                  />
                 </div>
+                {guardNotTaken?.key === `member:${ca.id}` && (
+                  <p role="alert" className="col-span-full text-ao-caption text-red-600 dark:text-red-400">{guardNotTaken.text}</p>
+                )}
                 {refusal(`member:${ca.id}`, '这位成员还在。', 'col-span-full')}
                 </React.Fragment>
               );
@@ -1022,7 +1131,9 @@ const SkillLibrary: React.FC = () => {
   const [failure, setFailure] = useState<UiError | null>(null);
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
-  const { attempt, refusal } = useRefusal();
+  const { attempt, refusal, isBusy } = useRefusal();
+  const [importNotTaken, setImportNotTaken] = useState('');
+  const [deleteNotTaken, setDeleteNotTaken] = useState('');
   const selectedNow = useRef(selectedId);
   useEffect(() => { selectedNow.current = selectedId; });
 
@@ -1127,7 +1238,7 @@ const SkillLibrary: React.FC = () => {
   return (
     <div className="h-full flex flex-col md:flex-row gap-3 min-h-[430px]">
       <div className="w-full md:w-[228px] shrink-0 flex flex-col border border-ao-hairline rounded-xl bg-ao-canvas overflow-hidden">
-        <div className="p-2 border-b border-ao-hairline space-y-1">
+        <div className="p-2 border-b border-ao-hairline space-y-1" data-focus-place {...oneClickPerBurst}>
           <div className="flex items-center gap-1">
             <button
               type="button"
@@ -1149,16 +1260,21 @@ const SkillLibrary: React.FC = () => {
                 e.target.value = '';
               }}
             />
-            <button
-              type="button"
-              onClick={() => fileInputRef.current?.click()}
-              title="导入本地 .md 技能文件"
+            <GuardedActionButton
+              guardName="import-skill"
+              showing={`import-skill:${skills.length}`}
+              label="导入"
+              icon={<FileUp className="w-2.5 h-2.5" aria-hidden="true" />}
+              title="导入本地 .md 技能文件（同名会覆盖）"
               className="h-6 px-2 rounded-md text-ao-body text-ao-secondary flex items-center gap-1 cursor-pointer ao-btn"
-            >
-              <FileUp className="w-2.5 h-2.5" />
-              <span>导入</span>
-            </button>
+              onAgree={() => {
+                setImportNotTaken('');
+                fileInputRef.current?.click();
+              }}
+              onNotMeant={(why) => setImportNotTaken(whyNot(why, '没有导入', '技能列表', '导入', 'import'))}
+            />
           </div>
+          {importNotTaken && <p role="alert" className="text-ao-caption text-red-600 dark:text-red-400">{importNotTaken}</p>}
           {refusal('import', '没有导入任何技能，你的文件没有动过。')}
 
           <div className="relative">
@@ -1325,19 +1441,26 @@ const SkillLibrary: React.FC = () => {
 
         {failure && <FormFailure testId="skill-save-error" detail={failure} headline={failure.headline} hint={`${failure.hint} 刚才写的内容还在。`} />}
         {selectedId && refusal(`delete:${selectedId}`, '这个技能还在。')}
-        <div className="flex items-center justify-between pt-1">
+        <div className="space-y-1 pt-1" data-focus-place {...oneClickPerBurst}>
+          {deleteNotTaken && <p role="alert" className="text-ao-caption text-red-600 dark:text-red-400">{deleteNotTaken}</p>}
+          <div className="flex items-center justify-between">
           <div>
             {selectedId && (
-              <button
-                type="button"
-                onClick={async () => {
-                  if (await attempt(`delete:${selectedId}`, 'deleteSkill', () => deleteSkill(selectedId)) && selectedNow.current === selectedId) loadSkillIntoEditor(null);
-                }}
+              <GuardedActionButton
+                guardName={`delete-skill ${selectedId}`}
+                showing={`delete-skill:${selectedId}:${name}`}
+                label="删除技能"
+                icon={<Trash2 className="w-3 h-3" aria-hidden="true" />}
                 className="h-6 px-2 rounded-md border border-red-500/30 bg-red-500/10 hover:bg-red-500/20 text-red-700 dark:text-red-300 text-ao-body flex items-center gap-1 cursor-pointer"
-              >
-                <Trash2 className="w-3 h-3" />
-                <span>删除技能</span>
-              </button>
+                isBusy={() => isBusy(`delete:${selectedId}`)}
+                onAgree={() => {
+                  setDeleteNotTaken('');
+                  void attempt(`delete:${selectedId}`, 'deleteSkill', () => deleteSkill(selectedId)).then((done) => {
+                    if (done && selectedNow.current === selectedId) loadSkillIntoEditor(null);
+                  });
+                }}
+                onNotMeant={(why) => setDeleteNotTaken(whyNot(why, '没有删除', `技能「${name || selectedId}」`, '删除技能', 'delete'))}
+              />
             )}
           </div>
 
@@ -1349,6 +1472,7 @@ const SkillLibrary: React.FC = () => {
             <Save className="w-3 h-3" />
             <span>{saving ? '保存中…' : '保存技能'}</span>
           </button>
+          </div>
         </div>
       </form>
     </div>

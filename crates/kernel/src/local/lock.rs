@@ -64,15 +64,7 @@ fn reading_file(project: &str) -> String {
 }
 
 fn try_file(path: &Path, create: bool) -> io::Result<Option<File>> {
-    let mut options = OpenOptions::new();
-    options.read(true).write(true).create(create);
-    crate::fsutil::owner_only_create(&mut options);
-    let file = options.open(path)?;
-    match file.try_lock() {
-        Ok(()) => Ok(Some(file)),
-        Err(TryLockError::WouldBlock) => Ok(None),
-        Err(TryLockError::Error(e)) => Err(e),
-    }
+    crate::fsutil::try_lock_file(path, create)
 }
 
 /// The lock of a project's copy; `None` while someone else has it, in this process or another.

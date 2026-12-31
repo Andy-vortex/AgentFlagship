@@ -37,5 +37,5 @@ export function useRefusal() {
     return <FormFailure testId="refusal" {...words} detail={error} className={className} />;
   };
 
-  return { attempt, refusal, clear: () => setRefused(null) };
+  return { attempt, refusal, isBusy: (key: string) => underWay.current.has(key), clear: () => setRefused(null) };
 }

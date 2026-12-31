@@ -715,14 +715,14 @@ export const RoutingPolicyTab: React.FC = () => {
                   (waited) => {
                     if (saving) return false;
                     if (!waited || clearSecond.press(clearShowing, clearShowing, false, waited) !== 'agree') {
-                      setClearNotTaken(whyNot('just-changed', '没有清空', '备用模型设置', '清空'));
+                      setClearNotTaken(whyNot('just-changed', '没有清空', '备用模型设置', '清空', 'clear'));
                       return false;
                     }
                     setClearNotTaken('');
                     void handleClearFallback();
                     return true;
                   },
-                  (why) => setClearNotTaken(whyNot(why, '没有清空', '备用模型设置', '清空')),
+                  (why) => setClearNotTaken(whyNot(why, '没有清空', '备用模型设置', '清空', 'clear')),
                 )}
                 className={`text-ao-caption text-ao-muted hover:text-red-500 flex items-center gap-1 cursor-pointer rounded px-1.5 py-0.5 border border-transparent${
                   clearCooling && !saving ? ` ${GUARD_COOLING_CLASS}` : ''

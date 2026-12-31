@@ -81,21 +81,22 @@ pub(super) async fn ask(git_dir: &Path, args: &[&str]) -> Result<String, Unmerge
 
 /// Runs a read-only git command against `git_dir` with `input` on stdin.
 pub(super) async fn ask_fed(git_dir: &Path, args: &[&str], input: &[u8]) -> Result<String, UnmergedError> {
+    let (&cmd, rest) = args.split_first().expect("unmerged::ask_fed requires a git subcommand");
     let named = format!("--git-dir={}", git_dir.to_string_lossy());
-    let mut argv = vec!["-c", "core.quotepath=false", "--no-optional-locks", "--no-replace-objects", named.as_str()];
-    argv.extend_from_slice(args);
-    ask_raw(git_dir, &argv, input).await
+    let mut argv = vec!["-c", "core.quotepath=false", "--no-optional-locks", "--no-replace-objects", named.as_str(), cmd];
+    argv.extend_from_slice(rest);
+    ask_raw(git_dir, cmd, &argv, input).await
 }
 
 /// Runs a read-only git command inside a working tree `cwd` with `input` on stdin.
 pub(super) async fn ask_work_tree(cwd: &Path, args: &[&str], input: &[u8]) -> Result<String, UnmergedError> {
-    let mut argv = vec!["-c", "core.quotepath=false", "--no-optional-locks", "--no-replace-objects"];
-    argv.extend_from_slice(args);
-    ask_raw(cwd, &argv, input).await
+    let (&cmd, rest) = args.split_first().expect("unmerged::ask_work_tree requires a git subcommand");
+    let mut argv = vec!["-c", "core.quotepath=false", "--no-optional-locks", "--no-replace-objects", cmd];
+    argv.extend_from_slice(rest);
+    ask_raw(cwd, cmd, &argv, input).await
 }
 
-async fn ask_raw(cwd: &Path, argv: &[&str], input: &[u8]) -> Result<String, UnmergedError> {
-    let cmd = argv.iter().find(|a| !a.starts_with('-') && **a != "core.quotepath=false").copied().unwrap_or("git");
+async fn ask_raw(cwd: &Path, cmd: &str, argv: &[&str], input: &[u8]) -> Result<String, UnmergedError> {
     let text = Arc::new(Mutex::new(Vec::new()));
     let sink = text.clone();
     // Without a limit on the length: a list that is cut off would be one that says too little.
@@ -432,4 +433,40 @@ pub(super) fn stands(mirror: &Path) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::process::pretend::{End, in_dir, pretend};
+    use crate::util::test_dir;
+
+    #[tokio::test]
+    async fn ask_raw_error_wording_keeps_subcommand_verbatim() {
+        let dir = test_dir("unmerged-ask-raw-wording");
+
+        // Silent path (TimedOut): both `ask` (`ask_fed`) and `ask_work_tree` name the subcommand verbatim.
+        let expected_silent = format!("git rev-parse: {}", NoAnswer::from(Ended::TimedOut).in_full());
+        let expected_mirror = format!("git rev-parse: {}", NoAnswer::from(Ended::TimedOut));
+        {
+            let _silence = pretend(End::TimedOut, in_dir(&dir, &["rev-parse"]));
+            let err = ask(&dir, &["rev-parse", "--verify", "HEAD"]).await.unwrap_err();
+            assert_eq!(err.detail(), expected_silent);
+            assert!(matches!(&err, UnmergedError::Silent { command, .. } if command == "rev-parse"), "{err:?}");
+            assert_eq!(err.into_mirror_error().to_string(), expected_mirror);
+        }
+        {
+            let _silence = pretend(End::TimedOut, in_dir(&dir, &["rev-parse"]));
+            let err = ask_work_tree(&dir, &["rev-parse", "--verify", "HEAD"], b"").await.unwrap_err();
+            assert_eq!(err.detail(), expected_silent);
+            assert!(matches!(&err, UnmergedError::Silent { command, .. } if command == "rev-parse"), "{err:?}");
+            assert_eq!(err.into_mirror_error().to_string(), expected_mirror);
+        }
+
+        // Exited path: non-repo directory makes `git rev-parse` exit non-zero and keeps the `git <cmd>: ` prefix.
+        let err = ask_work_tree(&dir, &["rev-parse", "--verify", "HEAD"], b"").await.unwrap_err();
+        let detail = err.detail();
+        assert!(matches!(&err, UnmergedError::Other(msg) if msg == &detail), "{err:?}");
+        assert!(detail.starts_with("git rev-parse: "), "unexpected detail: {detail}");
+    }
 }

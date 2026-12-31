@@ -104,7 +104,7 @@ Object.defineProperty(proto, 'parentElement', {
 });
 
 const { createRoot } = await import('react-dom/client');
-const { SEEN } = await vite.ssrLoadModule('/src/components/pressOrigin.ts');
+const { SEEN, whyNot } = await vite.ssrLoadModule('/src/components/pressOrigin.ts');
 await vite.ssrLoadModule('/src/components/heldKeys.ts');
 (await vite.ssrLoadModule('/src/components/disabledFocus.ts')).followDisabledButtons();
 const { PROTOCOL_VERSION } = await vite.ssrLoadModule('@agent-office/shared');
@@ -133,6 +133,11 @@ const { OrgSettingsTab } = await vite.ssrLoadModule('/src/components/org/OrgSett
 const { PositionEditor } = await vite.ssrLoadModule('/src/components/org/PositionEditor.tsx');
 const { WorkspaceCommandsView } = await vite.ssrLoadModule('/src/components/WorkspaceCommandsPanel.tsx');
 const { ExternalSourcesView } = await vite.ssrLoadModule('/src/components/ExternalSourcesPanel.tsx');
+const { SettingsModal } = await vite.ssrLoadModule('/src/components/SettingsModal.tsx');
+const { LocalFolderDialog } = await vite.ssrLoadModule('/src/components/LocalFolderDialog.tsx');
+const { WorktreeLeftoverStrikeOutBox } = await vite.ssrLoadModule('/src/components/WorktreeLeftoverStrikeOutBox.tsx');
+const { WorktreeLeftoverInspectBox } = await vite.ssrLoadModule('/src/components/WorktreeLeftoverInspectBox.tsx');
+const { useLocalFolders } = await vite.ssrLoadModule('/src/localFolder/index.ts');
 const { useOrgStore } = await vite.ssrLoadModule('/src/org/store.ts');
 const { createHttpOrgAdapter, setOrgAdapter } = await vite.ssrLoadModule('/src/org/api.ts');
 const { createFakeOrg } = await vite.ssrLoadModule('/src/org/fakeServer.ts');
@@ -969,4 +974,477 @@ test('WorkspaceCommandsPanel & ExternalSourcesPanel: show visible GuardLabel coo
   assert.ok(extCooling, 'ExternalSources renders GuardLabel cooling cue');
   assert.match(extCooling.textContent, /请稍候/);
   assert.doesNotMatch(extCooling.getAttribute('class') ?? '', /\binvisible\b/, 'ExternalSources GuardLabel visible while cooling');
+});
+
+// 21. PRESS2-B: SettingsModal ProvidersTab (删除服务商 & 删除虚拟成员)
+test('SettingsModal ProvidersTab: rapid press on 删除服务商 or 删除成员 within cooldown sends 0; deliberate click sends 1 and rejection wording never says 同意/允许', async () => {
+  let deletedProviders = 0;
+  let deletedAgents = 0;
+  useOfficeStore.setState({
+    settingsModalOpen: true,
+    settingsTab: 'providers',
+    providers: [{
+      id: 'p-1', name: 'DeepSeek', type: 'openai-compatible', baseUrl: 'https://api.deepseek.com/v1',
+      models: ['deepseek-chat'], selectedModel: 'deepseek-chat', hasApiKey: true, isVerified: true,
+    }] as never,
+    customAgents: [{
+      id: 'ca-1', name: 'arch', displayName: '架构师', providerId: 'p-1', modelId: 'deepseek-chat',
+    }] as never,
+    deleteProvider: async () => { deletedProviders++; },
+    deleteCustomAgent: async () => { deletedAgents++; },
+  });
+  await mount(h(SettingsModal));
+
+  const delProvBtn = document.querySelector('[aria-label="删除服务商 DeepSeek"]')!;
+  assert.ok(delProvBtn, '删除服务商 DeepSeek button exists');
+  clock += 50;
+  await clickEl(delProvBtn, { x: 80, y: 134, detail: 1, timeStamp: clock });
+  assert.equal(deletedProviders, 0, 'click on 删除服务商 within cooldown must send 0');
+  const provAlert = document.documentElement.querySelectorAll('[role="alert"]').find((n) => n.textContent.includes('没有删除'));
+  assert.ok(provAlert, 'rejection alert on 删除服务商 must say 没有删除');
+  assert.doesNotMatch(provAlert.textContent, /同意|允许/, 'rejection alert on 删除服务商 must not say 同意/允许');
+
+  await deliberateClick(delProvBtn);
+  assert.equal(deletedProviders, 1, 'deliberate click on 删除服务商 after cooldown must send 1');
+
+  const delAgentBtn = document.querySelector('[aria-label="删除成员 架构师"]')!;
+  assert.ok(delAgentBtn, '删除成员 架构师 button exists');
+  clock += 50;
+  await clickEl(delAgentBtn, { x: 80, y: 134, detail: 1, timeStamp: clock });
+  assert.equal(deletedAgents, 0, 'click on 删除成员 within cooldown must send 0');
+  const agentAlert = document.documentElement.querySelectorAll('[role="alert"]').find((n) => n.textContent.includes('没有删除') && n.textContent.includes('架构师'));
+  assert.ok(agentAlert, 'rejection alert on 删除成员 must say 没有删除');
+  assert.doesNotMatch(agentAlert.textContent, /同意|允许/, 'rejection alert on 删除成员 must not say 同意/允许');
+
+  await deliberateClick(delAgentBtn);
+  assert.equal(deletedAgents, 1, 'deliberate click on 删除成员 after cooldown must send 1');
+});
+
+// 22. PRESS2-B: SettingsModal SkillLibrary (删除技能 & 导入技能)
+test('SettingsModal SkillLibrary: rapid press on 删除技能 or 导入 within cooldown does nothing; deliberate click after cooldown succeeds', async () => {
+  let deletedSkills = 0;
+  let pickerClicks = 0;
+  useOfficeStore.setState({
+    settingsModalOpen: true,
+    settingsTab: 'skills',
+    activeSession: { id: 's-sk', title: 't', workspacePath: '/w', createdAt: 1, updatedAt: 1 } as never,
+    skills: [{
+      id: 'sk-1', filename: 'arch.md', name: '架构规范', description: 'desc', triggers: ['arch'],
+      content: '# 规范', enabled: true, updatedAt: 1,
+    }] as never,
+    deleteSkill: async () => { deletedSkills++; },
+  });
+  await mount(h(SettingsModal));
+  const libBtn = findButton('编辑规范库')!;
+  await clickEl(libBtn, { x: 80, y: 134, detail: 1, timeStamp: clock });
+
+  const fileInput = document.querySelector('input[type="file"]')! as PageElement & { click: () => void };
+  assert.ok(fileInput, 'skill file input exists');
+  fileInput.click = () => { pickerClicks++; };
+
+  const importBtn = findButton('导入')!;
+  assert.ok(importBtn, '导入 button exists');
+  clock += 50;
+  await clickEl(importBtn, { x: 80, y: 134, detail: 1, timeStamp: clock });
+  assert.equal(pickerClicks, 0, 'click on 导入技能 within cooldown must not open file picker');
+  await deliberateClick(importBtn);
+  assert.equal(pickerClicks, 1, 'deliberate click on 导入技能 after cooldown must open file picker');
+
+  const delSkillBtn = findButton('删除技能')!;
+  assert.ok(delSkillBtn, '删除技能 button exists');
+  clock += 50;
+  await clickEl(delSkillBtn, { x: 80, y: 134, detail: 1, timeStamp: clock });
+  assert.equal(deletedSkills, 0, 'click on 删除技能 within cooldown must send 0');
+  const skillAlert = document.documentElement.querySelectorAll('[role="alert"]').find((n) => n.textContent.includes('没有删除'));
+  assert.ok(skillAlert, 'rejection alert on 删除技能 must say 没有删除');
+  assert.doesNotMatch(skillAlert.textContent, /同意|允许/, 'rejection alert on 删除技能 must not say 同意/允许');
+
+  await deliberateClick(delSkillBtn);
+  assert.equal(deletedSkills, 1, 'deliberate click on 删除技能 after cooldown must send 1');
+});
+
+// 23. PRESS2-B: LocalFolderDialog (开始导入、仍然导入、去掉勾选的重新导入、重新导入、重新读取文件夹)
+test('LocalFolderDialog: rapid press on 开始导入, 仍然导入, 去掉勾选的重新导入, 重新导入, 重新读取文件夹 within cooldown sends 0; deliberate click sends 1', async () => {
+  let agreed = 0;
+  let answered = 0;
+  let agains = 0;
+  const origAgree = useLocalFolders.getState().agree;
+  const origAnswer = useLocalFolders.getState().answer;
+  const origAgain = useLocalFolders.getState().again;
+  useLocalFolders.setState({
+    agree: async () => { agreed++; },
+    answer: async () => { answered++; },
+    again: async () => { agains++; },
+  });
+  const baseProject = {
+    id: 'lp-1', path: 'D:\\docs', status: 'ASKING' as const, hasCopy: false, problem: null, progress: null,
+    ask: { files: 100, bytes: 1024 * 1024, limitFiles: 50, limitBytes: 512 * 1024 }, ignore: [], include: [],
+    disabledRules: [], singleFileBytes: 1024, lastSyncAt: 1, createdAt: 1,
+  };
+  const none = { total: 0, items: [], include: 'no' as const };
+  const baseReport = {
+    scannedAt: 1, tier: 'ask', totalFiles: 100, totalBytes: 1024 * 1024, truncated: false,
+    largestDirs: [{ path: 'photos/', files: 80, bytes: 800 * 1024 }], ignored: 0, ignoredFolders: none,
+    leftOut: { sensitive: none, tooLarge: none, cloudOnly: none, unreadable: none, links: none, unsupportedNames: none },
+    notes: { nestedRepos: none, readOnly: none, hardLinks: none, longPaths: none, kept: none },
+  };
+  try {
+    // (a) consent -> 开始导入
+    useLocalFolders.setState({
+      projects: {},
+      flow: {
+        path: 'D:\\docs', projectId: null, report: null, volume: null, defaultRules: [], busy: false, error: null,
+        inspection: {
+          kind: 'localFolder', reason: null, gitAvailable: true, gitState: 'ready', gitVersion: '2.47.0', gitReason: null,
+          project: null, dataDir: 'C:\\data',
+          volume: { fileSystem: 'NTFS', writeBack: 'yes', freeBytes: 1e9, neededBytes: 1e6, enough: true },
+        },
+      },
+    });
+    await mount(h(LocalFolderDialog));
+    const agreeBtn = document.querySelector('[data-testid="local-folder-agree"]')!;
+    assert.ok(agreeBtn, 'local-folder-agree exists');
+    clock += 50;
+    await clickEl(agreeBtn, { x: 80, y: 134, detail: 1, timeStamp: clock });
+    assert.equal(agreed, 0, 'click on local-folder-agree within cooldown must send 0');
+    await deliberateClick(agreeBtn);
+    assert.equal(agreed, 1, 'deliberate click on local-folder-agree after cooldown must send 1');
+
+    // (b) ask -> 仍然导入 & 去掉勾选的，重新导入
+    useLocalFolders.setState({
+      projects: { 'lp-1': baseProject },
+      flow: { path: baseProject.path, projectId: 'lp-1', inspection: null, report: baseReport as never, volume: null, defaultRules: [], busy: false, error: null },
+    });
+    await settle();
+    const answerBtn = document.querySelector('[data-testid="local-folder-answer"]')!;
+    assert.ok(answerBtn, 'local-folder-answer exists');
+    clock += 50;
+    await clickEl(answerBtn, { x: 80, y: 134, detail: 1, timeStamp: clock });
+    assert.equal(answered, 0, 'click on local-folder-answer within cooldown must send 0');
+    await deliberateClick(answerBtn);
+    assert.equal(answered, 1, 'deliberate click on local-folder-answer after cooldown must send 1');
+
+    // Check a directory -> 去掉勾选的，重新导入
+    const dirBox = document.querySelector('[data-testid="local-folder-largest"]')!.querySelector('input[type="checkbox"]')!;
+    dirBox.dispatchEvent(new PageEvent('click', { detail: 1, button: 0, timeStamp: clock }));
+    await settle();
+    const skipBtn = findButton('去掉勾选的，重新导入')!;
+    assert.ok(skipBtn, '去掉勾选的，重新导入 button appeared');
+    clock += 50;
+    await clickEl(skipBtn, { x: 80, y: 134, detail: 1, timeStamp: clock });
+    assert.equal(agains, 0, 'click on 去掉勾选的，重新导入 within cooldown must send 0');
+    await deliberateClick(skipBtn);
+    assert.equal(agains, 1, 'deliberate click on 去掉勾选的，重新导入 after cooldown must send 1');
+
+    // (c) failed -> 重新导入
+    useLocalFolders.setState({
+      projects: { 'lp-1': { ...baseProject, status: 'FAILED', ask: null } },
+      flow: { path: baseProject.path, projectId: 'lp-1', inspection: null, report: null, volume: null, defaultRules: [], busy: false, error: null },
+    });
+    await settle();
+    const againBtn = document.querySelector('[data-testid="local-folder-again"]')!;
+    assert.ok(againBtn, 'local-folder-again exists');
+    clock += 50;
+    await clickEl(againBtn, { x: 80, y: 134, detail: 1, timeStamp: clock });
+    assert.equal(agains, 1, 'click on local-folder-again within cooldown must send 0');
+    await deliberateClick(againBtn);
+    assert.equal(agains, 2, 'deliberate click on local-folder-again after cooldown must send 1');
+
+    // (d) report -> 重新读取文件夹
+    useLocalFolders.setState({
+      projects: { 'lp-1': { ...baseProject, status: 'READY', hasCopy: true, ask: null } },
+      flow: { path: baseProject.path, projectId: 'lp-1', inspection: null, report: { ...baseReport, tier: 'direct' } as never, volume: null, defaultRules: [], busy: false, error: null },
+    });
+    await settle();
+    const refreshBtn = document.querySelector('[data-testid="local-folder-refresh"]')!;
+    assert.ok(refreshBtn, 'local-folder-refresh exists');
+    clock += 50;
+    await clickEl(refreshBtn, { x: 80, y: 134, detail: 1, timeStamp: clock });
+    assert.equal(agains, 2, 'click on local-folder-refresh within cooldown must send 0');
+    await deliberateClick(refreshBtn);
+    assert.equal(agains, 3, 'deliberate click on local-folder-refresh after cooldown must send 1');
+  } finally {
+    useLocalFolders.setState({ agree: origAgree, answer: origAnswer, again: origAgain, flow: null, projects: {} });
+  }
+});
+
+// 24. PRESS2-B Step 3: whyNot scene wording (delete/remove/overwrite/import/clear never say 同意/允许)
+test('whyNot wording matches action scene: delete/remove/overwrite/import/clear say their own verb and never say 同意 or 允许', async () => {
+  const allReasons = [
+    'elsewhere', 'came-under', 'not-seen-moving', 'just-changed', 'just-changed-key',
+    'focus', 'away', 'away-key', 'unread', 'not-all-seen', 'changed',
+  ] as const;
+  const cases = [
+    { scene: 'delete', not: '没有删除', verb: '删除' },
+    { scene: 'remove', not: '没有移除', verb: '移除' },
+    { scene: 'overwrite', not: '没有覆盖', verb: '覆盖' },
+    { scene: 'import', not: '没有导入', verb: '导入' },
+    { scene: 'clear', not: '没有清空', verb: '清空' },
+    { scene: 'strike', not: '没有划掉', verb: '划掉' },
+  ] as const;
+  for (const c of cases) {
+    for (const reason of allReasons) {
+      const text = whyNot(reason, c.not, '这些内容', `确认${c.verb}`, c.scene);
+      assert.doesNotMatch(text, /同意|允许|要执行的/, `${c.scene}/${reason}: ${text}`);
+    }
+    assert.match(whyNot('unread', c.not, '这些内容', `确认${c.verb}`, c.scene), new RegExp(`要${c.verb}的这些内容`));
+    assert.match(whyNot('not-all-seen', c.not, '这些内容', `确认${c.verb}`, c.scene), new RegExp(`不看完也要${c.verb}`));
+  }
+
+  // ScheduleConfirm delete mode must say 没有删除, not 没有执行 / 同意 / 允许
+  const task = {
+    id: 't-del', name: '定时巡检', prompt: 'p', workspacePath: '/w', sessionId: 's1', enabled: true,
+    schedule: { kind: 'interval' as const, everyMinutes: 60 },
+    nextRunAt: null, lastRunAt: null, lastOutcome: null, createdAt: 1, updatedAt: 1,
+  };
+  await mount(h(ScheduleConfirm, {
+    task, question: 'delete', supervisor: { id: 'claude', name: 'Claude', agent: null },
+    onYes: async () => {}, onClose: () => {},
+  }));
+  const yesBtn = document.querySelector('[data-testid="schedule-confirm-yes"]')!;
+  clock += 50;
+  await clickEl(yesBtn, { x: 80, y: 134, detail: 1, timeStamp: clock });
+  const alert = document.querySelector('[role="alert"]')!;
+  assert.ok(alert, 'ScheduleConfirm delete rejection alert shown');
+  assert.match(alert.textContent, /没有删除/, 'ScheduleConfirm delete rejection must say 没有删除');
+  assert.doesNotMatch(alert.textContent, /同意|允许|没有执行/, 'ScheduleConfirm delete rejection must not say 同意/允许/没有执行');
+});
+
+// 25. PRESS2-C: WorktreeLeftoverStrikeOutBox (确认从清单划掉)
+test('WorktreeLeftoverStrikeOutBox: shows GuardLabel cooling cue, blocks rapid press within cooldown, deliberate click sends 1, and rejection wording uses strike scene without 同意/允许', async () => {
+  let struck = 0;
+  const entry = {
+    path: 'D:\\data\\worktrees\\s1\\t-strike',
+    place: 'D:\\data\\worktrees\\s1\\t-strike',
+    nowAt: null,
+    session: 's1',
+    sessionTitle: '示例对话',
+    thread: 't-strike',
+    repository: 'D:\\proj\\repo',
+    why: '数据库里没有它的对话',
+    foundAt: 1700000000000,
+    state: 'gone' as const,
+    note: null,
+    confirmedAt: null,
+    touched: false,
+    stillRegistered: true,
+    stillOver: true,
+    underWay: false,
+    quarantined: false,
+    kind: 'member' as const,
+    notRemovableHere: null,
+  };
+  const origElementFromPoint = document.elementFromPoint;
+  try {
+    await mount(h(WorktreeLeftoverStrikeOutBox, {
+      entry,
+      striking: false,
+      onConfirm: () => { struck++; },
+      onCancel: () => {},
+    }));
+    const textEl = document.querySelector('[data-agreed-text]')!;
+    const confirmBtn = document.querySelector('[data-testid="worktree-leftover-strike-confirm"]')!;
+    const cancelBtn = document.querySelector('[data-testid="worktree-leftover-strike-cancel"]')!;
+    assert.ok(textEl && confirmBtn && cancelBtn, 'strike-out box elements exist');
+
+    // Non-overlapping boxes for agreed text and buttons
+    let overflow = true;
+    buttonBoxes.set(textEl, box(20, 20, 520, 80));
+    buttonBoxes.set(cancelBtn, box(20, 120, 100, 28));
+    buttonBoxes.set(confirmBtn, box(140, 120, 160, 28));
+    Object.defineProperty(textEl, 'clientHeight', { configurable: true, get: () => 80 });
+    Object.defineProperty(textEl, 'scrollHeight', { configurable: true, get: () => (overflow ? 300 : 80) });
+    Object.defineProperty(textEl, 'scrollTop', { configurable: true, get: () => 0 });
+    document.elementFromPoint = (x: number, y: number) => {
+      for (const el of [confirmBtn, cancelBtn, textEl]) {
+        const r = buttonBoxes.get(el)!;
+        if (x >= r.left && x <= r.right && y >= r.top && y <= r.bottom) return el;
+      }
+      return document.body;
+    };
+
+    // Cooling cue visible immediately (non-color: aria-disabled + dashed border + GuardLabel icon/text)
+    assert.equal(confirmBtn.getAttribute('aria-disabled'), 'true', 'strike confirm aria-disabled while cooling');
+    assert.match(confirmBtn.getAttribute('class') ?? '', /border-dashed/, 'strike confirm dashed border while cooling');
+    const coolingLayer = confirmBtn.querySelector('[data-guard-cooling]')!;
+    assert.ok(coolingLayer, 'strike confirm renders GuardLabel cooling cue');
+    assert.match(coolingLayer.textContent, /请稍候/);
+    assert.doesNotMatch(coolingLayer.getAttribute('class') ?? '', /\binvisible\b/, 'strike confirm cooling cue visible while cooling');
+
+    // Rapid press within cooldown -> 0 calls, alert has no 同意/允许
+    clock += 50;
+    await clickEl(confirmBtn, { x: 200, y: 134, detail: 1, timeStamp: clock });
+    assert.equal(struck, 0, 'rapid press on strike confirm within cooldown must send 0');
+    const alert1 = document.querySelector('[data-testid="worktree-leftover-strike-press-alert"]')!;
+    assert.ok(alert1, 'strike confirm rejection alert shown');
+    assert.match(alert1.textContent, /没有划掉/);
+    assert.doesNotMatch(alert1.textContent, /同意|允许|要执行的/);
+
+    // After SEEN with unread overflow -> asks with strike scene (不看完也要划掉, never 允许)
+    await deliberateClick(confirmBtn, 200, 134);
+    assert.equal(struck, 0, 'first click with unread overflow must ask and send 0');
+    const overflowAlert = document.querySelector('[data-testid="worktree-leftover-strike-press-alert"]')!;
+    assert.ok(overflowAlert, 'strike confirm not-all-seen alert shown');
+    assert.match(overflowAlert.textContent, /不看完也要划掉/, 'strike confirm not-all-seen must say 不看完也要划掉');
+    assert.doesNotMatch(overflowAlert.textContent, /同意|允许|要执行的/, 'strike confirm alert must not say 同意/允许/要执行的');
+
+    // After reading to bottom: double-click burst (detail=2) must be blocked by oneClickPerBurst
+    overflow = false;
+    textEl.dispatchEvent(new PageEvent('scroll'));
+    await settle();
+    moveTo(null, 500, 500);
+    hitTarget = confirmBtn;
+    seen();
+    await settle();
+    moveTo(confirmBtn, 200, 134);
+    await clickEl(confirmBtn, { x: 200, y: 134, detail: 2, timeStamp: clock });
+    assert.equal(struck, 0, 'double-click burst (detail=2) on strike confirm must be blocked by oneClickPerBurst');
+
+    // After SEEN cooldown, cooling cue clears before deliberate click -> sends 1
+    moveTo(null, 500, 500);
+    hitTarget = confirmBtn;
+    seen();
+    await settle();
+    assert.equal(confirmBtn.getAttribute('aria-disabled'), null, 'strike confirm aria-disabled clears after SEEN');
+    moveTo(confirmBtn, 200, 134);
+    await clickEl(confirmBtn, { x: 200, y: 134, detail: 1, timeStamp: clock });
+    assert.equal(struck, 1, 'deliberate click on strike confirm after cooldown must send 1');
+  } finally {
+    document.elementFromPoint = origElementFromPoint;
+  }
+});
+
+// 26. PRESS2-C: WorktreeLeftoverInspectBox (删除这个文件夹 & 清掉这条登记)
+test('WorktreeLeftoverInspectBox: shows GuardLabel cooling cue, blocks rapid press within cooldown, deliberate click sends 1, and unread/not-all-seen wording uses delete/remove scene without 同意/允许', async () => {
+  const removed: Array<{ path: string; seen: string }> = [];
+  const baseEntry = {
+    path: 'D:\\data\\worktrees\\s1\\t-del',
+    place: 'D:\\data\\worktrees\\s1\\t-del',
+    nowAt: null,
+    session: 's1',
+    sessionTitle: '示例对话',
+    thread: 't-del',
+    repository: 'D:\\proj\\repo',
+    why: '数据库里没有它的对话',
+    foundAt: 1700000000000,
+    state: 'left' as const,
+    note: null,
+    confirmedAt: null,
+    touched: false,
+    stillRegistered: false,
+    stillOver: true,
+    underWay: false,
+    quarantined: false,
+    kind: 'member' as const,
+    notRemovableHere: null,
+  };
+  const report = {
+    lost: ['未提交文件：draft.txt'],
+    stays: ['分支会留着'],
+    unclear: [],
+    seen: 'a'.repeat(64),
+    nothing: false,
+    files: 1,
+    bytes: 512,
+  };
+  const origElementFromPoint = document.elementFromPoint;
+  try {
+    // (a) Delete folder mode (state: 'left') with overflow to also exercise not-all-seen wording
+    let overflow = true;
+    await mount(h(WorktreeLeftoverInspectBox, {
+      entry: baseEntry,
+      report,
+      removing: false,
+      onRemove: (e: { path: string }, s: string) => { removed.push({ path: e.path, seen: s }); },
+      onCancel: () => {},
+    }));
+    const textEl = document.querySelector('[data-agreed-text]')!;
+    const delBtn = document.querySelector('[data-testid="worktree-leftover-delete"]')!;
+    const cancelBtn = document.querySelector('[data-testid="worktree-leftover-cancel-inspect"]')!;
+    assert.ok(textEl && delBtn && cancelBtn, 'inspect box elements exist');
+
+    buttonBoxes.set(textEl, box(20, 20, 520, 80));
+    buttonBoxes.set(delBtn, box(20, 120, 160, 28));
+    buttonBoxes.set(cancelBtn, box(200, 120, 100, 28));
+    Object.defineProperty(textEl, 'clientHeight', { configurable: true, get: () => 80 });
+    Object.defineProperty(textEl, 'scrollHeight', { configurable: true, get: () => (overflow ? 300 : 80) });
+    Object.defineProperty(textEl, 'scrollTop', { configurable: true, get: () => 0 });
+    document.elementFromPoint = (x: number, y: number) => {
+      for (const el of [delBtn, cancelBtn, textEl]) {
+        const r = buttonBoxes.get(el)!;
+        if (x >= r.left && x <= r.right && y >= r.top && y <= r.bottom) return el;
+      }
+      return document.body;
+    };
+
+    // Cooling cue visible while cooling
+    assert.equal(delBtn.getAttribute('aria-disabled'), 'true', 'delete button aria-disabled while cooling');
+    assert.match(delBtn.getAttribute('class') ?? '', /border-dashed/, 'delete button dashed border while cooling');
+    const coolingLayer = delBtn.querySelector('[data-guard-cooling]')!;
+    assert.ok(coolingLayer, 'delete button renders GuardLabel cooling cue');
+    assert.match(coolingLayer.textContent, /请稍候/);
+    assert.doesNotMatch(coolingLayer.getAttribute('class') ?? '', /\binvisible\b/, 'delete button cooling cue visible while cooling');
+
+    // Rapid press within cooldown -> 0 calls
+    clock += 50;
+    await clickEl(delBtn, { x: 80, y: 134, detail: 1, timeStamp: clock });
+    assert.equal(removed.length, 0, 'rapid press on delete within cooldown must send 0');
+
+    // After SEEN with unread overflow -> asks with delete scene (不看完也要删除, never 允许)
+    await deliberateClick(delBtn, 80, 134);
+    assert.equal(removed.length, 0, 'first click with unread overflow must ask and send 0');
+    const overflowAlert = document.querySelector('[data-testid="worktree-leftover-press-alert"]')!;
+    assert.ok(overflowAlert, 'not-all-seen alert shown');
+    assert.match(overflowAlert.textContent, /不看完也要删除/, 'delete box not-all-seen must say 不看完也要删除');
+    assert.doesNotMatch(overflowAlert.textContent, /同意|允许|要执行的/, 'delete box alert must not say 同意/允许/要执行的');
+
+    // After reading to bottom + deliberate click -> sends 1
+    overflow = false;
+    textEl.dispatchEvent(new PageEvent('scroll'));
+    await settle();
+    await deliberateClick(delBtn, 80, 134);
+    assert.equal(removed.length, 1, 'deliberate click on delete after reading must send 1');
+    await unmount();
+
+    // (b) Clear registration mode (state: 'gone') with overflow -> asks with remove scene (不看完也要移除, never 允许)
+    overflow = true;
+    await mount(h(WorktreeLeftoverInspectBox, {
+      entry: { ...baseEntry, state: 'gone' as const, stillRegistered: true },
+      report,
+      removing: false,
+      onRemove: (e: { path: string }, s: string) => { removed.push({ path: e.path, seen: s }); },
+      onCancel: () => {},
+    }));
+    const regTextEl = document.querySelector('[data-agreed-text]')!;
+    const regDelBtn = document.querySelector('[data-testid="worktree-leftover-delete"]')!;
+    const regCancelBtn = document.querySelector('[data-testid="worktree-leftover-cancel-inspect"]')!;
+    buttonBoxes.set(regTextEl, box(20, 20, 520, 80));
+    buttonBoxes.set(regDelBtn, box(20, 120, 160, 28));
+    buttonBoxes.set(regCancelBtn, box(200, 120, 100, 28));
+    Object.defineProperty(regTextEl, 'clientHeight', { configurable: true, get: () => 80 });
+    Object.defineProperty(regTextEl, 'scrollHeight', { configurable: true, get: () => (overflow ? 300 : 80) });
+    Object.defineProperty(regTextEl, 'scrollTop', { configurable: true, get: () => 0 });
+    document.elementFromPoint = (x: number, y: number) => {
+      for (const el of [regDelBtn, regCancelBtn, regTextEl]) {
+        const r = buttonBoxes.get(el)!;
+        if (x >= r.left && x <= r.right && y >= r.top && y <= r.bottom) return el;
+      }
+      return document.body;
+    };
+
+    await deliberateClick(regDelBtn, 80, 134);
+    assert.equal(removed.length, 1, 'first click on clear registration with unread overflow must send 0');
+    const regAlert = document.querySelector('[data-testid="worktree-leftover-press-alert"]')!;
+    assert.ok(regAlert, 'registration not-all-seen alert shown');
+    assert.match(regAlert.textContent, /不看完也要移除/, 'registration box not-all-seen must say 不看完也要移除');
+    assert.doesNotMatch(regAlert.textContent, /同意|允许|要执行的/, 'registration box alert must not say 同意/允许/要执行的');
+
+    overflow = false;
+    regTextEl.dispatchEvent(new PageEvent('scroll'));
+    await settle();
+    await deliberateClick(regDelBtn, 80, 134);
+    assert.equal(removed.length, 2, 'deliberate click on clear registration after reading must send 1');
+  } finally {
+    document.elementFromPoint = origElementFromPoint;
+  }
 });

@@ -20,7 +20,36 @@ const vite = await createServer({
   server: { middlewareMode: true, hmr: false, watch: null }, optimizeDeps: { noDiscovery: true, include: [] },
 });
 const { useOfficeStore } = await vite.ssrLoadModule('/src/store/useOfficeStore.ts');
-const { document } = openMiniPage();
+const { document, window } = openMiniPage();
+let pressClock = 1000;
+const rafs: (() => void)[] = [];
+performance.now = () => pressClock;
+Object.assign(globalThis, { requestAnimationFrame: (run: () => void) => rafs.push(run), cancelAnimationFrame() {} });
+PageElement.prototype.getBoundingClientRect = function (this: PageElement) {
+  const agreed = document.documentElement.querySelectorAll('button[data-agrees-to]');
+  const idx = agreed.indexOf(this);
+  const top = idx >= 0 ? idx * 30 : 0;
+  return { x: 0, y: top, top, left: 0, right: 100, bottom: top + 24, width: 100, height: 24 };
+};
+Object.assign(document, {
+  elementFromPoint: (x: number, y: number) => {
+    const agreed = document.documentElement.querySelectorAll('button[data-agrees-to]');
+    for (const el of agreed) {
+      if (el.hasAttribute('disabled')) continue;
+      const b = el.getBoundingClientRect();
+      if (x >= b.left && x <= b.right && y >= b.top && y <= b.bottom) return el;
+    }
+    return document.body;
+  },
+  hasFocus: () => true,
+  visibilityState: 'visible',
+});
+async function advanceGuard(ms = 600) {
+  pressClock += 16; for (const run of rafs.splice(0)) run();
+  pressClock += 16; for (const run of rafs.splice(0)) run();
+  pressClock += ms; for (const run of rafs.splice(0)) run();
+  await settle();
+}
 Object.assign(globalThis, { MutationObserver: class { observe() {} disconnect() {} } });
 Object.defineProperty(Element.prototype, 'parentElement', { configurable: true, get(this: Element) { return this.parentNode instanceof Element ? this.parentNode : null; } });
 const { createRoot } = await import('react-dom/client');
@@ -379,7 +408,7 @@ async function longConsent(t: { after(run: () => void): void }, view: number) {
   const inBody = (el: PageElement) => el.closest('[data-testid="local-folder-body"]');
   PageElement.prototype.getBoundingClientRect = function (this: PageElement) {
     const body = inBody(this);
-    if (!body) return box(0);
+    if (!body) return real.rect.call(this);
     if (body === this) return box(sizes.view);
     const lines = body.querySelectorAll('li');
     return box((this.localName === 'li' ? lines.indexOf(this) + 1 : lines.length) * sizes.line - sizes.top);
@@ -504,6 +533,13 @@ test('by the keyboard alone: the text takes the focus, its keys are left to the 
   await user.keep('Enter', false);
   await user.up('Enter');
   assert.deepEqual(c.agreed, [], 'held down, it agrees to nothing');
+  c.body().focus();
+  c.body().dispatchEvent(new PageEvent('focusout', { timeStamp: pressClock }));
+  window.dispatchEvent(new PageEvent('keydown', { key: 'Tab', timeStamp: pressClock }));
+  c.agree().focus();
+  c.agree().dispatchEvent(new PageEvent('focusin', { timeStamp: pressClock }));
+  window.dispatchEvent(new PageEvent('keyup', { key: 'Tab', timeStamp: pressClock }));
+  await advanceGuard(600);
   await user.tap('Enter');
-  assert.deepEqual(c.agreed, ['agreed']);
+  assert.deepEqual(c.agreed, ['agreed'], document.querySelector('[data-testid="local-folder-not-meant"]')?.textContent ?? 'no-not-meant');
 });

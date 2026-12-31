@@ -128,14 +128,14 @@ export const DispatchLogsTab: React.FC = () => {
     (waited) => {
       if (clearing) return false;
       if (!waited || second.press(clearShowing, clearShowing, false, waited) !== 'agree') {
-        setNotTaken(whyNot('just-changed', '没有清空', '派单记录', '清空记录'));
+        setNotTaken(whyNot('just-changed', '没有清空', '派单记录', '清空记录', 'clear'));
         return false;
       }
       setNotTaken('');
       void handleClear();
       return true;
     },
-    (why) => setNotTaken(whyNot(why, '没有清空', '派单记录', '清空记录')),
+    (why) => setNotTaken(whyNot(why, '没有清空', '派单记录', '清空记录', 'clear')),
   );
 
   return (

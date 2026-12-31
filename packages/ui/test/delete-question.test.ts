@@ -6,7 +6,8 @@ import { after, beforeEach, test } from 'node:test';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import React from 'react';
 import type { SessionHasWork, SessionSummary } from '@agent-office/shared';
-import { PageEvent, User, openMiniPage, settle, type PageElement } from './fixtures/miniPage.ts';
+import { PageEvent, User, openMiniPage, type PageElement } from './fixtures/miniPage.ts';
+import { installFakeClock } from './fixtures/fakeClock.ts';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 Object.defineProperty(globalThis, 'localStorage', {
@@ -25,6 +26,8 @@ const { createRoot } = await import('react-dom/client');
 await vite.ssrLoadModule('/src/components/heldKeys.ts');
 const { DeleteConversationDialog, READ_FIRST_MS } = await vite.ssrLoadModule('/src/components/DeleteConversationDialog.tsx');
 const { UndoDeleteToast } = await vite.ssrLoadModule('/src/components/UndoDeleteToast.tsx');
+const clock = installFakeClock();
+const settle = () => clock.flush();
 
 const h = React.createElement;
 const container = document.createElement('div');
@@ -32,9 +35,9 @@ document.body.appendChild(container);
 const app = createRoot(container as unknown as Element);
 app.render(h('div', null, h('button', { id: 'opener' }, '别处'), h(UndoDeleteToast), h(DeleteConversationDialog)));
 await settle();
-after(async () => { app.unmount(); await settle(); await vite.close(); });
+after(async () => { app.unmount(); await settle(); clock.restore(); await vite.close(); });
 
-const user = new User();
+const user = new User(settle);
 const session = (id: string, title: string) => ({ id, title, workspacePath: '/work', createdAt: 1, updatedAt: 1 }) as unknown as SessionSummary;
 const left = (more: Partial<SessionHasWork> = {}): SessionHasWork => ({
   error: '没有删', code: 'SESSION_HAS_WORK', seen: 's1', changed: false,
@@ -50,7 +53,7 @@ const focused = () => document.activeElement.getAttribute('data-testid') ?? docu
 /** Agreed to by the user: [conversation, digest]. */
 const agreed = () => store.getState().pendingDeletes.map((p: any) => [p.session.id, p.discard]);
 const waiting = () => store.getState().deleteQuestions.length;
-const pause = async (ms: number) => { await new Promise((r) => setTimeout(r, ms)); await settle(); };
+const pause = (ms: number) => clock.advance(ms);
 /** Until its buttons take a press. */
 const read = () => pause(READ_FIRST_MS + 50);
 async function ask(...questions: { id: string; title: string; left: SessionHasWork }[]) {
@@ -225,6 +228,30 @@ async function show() {
   store.setState({ deleteQuestions: [{ id: 'b', title: '乙', left: left() }] });
   await settle();
 }
+
+test('neither the mouse nor a key agrees 1 ms before the read-first threshold, and both agree once it is reached', async () => {
+  assert.equal(READ_FIRST_MS, 1000);
+  // Mouse: 1 ms before READ_FIRST_MS is ignored; at READ_FIRST_MS it agrees.
+  await show();
+  await pause(READ_FIRST_MS - 1);
+  await user.mouse(must('delete-confirm'));
+  assert.deepEqual([waiting(), agreed()], [1, []], 'mouse 1 ms before threshold');
+  await pause(1);
+  await user.mouse(must('delete-confirm'));
+  assert.deepEqual([waiting(), agreed()], [0, [['b', 's1']]], 'mouse at threshold');
+
+  // Keyboard: 1 ms before READ_FIRST_MS is ignored; at READ_FIRST_MS it agrees.
+  store.getState().undoDelete('b');
+  await settle();
+  await show();
+  await pause(READ_FIRST_MS - 1);
+  must('delete-confirm').focus();
+  await user.tap('Enter');
+  assert.deepEqual([waiting(), agreed()], [1, []], 'keyboard 1 ms before threshold');
+  await pause(1);
+  await user.tap('Enter');
+  assert.deepEqual([waiting(), agreed()], [0, [['b', 's1']]], 'keyboard at threshold');
+});
 
 test('a finger that came down too early is too early, whenever it goes up', async () => {
   await show();

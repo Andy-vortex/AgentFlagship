@@ -12,6 +12,7 @@
 //   FAKE_BIND_FAIL_PORT   when PORT equals it, fail the way the Rust kernel does on a taken port
 //   FAKE_HEALTH_FAIL=1    write the ready message but never pass /api/health
 //   FAKE_IGNORE_STDIN=1   keep running after stdin closes
+//   FAKE_STDIN_CLOSE_DELAY_MS  wait this many ms after stdin closes before exiting 0
 //   FAKE_IGNORE_SIGTERM=1 keep running after SIGTERM (POSIX only; on Windows SIGTERM is a hard kill)
 //   FAKE_CRASH_AFTER_MS   exit 3 this long after being ready ...
 //   FAKE_CRASH_ONCE_FILE  ... but only if this file does not exist yet (it is created when crashing)
@@ -90,9 +91,17 @@ if (exitWhenStdinCloses) {
   process.stdin.on('end', () => {
     event('stdin-closed');
     if (env.FAKE_IGNORE_STDIN === '1') return;
-    server.close();
-    event('exit', { code: 0 });
-    process.exit(0);
+    const delayMs = Number(env.FAKE_STDIN_CLOSE_DELAY_MS ?? 0);
+    const finish = () => {
+      server.close();
+      event('exit', { code: 0 });
+      process.exit(0);
+    };
+    if (Number.isFinite(delayMs) && delayMs > 0) {
+      setTimeout(finish, delayMs);
+      return;
+    }
+    finish();
   });
   process.stdin.resume();
 }
