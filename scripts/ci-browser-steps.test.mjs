@@ -432,3 +432,47 @@ test('_MEANT_READY_TRACKER waits for 3 unchanged frames of copy-check + button t
   h.stepFrame(1);
   assert.equal(state.ready, true);
 });
+
+test('wait_press_ready scrolls only when both require_open and require_beginning keep their default True, and helpers never scroll twice', () => {
+  const py = read('scripts/browser_session.py');
+  const extractDef = (name) => {
+    const m = new RegExp(`^def ${name}\\([^\\n]*\\):\\n([\\s\\S]*?)(?=^\\S|\\Z)`, 'm').exec(py);
+    assert.ok(m, `${name} not found in scripts/browser_session.py`);
+    return m[1].replace(/"""[\s\S]*?"""/g, '').replace(/'''[\s\S]*?'''/g, '');
+  };
+  const body = extractDef('wait_press_ready');
+  const lines = body.split('\n').map((raw) => {
+    const trimmed = raw.trim();
+    if (!trimmed || trimmed.startsWith('#')) return null;
+    return { indent: raw.length - raw.trimStart().length, text: trimmed };
+  }).filter(Boolean);
+  assert.ok(lines.length > 0, 'wait_press_ready body is empty');
+  const baseIndent = Math.min(...lines.map((l) => l.indent));
+  const scrollIndices = lines.map((l, i) => (l.text.includes('scrollIntoView') ? i : -1)).filter((i) => i >= 0);
+  assert.ok(scrollIndices.length >= 1, 'wait_press_ready must still bring the button into view in the default call');
+  for (const idx of scrollIndices) {
+    const line = lines[idx];
+    assert.ok(line.indent > baseIndent, `unconditional scrollIntoView in wait_press_ready: ${line.text}`);
+    let guard = null;
+    for (let j = idx - 1; j >= 0; j--) {
+      if (lines[j].indent < line.indent) {
+        if (/^if\s+(.+):$/.test(lines[j].text)) guard = lines[j].text;
+        break;
+      }
+    }
+    assert.ok(guard, `scrollIntoView in wait_press_ready has no enclosing if-guard: ${line.text}`);
+    const cond = /^if\s+(.+):$/.exec(guard)[1].trim();
+    assert.match(
+      cond,
+      /^(?:require_open\s+and\s+require_beginning|require_beginning\s+and\s+require_open)$/,
+      `wait_press_ready scrollIntoView must be gated on both default flags, got: ${guard}`,
+    );
+  }
+  // press_agrees / press_agrees_key must not scroll once themselves and then scroll again via wait_press_ready().
+  for (const helper of ['press_agrees', 'press_agrees_key']) {
+    const helperBody = extractDef(helper);
+    const scrollsDirectly = helperBody.includes('scrollIntoView');
+    const callsPublicWait = /(^|[^_\w])wait_press_ready\(/.test(helperBody);
+    assert.ok(!(scrollsDirectly && callsPublicWait), `${helper} scrolls directly and also calls wait_press_ready() (double scroll)`);
+  }
+});

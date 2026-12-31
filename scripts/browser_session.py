@@ -247,15 +247,11 @@ _PRESS_READY_TRACKER = """(el, opts) => {
 }"""
 
 
-def wait_press_ready(page, button, *, require_open=True, require_beginning=True):
-    """Waits inside the page (MutationObserver + rAF + performance.now) until an agreesTo button has been
-    visible, unobstructed, enabled, in-front and unchanged for pressOrigin.ts's SEEN duration.
-    For long [data-agrees-read] lists where the button and the start of the text cannot be in sight together,
-    pass require_open=False (while reading the start) or require_beginning=False (after reading the start)."""
+def _wait_press_ready(page, button, *, require_open, require_beginning):
     seen_ms = _press_origin_seen_ms()
     expect(button).to_be_visible()
-    button.evaluate("e => e.scrollIntoView({ block: 'center', inline: 'nearest' })")
-    expect(button).to_be_enabled()
+    if require_open:
+        expect(button).to_be_enabled()
     button.evaluate(_PRESS_READY_TRACKER, {'seenMs': seen_ms, 'requireOpen': require_open, 'requireBeginning': require_beginning})
     try:
         page.wait_for_function("() => window.__afPressReady?.ready === true")
@@ -269,11 +265,21 @@ def wait_press_ready(page, button, *, require_open=True, require_beginning=True)
         page.evaluate("() => { window.__afPressReady?.stop(); delete window.__afPressReady; }")
 
 
+def wait_press_ready(page, button, *, require_open=True, require_beginning=True):
+    """Waits inside the page (MutationObserver + rAF + performance.now) until an agreesTo button has been
+    visible, unobstructed, enabled, in-front and unchanged for pressOrigin.ts's SEEN duration.
+    The page's scroll position has only one owner: when both flags keep their default True, this helper
+    brings the button into view before waiting; if the caller passes require_open=False (while reading the
+    start of a long [data-agrees-read] list) or require_beginning=False (after scrolling to the button),
+    the caller owns the scroll position and this helper must not scroll the page by even a pixel."""
+    expect(button).to_be_visible()
+    if require_open and require_beginning:
+        button.evaluate("e => e.scrollIntoView({ block: 'center', inline: 'nearest' })")
+    _wait_press_ready(page, button, require_open=require_open, require_beginning=require_beginning)
+
+
 def press_agrees(page, button):
     """Presses an agreesTo button with real pointer movement after the page itself measures SEEN ms of stability."""
-    expect(button).to_be_visible()
-    button.evaluate("e => e.scrollIntoView({ block: 'center', inline: 'nearest' })")
-    expect(button).to_be_enabled()
     page.mouse.move(3, 3)
     wait_press_ready(page, button)
     button.hover()
@@ -292,7 +298,7 @@ def press_agrees_key(page, button, key='Enter'):
             break
         page.keyboard.press('Tab')
     expect(button).to_be_focused()
-    wait_press_ready(page, button)
+    _wait_press_ready(page, button, require_open=True, require_beginning=True)
     expect(button).to_be_focused()
     page.keyboard.press(key)
 
