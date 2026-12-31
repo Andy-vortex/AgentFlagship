@@ -31,13 +31,22 @@ const THIN = `pow( ${EDGE}, 2.0 )`;
  * so everybody in black has an outline of 3 at the least on every floor, night and day, as scripts/verify-office3d-outline.py measures
  * it. More light would make black clothes grey; a floor that needs more is too light or shines (logic/decor.ts DARK_FLOOR_ROUGHNESS).
  */
-export const DARK_CLOTH = Object.freeze({ strength: 2.4, falloff: 1, below: 0.04, above: 0.4 });
+/** Smooth silhouette edge from vRimNormal (scene/palette.ts) so flat-shaded sleeves/torsos/shoes keep an outline at every horizontal angle. */
+const RIM_EDGE = '( 1.0 - clamp( dot( normalize( vRimNormal ) * ( gl_FrontFacing ? 1.0 : - 1.0 ), normalize( vViewPosition ) ), 0.0, 1.0 ) )';
+
+export const DARK_CLOTH = Object.freeze({ strength: 2.6, lo: 0.39, hi: 0.58, shoeLo: 0.2, shoeHi: 0.44, below: 0.04, above: 0.4 });
 
 /** For `shape` of addRimLight: the edge of what has the colour `diffuseColor`, as DARK_CLOTH says unless `thin` is true. */
 export function darkClothEdge(thin: string): string {
-  const { strength, falloff, below, above } = DARK_CLOTH;
-  const dark = `1.0 - smoothstep( ${below.toFixed(4)}, ${above.toFixed(4)}, dot( diffuseColor.rgb, vec3( 0.2126, 0.7152, 0.0722 ) ) )`;
-  return `( ${thin} ? ${THIN} : mix( ${THIN}, ${strength.toFixed(4)} * pow( ${EDGE}, ${falloff.toFixed(4)} ), ${dark} ) )`;
+  const { strength, lo, hi, shoeLo, shoeHi, below, above } = DARK_CLOTH;
+  const lumDark = `1.0 - smoothstep( ${below.toFixed(4)}, ${above.toFixed(4)}, dot( diffuseColor.rgb, vec3( 0.2126, 0.7152, 0.0722 ) ) )`;
+  const isShoe = 'vOutfit < 0.5';
+  const dark = `( ${isShoe} ? 1.0 : ${lumDark} )`;
+  const edge = `max( ${EDGE}, ${RIM_EDGE} )`;
+  const clothRim = `max( ${THIN}, ${strength.toFixed(4)} * smoothstep( ${lo.toFixed(4)}, ${hi.toFixed(4)}, ${edge} ) )`;
+  const shoeRim = `max( ${THIN}, ${strength.toFixed(4)} * smoothstep( ${shoeLo.toFixed(4)}, ${shoeHi.toFixed(4)}, ${edge} ) )`;
+  const rim = `( ${isShoe} ? ${shoeRim} : ${clothRim} )`;
+  return `( ${thin} ? ${THIN} : mix( ${THIN}, ${rim}, ${dark} ) )`;
 }
 
 /**

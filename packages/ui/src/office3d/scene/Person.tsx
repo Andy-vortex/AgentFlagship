@@ -1,7 +1,7 @@
 // One member as a person: a Kenney character that walks to its spot with soft easing and then sits or
 // stands; types and leans while working; nods or shakes its head once when asked (personMotion.ts).
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { useFrame, useThree, type ThreeEvent } from '@react-three/fiber';
+import { useFrame, useThree } from '@react-three/fiber';
 import * as THREE from 'three';
 import { clone as cloneSkinned } from 'three/examples/jsm/utils/SkeletonUtils.js';
 import { setDrinking } from '../logic/drinking.ts';
@@ -9,6 +9,7 @@ import { footingOf, howTo, isHandAid, isWheeled, WHEELED_Y, wheeledSpot } from '
 import { DRESSING_WALK_SECONDS } from '../logic/wardrobe.ts';
 import { SEAT_Y, type Spot } from '../logic/layout.ts';
 import { lookupAsset } from '../logic/appearance.ts';
+import { PersonBoundsCache } from '../logic/personPick.ts';
 import { statureOf } from '../logic/profile.ts';
 import { useMemberAid, useMemberLook } from '../hooks/useMemberProfile';
 import { Accessories } from './Accessories';
@@ -22,6 +23,7 @@ import { useLoadedModel } from './Model';
 import { cutMesh, looksWorried } from './meshCuts.ts';
 import { OnePerson } from './onePerson.ts';
 import { useDisposed } from './OneThing';
+import { measurePersonLocalBounds } from './personBounds.ts';
 import {
   CHEER_SECONDS, CLIPS, HoldingArm, TypingArms, baseClip, cheerSwing, emoteClip, emoteRepeats, hopHeight, nextGrip, onEmote, personSeed, reportWay, shareSkeletons, typingSwing, workLean,
   type ClipName, type Emote,
@@ -61,7 +63,8 @@ interface PersonProps {
   selected: boolean;
   /** Being dressed: they hurry to the place they are shown at. */
   shown?: boolean;
-  onPick: (id: string) => void;
+  /** Picking is handled by scene/PersonPicker.tsx; kept optional for callers and scene tests. */
+  onPick?: (id: string) => void;
 }
 
 /** In the fist, which closes around its lower part (dress.ts GRIP is where the hand is along the arm), and turned back so it faces ahead. */
@@ -83,7 +86,7 @@ function SelectionRing({ y }: { y: number }) {
   return <mesh geometry={geometry} material={material} rotation={[-Math.PI / 2, 0, 0]} position={[0, y, 0]} />;
 }
 
-export function Person({ id, model, spot: given, working, carrying = false, sweating = false, worried = false, seatFixed = false, halted = false, act, gaze, selected, shown = false, onPick }: PersonProps) {
+export function Person({ id, model, spot: given, working, carrying = false, sweating = false, worried = false, seatFixed = false, halted = false, act, gaze, selected, shown = false }: PersonProps) {
   // What aid they use decides where they stop and how they move (logic/aids.ts).
   const aid = useMemberAid(id);
   const wheeled = isWheeled(aid);
@@ -132,7 +135,17 @@ export function Person({ id, model, spot: given, working, carrying = false, swea
   }, [working, invalidate]);
 
   // ---- Gestures, acts and where the head looks (block SW-F: scene/gestures.ts, scene/acts.ts) ----
-  const headKey = useMemberLook(id).head;
+  const look = useMemberLook(id);
+  const headKey = look.head;
+  const boundsCache = useRef(new PersonBoundsCache());
+  const rigRef = useRef(rig);
+  const outfitKey = `${model}|${look.top ?? ''}|${look.bottom ?? ''}|${look.head ?? ''}|${look.face ?? ''}|${look.hand ?? ''}|${aid ?? ''}|${carrying ? 1 : 0}`;
+  const outfitKeyRef = useRef(outfitKey);
+  useEffect(() => {
+    rigRef.current = rig;
+    outfitKeyRef.current = outfitKey;
+    boundsCache.current.invalidate();
+  }, [outfitKey, rig]);
   const headphones = useMemo(() => {
     const e = lookupAsset(headKey, 'head');
     return e?.kind === 'procedural' && e.shape === 'headphones';
@@ -279,7 +292,20 @@ export function Person({ id, model, spot: given, working, carrying = false, swea
   useEffect(() => {
     const g = group.current;
     if (!g) return;
-    runtime.people.set(id, { group: g, anchorHeight: () => (placeOf(self.current)?.pose === 'sit' && (!underWay(self.current) || isWheeled(aidRef.current)) ? SITTING_ANCHOR : STANDING_ANCHOR) });
+    const isSitting = () => placeOf(self.current)?.pose === 'sit' && (!underWay(self.current) || isWheeled(aidRef.current));
+    const bodyBounds = () => {
+      // While moving or playing a one-shot emote, bones shift every frame; measure live on click without polluting the steady cache.
+      if (underWay(self.current) || emote.current.action !== null) {
+        boundsCache.current.invalidate();
+        return measurePersonLocalBounds(g);
+      }
+      const pose = isSitting() ? 'sit' : 'stand';
+      const clip = currentClip.current ?? '';
+      const meshGeom = rigRef.current?.one?.mesh.geometry.uuid ?? '';
+      const key = `${pose}|${clip}|${outfitKeyRef.current}|${meshGeom}`;
+      return boundsCache.current.get(key, () => measurePersonLocalBounds(g));
+    };
+    runtime.people.set(id, { group: g, anchorHeight: () => (isSitting() ? SITTING_ANCHOR : STANDING_ANCHOR), pose: () => (isSitting() ? 'sit' : 'stand'), bodyBounds });
     return () => {
       runtime.people.delete(id);
       runtime.setMoving('walk:' + id, false);
@@ -380,36 +406,11 @@ export function Person({ id, model, spot: given, working, carrying = false, swea
     rig.one?.update(g);
   });
 
-  const handleClick = (e: ThreeEvent<MouseEvent>) => {
-    if (e.delta > 4) return;
-    e.stopPropagation();
-    onPick(id);
-  };
-
   return (
     <group ref={group} name={'person:' + id}>
       {rig && <primitive object={rig.holder} />}
       {rig && <Accessories id={id} model={model} root={rig.holder.children[0]} onHold={hold} onAid={takeAid} />}
       {selected && <SelectionRing y={wheeled ? 0.012 - WHEELED_Y * statureOf(model)[1] : spot.pose === 'sit' ? 0.012 - SEAT_Y : 0.012} />}
-      {/*
-        Hit zone for picking and hover. Not drawn (no draw call, nothing uploaded): three's raycaster and
-        React Three Fiber's events test meshes whether visible or not, so picking is unchanged.
-      */}
-      <mesh
-        name={'hit:' + id}
-        visible={false}
-        position={[0, 0.45, 0]}
-        onClick={handleClick}
-        onPointerOver={e => {
-          e.stopPropagation();
-          document.body.style.cursor = 'pointer';
-        }}
-        onPointerOut={() => {
-          document.body.style.cursor = '';
-        }}
-      >
-        <cylinderGeometry args={[0.3, 0.3, 0.95, 12]} />
-      </mesh>
     </group>
   );
 }

@@ -95,6 +95,67 @@ export const REGION_ATTRIBUTE = 'aOutfit';
 export const REGION = { head: -1, other: 0, shoe: 0.25, top: 1, bottom: 2, strings: 3, rib: 4, worn: 5, held: 6 } as const;
 /** The colour of a corner of something worn or held; of no meaning anywhere else. */
 export const PAINT_ATTRIBUTE = 'aPaint';
+/** Smooth per-vertex normal (averaged across coincident vertices of the same bone) so blocky clothes keep a silhouette rim at every camera angle. */
+export const RIM_NORMAL_ATTRIBUTE = 'aRimNormal';
+
+/**
+ * Horizontal smooth vertex normals per `(bone, position)` on a body geometry: projecting the averaged
+ * normal into XZ (falling back to the outward radial direction from the bone's XZ centre on top/bottom
+ * caps) keeps the rim perpendicular to the Y axis so flat-shaded sleeves, torsos and shoes keep a
+ * crisp silhouette at every horizontal camera angle while their interiors stay dark.
+ */
+export function rimNormals(geometry: THREE.BufferGeometry): Float32Array {
+  const pos = geometry.getAttribute('position') as THREE.BufferAttribute;
+  const norm = geometry.getAttribute('normal') as THREE.BufferAttribute;
+  const skin = geometry.getAttribute('skinIndex') as THREE.BufferAttribute | undefined;
+  const boneOf = (i: number) => (skin ? skin.getX(i) : 0);
+  const keyOf = (i: number) => `${boneOf(i)}:${pos.getX(i).toFixed(4)},${pos.getY(i).toFixed(4)},${pos.getZ(i).toFixed(4)}`;
+
+  const sums = new Map<string, [number, number]>();
+  const boneBounds = new Map<number, [number, number, number, number]>();
+  for (let i = 0; i < pos.count; i++) {
+    const key = keyOf(i);
+    let v = sums.get(key);
+    if (!v) sums.set(key, (v = [0, 0]));
+    v[0] += norm.getX(i);
+    v[1] += norm.getZ(i);
+    const b = boneOf(i);
+    const x = pos.getX(i), z = pos.getZ(i);
+    const bb = boneBounds.get(b);
+    if (!bb) boneBounds.set(b, [x, x, z, z]);
+    else {
+      if (x < bb[0]) bb[0] = x;
+      if (x > bb[1]) bb[1] = x;
+      if (z < bb[2]) bb[2] = z;
+      if (z > bb[3]) bb[3] = z;
+    }
+  }
+  const out = new Float32Array(pos.count * 3);
+  for (let i = 0; i < pos.count; i++) {
+    const v = sums.get(keyOf(i))!;
+    const hLen = Math.hypot(v[0], v[1]);
+    if (hLen > 1e-4) {
+      out[i * 3] = v[0] / hLen;
+      out[i * 3 + 1] = 0;
+      out[i * 3 + 2] = v[1] / hLen;
+    } else {
+      const bb = boneBounds.get(boneOf(i))!;
+      const rx = pos.getX(i) - (bb[0] + bb[1]) / 2;
+      const rz = pos.getZ(i) - (bb[2] + bb[3]) / 2;
+      const rLen = Math.hypot(rx, rz);
+      if (rLen > 1e-5) {
+        out[i * 3] = rx / rLen;
+        out[i * 3 + 1] = 0;
+        out[i * 3 + 2] = rz / rLen;
+      } else {
+        out[i * 3] = norm.getX(i);
+        out[i * 3 + 1] = norm.getY(i);
+        out[i * 3 + 2] = norm.getZ(i);
+      }
+    }
+  }
+  return out;
+}
 
 /**
  * Region (0 other, 1 top, 2 bottom) of each vertex of a body geometry. `bones` are the skeleton's bone
@@ -161,6 +222,9 @@ export function outfitRegionsOf(
  */
 export function ensureOutfitRegions(mesh: THREE.SkinnedMesh, model: CharacterModel): boolean {
   const geometry = mesh.geometry;
+  if (!geometry.getAttribute(RIM_NORMAL_ATTRIBUTE) && geometry.getAttribute('position') && geometry.getAttribute('normal')) {
+    geometry.setAttribute(RIM_NORMAL_ATTRIBUTE, new THREE.BufferAttribute(rimNormals(geometry), 3));
+  }
   if (geometry.getAttribute(REGION_ATTRIBUTE)) return true;
   const regions = OUTFIT_REGIONS[model];
   const uv = geometry.getAttribute('uv');
@@ -239,7 +303,14 @@ function ensureClothCoordinates(mesh: THREE.SkinnedMesh): void {
   geometry.setAttribute(CLOTH_ATTRIBUTE, new THREE.BufferAttribute(cloth, 3));
 }
 
-const VERTEX_HEAD = `uniform mat4 uWornView;\nuniform mat4 uHeldView;\nattribute float ${REGION_ATTRIBUTE};\nattribute vec3 ${PAINT_ATTRIBUTE};\nattribute vec3 ${CLOTH_ATTRIBUTE};\nvarying float vOutfit;\nvarying vec3 vPaint;\nvarying vec3 vCloth;\n`;
+const VERTEX_HEAD = `uniform mat4 uWornView;\nuniform mat4 uHeldView;\nattribute float ${REGION_ATTRIBUTE};\nattribute vec3 ${PAINT_ATTRIBUTE};\nattribute vec3 ${CLOTH_ATTRIBUTE};\nattribute vec3 ${RIM_NORMAL_ATTRIBUTE};\nvarying float vOutfit;\nvarying vec3 vPaint;\nvarying vec3 vCloth;\nvarying vec3 vRimNormal;\n`;
+const VERTEX_RIM_NORMAL = /* glsl */ `
+vec3 rimObjectNormal = ${RIM_NORMAL_ATTRIBUTE};
+#ifdef USE_SKINNING
+  rimObjectNormal = vec4( skinMatrix * vec4( rimObjectNormal, 0.0 ) ).xyz;
+#endif
+vRimNormal = normalize( normalMatrix * rimObjectNormal );
+`;
 const VERTEX_PLACE = /* glsl */ `
 if ( ${REGION_ATTRIBUTE} > 4.5 ) {
   mvPosition = ( ${REGION_ATTRIBUTE} > 5.5 ? uHeldView : uWornView ) * vec4( position, 1.0 );
@@ -263,6 +334,7 @@ uniform float uDressed;
 varying float vOutfit;
 varying vec3 vPaint;
 varying vec3 vCloth;
+varying vec3 vRimNormal;
 float clothBand( float at, float wide, float period, float width ) {
   float soft = max( wide / period, 1e-4 );
   float away = abs( fract( at / period ) - 0.5 );
@@ -350,6 +422,7 @@ export function createPersonMaterial(base: THREE.Material, uniforms: OutfitUnifo
   material.onBeforeCompile = shader => {
     Object.assign(shader.uniforms, uniforms, views);
     shader.vertexShader = VERTEX_HEAD + shader.vertexShader
+      .replace('#include <skinnormal_vertex>', '#include <skinnormal_vertex>\n' + VERTEX_RIM_NORMAL)
       .replace('#include <begin_vertex>', `#include <begin_vertex>\n\tvOutfit = ${REGION_ATTRIBUTE};\n\tvPaint = ${PAINT_ATTRIBUTE};\n\tvCloth = ${CLOTH_ATTRIBUTE};`)
       .replace('#include <project_vertex>', '#include <project_vertex>\n' + VERTEX_PLACE);
     shader.fragmentShader = FRAGMENT_HEAD + shader.fragmentShader
