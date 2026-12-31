@@ -92,34 +92,29 @@ pub fn strip_ansi_and_control(raw: &str) -> String {
 
 /// Text waiting for its line feed. Only the newly arrived piece is searched, so a long line that
 /// arrives in many pieces costs time in proportion to its length, not its length squared.
+#[cfg(test)]
 #[derive(Default)]
 pub struct LineBuffer {
     text: String,
     /// Counts every byte searched for `'\n'` or split into lines. If `push`'s internals ever
     /// change, keep this counter honest so it reflects every byte actually scanned or split.
-    #[cfg(test)]
     scanned: usize,
 }
 
+#[cfg(test)]
 impl LineBuffer {
     /// Appends `piece` and returns the lines it completed, without their line feeds; the
     /// unfinished rest stays. Same result as splitting the whole buffered text on '\n' and
     /// keeping the last part.
     pub fn push(&mut self, piece: &str) -> Vec<String> {
-        #[cfg(test)]
-        {
-            self.scanned += piece.len();
-        }
+        self.scanned += piece.len();
         let Some(last) = piece.rfind('\n') else {
             self.text.push_str(piece);
             return Vec::new();
         };
         self.text.push_str(&piece[..last]);
         let done = std::mem::replace(&mut self.text, piece[last + 1..].to_string());
-        #[cfg(test)]
-        {
-            self.scanned += done.len();
-        }
+        self.scanned += done.len();
         done.split('\n').map(str::to_string).collect()
     }
 
@@ -128,9 +123,265 @@ impl LineBuffer {
         std::mem::take(&mut self.text)
     }
 
+    pub fn scanned(&self) -> usize {
+        self.scanned
+    }
+}
+
+/// Maximum bytes held back while waiting for an incomplete ANSI escape sequence (CSI or OSC) to
+/// finish. 4 KiB (one memory page) easily covers any real terminal SGR/cursor CSI or window
+/// title/hyperlink OSC while preventing an unterminated OSC from growing memory without bound;
+/// once exceeded, the held bytes are released verbatim as plain text.
+pub const MAX_PENDING_ESCAPE_BYTES: usize = 4096;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+enum EscapeState {
+    #[default]
+    Normal,
+    Esc,
+    Csi,
+    Osc,
+    OscEsc,
+}
+
+/// Stateful streaming cleaner + line splitter: strips ANSI OSC/CSI sequences, normalizes `\r\n`
+/// and lone `\r` to line breaks, and splits into complete lines regardless of how the input is
+/// chunked. Incomplete escape sequences (up to [`MAX_PENDING_ESCAPE_BYTES`]) and trailing `\r` are
+/// held until the next chunk resolves them or [`Self::finish`] ends the stream.
+#[derive(Default)]
+pub struct StreamLineBuffer {
+    state: EscapeState,
+    pending: String,
+    pending_cr: bool,
+    line: String,
+    #[cfg(test)]
+    scanned: usize,
+    #[cfg(test)]
+    max_pending: usize,
+}
+
+impl StreamLineBuffer {
+    pub fn push(&mut self, piece: &str) -> Vec<String> {
+        #[cfg(test)]
+        {
+            self.scanned += piece.len();
+        }
+        let mut lines = Vec::new();
+        let bytes = piece.as_bytes();
+        let mut i = 0;
+        while i < bytes.len() {
+            match self.state {
+                EscapeState::Normal => {
+                    let start = i;
+                    while i < bytes.len() && bytes[i] != 0x1b {
+                        i += 1;
+                    }
+                    if i > start {
+                        self.emit_clean(&piece[start..i], &mut lines);
+                    }
+                    if i < bytes.len() {
+                        self.pending.push('\x1b');
+                        #[cfg(test)]
+                        self.record_pending();
+                        self.state = EscapeState::Esc;
+                        i += 1;
+                    }
+                }
+                EscapeState::Esc => match bytes[i] {
+                    b'[' => {
+                        self.pending.push('[');
+                        #[cfg(test)]
+                        self.record_pending();
+                        self.state = EscapeState::Csi;
+                        i += 1;
+                    }
+                    b']' => {
+                        self.pending.push(']');
+                        #[cfg(test)]
+                        self.record_pending();
+                        self.state = EscapeState::Osc;
+                        i += 1;
+                    }
+                    0x1b => {
+                        self.flush_pending(&mut lines);
+                        self.pending.push('\x1b');
+                        #[cfg(test)]
+                        self.record_pending();
+                        self.state = EscapeState::Esc;
+                        i += 1;
+                    }
+                    _ => {
+                        self.flush_pending(&mut lines);
+                    }
+                },
+                EscapeState::Csi => {
+                    let b = bytes[i];
+                    if b.is_ascii_alphabetic() {
+                        self.pending.clear();
+                        self.state = EscapeState::Normal;
+                        i += 1;
+                    } else if matches!(b, b'0'..=b'9' | b';' | b'?') {
+                        if self.pending.len() + 1 > MAX_PENDING_ESCAPE_BYTES {
+                            self.flush_pending(&mut lines);
+                        } else {
+                            self.pending.push(b as char);
+                            #[cfg(test)]
+                            self.record_pending();
+                            i += 1;
+                        }
+                    } else {
+                        self.flush_pending(&mut lines);
+                    }
+                }
+                EscapeState::Osc => {
+                    let b = bytes[i];
+                    if b == 0x07 {
+                        self.pending.clear();
+                        self.state = EscapeState::Normal;
+                        i += 1;
+                    } else if b == 0x1b {
+                        if self.pending.len() + 1 > MAX_PENDING_ESCAPE_BYTES {
+                            self.flush_pending(&mut lines);
+                        } else {
+                            self.pending.push('\x1b');
+                            #[cfg(test)]
+                            self.record_pending();
+                            self.state = EscapeState::OscEsc;
+                            i += 1;
+                        }
+                    } else {
+                        let start = i;
+                        while i < bytes.len() && bytes[i] != 0x07 && bytes[i] != 0x1b {
+                            i += 1;
+                        }
+                        let seg = &piece[start..i];
+                        if self.pending.len() + seg.len() <= MAX_PENDING_ESCAPE_BYTES {
+                            self.pending.push_str(seg);
+                            #[cfg(test)]
+                            self.record_pending();
+                        } else {
+                            let room = MAX_PENDING_ESCAPE_BYTES.saturating_sub(self.pending.len());
+                            let mut fit = room.min(seg.len());
+                            while fit > 0 && !seg.is_char_boundary(fit) {
+                                fit -= 1;
+                            }
+                            self.pending.push_str(&seg[..fit]);
+                            #[cfg(test)]
+                            self.record_pending();
+                            self.flush_pending(&mut lines);
+                            i = start + fit;
+                        }
+                    }
+                }
+                EscapeState::OscEsc => {
+                    if bytes[i] == b'\\' {
+                        self.pending.clear();
+                        self.state = EscapeState::Normal;
+                        i += 1;
+                    } else {
+                        let esc_pos = self.pending.len() - 1;
+                        let prefix = self.pending[..esc_pos].to_string();
+                        self.pending.clear();
+                        self.pending.push('\x1b');
+                        self.state = EscapeState::Esc;
+                        #[cfg(test)]
+                        {
+                            self.scanned += prefix.len();
+                        }
+                        self.emit_clean(&prefix, &mut lines);
+                    }
+                }
+            }
+        }
+        lines
+    }
+
+    /// Ends the stream: releases any held incomplete escape sequence verbatim, turns a trailing
+    /// `\r` into a line break, and returns `(completed_lines, unfinished_rest)`.
+    pub fn finish(&mut self) -> (Vec<String>, String) {
+        let mut lines = Vec::new();
+        self.flush_pending(&mut lines);
+        if self.pending_cr {
+            self.pending_cr = false;
+            lines.push(std::mem::take(&mut self.line));
+        }
+        (lines, std::mem::take(&mut self.line))
+    }
+
+    fn flush_pending(&mut self, lines: &mut Vec<String>) {
+        if !self.pending.is_empty() {
+            let held = std::mem::take(&mut self.pending);
+            #[cfg(test)]
+            {
+                self.scanned += held.len();
+            }
+            self.emit_clean(&held, lines);
+        }
+        self.state = EscapeState::Normal;
+    }
+
+    fn emit_clean(&mut self, text: &str, lines: &mut Vec<String>) {
+        if text.is_empty() {
+            return;
+        }
+        let bytes = text.as_bytes();
+        let mut i = 0;
+        if self.pending_cr {
+            self.pending_cr = false;
+            lines.push(std::mem::take(&mut self.line));
+            if bytes[0] == b'\n' {
+                i = 1;
+            }
+        }
+        let mut run_start = i;
+        while i < bytes.len() {
+            match bytes[i] {
+                b'\n' => {
+                    self.line.push_str(&text[run_start..i]);
+                    lines.push(std::mem::take(&mut self.line));
+                    i += 1;
+                    run_start = i;
+                }
+                b'\r' => {
+                    self.line.push_str(&text[run_start..i]);
+                    if i + 1 < bytes.len() {
+                        lines.push(std::mem::take(&mut self.line));
+                        i += if bytes[i + 1] == b'\n' { 2 } else { 1 };
+                        run_start = i;
+                    } else {
+                        self.pending_cr = true;
+                        i += 1;
+                        run_start = i;
+                    }
+                }
+                _ => i += 1,
+            }
+        }
+        if run_start < bytes.len() {
+            self.line.push_str(&text[run_start..]);
+        }
+    }
+
+    #[cfg(test)]
+    fn record_pending(&mut self) {
+        if self.pending.len() > self.max_pending {
+            self.max_pending = self.pending.len();
+        }
+    }
+
     #[cfg(test)]
     pub fn scanned(&self) -> usize {
         self.scanned
+    }
+
+    #[cfg(test)]
+    pub fn pending_len(&self) -> usize {
+        self.pending.len()
+    }
+
+    #[cfg(test)]
+    pub fn max_pending_seen(&self) -> usize {
+        self.max_pending
     }
 }
 
@@ -352,6 +603,26 @@ impl JsRound for f64 {
 }
 
 #[cfg(test)]
+pub(crate) fn for_each_cut(text: &str, mut check: impl FnMut(&[&str])) {
+    let mut bounds: Vec<usize> = text.char_indices().map(|(i, _)| i).collect();
+    bounds.push(text.len());
+    // Every 2-way split point.
+    for &i in &bounds {
+        check(&[&text[..i], &text[i..]]);
+    }
+    // Sampled 3-way splits (all pairs for short texts, deterministic stride for long texts).
+    let step = (bounds.len() / 24).max(1);
+    for (idx, &i) in bounds.iter().enumerate().step_by(step) {
+        for &j in bounds[idx..].iter().step_by(step) {
+            check(&[&text[..i], &text[i..j], &text[j..]]);
+        }
+    }
+    // One character (1 byte for ASCII) at a time.
+    let singles: Vec<&str> = bounds.windows(2).map(|w| &text[w[0]..w[1]]).collect();
+    check(&singles);
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -454,6 +725,95 @@ mod tests {
         const CHUNK: usize = 512;
         let piece = "x".repeat(CHUNK);
         let mut buf = LineBuffer::default();
+        for _ in 0..(TOTAL / CHUNK) {
+            assert!(buf.push(&piece).is_empty());
+        }
+        let lines = buf.push("\n");
+        assert_eq!(lines.len(), 1);
+        assert_eq!(lines[0].len(), TOTAL);
+        assert!(lines[0].bytes().all(|b| b == b'x'));
+        assert!(buf.scanned() >= TOTAL && buf.scanned() <= 2 * TOTAL + CHUNK, "scanned={}", buf.scanned());
+    }
+
+    #[test]
+    fn stream_line_buffer_is_invariant_to_chunk_boundaries() {
+        let run_chunks = |chunks: &[&str]| {
+            let mut buf = StreamLineBuffer::default();
+            let mut lines = Vec::new();
+            for chunk in chunks {
+                lines.extend(buf.push(chunk));
+            }
+            let (end_lines, rest) = buf.finish();
+            lines.extend(end_lines);
+            (lines, rest)
+        };
+        let within_limit: &[&str] = &[
+            "",
+            "\r",
+            "\r\n",
+            "\r\r\n",
+            "\r\x1b[31m\n",
+            "\r\x1bX\n",
+            "\x1b]0;窗口标题\x07\x1b[32m{\"type\":\"text\",\"data\":\"中文😀\"}\x1b[0m\r\n\r\n\x1b]2;st\x1b\\进度1\r进度2\n尾",
+            "中\x1b[12!断\x1b]abc\x1b[31m后\x1bX\x1b\x1b[33m色\x1b[0m\n行尾\x1b",
+            "行1\r\n行2\x1b[3",
+            "行1\n行2\x1b]unclosed",
+            "行1\n行2\x1b]unclosed\x1b",
+            "行1\x1b]unclosed\n行2\r\n行3",
+        ];
+        for &sample in within_limit {
+            let expected = run_chunks(&[sample]);
+            let mut lb = LineBuffer::default();
+            let ref_lines = lb.push(&strip_ansi_and_control(sample));
+            let ref_rest = lb.take_rest();
+            assert_eq!(expected, (ref_lines, ref_rest), "mismatch vs strip_ansi_and_control for {sample:?}");
+            for_each_cut(sample, |chunks| {
+                assert_eq!(run_chunks(chunks), expected, "cut mismatch for {sample:?} (chunks={})", chunks.len());
+            });
+        }
+        let over_osc = format!("前\x1b]0;{}\x07后\r\n尾", "a".repeat(MAX_PENDING_ESCAPE_BYTES + 128));
+        let over_osc_cjk = format!("\x1b]0;{}中😀\x07\n行2", "a".repeat(MAX_PENDING_ESCAPE_BYTES - 5));
+        let over_csi = format!("前\x1b[{}m后\n", "0".repeat(MAX_PENDING_ESCAPE_BYTES + 64));
+        for sample in [&over_osc, &over_osc_cjk, &over_csi] {
+            let expected = run_chunks(&[sample.as_str()]);
+            for_each_cut(sample, |chunks| {
+                assert_eq!(run_chunks(chunks), expected, "over-limit cut mismatch (chunks={})", chunks.len());
+            });
+        }
+        // Over-limit OSC releases its bytes verbatim instead of dropping them.
+        let (lines, rest) = run_chunks(&[over_osc.as_str()]);
+        assert_eq!(lines.len(), 1);
+        assert!(lines[0].starts_with("前\x1b]0;"));
+        assert!(lines[0].ends_with("\x07后"));
+        assert_eq!(rest, "尾");
+    }
+
+    #[test]
+    fn stream_line_buffer_caps_held_escape_bytes() {
+        const TOTAL: usize = 1024 * 1024;
+        const CHUNK: usize = 1024;
+        let mut buf = StreamLineBuffer::default();
+        assert!(buf.push("\x1b]0;").is_empty());
+        let piece = "a".repeat(CHUNK);
+        let mut lines = Vec::new();
+        for _ in 0..(TOTAL / CHUNK) {
+            lines.extend(buf.push(&piece));
+            assert!(buf.pending_len() <= MAX_PENDING_ESCAPE_BYTES, "pending={}", buf.pending_len());
+        }
+        let (end_lines, rest) = buf.finish();
+        lines.extend(end_lines);
+        assert!(lines.is_empty());
+        assert_eq!(rest.len(), 4 + TOTAL);
+        assert!(rest.starts_with("\x1b]0;"));
+        assert_eq!(buf.max_pending_seen(), MAX_PENDING_ESCAPE_BYTES);
+    }
+
+    #[test]
+    fn stream_line_buffer_scans_a_1mb_line_in_linear_work() {
+        const TOTAL: usize = 1024 * 1024;
+        const CHUNK: usize = 1024;
+        let piece = "x".repeat(CHUNK);
+        let mut buf = StreamLineBuffer::default();
         for _ in 0..(TOTAL / CHUNK) {
             assert!(buf.push(&piece).is_empty());
         }
