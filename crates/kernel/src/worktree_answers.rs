@@ -47,8 +47,12 @@
 //! | `is_tracked` | not in the index | c | nothing at all, and `:0:<file> missing` | `HEAD` |
 //! | `patch` | no difference | a | nothing at all | the commit is compared with, or it fails |
 //! | `patch_of` | no difference | a | nothing at all | the commit is compared with, or it fails |
+//! | `patch_of_from` | no difference | a | nothing at all | the commit is compared with, or it fails |
 //! | `line_counts` | no such file | a | nothing at all | the commit is compared with, or it fails |
+//! | `line_counts_from` | no such file | a | nothing at all | the commit is compared with, or it fails |
 //! | `kinds` | no such file | a | nothing at all | the commit is compared with, or it fails |
+//! | `kinds_from` | no such file | a | nothing at all | the commit is compared with, or it fails |
+//! | `refs_under` | no such ref | c | nothing at all, and `<prefix> missing` | `HEAD` |
 //! | `raw_changes` | no difference | a | nothing at all | both commits are compared, or it fails |
 //! | `entry` | nothing at that path | c | nothing at all, and `<commit>:<file> missing` | the commit that was asked about |
 //! | `root` | an empty commit | a | nothing at all | the commit is listed, or it fails |
@@ -58,7 +62,7 @@
 //!
 //! "Nothing at all" is the only sign Git has for an empty list; "or it fails" are commands that exit with another code
 //! when they cannot read that, which the tests prove with damaged repositories. The others (`top`, `head`,
-//! `common_ancestor`, `exclude_file`, `version`) can only say what is there.
+//! `common_ancestor`, `exclude_file`, `hash_object`, `version`) can only say what is there.
 //!
 //! The fields of a raw result ([`Git`]) are private to `worktree.rs` and this file, so nobody else can read an
 //! exit code; `scripts/git-answers.test.mjs` guards what the compiler does not see. `worktree_answers_tests.rs`
@@ -910,7 +914,22 @@ impl Answers {
     /// Every ref name under `prefix` (e.g. `refs/agentoffice/kept/<run>/`).
     pub async fn refs_under(&self, cwd: &Path, prefix: &str) -> Said<Vec<String>> {
         let out = self.anew(cwd, &["--no-optional-locks", "for-each-ref", "--format=%(refname)", prefix]).await?;
-        Ok(out.text.lines().filter(|l| l.starts_with("refs/")).map(str::to_string).collect())
+        let mut found = Vec::new();
+        for row in out.text.lines() {
+            if row.starts_with("refs/") {
+                found.push(row.to_string());
+            } else {
+                return Err(garbled(&out.text));
+            }
+        }
+        if !found.is_empty() {
+            return Ok(found);
+        }
+        if self.beside(cwd, &[prefix], HEAD).await? == [None] {
+            self.no_about(cwd, &out, About::Ref(prefix.trim_end_matches('/')), found).await
+        } else {
+            Err(garbled(&out.text))
+        }
     }
 
     /// `git diff --raw -z` between two commits.

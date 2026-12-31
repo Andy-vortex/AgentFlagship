@@ -160,13 +160,33 @@ fn table(r: &Repo) -> Vec<Row> {
     );
     row!(rows, patch, |a, r| a.patch(&r.dir, &r.second, 10), shown(&None::<String>));
     row!(rows, patch_of, |a, r| async { Ok::<_, NoAnswer>(a.patch_of(&r.dir, "a.txt").await?.contains("+three")) }, "true".into());
+    row!(
+        rows,
+        patch_of_from,
+        |a, r| async { Ok::<_, NoAnswer>(a.patch_of_from(&r.dir, &r.first, "a.txt").await?.contains("+three")) },
+        "true".into()
+    );
     row!(rows, line_counts, |a, r| a.line_counts(&r.dir), shown(&[(Some(1), Some(1), "a.txt"), (Some(1), Some(0), "staged.txt")]));
+    row!(
+        rows,
+        line_counts_from,
+        |a, r| a.line_counts_from(&r.dir, &r.first),
+        shown(&[(Some(1), Some(1), "a.txt"), (Some(1), Some(0), "new.txt"), (Some(1), Some(0), "staged.txt")])
+    );
     row!(
         rows,
         kinds,
         |a, r| async { Ok::<_, NoAnswer>(a.kinds(&r.dir).await?.into_iter().collect::<BTreeSet<_>>()) },
         shown(&BTreeSet::from([("a.txt", "M"), ("staged.txt", "A")]))
     );
+    row!(
+        rows,
+        kinds_from,
+        |a, r| async { Ok::<_, NoAnswer>(a.kinds_from(&r.dir, &r.first).await?.into_iter().collect::<BTreeSet<_>>()) },
+        shown(&BTreeSet::from([("a.txt", "M"), ("new.txt", "A"), ("staged.txt", "A")]))
+    );
+    row!(rows, hash_object, |a, r| a.hash_object(&r.dir, "a.txt", b"one\n"), shown(&"5626abf0f72e58d7a153368ba57db4c673c0e171"));
+    row!(rows, refs_under, |a, r| a.refs_under(&r.dir, "refs/heads/side"), shown(&["refs/heads/side"]));
     row!(
         rows,
         raw_changes,
@@ -208,8 +228,12 @@ fn table(r: &Repo) -> Vec<Row> {
     row!(rows, untracked, "no such file", |a, r| a.untracked(&r.clean), shown(&[""; 0]));
     row!(rows, patch, "no difference", |a, r| a.patch(&r.clean, "HEAD", 10), shown(&Some("")));
     row!(rows, patch_of, "no difference", |a, r| a.patch_of(&r.clean, "a.txt"), shown(&""));
+    row!(rows, patch_of_from, "no difference", |a, r| a.patch_of_from(&r.clean, "HEAD", "a.txt"), shown(&""));
     row!(rows, line_counts, "no such file", |a, r| a.line_counts(&r.clean), shown(&[""; 0]));
+    row!(rows, line_counts_from, "no such file", |a, r| a.line_counts_from(&r.clean, "HEAD"), shown(&[""; 0]));
     row!(rows, kinds, "no such file", |a, r| a.kinds(&r.clean), "{}".into());
+    row!(rows, kinds_from, "no such file", |a, r| a.kinds_from(&r.clean, "HEAD"), "{}".into());
+    row!(rows, refs_under, "no such ref", |a, r| a.refs_under(&r.dir, "refs/heads/gone/"), shown(&[""; 0]));
     row!(rows, raw_changes, "no difference", |a, r| a.raw_changes(&r.dir, &r.first, &r.side), shown(&""));
     row!(rows, root, "an empty commit", |a, r| a.root(&r.clean, "HEAD"), shown(&[""; 0]));
     row!(rows, sizes, "an empty commit", |a, r| a.sizes(&r.clean, "HEAD"), shown(&""));
@@ -265,7 +289,7 @@ fn every_question_is_in_the_table() {
     }
     // The others can say no "no".
     let only: BTreeSet<&str> = asked.difference(&documented.iter().map(|d| d.0).collect()).copied().collect();
-    assert_eq!(only, BTreeSet::from(["common_ancestor", "exclude_file", "head", "top", "version"]));
+    assert_eq!(only, BTreeSet::from(["common_ancestor", "exclude_file", "hash_object", "head", "top", "version"]));
 }
 
 #[tokio::test]
@@ -334,6 +358,7 @@ async fn what_cannot_be_read_is_no_answer() {
         "untracked",
         "patch",
         "patch_of",
+        "patch_of_from",
         "raw_changes",
         "root",
         "sizes",
