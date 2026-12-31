@@ -160,7 +160,7 @@ test('WriteBackResult with conflicts lists conflicts with truthful recovery guid
   assert.match(htmlOverwrite, /data-testid="wb-conflicts-guide"/);
   assert.match(htmlOverwrite, /恢复区/);
   assert.match(htmlOverwrite, /写回文件夹/);
-  assert.match(htmlOverwrite, /用成员的版本/);
+  assert.match(htmlOverwrite, /处理冲突的文件/);
   assert.match(htmlOverwrite, /保留现场并结束/);
   assert.doesNotMatch(htmlOverwrite, /wb-conflict-review/);
   assert.doesNotMatch(htmlOverwrite, /<button[^>]*>[^<]*覆盖/);
@@ -173,7 +173,7 @@ test('WriteBackResult with conflicts lists conflicts with truthful recovery guid
   assert.match(htmlNoOverwrite, /data-testid="wb-conflicts-guide"/);
   assert.match(htmlNoOverwrite, /写回文件夹/);
   assert.match(htmlNoOverwrite, /保留现场并结束/);
-  assert.doesNotMatch(htmlNoOverwrite, /用成员的版本/);
+  assert.doesNotMatch(htmlNoOverwrite, /处理冲突的文件/);
 });
 
 test('WriteBackResult conflicts guidance only shows when state is conflict; stopped/non-conflict uses past-tense title without guide', () => {

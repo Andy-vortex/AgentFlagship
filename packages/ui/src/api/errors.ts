@@ -156,7 +156,7 @@ export const ERROR_COPY: Readonly<Record<string, ErrorCopy>> = {
   OVERWRITE_SELECTION_REQUIRED: { reason: '需要先逐个表态冲突文件再确认', hint: REFRESH },
   OVERWRITE_SELECTION_INVALID: { reason: '冲突表态参数无效', hint: '重新查看冲突文件后再提交。' },
   OVERWRITE_SELECTION_MISMATCH: { reason: '冲突名单已变化或还没表态完', hint: '重新查看冲突列表后再提交。' },
-  OVERWRITE_NOT_ALLOWED_FOR_FILE: { reason: '有文件不能直接改用成员的版本', withServer: true, hint: '可以改选「保留我的版本」，或处理好后再试。' },
+  OVERWRITE_NOT_ALLOWED_FOR_FILE: { reason: '有文件不能直接改用成员的版本', withServer: true, hint: '可以改选「留我的」，或处理好后再试。' },
   OVERWRITE_SEEN_STALE: { reason: '你看过之后文件又变了', withServer: true, hint: '重新查看变动的文件后再决定。' },
   INVALID_CONFLICT_CONTENT_REQUEST: { reason: '查看冲突内容的请求无效', hint: REFRESH },
   RUN_NOT_FOUND: { reason: '找不到这一轮任务记录', hint: REFRESH },

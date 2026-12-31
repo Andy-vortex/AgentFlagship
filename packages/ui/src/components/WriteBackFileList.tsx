@@ -16,6 +16,7 @@ import {
   ShieldCheck,
   TriangleAlert,
   Undo2,
+  UserCheck,
   type LucideIcon,
 } from 'lucide-react';
 import type { WriteBack } from '@agent-office/shared';
@@ -33,6 +34,7 @@ const GROUP_ICONS: Record<WriteBackGroupKey, LucideIcon> = {
   files: FileCheck2,
   elsewhere: ShieldCheck,
   conflicts: TriangleAlert,
+  keptByUser: UserCheck,
   kept: FilePenLine,
   busy: Lock,
   notRestored: OctagonAlert,
