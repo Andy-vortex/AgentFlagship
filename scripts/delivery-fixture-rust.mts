@@ -699,7 +699,30 @@ async function seedScenario(
   scenario: string,
   seed: SeedKernel,
 ): Promise<void> {
-  if (scenario === 'EMPTY' || scenario === 'CROWD' || scenario === 'RC' || scenario === 'WORKBENCH_RESTART' || scenario === 'PLUGINS') return;
+  if (scenario === 'EMPTY' || scenario === 'CROWD' || scenario === 'RC' || scenario === 'WORKBENCH_RESTART' || scenario === 'WORLD_RESTART' || scenario === 'PLUGINS') return;
+
+  if (scenario === 'WORLD_FUNDED') {
+    // SQLite write (table `world_ledger`, DDL: crates/kernel/sql/009_world_rebuild.sql:58-60):
+    // Seed 2,000 treasury coins via a single valid `bonus` entry so real-kernel purchase/placement/decor
+    // persistence checks can run across a real kernel restart without synthetic world mocks.
+    const db = openFixtureDb(kernel.dbPath);
+    try {
+      db.prepare(
+        `INSERT INTO world_ledger (
+          entry_key, kind, agent_id, gross, member_delta, treasury_delta,
+          run_id, task_id, session_id, task_title, base_tier, rework_count, final_tier,
+          item_id, request_json, created_at, pay_multiplier_pct, treasury_pct, milestone_id
+        ) VALUES (?, 'bonus', NULL, ?, 0, ?, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, ?, 100, NULL, ?)`,
+      ).run('milestone:fixture-world-seed', 2000, 2000, Date.now(), 'fixture-world-seed');
+    } finally {
+      db.close();
+    }
+    const rb = await kernel.api<{ balances: { treasury: number } }>('GET', '/api/world');
+    if (rb.status !== 200 || rb.body?.balances?.treasury !== 2000) {
+      throw new Error(`WORLD_FUNDED readback mismatch: status=${rb.status}, body=${JSON.stringify(rb.body)}`);
+    }
+    return;
+  }
 
   const boot = await kernel.api<BootstrapSession>('GET', '/api/bootstrap');
   if (boot.status !== 200) throw new Error(`GET /api/bootstrap failed (${boot.status})`);
@@ -1846,7 +1869,7 @@ export async function runRustFixture(
           : scenario === 'QUALITY' || scenario === 'QUALITY_PASS' || scenario === 'DIFF_HIGHLIGHT'
             ? ['claude', 'codex']
             : ['claude', 'codex', 'gemini'];
-  const scriptedClis = scenario === 'CROWD' || scenario === 'STATES' ? [] : installedClis;
+  const scriptedClis = scenario === 'CROWD' || scenario === 'STATES' || scenario === 'WORLD_FUNDED' || scenario === 'WORLD_RESTART' ? [] : installedClis;
 
   const kernel = await startRustFixtureKernel({
     homeDir: home,
