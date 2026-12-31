@@ -671,7 +671,7 @@ with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_
             'expectedSha': 'a' * 40,
             'reason': '写回遇到 60 个冲突',
             'tasks': [],
-            'actions': ['overwrite', 'end'],
+            'actions': ['end', 'publish', 'overwrite'],
             'targetKind': 'localFolder',
             'writeBack': mock_wb,
             'shown': 'shown-60',

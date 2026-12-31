@@ -1324,8 +1324,8 @@ with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_
             at=1798000000000,
             message='没有写回，你的文件夹保持原样。',
             conflicts=[
-                dict(path='a.txt', text='你也改了它'),
-                dict(path='b.txt', text='你已经把它删掉或改名了'),
+                dict(path='a.txt', text='你也改了它', canUseMember=True),
+                dict(path='b.txt', text='你已经把它删掉或改名了', canUseMember=True),
             ],
             canOverwrite=True,
         )
@@ -1347,7 +1347,7 @@ with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_
             dict(
                 sessionId=small_session['id'], workspace=str(small), runId='run-l9b-conflict',
                 goal='冲突演示', phase='REVIEWED', revision=2, expectedSha='a' * 40,
-                reason='写回遇到冲突', tasks=[], actions=['overwrite', 'end'],
+                reason='写回遇到冲突', tasks=[], actions=['end', 'publish', 'overwrite'],
                 targetKind='localFolder', writeBack=l9b_wb_conflict, shown='shown-digest-1',
             ),
         ]

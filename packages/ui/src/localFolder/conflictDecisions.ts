@@ -417,7 +417,7 @@ export function applySubmitRejection(
           choice: 'undecided',
           seenForChoice: null,
           content: { status: 'idle' },
-          notice: '看过之后文件又变了，请重新查看两边内容再决定',
+          notice: '看过之后文件可能变了，或暂时没法读取，请重新查看两边内容再决定',
         };
       }),
     };

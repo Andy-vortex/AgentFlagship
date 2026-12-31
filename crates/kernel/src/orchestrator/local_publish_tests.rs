@@ -217,8 +217,11 @@ async fn git_version_blocks_write_back_and_overwrite_but_allows_undo_and_end() {
     ] {
         let _other = crate::git_version::pretend::git(&f.state.data_dir, git);
         for action in ["publish", "overwrite"] {
-            let req =
+            let mut req =
                 json!({ "action": action, "revision": run["revision"], "expectedSha": run["candidateSha"], "idempotencyKey": action });
+            if action == "overwrite" {
+                req["decisions"] = json!([{ "path": "说明.txt", "choice": "keepMine" }]);
+            }
             let refused = recovery_ops::confirm(&f.state, &f.session, RUN, &req).await.unwrap_err();
             assert_eq!((refused.status.as_u16(), refused.code), (409, Some("RECOVERY_CONFLICT")), "{action}: {refused:?}");
             assert!(refused.message.starts_with(said), "{action}: {}", refused.message);

@@ -101,7 +101,7 @@ export function conflictsGuideText(w: Pick<WriteBack, 'state' | 'canOverwrite'>)
   if (w.canOverwrite) {
     return '请到恢复区处理：核对后可点「写回文件夹」再试，或选「处理冲突的文件」、「保留现场并结束」。';
   }
-  return '请到恢复区处理：可选「写回文件夹」或「保留现场并结束」。';
+  return '请到恢复区处理：核对后可点「写回文件夹」再试，或选「处理冲突的文件」（对不能覆盖的文件选「留我的」）、「保留现场并结束」。';
 }
 
 /** True only when the kernel explicitly returned `null` (could not tell); empty array or undefined means no notice. */

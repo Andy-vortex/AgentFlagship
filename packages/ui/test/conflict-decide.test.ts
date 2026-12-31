@@ -612,13 +612,28 @@ test('submit rejections and unsure transport errors follow truthful rules (never
   const stale = applySubmitRejection(
     s,
     'OVERWRITE_SEEN_STALE',
-    '以下 1 个文件在你看过之后又变了（或暂时没法读取），请重新查看再决定：\n- a.txt',
+    '以下 1 个文件在你看过之后又变了（或暂时没法读取），请重新查看再决定：\n- a.txt（没有权限读取“a.txt”）',
     false,
   );
   assert.equal(stale.rows[0].choice, 'undecided');
   assert.equal(stale.rows[0].content.status, 'idle');
   assert.equal(stale.rows[1].choice, 'keepMine');
   assert.match(stale.banner?.text ?? '', /看过之后又变了/);
+  assert.match(stale.rows[0].notice ?? '', /可能变了，或暂时没法读取/);
+  assert.doesNotMatch(stale.rows[0].notice ?? '', /^看过之后文件又变了/);
+
+  // OVERWRITE_SEEN_STALE from mirror check failure (no file list) -> resets all useMember rows truthfully
+  const staleMirror = applySubmitRejection(
+    s,
+    'OVERWRITE_SEEN_STALE',
+    '没能核对成员交回的改动：git diff 失败',
+    false,
+  );
+  assert.equal(staleMirror.rows[0].choice, 'undecided');
+  assert.equal(staleMirror.rows[0].content.status, 'idle');
+  assert.equal(staleMirror.rows[1].choice, 'keepMine');
+  assert.match(staleMirror.banner?.text ?? '', /没能核对成员交回的改动/);
+  assert.match(staleMirror.rows[0].notice ?? '', /可能变了，或暂时没法读取/);
 
   // OVERWRITE_SELECTION_MISMATCH -> resets all and explains list changed
   const mismatch = applySubmitRejection(s, 'OVERWRITE_SELECTION_MISMATCH', '名单变了', false);
@@ -666,6 +681,7 @@ test('WriteBack keptByUser group renders with distinct icon, keptByUserCount, fo
   assert.match(html, /520 项/);
   assert.match(html, /还有 1 个/);
   assert.match(html, /一共 520 个，这里列了前 6 个/);
+  assert.match(html, /data-testid="wb-group-keptByUser"[\s\S]*?data-icon="user-check"/);
   // Distinct icon silhouette from kept and files groups
   const extractSvg = (key: string) => {
     const m = html.match(new RegExp(`data-testid="wb-group-${key}"[\\s\\S]*?<svg[^>]*>([\\s\\S]*?)</svg>`));
@@ -723,4 +739,22 @@ test('ConflictDecide SSR structure keeps confirm bar outside scrollable conflict
   assert.match(componentSrc, /\breadFirst\b/);
   assert.match(componentSrc, /\boneClickPerBurst\b/);
   assert.match(componentSrc, /\busePressGate\(/);
+});
+
+test('browser script conflict fixtures match current kernel shape (canUseMember + publish/overwrite actions)', () => {
+  const repoRoot = path.resolve(root, '../..');
+  const lfSrc = readFileSync(path.join(repoRoot, 'scripts/verify-local-folder-browser.py'), 'utf8');
+  const conflictBlock = lfSrc.match(/l9b_wb_conflict\s*=\s*dict\([\s\S]*?\n\s*\)/)?.[0] ?? '';
+  assert.ok(conflictBlock.length > 0, 'l9b_wb_conflict block not found');
+  const rows = [...conflictBlock.matchAll(/dict\(path=[^\n]+\)/g)].map((m) => m[0]);
+  assert.ok(rows.length >= 2, 'l9b_wb_conflict must have conflict rows');
+  for (const row of rows) {
+    assert.match(row, /\bcanUseMember=(True|False)\b/, `conflict fixture row missing canUseMember: ${row}`);
+  }
+  const recBlock = lfSrc.match(/l9b_recoveries\s*=\s*\[[\s\S]*?\n\s*\]/)?.[0] ?? '';
+  assert.match(recBlock, /actions=\['end',\s*'publish',\s*'overwrite'\]/);
+
+  const cdSrc = readFileSync(path.join(repoRoot, 'scripts/verify-conflict-decide-browser.py'), 'utf8');
+  const cdRecBlock = cdSrc.match(/mock_recoveries\s*=\s*\[[\s\S]*?\}\s*\]/)?.[0] ?? '';
+  assert.match(cdRecBlock, /'actions':\s*\['end',\s*'publish',\s*'overwrite'\]/);
 });

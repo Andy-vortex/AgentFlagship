@@ -226,3 +226,54 @@ test('errors: a refusal by a position says which limit stopped whom and where to
     assert.match(ui.hint ?? '', /设置 → 团队 → 组织架构/);
   }
 });
+
+test('errors: conflict overwrite and content codes match kernel wording and real UI button labels', async () => {
+  const { readFileSync } = await import('node:fs');
+  const decideSrc = readFileSync(new URL('../src/components/ConflictDecide.tsx', import.meta.url), 'utf8');
+  assert.match(decideSrc, /<span>留我的<\/span>/);
+
+  // OVERWRITE_NOT_ALLOWED_FOR_FILE: hint names the real button 「留我的」, not the old label.
+  const notAllowed = describeFailure(
+    'intervene',
+    kernelHttpError(409, { error: '“ro.txt”不能改用成员的版本：它是只读的。', code: 'OVERWRITE_NOT_ALLOWED_FOR_FILE' }, ''),
+  );
+  assert.ok(notAllowed.known);
+  assert.match(notAllowed.headline, /有文件不能直接改用成员的版本：.*只读/);
+  assert.match(notAllowed.hint, /「留我的」/);
+  assert.doesNotMatch(notAllowed.hint, /保留我的版本/);
+
+  // OVERWRITE_SEEN_STALE: uses kernel text verbatim (whole: true) for both kernel phrasings, never hardcoding "文件又变了".
+  const mirrorErr = '没能核对成员交回的改动：git diff 超时';
+  const staleMirror = describeFailure('intervene', kernelHttpError(409, { error: mirrorErr, code: 'OVERWRITE_SEEN_STALE' }, ''));
+  assert.ok(staleMirror.known);
+  assert.equal(staleMirror.headline, `操作任务失败：${mirrorErr}`);
+  assert.doesNotMatch(staleMirror.headline, /你看过之后文件又变了/);
+
+  const longList = '以下 25 个文件在你看过之后又变了（或暂时没法读取），请重新查看再决定：\n' +
+    Array.from({ length: 20 }, (_, i) => `- dir/sub/file-${i}.txt（没有权限读取）`).join('\n');
+  const staleLong = describeFailure('intervene', kernelHttpError(409, { error: longList, code: 'OVERWRITE_SEEN_STALE' }, ''));
+  assert.ok(staleLong.known);
+  assert.equal(staleLong.headline, `操作任务失败：${longList}`);
+  assert.ok(staleLong.headline.length > 250, 'whole: true must not clip long stale file lists');
+
+  // All conflict-line codes are known and have Chinese copy + hint.
+  for (const [code, status, error] of [
+    ['WRITEBACK_CONFLICT', 409, '没有写回，有冲突'],
+    ['WRITEBACK_FILE_BUSY', 409, '文件正被打开'],
+    ['WRITEBACK_FAILED', 409, '写回出错'],
+    ['WRITEBACK_UNDO_FAILED', 409, '没有可以撤销的写回'],
+    ['OVERWRITE_SELECTION_REQUIRED', 409, '需要先逐个查看并表态冲突文件再确认'],
+    ['OVERWRITE_SELECTION_INVALID', 400, '冲突表态参数无效'],
+    ['OVERWRITE_SELECTION_MISMATCH', 409, '冲突名单变了或者没表态完'],
+    ['INVALID_CONFLICT_CONTENT_REQUEST', 400, '请求体必须是只包含字符串字段 path 的 JSON 对象'],
+    ['RUN_NOT_FOUND', 404, '找不到这一轮任务记录'],
+    ['WRITEBACK_NOT_IN_CONFLICT', 409, '这一轮当前没有等待处理的写回冲突'],
+    ['CONFLICT_FILE_NOT_FOUND', 404, '这个路径不在当前的冲突名单里'],
+    ['CONFLICT_CONTENT_UNAVAILABLE', 409, '这一轮缺少版本记录，暂时没法查看冲突内容'],
+  ] as const) {
+    const ui = describeFailure('intervene', kernelHttpError(status, { error, code }, ''));
+    assert.ok(ui.known, `${code} must be known`);
+    assert.match(ui.headline, CJK, code);
+    assert.match(ui.hint, CJK, code);
+  }
+});

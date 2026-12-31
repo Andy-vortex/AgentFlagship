@@ -172,8 +172,9 @@ test('WriteBackResult with conflicts lists conflicts with truthful recovery guid
   const htmlNoOverwrite = renderToStaticMarkup(React.createElement(WriteBackResult, { item: receiptWith(wbNoOverwrite) }));
   assert.match(htmlNoOverwrite, /data-testid="wb-conflicts-guide"/);
   assert.match(htmlNoOverwrite, /写回文件夹/);
+  assert.match(htmlNoOverwrite, /处理冲突的文件/);
+  assert.match(htmlNoOverwrite, /留我的/);
   assert.match(htmlNoOverwrite, /保留现场并结束/);
-  assert.doesNotMatch(htmlNoOverwrite, /处理冲突的文件/);
 });
 
 test('WriteBackResult conflicts guidance only shows when state is conflict; stopped/non-conflict uses past-tense title without guide', () => {

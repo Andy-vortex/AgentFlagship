@@ -50,6 +50,7 @@ const GROUP_ICON_NAMES: Record<WriteBackGroupKey, string> = {
   files: 'file-check-2',
   elsewhere: 'shield-check',
   conflicts: 'triangle-alert',
+  keptByUser: 'user-check',
   kept: 'file-pen-line',
   busy: 'lock',
   denied: 'ban',
