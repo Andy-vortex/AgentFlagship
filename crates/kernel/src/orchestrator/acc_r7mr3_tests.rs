@@ -174,14 +174,14 @@ async fn run_mention_refused(e: &Env, files: &[&str]) -> Value {
     }
 }
 
-/// BLOCKER PROBE (A + C + D):
-/// Task `a1` (codex, writes `bad.txt`) is refused -> user relaxes codex -> clicks `resume` ->
+/// Regression test (A + C + D):
+/// Task `a1` (codex, writes `bad.txt` + `docs/ok.txt`) is refused -> user relaxes codex -> clicks `resume` ->
 /// interrupted at `AfterStageBeforeDb` (candidate branch moved S0 -> S1 with `bad.txt`, DB still S0 + positionRefused).
-/// User then narrows codex back to `["docs/"]` and REASSIGNS `a1` to `opencode` -> clicks `resume`!
-/// Checks whether `bad.txt` from the unrecorded, refused, reassigned codex attempt leaks into candidate
-/// and lands on user's main branch with NO `positionNotice`!
+/// User then narrows codex back to `["docs/"]` and reassigns `a1` to `opencode` -> clicks `resume` -> `publish`.
+/// Invariant: out-of-scope `bad.txt` must EITHER not land on the user's branch OR appear in `positionNotice`
+/// with publish requiring `shown`.
 #[tokio::test(flavor = "multi_thread")]
-async fn acc3_q1_probe_after_stage_before_db_then_reassign_leak() {
+async fn acc3_q1_after_stage_before_db_then_reassign_must_not_leak_out_of_scope_file() {
     let mut e = Env::new().await;
     e.organize(true, &[("codex", json!({})), ("opencode", json!({}))]).await;
     add_plan_as(
@@ -237,38 +237,33 @@ async fn acc3_q1_probe_after_stage_before_db_then_reassign_leak() {
     assert!(has(&p_go, "resume"), "preview after reassign: {p_go}");
     let go2 = json!({"action": "resume", "revision": p_go["revision"], "expectedSha": p_go["expectedSha"],
         "idempotencyKey": "k-probe-2", "shown": p_go["shown"]});
-    let resume_res = recovery_ops::confirm(&e.state, &e.f.session_id, "run_p1", &go2).await;
-    if resume_res.is_ok() {
-        let reviewed = wait_run(&e, "run_p1", &["REVIEWED", "INTERRUPTED", "BLOCKED"]).await;
-        let p_pub = e.preview(&reviewed).await;
-        let leaked_in_cand = git(
-            &e.f.workspace,
-            &["diff", "--name-only", reviewed["originalSha"].as_str().unwrap(), reviewed["candidateSha"].as_str().unwrap()],
-        );
-        eprintln!(
-            "[PROBE_REASSIGN_LEAK] phase={} blockReason={} summary={} notice={:?} cand_files={:?}",
-            reviewed["phase"],
-            reviewed["blockReason"],
-            reviewed["summary"],
-            p_pub.get("positionNotice"),
-            leaked_in_cand.trim()
-        );
-        if reviewed["phase"] == "REVIEWED" && p_pub.get("positionNotice").is_none() {
-            let pub_req = json!({"action": "publish", "revision": p_pub["revision"], "expectedSha": p_pub["expectedSha"],
-                "idempotencyKey": "k-probe-pub"});
-            let pub_res = recovery_ops::confirm(&e.state, &e.f.session_id, "run_p1", &pub_req).await;
-            let main_has_bad = e.f.workspace.join("bad.txt").exists();
-            let head_after = git(&e.f.workspace, &["rev-parse", "HEAD"]);
-            eprintln!(
-                "[PROBE_REASSIGN_LEAK_LANDED] pub_ok={} head_moved={} main_has_bad={}",
-                pub_res.is_ok(),
-                head_after != head,
-                main_has_bad
-            );
-        }
-    } else {
-        eprintln!("[PROBE_REASSIGN_LEAK_REFUSED] {resume_res:?}");
+    recovery_ops::confirm(&e.state, &e.f.session_id, "run_p1", &go2).await.unwrap();
+    let reviewed = wait_run(&e, "run_p1", &["REVIEWED", "INTERRUPTED", "BLOCKED"]).await;
+    assert_eq!(reviewed["phase"], "REVIEWED", "reassigned resume must reach REVIEWED: {reviewed}");
+    let p_pub = e.preview(&reviewed).await;
+    let notice_has_bad = p_pub["positionNotice"]
+        .as_array()
+        .is_some_and(|arr| arr.iter().any(|n| n["files"].as_array().is_some_and(|f| f.contains(&json!("bad.txt")))));
+    if notice_has_bad {
+        let no_shown = json!({"action": "publish", "revision": p_pub["revision"], "expectedSha": p_pub["expectedSha"],
+            "idempotencyKey": "k-probe-pub-noshown"});
+        let err = recovery_ops::confirm(&e.state, &e.f.session_id, "run_p1", &no_shown).await.unwrap_err();
+        assert_eq!(err.code, Some(shown::MISSING), "publish with positionNotice must require shown: {err:?}");
+        assert_eq!(git(&e.f.workspace, &["rev-parse", "HEAD"]), head, "user branch must not move without shown");
     }
+    let mut pub_req = json!({"action": "publish", "revision": p_pub["revision"], "expectedSha": p_pub["expectedSha"],
+        "idempotencyKey": "k-probe-pub"});
+    if let Some(sh) = p_pub.get("shown").and_then(Value::as_str) {
+        pub_req["shown"] = json!(sh);
+    }
+    recovery_ops::confirm(&e.state, &e.f.session_id, "run_p1", &pub_req).await.unwrap();
+    let main_has_bad = e.f.workspace.join("bad.txt").exists();
+    assert!(
+        !main_has_bad || (notice_has_bad && p_pub["shown"].is_string()),
+        "out-of-scope bad.txt must either not land on user branch or be listed in positionNotice with shown: preview={p_pub}"
+    );
+    assert!(e.f.workspace.join("docs/ok.txt").is_file(), "reassigned member's allowed file must land");
+    assert_ne!(git(&e.f.workspace, &["rev-parse", "HEAD"]), head, "user branch must advance after publish");
     e.f.shutdown_current().await;
 }
 
@@ -995,5 +990,115 @@ async fn acc3_q9_planless_why_idempotent_and_org_mutations() {
     let r_del = row(&p_del, "direct")["reason"].as_str().unwrap().to_string();
     assert!(r_del.contains("a1.txt") && r_del.contains("要重新发起才算数"), "{r_del}");
 
+    e.f.shutdown_current().await;
+}
+
+/// R7MR5 #5: `position_limits::verify_refused` MUST fail-closed (return `Some(Held)` with truthful reason)
+/// when `writeScope` is unreadable (e.g. `["../escape"]`), never treating unreadable scope as unrestricted.
+#[tokio::test(flavor = "multi_thread")]
+async fn acc3_r7mr5_verify_refused_unreadable_write_scope_fails_closed() {
+    let mut e = Env::new().await;
+    e.organize(true, &[("codex", json!({})), ("opencode", json!({}))]).await;
+    let st = e.state.clone();
+    let crew = e
+        .state
+        .db
+        .call(move |conn| {
+            let positions = crate::orchestrator::lineup::Positions::now(conn, &[]);
+            crate::orchestrator::lineup::Crew::read(&st, conn, "claude", None, None, positions)
+        })
+        .await
+        .unwrap();
+    let attempt = json!({"agentId": "codex"});
+    let bad_task = json!({"id": "a1", "title": "a1", "writeScope": ["../escape"]});
+    let files = vec!["a1.txt".to_string()];
+    let held = position_limits::verify_refused(&crew, &attempt, &bad_task, &files)
+        .expect("unreadable writeScope must fail-closed, never return None");
+    assert_eq!(held.task, "a1");
+    assert_eq!(held.files, vec!["a1.txt"]);
+    let why = held.reason();
+    assert!(why.contains("职位写入范围读不出来") && why.contains("不知道职位允许什么"), "must truthfully explain unreadable scope: {why}");
+    e.f.shutdown_current().await;
+}
+
+/// R7MR5 #7: High-cardinality (62 files, including a long+special filename) non-truncation and
+/// `shown` digest sensitivity on the 62nd file, tested directly against `notices_for_publish` /
+/// `shown::publish_git` / `shown::check_publish_git` / `shown::write_back_from_parts`.
+#[tokio::test(flavor = "multi_thread")]
+async fn acc3_r7mr5_notice_no_truncation_and_shown_covers_62nd_file() {
+    let mut e = Env::new().await;
+    let long_special = format!("extra/dir [1]/file (a'b) 测试_{}.txt", "x".repeat(50));
+    let mut files_62: Vec<String> = vec![
+        "docs/d1.txt".into(),
+        "docs/d2.txt".into(),
+        "docs/d3.txt".into(),
+        "src/s1.txt".into(),
+        "src/s2.txt".into(),
+        "src/s3.txt".into(),
+        long_special.clone(),
+    ];
+    for i in 1..=55 {
+        files_62.push(format!("extra/f_{i:02}.txt"));
+    }
+    assert_eq!(files_62.len(), 62);
+
+    e.organize(true, &[("codex", json!({})), ("opencode", json!({}))]).await;
+    let org_start = e
+        .state
+        .db
+        .call(|conn| {
+            let mut m = serde_json::Map::new();
+            crate::org::effective::stamp(&mut m, crate::org::effective::Applied::now(conn)?.company());
+            Ok(m.remove(crate::org::effective::RUN_KEY).unwrap_or(Value::Null))
+        })
+        .await
+        .unwrap();
+    e.organize(true, &[("codex", json!({"canWrite": false})), ("opencode", json!({}))]).await;
+    let run = json!({
+        "sessionId": e.f.session_id,
+        "runId": "run_p1",
+        "revision": 1,
+        "goal": "写文件",
+        "candidateBranch": "agentoffice/run-run_p1-test",
+        "candidateSha": "1111111111111111111111111111111111111111",
+        "org": org_start,
+        "tasks": [{"id": "a1", "writeScope": ["docs", "src", "extra"]}],
+    });
+
+    // 1. All 62 files out of scope -> `notices_for_publish` MUST keep all 62 without truncation and preserve long_special.
+    let (st, run_c, delivered_62) = (e.state.clone(), run.clone(), vec![("a1".into(), "codex".into(), files_62.clone())]);
+    let notices_62 = e.state.db.call(move |conn| position_limits::notices_for_publish(&st, conn, &run_c, &delivered_62)).await.unwrap();
+    let list_62 = notices_62[0]["files"].as_array().unwrap();
+    assert_eq!(list_62.len(), 62, "positionNotice must include all 62 files without truncation");
+    assert!(list_62.contains(&json!(long_special)), "long+special filename must be intact in positionNotice");
+
+    let shown_62 = shown::publish_git(&run, &notices_62);
+    assert!(shown::check_publish_git(&run, &notices_62, Some(&shown_62)).is_ok());
+
+    // 2. Narrowing from 62 files to 59 files (`writeScope: ["docs/"]`) MUST reject `SHOWN_CHANGED`.
+    e.organize(true, &[("codex", json!({"writeScope": ["docs/"]})), ("opencode", json!({}))]).await;
+    let (st, run_c, delivered_62) = (e.state.clone(), run.clone(), vec![("a1".into(), "codex".into(), files_62.clone())]);
+    let notices_59 = e.state.db.call(move |conn| position_limits::notices_for_publish(&st, conn, &run_c, &delivered_62)).await.unwrap();
+    assert_eq!(notices_59[0]["files"].as_array().unwrap().len(), 59);
+    let err_59 = shown::check_publish_git(&run, &notices_59, Some(&shown_62)).unwrap_err();
+    assert_eq!(err_59.code, Some(shown::CHANGED), "62 -> 59 files must reject SHOWN_CHANGED: {err_59:?}");
+
+    // 3. Mutating ONLY the 62nd file name MUST change both Git and localFolder `shown` digests and reject `SHOWN_CHANGED`.
+    e.organize(true, &[("codex", json!({"canWrite": false})), ("opencode", json!({}))]).await;
+    let mut files_62_mut = files_62.clone();
+    *files_62_mut.last_mut().unwrap() = "extra/f_55_changed.txt".into();
+    let (st, run_c, delivered_mut) = (e.state.clone(), run.clone(), vec![("a1".into(), "codex".into(), files_62_mut)]);
+    let notices_62_mut =
+        e.state.db.call(move |conn| position_limits::notices_for_publish(&st, conn, &run_c, &delivered_mut)).await.unwrap();
+    assert_eq!(notices_62_mut[0]["files"].as_array().unwrap().len(), 62);
+    let err_62nd = shown::check_publish_git(&run, &notices_62_mut, Some(&shown_62)).unwrap_err();
+    assert_eq!(err_62nd.code, Some(shown::CHANGED), "mutating 62nd file must reject SHOWN_CHANGED: {err_62nd:?}");
+
+    let parts = [json!("r"), json!(null), json!("ws")];
+    assert_ne!(
+        shown::write_back_from_parts(&parts, &notices_62),
+        shown::write_back_from_parts(&parts, &notices_62_mut),
+        "localFolder write_back shown digest must cover the 62nd file"
+    );
     e.f.shutdown_current().await;
 }

@@ -1245,4 +1245,103 @@ mod tests {
         );
         assert!(no_reassign.message.starts_with("没有改派。") && no_reassign.message.contains(&unread_why), "{}", no_reassign.message);
     }
+
+    /// R7MR5 #6: Direct test of `resume()`'s candidate-head verification gate before `rewind_unrecorded`.
+    /// Through the public API (`confirm` -> `carry_out`), `inspect()` already rejects an unverified candidate head
+    /// with 409 before `resume()` is reached; this unit test pins the defense-in-depth gate inside `resume()` directly.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn r7mr5_resume_refuses_unverified_candidate_head() {
+        use crate::orchestrator::position_accept_tests::Env;
+        use crate::orchestrator::recovery_matrix_tests::git;
+
+        let mut e = Env::new().await;
+        let base_sha = git(&e.f.workspace, &["rev-parse", "HEAD"]);
+        let tasks = json!([
+            {"id": "a1", "title": "a1", "role": "implement", "agentId": "codex", "agentName": "codex",
+             "executionSpec": "写 a1.txt", "targetFiles": ["a1.txt"], "writeScope": ["a1.txt"],
+             "acceptanceCriteria": ["有文件"], "dependsOn": []}
+        ]);
+        let payload = json!({
+            "planId": "p1",
+            "runId": "run_p1",
+            "status": "APPROVED",
+            "revisionCount": 0,
+            "originMessageId": "u1",
+            "originalGoal": "写文件",
+            "attachmentIds": [],
+            "disablePrerequisites": true,
+            "planMarkdown": "方案",
+            "proposedTasks": tasks,
+            "graphVersion": 1,
+            "thinkingLevel": "medium",
+            "thinkingMode": "auto",
+        });
+        let sid = e.f.session_id.clone();
+        let session = e
+            .state
+            .db
+            .call(move |conn| {
+                conn.execute(
+                    "INSERT INTO messages (id, session_id, sender_id, sender_name, type, content, attachments_json, plan_payload_json, timestamp)
+                     VALUES ('m1', ?, 'claude', '主控', 'PLAN_APPROVAL_CARD', '方案', '[]', ?, 11)",
+                    rusqlite::params![sid, payload.to_string()],
+                )?;
+                repo::get_session(conn, &sid)
+            })
+            .await
+            .unwrap()
+            .unwrap();
+
+        // Open a real candidate integration and advance it by one unrecorded commit so actual_sha != recorded_sha.
+        let integ = Arc::new(git_run::RunIntegration::open(&e.f.workspace, "run_p1").await.unwrap());
+        let child = crate::worktree::Worktrees::new(&e.f.data_dir)
+            .prepare(&e.state.db, &e.f.workspace, &e.f.session_id, "t1", Some(&base_sha))
+            .await
+            .unwrap();
+        std::fs::write(child.execution_path.join("a1.txt"), "staged\n").unwrap();
+        let staged = integ.stage(&child, &base_sha, None, None).await.unwrap();
+        let actual_sha = staged.sha.clone();
+        assert_ne!(actual_sha, base_sha);
+
+        let run = json!({
+            "schemaVersion": 1,
+            "runId": "run_p1",
+            "sessionId": e.f.session_id,
+            "planId": "p1",
+            "planMessageId": "m1",
+            "revisionCount": 0,
+            "goal": "写文件",
+            "attachmentIds": [],
+            "disablePrerequisites": true,
+            "allowAutoPublish": true,
+            "policy": {},
+            "supervisorId": session["supervisorAgentId"],
+            "workspace": e.f.workspace.to_string_lossy(),
+            "workspaceKey": session["workspacePath"],
+            "candidateSha": base_sha,
+            "originalSha": base_sha,
+            "tasks": tasks,
+            "lockedAgentIds": {"a1": "codex"},
+            "attempts": [],
+        });
+        let preview = json!({"tasks": [{"id": "a1", "status": "retry", "attempts": 1}]});
+        let turn = take_back::alone(&e.state, "run_p1").await;
+
+        // 1. `unrecorded_head = None` -> MUST refuse and leave candidate untouched at actual_sha.
+        let err_none = resume(&e.state, &turn, &run, &preview, Some(Arc::clone(&integ)), None).await.unwrap_err();
+        assert!(err_none.contains("又变过了"), "must refuse when unrecorded_head is None: {err_none}");
+        assert_eq!(integ.source_ref().await, actual_sha, "candidate must not be rewound when unrecorded_head is None");
+        assert_eq!(git(&integ.execution_path, &["rev-parse", "HEAD"]), actual_sha);
+
+        // 2. `unrecorded_head` mismatched -> MUST refuse and leave candidate untouched at actual_sha.
+        let wrong = "0000000000000000000000000000000000000000";
+        let err_wrong = resume(&e.state, &turn, &run, &preview, Some(Arc::clone(&integ)), Some(wrong)).await.unwrap_err();
+        assert!(err_wrong.contains("又变过了"), "must refuse when unrecorded_head mismatches: {err_wrong}");
+        assert_eq!(integ.source_ref().await, actual_sha, "candidate must not be rewound when unrecorded_head mismatches");
+        assert_eq!(git(&integ.execution_path, &["rev-parse", "HEAD"]), actual_sha);
+
+        crate::worktree::Worktrees::new(&e.f.data_dir).cleanup(&child).await;
+        integ.close(false).await.unwrap();
+        e.f.shutdown_current().await;
+    }
 }
