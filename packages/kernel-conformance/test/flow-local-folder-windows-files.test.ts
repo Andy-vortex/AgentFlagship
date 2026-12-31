@@ -6,7 +6,7 @@ import { describe, it } from 'node:test';
 import { kernelLogTail, waitForDelivery } from '../src/flow.js';
 import { traced } from '../src/steps.js';
 import { deliver, id, openForWork, type Work } from './local.js';
-import { bytes, click, deliverWhile, ended, memberIn, raw, tree, tried, undo } from './local-platform.js';
+import { bytes, click, conflictContent, deliverWhile, ended, memberIn, raw, tree, tried, undo } from './local-platform.js';
 
 // Local folder projects on Windows (design ext-local-folder.md 4.7): long paths, read-only and hidden files. What is
 // asserted is the user's folder, byte for byte, and the attributes of the file.
@@ -58,9 +58,19 @@ describe('local folder projects on Windows: long paths and file attributes', { s
     const before = tree(p.folder);
     const run = await deliver(p, { '只读.txt': '成员写的\n', '旁边.txt': '二\n' });
     const receipt = await waitForDelivery(p.kernel, p.sessionId, run, tried) as any;
-    assert.deepEqual([receipt.writeBack.state, receipt.writeBack.conflicts], ['conflict', [{ path: '只读.txt', text: '它是只读的，请先去掉只读' }]], state(p, receipt));
+    assert.deepEqual([receipt.writeBack.state, receipt.writeBack.conflicts], ['conflict', [{ path: '只读.txt', text: '它是只读的，请先去掉只读', canUseMember: false }]], state(p, receipt));
     assert.match(attributes(file), /R/u);
     assert.deepEqual(tree(p.folder), before);
+    // Read-only row cannot useMember.
+    const viewed = await conflictContent(p, run, '只读.txt');
+    assert.equal(viewed.status, 200, JSON.stringify(viewed.body));
+    assert.equal(viewed.body.canUseMember, false);
+    assert.equal(viewed.body.seen, null);
+    assert.ok(viewed.body.seenUnavailableReason);
+    const refused = await click(p, run, 'overwrite', [{ path: '只读.txt', choice: 'useMember', seen: '0'.repeat(64) }]);
+    assert.deepEqual([refused.status, refused.body.code], [409, 'OVERWRITE_NOT_ALLOWED_FOR_FILE'], JSON.stringify(refused.body));
+    assert.deepEqual(tree(p.folder), before);
+    assert.match(attributes(file), /R/u);
     chmodSync(file, 0o666);
     const written = await click(p, run, 'publish');
     assert.equal(written.status, 200, JSON.stringify(written.body));
@@ -69,6 +79,26 @@ describe('local folder projects on Windows: long paths and file attributes', { s
     const undone = await undo(p, run, done);
     assert.equal(undone.status, 200, JSON.stringify(undone.body));
     assert.deepEqual(tree(p.folder), before);
+
+    // Choosing keepMine on the read-only row writes the remaining non-conflict files while leaving the read-only file untouched.
+    chmodSync(file, 0o444);
+    const run2 = await deliver(p, { '只读.txt': '成员写的2\n', '旁边.txt': '三\n' });
+    const receipt2 = await waitForDelivery(p.kernel, p.sessionId, run2, tried) as any;
+    assert.deepEqual([receipt2.writeBack.state, receipt2.writeBack.conflicts],
+      ['conflict', [{ path: '只读.txt', text: '它是只读的，请先去掉只读', canUseMember: false }]], state(p, receipt2));
+    const kept = await click(p, run2, 'overwrite', [{ path: '只读.txt', choice: 'keepMine' }]);
+    assert.equal(kept.status, 200, JSON.stringify(kept.body));
+    const done2 = await waitForDelivery(p.kernel, p.sessionId, run2, ['MERGED']) as any;
+    assert.equal(done2.writeBack.state, 'written', state(p, done2));
+    assert.deepEqual(done2.writeBack.keptByUser, ['只读.txt']);
+    assert.equal(done2.writeBack.keptByUserCount, 1);
+    assert.equal(done2.writeBack.conflicts, undefined);
+    assert.deepEqual(tree(p.folder), { ...before, '旁边.txt': bytes('三\n') });
+    assert.match(attributes(file), /R/u);
+    const undone2 = await undo(p, run2, done2);
+    assert.equal(undone2.status, 200, JSON.stringify(undone2.body));
+    assert.deepEqual(tree(p.folder), before);
+    assert.match(attributes(file), /R/u);
   }));
 
   it('a hidden file is written like any other and stays hidden, also after undo', { timeout: 170_000 }, traced(async t => {
