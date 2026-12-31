@@ -25,6 +25,7 @@ mod accept_and_r2;
 mod accept_matrix;
 mod by_rename;
 mod last_look;
+mod look_accept_tests;
 #[cfg(windows)]
 mod one_handle;
 mod r3_io_matrix;

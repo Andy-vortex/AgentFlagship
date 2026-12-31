@@ -47,7 +47,7 @@ pub(super) const REPLACED: &str = "replaced";
 /// Undone at most this many write-backs back, or this long ago (ruling D9).
 const KEPT: usize = 20;
 pub(super) const KEPT_MS: i64 = 30 * 24 * 60 * 60 * 1000;
-const LISTED: usize = 500;
+pub(super) const LISTED: usize = 500;
 pub(super) const WRITE: &str = "wb-";
 pub(super) const UNDO: &str = "un-";
 
@@ -527,9 +527,11 @@ pub(super) fn refusal_text(path: &str, reason: &RefusalReason) -> String {
         RefusalReason::CaseCollision(other) => format!("和“{}”是同一个名字的两种写法，在这个磁盘上是同一个文件", said::name(other)),
         RefusalReason::UnsafePath => "这个文件名在这台电脑上不能用".into(),
         RefusalReason::HardLinksUnsupported { message, .. } => message.clone(),
-        RefusalReason::BadMode | RefusalReason::Duplicate | RefusalReason::SourceMismatch | RefusalReason::BadRequest(_) => {
-            "写回前的核对没有通过".into()
-        }
+        RefusalReason::BadMode
+        | RefusalReason::Duplicate
+        | RefusalReason::SourceMismatch
+        | RefusalReason::JournalIdExists
+        | RefusalReason::BadRequest(_) => "写回前的核对没有通过".into(),
     }
 }
 
@@ -578,7 +580,7 @@ fn elsewhere_text(elsewhere: Option<&[String]>) -> String {
 
 /// The user's folder is not where it was imported from.
 pub(super) const AWAY: &str = "你的文件夹不在原来的位置了：可能被移动、改名，磁盘没有接上，或者原来的位置换成了指向别处的链接";
-const AS_BEFORE: &str = "没有写回，你的文件夹保持原样。";
+pub(super) const AS_BEFORE: &str = "没有写回，你的文件夹保持原样。";
 pub(super) const AGAIN: &str = "请在恢复区点“写回文件夹”再试。";
 
 /// Nothing was written because of these files, which could not be read or moved.
@@ -773,7 +775,7 @@ struct Plan {
 }
 
 #[path = "publish_look.rs"]
-mod publish_look;
+pub(crate) mod publish_look;
 
 /// When an `overwrite` attempt is aborted for conflicts, recompute the full conflict list as if
 /// no decisions (`mine` / `keep_mine`) had been supplied, via [`Writer::look_only`].

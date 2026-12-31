@@ -224,6 +224,7 @@ pub(crate) enum RefusalReason {
         dir: String,
         message: String,
     },
+    JournalIdExists,
     BadRequest(String),
 }
 
@@ -756,8 +757,7 @@ impl Writer {
         match create_own_dir(&jdir) {
             Ok(()) => {}
             Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
-                let reason = RefusalReason::BadRequest("journal id already exists".into());
-                return Ok(Outcome::Refused(vec![Refusal { path: String::new(), reason }]));
+                return Ok(Outcome::Refused(vec![Refusal { path: String::new(), reason: RefusalReason::JournalIdExists }]));
             }
             Err(e) => return Err(io_err("create journal dir", e)),
         }
@@ -1193,7 +1193,7 @@ impl Writer {
             refusals.push(Refusal { path: String::new(), reason: RefusalReason::BadRequest("invalid id".into()) });
         } else {
             if journal_root.join(&req.id).exists() {
-                refusals.push(Refusal { path: String::new(), reason: RefusalReason::BadRequest("journal id already exists".into()) });
+                refusals.push(Refusal { path: String::new(), reason: RefusalReason::JournalIdExists });
             }
             if let Some(ref rdir) = req.replaced_dir
                 && rdir.join(&req.id).exists()
