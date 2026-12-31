@@ -375,6 +375,45 @@ test('_PRESS_READY_TRACKER waits for 3 unchanged frames then SEEN ms, and suppor
     advance(499); assert.equal(state.ready, false);
     advance(1); assert.equal(state.ready, true);
   }
+  // L9CUIR-7: while aria-disabled="true" (pressOrigin.ts still cooling), tracker does not report ready until it clears.
+  {
+    const h = makeTrackerHarness();
+    let coolingAttr = 'true';
+    const box = { left: 10, top: 20, width: 100, height: 30, right: 110, bottom: 50 };
+    const place = {
+      textContent: 'place text',
+      querySelectorAll: () => [],
+      querySelector: () => null,
+      getBoundingClientRect: () => ({ left: 0, top: 0, width: 300, height: 200 }),
+      contains: (node) => node === el || node === place,
+    };
+    const el = {
+      isConnected: true,
+      disabled: false,
+      offsetWidth: 100,
+      offsetHeight: 30,
+      getAttribute: (k) => (k === 'data-agrees-to' ? 'r1 hash' : k === 'aria-disabled' ? coolingAttr : null),
+      hasAttribute: () => false,
+      closest: (sel) => (sel === '[data-focus-place]' ? place : null),
+      getBoundingClientRect: () => box,
+      contains: (node) => node === el,
+    };
+    const document = {
+      hasFocus: () => true,
+      visibilityState: 'visible',
+      elementFromPoint: () => el,
+    };
+    const fn = new Function('window', 'document', 'performance', 'requestAnimationFrame', 'cancelAnimationFrame', 'MutationObserver', 'Element', `return (${src});`);
+    const tracker = fn(h.window, document, h.performance, h.requestAnimationFrame, h.cancelAnimationFrame, h.MutationObserver, class Element {});
+    tracker(el, { seenMs: seen, requireOpen: true, requireBeginning: true });
+    const state = h.window.__afPressReady;
+    h.stepFrame(16); h.stepFrame(16); h.stepFrame(16);
+    h.stepFrame(500);
+    assert.equal(state.ready, false, 'must stay unready while aria-disabled="true"');
+    coolingAttr = null;
+    h.stepFrame(16);
+    assert.equal(state.ready, true, 'becomes ready once aria-disabled clears');
+  }
 });
 
 test('_MEANT_READY_TRACKER waits for 3 unchanged frames of copy-check + button then CopyCheck UNREAD_MS', () => {

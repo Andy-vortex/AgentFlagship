@@ -12,9 +12,9 @@ import { contents, deliver, importFolder, openForWork, recoveryOf } from './loca
 
 // Found by the acceptance of PA1-B: approved with the version alone, this card let the member's result into the user's file.
 it('the card of a Git project approves nothing once the folder is the user\'s own local folder project', { timeout: 180_000 }, async t => {
-  const kernel = await startFlowKernel(t, { script: {
-    plan: { tasks: [task('one', 'note.txt', { writeScope: ['note.txt'] })] }, review: { verdict: 'PASS' },
-    workers: [{ match: 'note.txt', write: { 'note.txt': 'by the member\n' }, lines: ['已写入'] }],
+  const kernel = await startFlowKernel(t, { prepare: ({ bin }) => { onlyMembers(bin, ['codex']); }, script: {
+    plan: { tasks: [task('one', 'note.txt', { writeScope: ['note.txt'] })], delayMs: 0 }, review: { verdict: 'PASS' },
+    workers: [{ match: 'note.txt', write: { 'note.txt': 'by the member\n' }, lines: ['已写入'], lineDelayMs: 0 }],
   } });
   const events = await kernel.ws<any>();
   const made = path.join(kernel.root, '我的 资料');
@@ -42,7 +42,7 @@ it('the card of a Git project approves nothing once the folder is the user\'s ow
 });
 
 it('an approval of what a card said before is refused and starts nothing; of what it says now it is taken', { timeout: 180_000 }, async t => {
-  const kernel = await startFlowKernel(t, { script: { plan: { tasks: [task('one', 'src/one.ts')] } } });
+  const kernel = await startFlowKernel(t, { script: { plan: { tasks: [task('one', 'src/one.ts')], delayMs: 0 } } });
   const events = await kernel.ws<any>();
   const folder = realpathSync.native(kernel.workspace);
   const created = await kernel.api<any>('POST /api/sessions', { body: { title: '批准', workspacePath: folder } });
@@ -107,7 +107,7 @@ it('an approval of what a card said before is refused and starts nothing; of wha
 
 // Found by the acceptance of AP1: the card said gpt-5-mini, gpt-5-pro was set after it was shown, and the old yes started pro.
 it('only a member and a model that the card named are started', { timeout: 180_000 }, async t => {
-  const kernel = await startFlowKernel(t, { script: { plan: { tasks: [task('one', 'src/one.ts')] } } });
+  const kernel = await startFlowKernel(t, { script: { plan: { tasks: [task('one', 'src/one.ts')], delayMs: 0 }, workers: [{ lines: ['已写入'], lineDelayMs: 0 }] } });
   const events = await kernel.ws<any>();
   const workspace = realpathSync.native(kernel.workspace);
   assert.equal((await kernel.api('PUT /api/routing-policy', { body: policyFor(workspace) })).status, 200);
@@ -145,7 +145,11 @@ it('a yes to one order of those who take over is no yes to another one', { timeo
   const kernel = await startFlowKernel(t, {
     scriptedClis: ['opencode', 'aider'], prepare: ({ bin }) => { onlyMembers(bin, ['codex', 'opencode', 'aider']); },
     // No member is made for this role, so that the order is all there is to it.
-    script: { plan: { tasks: [task('one', 'src/one.ts', { role: 'docs' })] }, workers: [{ write: { 'src/one.ts': '1\n' } }], review: { verdict: 'PASS' } },
+    script: {
+      plan: { tasks: [task('one', 'src/one.ts', { role: 'docs' })], delayMs: 0 },
+      workers: [{ match: '写入 src/one.ts', write: { 'src/one.ts': '1\n' }, lines: ['已写入'], lineDelayMs: 0 }, { lines: ['已阅读'], lineDelayMs: 0 }],
+      review: { verdict: 'PASS' },
+    },
   });
   const events = await kernel.ws<any>();
   const workspace = realpathSync.native(kernel.workspace);
@@ -188,7 +192,7 @@ it('a yes to one order of those who take over is no yes to another one', { timeo
 /** A project whose member `API X` has a model that goes by the thinking level: o3 for deep work, else the one it is set to. */
 async function deepWork(t: TestContext, tasks: PlanTask[], requirePlanApproval: boolean) {
   const provider = await startFakeProvider(t, { chat: { text: '方案：无需改动。' } });
-  const kernel = await startFlowKernel(t, { prepare: ({ bin }) => { onlyMembers(bin, ['codex']); }, script: { plan: { tasks }, review: { verdict: 'PASS' } } });
+  const kernel = await startFlowKernel(t, { prepare: ({ bin }) => { onlyMembers(bin, ['codex']); }, script: { plan: { tasks, delayMs: 0 }, review: { verdict: 'PASS' } } });
   const events = await kernel.ws<any>();
   const workspace = realpathSync.native(kernel.workspace);
   assert.equal((await kernel.api('PUT /api/routing-policy', { body: { ...policyFor(workspace), workerCliOnly: false } })).status, 200);
@@ -323,7 +327,7 @@ it('a plan without a card that could not be started leaves the conversation idle
 });
 
 it('typing 确认方案 approves nothing without what the card showed', { timeout: 120_000 }, async t => {
-  const kernel = await startFlowKernel(t, { script: { plan: { tasks: [task('one', 'src/one.ts')] } } });
+  const kernel = await startFlowKernel(t, { prepare: ({ bin }) => { onlyMembers(bin, ['codex']); }, script: { plan: { tasks: [task('one', 'src/one.ts')], delayMs: 0 } } });
   const events = await kernel.ws<any>();
   const created = await kernel.api<any>('POST /api/sessions', { body: { title: 'Git', workspacePath: kernel.workspace } });
   const sessionId = created.body.session.session.id;

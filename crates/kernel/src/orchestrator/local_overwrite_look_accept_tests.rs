@@ -20,6 +20,52 @@ fn conflict_paths(run: &Value) -> Vec<String> {
     run["writeBack"]["conflicts"].as_array().unwrap().iter().map(|r| r["path"].as_str().unwrap().to_string()).collect()
 }
 
+/// Probe whether the volume containing `root` treats Unicode NFC and NFD spellings of the same
+/// character (`café.txt`) as two distinct files. Uses an isolated temporary directory on the same
+/// volume so pre-existing files in `root` cannot skew the result.
+fn volume_distinguishes_nfc_nfd(root: &Path) -> bool {
+    let probe_dir = root.join(format!(".nfc-nfd-probe-{}", crate::util::hex(&crate::util::random_bytes::<6>())));
+    fs::create_dir(&probe_dir).unwrap();
+    let nfc = probe_dir.join("caf\u{00E9}.txt");
+    let nfd = probe_dir.join("cafe\u{0301}.txt");
+    fs::write(&nfc, b"nfc").unwrap();
+    let distinct = match same_file::is_same_file(&nfc, &nfd) {
+        Ok(true) => false,
+        Ok(false) => true,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            fs::write(&nfd, b"nfd").is_ok()
+                && fs::read_dir(&probe_dir).unwrap().filter_map(|e| e.ok()).count() == 2
+                && same_file::is_same_file(&nfc, &nfd).is_ok_and(|same| !same)
+                && fs::read(&nfc).ok().as_deref() == Some(b"nfc")
+                && fs::read(&nfd).ok().as_deref() == Some(b"nfd")
+        }
+        Err(_) => false,
+    };
+    fs::remove_dir_all(&probe_dir).unwrap();
+    distinct
+}
+
+fn format_spelling(name: &str) -> String {
+    let bytes: Vec<String> = name.as_bytes().iter().map(|b| format!("{b:02x}")).collect();
+    format!("{name} [unicode={} bytes={}]", name.escape_unicode(), bytes.join(" "))
+}
+
+fn snapshot_dir(root: &Path) -> std::collections::BTreeMap<String, Vec<u8>> {
+    let mut out = std::collections::BTreeMap::new();
+    for entry in fs::read_dir(root).unwrap() {
+        let entry = entry.unwrap();
+        let name = entry.file_name().into_string().unwrap();
+        let bytes = fs::read(entry.path()).unwrap();
+        let prev = out.insert(name, bytes);
+        assert!(prev.is_none(), "duplicate dir entry name");
+    }
+    out
+}
+
+fn format_snapshot(snap: &std::collections::BTreeMap<String, Vec<u8>>) -> Vec<String> {
+    snap.iter().map(|(name, bytes)| format!("{} => {:?}", format_spelling(name), String::from_utf8_lossy(bytes))).collect()
+}
+
 fn journal_root_of(run: &Value) -> PathBuf {
     PathBuf::from(run["workspace"].as_str().unwrap()).parent().unwrap().join("journal")
 }
@@ -268,7 +314,9 @@ async fn item7_e_look_failure_user_messages_truthfulness() {
         }
     }
 
-    // (b) `-look` directory cleanup busy (PermissionDenied) with 0 conflicts + file busy during `look_only`.
+    // (b) Unreadable file during `look_only`:
+    // - Windows: exclusive open (`share_mode(0)`) -> `busy` + busy list.
+    // - Unix: `chmod 000` (PermissionDenied / EACCES) -> `failed` + `denied` list + truthful read-only message.
     {
         let f = Fixture::new("acc-e-busy").await;
         fs::write(f.user.join("A.txt"), "base-A\n").unwrap();
@@ -283,18 +331,49 @@ async fn item7_e_look_failure_user_messages_truthfulness() {
         fs::write(f.user.join("B.txt"), "user-B-new\n").unwrap();
 
         #[cfg(windows)]
-        let _hold_a = {
+        {
             use std::os::windows::fs::OpenOptionsExt;
-            fs::OpenOptions::new().read(true).write(true).share_mode(0).open(f.user.join("A.txt")).unwrap()
-        };
-        let err = f.click_overwrite(json!([{"path": "A.txt", "choice": "keepMine"}])).await.unwrap_err();
-        let run = f.run(RUN).await.unwrap();
-        let wb = &run["writeBack"];
-        eprintln!("ITEM7_BUSY_FILE: code={:?} state={} msg={}", err.code, wb["state"], wb["message"]);
-        assert_eq!(wb["state"], "busy");
-        assert!(!wb.to_string().contains("-look"));
-        #[cfg(windows)]
-        drop(_hold_a);
+            let _hold_a = fs::OpenOptions::new().read(true).write(true).share_mode(0).open(f.user.join("A.txt")).unwrap();
+            let err = f.click_overwrite(json!([{"path": "A.txt", "choice": "keepMine"}])).await.unwrap_err();
+            let run = f.run(RUN).await.unwrap();
+            let wb = &run["writeBack"];
+            let msg = wb["message"].as_str().unwrap_or("");
+            eprintln!("ITEM7_BUSY_FILE: code={:?} state={} msg={msg}", err.code, wb["state"]);
+            assert_eq!(wb["state"], "busy");
+            assert_eq!(wb["busy"], json!(["A.txt"]));
+            assert!(msg.contains("没有写回，你的文件夹保持原样。"), "{msg}");
+            assert!(msg.contains("写回文件夹"), "{msg}");
+            for forbidden in ["临时文件", "新建", "处理“", "改名或删除"] {
+                assert!(!msg.contains(forbidden), "busy look_only message must not contain `{forbidden}`: {msg}");
+            }
+            assert!(!wb.to_string().contains("-look"));
+            drop(_hold_a);
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let p = f.user.join("A.txt");
+            let orig = fs::metadata(&p).unwrap().permissions();
+            fs::set_permissions(&p, fs::Permissions::from_mode(0o000)).unwrap();
+            if fs::File::open(&p).is_err() {
+                let err = f.click_overwrite(json!([{"path": "A.txt", "choice": "keepMine"}])).await.unwrap_err();
+                let run = f.run(RUN).await.unwrap();
+                let wb = &run["writeBack"];
+                let msg = wb["message"].as_str().unwrap_or("");
+                eprintln!("ITEM7_DENIED_FILE: code={:?} state={} msg={msg}", err.code, wb["state"]);
+                assert_ne!(err.code, Some("WRITEBACK_CONFLICT"), "{msg}");
+                assert_eq!(wb["state"], "failed");
+                assert_eq!(wb["denied"], json!(["A.txt"]));
+                assert!(msg.contains("没有写回，你的文件夹保持原样。"), "{msg}");
+                assert!(msg.contains("系统不让程序读取“A.txt”"), "{msg}");
+                assert!(msg.contains("写回文件夹"), "{msg}");
+                for forbidden in ["临时文件", "新建", "处理“", "改名或删除"] {
+                    assert!(!msg.contains(forbidden), "denied look_only message must not contain `{forbidden}`: {msg}");
+                }
+                assert!(!wb.to_string().contains("-look"));
+            }
+            fs::set_permissions(&p, orig).unwrap();
+        }
         f.finished().await;
     }
 
@@ -381,18 +460,22 @@ async fn item8_f_sixty_conflicts_and_special_names() {
         f.finished().await;
     }
 
-    // Part B: Special names (case diff, Unicode NFC/NFD, spaces in filename).
+    // Part B1: Special names (case diff, Unicode NFC/NFD created as NFC, spaces in filename),
+    // verifying both conflict listing and final bytes of every file in the user's folder after overwrite.
     {
         let f = Fixture::new("acc-f-special").await;
         let nfc = "caf\u{00E9}.txt";
         let nfd = "cafe\u{0301}.txt";
         let spaced = "my doc.txt";
+        let ignores_case = crate::local::writeback::volume_ignores_case(&f.user);
+        let nfd_distinct = volume_distinguishes_nfc_nfd(&f.user);
+
         fs::write(f.user.join("CaseFile.txt"), "base-case\n").unwrap();
         fs::write(f.user.join(nfc), "base-nfc\n").unwrap();
         fs::write(f.user.join(spaced), "base-spaced\n").unwrap();
-        // On NTFS (Windows), NFC and NFD are distinct filenames; check if we can create NFD alongside NFC.
-        let nfd_distinct =
-            fs::write(f.user.join(nfd), "base-nfd\n").is_ok() && fs::read_dir(&f.user).unwrap().filter_map(|e| e.ok()).count() >= 4;
+        if nfd_distinct {
+            fs::write(f.user.join(nfd), "base-nfd\n").unwrap();
+        }
 
         f.delivered(|cand| {
             fs::write(cand.join("CaseFile.txt"), "member-case\n").unwrap();
@@ -405,32 +488,43 @@ async fn item8_f_sixty_conflicts_and_special_names() {
         .await;
 
         // Rename CaseFile.txt -> CASEFILE.TXT on case-insensitive volume and modify it.
-        if crate::local::writeback::volume_ignores_case(&f.user) {
+        let expected_case_name = if ignores_case {
             fs::rename(f.user.join("CaseFile.txt"), f.user.join("CaseFile.tmp")).unwrap();
             fs::rename(f.user.join("CaseFile.tmp"), f.user.join("CASEFILE.TXT")).unwrap();
             fs::write(f.user.join("CASEFILE.TXT"), "user-case\n").unwrap();
+            "CASEFILE.TXT"
         } else {
             fs::write(f.user.join("CaseFile.txt"), "user-case\n").unwrap();
-        }
+            "CaseFile.txt"
+        };
         assert_eq!(f.click("publish").await.unwrap_err().code, Some("WRITEBACK_CONFLICT"));
         let run1 = f.run(RUN).await.unwrap();
         let row_case_1 = run1["writeBack"]["conflicts"].as_array().unwrap()[0].clone();
         assert_eq!(row_case_1["path"], "CaseFile.txt");
         let seen_case = f.seen_of("CaseFile.txt").await;
 
-        // Now modify NFC, spaced, and (if distinct) NFD.
-        fs::write(f.user.join(nfc), "user-nfc\n").unwrap();
+        // Modify spaced and the NFC/NFD file(s). On a volume where NFC and NFD alias the same file
+        // (APFS), edit through the NFD spelling to prove the user's edit is still detected as a
+        // conflict under the disk's NFC spelling rather than treated as unchanged.
         fs::write(f.user.join(spaced), "user-spaced\n").unwrap();
         if nfd_distinct {
+            fs::write(f.user.join(nfc), "user-nfc\n").unwrap();
             fs::write(f.user.join(nfd), "user-nfd\n").unwrap();
+        } else {
+            fs::write(f.user.join(nfd), "user-nfc-via-nfd\n").unwrap();
         }
 
+        let before_snap = snapshot_dir(&f.user);
         let err = f.click_overwrite(json!([{"path": "CaseFile.txt", "choice": "useMember", "seen": seen_case}])).await.unwrap_err();
         assert_eq!(err.code, Some("WRITEBACK_CONFLICT"), "{}", err.message);
         let run2 = f.run(RUN).await.unwrap();
         let rows2 = run2["writeBack"]["conflicts"].as_array().unwrap();
         let paths2 = conflict_paths(&run2);
-        eprintln!("ITEM8_SPECIAL (nfd_distinct={nfd_distinct}): paths={paths2:?}");
+        let paths2_spelled: Vec<String> = paths2.iter().map(|p| format_spelling(p)).collect();
+        eprintln!(
+            "ITEM8_SPECIAL_B1 (nfd_distinct={nfd_distinct} ignores_case={ignores_case}): read_dir_before={:?} conflicts={paths2_spelled:?}",
+            format_snapshot(&before_snap)
+        );
         assert!(rows2.iter().any(|r| r == &row_case_1), "CaseFile.txt row must stay identical");
         assert!(paths2.contains(&nfc.to_string()));
         assert!(paths2.contains(&spaced.to_string()));
@@ -438,7 +532,123 @@ async fn item8_f_sixty_conflicts_and_special_names() {
             assert!(paths2.contains(&nfd.to_string()));
             assert_eq!(paths2.len(), 4);
         } else {
+            assert!(!paths2.contains(&nfd.to_string()));
             assert_eq!(paths2.len(), 3);
+        }
+
+        // Verify conflict_content reads the exact user content for `nfc`, then execute overwrite and
+        // assert the exact final bytes of every file in `f.user`.
+        let nfc_view = crate::local::conflict_view::conflict_content(&f.state, &f.session, RUN, nfc).await.unwrap();
+        assert_eq!(nfc_view["user"]["content"].as_str(), Some(if nfd_distinct { "user-nfc\n" } else { "user-nfc-via-nfd\n" }));
+        let seen_case2 = f.seen_of("CaseFile.txt").await;
+        let seen_nfc = nfc_view["seen"].as_str().unwrap().to_string();
+        let decisions = if nfd_distinct {
+            json!([
+                {"path": "CaseFile.txt", "choice": "useMember", "seen": seen_case2},
+                {"path": nfc, "choice": "useMember", "seen": seen_nfc},
+                {"path": nfd, "choice": "keepMine"},
+                {"path": spaced, "choice": "keepMine"},
+            ])
+        } else {
+            json!([
+                {"path": "CaseFile.txt", "choice": "useMember", "seen": seen_case2},
+                {"path": nfc, "choice": "useMember", "seen": seen_nfc},
+                {"path": spaced, "choice": "keepMine"},
+            ])
+        };
+        f.click_overwrite(decisions).await.unwrap();
+
+        let after_snap = snapshot_dir(&f.user);
+        eprintln!("ITEM8_SPECIAL_B1_AFTER (nfd_distinct={nfd_distinct}): {:?}", format_snapshot(&after_snap));
+        assert_eq!(after_snap.get("说明.txt").map(Vec::as_slice), Some("第一版\r\n".as_bytes()));
+        assert_eq!(after_snap.get("别的.txt").map(Vec::as_slice), Some("别的\n".as_bytes()));
+        assert_eq!(after_snap.get(expected_case_name).map(Vec::as_slice), Some("member-case\n".as_bytes()));
+        assert_eq!(after_snap.get(spaced).map(Vec::as_slice), Some("user-spaced\n".as_bytes()));
+        assert_eq!(after_snap.get(nfc).map(Vec::as_slice), Some("member-nfc\n".as_bytes()));
+        if nfd_distinct {
+            assert_eq!(after_snap.len(), 6);
+            assert_eq!(after_snap.get(nfd).map(Vec::as_slice), Some("user-nfd\n".as_bytes()));
+        } else {
+            assert_eq!(after_snap.len(), 5);
+            assert!(!after_snap.contains_key(nfd), "APFS must keep single NFC entry");
+            assert_eq!(read(f.user.join(nfd)), "member-nfc\n", "NFD lookup must resolve to the same updated file");
+        }
+        f.finished().await;
+    }
+
+    // Part B2: File created as NFD (`cafe\u{0301}.txt`).
+    // - On normalization-insensitive volumes (APFS): user edits via NFC spelling -> detected as
+    //   conflict under NFD spelling -> `keepMine` preserves user's bytes and NFD spelling.
+    // - On normalization-sensitive volumes (NTFS/ext4): both NFC and NFD exist -> `keepMine` on NFC
+    //   and `useMember` on NFD -> writing NFD must never clobber user's NFC file.
+    {
+        let f = Fixture::new("acc-f-special-nfd").await;
+        let nfc = "caf\u{00E9}.txt";
+        let nfd = "cafe\u{0301}.txt";
+        let nfd_distinct = volume_distinguishes_nfc_nfd(&f.user);
+
+        fs::write(f.user.join(nfd), "base-nfd\n").unwrap();
+        if nfd_distinct {
+            fs::write(f.user.join(nfc), "base-nfc\n").unwrap();
+        }
+
+        f.delivered(|cand| {
+            fs::write(cand.join(nfd), "member-nfd\n").unwrap();
+            if nfd_distinct {
+                fs::write(cand.join(nfc), "member-nfc\n").unwrap();
+            }
+        })
+        .await;
+
+        if nfd_distinct {
+            fs::write(f.user.join(nfc), "user-nfc\n").unwrap();
+            fs::write(f.user.join(nfd), "user-nfd\n").unwrap();
+        } else {
+            fs::write(f.user.join(nfc), "user-nfd-via-nfc\n").unwrap();
+        }
+
+        let before_snap = snapshot_dir(&f.user);
+        assert_eq!(f.click("publish").await.unwrap_err().code, Some("WRITEBACK_CONFLICT"));
+        let run1 = f.run(RUN).await.unwrap();
+        let paths1 = conflict_paths(&run1);
+        let paths1_spelled: Vec<String> = paths1.iter().map(|p| format_spelling(p)).collect();
+        eprintln!(
+            "ITEM8_SPECIAL_B2 (nfd_distinct={nfd_distinct}): read_dir_before={:?} conflicts={paths1_spelled:?}",
+            format_snapshot(&before_snap)
+        );
+        assert!(paths1.contains(&nfd.to_string()));
+        if nfd_distinct {
+            assert!(paths1.contains(&nfc.to_string()));
+            assert_eq!(paths1.len(), 2);
+        } else {
+            assert!(!paths1.contains(&nfc.to_string()));
+            assert_eq!(paths1.len(), 1);
+        }
+
+        let decisions = if nfd_distinct {
+            let seen_nfd = f.seen_of(nfd).await;
+            json!([
+                {"path": nfc, "choice": "keepMine"},
+                {"path": nfd, "choice": "useMember", "seen": seen_nfd},
+            ])
+        } else {
+            json!([{"path": nfd, "choice": "keepMine"}])
+        };
+        f.click_overwrite(decisions).await.unwrap();
+
+        let after_snap = snapshot_dir(&f.user);
+        eprintln!("ITEM8_SPECIAL_B2_AFTER (nfd_distinct={nfd_distinct}): {:?}", format_snapshot(&after_snap));
+        assert_eq!(after_snap.get("说明.txt").map(Vec::as_slice), Some("第一版\r\n".as_bytes()));
+        assert_eq!(after_snap.get("别的.txt").map(Vec::as_slice), Some("别的\n".as_bytes()));
+        if nfd_distinct {
+            assert_eq!(after_snap.len(), 4);
+            assert_eq!(after_snap.get(nfc).map(Vec::as_slice), Some("user-nfc\n".as_bytes()));
+            assert_eq!(after_snap.get(nfd).map(Vec::as_slice), Some("member-nfd\n".as_bytes()));
+        } else {
+            assert_eq!(after_snap.len(), 3);
+            assert!(!after_snap.contains_key(nfc), "APFS must keep single NFD entry");
+            assert_eq!(after_snap.get(nfd).map(Vec::as_slice), Some("user-nfd-via-nfc\n".as_bytes()));
+            assert_eq!(read(f.user.join(nfc)), "user-nfd-via-nfc\n", "NFC lookup must resolve to the same untouched file");
         }
         f.finished().await;
     }

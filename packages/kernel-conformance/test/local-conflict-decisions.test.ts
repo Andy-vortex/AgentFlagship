@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { writeFileSync } from 'node:fs';
+import { chmodSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { after, before, describe, it } from 'node:test';
 import { waitForDelivery } from '../src/flow.js';
@@ -30,6 +30,14 @@ describe('local folder projects: per-file conflict decisions', () => {
   });
 
   it('writes A (useMember) and C (non-conflict), leaves B (keepMine) untouched, reports keptByUser, and undo restores A and C without touching B', { timeout: 300_000 }, traced(async () => {
+    const mode = (bits: string) => process.platform === 'win32' ? '' : bits + ' ';
+    if (process.platform !== 'win32') {
+      // Pin non-default mode 0o600 on A.txt to verify overwriting a conflict file preserves the user's permission bits,
+      // and explicit 0o644 on B.txt and C.txt so comparisons do not depend on the host umask.
+      chmodSync(path.join(p.folder, 'A.txt'), 0o600);
+      chmodSync(path.join(p.folder, 'B.txt'), 0o644);
+      chmodSync(path.join(p.folder, 'C.txt'), 0o644);
+    }
     const run = await deliverWhile(p, { 'A.txt': 'A-成员\n', 'B.txt': 'B-成员\n', 'C.txt': 'C-成员\n' }, async () => {
       writeFileSync(path.join(p.folder, 'A.txt'), 'A-用户\n');
       writeFileSync(path.join(p.folder, 'B.txt'), 'B-用户\n');
@@ -54,16 +62,16 @@ describe('local folder projects: per-file conflict decisions', () => {
     assert.equal(done.writeBack.canOverwrite, undefined);
 
     const afterWrite = tree(p.folder);
-    assert.equal(afterWrite['A.txt'], bytes('A-成员\n'));
-    assert.equal(afterWrite['B.txt'], bytes('B-用户\n'));
-    assert.equal(afterWrite['C.txt'], bytes('C-成员\n'));
+    assert.equal(afterWrite['A.txt'], mode('600') + bytes('A-成员\n'));
+    assert.equal(afterWrite['B.txt'], mode('644') + bytes('B-用户\n'));
+    assert.equal(afterWrite['C.txt'], mode('644') + bytes('C-成员\n'));
 
     const undone = await undo(p, run, done);
     assert.equal(undone.status, 200, JSON.stringify(undone.body));
     const afterUndo = tree(p.folder);
-    assert.equal(afterUndo['A.txt'], bytes('A-用户\n'));
-    assert.equal(afterUndo['B.txt'], bytes('B-用户\n'));
-    assert.equal(afterUndo['C.txt'], bytes('C-初版\n'));
+    assert.equal(afterUndo['A.txt'], mode('600') + bytes('A-用户\n'));
+    assert.equal(afterUndo['B.txt'], mode('644') + bytes('B-用户\n'));
+    assert.equal(afterUndo['C.txt'], mode('644') + bytes('C-初版\n'));
   }));
 
   it('all-keepMine with no other changes says the folder was untouched and cannot be undone', { timeout: 300_000 }, traced(async () => {
