@@ -347,8 +347,12 @@ it('a result is written into the user\'s folder only for what the recovery list 
   const run = await deliver(p, { '说明.txt': '成员写的\n' }, async () => { writeFileSync(path.join(p.folder, '说明.txt'), '用户写的\n'); });
   await waitForDelivery(p.kernel, p.sessionId, run, ['AWAITING_MERGE', 'TARGET_CHANGED']);
   const seen = await recoveryOf(p, run);
+  const viewed = await p.kernel.api<any>('POST /api/sessions/{id}/recoveries/{runId}/conflict-content',
+    { params: { id: p.sessionId, runId: run }, body: { path: '说明.txt' } });
+  assert.equal(viewed.status, 200, JSON.stringify(viewed.body));
+  const decisions = [{ path: '说明.txt', choice: 'useMember', seen: viewed.body.seen }];
   const click = (shown?: string) => p.kernel.api<any>('POST /api/sessions/{id}/recoveries/{runId}', { params: { id: p.sessionId, runId: run },
-    body: { action: 'overwrite', revision: seen.revision, expectedSha: seen.expectedSha, idempotencyKey: 'k' + (shown ?? ''), ...(shown ? { shown } : {}) } });
+    body: { action: 'overwrite', revision: seen.revision, expectedSha: seen.expectedSha, idempotencyKey: 'k' + (shown ?? ''), ...(shown ? { shown } : {}), decisions } });
   const other = seen.shown.split('-').with(1, '0'.repeat(32)).join('-');
   for (const [shown, code] of [[undefined, 'SHOWN_MISSING'], [other, 'SHOWN_CHANGED']] as const) {
     const refused = await click(shown);
