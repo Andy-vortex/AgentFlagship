@@ -8,7 +8,7 @@ use super::complexity::{Assessment, Level};
 use super::given;
 use super::intent::{self, Directive};
 use super::memory::{self, BlockOptions};
-use super::plans::{StepResult, agents_updated, emit};
+use super::plans::{StepResult, agents_updated, emit, msg};
 use super::skill_use::{self, Role};
 use super::store;
 use super::text::{js_head, js_len};
@@ -155,9 +155,16 @@ async fn start(
         directive.explicit_skill_name.as_deref(),
     )
     .await?;
+    let prev_thinking = state.quotas.quota(&target).and_then(|q| q["thinkingLevel"].as_str().map(str::to_string));
+    // `setAgentThinkingLevel` of the named member, which the list of members then shows.
+    state.quotas.set_thinking_level(&target, assessment.level.as_str(), None);
+    agents_updated(state, &supervisor).await;
+    let sid = session_id.clone();
+    if let Some(s) = state.db.call(move |conn| store::set_status(conn, &sid, "EXECUTING", Some(10.0))).await.map_err(msg)? {
+        emit(state, "SESSION_UPDATED", "session", s);
+    }
     #[cfg(test)]
     test_hook::fire(state, &session_id).await;
-    // Read-only preparation (skills and session memory) happens before any session/member state is mutated.
     let skills = skill_use::member_skills(state, &workspace, &target, None).await;
     let skill = match &directive.explicit_skill_name {
         Some(name) => match skill_use::match_skill(&skills, &directive.clean_content, Some(name)) {
@@ -198,9 +205,19 @@ async fn start(
     .collect::<Vec<_>>()
     .join("\n\n");
     let task = task(&spec);
-    // Re-check immediately before dispatch so late narrowing, member removal, lost position or unreadable org
-    // leaves nothing behind (no run, no thread, no thinking-level change, no skill usage, no EXECUTING event).
-    check_given(state, &session_id, &workspace, &supervisor, &target, task.clone(), directive.explicit_skill_name.as_deref()).await?;
+    // Re-check immediately before `record_use` and `dispatch::dispatch`: keeps the exact baseline write/event
+    // order on the allowed path while avoiding skill usage, run, thread, branch and process on late refusal.
+    if let Err(why) =
+        check_given(state, &session_id, &workspace, &supervisor, &target, task.clone(), directive.explicit_skill_name.as_deref()).await
+    {
+        if let Some(prev) = prev_thinking {
+            state.quotas.set_thinking_level(&target, &prev, None);
+            agents_updated(state, &supervisor).await;
+        }
+        return Err(why);
+    }
+    skill_use::record_use(state, &session_id, &workspace, skill.as_slice()).await;
+    skill_use::record_use(state, &session_id, &workspace, &all_prereqs).await;
     let mut locked = Map::new();
     locked.insert("direct".into(), json!(target));
     let opts = super::dispatch::DispatchOptions {
@@ -213,13 +230,7 @@ async fn start(
         way: Some(WAY),
         ..Default::default()
     };
-    super::dispatch::dispatch(state, &session_id, &[task], &directive.clean_content, opts).await?;
-    // `setAgentThinkingLevel` of the named member and skill usage records only after dispatch succeeded.
-    state.quotas.set_thinking_level(&target, assessment.level.as_str(), None);
-    agents_updated(state, &supervisor).await;
-    skill_use::record_use(state, &session_id, &workspace, skill.as_slice()).await;
-    skill_use::record_use(state, &session_id, &workspace, &all_prereqs).await;
-    Ok(())
+    super::dispatch::dispatch(state, &session_id, &[task], &directive.clean_content, opts).await
 }
 
 #[cfg(test)]
