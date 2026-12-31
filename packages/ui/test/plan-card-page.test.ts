@@ -6,7 +6,7 @@ import { after, test } from 'node:test';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import React from 'react';
 import type { ChatMessage, LineupEntry, PlanCardShown, PlanPayload } from '@agent-office/shared';
-import { PageEvent, User, openMiniPage, settle } from './fixtures/miniPage.ts';
+import { PageEvent, User, installGuardClock, openMiniPage, settle } from './fixtures/miniPage.ts';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 Object.defineProperty(globalThis, 'localStorage', {
@@ -21,6 +21,7 @@ after(() => vite.close());
 // Before there is a page: loading it puts the theme on one, which the small page has no place for.
 const { useOfficeStore } = await vite.ssrLoadModule('/src/store/useOfficeStore.ts');
 const { document } = openMiniPage();
+const guard = installGuardClock(document);
 /** The page's changes of `disabled`, told as a browser tells them: right after the code that made them, before the next event. */
 class DisabledObserver {
   private readonly tell: (changes: object[]) => void;
@@ -39,6 +40,7 @@ class DisabledObserver {
 Object.assign(globalThis, { MutationObserver: DisabledObserver });
 Object.defineProperty(Element.prototype, 'parentElement', { configurable: true, get(this: Element) { return this.parentNode instanceof Element ? this.parentNode : null; } });
 const { createRoot } = await import('react-dom/client');
+await vite.ssrLoadModule('/src/components/pressOrigin.ts');
 await vite.ssrLoadModule('/src/components/heldKeys.ts');
 (await vite.ssrLoadModule('/src/components/disabledFocus.ts')).followDisabledButtons();
 const { PlanApprovalCard } = await vite.ssrLoadModule('/src/components/PlanCards.tsx');
@@ -112,6 +114,12 @@ test('the approve button ignores a key that is held down', async () => {
         await user.keep(key, says);
         await user.up(key);
         assert.equal(approved, 0, 'pressed elsewhere, still down when the focus comes');
+        elsewhere.dispatchEvent(new PageEvent('keydown', { key: 'Tab' }));
+        elsewhere.dispatchEvent(new PageEvent('focusout'));
+        approve.focus();
+        approve.dispatchEvent(new PageEvent('focusin'));
+        approve.dispatchEvent(new PageEvent('keyup', { key: 'Tab' }));
+        await guard.ready();
         await user.down(key);
         await user.keep(key, says);
         await user.up(key);
@@ -160,8 +168,7 @@ test('a card that asks again: neither a new Enter nor one that is held approves 
       await user.up(key);
       assert.equal(approved, 0, 'pressed while the button was off, still down when it was back');
     }
-    approve.focus();
-    await user.tap('Enter');
+    await guard.key(approve, 'Enter');
     assert.equal(approved, 1, 'who goes to the button and presses it approves');
   });
 });
@@ -184,7 +191,7 @@ test('an approval brings back what the card showed; refused, the card says so, t
   await mounted(React.createElement('div', null, React.createElement(PlanApprovalCard, { message, plan }), elsewhere), async () => {
     const approve = document.body.querySelectorAll('button').find((b) => b.textContent.includes('确认方案'))!;
     const told = () => document.querySelector('[data-testid="plan-asked-again"]');
-    const press = async () => { approve.focus(); await user.tap('Enter'); await settle(); await settle(); };
+    const press = async () => { await guard.key(approve, 'Enter'); await settle(); await settle(); };
     refusal = kernelHttpError(409, { code: 'SHOWN_CHANGED', error: '你确认的内容在你看过以后变了（文件夹和写回的说明），什么都没有做。' }, '');
     await press();
     assert.deepEqual([sent, asked], [['digest-1'], 2]);
@@ -379,7 +386,7 @@ test('feedback that is refused stays in its form; a double click sends it once a
     show(plan({ proposedTasks: [] }));
     await settle();
     did.length = 0;
-    await user.mouse(button('重新想一次'));
+    await guard.click(button('重新想一次'));
     show(plan({ revisionCount: 1 }));
     await settle();
     await user.mouse(button('确认方案'), 2);
@@ -434,8 +441,7 @@ test('a choice of members that lapses turns the button off, is told beside it, a
     assert.deepEqual(sent, [], 'a new Enter approved the default instead of the choice');
     assert.equal(document.activeElement.getAttribute('aria-label'), '确认这个方案');
     assert.equal(asked.at(-1), undefined);
-    approve.focus();
-    await user.tap('Enter');
+    await guard.key(approve, 'Enter');
     assert.deepEqual(sent, [['digest-3', undefined]], 'whoever goes back to the button agrees to the default');
     stamp = 'two';
   });
@@ -457,11 +463,21 @@ test('a click that began on other content than it ends on agrees to nothing, and
     const button = (label: string) => document.body.querySelectorAll('button').find((b) => b.textContent.includes(label))!;
     const told = () => document.querySelector('[data-testid="plan-asked-again"]');
     const pressWhile = async (label: string, next: string) => {
-      await user.mouseDown(button(label));
+      const btn = button(label);
+      const b = btn.getBoundingClientRect();
+      const x = b.left + b.width / 2, y = b.top + b.height / 2;
+      document.body.dispatchEvent(new PageEvent('pointermove', { pointerType: 'mouse', clientX: 500, clientY: 500, screenX: 500, screenY: 500, buttons: 0 }));
+      await guard.ready();
+      btn.dispatchEvent(new PageEvent('pointermove', { pointerType: 'mouse', clientX: x, clientY: y, screenX: x, screenY: y, buttons: 0 }));
+      btn.dispatchEvent(new PageEvent('pointerdown', { button: 0, pointerType: 'mouse', clientX: x, clientY: y, screenX: x, screenY: y, buttons: 1 }));
+      btn.dispatchEvent(new PageEvent('mousedown', { detail: 1, button: 0, clientX: x, clientY: y }));
+      await settle();
       digest = next;
       await folderLookup.ask(cardKey('/card/press', 's', plan, 'm'));
       await settle();
-      await user.mouseUp(button(label));
+      btn.dispatchEvent(new PageEvent('pointerup', { button: 0, pointerType: 'mouse', clientX: x, clientY: y, screenX: x, screenY: y, buttons: 0 }));
+      btn.dispatchEvent(new PageEvent('click', { detail: 1, button: 0, clientX: x, clientY: y }));
+      await settle();
     };
     for (const label of ['确认方案', '取消']) {
       await pressWhile(label, label);
@@ -662,7 +678,7 @@ test('the card says who does each task with which model and who takes over; anot
     assert.match(news() ?? '', /^设置变了，卡片已更新。谁来做或用什么模型和刚才不一样了：任务a。请看过现在的内容再确认。$/);
     assert.equal((document.querySelector('[data-testid="card-updated"]') as unknown as HTMLElement).parentElement!.getAttribute('role'), 'status', 'read out');
     assert.equal(document.querySelector('[data-testid="card-updated"]')!.querySelectorAll('svg').length, 1, 'marked by a shape, not only by a colour');
-    await new User().mouse(cardButton('确认方案'));
+    await guard.click(cardButton('确认方案'));
     assert.deepEqual(sent, ['two']);
   });
   useOfficeStore.setState({ agents: [], routingPolicy: policy });
@@ -688,7 +704,7 @@ test('where nobody can do a task the button is off with the reason, and comes ba
     await settle();
     assert.equal(reason() === null, true);
     assert.equal(isOff('确认方案'), false);
-    await new User().mouse(cardButton('确认方案'));
+    await guard.click(cardButton('确认方案'));
     assert.deepEqual(sent, ['some']);
   });
   useOfficeStore.setState({ agents: [] });
@@ -700,7 +716,7 @@ test('without an answer of the kernel the yes says that it saw nothing; it makes
   apiClient.approvePlan = async (_s: string, body: object) => { sent.push(body); throw kernelHttpError(409, { code: 'SHOWN_MISSING', error: '没有带上' }, ''); };
   useOfficeStore.setState({ wsStatus: 'connected', activeSession: { id: 's', workspacePath: '/card/unknown' }, messages: [cardMessage] });
   await mounted(React.createElement(PlanApprovalCard, { message: cardMessage, plan: cardPlan }), async () => {
-    await new User().mouse(cardButton('确认方案'));
+    await guard.click(cardButton('确认方案'));
     await settle();
     assert.equal(sent.length, 1);
     assert.equal((sent[0] as { shown?: string }).shown, undefined);
@@ -766,7 +782,7 @@ test('until the kernel has said its version the button is off with the reason be
       await settle();
       both(false, 'answered');
       assert.deepEqual([gates().length, banner(), sent], [0, 0, []], 'nothing pressed before the answer is sent after it');
-      await user.mouse(cardButton('确认方案'));
+      await guard.click(cardButton('确认方案'));
       assert.deepEqual(sent, ['approve'], 'a click of its own is');
 
       kernelVersion.forget();

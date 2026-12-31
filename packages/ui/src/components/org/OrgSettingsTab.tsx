@@ -1,4 +1,4 @@
-import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { create } from 'zustand';
 import { AlertCircle, AlertTriangle, CheckCircle2, Info, Plus, RefreshCw, ShieldCheck, UserRound } from 'lucide-react';
 import type { OrgAcknowledge, OrgDiagnostic, OrgPreset, OrgSnapshot } from '@agent-office/shared';
@@ -9,6 +9,10 @@ import { useOfficeStore } from '../../store/useOfficeStore';
 import { useMemberNames } from '../../world/hooks';
 import { PositionMark } from './BadgeMark';
 import { FormFailure } from '../FormFailure';
+import { GUARD_COOLING_CLASS, GuardLabel } from '../GuardLabel';
+import { oneClickPerBurst } from '../oneClick.ts';
+import { agreesTo, useGuardCooling, whyNot } from '../pressOrigin.ts';
+import { useSecondPress } from '../secondPress.ts';
 import { REREAD, importedText } from './doubtText.ts';
 import { EnforceDialog } from './EnforceDialog';
 import { ENFORCE_REFUSED, needsRepair, switchText } from './enforceText.ts';
@@ -113,11 +117,19 @@ const AlwaysTrue: React.FC = () => (
 /** Saved by somebody else meanwhile. Salary multipliers that differ are told one by one and stay as they are saved now unless ticked. */
 const Elsewhere: React.FC<{ draft: OrgDraft; org: OrgSnapshot; nameOf: (agentId: string) => string; onLatest: () => void; onMine: (next: OrgDraft) => void }> = ({ draft, org, nameOf, onLatest, onMine }) => {
   const [ticks, setTicks] = useState({ draft, accepted: NOTHING_ACCEPTED });
+  const [notTaken, setNotTaken] = useState('');
   // A tick is for the numbers it was made beside.
   const accepted = ticks.draft === draft ? ticks.accepted : NOTHING_ACCEPTED;
   const pay = payClashes(draft, org);
+  const latestGuard = `org-take-latest ${org.revision}`;
+  const mineGuard = `org-keep-mine ${org.revision}`;
+  const latestCooling = useGuardCooling(latestGuard);
+  const mineCooling = useGuardCooling(mineGuard);
+  const showing = JSON.stringify([org.revision, [...accepted].sort()]);
+  const onChanged = useCallback(() => setNotTaken(''), []);
+  const second = useSecondPress<string>([showing], onChanged);
   return (
-    <div role="alert" data-testid="org-elsewhere" className="rounded-lg border border-amber-500/60 bg-amber-500/10 p-3 space-y-2">
+    <div role="alert" data-testid="org-elsewhere" data-focus-place {...oneClickPerBurst} className="rounded-lg border border-amber-500/60 bg-amber-500/10 p-3 space-y-2">
       <p className="text-ao-body text-ao-primary">组织架构刚在别处被改过，和你正在改的不是同一版。</p>
       {pay.length > 0 && (
         <PaySection
@@ -125,10 +137,51 @@ const Elsewhere: React.FC<{ draft: OrgDraft; org: OrgSnapshot; nameOf: (agentId:
           onTick={(row, on) => setTicks({ draft, accepted: withPay(accepted, row, on) })}
         />
       )}
-      <div className="flex gap-2">
-        <button type="button" data-testid="org-take-latest" onClick={onLatest} className={button}>看最新的，放弃我的改动</button>
-        <button type="button" data-testid="org-keep-mine" onClick={() => onMine(overLatest(draft, org, accepted))} className={button}>用我的改动盖掉它</button>
+      <div className="flex flex-wrap gap-2">
+        <button
+          type="button"
+          data-testid="org-take-latest"
+          aria-disabled={latestCooling || undefined}
+          {...agreesTo(
+            latestGuard,
+            (waited) => {
+              if (!waited || second.press(showing, showing, false, waited) !== 'agree') {
+                setNotTaken(whyNot('just-changed', '没有放弃改动', '冲突说明', '看最新的，放弃我的改动'));
+                return false;
+              }
+              setNotTaken('');
+              onLatest();
+              return true;
+            },
+            (why) => setNotTaken(whyNot(why, '没有放弃改动', '冲突说明', '看最新的，放弃我的改动')),
+          )}
+          className={`${button}${latestCooling ? ` ${GUARD_COOLING_CLASS}` : ''}`}
+        >
+          <GuardLabel label="看最新的，放弃我的改动" cooling={latestCooling} />
+        </button>
+        <button
+          type="button"
+          data-testid="org-keep-mine"
+          aria-disabled={mineCooling || undefined}
+          {...agreesTo(
+            mineGuard,
+            (waited) => {
+              if (!waited || second.press(showing, showing, false, waited) !== 'agree') {
+                setNotTaken(whyNot('just-changed', '没有覆盖', '冲突说明', '用我的改动盖掉它'));
+                return false;
+              }
+              setNotTaken('');
+              onMine(overLatest(draft, org, accepted));
+              return true;
+            },
+            (why) => setNotTaken(whyNot(why, '没有覆盖', '冲突说明', '用我的改动盖掉它')),
+          )}
+          className={`${button}${mineCooling ? ` ${GUARD_COOLING_CLASS}` : ''}`}
+        >
+          <GuardLabel label="用我的改动盖掉它" cooling={mineCooling} />
+        </button>
       </div>
+      {notTaken && <p role="alert" data-testid="org-elsewhere-not-meant" className="text-ao-caption text-red-600 dark:text-red-400">{notTaken}</p>}
     </div>
   );
 };

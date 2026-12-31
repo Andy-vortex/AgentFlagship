@@ -246,6 +246,7 @@ def wait_press_ready(page, button):
     visible, unobstructed, enabled, in-front and unchanged for pressOrigin.ts's SEEN duration."""
     seen_ms = _press_origin_seen_ms()
     expect(button).to_be_visible()
+    button.evaluate("e => e.scrollIntoView({ block: 'center', inline: 'nearest' })")
     expect(button).to_be_enabled()
     button.evaluate(_PRESS_READY_TRACKER, seen_ms)
     try:
@@ -263,6 +264,7 @@ def wait_press_ready(page, button):
 def press_agrees(page, button):
     """Presses an agreesTo button with real pointer movement after the page itself measures SEEN ms of stability."""
     expect(button).to_be_visible()
+    button.evaluate("e => e.scrollIntoView({ block: 'center', inline: 'nearest' })")
     expect(button).to_be_enabled()
     page.mouse.move(3, 3)
     wait_press_ready(page, button)
@@ -273,8 +275,11 @@ def press_agrees(page, button):
 def press_agrees_key(page, button, key='Enter'):
     """Focuses an agreesTo button via Tab and presses `key` after the page itself measures SEEN ms of stability."""
     expect(button).to_be_visible()
+    button.evaluate("e => e.scrollIntoView({ block: 'center', inline: 'nearest' })")
     expect(button).to_be_enabled()
-    for _ in range(10):
+    if button.evaluate('e => e === document.activeElement'):
+        page.keyboard.press('Shift+Tab')
+    for _ in range(40):
         if button.evaluate('e => e === document.activeElement'):
             break
         page.keyboard.press('Tab')

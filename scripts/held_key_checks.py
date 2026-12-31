@@ -6,6 +6,8 @@ Space, with repeats that say so and repeats that do not, it holds a key while th
 overview of the projects (the browser's own <dialog>) close, and counts what was pressed. A key is held by so many keydowns,
 one for each time the page draws; no clock is read.
 """
+import re
+from browser_session import press_agrees_key
 from playwright.sync_api import expect
 
 TIMES = 12  # keydowns of a key that is held, after the focus is where it goes
@@ -52,7 +54,7 @@ class Keyboard:
 
 def held_keys(page, sent):
     keys, tid = Keyboard(page), page.get_by_test_id
-    approve, composer = page.get_by_role('button', name=APPROVE), tid('composer-textarea')
+    approve, composer = page.get_by_role('button', name=re.compile(APPROVE)), tid('composer-textarea')
     settings = page.get_by_role('button', name='关闭设置中心')
     palette, overview = tid('global-command-palette'), tid('project-dialog')
 
@@ -74,10 +76,9 @@ def held_keys(page, sent):
 
     def once(key, what):
         """Let go and pressed again on 确认方案, it counts: once."""
-        approve.focus()
-        keys.tap(key)
+        press_agrees_key(page, approve, ' ' if key == 'Space' else key)
         got = keys.pressed()
-        assert got == [APPROVE], (what, 'pressed again', got)
+        assert len(got) == 1 and APPROVE in got[0], (what, 'pressed again', got)
         expect(approve).to_be_enabled()  # it is not while the plan is on its way
         assert len(sent) == 1, (what, 'pressed again, sent', sent)
         sent.clear()

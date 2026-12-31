@@ -124,6 +124,20 @@ const { MemberProfilePanel } = await vite.ssrLoadModule('/src/components/world/M
 const { ScheduleConfirm } = await vite.ssrLoadModule('/src/components/schedule/ScheduleConfirm.tsx');
 const { HeldTurnCard } = await vite.ssrLoadModule('/src/components/schedule/HeldTurnCard.tsx');
 const { GuardLabel } = await vite.ssrLoadModule('/src/components/GuardLabel.tsx');
+const { PlanApprovalCard } = await vite.ssrLoadModule('/src/components/PlanCards.tsx');
+const { WriteBackResult } = await vite.ssrLoadModule('/src/components/DeliveryBoard.tsx');
+const { RoutingPolicyTab } = await vite.ssrLoadModule('/src/components/RoutingPolicyTab.tsx');
+const { PresetConfirm } = await vite.ssrLoadModule('/src/components/org/PresetConfirm.tsx');
+const { OrgTransfer } = await vite.ssrLoadModule('/src/components/org/OrgTransfer.tsx');
+const { OrgSettingsTab } = await vite.ssrLoadModule('/src/components/org/OrgSettingsTab.tsx');
+const { PositionEditor } = await vite.ssrLoadModule('/src/components/org/PositionEditor.tsx');
+const { WorkspaceCommandsView } = await vite.ssrLoadModule('/src/components/WorkspaceCommandsPanel.tsx');
+const { ExternalSourcesView } = await vite.ssrLoadModule('/src/components/ExternalSourcesPanel.tsx');
+const { useOrgStore } = await vite.ssrLoadModule('/src/org/store.ts');
+const { createHttpOrgAdapter, setOrgAdapter } = await vite.ssrLoadModule('/src/org/api.ts');
+const { createFakeOrg } = await vite.ssrLoadModule('/src/org/fakeServer.ts');
+const { FIXTURE_ORG_DEMO, FIXTURE_ORG_PRESETS } = await vite.ssrLoadModule('/src/org/fixture.ts');
+const { draftOf } = await vite.ssrLoadModule('/src/components/org/orgDraft.ts');
 
 const h = React.createElement;
 let unmount = async () => {};
@@ -656,4 +670,303 @@ test('GuardLabel: cooling and ready states render identical element tree shape a
   assert.deepEqual(readyShape, coolingShape, 'GuardLabel must keep identical element tree, text nodes, order, and layout classes across states');
   assert.equal(coolingA11y, '停用（请稍候）', 'screen reader hears cooling text while cooling');
   assert.equal(readyA11y, '停用', 'screen reader hears only label once ready');
+});
+
+// 13. PlanCards (ApproveButton: 确认方案，立即派发)
+test('PlanCards: rapid press and early-press-late-release on 确认方案，立即派发 send 0; deliberate click after cooldown sends 1', async () => {
+  let approved = 0;
+  const origFetch = globalThis.fetch;
+  globalThis.fetch = (async (path: string) => {
+    const url = String(path);
+    if (url === '/api/health') return new Response(JSON.stringify({ ok: true, protocolVersion: PROTOCOL_VERSION }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+    if (url.includes('/api/local-folder-project')) return new Response(JSON.stringify({ isLocalFolder: false }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+    if (url.includes('/dispatch-advice')) return new Response(JSON.stringify({ advice: null }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+    if (url.includes('/team-templates')) return new Response(JSON.stringify({ templates: [] }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+    return new Response('{}', { status: 200, headers: { 'Content-Type': 'application/json' } });
+  }) as typeof fetch;
+  try {
+    await kernelVersion.matches();
+    useOfficeStore.setState({
+      wsStatus: 'connected',
+      activeSession: { id: 's-plan', title: 't', workspacePath: '/w-plan', supervisorAgentId: 'codex', createdAt: 1, updatedAt: 1 } as never,
+      sessions: [{ id: 's-plan', title: 't', workspacePath: '/w-plan', supervisorAgentId: 'codex', createdAt: 1, updatedAt: 1 }] as never,
+      agents: [{ id: 'codex', name: 'codex', displayName: 'Codex', kind: 'cli', installed: true, status: 'IDLE', isSupervisor: true, progress: 0 }] as never,
+      approvePlan: async () => { approved++; return undefined; },
+      cancelPlan: async () => {},
+      revisePlan: async () => true,
+    });
+    const plan = {
+      planId: 'plan-guard-1', planMarkdown: '拆解方案', revisionCount: 0, status: 'PENDING' as const,
+      proposedTasks: [{ id: 't1', title: '实现功能', agentId: 'codex', agentName: 'Codex', targetFiles: ['a.ts'], dependsOn: [], executionSpec: '' }],
+    };
+    const message = { id: 'm-plan-1', sessionId: 's-plan', senderId: 'codex', senderName: 'Codex', type: 'PLAN_APPROVAL_CARD' as const, content: '', timestamp: 2, planPayload: plan };
+    await mount(h(PlanApprovalCard, { message, plan }));
+    const approveBtn = findButton('确认方案，立即派发')!;
+    assert.ok(approveBtn, '确认方案，立即派发 button exists');
+
+    clock += 50;
+    await clickEl(approveBtn, { x: 80, y: 134, detail: 1, timeStamp: clock });
+    assert.equal(approved, 0, 'click on 确认方案，立即派发 within cooldown must send 0');
+
+    await deliberateClick(approveBtn);
+    assert.equal(approved, 1, 'deliberate click on 确认方案，立即派发 after cooldown must send 1');
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+});
+
+// 14. DeliveryBoard (WriteBackResult: 确认撤销 & 我看过了，就这样继续)
+test('DeliveryBoard: double-click landing on 确认撤销 or 我看过了，就这样继续 within cooldown sends 0; deliberate click sends 1', async () => {
+  const sent: object[] = [];
+  const origUndo = apiClient.undoWriteBack;
+  apiClient.undoWriteBack = async (_s: string, _r: string, payload: object) => { sent.push(payload); return { ok: true }; };
+  useOfficeStore.setState({ wsStatus: 'connected', activeSession: { id: 'other' } as never });
+  const item = {
+    sessionId: 's', runId: 'r', revision: 7,
+    writeBack: {
+      id: 'wb-1', state: 'written' as const, message: '已写回你的文件夹', undoAvailable: true,
+      undo: { id: 'un-2', state: 'writing' as const, message: '这些文件现在不在原处：甲.txt。', mayLeave: true },
+    },
+  };
+  try {
+    await mount(h(WriteBackResult, { item: item as never }));
+    seen();
+
+    // (a) 确认撤销
+    const askUndo = findButton('再撤销一次')!;
+    await clickEl(askUndo, { x: 80, y: 134, detail: 1, timeStamp: clock });
+    const confirmUndo = findButton('确认撤销')!;
+    assert.ok(confirmUndo, '确认撤销 appeared');
+    clock += 80;
+    await clickEl(confirmUndo, { x: 80, y: 134, detail: 2, timeStamp: clock });
+    assert.equal(sent.length, 0, 'double-click landing on 确认撤销 within cooldown must send 0');
+    await deliberateClick(confirmUndo);
+    assert.equal(sent.length, 1, 'deliberate click on 确认撤销 after cooldown must send 1');
+
+    // (b) 我看过了，就这样继续
+    seen();
+    const askLeave = findButton('就按现在的样子继续')!;
+    await clickEl(askLeave, { x: 80, y: 134, detail: 1, timeStamp: clock });
+    const confirmLeave = findButton('我看过了，就这样继续')!;
+    assert.ok(confirmLeave, '我看过了，就这样继续 appeared');
+    clock += 80;
+    await clickEl(confirmLeave, { x: 80, y: 134, detail: 2, timeStamp: clock });
+    assert.equal(sent.length, 1, 'double-click landing on 我看过了，就这样继续 within cooldown must send 0');
+    await deliberateClick(confirmLeave);
+    assert.equal(sent.length, 2, 'deliberate click on 我看过了，就这样继续 after cooldown must send 1');
+  } finally {
+    apiClient.undoWriteBack = origUndo;
+  }
+});
+
+// 15. RoutingPolicyTab (清空、恢复默认、自动验证批准 checkbox、CLI 复核 checkbox)
+test('RoutingPolicyTab: rapid press on 清空, 恢复默认, and workspace auth checkboxes within cooldown does nothing; deliberate click after cooldown succeeds', async () => {
+  const savedPayloads: unknown[] = [];
+  useOfficeStore.setState({
+    activeSession: { id: 's-r', title: 't', workspacePath: '/w-r', supervisorAgentId: 'claude', createdAt: 1, updatedAt: 1 } as never,
+    agents: [{ id: 'claude', name: 'claude', displayName: 'Claude', kind: 'cli', installed: true, status: 'IDLE', isSupervisor: true, progress: 0 }] as never,
+    providers: [],
+    routingPolicy: {
+      ...useOfficeStore.getState().routingPolicy,
+      manualFallback: { targetKind: 'cli', agentId: 'claude', modelId: 'claude-sonnet-4' },
+      supervisorSystemPrompt: '自定义主控提示词',
+      workerDispatchPreface: '自定义派单嘱托',
+      approvedVerificationChecksByWorkspace: {},
+      cliReviewByWorkspace: {},
+    },
+    refreshRoutingPolicy: async () => null,
+    updateRoutingPolicy: async (patch: unknown) => { savedPayloads.push(patch); return useOfficeStore.getState().routingPolicy; },
+  });
+  await mount(h(RoutingPolicyTab));
+
+  // (a) 清空备用模型
+  const clearBtn = findButton('清空')!;
+  assert.ok(clearBtn, '清空 button exists');
+  clock += 50;
+  await clickEl(clearBtn, { x: 80, y: 134, detail: 1, timeStamp: clock });
+  assert.equal(savedPayloads.length, 0, 'click on 清空 within cooldown must send 0');
+  await deliberateClick(clearBtn);
+  assert.equal(savedPayloads.length, 1, 'deliberate click on 清空 after cooldown must send 1');
+
+  // (b) 恢复默认提示词
+  const resetBtn = findButton('恢复默认')!;
+  assert.ok(resetBtn, '恢复默认 button exists');
+  const promptArea = document.documentElement.querySelectorAll('textarea')[0]!;
+  assert.equal(promptArea.value, '自定义主控提示词');
+  clock += 50;
+  await clickEl(resetBtn, { x: 80, y: 134, detail: 1, timeStamp: clock });
+  assert.equal(promptArea.value, '自定义主控提示词', 'click on 恢复默认 within cooldown must not overwrite prompt');
+  await deliberateClick(resetBtn);
+  assert.notEqual(promptArea.value, '自定义主控提示词', 'deliberate click on 恢复默认 after cooldown restores default');
+
+  // (c) 自动验证批准 checkbox (test) & CLI 复核 checkbox
+  const testLabel = document.documentElement.querySelectorAll('label').find((l) => l.textContent.includes('test') && l.querySelector('input[type="checkbox"]'))!;
+  const testBox = testLabel.querySelector('input[type="checkbox"]') as PageElement & { checked?: boolean };
+  assert.equal(testBox.checked, false);
+  clock += 50;
+  await clickEl(testLabel, { x: 80, y: 134, detail: 1, timeStamp: clock });
+  assert.equal(testBox.checked, false, 'click on verification check test within cooldown must not check');
+  await deliberateClick(testLabel);
+  assert.equal(testBox.checked, true, 'deliberate click on verification check test after cooldown checks it');
+
+  const cliLabel = document.documentElement.querySelectorAll('label').find((l) => l.textContent.includes('允许 Claude CLI 主控只读复核此工作区'))!;
+  const cliBox = cliLabel.querySelector('input[type="checkbox"]') as PageElement & { checked?: boolean };
+  assert.equal(cliBox.checked, false);
+  clock += 50;
+  await clickEl(cliLabel, { x: 80, y: 134, detail: 1, timeStamp: clock });
+  assert.equal(cliBox.checked, false, 'click on cliReview within cooldown must not check');
+  await deliberateClick(cliLabel);
+  assert.equal(cliBox.checked, true, 'deliberate click on cliReview after cooldown checks it');
+});
+
+// 16. PresetConfirm (org-preset-yes: 换成它)
+test('PresetConfirm: rapid press on 换成它 within cooldown sends 0; deliberate click after cooldown sends 1', async () => {
+  let taken = 0;
+  const draft = draftOf(FIXTURE_ORG_DEMO);
+  const preset = FIXTURE_ORG_PRESETS.presets[0];
+  await mount(h(PresetConfirm, {
+    draft, base: draft, preset, enforced: false, nameOf: (id: string) => id,
+    onTake: () => { taken++; }, onClose: () => {},
+  }));
+  const yesBtn = document.querySelector('[data-testid="org-preset-yes"]')!;
+  assert.ok(yesBtn, 'org-preset-yes exists');
+  clock += 50;
+  await clickEl(yesBtn, { x: 80, y: 134, detail: 1, timeStamp: clock });
+  assert.equal(taken, 0, 'click on org-preset-yes within cooldown must send 0');
+
+  await deliberateClick(yesBtn);
+  assert.equal(taken, 1, 'deliberate click on org-preset-yes after cooldown must send 1');
+});
+
+// 17. OrgTransfer (org-import-confirm: 确认导入)
+test('OrgTransfer: rapid press on 确认导入 within cooldown sends 0; deliberate click after cooldown sends 1', async () => {
+  let importCalls = 0;
+  const fake = createFakeOrg({ mode: 'demo' });
+  const checkRes = {
+    revision: FIXTURE_ORG_DEMO.revision,
+    changes: [{ subject: 'department', change: 'added', id: 'dept_new', name: '新部门', fields: [] }],
+    pay: [],
+    diagnostics: [],
+    renamedMembers: [],
+  };
+  useOrgStore.setState({
+    writing: null,
+    doubt: null,
+    check: async () => ({ ok: true as const, value: checkRes }),
+    importFile: async () => { importCalls++; return { ok: true as const, org: FIXTURE_ORG_DEMO, reread: false }; },
+  });
+  setOrgAdapter(createHttpOrgAdapter(fake.fetch, true));
+  await mount(h(OrgTransfer, { enforced: false, dirty: false, nameOf: (id: string) => id, onImported: () => {} }));
+  const fileInput = document.querySelector('[data-testid="org-import-file"]')!;
+  const fakeFile = Object.assign(new Blob(['{"positions":[]}'], { type: 'application/json' }), { name: 'org.json' });
+  Object.defineProperty(fileInput, 'files', { configurable: true, value: [fakeFile] });
+  fileInput.dispatchEvent(new PageEvent('change', { timeStamp: clock }));
+  await settle();
+
+  const confirmBtn = document.querySelector('[data-testid="org-import-confirm"]')!;
+  assert.ok(confirmBtn, 'org-import-confirm appeared');
+  clock += 50;
+  await clickEl(confirmBtn, { x: 80, y: 134, detail: 1, timeStamp: clock });
+  assert.equal(importCalls, 0, 'click on org-import-confirm within cooldown must send 0');
+
+  await deliberateClick(confirmBtn);
+  assert.equal(importCalls, 1, 'deliberate click on org-import-confirm after cooldown must send 1');
+});
+
+// 18. OrgSettingsTab Elsewhere (org-keep-mine & org-take-latest)
+test('OrgSettingsTab Elsewhere: rapid press on org-keep-mine or org-take-latest within cooldown does nothing; deliberate click resolves conflict', async () => {
+  const fake = createFakeOrg({ mode: 'demo' });
+  setOrgAdapter(createHttpOrgAdapter(fake.fetch, true));
+  useOrgStore.getState().reset();
+  useOfficeStore.setState({ agents: [] });
+  await useOrgStore.getState().load();
+  await mount(h(OrgSettingsTab));
+  // Make draft dirty
+  const nameInput = document.querySelector('[data-testid="org-position-name"]')!;
+  nameInput.value = '本地新职位名';
+  nameInput.dispatchEvent(new PageEvent('input', { timeStamp: clock }));
+  await settle();
+  // Bump org.revision to trigger Elsewhere conflict banner
+  const cur = useOrgStore.getState().org!;
+  useOrgStore.setState({ org: { ...cur, revision: cur.revision + 1 } });
+  await settle();
+
+  const keepMine = document.querySelector('[data-testid="org-keep-mine"]')!;
+  const takeLatest = document.querySelector('[data-testid="org-take-latest"]')!;
+  assert.ok(keepMine && takeLatest, 'Elsewhere buttons appeared');
+  clock += 50;
+  await clickEl(keepMine, { x: 80, y: 134, detail: 1, timeStamp: clock });
+  assert.ok(document.querySelector('[data-testid="org-elsewhere"]'), 'click on org-keep-mine within cooldown must not overwrite');
+  await clickEl(takeLatest, { x: 80, y: 134, detail: 1, timeStamp: clock });
+  assert.ok(document.querySelector('[data-testid="org-elsewhere"]'), 'click on org-take-latest within cooldown must not discard');
+
+  await deliberateClick(keepMine);
+  assert.equal(document.querySelector('[data-testid="org-elsewhere"]'), null, 'deliberate click on org-keep-mine resolves conflict');
+
+  // Re-trigger conflict to test deliberate org-take-latest
+  const cur2 = useOrgStore.getState().org!;
+  useOrgStore.setState({ org: { ...cur2, revision: cur2.revision + 1 } });
+  await settle();
+  const takeLatest2 = document.querySelector('[data-testid="org-take-latest"]')!;
+  assert.ok(takeLatest2, 'org-take-latest reappeared');
+  await deliberateClick(takeLatest2);
+  assert.equal(document.querySelector('[data-testid="org-elsewhere"]'), null, 'deliberate click on org-take-latest discards draft');
+});
+
+// 19. PositionEditor (org-position-remove-yes: 仍然删除)
+test('PositionEditor: double-click landing on org-position-remove-yes within cooldown sends 0; deliberate click after cooldown sends 1', async () => {
+  let changes = 0;
+  const draft = draftOf(FIXTURE_ORG_DEMO);
+  const heldPos = draft.positions.find((p: { id: string }) => draft.members.some((m: { positionId: string | null }) => m.positionId === p.id))!;
+  assert.ok(heldPos, 'fixture has a held position');
+  await mount(h(PositionEditor, {
+    draft, position: heldPos, badgeShape: 0, savedPct: null, stored: FIXTURE_ORG_DEMO,
+    problems: [], enforced: false, nameOf: (id: string) => id, onChange: () => { changes++; },
+  }));
+  seen();
+  const removeBtn = document.querySelector('[data-testid="org-position-remove"]')!;
+  await clickEl(removeBtn, { x: 80, y: 134, detail: 1, timeStamp: clock });
+  const yesBtn = document.querySelector('[data-testid="org-position-remove-yes"]')!;
+  assert.ok(yesBtn, 'org-position-remove-yes appeared');
+  clock += 80;
+  await clickEl(yesBtn, { x: 80, y: 134, detail: 2, timeStamp: clock });
+  assert.equal(changes, 0, 'double-click landing on org-position-remove-yes within cooldown must send 0');
+
+  await deliberateClick(yesBtn);
+  assert.equal(changes, 1, 'deliberate click on org-position-remove-yes after cooldown must send 1');
+});
+
+// 20. Step 3: GuardLabel cooling cue on WorkspaceCommandsPanel & ExternalSourcesPanel
+test('WorkspaceCommandsPanel & ExternalSourcesPanel: show visible GuardLabel cooling cue while cooling and clear after SEEN', async () => {
+  const req = {
+    id: 'req-1', workspaceKey: '/w', contentHash: 'h1', source: 'package.json', origin: 'package.json',
+    status: 'pending' as const, createdAt: 1, commands: [{ name: 'test', command: 'node a.js' }],
+  };
+  await mount(h(WorkspaceCommandsView, {
+    state: { workspacePath: '/w', requests: [req], loading: false, loadError: null, actionError: null, actionOn: null, busy: null },
+    onRefresh: () => {}, onAct: () => {}, onNotMeant: () => {}, onChanged: () => {},
+  }));
+  const allowBtn = findButton('允许执行')!;
+  assert.ok(allowBtn, '允许执行 exists');
+  assert.equal(allowBtn.getAttribute('aria-disabled'), 'true', 'WorkspaceCommands allow button aria-disabled while cooling');
+  assert.match(allowBtn.getAttribute('class') ?? '', /border-dashed/, 'WorkspaceCommands allow button dashed while cooling');
+  const wsCooling = document.querySelector('[data-guard-cooling]')!;
+  assert.ok(wsCooling, 'WorkspaceCommands renders GuardLabel cooling cue');
+  assert.match(wsCooling.textContent, /请稍候/);
+  assert.doesNotMatch(wsCooling.getAttribute('class') ?? '', /\binvisible\b/, 'WorkspaceCommands GuardLabel visible while cooling');
+  await unmount();
+
+  const src = { id: 'claude' as const, name: 'Claude Code', granted: false, includesSecrets: true, reads: '读取配置', paths: ['~/.claude.json'] };
+  await mount(h(ExternalSourcesView, {
+    state: { sources: [src], loading: false, error: null, busy: [], notTaken: null },
+    onToggle: () => {}, onRetry: () => {}, onNotMeant: () => {},
+  }));
+  const extLabel = document.querySelector('[data-testid="external-sources-panel"]')!.querySelector('label')!;
+  const extInput = document.querySelector('[data-testid="external-source-claude"]')!;
+  assert.equal(extInput.getAttribute('aria-disabled'), 'true', 'ExternalSources checkbox aria-disabled while cooling');
+  assert.match(extLabel.getAttribute('class') ?? '', /border-dashed/, 'ExternalSources label dashed while cooling');
+  const extCooling = extLabel.querySelector('[data-guard-cooling]')!;
+  assert.ok(extCooling, 'ExternalSources renders GuardLabel cooling cue');
+  assert.match(extCooling.textContent, /请稍候/);
+  assert.doesNotMatch(extCooling.getAttribute('class') ?? '', /\binvisible\b/, 'ExternalSources GuardLabel visible while cooling');
 });
