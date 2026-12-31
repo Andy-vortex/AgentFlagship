@@ -396,6 +396,16 @@ export const ACTION_LABELS = {
   disableSchedule: '停用定时任务',
   deleteSchedule: '删除定时任务',
   runSchedule: '立即运行',
+  loadPlugins: '读取插件清单',
+  updatePlugin: '更新插件权限',
+  loadTeamCatalog: '读取团队模板',
+  previewTeamTemplate: '校验团队模板',
+  importTeamTemplate: '导入团队模板',
+  importBenchmark: '导入试验记录',
+  loadDraft: '读取草稿',
+  saveDraft: '保存草稿',
+  refreshWorkbench: '刷新项目总览',
+  updateWorkbench: '更新项目总览',
 } as const;
 export type ActionId = keyof typeof ACTION_LABELS;
 

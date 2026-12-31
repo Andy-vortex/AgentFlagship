@@ -1,6 +1,7 @@
 import { create } from 'zustand';
 import type { Workbench, WorkbenchAction } from '@agent-office/shared';
 import { apiClient } from '../api/client';
+import { describeFailure } from '../api/errors';
 
 type State = { board?: Workbench; error?: string };
 export const useWorkbench = create<State>(() => ({}));
@@ -15,7 +16,11 @@ export function updateBoard(action?: WorkbenchAction) {
       const board = await apiClient.workbench(action);
       useWorkbench.setState({ board, error: undefined });
     } catch (err) {
-      useWorkbench.setState({ error: err instanceof Error ? err.message : '项目总览刷新失败' });
+      const f = describeFailure(action ? 'updateWorkbench' : 'refreshWorkbench', err);
+      const error = f.unsure
+        ? `${f.headline.replace('失败：', '没有等到结果：')}${action ? '（不确定有没有生效）' : ''}`
+        : f.headline;
+      useWorkbench.setState({ error });
     }
   });
   return pending;

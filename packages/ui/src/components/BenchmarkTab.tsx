@@ -1,6 +1,7 @@
 import { useRef, useState } from 'react';
 import { Download, FileUp, LockKeyhole, RotateCcw } from 'lucide-react';
 import { createProtocol, type Arm, type Group, type Manifest, type Outcome, type Sheet, type Stage } from '../../../../scripts/bench/analysis.mjs';
+import { describeFailure } from '../api/errors';
 
 declare const __AF_BENCH_MANIFEST__: Manifest;
 const manifest=__AF_BENCH_MANIFEST__;
@@ -97,7 +98,9 @@ export function BenchmarkTab(){
       const view=openSheet(data);
       setGroup('ABC');setError('');setState({view,imported:true});
     }catch(e){
-      setError((e instanceof Error?e.message:'读取失败')+'。下方仍是上一次的视图。');
+      const f = describeFailure('importBenchmark', e);
+      const line = f.unsure ? f.headline.replace('失败：', '没有等到结果：') : f.headline;
+      setError((line.endsWith('。') ? line : line + '。') + '下方仍是上一次的视图。');
     }finally{setReading(false);}
   }
   const choice=(active:boolean)=>'px-2 py-1 rounded-md '+(active?'bg-ao-surface shadow-sm text-ao-primary font-semibold':'hover:bg-ao-hover');
