@@ -1590,6 +1590,22 @@ with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_
         tab(small).click()
         wb_open_btn = page.get_by_role('button', name='写回文件夹', exact=True).first
         wb_open_btn.wait_for(state='visible')
+        # Zero-race check: observe the guarded confirm button the instant it mounts (0 ms into cooldown),
+        # record aria-disabled, and dispatch click synchronously while still cooling.
+        page.evaluate("""() => {
+          window.__cdsigInitCoolingClick = { fired: false, ariaDisabled: null, agreesTo: null };
+          const obs = new MutationObserver(() => {
+            const btn = document.querySelector('section[aria-label="确认写回"] [data-testid="recovery-confirm-submit"]');
+            if (!btn) return;
+            obs.disconnect();
+            const ariaDisabled = btn.getAttribute('aria-disabled');
+            const agreesTo = btn.getAttribute('data-agrees-to');
+            btn.click();
+            window.__cdsigInitCoolingClick = { fired: true, ariaDisabled, agreesTo };
+          });
+          obs.observe(document.body, { childList: true, subtree: true });
+          window.__cdsigInitObs = obs;
+        }""")
         wb_open_btn.click()
 
         confirm_sec = page.locator('section[aria-label="确认写回"]')
@@ -1604,7 +1620,10 @@ with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_
         cancel_btn = confirm_sec.get_by_role('button', name='取消', exact=True)
         expect(confirm_btn).to_be_visible()
         expect(cancel_btn).to_be_visible()
-        expect(confirm_btn).to_have_attribute('aria-disabled', 'true')
+        init_cooling = page.evaluate("() => { window.__cdsigInitObs?.disconnect(); return window.__cdsigInitCoolingClick; }")
+        assert init_cooling and init_cooling['fired'], f'initial cooling click did not fire: {init_cooling}'
+        assert init_cooling['ariaDisabled'] == 'true', f'confirm button must be cooling on mount: {init_cooling}'
+        assert len(pub_reqs) == 0, f'initial cooling click must not submit publish: {pub_reqs}'
 
         # Disjoint check: cancel and confirm buttons must not overlap.
         c_box = cancel_btn.bounding_box()
@@ -1618,7 +1637,7 @@ with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_
         )
         assert disjoint, f'cancel and confirm buttons overlap: cancel={c_box}, confirm={y_box_before}'
 
-        # 6 rapid clicks at the same spot while cooling: must not trigger publish, must show explanation with icon,
+        # 6 rapid clicks at the same spot without pointer approach: must not trigger publish, must show explanation with icon,
         # and must not shift the confirm button position.
         cx = y_box_before['x'] + y_box_before['width'] / 2
         cy = y_box_before['y'] + y_box_before['height'] / 2
@@ -1678,19 +1697,38 @@ with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_
         still()
 
         # Wait for cooldown to finish (no race with timer), then change notice v1 -> v2 before pressing:
-        # cooldown restarts, says "内容变了", 0 publish requests.
+        # cooldown restarts, says "内容变了", and a click dispatched synchronously inside cooldown sends 0 publish requests.
         wait_press_ready(page, confirm_btn)
         expect(confirm_btn).not_to_have_attribute('aria-disabled', 'true')
         guard_v1 = confirm_btn.get_attribute('data-agrees-to')
         assert guard_v1 and 'pub1' in guard_v1, guard_v1
+        confirm_sec.evaluate("""sec => {
+          window.__cdsigV2CoolingClick = { fired: false, ariaDisabled: null, agreesTo: null, notMeantBeforeClick: '' };
+          const obs = new MutationObserver(() => {
+            const pos = sec.querySelector('[data-testid="position-notice"]');
+            if (!pos || !(pos.textContent || '').includes('只读')) return;
+            const btn = sec.querySelector('[data-testid="recovery-confirm-submit"]');
+            if (!btn) return;
+            obs.disconnect();
+            const notMeantEl = sec.querySelector('[data-testid="recovery-not-meant"]');
+            const notMeantBeforeClick = notMeantEl ? (notMeantEl.textContent || '') : '';
+            const ariaDisabled = btn.getAttribute('aria-disabled');
+            const agreesTo = btn.getAttribute('data-agrees-to');
+            btn.click();
+            window.__cdsigV2CoolingClick = { fired: true, ariaDisabled, agreesTo, notMeantBeforeClick };
+          });
+          obs.observe(sec, { childList: true, subtree: true, characterData: true, attributes: true });
+          window.__cdsigV2Obs = obs;
+        }""")
         pub_state['mode'] = 'v2'
         page.get_by_role('button', name='重新核对').first.click()
         expect(pub_pos).to_contain_text('只读')
-        expect(pub_not_meant).to_contain_text('内容变了')
-        guard_v2 = confirm_btn.get_attribute('data-agrees-to')
+        page.wait_for_function("() => window.__cdsigV2CoolingClick?.fired === true")
+        v2_click = page.evaluate("() => { window.__cdsigV2Obs?.disconnect(); return window.__cdsigV2CoolingClick; }")
+        assert '内容变了' in v2_click['notMeantBeforeClick'], f'v1->v2 must announce change before click: {v2_click}'
+        guard_v2 = v2_click['agreesTo']
         assert guard_v2 and guard_v2 != guard_v1 and 'pub2' in guard_v2, (guard_v1, guard_v2)
-        expect(confirm_btn).to_have_attribute('aria-disabled', 'true')
-        confirm_btn.click()
+        assert v2_click['ariaDisabled'] == 'true', f'button must be cooling when v2 arrives: {v2_click}'
         assert len(pub_reqs) == 0, f'cooling after notice change must not submit: {pub_reqs}'
 
         # SHOWN_CHANGED rejection: switch back to v1, press once after cooldown -> kernel rejects with SHOWN_CHANGED
