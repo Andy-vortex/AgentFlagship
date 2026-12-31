@@ -1227,3 +1227,6 @@ mod acc_lflockr9_tests;
 #[cfg(test)]
 #[path = "acc_lflockr_tests.rs"]
 mod acc_lflockr_tests;
+#[cfg(test)]
+#[path = "acc_lfr9_tests.rs"]
+mod acc_lfr9_tests;
