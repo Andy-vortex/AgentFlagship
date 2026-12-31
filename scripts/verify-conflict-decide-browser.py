@@ -721,30 +721,25 @@ with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_
         guard_before = submit_btn.get_attribute('data-agrees-to')
         assert guard_before and 'pos1' in guard_before, f'unexpected guard_before: {guard_before}'
 
-        # 1st press under v1: asks for second press, sends 0 overwrite requests.
-        press_agrees(page, submit_btn)
-        expect(decide.get_by_test_id('conflict-not-meant')).to_be_visible()
-        assert len(k_overwrite_reqs) == 0, f'1st press must not submit overwrite: {k_overwrite_reqs}'
-
         # Position changes while panel is open -> refresh recoveries to deliver v2 notice + shown.
+        # Guard must restart cooldown, tell user "内容变了" with an icon, and send 0 overwrite requests.
         pos_state['version'] = 2
         page.get_by_role('button', name='重新核对').first.click()
         expect(pos_notice).to_contain_text('只读')
         expect(pos_notice).to_contain_text('B.txt')
-        expect(decide.get_by_test_id('conflict-not-meant')).to_contain_text('内容变了')
-        expect(decide.get_by_test_id('conflict-not-meant')).to_contain_text('作废')
+        not_meant = decide.get_by_test_id('conflict-not-meant')
+        expect(not_meant).to_be_visible()
+        expect(not_meant).to_contain_text('内容变了')
+        expect(not_meant).to_contain_text('作废')
+        assert not_meant.locator('svg').count() >= 1, 'conflict-not-meant must render a shape icon'
         guard_after = submit_btn.get_attribute('data-agrees-to')
         assert guard_after and guard_after != guard_before and 'pos2' in guard_after, (
             f'guardName must change on positionNotice/shown update: before={guard_before}, after={guard_after}'
         )
         assert len(k_overwrite_reqs) == 0, f'position change must not trigger overwrite: {k_overwrite_reqs}'
 
-        # Press once under v2: previous 1st press was invalidated, so this is the new 1st press (0 requests).
-        press_agrees(page, submit_btn)
-        expect(decide.get_by_test_id('conflict-not-meant')).to_contain_text('第一下不算')
-        assert len(k_overwrite_reqs) == 0, f'new 1st press after reset must not submit: {k_overwrite_reqs}'
-
-        # Press 2nd time under v2: succeeds and writes real files to disk.
+        # First press after cooldown expires with unchanged v2 content -> succeeds directly in 1 press
+        # (no false "还有没看过的…第一下不算" prompt when everything is visible).
         press_agrees(page, submit_btn)
         decide.wait_for(state='detached')
         assert len(k_overwrite_reqs) == 1, f'expected exactly 1 overwrite request, got {len(k_overwrite_reqs)}'
@@ -753,7 +748,7 @@ with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_
         assert (work_dir / 'C.txt').read_bytes() == b'member-CK\n'
         page.unroute(rec_pattern, handle_k_recoveries)
         page.unroute(confirm_pattern, handle_k_confirm)
-        print('PASS K: PositionNotice + conflict overlay invalidated 1st press on change, restarted guard, re-confirmed cleanly, disk A/C=member B=user', flush=True)
+        print('PASS K: PositionNotice + conflict overlay restarted guard and announced change on v1->v2; 1st press after cooldown succeeded directly, disk A/C=member B=user', flush=True)
 
         # ---------------- Route H (60 conflicts) + Route J (960x640 narrow + long path) ----------------
         long_path = 'very-long-directory-segment/' * 6 + 'conflict-file-with-an-extremely-long-name-for-layout-check.txt'

@@ -9,11 +9,13 @@ import os
 import re
 import shutil
 import socket
+import sqlite3
 import subprocess
 import sys
 import tempfile
+import time
 from playwright.sync_api import expect, sync_playwright
-from browser_session import connect, press_agrees, wait_press_ready, press_meant
+from browser_session import connect, press_agrees, press_agrees_key, wait_press_ready, press_meant
 
 root = Path(__file__).resolve().parents[1]
 # The smallest window of the desktop app is 960 x 620; in a browser it may be narrower.
@@ -1434,6 +1436,297 @@ with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_
         page.unroute(re.compile(f'/api/sessions/{re.escape(small_session["id"])}/recoveries$'))
         assert not errors, errors
         print('PASS: L9D WriteBack denied + busy groups, distinct icons, and contrast')
+
+        # CDSIGR: RecoveryPanel publish/write-back confirmation guard with PositionNotice (real kernel write-back + disk check).
+        # Note: only local-folder write-back is tested here (no Git recovery-card write-back fixture in this script).
+        token = (Path(tmp) / 'fixture-session').read_text()
+        auth_headers = {'Authorization': 'Bearer ' + token}
+        db_path = Path(tmp) / '.agenthub' / 'history.db'
+        small_proj = next(p for p in page.kernel_get(url + 'api/local-projects').json()['projects'] if p['path'] == str(small))
+        conn = sqlite3.connect(db_path, timeout=20)
+        try:
+            mirror_path = Path(conn.execute('SELECT mirror_path FROM local_projects WHERE id = ?', (small_proj['id'],)).fetchone()[0])
+            sup_id = conn.execute('SELECT supervisor_agent_id FROM sessions WHERE id = ?', (small_session['id'],)).fetchone()[0]
+        finally:
+            conn.close()
+
+        def run_git(cwd, *args):
+            res = subprocess.run(['git', *args], cwd=cwd, capture_output=True, text=True, check=False)
+            assert res.returncode == 0, f'git {args} failed: {res.stderr}'
+            return res.stdout.strip()
+
+        orig_sha = run_git(mirror_path, 'rev-parse', 'HEAD')
+        orig_branch = run_git(mirror_path, 'symbolic-ref', 'HEAD')
+        repo_common = str((mirror_path / '.git').resolve())
+        pub_run_id = 'run_cdsig_pub'
+        pub_plan_id = 'cdsig_pub'
+        pub_tail = hashlib.sha256(pub_run_id.encode()).hexdigest()[:6]
+        pub_branch = f'agentoffice/run-{pub_run_id}-{pub_tail}'
+        pub_scratch = mirror_path.parent / f'agentoffice-run-{pub_run_id}-{pub_tail}'
+        pub_cand = pub_scratch / 'checkout'
+        if pub_scratch.exists():
+            shutil.rmtree(pub_scratch)
+        pub_scratch.mkdir(parents=True, exist_ok=True)
+        run_git(mirror_path, 'worktree', 'add', '-q', '-b', pub_branch, str(pub_cand), orig_sha)
+        (pub_cand / '说明.txt').write_bytes('member-writeback-cdsig\n'.encode('utf-8'))
+        run_git(pub_cand, 'add', '-A')
+        run_git(pub_cand, 'commit', '-q', '-m', 'member cdsigr writeback')
+        pub_cand_sha = run_git(pub_cand, 'rev-parse', 'HEAD')
+
+        policy = page.kernel_get(url + 'api/routing-policy').json()['policy']
+        approved_map = dict(policy.get('approvedVerificationChecksByWorkspace') or {})
+        approved_map[str(small)] = ['test']
+        policy['approvedVerificationChecksByWorkspace'] = approved_map
+        put_pol = page.request.put(url + 'api/routing-policy', headers={**auth_headers, 'Content-Type': 'application/json'}, data=json.dumps(policy))
+        assert put_pol.ok, put_pol.text()
+        policy = put_pol.json()['policy']
+
+        pub_goal = 'CDSIGR 恢复面板写回测试'
+        pub_task = {
+            'id': 't1', 'agentId': 'codex', 'title': '更新说明',
+            'executionSpec': '更新说明.txt', 'targetFiles': ['说明.txt'],
+        }
+        pub_plan_payload = {
+            'planId': pub_plan_id, 'runId': pub_run_id, 'status': 'APPROVED', 'revisionCount': 0,
+            'originalGoal': pub_goal, 'planMarkdown': pub_goal, 'proposedTasks': [pub_task],
+            'attachmentIds': [], 'disablePrerequisites': True,
+        }
+        pub_now_ms = int(time.time() * 1000)
+        pub_thread_id = f'thr_{pub_plan_id}_t1'
+        pub_run_doc = {
+            'runId': pub_run_id, 'planId': pub_plan_id, 'sessionId': small_session['id'],
+            'revision': 1, 'revisionCount': 0, 'schemaVersion': 1, 'phase': 'REVIEWED', 'settled': True,
+            'goal': pub_goal, 'workspace': str(mirror_path), 'repository': repo_common,
+            'workspaceKey': str(small), 'userWorkspace': str(small), 'supervisorId': sup_id,
+            'allowAutoPublish': True, 'policy': policy, 'targetKind': 'localFolder',
+            'localProjectId': small_proj['id'], 'originalSha': orig_sha, 'originalBranch': orig_branch,
+            'candidateSha': pub_cand_sha, 'candidateBranch': pub_branch, 'candidatePath': str(pub_cand),
+            'publishIntent': pub_cand_sha, 'qualityRequired': False, 'disablePrerequisites': True,
+            'attachmentIds': [], 'threadIds': [pub_thread_id], 'taskThreads': {'t1': pub_thread_id},
+            'tasks': [pub_task],
+            'review': {'sha': pub_cand_sha, 'passed': True, 'checks': ['test'], 'reasons': ['符合要求']},
+            'attempts': [{
+                'taskId': 't1', 'threadId': pub_thread_id, 'agentId': 'codex',
+                'input': orig_sha, 'before': orig_sha, 'after': pub_cand_sha,
+                'exitCode': 0, 'exitedAt': pub_now_ms, 'receipt': 'PASSED',
+                'dependencies': {}, 'path': str(pub_cand), 'branch': pub_branch,
+            }],
+        }
+        conn = sqlite3.connect(db_path, timeout=20)
+        try:
+            with conn:
+                conn.execute(
+                    '''INSERT OR REPLACE INTO thread_nodes
+                       (id, session_id, agent_id, agent_name, title, status, progress, execution_spec,
+                        target_files_json, attachments_json, latest_line, log_snapshot, receipt_json,
+                        attempt, max_attempts, rework_reason, worktree_path, created_at, updated_at)
+                       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)''',
+                    (pub_thread_id, small_session['id'], 'codex', 'Codex', '更新说明', 'DONE', 100.0, '更新说明.txt',
+                     json.dumps(['说明.txt']), '[]', '完成', '', json.dumps({'status': 'PASSED'}),
+                     1, 3, None, str(pub_cand), pub_now_ms, pub_now_ms),
+                )
+                conn.execute(
+                    'INSERT OR REPLACE INTO messages (id, session_id, sender_id, sender_name, type, content, attachments_json, plan_payload_json, timestamp) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
+                    (f'msg_{pub_plan_id}', small_session['id'], sup_id, '主控', 'PLAN_PROPOSAL', pub_goal, '[]', json.dumps(pub_plan_payload, ensure_ascii=False), pub_now_ms),
+                )
+                conn.execute(
+                    'INSERT OR REPLACE INTO app_settings (key, value_json, updated_at) VALUES (?, ?, ?)',
+                    (f'orchestration_run:{pub_run_id}', json.dumps(pub_run_doc, ensure_ascii=False), pub_now_ms),
+                )
+        finally:
+            conn.close()
+
+        pub_state = {'mode': 'v1', 'real_shown': None, 'reject_once': False}
+        pub_notice_v1 = [{
+            'taskId': 't1',
+            'files': ['说明.txt'],
+            'reason': '成员「Codex」现在的职位只允许修改 docs/**，不能改这些文件',
+        }]
+        pub_notice_v2 = [{
+            'taskId': 't1',
+            'files': ['说明.txt'],
+            'reason': '成员「Codex」现在的职位已收窄为只读，不能改任何文件',
+        }]
+        pub_reqs = []
+
+        def handle_pub_recoveries(route):
+            resp = route.fetch()
+            data = resp.json()
+            for rec in data.get('recoveries', []):
+                if rec.get('runId') == pub_run_id:
+                    pub_state['real_shown'] = rec.get('shown')
+                    if pub_state['mode'] == 'v1':
+                        rec['positionNotice'] = pub_notice_v1
+                        rec['shown'] = f"{pub_state['real_shown']}-pub1"
+                    elif pub_state['mode'] == 'v2':
+                        rec['positionNotice'] = pub_notice_v2
+                        rec['shown'] = f"{pub_state['real_shown']}-pub2"
+                    else:
+                        rec.pop('positionNotice', None)
+                        rec['shown'] = f"{pub_state['real_shown']}-pub0"
+            route.fulfill(response=resp, json=data)
+
+        def handle_pub_confirm(route):
+            if route.request.method == 'POST':
+                body = json.loads(route.request.post_data or '{}')
+                if body.get('action') == 'publish':
+                    pub_reqs.append(body)
+                    if pub_state['reject_once']:
+                        pub_state['reject_once'] = False
+                        pub_state['mode'] = 'v2'
+                        route.fulfill(status=409, json={'code': 'SHOWN_CHANGED', 'error': '职位限制已更新'})
+                        return
+                    body['shown'] = pub_state['real_shown']
+                    route.continue_(post_data=json.dumps(body))
+                    return
+            route.continue_()
+
+        pub_rec_re = re.compile(f'/api/sessions/{re.escape(small_session["id"])}/recoveries$')
+        pub_confirm_re = re.compile(f'/api/sessions/{re.escape(small_session["id"])}/recoveries/{re.escape(pub_run_id)}$')
+        page.route(pub_rec_re, handle_pub_recoveries)
+        page.route(pub_confirm_re, handle_pub_confirm)
+
+        tab(git).click()
+        tab(small).click()
+        wb_open_btn = page.get_by_role('button', name='写回文件夹', exact=True).first
+        wb_open_btn.wait_for(state='visible')
+        wb_open_btn.click()
+
+        confirm_sec = page.locator('section[aria-label="确认写回"]')
+        expect(confirm_sec).to_be_visible()
+        pub_pos = confirm_sec.get_by_test_id('position-notice')
+        expect(pub_pos).to_be_visible()
+        expect(pub_pos).to_contain_text('职位限制提醒')
+        expect(pub_pos).to_contain_text('说明.txt')
+        assert pub_pos.locator('svg').count() >= 1, 'position-notice must render a shape icon'
+
+        confirm_btn = confirm_sec.get_by_test_id('recovery-confirm-submit')
+        cancel_btn = confirm_sec.get_by_role('button', name='取消', exact=True)
+        expect(confirm_btn).to_be_visible()
+        expect(cancel_btn).to_be_visible()
+        expect(confirm_btn).to_have_attribute('aria-disabled', 'true')
+
+        # Disjoint check: cancel and confirm buttons must not overlap.
+        c_box = cancel_btn.bounding_box()
+        y_box_before = confirm_btn.bounding_box()
+        assert c_box and y_box_before
+        disjoint = (
+            c_box['x'] + c_box['width'] <= y_box_before['x'] + 0.5
+            or y_box_before['x'] + y_box_before['width'] <= c_box['x'] + 0.5
+            or c_box['y'] + c_box['height'] <= y_box_before['y'] + 0.5
+            or y_box_before['y'] + y_box_before['height'] <= c_box['y'] + 0.5
+        )
+        assert disjoint, f'cancel and confirm buttons overlap: cancel={c_box}, confirm={y_box_before}'
+
+        # 6 rapid clicks at the same spot while cooling: must not trigger publish, must show explanation with icon,
+        # and must not shift the confirm button position.
+        cx = y_box_before['x'] + y_box_before['width'] / 2
+        cy = y_box_before['y'] + y_box_before['height'] / 2
+        for _ in range(6):
+            page.mouse.click(cx, cy)
+        pub_not_meant = confirm_sec.get_by_test_id('recovery-not-meant')
+        expect(pub_not_meant).to_be_visible()
+        assert pub_not_meant.locator('svg').count() >= 1, 'recovery-not-meant must render a shape icon'
+        assert len(pub_reqs) == 0, f'cooling/rapid clicks must not submit publish: {pub_reqs}'
+        y_box_after = confirm_btn.bounding_box()
+        assert y_box_after and abs(y_box_after['x'] - y_box_before['x']) <= 0.5 and abs(y_box_after['y'] - y_box_before['y']) <= 0.5, (
+            f'explanation text shifted confirm button: before={y_box_before}, after={y_box_after}'
+        )
+
+        # Light / dark / grayscale screenshots + contrast check (text >= 4.5, icons & borders >= 3.0).
+        CONTRAST_WITH_BORDER = """el => {
+          const parse = c => { const m = c.match(/[\\d.]+/g).map(Number); return [m[0], m[1], m[2], m[3] ?? 1]; };
+          const over = (a, b) => a.slice(0, 3).map((v, i) => v * a[3] + b[i] * (1 - a[3]));
+          const lum = c => { const f = c.map(v => { v /= 255; return v <= .03928 ? v / 12.92 : ((v + .055) / 1.055) ** 2.4; }); return .2126 * f[0] + .7152 * f[1] + .0722 * f[2]; };
+          const bgOf = host => { const chain = []; for (let n = host; n; n = n.parentElement) chain.unshift(parse(getComputedStyle(n).backgroundColor)); return chain.reduce((b, c) => over(c, b), [255, 255, 255]); };
+          const ratioOf = (fg, bg) => { const [hi, lo] = [lum(fg), lum(bg)].sort((a, b) => b - a); return (hi + .05) / (lo + .05); };
+          let minText = 21, minIcon = 21;
+          const badText = [], badIcon = [];
+          const walk = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+          while (walk.nextNode()) {
+            const host = walk.currentNode.parentElement;
+            if (!walk.currentNode.data.trim() || !host.getClientRects().length || host.closest('.sr-only, :disabled')) continue;
+            const style = getComputedStyle(host);
+            if (style.visibility === 'hidden' || style.display === 'none') continue;
+            const back = bgOf(host);
+            const r = ratioOf(over(parse(style.color), back), back);
+            if (r < minText) minText = r;
+            if (r < 4.5) badText.push(walk.currentNode.data.trim().slice(0, 20) + ' ' + r.toFixed(2));
+          }
+          for (const svg of el.querySelectorAll('svg')) {
+            if (!svg.getClientRects().length || svg.closest('.sr-only, :disabled')) continue;
+            const style = getComputedStyle(svg);
+            if (style.visibility === 'hidden' || style.display === 'none') continue;
+            const back = bgOf(svg);
+            const r = ratioOf(over(parse(style.color), back), back);
+            if (r < minIcon) minIcon = r;
+            if (r < 3.0) badIcon.push(r.toFixed(2));
+          }
+          return { minText: Number(minText.toFixed(2)), minIcon: Number(minIcon.toFixed(2)), badText, badIcon };
+        }"""
+        for theme in ('light', 'dark'):
+            page.evaluate("""t => { const d = document.documentElement; d.dataset.theme = t; d.classList.toggle('dark', t === 'dark'); }""", theme)
+            still()
+            cr = confirm_sec.evaluate(CONTRAST_WITH_BORDER)
+            assert not cr['badText'] and not cr['badIcon'], f'cdsig-recovery-confirm {theme}: {cr}'
+            print(f'CDSIGR CONTRAST recovery-confirm {theme}: minText={cr["minText"]} minIcon={cr["minIcon"]}')
+            confirm_sec.screenshot(path=out / f'cdsig-recovery-confirm-{theme}.png')
+        page.evaluate("""() => { const d = document.documentElement; d.dataset.theme = 'light'; d.classList.remove('dark'); d.style.filter = 'grayscale(1)'; }""")
+        still()
+        confirm_sec.screenshot(path=out / 'cdsig-recovery-confirm-gray.png')
+        page.evaluate("() => { document.documentElement.style.filter = ''; }")
+        still()
+
+        # Wait for cooldown to finish (no race with timer), then change notice v1 -> v2 before pressing:
+        # cooldown restarts, says "内容变了", 0 publish requests.
+        wait_press_ready(page, confirm_btn)
+        expect(confirm_btn).not_to_have_attribute('aria-disabled', 'true')
+        guard_v1 = confirm_btn.get_attribute('data-agrees-to')
+        assert guard_v1 and 'pub1' in guard_v1, guard_v1
+        pub_state['mode'] = 'v2'
+        page.get_by_role('button', name='重新核对').first.click()
+        expect(pub_pos).to_contain_text('只读')
+        expect(pub_not_meant).to_contain_text('内容变了')
+        guard_v2 = confirm_btn.get_attribute('data-agrees-to')
+        assert guard_v2 and guard_v2 != guard_v1 and 'pub2' in guard_v2, (guard_v1, guard_v2)
+        expect(confirm_btn).to_have_attribute('aria-disabled', 'true')
+        confirm_btn.click()
+        assert len(pub_reqs) == 0, f'cooling after notice change must not submit: {pub_reqs}'
+
+        # SHOWN_CHANGED rejection: switch back to v1, press once after cooldown -> kernel rejects with SHOWN_CHANGED
+        # and returns v2 -> confirmation stays open and shows v2 (not stale v1) with "内容变了".
+        pub_state['mode'] = 'v1'
+        page.get_by_role('button', name='重新核对').first.click()
+        expect(pub_pos).to_contain_text('docs/**')
+        pub_state['reject_once'] = True
+        press_agrees(page, confirm_btn)
+        expect(pub_pos).to_contain_text('只读')
+        expect(confirm_sec).to_be_visible()
+        expect(pub_not_meant).to_contain_text('内容变了')
+        assert len(pub_reqs) == 1, f'expected 1 rejected publish attempt, got {len(pub_reqs)}'
+
+        # Notice disappears (v2 -> none): confirmation stays open & guarded (guardedEver=true),
+        # PositionNotice disappears, cooldown restarts, says "内容变了".
+        pub_state['mode'] = 'none'
+        page.get_by_role('button', name='重新核对').first.click()
+        expect(pub_pos).to_have_count(0)
+        expect(confirm_sec).to_be_visible()
+        expect(pub_not_meant).to_contain_text('内容变了')
+        guard_none = confirm_btn.get_attribute('data-agrees-to')
+        assert guard_none and 'pub0' in guard_none, guard_none
+
+        # Keyboard walk (Tab from Cancel to confirm button + Enter after cooldown): succeeds in 1 press and real kernel writes to disk.
+        cancel_btn.focus()
+        press_agrees_key(page, confirm_btn, 'Enter')
+        confirm_sec.wait_for(state='detached')
+        assert len(pub_reqs) == 2, f'expected 2 total publish requests (1 rejected + 1 real), got {len(pub_reqs)}'
+        assert (small / '说明.txt').read_bytes() == 'member-writeback-cdsig\n'.encode('utf-8'), (
+            f'unexpected disk content: {(small / "说明.txt").read_bytes()!r}'
+        )
+        page.unroute(pub_rec_re, handle_pub_recoveries)
+        page.unroute(pub_confirm_re, handle_pub_confirm)
+        assert not errors, errors
+        print('PASS: CDSIGR RecoveryPanel publish guard (cooling, rapid-6, disjoint, no-shift, v1->v2 change, SHOWN_CHANGED stays open with new notice, notice-gone stays guarded, keyboard Tab+Enter real write-back to disk)')
         page.close()
     finally:
         proc.stdin.close()

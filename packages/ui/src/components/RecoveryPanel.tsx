@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { DeliveryBoard } from './DeliveryBoard';
 import { ConflictDecide } from './ConflictDecide';
-import { AlertCircle, History, RefreshCw } from 'lucide-react';
+import { AlertCircle, History, RefreshCw, TriangleAlert } from 'lucide-react';
 import type { RecoveryAction, RecoveryPreview, RecoveryTask } from '@agent-office/shared';
 import { ERROR_COPY } from '../api/errors';
 import { recoveryConfirmSignature } from '../localFolder/conflictDecisions.ts';
@@ -136,6 +136,7 @@ export function RecoveryConfirmation({ preview, action, agentId, onCancel, disab
   const entryText = useEntryText();
   const cancel = useRef<HTMLButtonElement>(null);
   const [notTaken, setNotTaken] = useState<NotMeant | null>(null);
+  const [submitting, setSubmitting] = useState(false);
   const publishUnfinished = action === 'publish' ? preview.unfinished : undefined;
   const hasPositionNotice = action === 'publish' && Boolean(preview.positionNotice?.length);
   const [guardedEver, setGuardedEver] = useState(hasPositionNotice);
@@ -156,11 +157,16 @@ export function RecoveryConfirmation({ preview, action, agentId, onCancel, disab
       }),
     [action, preview.runId, preview.revision, preview.expectedSha, agentId, shown, preview.positionNotice, publishUnfinished],
   );
+  const [seenShows, setSeenShows] = useState(shows);
+  if (seenShows !== shows) {
+    setSeenShows(shows);
+    if (guarded) setNotTaken('changed');
+  }
   const onSecondChanged = useCallback(() => {
     setNotTaken('changed');
   }, [setNotTaken]);
   const second = useSecondPress([shows], onSecondChanged);
-  const confirmDisabled = disabled || (action === 'reassign' && (!member || !target));
+  const confirmDisabled = disabled || submitting || (action === 'reassign' && (!member || !target));
   const cooling = useGuardCooling(guarded && !confirmDisabled && action !== 'overwrite' ? guardName : '');
   const showCooling = guarded && cooling && !confirmDisabled;
   // The button that opened this is gone. The focus goes to what changes nothing, never to the yes.
@@ -173,23 +179,40 @@ export function RecoveryConfirmation({ preview, action, agentId, onCancel, disab
   const confirmLabel = actionText(preview, action, true);
   const notDone = action === 'publish' ? (preview.targetKind === 'localFolder' ? '没有写回' : '没有合入') : '没有提交';
   const scene: WhyNotScene = action === 'publish' && preview.targetKind === 'localFolder' ? 'overwrite' : 'allow';
+  const submitGuarded = async () => {
+    setSubmitting(true);
+    setNotTaken(null);
+    try {
+      const outcome = await confirm(preview, action, agentId);
+      if (!outcome) return;
+      if (outcome.ok === true) {
+        onCancel();
+        return;
+      }
+      if (outcome.ok === false && (outcome.code === 'SHOWN_CHANGED' || outcome.code === 'SHOWN_MISSING')) {
+        setNotTaken('changed');
+        return;
+      }
+      onCancel();
+    } finally {
+      setSubmitting(false);
+    }
+  };
   const handleConfirmPress = (waited: boolean): boolean => {
     if (confirmDisabled) return false;
-    const pressed = second.press(shows, shows, hasPositionNotice, waited);
+    const pressed = second.press(shows, shows, false, waited);
     if (!waited || pressed !== 'agree') {
       setNotTaken(pressed === 'asked' ? 'not-all-seen' : 'just-changed');
       return false;
     }
     setNotTaken(null);
-    onCancel();
-    void confirm(preview, action, agentId);
+    void submitGuarded();
     return true;
   };
   return (
     <section
       aria-label={confirmLabel}
-      data-focus-place
-      {...oneClickPerBurst}
+      {...(guarded ? { 'data-focus-place': '', ...oneClickPerBurst } : {})}
       className="rounded-lg bg-ao-subtle p-3 space-y-2"
     >
       <strong className="text-ao-primary">{actionText(preview, action)} · {preview.goal}</strong>
@@ -236,12 +259,13 @@ export function RecoveryConfirmation({ preview, action, agentId, onCancel, disab
       )}
       {action === 'reassign' && member && <Lineup entries={member.routes} />}
       {action === 'dismiss' && <p>{suggestion ? '忽略本次调整建议，原计划与成员分配不变。' : '收起这张卡片，不续做也不合入。成员交回的改动留在候选分支里，之后不能再从这里续做。'}</p>}
-      <div className="flex flex-wrap gap-2 justify-end items-center">
-        <button ref={cancel} type="button" className={button} onClick={onCancel}>取消</button>
+      <div className={guarded ? 'flex flex-wrap gap-2 justify-end items-center' : 'flex flex-wrap gap-2 justify-end'}>
+        <button ref={cancel} type="button" className={button} disabled={submitting} onClick={onCancel}>取消</button>
         {guarded ? (
           <>
             <button
               type="button"
+              data-testid="recovery-confirm-submit"
               className={`${primary} border border-transparent${showCooling ? ` ${GUARD_COOLING_CLASS}` : ''}`}
               disabled={confirmDisabled}
               aria-disabled={confirmDisabled || cooling || undefined}
@@ -251,9 +275,9 @@ export function RecoveryConfirmation({ preview, action, agentId, onCancel, disab
                 (why) => setNotTaken(why),
               )}
             >
-              {confirmLabel}
+              {submitting ? '正在提交…' : confirmLabel}
             </button>
-            <span data-seen-count="" className="w-full flex justify-end text-ao-caption text-ao-muted order-last">
+            <span data-seen-count="" className="w-full flex justify-end text-ao-caption text-ao-secondary order-last">
               <GuardLabel label="" cooling={showCooling} />
             </span>
           </>
@@ -271,11 +295,12 @@ export function RecoveryConfirmation({ preview, action, agentId, onCancel, disab
       {guarded && (
         <div
           data-room={longestWhyNot(notDone, '确认内容', confirmLabel, scene)}
-          className="grid text-ao-caption [&>*]:[grid-area:1/1] before:[grid-area:1/1] before:invisible before:content-[attr(data-room)]"
+          className="grid text-ao-caption [&>*]:[grid-area:1/1] before:[grid-area:1/1] before:invisible before:pl-5 before:content-[attr(data-room)]"
         >
           {notTaken && (
-            <p role="alert" data-testid="recovery-not-meant" className="text-red-700 dark:text-red-300">
-              {whyNot(notTaken, notDone, '确认内容', confirmLabel, scene)}
+            <p role="alert" data-testid="recovery-not-meant" className="flex items-start gap-1.5 text-red-700 dark:text-red-300">
+              <TriangleAlert className="w-3.5 h-3.5 shrink-0 mt-0.5" aria-hidden="true" />
+              <span className="min-w-0 flex-1">{whyNot(notTaken, notDone, '确认内容', confirmLabel, scene)}</span>
             </p>
           )}
         </div>
@@ -292,10 +317,21 @@ export function RecoveryCard({ preview }: { preview: RecoveryPreview }) {
   const pending = useOfficeStore(s => s.recoveryPending);
   const connected = useOfficeStore(s => s.wsStatus === 'connected');
   const [decision, setDecision] = useState<Decision | null>(null);
+  const [publishGuarded, setPublishGuarded] = useState(false);
   const [member, setMember] = useState('');
   const version = useKernelVersion();
   const disabled = loading || !!pending || !connected || version !== 'same';
   const nameOf = useMemberNames();
+  const keepPublishOpen =
+    decision?.action === 'publish' &&
+    decision.preview.runId === preview.runId &&
+    preview.actions.includes('publish') &&
+    (publishGuarded || Boolean(decision.preview.positionNotice?.length) || Boolean(preview.positionNotice?.length));
+  if (keepPublishOpen && !publishGuarded) setPublishGuarded(true);
+  const closeDecision = () => {
+    setDecision(null);
+    setPublishGuarded(false);
+  };
   const counts = Object.entries(statusLabels).flatMap(([status, label]) => {
     const count = tasks.filter(task => task.status === status).length;
     return count > 0 ? [`${count} 项${label}`] : [];
@@ -335,7 +371,7 @@ export function RecoveryCard({ preview }: { preview: RecoveryPreview }) {
           {suggestion.taskId && suggestion.kind === 'exit' && <p>本次可改派：{called(suggestion.taskId)}</p>}
           <p>受影响任务 {suggestion.affected.map(called).join('、') || '待核对'} · 保留成果 {suggestion.preserved.map(called).join('、') || '暂无'}</p>
           {actions.includes('reassign') && suggestion.alternatives.length > 0 && (
-            <select aria-label="选择改派成员" value={member} onChange={event => { setMember(event.target.value); setDecision(null); }}
+            <select aria-label="选择改派成员" value={member} onChange={event => { setMember(event.target.value); closeDecision(); }}
               disabled={disabled} className="mt-2 max-w-full min-h-6 bg-ao-surface border border-ao-hairline rounded-md p-1">
               <option value="">选择改派成员</option>
               {suggestion.alternatives.map(a => <option key={a.id} value={a.id}>{alternativeLabel(a, nameOf(a.id))}{a.routes[0] && ` · ${modelText(a.routes[0])}`}</option>)}
@@ -344,19 +380,19 @@ export function RecoveryCard({ preview }: { preview: RecoveryPreview }) {
           <PositionRefusals heading="被职位挡住，不能接手" reasons={suggestion.refused?.map(r => r.message)} />
         </section>
       )}
-      {pending === preview && decision?.action !== 'overwrite' ? <p role="status">正在提交确认…</p> : decision?.action === 'overwrite' && decision.preview.runId === preview.runId && preview.actions.includes('overwrite') ? (
-        <RecoveryConfirmation preview={preview} action="overwrite" disabled={disabled} onCancel={() => setDecision(null)} />
-      ) : decision?.action === 'publish' && decision.preview.runId === preview.runId && preview.actions.includes('publish') && (Boolean(decision.preview.positionNotice?.length) || Boolean(preview.positionNotice?.length)) ? (
-        <RecoveryConfirmation preview={preview} action="publish" disabled={disabled} onCancel={() => setDecision(null)} />
+      {pending === preview && decision?.action !== 'overwrite' && !keepPublishOpen ? <p role="status">正在提交确认…</p> : decision?.action === 'overwrite' && decision.preview.runId === preview.runId && preview.actions.includes('overwrite') ? (
+        <RecoveryConfirmation preview={preview} action="overwrite" disabled={disabled} onCancel={closeDecision} />
+      ) : keepPublishOpen ? (
+        <RecoveryConfirmation preview={preview} action="publish" disabled={disabled} onCancel={closeDecision} />
       ) : decision?.preview === preview ? (
-        <RecoveryConfirmation {...decision} disabled={disabled} onCancel={() => setDecision(null)} />
+        <RecoveryConfirmation {...decision} disabled={disabled} onCancel={closeDecision} />
       ) : actions.length > 0 ? (
         <div className="flex flex-wrap gap-2">
           {member && actions.includes('resume') && <p className="w-full">请先确认改派，或清空选择后由原成员重试。</p>}
           {actions.map(action => (
             <button key={action} ref={action === 'resume' ? resume : undefined} type="button" className={(action === 'resume' && !preview.continues) || action === 'publish' ? primary : button}
               disabled={disabled || (action === 'resume' && !!member) || (action === 'reassign' && !suggestion?.alternatives.some(a => a.id === member))}
-              onClick={() => setDecision({ preview, action, agentId: action === 'reassign' ? member : undefined })}>
+              onClick={() => { setPublishGuarded(action === 'publish' && Boolean(preview.positionNotice?.length)); setDecision({ preview, action, agentId: action === 'reassign' ? member : undefined }); }}>
               {action === 'resume' && reviewOnly ? '仅重新验收' : actionText(preview, action)}
             </button>
           ))}

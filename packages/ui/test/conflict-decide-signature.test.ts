@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { test } from 'node:test';
+import { createRequire } from 'node:module';
+import { after, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
+import type React from 'react';
 import type { RecoveryPreview } from '@agent-office/shared';
 import {
   applySubmitRejection,
@@ -181,7 +183,7 @@ test('SHOWN_CHANGED 与 SHOWN_MISSING 拒回在 applySubmitRejection 中产出 w
   assert.match(missing.banner?.text ?? '', /没有核对到你看到的内容/);
 });
 
-test('接线守卫：ConflictDecide.tsx 同时把 positionNotice 与 shown 接入 shows/guardName，并在重置时告知用户', () => {
+test('接线守卫：ConflictDecide.tsx 同时把 positionNotice 与 shown 接入 shows/guardName，不拿职位提示冒充没看过，重置时带图标告知用户', () => {
   const src = readFileSync(
     fileURLToPath(new URL('../src/components/ConflictDecide.tsx', import.meta.url)),
     'utf8',
@@ -189,13 +191,20 @@ test('接线守卫：ConflictDecide.tsx 同时把 positionNotice 与 shown 接�
   assert.match(src, /conflictConfirmSignature\(/, 'ConflictDecide 必须使用 conflictConfirmSignature');
   assert.match(src, /shown:\s*preview\.shown\b/, 'ConflictDecide 签名必须纳入 preview.shown');
   assert.match(src, /positionNotice:\s*preview\.positionNotice\b/, 'ConflictDecide 签名必须纳入 preview.positionNotice');
+  assert.match(src, /second\.press\(shows,\s*shows,\s*false,\s*waited\)/, 'ConflictDecide 的 second.press 第三参数必须为 false，不许拿 hasPositionNotice 冒充没看过');
+  assert.doesNotMatch(src, /second\.press\([^)]*hasPositionNotice/, 'ConflictDecide 不得把 hasPositionNotice 传给 second.press');
   assert.match(src, /useSecondPress\(\[shows\],\s*onSecondChanged\)/, 'useSecondPress 必须监听 shows 并在变化时触发 onSecondChanged');
   assert.match(src, /setNotTaken\(['"]changed['"]\)/, '签名变化重置时必须通过 setNotTaken("changed") 告诉用户');
   assert.match(src, /useGuardCooling\([^)]*\bguardName\b/, 'useGuardCooling 必须使用包含职位提示与 shown 的 guardName');
   assert.match(src, /agreesTo\(\s*guardName\b/, 'agreesTo 必须使用同一 guardName');
+  assert.match(
+    src,
+    /data-testid="conflict-not-meant"[^>]*>[\s\S]*?<TriangleAlert\b/,
+    'conflict-not-meant 说明必须带图标，不能只靠颜色区分',
+  );
 });
 
-test('接线守卫：RecoveryPanel.tsx 的合入/写回确认按钮具备冷却、二次确认、完整签名与变化提示', () => {
+test('接线守卫：RecoveryPanel.tsx 的合入/写回确认按钮具备冷却、完整签名、诚实的 third arg、SHOWN_CHANGED 留窗更新与带图标提示', () => {
   const src = readFileSync(
     fileURLToPath(new URL('../src/components/RecoveryPanel.tsx', import.meta.url)),
     'utf8',
@@ -203,11 +212,108 @@ test('接线守卫：RecoveryPanel.tsx 的合入/写回确认按钮具备冷却�
   assert.match(src, /recoveryConfirmSignature\(/, 'RecoveryConfirmation 必须使用 recoveryConfirmSignature');
   assert.match(src, /positionNotice:\s*preview\.positionNotice\b/, 'RecoveryConfirmation 签名必须纳入 preview.positionNotice');
   assert.match(src, /shownFor\(preview,\s*action,\s*agentId\)/, 'RecoveryConfirmation 签名必须纳入提交时携带的 shown');
+  assert.match(src, /second\.press\(shows,\s*shows,\s*false,\s*waited\)/, 'RecoveryConfirmation 的 second.press 第三参数必须为 false，不许拿 hasPositionNotice 冒充没看过');
+  assert.doesNotMatch(src, /second\.press\([^)]*hasPositionNotice/, 'RecoveryConfirmation 不得把 hasPositionNotice 传给 second.press');
   assert.match(src, /useGuardCooling\(/, 'RecoveryConfirmation 必须接入 useGuardCooling');
   assert.match(src, /useSecondPress\(/, 'RecoveryConfirmation 必须接入 useSecondPress');
   assert.match(src, /agreesTo\(/, 'RecoveryConfirmation 必须接入 agreesTo');
   assert.match(src, /setNotTaken\(['"]changed['"]\)/, 'RecoveryConfirmation 签名变化重置时必须告知用户');
   assert.match(src, /whyNot\(notTaken,/, 'RecoveryConfirmation 必须渲染 whyNot 说明');
+  assert.match(
+    src,
+    /data-testid="recovery-not-meant"[^>]*>[\s\S]*?<TriangleAlert\b/,
+    'recovery-not-meant 说明必须带图标，不能只靠颜色区分',
+  );
+  assert.match(
+    src,
+    /keepPublishOpen\s*\?\s*\(\s*<RecoveryConfirmation\s+preview=\{preview\}\s+action="publish"/,
+    'RecoveryCard 在 keepPublishOpen 时必须传入最新 preview，避免 SHOWN_CHANGED 拒回后停在旧提示',
+  );
+  assert.match(
+    src,
+    /outcome\.code === 'SHOWN_CHANGED' \|\| outcome\.code === 'SHOWN_MISSING'/,
+    'RecoveryConfirmation 在 SHOWN_CHANGED/SHOWN_MISSING 拒回时必须保持确认区打开并提示内容变了',
+  );
+});
+
+test('RecoveryConfirmation 渲染：无职位提示时 DOM 与基底 b3ac3d04 逐项相同；有职位提示时启用防误按与固定占位槽', async () => {
+  const root = fileURLToPath(new URL('../', import.meta.url));
+  const uiReq = createRequire(`${root}package.json`);
+  const { createElement } = uiReq('react') as typeof import('react');
+  const { renderToStaticMarkup } = uiReq('react-dom/server') as typeof import('react-dom/server');
+  const { createServer } = (await import(
+    new URL('../node_modules/vite/dist/node/index.js', import.meta.url).href
+  )) as typeof import('vite');
+  const vite = await createServer({
+    root,
+    configFile: false,
+    esbuild: { jsx: 'automatic' },
+    server: { middlewareMode: true, hmr: false, watch: null },
+    optimizeDeps: { noDiscovery: true, include: [] },
+  });
+  after(() => vite.close());
+
+  const { RecoveryConfirmation } = (await vite.ssrLoadModule('/src/components/RecoveryPanel.tsx')) as {
+    RecoveryConfirmation: (props: {
+      preview: RecoveryPreview;
+      action: 'publish';
+      onCancel: () => void;
+      disabled: boolean;
+    }) => React.ReactElement | null;
+  };
+
+  const basePreview: RecoveryPreview = {
+    sessionId: 's1',
+    workspace: '/work/demo',
+    runId: 'run_base',
+    goal: '写回测试',
+    phase: 'REVIEWED',
+    revision: 1,
+    expectedSha: 'a'.repeat(40),
+    reason: '已验收',
+    tasks: [],
+    actions: ['publish', 'end'],
+    targetKind: 'localFolder',
+    shown: 'shown-1',
+  };
+
+  // 1) Without positionNotice: exact baseline DOM (no guard, no data-agrees-to, no data-seen-count, no data-room).
+  const plainHtml = renderToStaticMarkup(
+    createElement(RecoveryConfirmation, {
+      preview: basePreview,
+      action: 'publish',
+      onCancel: () => {},
+      disabled: false,
+    }) as React.ReactElement,
+  );
+  const expectedBaselineHtml =
+    '<section aria-label="确认写回" class="rounded-lg bg-ao-subtle p-3 space-y-2">' +
+    '<strong class="text-ao-primary">写回文件夹 · 写回测试</strong>' +
+    '<div>工作区 <code>/work/demo</code></div>' +
+    `<div>核对基线 · <code>${'a'.repeat(40)}</code></div>` +
+    '<p>把成员改好的内容写进你的文件夹。你也改过的文件不会被覆盖，遇到就停下来告诉你；写回以后可以撤销。</p>' +
+    '<div class="flex flex-wrap gap-2 justify-end">' +
+    '<button type="button" class="ao-btn min-h-6 px-2 rounded-md text-ao-primary disabled:opacity-50 disabled:cursor-not-allowed">取消</button>' +
+    '<button type="button" class="ao-btn-primary min-h-6 px-3 rounded-md disabled:opacity-50 disabled:cursor-not-allowed">确认写回</button>' +
+    '</div></section>';
+  assert.equal(plainHtml, expectedBaselineHtml, '无职位提示时 RecoveryConfirmation 渲染结果必须与基底 b3ac3d04 逐字节一致');
+  assert.doesNotMatch(plainHtml, /data-agrees-to|data-seen-count|data-room|data-focus-place/);
+
+  // 2) With positionNotice: guarded button, cooling cue, focus-place, fixed data-room, and PositionNotice rendered.
+  const guardedHtml = renderToStaticMarkup(
+    createElement(RecoveryConfirmation, {
+      preview: { ...basePreview, positionNotice: [NOTICE_A] },
+      action: 'publish',
+      onCancel: () => {},
+      disabled: false,
+    }) as React.ReactElement,
+  );
+  assert.match(guardedHtml, /data-testid="position-notice"/, '有职位提示时必须渲染 PositionNotice');
+  assert.match(guardedHtml, /data-focus-place=""/, '有职位提示时确认区必须带 data-focus-place');
+  assert.match(guardedHtml, /data-agrees-to="recovery-confirm publish run_base 1/, '有职位提示时确认按钮必须带 agreesTo 签名');
+  assert.match(guardedHtml, /aria-disabled="true"/, '有职位提示时冷却期内按钮必须带 aria-disabled="true"');
+  assert.match(guardedHtml, /data-seen-count=""/, '有职位提示时必须渲染冷却提示槽');
+  assert.match(guardedHtml, /data-room="[^"]*没有写回/, '有职位提示时必须预留固定占位槽防止说明文字挤动按钮');
 });
 
 test('接线守卫：PlanCards.tsx 的 ApproveButton guardName 也包含 folder.shown', () => {
