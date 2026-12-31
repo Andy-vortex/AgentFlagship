@@ -435,3 +435,752 @@ async fn stop_session_read_failure_branch_uses_write_lock_check_consistently() {
         super::super::exit_confirm::clear_for_test(&state);
     }
 }
+
+// ============================================================================
+// ACCSTOP2D independent attack & mutation-coverage tests
+// ============================================================================
+
+/// Q1: Concurrent stress test across multiple sessions — simultaneous `stop_session` (which calls
+/// `stopping::in_memory_work` inside the SQLite `BEGIN IMMEDIATE` write transaction), planning
+/// (`UnderWay::begin`/`over`), and run/runtime registration — using a Barrier + JoinSet completion
+/// signal (no sleeps) to verify no lock-order deadlock or hang.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn acc2d_q1_concurrent_stop_dispatch_planning_no_deadlock() {
+    let (_dir, state) = super::super::exit_confirm::test_state("acc2d-q1-concurrent");
+    let mut sids = Vec::new();
+    for _ in 0..4 {
+        let sid = stop2d_session(&state).await;
+        set_status(&state, &sid, "EXECUTING").await;
+        sids.push(sid);
+    }
+    let barrier = Arc::new(tokio::sync::Barrier::new(sids.len() * 3));
+    let mut set = tokio::task::JoinSet::new();
+
+    for (idx, sid) in sids.iter().cloned().enumerate() {
+        // Task A: repeated stop_session clicks
+        {
+            let st = state.clone();
+            let sid = sid.clone();
+            let b = barrier.clone();
+            set.spawn(async move {
+                b.wait().await;
+                for _ in 0..10 {
+                    let _ = stop_session(&st, &sid).await.unwrap();
+                }
+            });
+        }
+        // Task B: repeated planning UnderWay::begin + DB PLANNING write + over
+        {
+            let st = state.clone();
+            let sid = sid.clone();
+            let b = barrier.clone();
+            set.spawn(async move {
+                b.wait().await;
+                for _ in 0..10 {
+                    let p = super::super::planning::UnderWay::begin(&st, &sid);
+                    set_status(&st, &sid, "PLANNING").await;
+                    p.over().await;
+                }
+            });
+        }
+        // Task C: repeated registry run + runtime insert/remove + DB EXECUTING write
+        {
+            let st = state.clone();
+            let sid = sid.clone();
+            let b = barrier.clone();
+            set.spawn(async move {
+                b.wait().await;
+                for round in 0..10 {
+                    let rid = format!("run-acc2d-q1-{idx}-{round}");
+                    let tid = format!("thr-acc2d-q1-{idx}-{round}");
+                    let rt = Arc::new(Runtime::test_runtime(&tid, &sid));
+                    st.orchestrator.registry().add_runtime(rt.clone());
+                    let _ctl = insert_open_run_for_test(&st, &sid, &rid);
+                    set_status(&st, &sid, "EXECUTING").await;
+                    st.orchestrator.registry().drop_runtime(&rt);
+                    st.orchestrator.registry().remove(&rid);
+                }
+            });
+        }
+    }
+
+    tokio::time::timeout(Duration::from_secs(30), async {
+        while let Some(res) = set.join_next().await {
+            res.expect("concurrent task must not panic");
+        }
+    })
+    .await
+    .expect("concurrent stop + planning + dispatch must not deadlock or hang");
+
+    super::super::exit_confirm::clear_for_test(&state);
+}
+
+/// Q2: `tell_not_started` borrows `Record::Stop` and merges into the same `stop:<sid>.json` file as
+/// a real stop click. When DB is busy:
+/// - a pre-existing uncancelled `PREPARING` run with the intercepted `run_id` is marked `cancelled = true`;
+/// - the real click's `idle: true` still resets `planStatus` to `IDLE` (not suppressed by merging);
+/// - the conversation order puts "已紧急终止..." before "开始之前你点了停止，没有派工。".
+#[tokio::test(flavor = "multi_thread")]
+async fn acc2d_q2_tell_not_started_merges_with_real_stop_and_cancels_preparing_run() {
+    let (data, state) = super::super::exit_confirm::test_state("acc2d-q2-merge");
+    let sid = stop2d_session(&state).await;
+    let sid_db = sid.clone();
+    state
+        .db
+        .call(move |conn| {
+            conn.busy_timeout(Duration::ZERO)?;
+            conn.execute("UPDATE sessions SET plan_status = 'EXECUTING' WHERE id = ?", [&sid_db])?;
+            super::super::runs::save_run(conn, "run-acc2d-q2-auto", &json!({"sessionId": sid_db, "phase": "PREPARING", "threadIds": []}))?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+
+    let _ctl = insert_open_run_for_test(&state, &sid, "run-acc2d-q2-active");
+    let other = crate::db::open_database(&data).unwrap().conn;
+    other.execute_batch("BEGIN IMMEDIATE").unwrap();
+
+    // 1. Real stop click queues `msg_stop_*` with `idle: true`.
+    let h = stop_session(&state, &sid).await.unwrap();
+    assert!(h.stopped && !h.stored);
+
+    // 2. Intercepted auto-start calls `tell_not_started` for `run-acc2d-q2-auto` while DB is still busy.
+    let stored_ns = super::super::stopping::tell_not_started(&state, &sid, "run-acc2d-q2-auto").await;
+    assert!(!stored_ns);
+
+    // Verify both clicks merged in the single stop file with distinct `idle` flags.
+    assert!(super::super::late::has_pending_idle_stop(&data, &sid));
+
+    other.execute_batch("COMMIT").unwrap();
+    let stop_path = super::super::late::file_named(&data, &format!("stop:{sid}"));
+    tokio::time::timeout(Duration::from_secs(15), async {
+        while stop_path.exists() {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("merged stop file must replay");
+
+    assert_eq!(status_of(&state, &sid).await, "IDLE", "real click's idle reset must still take effect");
+    // Wait for `later()` to finish its post-file-removal `interrupt(&state, run_id)` step deterministically.
+    tokio::time::timeout(Duration::from_secs(15), async {
+        loop {
+            let run = state.db.call(|conn| super::super::runs::get_run(conn, "run-acc2d-q2-auto")).await.unwrap().unwrap();
+            if run["phase"] == "INTERRUPTED" {
+                assert_eq!(run["cancelled"], json!(true), "tell_not_started runs=[run_id] must cancel PREPARING run");
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("later() must finish interrupt() on the cancelled PREPARING run");
+
+    let msgs = system_messages(&state, &sid).await;
+    // Reproduces Q2 defect (violates 丁): `tell_not_started` borrows `Record::Stop { runs: [run_id] }`,
+    // which only sets `cancelled = true` (leaving `phase = "PREPARING"`); then `later()` runs
+    // `interrupt(&state, run_id)` -> `runs::recover_where`, which appends an extra `"本轮执行已取消，已保留现场。"`
+    // SYSTEM_EVENT to the conversation!
+    assert_eq!(msgs.len(), 3, "reproduces Q2 extra recovery message: {msgs:?}");
+    assert_eq!(msgs[0]["content"], STOPPED, "real stop message must come first");
+    assert_eq!(msgs[1]["content"], super::super::stopping::NOT_STARTED, "not_started must come second");
+    assert_eq!(msgs[2]["senderName"], "恢复检查");
+    assert_eq!(msgs[2]["content"], "本轮执行已取消，已保留现场。");
+    super::super::exit_confirm::clear_for_test(&state);
+}
+
+/// Q3 (Blocking defect reproduction, violates 丁):
+/// Typing "确认" in chat runs in the background (`spawn_directive` -> `chat::orchestrate` ->
+/// `confirm_plan` -> `approve::approve`). There is NO synchronous HTTP caller waiting for it
+/// (`POST /messages` already returned 201).
+/// When a stop overtakes it before `record_approval` (`approve.rs:216`), `approve::approve` returns
+/// `Err(NOT_STARTED)`, `spawn_directive` only broadcasts a transient WS `ERROR`, and:
+/// - conversation DB has 0 `SYSTEM_EVENT` messages;
+/// - the pending plan card has NO `notBegun` field;
+/// - 0 `MESSAGE_ADDED` events are emitted.
+/// After refresh, the user sees NOTHING anywhere explaining why their typed confirmation did not start.
+#[tokio::test(flavor = "multi_thread")]
+async fn acc2d_q3_typed_confirm_plan_overtaken_before_record_leaves_zero_notice_anywhere() {
+    let (_dir, state) = super::super::exit_confirm::test_state("acc2d-q3-typed-confirm");
+    state.cli_store.write().unwrap().push(json!({
+        "id": "claude",
+        "displayName": "Claude",
+        "installed": true,
+        "executablePath": "claude",
+        "kind": "cli",
+        "availableModels": ["claude-sonnet-4-5"]
+    }));
+    let repo_root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap().parent().unwrap().to_string_lossy().into_owned();
+    let ws = repo_root.clone();
+    let sid = state
+        .db
+        .call(move |conn| {
+            let session = crate::repo::create_session(
+                conn,
+                crate::repo::NewSession {
+                    title: Some("stop2d-typed-confirm".into()),
+                    workspace_path: Some(ws.clone()),
+                    supervisor_agent_id: None,
+                    require_plan_approval: None,
+                },
+                &ws,
+                "claude",
+            )?;
+            Ok(session["id"].as_str().unwrap().to_string())
+        })
+        .await
+        .unwrap();
+
+    // Seed a pending plan card with one executable task.
+    let sid_db = sid.clone();
+    let card_id = state
+        .db
+        .call(move |conn| {
+            let origin = super::super::store::add_message(conn, &sid_db, ("user", "指挥官"), "USER_TEXT", "实现功能")?;
+            let card = super::super::store::add_message(conn, &sid_db, ("claude", "Claude"), "PLAN_APPROVAL_CARD", "# 方案")?;
+            let plan = json!({
+                "planId": "plan-acc2d-typed",
+                "status": "PENDING",
+                "originMessageId": origin["id"],
+                "originalGoal": "实现功能",
+                "attachmentIds": [],
+                "planMarkdown": "# 方案",
+                "proposedTasks": [{"id": "t1", "agentId": "claude", "title": "task 1", "executionSpec": "do work"}],
+                "revisionCount": 0,
+                "feedbackHistory": []
+            });
+            let patch = super::super::store::MessagePatch { plan_payload: Some(plan), ..Default::default() };
+            super::super::store::update_message(conn, card["id"].as_str().unwrap(), patch)?;
+            super::super::store::set_status(conn, &sid_db, "AWAITING_PLAN_APPROVAL", None)?;
+            Ok(card["id"].as_str().unwrap().to_string())
+        })
+        .await
+        .unwrap();
+
+    // Compute the valid `shown` digest for this card so `shown::check_plan` passes and reaches `approve.rs:216`.
+    let card_view = super::super::shown::plan_card(&state, &sid, "plan-acc2d-typed", Some(&card_id), &Value::Null).await.unwrap();
+    let shown = card_view["digest"].as_str().unwrap().to_string();
+
+    // Simulate `spawn_directive`: capture `Asked::now`, then stop arrives before `approve` finishes.
+    let asked = super::super::stopping::Asked::now(&state, &sid);
+    let h = stop_session(&state, &sid).await.unwrap();
+    assert!(!h.stopped && h.stored);
+
+    let mut events = state.hub.tap_for_test();
+    let req = super::super::plans::UserRequest { content: "确认方案".into(), shown: Some(shown), ..Default::default() };
+    let res =
+        super::super::stopping::on_behalf(asked, super::super::chat::orchestrate(&state, &sid, req, Vec::new(), "msg-user-confirm")).await;
+
+    // Reproduces the 丁 gap: overtaken at `approve.rs:216`, zero persisted notice anywhere.
+    assert_eq!(res, Err(super::super::stopping::NOT_STARTED.to_string()));
+    assert!(system_messages(&state, &sid).await.is_empty(), "conversation has 0 SYSTEM_EVENT");
+    assert!(!drain(&mut events).iter().any(|e| e["type"] == "MESSAGE_ADDED"), "0 MESSAGE_ADDED emitted");
+    let cid = card_id.clone();
+    let card_after = state.db.call(move |conn| crate::repo::get_message(conn, &cid)).await.unwrap().unwrap();
+    assert_eq!(card_after["planPayload"]["status"], json!("PENDING"));
+    assert!(card_after["planPayload"].get(super::super::take_back::NOT_BEGUN).is_none(), "card has no notBegun");
+    super::super::exit_confirm::clear_for_test(&state);
+}
+
+/// Q4: Real-path check for MCP subprocess window — main kernel cannot see subprocess memory,
+/// relies on DB `PREPARING` run written at `dispatch.rs:229` before `EXECUTING` at `dispatch.rs:338`.
+/// (a) Replay before subprocess writes `PREPARING` only clears old stale status; subprocess then writes
+///     `PREPARING` + `EXECUTING` and survives.
+/// (b) Replay after subprocess writes `PREPARING` + `EXECUTING` sees `works_on == true` and preserves `EXECUTING`.
+#[tokio::test(flavor = "multi_thread")]
+async fn acc2d_q4_mcp_subprocess_window_before_and_after_preparing_write() {
+    // (a) Replay happens before subprocess writes PREPARING (so subprocess has not set EXECUTING yet).
+    {
+        let (_data, state) = super::super::exit_confirm::test_state("acc2d-q4-mcp-before");
+        let sid = stop2d_session(&state).await;
+        set_status(&state, &sid, "EXECUTING").await;
+        let rec = super::super::late::Record::Stop {
+            session_id: sid.clone(),
+            clicks: vec![super::super::late::Click::silent_idle(&sid, crate::util::now_ms())],
+            runs: vec![],
+        };
+        let st = state.clone();
+        let _ = state.db.call(move |conn| super::super::late::put_live(conn, &rec, &st)).await.unwrap();
+        assert_eq!(status_of(&state, &sid).await, "IDLE");
+
+        // Subprocess then persists PREPARING and sets EXECUTING (dispatch.rs:229 -> 338).
+        let sid_db = sid.clone();
+        state
+            .db
+            .call(move |conn| {
+                super::super::runs::save_run(conn, "run-mcp-sub-1", &json!({"sessionId": sid_db, "phase": "PREPARING", "threadIds": []}))?;
+                super::super::store::set_status(conn, &sid_db, "EXECUTING", Some(0.0))?;
+                Ok(())
+            })
+            .await
+            .unwrap();
+        assert_eq!(status_of(&state, &sid).await, "EXECUTING");
+        super::super::exit_confirm::clear_for_test(&state);
+    }
+
+    // (b) Subprocess wrote PREPARING + EXECUTING before replay runs (main kernel memory is empty).
+    {
+        let (data, state) = super::super::exit_confirm::test_state("acc2d-q4-mcp-after");
+        let sid = stop2d_session(&state).await;
+        let sid_db = sid.clone();
+        state
+            .db
+            .call(move |conn| {
+                conn.busy_timeout(Duration::ZERO)?;
+                conn.execute("UPDATE sessions SET plan_status = 'PLANNING' WHERE id = ?", [&sid_db])?;
+                Ok(())
+            })
+            .await
+            .unwrap();
+        let other = crate::db::open_database(&data).unwrap().conn;
+        other.execute_batch("BEGIN IMMEDIATE").unwrap();
+        let h = stop_session(&state, &sid).await.unwrap();
+        assert!(!h.stopped && !h.stored);
+
+        // Subprocess commits PREPARING + EXECUTING before replay gets the write lock.
+        super::super::runs::save_run(&other, "run-mcp-sub-2", &json!({"sessionId": sid, "phase": "PREPARING", "threadIds": []})).unwrap();
+        other.execute("UPDATE sessions SET plan_status = 'EXECUTING' WHERE id = ?", [&sid]).unwrap();
+        other.execute_batch("COMMIT").unwrap();
+
+        let stop_path = super::super::late::file_named(&data, &format!("stop:{sid}"));
+        tokio::time::timeout(Duration::from_secs(15), async {
+            while stop_path.exists() {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("replay must finish");
+        assert_eq!(status_of(&state, &sid).await, "EXECUTING", "MCP PREPARING run must protect EXECUTING");
+        super::super::exit_confirm::clear_for_test(&state);
+    }
+}
+
+/// Q5: Non-silent stop click (with "已紧急终止..." message) stored late while DB is busy:
+/// (a) User immediately sends a new message & starts planning -> replay keeps `PLANNING` and inserts
+///     "已紧急终止..." ordered BEFORE the new user message.
+/// (b) Unattended "start now" starts planning WITHOUT a new `USER_TEXT` -> `write_with` checks
+///     `in_memory_work` and keeps `PLANNING`.
+#[tokio::test(flavor = "multi_thread")]
+async fn acc2d_q5_non_silent_stop_late_replay_preserves_new_planning_and_order() {
+    // (a) New user message + planning
+    {
+        let (data, state) = super::super::exit_confirm::test_state("acc2d-q5-new-msg");
+        let sid = stop2d_session(&state).await;
+        let sid_db = sid.clone();
+        state
+            .db
+            .call(move |conn| {
+                conn.busy_timeout(Duration::ZERO)?;
+                conn.execute("UPDATE sessions SET plan_status = 'EXECUTING' WHERE id = ?", [&sid_db])?;
+                Ok(())
+            })
+            .await
+            .unwrap();
+        let _ctl = insert_open_run_for_test(&state, &sid, "run-acc2d-q5-a");
+        let other = crate::db::open_database(&data).unwrap().conn;
+        other.execute_batch("BEGIN IMMEDIATE").unwrap();
+
+        let h = stop_session(&state, &sid).await.unwrap();
+        assert!(h.stopped && !h.stored);
+
+        // User sends a new message and begins planning before DB unlocks.
+        let planning = super::super::planning::UnderWay::begin(&state, &sid);
+        let newer_ts = crate::util::now_ms() + 1000;
+        other
+            .execute(
+                "INSERT INTO messages (id, session_id, sender_id, sender_name, type, content, timestamp) VALUES ('msg_q5_new', ?1, 'user', '指挥官', 'USER_TEXT', '新需求', ?2)",
+                rusqlite::params![&sid, newer_ts],
+            )
+            .unwrap();
+        other.execute("UPDATE sessions SET plan_status = 'PLANNING' WHERE id = ?", [&sid]).unwrap();
+        other.execute_batch("COMMIT").unwrap();
+
+        let stop_path = super::super::late::file_named(&data, &format!("stop:{sid}"));
+        tokio::time::timeout(Duration::from_secs(15), async {
+            while stop_path.exists() {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("non-silent stop must replay");
+
+        assert_eq!(status_of(&state, &sid).await, "PLANNING", "new planning must not be wiped to IDLE");
+        let sid_m = sid.clone();
+        let all = state.db.call(move |conn| crate::repo::list_messages(conn, &sid_m)).await.unwrap();
+        assert_eq!(all.len(), 2, "{all:?}");
+        assert_eq!(all[0]["content"], STOPPED, "stop message must appear before the new user message");
+        assert_eq!(all[1]["content"], "新需求");
+        set_status(&state, &sid, "AWAITING_PLAN_APPROVAL").await;
+        planning.over().await;
+        super::super::exit_confirm::clear_for_test(&state);
+    }
+
+    // (b) Unattended planning (no new USER_TEXT) after non-silent stop queued
+    {
+        let (data, state) = super::super::exit_confirm::test_state("acc2d-q5-unattended");
+        let sid = stop2d_session(&state).await;
+        let sid_db = sid.clone();
+        state
+            .db
+            .call(move |conn| {
+                conn.busy_timeout(Duration::ZERO)?;
+                conn.execute("UPDATE sessions SET plan_status = 'EXECUTING' WHERE id = ?", [&sid_db])?;
+                Ok(())
+            })
+            .await
+            .unwrap();
+        let _ctl = insert_open_run_for_test(&state, &sid, "run-acc2d-q5-b");
+        let other = crate::db::open_database(&data).unwrap().conn;
+        other.execute_batch("BEGIN IMMEDIATE").unwrap();
+
+        let h = stop_session(&state, &sid).await.unwrap();
+        assert!(h.stopped && !h.stored);
+
+        let planning = super::super::planning::UnderWay::begin(&state, &sid);
+        other.execute("UPDATE sessions SET plan_status = 'PLANNING' WHERE id = ?", [&sid]).unwrap();
+        other.execute_batch("COMMIT").unwrap();
+
+        let stop_path = super::super::late::file_named(&data, &format!("stop:{sid}"));
+        tokio::time::timeout(Duration::from_secs(15), async {
+            while stop_path.exists() {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("non-silent stop must replay");
+
+        assert_eq!(status_of(&state, &sid).await, "PLANNING", "write_with must check in_memory_work on non-silent click");
+        assert_eq!(system_messages(&state, &sid).await.len(), 1);
+        set_status(&state, &sid, "AWAITING_PLAN_APPROVAL").await;
+        planning.over().await;
+        super::super::exit_confirm::clear_for_test(&state);
+    }
+}
+
+/// Q6: When a pending `Record::Stop` is stored first by `in_order` (while storing a `Record::Plan`),
+/// `tell_stop` emits `MESSAGE_ADDED` once; when the stop's own `later()` retries afterwards it sees
+/// `Check::Stored` (`done.new == false`) and emits 0 duplicate events.
+#[tokio::test(flavor = "multi_thread")]
+async fn acc2d_q6_in_order_plan_emits_stop_once_and_later_emits_zero() {
+    let (data, state) = super::super::exit_confirm::test_state("acc2d-q6-inorder");
+    let sid = stop2d_session(&state).await;
+    let sid_db = sid.clone();
+    state
+        .db
+        .call(move |conn| {
+            conn.busy_timeout(Duration::ZERO)?;
+            conn.execute("UPDATE sessions SET plan_status = 'PLANNING' WHERE id = ?", [&sid_db])?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    let (_pid, _rx) = state.orchestrator.start_planner(&sid);
+    let mut events = state.hub.tap_for_test();
+    let other = crate::db::open_database(&data).unwrap().conn;
+    other.execute_batch("BEGIN IMMEDIATE").unwrap();
+
+    let h = stop_session(&state, &sid).await.unwrap();
+    assert!(h.stopped && !h.stored);
+
+    // Unlock DB and immediately store a `Record::Plan` via `late::store` so `in_order` stores the stop first.
+    other.execute_batch("COMMIT").unwrap();
+    let payload = json!({
+        "planId": "plan-acc2d-q6",
+        "status": "PENDING",
+        "planMarkdown": "# plan",
+        "proposedTasks": [],
+        "revisionCount": 0,
+        "feedbackHistory": []
+    });
+    let plan_rec = super::super::late::plan(&sid, ("claude", "Claude"), None, "msg_plan_q6", &payload, None);
+    let _ = super::super::late::store(&state, plan_rec, |tx, rec| super::super::late::put(tx, rec)).await.unwrap();
+
+    let stop_path = super::super::late::file_named(&data, &format!("stop:{sid}"));
+    tokio::time::timeout(Duration::from_secs(15), async {
+        while stop_path.exists() {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("stop file must be cleaned up by later()");
+
+    let evs = drain(&mut events);
+    let stop_added: Vec<&Value> = evs.iter().filter(|e| e["type"] == "MESSAGE_ADDED" && e["message"]["content"] == STOPPED).collect();
+    assert_eq!(stop_added.len(), 1, "stop message must be emitted exactly once across in_order + later: {evs:?}");
+    super::super::exit_confirm::clear_for_test(&state);
+}
+
+/// Q8: Under `PRAGMA journal_mode = DELETE` + external `BEGIN EXCLUSIVE` (read failure),
+/// clicking stop 5 times queues once (`stored: false`), short-circuits clicks 2..=5 via
+/// `has_pending_idle_stop` (`stored: true`), and upon unlock resets stale `EXECUTING` to `IDLE`
+/// with 0 messages, 1 `SESSION_UPDATED`, and removes the pending stop file.
+#[tokio::test(flavor = "multi_thread")]
+async fn acc2d_q8_read_failure_five_clicks_settles_cleanly() {
+    let (data, state) = super::super::exit_confirm::test_state("acc2d-q8-5clicks");
+    let sid = stop2d_session(&state).await;
+    let sid_db = sid.clone();
+    state
+        .db
+        .call(move |conn| {
+            conn.busy_timeout(Duration::ZERO)?;
+            conn.execute_batch("PRAGMA journal_mode = DELETE;")?;
+            conn.execute("UPDATE sessions SET plan_status = 'EXECUTING' WHERE id = ?", [&sid_db])?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    let mut events = state.hub.tap_for_test();
+    let other = rusqlite::Connection::open(data.join("history.db")).unwrap();
+    other.busy_timeout(Duration::ZERO).unwrap();
+    other.execute_batch("BEGIN EXCLUSIVE").unwrap();
+
+    let h1 = stop_session(&state, &sid).await.unwrap();
+    assert!(!h1.stopped && !h1.stored, "first click queues: {h1:?}");
+    for i in 2..=5 {
+        let hi = stop_session(&state, &sid).await.unwrap();
+        assert!(!hi.stopped && hi.stored, "click {i} short-circuits: {hi:?}");
+    }
+
+    other.execute_batch("COMMIT").unwrap();
+    drop(other);
+
+    let stop_path = super::super::late::file_named(&data, &format!("stop:{sid}"));
+    tokio::time::timeout(Duration::from_secs(15), async {
+        while stop_path.exists() {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("pending stop file must be removed after unlock");
+
+    assert_eq!(status_of(&state, &sid).await, "IDLE");
+    assert!(system_messages(&state, &sid).await.is_empty());
+    let evs = drain(&mut events);
+    assert_eq!(evs.iter().filter(|e| e["type"] == "SESSION_UPDATED").count(), 1, "{evs:?}");
+    assert_eq!(evs.iter().filter(|e| e["type"] == "MESSAGE_ADDED").count(), 0, "{evs:?}");
+    super::super::exit_confirm::clear_for_test(&state);
+}
+
+/// Q9: Additional positive paths matching baseline 2c794184:
+/// (1) Real stop while DB is busy -> returns `stored: false`, after unlock emits
+///     `["MESSAGE_ADDED", "SESSION_UPDATED", "AGENTS_UPDATED"]` with `STOPPED` content.
+/// (2) After a stop, a fresh approval (`Asked::now` after the stop) is NOT overtaken by the earlier stop.
+#[tokio::test(flavor = "multi_thread")]
+async fn acc2d_q9_additional_positive_paths_match_baseline() {
+    // (1) Real stop while DB busy -> exact post-unlock event sequence
+    {
+        let (data, state) = super::super::exit_confirm::test_state("acc2d-q9-busy-real");
+        let sid = stop2d_session(&state).await;
+        let sid_db = sid.clone();
+        state
+            .db
+            .call(move |conn| {
+                conn.busy_timeout(Duration::ZERO)?;
+                conn.execute("UPDATE sessions SET plan_status = 'EXECUTING' WHERE id = ?", [&sid_db])?;
+                Ok(())
+            })
+            .await
+            .unwrap();
+        let _ctl = insert_open_run_for_test(&state, &sid, "run-acc2d-q9-busy");
+        let mut events = state.hub.tap_for_test();
+        let other = crate::db::open_database(&data).unwrap().conn;
+        other.execute_batch("BEGIN IMMEDIATE").unwrap();
+
+        let h = stop_session(&state, &sid).await.unwrap();
+        assert!(h.stopped && !h.stored);
+        assert!(drain(&mut events).is_empty(), "control::stop_session emits nothing before DB write");
+
+        other.execute_batch("COMMIT").unwrap();
+        let mut seq = Vec::new();
+        tokio::time::timeout(Duration::from_secs(15), async {
+            while let Some(ev) = events.recv().await {
+                let kind = ev["type"].as_str().unwrap_or_default().to_string();
+                seq.push(kind.clone());
+                if kind == "AGENTS_UPDATED" {
+                    break;
+                }
+            }
+        })
+        .await
+        .expect("replayed stop must emit full event sequence");
+
+        assert_eq!(seq, vec!["MESSAGE_ADDED", "SESSION_UPDATED", "AGENTS_UPDATED"]);
+        let msgs = system_messages(&state, &sid).await;
+        assert_eq!(msgs.len(), 1);
+        assert_eq!(msgs[0]["content"], STOPPED);
+        assert_eq!(status_of(&state, &sid).await, "IDLE");
+        super::super::exit_confirm::clear_for_test(&state);
+    }
+
+    // (2) Stop followed immediately by a fresh approval request (epoch after stop is NOT overtaken)
+    {
+        let (_data, state) = super::super::exit_confirm::test_state("acc2d-q9-stop-then-approve");
+        let sid = stop2d_session(&state).await;
+        let _ctl = insert_open_run_for_test(&state, &sid, "run-acc2d-q9-old");
+        let h = stop_session(&state, &sid).await.unwrap();
+        assert!(h.stopped && h.stored);
+
+        // Fresh Asked after the stop is not overtaken.
+        let fresh = super::super::stopping::Asked::now(&state, &sid);
+        let overtaken = super::super::stopping::on_behalf(fresh, async { super::super::stopping::overtaken(&state) }).await;
+        assert!(!overtaken, "fresh approval after stop must not be overtaken");
+        super::super::exit_confirm::clear_for_test(&state);
+    }
+}
+
+/// Mutation coverage: `in_memory_work` checks worker, checks run, AND excludes runs stopped by this click;
+/// `carry` and `in_order` pass live state; `tell_not_started` cancels PREPARING runs.
+#[tokio::test(flavor = "multi_thread")]
+async fn acc2d_mut_in_memory_work_and_live_wiring_guards() {
+    // 1. Active worker in memory (no planner, no run, no DB run) prevents silent reset.
+    {
+        let (_data, state) = super::super::exit_confirm::test_state("acc2d-mut-worker");
+        let sid = stop2d_session(&state).await;
+        set_status(&state, &sid, "EXECUTING").await;
+        let rt = Arc::new(Runtime::test_runtime("thr-mut-w", &sid));
+        state.orchestrator.registry().add_runtime(rt.clone());
+        let rec = super::super::late::Record::Stop {
+            session_id: sid.clone(),
+            clicks: vec![super::super::late::Click::silent_idle(&sid, crate::util::now_ms())],
+            runs: vec![],
+        };
+        let st = state.clone();
+        let _ = state.db.call(move |conn| super::super::late::put_live(conn, &rec, &st)).await.unwrap();
+        assert_eq!(status_of(&state, &sid).await, "EXECUTING", "active worker must block idle reset");
+        state.orchestrator.registry().drop_runtime(&rt);
+        super::super::exit_confirm::clear_for_test(&state);
+    }
+
+    // 2. Active run in memory (no planner, no worker, no DB run) prevents silent reset.
+    {
+        let (_data, state) = super::super::exit_confirm::test_state("acc2d-mut-run");
+        let sid = stop2d_session(&state).await;
+        set_status(&state, &sid, "EXECUTING").await;
+        let _ctl = insert_open_run_for_test(&state, &sid, "run-mut-live");
+        let rec = super::super::late::Record::Stop {
+            session_id: sid.clone(),
+            clicks: vec![super::super::late::Click::silent_idle(&sid, crate::util::now_ms())],
+            runs: vec![],
+        };
+        let st = state.clone();
+        let _ = state.db.call(move |conn| super::super::late::put_live(conn, &rec, &st)).await.unwrap();
+        assert_eq!(status_of(&state, &sid).await, "EXECUTING", "active run must block idle reset");
+        state.orchestrator.registry().remove("run-mut-live");
+        super::super::exit_confirm::clear_for_test(&state);
+    }
+
+    // 3. A run that is in `stopped` (e.g. Phase::Recording{wanted:true} claimed by this click) MUST be
+    //    excluded by `in_memory_work` so the click still resets `EXECUTING` to `IDLE`.
+    {
+        let (_data, state) = super::super::exit_confirm::test_state("acc2d-mut-self-stopped");
+        let sid = stop2d_session(&state).await;
+        set_status(&state, &sid, "EXECUTING").await;
+        let ctl = insert_open_run_for_test(&state, &sid, "run-mut-recording");
+        let _rec_guard = ctl.stops.begin_recording().unwrap();
+        assert_eq!(ctl.stops.stop(), super::super::stopping::Phase::Recording { wanted: true });
+        assert!(!ctl.stops.stopped(), "Recording{{wanted:true}} is not Phase::Stopped yet");
+        let said = super::super::store::text_message(&sid, ("system", "系统"), "SYSTEM_EVENT", STOPPED);
+        let mut msg = crate::repo::message_value(said);
+        msg["id"] = json!("msg_stop_mut_rec");
+        let rec = super::super::late::Record::Stop {
+            session_id: sid.clone(),
+            clicks: vec![super::super::late::Click { message: msg, idle: true }],
+            runs: vec!["run-mut-recording".into()],
+        };
+        let st = state.clone();
+        let _ = state.db.call(move |conn| super::super::late::put_live(conn, &rec, &st)).await.unwrap();
+        assert_eq!(status_of(&state, &sid).await, "IDLE", "self-stopped Recording run must not block IDLE reset");
+        drop(_rec_guard);
+        state.orchestrator.registry().remove("run-mut-recording");
+        super::super::exit_confirm::clear_for_test(&state);
+    }
+
+    // 4. `carry` (direct DB write via `late::stop`) passes `live`: active `is_planning` survives.
+    {
+        let (_data, state) = super::super::exit_confirm::test_state("acc2d-mut-carry-live");
+        let sid = stop2d_session(&state).await;
+        let planning = super::super::planning::UnderWay::begin(&state, &sid);
+        set_status(&state, &sid, "PLANNING").await;
+        let stored =
+            super::super::late::stop(&state, &sid, vec![super::super::late::Click::silent_idle(&sid, crate::util::now_ms())], vec![]).await;
+        assert!(stored);
+        assert_eq!(status_of(&state, &sid).await, "PLANNING", "carry must pass live to preserve PLANNING");
+        set_status(&state, &sid, "AWAITING_PLAN_APPROVAL").await;
+        planning.over().await;
+        super::super::exit_confirm::clear_for_test(&state);
+    }
+
+    // 5. `in_order` (storing a `Record::Plan` while a silent stop file sits on disk) passes `live`:
+    //    if `in_order` dropped `live`, it would wipe active `PLANNING` before `job` runs.
+    {
+        let (data, state) = super::super::exit_confirm::test_state("acc2d-mut-inorder-live");
+        let sid = stop2d_session(&state).await;
+        let planning = super::super::planning::UnderWay::begin(&state, &sid);
+        set_status(&state, &sid, "PLANNING").await;
+        let rec = super::super::late::Record::Stop {
+            session_id: sid.clone(),
+            clicks: vec![super::super::late::Click::silent_idle(&sid, crate::util::now_ms())],
+            runs: vec![],
+        };
+        let path = super::super::late::file_named(&data, &format!("stop:{sid}"));
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, serde_json::to_vec(&rec).unwrap()).unwrap();
+
+        let payload = json!({
+            "planId": "plan-mut-inorder",
+            "status": "PENDING",
+            "planMarkdown": "# p",
+            "proposedTasks": [],
+            "revisionCount": 0,
+            "feedbackHistory": []
+        });
+        let plan_rec = super::super::late::plan(&sid, ("claude", "Claude"), None, "msg_plan_mut_io", &payload, None);
+        let sid_check = sid.clone();
+        let status_seen_in_job = super::super::late::store(&state, plan_rec, move |tx, _rec| {
+            Ok(crate::repo::get_session(tx, &sid_check)?.unwrap()["planStatus"].as_str().unwrap().to_string())
+        })
+        .await
+        .unwrap();
+        assert_eq!(status_seen_in_job, "PLANNING", "in_order must pass live so stop does not wipe PLANNING before job");
+        set_status(&state, &sid, "AWAITING_PLAN_APPROVAL").await;
+        planning.over().await;
+        super::super::exit_confirm::clear_for_test(&state);
+    }
+
+    // 6. Direct `tell_not_started` cancels an uncancelled PREPARING run in DB.
+    {
+        let (_data, state) = super::super::exit_confirm::test_state("acc2d-mut-ns-runs");
+        let sid = stop2d_session(&state).await;
+        let sid_db = sid.clone();
+        state
+            .db
+            .call(move |conn| {
+                super::super::runs::save_run(
+                    conn,
+                    "run-mut-ns-prep",
+                    &json!({"sessionId": sid_db, "phase": "PREPARING", "threadIds": []}),
+                )?;
+                Ok(())
+            })
+            .await
+            .unwrap();
+        assert!(super::super::stopping::tell_not_started(&state, &sid, "run-mut-ns-prep").await);
+        let run = state.db.call(|conn| super::super::runs::get_run(conn, "run-mut-ns-prep")).await.unwrap().unwrap();
+        assert_eq!(run["cancelled"], json!(true), "tell_not_started must pass runs=[run_id] to cancel PREPARING run");
+        super::super::exit_confirm::clear_for_test(&state);
+    }
+
+    // 7. No-op `carry` (already IDLE, silent click) emits 0 SESSION_UPDATED.
+    {
+        let (_data, state) = super::super::exit_confirm::test_state("acc2d-mut-noop-carry");
+        let sid = stop2d_session(&state).await;
+        assert_eq!(status_of(&state, &sid).await, "IDLE");
+        let mut events = state.hub.tap_for_test();
+        assert!(
+            super::super::late::stop(&state, &sid, vec![super::super::late::Click::silent_idle(&sid, crate::util::now_ms())], vec![],)
+                .await
+        );
+        assert!(drain(&mut events).is_empty(), "no-op carry must emit 0 events");
+        super::super::exit_confirm::clear_for_test(&state);
+    }
+}
