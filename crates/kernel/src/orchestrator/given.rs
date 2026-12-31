@@ -22,10 +22,16 @@ pub fn check(state: &AppState, conn: &Connection, supervisor: &str, member: &str
     }
     let agents = state.agents_in(conn, None)?;
     supervise::found(&org, &agents, &[supervisor, member])?;
-    let (lead, member) = (supervise::member(&agents, supervisor), supervise::member(&agents, member));
-    let refused = org.refused_assignments(&[(task, member, way)], lead);
-    let Some((id, refusal)) = refused.first() else { return Ok(()) };
-    let refusal_told = refusal.for_task(id, &supervise::name_of(&agents, member));
-    let why = format!("没有派工：{}", refusal_told["message"].as_str().unwrap_or_default());
-    Err(ApiError::conflict(why, Some(refusal.code.as_str())).with("refusals", vec![refusal_told]))
+    let (lead, resolved) = (supervise::member(&agents, supervisor), supervise::member(&agents, member));
+    let refused = org.refused_assignments(&[(task, resolved, way)], lead);
+    if let Some((id, refusal)) = refused.first() {
+        let refusal_told = refusal.for_task(id, &supervise::name_of(&agents, resolved));
+        let why = format!("没有派工：{}", refusal_told["message"].as_str().unwrap_or_default());
+        return Err(ApiError::conflict(why, Some(refusal.code.as_str())).with("refusals", vec![refusal_told]));
+    }
+    if crate::orchestrator::planner::find_agent(&agents, member).is_none() {
+        let why = format!("没有派工：成员“{member}”已不在当前团队中。");
+        return Err(ApiError::conflict(why, Some("MEMBER_UNAVAILABLE")));
+    }
+    Ok(())
 }
