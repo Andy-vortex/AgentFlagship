@@ -103,8 +103,12 @@ async fn acc_r5_q10_probe_blocks_supervisor_cli_and_blocking_pool_saturation() {
     assert_eq!(done_count.load(Ordering::SeqCst), 0, "Q10: none of the 8 hold_direct_cli waiters may complete while probe is held");
     drop(probe);
 
-    for h in handles {
-        let guard = h.await.unwrap().expect("Q10: waiter must acquire DirectCliGuard after probe drops");
+    for (idx, h) in handles.into_iter().enumerate() {
+        let guard = tokio::time::timeout(Duration::from_secs(10), h)
+            .await
+            .unwrap_or_else(|_| panic!("Q10-B: waiter #{idx} did not unblock within 10s after probe drop"))
+            .unwrap()
+            .expect("Q10: waiter must acquire DirectCliGuard after probe drops");
         assert!(guard.is_some(), "Q10: waiter must acquire DirectCliGuard after probe drops");
         drop(guard);
     }
@@ -113,44 +117,70 @@ async fn acc_r5_q10_probe_blocks_supervisor_cli_and_blocking_pool_saturation() {
 
     // Part C: Demonstrate `spawn_blocking` pool saturation when probe is held on a bounded pool
     // (same mechanism as Tokio's default 512 blocking thread cap in `main.rs`).
+    // Run on a dedicated blocking task with bounded waits and `shutdown_timeout` so the outer
+    // runtime worker thread is never blocked and the test always terminates deterministically.
     let mirror_c = mirror.clone();
     let data_c = w.data.clone();
     let id_c = id.clone();
-    let pool_stalled = std::thread::spawn(move || {
-        let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(2).max_blocking_threads(4).enable_all().build().unwrap();
-        rt.block_on(async move {
-            let probe = lock::try_no_cli(&data_c, &id_c).unwrap().expect("Q10-C: probe acquired");
-            let epoch0 = killed_locks::direct_cli_epoch_for_test(&mirror_c);
-            let mut waiters = Vec::new();
-            for _ in 0..4 {
-                let m = mirror_c.clone();
-                waiters.push(tokio::spawn(async move { killed_locks::hold_direct_cli(&m).await }));
-            }
-            let deadline = std::time::Instant::now() + Duration::from_secs(5);
-            while killed_locks::direct_cli_epoch_for_test(&mirror_c) < epoch0 + 4 {
-                assert!(std::time::Instant::now() < deadline);
-                tokio::task::yield_now().await;
-            }
-            // Give the 4 spawn_blocking threads a moment to enter `lock_shared`.
-            tokio::time::sleep(Duration::from_millis(80)).await;
-            // Now submit an unrelated `spawn_blocking` task; it must be starved while all 4
-            // blocking threads are stuck in `cli_shared`.
-            let unrelated_ran = Arc::new(AtomicBool::new(false));
-            let flag = unrelated_ran.clone();
-            let unrelated = tokio::task::spawn_blocking(move || {
-                flag.store(true, Ordering::SeqCst);
+    let pool_stalled = tokio::time::timeout(
+        Duration::from_secs(20),
+        tokio::task::spawn_blocking(move || {
+            let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(2).max_blocking_threads(4).enable_all().build().unwrap();
+            let stalled = rt.block_on(async move {
+                let probe = lock::try_no_cli(&data_c, &id_c).unwrap().expect("Q10-C: probe acquired");
+                let in_blocking = Arc::new(AtomicUsize::new(0));
+                let in_blocking_cb = Arc::clone(&in_blocking);
+                let _hook = lock::test_cli_shared_attempt::arm(&data_c, &id_c, move |_| {
+                    in_blocking_cb.fetch_add(1, Ordering::SeqCst);
+                });
+                let epoch0 = killed_locks::direct_cli_epoch_for_test(&mirror_c);
+                let mut waiters = Vec::new();
+                for _ in 0..4 {
+                    let m = mirror_c.clone();
+                    waiters.push(tokio::spawn(async move { killed_locks::hold_direct_cli(&m).await }));
+                }
+                let deadline = std::time::Instant::now() + Duration::from_secs(5);
+                while killed_locks::direct_cli_epoch_for_test(&mirror_c) < epoch0 + 4 || in_blocking.load(Ordering::SeqCst) < 4 {
+                    assert!(
+                        std::time::Instant::now() < deadline,
+                        "Q10-C: waiters did not occupy all 4 blocking threads (epoch={}, in_blocking={})",
+                        killed_locks::direct_cli_epoch_for_test(&mirror_c) - epoch0,
+                        in_blocking.load(Ordering::SeqCst)
+                    );
+                    tokio::task::yield_now().await;
+                }
+                // All 4 blocking threads are now inside `cli_shared` (headed into `lock_shared`).
+                // Submit an unrelated `spawn_blocking` task; it must be starved while all 4
+                // blocking threads remain blocked on `probe`.
+                let unrelated_ran = Arc::new(AtomicBool::new(false));
+                let flag = unrelated_ran.clone();
+                let unrelated = tokio::task::spawn_blocking(move || {
+                    flag.store(true, Ordering::SeqCst);
+                });
+                for _ in 0..20 {
+                    tokio::task::yield_now().await;
+                }
+                let stalled_before_drop = !unrelated_ran.load(Ordering::SeqCst);
+                drop(probe);
+                drop(_hook);
+                tokio::time::timeout(Duration::from_secs(10), unrelated)
+                    .await
+                    .expect("Q10-C: unrelated spawn_blocking did not run within 10s after probe drop")
+                    .unwrap();
+                for (idx, h) in waiters.into_iter().enumerate() {
+                    let _ = tokio::time::timeout(Duration::from_secs(10), h)
+                        .await
+                        .unwrap_or_else(|_| panic!("Q10-C: waiter #{idx} did not finish within 10s after probe drop"))
+                        .unwrap();
+                }
+                stalled_before_drop
             });
-            tokio::time::sleep(Duration::from_millis(120)).await;
-            let stalled_before_drop = !unrelated_ran.load(Ordering::SeqCst);
-            drop(probe);
-            unrelated.await.unwrap();
-            for h in waiters {
-                let _ = h.await.unwrap();
-            }
-            stalled_before_drop
-        })
-    })
-    .join()
+            rt.shutdown_timeout(Duration::from_secs(5));
+            stalled
+        }),
+    )
+    .await
+    .expect("Q10-C: bounded pool subtest did not finish within 20s")
     .unwrap();
     println!("Q10_BOUNDED_BLOCKING_POOL_STALLED={pool_stalled}");
     assert!(pool_stalled, "Q10-C: 4 blocked hold_direct_cli calls should saturate a 4-thread blocking pool");
