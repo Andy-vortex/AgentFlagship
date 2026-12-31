@@ -6,7 +6,8 @@ import { after, test } from 'node:test';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import React from 'react';
 import type { LocalCopyCheck, LocalLeftover, LocalLeftovers } from '@agent-office/shared';
-import { PageEvent, User, openMiniPage, settle } from './fixtures/miniPage.ts';
+import { PageEvent, User, openMiniPage } from './fixtures/miniPage.ts';
+import { installFakeClock } from './fixtures/fakeClock.ts';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 const { createServer } = await import(pathToFileURL(join(root, 'node_modules/vite/dist/node/index.js')).href);
@@ -14,7 +15,6 @@ const vite = await createServer({
   root, configFile: false, logLevel: 'error', esbuild: { jsx: 'automatic' },
   server: { middlewareMode: true, hmr: false, watch: null }, optimizeDeps: { noDiscovery: true, include: [] },
 });
-after(() => vite.close());
 const { document } = openMiniPage();
 // The small page has none; nothing here takes the focused control away while the question is open.
 Object.assign(globalThis, { MutationObserver: class { observe() {} disconnect() {} } });
@@ -24,6 +24,9 @@ const { WAY_OUT, NOT_MOVED, NOTHING_FOUND, LOOKING_TEXT, LAST_LOOK_TEXT, DELETIN
 const { kernelHttpError } = await vite.ssrLoadModule('/src/api/errors.ts');
 const { useCopyProgress } = await vite.ssrLoadModule('/src/localFolder/progress.ts');
 const { STOPPED_TEXT } = await vite.ssrLoadModule('/src/localFolder/model.ts');
+const clock = installFakeClock();
+const settle = () => clock.flush();
+after(async () => { clock.restore(); await vite.close(); });
 
 const NONE: LocalLeftovers = { checkedAt: 1, problem: null, copies: [], cleared: [] };
 const BRANCH = { kind: 'branches', text: '有 1 个分支上的改动没有并进主线：agentoffice/run-x' };
@@ -50,14 +53,18 @@ const no = async (): Promise<{ ok: true }> => { throw new Error('not asked for')
 /** In the list, or in the box of the question, which is not inside it. */
 const by = (at: Element, id: string) => (at.querySelector(`[data-testid="${id}"]`) ?? document.body.querySelector(`[data-testid="${id}"]`)) as HTMLElement | null;
 const focused = () => (document.activeElement as unknown as Element)?.getAttribute('data-testid');
-const user = new User();
+const user = new User(settle);
 /** Clicks where the pointer is. */
 const press = (at: Element, id: string, nth = 1) => user.mouse(by(at, id) as never, nth);
 let place = 0;
 /** Goes there first, away from wherever it was. */
 const go = async (at: Element, id: string) => { await user.move(place += 100, 0); await press(at, id); };
+/** Matches `UNREAD_MS` in `src/components/CopyCheck.tsx` (not exported). */
+const UNREAD_MS = 500;
+/** Matches the `setTimeout(() => setFresh(false), 500)` backdrop guard in `src/components/LeftoverCopies.tsx`. */
+const BACKDROP_GUARD_MS = 500;
 /** As long as it takes until a question that came up can be answered with a yes. */
-const read = () => new Promise(done => setTimeout(done, 520));
+const read = () => clock.advance(UNREAD_MS + 20);
 const goLater = async (at: Element, id: string) => { await read(); await go(at, id); };
 /** Refuses everything but the digest of what it just told; records what it was asked. */
 function kernel(told: Array<Partial<LocalCopyCheck>>) {
@@ -130,7 +137,7 @@ test('a second click at the same place deletes nothing, however late it comes', 
     await go(at, 'leftover-remove');
     await press(at, 'leftover-remove-yes', 2);
     // So late that the browser takes it for a click of its own.
-    await new Promise(done => setTimeout(done, 700));
+    await clock.advance(700);
     await press(at, 'leftover-remove-yes');
     await press(at, 'leftover-remove-yes');
     assert.deepEqual(asked, [undefined]);
@@ -249,7 +256,10 @@ test('one question at a time, in a box of its own: a click beside it is a no, an
     // The second click of a double click falls beside it.
     await user.mouse(by(at, 'leftover-question-backdrop') as never);
     assert.ok(by(at, 'leftover-remove-yes'));
-    await read();
+    await clock.advance(BACKDROP_GUARD_MS - 1);
+    await user.mouse(by(at, 'leftover-question-backdrop') as never);
+    assert.ok(by(at, 'leftover-remove-yes'), 'still open 1 ms before the backdrop guard ends');
+    await clock.advance(1);
     await user.mouse(by(at, 'leftover-question-backdrop') as never);
     assert.deepEqual([!!by(at, 'leftover-remove-yes'), asked, first.hasAttribute('disabled')], [false, [undefined], false]);
   });
@@ -267,6 +277,34 @@ test('the yes counts only after half a second, for the mouse and for a key', asy
     await goLater(at, 'leftover-remove-yes');
     assert.deepEqual(asked, [undefined, 'd1']);
   });
+});
+
+test('the yes is ignored 1 ms before UNREAD_MS and counts once it is reached, for both mouse and keyboard', async () => {
+  {
+    const { asked, remove } = kernel([{}]);
+    await shown({ ...NONE, copies: [KEPT] }, remove, async at => {
+      await go(at, 'leftover-remove');
+      await clock.advance(UNREAD_MS - 1);
+      await go(at, 'leftover-remove-yes');
+      assert.deepEqual([asked, !!by(at, 'leftover-remove-yes')], [[undefined], true], 'mouse 1 ms before UNREAD_MS');
+      await clock.advance(1);
+      await go(at, 'leftover-remove-yes');
+      assert.deepEqual([asked, !!by(at, 'leftover-remove-yes')], [[undefined, 'd1'], false], 'mouse at UNREAD_MS');
+    });
+  }
+  {
+    const { asked, remove } = kernel([{}]);
+    await shown({ ...NONE, copies: [KEPT] }, remove, async at => {
+      await go(at, 'leftover-remove');
+      await clock.advance(UNREAD_MS - 1);
+      by(at, 'leftover-remove-yes')!.focus();
+      await user.tap('Enter');
+      assert.deepEqual([asked, !!by(at, 'leftover-remove-yes')], [[undefined], true], 'keyboard 1 ms before UNREAD_MS');
+      await clock.advance(1);
+      await user.tap('Enter');
+      assert.deepEqual([asked, !!by(at, 'leftover-remove-yes')], [[undefined, 'd1'], false], 'keyboard at UNREAD_MS');
+    });
+  }
 });
 
 test('the hand has to go to the yes: where it was when the question came up is not on the way', async () => {
