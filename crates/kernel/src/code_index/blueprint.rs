@@ -112,7 +112,7 @@ fn is_entry(rel: &str) -> bool {
 
 /// `getOrBuildBlueprint` with the orchestrator's answer around it.
 pub async fn get_or_build(state: &Shared, root: &str, force: bool) -> ApiResult<Value> {
-    let _reading = crate::local::work::reading_mirror(Path::new(root), crate::local::work::ReaderKind::CodeIndex)
+    let _reading = crate::local::work::reading_mirror_in(state, Path::new(root), crate::local::work::ReaderKind::CodeIndex)
         .await
         .map_err(|e| crate::error::ApiError::conflict(e, Some("LOCAL_PROJECT_IN_USE")))?;
     super::ensure_fresh(state, root).await?;

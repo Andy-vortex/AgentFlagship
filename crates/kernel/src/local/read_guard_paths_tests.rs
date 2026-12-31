@@ -605,7 +605,7 @@ async fn lock_ordering_all_four_interleavings_no_deadlock() {
 
     // 顺序 A：读方先拿 R 再拿 C，然后写方尝试拿 R+C -> 写方非阻塞返回 Err，无死锁。
     {
-        let r = begin_reading_in(&data, &id, ReaderKind::Planning).await.unwrap();
+        let r = begin_reading_in(None, &data, &id, ReaderKind::Planning).await.unwrap();
         let c = killed_locks::hold_direct_cli(&mirror).await.unwrap();
         assert!(try_no_readers_now(&data, &id).unwrap().is_err());
         drop(c);
@@ -617,7 +617,7 @@ async fn lock_ordering_all_four_interleavings_no_deadlock() {
         let w = try_no_readers_now(&data, &id).unwrap().unwrap();
         assert!(lock::reading(&data, &id).unwrap().is_none(), "reader blocked on R while writer holds R+C");
         drop(w);
-        let r = begin_reading_in(&data, &id, ReaderKind::Planning).await.unwrap();
+        let r = begin_reading_in(None, &data, &id, ReaderKind::Planning).await.unwrap();
         let c = killed_locks::hold_direct_cli(&mirror).await.unwrap();
         drop(c);
         drop(r);
@@ -631,7 +631,7 @@ async fn lock_ordering_all_four_interleavings_no_deadlock() {
         let id1 = id.clone();
         let m1 = mirror.clone();
         let reader_task = tokio::spawn(async move {
-            let r = begin_reading_in(&d1, &id1, ReaderKind::Planning).await.unwrap();
+            let r = begin_reading_in(None, &d1, &id1, ReaderKind::Planning).await.unwrap();
             b1.wait().await;
             let c = killed_locks::hold_direct_cli(&m1).await.unwrap();
             drop(c);
@@ -778,3 +778,6 @@ async fn no_reader_full_path_approve_dispatch_writeback_unchanged() {
 
 #[path = "acc_lkr1r_tests.rs"]
 mod acc_lkr1r_tests;
+
+#[path = "lkr1s_tests.rs"]
+mod lkr1s_tests;

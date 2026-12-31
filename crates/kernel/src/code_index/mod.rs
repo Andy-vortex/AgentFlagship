@@ -555,7 +555,7 @@ pub async fn index(state: &Shared, workspace: &str, force: bool) -> ApiResult<Va
     if !Path::new(&root).exists() {
         return Ok(result(&root, [0; 4], &json!({"fileCount": 0, "symbolCount": 0, "edgeCount": 0}), started, false));
     }
-    let _reading = crate::local::work::reading_mirror(Path::new(&root), crate::local::work::ReaderKind::CodeIndex)
+    let _reading = crate::local::work::reading_mirror_in(state, Path::new(&root), crate::local::work::ReaderKind::CodeIndex)
         .await
         .map_err(|e| ApiError::conflict(e, Some("LOCAL_PROJECT_IN_USE")))?;
     // The kernel and every MCP process index the same folders.

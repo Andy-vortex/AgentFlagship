@@ -340,25 +340,23 @@ async fn writer_in_progress_blocks_readers_from_starting() {
     drop(reading);
 }
 
-/// 6. work::hold 等待读方在上限内结束后顺利拿到锁继续。
+/// 6. work::hold 等待读方在上限内结束后顺利拿到锁继续（确定停靠点：hold 确实进入 wait_no_readers 后再放读锁）。
 #[tokio::test(flavor = "multi_thread")]
 async fn hold_waits_for_short_reader_and_succeeds() {
     let mut w = world("lkr1-hold-wait").await;
     let user = util::test_dir("lkr1-hold-wait-user");
     put(&user, "a.txt", b"v1");
-    let _project = w.import(&user, Value::Null).await;
+    let project = w.import(&user, Value::Null).await;
+    let id = project["id"].as_str().unwrap().to_string();
     let user_str = user.to_string_lossy().into_owned();
 
     let (_folder, reading) = reading_folder_as(&w.state, &user_str, ReaderKind::CodeIndex).await.unwrap();
-    let (tx, rx) = tokio::sync::oneshot::channel::<()>();
+    let waiting = test_hooks::on_wait(&id);
     let state_bg = w.state.clone();
     let folder_bg = user_str.clone();
-    let waiter = tokio::spawn(async move {
-        let _ = tx.send(());
-        hold(&state_bg, &folder_bg).await
-    });
-    rx.await.unwrap();
-    // 确认 hold 正在等待，再释放读锁 -> hold 拿到锁成功返回
+    let waiter = tokio::spawn(async move { hold(&state_bg, &folder_bg).await });
+    // 确定停靠点：hold 已真正进入 wait_no_readers 并在等待读锁释放，此时再放读锁。
+    waiting.await.unwrap();
     drop(reading);
     let held = waiter.await.unwrap().expect("hold must succeed once reader finishes").expect("local project hold");
     drop(held);

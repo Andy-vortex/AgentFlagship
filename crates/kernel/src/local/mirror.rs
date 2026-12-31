@@ -357,6 +357,31 @@ impl Area {
     /// `list` is `fs::read_dir`, but in a test. While an undo looks, the end of its run takes its candidate's
     /// folder out of `.git/worktrees`: what is gone by the time it is looked at has no link in it.
     fn free_of_links_by(&self, list: &mut dyn FnMut(&Path) -> io::Result<fs::ReadDir>) -> Result<(), MirrorError> {
+        let git_dir = self.mirror().join(".git");
+        self.each_link(list, &mut |path| match path.starts_with(&git_dir) {
+            true => Err(MirrorError::Linked(path.to_path_buf())),
+            false if cfg!(windows) => self.unlink(path),
+            false => Ok(()),
+        })
+    }
+
+    /// Refuses what [`Area::free_of_links`] refuses, and changes nothing: for a copy that somebody reads. A link in the
+    /// place of one of the lists of its own is no reason either: `work::mark` takes it out before any run starts.
+    fn has_no_bad_links(&self) -> Result<(), MirrorError> {
+        let (git_dir, own) = (self.mirror().join(".git"), own_lists(&self.mirror()));
+        let ours = |path: &Path| own.iter().any(|(_, file)| file == path);
+        self.each_link(&mut |dir| fs::read_dir(dir), &mut |path| match path.starts_with(&git_dir) && !ours(path) {
+            true => Err(MirrorError::Linked(path.to_path_buf())),
+            false => Ok(()),
+        })
+    }
+
+    /// The copy and its `.git` are plain folders; `found` is told of every link in them.
+    fn each_link(
+        &self,
+        list: &mut dyn FnMut(&Path) -> io::Result<fs::ReadDir>,
+        found: &mut dyn FnMut(&Path) -> Result<(), MirrorError>,
+    ) -> Result<(), MirrorError> {
         let mirror = self.mirror();
         let git_dir = mirror.join(".git");
         for own in [&self.base, &mirror, &git_dir] {
@@ -385,12 +410,7 @@ impl Area {
                 if kind.is_dir() {
                     open.push(path);
                 } else if !kind.is_file() && is_link(&path)? {
-                    if path.starts_with(&git_dir) {
-                        return Err(MirrorError::Linked(path));
-                    }
-                    if cfg!(windows) {
-                        self.unlink(&path)?;
-                    }
+                    found(&path)?;
                 }
             }
         }
@@ -1025,12 +1045,14 @@ fn ensure_no_readers(area: &Area) -> Result<Option<(lock::FileLock, lock::FileLo
     let Some((data_dir, id)) = project_lock_owner(area) else {
         return Ok(None);
     };
+    // First: while this process keeps everyone out, whoever is in the table of readers only tries to get in (or is on the
+    // way out). That must not stop the writer in the middle of its work.
+    if work::holds_no_readers(data_dir, id) {
+        return Ok(None);
+    }
     if work::has_local_readers(data_dir, id) {
         let who = work::describe_local_readers(data_dir, id).map_or_else(|| "有程序正在读取程序里保存的那一份".to_string(), |r| r.who());
         return Err(MirrorError::Blocked(format!("{who}，现在不能更新程序里保存的那一份。请等它结束后再试。")));
-    }
-    if work::holds_no_readers(data_dir, id) {
-        return Ok(None);
     }
     let Some(no_readers) = lock::no_readers(data_dir, id).map_err(|e| io_error("核对有没有程序正在读取内部副本", e))? else {
         return Err(MirrorError::Blocked("另一个进程正在读取程序里保存的那一份，现在不能更新。请等它结束后再试。".into()));
@@ -1136,6 +1158,19 @@ async fn restore_with<S: Source + ?Sized>(
     git(mirror, &["reset", "--quiet", "--hard", commit], SYNC_GIT_LIMIT).await?;
     git(mirror, &["clean", "--quiet", "-ffdx"], SYNC_GIT_LIMIT).await?;
     Ok(())
+}
+
+/// Whether [`sync`] would refuse before it copies anything, for a run that starts on a copy somebody reads: the same
+/// looks, in the same order, and nothing is changed.
+pub fn may_sync(
+    area: &Area,
+    options: &ScanOptions<'_>,
+    source: &dyn Source,
+    approval: Option<&UserApproval>,
+    cancel: &AtomicBool,
+) -> Result<(), MirrorError> {
+    area.has_no_bad_links()?;
+    scan_and_admit(area, options, source, approval, cancel, &mut |_, _, _| {}).map(drop)
 }
 
 /// Brings the mirror up to date with the user's folder: scan, check the approval, delete what is

@@ -169,8 +169,9 @@ pub async fn fast_inference(
         return None;
     }
     let executable = supervisor["executablePath"].as_str().filter(|p| !p.is_empty())?;
-    let _reading =
-        crate::local::work::reading_mirror(std::path::Path::new(workspace), crate::local::work::ReaderKind::Compact).await.ok()?;
+    let _reading = crate::local::work::reading_mirror_in(state, std::path::Path::new(workspace), crate::local::work::ReaderKind::Compact)
+        .await
+        .ok()?;
     let id = str_of(&supervisor, "id");
     let prompt = format!("{system}\n\n{user}");
     let mcp = memory::supervisor_mcp_config(state);

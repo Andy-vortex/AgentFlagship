@@ -459,11 +459,7 @@ pub async fn operate(
     settle::before_sync(state, project).await.map_err(MirrorError::HalfWritten)?;
     let approval = match approval {
         Some(given) => Some(given),
-        None => {
-            let row = project.clone();
-            let stored = state.db.call(move |conn| Ok(registry::size_consent(conn, &row)?)).await;
-            stored.map_err(|e| MirrorError::Io(e.message))?
-        }
+        None => agreed_size(state, project).await?,
     };
     let area = Area::new(&base, &project.root_path)?;
     let rules = Rules::of(project);
@@ -474,6 +470,23 @@ pub async fn operate(
     } else {
         mirror::import(&area, &options, source, approval.as_ref(), cancel, progress).await
     }
+}
+
+async fn agreed_size(state: &Shared, project: &LocalProject) -> Result<Option<UserApproval>, MirrorError> {
+    let row = project.clone();
+    state.db.call(move |conn| Ok(registry::size_consent(conn, &row)?)).await.map_err(|e| MirrorError::Io(e.message))
+}
+
+/// Whether [`operate`] would refuse the user's folder or the copy as they are now, before it copies anything
+/// (`mirror::may_sync`). Only reads.
+pub async fn may_operate(state: &Shared, project: &LocalProject, cancel: &AtomicBool) -> Result<(), MirrorError> {
+    let base = files::base(&state.data_dir, &project.id).ok_or_else(|| MirrorError::Io("not a project id".into()))?;
+    let approval = agreed_size(state, project).await?;
+    let area = Area::new(&base, &project.root_path)?;
+    let rules = Rules::of(project);
+    let user_rules = rules.scan_rules();
+    let options = scan_options(&state.data_dir, project, &rules, &user_rules);
+    mirror::may_sync(&area, &options, &scan::Native, approval.as_ref(), cancel)
 }
 
 fn note(id: &str, phase: Phase, files: u64, bytes: u64) {

@@ -262,7 +262,7 @@ fn body_source(root: &str, file: &str) -> Result<(String, String), Value> {
 /// `readSymbolBody`: the lines of a symbol (from the index, or the first line naming it), or of
 /// a line range, at most 260, refused outside the project and for credential files.
 pub async fn symbol_body(state: &Shared, root: &str, opts: BodyOptions) -> ApiResult<Value> {
-    let _reading = crate::local::work::reading_mirror(Path::new(root), crate::local::work::ReaderKind::CodeIndex)
+    let _reading = crate::local::work::reading_mirror_in(state, Path::new(root), crate::local::work::ReaderKind::CodeIndex)
         .await
         .map_err(|e| crate::error::ApiError::conflict(e, Some("LOCAL_PROJECT_IN_USE")))?;
     let (rel, content) = match body_source(root, &opts.file) {
@@ -355,7 +355,7 @@ fn read_text(path: &Path) -> Option<String> {
 
 /// `findReferences` with the orchestrator's answer around it.
 pub async fn references(state: &Shared, root: &str, symbol: &str, limit: f64) -> ApiResult<Value> {
-    let _reading = crate::local::work::reading_mirror(Path::new(root), crate::local::work::ReaderKind::CodeIndex)
+    let _reading = crate::local::work::reading_mirror_in(state, Path::new(root), crate::local::work::ReaderKind::CodeIndex)
         .await
         .map_err(|e| crate::error::ApiError::conflict(e, Some("LOCAL_PROJECT_IN_USE")))?;
     let name = symbol.trim().to_string();

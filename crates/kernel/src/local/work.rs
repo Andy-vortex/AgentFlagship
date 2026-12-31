@@ -28,6 +28,7 @@ use crate::db::Db;
 use crate::error::{ApiError, ApiResult};
 use crate::orchestrator::managed::{approval_facts, approval_workspace, not_checked};
 use crate::orchestrator::recovery;
+use crate::orchestrator::stopping::NOT_STARTED;
 use crate::server::Shared;
 use crate::worktree::{Answers, NoAnswer};
 use crate::{logging, repo};
@@ -203,12 +204,33 @@ pub(super) fn holds_no_readers(data_dir: &Path, project_id: &str) -> bool {
     HELD_NO_READERS.lock().unwrap_or_else(|p| p.into_inner()).get(&key).is_some_and(|&n| n > 0)
 }
 
+/// Tells a test when it is let go.
+#[cfg(test)]
+#[derive(Debug)]
+struct LetGo(String, &'static str);
+
+#[cfg(test)]
+impl Drop for LetGo {
+    fn drop(&mut self) {
+        test_hooks::record_guard_drop(&self.0, self.1);
+    }
+}
+
+/// One of the two locks; a test is told when it is let go.
+#[derive(Debug)]
+struct GuardLock {
+    _lock: FileLock,
+    #[cfg(test)]
+    _gone: LetGo,
+}
+
 /// Cross-process exclusive guard keeping all readers and direct CLIs out while a writer mutates the copy.
 #[derive(Debug)]
 struct NoReadersGuard {
     key: (String, String),
-    _no_cli: FileLock,
-    _no_readers: FileLock,
+    // In this order: whoever takes both takes them the other way round.
+    _no_cli: GuardLock,
+    _no_readers: GuardLock,
 }
 
 impl Drop for NoReadersGuard {
@@ -235,6 +257,16 @@ fn try_no_readers_now(data_dir: &Path, project_id: &str) -> Result<Result<NoRead
     };
     let key = reader_key(data_dir, project_id);
     *HELD_NO_READERS.lock().unwrap_or_else(|p| p.into_inner()).entry(key.clone()).or_insert(0) += 1;
+    let no_cli = GuardLock {
+        _lock: no_cli,
+        #[cfg(test)]
+        _gone: LetGo(key.1.clone(), "cli"),
+    };
+    let no_readers = GuardLock {
+        _lock: no_readers,
+        #[cfg(test)]
+        _gone: LetGo(key.1.clone(), "readers"),
+    };
     Ok(Ok(NoReadersGuard { key, _no_cli: no_cli, _no_readers: no_readers }))
 }
 
@@ -246,7 +278,11 @@ fn readers_wait_limit(_project_id: &str) -> Duration {
     READERS_WAIT
 }
 
-async fn wait_no_readers(state: &Shared, project: &LocalProject) -> Result<NoReadersGuard, String> {
+/// What the user is told when a stop ended the wait of work that is no dispatch: a write-back, an undo.
+const STOPPED_WAITING: &str = "你点了停止，这次没有继续，没有动你的文件夹。需要的话请再试一次。";
+
+/// `stopped`: what is said when a stop of the session ends the wait.
+async fn wait_no_readers(state: &Shared, project: &LocalProject, stopped: &str) -> Result<NoReadersGuard, String> {
     let deadline = Instant::now() + readers_wait_limit(&project.id);
     loop {
         match try_no_readers_now(&state.data_dir, &project.id)? {
@@ -256,6 +292,9 @@ async fn wait_no_readers(state: &Shared, project: &LocalProject) -> Result<NoRea
                 test_hooks::notify_waiting(&project.id);
                 if state.orchestrator.shutting_down() {
                     return Err("程序正在退出，没有开始。".into());
+                }
+                if crate::orchestrator::stopping::overtaken(state) {
+                    return Err(stopped.into());
                 }
                 if Instant::now() >= deadline {
                     return Err(format!("{}，等待超时仍未结束，这次没有继续。你的文件夹没有改动，请等它结束后再试。", busy.who()));
@@ -267,13 +306,21 @@ async fn wait_no_readers(state: &Shared, project: &LocalProject) -> Result<NoRea
 }
 
 #[cfg(test)]
-mod test_hooks {
+pub(crate) mod test_hooks {
     use std::collections::HashMap;
     use std::sync::{LazyLock, Mutex};
     use std::time::Duration;
 
+    type Job = Box<dyn FnOnce() + Send>;
+    type PausePair = (tokio::sync::oneshot::Sender<()>, tokio::sync::oneshot::Receiver<()>);
+
     static READERS_WAIT_OVERRIDE: LazyLock<Mutex<HashMap<String, Duration>>> = LazyLock::new(Mutex::default);
     static WAIT_NOTIFY: LazyLock<Mutex<HashMap<String, tokio::sync::oneshot::Sender<()>>>> = LazyLock::new(Mutex::default);
+    static LOCK_WAIT_NOTIFY: LazyLock<Mutex<HashMap<String, tokio::sync::oneshot::Sender<()>>>> = LazyLock::new(Mutex::default);
+    static READING_WAIT_NOTIFY: LazyLock<Mutex<HashMap<String, tokio::sync::oneshot::Sender<()>>>> = LazyLock::new(Mutex::default);
+    static AFTER_READING_LOCK: LazyLock<Mutex<HashMap<String, Job>>> = LazyLock::new(Mutex::default);
+    static GUARD_DROP_LOG: LazyLock<Mutex<HashMap<String, Vec<&'static str>>>> = LazyLock::new(Mutex::default);
+    static DISPATCH_PAUSES: LazyLock<Mutex<HashMap<(String, DispatchAt), PausePair>>> = LazyLock::new(Mutex::default);
 
     pub fn set_readers_wait(project_id: &str, limit: Duration) {
         READERS_WAIT_OVERRIDE.lock().unwrap().insert(project_id.to_string(), limit);
@@ -296,6 +343,79 @@ mod test_hooks {
     pub fn notify_waiting(project_id: &str) {
         if let Some(tx) = WAIT_NOTIFY.lock().unwrap().remove(project_id) {
             let _ = tx.send(());
+        }
+    }
+
+    /// Told when somebody has found the project's own lock taken and waits for it.
+    pub fn on_lock_wait(project_id: &str) -> tokio::sync::oneshot::Receiver<()> {
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        LOCK_WAIT_NOTIFY.lock().unwrap().insert(project_id.to_string(), tx);
+        rx
+    }
+
+    pub fn notify_lock_waiting(project_id: &str) {
+        if let Some(tx) = LOCK_WAIT_NOTIFY.lock().unwrap().remove(project_id) {
+            let _ = tx.send(());
+        }
+    }
+
+    pub fn on_reading_wait(project_id: &str) -> tokio::sync::oneshot::Receiver<()> {
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        READING_WAIT_NOTIFY.lock().unwrap().insert(project_id.to_string(), tx);
+        rx
+    }
+
+    pub fn notify_reading_waiting(project_id: &str) {
+        if let Some(tx) = READING_WAIT_NOTIFY.lock().unwrap().remove(project_id) {
+            let _ = tx.send(());
+        }
+    }
+
+    pub fn set_after_reading_lock(project_id: &str, f: impl FnOnce() + Send + 'static) {
+        AFTER_READING_LOCK.lock().unwrap().insert(project_id.to_string(), Box::new(f));
+    }
+
+    pub fn hit_after_reading_lock(project_id: &str) {
+        if let Some(f) = AFTER_READING_LOCK.lock().unwrap().remove(project_id) {
+            f();
+        }
+    }
+
+    pub fn start_guard_drop_capture(project_id: &str) {
+        GUARD_DROP_LOG.lock().unwrap().insert(project_id.to_string(), Vec::new());
+    }
+
+    pub fn record_guard_drop(project_id: &str, tag: &'static str) {
+        if let Some(log) = GUARD_DROP_LOG.lock().unwrap().get_mut(project_id) {
+            log.push(tag);
+        }
+    }
+
+    pub fn take_guard_drops(project_id: &str) -> Vec<&'static str> {
+        GUARD_DROP_LOG.lock().unwrap().remove(project_id).unwrap_or_default()
+    }
+
+    /// Where a dispatch can be stopped.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+    pub enum DispatchAt {
+        /// It may start (synced, or checked on the copy as it is), and nothing is recorded yet.
+        Checked,
+        /// The run is registered, and has neither tasks nor a candidate yet.
+        Registered,
+    }
+
+    pub fn pause_dispatch(run_id: &str, at: DispatchAt) -> (tokio::sync::oneshot::Receiver<()>, tokio::sync::oneshot::Sender<()>) {
+        let (arrived_tx, arrived_rx) = tokio::sync::oneshot::channel();
+        let (resume_tx, resume_rx) = tokio::sync::oneshot::channel();
+        DISPATCH_PAUSES.lock().unwrap().insert((run_id.to_string(), at), (arrived_tx, resume_rx));
+        (arrived_rx, resume_tx)
+    }
+
+    pub async fn reach_dispatch(run_id: &str, at: DispatchAt) {
+        let pair = DISPATCH_PAUSES.lock().unwrap().remove(&(run_id.to_string(), at));
+        if let Some((arrived_tx, resume_rx)) = pair {
+            let _ = arrived_tx.send(());
+            let _ = resume_rx.await;
         }
     }
 }
@@ -443,7 +563,8 @@ fn no_lock(error: &std::io::Error) -> String {
     format!("没法占住程序里保存的那一份：{error}。你的文件夹没有改动，请重试。")
 }
 
-async fn take(state: &Shared, project: &LocalProject) -> Result<Turn, String> {
+/// `stopped`: what is said when a stop of the session ends the wait; `None` for what a stop must not keep from being done.
+async fn take(state: &Shared, project: &LocalProject, stopped: Option<&str>) -> Result<Turn, String> {
     let here = turn(&project.mirror_path).lock_owned().await;
     loop {
         if let Some(file) = lock::project(&state.data_dir, &project.id).map_err(|e| no_lock(&e))? {
@@ -454,6 +575,11 @@ async fn take(state: &Shared, project: &LocalProject) -> Result<Turn, String> {
         if state.orchestrator.shutting_down() {
             return Err("程序正在退出，没有开始。".into());
         }
+        if let Some(why) = stopped.filter(|_| crate::orchestrator::stopping::overtaken(state)) {
+            return Err(why.into());
+        }
+        #[cfg(test)]
+        test_hooks::notify_lock_waiting(&project.id);
         tokio::time::sleep(LOCK_PAUSE).await;
     }
 }
@@ -467,7 +593,7 @@ pub async fn lock_for(state: &Shared, mirror: &Path) -> Result<Option<(LocalProj
         Ok::<_, String>(rows.into_iter().find(|row| registry::normalize(&row.mirror_path) == mirror))
     };
     let Some(project) = find().await? else { return Ok(None) };
-    let turn = take(state, &project).await?;
+    let turn = take(state, &project, None).await?;
     match find().await? {
         Some(now) if now.id == project.id => Ok(Some((now, turn))),
         _ => {
@@ -548,12 +674,21 @@ pub struct Hold {
 /// project that is gone once the wait is over is an error: its folder must never pass for a Git one.
 /// Waits up to `READERS_WAIT` for active readers to finish so the copy is never mutated under them.
 pub async fn hold(state: &Shared, folder: &str) -> Result<Option<Hold>, String> {
+    hold_as(state, folder, NOT_STARTED).await
+}
+
+/// [`hold`] for what is no dispatch (a write-back, an undo): a stop of the session is told in other words.
+pub(super) async fn hold_to_change(state: &Shared, folder: &str) -> Result<Option<Hold>, String> {
+    hold_as(state, folder, STOPPED_WAITING).await
+}
+
+async fn hold_as(state: &Shared, folder: &str, stopped: &str) -> Result<Option<Hold>, String> {
     let Some(project) = find(state, folder).await? else { return Ok(None) };
-    let mut turn = take(state, &project).await?;
+    let mut turn = take(state, &project, Some(stopped)).await?;
     // The row may have changed while this waited.
     match find_as(state, folder, true).await? {
         Some(now) if now.id == project.id => {
-            let guard = wait_no_readers(state, &now).await?;
+            let guard = wait_no_readers(state, &now, stopped).await?;
             turn.no_readers = Some(guard);
             Ok(Some(Hold { project: now, turn: Arc::new(turn) }))
         }
@@ -564,13 +699,25 @@ pub async fn hold(state: &Shared, folder: &str) -> Result<Option<Hold>, String> 
     }
 }
 
+fn format_mapped_sync_time<Tz: TimeZone>(mapped: chrono::LocalResult<chrono::DateTime<Tz>>) -> String
+where
+    Tz::Offset: std::fmt::Display,
+{
+    mapped.earliest().map_or_else(|| "上次导入时".to_string(), |t| t.format("%Y-%m-%d %H:%M").to_string())
+}
+
+fn format_sync_time(last_sync_at: Option<i64>) -> String {
+    last_sync_at.map_or_else(|| "上次导入时".to_string(), |ms| format_mapped_sync_time(chrono::Local.timestamp_millis_opt(ms)))
+}
+
 /// Like [`hold`], for an unapproved dispatch (a direct `@member` mention or MCP `dispatch_worker`):
 /// if no reader is active, takes exclusive reader protection so the caller syncs the copy normally;
 /// if any reader or direct supervisor CLI is active, keeps the copy as it is without blocking and
-/// returns a truthful note explaining why the copy was not refreshed first.
-pub async fn hold_or_keep(state: &Shared, folder: &str) -> Result<Option<(Hold, Option<String>)>, String> {
+/// returns the active readers plus a truthful note explaining why the copy was not refreshed first.
+/// The caller MUST still run [`Hold::check_kept`] before starting the run.
+pub async fn hold_or_keep(state: &Shared, folder: &str) -> Result<Option<(Hold, Option<(ReadersBusy, String)>)>, String> {
     let Some(project) = find(state, folder).await? else { return Ok(None) };
-    let mut turn = take(state, &project).await?;
+    let mut turn = take(state, &project, Some(NOT_STARTED)).await?;
     match find_as(state, folder, true).await? {
         Some(now) if now.id == project.id => match try_no_readers_now(&state.data_dir, &now.id)? {
             Ok(guard) => {
@@ -578,13 +725,12 @@ pub async fn hold_or_keep(state: &Shared, folder: &str) -> Result<Option<(Hold, 
                 Ok(Some((Hold { project: now, turn: Arc::new(turn) }, None)))
             }
             Err(readers) => {
-                let at = now.last_sync_at.and_then(|ms| chrono::Local.timestamp_millis_opt(ms).single());
-                let at = at.map_or_else(|| "上次导入时".to_string(), |t| t.format("%Y-%m-%d %H:%M").to_string());
+                let at = format_sync_time(now.last_sync_at);
                 let note = format!(
                     "这次派工用的是 {at} 程序里保存的那一份，在那之后你对文件夹的改动，这次派工看不到。没有先更新的原因：{}，为免影响正在读取的内容，没有先刷新。",
                     readers.who()
                 );
-                Ok(Some((Hold { project: now, turn: Arc::new(turn) }, Some(note))))
+                Ok(Some((Hold { project: now, turn: Arc::new(turn) }, Some((readers, note)))))
             }
         },
         _ => {
@@ -594,13 +740,67 @@ pub async fn hold_or_keep(state: &Shared, folder: &str) -> Result<Option<(Hold, 
     }
 }
 
-/// Whether everything is known that an undo did to the folder of this local folder project (`lost::nothing_unknown`):
-/// for a run that goes on without a sync.
-pub async fn nothing_unknown(state: &Shared, folder: &str) -> Result<(), String> {
+/// Shared pre-start gate: whether a run may start or go on in a local folder project. With `readers` it changes
+/// nothing in the copy.
+enum StartCheck<'a> {
+    /// Starting a new run (with or without active readers). Runs all pre-copy guards identically.
+    New { readers: Option<&'a ReadersBusy> },
+    /// Resuming an already-recorded undecided run (which is itself undecided and runs without sync).
+    Resume,
+}
+
+async fn check_can_start(state: &Shared, project: &LocalProject, mode: StartCheck<'_>) -> Result<(), String> {
+    match mode {
+        StartCheck::Resume => super::lost::nothing_unknown(state, project, &HashMap::new()).await,
+        StartCheck::New { readers } => {
+            match busy(state, project).await? {
+                None => {}
+                Some(Busy::Working) => return Err("这个文件夹还有一轮任务没结束，请等它结束或取消后再批准新的方案。".into()),
+                Some(Busy::Undecided(goals)) => {
+                    return Err(format!(
+                        "这个文件夹还有一轮任务在等你决定（{}）：成果还没写回，或者中断后还没继续。请先在恢复区写回、继续或结束它，再批准新的方案。",
+                        goals.join("、")
+                    ));
+                }
+            }
+            undo::catch_up(state, project, readers).await?;
+            if !project.mirror_path.join(".git").is_dir() {
+                return Err(told(&MirrorError::NotImported));
+            }
+            if files::base(&state.data_dir, &project.id).is_none() {
+                return Err(told(&MirrorError::Io("not a project id".into())));
+            }
+            if !registry::in_place(&project.root_path) {
+                return Err(told(&MirrorError::Scan(super::scan::ScanError::NotADirectory)));
+            }
+            // Without a reader the sync that follows asks this itself, right before it copies (`mirror::sync`): once is enough.
+            if readers.is_some() { may_operate(state, project).await } else { Ok(()) }
+        }
+    }
+}
+
+/// What a sync would refuse the folder or the copy for before it copies anything: the folder is too large or cannot be read,
+/// a link in the copy leads elsewhere. In the words of the sync.
+async fn may_operate(state: &Shared, project: &LocalProject) -> Result<(), String> {
+    let cancel = Arc::new(AtomicBool::new(false));
+    tokio::spawn(cancel_on_shutdown(state.clone(), Arc::downgrade(&cancel)));
+    let (st, project, runtime) = (state.clone(), project.clone(), tokio::runtime::Handle::current());
+    let looked = tokio::task::spawn_blocking(move || runtime.block_on(jobs::may_operate(&st, &project, &cancel)));
+    looked.await.map_err(|e| format!("更新程序里保存的那一份时中断了: {e}"))?.map_err(|e| told(&e))
+}
+
+/// Shared pre-start check for resuming a run that goes on without a sync (`recovery_ops.rs`).
+pub async fn check_can_resume(state: &Shared, folder: &str) -> Result<(), String> {
     match registered(state, folder).await? {
-        Some(project) => super::lost::nothing_unknown(state, &project, &HashMap::new()).await,
+        Some(project) => check_can_start(state, &project, StartCheck::Resume).await,
         None => Ok(()),
     }
+}
+
+/// Alias kept for existing unit tests; delegates to [`check_can_resume`].
+#[cfg(test)]
+pub async fn nothing_unknown(state: &Shared, folder: &str) -> Result<(), String> {
+    check_can_resume(state, folder).await
 }
 
 /// Before the conversation `session` is deleted: refused while an undo in it is not over (`lost::keeps_the_session`).
@@ -654,13 +854,23 @@ pub struct Planning {
 }
 
 #[derive(Debug)]
-struct HeldReading {
+struct LocalReaderEntry {
     key: (String, String),
     kind: ReaderKind,
-    _file: FileLock,
 }
 
-impl Drop for HeldReading {
+impl LocalReaderEntry {
+    fn register(data_dir: &Path, project_id: &str, kind: ReaderKind) -> Self {
+        let key = reader_key(data_dir, project_id);
+        {
+            let mut table = ACTIVE_READERS.lock().unwrap_or_else(|p| p.into_inner());
+            *table.entry(key.clone()).or_default().slot(kind) += 1;
+        }
+        Self { key, kind }
+    }
+}
+
+impl Drop for LocalReaderEntry {
     fn drop(&mut self) {
         let mut table = ACTIVE_READERS.lock().unwrap_or_else(|p| p.into_inner());
         if let Some(counts) = table.get_mut(&self.key) {
@@ -671,6 +881,14 @@ impl Drop for HeldReading {
             }
         }
     }
+}
+
+#[derive(Debug)]
+struct HeldReading {
+    // Drop OS lock first, then remove in-process registration so there is zero window where
+    // the OS lock is held without `ACTIVE_READERS` knowing who holds it.
+    _file: FileLock,
+    _entry: LocalReaderEntry,
 }
 
 /// Somebody reads in an internal copy: nobody changes or deletes it meanwhile, in this process or
@@ -687,37 +905,66 @@ fn reading_refused_message(project_id: &str) -> String {
     }
 }
 
-async fn begin_reading_in(data_dir: &Path, project_id: &str, kind: ReaderKind) -> Result<Reading, String> {
+fn reading_interrupted(state: Option<&Shared>) -> Option<String> {
+    let st = state?;
+    if st.orchestrator.shutting_down() {
+        return Some("程序正在退出，没有读取。".into());
+    }
+    if crate::orchestrator::stopping::overtaken(st) {
+        return Some("开始之前你点了停止，没有读取。".into());
+    }
+    None
+}
+
+async fn begin_reading_in(state: Option<&Shared>, data_dir: &Path, project_id: &str, kind: ReaderKind) -> Result<Reading, String> {
     for attempt in 0..READING_ATTEMPTS {
         if attempt > 0 {
             tokio::time::sleep(LOCK_PAUSE).await;
         }
+        if let Some(why) = reading_interrupted(state) {
+            return Err(why);
+        }
+        // Register in-process BEFORE acquiring the OS lock so a same-process writer can never
+        // observe the OS lock held while `ACTIVE_READERS` is empty and misreport `OtherProcess`.
+        let entry = LocalReaderEntry::register(data_dir, project_id, kind);
         if let Some(held) = lock::reading(data_dir, project_id).map_err(|e| no_lock(&e))? {
-            let key = reader_key(data_dir, project_id);
-            {
-                let mut table = ACTIVE_READERS.lock().unwrap_or_else(|p| p.into_inner());
-                *table.entry(key.clone()).or_default().slot(kind) += 1;
-            }
-            return Ok(Reading(Some(HeldReading { key, kind, _file: held })));
+            #[cfg(test)]
+            test_hooks::hit_after_reading_lock(project_id);
+            return Ok(Reading(Some(HeldReading { _file: held, _entry: entry })));
+        }
+        drop(entry);
+        #[cfg(test)]
+        test_hooks::notify_reading_waiting(project_id);
+        if let Some(why) = reading_interrupted(state) {
+            return Err(why);
         }
     }
     Err(reading_refused_message(project_id))
 }
 
 async fn begin_reading(state: &Shared, project: &LocalProject, kind: ReaderKind) -> Result<Reading, String> {
-    begin_reading_in(&state.data_dir, &project.id, kind).await
+    begin_reading_in(Some(state), &state.data_dir, &project.id, kind).await
 }
 
 /// Acquires a shared [`Reading`] lock when `mirror` is a registered internal copy's mirror path;
 /// returns `Ok(Reading(None))` without touching disk for any other folder.
 pub async fn reading_mirror(mirror: &Path, kind: ReaderKind) -> Result<Reading, String> {
+    reading_mirror_opt(None, mirror, kind).await
+}
+
+/// Like [`reading_mirror`], also honoring session stop and kernel shutdown while waiting.
+pub async fn reading_mirror_in(state: &Shared, mirror: &Path, kind: ReaderKind) -> Result<Reading, String> {
+    reading_mirror_opt(Some(state), mirror, kind).await
+}
+
+async fn reading_mirror_opt(state: Option<&Shared>, mirror: &Path, kind: ReaderKind) -> Result<Reading, String> {
     let Some(base) = super::killed_locks::mirror_base(mirror) else {
         return Ok(Reading(None));
     };
     let (Some(id), Some(data_dir)) = (base.file_name().and_then(|n| n.to_str()), base.parent().and_then(Path::parent)) else {
         return Ok(Reading(None));
     };
-    begin_reading_in(data_dir, id, kind).await
+    begin_reading_in(state, data_dir, id, kind).await
 }
 
 /// The folder the supervisor may read for the project at `folder`, and the right to read there. The user's own folder
@@ -776,7 +1023,7 @@ pub async fn planning(state: &Shared, folder: &str) -> Result<Planning, String> 
         return Ok(Planning { folder: folder.to_string(), note: None, aside: None, reading: Reading(None) });
     };
     ready(state, &project, false).await?;
-    let taken = tokio::time::timeout(PLANNING_WAIT, take(state, &project)).await;
+    let taken = tokio::time::timeout(PLANNING_WAIT, take(state, &project, Some(NOT_STARTED))).await;
     // The row may have changed while this waited. A project deleted meanwhile must not be taken for a
     // folder nobody registered: that one is read where it is.
     let project = match registered(state, folder).await? {
@@ -824,8 +1071,7 @@ pub async fn planning(state: &Shared, folder: &str) -> Result<Planning, String> 
         }
     };
     let note = synced.err().map(|why| {
-        let at = project.last_sync_at.and_then(|ms| chrono::Local.timestamp_millis_opt(ms).single());
-        let at = at.map_or_else(|| "上次导入时".to_string(), |t| t.format("%Y-%m-%d %H:%M").to_string());
+        let at = format_sync_time(project.last_sync_at);
         format!("这次规划看的是 {at} 程序里保存的那一份，在那之后你对文件夹的改动，规划时看不到。没有先更新的原因：{why}")
     });
     Ok(Planning { folder: copy, note, aside: set_aside(&project), reading })
@@ -922,20 +1168,16 @@ impl Hold {
         Ok(facts)
     }
 
+    /// Runs every pre-copy "can a new run start on this folder?" check without copying files from
+    /// the user's folder, for the skip-sync path when readers are active (invariant V).
+    pub async fn check_kept(&self, state: &Shared, readers: &ReadersBusy) -> Result<(), String> {
+        check_can_start(state, &self.project, StartCheck::New { readers: Some(readers) }).await
+    }
+
     /// Brings the mirror up to date with the user's folder; its commit. Refused while a run of this
     /// project still works or waits for the user's decision, because its merge needs `main` unmoved.
     async fn update(&self, state: &Shared) -> Result<String, String> {
-        match busy(state, &self.project).await? {
-            None => {}
-            Some(Busy::Working) => return Err("这个文件夹还有一轮任务没结束，请等它结束或取消后再批准新的方案。".into()),
-            Some(Busy::Undecided(goals)) => {
-                return Err(format!(
-                    "这个文件夹还有一轮任务在等你决定（{}）：成果还没写回，或者中断后还没继续。请先在恢复区写回、继续或结束它，再批准新的方案。",
-                    goals.join("、")
-                ));
-            }
-        }
-        undo::catch_up(state, &self.project).await?;
+        check_can_start(state, &self.project, StartCheck::New { readers: None }).await?;
         let cancel = Arc::new(AtomicBool::new(false));
         tokio::spawn(cancel_on_shutdown(state.clone(), Arc::downgrade(&cancel)));
         let (st, project, turn) = (state.clone(), self.project.clone(), self.turn.clone());

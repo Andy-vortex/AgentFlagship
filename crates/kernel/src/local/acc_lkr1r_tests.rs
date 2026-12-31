@@ -77,13 +77,13 @@ async fn acc_q1_skip_sync_bypasses_pre_sync_guards() {
         let mcp_no_reader = call_mcp_dispatch(&f).await.unwrap_err();
         assert!(mcp_no_reader.contains("还有一轮任务没结束"), "mcp without reader: {mcp_no_reader}");
 
-        // 有读方时：hold_or_keep 跳过 hold.sync，连 busy() 检查也跳过 -> 竟然在同一文件夹上叠了第二轮和第三轮！
+        // 有读方时（不变量 V）：必须与无读方同样拦住，且话逐字相同。
         let (_folder, reading) = reading_folder_as(&f.state, &user_str, ReaderKind::Planning).await.unwrap();
-        let m_with_reader = call_mention(&f, "run_m_work_reader").await;
-        assert!(m_with_reader.is_ok(), "BUG REPRO: mention dispatched 2nd overlapping run while Busy::Working");
-        let mcp_with_reader = call_mcp_dispatch(&f).await;
-        assert!(mcp_with_reader.is_ok(), "BUG REPRO: mcp dispatched 3rd overlapping run while Busy::Working");
-        assert!(f.state.orchestrator.registry().all().len() >= 3, "three overlapping runs on the same local folder!");
+        let m_with_reader = call_mention(&f, "run_m_work_reader").await.unwrap_err();
+        assert_eq!(m_with_reader, m_no_reader, "mention with reader must match without reader word-for-word");
+        let mcp_with_reader = call_mcp_dispatch(&f).await.unwrap_err();
+        assert_eq!(mcp_with_reader, mcp_no_reader, "mcp with reader must match without reader word-for-word");
+        assert_eq!(f.state.orchestrator.registry().all().len(), 1, "no overlapping run may be created on Busy::Working");
         drop(reading);
         f.end().await;
     }
@@ -101,8 +101,10 @@ async fn acc_q1_skip_sync_bypasses_pre_sync_guards() {
         assert!(mcp_no_reader.contains("还有一轮任务在等你决定"), "mcp without reader: {mcp_no_reader}");
 
         let (_folder, reading) = reading_folder_as(&f.state, &user_str, ReaderKind::Planning).await.unwrap();
-        assert!(call_mention(&f, "run_m_undec_reader").await.is_ok(), "BUG REPRO: mention bypassed Busy::Undecided");
-        assert!(call_mcp_dispatch(&f).await.is_ok(), "BUG REPRO: mcp bypassed Busy::Undecided");
+        let m_with_reader = call_mention(&f, "run_m_undec_reader").await.unwrap_err();
+        assert_eq!(m_with_reader, m_no_reader, "mention Busy::Undecided must match word-for-word");
+        let mcp_with_reader = call_mcp_dispatch(&f).await.unwrap_err();
+        assert_eq!(mcp_with_reader, mcp_no_reader, "mcp Busy::Undecided must match word-for-word");
         drop(reading);
         cleanup_live_runs(&f).await;
         let _ = integration.close(false).await;
@@ -142,8 +144,10 @@ async fn acc_q1_skip_sync_bypasses_pre_sync_guards() {
         );
 
         let (_folder, reading) = reading_folder_as(&f.state, &user_str, ReaderKind::Planning).await.unwrap();
-        assert!(call_mention(&f, "run_m_half_reader").await.is_ok(), "BUG REPRO: mention bypassed half-written writeback");
-        assert!(call_mcp_dispatch(&f).await.is_ok(), "BUG REPRO: mcp bypassed half-written writeback");
+        let m_with_reader = call_mention(&f, "run_m_half_reader").await.unwrap_err();
+        assert_eq!(m_with_reader, m_no_reader, "mention half-writeback must match word-for-word");
+        let mcp_with_reader = call_mcp_dispatch(&f).await.unwrap_err();
+        assert_eq!(mcp_with_reader, mcp_no_reader, "mcp half-writeback must match word-for-word");
         drop(reading);
         f.faults(crate::local::writeback::TestHooks::default());
         cleanup_live_runs(&f).await;
@@ -177,8 +181,10 @@ async fn acc_q1_skip_sync_bypasses_pre_sync_guards() {
         assert!(mcp_no_reader.contains("撤销"), "mcp without reader: {mcp_no_reader}");
 
         let (_folder, reading) = reading_folder_as(&f.state, &user_str, ReaderKind::Planning).await.unwrap();
-        assert!(call_mention(&f, "run_m_lost_reader").await.is_ok(), "BUG REPRO: mention bypassed lost::nothing_unknown");
-        assert!(call_mcp_dispatch(&f).await.is_ok(), "BUG REPRO: mcp bypassed lost::nothing_unknown");
+        let m_with_reader = call_mention(&f, "run_m_lost_reader").await.unwrap_err();
+        assert_eq!(m_with_reader, m_no_reader, "mention unknown-undo must match word-for-word");
+        let mcp_with_reader = call_mcp_dispatch(&f).await.unwrap_err();
+        assert_eq!(mcp_with_reader, mcp_no_reader, "mcp unknown-undo must match word-for-word");
         drop(reading);
         cleanup_live_runs(&f).await;
         let _ = integration.close(false).await;
@@ -205,27 +211,33 @@ async fn acc_q1_skip_sync_bypasses_pre_sync_guards() {
         );
 
         let (_folder, reading) = reading_folder_as(&f.state, &user_str, ReaderKind::Planning).await.unwrap();
-        assert!(call_mention(&f, "run_m_miss_reader").await.is_ok(), "BUG REPRO: mention bypassed missing user folder");
-        assert!(call_mcp_dispatch(&f).await.is_ok(), "BUG REPRO: mcp bypassed missing user folder");
+        let m_with_reader = call_mention(&f, "run_m_miss_reader").await.unwrap_err();
+        assert_eq!(m_with_reader, m_no_reader, "mention missing-folder must match word-for-word");
+        let mcp_with_reader = call_mcp_dispatch(&f).await.unwrap_err();
+        assert_eq!(mcp_with_reader, mcp_no_reader, "mcp missing-folder must match word-for-word");
         drop(reading);
         let _ = fs::rename(&moved_to, &*f.user);
         f.end().await;
     }
 
-    // 1F: 项目正在被删除 / 已改名清理 (removal::is_renamed) -> 无读方和有读方都会被拦住
+    // 1F: 项目正在被删除 / 已改名清理 (removal::is_renamed) -> 无读方和有读方都会被拦住且话一致
     {
         let f = Fixture::new("acc-q1-deleting").await;
         enable_mcp_session(&f).await;
         let user_str = f.user.to_string_lossy().into_owned();
         let id = project_id_of(&f.mirror);
         let (_folder, reading) = reading_folder_as(&f.state, &user_str, ReaderKind::Planning).await.unwrap();
-        // 将项目状态标为 Failed（模拟删除中途状态）
         let id2 = id.clone();
         f.state.db.call(move |conn| Ok(registry::set_status(conn, &id2, Status::Failed, "正在移除")?)).await.unwrap();
 
-        assert!(call_mention(&f, "run_m_del_reader").await.is_err(), "deleting/failed project must be blocked even with reader");
-        assert!(call_mcp_dispatch(&f).await.is_err(), "mcp deleting/failed project must be blocked even with reader");
+        let m_with_reader = call_mention(&f, "run_m_del_reader").await.unwrap_err();
+        let mcp_with_reader = call_mcp_dispatch(&f).await.unwrap_err();
         drop(reading);
+
+        let m_no_reader = call_mention(&f, "run_m_del_noreader").await.unwrap_err();
+        let mcp_no_reader = call_mcp_dispatch(&f).await.unwrap_err();
+        assert_eq!(m_with_reader, m_no_reader, "mention deleting/failed must match word-for-word");
+        assert_eq!(mcp_with_reader, mcp_no_reader, "mcp deleting/failed must match word-for-word");
         f.end().await;
     }
 }
@@ -253,30 +265,46 @@ async fn acc_q2_skip_sync_notice_timing_reentry_and_last_sync_at() {
     };
 
     // 在准备窗口里被停止赶上：Asked 先记录 epoch，再 raise stop，使 registry.insert 返回 None。
+    // 不变量 W：没开始就没有这句话，且绝不与 NOT_STARTED 同时出现。
     let asked = Asked::now(&f.state, &f.session);
     f.state.orchestrator.registry().stops.stop(&f.session);
     let stopped_res = stopping::on_behalf(asked, call_mention(&f, "run_q2_stopped")).await;
     assert_eq!(stopped_res.unwrap_err(), stopping::NOT_STARTED);
     assert!(f.run("run_q2_stopped").await.is_none(), "no run created when stopped");
     let notices_after_stop = notice_count(&f.state, &f.session).await;
-    assert_eq!(notices_after_stop.len(), 1, "BUG REPRO: false SYSTEM_EVENT left in chat after stop prevented dispatch");
-    assert!(
-        notices_after_stop[0].contains("这次派工用的是 上次导入时 程序里保存的那一份"),
-        "last_sync_at=None wording: {}",
-        notices_after_stop[0]
-    );
+    assert_eq!(notices_after_stop.len(), 0, "no SYSTEM_EVENT allowed when stop prevented dispatch");
 
-    // 2B: work::mark 失败（把 .git/agentoffice-no-ignores 换成文件夹），派工失败但又多写了一条假 SYSTEM_EVENT！
+    // 2B: work::mark 失败（把 .git/agentoffice-no-ignores 换成文件夹），派工失败 -> 仍为 0 条！
     let no_ignores = f.mirror.join(".git").join("agentoffice-no-ignores");
     let _ = fs::remove_file(&no_ignores);
     fs::create_dir_all(&no_ignores).unwrap();
     let mark_err = call_mention(&f, "run_q2_stopped").await.unwrap_err();
     assert!(mark_err.contains("没有开始"), "{mark_err}");
-    let notices_after_retry = notice_count(&f.state, &f.session).await;
-    assert_eq!(notices_after_retry.len(), 2, "BUG REPRO: retry after failure wrote a SECOND false SYSTEM_EVENT for same run_id");
+    let notices_after_mark_fail = notice_count(&f.state, &f.session).await;
+    assert_eq!(notices_after_mark_fail.len(), 0, "no SYSTEM_EVENT allowed when work::mark failed");
     fs::remove_dir_all(&no_ignores).unwrap();
 
-    // 2C: 记下 last_sync_at 后（如刚导入完 / 同步过），显示本地 YYYY-MM-DD HH:MM，且同 run_id 已在 registry 中重入不写第二条。
+    // 2B-retry: 同一 run_id 失败后重试成功（last_sync_at == None）-> 恰好 1 条，显示“上次导入时”。
+    call_mention(&f, "run_q2_stopped").await.unwrap();
+    let notices_after_retry_ok = notice_count(&f.state, &f.session).await;
+    assert_eq!(notices_after_retry_ok.len(), 1, "retry after failure must emit exactly 1 notice on success");
+    assert!(
+        notices_after_retry_ok[0].contains("这次派工用的是 上次导入时 程序里保存的那一份"),
+        "last_sync_at=None wording: {}",
+        notices_after_retry_ok[0]
+    );
+    // 同 run_id 已在 registry 中重入 -> 不再写第二条。
+    call_mention(&f, "run_q2_stopped").await.unwrap();
+    assert_eq!(notice_count(&f.state, &f.session).await.len(), 1);
+
+    // 结束第一轮以便开启第二轮测 last_sync_at != None。
+    cleanup_live_runs(&f).await;
+    let mut r1 = f.run("run_q2_stopped").await.unwrap();
+    r1["phase"] = json!("ENDED");
+    r1["cancelled"] = json!(true);
+    f.state.db.call(move |conn| runs::save_run(conn, "run_q2_stopped", &r1)).await.unwrap();
+
+    // 2C: 记下 last_sync_at 后（如刚导入完 / 同步过），显示本地 YYYY-MM-DD HH:MM，且同 run_id 重入不写重复条。
     let head = f.head().await;
     let now_ms = util::now_ms();
     let id2 = id.clone();
@@ -291,12 +319,12 @@ async fn acc_q2_skip_sync_notice_timing_reentry_and_last_sync_at() {
         .unwrap();
     call_mention(&f, "run_q2_ok").await.unwrap();
     let notices_after_ok = notice_count(&f.state, &f.session).await;
-    assert_eq!(notices_after_ok.len(), 3);
-    assert!(!notices_after_ok[2].contains("上次导入时"), "with last_sync_at set, shows formatted timestamp: {}", notices_after_ok[2]);
+    assert_eq!(notices_after_ok.len(), 2);
+    assert!(!notices_after_ok[1].contains("上次导入时"), "with last_sync_at set, shows formatted timestamp: {}", notices_after_ok[1]);
 
-    // 同 run_id 已在 registry 中重入 -> 不再写第四条。
+    // 同 run_id 已在 registry 中重入 -> 不再写第三条。
     call_mention(&f, "run_q2_ok").await.unwrap();
-    assert_eq!(notice_count(&f.state, &f.session).await.len(), 3);
+    assert_eq!(notice_count(&f.state, &f.session).await.len(), 2);
 
     drop(reading);
     f.end().await;
@@ -592,7 +620,7 @@ async fn acc_q8_three_way_interleaving_and_mcp_code_tools_under_cli_lock() {
 
         let (d1, id1, bh1, br1) = (data.clone(), id.clone(), b_hold.clone(), b_release.clone());
         let t_plan = tokio::spawn(async move {
-            let r = begin_reading_in(&d1, &id1, ReaderKind::Planning).await.unwrap();
+            let r = begin_reading_in(None, &d1, &id1, ReaderKind::Planning).await.unwrap();
             bh1.wait().await;
             br1.wait().await;
             drop(r);
@@ -621,7 +649,7 @@ async fn acc_q8_three_way_interleaving_and_mcp_code_tools_under_cli_lock() {
         let (d_r, id_r, b_r) = (data.clone(), id.clone(), barrier.clone());
         let reader_task = tokio::spawn(async move {
             b_r.wait().await;
-            let r = begin_reading_in(&d_r, &id_r, ReaderKind::CodeIndex).await.unwrap();
+            let r = begin_reading_in(None, &d_r, &id_r, ReaderKind::CodeIndex).await.unwrap();
             drop(r);
         });
         barrier.wait().await;
