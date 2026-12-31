@@ -40,6 +40,8 @@ pub const CONTINUED: &str = "continued";
 pub const LEFT: &str = "leftBehind";
 /// Of an attempt: why the candidate could not take what its member delivered.
 pub const REFUSED: &str = "refused";
+/// Of a run: member-made commits pinned under `refs/agentoffice/kept/…` before a rework deleted their branches.
+pub const KEPT_REFS: &str = "keptRefs";
 
 /// What describes one candidate: put aside by a click, and brought back with it.
 const OF_CANDIDATE: [&str; 9] =
@@ -249,6 +251,43 @@ pub fn stage_refused_note(attempt: &Value) -> Option<String> {
     let branch = s(attempt, "branch");
     let branch_part = if branch.is_empty() { String::new() } else { format!("（分支 `{branch}`）") };
     Some(format!("成员已完成改动，但没能收进候选：{why}。成果留在工作树 `{path}`{branch_part}，可直接从该目录取用"))
+}
+
+/// Truthful one-line note appended to a rework receipt/thread line when the member's prior commit was pinned.
+pub fn kept_ref_rework_note(reference: &str, tip: &str) -> String {
+    format!(
+        "上一次提交的内容已另存在引用 `{reference}`（提交 `{}`），可用 `git checkout -b recovered-attempt {reference}` 取回。",
+        js_head(tip, 12)
+    )
+}
+
+/// Truthful user-facing summary of all kept member-commit refs on an unmerged run, shared by
+/// `finish.rs`, `recovery.rs`, and `recovery_ops.rs` (when ending without merge).
+pub fn kept_refs_note(run: &Value) -> Option<String> {
+    let list = arr(&run[KEPT_REFS]);
+    if list.is_empty() {
+        return None;
+    }
+    let mut lines = vec![format!("本轮重做前保留了 {} 份成员自己提交过的内容（不在常规分支列表里）：", list.len())];
+    for (idx, item) in list.iter().enumerate() {
+        let attempt = item["attempt"].as_i64().unwrap_or((idx + 1) as i64);
+        let reference = s(item, "ref");
+        if reference.is_empty() {
+            continue;
+        }
+        let sha = js_head(s(item, "sha"), 12);
+        let branch_hint = format!("recovered-{}", idx + 1);
+        lines.push(format!(
+            "- 第 {attempt} 次尝试：引用 `{reference}`（提交 `{sha}`），取回：`git checkout -b {branch_hint} {reference}`，不要了可删：`git update-ref -d {reference}`"
+        ));
+    }
+    (lines.len() > 1).then(|| lines.join("\n"))
+}
+
+pub(super) fn append_kept_refs(run: &Value, preview: &mut Value) {
+    if let Some(kept) = kept_refs_note(run) {
+        preview["reason"] = json!(format!("{}\n{kept}", s(preview, "reason")));
+    }
 }
 
 /// `attempts` of goes that came to nothing, as they stay on record: each is a try that was used. One whose member was

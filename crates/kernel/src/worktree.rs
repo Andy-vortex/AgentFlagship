@@ -853,10 +853,44 @@ impl Worktrees {
         }
     }
 
+    /// Removes a worktree and its branch, reporting any failure instead of silently ignoring it.
+    async fn cleanup_checked(&self, context: &Context) -> Result<(), String> {
+        if !context.is_git_worktree || !is_inside(&context.execution_path, &self.base) {
+            return Ok(());
+        }
+        let target = Target {
+            path: context.execution_path.clone(),
+            workspace_path: context.workspace_path.clone(),
+            branch_name: context.branch_name.clone(),
+            thread_id: None,
+        };
+        if self.guard(&target, "清理").await {
+            return Err("旧工作树仍在被占用或处于隔离状态，未清理".into());
+        }
+        unlink_shared_dirs(context);
+        let dir = context.execution_path.to_string_lossy().to_string();
+        let _ = git(&context.workspace_path, &["worktree", "remove", "--force", &dir]).await;
+        if context.execution_path.exists() {
+            let _ = std::fs::remove_dir_all(&context.execution_path);
+        }
+        if context.execution_path.exists() {
+            return Err(format!("没能清理旧工作树目录 `{}`", context.execution_path.display()));
+        }
+        if let Some(branch) = &context.branch_name
+            && let Err(why) = delete_branch(&context.workspace_path, branch, None, GIT_TIME_LIMIT).await.done()
+        {
+            return Err(format!("没能删除旧分支 `{branch}`（{}）", why.told()));
+        }
+        Ok(())
+    }
+
     /// Like [`Worktrees::cleanup`], but before deleting a member branch that has commits beyond `base_commit`,
     /// pins that commit under `refs/agentoffice/kept/<safe_run_id>/<safe_attempt_id>` inside the metadata queue
     /// lock (`in_turn`), so no member-made commit is ever left unreferenced.
-    pub async fn cleanup_preserving(&self, context: &Context, run_id: &str, attempt_id: &str) {
+    ///
+    /// Returns [`Preserved::KeptInPlace`] whenever the commit cannot be read/pinned or the subsequent
+    /// worktree/branch cleanup fails, so the caller stops without re-running `prepare` on the occupied slot.
+    pub async fn cleanup_preserving(&self, context: &Context, run_id: &str, attempt_id: &str) -> Preserved {
         if context.is_git_worktree
             && is_inside(&context.execution_path, &self.base)
             && let Some(branch) = &context.branch_name
@@ -874,18 +908,32 @@ impl Worktrees {
                     if let Err(why) = pinned.done() {
                         let detail = serde_json::json!({ "ref": keep_ref, "tip": tip, "error": why.to_string() });
                         crate::logging::warn("WORKTREE", "没能为成员提交保留引用，工作树与分支留着", detail);
-                        return;
+                        return Preserved::KeptInPlace {
+                            why: format!("没能把上一次的提交另存为保留引用（{}）", why.told()), pinned: None
+                        };
                     }
+                    return match self.cleanup_checked(context).await {
+                        Ok(()) => Preserved::Pinned { reference: keep_ref, tip },
+                        Err(why) => {
+                            let detail = serde_json::json!({ "ref": keep_ref, "tip": tip, "error": why });
+                            crate::logging::warn("WORKTREE", "保留引用已写入，但没能清理旧工作树或旧分支", detail);
+                            Preserved::KeptInPlace { why, pinned: Some((keep_ref, tip)) }
+                        }
+                    };
                 }
                 Ok(_) => {}
                 Err(silent) => {
                     let detail = serde_json::json!({ "branch": branch, "error": silent.to_string() });
                     crate::logging::warn("WORKTREE", "没能核对成员分支提交，工作树与分支留着", detail);
-                    return;
+                    return Preserved::KeptInPlace {
+                        why: format!("没能读取分支 `{branch}` 的最新提交（{}）", silent.told()),
+                        pinned: None,
+                    };
                 }
             }
         }
         self.cleanup(context).await;
+        Preserved::Clean
     }
 
     /// Thread folders of a session that hold a work tree.
@@ -969,9 +1017,25 @@ pub(crate) async fn run_setup_commands(dir: &Path, commands: &[Command]) -> Vec<
     notes
 }
 
+/// Outcome of [`Worktrees::cleanup_preserving`] before a rework attempt.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Preserved {
+    /// No member-made commit beyond `base_commit`; cleaned up as usual.
+    Clean,
+    /// Member-made commit was pinned to `reference` (commit `tip`) and the old worktree/branch were removed.
+    Pinned { reference: String, tip: String },
+    /// Failed to pin the commit or clean up the old worktree/branch; kept in place so the caller must not rework in place.
+    /// `pinned` is `Some((reference, tip))` when the ref succeeded before a subsequent cleanup failure.
+    KeptInPlace { why: String, pinned: Option<(String, String)> },
+}
+
 fn safe_ref_segment(raw: &str) -> String {
-    let clean: String = raw.chars().map(|c| if c.is_ascii_alphanumeric() || c == '_' || c == '-' { c } else { '-' }).take(64).collect();
-    if clean.is_empty() { "item".into() } else { clean }
+    use sha2::{Digest, Sha256};
+    let clean: String = raw.chars().map(|c| if c.is_ascii_alphanumeric() || c == '_' || c == '-' { c } else { '-' }).take(48).collect();
+    let prefix = if clean.is_empty() { "item" } else { clean.as_str() };
+    let digest = Sha256::digest(raw.as_bytes());
+    let short: String = digest.iter().take(4).map(|b| format!("{b:02x}")).collect();
+    format!("{prefix}-{short}")
 }
 
 /// Product-private ref prefix for member commits pinned before a rework deletes the member branch.

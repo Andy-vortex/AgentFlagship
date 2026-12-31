@@ -138,7 +138,7 @@ fn stage_refused_tasks(run: &Value) -> Vec<String> {
     ids
 }
 
-fn has_stage_refused(run: &Value) -> bool {
+pub(super) fn has_stage_refused(run: &Value) -> bool {
     !stage_refused_tasks(run).is_empty()
 }
 
@@ -323,6 +323,7 @@ pub async fn inspect(state: &Shared, run: &Value, agents: &[Value], active: bool
     if let Some(told) = carry_on::left_behind(run, false) {
         found.preview["reason"] = json!(format!("{}\n{told}", s(&found.preview, "reason")));
     }
+    carry_on::append_kept_refs(run, &mut found.preview);
     if let Some(why) = super::late::held_up(state, s(run, "runId"), way_out).await {
         found.preview["actions"] = json!(actions);
         found.preview["reason"] = json!(why);

@@ -364,8 +364,8 @@ pub async fn finish(state: &Shared, run_ref: RunRef) {
         let mut exhausted = false;
         for id in &exits {
             let saved = get_thread(state, run.thread_of(id).unwrap_or_default()).await.and_then(|t| t["maxAttempts"].as_i64());
-            let tries = attempts.iter().filter(|a| a["taskId"] == id.as_str()).count() as i64;
-            exhausted |= relay_exhausted(tries, saved);
+            let task_attempts: Vec<Value> = attempts.iter().filter(|a| a["taskId"] == id.as_str()).cloned().collect();
+            exhausted |= relay_exhausted(&task_attempts, saved);
         }
         let not_begun =
             format!("读不到成员和路由设置，有 {} 项没有派工，未合入。可以在恢复区点“继续剩余任务”接着做，或结束这一轮。", unread.len());
@@ -586,6 +586,10 @@ pub(super) async fn report(state: &Shared, run: &mut Run, threads: &[Value], sha
     if phase == "NO_CHANGES" && threads.len() == 1 && threads[0]["receipt"]["outputExcerpt"].as_str().is_some_and(|e| !e.is_empty()) {
         result.push_str("\n\n子任务原文可在任务回执中查看。");
     }
+    let success = phase == "PUBLISHED" || phase == "NO_CHANGES";
+    if !success && let Some(kept_note) = carry_on::kept_refs_note(&run.snapshot(phase, None)) {
+        result.push_str(&format!("\n\n{kept_note}"));
+    }
     let supervisor_name = if reviewed {
         let agents = state.agents(Some(run.supervisor_id.clone())).await.unwrap_or_default();
         super::planner::find_agent(&agents, &run.supervisor_id).and_then(|a| a["displayName"].as_str()).unwrap_or("主控验收").to_string()
@@ -595,7 +599,6 @@ pub(super) async fn report(state: &Shared, run: &mut Run, threads: &[Value], sha
     if state.orchestrator.shutting_down() {
         return;
     }
-    let success = phase == "PUBLISHED" || phase == "NO_CHANGES";
     let sender = if reviewed { run.supervisor_id.clone() } else { "system".into() };
     let feedback_id = util::uuid_prefix(36);
     run.evidence.insert("feedbackId".into(), json!(feedback_id));
@@ -627,11 +630,14 @@ pub(super) async fn report(state: &Shared, run: &mut Run, threads: &[Value], sha
     drop(turn);
     #[cfg(test)]
     state.orchestrator.registry().wrap_ups.reach(super::wrap_up::At::PutAway).await;
-    let refused_open = position_limits::has_refused(&run.snapshot(phase, None));
+    let snap = run.snapshot(phase, None);
+    let refused_open = position_limits::has_refused(&snap);
+    let stage_refused_open = super::recovery::has_stage_refused(&snap);
     if let Some(c) = &candidate
         && !(relay && phase == "INTERRUPTED" && !run.cancelled)
         && !(phase == "INTERRUPTED" && refused_open)
         && !(phase == "INTERRUPTED" && !run.cancelled && run.evidence.get("blockReason") == Some(&json!(position_limits::SCOPE_REFUSED)))
+        && !stage_refused_open
         && !retain_for_checks(phase, &run.evidence, planned)
         // The user's click goes on with it.
         && !(waits || (resumed || run.allow_auto_publish && local) && phase == "REVIEWED")
@@ -677,8 +683,9 @@ pub(super) async fn report(state: &Shared, run: &mut Run, threads: &[Value], sha
     let (session, run_id) = (run.session_id.clone(), run.run_id.clone());
     recompute(state, &session, Some((&run_id, success))).await;
     if success {
-        if let Some(c) = &candidate {
-            crate::worktree::drop_kept_refs(&c.workspace, &run_id).await;
+        let ws = candidate.as_ref().map(|c| c.workspace.as_path()).unwrap_or_else(|| std::path::Path::new(&run.workspace));
+        if !ws.as_os_str().is_empty() {
+            crate::worktree::drop_kept_refs(ws, &run_id).await;
         }
         if !run.aborted() {
             super::stages::offer_next(state, &session, &run_id, sha).await;
@@ -717,9 +724,9 @@ async fn get_line(state: &Shared, thread: &Value) -> String {
     }
 }
 
-/// Whether a relay task has truly used up its attempt budget (same limit source as `managed::attempt_limit`).
-fn relay_exhausted(tries: i64, saved_max: Option<i64>) -> bool {
-    tries >= super::managed::attempt_limit(saved_max)
+/// Whether a relay task has truly used up its attempt budget — single source of truth shared with `recovery::retries_left`.
+pub(super) fn relay_exhausted(task_attempts: &[Value], saved_max: Option<i64>) -> bool {
+    super::recovery::retries_left(task_attempts, saved_max) == 0
 }
 
 #[cfg(test)]
@@ -730,14 +737,24 @@ mod tests {
     fn relay_budget_is_not_exhausted_before_attempt_limit() {
         let limit = super::super::managed::attempt_limit(None);
         assert_eq!(limit, super::super::managed::MAX_ATTEMPTS);
-        // 3 tries out of 6 (e.g. one CLI exit after 2 prior attempts) must NOT be called exhausted.
-        assert!(!relay_exhausted(3, None), "3/{limit} must not be reported as exhausted");
-        assert!(!relay_exhausted(3, Some(limit)), "3/{limit} with saved maxAttempts must not be exhausted");
-        assert!(!relay_exhausted(limit - 1, Some(limit)), "one try remaining must not be exhausted");
-        assert!(relay_exhausted(limit, Some(limit)), "reaching the limit must be exhausted");
-        assert!(relay_exhausted(limit, None), "reaching default limit must be exhausted");
-        assert!(relay_exhausted(4, Some(4)), "reaching a lower saved maxAttempts must be exhausted");
-        assert!(!relay_exhausted(3, Some(4)), "below saved maxAttempts=4 must not be exhausted");
+        let mk = |cli_exits: usize, other: usize| -> Vec<Value> {
+            let mut v = Vec::new();
+            for _ in 0..other {
+                v.push(json!({"taskId": "t1"}));
+            }
+            for _ in 0..cli_exits {
+                v.push(json!({"taskId": "t1", "checkpoint": {"kind": "cli-exit", "model": "m"}}));
+            }
+            v
+        };
+        // 1 cli-exit after 2 prior attempts (3/6 total, 1/3 cli-exit) must NOT be called exhausted.
+        assert!(!relay_exhausted(&mk(1, 2), None), "3/{limit} with 1 cli-exit must not be reported as exhausted");
+        assert!(!relay_exhausted(&mk(1, 2), Some(limit)), "3/{limit} with saved maxAttempts must not be exhausted");
+        assert!(!relay_exhausted(&mk(1, (limit - 2) as usize), Some(limit)), "one try remaining must not be exhausted");
+        assert!(relay_exhausted(&mk(1, (limit - 1) as usize), Some(limit)), "reaching the total limit must be exhausted");
+        assert!(relay_exhausted(&mk(3, 0), None), "reaching 3 cli-exit relay limit must be exhausted");
+        assert!(relay_exhausted(&mk(1, 3), Some(4)), "reaching a lower saved maxAttempts must be exhausted");
+        assert!(!relay_exhausted(&mk(1, 2), Some(4)), "below saved maxAttempts=4 and below 3 cli-exits must not be exhausted");
     }
 
     #[test]

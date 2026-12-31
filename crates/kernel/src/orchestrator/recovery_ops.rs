@@ -348,15 +348,37 @@ async fn carry_out(state: &Shared, session_id: &str, run_id: &str, value: &Value
             let mut said = None;
             if result.is_ok() && act == "end" {
                 let mut ended = runs::get_run(&tx, &rid)?.unwrap_or(Value::Null);
+                let mut changed = false;
                 if let Some(record) = write_back_then {
                     ended["summary"] = json!(format!("已结束。{}", s(&record, "message")));
                     ended["writeBack"] = record;
+                    changed = true;
+                }
+                let kept_note = carry_on::kept_refs_note(&ended);
+                if let Some(ref kept) = kept_note {
+                    let prev = s(&ended, "summary").to_string();
+                    ended["summary"] = json!(if prev.is_empty() { kept.clone() } else { format!("{prev}\n\n{kept}") });
+                    changed = true;
+                }
+                if changed {
                     runs::save_run(&tx, &rid, &ended)?;
                 }
-                // The recovery list forgets the run now: the session says where the user's versions are.
-                if let Some(theirs) = publish::said_of_theirs(&ended["writeBack"]) {
-                    let told = format!("这一轮已经结束。{theirs}");
-                    said = Some(super::store::add_message(&tx, &sid, ("system", "写回"), "SYSTEM_EVENT", &told)?);
+                // The recovery list forgets the run now: the session says where the user's versions or kept commits are.
+                let theirs = publish::said_of_theirs(&ended["writeBack"]);
+                match (theirs, kept_note) {
+                    (Some(theirs), Some(kept)) => {
+                        let told = format!("这一轮已经结束。{theirs}\n\n{kept}");
+                        said = Some(super::store::add_message(&tx, &sid, ("system", "写回"), "SYSTEM_EVENT", &told)?);
+                    }
+                    (Some(theirs), None) => {
+                        let told = format!("这一轮已经结束。{theirs}");
+                        said = Some(super::store::add_message(&tx, &sid, ("system", "写回"), "SYSTEM_EVENT", &told)?);
+                    }
+                    (None, Some(kept)) => {
+                        let told = format!("这一轮已经结束，原现场与保留提交均未删除。\n\n{kept}");
+                        said = Some(super::store::add_message(&tx, &sid, ("system", "保留现场"), "SYSTEM_EVENT", &told)?);
+                    }
+                    (None, None) => {}
                 }
             }
             if result.is_ok() {
@@ -966,6 +988,10 @@ pub async fn settle(state: &Shared, run: &Value, content: &str) -> bool {
         })
         .await;
     let Ok(Some(message)) = recorded else { return false };
+    let ws = s(run, "workspace");
+    if !ws.is_empty() {
+        crate::worktree::drop_kept_refs(Path::new(ws), &run_id).await;
+    }
     if let Some(m) = message {
         emit(state, "MESSAGE_ADDED", "message", m);
     }

@@ -79,6 +79,8 @@ mod abort_tests;
 #[cfg(test)]
 mod accdlv2b_tests;
 #[cfg(test)]
+mod dlv2c_tests;
+#[cfg(test)]
 mod git_held_tests;
 #[cfg(test)]
 pub(crate) mod git_landing_tests;

@@ -16,8 +16,8 @@ use super::receipt::{Exit, ReceiptInput, ReceiptMeta, prompt, receipt_with};
 use super::recovery_matrix_tests::git;
 use super::stopping::Stops;
 use super::worker::Job;
-use super::{finish, position_limits, readback, recovery, runs};
-use crate::worktree::{Answers, Context, WorktreeError, Worktrees};
+use super::{finish, orphans, position_limits, readback, recovery, recovery_ops, runs};
+use crate::worktree::{Answers, Context, Preserved, Worktrees};
 
 async fn run_git_ok(dir: &Path, args: &[&str]) -> String {
     let out = crate::worktree::git(dir, args).await;
@@ -616,7 +616,7 @@ async fn q4_drift_end_to_end_keeps_worktree_and_branch_and_reports_in_chat() {
 // =========================================================================
 
 #[tokio::test]
-async fn q5_cleanup_preserving_ref_failure_leaves_dir_and_blocks_next_prepare() {
+async fn q5_cleanup_preserving_ref_failure_leaves_dir_and_reports_kept_in_place() {
     let e = Env::new().await;
     std::fs::create_dir_all(e.f.workspace.join("src")).unwrap();
     std::fs::write(e.f.workspace.join("src/a.txt"), "init\n").unwrap();
@@ -630,24 +630,31 @@ async fn q5_cleanup_preserving_ref_failure_leaves_dir_and_blocks_next_prepare() 
     run_git_ok(&ctx.execution_path, &["add", "--", "src/a.txt"]).await;
     run_git_ok(&ctx.execution_path, &["commit", "-m", "member commit"]).await;
 
-    // Create a D/F ref conflict so `update-ref refs/agentoffice/kept/run-df/att-1` fails.
-    run_git_ok(&e.f.workspace, &["update-ref", "refs/agentoffice/kept/run-df", &base]).await;
+    // Create a D/F ref conflict so `update-ref refs/agentoffice/kept/<run>/<att>` fails.
+    let prefix_dir = crate::worktree::kept_ref_prefix("run-df");
+    let conflict_ref = prefix_dir.trim_end_matches('/');
+    run_git_ok(&e.f.workspace, &["update-ref", conflict_ref, &base]).await;
 
-    worktrees.cleanup_preserving(&ctx, "run-df", "att-1").await;
-    // Worktree and branch are kept intact (good: commit not lost).
+    let preserved = worktrees.cleanup_preserving(&ctx, "run-df", "att-1").await;
+    assert!(
+        matches!(preserved, Preserved::KeptInPlace { pinned: None, ref why } if why.contains("没能把上一次的提交另存为保留引用")),
+        "update-ref failure must report KeptInPlace with Chinese reason: {preserved:?}"
+    );
+    // Worktree and branch are kept intact so member commit is not lost.
     assert!(ctx.execution_path.is_dir(), "worktree must remain when update-ref fails");
-
-    // Next rework attempt calls prepare() with the same thread_id -> hits WorktreeError::Exists!
-    let next = worktrees.prepare(&e.state.db, &e.f.workspace, &e.f.session_id, "th-pin-fail", Some(&base)).await;
-    assert!(matches!(next, Err(WorktreeError::Exists)), "next prepare hits Exists because slot was not freed: {next:?}");
+    let branch = ctx.branch_name.as_deref().unwrap();
+    assert!(
+        Answers::never_reused().tip(&e.f.workspace, &format!("refs/heads/{branch}")).await.unwrap().is_some(),
+        "member branch must remain when update-ref fails"
+    );
 }
 
 #[test]
-fn q5_kept_ref_name_collisions_on_special_chars_and_truncation() {
-    assert_eq!(crate::worktree::kept_ref_name("run:1", "att/1"), crate::worktree::kept_ref_name("run/1", "att:1"));
+fn q5_kept_ref_name_avoids_collisions_on_special_chars_and_truncation() {
+    assert_ne!(crate::worktree::kept_ref_name("run:1", "att/1"), crate::worktree::kept_ref_name("run/1", "att:1"));
     let long_a = format!("{}A", "r".repeat(64));
     let long_b = format!("{}B", "r".repeat(64));
-    assert_eq!(crate::worktree::kept_ref_name(&long_a, "att1"), crate::worktree::kept_ref_name(&long_b, "att1"));
+    assert_ne!(crate::worktree::kept_ref_name(&long_a, "att1"), crate::worktree::kept_ref_name(&long_b, "att1"));
 }
 
 // =========================================================================
@@ -727,10 +734,16 @@ async fn q6_repro_bug_ordinary_stage_refused_through_finish_breaks_recovery_insp
         not_begun: None,
         unstarted: vec![],
     };
+    run.evidence.insert("schemaVersion".into(), json!(1));
     run.evidence.insert("planId".into(), json!("p_e2e"));
     run.evidence.insert("revisionCount".into(), json!(0));
     run.evidence.insert("attachmentIds".into(), json!([]));
     run.evidence.insert("disablePrerequisites".into(), json!(false));
+    run.evidence.insert("tasks".into(), json!([task.clone()]));
+    run.evidence.insert("repository".into(), json!(integ.repository));
+    run.evidence.insert("originalBranch".into(), json!(integ.original_branch));
+    run.evidence.insert("originalSha".into(), json!(integ.original_head));
+    run.evidence.insert("policy".into(), run.policy.clone());
     run.attempts_mut().push(json!({
         "id": "att_e2e",
         "threadId": "th_e2e",
@@ -794,43 +807,98 @@ async fn q6_repro_bug_ordinary_stage_refused_through_finish_breaks_recovery_insp
     // Now run the REAL finish::finish end-to-end!
     finish::finish(&e.state, run_ref).await;
 
-    // BUG REPRO: finish::report closed the candidate worktree (`c.close(true)`), deleting `candidatePath`!
-    assert!(!integ.execution_path.exists(), "finish::report removed candidate worktree even for stage_refused");
+    // Invariant P: finish::report keeps the candidate worktree intact for stage_refused runs.
+    assert!(integ.execution_path.is_dir(), "finish::report must keep candidate worktree for stage_refused");
+    assert!(wt_path.is_dir(), "member worktree must remain intact");
 
     let stored = e.state.db.call(|conn| runs::get_run(conn, "run_p_e2e")).await.unwrap().unwrap();
     assert_eq!(stored["phase"], json!("BLOCKED"));
     assert!(recovery::visible(&e.state, &stored));
 
-    // When recovery::inspect runs on the real stored run, reconnect_in fails because candidatePath was deleted!
+    // When recovery::inspect runs on the real stored run, card shows folder, branch, reason, diff, and ["end"].
     let seen = e.preview(&stored).await;
     let card_reason = seen["reason"].as_str().unwrap_or_default();
     assert!(
-        card_reason.starts_with("现场需核对，已暂停操作。"),
-        "expected broken reconnect_in preview after real finish::finish, got: {card_reason}"
+        !card_reason.starts_with("现场需核对，已暂停操作。"),
+        "recovery card must not degrade after real finish::finish: {card_reason}"
     );
+    assert!(card_reason.contains(&wt_path.to_string_lossy().to_string()), "card must show folder: {card_reason}");
+    assert!(card_reason.contains(&branch), "card must show branch: {card_reason}");
+    assert!(card_reason.contains("提交进去的内容和成员写下的不一样"), "card must show refusal reason: {card_reason}");
+    assert_eq!(seen["actions"], json!(["end"]), "card must offer end action: {seen}");
+    let row0 = &seen["tasks"][0];
+    assert!(row0["diff"].as_str().unwrap_or_default().contains("hook modified"), "task row must carry diff: {row0}");
+
+    // Simulate kernel restart: startup reconcile & orphan scan must NOT delete candidate or member worktree.
+    let refs = e.state.db.call(|conn| orphans::referenced(conn)).await.unwrap();
+    let cand_dir_name = integ.execution_path.parent().unwrap().file_name().unwrap().to_string_lossy().to_string();
     assert!(
-        !card_reason.contains(&wt_path.to_string_lossy().to_string()),
-        "broken recovery card hides member worktree path: {card_reason}"
+        refs.iter().any(|r| r.contains(&cand_dir_name)),
+        "stage_refused candidate {cand_dir_name} must be accounted for in DB references so startup orphan scan skips it"
+    );
+    recovery_ops::reconcile(&e.state).await;
+    assert!(integ.execution_path.is_dir(), "candidate must survive restart reconcile");
+    assert!(wt_path.is_dir(), "member worktree must survive restart reconcile");
+
+    // Re-inspect after restart: everything promised is still readable.
+    let stored_after = e.state.db.call(|conn| runs::get_run(conn, "run_p_e2e")).await.unwrap().unwrap();
+    let seen_after = e.preview(&stored_after).await;
+    assert!(seen_after["reason"].as_str().unwrap_or_default().contains(&wt_path.to_string_lossy().to_string()));
+    assert!(seen_after["tasks"][0]["diff"].as_str().unwrap_or_default().contains("hook modified"));
+
+    // User clicks "保留现场并结束" (end): run becomes ENDED, leaves recovery, member worktree & branch stay.
+    let end_req = json!({
+        "action": "end",
+        "revision": stored_after["revision"],
+        "expectedSha": stored_after["candidateSha"],
+        "idempotencyKey": "k-end-q6",
+    });
+    let res = recovery_ops::confirm(&e.state, &e.f.session_id, "run_p_e2e", &end_req).await.unwrap();
+    assert_eq!(res["ok"], json!(true));
+    let ended = e.state.db.call(|conn| runs::get_run(conn, "run_p_e2e")).await.unwrap().unwrap();
+    assert_eq!(ended["phase"], json!("ENDED"));
+    assert!(!recovery::visible(&e.state, &ended));
+    assert!(wt_path.join("src/note.txt").is_file(), "member worktree must stay after end");
+    assert!(
+        Answers::never_reused().tip(&e.f.workspace, &format!("refs/heads/{branch}")).await.unwrap().is_some(),
+        "member branch must stay after end"
     );
 }
 
 // =========================================================================
-// Q8: Budget contradiction between finish.rs relay_exhausted and recovery::retries_left
+// Q8: Table-driven parity between finish::relay_exhausted and recovery::retries_left
 // =========================================================================
 
 #[test]
-fn q8_three_cli_exits_exhausts_retries_left_contradicting_finish_six_limit() {
-    let attempts = vec![
+fn q8_three_cli_exits_exhausts_both_finish_and_recovery_table_driven() {
+    for saved in [None, Some(1), Some(2), Some(3), Some(4), Some(6)] {
+        for cli_exits in 0..=4usize {
+            for other in 0..=6usize {
+                let mut attempts = Vec::new();
+                for _ in 0..other {
+                    attempts.push(json!({"taskId": "t1"}));
+                }
+                for _ in 0..cli_exits {
+                    attempts.push(json!({"taskId": "t1", "checkpoint": {"kind": "cli-exit", "model": "m"}}));
+                }
+                let left = recovery::retries_left(&attempts, saved);
+                let exhausted = finish::relay_exhausted(&attempts, saved);
+                assert_eq!(
+                    exhausted,
+                    left == 0,
+                    "finish::relay_exhausted must match recovery::retries_left==0 for saved={saved:?}, cli_exits={cli_exits}, other={other} (left={left}, exhausted={exhausted})"
+                );
+            }
+        }
+    }
+    // Concrete regression check: 3 cli-exits with default limit (6) -> exhausted in BOTH places!
+    let three_exits = vec![
         json!({"taskId": "t1", "checkpoint": {"kind": "cli-exit", "model": "m"}}),
         json!({"taskId": "t1", "checkpoint": {"kind": "cli-exit", "model": "m"}}),
         json!({"taskId": "t1", "checkpoint": {"kind": "cli-exit", "model": "m"}}),
     ];
-    // recovery.rs enforces MAX_RELAY_ATTEMPTS = 3 for cli-exit attempts: 0 retries left!
-    assert_eq!(recovery::retries_left(&attempts, None), 0, "3 cli-exit attempts exhaust MAX_RELAY_ATTEMPTS=3");
-    // Meanwhile 2 normal attempts + 1 cli-exit still has 2 retries left (min(6-3, 3-1) = 2).
-    let mixed =
-        vec![json!({"taskId": "t1"}), json!({"taskId": "t1"}), json!({"taskId": "t1", "checkpoint": {"kind": "cli-exit", "model": "m"}})];
-    assert_eq!(recovery::retries_left(&mixed, None), 2);
+    assert_eq!(recovery::retries_left(&three_exits, None), 0);
+    assert!(finish::relay_exhausted(&three_exits, None));
 }
 
 // =========================================================================

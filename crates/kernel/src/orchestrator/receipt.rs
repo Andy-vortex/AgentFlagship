@@ -203,8 +203,8 @@ enum Collected {
 
 /// `collectDiff` of worktree-manager.ts: the files a work tree changed against `ctx.base_commit`
 /// (or `HEAD` when there is no base commit). `Err(NoAnswer)` when git gave no complete answer;
-/// `Ok(Collected::Drift)` when the member switched branches or rewrote history.
-async fn collect_files(ctx: &Context) -> Result<Collected, NoAnswer> {
+/// `Ok(Collected::Drift)` when the member switched branches, rewrote history, or modified `refs/stash`.
+async fn collect_files(ctx: &Context, stash_before: Option<&Option<String>>) -> Result<Collected, NoAnswer> {
     let dir = &ctx.execution_path;
     if !ctx.is_git_worktree || !dir.exists() {
         return Ok(Collected::Files(vec![]));
@@ -241,6 +241,15 @@ async fn collect_files(ctx: &Context) -> Result<Collected, NoAnswer> {
             _ => {
                 return Ok(Collected::Drift(format!(
                     "成员工作树的 Git 分支状态已偏离派工起点，已停止核验且未自动重做，工作树 `{}` 原样保留，请人工核对。",
+                    dir.display()
+                )));
+            }
+        }
+        if let Some(before) = stash_before {
+            let after = answers.tip(dir, "refs/stash").await?;
+            if &after != before {
+                return Ok(Collected::Drift(format!(
+                    "成员在执行期间改动了仓库的 git stash（refs/stash 已变化），已停止核验且未自动重做，工作树 `{}` 原样保留，请人工核对（可用 `git stash list` 查看）。",
                     dir.display()
                 )));
             }
@@ -432,6 +441,8 @@ pub struct ReceiptMeta {
     pub kept: Option<super::carry_on::Kept>,
     /// The run works on the user's "go on": what a member had written when the user stopped it stays, and is named.
     pub going_on: bool,
+    /// `refs/stash` tip captured before the worker ran (`None` when not checked or unavailable).
+    pub stash_before: Option<Option<String>>,
 }
 
 /// `collectExecutionReceipt` with structured timeout, quarantine and containment-setup metadata.
@@ -471,7 +482,9 @@ pub async fn receipt_with(input: ReceiptInput<'_>, worktrees: &Worktrees, meta: 
         return r;
     }
     let (collected, unread) = match input.ctx {
-        Some(ctx) => collect_files(ctx).await.map_or_else(|silent| (Collected::Files(vec![]), Some(silent)), |c| (c, None)),
+        Some(ctx) => collect_files(ctx, meta.stash_before.as_ref())
+            .await
+            .map_or_else(|silent| (Collected::Files(vec![]), Some(silent)), |c| (c, None)),
         None => (Collected::Files(vec![]), None),
     };
     let (files, drift) = match collected {
@@ -1327,6 +1340,8 @@ mod tests {
         assert_eq!(rec["status"], json!("PASSED"), "member self-commit must pass receipt: {rec}");
         assert_eq!(rec["filesChanged"], json!(1), "must collect committed file change: {rec}");
         assert_eq!(rec["files"][0]["path"], json!("src/a.txt"));
+        let diff = rec["files"][0]["diff"].as_str().unwrap_or_default();
+        assert!(diff.contains("+updated by member"), "receipt diff must include member's self-committed patch: {rec}");
     }
 
     #[tokio::test]

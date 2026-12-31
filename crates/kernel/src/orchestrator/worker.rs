@@ -34,12 +34,12 @@ use crate::{logging, repo, util};
 /// and persists the last 16 000).
 const LOG_CHARS: usize = 40_000;
 
-struct RunOutcome {
-    exit: Exit,
-    abandoned: Option<AbandonedInfo>,
-    setup_failed: Option<String>,
-    prompt_chars: usize,
-    too_long: Option<TooLong>,
+pub(super) struct RunOutcome {
+    pub(super) exit: Exit,
+    pub(super) abandoned: Option<AbandonedInfo>,
+    pub(super) setup_failed: Option<String>,
+    pub(super) prompt_chars: usize,
+    pub(super) too_long: Option<TooLong>,
 }
 
 /// Bounds a spawn error message written to the worker terminal so a giant command line or OS
@@ -574,7 +574,7 @@ async fn never_came(run: &RunRef, task: &Value, why: &str) {
     run.lock().await.note_unstarted(s(task, "id"), why);
 }
 
-async fn lifecycle_with<F, Fut>(state: &Shared, run_ref: RunRef, job: Job, mut exec: F)
+pub(super) async fn lifecycle_with<F, Fut>(state: &Shared, run_ref: RunRef, job: Job, mut exec: F)
 where
     F: FnMut(Shared, Arc<Runtime>, Job, Value, Context, i64, PromptInput) -> Fut,
     Fut: std::future::Future<Output = RunOutcome>,
@@ -791,6 +791,17 @@ where
         base: job.base.clone(),
         level: job.level,
     };
+    let stash_before = if ctx.is_git_worktree {
+        match crate::worktree::Answers::never_reused().tip(&ctx.execution_path, "refs/stash").await {
+            Ok(tip) => Some(tip),
+            Err(silent) => {
+                logging::warn("WORKTREE", "派工前没能核对 refs/stash 状态", json!({"error": silent.to_string()}));
+                None
+            }
+        }
+    } else {
+        None
+    };
     let run_outcome = exec(state.clone(), rt.clone(), job_clone, thread.clone(), ctx.clone(), timeout_s, prompt_input).await;
     let exit = run_outcome.exit;
     let mut aborted = rt.ended();
@@ -893,6 +904,7 @@ where
         too_long: run_outcome.too_long,
         kept: carry_kept,
         going_on,
+        stash_before,
     };
     let mut rec = receipt_with(input, &worktrees, meta).await;
     position_limits::explain(&mut rec, &kept);
@@ -942,20 +954,84 @@ where
         if state.orchestrator.shutting_down() || exit_confirm::is_shutdown_abandoned(state) {
             return Ok(None);
         }
-        let summary = rec["summary"].clone();
-        let retry = update_thread(
-            state,
-            tid,
-            json!({"attempt": attempt_no + 1, "status": "REWORKING", "progress": 20, "logSnapshot": "", "receipt": rec, "reworkReason": summary, "latestLine": summary}),
-        )
-        .await;
-        if state.orchestrator.shutting_down() || exit_confirm::is_shutdown_abandoned(state) {
-            return Ok(None);
-        }
         let run_id = run_ref.lock().await.run_id.clone();
-        worktrees.cleanup_preserving(&ctx, &run_id, &attempt_id).await;
-        *rt.log.lock().unwrap_or_else(|p| p.into_inner()) = String::new();
-        return Ok(Some(retry.unwrap_or(current)));
+        match worktrees.cleanup_preserving(&ctx, &run_id, &attempt_id).await {
+            crate::worktree::Preserved::Clean => {
+                let summary = rec["summary"].clone();
+                let retry = update_thread(
+                    state,
+                    tid,
+                    json!({"attempt": attempt_no + 1, "status": "REWORKING", "progress": 20, "logSnapshot": "", "receipt": rec, "reworkReason": summary, "latestLine": summary}),
+                )
+                .await;
+                if state.orchestrator.shutting_down() || exit_confirm::is_shutdown_abandoned(state) {
+                    return Ok(None);
+                }
+                *rt.log.lock().unwrap_or_else(|p| p.into_inner()) = String::new();
+                return Ok(Some(retry.unwrap_or(current)));
+            }
+            crate::worktree::Preserved::Pinned { reference, tip } => {
+                {
+                    let mut run = run_ref.lock().await;
+                    let entry = run.evidence.entry(carry_on::KEPT_REFS).or_insert_with(|| json!([]));
+                    if let Some(list) = entry.as_array_mut() {
+                        list.push(json!({
+                            "attempt": attempt_no,
+                            "attemptId": attempt_id,
+                            "taskId": task_id,
+                            "ref": reference,
+                            "sha": tip,
+                        }));
+                    }
+                    persist_logged(state, &run, "RUNNING").await;
+                }
+                let pin_note = carry_on::kept_ref_rework_note(&reference, &tip);
+                let prev_summary = s(&rec, "summary");
+                let summary = if prev_summary.is_empty() { pin_note } else { format!("{prev_summary}。{pin_note}") };
+                rec["summary"] = json!(summary);
+                let retry = update_thread(
+                    state,
+                    tid,
+                    json!({"attempt": attempt_no + 1, "status": "REWORKING", "progress": 20, "logSnapshot": "", "receipt": rec, "reworkReason": summary, "latestLine": summary}),
+                )
+                .await;
+                if state.orchestrator.shutting_down() || exit_confirm::is_shutdown_abandoned(state) {
+                    return Ok(None);
+                }
+                *rt.log.lock().unwrap_or_else(|p| p.into_inner()) = String::new();
+                return Ok(Some(retry.unwrap_or(current)));
+            }
+            crate::worktree::Preserved::KeptInPlace { why, pinned } => {
+                {
+                    let mut run = run_ref.lock().await;
+                    if let Some((ref reference, ref tip)) = pinned {
+                        let entry = run.evidence.entry(carry_on::KEPT_REFS).or_insert_with(|| json!([]));
+                        if let Some(list) = entry.as_array_mut() {
+                            list.push(json!({
+                                "attempt": attempt_no,
+                                "attemptId": attempt_id,
+                                "taskId": task_id,
+                                "ref": reference,
+                                "sha": tip,
+                            }));
+                        }
+                    }
+                    if let Some(a) = run.attempts_mut().iter_mut().find(|a| a["id"] == attempt_id.as_str()) {
+                        a["receipt"] = json!("FAILED");
+                    }
+                    persist_logged(state, &run, "RUNNING").await;
+                }
+                let branch_part = ctx.branch_name.as_deref().map(|b| format!("（分支 `{b}`）")).unwrap_or_default();
+                let pin_part = pinned
+                    .as_ref()
+                    .map(|(r, t)| format!("同时已另存在引用 `{r}`（提交 `{}`）。", super::text::js_head(t, 12)))
+                    .unwrap_or_default();
+                rec["status"] = json!("FAILED");
+                rec["summary"] = json!(format!(
+                    "无法安全清理上一次的工作树，未自动重做：{why}。上一次的改动原样留在工作树 `{dir}`{branch_part}，请人工核对。{pin_part}"
+                ));
+            }
+        }
     }
     if status == "PASSED" && !aborted {
         #[cfg(test)]
