@@ -65,6 +65,9 @@ const PLACE_OF_LATE_PLAN: &str = "这份方案在你点停止之后才到，放�
 const LATE_PLAN: &str = "下面这份方案在你点停止之后才到。它不会自动执行：要做就点批准，不做可以不管。";
 /// How the ids of the messages begin that tell a stop: a plan asks for them.
 pub const CLICK: &str = "msg_stop_";
+/// How the synthetic id of a silent stop click begins (resets a stale working `planStatus` to `IDLE`
+/// without inserting a conversation message or emitting `MESSAGE_ADDED`).
+const SILENT_CLICK: &str = "silent_stop_";
 /// The lists of a run's paid work, and what else of a snapshot was paid for: it is added also to a run that
 /// has ended meanwhile.
 const PAID: [&str; 2] = ["attempts", "calls"];
@@ -127,10 +130,31 @@ pub enum Record {
 /// One click on "stop", as the conversation tells it.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Click {
-    /// The message, with its id ([`CLICK`]) and time.
+    /// The message, with its id ([`CLICK`]) and time. For a silent click ([`Click::silent_idle`]),
+    /// it is not inserted into `messages`; its `id` still deduplicates the click in a pending
+    /// `Record::Stop` file, and its `timestamp` is the click time for `spoke_since`.
     pub message: Value,
     /// Whether the session is idle after it.
     pub idle: bool,
+}
+
+impl Click {
+    /// A stop click that only clears a stale working `planStatus` (`PLANNING` / `EXECUTING`) to
+    /// `IDLE` without writing a conversation message or emitting `MESSAGE_ADDED`.
+    pub fn silent_idle(session_id: &str, clicked: i64) -> Self {
+        Self {
+            message: json!({
+                "id": format!("{SILENT_CLICK}{}", util::uuid_prefix(10)),
+                "sessionId": session_id,
+                "timestamp": clicked,
+            }),
+            idle: true,
+        }
+    }
+
+    fn is_silent(&self) -> bool {
+        self.message["id"].as_str().is_some_and(|id| id.starts_with(SILENT_CLICK))
+    }
 }
 
 /// What became of a record in the database.
@@ -421,7 +445,7 @@ fn check(conn: &Connection, record: &Record) -> ApiResult<Check> {
             if repo::get_session(conn, session_id)?.is_none() {
                 return outdated("会话已经不在了");
             }
-            if new_clicks(conn, clicks)?.is_empty() && not_cancelled(conn, runs)?.is_empty() {
+            if new_clicks(conn, session_id, clicks, runs)?.is_empty() && not_cancelled(conn, runs)?.is_empty() {
                 return Ok(Check::Stored);
             }
         }
@@ -429,11 +453,27 @@ fn check(conn: &Connection, record: &Record) -> ApiResult<Check> {
     Ok(Check::Go)
 }
 
-/// The clicks the conversation does not tell yet.
-fn new_clicks<'a>(conn: &Connection, clicks: &'a [Click]) -> ApiResult<Vec<&'a Click>> {
+/// Whether `status` is one of the session statuses that claim someone is working (`PLANNING` / `EXECUTING`).
+pub(super) fn is_working_status(status: &str) -> bool {
+    matches!(status, "PLANNING" | "EXECUTING")
+}
+
+/// Whether a silent stop click still needs to reset a stale working `planStatus` back to `IDLE`.
+fn needs_idle_reset(conn: &Connection, session_id: &str, at: i64, stopped: &[String]) -> ApiResult<bool> {
+    let working = repo::get_session(conn, session_id)?.and_then(|s| s["planStatus"].as_str().map(is_working_status)).unwrap_or(false);
+    Ok(working && !spoke_since(conn, session_id, at)? && !works_on(conn, session_id, stopped)?)
+}
+
+/// The clicks the conversation does not tell yet (or silent clicks that still need to reset a stale working status).
+fn new_clicks<'a>(conn: &Connection, session_id: &str, clicks: &'a [Click], stopped: &[String]) -> ApiResult<Vec<&'a Click>> {
     let mut new = Vec::new();
     for click in clicks {
-        if repo::get_message(conn, click.message["id"].as_str().unwrap_or_default())?.is_none() {
+        if click.is_silent() {
+            let at = click.message["timestamp"].as_i64().unwrap_or_default();
+            if click.idle && needs_idle_reset(conn, session_id, at, stopped)? {
+                new.push(click);
+            }
+        } else if repo::get_message(conn, click.message["id"].as_str().unwrap_or_default())?.is_none() {
             new.push(click);
         }
     }
@@ -542,10 +582,16 @@ fn write(conn: &Connection, record: &Record) -> ApiResult<Put> {
                 run["cancelled"] = json!(true);
                 runs::save_run(conn, &id, &run)?;
             }
-            for click in new_clicks(conn, clicks)? {
+            for click in new_clicks(conn, session_id, clicks, stopped)? {
+                let at = click.message["timestamp"].as_i64().unwrap_or_default();
+                if click.is_silent() {
+                    if click.idle && needs_idle_reset(conn, session_id, at, stopped)? {
+                        tables::set_status(conn, session_id, "IDLE", None)?;
+                    }
+                    continue;
+                }
                 repo::insert_message(conn, &click.message)?;
                 // Unless the session has gone on to something else before this could be stored.
-                let at = click.message["timestamp"].as_i64().unwrap_or_default();
                 if click.idle && !spoke_since(conn, session_id, at)? && !works_on(conn, session_id, stopped)? {
                     tables::set_status(conn, session_id, "IDLE", None)?;
                 }
@@ -714,6 +760,11 @@ fn remove(path: &Path, record: &Record) -> bool {
         let _ = fs::remove_file(path);
     }
     !newer
+}
+
+/// Whether a pending `Record::Stop` file on disk for `session_id` already carries an `idle: true` click.
+pub(super) fn has_pending_idle_stop(data_dir: &Path, session_id: &str) -> bool {
+    matches!(read(&stop_file(data_dir, session_id)), Some(Record::Stop { clicks, .. }) if clicks.iter().any(|c| c.idle))
 }
 
 /// Puts down which runs a stop has reached, before anything is waited for: the [`stop`] that follows takes
@@ -1229,7 +1280,10 @@ pub fn tell_messages(state: &Shared, done: &Put) {
 /// Tells the clients of a stop that is stored now. A message they know already changes nothing.
 async fn tell_stop(state: &Shared, stop: &Record) {
     let Record::Stop { session_id, clicks, .. } = stop else { return };
-    let (sid, ids) = (session_id.clone(), clicks.iter().filter_map(|c| c.message["id"].as_str().map(str::to_string)).collect::<Vec<_>>());
+    let (sid, ids) = (
+        session_id.clone(),
+        clicks.iter().filter(|c| !c.is_silent()).filter_map(|c| c.message["id"].as_str().map(str::to_string)).collect::<Vec<_>>(),
+    );
     let stored = state.db.call(move |conn| {
         let told: Vec<Value> = ids.iter().filter_map(|id| repo::get_message(conn, id).transpose()).collect::<ApiResult<_>>()?;
         Ok((told, repo::get_session(conn, &sid)?))

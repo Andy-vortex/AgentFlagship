@@ -415,7 +415,7 @@ pub async fn stop_session(state: &Shared, session_id: &str) -> ApiResult<Halted>
     if !halted.stopped
         && landed.is_empty()
         && let Some((run, ctl)) = last.filter(|(_, c)| c.stops.phase() == Phase::Landed)
-        && (session.is_some_and(|s| s["planStatus"] == "COMPLETED") || run.try_lock().is_err())
+        && (session.as_ref().is_some_and(|s| s["planStatus"] == "COMPLETED") || run.try_lock().is_err())
     {
         landed.push(ctl);
     }
@@ -432,7 +432,14 @@ pub async fn stop_session(state: &Shared, session_id: &str) -> ApiResult<Halted>
     }
     let told = halted.told();
     if !halted.stopped && told.is_none() {
-        halted.stored = true;
+        let stale_working = session.as_ref().is_none_or(|s| super::late::is_working_status(s["planStatus"].as_str().unwrap_or_default()));
+        let has_db_work = stored.iter().any(|run| super::late::at_work(run) && !super::runs::truthy(&run["cancelled"]));
+        let in_memory_work = state.orchestrator.is_planning(session_id) || registry.at_work(session_id);
+        if !stale_working || has_db_work || in_memory_work || super::late::has_pending_idle_stop(&state.data_dir, session_id) {
+            halted.stored = true;
+            return Ok(halted);
+        }
+        halted.stored = super::late::stop(state, session_id, vec![super::late::Click::silent_idle(session_id, clicked)], stopped).await;
         return Ok(halted);
     }
     // A run that was merged after all sets the state of its session itself.

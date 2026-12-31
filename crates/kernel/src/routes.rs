@@ -820,10 +820,50 @@ mod tests {
         state.orchestrator.cancel_planner(&id);
     }
 
-    /// The database is busy: the click counts, the answer says what is still missing, and it is stored later.
+    /// The database is busy: a stale working session (nothing active in memory) still does not fail,
+    /// resets to IDLE once unlocked, and writes no "已紧急终止" message.
     #[tokio::test(flavor = "multi_thread")]
     async fn a_stop_never_fails_for_a_busy_database() {
         let (data, state) = crate::orchestrator::exit_confirm::test_state("routes-stop-busy");
+        let start = |conn: &mut rusqlite::Connection| {
+            conn.busy_timeout(std::time::Duration::ZERO)?;
+            let new = repo::NewSession { title: None, workspace_path: None, supervisor_agent_id: None, require_plan_approval: None };
+            let id = repo::create_session(conn, new, "/work", "claude")?["id"].as_str().unwrap().to_string();
+            conn.execute("UPDATE sessions SET plan_status = 'PLANNING' WHERE id = ?", [&id])?;
+            Ok(id)
+        };
+        let id = state.db.call(start).await.unwrap();
+        let read = async || {
+            let sid = id.clone();
+            state.db.call(move |conn| Ok((repo::list_messages(conn, &sid)?, repo::get_session(conn, &sid)?.unwrap()))).await.unwrap()
+        };
+        let mut events = state.hub.tap_for_test();
+        let other = crate::db::open_database(&data).unwrap().conn;
+        other.execute_batch("BEGIN IMMEDIATE").unwrap();
+        let answer = stop_all(State(state.clone()), Path(id.clone())).await.unwrap_or_else(|e| panic!("{}: {}", e.status, e.message));
+        let status = answer.status();
+        let body: Value = serde_json::from_slice(&axum::body::to_bytes(answer.into_body(), 1 << 16).await.unwrap()).unwrap();
+        assert_eq!((status.as_u16(), &body["ok"], &body["stopping"]), (200, &json!(true), &json!(true)));
+        assert!(body["message"].as_str().unwrap().starts_with("正在停止"), "{body}");
+        assert_eq!((read().await.0.len(), &read().await.1["planStatus"]), (0, &json!("PLANNING")));
+        other.execute_batch("COMMIT").unwrap();
+        let reset = async {
+            while let Some(ev) = events.recv().await {
+                if ev["type"] == "SESSION_UPDATED" && ev["session"]["id"] == id && ev["session"]["planStatus"] == "IDLE" {
+                    return;
+                }
+            }
+        };
+        tokio::time::timeout(std::time::Duration::from_secs(30), reset).await.expect("stale PLANNING was not reset to IDLE");
+        let (all, session) = read().await;
+        assert_eq!((all.len(), &session["planStatus"]), (0, &json!("IDLE")), "{all:?}");
+    }
+
+    /// The database is busy with an active run: the click counts, the answer says what is still missing,
+    /// and both the stop message and IDLE status are stored later.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_stop_with_active_run_never_fails_for_a_busy_database() {
+        let (data, state) = crate::orchestrator::exit_confirm::test_state("routes-stop-busy-run");
         let start = |conn: &mut rusqlite::Connection| {
             conn.busy_timeout(std::time::Duration::ZERO)?;
             let new = repo::NewSession { title: None, workspace_path: None, supervisor_agent_id: None, require_plan_approval: None };

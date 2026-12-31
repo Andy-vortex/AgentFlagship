@@ -51,6 +51,28 @@ fn stop_events(events: &mut tokio::sync::mpsc::UnboundedReceiver<Value>) -> Vec<
         .collect()
 }
 
+fn drain_events(events: &mut tokio::sync::mpsc::UnboundedReceiver<Value>) -> Vec<Value> {
+    std::iter::from_fn(|| events.try_recv().ok()).collect()
+}
+
+async fn set_plan_status(state: &Shared, sid: &str, status: &str) {
+    let sid = sid.to_string();
+    let status = status.to_string();
+    state
+        .db
+        .call(move |conn| {
+            conn.execute("UPDATE sessions SET plan_status = ? WHERE id = ?", [&status, &sid])?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+}
+
+async fn plan_status_of(state: &Shared, sid: &str) -> String {
+    let sid = sid.to_string();
+    state.db.call(move |conn| Ok(crate::repo::get_session(conn, &sid)?.unwrap()["planStatus"].as_str().unwrap().to_string())).await.unwrap()
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn stop_session_with_active_run_writes_once_and_repeat_clicks_write_nothing() {
     let (_dir, state) = super::super::exit_confirm::test_state("stop2-repeat");
@@ -295,4 +317,171 @@ fn claim_waiting_plans_scans_1000_files_outside_stop_claim_lock() {
     let elapsed2 = t1.elapsed();
     eprintln!("MEASURE claim_waiting_plans(1000 files, 0 match): {:.2} ms", elapsed2.as_secs_f64() * 1000.0);
     assert!(!second, "second claim must return false");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn stop_session_resets_stale_executing_to_idle_without_message_and_second_click_is_noop() {
+    let (_dir, state) = super::super::exit_confirm::test_state("stop2c-stale-exec");
+    let sid = stop_test_session(&state).await;
+    set_plan_status(&state, &sid, "EXECUTING").await;
+    let mut events = state.hub.tap_for_test();
+
+    let first = stop_session(&state, &sid).await.unwrap();
+    assert!(!first.stopped && first.late.is_empty() && first.stored, "{first:?}");
+    assert_eq!(plan_status_of(&state, &sid).await, "IDLE");
+    assert_eq!(stop_messages_of(&state, &sid).await.len(), 0);
+    let ev1 = drain_events(&mut events);
+    assert!(!ev1.iter().any(|e| e["type"] == "MESSAGE_ADDED"), "no MESSAGE_ADDED: {ev1:?}");
+    assert!(
+        ev1.iter().any(|e| e["type"] == "SESSION_UPDATED" && e["session"]["id"] == sid && e["session"]["planStatus"] == "IDLE"),
+        "must emit SESSION_UPDATED with IDLE: {ev1:?}"
+    );
+
+    let second = stop_session(&state, &sid).await.unwrap();
+    assert!(!second.stopped && second.late.is_empty() && second.stored, "{second:?}");
+    assert_eq!(plan_status_of(&state, &sid).await, "IDLE");
+    assert_eq!(stop_messages_of(&state, &sid).await.len(), 0);
+    let ev2 = drain_events(&mut events);
+    assert!(ev2.is_empty(), "second click must emit no events: {ev2:?}");
+    super::super::exit_confirm::clear_for_test(&state);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn stop_session_resets_stale_planning_to_idle_without_message_and_second_click_is_noop() {
+    let (_dir, state) = super::super::exit_confirm::test_state("stop2c-stale-plan");
+    let sid = stop_test_session(&state).await;
+    set_plan_status(&state, &sid, "PLANNING").await;
+    let mut events = state.hub.tap_for_test();
+
+    let first = stop_session(&state, &sid).await.unwrap();
+    assert!(!first.stopped && first.late.is_empty() && first.stored, "{first:?}");
+    assert_eq!(plan_status_of(&state, &sid).await, "IDLE");
+    assert_eq!(stop_messages_of(&state, &sid).await.len(), 0);
+    let ev1 = drain_events(&mut events);
+    assert!(!ev1.iter().any(|e| e["type"] == "MESSAGE_ADDED"), "no MESSAGE_ADDED: {ev1:?}");
+    assert!(
+        ev1.iter().any(|e| e["type"] == "SESSION_UPDATED" && e["session"]["id"] == sid && e["session"]["planStatus"] == "IDLE"),
+        "must emit SESSION_UPDATED with IDLE: {ev1:?}"
+    );
+
+    let second = stop_session(&state, &sid).await.unwrap();
+    assert!(!second.stopped && second.late.is_empty() && second.stored, "{second:?}");
+    assert_eq!(plan_status_of(&state, &sid).await, "IDLE");
+    assert_eq!(stop_messages_of(&state, &sid).await.len(), 0);
+    let ev2 = drain_events(&mut events);
+    assert!(ev2.is_empty(), "second click must emit no events: {ev2:?}");
+    super::super::exit_confirm::clear_for_test(&state);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn stop_session_with_executing_and_active_run_stops_and_writes_once() {
+    let (_dir, state) = super::super::exit_confirm::test_state("stop2c-exec-run");
+    let sid = stop_test_session(&state).await;
+    set_plan_status(&state, &sid, "EXECUTING").await;
+    let ctl = insert_open_run(&state, &sid, "run-stop2c-exec-run");
+    let mut events = state.hub.tap_for_test();
+
+    let halted = stop_session(&state, &sid).await.unwrap();
+    assert!(halted.stopped && halted.late.is_empty() && halted.stored, "{halted:?}");
+    assert!(ctl.stops.stopped());
+    assert_eq!(plan_status_of(&state, &sid).await, "IDLE");
+    let msgs = stop_messages_of(&state, &sid).await;
+    assert_eq!(msgs.len(), 1);
+    assert_eq!(msgs[0]["content"], STOPPED);
+    assert_eq!(stop_events(&mut events).len(), 1);
+    super::super::exit_confirm::clear_for_test(&state);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn stop_session_with_executing_and_active_worker_stops_and_writes_once() {
+    let (_dir, state) = super::super::exit_confirm::test_state("stop2c-exec-worker");
+    let sid = stop_test_session(&state).await;
+    set_plan_status(&state, &sid, "EXECUTING").await;
+    let rt = Arc::new(Runtime::test_runtime("t-stop2c-exec-worker", &sid));
+    state.orchestrator.registry().add_runtime(rt.clone());
+    let mut events = state.hub.tap_for_test();
+
+    let halted = stop_session(&state, &sid).await.unwrap();
+    assert!(halted.stopped && halted.late.is_empty() && halted.stored, "{halted:?}");
+    assert!(rt.aborted_by_user.load(Ordering::SeqCst));
+    assert_eq!(plan_status_of(&state, &sid).await, "IDLE");
+    let msgs = stop_messages_of(&state, &sid).await;
+    assert_eq!(msgs.len(), 1);
+    assert_eq!(msgs[0]["content"], STOPPED);
+    assert_eq!(stop_events(&mut events).len(), 1);
+    super::super::exit_confirm::clear_for_test(&state);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn stop_session_with_executing_and_active_planner_stops_and_writes_once() {
+    let (_dir, state) = super::super::exit_confirm::test_state("stop2c-exec-planner");
+    let sid = stop_test_session(&state).await;
+    set_plan_status(&state, &sid, "EXECUTING").await;
+    let (_id, rx) = state.orchestrator.start_planner(&sid);
+    let mut events = state.hub.tap_for_test();
+
+    let halted = stop_session(&state, &sid).await.unwrap();
+    assert!(halted.stopped && halted.late.is_empty() && halted.stored, "{halted:?}");
+    assert!(*rx.borrow(), "planner must be cancelled");
+    assert_eq!(plan_status_of(&state, &sid).await, "IDLE");
+    let msgs = stop_messages_of(&state, &sid).await;
+    assert_eq!(msgs.len(), 1);
+    assert_eq!(msgs[0]["content"], STOPPED);
+    assert_eq!(stop_events(&mut events).len(), 1);
+    super::super::exit_confirm::clear_for_test(&state);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn stop_session_does_not_reset_when_external_db_run_or_in_flight_planning_is_active() {
+    let (_dir, state) = super::super::exit_confirm::test_state("stop2c-keep-busy");
+
+    // Case 1: DB has an active uncancelled run (e.g. started by `--mcp-stdio` child process) not in this registry.
+    let sid_ext = stop_test_session(&state).await;
+    set_plan_status(&state, &sid_ext, "EXECUTING").await;
+    let sid_db = sid_ext.clone();
+    state
+        .db
+        .call(move |conn| {
+            super::super::runs::save_run(conn, "run-mcp-external", &json!({"sessionId": sid_db, "phase": "RUNNING", "threadIds": []}))?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    let mut events = state.hub.tap_for_test();
+    let halted_ext = stop_session(&state, &sid_ext).await.unwrap();
+    assert!(!halted_ext.stopped && halted_ext.late.is_empty() && halted_ext.stored, "{halted_ext:?}");
+    assert_eq!(plan_status_of(&state, &sid_ext).await, "EXECUTING", "must not reset while external DB run is active");
+    assert_eq!(stop_messages_of(&state, &sid_ext).await.len(), 0);
+    assert!(drain_events(&mut events).is_empty());
+
+    // Case 2: In-flight `direct::reply` / planning setup (`UnderWay` counted, no planner registered yet).
+    let sid_direct = stop_test_session(&state).await;
+    set_plan_status(&state, &sid_direct, "PLANNING").await;
+    state.orchestrator.count_planning(&sid_direct, true);
+    let halted_direct = stop_session(&state, &sid_direct).await.unwrap();
+    state.orchestrator.count_planning(&sid_direct, false);
+    assert!(!halted_direct.stopped && halted_direct.late.is_empty() && halted_direct.stored, "{halted_direct:?}");
+    assert_eq!(plan_status_of(&state, &sid_direct).await, "PLANNING", "must not reset while UnderWay planning is in flight");
+    assert_eq!(stop_messages_of(&state, &sid_direct).await.len(), 0);
+    assert!(drain_events(&mut events).is_empty());
+
+    super::super::exit_confirm::clear_for_test(&state);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn stop_session_leaves_awaiting_plan_approval_and_completed_unchanged() {
+    let (_dir, state) = super::super::exit_confirm::test_state("stop2c-non-working");
+    for status in ["AWAITING_PLAN_APPROVAL", "COMPLETED"] {
+        let sid = stop_test_session(&state).await;
+        set_plan_status(&state, &sid, status).await;
+        let mut events = state.hub.tap_for_test();
+
+        let halted = stop_session(&state, &sid).await.unwrap();
+        assert!(!halted.stopped && halted.late.is_empty() && halted.stored, "{status}: {halted:?}");
+        assert_eq!(plan_status_of(&state, &sid).await, status, "must not alter {status}");
+        assert_eq!(stop_messages_of(&state, &sid).await.len(), 0, "{status}");
+        let ev = drain_events(&mut events);
+        assert!(ev.is_empty(), "{status} must emit no events: {ev:?}");
+    }
+    super::super::exit_confirm::clear_for_test(&state);
 }
