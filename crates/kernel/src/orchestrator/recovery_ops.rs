@@ -403,7 +403,7 @@ async fn carry_out(state: &Shared, session_id: &str, run_id: &str, value: &Value
             lock if action == "prepare" => super::preflight::set_prepare_lock(run_id, lock),
             _ => super::preflight::clear_prepare_lock(run_id),
         }
-        if let Err(e) = resume(state, turn, &run, preview, integration.clone()).await {
+        if let Err(e) = resume(state, turn, &run, preview, integration.clone(), checked.unrecorded_head.as_deref()).await {
             super::preflight::clear_prepare_lock(run_id);
             return Err(conflict(not_begun(state, &run, e).await));
         }
@@ -769,6 +769,7 @@ async fn resume(
     run: &Value,
     preview: &Value,
     integration: Option<Arc<git_run::RunIntegration>>,
+    unrecorded_head: Option<&str>,
 ) -> Result<(), String> {
     let (session_id, run_id) = (s(run, "sessionId"), s(run, "runId"));
     let registry = state.orchestrator.registry();
@@ -792,9 +793,20 @@ async fn resume(
             }
         })
         .collect();
+    // Before putting anything new into the candidate, align the candidate branch back to the DB's
+    // `candidateSha` if an interrupted recollect left an unrecorded commit ahead of it.
+    if let Some(integ) = integration.as_ref() {
+        let recorded_sha = s(run, "candidateSha");
+        let actual_sha = integ.source_ref().await;
+        if !recorded_sha.is_empty() && actual_sha != recorded_sha {
+            let Some(verified_head) = unrecorded_head.filter(|h| *h == actual_sha.as_str()) else {
+                return Err("存放成果的工作目录在上次收进成果以后又变过了".into());
+            };
+            integ.rewind_unrecorded(verified_head, recorded_sha).await.map_err(|e| e.to_string())?;
+        }
+    }
     // Re-collect deliveries that were refused by position at stage time once the position has been relaxed.
     if let Some(integ) = integration.as_ref().filter(|_| !carry_on::open(run)) {
-        let mut current_candidate_sha = s(run, "candidateSha").to_string();
         for row in &mut rows {
             if row.reuse {
                 continue;
@@ -811,7 +823,7 @@ async fn resume(
             {
                 continue;
             }
-            let (staged, ctx) = position_limits::recollect(state, run, integ, task, &attempt, &current_candidate_sha).await?;
+            let (staged, ctx) = position_limits::recollect(state, run, integ, task, &attempt).await?;
             let (rid, aid, tid, sha, before, files) = (
                 run_id.to_string(),
                 s(&attempt, "id").to_string(),
@@ -856,7 +868,6 @@ async fn resume(
                 })
                 .await;
             stored.map_err(|e| e.message)?;
-            current_candidate_sha = staged.sha.clone();
             row.reuse = true;
             row.sha = Some(staged.sha);
             #[cfg(test)]
