@@ -1250,3 +1250,50 @@ async fn restore_cleans_up_legacy_and_unique_copy_tmps() {
     assert!(copy_tmps_in(&mirror).is_empty());
     assert!(mirror.join(".git/agentoffice-copy.other.tmp").exists(), "unrelated .tmp must not be removed");
 }
+
+/// AM10: `aside::differing`, `mirror::status`, and `mirror::update`'s status check MUST each pass
+/// `--no-optional-locks` so read-only status calls on the internal copy never create `index.lock`.
+#[tokio::test]
+async fn aside_differing_mirror_status_and_update_use_no_optional_locks() {
+    let (user, _data, area) = setup("am10-no-optional-locks");
+    put(&user, "a.txt", b"v1");
+    import_plain(&area, &ScanOptions::v1(), &Native).await.unwrap();
+    let mirror = area.mirror();
+
+    // 1. `aside::differing`
+    let (diff_res, diff_cmds) = worktree::started::during(aside::differing(&mirror)).await;
+    assert!(diff_res.unwrap().is_empty());
+    let diff_statuses: Vec<_> = diff_cmds.iter().filter(|(_, args)| args.iter().any(|a| a == "status")).collect();
+    assert_eq!(diff_statuses.len(), 1, "aside::differing must run one git status: {diff_cmds:?}");
+    assert!(
+        diff_statuses[0].1.iter().any(|a| a == "--no-optional-locks"),
+        "aside::differing must pass --no-optional-locks: {:?}",
+        diff_statuses[0].1
+    );
+
+    // 2. `mirror::status`
+    let (status_res, status_cmds) = worktree::started::during(status(&mirror, SMALL_GIT_LIMIT)).await;
+    assert!(status_res.unwrap().is_empty());
+    let mirror_statuses: Vec<_> = status_cmds.iter().filter(|(_, args)| args.iter().any(|a| a == "status")).collect();
+    assert_eq!(mirror_statuses.len(), 1, "mirror::status must run one git status: {status_cmds:?}");
+    assert!(
+        mirror_statuses[0].1.iter().any(|a| a == "--no-optional-locks"),
+        "mirror::status must pass --no-optional-locks: {:?}",
+        mirror_statuses[0].1
+    );
+
+    // 3. `mirror::update` (exercised via `sync_plain` after a file edit): check both the
+    //    `update`-specific `status --porcelain=v1 -z` (without `--untracked-files=all`) and every
+    //    other `status` run during sync.
+    put(&user, "a.txt", b"v2");
+    let (sync_res, sync_cmds) = worktree::started::during(sync_plain(&area, &ScanOptions::v1(), &Native)).await;
+    assert!(sync_res.unwrap().committed);
+    let sync_statuses: Vec<_> = sync_cmds.iter().filter(|(_, args)| args.iter().any(|a| a == "status")).collect();
+    assert!(
+        sync_statuses.iter().any(|(_, args)| !args.iter().any(|a| a.starts_with("--untracked-files"))),
+        "mirror::update must run its own status check: {sync_statuses:?}"
+    );
+    for (_, args) in &sync_statuses {
+        assert!(args.iter().any(|a| a == "--no-optional-locks"), "every mirror git status must pass --no-optional-locks: {args:?}");
+    }
+}

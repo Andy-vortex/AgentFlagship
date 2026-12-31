@@ -126,6 +126,8 @@ impl Drop for FileLock {
         if let Some(path) = &self.once {
             let _ = fs::remove_file(path);
         }
+        #[cfg(test)]
+        test_before_unlock::run_hook();
         // Said explicitly: closing the file alone may give the lock back later (Windows), or not
         // while a child process that is just starting still has a copy of the handle (Unix).
         let _ = self.file.unlock();
@@ -172,19 +174,65 @@ fn try_named(data_dir: &Path, name: &str, take: fn(&File) -> Result<(), TryLockE
     }
 }
 
-/// Shared cross-process lock held by a tool-enabled supervisor CLI (`orchestrator/direct.rs`) while
-/// it runs with `cwd` inside a project's internal copy. Blocks until acquired (the only contention
-/// is a brief [`try_no_cli`] exclusive probe); never gives up on contention. Does not block
-/// `work::Turn` (`<project>.lock`) so MCP `dispatch_worker` cannot deadlock, while blocking orphan
-/// lock recognition/cleanup via [`try_no_cli`].
-pub(crate) fn cli_shared(data_dir: &Path, project: &str) -> io::Result<FileLock> {
+/// One attempt of [`cli_shared`]: opens `<project>.cli.lock` and takes it shared with the
+/// non-blocking `try_lock_shared`. While somebody holds it exclusively (only ever the brief
+/// [`try_no_cli`] probe) it looks again every [`RUN_PAUSE`], for as long as that takes: these looks
+/// are not errors and never count against [`RUN_ATTEMPTS`]. Any other error is returned for
+/// [`cli_shared`] to retry.
+///
+/// It never waits inside the system's blocking shared lock: when an exclusive holder lets go,
+/// macOS `flock` wakes only one of the blocked shared waiters and the others stay queued behind it
+/// until it unlocks again, so a second supervisor CLI would wait for the whole run of the first.
+/// Looking again by itself, every waiter sees the probe gone within one pause, whoever else holds
+/// the shared lock meanwhile. The pause is the same as the run lock's ([`RUN_PAUSE`], 50 ms): short
+/// next to starting a CLI, and at most 20 looks a second per waiter.
+fn cli_shared_once(data_dir: &Path, project: &str) -> io::Result<FileLock> {
     crate::fsutil::ensure_private_dir(&dir(data_dir))?;
     let mut options = OpenOptions::new();
     options.read(true).write(true).create(true);
     crate::fsutil::owner_only_create(&mut options);
     let file = options.open(dir(data_dir).join(cli_file(project)))?;
-    file.lock_shared()?;
-    Ok(FileLock { file, once: None, exclusive_key: None })
+    #[cfg(test)]
+    let mut waits: u64 = 0;
+    loop {
+        match file.try_lock_shared() {
+            Ok(()) => return Ok(FileLock { file, once: None, exclusive_key: None }),
+            Err(TryLockError::WouldBlock) => {
+                #[cfg(test)]
+                {
+                    waits += 1;
+                    test_cli_shared_wait::run_hook(data_dir, project, waits);
+                }
+                std::thread::sleep(RUN_PAUSE);
+            }
+            Err(TryLockError::Error(e)) => return Err(e),
+        }
+    }
+}
+
+/// Shared cross-process lock held by a tool-enabled supervisor CLI (`orchestrator/direct.rs`) while
+/// it runs with `cwd` inside a project's internal copy. While the [`try_no_cli`] exclusive probe
+/// holds `<project>.cli.lock` (the only contention), it waits without giving up, looking again
+/// every [`RUN_PAUSE`] (see [`cli_shared_once`]); once the probe lets go every waiter gets the
+/// lock, whether or not other waiters still hold it. Retries transient I/O errors (such as a
+/// virus scanner briefly holding `<project>.cli.lock` with no sharing) up to [`RUN_ATTEMPTS`]
+/// times with [`RUN_PAUSE`] between attempts (at most 1,950 ms of pauses) and then returns the
+/// last error. Does not block `work::Turn` (`<project>.lock`) so MCP `dispatch_worker` cannot
+/// deadlock, while blocking orphan lock recognition/cleanup via [`try_no_cli`].
+pub(crate) fn cli_shared(data_dir: &Path, project: &str) -> io::Result<FileLock> {
+    let mut last_err = None;
+    for attempt in 0..RUN_ATTEMPTS {
+        if attempt > 0 {
+            std::thread::sleep(RUN_PAUSE);
+        }
+        #[cfg(test)]
+        test_cli_shared_attempt::run_hook(data_dir, project, attempt);
+        match cli_shared_once(data_dir, project) {
+            Ok(lock) => return Ok(lock),
+            Err(err) => last_err = Some(err),
+        }
+    }
+    Err(last_err.expect("RUN_ATTEMPTS >= 1"))
 }
 
 /// Non-blocking exclusive probe on `<project>.cli.lock`: succeeds (`Ok(Some(_))`) only when no
@@ -271,5 +319,105 @@ pub fn others_work(data_dir: &Path, project: &str, own: &HashSet<String>) -> io:
 }
 
 #[cfg(test)]
+pub(crate) mod test_cli_shared_attempt {
+    use super::*;
+
+    type Hook = Box<dyn FnMut(u32) + Send>;
+    static HOOKS: LazyLock<Mutex<HashMap<(String, String), Hook>>> = LazyLock::new(Mutex::default);
+
+    pub(crate) struct Guard((String, String));
+
+    impl Drop for Guard {
+        fn drop(&mut self) {
+            HOOKS.lock().unwrap_or_else(|p| p.into_inner()).remove(&self.0);
+        }
+    }
+
+    pub(crate) fn arm(data_dir: &Path, project: &str, hook: impl FnMut(u32) + Send + 'static) -> Guard {
+        let key = (data_dir_key(data_dir), project.to_string());
+        HOOKS.lock().unwrap_or_else(|p| p.into_inner()).insert(key.clone(), Box::new(hook));
+        Guard(key)
+    }
+
+    pub(super) fn run_hook(data_dir: &Path, project: &str, attempt: u32) {
+        let key = (data_dir_key(data_dir), project.to_string());
+        if let Some(hook) = HOOKS.lock().unwrap_or_else(|p| p.into_inner()).get_mut(&key) {
+            hook(attempt);
+        }
+    }
+}
+
+/// Called each time [`cli_shared_once`] finds `<project>.cli.lock` held exclusively and is about
+/// to look again, with how many times that attempt has done so; [`test_cli_shared_attempt`] is
+/// still called once per attempt only.
+#[cfg(test)]
+pub(crate) mod test_cli_shared_wait {
+    use super::*;
+
+    type Hook = Box<dyn FnMut(u64) + Send>;
+    static HOOKS: LazyLock<Mutex<HashMap<(String, String), Hook>>> = LazyLock::new(Mutex::default);
+
+    pub(crate) struct Guard((String, String));
+
+    impl Drop for Guard {
+        fn drop(&mut self) {
+            HOOKS.lock().unwrap_or_else(|p| p.into_inner()).remove(&self.0);
+        }
+    }
+
+    pub(crate) fn arm(data_dir: &Path, project: &str, hook: impl FnMut(u64) + Send + 'static) -> Guard {
+        let key = (data_dir_key(data_dir), project.to_string());
+        HOOKS.lock().unwrap_or_else(|p| p.into_inner()).insert(key.clone(), Box::new(hook));
+        Guard(key)
+    }
+
+    pub(super) fn run_hook(data_dir: &Path, project: &str, waits: u64) {
+        let key = (data_dir_key(data_dir), project.to_string());
+        if let Some(hook) = HOOKS.lock().unwrap_or_else(|p| p.into_inner()).get_mut(&key) {
+            hook(waits);
+        }
+    }
+}
+
+#[cfg(test)]
+mod test_before_unlock {
+    use std::cell::RefCell;
+
+    type Hook = Box<dyn FnOnce()>;
+
+    thread_local! {
+        static HOOK: RefCell<Option<Hook>> = const { RefCell::new(None) };
+    }
+
+    pub(super) struct Guard;
+
+    impl Drop for Guard {
+        fn drop(&mut self) {
+            HOOK.with_borrow_mut(|slot| {
+                slot.take();
+            });
+        }
+    }
+
+    pub(super) fn arm(hook: impl FnOnce() + 'static) -> Guard {
+        HOOK.with_borrow_mut(|slot| {
+            *slot = Some(Box::new(hook));
+        });
+        Guard
+    }
+
+    pub(super) fn run_hook() {
+        let hook = HOOK.with_borrow_mut(Option::take);
+        if let Some(hook) = hook {
+            hook();
+        }
+    }
+}
+
+#[cfg(test)]
 #[path = "lock_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "acc_lfmac_tests.rs"]
+mod acc_lfmac_tests;
