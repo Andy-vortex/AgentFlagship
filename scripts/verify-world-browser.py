@@ -24,6 +24,7 @@ from pathlib import Path
 from browser_session import STOP_ON_STDIN, connect, slowed, still, stop_fixture
 from rail_mark_checks import check_rail_marks
 from world_arrange_checks import check_arrange_by_clicks, check_arrange_endings, check_arrange_turned
+from world_pick_checks import check_sofa_pick
 from world_shop_checks import SHOP_PARTS, check_shop_money
 from playwright.sync_api import expect, sync_playwright
 from world_wardrobe_checks import check_wardrobe_in_view
@@ -1589,6 +1590,7 @@ with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_
         check_arrange_by_clicks(browser, url, tmp, out)
         check_arrange_endings(browser, url, tmp, out)
         check_arrange_turned(browser, url, tmp, out)
+        check_sofa_pick(browser, url, tmp, out)
         check_shop_escape_in_view(browser, url, tmp, out)
         check_wardrobe_in_view(browser, url, tmp, out, world_page)
         check_shop_by_keyboard(browser, url, tmp, out)

@@ -16,7 +16,7 @@
 //
 // No React; used by scene/Person.tsx. test/office3d/onePerson.test.ts.
 import * as THREE from 'three';
-import { CLOTH_ATTRIBUTE, PAINT_ATTRIBUTE, REGION, REGION_ATTRIBUTE, createPersonMaterial, isOutfit, thingViews } from './palette.ts';
+import { CLOTH_ATTRIBUTE, PAINT_ATTRIBUTE, REGION, REGION_ATTRIBUTE, RIM_NORMAL_ATTRIBUTE, createPersonMaterial, isOutfit, rimNormals, thingViews } from './palette.ts';
 import { acquireGeometry, geometryName, releaseGeometry } from './sharedGeometry.ts';
 
 type Role = 'body' | 'head' | 'worn' | 'held';
@@ -35,6 +35,8 @@ const ATTRIBUTES: readonly Attribute[] = [
   { name: PAINT_ATTRIBUTE, size: 3, array: Float32Array },
   // Where on the cloth a corner of the body is, for its pattern; of no meaning on anything else.
   { name: CLOTH_ATTRIBUTE, size: 3, array: Float32Array },
+  // Smooth silhouette normal for dark-theme rim lighting (block RIM2); falls back to `normal` for non-body parts.
+  { name: RIM_NORMAL_ATTRIBUTE, size: 3, array: Float32Array },
 ];
 
 /** One part of a person, as it goes into the whole: only the corners its triangles use. */
@@ -63,7 +65,17 @@ function makeSegment(geometry: THREE.BufferGeometry, role: Role, dressed: boolea
     if (name === REGION_ATTRIBUTE && !(role === 'body' && dressed)) out.fill(role === 'head' ? REGION.head : own ? REGION.other : REGION[role as 'worn' | 'held']);
     // No bone moves a thing; the first one stands in, its index is 0 already.
     else if (name === 'skinWeight' && !own) used.forEach((_, i) => { out[i * size] = 1; });
-    else {
+    else if (name === RIM_NORMAL_ATTRIBUTE) {
+      const existing = geometry.getAttribute(RIM_NORMAL_ATTRIBUTE);
+      if (existing) used.forEach((v, i) => { for (let k = 0; k < size; k++) out[i * size + k] = existing.getComponent(v, k); });
+      else if (role === 'body' && geometry.getAttribute('position') && geometry.getAttribute('normal')) {
+        const smooth = rimNormals(geometry);
+        used.forEach((v, i) => { for (let k = 0; k < size; k++) out[i * size + k] = smooth[v * 3 + k]; });
+      } else {
+        const from = geometry.getAttribute('normal');
+        if (from) used.forEach((v, i) => { for (let k = 0; k < size; k++) out[i * size + k] = from.getComponent(v, k); });
+      }
+    } else {
       // A thing has its colours in its corners, a body in its texture.
       const from = name !== PAINT_ATTRIBUTE ? geometry.getAttribute(name) : own ? undefined : geometry.getAttribute('color');
       if (from) used.forEach((v, i) => { for (let k = 0; k < size; k++) out[i * size + k] = from.getComponent(v, k); });
