@@ -10,9 +10,7 @@ use regex::Regex;
 use serde_json::Value;
 
 use super::claude_quota::{QuotaStop, QuotaWatch, is_retry};
-use super::text::{
-    LineBuffer, ThinkingFilter, js_trim, re, strip_ansi_and_control, strip_leading_reasoning_preamble, strip_model_thinking_tags,
-};
+use super::text::{StreamLineBuffer, ThinkingFilter, js_trim, re, strip_leading_reasoning_preamble, strip_model_thinking_tags};
 
 /// Token figures a stream reported.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -35,7 +33,7 @@ pub struct Feed {
 
 #[derive(Default)]
 pub struct ClaudeStreamParser {
-    line_buffer: LineBuffer,
+    line_buffer: StreamLineBuffer,
     saw_json_event: bool,
     saw_delta_in_turn: bool,
     saw_thinking_in_turn: bool,
@@ -62,7 +60,43 @@ fn num(value: &Value) -> i64 {
 
 impl ClaudeStreamParser {
     pub fn feed(&mut self, raw: &str) -> Feed {
-        let lines = self.line_buffer.push(&strip_ansi_and_control(raw));
+        let lines = self.line_buffer.push(raw);
+        self.process_lines(lines)
+    }
+
+    pub fn flush(&mut self) -> Feed {
+        let (lines, tail) = self.line_buffer.finish();
+        let mut out = self.process_lines(lines);
+        if !js_trim(&tail).is_empty() {
+            let res = self.process_line(&tail);
+            out.terminal.push_str(&res.terminal);
+            if res.reset {
+                out.delta.clear();
+                out.reset = true;
+            }
+            if !res.delta.is_empty() {
+                out.delta.push_str(&res.delta);
+            }
+            if res.tokens.is_some() {
+                out.tokens = res.tokens;
+            }
+        }
+        let flushed = self.filter.flush();
+        if !flushed.is_empty() {
+            if self.pending_turn_reset && !js_trim(&flushed).is_empty() {
+                self.current_turn_text.clear();
+                self.pending_turn_reset = false;
+                out.delta.clear();
+                out.reset = true;
+            }
+            self.current_turn_text.push_str(&flushed);
+            self.assistant_accum.push_str(&flushed);
+            out.delta.push_str(&flushed);
+        }
+        out
+    }
+
+    fn process_lines(&mut self, lines: Vec<String>) -> Feed {
         let mut out = Feed::default();
         let mut deltas: Vec<String> = Vec::new();
         for line in lines {
@@ -81,23 +115,6 @@ impl ClaudeStreamParser {
         }
         out.delta = deltas.concat();
         out
-    }
-
-    pub fn flush(&mut self) -> Feed {
-        let tail = self.line_buffer.take_rest();
-        let res = if js_trim(&tail).is_empty() { Feed::default() } else { self.process_line(&tail) };
-        let flushed = self.filter.flush();
-        let mut reset = res.reset;
-        if !flushed.is_empty() {
-            if self.pending_turn_reset && !js_trim(&flushed).is_empty() {
-                self.current_turn_text.clear();
-                self.pending_turn_reset = false;
-                reset = true;
-            }
-            self.current_turn_text.push_str(&flushed);
-            self.assistant_accum.push_str(&flushed);
-        }
-        Feed { terminal: res.terminal, delta: format!("{}{}", res.delta, flushed), reset, tokens: res.tokens }
     }
 
     #[allow(dead_code)] // Used by the direct answer and worker output in the next stage.
@@ -587,5 +604,55 @@ mod tests {
         assert_eq!(feed.terminal.len(), TOTAL + 2);
         assert!(feed.terminal.ends_with("\r\n"));
         assert!(feed.terminal[..TOTAL].bytes().all(|b| b == b'x'));
+    }
+
+    #[test]
+    fn claude_stream_output_is_invariant_to_chunk_boundaries() {
+        let run_chunks = |chunks: &[&str]| {
+            let mut parser = ClaudeStreamParser::default();
+            let mut terminal = String::new();
+            let mut delta = String::new();
+            let mut tokens = None;
+            for chunk in chunks {
+                let f = parser.feed(chunk);
+                terminal.push_str(&f.terminal);
+                if f.reset {
+                    delta.clear();
+                }
+                delta.push_str(&f.delta);
+                if f.tokens.is_some() {
+                    tokens = f.tokens;
+                }
+            }
+            let f = parser.flush();
+            terminal.push_str(&f.terminal);
+            if f.reset {
+                delta.clear();
+            }
+            delta.push_str(&f.delta);
+            if f.tokens.is_some() {
+                tokens = f.tokens;
+            }
+            (terminal, delta, tokens, parser.final_text(), parser.saw_events())
+        };
+        let e1 =
+            json!({"type":"stream_event","event":{"type":"content_block_delta","delta":{"type":"text_delta","text":"中文😀"}}}).to_string();
+        let e2 = json!({"type":"stream_event","event":{"type":"content_block_start","content_block":{"type":"tool_use","name":"Read"}}})
+            .to_string();
+        let e3 =
+            json!({"type":"stream_event","event":{"type":"content_block_delta","delta":{"type":"text_delta","text":"结论"}}}).to_string();
+        let e4 =
+            json!({"type":"result","subtype":"success","is_error":false,"result":"最终😀","usage":{"input_tokens":7,"output_tokens":3}})
+                .to_string();
+        let sample1 =
+            format!("\x1b]0;窗口标题\x07\x1b[32m{e1}\x1b[0m\r\n\r\n\x1b]2;st-title\x1b\\{e2}\r\n{e3}\n半截\x1b[12!中间\n无换行尾\x1b[3");
+        let over_osc = format!("\x1b]0;{}\x07", "x".repeat(4200));
+        let sample2 = format!("进度50%\r进度100%\r\n\x1b[31m{e4}\x1b[0m\r\n{over_osc}\n收尾");
+        for sample in [&sample1, &sample2] {
+            let expected = run_chunks(&[sample.as_str()]);
+            crate::orchestrator::text::for_each_cut(sample, |chunks| {
+                assert_eq!(run_chunks(chunks), expected, "chunks mismatch (len={})", chunks.len());
+            });
+        }
     }
 }

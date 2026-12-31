@@ -5,11 +5,11 @@
 use serde_json::Value;
 
 use super::{Feed, ParsedTokens, crlf, opt_num, opt_str};
-use crate::orchestrator::text::{LineBuffer, ThinkingFilter, js_trim, strip_ansi_and_control, strip_model_thinking_tags};
+use crate::orchestrator::text::{StreamLineBuffer, ThinkingFilter, js_trim, strip_model_thinking_tags};
 
 #[derive(Default)]
 pub struct OpenCodeParser {
-    line_buffer: LineBuffer,
+    line_buffer: StreamLineBuffer,
     current_step_texts: Vec<String>,
     last_step_raw_text: String,
     latest_non_empty_text: String,
@@ -24,7 +24,27 @@ pub struct OpenCodeParser {
 
 impl OpenCodeParser {
     pub fn feed(&mut self, raw: &str) -> Feed {
-        let lines = self.line_buffer.push(&strip_ansi_and_control(raw));
+        let lines = self.line_buffer.push(raw);
+        self.process_lines(lines)
+    }
+
+    pub fn flush(&mut self) -> Feed {
+        let (lines, tail) = self.line_buffer.finish();
+        let mut out = self.process_lines(lines);
+        if !js_trim(&tail).is_empty() {
+            let res = self.process_line(&tail);
+            out.terminal.push_str(&res.terminal);
+            out.delta.push_str(&res.delta);
+            if res.tokens.is_some() {
+                out.tokens = res.tokens;
+            }
+        }
+        let flushed = self.filter.flush();
+        out.delta.push_str(&flushed);
+        out
+    }
+
+    fn process_lines(&mut self, lines: Vec<String>) -> Feed {
         let mut out = Feed::default();
         for line in lines {
             let res = self.process_line(&line);
@@ -35,13 +55,6 @@ impl OpenCodeParser {
             }
         }
         out
-    }
-
-    pub fn flush(&mut self) -> Feed {
-        let tail = self.line_buffer.take_rest();
-        let res = if js_trim(&tail).is_empty() { Feed::default() } else { self.process_line(&tail) };
-        let flushed = self.filter.flush();
-        Feed { terminal: res.terminal, delta: format!("{}{flushed}", res.delta), reset: false, tokens: res.tokens }
     }
 
     pub fn saw_events(&self) -> bool {
@@ -291,5 +304,45 @@ mod tests {
         assert_eq!(feed.terminal.len(), TOTAL + 2);
         assert!(feed.terminal.ends_with("\r\n"));
         assert!(feed.terminal[..TOTAL].bytes().all(|b| b == b'x'));
+    }
+
+    #[test]
+    fn opencode_output_is_invariant_to_chunk_boundaries() {
+        let run_chunks = |chunks: &[&str]| {
+            let mut parser = OpenCodeParser::default();
+            let mut terminal = String::new();
+            let mut delta = String::new();
+            let mut tokens = None;
+            for chunk in chunks {
+                let f = parser.feed(chunk);
+                terminal.push_str(&f.terminal);
+                delta.push_str(&f.delta);
+                if f.tokens.is_some() {
+                    tokens = f.tokens;
+                }
+            }
+            let f = parser.flush();
+            terminal.push_str(&f.terminal);
+            delta.push_str(&f.delta);
+            if f.tokens.is_some() {
+                tokens = f.tokens;
+            }
+            (terminal, delta, tokens, parser.aggregated(), parser.final_text(), parser.saw_events())
+        };
+        let e1 = json!({"type":"step_start"}).to_string();
+        let e2 = json!({"type":"text","part":{"text":"中文😀"}}).to_string();
+        let e3 = json!({"type":"tool_use","part":{"tool":"bash","state":{"title":"ls"}}}).to_string();
+        let e4 = json!({"type":"step_finish","part":{"tokens":{"input":5,"output":2,"total":7}}}).to_string();
+        let sample1 =
+            format!("\x1b]0;oc\x07\x1b[32m{e1}\x1b[0m\r\n{e2}\r\n\x1b]2;st\x1b\\{e3}\r\n\r\n{e4}\n半截\x1b[12!中间\n无换行尾\x1b[3");
+        let over_osc = format!("\x1b]0;{}\x07", "o".repeat(4200));
+        let e5 = json!({"type":"text","part":{"delta":"<think>想</think>答"}}).to_string();
+        let sample2 = format!("进度1\r进度2\r\n{over_osc}\r\n\x1b[35m{e5}\x1b[0m");
+        for sample in [&sample1, &sample2] {
+            let expected = run_chunks(&[sample.as_str()]);
+            crate::orchestrator::text::for_each_cut(sample, |chunks| {
+                assert_eq!(run_chunks(chunks), expected, "chunks mismatch (len={})", chunks.len());
+            });
+        }
     }
 }

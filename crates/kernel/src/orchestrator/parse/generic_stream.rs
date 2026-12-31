@@ -12,7 +12,7 @@ use serde_json::Value;
 use super::{Feed, ParsedTokens, crlf, is_js_object, num, opt_str};
 use crate::orchestrator::claude_stream::truthy;
 use crate::orchestrator::text::{
-    LineBuffer, ThinkingFilter, js_trim, re, strip_ansi_and_control, strip_leading_reasoning_preamble, strip_model_thinking_tags,
+    StreamLineBuffer, ThinkingFilter, js_trim, re, strip_leading_reasoning_preamble, strip_model_thinking_tags,
 };
 
 static LOG_LEVEL: LazyLock<Regex> = LazyLock::new(|| re(r"(?i)^(?:warning|warn|info|error):\s+"));
@@ -20,7 +20,7 @@ static FETCHING_MODELS: LazyLock<Regex> = LazyLock::new(|| re(r"(?i)^Fetching av
 
 #[derive(Default)]
 pub struct GenericStreamParser {
-    line_buffer: LineBuffer,
+    line_buffer: StreamLineBuffer,
     saw_json_event: bool,
     saw_delta_in_turn: bool,
     assistant_accum: String,
@@ -64,7 +64,43 @@ fn first_present<'a>(values: &[&'a Value]) -> &'a Value {
 
 impl GenericStreamParser {
     pub fn feed(&mut self, raw: &str) -> Feed {
-        let lines = self.line_buffer.push(&strip_ansi_and_control(raw));
+        let lines = self.line_buffer.push(raw);
+        self.process_lines(lines)
+    }
+
+    pub fn flush(&mut self) -> Feed {
+        let (lines, tail) = self.line_buffer.finish();
+        let mut out = self.process_lines(lines);
+        if !js_trim(&tail).is_empty() {
+            let res = self.process_line(&tail);
+            out.terminal.push_str(&res.terminal);
+            if res.reset {
+                out.delta.clear();
+                out.reset = true;
+            }
+            if !res.delta.is_empty() {
+                out.delta.push_str(&res.delta);
+            }
+            if res.tokens.is_some() {
+                out.tokens = res.tokens;
+            }
+        }
+        let flushed = self.filter.flush();
+        if !flushed.is_empty() {
+            if self.pending_turn_reset && !js_trim(&flushed).is_empty() {
+                self.current_turn_text.clear();
+                self.pending_turn_reset = false;
+                out.delta.clear();
+                out.reset = true;
+            }
+            self.current_turn_text.push_str(&flushed);
+            self.assistant_accum.push_str(&flushed);
+            out.delta.push_str(&flushed);
+        }
+        out
+    }
+
+    fn process_lines(&mut self, lines: Vec<String>) -> Feed {
         let mut out = Feed::default();
         let mut deltas: Vec<String> = Vec::new();
         for line in lines {
@@ -83,23 +119,6 @@ impl GenericStreamParser {
         }
         out.delta = deltas.concat();
         out
-    }
-
-    pub fn flush(&mut self) -> Feed {
-        let tail = self.line_buffer.take_rest();
-        let res = if js_trim(&tail).is_empty() { Feed::default() } else { self.process_line(&tail) };
-        let flushed = self.filter.flush();
-        let mut reset = res.reset;
-        if !flushed.is_empty() {
-            if self.pending_turn_reset && !js_trim(&flushed).is_empty() {
-                self.current_turn_text.clear();
-                self.pending_turn_reset = false;
-                reset = true;
-            }
-            self.current_turn_text.push_str(&flushed);
-            self.assistant_accum.push_str(&flushed);
-        }
-        Feed { terminal: res.terminal, delta: format!("{}{flushed}", res.delta), reset, tokens: res.tokens }
     }
 
     pub fn saw_events(&self) -> bool {
@@ -522,5 +541,52 @@ mod tests {
         assert_eq!(feed.delta.len(), TOTAL + 1);
         assert!(feed.delta.ends_with('\n'));
         assert!(feed.delta[..TOTAL].bytes().all(|b| b == b'x'));
+    }
+
+    #[test]
+    fn generic_stream_output_is_invariant_to_chunk_boundaries() {
+        let run_chunks = |chunks: &[&str]| {
+            let mut parser = GenericStreamParser::default();
+            let mut terminal = String::new();
+            let mut delta = String::new();
+            let mut tokens = None;
+            for chunk in chunks {
+                let f = parser.feed(chunk);
+                terminal.push_str(&f.terminal);
+                if f.reset {
+                    delta.clear();
+                }
+                delta.push_str(&f.delta);
+                if f.tokens.is_some() {
+                    tokens = f.tokens;
+                }
+            }
+            let f = parser.flush();
+            terminal.push_str(&f.terminal);
+            if f.reset {
+                delta.clear();
+            }
+            delta.push_str(&f.delta);
+            if f.tokens.is_some() {
+                tokens = f.tokens;
+            }
+            (terminal, delta, tokens, parser.aggregated(), parser.final_text(), parser.saw_events())
+        };
+        let e1 = json!({"type":"thought","data":"想"}).to_string();
+        let e2 = json!({"type":"text","data":"中文😀"}).to_string();
+        let e3 = json!({"type":"tool_use","name":"bash"}).to_string();
+        let e4 = json!({"type":"text","data":"结论"}).to_string();
+        let e5 = json!({"type":"usage","usage":{"input_tokens":10,"output_tokens":4,"total_tokens":14}}).to_string();
+        let sample1 = format!(
+            "\x1b]0;grok\x07\x1b[32m{e1}\x1b[0m\r\n{e2}\r\n\x1b]2;st\x1b\\{e3}\r\n\r\n{e4}\n{e5}\n半截\x1b[12!中间\n无换行尾\x1b[3"
+        );
+        let over_osc = format!("\x1b]0;{}\x07", "g".repeat(4200));
+        let sample2 = format!("进度1\r进度2\r\n\r\n\x1b[33m纯文本😀\x1b[0m\r\n{over_osc}\n尾巴");
+        for sample in [&sample1, &sample2] {
+            let expected = run_chunks(&[sample.as_str()]);
+            crate::orchestrator::text::for_each_cut(sample, |chunks| {
+                assert_eq!(run_chunks(chunks), expected, "chunks mismatch (len={})", chunks.len());
+            });
+        }
     }
 }
