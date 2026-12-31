@@ -181,7 +181,7 @@ test('transfer: importing hangs on the confirmation alone, and the page then say
   assert.equal(source.match(/await importFile\(/g)?.length, 1);
   assert.match(source, /const onConfirm = [^;]*?await importFile\(held\.check\.revision, held\.text, acceptPay\)/s);
   assert.equal(source.match(/onConfirm\(pending, acceptedRows\(pay, accepted\)\)/g)?.length, 1);
-  assert.match(source, /org-import-confirm" disabled=\{!ready \|\| busy\} onClick=\{\(\) => void onConfirm\(pending, acceptedRows\(pay, accepted\)\)\}/);
+  assert.match(source, /data-testid="org-import-confirm"[\s\S]*?disabled=\{!ready \|\| busy\}[\s\S]*?agreesTo\([\s\S]*?void onConfirm\(pending, acceptedRows\(pay, accepted\)\)/);
   assert.doesNotMatch(source, /dangerouslySetInnerHTML|Markdown/);
   assert.match(source, /const text = exportText\(result\.value\);\s*download\(text\);\s*return fitsImport\(text\) \? undefined : setProblem\(ORG_TEXT\.exportTooLarge\)/);
   assert.match(source, /useEffect\(\(\) => \{ list\.current\?\.focus\(/);

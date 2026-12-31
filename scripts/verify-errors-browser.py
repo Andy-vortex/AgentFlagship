@@ -65,6 +65,114 @@ with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_
         def row(title):
             return page.get_by_role('button', name='删除会话 ' + title)
 
+        cdp = page.context.new_cdp_session(page)
+        s5a_metrics = {'drawer': {}, 'contrast': {'light': {}, 'dark': {}}}
+
+        def set_theme(scheme):
+            page.emulate_media(color_scheme=scheme)
+            page.evaluate(
+                '''async (s) => {
+                  document.documentElement.setAttribute('data-theme', s);
+                  document.documentElement.classList.toggle('dark', s === 'dark');
+                  await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
+                  await Promise.all(document.getAnimations().map(a => a.finished.catch(() => {})));
+                }''',
+                scheme,
+            )
+
+        def snap_trio(prefix, locator=None):
+            target = locator if locator is not None else page
+            for scheme in ('light', 'dark'):
+                set_theme(scheme)
+                target.screenshot(path=str(out / f'{prefix}-{scheme}.png'))
+            set_theme('light')
+            cdp.send('Emulation.setEmulatedVisionDeficiency', {'type': 'achromatopsia'})
+            target.screenshot(path=str(out / f'{prefix}-gray.png'))
+            cdp.send('Emulation.setEmulatedVisionDeficiency', {'type': 'none'})
+
+        def measure_contrast(checks):
+            return page.evaluate(
+                '''(checks) => {
+                  const parse = (c) => {
+                    const m = c.match(/rgba?\\((\\d+),\\s*(\\d+),\\s*(\\d+)(?:,\\s*([\\d.]+))?\\)/);
+                    return m ? [+m[1], +m[2], +m[3], m[4] === undefined ? 1 : +m[4]] : null;
+                  };
+                  const blend = (fg, bg) => {
+                    const a = fg[3];
+                    return [
+                      fg[0] * a + bg[0] * (1 - a),
+                      fg[1] * a + bg[1] * (1 - a),
+                      fg[2] * a + bg[2] * (1 - a),
+                      1,
+                    ];
+                  };
+                  const effectiveBg = (el) => {
+                    const stack = [];
+                    for (let cur = el; cur; cur = cur.parentElement) {
+                      const c = parse(getComputedStyle(cur).backgroundColor);
+                      if (c && c[3] > 0) stack.push(c);
+                    }
+                    let acc = [255, 255, 255, 1];
+                    for (let i = stack.length - 1; i >= 0; i--) acc = blend(stack[i], acc);
+                    return acc;
+                  };
+                  const lum = ([r, g, b]) => {
+                    const f = (v) => { const s = v / 255; return s <= 0.04045 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4; };
+                    return 0.2126 * f(r) + 0.7152 * f(g) + 0.0722 * f(b);
+                  };
+                  const ratio = (a, b) => {
+                    const l1 = lum(a), l2 = lum(b);
+                    return (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05);
+                  };
+                  const out = {};
+                  for (const item of checks) {
+                    if (item.varFg && item.varBg) {
+                      const probe = document.createElement('span');
+                      probe.style.color = `var(${item.varFg})`;
+                      probe.style.backgroundColor = `var(${item.varBg})`;
+                      document.body.appendChild(probe);
+                      const cs = getComputedStyle(probe);
+                      const fg = parse(cs.color);
+                      const bg = parse(cs.backgroundColor);
+                      probe.remove();
+                      out[item.name] = { ratio: +ratio(fg, bg).toFixed(2), fg: cs.color, bg: cs.backgroundColor };
+                    } else {
+                      const el = document.querySelector(item.selector);
+                      if (!el) throw new Error('missing ' + item.selector);
+                      const cs = getComputedStyle(el);
+                      const rawFg = parse(item.prop === 'border' ? cs.borderTopColor : cs.color);
+                      const bg = effectiveBg(el);
+                      const fg = rawFg[3] < 1 ? blend(rawFg, bg) : rawFg;
+                      out[item.name] = { ratio: +ratio(fg, bg).toFixed(2), fg: cs[item.prop === 'border' ? 'borderTopColor' : 'color'], bg: `rgb(${bg.slice(0,3).map(Math.round).join(', ')})` };
+                    }
+                  }
+                  return out;
+                }''',
+                checks,
+            )
+
+        def assert_drawer_top(label, above_selector):
+            page.wait_for_function(
+                '''([sel]) => {
+                  const d = document.querySelector('[data-testid="history-drawer"]');
+                  const a = document.querySelector(sel);
+                  if (!d || !a) return false;
+                  return Math.abs(d.getBoundingClientRect().top - a.getBoundingClientRect().bottom) <= 1.0;
+                }''',
+                arg=[above_selector],
+            )
+            box = page.evaluate(
+                '''(sel) => {
+                  const d = document.querySelector('[data-testid="history-drawer"]').getBoundingClientRect();
+                  const a = document.querySelector(sel).getBoundingClientRect();
+                  return { drawerTop: +d.top.toFixed(2), aboveBottom: +a.bottom.toFixed(2), diffPx: +(d.top - a.bottom).toFixed(2) };
+                }''',
+                above_selector,
+            )
+            assert abs(box['diffPx']) <= 1.0, (label, box)
+            s5a_metrics['drawer'][label] = box
+            return box
+
         start()
         for title in ['留着的对话', '要删的对话', '关窗前删的对话', '断网时删的对话']:
             create(title)
@@ -117,14 +225,86 @@ with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_
         assert deletes == [] and '关窗前删的对话' in kernel_titles()
         print('PASS reload inside the window: nothing deleted, the next start said so', flush=True)
 
-        # 4. Empty roster filter.
+        # 4. Empty roster filter + selected filter shape indicator + floating bar & command palette contrast.
         page.get_by_test_id('view-tab-list').click()
+        roster_ids = ('all', 'ready', 'busy', 'offline')
+
+        def assert_selected_shape(active_id):
+            for tid in roster_ids:
+                btn = page.get_by_test_id(f'directory-roster-filter-{tid}')
+                ind = btn.get_by_test_id('directory-roster-filter-indicator')
+                if tid == active_id:
+                    expect(btn).to_have_attribute('aria-selected', 'true')
+                    expect(ind).to_have_count(1)
+                    assert ind.bounding_box()['height'] >= 2, tid
+                else:
+                    expect(btn).to_have_attribute('aria-selected', 'false')
+                    expect(ind).to_have_count(0)
+
+        assert_selected_shape('all')
         page.get_by_role('tab', name='执行中 (0)').click()  # the roster's filters are tabs (components/tabList.ts)
+        assert_selected_shape('busy')
         expect(page.get_by_test_id('directory-roster-empty')).to_contain_text('没有正在执行的成员')
+        snap_trio('roster-filter', page.get_by_test_id('office-directory-view').locator('section').first)
+        set_theme('light')
         page.get_by_role('button', name='看全部成员').click()
         expect(page.get_by_test_id('directory-roster-empty')).to_have_count(0)
+
+        # Detach workspace to floating window and measure titlebar contrast in light & dark themes.
+        page.get_by_test_id('stage-detach-float-btn').click()
+        expect(page.get_by_test_id('floating-workspace-window')).to_be_visible()
+        float_checks = [
+            {'name': 'float_title', 'selector': '[data-testid="float-title-bar"] span.font-semibold'},
+            {'name': 'float_tab_active', 'selector': '[data-testid="float-tab-list"]'},
+            {'name': 'float_tab_inactive', 'selector': '[data-testid="float-tab-2d"]'},
+            {'name': 'float_close_btn', 'selector': '[data-testid="float-close-btn"]'},
+            {'name': 'float_live_badge_token', 'varFg': '--ao-diff-added', 'varBg': '--ao-bg-canvas'},
+            {'name': 'float_live_badge_border', 'varFg': '--ao-diff-added', 'varBg': '--ao-bg-rail'},
+        ]
+        for scheme in ('light', 'dark'):
+            set_theme(scheme)
+            res = measure_contrast(float_checks)
+            s5a_metrics['contrast'][scheme].update(res)
+            for k, v in res.items():
+                floor = 3.0 if k.endswith('_border') else 4.5
+                assert v['ratio'] >= floor, (scheme, k, v)
+        snap_trio('float-titlebar', page.get_by_test_id('float-title-bar'))
+        set_theme('light')
         page.keyboard.press('Escape')
-        print('PASS empty roster has a message', flush=True)
+        expect(page.get_by_test_id('floating-workspace-window')).to_have_count(0)
+
+        # Command palette contrast in light & dark themes + screenshots.
+        page.keyboard.press('Control+K')
+        palette = page.get_by_test_id('global-command-palette')
+        expect(palette).to_be_visible()
+        palette_checks = [
+            {'name': 'palette_hint', 'selector': '[data-testid="command-item-hint"]'},
+            {'name': 'palette_footer', 'selector': '[data-testid="command-palette-footer"]'},
+            {'name': 'palette_esc_kbd', 'selector': '[data-testid="global-command-palette"] kbd'},
+            {'name': 'palette_search_icon', 'selector': '[data-testid="global-command-palette"] svg'},
+            {'name': 'palette_diff_hint_token', 'varFg': '--ao-diff-added', 'varBg': '--ao-bg-canvas'},
+        ]
+        for scheme in ('light', 'dark'):
+            set_theme(scheme)
+            res = measure_contrast(palette_checks)
+            s5a_metrics['contrast'][scheme].update(res)
+            for k, v in res.items():
+                floor = 3.0 if k.endswith('_icon') else 4.5
+                assert v['ratio'] >= floor, (scheme, k, v)
+        snap_trio('command-palette', palette)
+        set_theme('light')
+        page.keyboard.press('Escape')
+        expect(palette).to_have_count(0)
+
+        # History drawer top alignment without error banner.
+        page.get_by_test_id('rail-history-button').click()
+        expect(page.get_by_test_id('history-drawer')).to_be_visible()
+        assert_drawer_top('no_error', 'header')
+        snap_trio('history-drawer-no-error')
+        set_theme('light')
+        page.keyboard.press('Escape')
+        expect(page.get_by_test_id('history-drawer')).to_have_count(0)
+        print('PASS empty roster, filter shape, float/palette contrast, and history drawer (no error)', flush=True)
 
         # 5. Work of the members. The repository and the work trees as the kernel makes them.
         deletes.clear()
@@ -173,17 +353,14 @@ with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_
         expect(draft).to_contain_text('找不回来')
         for thread in ('thr_draft', 'thr_done'):
             expect(dialog).to_contain_text(f'分支 agentoffice/{thread} 留着')
-        cdp = page.context.new_cdp_session(page)
         for scheme in ('light', 'dark'):
-            page.emulate_media(color_scheme=scheme)
-            page.evaluate("dark => document.documentElement.classList.toggle('dark', dark)", scheme == 'dark')
+            set_theme(scheme)
             page.wait_for_timeout(400)
             page.screenshot(path=str(out / f'delete-question-{scheme}.png'))
             cdp.send('Emulation.setEmulatedVisionDeficiency', {'type': 'achromatopsia'})
             page.screenshot(path=str(out / f'delete-question-{scheme}-gray.png'))
             cdp.send('Emulation.setEmulatedVisionDeficiency', {'type': 'none'})
-        page.emulate_media(color_scheme='light')
-        page.evaluate("document.documentElement.classList.remove('dark')")
+        set_theme('light')
         shown()
         page.keyboard.press('Enter')
         expect(dialog).to_have_count(0)
@@ -315,13 +492,30 @@ with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_
         expect(page.get_by_test_id('error-banner-text')).to_have_text('删除对话失败：连不上本地服务')
         expect(page.get_by_test_id('error-banner-hint')).to_contain_text('没能确认是否已经删除')
         expect(row('断网时删的对话')).to_have_count(1)
+        # History drawer top alignment with collapsed error banner (single/two-line) and expanded multi-line error banner.
+        page.get_by_test_id('rail-history-button').click()
+        expect(page.get_by_test_id('history-drawer')).to_be_visible()
+        collapsed_box = assert_drawer_top('error_collapsed', '[data-testid="error-banner"]')
+        assert collapsed_box['drawerTop'] > s5a_metrics['drawer']['no_error']['drawerTop'] + 10, (collapsed_box, s5a_metrics['drawer']['no_error'])
+        snap_trio('history-drawer-error-collapsed')
+        set_theme('light')
+
         banner.get_by_test_id('error-banner-toggle').click()
         expect(banner.get_by_test_id('error-banner-toggle')).to_have_attribute('aria-expanded', 'true')
         expect(banner.get_by_test_id('error-banner-detail')).to_contain_text('TypeError')
+        expanded_box = assert_drawer_top('error_expanded', '[data-testid="error-banner"]')
+        assert expanded_box['drawerTop'] > collapsed_box['drawerTop'] + 8, (expanded_box, collapsed_box)
+        snap_trio('history-drawer-error-expanded')
+        set_theme('light')
+        page.keyboard.press('Escape')
+        expect(page.get_by_test_id('history-drawer')).to_have_count(0)
+
+        (out / 's5a-metrics.json').write_text(json.dumps(s5a_metrics, indent=2, ensure_ascii=False), encoding='utf-8')
+        print('S5A_METRICS', json.dumps(s5a_metrics, ensure_ascii=False), flush=True)
         page.screenshot(path=str(out / 'offline-error.png'))
         banner.get_by_role('button', name='关闭错误提示').click()
         expect(banner).to_have_count(0)
-        print('PASS offline: Chinese error naming the action, row restored, detail on request', flush=True)
+        print('PASS offline: Chinese error naming the action, row restored, detail on request, drawer tracks banner', flush=True)
 
         assert not errors, errors
     except Exception:

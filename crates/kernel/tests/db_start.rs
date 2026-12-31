@@ -18,6 +18,8 @@ const HANG_GUARD: Duration = Duration::from_secs(120);
 /// How long the sentence `TAKEN` says a kernel waited.
 const WAITED: Duration = Duration::from_secs(5);
 const TAKEN: &str = "[AgentFlagship Kernel] 启动失败: 历史数据库正被另一个程序占用（通常是另一个 AgentFlagship 内核正在准备数据），等了 5 秒还没有轮到，已停止启动；本次启动没有改动数据，请稍后再试";
+const ALREADY_RUNNING_CODE: i32 = 20;
+const ALREADY_RUNNING_PREFIX: &str = "[AgentFlagship Kernel] 启动失败: 这个数据目录已经有一个 AgentFlagship 内核在运行";
 const LATEST: i64 = 12;
 const KERNEL: &str = env!("CARGO_BIN_EXE_agentflagship-kernel");
 const GAP: &str = "AF_DB_START_GAP";
@@ -111,6 +113,8 @@ enum Fate {
     Started,
     /// It waited its time and said so.
     Taken,
+    /// A second HTTP kernel refused at once because another HTTP kernel holds the data directory lock.
+    AlreadyRunning,
 }
 
 impl Kernel {
@@ -203,6 +207,14 @@ impl Kernel {
         if answered {
             assert_eq!((status.code(), errors.as_str()), (Some(0), ""), "a kernel that started ends well");
             return Fate::Started;
+        }
+        if self.ready_file.is_some() && status.code() == Some(ALREADY_RUNNING_CODE) {
+            let line = errors.trim_end();
+            assert!(
+                line.starts_with(ALREADY_RUNNING_PREFIX) && line.ends_with("），这一个没有启动"),
+                "unexpected already-running stderr: {line}"
+            );
+            return Fate::AlreadyRunning;
         }
         assert_eq!((status.code(), errors.trim_end()), (Some(1), TAKEN), "the only reason not to start");
         // Not about speed: the sentence says how long it waited.
@@ -345,14 +357,28 @@ fn kernels_on_one_folder_start_as_one_would() {
     println!("kernels that waited in vain: {}", taken.into_inner());
 }
 
-/// Two windows and two MCP clients: also one default session, one set of start-up rows.
+/// Two windows and two MCP clients: only one HTTP kernel acquires the data-directory lock
+/// (the other exits immediately with code 20), while both MCP clients share the database;
+/// one default session and one set of start-up rows are left.
 #[test]
 fn kernels_of_the_desktop_and_of_mcp_clients_start_on_one_new_folder() {
     let whole = alone(From::New, 1);
     assert_eq!(whole.iter().filter(|line| line.starts_with("sessions: ")).count(), 1, "one default session");
     for _ in 0..3 {
         let root = TempRoot::new();
-        together(&root, &[Duration::ZERO; 4], 2);
+        let fates = together(&root, &[Duration::ZERO; 4], 2);
+        let http_fates = &fates[..2];
+        let mcp_fates = &fates[2..];
+        assert_eq!(http_fates.iter().filter(|f| **f == Fate::Started).count(), 1, "exactly one HTTP kernel starts: {http_fates:?}");
+        assert_eq!(
+            http_fates.iter().filter(|f| **f == Fate::AlreadyRunning).count(),
+            1,
+            "the second HTTP kernel must exit with AlreadyRunning: {http_fates:?}"
+        );
+        assert!(
+            mcp_fates.iter().all(|f| *f != Fate::AlreadyRunning),
+            "MCP helpers must never be blocked by the HTTP instance lock: {mcp_fates:?}"
+        );
         assert_eq!(left_in(&root), whole);
     }
 }

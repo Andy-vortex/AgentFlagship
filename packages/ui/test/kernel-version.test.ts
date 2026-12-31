@@ -130,11 +130,11 @@ test('the page asks when it is connected, and again after the connection was los
     useOfficeStore.getState().connectWs();
     sockets[0].onopen();
     await new Promise((resolve) => setImmediate(resolve));
-    assert.deepEqual([sent, kernelVersion.isOther()], [['health'], true], 'told before the user does anything');
+    assert.deepEqual([sent, kernelVersion.isOther()], [['health', 'GET /api/worktree-leftovers'], true], 'told before the user does anything');
     sockets[0].onclose();
     health = speaks(PROTOCOL_VERSION);
     await assert.doesNotReject(yes());
-    assert.deepEqual([sent.slice(1), kernelVersion.isOther()], [['health', 'POST /api/sessions/s/plan/approve'], false]);
+    assert.deepEqual([sent.slice(2), kernelVersion.isOther()], [['health', 'POST /api/sessions/s/plan/approve'], false]);
   } finally {
     delete (globalThis as { window?: unknown }).window;
   }

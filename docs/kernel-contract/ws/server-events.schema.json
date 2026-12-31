@@ -83,6 +83,9 @@
     },
     {
       "$ref": "#/$defs/message.SCHEDULE_RUN_ADDED"
+    },
+    {
+      "$ref": "#/$defs/message.WORKTREE_LEFTOVERS_UPDATED"
     }
   ],
   "$defs": {
@@ -624,6 +627,9 @@
         "sessionId",
         "run"
       ]
+    },
+    "message.WORKTREE_LEFTOVERS_UPDATED": {
+      "$ref": "#/$defs/WorktreeLeftoversServerEvent"
     },
     "AgentInfo": {
       "type": "object",
@@ -4051,6 +4057,17 @@
         "currency",
         "inputPerMillion",
         "outputPerMillion"
+      ]
+    },
+    "WorktreeLeftoversServerEvent": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "WORKTREE_LEFTOVERS_UPDATED"
+        }
+      },
+      "required": [
+        "type"
       ]
     },
     "WorldBalances": {

@@ -12,6 +12,7 @@ export class PageEvent {
   isTrusted = true;
   isComposing = false;
   keyCode = 0;
+  detail = 0;
   key = '';
   /** When it happened, on the clock of performance.now(), as in a browser; not when somebody hears of it. */
   timeStamp = performance.now();
@@ -170,6 +171,15 @@ class PageDocument extends PageNode {
   /** The window is in front and to be seen; a test that sends it away puts something else here. */
   visibilityState = 'visible';
   hasFocus() { return true; }
+  elementFromPoint(x: number, y: number): PageElement {
+    const agreed = this.documentElement.querySelectorAll('[data-agrees-to]');
+    for (const el of agreed) {
+      if (el.hasAttribute('disabled')) continue;
+      const b = el.getBoundingClientRect();
+      if (x >= b.left && x <= b.right && y >= b.top && y <= b.bottom) return el;
+    }
+    return this.body;
+  }
   getElementById(id: string) { return this.querySelector(`[id="${id}"]`); }
   createElement(tag: string) { return new PageElement(tag); }
   createElementNS(_ns: string, tag: string) { return new PageElement(tag); }
@@ -190,7 +200,7 @@ export function openMiniPage() {
   document.documentElement.appendChild(document.body);
   const shared = {
     document, Node: PageNode, Element: PageElement, HTMLElement: PageElement, SVGElement: class {}, HTMLIFrameElement: class {},
-    requestAnimationFrame: (run: (now: number) => void) => setTimeout(() => run(performance.now()), 1), cancelAnimationFrame: (id: number) => clearTimeout(id),
+    requestAnimationFrame: (run: (now: number) => void) => { const id = setTimeout(() => run(performance.now()), 1); id.unref?.(); return id; }, cancelAnimationFrame: (id: number) => clearTimeout(id),
     getComputedStyle: () => ({ getPropertyValue: () => '' }),
   };
   // Without motion, so that a dialog that closes is gone at once.
@@ -289,4 +299,88 @@ export class User {
   private send(form: PageElement | null) {
     if (!form?.querySelectorAll('button').find((b) => b.type === 'submit')?.hasAttribute('disabled')) form?.dispatchEvent(new PageEvent('submit'));
   }
+}
+
+/**
+ * Virtual clock + hit-testing helper for miniPage tests that deliberately press `pressOrigin.ts`-guarded buttons.
+ * Advances virtual rAF frames past SEEN without real-time waiting.
+ */
+export function installGuardClock(document: PageDocument, seenMs = 500) {
+  let clock = 2000;
+  const rafs: (() => void)[] = [];
+  performance.now = () => clock;
+  Object.assign(globalThis, {
+    requestAnimationFrame: (run: () => void) => { rafs.push(run); return rafs.length; },
+    cancelAnimationFrame() {},
+  });
+  const boxOf = (el: PageElement) => {
+    const agreed = document.documentElement.querySelectorAll('[data-agrees-to]');
+    const idx = agreed.indexOf(el);
+    if (idx >= 0) {
+      const top = 40 + idx * 40;
+      return { x: 40, y: top, left: 40, top, width: 120, height: 28, right: 160, bottom: top + 28 };
+    }
+    return { x: 0, y: 0, left: 0, top: 0, width: 400, height: 400, right: 400, bottom: 400 };
+  };
+  PageElement.prototype.getBoundingClientRect = function (this: PageElement) { return boxOf(this); };
+  for (const [name, size] of [['offsetWidth', 'width'], ['offsetHeight', 'height']] as const) {
+    Object.defineProperty(PageElement.prototype, name, { configurable: true, get(this: PageElement) { return boxOf(this)[size]; } });
+  }
+  Object.defineProperty(PageElement.prototype, 'parentElement', {
+    configurable: true,
+    get(this: PageElement) { return this.parentNode instanceof PageElement ? this.parentNode : null; },
+  });
+  Object.assign(document, {
+    elementFromPoint(x: number, y: number) {
+      const agreed = document.documentElement.querySelectorAll('[data-agrees-to]');
+      for (const el of agreed) {
+        if (el.hasAttribute('disabled')) continue;
+        const b = boxOf(el);
+        if (x >= b.left && x <= b.right && y >= b.top && y <= b.bottom) return el;
+      }
+      return document.body;
+    },
+    hasFocus: () => true,
+    visibilityState: 'visible',
+  });
+  const tick = (ms = 16) => { clock += ms; for (const run of rafs.splice(0)) run(); };
+  const ready = async (ms = seenMs + 50) => {
+    tick(16);
+    tick(16);
+    tick(ms);
+    await settle();
+  };
+  return {
+    tick,
+    ready,
+    async click(el: PageElement) {
+      const b = boxOf(el);
+      const x = b.left + b.width / 2, y = b.top + b.height / 2;
+      document.body.dispatchEvent(new PageEvent('pointermove', { pointerType: 'mouse', clientX: 500, clientY: 500, screenX: 500, screenY: 500, buttons: 0, timeStamp: clock }));
+      await ready();
+      el.dispatchEvent(new PageEvent('pointermove', { pointerType: 'mouse', clientX: x, clientY: y, screenX: x, screenY: y, buttons: 0, timeStamp: clock }));
+      el.dispatchEvent(new PageEvent('pointerdown', { button: 0, pointerType: 'mouse', clientX: x, clientY: y, screenX: x, screenY: y, buttons: 1, width: 1, height: 1, timeStamp: clock }));
+      el.dispatchEvent(new PageEvent('mousedown', { detail: 1, button: 0, clientX: x, clientY: y, timeStamp: clock }));
+      if (!el.hasAttribute('disabled')) el.focus();
+      el.dispatchEvent(new PageEvent('pointerup', { button: 0, pointerType: 'mouse', clientX: x, clientY: y, screenX: x, screenY: y, buttons: 0, width: 1, height: 1, timeStamp: clock }));
+      if (!el.hasAttribute('disabled')) el.dispatchEvent(new PageEvent('click', { detail: 1, button: 0, clientX: x, clientY: y, timeStamp: clock }));
+      await settle();
+    },
+    async key(el: PageElement, keyName: 'Enter' | ' ' = 'Enter') {
+      const prev = document.activeElement;
+      prev.dispatchEvent(new PageEvent('keydown', { key: 'Tab', timeStamp: clock }));
+      if (prev !== document.body) prev.dispatchEvent(new PageEvent('focusout', { timeStamp: clock }));
+      el.focus();
+      el.dispatchEvent(new PageEvent('focusin', { timeStamp: clock }));
+      el.dispatchEvent(new PageEvent('keyup', { key: 'Tab', timeStamp: clock }));
+      await ready();
+      if (el.dispatchEvent(new PageEvent('keydown', { key: keyName, timeStamp: clock }))) {
+        if (keyName === 'Enter' && !el.hasAttribute('disabled')) el.dispatchEvent(new PageEvent('click', { detail: 0, button: 0, timeStamp: clock }));
+      }
+      if (el.dispatchEvent(new PageEvent('keyup', { key: keyName, timeStamp: clock }))) {
+        if (keyName === ' ' && !el.hasAttribute('disabled')) el.dispatchEvent(new PageEvent('click', { detail: 0, button: 0, timeStamp: clock }));
+      }
+      await settle();
+    },
+  };
 }

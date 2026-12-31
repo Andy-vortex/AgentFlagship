@@ -124,7 +124,7 @@ class DiffChunkErrorBoundary extends Component<
 const PlainDiffLines: React.FC<{ diffLines: string[] }> = ({ diffLines }) =>
   diffLines.length === 0 ? (
     <div className="px-3 py-2 text-ao-caption text-ao-muted font-mono-tabular">
-      （无 Unified Diff 补丁文本）
+      （无代码改动补丁文本）
     </div>
   ) : (
     <div className="py-1 font-mono-tabular text-ao-caption leading-[1.6]">
@@ -494,7 +494,7 @@ const CodeWorktreeView: React.FC<{
       setPreviewContent(res);
     } catch {
       setPreviewContent(null);
-      setFileHint('暂无该文件的变更 Diff，或文件暂不可读预览。');
+      setFileHint('暂无该文件的代码改动，或文件暂不可读预览。');
     } finally {
       setLoadingFile(false);
     }
@@ -747,7 +747,7 @@ const CodeWorktreeView: React.FC<{
 
           {loadingTree ? (
             <div className="py-5 text-center text-ao-caption text-ao-muted font-mono-tabular">
-              正在读取工作区代码树...
+              正在读取工作区代码树…
             </div>
           ) : activeTreeNodes.length === 0 ? (
             <div className="py-5 text-center text-ao-caption text-ao-muted">
@@ -1660,7 +1660,7 @@ export const InspectorPane: React.FC = () => {
               key={activeThread.id}
               threadId={activeThread.id}
               place="quick"
-              placeholder={`输入纠偏指令，直接注入 ${activeThread.agentName} PTY 上下文...`}
+              placeholder={`输入纠偏指令，直接注入 ${activeThread.agentName} PTY 上下文…`}
               className="shrink-0 px-3 py-2 bg-ao-surface border-t border-ao-hairline flex flex-col gap-2"
               inputClassName="h-7 border-ao-hairline focus:border-ao-accent text-ao-caption placeholder:text-ao-muted"
               buttonClassName="h-7 px-3 bg-ao-elevated hover:bg-ao-active border-ao-accent text-ao-primary transition-colors"

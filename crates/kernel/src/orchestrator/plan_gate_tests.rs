@@ -127,6 +127,7 @@ fn without_notes(line: &mut Value) -> usize {
     // What the prompts are estimated at grew by the same: 80 tokens for a list without `claude`,
     // who leads there, and 77.5 for the lists without `api_boss`.
     for (noted, before) in [(1458, 1378), (1823, 1745), (1945, 1868)] {
+        assert!(!out.contains(&format!("\"input\":{before},")), "token count without notes ({before}) must not appear before replacement");
         out = out.replace(&format!("\"input\":{noted},"), &format!("\"input\":{before},"));
     }
     line[1] = json!(out);
@@ -1222,4 +1223,256 @@ async fn a_planning_that_fails_puts_its_session_back() {
         assert_eq!((o.session().await["planStatus"].clone(), o.asked().len()), (json!("IDLE"), 0), "again: {again}");
         o.end().await;
     }
+}
+
+/// K12-1: When `may_go_on` cannot read the organization (corrupt -> `ORG_UNREADABLE`, busy -> `ORG_NOT_READ`),
+/// the placeholder is replaced with the truthful reason (never "position refused"), the session leaves
+/// `PLANNING`, and both `MESSAGE_UPDATED` (`streaming: false`) and `SESSION_UPDATED` are emitted.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_placeholder_never_stays_planning_when_organization_is_unreadable() {
+    use crate::org::unreadable::NOT_READ;
+    use crate::org::unreadable_tests::{fail_reading, read_again};
+    use rusqlite::ffi::SQLITE_BUSY;
+
+    for (busy, expected) in [(false, UNREADABLE), (true, NOT_READ)] {
+        let mut o = Office::new("api_boss", vec![plan("codex")]).await;
+        let agents = o.state.agents(None).await.unwrap();
+        o.organize(true, false, &EVERYBODY).await;
+
+        // Exit 1: `plans::routing_for` -> `plan_gate::may_go_on` (`Applied::now` error)
+        let id = under_way(&o).await;
+        let _ = o.events();
+        if busy {
+            o.state
+                .db
+                .call(|conn| {
+                    fail_reading(conn, "org_departments", SQLITE_BUSY);
+                    Ok(())
+                })
+                .await
+                .unwrap();
+        } else {
+            spoil(&o).await;
+        }
+        let got = plans::routing_for(&o.state, &o.session, "api_boss", &agents, Level::High, Some(&id), &[]).await;
+        assert_eq!(got.err().as_deref(), Some(expected), "routing_for busy={busy}");
+        let msg = o.messages().await.into_iter().find(|m| m["id"] == id).unwrap();
+        assert_eq!(msg["content"], expected, "routing_for placeholder busy={busy}");
+        assert!(!msg["content"].as_str().unwrap().contains("不允许当主控"), "must not blame position refusal");
+        assert_eq!(o.session().await["planStatus"], "IDLE", "routing_for session busy={busy}");
+        let events = o.events();
+        assert!(
+            events.iter().any(|e| e["type"] == "MESSAGE_UPDATED"
+                && e["message"]["id"] == id
+                && e["message"]["content"] == expected
+                && e["message"]["streaming"] == false),
+            "routing_for MESSAGE_UPDATED busy={busy}: {events:?}"
+        );
+        assert!(
+            events.iter().any(|e| e["type"] == "SESSION_UPDATED" && e["session"]["planStatus"] == "IDLE"),
+            "routing_for SESSION_UPDATED busy={busy}: {events:?}"
+        );
+
+        // Exit 2: `plans::generate` -> `plan_gate::may_go_on` (`Applied::now` error)
+        let id2 = under_way(&o).await;
+        let _ = o.events();
+        let mut input = drafting(&agents, "api_boss", GOAL);
+        input.api = plans::api_planner(&o.state, None, &agents, "api_boss").await.unwrap();
+        let got = plans::generate(&o.state, &o.session, input, Some(id2.clone())).await;
+        assert_eq!(got.err().as_deref(), Some(expected), "generate busy={busy}");
+        let msg2 = o.messages().await.into_iter().find(|m| m["id"] == id2).unwrap();
+        assert_eq!(msg2["content"], expected, "generate placeholder busy={busy}");
+        assert!(!msg2["content"].as_str().unwrap().contains("不允许当主控"), "must not blame position refusal");
+        assert_eq!(o.session().await["planStatus"], "IDLE", "generate session busy={busy}");
+        let events = o.events();
+        assert!(
+            events.iter().any(|e| e["type"] == "MESSAGE_UPDATED"
+                && e["message"]["id"] == id2
+                && e["message"]["content"] == expected
+                && e["message"]["streaming"] == false),
+            "generate MESSAGE_UPDATED busy={busy}: {events:?}"
+        );
+        assert!(
+            events.iter().any(|e| e["type"] == "SESSION_UPDATED" && e["session"]["planStatus"] == "IDLE"),
+            "generate SESSION_UPDATED busy={busy}: {events:?}"
+        );
+        assert_eq!(o.asked(), Vec::<String>::new());
+
+        if busy {
+            o.state
+                .db
+                .call(|conn| {
+                    read_again(conn, "org_departments");
+                    Ok(())
+                })
+                .await
+                .unwrap();
+        } else {
+            mend(&o).await;
+        }
+        o.end().await;
+    }
+}
+
+/// K12-1: Every non-org DB exit after a placeholder exists (`routing_for` policy/providers read,
+/// `chat::answer_or_plan` `api_planner`, `plan_revise::plan_again` `api_planner` and `said_by`)
+/// replaces the placeholder, resets the session status, and emits `MESSAGE_UPDATED` + `SESSION_UPDATED`.
+#[tokio::test(flavor = "multi_thread")]
+async fn every_db_exit_after_placeholder_closes_it_and_resets_session() {
+    use rusqlite::ffi::SQLITE_IOERR;
+    use rusqlite::functions::FunctionFlags;
+
+    // 1. `plans::routing_for` DB error on `providers` when `placeholder` is `Some(id)` (e.g. from `direct::Outcome::Plan`).
+    {
+        let mut o = Office::new("api_boss", vec![plan("codex")]).await;
+        let agents = o.state.agents(None).await.unwrap();
+        let id = under_way(&o).await;
+        let _ = o.events();
+        let flags = FunctionFlags::SQLITE_UTF8;
+        o.state
+            .db
+            .call(move |conn| {
+                conn.create_scalar_function("fail_providers", 0, flags, |_| -> rusqlite::Result<i64> {
+                    Err(rusqlite::Error::SqliteFailure(rusqlite::ffi::Error::new(SQLITE_IOERR), None))
+                })?;
+                conn.execute_batch(
+                    "ALTER TABLE providers RENAME TO providers_kept;
+                     CREATE VIEW providers AS SELECT * FROM providers_kept WHERE fail_providers() = 0;",
+                )?;
+                Ok(())
+            })
+            .await
+            .unwrap();
+        let err = plans::routing_for(&o.state, &o.session, "api_boss", &agents, Level::High, Some(&id), &[]).await.err().unwrap();
+        let msg = o.messages().await.into_iter().find(|m| m["id"] == id).unwrap();
+        assert_eq!(msg["content"], err, "routing_for DB error must replace placeholder");
+        assert_ne!(msg["content"], "正在深度思考并编排技术执行方案...");
+        assert_eq!(o.session().await["planStatus"], "IDLE");
+        let events = o.events();
+        assert!(events.iter().any(|e| e["type"] == "MESSAGE_UPDATED" && e["message"]["id"] == id && e["message"]["streaming"] == false));
+        assert!(events.iter().any(|e| e["type"] == "SESSION_UPDATED" && e["session"]["planStatus"] == "IDLE"));
+        assert_eq!(o.asked(), Vec::<String>::new());
+        o.end().await;
+    }
+
+    // 2. `chat::answer_or_plan` DB error in `api_planner` right after placeholder is inserted.
+    // 3. `plan_revise::plan_again` DB error in `api_planner` right after placeholder is inserted.
+    for revise in [false, true] {
+        let mut o = Office::new("api_boss", vec![plan("codex")]).await;
+        let old = if revise { Some(o.card(json!({})).await) } else { None };
+        let _ = o.events();
+        let flags = FunctionFlags::SQLITE_UTF8;
+        o.state
+            .db
+            .call(move |conn| {
+                conn.create_scalar_function("fail_if_placeholder", 1, flags, |ctx| -> rusqlite::Result<i64> {
+                    if ctx.get::<i64>(0)? > 0 {
+                        Err(rusqlite::Error::SqliteFailure(rusqlite::ffi::Error::new(SQLITE_IOERR), None))
+                    } else {
+                        Ok(0)
+                    }
+                })?;
+                conn.execute_batch(
+                    "ALTER TABLE providers RENAME TO providers_kept;
+                     CREATE VIEW providers AS
+                     SELECT * FROM providers_kept
+                     WHERE fail_if_placeholder((SELECT count(*) FROM messages WHERE type = 'SUPERVISOR_PLAN')) = 0;",
+                )?;
+                Ok(())
+            })
+            .await
+            .unwrap();
+        let err = match &old {
+            Some(card) => {
+                let (status, body) = o.revise(card).await;
+                assert_eq!(status, 404, "{body}");
+                body["error"].as_str().unwrap().to_string()
+            }
+            None => o.say(GOAL).await.unwrap_err(),
+        };
+        let placeholder = o.messages().await.into_iter().find(|m| m["type"] == "SUPERVISOR_PLAN").expect("placeholder created");
+        assert_eq!(placeholder["content"], err, "revise={revise}");
+        assert!(!placeholder["content"].as_str().unwrap().contains("正在"), "revise={revise}: {placeholder}");
+        assert_eq!(o.session().await["planStatus"], "IDLE", "revise={revise}");
+        let events = o.events();
+        assert!(
+            events
+                .iter()
+                .any(|e| e["type"] == "MESSAGE_UPDATED" && e["message"]["id"] == placeholder["id"] && e["message"]["streaming"] == false),
+            "revise={revise}: {events:?}"
+        );
+        assert!(
+            events.iter().any(|e| e["type"] == "SESSION_UPDATED" && e["session"]["planStatus"] == "IDLE"),
+            "revise={revise}: {events:?}"
+        );
+        assert_eq!(o.asked(), Vec::<String>::new());
+        o.end().await;
+    }
+
+    // 4. `chat::answer_or_plan` DB error in `repo::list_memories` after `direct::reply` handed back `Outcome::Plan(id)`.
+    {
+        let mut o = Office::new("api_boss", vec![answer("")]).await;
+        let _ = o.events();
+        o.state.db.call(|conn| Ok(conn.execute_batch("DROP TABLE project_memories")?)).await.unwrap();
+        let err = o.say("你好").await.unwrap_err();
+        let placeholder = o.messages().await.into_iter().find(|m| m["type"] == "SUPERVISOR_PLAN").expect("placeholder created");
+        assert_eq!(placeholder["content"], err);
+        assert!(!placeholder["content"].as_str().unwrap().contains("正在"));
+        assert_eq!(o.session().await["planStatus"], "IDLE");
+        let events = o.events();
+        assert!(
+            events
+                .iter()
+                .any(|e| e["type"] == "MESSAGE_UPDATED" && e["message"]["id"] == placeholder["id"] && e["message"]["streaming"] == false)
+        );
+        assert!(events.iter().any(|e| e["type"] == "SESSION_UPDATED" && e["session"]["planStatus"] == "IDLE"));
+        assert_eq!(o.asked().len(), 1, "only direct reply asked; no planning request sent");
+        o.end().await;
+    }
+}
+
+/// K12-1: When the database is broken so even updating the placeholder fails, the kernel does NOT
+/// pretend it succeeded (no `MESSAGE_UPDATED`), records a `late::Record::Closed` file, and on next
+/// startup (`late::at_start` + `runs::put_back_working_sessions`) cleans up both the placeholder and
+/// the session status.
+#[tokio::test(flavor = "multi_thread")]
+async fn when_database_cannot_update_placeholder_next_start_cleans_it_up() {
+    let mut o = Office::new("api_boss", vec![plan("codex")]).await;
+    let agents = o.state.agents(None).await.unwrap();
+    o.organize(true, false, &EVERYBODY).await;
+    let id = under_way(&o).await;
+    spoil(&o).await;
+    o.state
+        .db
+        .call(|conn| {
+            conn.execute_batch("CREATE TRIGGER block_msg_update BEFORE UPDATE ON messages BEGIN SELECT RAISE(ABORT, 'disk broken'); END")?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    let _ = o.events();
+    let mut input = drafting(&agents, "api_boss", GOAL);
+    input.api = plans::api_planner(&o.state, None, &agents, "api_boss").await.unwrap();
+    let got = plans::generate(&o.state, &o.session, input, Some(id.clone())).await;
+    assert_eq!(got.err().as_deref(), Some(UNREADABLE));
+
+    // Did not pretend it succeeded while DB was broken.
+    let events = o.events();
+    assert!(!events.iter().any(|e| e["type"] == "MESSAGE_UPDATED" && e["message"]["id"] == id), "must not pretend: {events:?}");
+    let before_restart = o.messages().await.into_iter().find(|m| m["id"] == id).unwrap();
+    assert_eq!(before_restart["content"], "正在深度思考并编排技术执行方案...");
+    assert_eq!(o.session().await["planStatus"], "PLANNING");
+
+    // Shut down current kernel's background retry, repair DB, and run next-start recovery.
+    o.state.orchestrator.shut_down();
+    o.state.db.call(|conn| Ok(conn.execute_batch("DROP TRIGGER block_msg_update")?)).await.unwrap();
+    let data = o.state.data_dir.clone();
+    super::late::at_start(&data, &o.state.db).await.unwrap();
+    o.state.db.call(|conn| runs::put_back_working_sessions(conn, |_| true)).await.unwrap();
+
+    let after_restart = o.messages().await.into_iter().find(|m| m["id"] == id).unwrap();
+    assert_eq!(after_restart["content"], UNREADABLE, "next start must replace the placeholder");
+    assert_eq!(o.session().await["planStatus"], "IDLE", "next start must reset PLANNING status");
+    assert_eq!(std::fs::read_dir(data.join("late-verdicts")).unwrap().count(), 0);
+    o.end().await;
 }

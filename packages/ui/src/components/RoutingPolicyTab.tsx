@@ -1,5 +1,5 @@
 import { useEnabledSkills } from '../store/useEnabledSkills';
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   CheckCircle2,
   ChevronDown,
@@ -31,7 +31,11 @@ import { formatUsedTokensLabel } from '../utils/modelQuota';
 import { explainAny, type UiError } from '../api/errors';
 import { WHERE_TO_CHANGE } from '../org/refusal';
 import { FormFailure } from './FormFailure';
+import { GUARD_COOLING_CLASS, GuardLabel } from './GuardLabel';
+import { oneClickPerBurst } from './oneClick.ts';
+import { agreesTo, labelAgreesTo, useGuardCooling, whyNot } from './pressOrigin.ts';
 import { RouteStageBadge } from './ThinkingLevelBadge';
+import { useSecondPress } from './secondPress.ts';
 import { WorkspaceCommandsPanel } from './WorkspaceCommandsPanel';
 
 interface SettingToggleRowProps {
@@ -87,6 +91,84 @@ const TIMEOUT_PRESETS = [
   { label: '30 分钟', value: 1800 },
   { label: '不限时', value: 0 },
 ];
+
+const GuardedVerifyCheck: React.FC<{
+  check: 'test' | 'typecheck' | 'build';
+  workspacePath: string;
+  checked: boolean;
+  onChange: (checked: boolean) => void;
+  onNotTaken: (text: string) => void;
+}> = ({ check, workspacePath, checked, onChange, onNotTaken }) => {
+  const guardName = !checked && workspacePath ? `routing-verify ${workspacePath} ${check}` : '';
+  const cooling = useGuardCooling(guardName);
+  return (
+    <label
+      className={`inline-flex items-center gap-2 text-ao-body text-ao-primary rounded px-1.5 py-0.5 border border-transparent${
+        workspacePath ? ' cursor-pointer' : ''
+      }${cooling ? ` ${GUARD_COOLING_CLASS}` : ''}`}
+      {...(guardName
+        ? labelAgreesTo(
+            `routing-verify ${workspacePath} ${check}`,
+            () => {
+              onNotTaken('');
+              onChange(true);
+            },
+            (why) => onNotTaken(whyNot(why, '没有勾选', '自动验证说明', check)),
+          )
+        : {})}
+    >
+      <input
+        type="checkbox"
+        checked={checked}
+        disabled={!workspacePath}
+        aria-disabled={!workspacePath || cooling || undefined}
+        onChange={(event) => { onNotTaken(''); onChange(event.target.checked); }}
+        className="w-3 h-3 rounded accent-emerald-500"
+      />
+      <GuardLabel label={check} cooling={cooling} />
+    </label>
+  );
+};
+
+const GuardedCliReviewCheck: React.FC<{
+  workspacePath: string;
+  checked: boolean;
+  onChange: (checked: boolean) => void;
+  onNotTaken: (text: string) => void;
+}> = ({ workspacePath, checked, onChange, onNotTaken }) => {
+  const guardName = !checked && workspacePath ? `routing-cli-review ${workspacePath}` : '';
+  const cooling = useGuardCooling(guardName);
+  return (
+    <label
+      className={`mt-3 flex items-start gap-2 text-ao-body text-ao-primary rounded p-1.5 border border-transparent${
+        workspacePath ? ' cursor-pointer' : ''
+      }${cooling ? ` ${GUARD_COOLING_CLASS}` : ''}`}
+      {...(guardName
+        ? labelAgreesTo(
+            `routing-cli-review ${workspacePath}`,
+            () => {
+              onNotTaken('');
+              onChange(true);
+            },
+            (why) => onNotTaken(whyNot(why, '没有勾选', '主控复核说明', '允许 Claude CLI 主控只读复核此工作区')),
+          )
+        : {})}
+    >
+      <input
+        type="checkbox"
+        checked={checked}
+        disabled={!workspacePath}
+        aria-disabled={!workspacePath || cooling || undefined}
+        onChange={(event) => { onNotTaken(''); onChange(event.target.checked); }}
+        className="mt-0.5 accent-emerald-500"
+      />
+      <span>
+        <GuardLabel label="允许 Claude CLI 主控只读复核此工作区。" cooling={cooling} />
+        {' '}候选 Diff、目标和验收证据会发送给 CLI 配置的模型服务，可能产生费用。复核与已授权检查通过后可自动合入。
+      </span>
+    </label>
+  );
+};
 
 /**
  * 设置中心页签：智能调度与省流（macOS 分组开关 + 兜底模型 + 默认折叠高级定制）
@@ -218,6 +300,19 @@ export const RoutingPolicyTab: React.FC = () => {
   const [saving, setSaving] = useState(false);
   const [savedNotice, setSavedNotice] = useState<string | null>(null);
   const [saveError, setSaveError] = useState<string | null>(null);
+  const [authNotTaken, setAuthNotTaken] = useState('');
+  const [clearNotTaken, setClearNotTaken] = useState('');
+  const [resetNotTaken, setResetNotTaken] = useState('');
+  const clearGuard = fbModelId ? `routing-clear-fallback ${fbKind} ${fbModelId}` : '';
+  const clearCooling = useGuardCooling(clearGuard);
+  const clearShowing = JSON.stringify([fbKind, fbProviderId, fbAgentId, fbModelId]);
+  const onClearChanged = useCallback(() => setClearNotTaken(''), []);
+  const clearSecond = useSecondPress<string>(clearGuard ? [clearShowing] : [], onClearChanged);
+  const resetGuard = 'routing-reset-prompts';
+  const resetCooling = useGuardCooling(resetGuard);
+  const resetShowing = JSON.stringify([supervisorSystemPrompt, workerDispatchPreface]);
+  const onResetChanged = useCallback(() => setResetNotTaken(''), []);
+  const resetSecond = useSecondPress<string>([resetShowing], onResetChanged);
   const [simulating, setSimulating] = useState(false);
   const [simulationReport, setSimulationReport] = useState<RoutingSimulationReport | null>(null);
   const [simulationError, setSimulationError] = useState<Pick<UiError, 'headline' | 'hint' | 'raw' | 'known' | 'report'> | null>(null);
@@ -564,7 +659,7 @@ export const RoutingPolicyTab: React.FC = () => {
             onChange={setWorkerCliOnly}
           />
 
-          <div className="px-4 py-3 border-t border-ao-hairline">
+          <div data-focus-place {...oneClickPerBurst} className="px-4 py-3 border-t border-ao-hairline">
             <div className="text-ao-body font-medium text-ao-primary">自动验证批准 · 当前工作区</div>
             <div className="mt-1 text-ao-caption text-ao-muted break-all">
               {workspacePath || '请先打开一个工作区'}
@@ -574,36 +669,36 @@ export const RoutingPolicyTab: React.FC = () => {
             </p>
             <div className="mt-3 flex flex-wrap gap-x-4 gap-y-2">
               {(['test', 'typecheck', 'build'] as const).map((check) => (
-                <label key={check} className="inline-flex items-center gap-2 text-ao-body text-ao-primary">
-                  <input
-                    type="checkbox"
-                    checked={approvedVerificationChecks.includes(check)}
-                    disabled={!workspacePath}
-                    onChange={(event) => {
-                      setApprovedVerificationChecks((current) =>
-                        event.target.checked
-                          ? [...current, check]
-                          : current.filter((item) => item !== check),
-                      );
-                    }}
-                    className="w-3 h-3 rounded accent-emerald-500"
-                  />
-                  {check}
-                </label>
+                <GuardedVerifyCheck
+                  key={check}
+                  check={check}
+                  workspacePath={workspacePath}
+                  checked={approvedVerificationChecks.includes(check)}
+                  onChange={(nextChecked) => {
+                    setApprovedVerificationChecks((current) =>
+                      nextChecked
+                        ? [...current, check]
+                        : current.filter((item) => item !== check),
+                    );
+                  }}
+                  onNotTaken={setAuthNotTaken}
+                />
               ))}
             </div>
-            <label className="mt-3 flex items-start gap-2 text-ao-body text-ao-primary">
-              <input type="checkbox" checked={cliReview} disabled={!workspacePath}
-                onChange={event => setCliReview(event.target.checked)} className="mt-0.5 accent-emerald-500" />
-              <span>允许 Claude CLI 主控只读复核此工作区。候选 Diff、目标和验收证据会发送给 CLI 配置的模型服务，可能产生费用。复核与已授权检查通过后可自动合入。</span>
-            </label>
+            <GuardedCliReviewCheck
+              workspacePath={workspacePath}
+              checked={cliReview}
+              onChange={setCliReview}
+              onNotTaken={setAuthNotTaken}
+            />
+            {authNotTaken && <p role="alert" data-testid="routing-auth-not-meant" className="mt-2 text-ao-caption text-red-600 dark:text-red-400">{authNotTaken}</p>}
             <WorkspaceCommandsPanel workspacePath={workspacePath} />
           </div>
 
         </div>
 
         {/* 手工兜底模型简洁卡片 */}
-        <div className="p-4 rounded-xl bg-ao-canvas border border-ao-hairline space-y-3">
+        <div data-focus-place {...oneClickPerBurst} className="p-4 rounded-xl bg-ao-canvas border border-ao-hairline space-y-3">
           <div className="flex items-center justify-between gap-2">
             <div>
               <div className="text-ao-body font-medium text-ao-primary flex items-center gap-1">
@@ -614,14 +709,31 @@ export const RoutingPolicyTab: React.FC = () => {
             {fbModelId && (
               <button
                 type="button"
-                onClick={() => void handleClearFallback()}
-                className="text-ao-caption text-ao-muted hover:text-red-500 flex items-center gap-1 cursor-pointer"
+                aria-disabled={saving || clearCooling || undefined}
+                {...agreesTo(
+                  clearGuard,
+                  (waited) => {
+                    if (saving) return false;
+                    if (!waited || clearSecond.press(clearShowing, clearShowing, false, waited) !== 'agree') {
+                      setClearNotTaken(whyNot('just-changed', '没有清空', '备用模型设置', '清空', 'clear'));
+                      return false;
+                    }
+                    setClearNotTaken('');
+                    void handleClearFallback();
+                    return true;
+                  },
+                  (why) => setClearNotTaken(whyNot(why, '没有清空', '备用模型设置', '清空', 'clear')),
+                )}
+                className={`text-ao-caption text-ao-muted hover:text-red-500 flex items-center gap-1 cursor-pointer rounded px-1.5 py-0.5 border border-transparent${
+                  clearCooling && !saving ? ` ${GUARD_COOLING_CLASS}` : ''
+                }`}
               >
                 <Trash2 className="w-2.5 h-2.5" />
-                <span>清空</span>
+                <GuardLabel label="清空" cooling={clearCooling && !saving} />
               </button>
             )}
           </div>
+          {clearNotTaken && <p role="alert" data-testid="routing-clear-not-meant" className="text-ao-caption text-red-600 dark:text-red-400">{clearNotTaken}</p>}
 
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
             <div>
@@ -861,7 +973,7 @@ export const RoutingPolicyTab: React.FC = () => {
                 </div>
               </div>
 
-              <div className="pt-2 border-t border-ao-hairline space-y-2">
+              <div data-focus-place {...oneClickPerBurst} className="pt-2 border-t border-ao-hairline space-y-2">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <span className="text-ao-caption font-medium text-ao-primary flex items-center gap-1">
                     <Crown className="w-3 h-3 text-ao-muted" />
@@ -880,17 +992,31 @@ export const RoutingPolicyTab: React.FC = () => {
                     </button>
                     <button
                       type="button"
-                      onClick={() => {
-                        setSupervisorSystemPrompt(DEFAULT_SUPERVISOR_SYSTEM_PROMPT);
-                        setWorkerDispatchPreface(DEFAULT_WORKER_DISPATCH_PREFACE);
-                      }}
-                      className="h-6 px-2 rounded-md text-ao-caption text-ao-secondary hover:text-ao-primary flex items-center gap-1 cursor-pointer ao-btn"
+                      aria-disabled={resetCooling || undefined}
+                      {...agreesTo(
+                        resetGuard,
+                        (waited) => {
+                          if (!waited || resetSecond.press(resetShowing, resetShowing, false, waited) !== 'agree') {
+                            setResetNotTaken(whyNot('just-changed', '没有恢复', '提示词内容', '恢复默认'));
+                            return false;
+                          }
+                          setResetNotTaken('');
+                          setSupervisorSystemPrompt(DEFAULT_SUPERVISOR_SYSTEM_PROMPT);
+                          setWorkerDispatchPreface(DEFAULT_WORKER_DISPATCH_PREFACE);
+                          return true;
+                        },
+                        (why) => setResetNotTaken(whyNot(why, '没有恢复', '提示词内容', '恢复默认')),
+                      )}
+                      className={`h-6 px-2 rounded-md text-ao-caption text-ao-secondary hover:text-ao-primary flex items-center gap-1 cursor-pointer ao-btn${
+                        resetCooling ? ` ${GUARD_COOLING_CLASS}` : ''
+                      }`}
                     >
                       <RotateCcw className="w-2.5 h-2.5" />
-                      <span>恢复默认</span>
+                      <GuardLabel label="恢复默认" cooling={resetCooling} />
                     </button>
                   </div>
                 </div>
+                {resetNotTaken && <p role="alert" data-testid="routing-reset-not-meant" className="text-ao-caption text-red-600 dark:text-red-400">{resetNotTaken}</p>}
 
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                   <div>

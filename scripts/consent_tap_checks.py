@@ -9,6 +9,7 @@ import json
 import os
 import time
 from playwright.sync_api import expect
+from browser_session import wait_press_ready
 
 SEEN, TAPS = 500, 9
 ROUNDS = int(os.environ.get('AF_TAP_ROUNDS') or 3)
@@ -16,6 +17,11 @@ HEARD = """() => { window.heard = []; for (const type of ['pointerdown', 'pointe
   addEventListener(type, (e) => window.heard.push([type, e.detail, e.timeStamp, performance.now()]), true); }"""
 STALL = "([after, ms]) => { setTimeout(() => { const from = performance.now(); while (performance.now() - from < ms); }, after); }"
 AT_START, IN_MIDDLE = "(e) => e.scrollIntoView({ block: 'start' })", "(e) => e.scrollIntoView({ block: 'center' })"
+SCROLL_POS = """(el) => {
+  let p = el;
+  while (p && !(p.scrollHeight > p.clientHeight && /auto|scroll/.test(getComputedStyle(p).overflowY))) p = p.parentElement;
+  return [p ? p.scrollTop : 0, window.scrollY];
+}"""
 
 
 def check_taps(f):
@@ -27,6 +33,26 @@ def check_taps(f):
     allow = page.get_by_test_id('workspace-command-set').locator('[data-agrees-read]')
     status = lambda: f.db('SELECT status FROM workspace_command_approvals')[0][0]
 
+    def assert_still_scroll(step_name, fn):
+        panel_before, win_before = allow.evaluate(SCROLL_POS)
+        err = None
+        try:
+            fn()
+        except Exception as exc:
+            err = exc
+        panel_after, win_after = allow.evaluate(SCROLL_POS)
+        if (panel_after, win_after) != (panel_before, win_before):
+            msg = (
+                f'{step_name} scrolled the page: panel scrollTop {panel_before} -> {panel_after} '
+                f'(delta {panel_after - panel_before}), window.scrollY {win_before} -> {win_after} '
+                f'(delta {win_after - win_before})'
+            )
+            if err is not None:
+                raise AssertionError(msg) from err
+            raise AssertionError(msg)
+        if err is not None:
+            raise err
+
     def fresh():
         """The set waits, nobody has pressed anything here, and the button has been in sight for long enough."""
         f.db('DELETE FROM workspace_command_approvals')
@@ -34,8 +60,16 @@ def check_taps(f):
              ('r1', f.key, f.digest(f.key, commands), 'package.json', 'package.json 里的 scripts', json.dumps(commands), 'pending', 1))
         page.get_by_test_id('settings-tab-cli').click(); expect(allow).to_have_count(0)
         page.get_by_test_id('settings-tab-routing').click(); expect(allow).to_have_text('批准全部 200 条')
-        page.locator('[data-agreed-text]').evaluate(AT_START); page.wait_for_timeout(SEEN + 150)
-        allow.evaluate(IN_MIDDLE); page.wait_for_timeout(SEEN + 200)
+        page.locator('[data-agreed-text]').evaluate(AT_START)
+        assert_still_scroll(
+            'wait_press_ready(require_open=False, require_beginning=True)',
+            lambda: wait_press_ready(page, allow, require_open=False, require_beginning=True),
+        )
+        allow.evaluate(IN_MIDDLE)
+        assert_still_scroll(
+            'wait_press_ready(require_open=True, require_beginning=False)',
+            lambda: wait_press_ready(page, allow, require_open=True, require_beginning=False),
+        )
         box = allow.bounding_box(); page.evaluate('() => { window.heard = []; }')
         return box['x'] + box['width'] / 2, box['y'] + box['height'] / 2
 

@@ -112,6 +112,20 @@ pub fn owner_only_create(options: &mut OpenOptions) {
     let _ = options;
 }
 
+/// Opens `path` (owner-only when newly created) and tries an exclusive non-blocking OS file lock
+/// (`File::try_lock`). Returns `Ok(None)` when another handle holds the lock.
+pub fn try_lock_file(path: &Path, create: bool) -> io::Result<Option<File>> {
+    let mut options = OpenOptions::new();
+    options.read(true).write(true).create(create);
+    owner_only_create(&mut options);
+    let file = options.open(path)?;
+    match file.try_lock() {
+        Ok(()) => Ok(Some(file)),
+        Err(fs::TryLockError::WouldBlock) => Ok(None),
+        Err(fs::TryLockError::Error(e)) => Err(e),
+    }
+}
+
 /// Write a new file that must not exist yet, owner-only from the first byte.
 pub fn write_new_private_file(path: &Path, data: &[u8]) -> io::Result<()> {
     use std::io::Write;

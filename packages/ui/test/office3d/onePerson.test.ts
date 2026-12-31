@@ -522,13 +522,15 @@ test('when somebody goes, the graphics card holds nothing of them: not their geo
 
 test('Person.tsx puts the person together at the end of every frame, after the thing held has its place', () => {
   const source = readFileSync(new URL('../../src/office3d/scene/Person.tsx', import.meta.url), 'utf8');
-  const frame = source.slice(source.indexOf('useFrame(({ camera, clock }, rawDelta)'), source.indexOf('const handleClick'));
+  const frame = source.slice(source.indexOf('useFrame(({ camera, clock }, rawDelta)'), source.indexOf('<group ref={group}'));
   assert.ok(frame.startsWith('useFrame(') && frame.indexOf('keepHeld(item') > 0 && frame.indexOf('rig.eyes(') > 0);
   for (const before of ['keepHeld(item', 'keepAid(wornAid', 'body.frame(rig', 'rig.eyes(']) assert.ok(frame.indexOf('rig.one?.update(g)') > frame.indexOf(before), before);
-  // The zone that is clicked goes where the group goes, as the one mesh does.
+  // Picking reads each person's live group position via scene/PersonPicker.tsx (block PICK1).
   const start = source.indexOf('<group ref={group}');
   const drawn = source.slice(start, source.indexOf('</group>', start));
-  assert.ok(drawn.includes("name={'hit:' + id}") && drawn.includes('object={rig.holder}') && drawn.includes('onClick={handleClick}'));
+  assert.ok(drawn.includes('object={rig.holder}') && source.includes('runtime.people.set(id, { group: g'));
+  const picker = readFileSync(new URL('../../src/office3d/scene/PersonPicker.tsx', import.meta.url), 'utf8');
+  assert.ok(picker.includes('name="hit:people"') && picker.includes('handle.group.position') && picker.includes('onClick={handleClick}'));
   assert.match(frame, /g\.position\.set\(s\.pos\.x, floor, s\.pos\.z\)/);
   assert.match(source, /one: OnePerson\.of\(root\)/);
   assert.match(source, /rig\.one\?\.dispose\(\)/);

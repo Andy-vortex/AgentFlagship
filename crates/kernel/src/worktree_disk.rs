@@ -108,6 +108,21 @@ pub(super) struct Walked {
     pub whole: bool,
 }
 
+impl Walked {
+    /// Total count and byte size of regular files already seen in this walk.
+    pub(super) fn file_totals(&self) -> (usize, u64) {
+        let mut files = 0usize;
+        let mut bytes = 0u64;
+        for stamp in self.all.values() {
+            if matches!(stamp.is, Is::File { .. }) {
+                files += 1;
+                bytes = bytes.saturating_add(stamp.len);
+            }
+        }
+        (files, bytes)
+    }
+}
+
 #[cfg(unix)]
 fn id(meta: &fs::Metadata, _: i64) -> [i128; 3] {
     use std::os::unix::fs::MetadataExt;

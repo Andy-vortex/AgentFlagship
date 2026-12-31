@@ -22,10 +22,10 @@ use super::leftovers::{plain_name, registered_as, same_place, whereabouts, witho
 use super::list::{Leftover, List, State, UNSEEN};
 use super::{Worktrees, is_inside};
 use crate::logging;
-use crate::routes::confirmed::{Confirmed, To};
+use crate::routes::confirmed::{Confirmed, ConfirmedStrikeOut, To};
 use crate::util::now_ms;
 use crate::worktree;
-use crate::worktree_quarantine::{Managed, Occupancy, linked, occupancy};
+use crate::worktree_quarantine::{Managed, Occupancy, QuarantineStatus, linked, occupancy};
 
 /// How a deletion ended that did not succeed.
 #[derive(Debug, PartialEq)]
@@ -66,8 +66,7 @@ impl Worktrees {
     /// quarantine list too, for the same reason, but only when its project has no registration of it either: the folder
     /// may be on a drive that is not there, and a mount folder without its drive looks empty. `Ok(Some(…))` is what the
     /// user has to know about it.
-    #[cfg_attr(not(test), allow(dead_code))] // For the window that offers to delete leftovers (WP1-UI).
-    pub async fn strike_out(&self, path: &Path, yes: &Confirmed) -> Result<Rest, String> {
+    pub async fn strike_out(&self, path: &Path, yes: &ConfirmedStrikeOut) -> Result<Rest, String> {
         let (list, key) = (self.list_of_leftovers(), own_key(path));
         let at_it = list.clone();
         let struck = list.change_aside(move |all| -> Result<(Leftover, bool), String> {
@@ -89,13 +88,19 @@ impl Worktrees {
         });
         let (one, gone) = struck.await.and_then(|struck| struck)?;
         let mut kept = None;
-        if self.is_quarantined(&one.path).await {
-            let off = match (gone, one.still_registered) {
-                (false, _) => Err("文件夹还在".into()),
-                (true, true) => Err("登记没了才会移出去，因为文件夹也可能只是所在的盘没有接上".into()),
-                (true, false) => self.quarantine_list().remove(&one.path).await,
-            };
-            kept = off.err().map(|why| format!("它还在隔离清单里，下次启动会再列出来：{why}"));
+        match self.quarantine_status(&one.path).await {
+            QuarantineStatus::NotQuarantined => {}
+            QuarantineStatus::Quarantined => {
+                let off = match (gone, one.still_registered) {
+                    (false, _) => Err("文件夹还在".into()),
+                    (true, true) => Err("登记没了才会移出去，因为文件夹也可能只是所在的盘没有接上".into()),
+                    (true, false) => self.quarantine_list().remove(&one.path).await,
+                };
+                kept = off.err().map(|why| format!("它还在隔离清单里，下次启动会再列出来：{why}"));
+            }
+            QuarantineStatus::Unreadable(why) => {
+                kept = Some(format!("隔离清单现在读不了（{why}），没法确认它是不是还在里面；如果在，下次启动会再列出来"));
+            }
         }
         let mut rest = Vec::new();
         if one.still_registered {
@@ -115,14 +120,34 @@ impl Worktrees {
         inside.map(|rest| rest.components().count()).unwrap_or_default()
     }
 
-    async fn put_down_and_remove(&self, mut item: Item, yes: Confirmed) -> Result<Rest, String> {
-        let below = self.below(&item.path);
-        if !matches!(below, 1 | 2) && self.managed(&item.path) != Some(Managed::Candidate) {
-            return Err("它不在程序放成员工作目录的地方，不能从这里删".into());
+    /// Whether `path` is a candidate folder (`checkout`), or the name this module gave it while deleting
+    /// (`checkout` + [`GOING`]). Keeps [`Worktrees::managed`] narrow elsewhere.
+    fn is_candidate_path(&self, path: &Path) -> bool {
+        if self.managed(path) == Some(Managed::Candidate) {
+            return true;
+        }
+        let name = name_of(path);
+        name.strip_suffix(GOING)
+            .is_some_and(|plain| plain == "checkout" && self.managed(&path.with_file_name(plain)) == Some(Managed::Candidate))
+    }
+
+    /// Whether `remove` would refuse `path` up front before touching the list or disk, and the exact reason it gives.
+    pub fn not_removable_here(&self, path: &Path) -> Option<&'static str> {
+        let below = self.below(path);
+        if !matches!(below, 1 | 2) && !self.is_candidate_path(path) {
+            return Some("它不在程序放成员工作目录的地方，不能从这里删");
         }
         // What is there instead of the folder of a conversation, a file or a link, is an entry like others.
-        if below == 1 && fs::symlink_metadata(literal(&item.path)).is_ok_and(|meta| meta.is_dir()) {
-            return Err("这是整个对话的目录，不能一次删掉；里面的要一个一个删".into());
+        if below == 1 && fs::symlink_metadata(literal(path)).is_ok_and(|meta| meta.is_dir()) {
+            return Some("这是整个对话的目录，不能一次删掉；里面的要一个一个删");
+        }
+        None
+    }
+
+    async fn put_down_and_remove(&self, mut item: Item, yes: Confirmed) -> Result<Rest, String> {
+        let below = self.below(&item.path);
+        if let Some(why) = self.not_removable_here(&item.path) {
+            return Err(why.into());
         }
         let (list, shown) = (self.list_of_leftovers(), item.path.to_string_lossy().into_owned());
         let unwritten = |why: String| format!("没有删：要先记下来才能删，但是清单 {} {why}", list.path().display());
@@ -378,7 +403,7 @@ async fn delete_folder(item: &Item, yes: &Confirmed, list: &List) -> Result<Rest
         let all_there = files.whole && left.whole && left.unclear == files.unclear && left.all == files.all;
         return Err(if all_there { put_back(dir, &going, format!("没能删掉：{e}")) } else { Failed::Halfway(e.to_string(), going) });
     }
-    if let Some(scratch) = dir.parent().filter(|_| name == "checkout") {
+    if let Some(scratch) = dir.parent().filter(|_| name == "checkout" || name.strip_suffix(GOING) == Some("checkout")) {
         // A candidate's own folder in the temp folder, if it is empty now.
         let _ = fs::remove_dir(scratch);
     }

@@ -13,7 +13,7 @@ import type { LightingTheme } from '../../src/office3d/logic/lighting.ts';
 import { CHARACTER_MODELS } from '../../src/office3d/logic/profile.ts';
 import { REGION, roomPalette } from '../../src/office3d/scene/palette.ts';
 import { DARK_CLOTH } from '../../src/office3d/scene/rimLight.ts';
-import { FLATTERS, contrast, edgeOf, linear, loadCharacter, look, luminance, outline, usualEdge, type Part, type Rgb } from '../fixtures/outline.ts';
+import { FLATTERS, contrast, edgeOf, linear, loadCharacter, look, lookEdges, luminance, outline, outlineOnFloors, shown, usualEdge, type Part, type Rgb } from '../fixtures/outline.ts';
 
 /** What an outline has to have here so that nothing is getting worse; whether it is 3 on the screen, only a browser can tell. */
 const ENOUGH = 3 * FLATTERS;
@@ -58,6 +58,43 @@ test('the darkest clothes there are have an outline on every floor in either the
   for (const model of CHARACTER_MODELS) for (const part of ['top', 'shoe']) assert.ok(seen.has(`${model} ${part}`), `${model} ${part} was not looked at`);
 });
 
+test('dark theme at every 5° horizontal camera angle: darkest clothes and shoes keep an outline >= 3 on every floor and carpet', () => {
+  const darkFloors = [...floors('dark').entries()];
+  const worstByPart = new Map<Part, { v: number; where: string }>();
+  for (let deg = 0; deg < 360; deg += 5) {
+    const turn = 0.35 + (deg * Math.PI) / 180;
+    for (const model of CHARACTER_MODELS) {
+      const picture = deg === 0 ? people.get(model)! : lookEdges(model, turn);
+      for (const minutes of HOURS) {
+        const perFloor = outlineOnFloors(picture, { theme: 'dark', minutes, floors: darkFloors, cloth: BLACK });
+        for (const [name, found] of perFloor) {
+          for (const part of CLOTHES) {
+            const v = found[part];
+            if (v === undefined) continue;
+            const prev = worstByPart.get(part);
+            if (!prev || v < prev.v) worstByPart.set(part, { v, where: `${model} ${part} deg=${deg} on ${name} at ${minutes / 60}` });
+            assert.ok(v >= ENOUGH, `RIM2 deg=${deg} ${model}, ${part}, on ${name}, dark, at ${minutes / 60}: ${v.toFixed(2)} < ${ENOUGH.toFixed(2)}`);
+          }
+        }
+      }
+    }
+  }
+  assert.equal(worstByPart.size, 3);
+});
+
+test('black cloth stays black in the interior: brightening the cloth itself fails this guard', () => {
+  // 1. Darkest cloth colours in the catalogue must remain genuinely black (linear luminance < 0.05).
+  assert.ok(luminance(BLACK.top) < 0.05, `top ${DARKEST.top.key} luminance ${luminance(BLACK.top).toFixed(4)} >= 0.05`);
+  assert.ok(luminance(BLACK.bottom) < 0.05, `bottom ${DARKEST.bottom.key} luminance ${luminance(BLACK.bottom).toFixed(4)} >= 0.05`);
+  // 2. On flat front-facing interior pixels (edge = 0, rimEdge = 0), the rim must add 0 light so black stays black.
+  for (const part of ['top', 'bottom'] as const) {
+    assert.equal(edgeOf(REGION[part], 0, luminance(BLACK[part]), 0), 0, `${part} interior rim must be 0`);
+    // Interior pixel rendered luminance in dark theme at noon stays dark (< 0.04).
+    const interior = shown(BLACK[part], 'dark');
+    assert.ok(interior < 0.04, `${part} interior luminance ${interior.toFixed(4)} >= 0.04`);
+  }
+});
+
 test('without more of it than anything else has, black cloth would have none: the measure tells one from the other', () => {
   const floor = floors('dark').get('as built')!;
   const all = [...people.values()].map(p => outline(p, { theme: 'dark', minutes: 0, floor, cloth: BLACK, edge: usualEdge }));
@@ -68,7 +105,7 @@ test('black cloth gets no more light than its outline takes: it is grey already,
   // The mean of the light over all that is seen of a garment, at most 0.96 of it today. That is no praise, only a stop: twice as strong,
   // or falling off so slowly that it is no edge any more, and every outline above is better still.
   for (const [model, picture] of people) for (const part of ['top', 'bottom'] as const) {
-    const light = picture.flatMap(s => (s?.part === part ? [edgeOf(REGION[part], s.edge, luminance(BLACK[part]))] : []));
+    const light = picture.flatMap(s => (s?.part === part ? [edgeOf(REGION[part], s.edge, luminance(BLACK[part]), s.rimEdge)] : []));
     if (light.length < 200) continue;
     const mean = light.reduce((a, v) => a + v, 0) / light.length;
     assert.ok(mean <= 1, `${model}, ${part}: ${mean.toFixed(2)}`);

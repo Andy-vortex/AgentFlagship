@@ -126,7 +126,7 @@ describe('GET /api/world/catalog', { skip }, () => {
     for (const slot of slots) assert.ok(APPAREL_SLOTS.includes(slot!), `apparel slot ${slot} is in APPAREL_SLOTS`);
   });
 
-  it('prices: whole coins in the range of the category, multiples of 10, paid by the member for apparel and by the treasury for the rest', async t => {
+  it('prices: whole coins in the range of the category, multiples of 10, paid by the member for apparel and gear, free for characters, and by the treasury for the rest', async t => {
     const { catalog } = await catalogOf(t);
     for (const item of catalog.items) {
       const [low, high] = PRICE[item.category];

@@ -167,7 +167,7 @@ const memberForm = async () => {
 };
 const memoryForm = async () => {
   await user.mouse(button('新增'));
-  await user.write(get('[placeholder="输入跨会话长期有效的规范、偏好或避坑经验..."]'), '先写测试');
+  await user.write(get('[placeholder="输入跨对话长期有效的规范、偏好或避坑经验…"]'), '先写测试');
 };
 const skillForm = async () => {
   await user.mouse(button('编辑规范库'));
@@ -183,7 +183,7 @@ const PLACES: Place[] = [
     await user.write(field, '改一下');
     return field;
   }, told: 'thread-intervene-error' },
-  { name: '新建会话', at: '/api/sessions', page: drawer, ready: async () => { const field = get('[placeholder="输入新会话名称（可选）"]'); await user.write(field, '新的'); return field; }, told: 'session-create-error' },
+  { name: '新建会话', at: '/api/sessions', page: drawer, ready: async () => { const field = get('[placeholder="输入新对话名称（可选）"]'); await user.write(field, '新的'); return field; }, told: 'session-create-error' },
   { name: '记忆，焦点在「置顶」', at: '/api/memories', page: drawer, ready: async () => { await memoryForm(); return get('[type="checkbox"]'); }, told: 'memory-save-error' },
   { name: '记忆，焦点在分类', at: '/api/memories', page: drawer, ready: async () => { await memoryForm(); return get('[aria-label="记忆分类"]'); }, told: 'memory-save-error' },
   { name: '服务商', at: '/api/providers', page: settings('providers'), ready: providerForm, told: 'provider-save-error' },

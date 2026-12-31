@@ -12,9 +12,10 @@
 //   FAKE_BIND_FAIL_PORT   when PORT equals it, fail the way the Rust kernel does on a taken port
 //   FAKE_HEALTH_FAIL=1    write the ready message but never pass /api/health
 //   FAKE_IGNORE_STDIN=1   keep running after stdin closes
+//   FAKE_STDIN_CLOSE_DELAY_MS  wait this many ms after stdin closes before exiting 0
 //   FAKE_IGNORE_SIGTERM=1 keep running after SIGTERM (POSIX only; on Windows SIGTERM is a hard kill)
-//   FAKE_CRASH_AFTER_MS   exit 3 this long after being ready ...
-//   FAKE_CRASH_ONCE_FILE  ... but only if this file does not exist yet (it is created when crashing)
+// Test control endpoint (requires Authorization: Bearer <token>):
+//   POST /__test/crash    reply 200, then log 'exit' (code=3) and exit(3) on demand
 import { randomBytes } from 'node:crypto';
 import fs from 'node:fs';
 import http from 'node:http';
@@ -56,6 +57,17 @@ const server = http.createServer((req, res) => {
     res.end(JSON.stringify({ ok: true }));
     return;
   }
+  if (req.method === 'POST' && req.url === '/__test/crash' && req.headers.authorization === 'Bearer ' + token) {
+    res.writeHead(200, { 'content-type': 'application/json', connection: 'close' });
+    res.end(JSON.stringify({ ok: true }), () => {
+      setImmediate(() => {
+        event('exit', { code: 3 });
+        process.stderr.write('fake kernel crashing\n');
+        process.exit(3);
+      });
+    });
+    return;
+  }
   res.writeHead(401);
   res.end();
 });
@@ -71,18 +83,6 @@ server.listen(port, '127.0.0.1', () => {
     fs.renameSync(readyFile + '.tmp', readyFile);
   }
   event('ready', { token });
-  const crashAfter = Number(env.FAKE_CRASH_AFTER_MS ?? NaN);
-  if (Number.isFinite(crashAfter)) {
-    const once = env.FAKE_CRASH_ONCE_FILE;
-    if (!once || !fs.existsSync(once)) {
-      if (once) fs.writeFileSync(once, 'crashed');
-      setTimeout(() => {
-        event('exit', { code: 3 });
-        process.stderr.write('fake kernel crashing\n');
-        process.exit(3);
-      }, crashAfter);
-    }
-  }
 });
 
 if (exitWhenStdinCloses) {
@@ -90,9 +90,17 @@ if (exitWhenStdinCloses) {
   process.stdin.on('end', () => {
     event('stdin-closed');
     if (env.FAKE_IGNORE_STDIN === '1') return;
-    server.close();
-    event('exit', { code: 0 });
-    process.exit(0);
+    const delayMs = Number(env.FAKE_STDIN_CLOSE_DELAY_MS ?? 0);
+    const finish = () => {
+      server.close();
+      event('exit', { code: 0 });
+      process.exit(0);
+    };
+    if (Number.isFinite(delayMs) && delayMs > 0) {
+      setTimeout(finish, delayMs);
+      return;
+    }
+    finish();
   });
   process.stdin.resume();
 }

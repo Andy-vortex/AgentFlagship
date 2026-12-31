@@ -22,6 +22,8 @@ import path from 'node:path';
 export const KERNEL_MODE_ENV = 'AF_DESKTOP_KERNEL';
 /** 开发态显式指定 Rust 内核二进制（调试用） */
 export const KERNEL_BIN_ENV = 'AF_KERNEL_BIN';
+/** 另一个对外服务的内核已占用当前数据目录锁时的退出码（与 crates/kernel/src/instance_lock.rs 的 EXIT_ALREADY_RUNNING 对齐） */
+export const KERNEL_EXIT_ALREADY_RUNNING = 20;
 
 export interface KernelStartResult {
   port: number;
@@ -326,12 +328,70 @@ export function describeRustStartFailure(input: {
   return null;
 }
 
-class KernelStartError extends Error {
-  readonly bindFailed: boolean;
-  constructor(message: string, bindFailed: boolean) {
-    super(message);
-    this.bindFailed = bindFailed;
+const KERNEL_STDERR_START_PREFIX = /^\[AgentFlagship Kernel\]\s*启动失败:\s*/;
+
+export const ALREADY_RUNNING_SUMMARY_LINE =
+  '这个数据目录已经有一个 AgentFlagship 内核在运行，所以这次没有启动。';
+export const OWN_PREVIOUS_STILL_EXITING_SUMMARY_LINE =
+  '上一次的后台服务还没有完全退出，所以这次没有启动。';
+
+/**
+ * 从内核 stderr 中提取退出码 20 时内核给出的说明原话（只转述带 `[AgentFlagship Kernel] 启动失败:` 前缀的那一行）。
+ * 没有带该前缀的行时返回 null，不退而取无关的最后一行；也不用于判断是否属于退出码 20（判断仅看退出码 KERNEL_EXIT_ALREADY_RUNNING）。
+ */
+export function extractKernelAlreadyRunningMessage(stderrLines: readonly string[]): string | null {
+  const cleaned = stderrLines.map((line) => line.trim()).filter(Boolean);
+  const preferred = [...cleaned].reverse().find((line) => KERNEL_STDERR_START_PREFIX.test(line));
+  if (!preferred) return null;
+  const stripped = preferred.replace(KERNEL_STDERR_START_PREFIX, '').trim();
+  return stripped || null;
+}
+
+export function formatAlreadyRunningErrorMessage(
+  kernelMessage: string | null,
+  ownPreviousStillExiting = false,
+): string {
+  const summary = ownPreviousStillExiting
+    ? OWN_PREVIOUS_STILL_EXITING_SUMMARY_LINE
+    : ALREADY_RUNNING_SUMMARY_LINE;
+  if (kernelMessage) {
+    return `${summary}\n${kernelMessage}`;
   }
+  return summary;
+}
+
+export interface KernelStartErrorOptions {
+  bindFailed?: boolean;
+  alreadyRunning?: boolean;
+  ownPreviousStillExiting?: boolean;
+  exitCode?: number | null;
+  kernelMessage?: string | null;
+}
+
+export class KernelStartError extends Error {
+  readonly bindFailed: boolean;
+  readonly alreadyRunning: boolean;
+  /** 退出码 20 且桌面端自己上一个内核的退出尚未被确认时为 true */
+  readonly ownPreviousStillExiting: boolean;
+  readonly exitCode: number | null;
+  /** 仅在 alreadyRunning 为 true 时保存内核 stderr 给出的原话（内核没说则为 null） */
+  readonly kernelMessage: string | null;
+
+  constructor(message: string, options: KernelStartErrorOptions = {}) {
+    super(message);
+    this.name = 'KernelStartError';
+    this.bindFailed = options.bindFailed ?? false;
+    this.alreadyRunning = options.alreadyRunning ?? false;
+    this.ownPreviousStillExiting = options.ownPreviousStillExiting ?? false;
+    this.exitCode = options.exitCode ?? null;
+    this.kernelMessage = options.kernelMessage ?? null;
+  }
+}
+
+export function isKernelAlreadyRunningError(
+  err: unknown,
+): err is KernelStartError & { alreadyRunning: true } {
+  return err instanceof KernelStartError && err.alreadyRunning;
 }
 
 // ---------------------------------------------------------------------------
@@ -356,6 +416,15 @@ export interface KernelLauncherOptions {
   platform?: NodeJS.Platform;
   /** 删除 ready 目录（测试用，模拟删除失败） */
   removeDir?: (dir: string) => void;
+  /** 启动子进程的实现（默认 node:child_process.spawn；测试替身用） */
+  spawn?: (command: string, args: readonly string[], options: SpawnOptions) => ChildProcess;
+}
+
+interface TrackedChild {
+  proc: ChildProcess;
+  exited: boolean;
+  stopping: Promise<KernelStopOutcome> | null;
+  stopCompleted: boolean;
 }
 
 export interface KernelStartRequest {
@@ -380,6 +449,9 @@ export class KernelLauncher {
 
   private readonly options: KernelLauncherOptions;
   private child: ChildProcess | null = null;
+  private currentTracked: TrackedChild | null = null;
+  /** 桌面端自己启动过、但尚未收到 exit（或 spawn error）确认退出的子进程 */
+  private readonly unconfirmedChildren = new Set<TrackedChild>();
   private readyDir: string | null = null;
   private managed = false;
   private sessionToken?: string;
@@ -440,13 +512,106 @@ export class KernelLauncher {
     this.options.log(source === 'STDERR' ? 'WARN' : 'INFO', source, lines.join('\n'));
   }
 
+  private trackChild(proc: ChildProcess): TrackedChild {
+    const tracked: TrackedChild = {
+      proc,
+      exited: proc.exitCode !== null || proc.signalCode !== null,
+      stopping: null,
+      stopCompleted: false,
+    };
+    if (!tracked.exited) {
+      this.unconfirmedChildren.add(tracked);
+      const markExited = () => {
+        tracked.exited = true;
+        this.unconfirmedChildren.delete(tracked);
+      };
+      proc.once('exit', markExited);
+      proc.on('error', () => {
+        // 只有从未拿到 pid（进程没起来）的 error 才算已退出；已有 pid 时的 error（如 kill/send 失败）进程可能仍活着。
+        if (proc.pid == null) {
+          markExited();
+        }
+      });
+    }
+    return tracked;
+  }
+
+  private hasUnconfirmedOwnChild(exclude?: ChildProcess): boolean {
+    for (const tracked of this.unconfirmedChildren) {
+      if (tracked.proc === exclude) continue;
+      if (tracked.proc.exitCode !== null || tracked.proc.signalCode !== null) {
+        tracked.exited = true;
+        this.unconfirmedChildren.delete(tracked);
+        continue;
+      }
+      if (!tracked.exited) return true;
+    }
+    return false;
+  }
+
+  private async stopTracked(tracked: TrackedChild, readyDir: string | null): Promise<KernelStopOutcome> {
+    const proc = tracked.proc;
+    // 只凭 exit 事件 / exitCode / signalCode 确认进程已退出，不把 proc.killed 当成“已退出”。
+    if (tracked.exited || proc.exitCode !== null || proc.signalCode !== null) {
+      tracked.exited = true;
+      this.unconfirmedChildren.delete(tracked);
+      this.discardReadyDir(readyDir, '停止');
+      return { how: 'not-running' };
+    }
+    if (tracked.stopping) {
+      const outcome = await tracked.stopping;
+      this.discardReadyDir(readyDir, '停止');
+      return outcome;
+    }
+    const stopping = stopByClosingStdin(proc, this.timings()).then((outcome) => {
+      tracked.stopCompleted = true;
+      if (proc.exitCode !== null || proc.signalCode !== null) {
+        tracked.exited = true;
+        this.unconfirmedChildren.delete(tracked);
+      }
+      this.discardReadyDir(readyDir, '停止');
+      this.options.log(
+        outcome.how === 'killed' ? 'WARN' : 'INFO',
+        'STOP',
+        `内核已停止（${outcome.how}，${outcome.elapsedMs} ms，code=${outcome.code ?? 'null'}, signal=${outcome.signal ?? 'null'}）`,
+        { pid: proc.pid },
+      );
+      return outcome;
+    });
+    tracked.stopping = stopping;
+    return stopping;
+  }
+
+  /**
+   * 起新内核之前，先等桌面端自己上一个内核的退出被确认（沿用现有停止时限，不新增更长时限、不加重试循环）。
+   */
+  private async waitForPreviousExit(): Promise<void> {
+    if (this.currentTracked) {
+      await this.stop();
+    }
+    for (const pending of [...this.unconfirmedChildren]) {
+      if (pending.exited || pending.proc.exitCode !== null || pending.proc.signalCode !== null) {
+        pending.exited = true;
+        this.unconfirmedChildren.delete(pending);
+        continue;
+      }
+      if (pending.stopping) {
+        await pending.stopping;
+      } else if (!pending.stopCompleted) {
+        await this.stopTracked(pending, null);
+      }
+    }
+  }
+
   async start(request: KernelStartRequest): Promise<KernelStartResult> {
+    await this.waitForPreviousExit();
     const port = await findAvailablePort(request.preferredPort);
     try {
       return await this.startOnPort(request, port);
     } catch (error) {
-      // 探测和内核 bind 之间端口被别人抢走：换一个端口重试一次。
-      if (!(error instanceof KernelStartError) || !error.bindFailed) throw error;
+      // 探测和内核 bind 之间端口被别人抢走：换一个端口重试一次；
+      // 退出码 20（数据目录已有内核在运行）不是端口问题，绝不换端口重试。
+      if (!(error instanceof KernelStartError) || error.alreadyRunning || !error.bindFailed) throw error;
       const retryPort = await findAvailablePort(port + 1);
       this.options.log('WARN', 'BOOT', `端口 ${port} 被占用，改用 ${retryPort} 重试一次`);
       return this.startOnPort(request, retryPort);
@@ -457,6 +622,7 @@ export class KernelLauncher {
     const plan = request.plan(port);
     const timings = this.timings();
     const log = this.options.log;
+    const hadUnconfirmedOwnChild = this.hasUnconfirmedOwnChild();
 
     // 私有目录：POSIX 下 mkdtemp 建的是 0700；Windows 下 %TEMP% 在用户目录里，靠 ACL。
     const readyDir = fs.mkdtempSync(path.join(this.options.tmpDir ?? os.tmpdir(), 'af-ready-'));
@@ -465,14 +631,19 @@ export class KernelLauncher {
 
     this.recentLogs = [];
     log('INFO', 'SPAWN', `启动调度内核 port=${port}`, plan.logDetail);
-    const child = spawn(plan.command, args, kernelSpawnOptions(plan));
+    const spawnImpl = this.options.spawn ?? spawn;
+    const child = spawnImpl(plan.command, args, kernelSpawnOptions(plan));
+    const tracked = this.trackChild(child);
     this.child = child;
+    this.currentTracked = tracked;
     this.readyDir = readyDir;
     this.managed = true;
     this.activePort = port;
 
     let earlyExitError: string | null = null;
+    let earlyExitCode: number | null = null;
     let spawnErrorCode: string | undefined;
+    const stderrLines: string[] = [];
     // 'exit' can come before the last stderr chunk; 'close' comes after the pipes are drained.
     const streamsClosed = new Promise<void>((resolve) => child.once('close', () => resolve()));
     this.sessionToken = undefined;
@@ -486,7 +657,15 @@ export class KernelLauncher {
       this.appendLog('STDOUT', buf.toString('utf8'));
     });
     child.stderr?.on('data', (buf: Buffer) => {
-      this.appendLog('STDERR', buf.toString('utf8'));
+      const text = buf.toString('utf8');
+      this.appendLog('STDERR', text);
+      for (const line of text.split(/\r?\n/)) {
+        const trimmed = line.trimEnd();
+        if (trimmed) {
+          stderrLines.push(trimmed);
+          if (stderrLines.length > 60) stderrLines.shift();
+        }
+      }
     });
     child.once('exit', (code, signal) => {
       this.discardReadyDir(readyDir, '内核退出');
@@ -500,18 +679,23 @@ export class KernelLauncher {
         `Kernel 进程退出 (code=${code ?? 'null'}, signal=${signal ?? 'null'}, managed=${this.managed})`
       );
       if (this.managed) {
+        earlyExitCode = code;
         earlyExitError = `Kernel 进程意外退出 (code=${code ?? 'null'}, signal=${signal ?? 'null'})`;
       }
       this.child = null;
+      if (this.currentTracked === tracked) this.currentTracked = null;
       if (this.managed && wasReady) this.onUnexpectedExit?.(code, signal);
     });
 
-    const fail = (message: string, options: { timedOut?: boolean; bindFailed?: boolean } = {}): KernelStartError => {
+    const fail = (
+      message: string,
+      options: { timedOut?: boolean; bindFailed?: boolean; exitCode?: number | null } = {},
+    ): KernelStartError => {
       const tail = this.getRecentLogs();
       const hint = describeRustStartFailure({ tail, spawnErrorCode, timedOut: options.timedOut });
       return new KernelStartError(
         `${hint ? `${hint}\n` : ''}${message}${tail ? `\n${tail}` : ''}`,
-        options.bindFailed ?? false,
+        { bindFailed: options.bindFailed ?? false, exitCode: options.exitCode ?? null },
       );
     };
 
@@ -522,11 +706,26 @@ export class KernelLauncher {
         // 提示和端口重试都看 stderr 的最后几行，先等管道读完（最多 1 秒）。
         await Promise.race([streamsClosed, sleep(1000)]);
         const tail = this.getRecentLogs();
-        log('ERROR', 'BOOT', earlyExitError, tail);
         // 只有 spawn 失败（没有 exit）时子进程还挂在这里；清掉，免得 stop() 去等一个不存在的进程。
         if (this.child === child) this.child = null;
+        if (this.currentTracked === tracked) this.currentTracked = null;
         this.discardReadyDir(readyDir, '启动失败');
-        throw fail(earlyExitError, { bindFailed: tail.includes(RUST_BIND_FAILURE_MARK) });
+        // 认 20 只看退出码，不靠比对 stderr 里的中文；stderr 仅用于提取要转述给用户的那句话。
+        if (earlyExitCode === KERNEL_EXIT_ALREADY_RUNNING) {
+          const kernelMessage = extractKernelAlreadyRunningMessage(stderrLines);
+          const ownPreviousStillExiting = hadUnconfirmedOwnChild || this.hasUnconfirmedOwnChild(child);
+          const message = formatAlreadyRunningErrorMessage(kernelMessage, ownPreviousStillExiting);
+          log('WARN', 'BOOT', message, tail);
+          throw new KernelStartError(message, {
+            bindFailed: false,
+            alreadyRunning: true,
+            ownPreviousStillExiting,
+            exitCode: earlyExitCode,
+            kernelMessage,
+          });
+        }
+        log('ERROR', 'BOOT', earlyExitError, tail);
+        throw fail(earlyExitError, { bindFailed: tail.includes(RUST_BIND_FAILURE_MARK), exitCode: earlyExitCode });
       }
       if (!this.sessionToken && this.child === child) {
         const ready = readReadyFile(readyFile, port);
@@ -562,25 +761,23 @@ export class KernelLauncher {
 
   async stop(): Promise<KernelStopOutcome> {
     this.sessionToken = undefined;
-    const proc = this.child;
+    const tracked = this.currentTracked;
     const readyDir = this.readyDir;
     this.managed = false;
     this.readyChild = null;
     this.child = null;
-    if (!proc || proc.killed || proc.exitCode !== null) {
-      this.discardReadyDir(readyDir, '停止');
-      return { how: 'not-running' };
+    this.currentTracked = null;
+    if (tracked) {
+      return this.stopTracked(tracked, readyDir);
     }
-
-    const outcome = await stopByClosingStdin(proc, this.timings());
     this.discardReadyDir(readyDir, '停止');
-    this.options.log(
-      outcome.how === 'killed' ? 'WARN' : 'INFO',
-      'STOP',
-      `内核已停止（${outcome.how}，${outcome.elapsedMs} ms，code=${outcome.code ?? 'null'}, signal=${outcome.signal ?? 'null'}）`,
-      { pid: proc.pid },
-    );
-    return outcome;
+    let lastOutcome: KernelStopOutcome = { how: 'not-running' };
+    for (const pending of [...this.unconfirmedChildren]) {
+      if (pending.stopping) {
+        lastOutcome = await pending.stopping;
+      }
+    }
+    return lastOutcome;
   }
 }
 

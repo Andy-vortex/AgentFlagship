@@ -23,7 +23,7 @@ use std::sync::{Arc, LazyLock, Mutex, MutexGuard, Weak};
 use serde_json::json;
 
 use super::parse::{Feed, ParsedTokens, Stream};
-use super::text::{LineBuffer, ThinkingFilter, js_tail, js_trim, strip_ansi_and_control};
+use super::text::{StreamLineBuffer, ThinkingFilter, js_tail, js_trim};
 use super::worker_tap::Worker;
 use crate::pty::PtyExit;
 use crate::server::{AppState, Shared};
@@ -46,7 +46,7 @@ fn lock<T>(m: &'static Mutex<T>) -> MutexGuard<'static, T> {
 /// The unparsed CLIs' line filter (`genericLineBuffer` and `genericThinkingFilter`).
 #[derive(Default)]
 struct Lines {
-    buffer: LineBuffer,
+    buffer: StreamLineBuffer,
     filter: ThinkingFilter,
 }
 
@@ -95,7 +95,24 @@ fn keep_tail(answer: &mut String) {
 impl Lines {
     /// The kept lines of one piece of output (`onData` of the generic CLIs).
     fn feed(&mut self, raw: &str) -> String {
-        let lines = self.buffer.push(&strip_ansi_and_control(raw));
+        let lines = self.buffer.push(raw);
+        self.keep_lines(lines)
+    }
+
+    /// The end of the output: any completed lines released on EOF, plus the last unfinished line
+    /// unless it looks like a banner.
+    fn flush(&mut self) -> String {
+        let (lines, tail) = self.buffer.finish();
+        let mut kept = self.keep_lines(lines);
+        let tail = js_trim(&tail);
+        if !tail.is_empty() && !tail.starts_with('[') {
+            kept.push_str(tail);
+        }
+        kept.push_str(&self.filter.flush());
+        kept
+    }
+
+    fn keep_lines(&mut self, lines: Vec<String>) -> String {
         let mut kept = String::new();
         for line in lines {
             let t = js_trim(&line);
@@ -105,14 +122,6 @@ impl Lines {
             kept.push_str(&self.filter.feed(&format!("{line}\n")));
         }
         kept
-    }
-
-    /// The end of the output: the last unfinished line, unless it looks like a banner.
-    fn flush(&mut self) -> String {
-        let tail = self.buffer.take_rest();
-        let tail = js_trim(&tail);
-        let piece = if !tail.is_empty() && !tail.starts_with('[') { tail } else { "" };
-        format!("{piece}{}", self.filter.flush())
     }
 }
 
@@ -374,5 +383,36 @@ mod tests {
         assert_eq!(kept.len(), TOTAL + 1);
         assert!(kept.ends_with('\n'));
         assert!(kept[..TOTAL].bytes().all(|b| b == b'x'));
+    }
+
+    #[test]
+    fn lines_output_is_invariant_to_chunk_boundaries() {
+        let run_chunks = |chunks: &[&str]| {
+            let mut lines = Lines::default();
+            let mut out = String::new();
+            for chunk in chunks {
+                out.push_str(&lines.feed(chunk));
+            }
+            out.push_str(&lines.flush());
+            out
+        };
+        let sample1 = "\x1b]0;title\x07[AgentOffice] 启动\r\n$ goose run\r\n\x1b[32m中文😀\x1b[0m\r\n\r\n\x1b]2;st\x1b\\<think>想</think>正文\r进度\n半截\x1b[12!中间\n无换行尾\x1b[3";
+        let over_osc = format!("\x1b]0;{}\x07", "y".repeat(4200));
+        let sample2 = format!("第一行\r\n{over_osc}\n最后\r");
+        for sample in [sample1, sample2.as_str()] {
+            let expected = run_chunks(&[sample]);
+            crate::orchestrator::text::for_each_cut(sample, |chunks| {
+                assert_eq!(run_chunks(chunks), expected, "chunks mismatch (len={})", chunks.len());
+            });
+        }
+    }
+
+    #[test]
+    fn lines_split_crlf_does_not_insert_extra_blank_line() {
+        let mut whole = Lines::default();
+        let expected = format!("{}{}", whole.feed("第一行\r\n第二行\r\n"), whole.flush());
+        let mut split = Lines::default();
+        let actual = format!("{}{}{}", split.feed("第一行\r"), split.feed("\n第二行\r\n"), split.flush());
+        assert_eq!(actual, expected);
     }
 }

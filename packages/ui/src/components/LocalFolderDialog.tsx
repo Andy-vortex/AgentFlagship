@@ -1,4 +1,5 @@
-import React, { useEffect, useId, useLayoutEffect, useRef, useState, type RefObject } from 'react';
+import React, { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type RefObject } from 'react';
+import { agreesTo, useGuardCooling, whyNot, type NotMeant } from './pressOrigin.ts';
 import { ArrowDown, CircleCheck, CircleHelp, Folder, Loader2, TriangleAlert } from 'lucide-react';
 import type { LocalProject, LocalProjectDetail, LocalProjectReport, UpdateLocalProjectRequest } from '@agent-office/shared';
 import { explainAny } from '../api/errors.ts';
@@ -17,6 +18,9 @@ import { GitInstallGuide } from './GitInstallGuide';
 import { gitGuideSystem, gitInstallGuide } from './gitGuideText.ts';
 import { useSeenToEnd } from './useSeenToEnd.ts';
 import { usePressGate } from './world/usePressGate.ts';
+import { GUARD_COOLING_CLASS, GuardLabel } from './GuardLabel.tsx';
+import { oneClickPerBurst } from './oneClick.ts';
+import { useSecondPress } from './secondPress.ts';
 
 const PRIMARY = 'h-8 px-3 rounded-md text-ao-body font-medium ao-btn-primary cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed';
 const PLAIN = 'h-8 px-3 rounded-md text-ao-body text-ao-primary ao-btn cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed';
@@ -163,6 +167,64 @@ const Lines = ({ lines }: { lines: string[] }) => (
   <ul className="space-y-2">{lines.map(line => <li key={line} className="text-ao-body text-ao-secondary break-words whitespace-pre-wrap">{line}</li>)}</ul>
 );
 
+/** Guarded import/re-import button inside FolderPanel: pressOrigin + secondPress + non-color cooling cue. */
+function GuardedImportButton({
+  guardName,
+  showing,
+  label,
+  testId,
+  className,
+  disabled,
+  ariaDescribedBy,
+  onAgree,
+  onNotMeant,
+}: {
+  guardName: string;
+  showing: string;
+  label: string;
+  testId?: string;
+  className: string;
+  disabled: boolean;
+  ariaDescribedBy?: string;
+  onAgree: () => void;
+  onNotMeant: (why: NotMeant) => void;
+}) {
+  const cooling = useGuardCooling(guardName);
+  const onChanged = useCallback(() => {}, []);
+  const second = useSecondPress<string>([showing], onChanged);
+  const showCooling = cooling && !disabled;
+  return (
+    <>
+      <button
+        type="button"
+        data-testid={testId}
+        disabled={disabled}
+        aria-disabled={disabled || cooling || undefined}
+        aria-describedby={ariaDescribedBy}
+        {...agreesTo(
+          guardName,
+          (waited) => {
+            if (disabled) return false;
+            if (!waited || second.press(showing, guardName, false, waited) !== 'agree') {
+              onNotMeant('just-changed');
+              return false;
+            }
+            onAgree();
+            return true;
+          },
+          onNotMeant,
+        )}
+        className={`${className}${showCooling ? ` ${GUARD_COOLING_CLASS}` : ''}`}
+      >
+        {label}
+      </button>
+      <span data-seen-count="" className="w-full flex justify-end text-ao-caption text-ao-muted order-last">
+        <GuardLabel label="" cooling={showCooling} />
+      </span>
+    </>
+  );
+}
+
 /** Everything about one picked folder. Keyed by folder and project. */
 function FolderPanel({ titleId, title }: { titleId: string; title: RefObject<HTMLHeadingElement> }) {
   const flow = useLocalFolders(s => s.flow);
@@ -176,6 +238,7 @@ function FolderPanel({ titleId, title }: { titleId: string; title: RefObject<HTM
   const [restored, setRestored] = useState<string[]>([]);
   /** The question whether to remove the project is open. */
   const [removing, setRemoving] = useState(false);
+  const [notTaken, setNotTaken] = useState('');
   // Ticks never outlive the list they were made on. The panel itself stays: the button with the focus is not put in anew.
   const scannedAt = flow?.report?.scannedAt;
   const [scan, setScan] = useState(scannedAt);
@@ -187,6 +250,11 @@ function FolderPanel({ titleId, title }: { titleId: string; title: RefObject<HTM
     setRestored([]);
   }
   const step = folderStep(flow?.inspection ?? null, project);
+  const [lastStep, setLastStep] = useState(step);
+  if (lastStep !== step) {
+    setLastStep(step);
+    setNotTaken('');
+  }
   // The control that had the focus went away with the last step: on to the new title, never to a button
   // that agrees to something. Focus that is anywhere else stays there.
   useLayoutEffect(() => {
@@ -319,7 +387,8 @@ function FolderPanel({ titleId, title }: { titleId: string; title: RefObject<HTM
             more={failure && !flow.check ? <button type="button" data-testid="local-folder-check-again" className={PLAIN} disabled={busy} onClick={() => void act().remove()}>再查一次</button> : null} />
         </footer>
       ) : (
-      <footer className="px-4 py-3 border-t border-ao-hairline flex flex-wrap items-center justify-end gap-2">
+      <footer data-focus-place {...oneClickPerBurst} className="px-4 py-3 border-t border-ao-hairline flex flex-wrap items-center justify-end gap-2">
+        {notTaken && <p role="alert" data-testid="local-folder-not-meant" className="w-full text-ao-caption text-red-600 dark:text-red-400">{notTaken}</p>}
         {/* It takes the room that is left and no line of its own: coming and going, it does not change what fits above. */}
         {consent && (
           <p id={whyOff} role="status" data-testid="local-folder-below" className="min-w-0 flex-1 flex items-center gap-1.5 text-ao-caption text-ao-secondary">
@@ -334,18 +403,82 @@ function FolderPanel({ titleId, title }: { titleId: string; title: RefObject<HTM
         {project?.hasCopy && step === 'ask' && <button type="button" className={PLAIN} disabled={busy} onClick={() => void act().keepOld()}>先不刷新</button>}
         {step === 'checking' && failure && <button type="button" className={PRIMARY} disabled={busy} onClick={() => void act().recheck()}>再试一次</button>}
         {step === 'gitSilent' && <button type="button" data-testid="git-ask-again" className={PRIMARY} disabled={busy} onClick={() => void act().recheck()}>{busy ? '正在检测…' : '再试一次'}</button>}
-        {step === 'consent' && <button type="button" data-testid="local-folder-agree" className={PRIMARY} disabled={busy || !seen} aria-describedby={seen ? undefined : whyOff} onClick={() => void act().agree()}>开始导入</button>}
+        {step === 'consent' && (
+          <GuardedImportButton
+            guardName={`local-folder-agree ${flow.path}`}
+            showing={`consent:${flow.path}:${consent?.join('\n') ?? ''}`}
+            label="开始导入"
+            testId="local-folder-agree"
+            className={PRIMARY}
+            disabled={busy || !seen}
+            ariaDescribedBy={seen ? undefined : whyOff}
+            onAgree={() => { setNotTaken(''); void act().agree(); }}
+            onNotMeant={(why) => setNotTaken(whyNot(why, '没有导入', '导入说明', '开始导入', 'import'))}
+          />
+        )}
         {step === 'running' && !deleting && <button type="button" data-testid="local-folder-cancel" className={PLAIN} disabled={busy} onClick={() => void act().cancel()}>{project?.hasCopy ? '取消这次读取' : '取消导入'}</button>}
         {step === 'ask' && (skipChange
-          ? <button key="skip" type="button" className={PRIMARY} disabled={busy} onClick={() => void act().again(skipChange)}>去掉勾选的，重新导入</button>
-          : <button key="answer" type="button" data-testid="local-folder-answer" className={PRIMARY} disabled={busy} onClick={() => void act().answer()}>仍然导入</button>)}
-        {step === 'tooLarge' && <button type="button" data-testid="local-folder-again" className={PRIMARY} disabled={busy} onClick={() => void act().again(skipChange)}>{skipChange ? '去掉勾选的，重新导入' : '重新读取'}</button>}
+          ? (
+            <GuardedImportButton
+              key="skip"
+              guardName={`local-folder-ask-skip ${project?.id ?? flow.path}`}
+              showing={`ask-skip:${project?.id ?? flow.path}:${skip.join(',')}`}
+              label="去掉勾选的，重新导入"
+              className={PRIMARY}
+              disabled={busy}
+              onAgree={() => { setNotTaken(''); void act().again(skipChange); }}
+              onNotMeant={(why) => setNotTaken(whyNot(why, '没有导入', '文件夹大小说明', '去掉勾选的，重新导入', 'import'))}
+            />
+          )
+          : (
+            <GuardedImportButton
+              key="answer"
+              guardName={`local-folder-answer ${project?.id ?? flow.path}`}
+              showing={`ask-answer:${project?.id ?? flow.path}`}
+              label="仍然导入"
+              testId="local-folder-answer"
+              className={PRIMARY}
+              disabled={busy}
+              onAgree={() => { setNotTaken(''); void act().answer(); }}
+              onNotMeant={(why) => setNotTaken(whyNot(why, '没有导入', '文件夹大小说明', '仍然导入', 'import'))}
+            />
+          ))}
+        {step === 'tooLarge' && (
+          <GuardedImportButton
+            guardName={`local-folder-too-large ${project?.id ?? flow.path}`}
+            showing={`tooLarge:${project?.id ?? flow.path}:${skip.join(',')}`}
+            label={skipChange ? '去掉勾选的，重新导入' : '重新读取'}
+            testId="local-folder-again"
+            className={PRIMARY}
+            disabled={busy}
+            onAgree={() => { setNotTaken(''); void act().again(skipChange); }}
+            onNotMeant={(why) => setNotTaken(whyNot(why, '没有导入', '文件夹说明', skipChange ? '去掉勾选的，重新导入' : '重新读取', 'import'))}
+          />
+        )}
         {nowGit && (step === 'failed' || step === 'report') && <button type="button" className={PRIMARY} disabled={busy} onClick={() => void act().recheck()}>按 Git 项目打开</button>}
-        {step === 'failed' && !nowGit && <button type="button" data-testid="local-folder-again" className={PRIMARY} disabled={busy} onClick={() => void act().again()}>重新导入</button>}
+        {step === 'failed' && !nowGit && (
+          <GuardedImportButton
+            guardName={`local-folder-failed-again ${project?.id ?? flow.path}`}
+            showing={`failed:${project?.id ?? flow.path}`}
+            label="重新导入"
+            testId="local-folder-again"
+            className={PRIMARY}
+            disabled={busy}
+            onAgree={() => { setNotTaken(''); void act().again(); }}
+            onNotMeant={(why) => setNotTaken(whyNot(why, '没有导入', '文件夹说明', '重新导入', 'import'))}
+          />
+        )}
         {step === 'report' && <>
-          <button type="button" data-testid="local-folder-refresh" className={change ? PRIMARY : PLAIN} disabled={busy} onClick={() => void act().again(change)}>
-            {change ? '按勾选重新导入' : '重新读取文件夹'}
-          </button>
+          <GuardedImportButton
+            guardName={`local-folder-refresh ${project?.id ?? flow.path}`}
+            showing={`report:${project?.id ?? flow.path}:${scannedAt ?? 0}:${JSON.stringify(change ?? null)}`}
+            label={change ? '按勾选重新导入' : '重新读取文件夹'}
+            testId="local-folder-refresh"
+            className={change ? PRIMARY : PLAIN}
+            disabled={busy}
+            onAgree={() => { setNotTaken(''); void act().again(change); }}
+            onNotMeant={(why) => setNotTaken(whyNot(why, '没有导入', '导入情况', change ? '按勾选重新导入' : '重新读取文件夹', 'import'))}
+          />
           <button type="button" data-testid="local-folder-open" className={change ? PLAIN : PRIMARY} disabled={busy} onClick={() => void act().open()}>打开项目</button>
         </>}
         {/* At the end where the question has its no: its yes comes up at the other one. */}

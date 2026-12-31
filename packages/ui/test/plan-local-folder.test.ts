@@ -8,7 +8,8 @@ import { join } from 'node:path';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import type { ChatMessage, LocalProject, LocalWriteBack, PlanPayload } from '@agent-office/shared';
-import { createFolderLookup, folderName, type FolderFacts } from '../src/utils/localFolderProject.ts';
+import { ASK_LIMIT_MS, createFolderLookup, folderName, type FolderFacts } from '../src/utils/localFolderProject.ts';
+import { installFakeClock } from './fixtures/fakeClock.ts';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 const memory = new Map<string, string>();
@@ -195,13 +196,26 @@ test('every question starts over: asking, then the latest answer only, told to t
 });
 
 test('a kernel that does not answer in time counts as failed', async () => {
-  const lookup = createFolderLookup((_path, signal) => new Promise((resolve, reject) => {
-    // Nobody waits for this one: without the limit the late answer would count, and the test would say so.
-    const late = setTimeout(() => resolve(answer('git')), 5_000);
-    signal.addEventListener('abort', () => { clearTimeout(late); reject(signal.reason); });
-  }), 1);
-  await lookup.ask('/x');
-  assert.equal(lookup.get('/x').state, 'failed');
+  const clock = installFakeClock();
+  try {
+    let aborted = false;
+    const lookup = createFolderLookup((_path, signal) => new Promise((resolve, reject) => {
+      // Nobody waits for this one: without the limit the late answer would count, and the test would say so.
+      const late = setTimeout(() => resolve(answer('git')), ASK_LIMIT_MS + 5_000);
+      signal.addEventListener('abort', () => { aborted = true; clearTimeout(late); reject(signal.reason); });
+    }), ASK_LIMIT_MS);
+    const pending = lookup.ask('/x');
+    await clock.advance(ASK_LIMIT_MS - 1);
+    assert.equal(lookup.get('/x').state, 'asking');
+    await clock.advance(1);
+    assert.equal(aborted, true);
+    assert.equal(lookup.get('/x').state, 'failed');
+    await pending;
+    await clock.advance(10_000);
+    assert.equal(lookup.get('/x').state, 'failed');
+  } finally {
+    clock.restore();
+  }
 });
 
 test('a card on screen is asked again when a local folder project changes, through the office event', async () => {
@@ -312,9 +326,10 @@ test('the retry button asks again', () => {
 });
 
 test('the approve button never takes the focus by itself', () => {
-  let approved = 0;
-  const { props } = ApproveButton({ label: '确认方案，立即派发', ready: true, disabled: false, onApprove: () => { approved += 1; } });
-  assert.deepEqual([props.type, props.autoFocus], ['button', undefined]);
-  props.onClick();
-  assert.equal(approved, 1);
+  const html = renderToStaticMarkup(React.createElement(ApproveButton, {
+    label: '确认方案，立即派发', ready: true, disabled: false, onApprove: () => {},
+  }));
+  assert.match(html, /^<button type="button"/);
+  assert.doesNotMatch(html, /autofocus/i);
+  assert.match(html, /data-agrees-to="plan-approve"/);
 });

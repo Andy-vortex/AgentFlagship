@@ -12,7 +12,9 @@
 //! instruction. Ranks, pay, badges, display tags and permissions are never told.
 
 use std::collections::HashMap;
+use std::sync::LazyLock;
 
+use regex::Regex;
 use rusqlite::Connection;
 
 use super::model::{self, Draft, Position, TaskRole, USER_NODE};
@@ -31,10 +33,30 @@ pub const DUTY_TEXT_MAX: usize = 300;
 /// The longest display name of a superior in a note.
 const NAME_MAX: usize = 40;
 
-/// Characters that show nothing and can carry a hidden sentence, besides those `sanitize_text` takes
-/// out: soft hyphen, joiners, fillers, variation selectors, invisible operators, annotation marks, tags.
+/// Unicode invisible / non-rendering character classes from `regex` (`regex-syntax` built-in
+/// Unicode tables, derived from `DerivedCoreProperties.txt`, `UnicodeData.txt` and `PropList.txt`):
+/// - `Default_Ignorable_Code_Point` (full set)
+/// - General categories `Cc` (Control), `Cf` (Format), `Zl` (Line_Separator), `Zp` (Paragraph_Separator)
+/// - `Noncharacter_Code_Point` (permanently unassigned noncharacters such as U+FFFE/U+FFFF/U+FDD0..=U+FDEF)
+/// - `Co` (Private_Use, e.g. U+E000, which has no standard glyph)
+///
+/// Visible-width spaces (`Zs`, such as ASCII space, U+00A0, U+3000) are NOT matched and stay intact.
+static UNICODE_HIDDEN: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"[\p{Default_Ignorable_Code_Point}\p{Cc}\p{Cf}\p{Zl}\p{Zp}\p{Noncharacter_Code_Point}\p{Co}]")
+        .expect("unicode hidden class")
+});
+
+/// Characters that show nothing and can carry a hidden sentence or look blank:
+/// Unicode `Default_Ignorable_Code_Point` + `Cc`/`Cf`/`Zl`/`Zp`/`Co`/`Noncharacter_Code_Point`,
+/// plus Braille Pattern Blank (`U+2800`), Musical Symbol Null Notehead (`U+1D159`), and the
+/// unassigned invisible filler ranges previously listed here.
+/// `U+200D` (ZWJ) is excluded here because `validate::sanitize_text` / `is_allowed_at` handles it
+/// contextually (kept only between emoji where it forms one visible glyph, stripped everywhere else).
 pub(super) fn hidden(c: char) -> bool {
-    matches!(
+    if c == '\u{200D}' {
+        return false;
+    }
+    if matches!(
         c,
         '\u{00AD}'
             | '\u{034F}'
@@ -45,21 +67,28 @@ pub(super) fn hidden(c: char) -> bool {
             | '\u{180B}'..='\u{180F}'
             | '\u{2061}'..='\u{2065}'
             | '\u{206A}'..='\u{206F}'
+            | '\u{2800}'
             | '\u{3164}'
             | '\u{FE00}'..='\u{FE0F}'
             | '\u{FFA0}'
             | '\u{FFF0}'..='\u{FFFB}'
             | '\u{1BCA0}'..='\u{1BCA3}'
+            | '\u{1D159}'
             | '\u{1D173}'..='\u{1D17A}'
             | '\u{E0000}'..='\u{E0FFF}'
-    )
+    ) {
+        return true;
+    }
+    let mut buf = [0u8; 4];
+    UNICODE_HIDDEN.is_match(c.encode_utf8(&mut buf))
 }
 
 /// A text of the organization on its way into a prompt or a message: `validate::sanitize_text` (no
 /// line break, control, bidi or zero-width character, cut to `max` code points), without the other
 /// [`hidden`] characters, and with the characters that mean
 /// something to a prompt or a CLI made full-width: brackets (section headers), `<` `>` (tags like
-/// `<system-reminder>`) and `@` (some CLIs read the file named after it).
+/// `<system-reminder>`), `@` (some CLIs read the file named after it) and `$` (some CLIs treat
+/// `$name` as a skill invocation).
 pub(super) fn clean(raw: &str, max: usize) -> String {
     let visible: String = raw.chars().filter(|c| !hidden(*c)).collect();
     sanitize_text(&visible, max)
@@ -70,6 +99,7 @@ pub(super) fn clean(raw: &str, max: usize) -> String {
             '<' => '＜',
             '>' => '＞',
             '@' => '＠',
+            '$' => '＄',
             c => c,
         })
         .collect()

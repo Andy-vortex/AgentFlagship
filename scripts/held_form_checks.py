@@ -24,6 +24,7 @@ import base64
 import json
 import re
 
+from browser_session import press_agrees
 from held_key_checks import Keyboard
 from playwright.sync_api import expect
 
@@ -271,7 +272,7 @@ def check_held_forms(browser, start, out):
 
             def conversation(how):
                 opened()
-                field = drawer.get_by_placeholder('输入新会话名称（可选）')
+                field = drawer.get_by_placeholder('输入新对话名称（可选）')
                 field.fill('新的')
                 return field
             check_form(page, keys, 'conversation', re.compile(r'/api/sessions\?'), conversation, told=lambda: tid('session-create-error'), shot=shots(page))
@@ -280,7 +281,7 @@ def check_held_forms(browser, start, out):
                 opened()
                 if not drawer.get_by_label('记忆分类').count():
                     drawer.get_by_role('button', name='新增').click()
-                drawer.get_by_placeholder('输入跨会话长期有效的规范').fill('先写测试')
+                drawer.get_by_placeholder('输入跨对话长期有效的规范').fill('先写测试')
                 return drawer.get_by_role('checkbox', name='置顶')
             check_form(page, keys, 'memory', '**/api/memories', memory, told=lambda: tid('memory-save-error'), shot=shots(page))
             page.keyboard.press('Escape')
@@ -310,8 +311,8 @@ def check_held_forms(browser, start, out):
 
             def delete_skill():
                 page.get_by_role('button', name='禁用技能 规范').first.locator('xpath=..').click(position={'x': 10, 'y': 10})
-                button = page.get_by_role('button', name='删除技能')
-                button.click()
+                button = page.get_by_role('button', name=re.compile('删除技能'))
+                press_agrees(page, button)
                 return button
             check_refusal(page, 'skill-delete', '**/api/skills/*', delete_skill, shots(page))
 

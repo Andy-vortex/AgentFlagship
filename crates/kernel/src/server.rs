@@ -514,6 +514,10 @@ pub const CONTRACT_OPERATIONS: &[&str] = &[
     "GET /api/workspace/asset",
     "GET /api/workspace/file",
     "GET /api/workspace/tree",
+    "GET /api/worktree-leftovers",
+    "POST /api/worktree-leftovers/inspect",
+    "POST /api/worktree-leftovers/remove",
+    "POST /api/worktree-leftovers/strike-out",
     "GET /api/world",
     "GET /api/world/catalog",
     "DELETE /api/world/layout/decor/{slot}",
@@ -683,6 +687,7 @@ async fn resume_event(state: &Shared, session_id: String, timeline: Option<Value
 // ---------------------------------------------------------------------------------------------
 
 pub fn router(state: Shared) -> Router {
+    crate::worktree::list::List::of(&state.data_dir).bind_hub(&state.hub);
     routes::api(Router::new())
         .route("/ws", get(ws_upgrade))
         .route("/ws/{*rest}", any(|| async { ui::not_found() }))

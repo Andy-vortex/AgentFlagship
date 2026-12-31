@@ -217,7 +217,7 @@ with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_
             page.keyboard.up(key)
         expect(confirm).to_be_enabled()
         assert not imports and staff_name() == '员工', f'imported by a key nobody pressed on the button: {imports}'
-        page.keyboard.press('Enter')
+        press_agrees_key(page, confirm, 'Enter')
         expect(dialog).to_have_count(0)
         expect(tid('org-save-bar')).to_contain_text('已导入。职位限制：未生效。')
         assert len(imports) == 1 and staff_name() == '乙'
@@ -251,10 +251,10 @@ with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_
         elsewhere['departments'] = [{'id': 'dept_0123456789abcdef', 'name': '前端部', 'sortOrder': 0}]
         kernel('PUT', '', {**elsewhere, 'revision': kernel('GET', '')['revision'], 'enforced': False})
         expect(tid('org-elsewhere')).to_have_count(1)
-        confirm.click()
+        press_agrees(page, confirm)
         expect(tid('org-import-problem')).to_contain_text('没保存的改动')
         close()
-        tid('org-take-latest').click()
+        press_agrees(page, tid('org-take-latest'))
         expect(tid('org-import')).to_be_enabled()
         assert len(imports) == 1 and staff_name() == '乙'
         print('PASS edits made during the check are kept', flush=True)
@@ -266,7 +266,7 @@ with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_
         now = kernel('GET', '')
         kernel('POST', '/import', {'revision': now['revision'], 'file': json.dumps(variant('别处改的'))})
         with page.expect_response('**/api/org/import') as refused:
-            confirm.click()
+            press_agrees(page, confirm)
         assert refused.value.status == 409
         expect(tid('org-import-problem')).to_contain_text('请再看一遍')
         expect(dialog).to_contain_text('别处改的')
@@ -275,7 +275,7 @@ with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_
         page.keyboard.press('Enter')
         assert staff_name() == '别处改的'
         tick_all()
-        confirm.click()
+        press_agrees(page, confirm)
         expect(dialog).to_have_count(0)
         expect(tid('org-import')).to_be_focused()
         assert kernel('GET', '/export') == a
@@ -285,8 +285,7 @@ with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_
         choose_by_button(b)
         expect(dialog).to_contain_text('乙的职责')
         tick_all()
-        confirm.focus()
-        page.keyboard.press('Enter')
+        press_agrees_key(page, confirm, 'Enter')
         expect(tid('org-import-problem')).to_contain_text('没有导入')
         expect(confirm).to_be_enabled()
         expect(dialog).to_be_focused()  # the dialog itself, none of its buttons
@@ -434,7 +433,7 @@ with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_
 
         # Nothing ticked: everything else is imported, every multiplier stays, and codex with its own.
         say_yes()
-        confirm.click()
+        press_agrees(page, confirm)
         expect(dialog).to_have_count(0)
         assert pays() == ({'总经理': 80, '组员': 100, '顾问': 100}, {'codex': 'pos.staff', 'claude': 'pos.staff'}), pays()
         # One ticked: that row and no other.
@@ -446,7 +445,7 @@ with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_
             if name == 'codex':
                 page.screenshot(path=str(out / 'org-import-pay-member.png'))
             say_yes()
-            confirm.click()
+            press_agrees(page, confirm)
             expect(dialog).to_have_count(0)
             assert pays() == wanted, (name, pays())
         # Six on a position that gets another name and salary; one loses its row, its limits and its position.
@@ -494,7 +493,7 @@ with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_
         clipped = tid('org-import-dialog').evaluate("d => [...d.querySelectorAll('span, p')].filter((e) => getComputedStyle(e).display !== 'inline' && e.clientWidth && e.scrollWidth > e.clientWidth + 1).map((e) => e.textContent.slice(0, 40))")
         assert clipped == [], clipped
         say_yes()
-        confirm.click()
+        press_agrees(page, confirm)
         expect(dialog).to_have_count(0)
         now = kernel('GET', '/export')
         pct = {p['id']: p['payMultiplierPct'] for p in now['positions']}
@@ -550,8 +549,7 @@ with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_
             expect(tid('org-preset-pay-' + name)).to_contain_text('没勾选')
         expect(tid('org-preset-kept')).to_contain_text('先不删「部门带头人」')
         # Nothing ticked, by keyboard alone: the template is stored, and everybody earns what they did.
-        tab_to(yes)
-        page.keyboard.press('Enter')
+        press_agrees_key(page, yes, 'Enter')
         expect(tid('org-preset-standard')).to_be_focused()
         tab_to(tid('org-save'))
         saved(lambda: page.keyboard.press('Enter'))
@@ -578,8 +576,7 @@ with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_
                     print(f'  contrast {theme}: {ratio} {what} ({sample})', flush=True)
                     assert ratio >= (3 if what.startswith('icon') else 4.5), (theme, what, ratio, sample)
         page.evaluate("() => { document.documentElement.style.filter = ''; }")
-        tab_to(yes)
-        page.keyboard.press('Enter')
+        press_agrees_key(page, yes, 'Enter')
         tab_to(tid('org-save'))
         saved(lambda: page.keyboard.press('Enter'))
         assert salaries() == ({**now, 'pos.staff': 100}, {**earned, **{name: 100 for name in six}}), salaries()
@@ -648,7 +645,7 @@ with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_
 
         def two_templates():
             tid('org-preset-small').click()
-            tid('org-preset-yes').click()
+            press_agrees(page, tid('org-preset-yes'))
 
         def delete_it():
             tid('org-position-pos.director').click()
@@ -666,7 +663,7 @@ with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_
                 expect(director.locator('input')).not_to_be_checked()
                 if ticked:
                     director.locator('input').check()
-                tid('org-preset-yes').click()
+                press_agrees(page, tid('org-preset-yes'))
                 expect(tid('org-position-pos.director')).to_have_count(1)
                 saved(lambda: tid('org-save').click())
                 assert pct_of('pos.director') == (100 if ticked else 150), (step.__name__, ticked, pct_of('pos.director'))
@@ -693,7 +690,7 @@ with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_
                 page.screenshot(path=str(out / f'org-conflict-pay-{theme}.png'))
                 for what, (ratio, sample) in page.evaluate(CONTRAST).items():
                     assert ratio >= (3 if what.startswith('icon') else 4.5), (theme, what, ratio, sample)
-            tid('org-keep-mine').click()
+            press_agrees(page, tid('org-keep-mine'))
             expect(tid('org-elsewhere')).to_have_count(0)
             saved(lambda: tid('org-save').click())
             assert pct_of('pos.director') == (100 if ticked else 200), (ticked, pct_of('pos.director'))
@@ -728,10 +725,10 @@ with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_
         store_pct('pos.director', 150)
         open_org()
         tid('org-preset-small').click()
-        tid('org-preset-yes').click()
+        press_agrees(page, tid('org-preset-yes'))
         tid('org-preset-standard').click()
         expect(director.locator('input')).not_to_be_checked()
-        tid('org-preset-yes').click()
+        press_agrees(page, tid('org-preset-yes'))
         on_the_way(saved_meanwhile)
         with page.expect_response(lambda r: r.url.endswith('/api/org') and r.request.method == 'PUT') as answer:
             tid('org-save').click()
@@ -745,7 +742,7 @@ with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_
         expect(tid('org-save')).to_be_disabled()
         expect(tid('org-save')).to_have_accessible_description(re.compile('有冲突没处理，现在不能保存：先在页面上方逐行选好工资系数'))
         both_themes('org-save-off', tid('org-save'))
-        tid('org-keep-mine').click()
+        press_agrees(page, tid('org-keep-mine'))
         expect(tid('org-save')).to_be_enabled()
 
         # Should the page ever send another number without a yes, the kernel refuses and the page says which.
@@ -774,7 +771,7 @@ with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_
         tid('org-position-remove').click()
         expect(tid(f'org-position-remove-pay-{member}')).to_contain_text('工资系数从 150% 变成 100%')
         both_themes('org-remove-pay', tid(f'org-position-remove-pay-{member}'))
-        tid('org-position-remove-yes').click()
+        press_agrees(page, tid('org-position-remove-yes'))
         tid('org-position-add').click()
         tid('org-position-name').fill('总监2')
         tid(f'org-member-{member}').select_option(label='总监2')
@@ -815,14 +812,14 @@ with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_
         choose_by_button(moved)
         expect(group).to_be_visible()
         say_yes()
-        confirm.click()
+        press_agrees(page, confirm)
         expect(tid('org-import-problem')).to_contain_text(f'成员 Codex CLI 的工资系数没勾，要留在现在的职位「{name}」上，但文件里另有一个职位也叫「{name}」，重名了')
         both_themes('org-import-refused', tid('org-import-problem'))
         assert kernel('GET', '')['revision'] == revision
         for m in now['members']:
             if m['positionId'] == held:
                 box(m['agentId']).check()
-        confirm.click()
+        press_agrees(page, confirm)
         expect(dialog).to_have_count(0)
         expect(tid('org-save-bar')).to_contain_text('已导入。')
         # The file takes a position away, and who has it is not ticked: position and member stay as they are.
@@ -840,7 +837,7 @@ with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_
         choose_by_button(same)
         expect(group).to_be_visible()
         say_yes()
-        confirm.click()
+        press_agrees(page, confirm)
         expect(dialog).to_have_count(0)
         expect(tid('org-save-bar')).to_contain_text('没有变化')
         expect(tid('org-save-bar')).not_to_contain_text('已导入')
@@ -1130,7 +1127,7 @@ with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_
         shots_of('org-unanswered-beside', doubt)
         page.unroute('**/api/org')
         mine = outranks()
-        tid('org-take-latest').click()
+        press_agrees(page, tid('org-take-latest'))
         assert outranks() == mine
         expect(rule).to_be_checked(checked=mine)
         print('PASS a save that is stored beside a change from elsewhere is told as stored', flush=True)

@@ -20,8 +20,10 @@ mod db;
 mod error;
 mod external_read;
 mod fsutil;
+mod git_version;
 mod history;
 mod install;
+mod instance_lock;
 mod logging;
 mod mcp;
 mod net;
@@ -150,11 +152,15 @@ fn parse_args(argv: &[String]) -> Args {
     args
 }
 
-fn fail_start(message: &str) -> ! {
+fn log_start_failure(message: &str) -> i32 {
     let message = &start_failure(message);
     logging::error("KERNEL", "内核启动失败", json!({ "error": message }));
     eprintln!("[AgentFlagship Kernel] 启动失败: {message}");
-    std::process::exit(1);
+    1
+}
+
+fn fail_start(message: &str) -> ! {
+    std::process::exit(log_start_failure(message));
 }
 
 /// Why the kernel does not start; SQLite only says that it could not open the database when no file could be opened.
@@ -344,6 +350,32 @@ fn main() {
         std::process::exit(1);
     }
     logging::init(&data_dir);
+    let instance_lock = if args.mcp_stdio {
+        None
+    } else {
+        match instance_lock::acquire(&data_dir) {
+            Ok(lock) => Some(lock),
+            Err(instance_lock::AcquireError::AlreadyRunning { data_dir, holder }) => {
+                let message = instance_lock::already_running_message(&data_dir, &holder);
+                logging::error(
+                    "KERNEL",
+                    "数据目录已有内核在运行，本次未启动",
+                    json!({
+                        "dataDir": data_dir.to_string_lossy(),
+                        "holderPid": holder.pid,
+                        "holderPort": holder.port,
+                        "exitCode": instance_lock::EXIT_ALREADY_RUNNING,
+                        "error": message,
+                    }),
+                );
+                eprintln!("[AgentFlagship Kernel] 启动失败: {message}");
+                std::process::exit(instance_lock::EXIT_ALREADY_RUNNING);
+            }
+            Err(instance_lock::AcquireError::Io(error)) => {
+                fail_start(&format!("无法锁定数据目录: {error}"));
+            }
+        }
+    };
     fsutil::tighten_data_dir(&data_dir, &mut |message| logging::warn("FS", &message, json!({})));
 
     // Before the runtime and the database, the first to need more than a few. Also with `--mcp-stdio`: that process
@@ -358,31 +390,35 @@ fn main() {
         // All other arguments are ignored in this mode (process.md).
         runtime.block_on(mcp::serve(home, data_dir, workspace_from_env()))
     } else {
-        runtime.block_on(run(args, home, data_dir))
+        runtime.block_on(run(args, home, data_dir, instance_lock.as_ref()))
     };
     runtime.shutdown_timeout(Duration::from_secs(1));
+    drop(instance_lock);
     std::process::exit(code);
 }
 
-async fn run(args: Args, home: PathBuf, data_dir: PathBuf) -> i32 {
+async fn run(args: Args, home: PathBuf, data_dir: PathBuf, instance_lock: Option<&instance_lock::InstanceLock>) -> i32 {
     let (stop_sender, mut stop) = mpsc::unbounded_channel();
     let _ = STOP.set(stop_sender);
 
     if let Err(error) = check_host_env() {
-        fail_start(&error);
+        return log_start_failure(&error);
     }
-    let port = port_from_env().unwrap_or_else(|e| fail_start(&e));
+    let port = match port_from_env() {
+        Ok(port) => port,
+        Err(error) => return log_start_failure(&error),
+    };
     // The built-in world catalog is checked once; a catalog that fails its checks stops the start.
     if let Err(error) = world::catalog::load() {
-        fail_start(&format!("内置商品目录无效: {error}"));
+        return log_start_failure(&format!("内置商品目录无效: {error}"));
     }
     let workspace = workspace_from_env();
 
     let dir = data_dir.clone();
     let opened = match tokio::task::spawn_blocking(move || db::open_database(&dir)).await {
         Ok(Ok(opened)) => opened,
-        Ok(Err(error)) => fail_start(&error.to_string()),
-        Err(error) => fail_start(&format!("数据库线程异常: {error}")),
+        Ok(Err(error)) => return log_start_failure(&error.to_string()),
+        Err(error) => return log_start_failure(&format!("数据库线程异常: {error}")),
     };
     if !opened.applied.is_empty() {
         logging::info(
@@ -413,9 +449,12 @@ async fn run(args: Args, home: PathBuf, data_dir: PathBuf) -> i32 {
 
     let listener = match tokio::net::TcpListener::bind(("127.0.0.1", port)).await {
         Ok(listener) => listener,
-        Err(error) => fail_start(&format!("无法监听 127.0.0.1:{port}: {error}")),
+        Err(error) => return log_start_failure(&format!("无法监听 127.0.0.1:{port}: {error}")),
     };
     let port = listener.local_addr().map(|a| a.port()).unwrap_or(port);
+    if let Some(lock) = instance_lock {
+        lock.record_port(port);
+    }
     let access = access::Access::new(port, args.dev_ui);
     logging::add_secret(access.token());
 
@@ -428,13 +467,13 @@ async fn run(args: Args, home: PathBuf, data_dir: PathBuf) -> i32 {
     {
         let (workspace, first) = (workspace.clone(), first_installed_cli.clone());
         if let Err(error) = database.call(move |conn| repo::ensure_default_session(conn, &workspace, &first)).await {
-            fail_start(&format!("无法创建默认会话: {}", error.message));
+            return log_start_failure(&format!("无法创建默认会话: {}", error.message));
         }
     }
     // Runs that were active when the kernel stopped are dealt with before anyone connects.
     let late = match orchestrator::late::at_start(&data_dir, &database).await {
         Ok(late) => late,
-        Err(error) => fail_start(&format!("无法核对中断的运行: {}", error.message)),
+        Err(error) => return log_start_failure(&format!("无法核对中断的运行: {}", error.message)),
     };
     let runs_left = late.runs_left().to_vec();
     // Candidate folders of runs whose repository is out of reach, and that no run names, go on the list of leftovers.

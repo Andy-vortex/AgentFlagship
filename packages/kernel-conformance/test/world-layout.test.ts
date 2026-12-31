@@ -117,9 +117,12 @@ describe('office layout', { skip }, () => {
   }
   type Request = () => Promise<{ status: number; body: any }>;
   const place = (n: number, body: unknown): Request => () => kernel.api<any>(PLACE, { params: { ownedId: own(n) }, body });
-  const putAway = (n: number): Request => () => kernel.api<any>(PUT_AWAY, { params: { ownedId: own(n) } });
-  const choose = (slot: string, n: number): Request => () => kernel.api<any>(CHOOSE, { params: { slot }, body: { ownedId: own(n) } });
-  const clear = (slot: string): Request => () => kernel.api<any>(CLEAR, { params: { slot } });
+  const putAway = (n: number, revision?: number | string): Request => () =>
+    kernel.api<any>(PUT_AWAY, { params: { ownedId: own(n) }, ...(revision !== undefined ? { query: { revision: String(revision) } } : {}) });
+  const choose = (slot: string, n: number, revision?: unknown): Request => () =>
+    kernel.api<any>(CHOOSE, { params: { slot }, body: revision === undefined ? { ownedId: own(n) } : { ownedId: own(n), revision } });
+  const clear = (slot: string, revision?: number | string): Request => () =>
+    kernel.api<any>(CLEAR, { params: { slot }, ...(revision !== undefined ? { query: { revision: String(revision) } } : {}) });
 
   /** 200, the revision one higher, exactly one event carrying the answer, the snapshot agrees. */
   async function changed(request: Request, label: string): Promise<any> {
@@ -166,10 +169,10 @@ describe('office layout', { skip }, () => {
     assert.deepEqual(moved.placements, [{ ownedId: own(1), itemId: small.id, ...b, rotation: 270 }]);
     const second = await changed(place(2, { ...b, rotation: 0, revision: 3 }), 'a second piece on the same cell: not checked here');
     assert.equal(second.placements.length, 2);
-    assert.deepEqual((await changed(putAway(1), 'put away')).placements.map((p: any) => p.ownedId), [own(2)]);
-    await unchanged(putAway(1), 'put away twice');
-    await unchanged(putAway(999), 'an id nobody owns');
-    await changed(putAway(2), 'put away the second');
+    assert.deepEqual((await changed(putAway(1, 4), 'put away')).placements.map((p: any) => p.ownedId), [own(2)]);
+    await unchanged(putAway(1, 4), 'put away twice with stale revision');
+    await unchanged(putAway(999, 0), 'an id nobody owns with stale revision');
+    await changed(putAway(2, 5), 'put away the second');
   });
 
   it('placing refuses a malformed request, what is not the company\'s furniture, an old revision and cells that are not free', { timeout: 60_000 }, async () => {
@@ -195,7 +198,7 @@ describe('office layout', { skip }, () => {
     const corner = { col: grids[0].cols - 1, row: grids[0].rows - 2 };
     await refused(place(3, { ...corner, rotation: 0, revision }), 409, 'PLACEMENT_OUT_OF_ROOM', 'half of it outside');
     await changed(place(3, { ...corner, rotation: 90, revision }), 'turned');
-    await changed(putAway(3), 'put away');
+    await changed(putAway(3, revision + 1), 'put away');
   });
 
   it('two requests with the same revision: one wins, the other is told about the conflict', { timeout: 60_000 }, async () => {
@@ -205,24 +208,60 @@ describe('office layout', { skip }, () => {
     assert.equal(answers.find(r => r.status === 409)!.body.code, 'LAYOUT_CONFLICT');
     const now = await layout();
     assert.deepEqual([now.revision, now.placements.length], [revision + 1, 1]);
-    await changed(putAway(answers[0].status === 200 ? 1 : 2), 'put away');
+    await changed(putAway(answers[0].status === 200 ? 1 : 2, now.revision), 'put away');
   });
 
   it('decor is chosen, replaced and cleared per place; the wrong place is refused', { timeout: 60_000 }, async () => {
     const shown = (item: CatalogItem, n: number) => ({ ownedId: own(n), itemId: item.id, assetKey: item.assetKey });
-    assert.deepEqual((await changed(choose('floor', 4), 'floor')).decor, { floor: shown(floors[0], 4) });
-    await unchanged(choose('floor', 4), 'the same floor again');
-    await changed(choose('wall', 6), 'wall');
-    assert.deepEqual((await changed(choose('floor', 5), 'another floor')).decor, { floor: shown(floors[1], 5), wall: shown(wall, 6) });
-    await refused(choose('floor', 6), 400, 'DECOR_SLOT_MISMATCH', 'a wall on the floor');
-    await refused(choose('window', 1), 400, 'DECOR_SLOT_MISMATCH', 'furniture');
-    await refused(choose('floor', 999), 404, 'OWNED_ITEM_NOT_FOUND', 'unknown item');
-    await refused(choose('ceiling', 4), 400, 'INVALID_LAYOUT', 'unknown place');
+    const rev0 = (await layout()).revision;
+    assert.deepEqual((await changed(choose('floor', 4, rev0), 'floor')).decor, { floor: shown(floors[0], 4) });
+    await unchanged(choose('floor', 4, rev0), 'the same floor again, with stale revision');
+    await changed(choose('wall', 6, rev0 + 1), 'wall');
+    assert.deepEqual((await changed(choose('floor', 5, rev0 + 2), 'another floor')).decor, { floor: shown(floors[1], 5), wall: shown(wall, 6) });
+    const rev = rev0 + 3;
+    await refused(choose('floor', 6, rev), 400, 'DECOR_SLOT_MISMATCH', 'a wall on the floor');
+    await refused(choose('window', 1, rev), 400, 'DECOR_SLOT_MISMATCH', 'furniture');
+    await refused(choose('floor', 999, rev), 404, 'OWNED_ITEM_NOT_FOUND', 'unknown item');
+    await refused(choose('ceiling', 4, rev), 400, 'INVALID_LAYOUT', 'unknown place');
     await refused(() => kernel.api<any>(CHOOSE, { params: { slot: 'floor' }, body: {} }), 400, 'INVALID_LAYOUT', 'no item');
-    await refused(clear('ceiling'), 400, 'INVALID_LAYOUT', 'clear an unknown place');
-    assert.deepEqual((await changed(clear('floor'), 'clear')).decor, { wall: shown(wall, 6) });
-    await unchanged(clear('floor'), 'clear twice');
-    await unchanged(clear('light'), 'clear a place never used');
+    await refused(choose('floor', 4), 400, 'INVALID_LAYOUT', 'choose without revision');
+    await refused(choose('floor', 4, -1), 400, 'INVALID_LAYOUT', 'choose negative revision');
+    await refused(choose('floor', 4, 1.5), 400, 'INVALID_LAYOUT', 'choose fractional revision');
+    await refused(clear('ceiling', rev), 400, 'INVALID_LAYOUT', 'clear an unknown place');
+    await refused(clear('floor'), 400, 'INVALID_LAYOUT', 'clear without revision');
+    await refused(clear('floor', -1), 400, 'INVALID_LAYOUT', 'clear negative revision');
+    await refused(clear('floor', '1.5'), 400, 'INVALID_LAYOUT', 'clear fractional revision');
+    await refused(putAway(1), 400, 'INVALID_LAYOUT', 'put away without revision');
+    await refused(putAway(1, -1), 400, 'INVALID_LAYOUT', 'put away negative revision');
+    await refused(putAway(1, 'abc'), 400, 'INVALID_LAYOUT', 'put away non-integer revision');
+    assert.deepEqual((await changed(clear('floor', rev), 'clear')).decor, { wall: shown(wall, 6) });
+    await unchanged(clear('floor', rev), 'clear twice with stale revision');
+    await unchanged(clear('light', 0), 'clear a place never used with stale revision');
+  });
+
+  it('late putAway, chooseDecor and clearDecor against an older revision are refused with 409 LAYOUT_CONFLICT', { timeout: 60_000 }, async () => {
+    const revStart = (await layout()).revision;
+    const placed = await changed(place(1, { ...a, rotation: 0, revision: revStart }), 'place piece 1');
+    const seenByA = placed.revision;
+    // B moves piece 1 -> revision advances to seenByA + 1.
+    const afterBMove = await changed(place(1, { ...b, rotation: 90, revision: seenByA }), 'B moves piece 1');
+    // A's late putAway with seenByA must be refused, keeping B's placement and revision.
+    await refused(putAway(1, seenByA), 409, 'LAYOUT_CONFLICT', 'late putAway');
+    assert.deepEqual(await layout(), afterBMove);
+
+    // B chooses floor 4 -> revision advances; A's late chooseDecor(floor 5) with afterBMove.revision is refused.
+    const afterBFloor = await changed(choose('floor', 4, afterBMove.revision), 'B chooses floor 4');
+    await refused(choose('floor', 5, afterBMove.revision), 409, 'LAYOUT_CONFLICT', 'late chooseDecor');
+    assert.deepEqual(await layout(), afterBFloor);
+
+    // B replaces floor with floor 5 -> revision advances; A's late clearDecor(floor) with afterBFloor.revision is refused.
+    const afterBFloor5 = await changed(choose('floor', 5, afterBFloor.revision), 'B switches to floor 5');
+    await refused(clear('floor', afterBFloor.revision), 409, 'LAYOUT_CONFLICT', 'late clearDecor');
+    assert.deepEqual(await layout(), afterBFloor5);
+
+    // Clean up piece 1 and floor 5 using current revisions.
+    await changed(putAway(1, afterBFloor5.revision), 'clean up piece 1');
+    await changed(clear('floor', afterBFloor5.revision + 1), 'clean up floor 5');
   });
 
   it('the equipment routes know the hand and the three gear slots: a top does not fit there', { timeout: 60_000 }, async () => {
@@ -253,7 +292,7 @@ describe('office layout', { skip }, () => {
     assert.deepEqual(full.placements[0], kept.placements[0]);
     await refused(place(2, { ...b, rotation: 0, revision: full.revision }), 409, 'PLACEMENT_LIMIT', 'the 121st piece');
     await changed(place(10, { ...b, rotation: 0, revision: full.revision }), 'moving a piece in a full office');
-    await changed(putAway(10), 'one away');
+    await changed(putAway(10, full.revision + 1), 'one away');
     await changed(place(2, { ...b, rotation: 0, revision: full.revision + 2 }), 'one in its place');
 
     await between((_, buy) => buy(9, room, null));
@@ -261,7 +300,7 @@ describe('office layout', { skip }, () => {
     assert.deepEqual([grown.level, grown.revision], [1, full.revision + 3], 'the room raises the level, not the revision');
     assert.deepEqual(grown.placements[0], kept.placements[0], 'the piece is not moved or dropped');
     await refused(place(1, { ...spot, rotation: 90, revision: grown.revision }), 409, 'PLACEMENT_OUT_OF_ROOM', 'its cell belongs to the bigger room\'s own furniture');
-    await changed(putAway(1), 'it can be put away');
+    await changed(putAway(1, grown.revision), 'it can be put away');
     assert.deepEqual(events.invalid.map(e => e.message), []);
   });
 });

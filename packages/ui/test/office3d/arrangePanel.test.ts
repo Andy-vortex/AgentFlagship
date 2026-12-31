@@ -401,7 +401,8 @@ for (const way of WAYS) {
 const elsewhere = async (v: Arranging, method: string, i: number, body?: object) => {
   v.line.deaf = true;
   const { layout } = await (await v.fx.fetch('/api/world')).json() as { layout: { revision: number } };
-  const got = await v.fx.fetch('/api/world/layout/placements/' + v.owned[i], { method, ...(body ? { body: JSON.stringify({ ...body, revision: layout.revision }) } : {}) });
+  const suffix = method === 'DELETE' ? `?revision=${layout.revision}` : '';
+  const got = await v.fx.fetch('/api/world/layout/placements/' + v.owned[i] + suffix, { method, ...(body ? { body: JSON.stringify({ ...body, revision: layout.revision }) } : {}) });
   assert.ok(got.ok, String(got.status));
 };
 
@@ -419,13 +420,17 @@ for (const way of WAYS.filter(w => w.what !== 'put away')) {
   });
 }
 
-test('put away while another page moved it: it is away, and only then called so', async t => {
+test('put away while another page changed the layout: refused with 409, not called done, and the newest office shows', async t => {
   const v = await arranging(t);
   await elsewhere(v, 'DELETE', 0);
   await goes(v, WAYS[2]);
-  await act(settle);
-  assert.match(v.said(), WAYS[2].done);
-  assert.equal(stored(v), undefined);
+  await act(async () => { await settle(); await settle(); });
+  const told = v.must('office3d-arrange-refused').textContent;
+  assert.ok(told.includes('布置刚在别处改过，已换成最新的样子') && told.includes('没收回'), told);
+  assert.doesNotMatch(foot(v), WAYS[2].done);
+  assert.equal(v.row(0).getAttribute('data-state'), 'stored');
+  assert.equal(v.row(1).getAttribute('data-state'), 'placed');
+  assert.ok(stored(v), 'piece 1 stays standing until the user acts on the newest layout');
 });
 
 test('moved while another page had put it away: it is not here any more, and nothing is selected', async t => {
@@ -576,6 +581,37 @@ test('装修: on its way, refused, without an answer: never called done before i
   await v.press(v.button(v.must('office3d-arrange-unsaved'), '再试一次'));
   await act(settle);
   assert.match(v.said(), /^地面?板?.*换成.+了。$/);
+});
+
+test('装修: overtaken by another page (choose and clear): 409 refuses, never called done, refreshes to latest', async t => {
+  const v = await arranging(t);
+  const wood = await useWorldStore.getState().purchase('decor.floor.ash', { kind: 'treasury' });
+  assert.ok(wood.ok, JSON.stringify(wood));
+  await act(settle);
+  await v.press(v.must('[data-arrange-page="decor"]'));
+  // Another page changes the layout (unheard here); choosing decor against the stale revision is 409.
+  await elsewhere(v, 'DELETE', 0);
+  await v.press(v.must('[data-decor-item="decor.floor.ash"]'));
+  await act(async () => { await settle(); await settle(); });
+  assert.ok(v.must('office3d-arrange-refused').textContent.includes('布置刚在别处改过，已换成最新的样子'));
+  assert.ok(v.must('office3d-arrange-refused').textContent.includes('没换上'));
+  assert.equal(v.said(), '');
+  assert.doesNotMatch(foot(v), /地板换成/);
+  assert.equal(useWorldStore.getState().layout?.decor.floor, undefined);
+  // Choose decor on the refreshed revision -> succeeds.
+  v.line.deaf = false;
+  await v.press(v.must('[data-decor-item="decor.floor.ash"]'));
+  await act(async () => { await settle(); await settle(); });
+  assert.match(v.said(), /地板换成.+了。$/);
+  assert.equal(useWorldStore.getState().layout?.decor.floor?.itemId, 'decor.floor.ash');
+  // Another page puts piece 1 away; clearing decor against the stale revision is 409 and keeps the floor decor.
+  await elsewhere(v, 'DELETE', 1);
+  await v.press(v.button(v.must('office3d-decor-floor'), '默认'));
+  await act(async () => { await settle(); await settle(); });
+  assert.ok(v.must('office3d-arrange-refused').textContent.includes('布置刚在别处改过，已换成最新的样子'));
+  assert.equal(v.said(), '');
+  assert.doesNotMatch(foot(v), /地板换成默认的样子了/);
+  assert.equal(useWorldStore.getState().layout?.decor.floor?.itemId, 'decor.floor.ash');
 });
 
 // ---- one press does one thing ----

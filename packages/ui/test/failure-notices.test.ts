@@ -801,8 +801,8 @@ test('every form that is refused with a 500 can show and copy the original text'
   await worldReady();
   const enter = async (placeholder: string, text: string) => { const el = get(`[placeholder="${placeholder}"]`); await user.write(el, text); return el; };
   const places: [string, () => React.ReactElement, () => Promise<unknown>][] = [
-    ['新建会话', drawer, async () => { await enter('输入新会话名称（可选）', '新的'); await user.tap('Enter'); }],
-    ['记忆', drawer, async () => { await user.mouse(button('新增')); await enter('输入跨会话长期有效的规范、偏好或避坑经验...', '写'); await user.mouse(button('保存')); }],
+    ['新建会话', drawer, async () => { await enter('输入新对话名称（可选）', '新的'); await user.tap('Enter'); }],
+    ['记忆', drawer, async () => { await user.mouse(button('新增')); await enter('输入跨对话长期有效的规范、偏好或避坑经验…', '写'); await user.mouse(button('保存')); }],
     ['技能', () => settings('skills'), async () => { await user.mouse(button('编辑规范库')); await enter('例如：架构规范 / 单测验收', '新规范'); await user.tap('Enter'); }],
     ['服务商', () => settings('providers'), async () => { await user.mouse(button('自定义添加')); await enter('例如：DeepSeek / OpenRouter', '新的一家'); await user.tap('Enter'); }],
     ['虚拟成员', () => settings('providers'), async () => { await user.mouse(button('新建成员')); await enter('例如：架构审查官', '甲'); await enter('architect', 'jia'); await user.tap('Enter'); }],
@@ -853,10 +853,10 @@ const pickFile = async () => {
   await settle();
 };
 const PRESSES: Press[] = [
-  { name: '删除服务商', page: () => settings('providers'), at: label('删除服务商 某家'), what: /^删除服务商/, kept: /这个服务商还在/ },
-  { name: '删除虚拟成员', page: () => settings('providers'), at: label('删除成员 审查官'), what: /^删除虚拟成员/, kept: /这位成员还在/ },
-  { name: '导入技能', page: () => settings('skills'), before: editSkills, at: () => button('导入'), what: /^导入技能/, kept: /没有导入任何技能/, act: pickFile },
-  { name: '删除技能', page: () => settings('skills'), before: editSkills, at: () => button('删除技能'), what: /^删除技能/, kept: /这个技能还在/ },
+  { name: '删除服务商', page: () => settings('providers'), at: label('删除服务商 某家'), what: /^删除服务商/, kept: /这个服务商还在/, guarded: true },
+  { name: '删除虚拟成员', page: () => settings('providers'), at: label('删除成员 审查官'), what: /^删除虚拟成员/, kept: /这位成员还在/, guarded: true },
+  { name: '导入技能', page: () => settings('skills'), before: editSkills, at: () => button('导入'), what: /^导入技能/, kept: /没有导入任何技能/, act: pickFile, guarded: true },
+  { name: '删除技能', page: () => settings('skills'), before: editSkills, at: () => button('删除技能'), what: /^删除技能/, kept: /这个技能还在/, guarded: true },
   { name: '禁用技能', page: () => settings('skills'), before: editSkills, at: label('禁用技能 规范'), what: /^开关技能/, kept: /还是启用的/ },
   { name: '删除记忆', page: drawer, at: label('移除该记忆条目'), what: /^删除记忆/, kept: /这条记忆还在/, guarded: true },
   { name: '置顶记忆', page: drawer, at: label('置顶记忆'), what: /^改置顶/, kept: /还是原来的样子/ },
@@ -915,11 +915,22 @@ for (const p of PRESSES) test(`${p.name}: refused, it says so beside the button,
 test('what was deleted is not reported as still there because the list could not be read again', async () => {
   await show(settings('providers'));
   listsFail = true;
-  await user.mouse(label('删除服务商 某家')());
+  await advanceGuard(600);
+  const delProv = label('删除服务商 某家')();
+  window.dispatchEvent(new PageEvent('keydown', { key: 'Tab' }));
+  delProv.focus();
+  delProv.dispatchEvent(new PageEvent('focusin'));
+  await advanceGuard(600);
+  await user.tap('Enter');
   await settle();
   none('refusal');
   assert.deepEqual(useOfficeStore.getState().providers, []);
-  await user.mouse(label('删除成员 审查官')());
+  const delMem = label('删除成员 审查官')();
+  window.dispatchEvent(new PageEvent('keydown', { key: 'Tab' }));
+  delMem.focus();
+  delMem.dispatchEvent(new PageEvent('focusin'));
+  await advanceGuard(600);
+  await user.tap('Enter');
   await settle();
   none('refusal');
   assert.deepEqual(useOfficeStore.getState().customAgents, []);
@@ -931,7 +942,13 @@ test('a provider that was not deleted keeps its open form', async () => {
   const name = () => get('[placeholder="例如：DeepSeek / OpenRouter"]');
   await user.write(name(), '改到一半');
   reply = { status: 409 };
-  await user.mouse(label('删除服务商 某家')());
+  await advanceGuard(600);
+  const delProv = label('删除服务商 某家')();
+  window.dispatchEvent(new PageEvent('keydown', { key: 'Tab' }));
+  delProv.focus();
+  delProv.dispatchEvent(new PageEvent('focusin'));
+  await advanceGuard(600);
+  await user.tap('Enter');
   await settle();
   assert.equal(name().value, '改到一半');
 });

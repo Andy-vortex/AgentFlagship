@@ -16,7 +16,7 @@ The scheduled tasks of a conversation (block O4f), against the kernel's own chec
 """
 import json, os, re, shutil, socket, subprocess, sys, tempfile
 from pathlib import Path
-from browser_session import STOP_ON_STDIN, connect, slowed, still, stop_fixture
+from browser_session import STOP_ON_STDIN, connect, press_agrees, slowed, still, stop_fixture
 from playwright.sync_api import expect, sync_playwright
 
 GOAL = '请分别拆分两个并行任务交付：一边实现预约接口 api.txt，另一边编写帮助文档 docs.txt'
@@ -223,7 +223,7 @@ with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_
         assert said.get_by_text('你', exact=True).count() == 0
         mark = page.locator('[data-pending-plan] [data-testid=plan-scheduled]')
         expect(mark).to_have_text('定时发起 · 早会汇总', timeout=120000)  # hang guard: the plan of the scripted supervisor
-        yes = page.locator('[data-pending-plan]').get_by_role('button', name='确认方案，立即派发')
+        yes = page.locator('[data-pending-plan]').get_by_role('button', name=re.compile('确认方案，立即派发'))
         expect(yes).to_be_enabled()
         now = pending()
         assert len(now) == 1 and [t['id'] for t in detail()['threads']] == threads and approvals == [], (approvals, now)
@@ -239,7 +239,7 @@ with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_
         page.screenshot(path=str(out / '3-message.png'))
         shown = kernel('GET', f"/api/sessions/{sid}/plan/{now[0]['planPayload']['planId']}/card?messageId={now[0]['id']}")['digest']
         with page.expect_response('**/plan/approve'):
-            yes.click()
+            press_agrees(page, yes)
         assert len(approvals) == 1 and approvals[0]['shown'] == shown, (approvals, shown)
         print('PASS sent: marked with the task and the time, the plan waits, the yes is the user\'s and carries the digest', flush=True)
 

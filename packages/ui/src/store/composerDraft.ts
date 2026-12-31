@@ -1,5 +1,6 @@
 import { useEffect, useSyncExternalStore, type SetStateAction } from 'react';
 import { apiClient } from '../api/client';
+import { describeFailure } from '../api/errors';
 import type { PendingAttachmentItem } from '../components/ChatStreaming';
 
 interface State {
@@ -42,10 +43,14 @@ class Slot {
         localId: attachment.id, uploading: false, attachment, fileName: attachment.originalName, size: attachment.size,
       }));
       this.patch({ ready: true, status: 'saved', error: undefined, inputText: draft.text, pendingAttachments: restored });
-    } catch (err) { this.fail(err); } finally { this.reading = false; }
+    } catch (err) { this.fail('loadDraft', err); } finally { this.reading = false; }
   };
-  private fail(err: unknown) {
-    this.patch({ status: 'failed', error: err instanceof Error ? err.message : '工作台未连接' });
+  private fail(action: 'loadDraft' | 'saveDraft', err: unknown) {
+    const f = describeFailure(action, err);
+    const error = f.unsure
+      ? `${f.headline.replace('失败：', '没有等到结果：')}${action === 'saveDraft' ? '（不确定有没有存好）' : ''}`
+      : f.headline;
+    this.patch({ status: 'failed', error });
   }
   private edit(change: Partial<State>) {
     if (!this.state.ready) return;
@@ -66,7 +71,7 @@ class Slot {
         this.revision = result.revision;
       }
       this.patch({ status: 'saved', error: undefined });
-    } catch (err) { this.dirty = true; this.fail(err); } finally { this.writing = false; }
+    } catch (err) { this.dirty = true; this.fail('saveDraft', err); } finally { this.writing = false; }
   };
   setInputText = (value: SetStateAction<string>) => this.edit({ inputText: resolve(value, this.state.inputText) });
   setPendingAttachments = (value: SetStateAction<PendingAttachmentItem[]>) =>

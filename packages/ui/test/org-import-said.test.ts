@@ -8,7 +8,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import React from 'react';
 import type { OrgCheckResponse, OrgProblem } from '@agent-office/shared';
 import { ORG_LIMITS } from '@agent-office/shared/org';
-import { PageEvent, User, openMiniPage, settle, type PageElement } from './fixtures/miniPage.ts';
+import { PageEvent, User, installGuardClock, openMiniPage, settle, type PageElement } from './fixtures/miniPage.ts';
 import { applyPreset, draftOf, patchPosition, presetFits, presetPay, type OrgDraft } from '../src/components/org/orgDraft.ts';
 import { faultText } from '../src/components/org/orgImport.ts';
 import { PAY_TEXT, payKey, presetClashes } from '../src/components/org/orgPay.ts';
@@ -79,6 +79,7 @@ const vite = await createServer({
   server: { middlewareMode: true, hmr: false, watch: null }, optimizeDeps: { noDiscovery: true, include: [] },
 });
 const { window, document } = openMiniPage();
+const guard = installGuardClock(document);
 Object.assign(window, { setInterval, clearInterval, setTimeout, clearTimeout });
 Object.assign(document.documentElement, { dataset: {}, classList: { toggle() {} } });
 Object.assign(globalThis, { ResizeObserver: class { observe() {} unobserve() {} disconnect() {} }, MutationObserver: class { observe() {} disconnect() {} } });
@@ -121,7 +122,7 @@ async function choose() {
   await calm();
 }
 async function confirm() {
-  await user.mouse(at('org-import-confirm'));
+  await guard.click(at('org-import-confirm'));
   await calm();
 }
 afterEach(async () => {

@@ -73,7 +73,7 @@ pub struct Left {
 
 impl Left {
     fn new(path: PathBuf, report: Report, branch: Option<(String, PathBuf)>) -> Left {
-        let Report { lost, stays, unclear, seen } = report;
+        let Report { lost, stays, unclear, seen, .. } = report;
         match seen {
             Some(seen) => Left { path, goes: lost, unclear, stays, branch, fate: Fate::Seen(seen) },
             None => Left { goes: lost, ..Left::that_stays(path, Fate::Unseen(unclear.join("；")), branch) },

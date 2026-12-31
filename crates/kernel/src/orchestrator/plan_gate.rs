@@ -20,7 +20,7 @@ use crate::{logging, repo};
 pub(super) async fn may_begin(state: &Shared, session_id: &str, supervisor: &str, agents: &[Value]) -> StepResult<()> {
     let org = state.db.call(|conn| Applied::now(conn)).await.map_err(msg)?;
     let Err(refused) = supervise::permitted(&org, agents, supervisor) else { return Ok(()) };
-    Err(tell(state, session_id, None, None, refused.message).await)
+    Err(tell(state, session_id, None, None, true, refused.message).await)
 }
 
 /// Once the session is being planned, as positions may have changed since it began: `planners` are the
@@ -32,7 +32,10 @@ pub(super) async fn may_go_on(
     agents: &[Value],
     placeholder: Option<&str>,
 ) -> StepResult<Applied> {
-    let org = state.db.call(|conn| Applied::now(conn)).await.map_err(msg)?;
+    let org = match state.db.call(|conn| Applied::now(conn)).await {
+        Ok(org) => org,
+        Err(error) => return Err(stop(state, session_id, planners[0], placeholder, error.message).await),
+    };
     for id in planners {
         if let Err(refused) = supervise::permitted(&org, agents, id) {
             return Err(stop(state, session_id, planners[0], placeholder, refused.message).await);
@@ -55,21 +58,45 @@ pub(super) async fn may_revise(state: &Shared, session_id: &str) -> ApiResult<()
 /// Ends a planning that was refused on its way: the reason takes the place of the placeholder, and the
 /// session no longer says it is planning. Gives the reason back for the `ERROR` event.
 pub(super) async fn stop(state: &Shared, session_id: &str, supervisor: &str, placeholder: Option<&str>, reason: String) -> String {
-    tell(state, session_id, Some(supervisor), placeholder, reason).await
+    tell(state, session_id, Some(supervisor), placeholder, true, reason).await
+}
+
+/// Ends a planning that failed before reaching a model when a placeholder already exists: replaces the
+/// placeholder with `reason`, puts the session back if still `PLANNING`, and clears the overlay. Never
+/// inserts a synthetic organization event when there is no placeholder.
+pub(super) async fn close_placeholder(
+    state: &Shared,
+    session_id: &str,
+    supervisor: &str,
+    placeholder: Option<&str>,
+    reason: String,
+) -> String {
+    let Some(id) = placeholder else { return reason };
+    tell(state, session_id, Some(supervisor), Some(id), false, reason).await
 }
 
 /// `planning`: the supervisor of a planning that has begun and ends here.
-async fn tell(state: &Shared, session_id: &str, planning: Option<&str>, placeholder: Option<&str>, reason: String) -> String {
-    let (sid, text, placeholder, ends) = (session_id.to_string(), reason.clone(), placeholder.map(str::to_string), planning.is_some());
+async fn tell(
+    state: &Shared,
+    session_id: &str,
+    planning: Option<&str>,
+    placeholder: Option<&str>,
+    add_if_missing: bool,
+    reason: String,
+) -> String {
+    let (sid, text, placeholder_id, ends) = (session_id.to_string(), reason.clone(), placeholder.map(str::to_string), planning.is_some());
     let told = state
         .db
         .call(move |conn| {
             let tx = conn.transaction()?;
             let patch = MessagePatch { content: Some(text.clone()), ..MessagePatch::default() };
-            let replaced = placeholder.map(|id| store::update_message(&tx, &id, patch)).transpose()?.flatten();
+            let replaced = placeholder_id.map(|id| store::update_message(&tx, &id, patch)).transpose()?.flatten();
             let message = match replaced {
-                Some(message) => ("MESSAGE_UPDATED", message),
-                None => ("MESSAGE_ADDED", store::add_message(&tx, &sid, ("system", "组织架构"), "SYSTEM_EVENT", &text)?),
+                Some(message) => Some(("MESSAGE_UPDATED", message)),
+                None if add_if_missing => {
+                    Some(("MESSAGE_ADDED", store::add_message(&tx, &sid, ("system", "组织架构"), "SYSTEM_EVENT", &text)?))
+                }
+                None => None,
             };
             let planned = ends && repo::get_session(&tx, &sid)?.is_some_and(|s| s["planStatus"] == "PLANNING");
             let session = if !planned {
@@ -86,13 +113,23 @@ async fn tell(state: &Shared, session_id: &str, planning: Option<&str>, placehol
         })
         .await;
     match told {
-        Ok(((kind, message), session)) => {
-            emit(state, kind, "message", streaming(&message, false));
+        Ok((message, session)) => {
+            if let Some((kind, message)) = message {
+                emit(state, kind, "message", streaming(&message, false));
+            }
             if let Some(session) = session {
                 emit(state, "SESSION_UPDATED", "session", session);
             }
         }
-        Err(e) => logging::warn("PLAN", "规划被拒的说明没有写入会话", serde_json::json!({"sessionId": session_id, "error": e.message})),
+        Err(e) => {
+            logging::warn("PLAN", "规划被拒的说明没有写入会话", serde_json::json!({"sessionId": session_id, "error": e.message}));
+            if let Some(id) = placeholder
+                && !state.orchestrator.shutting_down()
+                && let Ok(Some(message)) = super::late::closed(state, id.to_string(), &reason).await
+            {
+                emit(state, "MESSAGE_UPDATED", "message", streaming(&message, false));
+            }
+        }
     }
     if let Some(supervisor) = planning {
         state.orchestrator.set_overlay(supervisor, None);

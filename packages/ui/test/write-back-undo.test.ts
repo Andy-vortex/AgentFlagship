@@ -6,7 +6,7 @@ import { after, test } from 'node:test';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import React from 'react';
 import type { WriteBack } from '@agent-office/shared';
-import { User, openMiniPage, settle } from './fixtures/miniPage.ts';
+import { User, installGuardClock, openMiniPage, settle } from './fixtures/miniPage.ts';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 Object.defineProperty(globalThis, 'localStorage', {
@@ -20,6 +20,7 @@ const vite = await createServer({
 after(() => vite.close());
 const { useOfficeStore } = await vite.ssrLoadModule('/src/store/useOfficeStore.ts');
 const { document } = openMiniPage();
+const guard = installGuardClock(document);
 const { createRoot } = await import('react-dom/client');
 const { WriteBackResult } = await vite.ssrLoadModule('/src/components/DeliveryBoard.tsx');
 const { RecoveryConfirmation } = await vite.ssrLoadModule('/src/components/RecoveryPanel.tsx');
@@ -33,7 +34,9 @@ async function mounted(node: React.ReactNode, run: () => Promise<void>) {
   await settle();
   try { await run(); } finally { app.unmount(); await settle(); document.body.removeChild(container); }
 }
-const labels = () => document.body.querySelectorAll('button').map((b) => b.textContent);
+const labelOf = (b: { querySelector(s: string): { textContent: string } | null; textContent: string }) =>
+  (b.querySelector('[data-guard-ready]')?.textContent ?? b.textContent).trim();
+const labels = () => document.body.querySelectorAll('button').map(labelOf);
 
 test('an undo that cannot be done can be tried again, or left after a second click; any other one has no such way', async () => {
   const sent: object[] = [];
@@ -44,9 +47,14 @@ test('an undo that cannot be done can be tried again, or left after a second cli
   const item = (undo: WriteBack['undo']) =>
     ({ sessionId: 's', runId: 'r', revision: 7, writeBack: { id: 'wb-1', state: 'written', message: '已写回你的文件夹', undoAvailable: true, undo } });
   const press = async (label: string) => {
-    document.body.querySelectorAll('button').find((b) => b.textContent === label)!.focus();
-    await user.tap('Enter');
-    await settle();
+    const btn = document.body.querySelectorAll('button').find((b) => labelOf(b) === label)!;
+    if (btn.hasAttribute('data-agrees-to')) {
+      await guard.key(btn, 'Enter');
+    } else {
+      btn.focus();
+      await user.tap('Enter');
+      await settle();
+    }
   };
   const lost = { id: 'un-2', state: 'writing', message: '这些文件现在不在原处：甲.txt。', mayLeave: true } as const;
   await mounted(React.createElement(WriteBackResult, { item: item(lost) }), async () => {
@@ -84,9 +92,16 @@ test('the focus stays in the result, on a button that changes nothing', async ()
   apiClient.undoWriteBack = async (_s: string, _r: string, payload: object) => { sent.push(payload); return answer(); };
   useOfficeStore.setState({ wsStatus: 'connected', activeSession: { id: 'other' } });
   const user = new User();
-  const at = () => document.activeElement === document.body ? '(page)' : document.activeElement.getAttribute('aria-label') ?? document.activeElement.textContent;
-  const enter = async () => { await user.tap('Enter'); await settle(); };
-  const button = (label: string) => document.body.querySelectorAll('button').find((b) => b.textContent === label)!;
+  const at = () => document.activeElement === document.body ? '(page)' : document.activeElement.getAttribute('aria-label') ?? labelOf(document.activeElement);
+  const enter = async () => {
+    if (document.activeElement.hasAttribute('data-agrees-to')) {
+      await guard.key(document.activeElement, 'Enter');
+    } else {
+      await user.tap('Enter');
+      await settle();
+    }
+  };
+  const button = (label: string) => document.body.querySelectorAll('button').find((b) => labelOf(b) === label)!;
   const item = { sessionId: 's', runId: 'r', revision: 7, writeBack: { id: 'wb-1', state: 'written', message: '已写回', undoAvailable: true,
     undo: { id: 'un-2', state: 'writing', message: '不在原处', mayLeave: true } } };
   await mounted(React.createElement(WriteBackResult, { item }), async () => {
@@ -142,9 +157,16 @@ test('a question that is overtaken by what happens can only be closed', async ()
   apiClient.undoWriteBack = (_s: string, _r: string, payload: object) => { sent.push(payload); return new Promise((done) => { come = () => done({ ok: true }); }); };
   useOfficeStore.setState({ wsStatus: 'connected', activeSession: { id: 'other' } });
   const user = new User();
-  const at = () => document.activeElement.getAttribute('aria-label') ?? document.activeElement.textContent;
-  const enter = async () => { await user.tap('Enter'); await settle(); };
-  const button = (label: string) => document.body.querySelectorAll('button').find((b) => b.textContent === label)!;
+  const at = () => document.activeElement.getAttribute('aria-label') ?? labelOf(document.activeElement);
+  const enter = async () => {
+    if (document.activeElement.hasAttribute('data-agrees-to')) {
+      await guard.key(document.activeElement, 'Enter');
+    } else {
+      await user.tap('Enter');
+      await settle();
+    }
+  };
+  const button = (label: string) => document.body.querySelectorAll('button').find((b) => labelOf(b) === label)!;
   const writeBack = { id: 'wb-1', state: 'written', message: '已写回', undoAvailable: true };
   const lost = { id: 'un-2', state: 'writing', message: '不在原处：甲.txt', mayLeave: true };
   const item = (writeBack?: object) => ({ sessionId: 's', runId: 'r', revision: 7, writeBack });

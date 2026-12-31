@@ -4,6 +4,9 @@ import { folderLookup } from '../store/folderLookup';
 import { useOfficeStore } from '../store/useOfficeStore';
 import { folderName, type FolderAnswer } from '../utils/localFolderProject';
 import { focusOrPlace } from './disabledFocus';
+import { GUARD_COOLING_CLASS, GuardLabel } from './GuardLabel';
+import { agreesTo, useGuardCooling, whyNot } from './pressOrigin.ts';
+import { useSecondPress } from './secondPress.ts';
 
 const NO_WORKSPACE: FolderAnswer = { state: 'failed' };
 
@@ -137,25 +140,48 @@ export function AskedAgain({ headline, why }: { headline: string; why: string })
   );
 }
 
-/** The user's yes to a plan: never focused by itself. That a key held down does not press it is heldKeys.ts's work. */
-export function ApproveButton({ label, ready, disabled, describedBy, onApprove }: {
+/** The user's yes to a plan: never focused by itself. Guarded by pressOrigin + secondPress + GuardLabel. */
+export function ApproveButton({ label, ready, disabled, describedBy, guardName = 'plan-approve', showing = label, onApprove, onNotTaken }: {
   label: string;
   /** There is a plan to approve; without one the button only asks for another try. */
   ready: boolean;
   disabled: boolean;
   describedBy?: string;
+  guardName?: string;
+  showing?: string;
   onApprove: () => void;
+  onNotTaken?: (text: string) => void;
 }) {
+  const cooling = useGuardCooling(disabled ? '' : guardName);
+  const tell = useCallback((text: string) => onNotTaken?.(text), [onNotTaken]);
+  const onChanged = useCallback(() => tell(whyNot('changed', '没有确认', '方案内容', label)), [tell, label]);
+  const second = useSecondPress<string>(disabled ? [] : [showing], onChanged);
   return (
     <button
       type="button"
       disabled={disabled}
+      aria-disabled={disabled || cooling || undefined}
       aria-describedby={describedBy}
-      onClick={onApprove}
-      className="h-8 px-4 rounded-lg ao-btn-primary text-ao-body font-medium flex items-center gap-1 disabled:opacity-50 cursor-pointer"
+      {...agreesTo(
+        guardName,
+        (waited) => {
+          if (disabled) return false;
+          if (!waited || second.press(showing, showing, false, waited) !== 'agree') {
+            tell(whyNot('just-changed', '没有确认', '方案内容', label));
+            return false;
+          }
+          tell('');
+          onApprove();
+          return true;
+        },
+        (why) => tell(whyNot(why, '没有确认', '方案内容', label)),
+      )}
+      className={`h-8 px-4 rounded-lg ao-btn-primary border border-transparent text-ao-body font-medium flex items-center gap-1 disabled:opacity-50 cursor-pointer${
+        cooling && !disabled ? ` ${GUARD_COOLING_CLASS}` : ''
+      }`}
     >
       {ready && <Check className="w-3 h-3" />}
-      <span>{label}</span>
+      <GuardLabel label={label} cooling={cooling && !disabled} />
     </button>
   );
 }

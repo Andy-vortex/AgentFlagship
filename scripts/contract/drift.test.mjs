@@ -136,3 +136,38 @@ test('world-operations.json is refused when it disagrees with world.ts or with i
   assert.throws(broken(ops => { ops[1].events = ['NO_SUCH_SERVER_EVENT']; }), /unknown event NO_SUCH_SERVER_EVENT/);
   assert.throws(broken(ops => { ops[0].description = ''; }), /description/);
 });
+
+test('openapi.yaml declares revision and 409 LAYOUT_CONFLICT on every /api/world/layout write route', () => {
+  const doc = requireFrom('kernel-conformance')('yaml').parse(readFileSync(path.join(contractDir, 'openapi.yaml'), 'utf8'));
+  const placements = doc.paths['/api/world/layout/placements/{ownedId}'];
+  const decor = doc.paths['/api/world/layout/decor/{slot}'];
+  assert.equal(placements.put.requestBody.content['application/json'].schema.$ref, '#/components/schemas/PlaceFurnitureRequest');
+  assert.equal(decor.put.requestBody.content['application/json'].schema.$ref, '#/components/schemas/ChooseDecorRequest');
+  for (const [label, op] of [['DELETE placements', placements.delete], ['DELETE decor', decor.delete]]) {
+    const rev = (op.parameters ?? []).find(p => p.name === 'revision' && p.in === 'query');
+    assert.ok(rev && rev.required === true, `${label} must declare required query parameter revision in openapi.yaml`);
+  }
+  for (const [label, op] of [['PUT placements', placements.put], ['DELETE placements', placements.delete], ['PUT decor', decor.put], ['DELETE decor', decor.delete]]) {
+    const codes = op.responses?.['409']?.content?.['application/json']?.schema?.['x-codes'] ?? [];
+    assert.ok(codes.includes('LAYOUT_CONFLICT'), `${label} must declare 409 LAYOUT_CONFLICT in openapi.yaml`);
+  }
+});
+
+test('process.md and desktop launcher agree with instance_lock.rs on single-kernel instance lock exit code and refusal phrase', () => {
+  const rust = readFileSync(path.join(repoRoot, 'crates', 'kernel', 'src', 'instance_lock.rs'), 'utf8');
+  const processDoc = readFileSync(path.join(contractDir, 'process.md'), 'utf8');
+  const desktopLaunch = readFileSync(path.join(repoRoot, 'packages', 'desktop', 'src', 'kernel-launch.ts'), 'utf8');
+  const codeMatch = rust.match(/pub const EXIT_ALREADY_RUNNING:\s*i32\s*=\s*(\d+);/);
+  const prefixMatch = rust.match(/pub const ALREADY_RUNNING_PREFIX:\s*&str\s*=\s*"([^"]+)";/);
+  const desktopCodeMatch = desktopLaunch.match(/export const KERNEL_EXIT_ALREADY_RUNNING\s*=\s*(\d+);/);
+  assert.ok(codeMatch, 'EXIT_ALREADY_RUNNING constant must exist in instance_lock.rs');
+  assert.ok(prefixMatch, 'ALREADY_RUNNING_PREFIX constant must exist in instance_lock.rs');
+  assert.ok(desktopCodeMatch, 'KERNEL_EXIT_ALREADY_RUNNING constant must exist in packages/desktop/src/kernel-launch.ts');
+  assert.equal(
+    desktopCodeMatch[1],
+    codeMatch[1],
+    `desktop KERNEL_EXIT_ALREADY_RUNNING (${desktopCodeMatch[1]}) must equal Rust EXIT_ALREADY_RUNNING (${codeMatch[1]})`,
+  );
+  assert.ok(processDoc.includes(`EXIT_ALREADY_RUNNING\` = **${codeMatch[1]}**`), `process.md must document EXIT_ALREADY_RUNNING = ${codeMatch[1]}`);
+  assert.ok(processDoc.includes(prefixMatch[1]), `process.md must document refusal phrase: ${prefixMatch[1]}`);
+});

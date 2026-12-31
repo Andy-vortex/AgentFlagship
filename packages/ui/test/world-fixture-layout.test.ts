@@ -60,8 +60,9 @@ test('fixture layout: put out, move, put away; one event per real change with th
   value(await api.placeFurniture(sofa, { col: 4, row: 10, rotation: 90, revision: 1 }));
   const moved = value(await api.placeFurniture(plant, { col: 1, row: 10, rotation: 270, revision: 2 })).layout;
   assert.deepEqual(moved.placements.map((p) => p.ownedId), [plant, sofa], 'a moved piece keeps its turn in the list');
-  assert.equal(value(await api.putAwayFurniture(plant)).layout.revision, 4);
-  assert.equal(value(await api.putAwayFurniture(plant)).layout.revision, 4, 'not there: nothing changes');
+  assert.equal(code(await api.putAwayFurniture(plant, 2)), '409 LAYOUT_CONFLICT');
+  assert.equal(value(await api.putAwayFurniture(plant, 3)).layout.revision, 4);
+  assert.equal(value(await api.putAwayFurniture(plant, 3)).layout.revision, 4, 'not there: nothing changes even with stale revision');
   assert.equal(events.length, 4);
 });
 
@@ -81,12 +82,15 @@ test('fixture layout: every refusal, in the kernel\'s order, changes nothing', a
   assert.equal(code(await api.placeFurniture(sofa, { ...at, col: 99, revision: 7 })), '409 LAYOUT_CONFLICT', 'the revision comes before the room');
   assert.equal(code(await api.placeFurniture(sofa, { ...at, col: 17 })), '409 PLACEMENT_OUT_OF_ROOM', 'two cells wide at the last column');
   assert.equal(code(await api.placeFurniture(sofa, { ...at, row: 0 })), '409 PLACEMENT_OUT_OF_ROOM', 'on built-in furniture');
-  assert.equal(code(await api.chooseDecor('roof' as never, wood)), '400 INVALID_LAYOUT');
-  assert.equal(code(await api.chooseDecor('floor', 'own_x')), '400 INVALID_LAYOUT');
-  assert.equal(code(await api.chooseDecor('floor', 'own_00000000000000ff')), '404 OWNED_ITEM_NOT_FOUND');
-  assert.equal(code(await api.chooseDecor('wall', wood)), '400 DECOR_SLOT_MISMATCH');
-  assert.equal(code(await api.chooseDecor('floor', sofa)), '400 DECOR_SLOT_MISMATCH');
-  assert.equal(code(await api.clearDecor('roof' as never)), '400 INVALID_LAYOUT');
+  assert.equal(code(await api.chooseDecor('roof' as never, wood, 0)), '400 INVALID_LAYOUT');
+  assert.equal(code(await api.chooseDecor('floor', 'own_x', 0)), '400 INVALID_LAYOUT');
+  assert.equal(code(await api.chooseDecor('floor', wood, -1)), '400 INVALID_LAYOUT');
+  assert.equal(code(await api.chooseDecor('floor', 'own_00000000000000ff', 0)), '404 OWNED_ITEM_NOT_FOUND');
+  assert.equal(code(await api.chooseDecor('wall', wood, 0)), '400 DECOR_SLOT_MISMATCH');
+  assert.equal(code(await api.chooseDecor('floor', sofa, 0)), '400 DECOR_SLOT_MISMATCH');
+  assert.equal(code(await api.clearDecor('roof' as never, 0)), '400 INVALID_LAYOUT');
+  assert.equal(code(await api.clearDecor('floor', -1)), '400 INVALID_LAYOUT');
+  assert.equal(code(await api.putAwayFurniture(sofa, -1)), '400 INVALID_LAYOUT');
   assert.deepEqual(events, []);
   assert.equal(value(await api.getWorld()).layout.revision, 0);
   // The limit counts pieces that stand; one that stands can still be moved.
@@ -105,11 +109,13 @@ test('fixture layout: decor is chosen, kept and cleared; all nine slots can be w
   pay(40);
   const wood = await buy('decor.floor-wood');
   events.length = 0;
-  const on = value(await api.chooseDecor('floor', wood)).layout;
+  assert.equal(code(await api.chooseDecor('floor', wood, 1)), '409 LAYOUT_CONFLICT');
+  const on = value(await api.chooseDecor('floor', wood, 0)).layout;
   assert.deepEqual([on.decor, on.revision], [{ floor: { ownedId: wood, itemId: 'decor.floor-wood', assetKey: 'decor.floor.wood' } }, 1]);
-  assert.equal(value(await api.chooseDecor('floor', wood)).layout.revision, 1);
-  assert.deepEqual(value(await api.clearDecor('floor')).layout, { level: 0, placements: [], decor: {}, revision: 2 });
-  assert.equal(value(await api.clearDecor('floor')).layout.revision, 2);
+  assert.equal(value(await api.chooseDecor('floor', wood, 0)).layout.revision, 1, 'already there: retry with stale revision succeeds');
+  assert.equal(code(await api.clearDecor('floor', 0)), '409 LAYOUT_CONFLICT');
+  assert.deepEqual(value(await api.clearDecor('floor', 1)).layout, { level: 0, placements: [], decor: {}, revision: 2 });
+  assert.equal(value(await api.clearDecor('floor', 1)).layout.revision, 2, 'already default: retry with stale revision succeeds');
   assert.equal(events.length, 2);
   for (const slot of EQUIPMENT_SLOTS) {
     const item = FIXTURE_CATALOG.items.find((i) => i.slot === slot && !i.retired)!;

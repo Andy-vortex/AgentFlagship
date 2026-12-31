@@ -4,6 +4,7 @@ import { createContext, useContext } from 'react';
 import type * as THREE from 'three';
 import type { CameraFocus } from '../logic/cameraControl.ts';
 import { ZONE_IDS, type ZoneId } from '../logic/officePlan.ts';
+import type { PersonBodyBounds } from '../logic/personPick.ts';
 import type { Chest } from './chestBadge';
 import type { ModelCache } from './modelCache';
 import { Traffic } from './traffic.ts';
@@ -12,6 +13,10 @@ export interface PersonHandle {
   group: THREE.Group;
   /** Height of the tag anchor above the person's feet, for the current pose. */
   anchorHeight: () => number;
+  /** Current pose for tight body hit-testing (logic/personPick.ts); defaults to 'stand'. */
+  pose?: () => 'sit' | 'stand';
+  /** Lazy model-derived tight body bounds in group-local coordinates (logic/personPick.ts). */
+  bodyBounds?: () => PersonBodyBounds | null;
 }
 
 export class SceneRuntime {

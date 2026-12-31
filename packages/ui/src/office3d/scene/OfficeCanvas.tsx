@@ -29,6 +29,8 @@ import { Lights } from './Lights';
 import { hangingIn } from './hanging.ts';
 import { ModelCache, disposeObject } from './modelCache';
 import { Person } from './Person';
+import { pictureBox } from './personBounds.ts';
+import { PersonPicker } from './PersonPicker';
 import { Pets, type PetsProps } from './Pets';
 import { Room, type DeskView } from './Room';
 import { HabitTokens, RoutineProps } from './RoutineProps';
@@ -343,27 +345,6 @@ function FrameDriver({ visible, alive, quality, bestLevel, activityToken, onFram
   return null;
 }
 
-/** The box in view pixels around everything drawn of a person: body in its pose, clothes, aid (not the ring on the floor). */
-function pictureBox(group: THREE.Object3D, camera: THREE.Camera, size: { width: number; height: number }): Rect {
-  const box = { left: Infinity, top: Infinity, right: -Infinity, bottom: -Infinity };
-  const v = new THREE.Vector3();
-  group.updateWorldMatrix(true, true);
-  camera.updateMatrixWorld();
-  group.traverseVisible(o => {
-    const mesh = o as THREE.Mesh;
-    if (!mesh.isMesh || mesh.geometry.type === 'RingGeometry') return;
-    const drawn = mesh.geometry.index;
-    const count = drawn?.count ?? mesh.geometry.getAttribute('position').count;
-    for (let k = 0; k < count; k++) {
-      mesh.getVertexPosition(drawn ? drawn.getX(k) : k, v).applyMatrix4(mesh.matrixWorld).project(camera);
-      const [x, y] = [((v.x + 1) / 2) * size.width, ((1 - v.y) / 2) * size.height];
-      box.left = Math.min(box.left, x); box.right = Math.max(box.right, x);
-      box.top = Math.min(box.top, y); box.bottom = Math.max(box.bottom, y);
-    }
-  });
-  return box;
-}
-
 /** Projects each person's head to view pixels after every rendered frame, for the DOM name tags. */
 function TagProjector({
   plan,
@@ -572,8 +553,9 @@ export function SceneRoot(props: OfficeCanvasProps) {
         doorOpen={!!props.doorOpen} doorStill={props.reducedMotion} />
       {props.people.map(p => (
         <Person key={p.id} id={p.id} model={p.model} spot={p.id === shown?.id ? shown.spot : p.spot} shown={p.id === shown?.id} working={p.working && p.id !== shown?.id} carrying={!!p.carrying} sweating={p.sweating} worried={p.worried} seatFixed={p.seatFixed} halted={p.halted}
-          act={p.id === shown?.id ? undefined : p.act} gaze={p.id === shown?.id ? undefined : p.gaze} selected={p.id === props.selectedId} onPick={props.onPick} />
+          act={p.id === shown?.id ? undefined : p.act} gaze={p.id === shown?.id ? undefined : p.gaze} selected={p.id === props.selectedId} />
       ))}
+      <PersonPicker onPick={props.onPick} />
       {props.pets && <Pets {...props.pets} />}
       <ChestBadges people={props.people} positions={props.positions} />
       <RoutineProps people={shown ? props.people.filter(p => p.id !== shown.id) : props.people} />

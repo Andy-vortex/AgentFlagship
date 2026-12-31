@@ -72,6 +72,8 @@ const ConfirmBody: React.FC<ScheduleConfirmProps & { question: Question; task: S
     if (done) onClose();
     else setBusy(false);
   };
+  const notDone = question === 'delete' ? '没有删除' : question === 'disable' ? '没有停用' : '没有确认';
+  const scene = question === 'delete' ? 'delete' : 'allow';
   return (
     <div data-focus-place {...oneClickPerBurst}>
       <div className="mt-1 space-y-1 text-ao-body text-ao-secondary">
@@ -99,13 +101,13 @@ const ConfirmBody: React.FC<ScheduleConfirmProps & { question: Question; task: S
             (waited) => {
               if (busy || changed) return false;
               if (!waited || second.press(showing, showing, false, waited) !== 'agree') {
-                setNotTaken(whyNot('just-changed', '没有执行', '确认内容', words.yes));
+                setNotTaken(whyNot('just-changed', notDone, '确认内容', words.yes, scene));
                 return false;
               }
               void yes();
               return true;
             },
-            (why) => setNotTaken(whyNot(why, '没有执行', '确认内容', words.yes)),
+            (why) => setNotTaken(whyNot(why, notDone, '确认内容', words.yes, scene)),
           )}
           className={`h-7 px-3 rounded-md text-ao-body font-medium ao-btn-primary border border-transparent cursor-pointer disabled:cursor-not-allowed ${
             cooling && !busy && !changed ? GUARD_COOLING_CLASS : ''

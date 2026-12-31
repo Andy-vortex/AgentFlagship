@@ -363,7 +363,7 @@ export const LocalRelaysTab: React.FC = () => {
                       icon={<DownloadCloud className="w-3 h-3" />}
                       className="h-6 px-2 rounded-md border border-sky-400/50 bg-sky-600 hover:bg-sky-500 text-white text-ao-caption font-medium flex items-center gap-1 cursor-pointer disabled:opacity-50 aria-disabled:opacity-50"
                       onImport={() => { setNotTaken(null); void handleImportRelay(relay, false); }}
-                      onNotMeant={(why) => setNotTaken({ key: `relay:${relay.id}`, text: whyNot(why, '没有导入', '中转配置', relay.importedProviderId ? '更新同步服务商' : '一键导入为服务商') })}
+                      onNotMeant={(why) => setNotTaken({ key: `relay:${relay.id}`, text: whyNot(why, '没有导入', '中转配置', relay.importedProviderId ? '更新同步服务商' : '一键导入为服务商', 'import') })}
                     />
                     <RelayImportButton
                       guardName={`relay-import ${relay.id} fb`}
@@ -372,7 +372,7 @@ export const LocalRelaysTab: React.FC = () => {
                       busy={Boolean(busyKey)}
                       className="h-6 px-2 rounded-md text-ao-caption text-ao-primary cursor-pointer disabled:opacity-50 aria-disabled:opacity-50 ao-btn"
                       onImport={() => { setNotTaken(null); void handleImportRelay(relay, true); }}
-                      onNotMeant={(why) => setNotTaken({ key: `relay:${relay.id}`, text: whyNot(why, '没有导入', '中转配置', '导入并设为备用') })}
+                      onNotMeant={(why) => setNotTaken({ key: `relay:${relay.id}`, text: whyNot(why, '没有导入', '中转配置', '导入并设为备用', 'import') })}
                     />
                   </div>
                 )}
@@ -411,7 +411,7 @@ export const LocalRelaysTab: React.FC = () => {
                           type="text"
                           value={modelQuery}
                           onChange={(e) => setModelQuery(e.target.value)}
-                          placeholder="搜索模型名..."
+                          placeholder="搜索模型名…"
                           className="h-6 pl-5 pr-2 w-40 rounded-md bg-ao-surface border border-ao-hairline text-ao-caption text-ao-primary outline-none focus:border-sky-500/50"
                         />
                       </div>
@@ -549,7 +549,7 @@ export const LocalRelaysTab: React.FC = () => {
                             busy={Boolean(busyKey)}
                             className="h-6 px-2 rounded-md text-ao-caption text-ao-primary cursor-pointer aria-disabled:opacity-50 shrink-0 ao-btn"
                             onImport={() => { setNotTaken(null); void handleImportChannel(relay.id, ch.id, ch.name); }}
-                            onNotMeant={(why) => setNotTaken({ key: `channel:${ch.id}`, text: whyNot(why, '没有导入', '渠道配置', '导入为服务商') })}
+                            onNotMeant={(why) => setNotTaken({ key: `channel:${ch.id}`, text: whyNot(why, '没有导入', '渠道配置', '导入为服务商', 'import') })}
                           />
                         )}
                       </div>

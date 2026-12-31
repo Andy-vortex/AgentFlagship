@@ -12,7 +12,21 @@ import {
   type MenuItemConstructorOptions,
 } from 'electron';
 import { KernelProcessManager, type KernelStartResult } from './kernel-manager';
-import { KernelRestarter, MANUAL_RETRY_REASON, type KernelRestartStatus } from './kernel-restart';
+import {
+  BootWindowCloseTracker,
+  KernelBootRunner,
+  buildKernelRecoveryDialog,
+  resolveKernelRecoveryAction,
+  shouldQuitOnWindowAllClosed,
+} from './boot-failure';
+import {
+  KernelRestarter,
+  RESTART_MENU_LABEL,
+  RETRY_HINT,
+  formatGiveUpDialogText,
+  formatKernelNoticeText,
+  type KernelRestartStatus,
+} from './kernel-restart';
 import { isExternalWebUrl, isMainWindowSender, mainWindowIpc } from './ipc-sender';
 import { appendDesktopLog, getDesktopLogDir, type DesktopLogLevel } from './logger';
 import { guardNavigation, guardPermissions } from './web-guards';
@@ -31,6 +45,7 @@ process.on('unhandledRejection', (reason) => {
 });
 
 const kernelManager = new KernelProcessManager();
+const mainWindowCloseTracker = new BootWindowCloseTracker();
 let mainWindow: BrowserWindow | null = null;
 let targetUrl = '';
 let isQuitting = false;
@@ -42,21 +57,6 @@ interface KernelUserNotice {
   message: string;
 }
 
-function kernelNoticeText(status: KernelRestartStatus): string {
-  if (status.state === 'restarting') {
-    if (status.reason === MANUAL_RETRY_REASON) return '正在重新启动后台服务，请稍候，暂时无法操作。';
-    return `后台服务意外停止，正在自动重新启动（第 ${status.attempt} 次，最多 ${status.maxAttempts} 次）。请稍候，暂时无法操作。`;
-  }
-  if (status.state === 'restarted') {
-    // 不保证“任务已中断”：内核被强杀或原生崩溃时，执行进程及其子进程可能还活着、还在改工作区。
-    return '后台服务已重新启动，界面已重新连接。之前正在执行的任务可能没有正常结束，个别执行进程也可能仍在后台运行；请先检查相关会话和工作区，再决定是否继续。停止前已自动保存的输入还在，之后输入的内容可能没有保存。';
-  }
-  return `后台服务多次意外停止，已暂停自动重启。${RETRY_HINT}也可以打开日志目录，把 kernel.log 和 desktop-kernel.log 发给维护者；或退出后重新打开 AgentFlagship。`;
-}
-
-// 放弃后能再试的入口：状态条和弹框上的“重试”按钮、菜单“视图 → 重新启动后台服务”。
-const RESTART_MENU_LABEL = '重新启动后台服务';
-const RETRY_HINT = `可以点“重试”，或在菜单“视图 → ${RESTART_MENU_LABEL}”中再启动一次；`;
 const SESSION_END_NOTICE = `系统正在注销或关机，后台服务已停止，不会自动重新启动。如果系统并没有注销或关机，${RETRY_HINT.replace(/；$/, '。')}`;
 
 // Windows 注销或关机时，系统会先后发出 query-session-end 和 session-end，并可能在应用退出前
@@ -110,7 +110,7 @@ function requestKernelRetry(source: string): boolean {
 function handleKernelStatus(status: KernelRestartStatus, result?: KernelStartResult): void {
   logMain(status.state === 'restarted' ? 'INFO' : 'WARN', 'KERNEL', `内核重启状态: ${status.state}`, status);
   updateRestartMenuItem();
-  const notice: KernelUserNotice = { state: status.state, message: kernelNoticeText(status) };
+  const notice: KernelUserNotice = { state: status.state, message: formatKernelNoticeText(status) };
   if (status.state === 'restarted' && result) {
     // 新内核有新的会话凭据（端口尽量沿用原来的），重新加载页面让界面从 preload 取到新凭据。
     targetUrl = result.baseUrl;
@@ -119,48 +119,108 @@ function handleKernelStatus(status: KernelRestartStatus, result?: KernelStartRes
     return;
   }
   sendKernelNotice(notice);
-  if (status.state === 'gave-up') void askAfterGivingUp(notice.message);
+  if (status.state === 'gave-up') void askAfterGivingUp(status);
 }
 
-async function askAfterGivingUp(message: string): Promise<void> {
+async function askAfterGivingUp(status: Extract<KernelRestartStatus, { state: 'gave-up' }>): Promise<void> {
   const controller = new AbortController();
   giveUpDialog = controller;
   try {
-    await showGiveUpDialog(message, controller.signal);
+    await showGiveUpDialog(status, controller.signal);
   } finally {
     if (giveUpDialog === controller) giveUpDialog = null;
   }
 }
 
-async function showGiveUpDialog(message: string, signal: AbortSignal): Promise<void> {
+async function openDesktopLogDir(dir: string = getDesktopLogDir()): Promise<string> {
+  fs.mkdirSync(dir, { recursive: true });
+  return await shell.openPath(dir);
+}
+
+const bootRunner = new KernelBootRunner<KernelStartResult>({
+  platform: process.platform,
+  windowCloseTracker: mainWindowCloseTracker,
+  setupSteps: [
+    {
+      id: 'permissions',
+      stepLabel: '初始化权限保护',
+      message: '无法初始化权限保护',
+      summary: '桌面端未能完成权限保护设置，暂时无法继续启动。',
+      allowRetry: false,
+      // Camera, microphone, notifications, location and the rest are refused unless web-guards.ts lists them.
+      run: () => guardPermissions(session.defaultSession, () => targetUrl),
+    },
+    {
+      id: 'ipc',
+      stepLabel: '注册桌面通信通道',
+      message: '无法注册桌面通信通道',
+      summary: '桌面端未能完成内部通信通道注册，暂时无法继续启动。',
+      allowRetry: false,
+      run: () => registerIpcHandlers(),
+    },
+    {
+      id: 'menu',
+      stepLabel: '创建应用菜单',
+      message: '无法创建应用菜单',
+      summary: '桌面端未能创建应用菜单，暂时无法继续启动。',
+      allowRetry: false,
+      run: () => buildApplicationMenu(),
+    },
+  ],
+  startKernel: () => kernelManager.start({ preferredPort: 3001 }),
+  stopStarted: () => kernelManager.stop(),
+  onStarted: (kernel) => {
+    targetUrl = kernel.baseUrl;
+    logMain('INFO', 'BOOT', `AgentFlagship 主窗口加载地址: ${targetUrl}`, {
+      packaged: app.isPackaged,
+      managedKernel: kernel.managed,
+    });
+    mainWindow = createMainWindow(targetUrl, { autoLoad: false });
+  },
+  loadMainWindow: async (kernel) => {
+    if (!mainWindow || mainWindow.isDestroyed()) {
+      mainWindow = createMainWindow(kernel.baseUrl, { autoLoad: false });
+    }
+    await mainWindow.loadURL(kernel.baseUrl);
+  },
+  showDialog: (options) => dialog.showMessageBox(options),
+  getLogDir: () => getDesktopLogDir(),
+  openLogDir: (dir) => openDesktopLogDir(dir),
+  quit: () => app.quit(),
+  isQuitting: () => isQuitting,
+  log: logMain,
+});
+
+async function showGiveUpDialog(
+  status: Extract<KernelRestartStatus, { state: 'gave-up' }>,
+  signal: AbortSignal,
+): Promise<void> {
+  const dialogText = formatGiveUpDialogText(status);
   for (;;) {
     if (signal.aborted) return;
-    const options = {
+    const { options, actions } = buildKernelRecoveryDialog({
+      title: dialogText.title,
+      message: dialogText.message,
+      detail: dialogText.detail,
+      retryLabel: '重试',
+      quitLabel: '退出 AgentFlagship',
+      allowLater: true,
       signal,
-      type: 'error' as const,
-      title: 'AgentFlagship 后台服务已停止',
-      message: '后台服务多次意外停止',
-      detail: message,
-      buttons: ['重试', '打开日志目录', '退出 AgentFlagship', '稍后'],
-      defaultId: 0,
-      cancelId: 3,
-      noLink: true,
-    };
+    });
     const owner = mainWindow && !mainWindow.isDestroyed() ? mainWindow : undefined;
     const { response } = owner ? await dialog.showMessageBox(owner, options) : await dialog.showMessageBox(options);
     if (isQuitting || signal.aborted) return;
-    if (response === 0) {
+    const action = resolveKernelRecoveryAction(response, actions, options.cancelId);
+    if (action === 'retry') {
       requestKernelRetry('弹框');
       return;
     }
-    if (response === 2) {
+    if (action === 'quit') {
       app.quit();
       return;
     }
-    if (response !== 1) return;
-    const logDir = getDesktopLogDir();
-    fs.mkdirSync(logDir, { recursive: true });
-    await shell.openPath(logDir);
+    if (action !== 'open-logs') return;
+    await openDesktopLogDir();
   }
 }
 
@@ -287,7 +347,7 @@ function buildApplicationMenu(): void {
   Menu.setApplicationMenu(Menu.buildFromTemplate(template));
 }
 
-function createMainWindow(urlToLoad: string): BrowserWindow {
+function createMainWindow(urlToLoad: string, options?: { autoLoad?: boolean }): BrowserWindow {
   const isMac = process.platform === 'darwin';
   const preloadPath = path.join(__dirname, 'preload.cjs');
 
@@ -314,84 +374,101 @@ function createMainWindow(urlToLoad: string): BrowserWindow {
     },
   });
 
-  win.once('ready-to-show', () => {
-    if (!win.isDestroyed()) {
-      win.show();
-    }
-  });
+  mainWindowCloseTracker.trackWindow(win);
 
-  // 外部链接交由系统默认浏览器打开，避免劫持当前桌面主窗体
-  // Keep preload privileges confined to the bundled top-level document, and keep the sandboxed
-  // preview frame on its host page (web-guards.ts).
-  guardNavigation(win.webContents, () => targetUrl);
-  win.webContents.setWindowOpenHandler(({ url }) => {
-    if (isExternalWebUrl(url)) {
-      void shell.openExternal(url);
-    }
-    return { action: 'deny' };
-  });
+  try {
+    win.once('ready-to-show', () => {
+      if (!win.isDestroyed()) {
+        win.show();
+        mainWindowCloseTracker.markShown(win);
+      }
+    });
 
-  // 记录渲染进程警告/报错、加载失败与崩溃事件，便于后续排查前端异常
-  win.webContents.on(
-    'console-message',
-    (detailsOrEvent, legacyLevel?: number, legacyMessage?: string, legacyLine?: number, legacySourceId?: string) => {
-      const details = detailsOrEvent as unknown as {
-        level?: string;
-        message?: string;
-        lineNumber?: number;
-        sourceId?: string;
-      };
-      if (typeof details?.level === 'string') {
-        if (details.level === 'warning' || details.level === 'error') {
+    // 外部链接交由系统默认浏览器打开，避免劫持当前桌面主窗体
+    // Keep preload privileges confined to the bundled top-level document, and keep the sandboxed
+    // preview frame on its host page (web-guards.ts).
+    guardNavigation(win.webContents, () => targetUrl);
+    win.webContents.setWindowOpenHandler(({ url }) => {
+      if (isExternalWebUrl(url)) {
+        void shell.openExternal(url);
+      }
+      return { action: 'deny' };
+    });
+
+    // 记录渲染进程警告/报错、加载失败与崩溃事件，便于后续排查前端异常
+    win.webContents.on(
+      'console-message',
+      (detailsOrEvent, legacyLevel?: number, legacyMessage?: string, legacyLine?: number, legacySourceId?: string) => {
+        const details = detailsOrEvent as unknown as {
+          level?: string;
+          message?: string;
+          lineNumber?: number;
+          sourceId?: string;
+        };
+        if (typeof details?.level === 'string') {
+          if (details.level === 'warning' || details.level === 'error') {
+            logMain(
+              details.level === 'error' ? 'ERROR' : 'WARN',
+              'RENDERER',
+              `${details.message ?? ''} (${details.sourceId ?? ''}:${details.lineNumber ?? 0})`
+            );
+          }
+          return;
+        }
+        if (typeof legacyLevel === 'number' && legacyLevel >= 2) {
           logMain(
-            details.level === 'error' ? 'ERROR' : 'WARN',
+            legacyLevel >= 3 ? 'ERROR' : 'WARN',
             'RENDERER',
-            `${details.message ?? ''} (${details.sourceId ?? ''}:${details.lineNumber ?? 0})`
+            `${legacyMessage ?? ''} (${legacySourceId ?? ''}:${legacyLine ?? 0})`
           );
         }
-        return;
       }
-      if (typeof legacyLevel === 'number' && legacyLevel >= 2) {
-        logMain(
-          legacyLevel >= 3 ? 'ERROR' : 'WARN',
-          'RENDERER',
-          `${legacyMessage ?? ''} (${legacySourceId ?? ''}:${legacyLine ?? 0})`
-        );
-      }
-    }
-  );
-
-  win.webContents.on('did-fail-load', (_event, errorCode, errorDescription, validatedURL) => {
-    logMain(
-      'ERROR',
-      'RENDERER',
-      `页面加载失败 code=${errorCode} url=${validatedURL}: ${errorDescription}`
     );
-  });
 
-  win.webContents.on('render-process-gone', (_event, details) => {
-    logMain('ERROR', 'RENDERER', '渲染进程异常退出 render-process-gone', details);
-  });
+    win.webContents.on('did-fail-load', (_event, errorCode, errorDescription, validatedURL) => {
+      logMain(
+        'ERROR',
+        'RENDERER',
+        `页面加载失败 code=${errorCode} url=${validatedURL}: ${errorDescription}`
+      );
+    });
 
-  // Windows only: the session is about to end (shutdown, restart or log-off).
-  win.on('query-session-end', (event) => {
-    sessionEndingAt = Date.now();
-    logMain('INFO', 'SESSION', '系统即将结束会话 query-session-end', { reasons: event.reasons });
-  });
-  win.on('session-end', (event) => {
-    sessionEndingAt = Date.now();
-    logMain('INFO', 'SESSION', '系统正在结束会话 session-end，停止自动重启', { reasons: event.reasons });
-    kernelRestarter.stop();
-  });
+    win.webContents.on('render-process-gone', (_event, details) => {
+      logMain('ERROR', 'RENDERER', '渲染进程异常退出 render-process-gone', details);
+    });
 
-  win.on('closed', () => {
-    if (mainWindow === win) {
-      mainWindow = null;
+    // Windows only: the session is about to end (shutdown, restart or log-off).
+    win.on('query-session-end', (event) => {
+      sessionEndingAt = Date.now();
+      logMain('INFO', 'SESSION', '系统即将结束会话 query-session-end', { reasons: event.reasons });
+    });
+    win.on('session-end', (event) => {
+      sessionEndingAt = Date.now();
+      logMain('INFO', 'SESSION', '系统正在结束会话 session-end，停止自动重启', { reasons: event.reasons });
+      kernelRestarter.stop();
+    });
+
+    win.on('close', () => {
+      mainWindowCloseTracker.onClose(win);
+    });
+
+    win.on('closed', () => {
+      mainWindowCloseTracker.onClosed(win);
+      if (mainWindow === win) {
+        mainWindow = null;
+      }
+    });
+
+    if (options?.autoLoad !== false) {
+      void win.loadURL(urlToLoad);
     }
-  });
-
-  void win.loadURL(urlToLoad);
-  return win;
+    return win;
+  } catch (err) {
+    if (!win.isDestroyed()) {
+      win.destroy();
+    }
+    throw err;
+  }
 }
 
 function registerIpcHandlers(): void {
@@ -442,52 +519,41 @@ if (!gotLock) {
     if (mainWindow && !mainWindow.isDestroyed()) {
       if (mainWindow.isMinimized()) mainWindow.restore();
       mainWindow.focus();
-    } else if (targetUrl) {
+    } else if (targetUrl && !isQuitting && !bootRunner.isRunning) {
+      // 启动流程仍在进行（含失败框等待用户选择）时不另开窗口或旁路启动流程。
       mainWindow = createMainWindow(targetUrl);
     }
   });
 
-  app.whenReady().then(async () => {
-    // Camera, microphone, notifications, location and the rest are refused unless web-guards.ts lists them.
-    guardPermissions(session.defaultSession, () => targetUrl);
-    registerIpcHandlers();
-    buildApplicationMenu();
-
-    try {
-      const kernel = await kernelManager.start({ preferredPort: 3001 });
-      targetUrl = kernel.baseUrl;
-      logMain('INFO', 'BOOT', `AgentFlagship 主窗口加载地址: ${targetUrl}`, {
-        packaged: app.isPackaged,
-        managedKernel: kernel.managed,
-      });
-      mainWindow = createMainWindow(targetUrl);
-    } catch (err) {
-      logMain('ERROR', 'BOOT', 'AgentFlagship 启动失败', err);
-      const msg = err instanceof Error ? err.message : String(err);
-      dialog.showErrorBox('AgentFlagship 启动失败', `无法启动本地调度内核：\n\n${msg}`);
-      app.quit();
-    }
-  }).catch(err => {
-    logMain('ERROR', 'BOOT', '桌面初始化异常', err);
-    app.quit();
+  app.whenReady().then(() => bootRunner.start()).catch((err) => {
+    void bootRunner.handleFatalFailure(err);
   });
 
   app.on('activate', () => {
-    if (BrowserWindow.getAllWindows().length === 0 && targetUrl && !isQuitting) {
+    if (BrowserWindow.getAllWindows().length === 0 && targetUrl && !isQuitting && !bootRunner.isRunning) {
       mainWindow = createMainWindow(targetUrl);
     }
   });
 
   app.on('window-all-closed', () => {
-    if (process.platform !== 'darwin') {
+    if (isQuitting) return;
+    if (shouldQuitOnWindowAllClosed({ platform: process.platform, bootRunning: bootRunner.isRunning })) {
       app.quit();
     }
   });
 
   app.on('before-quit', (e) => {
-    if (isQuitting) return;
+    if (isQuitting) {
+      // 已经在等同一个内核停止过程（有 stopGraceMs + killWaitMs 上限，结束时调 app.exit(0)）；
+      // 再次进来必须同样阻止默认退出，避免提前放行把自启内核留在后台。
+      e.preventDefault();
+      return;
+    }
     isQuitting = true;
     e.preventDefault();
+    bootRunner.cancel();
+    giveUpDialog?.abort();
+    giveUpDialog = null;
     kernelRestarter.stop();
     void kernelManager.stop().finally(() => {
       app.exit(0);

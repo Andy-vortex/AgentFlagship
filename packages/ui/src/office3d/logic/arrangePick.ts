@@ -22,8 +22,11 @@ export type Picked =
   | { kind: 'fixed'; why: string }
   | { kind: 'empty' };
 
+/** An upright oriented box in room coordinates, turned by `turn` (radians, as three turns things round the y axis). Shared with person picking (logic/personPick.ts). */
+export interface OrientedBox { x: number; z: number; bottom: number; top: number; halfX: number; halfZ: number; turn: number }
+
 /** A box standing upright on the floor, turned by `turn` (radians, as three turns things round the y axis). */
-export interface PickBox { what: Picked; x: number; z: number; bottom: number; top: number; halfX: number; halfZ: number; turn: number }
+export interface PickBox extends OrientedBox { what: Picked }
 
 /** Thin and small things are a little easier to hit than they look. */
 const LEAST_HALF = 0.1;
@@ -78,7 +81,7 @@ export function fixedBoxes(plan: OfficePlan, pieces: ReadonlyMap<string, PieceSt
 }
 
 /** Where the ray goes into the box and out of it again, along the ray; null: past it. Not when it begins inside. */
-export function through({ origin, direction }: Ray, b: PickBox): { enter: number; leave: number } | null {
+export function through({ origin, direction }: Ray, b: OrientedBox): { enter: number; leave: number } | null {
   const [sin, cos] = [Math.sin(b.turn), Math.cos(b.turn)];
   // Into the box's own frame: the box is turned by `turn`, so the ray by as much the other way.
   const [dx, dz] = [origin.x - b.x, origin.z - b.z];

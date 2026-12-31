@@ -1491,3 +1491,6 @@ async fn secondary_interruption_queued_checkpoint_thread_does_not_double_charge_
     assert_eq!(preview_broken["actions"], json!(["end"]), "preview_broken={preview_broken}");
     f.shutdown_current().await;
 }
+
+#[path = "last_look_tests.rs"]
+pub(super) mod last_look;

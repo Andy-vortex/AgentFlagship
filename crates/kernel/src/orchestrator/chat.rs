@@ -136,6 +136,7 @@ async fn plan_directive(
     let session_id = str_of(session, "id");
     // Before the supervisor answers himself or plans (P1).
     super::plan_gate::may_begin(state, &session_id, supervisor, &agents).await?;
+    crate::git_version::need(&state.data_dir).await?;
     let planning = super::planning::UnderWay::begin(state, &session_id);
     let done = answer_or_plan(state, session, supervisor, agents, directive, attachments, turn).await;
     planning.over().await;
@@ -217,7 +218,12 @@ async fn answer_or_plan(
     let chosen = skill_use::keys(matched.iter().chain(&prerequisites));
     let routes = routing_for(state, &session_id, supervisor, &agents, assessment.level, placeholder.as_deref(), &chosen).await?;
     let sid = session_id.clone();
-    let planning = state.db.call(move |conn| store::set_status(conn, &sid, "PLANNING", Some(10.0))).await.map_err(msg)?;
+    let planning = match state.db.call(move |conn| store::set_status(conn, &sid, "PLANNING", Some(10.0))).await {
+        Ok(session) => session,
+        Err(error) => {
+            return Err(super::plan_gate::close_placeholder(state, &session_id, supervisor, placeholder.as_deref(), msg(error)).await);
+        }
+    };
     if let Some(s) = planning {
         emit(state, "SESSION_UPDATED", "session", s);
     }
@@ -229,7 +235,12 @@ async fn answer_or_plan(
     agents_updated(state, supervisor).await;
 
     let ws = workspace.clone();
-    let memories = state.db.call(move |conn| repo::list_memories(conn, Some(&ws))).await.map_err(msg)?;
+    let memories = match state.db.call(move |conn| repo::list_memories(conn, Some(&ws))).await {
+        Ok(memories) => memories,
+        Err(error) => {
+            return Err(super::plan_gate::close_placeholder(state, &session_id, supervisor, placeholder.as_deref(), msg(error)).await);
+        }
+    };
     let live = !(assessment.level == Level::Low && attachments.is_empty() && matched.is_none());
     if placeholder.is_none() && live {
         let (sid, sup, sup_name) = (session_id.clone(), supervisor.to_string(), name.clone());
@@ -242,7 +253,12 @@ async fn answer_or_plan(
         placeholder = Some(str_of(&m, "id"));
         terminal(state, &session_id, &format!("\x1b[36m[AgentOffice 主控]\x1b[0m {name} 正在规划技术执行方案...\r\n\r\n"), true);
     }
-    let api = api_planner(state, routes.supervisor_route.as_ref(), &agents, supervisor).await?;
+    let api = match api_planner(state, routes.supervisor_route.as_ref(), &agents, supervisor).await {
+        Ok(api) => api,
+        Err(reason) => {
+            return Err(super::plan_gate::close_placeholder(state, &session_id, supervisor, placeholder.as_deref(), reason).await);
+        }
+    };
     let (project_blueprint, repo_map) = context_blocks(state, &reading, !live).await;
     let skill_name = matched.as_ref().map(|k| k.name.clone());
     let prerequisite_names = prerequisites.iter().map(|p| p.name.clone()).collect();

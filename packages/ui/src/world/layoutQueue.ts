@@ -1,17 +1,17 @@
 // Changes of the office's layout (furniture placements and the decor in use) on their way to the kernel.
 // The rules, without React or zustand (store.ts wires them, test/world-layout.test.ts runs them alone):
-// - one request at a time, in order: every placement names the layout revision it was decided on
-//   (WorldLayout.revision), and that is the one the previous answer brought;
+// - one request at a time, in order: every layout write (place, putAway, chooseDecor, clearDecor) names the
+//   layout revision it was decided on (WorldLayout.revision), and that is the one the previous answer brought;
 // - a newer change of the same piece or decor place replaces one that has not been sent yet, so pressing an
 //   arrow ten times does not send ten requests. One that was sent and got no answer stays: it may have been stored, so
 //   its own end is found out first, and the newer one goes after it;
 // - what the page shows is the kernel's layout with the waiting changes on top (replayLayout);
 // - an unknown result (no answer, a 5xx) keeps the change and tries again after growing pauses, a few times
-//   only, then retry() (「再试一次」) tries again. Sending a placement twice is safe: the kernel answers 200
-//   for a piece that already stands exactly there. Meanwhile the world is read again, and what it says counts: the change
+//   only, then retry() (「再试一次」) tries again. Sending a layout write twice is safe: the kernel answers 200
+//   when the office is already in the requested state. Meanwhile the world is read again, and what it says counts: the change
 //   is there (stored after all), the office was rearranged (overtaken, as below), or it is not there yet (`checked`);
 // - a refusal drops the change and says so (`refused`), and the world is read again. A 409 LAYOUT_CONFLICT
-//   means the office was rearranged elsewhere: every placement still waiting was decided on the old picture,
+//   means the office was rearranged elsewhere: every change still waiting was decided on the old picture,
 //   so all of them are dropped and named, never written over what the other page did.
 import type { DecorSlot, FurnitureRotation, WorldLayout, WorldLayoutResponse } from '@agent-office/shared';
 import type { WorldApiError, WorldResult } from './api.ts';
@@ -83,7 +83,7 @@ export interface LayoutQueue {
 /** `stood`: whether the piece stood in the kernel's layout when this was decided. `asked`: the revision it was sent with when no clear answer came: nobody knows whether it was stored. */
 interface Entry { change: LayoutChange; quiet: boolean; stood: boolean; done: (outcome: LayoutOutcome) => void; asked?: number }
 
-const OVERTAKEN: WorldApiError = { kind: 'world', status: 409, code: 'LAYOUT_CONFLICT', message: '办公室的布置刚在别处改过，请看过最新的样子再摆' };
+const OVERTAKEN: WorldApiError = { kind: 'world', status: 409, code: 'LAYOUT_CONFLICT', message: '办公室的布置刚在别处改过，请看过最新的样子再改' };
 
 /** What a change is about: a piece of furniture or a decor place. */
 export function layoutTarget(change: LayoutChange): string {
@@ -136,9 +136,9 @@ export function createLayoutQueue(io: LayoutIo, options: { retryMs?: readonly nu
     entry.done({ ok: true });
   };
 
-  /** Takes a refused change out and names it; overtaken by another page, every waiting placement goes with it. */
+  /** Takes a refused change out and names it; overtaken by another page, every waiting layout change goes with it. */
   const refuse = (entry: Entry, error: WorldApiError, conflict: boolean): Entry[] => {
-    const gone = conflict ? entries.filter((e) => e.change.kind === 'place') : [entry];
+    const gone = conflict ? [...entries] : [entry];
     entries = entries.filter((e) => !gone.includes(e));
     failed = false;
     retries = 0;
@@ -174,10 +174,8 @@ export function createLayoutQueue(io: LayoutIo, options: { retryMs?: readonly nu
           stored(entry);
           continue;
         }
-        if (entry.change.kind === 'place') {
-          for (const e of refuse(entry, OVERTAKEN, true)) e.done({ ok: false, reason: 'refused', error: OVERTAKEN, conflict: true });
-          continue;
-        }
+        for (const e of refuse(entry, OVERTAKEN, true)) e.done({ ok: false, reason: 'refused', error: OVERTAKEN, conflict: true });
+        continue;
       }
       sending = entry;
       const result = await io.send(entry.change, revision);

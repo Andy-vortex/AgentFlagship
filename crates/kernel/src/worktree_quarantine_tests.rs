@@ -492,6 +492,56 @@ async fn non_array_and_read_failure_degrade_and_deduplicate_warnings() {
     assert_eq!(db_list.warn_count_for_test(), 1, "repeated identical read failure is deduplicated");
 }
 
+#[tokio::test]
+async fn status_reports_truthful_logs_deduplicates_with_list_and_flags_dropped_entries() {
+    let data = crate::util::test_dir("wq-status-log");
+    let wt_hit = data.join("worktrees").join("s1").join("hit");
+    let wt_miss = data.join("worktrees").join("s1").join("miss");
+
+    // 1. Corrupt JSON: status() logs without "按空清单处理", and alternating with list() does not double-log.
+    let corrupt = Quarantine::memory_with(Some("{not json"));
+    assert!(matches!(corrupt.status(&wt_miss).await, QuarantineStatus::Unreadable(_)));
+    assert_eq!(corrupt.warn_count_for_test(), 1);
+    let msg = corrupt.problem().expect("status must record problem");
+    assert!(msg.starts_with("读取失败或内容损坏：") && !msg.contains("按空清单处理"), "unexpected status log: {msg}");
+    assert!(corrupt.list().await.is_empty());
+    assert_eq!(corrupt.warn_count_for_test(), 1, "list() after status() on same corrupt JSON must not log again");
+
+    // 2. Non-array JSON: status() logs without "按空清单处理", and alternating with list() does not double-log.
+    let non_array = Quarantine::memory_with(Some("{}"));
+    assert_eq!(non_array.status(&wt_miss).await, QuarantineStatus::Unreadable("内容不是数组（object）".into()));
+    assert_eq!(non_array.warn_count_for_test(), 1);
+    assert_eq!(non_array.problem().as_deref(), Some("内容不是数组（object）"));
+    assert!(non_array.list().await.is_empty());
+    assert_eq!(non_array.warn_count_for_test(), 1, "list() after status() on same non-array must not log again");
+
+    // 3. Closed DB: status() logs "读取失败：…" without "按空清单处理", and list() -> status() -> list() logs once.
+    let state = test_state(&data);
+    let db_list = Quarantine::memory();
+    db_list.use_database(&state);
+    state.db.close();
+    assert!(matches!(db_list.status(&wt_miss).await, QuarantineStatus::Unreadable(_)));
+    assert_eq!(db_list.warn_count_for_test(), 1);
+    let db_msg = db_list.problem().expect("closed db status must record problem");
+    assert!(db_msg.starts_with("读取失败：") && !db_msg.contains("按空清单处理"), "unexpected db status log: {db_msg}");
+    assert!(db_list.list().await.is_empty());
+    assert_eq!(db_list.warn_count_for_test(), 1, "list() after status() on closed DB must not log again");
+    assert!(matches!(db_list.status(&wt_miss).await, QuarantineStatus::Unreadable(_)));
+    assert_eq!(db_list.warn_count_for_test(), 1, "status() after list() on closed DB must not log again");
+
+    // 4. Dropped invalid entry + valid entry: hit -> Quarantined, miss -> Unreadable, contains(miss) -> false.
+    let partial = Quarantine::memory_with(Some(
+        &json!([
+            {"path": "", "workspacePath": "/w", "reason": "bad", "pids": [], "at": 1},
+            {"path": text(&wt_hit), "workspacePath": "/w", "reason": "ok", "pids": [], "at": 1}
+        ])
+        .to_string(),
+    ));
+    assert_eq!(partial.status(&wt_hit).await, QuarantineStatus::Quarantined);
+    assert_eq!(partial.status(&wt_miss).await, QuarantineStatus::Unreadable("隔离清单里有 1 条读不出来".into()));
+    assert!(!partial.contains(&wt_miss).await);
+}
+
 /// Windows resolves a path to the name the folder has when it is asked for, which is after it was found. This is how a test
 /// has somebody rename it in between.
 pub(crate) mod by_then {

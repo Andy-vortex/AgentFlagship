@@ -4,6 +4,10 @@ import type { LeftoversApi, LocalFolderApi } from '../localFolder/api.ts';
 import type {
   AgentInfo, PluginCatalog, PluginChange,
   ComposerDraft, Workbench, WorkbenchAction, TeamCatalog, TeamPreview,
+  WorktreeLeftovers,
+  WorktreeLeftoverInspectResponse,
+  WorktreeLeftoverRemoveResponse,
+  WorktreeLeftoverStrikeOutResponse,
   ApiErrorResponse,
   DeleteSessionResponse,
   DeliveryReceipt,
@@ -193,6 +197,21 @@ export const apiClient = {
     remove: (name, seen) => requestJson('/api/local-projects/leftovers/' + encodeURIComponent(name) + (seen ? '?seen=' + encodeURIComponent(seen) : ''), { method: 'DELETE' }),
     cancel: id => requestJson('/api/local-projects/' + encodeURIComponent(id) + '/cancel', { method: 'POST' }),
   } satisfies LeftoversApi as LeftoversApi,
+  worktreeLeftovers: {
+    list: () => requestJson<WorktreeLeftovers>('/api/worktree-leftovers', { cache: 'no-store' }),
+    inspect: (path: string) => requestJson<WorktreeLeftoverInspectResponse>('/api/worktree-leftovers/inspect', {
+      method: 'POST',
+      body: JSON.stringify({ path }),
+    }),
+    remove: (path: string, seen: string) => requestJson<WorktreeLeftoverRemoveResponse>('/api/worktree-leftovers/remove', {
+      method: 'POST',
+      body: JSON.stringify({ path, seen }),
+    }),
+    strikeOut: (path: string) => requestJson<WorktreeLeftoverStrikeOutResponse>('/api/worktree-leftovers/strike-out', {
+      method: 'POST',
+      body: JSON.stringify({ path }),
+    }),
+  },
   workbench(action?: WorkbenchAction) {
     return requestJson<Workbench>('/api/workbench', action ? { method: 'PATCH', body: JSON.stringify(action) } : {});
   },
@@ -738,3 +757,7 @@ export const apiClient = {
     return requestJson<TokenEfficiencySummaryDto>(`/api/telemetry/token-efficiency${query}`);
   },
 };
+
+export function strikeOutWorktreeLeftover(path: string): Promise<WorktreeLeftoverStrikeOutResponse> {
+  return apiClient.worktreeLeftovers.strikeOut(path);
+}

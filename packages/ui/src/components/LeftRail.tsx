@@ -1,6 +1,7 @@
 import React, { useMemo } from 'react';
 import { AnimatePresence, motion } from 'framer-motion';
 import {
+  AlertTriangle,
   Command,
   History,
   Monitor,
@@ -19,6 +20,8 @@ import {
   Trash2,
 } from 'lucide-react';
 import { type ThemeMode, useOfficeStore } from '../store/useOfficeStore';
+import { useWorktreeLeftovers } from '../store/worktreeLeftovers';
+import { worktreeLeftoversReminder } from './WorktreeLeftoversPanel';
 import { fullTime, humanTime, quotedSegments } from '../utils/teamVoice';
 import { keyLabel } from '../utils/shortcutLabel.ts';
 import { MOTION_FAST } from '../utils/motion';
@@ -211,6 +214,11 @@ export const LeftRail: React.FC = () => {
   const startRename = useOfficeStore((s) => s.startRename);
   const team = useTeam();
   const nameOf = useMemberNames();
+  const worktreeLeftovers = useWorktreeLeftovers((s) => s.data);
+  const leftoversReminder = useMemo(
+    () => worktreeLeftoversReminder(worktreeLeftovers, { surface: 'rail' }),
+    [worktreeLeftovers],
+  );
 
   const recent = useMemo(
     () =>
@@ -267,7 +275,7 @@ export const LeftRail: React.FC = () => {
       onClick={() => openSettings('cli')}
       className={
         label
-          ? 'h-8 px-2 rounded-lg flex items-center gap-2 text-ao-body text-ao-secondary hover:text-ao-primary ao-btn-quiet cursor-pointer'
+          ? 'h-8 px-2 rounded-lg flex items-center gap-2 text-ao-body text-ao-secondary hover:text-ao-primary ao-btn-quiet cursor-pointer shrink-0 whitespace-nowrap'
           : iconBtn
       }
     >
@@ -275,6 +283,46 @@ export const LeftRail: React.FC = () => {
       {label && <span>设置</span>}
     </button>
   );
+
+  const leftoversReminderButton = (label: boolean) => {
+    if (!leftoversReminder) return null;
+    if (label) {
+      return (
+        <button
+          type="button"
+          data-testid="rail-leftovers-reminder"
+          data-icon="AlertTriangle"
+          aria-label={leftoversReminder.fullLabel}
+          title={leftoversReminder.fullLabel}
+          onClick={() => openSettings('update')}
+          className="h-8 px-2 rounded-lg ao-btn flex items-center gap-1.5 text-ao-caption font-medium text-ao-primary shrink-0 whitespace-nowrap max-w-[104px] cursor-pointer"
+        >
+          <AlertTriangle className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+          <span className="truncate">{leftoversReminder.label}</span>
+        </button>
+      );
+    }
+    return (
+      <button
+        type="button"
+        data-testid="rail-leftovers-reminder"
+        data-icon="AlertTriangle"
+        aria-label={leftoversReminder.fullLabel}
+        title={leftoversReminder.fullLabel}
+        onClick={() => openSettings('update')}
+        className={
+          leftoversReminder.compactCount
+            ? 'min-w-8 max-w-[44px] h-8 px-1.5 rounded-lg ao-btn flex items-center justify-center gap-0.5 text-ao-primary shrink-0 whitespace-nowrap cursor-pointer'
+            : 'w-8 h-8 rounded-lg ao-btn flex items-center justify-center text-ao-primary shrink-0 cursor-pointer'
+        }
+      >
+        <AlertTriangle className={leftoversReminder.compactCount ? 'w-3.5 h-3.5 shrink-0' : 'w-4 h-4 shrink-0'} aria-hidden="true" />
+        {leftoversReminder.compactCount && (
+          <span className="text-ao-caption leading-none font-mono-tabular font-semibold">{leftoversReminder.compactCount}</span>
+        )}
+      </button>
+    );
+  };
 
   return (
     <aside
@@ -411,7 +459,8 @@ export const LeftRail: React.FC = () => {
 
           <div className="shrink-0 h-12 px-2 border-t border-ao-hairline flex items-center gap-1">
             {settingsButton(true)}
-            <span className="flex-1" />
+            {leftoversReminderButton(true)}
+            <span className="flex-1 min-w-0" />
             <ThemeButton />
             <MoreMenu placement="above" />
           </div>
@@ -455,6 +504,7 @@ export const LeftRail: React.FC = () => {
             </li>
           </ul>
           <div className="py-2 flex flex-col items-center gap-1 border-t border-ao-hairline w-full">
+            {leftoversReminderButton(false)}
             {settingsButton(false)}
             <ThemeButton />
             <MoreMenu placement="right" />

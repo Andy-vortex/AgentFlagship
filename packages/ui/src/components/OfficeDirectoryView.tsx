@@ -243,22 +243,32 @@ export const OfficeDirectoryView: React.FC = () => {
                 { id: 'busy', label: `执行中 (${rosterCounts.busy})` },
                 { id: 'offline', label: `未安装 (${rosterCounts.offline})` },
               ] as const
-            ).map((tab) => (
-              <button
-                key={tab.id}
-                {...rosterTabs.tab(tab.id)}
-                type="button"
-                data-testid={`directory-roster-filter-${tab.id}`}
-                onClick={() => rosterTabs.select(tab.id)}
-                className={`h-6 px-2 rounded-md text-ao-caption border transition-colors cursor-pointer ${
-                  rosterFilter === tab.id
-                    ? 'bg-ao-active border-ao-hairline text-ao-primary font-medium'
-                    : 'bg-ao-surface border-ao-hairline text-ao-secondary hover:text-ao-primary'
-                }`}
-              >
-                {tab.label}
-              </button>
-            ))}
+            ).map((tab) => {
+              const selected = rosterFilter === tab.id;
+              return (
+                <button
+                  key={tab.id}
+                  {...rosterTabs.tab(tab.id)}
+                  type="button"
+                  data-testid={`directory-roster-filter-${tab.id}`}
+                  onClick={() => rosterTabs.select(tab.id)}
+                  className={`relative h-6 px-2 rounded-md text-ao-caption border transition-colors cursor-pointer ${
+                    selected
+                      ? 'bg-ao-active border-ao-strong text-ao-primary font-medium'
+                      : 'bg-ao-surface border-ao-hairline text-ao-secondary hover:text-ao-primary'
+                  }`}
+                >
+                  <span>{tab.label}</span>
+                  {selected && (
+                    <span
+                      aria-hidden="true"
+                      data-testid="directory-roster-filter-indicator"
+                      className="absolute left-1 right-1 bottom-0 h-[2px] rounded-full bg-ao-primary"
+                    />
+                  )}
+                </button>
+              );
+            })}
             </div>
 
             <button
@@ -536,26 +546,40 @@ export const OfficeDirectoryView: React.FC = () => {
                 type="button"
                 data-testid="directory-ledger-scope-latest"
                 onClick={() => scopeTabs.select('latest')}
-                className={`px-2 py-0.5 rounded-md cursor-pointer ${
+                className={`relative px-2 py-0.5 rounded-md cursor-pointer ${
                   ledgerScope === 'latest'
                     ? 'bg-ao-active text-ao-primary font-medium'
                     : 'text-ao-muted hover:text-ao-primary'
                 }`}
               >
-                {unplacedAmong(threads) ? '眼下' : '当前轮次'} ({newestRun(threads).length})
+                <span>{unplacedAmong(threads) ? '眼下' : '当前轮次'} ({newestRun(threads).length})</span>
+                {ledgerScope === 'latest' && (
+                  <span
+                    aria-hidden="true"
+                    data-testid="directory-ledger-scope-indicator"
+                    className="absolute left-1 right-1 bottom-0 h-[2px] rounded-full bg-ao-primary"
+                  />
+                )}
               </button>
               <button
                 {...scopeTabs.tab('all')}
                 type="button"
                 data-testid="directory-ledger-scope-all"
                 onClick={() => scopeTabs.select('all')}
-                className={`px-2 py-0.5 rounded-md cursor-pointer ${
+                className={`relative px-2 py-0.5 rounded-md cursor-pointer ${
                   ledgerScope === 'all'
                     ? 'bg-ao-active text-ao-primary font-medium'
                     : 'text-ao-muted hover:text-ao-primary'
                 }`}
               >
-                全部历史 ({threads.length})
+                <span>全部历史 ({threads.length})</span>
+                {ledgerScope === 'all' && (
+                  <span
+                    aria-hidden="true"
+                    data-testid="directory-ledger-scope-indicator"
+                    className="absolute left-1 right-1 bottom-0 h-[2px] rounded-full bg-ao-primary"
+                  />
+                )}
               </button>
             </div>
 
@@ -567,22 +591,32 @@ export const OfficeDirectoryView: React.FC = () => {
                 { id: 'done', label: '已落地' },
                 { id: 'failed', label: '失败' },
               ] as const
-            ).map((sTab) => (
-              <button
-                key={sTab.id}
-                {...statusTabs.tab(sTab.id)}
-                type="button"
-                data-testid={`directory-ledger-status-${sTab.id}`}
-                onClick={() => statusTabs.select(sTab.id)}
-                className={`h-6 px-2 rounded-md text-ao-caption border cursor-pointer ${
-                  ledgerStatus === sTab.id
-                    ? 'bg-ao-active border-ao-hairline text-ao-primary font-medium'
-                    : 'bg-ao-surface border-ao-hairline text-ao-secondary hover:text-ao-primary'
-                }`}
-              >
-                {sTab.label}
-              </button>
-            ))}
+            ).map((sTab) => {
+              const selected = ledgerStatus === sTab.id;
+              return (
+                <button
+                  key={sTab.id}
+                  {...statusTabs.tab(sTab.id)}
+                  type="button"
+                  data-testid={`directory-ledger-status-${sTab.id}`}
+                  onClick={() => statusTabs.select(sTab.id)}
+                  className={`relative h-6 px-2 rounded-md text-ao-caption border cursor-pointer ${
+                    selected
+                      ? 'bg-ao-active border-ao-strong text-ao-primary font-medium'
+                      : 'bg-ao-surface border-ao-hairline text-ao-secondary hover:text-ao-primary'
+                  }`}
+                >
+                  <span>{sTab.label}</span>
+                  {selected && (
+                    <span
+                      aria-hidden="true"
+                      data-testid="directory-ledger-status-indicator"
+                      className="absolute left-1 right-1 bottom-0 h-[2px] rounded-full bg-ao-primary"
+                    />
+                  )}
+                </button>
+              );
+            })}
             </div>
           </div>
         </div>
@@ -676,7 +710,7 @@ export const OfficeDirectoryView: React.FC = () => {
                       className="h-6 px-2 rounded-md text-ao-caption text-ao-secondary hover:text-ao-primary flex items-center gap-1 cursor-pointer ao-btn"
                     >
                       <FileDiff className="w-2.5 h-2.5 text-ao-muted" />
-                      <span>Diff</span>
+                      <span>改动</span>
                     </button>
                     <button
                       type="button"

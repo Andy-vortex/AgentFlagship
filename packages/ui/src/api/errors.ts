@@ -2,7 +2,7 @@
 // Kernel text is data. It is only ever rendered as plain text (React text nodes), never as HTML.
 // Keep this file free of runtime imports so the unit tests can load it directly.
 
-import type { SessionHasWork } from '@agent-office/shared';
+import type { SessionHasWork, WorktreeLeftover } from '@agent-office/shared';
 
 export type KernelErrorKind = 'http' | 'network' | 'timeout' | 'aborted' | 'not-connected';
 
@@ -22,6 +22,8 @@ export interface KernelErrorInit {
   hasWork?: SessionHasWork;
   left?: string[];
   leftUnsure?: string;
+  /** With `WORKTREE_LEFTOVER_NOT_REMOVED` or `WORKTREE_LEFTOVER_NOT_STRUCK`: the entry re-read from the list after the refusal. */
+  entry?: WorktreeLeftover | null;
 }
 
 /** A failed kernel request. `message` is already a short Chinese reason. */
@@ -45,6 +47,8 @@ export class KernelError extends Error {
   /** With `SESSION_NOT_FOUND`: what of its members is there still, a line each, and why that may not be all. */
   left?: string[];
   leftUnsure?: string;
+  /** With `WORKTREE_LEFTOVER_NOT_REMOVED` or `WORKTREE_LEFTOVER_NOT_STRUCK`: the entry re-read from the list after the refusal. */
+  entry?: WorktreeLeftover | null;
 
   constructor(init: KernelErrorInit) {
     super(explain(init).reason);
@@ -62,6 +66,7 @@ export class KernelError extends Error {
     this.hasWork = init.hasWork;
     this.left = init.left;
     this.leftUnsure = init.leftUnsure;
+    this.entry = init.entry;
   }
 }
 
@@ -154,7 +159,7 @@ export const ERROR_COPY: Readonly<Record<string, ErrorCopy>> = {
   WRITEBACK_FAILED: { reason: '写回没有完成', withServer: true, hint: '看过恢复卡片里的说明，再试一次。' },
   WRITEBACK_UNDO_FAILED: { reason: '没有撤销', withServer: true, hint: REFRESH },
   LOCAL_FOLDER_IS_GIT: { reason: '这个文件夹在一个 Git 仓库里', hint: '关掉这个窗口再打开它一次，会按 Git 项目处理。' },
-  GIT_MISSING: { reason: '本机没有可用的 Git（需要 2.31 或更新）', hint: '安装或更新 Git 后再试。' },
+  GIT_MISSING: { reason: '没有可用的 Git', withServer: true, hint: '安装或更新 Git 后再试。' },
   // Not known to be missing: the kernel's sentence says what happened and that nothing started.
   GIT_NOT_RESPONDING: { hint: '稍等一下再试；一直这样的话，重启电脑后再试。' },
   // Small world (packages/shared/src/world.ts WORLD_ERROR_CODES).
@@ -183,7 +188,7 @@ export const ERROR_COPY: Readonly<Record<string, ErrorCopy>> = {
   INVALID_LAYOUT: { reason: '这次布置的内容无效', hint: '刷新后再摆一次。' },
   NOT_PLACEABLE: { reason: '只有公司买下的家具能摆进办公室', hint: '换一件家具。' },
   DECOR_SLOT_MISMATCH: { reason: '这件装修不能用在这个位置', hint: '换一件，或换一个位置。' },
-  LAYOUT_CONFLICT: { reason: '办公室的布置刚在别处改过', hint: '看过最新的样子再摆一次。' },
+  LAYOUT_CONFLICT: { reason: '办公室的布置刚在别处改过', hint: '看过最新的样子再改一次。' },
   PLACEMENT_OUT_OF_ROOM: { reason: '这里放不下', hint: '换一个没有桌椅、墙和走道的地方。' },
   PLACEMENT_LIMIT: { reason: '办公室里的家具已经摆满了', hint: '最多摆 120 件，先收起别的。' },
   // What the user says to a member at work (POST /api/threads/{id}/intervene, action input). The words stay beside the line
@@ -223,6 +228,14 @@ export const ERROR_COPY: Readonly<Record<string, ErrorCopy>> = {
   SCHEDULE_LIMIT: { reason: '定时任务的数量到上限了', withServer: true, hint: '删掉或停用一个不用的，再试一次。' },
   SCHEDULE_SESSION_APPROVAL_OFF: { reason: '这段对话关着“先给我看方案”，不能定时运行', hint: '在输入框的更多选项里打开“先给我看方案”，再试一次。' },
   SCHEDULE_CONTENT_REFUSED: { reason: '这句话不能设成定时任务', withServer: true, hint: '换一句话：说清要做什么，不要写确认方案、点名成员或没有授权的技能。' },
+
+  // Member work-tree leftovers (WP1-UI-2a / WP1-UI-3a).
+  WORKTREE_LEFTOVER_INVALID: { reason: '残留条目参数无效', withServer: true, hint: '刷新残留清单后再试。' },
+  WORKTREE_LEFTOVER_NOT_FOUND: { reason: '清单里没有这一条', hint: REFRESH },
+  WORKTREE_LEFTOVER_BUSY: { reason: '已经在删它了，等删完再看', hint: '稍后刷新残留清单确认结果。' },
+  WORKTREE_LEFTOVER_SEEN_REQUIRED: { reason: '请先查看里面的内容，再确认删除', hint: '重新查看内容后再确认。' },
+  WORKTREE_LEFTOVER_NOT_REMOVED: { whole: true, hint: '以刷新后的清单状态为准；需要的话重新查看后再决定。' },
+  WORKTREE_LEFTOVER_NOT_STRUCK: { whole: true, hint: '以刷新后的清单状态为准；需要的话按现在的状态处理。' },
 };
 
 /** Request-shape codes the kernel sends with a specific Chinese message, e.g. INVALID_PROVIDER, MISSING_PATH. */
@@ -310,10 +323,13 @@ export function kernelHttpError(status: number, body: unknown, text: string): Ke
   const hasWork = code === 'SESSION_HAS_WORK' && typeof fields.seen === 'string' && Array.isArray(fields.members)
     ? (body as SessionHasWork) : undefined;
   const left = Array.isArray(fields.left) ? fields.left.filter((line): line is string => typeof line === 'string') : undefined;
+  const entry = code === 'WORKTREE_LEFTOVER_NOT_REMOVED' || code === 'WORKTREE_LEFTOVER_NOT_STRUCK'
+    ? (fields.entry === null ? null : (fields.entry && typeof fields.entry === 'object' ? (fields.entry as WorktreeLeftover) : undefined))
+    : undefined;
   return new KernelError({
     kind: 'http', status, code, hasWork, left, leftUnsure: typeof fields.leftUnsure === 'string' ? fields.leftUnsure : undefined, serverMessage, memberRun: typeof fields.memberRun === 'string' ? fields.memberRun : undefined,
     path: typeof fields.path === 'string' ? fields.path : undefined, reasonCode: typeof fields.reasonCode === 'string' ? fields.reasonCode : undefined,
-    details, check: fields.check,
+    details, check: fields.check, entry,
     raw: rawLine([`HTTP ${status}`, code, serverMessage, details]),
   });
 }
@@ -396,6 +412,16 @@ export const ACTION_LABELS = {
   disableSchedule: '停用定时任务',
   deleteSchedule: '删除定时任务',
   runSchedule: '立即运行',
+  loadPlugins: '读取插件清单',
+  updatePlugin: '更新插件权限',
+  loadTeamCatalog: '读取团队模板',
+  previewTeamTemplate: '校验团队模板',
+  importTeamTemplate: '导入团队模板',
+  importBenchmark: '导入试验记录',
+  loadDraft: '读取草稿',
+  saveDraft: '保存草稿',
+  refreshWorkbench: '刷新项目总览',
+  updateWorkbench: '更新项目总览',
 } as const;
 export type ActionId = keyof typeof ACTION_LABELS;
 

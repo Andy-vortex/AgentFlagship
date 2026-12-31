@@ -12,6 +12,7 @@ const src = fileURLToPath(new URL('../src/', import.meta.url));
 /** Buttons that agree to nothing one could have missed: the file, the button's name in it, and why. */
 const ALONE: Record<string, { name: RegExp; why: string }> = {
   'components/ExternalSourcesPanel.tsx': { name: /^`source /, why: 'one line, all of it beside the box, and it can be unticked' },
+  'components/RoutingPolicyTab.tsx': { name: /^`routing-(verify|cli-review) /, why: 'one line beside the checkbox, draft-only and can be unticked' },
   'components/WorkspaceCommandsPanel.tsx': { name: / revoke`$/, why: 'it takes a consent away' },
 };
 
@@ -97,5 +98,76 @@ test('each of the two says so at its head', () => {
   for (const [file, other] of [['pressOrigin.ts', 'secondPress.ts'], ['secondPress.ts', 'pressOrigin.ts']]) {
     const head = readFileSync(join(src, 'components', file), 'utf8').split('\nimport ')[0];
     assert.ok(head.includes(`Never without ${other}`), file);
+  }
+});
+
+test('PRESS2-B registry: all guarded consent components are present and delete/remove/overwrite/import/clear whyNot calls pass matching scene', () => {
+  const guardedFiles = new Set(
+    files
+      .map((f) => [relative(src, join(src, f)).replaceAll('\\', '/'), readFileSync(join(src, f), 'utf8')] as const)
+      .filter(([, text]) => /\b(agreesTo|labelAgreesTo)\b/.test(text))
+      .map(([f]) => f),
+  );
+  const registered = [
+    'components/SettingsModal.tsx',
+    'components/LocalFolderDialog.tsx',
+    'components/PlanApproval.tsx',
+    'components/DeliveryBoard.tsx',
+    'components/RoutingPolicyTab.tsx',
+    'components/org/PresetConfirm.tsx',
+    'components/org/OrgTransfer.tsx',
+    'components/org/OrgSettingsTab.tsx',
+    'components/org/PositionEditor.tsx',
+    'components/org/EnforceDialog.tsx',
+    'components/schedule/ScheduleConfirm.tsx',
+    'components/schedule/HeldTurnCard.tsx',
+    'components/PluginPanel.tsx',
+    'components/CliInstallButton.tsx',
+    'components/UndoDeleteToast.tsx',
+    'components/HistoryDrawer.tsx',
+    'components/DispatchLogsTab.tsx',
+    'components/LocalRelaysTab.tsx',
+    'components/world/MemberProfilePanel.tsx',
+    'components/WorkspaceCommandsPanel.tsx',
+    'components/ExternalSourcesPanel.tsx',
+    'components/WorktreeLeftoverStrikeOutBox.tsx',
+    'components/WorktreeLeftoverInspectBox.tsx',
+  ];
+  for (const required of registered) {
+    assert.ok(guardedFiles.has(required), `expected guarded component missing: ${required}`);
+  }
+  const registeredSet = new Set(registered);
+  for (const found of guardedFiles) {
+    assert.ok(registeredSet.has(found), `unregistered guarded component: ${found}`);
+  }
+
+  // Zero-outside-list check: every whyNot call for delete/remove/overwrite/import/clear must pass its explicit scene.
+  const sceneByNot: Array<[RegExp, string]> = [
+    [/没有删除/, "'delete'"],
+    [/没有移除/, "'remove'"],
+    [/没有覆盖/, "'overwrite'"],
+    [/没有清空/, "'clear'"],
+    [/没有导入/, "'import'"],
+    [/没有划掉/, "'strike'"],
+  ];
+  for (const f of files) {
+    const rel = relative(src, join(src, f)).replaceAll('\\', '/');
+    const text = readFileSync(join(src, f), 'utf8');
+    if (!/\bwhyNot\(/.test(text)) continue;
+    const source = ts.createSourceFile(rel, text, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
+    const visit = (node: ts.Node) => {
+      if (ts.isCallExpression(node) && ts.isIdentifier(node.expression) && node.expression.text === 'whyNot') {
+        const notArg = node.arguments[1]?.getText(source) ?? '';
+        const sceneArg = node.arguments[4]?.getText(source) ?? '';
+        for (const [pat, expectedScene] of sceneByNot) {
+          if (pat.test(notArg)) {
+            assert.equal(sceneArg, expectedScene, `${rel}: whyNot(${notArg}) must pass scene ${expectedScene}, got ${sceneArg || '(default)'}`);
+            assert.doesNotMatch(notArg, /同意|允许/, `${rel}: destructive whyNot must not say 同意/允许`);
+          }
+        }
+      }
+      node.forEachChild(visit);
+    };
+    visit(source);
   }
 });

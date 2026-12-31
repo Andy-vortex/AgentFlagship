@@ -84,6 +84,7 @@ const PlanCard: React.FC<{
   const [submitting, setSubmitting] = useState(false);
   // Why the kernel did not take the last yes; `n` tells two refusals apart that say the same.
   const [askedAgain, setAskedAgain] = useState<{ headline: string; why: string; n: number }>();
+  const [notTaken, setNotTaken] = useState('');
   const [showDetails, setShowDetails] = useState(false);
   const [cardExpanded, setCardExpanded] = useState(false);
   const [limitsExpanded, setLimitsExpanded] = useState(false);
@@ -507,7 +508,10 @@ const PlanCard: React.FC<{
                 ready={count > 0}
                 disabled={version !== 'same' || submitting || overBudget || checkingTeam || editingTeam || askingFolder || hasLimits || nobody.length > 0}
                 describedBy={version !== 'same' ? gateId : hasLimits ? limitsId : nobody.length ? nobodyId : asksForYes && folder.state !== 'other' ? noticeId : undefined}
+                guardName={`plan-approve ${plan.planId} ${plan.revisionCount} ${count}`}
+                showing={JSON.stringify([key, folder.shown ?? folder.state, version, plan.planId, plan.revisionCount, count])}
                 onApprove={() => void handlePlanAction()}
+                onNotTaken={setNotTaken}
               />
               <button
                 type="button"
@@ -527,6 +531,7 @@ const PlanCard: React.FC<{
                 <X className="w-3 h-3" />
                 <span>取消</span>
               </button>
+              {notTaken && <p role="alert" data-testid="plan-approve-not-meant" className="w-full text-ao-caption text-red-600 dark:text-red-400">{notTaken}</p>}
               {/* Below the buttons, which stay where they are when one of these comes or goes. */}
               {version !== 'other' && <KernelGate id={gateId} version={version} />}
               {!askedAgain && <CardUpdated news={news} titles={plan.proposedTasks} />}

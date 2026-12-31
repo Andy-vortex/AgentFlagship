@@ -5530,6 +5530,198 @@ paths:
           $ref: "#/components/responses/Forbidden"
         "500":
           $ref: "#/components/responses/InternalError"
+  "/api/worktree-leftovers":
+    get:
+      operationId: "getApiWorktreeLeftovers"
+      x-kernel: "rust-only"
+      x-source: "packages/shared/src/worktree-leftovers.ts"
+      description: "List of member work-tree and candidate leftovers recorded at startup, plus any broken leftover list files put aside. Triggers no scan, does not modify the list, and touches no leftover folders or registrations; checking underWay follows List::under_way and removes stale unlocked <run>.lock files."
+      responses:
+        "200":
+          description: "Success"
+          content:
+            "application/json":
+              schema:
+                $ref: "#/components/schemas/WorktreeLeftovers"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "500":
+          $ref: "#/components/responses/InternalError"
+  "/api/worktree-leftovers/inspect":
+    post:
+      operationId: "postApiWorktreeLeftoversInspect"
+      x-kernel: "rust-only"
+      x-source: "packages/shared/src/worktree-leftovers.ts"
+      description: "Inspects one entry currently on the member work-tree leftover list using leftovers::look. The requested path is only a lookup key against the list; paths not on the list return 404 without touching disk. The kernel itself never deletes, renames, or writes any files; read-only git queries it runs may still cause git to rewrite that work tree's registration gitdir with the same content."
+      requestBody:
+        required: true
+        content:
+          "application/json":
+            schema:
+              $ref: "#/components/schemas/WorktreeLeftoverInspectRequest"
+      responses:
+        "200":
+          description: "Success"
+          content:
+            "application/json":
+              schema:
+                $ref: "#/components/schemas/WorktreeLeftoverInspectResponse"
+        "400":
+          description: "400 Error"
+          content:
+            "application/json":
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/ApiErrorResponse"
+                x-codes:
+                  - "WORKTREE_LEFTOVER_INVALID"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          description: "404 Error"
+          content:
+            "application/json":
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/ApiErrorResponse"
+                x-codes:
+                  - "WORKTREE_LEFTOVER_NOT_FOUND"
+        "409":
+          description: "409 Error"
+          content:
+            "application/json":
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/ApiErrorResponse"
+                x-codes:
+                  - "WORKTREE_LEFTOVER_BUSY"
+        "500":
+          $ref: "#/components/responses/InternalError"
+  "/api/worktree-leftovers/remove":
+    post:
+      operationId: "postApiWorktreeLeftoversRemove"
+      x-kernel: "rust-only"
+      x-source: "packages/shared/src/worktree-leftovers.ts"
+      description: "Deletes one entry currently on the member work-tree leftover list after the user inspected it and returned its 64-hex seen digest. Runs to completion even if the client disconnects, leaves member branches untouched, and returns the entry re-read from the list afterwards."
+      requestBody:
+        required: true
+        content:
+          "application/json":
+            schema:
+              $ref: "#/components/schemas/WorktreeLeftoverRemoveRequest"
+      responses:
+        "200":
+          description: "Success"
+          content:
+            "application/json":
+              schema:
+                $ref: "#/components/schemas/WorktreeLeftoverRemoveResponse"
+        "400":
+          description: "400 Error"
+          content:
+            "application/json":
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/ApiErrorResponse"
+                x-codes:
+                  - "WORKTREE_LEFTOVER_INVALID"
+                  - "WORKTREE_LEFTOVER_SEEN_REQUIRED"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          description: "404 Error"
+          content:
+            "application/json":
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/ApiErrorResponse"
+                x-codes:
+                  - "WORKTREE_LEFTOVER_NOT_FOUND"
+        "409":
+          description: "409 Error"
+          content:
+            "application/json":
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/ApiErrorResponse"
+                  - type: "object"
+                    properties:
+                      entry:
+                        anyOf:
+                          - type: "null"
+                          - $ref: "#/components/schemas/WorktreeLeftover"
+                    required:
+                      - "entry"
+                x-codes:
+                  - "WORKTREE_LEFTOVER_NOT_REMOVED"
+        "500":
+          $ref: "#/components/responses/InternalError"
+  "/api/worktree-leftovers/strike-out":
+    post:
+      operationId: "postApiWorktreeLeftoversStrikeOut"
+      x-kernel: "rust-only"
+      x-source: "packages/shared/src/worktree-leftovers.ts"
+      description: "Takes one entry off the member work-tree leftover list without touching any folder, project registration, or branch. The requested path is only a lookup key against the list; paths not on the list return 404 without touching disk. Runs to completion even if the client disconnects."
+      requestBody:
+        required: true
+        content:
+          "application/json":
+            schema:
+              $ref: "#/components/schemas/WorktreeLeftoverStrikeOutRequest"
+      responses:
+        "200":
+          description: "Success"
+          content:
+            "application/json":
+              schema:
+                $ref: "#/components/schemas/WorktreeLeftoverStrikeOutResponse"
+        "400":
+          description: "400 Error"
+          content:
+            "application/json":
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/ApiErrorResponse"
+                x-codes:
+                  - "WORKTREE_LEFTOVER_INVALID"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          description: "404 Error"
+          content:
+            "application/json":
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/ApiErrorResponse"
+                x-codes:
+                  - "WORKTREE_LEFTOVER_NOT_FOUND"
+        "409":
+          description: "409 Error"
+          content:
+            "application/json":
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/ApiErrorResponse"
+                  - type: "object"
+                    properties:
+                      entry:
+                        anyOf:
+                          - type: "null"
+                          - $ref: "#/components/schemas/WorktreeLeftover"
+                    required:
+                      - "entry"
+                x-codes:
+                  - "WORKTREE_LEFTOVER_NOT_STRUCK"
+        "500":
+          $ref: "#/components/responses/InternalError"
   "/api/world":
     get:
       operationId: "getApiWorld"
@@ -5582,7 +5774,7 @@ paths:
       operationId: "putApiWorldLayoutDecorSlot"
       x-kernel: "rust-only"
       x-source: "docs/kernel-contract/world-operations.json"
-      description: "Uses an owned decor in one place of the office (floor, wall, light or window view), replacing what was there. The item must exist (404 OWNED_ITEM_NOT_FOUND) and be decor for this place owned by the treasury (400 DECOR_SLOT_MISMATCH); a malformed request is 400 INVALID_LAYOUT. Without a revision: the last request wins. A change raises the layout revision by one and sends WORLD_LAYOUT_UPDATED; choosing the decor already in use answers 200 with the layout unchanged and sends no event. Moves no money."
+      description: "Uses an owned decor in one place of the office (floor, wall, light or window view), replacing what was there. The item must exist (404 OWNED_ITEM_NOT_FOUND) and be decor for this place owned by the treasury (400 DECOR_SLOT_MISMATCH); a malformed request or a missing/non-integer/negative revision is 400 INVALID_LAYOUT. Choosing the decor already in use answers 200 whatever the revision, changing nothing and sending no event (so a retry after a lost answer succeeds). Otherwise revision must equal the layout's (409 LAYOUT_CONFLICT, nothing changes). A change raises the layout revision by one and sends WORLD_LAYOUT_UPDATED. Moves no money."
       parameters:
         - name: "slot"
           in: "path"
@@ -5598,7 +5790,7 @@ paths:
         content:
           "application/json":
             schema:
-              $ref: "#/components/schemas/EquipRequest"
+              $ref: "#/components/schemas/ChooseDecorRequest"
       responses:
         "200":
           description: "Success"
@@ -5629,6 +5821,15 @@ paths:
                   - $ref: "#/components/schemas/ApiErrorResponse"
                 x-codes:
                   - "OWNED_ITEM_NOT_FOUND"
+        "409":
+          description: "409 Error"
+          content:
+            "application/json":
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/ApiErrorResponse"
+                x-codes:
+                  - "LAYOUT_CONFLICT"
         "500":
           $ref: "#/components/responses/InternalError"
       x-events:
@@ -5638,7 +5839,7 @@ paths:
       operationId: "deleteApiWorldLayoutDecorSlot"
       x-kernel: "rust-only"
       x-source: "docs/kernel-contract/world-operations.json"
-      description: "Goes back to the default look of one place. When a decor was in use there, the layout revision goes up by one and WORLD_LAYOUT_UPDATED is sent; otherwise 200 with the layout unchanged and no event (idempotent)."
+      description: "Goes back to the default look of one place. Requires query parameter revision (non-negative integer; missing or invalid is 400 INVALID_LAYOUT). When no decor is in use there, answers 200 with the layout unchanged and no event whatever the revision (idempotent retry). Otherwise revision must equal the layout's (409 LAYOUT_CONFLICT, nothing changes); when it matches, clears the slot, raises revision by one and sends WORLD_LAYOUT_UPDATED."
       parameters:
         - name: "slot"
           in: "path"
@@ -5649,6 +5850,13 @@ paths:
               - "wall"
               - "light"
               - "window"
+        - name: "revision"
+          in: "query"
+          required: true
+          description: "WorldLayout.revision the client has seen; another one is 409 LAYOUT_CONFLICT."
+          schema:
+            type: "integer"
+            minimum: 0
       responses:
         "200":
           description: "Success"
@@ -5669,6 +5877,15 @@ paths:
           $ref: "#/components/responses/Unauthorized"
         "403":
           $ref: "#/components/responses/Forbidden"
+        "409":
+          description: "409 Error"
+          content:
+            "application/json":
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/ApiErrorResponse"
+                x-codes:
+                  - "LAYOUT_CONFLICT"
         "500":
           $ref: "#/components/responses/InternalError"
       x-events:
@@ -5741,13 +5958,20 @@ paths:
       operationId: "deleteApiWorldLayoutPlacementsOwnedId"
       x-kernel: "rust-only"
       x-source: "docs/kernel-contract/world-operations.json"
-      description: "Puts a piece of furniture back into storage. Without a revision: the last request wins. When it stood, the layout revision goes up by one and WORLD_LAYOUT_UPDATED is sent; a piece in storage or an id that is not owned answers 200 with the layout unchanged and sends no event (idempotent)."
+      description: "Puts a piece of furniture back into storage. Requires query parameter revision (non-negative integer; missing or invalid is 400 INVALID_LAYOUT). A piece already in storage or an id that is not owned answers 200 with the layout unchanged and sends no event whatever the revision (idempotent retry). Otherwise revision must equal the layout's (409 LAYOUT_CONFLICT, nothing changes); when it matches, removes the placement, raises revision by one and sends WORLD_LAYOUT_UPDATED."
       parameters:
         - name: "ownedId"
           in: "path"
           required: true
           schema:
             type: "string"
+        - name: "revision"
+          in: "query"
+          required: true
+          description: "WorldLayout.revision the client has seen; another one is 409 LAYOUT_CONFLICT."
+          schema:
+            type: "integer"
+            minimum: 0
       responses:
         "200":
           description: "Success"
@@ -5768,6 +5992,15 @@ paths:
           $ref: "#/components/responses/Unauthorized"
         "403":
           $ref: "#/components/responses/Forbidden"
+        "409":
+          description: "409 Error"
+          content:
+            "application/json":
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/ApiErrorResponse"
+                x-codes:
+                  - "LAYOUT_CONFLICT"
         "500":
           $ref: "#/components/responses/InternalError"
       x-events:
@@ -6591,6 +6824,16 @@ components:
         - "kind"
         - "scheduleId"
         - "name"
+    ChooseDecorRequest:
+      type: "object"
+      properties:
+        ownedId:
+          type: "string"
+        revision:
+          type: "number"
+      required:
+        - "ownedId"
+        - "revision"
     CliStoreItem:
       type: "object"
       properties:
@@ -12719,3 +12962,249 @@ components:
         - "state"
         - "at"
         - "message"
+    WorktreeLeftover:
+      type: "object"
+      description: "One entry in the member work-tree leftover list."
+      properties:
+        path:
+          type: "string"
+        place:
+          type: "string"
+        nowAt:
+          anyOf:
+            - type: "null"
+            - type: "string"
+        session:
+          anyOf:
+            - type: "null"
+            - type: "string"
+        sessionTitle:
+          anyOf:
+            - type: "null"
+            - type: "string"
+        thread:
+          anyOf:
+            - type: "null"
+            - type: "string"
+        repository:
+          anyOf:
+            - type: "null"
+            - type: "string"
+        why:
+          type: "string"
+        foundAt:
+          type: "number"
+        state:
+          type: "string"
+          enum:
+            - "left"
+            - "gone"
+            - "used"
+            - "removing"
+            - "half"
+            - "removed"
+        note:
+          anyOf:
+            - type: "null"
+            - type: "string"
+        confirmedAt:
+          anyOf:
+            - type: "null"
+            - type: "number"
+        touched:
+          type: "boolean"
+        stillRegistered:
+          type: "boolean"
+        stillOver:
+          type: "boolean"
+        underWay:
+          type: "boolean"
+        quarantined:
+          description: "Whether the folder is on the quarantine list; null when the quarantine list could not be read."
+          anyOf:
+            - type: "null"
+            - type: "boolean"
+        kind:
+          type: "string"
+          enum:
+            - "member"
+            - "candidate"
+            - "stray"
+        notRemovableHere:
+          description: "Verbatim refusal message when remove would reject this entry up front (e.g. stray path or whole conversation directory); otherwise null."
+          anyOf:
+            - type: "null"
+            - type: "string"
+      required:
+        - "path"
+        - "place"
+        - "nowAt"
+        - "session"
+        - "sessionTitle"
+        - "thread"
+        - "repository"
+        - "why"
+        - "foundAt"
+        - "state"
+        - "note"
+        - "confirmedAt"
+        - "touched"
+        - "stillRegistered"
+        - "stillOver"
+        - "underWay"
+        - "quarantined"
+        - "kind"
+        - "notRemovableHere"
+    WorktreeLeftovers:
+      type: "object"
+      description: "Current state of the member work-tree leftover list."
+      properties:
+        checked:
+          type: "string"
+          enum:
+            - "not-yet"
+            - "not-updated"
+            - "done"
+        checkedAt:
+          anyOf:
+            - type: "null"
+            - type: "number"
+        why:
+          anyOf:
+            - type: "null"
+            - type: "string"
+        nothing:
+          type: "boolean"
+        listPath:
+          type: "string"
+        brokenFiles:
+          type: "array"
+          items:
+            type: "string"
+        brokenError:
+          anyOf:
+            - type: "null"
+            - type: "string"
+        entries:
+          type: "array"
+          items:
+            $ref: "#/components/schemas/WorktreeLeftover"
+      required:
+        - "checked"
+        - "checkedAt"
+        - "why"
+        - "nothing"
+        - "listPath"
+        - "brokenFiles"
+        - "brokenError"
+        - "entries"
+    WorktreeLeftoverReport:
+      type: "object"
+      description: "Inspection report produced by leftovers::look for one leftover entry."
+      properties:
+        lost:
+          type: "array"
+          items:
+            type: "string"
+        stays:
+          type: "array"
+          items:
+            type: "string"
+        unclear:
+          type: "array"
+          items:
+            type: "string"
+        seen:
+          anyOf:
+            - type: "null"
+            - type: "string"
+        nothing:
+          type: "boolean"
+        files:
+          description: "Regular files counted in the folder from the same walk; null when not all of it was seen or anything could not be read."
+          anyOf:
+            - type: "null"
+            - type: "number"
+        bytes:
+          description: "Total bytes of those regular files; null when not all of it was seen or anything could not be read."
+          anyOf:
+            - type: "null"
+            - type: "number"
+      required:
+        - "lost"
+        - "stays"
+        - "unclear"
+        - "seen"
+        - "nothing"
+        - "files"
+        - "bytes"
+    WorktreeLeftoverInspectRequest:
+      type: "object"
+      description: "Lookup key for POST /api/worktree-leftovers/inspect."
+      properties:
+        path:
+          type: "string"
+      required:
+        - "path"
+    WorktreeLeftoverInspectResponse:
+      type: "object"
+      description: "Entry view and inspection report returned by POST /api/worktree-leftovers/inspect."
+      properties:
+        entry:
+          $ref: "#/components/schemas/WorktreeLeftover"
+        report:
+          $ref: "#/components/schemas/WorktreeLeftoverReport"
+      required:
+        - "entry"
+        - "report"
+    WorktreeLeftoverRemoveRequest:
+      type: "object"
+      description: "Lookup key and 64-hex seen digest for POST /api/worktree-leftovers/remove."
+      properties:
+        path:
+          type: "string"
+        seen:
+          type: "string"
+      required:
+        - "path"
+        - "seen"
+    WorktreeLeftoverRemoveResponse:
+      type: "object"
+      description: "Result of deleting one leftover entry, with the entry re-read from the list."
+      properties:
+        ok:
+          type: "boolean"
+        rest:
+          anyOf:
+            - type: "null"
+            - type: "string"
+        entry:
+          anyOf:
+            - type: "null"
+            - $ref: "#/components/schemas/WorktreeLeftover"
+      required:
+        - "ok"
+        - "rest"
+        - "entry"
+    WorktreeLeftoverStrikeOutRequest:
+      type: "object"
+      description: "Lookup key for POST /api/worktree-leftovers/strike-out."
+      additionalProperties: false
+      properties:
+        path:
+          type: "string"
+      required:
+        - "path"
+    WorktreeLeftoverStrikeOutResponse:
+      type: "object"
+      description: "Result of striking one leftover entry off the list."
+      properties:
+        ok:
+          type: "boolean"
+        rest:
+          anyOf:
+            - type: "null"
+            - type: "string"
+      required:
+        - "ok"
+        - "rest"

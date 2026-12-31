@@ -293,3 +293,62 @@ test('the kernel\'s hint about a missing CLI names the settings tab as the inter
   assert.ok(hint, 'the hint is in worker.rs');
   assert.ok(hint.includes(`设置 -> ${UI_TERMS.settingsCli}」`), hint);
 });
+
+const S5B_BANNED =
+  /监视栏|群聊|子\s*Agent|查看\s*Diff|变更\s*Diff|Unified\s*Diff|>Diff<|System\s*Prompt|Supervisor\s*Prompt|Dispatch\s*Preface|完整\s*Prompt|复制\s*Prompt|Prompt\s*内容|(?<![A-Za-z0-9_])Checkpoint(?![A-Za-z0-9_])|(?:历史|删除|全部|当前|跨)会话|[\u4e00-\u9fff]\.\.\./;
+
+const S5B_CLEANED_FILES = [
+  'App.tsx',
+  'components/AgentTaskNode.tsx',
+  'components/DispatchLogsTab.tsx',
+  'components/AttachmentPreviewModal.tsx',
+  'components/InspectorPane.tsx',
+  'components/LocalRelaysTab.tsx',
+  'components/HistoryDrawer.tsx',
+  'components/OfficeDirectoryView.tsx',
+] as const;
+
+// 还没清的文件（由其他在跑或排期块负责；CommandPaletteModal.tsx、FloatingWorkspaceWindow.tsx、office3d/ 属 S5-A 的对比度与空状态，不含上述旧词）
+const S5B_PENDING_CLEANUP: ReadonlyArray<{ file: string; waitingFor: string }> = [
+  { file: 'components/RoutingPolicyTab.tsx', waitingFor: 'S5-C' },
+  { file: 'components/SettingsModal.tsx', waitingFor: 'S5-C' },
+  { file: 'components/LeftRail.tsx', waitingFor: 'S5-C' },
+  { file: 'store/useOfficeStore.ts', waitingFor: 'S5-C' },
+];
+
+test('copy (S5-B #9/#10/#21): cleaned files drop legacy terms and Chinese ASCII ellipses, and pending list shrinks when cleaned', () => {
+  const cleanedSet = new Set<string>(S5B_CLEANED_FILES);
+  for (const file of S5B_CLEANED_FILES) {
+    const clean = stripComments(read(file));
+    assert.doesNotMatch(clean, S5B_BANNED, `${file} 仍残留旧叫法或中文后的 ASCII ...`);
+  }
+  for (const { file, waitingFor } of S5B_PENDING_CLEANUP) {
+    assert.ok(!cleanedSet.has(file), `${file} 不能同时出现在已清和未清名单里`);
+    const clean = stripComments(read(file));
+    assert.match(
+      clean,
+      S5B_BANNED,
+      `${file}（原等 ${waitingFor}）已清干净，请从“还没清的文件”名单移出并纳入守门扫描`,
+    );
+  }
+});
+
+test('copy (S5-B #2): local panels and stores format failures through describeFailure with unsure handling, never raw err.message', () => {
+  const files = [
+    'components/PluginPanel.tsx',
+    'components/TeamTemplates.tsx',
+    'components/BenchmarkTab.tsx',
+    'store/composerDraft.ts',
+    'store/workbench.ts',
+  ] as const;
+  for (const file of files) {
+    const clean = stripComments(read(file));
+    assert.match(clean, /describeFailure\(/, `${file} 必须通过 describeFailure 组织失败文案`);
+    assert.match(clean, /\.unsure\b/, `${file} 必须处理 explainAny().unsure 未等到回答的情况`);
+    assert.doesNotMatch(
+      clean,
+      /\b(?:err|e)\s+instanceof\s+Error\s*\?\s*(?:err|e)\.message\b/,
+      `${file} 不能直接向用户显示原始 err.message`,
+    );
+  }
+});

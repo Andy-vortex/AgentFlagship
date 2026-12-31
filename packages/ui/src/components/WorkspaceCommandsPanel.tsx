@@ -16,8 +16,9 @@ import {
   type CommandListApi,
   type CommandListState,
 } from './consentPanelState';
+import { GUARD_COOLING_CLASS, GuardLabel } from './GuardLabel';
 import { oneClickPerBurst } from './oneClick.ts';
-import { agreesTo, longestWhyNot, readFirst, type NotMeant } from './pressOrigin.ts';
+import { agreesTo, longestWhyNot, readFirst, useGuardCooling, type NotMeant } from './pressOrigin.ts';
 import { useSecondPress } from './secondPress.ts';
 
 /** 图标和文字一起说状态，不靠颜色。 */
@@ -79,6 +80,139 @@ const Kept: React.FC<{ words: string; children: React.ReactNode }> = ({ words, c
 const showing = (request: WorkspaceCommandRequest) =>
   JSON.stringify([request.id, request.contentHash, request.status, request.commands.map((c) => [c.name, c.command])]);
 
+interface WorkspaceCommandCardProps {
+  request: WorkspaceCommandRequest;
+  waiting: boolean;
+  failed: React.ReactNode;
+  failedOn: string | undefined;
+  second: ReturnType<typeof useSecondPress<WorkspaceCommandRequest>>;
+  onAct: (request: WorkspaceCommandRequest, action: 'approve' | 'refuse' | 'revoke') => void;
+  onNotMeant: (request: WorkspaceCommandRequest, action: 'approve' | 'revoke', why: NotMeant, button?: string) => void;
+}
+
+const WorkspaceCommandCard: React.FC<WorkspaceCommandCardProps> = ({ request, waiting, failed, failedOn, second, onAct, onNotMeant }) => {
+  const status = STATUS_LABEL[request.status], Icon = status.icon;
+  const lines = commandLines(request), shows = showing(request), anyway = approveAnyway(request);
+  const hidden = hiddenCharacters(request);
+  const approveGuard = request.status !== 'approved' && !waiting && hidden.length === 0 ? `${request.id} ${request.contentHash}` : '';
+  const revokeGuard = !waiting ? `${request.id} ${request.contentHash} revoke` : '';
+  const approveCooling = useGuardCooling(approveGuard);
+  const revokeCooling = useGuardCooling(revokeGuard);
+  // 还有没看过的：第一下只说出来，第二下才算。按下时再问一次还剩几条。
+  const approve = (unseen: number, button: string, waited: boolean) => {
+    const pressed = second.press(shows, request, unseen > 0, waited);
+    if (pressed === 'agree') { onAct(request, 'approve'); return true; }
+    onNotMeant(request, 'approve', pressed === 'asked' ? 'not-all-seen' : 'just-changed', pressed === 'asked' ? anyway : button);
+    return false;
+  };
+  return (
+    <div
+      role="group"
+      aria-label={`来自 ${request.origin} 的命令`}
+      data-focus-place
+      data-testid="workspace-command-set"
+      className="p-2.5 rounded-md border border-ao-hairline bg-ao-surface space-y-1.5"
+      {...oneClickPerBurst}
+    >
+      <div className="flex flex-wrap items-center gap-1.5 text-ao-caption">
+        <span className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-ao-caption border ${status.cls}`}>
+          <Icon aria-hidden="true" className="w-3 h-3 shrink-0" />{status.text}
+        </span>
+        <span className="text-ao-secondary">共 {lines.length} 条命令</span>
+        <span className="text-ao-secondary">来自 {request.origin}</span>
+      </div>
+      <div className="text-ao-caption text-ao-secondary break-all">项目：{revealInvisibleCommandCharacters(request.workspaceKey)}</div>
+      {/* 说明放在命令上面：命令的末尾紧挨着按钮，窗口再小、再放大，按钮在眼前时也看得到命令。 */}
+      <ul className="list-disc pl-4 text-ao-caption text-ao-secondary space-y-0.5">
+        <li>{request.status === 'approved' ? '已允许' : '允许后'}：{whatAllowingDoes(request.source)}</li>
+        <li>撤销：删掉这条记录，不再运行，下次遇到会重新询问。已经运行过的，造成的改动撤不回来。</li>
+      </ul>
+      {hidden.length > 0 && (
+        <div className="text-ao-caption text-red-600 dark:text-red-400">
+          含看不见的字符（{hidden.join('、')}），下面已显示为转义写法。显示的和实际执行的可能不一样，不会执行。
+        </div>
+      )}
+      <pre
+        data-agreed-text
+        aria-label={`来自 ${request.origin} 的命令原文`}
+        // 字符一律按先后从左到右排：希伯来文、阿拉伯文不用控制符也会把旁边的 && 和 ; 换到别处去显示。
+        // break-spaces：一长串空格照样占地方，不会缩成一个看着像换行的断口。
+        style={{ direction: 'ltr', unicodeBidi: 'bidi-override' }}
+        className="text-ao-caption font-mono text-ao-primary whitespace-break-spaces break-all bg-ao-canvas border border-ao-hairline rounded p-2">
+        {lines.map((line, i) => <React.Fragment key={i}>{i > 0 && '\n'}<span {...oneCommand}>{line}</span></React.Fragment>)}
+      </pre>
+      {/* 「允许执行」单独在左边，别的按钮（包括上面的「刷新」）都靠右：列表怎么上下移动，它都不会到别的按钮待过的位置。
+          位置以外的情况由 pressOrigin.ts 挡住。 */}
+      {/* 地方不够宽时，右边两个按钮换到下一行，仍靠右：旁边那句话不会被挤成一条。 */}
+      <div className="flex flex-wrap items-center gap-x-6 gap-y-1.5">
+        {/* 允许以后，按钮的位置和旁边那句话都留着：高矮不变，下面各组不会移动。 */}
+        <CommandCount
+          count={lines.length}
+          words={lines.join('\n')}
+          asked={second.isAsked(shows)}
+          button={(left, leftNow) => {
+            const says = left && second.isAsked(shows) ? anyway : approveWords(request);
+            return (
+              <Kept words={anyway}>
+                {request.status !== 'approved' && (
+                  <button
+                    type="button"
+                    disabled={waiting || hidden.length > 0}
+                    aria-disabled={waiting || hidden.length > 0 || approveCooling || undefined}
+                    {...readFirst}
+                    {...agreesTo(`${request.id} ${request.contentHash}`, (waited) => approve(leftNow(), says, waited), (why) => onNotMeant(request, 'approve', why, says))}
+                    className={`h-6 px-2.5 rounded-md border border-emerald-500/30 bg-emerald-500/10 text-ao-caption text-emerald-700 dark:text-emerald-300 cursor-pointer disabled:opacity-50 disabled:pointer-events-none${
+                      approveCooling ? ` ${GUARD_COOLING_CLASS}` : ''
+                    }`}
+                  >
+                    {says}
+                  </button>
+                )}
+              </Kept>
+            );
+          }}
+        />
+        <span data-seen-count="" className="inline-flex items-center text-ao-caption text-ao-muted">
+          <GuardLabel label="" cooling={approveCooling || revokeCooling} />
+        </span>
+        <div className="ml-auto shrink-0 flex gap-2">
+          <Kept words="不执行">
+            {request.status !== 'refused' && (
+              <button
+                type="button"
+                disabled={waiting}
+                onClick={() => onAct(request, 'refuse')}
+                className="h-6 px-2.5 rounded-md border border-ao-hairline text-ao-caption text-ao-secondary cursor-pointer disabled:opacity-50"
+              >
+                不执行
+              </button>
+            )}
+          </Kept>
+          <button
+            type="button"
+            disabled={waiting}
+            aria-disabled={waiting || revokeCooling || undefined}
+            // 撤销以后这条记录就没有了，点一下恢复不了；「不执行」留着记录，随时能改回来，所以不必这样守。
+            {...agreesTo(`${request.id} ${request.contentHash} revoke`, () => onAct(request, 'revoke'), (why) => onNotMeant(request, 'revoke', why))}
+            className={`h-6 px-2.5 rounded-md border border-ao-hairline text-ao-caption text-ao-muted cursor-pointer disabled:opacity-50${
+              revokeCooling ? ` ${GUARD_COOLING_CLASS}` : ''
+            }`}
+          >
+            撤销
+          </button>
+        </div>
+      </div>
+      {/* 按最长的那一句留地方：说明出现、消失，都不会推动别组的按钮。占满整行，不放在两边按钮中间：那里的宽度随按钮多少变，留的地方就会变高变矮，推动下面各组。 */}
+      <div
+        data-room={longestWhyNot('没有允许', '命令', anyway)}
+        className="grid text-ao-caption [&>*]:[grid-area:1/1] before:[grid-area:1/1] before:invisible before:content-[attr(data-room)]"
+      >
+        {failedOn === request.id && failed}
+      </div>
+    </div>
+  );
+};
+
 export const WorkspaceCommandsView: React.FC<WorkspaceCommandsViewProps> = ({ state, onRefresh, onAct, onNotMeant, onChanged }) => {
   const { requests, loading, loadError, actionError, busy } = state;
   // 说在按钮下面留好的地方（data-room）：点的人看得到，也不会推动任何按钮。那一组已经没有了，才说在上面。
@@ -115,116 +249,18 @@ export const WorkspaceCommandsView: React.FC<WorkspaceCommandsViewProps> = ({ st
           <div className="text-ao-caption text-ao-muted">还没有遇到需要确认的命令。</div>
         )
       ) : (
-        requests.map((request) => {
-          const status = STATUS_LABEL[request.status], Icon = status.icon;
-          const lines = commandLines(request), shows = showing(request), anyway = approveAnyway(request);
-          // 还有没看过的：第一下只说出来，第二下才算。按下时再问一次还剩几条。
-          const approve = (unseen: number, button: string, waited: boolean) => {
-            const pressed = second.press(shows, request, unseen > 0, waited);
-            if (pressed === 'agree') { onAct(request, 'approve'); return true; }
-            onNotMeant(request, 'approve', pressed === 'asked' ? 'not-all-seen' : 'just-changed', pressed === 'asked' ? anyway : button);
-            return false;
-          };
-          const hidden = hiddenCharacters(request);
-          return (
-            <div
-              key={request.id}
-              role="group"
-              aria-label={`来自 ${request.origin} 的命令`}
-              data-focus-place
-              data-testid="workspace-command-set"
-              className="p-2.5 rounded-md border border-ao-hairline bg-ao-surface space-y-1.5"
-              {...oneClickPerBurst}
-            >
-              <div className="flex flex-wrap items-center gap-1.5 text-ao-caption">
-                <span className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-ao-caption border ${status.cls}`}>
-                  <Icon aria-hidden="true" className="w-3 h-3 shrink-0" />{status.text}
-                </span>
-                <span className="text-ao-secondary">共 {lines.length} 条命令</span>
-                <span className="text-ao-secondary">来自 {request.origin}</span>
-              </div>
-              <div className="text-ao-caption text-ao-secondary break-all">项目：{revealInvisibleCommandCharacters(request.workspaceKey)}</div>
-              {/* 说明放在命令上面：命令的末尾紧挨着按钮，窗口再小、再放大，按钮在眼前时也看得到命令。 */}
-              <ul className="list-disc pl-4 text-ao-caption text-ao-secondary space-y-0.5">
-                <li>{request.status === 'approved' ? '已允许' : '允许后'}：{whatAllowingDoes(request.source)}</li>
-                <li>撤销：删掉这条记录，不再运行，下次遇到会重新询问。已经运行过的，造成的改动撤不回来。</li>
-              </ul>
-              {hidden.length > 0 && (
-                <div className="text-ao-caption text-red-600 dark:text-red-400">
-                  含看不见的字符（{hidden.join('、')}），下面已显示为转义写法。显示的和实际执行的可能不一样，不会执行。
-                </div>
-              )}
-              <pre
-                data-agreed-text
-                aria-label={`来自 ${request.origin} 的命令原文`}
-                // 字符一律按先后从左到右排：希伯来文、阿拉伯文不用控制符也会把旁边的 && 和 ; 换到别处去显示。
-                // break-spaces：一长串空格照样占地方，不会缩成一个看着像换行的断口。
-                style={{ direction: 'ltr', unicodeBidi: 'bidi-override' }}
-                className="text-ao-caption font-mono text-ao-primary whitespace-break-spaces break-all bg-ao-canvas border border-ao-hairline rounded p-2">
-                {lines.map((line, i) => <React.Fragment key={i}>{i > 0 && '\n'}<span {...oneCommand}>{line}</span></React.Fragment>)}
-              </pre>
-              {/* 「允许执行」单独在左边，别的按钮（包括上面的「刷新」）都靠右：列表怎么上下移动，它都不会到别的按钮待过的位置。
-                  位置以外的情况由 pressOrigin.ts 挡住。 */}
-              {/* 地方不够宽时，右边两个按钮换到下一行，仍靠右：旁边那句话不会被挤成一条。 */}
-              <div className="flex flex-wrap items-center gap-x-6 gap-y-1.5">
-                {/* 允许以后，按钮的位置和旁边那句话都留着：高矮不变，下面各组不会移动。 */}
-                <CommandCount
-                  count={lines.length}
-                  words={lines.join('\n')}
-                  asked={second.isAsked(shows)}
-                  button={(left, leftNow) => {
-                    const says = left && second.isAsked(shows) ? anyway : approveWords(request);
-                    return (
-                      <Kept words={anyway}>
-                        {request.status !== 'approved' && (
-                          <button
-                            type="button"
-                            disabled={waiting || hidden.length > 0}
-                            {...readFirst}
-                            {...agreesTo(`${request.id} ${request.contentHash}`, (waited) => approve(leftNow(), says, waited), (why) => onNotMeant(request, 'approve', why, says))}
-                            className="h-6 px-2.5 rounded-md border border-emerald-500/30 bg-emerald-500/10 text-ao-caption text-emerald-700 dark:text-emerald-300 cursor-pointer disabled:opacity-50 disabled:pointer-events-none"
-                          >
-                            {says}
-                          </button>
-                        )}
-                      </Kept>
-                    );
-                  }}
-                />
-                <div className="ml-auto shrink-0 flex gap-2">
-                  <Kept words="不执行">
-                    {request.status !== 'refused' && (
-                      <button
-                        type="button"
-                        disabled={waiting}
-                        onClick={() => onAct(request, 'refuse')}
-                        className="h-6 px-2.5 rounded-md border border-ao-hairline text-ao-caption text-ao-secondary cursor-pointer disabled:opacity-50"
-                      >
-                        不执行
-                      </button>
-                    )}
-                  </Kept>
-                  <button
-                    type="button"
-                    disabled={waiting}
-                    // 撤销以后这条记录就没有了，点一下恢复不了；「不执行」留着记录，随时能改回来，所以不必这样守。
-                    {...agreesTo(`${request.id} ${request.contentHash} revoke`, () => onAct(request, 'revoke'), (why) => onNotMeant(request, 'revoke', why))}
-                    className="h-6 px-2.5 rounded-md border border-ao-hairline text-ao-caption text-ao-muted cursor-pointer disabled:opacity-50"
-                  >
-                    撤销
-                  </button>
-                </div>
-              </div>
-              {/* 按最长的那一句留地方：说明出现、消失，都不会推动别组的按钮。占满整行，不放在两边按钮中间：那里的宽度随按钮多少变，留的地方就会变高变矮，推动下面各组。 */}
-              <div
-                data-room={longestWhyNot('没有允许', '命令', anyway)}
-                className="grid text-ao-caption [&>*]:[grid-area:1/1] before:[grid-area:1/1] before:invisible before:content-[attr(data-room)]"
-              >
-                {failedOn === request.id && failed}
-              </div>
-            </div>
-          );
-        })
+        requests.map((request) => (
+          <WorkspaceCommandCard
+            key={request.id}
+            request={request}
+            waiting={waiting}
+            failed={failed}
+            failedOn={failedOn}
+            second={second}
+            onAct={onAct}
+            onNotMeant={onNotMeant}
+          />
+        ))
       )}
     </div>
   );

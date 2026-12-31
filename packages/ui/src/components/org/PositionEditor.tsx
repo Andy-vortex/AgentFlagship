@@ -1,8 +1,12 @@
-import React, { useId, useState } from 'react';
+import React, { useCallback, useId, useState } from 'react';
 import { ArrowDown, ArrowUp, Pencil, Plus, Trash2, X } from 'lucide-react';
 import type { OrgGrantKey, OrgPositionInput } from '@agent-office/shared';
 import { ORG_BADGES, ORG_GRANT_INFO, ORG_LIMITS, ORG_MCP_TOOLS, ORG_TASK_ROLES } from '@agent-office/shared/org';
 import { ORG_BADGE_COLOR, ORG_BADGE_NAME } from '../../org/badges.ts';
+import { GUARD_COOLING_CLASS, GuardLabel } from '../GuardLabel';
+import { oneClickPerBurst } from '../oneClick.ts';
+import { agreesTo, useGuardCooling, whyNot } from '../pressOrigin.ts';
+import { useSecondPress } from '../secondPress.ts';
 import {
   holdersOf, movePosition, patchDuties, patchGrants, patchPosition, payTyped, removePosition, settled, toggleRole, typePay, type DraftProblem, type OrgDraft,
 } from './orgDraft.ts';
@@ -51,6 +55,7 @@ const Problem: React.FC<{ id: string; text: string | undefined }> = ({ id, text 
 export const PositionEditor: React.FC<PositionEditorProps> = ({ draft, position, badgeShape, savedPct, stored, problems, enforced, nameOf, onChange }) => {
   const uid = useId();
   const [removing, setRemoving] = useState(false);
+  const [removeNotTaken, setRemoveNotTaken] = useState('');
   const skills = useSkillOptions();
   const { id, grants, duties } = position;
   const problem = (field: string) => problems.find((p) => p.positionId === id && p.field === field)?.text;
@@ -59,7 +64,12 @@ export const PositionEditor: React.FC<PositionEditorProps> = ({ draft, position,
   const only = draft.positions.length <= ORG_LIMITS.positions.min;
   const words = orgText(enforced);
   const look = badgeLook(badgeShape);
-  const remove = () => { setRemoving(false); onChange(removePosition(draft, id)); };
+  const remove = () => { setRemoving(false); setRemoveNotTaken(''); onChange(removePosition(draft, id)); };
+  const removeGuard = removing && holders.length > 0 ? `org-position-remove ${id}` : '';
+  const removeCooling = useGuardCooling(removeGuard);
+  const removeShowing = JSON.stringify([id, holders]);
+  const onRemoveChanged = useCallback(() => setRemoveNotTaken(''), []);
+  const removeSecond = useSecondPress<string>(removeGuard ? [removeShowing] : [], onRemoveChanged);
 
   const grantRow = (key: OrgGrantKey) => {
     const { label, note } = GRANT_TEXT[key];
@@ -181,15 +191,35 @@ export const PositionEditor: React.FC<PositionEditorProps> = ({ draft, position,
       </div>
       <Problem id={`${uid}-name-bad`} text={problem('name')} />
       {removing && holders.length > 0 && (
-        <div role="alert" data-testid="org-position-remove-confirm" className="p-3 rounded-lg border border-amber-500/60 bg-amber-500/10 space-y-2">
+        <div role="alert" data-testid="org-position-remove-confirm" data-focus-place {...oneClickPerBurst} className="p-3 rounded-lg border border-amber-500/60 bg-amber-500/10 space-y-2">
           <p className="text-ao-body text-ao-primary">{holders.map(nameOf).join('、')} 正担任这个职位，删掉后会变成没有职位{words.afterRemoval}{enforced && REMOVED_WHILE_HELD}</p>
           {payMoved(stored, settled(removePosition(draft, id))).filter((row) => holders.includes(row.id)).map((row) => (
             <p key={row.id} data-testid={`org-position-remove-pay-${row.id}`} className="text-ao-body text-ao-primary break-words">{nameOf(row.id)}：{payMovedText(row)}</p>
           ))}
           <div className="flex gap-2">
-            <button type="button" data-testid="org-position-remove-yes" onClick={remove} className="h-7 px-3 rounded-md text-ao-body text-ao-primary ao-btn cursor-pointer">仍然删除</button>
-            <button type="button" onClick={() => setRemoving(false)} className="h-7 px-3 rounded-md text-ao-body text-ao-secondary ao-btn-quiet cursor-pointer">不删了</button>
+            <button
+              type="button"
+              data-testid="org-position-remove-yes"
+              aria-disabled={removeCooling || undefined}
+              {...agreesTo(
+                removeGuard,
+                (waited) => {
+                  if (!waited || removeSecond.press(removeShowing, removeShowing, false, waited) !== 'agree') {
+                    setRemoveNotTaken(whyNot('just-changed', '没有删除', '删除职位说明', '仍然删除', 'delete'));
+                    return false;
+                  }
+                  remove();
+                  return true;
+                },
+                (why) => setRemoveNotTaken(whyNot(why, '没有删除', '删除职位说明', '仍然删除', 'delete')),
+              )}
+              className={`h-7 px-3 rounded-md text-ao-body text-ao-primary ao-btn cursor-pointer${removeCooling ? ` ${GUARD_COOLING_CLASS}` : ''}`}
+            >
+              <GuardLabel label="仍然删除" cooling={removeCooling} />
+            </button>
+            <button type="button" onClick={() => { setRemoving(false); setRemoveNotTaken(''); }} className="h-7 px-3 rounded-md text-ao-body text-ao-secondary ao-btn-quiet cursor-pointer">不删了</button>
           </div>
+          {removeNotTaken && <p role="alert" data-testid="org-position-remove-not-meant" className="text-ao-caption text-red-600 dark:text-red-400">{removeNotTaken}</p>}
         </div>
       )}
       <div role="group" aria-label="职位颜色" className="flex items-center gap-1.5">

@@ -192,7 +192,10 @@ pub(super) async fn routing_for(
     let org = plan_gate::may_go_on(state, session, &[supervisor], agents, placeholder).await?;
     let secrets = state.secrets.clone();
     let (policy, providers) =
-        state.db.call(move |conn| Ok((store::read_policy(conn)?, repo::routing_providers(conn, &secrets)?))).await.map_err(msg)?;
+        match state.db.call(move |conn| Ok((store::read_policy(conn)?, repo::routing_providers(conn, &secrets)?))).await {
+            Ok(pair) => pair,
+            Err(error) => return Err(plan_gate::close_placeholder(state, session, supervisor, placeholder, msg(error)).await),
+        };
     // Models a failed request marked as exhausted (`markRouteExhausted`) are not kept by the Rust
     // kernel; usage limits are checked by the routing candidates themselves.
     let exhausted = HashSet::new();
@@ -273,7 +276,9 @@ pub(super) async fn generate(state: &Shared, session: &str, input: PlanInput, me
         Some(Ok(Err(DraftError::Refused(reason)))) => {
             Err(plan_gate::stop(state, session, &input.supervisor_id, message.as_deref(), reason).await)
         }
-        Some(Ok(Err(DraftError::Invalid(reason)))) if budget.started.elapsed() < total => Err(reason),
+        Some(Ok(Err(DraftError::Invalid(reason)))) if budget.started.elapsed() < total => {
+            Err(plan_gate::close_placeholder(state, session, &input.supervisor_id, message.as_deref(), reason).await)
+        }
         Some(_) => Ok(Some(total_limit_draft(&mut budget))),
     }
 }
@@ -399,12 +404,16 @@ pub(super) async fn propose(state: &Shared, p: Proposal) -> StepResult<()> {
     let (approval, hold) = match (&current, awaiting || barred.is_some()) {
         (Some(session), false) => {
             let workspace = session["workspacePath"].as_str().unwrap_or_default();
-            match crate::local::work::approve_now(state, workspace).await {
+            let started = match crate::git_version::need(&state.data_dir).await {
+                Ok(()) => crate::local::work::approve_now(state, workspace).await,
+                Err(why) => Err(why),
+            };
+            match started {
                 Ok((hold, facts)) => {
                     tell_set_aside(state, &p.session_id, hold.as_ref().and_then(crate::local::work::Hold::set_aside)).await;
                     (Some(facts), hold)
                 }
-                // A project that cannot start now: the plan is kept as a card to approve later.
+                // A project or a git that cannot start now: the plan is kept as a card to approve later.
                 Err(message) => {
                     tell_stopped_removal(state, &p.session_id, workspace, &message).await;
                     state.hub.broadcast(&json!({"type": "ERROR", "message": message, "sessionId": p.session_id}));

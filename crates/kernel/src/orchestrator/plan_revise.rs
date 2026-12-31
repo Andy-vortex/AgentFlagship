@@ -31,6 +31,7 @@ pub struct CardRequest {
 /// plan that is kept and comes later is one too, with a code of its own: it must not be asked for again.
 pub async fn revise(state: &Shared, session_id: &str, req: CardRequest) -> ApiResult<()> {
     super::plan_gate::may_revise(state, session_id).await?;
+    crate::git_version::need(&state.data_dir).await.map_err(|why| ApiError::not_found(why, None))?;
     let planning = super::planning::UnderWay::begin(state, session_id);
     let done = plan_again(state, session_id, req).await;
     planning.over().await;
@@ -160,10 +161,20 @@ async fn plan_again(state: &Shared, session_id: &str, req: CardRequest) -> Resul
     let placeholder_id = str_of(&placeholder, "id");
     terminal(state, session_id, &format!("\x1b[36m[AgentOffice 主控]\x1b[0m {name} 正在修订方案...\r\n\r\n"), true);
     let feedback_list: Vec<String> = history.iter().filter_map(|f| f.as_str().map(str::to_string)).collect();
-    let api = super::plans::api_planner(state, routes.supervisor_route.as_ref(), &agents, &supervisor).await?;
+    let api = match super::plans::api_planner(state, routes.supervisor_route.as_ref(), &agents, &supervisor).await {
+        Ok(api) => api,
+        Err(reason) => {
+            return Err(super::plan_gate::close_placeholder(state, session_id, &supervisor, Some(&placeholder_id), reason).await.into());
+        }
+    };
     // A revision always carries feedback, so it is never the local template.
     let (project_blueprint, repo_map) = super::plans::context_blocks(state, &reading, false).await;
-    let said_by = scheduled_turn::said_by(state, origin.as_deref()).await?;
+    let said_by = match scheduled_turn::said_by(state, origin.as_deref()).await {
+        Ok(said_by) => said_by,
+        Err(reason) => {
+            return Err(super::plan_gate::close_placeholder(state, session_id, &supervisor, Some(&placeholder_id), reason).await.into());
+        }
+    };
     let input = PlanInput {
         api,
         project_blueprint,

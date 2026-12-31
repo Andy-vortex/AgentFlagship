@@ -133,4 +133,25 @@ describe('folders of members that nobody uses', { skip }, () => {
     assert.equal(state(half), 'half');
     assert.equal(state(quarantined), 'left');
   });
+
+  it('striking out a gone entry broadcasts WORKTREE_LEFTOVERS_UPDATED', { timeout: 60_000 }, async t => {
+    const kernel = await startFlowKernel(t, { script: { plan: { tasks: [] }, workers: [] } });
+    const data = path.join(kernel.home, '.agenthub');
+    const gonePath = path.join(data, 'worktrees', 'gone', 'thr_strike_ws');
+    writeFileSync(
+      path.join(data, 'worktree-leftovers.json'),
+      JSON.stringify({
+        version: 1,
+        entries: [{ path: gonePath, repository: kernel.workspace, why: '文件夹已不在', foundAt: 1, state: 'gone' }],
+      }),
+    );
+    const events = await kernel.ws<any>();
+    const res = await kernel.api<any>('POST /api/worktree-leftovers/strike-out', { body: { path: gonePath } });
+    assert.equal(res.status, 200, JSON.stringify(res.body));
+    const signal = await events.waitFor('WORKTREE_LEFTOVERS_UPDATED', () => true, 15_000);
+    assert.deepEqual(signal, { type: 'WORKTREE_LEFTOVERS_UPDATED' });
+    const after = await kernel.api<any>('GET /api/worktree-leftovers');
+    assert.equal(after.status, 200);
+    assert.equal(after.body.entries.length, 0);
+  });
 });

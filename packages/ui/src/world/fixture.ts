@@ -586,6 +586,19 @@ export function createFixtureWorld(options: FixtureWorldOptions = {}): FixtureWo
     return { status: 200, body: { layout: layout() } };
   }
 
+  function parseQueryRevision(search: URLSearchParams): number | null {
+    const raw = search.get('revision');
+    if (raw === null || !/^\d+$/.test(raw)) return null;
+    const n = Number(raw);
+    return Number.isSafeInteger(n) ? n : null;
+  }
+
+  function gateLayoutChange(alreadyThere: boolean, revision: number): Answer | null {
+    if (alreadyThere) return layoutAnswer(false);
+    if (revision !== layoutRevision) return fail(409, 'LAYOUT_CONFLICT', '办公室的布置刚在别处改过，请看过最新的样子再改');
+    return null;
+  }
+
   /** Takes: whether the room has free cells for the piece (fixtureGrid.ts roomTakes). */
   function place(ownedId: string, body: Record<string, unknown>, takes: typeof import('./fixtureGrid.ts')['roomTakes']): Answer {
     if (!OWNED_ID.test(ownedId)) return fail(400, 'INVALID_LAYOUT', '物品 id 不合法');
@@ -599,8 +612,8 @@ export function createFixtureWorld(options: FixtureWorldOptions = {}): FixtureWo
     if (piece.owner !== 'treasury' || item?.category !== 'furniture') return fail(400, 'NOT_PLACEABLE', '只有公司买下的家具能摆进办公室');
     const at = placements.findIndex((p) => p.ownedId === ownedId);
     const current = placements[at];
-    if (current && current.col === col && current.row === row && current.rotation === rotation) return layoutAnswer(false);
-    if (revision !== layoutRevision) return fail(409, 'LAYOUT_CONFLICT', '办公室的布置刚在别处改过，请看过最新的样子再摆');
+    const gated = gateLayoutChange(!!(current && current.col === col && current.row === row && current.rotation === rotation), revision);
+    if (gated) return gated;
     const { w, d } = item.footprint ?? { w: 1, d: 1 };
     if (!(rotation % 180 === 0 ? takes(officeLevel(), col, row, w, d) : takes(officeLevel(), col, row, d, w))) {
       return fail(409, 'PLACEMENT_OUT_OF_ROOM', '这里放不下：超出房间，或者压到了固定的桌椅、墙和走道');
@@ -612,32 +625,43 @@ export function createFixtureWorld(options: FixtureWorldOptions = {}): FixtureWo
     return layoutAnswer(true);
   }
 
-  function putAway(ownedId: string): Answer {
+  function putAway(ownedId: string, search: URLSearchParams): Answer {
     if (!OWNED_ID.test(ownedId)) return fail(400, 'INVALID_LAYOUT', '物品 id 不合法');
-    const left = placements.filter((p) => p.ownedId !== ownedId);
-    const changed = left.length !== placements.length;
-    placements = left;
-    return layoutAnswer(changed);
+    const revision = parseQueryRevision(search);
+    if (revision === null) return fail(400, 'INVALID_LAYOUT', 'revision 应为非负整数');
+    const stands = placements.some((p) => p.ownedId === ownedId);
+    const gated = gateLayoutChange(!stands, revision);
+    if (gated) return gated;
+    placements = placements.filter((p) => p.ownedId !== ownedId);
+    return layoutAnswer(true);
   }
 
   function chooseDecor(slot: string, body: Record<string, unknown>): Answer {
     if (!DECOR_SLOTS.includes(slot as DecorSlot)) return fail(400, 'INVALID_LAYOUT', '装修位置只能是 floor、wall、light、window');
     const ownedId = body.ownedId;
     if (typeof ownedId !== 'string' || !OWNED_ID.test(ownedId)) return fail(400, 'INVALID_LAYOUT', '物品 id 不合法');
+    const revision = body.revision as number;
+    if (!Number.isInteger(revision) || revision < 0) return fail(400, 'INVALID_LAYOUT', 'revision 应为非负整数');
     const piece = owned.find((o) => o.id === ownedId);
     if (!piece) return fail(404, 'OWNED_ITEM_NOT_FOUND', '物品不存在');
     const item = catalogById.get(piece.itemId);
     if (piece.owner !== 'treasury' || item?.category !== 'decor' || item.decorSlot !== slot) {
       return fail(400, 'DECOR_SLOT_MISMATCH', '这件不是公司买下的、能用在这个位置的装修');
     }
-    if (decor.get(slot as DecorSlot)?.ownedId === ownedId) return layoutAnswer(false);
+    const gated = gateLayoutChange(decor.get(slot as DecorSlot)?.ownedId === ownedId, revision);
+    if (gated) return gated;
     decor.set(slot as DecorSlot, { ownedId, itemId: item.id, assetKey: item.assetKey });
     return layoutAnswer(true);
   }
 
-  function clearDecor(slot: string): Answer {
+  function clearDecor(slot: string, search: URLSearchParams): Answer {
     if (!DECOR_SLOTS.includes(slot as DecorSlot)) return fail(400, 'INVALID_LAYOUT', '装修位置只能是 floor、wall、light、window');
-    return layoutAnswer(decor.delete(slot as DecorSlot));
+    const revision = parseQueryRevision(search);
+    if (revision === null) return fail(400, 'INVALID_LAYOUT', 'revision 应为非负整数');
+    const gated = gateLayoutChange(!decor.has(slot as DecorSlot), revision);
+    if (gated) return gated;
+    decor.delete(slot as DecorSlot);
+    return layoutAnswer(true);
   }
 
   /** Which world route a request is, read off WORLD_ROUTES (method and path template). */
@@ -657,9 +681,9 @@ export function createFixtureWorld(options: FixtureWorldOptions = {}): FixtureWo
           case 'unequip': return unequip(params.agentId, params.slot);
           case 'updateMemberProfile': return updateMember(params.agentId, body);
           case 'placeFurniture': return import('./fixtureGrid.ts').then(({ roomTakes }) => place(params.ownedId, body, roomTakes));
-          case 'putAwayFurniture': return putAway(params.ownedId);
+          case 'putAwayFurniture': return putAway(params.ownedId, url.searchParams);
           case 'chooseDecor': return chooseDecor(params.slot, body);
-          case 'clearDecor': return clearDecor(params.slot);
+          case 'clearDecor': return clearDecor(params.slot, url.searchParams);
           case 'markMilestonesSeen': return markSeen(body);
         }
       };

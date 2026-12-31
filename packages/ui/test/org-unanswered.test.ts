@@ -35,7 +35,7 @@ Object.assign(globalThis, { ResizeObserver: Observer, MutationObserver: Observer
 const box = (left: number, top: number, width: number, height: number) =>
   ({ x: left, y: top, left, top, width, height, right: left + width, bottom: top + height });
 function boxOf(el: PageElement) {
-  if (el.getAttribute('data-testid') === 'org-enforce-confirm') return box(300, 300, 100, 30);
+  if (el.getAttribute('data-testid') === 'org-enforce-confirm' || el.getAttribute('data-testid') === 'org-import-confirm') return box(300, 300, 100, 30);
   if (el.hasAttribute('data-focus-place')) return box(0, 0, 500, 400);
   return box(10, 10, 80, 30);
 }
@@ -49,7 +49,7 @@ Object.defineProperty(proto, 'parentElement', {
 });
 Object.assign(document, {
   elementFromPoint(x: number, y: number) {
-    const btn = document.querySelector('[data-testid="org-enforce-confirm"]');
+    const btn = document.querySelector('[data-testid="org-enforce-confirm"]') ?? document.querySelector('[data-testid="org-import-confirm"]');
     if (btn && x >= 300 && x <= 400 && y >= 300 && y <= 330) return btn.hasAttribute('disabled') ? (btn.closest('[data-focus-place]') ?? document.body) : btn;
     return document.querySelector('[data-focus-place]') ?? document.body;
   },
@@ -76,7 +76,7 @@ const shown = (id: string): boolean => !!find(id);
 const words = (id: string) => find(id)?.textContent ?? '';
 const calm = async () => { for (let i = 0; i < 5; i++) await step(); };
 const press = async (id: string) => {
-  if (id === 'org-enforce-confirm') {
+  if (id === 'org-enforce-confirm' || id === 'org-import-confirm') {
     const btn = at(id);
     frame(16);
     frame(16);

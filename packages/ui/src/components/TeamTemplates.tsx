@@ -2,6 +2,7 @@ import { useRef, useState } from 'react';
 import { AlertTriangle } from 'lucide-react';
 import type { TeamCatalog, TeamPreview, TeamTemplate, WorkRole, CheckName } from '@agent-office/shared';
 import { apiClient } from '../api/client';
+import { describeFailure, type ActionId } from '../api/errors';
 import { useMemberRefText } from '../org/hooks';
 
 const roles: Record<WorkRole,string> = { implement:'开发', design:'设计', docs:'文档', verify:'检查', other:'未标注' };
@@ -28,25 +29,28 @@ export function TeamTemplates({ sessionId,planId,selected,onChange,disabled,onBu
     sequence.current++;
     onEditing(!!t); setDraft(t); setError(''); onChange();
   }
-  async function run(fn:()=>Promise<void>) {
+  async function run(action: ActionId, fn:()=>Promise<void>) {
     if (busy || disabled) return;
     setBusy(true); onBusy(true); setError('');
-    try { await fn(); } catch (e) { setError(e instanceof Error?e.message:'模板校验失败'); }
+    try { await fn(); } catch (e) {
+      const f = describeFailure(action, e);
+      setError(f.unsure ? f.headline.replace('失败：', '没有等到结果：') : f.headline);
+    }
     finally { setBusy(false); onBusy(false); }
   }
-  const load=()=>run(async()=>{setCatalog(await apiClient.teamCatalog(sessionId,planId));});
-  const apply=(value:unknown)=>run(async()=>{
+  const load=()=>run('loadTeamCatalog', async()=>{setCatalog(await apiClient.teamCatalog(sessionId,planId));});
+  const apply=(value:unknown)=>run('previewTeamTemplate', async()=>{
     const id=++sequence.current;
     onEditing(true); onChange();
     const preview=await apiClient.teamPreview(sessionId,planId,value);
     if (id!==sequence.current) return;
     setDraft(preview.template); onChange(preview); onEditing(false);
   });
-  const importFile=(file:File)=>run(async()=>{
+  const importFile=(file:File)=>run('importTeamTemplate', async()=>{
     change(); onEditing(true);
-    if (file.size>16384) throw new Error('导入失败：JSON 不能超过 16 KiB');
+    if (file.size>16384) throw new Error('JSON 不能超过 16 KiB');
     let value:unknown;
-    try { value=JSON.parse(await file.text()); } catch { throw new Error('导入失败：不是有效的 JSON 文件'); }
+    try { value=JSON.parse(await file.text()); } catch { throw new Error('不是有效的 JSON 文件'); }
     const preview=await apiClient.teamPreview(sessionId,planId,value);
     setDraft(preview.template); onChange(preview); onEditing(false);
   });

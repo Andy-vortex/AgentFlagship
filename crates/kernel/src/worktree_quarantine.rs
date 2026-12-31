@@ -126,13 +126,17 @@ impl Entry {
     }
 }
 
-/// Parses the stored text. Unreadable text or a non-array is an empty list; invalid entries are
-/// dropped. The second value describes the problem, if any (logged once by the caller).
-fn parse_list(text: Option<&str>) -> (Vec<Entry>, Option<String>) {
-    let Some(text) = text else { return (Vec::new(), None) };
+enum ParseError {
+    Corrupt(String),
+    NotArray(&'static str),
+}
+
+/// Parses the stored text, distinguishing a readable list (possibly with invalid entries dropped) from an unreadable one.
+fn parse_list_checked(text: Option<&str>) -> Result<(Vec<Entry>, usize, Option<String>), ParseError> {
+    let Some(text) = text else { return Ok((Vec::new(), 0, None)) };
     let raw: Value = match serde_json::from_str(text) {
         Ok(raw) => raw,
-        Err(error) => return (Vec::new(), Some(format!("读取失败或内容损坏，按空清单处理：{error}"))),
+        Err(error) => return Err(ParseError::Corrupt(error.to_string())),
     };
     let Some(items) = raw.as_array() else {
         let kind = match raw {
@@ -142,12 +146,30 @@ fn parse_list(text: Option<&str>) -> (Vec<Entry>, Option<String>) {
             Value::String(_) => "string",
             _ => "object",
         };
-        return (Vec::new(), Some(format!("内容不是数组（{kind}），按空清单处理")));
+        return Err(ParseError::NotArray(kind));
     };
     let entries: Vec<Entry> = items.iter().filter_map(Entry::parse).collect();
     let dropped = items.len() - entries.len();
     let problem = (dropped > 0).then(|| format!("丢弃 {dropped} 条无效条目，保留 {} 条", entries.len()));
-    (entries, problem)
+    Ok((entries, dropped, problem))
+}
+
+/// Parses the stored text. Unreadable text or a non-array is an empty list; invalid entries are
+/// dropped. The second value describes the problem, if any (logged once by the caller).
+fn parse_list(text: Option<&str>) -> (Vec<Entry>, Option<String>) {
+    match parse_list_checked(text) {
+        Ok((entries, _, problem)) => (entries, problem),
+        Err(ParseError::Corrupt(reason)) => (Vec::new(), Some(format!("读取失败或内容损坏，按空清单处理：{reason}"))),
+        Err(ParseError::NotArray(kind)) => (Vec::new(), Some(format!("内容不是数组（{kind}），按空清单处理"))),
+    }
+}
+
+/// Whether a path is on the quarantine list, confirmed absent, or unknown because the list could not be read.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum QuarantineStatus {
+    Quarantined,
+    NotQuarantined,
+    Unreadable(String),
 }
 
 fn serialize(entries: &[Entry]) -> String {
@@ -192,6 +214,9 @@ struct Inner {
     backend: Mutex<Backend>,
     /// The last read problem logged; the same problem is logged once until a read is clean.
     last_problem: Mutex<Option<String>>,
+    /// Normalized dedup key for `last_problem`, so `list()` and `status()` do not log the same
+    /// underlying read failure twice despite wording differences.
+    last_problem_key: Mutex<Option<String>>,
     /// Entries that could not be persisted to SQLite; kept quarantined in this process and flushed
     /// on the next successful database write.
     pending: Mutex<Vec<Entry>>,
@@ -230,6 +255,7 @@ impl Quarantine {
         Quarantine(Arc::new(Inner {
             backend: Mutex::new(Backend::Memory(text.map(str::to_string))),
             last_problem: Mutex::new(None),
+            last_problem_key: Mutex::new(None),
             pending: Mutex::new(Vec::new()),
             #[cfg(test)]
             warn_count: std::sync::atomic::AtomicUsize::new(0),
@@ -312,13 +338,20 @@ impl Quarantine {
 
     fn note(&self, problem: Option<String>) {
         let mut last = lock(&self.0.last_problem);
+        let mut last_key = lock(&self.0.last_problem_key);
         match problem {
-            Some(problem) if last.as_deref() != Some(problem.as_str()) => {
-                self.warn(&format!("工作树隔离清单{problem}"), json!({}));
-                *last = Some(problem);
+            Some(problem) => {
+                let key = problem.replacen("，按空清单处理", "", 1);
+                if last_key.as_deref() != Some(key.as_str()) {
+                    self.warn(&format!("工作树隔离清单{problem}"), json!({}));
+                    *last = Some(problem);
+                    *last_key = Some(key);
+                }
             }
-            Some(_) => {}
-            None => *last = None,
+            None => {
+                *last = None;
+                *last_key = None;
+            }
         }
     }
 
@@ -471,6 +504,71 @@ impl Quarantine {
     pub async fn contains(&self, path: &Path) -> bool {
         let key = path_key(path);
         self.list().await.iter().any(|e| path_key(Path::new(e.path())) == key)
+    }
+
+    /// Distinguishes whether `path` is quarantined, confirmed absent, or unknown because the list cannot be read.
+    pub async fn status(&self, path: &Path) -> QuarantineStatus {
+        let key = path_key(path);
+        if lock(&self.0.pending).iter().any(|e| path_key(Path::new(e.path())) == key) {
+            return QuarantineStatus::Quarantined;
+        }
+        let check = |text: Option<&str>, key: &[String]| -> (QuarantineStatus, Option<String>) {
+            match parse_list_checked(text) {
+                Ok((entries, dropped, problem)) => {
+                    let found = entries.iter().any(|e| path_key(Path::new(e.path())) == key);
+                    let status = if found {
+                        QuarantineStatus::Quarantined
+                    } else if dropped > 0 {
+                        QuarantineStatus::Unreadable(format!("隔离清单里有 {dropped} 条读不出来"))
+                    } else {
+                        QuarantineStatus::NotQuarantined
+                    };
+                    (status, problem)
+                }
+                Err(ParseError::Corrupt(reason)) => {
+                    let logged = format!("读取失败或内容损坏：{reason}");
+                    (QuarantineStatus::Unreadable(reason), Some(logged))
+                }
+                Err(ParseError::NotArray(kind)) => {
+                    let reason = format!("内容不是数组（{kind}）");
+                    (QuarantineStatus::Unreadable(reason.clone()), Some(reason))
+                }
+            }
+        };
+        let weak = match &*lock(&self.0.backend) {
+            Backend::Memory(text) => {
+                let (status, problem) = check(text.as_deref(), &key);
+                self.note(problem);
+                return status;
+            }
+            Backend::Database(weak) => weak.clone(),
+        };
+        let Some(state) = weak.upgrade() else {
+            let why = "数据库不可用".to_string();
+            self.note(Some(format!("读取失败：{why}")));
+            return QuarantineStatus::Unreadable(why);
+        };
+        let done = state
+            .db
+            .call(move |conn| match read_row_raw(conn) {
+                Ok(text) => Ok(Ok(check(text.as_deref(), &key))),
+                Err(error) => Ok(Err(error.to_string())),
+            })
+            .await;
+        match done {
+            Ok(Ok((status, problem))) => {
+                self.note(problem);
+                status
+            }
+            Ok(Err(error)) => {
+                self.note(Some(format!("读取失败：{error}")));
+                QuarantineStatus::Unreadable(error)
+            }
+            Err(error) => {
+                self.note(Some(format!("读取失败：{}", error.message)));
+                QuarantineStatus::Unreadable(error.message)
+            }
+        }
     }
 
     /// Adds `fields` (which must hold a valid entry), replacing an entry for the same folder.
@@ -757,6 +855,10 @@ impl Worktrees {
 
     pub async fn is_quarantined(&self, path: &Path) -> bool {
         self.quarantine_list().contains(path).await
+    }
+
+    pub async fn quarantine_status(&self, path: &Path) -> QuarantineStatus {
+        self.quarantine_list().status(path).await
     }
 
     /// TS `quarantineWorktree`: from now on the folder is neither cleaned up nor reused.

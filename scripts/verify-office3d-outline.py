@@ -11,7 +11,7 @@ Usage: python3 scripts/verify-office3d-outline.py OUT          the cells with th
 
 Reads the sources of this tree (scripts/outline-page.mjs builds the page) and needs no kernel. Counts nothing by the clock.
 """
-import base64, json, mimetypes, subprocess, sys
+import base64, json, math, mimetypes, subprocess, sys
 from pathlib import Path
 from playwright.sync_api import sync_playwright
 
@@ -26,10 +26,14 @@ PARTS = ('top', 'bottom', 'shoe')
 # Night, midday with the sun, the last of it.
 HOURS = (0, 12 * 60, 19 * 60 + 30)
 WHO = '/models/characters/character-%s.glb'
+# Horizontal camera angles (degrees) checked in CI and in `--all` (block RIM2: every 5° in `--all`, worst angles in CI).
+CI_ANGLES = (0, 30, 45, 60, 95, 280)
+ALL_ANGLES = tuple(range(0, 360, 5))
 # Where `--all` found the least: floor (None: as built), hour, people. Whatever is new in the catalogue comes in with the clothes and `--all`.
 PALE = ('decor.floor-tile.white', 'decor.floor-checker.mono', 'decor.floor-terrazzo.cream')
 LEAST = [(floor, at, ('female-a', 'female-c', 'male-b', 'male-f', 'robot')) for floor in PALE for at in (HOURS[0], HOURS[2])] + [
     (floor, at, ('female-c', 'male-b')) for floor in (None, 'decor.floor-herringbone.honey') for at in (HOURS[0], HOURS[2])]
+ANGLE_LEAST = [(floor, HOURS[0], ('female-a', 'female-c', 'male-b', 'robot')) for floor in (None, 'decor.floor-tile.white')]
 
 
 def serve(route):
@@ -48,10 +52,10 @@ def name_of(floor):
 
 
 def table(cells, theme, floors):
-    """Per floor and part the least of all people and hours, and the middle one."""
+    """Per floor and part the least of all people, hours and angles, and the middle one."""
     lines = [f'**{theme}**: least (middle) of all people at 0:00, 12:00 and 19:30', '', '| floor | top | bottom | shoes |', '|---|---|---|---|']
     for floor in floors:
-        of = {part: sorted(v for (t, f, _, _, p), v in cells.items() if (t, f, p) == (theme, floor, part)) for part in PARTS}
+        of = {part: sorted(v for (t, f, _, _, _, p), v in cells.items() if (t, f, p) == (theme, floor, part)) for part in PARTS}
         lines.append(f'| {name_of(floor)} | ' + ' | '.join(f'{v[0]:.2f} ({v[len(v) // 2]:.2f})' for v in of.values()) + ' |')
     return '\n'.join(lines)
 
@@ -69,20 +73,23 @@ with sync_playwright() as pw:
     known = page.evaluate('({ wearing: outlinePage.wearing, people: outlinePage.people, floors: outlinePage.floors })')
     floors = [None, *known['floors']]
     if everything:
-        todo = [(theme, floor, at, known['people']) for theme in ('dark', 'light') for floor in floors for at in HOURS]
+        todo = [(theme, floor, at, known['people'], ALL_ANGLES if theme == 'dark' else (0,)) for theme in ('dark', 'light') for floor in floors for at in HOURS]
     else:
-        todo = [('dark', floor, at, [WHO % who for who in people]) for floor, at, people in LEAST]
+        todo = [('dark', floor, at, [WHO % who for who in people], (0,)) for floor, at, people in LEAST] + [
+            ('dark', floor, at, [WHO % who for who in people], CI_ANGLES[1:]) for floor, at, people in ANGLE_LEAST]
     cells = {}
-    for theme, floor, at, people in todo:
+    for theme, floor, at, people, angles in todo:
         page.evaluate('([theme, floor, at]) => outlinePage.room(theme, floor, at)', [theme, floor, at])
-        for model in people:
-            seen = page.evaluate('([model, picture]) => outlinePage.look(model, 0, picture)', [model, not everything])
-            assert 'shoe' in seen['found'] and 'top' in seen['found'], ('nothing was measured', theme, floor, at, model, seen['found'])
-            who = model.split('character-')[1][:-4]
-            for part, v in seen['found'].items():
-                cells[theme, floor, at, who, part] = v['outline']
-            if seen.get('url'):
-                (out / f"{name_of(floor).replace(' ', '-')}-{at}-{who}.png").write_bytes(base64.b64decode(seen['url'].split(',')[1]))
+        for deg in angles:
+            rad = math.radians(deg)
+            for model in people:
+                seen = page.evaluate('([model, turn, picture]) => outlinePage.look(model, turn, picture)', [model, rad, not everything and deg == 0])
+                assert ('shoe' in seen['found'] and 'top' in seen['found']) if deg == 0 else bool(seen['found']), ('nothing was measured', theme, floor, at, deg, model, seen['found'])
+                who = model.split('character-')[1][:-4]
+                for part, v in seen['found'].items():
+                    cells[theme, floor, at, deg, who, part] = v['outline']
+                if seen.get('url'):
+                    (out / f"{name_of(floor).replace(' ', '-')}-{at}-{who}.png").write_bytes(base64.b64decode(seen['url'].split(',')[1]))
     browser.close()
 assert not errors, errors
 
@@ -93,4 +100,4 @@ dark = {key: v for key, v in cells.items() if key[0] == 'dark'}
 low = sorted(((round(v, 2), *key[1:]) for key, v in dark.items() if v < ENOUGH), key=str)
 assert not low, (f'{len(low)} of {len(dark)} outlines are below {ENOUGH}', low[:12])
 least = min(dark, key=dark.get)
-print(f"PASS outline: everybody in {known['wearing']['top']} and {known['wearing']['bottom']}: {len(dark)} outlines in the dark theme, the least {dark[least]:.2f} ({least[3]}, {least[4]}, {name_of(least[1])}, {least[2] // 60}:{least[2] % 60:02})", flush=True)
+print(f"PASS outline: everybody in {known['wearing']['top']} and {known['wearing']['bottom']}: {len(dark)} outlines in the dark theme, the least {dark[least]:.2f} ({least[4]}, {least[5]}, deg={least[3]}, {name_of(least[1])}, {least[2] // 60}:{least[2] % 60:02})", flush=True)
