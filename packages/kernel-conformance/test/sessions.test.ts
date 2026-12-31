@@ -217,10 +217,16 @@ describe('sessions, messages and uploads', () => {
     assert.equal((await kernel.api<any>('POST /api/sessions/{id}/compact', { params: { id: 'no-such-session' } })).status, 404);
   });
 
-  it('POST /api/sessions/{id}/stop-all answers ok', async () => {
+  it('POST /api/sessions/{id}/stop-all answers ok and writes nothing when nothing is active', async () => {
+    const before = (await kernel.api<any>('GET /api/sessions/{id}', { params: { id: sessionId } })).body.session.messages.length;
+    const from = events.events.length;
     const stopped = await kernel.api<any>('POST /api/sessions/{id}/stop-all', { params: { id: sessionId } });
     assert.equal(stopped.status, 200);
     assert.equal(stopped.body.ok, true);
+    const after = (await kernel.api<any>('GET /api/sessions/{id}', { params: { id: sessionId } })).body.session.messages;
+    assert.equal(after.length, before, 'an idle stop-all writes no conversation message');
+    const added = events.events.slice(from).filter(e => e.type === 'MESSAGE_ADDED' && e.message?.sessionId === sessionId);
+    assert.equal(added.length, 0, 'an idle stop-all emits no MESSAGE_ADDED');
   });
 
   it('DELETE /api/sessions/{id} removes it; a second delete is 404', async () => {

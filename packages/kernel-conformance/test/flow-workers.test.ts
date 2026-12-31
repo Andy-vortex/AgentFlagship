@@ -143,10 +143,12 @@ describe('worker threads: intervene, failure, time limit, stop-all', () => {
     }
   });
 
-  it('stop-all during a run stops the running worker', { timeout: 120_000 }, async () => {
+  it('stop-all during a run stops the running worker and repeat clicks write nothing more', { timeout: 120_000 }, async () => {
     const before = kernel.calls().filter(c => c.event === 'hang').length;
     const { runId, thread } = await startRun('stopped', [{ hang: true, lines: ['长时间运行'] }]);
     await hanging(before + 1);
+    const stopMsg = (m: any) => m?.content === '已紧急终止当前会话全部活跃执行线程。';
+    const beforeStops = (await kernel.api<any>('GET /api/sessions/{id}', { params: { id: sessionId } })).body.session.messages.filter(stopMsg).length;
     const stopped = await kernel.api<any>('POST /api/sessions/{id}/stop-all', { params: { id: sessionId } });
     assert.equal(stopped.status, 200);
     assert.deepEqual(stopped.body, { ok: true });
@@ -154,6 +156,18 @@ describe('worker threads: intervene, failure, time limit, stop-all', () => {
     await events.waitFor('THREAD_UPDATED', e => e.thread.id === thread.id && e.thread.status === 'FAILED', 60_000);
     const receipt = await waitDelivery(runId, d => d.execution !== 'working');
     assert.equal(receipt.integration, 'none');
+    const afterFirst = (await kernel.api<any>('GET /api/sessions/{id}', { params: { id: sessionId } })).body.session.messages.filter(stopMsg).length;
+    assert.equal(afterFirst, beforeStops + 1, 'the active stop-all writes once');
+    const fromRepeat = events.events.length;
+    for (let i = 0; i < 2; i++) {
+      const again = await kernel.api<any>('POST /api/sessions/{id}/stop-all', { params: { id: sessionId } });
+      assert.equal(again.status, 200);
+      assert.deepEqual(again.body, { ok: true });
+    }
+    const afterRepeat = (await kernel.api<any>('GET /api/sessions/{id}', { params: { id: sessionId } })).body.session.messages.filter(stopMsg).length;
+    assert.equal(afterRepeat, afterFirst, 'repeat stop-all clicks write nothing more');
+    const repeatAdded = events.events.slice(fromRepeat).filter(e => e.type === 'MESSAGE_ADDED' && e.message?.sessionId === sessionId);
+    assert.equal(repeatAdded.length, 0, 'repeat stop-all clicks emit no MESSAGE_ADDED');
   });
 
   it('no event seen on the socket broke the schema', () => {

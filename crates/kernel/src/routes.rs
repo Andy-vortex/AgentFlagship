@@ -811,6 +811,7 @@ mod tests {
             };
             tokio::time::timeout(std::time::Duration::from_secs(30), wait).await.unwrap_or(false)
         };
+        crate::orchestrator::control::insert_open_run_for_test(&state, &id, "run-client-gone");
         client_gone(&state, stop_all(State(state.clone()), Path(id.clone()))).await;
         assert!(told("已紧急终止").await, "the stop ended halfway");
         let body = Body::from(json!({ "content": "窗口关了也要记下" }).to_string());
@@ -831,6 +832,7 @@ mod tests {
             Ok(id)
         };
         let id = state.db.call(start).await.unwrap();
+        crate::orchestrator::control::insert_open_run_for_test(&state, &id, "run-stop-busy");
         let read = async || {
             let sid = id.clone();
             state.db.call(move |conn| Ok((repo::list_messages(conn, &sid)?, repo::get_session(conn, &sid)?.unwrap()))).await.unwrap()

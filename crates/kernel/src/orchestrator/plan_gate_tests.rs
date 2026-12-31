@@ -346,11 +346,11 @@ async fn a_plan_and_a_stop_without_a_busy_database_start_nothing() {
         };
         let (all, session, runs) = o.state.db.call(read).await.unwrap();
         let card = all.iter().position(|m| m["type"] == "PLAN_APPROVAL_CARD").unwrap();
-        let stop = all.iter().position(|m| m["content"] == "已紧急终止当前会话全部活跃执行线程。").unwrap();
-        assert!(card < stop, "{all:?}");
+        assert!(!halted.stopped, "{halted:?}");
+        assert!(!all.iter().any(|m| m["content"] == "已紧急终止当前会话全部活跃执行线程。"), "{all:?}");
         assert!(!all.iter().any(|m| m["content"].as_str().is_some_and(|c| c.contains("在你点停止之后才到"))), "{all:?}");
         assert_eq!(all[card]["planPayload"]["status"], "PENDING");
-        assert_eq!((runs.len(), &session.unwrap()["planStatus"]), (0, &json!("IDLE")));
+        assert_eq!((runs.len(), &session.unwrap()["planStatus"]), (0, &json!("AWAITING_PLAN_APPROVAL")));
         assert_eq!(all.iter().filter(|m| m["planPayload"].is_object()).count(), 1);
         o.end().await;
     }
@@ -365,7 +365,7 @@ async fn a_plan_and_a_stop_without_a_busy_database_start_nothing() {
             .unwrap();
         let asked = super::stopping::Asked::now(&o.state, &o.session);
         let halted = super::control::stop_session(&o.state, &o.session).await.unwrap();
-        assert!(halted.stored && halted.late.is_empty(), "{halted:?}");
+        assert!(!halted.stopped && halted.stored && halted.late.is_empty(), "{halted:?}");
         super::stopping::on_behalf(asked, o.say(GOAL)).await.unwrap();
         let sid = o.session.clone();
         let read = move |conn: &mut rusqlite::Connection| {
@@ -376,11 +376,11 @@ async fn a_plan_and_a_stop_without_a_busy_database_start_nothing() {
             ))
         };
         let (all, session, runs) = o.state.db.call(read).await.unwrap();
-        let stop = all.iter().position(|m| m["content"] == "已紧急终止当前会话全部活跃执行线程。").unwrap();
+        assert!(!all.iter().any(|m| m["content"] == "已紧急终止当前会话全部活跃执行线程。"), "{all:?}");
         let note =
             all.iter().position(|m| m["content"].as_str().is_some_and(|c| c.contains("在你点停止之后才到。它不会自动执行"))).unwrap();
         let card = all.iter().position(|m| m["type"] == "PLAN_APPROVAL_CARD").unwrap();
-        assert!(stop < note && note < card, "{all:?}");
+        assert!(note < card, "{all:?}");
         assert_eq!(all[card]["planPayload"]["status"], "PENDING");
         assert_eq!((runs.len(), &session.unwrap()["planStatus"]), (0, &json!("AWAITING_PLAN_APPROVAL")));
         assert_eq!(all.iter().filter(|m| m["planPayload"].is_object()).count(), 1);

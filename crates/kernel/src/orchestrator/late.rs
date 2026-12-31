@@ -690,10 +690,26 @@ pub(super) fn file_named(data_dir: &Path, name: &str) -> PathBuf {
 /// Held to replace or remove a file, so that a newer record never goes with an older one.
 static FILES: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
+/// Whether `there` on disk has no newer content than `record` and can be removed after `record` is stored.
+/// Flipping `stopped: false -> true` on a `Record::Plan` only marks it as claimed by a stop and does not
+/// carry newer plan payload that must be re-stored once the plan is already in the database.
+fn same_for_remove(there: &Record, record: &Record) -> bool {
+    if there == record {
+        return true;
+    }
+    match (there, record) {
+        (
+            Record::Plan { session_id: s1, message_id: m1, message: msg1, payload: p1, skill: sk1, at: a1, .. },
+            Record::Plan { session_id: s2, message_id: m2, message: msg2, payload: p2, skill: sk2, at: a2, .. },
+        ) => s1 == s2 && m1 == m2 && msg1 == msg2 && p1 == p2 && sk1 == sk2 && a1 == a2,
+        _ => false,
+    }
+}
+
 /// Removes the file of a record that is dealt with, unless a newer one took its place.
 fn remove(path: &Path, record: &Record) -> bool {
     let _turn = FILES.lock().unwrap_or_else(|p| p.into_inner());
-    let newer = read(path).is_some_and(|there| there != *record);
+    let newer = read(path).is_some_and(|there| !same_for_remove(&there, record));
     if !newer {
         let _ = fs::remove_file(path);
     }
@@ -704,6 +720,42 @@ fn remove(path: &Path, record: &Record) -> bool {
 /// it along, and a kernel killed before that leaves it to the next one.
 pub fn stop_reached(state: &Shared, session: &str, runs: &[String]) {
     let _ = put_down(&state.data_dir, Record::Stop { session_id: session.into(), clicks: vec![], runs: runs.to_vec() });
+}
+
+/// Claims any unclaimed `Record::Plan` files waiting in `late-verdicts` for `session_id` by atomically
+/// flipping `stopped: false -> true` on disk under `FILES`.
+///
+/// The directory scan runs outside `FILES` (and outside any global stop lock) so disk I/O never blocks
+/// stops on other sessions; each candidate is re-read and updated atomically under `FILES`, so concurrent
+/// clicks or a post-restart click can claim a waiting plan at most once.
+pub(super) fn claim_waiting_plans(data_dir: &Path, session_id: &str) -> bool {
+    let mut candidates = Vec::new();
+    for entry in fs::read_dir(data_dir.join(DIR)).into_iter().flatten().flatten() {
+        let path = entry.path();
+        if path.is_file()
+            && path.extension().is_some_and(|e| e == "json")
+            && let Some(Record::Plan { session_id: sid, stopped: false, .. }) = read(&path)
+            && sid == session_id
+        {
+            candidates.push(path);
+        }
+    }
+    if candidates.is_empty() {
+        return false;
+    }
+    let mut claimed = false;
+    for path in candidates {
+        let _turn = FILES.lock().unwrap_or_else(|p| p.into_inner());
+        if let Some(Record::Plan { session_id: sid, message_id, message, payload, skill, at, stopped: false }) = read(&path)
+            && sid == session_id
+        {
+            let updated = Record::Plan { session_id: sid, message_id, message, payload, skill, at, stopped: true };
+            if place(data_dir, &path, &updated).is_ok() {
+                claimed = true;
+            }
+        }
+    }
+    claimed
 }
 
 /// Puts `record` down, with what is there of its run already, and returns it as it is in the file now. Not
