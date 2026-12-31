@@ -160,7 +160,13 @@ async fn git_fed(repo: &Path, args: &[&str], input: &[u8], sink: Option<ByteSink
     let mut argv: Vec<&str> = vec!["--no-replace-objects", &git_dir, &work_tree];
     argv.extend_from_slice(args);
     let out = worktree::git_fed(repo, &argv, SYNC_GIT_LIMIT, IDENTITY_ENV, input, sink).await;
-    out.printed().map_err(|why| MirrorError::of_git(args[0], why))
+    out.printed().map_err(|why| match MirrorError::of_git(args[0], why) {
+        MirrorError::Git(msg) => match crate::local::killed_locks::explain_lock_error(repo, &msg) {
+            Some(why) => MirrorError::Blocked(why),
+            None => MirrorError::Git(msg),
+        },
+        other => other,
+    })
 }
 
 pub fn drop_export(area: &Area) -> Result<(), MirrorError> {
