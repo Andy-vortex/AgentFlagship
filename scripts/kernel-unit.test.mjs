@@ -206,17 +206,22 @@ const backOnSystemDisk = (name, when, rest) => `      - name: ${name}
           TEMP: \${{ env.SYSTEM_TEMP }}
           TMP: \${{ env.SYSTEM_TEMP }}
 ${rest}`;
-// Tests that say nothing on the work disk, with their files: they pass there without having looked at anything.
+// Tests that say nothing on the work disk, or need system-disk junction coverage, with their files.
 const SHORT_NAMES = {
   'code_index::query::tests::the_symbol_body_source_refuses_short_names_of_credential_files': 'code_index/query.rs',
   'orchestrator::delivery_check::tests::a_short_name_of_a_credential_file_does_not_count': 'orchestrator/delivery_check_tests.rs',
   'workspace_files::tests::windows_aliases_of_sensitive_files_are_refused': 'workspace_files_tests.rs',
 };
+const SYSTEM_DISK_JUNCTIONS = [
+  'worktree::removing::tests::what_is_behind_a_link_that_leads_nowhere_is_not_said_to_be_gone',
+  'worktree::removing::tests::a_quarantined_folder_behind_a_link_that_leads_nowhere_stays_quarantined',
+  'worktree::removing::tests::a_folder_struck_off_while_its_registration_may_be_there_stays_quarantined',
+];
 const ANOTHER_VOLUME = 'volume::tests::another_volume_is_an_error_and_not_a_copy';
 const SYSTEM_DISK = {
   'rust-kernel': backOnSystemDisk('The tests that need the system disk', "matrix.shard == 'core'", `        shell: pwsh
         run: |
-          cargo test --locked -p agentflagship-kernel -- --nocapture --exact ${Object.keys(SHORT_NAMES).join(' ')}
+          cargo test --locked -p agentflagship-kernel -- --nocapture --exact ${[...Object.keys(SHORT_NAMES), ...SYSTEM_DISK_JUNCTIONS].join(' ')}
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           cargo test --locked -p contain -- --nocapture --exact ${ANOTHER_VOLUME}
 `),
@@ -251,6 +256,9 @@ test('the tests that are run again on the system disk are there, and are all tha
     const body = source('kernel', 'src', ...file.split('/')).split(`fn ${name.split('::').at(-1)}() {`);
     assert.equal(body.length, 2, name);
     assert.match(body[1].split(/^ *#\[test\]$/m)[0], /SKIPPED short-name aliases/, name);
+  }
+  for (const name of SYSTEM_DISK_JUNCTIONS) {
+    assert.equal(source('kernel', 'src', 'worktree_removing_tests.rs').split(`async fn ${name.split('::').at(-1)}() {`).length, 2, name);
   }
   assert.equal(source('contain', 'src', 'volume', 'tests.rs').split(`fn ${ANOTHER_VOLUME.split('::').at(-1)}() {`).length, 2);
   const looking = readdirSync(path.join(root, 'crates'), { recursive: true, encoding: 'utf8' }).map(f => f.replaceAll('\\', '/')).filter(f => f.endsWith('.rs'))

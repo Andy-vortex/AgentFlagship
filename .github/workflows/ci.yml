@@ -276,8 +276,9 @@ jobs:
         run: cargo test --locked -p agentflagship-kernel --features fault-injection --test fatal_exit
       - if: ${{ steps.scope.outputs.skip != 'true' && (!matrix.shard || matrix.shard == 'core') }}
         run: cargo test --locked -p contain
-      # Again where TEMP was: on the work disk these say nothing. Three want the 8.3 names of a file, which only the
-      # system disk gives; the last one wants a disk that is not the one of the build.
+      # Again where TEMP was: on the work disk these say nothing, or miss system-disk junction behaviour. Three want
+      # the 8.3 names of a file, which only the system disk gives; three work through a junction under the default
+      # system temp folder; the last one wants a disk that is not the one of the build.
       - name: The tests that need the system disk
         if: steps.scope.outputs.skip != 'true' && (runner.os == 'Windows' && matrix.shard == 'core')
         env:
@@ -285,7 +286,7 @@ jobs:
           TMP: ${{ env.SYSTEM_TEMP }}
         shell: pwsh
         run: |
-          cargo test --locked -p agentflagship-kernel -- --nocapture --exact code_index::query::tests::the_symbol_body_source_refuses_short_names_of_credential_files orchestrator::delivery_check::tests::a_short_name_of_a_credential_file_does_not_count workspace_files::tests::windows_aliases_of_sensitive_files_are_refused
+          cargo test --locked -p agentflagship-kernel -- --nocapture --exact code_index::query::tests::the_symbol_body_source_refuses_short_names_of_credential_files orchestrator::delivery_check::tests::a_short_name_of_a_credential_file_does_not_count workspace_files::tests::windows_aliases_of_sensitive_files_are_refused worktree::removing::tests::what_is_behind_a_link_that_leads_nowhere_is_not_said_to_be_gone worktree::removing::tests::a_quarantined_folder_behind_a_link_that_leads_nowhere_stays_quarantined worktree::removing::tests::a_folder_struck_off_while_its_registration_may_be_there_stays_quarantined
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           cargo test --locked -p contain -- --nocapture --exact volume::tests::another_volume_is_an_error_and_not_a_copy
       - name: Print the samples of the machine
