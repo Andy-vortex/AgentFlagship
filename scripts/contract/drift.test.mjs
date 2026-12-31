@@ -152,3 +152,14 @@ test('openapi.yaml declares revision and 409 LAYOUT_CONFLICT on every /api/world
     assert.ok(codes.includes('LAYOUT_CONFLICT'), `${label} must declare 409 LAYOUT_CONFLICT in openapi.yaml`);
   }
 });
+
+test('process.md documents the single-kernel instance lock exit code and refusal phrase from instance_lock.rs', () => {
+  const rust = readFileSync(path.join(repoRoot, 'crates', 'kernel', 'src', 'instance_lock.rs'), 'utf8');
+  const processDoc = readFileSync(path.join(contractDir, 'process.md'), 'utf8');
+  const codeMatch = rust.match(/pub const EXIT_ALREADY_RUNNING:\s*i32\s*=\s*(\d+);/);
+  const prefixMatch = rust.match(/pub const ALREADY_RUNNING_PREFIX:\s*&str\s*=\s*"([^"]+)";/);
+  assert.ok(codeMatch, 'EXIT_ALREADY_RUNNING constant must exist in instance_lock.rs');
+  assert.ok(prefixMatch, 'ALREADY_RUNNING_PREFIX constant must exist in instance_lock.rs');
+  assert.ok(processDoc.includes(`EXIT_ALREADY_RUNNING\` = **${codeMatch[1]}**`), `process.md must document EXIT_ALREADY_RUNNING = ${codeMatch[1]}`);
+  assert.ok(processDoc.includes(prefixMatch[1]), `process.md must document refusal phrase: ${prefixMatch[1]}`);
+});
