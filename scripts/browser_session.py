@@ -233,10 +233,11 @@ _PRESS_READY_TRACKER = """(el, opts) => {
       }
     }
     // pressOrigin.ts sets sight.since on its 2nd drawn unchanged frame; waiting for 3 unchanged frames guarantees our stableSince >= sight.since.
-    // Also wait until pressOrigin.ts clears aria-disabled="true" (its own cooling signal) so heavy load cannot race the cooldown.
+    // When requireOpen is true, also wait until pressOrigin.ts clears aria-disabled="true" (its own cooling signal) so heavy load cannot race the cooldown;
+    // when requireOpen is false, the button may be offscreen so pressOrigin.ts never sets sight.since and keeps aria-disabled="true" until scrolled into view.
     if (state.frames >= 3) {
       if (state.stableSince === null) state.stableSince = now;
-      if (now - state.stableSince >= seenMs && el.getAttribute('aria-disabled') !== 'true') {
+      if (now - state.stableSince >= seenMs && (!requireOpen || el.getAttribute('aria-disabled') !== 'true')) {
         state.ready = true;
         stop();
         return;
@@ -268,7 +269,10 @@ def _wait_press_ready(page, button, *, require_open, require_beginning):
 
 def wait_press_ready(page, button, *, require_open=True, require_beginning=True):
     """Waits inside the page (MutationObserver + rAF + performance.now) until an agreesTo button has been
-    visible, unobstructed, enabled, in-front and unchanged for pressOrigin.ts's SEEN duration.
+    visible, enabled, in-front and unchanged for pressOrigin.ts's SEEN duration; when require_open=True,
+    also requires the button to be unobstructed and waits until pressOrigin.ts clears aria-disabled="true"
+    (cooldown finished; when require_open=False, an offscreen button stays aria-disabled="true" because
+    pressOrigin.ts only starts sight.since once the button is open in view).
     The page's scroll position has only one owner: when both flags keep their default True, this helper
     brings the button into view before waiting; if the caller passes require_open=False (while reading the
     start of a long [data-agrees-read] list) or require_beginning=False (after scrolling to the button),
