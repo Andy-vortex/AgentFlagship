@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { AlertTriangle, CheckCircle2, RefreshCw } from 'lucide-react';
 import type { KernelNotice } from '../utils/desktop';
 import { OtherKernel, useKernelVersion } from './OtherKernel';
 
@@ -48,8 +49,17 @@ export function KernelStatusBanner() {
     <div className="fixed top-14 left-1/2 -translate-x-1/2 z-50 w-[min(560px,calc(100vw-32px))]">
       <div
         role={failed ? 'alert' : 'status'}
+        data-testid="kernel-status-banner"
+        data-kernel-notice-state={notice.state}
         className="rounded-xl border border-ao-hairline bg-ao-surface shadow-ao-card px-3 py-2 flex items-start gap-3 text-ao-body leading-5"
       >
+        {failed ? (
+          <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-amber-700 dark:text-amber-300" aria-hidden="true" />
+        ) : notice.state === 'restarted' ? (
+          <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5 text-emerald-700 dark:text-emerald-300" aria-hidden="true" />
+        ) : (
+          <RefreshCw className="w-4 h-4 shrink-0 mt-0.5 text-ao-secondary animate-spin motion-reduce:animate-none" aria-hidden="true" />
+        )}
         <p className={`flex-1 [overflow-wrap:anywhere] ${failed ? 'text-amber-700 dark:text-amber-300' : 'text-ao-primary'}`}>
           {notice.message}
         </p>

@@ -5,6 +5,8 @@ import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import * as bootFailure from '../src/boot-failure.ts';
 import {
+  ALREADY_RUNNING_DIALOG_MESSAGE,
+  ALREADY_RUNNING_DIALOG_TITLE,
   BOOT_FAILURE_DIALOG_MESSAGE,
   BOOT_FAILURE_DIALOG_TITLE,
   BOOT_FAILURE_OPEN_LOGS_LABEL,
@@ -15,6 +17,7 @@ import {
   formatErrorReason,
   resolveKernelRecoveryAction,
 } from '../src/boot-failure.ts';
+import { KERNEL_EXIT_ALREADY_RUNNING, KernelStartError } from '../src/kernel-launch.ts';
 
 const LOG_DIR = '/mock/agenthub/logs';
 
@@ -1225,4 +1228,114 @@ test('26. 源码守卫：main.ts 给主窗口挂了 close 记账、ready-to-show
     /Promise\.race\s*\(/,
     'boot-failure.ts 第 4 阶段等待必须用 Promise.race 将 loadMainWindow 与用户关窗并行等待',
   );
+});
+
+test('27. 首次启动遇到退出码 20：不自动重试、话属实且带内核原话、点重试可进入、点退出不留内核', async () => {
+  const kernelLine = '这个数据目录已经有一个 AgentFlagship 内核在运行（数据目录：D:\\data\\.agenthub，进程号：43210，端口：3001），这一个没有启动';
+  const err20 = new KernelStartError(`这个数据目录已经有一个 AgentFlagship 内核在运行，所以这次没有启动。\n${kernelLine}`, {
+    alreadyRunning: true,
+    bindFailed: false,
+    exitCode: KERNEL_EXIT_ALREADY_RUNNING,
+    kernelMessage: kernelLine,
+  });
+
+  // 27a: 首次遇到 20 -> 框话属实且带内核原话 -> 点“再试一次”成功进入主窗口
+  const hRetry = createHarness({
+    starts: [err20, { baseUrl: 'http://127.0.0.1:3001', managed: true }],
+    responses: [0],
+  });
+  const okResult = await hRetry.runner.start();
+  assert.deepEqual(okResult, { baseUrl: 'http://127.0.0.1:3001', managed: true });
+  assert.equal(hRetry.startCalls, 2, '首次遇到 20 不自动重试，用户点再试一次后再起一次');
+  assert.equal(hRetry.dialogs.length, 1);
+  assert.equal(hRetry.started.length, 1);
+  assert.equal(hRetry.quitCalls, 0);
+
+  const dlg = hRetry.dialogs[0];
+  assert.equal(dlg.title, ALREADY_RUNNING_DIALOG_TITLE);
+  assert.equal(dlg.message, ALREADY_RUNNING_DIALOG_MESSAGE);
+  assert.deepEqual(dlg.buttons, [BOOT_FAILURE_RETRY_LABEL, BOOT_FAILURE_OPEN_LOGS_LABEL, BOOT_FAILURE_QUIT_LABEL]);
+  assert.equal(dlg.defaultId, 0);
+  assert.equal(dlg.cancelId, 2);
+  assert.match(dlg.detail, /这个数据目录已经有一个 AgentFlagship 内核在运行，所以这次没有启动/);
+  assert.ok(dlg.detail.includes(kernelLine), '应转述内核给的数据目录、进程号与端口');
+  assert.match(dlg.detail, /关掉另一个 AgentFlagship/);
+  assert.doesNotMatch(dlg.detail, /内核崩溃|端口被占|启动失败：未知原因|已恢复|已重启/);
+  assert.ok(dlg.detail.includes(LOG_DIR));
+
+  // 27b: 内核没给 stderr 原话时，不编造进程号或端口，不出现“未知错误”
+  const err20NoDetail = new KernelStartError('这个数据目录已经有一个 AgentFlagship 内核在运行，所以这次没有启动。', {
+    alreadyRunning: true,
+    bindFailed: false,
+    exitCode: KERNEL_EXIT_ALREADY_RUNNING,
+    kernelMessage: null,
+  });
+  const hQuit = createHarness({
+    starts: [err20NoDetail],
+    responses: [2],
+  });
+  const quitResult = await hQuit.runner.start();
+  assert.equal(quitResult, null);
+  assert.equal(hQuit.startCalls, 1, '点退出不再试');
+  assert.equal(hQuit.dialogs.length, 1);
+  assert.equal(hQuit.started.length, 0);
+  assert.equal(hQuit.stopped.length, 0);
+  assert.equal(hQuit.quitCalls, 1);
+  assert.match(hQuit.dialogs[0].detail, /这个数据目录已经有一个 AgentFlagship 内核在运行，所以这次没有启动/);
+  assert.doesNotMatch(hQuit.dialogs[0].detail, /进程号|端口|未知错误|内核崩溃|端口被占|启动失败：未知原因|已恢复|已重启/);
+});
+
+test('28. 源码守卫：桌面端处理退出码 20 绝不结束别人的进程、不删锁文件、不提供强制接管', () => {
+  const srcDir = fileURLToPath(new URL('../src', import.meta.url));
+  const tsFiles = collectTsFiles(srcDir);
+  assert.ok(tsFiles.length > 0);
+
+  const forbiddenGlobal = [
+    /kernel\.lock(?:\.json)?/,
+    /强制接管/,
+    /\btaskkill\b/i,
+    /\bprocess\.kill\b/,
+  ];
+  const violations = [];
+  for (const file of tsFiles) {
+    const content = readFileSync(file, 'utf8');
+    for (const pattern of forbiddenGlobal) {
+      if (pattern.test(content)) {
+        violations.push(`${path.relative(srcDir, file)} matched ${pattern}`);
+      }
+    }
+  }
+  assert.deepEqual(violations, [], `桌面端源码不允许碰锁文件或结束外部进程：${violations.join('; ')}`);
+
+  // 专门检查处理 KERNEL_EXIT_ALREADY_RUNNING / alreadyRunning 的文件里，处理 20 的分支内没有 kill / rmSync / unlink
+  const launchSrc = readFileSync(path.join(srcDir, 'kernel-launch.ts'), 'utf8');
+  const idx20 = launchSrc.indexOf('earlyExitCode === KERNEL_EXIT_ALREADY_RUNNING');
+  assert.ok(idx20 >= 0, 'kernel-launch.ts 必须按退出码常量 KERNEL_EXIT_ALREADY_RUNNING 判断');
+  const branch20 = launchSrc.slice(idx20, idx20 + 600);
+  assert.doesNotMatch(branch20, /\.kill\s*\(|rmSync|unlink|rmdir/, '处理退出码 20 的分支里不得 kill 进程或删文件');
+});
+
+test('29. 首次启动遇 20 且自己上一个内核未确认退出：提示“上一次的后台服务还没有完全退出”，不提“另一个 AgentFlagship”，无前缀行不出“内核说明”', async () => {
+  const errOwn = new KernelStartError('上一次的后台服务还没有完全退出，所以这次没有启动。', {
+    alreadyRunning: true,
+    ownPreviousStillExiting: true,
+    bindFailed: false,
+    exitCode: KERNEL_EXIT_ALREADY_RUNNING,
+    kernelMessage: null,
+  });
+
+  const h = createHarness({
+    starts: [errOwn, { baseUrl: 'http://127.0.0.1:3001', managed: true }],
+    responses: [0],
+  });
+  const ok = await h.runner.start();
+  assert.deepEqual(ok, { baseUrl: 'http://127.0.0.1:3001', managed: true });
+  assert.equal(h.dialogs.length, 1);
+  const dlg = h.dialogs[0];
+  assert.equal(dlg.title, ALREADY_RUNNING_DIALOG_TITLE);
+  assert.equal(dlg.message, bootFailure.OWN_PREVIOUS_EXITING_DIALOG_MESSAGE);
+  assert.match(dlg.detail, /上一次的后台服务还没有完全退出，所以这次没有启动/);
+  assert.match(dlg.detail, /请稍等片刻后点“再试一次”，或者点“退出”/);
+  assert.doesNotMatch(dlg.detail, /另一个 AgentFlagship/);
+  assert.doesNotMatch(dlg.detail, /内核说明/);
 });

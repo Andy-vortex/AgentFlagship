@@ -153,13 +153,21 @@ test('openapi.yaml declares revision and 409 LAYOUT_CONFLICT on every /api/world
   }
 });
 
-test('process.md documents the single-kernel instance lock exit code and refusal phrase from instance_lock.rs', () => {
+test('process.md and desktop launcher agree with instance_lock.rs on single-kernel instance lock exit code and refusal phrase', () => {
   const rust = readFileSync(path.join(repoRoot, 'crates', 'kernel', 'src', 'instance_lock.rs'), 'utf8');
   const processDoc = readFileSync(path.join(contractDir, 'process.md'), 'utf8');
+  const desktopLaunch = readFileSync(path.join(repoRoot, 'packages', 'desktop', 'src', 'kernel-launch.ts'), 'utf8');
   const codeMatch = rust.match(/pub const EXIT_ALREADY_RUNNING:\s*i32\s*=\s*(\d+);/);
   const prefixMatch = rust.match(/pub const ALREADY_RUNNING_PREFIX:\s*&str\s*=\s*"([^"]+)";/);
+  const desktopCodeMatch = desktopLaunch.match(/export const KERNEL_EXIT_ALREADY_RUNNING\s*=\s*(\d+);/);
   assert.ok(codeMatch, 'EXIT_ALREADY_RUNNING constant must exist in instance_lock.rs');
   assert.ok(prefixMatch, 'ALREADY_RUNNING_PREFIX constant must exist in instance_lock.rs');
+  assert.ok(desktopCodeMatch, 'KERNEL_EXIT_ALREADY_RUNNING constant must exist in packages/desktop/src/kernel-launch.ts');
+  assert.equal(
+    desktopCodeMatch[1],
+    codeMatch[1],
+    `desktop KERNEL_EXIT_ALREADY_RUNNING (${desktopCodeMatch[1]}) must equal Rust EXIT_ALREADY_RUNNING (${codeMatch[1]})`,
+  );
   assert.ok(processDoc.includes(`EXIT_ALREADY_RUNNING\` = **${codeMatch[1]}**`), `process.md must document EXIT_ALREADY_RUNNING = ${codeMatch[1]}`);
   assert.ok(processDoc.includes(prefixMatch[1]), `process.md must document refusal phrase: ${prefixMatch[1]}`);
 });

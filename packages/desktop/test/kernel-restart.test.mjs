@@ -1,6 +1,14 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { DEFAULT_RESTART_POLICY, KernelRestarter, MANUAL_RETRY_REASON, describeKernelExit } from '../src/kernel-restart.ts';
+import {
+  DEFAULT_RESTART_POLICY,
+  KernelRestarter,
+  MANUAL_RETRY_REASON,
+  describeKernelExit,
+  formatGiveUpDialogText,
+  formatKernelNoticeText,
+} from '../src/kernel-restart.ts';
+import { KERNEL_EXIT_ALREADY_RUNNING, KernelStartError } from '../src/kernel-launch.ts';
 
 function harness({ starts = [], policy } = {}) {
   let now = 0;
@@ -204,4 +212,132 @@ test('暂停只在内核本来该运行时生效：重启进行中不打断', ()
   h.restarter.handleUnexpectedExit('code=1');
   assert.equal(h.restarter.suspend(), false, 'a pending restart is left alone');
   assert.equal(h.timers.length, 1);
+});
+
+test('KX20：自动重启遇到退出码 20 只试 1 次即停，不按退避表连试，文案属实且与首次启动一致', async () => {
+  const kernelLine = '这个数据目录已经有一个 AgentFlagship 内核在运行（数据目录：D:\\mock\\.agenthub，进程号：2468，端口：3001），这一个没有启动';
+  const makeErr20 = (msg) => new KernelStartError(
+    msg ? `这个数据目录已经有一个 AgentFlagship 内核在运行，所以这次没有启动。\n${msg}` : '这个数据目录已经有一个 AgentFlagship 内核在运行，所以这次没有启动。',
+    { alreadyRunning: true, bindFailed: false, exitCode: KERNEL_EXIT_ALREADY_RUNNING, kernelMessage: msg },
+  );
+
+  let now = 0;
+  const timers = [];
+  const statuses = [];
+  let calls = 0;
+  const plan = [() => { throw makeErr20(kernelLine); }, () => { throw makeErr20(null); }, () => ({ port: 3005 })];
+  const restarter = new KernelRestarter({
+    start: async () => plan[calls++](),
+    onStatus: (status, result) => statuses.push(result ? { ...status, port: result.port } : status),
+    now: () => now,
+    schedule: (fn, ms) => {
+      const timer = { fn, ms, cancelled: false, fired: false, cancel() { this.cancelled = true; } };
+      timers.push(timer);
+      return timer;
+    },
+  });
+  const fire = async () => {
+    const timer = timers.find(t => !t.cancelled && !t.fired);
+    assert.ok(timer);
+    timer.fired = true;
+    now += timer.ms;
+    timer.fn();
+    for (let i = 0; i < 5; i++) await Promise.resolve();
+  };
+
+  restarter.handleUnexpectedExit('code=1');
+  assert.equal(timers.length, 1);
+  await fire();
+
+  assert.equal(calls, 1, '遇到 20 只试 1 次，不按退避表连试');
+  assert.equal(timers.length, 1, '不再排第 2 次退避定时器');
+  assert.equal(restarter.canRetry, true);
+  const gaveUp = statuses.at(-1);
+  assert.equal(gaveUp.state, 'gave-up');
+  assert.equal(gaveUp.attempts, 1);
+  assert.equal(gaveUp.cause, 'already-running');
+  assert.equal(gaveUp.kernelMessage, kernelLine);
+
+  // 文案检查（带内核原话）
+  const banner = formatKernelNoticeText(gaveUp);
+  assert.match(banner, /这个数据目录已经有一个 AgentFlagship 内核在运行，所以这次没有启动/);
+  assert.ok(banner.includes(kernelLine));
+  assert.match(banner, /关掉另一个 AgentFlagship/);
+  assert.doesNotMatch(banner, /内核崩溃|端口被占|启动失败：未知原因|已恢复|已重启|多次意外停止/);
+
+  const dlg = formatGiveUpDialogText(gaveUp);
+  assert.equal(dlg.title, 'AgentFlagship 后台服务未启动');
+  assert.equal(dlg.message, '这个数据目录已经有一个 AgentFlagship 内核在运行');
+  assert.match(dlg.detail, /这个数据目录已经有一个 AgentFlagship 内核在运行，所以这次没有启动/);
+  assert.ok(dlg.detail.includes(kernelLine));
+  assert.match(dlg.detail, /关掉另一个 AgentFlagship/);
+  assert.doesNotMatch(dlg.detail, /内核崩溃|端口被占|启动失败：未知原因|已恢复|已重启|多次意外停止/);
+
+  // 用户手动重试但另一个还没关（且这次内核没给 stderr）-> 仍只试 1 次就停，不编造进程号/端口
+  assert.equal(restarter.retry(), true);
+  await fire();
+  assert.equal(calls, 2);
+  assert.equal(timers.length, 2);
+  const gaveUpNoDetail = statuses.at(-1);
+  assert.equal(gaveUpNoDetail.state, 'gave-up');
+  assert.equal(gaveUpNoDetail.cause, 'already-running');
+  assert.equal(gaveUpNoDetail.kernelMessage, null);
+  const bannerNoDetail = formatKernelNoticeText(gaveUpNoDetail);
+  assert.doesNotMatch(bannerNoDetail, /进程号|端口|未知原因|内核崩溃|多次意外停止/);
+  const dlgNoDetail = formatGiveUpDialogText(gaveUpNoDetail);
+  assert.doesNotMatch(dlgNoDetail.detail, /进程号|端口|未知原因|内核崩溃|多次意外停止/);
+
+  // 用户关掉另一个后再点重试 -> 恢复成功
+  assert.equal(restarter.retry(), true);
+  await fire();
+  assert.equal(statuses.at(-1).state, 'restarted');
+  assert.equal(statuses.at(-1).port, 3005);
+});
+
+test('KX20R：自动重启遇 20 且自己上一个内核未确认退出 → 提示“上一次的后台服务还没有完全退出”，绝不提“另一个 AgentFlagship”，无内核说明时不出“内核说明”', async () => {
+  const errOwn = new KernelStartError('上一次的后台服务还没有完全退出，所以这次没有启动。', {
+    alreadyRunning: true,
+    ownPreviousStillExiting: true,
+    bindFailed: false,
+    exitCode: KERNEL_EXIT_ALREADY_RUNNING,
+    kernelMessage: null,
+  });
+
+  const timers = [];
+  const statuses = [];
+  const restarter = new KernelRestarter({
+    start: async () => { throw errOwn; },
+    onStatus: (status) => statuses.push(status),
+    now: () => 0,
+    schedule: (fn, ms) => {
+      const timer = { fn, ms, cancelled: false, fired: false, cancel() { this.cancelled = true; } };
+      timers.push(timer);
+      return timer;
+    },
+  });
+
+  restarter.handleUnexpectedExit('code=1');
+  timers[0].fired = true;
+  timers[0].fn();
+  for (let i = 0; i < 5; i++) await Promise.resolve();
+
+  assert.equal(timers.length, 1, '只试 1 次即停');
+  const gaveUp = statuses.at(-1);
+  assert.equal(gaveUp.state, 'gave-up');
+  assert.equal(gaveUp.cause, 'own-previous-exiting');
+  assert.equal(gaveUp.kernelMessage, null);
+
+  const banner = formatKernelNoticeText(gaveUp);
+  assert.match(banner, /上一次的后台服务还没有完全退出，所以这次没有启动/);
+  assert.match(banner, /请稍等片刻后点“重试”/);
+  assert.doesNotMatch(banner, /另一个 AgentFlagship/);
+  assert.doesNotMatch(banner, /内核说明/);
+
+  const dlg = formatGiveUpDialogText(gaveUp);
+  assert.equal(dlg.title, 'AgentFlagship 后台服务未启动');
+  assert.equal(dlg.message, '上一次的后台服务还没有完全退出');
+  assert.match(dlg.detail, /上一次的后台服务还没有完全退出，所以这次没有启动/);
+  assert.match(dlg.detail, /请稍等片刻后点“重试”/);
+  assert.doesNotMatch(dlg.detail, /另一个 AgentFlagship/);
+  assert.doesNotMatch(dlg.detail, /内核说明/);
 });
