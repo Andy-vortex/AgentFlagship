@@ -75,18 +75,35 @@ async fn ask_mirror(mirror: &Path, args: &[&str]) -> Result<String, UnmergedErro
 }
 
 /// The same of a work tree by its folder in `.git/worktrees`; that folder does not have to be where it was.
-async fn ask(git_dir: &Path, args: &[&str]) -> Result<String, UnmergedError> {
+pub(super) async fn ask(git_dir: &Path, args: &[&str]) -> Result<String, UnmergedError> {
+    ask_fed(git_dir, args, b"").await
+}
+
+/// Runs a read-only git command against `git_dir` with `input` on stdin.
+pub(super) async fn ask_fed(git_dir: &Path, args: &[&str], input: &[u8]) -> Result<String, UnmergedError> {
     let named = format!("--git-dir={}", git_dir.to_string_lossy());
-    let mut argv = vec!["--no-optional-locks", "--no-replace-objects", named.as_str()];
+    let mut argv = vec!["-c", "core.quotepath=false", "--no-optional-locks", "--no-replace-objects", named.as_str()];
     argv.extend_from_slice(args);
+    ask_raw(git_dir, &argv, input).await
+}
+
+/// Runs a read-only git command inside a working tree `cwd` with `input` on stdin.
+pub(super) async fn ask_work_tree(cwd: &Path, args: &[&str], input: &[u8]) -> Result<String, UnmergedError> {
+    let mut argv = vec!["-c", "core.quotepath=false", "--no-optional-locks", "--no-replace-objects"];
+    argv.extend_from_slice(args);
+    ask_raw(cwd, &argv, input).await
+}
+
+async fn ask_raw(cwd: &Path, argv: &[&str], input: &[u8]) -> Result<String, UnmergedError> {
+    let cmd = argv.iter().find(|a| !a.starts_with('-') && **a != "core.quotepath=false").copied().unwrap_or("git");
     let text = Arc::new(Mutex::new(Vec::new()));
     let sink = text.clone();
     // Without a limit on the length: a list that is cut off would be one that says too little.
     let keep = move |bytes: &[u8]| sink.lock().unwrap_or_else(|p| p.into_inner()).extend_from_slice(bytes);
-    let out = worktree::git_fed(git_dir, &argv, LIMIT, PLAIN, b"", Some(Arc::new(keep))).await;
+    let out = worktree::git_fed(cwd, argv, LIMIT, PLAIN, input, Some(Arc::new(keep))).await;
     out.printed_in_peace().map_err(|why| match why.ended {
-        Ended::Exited => UnmergedError::Other(format!("git {}: {}", args[0], why.in_full()).chars().take(2000).collect()),
-        _ => UnmergedError::Silent { command: args[0].to_string(), why },
+        Ended::Exited => UnmergedError::Other(format!("git {cmd}: {}", why.in_full()).chars().take(2000).collect()),
+        _ => UnmergedError::Silent { command: cmd.to_string(), why },
     })?;
     let bytes = std::mem::take(&mut *text.lock().unwrap_or_else(|p| p.into_inner()));
     Ok(String::from_utf8_lossy(&bytes).into_owned())
