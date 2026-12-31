@@ -81,6 +81,7 @@ pub(super) fn git(cwd: &Path, args: &[&str]) -> String {
 /// entry point before importing `scripted-cli.mjs`, so parallel tests never touch process-global
 /// environment variables.
 pub(super) fn write_stub(bin: &Path, name: &str, node: &Path, script: &Path, stub_log: &Path, script_json: &Path) -> PathBuf {
+    std::fs::create_dir_all(bin).unwrap();
     let preamble = format!(
         "import {{ appendFileSync }} from 'node:fs';\nprocess.env.AF_STUB_LOG = {};\nprocess.env.AF_SCRIPT = {};\n\
          appendFileSync(process.env.AF_STUB_LOG, JSON.stringify({{ event: 'argv', member: {}, role: process.env.AGENT_OFFICE_ROLE ?? '', args: process.argv.slice(2) }}) + '\\n');\n",

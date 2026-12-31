@@ -714,8 +714,21 @@ pub fn way_out(
 }
 
 /// What a card says besides, on which the user can merge what positions would not take any more.
+/// Entries with the same member and reason (`why`) are merged into one sentence listing all files together.
 pub fn notice(held: &[Held]) -> String {
-    held.iter().map(|h| format!("请留意，现在的职位已经不许改其中的文件：{}。{}", named(&h.files), h.why)).collect()
+    let mut groups: Vec<(&str, Vec<String>)> = Vec::new();
+    for h in held {
+        if let Some((_, files)) = groups.iter_mut().find(|(why, _)| *why == h.why.as_str()) {
+            for f in &h.files {
+                if !files.contains(f) {
+                    files.push(f.clone());
+                }
+            }
+        } else {
+            groups.push((h.why.as_str(), h.files.clone()));
+        }
+    }
+    groups.into_iter().map(|(why, files)| format!("请留意，现在的职位已经不许改其中的文件：{}。{why}", named(&files))).collect()
 }
 
 /// Structured position notices for `preview["positionNotice"]` and `shown` digest:
