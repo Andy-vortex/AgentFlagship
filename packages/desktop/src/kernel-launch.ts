@@ -526,7 +526,12 @@ export class KernelLauncher {
         this.unconfirmedChildren.delete(tracked);
       };
       proc.once('exit', markExited);
-      proc.once('error', markExited);
+      proc.on('error', () => {
+        // 只有从未拿到 pid（进程没起来）的 error 才算已退出；已有 pid 时的 error（如 kill/send 失败）进程可能仍活着。
+        if (proc.pid == null) {
+          markExited();
+        }
+      });
     }
     return tracked;
   }

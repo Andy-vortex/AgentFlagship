@@ -536,13 +536,19 @@ if (!gotLock) {
   });
 
   app.on('window-all-closed', () => {
+    if (isQuitting) return;
     if (shouldQuitOnWindowAllClosed({ platform: process.platform, bootRunning: bootRunner.isRunning })) {
       app.quit();
     }
   });
 
   app.on('before-quit', (e) => {
-    if (isQuitting) return;
+    if (isQuitting) {
+      // 已经在等同一个内核停止过程（有 stopGraceMs + killWaitMs 上限，结束时调 app.exit(0)）；
+      // 再次进来必须同样阻止默认退出，避免提前放行把自启内核留在后台。
+      e.preventDefault();
+      return;
+    }
     isQuitting = true;
     e.preventDefault();
     bootRunner.cancel();
