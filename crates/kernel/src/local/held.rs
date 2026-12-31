@@ -332,6 +332,17 @@ fn is_denied(error: &io::Error) -> bool {
 }
 
 /// With the number of the error. `Err`: it is not that, but the program was refused the file all the same, or (`None`)
+/// was not. Read-only variant for `look_only`, which never renames, deletes, or creates files in the user's folder.
+fn read_denial(root: &Path, rel: &str) -> Asked {
+    let path = target(root, rel);
+    let read = crate::workspace_files::try_open_regular(&path).err();
+    if let Some(e) = read.as_ref().filter(|e| is_denied(e)) {
+        return Ok((Denied::Read, e.raw_os_error()));
+    }
+    Err(read.filter(is_in_the_way).and_then(|e| e.raw_os_error()))
+}
+
+/// With the number of the error. `Err`: it is not that, but the program was refused the file all the same, or (`None`)
 /// was not.
 fn denial(root: &Path, rel: &str) -> Result<(Denied, Option<i32>), Option<i32>> {
     let path = target(root, rel);
@@ -386,12 +397,7 @@ fn no_new_files(folders: &[String], code: Option<i32>) -> String {
     refused(&format!("在{}里新建文件", each.join("、")), code, "这个位置", "")
 }
 
-/// Why nothing was done with those of `busy` that the system does not let the program have, and what helps; the denied
-/// list; and the others, which another program has open, with the number of the error: `code`, if it can only be
-/// theirs, or what one of them says now. `then`: what to do after that.
-pub(super) fn denied(root: &Path, busy: &[String], code: Option<i32>, then: &str) -> (String, Vec<String>, Vec<String>, Option<i32>) {
-    // Asked once: each file is told in one way.
-    let all: Vec<_> = busy.iter().map(|rel| (rel.clone(), denial(root, rel))).collect();
+fn classify_denied(all: Vec<(String, Asked)>, code: Option<i32>, then: &str) -> (String, Vec<String>, Vec<String>, Option<i32>) {
     let mut out = in_words(&all);
     if !out.is_empty() {
         out.push_str(then);
@@ -402,6 +408,22 @@ pub(super) fn denied(root: &Path, busy: &[String], code: Option<i32>, then: &str
     let denied_files = denied_files.into_iter().map(|(rel, _)| rel).collect();
     let open_files = open_files.into_iter().map(|(rel, _)| rel).collect();
     (out, denied_files, open_files, code)
+}
+
+/// Why nothing was done with those of `busy` that the system does not let the program have, and what helps; the denied
+/// list; and the others, which another program has open, with the number of the error: `code`, if it can only be
+/// theirs, or what one of them says now. `then`: what to do after that.
+pub(super) fn denied(root: &Path, busy: &[String], code: Option<i32>, then: &str) -> (String, Vec<String>, Vec<String>, Option<i32>) {
+    // Asked once: each file is told in one way.
+    let all: Vec<_> = busy.iter().map(|rel| (rel.clone(), denial(root, rel))).collect();
+    classify_denied(all, code, then)
+}
+
+/// Read-only counterpart of [`denied`] for `look_only`: only reports read denial or file-in-use,
+/// never replace/delete or folder-creation denial.
+pub(super) fn read_denied(root: &Path, busy: &[String], code: Option<i32>, then: &str) -> (String, Vec<String>, Vec<String>, Option<i32>) {
+    let all: Vec<_> = busy.iter().map(|rel| (rel.clone(), read_denial(root, rel))).collect();
+    classify_denied(all, code, then)
 }
 
 type Asked = Result<(Denied, Option<i32>), Option<i32>>;
@@ -458,6 +480,28 @@ pub(super) fn disk_error(root: &Path, files: &[String], at: Option<&str>, error:
         at => match at.strip_suffix('/') {
             Some(dir) => format!("在子文件夹“{}”里试着新建临时文件时，磁盘报错：{error}。", said::name(dir)),
             None => format!("处理“{}”和它旁边的临时文件时，磁盘报错：{error}。", said::name(at)),
+        },
+    }
+}
+
+/// Read-only counterpart of [`disk_error`] for `look_only`: only describes reading the user's
+/// folder/file or errors on the program's own data disk; never mentions creating temp files or
+/// writing/modifying anything in the user's folder.
+pub(super) fn look_disk_error(at: Option<&str>, error: io::Error) -> String {
+    let Some(at) = at else { return disk_said(&own(error)) };
+    if is_denied(&error) {
+        if let Some(dir) = at.strip_suffix('/') {
+            let place = if dir.is_empty() { "你的文件夹".into() } else { format!("子文件夹“{}”", said::name(dir)) };
+            return refused(&format!("读取{place}"), error.raw_os_error(), "这个位置", "");
+        }
+        return in_words(&[(at.to_string(), Ok((Denied::Read, error.raw_os_error())))]);
+    }
+    let error = said::error(&error);
+    match at {
+        "/" => format!("读你的文件夹时，磁盘报错：{error}。"),
+        at => match at.strip_suffix('/') {
+            Some(dir) => format!("读子文件夹“{}”时，磁盘报错：{error}。", said::name(dir)),
+            None => format!("读“{}”时，磁盘报错：{error}。", said::name(at)),
         },
     }
 }
