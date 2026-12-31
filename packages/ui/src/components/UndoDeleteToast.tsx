@@ -198,14 +198,14 @@ export const UndoDeleteToast: React.FC = () => {
                 interruptedGuardName,
                 (waited) => {
                   if (!waited || second.press(interruptedShowing, interruptedShowing, false, waited) !== 'agree') {
-                    setNotTaken({ key: interruptedShowing, text: whyNot('just-changed', '没有删除', '待删除的对话', '删除') });
+                    setNotTaken({ key: interruptedShowing, text: whyNot('just-changed', '没有删除', '待删除的对话', '删除', 'delete') });
                     return false;
                   }
                   setNotTaken(null);
                   void finish();
                   return true;
                 },
-                (why) => setNotTaken({ key: interruptedShowing, text: whyNot(why, '没有删除', '待删除的对话', '删除') }),
+                (why) => setNotTaken({ key: interruptedShowing, text: whyNot(why, '没有删除', '待删除的对话', '删除', 'delete') }),
               )}
               className={`h-7 px-2.5 rounded-md border bg-red-500/15 hover:bg-red-500/25 text-red-700 dark:text-red-300 font-medium cursor-pointer ${
                 interruptedCooling ? `border-red-500/40 ${GUARD_COOLING_CLASS}` : 'border-transparent'

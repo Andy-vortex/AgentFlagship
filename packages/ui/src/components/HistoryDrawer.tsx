@@ -594,7 +594,7 @@ export const HistoryDrawer: React.FC = () => {
                                   setDeletingMemoryId((cur) => (cur === mem.id ? null : cur));
                                 });
                               }}
-                              onNotMeant={(why) => setNotTaken({ id: mem.id, text: whyNot(why, '没有移除', '这条记忆', '移除该记忆条目') })}
+                              onNotMeant={(why) => setNotTaken({ id: mem.id, text: whyNot(why, '没有移除', '这条记忆', '移除该记忆条目', 'remove') })}
                             />
                           </div>
                         </div>

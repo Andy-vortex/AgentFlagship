@@ -167,14 +167,14 @@ const Elsewhere: React.FC<{ draft: OrgDraft; org: OrgSnapshot; nameOf: (agentId:
             mineGuard,
             (waited) => {
               if (!waited || second.press(showing, showing, false, waited) !== 'agree') {
-                setNotTaken(whyNot('just-changed', '没有覆盖', '冲突说明', '用我的改动盖掉它'));
+                setNotTaken(whyNot('just-changed', '没有覆盖', '冲突说明', '用我的改动盖掉它', 'overwrite'));
                 return false;
               }
               setNotTaken('');
               onMine(overLatest(draft, org, accepted));
               return true;
             },
-            (why) => setNotTaken(whyNot(why, '没有覆盖', '冲突说明', '用我的改动盖掉它')),
+            (why) => setNotTaken(whyNot(why, '没有覆盖', '冲突说明', '用我的改动盖掉它', 'overwrite')),
           )}
           className={`${button}${mineCooling ? ` ${GUARD_COOLING_CLASS}` : ''}`}
         >

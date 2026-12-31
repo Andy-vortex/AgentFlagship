@@ -13,7 +13,7 @@ import subprocess
 import sys
 import tempfile
 from playwright.sync_api import expect, sync_playwright
-from browser_session import connect, press_meant
+from browser_session import connect, press_agrees, wait_press_ready, press_meant
 
 root = Path(__file__).resolve().parents[1]
 # The smallest window of the desktop app is 960 x 620; in a browser it may be narrower.
@@ -249,7 +249,7 @@ with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_
             page.evaluate('window.__log.length = 0')
             # Its end is held until the page has shown that it runs: five files are read faster than a page is looked at.
             held['on'] = True
-            page.get_by_test_id('local-folder-refresh').click()
+            press_agrees(page, page.get_by_test_id('local-folder-refresh'))
             # The request leaves within the click itself: what is not in the record now was never sent.
             log = page.evaluate('window.__log')
             assert log.count(f'POST {own}/refresh') == 1, f'the click did not ask for one reading: {log}'
@@ -283,7 +283,7 @@ with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_
             count = len(agreed)
             if button == 'local-folder-agree':
                 to_the_end()
-            page.get_by_test_id(button).click()
+            press_agrees(page, page.get_by_test_id(button))
             for _ in range(100):
                 if len(agreed) > count:
                     break
@@ -308,12 +308,12 @@ with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_
         assert page.kernel_get(url + 'api/local-projects').json() == {'projects': []}
         pick(small)
         to_the_end()
-        page.get_by_test_id('local-folder-agree').click()
+        press_agrees(page, page.get_by_test_id('local-folder-agree'))
         step('report')
         expect(body).to_contain_text('已纳入 2 个文件')
         shot('report')
         box('my-secret-notes.txt').check()
-        page.get_by_test_id('local-folder-refresh').click()
+        press_agrees(page, page.get_by_test_id('local-folder-refresh'))
         expect(body).to_contain_text('已纳入 3 个文件', timeout=60000)
         expect(box('my-secret-notes.txt')).to_be_checked()
         expect(box('.env')).not_to_be_checked()
@@ -335,7 +335,13 @@ with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_
         # One press agrees once; held down until the question is there, it does not answer that as well.
         to_the_end()
         writes.clear()
-        page.get_by_test_id('local-folder-agree').focus()
+        agree_btn = page.get_by_test_id('local-folder-agree')
+        for _ in range(40):
+            if agree_btn.evaluate('e => e === document.activeElement'):
+                break
+            page.keyboard.press('Tab')
+        expect(agree_btn).to_be_focused()
+        wait_press_ready(page, agree_btn)
         page.keyboard.down('Enter')
         step('ask')
         page.get_by_test_id('local-folder-answer').focus()
@@ -354,7 +360,7 @@ with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_
         reads_again(large)
         (large / '6.txt').write_bytes(b'6')
         before[large] = snapshot(large)
-        page.get_by_test_id('local-folder-refresh').click()
+        press_agrees(page, page.get_by_test_id('local-folder-refresh'))
         step('ask')
         expect(body).to_contain_text('6 个文件')
         page.get_by_role('button', name='先不刷新').click()
@@ -364,14 +370,14 @@ with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_
 
         pick(huge)
         to_the_end()
-        page.get_by_test_id('local-folder-agree').click()
+        press_agrees(page, page.get_by_test_id('local-folder-agree'))
         step('tooLarge')
         expect(page.get_by_test_id('local-folder-answer')).to_have_count(0)
         expect(body).to_contain_text('这个文件夹有 9 个文件')
         box('旧素材/').check()
         expect(page.get_by_test_id('local-folder-left-after')).to_have_text(re.compile('还剩 1 个文件'))
         shot('too-large')
-        page.get_by_test_id('local-folder-again').click()
+        press_agrees(page, page.get_by_test_id('local-folder-again'))
         step('report')
         expect(body).to_contain_text('已纳入 1 个文件')
         # A folder left out by mistake is still listed, by its own name.

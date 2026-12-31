@@ -493,8 +493,21 @@ export function labelAgreesTo(name: string, agree: () => void, notMeant: (why: N
   return { ...rest, onClickCapture: (e: ReactMouseEvent<HTMLElement>) => { e.preventDefault(); e.stopPropagation(); onClick(e); } };
 }
 
+/** Action scene for `whyNot`, so delete/remove/overwrite/import/clear buttons never say "允许" or "要执行的". */
+export type WhyNotScene = 'allow' | 'delete' | 'remove' | 'overwrite' | 'import' | 'clear';
+
+const WHY_NOT_SCENE_VERBS: Record<WhyNotScene, { target: string; still: string }> = {
+  allow: { target: '要执行的', still: '允许' },
+  delete: { target: '要删除的', still: '删除' },
+  remove: { target: '要移除的', still: '移除' },
+  overwrite: { target: '要覆盖的', still: '覆盖' },
+  import: { target: '要导入的', still: '导入' },
+  clear: { target: '要清空的', still: '清空' },
+};
+
 /** What to tell the user about a press that was not taken. `not`: what did not happen; `what` stands there; `button`: its words. */
-export function whyNot(why: NotMeant, not: string, what: string, button: string): string {
+export function whyNot(why: NotMeant, not: string, what: string, button: string, scene: WhyNotScene = 'allow'): string {
+  const verbs = WHY_NOT_SCENE_VERBS[scene];
   const said: Record<NotMeant, string> = {
     elsewhere: `指针刚在这里点过别的，这一下不算。把指针移开一个按钮那么远再回来（触屏先点一下远处的空白），看清${what}再点「${button}」。`,
     'came-under': `「${button}」是自己来到指针底下的，不是指针移过去的，这一下不算。看清${what}，动一下指针再点。`,
@@ -504,15 +517,15 @@ export function whyNot(why: NotMeant, not: string, what: string, button: string)
     focus: `焦点不是用 Tab 键移到「${button}」上的，这一下不算。看清${what}，按 Tab 移过去再按。`,
     away: `这个窗口刚刚才回到前面，这一下不算。请再看一眼${what}，动一下指针，再点「${button}」。`,
     'away-key': `这个窗口刚刚才回到前面，这一下不算。请再看一眼${what}，然后按 Tab 移到「${button}」上重新按。`,
-    unread: `先看一眼要执行的${what}，这一下不算。滚动到${what}的开头看过，再点「${button}」（键盘：按上箭头滚过去看，再按 Tab 回到按钮上，停一下再按）。`,
-    'not-all-seen': `还有没看过的${what}，第一下不算。可以先滚动去看完；不看完也要允许，就停一下再点「${button}」（键盘：按 Tab 回到这个按钮上，停一下再按）。`,
+    unread: `先看一眼${verbs.target}${what}，这一下不算。滚动到${what}的开头看过，再点「${button}」（键盘：按上箭头滚过去看，再按 Tab 回到按钮上，停一下再按）。`,
+    'not-all-seen': `还有没看过的${what}，第一下不算。可以先滚动去看完；不看完也要${verbs.still}，就停一下再点「${button}」（键盘：按 Tab 回到这个按钮上，停一下再按）。`,
     changed: `${what}的内容变了，刚才那一下作废。请重新看过${what}，再点「${button}」。`,
   };
   return `${not}：${said[why]}`;
 }
 
 /** The longest of these words, to keep the place free where they come. */
-export function longestWhyNot(not: string, what: string, button: string): string {
-  const all = (['elsewhere', 'came-under', 'not-seen-moving', 'just-changed', 'just-changed-key', 'focus', 'away', 'away-key', 'unread', 'not-all-seen', 'changed'] as const).map((why) => whyNot(why, not, what, button));
+export function longestWhyNot(not: string, what: string, button: string, scene: WhyNotScene = 'allow'): string {
+  const all = (['elsewhere', 'came-under', 'not-seen-moving', 'just-changed', 'just-changed-key', 'focus', 'away', 'away-key', 'unread', 'not-all-seen', 'changed'] as const).map((why) => whyNot(why, not, what, button, scene));
   return all.reduce((a, b) => (b.length > a.length ? b : a));
 }
