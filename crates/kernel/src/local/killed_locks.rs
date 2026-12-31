@@ -109,6 +109,12 @@ static REGISTERED_COPIES: LazyLock<Mutex<HashMap<String, HashSet<String>>>> = La
 /// without confirming an empty process tree. Monotonic: entries are never removed during a run.
 static UNCONFIRMED_TREES: LazyLock<Mutex<HashSet<String>>> = LazyLock::new(Mutex::default);
 
+/// Internal copies (`path_key(&base)`) on which `hold_direct_cli` failed to acquire the
+/// cross-process `<project>.cli.lock` due to a real I/O error. Monotonic: entries are never
+/// removed during a run; this process will neither recognize nor clear orphan locks on these
+/// copies for the rest of its lifetime.
+static CLI_LOCK_FAILED_COPIES: LazyLock<Mutex<HashSet<String>>> = LazyLock::new(Mutex::default);
+
 /// Per-copy in-process tracker for tool-enabled supervisor CLIs (`orchestrator/direct.rs`):
 /// `(active_count, monotonic_epoch)`. Any start or exit bumps `epoch`, so a CLI that starts and
 /// finishes during a git command still invalidates orphan recognition for that command.
@@ -134,9 +140,17 @@ impl Drop for DirectCliGuard {
 
 /// Acquires [`DirectCliGuard`] when `cwd` is a registered internal copy's mirror; returns `None`
 /// for any other folder without touching disk.
-pub(crate) fn hold_direct_cli(cwd: &Path) -> Option<DirectCliGuard> {
+///
+/// Increments `DIRECT_CLI_STATE` before awaiting the blocking OS `File::lock_shared()` inside
+/// `spawn_blocking` (no retry loop, no sleep, never gives up on contention). On a real I/O error
+/// (e.g. lock directory cannot be created or lock file cannot be opened), keeps the in-process
+/// counter/epoch active, permanently records the copy in [`CLI_LOCK_FAILED_COPIES`] so this
+/// process will neither recognize nor clear orphan locks on it, and logs a warning.
+pub(crate) async fn hold_direct_cli(cwd: &Path) -> Option<DirectCliGuard> {
     let base = mirror_base(cwd)?;
     let (data_dir, id) = copy_owner_parts(&base)?;
+    let data_dir = data_dir.to_path_buf();
+    let id_owned = id.to_string();
     let base_key = path_key(&base);
     {
         let mut table = DIRECT_CLI_STATE.lock().unwrap_or_else(|p| p.into_inner());
@@ -144,19 +158,40 @@ pub(crate) fn hold_direct_cli(cwd: &Path) -> Option<DirectCliGuard> {
         entry.0 += 1;
         entry.1 = entry.1.wrapping_add(1);
     }
-    // Acquire the cross-process shared `.cli.lock`. A brief retry handles contention against a
-    // momentary `try_no_cli` exclusive probe; never blocks on `work::Turn`.
-    let mut file_lock = None;
-    for attempt in 0..20 {
-        if attempt > 0 {
-            std::thread::sleep(std::time::Duration::from_millis(5));
+    // Build the guard before awaiting so dropping/cancelling the future while blocked in
+    // `spawn_blocking` still decrements `active` and bumps `epoch`.
+    let mut guard = DirectCliGuard { base_key: base_key.clone(), _file_lock: None };
+    let id_for_log = id_owned.clone();
+    let acquired = tokio::task::spawn_blocking(move || lock::cli_shared(&data_dir, &id_owned)).await;
+    match acquired {
+        Ok(Ok(held)) => {
+            guard._file_lock = Some(held);
         }
-        if let Ok(Some(held)) = lock::cli_shared(data_dir, id) {
-            file_lock = Some(held);
-            break;
+        Ok(Err(error)) => {
+            CLI_LOCK_FAILED_COPIES.lock().unwrap_or_else(|p| p.into_inner()).insert(base_key);
+            logging::warn(
+                "LOCAL",
+                "获取主控命令行跨进程锁时发生 IO 错误，本进程此后对该内部副本不认定也不清理孤儿锁",
+                json!({ "projectId": id_for_log, "error": error.to_string() }),
+            );
+        }
+        Err(error) => {
+            CLI_LOCK_FAILED_COPIES.lock().unwrap_or_else(|p| p.into_inner()).insert(base_key);
+            logging::warn(
+                "LOCAL",
+                "等待主控命令行跨进程锁的任务异常结束，本进程此后对该内部副本不认定也不清理孤儿锁",
+                json!({ "projectId": id_for_log, "error": error.to_string() }),
+            );
         }
     }
-    Some(DirectCliGuard { base_key, _file_lock: file_lock })
+    Some(guard)
+}
+
+#[cfg(test)]
+pub(crate) fn direct_cli_epoch_for_test(repo: &Path) -> u64 {
+    let Some(base) = mirror_base(repo) else { return 0 };
+    let base_key = path_key(&base);
+    DIRECT_CLI_STATE.lock().unwrap_or_else(|p| p.into_inner()).get(&base_key).map_or(0, |&(_, epoch)| epoch)
 }
 
 fn copy_owner_parts(base: &Path) -> Option<(&Path, &str)> {
@@ -178,6 +213,9 @@ fn exclusive_control_gen(base: &Path) -> Option<(u64, u64)> {
     let (data_dir, id) = copy_owner_parts(base)?;
     let token = lock::held_project_exclusive(data_dir, id)?;
     let base_key = path_key(base);
+    if CLI_LOCK_FAILED_COPIES.lock().unwrap_or_else(|p| p.into_inner()).contains(&base_key) {
+        return None;
+    }
     let epoch = {
         let table = DIRECT_CLI_STATE.lock().unwrap_or_else(|p| p.into_inner());
         match table.get(&base_key) {
@@ -186,7 +224,18 @@ fn exclusive_control_gen(base: &Path) -> Option<(u64, u64)> {
             None => 0,
         }
     };
-    let _no_cli = lock::try_no_cli(data_dir, id).ok()??;
+    let _no_cli = match lock::try_no_cli(data_dir, id) {
+        Ok(Some(guard)) => guard,
+        Ok(None) => return None,
+        Err(error) => {
+            logging::warn(
+                "LOCAL",
+                "检查主控命令行跨进程锁时发生 IO 错误，本轮不认定也不清理孤儿锁",
+                json!({ "projectId": id, "error": error.to_string() }),
+            );
+            return None;
+        }
+    };
     Some((token, epoch))
 }
 
@@ -286,6 +335,9 @@ pub(crate) fn reset_for_restart_test(data_dir: &Path) {
     drop(table);
     let mut tainted = UNCONFIRMED_TREES.lock().unwrap_or_else(|p| p.into_inner());
     tainted.retain(|base_key| !keys.iter().any(|k| base_key.starts_with(k)));
+    drop(tainted);
+    let mut cli_failed = CLI_LOCK_FAILED_COPIES.lock().unwrap_or_else(|p| p.into_inner());
+    cli_failed.retain(|base_key| !keys.iter().any(|k| base_key.starts_with(k)));
 }
 
 /// Whether `name` is a temp file written while updating [`FILE`].

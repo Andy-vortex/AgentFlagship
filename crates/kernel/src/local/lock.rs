@@ -154,6 +154,7 @@ pub fn project(data_dir: &Path, project: &str) -> io::Result<Option<FileLock>> {
 
 /// Shared cross-process lock on `<project>.lock`; mutually exclusive with [`project`] across
 /// processes and within this process. Never counts as exclusive ownership for orphan lock cleanup.
+#[cfg(test)]
 pub fn project_shared(data_dir: &Path, project: &str) -> io::Result<Option<FileLock>> {
     try_named(data_dir, &project_file(project), File::try_lock_shared)
 }
@@ -172,11 +173,18 @@ fn try_named(data_dir: &Path, name: &str, take: fn(&File) -> Result<(), TryLockE
 }
 
 /// Shared cross-process lock held by a tool-enabled supervisor CLI (`orchestrator/direct.rs`) while
-/// it runs with `cwd` inside a project's internal copy. Does not block `work::Turn` (`<project>.lock`)
-/// so MCP `dispatch_worker` cannot deadlock, while blocking orphan lock recognition/cleanup via
-/// [`try_no_cli`].
-pub(crate) fn cli_shared(data_dir: &Path, project: &str) -> io::Result<Option<FileLock>> {
-    try_named(data_dir, &cli_file(project), File::try_lock_shared)
+/// it runs with `cwd` inside a project's internal copy. Blocks until acquired (the only contention
+/// is a brief [`try_no_cli`] exclusive probe); never gives up on contention. Does not block
+/// `work::Turn` (`<project>.lock`) so MCP `dispatch_worker` cannot deadlock, while blocking orphan
+/// lock recognition/cleanup via [`try_no_cli`].
+pub(crate) fn cli_shared(data_dir: &Path, project: &str) -> io::Result<FileLock> {
+    crate::fsutil::ensure_private_dir(&dir(data_dir))?;
+    let mut options = OpenOptions::new();
+    options.read(true).write(true).create(true);
+    crate::fsutil::owner_only_create(&mut options);
+    let file = options.open(dir(data_dir).join(cli_file(project)))?;
+    file.lock_shared()?;
+    Ok(FileLock { file, once: None, exclusive_key: None })
 }
 
 /// Non-blocking exclusive probe on `<project>.cli.lock`: succeeds (`Ok(Some(_))`) only when no

@@ -1479,3 +1479,133 @@ async fn acc_lflockr4_removed_project_forgets_registration_and_old_record_ignore
     let _ = fs::remove_file(&index_lock1);
     let _ = fs::remove_file(&rec_path1);
 }
+
+/// LFLOCKR5-1: When `<project>.cli.lock` is held exclusively by `try_no_cli`, `hold_direct_cli`
+/// MUST block (inside `spawn_blocking` via `File::lock_shared()`) without giving up until the
+/// probe is released, bumping the in-process epoch before locking and again on guard drop.
+#[tokio::test(flavor = "multi_thread")]
+async fn acc_lflockr5_hold_direct_cli_waits_for_exclusive_probe_without_giving_up() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    let mut w = world("acc-lflockr5-wait").await;
+    let user = util::test_dir("acc-lflockr5-wait-user");
+    put(&user, "a.txt", b"v1");
+    let project = w.import(&user, Value::Null).await;
+    let id = project["id"].as_str().unwrap().to_string();
+    let mirror = w.data.join("local").join(&id).join("mirror");
+
+    let epoch_before = killed_locks::direct_cli_epoch_for_test(&mirror);
+
+    // Hold the exclusive probe before starting `hold_direct_cli`.
+    let probe = lock::try_no_cli(&w.data, &id).unwrap().expect("exclusive probe must be acquired");
+
+    let acquired = Arc::new(AtomicBool::new(false));
+    let (entered_tx, entered_rx) = tokio::sync::oneshot::channel::<()>();
+    let (got_tx, got_rx) = tokio::sync::oneshot::channel::<()>();
+    let (release_tx, release_rx) = tokio::sync::oneshot::channel::<()>();
+
+    let mirror_bg = mirror.clone();
+    let acquired_bg = Arc::clone(&acquired);
+    let task = tokio::spawn(async move {
+        let _ = entered_tx.send(());
+        let guard = killed_locks::hold_direct_cli(&mirror_bg).await;
+        assert!(guard.is_some(), "registered mirror must return DirectCliGuard");
+        acquired_bg.store(true, Ordering::SeqCst);
+        let _ = got_tx.send(());
+        let _ = release_rx.await;
+        drop(guard);
+    });
+
+    entered_rx.await.unwrap();
+    // Wait until `hold_direct_cli` has bumped the in-process epoch and entered `spawn_blocking`,
+    // then perform deterministic probe checks + yields (no sleep, no wall-clock assertion): while
+    // `probe` is held, `hold_direct_cli` must NOT have returned.
+    while killed_locks::direct_cli_epoch_for_test(&mirror) == epoch_before {
+        tokio::task::yield_now().await;
+    }
+    for _ in 0..20 {
+        assert!(lock::try_no_cli(&w.data, &id).unwrap().is_none(), "exclusive probe must still be held");
+        tokio::task::yield_now().await;
+    }
+    assert!(!acquired.load(Ordering::SeqCst), "hold_direct_cli must wait while try_no_cli holds exclusive probe");
+
+    // Release the exclusive probe; `hold_direct_cli` must now acquire the shared lock and return.
+    drop(probe);
+    got_rx.await.unwrap();
+    assert!(acquired.load(Ordering::SeqCst), "hold_direct_cli must return once probe is released");
+
+    let epoch_during = killed_locks::direct_cli_epoch_for_test(&mirror);
+    assert!(epoch_during > epoch_before, "DirectCliGuard must bump epoch on acquire");
+
+    // While the guard is held, `try_no_cli` MUST fail (proving the shared OS lock is genuinely held).
+    assert!(lock::try_no_cli(&w.data, &id).unwrap().is_none(), "try_no_cli must be blocked while DirectCliGuard holds shared .cli.lock");
+
+    let _ = release_tx.send(());
+    task.await.unwrap();
+
+    let epoch_after = killed_locks::direct_cli_epoch_for_test(&mirror);
+    assert!(epoch_after > epoch_during, "DirectCliGuard::drop must bump epoch");
+    assert!(lock::try_no_cli(&w.data, &id).unwrap().is_some(), "try_no_cli must succeed again after DirectCliGuard is dropped");
+}
+
+/// LFLOCKR5-2: When `hold_direct_cli` encounters a real I/O error (here `<data>/local-locks`
+/// replaced by a regular file so the lock dir/file cannot be opened), it permanently records this
+/// copy in the monotonic in-process set so this process can neither recognize nor clear orphan
+/// locks on it even after the guard drops, the directory is restored, and the exclusive project
+/// lock is held; existing orphan records remain untouched.
+#[tokio::test(flavor = "multi_thread")]
+async fn acc_lflockr5_hold_direct_cli_io_error_taints_copy_against_recognition_and_cleanup() {
+    let mut w = world("acc-lflockr5-ioerr").await;
+    let user = util::test_dir("acc-lflockr5-ioerr-user");
+    put(&user, "a.txt", b"v1");
+    let project = w.import(&user, Value::Null).await;
+    let id = project["id"].as_str().unwrap().to_string();
+    let base = w.data.join("local").join(&id);
+    let mirror = base.join("mirror");
+    let index_lock = mirror.join(".git").join("index.lock");
+    let rec_path = base.join(LOCK_RECORD_FILE);
+    let locks_dir = w.data.join("local-locks");
+
+    // 1. Record a genuine orphan lock under normal exclusive lock first.
+    {
+        let _proj_lock = lock::project(&w.data, &id).unwrap().unwrap();
+        let pre = killed_locks::prepare_before_git(&mirror).unwrap();
+        fs::write(&index_lock, b"existing-orphan-before-io-err").unwrap();
+        killed_locks::record_orphan_after_kill(&mirror, true, true, &pre);
+        assert!(rec_path.is_file(), "must record genuine orphan before IO error test");
+    }
+
+    // 2. Replace `<data>/local-locks` with a regular file so `lock::cli_shared` hits a real I/O error.
+    if locks_dir.is_dir() {
+        fs::remove_dir_all(&locks_dir).unwrap();
+    }
+    fs::write(&locks_dir, b"file-blocking-local-locks-dir").unwrap();
+
+    // 3. `hold_direct_cli` hits IO error, taints this copy monotonically, and returns the guard.
+    let guard = killed_locks::hold_direct_cli(&mirror).await;
+    assert!(guard.is_some(), "hold_direct_cli still returns in-process guard on IO error");
+    drop(guard);
+
+    // 4. Restore `<data>/local-locks` so this process CAN acquire `<project>.lock` exclusively.
+    fs::remove_file(&locks_dir).unwrap();
+    {
+        let _proj_lock = lock::project(&w.data, &id).unwrap().expect("exclusive project lock after restoring local-locks");
+
+        // Cleanup MUST be refused; existing orphan lock and record remain untouched.
+        killed_locks::clear_orphan_locks(&mirror);
+        assert!(index_lock.is_file(), "cleanup must be blocked after cli_shared IO error");
+        assert!(rec_path.is_file(), "existing orphan record must remain untouched after cli_shared IO error");
+
+        // Recognition MUST also be refused for this copy for the rest of this process's lifetime.
+        fs::remove_file(&rec_path).unwrap();
+        fs::remove_file(&index_lock).unwrap();
+        let pre = killed_locks::prepare_before_git(&mirror).unwrap();
+        fs::write(&index_lock, b"new-lock-after-io-err").unwrap();
+        killed_locks::record_orphan_after_kill(&mirror, true, true, &pre);
+        assert!(!rec_path.exists(), "recognition must be blocked after cli_shared IO error");
+        assert!(index_lock.is_file(), "new lock must remain untouched after cli_shared IO error");
+    }
+
+    let _ = fs::remove_file(&index_lock);
+    let _ = fs::remove_file(&rec_path);
+}
