@@ -304,6 +304,8 @@ const S5B_CLEANED_FILES = [
   'components/AttachmentPreviewModal.tsx',
   'components/InspectorPane.tsx',
   'components/LocalRelaysTab.tsx',
+  'components/HistoryDrawer.tsx',
+  'components/OfficeDirectoryView.tsx',
 ] as const;
 
 // 还没清的文件（由其他在跑或排期块负责；CommandPaletteModal.tsx、FloatingWorkspaceWindow.tsx、office3d/ 属 S5-A 的对比度与空状态，不含上述旧词）
@@ -312,8 +314,6 @@ const S5B_PENDING_CLEANUP: ReadonlyArray<{ file: string; waitingFor: string }> =
   { file: 'components/SettingsModal.tsx', waitingFor: 'S5-C' },
   { file: 'components/LeftRail.tsx', waitingFor: 'S5-C' },
   { file: 'store/useOfficeStore.ts', waitingFor: 'S5-C' },
-  { file: 'components/HistoryDrawer.tsx', waitingFor: 'S5-A' },
-  { file: 'components/OfficeDirectoryView.tsx', waitingFor: 'S5-A' },
 ];
 
 test('copy (S5-B #9/#10/#21): cleaned files drop legacy terms and Chinese ASCII ellipses, and pending list shrinks when cleaned', () => {
