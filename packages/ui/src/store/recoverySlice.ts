@@ -1,8 +1,13 @@
-import type { DeliveryReceipt, RecoveryAction, RecoveryPreview } from '@agent-office/shared';
+import type { DeliveryReceipt, OverwriteDecision, RecoveryAction, RecoveryPreview } from '@agent-office/shared';
 import type { StateCreator } from 'zustand';
 import { apiClient } from '../api/client';
-import { KernelError, asksAgain } from '../api/errors';
+import { KernelError, asksAgain, explainAny } from '../api/errors';
 import type { OfficeStoreState } from './useOfficeStore';
+
+export type RecoveryConfirmOutcome =
+  | { ok: true }
+  | { ok: false; code: string | null; message: string; serverMessage?: string; unsure: boolean }
+  | { ok: null; detached: true };
 
 export interface RecoverySlice {
   deliveries: DeliveryReceipt[];
@@ -20,7 +25,12 @@ export interface RecoverySlice {
   resetRecoveries: () => void;
   refreshRecoveries: () => Promise<void>;
   scheduleRecoveryRefresh: () => void;
-  confirmRecovery: (preview: RecoveryPreview, action: RecoveryAction, agentId?: string) => Promise<void>;
+  confirmRecovery: (
+    preview: RecoveryPreview,
+    action: RecoveryAction,
+    agentId?: string,
+    decisions?: OverwriteDecision[],
+  ) => Promise<RecoveryConfirmOutcome | void>;
 }
 
 /**
@@ -99,7 +109,7 @@ export const createRecoverySlice: StateCreator<OfficeStoreState, [], [], Recover
       }
     },
 
-    async confirmRecovery(preview, action, agentId) {
+    async confirmRecovery(preview, action, agentId, decisions) {
       const { activeSession, recoveryPending, recoveryLoading, recoveries, wsStatus } = get();
       const { sessionId, workspace, runId, revision, expectedSha, suggestion } = preview;
       // 两个视图共享同一份预览和提交锁。旧确认框不能自动套用新的修订号。
@@ -110,25 +120,39 @@ export const createRecoverySlice: StateCreator<OfficeStoreState, [], [], Recover
       set({ recoveryPending: preview, recoveryError: null, recoveryErrorCode: null });
       let failure: string | null = null;
       let failureCode: string | null = null;
+      let serverMessage: string | undefined;
+      let unsure = false;
       let askedAgain = false;
       try {
         await apiClient.confirmRecovery(sessionId, runId, {
           action, revision, expectedSha, idempotencyKey: crypto.randomUUID(),
           ...(action === 'reassign' || action === 'dismiss' ? { taskId: suggestion?.taskId } : {}),
           ...(action === 'reassign' ? { agentId } : {}),
+          ...(action === 'overwrite' && decisions ? { decisions } : {}),
           ...shownFor(preview, action, agentId),
         });
       } catch (error) {
-        failure = error instanceof Error ? error.message : '操作结果未知，请重新核对';
+        const explained = explainAny(error);
+        unsure = explained.unsure;
         failureCode = error instanceof KernelError && error.code ? error.code : null;
+        serverMessage = error instanceof KernelError ? error.serverMessage : undefined;
+        const isLocalWriteBack =
+          action === 'overwrite' || (action === 'publish' && preview.targetKind === 'localFolder');
+        failure = unsure && isLocalWriteBack
+          ? '不知道写没写成，已重新核对，请以当前卡片和交付回执为准。'
+          : (error instanceof Error ? error.message : '操作结果未知，请重新核对');
         askedAgain = !!asksAgain(error);
       }
-      if (get().recoveryPending !== preview) return;
+      if (get().recoveryPending !== preview) return { ok: null, detached: true };
       set({ recoveryPending: null, recoveryLoading: true });
       await get().refreshRecoveries();
-      if (failure && get().activeSession?.id === sessionId && get().activeSession?.workspacePath === workspace) {
-        set({ recoveryError: failure, recoveryErrorCode: failureCode, recoveryAskedAgain: askedAgain });
+      if (failure) {
+        if (get().activeSession?.id === sessionId && get().activeSession?.workspacePath === workspace) {
+          set({ recoveryError: failure, recoveryErrorCode: failureCode, recoveryAskedAgain: askedAgain });
+        }
+        return { ok: false, code: failureCode, message: failure, serverMessage, unsure };
       }
+      return { ok: true };
     },
   };
 };
